@@ -1,0 +1,1255 @@
+diff --git a/pion/runner/packages/stillfail_runner/src/serve.pion b/pion/runner/packages/stillfail_runner/src/serve.pion
+index 4032a54898..2ed07060c9 100644
+--- a/pion/runner/packages/stillfail_runner/src/serve.pion
++++ b/pion/runner/packages/stillfail_runner/src/serve.pion
+@@ -20,7 +20,10 @@ fn act(st : State, op : String, m : Message) -> String {
+       let data = match m.str("data") { Some(s) => s; None => return "write: no data" }
+       match decode(data) {
+         None => return "write: data is not base64: " + decode_error(data)
+-        Some(b) => if rr_feed(bytes_data_ptr(b), b.length()) != 0 { return "write: input queue full" }
++        Some(b) => {
++          if rr_feed(bytes_data_ptr(b), b.length()) != 0 { return "write: input queue full" }
++          match m.str("mark") { Some(mark) => st.mark(mark); None => () }
++        }
+       }
+     }
+     "close_stdin" => { let _ = rr_feed(ptr_null(), -1) }
+@@ -67,7 +70,7 @@ fn handle(st : State, m : Message) -> Int {
+       st.attach()
+       let k = match st.keep { Some(v) => v.to_string(); None => "null" }
+       return send("{\"err\":" + st.streams[1].at.to_string() +
+-        ",\"keep\":" + k +
++        ",\"keep\":" + k + st.marked() +
+         ",\"op\":\"attached\",\"out\":" + st.streams[0].at.to_string() + "}\n")
+     }
+     "screen" => {
+diff --git a/pion/runner/packages/stillfail_runner/src/state.pion b/pion/runner/packages/stillfail_runner/src/state.pion
+index c1a6c3e49c..a820bc9ee3 100644
+--- a/pion/runner/packages/stillfail_runner/src/state.pion
++++ b/pion/runner/packages/stillfail_runner/src/state.pion
+@@ -32,8 +32,15 @@ fn Stream::read(self : Stream, b : Bytes, n : Int) -> Bool {
+   true
+ }
+ 
++// The marks of the writes taken for the agent, as they are said (each a JSON string), at most this many and this long in
++// all, separators too. All of them go in the one frame that answers `attach`.
++let MARKS_MOST : Int = 64
++let MARKS_BYTES : Int = 65536
++
+ struct State {
+   streams : Array[Stream]
++  // What a station named its writes by, in the order they were taken (`mark`).
++  marks : Array[String]
+   mut keep : Option[UInt64]
+   mut conn_epoch : UInt64
+   mut epoch : UInt64
+@@ -54,13 +61,50 @@ struct State {
+ 
+ fn state(c : Int, r : Int) -> State {
+   State::{
+-    streams: [stream("out", false), stream("err", c > 0)],
++    streams: [stream("out", false), stream("err", c > 0)], marks: [],
+     keep: None, conn_epoch: 0UL, epoch: 0UL, attached: false, station: false, left: 0UL,
+     done: false, exiting: false, settled: false, exit: "", sent: false,
+     deadline: 0UL, first: 0, cols: c, rows: r
+   }
+ }
+ 
++// A write was taken for the agent, `mark` what its station named it by: a station that ends before it noted the write
++// leaves the next one to be told of it (`marked`). It says nothing of whether the agent read it. The oldest give way,
++// and one too long is not kept: a station not told of a write gives it again.
++fn State::mark(self : State, mark : String) -> Unit {
++  self.marks.push(quote(mark))
++  let mut size = 0
++  let mut from = self.marks.length()
++  while from > 0 && self.marks.length() - from < MARKS_MOST {
++    size = size + self.marks[from - 1].length() + 1
++    if size > MARKS_BYTES { break }
++    from = from - 1
++  }
++  for _ in 0..<from { let _ = self.marks.remove(0) }
++}
++
++// `,"marks":[…]` in the order they were taken, "" with none.
++fn State::marked(self : State) -> String {
++  if self.marks.length() == 0 { "" } else { ",\"marks\":[" + self.marks.join(",") + "]" }
++}
++
++test "marks in order, the oldest let go of" {
++  let s = state(0, 0)
++  debug_assert(s.marked() == "", "none")
++  s.mark("a")
++  s.mark("b\"\n")
++  debug_assert(s.marked() == ",\"marks\":[\"a\",\"b\\\"\\n\"]", s.marked())
++  for i in 0..<MARKS_MOST { s.mark(i.to_string()) }
++  debug_assert(s.marks.length() == MARKS_MOST && s.marks[0] == "\"0\"", "count")
++  let long = StringBuilder()
++  for _ in 0..<(MARKS_BYTES / 2) { long.write_string("x") }
++  s.mark(long.to_string())
++  s.mark(long.to_string())
++  debug_assert(s.marks.length() == 1, "size")
++  s.mark(long.to_string() + long.to_string())
++  debug_assert(s.marked() == "", "too long")
++}
++
+ fn State::ack(self : State, m : Message) -> String {
+   let next : Array[UInt64] = []
+   for s in self.streams {
+diff --git a/pion/runner/tests/blackbox/tests/runner.rs b/pion/runner/tests/blackbox/tests/runner.rs
+index d6e99532ac..35da79c3e1 100644
+--- a/pion/runner/tests/blackbox/tests/runner.rs
++++ b/pion/runner/tests/blackbox/tests/runner.rs
+@@ -492,6 +492,33 @@ fn what_a_connection_had_sent_is_done_before_the_next_one_is_heard() {
+     }
+ }
+ 
++#[test]
++fn a_write_taken_is_named_to_the_next_station() {
++    let runner = Runner::start("marks", "while read x; do echo \"got $x\"; done");
++    let mut old = runner.connect();
++    assert_eq!(attached(&mut old), json!({"op": "attached", "out": 0, "err": 0, "keep": null}), "none taken: said as before");
++    old.send(json!({"op": "write", "data": B64.encode("one\n"), "mark": "first \"中\""}));
++    old.write(b"no mark\n");
++    // Refused: the agent never has it.
++    old.send(json!({"op": "write", "data": "not base64!", "mark": "refused"}));
++    while old.recv().expect("connection ended")["op"] != "error" {}
++    // One the station had sent as it was ended, and one cut in the middle.
++    let mut new = runner.held(|| {
++        old.send(json!({"op": "write", "data": B64.encode("two\n"), "mark": "second"}));
++        old.writer.write_all(format!("{}", json!({"op": "write", "data": B64.encode("half\n"), "mark": "half"})).as_bytes()).unwrap();
++        drop(old);
++        runner.connect()
++    });
++    let said = attached(&mut new);
++    assert_eq!(said["marks"], json!(["first \"中\"", "second"]), "{said}");
++    // Said again to the one after, and a new runner has none of them.
++    let mut third = runner.connect();
++    assert_eq!(attached(&mut third)["marks"], said["marks"]);
++    third.send(json!({"op": "close_stdin"}));
++    let ([out, _], _) = third.until_exit([0, 0]);
++    assert_eq!(String::from_utf8(out).unwrap(), "got one\ngot no mark\ngot two\n");
++}
++
+ #[test]
+ fn a_connection_that_keeps_writing_does_not_hold_up_the_next_one() {
+     let runner = Runner::start("writing", "read x; echo $x");
+diff --git a/pion/station-host/host_sessions/src/acp_runtimes_test.pion b/pion/station-host/host_sessions/src/acp_runtimes_test.pion
+index b6c542c937..4452254802 100644
+--- a/pion/station-host/host_sessions/src/acp_runtimes_test.pion
++++ b/pion/station-host/host_sessions/src/acp_runtimes_test.pion
+@@ -288,6 +288,7 @@ fn warm_turn_for_test(data : String, key : String, turn : String, warm_only : Bo
+   let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+   let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
+   let input = RunnerInput::{
++    mark: "",
+     compact: false,
+     resume: "",
+     mcp_url: "http://127.0.0.1:9000/mcp",
+@@ -669,6 +670,7 @@ test "warm_session_run always reports Request::Ended when stop trips before firs
+   let shared_inbox = match shared_inbox_r { Ok(m) => m; Err(e) => panic(e) }
+   let make_turn = fn(key : String, turn : String, warm_only : Bool) -> WarmTurn {
+     let input = RunnerInput::{
++      mark: "",
+       compact: false,
+       data: data, mid_turn_waits: None,
+       profile_home: data,
+diff --git a/pion/station-host/host_sessions/src/actor.pion b/pion/station-host/host_sessions/src/actor.pion
+index 0b5692d631..7226ca1607 100644
+--- a/pion/station-host/host_sessions/src/actor.pion
++++ b/pion/station-host/host_sessions/src/actor.pion
+@@ -2275,6 +2275,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
+                   }
+                 }
+               }
++              Some(WrittenMarks(key,turn,marks,noted)) => {
++                if written_marks_told(db,owner,key,turn,marks,fn(why : String) -> Unit { io_eprintln(w,why) }) { remoting.notified = true }
++                let _ = noted.send(true)
++              }
+               Some(Written(key,turn)) => {
+                 let at_ms = clock_now_ms(w)
+                 match handle_turn_written(db,owner,key,turn,at_ms) {
+diff --git a/pion/station-host/host_sessions/src/actor_hooks.pion b/pion/station-host/host_sessions/src/actor_hooks.pion
+index 97de0cc0d5..85d3454efe 100644
+--- a/pion/station-host/host_sessions/src/actor_hooks.pion
++++ b/pion/station-host/host_sessions/src/actor_hooks.pion
+@@ -153,6 +153,7 @@ pub fn drive_claude_stream_result(
+     }
+   }
+   let input = RunnerInput::{
++    mark: "",
+     compact: compact,
+     data: "", mid_turn_waits: None,
+     profile_home: "",
+@@ -254,6 +255,7 @@ pub fn drive_bridge_events_json(
+     }
+   }
+   let input = RunnerInput::{
++    mark: "",
+     compact: false,
+     data: "", mid_turn_waits: None,
+     profile_home: "",
+diff --git a/pion/station-host/host_sessions/src/adopt_turn.pion b/pion/station-host/host_sessions/src/adopt_turn.pion
+index 472615f060..ae819d547f 100644
+--- a/pion/station-host/host_sessions/src/adopt_turn.pion
++++ b/pion/station-host/host_sessions/src/adopt_turn.pion
+@@ -544,7 +544,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
+     host_runtime::cancel(if turn_cancels(kind) { turn_stop } else { slot.stop })
+   }
+   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
+-  let input = RunnerInput::{ compact: compact, data: owner.data, mid_turn_waits: Some(owner.retries.mid_waits), profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, on), effort: text_column(on, "effort"), instructions: "", skills_dir: skills_dir, ws: text_column(row, "ws"), share: owner.borrow.share, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
++  let input = RunnerInput::{ mark: "", compact: compact, data: owner.data, mid_turn_waits: Some(owner.retries.mid_waits), profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, on), effort: text_column(on, "effort"), instructions: "", skills_dir: skills_dir, ws: text_column(row, "ws"), share: owner.borrow.share, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
+   owner.left_drop(id)
+   if lost { owner.nudging.set(key, Nudging::{ ..Nudging::new(), lost: true }) }
+   owner.warm_put(key, slot)
+@@ -565,6 +565,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
+     _ => ()
+   }
+   if kind is Vibe { restore_vibe_queue(adopted_run, said_json) }
++  adopted_run.queue.asking = adopted_run.queue.exact && !compact
+   match written_steers_taken_up(db, key, adopted_run, steer) { Ok(_) => (); Err(err) => io_eprintln(w, "handover: messages not read not taken up: " + err.message) }
+   owner.active_put(key, adopted_run)
+   if !compact { ledger_mark_adopted(owner, key, adopted_run.turn) }
+@@ -596,11 +597,12 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
+       Some(spec) => {
+         warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true, profile_id=profile)
+       }
+-      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID"), profile_id=profile, runner=id, snap=said, expires~))
++      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID"), profile_id=profile, runner=id, snap=said, expires~, marks=fn(m : String) -> Unit { link.mark = m }))
+     }
+     match agent { Ok(a) => tell_background(a, input, turn); Err(_) => () }
+     let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
+-    let result = match agent { Ok(a) => (a.turn)(followed, fail_kind); Err(why) => Err(why) }
++    let asked = if kind is Claude && !compact { written_marks_ask(w, link, input, stop, leave) } else { Ok(()) }
++    let result = match (agent, asked) { (Ok(a), Ok(_)) => (a.turn)(followed, fail_kind); (Err(why), _) => Err(why); (_, Err(why)) => Err(why) }
+     input.inbox.stop()
+     let kept = followed_let_go(leave, stop, result.is_ok() && !lost, link.broke.is_some()) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
+     match agent { Ok(a) => { let snap = (a.close)(kept); if kept { let _ = told.send(snap) } }; Err(_) => () }
+diff --git a/pion/station-host/host_sessions/src/agent_io.pion b/pion/station-host/host_sessions/src/agent_io.pion
+index d86b99c32a..6533ce04a6 100644
+--- a/pion/station-host/host_sessions/src/agent_io.pion
++++ b/pion/station-host/host_sessions/src/agent_io.pion
+@@ -88,7 +88,12 @@ fn heard(unheard : Bool, got : AgentOutput) -> Result[AgentOutput,String] {
+ // The runner `link` serves: each line written through it, what it says read from what was acknowledged on.
+ fn link_io(w : World, link : RunnerSocket) -> AgentIo {
+   AgentIo::{
+-    write: fn(line : String) -> Result[Unit,String] { link.send(RunnerWrite::{op:"write",data:base_codec::base64_encode(line.to_bytes())}.to_json()+"\n") },
++    write: fn(line : String) -> Result[Unit,String] {
++      let write = RunnerWrite::{op:"write",data:base_codec::base64_encode(line.to_bytes())}.to_json_value()
++      if link.mark != "" { match write { Obj(fields) => base_codec::json_obj_set(fields,"mark",base_codec::json_str(link.mark)); _ => () } }
++      link.mark = ""
++      link.send(base_codec::json_stringify(write)+"\n")
++    },
+     read: fn() -> Result[AgentOutput,String] { heard(link.unheard, link.read(w)?) },
+     consumed: fn(n : Int64) -> Unit { link.consumed(n) },
+     pid: link.pid,
+diff --git a/pion/station-host/host_sessions/src/batch_steer.pion b/pion/station-host/host_sessions/src/batch_steer.pion
+index baf6d771ad..9acd47476a 100644
+--- a/pion/station-host/host_sessions/src/batch_steer.pion
++++ b/pion/station-host/host_sessions/src/batch_steer.pion
+@@ -14,6 +14,8 @@ struct SteerQueue {
+   // Its agent says as it reads a message (Claude Code): what it was given and has not read is kept (written_steers.pion).
+   exact : Bool
+   mut seq : Int
++  // Its turn was taken up and its runner has yet to say what it was written: nothing is sent till then (written_marks.pion).
++  mut asking : Bool
+   // Whether a message was steered into the turn, on any runtime (sessions_actors `had_steered`); a notice alone is none.
+   mut said : Bool
+   mut read : Int
+@@ -31,7 +33,7 @@ struct SteerQueue {
+ fn steer_queue(runtime : String = "") -> SteerQueue {
+   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
+   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
+-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [], lost: "" }
++  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, asking: false, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [], lost: "" }
+ }
+ 
+ fn Running::refresh_unread(self : Running) -> Unit {
+@@ -113,15 +115,22 @@ fn fresh_notices(run : Option[Running], notes : Array[InboxNotice]) -> Array[Inb
+   out
+ }
+ 
+-// The prefix is private to the station mailbox. Strip it before any wire encoding.
++// The prefix, `seq:N` and what the runner is to name the write by (written_marks.pion), is private to the station
++// mailbox. Strip it before any wire encoding.
+ fn unpack_steer(raw : String) -> (Int, String) {
+   if !raw.starts_with("seq:") { return (0, raw) }
+   let end = raw.index_of("\n")
+   if end < 5 { return (0, raw) }
+-  (parse_pos_int(raw.slice(4, end)).unwrap_or(0), raw.slice(end + 1, raw.length()))
++  let gap = raw.index_of(" ")
++  (parse_pos_int(raw.slice(4, if gap > 4 && gap < end { gap } else { end })).unwrap_or(0), raw.slice(end + 1, raw.length()))
+ }
+ 
+-fn Running::send_batch(self : Running, prompt : String, now : Int64) -> Bool {
++fn steer_mark(raw : String) -> String {
++  let (gap, end) = (raw.index_of(" "), raw.index_of("\n"))
++  if raw.starts_with("seq:") && gap > 4 && gap < end { raw.slice(gap + 1, end) } else { "" }
++}
++
++fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : String = "") -> Bool {
+   let q = self.queue
+   if !q.numbered { return self.steer(prompt, now) }
+   let line = inbound_timed_line(prompt, now)
+@@ -130,7 +139,7 @@ fn Running::send_batch(self : Running, prompt : String, now : Int64) -> Bool {
+     for b in q.written { if b.text == text { return false } }
+   }
+   let seq = q.seq + 1
+-  if !self.input.send("seq:" + seq.to_string() + "\n" + line) { return false }
++  if !self.input.send("seq:" + seq.to_string() + (if mark == "" { "" } else { " " + mark }) + "\n" + line) { return false }
+   q.seq = seq
+   q.text = text
+   true
+diff --git a/pion/station-host/host_sessions/src/borrowed_failover.pion b/pion/station-host/host_sessions/src/borrowed_failover.pion
+index 9edb382558..40883c4033 100644
+--- a/pion/station-host/host_sessions/src/borrowed_failover.pion
++++ b/pion/station-host/host_sessions/src/borrowed_failover.pion
+@@ -91,7 +91,7 @@ fn resume_failover(
+   let res = match launch.on_start {
+     Some(cb) => cb(row, launch.turn, launch.prompt, launch.tried)
+     None => match (w, s) {
+-      (Some(world), Some(group)) => start_runner(world, group, engine, db, owner, row, key, launch.turn, launch.prompt, false, launch.tried, failure~)
++      (Some(world), Some(group)) => start_runner(world, group, engine, db, owner, row, key, launch.turn, launch.prompt, false, launch.tried, failure~, begins=launch.pending)
+       _ => Ok(())
+     }
+   }
+diff --git a/pion/station-host/host_sessions/src/claude_handed.pion b/pion/station-host/host_sessions/src/claude_handed.pion
+index 30a817d7a5..e45599df2b 100644
+--- a/pion/station-host/host_sessions/src/claude_handed.pion
++++ b/pion/station-host/host_sessions/src/claude_handed.pion
+@@ -363,6 +363,8 @@ struct LoginStart {
+   plan_row : Map[String,base_codec::Json]
+   prompt : String
+   pending_long : Bool
++  // What its runner is to name the prompt by (written_marks.pion).
++  mark : String
+ }
+ 
+ // A turn's start whose local Claude login is being read: its turn held as an opening run in `active` (what its caller
+diff --git a/pion/station-host/host_sessions/src/claude_login_test.pion b/pion/station-host/host_sessions/src/claude_login_test.pion
+index 8be95cdf4e..5b4642e5d6 100644
+--- a/pion/station-host/host_sessions/src/claude_login_test.pion
++++ b/pion/station-host/host_sessions/src/claude_login_test.pion
+@@ -194,7 +194,7 @@ fn cl_session(dir : String) -> (sql_db::Db, TurnOwner, Map[String,base_codec::Js
+ }
+ 
+ fn cl_start(row : Map[String,base_codec::Json], turn : String) -> LoginStart {
+-  LoginStart::{ row, key: "s-open", turn, given: "hi", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: row, prompt: "hi", pending_long: false }
++  LoginStart::{ row, key: "s-open", turn, given: "hi", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: row, prompt: "hi", pending_long: false, mark: "" }
+ }
+ 
+ // claude_handed.pion `wait_login_start`: a turn's start whose local login is being read is held as an opening run in
+diff --git a/pion/station-host/host_sessions/src/claude_self_started_turn.pion b/pion/station-host/host_sessions/src/claude_self_started_turn.pion
+index 8438931ba7..6b9b5f38a2 100644
+--- a/pion/station-host/host_sessions/src/claude_self_started_turn.pion
++++ b/pion/station-host/host_sessions/src/claude_self_started_turn.pion
+@@ -241,6 +241,6 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
+   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
+   owner.borrow.sync_local_active(owner)
+   told_session(owner,key)
+-  let input = RunnerInput::{compact:false,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
++  let input = RunnerInput::{mark: "", compact:false,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:"",mcp_url:"",credential:"",model:text_column(row,"model"),effort:text_column(row,"effort"),instructions:"",skills_dir:None,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+   Some(WarmTurn::{mar:None,input:input,prompt:"",warm_only:false})
+ }
+diff --git a/pion/station-host/host_sessions/src/codex_adapter_parity_test.pion b/pion/station-host/host_sessions/src/codex_adapter_parity_test.pion
+index 01c8405c41..d459494834 100644
+--- a/pion/station-host/host_sessions/src/codex_adapter_parity_test.pion
++++ b/pion/station-host/host_sessions/src/codex_adapter_parity_test.pion
+@@ -35,6 +35,7 @@ fn cx_make_turn(
+   let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+   let events = match ev_r { Ok(m) => m; Err(e) => panic(e) }
+   let input = RunnerInput::{
++    mark: "",
+     compact: compact,
+     resume: resume,
+     mcp_url: "http://127.0.0.1:4750/mcp",
+diff --git a/pion/station-host/host_sessions/src/codex_compaction_parity_test.pion b/pion/station-host/host_sessions/src/codex_compaction_parity_test.pion
+index 7b2afafddb..a0d0f337bf 100644
+--- a/pion/station-host/host_sessions/src/codex_compaction_parity_test.pion
++++ b/pion/station-host/host_sessions/src/codex_compaction_parity_test.pion
+@@ -16,6 +16,7 @@ test "parity(codex-compaction): codex_handle_notification learns turn_id from tu
+   let events1 = match events1_res { Ok(m) => m; Err(e) => panic(e) }
+   let stop1 = host_runtime::CancelToken::new()
+   let input1 = RunnerInput::{
++    mark: "",
+     compact: true,
+     data: "", mid_turn_waits: None,
+     profile_home: "",
+diff --git a/pion/station-host/host_sessions/src/codex_diagnostics_test.pion b/pion/station-host/host_sessions/src/codex_diagnostics_test.pion
+index 1f33e482e9..2e3687228a 100644
+--- a/pion/station-host/host_sessions/src/codex_diagnostics_test.pion
++++ b/pion/station-host/host_sessions/src/codex_diagnostics_test.pion
+@@ -18,6 +18,7 @@ fn cxd_make_turn(
+   let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+   let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
+   let input = RunnerInput::{
++    mark: "",
+     compact: false,
+     resume: "thr-diag",
+     mcp_url: "http://127.0.0.1:4750/mcp",
+diff --git a/pion/station-host/host_sessions/src/codex_live_steps_test.pion b/pion/station-host/host_sessions/src/codex_live_steps_test.pion
+index bb94868882..2458808325 100644
+--- a/pion/station-host/host_sessions/src/codex_live_steps_test.pion
++++ b/pion/station-host/host_sessions/src/codex_live_steps_test.pion
+@@ -28,6 +28,7 @@ fn cls_make_input(
+   let inbox_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+   let inbox = match inbox_res { Ok(m) => m; Err(e) => panic(e) }
+   RunnerInput::{
++    mark: "",
+     compact: false,
+     data: "", mid_turn_waits: None,
+     profile_home: "",
+diff --git a/pion/station-host/host_sessions/src/codex_runner.pion b/pion/station-host/host_sessions/src/codex_runner.pion
+index a6ab079599..f4d5213ddd 100644
+--- a/pion/station-host/host_sessions/src/codex_runner.pion
++++ b/pion/station-host/host_sessions/src/codex_runner.pion
+@@ -469,7 +469,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
+     // (stopped at once, as before it is followed)
+     if stopping { host_runtime::cancel(turn_stop) }
+     interrupted.push((turn, turn_stop, stopping, switching.get(key) == Some(turn), pending))
+-    let input = RunnerInput::{ compact: false, data: owner.data, mid_turn_waits: Some(owner.retries.mid_waits), profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, ws: text_column(row, "ws"), share: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
++    let input = RunnerInput::{ mark: "", compact: false, data: owner.data, mid_turn_waits: Some(owner.retries.mid_waits), profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, ws: text_column(row, "ws"), share: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
+     followed.push((CodexTurn::{ input: input, options: "", prompt: "", stop: turn_stop, service_tier: "" }, field(remote_ids, key)))
+     owner.active_put(key, Running::{ queue: steer_queue("codex"), progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
+     cmft_adopt_running_turn(w, db, owner, key, row, turn_id=turn)
+diff --git a/pion/station-host/host_sessions/src/handover_file.pion b/pion/station-host/host_sessions/src/handover_file.pion
+index f577f4aed9..5297703f54 100644
+--- a/pion/station-host/host_sessions/src/handover_file.pion
++++ b/pion/station-host/host_sessions/src/handover_file.pion
+@@ -1136,6 +1136,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
+         Err(err) => log_err(err.message)
+         _ => ()
+       }
++      Some(WrittenMarks(key, turn, marks, noted)) => { let _ = written_marks_told(db, owner, key, turn, marks, log_err); let _ = noted.send(true) }
+       Some(Written(key, turn)) => match owner.active.get(key) {
+         Some(r) if r.turn == turn => {
+           if r.direct_in_flight() {
+diff --git a/pion/station-host/host_sessions/src/handover_recovery_parity_test.pion b/pion/station-host/host_sessions/src/handover_recovery_parity_test.pion
+index 9db16654d8..9c2e6117ba 100644
+--- a/pion/station-host/host_sessions/src/handover_recovery_parity_test.pion
++++ b/pion/station-host/host_sessions/src/handover_recovery_parity_test.pion
+@@ -238,6 +238,7 @@ test "parity(handover-recovery): warm runner with unstarted resume turn B after
+   let mk_wt = fn(skey : String, tid : String) -> WarmTurn {
+     WarmTurn::{mar: None,
+       input: RunnerInput::{
++        mark: "",
+         compact: false, data: dir, mid_turn_waits: None, profile_home: dir, mcp_url: "http://127.0.0.1:0/mcp", credential: "tok",
+         model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "",
+         key: skey, turn: tid, inbox: inbox, sessions: box, events: admin, stop: host_runtime::CancelToken::new(),
+diff --git a/pion/station-host/host_sessions/src/hub_codex_parity_test.pion b/pion/station-host/host_sessions/src/hub_codex_parity_test.pion
+index 6f7da4498b..56fa2d4b08 100644
+--- a/pion/station-host/host_sessions/src/hub_codex_parity_test.pion
++++ b/pion/station-host/host_sessions/src/hub_codex_parity_test.pion
+@@ -21,6 +21,7 @@ fn hc_make_turn(
+   let events = match ev_r { Ok(m) => m; Err(e) => panic(e) }
+   let stop = host_runtime::CancelToken::new()
+   let input = RunnerInput::{
++    mark: "",
+     compact: false,
+     resume: "",
+     mcp_url: "",
+diff --git a/pion/station-host/host_sessions/src/infer_run.pion b/pion/station-host/host_sessions/src/infer_run.pion
+index 80d1f4bfb6..d3c2a6edfb 100644
+--- a/pion/station-host/host_sessions/src/infer_run.pion
++++ b/pion/station-host/host_sessions/src/infer_run.pion
+@@ -92,7 +92,7 @@ fn exchange_child(w : World, spec : station_drivers::DriverLaunchSpec, home : St
+     }
+   }
+   let stop = host_runtime::CancelToken::new()
+-  let input = RunnerInput::{compact:false,resume:"",mcp_url:"",credential:"",profile_home:home,model:model,effort:effort,instructions:instructions,skills_dir:None,ws:ws,share:share,data:data,mid_turn_waits:None,key:key,turn:key,inbox:inbox,sessions:sessions,events:events,stop:stop}
++  let input = RunnerInput::{mark: "", compact:false,resume:"",mcp_url:"",credential:"",profile_home:home,model:model,effort:effort,instructions:instructions,skills_dir:None,ws:ws,share:share,data:data,mid_turn_waits:None,key:key,turn:key,inbox:inbox,sessions:sessions,events:events,stop:stop}
+   let finished = AtomicInt::new(0)
+   let timed = AtomicInt::new(0)
+   let told : Channel[(String,String,Bool,String)] = Channel::new(1)
+diff --git a/pion/station-host/host_sessions/src/kept_test.pion b/pion/station-host/host_sessions/src/kept_test.pion
+index c6532a2dd3..39c97769dd 100644
+--- a/pion/station-host/host_sessions/src/kept_test.pion
++++ b/pion/station-host/host_sessions/src/kept_test.pion
+@@ -117,6 +117,7 @@ test "acp live events redact AcpRun secrets in both session reports and live pub
+   let cred_secret = "sk-acp-cred-sentinel-991"
+   let env_secret = "wk-acp-env-sentinel-992"
+   let input = RunnerInput::{
++    mark: "",
+     compact: false,
+     resume: "",
+     mcp_url: "",
+diff --git a/pion/station-host/host_sessions/src/long_chat_parity_test.pion b/pion/station-host/host_sessions/src/long_chat_parity_test.pion
+index 8e95de1232..b4e52d1b5e 100644
+--- a/pion/station-host/host_sessions/src/long_chat_parity_test.pion
++++ b/pion/station-host/host_sessions/src/long_chat_parity_test.pion
+@@ -28,6 +28,7 @@ test "parity(long-chat): Codex contextCompaction item/completed dispatches Reque
+   let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+   let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
+   let input = RunnerInput::{
++    mark: "",
+     compact: false, data: "/tmp/lc-codex", mid_turn_waits: None, profile_home: "", mcp_url: "", credential: "",
+     model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "",
+     sessions: sessions, inbox: inbox, events: events,
+diff --git a/pion/station-host/host_sessions/src/open_stuck_runner_parity_test.pion b/pion/station-host/host_sessions/src/open_stuck_runner_parity_test.pion
+index b7c9a846df..e66feafa3f 100644
+--- a/pion/station-host/host_sessions/src/open_stuck_runner_parity_test.pion
++++ b/pion/station-host/host_sessions/src/open_stuck_runner_parity_test.pion
+@@ -316,6 +316,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
+     let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+     let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
+     RunnerInput::{
++      mark: "",
+       compact: false,
+       data: dir, mid_turn_waits: None,
+       profile_home: dir,
+diff --git a/pion/station-host/host_sessions/src/pending_turns.pion b/pion/station-host/host_sessions/src/pending_turns.pion
+index fc16fa37f9..036150371d 100644
+--- a/pion/station-host/host_sessions/src/pending_turns.pion
++++ b/pion/station-host/host_sessions/src/pending_turns.pion
+@@ -1116,7 +1116,7 @@ fn deliver_pending_with(
+     match running {
+       Some(r) => {
+         cancel_waiting(owner, key)
+-        if r.send_batch(prompt, now_ms) {
++        if r.send_batch(prompt, now_ms, mark=if r.queue.exact { written_mark(r.turn, Some(pending)) } else { "" }) {
+           owner.failover.spans.sends.given(key, r.turn, rt, batch.deliveries, true)
+           r.clear_steer_written()
+           r.pending = Some(pending)
+@@ -1289,7 +1289,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
+       owner.failover.spans.sends.given(key, turn, text_column(row, "runtime"), batch.deliveries, false, opening=owner.failover.spans.opens.contains(key))
+       if thawing.is_some() { consume_restore_error(key) }
+       let failure = [TurnFailKind::Other]
+-      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~) }) {
++      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~, begins=Some(pending)) }) {
+         Err(err) => {
+           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
+           if thawing.is_none() {
+diff --git a/pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion b/pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion
+index 06eb3a73f3..b35f454c4f 100644
+--- a/pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion
++++ b/pion/station-host/host_sessions/src/platform_cloud_disk_parity_test.pion
+@@ -302,7 +302,7 @@ test "parity(platform-cloud-disk-main-thread): RunnerCopies cold/hot/repair/dll,
+   let run_win = Running::{ queue: steer_queue(), progress_post: false, progress_seq: 0L, pending: None, tried: ["p"], profile: "p", prompt: "hi", steerable: false, stop: stop_tok, turn: "t-win-1", input: steer_mb, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: 0L, trigger_ts: "", opening: true, direct_ack: 0, compact: false }
+   stop_owner.active.set("s-win", run_win)
+   let spec_win = station_drivers::DriverLaunchSpec::{ runtime: station_drivers::RuntimeKind::Claude, program: "claude", args: [], env: [], cwd: stop_dir, bridge_script: None, mcp_config_json: None, settings_json: None, setup_json: None, patch_yaml: None, opening_meta_json: None, rules_dir: None, silent_subagents_enabled: false, pty_mode: false, no_local_tools: false, codex_turn_tier: None }
+-  let inp_win = RunnerInput::{ compact: false, data: stop_dir, mid_turn_waits: Some(stop_owner.retries.mid_waits), profile_home: "", mcp_url: "", credential: "", model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "", sessions: stop_owner.box, inbox: steer_mb, events: stop_owner.events, key: "s-win", turn: "t-win-1", stop: stop_tok }
++  let inp_win = RunnerInput::{ mark: "", compact: false, data: stop_dir, mid_turn_waits: Some(stop_owner.retries.mid_waits), profile_home: "", mcp_url: "", credential: "", model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "", sessions: stop_owner.box, inbox: steer_mb, events: stop_owner.events, key: "s-win", turn: "t-win-1", stop: stop_tok }
+   stop_owner.failover.deferred_runner_launches.set("s-win", DeferredRunnerLaunch::{ row: Map::new(), key: "s-win", turn: "t-win-1", profile_id: "p", spec: spec_win, input: inp_win, prompt: "hi", run: run_win, steer: steer_mb, stop: stop_tok, afresh_note: None, read_back: false, pending_long: false, bin: None, mcp_mounts: [] })
+   let stop_jobs = station_jobs::JobManager::new(stop_dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+   // Mailbox is 100% full; production `stop_session_at` succeeds without needing mailbox capacity:
+diff --git a/pion/station-host/host_sessions/src/r2_top_level_parity_test.pion b/pion/station-host/host_sessions/src/r2_top_level_parity_test.pion
+index f8a1f07754..98b665ecc8 100644
+--- a/pion/station-host/host_sessions/src/r2_top_level_parity_test.pion
++++ b/pion/station-host/host_sessions/src/r2_top_level_parity_test.pion
+@@ -215,6 +215,7 @@ test "R2 top-level: actor_handle_ended_with 402 15s->30s->failover, auth recheck
+     ready: true, waits: CodexWaits::new(),
+   }
+   let cx_input = RunnerInput::{
++    mark: "",
+     compact: false, data: dir, mid_turn_waits: None, profile_home: dir + "/homes/cx1", mcp_url: "http://127.0.0.1:0/mcp",
+     credential: "tok", model: "gpt-6.2-astra", effort: "", instructions: "", skills_dir: None, ws: "", share: None, resume: "",
+     sessions: owner.box, inbox: cx_inbox, events: owner.events, key: "s-cx", turn: "tcx-1",
+diff --git a/pion/station-host/host_sessions/src/request_name.pion b/pion/station-host/host_sessions/src/request_name.pion
+index 424e2124d1..f583b4cf8d 100644
+--- a/pion/station-host/host_sessions/src/request_name.pion
++++ b/pion/station-host/host_sessions/src/request_name.pion
+@@ -107,6 +107,7 @@ fn request_name(req : Request) -> String {
+     Request::LostEnded(_, _, _, _, _) => "LostEnded"
+     Request::AccountClosed(_, _) => "AccountClosed"
+     Request::SteerReceipt(_, _, _, _) => "SteerReceipt"
++    Request::WrittenMarks(_, _, _, _) => "WrittenMarks"
+     Request::Written(_, _) => "Written"
+     Request::WordsOut(_, _) => "WordsOut"
+     Request::TurnGone(_, _) => "TurnGone"
+diff --git a/pion/station-host/host_sessions/src/routes.pion b/pion/station-host/host_sessions/src/routes.pion
+index f204dde079..888f9dfc1d 100644
+--- a/pion/station-host/host_sessions/src/routes.pion
++++ b/pion/station-host/host_sessions/src/routes.pion
+@@ -247,6 +247,9 @@ pub enum Request {
+   LostEnded(String,String,String,Option[String],TurnFailKind)
+   AccountClosed(String,Int)
+   SteerReceipt(String, String, Int, BatchReceipt)
++  // What the runner of a turn taken up says it was written: its key, turn, the marks
++  // (a JSON array), told once noted (written_marks.pion).
++  WrittenMarks(String, String, String, Channel[Bool])
+   Written(String,String)
+   // Its words written and its agent gone before it answered them: given, perhaps to nobody (unread_words.pion).
+   WordsOut(String,String)
+diff --git a/pion/station-host/host_sessions/src/runner.pion b/pion/station-host/host_sessions/src/runner.pion
+index 4bef04ad39..8a813c42d6 100644
+--- a/pion/station-host/host_sessions/src/runner.pion
++++ b/pion/station-host/host_sessions/src/runner.pion
+@@ -13,6 +13,8 @@ import "crypto"
+ import "station_sys"
+ 
+ struct RunnerInput {
++  // What its runner is to name the turn's prompt by, "" for nothing (written_marks.pion).
++  mark : String
+   compact : Bool
+   resume : String
+   mcp_url : String
+@@ -293,22 +295,25 @@ fn claude_tools_lost(raw : String, kind : String, calls : Array[Array[Int]]) ->
+ // A turn's output read to its result. `prompt` "" for a turn already under way on a runner taken up (adopt_turn.pion):
+ // nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
+ // of stdout were taken in, whole lines alone, through the result only. Later lines stay on the scanner.
+-fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], tasks : Option[ClaudeTasks] = None, backgrounds : () -> Bool = fn() -> Bool { false }) -> Result[Unit,String] {
+-  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, scanner, consumed, fail_kind=fail_kind, tasks=tasks, backgrounds=backgrounds)
++fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], tasks : Option[ClaudeTasks] = None, backgrounds : () -> Bool = fn() -> Bool { false }, marks : (String) -> Unit = fn(_ : String) -> Unit { () }) -> Result[Unit,String] {
++  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, scanner, consumed, fail_kind=fail_kind, tasks=tasks, backgrounds=backgrounds, marks=marks)
+ }
+ 
+ // How long a process that ended its reply may be silent before a message in its queue is taken as not read. It takes one
+ // up in tens of milliseconds.
+ let CARRIED_STEER_MS : Int64 = 30000L
+ 
+-fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None, tasks : Option[ClaudeTasks] = None, backgrounds : () -> Bool = fn() -> Bool { false }, now_ms : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L }) -> Result[Unit,String] {
++fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None, tasks : Option[ClaudeTasks] = None, backgrounds : () -> Bool = fn() -> Bool { false }, now_ms : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L }, marks : (String) -> Unit = fn(_ : String) -> Unit { () }) -> Result[Unit,String] {
+   if prompt != "" {
++    marks(input.mark)
+     write(prompt)?
+     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
+   }
+   // A requesting status also accompanies the initial prompt and tool results.
+   // Only a successful steer write gives the next such status a Read to report.
+   let mut awaiting_upto = -1
++  // It is what the turn began with, written by the station before: nothing else was under way, so any reply answers it.
++  let mut answered = false
+   // When Claude Code was last heard since a reply that ended with such a steer not read yet: the message is in its own
+   // queue by then, and it takes it up by itself at once, so the turn goes on with it. Ended here, the message would be
+   // given again (read twice) and a state said on it wiped as the second copy is read.
+@@ -346,10 +351,12 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
+         Some(raw) => {
+           let (seq, line) = unpack_steer(raw)
+           // (written by the station before this one: written_steers.pion)
+-          if line == "" { awaiting_upto = seq; continue }
++          if line == "" { awaiting_upto = seq; answered = steer_mark(raw) == STEER_FIRST; continue }
+           moving = seq > 0 && backgrounds()
+           if moving { moves += 1; write(background_request(input.turn, moves))? }
++          marks(steer_mark(raw))
+           write(line)?
++          answered = false
+           if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
+           awaiting_upto = seq
+           if carried_ms >= 0L { carried_ms = now_ms() }
+@@ -472,7 +479,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
+           if !input.report(Request::RuntimeId(input.key,input.turn,id)) { scanner.flush_ack(consumed); return Err("station stopped") }
+           session_id = id
+         }
+-        if awaiting_upto >= 0 && kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
++        if awaiting_upto >= 0 && ((kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting") || (answered && (kind == "assistant" || kind == "stream_event" || kind == "result"))) {
+           let upto = awaiting_upto
+           awaiting_upto = -1
+           carried_ms = -1L
+diff --git a/pion/station-host/host_sessions/src/runner_socket.pion b/pion/station-host/host_sessions/src/runner_socket.pion
+index 487d3b339b..3e3d8b9cc8 100644
+--- a/pion/station-host/host_sessions/src/runner_socket.pion
++++ b/pion/station-host/host_sessions/src/runner_socket.pion
+@@ -33,6 +33,11 @@ struct RunnerSocket {
+   // Its runner keeps nothing more of what the agent says (its error `RUNNER_KEEPS_NOTHING`): the agent goes on unheard,
+   // and stops at its next write once its pipe is full.
+   mut unheard : Bool
++  // What the next line written is named by (written_marks.pion), "" for nothing; whether the runner answered the attach,
++  // and what it said it was written before (a JSON array, "" for nothing).
++  mut mark : String
++  mut told : Bool
++  mut marks : String
+   // How its connection last failed (None: it did not, or a line has gone since).
+   mut broke : Option[RunnerBreak]
+ }
+@@ -128,7 +133,7 @@ struct RunnerLinked {
+ fn RunnerLinked::open(self : RunnerLinked, w : World) -> Result[RunnerSocket,String] {
+   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,self.stop)
+   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,self.fd); if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }; return Err(e) } }
+-  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,broke:None}
++  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",broke:None}
+   if !reactor.add(w,self.fd,1,net::EV_READ) { let _ = link.close(w); return Err(RUNNER_NOT_ATTACHED) }
+   Ok(link)
+ }
+@@ -222,10 +227,12 @@ fn RunnerSocket::frame(self : RunnerSocket, w : World, raw : Bytes) -> Result[Un
+   if frame.op == "exit" { self.queue.push(Exited(runner_exit_detail(raw_str))); return Ok(()) }
+   // (where it hands stdout on from, and what the station before said it keeps: native/runner `push`)
+   if frame.op == "attached" {
++    self.told = true
+     match base_codec::json_parse(raw.to_string()) {
+       Ok(j) => {
+         match prop(j,"out") { Num(n,_) if n >= 0.0 && self.out_from < 0L => self.out_from = n.to_int64(); _ => () }
+         match prop(j,"keep") { Num(n,_) if n >= 0.0 => self.kept = n.to_int64(); _ => () }
++        match prop(j,"marks") { Arr(said) if said.length() > 0 => self.marks = base_codec::json_stringify(prop(j,"marks")); _ => () }
+       }
+       Err(_) => ()
+     }
+@@ -256,22 +263,37 @@ fn RunnerSocket::frame(self : RunnerSocket, w : World, raw : Bytes) -> Result[Un
+ 
+ fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,String] {
+   while self.queue.is_empty() {
+-    for ev in self.reactor.wait(w,50)? {
+-      match ev {
+-        Cancelled => return Err("agent stopped")
+-        Timeout => return Ok(Idle)
+-        Source(_,_) => {
+-          let buf = StringBuilder::new()
+-          let n = tcp_read_nb(w,self.fd,buf,65536)
+-          if n==net::IO_AGAIN { continue }
+-          if n<=0 { self.broke = Some(RunnerBreak::{unsent:false,cut:false,late:false}); return Ok(Closed) }
+-          for line in self.parts.lines(buf.to_string().to_bytes()) { self.frame(w,line)? }
+-          if self.parts.size>1048576 { return Err("oversized runner frame") }
+-        }
++    match self.take_in(w)? { Some(out) => return Ok(out); None => () }
++  }
++  match self.queue.pop() { Some(first) => Ok(first); None => Ok(Idle) }
++}
++
++// Read till the runner answered the attach, `ms` at most: one that hands output on before says no more.
++fn RunnerSocket::attach_told(self : RunnerSocket, w : World, ms : Int64) -> Result[Unit,String] {
++  let until = clock_monotonic_us() / 1000L + ms
++  while !self.told && self.queue.is_empty() && clock_monotonic_us() / 1000L < until {
++    if self.take_in(w)? is Some(Closed) { break }
++  }
++  Ok(())
++}
++
++// What comes next from the runner put in `queue`. Idle or Closed where nothing came.
++fn RunnerSocket::take_in(self : RunnerSocket, w : World) -> Result[Option[AgentOutput],String] {
++  for ev in self.reactor.wait(w,50)? {
++    match ev {
++      Cancelled => return Err("agent stopped")
++      Timeout => return Ok(Some(Idle))
++      Source(_,_) => {
++        let buf = StringBuilder::new()
++        let n = tcp_read_nb(w,self.fd,buf,65536)
++        if n==net::IO_AGAIN { continue }
++        if n<=0 { self.broke = Some(RunnerBreak::{unsent:false,cut:false,late:false}); return Ok(Some(Closed)) }
++        for line in self.parts.lines(buf.to_string().to_bytes()) { self.frame(w,line)? }
++        if self.parts.size>1048576 { return Err("oversized runner frame") }
+       }
+     }
+   }
+-  match self.queue.pop() { Some(first) => Ok(first); None => Ok(Idle) }
++  Ok(None)
+ }
+ 
+ // Read on until `stop` is cancelled, in place of what it was opened with.
+diff --git a/pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion b/pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion
+index 1e0f2a9815..c83610c2f6 100644
+--- a/pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion
++++ b/pion/station-host/host_sessions/src/runtime_drivers_live_parity_test.pion
+@@ -169,6 +169,7 @@ fn rdl_make_input(
+   let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
+   let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
+   let input = RunnerInput::{
++    mark: "",
+     compact: compact,
+     resume: resume,
+     mcp_url: "http://127.0.0.1:9/mcp",
+diff --git a/pion/station-host/host_sessions/src/session_context.pion b/pion/station-host/host_sessions/src/session_context.pion
+index 8a43030459..a3d1a2c994 100644
+--- a/pion/station-host/host_sessions/src/session_context.pion
++++ b/pion/station-host/host_sessions/src/session_context.pion
+@@ -673,7 +673,7 @@ fn warm_now(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, key : Stri
+   let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,owner.site_instructions,row,lent,served_endpoint=model_server_endpoint_for_session(owner,key),mcp_servers=mcp_mounts,lent_renews=renews,plugin_tools=claude_plugins_mounted(db,owner,row),console_only=is_console_only_mode(owner.borrow.share))?
+   let inbox : host_runtime::Mailbox[String] = host_runtime::Mailbox::new(4)?
+   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
+-  let input = RunnerInput::{compact:false,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}
++  let input = RunnerInput::{mark: "", compact:false,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:text_column(row,"runtime_session_id"),sessions:owner.box,inbox:inbox,events:owner.events,key:key,turn:"",stop:host_runtime::CancelToken::new()}
+   match warm_start(w,s,owner,row,bin,spec,false,WarmTurn::{mar: if spec.runtime is Mar { spec.setup_json } else { None }, input:input,prompt:"",warm_only:true},mcp_mounts=mcp_mounts,left_only~) {
+     Err(e) => { inbox.release(w); Err(e) }
+     Ok(_) => {
+diff --git a/pion/station-host/host_sessions/src/slack_stop_live_test.pion b/pion/station-host/host_sessions/src/slack_stop_live_test.pion
+index 8d62f54002..7a389cf5bb 100644
+--- a/pion/station-host/host_sessions/src/slack_stop_live_test.pion
++++ b/pion/station-host/host_sessions/src/slack_stop_live_test.pion
+@@ -260,6 +260,7 @@ fn ssl_mk_runner_input(key : String, turn : String, inbox : host_runtime::Mailbo
+   let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+   let ev = match ev_r { Ok(m) => m; Err(e) => panic(e) }
+   RunnerInput::{
++    mark: "",
+     compact: false,
+     resume: "",
+     mcp_url: "",
+diff --git a/pion/station-host/host_sessions/src/stop_window_test.pion b/pion/station-host/host_sessions/src/stop_window_test.pion
+index 8b0e9fe533..02b60720e4 100644
+--- a/pion/station-host/host_sessions/src/stop_window_test.pion
++++ b/pion/station-host/host_sessions/src/stop_window_test.pion
+@@ -415,7 +415,7 @@ test "stop window: what waits for a login, a loan or a check of its account is t
+   owner.borrow.slot_capped.set("loan", SlotDenial::{ profile: "cc", at: 100L, answer: base_codec::json_null() })
+   owner.failover.auth_recheck_waiters.set("cc", [SuspendedAuthTurn::{ key: "check", run: hr_mk_running("t-check", 3L, None, opening=false), error_msg: "401 revoked", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 1L }])
+   owner.active["login"].opening = true
+-  owner.failover.login_starts.set("login", LoginStart::{ row: Map::new(), key: "login", turn: "t-login", given: "", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: Map::new(), prompt: "", pending_long: false })
++  owner.failover.login_starts.set("login", LoginStart::{ row: Map::new(), key: "login", turn: "t-login", given: "", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: Map::new(), prompt: "", pending_long: false, mark: "" })
+   owner.failover.login_starts["login"].row.set("profile", base_codec::json_str("cc"))
+   let due = 100L + SLOT_CAPPED_TTL_MS + AUTH_RECHECK_WAIT_MAX_MS
+   debug_assert(borrowed_cap_delay(owner, due) == 0L && auth_recheck_delay(owner, due) == 0L, "due")
+diff --git a/pion/station-host/host_sessions/src/turns.pion b/pion/station-host/host_sessions/src/turns.pion
+index e125975481..c596559970 100644
+--- a/pion/station-host/host_sessions/src/turns.pion
++++ b/pion/station-host/host_sessions/src/turns.pion
+@@ -74,7 +74,7 @@ fn Running::can_steer_now(self : Running) -> Bool {
+ }
+ 
+ fn Running::can_send_batch(self : Running) -> Bool {
+-  self.steerable && !self.opening && self.pending.is_none() && (!self.unread || (self.queue.enabled && self.queue.written.length() > 0)) && !self.direct_in_flight()
++  self.steerable && !self.opening && !self.queue.asking && self.pending.is_none() && (!self.unread || (self.queue.enabled && self.queue.written.length() > 0)) && !self.direct_in_flight()
+ }
+ 
+ fn Running::steer_direct(self : Running, line : String, now_ms : Int64, try_only~ : Bool = false) -> Bool {
+@@ -532,7 +532,7 @@ fn Running::steer(self : Running, line : String, now_ms : Int64) -> Bool { self.
+ 
+ fn Running::try_steer(self : Running, line : String, now_ms : Int64) -> Bool { self.input.try_send(inbound_timed_line(line, now_ms)) }
+ 
+-fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
++fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = [], begins~ : Option[PendingInput] = None) -> Result[Unit,String] {
+   let profile_id = text_column(row,"profile")
+   disarm_waiting(owner, key)
+   // (a conversation begun anew after its context was cleared or its runtime/profile changed is told so first: session_context.pion)
+@@ -543,7 +543,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
+   let pending_long = !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key)
+   owner.borrow.take_slot(key,profile_id)?
+   if !compact { note_overage_credits(Some(w), db, owner, key, profile_id, owner.wall_ms(w)) }
+-  let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long }, preplanned, None, login=login, failure~)
++  let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long, mark: written_mark(turn, begins, first=true) }, preplanned, None, login=login, failure~)
+   if started.is_err() { owner.release_slot(key) }
+   started
+ }
+@@ -620,7 +620,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
+   let made = Running::{queue: steer_queue(text_column(row, "runtime")),progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
+   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
+   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
+-  let input = RunnerInput::{compact:compact,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
++  let input = RunnerInput::{mark:st.mark,compact:compact,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
+   match owner.hooks {
+     Some(h) => match h.runner_launches {
+       Some(launch_ch) => {
+@@ -1266,7 +1266,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
+       return Err((500, err))
+     }
+   }
+-  match start_runner(w, s, e, db, owner, active_srow, key, turn_id, user_line(words), false, preplanned=Some(planned), failure~, cmft_prepared=cmft_prep) {
++  match start_runner(w, s, e, db, owner, active_srow, key, turn_id, user_line(words), false, preplanned=Some(planned), failure~, cmft_prepared=cmft_prep, begins=pending) {
+     Err(err) => {
+       let now = owner.wall_ms(w)
+       let _ = e.store("setRunning", [target, base_codec::json_bool(false)])
+diff --git a/pion/station-host/host_sessions/src/unheard_agent_test.pion b/pion/station-host/host_sessions/src/unheard_agent_test.pion
+index 432b65d650..f7b3e890a9 100644
+--- a/pion/station-host/host_sessions/src/unheard_agent_test.pion
++++ b/pion/station-host/host_sessions/src/unheard_agent_test.pion
+@@ -11,7 +11,7 @@ import "station_sys"
+ fn unheard_link(w : World) -> RunnerSocket {
+   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
+   let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+-  RunnerSocket::{pid:0,exit_handle:-1,fd:-1,reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,broke:None}
++  RunnerSocket::{pid:0,exit_handle:-1,fd:-1,reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",broke:None}
+ }
+ 
+ test "unheard: a runner that stopped keeping its agent's output is told by its error frame" (w : World) {
+diff --git a/pion/station-host/host_sessions/src/warm_agents.pion b/pion/station-host/host_sessions/src/warm_agents.pion
+index 0a94b9765d..1e93127970 100644
+--- a/pion/station-host/host_sessions/src/warm_agents.pion
++++ b/pion/station-host/host_sessions/src/warm_agents.pion
+@@ -167,14 +167,14 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
+     }
+     _ => {
+       let id = if taken { env_value(env,"STILLFAIL_RUNTIME_SESSION_ID") } else { spec.env_var("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or("") }
+-      Ok(claude_agent(w,io,spec.env_var("CLAUDE_CODE_OAUTH_TOKEN"),known,id,resume_lost=resume_lost,profile_id=profile_id,runner=runner,snap=if taken { snap } else { "" },expires~))
++      Ok(claude_agent(w,io,spec.env_var("CLAUDE_CODE_OAUTH_TOKEN"),known,id,resume_lost=resume_lost,profile_id=profile_id,runner=runner,snap=if taken { snap } else { "" },expires~,marks=fn(m : String) -> Unit { link.mark = m }))
+     }
+   }
+ }
+ 
+ // Claude Code on `io`, holding `token` (`known`: as far as this station knows: runner.pion `ActiveCredential`); its
+ // prompt is written as its turn starts, so it may be left at any time except until its `resume_lost` note has been written.
+-fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String, profile_id~ : String, resume_lost~ : Bool = false, runner~ : String = "", snap~ : String = "", expires~ : Option[Int64] = None) -> WarmAgent {
++fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String, profile_id~ : String, resume_lost~ : Bool = false, runner~ : String = "", snap~ : String = "", expires~ : Option[Int64] = None, marks~ : (String) -> Unit = fn(_ : String) -> Unit { () }) -> WarmAgent {
+   let credential = ActiveCredential::{token:token,known:known}
+   let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
+   let pending_resume_lost : Array[Bool] = [resume_lost]
+@@ -207,7 +207,7 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
+       } else {
+         io.write
+       }
+-      let result = stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk,tasks=Some(tasks),backgrounds=fn() -> Bool { message_first(w,t.input.data,profile_id) })
++      let result = stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk,tasks=Some(tasks),backgrounds=fn() -> Bool { message_first(w,t.input.data,profile_id) },marks=marks)
+       if result.is_ok() { tasks.turn.busy = false; tasks.turn.compacting = None }
+       result
+     },
+diff --git a/pion/station-host/host_sessions/src/warm_agents_test.pion b/pion/station-host/host_sessions/src/warm_agents_test.pion
+index 014c00a600..c6ea4398b0 100644
+--- a/pion/station-host/host_sessions/src/warm_agents_test.pion
++++ b/pion/station-host/host_sessions/src/warm_agents_test.pion
+@@ -49,7 +49,7 @@ fn warm_input(prompt_of : String) -> RunnerInput {
+   let inbox = match made_inbox { Ok(m) => m; Err(e) => panic(e) }
+   let sessions = match made_sessions { Ok(m) => m; Err(e) => panic(e) }
+   let events = match made_events { Ok(m) => m; Err(e) => panic(e) }
+-  RunnerInput::{ compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, data: "", mid_turn_waits: None, key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
++  RunnerInput::{ mark: "", compact: false, resume: prompt_of, mcp_url: "http://127.0.0.1:1/mcp", credential: "", profile_home: "", model: "", effort: "", instructions: "", skills_dir: None, ws: "", share: None, data: "", mid_turn_waits: None, key: "chat:k", turn: "t-1", inbox: inbox, sessions: sessions, events: events, stop: host_runtime::CancelToken::new() }
+ }
+ 
+ fn warm_spec(kind : station_drivers::RuntimeKind) -> station_drivers::DriverLaunchSpec {
+diff --git a/pion/station-host/host_sessions/src/written_marks.pion b/pion/station-host/host_sessions/src/written_marks.pion
+new file mode 100644
+index 0000000000..0a511ae374
+--- /dev/null
++++ b/pion/station-host/host_sessions/src/written_marks.pion
+@@ -0,0 +1,74 @@
++import "base_codec"
++import "host_runtime"
++import "sql_db"
++
++// What was written to a Claude Code just before the station went, the station not having noted it: its runner names the
++// writes it took (`attached`'s `marks`, pion/runner), each by the turn and the messages in it as said here, so the next
++// station neither writes them a second time nor takes them for read. They go among those its process holds unread
++// (written_steers.pion): delivered as it reads them, given again if it ends first. Where anything is unsure (a runner from
++// before, one that does not answer, a mark let go of) nothing is held back, and the messages are given again.
++
++// How long a runner taken up is waited on to say what it took, and then the sessions actor to note it.
++let MARKS_TOLD_MS : Int64 = 5000L
++
++let MARKS_NOTED_MS : Int64 = 10000L
++
++// What the write of `p` into `turn` is named: `{"turn","first","refs":[[kind,thread,n]…]}`, `first` where the turn begins
++// with it. "": nothing in it to give again.
++fn written_mark(turn : String, p : Option[PendingInput], first~ : Bool = false) -> String {
++  let refs = match p { Some(v) => written_refs(v); None => [] }
++  if refs.length() == 0 { return "" }
++  let items : Array[base_codec::Json] = []
++  for r in refs { items.push(base_codec::json_arr([base_codec::json_int(r.0), r.1, r.2])) }
++  base_codec::json_stringify(base_codec::json_obj([("turn", base_codec::json_str(turn)), ("first", base_codec::json_bool(first)), ("refs", base_codec::json_arr(items))]))
++}
++
++// What `marks` say `turn` was written, and whether it was no more than what the turn begins with.
++fn written_marked(marks : String, turn : String) -> (PendingInput, Bool) {
++  let deliveries : Array[InputMark] = []
++  let choices : Array[Map[String, base_codec::Json]] = []
++  let mut first = false
++  let said = match base_codec::json_parse(marks) { Ok(Arr(ms)) => ms; _ => [] }
++  for m in said {
++    let mark = match m { Str(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => continue }; _ => continue }
++    if field(mark, "turn") != turn { continue }
++    first = prop(mark, "first") is Bool(true)
++    let refs = match prop(mark, "refs") { Arr(xs) => xs; _ => [] }
++    for r in refs {
++      let at = match r { Arr(xs) if xs.length() == 3 => xs; _ => continue }
++      match at[0] {
++        Num(kind, _) if kind == 2.0 => { let c : Map[String, base_codec::Json] = Map::new(); c.set("thread", at[1]); c.set("n", at[2]); choices.push(c) }
++        Num(kind, _) if kind == 0.0 || kind == 1.0 => deliveries.push(InputMark::{ letter: kind == 1.0, thread: at[1], n: at[2] })
++        _ => ()
++      }
++    }
++  }
++  (PendingInput::{ deliveries, notices_upto: 0L, choices, widgets: [], moved: false, newest: "" }, first)
++}
++
++// Before a turn taken up is read on, on its thread: what its runner took, noted by the sessions actor first, so the read
++// of it is not missed. The actor writes the turn nothing till it was told (`SteerQueue::asking`).
++fn written_marks_ask(w : World, link : RunnerSocket, input : RunnerInput, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken) -> Result[Unit, String] {
++  link.attach_told(w, MARKS_TOLD_MS)?
++  let noted : Channel[Bool] = Channel::new(1)
++  if !input.report(Request::WrittenMarks(input.key, input.turn, link.marks, noted)) { return Err("station stopped") }
++  if link.marks == "" { return Ok(()) }
++  let until = clock_monotonic_us() / 1000L + MARKS_NOTED_MS
++  while clock_monotonic_us() / 1000L < until && !host_runtime::cancelled(stop) && !host_runtime::cancelled(leave) {
++    if !(noted.recv_timeout(100L) is Ok(None)) { break }
++  }
++  Ok(())
++}
++
++// On the sessions actor: those of `marks` its turn has yet to be known to have read are in flight in it. Answers whether
++// something else waits to be given to it now.
++fn written_marks_told(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, marks : String, log_err : (String) -> Unit) -> Bool {
++  let run = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return false }
++  run.queue.asking = false
++  if run.queue.exact && !run.compact {
++    let (p, first) = written_marked(marks, turn)
++    let kept = match written_steers_keep(db, key, turn, p) { Ok(_) => written_steers_taken_up(db, key, run, run.input, first~); Err(e) => Err(e) }
++    if let Err(e) = kept { log_err("messages its runner took not noted: " + e.message) }
++  }
++  should_deliver_after_turn_ack(db, owner, key, run)
++}
+diff --git a/pion/station-host/host_sessions/src/written_marks_test.pion b/pion/station-host/host_sessions/src/written_marks_test.pion
+new file mode 100644
+index 0000000000..73a6b09ad2
+--- /dev/null
++++ b/pion/station-host/host_sessions/src/written_marks_test.pion
+@@ -0,0 +1,224 @@
++// What a runner says it was written, taken up by the station after one that went without noting it.
++
++import "base_codec"
++import "host_runtime"
++import "host_upkeep"
++import "sql_db"
++import "station_drivers"
++import "station_sys"
++
++fn wm_marks(marks : Array[String]) -> String {
++  let items : Array[base_codec::Json] = []
++  for m in marks { items.push(base_codec::json_str(m)) }
++  base_codec::json_stringify(base_codec::json_arr(items))
++}
++
++fn wm_log(why : String) -> Unit { panic(why) }
++
++fn wm_taken(run : Running) -> String { match run.input.try_recv() { Ok(Some(line)) => line; _ => "" } }
++
++// The next station on the same process, before its runner said what it took: nothing is written to it.
++fn wm_next(dir : String, db : sql_db::Db) -> (TurnOwner, Running) {
++  let next = wt_test_owner(dir)
++  let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
++  run.queue.asking = true
++  debug_assert(written_steers_taken_up(db, WS_KEY, run, run.input).is_ok())
++  next.active.set(WS_KEY, run)
++  written_steers_left(db, next, wm_log)
++  let _ = wm_taken(run)
++  debug_assert(pt_deliver(db, next, WS_KEY, [], [], 2300L).is_ok() && wm_taken(run) == "", "nothing is written till its runner was asked")
++  (next, run)
++}
++
++fn wm_mark(letter : Bool, run : Running, first~ : Bool = false) -> String {
++  let mark = written_mark("t", run.pending, first~)
++  debug_assert(mark.contains("\"refs\":[[" + (if letter { "1" } else { "0" }) + ","), "named: " + mark)
++  mark
++}
++
++test "written marks: a mark says the turn, its messages, and whether the turn began with them" {
++  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(3), n: base_codec::json_int(4) }, InputMark::{ letter: true, thread: base_codec::json_int(5), n: base_codec::json_int(6) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
++  let marks = wm_marks([written_mark("t0", Some(p)), written_mark("t", Some(p), first=true), "not one of ours"])
++  let (mine, first) = written_marked(marks, "t")
++  debug_assert(first && base_codec::json_stringify(written_marks_refs(mine)) == "[[0,3,4],[1,5,6]]", "those of the turn, once")
++  debug_assert(written_marked(marks, "t0") is (q, false) && q.deliveries.length() == 2, "a later one in the turn is no first")
++  for none in ["", "[]", "{", wm_marks([]), "[1,null]", wm_marks(["{\"turn\":\"t\",\"refs\":[[0,1],7,[9,1,1]]}"])] {
++    let (p, first) = written_marked(none, "t")
++    debug_assert(p.deliveries.length() == 0 && !first, "nothing is held back for: " + none)
++  }
++  debug_assert(written_mark("t", None) == "" && unpack_steer("seq:7 " + written_mark("t", Some(p)) + "\nhi") == (7, "hi") && unpack_steer("seq:7\na b") == (7, "a b"))
++  debug_assert(steer_mark("seq:7 {\"a\"}\nhi") == "{\"a\"}" && steer_mark("seq:7\na b") == "" && steer_mark("a b\n") == "", "the mark alone")
++}
++
++fn written_marks_refs(p : PendingInput) -> base_codec::Json {
++  let out : Array[base_codec::Json] = []
++  for r in written_refs(p) { out.push(base_codec::json_arr([base_codec::json_int(r.0), r.1, r.2])) }
++  base_codec::json_arr(out)
++}
++
++test "written marks: written as the station went and not noted, a message is not written again, and is delivered once read" (w : World) {
++  station_sys::set_world(w)
++  for letter in [false, true] {
++    for first in [false, true] {
++      let (dir, db, _, old) = ws_written("marks-read", letter~, told=false)
++      let marks = wm_marks([wm_mark(letter, old, first~)])
++      let (next, run) = wm_next(dir, db)
++      let _ = written_marks_told(db, next, WS_KEY, "t", marks, wm_log)
++      debug_assert(ws_rows(db) == 1L, "kept as its process's")
++      debug_assert(wm_taken(run) == (if first { "seq:1 first\n" } else { "seq:1\n" }), "its runner told to wait for the read")
++      debug_assert(pt_deliver(db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run) == "" && dreg_stamp_of(db, WS_KEY, letter, "unread words") == -1L, "neither written again nor taken as read")
++      debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Through, 2400L).is_ok())
++      debug_assert(dreg_stamp_of(db, WS_KEY, letter, "unread words") == 2400L && ws_rows(db) == 0L && ws_ends(dir, db, next).length() == 0, "read: never given again")
++      ws_close(dir, db)
++    }
++  }
++}
++
++test "written marks: a message its process took and never read is given again, once" (w : World) {
++  station_sys::set_world(w)
++  for first in [false, true] {
++    let (dir, db, _, old) = ws_written("marks-lost", told=false)
++    let marks = wm_marks([wm_mark(false, old, first~)])
++    let (next, _) = wm_next(dir, db)
++    let _ = written_marks_told(db, next, WS_KEY, "t", marks, wm_log)
++    debug_assert(db.exec("UPDATE turns SET declared='final' WHERE id='t'").is_ok())
++    let started = ws_ends(dir, db, next)
++    debug_assert(pt_deliver(db, next, WS_KEY, [], started, 2700L).is_ok() && started.length() == 1 && started[0].contains("unread words"), "given to the next turn once")
++    ws_close(dir, db)
++  }
++}
++
++test "written marks: a runner that says nothing of it, or of another turn, has it given as before" (w : World) {
++  station_sys::set_world(w)
++  for of in ["", "another turn"] {
++    let (dir, db, _, old) = ws_written("marks-none", told=false)
++    let marks = if of == "" { "" } else { wm_marks([written_mark("t0", old.pending)]) }
++    let (next, run) = wm_next(dir, db)
++    debug_assert(written_marks_told(db, next, WS_KEY, "t", marks, wm_log) && ws_rows(db) == 0L, "it waits to be given")
++    debug_assert(pt_deliver(db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run).contains("unread words"), "written to its process")
++    ws_close(dir, db)
++  }
++}
++
++test "written marks: what was read, or handed over as unread, is not taken up a second time" (w : World) {
++  station_sys::set_world(w)
++  let (dir, db, owner, old) = ws_written("marks-known", told=false)
++  let marks = wm_marks([wm_mark(false, old)])
++  debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L).is_ok() && batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Through, 2150L).is_ok())
++  debug_assert(db.exec("UPDATE turns SET declared='waiting' WHERE id='t'").is_ok())
++  let (next, run) = wm_next(dir, db)
++  let _ = written_marks_told(db, next, WS_KEY, "t", marks, wm_log)
++  debug_assert(ws_rows(db) == 0L && wm_taken(run) == "" && run.queue.written.length() == 0 && text_column(dreg_turn_row(db, WS_KEY, "t"), "declared") == "waiting", "read before: nothing of it is under way, the state said on it stands")
++  ws_close(dir, db)
++
++  let (dir, db, owner, _) = ws_written("marks-handed")
++  ws_hand_over(dir, db, owner)
++  let (next, run) = wm_next(dir, db)
++  let _ = written_marks_told(db, next, WS_KEY, "t", marks, wm_log)
++  debug_assert(ws_rows(db) == 1L && wm_taken(run) == "" && run.queue.written.length() == 1, "handed over: under way once")
++  debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Through, 2400L).is_ok() && ws_rows(db) == 0L && dreg_stamp_of(db, WS_KEY, false, "unread words") >= 0L, "delivered as it is read")
++  ws_close(dir, db)
++}
++
++test "written marks: a stop meanwhile lets go of it, and no turn begins with it" (w : World) {
++  station_sys::set_world(w)
++  let (dir, db, _, old) = ws_written("marks-stop", told=false)
++  let marks = wm_marks([wm_mark(false, old)])
++  let (next, _) = wm_next(dir, db)
++  ws_stop(dir, db, next)
++  let _ = written_marks_told(db, next, WS_KEY, "t", marks, wm_log)
++  debug_assert(ws_rows(db) == 0L && ws_ends(dir, db, next).length() == 0)
++  ws_close(dir, db)
++}
++
++// The first reply to what a turn began with says it was read: Claude Code says no more of it.
++test "written marks: what a turn began with is read by its first reply, a later message only as it says so" (w : World) {
++  station_sys::set_world(w)
++  let reply = "{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n"
++  for first in [true, false] {
++    let input = warm_input("")
++    debug_assert(input.inbox.send(if first { "seq:1 first\n" } else { "seq:1\n" }))
++    let receipts = fn() -> Int { let mut n = 0; for req in rdl_drain_requests(input.sessions) { if req is SteerReceipt(_, _, 1, Through) { n += 1 } }; n }
++    let mut i = 0
++    let mut read_by = -1
++    let ok = stream_turn_with(None, "", input, ActiveCredential::{ token: None, known: false }, "", fn(_ : String) -> Result[Unit, String] { panic("written twice") }, fn() -> Result[AgentOutput, String] {
++      i += 1
++      if i == 2 { read_by = receipts() }
++      Ok(Out((if i == 1 { reply } else if i == 2 && !first { CARRIED_READ } else { CARRIED_RESULT }).to_bytes()))
++    }, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {}).is_ok()
++    debug_assert(ok && read_by == (if first { 1 } else { 0 }) && receipts() == (if first { 0 } else { 1 }), "read once, first: " + first.to_string())
++    input.inbox.release(w)
++    input.sessions.release(w)
++    input.events.release(w)
++  }
++}
++
++// A station writes "unread words" to a busy Claude Code through the real runner (`STILLFAIL_RUNNER`) and is gone before
++// it noted that. The next takes the turn up; its process then reads on. What the process read, and what is wrong.
++fn wm_live(w : World, tag : String, marked~ : Bool, first~ : Bool) -> Option[(String, String)] {
++  station_sys::set_world(w)
++  let bin = match rl_runner_bin() { Some(b) => b; None => return None }
++  if station_sys::os_name() == "win32" { return None }
++  let (dir, db, _, old) = ws_written(tag, told=false)
++  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, WS_KEY)
++  let s = Stuck::{ bin: bin, data: dir, runners: station_drivers::runners_dir(dir, "/"), id: id, gate: dir + "/gate" }
++  debug_assert(station_sys::mkdir_p(s.runners) && mkfifo(s.gate.as_cstr(), 384) == 0)
++  let result = "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"session_id\":\"22222222-2222-4222-8222-222222222222\"}\n"
++  let link = wl_start(w, s, "old", true, id, answers=(if first { "{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"role\":\"assistant\",\"content\":[]}}\n" } else { CARRIED_READ }) + result)
++  let pid = link.pid
++  wb_runs_as(s, pid, bgw_spec(dir, "claude-opus-5-5"))
++  if marked { link.mark = wm_mark(false, old, first~) }
++  wl_write(w, link, "unread words")
++  link.leave(w)
++  rs_wait("its socket is let go", fn() -> Bool { host_upkeep::runner_connected(pid) == Some(false) })
++  let owner = wt_test_owner(dir)
++  owner.leave_runner(id, WS_KEY, owner.mono_ms() + 60000L)
++  let wrong : Array[String] = []
++  scope(w, fn(sc : Scope) -> Unit {
++    let handed : Map[String, String] = Map::new()
++    handed.set(WS_KEY, "t")
++    let engine = r2_test_engine(dir, owner.events)
++    adopt_left_turns(w, sc, engine, db, owner, handed, auto_resume_cut_off=true, has_snapshot=true)
++    engine.close()
++    if !owner.active.contains(WS_KEY) { wrong.push("not taken up") }
++    let give = fn(at : Int64) -> Unit { if !pt_deliver(db, owner, WS_KEY, [], [], at).is_ok() { wrong.push("not given") } }
++    give(2300L)
++    while wrong.length() == 0 {
++      let req = match owner.box.recv_timeout(10000L) { Ok(Some(r)) => r; _ => { wrong.push("nothing told"); break } }
++      match followed_taken(owner, Some(req)) {
++        Some(WrittenMarks(key, turn, marks, noted)) => {
++          let _ = written_marks_told(db, owner, key, turn, marks, fn(why : String) -> Unit { wrong.push(why) })
++          let _ = noted.send(true)
++          give(2350L)
++          if marked { wl_opens(w, s) }
++        }
++        Some(SteerReceipt(key, turn, seq, receipt)) => {
++          if batch_receipt(db, owner, key, turn, seq, receipt, 2400L).is_err() { wrong.push("receipt") }
++          // (given again: its process reads on once it has both)
++          if !marked && receipt is Wrote { wl_opens(w, s) }
++        }
++        Some(Ended(_, _, error, _)) => { if error.is_some() { wrong.push("ended: " + error.unwrap_or("")) }; break }
++        _ => ()
++      }
++    }
++    if wrong.length() == 0 && (dreg_stamp_of(db, WS_KEY, false, "unread words") != 2400L || ws_rows(db) != 0L) { wrong.push("read, and not delivered") }
++    if !marked { rs_wait("the second is read", fn() -> Bool { wl_got(s).split("unread words").length() == 3 }) }
++    owner.box.stop()
++    match owner.warm.get(WS_KEY) { Some(r) => host_runtime::cancel(r.stop); None => () }
++  })
++  let got = wl_got(s)
++  rs_wait("ended", fn() -> Bool { s.end_hard().is_ok() })
++  db.close()
++  s.end()
++  Some((got, wrong.join("; ")))
++}
++
++test "written marks live: the process left with a message its station never noted reads it once" (w : World) {
++  for first in [false, true] {
++    match wm_live(w, "wm-live", marked=true, first~) { Some((got, wrong)) => debug_assert(wrong == "" && got == "old unread words", "read [" + got + "] " + wrong); None => () }
++  }
++}
++
++test "written marks live: a runner from before names nothing, and the message is given again rather than lost" (w : World) {
++  match wm_live(w, "wm-before", marked=false, first=false) { Some((got, wrong)) => debug_assert(wrong == "" && got.split("unread words").length() == 3, "read [" + got + "] " + wrong); None => () }
++}
+diff --git a/pion/station-host/host_sessions/src/written_steers.pion b/pion/station-host/host_sessions/src/written_steers.pion
+index 3c63018b80..fcbea44113 100644
+--- a/pion/station-host/host_sessions/src/written_steers.pion
++++ b/pion/station-host/host_sessions/src/written_steers.pion
+@@ -100,19 +100,23 @@ fn written_steers_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::S
+ }
+ 
+ // A turn taken up with its process: what that process holds unread is in flight in it. The empty line tells the runner's
+-// thread to wait for it to be read, with nothing to write.
+-fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer : host_runtime::Mailbox[String]) -> Result[Unit, sql_db::SqlError] {
++// thread to wait for it to be read, with nothing to write. `first`: it is what the turn began with (`STEER_FIRST`).
++let STEER_FIRST : String = "first"
++
++fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer : host_runtime::Mailbox[String], first~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
+   if !run.queue.exact || run.compact || !written_steers_kept(db)? { return Ok(()) }
+   let deliveries : Array[InputMark] = []
+   let choices : Array[Map[String, base_codec::Json]] = []
+   for r in db.all("SELECT kind,thread,n FROM written_steers WHERE session=?1 AND turn=?2", [base_codec::json_str(key), base_codec::json_str(run.turn)])? {
+     let kind = int_column(r, "kind")
++    if in_flight_row(Some(run), r, kind == 1L, choice=kind == 2L) { continue }
+     if kind == 2L { choices.push(r) } else { deliveries.push(InputMark::{ letter: kind == 1L, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") }) }
+   }
+-  if deliveries.length() + choices.length() == 0 || !steer.send("seq:1\n") { return Ok(()) }
+-  run.queue.seq = 1
++  let seq = run.queue.seq + 1
++  if deliveries.length() + choices.length() == 0 || !steer.send("seq:" + seq.to_string() + (if first { " " + STEER_FIRST } else { "" }) + "\n") { return Ok(()) }
++  run.queue.seq = seq
+   if deliveries.length() > 0 { run.queue.said = true }
+-  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries, notices_upto: 0L, choices, widgets: [], moved: false, newest: "" }, text: "" })
++  run.queue.written.push(WrittenInput::{ seq, pending: PendingInput::{ deliveries, notices_upto: 0L, choices, widgets: [], moved: false, newest: "" }, text: "" })
+   run.refresh_unread()
+   Ok(())
+ }
+diff --git a/pion/station-host/host_sessions/src/written_steers_live_test.pion b/pion/station-host/host_sessions/src/written_steers_live_test.pion
+index b6fdd2549a..5bbfcc0c26 100644
+--- a/pion/station-host/host_sessions/src/written_steers_live_test.pion
++++ b/pion/station-host/host_sessions/src/written_steers_live_test.pion
+@@ -12,12 +12,12 @@ import "station_store"
+ import "station_sys"
+ 
+ // A runner whose agent writes down each line it reads, after `who`. `busy`: it reads nothing till `s.gate` is opened, as
+-// one at work. `says`: a line it says before.
+-fn wl_start(w : World, s : Stuck, who : String, busy : Bool, id : String, says~ : String = "") -> RunnerSocket {
++// one at work. `says`: a line it says before. `answers`: what it says to each line it reads.
++fn wl_start(w : World, s : Stuck, who : String, busy : Bool, id : String, says~ : String = "", answers~ : String = "") -> RunnerSocket {
+   let _ = station_sys::unlink(s.data + "/agent")
+   let (argv, options) = s.launch(false, id=Some(id))
+   let said = s.data + "/agent"
+-  argv[argv.length() - 1] = "echo $$ $$ > '" + said + ".new'; mv '" + said + ".new' '" + said + "'; " + (if says != "" { "echo '" + says + "'; " } else { "" }) + (if busy { "read x < '" + s.gate + "'; " } else { "" }) + "while IFS= read -r l; do echo \"" + who + " $l\" >> '" + s.data + "/got'; done"
++  argv[argv.length() - 1] = "echo $$ $$ > '" + said + ".new'; mv '" + said + ".new' '" + said + "'; " + (if says != "" { "echo '" + says + "'; " } else { "" }) + (if busy { "read x < '" + s.gate + "'; " } else { "" }) + "while IFS= read -r l; do echo \"" + who + " $l\" >> '" + s.data + "/got'; " + (if answers != "" { "printf '%s' '" + answers + "'; " } else { "" }) + "done"
+   let (child, outcome) = match runner_spawn_attach(w, "", s.runners, id, argv, options, host_runtime::CancelToken::new(), fn() -> Bool { true }) { Ok(r) => r; Err(e) => panic("spawn: " + e) }
+   let link = match outcome { Attached(l) => l; _ => panic("not attached") }
+   let _ = proc::child_wait(w, child)
+diff --git a/pion/station-host/host_sessions/src/written_steers_test.pion b/pion/station-host/host_sessions/src/written_steers_test.pion
+index f44b6fb94c..d4626af4ff 100644
+--- a/pion/station-host/host_sessions/src/written_steers_test.pion
++++ b/pion/station-host/host_sessions/src/written_steers_test.pion
+@@ -8,6 +8,7 @@ import "station_sys"
+ let WS_KEY : String = "chat:written"
+ 
+ fn ws_rows(db : sql_db::Db) -> Int64 {
++  if written_steers_kept(db) is Ok(false) { return 0L }
+   match db.first("SELECT COUNT(*) AS c FROM written_steers", []) { Ok(Some(r)) => int_column(r, "c"); _ => panic("written_steers not read") }
+ }
+ 
