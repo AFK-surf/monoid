@@ -11,9 +11,23 @@ export interface ServiceAccount {
 }
 
 const TOKEN_URI = "https://oauth2.googleapis.com/token";
+const DEFAULT_TTL_S = 3600;
 
-/** Each account's access token for a scope, by its client_email and the scope. */
-const cached = new Map<string, { token: Promise<string | null>; until: number }>();
+type CacheEntry = { token: Promise<string | null>; until: number };
+
+/** Each account's access token for a scope, keyed by client_email, scope, token_uri, and private_key. */
+const cached = new Map<string, CacheEntry>();
+
+const cacheKey = (account: ServiceAccount, scope: string): string =>
+  `${account.client_email}\0${scope}\0${account.token_uri ?? TOKEN_URI}\0${account.private_key}`;
+
+function cacheTtlSeconds(rawExpiresIn: unknown): number {
+  const expiresIn =
+    typeof rawExpiresIn === "number" && Number.isFinite(rawExpiresIn) && rawExpiresIn > 0
+      ? rawExpiresIn
+      : DEFAULT_TTL_S;
+  return expiresIn > 600 ? Math.floor(expiresIn) - 300 : Math.floor(expiresIn / 2);
+}
 
 /** The service account in `json`, or null when it is not one. */
 export function serviceAccount(json: string | undefined): ServiceAccount | null {
@@ -29,29 +43,39 @@ export function serviceAccount(json: string | undefined): ServiceAccount | null 
 
 /** The access token for `scope`, asked for once however many calls want it at the same time; null when Google refused. */
 export function accessToken(account: ServiceAccount, scope: string): Promise<string | null> {
-  const key = `${account.client_email} ${scope}`;
+  const key = cacheKey(account, scope);
   const now = Math.floor(Date.now() / 1000);
   const kept = cached.get(key);
   if (kept && kept.until > now) return kept.token;
-  const token = newToken(account, scope, key, now).catch((error) => {
-    console.warn(`google token: ${error}`);
-    return null;
-  });
-  cached.set(key, { token, until: now + 60 });
-  token.then((value) => {
-    if (cached.get(key)?.token === token && !value) cached.delete(key);
-  });
+  const entry: CacheEntry = { token: Promise.resolve(null), until: now + 60 };
+  const token = newToken(account, scope, now).then(
+    (result) => {
+      if (!result) {
+        if (cached.get(key) === entry) cached.delete(key);
+        return null;
+      }
+      if (cached.get(key) === entry) entry.until = now + result.ttl;
+      return result.accessToken;
+    },
+    (error) => {
+      console.warn(`google token: ${error}`);
+      if (cached.get(key) === entry) cached.delete(key);
+      return null;
+    },
+  );
+  entry.token = token;
+  cached.set(key, entry);
   return token;
 }
 
 /** Forget the account's token for `scope` (Google answered 401 with it). When `ifToken` is given, only evict if it is still the cached promise. */
 export function dropToken(account: ServiceAccount, scope: string, ifToken?: Promise<string | null>): void {
-  const key = `${account.client_email} ${scope}`;
+  const key = cacheKey(account, scope);
   if (ifToken !== undefined && cached.get(key)?.token !== ifToken) return;
   cached.delete(key);
 }
 
-async function newToken(account: ServiceAccount, scope: string, key: string, now: number): Promise<string | null> {
+async function newToken(account: ServiceAccount, scope: string, now: number): Promise<{ accessToken: string; ttl: number } | null> {
   const audience = account.token_uri ?? TOKEN_URI;
   const assertion = await new SignJWT({ scope })
     .setProtectedHeader({ alg: "RS256", typ: "JWT" })
@@ -65,12 +89,10 @@ async function newToken(account: ServiceAccount, scope: string, key: string, now
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }),
   });
-  const body = (await response.json().catch(() => null)) as { access_token?: string; expires_in?: number } | null;
-  if (!response.ok || typeof body?.access_token !== "string") {
+  const body = (await response.json().catch(() => null)) as { access_token?: unknown; expires_in?: unknown } | null;
+  if (!response.ok || typeof body?.access_token !== "string" || body.access_token.length === 0) {
     console.warn(`google token: ${response.status}`);
     return null;
   }
-  const kept = cached.get(key);
-  if (kept) kept.until = now + Math.max(60, (body.expires_in ?? 3600) - 300);
-  return body.access_token;
+  return { accessToken: body.access_token, ttl: cacheTtlSeconds(body.expires_in) };
 }
