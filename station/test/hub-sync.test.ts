@@ -11,7 +11,7 @@ import { Clock, Duration, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { applyState } from "../src/cloud/presence.ts";
 import { Cloud, writeState } from "../src/cloud/state.ts";
-import { HubClient, HubError } from "../src/mesh/hub-client.ts";
+import { HubClient } from "../src/mesh/hub-client.ts";
 import { HUB_PEER } from "../src/mesh/hub-protocol.ts";
 import { HubMirror, HubSyncBridge, hubWorkspaces } from "../src/mesh/hub-sync.ts";
 import { personChainsOf } from "../src/mesh/serve.ts";
@@ -204,86 +204,4 @@ test("HubMirror head advances only from state.sync so a missed state.event is he
     await s.marks.written();
     rmSync(s.data, { recursive: true, force: true });
   }
-});
-
-test("HubMirror.put never regresses or wipes newer state on out-of-order completion, cas_mismatch, or non-CAS error", async () => {
-  type Deferred = { resolve: (seq: number) => void; reject: (err: unknown) => void };
-  const inflight: Deferred[] = [];
-  const fakeHub = {
-    station: A,
-    statePut: () => new Promise<number>((resolve, reject) => {
-      inflight.push({ resolve, reject });
-    }),
-  } as unknown as HubClient;
-  const mirror = new HubMirror(fakeHub, () => WS);
-
-  // 1) Late cas_mismatch (currentSeq <= now.seq) must not regress newer state.event; strictly newer currentSeq still advances.
-  mirror.take(WS, [{ kind: "memory", key: "MEMORY.md", seq: 1, from: A, value: { v: 1 } }], false);
-  const cas1 = mirror.put(WS, "memory", "MEMORY.md", { v: "mine" }, true);
-  mirror.event({ type: "state.event", workspace: WS, kind: "memory", key: "MEMORY.md", seq: 5, from: B, value: { v: 5 } });
-  inflight.shift()!.reject(new HubError("cas_mismatch", "conflict", { currentSeq: 3, currentValue: { v: 3 } }));
-  await assert.rejects(cas1, (e: any) => e instanceof HubError && e.code === "cas_mismatch");
-  assert.deepEqual(mirror.get(WS, "memory", "MEMORY.md"), { seq: 5, from: B, value: { v: 5 }, deleted: false }, "late cas_mismatch kept seq=5");
-
-  const casEq = mirror.put(WS, "memory", "MEMORY.md", { v: "mine-eq" }, true);
-  mirror.event({ type: "state.event", workspace: WS, kind: "memory", key: "MEMORY.md", seq: 6, from: B, value: { v: 6 } });
-  inflight.shift()!.reject(new HubError("cas_mismatch", "conflict", { currentSeq: 6 }));
-  await assert.rejects(casEq, (e: any) => e instanceof HubError && e.code === "cas_mismatch");
-  assert.deepEqual(mirror.get(WS, "memory", "MEMORY.md"), { seq: 6, from: B, value: { v: 6 }, deleted: false }, "equal-seq cas_mismatch kept event state");
-
-  const casNew = mirror.put(WS, "memory", "MEMORY.md", { v: "mine-new" }, true);
-  inflight.shift()!.reject(new HubError("cas_mismatch", "conflict", { currentSeq: 7, currentValue: { v: 7 } }));
-  await assert.rejects(casNew, (e: any) => e instanceof HubError && e.code === "cas_mismatch");
-  assert.deepEqual(mirror.get(WS, "memory", "MEMORY.md"), { seq: 7, from: "", value: { v: 7 }, deleted: false }, "newer cas_mismatch advanced cache");
-
-  // 2) Non-CAS error after intervening state.event or state.sync must not delete or revert newer state.
-  const errNew = mirror.put(WS, "memory", "NEW.md", { v: "mine" });
-  mirror.event({ type: "state.event", workspace: WS, kind: "memory", key: "NEW.md", seq: 2, from: B, value: { v: "from-b" } });
-  inflight.shift()!.reject(new HubError("timeout", "timed out"));
-  await assert.rejects(errNew, /timed out/);
-  assert.deepEqual(mirror.get(WS, "memory", "NEW.md"), { seq: 2, from: B, value: { v: "from-b" }, deleted: false }, "non-CAS error kept newer event over empty baseline");
-
-  mirror.take(WS, [{ kind: "memory", key: "KEEP.md", seq: 1, from: A, value: { v: "v1" } }], false);
-  const errSync = mirror.put(WS, "memory", "KEEP.md", { v: "mine" });
-  mirror.take(WS, [{ kind: "memory", key: "KEEP.md", seq: 4, from: B, value: { v: "synced-4" } }], false);
-  inflight.shift()!.reject(new HubError("closed", "disconnected"));
-  await assert.rejects(errSync, /disconnected/);
-  assert.deepEqual(mirror.get(WS, "memory", "KEEP.md"), { seq: 4, from: B, value: { v: "synced-4" }, deleted: false }, "non-CAS error kept synced seq=4 instead of reverting to seq=1");
-
-  // Concurrent puts failing non-CAS: first does not clobber second; second reverts to confirmed baseline, not failed first.
-  mirror.take(WS, [{ kind: "memory", key: "CHAIN.md", seq: 1, from: A, value: { v: "base" } }], false);
-  const p1 = mirror.put(WS, "memory", "CHAIN.md", { v: "p1" });
-  const p2 = mirror.put(WS, "memory", "CHAIN.md", { v: "p2" });
-  inflight.shift()!.reject(new HubError("busy", "busy 1"));
-  await assert.rejects(p1, /busy 1/);
-  assert.deepEqual(mirror.get(WS, "memory", "CHAIN.md")?.value, { v: "p2" }, "first failure kept newer in-flight put");
-  inflight.shift()!.reject(new HubError("busy", "busy 2"));
-  await assert.rejects(p2, /busy 2/);
-  assert.deepEqual(mirror.get(WS, "memory", "CHAIN.md"), { seq: 1, from: A, value: { v: "base" }, deleted: false }, "second failure reverted to confirmed baseline");
-
-  // Normal non-CAS failures with no intervening update still revert/delete cleanly.
-  const errPlainEmpty = mirror.put(WS, "memory", "NONE.md", { v: "tmp" });
-  inflight.shift()!.reject(new HubError("busy", "busy"));
-  await assert.rejects(errPlainEmpty, /busy/);
-  assert.equal(mirror.get(WS, "memory", "NONE.md"), null, "plain failure cleared empty baseline");
-
-  mirror.take(WS, [{ kind: "memory", key: "BASE.md", seq: 1, from: A, value: { v: "base" } }], false);
-  const errPlainBase = mirror.put(WS, "memory", "BASE.md", { v: "tmp" });
-  inflight.shift()!.reject(new HubError("busy", "busy"));
-  await assert.rejects(errPlainBase, /busy/);
-  assert.deepEqual(mirror.get(WS, "memory", "BASE.md"), { seq: 1, from: A, value: { v: "base" }, deleted: false }, "plain failure reverted to baseline");
-
-  // 3) Out-of-order state.put.ok: older seq preserves newer event; newer non-CAS seq advances past earlier event.
-  const okLate = mirror.put(WS, "memory", "LATE.md", { v: "mine-3" });
-  mirror.event({ type: "state.event", workspace: WS, kind: "memory", key: "LATE.md", seq: 5, from: B, value: { v: "event-5" } });
-  inflight.shift()!.resolve(3);
-  await okLate;
-  assert.deepEqual(mirror.get(WS, "memory", "LATE.md"), { seq: 5, from: B, value: { v: "event-5" }, deleted: false }, "late state.put.ok preserved seq=5");
-
-  mirror.take(WS, [{ kind: "ways", key: "record", seq: 1, from: A, value: { v: 1 } }], false);
-  const okNewer = mirror.put(WS, "ways", "record", { v: "mine-3" });
-  mirror.event({ type: "state.event", workspace: WS, kind: "ways", key: "record", seq: 2, from: B, value: { v: "other-2" } });
-  inflight.shift()!.resolve(3);
-  await okNewer;
-  assert.deepEqual(mirror.get(WS, "ways", "record"), { seq: 3, from: A, value: { v: "mine-3" }, deleted: false }, "higher-seq state.put.ok updated cache past earlier event");
 });

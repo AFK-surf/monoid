@@ -59,8 +59,6 @@ export class HubMirror {
   readonly #hub: HubClient;
   readonly #home: () => string | null;
   readonly #kept = new Map<string, Map<StateKind, Map<string, Kept>>>();
-  /// For an in-flight optimistic `put` entry, the last confirmed `Kept` row (or undefined) to restore if it fails.
-  readonly #optimisticBase = new WeakMap<Kept, Kept | undefined>();
   readonly #heads = new Map<string, number>();
   /// Workspaces read whole from the hub at least once (events heard before that are kept, but are not all it keeps).
   readonly #loaded = new Set<string>();
@@ -152,55 +150,20 @@ export class HubMirror {
   /// refuses it. A compare-and-set (`cas`) that lost takes the hub's value as it is and says so (a HubError
   /// `cas_mismatch`), its listeners told to bring level again.
   async put(ws: string, kind: StateKind, key: string, value: Json, cas = false): Promise<void> {
-    const byKey = this.#of(ws, kind);
-    const was = byKey.get(key);
-    const base = was !== undefined && this.#optimisticBase.has(was) ? this.#optimisticBase.get(was) : was;
-    const expectedSeq = base?.seq ?? 0;
+    const was = this.#of(ws, kind).get(key);
     const me = this.#hub.station;
-    const optimistic: Kept = { seq: expectedSeq, from: me, value, deleted: false };
-    this.#optimisticBase.set(optimistic, base);
-    byKey.set(key, optimistic);
+    this.#of(ws, kind).set(key, { seq: was?.seq ?? 0, from: me, value, deleted: false });
     this.puts.set(kind, (this.puts.get(kind) ?? 0) + 1);
     try {
-      const seq = await this.#hub.statePut(ws, kind, key, value, cas ? { expectedSeq } : {});
-      const now = byKey.get(key);
-      if (now === optimistic) {
-        this.#optimisticBase.delete(optimistic);
-        if (now.seq < seq) now.seq = seq;
-      } else if (now === undefined || now.seq < seq) {
-        const confirmed: Kept = { seq, from: me, value, deleted: false };
-        if (now !== undefined && this.#optimisticBase.has(now)) {
-          this.#optimisticBase.set(now, confirmed);
-        } else {
-          byKey.set(key, confirmed);
-        }
-      }
+      const seq = await this.#hub.statePut(ws, kind, key, value, cas ? { expectedSeq: was?.seq ?? 0 } : {});
+      const now = this.#of(ws, kind).get(key);
+      if (now !== undefined && now.value === value && now.seq < seq) now.seq = seq;
     } catch (e) {
       if (e instanceof HubError && e.code === "cas_mismatch" && Number.isSafeInteger(e.detail?.currentSeq)) {
-        const currentSeq = e.detail.currentSeq;
-        const now = byKey.get(key);
-        const nowConfirmedSeq = now !== undefined && this.#optimisticBase.has(now) ? (this.#optimisticBase.get(now)?.seq ?? -1) : (now?.seq ?? -1);
-        if (now === undefined || currentSeq > nowConfirmedSeq) {
-          const fresh: Kept = {
-            seq: currentSeq,
-            from: "",
-            value: e.detail.currentValue ?? null,
-            deleted: e.detail.currentValue == null,
-          };
-          if (now !== undefined && now !== optimistic && this.#optimisticBase.has(now)) {
-            this.#optimisticBase.set(now, fresh);
-          } else {
-            byKey.set(key, fresh);
-            queueMicrotask(() => this.#told(ws, kind));
-          }
-        } else if (now === optimistic) {
-          if (base === undefined) byKey.delete(key);
-          else byKey.set(key, base);
-        }
-      } else if (byKey.get(key) === optimistic) {
-        if (base === undefined) byKey.delete(key);
-        else byKey.set(key, base);
-      }
+        this.#of(ws, kind).set(key, { seq: e.detail.currentSeq, from: "", value: e.detail.currentValue ?? null, deleted: e.detail.currentValue == null });
+        queueMicrotask(() => this.#told(ws, kind));
+      } else if (was === undefined) this.#of(ws, kind).delete(key);
+      else this.#of(ws, kind).set(key, was);
       throw e;
     }
   }
