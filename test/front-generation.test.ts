@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { closure, generationOf, judge, lockBlocks, pionClosure, tomlSection } from "../scripts/front-generation.ts";
+import { changes, closure, generationOf, judge, lockBlocks, pionClosure, tomlSection } from "../scripts/front-generation.ts";
 
 // A git hook runs this with the repository's own GIT_DIR and GIT_INDEX_FILE set: a test repository's `git init` then
 // made the repository itself bare (every worktree of it refused after), and each git here read it in place of the
@@ -269,4 +269,154 @@ test("the CLI: forgetting the raise fails --check and --update; a raise or --sam
 test("this checkout's record matches its front closure and front_generation", () => {
   const r = runCli(REPO, "--check");
   assert.equal(r.status, 0, r.out);
+});
+
+test("generationOf accepts inline comments and CRLF, and rejects commented-out lines", () => {
+  assert.equal(generationOf("let front_generation : Int = 9 // raised for mesh\r\n"), 9);
+  assert.throws(() => generationOf("// let front_generation : Int = 9\n"), /front_generation/);
+  assert.throws(() => generationOf("let front_generation : Int = 9 + 1\n"), /front_generation/);
+});
+
+test("tomlSection strips inline comments, preserves quoted #, and normalizes section headers", () => {
+  const toml = [
+    "[ dependencies ] # runtime deps",
+    'a = { git = "https://example.com/repo.git#frag" } # formerly path = "../a"',
+    "b = { workspace = true } # comment",
+    "[[bin]]",
+    'name = "ignored"',
+    "[workspace . dependencies] # root workspace",
+    'c = { path = "packages/c" } # local',
+    "",
+  ].join("\n");
+  const deps = tomlSection(toml, "dependencies");
+  assert.deepEqual([...deps.entries()], [
+    ["a", '{ git = "https://example.com/repo.git#frag" }'],
+    ["b", "{ workspace = true }"],
+  ]);
+  const ws = tomlSection(toml, "workspace.dependencies");
+  assert.deepEqual([...ws.entries()], [["c", '{ path = "packages/c" }']]);
+});
+
+test("pionClosure follows direct path and git dependencies and ignores commented-out path specs", () => {
+  const root = fixture();
+  try {
+    // Commented-out path on a workspace git dependency must not turn it into a local path dependency.
+    edit(root, "pion/station/pion.toml", (s) =>
+      s.replace(
+        'base64 = { git = "https://example.com/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }',
+        'base64 = { git = "https://example.com/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" } # was path = "../base64"',
+      ),
+    );
+    // Direct relative path dependency (like pion/base/packages/wire) and direct git dependency.
+    edit(root, "pion/base/packages/base_codec/pion.toml", (s) =>
+      s.replace("[dependencies]", "[dependencies] # codec deps") +
+      'wire = { path = "../wire" }\n' +
+      'extra_git = { git = "https://example.com/extra.git", tag = "v1" }\n',
+    );
+    mkdirSync(join(root, "pion/base/packages/wire/src"), { recursive: true });
+    writeFileSync(join(root, "pion/base/packages/wire/pion.toml"), '[package]\nname = "wire"\n\n[dependencies]\nbase_codec = { path = "../base_codec" }\n');
+    writeFileSync(join(root, "pion/base/packages/wire/src/wire.pion"), "fn wire() {}\n");
+
+    const c = pionClosure((p) => readFileSync(join(root, p), "utf8"));
+    assert.deepEqual(c.dirs, [
+      "pion/base/packages/base_codec",
+      "pion/base/packages/wire",
+      "pion/station/packages/builders_core",
+      "pion/station/packages/front",
+      "pion/station/packages/host_shim",
+    ]);
+    assert.deepEqual(c.external, ["base64", "extra_git"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("lockBlocks stops before trailing tables, handles spaced [[package]] headers, and sorts ties deterministically", () => {
+  const keep = (n: string) => /^(iroh|noq|base64)(-|$)/.test(n);
+
+  // Trailing [metadata] table must not stick to the last kept package block.
+  const withMeta = [
+    "[[package]]",
+    'name = "iroh"',
+    'version = "1.0.3"',
+    "",
+    "[metadata]",
+    '"checksum serde 1.0.0" = "aaaa"',
+    "",
+  ].join("\n");
+  const withDifferentMeta = withMeta.replace("aaaa", "bbbb");
+  assert.doesNotMatch(lockBlocks(withMeta, keep), /\[metadata\]|serde/);
+  assert.equal(lockBlocks(withMeta, keep), lockBlocks(withDifferentMeta, keep));
+
+  // Trailing whitespace or comments on [[package]] must still split blocks so the kept package is not dropped.
+  const spaced = [
+    "[[package]]",
+    'name = "serde"',
+    'version = "1.0.0"',
+    "",
+    "[[package]]   ",
+    'name = "iroh"',
+    'version = "1.0.3"',
+    "",
+    "[[package]] # patched",
+    'name = "noq-proto"',
+    'version = "0.1.0"',
+    "",
+  ].join("\n");
+  const keptSpaced = lockBlocks(spaced, keep);
+  assert.match(keptSpaced, /name = "iroh"/);
+  assert.match(keptSpaced, /name = "noq-proto"/);
+  assert.doesNotMatch(keptSpaced, /name = "serde"/);
+
+  // Duplicate name+version (patched fork + upstream, or pion.lock without version) must sort identically in either order.
+  const orderA = [
+    "[[package]]",
+    'name = "iroh"',
+    'version = "1.0.3"',
+    'source = "git+https://example.com/fork#1111"',
+    "",
+    "[[package]]",
+    'name = "iroh"',
+    'version = "1.0.3"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    "",
+  ].join("\n");
+  const orderB = [
+    "[[package]]",
+    'name = "iroh"',
+    'version = "1.0.3"',
+    'source = "registry+https://github.com/rust-lang/crates.io-index"',
+    "",
+    "[[package]]",
+    'name = "iroh"',
+    'version = "1.0.3"',
+    'source = "git+https://example.com/fork#1111"',
+    "",
+  ].join("\n");
+  assert.equal(lockBlocks(orderA, keep), lockBlocks(orderB, keep));
+});
+
+test("CLI --root ignores inherited GIT_DIR and GIT_INDEX_FILE from another repository", () => {
+  const root = fixture();
+  const other = mkdtempSync(join(tmpdir(), "front-generation-other-"));
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: other });
+    assert.equal(run(root, "--update").status, 0);
+    const r = spawnSync(process.execPath, [SCRIPT, "--root", root, "--check"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_DIR: join(other, ".git"),
+        GIT_INDEX_FILE: join(other, ".git", "index"),
+        GIT_WORK_TREE: other,
+      },
+    });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
+  }
+});
+
+test("changes uses own properties rather than Object.prototype keys", () => {
+  assert.deepEqual(changes({}, { toString: "aaa" }), { added: ["toString"], removed: [], changed: [] });
+  assert.deepEqual(changes({ constructor: "bbb" }, {}), { added: [], removed: ["constructor"], changed: [] });
 });

@@ -67,21 +67,78 @@ const PION_EXCLUDED = /(_test\.(pion|c)|\/(AGENTS|CLAUDE|README)\.md)$/;
 
 export type Record = { generation: number; files: { [path: string]: string } };
 
+const GIT_REPO_ENV = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_PREFIX",
+  "GIT_SUPER_PREFIX",
+];
+
+function stripTomlComment(line: string): string {
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    if (quote === '"') {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') quote = null;
+    } else if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === "#") {
+      return line.slice(0, i).trim();
+    }
+  }
+  return line.trim();
+}
+
+const TOML_TABLE_HEADER = /^\[(?:\[\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*\]|\s*[A-Za-z0-9_.-]+(?:\s*\.\s*[A-Za-z0-9_.-]+)*\s*)\]$/;
+const PACKAGE_HEADER = /^\[\[\s*package\s*\]\]$/;
+const inlinePath = (spec: string): string | undefined => /(?:^|[{,\s])path\s*=\s*"([^"]+)"/.exec(spec)?.[1];
+const inlineGit = (spec: string): boolean => /(?:^|[{,\s])git\s*=\s*"/.test(spec);
+
 /// `front_generation` as renew.pion declares it.
 export function generationOf(frontPion: string): number {
-  const m = /^let front_generation\s*:\s*Int\s*=\s*(\d+)\s*$/m.exec(frontPion);
+  const m = /^let front_generation\s*:\s*Int\s*=\s*(\d+)\s*(?:\/\/[^\r\n]*)?\r?$/m.exec(frontPion);
   if (!m) throw new Error(`${FRONT_PION}: no \`let front_generation : Int = <n>\` line`);
   return Number(m[1]);
 }
 
 /// The `[[package]]` blocks of a Cargo.lock or pion.lock whose name `keep` takes, each as written (CR dropped), sorted
-/// by name and version so the lock's own order never counts.
+/// by name, version, and block text so the lock's own order never counts.
 export function lockBlocks(lock: string, keep: (name: string) => boolean): string {
-  const blocks = lock.replace(/\r/g, "").split(/\n(?=\[\[package\]\]\n)/).filter((b) => b.startsWith("[[package]]"));
+  const blocks: string[] = [];
+  let current: string[] | null = null;
+  const flush = () => {
+    if (current !== null) {
+      blocks.push(current.join("\n").trimEnd());
+      current = null;
+    }
+  };
+  for (const line of lock.replace(/\r/g, "").split("\n")) {
+    const stripped = stripTomlComment(line);
+    if (TOML_TABLE_HEADER.test(stripped)) {
+      flush();
+      if (PACKAGE_HEADER.test(stripped)) current = [line];
+      continue;
+    }
+    if (current !== null) current.push(line);
+  }
+  flush();
   const kept = blocks
-    .map((b) => ({ b: b.trimEnd(), key: (/^name = "([^"]*)"/m.exec(b)?.[1] ?? "") + "\0" + (/^version = "([^"]*)"/m.exec(b)?.[1] ?? "") }))
-    .filter(({ key }) => keep(key.split("\0")[0]!));
-  kept.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    .map((b) => {
+      const name = /^name\s*=\s*"([^"]*)"/m.exec(b)?.[1] ?? "";
+      const version = /^version\s*=\s*"([^"]*)"/m.exec(b)?.[1] ?? "";
+      return { b, name, key: `${name}\0${version}` };
+    })
+    .filter(({ name }) => keep(name));
+  kept.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.b < b.b ? -1 : a.b > b.b ? 1 : 0));
   return kept.map(({ b }) => b + "\n").join("\n");
 }
 
@@ -90,8 +147,13 @@ export function tomlSection(toml: string, section: string): Map<string, string> 
   const out = new Map<string, string>();
   let inside = false;
   for (const raw of toml.replace(/\r/g, "").split("\n")) {
-    const line = raw.trim();
-    if (line.startsWith("[")) { inside = line === `[${section}]`; continue; }
+    const line = stripTomlComment(raw);
+    if (line === "") continue;
+    if (line.startsWith("[")) {
+      const m = /^\[([^[\]]+)\]$/.exec(line);
+      inside = m !== null && m[1]!.trim().replace(/\s*\.\s*/g, ".") === section;
+      continue;
+    }
     if (!inside) continue;
     const m = /^([A-Za-z0-9_-]+)\s*=\s*(.*)$/.exec(line);
     if (m) out.set(m[1]!, m[2]!);
@@ -103,31 +165,39 @@ export function tomlSection(toml: string, section: string): Map<string, string> 
 /// names of the external (git) packages among its dependencies.
 export function pionClosure(read: (path: string) => string): { dirs: string[]; external: string[] } {
   const workspace = tomlSection(read(`${PION_WORKSPACE}/pion.toml`), "workspace.dependencies");
-  const pathOf = (name: string): string | undefined => {
-    const spec = workspace.get(name);
-    const m = spec ? /path\s*=\s*"([^"]+)"/.exec(spec) : null;
-    return m ? posix.normalize(posix.join(PION_WORKSPACE, m[1]!)) : undefined;
-  };
   const dirs = new Set<string>();
   const external = new Set<string>();
-  const queue = [PION_ROOT_PACKAGE];
+  const queue: string[] = [];
+  const enqueueWorkspace = (name: string) => {
+    const spec = workspace.get(name);
+    if (spec === undefined) throw new Error(`${PION_WORKSPACE}/pion.toml: no workspace dependency \`${name}\``);
+    const rel = inlinePath(spec);
+    if (rel) queue.push(posix.normalize(posix.join(PION_WORKSPACE, rel)));
+    else external.add(name);
+  };
+  enqueueWorkspace(PION_ROOT_PACKAGE);
   while (queue.length > 0) {
-    const name = queue.shift()!;
-    const dir = pathOf(name);
-    if (!dir) {
-      if (!workspace.has(name)) throw new Error(`${PION_WORKSPACE}/pion.toml: no workspace dependency \`${name}\``);
-      external.add(name);
-      continue;
-    }
+    const dir = queue.shift()!;
     if (dirs.has(dir)) continue;
     dirs.add(dir);
-    for (const dep of tomlSection(read(`${dir}/pion.toml`), "dependencies").keys()) queue.push(dep);
+    for (const [dep, spec] of tomlSection(read(`${dir}/pion.toml`), "dependencies")) {
+      const rel = inlinePath(spec);
+      if (rel) queue.push(posix.normalize(posix.join(dir, rel)));
+      else if (inlineGit(spec)) external.add(dep);
+      else enqueueWorkspace(dep);
+    }
   }
   return { dirs: [...dirs].sort(), external: [...external].sort() };
 }
 
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const k of GIT_REPO_ENV) delete env[k];
+  return env;
+}
+
 const git = (root: string, args: string[], input?: string): string =>
-  execFileSync("git", args, { cwd: root, encoding: "utf8", input, maxBuffer: 64 << 20 });
+  execFileSync("git", args, { cwd: root, env: gitEnv(), encoding: "utf8", input, maxBuffer: 64 << 20 });
 
 const sha256 = (text: string): string => "sha256:" + createHash("sha256").update(text).digest("hex");
 
@@ -154,9 +224,9 @@ export function closure(root: string): { [path: string]: string } {
 export type Changes = { added: string[]; removed: string[]; changed: string[] };
 
 export function changes(recorded: { [path: string]: string }, now: { [path: string]: string }): Changes {
-  const added = Object.keys(now).filter((p) => !(p in recorded));
-  const removed = Object.keys(recorded).filter((p) => !(p in now));
-  const changed = Object.keys(now).filter((p) => p in recorded && recorded[p] !== now[p]);
+  const added = Object.keys(now).filter((p) => !Object.hasOwn(recorded, p));
+  const removed = Object.keys(recorded).filter((p) => !Object.hasOwn(now, p));
+  const changed = Object.keys(now).filter((p) => Object.hasOwn(recorded, p) && recorded[p] !== now[p]);
   return { added, removed, changed };
 }
 
