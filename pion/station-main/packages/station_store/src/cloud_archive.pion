@@ -207,6 +207,9 @@ pub fn cloud_restore_rows(db : sql_db::Db, threads : Array[Int64], rows : Array[
     }
   }
   db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    // Retry the v2 -> v3 open_proposals trigger upgrade before restoring archived rows in case a
+    // hot handover write lock caused startup migration to skip it.
+    ensure_open_proposals_triggers(t)?
     cloud_evict_drain_clear_threads_in_tx(t, threads)?
     cloud_evict_drain_clear_sessions_in_tx(t, turn_keys)?
     let pending = t.all("SELECT thread, n FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1))", [list])?
