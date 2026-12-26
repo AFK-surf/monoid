@@ -2431,6 +2431,7 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
     "pion/station-host/host_sessions/src/slack_cards.pion",
     "pion/station-host/host_upkeep/src/copies.pion",
     "pion/station-main/packages/station_ops/src/foo.pion",
+    "pion/station-main/packages/station_jobs/src/walk.pion",
     "cloud/src/install-windows.ts",
     "station/src/terminals/terminals.ts",
   ]) {
@@ -2445,6 +2446,7 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
     "station/test/runner-windows.test.ts",
     "station/test/setup-env.mjs",
     "station/test/support/mesh/endpoint.ts",
+    "pion/station-main/packages/station_jobs/src/jobs.pion",
     "pion/cli/packages/cli/src/main.pion",
     "pion/station/packages/reader_serve/src/foo.pion",
     "pion/rules/packages/usage_summary/src/usage.pion",

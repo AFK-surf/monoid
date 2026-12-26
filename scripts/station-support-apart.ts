@@ -4,13 +4,16 @@
 // station/src at all, by whatever it imports of station/test or anywhere else. scripts/check.sh runs this
 // for every JavaScript or TypeScript change, on a whole checkout: a sparse one, whose missing files would pass
 // unread, is refused. The station's own tests that outlive the Node station (`KEPT`) are held to the same: they reach
-// station/src by nothing they import, and name none of it. An import made as the program runs, out of pieces, is refused
-// in the support modules and not seen in the others.
+// station/src by nothing they import, and name none of it; nor do they, or whatever they import, read a file of it or
+// put a path into it together (`readInto`). An import made as the program runs, out of pieces, is refused in the
+// support modules and not seen in the others.
 // Prints each line that is not so, and fails then.
 //   node scripts/station-support-apart.ts
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, posix, resolve } from "node:path";
+import type { Node } from "typescript";
 import { stripComments } from "./check-listeners.ts";
 
 const SUPPORT = "station/test/support/";
@@ -80,6 +83,12 @@ export const KEPT = [
   "station/test/w10-0-station-pion-guards.test.ts",
   "station/test/wave-a4-install-cli.test.ts",
 ];
+/// The paths into station/src a kept test's helper puts together and reads nothing of, by file. Each goes with what it
+/// is for.
+export const UNREAD: Record<string, string[]> = {
+  // (compared with each module Node loads, to wrap the Node station's store in its own tests: with none loaded, idle)
+  "station/test/setup-env.mjs": ["station/src/store/store.ts"],
+};
 /// A path into station/src written out in a kept test, from wherever.
 const WRITTEN = /(["'`])(?:[^"'`\n]*\/)?station\/src(?:\/[^"'`\n]*)?\1/g;
 /// What may stand between a word of an import and its path: space, and comments (`import(/* … */ "./a.ts")`).
@@ -106,6 +115,8 @@ export function wrongs(root: string, kept: string[] = KEPT): string[] {
   if (none.length > 0) return none.map((dir) => `${dir}: no file there, so nothing of it was looked at`);
 
   const wrong: string[] = [];
+  /// The lines a kept test writes such a path on, said already.
+  const written = new Set<string>();
   const listedFiles = new Set(listed.map(({ file }) => file));
   for (const file of kept) {
     if (!listedFiles.has(file) || !existsSync(join(root, file))) {
@@ -113,7 +124,11 @@ export function wrongs(root: string, kept: string[] = KEPT): string[] {
       continue;
     }
     const text = readFileSync(join(root, file), "utf8");
-    for (const m of text.matchAll(WRITTEN)) wrong.push(`${file}:${text.slice(0, m.index).split("\n").length}: writes ${m[0].slice(1, -1)}, which goes with the Node station`);
+    for (const m of text.matchAll(WRITTEN)) {
+      const place = `${file}:${text.slice(0, m.index).split("\n").length}`;
+      wrong.push(`${place}: writes ${m[0].slice(1, -1)}, which goes with the Node station`);
+      written.add(place);
+    }
   }
   const held = kept.filter((file) => listedFiles.has(file));
   /// The places of station/src already said here, each with its file and line.
@@ -142,7 +157,7 @@ export function wrongs(root: string, kept: string[] = KEPT): string[] {
     }
     for (const m of code.matchAll(/\b(?:import|require)\s*\(\s*[^"'\s)]/g)) say(code, m.index, "imports a path it does not write out");
   }
-  return [...wrong, ...reached(root, [...files, ...held], told)];
+  return [...wrong, ...reached(root, [...files, ...held], told), ...read(root, held, written)];
 }
 
 /// The file `path` (from the root) names, as Node, a bundler or TypeScript finds it: itself, or, where no file is so
@@ -159,10 +174,131 @@ function fileOf(root: string, path: string): string {
   ].find(is) ?? path;
 }
 
+/// The way from `file` back to the one it was reached from first, as a line's end says it.
+function wayOf(from: Map<string, string | null>, file: string): string {
+  const way = [file];
+  while (from.get(way.at(-1)!) != null) way.push(from.get(way.at(-1)!)!);
+  return way.length > 1 ? `, reached from ${way.slice(1).join(" from ")}` : "";
+}
+
+/// What reads or lists the file its first argument names, by its name alone (`fs.` before it or not).
+const READS = new Set(["readFile", "readdir", "exists", "stat", "lstat", "access", "copyFile", "cp", "open", "opendir", "realpath", "readlink"]
+  .flatMap((name) => [name, `${name}Sync`]).concat("createReadStream"));
+
+/// A path as far as the text says it: from the repository's root (`root`), from a place it does not say (`somewhere`:
+/// a variable of another file, an argument), or as it is written, from where the program runs (`written`).
+/// `cut`: more follows that the text does not say.
+type Said = { from: "root" | "somewhere" | "written"; path: string; cut?: boolean };
+
+/// Each place of `text` that reads a file of station/src, or joins a path into it: its index, and the path. A path from
+/// a place the text does not say is taken from the root and from beside the file; one as written, from station/ too,
+/// where its tests run.
+export function readInto(file: string, text: string): { at: number; path: string }[] {
+  if (!/\bsrc\b/.test(text)) return [];
+  const ts = createRequire(import.meta.url)("typescript") as typeof import("typescript");
+  const kind = /x$/.test(file) ? ts.ScriptKind.TSX : /\.[cm]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+  const here = posix.dirname(file);
+  /// The constants, by name; null where a name has more than one declaration.
+  const constants = new Map<string, Node | null>();
+  const declared = (node: Node): void => {
+    if ((ts.isVariableDeclaration(node) || ts.isParameter(node)) && ts.isIdentifier(node.name)) {
+      const constant = ts.isVariableDeclaration(node) && (node.parent.flags & ts.NodeFlags.Const) !== 0 ? node.initializer : undefined;
+      constants.set(node.name.text, constants.has(node.name.text) || constant === undefined ? null : constant);
+    }
+    ts.forEachChild(node, declared);
+  };
+  declared(source);
+
+  const called = (node: Node) => (ts.isIdentifier(node) ? node.text : ts.isPropertyAccessExpression(node) ? node.name.text : "");
+  const somewhere: Said = { from: "somewhere", path: "" };
+  /// `parts` one after the other, `between` them: up to the first whose words the text does not say.
+  const together = (parts: Said[], between: string): Said => {
+    const [first, ...rest] = parts;
+    if (first === undefined || first.cut) return somewhere;
+    let path = first.path;
+    for (const part of rest) {
+      if (part.from !== "written") return { from: first.from, path, cut: true };
+      path += between + part.path;
+      if (part.cut) return { from: first.from, path, cut: true };
+    }
+    return { from: first.from, path };
+  };
+  const said = (node: Node | undefined, seen: Node[] = []): Said => {
+    if (node === undefined || seen.includes(node)) return somewhere;
+    const of = (next: Node | undefined) => said(next, [...seen, node]);
+    if (ts.isStringLiteralLike(node)) return { from: "written", path: node.text };
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) return of(node.expression);
+    if (ts.isIdentifier(node)) return node.text === "__dirname" ? { from: "root", path: here } : of(constants.get(node.text) ?? undefined);
+    if (ts.isTemplateExpression(node)) {
+      const parts = node.templateSpans.flatMap((span) => [of(span.expression), { from: "written", path: span.literal.text } satisfies Said]);
+      return together(node.head.text === "" ? parts : [{ from: "written", path: node.head.text }, ...parts], "");
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) return together([of(node.left), of(node.right)], "");
+    if (ts.isPropertyAccessExpression(node)) {
+      if (ts.isMetaProperty(node.expression)) {
+        if (node.name.text === "dirname") return { from: "root", path: here };
+        if (node.name.text === "url" || node.name.text === "filename") return { from: "root", path: file };
+      }
+      return node.name.text === "href" || node.name.text === "pathname" ? of(node.expression) : somewhere;
+    }
+    if (ts.isNewExpression(node) && called(node.expression) === "URL" && node.arguments?.length === 2) {
+      const [path, base] = [of(node.arguments[0]), of(node.arguments[1])];
+      return path.from === "written" && base.from === "root" ? { ...path, from: "root", path: posix.join(posix.dirname(base.path), path.path) } : somewhere;
+    }
+    if (ts.isCallExpression(node)) {
+      const name = called(node.expression);
+      if (name === "join" || name === "resolve") {
+        // (`words.join("/")` is no path's)
+        if (ts.isPropertyAccessExpression(node.expression) && !/^(?:path|posix|win32)$/.test(called(node.expression.expression))) return somewhere;
+        return together(node.arguments.map((argument) => of(argument)), "/");
+      }
+      if (name === "fileURLToPath" || name === "pathToFileURL" || name === "realpathSync" || name === "normalize") return of(node.arguments[0]);
+      if (name === "dirname") {
+        const inner = of(node.arguments[0]);
+        return inner.from === "root" && !inner.cut ? { from: "root", path: posix.dirname(posix.normalize(inner.path)) } : somewhere;
+      }
+    }
+    return somewhere;
+  };
+
+  const found: { at: number; path: string }[] = [];
+  const looked = (node: Node, whole: Said): boolean => {
+    const bases = whole.from === "root" ? ["."] : whole.from === "somewhere" ? [".", here] : [".", here, "station"];
+    if (whole.from === "written" && whole.path.startsWith("/")) return false;
+    const path = bases.map((base) => posix.join(base, whole.path)).find((one) => `${one}/`.startsWith(SOURCE));
+    if (path !== undefined) found.push({ at: node.getStart(source), path });
+    return path !== undefined;
+  };
+  const visit = (node: Node): void => {
+    if (ts.isCallExpression(node)) {
+      const name = called(node.expression);
+      // (the whole of it said once: not the join a read is given as well)
+      if ((name === "join" || name === "resolve" || READS.has(name)) && looked(node, said(READS.has(name) ? node.arguments[0] : node))) return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+/// Each place where a kept test, or what it imports, however far, reads a file of station/src or joins a path into it,
+/// but the lines in `written` and what `UNREAD` lists.
+function read(root: string, kept: string[], written: Set<string>): string[] {
+  const from = new Map<string, string | null>(kept.map((file) => [file, null]));
+  reached(root, kept, new Set(), from);
+  return [...from.keys()].filter((file) => CODE.test(file) && existsSync(join(root, file))).flatMap((file) => {
+    const text = readFileSync(join(root, file), "utf8");
+    return readInto(file, text).filter(({ path }) => !UNREAD[file]?.includes(path))
+      .map(({ at, path }) => ({ place: `${file}:${text.slice(0, at).split("\n").length}`, path }))
+      .filter(({ place }) => !written.has(place))
+      .map(({ place, path }) => `${place}: reads ${path}, which goes with the Node station${wayOf(from, file)}`);
+  });
+}
+
 /// Each place where what `files` import, however far, comes to name a file of station/src: a line, with the way there.
-/// One in `told` was said already.
-function reached(root: string, files: string[], told: Set<string>): string[] {
-  const from = new Map<string, string | null>(files.map((file) => [file, null]));
+/// One in `told` was said already. `from`: every file come to, each with the one it was reached from first.
+function reached(root: string, files: string[], told: Set<string>, from = new Map<string, string | null>(files.map((file) => [file, null]))): string[] {
   const found: string[] = [];
   // (a map gives what is added while it is walked)
   for (const [file] of from) {
@@ -182,9 +318,7 @@ function reached(root: string, files: string[], told: Set<string>): string[] {
         const lineOf = (index: number) => text.slice(0, index).split("\n").length;
         const written = m.index + m[0].lastIndexOf(said);
         if ([lineOf(m.index), lineOf(written)].some((line) => told.has(`${file}:${line} ${path}`))) continue;
-        const way = [file];
-        while (from.get(way.at(-1)!) != null) way.push(from.get(way.at(-1)!)!);
-        found.push(`${file}:${lineOf(m.index)}: names ${path}${way.length > 1 ? `, reached from ${way.slice(1).join(" from ")}` : ""}`);
+        found.push(`${file}:${lineOf(m.index)}: names ${path}${wayOf(from, file)}`);
       } else if (!path.startsWith("..")) {
         const to = fileOf(root, path);
         if (!from.has(to)) from.set(to, file);

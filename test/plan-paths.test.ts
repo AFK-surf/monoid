@@ -29,6 +29,18 @@ planTest("the station and its Mac bundle follow the updater's release inputs", (
   }
 });
 
+planTest("the station's bundle is built on a Mac for its builders' test and what that takes, and for no other support module", (checkPlan) => {
+  for (const [file, expected] of [
+    ["station/test/station-bundle-builders.test.ts", "true"],
+    ["station/test/fixtures/node-store.sql", "true"],
+    ["station/test/support/read/every-builder.ts", "true"],
+    ["station/test/support/read/reader.ts", "true"],
+    ["station/test/support/store/fresh.ts", "true"],
+    ["station/test/support/mesh/endpoint.ts", "false"],
+    ["station/test/support/agents/runner.ts", "false"],
+  ] as const) checkPlan(file, {}, (flags) => assert.equal(flags.mac_build_macos, expected, file));
+});
+
 planTest("what signs the station's Mac programs publishes the station again", (checkPlan) => {
   checkPlan(".github/sign-station.sh", {}, (flags) => assert.equal(flags.station, "true"));
 });

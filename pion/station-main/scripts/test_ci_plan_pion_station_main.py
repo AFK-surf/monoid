@@ -830,6 +830,14 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         for path in ("scripts/check.sh", "scripts/mesh-base.ts", "station/test/w10-0-station-pion-guards.test.ts"):
             self.assertIsNotNone(planner.LAUNCHER_INPUT.match(path), path)
         self.assertIsNone(planner.LAUNCHER_INPUT.match("scripts/ci-timeouts.py"))
+        # A file of a directory the guards read whole: the pattern ends at the path's end.
+        for path in ("station/test/support/mesh/wire.ts", "station/test/support/mesh/endpoint.ts",
+                     "pion/station-main/packages/mesh_wire/src/wire.pion", "pion/station-main/packages/mesh_door/pion.toml",
+                     "pion/station-main/packages/mesh_accept/src/accept.pion"):
+            self.assertIsNotNone(planner.LAUNCHER_INPUT.match(path), path)
+        for path in ("station/test/support/meshed.ts", "station/test/support/store/fresh.ts",
+                     "pion/station-main/packages/mesh_wired/src/a.pion"):
+            self.assertIsNone(planner.LAUNCHER_INPUT.match(path), path)
 
     def test_guard_inputs_plan_alike_on_every_event(self) -> None:
         # The static guards' inputs run launcher-guards-and-harness alone, on a pull request, in the merge queue and on

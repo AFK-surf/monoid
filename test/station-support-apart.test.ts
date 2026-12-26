@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { KEPT, OUTSIDE, wrongs } from "../scripts/station-support-apart.ts";
+import { KEPT, OUTSIDE, UNREAD, readInto, wrongs } from "../scripts/station-support-apart.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const SEAL = "station/test/support/secret-run/seal.ts";
@@ -140,6 +140,43 @@ test("a station's test that is kept reaches station/src by nothing, and writes n
   assert.deepEqual(of({}, undefined, [a]), [`${a}: a kept test that is not there: take it out of KEPT, or put it back`]);
   assert.deepEqual([...KEPT].sort(), KEPT, "in order, so that two changes merge");
   assert.equal(new Set(KEPT).size, KEPT.length);
+});
+
+test("a station's test that is kept reads no file of station/src, itself or by a helper two away", () => {
+  const [a, b, c] = ["station/test/a.test.ts", "station/test/b.ts", "station/test/deep/c.ts"];
+  const [src, main] = ["src", `station/${"src"}/main.ts`];
+  const says = (text: string, file = a) => of({ [file]: text }, undefined, [file]);
+  for (const line of [
+    `readFileSync("../${src}/main.ts");`, `fs.readFileSync("${src}/main.ts", "utf8");`, `await readFile("./${src}/main.ts");`,
+    `readFileSync(join(root, "station", "${src}", "main.ts"));`, `join(root, "station", "${src}", "main.ts");`,
+    `path.resolve("station", "${src}", "main.ts");`, `readFileSync(resolve(import.meta.dirname, "..", "${src}", "main.ts"));`,
+    `join(__dirname, "../${src}/main.ts");`, `readFileSync(join(import.meta.dirname, "../..", "station") + "/${src}/main.ts");`,
+    `readFileSync(\`\${import.meta.dirname}/../${src}/main.ts\`);`, `createReadStream(join(dirname(import.meta.dirname), "${src}", "main.ts"));`,
+    `const station = join(import.meta.dirname, "..");\nconst from = resolve(station, "${src}");\nreadFileSync(join(from, "main.ts"));`,
+    `const up = fileURLToPath(new URL("..", import.meta.url));\nreadFileSync(join(up, "${src}", "main.ts"));`,
+  ]) assert.match(says(line).join("\n"), new RegExp(`^${a}:\\d+: reads station/${src}(/main\\.ts)?, which goes with the Node station(\n|$)`), line);
+  assert.deepEqual(says(`readdirSync(join(root, "station", "${src}", name));\n`), [`${a}:1: reads station/${src}, which goes with the Node station`], "one of it, whichever");
+  // By a helper, and by a helper's helper, whose own directory a path beside it starts from.
+  const by = (text: string) => of({ [a]: 'import "./b.ts";\n', [b]: 'import "./deep/c.ts";\n', [c]: text }, undefined, [a]);
+  for (const line of [
+    `readFileSync("${main}");`, `readFileSync("../../${src}/main.ts");`, `readFileSync(join(root, "station", "${src}", "main.ts"));`,
+    `readFileSync(join(import.meta.dirname, "../../${src}/main.ts"));`,
+  ]) assert.deepEqual(by(`\n${line}\n`), [`${c}:2: reads ${main}, which goes with the Node station, reached from ${b} from ${a}`], line);
+  assert.deepEqual(of({ [a]: 'import "./b.ts";\n', [b]: `readFileSync("${main}");\n` }), [], "one no kept test comes to");
+  // What is not one: another tree's src, a comment, words joined, a path from the file system's root.
+  assert.deepEqual(by(`// readFileSync("${main}")\n`), []);
+  for (const line of [
+    `readFileSync(join(root, "pion", "${src}", "main.pion"));`, `readFileSync(join(import.meta.dirname, "${src}/a.ts"));`,
+    `["station", "${src}"].join("/");`, `readFileSync("/${"src"}/main.ts");`, `writeFileSync(join(dir, "${src}", "a.ts"), "");`,
+  ]) assert.deepEqual(says(line), [], line);
+  // Said once where the path is written out in the kept test itself.
+  assert.deepEqual(says(`readFileSync("${main}");\n`), [`${a}:1: writes ${main}, which goes with the Node station`]);
+});
+
+test("what a helper names of station/src and reads nothing of is still there", () => {
+  for (const [file, paths] of Object.entries(UNREAD)) {
+    assert.deepEqual(readInto(file, readFileSync(join(root, file), "utf8")).map(({ path }) => path), paths, `${file}: take it out of UNREAD`);
+  }
 });
 
 test("a checkout that left files out, or lacks a tree, is refused and not passed", () => {

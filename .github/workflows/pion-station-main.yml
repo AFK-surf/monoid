@@ -3290,9 +3290,15 @@ jobs:
             exit "$rc_ws"
           ) & p_workspaces=$!
           # (what each role is answered on each member route, held to what the station on Node answered. A head from
-          # before this suite asks it in rows-parity:side-by-side; test/pion-station-main-suites.test.ts holds the
-          # suite to be there.)
-          if node "$helper" list token:member-routes > /dev/null 2>&1; then
+          # before this suite, or from before the helper, asks it in rows-parity:side-by-side, and is passed over here for
+          # that alone; test/pion-station-main-suites.test.ts holds the suite to be there.)
+          if [ -f "$helper" ]; then
+            node "$helper" files rows-parity:side-by-side > "$RUNNER_TEMP/side-by-side.files" || exit $?
+          fi
+          if [ ! -f "$helper" ] ||
+            tr '\0' '\n' < "$RUNNER_TEMP/side-by-side.files" | grep -x 'pion/station-host/tests/e2e/member-route-matrix-parity\.test\.ts' > /dev/null; then
+            at "member routes are asked in rows-parity:side-by-side on this head"
+          else
             load_suite token:member-routes
             (
               rc_members=0

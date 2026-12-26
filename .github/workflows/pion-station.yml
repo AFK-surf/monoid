@@ -1139,13 +1139,14 @@ jobs:
           mkfs.btrfs -q "$RUNNER_TEMP/dedup.img"
           mkdir -p "$RUNNER_TEMP/dedup"
           sudo mount -o loop "$RUNNER_TEMP/dedup.img" "$RUNNER_TEMP/dedup"
+          # (unmounted however the step ends, and its own exit code kept; the image goes only once nothing is on it)
+          trap 'rc=$?; sudo umount "$RUNNER_TEMP/dedup" && rm -f "$RUNNER_TEMP/dedup.img" || rc=$((rc ? rc : 1)); exit "$rc"' EXIT
           sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/dedup"
           LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
           export LIBRARY_PATH
           said="$(cd "$RUNNER_TEMP/dedup" && bash "$GITHUB_WORKSPACE/pion/station/tests/dedup/run.sh")"
           printf '%s\n' "$said"
           grep -q '^dedup contracts passed ' <<< "$said"
-          sudo umount "$RUNNER_TEMP/dedup"
 
       - id: zig-save-budget
         if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
