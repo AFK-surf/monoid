@@ -175,7 +175,7 @@ fn filter_metric_attrs_for_kind(kind : String, attrs : base_codec::Json) -> base
   let cut = bool_of("cut")
   let allow_cache = kind == "profiles_cache" && page == "Setting ProfilesOverview"
   let allow_warm = allow_cache || (kind == "interaction" && is_profiles_metric_page(page))
-  let allow_ff = allow_warm && !cancelled && !(kind == "profiles_cache" && cut)
+  let allow_ff = allow_warm && !cancelled && !cut
   match attrs {
     base_codec::Json::Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []

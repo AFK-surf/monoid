@@ -61,6 +61,7 @@ pub struct ProfilesCacheTiming {
 
 ///|
 struct Interaction {
+  id : Int
   from : Double
   page : String
   via : Array[String]
@@ -69,6 +70,9 @@ struct Interaction {
   mut cut : Bool
   mut cancelled : Bool
   mut ended_at : Double
+  mut ended_mono : Double
+  mut target_stay : Option[(Int, Int)]
+  mut target_act_gen : Int
 }
 
 ///|
@@ -118,7 +122,19 @@ pub fn profiles_activation_changed() -> Int {
 ///|
 /// Tracks the exact stack stay opened by a timed `press_wait`'s `go()` callback so `stack_waits_timed` suppresses
 /// only that duplicate warm push without affecting independent navigations.
-fn run_timed_press_go(go : () -> Unit) -> Unit {
+fn run_timed_press_go(id : Int, go : () -> Unit) -> Unit {
+  if id <= 0 {
+    go()
+    return
+  }
+  let owns_now = match interaction_now.v {
+    Some(i) => i.id == id
+    Option::None => false
+  }
+  if !owns_now {
+    go()
+    return
+  }
   let before = signals::untracked(fn() { app.nav.top_stay() })
   let prev_depth = press_go_depth.get()
   let prev_before = press_go_before.get()
@@ -133,6 +149,13 @@ fn run_timed_press_go(go : () -> Unit) -> Unit {
     return
   }
   let after = signals::untracked(fn() { app.nav.top_stay() })
+  match interaction_now.v {
+    Some(i) if i.id == id => {
+      i.target_stay = Some(after)
+      i.target_act_gen = profiles_act_gen.get()
+    }
+    _ => ()
+  }
   if prev_depth == 0 && after != before && press_opened_stay.get() is Option::None {
     // Keep the exact monotonic `(serial, stint)` until `stack_waits_timed` observes it (it may run after `event_afters`),
     // or a later `run_timed_press_go` / `interaction_reset` replaces it. Never clear in `ui::after_frame` here.
@@ -241,15 +264,15 @@ fn interaction_now_at() -> Option[Double] {
 
 ///|
 /// A wait for the core begun now (`via`: `press`, `stack`, `pane`, `switch`) on page `p`: joins the interaction under way, else
-/// begins one at this moment. Whether it is timed (none told without interaction_timing or a tree): only a timed wait
-/// is ended (interaction_wait_ended).
-pub fn interaction_wait_began(via : String, p : Page) -> Bool {
+/// begins one at this moment. Returns the monotonic interaction id (> 0) when timed, or 0 when untimed (none told without
+/// interaction_timing or a tree): only a timed wait is ended (`interaction_wait_ended_for` / `interaction_wait_ended`).
+pub fn interaction_wait_began_id(via : String, p : Page) -> Int {
   if interaction_timing.v is Option::None {
-    return false
+    return 0
   }
   let at = match interaction_now_at() {
     Some(t) => t
-    Option::None => return false
+    Option::None => return 0
   }
   match interaction_now.v {
     Some(i) if at - i.from < interaction_most_ms => {
@@ -257,6 +280,11 @@ pub fn interaction_wait_began(via : String, p : Page) -> Bool {
       if !i.via.contains(via) {
         i.via.push(via)
       }
+      if via == "stack" || via == "pane" {
+        i.target_stay = Some(signals::untracked(fn() { app.nav.top_stay() }))
+        i.target_act_gen = profiles_act_gen.get()
+      }
+      i.id
     }
     was => {
       match was {
@@ -266,20 +294,48 @@ pub fn interaction_wait_began(via : String, p : Page) -> Bool {
         }
         Option::None => ()
       }
-      interaction_now.v = Some(Interaction::{ from: at, page: page_kind(p), via: [via], untold: [], open: 1, cut: false, cancelled: false, ended_at: -1.0 })
+      interaction_next_id.v += 1
+      let id = interaction_next_id.v
+      let target_stay = if via == "stack" || via == "pane" {
+        Some(signals::untracked(fn() { app.nav.top_stay() }))
+      } else {
+        Option::None
+      }
+      interaction_now.v = Some(Interaction::{
+        id,
+        from: at,
+        page: page_kind(p),
+        via: [via],
+        untold: [],
+        open: 1,
+        cut: false,
+        cancelled: false,
+        ended_at: -1.0,
+        ended_mono: -1.0,
+        target_stay,
+        target_act_gen: profiles_act_gen.get(),
+      })
+      id
     }
   }
-  true
 }
 
 ///|
-/// A timed wait over: `cut` shown as it was by its most, `cancelled` given up, `untold` the topics it still waited
-/// for. The last over, the interaction is told at the end of what runs now, so a wait its end sets going (a press's
-/// answer pushing a page that waits in turn) joins it; the last given up, told at once: what is done next (another
-/// page pressed while one waited) is an interaction of its own, never one put down for it.
-pub fn interaction_wait_ended(cut : Bool, cancelled : Bool, untold : Array[String]) -> Unit {
+/// A wait for the core begun now (`via`: `press`, `stack`, `pane`, `switch`) on page `p`: joins the interaction under way, else
+/// begins one at this moment. Whether it is timed (none told without interaction_timing or a tree): only a timed wait
+/// is ended (interaction_wait_ended).
+pub fn interaction_wait_began(via : String, p : Page) -> Bool {
+  interaction_wait_began_id(via, p) > 0
+}
+
+///|
+fn interaction_wait_ended_impl(match_id : Option[Int], cut : Bool, cancelled : Bool, untold : Array[String]) -> Unit {
   match interaction_now.v {
     Some(i) if i.open > 0 => {
+      match match_id {
+        Some(id) if i.id != id => return
+        _ => ()
+      }
       i.open -= 1
       if cut {
         i.cut = true
@@ -302,6 +358,7 @@ pub fn interaction_wait_ended(cut : Bool, cancelled : Bool, untold : Array[Strin
         return
       }
       i.ended_at = at
+      i.ended_mono = telemetry_now_ms()
       let reset_g = interaction_reset_gen.v
       ui::after_frame(fn() {
         if reset_g != interaction_reset_gen.v {
@@ -318,6 +375,24 @@ pub fn interaction_wait_ended(cut : Bool, cancelled : Bool, untold : Array[Strin
 }
 
 ///|
+/// Ends a timed wait only if the active interaction still matches `id` (from `interaction_wait_began_id`).
+pub fn interaction_wait_ended_for(id : Int, cut : Bool, cancelled : Bool, untold : Array[String]) -> Unit {
+  if id <= 0 {
+    return
+  }
+  interaction_wait_ended_impl(Some(id), cut, cancelled, untold)
+}
+
+///|
+/// A timed wait over: `cut` shown as it was by its most, `cancelled` given up, `untold` the topics it still waited
+/// for. The last over, the interaction is told at the end of what runs now, so a wait its end sets going (a press's
+/// answer pushing a page that waits in turn) joins it; the last given up, told at once: what is done next (another
+/// page pressed while one waited) is an interaction of its own, never one put down for it.
+pub fn interaction_wait_ended(cut : Bool, cancelled : Bool, untold : Array[String]) -> Unit {
+  interaction_wait_ended_impl(Option::None, cut, cancelled, untold)
+}
+
+///|
 /// Interaction `i` told, ended at `at`, and no longer under way.
 fn interaction_tell(i : Interaction, at : Double) -> Unit {
   interaction_now.v = Option::None
@@ -325,7 +400,30 @@ fn interaction_tell(i : Interaction, at : Double) -> Unit {
   let via = i.via.join("+")
   let untold = i.untold.join(",")
   if is_profiles_page_kind(i.page) {
-    if i.cancelled {
+    if i.cancelled || i.cut {
+      match interaction_timing.v {
+        Some(tell) =>
+        tell(InteractionTiming::{
+          page: i.page,
+          via,
+          ready_ms,
+          cut: i.cut,
+          cancelled: i.cancelled,
+          untold,
+          warm: Some(false),
+          first_frame_ms: Option::None,
+        })
+        Option::None => ()
+      }
+      return
+    }
+    let reset_g = interaction_reset_gen.v
+    let act_g = i.target_act_gen
+    let stay = match i.target_stay {
+      Some(s) => s
+      Option::None => signals::untracked(fn() { app.nav.top_stay() })
+    }
+    if profiles_act_gen.get() != act_g || signals::untracked(fn() { app.nav.top_stay() }) != stay {
       match interaction_timing.v {
         Some(tell) =>
         tell(InteractionTiming::{
@@ -342,13 +440,7 @@ fn interaction_tell(i : Interaction, at : Double) -> Unit {
       }
       return
     }
-    let reset_g = interaction_reset_gen.v
-    let act_g = profiles_act_gen.get()
-    let stay = match press_opened_stay.get() {
-      Some((s, rg)) if rg == reset_g && s.0 >= 0 && i.via.contains("press") => s
-      _ => signals::untracked(fn() { app.nav.top_stay() })
-    }
-    let ready_mono = telemetry_now_ms()
+    let ready_mono = if i.ended_mono >= 0.0 { i.ended_mono } else { telemetry_now_ms() }
     ui::after_drawn_frame(fn() {
       if reset_g != interaction_reset_gen.v {
         return
@@ -447,7 +539,7 @@ pub fn stack_waits_timed(v : view::View, src : Source, ready : (Page) -> Bool, m
       waiting.v = Some((app.nav.top(), now.1, v.cause_at()))
     } else if !now.0 && stack_timer.v == token {
       let from_press = take_press_opened_stay(now.1)
-      if !from_press && was_seen is Some(prev) && prev != now.1 && (!wide || app.nav.top_over()) {
+      if !from_press && was_seen is Some(prev) && now.1.0 > prev.0 && (!wide || app.nav.top_over()) {
         let kind = page_kind(app.nav.top())
         if is_profiles_page_kind(kind) {
           profiles_interaction_open(kind, "stack", true)

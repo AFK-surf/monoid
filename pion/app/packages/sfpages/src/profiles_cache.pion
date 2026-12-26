@@ -479,6 +479,7 @@ struct ProfilesCacheObs {
   warm : Bool
   from_ms : Double
   from_cause : Double
+  stay : (Int, Int)
   mut ws : String
   mut sp : String
   mut answered_at : Double
@@ -578,6 +579,9 @@ fn profiles_cache_observe(v : view::View, core : settings::Core, here : () -> se
       Option::None => ()
     }
   }
+  let still_active = fn(obs : ProfilesCacheObs) -> Bool {
+    signals::untracked(fn() { sfbase::app.nav.top_stay() == obs.stay })
+  }
   let schedule_draw = fn(obs : ProfilesCacheObs) {
     let seq = obs.draw_seq
     let cb_ws = obs.ws
@@ -589,7 +593,7 @@ fn profiles_cache_observe(v : view::View, core : settings::Core, here : () -> se
       if seq != obs.draw_seq || obs.ws != cb_ws || obs.sp != cb_sp || obs.answered_at < 0.0 {
         return
       }
-      if hostapi::frame_unpresented() {
+      if hostapi::frame_unpresented() || !still_active(obs) {
         finish(obs, false, true)
         return
       }
@@ -624,6 +628,7 @@ fn profiles_cache_observe(v : view::View, core : settings::Core, here : () -> se
       warm,
       from_ms,
       from_cause: cause,
+      stay: signals::untracked(fn() { sfbase::app.nav.top_stay() }),
       ws,
       sp,
       answered_at: -1.0,
@@ -652,6 +657,10 @@ fn profiles_cache_observe(v : view::View, core : settings::Core, here : () -> se
     let (ws, sp, ok) = state
     match active.v {
       Some(obs) if !obs.done => {
+        if !still_active(obs) {
+          cancel_active()
+          return
+        }
         if ws == "" {
           return
         }

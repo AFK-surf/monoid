@@ -1390,7 +1390,7 @@ fn reports_start() -> Unit {
           Some(w) => attrs.set("warm", flag(w))
           Option::None => ()
         }
-        if !t.cancelled {
+        if !t.cancelled && !t.cut {
           match t.first_frame_ms {
             Some(ff) =>
             match ms_ok(ff) {

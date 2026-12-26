@@ -259,6 +259,18 @@ test "reports_start forwards warm and first_frame_ms on ui.interaction and wires
   })
   let cancelled_inter = if sent.length() > 0 { sent[0] } else { "" }
   sent.clear()
+  tell_inter(sfbase::InteractionTiming::{
+    page: "Place profiles",
+    via: "stack",
+    ready_ms: 3001.0,
+    cut: true,
+    cancelled: false,
+    untold: "profiles",
+    warm: Some(false),
+    first_frame_ms: Some(3001.0),
+  })
+  let cut_inter = if sent.length() > 0 { sent[0] } else { "" }
+  sent.clear()
   (cache_timing.tell)(sfbase::ProfilesCacheReport::{
     page: "Setting ProfilesOverview",
     via: "wake",
@@ -292,6 +304,7 @@ test "reports_start forwards warm and first_frame_ms on ui.interaction and wires
   cor_must(cache.contains("\"kind\":\"profiles_cache\"") && cache.contains("\"duration_ms\":76") && cache.contains("\"cache_ready_ms\":64") && cache.contains("\"first_frame_ms\":12") && cache.contains("\"warm\":false"), "profiles_cache mismatch: " + cache)
   cor_must(bad_inter_page.contains("\"duration_ms\":0") && !bad_inter_page.contains("\"warm\"") && !bad_inter_page.contains("first_frame_ms"), "wrong-page/over-cap interaction mismatch: " + bad_inter_page)
   cor_must(cancelled_inter.contains("\"warm\":true") && !cancelled_inter.contains("first_frame_ms"), "cancelled interaction must omit first_frame_ms: " + cancelled_inter)
+  cor_must(cut_inter.contains("\"warm\":false") && cut_inter.contains("\"cut\":true") && cut_inter.contains("\"cancelled\":false") && !cut_inter.contains("first_frame_ms"), "cut interaction must omit first_frame_ms: " + cut_inter)
   cor_must(!cut_cache.contains("cache_ready_ms") && !cut_cache.contains("first_frame_ms") && cut_cache.contains("\"duration_ms\":3001"), "cut/non-finite cache mismatch: " + cut_cache)
   cor_must(bad_cache_page.contains("\"duration_ms\":0") && !bad_cache_page.contains("\"warm\"") && !bad_cache_page.contains("cache_ready_ms") && !bad_cache_page.contains("first_frame_ms"), "wrong-page/negative cache mismatch: " + bad_cache_page)
 }
