@@ -437,7 +437,7 @@ test "B3 review P1-4 & P2-8: login card update retries on full pool without re-s
     ok_job: SlackPressJob::{ ..ok_job, asked: "2.5" }, err_job: ok_job, answered: Some((answered, "2.5")),
   }
   let mut code_submits = 0
-  handle_slack_login_code_with_answer(db, ok_pool, slc, fn(_lid, _code, _inws) { code_submits += 1; Ok(()) })
+  handle_slack_login_code_with_answer(db, ok_pool, slc, fn(_card, _code, _ws, done) { code_submits += 1; done(Ok(())) })
   debug_assert(code_submits == 1, "P2-8: login code submitted once")
   debug_assert(answered.has("2.5"), "P2-8: queued local replay marks answered")
 

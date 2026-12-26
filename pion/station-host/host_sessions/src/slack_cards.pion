@@ -149,7 +149,8 @@ fn slack_question_blocks(text : String, card : base_codec::Json, words : host_up
     blocks.push(slack_context(slack_escape(words.tr("station.slack.replyHint", []) + hint)))
   } else if ctype == "login" {
     // Node station/src/slack/cards.ts:79-94 (`loginBlocks`), supporting both device-code (`paste: false`) and code-paste cards.
-    for b in slack_markdown_of(said) { blocks.push(b) }
+    // Beyond it: a page that may not be shown here leaves the login's still.fail link, which only members open, and a card
+    // with no page has no field: nothing says its login takes a code.
     let (has_page, p_url, p_domain, p_code, p_paste) = match base_codec::json_get(card, "page") {
       Some(p) if p is Obj(_) => {
         let paste = match base_codec::json_get(p, "paste") { Some(Bool(false)) => false; _ => true }
@@ -158,6 +159,8 @@ fn slack_question_blocks(text : String, card : base_codec::Json, words : host_up
       _ => (false, "", "", "", true)
     }
     let open = shown && has_page && p_url != "" && p_url.length() <= SLACK_URL_CHARS
+    let asked = if open { text } else { login_linked_words(text, sfield(card, "link")) }
+    for b in slack_markdown_of(if asked.trim() == "" { [] } else { [asked] }) { blocks.push(b) }
     let open_btn = if open {
       let btn_fs : Array[(String, base_codec::Json)] = [
         ("type", sj("button")),
@@ -184,7 +187,7 @@ fn slack_question_blocks(text : String, card : base_codec::Json, words : host_up
         }
         None => ()
       }
-    } else {
+    } else if has_page {
       match open_btn { Some(btn) => blocks.push(btn); None => () }
       blocks.push(base_codec::json_obj([
         ("type", sj("input")),
@@ -575,9 +578,38 @@ fn slack_ended_words(card_type : String, why : String, name : String, words : ho
   }
 }
 
-// Handles a Slack login card code submission (`station/src/sessions/hub.ts:1640`):
-// validates workspace + connect ownership via `find_workspace_thread_in_tx`, verifies `asked` is a login card,
-// and delivers `code` to `remoting.logins` scoped to the authenticated workspace. NEVER records `code` into `entries`.
+// The login card `asked` is: one in a thread of this connect's in its workspace (`find_workspace_thread_in_tx`).
+fn slack_login_card_at(
+  db : sql_db::Db,
+  home_ws : String,
+  eff_ws : String,
+  connect_id : String,
+  surface : String,
+  channel : String,
+  thread_ts : String,
+  asked : String,
+) -> Result[base_codec::Json, String] {
+  let none : Result[base_codec::Json, String] = Err("this message is no login card")
+  if channel == "" || thread_ts == "" || asked == "" { return none }
+  let tid = match find_workspace_thread_in_tx(db, surface, channel, thread_ts, eff_ws, home_ws, connect_id) {
+    Ok((Some((id, _)), _)) => id
+    _ => return none
+  }
+  let card_raw = match db.first(
+    "SELECT card FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1",
+    [sql_db::int64_to_json(tid), sj(asked)],
+  ) {
+    Ok(Some(r)) => text_column(r, "card")
+    _ => ""
+  }
+  match base_codec::json_parse(card_raw) {
+    Ok(card) if card is Obj(_) && sfield(card, "type") == "login" && sfield(card, "login") != "" => Ok(card)
+    _ => none
+  }
+}
+
+// Handles a Slack login card code submission (`station/src/sessions/hub.ts:1640`): the card found, its `code` goes to the
+// login, here or on the station the card names, and whether it was taken to `done`. NEVER records `code` into `entries`.
 fn handle_slack_login_code(
   db : sql_db::Db,
   remoting : Remoting,
@@ -588,35 +620,14 @@ fn handle_slack_login_code(
   channel : String,
   thread_ts : String,
   asked : String,
-  _user : String,
   code : String,
-) -> Result[Unit, String] {
-  if channel == "" || thread_ts == "" || asked == "" || code == "" {
-    return Err("this message is no login card")
-  }
+  done : (Result[Unit, String]) -> Unit,
+) -> Unit {
   let eff_ws = if workspace != "" { workspace } else { home_ws }
-  let tid = match find_workspace_thread_in_tx(db, surface, channel, thread_ts, eff_ws, home_ws, connect_id) {
-    Ok((Some((id, _)), _)) => id
-    _ => return Err("this message is no login card")
-  }
-  let card_raw = match db.first(
-    "SELECT card FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1",
-    [sql_db::int64_to_json(tid), sj(asked)],
-  ) {
-    Ok(Some(r)) => text_column(r, "card")
-    _ => ""
-  }
-  let card = match base_codec::json_parse(card_raw) { Ok(v) if v is Obj(_) => v; _ => return Err("this message is no login card") }
-  let login_id = sfield(card, "login")
-  if !is_local_login_card(card, field(remoting.cloud_state(), "station")) { return Err("this message is no login card") }
-  let inws = if eff_ws != "" {
-    Some(station_devices::InWorkspace::{ workspace: eff_ws, home: home_ws != "" && eff_ws == home_ws })
-  } else {
-    None
-  }
-  match remoting.logins.manager.answer_for(login_id, code, None, inws) {
-    Ok(_) => login_flush_and_say(remoting, login_id)
-    Err(r) => Err(r.message)
+  match slack_login_card_at(db, home_ws, eff_ws, connect_id, surface, channel, thread_ts, asked) {
+    Ok(card) if code != "" => remoting.login_code_entered(card, code, eff_ws, home_ws, done)
+    Ok(_) => done(Err("this message is no login card"))
+    Err(e) => done(Err(e))
   }
 }
 
@@ -712,13 +723,15 @@ fn slack_pressed(
           Local => ()
         }
       }
-      match handle_slack_login_code(db, remoting, home, ev.workspace, ev.connect_id, ev.surface, channel, thread, asked, user, code) {
-        Ok(_) => {
-          let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: "", payload: ev.text, said: "", words: words, ended: "login_ok", card_type: "", text: posted_text }
-          let _ = submit_slack_press_with_retry(pool, ok_job, Some((answered, asked)))
+      handle_slack_login_code(db, remoting, home, ev.workspace, ev.connect_id, ev.surface, channel, thread, asked, code, fn(taken : Result[Unit, String]) -> Unit {
+        match taken {
+          Ok(_) => {
+            let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: "", payload: ev.text, said: "", words: words, ended: "login_ok", card_type: "", text: posted_text }
+            let _ = submit_slack_press_with_retry(pool, ok_job, Some((answered, asked)))
+          }
+          Err(msg) => tell_job(words.tr("station.slack.loginRefused", [("error", msg)]))
         }
-        Err(msg) => tell_job(words.tr("station.slack.loginRefused", [("error", msg)]))
-      }
+      })
       return false
     }
     None => ()
@@ -776,45 +789,25 @@ fn slack_pressed(
   }
 }
 
-/// Resolves the login card for `slc` in SQLite, hands the code to `answer_fn`, and enqueues the
-/// Slack ephemeral acknowledgement onto `pool` so the sessions actor never performs synchronous HTTP.
+/// Resolves the login card for `slc` in SQLite, hands it and the code (with the card's workspace) to `answer_fn`, and
+/// enqueues the Slack ephemeral acknowledgement onto `pool` so the sessions actor never performs synchronous HTTP.
 fn handle_slack_login_code_with_answer(
   db : sql_db::Db,
   pool : WaitPool,
   slc : SlackLoginCodeLocal,
-  answer_fn : (String, String, Option[station_devices::InWorkspace]) -> Result[Unit, String],
+  answer_fn : (base_codec::Json, String, String, (Result[Unit, String]) -> Unit) -> Unit,
 ) -> Unit {
-  let res : Result[Unit, String] = if slc.channel == "" || slc.thread == "" || slc.asked == "" || slc.code == "" {
-    Err("this message is no login card")
-  } else {
-    let eff_ws = if slc.ev.workspace != "" { slc.ev.workspace } else { slc.home }
-    match find_workspace_thread_in_tx(db, slc.ev.surface, slc.channel, slc.thread, eff_ws, slc.home, slc.ev.connect_id) {
-      Ok((Some((tid, _)), _)) => {
-        let card_raw = match db.first(
-          "SELECT card FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1",
-          [sql_db::int64_to_json(tid), sj(slc.asked)],
-        ) {
-          Ok(Some(r)) => text_column(r, "card")
-          _ => ""
-        }
-        match base_codec::json_parse(card_raw) {
-          Ok(card) if card is Obj(_) && sfield(card, "type") == "login" && sfield(card, "login") != "" && sfield(card, "station") == "" => {
-            let inws = if eff_ws != "" {
-              Some(station_devices::InWorkspace::{ workspace: eff_ws, home: slc.home != "" && eff_ws == slc.home })
-            } else {
-              None
-            }
-            answer_fn(sfield(card, "login"), slc.code, inws)
-          }
-          _ => Err("this message is no login card")
-        }
-      }
-      _ => Err("this message is no login card")
+  let settle = fn(taken : Result[Unit, String]) -> Unit {
+    match taken {
+      Ok(_) => { let _ = submit_slack_press_with_retry(pool, slc.ok_job, slc.answered) }
+      Err(msg) => { let _ = pool.submit(SlackPress(SlackPressJob::{ ..slc.err_job, tell: slc.err_job.words.tr("station.slack.loginRefused", [("error", msg)]) })) }
     }
   }
-  match res {
-    Ok(_) => { let _ = submit_slack_press_with_retry(pool, slc.ok_job, slc.answered) }
-    Err(msg) => { let _ = pool.submit(SlackPress(SlackPressJob::{ ..slc.err_job, tell: slc.err_job.words.tr("station.slack.loginRefused", [("error", msg)]) })) }
+  let eff_ws = if slc.ev.workspace != "" { slc.ev.workspace } else { slc.home }
+  match slack_login_card_at(db, slc.home, eff_ws, slc.ev.connect_id, slc.ev.surface, slc.channel, slc.thread, slc.asked) {
+    Ok(card) if slc.code != "" => answer_fn(card, slc.code, eff_ws, settle)
+    Ok(_) => settle(Err("this message is no login card"))
+    Err(e) => settle(Err(e))
   }
 }
 
@@ -826,11 +819,8 @@ fn handle_slack_login_code_local(
   pool : WaitPool,
   slc : SlackLoginCodeLocal,
 ) -> Unit {
-  handle_slack_login_code_with_answer(db, pool, slc, fn(login_id : String, code : String, inws : Option[station_devices::InWorkspace]) -> Result[Unit, String] {
-    match remoting.logins.manager.answer_for(login_id, code, None, inws) {
-      Ok(_) => login_flush_and_say(remoting, login_id)
-      Err(r) => Err(r.message)
-    }
+  handle_slack_login_code_with_answer(db, pool, slc, fn(card : base_codec::Json, code : String, ws : String, done : (Result[Unit, String]) -> Unit) -> Unit {
+    remoting.login_code_entered(card, code, ws, slc.home, done)
   })
 }
 

@@ -10,7 +10,7 @@ import "station_sys"
 import "station_common"
 
 // The agents' `login` tool (logins/tool.ts) and its requests between stations (logins/module.ts `login.call`,
-// `login.told`): a login on another station of the workspace is that station's, acted on there for the agent here.
+// `login.code`, `login.told`): a login on another station of the workspace is that station's, acted on there for the agent here.
 
 // The words of a command given as a line or as words.
 fn login_words(v : Option[base_codec::Json]) -> Option[Array[String]] {
@@ -139,7 +139,7 @@ fn Remoting::login_tool(self : Remoting, session : String, workspace : Option[St
     let told = calls.end(n)
     let said = match r {
       Ok(a) => match base_codec::json_get(a.json(),"text") {
-        Some(Str(t)) => self.logins.answered(peer,station,ws,session,t)
+        Some(Str(t)) => self.logins.answered(peer,station,ws,session,t,page=prop(a.json(),"page"))
         _ => Err(station + " gave no answer")
       }
       Err(e) => Err(if e.contains("unknown method") || e.contains("no such method") { station + " runs a still.fail that cannot be logged in from another station yet: update it, or log in on it from a chat of its own" } else { e })
@@ -160,8 +160,9 @@ fn Logins::asked_of_or_ended(self : Logins, peer : String, id : String, ws : Str
 
 // What station `peer` (named `station`) answered this chat of a login: told it, the login kept as this chat's while it
 // is waited on (what is told of it later comes from that station alone, `login.told`); one that is another chat's
-// (that station's, or one from before, gave it to both) refused, nothing of it told.
-fn Logins::answered(self : Logins, peer : String, station : String, ws : String, session : String, text : String) -> Result[String,String] {
+// (that station's, or one from before, gave it to both) refused, nothing of it told. `page`: what its card shows now,
+// kept for it (none from a station from before).
+fn Logins::answered(self : Logins, peer : String, station : String, ws : String, session : String, text : String, page~ : base_codec::Json = base_codec::json_null()) -> Result[String,String] {
   let head = match login_head(text) { Some(h) => h; None => return Err(station + " gave no login") }
   let id = field(head,"id")
   if !is_login_id(id) { return Err(station + " gave no login") }
@@ -169,13 +170,73 @@ fn Logins::answered(self : Logins, peer : String, station : String, ws : String,
   match self.sent.get(key) { Some(p) if p.workspace != ws || p.session != session => return Err("that login on " + station + " is another chat's: start one of this chat's"); _ => () }
   // (one ended is not taken up anew; one this chat has stays so until that station tells it ended: `login.told`)
   let peer_rec = LoginPeer::{station:peer,workspace:ws,session:session}
-  if !ended_state(field(head,"state")) { self.sent.set(key,peer_rec) }
+  let ended = ended_state(field(head,"state"))
+  if !ended { self.sent.set(key,peer_rec) }
+  self.page_kept(key,if ended { base_codec::json_null() } else { page })
   let again_id = field(head,"again")
   if is_login_id(again_id) {
     let akey = login_sent_key(peer,again_id)
     if !self.sent.contains(akey) { self.sent.set(akey,peer_rec) }
   }
   Ok(text)
+}
+
+// What the station of the login `key` just said its card shows (`said`, null: no page now), kept in place of before.
+fn Logins::page_kept(self : Logins, key : String, said : base_codec::Json) -> Unit {
+  match station_devices::slack_page_said(said) { Some(p) => self.pages.set(key,p); None => { let _ = self.pages.remove(key) } }
+}
+
+// The page of login `id` on station `peer`, one a chat of `ws` here started, as that station last said it.
+fn Logins::page_there(self : Logins, peer : String, id : String, ws : String) -> Option[station_devices::SlackLoginPage] {
+  let key = login_sent_key(peer,id)
+  match self.sent.get(key) { Some(p) if p.workspace == ws => self.pages.get(key); _ => None }
+}
+
+// The page of login `id` here, said to the station whose agent started it beside what that agent is told: for its card
+// alone (the agent is told neither the page's address nor its code). Null where it has none to show now.
+fn Logins::page_here(self : Logins, id : String) -> base_codec::Json {
+  match self.manager.get(id) {
+    Some(v) => match station_devices::slack_page(v) { Some(p) => p.to_json(); None => base_codec::json_null() }
+    None => base_codec::json_null()
+  }
+}
+
+// What another station's call of a login here is answered.
+fn Logins::call_answer(self : Logins, text : String) -> base_codec::Json {
+  let id = match login_head(text) { Some(h) => field(h,"id"); None => "" }
+  base_codec::json_obj([("text",base_codec::json_str(text)),("page",self.page_here(id))])
+}
+
+// A code a person entered for login `id` here, one of workspace `ws`.
+fn Remoting::login_code_here(self : Remoting, id : String, code : String, ws : String, home_ws : String) -> Result[Unit,String] {
+  let inws = if ws != "" { Some(station_devices::InWorkspace::{workspace:ws,home:home_ws != "" && ws == home_ws}) } else { None }
+  match self.logins.manager.answer_for(id,code,None,inws) {
+    Ok(_) => login_flush_and_say(self,id)
+    Err(r) => Err(r.message)
+  }
+}
+
+// A code a person entered on `card`, a login card of a chat of `ws` here: given to its login, on the station it runs on
+// (`login.code`). Why it was not taken is said in this station's language, and for a login on another station (which may
+// be out of reach, or from before `login.code`) with the link that opens it there.
+fn Remoting::login_code_entered(self : Remoting, card : base_codec::Json, code : String, ws : String, home_ws : String, done : (Result[Unit,String]) -> Unit) -> Unit {
+  let id = field(card,"login")
+  let said = fn(why : String) -> String { login_said(self.data,"",why) }
+  if is_local_login_card(card,field(self.cloud_state(),"station")) {
+    done(match self.login_code_here(id,code,ws,home_ws) { Ok(_) => Ok(()); Err(e) => Err(said(e)) })
+    return
+  }
+  let station = field(card,"station")
+  let request = base_codec::json_obj([
+    ("method",base_codec::json_str("login.code")),("workspace",base_codec::json_str(ws)),
+    ("login",base_codec::json_str(id)),("code",base_codec::json_str(code)),
+  ])
+  self.ask(optional(ws),station,request,None,fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+    done(match r {
+      Ok(_) => Ok(())
+      Err(e) => Err(match self.logins.link(optional(ws),id,station=station) { Some(l) => said(e) + " " + l; None => said(e) })
+    })
+  })
 }
 
 // What a station answered of a login, its head: the JSON before its screen, on one line (this host's) or over
@@ -225,9 +286,16 @@ fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, reques
       let args = match prop(request,"args") { Obj(fs) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
       let peer = LoginPeer::{station:req.peer,workspace:req.workspace,session:session}
       self.logins.act(args,starter,Some(peer),fn(id : String) -> Bool { match self.logins.peers.get(id) { Some(p) => p.station == req.peer && p.workspace == req.workspace && p.session == session; None => false } },fn(r : Result[String,String]) -> Unit {
-        req.answer(match r { Ok(t) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("text",base_codec::json_str(t))]),None)); Err(e) => Err(e) })
+        req.answer(match r { Ok(t) => Ok(host_mesh::PeerAnswer::of(self.logins.call_answer(t),None)); Err(e) => Err(e) })
       })
       self.logins_said()
+    }
+    "login.code" => {
+      // A code entered on a card that station posted (`login_code_entered`): for a login its agents started here alone.
+      let id = field(request,"login")
+      let theirs = match self.logins.peers.get(id) { Some(p) => p.station == req.peer && p.workspace == req.workspace; None => false }
+      let taken = if theirs { self.login_code_here(id,field(request,"code"),req.workspace,home_of(self.data).unwrap_or("")) } else { Err("no such login") }
+      req.answer(match taken { Ok(_) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]),None)); Err(e) => Err(e) })
     }
     "login.state" => {
       // What a login here says of itself to a station whose cards wait on it (logins_cards.pion).
@@ -258,7 +326,10 @@ fn Remoting::login_request(self : Remoting, req : host_mesh::PeerRequest, reques
         let k = login_sent_key(req.peer,login)
         match self.logins.sent.get(k) { Some(p) => self.logins.ended_sent.set(k,p); None => () }
         let _ = self.logins.sent.remove(k)
+        let _ = self.logins.pages.remove(k)
         let _ = close_login_cards(self.db,login,login_now(),req.workspace,home_of(self.data).unwrap_or(""),session,Some(req.peer),on_rows=events_rows_sink(self.events))
+      } else {
+        self.logins.page_kept(login_sent_key(req.peer,login),prop(request,"page"))
       }
       self.notify(session,text)
       req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]),None)))
@@ -279,7 +350,7 @@ fn Remoting::logins_said(self : Remoting) -> Unit {
         for s in sessions { self.notify(s,text) }
       }
       There(p,id,ended,text,from_id) => {
-        let req_fs : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("login.told")),("workspace",base_codec::json_str(p.workspace)),("session",base_codec::json_str(p.session)),("login",base_codec::json_str(id)),("ended",base_codec::json_bool(ended)),("text",base_codec::json_str(text))]
+        let req_fs : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("login.told")),("workspace",base_codec::json_str(p.workspace)),("session",base_codec::json_str(p.session)),("login",base_codec::json_str(id)),("ended",base_codec::json_bool(ended)),("text",base_codec::json_str(text)),("page",self.logins.page_here(id))]
         if from_id != "" { req_fs.push(("from",base_codec::json_str(from_id))) }
         // (told again with a backoff until taken: logins_cards.pion)
         self.login_tell(p,base_codec::json_obj(req_fs))
