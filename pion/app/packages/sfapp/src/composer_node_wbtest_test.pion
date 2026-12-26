@@ -1780,7 +1780,10 @@ test "made as nodes: duplicate composer unmount or parked taker keeps draft_give
     root.each(fn() { if show1.get() { [1] } else { [] } }, fn(k) { k }, fn(m1, _) {
       m1.width(.Is(Some(390.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       m1.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
-      sfpages::chat_composer_node(m1, src, r, shows=fn() { true }, tips=sf::window_tips())
+      m1.pick(fn() { sfbase::writings_gen.get() }, at_once=true, keeps=false, fn(sub, _) {
+        sub.width_share(.Is(1.0), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+        sfpages::chat_composer_node(sub, src, r, shows=fn() { true }, tips=sf::window_tips())
+      }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
     }, at_once=true, keeps=fn() { [1] }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
     root.show(fn() { show2.get() }, fn(s) {
       s.width(.Is(Some(390.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore

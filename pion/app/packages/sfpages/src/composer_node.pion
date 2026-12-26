@@ -327,13 +327,10 @@ pub fn chat_composer_node(v : view::View, src : sfbase::Source, r : sfbase::Chat
 
   // (what changes in it moves only for a cause said (a key typed, the cursor come or let go, a file or a quote put in
   // or taken out by a hand here): what the core answers is there at once, @view.transition)
+  // Hosts that survive sfbase::writings_reset() key their enclosing pick on sfbase::writings_gen so this composer
+  // rebuilds with a live Writing and draft_taker with zero extra wrapper nodes here.
   v.transitions_only() |> ignore
-  // Rebuild when writings_reset() runs (global auth reset / account revoke) so a surviving composer never holds a
-  // disposed Writing or loses its draft_taker registration.
-  v.pick(fn() { sfbase::writings_gen.get() }, at_once=true, fn(sub, _) {
-    sub.width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-    composer_node_of(sub, src, r, fn() { r.station }, Option::None, shows=shows, tips=tips, apart=apart, pane=pane, laid=laid, over_it?=over_it, over_full=over_full, over_tall=over_tall)
-  }, loc="src/sfpages/composer_node.pion@stillfail")
+  composer_node_of(v, src, r, fn() { r.station }, Option::None, shows=shows, tips=tips, apart=apart, pane=pane, laid=laid, over_it?=over_it, over_full=over_full, over_tall=over_tall)
 }
 
 ///|
@@ -353,10 +350,7 @@ pub fn new_composer_node(v : view::View, src : sfbase::Source, station : () -> S
   // (no chat's: its station read as `station` says it now wherever it is used (another picked, the same composer goes to
   // it), `r` only what a chat's reads of it, none here)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: signals::untracked(station), session: "", title: "", station_name: "" }
-  v.pick(fn() { sfbase::writings_gen.get() }, at_once=true, fn(sub, _) {
-    sub.width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
-    composer_node_of(sub, src, r, station, Some(made), shows=shows, tips=tips, apart=apart, pane=pane, laid=fn() { Option::None }, over=over)
-  }, loc="src/sfpages/composer_node.pion@stillfail")
+  composer_node_of(v, src, r, station, Some(made), shows=shows, tips=tips, apart=apart, pane=pane, laid=fn() { Option::None }, over=over)
 }
 
 ///|
