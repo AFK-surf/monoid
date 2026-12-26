@@ -54,6 +54,7 @@ struct ChatJump {
   mut landing : Bool
   mut stood : (Option[Double], String, Double)
   mut around : Double
+  mut last_rev : Int
   mut beyond : Double
   mut beyond_asked : Double
   mut ask_to : Double
@@ -99,6 +100,7 @@ fn ChatJump::new() -> ChatJump {
     landing: false,
     stood: (Option::None, "", 0.0),
     around: -1.0,
+    last_rev: -1,
     beyond: -1.0,
     beyond_asked: -1.0,
     ask_to: -1.0,
@@ -852,7 +854,6 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
       }
     }
   }
-  let last_rev = signals::ref_new(-1)
   v.reacts(fn() {
     let ks = (rows.keys)()
     sfbase::go_tos_said.get() |> ignore
@@ -876,8 +877,8 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     (ks, gv, tail_hi, rev)
   }, fn(s) {
     let (_, _, _, rev) = s
-    if rev != last_rev.v {
-      last_rev.v = rev
+    if rev != jump.last_rev {
+      jump.last_rev = rev
       jump.beyond_asked = -1.0
       if !sfbase::reading_of(chat).loading_message(jump.around) {
         jump.around = -1.0
@@ -917,7 +918,9 @@ fn chat_to_newest(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
   let cv = signals::untracked(view)
   // A notification can arrive before its message. Going to the current
   // end is local while the bell waits for that later message.
-  if !cv.newer && jump.beyond >= 0.0 && sfbase::message_target(r.station + "\u{1}" + r.session) == Some(jump.beyond) {
+  if !cv.newer && jump.beyond >= 0.0 && sfbase::message_target(chat_key(r)) == Some(jump.beyond) {
+    // Keep the bell's request when the next row arrives. Only the scroll has changed.
+    jump.last_rev = sfbase::advance_chat_generation(chat_key(r))
     chat_to_end(jump, place)
     return
   }

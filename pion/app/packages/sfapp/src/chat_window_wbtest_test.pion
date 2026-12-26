@@ -1771,6 +1771,10 @@ test "Sending while Find chooses a match updates the count without scrolling bac
   latest_before_find(.Match, true)
 }
 
+test "Jump to latest keeps waiting for the notification when Find answers late" {
+  latest_before_find(.Match, false, waiting=true)
+}
+
 test "Jump to latest while Find loads the rest of a chat keeps the count and the end" {
   latest_before_find(.Bring, false)
 }
@@ -1786,17 +1790,23 @@ enum FindDelay {
   Match
 }
 
-fn latest_before_find(delay : FindDelay, send : Bool) -> Unit {
-  let l = long_chat()
+fn latest_before_find(delay : FindDelay, send : Bool, waiting~ : Bool = false) -> Unit {
+  let past = long_count + 3
+  let l = if waiting { long_chat(asks=[past]) } else { long_chat() }
   let (_, w, h, platform) = long_screens[1]
   new_run()
   sf::presenters_reset()
   let base = long_source(l, found=20)
   let asked : Array[String] = []
+  let latest : Array[String] = []
   let held : Array[Made] = []
   let wait_for_match = !(delay is Typing || delay is Reopen)
   let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
     match name {
+      "chat.latest" if waiting => {
+        latest.push(name)
+        done(Ok(codec::Json::Null))
+      }
       "chat.send" => asked.push(name)
       "chat.find" if delay is Bring => {
         if settings::flag(Some(params), "bring") {
@@ -1821,6 +1831,12 @@ fn latest_before_find(delay : FindDelay, send : Bool) -> Unit {
     sfbase::window_tall.v = h
   }, loc="src/sfapp/chat_window_wbtest_test.pion:1742@stillfail")
   long_run(t, l, long_opened_ms)
+  let key = sfpages::chat_key(long_ref)
+  if waiting {
+    t.click(.Button, label=sf::t("web-main.chat.asks.go"))
+    long_run(t, l, long_rest_ms)
+    if latest.length() != 1 || sfbase::message_target(key) != Some(past.to_double()) { panic("the bell should wait for the missing message") }
+  }
   if send {
     guard composer_field(t) is Some((x, y, fw, fh)) else { panic("missing composer") }
     t.tap(x + fw / 2.0, y + fh / 2.0)
@@ -1857,6 +1873,10 @@ fn latest_before_find(delay : FindDelay, send : Bool) -> Unit {
   long_frame(t, l)
   if send && !asked.contains("chat.send") { panic("did not send") }
   if !wait_for_match && asked.contains("chat.find") { panic("the action came after the search") }
+  if waiting {
+    long_run(t, l, long_rest_ms)
+    if !long_drawn(t, long_count, h) || sfbase::message_target(key) != Some(past.to_double()) { panic("expected the current end while waiting") }
+  }
   if wait_for_match {
     ui::came_from_outside()
     let chosen = held[0]
@@ -1867,6 +1887,17 @@ fn latest_before_find(delay : FindDelay, send : Bool) -> Unit {
   if sfpages::find_position() != (1, 1) || !collections::arr_iter(t.words()).any(fn(word) { word.5 > 0.0 && word.0 == "1/1" }) { panic("the search should still show one result") }
   if asked.contains("chat.around") || !long_drawn(t, long_count, h) {
     panic("late search moved the page: " + asked.join(","))
+  }
+  if waiting {
+    // Another row can arrive before the message named by the bell.
+    l.last.set(long_count + 1)
+    ui::came_from_outside()
+    long_run(t, l, long_rest_ms)
+    if latest.length() != 1 || sfbase::message_target(key) != Some(past.to_double()) { panic("lost or repeated the pending request") }
+    l.last.set(past)
+    ui::came_from_outside()
+    long_run(t, l, long_rest_ms)
+    if !long_drawn(t, past, h) || sfbase::message_target(key).is_some() || latest.length() != 1 { panic("expected the waiting message once it arrived") }
   }
   if delay is Typing {
     // A deliberate step can visit the one match that arrived after the reader chose the end.
