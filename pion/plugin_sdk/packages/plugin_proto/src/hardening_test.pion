@@ -45,7 +45,7 @@ test "hardening: one import rule for audit and every call, schedule hooks stay p
     ck(import_allowed_in(mixed, OpClass::Sched, name).is_err(), name + " refused while scheduling")
     ck(import_allowed_in(mixed, OpClass::Tool, name).is_ok(), name + " allowed for the tool")
   }
-  for name in ["log", "crypto_sha256", "crypto_hmac_sha256"] {
+  for name in ["log", "crypto_sha256", "crypto_hmac_sha256", "crypto_ed25519_verify"] {
     ck(import_allowed_in(mixed, OpClass::Sched, name).is_ok(), name + " is pure")
   }
   ck(import_allowed_in(mixed, OpClass::Tool, "exec").is_err(), "unknown import")
@@ -358,4 +358,19 @@ test "hardening: secrets holding JSON escapes are found unescaped and redacted" 
   ck(json_echoes_secret([s], obj([(s, ji(1L))])), "in a key too")
   ck(result_echoes_secret([s], AsyncResult::RpcReply(1L, j)), "in an RPC reply")
   ck(redact_secrets([s], "token " + s + " seen") == "token <secret> seen", "redacted")
+}
+
+test "hardening: a host call is bounded and costs fuel for what the host does" {
+  let sizes = fn(name : String, args : Array[Int64]) { host_call_bytes(name, args) }
+  ck(sizes("random_bytes", [8L, 32L]) == 32L && sizes("crypto_sha256", [8L, 5L, 9L]) == 5L, "one length")
+  ck(sizes("crypto_hmac_sha256", [8L, 32L, 9L, 7L, 1L]) == 39L && sizes("crypto_ed25519_verify", [1L, 2L, 77L, 3L]) == 77L, "the lengths that count")
+  // (an i32 the VM hands on sign-extended is a length of 4 GiB, never a negative one that fits)
+  ck(!host_call_fits("crypto_sha256", sizes("crypto_sha256", [8L, -1L, 9L])), "a negative length is a huge one")
+  ck(!host_call_fits("crypto_hmac_sha256", sizes("crypto_hmac_sha256", [0L, -1L, 0L, 1L, 0L])), "two lengths never wrap")
+  ck(host_call_fits("random_bytes", 1024L) && !host_call_fits("random_bytes", 1025L), "random_bytes")
+  ck(host_call_fits("crypto_ed25519_verify", 65536L) && !host_call_fits("crypto_ed25519_verify", 65537L), "a message")
+  for h in host_imports() {
+    ck(host_call_fuel(h.name, 0L) > 0L && host_call_fuel(h.name, 0x7fffffffffffffL) == 256L, h.name + " costs, and a refused one only its call")
+  }
+  ck(host_call_fuel("crypto_ed25519_verify", 0L) * 500L <= MAX_FUEL_PER_CALL, "a full tank verifies a page of 500")
 }

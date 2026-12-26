@@ -1,7 +1,7 @@
 // `monoid` host functions (`#wasm_import("monoid", ...)`), each behind a typed wrapper. A
 // function a plugin never calls is not imported, so its `.wasm` asks for exactly what it uses and
 // the audit can hold that against the manifest. Signatures match `plugin_proto`'s
-// `HOST_IMPORTS`.
+// `host_imports`.
 //
 // Addresses are passed as `Int` (Wasm i32), see abi.pion. Every status a host function returns is
 // checked (0 is success; anything else answers `None`), so an unwritten buffer is never read.
@@ -22,6 +22,9 @@ extern "C" fn monoid_host_sha256(src : Int, len : Int, out : Int) -> Int
 
 #wasm_import("monoid", "crypto_hmac_sha256")
 extern "C" fn monoid_host_hmac_sha256(key : Int, key_len : Int, msg : Int, msg_len : Int, out : Int) -> Int
+
+#wasm_import("monoid", "crypto_ed25519_verify")
+extern "C" fn monoid_host_ed25519_verify(key : Int, msg : Int, msg_len : Int, sig : Int) -> Int
 
 #wasm_import("monoid", "kv_get")
 extern "C" fn monoid_host_kv_get(key : Int, key_len : Int, out_len : Int) -> Int
@@ -59,7 +62,7 @@ pub fn host_now_ms() -> Int64 {
   monoid_host_now_ms()
 }
 
-/// `n` random bytes from the host (not for schedule hooks); `None` when the host refuses (any
+/// `n` random bytes from the host (at most 1024 a call, not for schedule hooks); `None` when the host refuses (any
 /// non-zero status), so an unwritten buffer is never read.
 pub fn host_random_bytes(n : Int) -> Option[Bytes] {
   if n <= 0 {
@@ -94,6 +97,27 @@ pub fn host_hmac_sha256(key : Bytes, msg : Bytes) -> Option[Bytes] {
   ptr_free(m)
   ptr_free(out)
   b
+}
+
+/// Whether `sig` (64 bytes) is the signature of `msg` by the Ed25519 public key `key` (32 bytes), judged by the host
+/// natively and strictly (RFC 8032, no small-order key, one encoding a signature); `None` when the host refuses or has no
+/// such call to give, which says nothing of the signature. At most 65536 bytes of message.
+pub fn host_ed25519_verify(key : Bytes, msg : Bytes, sig : Bytes) -> Option[Bool] {
+  if key.length() != 32 || sig.length() != 64 {
+    return Some(false)
+  }
+  let k = to_mem(key)
+  let m = to_mem(msg)
+  let s = to_mem(sig)
+  let rc = monoid_host_ed25519_verify(addr_of(k), addr_of(m), msg.length(), addr_of(s))
+  ptr_free(k)
+  ptr_free(m)
+  ptr_free(s)
+  match rc {
+    0 => Some(true)
+    2 => Some(false)
+    _ => None
+  }
 }
 
 /// Synchronous KV read (needs `capabilities.kv`); the host allocates the value, we free it.
