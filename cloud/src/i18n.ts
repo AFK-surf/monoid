@@ -43,19 +43,52 @@ export function legalPrefix(lang: Lang): string {
 export function langOf(locale: string | undefined | null): Lang {
   const l = (locale ?? "").trim().toLowerCase().replaceAll("_", "-");
   if (!l) return "zh";
-  if (l.startsWith("zh-hans")) return "zh";
-  if (l.startsWith("zh-hant") || l === "zh-tw" || l === "zh-hk" || l === "zh-mo" || l.startsWith("zh-tw-") || l.startsWith("zh-hk-") || l.startsWith("zh-mo-")) return "zh-TW";
-  if (l.startsWith("zh")) return "zh";
-  if (l === "ja" || l.startsWith("ja-")) return "ja";
-  if (l === "ko" || l.startsWith("ko-")) return "ko";
+  if (/^zh-hans(-|$)/.test(l)) return "zh";
+  if (/^zh-(hant|tw|hk|mo)(-|$)/.test(l)) return "zh-TW";
+  if (/^zh(-|$)/.test(l)) return "zh";
+  if (/^ja(-|$)/.test(l)) return "ja";
+  if (/^ko(-|$)/.test(l)) return "ko";
   return "en";
 }
 
-/** The language a request is answered in: its `?lang=`, else its Accept-Language (the first named; `*` names none). */
+const QVALUE = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
+
+function parseAcceptLanguage(header: string | null): string {
+  if (!header) return "";
+  let bestTag = "";
+  let bestQ = 0;
+  for (const raw of header.split(",")) {
+    const parts = raw.split(";").map((part) => part.trim());
+    const tag = parts[0];
+    if (!tag || tag === "*") continue;
+    let q = 1;
+    let valid = true;
+    for (let i = 1; i < parts.length; i++) {
+      const param = parts[i]!;
+      if (!param) continue;
+      const match = /^q\s*=\s*(.+)$/i.exec(param);
+      if (!match) continue;
+      const rawQ = match[1]!.trim();
+      if (!QVALUE.test(rawQ)) {
+        valid = false;
+        break;
+      }
+      q = Number(rawQ);
+    }
+    if (!valid || q <= 0) continue;
+    if (q > bestQ) {
+      bestQ = q;
+      bestTag = tag;
+    }
+  }
+  return bestTag;
+}
+
+/** The language a request is answered in: its `?lang=`, else its highest-weighted Accept-Language (`*` and `q=0` name none). */
 export function requestLang(request: Request): Lang {
-  const asked = new URL(request.url).searchParams.get("lang");
-  const accepted = request.headers.get("accept-language")?.split(/[,;]/)[0]?.trim();
-  return langOf(asked || (accepted === "*" ? "" : accepted));
+  const asked = new URL(request.url).searchParams.get("lang")?.trim();
+  if (asked) return langOf(asked);
+  return langOf(parseAcceptLanguage(request.headers.get("accept-language")));
 }
 
 type Args = Record<string, string | number>;
@@ -78,17 +111,19 @@ export function tr(language: Lang, key: string, args?: Args): string {
   return trOf(cloudProduct(), language, key, args);
 }
 
+const wordOf = (words: Words, key: string): Words[string] | undefined => (Object.hasOwn(words, key) ? words[key] : undefined);
+
 /** `tr`, naming `product` whichever cloud this is. */
 export function trOf(product: Product, language: Lang, key: string, args?: Args): string {
-  const fallback = language === "ja" || language === "ko" ? (CATALOG.en[key] ?? CATALOG.zh[key]) : CATALOG.zh[key];
-  const found = CATALOG[language][key] ?? fallback;
+  const fallback = language === "ja" || language === "ko" ? (wordOf(CATALOG.en, key) ?? wordOf(CATALOG.zh, key)) : wordOf(CATALOG.zh, key);
+  const found = wordOf(CATALOG[language], key) ?? fallback;
   let text: string;
   if (found === undefined) text = key;
   else if (typeof found === "string") text = found;
-  else text = (args && Number(args.n) === 1 ? found.one : undefined) ?? found.other;
+  else text = (args && Object.hasOwn(args, "n") && Number(args.n) === 1 ? found.one : undefined) ?? found.other;
   text = branded(text, product);
   if (!args) return text;
-  return text.replace(/\{(\w+)\}/g, (all, name: string) => (name in args ? String(args[name]) : all));
+  return text.replace(/\{(\w+)\}/g, (all, name: string) => (Object.hasOwn(args, name) ? String(args[name]) : all));
 }
 
 /**
@@ -99,8 +134,8 @@ export function browserWords(key: string, args: Record<string, string> = {}): st
   const said = (language: Lang) =>
     tr(language, key)
       .split(/\{(\w+)\}/)
-      .map((part, i) => (i % 2 ? (part in args ? `(${args[part]})` : JSON.stringify(`{${part}}`)) : JSON.stringify(part)))
+      .map((part, i) => (i % 2 ? (Object.hasOwn(args, part) ? `(${args[part]})` : JSON.stringify(`{${part}}`)) : JSON.stringify(part)))
       .filter((part) => part !== '""')
       .join(" + ") || '""';
-  return `((function(l){l=(l||"zh").toLowerCase();return /^zh[-_](tw|hk|mo|hant)/i.test(l)?${said("zh-TW")}:/^zh/.test(l)?${said("zh")}:/^ja/.test(l)?${said("ja")}:/^ko/.test(l)?${said("ko")}:${said("en")}})(navigator.language))`;
+  return `((function(l){l=(l||"").trim().toLowerCase().replace(/_/g,"-")||"zh";return /^zh-hans(?:-|$)/.test(l)?${said("zh")}:/^zh-(?:tw|hk|mo|hant)(?:-|$)/.test(l)?${said("zh-TW")}:/^zh(?:-|$)/.test(l)?${said("zh")}:/^ja(?:-|$)/.test(l)?${said("ja")}:/^ko(?:-|$)/.test(l)?${said("ko")}:${said("en")}})(navigator.language))`;
 }
