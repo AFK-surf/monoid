@@ -30,6 +30,24 @@ export type HubServiceVerifyResult = "ok" | "unauthorized" | "unavailable";
 
 const MODES: readonly AdminHubMode[] = ["off", "allowlist", "all"];
 
+function isFreshIdentity(fetchedAtMs: number, nowMs: number): boolean {
+  return nowMs >= fetchedAtMs && nowMs - fetchedAtMs < HUB_IDENTITY_TTL_MS;
+}
+
+function parseRetryAfterSec(raw: string | null, nowSec: number): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    return Number.isFinite(secs) && secs > 0 ? Math.ceil(secs) : null;
+  }
+  const atMs = Date.parse(trimmed);
+  if (!Number.isFinite(atMs)) return null;
+  const deltaSec = Math.ceil((atMs - nowSec * 1000) / 1000);
+  return deltaSec > 0 ? deltaSec : null;
+}
+
 type HubRow = {
   url: string;
   mode: AdminHubMode;
@@ -214,12 +232,13 @@ export class DirectoryHub {
     }
     const urlChanged = nextUrl !== row.url;
     const changed = urlChanged || nextMode !== row.mode;
+    const routingChanged = Boolean(row.url && row.mode !== "off") || Boolean(nextUrl && nextMode !== "off");
     const now = nowSeconds();
     this.#db.run("UPDATE hub_config SET url = ?, mode = ?, updated_at = ?, updated_by = ? WHERE id = 1", nextUrl, nextMode, now, by);
     if (urlChanged) {
       this.#invalidateIdentityCache();
     }
-    if (changed) {
+    if (changed && routingChanged) {
       // Push updated Hub state to every affected workspace's stations and members (zero polling).
       const affectedWorkspaces = this.#db
         .rows(
@@ -276,20 +295,28 @@ export class DirectoryHub {
       this.#identityCache && this.#identityCache.origin === origin && this.#identityCache.gen === gen
         ? this.#identityCache
         : null;
-    const fresh = cached && nowMs - cached.fetchedAtMs < HUB_IDENTITY_TTL_MS ? cached : null;
+    const fresh = cached && isFreshIdentity(cached.fetchedAtMs, nowMs) ? cached : null;
     if (fresh) {
       const hit = fresh.keys.get(kid);
       if (hit) return { status: "ok", publicKey: hit };
     }
     const canRefresh =
-      this.#identityLastAttemptMs === 0 || nowMs - this.#identityLastAttemptMs >= HUB_IDENTITY_REFRESH_COOLDOWN_MS;
+      this.#identityLastAttemptMs === 0 ||
+      nowMs < this.#identityLastAttemptMs ||
+      nowMs - this.#identityLastAttemptMs >= HUB_IDENTITY_REFRESH_COOLDOWN_MS;
     if (!canRefresh && !this.#identityInFlight) {
       return !fresh || this.#identityLastRefreshFailed ? { status: "unavailable" } : { status: "unknown" };
     }
     let inflight = this.#identityInFlight;
     if (!inflight || inflight.origin !== origin || inflight.gen !== gen) {
       this.#identityLastAttemptMs = nowMs;
-      const promise = fetchHubIdentityKeys(origin).then((keys) => {
+      const promise = (async (): Promise<Map<string, string> | null> => {
+        try {
+          return await fetchHubIdentityKeys(origin);
+        } catch {
+          return null;
+        }
+      })().then((keys) => {
         if (this.#identityInFlight?.promise === promise) {
           this.#identityInFlight = null;
         }
@@ -317,7 +344,7 @@ export class DirectoryHub {
       this.#identityCache &&
       this.#identityCache.origin === origin &&
       this.#identityCache.gen === gen &&
-      clock.now() - this.#identityCache.fetchedAtMs < HUB_IDENTITY_TTL_MS
+      isFreshIdentity(this.#identityCache.fetchedAtMs, clock.now())
         ? this.#identityCache
         : null;
     const fallback = stillFresh?.keys.get(kid);
@@ -494,10 +521,13 @@ export class DirectoryHub {
   }
 
   #scheduleKickFlush(): void {
-    this.#kickSoon ??= Promise.resolve().then(() => {
+    if (this.#kickSoon !== null) return;
+    const run = Promise.resolve().then(() => {
       this.#kickSoon = null;
       return this.flushKicks();
     });
+    this.#kickSoon = run;
+    void run.catch((error) => console.error("directory: hub kick flush failed", error));
   }
 
   /** Raw earliest retry deadline (seconds) among pending Hub kicks, ignoring in-flight drain state. */
@@ -663,7 +693,7 @@ export class DirectoryHub {
             // timer: bound outbound Hub kick request.
             signal: AbortSignal.timeout(5000),
           });
-          void response.body?.cancel();
+          void response.body?.cancel().catch(() => {});
           const status = response.status;
           const ts = nowSeconds();
           if (status >= 200 && status < 300) {
@@ -673,9 +703,9 @@ export class DirectoryHub {
           if (status === 429 || (status >= 500 && status <= 599)) {
             let delay = Math.min(2 ** tries, OUTBOX_MAX_DELAY);
             if (status === 429 || status === 503) {
-              const retryAfter = Number(response.headers.get("retry-after"));
-              if (Number.isFinite(retryAfter) && retryAfter > 0) {
-                delay = Math.min(Math.max(Math.ceil(retryAfter), delay), OUTBOX_MAX_DELAY);
+              const retryAfter = parseRetryAfterSec(response.headers.get("retry-after"), ts);
+              if (retryAfter !== null) {
+                delay = Math.min(Math.max(retryAfter, delay), OUTBOX_MAX_DELAY);
               }
             }
             const nextAt = ts + delay;
@@ -715,8 +745,8 @@ export class DirectoryHub {
    * Fixes `iat` at authorization snapshot time so async signing can never leapfrog a revocation `cutoff`. */
   tokenMaterialForUser(sub: string, requestedWs: string | null): HubTokenMaterial {
     const iat = nowSeconds();
+    if (!this.#routing()) fail(404, "hub_not_configured");
     const row = this.#row();
-    if (!row.url || row.mode === "off") fail(404, "hub_not_configured");
     const list = this.#db.rows(
       `SELECT w.id, m.role, w.hub_enabled, ${this.#db.enterprise.hasOrgSchema ? "w.org, m.source" : "NULL AS org"} FROM members m JOIN workspaces w ON w.id = m.workspace
        WHERE m.sub = ?${this.#db.enterprise.hasOrgSchema ? ` AND (w.org IS NULL OR (EXISTS (SELECT 1 FROM orgs WHERE id = w.org AND status = 'active')
@@ -759,8 +789,8 @@ export class DirectoryHub {
   /** Returns signing material for a station's Hub-enabled full workspaces (`POST /v1/stations/hub/token`). */
   tokenMaterialForStation(station: string): HubTokenMaterial {
     const iat = nowSeconds();
+    if (!this.#routing()) fail(404, "hub_not_configured");
     const row = this.#row();
-    if (!row.url || row.mode === "off") fail(404, "hub_not_configured");
     const rows = this.#db.rows(
       `SELECT m.workspace, w.hub_enabled
        FROM station_members m
