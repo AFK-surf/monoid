@@ -3754,6 +3754,56 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-motion"), /sfreplay_flows/);
 });
 
+test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, writes reach sidecars, preserves testbin/.syms, and skips warm runs", () => {
+  const planJob = jobBlock(pionUi, "plan");
+  assert.match(planJob, /cold_client_core_pin:\s*\$\{\{\s*steps\.cold-core-pin\.outputs\.cold_client_core_pin\s*\}\}/);
+  assert.match(
+    planJob,
+    /if:\s*\(steps\.plan\.outputs\.ui_suites == 'true' \|\| \(steps\.plan\.outputs\.client_core_test == 'true' && github\.event_name == 'merge_group'\)\) && github\.event_name != 'schedule'/,
+  );
+  assert.match(
+    planJob,
+    /id:\s*core-cas-probe\n[\s\S]*?lookup-only:\s*true[\s\S]*?key:\s*pion-ui-cas-client-core-linux-x64-v2-\$\{\{\s*steps\.pin\.outputs\.pion_sha\s*\}\}-probe[\s\S]*?restore-keys:\s*\|\n\s*pion-ui-cas-client-core-linux-x64-v2-\$\{\{\s*steps\.pin\.outputs\.pion_sha\s*\}\}-/,
+  );
+  assert.match(planJob, /steps\.core-cas-probe\.outputs\.cache-matched-key/);
+
+  const coreCold = jobBlock(pionUi, "pion-client-core-cold-cas");
+  assert.match(coreCold, /timeout-minutes:\s*3\b/);
+  assert.match(
+    coreCold,
+    /github\.event_name == 'merge_group' && needs\.plan\.result == 'success' && needs\.plan\.outputs\.client_core_test == 'true' && needs\.plan\.outputs\.cold_client_core_pin == 'true'/,
+  );
+  assert.match(coreCold, /ci_core_tests\.py" \\\n\s*--release --no-run --write-reach "\$RUNNER_TEMP\/no-run-reach\.json" --jobs "\$\(nproc\)" pion\/client-core/);
+  assert.match(coreCold, /rm -f "\$RUNNER_TEMP\/no-run-reach\.json"/);
+  assert.match(coreCold, /cache pack-ci --drop-ssa --used-since "\$JOB_START_EPOCH"/);
+  assert.doesNotMatch(coreCold, /--drop-testbin|--drop-bin/);
+  assert.match(coreCold, /retention-days:\s*1\b/);
+  assert.match(coreCold, /if-no-files-found:\s*error\b/);
+  assert.doesNotMatch(coreCold, /uses:\s*actions\/cache\/save@/);
+  assert.match(coreCold, /name:\s*pion-client-core-cold-cas\b/);
+
+  const coreTest = jobBlock(pionUi, "pion-client-core-test");
+  assert.match(coreTest, /needs:\s*\[plan,\s*pion-client-core-cold-cas\]/);
+  assert.match(
+    coreTest,
+    /\(needs\.pion-client-core-cold-cas\.result == 'success' \|\| needs\.pion-client-core-cold-cas\.result == 'skipped'\)/,
+  );
+  assert.match(coreTest, /id:\s*cas-cache\n\s*if:\s*needs\.pion-client-core-cold-cas\.result != 'success'/);
+  assert.match(
+    coreTest,
+    /if:\s*needs\.pion-client-core-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-client-core-cold-cas/,
+  );
+  assert.match(
+    coreTest,
+    /Keep a cut round's finished test objects from the orphan sweep\n\s*if:\s*steps\.cas-cache\.outputs\.cache-hit != 'true' && needs\.pion-client-core-cold-cas\.result != 'success'/,
+  );
+
+  const gate = jobBlock(pionUi, "pion-ui-gate");
+  assert.match(gate, /- pion-client-core-cold-cas\b/);
+  assert.match(gate, /RES_CORE_COLD_CAS:\s*\$\{\{\s*needs\.pion-client-core-cold-cas\.result\s*\}\}/);
+  assert.match(gate, /"pion-client-core-cold-cas:\$RES_CORE_COLD_CAS"/);
+});
+
 test("pion-ui: test_check_android_java whole-lane path gate fails closed and keeps full input list", () => {
   const planJob = jobBlock(pionUi, "plan");
   assert.match(planJob, /py_java:\s*\$\{\{\s*steps\.py-java\.outputs\.py_java\s*\}\}/);
@@ -4598,7 +4648,7 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
     }
   }
 
-  // All 14 Linux x86_64 link jobs use ./.github/actions/linux-linker and check out the action.
+  // All 15 Linux x86_64 link jobs use ./.github/actions/linux-linker and check out the action.
   const linkerJobs = [
     "pion-ui-check",
     "pion-ui-cold-cas",
@@ -4612,6 +4662,7 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
     "pion-app-fullstack",
     "pion-app-replay-flows",
     "pion-app-host-build",
+    "pion-client-core-cold-cas",
     "pion-client-core-test",
     "pion-client-core-contract",
   ];
@@ -4917,6 +4968,7 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     "pion-app-host-build",
     "pion-app-host-windows",
     "pion-app-host-windows-arm64",
+    "pion-client-core-cold-cas",
     "pion-client-core-test",
     "pion-client-core-contract",
   ];
