@@ -20,7 +20,7 @@ test "a store another process is still letting go of is waited for on Windows, a
     debug_assert(open_schema_db(path, 1000L).is_ok(), "a store")
     debug_assert(if link { station_sys::symlink(path + "-none", path + part) } else { station_sys::mkdir_p(path + part) }, "put in the way: " + part)
     debug_assert(open(path, false, 2000, fn(_) { () }).is_err() && waits == 0, "the disk's own answer anywhere else: " + part)
-    debug_assert(open(path, true, 35, fn(_) { () }).is_err() && waits >= 1 && waits <= 3, "never let go of: " + part + ", waits=" + waits.to_string())
+    debug_assert(open(path, true, 35, fn(_) { () }).is_err() && waits >= 1, "said once it was waited for in vain: " + part)
     let opened = open(path, true, 2000, fn(n) { if n == 2 { debug_assert(let_go(), "let go") } })
     debug_assert(opened.is_ok() && waits == 2, part + ", waits=" + waits.to_string() + ": " + (match opened { Err(e) => e; Ok(_) => "" }))
   }

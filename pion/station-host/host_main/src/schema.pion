@@ -442,7 +442,7 @@ fn open_schema(
   let (warn, fresh) = match open_schema_db_detail(path, clock_now_ms(w), no_ckpt_on_close=true, on_busy_wait=fn() -> Unit {
     if !warned {
       warned = true
-      host_upkeep::station_log_warn(w, "station", "open schema waiting for another process to let go of the store", [])
+      host_upkeep::station_log_warn(w, "station", "the store cannot be opened yet, another process may still hold it: trying again", [])
     }
     on_busy_wait()
   }, on_schema_phase=on_schema_phase, on_fresh=install_actor_tables) {
