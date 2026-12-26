@@ -253,21 +253,45 @@ fn chat_share_index_snapshot[T](
   }
 }
 
-/// store.ts `chatShares`: every chat shared with another workspace now, by its session key, in the table's order.
-pub fn chat_shares(db : sql_db::Db, now : Int64) -> Result[Array[(String, ChatShare)], sql_db::SqlError] {
+/// store.ts `chatShares` with cache metadata: `(live_shares, may_need_index, next_lapse_at)`.
+/// `may_need_index` is true whenever the index snapshot answered or a full scan saw more than 32 rows.
+/// `next_lapse_at` is the earliest `used + idle_ms` among live expiring targets (overflow-safe; `-1L` if none).
+pub fn chat_shares_with_meta(db : sql_db::Db, now : Int64) -> Result[(Array[(String, ChatShare)], Bool, Int64), sql_db::SqlError] {
   let cutoff = now - XSHARE_IDLE_MS
-  let rows = match chat_share_index_snapshot(db, now, fn(t : sql_db::Db) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  let (rows, may_need_index) = match chat_share_index_snapshot(db, now, fn(t : sql_db::Db) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
     t.all(SHARE_LIVE_SQL, [sql_db::int64_to_json(cutoff)])
   })? {
-    Some(r) => r
-    None => db.all("SELECT * FROM chat_shares ORDER BY rowid", [])?
+    Some(r) => (r, true)
+    None => {
+      let r = db.all("SELECT * FROM chat_shares ORDER BY rowid", [])?
+      (r, r.length() > 32)
+    }
   }
   let out : Array[(String, ChatShare)] = []
+  let mut next_lapse_at = -1L
   for r in rows {
     let key = match sql_db::row_val(r, "session") { Str(k) => k; _ => continue }
-    match live_share(to_chat_share(r), now) { Some(s) => out.push((key, s)); None => () }
+    match live_share(to_chat_share(r), now) {
+      Some(s) => {
+        for t in s.to {
+          if t.idle_ms > 0L && t.used <= 9223372036854775807L - t.idle_ms {
+            let end = t.used + t.idle_ms
+            if end >= 0L && (next_lapse_at < 0L || end < next_lapse_at) {
+              next_lapse_at = end
+            }
+          }
+        }
+        out.push((key, s))
+      }
+      None => ()
+    }
   }
-  Ok(out)
+  Ok((out, may_need_index, next_lapse_at))
+}
+
+/// store.ts `chatShares`: every chat shared with another workspace now, by its session key, in the table's order.
+pub fn chat_shares(db : sql_db::Db, now : Int64) -> Result[Array[(String, ChatShare)], sql_db::SqlError] {
+  Ok(chat_shares_with_meta(db, now)?.0)
 }
 
 /// store.ts `chatShareLapsed`: whether a chat's share with one of `workspaces` (None: any) lapsed.
@@ -293,6 +317,7 @@ pub fn chat_share_lapsed_idle_ms(db : sql_db::Db, session : String, workspaces :
 pub fn lapsed_share_workspaces(db : sql_db::Db, workspaces : Option[Array[String]], now : Int64) -> Result[Array[String], sql_db::SqlError] {
   match workspaces {
     Some(ws_list) => {
+      if ws_list.length() == 0 { return Ok([]) }
       let cutoff = now - XSHARE_IDLE_MS
       match chat_share_index_snapshot(db, now, fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
         let out : Array[String] = []

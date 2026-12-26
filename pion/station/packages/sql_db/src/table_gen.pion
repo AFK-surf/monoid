@@ -474,11 +474,22 @@ let SHARED_ACCOUNT_EMAILS_COMMITTING : AtomicInt = AtomicInt::new(0)
 
 pub fn account_emails_write_gen() -> Int { SHARED_ACCOUNT_EMAILS_GEN.load() }
 
+// Chats shared with other workspaces (host_sessions xshare.pion) read only `chat_shares` (and its read-index tables
+// once installed; no trigger or foreign key writes `chat_shares`). A commit of this process that may change it moves
+// the generation twice (`SHARED_CHAT_SHARES_COMMITTING` held up while SQLite commits it), matching `identities`.
+let SHARED_CHAT_SHARES_GEN : AtomicInt = AtomicInt::new(0)
+let SHARED_CHAT_SHARES_COMMITTING : AtomicInt = AtomicInt::new(0)
+
+pub fn chat_shares_write_gen() -> Int { SHARED_CHAT_SHARES_GEN.load() }
+
 /// Whether a commit of this process that may change `identities` is under way.
 pub fn identities_committing() -> Bool { SHARED_IDENTITIES_COMMITTING.load() > 0 }
 
 /// Whether a commit of this process that may change `account_emails` is under way.
 pub fn account_emails_committing() -> Bool { SHARED_ACCOUNT_EMAILS_COMMITTING.load() > 0 }
+
+/// Whether a commit of this process that may change `chat_shares` is under way.
+pub fn chat_shares_committing() -> Bool { SHARED_CHAT_SHARES_COMMITTING.load() > 0 }
 
 /// The `identities` generation, none while a commit that may change it is under way.
 pub fn identities_cache_gen() -> Option[Int] {
@@ -490,6 +501,12 @@ pub fn identities_cache_gen() -> Option[Int] {
 pub fn account_emails_cache_gen() -> Option[Int] {
   let g0 = account_emails_write_gen()
   if !account_emails_committing() && account_emails_write_gen() == g0 { Some(g0) } else { None }
+}
+
+/// The `chat_shares` generation, none while a commit that may change it is under way.
+pub fn chat_shares_cache_gen() -> Option[Int] {
+  let g0 = chat_shares_write_gen()
+  if !chat_shares_committing() && chat_shares_write_gen() == g0 { Some(g0) } else { None }
 }
 
 // The sessions DDL (station_store core_ddl) has no foreign keys. The sessions_original_runtime
@@ -1997,6 +2014,7 @@ fn bump_all_shared_writes() -> Unit {
   let _ = SHARED_RIG_ADDS_GEN.fetch_add(1)
   let _ = SHARED_IDENTITIES_GEN.fetch_add(1)
   let _ = SHARED_ACCOUNT_EMAILS_GEN.fetch_add(1)
+  let _ = SHARED_CHAT_SHARES_GEN.fetch_add(1)
   let _ = SHARED_SESSION_PATHS_GEN.fetch_add(1)
   let _ = SHARED_SESSIONS_CONV_GEN.fetch_add(1)
   tell_profile_status([ProfileStatusTouch::All], true)
@@ -2171,7 +2189,7 @@ fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
   }
   if !self.isolated_shared_writes {
     self.note_shared_write_result(succeeded)
-    if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_identities_write || self.pending_account_emails_write || self.pending_session_paths_write || self.pending_sessions_conv_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_search_threads_write || self.pending_search_jobs_write || self.pending_search_entries_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
+    if self.pending_outflow_chats_write || self.pending_mesh_announcements_write || self.pending_thread_ws_write || self.pending_job_ws_write || self.pending_jobs_schedule_write || self.pending_projects_live_write || self.pending_thread_project_write || self.pending_rig_adds_write || self.pending_identities_write || self.pending_account_emails_write || self.pending_chat_shares_write || self.pending_session_paths_write || self.pending_sessions_conv_write || self.pending_profile_status_write || self.pending_pending_cards_write || self.pending_search_threads_write || self.pending_search_jobs_write || self.pending_search_entries_write || self.pending_jobs_added_write || self.pending_opened_view_write || self.pending_usage_15m_hist_write || self.pending_usage_15m_sessions.length() > 0 || self.has_pending_usage_range() || self.has_pending_answers() {
       if self.raw.autocommit() { self.publish_shared_writes() }
     }
     self.end_opened_view_commit()
@@ -2181,6 +2199,7 @@ fn Db::flush_shared_writes_with(self : Db, succeeded : Bool) -> Unit {
     self.end_rig_adds_commit()
     self.end_identities_commit()
     self.end_account_emails_commit()
+    self.end_chat_shares_commit()
     self.end_session_paths_commit()
     self.end_sessions_conv_commit()
     self.end_profile_status_commit()
@@ -2299,11 +2318,29 @@ fn Db::end_identities_commit(self : Db) -> Unit {
   }
 }
 
+/// Before SQLite commits what may change `chat_shares`: its generation moved and held as committing.
+fn Db::begin_chat_shares_commit(self : Db) -> Unit {
+  if self.isolated_shared_writes { return }
+  if !self.committing_chat_shares {
+    self.committing_chat_shares = true
+    let _ = SHARED_CHAT_SHARES_COMMITTING.fetch_add(1)
+    let _ = SHARED_CHAT_SHARES_GEN.fetch_add(1)
+  }
+}
+
 fn Db::end_account_emails_commit(self : Db) -> Unit {
   if self.committing_account_emails {
     let _ = SHARED_ACCOUNT_EMAILS_GEN.fetch_add(1)
     let _ = SHARED_ACCOUNT_EMAILS_COMMITTING.fetch_add(-1)
     self.committing_account_emails = false
+  }
+}
+
+fn Db::end_chat_shares_commit(self : Db) -> Unit {
+  if self.committing_chat_shares {
+    let _ = SHARED_CHAT_SHARES_GEN.fetch_add(1)
+    let _ = SHARED_CHAT_SHARES_COMMITTING.fetch_add(-1)
+    self.committing_chat_shares = false
   }
 }
 
@@ -2915,6 +2952,10 @@ fn Db::publish_shared_writes(self : Db) -> Unit {
     self.pending_account_emails_write = false
     if !self.committing_account_emails { let _ = SHARED_ACCOUNT_EMAILS_GEN.fetch_add(1) }
   }
+  if self.pending_chat_shares_write {
+    self.pending_chat_shares_write = false
+    if !self.committing_chat_shares { let _ = SHARED_CHAT_SHARES_GEN.fetch_add(1) }
+  }
   if self.pending_session_paths_write {
     self.pending_session_paths_write = false
     if !self.committing_session_paths { let _ = SHARED_SESSION_PATHS_GEN.fetch_add(1) }
@@ -2972,6 +3013,7 @@ fn Db::note_all_shared_writes(self : Db) -> Unit {
   self.pending_rig_adds_write = true
   self.pending_identities_write = true
   self.pending_account_emails_write = true
+  self.pending_chat_shares_write = true
   self.pending_session_paths_write = true
   self.pending_sessions_conv_write = true
   self.note_profile_status(ProfileStatusTouch::All)
@@ -3064,6 +3106,7 @@ fn Db::note_table_write(self : Db, sql : String, reads_only : Bool) -> Unit {
       if tbl == "rig_adds" { self.pending_rig_adds_write = true }
       if tbl == "identities" { self.pending_identities_write = true }
       if tbl == "account_emails" { self.pending_account_emails_write = true }
+      if tbl == "chat_shares" { self.pending_chat_shares_write = true }
       if session_paths_write_touches(tbl, sql) { self.pending_session_paths_write = true }
       if sessions_conv_write_touches(tbl, sql) { self.pending_sessions_conv_write = true }
       if tbl == "profile_status" { self.note_profile_status(self.profile_status_touch) }

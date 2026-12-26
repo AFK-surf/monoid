@@ -50,7 +50,8 @@ fn XMesh::add_node(self : XMesh, name : String, station_id : String, home : Stri
   let x = XShares::{
     w: None, data: dir, plane: plane, box: box, answers: host_mesh::ReplyQueue::new(128), db: db, state: XState::new(), world: world,
     asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
-    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: host_shim::wall_ms(), lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false, jobs: Channel::new(64),
+    listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: host_shim::wall_ms(), lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: Mutex::new(Map::new()), dirty: false,
+    reach_dirty: true, reach_synced_shares_gen: -1, reach_synced_shares_ext: None, reach_synced_ws_gen: -1, prepared_shares_gen: -1, prepared_shares_ext: None, cached_shares: None, jobs: Channel::new(64),
   }
   let node = XNode::{ id: station_id, dir: dir, x: x, online: true, trust_fail: false }
   self.nodes.set(station_id, node)
