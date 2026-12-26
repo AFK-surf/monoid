@@ -241,6 +241,8 @@ rl.on("close", () => clearInterval(timer));
       payload: { type: "block_actions", team: { id: "T1" }, user: { id: "U1" }, channel: { id: ch }, message: { ts: lts, thread_ts: tts, text: `Sign in ${label}`, blocks: lbs }, container: { channel_id: ch, message_ts: lts, thread_ts: tts }, state: { values: { [inp.block_id]: { [inp.element.action_id]: { value: "" } } } }, actions: [{ action_id: btnId, action_ts: "1750000002.000190" }] },
     }));
     await given(`${label} empty sf_login ephemeral`, () => calls.slice(beforeEmpty).some((c) => c.url.endsWith("chat.postEphemeral")), () => "no ephemeral");
+    // (its button, its field and its link stay till a code is entered: a login card waits for its login alone)
+    assert.deepEqual(calls.slice(beforePost).filter((c) => c.url.endsWith("chat.update") && c.form.get("ts") === lts).map((c) => c.form.get("text")), [], `${label} login card changed while it waits`);
     // Non-empty submit -> delivered to real login command stdin, NEVER persisted to entries on A or B!
     client.send(JSON.stringify({
       type: "interactive", envelope_id: `code-${label}`,

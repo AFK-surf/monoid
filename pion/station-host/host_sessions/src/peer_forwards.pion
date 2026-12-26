@@ -74,6 +74,9 @@ fn PeerForwards::waiting(self : PeerForwards) -> Int { self.held.with_lock(fn(h)
 // Taken from here on: its thread is about to run.
 fn PeerForwards::open(self : PeerForwards) -> Unit { self.held.with_lock(fn(h) { h.open = true }) }
 
+// Taking no more: the station is stopping.
+fn PeerForwards::closed(self : PeerForwards) -> Bool { self.held.with_lock(fn(h) { !h.open }) }
+
 // Keeps `kept` and has `ask` send what it waits for; false where no thread here will take the answer (the station
 // stopping), and nothing is sent. Both under the one lock, so nothing goes out that was already told it would not; `ask`
 // only puts it in the plane's queue. `until`: when it is told `PEER_OVERDUE` instead, for what the mesh sets no deadline

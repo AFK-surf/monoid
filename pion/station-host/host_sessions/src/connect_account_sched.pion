@@ -377,16 +377,18 @@ fn hub_refused_told(owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], ho
   Some(given)
 }
 
-// A code entered on a card in the Hub's Slack that its login did not take (`error`), told in its thread, on the pool: the
-// Hub marks the card entered as this station's mailbox has the code, and hears nothing of the login.
-fn hub_login_refused_told(w : World, owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], ws : String, connect : String, channel : String, thread_ts : String, error : String) -> Unit {
+// A code entered on a card in the Hub's Slack that its login did not take (`said`: `login_code_untaken`), told in its
+// thread, on the pool: the Hub marks the card entered as this station's mailbox has the code, and hears nothing of the
+// login. The code is never given again, so one the pool could not take is said in the log.
+fn hub_login_refused_told(w : World, owner : TurnOwner, plane : Option[host_mesh::PlaneInbox], ws : String, connect : String, channel : String, thread_ts : String, said : String) -> Unit {
   let plane = match plane { Some(p) => p; None => return }
   let job = ConnectRefusedJob::{
     data: owner.data, home_ws: "", ws, connect_id: connect, kind: "slack",
     channel, thread_ts, groups: None, hub: Some(HubThread::{ plane, stop: owner.stop, connect, away: "" }), error: "", passed: false,
-    said: "⚠️ " + host_upkeep::config_lang(w, owner.data).tr("station.slack.loginRefused", [("error", error)]), ack: None, away: "",
+    said: "⚠️ " + said, ack: None, away: "",
   }
-  let _ = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }
+  let given = match owner.cmft.pool { Some(pool) => pool.submit(Job::ConnectRefused(job)); None => false }
+  if !given { io_eprintln(w, "login code not taken, and its thread not told (" + connect + "/" + channel + "/" + thread_ts + "): no room") }
 }
 
 // Tells the thread of `ev` that its chat was not begun here (`error`: connects_live.pion's, of a refused new chat).

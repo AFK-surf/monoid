@@ -195,18 +195,12 @@ fn Remoting::login_code_here(self : Remoting, id : String, code : String, ws : S
 }
 
 // A code a person entered on `card`, a login card of a chat of `ws` here: given to its login, on the station it runs on
-// (`login.code`). Why it was not taken is said in this station's language with the link that opens the login.
+// (`login.code`). What its sender is told of one not taken: `login_code_untaken`.
 fn Remoting::login_code_entered(self : Remoting, card : base_codec::Json, code : String, ws : String, home_ws : String, done : (Result[Unit,String]) -> Unit) -> Unit {
   let id = field(card,"login")
   let station = field(card,"station").trim()
   let told = fn(taken : Result[Unit,String]) -> Unit {
-    done(match taken {
-      Ok(_) => Ok(())
-      Err(e) => {
-        let why = login_said(self.data,lang_code_of(host_upkeep::words_at(self.data).lang),e)
-        Err(match self.logins.link(optional(ws),id,station~) { Some(l) => why + " " + l; None => why })
-      }
-    })
+    done(match taken { Ok(_) => Ok(()); Err(e) => Err(self.login_code_untaken(e,self.logins.link(optional(ws),id,station~))) })
   }
   if is_local_login_card(card,field(self.cloud_state(),"station")) { told(self.login_code_here(id,code,ws,home_ws)); return }
   let request = base_codec::json_obj([
@@ -214,6 +208,21 @@ fn Remoting::login_code_entered(self : Remoting, card : base_codec::Json, code :
     ("login",base_codec::json_str(id)),("code",base_codec::json_str(code)),
   ])
   self.ask(optional(ws),station,request,None,fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit { told(match r { Ok(_) => Ok(()); Err(e) => Err(e) }) })
+}
+
+// What the sender of a code that was not taken is told, in this station's language, with the `link` that opens the login:
+// refused, only where the login itself says so (`login_refusal_key`). A station that did not answer, or refused it some
+// other way, may have given it to the login all the same: told as not known, and `why` said in the log alone.
+fn Remoting::login_code_untaken(self : Remoting, why : String, link : Option[String]) -> String {
+  let words = host_upkeep::words_at(self.data)
+  let linked = fn(said : String) -> String { match link { Some(l) => said + " " + l; None => said } }
+  match login_refusal_key(why) {
+    Some(key) => words.tr("station.slack.loginRefused",[("error",linked(words.tr(key,[])))])
+    None => {
+      io_eprintln(self.world(),"login code not known to be taken: " + why)
+      linked(words.tr("station.slack.answerUnconfirmed",[]))
+    }
+  }
 }
 
 // What a station answered of a login, its head: the JSON before its screen, on one line (this host's) or over

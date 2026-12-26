@@ -31,10 +31,20 @@ fn PeerWork::next(self : PeerWork, w : World, got : Result[host_mesh::PeerAnswer
     WorkPosting(post, posting) => posting.go_on(w, post.next(got), forwards)
     WorkApi(asked) => asked.next(w, got, forwards)
     WorkVault(away, awaited) => away.next(w, awaited, got, forwards)
-    WorkLoginCard(sent, _, _) if host_runtime::cancelled(sent.job.stop) => sent.posted(w, posted_remotely(Err("station stopping")), forwards)
-    // (none came: the post goes all the same)
-    WorkLoginCard(sent, out, staged_files) => sent.send_shown(w, login_shown(w, out, page=match got { Ok(a) => prop(a.json(), "page"); Err(_) => base_codec::json_null() }), staged_files.to_array(), forwards)
+    WorkLoginCard(sent, out, staged_files) => match login_card_still_goes(sent.job, got, forwards) {
+      // (none came: the post goes all the same)
+      Ok(_) => sent.send_shown(w, login_shown(w, out, page=match got { Ok(a) => prop(a.json(), "page"); Err(_) => base_codec::json_null() }), staged_files.to_array(), forwards)
+      Err(e) => sent.posted(w, posted_remotely(Err(e)), forwards)
+    }
   }
+}
+
+// Whether a post that waited for a login's page (`got`) may still go: not once this station stops, which lets go of the
+// waits first and cancels `stop` only later, nor where its chat or its turn ended meanwhile.
+fn login_card_still_goes(job : ConnectPostJob, got : Result[host_mesh::PeerAnswer, String], forwards : Option[PeerForwards]) -> Result[Unit, String] {
+  let let_go = match forwards { Some(f) => f.closed(); None => got is Err("station stopping") }
+  if let_go || host_runtime::cancelled(job.stop) { return Err("station stopping") }
+  connect_post_verify_before_send(job)
 }
 
 // Whose post it is, and so what is still to be done once it was made.

@@ -607,7 +607,8 @@ fn slack_login_card_at(
 }
 
 // Handles a Slack login card code submission (`station/src/sessions/hub.ts:1640`): the card found, its `code` goes to the
-// login, here or on the station the card names, and whether it was taken to `done`. NEVER records `code` into `entries`.
+// login, here or on the station the card names, and whether it was taken to `done`, or what its sender is told
+// (`login_code_untaken`). NEVER records `code` into `entries`.
 fn handle_slack_login_code(
   db : sql_db::Db,
   remoting : Remoting,
@@ -624,8 +625,8 @@ fn handle_slack_login_code(
   let eff_ws = if workspace != "" { workspace } else { home_ws }
   match slack_login_card_at(db, home_ws, eff_ws, connect_id, surface, channel, thread_ts, asked) {
     Ok(card) if code != "" => remoting.login_code_entered(card, code, eff_ws, home_ws, done)
-    Ok(_) => done(Err("this message is no login card"))
-    Err(e) => done(Err(e))
+    Ok(_) => done(Err(remoting.login_code_untaken("this message is no login card", None)))
+    Err(e) => done(Err(remoting.login_code_untaken(e, None)))
   }
 }
 
@@ -688,7 +689,7 @@ fn slack_pressed(
       let words = host_upkeep::config_lang(w, data)
       let home = home_workspace(w, data).unwrap_or("")
       let tell_job = fn(tell : String) -> Unit {
-        let _ = pool.submit(SlackPress(SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: tell, payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }))
+        let _ = submit_slack_press_with_retry(pool, SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: tell, payload: ev.text, said: "", words: words, ended: "", card_type: "", text: "" }, None, w=Some(w))
       }
       if code == "" {
         tell_job(words.tr("station.feishu.answerEmpty", []))
@@ -727,7 +728,7 @@ fn slack_pressed(
             let ok_job = SlackPressJob::{ data: data, connect_id: ev.connect_id, workspace: ev.workspace, home_ws: home, channel: channel, user: user, thread: thread, asked: asked, tell: "", payload: ev.text, said: "", words: words, ended: "login_ok", card_type: "", text: posted_text }
             let _ = submit_slack_press_with_retry(pool, ok_job, Some((answered, asked)))
           }
-          Err(msg) => tell_job(words.tr("station.slack.loginRefused", [("error", msg)]))
+          Err(said) => tell_job(said)
         }
       })
       return false
@@ -798,14 +799,13 @@ fn handle_slack_login_code_with_answer(
   let settle = fn(taken : Result[Unit, String]) -> Unit {
     match taken {
       Ok(_) => { let _ = submit_slack_press_with_retry(pool, slc.ok_job, slc.answered) }
-      Err(msg) => { let _ = pool.submit(SlackPress(SlackPressJob::{ ..slc.err_job, tell: slc.err_job.words.tr("station.slack.loginRefused", [("error", msg)]) })) }
+      Err(said) => { let _ = submit_slack_press_with_retry(pool, SlackPressJob::{ ..slc.err_job, tell: said }, None) }
     }
   }
   let eff_ws = if slc.ev.workspace != "" { slc.ev.workspace } else { slc.home }
   match slack_login_card_at(db, slc.home, eff_ws, slc.ev.connect_id, slc.ev.surface, slc.channel, slc.thread, slc.asked) {
     Ok(card) if slc.code != "" => answer_fn(card, slc.code, eff_ws, settle)
-    Ok(_) => settle(Err("this message is no login card"))
-    Err(e) => settle(Err(e))
+    _ => settle(Err(slc.err_job.tell))
   }
 }
 
@@ -957,7 +957,9 @@ fn slack_card_open(db : sql_db::Db, channel : String, thread : String, asked : S
 // SQL error retry backoff (200 ms) vs external-process `PRAGMA main.data_version` recheck window (15 s).
 let SLACK_DV_POLL_MS : Int64 = 200L
 let CARDS_EXT_DV_POLL_MS : Int64 = 15000L
-let SLACK_PENDING_INIT_SQL : String = "SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p CROSS JOIN threads t ON t.id=p.thread CROSS JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE (t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%')"
+let SLACK_PENDING_INIT_SQL : String = "SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_cards p CROSS JOIN threads t ON t.id=p.thread CROSS JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE (t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%') UNION ALL SELECT e.rowid AS id, p.thread AS thread, p.n AS n FROM pending_system_cards p CROSS JOIN threads t ON t.id=p.thread CROSS JOIN entries e ON e.thread=p.thread AND e.n=p.n WHERE (t.surface LIKE 'slack:%' OR t.surface LIKE 'feishu:%')"
+// (a login's card is a system card: no message and no newer card ends it, only what closes it)
+let SLACK_PENDING_OF_SQL : String = "SELECT thread, n FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1)) UNION ALL SELECT thread, n FROM pending_system_cards WHERE thread IN (SELECT value FROM json_each(?1))"
 
 struct SlackCardsShown {
   mut after : Int64
@@ -1194,7 +1196,7 @@ fn SlackCardsShown::look_with_limit(
       }
     }
     let waiting : Map[String, Bool] = Map::new()
-    all_ok = match db.all("SELECT thread, n FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1))", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(threads)))]) {
+    all_ok = match db.all(SLACK_PENDING_OF_SQL, [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(threads)))]) {
       Ok(prows) => { for r in prows { waiting.set(slack_int(r, "thread").to_string() + ":" + slack_int(r, "n").to_string(), true) }; true }
       Err(_) => false
     }
@@ -1287,6 +1289,10 @@ fn resolve_card_ended_reason_with_ts(db : sql_db::Db, thread : Int64, n : Int64,
     (None, None) => None
   }
 }
+
+// Why a login's card ended (a reason, by whom, their message's ts): its login did, whoever `closed_cards` says closed it
+// (`close_login_cards` writes the agent that posted it, which on another card is a withdrawal).
+let LOGIN_CARD_ENDED : (String, String, String) = ("closed", "", "")
 
 fn resolve_slack_card_ended_reason(db : sql_db::Db, thread : Int64, n : Int64, author : String) -> Option[(String, String)] {
   match resolve_card_ended_reason_with_ts(db, thread, n, author) {
@@ -1434,6 +1440,7 @@ fn build_feishu_card_ended_job(
   let ts = text_column(row, "ts")
   if !slack_asks(card) || ts == "" || answered.has(ts) { return None }
   let (why, by, by_ts) = match resolve_card_ended_reason_with_ts(db, thread, n, text_column(row, "author")) {
+    _ if sfield(card, "type") == "login" => LOGIN_CARD_ENDED
     Some(triple) => triple
     None => ("message", "", "")
   }
@@ -1464,6 +1471,7 @@ fn build_slack_card_ended_job(db : sql_db::Db, data : String, home_ws : String, 
   let ts = text_column(row, "ts")
   if !slack_asks(card) || ts == "" || answered.has(ts) { return None }
   let (why, by) = match resolve_slack_card_ended_reason(db, thread, n, text_column(row, "author")) {
+    _ if sfield(card, "type") == "login" => (LOGIN_CARD_ENDED.0, "")
     Some(pair) => pair
     None => ("message", "")
   }

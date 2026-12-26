@@ -1634,7 +1634,7 @@ fn try_post_connect_async(
   let card_arg = effective_card_arg(args)
   let card_raw : Option[String] = match card_arg {
     Null => None
-    v => match validate_and_serialize_card(v) {
+    v => match validate_and_serialize_card(v, data=owner.data) {
       Ok(s) => Some(s)
       Err(e) => return Some(Some(text_result(e, true)))
     }
