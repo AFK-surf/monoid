@@ -3814,7 +3814,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
   const gate = jobBlock(pionUi, "pion-ui-gate");
   for (const [hostJob, coldJob, arch, cap, gateEnv] of [
     ["pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "400", "RES_HOST_WIN_COLD_CAS"],
-    ["pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "320", "RES_HOST_WIN_ARM64_COLD_CAS"],
+    ["pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "400", "RES_HOST_WIN_ARM64_COLD_CAS"],
   ] as const) {
     const cold = jobBlock(pionUi, coldJob);
     assert.match(cold, /timeout-minutes:\s*3\b/, coldJob);
@@ -3825,7 +3825,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
       new RegExp(`github\\.event_name == 'merge_group' && needs\\.plan\\.result == 'success' && needs\\.plan\\.outputs\\.host_win == 'true' && needs\\.plan\\.outputs\\.cold_win_${arch}_pin == 'true'`),
       coldJob,
     );
-    assert.match(cold, /DEADLINE=135\b/, coldJob);
+    assert.match(cold, /DEADLINE=150\b/, coldJob);
     assert.match(cold, new RegExp(`build-stillfail\\.sh windows "\\$RUNNER_TEMP/libstillfail_win_${arch}\\.a"`), coldJob);
     assert.match(cold, /if \[ "\$rc" -ne 0 \] && \[ "\$rc" -ne 124 \]; then[\s\S]*?exit 1/, coldJob);
     assert.match(cold, /taskkill \/\/F/, coldJob);
@@ -3841,6 +3841,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
     assert.match(cold, /if-no-files-found:\s*error\b/, coldJob);
 
     const host = jobBlock(pionUi, hostJob);
+    assert.match(host, new RegExp(`PION_CACHE_MAX_MB:\\s*"${cap}"`), hostJob);
     assert.match(host, new RegExp(`needs:\\s*\\[plan,\\s*${coldJob}\\]`), hostJob);
     assert.match(host, new RegExp(`\\(needs\\.${coldJob}\\.result == 'success' \\|\\| needs\\.${coldJob}\\.result == 'skipped'\\)`), hostJob);
     assert.match(host, new RegExp(`id:\\s*cas-cache\\n\\s*if:\\s*needs\\.${coldJob}\\.result != 'success'`), hostJob);
