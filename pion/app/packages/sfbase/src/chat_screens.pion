@@ -63,25 +63,21 @@ fn new_tab_failed_said(res : Result[codec::Json, codec::Json]) -> Unit {
 }
 
 ///|
-/// Station `station`'s browser opened from a chat on it (its panel's ＋, ⌘K): on a tab the station lists, at once; with
-/// none, on a new one, asked of the station only once it answered in this run that the person may have it. That answer
-/// is waited for (5 s at most, while the press still holds: press_wait); without it, or refused, said why
+/// Station `station`'s browser opened from a chat on it (its panel's ＋, ⌘K): on a tab the station lists, as soon as one
+/// is told, by what it said last too (nothing may have read its screens before this press: what is kept of them is told
+/// after it); with none, on a new one, asked of the station only once it answered in this run that the person may have
+/// it. Waited for 5 s at most, while the press still holds (press_wait); without it, or refused, said why
 /// (station_browser_screen).
 pub fn open_remote_browser(src : Source, station : String) -> Unit {
-  let ask : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(station))])
-  let go = fn(sr : TopicState) {
-    if station_browser_screen(src, station, sr) is Some(screen) { open_screen(station, screen, Option::None) }
-  }
-  let sr = signals::untracked(fn() { src.topic("screens", ask).get() })
-  if cap_settled(sr) || !settings::user_browser_ids(sr.value).is_empty() {
-    return go(sr)
-  }
   let scope_ = "chat-browser/" + station
-  let held = hold(src, scope_, "screens", ask)
-  press_wait(fn() { cap_settled(held.get()) }, fn() {
-    let now = held.untracked()
+  let screens = hold(src, scope_, "screens", collections::ordered_map_from_array([("station", codec::Json::String(station))]))
+  press_wait(fn() {
+    let sr = screens.get()
+    cap_settled(sr) || !settings::user_browser_ids(sr.value).is_empty()
+  }, fn() {
+    let sr = screens.untracked()
     let_go(src, scope_)
-    go(now)
+    if station_browser_screen(src, station, sr) is Some(screen) { open_screen(station, screen, Option::None) }
   }, let_go=fn() { let_go(src, scope_) }, most=5000.0)
   |> ignore
 }

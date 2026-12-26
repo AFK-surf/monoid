@@ -198,6 +198,7 @@ test "大屏: a chat's 打开浏览器, in its panel's ＋ and in ⌘K, opens th
     // (what the station says as it is pressed, what comes of it within 1 s; what it says then, what comes of that)
     for x in [
       ("listed as it last said", browser_says(true, false, true, mail), "its tab", Option::None, ""),
+      ("listed as it last said, told after the press", unheard, "", Some(browser_says(true, false, true, mail)), "its tab"),
       ("answered, one listed", unheard, "", Some(browser_says(true, true, true, mail)), "its tab"),
       ("answered, none", unheard, "", Some(browser_says(true, true, true, [])), "one asked of ws1/st1; a new tab"),
       ("no answer in 5 s", unheard, "", Some(unheard), wait),
