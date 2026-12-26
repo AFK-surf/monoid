@@ -380,6 +380,7 @@ struct DeckTouch {
   mut lx : Double
   mut ly : Double
   mut last_at : Double
+  mut seen_at : Double
   mut speed : Option[Double]
   mut driver : Int
   mut hold_sx : Double
@@ -423,6 +424,7 @@ fn deck_touch_new() -> DeckTouch {
     lx: 0.0,
     ly: 0.0,
     last_at: 0.0,
+    seen_at: 0.0,
     speed: Option::None,
     driver: -1,
     hold_sx: 0.0,
@@ -717,12 +719,17 @@ fn deck_pad_held(n : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     return
   }
   let at = n.logic_at()
+  let f = d.fingers[0]
+  d.lx = f.x
+  d.ly = f.y
+  d.last_at = d.seen_at
   if signals::untracked(fn() { s.hold_menu() }) {
     ui::haptic(.LongPress)
     d.mode = deck_menu_wait_mode
     grab_to(u, true, at)
     (d.menu_off)()
-    d.menu_off = n.at_moment(d.down_at + screen_menu_hold_ms, fn() { deck_menu_held(n, s, u) }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
+    // every=true skips once_at_late so a host_clock stall past 400 ms and 850 ms still opens the menu in the same advance.
+    d.menu_off = n.at_moment(d.down_at + screen_menu_hold_ms, fn() { deck_menu_held(n, s, u) }, every=true, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
     return
   }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
@@ -753,6 +760,9 @@ fn deck_menu_held(n : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   d.menu_moved = false
   d.hold_sx = f.x
   d.hold_sy = f.y
+  d.lx = f.x
+  d.ly = f.y
+  d.last_at = d.seen_at
   grab_to(u, false, at)
 }
 
@@ -779,10 +789,10 @@ fn deck_pad_step(u : ScreenUi, x : Double, y : Double, at : Double, send : (code
   if d.mode == deck_drag_mode || d.mode == deck_menu_open_mode || (d.mode == deck_pad_mode && d.moved) {
     let buttons = if d.mode == deck_drag_mode || (d.mode == deck_pad_mode && locked) { btn_primary } else { 0 }
     d.speed = pad_finger_moved(u, d.speed, x - d.lx, y - d.ly, at - d.last_at, at, buttons, send)
+    d.lx = x
+    d.ly = y
+    d.last_at = at
   }
-  d.lx = x
-  d.ly = y
-  d.last_at = at
 }
 
 ///|
@@ -858,6 +868,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
       d.lx = e.x
       d.ly = e.y
       d.last_at = at
+      d.seen_at = at
       d.speed = Option::None
       if deck_pads(u) {
         d.mode = deck_pad_mode
@@ -908,6 +919,9 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
       }
       f.x = e.x
       f.y = e.y
+      if e.finger == d.driver {
+        d.seen_at = at
+      }
       let far = ((e.x - f.sx) * (e.x - f.sx) + (e.y - f.sy) * (e.y - f.sy)).sqrt()
       if d.mode == deck_keys_mode {
         if far > deck_slop {

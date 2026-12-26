@@ -1368,3 +1368,259 @@ test "deck_keys_mode regression: holding Q past screen_hold_ms sends only Q and 
   { if deck_keys_said(r, from) != ["down KeyQ 0", "up KeyQ 0"] || deck_pointer_since(r, from) != [] { panic("Q hold keys mismatch") } }
   screen_done(r.t)
 }
+
+///|
+fn deck_first_move_xy(r : ScreenRig, from : Int) -> (Double, Double) {
+  for j in r.inputs_since(from) {
+    if settings::text(Some(j), "t") == "pointer" && kind_of_input(j) == "move" {
+      return (settings::number(Some(j), "x"), settings::number(Some(j), "y"))
+    }
+  }
+  halt::saying("no pointer move")
+}
+
+///|
+test "触控板长按 host_clock stall 跨 400ms 与 850ms: +900ms 位移抬指不退化为左键拖拽，原地抬指仅右键" {
+  // Stall past both screen_hold_ms (400) and screen_menu_hold_ms (850) with no intermediate frames;
+  // wake at +851/+900/+1500ms with Up +14px (> screen_slop): all must emit right click -> move(0) -> left click
+  // with zero drag and identical final left-click x (using seen_at, not timer fire time).
+  let mut click_ref_x : Option[Double] = Option::None
+  for wake_ms in [851.0, 900.0, 1500.0] {
+    let r = deck_pad_rig(hold_menu=true)
+    r.t.host_clock(true)
+    let (gx, gy) = deck_key_at(r, "G")
+    let start = r.ui().pad.at()
+    let from = r.inputs().length()
+    let t0 = r.t.time()
+    r.t.touch_raw(0, 141, gx, gy, t0)
+    r.t.touch_raw(2, 141, gx + 14.0, gy, t0 + wake_ms)
+    r.t.draw()
+    let seq = deck_pointer_since(r, from)
+    let want = [("down", btn_secondary), ("up", btn_secondary), ("move", 0), ("down", btn_primary), ("up", btn_primary)]
+    { if seq != want { panic("host_clock +\{wake_ms}ms drag seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(",")) } }
+    let (mx, _) = deck_first_move_xy(r, from)
+    let (lx, _) = deck_down_xy(r, from, btn_primary)
+    let shown = r.ui().shown_at(t0 + wake_ms)
+    let delta_px = (lx - start.0) * shown.w
+    let want_px = 14.0 * pad_fine_gain
+    { if (mx - lx).abs() >= 1.0e-9 || (delta_px - want_px).abs() >= 1.0e-6 { panic("host_clock +\{wake_ms}ms wake drift: delta_px=\{delta_px} want=\{want_px}") } }
+    match click_ref_x {
+      Option::None => click_ref_x = Some(lx)
+      Some(rx) => { if (lx - rx).abs() >= 1.0e-9 { panic("host_clock +\{wake_ms}ms click x drifted: \{lx} vs \{rx}") } }
+    }
+    { if r.ui().grab.untracked().0 { panic("host_clock +\{wake_ms}ms grab still lifted") } }
+    r.t.run_for(wake_ms + grab_out_ms + 50.0)
+    { if r.ui().grab_live { panic("host_clock +\{wake_ms}ms grab_live still on") } }
+    screen_done(r.t)
+  }
+
+  // Intermediate stall window (+600ms, between 400ms and 850ms): wake with Up +14px must left-drag only, never open menu.
+  let r = deck_pad_rig(hold_menu=true)
+  r.t.host_clock(true)
+  let (gx, gy) = deck_key_at(r, "G")
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 151, gx, gy, t0)
+  r.t.touch_raw(2, 151, gx + 14.0, gy, t0 + 600.0)
+  r.t.draw()
+  let seq = deck_pointer_since(r, from)
+  { if seq != [("down", btn_primary), ("move", btn_primary), ("up", btn_primary)] { panic("host_clock +600ms seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(",")) } }
+  { if r.ui().grab.untracked().0 { panic("host_clock +600ms grab still lifted") } }
+  r.t.run_for(600.0 + grab_out_ms + 50.0)
+  { if r.ui().grab_live { panic("host_clock +600ms grab_live still on") } }
+  screen_done(r.t)
+
+  // Same stall past 850ms, wake with stationary Up: right click only, no extra left click.
+  let r = deck_pad_rig(hold_menu=true)
+  r.t.host_clock(true)
+  let (gx, gy) = deck_key_at(r, "G")
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 142, gx, gy, t0)
+  r.t.touch_raw(2, 142, gx, gy, t0 + 900.0)
+  r.t.draw()
+  let seq = deck_pointer_since(r, from)
+  { if seq != [("down", btn_secondary), ("up", btn_secondary)] { panic("host_clock +900ms still seq mismatch: " + collections::arr_map(seq, fn(p) { p.0 + " " + p.1.to_string() }).join(",")) } }
+  { if r.ui().grab.untracked().0 { panic("host_clock +900ms still grab lifted") } }
+  r.t.run_for(screen_menu_hold_ms + grab_out_ms + 50.0)
+  { if r.ui().grab_live { panic("host_clock +900ms still grab_live still on") } }
+  screen_done(r.t)
+}
+
+///|
+test "触控板慢速跨 slop 保留按下锚点等价于单次跳变；长按与菜单前微抖以当前指位起算" {
+  // Subtle jitter below slop (0 -> 2 -> Up(2)) still taps without emitting move.
+  let r = deck_pad_rig(hold_menu=false)
+  let (gx, gy) = deck_key_at(r, "G")
+  let from = r.inputs().length()
+  let t0 = r.t.time()
+  r.t.touch_raw(0, 143, gx, gy, t0)
+  r.t.run_for_exact(50.0)
+  r.t.touch_raw(1, 143, gx + 2.0, gy, t0 + 50.0)
+  r.t.run_for_exact(50.0)
+  r.t.touch_raw(2, 143, gx + 2.0, gy, t0 + 100.0)
+  r.t.draw()
+  { if deck_pointer_since(r, from) != [("down", btn_primary), ("up", btn_primary)] { panic("jitter tap emitted wrong seq") } }
+  screen_done(r.t)
+
+  // Group A (segmented): 0 @ 0ms -> 8px @ 100ms (still <= screen_slop, no move) -> 9px @ 112.5ms.
+  let ra = deck_pad_rig(hold_menu=false)
+  let (ax0, ay0) = deck_key_at(ra, "G")
+  let start_a = ra.ui().pad.at()
+  let from_a = ra.inputs().length()
+  let ta = ra.t.time()
+  ra.t.touch_raw(0, 144, ax0, ay0, ta)
+  ra.t.run_for_exact(100.0)
+  ra.t.touch_raw(1, 144, ax0 + 8.0, ay0, ta + 100.0)
+  { if deck_pointer_since(ra, from_a) != [] { panic("moved at exactly screen_slop") } }
+  ra.t.run_for_exact(12.5)
+  ra.t.touch_raw(1, 144, ax0 + 9.0, ay0, ta + 112.5)
+  ra.t.draw()
+  let (amx, amy) = deck_first_move_xy(ra, from_a)
+  let shown_a = ra.ui().shown_at(ta + 112.5)
+  ra.t.touch_raw(2, 144, ax0 + 9.0, ay0, ta + 112.5)
+  screen_done(ra.t)
+
+  // Group B (single jump): 0 @ 0ms -> 9px @ 112.5ms.
+  let rb = deck_pad_rig(hold_menu=false)
+  let (bx0, by0) = deck_key_at(rb, "G")
+  let from_b = rb.inputs().length()
+  let tb = rb.t.time()
+  rb.t.touch_raw(0, 145, bx0, by0, tb)
+  rb.t.run_for_exact(112.5)
+  rb.t.touch_raw(1, 145, bx0 + 9.0, by0, tb + 112.5)
+  rb.t.draw()
+  let (bmx, bmy) = deck_first_move_xy(rb, from_b)
+  rb.t.touch_raw(2, 145, bx0 + 9.0, by0, tb + 112.5)
+  screen_done(rb.t)
+
+  let delta_px = (amx - start_a.0) * shown_a.w
+  { if (amx - bmx).abs() >= 1.0e-6 || (amy - bmy).abs() >= 1.0e-6 { panic("slow slop mismatch: (\{amx}, \{amy}) vs (\{bmx}, \{bmy}), delta_px=\{delta_px}") } }
+  { if !(delta_px > 1.0) { panic("slow slop delta too small: \{delta_px}px") } }
+
+  // 400ms drag hold after +3px jitter (< slop): moving to +20px must step by 17px from +3px, matching a clean 17px drag.
+  let rj = deck_pad_rig(hold_menu=false)
+  let (jx0, jy0) = deck_key_at(rj, "G")
+  let from_j = rj.inputs().length()
+  let tj = rj.t.time()
+  rj.t.touch_raw(0, 146, jx0, jy0, tj)
+  rj.t.run_for_exact(100.0)
+  rj.t.touch_raw(1, 146, jx0 + 3.0, jy0, tj + 100.0)
+  rj.t.run_for_exact(screen_hold_ms - 100.0 + 16.0)
+  rj.t.touch_raw(1, 146, jx0 + 20.0, jy0, tj + screen_hold_ms + 16.0)
+  rj.t.draw()
+  let (jmx, jmy) = deck_first_move_xy(rj, from_j)
+  rj.t.touch_raw(2, 146, jx0 + 20.0, jy0, tj + screen_hold_ms + 16.0)
+  screen_done(rj.t)
+
+  let rc = deck_pad_rig(hold_menu=false)
+  let (cx0, cy0) = deck_key_at(rc, "G")
+  let from_c = rc.inputs().length()
+  let tc = rc.t.time()
+  rc.t.touch_raw(0, 147, cx0 + 3.0, cy0, tc)
+  rc.t.run_for_exact(screen_hold_ms + 16.0)
+  rc.t.touch_raw(1, 147, cx0 + 20.0, cy0, tc + screen_hold_ms + 16.0)
+  rc.t.draw()
+  let (cmx, cmy) = deck_first_move_xy(rc, from_c)
+  rc.t.touch_raw(2, 147, cx0 + 20.0, cy0, tc + screen_hold_ms + 16.0)
+  screen_done(rc.t)
+
+  { if (jmx - cmx).abs() >= 1.0e-9 || (jmy - cmy).abs() >= 1.0e-9 { panic("400ms pre-hold jitter jumped: (\{jmx}, \{jmy}) vs (\{cmx}, \{cmy})") } }
+
+  // 850ms menu open after +5px jitter INSIDE 400..850ms (600ms, after deck_pad_held):
+  // moving back to +2px must move LEFT (-3px, no left click), not right (+2px).
+  let rm = deck_pad_rig(hold_menu=true)
+  let (mx0, my0) = deck_key_at(rm, "G")
+  let start_m = rm.ui().pad.at()
+  let from_m = rm.inputs().length()
+  let tm = rm.t.time()
+  rm.t.touch_raw(0, 148, mx0, my0, tm)
+  rm.t.run_for_exact(screen_hold_ms + 200.0)
+  rm.t.touch_raw(1, 148, mx0 + 5.0, my0, tm + screen_hold_ms + 200.0)
+  rm.t.run_for_exact(screen_menu_hold_ms - (screen_hold_ms + 200.0) + 16.0)
+  rm.t.touch_raw(1, 148, mx0 + 2.0, my0, tm + screen_menu_hold_ms + 16.0)
+  rm.t.draw()
+  let (mmx, _) = deck_first_move_xy(rm, from_m)
+  let shown_m = rm.ui().shown_at(tm + screen_menu_hold_ms + 16.0)
+  let rm_px = (mmx - start_m.0) * shown_m.w
+  let rm_want = -3.0 * pad_gain(pad_speed(Option::None, 3.0, 266.0))
+  rm.t.touch_raw(2, 148, mx0 + 2.0, my0, tm + screen_menu_hold_ms + 16.0)
+  rm.t.draw()
+  { if !(mmx < start_m.0) || (rm_px - rm_want).abs() >= 1.0e-6 { panic("850ms pre-menu jitter jumped wrong way: \{rm_px}px vs \{rm_want}px") } }
+  { if deck_presses(rm, from_m) != [("down", btn_secondary), ("up", btn_secondary)] { panic("850ms pre-menu jitter slop broken") } }
+  screen_done(rm.t)
+
+  // 850ms menu open after +5px jitter INSIDE 400..850ms (600ms):
+  // moving forward to +20px must step by 15px over real dt=266ms from +5px.
+  let rm2 = deck_pad_rig(hold_menu=true)
+  let (mx2, my2) = deck_key_at(rm2, "G")
+  let start_m2 = rm2.ui().pad.at()
+  let from_m2 = rm2.inputs().length()
+  let tm2 = rm2.t.time()
+  rm2.t.touch_raw(0, 149, mx2, my2, tm2)
+  rm2.t.run_for_exact(screen_hold_ms + 200.0)
+  rm2.t.touch_raw(1, 149, mx2 + 5.0, my2, tm2 + screen_hold_ms + 200.0)
+  rm2.t.run_for_exact(screen_menu_hold_ms - (screen_hold_ms + 200.0) + 16.0)
+  rm2.t.touch_raw(1, 149, mx2 + 20.0, my2, tm2 + screen_menu_hold_ms + 16.0)
+  rm2.t.draw()
+  let (m2x, _) = deck_first_move_xy(rm2, from_m2)
+  let shown_m2 = rm2.ui().shown_at(tm2 + screen_menu_hold_ms + 16.0)
+  let m2_px = (m2x - start_m2.0) * shown_m2.w
+  let m2_want = 15.0 * pad_gain(pad_speed(Option::None, 15.0, 266.0))
+  rm2.t.touch_raw(2, 149, mx2 + 20.0, my2, tm2 + screen_menu_hold_ms + 16.0)
+  screen_done(rm2.t)
+
+  { if (m2_px - m2_want).abs() >= 1.0e-6 { panic("850ms pre-menu jitter 15px step mismatch: \{m2_px}px vs \{m2_want}px") } }
+
+  // Near-threshold slow slide (dt=8ms across threshold, sampled 5ms before threshold) must not spike gain
+  // (catches setting d.last_at = timer at instead of d.seen_at).
+  for is_menu in [false, true] {
+    let hold_ms = if is_menu { screen_menu_hold_ms } else { screen_hold_ms }
+    let r = deck_pad_rig(hold_menu=is_menu)
+    let (sx, sy) = deck_key_at(r, "G")
+    let start_s = r.ui().pad.at()
+    let from_s = r.inputs().length()
+    let ts = r.t.time()
+    r.t.touch_raw(0, 152, sx, sy, ts)
+    r.t.run_for_exact(hold_ms - 5.0)
+    r.t.touch_raw(1, 152, sx, sy, ts + hold_ms - 5.0)
+    r.t.run_for_exact(8.0)
+    r.t.touch_raw(1, 152, sx + 2.0, sy, ts + hold_ms + 3.0)
+    r.t.run_for_exact(8.0)
+    r.t.touch_raw(1, 152, sx + 4.0, sy, ts + hold_ms + 11.0)
+    r.t.touch_raw(2, 152, sx + 4.0, sy, ts + hold_ms + 11.0)
+    r.t.draw()
+    let shown_s = r.ui().shown_at(ts + hold_ms + 11.0)
+    let got_px = (r.ui().pad.at().0 - start_s.0) * shown_s.w
+    let p1 = pad_speed(Option::None, 2.0, 8.0)
+    let p2 = pad_speed(Some(p1), 2.0, 8.0)
+    let want_px = 2.0 * pad_gain(p1) + 2.0 * pad_gain(p2)
+    { if (got_px - want_px).abs() >= 1.0e-6 { panic("near-threshold slow slide spiked (is_menu=\{is_menu}): got=\{got_px}px want=\{want_px}px") } }
+    ignore(from_s)
+    screen_done(r.t)
+  }
+
+  // Near-threshold fast slide (jitter +3px 5ms before threshold, then +10px 8ms later):
+  // exact dt=8ms locks in d.last_at = d.seen_at against both d.last_at = at (dt=3ms) and dropping d.last_at (dt=403/853ms).
+  for is_menu in [false, true] {
+    let hold_ms = if is_menu { screen_menu_hold_ms } else { screen_hold_ms }
+    let r = deck_pad_rig(hold_menu=is_menu)
+    let (fx, fy) = deck_key_at(r, "G")
+    let start_f = r.ui().pad.at()
+    let from_f = r.inputs().length()
+    let tf = r.t.time()
+    r.t.touch_raw(0, 153, fx, fy, tf)
+    r.t.run_for_exact(hold_ms - 5.0)
+    r.t.touch_raw(1, 153, fx + 3.0, fy, tf + hold_ms - 5.0)
+    r.t.run_for_exact(8.0)
+    r.t.touch_raw(1, 153, fx + 13.0, fy, tf + hold_ms + 3.0)
+    r.t.draw()
+    let (fmx, _) = deck_first_move_xy(r, from_f)
+    let shown_f = r.ui().shown_at(tf + hold_ms + 3.0)
+    let got_px = (fmx - start_f.0) * shown_f.w
+    let want_px = 10.0 * pad_gain(pad_speed(Option::None, 10.0, 8.0))
+    r.t.touch_raw(2, 153, fx + 13.0, fy, tf + hold_ms + 3.0)
+    { if (got_px - want_px).abs() >= 1.0e-6 || !(got_px > 10.0 * pad_fine_gain + 1.0) { panic("near-threshold fast slide mismatch (is_menu=\{is_menu}): got=\{got_px}px want=\{want_px}px") } }
+    screen_done(r.t)
+  }
+}
