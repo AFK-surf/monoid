@@ -231,6 +231,8 @@ fn Catalog::seed_packs(self : Catalog, other : Catalog, prioritize : Bool = fals
     }
   }
   if prioritize {
+    self.opened_seeded = true
+    self.opened_replay_slot = ""
     let shared_hot : Array[(Int64, String)] = []
     for locator in other.opened.keys() {
       if self.opened.contains(locator) && !blocked.contains(self.opened[locator].path) {
@@ -313,6 +315,8 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     opened: Map::new(),
     opened_used: Map::new(),
     opened_tick: 0L,
+    opened_seeded: false,
+    opened_replay_slot: "",
     frame: "",
     plain: Bytes::new(0),
     last_stats: CatalogCommitStats::new(),

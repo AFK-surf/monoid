@@ -473,26 +473,72 @@ test "hotfix6: warm open_pack at CATALOG_WARM_OPENED_MAX evicts oldest LRU entry
 
   let cat = open()
   cat.opened_limit = CATALOG_WARM_OPENED_MAX
-  let oldest_locs = coc_fill_synthetic(cat, 20000, 1)
-  let loc_oldest = oldest_locs[0]
-  let _ = coc_fill_synthetic(cat, 20001, CATALOG_WARM_OPENED_MAX - 2)
   let _ = live_ok(cat.open_pack(loc_kept))
+  let synth_locs = coc_fill_synthetic(cat, 20000, CATALOG_WARM_OPENED_MAX - 1)
+  let loc_first_synth = synth_locs[0]
   debug_assert(cat.opened.length() == CATALOG_WARM_OPENED_MAX,
     "expected warm cache filled to max, got " + cat.opened.length().to_string())
+
+  range_gets = 0
+  let _ = live_ok(cat.open_pack(loc_kept))
+  debug_assert(range_gets == 0, "refreshing loc_kept must hit 0 Range GETs, got " + range_gets.to_string())
 
   range_gets = 0
   let _ = live_ok(cat.open_pack(loc_overflow))
   debug_assert(range_gets == 1, "overflow open_pack must perform 1 Range GET, got " + range_gets.to_string())
   debug_assert(cat.opened.length() == CATALOG_WARM_OPENED_MAX,
     "warm open_pack at max must stay at max capacity, got " + cat.opened.length().to_string())
-  debug_assert(!cat.opened.contains(loc_oldest), "warm open_pack at max must evict oldest LRU entry")
-  debug_assert(cat.opened.contains(loc_kept), "warm open_pack at max must keep hot loc_kept")
+  debug_assert(!cat.opened.contains(loc_first_synth) && !cat.opened_used.contains(loc_first_synth),
+    "warm open_pack at max must evict oldest unrefreshed entry from both maps")
+  debug_assert(cat.opened.contains(loc_kept), "warm open_pack at max must keep refreshed loc_kept")
   debug_assert(cat.opened.contains(loc_overflow), "warm open_pack at max must cache loc_overflow")
 
   range_gets = 0
   let _ = live_ok(cat.open_pack(loc_kept))
   let _ = live_ok(cat.open_pack(loc_overflow))
   debug_assert(range_gets == 0, "re-opening loc_kept and loc_overflow must hit 0 Range GETs, got " + range_gets.to_string())
+}
+
+test "hotfix6: prioritized seed replay slot prevents N=2049 sequential LRU thrashing" (w : World) {
+  station_sys::set_world(w)
+  let bucket = CaBucket::new()
+  let target = ca_backup_cfg(true, true, 15, "kept").s3[0]
+  let base_send = bucket.send("kept")
+  let mut range_gets = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if coc_is_range_get(method, h) && url.contains("/objects/bundle/") { range_gets += 1 }
+    base_send(method, url, h, body)
+  }
+  let client = station_replica::S3Client::new(target, fn() { 1700000000000L }, send)
+  let open = fn() { live_ok(Catalog::open(client, "ws", CA_ORIGIN, Some(catalog_test_access()))) }
+  let seed_writer = open()
+  let (h1, it1) = coc_item("coc-replay-p1".to_bytes())
+  let (h2, it2) = coc_item("coc-replay-p2".to_bytes())
+  let (h3, it3) = coc_item("coc-replay-p3".to_bytes())
+  live_ok(seed_writer.pack([it1]))
+  live_ok(seed_writer.pack([it2]))
+  live_ok(seed_writer.pack([it3]))
+  let p1 = live_ok(seed_writer.get("b:s:" + h1)).unwrap_or("")
+  let p2 = live_ok(seed_writer.get("b:s:" + h2)).unwrap_or("")
+  let p3 = live_ok(seed_writer.get("b:s:" + h3)).unwrap_or("")
+  live_ok(seed_writer.commit([], 1700000000000L))
+
+  let snap = open()
+  snap.opened_limit = CATALOG_WARM_OPENED_MAX
+  let _ = live_ok(snap.open_pack(p2))
+  let _ = live_ok(snap.open_pack(p3))
+  let _ = coc_fill_synthetic(snap, 30000, CATALOG_WARM_OPENED_MAX - 2)
+  let writer = open()
+  writer.seed_packs(snap, prioritize=true)
+  range_gets = 0
+  let _ = live_ok(writer.open_pack(p1))
+  let _ = live_ok(writer.open_pack(p2))
+  let _ = live_ok(writer.open_pack(p3))
+  let _ = live_ok(writer.open_pack(p2))
+  debug_assert(range_gets == 2,
+    "replay slot must reuse p1 slot for p2 and keep p3 warm (2 GETs total), got " + range_gets.to_string())
+  debug_assert(writer.opened.length() == CATALOG_WARM_OPENED_MAX && writer.opened.contains(p3) && writer.opened.contains(p2),
+    "replay slot must preserve capacity, p2, and p3")
 }
 
 test "hotfix6: dcu_warm_compact expands opened_limit for 6 dirty packs and avoids locked tail TOC GETs" (w : World) {

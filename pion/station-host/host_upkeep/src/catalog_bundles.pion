@@ -126,9 +126,19 @@ fn Catalog::open_pack(self : Catalog, locator : String, eviction : Bool = false)
       if self.opened_limit < CATALOG_WARM_OPENED_MAX {
         self.ensure_warm_opened_capacity(1)
       }
-      self.evict_warm_opened_lru(1)
       if self.opened.length() >= self.opened_limit {
-        return Ok(pack)
+        if self.opened_seeded && self.opened_replay_slot != "" && self.opened.contains(self.opened_replay_slot) {
+          let _ = self.opened.remove(self.opened_replay_slot)
+          let _ = self.opened_used.remove(self.opened_replay_slot)
+        } else {
+          self.evict_warm_opened_lru(1)
+        }
+        if self.opened.length() >= self.opened_limit {
+          return Ok(pack)
+        }
+        if self.opened_seeded {
+          self.opened_replay_slot = locator
+        }
       }
     } else {
       self.opened.clear()
