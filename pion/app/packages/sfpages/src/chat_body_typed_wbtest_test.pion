@@ -56,7 +56,12 @@ fn tbt_msg(seq : Int, words : String) -> base_codec::Json {
     ("by", base_codec::json_obj([("name", tbt_s("Claude")), ("agent", tbt_s("a1"))])),
     ("text", tbt_s(text)),
     ("md", md),
-    ("at", base_codec::json_int(1797000 + seq)),
+    ("attachments", base_codec::json_arr([])),
+    ("quotes", base_codec::json_arr([])),
+    ("createdAt", base_codec::json_int(1797000 + seq)),
+    ("mine", base_codec::json_bool(false)),
+    ("system", base_codec::json_bool(false)),
+    ("waiting", base_codec::json_bool(false)),
   ])
 }
 
@@ -74,12 +79,29 @@ fn tbt_rows(n : Int) -> String {
 fn tbt_chat(msgs : Array[base_codec::Json]) -> base_codec::Json {
   base_codec::json_obj([
     ("title", tbt_s("很长的对话")),
-    ("thread", base_codec::json_obj([("id", base_codec::json_int(9))])),
     ("me", base_codec::json_obj([("email", tbt_s("me@x.com"))])),
-    ("agents", base_codec::json_arr([base_codec::json_obj([("key", tbt_s("a1")), ("name", tbt_s("Claude")), ("status", tbt_s("idle"))])])),
-    ("people", base_codec::json_arr([base_codec::json_obj([("email", tbt_s("me@x.com")), ("shown", base_codec::json_obj([("picture", tbt_s("https://example.com/me.png"))]))])])),
+    ("thread", base_codec::json_obj([("id", base_codec::json_int(9)), ("surface", tbt_s("chat")), ("unread", base_codec::json_int(0))])),
+    ("agents", base_codec::json_arr([base_codec::json_obj([
+      ("session", base_codec::json_obj([
+        ("key", tbt_s("a1")), ("runtime", tbt_s("claude")), ("process", tbt_s("idle")),
+        ("pending", base_codec::json_int(0)), ("statusText", tbt_s("")), ("tone", tbt_s("")),
+        ("titleText", tbt_s("Claude")), ("agentText", tbt_s("Claude")), ("runtimeText", tbt_s("")),
+        ("efforts", base_codec::json_arr([])),
+      ])),
+      ("status", tbt_s("idle")),
+      ("attention", base_codec::json_arr([])),
+      ("jobs", base_codec::json_arr([])),
+    ])])),
+    ("people", base_codec::json_arr([base_codec::json_obj([
+      ("id", tbt_s("p1")), ("name", tbt_s("Me")), ("via", tbt_s("web")), ("email", tbt_s("me@x.com")),
+      ("shown", base_codec::json_obj([("name", tbt_s("Me")), ("display", tbt_s("Me")), ("picture", tbt_s("https://example.com/me.png")), ("mine", base_codec::json_bool(true))])),
+    ])])),
     ("inlinePreviews", base_codec::json_obj([])),
     ("messages", base_codec::json_arr(msgs)),
+    ("more", base_codec::json_bool(false)),
+    ("outbox", base_codec::json_arr([])),
+    ("link", base_codec::json_obj([("state", tbt_s("live"))])),
+    ("offline", base_codec::json_bool(false)),
     ("lastEntry", base_codec::json_int(msgs.length())),
   ])
 }
@@ -94,7 +116,7 @@ fn tbt_msgs(from : Int, n : Int) -> Array[base_codec::Json] {
 struct TbtRun {
   typed : Bool
   sub : core::Sub
-  memo : core_bus::ChatMemo
+  mut prev : Option[core_bus::TypedChatView]
   mut msgs : Option[sfbase::ChatMessages]
   mut body : Option[ChatBodyList]
   // (what draws the list, as a page's frames do: one, following what it read from frame to frame)
@@ -116,9 +138,7 @@ fn tbt_start(typed : Bool) -> TbtRun {
   if !core::receive_said(auth, Option::None) { core::receive(auth, Option::None) }
   sfbase::chats_typed_lookup.v = core::typed_of
   sfbase::chat_typed_beside.v = core::typed_messages_beside
-  sfbase::chat_typed_decode.v = core::bus_json_to_codec
-  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
-  TbtRun::{ typed, sub: core::subscribe("chat", params=tbt_params()), memo: core_bus::ChatMemo::new(), msgs: None, body: None, watch: signals::watch(fn() { }) }
+  TbtRun::{ typed, sub: core::subscribe("chat", params=tbt_params()), prev: None, msgs: None, body: None, watch: signals::watch(fn() { }) }
 }
 
 ///|
@@ -130,12 +150,36 @@ fn tbt_end(run : TbtRun) -> Unit {
   sfbase::chat_typed_beside.v = fn(_) { None }
 }
 
+fn tbt_view(run : TbtRun, j : base_codec::Json) -> core_bus::TypedChatView {
+  let raw = base_codec::json_stringify(j)
+  guard core_bus::view_read("chat", raw) is Some(core_bus::TypedView::Chat(snap)) else { panic("invalid chat fixture: " + raw) }
+  let next = match run.prev {
+    Some(p) => {
+      let pm = p.messages.items
+      let nm = snap.messages.items
+      let shift = nm.length() - pm.length()
+      let arr = nm.to_array()
+      for i, m in nm {
+        if i < pm.length() && pm[i] == m {
+          arr[i] = pm[i]
+        } else if shift != 0 && i - shift >= 0 && i - shift < pm.length() && pm[i - shift] == m {
+          arr[i] = pm[i - shift]
+        }
+      }
+      core_bus::TypedChatView::{ ..snap, messages: core_bus::Rows::of(arr) }
+    }
+    None => snap
+  }
+  run.prev = Some(next)
+  next
+}
+
 ///|
-/// The core's frame of chat `j` for the run's subscription, as its worker makes it (typed: each message read again
-/// only where it changed), taken by the app's client as its marker comes.
+/// The core's frame of chat `j` for the run's subscription, as its worker makes it, taken by the app's client as its
+/// marker comes.
 fn tbt_say(run : TbtRun, j : base_codec::Json) -> Unit {
   let kind = if run.typed {
-    core_bus::CoreFrameKind::Typed(run.sub.id.to_int64(), core_bus::TypedView::Chat(core_bus::typed_chat_from_base(j, run.memo)))
+    core_bus::CoreFrameKind::Typed(run.sub.id.to_int64(), core_bus::TypedView::Chat(tbt_view(run, j)))
   } else {
     core_bus::CoreFrameKind::Value(run.sub.id.to_int64(), core_bus::from_base(j))
   }
@@ -154,14 +198,10 @@ fn tbt_open(run : TbtRun) -> ChatBodyList {
   }
   run.msgs = Some(msgs)
   let head = fn() {
-    guard run.sub.value is Some(codec::Json::Object(o)) else { panic("no value") }
+    guard sfbase::chat_head_value(run.sub.value) is Some(codec::Json::Object(o)) else { panic("no value") }
     let h = o.copy()
     h.remove("messages")
-    let lookup = sfbase::chats_typed_lookup.v
-    sfbase::chats_typed_lookup.v = fn(_) { None }
-    let v = sfbase::ChatView::{ ..sfbase::chat_view_made(codec::Json::Object(h)), messages: [] }
-    sfbase::chats_typed_lookup.v = lookup
-    v
+    sfbase::ChatView::{ ..sfbase::chat_view_made(codec::Json::Object(h)), messages: [] }
   }
   let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_typed_wbtest_test.pion@stillfail")
   let body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, head, msgs)
@@ -206,7 +246,7 @@ fn tbt_draw(run : TbtRun, body : ChatBodyList, shown : Int) -> (Array[String], I
 test "a chat of a phone's size handed typed opens cold reading only the rows it shows, as its JSON's list shows them" {
   let chat = tbt_chat(tbt_msgs(1, 120))
   // (as large as a phone's chat/v: 371–509 KB as JSON)
-  let bytes = core_bus::bus_json_len(core_bus::from_base(chat))
+  let bytes = base_codec::json_stringify(chat).length()
   tbt_must(bytes > 380000 && bytes < 520000, "the chat's size: " + bytes.to_string())
   // (as JSON: the rows it makes, for the typed to be held to)
   let plain = tbt_start(false)
@@ -219,7 +259,7 @@ test "a chat of a phone's size handed typed opens cold reading only the rows it 
   let run = tbt_start(true)
   tbt_say(run, chat)
   guard run.sub.value is Some(head) else { panic("no value") }
-  tbt_must(!head.stringify().contains("\"messages\""), "its value what it says beside its messages: " + head.stringify().length().to_string() + " typed " + core_bus::typed_enabled().to_string())
+  tbt_must(head is codec::Json::String(tag) && tag.starts_with("view "), "expected view_mark head: " + head.stringify())
   tbt_must(core::typed_of(head) is Some(_), "its view found by its value")
   let decoded0 = sfbase::chat_typed_decoded.v
   let read1 = sfbase::chat_messages_read.v
@@ -276,7 +316,7 @@ fn tbt_put(m : base_codec::Json, seq : Int, before? : Int) -> base_codec::Json {
 /// The core's frame of chat `j` put on the bus (its worker's work, typed or not), its marker.
 fn tbt_say_mark(run : TbtRun, j : base_codec::Json) -> String {
   let kind = if run.typed {
-    core_bus::CoreFrameKind::Typed(run.sub.id.to_int64(), core_bus::TypedView::Chat(core_bus::typed_chat_from_base(j, run.memo)))
+    core_bus::CoreFrameKind::Typed(run.sub.id.to_int64(), core_bus::TypedView::Chat(tbt_view(run, j)))
   } else {
     core_bus::CoreFrameKind::Value(run.sub.id.to_int64(), core_bus::from_base(j))
   }
@@ -442,8 +482,6 @@ test "a chat handed typed with words on their way and an outbox reads none of it
 
 ///|
 test "typed chat streaming keeps md prefix pointers end-to-end across core_bus, ChatMessages::raw, and sf" {
-  let old_dec = sfbase::chat_typed_decode.v
-  let old_prev = sfbase::chat_typed_decode_prev.v
   let run = tbt_start(true)
   let list = run.sub.keyed("messages", ["seq", "outgoing"])
   let href = "https://example.com/doc"
@@ -462,10 +500,19 @@ test "typed chat streaming keeps md prefix pointers end-to-end across core_bus, 
   let make_msg = fn(text : String, md : Array[base_codec::Json]) -> base_codec::Json {
     base_codec::json_obj([
       ("seq", base_codec::json_int(1)),
+      ("thread", base_codec::json_int(9)),
       ("ts", tbt_s("1797000000.1")),
       ("authorKind", tbt_s("agent")),
+      ("author", tbt_s("Claude")),
+      ("by", base_codec::json_obj([("name", tbt_s("Claude"))])),
       ("text", tbt_s(text)),
       ("md", base_codec::json_arr(md)),
+      ("attachments", base_codec::json_arr([])),
+      ("quotes", base_codec::json_arr([])),
+      ("createdAt", base_codec::json_int(1797000)),
+      ("mine", base_codec::json_bool(false)),
+      ("system", base_codec::json_bool(false)),
+      ("waiting", base_codec::json_bool(false)),
     ])
   }
   let extract_md = fn(msgs : sfbase::ChatMessages) -> (String, Array[codec::Json]) {
@@ -518,6 +565,4 @@ test "typed chat streaming keeps md prefix pointers end-to-end across core_bus, 
 
   tbt_end(run)
   sfbase::reset()
-  sfbase::chat_typed_decode.v = old_dec
-  sfbase::chat_typed_decode_prev.v = old_prev
 }

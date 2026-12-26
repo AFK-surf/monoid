@@ -152,8 +152,8 @@ A file's Node source is its head comment's to say.
 - Start background threads only after main sets its signals (`host_signal_fd`), so they inherit its mask and a stop
   ends 0.
 - On Windows a package's C calls go through its native files (`_WIN32` halves), never a POSIX function Pion declares
-  itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none, so the link fails). The platform is `os_name() ==
-  "win32"`; paths may be drive-letter absolute. Read the environment and PATH with the wide API: under code page 1252
+  itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none, so the link fails). They say `int64_t`, never `long`
+  (32 bits there). The platform is `os_name() == "win32"`; paths may be drive-letter absolute. Read the environment and PATH with the wide API: under code page 1252
   the C runtime's `getenv` turns Chinese directory names into `?` (`host_upkeep/native/command_win_test.c`).
 - A serverless station sleeps as hub-sleep.ts says: a managed one asks only with `--launcher-sleep`; after `sleep.ok`
   it shuts down through its launcher, or exits 42 after a standalone shutdown.

@@ -1,0 +1,530 @@
+// `ChatMessage` and its nested shapes (`shared/shapes/chat.ts`, `common.ts`, `devices.ts`, `plugins.ts`, `vault.ts`)
+// shared by `chat` and `chatLetters`. Reuses `TypedMd`, `TypedPlace` (`typed_history.pion`) and `TypedMaker`
+// (`typed_profile.pion`). Every struct is immutable, `Send`, and `#derive(Eq, Json)` with zero `BusJson`.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedSaidAt {
+  pub ago : String
+  pub full : String
+}
+
+#derive(Eq)
+pub struct TypedSaidAtEntry {
+  pub key : String
+  pub at : TypedSaidAt
+}
+
+pub impl Field for TypedSaidAtEntry {
+  fn name(self : TypedSaidAtEntry) -> String { self.key }
+  fn write_value(self : TypedSaidAtEntry, sb : StringBuilder) -> Unit { self.at.write_json(sb) }
+  fn read_value(name : String, r : json::Reader) -> Result[TypedSaidAtEntry, json::DecodeError] {
+    Ok(TypedSaidAtEntry::{ key: name, at: TypedSaidAt::read_json(r)? })
+  }
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatAttachment {
+  pub name : String
+  pub path : String
+  pub size : Int64
+  pub width : Option[Int64]
+  pub height : Option[Int64]
+  pub thumbhash : Option[String]
+  pub duration : Option[Int64]
+  pub frames : Option[Int64]
+  pub owner : Option[String]
+  pub upload : Option[String]
+  pub sub : Option[String]
+  pub unsigned : Option[Bool]
+  pub join : Option[Bool]
+  pub old_station : Option[Bool]
+  pub held : Option[Bool]
+  pub pv : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedQuote {
+  pub author : String
+  pub text : String
+  pub comment : String
+  pub ts : Option[String]
+  pub role : Option[String]
+  pub file : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedMessageBy {
+  pub name : String
+  pub agent : Option[String]
+  pub maker : Option[TypedMaker]
+  pub runtime : Option[String]
+  pub picture : Option[String]
+  pub from : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedMessageProposal {
+  pub id : String
+  pub name : String
+  pub note : Option[String]
+  pub refs : Option[Rows[String]]
+  pub proposer : Option[String]
+  pub status : String
+  pub resolved_project : Option[String]
+  pub resolved_by : Option[String]
+  pub resolved_at : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedRuntimeInstall {
+  pub runtime : String
+  pub state : String
+  pub title : String
+  pub detail : Option[String]
+  pub note : Option[String]
+  pub action : Option[String]
+  pub percent : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedLinkedAgent {
+  pub runtime : String
+  pub maker : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedLinkedChat {
+  pub href : String
+  pub title : String
+  pub archived : Option[Bool]
+  pub note : Option[String]
+  pub thread : Option[Int64]
+  pub agents : Option[Rows[TypedLinkedAgent]]
+}
+
+#derive(Eq, Json)
+pub struct TypedNoticeSoftware {
+  pub runtime : String
+  pub kind : String
+  pub action : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedRunSides {
+  pub was : String
+  pub now : String
+  pub to : String
+  pub was_maker : String
+  pub was_runtime : String
+  pub now_maker : String
+  pub now_runtime : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedNoticeShown {
+  pub failed : Bool
+  pub words : String
+  pub retry_session : Option[String]
+  pub reassign_session : Option[String]
+  pub again_session : Option[String]
+  pub continue_session : Option[String]
+  pub link_at : Option[Int64]
+  pub profile_action : Option[String]
+  pub software : Option[TypedNoticeSoftware]
+  pub detail : Option[String]
+  pub short : Option[String]
+  pub lines : Option[Rows[String]]
+  pub md : Option[TypedMd]
+  pub sides : Option[TypedRunSides]
+  pub count : Option[Int64]
+  pub last_seq : Option[Int64]
+  pub opened_chat : Option[Bool]
+  pub icon : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedMessageDecision {
+  pub resolved : Bool
+  pub dismissed : Option[Bool]
+  pub chosen : Option[String]
+  pub chosen_options : Option[Rows[String]]
+  pub text : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedVaultBrowse {
+  pub workspace : Option[String]
+  pub workspaces : Option[Int64]
+  pub items : Option[Int64]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultCross {
+  pub workspace : String
+  pub workspace_name : String
+  pub vault_name : String
+}
+
+#derive(Eq, Json)
+pub struct TypedVaultTarget {
+  pub id : String
+  pub name : String
+  pub workspace : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultDescribe {
+  pub name : String
+  pub about : String
+  pub was_about : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultSave {
+  pub kind : String
+  pub username : Option[String]
+  pub filename : Option[String]
+  pub typed : Option[Bool]
+  pub oauth : Option[String]
+  pub vault_name : Option[String]
+  pub shared : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultAsk {
+  pub name : String
+  pub reason : String
+  pub timeout_kind : Option[String]
+  pub timeout_seconds : Option[Int64]
+  pub approved_timeout_kind : Option[String]
+  pub approved_timeout_seconds : Option[Int64]
+  pub command : Option[String]
+  pub mode : String
+  pub hosts : Rows[String]
+  pub how_text : Option[String]
+  pub status : Option[String]
+  #json(rename = "scope")
+  pub grant_scope : Option[String]
+  pub save : Option[TypedVaultSave]
+  pub describe : Option[TypedVaultDescribe]
+  pub remove : Option[Bool]
+  pub browse : Option[TypedVaultBrowse]
+  pub cross : Option[TypedVaultCross]
+  pub browse_workspaces : Option[Int64]
+  pub browse_items : Option[Int64]
+  pub station : Option[String]
+  pub answer : Option[String]
+  pub lasts : Option[String]
+  pub mine : Option[Bool]
+  pub mine_ask : Option[Bool]
+  pub save_targets : Option[Rows[TypedVaultTarget]]
+  pub save_plain : Option[Bool]
+}
+
+#derive(Eq, Json)
+pub struct TypedPhoneAsk {
+  pub request : String
+  pub reason : String
+  pub status : Option[String]
+  #json(rename = "scope")
+  pub grant_scope : Option[String]
+  pub why : Option[String]
+  pub link : Option[String]
+  pub lasts : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPluginAsk {
+  pub request : String
+  pub ws : String
+  pub kind : String
+  pub plugin_id : String
+  pub version : String
+  pub name : String
+  pub wasm_size : Int64
+  pub status : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedRigAsk {
+  pub request : String
+  pub rig : String
+  pub name : String
+  pub owner : String
+  pub reason : String
+  pub timeout_kind : String
+  pub timeout_seconds : Int64
+  pub session : String
+  pub chat : String
+  pub title : String
+  pub by : String
+  pub status : Option[String]
+  pub why : Option[String]
+  pub delivered : Option[Bool]
+  pub until : Option[Int64]
+  pub granted_kind : Option[String]
+  pub granted_seconds : Option[Int64]
+  pub device : Option[String]
+  pub device_name : Option[String]
+  pub station : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedEnrollAsk {
+  pub request : String
+  pub ws : String
+  pub name : String
+  pub mode : String
+  pub reason : String
+  pub person : Option[String]
+  pub status : Option[String]
+  pub by : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedFolderOrganizeAsk {
+  pub request : String
+  pub ws : String
+  pub reason : String
+  pub person : Option[String]
+  pub create_count : Int64
+  pub update_count : Int64
+  pub delete_count : Int64
+  pub move_count : Int64
+  #json(default = Rows::of([]))
+  pub creates : Rows[String]
+  #json(default = Rows::of([]))
+  pub updates : Rows[String]
+  #json(default = Rows::of([]))
+  pub deletes : Rows[String]
+  #json(default = Rows::of([]))
+  pub moves : Rows[String]
+  pub status : Option[String]
+  pub by : Option[String]
+  pub created : Option[Int64]
+  pub updated : Option[Int64]
+  pub deleted : Option[Int64]
+  pub applied : Option[Int64]
+  pub skipped : Option[Int64]
+  pub failed : Option[Int64]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPasswordMatch {
+  pub id : String
+  pub name : String
+  pub kind : String
+  pub notice_fields : Option[Rows[String]]
+  pub env_fields : Option[Rows[String]]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedPasswordAsk {
+  pub request : String
+  pub query : Option[String]
+  pub uri : Option[String]
+  pub kind : Option[String]
+  pub reason : String
+  pub mode : String
+  #json(default = Rows::of([]))
+  pub hosts : Rows[String]
+  pub how_text : Option[String]
+  pub command : Option[String]
+  pub timeout_kind : Option[String]
+  pub timeout_seconds : Option[Int64]
+  pub status : Option[String]
+  #json(rename = "scope")
+  pub grant_scope : Option[String]
+  pub approved_timeout_kind : Option[String]
+  pub approved_timeout_seconds : Option[Int64]
+  pub provider : Option[String]
+  pub matched_name : Option[String]
+  pub answer : Option[String]
+  pub matched_item : Option[TypedPasswordMatch]
+}
+
+#derive(Eq, Json)
+pub struct TypedSignInAsk {
+  pub id : String
+  pub site : String
+  pub origin : Option[String]
+  pub farview : Option[Bool]
+  pub reason : String
+  pub screen : String
+  pub status : Option[String]
+  pub why : Option[String]
+  pub said : Option[String]
+  pub keep : Option[Bool]
+  pub save : Option[String]
+  pub kept : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedMessageCard {
+  pub assignee : Option[String]
+  pub assignee_text : Option[String]
+  #json(rename = "type")
+  pub card_type : String
+  pub options : Option[Rows[TypedDecisionOption]]
+  pub multiple : Option[Bool]
+  pub placeholder : Option[String]
+  pub vault : Option[String]
+  pub phone_ask : Option[TypedPhoneAsk]
+  pub plugin_ask : Option[TypedPluginAsk]
+  pub rig_ask : Option[TypedRigAsk]
+  pub enroll_ask : Option[TypedEnrollAsk]
+  pub folder_organize_ask : Option[TypedFolderOrganizeAsk]
+  pub vault_ask : Option[TypedVaultAsk]
+  pub password_ask : Option[TypedPasswordAsk]
+  pub signin_ask : Option[TypedSignInAsk]
+  pub login : Option[String]
+  pub station : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatSentElsewhere {
+  pub key : String
+  pub after : Int64
+  pub created_at : Int64
+  pub text : String
+  pub place : Option[TypedPlace]
+  #json(default = false)
+  pub failed : Bool
+  pub received : Option[Bool]
+  #json(default = Rows::of([]))
+  pub attachments : Rows[TypedChatAttachment]
+  pub by : TypedMessageBy
+  pub time : Option[Fields[TypedSaidAtEntry]]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatMessage {
+  pub outgoing : Option[String]
+  pub seq : Int64
+  pub thread : Int64
+  pub ts : String
+  pub author_kind : String
+  pub author : String
+  pub text : String
+  pub md : Option[TypedMd]
+  pub words : Option[TypedMd]
+  pub attachments : Rows[TypedChatAttachment]
+  pub quotes : Rows[TypedQuote]
+  pub ending : Option[String]
+  pub created_at : Int64
+  pub mine : Bool
+  pub system : Bool
+  pub profile : Option[String]
+  pub runtime : Option[String]
+  pub install : Option[TypedRuntimeInstall]
+  pub chats : Option[Rows[TypedLinkedChat]]
+  pub notice : Option[TypedNoticeShown]
+  pub reportable : Option[Bool]
+  pub blocked : Option[TypedRuntimeInstall]
+  pub by : TypedMessageBy
+  pub waiting : Bool
+  pub followed : Option[Bool]
+  pub joined : Option[Bool]
+  pub said : Option[Bool]
+  pub time : Option[Fields[TypedSaidAtEntry]]
+  pub options : Option[Rows[TypedDecisionOption]]
+  pub card : Option[TypedMessageCard]
+  pub decision : Option[TypedMessageDecision]
+  pub asked : Option[Bool]
+  pub elsewhere : Option[Rows[TypedChatSentElsewhere]]
+  pub placed : Option[Rows[String]]
+  pub way : Option[String]
+  pub proposal : Option[TypedMessageProposal]
+}
+
+/// Whether `m` may fold into a run of notices (sfbase `notice_group_foldable_raw`).
+pub fn chat_msg_notice_foldable(m : TypedChatMessage) -> Bool {
+  if !m.system || m.asked == Some(true) { return false }
+  if m.install is Some(ins) && ins.action.unwrap_or("") != "" { return false }
+  match m.notice {
+    Some(n) => {
+      if n.opened_chat == Some(true) { return false }
+      if n.software is Some(sw) && sw.action != "" { return false }
+      if n.retry_session.unwrap_or("") != "" || n.again_session.unwrap_or("") != "" ||
+      n.continue_session.unwrap_or("") != "" || n.reassign_session.unwrap_or("") != "" { return false }
+      m.profile.unwrap_or("") == "" || n.profile_action.unwrap_or("") == ""
+    }
+    None => true
+  }
+}
+
+/// Whether `m.card` renders inline in place of `m.text` (excluding `pluginAsk`).
+pub fn chat_msg_in_place_card(m : TypedChatMessage) -> Bool {
+  match m.card {
+    Some(c) => c.vault_ask.is_some() || c.phone_ask.is_some() || c.signin_ask.is_some() ||
+    c.rig_ask.is_some() || c.password_ask.is_some() || c.enroll_ask.is_some() || c.folder_organize_ask.is_some()
+    None => false
+  }
+}
+
+/// `m.card`'s login request (`(station, login)`), if `type == "login"` and `login` is non-empty.
+pub fn chat_msg_opening_login(m : TypedChatMessage) -> Option[(String, String)] {
+  match m.card {
+    Some(c) if c.card_type == "login" && c.login.unwrap_or("") != "" => Some((c.station.unwrap_or(""), c.login.unwrap_or("")))
+    _ => None
+  }
+}
+
+fn validate_chat_att(a : TypedChatAttachment) -> Result[Unit, String] {
+  hj_i54(a.size, "attachments.size")?
+  if a.width is Some(w) { hj_i54(w, "attachments.width")? }
+  if a.height is Some(h) { hj_i54(h, "attachments.height")? }
+  if a.duration is Some(d) { hj_i54(d, "attachments.duration")? }
+  if a.frames is Some(f) { hj_i54(f, "attachments.frames")? }
+  Ok(())
+}
+
+fn validate_chat_elsewhere(e : TypedChatSentElsewhere) -> Result[Unit, String] {
+  hj_i54(e.after, "elsewhere.after")?
+  hj_i54(e.created_at, "elsewhere.createdAt")?
+  for a in e.attachments.items { validate_chat_att(a)? }
+  Ok(())
+}
+
+fn validate_chat_message(m : TypedChatMessage) -> Result[Unit, String] {
+  hj_i54(m.seq, "messages.seq")?
+  hj_i54(m.thread, "messages.thread")?
+  hj_i54(m.created_at, "messages.createdAt")?
+  for a in m.attachments.items { validate_chat_att(a)? }
+  if m.install is Some(ins) && ins.percent is Some(p) { hj_i54(p, "install.percent")? }
+  if m.blocked is Some(b) && b.percent is Some(p) { hj_i54(p, "blocked.percent")? }
+  if m.chats is Some(cs) {
+    for c in cs.items { if c.thread is Some(th) { hj_i54(th, "chats.thread")? } }
+  }
+  if m.notice is Some(n) {
+    if n.link_at is Some(la) { hj_i54(la, "notice.linkAt")? }
+    if n.last_seq is Some(ls) { hj_i54(ls, "notice.lastSeq")? }
+  }
+  if m.card is Some(c) && c.rig_ask is Some(ra) && ra.until is Some(u) {
+    hj_i54(u, "card.rigAsk.until")?
+  }
+  if m.elsewhere is Some(es) {
+    for e in es.items { validate_chat_elsewhere(e)? }
+  }
+  if m.proposal is Some(p) && p.resolved_at is Some(ra) { hj_i54(ra, "proposal.resolvedAt")? }
+  Ok(())
+}

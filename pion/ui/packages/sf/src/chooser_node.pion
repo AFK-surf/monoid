@@ -31,24 +31,26 @@ pub fn chooser_node(parent : view::View, words : () -> String, choices : () -> A
 ///|
 /// chooser_node's choice round as a capsule, its words as far in as a plain one's (a notice's over the composer,
 /// concentric in its round end, as the old one's `capsule` there): `disabled` as chooser_node's; its menu on `side` of
-/// it (a notice's over the composer: over it).
+/// it (a notice's over the composer: over it). `busy`: while what was chosen is on its way, `disabled` too, a spinner in
+/// its chevron's place.
 
-pub fn capsule_chooser_node(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, disabled? : () -> Bool, side? : view::Side, on_open? : (Bool) -> Unit, loc~ : String = "") -> view::View {
+pub fn capsule_chooser_node(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, disabled? : () -> Bool, busy? : () -> Bool, side? : view::Side, on_open? : (Bool) -> Unit, loc~ : String = "") -> view::View {
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
   let side = match side { Some(v) => v, None => .Bottom }
 
-  chooser_by(loc=loc, parent, words, choices, chosen, choose, true, Option::None, disabled, at_foot=false, side=side, on_open?=on_open)
+  chooser_by(loc=loc, parent, words, choices, chosen, choose, true, Option::None, disabled, busy?=busy, at_foot=false, side=side, on_open?=on_open)
 }
 
 ///|
 /// chooser_node's choice (always full-capsule radius); `capsule` controls horizontal padding so its words align with a
 /// card's foot corner when `at_foot` (`foot_chooser_node`) or use standard chooser padding off a card's foot
-/// (`capsule_chooser_node`); `press`, `disabled`: chooser_node's.
+/// (`capsule_chooser_node`); `press`, `disabled`: chooser_node's; `busy`: capsule_chooser_node's.
 
-fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, capsule : Bool, press : Option[() -> Unit], disabled : () -> Bool, at_foot? : Bool, side? : view::Side, on_open? : (Bool) -> Unit, icon_of? : (String) -> String, compact? : Bool, loc~ : String = "") -> view::View {
+fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(String, String)], chosen : () -> String, choose : (String) -> Unit, capsule : Bool, press : Option[() -> Unit], disabled : () -> Bool, busy? : () -> Bool, at_foot? : Bool, side? : view::Side, on_open? : (Bool) -> Unit, icon_of? : (String) -> String, compact? : Bool, loc~ : String = "") -> view::View {
   let at_foot = match at_foot { Some(v2) => v2, None => true }
   let side = match side { Some(v2) => v2, None => .Bottom }
   let compact = match compact { Some(v2) => v2, None => false }
+  let disabled = match busy { Some(b) => fn() { disabled() || b() }, None => disabled }
 
   let menu = ChooserMenu::new(parent)
   let open = menu.open
@@ -111,8 +113,17 @@ fn chooser_by(parent : view::View, words : () -> String, choices : () -> Array[(
       Option::None => ()
     }
     words_node(b, words, fn() { if lit() { chooser_words_lit } else { chooser_words } }, loc="src/controls/chooser_node.pion@ui") |> ignore
-    icon_node(b, "chevron-down", chooser_chevron, .By(fn() { if lit() { theme().p.text } else { theme().p.muted } }), loc="src/controls/chooser_node.pion@ui")
-    |> ignore
+    let quiet = fn() { if lit() { theme().p.text } else { theme().p.muted } }
+    let chevron = fn(at : view::View) { icon_node(at, "chevron-down", chooser_chevron, .By(quiet), loc="src/controls/chooser_node.pion@ui") }
+    match busy {
+      Some(on) =>
+      b.box(fn(at) {
+        at.shrink(.Is(0.0)) |> ignore
+        words_give_way_node(at, chevron(at), on, fn() { ui::style_words(chooser_words).size }, quiet, most=chooser_chevron, loc="src/controls/chooser_node.pion@ui")
+      }, loc="src/controls/chooser_node.pion@ui")
+      |> ignore
+      Option::None => chevron(b) |> ignore
+    }
   }, loc="src/controls/chooser_node.pion@ui")
   if press is Option::None {
     menu_drag_button(b, side=side, presented=false, count=fn() { choices().length() }, can=fn() { !disabled() }) |> ignore

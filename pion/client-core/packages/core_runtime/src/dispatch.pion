@@ -347,11 +347,6 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     _ => []
   }
   let previous_lang = sess.core.lang
-  let prev_net_prefs : Option[(Bool, Option[Int])] = match req {
-    protocol::CoreRequest::Call(_, "prefs.set", params, _) if !quiet && (base_codec::json_get(params, "dht").is_some() || base_codec::json_get(params, "meshDscp").is_some()) =>
-    Some((slot_dev(sess).core.prefs_dht_on(), slot_dev(sess).core.prefs_mesh_dscp()))
-    _ => None
-  }
   let call = chat_call_refresh(sess, req)
   let composer = if quiet { None } else { composer_call_refresh(sess, req) }
   let read_unchanged : Option[() -> Unit] = if call is Some(c) && c.read is Some(r) { Some(fn() { r.unchanged = true }) } else { None }
@@ -469,19 +464,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       if prefs_moves_view_after_drain(req) {
         reconcile_workspace_prefs_change(sess)
       }
-      match prev_net_prefs {
-        Some((was_dht, was_dscp)) => {
-          let dht_changed = slot_dev(sess).core.prefs_dht_on() != was_dht
-          let dscp_changed = pion_core_dscp_supported() != 0 && slot_dev(sess).core.prefs_mesh_dscp() != was_dscp
-          if dht_changed || dscp_changed {
-            match sess.slots.station_mesh {
-              Some(sm) => if !sm.is_closed() { sm.relook() }
-              None => ()
-            }
-          }
-        }
-        None => ()
-      }
+      if !quiet { follow_mesh_lookup(sess) }
     } else if call_name == "client.focus" {
       if (sess.core.focus_workspaces() != prev_focus_ws || sess.core.focus_stations() != prev_focus_stations) && !sess.core.other_workspaces_on() {
         let _ = reconcile_station_autodial(sess, frame_alone=true)
@@ -739,7 +722,6 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
     let ok = match sess.refreshes.chat_stamps.get(sub.id) {
       Some(entry) => {
         let sub_ok = match entry.bound_sub { Some(bs) => physical_equal(bs, sub); None => true }
-        let raw_md_bus = bus_id(sub.id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
         let (ag, vg) = runtime_gens(sess, sub.topic)
         if sub_ok &&
         runtime_current(sess, sub) &&
@@ -752,16 +734,17 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
         sub.auth_gen == ag &&
         sub.vault_gen == vg &&
         entry.topic_key == protocol::topic_key(sub.topic) &&
-        sub.last_val is Some(prev_val) &&
-        physical_equal(entry.rendered, prev_val) {
-          match sess.core.try_patch_chat_send(sub.topic, prev_val, entry.stamp, st, th, ck, c.writes, host, raw_md_bus, check_moving=!c.no_prior, allow_decision_answer=(c.name == "decision.answer")) {
-            Some((next_val, next_write_gen)) => {
+        sub.last_view is Some(core_bus::TypedView::Chat(prev_view)) &&
+        physical_equal(entry.rendered, prev_view) {
+          match sess.core.try_patch_chat_send(sub.topic, prev_view, entry.stamp, st, th, ck, c.writes, host, check_moving=!c.no_prior, allow_decision_answer=(c.name == "decision.answer")) {
+            Some((next_view, next_write_gen)) => {
               let stamp = entry.stamp
               stamp.write_gen = next_write_gen
               stamp.rendered_at_ms = host.now_ms
               stamp.known_cks.set(ck, true)
-              let tracked_ok = emit_runtime_chat_patched_tracked(sess, sub, prev_val, next_val)
-              if tracked_ok && sub.last_val is Some(lv) && (!stamp.raw_md_bus || (typed_sub(sub) && core_bus::active_gen() > 0)) {
+              drop_chat_stamp(sess, sub.id)
+              let tracked_ok = emit_runtime_chat_view(sess, sub, next_view, changed=true)
+              if tracked_ok && sub.last_view is Some(core_bus::TypedView::Chat(lv)) {
                 put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..entry, bound_sub: Some(sub), rendered: lv, stamp })
               }
               true

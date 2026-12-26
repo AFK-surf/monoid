@@ -547,8 +547,6 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
   }
   sess.core.reports_consent().undecided = undecided
   if account_off && late_read is StorageRead::Found(_) { sess.prefs.set("reports", base_codec::json_str("off")) }
-  let prev_dht = slot_dev(sess).core.prefs_dht_on()
-  let prev_dscp = slot_dev(sess).core.prefs_mesh_dscp()
   let account_prefs = seed_core_prefs(
     sess.db,
     sess.prefs,
@@ -593,14 +591,7 @@ fn apply_late_device_prefs(raw_sess : RuntimeSession, got : sync::HostStorageRea
   if !sess.core.membership.is_unauthenticated() {
     reconcile_workspace_prefs_change(sess)
   }
-  let dht_changed = slot_dev(sess).core.prefs_dht_on() != prev_dht
-  let dscp_changed = pion_core_dscp_supported() != 0 && slot_dev(sess).core.prefs_mesh_dscp() != prev_dscp
-  if dht_changed || dscp_changed {
-    match sess.slots.station_mesh {
-      Some(sm) => if !sm.is_closed() { sm.relook() }
-      None => ()
-    }
-  }
+  follow_mesh_lookup(sess)
   // (what a person chose while it was unread put over it before the app is shown either: an off read here and turned
   // on by them meanwhile would have the app turn its host's own setting off again)
   drain_pending_prefs_calls(slot_dev(sess))
@@ -1159,7 +1150,7 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_wire_sink(fn(j : String, b : Option[Bytes]) -> Unit {
     emit_wire(j, payload=b)
   })
-  install_bus_sinks(core, sess.router_typed)
+  install_bus_sinks(core)
   // (what the runtime answers itself made again with the router's each minute: `chat`, `stations`)
   core.set_minute_own(
     fn() -> Bool { runtime_ticks_shown(sess) },

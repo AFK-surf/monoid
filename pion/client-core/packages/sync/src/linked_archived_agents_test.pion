@@ -80,6 +80,18 @@ fn laa_chats(drawn : base_codec::Json) -> String {
   parts.join(";")
 }
 
+fn laa_draw(core : ClientCore, view : base_codec::Json, memo : DrawReads) -> base_codec::Json {
+  st_view_json(core.draw_files_and_links(st_view_of(view), CO_ST, memo, "en"))
+}
+
+fn laa_ev_push(ev : protocol::CoreEvent, told : Array[base_codec::Json]) -> Unit {
+  match ev {
+    protocol::CoreEvent::Value(1L, v, _) => told.push(v)
+    protocol::CoreEvent::View(1L, core_bus::TypedView::Chat(v)) => told.push(st_view_json(v))
+    _ => ()
+  }
+}
+
 fn laa_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> (ClientCore, ChStation) {
   let station = ChStation::new()
   let core = co_open(rt, s, name, 0, transport=Some(station.transport()))
@@ -107,7 +119,7 @@ test "an archived chat kept here: its links say its agents' makers, kept as its 
   laa_archived_row(core.db, "old-o", 302, laa_agent("codex", "gpt-6.3-astra"))
   laa_archived_row(core.db, "old-a", 303, laa_agent("claude", "claude-opus-5-5"))
   let memo = DrawReads::new()
-  let drawn = core.draw_files_and_links(laa_view(["old-g", "old-o", "old-a"]), CO_ST, memo, "en")
+  let drawn = laa_draw(core, laa_view(["old-g", "old-o", "old-a"]), memo)
   let said = laa_chats(drawn)
   laa_must(said.contains("old-g:archived=[{\"runtime\":\"agy\",\"maker\":\"gemini\"}]"), "gemini: " + said)
   laa_must(said.contains("old-o:archived=[{\"runtime\":\"codex\",\"maker\":\"openai\"}]"), "openai: " + said)
@@ -120,7 +132,7 @@ test "an archived chat kept here: its links say its agents' makers, kept as its 
   // (a page opened anew reads it of what is kept, no record of `chat`)
   core.opened_meta.clear()
   let from = s.ran.length()
-  let again = core.draw_files_and_links(laa_view(["old-g", "old-o", "old-a"]), CO_ST, DrawReads::new(), "en")
+  let again = laa_draw(core, laa_view(["old-g", "old-o", "old-a"]), DrawReads::new())
   laa_must(laa_chats(again) == said, "the same again")
   laa_must(co_ran(s, from, store::sql_chat_records_many()) == 0 && co_ran(s, from, store::sql_chat_named_many()) == 0, "no row of chat read again")
   // (the opened list's read of the same targets: no archived record, as before)
@@ -133,7 +145,7 @@ test "a chat its station's list lets go of keeps what its links say of it, shown
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let (core, station) = laa_core(rt, s, "laa-gone")
-  laa_must(laa_chats(core.draw_files_and_links(laa_view(["sub-3"]), CO_ST, DrawReads::new(), "en")).contains("sub-3:listed=[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]"), "listed first")
+  laa_must(laa_chats(laa_draw(core, laa_view(["sub-3"]), DrawReads::new())).contains("sub-3:listed=[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]"), "listed first")
   let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"sub-3\"}" }])
   let _ = core.db.flush_soon()
   laa_must(laa_ok(store::rows_typed(core.db, "SELECT 1 FROM chat WHERE station = 'ws/a' AND id = 'sub-3'", [], fn(_ : sql::SqlRow) -> Int { 1 })).length() == 0, "its row gone")
@@ -141,21 +153,21 @@ test "a chat its station's list lets go of keeps what its links say of it, shown
     Some(m) => laa_must(m.found && m.provisional && m.archived && m.marked && m.title == Some("子会话 3") && m.json == Some("{\"~slim\":1,\"agents\":[{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}]}"), "kept as it left, provisional")
     None => panic("nothing kept as it left the list")
   }
-  let said = laa_chats(core.draw_files_and_links(laa_view(["sub-3"]), CO_ST, DrawReads::new(), "en"))
+  let said = laa_chats(laa_draw(core, laa_view(["sub-3"]), DrawReads::new()))
   laa_must(said.contains("sub-3:archived=[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]"), "its agents still said at once: " + said)
   let _ = rt.run_ready()
   laa_must(laa_asked(station, "/chats?archived=1") == ["/chats?archived=1&session=sub-3"], "checked of its station once")
   station.answer("GET", "/chats?archived=1&session=sub-3", 200, base_codec::json_stringify(base_codec::json_obj([("rows", base_codec::json_arr([laa_record("sub-3", "renamed", 103, laa_agent("agy", "gemini-4-neon"), true)]))])))
   let _ = rt.run_ready()
   laa_must(match laa_meta(core.db, "sub-3") { Some(m) => m.found && !m.provisional && m.title == Some("renamed"); None => false }, "the station's word put over it")
-  let checked = laa_chats(core.draw_files_and_links(laa_view(["sub-3"]), CO_ST, DrawReads::new(), "en"))
+  let checked = laa_chats(laa_draw(core, laa_view(["sub-3"]), DrawReads::new()))
   let _ = rt.run_ready()
   laa_must(checked.contains("sub-3:archived=[{\"runtime\":\"agy\",\"maker\":\"gemini\"}]") && laa_asked(station, "/chats?archived=1").length() == 1, "drawn of it, asked no more: " + checked)
   // (listed again: its row comes first)
   let row = laa_record("sub-3", "back", 103, laa_agent("codex", "gpt-6.3-astra"), false)
   let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared", data: base_codec::json_stringify(row) }])
   let _ = core.db.flush_soon()
-  let back = laa_chats(core.draw_files_and_links(laa_view(["sub-3"]), CO_ST, DrawReads::new(), "en"))
+  let back = laa_chats(laa_draw(core, laa_view(["sub-3"]), DrawReads::new()))
   laa_must(back.contains("sub-3:listed=[{\"runtime\":\"codex\",\"maker\":\"openai\"}]"), "its listed row first: " + back)
   // (deleted: nothing kept of it)
   let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "session-removed", data: "{\"key\":\"sub-3\"}" }])
@@ -170,13 +182,13 @@ test "chats never read here are asked of their station in one request, kept, dra
   let (core, station) = laa_core(rt, s, "laa-cold")
   let memo = DrawReads::new()
   let view = laa_view(["cold-1", "cold-2", "t:42", "missing"])
-  let first = core.draw_files_and_links(view, CO_ST, memo, "en")
+  let first = laa_draw(core, view, memo)
   laa_must(laa_chats(first) == "", "nothing known yet")
   let _ = rt.run_ready()
   let asked = laa_asked(station, "/chats?archived=1")
   laa_must(asked == ["/chats?archived=1&session=cold-1&session=cold-2&thread=42&session=missing"], "one request for all: " + asked.join(" | "))
   // (drawn again while it is out: not asked again)
-  let _ = core.draw_files_and_links(view, CO_ST, memo, "en")
+  let _ = laa_draw(core, view, memo)
   let _ = rt.run_ready()
   laa_must(laa_asked(station, "/chats?archived=1").length() == 1, "not asked twice")
   let rows = base_codec::json_obj([("rows", base_codec::json_arr([
@@ -190,20 +202,20 @@ test "chats never read here are asked of their station in one request, kept, dra
     Some(m) => laa_must(!m.found, "none named kept as none")
     None => panic("none named not kept")
   }
-  let said = laa_chats(core.draw_files_and_links(view, CO_ST, memo, "en"))
+  let said = laa_chats(laa_draw(core, view, memo))
   laa_must(said.contains("cold-1:archived=[{\"runtime\":\"agy\",\"maker\":\"gemini\"}]") && said.contains("cold-2:archived=[{\"runtime\":\"codex\",\"maker\":\"openai\"}]") && said.contains("t:42:archived=[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]") && !said.contains("missing"), "drawn of what was read: " + said)
   // (a page opened anew: read of what is kept, nothing asked)
-  let again = laa_chats(core.draw_files_and_links(view, CO_ST, DrawReads::new(), "en"))
+  let again = laa_chats(laa_draw(core, view, DrawReads::new()))
   let _ = rt.run_ready()
   laa_must(again == said && laa_asked(station, "/chats?archived=1").length() == 1, "nothing asked again")
   // (a read that fails: nothing kept, not asked again a while)
   let failing = laa_view(["flaky"])
-  let _ = core.draw_files_and_links(failing, CO_ST, DrawReads::new(), "en")
+  let _ = laa_draw(core, failing, DrawReads::new())
   let _ = rt.run_ready()
   station.answer("GET", "/chats?archived=1&session=flaky", 500, "{}")
   let _ = rt.run_ready()
   laa_must(laa_meta(core.db, "flaky").is_none(), "a failed read is not none")
-  let _ = core.draw_files_and_links(failing, CO_ST, DrawReads::new(), "en")
+  let _ = laa_draw(core, failing, DrawReads::new())
   let _ = rt.run_ready()
   laa_must(laa_asked(station, "/chats?archived=1&session=flaky").length() == 1, "not asked again at once")
   s.dispose()
@@ -213,13 +225,13 @@ test "a station's answer for another account, or a body of no shape, writes noth
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let (core, station) = laa_core(rt, s, "laa-fence")
-  let _ = core.draw_files_and_links(laa_view(["late"]), CO_ST, DrawReads::new(), "en")
+  let _ = laa_draw(core, laa_view(["late"]), DrawReads::new())
   let _ = rt.run_ready()
   core.account_epoch += 1L
   station.answer("GET", "/chats?archived=1&session=late", 200, base_codec::json_stringify(base_codec::json_obj([("rows", base_codec::json_arr([laa_record("late", "late", 500, laa_agent("agy", "gemini-4-neon"), true)]))])))
   let _ = rt.run_ready()
   laa_must(laa_meta(core.db, "late").is_none(), "another account's answer not kept")
-  let _ = core.draw_files_and_links(laa_view(["odd"]), CO_ST, DrawReads::new(), "en")
+  let _ = laa_draw(core, laa_view(["odd"]), DrawReads::new())
   let _ = rt.run_ready()
   station.answer("GET", "/chats?archived=1&session=odd", 200, "{\"nope\":1}")
   let _ = rt.run_ready()
@@ -273,16 +285,13 @@ test "an open chat whose link was asked of its station is drawn again as the ans
   let _ = core.db.flush_soon()
   let told : Array[base_codec::Json] = []
   core.event_sink = Some(fn(ev : protocol::CoreEvent, _g : Option[protocol::WireOutGen]) -> Bool {
-    match ev {
-      protocol::CoreEvent::Value(1L, v, _) => told.push(v)
-      _ => ()
-    }
+    laa_ev_push(ev, told)
     true
   })
   let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(8))]
   let first = match core.handle_request(protocol::CoreRequest::Subscribe(1L, protocol::Topic::{ name: "chat", params }, false, None, None, protocol::SubGen::none())) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
-    _ => panic("no first value")
+    Some(ev) => st_ev_json(ev)
+    None => panic("no first value")
   }
   laa_must(!laa_chats(first).contains("cold-r:archived"), "not known at first: " + laa_chats(first))
   let _ = rt.run_ready()
@@ -308,16 +317,13 @@ fn laa_page(core : ClientCore, id : String) -> Array[base_codec::Json] {
   let _ = core.db.flush_soon()
   let told : Array[base_codec::Json] = []
   core.event_sink = Some(fn(ev : protocol::CoreEvent, _g : Option[protocol::WireOutGen]) -> Bool {
-    match ev {
-      protocol::CoreEvent::Value(1L, v, _) => told.push(v)
-      _ => ()
-    }
+    laa_ev_push(ev, told)
     true
   })
   let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(8))]
   match core.handle_request(protocol::CoreRequest::Subscribe(1L, protocol::Topic::{ name: "chat", params }, false, None, None, protocol::SubGen::none())) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => told.push(v)
-    _ => panic("no first value")
+    Some(ev) => laa_ev_push(ev, told)
+    None => panic("no first value")
   }
   told
 }
@@ -340,7 +346,7 @@ test "a link to one of a chat's other agents is found by its row's agents, never
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let (core, station) = laa_core(rt, s, "laa-agent-key")
-  let _ = core.draw_files_and_links(laa_view(["helper-2"]), CO_ST, DrawReads::new(), "en")
+  let _ = laa_draw(core, laa_view(["helper-2"]), DrawReads::new())
   let _ = rt.run_ready()
   let archived = laa_record("anchor-1", "many", 77, laa_agent("codex", "gpt-6.3-astra"), true)
   let row = base_codec::json_obj([
@@ -351,7 +357,7 @@ test "a link to one of a chat's other agents is found by its row's agents, never
   station.answer("GET", "/chats?archived=1&session=helper-2", 200, base_codec::json_stringify(base_codec::json_obj([("rows", base_codec::json_arr([row]))])))
   let _ = rt.run_ready()
   laa_must(match laa_meta(core.db, "helper-2") { Some(m) => m.found && m.id == "anchor-1"; None => false }, "kept as found")
-  let said = laa_chats(core.draw_files_and_links(laa_view(["helper-2"]), CO_ST, DrawReads::new(), "en"))
+  let said = laa_chats(laa_draw(core, laa_view(["helper-2"]), DrawReads::new()))
   laa_must(said.contains("helper-2:archived=[{\"runtime\":\"claude\",\"maker\":\"anthropic\"},{\"runtime\":\"codex\",\"maker\":\"openai\"}]"), "its agents said: " + said)
   s.dispose()
 }
@@ -368,7 +374,7 @@ test "a link whose read failed while its station was away is asked again as the 
   let _ = rt.run_ready()
   laa_must(laa_meta(core.db, "back-1").is_none(), "nothing kept of a failed read")
   // (drawn again meanwhile: held back)
-  let _ = core.draw_files_and_links(laa_view(["back-1"]), CO_ST, DrawReads::new(), "en")
+  let _ = laa_draw(core, laa_view(["back-1"]), DrawReads::new())
   let _ = rt.run_ready()
   laa_must(laa_asked(station, path).length() == 1, "held back a while")
   // (its station back: asked again at once, and the page drawn with what it says)
@@ -397,17 +403,17 @@ test "a chat kept as its list let it go and found nowhere by its station is let 
   let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name: "chat-shared-removed", data: "{\"id\":\"sub-4\"}" }])
   let _ = core.db.flush_soon()
   // (deleted while this device was away: shown as kept till the station says it holds none)
-  laa_must(laa_chats(core.draw_files_and_links(laa_view(["sub-4"]), CO_ST, DrawReads::new(), "en")).contains("sub-4:archived="), "shown at once")
+  laa_must(laa_chats(laa_draw(core, laa_view(["sub-4"]), DrawReads::new())).contains("sub-4:archived="), "shown at once")
   let _ = rt.run_ready()
   station.answer("GET", "/chats?archived=1&session=sub-4", 200, laa_rows([]))
   let _ = rt.run_ready()
   laa_must(match laa_meta(core.db, "sub-4") { Some(m) => !m.found && !m.provisional; None => false }, "none put over it")
-  laa_must(!laa_chats(core.draw_files_and_links(laa_view(["sub-4"]), CO_ST, DrawReads::new(), "en")).contains("sub-4"), "no longer shown")
+  laa_must(!laa_chats(laa_draw(core, laa_view(["sub-4"]), DrawReads::new())).contains("sub-4"), "no longer shown")
   // (one read a day ago or more: shown, and asked again)
   let now = rt.now()
   let old = store::ChatLinkedMeta::archived_of("aged", Some("aged"), Some(5), "{\"~slim\":1,\"agents\":[]}", now - store::LINKED_META_REFRESH_MS)
   let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { store::put_linked_meta_in_burst(b, CO_ST, "aged", old) }))
-  laa_must(laa_chats(core.draw_files_and_links(laa_view(["aged"]), CO_ST, DrawReads::new(), "en")).contains("aged:archived"), "the aged one shown")
+  laa_must(laa_chats(laa_draw(core, laa_view(["aged"]), DrawReads::new())).contains("aged:archived"), "the aged one shown")
   let _ = rt.run_ready()
   laa_must(laa_asked(station, "/chats?archived=1&session=aged").length() == 1, "and asked again")
   s.dispose()
@@ -420,7 +426,7 @@ test "a station's answer read across its telling a chat deleted is never kept: a
   for removal in [("session-removed", "{\"key\":\"del-1\"}", "del-1"), ("thread-removed", "{\"id\":321}", "del-2")] {
     let (name, data, id) = removal
     let path = "/chats?archived=1&session=" + id
-    let _ = core.draw_files_and_links(laa_view([id]), CO_ST, DrawReads::new(), "en")
+    let _ = laa_draw(core, laa_view([id]), DrawReads::new())
     let _ = rt.run_ready()
     laa_must(laa_asked(station, path).length() == 1, name + ": asked")
     let _ = core.events.apply_sse_batch([wire::Event::{ id: None, name, data }])
@@ -432,7 +438,7 @@ test "a station's answer read across its telling a chat deleted is never kept: a
     station.answer("GET", path, 200, laa_rows([]))
     let _ = rt.run_ready()
     laa_must(match laa_meta(core.db, id) { Some(m) => !m.found; None => false }, name + ": what stands kept")
-    laa_must(!laa_chats(core.draw_files_and_links(laa_view([id]), CO_ST, DrawReads::new(), "en")).contains(id + ":"), name + ": not drawn")
+    laa_must(!laa_chats(laa_draw(core, laa_view([id]), DrawReads::new())).contains(id + ":"), name + ": not drawn")
   }
   s.dispose()
 }
@@ -490,7 +496,7 @@ test "a linked chat handed to another station is read and asked of that station,
   let _ = laa_ok(core.db.run("INSERT INTO moved(station, session, there_station) VALUES ('ws/a', 'mv-1', 'ws/b')"))
   let kept = store::ChatLinkedMeta::archived_of("mv-1", Some("moved"), Some(6), "{\"~slim\":1,\"agents\":[{\"runtime\":\"agy\",\"model\":\"gemini-4-neon\"}]}", rt.now())
   let _ = laa_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] { store::put_linked_meta_in_burst(b, "ws/b", "mv-1", kept) }))
-  let said = laa_chats(core.draw_files_and_links(laa_view(["mv-1", "stay-1"]), CO_ST, DrawReads::new(), "en"))
+  let said = laa_chats(laa_draw(core, laa_view(["mv-1", "stay-1"]), DrawReads::new()))
   laa_must(said.contains("mv-1:archived=[{\"runtime\":\"agy\",\"maker\":\"gemini\"}]"), "read of where it is now: " + said)
   let _ = rt.run_ready()
   laa_must(laa_asked(station, "/chats?archived=1") == ["/chats?archived=1&session=stay-1"], "the one left asked of its own station alone: " + laa_asked(station, "/chats?archived=1").join(" | "))
@@ -535,14 +541,14 @@ test "a chat linked by its thread and handed to another station is asked of that
   let _ = laa_ok(core.db.run("INSERT INTO moved(station, session, there_station, thread, there) VALUES ('ws/a', 'mv-1', 'ws/b', 42, 77)"))
   let view = laa_view(["42", "t:42"])
   let memo = DrawReads::new()
-  let _ = core.draw_files_and_links(view, CO_ST, memo, "en")
+  let _ = laa_draw(core, view, memo)
   let _ = rt.run_ready()
   laa_must(laa_asked(station, "/chats?archived=1").length() == 0, "nothing asked of the station it left")
   let asked = laa_asked(there, "/chats?archived=1")
   laa_must(asked == ["/chats?archived=1&thread=77"], "asked of where it is now by its thread there: " + asked.join(" | "))
   there.answer("GET", asked[0], 200, laa_rows([laa_record("mv-1", "moved", 77, laa_agent("codex", "gpt-6.3-astra"), true)]))
   let _ = rt.run_ready()
-  let said = laa_chats(core.draw_files_and_links(view, CO_ST, memo, "en"))
+  let said = laa_chats(laa_draw(core, view, memo))
   laa_must(said.contains("42:archived=[{\"runtime\":\"codex\",\"maker\":\"openai\"}]") && said.contains("t:42:archived=[{\"runtime\":\"codex\",\"maker\":\"openai\"}]"), "both links drawn: " + said)
   s.dispose()
 }

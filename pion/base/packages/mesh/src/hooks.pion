@@ -18,6 +18,11 @@ fn Mesh::way_of(self : Mesh, link : Link) -> Option[(Place, Way)] {
 }
 
 pub fn Mesh::standby(self : Mesh, link : Link) -> Option[Link] {
+  self.standby_missed(link, 0)
+}
+
+/// The best other way on another path than `link`'s, of those that missed `missed` pings in a row.
+fn Mesh::standby_missed(self : Mesh, link : Link, missed : Int) -> Option[Link] {
   let place = Place::{ link_scope: link.link_scope, peer: link.peer }
   let ws = self.live_ways(place)
   let mut key : Option[String] = None
@@ -34,7 +39,7 @@ pub fn Mesh::standby(self : Mesh, link : Link) -> Option[Link] {
       Some(k) => w.key() == k
       None => false
     }
-    if w.link.uid != link.uid && w.link.missed == 0 && !same_key {
+    if w.link.uid != link.uid && w.link.missed == missed && !same_key {
       others.push(w)
     }
   }

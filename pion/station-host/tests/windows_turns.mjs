@@ -156,7 +156,12 @@ async function place(name) {
   const at = {
     name, data, fixture,
     /** Another station, up to its channel. */
-    start: () => stations.start(data, ports, env),
+    start: async () => at.up = await stations.start(data, ports, env),
+    /** The last one stopped, once what it was starting is up and in its file, or over: killed, it may leave that half made. */
+    async stop() {
+      at.up.send({ op: "stop" });
+      assert.deepEqual(await at.up.ended, [0, null]);
+    },
     /** Its agents' door, once it serves. */
     async door(station) {
       for (;;) { const said = await station.next("serving"); if (said.serving === "mcp") return `http://127.0.0.1:${said.port}/admin-api`; }
@@ -303,7 +308,7 @@ for (const [name, run] of Object.entries(cases)) {
   const dir = name.replaceAll(" ", "-");
   const at = await place(dir);
   try {
-    await within((late) => at.begin().then(() => run(at, late)));
+    await within((late) => at.begin().then(() => run(at, late)).then(at.stop));
     assert.deepEqual(at.fixture.second, [], "agents started beside another of their chat");
     console.log(`windows_turns: ok ${name} (${Math.round(performance.now() - from)} ms)`);
   } catch (e) {

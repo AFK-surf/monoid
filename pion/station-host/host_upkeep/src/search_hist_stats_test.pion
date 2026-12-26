@@ -89,7 +89,7 @@ test "search summary emits numeric zero-PII histStats only for history searches"
   let typing = DbSearchTypingState::new()
   let corpus = SearchCorpusState::new()
 
-  // 1. Search WITH history -> summary includes histStats with exact 19 numeric camelCase keys and zero PII.
+  // 1. Search WITH history -> summary includes histStats with exact 21 numeric camelCase keys and zero PII.
   let raw_hist = "{\"query\":\"supersecretneedle\",\"kinds\":[\"chat\",\"message\",\"history\"],\"limit\":5}"
   let r_hist = match run_local_search_with(
     db, dir, stop, viewer, raw_hist, noop_read, noop_files, noop_log,
@@ -118,12 +118,12 @@ test "search summary emits numeric zero-PII histStats only for history searches"
     "initMs", "enumMs", "openReadMs", "matchMs", "visMs", "collectMs",
     "sessions", "totalSessions", "files", "bytes",
     "prefilterSkips", "prefilterMisses",
-    "prefilterMissNone", "prefilterMissChanged", "prefilterMissMaybe", "prefilterMissBudget",
+    "prefilterMissNone", "prefilterMissChanged", "prefilterMissMaybe", "prefilterMissMaybeSmall", "prefilterMissMaybeBlock", "prefilterMissBudget",
     "collectBytes", "collectFastLines", "collectFallbackLines",
   ]
   match hs_json {
     Obj(kvs) => {
-      if kvs.length() != expected_keys.length() { panic("expected exactly 19 histStats keys, got " + kvs.length().to_string()) }
+      if kvs.length() != expected_keys.length() { panic("expected exactly 21 histStats keys, got " + kvs.length().to_string()) }
       for k in expected_keys {
         match base_codec::json_get(hs_json, k) {
           Some(Num(d, _)) => debug_assert(d >= 0.0, "histStats." + k + " must be non-negative")

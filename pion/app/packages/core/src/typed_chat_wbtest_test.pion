@@ -5,23 +5,70 @@ import "core_bus"
 import "signals"
 
 // White-box tests of a chat handed typed on the core's bus (`core_bus::TypedView::Chat`, typed_chat.pion): its value
-// what it says beside its messages, its messages kept by key beside the subscription's keyed lists by the very keys
-// the JSON list keeps them by, each told only as it changes, none read into JSON here, counted as many bytes as its
-// JSON would have been; and a value that comes as JSON after it keeps its messages in the JSON list again.
+// is a `view_mark()` string head, its messages kept by key beside the subscription's keyed lists by the very keys
+// the JSON list keeps them by, each told only as it changes, none read into JSON here; and a value that comes as JSON
+// after it keeps its messages in the JSON list again.
 
 ///|
 fn tcw_msg(seq : Int, text : String) -> base_codec::Json {
-  base_codec::json_obj([("seq", base_codec::json_int(seq)), ("ts", base_codec::json_str("1." + seq.to_string())), ("authorKind", base_codec::json_str("agent")), ("text", base_codec::json_str(text)), ("md", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("p"), base_codec::json_arr([base_codec::json_str(text)])])]))])
+  base_codec::json_obj([
+    ("seq", base_codec::json_int(seq)), ("thread", base_codec::json_int(7)),
+    ("ts", base_codec::json_str("1." + seq.to_string())),
+    ("authorKind", base_codec::json_str("agent")), ("author", base_codec::json_str("a")),
+    ("text", base_codec::json_str(text)),
+    ("md", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("p"), base_codec::json_arr([base_codec::json_str(text)])])])),
+    ("attachments", base_codec::json_arr([])), ("quotes", base_codec::json_arr([])),
+    ("createdAt", base_codec::json_int(1000)), ("mine", base_codec::json_bool(false)),
+    ("system", base_codec::json_bool(false)),
+    ("by", base_codec::json_obj([("name", base_codec::json_str(""))])),
+    ("waiting", base_codec::json_bool(false)),
+  ])
 }
 
 ///|
 fn tcw_chat(msgs : Array[base_codec::Json], tag : String) -> base_codec::Json {
-  base_codec::json_obj([("title", base_codec::json_str("Chat " + tag)), ("messages", base_codec::json_arr(msgs)), ("lastEntry", base_codec::json_int(msgs.length()))])
+  base_codec::json_obj([
+    ("title", base_codec::json_str("Chat " + tag)),
+    ("me", base_codec::json_obj([])),
+    ("thread", base_codec::json_obj([("id", base_codec::json_int(7)), ("surface", base_codec::json_str("chat")), ("unread", base_codec::json_int(0))])),
+    ("people", base_codec::json_arr([])), ("agents", base_codec::json_arr([])),
+    ("messages", base_codec::json_arr(msgs)), ("more", base_codec::json_bool(false)),
+    ("lastEntry", base_codec::json_int(msgs.length())),
+    ("outbox", base_codec::json_arr([])), ("link", base_codec::json_obj([("state", base_codec::json_str("live"))])),
+    ("offline", base_codec::json_bool(false)), ("opened", base_codec::json_arr([])),
+  ])
 }
 
 ///|
-fn tcw_typed(id : Int, j : base_codec::Json, memo : core_bus::ChatMemo) -> String {
-  let snap = core_bus::typed_chat_from_base(j, memo)
+fn tcw_view(j : base_codec::Json) -> core_bus::TypedChatView {
+  let raw = base_codec::json_stringify(j)
+  guard core_bus::view_read("chat", raw) is Some(core_bus::TypedView::Chat(snap)) else { panic("invalid chat fixture: " + raw) }
+  snap
+}
+
+///|
+fn tcw_reuse_msgs(prev : core_bus::TypedChatView, next : core_bus::TypedChatView) -> core_bus::TypedChatView {
+  let pm = prev.messages.items
+  let nm = next.messages.items
+  let shift = nm.length() - pm.length()
+  let arr = nm.to_array()
+  for i, m in nm {
+    if i < pm.length() && pm[i] == m {
+      arr[i] = pm[i]
+    } else if shift != 0 && i - shift >= 0 && i - shift < pm.length() && pm[i - shift] == m {
+      arr[i] = pm[i - shift]
+    }
+  }
+  core_bus::TypedChatView::{ ..next, messages: core_bus::Rows::of(arr) }
+}
+
+///|
+fn tcw_typed(id : Int, j : base_codec::Json, prev? : Option[core_bus::TypedChatView]) -> String {
+  let raw_snap = tcw_view(j)
+  let snap = match prev.unwrap_or(Option::None) {
+    Some(p) => tcw_reuse_msgs(p, raw_snap)
+    Option::None => raw_snap
+  }
   core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(id.to_int64(), core_bus::TypedView::Chat(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
 }
 
@@ -52,18 +99,17 @@ fn tcw_params() -> collections::OrderedMap[String, codec::Json] {
 }
 
 ///|
-test "a chat handed typed: its value what it says beside its messages, its messages kept by the JSON list's keys" {
+test "a chat handed typed: view_mark head, its messages kept by the JSON list's keys" {
   serve(fn(_) { }) |> ignore
   tcw_on()
   let s = subscribe("chat", params=tcw_params())
-  let memo = core_bus::ChatMemo::new()
   let msgs : Array[base_codec::Json] = []
   for i in 0..<5 {
     msgs.push(tcw_msg(i + 1, "m" + i.to_string()))
   }
-  if !receive_said(tcw_typed(s.id, tcw_chat(msgs, "a"), memo), Option::None) { panic("not taken") }
+  if !receive_said(tcw_typed(s.id, tcw_chat(msgs, "a")), Option::None) { panic("not taken") }
   guard s.value is Some(head) else { panic("no value") }
-  if head.stringify() != "{\"title\":\"Chat a\",\"lastEntry\":5}" { panic("its value: " + head.stringify()) }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
   if !(typed_of(head) is Some(core_bus::TypedView::Chat(_))) { panic("its view not found by its value") }
   let json_list = s.keyed("messages", ["seq", "outgoing"])
   let typed = s.typed_messages()
@@ -92,7 +138,8 @@ test "a chat handed typed: its value what it says beside its messages, its messa
   told.clear()
   let made0 = typed_keys_made.v
   let streamed = [msgs[0], msgs[1], msgs[2], msgs[3], tcw_msg(5, "m4 and more")]
-  if !receive_said(tcw_typed(s.id, tcw_chat(streamed, "a"), memo), Option::None) { panic("stream not taken") }
+  let prev0 = match s.value { Some(h) => match typed_of(h) { Some(core_bus::TypedView::Chat(p)) => Some(p); _ => Option::None }; _ => Option::None }
+  if !receive_said(tcw_typed(s.id, tcw_chat(streamed, "a"), prev=prev0), Option::None) { panic("stream not taken") }
   first_reader.get() |> ignore
   last_reader.get() |> ignore
   order_reader.get() |> ignore
@@ -105,7 +152,8 @@ test "a chat handed typed: its value what it says beside its messages, its messa
   for m in streamed {
     older.push(m)
   }
-  if !receive_said(tcw_typed(s.id, tcw_chat(older, "a"), memo), Option::None) { panic("older not taken") }
+  let prev1 = match s.value { Some(h) => match typed_of(h) { Some(core_bus::TypedView::Chat(p)) => Some(p); _ => Option::None }; _ => Option::None }
+  if !receive_said(tcw_typed(s.id, tcw_chat(older, "a"), prev=prev1), Option::None) { panic("older not taken") }
   if typed_keys_made.v - made1 != 2 { panic("keys made for older: " + (typed_keys_made.v - made1).to_string()) }
   if typed.peek_keys()[0] != "[-1,null]" || typed.peek_keys().length() != 7 { panic("older keys") }
   order_reader.get() |> ignore
@@ -125,32 +173,21 @@ test "a chat handed typed: its value what it says beside its messages, its messa
 ///|
 test "a typed message's key is the JSON list's, byte for byte" {
   let cases = [
-    "{\"seq\":3}", "{\"seq\":-4}", "{\"seq\":-0}", "{\"seq\":0}", "{\"seq\":2.5}", "{\"seq\":12345678901}", "{\"outgoing\":\"o-1\"}",
-    "{\"seq\":7,\"outgoing\":\"o\\\"q\"}", "{}", "{\"seq\":null,\"outgoing\":null}", "{\"seq\":\"7\"}", "{\"seq\":1,\"seq\":2}",
-    "{\"seq\":1e21}", "{\"outgoing\":\"中文\\u2028\"}", "{\"seq\":[1,2]}", "{\"seq\":{\"b\":1,\"a\":2}}", "{\"seq\":true}",
+    ("3", "null"), ("-4", "null"), ("0", "null"), ("12345678901", "null"),
+    ("0", "\"o-1\""), ("7", "\"o\\\"q\""), ("9", "\"中文\\u2028\""),
   ]
   let fields = [codec::Json::String("seq"), codec::Json::String("outgoing")]
-  for c in cases {
-    guard base_codec::json_parse(c) is base_codec::JsonParseResult::Ok(j) else { panic("not JSON " + c) }
-    let t = core_bus::typed_chat_msg(j)
-    let want = key_text(bus_json_to_codec(core_bus::from_base(j)), fields)
-    if typed_msg_key(t) != want { panic("key of " + c + ": " + typed_msg_key(t) + " vs " + want) }
+  for pair in cases {
+    let raw = "{\"seq\":" + pair.0 + ",\"thread\":7,\"ts\":\"1\",\"authorKind\":\"agent\",\"author\":\"a\",\"text\":\"x\",\"attachments\":[],\"quotes\":[],\"createdAt\":1,\"mine\":false,\"system\":false,\"by\":{\"name\":\"\"},\"waiting\":false,\"outgoing\":" + pair.1 + "}"
+    let snap = tcw_view(match base_codec::json_parse("{\"title\":\"\",\"me\":{},\"thread\":{\"id\":7,\"surface\":\"chat\",\"unread\":0},\"people\":[],\"agents\":[],\"messages\":[" + raw + "],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false,\"opened\":[]}") {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("bad json")
+    })
+    let m = snap.messages.items[0]
+    guard codec::parse_json(core_bus::chat_msg_wire_text(m)) is Ok(cj) else { panic("bad wire") }
+    let want = key_text(cj, fields)
+    if typed_msg_key(m) != want { panic("key of " + pair.0 + "," + pair.1 + ": " + typed_msg_key(m) + " vs " + want) }
   }
-}
-
-///|
-test "a typed chat is counted as many bytes as its JSON would have been, its messages never read here" {
-  let msgs : Array[base_codec::Json] = []
-  for i in 0..<30 {
-    msgs.push(tcw_msg(i, "words of message " + i.to_string()))
-  }
-  let j = tcw_chat(msgs, "z")
-  let typed = core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(4L, core_bus::TypedView::Chat(core_bus::typed_chat_from_base(j, core_bus::ChatMemo::new()))), conn: Some(7L), auth_gen: Some(2), vault_gen: None }
-  let plain = core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Value(4L, core_bus::from_base(j)), conn: Some(7L), auth_gen: Some(2), vault_gen: None }
-  let (_, nt) = bus_frame_sized(typed)
-  let (_, np) = bus_frame_sized(plain)
-  if nt != np { panic("bytes " + nt.to_string() + " vs " + np.to_string()) }
-  typed_forget()
 }
 
 ///|
@@ -158,10 +195,9 @@ test "typed chat tails and edits match a fresh reset including first-wins keys" 
   serve(fn(_) {}) |> ignore
   tcw_on()
   let sub = subscribe("chat", params=tcw_params())
-  let memo = core_bus::ChatMemo::new()
   let list = sub.typed_messages()
   let check = fn(rows : Array[base_codec::Json], tag : String) {
-    if !receive_said(tcw_typed(sub.id, tcw_chat(rows, tag), memo), None) { panic(tag) }
+    if !receive_said(tcw_typed(sub.id, tcw_chat(rows, tag)), None) { panic(tag) }
     let fresh = TypedMessages::{ list: signals::keyed_list(same=fn(a,b) { physical_equal(a,b) }), keyed: [] }
     fresh.take(sub.value)
     if list.peek_keys() != fresh.list.peek_keys() { panic(tag + " order") }
@@ -357,7 +393,7 @@ test "bus_json_to_codec_prev handles duplicate-key Obj, reordered Obj, and Arr p
   let ord_got = bus_json_to_codec_prev(ord_p, ord_pc, ord_n)
   if !tcw_json_same(ord_got, bus_json_to_codec(ord_n)) { panic("reordered obj mismatch") }
 
-  // Obj wrapping RawJson field (real TypedChatMsg.raw shape)
+  // Obj wrapping RawJson field (legacy BusJson shape)
   let md0 = tcw_raw_md(20, "")
   let md1 = tcw_raw_md(20, " 尾")
   let shared_ts = core_bus::BusJson::Str("1.1")

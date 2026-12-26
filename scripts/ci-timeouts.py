@@ -112,6 +112,8 @@ LONGER = {
     ("deploy-enterprise.yml", "deploy"): 20,
     # Manual workflow_dispatch deploy waits up to ~5m for link.monoid.build Custom Domain DNS/SSL readiness after deploy.
     ("deploy-link.yml", "deploy"): 10,
+    # Manual workflow_dispatch deploy waits up to ~5m for the certificate of monoid.link the first time.
+    ("deploy-link-web.yml", "deploy"): 10,
     # Manual workflow_dispatch PITR drill deploys a disposable Worker, runs real bookmark restore, and deletes it.
     ("pitr-drill-link.yml", "drill"): 10,
     # Manual workflow_dispatch signing the monoid-link command line waits for the verdict of Apple's notary.

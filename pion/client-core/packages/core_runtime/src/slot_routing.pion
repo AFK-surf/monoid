@@ -884,6 +884,7 @@ fn slots_changed_now(sess : RuntimeSession) -> Unit {
     return
   }
   slots_shape_said(dev)
+  follow_mesh_lookup(dev)
   if !slots_multi(dev) && dev.slots.waiting.length() == 0 && dev.slots.waiting_calls.length() == 0 && dev.slots.owners_seen.length() == 0 {
     refuse_unreached_held(dev)
     return
@@ -1074,6 +1075,7 @@ fn slots_accounts_moved(sess : RuntimeSession) -> Unit {
     return
   }
   slots_shape_said(dev)
+  follow_mesh_lookup(dev)
   // (what was held under an account no slot runs now, the primary moved off it, is the primary's: said so, never
   // taken for the slot that account opens in next)
   for id in dev.slots.held.keys() {

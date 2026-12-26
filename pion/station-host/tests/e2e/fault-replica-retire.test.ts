@@ -6,72 +6,15 @@
 // mb-fault-replica-retire-move.test.ts, a hand-over's faults mb-fault-replica-retire-faults.test.ts (split so each
 // runs in a slice of its own). Under scripts/native.ts run (mesh runner archive-rs reader launcher).
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setupRetireHarness, binary, skip, fresh, given, readJson, sha, binOf, emptyStore, http, rows, pair, texts, chat, attach } from "./fault-replica-retire-harness.ts";
+import { setupRetireHarness, skip, given, newestHead, restoreFrom, binOf, http, rows, pair, texts, chat, attach } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
 
 // ── 1. a station's copies: kept by the other, caught up after it was away, a deleted chat gone from them ──
-
-/// The newest generation of `origin`'s copy kept at `data` (`replicas/w1/<origin>/<gen>/head.json`), or of the
-/// station's own (`replica/own/w1/<gen>`).
-function newestHead(dir: string): { gen: string; dir: string; head: any } | null {
-  if (!existsSync(dir)) return null;
-  let best: { gen: string; dir: string; head: any } | null = null;
-  for (const gen of readdirSync(dir)) {
-    const head = readJson(join(dir, gen, "head.json"));
-    if (head === null || typeof head.gen !== "string") continue;
-    if (best === null || (head.made ?? 0) > (best.head.made ?? 0) || ((head.made ?? 0) === (best.head.made ?? 0) && head.to > best.head.to)) best = { gen, dir: join(dir, gen), head };
-  }
-  return best;
-}
-
-/// What a fresh station takes back of `origin`'s copy kept at `keeper` (`--builder replica-restore`, as a new station
-/// restores a lost one before its store opens): its database's sessions and their messages, and the attached files
-/// where its messages say. The keeper goes on writing while it is read (a newer head put, batches folded, files
-/// dropped): the head is read once and only what it names is taken, and null is answered when that is gone already
-/// (a newer head took its place; asked again, it is taken).
-async function restoreFrom(keeper: string, origin: string, name: string, from: string, bin: string) {
-  const kept = join(keeper, "replicas", "w1", origin);
-  const newest = newestHead(kept);
-  assert.ok(newest !== null, `no copy of ${origin} kept at ${keeper}`);
-  let headRaw: string;
-  const taken = new Map<string, Buffer>();
-  try {
-    headRaw = readFileSync(join(newest.dir, "head.json"), "utf8");
-    const head = JSON.parse(headRaw);
-    for (const b of head.batches as string[]) taken.set(join(newest.gen, "log", b), readFileSync(join(newest.dir, "log", b)));
-    for (const h of [...Object.keys(head.files ?? {}), ...Object.keys(head.transcriptFiles ?? {})]) taken.set(join("files", h), readFileSync(join(kept, "files", h)));
-    newest.head = head;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT" || e instanceof SyntaxError) return null;
-    throw e;
-  }
-  const to = fresh("restore");
-  const copy = join(to, "restore", "copy");
-  mkdirSync(join(copy, newest.gen, "log"), { recursive: true });
-  mkdirSync(join(copy, "files"), { recursive: true });
-  writeFileSync(join(copy, newest.gen, "head.json"), headRaw);
-  for (const [p, bytes] of taken) writeFileSync(join(copy, p), bytes);
-  writeFileSync(join(to, "restore", "ready.json"), JSON.stringify({ origin, workspace: "w1", gen: newest.gen, name, from }));
-  await emptyStore(to);
-  const r = spawnSync(binary!, ["--builder", "replica-restore", "--db", join(to, "stillfail.db"), "--data", to, "--now", "1000", "--sep", "/"], { encoding: "utf8", env: { PATH: bin, HOME: to, TMPDIR: tmpdir() } });
-  assert.equal(r.status, 0, r.stderr);
-  const said = JSON.parse(r.stdout.trim().split("\n").at(-1)!);
-  assert.equal(said.error, undefined, JSON.stringify(said));
-  assert.equal(said.ready?.origin, origin, JSON.stringify(said));
-  const sessions = rows<{ key: string }>(to, "SELECT key FROM sessions ORDER BY key").map((x) => x.key);
-  const said_ = (key: string) => rows<{ text: string }>(to, "SELECT e.text AS text FROM entries e JOIN thread_sessions t ON t.thread = e.thread WHERE t.session = ? AND e.kind = 'message' ORDER BY e.n", key).map((x) => x.text);
-  const files = rows<{ attachments: string }>(to, "SELECT attachments FROM entries WHERE attachments IS NOT NULL AND attachments != '[]'")
-    .flatMap((x) => JSON.parse(x.attachments) as { path: string; name: string }[])
-    .map((f) => ({ name: f.name, path: f.path, sha: existsSync(f.path) ? sha(readFileSync(f.path)) : null }));
-  return { to, gen: newest.gen, head: newest.head, sessions, said: said_, files };
-}
 
 test("a station's chats copied to the other as it keeps them, their files with them; the keeper away while a chat is said to, one made and one deleted; back, its copy caught up by its coming back alone, the deleted chat and its file gone from it", { skip, timeout: 240_000 }, async () => {
   const profiles = [{ id: "cc", name: "Claude", runtime: "claude", home: "homes/cc", access: { kind: "anthropic-api", key: "sk-ant-copies-test" }, models: ["claude-opus-5-5"] }];

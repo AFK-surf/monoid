@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_common"
 import "station_store"
@@ -74,17 +75,43 @@ fn ask_starter_email(stop : host_runtime::CancelToken, data : String, ws : Strin
 fn run_starter_email_job(w : World, job : StarterEmailJob) -> Unit {
   let home = home_workspace(w, job.data).unwrap_or("")
   let want = if job.ws != "" { job.ws } else { home }
+  let mut miss_reason = ""
   let got : Option[String] = if job.kind == "slack" {
     match host_connects::slack_user_info(w, job.data, job.connect, want, home, job.user) {
-      Ok(u) => optional(station_common::ascii_lower(field(prop(u, "profile"), "email").trim()))
-      Err(_) => None
+      Ok(u) => match optional(station_common::ascii_lower(field(prop(u, "profile"), "email").trim())) {
+        Some(em) => Some(em)
+        None => {
+          miss_reason = "no_email"
+          None
+        }
+      }
+      Err(_) => {
+        miss_reason = "lookup_error"
+        None
+      }
     }
   } else {
     match host_connects::feishu_user_info(w, job.data, job.connect, want, home, job.user) {
       // (feishu/surface.ts `lookUp`: the enterprise email first)
-      Ok(u) => optional(host_connects::feishu_user_email(u))
-      Err(_) => None
+      Ok(u) => match optional(host_connects::feishu_user_email(u)) {
+        Some(em) => Some(em)
+        None => {
+          miss_reason = "no_email"
+          None
+        }
+      }
+      Err(_) => {
+        miss_reason = "lookup_error"
+        None
+      }
     }
+  }
+  if got.is_none() && miss_reason != "" {
+    host_upkeep::station_log_info(w, "identities", "platform email lookup missed", [
+      ("ws", base_codec::json_str(want)),
+      ("connect", base_codec::json_str(job.connect)),
+      ("reason", base_codec::json_str(miss_reason)),
+    ])
   }
   starter_email_settle(job, got, host_shim::wall_ms())
 }
@@ -98,6 +125,7 @@ fn starter_email_settle(job : StarterEmailJob, got : Option[String], now_ms : In
         connect: job.connect,
         user: job.user,
         email: email,
+        union_only: false,
       })) {
         wake()
       }

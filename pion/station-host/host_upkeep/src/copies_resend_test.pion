@@ -417,6 +417,10 @@ test "resend: turning copies off hands on what is kept at once and tells the oth
   crt_config(w, c, data, "{\"acceptOthers\":true,\"uploadMbps\":1}")
   debug_assert(c.backup.upload_mbps == 1.0 && c.hand_at == -1L && c.hellos.length() == 0, "another upload limit: no handover due, nobody told")
 
+  // (a config.json cut short says nothing: the settings stay as last read)
+  crt_config(w, c, data, "{\"acceptOthers\":false")
+  debug_assert(c.backup.accept_others && c.backup.upload_mbps == 1.0 && c.hand_at == -1L && c.hellos.length() == 0, "not to be read: still taken, no handover due, nobody told")
+
   crt_config(w, c, data, "{\"acceptOthers\":false,\"uploadMbps\":1}")
   debug_assert(c.hand_at == now.to_int64(), "due now")
   debug_assert(c.hellos.length() == 2, "every other station told: " + c.hellos.length().to_string())

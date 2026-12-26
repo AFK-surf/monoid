@@ -6,6 +6,7 @@
 // Zero DDL, zero SQLite triggers, zero new table-generation reads.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "store"
@@ -25,7 +26,6 @@ pub struct ChatRenderStamp {
   pub online : Bool
   pub station : String
   pub thread : Int
-  pub raw_md_bus : Bool
   pub members_key : String
   pub has_card : Bool
   pub has_agent_jobs : Bool
@@ -33,7 +33,7 @@ pub struct ChatRenderStamp {
   pub block_asker_row_fallback : Bool
   pub max_non_mine_at : Int64
   pub known_cks : Map[String, Bool]
-  pub raw_chat : Option[base_codec::Json]
+  pub row_card_info : Option[(Int, Bool)]
   pub thread_created_at : Option[Int64]
   pub thread_last_msg_at : Option[Int64]
   pub thread_time_complex : Bool
@@ -43,80 +43,6 @@ fn sp_str(obj : base_codec::Json, key : String) -> Option[String] {
   match base_codec::json_get(obj, key) {
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => None
-  }
-}
-
-fn sp_flag(obj : base_codec::Json, key : String) -> Bool {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-}
-
-fn sp_u64(v : Option[base_codec::Json]) -> Option[Int64] {
-  match v {
-    Some(base_codec::Json::Num(n, _)) if n >= 0.0 => Some(n.to_int64())
-    _ => None
-  }
-}
-
-fn sp_set(obj : base_codec::Json, key : String, item_val : base_codec::Json) -> base_codec::Json {
-  match obj {
-    base_codec::Json::Obj(fs) => {
-      let out = fs.copy()
-      base_codec::json_obj_set(out, key, item_val)
-      base_codec::json_obj(out)
-    }
-    _ => obj
-  }
-}
-
-fn sp_set_after(obj : base_codec::Json, after_key : String, key : String, item_val : base_codec::Json) -> base_codec::Json {
-  match obj {
-    base_codec::Json::Obj(fs) => {
-      if base_codec::json_obj_get(fs, key).is_some() {
-        return sp_set(obj, key, item_val)
-      }
-      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 1)
-      let mut inserted = false
-      for i in 0..<fs.length() {
-        out.push(fs[i])
-        if !inserted && fs[i].0 == after_key {
-          out.push((key, item_val))
-          inserted = true
-        }
-      }
-      if !inserted {
-        out.push((key, item_val))
-      }
-      base_codec::json_obj(out)
-    }
-    _ => obj
-  }
-}
-
-fn sp_without_keys(obj : base_codec::Json, keys : Array[String]) -> base_codec::Json {
-  match obj {
-    base_codec::Json::Obj(fs) => {
-      let mut drop_any = false
-      for i in 0..<fs.length() {
-        if keys.contains(fs[i].0) {
-          drop_any = true
-          break
-        }
-      }
-      if !drop_any {
-        return obj
-      }
-      let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<fs.length() {
-        if !keys.contains(fs[i].0) {
-          out.push(fs[i])
-        }
-      }
-      base_codec::json_obj(out)
-    }
-    _ => obj
   }
 }
 
@@ -168,333 +94,6 @@ fn sp_is_plain_outbox_msg(msg : OutboxMessage) -> Bool {
   sp_none_or_null(msg.raw_json, "waits")
 }
 
-/// Compute per-page `decision.answer` fast-path flags with 0 extra SQL on warm `answer_chat_topic` renders:
-/// - `archivable_on_answer`: whether removing the pending card flips `ChatView.archivable` to `true` (`chat_view.pion:1328`).
-/// - `block_asker_row_fallback`: whether `views::row_answered(r)` mutates a `block` asker in `row.agents` while
-///   `chat_view` falls back to `chat_doc.agents` (no `thread_rec`, unparseable `thread.json`, or missing `session` row/detail).
-fn ClientCore::set_chat_answer_flags(
-  self : ClientCore,
-  page : ChatPage,
-  station : String,
-  row : Option[base_codec::Json],
-  shown : base_codec::Json,
-  thread_rec : Option[store::ThreadRecord],
-  compact : Bool,
-) -> Unit {
-  page.archivable_on_answer = false
-  page.block_asker_row_fallback = false
-  if compact {
-    return
-  }
-  let r = match row { Some(x) => x; None => return }
-  let card = match views::card_of_row(r) { Some(c) => c; None => return }
-  let inner = base_codec::json_get(card, "card").unwrap_or(base_codec::Json::Null)
-  if views::answerable_seq(r).is_none() || views::is_shown_system_card(inner) {
-    return
-  }
-  let answered_row = views::row_answered(r)
-  if !j_bool(shown, "archived") && !j_bool(shown, "archivable") {
-    let pinned : Option[Bool] = match base_codec::json_get(shown, "pinned") {
-      Some(base_codec::Json::Bool(b)) => Some(b)
-      _ => None
-    }
-    page.archivable_on_answer = views::archivable_row(answered_row, unread=Some(false), pinned=pinned)
-  }
-  let before_agents = present::cj_arr(r, "agents")
-  let after_agents = present::cj_arr(answered_row, "agents")
-  if before_agents.length() != after_agents.length() {
-    page.block_asker_row_fallback = true
-    return
-  }
-  let changed_keys : Array[String] = []
-  for i in 0..<before_agents.length() {
-    if !base_codec::json_eq(before_agents[i], after_agents[i]) {
-      let key = j_str(after_agents[i], "key")
-      if key.length() == 0 {
-        page.block_asker_row_fallback = true
-        return
-      }
-      changed_keys.push(key)
-    }
-  }
-  if changed_keys.length() == 0 {
-    return
-  }
-  let tr = match thread_rec {
-    Some(t) => t
-    None => {
-      page.block_asker_row_fallback = true
-      return
-    }
-  }
-  let member_keys : Map[String, Bool] = Map::new()
-  match base_codec::json_parse(tr.json) {
-    base_codec::JsonParseResult::Ok(tj) => {
-      for m in present::cj_arr(tj, "sessions") {
-        match base_codec::json_get(m, "session") {
-          Some(base_codec::Json::Str(k)) if k.length() > 0 => member_keys.set(k, true)
-          _ => ()
-        }
-      }
-    }
-    _ => {
-      page.block_asker_row_fallback = true
-      return
-    }
-  }
-  let check_keys : Array[String] = []
-  for k in changed_keys {
-    if member_keys.contains(k) { check_keys.push(k) }
-  }
-  if check_keys.length() == 0 {
-    return
-  }
-  let cards = store::session_agent_cards_many(self.db, station, check_keys, compact_jobs=false)
-  for k in check_keys {
-    let has_session_row = match cards.get(k) {
-      Some(c) => c.detail_is_obj || c.summary.is_some()
-      None => false
-    }
-    if !has_session_row {
-      page.block_asker_row_fallback = true
-      return
-    }
-  }
-}
-
-/// Build a `ChatRenderStamp` purely from in-memory state (0 SQL) for a freshly rendered full `chat` value.
-/// Returns `None` for compact views, `new:` sessions, unresolved targets, non-object payloads, or when
-/// `rendered["messages"]` is non-empty without cached `page.entries` (cannot prove no confirmed `clientKey`).
-pub fn ClientCore::make_chat_render_stamp(
-  self : ClientCore,
-  topic : protocol::Topic,
-  rendered : base_codec::Json,
-  host : TopicHost,
-  raw_md_bus : Bool,
-  write_gen : Int64,
-  resolved : Option[(String, Option[Int])],
-) -> Option[ChatRenderStamp] {
-  if topic.param("compact") is Some(base_codec::Json::Bool(true)) {
-    return None
-  }
-  if sp_topic_session_param(topic) is Some(s) && s.starts_with("new:") {
-    return None
-  }
-  let (station, thread) = match resolved {
-    Some((st, Some(th))) if st.length() > 0 && th > 0 => (st, th)
-    _ => return None
-  }
-  match rendered {
-    base_codec::Json::Obj(_) => ()
-    _ => return None
-  }
-  let msgs = match base_codec::json_get(rendered, "messages") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => []
-  }
-  // Collect all confirmed `clientKey` values from the in-memory `ChatPage.entries` (0 SQL).
-  // Fail open if messages are present without `page.entries` so cold-opened confirmed keys never duplicate.
-  let known_cks : Map[String, Bool] = Map::new()
-  let mut archivable_on_answer = false
-  let mut block_asker_row_fallback = false
-  match self.chat_pages.get(chat_page_key(station, thread)) {
-    Some(page) => {
-      archivable_on_answer = page.archivable_on_answer
-      block_asker_row_fallback = page.block_asker_row_fallback
-      match page.entries {
-        Some(raw_entries) => {
-          for i in 0..<raw_entries.length() {
-            match sp_str(raw_entries[i].1, "clientKey") {
-              Some(k) if k.length() > 0 => known_cks.set(k, true)
-              _ => ()
-            }
-          }
-        }
-        None => if msgs.length() > 0 { return None }
-      }
-    }
-    None => if msgs.length() > 0 { return None }
-  }
-  let mut has_card = false
-  let mut max_non_mine_at = 0L
-  for i in 0..<msgs.length() {
-    let m = msgs[i]
-    if base_codec::json_get(m, "card") is Some(base_codec::Json::Obj(_)) {
-      has_card = true
-    }
-    match sp_str(m, "outgoing") {
-      Some(k) if k.length() > 0 => known_cks.set(k, true)
-      _ => ()
-    }
-    if !sp_flag(m, "mine") {
-      match sp_u64(base_codec::json_get(m, "createdAt")) {
-        Some(at) if at > max_non_mine_at => max_non_mine_at = at
-        _ => ()
-      }
-    }
-  }
-  let mut has_agent_jobs = false
-  match base_codec::json_get(rendered, "agents") {
-    Some(base_codec::Json::Arr(agents)) => {
-      for i in 0..<agents.length() {
-        if base_codec::json_get(agents[i], "jobs") is Some(base_codec::Json::Arr(js)) && js.length() > 0 {
-          has_agent_jobs = true
-          break
-        }
-      }
-    }
-    _ => ()
-  }
-  // Bind `raw_chat` and its pre-shape thread timestamps strictly by `physical_equal(shaped, rendered)`
-  // from the in-memory `chat_shaped` cache (0 SQL, 0 extra `json_parse`).
-  let (raw_chat, cached_t_ca, cached_lm_ca) : (Option[base_codec::Json], Option[Int64], Option[Int64]) =
-  match self.device_pages.chat_shaped.get(protocol::topic_key(topic)) {
-    Some((raw, shaped, t_ca, lm_ca)) if physical_equal(shaped, rendered) => (Some(raw), t_ca, lm_ca)
-    _ => (None, None, None)
-  }
-  let mut thread_created_at : Option[Int64] = None
-  let mut thread_last_msg_at : Option[Int64] = None
-  let mut thread_time_complex = false
-  match base_codec::json_get(rendered, "thread") {
-    Some(base_codec::Json::Obj(tfs)) => {
-      let has_t_time = match base_codec::json_obj_get(tfs, "time") {
-        Some(base_codec::Json::Obj(tt)) => {
-          if tt.length() != 1 || tt[0].0 != "createdAt" { thread_time_complex = true }
-          true
-        }
-        Some(base_codec::Json::Null) | None => false
-        _ => {
-          thread_time_complex = true
-          false
-        }
-      }
-      let has_lm_time = match base_codec::json_obj_get(tfs, "lastMessage") {
-        Some(base_codec::Json::Obj(lm)) => match base_codec::json_obj_get(lm, "time") {
-          Some(base_codec::Json::Obj(lmt)) => {
-            if lmt.length() != 1 || lmt[0].0 != "createdAt" { thread_time_complex = true }
-            true
-          }
-          Some(base_codec::Json::Null) | None => false
-          _ => {
-            thread_time_complex = true
-            false
-          }
-        }
-        _ => false
-      }
-      if !thread_time_complex && (has_t_time || has_lm_time) {
-        if raw_chat.is_none() {
-          thread_time_complex = true
-        } else {
-          if has_t_time {
-            thread_created_at = cached_t_ca
-            if thread_created_at.is_none() { thread_time_complex = true }
-          }
-          if has_lm_time {
-            thread_last_msg_at = cached_lm_ca
-            if thread_last_msg_at.is_none() { thread_time_complex = true }
-          }
-        }
-      }
-    }
-    _ => ()
-  }
-  let members_key = self.live_members_index(present::choose_scope_of(station)).key()
-  Some(ChatRenderStamp::{
-    write_gen,
-    rendered_at_ms: host.now_ms,
-    minute: host.now_ms / 60000L,
-    utc_offset_min: host.utc_offset_min,
-    lang: host.lang,
-    viewer_email: host.viewer_email,
-    online: self.chat_online(host, station),
-    station,
-    thread,
-    raw_md_bus,
-    members_key,
-    has_card,
-    has_agent_jobs,
-    archivable_on_answer,
-    block_asker_row_fallback,
-    max_non_mine_at,
-    known_cks,
-    raw_chat,
-    thread_created_at,
-    thread_last_msg_at,
-    thread_time_complex,
-  })
-}
-
-fn sp_refresh_time_created_ago(obj : base_codec::Json, ms : Int64, now_ms : Int64, utc_offset_min : Int, lang : String) -> Option[base_codec::Json] {
-  let time_obj = match base_codec::json_get(obj, "time") {
-    Some(t) if t is base_codec::Json::Obj(_) => t
-    _ => return Some(obj)
-  }
-  let ca_obj = match base_codec::json_get(time_obj, "createdAt") {
-    Some(ca) if ca is base_codec::Json::Obj(_) => ca
-    _ => return None
-  }
-  let next_ago = views::format_relative_time(ms, now_ms, utc_offset_min, lang)
-  if sp_str(ca_obj, "ago") == Some(next_ago) {
-    return Some(obj)
-  }
-  Some(sp_set(obj, "time", sp_set(time_obj, "createdAt", sp_set(ca_obj, "ago", base_codec::json_str(next_ago)))))
-}
-
-fn sp_refresh_outbox_ago(item : base_codec::Json, now_ms : Int64, utc_offset_min : Int, lang : String) -> Option[base_codec::Json] {
-  let at = match sp_u64(base_codec::json_get(item, "createdAt")) {
-    Some(t) => t
-    None => return None
-  }
-  let time_obj = match base_codec::json_get(item, "time") {
-    Some(t) if t is base_codec::Json::Obj(_) => t
-    _ => return None
-  }
-  let ca_obj = match base_codec::json_get(time_obj, "createdAt") {
-    Some(ca) if ca is base_codec::Json::Obj(_) => ca
-    _ => return None
-  }
-  let next_ago = views::format_relative_time(at, now_ms, utc_offset_min, lang)
-  if sp_str(ca_obj, "ago") == Some(next_ago) {
-    return Some(item)
-  }
-  let next_ca = sp_set(ca_obj, "ago", base_codec::json_str(next_ago))
-  let next_time = sp_set(time_obj, "createdAt", next_ca)
-  Some(sp_set(item, "time", next_time))
-}
-
-fn sp_mine_at(msgs : Array[base_codec::Json], outs : Array[base_codec::Json], i : Int) -> Bool {
-  if i >= msgs.length() {
-    sp_str(outs[i - msgs.length()], "state") != Some("failed")
-  } else {
-    sp_flag(msgs[i], "mine")
-  }
-}
-
-fn sp_item_at(msgs : Array[base_codec::Json], outs : Array[base_codec::Json], i : Int) -> base_codec::Json {
-  if i < msgs.length() { msgs[i] } else { outs[i - msgs.length()] }
-}
-
-fn sp_with_follow_flags(item : base_codec::Json, f : Bool, j : Bool, is_msg : Bool) -> base_codec::Json {
-  let had_f = sp_flag(item, "followed")
-  let had_j = sp_flag(item, "joined")
-  let has_f_key = base_codec::json_get(item, "followed").is_some()
-  let has_j_key = base_codec::json_get(item, "joined").is_some()
-  if had_f == f && had_j == j && (!f || has_f_key) && (f || !has_f_key) && (!j || has_j_key) && (j || !has_j_key) {
-    return item
-  }
-  let mut next = sp_without_keys(item, ["followed", "joined"])
-  let anchor = if is_msg { "waiting" } else { "time" }
-  if f {
-    next = sp_set_after(next, anchor, "followed", base_codec::json_bool(true))
-  }
-  if j {
-    let j_anchor = if f { "followed" } else { anchor }
-    next = sp_set_after(next, j_anchor, "joined", base_codec::json_bool(true))
-  }
-  next
-}
-
 fn sp_is_plain_decision_answer_msg(msg : OutboxMessage) -> Bool {
   let quotes_ok = match base_codec::json_get(msg.raw_json, "quotes") {
     Some(base_codec::Json::Arr(xs)) => xs.length() == 1 && xs[0] is base_codec::Json::Obj(_)
@@ -515,44 +114,255 @@ fn sp_is_plain_decision_answer_msg(msg : OutboxMessage) -> Bool {
   sp_none_or_null(msg.raw_json, "waits")
 }
 
+fn sp_card_is_system_or_login(card : core_bus::TypedMessageCard) -> Bool {
+  views::is_shown_system_card(card) || card.login.is_some()
+}
+
+fn sp_msg_is_standalone_approval(m : core_bus::TypedChatMessage) -> Bool {
+  match m.card {
+    Some(c) => c.vault_ask.is_some() || c.phone_ask.is_some() || c.signin_ask.is_some() ||
+    c.rig_ask.is_some() || c.password_ask.is_some() || c.plugin_ask.is_some() ||
+    c.enroll_ask.is_some() || c.folder_organize_ask.is_some()
+    None => false
+  }
+}
+
+/// Compute per-page `decision.answer` fast-path flags with 0 extra SQL on warm `answer_chat_topic` renders.
+fn ClientCore::set_chat_answer_flags(
+  self : ClientCore,
+  page : ChatPage,
+  station : String,
+  row : Option[base_codec::Json],
+  shown : core_bus::TypedChatView,
+  thread_rec : Option[store::ThreadRecord],
+  compact : Bool,
+) -> Unit {
+  page.archivable_on_answer = false
+  page.block_asker_row_fallback = false
+  page.row_card_info = None
+  if compact { return }
+  let r = match row { Some(x) => x; None => return }
+  let card = match views::card_of_row(r) { Some(c) => c; None => return }
+  let rc_seq = match base_codec::json_get(card, "seq") { Some(base_codec::Json::Num(n, _)) if n > 0.0 => n.to_int(); _ => 0 }
+  let inner = base_codec::json_get(card, "card").unwrap_or(base_codec::Json::Null)
+  let tc_dec : Option[core_bus::TypedMessageCard] = present::typed_from_json(inner)
+  let sys_or_login = match tc_dec {
+    Some(tc) => sp_card_is_system_or_login(tc)
+    None => true
+  }
+  if rc_seq > 0 { page.row_card_info = Some((rc_seq, sys_or_login)) }
+  if views::answerable_seq(r).is_none() || sys_or_login { return }
+  let answered_row = views::row_answered(r)
+  if !shown.archived && shown.archivable != Some(true) {
+    page.archivable_on_answer = views::archivable_row(answered_row, unread=Some(false), pinned=shown.pinned)
+  }
+  let before_agents = present::cj_arr(r, "agents")
+  let after_agents = present::cj_arr(answered_row, "agents")
+  if before_agents.length() != after_agents.length() {
+    page.block_asker_row_fallback = true
+    return
+  }
+  let changed_keys : Array[String] = []
+  for i in 0..<before_agents.length() {
+    if !base_codec::json_eq(before_agents[i], after_agents[i]) {
+      let key = j_str(after_agents[i], "key")
+      if key.length() == 0 {
+        page.block_asker_row_fallback = true
+        return
+      }
+      changed_keys.push(key)
+    }
+  }
+  if changed_keys.length() == 0 { return }
+  let tr = match thread_rec { Some(t) => t; None => { page.block_asker_row_fallback = true; return } }
+  let member_keys : Map[String, Bool] = Map::new()
+  match base_codec::json_parse(tr.json) {
+    base_codec::JsonParseResult::Ok(tj) => {
+      for m in present::cj_arr(tj, "sessions") {
+        match base_codec::json_get(m, "session") {
+          Some(base_codec::Json::Str(k)) if k.length() > 0 => member_keys.set(k, true)
+          _ => ()
+        }
+      }
+    }
+    _ => { page.block_asker_row_fallback = true; return }
+  }
+  let check_keys : Array[String] = []
+  for k in changed_keys { if member_keys.contains(k) { check_keys.push(k) } }
+  if check_keys.length() == 0 { return }
+  let cards = store::session_agent_cards_many(self.db, station, check_keys, compact_jobs=false)
+  for k in check_keys {
+    let has_session_row = match cards.get(k) {
+      Some(c) => c.detail_is_obj || c.summary.is_some()
+      None => false
+    }
+    if !has_session_row {
+      page.block_asker_row_fallback = true
+      return
+    }
+  }
+}
+
+/// Build a `ChatRenderStamp` purely from in-memory state (0 SQL) for a freshly rendered full `chat` value.
+pub fn ClientCore::make_chat_render_stamp(
+  self : ClientCore,
+  topic : protocol::Topic,
+  rendered : core_bus::TypedChatView,
+  host : TopicHost,
+  write_gen : Int64,
+  resolved : Option[(String, Option[Int])],
+) -> Option[ChatRenderStamp] {
+  if topic.param("compact") is Some(base_codec::Json::Bool(true)) { return None }
+  if sp_topic_session_param(topic) is Some(s) && s.starts_with("new:") { return None }
+  let (station, thread) = match resolved {
+    Some((st, Some(th))) if st.length() > 0 && th > 0 => (st, th)
+    _ => return None
+  }
+  let msgs = rendered.messages.items
+  let known_cks : Map[String, Bool] = Map::new()
+  let mut archivable_on_answer = false
+  let mut block_asker_row_fallback = false
+  let mut row_card_info : Option[(Int, Bool)] = None
+  let mut thread_created_at : Option[Int64] = None
+  let mut thread_last_msg_at : Option[Int64] = None
+  match self.chat_pages.get(chat_page_key(station, thread)) {
+    Some(page) => {
+      archivable_on_answer = page.archivable_on_answer
+      block_asker_row_fallback = page.block_asker_row_fallback
+      row_card_info = page.row_card_info
+      thread_created_at = page.thread_times.0
+      thread_last_msg_at = page.thread_times.1
+      match page.entries {
+        Some(raw_entries) => {
+          for i in 0..<raw_entries.length() {
+            match sp_str(raw_entries[i].1, "clientKey") {
+              Some(k) if k.length() > 0 => known_cks.set(k, true)
+              _ => ()
+            }
+          }
+        }
+        None => if msgs.length() > 0 { return None }
+      }
+    }
+    None => if msgs.length() > 0 { return None }
+  }
+  let mut has_card = false
+  let mut max_non_mine_at = 0L
+  for m in msgs {
+    if m.card.is_some() { has_card = true }
+    match m.outgoing { Some(k) if k.length() > 0 => known_cks.set(k, true); _ => () }
+    if !m.mine && m.created_at > max_non_mine_at { max_non_mine_at = m.created_at }
+  }
+  let mut has_agent_jobs = false
+  for a in rendered.agents.items {
+    if a.jobs.items.length() > 0 {
+      has_agent_jobs = true
+      break
+    }
+  }
+  let mut thread_time_complex = false
+  if rendered.thread is Some(th) {
+    let has_t_time = match th.time {
+      Some(fs) => {
+        if fs.items.length() != 1 || fs.items[0].key != "createdAt" { thread_time_complex = true }
+        true
+      }
+      None => false
+    }
+    let has_lm_time = match th.last_message {
+      Some(lm) => match lm.time {
+        Some(fs) => {
+          if fs.items.length() != 1 || fs.items[0].key != "createdAt" { thread_time_complex = true }
+          true
+        }
+        None => false
+      }
+      None => false
+    }
+    if has_t_time && thread_created_at.is_none() { thread_time_complex = true }
+    if has_lm_time && thread_last_msg_at.is_none() { thread_time_complex = true }
+  }
+  let members_key = self.live_members_index(present::choose_scope_of(station)).key()
+  Some(ChatRenderStamp::{
+    write_gen,
+    rendered_at_ms: host.now_ms,
+    minute: host.now_ms / 60000L,
+    utc_offset_min: host.utc_offset_min,
+    lang: host.lang,
+    viewer_email: host.viewer_email,
+    online: self.chat_online(host, station),
+    station,
+    thread,
+    members_key,
+    has_card,
+    has_agent_jobs,
+    archivable_on_answer,
+    block_asker_row_fallback,
+    max_non_mine_at,
+    known_cks,
+    row_card_info,
+    thread_created_at,
+    thread_last_msg_at,
+    thread_time_complex,
+  })
+}
+
+fn sp_refresh_said_at_ago(
+  time_opt : Option[core_bus::Fields[core_bus::TypedSaidAtEntry]],
+  ms : Int64,
+  now_ms : Int64,
+  utc_offset_min : Int,
+  lang : String,
+) -> Option[core_bus::Fields[core_bus::TypedSaidAtEntry]] {
+  match time_opt {
+    Some(fs) if fs.items.length() == 1 && fs.items[0].key == "createdAt" => {
+      let entry = fs.items[0]
+      let next_ago = views::format_relative_time(ms, now_ms, utc_offset_min, lang)
+      if entry.at.ago == next_ago {
+        time_opt
+      } else {
+        Some(core_bus::Fields::of([core_bus::TypedSaidAtEntry::{ key: "createdAt", at: core_bus::TypedSaidAt::{ ..entry.at, ago: next_ago } }]))
+      }
+    }
+    other => other
+  }
+}
+
+fn sp_mine_at(msgs : ImmArray[core_bus::TypedChatMessage], outs : Array[core_bus::TypedOutgoing], i : Int) -> Bool {
+  if i >= msgs.length() { outs[i - msgs.length()].state != "failed" } else { msgs[i].mine }
+}
+
+fn sp_created_at_of(msgs : ImmArray[core_bus::TypedChatMessage], outs : Array[core_bus::TypedOutgoing], i : Int) -> Int64 {
+  if i < msgs.length() { msgs[i].created_at } else { outs[i - msgs.length()].created_at }
+}
+
+fn sp_is_elsewhere(msgs : ImmArray[core_bus::TypedChatMessage], i : Int) -> Bool {
+  i < msgs.length() && msgs[i].elsewhere.is_some()
+}
+
 /// Apply an incremental optimistic append patch onto `prev_val` for a single plain-text `chat.send`.
-/// Performs strictly 0 SQL and 0 full `messages` scan / reparse; typical tail append is O(B + T_tail)
-/// over pending outbox `B` and trailing `mine` segment `T_tail` (copying `prev_msgs` is O(M) only when
-/// an existing trailing `mine` message's `followed`/`joined` flag flips, still 0 SQL / 0 reparse).
-/// Returns `Some((next_val, next_write_gen))` when every guard holds, else `None`.
+/// Performs strictly 0 SQL and 0 full `messages` scan / reparse.
 pub fn ClientCore::try_patch_chat_send(
   self : ClientCore,
   topic : protocol::Topic,
-  prev_val : base_codec::Json,
+  prev_val : core_bus::TypedChatView,
   stamp : ChatRenderStamp,
   st : String,
   th : Int,
   ck : String,
   pre_write_gen : Int64,
   host : TopicHost,
-  raw_md_bus : Bool,
   check_moving : Bool = true,
   allow_decision_answer : Bool = false,
-) -> Option[(base_codec::Json, Int64)] {
-  // Station-level guards
-  if !self.chat_online(host, st) || !self.can_read_station(st) || (check_moving && self.any_moving(st)) {
-    return None
-  }
-  // Subscription / topic-level guards
-  if topic.param("compact") is Some(base_codec::Json::Bool(true)) {
-    return None
-  }
+) -> Option[(core_bus::TypedChatView, Int64)] {
+  if !self.chat_online(host, st) || !self.can_read_station(st) || (check_moving && self.any_moving(st)) { return None }
+  if topic.param("compact") is Some(base_codec::Json::Bool(true)) { return None }
   let sess_opt = match topic.param("thread") {
     Some(base_codec::Json::Num(_, _)) => None
     _ => sp_topic_session_param(topic)
   }
-  if sess_opt is Some(s) && s.starts_with("new:") {
-    return None
-  }
-  // Stamp guards (zero intervening writes between render and chat.send write)
-  if allow_decision_answer && stamp.block_asker_row_fallback {
-    return None
-  }
+  if sess_opt is Some(s) && s.starts_with("new:") { return None }
+  if allow_decision_answer && stamp.block_asker_row_fallback { return None }
   if stamp.write_gen != pre_write_gen ||
   host.now_ms < stamp.rendered_at_ms ||
   host.now_ms / 60000L != stamp.minute ||
@@ -561,399 +371,177 @@ pub fn ClientCore::try_patch_chat_send(
   stamp.viewer_email != host.viewer_email ||
   stamp.station != st ||
   stamp.thread != th ||
-  stamp.raw_md_bus != raw_md_bus ||
   !stamp.online ||
   (!allow_decision_answer && stamp.has_card) ||
   stamp.has_agent_jobs {
     return None
   }
-  if stamp.known_cks.contains(ck) {
-    return None
-  }
-  if stamp.members_key != self.live_members_index(present::choose_scope_of(st)).key() {
-    return None
-  }
-  if sp_none_or_null(prev_val, "unreadLine") && stamp.max_non_mine_at > stamp.rendered_at_ms {
-    return None
-  }
-  // Message-level guards
+  if stamp.known_cks.contains(ck) { return None }
+  if stamp.members_key != self.live_members_index(present::choose_scope_of(st)).key() { return None }
+  if prev_val.unread_line.is_none() && stamp.max_non_mine_at > stamp.rendered_at_ms { return None }
   let msg = match self.local_outbox.message_slot(st, th, ck) {
     Some(slot) => slot.value
     None => return None
   }
   if allow_decision_answer {
-    if !sp_is_plain_decision_answer_msg(msg) {
-      return None
-    }
+    if !sp_is_plain_decision_answer_msg(msg) { return None }
   } else if !sp_is_plain_outbox_msg(msg) {
     return None
   }
-  // Strictly 0-SQL first-sends guard: fail open whenever station first-sends state is unread or non-empty.
   if self.local_outbox.first_stations_read.get(st).is_none() ||
   self.local_outbox.first_sends.keys_at(st).length() > 0 {
     return None
   }
-  let last_entry = match base_codec::json_get(prev_val, "lastEntry") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => 0
-  }
+  let last_entry = prev_val.last_entry.unwrap_or(0L).to_int()
   let msg_after = match base_codec::json_get(msg.raw_json, "after") {
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => -1
   }
-  if msg_after < last_entry {
+  if msg_after < last_entry { return None }
+  if prev_val.archived || prev_val.newer || prev_val.pending || prev_val.offline || prev_val.thread_moved == Some(true) {
     return None
   }
-  // Previous view JSON guards
-  if sp_flag(prev_val, "archived") ||
-  sp_flag(prev_val, "newer") ||
-  sp_flag(prev_val, "pending") ||
-  sp_flag(prev_val, "offline") ||
-  sp_flag(prev_val, "threadMoved") {
-    return None
-  }
-  match base_codec::json_get(prev_val, "stationUpdate") {
-    Some(u) if sp_str(u, "tone") == Some("busy") => return None
-    _ => ()
-  }
+  if prev_val.station_update is Some(u) && u.tone == "busy" { return None }
   let mut dec_ans_seq = 0
   if allow_decision_answer {
-    let prev_dec = match base_codec::json_get(prev_val, "decision") {
-      Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
-      _ => return None
+    let prev_dec = match prev_val.decision { Some(d) => d; None => return None }
+    if prev_dec.seq <= 0L { return None }
+    dec_ans_seq = prev_dec.seq.to_int()
+    let dec_card = match prev_dec.card { Some(c) => c; None => return None }
+    if sp_card_is_system_or_login(dec_card) || views::shown_card_settled(dec_card) { return None }
+    if prev_val.asks.items.length() > 1 { return None }
+    if prev_val.asks.items.length() == 1 {
+      let a0 = prev_val.asks.items[0]
+      if a0.seq.to_int() != dec_ans_seq || !a0.card { return None }
     }
-    dec_ans_seq = match base_codec::json_get(prev_dec, "seq") {
-      Some(base_codec::Json::Num(n, _)) if n > 0.0 => n.to_int()
-      _ => return None
-    }
-    let dec_card = match base_codec::json_get(prev_dec, "card") {
-      Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
-      _ => return None
-    }
-    if views::is_shown_system_card(dec_card) || views::shown_card_settled(dec_card) || sp_str(dec_card, "login").is_some() {
-      return None
-    }
-    match base_codec::json_get(prev_val, "asks") {
-      None | Some(base_codec::Json::Null) => ()
-      Some(base_codec::Json::Arr(xs)) => {
-        if xs.length() > 1 { return None }
-        if xs.length() == 1 {
-          let a_seq = match base_codec::json_get(xs[0], "seq") {
-            Some(base_codec::Json::Num(n, _)) => n.to_int()
-            _ => return None
-          }
-          if a_seq != dec_ans_seq || !sp_flag(xs[0], "card") {
-            return None
-          }
-        }
-      }
-      _ => return None
-    }
-    if !sp_none_or_null(prev_val, "stateAsk") {
-      return None
-    }
-  } else if !sp_none_or_null(prev_val, "decision") ||
-  !sp_none_or_empty_arr(prev_val, "asks") ||
-  !sp_none_or_null(prev_val, "stateAsk") {
+    if prev_val.state_ask.is_some() { return None }
+  } else if prev_val.decision.is_some() || prev_val.asks.items.length() > 0 || prev_val.state_ask.is_some() {
     return None
   }
-  let clear_state_footer = match base_codec::json_get(prev_val, "stateLead") {
-    None | Some(base_codec::Json::Null) => {
-      if !sp_none_or_null(prev_val, "stateText") || !sp_none_or_null(prev_val, "stateRest") {
-        return None
-      }
+  let clear_state_footer = match prev_val.state_lead {
+    None => {
+      if prev_val.state_text.is_some() || prev_val.state_rest.is_some() { return None }
       false
     }
-    Some(base_codec::Json::Str("done")) => true
-    Some(base_codec::Json::Str("need")) if allow_decision_answer &&
-    sp_none_or_null(prev_val, "stateAsk") &&
+    Some("done") => true
+    Some("need") if allow_decision_answer &&
+    prev_val.state_ask.is_none() &&
     msg_after >= dec_ans_seq &&
     views::outbox_answers(msg.raw_json, dec_ans_seq, "") => true
     _ => return None
   }
-  let prev_msgs = match base_codec::json_get(prev_val, "messages") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    None | Some(base_codec::Json::Null) => []
-    _ => return None
-  }
-  let prev_outbox = match base_codec::json_get(prev_val, "outbox") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    None | Some(base_codec::Json::Null) => []
-    _ => return None
-  }
-  if allow_decision_answer && prev_outbox.length() > 0 {
-    return None
-  }
+  let prev_msgs = prev_val.messages.items
+  let prev_outbox = prev_val.outbox.items
+  if allow_decision_answer && prev_outbox.length() > 0 { return None }
   let mut dec_card_idx = -1
-  let mut dec_card_obj = base_codec::Json::Null
+  let mut dec_card_obj : Option[core_bus::TypedMessageCard] = None
   let mut dec_card_ts = ""
   if allow_decision_answer {
-    let raw_chat = match stamp.raw_chat {
-      Some(rc) => rc
-      None => return None
-    }
-    match views::card_of_row(raw_chat) {
-      Some(rc_card) => {
-        let rc_seq = match base_codec::json_get(rc_card, "seq") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int()
-          _ => return None
-        }
-        if rc_seq != dec_ans_seq {
-          return None
-        }
-        let rc_inner = match base_codec::json_get(rc_card, "card") {
-          Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
-          _ => return None
-        }
-        if views::is_shown_system_card(rc_inner) || sp_str(rc_inner, "login").is_some() {
-          return None
-        }
-      }
-      None => return None
+    match stamp.row_card_info {
+      Some((rc_seq, sys_or_login)) if rc_seq == dec_ans_seq && !sys_or_login => ()
+      _ => return None
     }
     for i in 0..<prev_msgs.length() {
       let m = prev_msgs[i]
-      if views::is_standalone_approval_card(m) {
-        return None
-      }
-      if base_codec::json_get(m, "card") is Some(base_codec::Json::Obj(_)) {
-        dec_card_idx = i
-      }
+      if sp_msg_is_standalone_approval(m) { return None }
+      if m.card.is_some() { dec_card_idx = i }
     }
-    if dec_card_idx < 0 {
-      return None
-    }
+    if dec_card_idx < 0 { return None }
     let card_msg = prev_msgs[dec_card_idx]
-    let card_seq = match base_codec::json_get(card_msg, "seq") {
-      Some(base_codec::Json::Num(n, _)) => n.to_int()
-      _ => return None
-    }
-    if card_seq != dec_ans_seq {
-      return None
-    }
-    dec_card_obj = match base_codec::json_get(card_msg, "card") {
-      Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
-      _ => return None
-    }
-    if views::is_shown_system_card(dec_card_obj) ||
-    views::shown_card_settled(dec_card_obj) ||
-    sp_str(dec_card_obj, "login").is_some() ||
-    views::is_standalone_approval_card(card_msg) {
-      return None
-    }
-    match base_codec::json_get(card_msg, "decision") {
-      Some(dec) if base_codec::json_get(dec, "resolved") is Some(base_codec::Json::Bool(false)) => ()
-      _ => return None
-    }
-    dec_card_ts = sp_str(card_msg, "ts").unwrap_or("")
-    if !views::outbox_answers(msg.raw_json, dec_ans_seq, dec_card_ts) {
-      return None
-    }
+    if card_msg.seq.to_int() != dec_ans_seq { return None }
+    let co = match card_msg.card { Some(c) => c; None => return None }
+    if sp_card_is_system_or_login(co) || views::shown_card_settled(co) || sp_msg_is_standalone_approval(card_msg) { return None }
+    match card_msg.decision { Some(dec) if !dec.resolved => (); _ => return None }
+    dec_card_obj = Some(co)
+    dec_card_ts = card_msg.ts
+    if !views::outbox_answers(msg.raw_json, dec_ans_seq, dec_card_ts) { return None }
     for j in (dec_card_idx + 1)..<prev_msgs.length() {
-      if sp_str(prev_msgs[j], "authorKind") == Some("person") || sp_flag(prev_msgs[j], "mine") {
-        return None
-      }
+      if prev_msgs[j].author_kind == "person" || prev_msgs[j].mine { return None }
     }
   }
-  let raw_shown = views::outgoing_shown(msg.raw_json, ck, host.now_ms, host.utc_offset_min, host.lang, origin=self.cloud_origin)
-  let shown_item = present::as_shaped("Outgoing", raw_shown, tolerant=true)
-  if shown_item is base_codec::Json::Null {
-    return None
+  let shown_item = views::outgoing_shown(msg.raw_json, ck, host.now_ms, host.utc_offset_min, host.lang, origin=self.cloud_origin)
+  let ob_at = shown_item.created_at
+  for existing in prev_outbox {
+    if existing.id == ck || existing.created_at > ob_at { return None }
   }
-  let ob_at = match sp_u64(base_codec::json_get(shown_item, "createdAt")) {
-    Some(t) => t
-    None => return None
-  }
-  for i in 0..<prev_outbox.length() {
-    let existing = prev_outbox[i]
-    if sp_str(existing, "id") == Some(ck) {
-      return None
-    }
-    match sp_u64(base_codec::json_get(existing, "createdAt")) {
-      Some(t) if t <= ob_at => ()
-      _ => return None
-    }
-  }
-  // Step 2: refresh relative times if wall clock moved within the same minute (strictly from `stamp.raw_chat`)
   let time_moved = host.now_ms != stamp.rendered_at_ms
-  let mut out = prev_val
   let waiting_agents : Map[String, Bool] = if allow_decision_answer {
-    views::answered_agents_for_new_outbox(prev_msgs, raw_shown, msg.raw_json)
+    views::answered_agents_for_new_outbox(prev_msgs.to_array(), shown_item, msg.raw_json)
   } else {
     Map::new()
   }
-  let next_outbox : Array[base_codec::Json] = Array::with_capacity(prev_outbox.length() + 1)
-  let mut agents_arr : Option[Array[base_codec::Json]] = None
+  let next_outbox : Array[core_bus::TypedOutgoing] = Array::with_capacity(prev_outbox.length() + 1)
+  let mut next_thread = prev_val.thread
+  let mut agents_arr : Option[Array[core_bus::TypedChatAgent]] = None
   if time_moved {
-    for i in 0..<prev_outbox.length() {
-      match sp_refresh_outbox_ago(prev_outbox[i], host.now_ms, host.utc_offset_min, host.lang) {
-        Some(updated) => next_outbox.push(updated)
-        None => return None
+    for existing in prev_outbox {
+      match sp_refresh_said_at_ago(existing.time, existing.created_at, host.now_ms, host.utc_offset_min, host.lang) {
+        Some(t) => next_outbox.push(core_bus::TypedOutgoing::{ ..existing, time: Some(t) })
+        None => next_outbox.push(existing)
       }
     }
     let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
-    match base_codec::json_get(prev_val, "thread") {
-      Some(prev_thread) if prev_thread is base_codec::Json::Obj(_) => {
-        if stamp.thread_time_complex {
-          return None
-        }
-        let mut updated_thread = prev_thread
-        if base_codec::json_get(prev_thread, "time") is Some(base_codec::Json::Obj(_)) {
-          let t_ms = match stamp.thread_created_at { Some(m) => m; None => return None }
-          match sp_refresh_time_created_ago(updated_thread, t_ms, host.now_ms, host.utc_offset_min, host.lang) {
-            Some(u) => updated_thread = u
-            None => return None
-          }
-        }
-        if base_codec::json_get(prev_thread, "lastMessage") is Some(lm) && base_codec::json_get(lm, "time") is Some(base_codec::Json::Obj(_)) {
-          let lm_ms = match stamp.thread_last_msg_at { Some(m) => m; None => return None }
-          match sp_refresh_time_created_ago(lm, lm_ms, host.now_ms, host.utc_offset_min, host.lang) {
-            Some(u) => if !physical_equal(u, lm) { updated_thread = sp_set(updated_thread, "lastMessage", u) }
-            None => return None
-          }
-        }
-        if !physical_equal(updated_thread, prev_thread) {
-          out = sp_set(out, "thread", updated_thread)
-        }
+    if prev_val.thread is Some(prev_th) {
+      if stamp.thread_time_complex { return None }
+      let mut t_time = prev_th.time
+      if t_time.is_some() {
+        let t_ms = match stamp.thread_created_at { Some(m) => m; None => return None }
+        t_time = sp_refresh_said_at_ago(t_time, t_ms, host.now_ms, host.utc_offset_min, host.lang)
       }
-      _ => ()
+      let mut lm_opt = prev_th.last_message
+      if lm_opt is Some(lm) && lm.time.is_some() {
+        let lm_ms = match stamp.thread_last_msg_at { Some(m) => m; None => return None }
+        lm_opt = Some(core_bus::TypedThreadLast::{ time: sp_refresh_said_at_ago(lm.time, lm_ms, host.now_ms, host.utc_offset_min, host.lang) })
+      }
+      next_thread = Some(core_bus::TypedThreadShown::{ ..prev_th, time: t_time, last_message: lm_opt })
     }
-    match base_codec::json_get(prev_val, "agents") {
-      Some(base_codec::Json::Arr(agents)) => {
-        let mut need_raw = waiting_agents.length() > 0
-        for i in 0..<agents.length() {
-          if allow_decision_answer && base_codec::json_get(agents[i], "attention") is Some(base_codec::Json::Arr(att)) && att.length() > 0 {
-            return None
-          }
-          match base_codec::json_get(agents[i], "session") {
-            Some(prev_sess) if prev_sess is base_codec::Json::Obj(_) =>
-            if base_codec::json_get(prev_sess, "time") is Some(base_codec::Json::Obj(_)) ||
-            base_codec::json_get(prev_sess, "reauthText").is_some() {
-              need_raw = true
-            }
-            _ => ()
-          }
-        }
-        if need_raw {
-          let raw_agents = match stamp.raw_chat {
-            Some(raw_chat) => match base_codec::json_get(raw_chat, "agents") {
-              Some(base_codec::Json::Arr(ra)) if ra.length() == agents.length() => ra
-              _ => return None
-            }
-            None => return None
-          }
-          for i in 0..<agents.length() {
-            let a = agents[i]
-            match (base_codec::json_get(a, "session"), base_codec::json_get(raw_agents[i], "session")) {
-              (Some(prev_sess), Some(raw_sess)) if prev_sess is base_codec::Json::Obj(_) && raw_sess is base_codec::Json::Obj(_) => {
-                if sp_str(prev_sess, "key") != sp_str(raw_sess, "key") {
-                  return None
-                }
-                let updated_raw = present::present_times(raw_sess, c)
-                if !physical_equal(updated_raw, raw_sess) {
-                  let updated_sess = present::as_shaped("Session", updated_raw)
-                  let arr = match agents_arr {
-                    Some(xs) => xs
-                    None => {
-                      let xs = agents.copy()
-                      agents_arr = Some(xs)
-                      xs
-                    }
-                  }
-                  arr[i] = sp_set(a, "session", updated_sess)
-                }
-              }
-              _ => ()
-            }
-          }
+    let agents = prev_val.agents.items
+    for i in 0..<agents.length() {
+      let a = agents[i]
+      if allow_decision_answer && a.attention.items.length() > 0 { return None }
+      if a.session.time.is_some() {
+        let updated_sess = present::stamp_session_typed(a.session, c)
+        if updated_sess != a.session {
+          let arr = match agents_arr { Some(xs) => xs; None => { let xs = agents.to_array(); agents_arr = Some(xs); xs } }
+          arr[i] = core_bus::TypedChatAgent::{ ..a, session: updated_sess }
         }
       }
-      _ => ()
     }
   } else {
-    for i in 0..<prev_outbox.length() {
-      next_outbox.push(prev_outbox[i])
-    }
+    for existing in prev_outbox { next_outbox.push(existing) }
   }
   if allow_decision_answer && waiting_agents.length() > 0 {
-    match base_codec::json_get(prev_val, "agents") {
-      Some(base_codec::Json::Arr(agents)) => {
-        let raw_agents = match stamp.raw_chat {
-          Some(raw_chat) => match base_codec::json_get(raw_chat, "agents") {
-            Some(base_codec::Json::Arr(ra)) if ra.length() == agents.length() => ra
-            _ => return None
-          }
-          None => return None
-        }
-        for i in 0..<agents.length() {
-          let cur_a = match agents_arr { Some(xs) => xs[i]; None => agents[i] }
-          let key = match (base_codec::json_get(cur_a, "session"), base_codec::json_get(raw_agents[i], "session")) {
-            (Some(ps), Some(rs)) => {
-              let pk = sp_str(ps, "key")
-              if pk != sp_str(rs, "key") {
-                return None
-              }
-              pk.unwrap_or("")
-            }
-            _ => return None
-          }
-          if waiting_agents.contains(key) {
-            // `on_its_way = 2^53` sentinel in `chat_answered.pion` exceeds all real Unix ms `lastTurn.startedAt` timestamps.
-            let status = sp_str(cur_a, "status").unwrap_or("")
-            if status != "running" && status != "queued" {
-              let arr = match agents_arr {
-                Some(xs) => xs
-                None => {
-                  let xs = agents.copy()
-                  agents_arr = Some(xs)
-                  xs
-                }
-              }
-              arr[i] = sp_set(cur_a, "status", base_codec::json_str("queued"))
-            }
-          }
-        }
+    let agents = prev_val.agents.items
+    for i in 0..<agents.length() {
+      let cur_a = match agents_arr { Some(xs) => xs[i]; None => agents[i] }
+      if waiting_agents.contains(cur_a.session.key) && cur_a.status != "running" && cur_a.status != "queued" {
+        let arr = match agents_arr { Some(xs) => xs; None => { let xs = agents.to_array(); agents_arr = Some(xs); xs } }
+        arr[i] = core_bus::TypedChatAgent::{ ..cur_a, status: "queued" }
       }
-      _ => return None
     }
   }
-  match agents_arr {
-    Some(xs) => out = sp_set(out, "agents", base_codec::json_arr(xs))
-    None => ()
-  }
-  // Step 3: append new sending bubble
+  let next_agents = match agents_arr { Some(xs) => core_bus::Rows::of(xs); None => prev_val.agents }
   next_outbox.push(shown_item)
-  // Step 4: set joinsUntil right after `outbox` to match `ChatView` canonical field order
-  if base_codec::json_get(shown_item, "elsewhere").is_none() {
-    out = sp_set_after(out, "outbox", "joinsUntil", base_codec::json_int64(ob_at + present::FOLLOWED_MS))
-  }
-  // Step 5: recompute `followed` and `joined` only on the contiguous trailing `mine` segment
+  let joins_until = Some(ob_at + present::FOLLOWED_MS)
   let total = prev_msgs.length() + next_outbox.length()
   let mut seg_start = total
   let mut idx = total - 1
   while idx >= 0 {
-    if !sp_mine_at(prev_msgs, next_outbox, idx) {
-      break
-    }
-    if sp_u64(base_codec::json_get(sp_item_at(prev_msgs, next_outbox, idx), "createdAt")).is_none() {
-      break
-    }
+    if !sp_mine_at(prev_msgs, next_outbox, idx) { break }
     seg_start = idx
     idx -= 1
   }
   let seg_len = total - seg_start
   let followed : Array[Bool] = Array::with_capacity(seg_len)
-  for _ in 0..<seg_len {
-    followed.push(false)
-  }
+  for _ in 0..<seg_len { followed.push(false) }
   let mut shown_at : Option[Int64] = None
   let mut k = seg_len - 1
   while k >= 0 {
-    let item = sp_item_at(prev_msgs, next_outbox, seg_start + k)
-    let t = sp_u64(base_codec::json_get(item, "createdAt")).unwrap_or(0L)
+    let pos = seg_start + k
+    let t = sp_created_at_of(prev_msgs, next_outbox, pos)
     match shown_at {
       Some(s) =>
-      if base_codec::json_get(item, "elsewhere").is_none() && s - t <= present::FOLLOWED_MS {
+      if !sp_is_elsewhere(prev_msgs, pos) && s - t <= present::FOLLOWED_MS {
         followed[k] = true
       } else {
         shown_at = Some(t)
@@ -963,64 +551,92 @@ pub fn ClientCore::try_patch_chat_send(
     k -= 1
   }
   let mlen = prev_msgs.length()
-  let mut next_msgs : Option[Array[base_codec::Json]] = None
+  let mut next_msgs : Option[Array[core_bus::TypedChatMessage]] = None
   if allow_decision_answer {
-    let answer_obj = sp_set(sp_set(raw_shown, "authorKind", base_codec::json_str("person")), "mine", base_codec::json_bool(true))
-    let new_decision = views::resolve_card_decision_from_answer(dec_card_obj, dec_card_ts, answer_obj, host.lang)
-    let updated_card_msg = sp_set(sp_without_keys(prev_msgs[dec_card_idx], ["asked"]), "decision", new_decision)
-    let arr = prev_msgs.copy()
-    arr[dec_card_idx] = updated_card_msg
+    let co = match dec_card_obj { Some(c) => c; None => return None }
+    let ans_msg = core_bus::TypedChatMessage::{
+      outgoing: None,
+      seq: 0L,
+      thread: th.to_int64(),
+      ts: "",
+      author_kind: "person",
+      author: host.viewer_email,
+      text: shown_item.text,
+      md: None,
+      words: shown_item.words,
+      attachments: shown_item.attachments,
+      quotes: shown_item.quotes,
+      ending: None,
+      created_at: shown_item.created_at,
+      mine: true,
+      system: false,
+      profile: None,
+      runtime: None,
+      install: None,
+      chats: None,
+      notice: None,
+      reportable: None,
+      blocked: None,
+      by: core_bus::TypedMessageBy::{ name: "", agent: None, maker: None, runtime: None, picture: None, from: None },
+      waiting: false,
+      followed: None,
+      joined: None,
+      said: None,
+      time: None,
+      options: None,
+      card: None,
+      decision: None,
+      asked: None,
+      elsewhere: None,
+      placed: None,
+      way: None,
+      proposal: None,
+    }
+    let new_decision = views::resolve_card_decision_from_answer(co, dec_card_ts, ans_msg, host.lang)
+    let arr = prev_msgs.to_array()
+    arr[dec_card_idx] = core_bus::TypedChatMessage::{ ..arr[dec_card_idx], asked: None, decision: Some(new_decision) }
     next_msgs = Some(arr)
-    out = sp_without_keys(out, ["decision", "askClear"])
-    out = sp_set(out, "asks", base_codec::json_arr([]))
   }
   for i in 0..<seg_len {
     let pos = seg_start + i
-    let f = followed[i]
-    let j = i > 0 && followed[i - 1]
-    let cur = sp_item_at(prev_msgs, next_outbox, pos)
-    let updated = sp_with_follow_flags(cur, f, j, pos < mlen)
-    if !physical_equal(updated, cur) {
-      if pos < mlen {
-        let arr = match next_msgs {
-          Some(xs) => xs
-          None => {
-            let xs = prev_msgs.copy()
-            next_msgs = Some(xs)
-            xs
-          }
-        }
-        arr[pos] = updated
-      } else {
-        next_outbox[pos - mlen] = updated
+    let f = if followed[i] { Some(true) } else { None }
+    let j = if i > 0 && followed[i - 1] { Some(true) } else { None }
+    if pos < mlen {
+      let cur = prev_msgs[pos]
+      if cur.followed != f || cur.joined != j {
+        let arr = match next_msgs { Some(xs) => xs; None => { let xs = prev_msgs.to_array(); next_msgs = Some(xs); xs } }
+        arr[pos] = core_bus::TypedChatMessage::{ ..arr[pos], followed: f, joined: j }
+      }
+    } else {
+      let oi = pos - mlen
+      let cur = next_outbox[oi]
+      if cur.followed != f || cur.joined != j {
+        next_outbox[oi] = core_bus::TypedOutgoing::{ ..cur, followed: f, joined: j }
       }
     }
   }
-  match next_msgs {
-    Some(xs) => out = sp_set(out, "messages", base_codec::json_arr(xs))
-    None => ()
-  }
-  out = sp_set(out, "outbox", base_codec::json_arr(next_outbox))
-  // Step 6: clear `stateLead = "done"` (or `"need"` on `decision.answer`) and its accompanying footer text
-  if clear_state_footer {
-    out = sp_without_keys(out, ["stateLead", "stateText", "stateRest"])
-  }
-  // Step 7: mirror `chat_view.pion:1328` `archivable` transition after `card` removal in canonical `ChatView` order
+  let mut archivable = prev_val.archivable
   if allow_decision_answer {
     if stamp.archivable_on_answer {
-      if !sp_flag(out, "archivable") {
-        let mut arch_anchor = "asks"
-        for k in ["cacheCold", "switchStation", "moveFailed", "moving", "stateAsk", "askClear", "stateRest", "stateLead", "stateText", "asks"] {
-          if base_codec::json_get(out, k).is_some() {
-            arch_anchor = k
-            break
-          }
-        }
-        out = sp_set_after(out, arch_anchor, "archivable", base_codec::json_bool(true))
-      }
-    } else if sp_flag(out, "archivable") {
+      archivable = Some(true)
+    } else if archivable == Some(true) {
       return None
     }
+  }
+  let out = core_bus::TypedChatView::{
+    ..prev_val,
+    thread: next_thread,
+    agents: next_agents,
+    messages: match next_msgs { Some(xs) => core_bus::Rows::of(xs); None => prev_val.messages },
+    outbox: core_bus::Rows::of(next_outbox),
+    joins_until,
+    decision: if allow_decision_answer { None } else { prev_val.decision },
+    asks: if allow_decision_answer { core_bus::Rows::of([]) } else { prev_val.asks },
+    ask_clear: if allow_decision_answer { None } else { prev_val.ask_clear },
+    state_lead: if clear_state_footer { None } else { prev_val.state_lead },
+    state_text: if clear_state_footer { None } else { prev_val.state_text },
+    state_rest: if clear_state_footer { None } else { prev_val.state_rest },
+    archivable,
   }
   Some((out, self.db.write_generation()))
 }

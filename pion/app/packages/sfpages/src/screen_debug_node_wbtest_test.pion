@@ -133,6 +133,52 @@ test "日志's choices: 设备's set as chosen, told once; the tab shared with t
 }
 
 ///|
+test "a choice of 设备's, what was chosen on its way as the core says it: a ring by its group's label, another taken only once it is answered" {
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let r = screen_rig(doing=doing)
+  simulator_live(r)
+  r.ui().logs.tab.set(debug_tab_device)
+  r.tap_label(tr("web-pages.screen.debug.logs"))
+  logs_rest(r)
+  let choices = [
+    ("screen.statusBar", "web-pages.screen.debug.statusBar", "web-pages.screen.debug.statusTidy", "web-pages.screen.debug.statusReal"),
+    ("screen.biometrics", "web-pages.screen.debug.biometrics", "web-pages.screen.debug.enrolled", "web-pages.screen.debug.notEnrolled"),
+    ("screen.setSetting", "web-pages.screen.debug.appearance", "web-pages.screen.debug.dark", "web-pages.screen.debug.light"),
+  ]
+  // (each asked is on its way from then on)
+  r.answer.v = fn(name, params) {
+    if !collections::arr_any(choices, fn(c) { c.0 == name }) { return Option::None }
+    // (its params as the core says them of one under way: words)
+    doing.set(aw_doing(name, settings::obj(collections::arr_map(["station", "screen", "name"], fn(k) { (k, settings::str(settings::text(Some(params), k))) }))))
+    Some(Ok(codec::Json::Null))
+  }
+  for choice in choices {
+    let (call, group, chosen, other) = choice
+    let press = fn(word : String) {
+      r.t.tap_text(tr(word))
+      logs_rest(r)
+    }
+    let ring = fn() {
+      let (x, y, w, h) = collections::opt_unwrap(r.t.rect_of(tr(group)))
+      collections::arr_any(r.t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && a.0 - a.2 > x + w && (a.1 - y - h / 2.0).abs() <= 1.0 })
+    }
+    if ring() { panic(call + ": at rest, a ring by its label") }
+    press(chosen)
+    if r.told(call).length() != 1 || !ring() { panic("\{call}: chosen, asked \{r.told(call).length()} times, a ring by its label: \{ring()}") }
+    press(other)
+    if r.told(call).length() != 1 { panic(call + ": on its way, another taken") }
+    doing.set(Option::None)
+    logs_rest(r)
+    if ring() { panic(call + ": answered, still turning") }
+    press(other)
+    if r.told(call).length() != 2 { panic(call + ": answered, another not taken") }
+    doing.set(Option::None)
+    logs_rest(r)
+  }
+  screen_done(r.t)
+}
+
+///|
 test "复制日志: 已复制 for diag_said_ms from each press, a press while it shows starting it again" {
   let r = screen_rig()
   simulator_live(r)

@@ -43,11 +43,11 @@ pub fn viz_widget_api() -> proto::SurfaceApiVersion {
 /// keys it reads (`a[].b`: key `b` of each item of `a`), beside the ones every node reads (viz_widget_common_keys). It
 /// is what viz_render_node dispatches by (viz_widget_canonical: each arm is a type's name): a type added there is added
 /// here, and one is never taken away while its API version is spoken. A button's keys are those of an action
-/// (viz_run_action_map).
+/// (viz_run_action_map), and `busy`, a condition as `show`'s: while it holds the button is at work, not pressed again.
 pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
   let text = ["bold", "color", "label", "mono", "muted", "size", "small", "text", "tone", "value", "weight"]
   let action = [
-    "action", "args", "bind", "by", "call", "event", "followUp", "follow_up", "icon", "id", "inc", "into", "key", "label",
+    "action", "args", "bind", "busy", "by", "call", "event", "followUp", "follow_up", "icon", "id", "inc", "into", "key", "label",
     "max", "min", "openUrl", "open_url", "prompt", "result_key", "set", "state_key", "text", "toggle", "tone", "value",
     "variant", "wasmCall", "wasm_call",
   ]
@@ -79,7 +79,7 @@ pub fn viz_widget_vocabulary() -> Array[(String, Array[String])] {
     ("progress", ["label", "max", "title", "tone", "value", "value_text"]),
     (
       "tabs",
-      ["active", "bind", "height", "id", "items", "items[].id", "items[].label", "items[].title", "key", "min_height", "options", "state_key"],
+      ["active", "beside", "bind", "height", "id", "items", "items[].id", "items[].label", "items[].title", "key", "min_height", "options", "state_key"],
     ),
     ("details|collapse|accordion", ["bind", "id", "key", "label", "note", "open", "state_key", "subtitle", "title"]),
     ("switch|toggle|check|checkbox", ["bind", "checked", "disabled", "key", "label", "note", "state_key", "subtitle", "title", "value"]),

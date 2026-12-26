@@ -645,8 +645,9 @@ export interface PrefsView {
 	 */
 	swipeArchive?: string;
 	/**
-	 * Stations looked up in the Mainline DHT from this device: `off` (on the LAN alone, where a company's filter
-	 * marks the DHT as risky), or none for on.
+	 * Stations looked up in the Mainline DHT from this device: `on`, or none for off (on the LAN alone, as a
+	 * company's filter may mark the DHT as risky; `off` is also accepted). Chosen on
+	 * one device, it is so on every device of the account.
 	 */
 	dht?: string;
 	/**

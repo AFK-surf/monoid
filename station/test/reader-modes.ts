@@ -63,6 +63,10 @@ export const READER_MODES = {
     sideEffect: "write-fs",
     note: "One chat read from a kept copy, folded in a scratch database (--builder replica-chat)",
   },
+  "replica-prune": {
+    sideEffect: "write-fs",
+    note: "A kept copy written anew without the chats its origin deleted (--builder replica-prune)",
+  },
   "vault-uses": {
     sideEffect: "write-db",
     note: "Vault use-index writes (--builder vault-uses)",

@@ -16,9 +16,8 @@ import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { Cloud } from "../../../../station/src/cloud/state.ts";
 import { type Connection, loadMesh } from "../../../../station/test/support/mesh/native.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN, STOPPING, peerCall, servePeer } from "../../../../station/src/mesh/peer.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN, STOPPING, playStation } from "./peer-station.ts";
 
 const { WebSocketServer } = createRequire(new URL("../../../../station/package.json", import.meta.url))("ws");
 const binary = process.env.STILLFAIL_MB_STATION_BIN || "";
@@ -33,14 +32,6 @@ async function until<T>(check: () => Promise<T> | T, ms = 15_000): Promise<T> {
   } while (Date.now() < deadline);
   throw last;
 }
-
-const cloudOf = (station: string, peers: string[]): any =>
-  Object.assign(Object.create(Cloud.prototype), {
-    state: { workspace: "team", workspace_name: "Team", name: "node-peer", station, peers: peers.map((id) => ({ id })), revocations: [], joined: [] },
-    lock: null,
-    peersCurrent: true,
-    relays: () => [],
-  });
 
 function resolveFrontBinary(): string | null {
   if (process.env.STILLFAIL_PION_READER && existsSync(process.env.STILLFAIL_PION_READER)) {
@@ -222,44 +213,27 @@ async function bootHarness(tag: string, names: [string, string][], withFront = f
 }
 
 test("peer-pool E2E: Node <-> Pion QUIC interop, single-connection reuse, and mid-request handover STOPPING", { skip, timeout: 90_000 }, async () => {
-  const nodeEp = await loadMesh().bind({
-    secretKey: randomBytes(32),
-    alpns: [PEER_BYTES_ALPN, PEER_ALPN],
-    relayUrls: [],
-    discovery: false,
-    bindAddr: "127.0.0.1:0",
-  });
-  const nodeSock = nodeEp.sockets().find((s) => s.startsWith("127.0.0.1:"))!;
-  assert.ok(nodeSock, "node endpoint bound loopback");
-  // Exclude this peer from health probes. They send the same describe as station_list and could trigger the close.
-  // The explicit loopback address still lets station_list dial the peer directly.
-  const nodePeer = { id: nodeEp.id(), name: "nodepeer", ips: [nodeSock], online: false };
-  const s = await bootHarness("interop", [["alpha", "41"]], false, [nodePeer]);
-
   const describeConns: Connection[] = [];
   let holdDescribes = false;
   const { promise: reachedP, resolve: heldReached } = Promise.withResolvers<Connection>();
-  const nodeCloud = cloudOf(nodeEp.id(), [s.alpha.id]);
-  const nodeRemote = (conn: Connection) => ({
-    handle: async (_ws: string, _peer: string, req: any) => {
-      if (req.method === "describe") {
-        describeConns.push(conn);
-        if (holdDescribes) {
-          heldReached(conn);
-          return new Promise(() => {});
-        }
-        return { protocol: 1, version: "0.1.99", tasks: true, peerPool: true };
+  const node = await playStation({
+    name: "node-peer", workspace: "team",
+    describe: (conn) => {
+      describeConns.push(conn);
+      if (holdDescribes) {
+        heldReached(conn);
+        return new Promise(() => {});
       }
-      return { ok: req.method };
+      return { protocol: 1, version: "0.1.99", tasks: true, peerPool: true };
     },
+    answer: (req) => ({ ok: req.method }),
   });
-  void (async () => {
-    for (;;) {
-      const conn = await nodeEp.accept();
-      if (!conn) return;
-      void servePeer(conn, nodeCloud, nodeRemote(conn) as any).catch(() => {});
-    }
-  })();
+  assert.ok(node.ips[0], "node endpoint bound loopback");
+  // Exclude this peer from health probes. They send the same describe as station_list and could trigger the close.
+  // The explicit loopback address still lets station_list dial the peer directly.
+  const nodePeer = { id: node.id, name: "nodepeer", ips: node.ips, online: false };
+  const s = await bootHarness("interop", [["alpha", "41"]], false, [nodePeer]);
+  node.peers.push(s.alpha);
 
   const listPeer = async () => {
     const r = await s.mcp("station_list", { station: "nodepeer" });
@@ -289,11 +263,6 @@ test("peer-pool E2E: Node <-> Pion QUIC interop, single-connection reuse, and mi
     }
   };
 
-  const nodeCall = peerCall(
-    nodeEp,
-    nodeCloud,
-    (id) => ({ id, ips: id === s.alpha.id ? s.alpha.ips : [] }),
-  );
   try {
     // 1. Learn peerPool, then open the pooled connection with the next describe.
     await until(listPeer);
@@ -322,16 +291,15 @@ test("peer-pool E2E: Node <-> Pion QUIC interop, single-connection reuse, and mi
     assert.notEqual(pooledConn2, heldConn);
     await checkReuse(pooledConn2, 3, 2);
 
-    // 3. Node -> Pion: 5 sequential + 3 concurrent RPCs over Node's pooled connection to Pion.
+    // 3. The other way: 5 sequential + 3 concurrent RPCs over the played station's own connection to Pion.
     for (let i = 0; i < 5; i++) {
-      const desc: any = await nodeCall(s.alpha.id, "team", { method: "describe" });
+      const desc: any = await node.ask(s.alpha.id, { method: "describe" });
       assert.equal(desc.version, "0.1.41");
     }
-    const nConc: any[] = await Promise.all(Array.from({ length: 3 }, () => nodeCall(s.alpha.id, "team", { method: "describe" })));
+    const nConc: any[] = await Promise.all(Array.from({ length: 3 }, () => node.ask(s.alpha.id, { method: "describe" })));
     for (const d of nConc) assert.equal(d.version, "0.1.41");
   } finally {
-    nodeCall.close?.();
-    await nodeEp.close();
+    await node.close();
     await s.close();
   }
 });

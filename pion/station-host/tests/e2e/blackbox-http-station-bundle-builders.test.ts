@@ -15,7 +15,7 @@ import { Store } from "../../../../station/src/store/store.ts";
 import { LiveLocator } from "../../../../station/src/sessions/live-locator.ts";
 import { installSigninSaveIndex } from "../../../../station/src/vault/signin-save-index.ts";
 import { keyPart, sandboxName } from "../../../../station/test/support/agents/sandbox-name.ts";
-import { installLegacySaid } from "../../../../station/src/store/legacy-said-build.ts";
+import { installLegacySaid } from "../../../../station/test/support/store/legacy-said-build.ts";
 import { installLegacyAgent } from "../../../../station/src/store/legacy-agent-build.ts";
 import { installPeopleSinceIndex } from "../../../../station/src/store/legacy-people-since.ts";
 import { installWorkspaceUpJobs } from "../../../../station/src/store/workspace-up-jobs.ts";

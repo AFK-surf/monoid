@@ -1,6 +1,6 @@
 // Dual live Pion stations E2E regression tests for routed Slack events:
 // - `connect.route` forwards A's Slack Socket Mode inbound events (including `app_mention` + `file_share` attachments) to B via `connect.event`
-// - B's persisted `remote-connects.json` descriptor passes real Node `RemoteConnects.surface`
+// - B's persisted `remote-connects.json` descriptor says all that Node's `describe` said of a Slack connect
 // - A broadcasts Slack `auth.test` bot (`UBOT`) to B via `connect.bots` -> B suppresses `NOTICE_MARK` (`0/1`)
 // - Cross-station options card clicks await B's ACK before `chat.update` (offline B sends ephemeral, keeps pending_cards=1)
 // - Local & cross-station `sf_login` login code submits directly to `logins.answer` (NEVER written to `entries`).
@@ -11,8 +11,6 @@ import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { describe as describeSurface, RemoteConnects } from "../../../../station/src/connects/remote.ts";
-import { SlackSurface } from "../../../../station/src/slack/surface.ts";
 import { FakeFeishu } from "../../../../station/test/feishu-fake.ts";
 import { closers, given, pair, rows, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -21,8 +19,13 @@ const { WebSocketServer } = createRequire(new URL("../../../../station/package.j
 setupRetireHarness();
 
 const NOTICE_MARK = "\u2063";
+/// The calls Node's `describe` said a Slack surface has.
+const NODE_SLACK_CALLS = [
+  "cardEnded", "download", "userName", "working", "standsAt", "api", "userEmail", "userOf", "channelName", "places", "peopleIn", "begin", "edit",
+  "history", "findNoticeInHistory", "findNoticeInHistoryV2",
+];
 
-test("two live Pion stations forward routed Slack events, pass Node RemoteConnects.surface, and broadcast Slack bots (0/1)", { skip, timeout: 90_000 }, async () => {
+test("two live Pion stations forward routed Slack events, keep the connect as Node described it, and broadcast Slack bots (0/1)", { skip, timeout: 90_000 }, async () => {
   let reads = 0;
   let client: any = null;
   let postSeq = 0;
@@ -140,20 +143,17 @@ rl.on("close", () => clearInterval(timer));
     assert.deepEqual(deferred.map((d) => d.file_id), [fid]);
   }
 
-  // B's persisted remote-connects.json descriptor matches Node SlackSurface describe() (loginCards=true + full has).
-  const rc = new RemoteConnects(b.data, () => b.id, async () => ({}), () => null);
-  await rc.ready();
-  const surf = rc.surface(`sl-home@${a.id}`);
-  assert.ok(surf);
-  assert.equal(surf.botUserId(), "UBOT");
-  const nativeSlackDesc = describeSurface(
-    { id: "sl-home", kind: "slack", enabled: true, mode: "threads", requireMention: false, slack: {}, bind: { runtime: "claude" } },
-    "w1",
-    Object.assign(Object.create(SlackSurface.prototype), { botUserId: () => "UBOT", workspace: () => "T1", cards: true, loginCards: true }),
-  );
-  assert.deepEqual({ loginCards: surf.loginCards, missing: nativeSlackDesc.has.filter((cap) => !surf.described.has.includes(cap)) }, { loginCards: nativeSlackDesc.loginCards, missing: [] });
-  assert.equal(surf.described.bind.model, "claude-opus-5-5");
-  assert.equal(surf.described.bind.effort, "high");
+  // B's persisted remote-connects.json descriptor offers what Node's describe() of a SlackSurface did (loginCards, every call).
+  const kept = JSON.parse(readFileSync(join(b.data, "remote-connects.json"), "utf8"))[`sl-home@${a.id}`];
+  assert.equal(kept?.station, a.id);
+  const { described } = kept;
+  assert.equal(described.workspace, "w1");
+  assert.equal(described.kind, "slack");
+  assert.equal(described.botUserId, "UBOT");
+  assert.equal(described.loginCards, true);
+  assert.deepEqual(NODE_SLACK_CALLS.filter((call) => !described.has.includes(call)), []);
+  assert.equal(described.bind.model, "claude-opus-5-5");
+  assert.equal(described.bind.effort, "high");
 
   // Options card click on A -> forwarded to B, pending_cards 1->0, chat.update sent.
   const bound = rows<{ key: string; token: string }>(b.data, "SELECT s.key, s.token FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.channel='CROUTE'")[0]!;

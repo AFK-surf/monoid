@@ -1,0 +1,71 @@
+import "crypto"
+import "i18n"
+import "plugin_proto" as proto
+import "protocol"
+import "plugin_registry" as reg
+
+// The plugins with a view that the app carries built in (`station: "builtin"`, as a speech-to-text provider built in:
+// `stt_builtin_station`). Which there are, with their manifests and modules, is the host's to say
+// (`PluginNetHost.builtin`, core_runtime's builtin_view.pion; none in a browser), and each is what a workspace's is once
+// installed, granted all its manifest asks for: the `plugin` topic, `plugin.module` and `plugin.view.*` answer of it as
+// of an entry of a registry, but no station is asked, no registry names it and nobody turns it on or off. What the person
+// signs in to with it is theirs on this device whatever the workspace (`builtin_signin_ws`), so neither a workspace left
+// nor a registry read lets go of it: the account signed out does.
+
+/// The workspace a built-in plugin's sign-ins are kept under, never one of a workspace's own: as its keys are.
+let builtin_signin_ws : String = "builtin"
+
+/// A built-in plugin: a registry of it alone, and its module.
+struct PlBuiltin {
+  read : PluginsRead
+  entry : reg::InstalledPlugin
+  module : Bytes
+}
+
+/// Built-in plugin `id`, the same in every workspace, its module held to its manifest's hash once a run; None where there is none.
+fn ClientCore::plugin_builtin(self : ClientCore, id : String) -> Option[PlBuiltin] {
+  if self.plugins.builtin.get(id).is_some() {
+    return self.plugins.builtin.get(id)
+  }
+  let host = match self.plugins.net {
+    Some(h) if self.device_app != "web" => h
+    _ => return None
+  }
+  let (manifest, module) = (host.builtin)(id)?
+  let m = match proto::parse_manifest(manifest) {
+    Ok(m) if m.id == id && m.wasm.sha256 == crypto::sha256_hex(module) => m
+    _ => return None
+  }
+  let entry = reg::InstalledPlugin::{
+    id,
+    version: m.version,
+    enabled: true,
+    manifest_json: manifest,
+    manifest_sha256: reg::sha256_text(manifest),
+    wasm_sha256: m.wasm.sha256,
+    wasm_size: module.length().to_int64(),
+    tier: proto::classify_tier(m),
+    granted_caps: proto::full_grants(m),
+    installed_by: "",
+    installed_epoch: 0L,
+    approval_sig: None,
+  }
+  let read = PluginsRead::{
+    registry: reg::PluginRegistry::{ ..reg::empty_registry(builtin_signin_ws), entries: [entry] },
+    head_ok: true,
+    states: Map([(id, ("ready", ""))]),
+    quarantines: Map::new(),
+  }
+  let b = PlBuiltin::{ read, entry, module }
+  self.plugins.builtin.set(id, b)
+  Some(b)
+}
+
+/// The built-in plugin `a` names, as the module it names; why not where it is none, or another build's.
+fn ClientCore::plugin_builtin_asked(self : ClientCore, a : PluginAsk) -> Result[PlBuiltin, protocol::CoreError] {
+  match self.plugin_builtin(a.id) {
+    Some(b) if b.entry.wasm_sha256 == a.sha256 => Ok(b)
+    Some(_) => Err(self.plugin_stale())
+    None => Err(plugins_err("plugin_not_found", i18n::tr(self.lang, "core-misc.plugin.notFound")))
+  }
+}

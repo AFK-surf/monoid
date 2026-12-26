@@ -1,7 +1,8 @@
 import "base_codec"
 import "station_drivers"
 
-// What the runtimes over a bridge (DeepSeek Harness, Cursor, GitHub Copilot, Pi) do with the conversation a chat had: one
+// What the runtimes over a bridge (DeepSeek Harness, Cursor, GitHub Copilot, Pi), and Hermes in a home that is not its
+// account's own, do with the conversation a chat had: one
 // whose file is gone goes on in a new one, its agent told so (sessions/actor.ts `resumeLost`); one its runtime will not
 // open again is opened anew in a process of its own, unless what failed says nothing of the conversation
 // (`isNonSessionOpenError`): that conversation is kept.
@@ -21,6 +22,7 @@ fn bridge_resumed(spec : station_drivers::DriverLaunchSpec, input : RunnerInput)
       Err(_) => ""
     }
     Mar => input.resume
+    Hermes => if spec.setup_json is Some(_) { input.resume } else { "" }
     _ => ""
   }
 }
@@ -29,6 +31,13 @@ fn bridge_resumed(spec : station_drivers::DriverLaunchSpec, input : RunnerInput)
 fn bridge_open_failed(spec : station_drivers::DriverLaunchSpec, input : RunnerInput, said : String) -> String {
   if input.compact || bridge_resumed(spec, input) == "" || station_drivers::is_non_session_open_error(said) { return said }
   BRIDGE_SESSION_LOST + said
+}
+
+// Whether Hermes' answer to `session/load` says it has no such conversation: one that keeps its conversations
+// itself (0.21.7), not by its gateway, answers with nothing at all, no error, and refuses every prompt after; one it
+// opened always says its modes.
+fn hermes_load_missed(spec : station_drivers::DriverLaunchSpec, res : base_codec::Json) -> Bool {
+  spec.runtime is Hermes && match res { Obj(fields) => fields.length() == 0; Null => true; _ => false }
 }
 
 fn bridge_session_lost(error : String) -> Bool { error.starts_with(BRIDGE_SESSION_LOST) }
@@ -50,7 +59,8 @@ fn bridge_open_said(error : String) -> String {
   if bridge_session_lost(error) { error.slice(BRIDGE_SESSION_LOST.length(), error.length()) } else { error }
 }
 
-// `spec` with no conversation to open again: Pi's file is a new one's, `fresh` its id.
+// `spec` with no conversation to open again: Pi's file is a new one's, `fresh` its id; Hermes runs in its account's own
+// home (station_drivers `hermes_afresh`).
 fn bridge_spec_afresh(spec : station_drivers::DriverLaunchSpec, had : String, fresh : String) -> station_drivers::DriverLaunchSpec {
   if spec.runtime is Pi {
     let anew = fn(s : String) -> String { s.replace(had + ".jsonl", fresh + ".jsonl") }
@@ -75,6 +85,15 @@ fn bridge_spec_afresh(spec : station_drivers::DriverLaunchSpec, had : String, fr
       None => None
     }
     return station_drivers::DriverLaunchSpec::{ ..spec, args: ImmArray::from_array(args), opening_meta_json: meta }
+  }
+  if spec.runtime is Hermes {
+    let mut env = spec.env.to_array()
+    let setup = match base_codec::json_parse(spec.setup_json.unwrap_or("{}")) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    match prop(setup, "afresh") {
+      Obj(vars) => { for v in vars { match v.1 { Str(s) => { env = station_drivers::env_set(env, v.0, s) }; _ => () } } }
+      _ => ()
+    }
+    return station_drivers::DriverLaunchSpec::{ ..spec, env: ImmArray::from_array(env), setup_json: None }
   }
   let setup = match base_codec::json_parse(spec.setup_json.unwrap_or("{}")) {
     Ok(Obj(fields)) => {

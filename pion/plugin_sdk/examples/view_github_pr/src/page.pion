@@ -1,0 +1,582 @@
+import "plugin_proto" as proto
+
+// What the page shows, made of its state alone: the list, and over it the pull request open. A title, a branch's or a
+// file's name is somebody else's words: said in `rows` and `patch`, or through a state value, never in a `text` of ours,
+// where `{…}` is read. The lists themselves are the state's (`listed`).
+
+fn s(v : String) -> proto::Json {
+  proto::js(v)
+}
+
+fn yes() -> proto::Json {
+  proto::Json::Bool(true)
+}
+
+fn part(kind : String, more : Array[(String, proto::Json)]) -> proto::Json {
+  let o : Array[(String, proto::Json)] = [("type", s(kind))]
+  for x in more {
+    o.push(x)
+  }
+  proto::obj(o)
+}
+
+fn holds(kind : String, children : Array[proto::Json], more : Array[(String, proto::Json)]) -> proto::Json {
+  more.push(("children", proto::Json::Arr(children)))
+  part(kind, more)
+}
+
+fn title(text : String) -> proto::Json {
+  part("text", [("text", s(text)), ("size", s("title"))])
+}
+
+fn heading(text : String) -> proto::Json {
+  part("text", [("text", s(text)), ("weight", s("bold"))])
+}
+
+fn words(text : String) -> proto::Json {
+  part("text", [("text", s(text)), ("muted", yes())])
+}
+
+fn small(text : String) -> proto::Json {
+  part("text", [("text", s(text)), ("size", s("caption")), ("muted", yes())])
+}
+
+fn button(label : String, id : String, variant : String) -> proto::Json {
+  part("button", [("label", s(label)), ("id", s(id)), ("variant", s(variant))])
+}
+
+/// The button that reads again, at work while state value `reading` says so: its words stay, so nothing beside it moves.
+fn rereads(label : String, id : String, variant : String, reading : String) -> proto::Json {
+  part("button", [("label", s(label)), ("id", s(id)), ("variant", s(variant)), ("icon", s("refresh")), ("busy", s(reading))])
+}
+
+fn way_out(label : String, url : String) -> proto::Json {
+  part("button", [("label", s(label)), ("openUrl", s(url)), ("variant", s("secondary")), ("icon", s("external"))])
+}
+
+/// Buttons on a line of their own.
+fn keys(xs : Array[proto::Json]) -> proto::Json {
+  holds("row", xs, [("wrap", yes())])
+}
+
+/// What belongs together, near each other.
+fn group(xs : Array[proto::Json]) -> proto::Json {
+  holds("col", xs, [("gap", proto::ji(6L))])
+}
+
+/// The list the state holds as `key`, from its row `from` on, before `to` (-1: to its end).
+fn listed(key : String, from : Int, to : Int) -> proto::Json {
+  let more = [("key", s(key))]
+  if from > 0 {
+    more.push(("from", proto::ji(from.to_int64())))
+  }
+  if to >= 0 {
+    more.push(("to", proto::ji(to.to_int64())))
+  }
+  part("state", more)
+}
+
+fn rows(items : Array[proto::Json]) -> proto::Json {
+  part("rows", [("items", proto::Json::Arr(items))])
+}
+
+fn toned(text : String, tone : String) -> proto::Json {
+  proto::obj([("text", s(text)), ("tone", s(tone))])
+}
+
+fn stats(added : Int64, removed : Int64) -> proto::Json {
+  let out : Array[proto::Json] = []
+  if added > 0L {
+    out.push(toned("+" + added.to_string(), "green"))
+  }
+  if removed > 0L {
+    out.push(toned("−" + removed.to_string(), "red"))
+  }
+  proto::Json::Arr(out)
+}
+
+/// The words of the page, in the person's language.
+fn St::say(self : St, zh : String, en : String) -> String {
+  if self.lang.starts_with("zh") { zh } else { en }
+}
+
+fn many(n : Int64, one : String, more : String) -> String {
+  n.to_string() + " " + (if n == 1L { one } else { more })
+}
+
+/// How long before `now` `then` was.
+fn ago(st : St, then : Int64, now : Int64) -> String {
+  let m = (now - then) / 60000L
+  if m < 1L {
+    return st.say("刚刚", "just now")
+  }
+  if m < 60L {
+    return st.say(m.to_string() + " 分钟前", m.to_string() + "m ago")
+  }
+  let h = m / 60L
+  if h < 24L {
+    return st.say(h.to_string() + " 小时前", h.to_string() + "h ago")
+  }
+  let d = h / 24L
+  if d < 30L {
+    st.say(d.to_string() + " 天前", d.to_string() + "d ago")
+  } else if d < 365L {
+    st.say((d / 30L).to_string() + " 个月前", (d / 30L).to_string() + "mo ago")
+  } else {
+    st.say((d / 365L).to_string() + " 年前", (d / 365L).to_string() + "y ago")
+  }
+}
+
+/// A length of time, its two largest parts at most.
+fn lasting(st : St, ms : Int64) -> String {
+  let sec = if ms < 0L { 0L } else { ms / 1000L }
+  let (h, m, r) = (sec / 3600L, sec / 60L % 60L, sec % 60L)
+  if h > 0L {
+    st.say(h.to_string() + " 小时" + (if m > 0L { " " + m.to_string() + " 分" } else { "" }), h.to_string() + "h" + (if m > 0L { " " + m.to_string() + "m" } else { "" }))
+  } else if m > 0L {
+    st.say(m.to_string() + " 分" + (if r > 0L { " " + r.to_string() + " 秒" } else { "钟" }), m.to_string() + "m" + (if r > 0L { " " + r.to_string() + "s" } else { "" }))
+  } else {
+    st.say(r.to_string() + " 秒", r.to_string() + "s")
+  }
+}
+
+fn stands(st : St, kind : String) -> String {
+  match kind {
+    "draft" => st.say("草稿", "Draft")
+    "merged" => st.say("已合并", "Merged")
+    "closed" => st.say("已关闭", "Closed")
+    _ => st.say("开着", "Open")
+  }
+}
+
+fn check_mark(kind : String) -> (String, String) {
+  match kind {
+    "bad" => ("close", "red")
+    "run" => ("clock", "amber")
+    "ok" => ("check", "green")
+    _ => ("minus", "")
+  }
+}
+
+/// A pull request's checks as one: how many failed, else that they run or passed.
+fn checks_said(st : St, kind : String, failed : Int64) -> String {
+  match kind {
+    "bad" => if failed > 0L { st.say(failed.to_string() + " 项检查没过", many(failed, "check failed", "checks failed")) } else { st.say("检查没过", "Checks failed") }
+    "run" => st.say("检查中", "Checks running")
+    "ok" => st.say("检查通过", "Checks passed")
+    _ => st.say("没有检查", "No checks")
+  }
+}
+
+/// Where a pull request is and how it stands: its repository and number, its state where that is not plainly open, and
+/// its checks while they still matter.
+fn pr_meta(st : St, h : Head) -> Array[proto::Json] {
+  let out = [proto::obj([("text", s(h.repo + " #" + h.number.to_string()))])]
+  if h.stands != "open" {
+    out.push(proto::obj([("text", s(stands(st, h.stands)))]))
+  }
+  if h.checks != "" && (h.stands == "open" || h.stands == "draft") {
+    let (icon, tone) = check_mark(h.checks)
+    out.push(proto::obj([("icon", s(icon)), ("tone", s(tone)), ("text", s(checks_said(st, h.checks, h.failed)))]))
+  }
+  out
+}
+
+/// A pull request's row, for the page signed out: nothing to press.
+fn pr_row(st : St, h : Head, note : String) -> proto::Json {
+  proto::obj([("title", s(h.title)), ("meta", proto::Json::Arr(pr_meta(st, h))), ("stats", stats(h.added, h.removed)), ("note", s(note))])
+}
+
+/// The same written: pressed, it opens, and it says what its page begins with too (`stands`, `updated`, read by `pr_new`
+/// alone).
+fn pr_text(to : RowsText, st : St, h : Head, now : Int64) -> Unit {
+  to.begin(h.title)
+  to.put(",\"id\":", "pr/" + h.repo + "#" + h.number.to_string())
+  to.sb.write_string(",\"meta\":")
+  proto::write_json(to.sb, proto::Json::Arr(pr_meta(st, h)))
+  stats_text(to, h.added, h.removed)
+  to.put(",\"stands\":", h.stands)
+  to.sb.write_string(",\"updated\":" + h.updated.to_string())
+  to.put(",\"note\":", ago(st, h.updated, now))
+  to.end_row()
+}
+
+fn stats_text(to : RowsText, added : Int64, removed : Int64) -> Unit {
+  to.sb.write_string(",\"stats\":[")
+  if added > 0L {
+    to.sb.write_string("{\"text\":\"+" + added.to_string() + "\",\"tone\":\"green\"}")
+  }
+  if removed > 0L {
+    to.sb.write_string((if added > 0L { ",{\"text\":\"−" } else { "{\"text\":\"−" }) + removed.to_string() + "\",\"tone\":\"red\"}")
+  }
+  to.sb.write_string("]")
+}
+
+/// The rows of pull requests with how long ago each was, as of `now`.
+fn retimed(st : St, now : Int64) -> Rows {
+  let out : Array[proto::Json] = []
+  for kept in proto::json_items(st.prs.text) {
+    let row = proto::json_read(kept)
+    out.push(with_field(row, "note", s(ago(st, proto::jint_or(row, "updated", 0L), now))))
+  }
+  Rows::{ text: proto::Json::Arr(out), n: out.length() }
+}
+
+fn with_field(row : proto::Json, key : String, v : proto::Json) -> proto::Json {
+  let out : Array[(String, proto::Json)] = []
+  if row is proto::Json::Obj(fs) {
+    for f in fs {
+      out.push(if f.0 == key { (key, v) } else { f })
+    }
+  }
+  proto::obj(out)
+}
+
+/// Why something could not be read, and what to do about it.
+fn trouble(st : St, code : String) -> (String, String) {
+  match code {
+    "rate" => (st.say("GitHub 让我们慢一点", "GitHub asked us to slow down"), st.say("短时间内问得太多了，过几分钟再点刷新。", "Too many requests in a short while. Refresh again in a few minutes."))
+    "network" => (st.say("这台设备现在连不上 GitHub", "This device can't reach GitHub right now"), st.say("检查网络后再试。登录还在，不用重新登录。", "Check the network and try again. You are still signed in."))
+    "denied" => (st.say("没有权限读这个仓库", "No permission to read this repository"), st.say("先在 GitHub 上允许 monoid 读它，公司的仓库可能要管理员同意。公司用单点登录的，先在浏览器里登录公司的 GitHub，再回来退出并重新登录。", "Allow monoid to read it on GitHub first. A company's may need an administrator to agree. If the company uses single sign-on, sign in to it on GitHub, then sign out here and in again."))
+    "http_too_large" => (st.say("内容太大，这里放不下", "Too large to show here"), st.say("可以去 GitHub 上看。", "It can be read on GitHub."))
+    "gone" => (st.say("现在看不到这个 PR", "This pull request can't be seen now"), st.say("它可能被删了，或者 monoid 不再能读这个仓库。", "It may be gone, or monoid may no longer read its repository."))
+    _ => (st.say("GitHub 的回答读不懂", "GitHub's answer made no sense"), st.say("多半是 GitHub 那边出了问题，过一会儿再试。", "Something is likely wrong at GitHub. Try again in a while."))
+  }
+}
+
+fn sample(st : St) -> Array[proto::Json] {
+  let one = fn(repo : String, n : Int64, t : String, kind : String, checks : String, a : Int64, d : Int64, when : String) -> proto::Json {
+    pr_row(st, Head::{ repo, number: n, title: t, stands: kind, updated: 0L, added: a, removed: d, checks, failed: if checks == "bad" { 1L } else { 0L } }, when)
+  }
+  [
+    one("paperkite/kite-web", 482L, st.say("列表滚动到底时不再重复请求", "Stop asking twice at the end of the list"), "open", "bad", 128L, 34L, st.say("6 分钟前", "6m ago")),
+    one("paperkite/kite-server", 1207L, st.say("导出文件支持选择时区", "Choose a time zone for exports"), "open", "run", 86L, 12L, st.say("42 分钟前", "42m ago")),
+    one("paperkite/kite-web", 479L, st.say("升级图片压缩库，修复照片发灰", "New image library, no more grey photos"), "draft", "ok", 311L, 290L, st.say("3 小时前", "3h ago")),
+    one("paperkite/kite-web", 475L, st.say("补上登录页的键盘操作", "Keyboard for the sign-in page"), "merged", "", 54L, 8L, st.say("1 天前", "1d ago")),
+  ]
+}
+
+/// Why the person is signed out, where there is something to say.
+fn signed_out_why(st : St) -> Option[proto::Json] {
+  let said = match st.why {
+    "" | "signin_cancelled" => return None
+    "left" => {
+      return Some(holds(
+        "callout",
+        [],
+        [("title", s(st.say("已退出，这台设备上的登录已删掉", "Signed out, and forgotten on this device"))), ("text", s(st.say("GitHub 上的授权还在。想一起撤掉，点下面的「管理授权」。", "GitHub still lists monoid as allowed. Take that back under Manage access below.")))],
+      ))
+    }
+    "lost" => (st.say("GitHub 的登录失效了", "Your GitHub sign-in ended"), st.say("可能是授权被撤了，或太久没用。再登一次就好。", "Access may have been taken back, or unused for too long. Sign in again."))
+    "signin_expired" => (st.say("登录码过期了", "The code ran out"), st.say("码只在 15 分钟内有效。再点一次登录，换一个新码。", "A code lasts 15 minutes. Sign in again for a new one."))
+    "signin_denied" => (st.say("你在 GitHub 上拒绝了这次登录", "You refused this sign-in on GitHub"), st.say("改主意了就再点一次登录。", "Sign in again if you change your mind."))
+    "network" => (st.say("这台设备现在连不上 GitHub", "This device can't reach GitHub right now"), st.say("检查网络后再点登录。", "Check the network, then sign in again."))
+    _ => (st.say("没登录成", "The sign-in did not work"), st.say("过一会儿再点一次登录。", "Try signing in again in a while."))
+  }
+  Some(part("callout", [("tone", s("amber")), ("title", s(said.0)), ("text", s(said.1))]))
+}
+
+fn out_page(st : St) -> Array[proto::Json] {
+  let top = [
+    title(st.say("看看你的 PR 走到哪了", "See where your pull requests are")),
+    words(st.say("你名下最近的 PR 都在这里，自己开的和 agent 用你账号开的都算。点开能看改动和检查结果。", "Your recent pull requests, opened by you or by an agent with your account. Open one for its changes and checks.")),
+  ]
+  if st.sign == SIGN_NOWHERE {
+    top.push(heading(st.say("浏览器里登录不了 GitHub", "GitHub can't be signed in to in a browser")))
+    top.push(words(st.say("请在 monoid 的桌面版或手机版里打开这一页。", "Open this page in monoid's desktop or phone app.")))
+  } else {
+    let row = [button(st.say("登录 GitHub", "Sign in to GitHub"), "signin", "primary")]
+    if st.why == "left" {
+      row.push(way_out(st.say("管理授权", "Manage access"), REVOKE_URL))
+    }
+    top.push(keys(row))
+    top.push(small(st.say("只能看，不能改代码、评论或合并。登录只留在这台设备上，换一台要再登一次。", "Reads only: it can't change code, comment or merge. The sign-in stays on this device; another one needs its own.")))
+  }
+  let out : Array[proto::Json] = []
+  match signed_out_why(st) {
+    Some(c) => out.push(c)
+    None => ()
+  }
+  out.push(group(top))
+  out.push(holds("card", [rows(sample(st))], [("subtitle", s(st.say("示例，登录后换成你的", "An example, yours once you sign in")))]))
+  out
+}
+
+fn leave(st : St) -> proto::Json {
+  button(st.say("退出登录", "Sign out"), "signout", "ghost")
+}
+
+/// Where the person chooses what the app may read.
+fn allow(st : St) -> proto::Json {
+  way_out(st.say("去 GitHub 选仓库", "Choose repositories on GitHub"), INSTALL_URL)
+}
+
+/// That signing out did not work, where it did not.
+fn stays(st : St) -> Array[proto::Json] {
+  if st.why != "stays" {
+    return []
+  }
+  [part("callout", [("tone", s("amber")), ("title", s(st.say("没退出成功，你还登录着", "Not signed out, you are still signed in"))), ("text", s(st.say("这台设备上的登录没删掉。再点一次「退出登录」。", "The sign-in is still on this device. Press Sign out again.")))])]
+}
+
+fn private_foot(st : St) -> proto::Json {
+  group([
+    heading(st.say("看不到私有仓库？", "Missing a private repository?")),
+    small(st.say("私有仓库要先在 GitHub 上允许 monoid 读取。公司的仓库可能需要管理员同意。", "Allow monoid to read it on GitHub first. A company's may need an administrator to agree.")),
+    keys([allow(st)]),
+  ])
+}
+
+/// What of the private repositories may be read, account by account; the person's own said too where none of it is.
+fn scope_rows(st : St) -> proto::Json {
+  let row = fn(t : String, note : String) { proto::obj([("title", s(t)), ("note", s(note))]) }
+  let private = fn(who : String) { st.say(who + " 的私有仓库", who + "'s private repositories") }
+  let out = [row(st.say("公开仓库", "Public repositories"), st.say("全部", "All"))]
+  let mut own = false
+  for x in st.scopes {
+    let who = proto::jstr_or(x, "t", "")
+    if who == st.me {
+      own = true
+    }
+    out.push(row(private(who), if proto::jbool(x, "all").unwrap_or(false) { st.say("全部", "All") } else { st.say("选中的几个", "Chosen ones") }))
+  }
+  if !own {
+    out.push(row(private(st.me), st.say("还没允许", "Not allowed yet")))
+  }
+  rows(out)
+}
+
+/// The list refused, which is of no one repository.
+fn list_denied(st : St) -> (String, String) {
+  (st.say("GitHub 没让 monoid 读你的 PR", "GitHub did not let monoid read your pull requests"), trouble(st, "denied").1)
+}
+
+fn list_page(st : St, now : Int64) -> Array[proto::Json] {
+  if st.sign == SIGN_UNKNOWN {
+    return [words(st.say("正在打开…", "Opening…"))]
+  }
+  if st.sign != SIGN_IN {
+    return out_page(st)
+  }
+  if st.at == 0L {
+    if st.err == "" {
+      return [words(st.say("正在从 GitHub 读你的 PR…", "Reading your pull requests from GitHub…"))]
+    }
+    let (t, more) = if st.err == "denied" {
+      list_denied(st)
+    } else if st.err == "network" {
+      (st.say("这台设备现在连不上 GitHub", "This device can't reach GitHub right now"), st.say("还没拿到你的 PR。登录还在，网络好了不用重新登录。", "Your pull requests are not here yet. You are still signed in."))
+    } else {
+      trouble(st, st.err)
+    }
+    let out = stays(st)
+    let to = if st.err == "denied" { allow(st) } else { way_out(st.say("在浏览器里看", "Open in a browser"), ALL_PRS_URL) }
+    out.push(group([title(t), words(more), keys([rereads(st.say("再试一次", "Try again"), "refresh", "primary", LIST_READING), to, leave(st)])]))
+    return out
+  }
+  let out = stays(st)
+  out.push(holds("row", [heading("{me}"), rereads(st.say("刷新", "Refresh"), "refresh", "secondary", LIST_READING), leave(st)], [("align", s("center"))]))
+  if st.err != "" {
+    let (t, more) = if st.err == "denied" { list_denied(st) } else { trouble(st, st.err) }
+    out.push(part("callout", [("tone", s("amber")), ("title", s(t)), ("text", s(st.say("下面是" + ago(st, st.at, now) + "的内容。", "Below is what was here " + ago(st, st.at, now) + ". ") + more))]))
+  }
+  if st.prs.n == 0 {
+    out.push(group([
+      title(st.say("这个账号还没有 PR", "No pull requests on this account yet")),
+      words(st.say("用这个账号开的 PR 会按更新时间排在这里。如果 agent 用的是别的账号，它开的不会出现。", "Those opened with this account are listed here, the latest first. An agent's are missing if it uses another account.")),
+    ]))
+    out.push(group([heading(st.say("现在能看到的仓库", "Repositories seen now")), scope_rows(st)]))
+  } else {
+    out.push(rows([listed("prs", 0, -1)]))
+    if st.total > st.prs.n.to_int64() {
+      let n = st.prs.n.to_string()
+      out.push(keys([way_out(st.say("只列了最近 " + n + " 个，去 GitHub 看全部", "The latest " + n + " only. See all on GitHub"), ALL_PRS_URL)]))
+    }
+  }
+  out.push(private_foot(st))
+  out
+}
+
+/// What the file open shows: its changes, or that they come, or why there are none.
+enum Shown {
+  Coming
+  /// (as JSON text)
+  Patch(proto::Json)
+  Not(String)
+}
+
+fn file_body(st : St, p : Pr, row : proto::Json, shown : Shown) -> Array[proto::Json] {
+  let there = way_out(st.say("在 GitHub 上看", "See it on GitHub"), pr_url(p) + "/files")
+  match shown {
+    Shown::Coming => [small(st.say("正在读这个文件的改动…", "Reading this file's changes…"))]
+    Shown::Patch(text) => [part("patch", [("patch", text)])]
+    Shown::Not("moved") => [small(st.say("这个 PR 刚有新改动，点上面的刷新再看。", "This pull request just changed. Refresh above, then open the file again."))]
+    Shown::Not("none") if proto::jbool(row, "moved").unwrap_or(false) => [small(st.say("只换了名字或位置，内容没变。", "Renamed or moved, nothing in it changed."))]
+    Shown::Not("none") => [small(st.say("GitHub 没给这个文件的改动：可能是图片一类的文件，或者改动太大。", "GitHub gives no changes for this file: it may be an image or the like, or too large.")), keys([there])]
+    Shown::Not("http_too_large") => [small(st.say("这个文件的改动太大，这里放不下。", "This file's changes are too large to show here.")), keys([there])]
+    Shown::Not(code) => {
+      let (t, more) = trouble(st, code)
+      if code == "denied" {
+        return [small(t + st.say("。", ". ") + more), keys([allow(st), there])]
+      }
+      [small(t + st.say("。", ". ") + more), keys([button(st.say("再试一次", "Try again"), "again", "secondary")])]
+    }
+  }
+}
+
+/// The row of file `path`, the `i`th: folded, and saying whether it only moved (`moved`, read by `file_body` alone).
+fn file_text(to : RowsText, i : Int, path : String, added : Int64, removed : Int64, change : String) -> Unit {
+  let (dir, name) = split_last(path)
+  to.begin(name)
+  to.sb.write_string(",\"id\":\"file/" + i.to_string() + "\"")
+  to.put(",\"detail\":", dir)
+  stats_text(to, added, removed)
+  to.sb.write_string(if change == "RENAMED" && added + removed == 0L { ",\"open\":false,\"moved\":true" } else { ",\"open\":false" })
+  to.end_row()
+}
+
+/// The place `file/<i>` says (-1: none).
+fn place_of(id : String) -> Int {
+  let mut n = 0
+  for i in 5..<id.length() {
+    let c = id.code_unit_at(i) & 0xFF
+    if c < 48 || c > 57 || n > 9999 {
+      return -1
+    }
+    n = n * 10 + c - 48
+  }
+  if id.length() > 5 { n } else { -1 }
+}
+
+fn path_of(row : proto::Json) -> String {
+  let (dir, name) = (proto::jstr_or(row, "detail", ""), proto::jstr_or(row, "title", ""))
+  if dir == "" { name } else { dir + "/" + name }
+}
+
+fn file_rows(st : St, p : Pr, shown : Shown) -> Array[proto::Json] {
+  let items = if p.file == "" || p.place >= p.files.n {
+    [listed("files", 0, -1)]
+  } else {
+    let row = p.files.row(p.place)
+    let open = match with_field(row, "open", yes()) {
+      proto::Json::Obj(fs) => fs
+      _ => []
+    }
+    open.push(("children", proto::Json::Arr(file_body(st, p, row, shown))))
+    [listed("files", 0, p.place), proto::obj(open), listed("files", p.place + 1, -1)]
+  }
+  [rows(items), listed("filesFoot", 0, -1)]
+}
+
+fn check_said(st : St, c : Check, now : Int64) -> String {
+  if c.kind == "run" {
+    return match c.word {
+      "QUEUED" | "WAITING" | "REQUESTED" | "EXPECTED" => st.say("排队中", "Queued")
+      _ => if c.from > 0L { st.say("正在跑，已经 " + lasting(st, now - c.from), "Running for " + lasting(st, now - c.from)) } else { st.say("正在跑", "Running") }
+    }
+  }
+  let end = match c.word {
+    "CANCELLED" => st.say("被取消了", "Cancelled")
+    "TIMED_OUT" => st.say("超时了", "Timed out")
+    "ACTION_REQUIRED" => st.say("要去 GitHub 上处理", "Needs you on GitHub")
+    "SKIPPED" => return st.say("跳过了", "Skipped")
+    "NEUTRAL" => return st.say("没有结论", "Neutral")
+    _ => if c.kind == "ok" { st.say("通过", "Passed") } else { st.say("没过", "Failed") }
+  }
+  if c.from > 0L && c.to > c.from {
+    end + st.say("，用了 ", " in ") + lasting(st, c.to - c.from)
+  } else {
+    end
+  }
+}
+
+fn check_text(to : RowsText, st : St, c : Check, now : Int64) -> Unit {
+  let (icon, tone) = check_mark(c.kind)
+  to.begin(c.name)
+  to.sb.write_string(",\"icon\":\"" + icon + "\",\"tone\":\"" + tone + "\"")
+  to.put(if c.kind == "bad" { ",\"meta\":[{\"tone\":\"red\",\"text\":" } else { ",\"meta\":[{\"text\":" }, check_said(st, c, now))
+  to.sb.write_string("}]")
+  if c.url != "" {
+    to.put(",\"openUrl\":", c.url)
+  }
+  to.end_row()
+}
+
+/// What is said under the checks told: that `left` more are not, or that there are none.
+fn checks_foot(st : St, p : Pr, left : Int64) -> Array[proto::Json] {
+  if left > 0L {
+    [keys([way_out(st.say("还有 " + left.to_string() + " 项检查，去 GitHub 看", many(left, "more check", "more checks") + " on GitHub"), pr_url(p) + "/checks")])]
+  } else if p.checks_n == 0 {
+    [words(st.say("这个 PR 没有检查。", "This pull request has no checks."))]
+  } else {
+    []
+  }
+}
+
+/// The same under its files.
+fn files_foot(st : St, p : Pr) -> Array[proto::Json] {
+  let left = p.files_total - p.files.n.to_int64()
+  if left > 0L {
+    [keys([way_out(st.say("还有 " + left.to_string() + " 个文件，去 GitHub 看", many(left, "more file", "more files") + " on GitHub"), pr_url(p) + "/files")])]
+  } else {
+    []
+  }
+}
+
+/// What is said there while they are read, or why they were not.
+fn checks_coming(st : St) -> Array[proto::Json] {
+  [words(st.say("正在读检查…", "Reading its checks…"))]
+}
+
+fn checks_not(st : St, code : String) -> Array[proto::Json] {
+  let (t, more) = trouble(st, code)
+  let out = [words(t + st.say("。", ". ") + more)]
+  if code == "denied" {
+    out.push(keys([allow(st)]))
+  }
+  out
+}
+
+fn pr_page(st : St, p : Pr, now : Int64, shown : Shown) -> Array[proto::Json] {
+  let when = ago(st, p.updated, now)
+  let out = [
+    group([
+      part("text", [("text", s("{title}")), ("size", s("title"))]),
+      small(p.repo + " #" + p.number.to_string() + " · " + stands(st, p.stands) + " · " + st.say(when + "更新", "updated " + when)),
+    ]),
+    keys([rereads(st.say("刷新", "Refresh"), "reload", "secondary", PR_READING), way_out(st.say("在 GitHub 打开", "Open on GitHub"), pr_url(p))]),
+  ]
+  if p.err != "" {
+    let (t, more) = trouble(st, p.err)
+    out.push(part("callout", [("tone", s("amber")), ("title", s(t)), ("text", s(more))]))
+    if p.err == "denied" || p.err == "gone" {
+      out.push(keys([allow(st)]))
+    }
+  }
+  if !p.read {
+    if p.err == "" {
+      out.push(words(st.say("正在读改动和检查…", "Reading its changes and checks…")))
+    }
+    return out
+  }
+  out.push(part("tabs", [
+    ("id", s("parts")),
+    ("bind", s("tab")),
+    ("beside", yes()),
+    ("items", proto::Json::Arr([
+      proto::obj([("id", s("files")), ("label", s("{filesTab}")), ("children", proto::Json::Arr(file_rows(st, p, shown)))]),
+      proto::obj([("id", s("checks")), ("label", s("{checksTab}")), ("children", proto::Json::Arr([rows(each_check(fn(k : String) -> proto::Json { listed(k, 0, -1) })), listed("checksFoot", 0, -1)]))]),
+    ])),
+  ]))
+  out
+}
+
+fn tree(st : St, now : Int64, shown : Shown) -> proto::Json {
+  let pages = [proto::obj([("title", s(st.say("所有 PR", "All pull requests"))), ("width", s("list")), ("children", proto::Json::Arr(list_page(st, now)))])]
+  match st.open {
+    // (short: its title stands right under the bar)
+    Some(p) => pages.push(proto::obj([("title", s(split_last(p.repo).1 + " #" + p.number.to_string())), ("children", proto::Json::Arr(pr_page(st, p, now, shown)))]))
+    None => ()
+  }
+  part("pages", [("items", proto::Json::Arr(pages))])
+}

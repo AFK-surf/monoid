@@ -1,0 +1,145 @@
+// A chat deleted here is owed to the other stations of its workspace too: any of them may still keep an old copy of this
+// station (backup turned off or never set since, or another keeper picked), which no pass of a backup reaches again.
+// What is owed is a table of its own, `copy_deletions`, apart from the cloud archive's `cloud_delete_queue`: a station
+// gone back to a version from before it never sees it. A row with no `station` is written with the deletion itself, one
+// for the whole workspace; it is spread into one a station there, crossed off by that station's own answer alone.
+//
+// A station may hand its copy on before it is told, to one that answered already, so some answers have every station
+// asked once more: `had` one until now, and the first answer of a station that came late (or that left without one).
+// What was asked again for lateness alone (`again`) asks for no more when late itself, or two stations never up together
+// would have each other asked for good. So it ends: each station owed a deletion first can start one such round, and
+// `had` is said only by one that just took the chat out of its copy.
+//
+// What this holds to is one such handover, not two or more in a row: B hands the copy to C, then C back to B, each just
+// while this station is off or cannot reach the one it goes to, and no other station that keeps a copy knows of the
+// deletion. The second is then asked about no more, and the old copy stays with the chat in it. To hold to any number,
+// stations with no copy would have to remember every deletion for good.
+
+import "base_codec"
+import "sql_db"
+
+pub struct CopyDeletion {
+  pub id : Int64
+  pub key : String
+  pub created : Int64
+}
+
+// Whatever the cloud archive has or was asked: a station without any backup may have an old copy about. A chat on its
+// way to or from another station, or put out of sight as its workspace was left, is not one deleted here.
+fn enqueue_copy_deletion_in_tx(t : sql_db::Db, key : String, home : String) -> Result[Unit, sql_db::SqlError] {
+  // (made as the store opens: here it would have every answer the process keeps read whole again)
+  if !t.has_schema("table", "copy_deletions")? { t.exec(COPY_DELETIONS_DDL)? }
+  let kept = if t.has_schema("table", "station_home_ws")? { "(SELECT NULLIF(home,'') FROM station_home_ws WHERE id=1)" } else { "NULL" }
+  let _ = t.run(
+    "INSERT INTO copy_deletions (ws,session_key,session_created_at) SELECT w.ws,w.key,w.created_at FROM " +
+    "(SELECT key,created_at,COALESCE(NULLIF(ws,''),NULLIF(?2,'')," + kept + ") AS ws FROM sessions WHERE key=?1) w " +
+    "WHERE w.ws IS NOT NULL AND w.ws NOT LIKE 'handed:%' AND w.ws NOT LIKE 'coming:%' AND w.ws NOT LIKE 'retired:%'",
+    [base_codec::json_str(key), base_codec::json_str(home)])?
+  Ok(())
+}
+
+/// What is owed to whole workspaces, spread over the other stations of each (`rosters`: a workspace's stations, this one
+/// `here` among them or not); what a station or a workspace no longer there was owed goes, a station gone unasked taken
+/// for one that answered late. Known rosters only.
+pub fn copy_deletions_spread(db : sql_db::Db, here : String, rosters : Map[String, Array[String]]) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "copy_deletions")? { return Ok(()) }
+  let pairs : Array[base_codec::Json] = []
+  for ws in rosters.keys() {
+    for s in rosters[ws] {
+      if s != here { pairs.push(base_codec::json_arr([base_codec::json_str(ws), base_codec::json_str(s)])) }
+    }
+  }
+  let there = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(pairs)))
+  let is_there = "EXISTS (SELECT 1 FROM json_each(?1) p WHERE json_extract(p.value,'$[0]')=ws AND json_extract(p.value,'$[1]')=station)"
+  db.tx_err(fn(t) {
+    let left : Array[Int64] = []
+    for r in t.all("SELECT id FROM copy_deletions WHERE station<>'' AND again=0 " +
+      "AND ws IN (SELECT json_extract(value,'$[0]') FROM json_each(?1)) AND NOT " + is_there, [there])? { left.push(row_i64(r, "id")) }
+    if left.length() > 0 {
+      let _ = t.run("UPDATE copy_deletions SET tries=max(tries,1) WHERE id IN (SELECT value FROM json_each(?1))", [ids_param(left)])?
+      copy_deletions_done_in_tx(t, left, false)?
+    }
+    let _ = t.run(
+      "INSERT INTO copy_deletions (ws,station,session_key,session_created_at,again) " +
+      "SELECT DISTINCT q.ws,json_extract(p.value,'$[1]'),q.session_key,q.session_created_at,q.again " +
+      "FROM copy_deletions q JOIN json_each(?1) p ON json_extract(p.value,'$[0]')=q.ws " +
+      "WHERE q.station='' AND NOT EXISTS (SELECT 1 FROM copy_deletions o WHERE o.ws=q.ws " +
+      "AND o.station=json_extract(p.value,'$[1]') AND o.session_key=q.session_key AND o.session_created_at=q.session_created_at)",
+      [there])?
+    let _ = t.run("DELETE FROM copy_deletions WHERE station='' OR NOT " + is_there, [there])?
+    Ok(())
+  }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+}
+
+/// The (workspace, station) pairs something is owed to.
+pub fn copy_deletions_owed(db : sql_db::Db) -> Result[Array[(String, String)], sql_db::SqlError] {
+  if !db.has_schema("table", "copy_deletions")? { return Ok([]) }
+  let out : Array[(String, String)] = []
+  for r in db.all("SELECT DISTINCT ws,station FROM copy_deletions WHERE station<>'' ORDER BY ws,station", [])? { out.push((row_str(r, "ws"), row_str(r, "station"))) }
+  Ok(out)
+}
+
+/// The oldest `most` deletions owed to `station` in `ws`.
+pub fn copy_deletions_for(db : sql_db::Db, ws : String, station : String, most : Int) -> Result[Array[CopyDeletion], sql_db::SqlError] {
+  let out : Array[CopyDeletion] = []
+  for r in db.all("SELECT id,session_key,session_created_at FROM copy_deletions WHERE ws=?1 AND station=?2 ORDER BY id LIMIT ?3",
+    [base_codec::json_str(ws), base_codec::json_str(station), base_codec::json_int(most)])? {
+    out.push(CopyDeletion::{ id: row_i64(r, "id"), key: row_str(r, "session_key"), created: row_i64(r, "session_created_at") })
+  }
+  Ok(out)
+}
+
+/// The rows by which `station` is owed those of `list` now, whatever they were as it was asked.
+pub fn copy_deletions_owed_now(db : sql_db::Db, ws : String, station : String, list : Array[(String, Int64)]) -> Result[Array[Int64], sql_db::SqlError] {
+  let pairs : Array[base_codec::Json] = []
+  for d in list { pairs.push(base_codec::json_arr([base_codec::json_str(d.0), sql_db::int64_to_json(d.1)])) }
+  let out : Array[Int64] = []
+  for r in db.all("SELECT id FROM copy_deletions WHERE ws=?1 AND station=?2 AND (session_key,session_created_at) IN " +
+    "(SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?3))",
+    [base_codec::json_str(ws), base_codec::json_str(station), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(pairs)))])? { out.push(row_i64(r, "id")) }
+  Ok(out)
+}
+
+fn ids_param(ids : Array[Int64]) -> base_codec::Json {
+  let list : Array[base_codec::Json] = []
+  for id in ids { list.push(sql_db::int64_to_json(id)) }
+  base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list)))
+}
+
+/// A station's answer that no copy it keeps has these any more; `had`: one did until now. Every station is asked once
+/// more where it may have handed its copy on in between (above). One being asked at that moment may have looked before
+/// the copy came to it: its row is made anew, so that answer crosses nothing off and it is asked again.
+pub fn copy_deletions_done(db : sql_db::Db, ids : Array[Int64], had : Bool) -> Result[Unit, sql_db::SqlError] {
+  db.tx_err(fn(t) { copy_deletions_done_in_tx(t, ids, had) }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e })
+}
+
+fn copy_deletions_done_in_tx(t : sql_db::Db, ids : Array[Int64], had : Bool) -> Result[Unit, sql_db::SqlError] {
+  let these = ids_param(ids)
+  let all = base_codec::json_int(if had { 1 } else { 0 })
+  let last = match t.first("SELECT max(id) AS id FROM copy_deletions", [])? { Some(r) => sql_db::int64_to_json(row_i64(r, "id")); None => return Ok(()) }
+  // (the deletions every station is asked again)
+  let asked = "(ws,session_key,session_created_at) IN (SELECT ws,session_key,session_created_at FROM copy_deletions " +
+  "WHERE id IN (SELECT value FROM json_each(?1)) AND (?2 OR (tries>0 AND again=0))) "
+  let others = "station<>'' AND id<=?3 AND id NOT IN (SELECT value FROM json_each(?1)) AND " + asked
+  let _ = t.run(
+    "INSERT INTO copy_deletions (ws,station,session_key,session_created_at,again,tries,last_error) " +
+    "SELECT ws,station,session_key,session_created_at,CASE WHEN ?2 THEN 0 ELSE again END,tries,last_error " +
+    "FROM copy_deletions WHERE " + others + "ORDER BY id", [these, all, last])?
+  let _ = t.run("DELETE FROM copy_deletions WHERE station='' AND ?2 AND " + asked, [these, all])?
+  let _ = t.run(
+    "INSERT INTO copy_deletions (ws,session_key,session_created_at,again) " +
+    "SELECT q.ws,q.session_key,q.session_created_at,CASE WHEN ?2 THEN 0 ELSE 1 END " +
+    "FROM copy_deletions q WHERE q.id IN (SELECT value FROM json_each(?1)) AND (?2 OR (q.tries>0 AND q.again=0)) " +
+    "AND NOT EXISTS (SELECT 1 FROM copy_deletions o WHERE o.ws=q.ws AND o.station='' " +
+    "AND o.session_key=q.session_key AND o.session_created_at=q.session_created_at) GROUP BY q.ws,q.session_key,q.session_created_at", [these, all])?
+  let _ = t.run("DELETE FROM copy_deletions WHERE " + others, [these, all, last])?
+  let _ = t.run("DELETE FROM copy_deletions WHERE id IN (SELECT value FROM json_each(?1))", [these])?
+  Ok(())
+}
+
+/// Not deleted there yet (`why`): still owed.
+pub fn copy_deletions_failed(db : sql_db::Db, ids : Array[Int64], why : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = db.run("UPDATE copy_deletions SET tries=tries+1,last_error=?2 WHERE id IN (SELECT value FROM json_each(?1))",
+    [ids_param(ids), base_codec::json_str(if why.length() > 500 { why.slice(0, 500) } else { why })])?
+  Ok(())
+}

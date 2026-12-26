@@ -104,7 +104,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
     const srv = (m.params && m.params.mcpServers || [])[0] || {};
     url = srv.url || url;
     token = ${tokenOf('((srv.headers || []).find((h) => h.name === "Authorization") || {}).value')} || token;
-    if (m.method !== "session/new") return say({ id: m.id, result: {} });
+    if (m.method !== "session/new") return say({ id: m.id, result: { modes: { currentModeId: "default", availableModes: [] } } });
     return say({ id: m.id, result: { sessionId: ${runtime === "acp" ? '"a:/../1"' : `"${runtime}-" + process.pid`}, models: { currentModelId: "m1", availableModels: [{ modelId: "m1" }] } } });
   }
   if (m.method === "session/prompt") {

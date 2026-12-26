@@ -56,3 +56,64 @@ test "a head further on naming a manifest that does not read keeps the copy" {
   debug_assert(!holds_all_kept_with(mine, Comparing::new().held(hrt_held(ahead)), inline_transcripts, unread), "a manifest there that does not read")
   debug_assert(holds_all_kept_with(mine, Comparing::new().held(hrt_held(ahead)), inline_transcripts, read), "one that reads")
 }
+
+test "a copy written anew there and further on holds one written anew here, with a file it names no more" {
+  let file = "1111111111111111111111111111111111111111111111111111111111111111"
+  let named : Map[String, Int64] = Map::new()
+  named.set(file, 1L)
+  let held = fn(h : station_replica::Head) -> station_replica::Held { station_replica::Held::{ ..hrt_held(h), files: [file] } }
+  let mine = held(station_replica::Head::{ ..hrt_head(11L, [("bbbbbbbb", 1L)]), files: named })
+  let anew = fn(to : Int64, run : String, files : Map[String, Int64]) -> station_replica::Held {
+    held(station_replica::Head::{ ..hrt_head(to, [(run, 1L)]), files: files, batches: ["0000000001-00000000" + to.to_string() + "-cccccccc.ndjson.zst"] })
+  }
+  let holds = fn(theirs : station_replica::Held, lists : Lists) -> Bool {
+    let mut tf = inline_transcripts
+    holds_all_kept_with(mine, Comparing::new().held(theirs), tf, tf, lists=lists)
+  }
+  debug_assert(holds(anew(12L, "bbbbbbbb", Map::new()), Lists::Done), "its station took the file out since")
+  debug_assert(!holds(anew(11L, "bbbbbbbb", Map::new()), Lists::Done), "one at the same point names it")
+  debug_assert(holds(anew(11L, "bbbbbbbb", named), Lists::Done), "the same")
+  debug_assert(!holds(anew(11L, "aaaaaaaa", named), Lists::Done), "another run at the same point")
+  debug_assert(!holds(anew(12L, "aaaaaaaa", named), Lists::Done), "another run further on")
+  debug_assert(!holds(anew(10L, "bbbbbbbb", named), Lists::Done), "an older one")
+}
+
+test "a head further on holds the copy whatever this one names besides once chats were deleted, as long as all it names itself is there" {
+  let (file, more, run) = (rw3_str_repeat("1", 64), rw3_str_repeat("2", 64), rw3_str_repeat("3", 64))
+  let of = fn(names : Array[String]) -> Map[String, Int64] { let m : Map[String, Int64] = Map::new(); for n in names { m.set(n, 1L) }; m }
+  let held = fn(h : station_replica::Head, files : Array[String]) -> station_replica::Held { station_replica::Held::{ ..hrt_held(h), files: files } }
+  let old = station_replica::Head::{ ..hrt_head(11L, [("bbbbbbbb", 1L)]), files: of([file]), light_files: Some(of([more])), transcript_files: Some(of([run])) }
+  let on = station_replica::Head::{ ..hrt_head(12L, [("bbbbbbbb", 1L)]), batches: ["0000000001-0000000012-cccccccc.ndjson.zst"], light_files: Some(of([])), transcript_files: Some(of([])) }
+  let given = fn(theirs : station_replica::Held, lists : Lists) -> Bool { holds_all_kept_with(held(old, [file, more, run]), Comparing::new().held(theirs), inline_transcripts, inline_transcripts, lists=lists) }
+  let holds = fn(theirs : station_replica::Held) -> Bool { given(theirs, Lists::Done) }
+  debug_assert(holds(held(on, [])), "let go by its station since")
+  // (its files and thumbnails gone there, all its batches there)
+  let near = station_replica::Head::{ ..on, batches: old.batches }
+  debug_assert(given(held(near, []), Lists::Done), "let go")
+  debug_assert(!given(held(near, []), Lists::Owing(true)) && !given(held(near, []), Lists::Owing(false)), "not while one of them is not written anew yet")
+  debug_assert(!given(held(near, []), Lists::Clean), "nothing was ever deleted: a file not there keeps this one")
+  debug_assert(!given(held(near, []), Lists::Before), "one from before the lists: the same")
+  let part = station_replica::Head::{ ..old, partial: true }
+  let part_given = fn(there : station_replica::Head) -> Bool { holds_all_kept_with(held(part, [file, more, run]), Comparing::new().held(held(there, [])), inline_transcripts, inline_transcripts, lists=Lists::Done) }
+  debug_assert(part_given(near) && !part_given(on), "one not whole here goes for a whole one that has its batches")
+  debug_assert(!part_given(station_replica::Head::{ ..near, partial: true }), "neither whole: the files here are looked for")
+  debug_assert(!given(held(station_replica::Head::{ ..near, partial: true }, []), Lists::Done), "those there, itself not whole")
+  debug_assert(!given(held(station_replica::Head::{ ..near, runs: hrt_head(12L, [("aaaaaaaa", 1L)]).runs }, []), Lists::Done), "those there, of another run")
+  let none = Comparing::new()
+  let went = fn(mine : station_replica::Held) -> Bool { all_gone_on(mine, inline_transcripts, none.held(held(near, [])), none, Lists::Done) }
+  debug_assert(went(held(old, [file, more, run])), "gone on there")
+  debug_assert(!went(station_replica::Held::{ ..held(old, [file, more, run]), has_unverified_head: true }), "a head here that does not read")
+  debug_assert(!holds(held(station_replica::Head::{ ..on, files: of([file]) }, [])), "a file it names is not there")
+  debug_assert(!holds(held(station_replica::Head::{ ..on, light_files: Some(of([more])) }, [])), "a thumbnail it names is not there")
+  debug_assert(!holds(held(station_replica::Head::{ ..on, transcript_files: Some(of([run])) }, [])), "a transcript it names is not there")
+  debug_assert(!holds(held(station_replica::Head::{ ..on, light_files: None }, [])), "it says nothing of thumbnails")
+  debug_assert(!holds(held(station_replica::Head::{ ..on, transcript_files: None }, [])), "it says nothing of transcripts")
+  debug_assert(!holds(held(station_replica::Head::{ ..on, partial: true }, [])), "not whole yet")
+  debug_assert(!holds(held(station_replica::Head::{ ..on, runs: hrt_head(12L, [("aaaaaaaa", 1L)]).runs }, [])), "another run")
+  let gone = hrt_held(on)
+  debug_assert(!holds(station_replica::Held::{ ..gone, gens: [station_replica::Holding::{ ..gone.gens[0], batches: [] }] }), "a batch it names is not there")
+  // (one more generation here, no head of it yet: its files are looked for)
+  let two = held(old, [file, more, run])
+  two.gens.push(station_replica::Holding::{ gen: "2-00000002", head: None, batches: [] })
+  debug_assert(!went(two), "a newer one still coming here")
+}

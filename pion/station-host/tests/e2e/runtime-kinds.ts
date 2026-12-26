@@ -7,9 +7,10 @@ const source = readFileSync(new URL("../../../station-main/packages/station_driv
 const bodyOf = (fn: string) => {
   const at = source.indexOf(`pub fn ${fn}(`);
   assert.ok(at >= 0, `types.pion has no ${fn}`);
-  const end = source.indexOf("\n}\n", at);
-  assert.ok(end > at, `types.pion's ${fn} has no end`);
-  return source.slice(at, end);
+  // (a checkout may write its lines' ends as Windows does, and the last function may end the file)
+  const body = /^.*?\r?\n\}(?:\r?\n|$)/s.exec(source.slice(at));
+  assert.ok(body, `types.pion's ${fn} has no end`);
+  return body[0];
 };
 const names = new Map([...bodyOf("runtime_kind_to_str").matchAll(/RuntimeKind::(\w+) => "([^"]+)"/g)].map((m) => [m[1]!, m[2]!]));
 

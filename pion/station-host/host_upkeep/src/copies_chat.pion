@@ -472,6 +472,14 @@ fn ChatReads::keep(self : ChatReads, key : String, text : String) -> Unit {
   })
 }
 
+// The readings done let go: a copy was written anew without chats deleted since (`copies_deleted.pion`).
+fn ChatReads::forget(self : ChatReads) -> Unit {
+  self.done.with_lock(fn(m) {
+    m.clear()
+    self.order.with_lock(fn(o) { o.clear() })
+  })
+}
+
 // The program a reading runs in: the reader a run names, else this program, which links the same builders
 // (host_main `commands.pion` `run_replica_builder`).
 fn chat_program(w : World) -> String {
@@ -487,6 +495,59 @@ enum ChatReadError {
   Cancelled
   TimedOut(Int64)
   Failed(String, Int64)
+}
+
+// Why a builder said no line: the station stops, its time is over, or it failed.
+enum BuilderEnd {
+  Called
+  Late
+  Broke(String)
+}
+
+// The one line a builder run in a process of its own says, killed at once on `stop` or past `timeout_ms`.
+fn builder_said(w : World, argv : Array[String], stop : host_runtime::CancelToken, timeout_ms : Int64, now_ms : () -> Int64) -> Result[String, BuilderEnd] {
+  let line : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  let reason = AtomicInt::new(0)
+  let started = now_ms()
+  let ran = host_runtime::with_child(w, argv, proc::spawn_options(), fn(child : proc::Child) -> Result[Unit, String] {
+    proc::child_close_stdin(w, child)
+    let out = StringBuilder()
+    while true {
+      if host_runtime::cancelled(stop) {
+        reason.store(1)
+        return Err("called off")
+      }
+      let elapsed = now_ms() - started
+      if elapsed >= timeout_ms {
+        reason.store(2)
+        return Err("took too long")
+      }
+      let left = timeout_ms - elapsed
+      let step = if left > 50L { 50 } else if left > 0L { left.to_int() } else { 1 }
+      let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
+      match proc::child_read_stdout_timeout(w, child, 65536, step)? {
+        Data(b) => {
+          out.write_string(b.to_string())
+          let text = out.to_string()
+          let nl = text.index_of("\n")
+          if nl >= 0 { line.with_lock(fn(m) { m.set("line", text.slice(0, nl)) }); return Ok(()) }
+        }
+        Timeout => ()
+        Eof => { line.with_lock(fn(m) { m.set("line", out.to_string()) }); return Ok(()) }
+      }
+    }
+    Ok(())
+  })
+  match ran {
+    Ok(_) => {
+      let said = line.with_lock(fn(m) {
+        let said = m.get("line").unwrap_or("")
+        said
+      })
+      Ok(said)
+    }
+    Err(e) => Err(match reason.load() { 1 => Called; 2 => Late; _ => Broke(e) })
+  }
 }
 
 // One reading (chat.ts `readChatSoon`): the chat as the program says it, its JSON and duration;
@@ -505,55 +566,18 @@ fn read_chat_copy(
   let _ = station_sys::mkdir_p(data + "/replica")
   let work = data + "/replica/chat-" + random_hex(6) + ".db"
   let argv = [chat_program(w), "--builder", "replica-chat", "--dir", dir, "--work", work, "--thread", thread.to_string(), "--entries", CHAT_ENTRIES.to_string(), "--text", CHAT_TEXT.to_string(), "--bytes", CHAT_BYTES.to_string(), "--sep", "/", "--shell-dir", data + "/shell"]
-  let line : Mutex[Map[String, String]] = Mutex::new(Map::new())
-  let reason = AtomicInt::new(0)
   let started = now_ms()
   on_spawn()
-  let ran = host_runtime::with_child(w, argv, proc::spawn_options(), fn(child : proc::Child) -> Result[Unit, String] {
-    proc::child_close_stdin(w, child)
-    let out = StringBuilder()
-    while true {
-      if host_runtime::cancelled(stop) {
-        reason.store(1)
-        return Err("called off")
-      }
-      let elapsed = now_ms() - started
-      if elapsed >= timeout_ms {
-        reason.store(2)
-        return Err("the chat's reading took too long")
-      }
-      let left = timeout_ms - elapsed
-      let step = if left > 50L { 50 } else if left > 0L { left.to_int() } else { 1 }
-      let _ = proc::child_read_stderr_timeout(w, child, 65536, 0)
-      match proc::child_read_stdout_timeout(w, child, 65536, step)? {
-        Data(b) => {
-          out.write_string(b.to_string())
-          let text = out.to_string()
-          let nl = text.index_of("\n")
-          if nl >= 0 { line.with_lock(fn(m) { m.set("line", text.slice(0, nl)) }); return Ok(()) }
-        }
-        Timeout => ()
-        Eof => { line.with_lock(fn(m) { m.set("line", out.to_string()) }); return Ok(()) }
-      }
-    }
-    Ok(())
-  })
+  let ran = builder_said(w, argv, stop, timeout_ms, now_ms)
   let elapsed_ms = now_ms() - started
   let _ = station_sys::unlink(work)
   for s in ["-wal", "-shm", "-journal"] { let _ = station_sys::unlink(work + s) }
-  match ran {
-    Ok(_) => ()
-    Err(e) => {
-      let why = reason.load()
-      if why == 1 { return Err(ChatReadError::Cancelled) }
-      if why == 2 { return Err(ChatReadError::TimedOut(elapsed_ms)) }
-      return Err(ChatReadError::Failed(e, elapsed_ms))
-    }
+  let said = match ran {
+    Ok(line) => line
+    Err(Called) => return Err(ChatReadError::Cancelled)
+    Err(Late) => return Err(ChatReadError::TimedOut(elapsed_ms))
+    Err(Broke(e)) => return Err(ChatReadError::Failed(e, elapsed_ms))
   }
-  let said = line.with_lock(fn(m) {
-    let said = m.get("line").unwrap_or("")
-    said
-  })
   match base_codec::json_parse(said) {
     // (its reading as the program wrote it, byte for byte)
     Ok(j) => match base_codec::json_get(j, "chat") {

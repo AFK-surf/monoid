@@ -152,9 +152,9 @@ test "system settlement: a password answer resolves only its own card before the
   let st = ch_st("st1")
   let view = mis_parse("{\"decision\":{\"seq\":7},\"asks\":[{\"seq\":7},{\"seq\":8}],\"messages\":[{\"seq\":7,\"asked\":true,\"decision\":{\"resolved\":false},\"card\":{\"passwordAsk\":{\"request\":\"r1\",\"status\":\"pending\"}}}]}")
   core.station_memory_told(st, "password-request", mis_parse("{\"id\":\"r1\",\"status\":\"denied\"}"))
-  let shown = core.with_password_cards(view, st)
+  let shown = st_view_json(core.with_password_cards(st_view_of(view), st))
   let text = base_codec::json_stringify(shown)
   mis_must(text.contains("\"status\":\"denied\"") && text.contains("\"resolved\":true") && !text.contains("\"asked\"") &&
-    text.contains("\"asks\":[{\"seq\":8}]") && base_codec::json_get(shown, "decision").is_none(), text)
+    text.contains("\"asks\":[{\"seq\":8,\"card\":false,\"mine\":false,\"text\":\"\"}]") && base_codec::json_get(shown, "decision").is_none(), text)
   core.stop()
 }

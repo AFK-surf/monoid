@@ -323,7 +323,7 @@ fn ConnectsDoor::take(self : ConnectsDoor, w : World, s : Scope, engine : Sessio
     let res = if call.method == "PUT" {
       db.run("INSERT OR IGNORE INTO identities (viewer, slack_user, at) VALUES (?1, ?2, ?3)",[base_codec::json_str(viewer.email),base_codec::json_str(user),sql_db::int64_to_json(clock_now_ms(w))])
     } else {
-      db.run("DELETE FROM identities WHERE lower(viewer) = lower(?1) AND slack_user = ?2",[base_codec::json_str(viewer.email),base_codec::json_str(user)])
+      unclaim_platform_user(db, viewer.email, user, viewer_sub=viewer.sub)
     }
     return match res {
       Ok(_) => {

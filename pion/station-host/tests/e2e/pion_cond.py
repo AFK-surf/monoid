@@ -229,6 +229,8 @@ class Scope:
     bool_vars: dict[str, str] = field(default_factory=dict)
     predicates: dict[str, tuple[list[str], str]] = field(default_factory=dict)
     path_prefix: str = ""
+    # A condition that means one method whatever its words (`changed.is_none()`: no list a POST says it holds).
+    method_atoms: dict[str, str] = field(default_factory=dict)
 
 
 _STR = r'"((?:\\.|[^"\\])*)"'
@@ -254,6 +256,8 @@ def atom_cons(atom: str, neg: bool, scope: Scope, depth: int = 0) -> list[Cons] 
     """The constraints an atom (negated or not) puts: a list (a disjunction, for an inlined helper), [Cons()] when it
     says nothing known, [] when it cannot hold."""
     a = atom.strip()
+    if a in scope.method_atoms:
+        return [Cons()] if neg else [Cons(methods=frozenset({scope.method_atoms[a]}))]
     m = _ATOM_METHOD.match(a)
     if m:
         eq = (m.group(1) == "==") != neg

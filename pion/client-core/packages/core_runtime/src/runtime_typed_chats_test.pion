@@ -1,4 +1,4 @@
-// A `chats` list the runtime answers, handed typed on the bus (`bus_out.pion` `emit_typed`) where the app asked for it
+// A `chats` list the runtime answers, handed typed on the bus (`CoreEvent::View`) where the app asked for it
 // so (`core_bus::enable(typed=true)`): every value of it whole and typed, never JSON nor a keyed change; each row read
 // again only where it changed; told nothing new, nothing goes; its keep and have answered as before (`same`); an error
 // goes as ever and what went typed before it is forgotten; and with typed views off, or for an id the bus never carries,

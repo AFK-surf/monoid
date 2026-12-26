@@ -173,7 +173,7 @@ test "chat projection skips only a proved first miss and keeps moved thread IDs"
   let _ = wpk_ok(store::put_moved(db, "ws/b", "parent-0", Some(store::MovedTo::{ station: CO_ST, thread: Some(70), there: Some(7), at: Some(1L), came: false })), "moved")
   let _ = core.resolve_consistent_chat_target_with_miss("ws/b", Some(70), None, Some(misses))
   cd_must(misses.length() == 0, "move is not a miss")
-  let v = wpk_ok(views::project_chat_by_params(db, "ws/b", Some(70), None, false, "", 0L), "project moved")
+  let v = st_view_json(wpk_ok(views::project_chat_by_params(db, "ws/b", Some(70), None, false, "", 0L), "project moved"))
   let thread = base_codec::json_get(v, "thread").unwrap_or(base_codec::json_null())
   cd_must(base_codec::json_stringify(base_codec::json_get(thread, "id").unwrap_or(base_codec::json_null())) == "70", "origin thread")
   sh.dispose()

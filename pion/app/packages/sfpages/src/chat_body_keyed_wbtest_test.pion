@@ -34,18 +34,74 @@ fn keyed_of(chat : codec::Json) -> signals::KeyedList[String, codec::Json] {
 
 ///|
 /// Chat value `chat`'s messages handed typed, by the same keys (keyed_key's), as a subscription keeps them
-/// (@core.Sub::typed_messages): each read on the core's thread (core_bus::typed_chat_msg), read into JSON as it is read.
+/// (@core.Sub::typed_messages): decoded as `core_bus::TypedChatMessage` via `core_bus::view_read`.
 fn typed_messages_of(chat : codec::Json) -> sfbase::ChatMessages {
-  sfbase::chat_typed_decode.v = core::bus_json_to_codec
-  sfbase::chat_typed_decode_prev.v = core::bus_json_to_codec_prev
-  let list : signals::KeyedList[String, core_bus::TypedChatMsg] = signals::keyed_list()
+  let list : signals::KeyedList[String, core_bus::TypedChatMessage] = signals::keyed_list()
   let keys : Array[String] = []
-  let vals : collections::OrderedMap[String, core_bus::TypedChatMsg] = collections::ordered_map_new()
-  for m in settings::items(Some(chat), "messages") {
-    guard base_codec::json_parse(m.stringify()) is base_codec::JsonParseResult::Ok(b) else { panic("not JSON") }
-    let k = keyed_key(m)
+  let vals : collections::OrderedMap[String, core_bus::TypedChatMessage] = collections::ordered_map_new()
+  guard core_bus::view_read("chat", chat.stringify()) is Some(core_bus::TypedView::Chat(snap)) else {
+    // Normalize sparse fixture messages into valid TypedChatMessage JSON.
+    let items = settings::items(Some(chat), "messages")
+    for m in items {
+      let mut o = match m {
+        codec::Json::Object(fs) => fs.copy()
+        _ => collections::ordered_map_new()
+      }
+      if !collections::ordered_map_contains_mapkey(o, "seq") { o.set("seq", codec::Json::Number(0.0, Option::None)) }
+      if !collections::ordered_map_contains_mapkey(o, "thread") { o.set("thread", codec::Json::Number(1.0, Option::None)) }
+      if !collections::ordered_map_contains_mapkey(o, "ts") { o.set("ts", codec::Json::String("")) }
+      if !collections::ordered_map_contains_mapkey(o, "authorKind") { o.set("authorKind", codec::Json::String("agent")) }
+      if !collections::ordered_map_contains_mapkey(o, "author") { o.set("author", codec::Json::String("")) }
+      if !collections::ordered_map_contains_mapkey(o, "text") { o.set("text", codec::Json::String("")) }
+      if !collections::ordered_map_contains_mapkey(o, "attachments") { o.set("attachments", codec::Json::Array([])) }
+      if !collections::ordered_map_contains_mapkey(o, "quotes") { o.set("quotes", codec::Json::Array([])) }
+      if !collections::ordered_map_contains_mapkey(o, "createdAt") { o.set("createdAt", codec::Json::Number(0.0, Option::None)) }
+      if !collections::ordered_map_contains_mapkey(o, "mine") { o.set("mine", codec::Json::False) }
+      if !collections::ordered_map_contains_mapkey(o, "system") { o.set("system", codec::Json::False) }
+      match collections::ordered_map_get_mapkey(o, "by") {
+        Some(codec::Json::Object(bm)) => {
+          let b2 = bm.copy()
+          if !collections::ordered_map_contains_mapkey(b2, "name") { b2.set("name", codec::Json::String("")) }
+          o.set("by", codec::Json::Object(b2))
+        }
+        _ => o.set("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(""))])))
+      }
+      if collections::ordered_map_get_mapkey(o, "notice") is Some(codec::Json::Object(nm)) {
+        let n2 = nm.copy()
+        if !collections::ordered_map_contains_mapkey(n2, "failed") { n2.set("failed", codec::Json::False) }
+        if !collections::ordered_map_contains_mapkey(n2, "words") { n2.set("words", codec::Json::String("")) }
+        o.set("notice", codec::Json::Object(n2))
+      }
+      if collections::ordered_map_get_mapkey(o, "elsewhere") is Some(codec::Json::Array(es)) {
+        let e2 : Array[codec::Json] = []
+        for e in es {
+          match e {
+            codec::Json::Object(em) => {
+              let em2 = em.copy()
+              if !collections::ordered_map_contains_mapkey(em2, "after") { em2.set("after", codec::Json::Number(0.0, Option::None)) }
+              if !collections::ordered_map_contains_mapkey(em2, "createdAt") { em2.set("createdAt", codec::Json::Number(0.0, Option::None)) }
+              if !collections::ordered_map_contains_mapkey(em2, "by") { em2.set("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String(""))]))) }
+              e2.push(codec::Json::Object(em2))
+            }
+            _ => e2.push(e)
+          }
+        }
+        o.set("elsewhere", codec::Json::Array(e2))
+      }
+      if !collections::ordered_map_contains_mapkey(o, "waiting") { o.set("waiting", codec::Json::False) }
+      let wrapped = "{\"title\":\"\",\"me\":{},\"thread\":{\"id\":1,\"surface\":\"chat\",\"unread\":0},\"people\":[],\"agents\":[],\"messages\":[" + codec::Json::Object(o).stringify() + "],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false,\"opened\":[]}"
+      guard core_bus::view_read("chat", wrapped) is Some(core_bus::TypedView::Chat(s)) else { panic("invalid typed chat msg fixture: " + wrapped) }
+      let k = keyed_key(m)
+      keys.push(k)
+      vals.set(k, s.messages.items[0])
+    }
+    list.reset(keys, vals)
+    return sfbase::chat_messages_typed_of(signals::keyed_list(), list)
+  }
+  for m in snap.messages.items {
+    let k = core::typed_msg_key(m)
     keys.push(k)
-    vals.set(k, core_bus::typed_chat_msg(b))
+    vals.set(k, m)
   }
   list.reset(keys, vals)
   sfbase::chat_messages_typed_of(signals::keyed_list(), list)
@@ -171,7 +227,7 @@ test "a chat's rows by key are its rows made whole" {
       (match long_of(8, collections::ordered_map_new()) { Ok(x) => x, Err(e) => panic((e).to_string()) })
       let row = fn(n : Int) -> codec::Json { codec::Json::Array([codec::Json::String("tr"), codec::Json::Array([codec::Json::Array([codec::Json::String("td"), codec::Json::Array([codec::Json::String("格\{n}")])])])]) }
       (match long_of(6, ({ let pairs : Array[(String, codec::Json)] = [("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("表前")])]), codec::Json::Array([codec::Json::String("table"), codec::Json::Array(collections::arr_makei(9, row))])]))]; collections::ordered_map_from_array(pairs) })) { Ok(x) => x, Err(e) => panic((e).to_string()) })
-      (match long_of(10, ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("vault")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("钥匙"))])))])))]; collections::ordered_map_from_array(pairs) })) { Ok(x) => x, Err(e) => panic((e).to_string()) })
+      (match long_of(10, ({ let pairs : Array[(String, codec::Json)] = [("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("vault")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("钥匙")), ("reason", codec::Json::String("")), ("mode", codec::Json::String("env")), ("hosts", codec::Json::Array([]))])))])))]; collections::ordered_map_from_array(pairs) })) { Ok(x) => x, Err(e) => panic((e).to_string()) })
       (match long_of(4, ({ let pairs : Array[(String, codec::Json)] = [("system", codec::Json::True)]; collections::ordered_map_from_array(pairs) })) { Ok(x) => x, Err(e) => panic((e).to_string()) })
       let base = keyed_with(chat, ({ let pairs : Array[(String, codec::Json)] = [("messages", codec::Json::Array(ms))]; collections::ordered_map_from_array(pairs) }))
       // (those in slices in it, and those not: a key each all the same)

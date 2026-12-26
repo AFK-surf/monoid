@@ -177,7 +177,7 @@ function made(name: string): boolean {
   const root = fileURLToPath(new URL("../../../../", import.meta.url));
   const q = name.replace(/[^A-Za-z0-9_]/g, "");
   try {
-    execFileSync("git", ["grep", "-q", "-E", `CREATE TABLE (IF NOT EXISTS )?"?${q}\\b`, "--", "station/src", "pion/station", "pion/station-main", "pion/station-host"], { cwd: root });
+    execFileSync("git", ["grep", "-q", "-E", `CREATE TABLE (IF NOT EXISTS )?"?${q}\\b`, "--", "station/src", "station/test/support/store", "pion/station", "pion/station-main", "pion/station-host"], { cwd: root });
     return true;
   } catch {
     return false;

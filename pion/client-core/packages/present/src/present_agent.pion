@@ -5,7 +5,9 @@
 // words, `decorate` of the `chat` topic, then `ChatAgent`'s shapes).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
+import "views"
 
 /// `find`: the item of a list whose `id` is `id` (`equal`), none where `id` is none.
 fn pa_find(list : base_codec::Json, id : Option[base_codec::Json]) -> base_codec::Json {
@@ -238,6 +240,14 @@ fn chat_agent_attention_of(part : base_codec::Json, session : base_codec::Json, 
 pub fn chat_agent_attention(overview : base_codec::Json, raw : base_codec::Json, connect : Option[String], c : PresentClock, attention_now : Int64) -> base_codec::Json {
   let (session, part, own) = chat_agent_part(overview, raw, connect)
   chat_agent_attention_of(part, session, own, c, Some(attention_now))
+}
+
+/// Typed variant of `chat_agent_attention`.
+pub fn chat_agent_attention_typed(overview : base_codec::Json, raw : base_codec::Json, connect : Option[String], c : PresentClock, attention_now : Int64) -> core_bus::Rows[core_bus::TypedAttention] {
+  match chat_agent_attention(overview, raw, connect, c, attention_now) {
+    base_codec::Json::Arr(xs) => views::tv_decode_rows(xs)
+    _ => core_bus::Rows::of([])
+  }
 }
 
 /// `data.ts` `overviewProfile`: of an overview's profiles, the one whose id is `id` (as SQLite takes it of an object

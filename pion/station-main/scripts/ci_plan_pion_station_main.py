@@ -194,6 +194,7 @@ HOST_UNIT_TESTS_EXACT = frozenset({
 
 HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
+    "pion/station-host/tests/e2e/hermes-conversation-gone.test.ts",
     "pion/station-host/tests/e2e/cmft-handover-mcp.test.ts",
     "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
     "pion/station-host/tests/e2e/cross-engine-move.test.ts",
@@ -210,6 +211,8 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
 
 HOST_ROWS_PARITY_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
+    "pion/station-host/tests/e2e/member-routes-by-node.json",
+    "pion/station-host/tests/e2e/member-routes-pion-only.json",
     "pion/station-host/tests/e2e/rows-parity.test.ts",
     "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
 })
@@ -241,7 +244,6 @@ CORE_E2E_EXACT = frozenset({
     "pion/station-host/tests/e2e/core-station.test.ts",
     "pion/station-host/tests/e2e/core-local.test.ts",
     "pion/station-host/tests/e2e/core-station-harness.ts",
-    "pion/client-core/test/fb241-core-node-e2e.test.mjs",
     "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
     "pion/client-core/pion.toml",
     "pion/client-core/pion.lock",
@@ -285,6 +287,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/connect-peer-rpcs.test.ts",
     "pion/station-host/tests/e2e/connects-relay.test.ts",
     "pion/station-host/tests/e2e/connects-routes.test.ts",
+    "pion/station-host/tests/e2e/copies-deleted-chats.test.ts",
     "pion/station-host/tests/e2e/copies-handoff.test.ts",
     "pion/station-host/tests/e2e/copies-named-data.test.ts",
     "pion/station-host/tests/e2e/dirsync-legacy-v1.test.ts",

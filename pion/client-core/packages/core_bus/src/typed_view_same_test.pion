@@ -6,15 +6,21 @@ test "typed views compare by their kind's own same, never across kinds" {
     }) }
     TypedView::Notices(TypedNoticesView::{ items: Rows::of(out) })
   }
-  let letters = fn(t : String) { TypedView::ChatLetters(typed_chat_letters_from_base(vi_base(t))) }
+  let letters = fn(text : String) {
+    let m = tch_sample_msg(1L, text)
+    TypedView::ChatLetters(TypedChatLettersView::{
+      title: "",
+      chats: Rows::of([TypedLetterChat::{ key: "k", title: "", link: None, last: "", last_active_at: 0L, time: None, letters: Rows::of([m]) }]),
+      whole: true,
+    })
+  }
   let a = notices(["T"])
   if !typed_view_same(a, notices(["T"])) { panic("same notices") }
   if typed_view_same(a, notices(["U"])) { panic("other notices") }
-  let l = letters("{\"chats\":[{\"key\":\"k\",\"letters\":[{\"text\":\"x\"}]}]}")
-  if !typed_view_same(l, letters("{\"chats\":[{\"key\":\"k\",\"letters\":[{\"text\":\"x\"}]}]}")) { panic("same letters") }
-  if typed_view_same(l, letters("{\"chats\":[{\"key\":\"k\",\"letters\":[{\"text\":\"y\"}]}]}")) { panic("other letters") }
-  // (two kinds that say nothing are still not the same)
-  if typed_view_same(notices([]), letters("{}")) || typed_view_same(letters("{}"), notices([])) { panic("across kinds") }
+  let l = letters("x")
+  if !typed_view_same(l, letters("x")) { panic("same letters") }
+  if typed_view_same(l, letters("y")) { panic("other letters") }
+  if typed_view_same(notices([]), letters("x")) || typed_view_same(letters("x"), notices([])) { panic("across kinds") }
 }
 
 test "bus json == is bus_json_equal" {

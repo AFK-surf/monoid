@@ -538,6 +538,16 @@ pub fn kept_drop(root : String, ws : String, origin : String, gen : String, batc
     if station_replica::is_batch(b) && !named.contains(b) { gone_under(root, base + "/" + gen + "/log/" + b) }
   }
   if files.length() == 0 { return Ok(()) }
+  let live = kept_files_named(root, ws, origin, gen, allow_current_gen_transcripts=allow_current_gen_transcripts)?
+  for f in files {
+    if station_replica::is_hash(f) && !live.contains(f) { gone_under(root, base + "/files/" + f) }
+  }
+  Ok(())
+}
+
+// Every file a head of `origin`'s copy names, its manifest's parts too.
+fn kept_files_named(root : String, ws : String, origin : String, gen : String, allow_current_gen_transcripts~ : Bool = false) -> Result[Map[String,Bool], String] {
+  let base = ws + "/" + origin
   let live : Map[String,Bool] = Map::new()
   for g in names_strict(root, base)? {
     if !station_replica::is_gen(g) { continue }
@@ -555,10 +565,7 @@ pub fn kept_drop(root : String, ws : String, origin : String, gen : String, batc
       Err(e) => return Err("corrupted transcript manifest: " + e)
     }
   }
-  for f in files {
-    if station_replica::is_hash(f) && !live.contains(f) { gone_under(root, base + "/files/" + f) }
-  }
-  Ok(())
+  Ok(live)
 }
 
 // A batch, a head (`gen` its generation) or a file (`gen` empty) kept here, whole; None where it is not.

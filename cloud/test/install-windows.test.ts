@@ -420,6 +420,53 @@ test("what the installer and the uninstaller stop is every program a Windows rel
   ]);
 });
 
+test("the Windows installer searches no modules for its cmdlets or for a program not on PATH", { skip: !powershell && "no PowerShell" }, async () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  const load = script.match(/^'Microsoft\.PowerShell\.Management'.* \| ForEach-Object .*$/m)![0];
+  const find = script.match(/^function FindProgram\(.*$/m)![0];
+  // Loaded before the first cmdlet, and every program looked for by FindProgram.
+  assert.ok(script.indexOf(load) < script.indexOf("Remove-Item"));
+  assert.equal(script.match(/^(?!\s*#).*Get-Command/gm), null);
+  const dir = mkdtempSync(join(tmpdir(), "install-modules-"));
+  try {
+    // A module of the machine with a command of that name: found by who looks through the modules. And one that throws.
+    for (const [name, body] of [["Probe.Found", "function stillfail-probe { }"], ["Probe.Broken", "throw 'broken'"]]) {
+      mkdirSync(join(dir, name!));
+      writeFileSync(join(dir, name!, `${name}.psm1`), `${body}\n`);
+    }
+    // Programs on PATH, as npm's shims are.
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "probe-cmd.cmd"), "@exit /b 0\r\n");
+    writeFileSync(join(bin, "probe-ps1.ps1"), "exit 0\n");
+    const file = join(dir, "run.ps1");
+    writeFileSync(file, "\ufeff" + [
+      "$ErrorActionPreference = 'Stop'",
+      // (no cmdlet before the load, nor between it and what it loaded: one would load its own module)
+      "$env:PATH = [IO.Path]::Combine($env:TEST_DIR, 'bin') + [IO.Path]::PathSeparator + $env:PATH",
+      "$env:PSModulePath = $env:TEST_DIR + [IO.Path]::PathSeparator + $env:PSModulePath",
+      load.replace("'Microsoft.PowerShell.Management'", "'Probe.NotThere', 'Probe.Broken', 'Microsoft.PowerShell.Management'"),
+      "'loaded ' + [bool](Get-Module Microsoft.PowerShell.Management) + ' ' + [bool](Get-Module Microsoft.PowerShell.Utility)",
+      find,
+      // (from here on the machine's modules are these two alone: Get-Command below takes no scan of the rest)
+      "$env:PSModulePath = $env:TEST_DIR",
+      "'cmd ' + (Split-Path -Leaf (FindProgram probe-cmd.cmd).Source)",
+      "'ps1 ' + (Split-Path -Leaf (FindProgram probe-ps1).Source)",
+      "Set-Alias probe-alias probe-ps1",
+      "'alias ' + (FindProgram probe-alias).Name",
+      "if ($IsWindows -ne $false) { 'bare ' + (Split-Path -Leaf (FindProgram probe-cmd).Source) }",
+      "'program ' + [bool](& { Set-StrictMode -Version Latest; FindProgram stillfail-probe })",
+      "'module ' + [bool](Get-Command stillfail-probe -ErrorAction SilentlyContinue)",
+    ].join("\n"));
+    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], { env: { ...process.env, TEST_DIR: dir } });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    assert.equal(ran.stderr, "");
+    assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ["loaded True True", "cmd probe-cmd.cmd", "ps1 probe-ps1.ps1", "alias probe-alias", ...(process.platform === "win32" ? ["bare probe-cmd.cmd"] : []), "program False", "module True"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the Windows installer checks for Git Bash and warns before and after install when missing (FB-54, FB-143)", () => {
   for (const lang of ["zh", "en"] as const) {
     const script = windowsInstallScript("https://ember.test", "stable", lang);
@@ -427,7 +474,7 @@ test("the Windows installer checks for Git Bash and warns before and after insta
     assert.match(script, /CLAUDE_CODE_GIT_BASH_PATH/);
     assert.match(script, /Git\\bin\\sh\.exe/);
     assert.match(script, /git-scm\.com\/download\/win/);
-    assert.match(script, /Get-Command winget/);
+    assert.match(script, /FindProgram winget/);
     assert.match(script, /winget install --id Git\.Git -e --source winget/);
     // Pre-install reminder runs before download, skipped on handoff and silent self-updates (STILLFAIL_RELEASE_SHA256).
     const preIdx = script.indexOf("if (-not $env:STILLFAIL_INSTALLER_HANDED -and -not $env:STILLFAIL_RELEASE_SHA256 -and -not (Test-GitBash))");
@@ -513,7 +560,7 @@ test("the stillfail command the installer writes runs the release under a home w
     const script = windowsInstallScript("https://ember.test");
     const fn = (name: string) => script.match(new RegExp(`^function ${name}\\(.*?^}$`, "ms"))![0];
     const file = join(dir, "write.ps1");
-    writeFileSync(file, "﻿" + ["function Fail([string]$t) { throw $t }", fn("CmdPath"), fn("WriteCmd"),
+    writeFileSync(file, "﻿" + [loadCmdlets, "function Fail([string]$t) { throw $t }", "$product = 'stillfail'", fn("CmdPath"), fn("WriteCmd"),
       `WriteCmd (Join-Path $env:TEST_DIR 'stillfail.cmd') (Join-Path $env:USERPROFILE '.stillfail\\app\\bin\\stillfail.cmd')`].join("\n"));
     const env = { ...process.env, USERPROFILE: home, TEST_DIR: dir };
     const wrote = await runPs("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { env });
@@ -1124,6 +1171,27 @@ test("Windows Download resumes mid-body 200/206 disconnects in parallel and sing
   assert.ok(reqs <= 6, `expected bounded attempts, got ${reqs}`);
 });
 
+test("the Windows installer renames what it just filled again when a program there is still open", { skip: !powershell && "no PowerShell" }, async () => {
+  for (const script of [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")]) {
+    const fn = /^function MoveNew[\s\S]*?^\}$/m.exec(script)![0];
+    const result = await runSharedPs(powershell!, { command: `
+$ErrorActionPreference = 'Stop'
+${fn}
+$script:now = [DateTime]'2026-01-01'; $script:tries = 0; $script:open = 3; $script:there = @('a.part')
+function Get-Date { $script:now }
+function Start-Sleep { param([int]$Milliseconds) $script:now = $script:now.AddMilliseconds($Milliseconds) }
+function Test-Path { param($LiteralPath) $LiteralPath -in $script:there }
+function Move-Item { [CmdletBinding()] param($LiteralPath, $Destination) $script:tries++; if ($script:tries -le $script:open) { throw (New-Object IO.IOException 'in use') } }
+MoveNew 'a.part' 'a'
+"moved at $($script:tries)"
+$script:tries = 0; $script:open = 1000000
+try { MoveNew 'a.part' 'a'; 'moved' } catch { "refused: $($_.Exception.Message), $($script:tries -gt 10), $(($script:now - [DateTime]'2026-01-01').TotalSeconds -lt 20)" }
+foreach ($there in @(), @('a.part', 'a')) { $script:tries = 0; $script:there = $there; try { MoveNew 'a.part' 'a'; 'moved' } catch { "left at $($script:tries)" } }
+` });
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), ["moved at 4", "refused: in use, True, True", "left at 1", "left at 1"], result.stderr);
+  }
+});
+
 test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node: no download, no node.exe, the old ones' cache taken away", () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const from = script.indexOf("$nodeDir = $null\nif (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {\n");
@@ -1131,7 +1199,7 @@ test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node:
   const to = script.indexOf("\n}\n", from);
   const block = script.slice(from, to + 3);
   // Every Node the installer asks for, and every node.exe it puts in the release, only inside that block.
-  for (const what of ["releases/node/", "node\\node.exe", "Get-Command node.exe"]) {
+  for (const what of ["releases/node/", "node\\node.exe", "FindProgram node.exe"]) {
     const outside = script.replace(block, "");
     assert.ok(block.includes(what), what);
     assert.ok(!outside.includes(what), `${what} outside the block for a release that names its Node`);
@@ -1281,7 +1349,7 @@ test("the Windows installer keeps no program of the other machine: Node, the up-
   assert.match(script, /\$wantMachine = if \(\$arch -eq 'ARM64'\) \{ 0xAA64 \} else \{ 0x8664 \}/);
   // A kept node.exe of the other machine (an x64 station's on ARM64, same version) is fetched again, not copied beside ARM64's mesh.node
   assert.match(script, /if \(-not \(Test-Path \(Join-Path \$nodeDir 'node\.exe'\)\) -or \(PeMachine \(Join-Path \$nodeDir 'node\.exe'\)\) -ne \$wantMachine\) \{/);
-  assert.match(script, /if \(Test-Path \$nodeDir\) \{ Remove-Item -Recurse -Force \$nodeDir \}\n\s*Move-Item \$part \$nodeDir/);
+  assert.match(script, /if \(Test-Path \$nodeDir\) \{ Remove-Item -Recurse -Force \$nodeDir \}\n\s*MoveNew \$part \$nodeDir/);
   // The machine's own node.exe on PATH only when it is this machine's build
   assert.match(script, /process\.arch === '\$nodeArch'/);
   assert.match(script, /if \(\$ownExe -and \(Test-Path -LiteralPath \$ownExe\) -and \(PeMachine \$ownExe\) -eq \$wantMachine -and/);

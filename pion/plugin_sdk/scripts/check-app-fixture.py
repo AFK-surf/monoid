@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Holds the copies of `view_counter_demo`, `view_signin_demo` and `view_list_demo` (pion/app/packages/sfplugin_fixture), `provider_stt_stream_demo` and
+"""Holds the copies of `view_counter_demo`, `view_signin_demo`, `view_list_demo` and
+`view_github_pr` (pion/app/packages/sfplugin_fixture), `provider_stt_stream_demo` and
 `provider_stt_batch_demo` (pion/client-core/packages/core_runtime's `stt_fixture_*_test.pion`) and of the speech-to-text
-providers the app carries built in (`provider_stt_dashscope`, `provider_stt_gemini`, `provider_stt_grok`: core_runtime's
-`builtin_stt_*.pion`, each module beside it as `builtin_stt_*.wasm`, embedded as it is) to the examples: each manifest
-to the committed `manifest.json` and each module to the one just built (`scripts/examples.sh`'s `<out-dir>`), byte for
-byte.
+providers and the plugin with a view the app carries built in (`provider_stt_dashscope`, `provider_stt_gemini`,
+`provider_stt_grok`: core_runtime's `builtin_stt_*.pion`; `view_github_pr` again: `builtin_view_github.pion`), each module
+beside it as `builtin_*.wasm`, embedded as it is, to the examples: each manifest to the committed `manifest.json` and
+each module to the one just built (`scripts/examples.sh`'s `<out-dir>`), byte for byte.
 
 usage: check-app-fixture.py <out-dir> [--write]   (--write: the copies written again, after the examples are stamped)
 """
@@ -18,11 +19,13 @@ FIXTURES = [
     ("view_counter", "view_counter_demo", "pion/app/packages/sfplugin_fixture/src/view_counter.pion"),
     ("view_signin", "view_signin_demo", "pion/app/packages/sfplugin_fixture/src/view_signin.pion"),
     ("view_list", "view_list_demo", "pion/app/packages/sfplugin_fixture/src/view_list.pion"),
+    ("view_github", "view_github_pr", "pion/app/packages/sfplugin_fixture/src/view_github.pion"),
     ("stt_stream", "provider_stt_stream_demo", "pion/client-core/packages/core_runtime/src/stt_fixture_stream_test.pion"),
     ("stt_batch", "provider_stt_batch_demo", "pion/client-core/packages/core_runtime/src/stt_fixture_batch_test.pion"),
     ("stt_dashscope", "provider_stt_dashscope", "pion/client-core/packages/core_runtime/src/builtin_stt_dashscope.pion"),
     ("stt_gemini", "provider_stt_gemini", "pion/client-core/packages/core_runtime/src/builtin_stt_gemini.pion"),
     ("stt_grok", "provider_stt_grok", "pion/client-core/packages/core_runtime/src/builtin_stt_grok.pion"),
+    ("view_github", "view_github_pr", "pion/client-core/packages/core_runtime/src/builtin_view_github.pion"),
 ]
 copy = root / "pion/app/packages/sfplugin_fixture/src/view_counter.pion"
 

@@ -297,7 +297,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     }
     if glass_pill {
       glass_capsule_node(v, min_height=Some(height), radius=Some(height / 2.0), sharing=true, interactive=true) |> ignore
-      hover_ground_node(v, color=fn() {
+      hover_ground_node(v, on=live, color=fn() {
         if b.pressed() {
           bar_pill_press_ink(solid=v.glass_solid())
         } else {
@@ -448,14 +448,16 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     }
     m.moves_with(lead, centered=true)
   }
-  if chrome {
+  let made = if chrome {
     let surface = if solid { comma_ui::Surface::Lit } else if tone == Tone::Plain || tone == Tone::Danger { comma_ui::Surface::Flat } else { comma_ui::Surface::Bare }
-    return comma_ui::button_control_node(parent, label, press, surface, fn() { looks().0 },
+    comma_ui::button_control_node(parent, label, press, surface, fn() { looks().0 },
       edge_color?=if surface != comma_ui::Surface::Bare { Some(fn() { if comma_look() { looks().1 } else { 0L } }) } else { None },
       live=comma_look, pressed=pressed, disabled=fn() { !live() }, radius=comma_corner,
       shadow_outside=false, default_on?=default_on, hold=hold, made_for=loc, loc="src/controls/button_node.pion@ui", body)
+  } else {
+    headless::button(made_for=loc, parent, label, press, disabled=fn() { !live() }, default_on?=default_on, hold=hold, body, loc="src/controls/button_node.pion@ui")
   }
-  headless::button(made_for=loc, parent, label, press, disabled=fn() { !live() }, default_on?=default_on, hold=hold, body, loc="src/controls/button_node.pion@ui")
+  if works { press_kept_node(made, disabled, busy) } else { made }
 }
 
 ///|

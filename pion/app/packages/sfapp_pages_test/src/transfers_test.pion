@@ -37,8 +37,9 @@ fn copies_said() -> Array[codec::Json] {
 ///|
 /// The app on Home with every kind of what comes (fix_every_transfer: three files brought, a download) and `copies`,
 /// its calls kept in `calls`, in a phone's window (`platform` its input) or, `wide`, one 1200 by 800; then the list
-/// opened (open_transfers), at rest (`rest`) or at the frame it opened in.
-fn transfers_up(calls : Array[(String, codec::Json)], platform? : Int, wide? : Bool, rest? : Bool, copies? : Array[codec::Json], failed_download? : Bool, purpose? : String) -> ui::Tester {
+/// opened (open_transfers), at rest (`rest`) or at the frame it opened in. What a copy is asked answered at once, or by
+/// `answers` where given.
+fn transfers_up(calls : Array[(String, codec::Json)], platform? : Int, wide? : Bool, rest? : Bool, copies? : Array[codec::Json], failed_download? : Bool, purpose? : String, answers? : Array[() -> Unit]) -> ui::Tester {
   let platform = match platform { Some(v) => v, None => 2 }
   let wide = match wide { Some(v) => v, None => false }
   let rest = match rest { Some(v) => v, None => true }
@@ -69,7 +70,8 @@ fn transfers_up(calls : Array[(String, codec::Json)], platform? : Int, wide? : B
     calls.push((name, params))
     // (the made-up core has none of a copy's: taken, as a station takes them)
     if name.starts_with("drive.transfer.") {
-      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      let answer = fn() { done(Ok(codec::Json::Object(collections::ordered_map_new()))) }
+      match answers { Some(a) => a.push(answer); None => answer() }
     } else {
       (base.call)(name, params, done)
     }
@@ -231,6 +233,36 @@ test "传输: each key asks the core what it says; 显示 goes to the copy's fol
     t.run_for(ui::move_most_ms)
     if !(t.find("季度报告.pdf") is Option::None) { panic("assertion failed at transfers_test.mbt:242: \{about}: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
     if !(t.find("旅行") is Some(_)) { panic("assertion failed at transfers_test.mbt:243: \{about}: \{collections::arr_map(t.words(), fn(w) { w.0 }).join("|")}") }
+  }
+}
+
+///|
+test "传输: a copy's key pressed turns where its icon was till the core answers, asked once, its row as it was" {
+  for screen in [(2, false), (0, true)] {
+    let about = "platform \{screen.0}, wide \{screen.1}"
+    let calls : Array[(String, codec::Json)] = []
+    let answers : Array[() -> Unit] = []
+    let t = transfers_up(calls, platform=screen.0, wide=screen.1, answers=answers)
+    for key in [("取消传输", "drive.transfer.cancel", "演示录屏.mp4"), ("重试", "drive.transfer.retry", "季度报告.pdf")] {
+      let (label, call, title) = key
+      let places = fn() { (t.get(.Button, label=label).rect, transfer_word(t, title)) }
+      let at = places()
+      let (x, y) = button_mid(t, label)
+      let turns = fn() { collections::arr_any(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && (a.0 - x).abs() <= 0.5 && (a.1 - y).abs() <= 0.5 }) }
+      t.tap(x, y)
+      let end = t.time() + ui::move_most_ms
+      while t.time() < end {
+        t.frame()
+        if places() != at { panic("\{about} \{label}: it or its row moved") }
+      }
+      if !turns() { panic("\{about} \{label}: asked, it does not turn") }
+      t.tap(x, y)
+      t.run_for(ui::move_most_ms)
+      if calls_named(calls, call).length() != 1 { panic("\{about} \{label}: asked \{calls_named(calls, call).length()} times") }
+      (answers[answers.length() - 1])()
+      t.run_for(ui::move_most_ms)
+      if turns() || places() != at { panic("\{about} \{label}: answered, it turns still or its row moved") }
+    }
   }
 }
 

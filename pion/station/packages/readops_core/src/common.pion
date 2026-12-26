@@ -2,6 +2,7 @@
 // `ReadSignals` for the acyclic 5-package `readops` DAG (`readops_core`).
 
 import "base_codec"
+import "person_match"
 import "host_shim"
 import "builders_core"
 import "builders_search"
@@ -422,51 +423,9 @@ pub fn or_else(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
   }
 }
 
-/// `chatmarks.mbt:85-101` (`views.ts` `isMine`): whether person `p` is the viewer.
+/// `chatmarks.mbt:85-101` (`views.ts` `isMine`): whether person `p` is the viewer (shared with Client Core via `person_match`).
 pub fn is_mine(viewer_email : String, slack : Array[String], p : base_codec::Json) -> Bool {
-  match p {
-    base_codec::Json::Obj(_) => ()
-    _ => return false
-  }
-  let pid = match builders_core::json_get_last(p, "id") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  // ("": the viewer's email is another account's now, so none is theirs by it)
-  if viewer_email != "" && pid == viewer_email {
-    return true
-  }
-  match builders_core::json_get_last(p, "email") {
-    Some(base_codec::Json::Str(e)) => {
-      if viewer_email != "" && jscase::lower(e) == jscase::lower(viewer_email) {
-        return true
-      }
-    }
-    _ => ()
-  }
-  match builders_core::json_get_last(p, "via") {
-    Some(base_codec::Json::Str("slack")) | Some(base_codec::Json::Str("feishu")) | Some(base_codec::Json::Str("lark")) => {
-      let tail = match str_rev_find_byte(pid, 58) {
-        Some(idx) => host_shim::str_slice_bytes(pid, idx + 1, pid.to_bytes().length())
-        None => pid
-      }
-      for i in 0..<slack.length() {
-        if slack[i] == tail {
-          return true
-        }
-      }
-      false
-    }
-    Some(base_codec::Json::Str("cloud")) if pid != "" && !pid.contains("@") => {
-      for i in 0..<slack.length() {
-        if slack[i] == pid {
-          return true
-        }
-      }
-      false
-    }
-    _ => false
-  }
+  person_match::viewer_matches_person(viewer_email, slack, p)
 }
 
 pub fn said_before(d : String) -> String {

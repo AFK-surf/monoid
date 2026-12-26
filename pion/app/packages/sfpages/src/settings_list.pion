@@ -390,7 +390,8 @@ pub fn settings_row_of(r : settings::Route) -> settings::Route {
     .SecurityOpen => .Security
     .VaultItems | .VaultItem(_, _) | .VaultGrants => settings::Route::Vault
     .AdbShare(_) => .AdbShare("")
-    .WorkspacePluginView(_, _) | .WorkspacePluginLayer(_, _) => .WsPlugins
+    // (one the app carries built in is among the person's own)
+    .WorkspacePluginView(arg, _) | .WorkspacePluginLayer(arg, _) => if builtin_view_route(arg) { .Plugins } else { .WsPlugins }
     .Plugin(arg) => if sfbase::plugin_route_of(arg) is Some(_) { .WsPlugins } else { .Plugins }
     .Station(_) | .StationMove(_) | .StationsOverview | .Hub | .Scheduling => .Stations
     .Profile(_, _) | .NewProfile(_) | .ProfileAccount(_) | .ProfilesOverview | .ProfilesManage(_) => .Profiles("")
@@ -762,9 +763,7 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
     [("sending", sf::t("web-main.shortcuts.sending"), .Shortcuts, "回车发送 Enter ⌘Enter Ctrl+Enter 换行 发送消息 send message")]
     "network" => {
       let a : Array[(String, String, settings::Route, String)] = [("otherWorkspaces", sf::t("web-pages.network.otherWorkspaces.title"), .Network, "同步 workspace 工作区 省电 耗电 流量 sync battery data workspaces"), ("fill", sf::t("android-settings.files.fill.title"), .Network, "后台下载 自动下载 离线文件 background download fill")]
-      if ui::platform() != 4 {
-        a.push(("dht", sf::t("web-pages.about.dht.title"), .Network, "DHT 网络 查找 Station 中继 公司网络 防火墙 network relay lookup firewall"))
-      }
+      a.push(("dht", sf::t("web-pages.about.dht.title"), .Network, "DHT 网络 查找 Station 中继 公司网络 防火墙 network relay lookup firewall"))
       if ui::platform() != 1 && ui::platform() != 3 && ui::platform() != 4 {
         a.push(("meshDscp", sf::t("web-pages.about.dscp.title"), .Network, "DSCP 流量标记 分流 直连 路由器 QoS iroh packet marking routing"))
       }

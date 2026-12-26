@@ -620,6 +620,12 @@ pub fn plugin_view_page_node(v : view::View, src : sfbase::Source, core : settin
   }
   let over = match over { Some(o) => o, None => false }
   let ws = fn() { here().workspace }
+  // (a built-in one's link opened in a browser: said where it is to be had, nothing of it read)
+  if builtin_views_not_here(station) {
+    return sf::page_node(v, fn() { sf::t("web-pages.plugins.title") }, on_back=on_back, frame=frame, said?=said, width?=width, tips?=tips, fn() { ["off"] }, fn(b, _key) {
+      sf::page_note_node(b, fn() { sf::t("web-pages.plugins.webOff") }, loc="src/sfpages/plugin_workspace.pion@stillfail")
+    })
+  }
   let pv = fn() {
     let (name, params) = sfbase::plugin_ask(ws(), station, id)
     (core.topic)(name, params).get().value

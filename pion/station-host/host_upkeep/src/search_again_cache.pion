@@ -338,7 +338,7 @@ fn min_word_bytes_bucket(words : Array[String]) -> String {
     let n = words[i].to_bytes().length()
     if n < min_b { min_b = n }
   }
-  if min_b <= 0 { "0" } else if min_b == 1 { "1" } else if min_b == 2 { "2" } else { "3+" }
+  if min_b <= 0 { "0" } else if min_b == 1 { "1" } else if min_b == 2 { "2" } else if min_b == 3 { "3" } else { "4+" }
 }
 
 fn summarize_search_groups(groups : Array[base_codec::Json]) -> (Bool, Int) {
@@ -437,6 +437,8 @@ fn search_summary_fields(
           ("prefilterMissNone", base_codec::json_int(hs.prefilter_miss_none)),
           ("prefilterMissChanged", base_codec::json_int(hs.prefilter_miss_changed)),
           ("prefilterMissMaybe", base_codec::json_int(hs.prefilter_miss_maybe)),
+          ("prefilterMissMaybeSmall", base_codec::json_int(hs.prefilter_miss_maybe_small)),
+          ("prefilterMissMaybeBlock", base_codec::json_int(hs.prefilter_miss_maybe_block)),
           ("prefilterMissBudget", base_codec::json_int(hs.prefilter_miss_budget)),
           ("collectBytes", base_codec::json_int64(hs.collect_bytes)),
           ("collectFastLines", base_codec::json_int(hs.collect_fast_lines)),

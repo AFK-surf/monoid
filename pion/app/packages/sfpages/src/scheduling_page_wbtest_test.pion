@@ -433,6 +433,17 @@ test "refresh check button works on both wide and narrow viewports" {
     if sched.v.explain_reading.untracked() { panic("refresh stuck reading: " + at) }
     let faults = t.audit()
     if !faults.is_empty() { panic(at + ": " + faults.join(" | ")) }
+    // (being read again: it turns in its own box, what is beside it where it was)
+    let places = fn() { (t.get(.Button, label="重新试算").rect, t.rect_of(sf::t("web-pages.stations.scheduling.try.chat"))) }
+    let still = places()
+    sched.v.explain_reading.set(true)
+    let end = t.time() + ui::move_most_ms
+    while t.time() < end {
+      t.frame()
+      if places() != still { panic("refresh or what is beside it moved while read again: " + at) }
+    }
+    let (x, y, bw, bh) = still.0
+    if !collections::arr_any(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && a.0 > x && a.0 < x + bw && (a.1 - y - bh / 2.0).abs() <= 0.5 }) { panic("refresh does not turn while read again: " + at) }
   }
 }
 

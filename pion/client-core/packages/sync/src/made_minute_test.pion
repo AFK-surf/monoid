@@ -135,11 +135,11 @@ fn mm_host(now : Int64) -> TopicHost {
 
 test "made: chat, what goes out of its page said of the moment it was made in its minute while the page is the same" {
   let core = mm_core([MM_MINUTE])
-  let page = fn(title : String) -> base_codec::Json {
+  let page = fn(title : String) -> core_bus::TypedChatView {
     let session = base_codec::json_obj([("key", base_codec::json_str("k")), ("lastActiveAt", base_codec::json_int64(MM_MINUTE - 263000L))])
-    base_codec::json_obj([("title", base_codec::json_str(title)), ("agents", base_codec::json_arr([base_codec::json_obj([("session", session)])]))])
+    st_view_of(base_codec::json_obj([("title", base_codec::json_str(title)), ("agents", base_codec::json_arr([base_codec::json_obj([("session", session)])]))]))
   }
-  let ago = fn(v : base_codec::Json) -> String { ch_text(present::cj_arr(v, "agents")[0], ["session", "time", "lastActiveAt", "ago"]) }
+  let ago = fn(v : core_bus::TypedChatView) -> String { ch_text(present::cj_arr(st_view_json(v), "agents")[0], ["session", "time", "lastActiveAt", "ago"]) }
   let t0 = MM_MINUTE + 1000L
   let t1 = MM_MINUTE + 40000L
   let first = ago(core.chat_shown_out(page("a"), ch_st("st1"), mm_host(t0), topic=Some(mm_chat_topic())))
@@ -162,11 +162,11 @@ test "made: chat, its agents' attention of now as the page is made of something 
   }
   let asked : Map[String, AttentionAsked] = Map::new()
   asked.set("k", AttentionAsked::{ station: ch_st("st1"), raw, overview: ov, connect: None })
-  let page = fn(title : String, made : Int64) -> base_codec::Json {
+  let page = fn(title : String, made : Int64) -> core_bus::TypedChatView {
     let agent = base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("k"))])), ("attention", attention(made))])
-    base_codec::json_obj([("title", base_codec::json_str(title)), ("agents", base_codec::json_arr([agent]))])
+    st_view_of(base_codec::json_obj([("title", base_codec::json_str(title)), ("agents", base_codec::json_arr([agent]))]))
   }
-  let said = fn(v : base_codec::Json) -> String { base_codec::json_stringify(present::cj_at(present::cj_arr(v, "agents")[0], "attention")) }
+  let said = fn(v : core_bus::TypedChatView) -> String { base_codec::json_stringify(present::cj_at(present::cj_arr(st_view_json(v), "agents")[0], "attention")) }
   let t0 = MM_MINUTE + 1000L
   let t1 = MM_MINUTE + 40000L
   ch_must(said(page("a", t0)) != said(page("a", t1)), "its refill's words move on within the minute: " + said(page("a", t0)))
@@ -382,22 +382,22 @@ test "made_now_json, chat_page_equal_ignoring_attention, and chat_shown_out lazy
   // chat_page_equal_ignoring_attention: ignores agents[].attention, treats missing agents same as [], detects real diffs
   let p_no_agents = base_codec::json_obj([("title", base_codec::json_str("T")), ("messages", base_codec::json_arr([]))])
   let p_empty_agents = base_codec::json_obj([("messages", base_codec::json_arr([])), ("agents", base_codec::json_arr([])), ("title", base_codec::json_str("T"))])
-  mm_must(chat_page_equal_ignoring_attention(p_no_agents, p_empty_agents), "missing agents equals empty agents with reordered keys")
+  mm_must(chat_page_equal_ignoring_attention(st_view_of(p_no_agents), st_view_of(p_empty_agents)), "missing agents equals empty agents with reordered keys")
 
   let p_att1 = base_codec::json_obj([
     ("title", base_codec::json_str("T")),
-    ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("a1")), ("attention", base_codec::json_arr([base_codec::json_str("old")]))])])),
+    ("agents", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("a1"))])), ("attention", base_codec::json_arr([base_codec::json_obj([("kind", base_codec::json_str("auth")), ("text", base_codec::json_str("old"))])]))])])),
   ])
   let p_att2 = base_codec::json_obj([
-    ("agents", base_codec::json_arr([base_codec::json_obj([("attention", base_codec::json_arr([base_codec::json_str("new")])), ("key", base_codec::json_str("a1"))])])),
+    ("agents", base_codec::json_arr([base_codec::json_obj([("attention", base_codec::json_arr([base_codec::json_obj([("kind", base_codec::json_str("auth")), ("text", base_codec::json_str("new"))])])), ("session", base_codec::json_obj([("key", base_codec::json_str("a1"))]))])])),
     ("title", base_codec::json_str("T")),
   ])
   let p_diff_agent = base_codec::json_obj([
     ("title", base_codec::json_str("T")),
-    ("agents", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str("a2")), ("attention", base_codec::json_arr([]))])])),
+    ("agents", base_codec::json_arr([base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("a2"))])), ("attention", base_codec::json_arr([]))])])),
   ])
-  mm_must(chat_page_equal_ignoring_attention(p_att1, p_att2), "different attention alone is equal")
-  mm_must(!chat_page_equal_ignoring_attention(p_att1, p_diff_agent), "different agent key is not equal")
+  mm_must(chat_page_equal_ignoring_attention(st_view_of(p_att1), st_view_of(p_att2)), "different attention alone is equal")
+  mm_must(!chat_page_equal_ignoring_attention(st_view_of(p_att1), st_view_of(p_diff_agent)), "different agent key is not equal")
   let ign_a = base_codec::json_obj([("attention", base_codec::json_int(0)), ("a", base_codec::json_int(1)), ("b", base_codec::json_int(1)), ("b", base_codec::json_int(2))])
   let ign_b = base_codec::json_obj([("b", base_codec::json_int(2)), ("b", base_codec::json_int(1)), ("a", base_codec::json_int(1))])
   mm_must(!json_obj_equal_ignoring(ign_a, ign_b, "attention"), "ignoring comparator rejects reordered distinct duplicate keys (A->B)")
@@ -424,7 +424,7 @@ test "made_now_json, chat_page_equal_ignoring_attention, and chat_shown_out lazy
   let msg_plain = base_codec::json_obj([("seq", base_codec::json_int(1)), ("authorKind", base_codec::json_str("user")), ("text", base_codec::json_str("hello"))])
   let raw_plain = base_codec::json_obj([("messages", base_codec::json_arr([msg_plain]))])
   let host = TopicHost::{ now_ms: t0, utc_offset_min: 0, lang: "en", viewer_email: "", is_online: None }
-  let out_plain = core.chat_shown_out(raw_plain, ch_st("st1"), host)
+  let out_plain = st_view_json(core.chat_shown_out(st_view_of(raw_plain), ch_st("st1"), host))
   mm_must(present::cj_arr(out_plain, "messages").length() == 1, "plain message preserved under lazy CoW")
   let msg_placed = base_codec::json_obj([
     ("seq", base_codec::json_int(2)),
@@ -433,7 +433,7 @@ test "made_now_json, chat_page_equal_ignoring_attention, and chat_shown_out lazy
     ("attachments", base_codec::json_arr([base_codec::json_obj([("name", base_codec::json_str("a.png"))])])),
   ])
   let raw_placed = base_codec::json_obj([("messages", base_codec::json_arr([msg_plain, msg_placed]))])
-  let out_placed = core.chat_shown_out(raw_placed, ch_st("st1"), host)
+  let out_placed = st_view_json(core.chat_shown_out(st_view_of(raw_placed), ch_st("st1"), host))
   let out_msgs = present::cj_arr(out_placed, "messages")
   mm_must(out_msgs.length() == 2 && present::cj_arr(out_msgs[1], "placed").length() == 1, "placed attachment applied on copy-on-write")
 }

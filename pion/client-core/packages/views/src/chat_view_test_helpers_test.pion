@@ -1,0 +1,200 @@
+// Test-only JSON rendering helpers so existing `views` unit tests can inspect typed chat views directly.
+
+import "base_codec"
+import "core_bus"
+import "json"
+
+fn ct_json[T : json::WriteJson](v : T) -> base_codec::Json {
+  parse_json_or_null(core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true))
+}
+
+fn ct_view_res(res : sql::SqlResult[core_bus::TypedChatView]) -> sql::SqlResult[base_codec::Json] {
+  match res {
+    sql::SqlResult::Ok(v) => sql::SqlResult::Ok(ct_json(v))
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+  }
+}
+
+fn ct_same_json(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (base_codec::Json::Obj(fa), base_codec::Json::Obj(fb)) => {
+      if fa.length() != fb.length() { return false }
+      for kv in fa {
+        match base_codec::json_get(b, kv.0) {
+          Some(vb) => if !ct_same_json(kv.1, vb) { return false }
+          None => return false
+        }
+      }
+      true
+    }
+    (base_codec::Json::Arr(xa), base_codec::Json::Arr(xb)) => {
+      if xa.length() != xb.length() { return false }
+      for i in 0..<xa.length() {
+        if !ct_same_json(xa[i], xb[i]) { return false }
+      }
+      true
+    }
+    _ => base_codec::json_eq(a, b)
+  }
+}
+
+fn ct_fill(j : base_codec::Json, defaults : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let out = fs.copy()
+      for d in defaults {
+        if base_codec::json_get(base_codec::Json::Obj(out), d.0).is_none() {
+          out.push(d)
+        }
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
+fn ct_fill_field(j : base_codec::Json, k : String, defaults : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  match (j, base_codec::json_get(j, k)) {
+    (base_codec::Json::Obj(fs), Some(sub)) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fs {
+        if f.0 == k { out.push((k, ct_fill(sub, defaults))) } else { out.push(f) }
+      }
+      base_codec::Json::Obj(out)
+    }
+    _ => j
+  }
+}
+
+fn ct_msg_of(j : base_codec::Json) -> core_bus::TypedChatMessage {
+  let mut norm = ct_fill(j, [
+    ("seq", base_codec::json_int(0)),
+    ("thread", base_codec::json_int(0)),
+    ("ts", base_codec::json_str("")),
+    ("authorKind", base_codec::json_str("person")),
+    ("author", base_codec::json_str("")),
+    ("text", base_codec::json_str("")),
+    ("attachments", base_codec::json_arr([])),
+    ("quotes", base_codec::json_arr([])),
+    ("createdAt", base_codec::json_int(0)),
+    ("mine", base_codec::json_bool(false)),
+    ("system", base_codec::json_bool(false)),
+    ("by", base_codec::json_obj([("name", base_codec::json_str(""))])),
+    ("waiting", base_codec::json_bool(false)),
+  ])
+  norm = ct_fill_field(norm, "by", [("name", base_codec::json_str(""))])
+  norm = ct_fill_field(norm, "notice", [("failed", base_codec::json_bool(false)), ("words", base_codec::json_str(""))])
+  if let Some(notice) = base_codec::json_get(norm, "notice") {
+    let n_norm = ct_fill_field(notice, "software", [
+      ("runtime", base_codec::json_str("")),
+      ("kind", base_codec::json_str("update")),
+      ("action", base_codec::json_str("")),
+    ])
+    match norm {
+      base_codec::Json::Obj(fs) => {
+        let out : Array[(String, base_codec::Json)] = []
+        for f in fs { if f.0 == "notice" { out.push(("notice", n_norm)) } else { out.push(f) } }
+        norm = base_codec::Json::Obj(out)
+      }
+      _ => ()
+    }
+  }
+  if let Some(base_codec::Json::Arr(qs)) = base_codec::json_get(norm, "quotes") {
+    let q_out : Array[base_codec::Json] = []
+    for q in qs { q_out.push(ct_fill(q, [("author", base_codec::json_str("")), ("text", base_codec::json_str("")), ("comment", base_codec::json_str(""))])) }
+    match norm {
+      base_codec::Json::Obj(fs) => {
+        let out : Array[(String, base_codec::Json)] = []
+        for f in fs { if f.0 == "quotes" { out.push(("quotes", base_codec::json_arr(q_out))) } else { out.push(f) } }
+        norm = base_codec::Json::Obj(out)
+      }
+      _ => ()
+    }
+  }
+  norm = ct_fill_field(norm, "install", [("runtime", base_codec::json_str("")), ("state", base_codec::json_str("pending")), ("title", base_codec::json_str(""))])
+  if let Some(card) = base_codec::json_get(norm, "card") {
+    let card_norm = ct_fill_field(card, "rigAsk", [
+      ("request", base_codec::json_str("")), ("rig", base_codec::json_str("")), ("name", base_codec::json_str("")),
+      ("owner", base_codec::json_str("")), ("reason", base_codec::json_str("")), ("timeoutKind", base_codec::json_str("idle")),
+      ("timeoutSeconds", base_codec::json_int(0)), ("session", base_codec::json_str("")), ("chat", base_codec::json_str("")),
+      ("title", base_codec::json_str("")), ("by", base_codec::json_str("")),
+    ])
+    match norm {
+      base_codec::Json::Obj(fs) => {
+        let out : Array[(String, base_codec::Json)] = []
+        for f in fs { if f.0 == "card" { out.push(("card", card_norm)) } else { out.push(f) } }
+        norm = base_codec::Json::Obj(out)
+      }
+      _ => ()
+    }
+  }
+  let got : Result[core_bus::TypedChatMessage, json::DecodeError] = json::from_str(base_codec::json_stringify(norm))
+  match got {
+    Result::Ok(m) => m
+    Result::Err(e) => panic("ct_msg_of: " + e.to_string() + " on " + base_codec::json_stringify(norm))
+  }
+}
+
+fn ct_agent_of(text : String) -> core_bus::TypedChatAgent {
+  let raw = parse_json_or_null(text)
+  let sess_defaults : Array[(String, base_codec::Json)] = [
+    ("key", base_codec::json_str("")),
+    ("runtime", base_codec::json_str("claude")),
+    ("process", base_codec::json_str("cold")),
+    ("pending", base_codec::json_int(0)),
+    ("statusText", base_codec::json_str("")),
+    ("tone", base_codec::json_str("quiet")),
+    ("titleText", base_codec::json_str("")),
+    ("agentText", base_codec::json_str("")),
+    ("runtimeText", base_codec::json_str("")),
+    ("efforts", base_codec::json_arr([])),
+  ]
+  let mut norm = ct_fill(raw, [
+    ("session", base_codec::json_obj(sess_defaults)),
+    ("status", base_codec::json_str("")),
+    ("attention", base_codec::json_arr([])),
+    ("jobs", base_codec::json_arr([])),
+  ])
+  norm = ct_fill_field(norm, "session", sess_defaults)
+  norm = ct_fill_field(norm, "wait", [("since", base_codec::json_int(0))])
+  if let Some(sess) = base_codec::json_get(norm, "session") {
+    let sess_norm = ct_fill_field(sess, "lastTurn", [("kind", base_codec::json_str("turn"))])
+    match norm {
+      base_codec::Json::Obj(fs) => {
+        let out : Array[(String, base_codec::Json)] = []
+        for f in fs { if f.0 == "session" { out.push(("session", sess_norm)) } else { out.push(f) } }
+        norm = base_codec::Json::Obj(out)
+      }
+      _ => ()
+    }
+  }
+  let got : Result[core_bus::TypedChatAgent, json::DecodeError] = json::from_str(base_codec::json_stringify(norm))
+  match got {
+    Result::Ok(a) => a
+    Result::Err(e) => panic("ct_agent_of: " + e.to_string() + " on " + base_codec::json_stringify(norm))
+  }
+}
+
+fn ct_msgs_of(xs : Array[base_codec::Json]) -> Array[core_bus::TypedChatMessage] {
+  let out : Array[core_bus::TypedChatMessage] = []
+  for x in xs { out.push(ct_msg_of(x)) }
+  out
+}
+
+fn ct_msgs_json(xs : Array[core_bus::TypedChatMessage]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(ct_json(x)) }
+  out
+}
+
+fn ct_opts_json(xs : Array[core_bus::TypedDecisionOption]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(ct_json(x)) }
+  base_codec::json_arr(out)
+}
+
+fn ct_agents_json(xs : Array[core_bus::TypedChatAgent]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for x in xs { out.push(ct_json(x)) }
+  out
+}

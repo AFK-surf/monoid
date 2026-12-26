@@ -2028,7 +2028,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "archive_keep_replaced" | "archive_keep_rows" | "archive_last_guard" | "archive_last_meta" => true
     "archive_mark_meta" | "archive_pin_replaced" | "archive_pin_rows" | "archive_policy" => true
     "archive_suggestions" | "archive_verdicts" => true
-    "card_choices" | "card_outbox" | "card_outbox_done" | "card_outbox_head" | "card_outbox_meta" => true
+    "card_choices" | "card_outbox" | "card_outbox_done" | "card_outbox_head" | "card_outbox_meta" | "card_outbox_wider" => true
     "card_outcomes" | "card_outcomes_incomplete" | "card_post_changed" | "card_post_meta" => true
     "card_post_scopes" | "card_posts" | "card_scan_guard" | "card_scan_meta" => true
     "cc_index_meta" | "cc_order_dispatch" | "cc_order_turn" | "cc_session_dirty" | "cc_session_rows" => true
@@ -2046,6 +2046,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "job_ended_time_replaced" | "job_ends" | "job_ends_meta" | "job_ends_replaced" | "job_name_first" => true
     "job_name_first_batch" | "job_name_first_meta" | "job_notices" | "job_runs" | "job_workload_by_id" => true
     "job_workload_ended" | "job_workload_meta" | "job_workload_replaced" => true
+    "label_share_proposals" => true
     "latest_thread_change_ids" | "latest_thread_changed" | "latest_thread_members" | "latest_thread_meta" => true
     "latest_thread_rows" | "latest_thread_scopes" | "latest_thread_updating" => true
     "legacy_agent_build" | "legacy_agent_dirty" | "legacy_agent_meta" | "legacy_agent_times" => true
@@ -2070,7 +2071,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "recent_scope_visibility_work" => true
     "remote_run_by_job" | "remote_run_by_time" | "remote_run_counts" | "remote_run_lookup" => true
     "remote_run_progress" | "remote_run_total" | "remote_runs" => true
-    "rig_adds" | "rig_grant_usage" | "rig_outbox" | "rig_person_chains" | "rig_requests" => true
+    "rig_adds" | "rig_cloud_revokes" | "rig_grant_usage" | "rig_outbox" | "rig_person_chains" | "rig_requests" => true
     "sandbox_name_dirty" | "sandbox_name_meta" | "sandbox_name_rows" => true
     "search_job_session_audit" | "search_scope_members" | "search_scope_members_dirty" | "search_scope_meta" => true
     "search_scope_orphans" | "search_scope_sessions_dirty" | "search_scope_threads" => true
@@ -2122,7 +2123,8 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "workspace_activity" | "workspace_activity_meta" | "workspace_activity_replaced" | "workspace_settings" => true
     "workspace_up_batch" | "workspace_up_meta" | "workspace_up_session_replaced" | "workspace_up_sessions" => true
     "_project_index_meta" | "attachment_changes" | "auth_kv" | "bindings" | "board_drafts" | "cap_admitted" => true
-    "cmft_short_lived" | "connect_route_intents" | "connect_threads" | "cut_off_let_be" | "decision_checks" => true
+    "cmft_short_lived" | "connect_route_intents" | "connect_threads" | "copy_deletions" | "cut_off_let_be" => true
+    "decision_checks" => true
     "deferred_files" | "device_builds" | "device_builds_since" | "devices" | "dismissed" | "downloaded_files" => true
     "enroll_requests" | "entry_proposals" | "evicted_attachments" | "folder_migrations" => true
     "folder_organize_proposals" | "handed_over" | "handover_in" => true

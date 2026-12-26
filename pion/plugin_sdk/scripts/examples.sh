@@ -17,7 +17,9 @@ out="${1:?usage: scripts/examples.sh [--stamp] <out-dir>}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 pionc="${PIONC:-pionc}"
 max_bytes=81920
-examples="sched_vn_affinity sched_model_router tool_linear_demo connect_echo_demo connect_discord kv_counter hook_audit view_counter_demo view_main_page_demo view_board_demo view_signin_demo view_list_demo provider_cred_demo provider_stt_stream_demo provider_stt_batch_demo provider_stt_dashscope provider_stt_gemini provider_stt_grok"
+# (a plugin people use, not a demonstration: four pages in two languages beside the ~44 KB every module carries)
+max_bytes_view_github_pr=106496
+examples="sched_vn_affinity sched_model_router tool_linear_demo connect_echo_demo connect_discord kv_counter hook_audit view_counter_demo view_main_page_demo view_board_demo view_signin_demo view_list_demo view_github_pr provider_cred_demo provider_stt_stream_demo provider_stt_batch_demo provider_stt_dashscope provider_stt_gemini provider_stt_grok"
 
 mkdir -p "$out"
 # (assigned before it is exported: a failure inside `export` would pass, and the modules go unoptimised)
@@ -47,8 +49,10 @@ for ex in $examples; do
   }
   "$out/monoid-plugin" verify "$manifest" "$wasm"
   bytes=$(wc -c < "$wasm" | tr -d ' ')
-  if [ "$bytes" -ge "$max_bytes" ]; then
-    echo "FAIL: $ex.wasm is $bytes bytes (budget < $max_bytes)" >&2
+  own="max_bytes_$ex"
+  most="${!own:-$max_bytes}"
+  if [ "$bytes" -ge "$most" ]; then
+    echo "FAIL: $ex.wasm is $bytes bytes (budget < $most)" >&2
     exit 1
   fi
   grep -q '"pionRtImports":0' "$out/$ex.verify.json"

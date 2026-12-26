@@ -374,7 +374,7 @@ pub fn Sub::keyed(self : Sub, field : String, key_fields : Array[String]) -> sig
 /// Its chat's messages as they came typed (typed_chat.pion), kept by key as its keyed list of `messages` keeps them
 /// where they come as JSON: empty while its value came as JSON. Made as it is first asked, from the value it holds
 /// then; kept while the subscription is.
-pub fn Sub::typed_messages(self : Sub) -> signals::KeyedList[String, core_bus::TypedChatMsg] {
+pub fn Sub::typed_messages(self : Sub) -> signals::KeyedList[String, core_bus::TypedChatMessage] {
   match self.typed_msgs {
     Some(t) => t.list
     Option::None => {
@@ -389,7 +389,7 @@ pub fn Sub::typed_messages(self : Sub) -> signals::KeyedList[String, core_bus::T
 ///|
 /// The typed messages beside keyed list `list` (one a subscription's Sub::keyed made): its subscription's
 /// (Sub::typed_messages); none where no subscription holds it.
-pub fn Client::typed_messages_beside(self : Client, list : signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMsg]] {
+pub fn Client::typed_messages_beside(self : Client, list : signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMessage]] {
   let it = collections::ordered_map_iter_lazy(self.subs)
   while true {
     match (it.next)() {

@@ -6,6 +6,7 @@
 import "base_codec"
 import "crypto"
 import "effect"
+import "protocol"
 import "plugin_registry" as reg
 
 /// A host that keeps what it is asked and answers as the test says.
@@ -32,10 +33,19 @@ fn pvs_wire(core : ClientCore, h : PvsHost) -> Unit {
     out_k: fn(a, key, k) { h.asks.push(a); h.told.push("out " + key); k(Ok(())) },
     forget: fn(a, ws, p) { h.told.push("forget " + a + "/" + ws + "/" + p) },
     forget_unlisted: fn(a, ws, epoch, ids) { h.told.push("listed " + a + "/" + ws + "@" + epoch.to_string() + ":" + ids.join(",")) },
+    builtin: fn(id) { if id == PVS_BUILTIN { h.told.push("builtin"); Some((pvs_builtin_manifest(crypto::sha256_hex(pmt_module(PVS_SHA_SALT))), pmt_module(PVS_SHA_SALT))) } else { None } },
   })
 }
 
 let PVS_SHA_SALT : Int = 7
+
+/// The plugin with a view the host here carries built in.
+let PVS_BUILTIN : String = "dev.example.builtin"
+
+fn pvs_builtin_manifest(sha : String) -> String {
+  "{\"schema\":1,\"id\":\"" + PVS_BUILTIN + "\",\"version\":\"1.0.0\",\"name\":\"Built in\",\"abi\":\"monoid-plugin-v1\",\"apiVersions\":{\"views.main_page\":\"v1alpha2\"},\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" + sha +
+  "\"},\"contributes\":{\"views\":[{\"slot\":\"main_page\",\"id\":\"main\",\"title\":\"Built in\"}]},\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}}}"
+}
 
 fn pvs_reg(enabled : Bool) -> reg::PluginRegistry {
   pmt_reg(pmt_module(PVS_SHA_SALT), enabled, "")
@@ -199,4 +209,59 @@ test "plugin.view: sign-ins go with the account's turn, the account, the workspa
   rg_must(h.told.contains("forget u-alice/" + LW_WS + "/"), "the workspace's")
   core.plugin_modules_signed_out("u-alice")
   rg_must(h.told.contains("forget u-alice//"), "the account's: " + h.told.join(" | "))
+}
+
+fn pvs_builtin_said(core : ClientCore, station : String, id : String) -> base_codec::Json {
+  match core.evaluate_plugins_topic(9L, protocol::Topic::{ name: "plugin", params: [("workspace", base_codec::json_str(LW_WS)), ("station", base_codec::json_str(station)), ("id", base_codec::json_str(id))] }) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    _ => panic("no value of " + id)
+  }
+}
+
+test "plugin built in: read, run and signed in to with no station asked, its sign-in the person's whatever the workspace" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let h = pvs_host()
+  let core = pvs_core(rt, "pvs-builtin", st, h)
+  let v = pvs_builtin_said(core, "builtin", PVS_BUILTIN)
+  let sha = crypto::sha256_hex(pmt_module(PVS_SHA_SALT))
+  rg_must(rg_str(v, "state") == "ready" && rg_str(v, "name") == "Built in" && rg_str(v, "wasmSha256") == sha && rg_s(rg_at(v, "enabled")) == "true" && rg_s(rg_at(v, "canWrite")) == "false" && rg_s(rg_at(v, "mainPages")).contains("\"main\""), "the topic: " + rg_s(v))
+  rg_must(rg_s(pvs_builtin_said(core, "builtin", "dev.example.none")) == "null", "none other")
+  rg_must(core.plugin_builtin(PVS_BUILTIN) is Some(b) && b.read.registry.workspace == "builtin", "one of no workspace that asked, as it is kept for all of them")
+  let ask = fn(id : Int, name : String, sha : String, more : String) {
+    let _ = lw_call(core, id, name, "{\"workspace\":\"" + LW_WS + "\",\"station\":\"builtin\",\"id\":\"" + PVS_BUILTIN + "\",\"sha256\":\"" + sha + "\"" + more + "}")
+    let _ = rt.run_ready()
+  }
+  // (the module beside its manifest and grants, as an installed one's)
+  match core.handle_wire("{\"id\":1,\"call\":\"plugin.module\",\"params\":{\"workspace\":\"" + LW_WS + "\",\"station\":\"builtin\",\"id\":\"" + PVS_BUILTIN + "\",\"sha256\":\"" + sha + "\",\"bytes\":true}}") {
+    Some((txt, Some(bytes))) => {
+      let value = rg_at(rg_json(txt), "ok")
+      rg_must(crypto::sha256_hex(bytes) == sha && rg_str(value, "manifest") == pvs_builtin_manifest(sha) && rg_str(value, "granted").contains("api.example.com"), "its module: " + txt)
+    }
+    _ => panic("no module")
+  }
+  ask(2, "plugin.view.http", sha, PVS_HTTP)
+  let a = h.asks[0]
+  rg_must(a.account == "u-alice" && a.ws == "builtin" && a.plugin == PVS_BUILTIN && a.manifest == pvs_builtin_manifest(sha), "who asks: " + a.account + "/" + a.ws)
+  ask(3, "plugin.view.signin.begin", sha, ",\"key\":\"account\"")
+  rg_must(h.asks.length() == 2 && h.asks[1].ws == "builtin", "whose sign-in")
+  // (another build's module, or a plugin that is not built in, asks nothing)
+  ask(4, "plugin.view.http", crypto::sha256_hex(pmt_module(9)), PVS_HTTP)
+  rg_must(pvs_code(core, 4) == "plugin_stale", "another module: " + pvs_code(core, 4))
+  let _ = lw_call(core, 5, "plugin.view.http", pmt_params(sha).replace("\"station\":\"" + LW_ST + "\"", "\"station\":\"builtin\"").replace("}", PVS_HTTP + "}"))
+  rg_must(pvs_code(core, 5) == "plugin_not_found", "an installed one's id: " + pvs_code(core, 5))
+  let mut hashed = 0
+  for x in h.told {
+    if x == "builtin" {
+      hashed += 1
+    }
+  }
+  rg_must(h.asks.length() == 2 && st.seen.length() == 0 && hashed == 1, "no station asked, its module hashed once: " + st.seen.join(" | "))
+  // (a workspace left is not its account's end)
+  core.plugin_modules_drop_workspace(LW_WS)
+  core.plugin_modules_signed_out("u-alice")
+  rg_must(h.told.contains("forget u-alice//") && !h.told.contains("forget u-alice/builtin/"), "goes with the account: " + h.told.join(" | "))
+  core.device_app = "web"
+  core.plugins.builtin.clear()
+  rg_must(rg_s(pvs_builtin_said(core, "builtin", PVS_BUILTIN)) == "null", "none in a browser")
 }

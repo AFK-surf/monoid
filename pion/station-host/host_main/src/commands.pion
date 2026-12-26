@@ -25,7 +25,7 @@ fn named_reader(w : World) -> String {
   env_get(w, "STILLFAIL_MB_READER").unwrap_or("")
 }
 
-// A copy's builders (`replica-export`, `replica-restore`, `replica-carry`, `replica-chat`) are this program's own
+// A copy's builders (`replica-export`, `replica-restore`, `replica-carry`, `replica-chat`, `replica-prune`) are this program's own
 // (builders_replica, linked here for hand-overs): run here unless a run names a reader, which takes them as it would.
 fn run_replica_builder(w : World, args : Array[String]) -> Option[Int] {
   let named = named_reader(w)
@@ -37,6 +37,7 @@ fn run_replica_builder(w : World, args : Array[String]) -> Option[Int] {
     "replica-restore" => match opt(args, "--data") { Some(data) if db != "" => Some(builders_replica::run_replica_restore(argv, db, data)); _ => None }
     "replica-carry" => Some(builders_replica::run_replica_carry(argv))
     "replica-chat" => Some(builders_replica::run_replica_chat(argv))
+    "replica-prune" => Some(builders_replica::run_replica_prune(argv))
     _ => None
   }
 }

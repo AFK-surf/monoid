@@ -988,12 +988,16 @@ fn resolve_linux_station_unit(data_dir: &Path) -> String {
     "stillfail-station.service".to_string()
 }
 
+/// The line of a launchd plist that names `data_dir`, as the installer writes it: XML text.
+#[cfg(any(target_os = "macos", test))]
+fn plist_data_line(data_dir: &Path) -> String {
+    let text = data_dir.display().to_string().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<key>STILLFAIL_DATA</key><string>{text}</string>")
+}
+
 #[cfg(target_os = "macos")]
 fn resolve_macos_station_label(data_dir: &Path) -> String {
-    let want = format!(
-        "<key>STILLFAIL_DATA</key><string>{}</string>",
-        data_dir.display()
-    );
+    let want = plist_data_line(data_dir);
     if let Some(home) = std::env::var_os("HOME") {
         let dir = PathBuf::from(home).join("Library/LaunchAgents");
         if let Ok(entries) = fs::read_dir(&dir) {
@@ -2274,6 +2278,15 @@ mod tests {
         let _ = child.kill().await;
         let _ = child.wait().await;
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plists_data_line_is_xml_text() {
+        assert_eq!(
+            plist_data_line(Path::new("/srv/R&D <lab>")),
+            "<key>STILLFAIL_DATA</key><string>/srv/R&amp;D &lt;lab&gt;</string>"
+        );
+        assert_eq!(plist_data_line(Path::new("/srv/lab")), "<key>STILLFAIL_DATA</key><string>/srv/lab</string>");
     }
 
     #[tokio::test]

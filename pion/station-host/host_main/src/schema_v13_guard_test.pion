@@ -1,0 +1,329 @@
+// Structural guard ensuring every core_schema_ddl table, index, and trigger absent from the
+// pre-Pion v13 baseline is restored by open_schema_db_detail(!fresh_schema) and incurs zero
+// writes on subsequent opens, plus busy-lock warning coverage for sessions_live_workspace.
+
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn v13g_cleanup_db(path : String) -> Unit {
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::unlink(path + "-wal")
+  let _ = station_sys::unlink(path + "-shm")
+}
+
+fn v13g_data_version(db : sql_db::Db) -> Int64 {
+  match db.first("PRAGMA data_version", []) {
+    Ok(Some(r)) => station_store::json_i64(sql_db::row_val(r, "data_version")).unwrap_or(-1L)
+    _ => -1L
+  }
+}
+
+fn v13g_schema_objects(db : sql_db::Db) -> Array[(String, String)] {
+  let rows = match db.all(
+    "SELECT type, name FROM sqlite_master WHERE type IN ('table', 'index', 'trigger') AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
+    [],
+  ) {
+    Ok(rs) => rs
+    Err(e) => panic("query sqlite_master: " + e.message)
+  }
+  let out : Array[(String, String)] = []
+  for r in rows {
+    let typ = match sql_db::row_val(r, "type") { Str(s) => s; _ => "" }
+    let name = match sql_db::row_val(r, "name") { Str(s) => s; _ => "" }
+    if typ != "" && name != "" {
+      out.push((typ, name))
+    }
+  }
+  out
+}
+
+fn v13g_has_object(objs : Array[(String, String)], typ : String, name : String) -> Bool {
+  for o in objs {
+    if o.0 == typ && o.1 == name {
+      return true
+    }
+  }
+  false
+}
+
+// Frozen list of core_schema_ddl() objects assumed to already exist when an existing pre-Pion
+// v13 store opens on a Pion station (or created lazily by their owning actor) rather than
+// being repaired by open_schema_db_detail(!fresh_schema).
+// Do NOT add newly introduced tables, indexes, or triggers here: add incremental DDL to the
+// !fresh_schema path or bump SCHEMA_VERSION instead.
+fn v13_pre_pion_core_objects() -> Array[(String, String)] {
+  [
+    // mesh_schema_ddl()
+    ("table", "mesh_relay_tokens"),
+    ("index", "mesh_relay_tokens_scope"),
+    ("table", "mesh_relay_registrations"),
+    ("table", "mesh_announcements"),
+    ("table", "mesh_relay_records"),
+    // core_schema_ddl()
+    ("table", "sessions"),
+    ("index", "sessions_live"),
+    ("index", "sessions_live_profile"),
+    ("index", "sessions_running"),
+    ("index", "sessions_by_runtime_id"),
+    ("table", "threads"),
+    ("index", "threads_at"),
+    ("table", "thread_sessions"),
+    ("index", "thread_sessions_session"),
+    ("table", "slack_stops"),
+    ("table", "entries"),
+    ("index", "entries_ts"),
+    ("index", "entries_people_by_n"),
+    ("table", "proposal_outcomes"),
+    ("table", "deferred_files"),
+    ("index", "deferred_files_by_id"),
+    ("index", "deferred_files_unresolved"),
+    ("table", "downloaded_files"),
+    ("index", "downloaded_files_at"),
+    ("table", "comma_router_once"),
+    ("index", "comma_router_once_age"),
+    ("index", "comma_router_once_thread"),
+    ("table", "comma_router_once_targets"),
+    ("index", "comma_router_once_target_session"),
+    ("table", "comma_router_connects"),
+    ("table", "comma_task_participants"),
+    ("table", "deliveries"),
+    ("index", "deliveries_pending"),
+    ("index", "deliveries_session"),
+    ("index", "deliveries_taken"),
+    ("table", "reads"),
+    ("table", "hidden_chats"),
+    ("table", "shown_chats"),
+    ("table", "muted_chats"),
+    ("table", "profile_status"),
+    ("table", "profile_quota_hours"),
+    ("index", "profile_quota_hours_hour"),
+    ("table", "bindings"),
+    ("table", "turns"),
+    ("index", "turns_by_session"),
+    ("index", "turns_ended"),
+    ("table", "processes"),
+    ("table", "jobs"),
+    ("index", "jobs_by_session"),
+    ("index", "jobs_state"),
+    ("index", "jobs_up"),
+    ("table", "host_15m"),
+    ("table", "job_notices"),
+    ("index", "job_notices_by_job"),
+    ("table", "identities"),
+    ("table", "pins"),
+    ("table", "widget_states"),
+    ("table", "dismissed"),
+    ("table", "kept_chats"),
+    ("table", "closed_cards"),
+    ("table", "card_choices"),
+    ("index", "card_choices_untold"),
+    ("table", "moved_notes"),
+    ("table", "usage"),
+    ("index", "usage_at"),
+    ("index", "usage_session"),
+    ("table", "runtime_sessions"),
+    ("index", "runtime_sessions_by_id"),
+    ("table", "usage_files"),
+    ("table", "opened_chats"),
+    ("index", "opened_chats_by_key"),
+    ("table", "chat_shares"),
+    ("table", "relayed_to"),
+    ("table", "connect_threads"),
+    ("table", "remote_runs"),
+    ("table", "transcript_lengths"),
+    ("table", "session_usage"),
+    ("table", "device_builds"),
+    ("table", "device_builds_since"),
+    ("table", "model_stars"),
+    ("table", "progress_prefs"),
+    ("index", "progress_prefs_by_email"),
+    ("table", "workspace_settings"),
+    ("table", "scheduling_policy"),
+    ("table", "preset_projects"),
+    ("table", "session_creators"),
+    ("index", "session_creators_by_email"),
+    ("table", "project_rename_events"),
+    ("index", "project_rename_events_ws_seq"),
+    ("index", "project_rename_events_ws_at"),
+    ("index", "project_rename_events_ws_op"),
+    ("index", "project_rename_events_ws_opid"),
+    ("table", "project_rename_op_keys"),
+    ("table", "board_drafts"),
+    ("table", "handed_over"),
+    ("table", "handover_in"),
+    ("table", "rig_adds"),
+    ("table", "rig_outbox"),
+    ("index", "rig_outbox_by_rig"),
+  ]
+}
+
+test "v13 incremental reopen restores every core_schema_ddl object absent from pre-Pion baseline and stays write-free" (w : World) {
+  station_sys::set_world(w)
+  let base = station_sys::tmpdir() + "/v13-core-guard-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  let ref_path = base + "-ref.db"
+  let legacy_path = base + "-legacy.db"
+  v13g_cleanup_db(ref_path)
+  v13g_cleanup_db(legacy_path)
+
+  let ref_db = match sql_db::Db::create(ref_path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create ref db: " + e.message)
+  }
+  debug_assert(ref_db.exec(station_store::core_schema_ddl()).is_ok(), "exec core_schema_ddl on ref db")
+  let core_objects = v13g_schema_objects(ref_db)
+  ref_db.close()
+
+  let baseline = v13_pre_pion_core_objects()
+  // Seed legacy_path via open_schema_db_detail so non-core v13 tables (e.g. letters) exist for read_indexes,
+  // then drop every core_schema_ddl object absent from the frozen pre-Pion v13 baseline.
+  debug_assert(open_schema_db_detail(legacy_path, 1000L).is_ok(), "create baseline v13 db")
+  let seed = match sql_db::Db::attach(legacy_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach legacy db: " + e.message)
+  }
+  let dropped_objects : Array[(String, String)] = []
+  let mut dropped_triggers = 0
+  let mut dropped_indexes = 0
+  let mut dropped_tables = 0
+  // Drop triggers, then indexes, then tables so SQLite drops cleanly without leftover references.
+  for o in core_objects {
+    if o.0 == "trigger" && !v13g_has_object(baseline, o.0, o.1) {
+      debug_assert(seed.exec("DROP TRIGGER " + o.1).is_ok(), "drop trigger " + o.1)
+      dropped_objects.push(o)
+      dropped_triggers += 1
+    }
+  }
+  for o in core_objects {
+    if o.0 == "index" && !v13g_has_object(baseline, o.0, o.1) {
+      debug_assert(seed.exec("DROP INDEX " + o.1).is_ok(), "drop index " + o.1)
+      dropped_objects.push(o)
+      dropped_indexes += 1
+    }
+  }
+  for o in core_objects {
+    if o.0 == "table" && !v13g_has_object(baseline, o.0, o.1) {
+      debug_assert(seed.exec("DROP TABLE " + o.1).is_ok(), "drop table " + o.1)
+      dropped_objects.push(o)
+      dropped_tables += 1
+    }
+  }
+  debug_assert(dropped_triggers > 0 && dropped_indexes > 0 && dropped_tables > 0, "expected triggers, indexes, and tables dropped from baseline v13 db")
+  seed.close()
+
+  match open_schema_db_detail(legacy_path, 2000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("unexpected legacy v13 reopen result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("legacy v13 reopen failed: " + e)
+  }
+
+  let check = match sql_db::Db::attach(legacy_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  let got_objects = v13g_schema_objects(check)
+  let missing : Array[String] = []
+  for o in core_objects {
+    if !v13g_has_object(got_objects, o.0, o.1) {
+      missing.push(o.0 + " " + o.1)
+    }
+  }
+  if missing.length() > 0 {
+    check.close()
+    v13g_cleanup_db(ref_path)
+    v13g_cleanup_db(legacy_path)
+    panic(
+      "legacy v13 reopen is missing core_schema_ddl objects: " +
+      missing.join(", ") +
+      " — add incremental DDL to host_main/src/schema.pion (!fresh_schema) or bump SCHEMA_VERSION",
+    )
+  }
+
+  // Subsequent reopen on the repaired v13 store must perform zero writes and skip CREATE DDL
+  // for every repaired object (only ensure_pin_folders tables user_folders / folder_migrations
+  // are exempt).
+  let dv_before = v13g_data_version(check)
+  debug_assert(dv_before >= 0L, "read data_version before")
+  let _ = sql_db::take_meter_top(most=128)
+  match open_schema_db_detail(legacy_path, 3000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("unexpected idempotent v13 reopen result: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("idempotent v13 reopen failed: " + e)
+  }
+  let ran_sql = sql_db::take_meter_top(most=128)
+  let dv_after = v13g_data_version(check)
+  check.close()
+  v13g_cleanup_db(ref_path)
+  v13g_cleanup_db(legacy_path)
+  let batch_fps : Array[String] = [
+    sql_db::fingerprint_of(station_store::KEPT_SENDS_DDL),
+    sql_db::fingerprint_of(station_store::KEPT_WRITES_DDL),
+    sql_db::fingerprint_of(station_store::PROFILE_SPENT_DDL),
+    sql_db::fingerprint_of(station_store::TURN_SYNC_SEQ_DDL),
+  ]
+  for line in ran_sql {
+    let is_create = line.contains("CREATE TABLE") || line.contains("CREATE INDEX") || line.contains("CREATE UNIQUE INDEX") || line.contains("CREATE TRIGGER")
+    if is_create {
+      for o in dropped_objects {
+        if o.1 != "user_folders" && o.1 != "folder_migrations" && line.contains(o.1) {
+          panic("idempotent reopen re-ran CREATE DDL for dropped object " + o.0 + " " + o.1 + ": " + line)
+        }
+      }
+      for fp in batch_fps {
+        if line.starts_with(fp) {
+          panic("idempotent reopen re-ran paired incremental batch DDL: " + line)
+        }
+      }
+    }
+  }
+  debug_assert(
+    dv_after == dv_before,
+    "idempotent reopen changed data_version: " + dv_before.to_string() + " -> " + dv_after.to_string(),
+  )
+}
+
+test "open_schema_db reports warning when sessions_live_workspace hits busy lock and repairs after unlock" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-live-ws-busy-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  v13g_cleanup_db(path)
+
+  debug_assert(open_schema_db_detail(path, 1000L).is_ok(), "create baseline v13 db")
+  let seed = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach seed db: " + e.message)
+  }
+  debug_assert(seed.exec("DROP INDEX sessions_live_workspace").is_ok(), "drop sessions_live_workspace")
+  seed.close()
+
+  let lock = match sql_db::Db::attach(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("attach lock db: " + e.message)
+  }
+  debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), "lock BEGIN IMMEDIATE")
+  match open_schema_db_detail(path, 2000L, nonfatal_busy_ms=20) {
+    Ok((Some(warn), false)) =>
+    debug_assert(warn.contains("sessions_live_workspace"), "warn must mention sessions_live_workspace, got: " + warn)
+    Ok((warn, fresh)) =>
+    panic("expected Some(warn) and fresh=false under busy lock, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("open_schema_db_detail must not fail startup under busy lock: " + e)
+  }
+  let _ = lock.exec("ROLLBACK")
+  lock.close()
+
+  match open_schema_db_detail(path, 3000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("expected Ok((None, false)) after unlock, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("reopen after unlock failed: " + e)
+  }
+  let check = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  debug_assert(check.has_schema("index", "sessions_live_workspace") is Ok(true), "sessions_live_workspace restored after unlock")
+  check.close()
+  v13g_cleanup_db(path)
+}

@@ -144,6 +144,23 @@ test "link room: preparing opens a new chat of its own, once a request, that not
   s.over(w)
 }
 
+test "link room: the app says the suite of the room's keys, one from before says none" (w : World) {
+  let s = lk_station(w, "suite")
+  for bad in ["0", "3", "1.5", "\"2\"", "true"] {
+    lk_has(s.prepare(w, lk_body("req-000001", "guest", more=",\"box_suite\":" + bad)), 400, "invalid box_suite", bad)
+  }
+  debug_assert(s.count("SELECT count(*) FROM sessions") == 0L, "nothing is made")
+  for i in 0..<3 {
+    let request = "req-00001" + i.to_string()
+    debug_assert(s.prepare(w, lk_body(request, "guest", more=["", ",\"box_suite\":1", ",\"box_suite\":2"][i])).0 == 200, request)
+    match host_link::saved_of(s.dir, s.room(request).session) {
+      Some(f) => debug_assert(f.box_suite == [1, 1, 2][i] && f.box_secret.length() == 32, request)
+      None => panic("no file")
+    }
+  }
+  s.over(w)
+}
+
 test "link room: a guest's chat is named by the inviter's name and task, one without a name in its owner's language" (w : World) {
   let s = lk_station(w, "title")
   let title = fn(request : String) -> String { link_thread(s.db, s.room(request).session).1 }

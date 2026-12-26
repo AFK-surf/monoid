@@ -149,3 +149,32 @@ test "a remote desktop's 控制中心 opens with its latency in it, read once as
   t.run_for(3000.0)
   if held.length() != 0 { panic("still followed once the panel is closed") }
 }
+
+test "a terminal in 远程, its end on its way, then failed: its mark before the bar's keys, none of them moved on any frame" {
+  let base = fixture_app("place-remote-arc")
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    if name == "doing" && doing.get() is Some(d) { sfbase::Topic::{ ..got, value: Some(d) } } else { got }
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/terminal_center_wbtest_test.pion:end@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  sfbase::go_place("remote", kept=true) |> ignore
+  t.run_for(ui::move_most_ms)
+  let keys = [sf::t("web-pages.screen.keysPanel"), sf::t("web-pages.screen.paste"), sf::t("web-pages.screen.panel")]
+  let places = fn() { collections::arr_map(keys, fn(k) { t.get(.Button, label=k).rect }) }
+  let at = places()
+  let (x, y, _, h) = at[0]
+  let before = fn(mx : Double, my : Double) { mx > x - 40.0 && mx < x && (my - y - h / 2.0).abs() <= 1.0 }
+  for failed in [false, true] {
+    doing.set(doing_said("terminal.end", [("station", "ws1/st1"), ("terminal", "term-2")], failed=failed))
+    let end = t.time() + ui::move_most_ms
+    while t.time() < end {
+      t.frame()
+      if places() != at { panic("failed=\{failed}: a key moved") }
+    }
+    let turns = collections::arr_any(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && before(a.0, a.1) })
+    let marked = collections::arr_any(t.drawn_shapes(), fn(s) { s.5 == sf::theme().p.red && before(s.0 + s.2 / 2.0, s.1 + s.3 / 2.0) })
+    if (turns, marked) != (!failed, failed) { panic("failed=\{failed}: a spinner before the keys \{turns}, a mark \{marked}") }
+  }
+}

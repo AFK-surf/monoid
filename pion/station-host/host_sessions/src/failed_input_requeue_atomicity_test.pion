@@ -1,0 +1,148 @@
+// Tests for requeue_committed_batches transaction atomicity (job_runs_unbind inside db.tx)
+// and requeue_steered_on_switch explicit initial-batch tracking.
+import "base_codec"
+import "job_runs"
+import "sql_db"
+
+test "requeue: job_runs_unbind runs atomically inside requeue_committed_batches tx and rolls back on error" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "tx-unbind-atomic", cfg, clock, launches)
+
+    // Sub-case A: injected failure in job_runs_unbind must propagate Err and roll back deliveries/letters.
+    let key1 = "chat:tx-unbind-1"
+    rq_seed_session(db, dir, key1, "claude", "p1", "opus", 1, 1L)
+    let run_id1 = rq_seed_inputs(db, owner, key1, 1L, now)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let turn1 = owner.active[key1].turn
+    debug_assert(handle_turn_written(db, owner, key1, turn1, clock.now_wall()) is Ok(_), "written 1")
+    debug_assert(rq_pending_counts(db, owner, key1) == (0, 0, 0), "all inputs committed")
+    match db.first("SELECT turn_id FROM job_runs WHERE id=?1", [base_codec::json_str(run_id1)]) {
+      Ok(Some(r)) => debug_assert(text_column(r, "turn_id") == turn1, "job_run bound to turn1")
+      _ => panic("missing job_run 1")
+    }
+    debug_assert(
+      db.run("CREATE TRIGGER fail_job_runs_unbind BEFORE UPDATE ON job_runs BEGIN SELECT RAISE(ABORT, 'injected unbind failure'); END", []).is_ok(),
+      "create trigger",
+    )
+    let batches1 = match owner.failover.turn_deliveries.get(key1) {
+      Some(l) => l.batches.copy()
+      None => panic("missing ledger 1")
+    }
+    match requeue_committed_batches(db, owner, key1, turn1, batches1) {
+      Err(msg) => debug_assert(msg.contains("injected unbind failure"), "unexpected err: " + msg)
+      Ok(_) => panic("expected Err when job_runs_unbind fails")
+    }
+    // Deliveries, letters, notices, and job_runs must all remain rolled back (no partial requeue).
+    debug_assert(rq_pending_counts(db, owner, key1) == (0, 0, 0), "tx rollback must keep deliveries/letters committed and notices unrestored")
+    match db.first("SELECT turn_id FROM job_runs WHERE id=?1", [base_codec::json_str(run_id1)]) {
+      Ok(Some(r)) => debug_assert(text_column(r, "turn_id") == turn1, "job_run stays bound on rollback")
+      _ => panic("missing job_run 1 after rollback")
+    }
+    // Once trigger is removed, retry succeeds and restores deliveries, letters, notices, and job_run together.
+    debug_assert(db.run("DROP TRIGGER fail_job_runs_unbind", []).is_ok(), "drop trigger")
+    match requeue_committed_batches(db, owner, key1, turn1, batches1) {
+      Ok((d, lt, n, f)) => debug_assert(d == 1 && lt == 1 && n == 1 && f == 0, "expected (1,1,1,0)")
+      Err(e) => panic("retry requeue failed: " + e)
+    }
+    debug_assert(rq_pending_counts(db, owner, key1) == (1, 1, 1), "retry restores all pending inputs")
+    match db.first("SELECT turn_id, bound_at FROM job_runs WHERE id=?1", [base_codec::json_str(run_id1)]) {
+      Ok(Some(r)) => debug_assert(sql_db::row_val(r, "turn_id") is Null && sql_db::row_val(r, "bound_at") is Null, "job_run unbound")
+      _ => panic("missing job_run 1 after unbind")
+    }
+
+    // Sub-case B: notice-only batch (need_db == false, need_unbind == true) still unbinds job_run inside db.tx.
+    let key2 = "chat:tx-unbind-notice-only"
+    rq_seed_session(db, dir, key2, "claude", "p1", "opus", 1, 2L)
+    let job_id2 = "job-2"
+    debug_assert(
+      db.run(
+        "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,'watcher','true','/tmp','jt-2','running',?3,'/tmp/j2.log')",
+        [base_codec::json_str(job_id2), base_codec::json_str(key2), sql_db::int64_to_json(now)],
+      ).is_ok(),
+      "insert job 2",
+    )
+    let run_id2 = match db.tx(fn(tx : sql_db::Db) -> Result[String, sql_db::SqlError] {
+      job_runs::job_run_open_in_tx(tx, job_id2, "notify", now + 2L, "notice only run")
+    }) {
+      Ok(id) => id
+      Err(e) => panic(e.message)
+    }
+    owner.notices.waking = run_id2
+    debug_assert(owner.notices.push(db, key2, "notice only run", now + 2L) is Ok(true), "push notice 2")
+    owner.notices.waking = ""
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([key2])).is_ok(), "deliver 2")
+    let _ = rq_drain_launches(told)
+    let turn2 = owner.active[key2].turn
+    debug_assert(handle_turn_written(db, owner, key2, turn2, clock.now_wall()) is Ok(_), "written 2")
+    let batches2 = match owner.failover.turn_deliveries.get(key2) {
+      Some(l) => l.batches.copy()
+      None => panic("missing ledger 2")
+    }
+    match requeue_committed_batches(db, owner, key2, turn2, batches2) {
+      Ok((d, lt, n, f)) => debug_assert(d == 0 && lt == 0 && n == 1 && f == 0, "notice-only requeue counts")
+      Err(e) => panic("notice-only requeue failed: " + e)
+    }
+    match db.first("SELECT turn_id, bound_at FROM job_runs WHERE id=?1", [base_codec::json_str(run_id2)]) {
+      Ok(Some(r)) => debug_assert(sql_db::row_val(r, "turn_id") is Null && sql_db::row_val(r, "bound_at") is Null, "notice-only job_run unbound")
+      _ => panic("missing job_run 2 after unbind")
+    }
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "requeue: requeue_steered_on_switch restores mid-turn steer when turn has prompt without opening batch" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "steer-no-opening", cfg, clock, launches)
+    let key = "chat:steer-no-opening"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    let turn1 = "turn-carried-1"
+    // Simulate a failover-carried turn: run.prompt is non-empty, run.opening is false, and no opening batch
+    // is in turn_deliveries. A mid-turn steer then commits at batches[0] with initial == false.
+    let run = Running::{
+      ..r2_make_run("p1", turn1, ["p1"]),
+      prompt: "carried failover prompt",
+      steerable: true,
+      opening: false,
+      queue: steer_queue("claude"),
+    }
+    owner.active_put(key, run)
+    debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m1','person','lin@example.com','mid-turn steer only',?1)", [sql_db::int64_to_json(now + 50L)]).is_ok(), "entry 1")
+    debug_assert(db.run("INSERT INTO deliveries(thread,n,session) VALUES(1,1,?1)", [base_codec::json_str(key)]).is_ok(), "deliv 1")
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "steer msg 1")
+    debug_assert(owner.active[key].input.try_recv() is Ok(Some(_)), "drain steer 1")
+    debug_assert(batch_receipt(db, owner, key, turn1, 1, BatchReceipt::Wrote, now + 60L).is_ok(), "wrote steer 1")
+    debug_assert(batch_receipt(db, owner, key, turn1, 1, BatchReceipt::Through, now + 70L).is_ok(), "through steer 1")
+    debug_assert(rq_pending_counts(db, owner, key) == (0, 0, 0), "steer committed before switch")
+    match owner.failover.turn_deliveries.get(key) {
+      Some(l) => debug_assert(l.batches.length() == 1, "steered batch sits at index 0")
+      None => panic("missing ledger")
+    }
+
+    requeue_steered_on_switch(db, owner, key, turn1, "", true)
+    debug_assert(rq_pending_counts(db, owner, key) == (1, 0, 0), "steered batch at index 0 must be requeued even when has_prompt is true")
+    match owner.failover.turn_deliveries.get(key) {
+      Some(l) => debug_assert(l.batches.length() == 0, "requeued steered batch removed from ledger")
+      None => panic("missing ledger after switch")
+    }
+
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}

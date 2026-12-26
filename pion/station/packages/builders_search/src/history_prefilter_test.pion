@@ -247,17 +247,24 @@ fn pf_run_all(stepper : HistoriesStepper, driver : HistDriver, is_cancelled : Bo
 }
 
 test "bloom adaptive sizing, cross-chunk 3-grams, escapes, CJK, short words, AlwaysTrue, and U+FFFD guard" {
-  // Adaptive sizing (plain and zst * 4, with overflow safety).
-  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=100L)) == 512, "plain <32KiB -> 512B")
-  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=32767L)) == 512, "plain 32767 -> 512B")
-  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=32768L)) == 4096, "plain 32KiB -> 4KiB")
-  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=1048575L)) == 4096, "plain <1MiB -> 4KiB")
-  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=1048576L)) == 8192, "plain 1MiB -> 8KiB")
-  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=8191L)) == 512, "zst 8191*4 <32KiB -> 512B")
-  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=8192L)) == 4096, "zst 8192*4 ==32KiB -> 4KiB")
-  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=262143L)) == 4096, "zst 262143*4 <1MiB -> 4KiB")
-  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=262144L)) == 8192, "zst 262144*4 >=1MiB -> 8KiB")
-  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=9223372036854775807L)) == 8192, "zst huge size no overflow")
+  // Adaptive sizing (plain and zst * 16, with overflow safety).
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=100L)) == 512, "plain <16KiB -> 512B")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=16383L)) == 512, "plain 16383 -> 512B")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=16384L)) == 4096, "plain 16KiB -> 4KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=131071L)) == 4096, "plain <128KiB -> 4KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=131072L)) == 8192, "plain 128KiB -> 8KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=393215L)) == 8192, "plain <384KiB -> 8KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=393216L)) == 16384, "plain 384KiB -> 16KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(size=1048576L)) == 16384, "plain 1MiB -> 16KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=1023L)) == 512, "zst 1023*16 <16KiB -> 512B")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=1024L)) == 4096, "zst 1024*16 ==16KiB -> 4KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=7000L)) == 4096, "zst 7000*16 ==112KiB -> 4KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=8191L)) == 4096, "zst 8191*16 <128KiB -> 4KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=8192L)) == 8192, "zst 8192*16 ==128KiB -> 8KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=24575L)) == 8192, "zst 24575*16 <384KiB -> 8KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=24576L)) == 16384, "zst 24576*16 ==384KiB -> 16KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=65536L)) == 16384, "zst 65536*16 >=1MiB -> 16KiB")
+  pf_expect(bloom_byte_len_for_stamp(pf_stamp(is_zst=true, size=9223372036854775807L)) == 16384, "zst huge size no overflow")
 
   // Cross-chunk 3-grams split at every offset (including empty middle chunk and 1-byte chunks).
   let bb = BloomBuilder::new(512)
@@ -722,7 +729,7 @@ test "clean EOF kind guard rejects swallowed zst error, lossy-inflated truncatio
   pf_expect(opens_mm.length() == 1 && !hist_prefilter_has_entries(), "plain/.zst kind mismatch must NOT cache")
 }
 
-test "bounded LRU enforces both byte cap and entry cap with MRU promotion and global 16MiB/4096 limits" {
+test "bounded LRU enforces both byte cap and entry cap with MRU promotion and global 32MiB/16384 limits" {
   clear_history_prefilter_cache()
   // Small byte cap: 1536B fits 3 x 512B entries; accessing entry 0 promotes it so entry 1 is evicted.
   let c = BloomCache::new(1536, 10)
@@ -745,28 +752,28 @@ test "bounded LRU enforces both byte cap and entry cap with MRU promotion and gl
   pf_expect(c.lookup_skip("p1", st, [make_word_matcher("missing_tok")]).is_none(), "p1 was LRU and evicted")
   pf_expect(c.lookup_skip("p0", st, [make_word_matcher("missing_tok")]) == Some(true), "p0 survived via MRU")
 
-  // Entry cap test with production limits: 4100 x 512B entries capped at 4096 entries.
+  // Entry cap test with production limits: 16388 x 512B entries capped at 16384 entries.
   let prod_entries = BloomCache::new(PREFILTER_MAX_BYTES, PREFILTER_MAX_ENTRIES)
   let small_bb = BloomBuilder::new(512)
   small_bb.feed("abc")
-  for i in 0..<4100 {
+  for i in 0..<16388 {
     prod_entries.insert("e" + i.to_string(), st, small_bb)
   }
   let se = prod_entries.stats()
-  pf_expect(PREFILTER_MAX_ENTRIES == 4096 && se.entries == 4096 && se.evictions == 4L, "entry cap 4096 enforced")
-  pf_expect(se.bytes == 4096 * 512, "bytes exact after entry evictions")
+  pf_expect(PREFILTER_MAX_ENTRIES == 16384 && se.entries == 16384 && se.evictions == 4L, "entry cap 16384 enforced")
+  pf_expect(se.bytes == 16384 * 512, "bytes exact after entry evictions")
   pf_expect(prod_entries.lookup_skip("e0", st, [make_word_matcher("xyz")]).is_none(), "e0 evicted")
-  pf_expect(prod_entries.lookup_skip("e4099", st, [make_word_matcher("xyz")]).is_some(), "e4099 retained")
+  pf_expect(prod_entries.lookup_skip("e16387", st, [make_word_matcher("xyz")]).is_some(), "e16387 retained")
 
-  // Byte cap test with production limits: 2100 x 8KiB entries capped at 16 MiB (2048 entries).
+  // Byte cap test with production limits: 2100 x 16KiB entries capped at 32 MiB (2048 entries).
   let prod_bytes = BloomCache::new(PREFILTER_MAX_BYTES, PREFILTER_MAX_ENTRIES)
-  let big_bb = BloomBuilder::new(8192)
+  let big_bb = BloomBuilder::new(16384)
   big_bb.feed("abc")
   for i in 0..<2100 {
     prod_bytes.insert("b" + i.to_string(), st, big_bb)
   }
   let sb = prod_bytes.stats()
-  pf_expect(PREFILTER_MAX_BYTES == 16777216 && sb.bytes == 16777216 && sb.entries == 2048 && sb.evictions == 52L, "byte cap 16MiB enforced")
+  pf_expect(PREFILTER_MAX_BYTES == 33554432 && sb.bytes == 33554432 && sb.entries == 2048 && sb.evictions == 52L, "byte cap 32MiB enforced")
   pf_expect(!hist_prefilter_has_entries(), "standalone BloomCache instances must not mutate global entry counter")
 }
 
@@ -1234,5 +1241,58 @@ test "bounded warm queue deduplicates, preserves FIFO, drops silently at cap, an
   }
   pf_expect(hist_prefilter_lookup_skip("/imp/a", st, [make_word_matcher("alpha_tok")]) == Some(false), "real word kept after caller zero")
   pf_expect(hist_prefilter_lookup_skip("/imp/a", st, [make_word_matcher("missing_tok")]) == Some(true), "absent word rejected after caller zero")
+  pf_expect(hist_prefilter_remove("/imp/a"), "remove existing returns true")
+  pf_expect(!hist_prefilter_remove("/imp/a"), "remove missing returns false")
+  pf_expect(HISTORY_PREFILTER_ENTRIES.load() == 0 && !hist_prefilter_has_entries(), "atomic count synced on remove")
   clear_history_prefilter_cache()
+}
+
+test "600 KiB diverse transcript: 16 KiB bloom drastically lowers FP rate vs old 4 KiB with zero FN" {
+  let sb = StringBuilder::new()
+  let alpha = "abcdefghjkmnpqrstvwxyz0123456789"
+  let mut rng : UInt64 = 0x20261225A5A5UL
+  let next_r = fn() -> UInt64 {
+    rng = rng * 6364136223846793005UL + 1442695040888963407UL
+    rng >> 17
+  }
+  let present : Array[String] = []
+  for i in 0..<100 {
+    let tok = "hit_tok_" + i.to_string() + "_ok"
+    present.push(tok)
+    sb.write_string("{\"type\":\"assistant\",\"text\":\"" + tok + "\"}\n")
+  }
+  while sb.length() < 614400 {
+    let id = StringBuilder::new()
+    for _ in 0..<6 {
+      let c = (next_r() % alpha.length().to_int64().to_uint64()).to_int()
+      id.write_string(alpha.slice(c, c + 1))
+    }
+    sb.write_string("{\"type\":\"assistant\",\"id\":\"" + id.to_string() + "\",\"msg\":\"worker history filter cache budget metric session query index commit\"}\n")
+  }
+  let text = sb.to_string()
+  let st = pf_stamp(size=text.length().to_int64())
+  pf_expect(bloom_byte_len_for_stamp(st) == 16384, "600 KiB maps to 16 KiB")
+  let old_bb = BloomBuilder::new(4096)
+  old_bb.feed(text)
+  let new_bb = BloomBuilder::new_for_stamp(st)
+  new_bb.feed(text)
+  for w in present {
+    let m = [make_word_matcher(w)]
+    pf_expect(bloom_may_match_all(new_bb.bits, new_bb.bit_mask, m), "0 FN on present word " + w)
+  }
+  let mut fp_old = 0
+  let mut fp_new = 0
+  let qalpha = "qzxj"
+  for i in 0..<200 {
+    let w =
+    qalpha.slice(i % 4, i % 4 + 1) +
+    qalpha.slice((i / 4) % 4, (i / 4) % 4 + 1) +
+    qalpha.slice((i / 16) % 4, (i / 16) % 4 + 1) +
+    qalpha.slice((i / 64) % 4, (i / 64) % 4 + 1)
+    let m = [make_word_matcher(w)]
+    if bloom_may_match_all(old_bb.bits, old_bb.bit_mask, m) { fp_old = fp_old + 1 }
+    if bloom_may_match_all(new_bb.bits, new_bb.bit_mask, m) { fp_new = fp_new + 1 }
+  }
+  pf_expect(fp_old >= 40, "old 4KiB should saturate on 600KiB: old=" + fp_old.to_string())
+  pf_expect(fp_new * 2 < fp_old, "new 16KiB FP (" + fp_new.to_string() + ") must be < half of old 4KiB FP (" + fp_old.to_string() + ")")
 }

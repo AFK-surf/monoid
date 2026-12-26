@@ -830,6 +830,22 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
   let retrying_now = signals::computed(fn(_) { match s() { Some(sv) => match sv.link { Some(l) => l.retrying == Some(true); Option::None => false }; Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let protect_now = signals::computed(fn(_) { match s() { Some(sv) => sv.protect == Some(true); Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let menu_offers_now = signals::computed(fn(_) { station_menu_offers(core, here(), s(), manager=manager) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  if manager {
+    let on = fn() { [("station", id())] }
+    // (before its buttons, none of them moved for it. Its mode changing too: asked of the station, then the cloud, a
+    // while in all; a restart asked of the station itself, by its address)
+    let at = fn() { [("station", address)] }
+    doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
+      match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
+        Some(why) => Some(why)
+        Option::None =>
+        match settings::failed_of(core, ["station.restart"], at()) {
+          Some(why) => Some(why)
+          Option::None => station_serverless_failed(core, here(), id())
+        }
+      }
+    }, tips=tips)
+  }
   a.pick(fn() { if stopped() is Some(_) { 1 } else if !online() || reconnecting() || silent() { 2 } else { 0 } }, fn(e, end) {
     match end {
       // this machine's, not running here: started from here, no try at reaching it again (station_start's)
@@ -878,22 +894,6 @@ fn station_actions_node(a : view::View, core : settings::Core, here : () -> sett
     }, tone=.Ghost, busy=joining, disabled=joining, loc="src/sfpages/station_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/station_node.pion@stillfail")
-  if manager {
-    let on = fn() { [("station", id())] }
-    // (its mode changing too: asked of the station, then the cloud, a while in all; a restart asked of the station
-    // itself, by its address)
-    let at = fn() { [("station", address)] }
-    doing_mark_node(a, fn() { settings::is_doing(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) || settings::is_doing(core, ["station.restart"], at()) || station_serverless_deleting(core, here(), id()) }, fn() {
-      match settings::failed_of(core, ["workspace.renameStation", "workspace.removeStation", "rig.setMode"], on()) {
-        Some(why) => Some(why)
-        Option::None =>
-        match settings::failed_of(core, ["station.restart"], at()) {
-          Some(why) => Some(why)
-          Option::None => station_serverless_failed(core, here(), id())
-        }
-      }
-    }, tips=tips)
-  }
   // its ⋯ (station_menu's), beside it; non-managers see batch switch/unlock when online
   a.show(fn() { menu_offers_now.get() }, fn(x) {
     sf::icon_action_opens_node(x, "more", fn() { sf::t("common.more") }, fn(m) {
@@ -2468,8 +2468,7 @@ fn software_row_node(row : view::View, core : settings::Core, station : String, 
                 settings::is_doing(core, ["software.update"], [("station", station), ("id", id)])
               })
             }
-            m.show(switching, fn(sp) { sf::spinner_node(sp, size=sf::spinner_inline, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
-            sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, disabled=fn() { busy() || switching() }, fn(at) {
+            sf::icon_action_opens_node(m, "more", fn() { sf::t("common.more") }, disabled=busy, busy=switching, fn(at) {
               let token = take_token()
               let scoped_call = call_for_token(token)
               let name = match signals::untracked(v) { Some(sv) => sv.name; Option::None => "" }
@@ -2751,15 +2750,14 @@ fn software_action_node(e : view::View, label : () -> String, press : () -> Unit
 
 ///|
 /// One of the station's own switches under its version (software_row's): its `word`, a switch (read out
-/// `label`), on as `on` says, `turn` told what it is to be; a ring before it while what it set is on its way (`doing`),
+/// `label`), on as `on` says, `turn` told what it is to be; a ring in its knob while what it set is on its way (`doing`),
 /// not turned while the station's software is (`busy`); what it means (`tip`) beside it under the hand.
 fn software_switch_node(l : view::View, tips : sf::TipLayer, word : () -> String, label : () -> String, on : () -> Bool, turn : (Bool) -> Unit, doing : () -> Bool, busy : () -> Bool, tip : () -> String) -> Unit {
   l.box(fn(line) {
     sf::style_node(line, fn() { sw_switch_line() }, loc="src/sfpages/station_node.pion@stillfail")
     line.points(.Is(true)) |> ignore
     sf::words_node(line, word, fn() { sw_switch_word }, loc="src/sfpages/station_node.pion@stillfail") |> ignore
-    line.show(doing, fn(s) { sf::spinner_node(s, size=sf::spinner_inline, loc="src/sfpages/station_node.pion@stillfail") |> ignore }, loc="src/sfpages/station_node.pion@stillfail")
-    sf::switch_node(line, on, turn, label, disabled=fn() { busy() || doing() }, loc="src/sfpages/station_node.pion@stillfail")
+    sf::switch_node(line, on, turn, label, disabled=busy, busy=doing, loc="src/sfpages/station_node.pion@stillfail")
     sf::tip_node(tips, line, tip) |> ignore
   }, loc="src/sfpages/station_node.pion@stillfail")
   |> ignore

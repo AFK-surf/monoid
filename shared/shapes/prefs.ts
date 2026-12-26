@@ -115,7 +115,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["glass", opt("String"), { default: true, doc: "What glass surfaces are made of on this device: `frosted`, `solid`, or none for liquid glass." }],
     ["haptics", opt("String"), { doc: "Haptics on this device: `off`, or none for on (a long press taken, a card answered, what is copied, a\nchat open in front coming to need the viewer)." }],
     ["swipeArchive", opt("String"), { doc: "A chat's row in the chats' list swiped left with a finger archives it on this device: `off` (the row stays\nput and the list or the page takes the swipe; its menu and archive button still archive), or none for on." }],
-    ["dht", opt("String"), { doc: "Stations looked up in the Mainline DHT from this device: `off` (on the LAN alone, where a company's filter\nmarks the DHT as risky), or none for on." }],
+    ["dht", opt("String"), { doc: "Stations looked up in the Mainline DHT from this device: `on`, or none for off (on the LAN alone, as a\ncompany's filter may mark the DHT as risky; `off` is also accepted). Chosen on\none device, it is so on every device of the account." }],
     ["meshDscp", opt("String"), { doc: "DSCP value (1 to 63) this device marks its iroh packets with on supported platforms (macOS, Android, Linux),\nor none for off." }],
     ["hiddenWorkspaces", map("bool"), { default: true, doc: "Workspace IDs hidden from navigation on this device. Set an entry to null to show it again." }],
     ["otherWorkspaces", opt("String"), { doc: "Workspaces other than the one in view kept linked from this device: `off` (only the workspaces the apps\nshow are linked, the others when switched to), or none for on." }],

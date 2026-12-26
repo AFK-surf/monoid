@@ -254,12 +254,10 @@ test "page_switch_to NewChat clears stale w.starting and btn_starting reflects w
   // Simulate w.starting true while fresh.starting is false: button must show spinner (never gray shaking arrow).
   sfbase::fresh.starting.set(false)
   sfbase::writing_starting(src, w, true)
-  t.draw()
+  t.run_for(ui::move_most_ms)
   let btn = match t.query(.Button, label="发送") { Some(b) => b; None => panic("no send button") }
-  let (bx, by, bw, bh) = btn.rect
-  let made = t.sources_at(bx + bw / 2.0, by + bh / 2.0)
-  if !made.contains("waiting.pion") {
-    panic("expected spinner when w.starting is true even if fresh.starting is false, got: " + made)
+  if !(key_shows(t, btn.rect) is (Option::None, Some(_))) {
+    panic("expected a spinner alone when w.starting is true even if fresh.starting is false")
   }
   // Navigating away and back to NewChat must clear stale w.starting.
   sfbase::app.nav.become(sfbase::Page::Home)

@@ -16,7 +16,7 @@ import "sql"
 import "sync"
 import "views"
 
-let LOCAL_SUB : String = "local"
+let LOCAL_SUB : String = sync::LOCAL_SUB
 
 /// The station's local door as it last said it: where it answers, what to show it and whose door it is.
 struct LocalDoor {

@@ -54,6 +54,10 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{ id: fix_signin_plugin, name: w("登录示例", "Sign-in view"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("用自己的账号登录，看自己是谁。", "Signs its person in with their own account and says who they are."), why: "", grants: [("net.http", ["https://api.example.com/*"], "Tier2Networked"), ("secret.signin", ["account", "Example", "example.com", "api.example.com"], "Tier2Networked"), ("ui.view", ["main_page", "Who am I"], "Tier1PureWorkspace")], traps: 0, views: [] })
   }
+  if fix_github_view(mode) {
+    let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+    collections::arr_insert(all, 0, FixPlugin::{ id: fix_github_plugin, name: "GitHub PR", version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("自己在 GitHub 上最近的 PR，能看改动和检查。只读。", "Your own recent pull requests on GitHub, with their changes and checks. Reads only."), why: "", grants: [("net.http", ["https://api.github.com/*"], "Tier2Networked"), ("secret.signin", ["github", "GitHub", "github.com", "api.github.com"], "Tier2Networked"), ("ui.view", ["main_page", "GitHub PR"], "Tier1PureWorkspace")], traps: 0, views: [] })
+  }
   if fix_list_view(mode) {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{ id: fix_list_plugin, name: w("草稿示例", "List view"), version: "0.1.0", tier: "Tier1PureWorkspace", enabled: true, state: "ready", summary: w("一页列表，点一行打开它的那一页。", "A page whose rows open a second page over it."), why: "", grants: [("ui.view", ["main_page", "Drafts"], "Tier1PureWorkspace")], traps: 0, views: [] })
@@ -108,7 +112,7 @@ let fix_view_plugin : String = "monoid.example.view-counter"
 /// Whether fixture `mode` shows a plugin's view (plugin-view-…, settings-plugin-view…, or names one of the examples'): the
 /// counter among the plugins, the workspace's plugins on.
 pub fn fix_plugin_views(mode : String) -> Bool {
-  mode.starts_with("plugin-view") || mode.starts_with("settings-plugin-view") || mode.contains(fix_view_plugin) || mode.contains(fix_signin_plugin) || mode.contains(fix_list_plugin)
+  mode.starts_with("plugin-view") || mode.starts_with("settings-plugin-view") || mode.contains(fix_view_plugin) || mode.contains(fix_signin_plugin) || mode.contains(fix_list_plugin) || mode.contains(fix_github_plugin)
 }
 
 ///|
@@ -141,6 +145,9 @@ pub fn fix_view_signin_call(mode : String, name : String, done : (Result[codec::
   if !name.starts_with("plugin.view.signin.") {
     return false
   }
+  if fix_github_view(mode) {
+    return fix_github_signin(name, done)
+  }
   if mode == "plugin-view-signin-web" {
     done(Err(settings::obj([("code", settings::str("unsupported")), ("message", settings::str("not in a browser"))])))
     return true
@@ -155,12 +162,20 @@ pub fn fix_view_signin_call(mode : String, name : String, done : (Result[codec::
 }
 
 ///|
+/// Whether a call is about a plugin the app carries built in (a sign-in's wait and cancel name its flow alone).
+fn fix_builtin_asked(params : codec::Json) -> Bool {
+  settings::text(Some(params), "station") == sfbase::speech_builtin_station || settings::text(Some(params), "flow") == "flow-github"
+}
+
+///|
 /// The pages plugin `id` adds (`mainPages`).
 fn fix_main_pages(id : String) -> Option[codec::Json] {
   if id == fix_signin_plugin {
     Some(codec::Json::Array([settings::obj([("id", settings::str("who")), ("title", settings::str("Who am I")), ("icon", settings::str("chart"))])]))
   } else if id == fix_list_plugin {
     Some(codec::Json::Array([settings::obj([("id", settings::str("drafts")), ("title", settings::str("Drafts")), ("icon", settings::str("file"))])]))
+  } else if id == fix_github_plugin {
+    Some(codec::Json::Array([settings::obj([("id", settings::str("pulls")), ("title", settings::str("GitHub PR")), ("icon", settings::str("list"))])]))
   } else {
     Option::None
   }
@@ -184,6 +199,8 @@ fn fixture_plugin_module(mode : String, params : codec::Json) -> Result[(codec::
     (pfx::view_signin_manifest, pfx::view_signin_wasm_b64, fix_signin_granted)
   } else if settings::text(p, "id") == fix_list_plugin && fix_list_view(mode) {
     (pfx::view_list_manifest, pfx::view_list_wasm_b64, "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Drafts\"]}]")
+  } else if settings::text(p, "id") == fix_github_plugin && (fix_github_view(mode) || fix_builtin_asked(params)) {
+    (pfx::view_github_manifest, pfx::view_github_wasm_b64, fix_github_granted)
   } else if settings::text(p, "id") == fix_view_plugin && fix_plugin_views(mode) {
     (pfx::view_counter_manifest, pfx::view_counter_wasm_b64, pfx::view_counter_granted)
   } else {
@@ -285,6 +302,11 @@ pub fn fixture_plugins_topic(mode : String, params : collections::OrderedMap[Str
 /// The `plugin` topic: one of them whole, null where Willow has none of that id.
 pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let p = Some(codec::Json::Object(params))
+  // (the app's own, of no station: GitHub PR)
+  if settings::text(p, "station") == sfbase::speech_builtin_station && mode != fix_github_plugin {
+    let asked = collections::ordered_map_from_array([("workspace", settings::str(settings::text(p, "workspace"))), ("station", settings::str("st1")), ("id", settings::str(settings::text(p, "id")))])
+    return fixture_plugin_topic(fix_github_plugin, asked)
+  }
   if settings::text(p, "workspace") != "ws1" || settings::text(p, "station") != "st1" || fix_plugins_away(mode) {
     return Option::None
   }
@@ -303,7 +325,7 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
       o.extend(fix_plugin_viewer(mode))
       o.push(("summary", settings::str(x.summary)))
       o.push(("why", settings::str(x.why)))
-      o.push(("wasmSha256", settings::str(if x.id == fix_view_plugin { fix_view_sha(pfx::view_counter_manifest) } else if x.id == fix_signin_plugin { fix_view_sha(pfx::view_signin_manifest) } else if x.id == fix_list_plugin { fix_view_sha(pfx::view_list_manifest) } else { "4f1c0b7e9a2d63c58e1f0a9b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d" })))
+      o.push(("wasmSha256", settings::str(if x.id == fix_view_plugin { fix_view_sha(pfx::view_counter_manifest) } else if x.id == fix_signin_plugin { fix_view_sha(pfx::view_signin_manifest) } else if x.id == fix_list_plugin { fix_view_sha(pfx::view_list_manifest) } else if x.id == fix_github_plugin { fix_view_sha(pfx::view_github_manifest) } else { "4f1c0b7e9a2d63c58e1f0a9b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d" })))
       o.push(("wasmSize", fix_num(48213)))
       // (the account who installed it, as the registry keeps it: a member's sub, 林's)
       o.push(("installedBy", settings::str("u1")))

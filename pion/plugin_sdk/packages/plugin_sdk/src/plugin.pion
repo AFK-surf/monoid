@@ -22,7 +22,8 @@ pub fn Ctx::of(req : proto::Json, config : proto::Json) -> Ctx {
   Ctx::{ now_ms: proto::jint_or(req, "nowMs", 0L), config, request: req }
 }
 
-/// The view's state as it is now, as a view's `resume` is told it (`{}` where the host says none).
+/// The view's state as it is now, as a view's `resume` is told it (`{}` where the host says none). A long list right
+/// under it is text yet, as in an event's `state` (`proto::Json::Kept`): `proto::jarr` reads it.
 pub fn Ctx::view(self : Ctx) -> proto::Json {
   proto::jget(self.request, "view").unwrap_or(proto::obj([]))
 }
@@ -272,12 +273,14 @@ pub struct Plugin {
   pub hook : Option[HookPlugin]
   pub cred : Option[CredPlugin]
   pub stt : Option[SttPlugin]
+  /// Whether its view reads the long lists of its state as text (`with_lists_as_text`).
+  pub lists_as_text : Bool
   /// Runs on `monoid_plugin_init` with the public configuration; its `Done` data is answered.
   pub init : Option[(proto::Json) -> proto::InvokeResult]
 }
 
 pub fn Plugin::new() -> Plugin {
-  Plugin::{ sched: None, ui: None, tool: None, connect: None, hook: None, cred: None, stt: None, init: None }
+  Plugin::{ sched: None, ui: None, tool: None, connect: None, hook: None, cred: None, stt: None, lists_as_text: false, init: None }
 }
 
 pub fn Plugin::with_sched(self : Plugin, h : SchedPlugin) -> Plugin {
@@ -286,6 +289,13 @@ pub fn Plugin::with_sched(self : Plugin, h : SchedPlugin) -> Plugin {
 
 pub fn Plugin::with_ui(self : Plugin, h : UiPlugin) -> Plugin {
   Plugin::{ ..self, ui: Some(h) }
+}
+
+/// The long lists right under its view's state are handed to the view as text (`proto::Json::Kept`): for one whose state is
+/// so large that reading it whole takes too much of a press's fuel. It reads them by `proto::jarr`, `proto::json_items`
+/// and `proto::json_item`, never by a match on `Json::Arr`. A view that does not say so is handed every list as a list.
+pub fn Plugin::with_lists_as_text(self : Plugin) -> Plugin {
+  Plugin::{ ..self, lists_as_text: true }
 }
 
 pub fn Plugin::with_tool(self : Plugin, h : ToolPlugin) -> Plugin {
@@ -586,6 +596,10 @@ pub fn Plugin::handle(self : Plugin, op : Int, req_text : String) -> String {
   let text = if req_text.length() == 0 { "{}" } else { req_text }
   let parsed = if proto::op_class(op) is proto::OpClass::Sched {
     proto::parse_json_memo(text, SCHED_MEMO)
+  } else if self.lists_as_text && (proto::op_class(op) is proto::OpClass::Ui || proto::op_class(op) is proto::OpClass::Async) {
+    // (a view that said so reads its lists as it asks for them. No other surface's request is read so. A resumed step does not say whose it is before it is read, but nothing of another surface's is kept in it: its
+    // own `state` is a string, and a `view` is told by a view's host alone)
+    proto::parse_json_kept(text)
   } else {
     proto::parse_json(text)
   }
