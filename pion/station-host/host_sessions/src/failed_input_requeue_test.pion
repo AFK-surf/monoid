@@ -830,7 +830,7 @@ test "requeue: zero-output rate_limit with unacknowledged mid-turn steer (gives_
     let held_newest = match pending_newest_for(db, owner, key2) { Ok(Some(n)) => n; _ => panic("held_newest") }
     fail_input(owner, key2, held_newest)
     owner.waiting.set(key2, WaitingTimer::{ due_mono_ms: clock.now_mono() + 60_000L, seconds: 60L })
-    debug_assert(written_held_ended(db, owner, key2, "live-runner-2", true, fn(e : String) -> Unit { panic(e) }), "held runner ended")
+    debug_assert(written_held_ended(db, owner, key2, "live-runner-2", true, Map::new(), fn(e : String) -> Unit { panic(e) }), "held runner ended")
     debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([key2])).is_ok(), "deliver after HeldEnded")
     debug_assert(rq_drain_launches(told).length() == 0, "HeldEnded must keep retry hold instead of spinning on exhausted account")
     // When refill timer later wakes key2, both held opening and held steer are delivered together.

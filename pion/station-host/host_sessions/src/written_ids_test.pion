@@ -1,0 +1,162 @@
+// What Claude Code's own session file says of the messages written to it, once station, runner and Claude Code went at
+// once (written_ids.pion).
+
+import "base_codec"
+import "js_json"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+let WID_AT : Int64 = 2050L
+
+fn wid_iso(at : Int64) -> String { js_json::format_iso_ms(at) }
+
+fn wid_user(uuid : String) -> String { "{\"type\":\"user\",\"uuid\":\"" + uuid + "\",\"version\":\"2.1.300\",\"timestamp\":\"" + wid_iso(WID_AT) + "\"}\n" }
+
+fn wid_queued(uuid : String, at~ : Int64 = WID_AT, mode~ : String = "prompt") -> String {
+  "{\"type\":\"attachment\",\"uuid\":\"other\",\"version\":\"2.1.300\",\"timestamp\":\"" + wid_iso(at) + "\",\"attachment\":{\"type\":\"queued_command\",\"commandMode\":\"" + mode + "\",\"prompt\":\"x\"" + (if uuid == "" { "" } else { ",\"source_uuid\":\"" + uuid + "\"" }) + "}}\n"
+}
+
+fn wid_answer(at : Int64, version~ : String = "2.1.300") -> String { "{\"type\":\"assistant\",\"uuid\":\"a\",\"version\":\"" + version + "\",\"timestamp\":\"" + wid_iso(at) + "\"}\n" }
+
+fn wid_file(dir : String, text : String) -> Unit {
+  let at = dir + "/homes/p/projects/-w"
+  debug_assert(station_sys::mkdir_p(at) && station_sys::write_file_mode(at + "/sid.jsonl", text.to_bytes(), 384))
+}
+
+fn wid_look(dir : String, names : Array[String], chunk~ : Int64 = LOOK_CHUNK) -> String {
+  let asked : Array[(String, Int64)] = []
+  for n in names { asked.push((n, WID_AT)) }
+  let found = WrittenLook::{ home: dir + "/homes/p", sid: "sid", cwd: "/w", names: ImmArray::from_array(asked) }.run(chunk~)
+  let mut out = ""
+  for n in names { out += match found.get(n) { Some(true) => "had "; Some(false) => "never "; None => "unsure " } }
+  out
+}
+
+test "written ids: the file says which it had, which it never had, and else nothing" (w : World) {
+  station_sys::set_world(w)
+  let dir = fo_temp("wid-file")
+  let before = wid_answer(1000L)
+  let says = fn(text : String, chunk : Int64) -> String { wid_file(dir, text); wid_look(dir, ["one", "two"], chunk~) }
+  debug_assert(wid_look(dir, ["one", "two"]) == "unsure unsure ", "no file")
+  // (whole, and cut everywhere)
+  for chunk in [LOOK_CHUNK, 7L, 64L, 200L] {
+    debug_assert(says(before + wid_user("one") + wid_queued("two"), chunk) == "had had ", chunk.to_string())
+  }
+  debug_assert(says(before + wid_user("one"), LOOK_CHUNK) == "had never ")
+  debug_assert(says(before, LOOK_CHUNK) == "never never ")
+  debug_assert(says(before + wid_queued(""), LOOK_CHUNK) == "unsure unsure ", "one queued under no name may be either")
+  debug_assert(says(before + wid_queued("", at=1500L) + wid_queued("", mode="task-notification"), LOOK_CHUNK) == "never never ", "but not one from before, nor its own tasks'")
+  debug_assert(says(before + wid_user("one") + wid_answer(WID_AT + 1L), LOOK_CHUNK) == "had unsure ", "it answered since")
+  debug_assert(says(wid_answer(1000L, version="2.1.68"), LOOK_CHUNK) == "unsure unsure ", "a version that writes as the turn ends")
+  debug_assert(says("{\"type\":\"mode\"}\n", LOOK_CHUNK) == "unsure unsure ", "no version")
+  debug_assert(says("", LOOK_CHUNK) == "unsure unsure ", "empty")
+  // (named by what another says of it alone, it is no line of its own)
+  debug_assert(says(before + "{\"type\":\"user\",\"uuid\":\"x\",\"parentUuid\":\"one\",\"version\":\"2.1.300\"}\n", LOOK_CHUNK) == "never never ")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "written ids: a line is written under the name its mark says" {
+  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(3), n: base_codec::json_int(4) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  let line = "{\"type\":\"user\",\"message\":{}}"
+  debug_assert(line_named(line, written_mark("t", Some(p), uuid="u-1")) == "{\"uuid\":\"u-1\",\"type\":\"user\",\"message\":{}}")
+  for mark in ["", "no mark", written_mark("t", Some(p))] { debug_assert(line_named(line, mark) == line, "as it was: " + mark) }
+  debug_assert(writes_at_once("2.1.142") && writes_at_once("2.2.0") && writes_at_once("3.0.0") && !writes_at_once("2.1.141") && !writes_at_once("2.0.300") && !writes_at_once("") && !writes_at_once("2.1"))
+}
+
+// A station whose Claude Code was written one message, all three gone then. Answers the message's name.
+fn wid_gone(tag : String, letter~ : Bool = false) -> (String, sql_db::Db, TurnOwner, String) {
+  let (dir, db, owner, _) = ws_written(tag, letter~)
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", "{\"profiles\":[{\"id\":\"cc1\",\"runtime\":\"claude\",\"home\":\"homes/p\",\"access\":{\"kind\":\"subscription\"}}]}".to_bytes(), 384))
+  debug_assert(db.exec("UPDATE sessions SET runtime_session_id='sid', cwd='/w' WHERE key='" + WS_KEY + "'").is_ok())
+  // (in a chat with more said before it than one page)
+  for n in 22..<100 { debug_assert(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,?1,'0.000' || ?1,'message','agent',?2,'said before',101)", [base_codec::json_int(n), base_codec::json_str(WS_KEY)]).is_ok()) }
+  (dir, db, owner, wid_name(db))
+}
+
+fn wid_names(db : sql_db::Db) -> Array[String] {
+  let out : Array[String] = []
+  for r in db.all("SELECT DISTINCT uuid FROM written_ids ORDER BY n", []).unwrap_or([]) { out.push(text_column(r, "uuid")) }
+  out
+}
+
+fn wid_name(db : sql_db::Db) -> String { let all = wid_names(db); debug_assert(all.length() == 1 && all[0] != "", "one name kept"); all[0] }
+
+// The next station, to where the process left was looked for and its file read.
+fn wid_next(w : World, dir : String, db : sql_db::Db, stopped~ : Map[String, String] = Map::new()) -> TurnOwner {
+  let next = wt_test_owner(dir)
+  let log = fn(why : String) -> Unit { panic(why) }
+  written_ids_left(w, db, next, stopped, log)
+  written_steers_left(db, next, log)
+  if next.failover.held_runners.contains(WS_KEY) { debug_assert(!wl_given(next, db), "nothing begins before the file was read") }
+  for j in wl_asked(next, db) {
+    debug_assert(j.end())
+    debug_assert(written_held_ended(db, next, j.key, j.id, true, match j.look { Some(l) => l.run(); None => Map::new() }, log))
+  }
+  debug_assert(!next.failover.held_runners.contains(WS_KEY) && wid_names(db).length() == 0 && ws_rows(db) == 0L, "nothing left of it")
+  next
+}
+
+test "written ids: all three gone, a message is given again only where the file never had it, whatever the store said" (w : World) {
+  station_sys::set_world(w)
+  for letter in [false, true] {
+    for told in [false, true] {
+      for file in ["had", "never", "unsure"] {
+        let (dir, db, owner, name) = wid_gone("wid-gone", letter~)
+        // (the store on disk ahead of the file, or behind it)
+        if told { debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Through, 2150L).is_ok()) }
+        if file != "unsure" { wid_file(dir, wid_answer(1000L) + (if file == "had" { wid_queued(name) } else { "" })) }
+        let next = wid_next(w, dir, db)
+        let again = file == "never" || (file == "unsure" && !told)
+        let what = file + (if told { ", told" } else { ", not told" })
+        debug_assert(wl_given(next, db) == again && !wl_given(next, db), what)
+        ws_close(dir, db)
+      }
+    }
+  }
+}
+
+test "written ids: one stopped, answered or changed since is not given again" (w : World) {
+  station_sys::set_world(w)
+  for how in ["stopped", "stop asked", "answered", "changed", "no name"] {
+    let (dir, db, owner, _) = wid_gone("wid-since")
+    debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Through, 2150L).is_ok())
+    wid_file(dir, wid_answer(1000L))
+    let stopped : Map[String, String] = Map::new()
+    let run = fn(sql : String) -> Unit { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) } }
+    if how == "stopped" { debug_assert(drop_pending(db, WS_KEY, 2700L, owner=Some(owner)).is_ok()) }
+    if how == "stop asked" { stopped.set(WS_KEY, "t") }
+    if how == "answered" { run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,200,'1.200','message','agent','" + WS_KEY + "','done',2160)") }
+    if how == "changed" { run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,target) SELECT 1,201,'1.201','edit','person','lin@example.com','other words',2160,n FROM entries WHERE text='unread words'") }
+    if how == "no name" { run("DELETE FROM written_ids") }
+    debug_assert(!wl_given(wid_next(w, dir, db, stopped~), db), how)
+    ws_close(dir, db)
+  }
+}
+
+test "written ids: of the same words said twice, the one it never had is given again" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, name) = wid_gone("wid-twice")
+  dreg_insert_incoming(db, WS_KEY, false, 101, "unread words", 2060L)
+  debug_assert(pt_deliver(db, owner, WS_KEY, [], [], 2060L).is_ok())
+  let names = wid_names(db)
+  debug_assert(names.length() == 2 && names[0] == name && names[1] != name)
+  for seq in [1, 2] { debug_assert(batch_receipt(db, owner, WS_KEY, "t", seq, BatchReceipt::Wrote, 2100L).is_ok() && batch_receipt(db, owner, WS_KEY, "t", seq, BatchReceipt::Through, 2150L).is_ok()) }
+  wid_file(dir, wid_answer(1000L) + wid_queued(name))
+  let next = wid_next(w, dir, db)
+  let waits = db.all("SELECT n FROM deliveries WHERE session='" + WS_KEY + "' AND delivered_at IS NULL", []).unwrap_or([])
+  debug_assert(waits.length() == 1 && int_column(waits[0], "n") == 101L && wl_given(next, db) && !wl_given(next, db), "the second alone, once")
+  ws_close(dir, db)
+}
+
+test "written ids: the names of a turn go as the next begins" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, _, name) = wid_gone("wid-next-turn")
+  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(100) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  let steer = written_id_for(db, WS_KEY, "t", p, 2300L)
+  debug_assert(steer != "" && steer != name && wid_names(db).length() == 2, "a name for each write")
+  let first = written_id_for(db, WS_KEY, "t2", p, 2400L, first=true)
+  debug_assert(wid_names(db) == [first], "the next turn's alone")
+  debug_assert(written_id_for(db, WS_KEY, "t2", PendingInput::{ ..p, deliveries: [] }, 2400L) == "", "none for nothing")
+  ws_close(dir, db)
+}

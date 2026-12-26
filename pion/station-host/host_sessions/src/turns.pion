@@ -543,7 +543,9 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let pending_long = !compact && afresh_note.is_none() && owner.long_chat_pending.contains(key)
   owner.borrow.take_slot(key,profile_id)?
   if !compact { note_overage_credits(Some(w), db, owner, key, profile_id, owner.wall_ms(w)) }
-  let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long, mark: written_mark(turn, begins, first=true) }, preplanned, None, login=login, failure~)
+  // (a terminal is typed its prompt: it has no name there)
+  let uuid = match begins { Some(p) if text_column(row, "runtime") == "claude" && !claude_tui_row(row) => written_id_for(db, key, turn, p, owner.wall_ms(w), first=true); _ => "" }
+  let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long, mark: written_mark(turn, begins, first=true, uuid~) }, preplanned, None, login=login, failure~)
   if started.is_err() { owner.release_slot(key) }
   started
 }

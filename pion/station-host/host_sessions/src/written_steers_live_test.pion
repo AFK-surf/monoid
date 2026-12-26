@@ -106,7 +106,7 @@ fn wl_asked(next : TurnOwner, db : sql_db::Db) -> Array[HeldEndJob] {
 // The same with its answer: whether messages wait for a turn after.
 fn wl_due(next : TurnOwner, db : sql_db::Db) -> Bool {
   let mut any = false
-  for j in wl_asked(next, db) { if written_held_ended(db, next, j.key, j.id, j.end(), fn(why : String) -> Unit { panic(why) }) { any = true } }
+  for j in wl_asked(next, db) { if written_held_ended(db, next, j.key, j.id, j.end(), Map::new(), fn(why : String) -> Unit { panic(why) }) { any = true } }
   any
 }
 
@@ -356,7 +356,7 @@ test "written steers held: another runner begun since under its id is never ende
     wl_trims(s, next)
     debug_assert(s.running() == 1, "nor ended after")
     // (one that no `.json` named as they were held)
-    let job = HeldEndJob::{ key: WS_KEY, id: s.id, who: None, at: h.at, data: s.data, procs: None, box: next.box }
+    let job = HeldEndJob::{ key: WS_KEY, id: s.id, who: None, at: h.at, data: s.data, procs: None, look: None, box: next.box }
     debug_assert(job.end() && s.running() == 1, "begun since, by its own word")
     debug_assert(HeldEndJob::{ ..job, at: h.at + 3600000L }.end() && s.running() == 0, "the held one, its file late")
   })

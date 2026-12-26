@@ -1117,7 +1117,8 @@ fn deliver_pending_with(
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
-        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending)) } else { "" }) {
+        let uuid = if r.queue.exact { written_id_for(db, key, r.turn, pending, now_ms) } else { "" }
+        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending), uuid~) } else { "" }) {
           owner.failover.spans.sends.given(key, r.turn, rt, batch.deliveries, true)
           r.clear_steer_written()
           r.pending = Some(pending)
