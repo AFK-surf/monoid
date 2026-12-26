@@ -201,7 +201,6 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/cross-engine-move-items.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front.test.ts",
     "pion/station-host/tests/e2e/cross-engine-front-stall.test.ts",
-    "pion/station-host/tests/e2e/cross-engine-writes-once.test.ts",
     "pion/station-host/tests/e2e/inbound-taken-engines.test.ts",
     "pion/station-host/tests/e2e/launcher-no-node.test.ts",
     "pion/station-host/tests/e2e/whole-move-workspaces.test.ts",
@@ -403,6 +402,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ALL_WORK_KEYS),
     (("pion/plugin_sdk/examples/connect_echo_demo/manifest.json",
       "pion/plugin_sdk/examples/hook_audit/manifest.json",
+      "pion/plugin_sdk/examples/chat_store_demo/manifest.json",
       "pion/plugin_sdk/examples/kv_counter/manifest.json",
       "pion/plugin_sdk/examples/provider_cred_demo/manifest.json",
       "pion/plugin_sdk/examples/provider_stt_batch_demo/manifest.json",
@@ -499,11 +499,14 @@ def _is_host_portable_pr_direct(path: str) -> bool:
 def _is_host_rows_parity_pr_direct(path: str) -> bool:
     return (
         path in HOST_ROWS_PARITY_TESTS_EXACT
+        or path == LAST_NODE_RELEASE
         or path.startswith("station/src/api/routes/")
         or path in ("station/src/api/admin.ts", "station/src/api/seen.ts", "station/src/terminals/module.ts",
                     "pion/station-host/host_sessions/src/member_reads.pion",
                     "pion/station-host/host_sessions/src/member_marks.pion",
                     "pion/station-host/host_sessions/src/members.pion")
+        # (rows-parity-stations.ts reads the notes on how agents work from it)
+        or path == "pion/station-main/packages/station_drivers/src/migrations.pion"
         or path.startswith("pion/station-main/packages/station_store/")
         or (path.startswith("pion/station-host/tests/e2e/") and "rows-parity" in path.rsplit("/", 1)[-1])
     )
@@ -533,6 +536,9 @@ def _is_host_token_pr_direct(path: str) -> bool:
     )
 
 
+# The last release on Node, which the engines and rows_parity suites hand over from.
+LAST_NODE_RELEASE = "scripts/last-node-release.sh"
+
 HOST_ENGINES_DIRECT_PREFIXES = (
     "pion/station-host/host_sessions/src/move",
     "pion/station-host/host_sessions/src/handover",
@@ -561,7 +567,7 @@ HOST_ENGINES_DIRECT_PREFIXES = (
 def _is_host_engines_pr_direct(path: str) -> bool:
     return (
         path in HOST_ENGINES_TESTS_EXACT
-        or path == "station/test/child-processes.ts"
+        or path in ("station/test/child-processes.ts", LAST_NODE_RELEASE)
         or _is_launcher_runtime(path)
         or path.startswith(HOST_ENGINES_DIRECT_PREFIXES)
     )
@@ -746,6 +752,11 @@ def plan_paths(
             # Shared helper imported by lifecycle.mjs, runner_cleanup.mjs (peers/rig_tunnel), and cross-engine-harness.ts.
             out["host_unit"] = True
             out["host_engines"] = True
+            continue
+
+        if p == LAST_NODE_RELEASE:
+            out["host_engines"] = True
+            out["host_rows_parity"] = True
             continue
 
         if p == "scripts/acquire-pipeline-natives.sh":

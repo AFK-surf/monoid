@@ -279,6 +279,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     starting.to(SUB_START_RECOVER)
     prepare_actor_startup(w, owner, data, connects, app=app)
     link_load(db, owner, owner.wall_ms(w))
+    plugin_chats_sweep(db, plugin_tools_of(owner))
     // (the kept sends' table made, the process before's file in it, what it keeps within its time read: before any member)
     match owner.once.recover(db, clock_now_ms(w)) { Some(e) => io_eprintln(w,e); None => () }
     reconcile_claimed_handover(db, handed)

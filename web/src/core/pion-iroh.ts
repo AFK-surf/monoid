@@ -187,10 +187,7 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
 
   // One native watch even if nobody is waiting. As in Shell::release_conn,
   // keep only the values a Gone handle can still answer until forget.
-  function keepConnection(parent: number, native: BoundConnection) {
-    const remote = native.remoteId();
-    const watch = native.closedInfo();
-    const id = allocate();
+  function keepConnection(parent: number, id: number, remote: string, native: BoundConnection, watch: Promise<Reason>) {
     const c: Connection = { parent, remote, native, closing: false, pending: new Map(),
       closed: watch.catch(() => undefined).then(reason => {
         if (c.native) {
@@ -205,7 +202,6 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
       }),
     };
     connections.set(id, c);
-    return id;
   }
 
   async function bind(args: Args, bytes: Uint8Array | undefined, call: NetworkCall) {
@@ -246,6 +242,7 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
     if (typeof id !== "number" || !Number.isSafeInteger(id)) throw new ShellError("missing id");
     const code = typeof args.code === "number" ? args.code : 0;
     let pending: Operations | undefined;
+    let retire: { id: number; stream: Stream } | undefined;
     try {
       if (op.startsWith("iroh.")) {
         const e = endpoints.get(id);
@@ -268,13 +265,19 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
             const promise = new Promise<void>(resolve => { call.dispose = resolve });
             const conn = await native.connect(address(args.addr), bytes ?? new Uint8Array(),
               strings(args.additional ?? []).map(alpn), promise);
-            if (!call.active()) return discard(conn);
+            let kept = false;
             try {
-              const handle = keepConnection(id, conn);
-              return call.answer(JSON.stringify({ id: handle }));
-            } catch (error) {
-              await discard(conn);
-              throw error;
+              if (!call.active()) return;
+              const remote = conn.remoteId();
+              const watch = conn.closedInfo();
+              void watch.catch(() => undefined);
+              const handle = allocate();
+              call.answer(JSON.stringify({ id: handle }));
+              keepConnection(id, handle, remote, conn, watch);
+              kept = true;
+              return;
+            } finally {
+              if (!kept) await discard(conn);
             }
           }
           case "iroh.setRelayEntries": await native.setRelayEntries(entries(args.entries)); break;
@@ -318,10 +321,17 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
         else if (op === "conn.openBi") stream = await c.native.openBi();
         else throw new ShellError("unsupported connection operation");
         if (!stream) return call.answer(end);
-        if (!call.active()) return discard(stream);
-        const handle = allocate();
-        streams.set(handle, { parent: id, native: stream, uni, ended: uni, finished: false, stopped: false, pending: new Map() });
-        return call.answer(JSON.stringify({ id: handle }));
+        let kept = false;
+        try {
+          if (!call.active()) return;
+          const handle = allocate();
+          call.answer(JSON.stringify({ id: handle }));
+          streams.set(handle, { parent: id, native: stream, uni, ended: uni, finished: false, stopped: false, pending: new Map() });
+          kept = true;
+          return;
+        } finally {
+          if (!kept) await discard(stream);
+        }
       } else {
         const s = streams.get(id);
         if (op === "istream.reset") {
@@ -331,6 +341,7 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
         const stream = required(s);
         pending = stream.pending;
         pending.set(call, op);
+        retire = { id, stream };
         let result = "{}";
         switch (op) {
           case "istream.tap": return call.answer('{"tapped":false}');
@@ -356,13 +367,22 @@ export function pionIroh(load: LoadIroh | undefined, allocate: () => number) {
             break;
           default: throw new ShellError("unsupported stream operation");
         }
-        // A measurement still asks for stopped after finish on a uni stream.
-        if (stream.finished && (stream.uni ? stream.stopped : stream.ended) && streams.delete(id)) free(stream.native);
         return call.answer(result);
       }
       call.answer("{}");
     } finally {
       pending?.delete(call);
+      // A measurement still asks for stopped after finish on a uni stream, and sibling
+      // stream ops may still be awaiting when finish and read EOF complete.
+      if (
+        retire &&
+        retire.stream.finished &&
+        (retire.stream.uni ? retire.stream.stopped : retire.stream.ended) &&
+        retire.stream.pending.size === 0 &&
+        streams.delete(retire.id)
+      ) {
+        free(retire.stream.native);
+      }
     }
   }
 

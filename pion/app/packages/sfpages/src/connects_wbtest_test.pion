@@ -574,10 +574,14 @@ test "Hub pending handoff shows recovery offline for admins and a note for membe
 }
 
 ///|
-/// The wizard's platform step with 实验性功能's Telegram `on` (as `prefs` says it), Telegram offered by the station.
-fn tg_platform_tester(on : Bool) -> ui::Tester {
+/// The wizard's platform step, Telegram offered by the station: with the person's own old switch (`own`), and what the
+/// workspace's managers `said` for everyone.
+fn tg_platform_tester(own : Bool, said : Option[Bool]) -> ui::Tester {
+  let sw = fn(on : Bool) { if on { codec::Json::True } else { codec::Json::False } }
+  let obj = fn(k : String, v : codec::Json) { settings::obj([(k, v)]) }
   let t = setting_tester(.Connects(""), 1280.0, mode="settings-new-connect-platform-telegram", over=fn(s) {
-    (s.call)("prefs.set", codec::Json::Object(collections::ordered_map_from_array([("experimental", codec::Json::Object(collections::ordered_map_from_array([("telegram", if on { codec::Json::True } else { codec::Json::False })])))])), fn(_) { () })
+    (s.call)("prefs.set", obj("experimental", obj("telegram", sw(own))), fn(_) { () })
+    if said is Some(on) { rig_everyone(s, "telegram", on) }
     s
   })
   t.tap_text(sf::t("web-pages.connects.add"))
@@ -585,11 +589,14 @@ fn tg_platform_tester(on : Bool) -> ui::Tester {
   t
 }
 
-test "Connect wizard offers Telegram only while its experimental switch is on" {
-  for on in [false, true] {
-    let t = tg_platform_tester(on)
-    if t.find("Slack").is_none() { panic("expected the platform step") }
-    if t.find(sf::t("web-pages.connect.telegram.name")).is_some() != on { panic("Telegram offered must follow the switch: " + on.to_string()) }
+test "Connect wizard offers Telegram as the workspace's managers said for everyone, else as the person's own old switch" {
+  for own in [false, true] {
+    for said in [Option::None, Some(false), Some(true)] {
+      let t = tg_platform_tester(own, said)
+      let want = said.unwrap_or(own)
+      if t.find("Slack").is_none() { panic("expected the platform step") }
+      if t.find(sf::t("web-pages.connect.telegram.name")).is_some() != want { panic("Telegram offered: own \{own}, want \{want}") }
+    }
   }
 }
 

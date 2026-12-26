@@ -49,7 +49,8 @@ fn kv_parse(b : Bytes) -> Result[Map[String, String], String] {
   Ok(out)
 }
 
-fn kv_save(data : String, ws : String, id : String, kv : Map[String, String]) -> Result[Unit, (String, String)] {
+// A store as text `kv_parse` reads back.
+fn kv_text(kv : Map[String, String]) -> Result[String, (String, String)] {
   let fs : Array[(String, proto::Json)] = []
   for k in kv.keys() {
     fs.push((k, proto::js(kv.get(k).unwrap_or(""))))
@@ -58,6 +59,22 @@ fn kv_save(data : String, ws : String, id : String, kv : Map[String, String]) ->
   if text.to_bytes().length().to_int64() > KV_FILE_MOST || proto::parse_json_limited(text, KV_NODES_MOST) is Err(_) {
     return Err(("kv_quota", "the store would be larger than this station reads back"))
   }
+  Ok(text)
+}
+
+// The bytes `kv` holds under every key but `skip`.
+fn kv_bytes(kv : Map[String, String], skip : String) -> Int64 {
+  let mut n = 0L
+  for x in kv.keys() {
+    if x != skip {
+      n = n + (x.length() + kv.get(x).unwrap_or("").length()).to_int64()
+    }
+  }
+  n
+}
+
+fn kv_save(data : String, ws : String, id : String, kv : Map[String, String]) -> Result[Unit, (String, String)] {
+  let text = kv_text(kv)?
   let path = match kv_path(data, ws, id) {
     Some(p) => p
     None => return Err(("kv_unavailable", "not a workspace id"))
@@ -83,17 +100,10 @@ fn kv_apply(data : String, ws : String, m : proto::Manifest, e : proto::Effect) 
   }
   match e {
     proto::Effect::KvGet(_, k) => return proto::AsyncResult::KvValue(id, kv.get(k))
-    proto::Effect::KvPut(_, k, v) => {
-      let mut others = 0L
-      for x in kv.keys() {
-        if x != k {
-          others = others + (x.length() + kv.get(x).unwrap_or("").length()).to_int64()
-        }
-      }
-      match proto::check_kv_op(m, others, k, v.length()) {
-        Err(pe) => return proto::AsyncResult::Failed(id, pe.code, pe.message)
-        Ok(_) => kv.set(k, v)
-      }
+    proto::Effect::KvPut(_, k, v) =>
+    match proto::check_kv_op(m, kv_bytes(kv, k), k, v.length()) {
+      Err(pe) => return proto::AsyncResult::Failed(id, pe.code, pe.message)
+      Ok(_) => kv.set(k, v)
     }
     proto::Effect::KvDel(_, k) => {
       let _ = kv.remove(k)

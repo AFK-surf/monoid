@@ -143,7 +143,7 @@ test "mixed plugin: its tools listed and called beside a point and a slot this s
   // (its call was told what it runs under)
   let reqs = heard_of(tools, proto::OP_TOOL_CALL)
   ck(reqs.length() == 1, "one call heard")
-  ck_handshake(reqs[0], eff, proto::OP_TOOL_CALL, "v1.0", "tool")
+  ck_handshake(reqs[0], eff, proto::OP_TOOL_CALL, "v1.1", "tool")
   ck(sf_strs(proto::jget(reqs[0], "capabilities")) == ["net.http", "secret.inject"], "the tool's: net.http, secret.inject")
   remove_tree(data)
   set_station_alpha_for_test(None)
@@ -353,7 +353,7 @@ test "handshake: each of the four station calls tells its plugin hostApi and cap
   fake.serve = fn(_r) { ok_json("{\"title\":\"T\"}") }
   let a = call(tools, locked(), tool_name("monoid.example.tool-linear", "linear_get_issue"), "{\"id\":\"ENG-1\"}", vault(secrets), fake.net(), 1000L)
   ck(!a.is_error, "the tool answered: " + a.text)
-  ck_handshake(heard_of(tools, proto::OP_TOOL_CALL)[0], entry_of("monoid.example.tool-linear"), proto::OP_TOOL_CALL, "v1.0", "tool")
+  ck_handshake(heard_of(tools, proto::OP_TOOL_CALL)[0], entry_of("monoid.example.tool-linear"), proto::OP_TOOL_CALL, "v1.1", "tool")
   // (a hook's event)
   let out = tools.hook(WS, locked(), ended("CHAT/2"), no_title(), env_of(FakeNet::new().net(), host_runtime::CancelToken::new(), fn() { 1L }))
   ck(out.length() == 1 && out[0].outcome == "done", "the hook ran")

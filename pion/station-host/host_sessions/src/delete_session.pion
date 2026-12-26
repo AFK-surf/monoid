@@ -771,6 +771,7 @@ fn start_delete_local_session_at(
       owner.notices.clear(key)
       owner.notices.forget_calls(key)
       link_dropped(owner,key,now)
+      plugin_chat_gone(plugin_tools_of(owner),key)
       background_forgotten(owner, key)
       forget_session_retries(owner, key)
       match w { Some(world) => end_archived_site_signins(world,db,owner,key); None => () }

@@ -10,6 +10,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   alarm, and a deadline then would spin. Every other writer (a member's install or quarantine lifted, what a plugin's
   runs leave in `local-state.json`) goes through the box, never beside it; a plugin's KV lives outside the plugins'
   directory.
+- A plugin's store for one chat (`chat_kv.pion`) is only ever written sealed, a failure to seal failing the write. The
+  host names the chat, never the plugin; it goes as the chat is deleted or handed over, with no copy, move or backup.
+  One that does not open is refused, never written over.
 - What every surface's runs come to (a tool, hook, connect or provider op, a schedule plugin's load or placement) is
   one state a plugin, changed in the order the runs end by `local-state.json`'s own steps (`local_traps.pion`): every
   reckoning reads the disk with it over it (a running connect asks it before every op), the box only marks a workspace

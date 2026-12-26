@@ -45,7 +45,12 @@ test "every drawable line reads as a drawable, one a name in their order" {
 ///|
 test "every station glyph line is a name and its emoji, lines and dots, one a name in their order" {
   let names = dl_names(station_glyph_lines)
-  if names.length() < 300 { panic("glyphs: \{names.length()}") }
+  // The glyphs the picker offers and Invar has no drawing of (settings' test holds the same names).
+  if names.join(" ") != "chess-rook dice-5 linux macos moon-new windows" { panic("other glyphs than Invar leaves out") }
+  for name in names {
+    if sf::station_glyph_drawing(name) is None { panic("not drawn: " + name) }
+  }
+  if sf::station_glyph_drawing("no-such-glyph") is Some(_) { panic("a glyph no one drew") }
   if !dl_in_order(names) { panic("the glyphs' lines are not each once in their names' order") }
   for l in station_glyph_lines.split("\n") {
     if collections::arr_map(l.split("|"), fn(p) { p }).length() != 3 { panic("not emoji|lines|dots: " + l) }

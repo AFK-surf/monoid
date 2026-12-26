@@ -1,0 +1,52 @@
+// The calling chat's own store: `note_put`, `note_get` and `note_del` each ask for one effect and answer its result. The
+// plugin never names the chat: the host keeps each chat's notes apart, sealed on disk, and lets go of them with it.
+
+import "plugin_proto" as proto
+import "plugin_sdk" as sdk
+
+fn call(ctx : sdk::Ctx, tool : String, args : proto::Json) -> proto::InvokeResult {
+  ignore(ctx)
+  let key = proto::jstr_or(args, "key", "")
+  let fx = sdk::effects()
+  match tool {
+    "note_put" => {
+      let _ = fx.chat_kv_put(key, proto::jstr_or(args, "value", ""))
+      fx.then("done")
+    }
+    "note_get" => {
+      let _ = fx.chat_kv_get(key)
+      fx.then("get")
+    }
+    "note_del" => {
+      let _ = fx.chat_kv_del(key)
+      fx.then("done")
+    }
+    _ => sdk::fail("unknown_tool", "no tool `" + tool + "`")
+  }
+}
+
+fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
+  ignore(ctx)
+  match (sdk::failure(results, 1L), state, sdk::kv_result(results, 1L)) {
+    (Some((code, msg)), _, _) => sdk::fail(code, msg)
+    (None, "get", Some(Some(v))) => sdk::done(proto::obj([("value", proto::js(v))]))
+    (None, "get", _) => sdk::done(proto::obj([("value", proto::Json::Null)]))
+    _ => sdk::done(proto::obj([("ok", proto::Json::Bool(true))]))
+  }
+}
+
+pub fn plugin() -> sdk::Plugin {
+  sdk::Plugin::new().with_tool(sdk::ToolPlugin::{ call, resume })
+}
+
+pub extern "C" fn monoid_plugin_abi() -> Int = "monoid_plugin_abi" {
+  sdk::ABI_VERSION
+}
+
+pub extern "C" fn monoid_plugin_init(p : Int, n : Int) -> Int64 = "monoid_plugin_init" {
+  sdk::serve_init(p, n, plugin())
+}
+
+pub extern "C" fn monoid_plugin_invoke(op : Int, p : Int, n : Int) -> Int64 = "monoid_plugin_invoke" {
+  sdk::serve(plugin(), op, p, n)
+}

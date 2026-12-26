@@ -1,8 +1,7 @@
 // A thread's first station pinned and marked by this host while that station holds its answer, then the station handed
-// to Node by the launcher (cross-engine-harness.ts): Node reads the pin alone (`connect_threads`), so the message Feishu
-// gives again goes to the same station, which keeps it once by its ts; handed back, this host keeps the mark it left
-// (its pin and station unchanged) and lets it go as that station takes the thread's next message
-// (connect_route_intents.pion). The other station is one the test plays on loopback iroh, Feishu a stand-in
+// to the next of this host by the launcher (cross-engine-harness.ts): it keeps the mark (its pin and station unchanged),
+// so the message Feishu gives again goes to the same station, which keeps it once by its ts, and lets the mark go as
+// that station takes it (connect_route_intents.pion). The other station is one the test plays on loopback iroh, Feishu a stand-in
 // (inbound-taken-harness.ts).
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -11,7 +10,7 @@ import { test } from "node:test";
 import { feishu, of, played } from "./inbound-taken-harness.ts";
 import { Twins, alive, closers, readJson, skip, until } from "./cross-engine-harness.ts";
 
-test("a first station marked by this host keeps the thread across Pion → Node → Pion: the message given again goes to it alone, and its next message lets the mark go", { skip, timeout: 240_000 }, async () => {
+test("a first station marked by this host keeps the thread across a handover: the message given again goes to it alone and lets the mark go, and so does the next", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
   try {
     const b = await played(closers, "b", 0);
@@ -41,18 +40,18 @@ test("a first station marked by this host keeps the thread across Pion → Node 
     };
     const pinned = () => read("SELECT station FROM connect_threads WHERE connect='fei-bot' AND channel='oc_g' AND thread_ts='om_root'")?.station ?? "";
     const marked = () => read("SELECT station FROM connect_route_intents WHERE connect='fei-bot' AND channel='oc_g' AND thread_ts='om_root'")?.station ?? "";
-    const hop = async (to: "node" | "pion") => {
+    const hop = async () => {
       const before = s.takenOver().at(-1)!;
       const seen = s.takenOver().length;
       const seenMesh = s.meshPorts().length;
       const sockets = fs.sockets.length;
-      Twins.layOut(s.app, to);
+      Twins.layOut(s.app, "pion");
       s.child.kill("SIGUSR2");
-      await until(`${to}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
-      await until(`${to}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
-      await until(`${to}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      await until(`handed over: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
+      await until(`handed over: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
+      await until(`handed over: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
       await wire();
-      await until(`${to}: the connect's socket again`, () => fs.sockets.length > sockets, s.tail, 30_000, s.exited);
+      await until(`handed over: the connect's socket again`, () => fs.sockets.length > sockets, s.tail, 30_000, s.exited);
     };
 
     // 1. This host: the first mention pinned and marked as b's, b holding its answer.
@@ -61,27 +60,25 @@ test("a first station marked by this host keeps the thread across Pion → Node 
     await until("the first mention handed to b", () => b.gates.length === 1, s.tail, 30_000, s.exited);
     assert.equal(pinned(), b.id);
     assert.equal(marked(), b.id);
-    // 2. Handed to Node while b holds it: b's late answer reaches nobody; Feishu gives it again, Node hands it to b by
-    // the pin alone and answers once b took it. The mark, Node's to leave, stays.
-    await hop("node");
-    while (b.gates.length > 0) b.gates.shift()!();
-    fs.send(2n, "om_x1");
-    await until("given again under Node: handed to b", () => b.gates.length === 1, s.tail, 30_000, s.exited);
-    assert.equal(fs.answered.has("2"), false, "answered before b took it");
-    b.gates.shift()!();
-    await until("given again under Node: answered once b took it", () => fs.answered.has("2"), s.tail, 30_000, s.exited);
-    assert.equal(of(b.arrived, "om_x1"), 2, "handed to b by each engine, kept once there by its ts");
-    assert.equal(pinned(), b.id);
-    assert.equal(marked(), b.id, "Node reads no mark and leaves it");
-    // 3. Handed back: the mark kept (its pin and station as they were), and let go as b takes the next message.
-    await hop("pion");
+    // 2. Handed over while b holds it: b's late answer reaches nobody; the mark is kept (its pin and station as they
+    // were). Feishu gives it again, the next hands it to b, answers once b took it, and lets the mark go.
+    await hop();
     assert.equal(pinned(), b.id);
     assert.equal(marked(), b.id, "kept: neither taken nor refused yet");
+    while (b.gates.length > 0) b.gates.shift()!();
+    fs.send(2n, "om_x1");
+    await until("given again: handed to b", () => b.gates.length === 1, s.tail, 30_000, s.exited);
+    assert.equal(fs.answered.has("2"), false, "answered before b took it");
+    b.gates.shift()!();
+    await until("given again: answered once b took it", () => fs.answered.has("2"), s.tail, 30_000, s.exited);
+    assert.equal(of(b.arrived, "om_x1"), 2, "handed to b by each process, kept once there by its ts");
+    await until("taken: the mark let go", () => marked() === "" || null, s.tail, 30_000, s.exited);
+    assert.equal(pinned(), b.id);
+    // 3. The thread's next message goes to b by the pin.
     b.hold = false;
     fs.send(3n, "om_x3");
     await until("the next message answered", () => fs.answered.has("3"), s.tail, 30_000, s.exited);
     assert.equal(of(b.handed, "om_x3"), 1);
-    await until("taken: the mark let go", () => marked() === "" || null, s.tail, 30_000, s.exited);
     assert.equal(pinned(), b.id);
   } finally {
     await twins.stop();

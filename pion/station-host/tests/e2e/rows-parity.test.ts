@@ -18,7 +18,7 @@ import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { mcp, script, settled, skip, until } from "./cross-engine-harness.ts";
+import { mcp, script, settled, skipOld as skip, until } from "./cross-engine-harness.ts";
 import { COMPACTED, Pair, cardOf, endedAfter, givenAfter, lastEntry, lastOf, noticedAfter, promptsOf, threadOf, turnClosed, turnsOf } from "./rows-parity-stations.ts";
 
 test("rows parity: an app chat, a Slack thread, a chat moved to another account and a card chosen, Node the judge", { skip, timeout: 600_000 }, async () => {
@@ -87,8 +87,14 @@ test("rows parity: an app chat, a Slack thread, a chat moved to another account 
       const key = pair.roles.get(s)!.get("slack")!;
       const thread = threadOf(s, key);
       const held = `env-${s.kind}-held`;
+      // Node says a thread's status at most every two seconds, so a turn shorter than that is told by one of them alone:
+      // this one is held until Slack was told of it, and the next event waits until Slack was told it ended.
+      const told = (status: string) => slack.calls("agents.sessions.setStatus").filter(({ params }) => params.channel_id === "C1" && params.thread_ts === "1800000000.000100" && params.status === status).length;
+      const working = told("processing");
       slack.send({ type: "events_api", envelope_id: held, payload: { team_id: "T1", event: { type: "app_mention", channel: "C1", user: "U1", text: "<@UBOT> do: hs held", ts: "1800000000.000300", thread_ts: "1800000000.000100" } } });
-      await until(`${s.kind}: the Slack agent holding its turn`, () => existsSync(join(s.out, "started-hs")), s.tail, 60_000, s.exited);
+      await until(`${s.kind}: the Slack agent holding its turn`, () => existsSync(join(s.out, "started-hs")) && told("processing") > working, s.tail, 60_000, s.exited);
+      // (counted once this turn was said to be under way: the turn before is said to have ended by then)
+      const ended = told("active");
       const after = lastEntry(s, { key, thread });
       const stop = `env-${s.kind}-stop`;
       slack.send({ type: "events_api", envelope_id: stop, payload: { team_id: "T1", event: { type: "app_mention", channel: "C1", user: "U1", text: "<@UBOT> -STOP", ts: "1800000000.000400", thread_ts: "1800000000.000100" } } });
@@ -98,8 +104,8 @@ test("rows parity: an app chat, a Slack thread, a chat moved to another account 
       const said = () => promptsOf(s, key).some((p) => p.includes("-STOP"));
       // Pion commits the notice before it posts to Slack. Wait for both before readBack cuts the call list.
       await until(`${s.kind}: -STOP posted to Slack or handled as words`, () => {
-        if (!noticedAfter(s, { key, thread }, after, ["station.notice.stopped"])) return said() && settled(s, key) && turnClosed(s, key);
-        return turnClosed(s, key) && slack.calls("chat.postMessage").some(({ params }) =>
+        if (!noticedAfter(s, { key, thread }, after, ["station.notice.stopped"])) return said() && settled(s, key) && turnClosed(s, key) && told("active") > ended;
+        return turnClosed(s, key) && told("active") > ended && slack.calls("chat.postMessage").some(({ params }) =>
           params.channel === "C1" && params.thread_ts === "1800000000.000100" && params.text?.includes("Stopped the current task"));
       }, s.tail, 60_000, s.exited);
     });

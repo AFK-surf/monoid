@@ -71,7 +71,7 @@ Open a Ghostty-VT terminal, a remote browser or a desktop with one window or mul
 - **Dictation and plugins.** Hold to dictate a draft. Workspace Wasm plugins use `monoid-plugin-v1` to add interactive components inside chats.
 - **Safe mode and vault.** Trusted devices sign approvals for access. You decide which requests for encrypted vault secrets to approve. Share a chat through an end-to-end encrypted read-only link.
 
-In **Settings › Experimental features**, turn on the Comma look and Arc-style sidebar shown here. Telegram, the new inbox and remote workspace also have separate switches. A manager turns on workspace plugins for everyone in **Settings › Workspace**, under **Features for everyone**.
+In **Settings › Experimental features**, turn on the Comma look and Arc-style sidebar shown here. The new inbox and remote workspace also have separate switches. A manager turns on workspace plugins and Telegram for everyone in **Settings › Workspace**, under **Features for everyone**.
 
 ## Agents and providers
 

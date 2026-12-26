@@ -1,5 +1,5 @@
-// Every runtime's turn under way handed by the real launcher between the two engines and back (cross-engine-harness.ts:
-// native/launcher, SIGUSR2), Node → Pion → Pion → Node: Codex's app-server (its profile's, shared), Hermes Agent's and
+// Every runtime's turn under way handed by the real launcher (cross-engine-harness.ts, SIGUSR2) from the last release on
+// Node to this host and twice on: Codex's app-server (its profile's, shared), Hermes Agent's and
 // Kiro's ACP processes, Cursor's, GitHub Copilot's and Pi's own processes (their real bridges on fakes of their SDKs),
 // and Claude Code's, each kept under its runner. Each turn goes on under the next process on the process that began it:
 // ended once with its state, never aborted or cut off by the restart, its message given once, its answer posted, a held
@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { MAR_WIRE } from "../../../../station/test/mar-wire.ts";
-import { Station, Twins, mcp, script, skip, until, type Made } from "./cross-engine-harness.ts";
+import { Station, Twins, mcp, script, skipOld, until, type Made } from "./cross-engine-harness.ts";
 
 /// What every fake shares (CommonJS: a fake SDK, an ES module, makes `require` first): its lines logged in
 /// `$FAKE_OUT/<runtime>.log`, and a prompt's act (`do: <name>`): held until `$FAKE_OUT/release-<name>` is there for one
@@ -246,7 +246,7 @@ type Runtime = (typeof RUNTIMES)[number];
 
 /// The station of `twins`, its profiles of every runtime beside Claude Code's and their fakes laid out, then launched.
 async function station(twins: Twins): Promise<Station> {
-  const s = await twins.station("node", { later: true });
+  const s = await twins.station("old", { later: true });
   for (const [name, body] of [["codex", fakeCodex], ["hermes", fakeAcp("hermes", "0.22.0")], ["kiro-cli", fakeAcp("kiro", "1.0.0")], ["pi", fakePi], ["custom-acp", fakeAcp("acp", "1.0.0")]] as const) {
     writeFileSync(join(s.bin, name), `#!${process.execPath}\n${outIn(s, body)}`);
     chmodSync(join(s.bin, name), 0o755);
@@ -285,15 +285,15 @@ async function station(twins: Twins): Promise<Station> {
 
 const lines = (s: Station, name: string) => (existsSync(join(s.out, `${name}.log`)) ? readFileSync(join(s.out, `${name}.log`), "utf8").split("\n").filter((l) => l !== "") : []);
 
-async function hop(twins: Twins, s: Station, to: "node" | "pion", name: string) {
+async function hop(twins: Twins, s: Station, name: string) {
   const seen = s.takenOver().length;
   const seenMesh = s.meshPorts().length;
   const seenServing = s.memberDoorServing();
-  Twins.layOut(s.app, to);
+  Twins.layOut(s.app, "pion");
   s.child.kill("SIGUSR2");
   await until(`${name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
   await until(`${name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
-  if (to === "pion") await until(`${name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
+  await until(`${name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
   await twins.connect(s);
 }
 
@@ -326,7 +326,7 @@ const cutOff = (s: Station, key: string) => {
   }
 };
 
-test("every runtime's turn under way handed Node → Pion → Pion → Node goes on on the process that began it: ended once with its state, never aborted, its message given once", { skip, timeout: 420_000 }, async () => {
+test("every runtime's turn under way handed from the last release on Node to Pion and twice on goes on on the process that began it: ended once with its state, never aborted, its message given once", { skip: skipOld, timeout: 420_000 }, async () => {
   const twins = new Twins();
   let at = "start";
   try {
@@ -362,45 +362,41 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
     }
     await allSettled("the first turns");
     const sessionIds = new Map([...made].map(([rt, m]) => [rt, runtimeSession(s, m.key)]));
-    const hops: { to: "node" | "pion"; name: string }[] = [
-      { to: "pion", name: "Node → Pion" },
-      { to: "pion", name: "Pion → Pion" },
-      { to: "node", name: "Pion → Node" },
-    ];
+    const hops = ["Node → Pion", "Pion → Pion", "Pion → Pion again"];
     for (const [i, h] of hops.entries()) {
       const name = `held-${i}`;
       claudeHeld(name);
-      at = `${h.name}: the turns under way`;
+      at = `${h}: the turns under way`;
       const held = new Map<string, string>();
       for (const [rt, m] of made) {
         const sent = await s.ask("POST", `/threads/${m.thread}/messages`, { text: `do: ${name}` });
         assert.ok(sent.status >= 200 && sent.status < 300, `${rt}: ${sent.text}`);
       }
       for (const [rt, m] of made) {
-        if (rt !== "claude") await until(`${h.name}: ${rt} holding its turn`, () => lines(s, rt).some((l) => l.startsWith(`prompt ${name} `) || l.startsWith(`sent ${name} `)), s.tail, 60_000, s.exited);
-        await until(`${h.name}: ${rt}'s turn under way`, () => turnsOf(s, m.key).some((t) => t.ended_at === null), s.tail, 30_000, s.exited);
+        if (rt !== "claude") await until(`${h}: ${rt} holding its turn`, () => lines(s, rt).some((l) => l.startsWith(`prompt ${name} `) || l.startsWith(`sent ${name} `)), s.tail, 60_000, s.exited);
+        await until(`${h}: ${rt}'s turn under way`, () => turnsOf(s, m.key).some((t) => t.ended_at === null), s.tail, 30_000, s.exited);
         held.set(rt, turnsOf(s, m.key).find((t) => t.ended_at === null)!.id);
       }
-      at = `${h.name}: handover`;
-      await hop(twins, s, h.to, h.name);
+      at = `${h}: handover`;
+      await hop(twins, s, h);
       const cut = [...made].map(([rt, m]) => ({ rt, t: turnsOf(s, m.key).find((x) => x.id === held.get(rt))! })).filter(({ t }) => t.ended_at !== null);
-      assert.deepEqual(cut, [], `${h.name}: every turn still under way under the next process`);
-      at = `${h.name}: the turns' ends`;
+      assert.deepEqual(cut, [], `${h}: every turn still under way under the next process`);
+      at = `${h}: the turns' ends`;
       writeFileSync(join(s.out, `release-${name}`), "");
-      await allSettled(h.name);
+      await allSettled(h);
       for (const [rt, m] of made) {
         const turns = turnsOf(s, m.key);
         const t = turns.find((x) => x.id === held.get(rt))!;
-        assert.deepEqual({ outcome: t.outcome, declared: t.declared }, { outcome: "completed", declared: "all_done" }, `${h.name}: ${rt}: ${JSON.stringify(t)}`);
-        assert.deepEqual(turns.filter((x) => x.outcome === "aborted" || /cut off by restart/.test(x.detail ?? "")), [], `${h.name}: ${rt}: no turn aborted or cut off`);
-        assert.deepEqual(turns.slice(turns.findIndex((x) => x.id === held.get(rt)) + 1), [], `${h.name}: ${rt}: no turn after it (no message given again, no nudge)`);
-        assert.deepEqual(cutOff(s, m.key), [], `${h.name}: ${rt}: no restart notice`);
+        assert.deepEqual({ outcome: t.outcome, declared: t.declared }, { outcome: "completed", declared: "all_done" }, `${h}: ${rt}: ${JSON.stringify(t)}`);
+        assert.deepEqual(turns.filter((x) => x.outcome === "aborted" || /cut off by restart/.test(x.detail ?? "")), [], `${h}: ${rt}: no turn aborted or cut off`);
+        assert.deepEqual(turns.slice(turns.findIndex((x) => x.id === held.get(rt)) + 1), [], `${h}: ${rt}: no turn after it (no message given again, no nudge)`);
+        assert.deepEqual(cutOff(s, m.key), [], `${h}: ${rt}: no restart notice`);
         if (rt === "claude") continue;
         const prompts = lines(s, rt).filter((l) => l.startsWith(`prompt ${name} `));
         const dones = lines(s, rt).filter((l) => l.startsWith(`done ${name} `));
-        assert.equal(prompts.length, 1, `${h.name}: ${rt}: its message given once:\n${lines(s, rt).join("\n")}`);
-        assert.equal(dones.length, 1, `${h.name}: ${rt}: answered once`);
-        assert.equal(/pid=(\d+)/.exec(dones[0]!)![1], /pid=(\d+)/.exec(prompts[0]!)![1], `${h.name}: ${rt}: ended by the process that began it`);
+        assert.equal(prompts.length, 1, `${h}: ${rt}: its message given once:\n${lines(s, rt).join("\n")}`);
+        assert.equal(dones.length, 1, `${h}: ${rt}: answered once`);
+        assert.equal(/pid=(\d+)/.exec(dones[0]!)![1], /pid=(\d+)/.exec(prompts[0]!)![1], `${h}: ${rt}: ended by the process that began it`);
       }
       if (i === 0) {
         at = "Pion ACP stdio profile and tools";
@@ -487,7 +483,7 @@ test("every runtime's turn under way handed Node → Pion → Pion → Node goes
         assert.equal(runtimeSession(s, key), sessionIds.get("cursor"), "the same conversation of Cursor's");
       }
     }
-    // (each goes on on Node after the hops: the same conversation of its runtime's, Codex's one app-server throughout)
+    // (each goes on after the hops: the same conversation of its runtime's, Codex's one app-server throughout)
     at = "after the hops";
     claudeHeld("after");
     writeFileSync(join(s.out, "release-after"), "");

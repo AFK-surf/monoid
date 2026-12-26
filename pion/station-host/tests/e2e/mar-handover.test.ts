@@ -1,4 +1,4 @@
-// Real launcher, both station engines, runner, monoid-rpc and Station MCP.
+// Real launcher, the last release on Node and this host, runner, monoid-rpc and Station MCP.
 // Only inference is a loopback fixture. Its held responses mark handover boundaries.
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -6,24 +6,23 @@ import { readFileSync, readdirSync, statSync, watch, writeFileSync } from "node:
 import { createServer, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
-import { Station, Twins, skip, withTimeout } from "./cross-engine-harness.ts";
+import { Station, Twins, skip, skipOld, withTimeout } from "./cross-engine-harness.ts";
 
-async function switchTo(twins: Twins, s: Station, target: "pion" | "node") {
+async function switchTo(twins: Twins, s: Station) {
   const seen = s.takenOver().length;
   const ports = s.meshPorts().length;
   const doors = s.memberDoorServing();
   const ready = Promise.withResolvers<void>();
   const check = () => {
-    if (s.takenOver().length > seen && s.meshPorts().length > ports &&
-        (target === "node" || s.memberDoorServing() > doors)) ready.resolve();
+    if (s.takenOver().length > seen && s.meshPorts().length > ports && s.memberDoorServing() > doors) ready.resolve();
   };
   const streams = [s.child.stdout!, s.child.stderr!];
   for (const stream of streams) stream.on("data", check);
   try {
-    Twins.layOut(s.app, target);
+    Twins.layOut(s.app, "pion");
     assert.ok(s.child.pid && s.child.pid > 0);
     s.child.kill("SIGUSR2");
-    await withTimeout(ready.promise, 30000, target + " takeover");
+    await withTimeout(ready.promise, 30000, "takeover");
     await twins.connect(s);
   } finally {
     for (const stream of streams) stream.off("data", check);
@@ -38,10 +37,9 @@ function answer(res: ServerResponse, output: object[]) {
 }
 
 const mar = process.env.STILLFAIL_MAR_BIN;
-for (const start of ["node", "pion"] as const) {
-  const other = start === "node" ? "pion" : "node";
-  test(`MAR keeps a busy runner ${start} → ${other} → ${start} and posts through the station MCP socket once`, {
-    skip: skip || (!mar && "requires STILLFAIL_MAR_BIN"), timeout: 125000,
+for (const start of ["old", "pion"] as const) {
+  test(`MAR keeps a busy runner ${start} → pion → pion and posts through the station MCP socket once`, {
+    skip: (start === "old" ? skipOld : skip) || (!mar && "requires STILLFAIL_MAR_BIN"), timeout: 125000,
   }, async () => {
     const twins = new Twins();
     const requests = Array.from({ length: 3 }, () => Promise.withResolvers<{ res: ServerResponse; body: string }>());
@@ -98,14 +96,14 @@ for (const start of ["node", "pion"] as const) {
       const runner = pid();
       const call = (tool: string, args: object) => [{ type: "function_call", name: "call", call_id: "call_" + tool,
         arguments: JSON.stringify({ tool: "stillfail." + tool, action: "Report handover", arguments: args, wait: 60 }) }];
-      await switchTo(twins, s, other);
+      await switchTo(twins, s);
       assert.equal(pid(), runner);
       const destination = [...first.body.matchAll(/thread=\\?"(CHAT\/[0-9.]+)\\?"/g)].at(-1)?.[1];
       assert.match(destination ?? "", /^CHAT\//);
       answer(first.res, call("chat_post", { to: destination, text: "MAR handover succeeded" }));
       const second = await withTimeout(requests[1]!.promise, 20000, "post result");
       assert.ok(second.body.includes("function_call_output"));
-      await switchTo(twins, s, start);
+      await switchTo(twins, s);
       assert.equal(pid(), runner);
       answer(second.res, call("chat_state", { kind: "all_done", done: "Sent the handover result" }));
       const third = await withTimeout(requests[2]!.promise, 20000, "state result");

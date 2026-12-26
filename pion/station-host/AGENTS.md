@@ -43,9 +43,9 @@ A file's Node source is its head comment's to say.
   actor on one step for 90 s awake with 75 (`actor_watch.pion`), so the next takes over; runners stay for it.
   75 is that stall alone, no crash (`pion/launcher`).
 
-## Files shared with the Node station
+## Files from the Node station
 
-- This host and the Node station hand a station over either way at any time. Every file both read
+- A station's last release on Node hands it to this host at any time, never back. Every file both read
   (`config.json`, `<data>/run/handover.json`, `<data>/run/events.json`, the share, xshare, move, copies, drive, rig,
   connects and Feishu files, the kept-sends file, `PROJECTS.jsonl`) is read and written in Node's format, byte for byte
   where Node's is; what this host does not make is handed on as it came, but `live.plans`, `live.tails` and events.json
@@ -53,7 +53,7 @@ A file's Node source is its head comment's to say.
   what it told since. A corrupt or oversized one is set aside as Node does; an unreadable one is never written over.
 - Every writer of `config.json` here goes through host_upkeep's `update_config`, one at a time. Credentials are
   written 0600 through `upkeep_write_private`; transcripts 0600 in a 0700 directory, never through a link at the file.
-- A turn under way is handed over either way, never ended or given again; a process still opening its session (prompt
+- A turn under way is handed over, never ended or given again; a process still opening its session (prompt
   not written) is ended, its chat told nothing: its words begin again in the next process, in its account's place.
   A runner's output is acknowledged only once whole lines were taken in, so the next process reads on from a line's
   start. A runner left by another process is taken up only where it runs as the session would now
@@ -184,7 +184,7 @@ on x64, `station-win-arm64` on ARM64).
 
 The native stream contract (small socket buffers, real OS threads, a child process group) runs with assertions enabled.
 Station tests take the built host's absolute path in `STILLFAIL_MB_STATION_BIN`. `tests/e2e/` holds the multi-station
-black-box suites restored, assertions unchanged, from the deleted `station/test/mb-*` files. Node's reader is given in
-the test release's `main.js`, never as `STILLFAIL_PION_READER`, which the launcher takes for a front's. Never weaken one to
+black-box suites restored, assertions unchanged, from the deleted `station/test/mb-*` files. Handovers from Node
+start from its last release (`scripts/last-node-release.sh`), never from `station/src/`. Never weaken one to
 make this host pass: skip it by name until the host does it. Keep TAP inputs and counts in
 `tests/ci-tap-suites.json` with the tests on the PR head.
