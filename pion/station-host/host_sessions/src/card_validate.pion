@@ -1,6 +1,82 @@
 // Card validation, normalization, and deterministic recommended-tag fallback
 // (1:1 with `station/src/sessions/args.ts` `cardArg` / `optionsArg`).
 
+fn is_blank_json_str(v : base_codec::Json) -> Bool {
+  match v {
+    Null => true
+    Str(s) => s.trim() == ""
+    _ => false
+  }
+}
+
+// Strict-schema runtimes (e.g. Pi / OpenAI Responses) populate every optional property in `chat_post.card`
+// with its type default (`{"type":"text","assignee":"","placeholder":"","login":"","station":"","options":[],"multiple":false}`).
+// Treat that auto-filled placeholder as no card while preserving real cards (including minimal `{"type":"text"}`
+// when not ending with `kind: "all_done"`).
+fn is_schema_default_empty_card(value : base_codec::Json, kind~ : String = "") -> Bool {
+  match value {
+    Null => true
+    Obj(fields) => {
+      let mut has_schema_placeholder_key = false
+      for kv in fields {
+        let (k, v) = kv
+        match k {
+          "type" => match v {
+            Null => ()
+            Str(s) if s.trim() == "" || s.trim() == "text" => ()
+            _ => return false
+          }
+          "assignee" | "placeholder" => if !is_blank_json_str(v) { return false }
+          "login" | "station" => {
+            if !is_blank_json_str(v) { return false }
+            has_schema_placeholder_key = true
+          }
+          "options" => {
+            match v {
+              Null => ()
+              Arr(xs) if xs.length() == 0 => ()
+              _ => return false
+            }
+            has_schema_placeholder_key = true
+          }
+          "multiple" => {
+            match v {
+              Null | Bool(false) => ()
+              _ => return false
+            }
+            has_schema_placeholder_key = true
+          }
+          _ => return false
+        }
+      }
+      has_schema_placeholder_key || kind == "all_done"
+    }
+    _ => false
+  }
+}
+
+fn effective_card_arg(args : base_codec::Json) -> base_codec::Json {
+  let card = prop(args, "card")
+  if is_schema_default_empty_card(card, kind=field(args, "kind")) {
+    base_codec::json_null()
+  } else {
+    card
+  }
+}
+
+fn is_empty_optional_post_arg(name : String, value : base_codec::Json, kind : String) -> Bool {
+  match name {
+    "text" | "title" | "withdraw" | "reply_to" | "edit" => is_blank_json_str(value)
+    "files" => match value {
+      Null => true
+      Arr(xs) => xs.length() == 0
+      _ => false
+    }
+    "card" => is_schema_default_empty_card(value, kind=kind)
+    _ => false
+  }
+}
+
 fn is_explicit_recommended_tag(raw : String) -> Bool {
   match station_common::ascii_lower(raw.trim()) {
     // non-ui: the recommended tags an agent may put on a card option, matched on input

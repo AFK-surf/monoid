@@ -1568,10 +1568,9 @@ fn try_post_connect_async(
       Err(e) => return Some(Some(text_result(e.message, true)))
     }
   }
-  let about = match prop(args, "about") {
-    Null => None
-    Str(ts) if kind != "" && ts.trim() != "" => Some(ts.trim())
-    _ => return Some(Some(text_result("about needs a state and a message timestamp", true)))
+  let about = match post_about_arg(args, kind) {
+    Ok(v) => v
+    Err(e) => return Some(Some(text_result(e, true)))
   }
   if new_feishu.is_some() && about.is_some() {
     return Some(Some(text_result("about must be the ts of a message in an existing conversation (leave about out when starting a new Feishu chat)", true)))
@@ -1602,7 +1601,8 @@ fn try_post_connect_async(
   let session_model = text_column(sess_row, "model")
   let session_workspace = text_column(sess_row, "workspace")
   let identity = run_as.unwrap_or(run_identity(sql_db::row_val(sess_row, "model"), sql_db::row_val(sess_row, "effort"), sql_db::row_val(sess_row, "runtime")))
-  let card_raw : Option[String] = match prop(args, "card") {
+  let card_arg = effective_card_arg(args)
+  let card_raw : Option[String] = match card_arg {
     Null => None
     v => match validate_and_serialize_card(v) {
       Ok(s) => Some(s)
@@ -1635,7 +1635,7 @@ fn try_post_connect_async(
   if card_raw.is_some() && about.is_some() {
     return Some(Some(text_result("omit about when posting a new card", true)))
   }
-  match runner_assignee_refusal(db, owner.data, if existing_tid > 0L { Some(sql_db::int64_to_json(existing_tid)) } else { None }, prop(args, "card")) {
+  match runner_assignee_refusal(db, owner.data, if existing_tid > 0L { Some(sql_db::int64_to_json(existing_tid)) } else { None }, card_arg) {
     Ok(None) => ()
     Ok(Some(e)) => return Some(Some(text_result(e, true)))
     Err(e) => return Some(Some(text_result(e.message, true)))

@@ -38,7 +38,7 @@ fn known_roster_stations(cloud : base_codec::Json) -> Array[String] {
 }
 
 fn check_login_card_live(logins : Logins, cloud : base_codec::Json, ws : String, args : base_codec::Json) -> Result[Unit, String] {
-  let card = prop(args, "card")
+  let card = effective_card_arg(args)
   if field(card, "type") != "login" { return Ok(()) }
   let id = field(card, "login").trim()
   let station = field(card, "station").trim()
