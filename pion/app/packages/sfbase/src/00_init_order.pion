@@ -5140,18 +5140,31 @@ pub let page_js : String =
 #|if (event.type === "click") { const el = target(event.target); if (el) pick(el); }
 #|};
 #|for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu", "submit"]) document.addEventListener(type, hold, true);
+#|const measure = (el) => new Promise((resolve) => {
+#|const observer = new IntersectionObserver(([entry]) => {
+#|observer.disconnect();
+#|resolve(entry);
+#|});
+#|observer.observe(el);
+#|});
 #|window.__stillfailMarks = {
 #|on(value) { on = value; wake(); },
 #|remove(n) { marks = marks.filter((m) => m.n !== n); told = ""; wake(); },
 #|clear() { marks = []; next = 1; told = ""; wake(); },
-#|place(n, center) {
+#|async place(n, center) {
 #|const m = marks.find((x) => x.n === n);
 #|if (!m) return null;
 #|if (center) {
 #|const r = m.el.isConnected ? m.el.getBoundingClientRect() : m.rect;
 #|scrollTo({ left: scrollX, top: Math.max(0, r.top + scrollY + r.height / 2 - innerHeight / 2), behavior: "instant" });
 #|}
-#|return JSON.stringify({ ...box(m.el.isConnected ? m.el.getBoundingClientRect() : m.rect), width: innerWidth, scrollY });
+#|const entry = m.el.isConnected ? await measure(m.el) : null;
+#|if (!marks.includes(m)) return null;
+#|const live = entry && m.el.isConnected;
+#|const r = live ? entry.boundingClientRect : m.rect;
+#|const clip = live ? entry.intersectionRect : r;
+#|const rect = clip.width > 0 && clip.height > 0 ? { ...box(r), x: clip.left, width: clip.width } : undefined;
+#|return JSON.stringify({ ...box(r), width: innerWidth, scrollY, rect });
 #|},
 #|back(y) { scrollTo({ left: scrollX, top: y, behavior: "instant" }); },
 #|};
