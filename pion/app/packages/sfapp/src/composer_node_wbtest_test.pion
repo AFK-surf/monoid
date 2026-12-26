@@ -1772,27 +1772,24 @@ test "made as nodes: duplicate composer unmount or parked taker keeps draft_give
   let src2 : sfbase::Source = sfbase::Source::{ ..src }
   sf::set_words(sfbase::fill)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "主对话", station_name: "Willow" }
-  let active1 = signals::signal(true)
-  let active2 = signals::signal(true)
+  let show1 = signals::signal(true)
   let show2 = signals::signal(false)
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
-    root.box(fn(m1) {
-      m1.lends(sfbase::covered_park_lent, sfbase::CoveredPark::{ left_gen: signals::ref_new(0), on_active_stack: fn() { active1.get() } }) |> ignore
+    // `each` with `keeps` exercises real Invar park (on_rest / when_active exit) and wake (when_active re-enter).
+    root.each(fn() { if show1.get() { [1] } else { [] } }, fn(k) { k }, fn(m1, _) {
       m1.width(.Is(Some(390.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       m1.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       sfpages::chat_composer_node(m1, src, r, shows=fn() { true }, tips=sf::window_tips())
-    }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+    }, at_once=true, keeps=fn() { [1] }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
     root.show(fn() { show2.get() }, fn(s) {
-      s.lends(sfbase::covered_park_lent, sfbase::CoveredPark::{ left_gen: signals::ref_new(0), on_active_stack: fn() { active2.get() } }) |> ignore
       s.width(.Is(Some(390.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       s.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
       sfpages::chat_composer_node(s, src2, r, shows=fn() { true }, tips=sf::window_tips())
     }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
   }, w=390.0, h=844.0, platform=2, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
   t.draw()
-  let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
-  let has_file = fn(name : String) -> Bool {
+  let has_file = fn(w : sfbase::Writing, name : String) -> Bool {
     let mut found = false
     for f in w.files.get() {
       if settings::text(Some(f), "name") == name {
@@ -1805,58 +1802,64 @@ test "made as nodes: duplicate composer unmount or parked taker keeps draft_give
   let give_png = fn(name : String) {
     sfbase::draft_give("ws1/st1:s-c1", .Picked([hostapi::Picked::{ name: name, bytes: png, held: 0, size: png.length().to_double(), src: "" }]))
   }
+  let w1 = sfbase::writing(src, "ws1/st1:s-c1")
   give_png("first.png")
   t.draw()
-  if !has_file("first.png") || !sfbase::draft_waiting("ws1/st1:s-c1").is_empty() {
+  if !has_file(w1, "first.png") || !sfbase::draft_waiting("ws1/st1:s-c1").is_empty() {
     panic("precondition failed: first.png did not attach before duplicate mount")
   }
-  // Mount a duplicate composer for the same draft key, then unmount it.
+  // Park composer 1 via real `keeps`, mount duplicate composer 2, then unmount 2 and wake 1.
+  show1.set(false)
+  t.draw()
   show2.set(true)
   t.draw()
+  let w2 = sfbase::writing(src2, "ws1/st1:s-c1")
+  give_png("on-dup.png")
+  t.draw()
+  if !has_file(w2, "on-dup.png") || !sfbase::draft_waiting("ws1/st1:s-c1").is_empty() {
+    panic("expected active duplicate composer 2 to receive on-dup.png")
+  }
   show2.set(false)
   t.draw()
-  give_png("after-dup.png")
+  // While composer 1 is parked and 2 is gone, draft_give waits safely instead of routing to a parked tree.
+  give_png("while-parked.png")
   t.draw()
-  if !sfbase::draft_waiting("ws1/st1:s-c1").is_empty() || !has_file("after-dup.png") {
-    panic("after duplicate composer unmount, first composer stopped receiving draft_give")
+  if sfbase::draft_waiting("ws1/st1:s-c1").length() != 1 {
+    panic("expected draft_give to wait while all composers are parked")
   }
-  // LIFO routing and dynamic `active` predicate with parked duplicates.
+  show1.set(true)
+  t.draw()
+  if !sfbase::draft_waiting("ws1/st1:s-c1").is_empty() || !has_file(w1, "while-parked.png") {
+    panic("after waking parked composer 1, waiting draft_give did not drain into it")
+  }
+  // Also confirm global writings_reset() remounts the surviving composer with a fresh live Writing and taker.
+  sfbase::writings_reset()
+  t.draw()
+  let w_after = sfbase::writing(src, "ws1/st1:s-c1")
+  give_png("after-reset.png")
+  t.draw()
+  if !sfbase::draft_waiting("ws1/st1:s-c1").is_empty() || !has_file(w_after, "after-reset.png") {
+    panic("after writings_reset(), surviving composer did not rebind Writing and draft_taker")
+  }
+  // Token-based LIFO registration: disposing taker 2 leaves taker 1 registered.
   let dup_key = "ws1/st1:s-dup"
   let calls : Array[Int] = []
-  let p1 = signals::ref_new(true)
-  let p2 = signals::ref_new(true)
   let off1 = sfbase::draft_taker(dup_key, fn() {
     let _ = sfbase::draft_taken(dup_key)
     calls.push(1)
-  }, active=fn() { p1.v })
+  })
   let off2 = sfbase::draft_taker(dup_key, fn() {
     let _ = sfbase::draft_taken(dup_key)
     calls.push(2)
-  }, active=fn() { p2.v })
+  })
   sfbase::draft_give(dup_key, .Followed("a"))
   if calls != [2] {
-    panic("expected newest active taker (2) to receive draft_give, got \{calls.length()}")
-  }
-  p2.v = false
-  sfbase::draft_give(dup_key, .Followed("b"))
-  if calls != [2, 1] {
-    panic("expected parked taker (2) to be skipped in favor of (1), got \{calls.length()}")
-  }
-  p1.v = false
-  sfbase::draft_give(dup_key, .Followed("c"))
-  if calls != [2, 1] || sfbase::draft_waiting(dup_key).length() != 1 {
-    panic("expected draft_give to wait while all takers are parked")
-  }
-  p1.v = true
-  sfbase::draft_wake(dup_key)
-  if calls != [2, 1, 1] || !sfbase::draft_waiting(dup_key).is_empty() {
-    panic("expected draft_wake to drain waiting item into active taker (1)")
+    panic("expected newest taker (2) to receive draft_give, got \{calls.length()}")
   }
   off2()
-  p2.v = true
-  sfbase::draft_give(dup_key, .Followed("d"))
-  if calls != [2, 1, 1, 1] {
-    panic("expected disposing taker (2) to leave taker (1) registered")
+  sfbase::draft_give(dup_key, .Followed("b"))
+  if calls != [2, 1] {
+    panic("expected disposing taker (2) to restore taker (1), got \{calls.length()}")
   }
   off1()
 }
@@ -1867,12 +1870,21 @@ test "made as nodes: composer.add failure surfaces toast error and clears local 
   let base = sffixture::fixture("chat")
   sf::set_words(sfbase::fill)
   let fail_next = signals::ref_new(true)
+  let hold_call = signals::ref_new(false)
+  let held_done : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
   let fail_json : signals::Ref[codec::Json] = signals::ref_new(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("sql_error")), ("message", codec::Json::String("draft read failed"))])))
   let probes = signals::ref_new(0)
   let add_calls = signals::ref_new(0)
+  let released_held : Array[Int] = []
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     if name == "draft.get" {
       probes.v += 1
+    }
+    if name == "drive.upload.release" {
+      let hf = settings::number(settings::field(Some(params), "blob"), "hostFile").to_int()
+      released_held.push(hf)
+      done(Ok(codec::Json::Object(collections::ordered_map_new())))
+      return
     }
     if name == "composer.add" {
       add_calls.v += 1
@@ -1885,6 +1897,10 @@ test "made as nodes: composer.add failure surfaces toast error and clears local 
   }, call_bytes: fn(name, params, bytes, done) {
     if name == "composer.add" {
       add_calls.v += 1
+      if hold_call.v {
+        held_done.v = Some(done)
+        return
+      }
       if fail_next.v {
         done(Err(fail_json.v))
         return
@@ -1902,13 +1918,14 @@ test "made as nodes: composer.add failure surfaces toast error and clears local 
   t.draw()
   let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, "ws1/st1:s-c1"))
   let png = png_head()
-  // 1) writing_add failure surfaces error message, probes draft, and rolls back files.
+  let png2 = png.concat(Bytes::new(1))
+  // 1) sql_error localizes internal message, probes draft, and rolls back files.
   sfbase::toast_later("")
   let toast_n0 = sfbase::app.toast.untracked().n
   sfbase::writing_add(src, w, "ws1/st1", "shot.png", png)
   t.draw()
-  if sfbase::toast_words() != "draft read failed" {
-    panic("writing_add failure did not toast error: got '" + sfbase::toast_words() + "'")
+  if sfbase::toast_words() != sf::t("android-misc.failed") {
+    panic("sql_error did not localize to android-misc.failed: got '" + sfbase::toast_words() + "'")
   }
   if sfbase::app.toast.untracked().n != toast_n0 + 1 {
     panic("writing_add failure toasted more than once")
@@ -1916,23 +1933,52 @@ test "made as nodes: composer.add failure surfaces toast error and clears local 
   if probes.v < 1 || !w.files.get().is_empty() {
     panic("writing_add failure did not probe draft or roll back files: probes=\{probes.v} files=\{w.files.get().length()}")
   }
-  // 2) writing_add_held failure surfaces error message.
+  // 2) Concurrent pending > 1: failing sibling is removed immediately while in-flight sibling remains.
+  hold_call.v = true
+  sfbase::writing_add(src, w, "ws1/st1", "inflight.png", png2)
+  hold_call.v = false
+  fail_json.v = codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("auth_stale")), ("message", codec::Json::String("raw stale"))]))
+  sfbase::toast_later("")
+  sfbase::writing_add(src, w, "ws1/st1", "fail-sibling.png", png)
+  t.draw()
+  if sfbase::toast_words() != sf::t("core-misc.auth.stale") {
+    panic("auth_stale did not localize to core-misc.auth.stale: got '" + sfbase::toast_words() + "'")
+  }
+  if w.files.get().length() != 1 || settings::text(Some(w.files.get()[0]), "name") != "inflight.png" {
+    panic("expected failing sibling removed while inflight.png remains, got \{w.files.get().length()} files")
+  }
+  match held_done.v {
+    Some(cb) => cb(Ok(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(1.0, Option::None))]))))
+    Option::None => panic("missing held callback for inflight.png")
+  }
+  t.draw()
+  // 3) writing_add_held failure with core_restarted releases hostFile handle and rolls back optimistic item.
+  fail_json.v = codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("core_restarted")), ("message", codec::Json::String("restarted"))]))
   sfbase::toast_later("")
   sfbase::writing_add_held(src, w, "ws1/st1", hostapi::Picked::{ name: "clip.mp4", bytes: "".to_bytes(), held: 7, size: 1234.0, src: "" })
   t.draw()
-  if sfbase::toast_words() != "draft read failed" {
+  if sfbase::toast_words() != "restarted" {
     panic("writing_add_held failure did not toast error: got '" + sfbase::toast_words() + "'")
   }
-  // 3) writing_drop failure surfaces error message.
+  if released_held != [7] {
+    panic("expected core_restarted failure to release hostFile 7, got \{released_held.length()} releases")
+  }
+  // 4) writing_drop failure removes dropped optimistic item and surfaces localized error.
+  fail_json.v = codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("sql_error")), ("message", codec::Json::String("draft read failed"))]))
   sfbase::toast_later("")
   let ref_obj = collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("name", codec::Json::String("doc.txt")), ("path", codec::Json::String("doc.txt"))])
   let dropped = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("doc.txt")), ("size", codec::Json::Number(12.0, Option::None)), ("ref", codec::Json::Object(ref_obj))]))
   sfbase::writing_drop(src, w, "ws1/st1", [dropped], false)
   t.draw()
-  if sfbase::toast_words() != "draft read failed" {
-    panic("writing_drop failure did not toast error: got '" + sfbase::toast_words() + "'")
+  if sfbase::toast_words() != sf::t("android-misc.failed") {
+    panic("writing_drop failure did not toast localized error: got '" + sfbase::toast_words() + "'")
   }
-  // 4) Empty error message falls back to localized failed string.
+  for f in w.files.get() {
+    if settings::text(Some(f), "name") == "doc.txt" {
+      panic("writing_drop failure left optimistic doc.txt behind")
+    }
+  }
+  // 5) Empty error message falls back to localized failed string.
   fail_json.v = codec::Json::Object(collections::ordered_map_new())
   sfbase::toast_later("")
   sfbase::writing_add(src, w, "ws1/st1", "shot.png", png)
@@ -1940,7 +1986,7 @@ test "made as nodes: composer.add failure surfaces toast error and clears local 
   if sfbase::toast_words() != sf::t("android-misc.failed") {
     panic("empty composer.add error did not fall back to android-misc.failed: got '" + sfbase::toast_words() + "'")
   }
-  // 5) Retry with succeeding core attaches cleanly without stale local dedup.
+  // 6) Retry with succeeding core attaches cleanly without stale local dedup.
   fail_next.v = false
   let adds_before = add_calls.v
   sfbase::writing_add(src, w, "ws1/st1", "shot.png", png)

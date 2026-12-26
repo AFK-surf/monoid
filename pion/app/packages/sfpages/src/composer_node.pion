@@ -328,7 +328,12 @@ pub fn chat_composer_node(v : view::View, src : sfbase::Source, r : sfbase::Chat
   // (what changes in it moves only for a cause said (a key typed, the cursor come or let go, a file or a quote put in
   // or taken out by a hand here): what the core answers is there at once, @view.transition)
   v.transitions_only() |> ignore
-  composer_node_of(v, src, r, fn() { r.station }, Option::None, shows=shows, tips=tips, apart=apart, pane=pane, laid=laid, over_it?=over_it, over_full=over_full, over_tall=over_tall)
+  // Rebuild when writings_reset() runs (global auth reset / account revoke) so a surviving composer never holds a
+  // disposed Writing or loses its draft_taker registration.
+  v.pick(fn() { sfbase::writings_gen.get() }, at_once=true, fn(sub, _) {
+    sub.width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+    composer_node_of(sub, src, r, fn() { r.station }, Option::None, shows=shows, tips=tips, apart=apart, pane=pane, laid=laid, over_it?=over_it, over_full=over_full, over_tall=over_tall)
+  }, loc="src/sfpages/composer_node.pion@stillfail")
 }
 
 ///|
@@ -348,7 +353,10 @@ pub fn new_composer_node(v : view::View, src : sfbase::Source, station : () -> S
   // (no chat's: its station read as `station` says it now wherever it is used (another picked, the same composer goes to
   // it), `r` only what a chat's reads of it, none here)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: signals::untracked(station), session: "", title: "", station_name: "" }
-  composer_node_of(v, src, r, station, Some(made), shows=shows, tips=tips, apart=apart, pane=pane, laid=fn() { Option::None }, over=over)
+  v.pick(fn() { sfbase::writings_gen.get() }, at_once=true, fn(sub, _) {
+    sub.width_share(.Is(1.0), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
+    composer_node_of(sub, src, r, station, Some(made), shows=shows, tips=tips, apart=apart, pane=pane, laid=fn() { Option::None }, over=over)
+  }, loc="src/sfpages/composer_node.pion@stillfail")
 }
 
 ///|
@@ -3817,10 +3825,28 @@ fn take_in_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, stati
   let waits = match waits { Some(x) => x, None => fn() { false } }
 
   let take = fn() {
+    if signals::untracked(waits) {
+      return
+    }
     let off_files = signals::untracked(no_files)
     let station = signals::untracked(station_at)
     if off_files && r.session != "" && sfbase::chat_moving(src, r) {
-      if !sfbase::draft_taken(w.key).is_empty() { sfbase::moving_refused_said() }
+      let pending = sfbase::draft_taken(w.key)
+      if !pending.is_empty() {
+        for g in pending {
+          match g {
+            sfbase::Given::Picked(list) | .Shared(list) => {
+              for f in list {
+                if f.held > 0 {
+                  sfbase::release_held_file(src, f.held, f.name, f.size)
+                }
+              }
+            }
+            _ => ()
+          }
+        }
+        sfbase::moving_refused_said()
+      }
       return
     }
     let mut refused = false
@@ -3850,12 +3876,10 @@ fn take_in_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, stati
       sfbase::toast_later(no_files_reason(src, r))
     }
   }
-  // (taking but while it `waits` (a new chat held with no station yet) or is parked off the active stack: what is given
-  // meanwhile goes to the newest active duplicate or waits until one wakes)
-  let active = match v.lent(sfbase::covered_park_lent) {
-    Some(p) => p.on_active_stack
-    Option::None => fn() { true }
-  }
+  // (taking while this view is active (including covered sheets, released on kept_left park, covered park, or
+  // dispose) and !waits() (a new chat held with no station yet): what is given meanwhile goes to the newest active
+  // duplicate or waits until one enters active again)
+  let is_active = signals::signal(false)
   let off : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
   let let_go = fn() {
     match off.v {
@@ -3870,21 +3894,25 @@ fn take_in_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, stati
     if !on {
       let_go()
     } else if off.v is Option::None {
-      off.v = Some(sfbase::draft_taker(w.key, take, active=active))
-    } else {
-      sfbase::draft_wake(w.key)
+      let unreg = sfbase::draft_taker(w.key, take)
+      // Guard against take() synchronously deactivating/destroying this view before draft_taker returns.
+      if signals::untracked(fn() { is_active.get() && !waits() }) {
+        off.v = Some(unreg)
+      } else {
+        unreg()
+      }
     }
   }
-  v.reacts(fn() { active() && !waits() }, sync_taker)
-  v.on_rest(fn() {
-    // Releasing on rest avoids leaving a parked subtree registered ahead of a live duplicate.
-    if !signals::untracked(active) {
+  v.when_active(while_covered=true, fn() {
+    is_active.set(true)
+    sync_taker(!signals::untracked(waits))
+    fn() {
+      is_active.set(false)
       let_go()
     }
-  }, wake=fn() {
-    sync_taker(signals::untracked(fn() { active() && !waits() }))
-  }) |> ignore
-  v.owns(let_go) |> ignore
+  })
+  |> ignore
+  v.reacts(fn() { is_active.get() && !waits() }, sync_taker)
 }
 
 ///|

@@ -37,25 +37,11 @@ pub enum Given {
 fn take_given_now(key : String) -> Unit {
   match collections::ordered_map_get_mapkey(given_takers, key) {
     Some(list) => {
-      let mut i = list.length() - 1
-      while i >= 0 {
-        let (take, active) = list[i]
-        if signals::untracked(active) {
-          take()
-          return
-        }
-        i -= 1
+      if !list.is_empty() {
+        (list[list.length() - 1].1)()
       }
     }
     Option::None => ()
-  }
-}
-
-///|
-/// Delivers whatever waits for draft `key` to the newest active taker (LIFO).
-pub fn draft_wake(key : String) -> Unit {
-  if collections::ordered_map_contains_mapkey(given_waiting, key) {
-    take_given_now(key)
   }
 }
 
@@ -103,37 +89,32 @@ pub fn draft_taken(key : String) -> Array[Given] {
 }
 
 ///|
-/// Draft `key`'s composer takes what it is given at its moment while it shows: `take` told each time something comes
-/// while `active` holds (LIFO when duplicate composers share `key`), and at once where something waits already. What it
-/// gives back lets only `take` go, restoring any earlier taker underneath.
-pub fn draft_taker(key : String, take : () -> Unit, active? : () -> Bool) -> () -> Unit {
-  let active = match active { Some(f) => f, None => fn() { true } }
+/// Draft `key`'s composer takes what it is given at its moment while it is active: `take` told each time something comes
+/// (LIFO when duplicate composers share `key`), and at once where something waits already. What it gives back removes
+/// only this registration token, restoring any earlier active taker underneath.
+pub fn draft_taker(key : String, take : () -> Unit) -> () -> Unit {
+  given_taker_seq.v += 1
+  let token = given_taker_seq.v
   let list = match collections::ordered_map_get_mapkey(given_takers, key) {
     Some(xs) => xs
     Option::None => {
-      let xs : Array[(() -> Unit, () -> Bool)] = []
+      let xs : Array[(Int, () -> Unit)] = []
       given_takers.set(key, xs)
       xs
     }
   }
-  let mut i = list.length() - 1
-  while i >= 0 {
-    if physical_equal(list[i].0, take) {
-      list.remove(i) |> ignore
-    }
-    i -= 1
-  }
-  list.push((take, active))
-  if collections::ordered_map_contains_mapkey(given_waiting, key) && signals::untracked(active) {
-    take()
+  list.push((token, take))
+  if collections::ordered_map_contains_mapkey(given_waiting, key) {
+    take_given_now(key)
   }
   fn() {
     match collections::ordered_map_get_mapkey(given_takers, key) {
       Some(xs) => {
         let mut i = xs.length() - 1
         while i >= 0 {
-          if physical_equal(xs[i].0, take) {
+          if xs[i].0 == token {
             xs.remove(i) |> ignore
+            break
           }
           i -= 1
         }
