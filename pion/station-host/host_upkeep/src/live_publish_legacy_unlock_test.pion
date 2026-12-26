@@ -514,7 +514,7 @@ fn llu_run_archive_case(bundle : Bool) -> Unit {
   )
   let res_str = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
   debug_assert(res == Ok(0), label + ": must converge without retry loop, got " + res_str)
-  llu_check_compressible_done(label, rig, next, comp_hash, comp_payload, comp_file_key, counts, open_calls, 2)
+  llu_check_compressible_done(label, rig, next, comp_hash, comp_payload, comp_file_key, counts, open_calls, 1)
   brd_rm_rf(rig.root)
 }
 

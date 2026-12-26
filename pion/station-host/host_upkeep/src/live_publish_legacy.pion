@@ -146,6 +146,51 @@ fn live_legacy_read_row(snap : LiveSnapshot, seq_before : Int, key : String) -> 
   }
 }
 
+// Check whether a `newly_written` stored hash already has a prior `c:<stored>` row
+// in the catalog. Returns `Some(true)` when a healthy prior exists (syncing `plan.inv.present`
+// if `snap.mod_seq == plan.mod_seq` so non-contended Phase 2 avoids lock-time S3 I/O),
+// `Some(false)` when no prior exists or the prior object is missing/corrupt (syncing
+// `plan.inv.broken` when uncontended), and `None` on snapshot retry exhaustion.
+fn live_keeps_prior(
+  plan : LivePlan,
+  snap : LiveSnapshot,
+  stored : String,
+) -> Result[Option[Bool], String] {
+  match snap.read_cat_get("c:" + stored) {
+    Ok(None) => return Ok(Some(false))
+    Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(None)
+    Err(e) => return Err(e)
+    Ok(Some(_)) => ()
+  }
+  let st = LiveInvState::new()
+  match live_recheck_entry(snap, stored, st) {
+    Ok(()) => {
+      if st.inv.present.contains(stored) {
+        if snap.mod_seq == plan.mod_seq {
+          let _ = plan.inv.broken.remove(stored)
+          plan.inv.present.set(stored, true)
+        }
+        Ok(Some(true))
+      } else {
+        if snap.mod_seq == plan.mod_seq && st.inv.broken.contains(stored) {
+          let _ = plan.inv.present.remove(stored)
+          plan.inv.broken.set(stored, true)
+        }
+        Ok(Some(false))
+      }
+    }
+    Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => Ok(None)
+    Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => {
+      if snap.mod_seq == plan.mod_seq {
+        let _ = plan.inv.present.remove(stored)
+        plan.inv.broken.set(stored, true)
+      }
+      Ok(Some(false))
+    }
+    Err(e) => Err(e)
+  }
+}
+
 // Verify reused catalog objects and `p:` proofs outside `with_catalog_write_lock` before
 // a publication can claim them over or retire a v1 legacy head.
 // Only `NotFound` / `"Missing S3 copy head"` while `mod_seq` changed refreshes/retries;
@@ -157,6 +202,11 @@ fn live_verify_legacy_reuse_unlocked(
   plan : LivePlan,
   stager : LiveStagedPass,
 ) -> Result[LegacyReuseOutcome, String] {
+  let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
+  let snap = LiveSnapshot::{
+    cat: plan.cat, view: plan.view, mod_seq: plan.mod_seq,
+    level: level, ws: head.workspace, origin: head.origin, open_catalog: open_catalog,
+  }
   let expected_meta : Map[String, station_replica::FileMeta] = plan.meta.copy()
   for hash in stager.meta.keys() {
     let m = stager.meta[hash]
@@ -167,18 +217,19 @@ fn live_verify_legacy_reuse_unlocked(
   for hash in expected_meta.keys() {
     let m = expected_meta[hash]
     let stored = m.stored_sha256
-    if stager.newly_written.contains(stored) || seen_stored.contains(stored) { continue }
-    if !live_matches_legacy(plan.legacy, hash, m.orig_size) { continue }
+    if seen_stored.contains(stored) || !live_matches_legacy(plan.legacy, hash, m.orig_size) { continue }
+    if stager.newly_written.contains(stored) {
+      match live_keeps_prior(plan, snap, stored)? {
+        Some(true) => ()
+        Some(false) => continue
+        None => return Ok(LegacyReuseOutcome::Retry)
+      }
+    }
     seen_stored.set(stored, true)
     items.push(m)
   }
   if items.length() == 0 {
     return Ok(LegacyReuseOutcome::Verified(LegacyReuseCheck::{ entries: Map::new() }))
-  }
-  let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
-  let snap = LiveSnapshot::{
-    cat: plan.cat, view: plan.view, mod_seq: plan.mod_seq,
-    level: level, ws: head.workspace, origin: head.origin, open_catalog: open_catalog,
   }
   let mut attempts = 0
   if snap.has_changed() {
