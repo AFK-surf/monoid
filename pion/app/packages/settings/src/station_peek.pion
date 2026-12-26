@@ -165,18 +165,18 @@ pub fn new_browser_tab(call : (String, codec::Json, (Result[codec::Json, codec::
 /// that word does not let it be, `now` what is said of it (its `screens` or its `terminals`): not answered in this run
 /// (what it said before is no answer, a refusal neither), that it is being connected to (by its name among its
 /// workspace's `stations`), to be pressed again in a moment; else that it is to be updated, that the person may not, or
-/// that it has no browser to open.
+/// that it has no browser, to be installed first.
 pub fn station_wait_words(stations : Option[codec::Json], address : String, now : Read) -> String {
   let says = fn(key : String) { now.is_confirmed() && flag(now.value, key) }
   let answered = says("known") && says("confirmed")
   // (what the person's role lets them do: a screen's `control`, a terminal's `open`)
   let refused = now.error is Some(_) || says("denied") || (answered && !says("outdated") && !says("control") && !says("open"))
-  if !refused && answered {
-    let note = if says("outdated") { text(now.value, "note") } else { "" }
-    return if note != "" { note } else { sf::t(if says("outdated") { "web-pages.remote.why.outdated" } else { "web-pages.screen.none" }) }
+  if !refused && answered && says("outdated") {
+    let note = text(now.value, "note")
+    return if note != "" { note } else { sf::t("web-pages.remote.why.outdated") }
   }
   let name = peek_name_of(stations, address)
-  sf::t(if refused { "web-pages.remote.connectDenied" } else { "web-pages.remote.connectWaiting" }, args=[("name", if name == "" { station_name(address) } else { name })])
+  sf::t(if refused { "web-pages.remote.connectDenied" } else if answered { "web-pages.remote.noBrowser" } else { "web-pages.remote.connectWaiting" }, args=[("name", if name == "" { station_name(address) } else { name })])
 }
 
 ///|

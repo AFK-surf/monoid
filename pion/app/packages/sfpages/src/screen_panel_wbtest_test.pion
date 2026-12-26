@@ -1343,14 +1343,23 @@ test "a browser's tabs before its station answers in this run: the one pressed i
   r.frame(1000.0)
   let tabs = view_tabs(r.sess())
   if !tabs.1 || !collections::arr_any(tabs.0, fn(t) { t.current && t.close is Some(_) }) { panic("its ＋ and the shown one's × as it said last") }
-  for k in [("t", "KeyT"), ("w", "KeyW")] {
-    sfbase::toast_later("")
-    r.key_in(true, k.0, k.1, mod_meta)
-    r.key_in(false, k.0, k.1, mod_meta)
-    r.t.run_for(ui::move_most_ms)
-    if sfbase::toast_words() != sf::t("web-pages.remote.connectWaiting", args=[("name", "st-1")]) { panic("⌘" + k.0 + " says what it waits for: " + sfbase::toast_words()) }
+  let key = fn(k : String, code : String) {
+    r.key_in(true, k, code, mod_meta)
+    r.key_in(false, k, code, mod_meta)
   }
-  if !r.told("screen.openBrowser").is_empty() || !r.told("screen.close").is_empty() { panic("⌘T makes none, ⌘W closes none") }
+  for x in [
+    ("＋", fn() { r.tap_label(tr("web-pages.screen.newTab")) }),
+    ("×", fn() { r.tap_label(tr("web-pages.screen.closeTab")) }),
+    ("⌘T", fn() { key("t", "KeyT") }),
+    ("⌘W", fn() { key("w", "KeyW") }),
+  ] {
+    let (what, press) = x
+    sfbase::toast_later("")
+    press()
+    r.t.run_for(ui::move_most_ms)
+    if sfbase::toast_words() != sf::t("web-pages.remote.connectWaiting", args=[("name", "st-1")]) { panic(what + " says what it waits for: " + sfbase::toast_words()) }
+    if !r.told("screen.openBrowser").is_empty() || !r.told("screen.close").is_empty() { panic(what + ": none made, none closed") }
+  }
   r.tap_label("GitHub")
   r.t.run_for(ui::move_most_ms)
   if !(sfbase::app.nav.top() is .Screen(at) && at.screen == "browser:u_gh") { panic("the tab pressed is shown") }
@@ -2004,6 +2013,12 @@ test "切换远程会话 of a station that has said nothing yet: its menu waits 
 /// Terminal term-1 of a station that says `terminals` and `screens` in a Mac's window, its 控制中心 (a dialog there) open:
 /// what the station is asked in `calls`.
 fn terminal_center(terminals : codec::Json, screens : codec::Json, calls : Array[(String, codec::Json)]) -> ui::Tester {
+  terminal_center_saying(signals::signal(terminals), screens, calls)
+}
+
+///|
+/// terminal_center of a station whose word of its terminals, `terms`, changes.
+fn terminal_center_saying(terms : signals::Signal[codec::Json], screens : codec::Json, calls : Array[(String, codec::Json)]) -> ui::Tester {
   sfbase::reset()
   reset()
   sf::presenters_reset()
@@ -2011,7 +2026,7 @@ fn terminal_center(terminals : codec::Json, screens : codec::Json, calls : Array
   sf::set_dark(Some(false))
   let base = sfbase::made_source(topic=fn(name, _) {
     if name == "terminals" {
-      Some(terminals)
+      Some(terms.get())
     } else if name == "screens" {
       Some(screens)
     } else if name == "prefs" {
@@ -2139,6 +2154,37 @@ test "terminal 控制中心 before its station answers in this run: what it said
   if sfbase::toast_words() != waits { panic("said what it waits for: " + sfbase::toast_words()) }
   t.press("Escape")
   t.run_for(motion::presence_out_ms + sf::later_ms)
+  screen_done(t)
+}
+
+///|
+test "terminal 控制中心 offers a new terminal by its station's word, never by the person's role alone: where they are refused or it is too old, none, the rest there all the same; where it has not answered yet, a quiet row that opens one once it has" {
+  let calls : Array[(String, codec::Json)] = []
+  let new_term = tr("web-pages.terminal.new")
+  let old = codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("open", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::True)]))
+  for x in [("refused", switch_nothing("terminals", true)), ("too old", old)] {
+    let t = terminal_center(x.1, switch_screens(true, true), calls)
+    let drawn = collections::arr_map(t.text_runs(), fn(r) { r.text })
+    // (新建 opens on both: with a terminal to make it stands in the place of 新建浏览器)
+    if drawn.contains(new_term) || drawn.contains(tr("web-pages.remote.newSession")) { panic(x.0 + ", a new terminal offered: " + drawn.join(" | ")) }
+    if !drawn.contains("Willow 的屏幕") || !drawn.contains(tr("web-pages.remote.newBrowser")) { panic(x.0 + ", its display and a new tab: " + drawn.join(" | ")) }
+    t.press("Escape")
+    t.run_for(motion::presence_out_ms + sf::later_ms)
+    screen_done(t)
+  }
+  let terms = signals::signal(switch_nothing("terminals", false))
+  let t = terminal_center_saying(terms, switch_screens(false, true), calls)
+  let pressed = fn() {
+    t.tap_text(new_term)
+    t.run_for(motion::presence_out_ms + ui::move_most_ms)
+    if sfbase::app.nav.top() is .Terminal(at) { at.terminal } else { "" }
+  }
+  let before = pressed()
+  if before != "term-1" { panic("not answered yet: " + before) }
+  terms.set(switch_terminals(true, cwd=""))
+  t.run_for(ui::move_most_ms)
+  let after = pressed()
+  if after != "new" { panic("answered: " + after) }
   screen_done(t)
 }
 

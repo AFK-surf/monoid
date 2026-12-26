@@ -406,7 +406,8 @@ fn remote_row_doing(src : sfbase::Source, r : RemoteRow) -> Bool {
 ///|
 /// Row `r` closed (its tab of the browser closed, its terminal ended, its window closed, what was kept ended).
 /// Re-reads live confirmed `terminals`/`screens` and re-verifies target existence & close capability at invocation time:
-/// nothing on a machine is ended by what its station said in a run before, which is said (station_wait_said).
+/// nothing on a machine is ended by what its station said in a run before, nor by one who may no more, and either is said
+/// (station_wait_said).
 fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
   if signals::untracked(fn() { remote_row_doing(src, r) }) {
     return
@@ -423,16 +424,14 @@ fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
   let on : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station))])
   if r.kind == "terminal" {
     let tr = signals::untracked(fn() { src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
-    guard tr.is_confirmed_known() else { return sfbase::station_wait_said(src, r.station, tr) }
-    guard settings::flag(tr.value, "open") else { return }
+    guard tr.is_confirmed_known() && settings::flag(tr.value, "open") else { return sfbase::station_wait_said(src, r.station, tr) }
     let exists = remote_live_terminal(settings::items(tr.value, "terminals"), r.id) is Some(_)
     guard exists else { return }
     on.set("terminal", codec::Json::String(r.id))
     (src.call)("terminal.end", codec::Json::Object(on), failed_said(sf::t("web-pages.terminal.endWhat")))
   } else {
     let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
-    guard sr.is_confirmed_known() else { return sfbase::station_wait_said(src, r.station, sr) }
-    guard settings::flag(sr.value, "control") else { return }
+    guard sr.is_confirmed_known() && settings::flag(sr.value, "control") else { return sfbase::station_wait_said(src, r.station, sr) }
     let mut closable_now = false
     for sc in settings::items(sr.value, "screens") {
       let sv = Some(sc)
@@ -580,9 +579,14 @@ fn remote_can_term(src : sfbase::Source, address : String) -> Bool {
 }
 
 ///|
+/// Whether a new tab of station `address`'s browser can be asked for from here (sfbase::new_tab_offered). Followed.
+fn remote_can_new_tab(src : sfbase::Source, address : String) -> Bool {
+  sfbase::new_tab_offered(src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(address))])).get())
+}
+
+///|
 /// Whether station `address`'s browser can be reached from here, by what it said in this run or last (sfbase::cap_said):
-/// either a tab of its own can be made where it lets this person drive it, or it already has browser tabs. Pressed,
-/// remote_new_browser_screen's. Followed.
+/// a new tab of it, or the tabs it has, to look at. Pressed, remote_browser_view's. Followed.
 fn remote_can_browse(src : sfbase::Source, address : String) -> Bool {
   let sr = src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(address))])).get()
   sfbase::new_tab_offered(sr) ||
@@ -590,23 +594,22 @@ fn remote_can_browse(src : sfbase::Source, address : String) -> Bool {
 }
 
 ///|
-/// The screen a new view of station `address`'s browser is, as it is pressed: a new tab of its own where it lets this
-/// person drive it (none, said why, where that waits for the station's answer), else (its tabs only to look at) the one
-/// last seen or its last.
-fn remote_new_browser_screen(src : sfbase::Source, address : String) -> Option[String] {
+/// Station `address`'s browser as 打开浏览器 is pressed: a new tab of its own where one is offered (sfbase::station_new_tab),
+/// else, its tabs only to look at, the one last seen or its last; its page, where the frame has it. Whether one was
+/// opened; none, said why.
+fn remote_browser_view(src : sfbase::Source, address : String) -> Bool {
   let sr = signals::untracked(fn() { src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(address))])).get() })
-  if sfbase::cap_said(sr) is None || sfbase::new_tab_offered(sr) { return sfbase::station_new_tab(src, address, sr) }
-  if settings::browser_tab_to_open(address, settings::user_browser_ids(sr.value)) is Some(id) { return Some(id) }
-  let tabs = collections::arr_filter(settings::items(sr.value, "screens"), fn(sc) { settings::text(Some(sc), "kind") == "browser" && !settings::flag(Some(sc), "opening") })
-  collections::opt_map(collections::arr_last(tabs), fn(sc) { settings::text(Some(sc), "id") })
-}
-
-///|
-/// A new view of station `address`'s browser (remote_new_browser_screen): its page, where the frame has it. Whether one
-/// was opened.
-fn remote_new_browser_view(src : sfbase::Source, address : String) -> Bool {
-  guard remote_new_browser_screen(src, address) is Some(screen) else { return false }
-  sfbase::open_screen(address, screen, Option::None)
+  let to_look_at = if sfbase::new_tab_offered(sr) { Option::None } else { sfbase::cap_said(sr) }
+  let tabs = collections::arr_filter(settings::items(to_look_at, "screens"), fn(sc) { settings::text(Some(sc), "kind") == "browser" && !settings::flag(Some(sc), "opening") })
+  let screen = match settings::browser_tab_to_open(address, settings::user_browser_ids(to_look_at)) {
+    Some(id) => Some(id)
+    None => match collections::arr_last(tabs) {
+      Some(sc) => Some(settings::text(Some(sc), "id"))
+      None => sfbase::station_new_tab(src, address, sr)
+    }
+  }
+  guard screen is Some(id) else { return false }
+  sfbase::open_screen(address, id, Option::None)
   true
 }
 

@@ -2670,7 +2670,7 @@ test "a new tab of a station's browser is asked for only once the station answer
 
   // (each way to one: the old page's list, its workbench, the station's page)
   let waits = fn() {
-    for press in [fn() { remote_open_station_browser_tab(src, "ws1", "ws1/st1") }, fn() { remote_new_browser_view_workbench(src, "ws1", .Side, "ws1/st1") }, fn() { settings::open_station_browser(core, "ws1/st1") }] {
+    for press in [fn() { remote_open_station_browser_tab(src, "ws1", "ws1/st1") }, fn() { remote_new_browser_tab_workbench(src, "ws1", .Side, "ws1/st1") }, fn() { settings::open_station_browser(core, "ws1/st1") }] {
       sfbase::toast_later("")
       press()
       if sfbase::toast_words() != "正在连接 Willow，稍等片刻再点" { panic("what it waits for is said: " + sfbase::toast_words()) }
@@ -2768,6 +2768,54 @@ test "远程 as it was, a machine's ＋ and ⌘T by what the machine said last: 
 }
 
 ///|
+test "远程 as it was, a machine's ＋ open as its answer comes: the new browser tab it offered, pressed, says why there is none and nothing is picked, as 打开浏览器 does; who may only look is offered no new one, the tab there a row, 打开浏览器 on it" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
+  let calls : Array[String] = []
+  let base = sffixture::fixture("settings")
+  let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+  let screen = fn(id : String, kind : String, title : String) { codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("kind", codec::Json::String(kind)), ("title", codec::Json::String(title)), ("userTab", flag(kind == "browser"))])) }
+  // what it says of its screens, its display always among them
+  let says = fn(confirmed : Bool, browser : Bool, control : Bool, tabs : Array[codec::Json]) {
+    let all = [screen("desktop", "desktop", "Willow 的屏幕")]
+    for t in tabs { all.push(t) }
+    codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", flag(confirmed)), ("outdated", codec::Json::False), ("browser", flag(browser)), ("control", flag(control)), ("screens", codec::Json::Array(all))]))
+  }
+  let screens = signals::signal(says(false, true, true, []))
+  let src : sfbase::Source = sfbase::Source::{ ..base, asks_terminals: fn() { false }, topic_read: fn(name, params) {
+    if name == "screens" { sfbase::Topic::{ value: Some(screens.get()), error: Option::None, version: 1 } } else { (base.topic_read)(name, params) }
+  }, call: fn(name, _, done) {
+    calls.push(name)
+    done(Ok(codec::Json::Null))
+  } }
+  let picked = signals::ref_new(0)
+  let menu = fn() { remote_station_add_menu(src, "ws1", .Side, "ws1/st1", fn() { picked.v += 1 }) }
+  for x in [
+    ("no browser there", says(true, false, true, []), "Willow 上没有可用的浏览器，装好 Chrome 后再试"),
+    ("only to look", says(true, true, false, []), "你没有 Willow 的远程权限，请联系工作区管理员"),
+  ] {
+    let (what, answer, words) = x
+    screens.set(says(false, true, true, []))
+    let open = menu()
+    guard open.length() == 1 && open[0] is Some(item) && item.label == sf::t("web-pages.remote.newBrowserTab") else { panic(what + ": a new tab as said last") }
+    screens.set(answer)
+    for press in [item.select, fn() { remote_browser_view(src, "ws1/st1") |> ignore }] {
+      sfbase::toast_later("")
+      press()
+      if sfbase::toast_words() != words { panic(what + ": " + sfbase::toast_words()) }
+    }
+    if picked.v != 0 || !calls.is_empty() || sfbase::remote_tabs_raw(src, "ws1").0.length() != 0 { panic(what + ": nothing picked, asked or opened") }
+    if !menu().is_empty() { panic(what + ": none offered as it opens again") }
+  }
+  screens.set(says(true, true, false, [screen("browser:u_1", "browser", "Docs")]))
+  if !menu().is_empty() { panic("only to look: no new tab offered") }
+  if !collections::arr_any(remote_rows_of(remote_lines(src, "ws1", false)), fn(r) { r.id == "browser:u_1" }) { panic("the tab there is a row") }
+  sfbase::toast_later("")
+  if !remote_browser_view(src, "ws1/st1") || !(sfbase::app.nav.top() is .Screen(at) && at.screen == "browser:u_1") || sfbase::toast_words() != "" { panic("打开浏览器 on the tab there") }
+  if !calls.is_empty() { panic("none asked for") }
+}
+
+///|
 test "the workbench opens by itself only on a row its station confirmed; the keys that step through the list go to one said last" {
   sfbase::reset()
   let screens_ver : signals::Signal[Int] = signals::signal(-3)
@@ -2805,6 +2853,8 @@ test "the workbench opens by itself only on a row its station confirmed; the key
 
 ///|
 test "remote_row_close re-verifies live target existence and capability at invocation time" {
+  sfbase::reset()
+  sf::set_words(sfbase::fill)
   let screens_val : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("browser", codec::Json::True), ("control", codec::Json::False), ("screens", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("browser:u_1")), ("kind", codec::Json::String("browser")), ("userTab", codec::Json::True), ("closable", codec::Json::True), ("title", codec::Json::String("Docs"))]))]))])))
   let terms_val : signals::Signal[codec::Json] = signals::signal(codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::False), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("term-1")), ("cwd", codec::Json::String("/work/proj")), ("ended", codec::Json::False)]))]))])))
   let calls : Array[(String, codec::Json)] = []
@@ -2859,9 +2909,12 @@ test "remote_row_close re-verifies live target existence and capability at invoc
     last: true,
 
   }
-  // 1. Fresh but capability revoked (open: false / control: false): 0 write calls.
-  remote_row_close(src, "ws1", term_row)
-  remote_row_close(src, "ws1", tab_row)
+  // 1. Fresh but capability revoked (open: false / control: false): 0 write calls, each saying who can let the person in.
+  for row in [term_row, tab_row] {
+    sfbase::toast_later("")
+    remote_row_close(src, "ws1", row)
+    if sfbase::toast_words() != "你没有 Willow 的远程权限，请联系工作区管理员" { panic(row.title + ": may no more: " + sfbase::toast_words()) }
+  }
   if !(calls.length() == 0) { panic("assert_eq failed at station_page_wbtest.mbt:2307") }
 
   // 2. Fresh and capable, but target ended/removed or closable: false: still 0 write calls.

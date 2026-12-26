@@ -414,7 +414,7 @@ fn remote_connect_open(src : sfbase::Source, address : String, what : String) ->
       sfbase::open_terminal(address, "new", "", "")
       true
     }
-    _ => remote_new_browser_view(src, address)
+    _ => remote_browser_view(src, address)
   }
 }
 

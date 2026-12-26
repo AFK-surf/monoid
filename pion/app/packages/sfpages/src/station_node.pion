@@ -1358,11 +1358,7 @@ fn screen_views_node(g : view::View, core : settings::Core, here : () -> setting
   let id = settings::text(signals::untracked(screen), "id")
   let asked = fn(name : String, what : String, params : Array[(String, codec::Json)], view_id : Option[String]) {
     let sr = signals::untracked(fn() { all_screens_read(core, address) })
-    if !sr.is_confirmed_known() { return settings::station_wait_said(core, address, sr) }
-    if !settings::flag(sr.value, "control") {
-      return
-    }
-
+    if !sr.is_confirmed_known() || !settings::flag(sr.value, "control") { return settings::station_wait_said(core, address, sr) }
     let live_screen = collections::arr_iter(settings::items(sr.value, "screens"))
     .find_first(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "opening") })
     match live_screen {

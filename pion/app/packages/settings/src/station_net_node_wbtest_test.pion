@@ -545,7 +545,7 @@ test "the card's 屏幕 before its station answers: what it said last opens at o
 }
 
 ///|
-test "a press that needs a station's word says why it comes to nothing: not answered in this run, to be pressed again; refused or only to look, who lets the person in; too old, to be updated, in its own words where it has them; no browser there, nothing to open" {
+test "a press that needs a station's word says why it comes to nothing: not answered in this run, to be pressed again; refused or only to look, who lets the person in; too old, to be updated, in its own words where it has them; no browser there, whatever else it has, to be installed first" {
   let stations = Some(codec::Json::Array([obj([("id", str("ws1/st1")), ("name", str("Willow"))])]))
   let of = fn(known : Bool, confirmed : Bool, more : Array[(String, codec::Json)]) {
     let bool_ = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
@@ -572,7 +572,7 @@ test "a press that needs a station's word says why it comes to nothing: not answ
     ("only to look", now(of(true, true, [("control", codec::Json::False)])), denied),
     ("too old, in its words", now(of(true, true, [old, note])), "此 station 需要更新才能远程查看屏幕"),
     ("too old", now(of(true, true, [old])), sf::t("web-pages.remote.why.outdated")),
-    ("no browser there", now(of(true, true, [("browser", codec::Json::False)])), sf::t("web-pages.screen.none")),
+    ("no browser there, a display", now(of(true, true, [("browser", codec::Json::False), ("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop"))])]))])), sf::t("web-pages.remote.noBrowser", args=[("name", "Willow")])),
   ]
   for c in cases {
     let (what, read, words) = c
