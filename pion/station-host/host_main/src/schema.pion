@@ -337,37 +337,6 @@ fn open_schema_db_detail(
         }
         Err(_) => ()
       }
-    }
-    match station_store::ensure_pin_folders(db) {
-      Err(e) => if !sql_db::is_busy(e) { db.close(); return Err("open pin folders: " + e.message) }
-      Ok(_) => ()
-    }
-    let _ = station_store::ensure_job_ran_at_column(db)
-    if !fresh_schema {
-      let _ = station_store::ensure_job_runs(db)
-    }
-    let _ = station_store::ensure_turn_seq_columns(db)
-    if !fresh_schema {
-      let _ = station_store::ensure_thread_project_rev_column(db)
-      let _ = station_store::ensure_thread_auto_project_column(db)
-      let _ = station_store::ensure_usage_files_counter_columns(db)
-      match station_store::ensure_handed_over_vault_owners_column(db) {
-        Ok(_) => ()
-        Err(e) =>
-        if !sql_db::is_busy(e) {
-          db.close()
-          return Err("open handed_over vault_owners: " + e.message)
-        }
-      }
-      match station_store::ensure_entries_from_bot_column(db) {
-        Ok(_) => ()
-        Err(e) =>
-        if !sql_db::is_busy(e) {
-          db.close()
-          return Err("open entries from_bot: " + e.message)
-        }
-      }
-      let _ = station_store::ensure_account_emails(db)
       if db_version == station_store::SCHEMA_VERSION {
         match station_store::reconcile_core_schema(db) {
           Ok(ws) => {
@@ -381,6 +350,7 @@ fn open_schema_db_detail(
           }
         }
       }
+      let _ = station_store::ensure_job_runs(db)
       let _ = station_store::add_card_outcomes_nonblocking(db)
     }
     if !has_signin_asks {

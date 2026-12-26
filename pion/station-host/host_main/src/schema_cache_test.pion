@@ -165,8 +165,8 @@ test "schema: plain writes of rows in a transaction keep what is known of the sc
   })
   debug_assert(done.is_ok(), "tx")
   debug_assert(seen[0] == "warm" && seen[1] == "ok" && seen[2] == "ok" && seen[3] == "ok", "answers: " + seen.join(" "))
-  // the cookie read once as the transaction began, never after a write of rows; one column asked anew (y, z) apiece
-  debug_assert(seen[4] == "0,0,2,0,1", "after writes of rows (cookie,row,pti,scan,rowid): " + seen[4])
+  // the cookie read once as the transaction began, never after a write of rows; `y` was prewarmed when `x` loaded `a`, so only missing `z` asks pragma_table_info
+  debug_assert(seen[4] == "0,0,1,0,1", "after writes of rows (cookie,row,pti,scan,rowid): " + seen[4])
   db.close()
   sct_end(dir, [path])
 }
@@ -338,7 +338,8 @@ test "schema: has_schemas and has_columns read the cookie once and answer as ask
   debug_assert(sct_since(c, before) == "1,0,0,0,0", "warm names: " + sct_since(c, before))
   let before_cols = sct_snap(c)
   let cold_cols = match other.has_columns(cols) { Ok(g) => g; Err(e) => panic(e.message) }
-  debug_assert(sct_since(c, before_cols) == "2,0,3,0,0", "cold columns: " + sct_since(c, before_cols))
+  // grouped per table: one pragma_table_info each for `a` and `b`
+  debug_assert(sct_since(c, before_cols) == "2,0,2,0,0", "cold columns: " + sct_since(c, before_cols))
   let before_warm = sct_snap(c)
   let warm_cols = match other.has_columns(cols) { Ok(g) => g; Err(e) => panic(e.message) }
   debug_assert(sct_since(c, before_warm) == "1,0,0,0,0", "warm columns: " + sct_since(c, before_warm))
