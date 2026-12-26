@@ -172,13 +172,13 @@ test "wake reentry: even one costly upkeep phase per wake reaches the last phase
   set_current_session(Some(sess))
   let wake = sess.slots.wake
   let _ = unsafe { pion_core_runtime_on_wake() }
-  for i in 0..<9 {
+  for i in 0..<10 {
     unsafe { pion_rt_test_set_mono_us(1000000L) }
     wake.started = 1000000L
     unsafe { pion_rt_test_set_mono_step(WAKE_SLICE_US) }
     let due = wake_upkeep(sess, None)
     unsafe { pion_rt_test_set_mono_step(0L) }
-    let expected = if i == 8 { 0 } else { i + 1 }
+    let expected = if i == 9 { 0 } else { i + 1 }
     rws_must(due == 0L && wake.upkeep == expected, "resume after phase " + i.to_string())
   }
   wake.started = -1L
@@ -283,7 +283,7 @@ fn interrupted_search(queued : Bool) -> Unit {
     }
   }, fn() { let _ = unsafe { pion_core_runtime_on_wake() } })
   let wake = sess.slots.wake
-  let expected = if queued { 0 } else { 4 }
+  let expected = if queued { 0 } else { 5 }
   rws_must(hit[0] && sess.core.chat_find_progress().0 > 0 && wake.upkeep == expected, "search interrupted at " + wake.upkeep.to_string())
   unsafe { pion_rt_test_set_queued(0L, 0L) }
   pf_send("{\"id\":90,\"unsubscribe\":true}")
