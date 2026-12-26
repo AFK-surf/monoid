@@ -227,6 +227,15 @@ export class DirectorySockets {
     await Promise.all(keys.map((k) => this.#sending.get(k)));
   }
 
+  /** Waits until any delivery already queued or in flight for `targets` finishes its first attempt. */
+  async deliveredFor(targets: Iterable<string>): Promise<void> {
+    const keys = [...targets];
+    if (keys.length === 0) return;
+    await this.#soon;
+    if (keys.some((k) => !this.#sending.has(k))) this.flush();
+    await Promise.all(keys.map((k) => this.#sending.get(k)));
+  }
+
   /** Sends what is due, to each object not being sent to already. */
   flush(): void {
     for (const target of this.#outbox.due(nowSeconds())) {

@@ -97,6 +97,7 @@ export class CoreDirectory extends DurableObject<Env> {
       sendPrimaryAccount: (sub, event) => this.#sockets.sendPrimaryAccount(sub, event),
       deliver: (kind, key, body, how) => this.#sockets.deliver(kind, key, body, how),
       delivered: () => this.#sockets.delivered(),
+      deliveredFor: (targets) => this.#sockets.deliveredFor(targets),
       send: (kind, key, body) => this.send(kind, key, body),
       opened: (kind, key) => this.#sockets.opened(kind, key),
       presence: (station) => this.#sockets.presence(station),
@@ -412,8 +413,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.invite(sub, workspace, role, email, seen);
   }
 
-  previewInvitation(token: string): Promise<{ workspace: string; name: string; role: Role; inviter: string; email: string | null }> {
-    return this.#members.previewInvitation(token);
+  previewInvitation(token: string, viewerEmail?: string): Promise<{ workspace: string; name: string; role: Role; inviter: string; email: string | null }> {
+    return this.#members.previewInvitation(token, viewerEmail);
   }
 
   acceptInvitation(sub: string, email: string, token: string): Promise<WorkspaceView> {
