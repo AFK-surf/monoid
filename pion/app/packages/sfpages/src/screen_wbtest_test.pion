@@ -46,7 +46,7 @@ struct ScreenRig {
 // moved to 00_init_order_test.pion: rig_h
 
 ///|
-fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform? : Int, until_gone? : Bool, screen? : String, here? : String, h264? : Bool, os? : String, key_map? : String, keep_ctrl? : String, screens? : codec::Json, terminals? : codec::Json, in_tab? : Bool, tab_pads? : Bool, keep_screen? : Bool, net? : codec::Json, comma? : Bool, doing? : signals::Signal[Option[codec::Json]]) -> ScreenRig {
+fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform? : Int, until_gone? : Bool, screen? : String, here? : String, h264? : Bool, os? : String, key_map? : String, keep_ctrl? : String, screens? : codec::Json, terminals? : codec::Json, in_tab? : Bool, tab_pads? : Bool, keep_screen? : Bool, net? : codec::Json, comma? : Bool, doing? : signals::Signal[Option[codec::Json]], said? : (String) -> Option[codec::Json]) -> ScreenRig {
   let w = match w { Some(x) => x, None => 390.0 }
   let h = match h { Some(x) => x, None => 844.0 }
   let dark = match dark { Some(x) => x, None => false }
@@ -77,6 +77,9 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
   let base = sfbase::made_source(topic=fn(name, _) {
     if name == "prefs" {
       Some(codec::Json::Object(collections::ordered_map_new()))
+    } else if (name == "screens" || name == "terminals") && said is Some(says) {
+      // (what the station says of itself as it changes, in the place of `screens` and `terminals`)
+      says(name)
     } else if name == "screens" {
       screens
     } else if name == "terminals" {
@@ -119,7 +122,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       }
     }
   }
-  let src : sfbase::Source = sfbase::Source::{ ..base, asks_terminals: if terminals is Some(_) { fn() { true } } else { base.asks_terminals }, topic_read: fn(name, params) {
+  let src : sfbase::Source = sfbase::Source::{ ..base, asks_terminals: if terminals is Some(_) || said is Some(_) { fn() { true } } else { base.asks_terminals }, topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     if name == "stations" && os != "" {
       sfbase::Topic::{ ..tp, value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws-1/st-1")), ("host", codec::Json::Object(collections::ordered_map_from_array([("os", codec::Json::String(os))])))]))])) }

@@ -1271,7 +1271,7 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
     }
   }
   if let Some(cv) = signals::untracked(fn() { sfbase::chat_view_now(d_src, r) }) {
-    sfbase::chat_remote_first(sfbase::chat_remote_ref(r, cv), cv.screens, cv.can_terminal(), src=Some(d_src))
+    sfbase::chat_remote_first(sfbase::chat_remote_ref(r, cv), cv.screens, cv.can_terminal())
     td.run_for(ui::move_most_ms)
     sfbase::chat_remote_open(d_src, r, cv, from=.At(100.0, 100.0, 40.0, 24.0))
     td.run_for(ui::move_most_ms)

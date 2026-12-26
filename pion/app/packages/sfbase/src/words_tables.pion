@@ -4264,6 +4264,7 @@ let words_keys : String =
 "web-pages.remote.newBrowserTab\u{1e}" +
 "web-pages.remote.newSession\u{1e}" +
 "web-pages.remote.newViewOn\u{1e}" +
+"web-pages.remote.noBrowser\u{1e}" +
 "web-pages.remote.noStations\u{1e}" +
 "web-pages.remote.openChatTerminal\u{1e}" +
 "web-pages.remote.openHereTerminal\u{1e}" +
@@ -4279,6 +4280,7 @@ let words_keys : String =
 "web-pages.remote.strip.many\u{1e}" +
 "web-pages.remote.strip.one\u{1e}" +
 "web-pages.remote.strip.signingIn\u{1e}" +
+"web-pages.remote.switchNone\u{1e}" +
 "web-pages.remote.switchSession\u{1e}" +
 "web-pages.remote.title\u{1e}" +
 "web-pages.remote.touchDirectShort\u{1e}" +
@@ -5434,6 +5436,7 @@ let words_keys : String =
 "web-pages.terminal.combo.lineStart\u{1e}" +
 "web-pages.terminal.combo.suspend\u{1e}" +
 "web-pages.terminal.copyCwd\u{1e}" +
+"web-pages.terminal.copyNone\u{1e}" +
 "web-pages.terminal.copyScreen\u{1e}" +
 "web-pages.terminal.copySelection\u{1e}" +
 "web-pages.terminal.end\u{1e}" +
@@ -9972,6 +9975,7 @@ let zh_packed : String =
 "新建浏览器标签页\u{1e}" +
 "新建\u{1e}" +
 "在 {station} 新建视图\u{1e}" +
+"{name} 上没有可用的浏览器，装好 Chrome 后再试\u{1e}" +
 "当前没有在线的 Station\u{1e}" +
 "在此对话目录打开终端\u{1e}" +
 "在此处打开终端\u{1e}" +
@@ -9987,6 +9991,7 @@ let zh_packed : String =
 "已打开 {count} 个远程\u{1e}" +
 "远程：{name}\u{1e}" +
 "远程等待登录：{name}\u{1e}" +
+"没有其他远程会话\u{1e}" +
 "切换远程会话\u{1e}" +
 "远程\u{1e}" +
 "直点\u{1e}" +
@@ -11142,6 +11147,7 @@ let zh_packed : String =
 "行首 · ^A\u{1e}" +
 "挂起 · ^Z\u{1e}" +
 "复制工作目录\u{1e}" +
+"没有可复制的文字\u{1e}" +
 "复制屏幕文字\u{1e}" +
 "复制选中文字\u{1e}" +
 "结束会话\u{1e}" +
@@ -15680,6 +15686,7 @@ let zh_tw_packed : String =
 "新增瀏覽器分頁\u{1e}" +
 "新增\u{1e}" +
 "在 {station} 新增檢視\u{1e}" +
+"{name} 上沒有可用的瀏覽器，裝好 Chrome 後再試\u{1e}" +
 "目前沒有線上的 Station\u{1e}" +
 "在此對話目錄開啟終端機\u{1e}" +
 "在此處開啟終端機\u{1e}" +
@@ -15695,6 +15702,7 @@ let zh_tw_packed : String =
 "已開啟 {count} 個遠端\u{1e}" +
 "遠端：{name}\u{1e}" +
 "遠端等待登入：{name}\u{1e}" +
+"沒有其他遠端工作階段\u{1e}" +
 "切換遠端工作階段\u{1e}" +
 "遠端\u{1e}" +
 "直點\u{1e}" +
@@ -16850,6 +16858,7 @@ let zh_tw_packed : String =
 "行首 · ^A\u{1e}" +
 "暫停 · ^Z\u{1e}" +
 "複製工作目錄\u{1e}" +
+"沒有可複製的文字\u{1e}" +
 "複製螢幕文字\u{1e}" +
 "複製選取文字\u{1e}" +
 "結束工作階段\u{1e}" +
@@ -21388,6 +21397,7 @@ let en_packed : String =
 "New browser tab\u{1e}" +
 "New\u{1e}" +
 "New view on {station}\u{1e}" +
+"No browser on {name}. Install Chrome there, then try again\u{1e}" +
 "No online stations right now\u{1e}" +
 "Open terminal in chat workspace\u{1e}" +
 "Open terminal here\u{1e}" +
@@ -21403,6 +21413,7 @@ let en_packed : String =
 "{count} remote open\u{1e}" +
 "Remote: {name}\u{1e}" +
 "Remote waiting to sign in: {name}\u{1e}" +
+"No other remote sessions\u{1e}" +
 "Switch remote session\u{1e}" +
 "Remote\u{1e}" +
 "Direct\u{1e}" +
@@ -22558,6 +22569,7 @@ let en_packed : String =
 "Line start · ^A\u{1e}" +
 "Suspend · ^Z\u{1e}" +
 "Copy working folder\u{1e}" +
+"No text to copy\u{1e}" +
 "Copy screen text\u{1e}" +
 "Copy selection\u{1e}" +
 "End session\u{1e}" +
@@ -27096,6 +27108,7 @@ let ja_packed : String =
 "新規ブラウザタブ\u{1e}" +
 "新規\u{1e}" +
 "{station} で新規ビューを開く\u{1e}" +
+"{name} に使用できるブラウザがありません。Chrome をインストールしてから、もう一度お試しください\u{1e}" +
 "現在オンラインの Station はありません\u{1e}" +
 "チャットのワークスペースでターミナルを開く\u{1e}" +
 "ここでターミナルを開く\u{1e}" +
@@ -27111,6 +27124,7 @@ let ja_packed : String =
 "{count} 件のリモートが開いています\u{1e}" +
 "リモート：{name}\u{1e}" +
 "リモートのサインイン待ち：{name}\u{1e}" +
+"他のリモートセッションはありません\u{1e}" +
 "リモートセッションを切り替え\u{1e}" +
 "リモート\u{1e}" +
 "ダイレクト\u{1e}" +
@@ -28266,6 +28280,7 @@ let ja_packed : String =
 "行頭 · ^A\u{1e}" +
 "一時停止 · ^Z\u{1e}" +
 "作業フォルダをコピー\u{1e}" +
+"コピーできるテキストがありません\u{1e}" +
 "画面のテキストをコピー\u{1e}" +
 "選択テキストをコピー\u{1e}" +
 "セッションを終了\u{1e}" +
@@ -32804,6 +32819,7 @@ let ko_packed : String =
 "새 브라우저 탭\u{1e}" +
 "새로 만들기\u{1e}" +
 "{station}에서 새 보기\u{1e}" +
+"{name}에 사용할 수 있는 브라우저가 없습니다. Chrome을 설치한 후 다시 시도하세요\u{1e}" +
 "현재 온라인 상태인 Station이 없습니다\u{1e}" +
 "이 대화 워크스페이스에서 터미널 열기\u{1e}" +
 "여기서 터미널 열기\u{1e}" +
@@ -32819,6 +32835,7 @@ let ko_packed : String =
 "원격 {count}개 열려 있음\u{1e}" +
 "원격: {name}\u{1e}" +
 "원격 로그인 대기 중: {name}\u{1e}" +
+"다른 원격 세션이 없습니다\u{1e}" +
 "원격 세션 전환\u{1e}" +
 "원격\u{1e}" +
 "직접 터치\u{1e}" +
@@ -33974,6 +33991,7 @@ let ko_packed : String =
 "줄 시작 · ^A\u{1e}" +
 "일시 중지 · ^Z\u{1e}" +
 "작업 폴더 복사\u{1e}" +
+"복사할 텍스트 없음\u{1e}" +
 "화면 텍스트 복사\u{1e}" +
 "선택 텍스트 복사\u{1e}" +
 "세션 종료\u{1e}" +
