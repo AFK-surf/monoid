@@ -2598,6 +2598,54 @@ test "hub wire cold /events cancellation after permit acquire never leaks cold_e
   h.stop()
 }
 
+test "hub wire cold /events cancellation while queued exits hub-budget-op without leaking fibers" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link = match h.pool.link("a") {
+    Some(l) => l
+    None => panic("missing hub link")
+  }
+  hub_must(link.cold_events.available() == 8, "cold_events starts with 8 permits")
+  // Hold all 8 cold_events permits on stalled cold /events streams.
+  let held_sids : Array[Int64] = []
+  let held_fibers : Array[effect::Fiber[Unit]] = []
+  for _ in 0..<8 {
+    let f = h.events("/events", [], [])
+    held_fibers.push(f)
+    h.drain()
+    let sid = h.sent[h.sent.length() - 1].sid
+    held_sids.push(sid)
+    h.frame(hub_test_res(sid, HUB_SSE_PRIO, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  }
+  hub_must(link.cold_events.available() == 0, "all 8 cold_events permits must be held")
+  let (tasks0, _, timers0, roots0, _, _) = h.rt.holding()
+  // Queue a 9th cold /events request while all 8 permits are held, then cancel it while queued.
+  let opens_before_9 = h.sent.length()
+  let ninth = h.events("/events", [], [])
+  h.drain()
+  hub_must(h.sent.length() == opens_before_9, "9th cold stream must wait behind cold_events gate")
+  ninth.interrupt()
+  h.drain()
+  let (tasks1, _, timers1, roots1, _, _) = h.rt.holding()
+  hub_must(
+    tasks1 == tasks0 && timers1 == timers0 && roots1 == roots0,
+    "canceling queued 9th cold /events must return live tasks/timers/root children to baseline: (" +
+    tasks0.to_string() + "," + timers0.to_string() + "," + roots0.to_string() + ") -> (" +
+    tasks1.to_string() + "," + timers1.to_string() + "," + roots1.to_string() + ")",
+  )
+  // Finish all 8 stalled streams and verify all 8 permits return cleanly.
+  for i in 0..<held_sids.length() {
+    h.frame(hub_test_frame(HUB_DATA, held_sids[i], HUB_SSE_PRIO | HUB_FIN, Bytes::new(0)))
+  }
+  h.drain()
+  hub_must(link.cold_events.available() == 8, "all 8 cold_events permits restored after queued cancel")
+  for f in held_fibers { f.interrupt() }
+  h.stop()
+}
+
 fn review_r14_marks(returns_head : Bool) -> Unit {
   let h = FakeHub::new()
   let path = "/chats?marks=1&own=1&thread=7"

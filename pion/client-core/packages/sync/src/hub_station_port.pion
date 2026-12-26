@@ -922,12 +922,9 @@ fn Transport::route_k(
               if acquired is effect::Exit::Succeeded(_) {
                 if wait_done[0] {
                   gate.release()
-                  return
+                } else {
+                  acquired_permit[0] = true
                 }
-                acquired_permit[0] = true
-              }
-              if wait_done[0] {
-                return
               }
               done(acquired)
             })
