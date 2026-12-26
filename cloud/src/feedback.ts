@@ -32,7 +32,13 @@ export interface FeedbackInput {
   logs: string | null;
 }
 
-const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");
+const text = (value: unknown, max: number): string => (typeof value === "string" ? safeSlice(value.trim(), max).trimEnd() : "");
+
+function bodyReadError(error: unknown): Response {
+  return error instanceof Error && error.message === "body_too_large"
+    ? reply({ error: "too_large" }, 413)
+    : reply({ error: "invalid_request" }, 400);
+}
 
 const ROUTING_CONTEXT_KEYS = new Set(["workspace", "link", "session", "thread", "desktopPlatform"]);
 const PRIORITY_CONTEXT_KEYS = ["workspace", "link", "session", "thread", "desktopPlatform", "version", "runtime"] as const;
@@ -105,12 +111,14 @@ export function fitContext(raw: Record<string, unknown>, limit = FEEDBACK_LIMITS
 
 /** POST /v1/feedback: { key, title, body, area?, reporter?, context?, logs?, workspace? } → { id, number, duplicate }. */
 export async function receiveFeedback(request: Request, env: Env, account: string | null): Promise<Response> {
-  if (request.headers.get("content-type")?.split(";")[0] !== "application/json") return reply({ error: "invalid_request" }, 400);
+  if ((request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "") !== "application/json") {
+    return reply({ error: "invalid_request" }, 400);
+  }
   let raw: string;
   try {
     raw = await readText(request, MAX_BYTES);
-  } catch {
-    return reply({ error: "too_large" }, 413);
+  } catch (error) {
+    return bodyReadError(error);
   }
   const station = account ? null : await stationSender(request, env, raw, "station-feedback-v1");
   if (!account && !station) return reply({ error: "invalid_session" }, 401);
@@ -126,12 +134,13 @@ export async function receiveFeedback(request: Request, env: Env, account: strin
   const body = text(value.body, FEEDBACK_LIMITS.body);
   if (!/^[A-Za-z0-9_.:-]{1,64}$/.test(key) || !title || !body) return reply({ error: "invalid_request" }, 400);
   if (value.workspace !== undefined && value.workspace !== null && !(typeof value.workspace === "string" && /^[0-9A-HJKMNP-TV-Z]{26}$/.test(value.workspace))) return reply({ error: "invalid_request" }, 400);
-  const area = FEEDBACK_AREAS.includes(value.area as FeedbackArea) ? (value.area as FeedbackArea) : "unknown";
+  const rawArea = typeof value.area === "string" ? value.area.trim().toLowerCase() : "";
+  const area = FEEDBACK_AREAS.includes(rawArea as FeedbackArea) ? (rawArea as FeedbackArea) : "unknown";
   const context = value.context && typeof value.context === "object" && !Array.isArray(value.context)
     ? fitContext(value.context as Record<string, unknown>, FEEDBACK_LIMITS.context)
     : null;
   const logs = text(value.logs, FEEDBACK_LIMITS.logs) || null;
-  const beta = new URL(request.url).origin === betaOrigin(env) || header(request, "channel") === "beta";
+  const beta = new URL(request.url).origin === betaOrigin(env) || header(request, "channel")?.trim().toLowerCase() === "beta";
   const input: FeedbackInput = {
     key,
     channel: beta ? "beta" : "stable",
@@ -163,8 +172,8 @@ async function stationBody(request: Request, env: Env, tag: string): Promise<{ s
   let raw: string;
   try {
     raw = await readText(request, 64 * 1024);
-  } catch {
-    return reply({ error: "too_large" }, 413);
+  } catch (error) {
+    return bodyReadError(error);
   }
   const station = await stationSender(request, env, raw, tag);
   if (!station) return reply({ error: "invalid_session" }, 401);
