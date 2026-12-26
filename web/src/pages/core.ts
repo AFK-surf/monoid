@@ -24,17 +24,81 @@ addWords({
   ko: { ...koCommon, ...koMain } as Words,
 });
 
+let migrating: Promise<void> | null = null;
+
+function validAccounts(value: unknown): { sub: string; email: string }[] {
+  if (!Array.isArray(value)) return [];
+  const out: { sub: string; email: string }[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) continue;
+    const sub = (item as { sub?: unknown }).sub;
+    if (typeof sub !== "string" || sub.trim() === "") continue;
+    const email = (item as { email?: unknown }).email;
+    out.push({ sub, email: typeof email === "string" ? email : "" });
+  }
+  return out;
+}
+
 /** The accounts signed in on the sign-in page since, taken into the core (left for the next page until it keeps them). */
-export async function takeSignedIn(): Promise<void> {
-  const accounts = handedOn();
-  if (!accounts?.length) return;
-  await core().call("migrate", { accounts }).then(() => kept(accounts), () => undefined);
+export function takeSignedIn(): Promise<void> {
+  if (migrating) return migrating;
+  let handed: ReturnType<typeof handedOn>;
+  try {
+    handed = handedOn();
+  } catch {
+    return Promise.resolve();
+  }
+  if (!Array.isArray(handed) || handed.length === 0) return Promise.resolve();
+  const list = handed;
+  const run = (async () => {
+    try {
+      await core().call("migrate", { accounts: list });
+    } catch {
+      return;
+    }
+    try {
+      kept(list);
+    } catch {
+      /* storage refused: keep running */
+    }
+  })().finally(() => {
+    if (migrating === run) migrating = null;
+  });
+  migrating = run;
+  return run;
 }
 
 /** The accounts signed in, once the core says. */
 export function accounts(): Promise<{ sub: string; email: string }[]> {
-  return new Promise((done) => {
-    const stop = core().subscribe({ topic: "accounts" }, (value) => { queueMicrotask(() => stop()); done(Array.isArray(value) ? value : []); }, () => { queueMicrotask(() => stop()); done([]); });
+  return new Promise((done, fail) => {
+    let stop: (() => void) | undefined;
+    let settled = false;
+    let unsubscribed = false;
+    const unsubscribe = () => {
+      if (unsubscribed || typeof stop !== "function") return;
+      unsubscribed = true;
+      try {
+        stop();
+      } catch {
+        /* ignore teardown error */
+      }
+    };
+    const finish = (list: { sub: string; email: string }[]) => {
+      if (settled) return;
+      settled = true;
+      queueMicrotask(unsubscribe);
+      done(list);
+    };
+    try {
+      stop = core().subscribe(
+        { topic: "accounts" },
+        (value) => finish(validAccounts(value)),
+        () => finish([]),
+      );
+      if (settled) queueMicrotask(unsubscribe);
+    } catch (error) {
+      if (!settled) fail(error);
+    }
   });
 }
 
