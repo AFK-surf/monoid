@@ -367,17 +367,12 @@ test "冷 show_answered 仅报一次 press 冷等待，取消时不报成功完�
   let asks : Array[(String, collections::OrderedMap[String, codec::Json])] = [
     ("profileDetail", collections::ordered_map_from_array([("scope", codec::Json::String(w.id)), ("key", codec::Json::String("k1"))])),
   ]
-  // 1) Cold answered: 0 spans while waiting; after 60 ms answer, exactly 1 cold press span (no duplicate warm sidebar span)
+  // 1) Cold answered: 0 spans while waiting; after 60 ms answer, exactly 1 cold press span
   let shown_count : signals::Ref[Int] = signals::ref_new(0)
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
-    let sync_call = signals::ref_new(true)
     sfbase::show_answered(base, sfbase::decision_open(asks), sfbase::profile_shown_at("st1", "p1"), fn() {
       shown_count.v += 1
-      if sync_call.v {
-        sfbase::profiles_interaction_open("Setting Profile", "sidebar", true)
-      }
     })
-    sync_call.v = false
   })
   t.run_for(60.0)
   if told.length() != 0 || shown_count.v != 0 {
@@ -399,14 +394,9 @@ test "冷 show_answered 仅报一次 press 冷等待，取消时不报成功完�
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { detail_ready.set(false) })
   let pw_ref : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
-    let sync_call = signals::ref_new(true)
     pw_ref.v = Some(sfbase::show_answered_wait(base, sfbase::decision_open(asks2), sfbase::profile_shown_at("st1", "p2"), fn() {
       shown_count.v += 1
-      if sync_call.v {
-        sfbase::profiles_interaction_open("Setting Profile", "sidebar", true)
-      }
     }))
-    sync_call.v = false
   })
   t.run_for(40.0)
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
