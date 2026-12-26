@@ -330,6 +330,37 @@ test "chat reader shows the held message that x will discard below a long reply"
   }
 }
 
+test "chat reader keeps the selected held message visible when the terminal shrinks" {
+  let ui = zh_new("reading")
+  let _ = ui.open_workspace("team")
+  let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+  let outbox = test_json(
+    #|[{"id":"west","text":"Check the west gate.","state":"sending","held":true},
+    #| {"id":"east","text":"East gate pickups\nOne box\nTwo bags\nThree keys\nFour maps\nFive tickets","state":"sending","held":true}]
+  )
+  let _ = ui.topic("chat", chat_params(), object([
+    ("messages", codec::Json::Array([pickup_reply(1L)])), ("outbox", outbox),
+  ]))
+  let screen = cellbuf::ScreenBuf::new(72, 16)
+  let terminal = tuitest::Terminal::new(72, 16)
+  let _ = roundtrip(ui, screen, terminal)
+  for k in [27, 57353, 57353, 57353, 57352] {
+    let _ = key(ui, k)
+    let _ = roundtrip(ui, screen, terminal)
+  }
+  need(ui.visible_height == 9 && terminal.snapshot().contains("Check the west gate."), "both items fit before shrinking")
+  let small = cellbuf::ScreenBuf::new(72, 13)
+  let narrow = tuitest::Terminal::new(72, 13)
+  let shown = roundtrip(ui, small, narrow)
+  let discard = key(ui, 120)
+  need(discard.length() == 1, "one discard request")
+  match discard[0] {
+    Action::CallOp("chat.discard", params) => need(words(params, "id") == "west", "x targets the first held message")
+    _ => panic("expected a discard request")
+  }
+  need(ui.visible_height == 7 && shown.contains("Check the west gate.") && small.cell(2, 4).style.bg == ui.theme.selection_bg, "keep the first held message highlighted")
+}
+
 test "chat reader shows live activity after selecting a long reply" {
   let ui = zh_new("reading")
   let _ = ui.open_workspace("team")

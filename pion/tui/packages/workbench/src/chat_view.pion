@@ -345,8 +345,8 @@ fn Workbench::scroll_to_selection(self : Workbench, count : Int, delta : Int) ->
     if self.scroll.offset >= start && self.scroll.offset <= bottom { self.scroll.offset } else { start }
   } else { widgets::clamp(self.scroll.offset, bottom, start) }
   let actions = self.scroll_chat(top - self.scroll.offset)
-  // Selecting an older message pauses follow even when no scrolling was needed.
-  if i < count - 1 { self.scroll.locked = true }
+  // Pause follow if more rows come after the selection, even when it already fits.
+  if end < self.transcript_size() { self.scroll.locked = true }
   actions
 }
 
