@@ -761,14 +761,10 @@ fn model_server_last_line(text : String) -> String {
   if trimmed == "" { return "" }
   let lines = trimmed.split("\n")
   let last = lines[lines.length() - 1]
-  if last.length() > 300 { last.slice(0, 300) } else { last }
+  if last.length() > 300 { utf8_prefix_bytes(last, 300) } else { last }
 }
 
 fn append_server_error_tail(prev : String, line : String) -> String {
   let combined = prev + line + "\n"
-  if combined.length() > MODEL_SERVER_ERRORS_KEPT {
-    combined.slice(combined.length() - MODEL_SERVER_ERRORS_KEPT, combined.length())
-  } else {
-    combined
-  }
+  tail_utf8_bytes(combined, MODEL_SERVER_ERRORS_KEPT)
 }

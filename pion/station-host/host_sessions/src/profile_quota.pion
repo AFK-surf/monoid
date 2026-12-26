@@ -87,7 +87,7 @@ fn quota_error_message(text : String) -> Option[String] {
       if d != "" { d } else { field(body, "message") }
     }
   }
-  if said == "" { None } else if said.length() > 200 { Some(said.slice(0, 200)) } else { Some(said) }
+  if said == "" { None } else if said.length() > 200 { Some(utf8_prefix_bytes(said, 200)) } else { Some(said) }
 }
 
 fn make_window(label : String, kind : String, group : String, used : Int, resets_at : Option[Int64], minutes : Option[Int], model_scope : String) -> base_codec::Json {
