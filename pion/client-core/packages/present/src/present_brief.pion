@@ -631,7 +631,7 @@ pub struct CardAgent {
   pub session : session_state::RawSession
   pub turns : Array[base_codec::Json]
   pub jobs : Array[base_codec::Json]
-  pub attention : Array[base_codec::Json]
+  pub attention : core_bus::Rows[core_bus::TypedAttention]
 }
 
 /// `card`: the card of `agent` (a chat's agent as the core holds it), with its live view (null before it is read):
@@ -727,24 +727,16 @@ fn br_card(agent : CardAgent, live : base_codec::Json, latest : Array[base_codec
     }
     None => ()
   }
-  for a in agent.attention {
-    let kind = br_str(a, "kind")
-    if kind == Some("quota") {
+  for a in agent.attention.items {
+    if a.kind == "quota" {
       continue
     }
-    let text = match base_codec::json_get(a, "text") {
-      None | Some(base_codec::Json::Null) => ""
-      Some(v) => tm_js_string(v)
-    }
     let note : Array[(String, base_codec::Json)] = [
-      ("text", base_codec::json_str(text)),
-      ("level", base_codec::json_str(if kind == Some("disk") { "amber" } else { "red" })),
+      ("text", base_codec::json_str(a.text)),
+      ("level", base_codec::json_str(if a.kind == "disk" { "amber" } else { "red" })),
     ]
-    match kind {
-      Some(k) if k != "" => note.push(("kind", base_codec::json_str(k)))
-      _ => ()
-    }
-    match br_str(a, "more") {
+    if a.kind != "" { note.push(("kind", base_codec::json_str(a.kind))) }
+    match a.more {
       Some(m) if m.trim().length() > 0 => note.push(("more", base_codec::json_str(m)))
       _ => ()
     }

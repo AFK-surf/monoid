@@ -677,7 +677,7 @@ pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) 
     ..views::ChatReads::none(),
     model_display: fn(raw) { present::agent_model_display(raw, fn(id) { present::overview_profile(overview, id) }, lang) },
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
-    overview_parts: fn(raw : session_state::RawSession, connect : Option[String]) -> Array[(String, base_codec::Json)] {
+    overview_parts: fn(raw : session_state::RawSession, connect : Option[String]) -> views::ChatAgentParts {
       present::chat_agent_overview_parts(overview, raw.as_json(), connect, c)
     },
   }
@@ -806,7 +806,7 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
   views::ChatReads::{
     model_display: fn(raw) { present::agent_model_display(raw, profile, host.lang) },
     model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, host.lang) },
-    overview_parts: fn(session : session_state::RawSession, connect : Option[String]) -> Array[(String, base_codec::Json)] {
+    overview_parts: fn(session : session_state::RawSession, connect : Option[String]) -> views::ChatAgentParts {
       let raw = session.as_json()
       let from = self.spent_begin()
       let own = match present::cj_string(raw, "profile") {

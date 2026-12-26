@@ -134,7 +134,7 @@ fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
   let model : Array[base_codec::Json] = []
   let stations = [("s", "Maple")]
   let empty = base_codec::json_obj([])
-  let no_agent = CardAgent::{ status: "", session: session_state::raw_session(empty), turns: [], jobs: [], attention: [] }
+  let no_agent = CardAgent::{ status: "", session: session_state::raw_session(empty), turns: [], jobs: [], attention: core_bus::Rows::of([]) }
   let mut lang = "en"
   for i in 0..<steps.length() {
     let (choice, replace) = steps[i]

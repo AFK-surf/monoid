@@ -379,7 +379,7 @@ const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
 const R22_CB_JSON_FN_MOST = 83;
 const R22_CB_PUB_BRIDGE_MOST = 2;
-const R22_TV_DECODE_MOST = 15;
+const R22_TV_DECODE_MOST = 12;
 const R22_APP_ROUNDTRIP_MOST = 2;
 const R22_CB_JSON_FN = /^\s*(?:pub )?fn [A-Za-z0-9_]+.*base_codec::Json/;
 const R22_CB_PUB_RET = /-> (?:Typed|Option\[Typed|Rows\[Typed|Array\[Typed)/;

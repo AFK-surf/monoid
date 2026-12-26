@@ -4,7 +4,19 @@
 // whole, fuzzed, in all five languages).
 
 import "base_codec"
+import "core_bus"
+import "json"
 import "protocol"
+
+fn pst_att_json(att : core_bus::TypedAttention) -> base_codec::Json {
+  pst_parse(core_bus::strip_null_fields(json::to_string(att)))
+}
+
+fn pst_atts_json(atts : core_bus::Rows[core_bus::TypedAttention]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for a in atts.items { out.push(pst_att_json(a)) }
+  base_codec::json_arr(out)
+}
 
 fn pst_must(cond : Bool, msg : String) -> Unit {
   if !cond {
@@ -308,28 +320,31 @@ fn pst_agent_overview(check : String) -> base_codec::Json {
 
 test "chat_agent_overview_parts: an agent on a profile that does not run its runtime runs on that profile still; its sign-in, quota and disk worth a look" {
   let session = pst_parse("{\"key\":\"k\",\"runtime\":\"codex\",\"profile\":\"p\",\"connect\":\"ember\",\"model\":\"gpt-6-astra\",\"process\":\"cold\",\"pending\":0}")
-  let parts = base_codec::json_obj(chat_agent_overview_parts(pst_agent_overview("{\"state\":\"login\",\"plan\":\"max_20x\"}"), session, None, pst_clock()))
+  let parts_res = chat_agent_overview_parts(pst_agent_overview("{\"state\":\"login\",\"plan\":\"max_20x\"}"), session, None, pst_clock())
+  let parts = base_codec::json_obj(parts_res.fields)
+  let att = pst_atts_json(parts_res.attention)
   pst_must(
     cj_eq(
-      cj_at(parts, "attention"),
+      att,
       pst_parse(
         "[{\"kind\":\"account\",\"text\":\"“Lin's Max” needs sign-in\"},{\"kind\":\"quota\",\"text\":\"5 hours: 8% left\",\"more\":\"Refills in 1 hr\",\"quota\":{\"left\":8,\"mark\":\"5H\",\"level\":\"red\",\"until\":1795445600000}},{\"kind\":\"disk\",\"text\":\"5 GB disk free\"}]",
       ),
     ),
-    "attention: " + base_codec::json_stringify(cj_at(parts, "attention")),
+    "attention: " + base_codec::json_stringify(att),
   )
   pst_has(cj_at(parts, "account"), "{\"id\":\"p\",\"name\":\"Lin's Max\",\"current\":true,\"kind\":\"subscription\",\"mark\":\"anthropic\",\"runtime\":\"claude\",\"planText\":null}", "its account, as its profile says it")
   pst_must(cj_none(cj_at(parts, "connect")), "no such connect")
   // its check passed: its tier said
-  let ok = base_codec::json_obj(chat_agent_overview_parts(pst_agent_overview("{\"state\":\"ok\",\"plan\":\"max_20x\"}"), session, None, pst_clock()))
+  let ok_res = chat_agent_overview_parts(pst_agent_overview("{\"state\":\"ok\",\"plan\":\"max_20x\"}"), session, None, pst_clock())
+  let ok = base_codec::json_obj(ok_res.fields)
   pst_has(cj_at(ok, "account"), "{\"id\":\"p\",\"planText\":\"Max 20x\"}", "its tier")
-  pst_must(cj_arr(ok, "attention").length() == 2, "no sign-in asked: " + base_codec::json_stringify(cj_at(ok, "attention")))
+  pst_must(ok_res.attention.items.length() == 2, "no sign-in asked: " + base_codec::json_stringify(pst_atts_json(ok_res.attention)))
 }
 
 test "agent_attention: a disk worth a look by its share free as much as by its bytes free" {
   let session = pst_parse("{\"key\":\"k\",\"runtime\":\"claude\"}")
   let of = fn(free : String, total : String) -> Int {
-    agent_attention(pst_parse("{\"disk\":{\"freeBytes\":" + free + ",\"totalBytes\":" + total + "}}"), session, pst_clock()).length()
+    agent_attention(pst_parse("{\"disk\":{\"freeBytes\":" + free + ",\"totalBytes\":" + total + "}}"), session, pst_clock()).items.length()
   }
   pst_must(of("42949672960", "1073741824000") == 1, "4% free of a large disk")
   pst_must(of("21474836480", "107374182400") == 0, "20% free, 20 GB")
@@ -459,7 +474,7 @@ test "B6e views: beta switch requires a station release channel and the account 
 
 test "B6e views: a healthy account, quota and disk have no attention marks" {
   let overview = pst_parse("{\"profiles\":[{\"id\":\"a\",\"name\":\"A\",\"check\":{\"state\":\"ok\",\"detail\":\"Ready\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"usedPercent\":10,\"resetsAt\":1795445600000},{\"label\":\"Week\",\"usedPercent\":50,\"resetsAt\":1795445600000}]}}],\"disk\":{\"freeBytes\":500000000000,\"totalBytes\":1000000000000}}")
-  pst_must(agent_attention(overview, pst_parse("{\"profile\":\"a\"}"), pst_clock()).length() == 0, "a healthy runtime has no account, quota or disk warning")
+  pst_must(agent_attention(overview, pst_parse("{\"profile\":\"a\"}"), pst_clock()).items.length() == 0, "a healthy runtime has no account, quota or disk warning")
 }
 
 test "account choices and attention use the same names for old profiles" {
@@ -470,9 +485,9 @@ test "account choices and attention use the same names for old profiles" {
   pst_has(profiles[0], "{\"id\":\"p-label\",\"name\":\"Named via label\",\"runtime\":null,\"kind\":null}", "label fallback")
   pst_has(profiles[1], "{\"id\":\"p-null\",\"name\":\"p-null\",\"runtime\":null,\"kind\":null}", "id fallback")
   let clock = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  let attention = agent_attention(overview, session, clock)
+  let attention = agent_attention(overview, session, clock).items
   pst_must(attention.length() == 1, "one profile needs attention")
-  pst_has(attention[0], "{\"kind\":\"account\",\"text\":\"「Named via label」需要重新登录\"}", "the warning uses the same label")
+  pst_has(pst_att_json(attention[0]), "{\"kind\":\"account\",\"text\":\"「Named via label」需要重新登录\"}", "the warning uses the same label")
 }
 
 test "agent_attention reports failed profile checks with their detail instead of key refused" {
@@ -480,16 +495,16 @@ test "agent_attention reports failed profile checks with their detail instead of
   let overview = pst_parse("{\"profiles\":[{\"id\":\"p-off\",\"name\":\"lin@example.com\",\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"failed\",\"detail\":\"" + detail + "\"}},{\"id\":\"p-bare\",\"name\":\"bare@example.com\",\"check\":{\"state\":\"failed\",\"detail\":\"   \"}}]}")
   let zh = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
   let en = PresentClock::{ now: 0L, offset_min: 0, lang: "en", origin: "" }
-  let off_zh = agent_attention(overview, pst_parse("{\"profile\":\"p-off\"}"), zh)
+  let off_zh = agent_attention(overview, pst_parse("{\"profile\":\"p-off\"}"), zh).items
   pst_must(off_zh.length() == 1, "one failed-check warning")
-  pst_has(off_zh[0], "{\"kind\":\"account\",\"text\":\"「lin@example.com」检查失败\",\"more\":\"" + detail + "\"}", "zh failed check keeps check.detail in more")
-  let off_en = agent_attention(overview, pst_parse("{\"profile\":\"p-off\"}"), en)
+  pst_has(pst_att_json(off_zh[0]), "{\"kind\":\"account\",\"text\":\"「lin@example.com」检查失败\",\"more\":\"" + detail + "\"}", "zh failed check keeps check.detail in more")
+  let off_en = agent_attention(overview, pst_parse("{\"profile\":\"p-off\"}"), en).items
   pst_must(off_en.length() == 1, "one failed-check warning in en")
-  pst_has(off_en[0], "{\"kind\":\"account\",\"text\":\"“lin@example.com” check failed\",\"more\":\"" + detail + "\"}", "en failed check keeps check.detail in more")
-  let bare = agent_attention(overview, pst_parse("{\"profile\":\"p-bare\"}"), zh)
+  pst_has(pst_att_json(off_en[0]), "{\"kind\":\"account\",\"text\":\"“lin@example.com” check failed\",\"more\":\"" + detail + "\"}", "en failed check keeps check.detail in more")
+  let bare = agent_attention(overview, pst_parse("{\"profile\":\"p-bare\"}"), zh).items
   pst_must(bare.length() == 1, "one bare failed-check warning")
-  pst_has(bare[0], "{\"kind\":\"account\",\"text\":\"「bare@example.com」检查失败\"}", "bare failed check omits key refused")
-  pst_must(cj_get(bare[0], "more").is_none(), "whitespace-only detail omits more")
+  pst_has(pst_att_json(bare[0]), "{\"kind\":\"account\",\"text\":\"「bare@example.com」检查失败\"}", "bare failed check omits key refused")
+  pst_must(bare[0].more is None, "whitespace-only detail omits more")
 }
 
 test "model quotas stay with the selected model or the profile default" {
@@ -510,10 +525,10 @@ test "model quotas stay with the selected model or the profile default" {
   pst_has(by_model.get("claude-opus-5-5").unwrap_or(base_codec::Json::Null), "{\"spent\":null}", "the station's Opus option")
   pst_has(cj_at(by_model.get("claude-fable-5-1").unwrap_or(base_codec::Json::Null), "spent"), "{\"until\":9000}", "the station's Fable option")
   let clock = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
-  pst_must(agent_attention(overview, opus, clock).length() == 0, "the account's other model has no quota warning")
-  let warnings = agent_attention(overview, fable, clock)
+  pst_must(agent_attention(overview, opus, clock).items.length() == 0, "the account's other model has no quota warning")
+  let warnings = agent_attention(overview, fable, clock).items
   pst_must(warnings.length() == 1, "only the exhausted model gets a warning")
-  pst_has(warnings[0], "{\"kind\":\"quota\",\"text\":\"每周 · Fable剩余 0%\",\"more\":\"即将刷新\",\"quota\":{\"left\":0,\"mark\":\"Fable\",\"level\":\"red\",\"until\":9000,\"refillShort\":\"0m\"}}", "Fable warning")
+  pst_has(pst_att_json(warnings[0]), "{\"kind\":\"quota\",\"text\":\"每周 · Fable剩余 0%\",\"more\":\"即将刷新\",\"quota\":{\"left\":0,\"mark\":\"Fable\",\"level\":\"red\",\"until\":9000,\"refillShort\":\"0m\"}}", "Fable warning")
 
   let agy = pst_parse("{\"profiles\":[{\"id\":\"g\",\"name\":\"G\",\"runtimes\":[\"agy\"],\"model\":\"gemini-4-argon-medium\",\"models\":[\"gemini-4-argon-medium\",\"gemini-4-hydrogen-medium\",\"gemini-4-carbon-medium\",\"google/gemini-3.1-pro\",\"claude-opus-5-5-medium\",\"anthropic/claude-opus-4-6\"],\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时 · Gemini\",\"scope\":\"gemini\",\"usedPercent\":10,\"resetsAt\":9000},{\"label\":\"每周 · Gemini\",\"scope\":\"gemini\",\"usedPercent\":20,\"resetsAt\":9000},{\"label\":\"5 小时 · Claude / GPT\",\"scope\":\"3p\",\"usedPercent\":100,\"resetsAt\":9000},{\"label\":\"每周 · Claude / GPT\",\"scope\":\"3p\",\"usedPercent\":40,\"resetsAt\":9000}],\"scoped\":[{\"label\":\"每周 · Argon\",\"usedPercent\":100,\"resetsAt\":9500,\"scope\":\"Argon\"}]}}]}")
   let session = pst_parse("{\"runtime\":\"agy\",\"profile\":\"g\"}")
