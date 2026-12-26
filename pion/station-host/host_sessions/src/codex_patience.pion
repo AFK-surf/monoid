@@ -97,10 +97,12 @@ struct CodexWaits {
   mut probe_at : Int64
   // (written_marks.pion)
   mut names : RunnerNames
+  // The version it says it runs ("": not said).
+  mut version : String
 }
 
 fn CodexWaits::new() -> CodexWaits {
-  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), stray_turns: Map::new(), unended: None, left: Map::new(), interrupts: [], probe_at: -1L, names: RunnerNames::none() }
+  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), stray_turns: Map::new(), unended: None, left: Map::new(), interrupts: [], probe_at: -1L, names: RunnerNames::none(), version: "" }
 }
 
 // One turn's waits, in its loop's time (`CodexClock`).
