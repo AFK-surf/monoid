@@ -483,10 +483,12 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           session_id = id
         }
         let requesting = kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting"
+        // A request takes all it was written. A reply alone shows only what the turn began with as read: a steer written
+        // since may be unread still, and marked read it would be lost with this station.
+        let replied = !refused && auth_failure.is_none() && assistant_auth_error.is_none() && claude_replies(frame, kind)
         // (what the turn began with was read as well: delivered as it was written, but for the next station)
-        if requesting || (prompted && claude_replies(frame, kind)) { prompted = false; (names.read)(input.turn, "") }
-        if awaiting_upto >= 0 && (requesting || (answered && !refused && auth_failure.is_none() && assistant_auth_error.is_none() && claude_replies(frame, kind))) {
-          if !requesting { (names.read)(input.turn, "") }
+        if requesting || ((prompted || (answered && awaiting_upto >= 0)) && replied) { prompted = false; (names.read)(input.turn, if requesting { "" } else { READ_FIRST }) }
+        if awaiting_upto >= 0 && (requesting || (answered && replied)) {
           let upto = awaiting_upto
           awaiting_upto = -1
           carried_ms = -1L

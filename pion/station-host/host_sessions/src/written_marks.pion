@@ -22,9 +22,13 @@ let MARKS_NOTED_MS : Int64 = 10000L
 struct RunnerNames {
   // The next line written.
   write : (String) -> Unit
-  // What went into `turn` under the agent's `id`, or ("") all that did: told with the next ack.
+  // What went into `turn` under the agent's `id`, or (`READ_FIRST`) what it began with, or ("") all that did: told with
+  // the next ack.
   read : (String, String) -> Unit
 }
+
+// No agent's own name for a write: Codex's are numbers, Vibe's begin with its name.
+let READ_FIRST : String = "first"
 
 fn RunnerNames::none() -> RunnerNames { RunnerNames::{ write: fn(_ : String) -> Unit { () }, read: fn(_ : String, _ : String) -> Unit { () } } }
 
@@ -43,7 +47,7 @@ fn RunnerSocket::named(self : RunnerSocket, mark : String) -> Unit {
 fn RunnerSocket::was_read(self : RunnerSocket, turn : String, id : String) -> Unit {
   let mut i = 0
   while i < self.written.length() {
-    let hit = match base_codec::json_parse(self.written[i]) { Ok(m) => field(m, "turn") == turn && (id == "" || field(m, "id") == id); Err(_) => false }
+    let hit = match base_codec::json_parse(self.written[i]) { Ok(m) => field(m, "turn") == turn && (id == "" || (if id == READ_FIRST { prop(m, "first") is Bool(true) } else { field(m, "id") == id })); Err(_) => false }
     if hit { self.read.push(self.written.remove(i)) } else { i += 1 }
   }
 }

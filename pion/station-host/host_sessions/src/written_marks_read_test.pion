@@ -11,10 +11,11 @@ import "station_store"
 import "station_sys"
 
 // What the process of `runtime` says as it reads the first message written to it; it then goes on without a word.
-fn wmr_agent(runtime : String, s : Stuck) -> String {
+// `answered` false: its answer to the write has yet to come.
+fn wmr_agent(runtime : String, s : Stuck, answered : Bool) -> String {
   let (on, says) = match runtime {
-    "codex" => ("turn/steer", "printf '%s' '{\"id\":41,\"result\":{}}\n" + wo_codex_echo("go on").split("\"userMessage\",").join("\"userMessage\",\"clientId\":\"station:41\",") + "\n'")
-    "vibe" => ("_monoid/steer", "id=$(printf '%s' \"$l\" | sed 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/'); printf '{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-1\",\"deliveryId\":\"%s\"}}\\n' \"$id\" \"$id\"")
+    "codex" => ("turn/steer", "printf '%s' '" + (if answered { "{\"id\":41,\"result\":{}}\n" } else { "" }) + wo_codex_echo("go on").split("\"userMessage\",").join("\"userMessage\",\"clientId\":\"station:41\",") + "\n'")
+    "vibe" => ("_monoid/steer", "id=$(printf '%s' \"$l\" | sed 's/.*\"id\":\"\\([^\"]*\\)\".*/\\1/'); printf '" + (if answered { "{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{\"accepted\":true}}\\n" } else { "%.0s" }) + "{\"jsonrpc\":\"2.0\",\"method\":\"_monoid/steered\",\"params\":{\"sessionId\":\"vibe-1\",\"deliveryId\":\"%s\"}}\\n' \"$id\" \"$id\"")
     _ => ("'unread words'", "printf '%s' '" + CARRIED_READ + "'")
   }
   "while IFS= read -r l; do case \"$l\" in *" + on + "*) printf '%s\\n' \"$l\" >> '" + s.data + "/got'; " + says + ";; esac; done"
@@ -65,11 +66,13 @@ test "written marks read: read while the store was busy, and the station killed,
   station_sys::set_world(w)
   let bin = match rl_runner_bin() { Some(b) => b; None => return }
   if station_sys::os_name() == "win32" { return }
-  for runtime in ["codex", "vibe", "claude"] {
+  // (Codex and Vibe may say that they read it before they answer the write: killed in between, no receipt of it was told)
+  for case in [("codex", true), ("vibe", true), ("claude", true), ("codex", false), ("vibe", false)] {
+    let (runtime, answered) = case
     let (dir, db, before, _, line) = wo_steered("read-" + runtime, runtime)
     let s = Stuck::{ bin: bin, data: dir, runners: station_drivers::runners_dir(dir, "/"), id: "read-" + runtime, gate: "" }
     debug_assert(station_sys::mkdir_p(s.runners))
-    let link = wl_start_on(w, s, s.id, wmr_agent(runtime, s))
+    let link = wl_start_on(w, s, s.id, wmr_agent(runtime, s, answered))
     let pid = link.pid
     let told = wmr_follows(w, runtime, s, link, line)
     // The store takes nothing now: another writes.
@@ -82,7 +85,7 @@ test "written marks read: read while the store was busy, and the station killed,
         let _ = station_store::try_now_db(db, fn() -> Result[Bool, sql_db::SqlError] { batch_receipt(db, before, key, turn, seq, receipt, 2100L) })
       }
     }
-    debug_assert(receipts == 2 && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, runtime + ": written and read, and neither noted: " + receipts.to_string())
+    debug_assert(receipts == (if answered { 2 } else { 0 }) && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, runtime + ": read, and nothing of it noted: " + receipts.to_string())
     link.leave(w)
     rs_wait("its socket is let go", fn() -> Bool { host_upkeep::runner_connected(pid) == Some(false) })
     let again = match wmr_attached(w, s, pid) { Ok(l) => l; Err(e) => panic(e) }
@@ -170,4 +173,59 @@ test "written marks read: one refused is not read, and what a turn began with is
     Ok(Out((if i == 1 { CARRIED_READ } else { CARRIED_RESULT }).to_bytes()))
   }, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {}, names~)
   debug_assert(done.is_ok() && read.join(", ") == "t 41, t2 ", read.join(", "))
+}
+
+// Claude Code's process as it is given what a turn begins with, then `steer` ("" none); it says `says`, and the station is
+// killed. What its runner would tell the next one.
+fn wmr_begun(w : World, opening : String, steer : String, says : Array[String]) -> String {
+  let link = unheard_link(w)
+  let input = RunnerInput::{ ..warm_input(""), key: WS_KEY, turn: "t", mark: opening }
+  if steer != "" { debug_assert(input.inbox.send(steer)) }
+  let names = RunnerNames::{ ..link.names(), write: fn(m : String) -> Unit { link.named(m) } }
+  let mut i = 0
+  let ended = stream_turn_with(None, "words\n", input, ActiveCredential::{ token: None, known: false }, "", fn(_ : String) -> Result[Unit, String] { Ok(()) }, fn() -> Result[AgentOutput, String] {
+    i += 1
+    if i > says.length() { Err("killed") } else { Ok(Out((says[i - 1] + "\n").to_bytes())) }
+  }, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {}, names~)
+  debug_assert(ended is Err("killed"))
+  let marks : Array[String] = []
+  for m in link.read { marks.push(mark_read(m)) }
+  for m in link.written { marks.push(m) }
+  wm_marks(marks)
+}
+
+let WMR_REPLIES : String = "{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\"}}"
+
+test "written marks read: a reply shows what the turn began with as read, and no steer written since" (w : World) {
+  station_sys::set_world(w)
+  for asks in [false, true] {
+    let (dir, db, before, _, steer) = wo_steered("read-begun", "claude")
+    // (delivered as it was written, but the store was busy then)
+    dreg_insert_incoming(db, WS_KEY, false, 101, "opening words", 2005L)
+    let n = match db.first("SELECT d.thread, d.n FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.text='opening words'", []) { Ok(Some(r)) => InputMark::{ letter: false, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") }; _ => panic("no opening") }
+    let opening = written_mark("t", Some(PendingInput::{ deliveries: [n], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }), first=true)
+    let says = if asks { [WMR_REPLIES, "{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}"] } else { [WMR_REPLIES] }
+    let marks = wmr_begun(w, opening, steer, says)
+    let _ = before
+    let (next, run) = wm_next(dir, db)
+    let _ = written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log)
+    debug_assert(dreg_stamp_of(db, WS_KEY, false, "opening words") == 2350L, "read: " + marks)
+    debug_assert(dreg_stamp_of(db, WS_KEY, false, "unread words") == (if asks { 2350L } else { -1L }), "read only once it asked its model again: " + marks)
+    debug_assert(in_flight(run) == (if asks { 0 } else { 1 }) && pt_deliver(db, next, WS_KEY, [], [], 2360L).is_ok() && !wmr_writes(run), "not written again while its process holds it")
+    debug_assert(db.exec("UPDATE turns SET declared='final' WHERE id='t'").is_ok())
+    let started = ws_ends(dir, db, next)
+    debug_assert(started.length() == (if asks { 0 } else { 1 }) && !started.join("").contains("opening words"), "what began the turn is given once")
+    if !asks { debug_assert(started[0].contains("unread words"), "a steer never read is given again") }
+    ws_close(dir, db)
+  }
+}
+
+test "written marks read: a reply after a refused sign-in shows nothing as read" (w : World) {
+  let opening = "{\"turn\":\"t\",\"first\":true,\"refs\":[[0,1,2]]}"
+  let retry = "{\"type\":\"system\",\"subtype\":\"api_retry\",\"attempt\":1,\"error_status\":401,\"error\":\"unauthorized\"}"
+  let failed = "{\"type\":\"assistant\",\"error\":\"authentication_failed\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Please run /login\"}]}}"
+  for says in [[retry, WMR_REPLIES], [failed, WMR_REPLIES]] {
+    debug_assert(marks_read(wmr_begun(w, opening, "", says), "t").length() == 0, says[0])
+  }
+  debug_assert(marks_read(wmr_begun(w, opening, "", [WMR_REPLIES]), "t").length() == 1, "signed in, it is")
 }

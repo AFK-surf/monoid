@@ -403,7 +403,12 @@ fn codex_user_message(state : CodexState, params : base_codec::Json) -> Unit {
   }
   if first < 0 { return }
   match state.pending[first] {
-    Steer(t, expected, false, seq) => state.pending.set(first, Steer(t, expected, true, seq))
+    // Its answer is yet to come, and this station may be gone by then: the next one hears neither. (By its text alone it
+    // may be another's echo, so that waits for the answer.)
+    Steer(t, expected, false, seq) => {
+      state.pending.set(first, Steer(t, expected, true, seq))
+      if named.is_some() { (state.waits.names.read)(t.request.input.turn, first.to_string()) }
+    }
     Accepted(t, _, seq) => {
       let _ = state.pending.remove(first)
       let input = t.request.input

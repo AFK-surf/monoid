@@ -76,6 +76,8 @@ fn vibe_handle_steered_notif(p : AcpProcess, input : RunnerInput, frame : base_c
   match pending.get(delivery_id) {
     Some(st) if !st.steered => {
       st.steered = true
+      // (its answer is yet to come, and this station may be gone by then: the next one hears neither)
+      (p.warm.vibe_names.read)(input.turn, delivery_id)
       match p.warm.vibe_in_flight { Some((vid, _)) if vid == delivery_id => p.warm.vibe_in_flight = Some((vid, true)); _ => () }
     }
     _ => {
