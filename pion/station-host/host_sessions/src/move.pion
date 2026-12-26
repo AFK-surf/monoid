@@ -395,7 +395,7 @@ pub fn MoveHandle::start(w : World, s : Scope, loose : Scope, data : String, pla
             retire_hold.release()
           }) })
         } else if method == "move.open" {
-          let open_fields : Array[(String,base_codec::Json)] = [("on",base_codec::json_bool(h.move_is_on())),("moveFilesWithout",base_codec::json_bool(true))]
+          let open_fields : Array[(String,base_codec::Json)] = [("on",base_codec::json_bool(h.move_is_on())),("moveFilesWithout",base_codec::json_bool(true)),("backLight",base_codec::json_bool(true))]
           match host_upkeep::disk_space(data) {
             Some((free,total)) => {
               open_fields.push(("free",sql_db::int64_to_json(free)))
@@ -1328,7 +1328,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
             }
             match self.ask_step(lang,plane,ws,from,base_codec::json_obj(bfields),told) {
               Ok(said) => if mod_name == "chats" { back_noted(notes,key,said); chat_back_shown(data,lang,plane,ws,from,key) } else { Ok(()) }
-              Err(e) => Err(e)
+              Err(e) => Err(if mod_name == "chats" { self.back_refused(lang,plane,ws,from,e) } else { e })
             }
           }
           match r {
@@ -1382,6 +1382,15 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
           }
         }
         else if mod_name != "chats" { Err("module " + mod_name + " moves nothing back this way") }
+        // (asked without its history by a person: only a whole move leaves it)
+        // (one that went before this station's process was replaced is asked again: told what stays all the same)
+        else if field(request,"history").trim() != "without" && came_light(data,key,req.peer) {
+          let (here,_) = here_of(plane)
+          let stays = light_left(data,lang,here,match station_of(plane,req.workspace,here) { Some(p) => p.1; None => here.slice(0,12) },key)
+          let went = if self.hand_end(data,key,req.peer) == host_upkeep::HandEnd::Went { Ok(()) } else { self.light_back(w,data,lang,plane,box,req.peer,name,req.workspace,key) }
+          if went.is_ok() && stays != "" { left.push(stays) }
+          went
+        }
         // (asked again after this station's process was replaced as it went: one that went already went)
         else if self.hand_end(data,key,req.peer) == host_upkeep::HandEnd::Went { Ok(()) }
         else {

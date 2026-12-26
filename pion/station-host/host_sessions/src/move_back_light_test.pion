@@ -1,0 +1,177 @@
+// A chat moved without its files goes back so, and one moved with them does not; a station from before says why not.
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+test "move back: a chat goes back without its files only to the station it came from so, and only as it came last" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("light-back")
+  let b = lr_station("light-back", "station-b")
+  let c = lr_station("light-back", "station-c")
+  debug_assert(!came_light(a.dir, LR_KEY, "station-b"), "one that began here came from nowhere")
+  let _ = lr_stage(w, a, b, 9000L)
+  debug_assert(!came_light(b.dir, LR_KEY, "station-a"), "one only staged is not here")
+  let req = fn(id : String) -> base_codec::Json {
+    base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(id)), ("session", base_codec::json_str(LR_KEY))])
+  }
+  let staged = match handoff_read_json(handoff_in_path(b.dir, LR_KEY)) { Some(m) => field(m, "handoffId"); None => panic("no in-record") }
+  debug_assert(handoff_handle_abort(b.db, b.owner, b.dir, "station-a", "ws-1", req(staged)).is_ok(), "called off")
+  lr_move(w, a, b, 10000L)
+  debug_assert(came_light(b.dir, LR_KEY, "station-a"), "came light from A")
+  debug_assert(!came_light(b.dir, LR_KEY, "station-c"), "not from C")
+  lr_run(b, "UPDATE moved_notes SET told_at=12000 WHERE session=?1")
+  lr_turn(b, 12000)
+  debug_assert(came_light(b.dir, LR_KEY, "station-a"), "and still, once its agent was told and ran")
+
+  // (back on A, going on in its own runtime session: told nothing, and light all the same)
+  let back = lr_station("light-back-quiet", "station-b")
+  let first = lr_first("light-back-quiet")
+  debug_assert(station_store::set_moved_note(first.db, LR_KEY, "told long ago").is_ok(), "an older move's words")
+  lr_run(first, "UPDATE moved_notes SET told_at=2000 WHERE session=?1")
+  lr_move(w, first, back, 10000L)
+  lr_move(w, back, first, 20000L)
+  debug_assert(lr_state(first) == "rt-a 0 0", "goes on: " + lr_state(first))
+  debug_assert(came_light(first.dir, LR_KEY, "station-b"), "light, though it was told nothing")
+  // (the same station gives it whole after that: its words are the last)
+  for told in ["NULL", "30000"] {
+    debug_assert(station_store::set_moved_note(first.db, LR_KEY, station_store::moved_here("station-b", "/b/room", "/b", "/a")).is_ok(), "came whole")
+    lr_run(first, "UPDATE moved_notes SET told_at=" + told + " WHERE session=?1")
+    debug_assert(!came_light(first.dir, LR_KEY, "station-b"), "came whole last, told " + told)
+  }
+  debug_assert(station_store::set_moved_note(b.db, LR_KEY, station_store::moved_here("station-a", "/a/room", "/a", "/b")).is_ok(), "came whole to B")
+  debug_assert(!came_light(b.dir, LR_KEY, "station-a"), "a whole move after the light one is not light")
+  for s in [a, b, c, back, first] { s.db.close() }
+}
+
+test "move back: who has a chat back is told of what stays on the other station, where anything may" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("light-left")
+  let b = lr_station("light-left", "station-b")
+  let lang = host_upkeep::config_lang(w, b.dir)
+  lr_move(w, a, b, 10000L)
+  let said = fn() -> String { light_left(b.dir, lang, "station-b", "There", LR_KEY) }
+  let room = lr_one(b, "SELECT workspace AS v FROM sessions WHERE key=?1")
+  let want = move_words(lang, "station.move.lightBackLeft", [("station", "There"), ("dir", room)])
+  debug_assert(want.contains("There") && want.contains(room), "it says where: " + want)
+  debug_assert(said() == "", "neither ran nor holds anything: " + said())
+  debug_assert(station_sys::write_file_atomic(room + "/made-before.md", "kept\n".to_bytes()), "a file")
+  debug_assert(said() == want, "its directory holds a file: " + said())
+  debug_assert((station_jobs::sys_fs().remove_dir_all)(room), "gone")
+  debug_assert(said() == "", "and none again")
+  lr_turn(b, 12000)
+  debug_assert(said() == want, "it ran there: " + said())
+  // (asked again once it went: said the same)
+  lr_move(w, b, a, 20000L)
+  debug_assert(came_light(b.dir, LR_KEY, "station-a") && said() == want, "and after it went: " + said())
+  a.db.close()
+  b.db.close()
+}
+
+test "move back: a chat kept back by its jobs or its shared thread is told of the way that works" (w : World) {
+  station_sys::set_world(w)
+  let dir = rc_test_dir("light-back-refused")
+  let lang = host_upkeep::config_lang(w, dir)
+  let db = fb198_seed_move_db(dir)
+  debug_assert(
+    fb198_seed(db,
+      "ALTER TABLE sessions ADD COLUMN title TEXT; " +
+      "INSERT INTO sessions (key,ws,archived_at,title) VALUES ('s-1','ws-1',NULL,'Demo'),('s-a','ws-1',NULL,'A'),('s-b','ws-1',NULL,'B'); " +
+      "ALTER TABLE threads ADD COLUMN home TEXT; INSERT INTO threads VALUES (1,'chat','CHAT','1','s-a'); " +
+      "INSERT INTO thread_sessions VALUES (1,'s-a','web',NULL),(1,'s-b','web',NULL);",
+    ).is_ok(),
+    "seed",
+  )
+  let jobs = fn(n : Int) -> () -> Result[Int, String] { fn() -> Result[Int, String] { Ok(n) } }
+  debug_assert(light_move_refusal(db, lang, "s-1", jobs(0), back_from="There") == Ok(()), "an idle one goes")
+  debug_assert(light_move_refusal(db, lang, "s-1", jobs(2), back_from="There") == Err(move_words(lang, "station.move.why.lightBackJobs", [("chat", "Demo"), ("n", "2"), ("station", "There")])), "jobs")
+  debug_assert(light_move_refusal(db, lang, "s-a", jobs(0), back_from="There") == Err(move_words(lang, "station.move.why.lightBackLinked", [("chat", "A"), ("station", "There")])), "linked")
+  db.close()
+  // (what the other station refuses is said bare: "here" in the light move's own words would be the wrong station)
+  let out = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Result[Unit, String] { Ok(()) },
+    fn() -> Unit { () },
+    fn() -> LightMoveSendResult { LightMoveSendResult::Replied(host_http::Reply::{ status: 409, body: "{\"error\":\"no account there\"}" }) },
+    fn() -> Option[Bool] { Some(true) },
+    fn() -> Unit { () },
+    back=true,
+  )
+  debug_assert(match out { Failed(e) => e == "no account there"; _ => false }, "the reason alone")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+// A mesh whose station st-b, of now or from before, refuses to give any chat back.
+fn mbl_mesh(s : Scope, plane : host_mesh::PlaneInbox, now : Bool) -> Unit {
+  spawn(s, fn() -> Unit {
+    let json = fn(raw : String) -> base_codec::Json { match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) } }
+    let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(json(raw), None)) }
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
+        Some(host_mesh::PlaneMessage::Roster(_, to)) => to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
+        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => match field(json(raw), "method") {
+          "move.open" => to.tell(ok(if now { "{\"on\":true,\"moveFilesWithout\":true,\"backLight\":true}" } else { "{\"on\":true,\"moveFilesWithout\":true}" }))
+          "move.back" => to.tell_refused("its account is not usable here")
+          _ => to.tell(ok("{\"ok\":true}"))
+        }
+        _ => ()
+      }
+    }
+  })
+}
+
+test "move back: one refused by a station from before says to update it, and by one of now only why, however it was asked" (w : World) {
+  station_sys::set_world(w)
+  let why = "its account is not usable here"
+  for now in [false, true] {
+    for way in ["the chat", "a vault with its chats", "a step of a move undone"] {
+      let dir = mbn_station("move-back-old")
+      let want = if now { why } else { move_words(host_upkeep::config_lang(w, dir), "station.move.why.lightBackOldThere", [("station", "There"), ("why", why)]) }
+      scope(w, fn(s : Scope) -> Unit {
+        let plane = host_mesh::PlaneInbox::new()
+        mbl_mesh(s, plane, now)
+        let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+        let box = match made { Ok(b) => b; Err(e) => panic(e) }
+        let h = w7b_move_handle(dir)
+        let said = if way == "a step of a move undone" {
+          let mods = h.build_scheduled_move_modules(
+            w, dir, host_upkeep::config_lang(w, dir), plane, box, "st-b", "There", "ws1", "st-a", "ws1", false, "chats", "c1",
+            false, false, false, "", false, None, "", ["c1"], Map::new(), [], [], [], [], extra_notes=[],
+          )
+          let mut back = "no chats module"
+          for m in mods {
+            if m.id == "chats" {
+              back = match (m.back_item)(station_replica::MoveItem::{ module_id: "chats", id: "c1", label: "c1", needs: [], cannot: None, again: false, size: None, leaves: None }, "st-b", None) { Ok(_) => "came back"; Err(e) => e }
+            }
+          }
+          back
+        } else {
+          let (module, id) = if way == "the chat" { ("chats", "c1") } else { ("vault", MBN_VAULT) }
+          let ended : Channel[String] = Channel::new(1)
+          spawn(s, fn() -> Unit { h.turn_loop(w, dir, plane, box) })
+          let _ = h.turns.send(MoveTurn::Back("st-b", "There", "ws1", module, id, "alice@example.com", true, Some(ended), false, ""))
+          let last = match ended.recv() { Some(l) => match base_codec::json_parse(l) { Ok(j) => j; Err(e) => panic(e) }; None => panic("no end") }
+          h.turns.close()
+          field(prop(last, "failed"), "error")
+        }
+        if way == "a step of a move undone" {
+          // (one stopping asks nothing more)
+          h.state.with_lock(fn(m) { m.set("stopping", "{}") })
+          debug_assert(h.back_refused(host_upkeep::config_lang(w, dir), plane, "ws1", "st-b", why) == why, "stopping: the reason alone")
+        }
+        plane.input.close()
+        debug_assert(said == want, way + ": how it ended: " + said)
+        debug_assert(!handover_left_session_here(dir, "c1"), "the chat stays there")
+      })
+    }
+  }
+}

@@ -103,8 +103,9 @@ fn light_move_error(rep : host_http::Reply) -> Option[String] {
 }
 
 /// Why chat `item` cannot go light, in words that name the full move as the way on; what else refuses it is found by the
-/// hand-over itself (`handoff_check_eligibility`, `handoff_check_native_chat_eligibility`).
-fn light_move_refusal(db : sql_db::Db, lang : host_upkeep::Words, item : String, jobs_up : () -> Result[Int, String]) -> Result[Unit, String] {
+/// hand-over itself (`handoff_check_eligibility`, `handoff_check_native_chat_eligibility`). `back_from`: this station's
+/// name, where another asks the chat back and reads the words there.
+fn light_move_refusal(db : sql_db::Db, lang : host_upkeep::Words, item : String, jobs_up : () -> Result[Int, String], back_from~ : String = "") -> Result[Unit, String] {
   let (label, archived) = match db.first("SELECT COALESCE(NULLIF(title,''), key) AS label, archived_at FROM sessions WHERE key=?1", [base_codec::json_str(item)]) {
     Ok(Some(r)) => (text_column(r, "label"), !(sql_db::row_val(r, "archived_at") is Null))
     Ok(None) => return Err(move_words(lang, "station.move.why.noSuchChat", []))
@@ -112,10 +113,14 @@ fn light_move_refusal(db : sql_db::Db, lang : host_upkeep::Words, item : String,
   }
   if archived { return Err(move_words(lang, "station.move.why.archived", [("chat", label)])) }
   if host_upkeep::handover_together(db, item).length() != 1 {
+    if back_from != "" { return Err(move_words(lang, "station.move.why.lightBackLinked", [("chat", label), ("station", back_from)])) }
     return Err(move_words(lang, "station.move.why.lightLinked", [("chat", label)]))
   }
   // (a job stays with the files it runs in: left here, it would tell its end to nobody)
   let jobs = jobs_up()?
+  if jobs > 0 && back_from != "" {
+    return Err(move_words(lang, "station.move.why.lightBackJobs", [("chat", label), ("n", jobs.to_string()), ("station", back_from)]))
+  }
   if jobs > 0 { return Err(move_words(lang, "station.move.why.lightJobs", [("chat", label), ("n", jobs.to_string())])) }
   Ok(())
 }
@@ -216,7 +221,10 @@ fn run_light_move_outcome(
   here : () -> Option[Bool],
   release : () -> Unit,
   stopping~ : () -> Bool = fn() -> Bool { false },
+  back~ : Bool = false,
 ) -> LightMoveOutcome {
+  // (asked back: read at the other station, whose page says itself that the chat stayed, and offers no other move)
+  let failed_words = fn(e : String) -> String { if back { unmoved_words(lang, e) } else { light_failed(lang, e) } }
   match check() { Err(e) => return LightMoveOutcome::Failed(e); Ok(_) => () }
   if stopping() { return LightMoveOutcome::Stopped }
   match hold() { Err(e) => return LightMoveOutcome::Failed(e); Ok(_) => () }
@@ -241,13 +249,13 @@ fn run_light_move_outcome(
           settled(e, LightMoveOutcome::Stopped)
         } else {
           // (a station stopping answers so after the chat went too; any other refusal is of one that stayed)
-          let failed = LightMoveOutcome::Failed(light_failed(lang, e))
+          let failed = LightMoveOutcome::Failed(failed_words(e))
           if rep.status >= 500 { settled(e, failed) } else { failed }
         }
       }
       None => LightMoveOutcome::Moved
     }
-    Failed(e) => settled(e, if stopping() { LightMoveOutcome::Stopped } else { LightMoveOutcome::Failed(light_failed(lang, e)) })
+    Failed(e) => settled(e, if stopping() { LightMoveOutcome::Stopped } else { LightMoveOutcome::Failed(failed_words(e)) })
     Unknown(e) => settled(e, LightMoveOutcome::Unknown(unmoved_words(lang, e)))
   }
   release()
@@ -282,9 +290,54 @@ fn run_light_move_with(
   }
 }
 
-// One chat's turn that moves no files (`files`: "without"): its rows alone go, its workspace stays here and its agent is
+// Chat `item` handed to station `to` with none of its files: its rows alone go, its workspace stays here and its agent is
 // told where. Said moving, waited for, stopped and failed as a whole move of it is; nothing it needs is moved or lent, as
-// the other station runs it on an account of its own.
+// the other station runs it on an account of its own. `back_from`: this station's name, where `to` asked it back.
+fn MoveHandle::light_hand(
+  self : MoveHandle,
+  data : String,
+  lang : host_upkeep::Words,
+  plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request],
+  to : String,
+  name : String,
+  ws : String,
+  item : String,
+  wait_busy : Bool,
+  back_from~ : String = "",
+) -> LightMoveOutcome {
+  let (_, home) = here_of(plane)
+  self.set("moving", base_codec::json_obj([("module", base_codec::json_str("chats")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(item)), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
+  let id = "l-" + host_upkeep::random_hex(8)
+  let is_stopping = fn() -> Bool { self.stopping() }
+  let r = run_light_move_outcome(
+    lang,
+    fn() -> Result[Unit, String] {
+      let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+      let r = match host_upkeep::chat_movable(db, home, ws, item) {
+        Ok(_) => light_move_refusal(db, lang, item, fn() -> Result[Int, String] {
+          match jobs_up_or(box, item) { Ok(xs) => Ok(xs.length()); Err(e) => Err(e) }
+        }, back_from~)
+        Err(_) => Err(move_words(lang, "station.move.why.notInWorkspaceNow", []))
+      }
+      db.close()
+      if r.is_ok() { self.shown.begin(id, ws, to, name, [item]) }
+      r
+    },
+    fn() -> Result[Unit, String] { self.hold_all_for_move(box, lang, wait_busy)([item]) },
+    fn() -> Unit { self.shown.held(id); self.shown.stage(id, "rows", 0L, 0L) },
+    fn() -> LightMoveSendResult { send_zero_file_handoff_checked(box, item, to, stopping=is_stopping) },
+    fn() -> Option[Bool] { session_still_here(data, item) },
+    fn() -> Unit { if box.send(Request::Release(item)) { wake() } },
+    stopping=is_stopping,
+    back=back_from != "",
+  )
+  if r is Moved { self.shown.stage(id, "show", 0L, 0L) }
+  self.shown.end(id)
+  r
+}
+
+// One chat's turn that moves no files (`files`: "without").
 fn MoveHandle::run_light_go(
   self : MoveHandle,
   w : World,
@@ -300,39 +353,12 @@ fn MoveHandle::run_light_go(
   wait_done : Option[Channel[String]],
   wait_busy : Bool,
 ) -> Unit {
-  let (_, home) = here_of(plane)
   let _ = chat_failures_clear(data, ws, item)
   match turn_begun(data, ws, "move", to, by, item) { Err(e) => io_eprintln(w, "move: " + e); Ok(_) => () }
-  self.set("moving", base_codec::json_obj([("module", base_codec::json_str("chats")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(item)), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  let id = "l-" + host_upkeep::random_hex(8)
-  let is_stopping = fn() -> Bool { self.stopping() }
-  let r = run_light_move_outcome(
-    lang,
-    fn() -> Result[Unit, String] {
-      let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-      let r = match host_upkeep::chat_movable(db, home, ws, item) {
-        Ok(_) => light_move_refusal(db, lang, item, fn() -> Result[Int, String] {
-          match jobs_up_or(box, item) { Ok(xs) => Ok(xs.length()); Err(e) => Err(e) }
-        })
-        Err(_) => Err(move_words(lang, "station.move.why.notInWorkspaceNow", []))
-      }
-      db.close()
-      if r.is_ok() { self.shown.begin(id, ws, to, name, [item]) }
-      r
-    },
-    fn() -> Result[Unit, String] { self.hold_all_for_move(box, lang, wait_busy)([item]) },
-    fn() -> Unit { self.shown.held(id); self.shown.stage(id, "rows", 0L, 0L) },
-    fn() -> LightMoveSendResult { send_zero_file_handoff_checked(box, item, to, stopping=is_stopping) },
-    fn() -> Option[Bool] { session_still_here(data, item) },
-    fn() -> Unit { if box.send(Request::Release(item)) { wake() } },
-    stopping=is_stopping,
-  )
+  let r = self.light_hand(data, lang, plane, box, to, name, ws, item, wait_busy)
   let (done, failed) = match r {
     Stopped => ([], base_codec::json_null())
-    Moved => {
-      self.shown.stage(id, "show", 0L, 0L)
-      ([named_item("chats", item)], base_codec::json_null())
-    }
+    Moved => ([named_item("chats", item)], base_codec::json_null())
     Failed(e) => {
       chat_failures_record(data, ws, item, to, e, clock_now_ms(w), to_name=name)
       ([], failed_item("chats", item, e))
@@ -346,6 +372,80 @@ fn MoveHandle::run_light_go(
       ]))
     }
   }
-  self.shown.end(id)
   self.ended(w, data, ws, "move", to, by, item, done, failed, [], wait_done=wait_done, stopped=if r is Stopped { [named_item("chats", item)] } else { [] })
+}
+
+/// Whether chat `key`, here from station `from`, came with none of its files the last time it came: it goes back so. Of
+/// the hand-over's own in-record, kept as long as the chat: a chat that came light before this was asked is known too. A
+/// whole move that came after leaves that record as it is, but always writes its own words for the agent
+/// (station_store `set_moved_note`), so the words that stand say which came last. What cannot be read is taken for a whole
+/// one, which leaves no file behind.
+fn came_light(data : String, key : String, from : String) -> Bool {
+  let m = match handoff_read_json(handoff_in_path(data, key)) { Some(m) => m; None => return false }
+  if field(m, "kind") != "chat" || field(m, "session") != key || field(m, "state") != "active" || field(prop(m, "origin"), "station") != from { return false }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return false }
+  let stands = db.first("SELECT text, told_at FROM moved_notes WHERE session=?1", [base_codec::json_str(key)])
+  db.close()
+  let note = field(m, "note")
+  match stands {
+    Ok(Some(r)) => if note != "" { text_column(r, "text") == note } else {
+      // (back in its own runtime session, told nothing: words told before it came are of a move before it)
+      let told = int_column(r, "told_at")
+      told > 0L && told < handoff_json_i64(m, "receivedAt", 0L)
+    }
+    Ok(None) => note == ""
+    Err(_) => false
+  }
+}
+
+/// What the person who has chat `key` back is told of what a light way back leaves here (`here_name`), where its agent
+/// ran here since it came or its directory holds anything: its agent alone is told otherwise, and who clears this station
+/// next would lose it. "": nothing to tell.
+fn light_left(data : String, lang : host_upkeep::Words, here : String, here_name : String, key : String) -> String {
+  let ran = handoff_last_ran_ro(data, key, here, handoff_read_json(handoff_in_path(data, key))) == here
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return "" }
+  let row = db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(key)])
+  db.close()
+  let dir = match row { Ok(Some(r)) => text_column(r, "workspace"); _ => "" }
+  if dir == "" || !(ran || station_sys::read_dir(dir).unwrap_or([]).length() > 0) { return "" }
+  move_words(lang, "station.move.lightBackLeft", [("station", here_name), ("dir", dir)])
+}
+
+/// Chat `key` handed back to station `to`, which asked it, as it came: with none of its files.
+fn MoveHandle::light_back(
+  self : MoveHandle,
+  w : World,
+  data : String,
+  lang : host_upkeep::Words,
+  plane : host_mesh::PlaneInbox,
+  box : host_runtime::Mailbox[Request],
+  to : String,
+  name : String,
+  ws : String,
+  key : String,
+) -> Result[Unit, String] {
+  let (here, _) = here_of(plane)
+  let here_name = match station_of(plane, ws, here) { Some(p) => p.1; None => here.slice(0, 12) }
+  match self.light_hand(data, lang, plane, box, to, name, ws, key, true, back_from=here_name) {
+    Moved => {
+      self.told_unused(w, data, plane, ws, key)
+      Ok(())
+    }
+    Stopped => Err(move_words(lang, "station.move.why.stopping", []))
+    Failed(e) | Unknown(e) => Err(e)
+  }
+}
+
+/// Why chat did not come back from station `from`: one from before `backLight` brings a chat back with its files alone,
+/// which fails for one that went without them (its account there is not one here), so it is to be updated first.
+fn MoveHandle::back_refused(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, from : String, why : String) -> String {
+  if self.stopping() || host_runtime::cancelled(self.stop_token) { return why }
+  let open = ask_station(lang, plane, ws, from, base_codec::json_obj([("method", base_codec::json_str("move.open")), ("workspace", base_codec::json_str(ws))]), None, stop=self.stop_token)
+  match open {
+    Ok(o) if !(prop(o, "backLight") is Bool(true)) => {
+      let name = match station_of(plane, ws, from) { Some(p) => p.1; None => from.slice(0, 12) }
+      move_words(lang, "station.move.why.lightBackOldThere", [("station", name), ("why", why)])
+    }
+    _ => why
+  }
 }

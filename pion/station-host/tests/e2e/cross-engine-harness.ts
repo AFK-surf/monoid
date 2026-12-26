@@ -486,8 +486,9 @@ await import(${JSON.stringify(pathToFileURL(oldPart("station", "main.js")).href)
   /// `o.peer`: a peer of the others' (a move's), its mesh bound on `127.0.0.1:0` and announced via `wirePeers()`, and
   /// its login an environment all have (known by one key on every station, move/station.ts `accountOf`);
   /// `o.name`: what its peers and the test call it (else its kind);
+  /// `o.account`: its one account's id (else "cc"), with a key of its own that no other station has;
   /// `o.later`: laid out, not launched yet.
-  async station(kind: Engine, o: { peer?: boolean; later?: boolean; name?: string; without?: string[] } = {}): Promise<Station> {
+  async station(kind: Engine, o: { peer?: boolean; later?: boolean; name?: string; without?: string[]; account?: string } = {}): Promise<Station> {
     const app = fresh(`app-${kind}`);
     Twins.layOut(app, kind, o.without);
     const bin = fresh(`bin-${kind}`);
@@ -500,13 +501,14 @@ await import(${JSON.stringify(pathToFileURL(oldPart("station", "main.js")).href)
     writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({
       origin: this.plane.origin, station: id, workspace: "w1", workspace_name: "团队", name: "mac", relay_url: "", relay_urls: [], grant_keys: { keys: [this.grant.jwk] }, peers: [], revocations: [], ...(this.joined.length ? { joined: this.joined } : {}),
     }));
-    mkdirSync(join(data, "homes", "cc"), { recursive: true });
-    writeFileSync(join(data, "homes", "cc", ".credentials.json"), "{}");
+    const account = o.account ?? "cc";
+    mkdirSync(join(data, "homes", account), { recursive: true });
+    writeFileSync(join(data, "homes", account, ".credentials.json"), "{}");
     const isPeer = o.peer === true;
     writeFileSync(join(data, "config.json"), JSON.stringify({
       engine: "pion",
       language: "en",
-      profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", ...(isPeer ? { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ANTHROPIC_API_KEY: "sk-ant-cross-engine" } } : {}) }],
+      profiles: [{ id: account, runtime: "claude", home: `homes/${account}`, ...(isPeer ? { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:9", ANTHROPIC_API_KEY: o.account ? `sk-ant-${o.account}` : "sk-ant-cross-engine" } } : {}) }],
       maxNudges: 1,
     }));
     const s = new Station({ kind, name: o.name, app, data, out, id, bin });
