@@ -4,6 +4,7 @@
 import "base_codec"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "pieces"
 import "station_drivers"
 import "station_sys"
@@ -49,7 +50,7 @@ fn clk_runner(w : World, id : String, agent~ : Array[String] = ["/bin/cat"]) -> 
 }
 
 fn ClkRunner::alive(self : ClkRunner) -> Bool {
-  !station_sys::proc_kill_is_esrch(station_sys::proc_kill(self.ready.runner, station_sys::SIG_PROBE, false))
+  !host_upkeep::process_over(self.ready.runner)
 }
 
 fn ClkRunner::signal(self : ClkRunner, sig : Int) -> Unit {

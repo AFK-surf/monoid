@@ -9,6 +9,7 @@ import "base_codec"
 import "host_http"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "js_json"
 import "pieces"
 import "sql_db"
@@ -294,7 +295,7 @@ test "parity(devin): live stillfail-runner session/cancel keeps PID, preserves l
   let r_h = acp_exchange(None, p_h, spec, rdl_prompt_json("hold"), in_h, h_proc_stop, stop_grace_ms=20L)
   debug_assert(r_h == Err("agent stopped"), "hung Devin turn escalates after stop_grace_ms")
   dgc_close_runner(h_fd, h_eh, ready_h.runner)
-  debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(ready_h.runner, station_sys::SIG_PROBE, false)), "hung runner PID is ESRCH")
+  debug_assert(host_upkeep::process_over(ready_h.runner), "hung runner is over")
 
   // Actor stop_session_at: 1st stop cancels turn token only; 2nd stop cancels warm slot token.
   let db = afb_open_db(dir + "/stillfail.db")

@@ -7,6 +7,7 @@ import "base_codec"
 import "host_http"
 import "host_runtime"
 import "host_shim"
+import "host_upkeep"
 import "pieces"
 import "station_drivers"
 import "station_sys"
@@ -150,7 +151,7 @@ test "parity(mb-agents-closed): live stillfail-runner cancel before/during attac
   debug_assert(host_runtime::cancelled(wstop) && owner.left.contains(id2), "detach_warm_for_retry tracks live runner in owner.left")
   let soonest = trim_left_runners(owner, clock_monotonic_us() / 1000L + 1000L)
   debug_assert(soonest == -1L && !owner.left.contains(id2), "trim_left_runners reaped live runner")
-  debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(ready2.runner, station_sys::SIG_PROBE, false)), "runner 2 pid gone")
+  debug_assert(host_upkeep::process_over(ready2.runner), "runner 2 pid gone")
   debug_assert(match left_runners_sys(runners) { Ok(xs) => xs.length() == 0; Err(e) => panic(e) }, "zero live runners left after cancel 2")
   rl_rm_tree(data)
 }
@@ -204,13 +205,13 @@ test "parity(mb-agents-end): live stillfail-runner preserves unterminated stderr
   unsafe { host_runner_wait_exit(eh2) }
   let _ = unsafe { close(fd2) }
   debug_assert(wait_pid_exited(ready2.runner, 3000L).is_ok(), "stubborn runner exited after KILL+done")
-  debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(ready2.runner, station_sys::SIG_PROBE, false)), "stubborn runner pid gone")
+  debug_assert(host_upkeep::process_over(ready2.runner), "stubborn runner pid gone")
 
   // 3. Live stubborn runner via `end_left_runner_hard`: kills via socket KILL+done and cleans disk metadata.
   let (id3, ready3) = mbw_spawn_runner_script(bin, data, station_drivers::RuntimeKind::Claude, "k-hard-3", "#!/bin/sh\ntrap '' TERM\nwhile true; do sleep 1; done\n", 940005L)
   let hard_res = end_left_runner_hard(runners, id3)
   debug_assert(hard_res.is_ok(), "end_left_runner_hard succeeded on stubborn runner: " + match hard_res { Ok(_) => "ok"; Err(e) => e })
-  debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(ready3.runner, station_sys::SIG_PROBE, false)), "hard-killed runner pid gone")
+  debug_assert(host_upkeep::process_over(ready3.runner), "hard-killed runner pid gone")
 
   // 4. Live runner whose socket's file is gone: kept while a station is connected to it, ended with its agent once none
   // is, and its metadata cleaned.
