@@ -185,7 +185,8 @@ const SAID = [
   ]],
   ["cloud/src/api.ts", apiTs, ['path === "/v1/telemetry/traces" && method === "POST"', "receiveTraces(request, env, claims?.sub ?? null, ctx)"]],
   ["cloud/src/tracing.ts", read("cloud/src/tracing.ts"), [
-    'request.headers.get("content-type")?.split(";")[0] !== "application/json"',
+    '(request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "") === "application/json"',
+    'if (!isJsonContentType(request)) return reply({ error: "invalid_request" }, 400);',
     'if (!Array.isArray(list)) throw new Error("shape");',
     'spans = countOtlpItems(parsed.resourceSpans, "scopeSpans", "spans");',
   ]],

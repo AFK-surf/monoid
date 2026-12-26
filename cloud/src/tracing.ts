@@ -18,8 +18,19 @@ import { TELEMETRY_BATCHES_PER_MINUTE } from "./limits";
 /** Google Cloud's OTLP endpoint (the Telemetry API): `/v1/traces` into Cloud Trace, `/v1/logs` into Cloud Logging. */
 const TELEMETRY = "https://telemetry.googleapis.com/v1";
 const SCOPE = "https://www.googleapis.com/auth/cloud-platform";
+const TELEMETRY_TIMEOUT_MS = 10_000;
 const MAX_BYTES = 512 * 1024;
 const MAX_SPANS = 1000;
+
+function isJsonContentType(request: Request): boolean {
+  return (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "") === "application/json";
+}
+
+function bodyReadError(error: unknown): Response {
+  return error instanceof Error && error.message === "body_too_large"
+    ? reply({ error: "too_large" }, 413)
+    : reply({ error: "invalid_request" }, 400);
+}
 
 export interface TraceParent {
   trace: string;
@@ -230,6 +241,8 @@ async function toGoogle(env: Env, kind: "traces" | "logs", value: { resourceSpan
     if (!token) return false;
     const response = await fetch(`${TELEMETRY}/${kind}`, {
       method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(TELEMETRY_TIMEOUT_MS),
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(value),
     });
@@ -266,12 +279,12 @@ export async function stationSender(request: Request, env: Env, body: string, ta
 
 /** POST /v1/telemetry/traces: a batch of spans (OTLP JSON), passed on to Google Cloud. `account` is the signed-in sender, if any. */
 export async function receiveTraces(request: Request, env: Env, account: string | null, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
-  if (request.headers.get("content-type")?.split(";")[0] !== "application/json") return reply({ error: "invalid_request" }, 400);
+  if (!isJsonContentType(request)) return reply({ error: "invalid_request" }, 400);
   let body: string;
   try {
     body = await readText(request, MAX_BYTES);
-  } catch {
-    return reply({ error: "too_large" }, 413);
+  } catch (error) {
+    return bodyReadError(error);
   }
   let sender: string | null;
   try {
@@ -348,12 +361,12 @@ export function networkOf(cf: unknown): { key: string; value: { stringValue: str
  * station/src/ops/log-export.ts), signed by the station as its spans are, passed on to Google Cloud.
  */
 export async function receiveLogs(request: Request, env: Env): Promise<Response> {
-  if (request.headers.get("content-type")?.split(";")[0] !== "application/json") return reply({ error: "invalid_request" }, 400);
+  if (!isJsonContentType(request)) return reply({ error: "invalid_request" }, 400);
   let body: string;
   try {
     body = await readText(request, MAX_BYTES);
-  } catch {
-    return reply({ error: "too_large" }, 413);
+  } catch (error) {
+    return bodyReadError(error);
   }
   let station: string | null;
   try {
@@ -388,14 +401,22 @@ export async function receiveLogs(request: Request, env: Env): Promise<Response>
 export async function relayToTelemetry(env: Env, url: string, minute: object | null, lines: { what: string; fields: object }[] = []): Promise<void> {
   if (!env.GCP_TELEMETRY || (minute === null && lines.length === 0)) return;
   const attribute = (key: string, value: unknown) => ({ key, value: typeof value === "number" && Number.isSafeInteger(value) ? { intValue: String(value) } : typeof value === "number" ? { doubleValue: value } : typeof value === "boolean" ? { boolValue: value } : { stringValue: String(value) } });
-  const host = new URL(url).host;
+  let host: string;
+  try {
+    host = new URL(url).host || url.slice(0, 120);
+  } catch {
+    host = url.slice(0, 120);
+  }
   const at = (BigInt(clock.now()) * 1_000_000n).toString();
   const record = (what: string, fields: object) => ({
     timeUnixNano: at,
     severityNumber: 9,
     severityText: "info",
     body: { stringValue: what },
-    attributes: [attribute("log.target", "relay"), ...Object.entries(fields).map(([k, v]) => attribute(`log.${k}`, v))],
+    attributes: [
+      attribute("log.target", "relay"),
+      ...Object.entries(fields).flatMap(([k, v]) => (v === undefined || (typeof v === "number" && !Number.isFinite(v)) ? [] : [attribute(`log.${k}`, v)])),
+    ],
   });
   // Lines beside the minute: each client connection that sent in it (`relay conn`, relay-metrics.ts relayConns), what
   // probes in China's networks found of it (`relay probe`, probes.ts).
@@ -420,7 +441,10 @@ export async function cloudLogToTelemetry(env: Env, level: keyof typeof SEVERITY
     severityNumber: SEVERITY[level],
     severityText: level,
     body: { stringValue: message.slice(0, 500) },
-    attributes: [attribute("log.target", target), ...Object.entries(fields).flatMap(([k, v]) => (v === undefined ? [] : [attribute(`log.${k}`, v)]))],
+    attributes: [
+      attribute("log.target", target),
+      ...Object.entries(fields).flatMap(([k, v]) => (v === undefined || (typeof v === "number" && !Number.isFinite(v)) ? [] : [attribute(`log.${k}`, v)])),
+    ],
   };
   const value = { resourceLogs: [{ resource: { attributes: [attribute("service.name", "stillfail-cloud")] }, scopeLogs: [{ scope: { name: "stillfail-cloud" }, logRecords: [record] }] }] };
   await toGoogle(env, "logs", value).catch(() => false);
@@ -431,7 +455,14 @@ export const errorMessage = (error: unknown) => (error instanceof Error ? `${err
 
 type AttributeValue = string | number | boolean;
 const otlpAttribute = (key: string, value: AttributeValue) => ({ key, value: typeof value === "number" && Number.isSafeInteger(value) ? { intValue: String(value) } : typeof value === "number" ? { doubleValue: value } : typeof value === "boolean" ? { boolValue: value } : { stringValue: value } });
+const otlpAttributes = (entries: Record<string, AttributeValue>) =>
+  Object.entries(entries).flatMap(([key, value]) => (typeof value === "number" && !Number.isFinite(value) ? [] : [otlpAttribute(key, value)]));
 const nanos = (ms: number) => (BigInt(Math.round(ms)) * 1_000_000n).toString();
+function spanBounds(startMs: number, endMs: number): { startTimeUnixNano: string; endTimeUnixNano: string } {
+  const start = Number.isFinite(startMs) ? startMs : clock.now();
+  const end = Number.isFinite(endMs) && endMs >= start ? endMs : start;
+  return { startTimeUnixNano: nanos(start), endTimeUnixNano: nanos(end) };
+}
 
 /** A span of still.fail cloud's own sent to Google Cloud, named after the Worker (stillfail-cloud) as the queries know it; dropped if that fails. */
 async function sendSpan(env: Env, span: object): Promise<void> {
@@ -446,21 +477,21 @@ async function sendSpan(env: Env, span: object): Promise<void> {
 export async function recordCall(env: Env, parent: TraceParent, request: Request, response: Response | null, startMs: number, endMs: number, notes: SpanNotes = {}): Promise<void> {
   if (!env.GCP_TELEMETRY) return;
   const path = route(new URL(request.url).pathname);
-  const size = Number(response?.headers.get("content-length") ?? NaN);
+  const rawSize = response?.headers.get("content-length")?.trim() ?? "";
+  const size = rawSize !== "" ? Number(rawSize) : NaN;
   await sendSpan(env, {
     traceId: parent.trace,
     spanId: hex(crypto.getRandomValues(new Uint8Array(8))),
     parentSpanId: parent.span,
     name: `${request.method} ${path}`,
     kind: 2,
-    startTimeUnixNano: nanos(startMs),
-    endTimeUnixNano: nanos(endMs),
+    ...spanBounds(startMs, endMs),
     attributes: [
       otlpAttribute("http.request.method", request.method),
       otlpAttribute("url.path", path),
       ...(response ? [otlpAttribute("http.response.status_code", response.status)] : []),
-      ...(Number.isFinite(size) ? [otlpAttribute("http.response.body.size", size)] : []),
-      ...Object.entries(notes).map(([key, value]) => otlpAttribute(key, value)),
+      ...(Number.isSafeInteger(size) && size >= 0 ? [otlpAttribute("http.response.body.size", size)] : []),
+      ...otlpAttributes(notes),
     ],
     status: { code: !response || response.status >= 500 ? 2 : 1 },
   });
@@ -478,9 +509,8 @@ export async function recordRootSpan(env: Env, name: string, startMs: number, en
     spanId: hex(crypto.getRandomValues(new Uint8Array(8))),
     name,
     kind,
-    startTimeUnixNano: nanos(startMs),
-    endTimeUnixNano: nanos(endMs),
-    attributes: Object.entries(attributes).map(([key, value]) => otlpAttribute(key, value)),
+    ...spanBounds(startMs, endMs),
+    attributes: otlpAttributes(attributes),
     status: { code: failed ? 2 : 1 },
   });
 }
