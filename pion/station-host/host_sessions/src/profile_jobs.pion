@@ -165,9 +165,9 @@ fn run_pool_hosts_job(share : Option[host_upkeep::ShareHandle], make_msg : (host
 fn run_move_profile_job(share : Option[host_upkeep::ShareHandle], id : String, to : String, ws : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[String, (Int, String)] {
   match share {
     Some(sh) => {
-      let reply : Channel[Result[(String,String),String]] = Channel::new(1)
+      let reply : host_runtime::WaitChan[Result[(String,String),String]] = host_runtime::WaitChan::new(1)
       if host_runtime::cancelled(stop) || !sh.send(host_upkeep::ShareMsg::MoveHost(id,to,ws,reply,"")) { return Err((409, "station is stopping")) }
-      match host_runtime::wait_unless(reply, stop) {
+      match reply.recv_unless(stop) {
         Got(Ok((there,_))) => Ok(there)
         Got(Err(e)) => Err((409, e))
         _ => Err((503, STOPPING_UNSURE))
@@ -179,8 +179,8 @@ fn run_move_profile_job(share : Option[host_upkeep::ShareHandle], id : String, t
 
 // What the share actor says of a borrowed account's host. None: the station stopped first, which is no word of the host's
 // (one told as its failure would be kept as the account's).
-fn share_said(reply : Channel[Result[String,String]], stop : host_runtime::CancelToken) -> Option[Result[String,String]] {
-  match host_runtime::wait_unless(reply, stop) { Got(r) => Some(r); _ => None }
+fn share_said(reply : host_runtime::WaitChan[Result[String,String]], stop : host_runtime::CancelToken) -> Option[Result[String,String]] {
+  match reply.recv_unless(stop) { Got(r) => Some(r); _ => None }
 }
 
 fn ProfileJob::told(self : ProfileJob, done : ProfileDone) -> Unit {
@@ -331,7 +331,7 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
       }
       let got : Result[String,String] = match self.share {
         Some(sh) => {
-          let reply : Channel[Result[String,String]] = Channel::new(1)
+          let reply : host_runtime::WaitChan[Result[String,String]] = host_runtime::WaitChan::new(1)
           if sh.send(host_upkeep::ShareMsg::Status(id,recheck,restricted,reply)) {
             match share_said(reply,host_runtime::CancelToken::any(self.stop,leaving)) { Some(r) => r; None => return }
           } else { return }

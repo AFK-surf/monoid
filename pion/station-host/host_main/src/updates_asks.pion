@@ -171,7 +171,7 @@ fn Updates::cancel_runtime(self : Updates, w : World, id : String, words : host_
 
 /// `update`: one updated (or a runtime installed), or the station put back to an earlier release; answered once it
 /// started (the station's once its installer's plan was made).
-fn Updates::update(self : Updates, w : World, s : Scope, id : String, to : Option[String], words : host_upkeep::Words, reply : Channel[Result[Unit, (Int, String, Option[String])]]) -> Unit {
+fn Updates::update(self : Updates, w : World, s : Scope, id : String, to : Option[String], words : host_upkeep::Words, reply : host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]) -> Unit {
   let refuse = fn(key : String, args : Array[(String, String)]) -> Unit { let _ = reply.send(Err((400, words.tr(key, args), None))) }
   if !self.kinds.contains(id) { return refuse("station.updates.noSuchItem", [("id", id)]) }
   if to is Some(_) && id != "station" { return refuse("station.updates.backStationOnly", []) }

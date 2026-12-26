@@ -106,7 +106,7 @@ fn rn_fill(owner : TurnOwner) -> Running {
 // s1's own try came due, its account full by its lender's own count: a place is asked for there.
 fn rn_placed(db : sql_db::Db, owner : TurnOwner) -> Unit {
   let _ = owner.waiting.remove("s1")
-  owner.borrow.slot_asking.set("s1", (BPR_PROFILE, Channel::new(1)))
+  owner.borrow.slot_asking.set("s1", (BPR_PROFILE, host_runtime::WaitChan::new(1)))
   keep_auto(owner, "s1", BPR_PROFILE, WaitingWake(ma_row(db, "SELECT * FROM turns WHERE id='t-s1'"), 30L))
 }
 
@@ -597,7 +597,7 @@ test "retry now: what a turn given up on left takes the place of no turn that go
         jno_must_run(db, "UPDATE turns SET detail='limit: spent',declared=NULL WHERE id='t-s1'", [])
         abandon_waiting(owner, "s1")
         rn_other_account(db, owner)
-        owner.borrow.slot_asking.set("s1", (BPR_PROFILE, Channel::new(1)))
+        owner.borrow.slot_asking.set("s1", (BPR_PROFILE, host_runtime::WaitChan::new(1)))
         debug_assert(reassign_session(w, s, engine, db, owner, "s1", rn_notice(db)).is_ok() && fo_session_profile(db, "s1") == "alt" && !rn_place(owner), at + ": moved, no place asked for where it was")
       }
       rn_took_up(w, s, engine, db, owner, told, read, at)

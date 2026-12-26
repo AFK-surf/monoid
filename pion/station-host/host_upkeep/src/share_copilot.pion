@@ -381,7 +381,7 @@ fn Sharing::copilot_exchanged(self : Sharing, w : Option[World], identity : Stri
   }
 }
 
-fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id : String, rejected : String, reply : Channel[Result[CopilotLease, String]]) -> Unit {
+fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id : String, rejected : String, reply : host_runtime::WaitChan[Result[CopilotLease, String]]) -> Unit {
   let (p, host, share_id) = match borrowed_of(w, self.data, profile_id) {
     Some(b) if jstr(b.0, "runtime") == "copilot" => b
     _ => { let _ = reply.send(Err("No borrowed Copilot subscription")); self.wake_sessions(); return }
@@ -436,7 +436,7 @@ fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id :
   self.ask(host, ws, req, CopilotLeaseAsked(share_id, host, pgen, lease_gen, reply))
 }
 
-fn Sharing::copilot_lease_answered(self : Sharing, w : Option[World], share_id : String, pgen : Int, lease_gen : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, reply : Channel[Result[CopilotLease, String]]) -> Unit {
+fn Sharing::copilot_lease_answered(self : Sharing, w : Option[World], share_id : String, pgen : Int, lease_gen : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, reply : host_runtime::WaitChan[Result[CopilotLease, String]]) -> Unit {
   if self.pool_c.pool_gen.get(share_id).unwrap_or(0) != pgen || self.borrowed_copilot.gen_of(share_id) != lease_gen {
     let _ = reply.send(Err("The shared Copilot subscription is no longer available"))
     self.wake_sessions()

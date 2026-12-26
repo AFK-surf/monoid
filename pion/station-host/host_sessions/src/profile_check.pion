@@ -819,11 +819,11 @@ fn check_profile_checked(
     let bridge_path = copilot_bridge_path(w, data, assets)
     let lend_opt : Option[(station_drivers::Profile, Option[String]) -> Result[CopilotLease, String]] = match share {
       Some(sh) => Some(fn(p : station_drivers::Profile, rejected : Option[String]) -> Result[CopilotLease, String] {
-        let ch : Channel[Result[host_upkeep::CopilotLease, String]] = Channel::new(1)
+        let ch : host_runtime::WaitChan[Result[host_upkeep::CopilotLease, String]] = host_runtime::WaitChan::new(1)
         if !sh.send(host_upkeep::ShareMsg::CopilotLease(p.id, rejected.unwrap_or(""), ch)) {
           return Err("station stopping")
         }
-        match (match host_runtime::wait_unless(ch, stop) { Got(r) => r; _ => Err("station stopping") }) {
+        match (match ch.recv_unless(stop) { Got(r) => r; _ => Err("station stopping") }) {
           Ok(l) => Ok(CopilotLease::{ token: l.token, api: l.api })
           Err(e) => Err(e)
         }

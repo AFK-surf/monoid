@@ -103,7 +103,7 @@ fn MoveHandle::heard_told(self : MoveHandle, req : host_mesh::PeerRequest) -> Un
 // for TOLD_SILENT_MS (`step_waited`). `file` asks it instead where the request goes with a file's bytes, sent whole again
 // with each ask.
 fn MoveHandle::ask_step(self : MoveHandle, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, peer : String, request : base_codec::Json, told : String, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(), file~ : Option[(host_mesh::PlaneInbox, host_runtime::CancelToken) -> Result[base_codec::Json,(String, Bool)]] = None, silent_ms~ : Int64 = TOLD_SILENT_MS) -> Result[base_codec::Json,String] {
-  let ch : Channel[String] = Channel::new(16)
+  let ch : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(16)
   let at = step_at(peer,told)
   self.waiting.with_lock(fn(m) {
     m.set(at,ch)

@@ -40,12 +40,12 @@ pub enum ShareMsg {
   Unlend(String,String,Bool,Bool,Channel[Bool])
   // A profile's host moved to a station (`share_take.pion`): the profile, the station, the workspace the move is of;
   // told its id there and its share.
-  MoveHost(String,String,String,Channel[Result[(String,String),String]],String)
+  MoveHost(String,String,String,host_runtime::WaitChan[Result[(String,String),String]],String)
   Changed
   // A copy's check and allowance asked of its host (`share.status`, share_status.pion): profile, recheck, restricted, reply.
-  Status(String,Bool,String,Channel[Result[String,String]])
+  Status(String,Bool,String,host_runtime::WaitChan[Result[String,String]])
   // Copy `profile`'s Gemini Team account tried now by its host, as a person asks (share_team_limits.pion).
-  TeamTry(String,Channel[Result[String,String]])
+  TeamTry(String,host_runtime::WaitChan[Result[String,String]])
   // A profile of this station's own whose copies are to ask again what its host knows of its account.
   StatusUpdated(String)
   // Where the sessions actor takes the copies placed anew (local id and host status), woken as `Sessions` says.
@@ -53,10 +53,10 @@ pub enum ShareMsg {
   // Where the sessions actor takes async share events (not_lent, host recovery, incoming host share.status).
   Events(ShareEventQueue)
   // Borrowed Copilot API credential lease (`share.copilotLease`): profile id, rejected token, reply.
-  CopilotLease(String,String,Channel[Result[CopilotLease,String]])
+  CopilotLease(String,String,host_runtime::WaitChan[Result[CopilotLease,String]])
   // Cross-station concurrency slot claim (`share.slotClaim`): profile id, session key, force, reply (JSON text).
   // (the last: the model group it is for, where this station knows of a Team account's limit, share_team_limits.pion)
-  SlotClaim(String,String,String,Bool,Channel[Result[String,String]],String)
+  SlotClaim(String,String,String,Bool,host_runtime::WaitChan[Result[String,String]],String)
   Team(TeamLimits)
   // Cross-station concurrency slot release (`share.slotRelease`): session key.
   SlotRelease(String)
@@ -150,12 +150,12 @@ enum Asked {
   BorrowPolicy(String,String,String,base_codec::Json,Bool,Bool,Channel[Result[LentShare,String]],Option[base_codec::Json])
   // A profile handed to a station to host, its `share.take` asked (`share_take.pion`).
   TakeAsked(HostMove)
-  TakePolicyDescribed(String,String,String,Channel[Result[(String,String),String]],String)
+  TakePolicyDescribed(String,String,String,host_runtime::WaitChan[Result[(String,String),String]],String)
   // A station told where a share that moved went (`share.changed` `host`): the share, the station.
   MovedTold(String,String)
   // A copy's check and allowance asked of its host (`share.status`): (host, reply).
-  Status(String,Channel[Result[String,String]])
-  CopilotLeaseAsked(String,String,Int,Int64,Channel[Result[CopilotLease,String]])
+  Status(String,host_runtime::WaitChan[Result[String,String]])
+  CopilotLeaseAsked(String,String,Int,Int64,host_runtime::WaitChan[Result[CopilotLease,String]])
   CopilotInvalidated
   SlotPushed(String,String)
   SlotClaimed(Int64)

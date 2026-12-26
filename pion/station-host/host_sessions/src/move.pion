@@ -53,10 +53,10 @@ pub enum MoveTurn {
   // whether one goes ahead without it (`arriveStopped`), optional completion channel for remote `move.tool`,
   // history gating (`askHistory`, `history`: "" | "with" | "without"), whether a chat in a turn is waited for (`wait`),
   // and whether the one chat goes light (`files`: "without", move_zero_file.pion).
-  Go(String,String,String,String,String,String,Bool,Bool,Option[Channel[String]],Bool,String,Bool,Bool,ImmArray[String])
+  Go(String,String,String,String,String,String,Bool,Bool,Option[host_runtime::WaitChan[String]],Bool,String,Bool,Bool,ImmArray[String])
   // Ask a station to hand an item back: it, what it is called, the workspace, the module, the item id, who asked,
   // withNeeds, optional completion channel, and history gating (`askHistory`, `history`).
-  Back(String,String,String,String,String,String,Bool,Option[Channel[String]],Bool,String)
+  Back(String,String,String,String,String,String,Bool,Option[host_runtime::WaitChan[String]],Bool,String)
   // Another station asking this one to hand a chat back to it.
   Asked(host_mesh::PeerRequest)
   // What the peers' thread left to look at (`pending`): chats shown here, logins a borrower is done with.
@@ -72,7 +72,7 @@ pub struct MoveHandle {
   // The share actor, which lends a login for a move (none: nothing is lent).
   share : Option[host_upkeep::ShareHandle]
   // The told steps a turn here waits on, by station and key (`move_told.pion`).
-  waiting : Mutex[Map[String,Channel[String]]]
+  waiting : Mutex[Map[String,host_runtime::WaitChan[String]]]
   // What the peers' thread leaves the turns' thread to look at, each once however often told (`note`): `home:<key>`, a
   // chat shown here (move/station.ts `shown`); `unused:<station>\n<share>`, a login a borrower is done with (its
   // workspace); and "nudged" while a `Pending` is on its way, so that the peers' thread never fills the turns' queue.
@@ -689,12 +689,12 @@ fn MoveHandle::tool_in(self : MoveHandle, w : World, lang : host_upkeep::Words, 
     let fields : Array[(String,base_codec::Json)] = [(if action == "back" { "from" } else { "to" },base_codec::json_str(to)),("module",base_codec::json_str(mod_name)),("item",base_codec::json_str(field(args,"item"))),("withNeeds",base_codec::json_get(args,"withNeeds").unwrap_or(base_codec::json_bool(false))),("arriveStopped",base_codec::json_get(args,"arriveStopped").unwrap_or(base_codec::json_bool(false))),("wait",base_codec::json_bool(wait_busy)),("askHistory",base_codec::json_bool(true))]
     if hist == "with" || hist == "without" { fields.push(("history",base_codec::json_str(hist))) }
     if light { fields.push(("files",base_codec::json_str("without"))) }
-    let done_ch : Option[Channel[String]] = if wait_outcome { Some(Channel::new(1)) } else { None }
+    let done_ch : Option[host_runtime::WaitChan[String]] = if wait_outcome { Some(host_runtime::WaitChan::new(1)) } else { None }
     let r = self.begin(w,data,lang,plane,ws,action == "back",base_codec::json_stringify(base_codec::json_obj(fields)),actor_by,wait_done=done_ch,tried=tried)
     if r.status != 202 { return match base_codec::json_parse(r.body) { Ok(j) => Err(field(j,"error")); Err(_) => Err(r.body) } }
     match done_ch {
       Some(ch) => {
-        let last_raw = match host_runtime::wait_unless(ch,self.told_to_leave()) { Got(s) => s; _ => return Err(move_words(lang,"station.move.why.stopping",[])) }
+        let last_raw = match ch.recv_unless(self.told_to_leave()) { Got(s) => s; _ => return Err(move_words(lang,"station.move.why.stopping",[])) }
         let last = match base_codec::json_parse(last_raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
         let outcome = move_tool_outcome(last)
         let verb = if action == "back" { "back here from" } else { "moved to" }
@@ -807,7 +807,7 @@ fn MoveHandle::page_of(self : MoveHandle, w : World, lang : host_upkeep::Words, 
 }
 
 // A turn asked by a person (routes.ts `start`): checked, begun, answered 202 at once.
-fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, asked : String, back : Bool, body : String, by : String, wait_done : Option[Channel[String]] = None, tried~ : AtomicInt = AtomicInt::new(0)) -> host_http::Reply {
+fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, asked : String, back : Bool, body : String, by : String, wait_done : Option[host_runtime::WaitChan[String]] = None, tried~ : AtomicInt = AtomicInt::new(0)) -> host_http::Reply {
   if !self.move_is_on() { return move_error(409,move_words(lang,"station.move.off",[])) }
   let b = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return move_error(400,"the body is JSON: {to, module, item} (POST /move/back: {from, …})") }
   let own = plane_answer(plane,false,"")
@@ -906,7 +906,7 @@ fn resumed_named(arrived : Array[String], ready : Array[String]) -> Array[base_c
 }
 fn named_item(module : String, id : String) -> base_codec::Json { base_codec::json_str((if module == "" { "chats" } else { module }) + " " + id) }
 
-fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, how : String, station : String, by : String, asked : String, done : Array[base_codec::Json], failed : base_codec::Json, lent : Array[String], wait_done : Option[Channel[String]] = None, asked_module : String = "chats", stopped : Array[base_codec::Json] = [], resumed : Array[base_codec::Json] = [], failures : Array[base_codec::Json] = [], refused : Array[base_codec::Json] = [], notes~ : Array[base_codec::Json] = []) -> Unit {
+fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, how : String, station : String, by : String, asked : String, done : Array[base_codec::Json], failed : base_codec::Json, lent : Array[String], wait_done : Option[host_runtime::WaitChan[String]] = None, asked_module : String = "chats", stopped : Array[base_codec::Json] = [], resumed : Array[base_codec::Json] = [], failures : Array[base_codec::Json] = [], refused : Array[base_codec::Json] = [], notes~ : Array[base_codec::Json] = []) -> Unit {
   let fields : Array[(String,base_codec::Json)] = [
     ("at",base_codec::json_int64(clock_now_ms(w))),("by",base_codec::json_str(by)),("how",base_codec::json_str(how)),("station",base_codec::json_str(station)),
     ("ws",base_codec::json_str(ws)),("done",base_codec::json_arr(done)),("refused",base_codec::json_arr(refused)),("stopped",base_codec::json_arr(stopped)),("resumed",base_codec::json_arr(resumed)),("failures",base_codec::json_arr(failures)),("failed",failed),

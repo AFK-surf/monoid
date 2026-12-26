@@ -350,7 +350,7 @@ fn MoveHandle::run_light_go(
   ws : String,
   item : String,
   by : String,
-  wait_done : Option[Channel[String]],
+  wait_done : Option[host_runtime::WaitChan[String]],
   wait_busy : Bool,
 ) -> Unit {
   let _ = chat_failures_clear(data, ws, item)

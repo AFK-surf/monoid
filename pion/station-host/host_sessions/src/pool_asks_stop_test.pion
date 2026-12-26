@@ -104,7 +104,7 @@ test "pool-asks-stop: a change of the updates they do not answer ends as the sta
   let dir = csl_dir("pool-asks-updates")
   let door = host_upkeep::UpdatesDoor::new()
   let inbox = host_mesh::PlaneInbox::new()
-  let held : Array[Channel[Result[Unit, (Int, String, Option[String])]]] = []
+  let held : Array[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]] = []
   let job = OpsAsked(OpsJob::{
     ask: move_ask(inbox, 7L, "/updates/station"), data: dir, names: [], stop: host_runtime::CancelToken::new(),
     work: UpdatesAsked(door, "/updates/station", pas_box()),

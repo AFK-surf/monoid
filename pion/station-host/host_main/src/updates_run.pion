@@ -264,7 +264,7 @@ fn Updates::consume_forget_shell(self : Updates, runtimes : Bool, manual : Bool)
 
 /// `check`: what is out read again (`station`) and the runtimes' versions (`runtimes`), once at a time; asked
 /// meanwhile with the station's, once more after it (`begin_check`). `reply` is told once it ended.
-fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes : Bool, reply : Option[Channel[Result[Unit, (Int, String, Option[String])]]], manual~ : Bool = true) -> Unit {
+fn Updates::check(self : Updates, w : World, s : Scope, station : Bool, runtimes : Bool, reply : Option[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]], manual~ : Bool = true) -> Unit {
   let runtimes = runtimes && !self.station_only
   match self.begin_check(station, runtimes) {
     Answered => { match reply { Some(r) => { let _ = r.send(Ok(())) }; None => () }; return }
@@ -454,7 +454,7 @@ fn Updates::worked(self : Updates, w : World, s : Scope, work : Work) -> Unit {
 
 // A check asked again after the one before (its waiters already kept).
 fn Updates::check_waiting(self : Updates, w : World, s : Scope, runtimes : Bool) -> Unit {
-  let waiting : Array[Channel[Result[Unit, (Int, String, Option[String])]]] = []
+  let waiting : Array[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]] = []
   for r in self.waiters { waiting.push(r) }
   self.waiters.clear()
   self.check(w, s, true, runtimes, None)

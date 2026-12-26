@@ -412,9 +412,9 @@ fn run_get_resources(w : World, stop : host_runtime::CancelToken, data : String,
   }
   let shot = match watch {
     Some(h) if station_sys::os_name() != "win32" => {
-      let ch : Channel[host_http::Reply] = Channel::new(1)
-      h.want(host_http::Pending::waiting(ch))
-      match host_runtime::wait_until(ch, stop, 30000L) {
+      let ch : host_runtime::WaitChan[host_http::Reply] = host_runtime::WaitChan::new(1)
+      h.want(host_http::Pending::waiting_cancel(ch))
+      match ch.recv_until(stop, 30000L) {
         Got(r) if r.status == 200 => match base_codec::json_parse(r.body) { Ok(j) => j; Err(_) => default_resources_snapshot() }
         Stopped => { let r = stopping_refusal(false); ask.answer(r.status, "application/json", r.body); return }
         _ => default_resources_snapshot()

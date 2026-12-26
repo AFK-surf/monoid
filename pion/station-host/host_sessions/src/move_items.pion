@@ -25,10 +25,10 @@ let TOLD_EVERY_MS : Int64 = 5000L
 let STEPS_ENDED_MOST : Int = 256
 
 // Waiters for async `move.repo.made` callbacks when a peer's `move.repo.make` returns `{ cloning: true }`.
-let REPO_MADE_WAITERS : Mutex[Map[String, Channel[Result[Unit, String]]]] = Mutex::new(Map::new())
+let REPO_MADE_WAITERS : Mutex[Map[String, host_runtime::WaitChan[Result[Unit, String]]]] = Mutex::new(Map::new())
 
-fn repo_made_register(url : String) -> Channel[Result[Unit, String]] {
-  let ch : Channel[Result[Unit, String]] = Channel::new(1)
+fn repo_made_register(url : String) -> host_runtime::WaitChan[Result[Unit, String]] {
+  let ch : host_runtime::WaitChan[Result[Unit, String]] = host_runtime::WaitChan::new(1)
   REPO_MADE_WAITERS.with_lock(fn(m) {
     m.set(url, ch)
   })
@@ -56,7 +56,7 @@ fn repo_made_notify(url : String, err : String) -> Unit {
 // Every clone waited for let go of: this move, or this station, stops.
 fn repo_made_stopped() -> Unit {
   let waiting = REPO_MADE_WAITERS.with_lock(fn(m) {
-    let waiting : Array[Channel[Result[Unit, String]]] = []
+    let waiting : Array[host_runtime::WaitChan[Result[Unit, String]]] = []
     for url in m.keys() { match m.get(url) { Some(ch) => waiting.push(ch); None => () } }
     waiting
   })
