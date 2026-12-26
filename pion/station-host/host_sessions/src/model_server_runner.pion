@@ -302,7 +302,7 @@ fn SupHandle::mark_gone(self : SupHandle) -> Unit {
 fn SupHandle::alive(self : SupHandle) -> ProcessAlive {
   match self.deps {
     Runner(info, _) => {
-      if station_sys::proc_kill_is_esrch(station_sys::proc_kill(info.pgid, station_sys::SIG_PROBE, true)) {
+      if host_upkeep::process_over(info.pgid, group=true) {
         return ProcessAlive::No
       }
       same_start(station_sys::proc_start_time_ms(info.pgid), info.started_at)
@@ -591,7 +591,7 @@ fn list_live_model_runners(data : String) -> Array[ModelRunnerInfo] {
     let doc = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => continue }
     match parse_model_runner_info(doc) {
       Some(info) => {
-        if !station_sys::proc_kill_is_esrch(station_sys::proc_kill(info.runner_pid, station_sys::SIG_PROBE, false)) {
+        if !host_upkeep::process_over(info.runner_pid) {
           out.push(info)
         }
       }
