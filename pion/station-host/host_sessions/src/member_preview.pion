@@ -357,12 +357,29 @@ fn run_member_preview(
     }
     None => ()
   }
-  let parts : Array[Bytes] = []
   let mut rx_len = 0
   let mut held = Bytes::new(0)
   let mut head : Option[(http1::Response, Int)] = None
-  while head is None && rx_len < MEMBER_PREVIEW_HEAD_MOST {
+  while head is None {
     if host_runtime::cancelled(slot.cancel) { break }
+    match http1::parse_response(held) {
+      Ok(http1::ParseStatus::Complete(r, used)) => {
+        if r.status >= 100 && r.status < 200 && r.status != 101 {
+          held = station_common::bytes_slice(held, used, held.length())
+          continue
+        }
+        head = Some((r, used))
+        break
+      }
+      Ok(http1::ParseStatus::Partial) => ()
+      Err(e) => {
+        host_native::sock_close(conn)
+        if cfd >= 0 { host_runtime::unsubscribe(w, slot.cancel, cfd) }
+        if !host_runtime::cancelled(slot.cancel) { send_502(http1::http_error_string(e)) }
+        return
+      }
+    }
+    if rx_len >= MEMBER_PREVIEW_HEAD_MOST { break }
     let piece = match host_native::sock_read(conn, cfd, MEMBER_PREVIEW_HEAD_TIMEOUT_MS) {
       Ok(b) => b
       Err(e) => {
@@ -378,19 +395,8 @@ fn run_member_preview(
       if !host_runtime::cancelled(slot.cancel) { send_502("connection closed") }
       return
     }
-    parts.push(piece)
     rx_len += piece.length()
-    held = station_common::bytes_concat_all(parts)
-    match http1::parse_response(held) {
-      Ok(http1::ParseStatus::Complete(r, used)) => head = Some((r, used))
-      Ok(http1::ParseStatus::Partial) => ()
-      Err(e) => {
-        host_native::sock_close(conn)
-        if cfd >= 0 { host_runtime::unsubscribe(w, slot.cancel, cfd) }
-        if !host_runtime::cancelled(slot.cancel) { send_502(http1::http_error_string(e)) }
-        return
-      }
-    }
+    held = if held.length() == 0 { piece } else { station_common::bytes_concat_all([held, piece]) }
   }
   let (res, used) = match head {
     Some(h) => h

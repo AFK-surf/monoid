@@ -1,5 +1,8 @@
 import "base_codec"
+import "host_mesh"
+import "host_runtime"
 import "http1"
+import "station_sys"
 
 test "member_preview: target parsing, location rewrite, and header filtering/joining" {
   debug_assert(member_preview_target("/preview/3000/api/x") == Some((3000, "/api/x")), "port + path")
@@ -52,4 +55,78 @@ test "match_close_card_option: optionId wins over label, wrong id fails, legacy 
   let legacy = parse("{\"type\":\"options\",\"options\":[{\"label\":\"Yes\",\"action\":\"close\"},{\"label\":\"Later\",\"id\":\"later\",\"action\":\"reply\"}]}")
   debug_assert(match_close_card_option(legacy, "Yes", Some("later")) == Some(("Yes", None)), "legacy card uses label when only reply has id")
   debug_assert(match_close_card_option(legacy, "Later", Some("later")).is_none(), "non-closing option rejected")
+}
+
+fn mp_drain_stream(inbox : host_mesh::PlaneInbox, tok : Int64) -> (Int, String, String, Bool) {
+  let mut status = 0
+  let mut headers = ""
+  let body = StringBuilder()
+  let mut ended = false
+  while true {
+    match inbox.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Streamed(t, st, hdrs, first, _))) if t == tok => {
+        status = st
+        headers = hdrs
+        if first != "" { body.write_string(first) }
+      }
+      Ok(Some(host_mesh::PlaneMessage::More(t, text, done))) if t == tok => {
+        if text != "" { body.write_string(text) }
+        if done { ended = true }
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  (status, headers, body.to_string(), ended)
+}
+
+test "member_preview skips interim 1xx responses before streaming final head and body" (w : World) {
+  station_sys::set_world(w)
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "loopback listener")
+  let port = tcp_local_port(w, lfd)
+  let mut r1 = (0, "", "", false)
+  let mut r2 = (0, "", "", false)
+
+  scope(w, fn(s) {
+    spawn(s, fn(w2 : World) -> Unit {
+      for i in 0..<2 {
+        let up_fd = tcp_accept(w2, lfd)
+        if up_fd < 0 { return }
+        let _ = tcp_read(w2, up_fd, 4096)
+        if i == 0 {
+          let payload =
+          "HTTP/1.1 103 Early Hints\r\nLink: </app.js>; rel=preload\r\n\r\n" +
+          "HTTP/1.1 302 Found\r\nX-Frame-Options: DENY\r\nLocation: http://localhost:" +
+          port.to_string() + "/done\r\nContent-Length: 2\r\n\r\nok"
+          let _ = tcp_write(w2, up_fd, payload)
+        } else {
+          let _ = tcp_write(w2, up_fd, "HTTP/1.1 100 Continue\r\n\r\n")
+          let _ = tcp_write(w2, up_fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+        }
+        let _ = tcp_close(w2, up_fd)
+      }
+    })
+
+    let viewer = viewer_of("w1", true, "member")
+    let inbox1 = host_mesh::PlaneInbox::new()
+    let ask1 = host_mesh::MemberAsk::new(viewer, "GET", "/preview/" + port.to_string() + "/first", "{}", "", 11L, inbox1)
+    let slot1 = PreviewSlot::{ cancel: host_runtime::CancelToken::new(), ready: Channel::new(1) }
+    run_member_preview(w, "", ask1, port, "/first", slot1)
+    r1 = mp_drain_stream(inbox1, 11L)
+
+    let inbox2 = host_mesh::PlaneInbox::new()
+    let ask2 = host_mesh::MemberAsk::new(viewer, "GET", "/preview/" + port.to_string() + "/second", "{}", "", 12L, inbox2)
+    let slot2 = PreviewSlot::{ cancel: host_runtime::CancelToken::new(), ready: Channel::new(1) }
+    run_member_preview(w, "", ask2, port, "/second", slot2)
+    r2 = mp_drain_stream(inbox2, 12L)
+  })
+  let _ = tcp_close(w, lfd)
+
+  debug_assert(r1.0 == 302, "coalesced 103 skipped to 302, got status=" + r1.0.to_string() + " body=" + r1.2)
+  debug_assert(r1.1.contains("\"/done\"") && !r1.1.contains("x-frame-options"), "final headers filtered/rewritten: " + r1.1)
+  debug_assert(r1.2 == "ok" && r1.3, "final body and EOF streamed cleanly, got: " + r1.2)
+
+  debug_assert(r2.0 == 200, "100 Continue skipped to 200, got status=" + r2.0.to_string() + " body=" + r2.2)
+  debug_assert(r2.2 == "hello" && r2.3, "chunked final body decoded cleanly, got: " + r2.2)
 }

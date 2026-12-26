@@ -305,18 +305,25 @@ fn proxy_one_cancellable(
     return
   }
 
-  // Read upstream response head up to \r\n\r\n
-  let head_chunks : Array[Bytes] = []
+  // Read upstream response head up to \r\n\r\n, skipping interim 1xx heads (100 Continue, 103 Early Hints).
   let mut rx_len = 0
   let mut split = -1
   let mut rx = Bytes::new(0)
-  while split < 0 && rx_len < 65536 {
+  while true {
+    split = find_header_end(rx)
+    if split >= 0 {
+      let status = preview_ws_parse_status(rx.slice(0, split).to_string())
+      if status >= 100 && status < 200 && status != 101 {
+        rx = rx.slice(split + 4, rx.length())
+        continue
+      }
+      break
+    }
+    if rx_len >= 65536 { break }
     match read_chunk_fd(up, 16384, cfd, 30000) {
       Got(chunk) => {
-        head_chunks.push(chunk)
         rx_len += chunk.length()
-        rx = station_common::bytes_concat_all(head_chunks)
-        split = find_header_end(rx)
+        rx = if rx.length() == 0 { chunk } else { station_common::bytes_concat_all([rx, chunk]) }
       }
       Cancelled => {
         tcp_close(w, up)
