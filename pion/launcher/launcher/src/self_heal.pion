@@ -174,7 +174,7 @@ fn heal_lang(config : json::JsonValue) -> String {
 fn heal_build(version : String) -> String {
   if !version.starts_with("0.1.") { return "" }
   let n = whole(version.slice(4, version.length()))
-  if n < 0 { "" } else { n.to_string() }
+  if n <= 0 { "" } else { n.to_string() }
 }
 
 fn current_build(file : String, record : json::JsonValue) -> String {
@@ -190,14 +190,16 @@ fn bad_builds(record : json::JsonValue) -> String {
   if b == "" || a == b { a } else { a + "," + b }
 }
 
-// station-plan checks quarantine before equality. The build floor already
-// excludes the current release, so let it report up_to_date for that build.
+// station-plan checks quarantine before equality and requires positive
+// --bad-builds entries. The build floor already excludes the current release,
+// so let it report up_to_date for that build.
 fn plan_bad_builds(csv : String, current : String) -> String {
   let mut result = ""
   for build in csv.split(",") {
-    if build != "" && whole(build) != whole(current) {
+    let n = whole(build)
+    if n > 0 && n != whole(current) {
       if result != "" { result = result + "," }
-      result = result + build
+      result = result + n.to_string()
     }
   }
   result
