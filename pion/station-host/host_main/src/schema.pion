@@ -349,6 +349,8 @@ fn open_schema_db_detail(
             return Err("open " + e.message)
           }
         }
+        // Upgraded in place here when unlocked, and retried inside `station_store::cloud_restore_rows`
+        // before the first restore write if a hot handover held the write lock at startup.
         match station_store::ensure_open_proposals_triggers(db) {
           Ok(_) => ()
           Err(e) =>

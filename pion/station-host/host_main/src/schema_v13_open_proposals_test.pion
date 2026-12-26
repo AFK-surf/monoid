@@ -96,12 +96,13 @@ test "v13-open-proposals: cloud_restore_rows never resurrects resolved inline pr
   debug_assert(open_count == 1L, "unresolved proposal n=2 must be restored into open_proposals")
 }
 
-test "v13-open-proposals: open_schema_db upgrades existing v2 trigger, purges zombie rows, skips DDL on reopen, and never blocks hot handover" (w : World) {
+test "v13-open-proposals: open_schema_db upgrades existing v2 trigger, purges zombie rows without orphan sidecars, skips DDL on reopen, and cloud_restore_rows retries skipped hot-handover upgrade" (w : World) {
   station_sys::set_world(w)
   let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
   let t0 = 1795860000000L
+  let p_evicted = "{\"status\":\"pending\",\"proposer\":\"chat:s1\",\"name\":\"prop-evicted-sidecar\"}"
 
-  // Case 1: existing v2 DB with old unguarded trigger and an already-resurrected zombie open_proposals row.
+  // Case 1: existing v2 DB with old unguarded trigger, a zombie open_proposals row, and an evicted entry_proposals sidecar.
   let path1 = station_sys::tmpdir() + "/sf-v13-op-upgrade-" + ts + ".sqlite"
   v13op_cleanup(path1)
   debug_assert(open_schema_db(path1, t0).is_ok(), "create baseline db")
@@ -109,6 +110,17 @@ test "v13-open-proposals: open_schema_db upgrades existing v2 trigger, purges zo
   debug_assert(seed.exec(V13OP_OLD_ENTRIES_AI).is_ok(), "downgrade trigger to v2")
   let tid = 202L
   let (p1, _p2) = v13op_seed_thread_and_entries(seed, tid, t0)
+  // Seed an evicted entry whose entry_proposals sidecar remains while its entries + open_proposals rows were evicted.
+  debug_assert(
+    seed.run("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (?1, 4, 'message', 'agent', 'agent:a1', 'evicted-sidecar', ?2)", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0 + 4L)]).is_ok(),
+    "insert sidecar entry before evict",
+  )
+  debug_assert(
+    seed.run("INSERT INTO entry_proposals (thread, n, proposal) VALUES (?1, 4, ?2)", [sql_db::int64_to_json(tid), base_codec::json_str(p_evicted)]).is_ok(),
+    "insert sidecar proposal",
+  )
+  debug_assert(seed.run("DELETE FROM entries WHERE thread = ?1 AND n = 4", [sql_db::int64_to_json(tid)]).is_ok(), "evict sidecar entry")
+  debug_assert(v13op_count(seed, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 4", [sql_db::int64_to_json(tid)]) == 0L, "evicted sidecar removed from open_proposals")
   // Simulate prior buggy cloud restore leaving a zombie row for resolved n=1.
   debug_assert(seed.run("INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) VALUES (?1, 'chat:s1', 'prop-resolved', 1)", [sql_db::int64_to_json(tid)]).is_ok(), "seed zombie row")
   debug_assert(v13op_count(seed, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 1", [sql_db::int64_to_json(tid)]) == 1L, "zombie row present before upgrade")
@@ -120,6 +132,9 @@ test "v13-open-proposals: open_schema_db upgrades existing v2 trigger, purges zo
   debug_assert(zombie_after == 0L, "upgrade must purge already-resurrected resolved proposal rows")
   let still_open = v13op_count(db1, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 2", [sql_db::int64_to_json(tid)])
   debug_assert(still_open == 1L, "upgrade must preserve genuinely open proposal n=2")
+  let orphan_sidecar = v13op_count(db1, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 4", [sql_db::int64_to_json(tid)])
+  debug_assert(orphan_sidecar == 0L, "v2->v3 upgrade must not re-insert evicted entry_proposals sidecars into open_proposals")
+  debug_assert(v13op_count(db1, "SELECT COUNT(*) AS c FROM _project_index_meta WHERE key IN ('open_proposals_v2', 'open_proposals_v3') AND val = '1'", []) == 2L, "both v2 and v3 markers recorded")
   // Evict and restore resolved n=1 -> must stay out of open_proposals.
   debug_assert(db1.run("DELETE FROM entries WHERE thread = ?1 AND n = 1", [sql_db::int64_to_json(tid)]).is_ok(), "evict n=1")
   match station_store::cloud_restore_rows(db1, [tid], [("entries", v13op_entry_row(tid, 1L, p1, t0 + 1L))]) {
@@ -141,23 +156,51 @@ test "v13-open-proposals: open_schema_db upgrades existing v2 trigger, purges zo
   }
   v13op_cleanup(path1)
 
-  // Case 2: hot handover write lock held during open -> never blocks/fails, upgrades once unlocked.
+  // Case 2: hot handover write lock held during open -> open_schema_db skips busy upgrade, then
+  // direct attach -> cloud_restore_rows (without reopening via open_schema_db) retries the v3
+  // upgrade before restoring rows so resolved n=1 stays out of open_proposals.
   let path2 = station_sys::tmpdir() + "/sf-v13-op-hot-" + ts + ".sqlite"
   v13op_cleanup(path2)
   debug_assert(open_schema_db(path2, t0).is_ok(), "create hot-handover db")
   let lock2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(lock2.exec(V13OP_OLD_ENTRIES_AI).is_ok(), "downgrade hot db trigger to v2")
+  let hot_tid = 303L
+  let (hp1, hp2) = v13op_seed_thread_and_entries(lock2, hot_tid, t0)
+  debug_assert(
+    lock2.run("INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (?1, 4, 'message', 'agent', 'agent:a1', 'evicted-sidecar', ?2)", [sql_db::int64_to_json(hot_tid), sql_db::int64_to_json(t0 + 4L)]).is_ok(),
+    "insert hot sidecar entry before evict",
+  )
+  debug_assert(
+    lock2.run("INSERT INTO entry_proposals (thread, n, proposal) VALUES (?1, 4, ?2)", [sql_db::int64_to_json(hot_tid), base_codec::json_str(p_evicted)]).is_ok(),
+    "insert hot sidecar proposal",
+  )
+  debug_assert(lock2.run("DELETE FROM entries WHERE thread = ?1 AND n IN (1, 2, 4)", [sql_db::int64_to_json(hot_tid)]).is_ok(), "evict hot entries")
+  debug_assert(v13op_count(lock2, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1", [sql_db::int64_to_json(hot_tid)]) == 0L, "hot open_proposals empty after evict")
   debug_assert(lock2.exec("BEGIN IMMEDIATE").is_ok(), "hold write lock")
   debug_assert(open_schema_db(path2, t0, nonfatal_busy_ms=V13_LOCKED_BUSY_MS).is_ok(), "open_schema_db skips busy trigger upgrade without failing")
   let _ = lock2.exec("ROLLBACK")
   lock2.close()
-  debug_assert(open_schema_db(path2, t0 + 300L).is_ok(), "open_schema_db upgrades once unlocked")
+
+  // Attach directly (no second open_schema_db) and restore archived entries.
   let db2 = match sql_db::Db::attach(path2, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(v13op_count(db2, "SELECT COUNT(*) AS c FROM _project_index_meta WHERE key = 'open_proposals_v3' AND val = '1'", []) == 0L, "v3 upgrade was skipped while handover lock was held")
+  match station_store::cloud_restore_rows(db2, [hot_tid], [("entries", v13op_entry_row(hot_tid, 1L, hp1, t0 + 1L)), ("entries", v13op_entry_row(hot_tid, 2L, hp2, t0 + 2L))]) {
+    Ok(put) => debug_assert(put == 2, "restored 2 hot entries")
+    Err(e) => panic("cloud_restore_rows after hot handover failed: " + e.message)
+  }
+  let hot_resolved = v13op_count(db2, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 1", [sql_db::int64_to_json(hot_tid)])
+  let hot_open = v13op_count(db2, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 2", [sql_db::int64_to_json(hot_tid)])
+  let hot_orphan = v13op_count(db2, "SELECT COUNT(*) AS c FROM open_proposals WHERE thread = ?1 AND n = 4", [sql_db::int64_to_json(hot_tid)])
+  let hot_v3 = v13op_count(db2, "SELECT COUNT(*) AS c FROM _project_index_meta WHERE key = 'open_proposals_v3' AND val = '1'", [])
   let trig_sql = match db2.first("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'open_proposals_entries_ai'", []) {
     Ok(Some(r)) => match sql_db::row_val(r, "sql") { Str(s) => s; _ => "" }
     _ => ""
   }
   db2.close()
   v13op_cleanup(path2)
+  debug_assert(hot_resolved == 0L, "resolved proposal n=1 must not resurrect on first restore after hot handover")
+  debug_assert(hot_open == 1L, "unresolved proposal n=2 must be restored after hot handover")
+  debug_assert(hot_orphan == 0L, "evicted sidecar n=4 must not be re-indexed during hot-handover retry upgrade")
+  debug_assert(hot_v3 == 1L, "v3 marker recorded by first restore after hot handover")
   debug_assert(trig_sql.contains("NOT EXISTS (SELECT 1 FROM proposal_outcomes"), "upgraded trigger SQL includes outcome guard: " + trig_sql)
 }
