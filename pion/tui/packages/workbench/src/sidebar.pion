@@ -127,17 +127,16 @@ fn Workbench::sidebar_group(self : Workbench, row : codec::Json) -> String {
 }
 
 fn Workbench::sidebar_start(self : Workbench, rows : Array[codec::Json], height : Int) -> Int {
+  if height <= 1 || self.list_at == 0 { return self.list_at }
   let centered = widgets::clamp(self.list_at - height / 2 + 1, 0, rows.length())
-  if height == 0 || !(self.layout.pane is widgets::Pane::Sidebar) { return centered }
-  if height == 1 { return self.list_at }
   // With at most two lines per chat the centered start already fits.
   if height < sidebar_state_min_height || self.grouping is Grouping::Time { return centered }
 
-  // Reserve the focused title and fit preceding chats back to the centered start.
-  // Each run of nonempty group names costs one header in either direction.
-  let mut remaining = height - 1
+  // Keep the same start when Enter moves focus to the chat. The wheel still moves list_at.
+  // Reserve the title and its header. Earlier chats in the same group share that header.
   let mut start = self.list_at
-  let mut group = ""
+  let mut group = self.sidebar_group(rows[start])
+  let mut remaining = height - (if group == "" { 1 } else { 2 })
   while start > centered {
     let row = rows[start - 1]
     let name = self.sidebar_group(row)
@@ -191,7 +190,8 @@ fn Workbench::draw_sidebar(self : Workbench, screen : cellbuf::ScreenBuf, area :
   while start < rows.length() && y < rows_area.h {
     let row = rows[start]
     let name = self.sidebar_group(row)
-    if name != "" && name != group && y + 1 < rows_area.h {
+    if name != "" && name != group && rows_area.h > 1 {
+      if y + 1 >= rows_area.h { break }
       widgets::label(screen, rows_area, y, name, widgets::style(theme.muted, theme.panel, 1))
       group = name
       y = y + 1
