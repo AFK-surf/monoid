@@ -774,6 +774,7 @@ test "cross-station threadMoved: live progress and desktop/phone history subscri
           ("kind", codec::Json::String("text")),
           ("content", codec::Json::Object(collections::ordered_map_from_array([
             ("text", codec::Json::String("目标机器历史步骤-B")),
+            ("md", codec::Json::Null),
             ("line", codec::Json::String("目标机器历史步骤-B")),
             ("subagent", codec::Json::False),
           ]))),

@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "core_bus"
-import "json"
 import "settings"
 import "sf"
 import "sfbase"
@@ -245,8 +244,8 @@ fn nc_drop(core : settings::Core, f : NcFlow) -> Unit {
 ///|
 /// What is typed sent to the wizard's draft (`connect.flow.edit`): its field `key`, of the wizard's own or (`part`) of a
 /// platform's.
-fn nc_edit[T : json::WriteJson](core : settings::Core, f : NcFlow, key : String, value : T, part? : String) -> Unit {
-  let one = settings::obj([(key, sfbase::part_json(value))])
+fn nc_edit(core : settings::Core, f : NcFlow, key : String, value : codec::Json, part? : String) -> Unit {
+  let one = settings::obj([(key, value)])
   nc_say(core, f, match part { Some(p) => settings::obj([(p, one)]); None => one })
 }
 
@@ -397,7 +396,7 @@ fn nc_body_node(p : view::View, src : sfbase::Source, core : settings::Core, f :
         "feishuWay" => {
           sf::choices_node(k, fn() { fe().way }, fn() {
             [("scan", sf::t("web-pages.connect.feishu.scan"), sf::t("web-pages.connect.feishu.scanNote")), ("app", sf::t("web-pages.connect.feishu.app"), sf::t("web-pages.connect.feishu.appNote"))]
-          }, fn(way) { nc_edit(core, f, "way", way, part="feishu") }, label=fn() { sf::t("web-pages.connect.feishu.way") }, loc="src/sfpages/new_connect.pion@stillfail")
+          }, fn(way) { nc_edit(core, f, "way", settings::str(way), part="feishu") }, label=fn() { sf::t("web-pages.connect.feishu.way") }, loc="src/sfpages/new_connect.pion@stillfail")
           nc_bad_node(k, error)
         }
         "scan" => nc_scan_node(k, core, fe)
@@ -446,8 +445,8 @@ fn nc_mode_node(k : view::View, src : sfbase::Source, core : settings::Core, f :
       (v.mode, v.require_mention, threads && v.threads)
     }, fn(n) {
       let (mode, mention, by_thread) = n
-      let input = [("mode", settings::str(mode)), ("requireMention", sfbase::part_json(mention))]
-      if threads { input.push(("threads", sfbase::part_json(by_thread))) }
+      let input = [("mode", settings::str(mode)), ("requireMention", if mention { codec::Json::True } else { codec::Json::False })]
+      if threads { input.push(("threads", if by_thread { codec::Json::True } else { codec::Json::False })) }
       nc_say(core, f, settings::obj(input))
     })
   }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -498,7 +497,7 @@ fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : ()
       out.push(("telegram", sf::t("web-pages.connect.telegram.name"), sf::t("web-pages.connect.telegram.note")))
     }
     out
-  }, fn(picked) { nc_edit(core, f, "platform", picked) }, label=fn() { sf::t("web-pages.connect.feishu.platform") }, disabled=fn(p) { p == "feishu" && !offered() }, icon=fn(m, p) {
+  }, fn(picked) { nc_edit(core, f, "platform", settings::str(picked)) }, label=fn() { sf::t("web-pages.connect.feishu.platform") }, disabled=fn(p) { p == "feishu" && !offered() }, icon=fn(m, p) {
     m.box(fn(at) {
       sf::style_node(at, fn() { nc_platform_mark() }, loc="src/sfpages/new_connect.pion@stillfail")
       // (Comma's mark is one colour: in the page's ink)
@@ -548,7 +547,7 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
       p.box(fn(s) {
         sf::style_node(s, fn() { nc_token_start() }, loc="src/sfpages/new_connect.pion@stillfail")
         sf::words_node(s, fn() { sf::t("web-pages.connect.tokenWhy", args=[("name", sf::product())]) }, fn() { sf::card_muted }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
-        config_token_form_node(s, core, f.station, "nc-config/" + f.form, fn() { }, flow=(view, fn() { nc_act(core, f, "config") }, fn(token) { nc_edit(core, f, "config", token) }))
+        config_token_form_node(s, core, f.station, "nc-config/" + f.form, fn() { }, flow=(view, fn() { nc_act(core, f, "config") }, fn(token) { nc_edit(core, f, "config", settings::str(token)) }))
         s.show(fn() { teams().length() == 0 }, fn(l) {
           sf::style_node(l, fn() { nc_manual_line() }, loc="src/sfpages/new_connect.pion@stillfail")
           sf::words_node(l, fn() { sf::t("web-pages.connect.noToken") }, fn() { nc_meta }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
@@ -558,7 +557,7 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
       |> ignore
       return
     }
-    sf::choices_node(p, fn() { (match view().chosen { Some(t) => t.team_id; None => "" }) }, fn() { collections::arr_map(teams().to_array(), fn(t) { (t.team_id, t.name, "") }) }, fn(picked) { nc_edit(core, f, "team", picked) }, label=fn() { sf::t("web-pages.connect.slackWorkspace") }, icon=fn(m, id) { nc_team_icon_node(m, core, f, fn() { owner(id) }) }, note_made=fn(m, id) { nc_token_owner_node(m, core, f, fn() { owner(id) }) }, loc="src/sfpages/new_connect.pion@stillfail")
+    sf::choices_node(p, fn() { (match view().chosen { Some(t) => t.team_id; None => "" }) }, fn() { collections::arr_map(teams().to_array(), fn(t) { (t.team_id, t.name, "") }) }, fn(picked) { nc_edit(core, f, "team", settings::str(picked)) }, label=fn() { sf::t("web-pages.connect.slackWorkspace") }, icon=fn(m, id) { nc_team_icon_node(m, core, f, fn() { owner(id) }) }, note_made=fn(m, id) { nc_token_owner_node(m, core, f, fn() { owner(id) }) }, loc="src/sfpages/new_connect.pion@stillfail")
     // (the two at its ends while they fit, else one over the other, the button's mark out on the words' line and what
     // goes under it starting there)
     p.box(fn(r) {
@@ -566,7 +565,7 @@ fn nc_team_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> 
       r.wraps(.Is(Some(nc_team_more_lines)), loc="src/sfpages/new_connect.pion@stillfail") |> ignore
       r.box(fn(b) {
         sf::style_node(b, fn() { sf::button_start_reach() }, in_row=true, loc="src/sfpages/new_connect.pion@stillfail")
-        sf::button_node(b, fn() { sf::t("web-pages.connect.addTeamToken") }, fn() { nc_edit(core, f, "adding", true) }, tone=.Ghost, icon="plus", loc="src/sfpages/new_connect.pion@stillfail")
+        sf::button_node(b, fn() { sf::t("web-pages.connect.addTeamToken") }, fn() { nc_edit(core, f, "adding", codec::Json::True) }, tone=.Ghost, icon="plus", loc="src/sfpages/new_connect.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/new_connect.pion@stillfail")
       |> ignore
@@ -633,7 +632,7 @@ fn nc_app_node(k : view::View, core : settings::Core, f : NcFlow, view : () -> c
   k.reacts(now, fn(s) {
     if s != sent.v {
       sent.v = s
-      nc_edit(core, f, "settings", s)
+      nc_edit(core, f, "settings", slack_app_settings_json(s))
     }
   })
   k.reacts(at_start=false, fn() { (d.icon.get(), d.icon_error.get()) }, fn(icon) {
@@ -718,7 +717,7 @@ fn nc_telegram_token_node(k : view::View, core : settings::Core, f : NcFlow, tg 
     let said = nc_errors(tg().errors)
     if said != "" { said } else { tg().token_error.unwrap_or("") }
   }, fn(m) { sf::input_node(m, f.telegram_token, secret=true, label=sf::t("web-pages.connect.telegram.token")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.reacts(at_start=false, fn() { f.telegram_token.text() }, fn(typed) { nc_edit(core, f, "token", typed, part="telegram") })
+  k.reacts(at_start=false, fn() { f.telegram_token.text() }, fn(typed) { nc_edit(core, f, "token", settings::str(typed), part="telegram") })
   let verified = fn() {
     let t = tg()
     guard t.verified && t.identity is Some(i) else { return "" }
@@ -732,7 +731,7 @@ fn nc_telegram_token_node(k : view::View, core : settings::Core, f : NcFlow, tg 
   k.show(fn() { tg().webhook is Some(_) }, fn(w) {
     sf::words_node(w, fn() { sf::t("web-pages.connect.telegram.webhook", args=[("url", tg().webhook.unwrap_or(""))]) }, fn() { nc_scan_bad }, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
     sf::switch_row_node(w, fn() { sf::t("web-pages.connect.telegram.takeOver") }, fn() { tg().take_over }, fn(now) {
-      nc_edit(core, f, "takeOver", now, part="telegram")
+      nc_edit(core, f, "takeOver", if now { codec::Json::True } else { codec::Json::False }, part="telegram")
     }, in_words=true, loc="src/sfpages/new_connect.pion@stillfail")
   }, loc="src/sfpages/new_connect.pion@stillfail")
   nc_bad_node(k, fn() { tg().error.unwrap_or(error()) })
@@ -915,7 +914,7 @@ fn nc_weixin_scan_node(k : view::View, core : settings::Core, f : NcFlow, wx : (
     w.show(fn() { wx().needs_verify }, fn(v) {
       sf::field_node(v, fn() { sf::t("web-pages.connect.weixin.verifyCode") }, hint=fn() { sf::t("web-pages.connect.weixin.verifyCodeHint") }, fn(m) { sf::input_node(m, f.weixin_code, placeholder="123456", label=sf::t("web-pages.connect.weixin.verifyCode")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
       v.reacts(at_start=false, fn() { f.weixin_code.text() }, fn(typed) {
-        nc_edit(core, f, "code", typed, part="weixin")
+        nc_edit(core, f, "code", settings::str(typed), part="weixin")
       })
     }, loc="src/sfpages/new_connect.pion@stillfail")
   }, loc="src/sfpages/new_connect.pion@stillfail")
@@ -990,10 +989,10 @@ fn nc_feishu_app_node(k : view::View, core : settings::Core, f : NcFlow, fe : ()
     f.app_id.set(kept)
   }
   sf::field_node(k, fn() { "App ID" }, fn(m) { sf::input_node(m, f.app_id, placeholder="cli_…", label="App ID") |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.reacts(at_start=false, fn() { f.app_id.text() }, fn(typed) { nc_edit(core, f, "appId", typed, part="feishu") })
+  k.reacts(at_start=false, fn() { f.app_id.text() }, fn(typed) { nc_edit(core, f, "appId", settings::str(typed), part="feishu") })
   sf::field_node(k, fn() { "App Secret" }, error=fn() { nc_errors(fe().errors) }, fn(m) { sf::input_node(m, f.app_secret, secret=true, label="App Secret") |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.reacts(at_start=false, fn() { f.app_secret.text() }, fn(typed) { nc_edit(core, f, "appSecret", typed, part="feishu") })
-  sf::switch_row_node(k, fn() { sf::t("web-pages.connect.feishu.lark") }, lark, fn(now) { nc_edit(core, f, "lark", now, part="feishu") }, note=fn() { sf::t("web-pages.connect.feishu.larkNote") }, in_words=true, loc="src/sfpages/new_connect.pion@stillfail")
+  k.reacts(at_start=false, fn() { f.app_secret.text() }, fn(typed) { nc_edit(core, f, "appSecret", settings::str(typed), part="feishu") })
+  sf::switch_row_node(k, fn() { sf::t("web-pages.connect.feishu.lark") }, lark, fn(now) { nc_edit(core, f, "lark", if now { codec::Json::True } else { codec::Json::False }, part="feishu") }, note=fn() { sf::t("web-pages.connect.feishu.larkNote") }, in_words=true, loc="src/sfpages/new_connect.pion@stillfail")
   let verified = fn() {
     let v = fe()
     guard v.verified && v.identity is Some(i) else { return "" }
@@ -1018,7 +1017,7 @@ fn nc_comma_line_node(k : view::View, core : settings::Core, f : NcFlow, cm : ()
     f.comma_line.set(kept)
   }
   sf::field_node(k, fn() { sf::t("web-pages.connect.comma.line") }, hint=fn() { sf::t("web-pages.connect.comma.lineHint") }, error=fn() { cm().error.unwrap_or(error()) }, fn(m) { sf::input_node(m, f.comma_line, placeholder="comma https://… …", label=sf::t("web-pages.connect.comma.line")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
-  k.reacts(at_start=false, fn() { f.comma_line.text() }, fn(typed) { nc_edit(core, f, "line", typed, part="comma") })
+  k.reacts(at_start=false, fn() { f.comma_line.text() }, fn(typed) { nc_edit(core, f, "line", settings::str(typed), part="comma") })
 }
 
 ///|
@@ -1034,7 +1033,7 @@ fn nc_group_form_node(k : view::View, core : settings::Core, f : NcFlow, g : () 
     f.group_code.set(kept.code)
     f.group_name.set(kept.bot_name)
   }
-  let edit = fn(name : String, typed : String) { nc_edit(core, f, name, typed, part="group") }
+  let edit = fn(name : String, typed : String) { nc_edit(core, f, name, settings::str(typed), part="group") }
   sf::field_node(k, fn() { sf::t("web-pages.connect.group.server") }, hint=fn() { sf::t("web-pages.connect.group.serverHint") }, error=fn() { g().server_error.unwrap_or("") }, fn(m) { sf::input_node(m, f.group_server, placeholder="0123abcd…", label=sf::t("web-pages.connect.group.server")) |> ignore }, loc="src/sfpages/new_connect.pion@stillfail")
   sf::field_node(k, fn() { sf::t("web-pages.connect.group.relays") }, hint=fn() { sf::t("web-pages.connect.group.relaysHint") }, error=fn() { g().relays_error.unwrap_or("") }, fn(m) {
     sf::textarea_node(m, f.group_relays, placeholder="https://relay.example.com", label=sf::t("web-pages.connect.group.relays")) |> ignore
@@ -1229,7 +1228,7 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
         // (adding another token where there are workspaces already: back to them, not closed)
         let adding = fn() { view().adding && view().teams.items.length() > 0 }
         sf::foot_place_node(row, adding, fn(b) {
-          sf::button_node(b, words("common.back"), fn() { nc_edit(core, f, "adding", false) }, tone=.Ghost, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
+          sf::button_node(b, words("common.back"), fn() { nc_edit(core, f, "adding", codec::Json::False) }, tone=.Ghost, loc="src/sfpages/new_connect.pion@stillfail") |> ignore
         }, loc="src/sfpages/new_connect.pion@stillfail")
         sf::foot_place_node(row, fn() { !adding() && view().back == "close" }, fn(s) {
           sf::button_node(s, words("common.cancel"), close, tone=.Ghost, loc="src/sfpages/new_connect.pion@stillfail") |> ignore

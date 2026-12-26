@@ -1,171 +1,109 @@
 import "codec"
-import "collections"
 import "core_bus"
-import "json"
-import "settings"
-import "signals"
 
-// An agent's history (`history`) as its steps read it (sfpages' history_steps_node.pion): its items, live steps,
-// phase, usage, and head fields read from the typed view (`core_bus::TypedHistoryView`) where it came so, else from
-// JSON as before; an item is converted into the app's JSON only as its row shows (`HistoryItem::json`).
+// An agent's history (`history`) read directly as `core_bus::TypedHistoryView` / `core_bus::TypedHistoryItem`:
+// native hosts hand a `view_mark` head resolved in O(1); Web production clients, fixtures, and recordings hand a
+// JSON `Object` head, read incrementally by reusing unchanged item pointers from the previous snapshot and decoding
+// only changed items (plus the head) through `core_bus::view_read`.
 
 ///|
-/// An item of a history: as it came typed, or as JSON.
-pub enum HistoryItem {
-  Typed(core_bus::TypedHistoryItem)
-  Json(codec::Json)
-}
-
-///|
-/// A `history` view head as its steps read it (typed directly or decoded from JSON fallback).
-pub struct HistoryView {
-  pub items : Array[HistoryItem]
-  pub live : Array[core_bus::TypedHistoryLive]
-  pub phase : Option[core_bus::TypedHistoryPhase]
-  pub usage : Option[core_bus::Rows[core_bus::TypedUsageLine]]
-  pub usage_line : String
-  pub edge : String
-  pub empty : Bool
-  pub loaded : Bool
-  pub more : Bool
-  pub failed : String
-  pub older : String
-}
-
-///|
-/// The same item: the one typed item (the core keeps an item that did not change), or the same JSON.
-impl Eq for HistoryItem {
-  fn equal(a : HistoryItem, b : HistoryItem) -> Bool {
-    match (a, b) {
-      (Typed(x), Typed(y)) => physical_equal(x, y)
-      (Json(x), Json(y)) => signals::same_value(x, y)
-      _ => false
-    }
-  }
-}
-
-///|
-/// The one item as said (never its contents compared).
-pub fn HistoryItem::same_ref(self : HistoryItem, other : HistoryItem) -> Bool {
-  match (self, other) {
-    (Typed(x), Typed(y)) => physical_equal(x, y)
-    (Json(x), Json(y)) => physical_equal(x, y)
-    _ => false
-  }
-}
-
-///|
-pub fn HistoryItem::key(self : HistoryItem) -> String {
-  match self { Typed(t) => t.key; Json(j) => settings::text(Some(j), "key") }
-}
-
-///|
-pub fn HistoryItem::work(self : HistoryItem) -> Bool {
-  match self { Typed(t) => t.work.unwrap_or(false); Json(j) => settings::flag(Some(j), "work") }
-}
-
-///|
-/// Whether it begins a turn (its `turn` an object).
-pub fn HistoryItem::has_turn(self : HistoryItem) -> Bool {
-  match self { Typed(t) => t.turn.is_some(); Json(j) => settings::field(Some(j), "turn") is Some(codec::Json::Object(_)) }
-}
-
-///|
-/// When the turn it begins was (its `turn.time`), "" where it begins none.
-pub fn HistoryItem::turn_time(self : HistoryItem) -> String {
-  match self {
-    Typed(t) => match t.turn { Some(tr) => tr.time.unwrap_or(""); Option::None => "" }
-    Json(j) => {
-      let turn = settings::field(Some(j), "turn")
-      if turn is Some(codec::Json::Object(_)) { settings::text(turn, "time") } else { "" }
-    }
-  }
-}
-
-///|
-/// The transcript entries it spans (its first and last), if it says.
-pub fn HistoryItem::entries(self : HistoryItem) -> Option[(Int, Int)] {
-  match self {
-    Typed(t) => if t.entries.items.length() == 2 { Some((t.entries.items[0].to_int(), t.entries.items[1].to_int())) } else { Option::None }
-    Json(j) =>
-    match settings::field(Some(j), "entries") {
-      Some(codec::Json::Array(xs)) if xs.length() == 2 =>
-      match (xs[0], xs[1]) {
-        (codec::Json::Number(a, _), codec::Json::Number(b, _)) => Some((a.to_int(), b.to_int()))
-        _ => Option::None
-      }
-      _ => Option::None
-    }
-  }
-}
-
-///|
-/// Its body's kind (`body.kind`), and whether its body says messages (`body.content.messages`).
-pub fn HistoryItem::body_kind(self : HistoryItem) -> (String, Bool) {
-  match self {
-    Typed(t) =>
-    match t.body {
-      core_bus::TypedHistoryBody::Received(r) => ("received", r.messages.items.length() > 0)
-      core_bus::TypedHistoryBody::Text(_) => ("text", false)
-      core_bus::TypedHistoryBody::Post(_) => ("post", false)
-      core_bus::TypedHistoryBody::Mark(_) => ("mark", false)
-      core_bus::TypedHistoryBody::Group(_) => ("group", false)
-    }
-    Json(j) => {
-      let body = settings::field(Some(j), "body")
-      (settings::text(body, "kind"), !settings::items(settings::field(body, "content"), "messages").is_empty())
-    }
-  }
-}
-
-///|
-/// The item as JSON: one that came typed serialized directly now (counted: chat_typed_decoded).
-pub fn HistoryItem::json(self : HistoryItem) -> codec::Json {
-  match self {
-    Typed(t) => {
-      chat_typed_decoded.v += 1
-      match codec::parse_json(core_bus::strip_null_fields(json::to_string(t), keep_md_in_content=true)) {
-        Ok(j) => j
-        Err(_) => codec::Json::Null
-      }
-    }
-    Json(j) => j
-  }
-}
-
-///|
-/// The typed or JSON `history` value `v` read as a `HistoryView` (supports `view_mark()` string heads).
-pub fn history_view_of(v : Option[codec::Json]) -> Option[HistoryView] {
-  if v is Some(head) && (chats_typed_lookup.v)(head) is Some(core_bus::TypedView::History(snap)) {
-    let items = collections::arr_map(snap.items.to_array(), fn(it) { HistoryItem::Typed(it) })
-    return Some(HistoryView::{
-      items, live: snap.live.to_array(), phase: snap.phase, usage: snap.usage,
-      usage_line: snap.usage_line.unwrap_or(""), edge: snap.edge, empty: snap.empty,
-      loaded: snap.loaded, more: snap.more.unwrap_or(false),
-      failed: snap.failed.unwrap_or(""), older: snap.older.unwrap_or(""),
-    })
-  }
-  guard v is Some(codec::Json::Object(_)) else { return Option::None }
-  let live = collections::arr_map(settings::items(v, "live"), fn(l) { core_bus::TypedHistoryLive::{ text: settings::text(Some(l), "text") } })
-  let phase = match settings::field(v, "phase") {
-    Some(p) if p is codec::Json::Object(_) => Some(core_bus::TypedHistoryPhase::{ phase: settings::text(Some(p), "phase"), text: settings::text(Some(p), "text"), since: settings::number(Some(p), "since").to_int64() })
+/// The typed `history` view head `v` (O(1) on `view_mark()` string heads, cached `view_read` on JSON heads).
+pub fn history_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHistoryView] {
+  match view_said("history", v) {
+    Some(core_bus::TypedView::History(snap)) => Some(snap)
     _ => Option::None
   }
-  let usage = match settings::field(v, "usage") {
-    Some(codec::Json::Array(xs)) => Some(core_bus::Rows::of(collections::arr_map(xs, fn(x) { core_bus::TypedUsageLine::{ label: settings::text(Some(x), "label"), value: settings::text(Some(x), "value") } })))
-    _ => Option::None
-  }
-  Some(HistoryView::{
-    items: collections::arr_map(settings::items(v, "items"), fn(j) { HistoryItem::Json(j) }),
-    live, phase, usage, usage_line: settings::text(v, "usageLine"),
-    edge: settings::text(v, "edge"), empty: settings::flag(v, "empty"),
-    loaded: settings::flag(v, "loaded"), more: settings::flag(v, "more"),
-    failed: settings::text(v, "failed"), older: settings::text(v, "older"),
-  })
 }
 
 ///|
-/// The items of a `history` value `v`: those of its typed view where it came so, else read of its JSON.
-pub fn history_items_of(v : Option[codec::Json]) -> Array[HistoryItem] {
-  match history_view_of(v) { Some(hv) => hv.items; Option::None => [] }
+/// Reads `v` for `history`, reusing unchanged `TypedHistoryItem` pointers from `prev` across JSON `Object` deltas.
+pub fn history_view_step(
+  v : codec::Json,
+  prev : Option[(codec::Json, core_bus::TypedHistoryView)],
+) -> Option[(codec::Json, core_bus::TypedHistoryView)] {
+  if prev is Some((pv, _)) && physical_equal(pv, v) { return prev }
+  if (chats_typed_lookup.v)(v) is Some(core_bus::TypedView::History(snap)) { return Some((v, snap)) }
+  guard v is codec::Json::Object(no) && prev is Some((codec::Json::Object(oo), phv)) && collections::ordered_map_get_mapkey(no, "items") is Some(codec::Json::Array(na)) && collections::ordered_map_get_mapkey(oo, "items") is Some(codec::Json::Array(oa)) && oa.length() == phv.items.items.length() else {
+    return collections::opt_map(history_view_of(Some(v)), fn(hv) { (v, hv) })
+  }
+  let (ol, nl) = (oa.length(), na.length())
+  let sh = nl - ol
+  let hit : Array[Int] = Array::with_capacity(nl)
+  let changed : Array[codec::Json] = []
+  let mut same_order = nl == ol
+  for i in 0..<nl {
+    let (item, t) = (na[i], i - sh)
+    let h = if i < ol && physical_equal(oa[i], item) { i } else if sh != 0 && t >= 0 && t < ol && physical_equal(oa[t], item) { t } else if i > 0 && i - 1 < ol && physical_equal(oa[i - 1], item) { i - 1 } else if i + 1 < ol && physical_equal(oa[i + 1], item) { i + 1 } else if sh != 0 && t > 0 && t - 1 < ol && physical_equal(oa[t - 1], item) { t - 1 } else if sh != 0 && t + 1 >= 0 && t + 1 < ol && physical_equal(oa[t + 1], item) { t + 1 } else { -1 }
+    hit.push(h)
+    if h < 0 { changed.push(item); same_order = false } else if h != i { same_order = false }
+  }
+  let mut head_same = collections::ordered_map_size(oo) == collections::ordered_map_size(no)
+  let slim : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(collections::ordered_map_size(no))
+  let it = collections::ordered_map_iter_lazy(no)
+  while true {
+    match (it.next)() {
+      Some((k, nv)) => if k != "items" {
+        if head_same {
+          match collections::ordered_map_get_mapkey(oo, k) {
+            Some(ov) if physical_equal(ov, nv) => ()
+            _ => head_same = false
+          }
+        }
+        slim.set(k, nv)
+      }
+      None => break
+    }
+  }
+  if changed.is_empty() && head_same {
+    let items = if same_order { phv.items } else { core_bus::Rows::of(collections::arr_map(hit, fn(j) { phv.items.items[j] })) }
+    return Some((v, if same_order { phv } else { core_bus::TypedHistoryView::{ ..phv, items } }))
+  }
+  slim.set("items", codec::Json::Array(changed))
+  guard core_bus::view_read("history", codec::Json::Object(slim).stringify()) is Some(core_bus::TypedView::History(parsed)) && parsed.items.items.length() == changed.length() else { return Option::None }
+  let items = if same_order { phv.items } else {
+    let merged : Array[core_bus::TypedHistoryItem] = Array::with_capacity(nl)
+    let mut next = 0
+    for j in hit {
+      if j >= 0 { merged.push(phv.items.items[j]) } else { merged.push(parsed.items.items[next]); next += 1 }
+    }
+    core_bus::Rows::of(merged)
+  }
+  Some((v, core_bus::TypedHistoryView::{ ..parsed, items }))
+}
+
+///|
+/// The typed `history` view for `(src, params)`, reusing unchanged items across Web JSON deltas.
+pub fn history_view_from(src : Source, params : collections::OrderedMap[String, codec::Json]) -> Option[core_bus::TypedHistoryView] {
+  match history_typed_read.value(src, params) {
+    Some(Some((_, hv))) => Some(hv)
+    _ => Option::None
+  }
+}
+
+///|
+/// The items of `(src, params)`'s `history` view.
+pub fn history_items_from(src : Source, params : collections::OrderedMap[String, codec::Json]) -> Array[core_bus::TypedHistoryItem] {
+  match history_view_from(src, params) {
+    Some(hv) => hv.items.to_array()
+    Option::None => []
+  }
+}
+
+///|
+/// The transcript entry range `[first, last]` an item spans, if it says two entries.
+pub fn history_item_entries(item : core_bus::TypedHistoryItem) -> Option[(Int, Int)] {
+  if item.entries.items.length() == 2 {
+    Some((item.entries.items[0].to_int(), item.entries.items[1].to_int()))
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// When the turn `item` begins was (`turn.time`), or `""` where it begins none.
+pub fn history_item_turn_time(item : core_bus::TypedHistoryItem) -> String {
+  match item.turn {
+    Some(tr) => tr.time.unwrap_or("")
+    Option::None => ""
+  }
 }

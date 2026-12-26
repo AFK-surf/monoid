@@ -21,12 +21,22 @@ test "a web call's history row names the tool and the pages opened" {
       steps_reset()
       sf::set_words(sfbase::fill)
       let src = sffixture::fixture("history")
-      let step : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("WebSearch")), ("said", codec::Json::String(said)), ("hint", codec::Json::String("")), ("meta", codec::Json::String("")), ("call", codec::Json::String("{\"open\":[{\"ref_id\":\"turn8search2\"},{\"ref_id\":\"turn6search1\"}]}")), ("result", codec::Json::String("")), ("failed", codec::Json::False)]))
+      let step = core_bus::TypedHistoryStep::{
+        said: Some(said),
+        name: "WebSearch",
+        hint: "",
+        meta: "",
+        failed: false,
+        call: "{\"open\":[{\"ref_id\":\"turn8search2\"},{\"ref_id\":\"turn6search1\"}]}",
+        result: Some(""),
+        entries: core_bus::Rows::of([]),
+        brief: false,
+      }
       let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=w, h=160.0, env=[("STILLFAIL_LOCALE", lang)], tree=fn(root) {
         ui::set_tree_theme(sf::ui_theme_now)
         root.box(fn(v) {
           v.padding(.Is((16.0, 0.0, 16.0, 0.0)), loc="src/sfpages/history_steps_node_wbtest.mbt:23:11-23:48@stillfail") |> ignore
-          step_node(v, src, "ws1/st1", "s-c1", "web", Some(step))
+          step_node(v, src, "ws1/st1", "s-c1", "web", step)
         }, loc="src/sfpages/history_steps_node_wbtest.mbt:22:9-25:11@stillfail") |> ignore
       }, loc="src/sfpages/history_steps_node_wbtest.mbt:20:15-26:9@stillfail")
       t.draw()
@@ -42,7 +52,13 @@ test "a web call's history row names the tool and the pages opened" {
 test "history reminder keeps its label on one line beside a long note and opens it whole" {
   let first = "This is a new conversation: your earlier one in this session is no longer available."
   let note = first + "\nThe agent can continue here."
-  let item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String(note)), ("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([]))])))])))]))
+  let item = core_bus::TypedHistoryItem::{
+    key: "reminder",
+    entries: core_bus::Rows::of([]),
+    body: core_bus::TypedHistoryBody::Received(core_bus::TypedHistoryReceived::{ note: Some(note), tasks: core_bus::Rows::of([]), messages: core_bus::Rows::of([]) }),
+    turn: Option::None,
+    work: Option::None,
+  }
   for lang in ["zh", "en"] {
     for case in [(240.0, 0), (360.0, 0), (360.0, 2), (580.0, 0)] {
       let (w, platform) = case
@@ -56,7 +72,7 @@ test "history reminder keeps its label on one line beside a long note and opens 
       }, tree=fn(root) {
         ui::set_tree_theme(sf::ui_theme_now)
         let tips = sf::TipLayer::new(fn() { Some(root) })
-        root.box(fn(v) { item_node(v, src, "ws1/st1", "s-c1", "reminder", Some(item), false, tips) }, loc="src/sfpages/history_steps_node_wbtest.mbt:58:11-58:104@stillfail") |> ignore
+        root.box(fn(v) { item_node(v, src, "ws1/st1", "s-c1", "reminder", item, false, tips) }, loc="src/sfpages/history_steps_node_wbtest.mbt:58:11-58:104@stillfail") |> ignore
       }, w=w, h=240.0, platform=platform, env=[("STILLFAIL_LOCALE", lang)], loc="src/sfpages/history_steps_node_wbtest.mbt:50:15-64:8@stillfail")
       t.draw()
       // (its words read once its run has begun)
@@ -119,14 +135,27 @@ test "history task stays one line collapsed and opens its result in a single car
   let title = "后台任务「跑全量测试」已完成"
   let preview = "142 passed (18.4s)"
   let result = "moon test --target wasm-gc\n142 passed (18.4s)"
-  let item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("")), ("tasks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(title)), ("line", codec::Json::String(preview)), ("result", codec::Json::String(result)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(result)])])])), ("failed", codec::Json::False), ("agent", codec::Json::False)]))])), ("messages", codec::Json::Array([]))])))])))]))
+  let task_md = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(result)])])]).stringify()
+  let item = core_bus::TypedHistoryItem::{
+    key: "h1",
+    entries: core_bus::Rows::of([]),
+    body: core_bus::TypedHistoryBody::Received(core_bus::TypedHistoryReceived::{
+      note: Some(""),
+      tasks: core_bus::Rows::of([
+        core_bus::TypedHistoryTask::{ text: title, agent: false, failed: false, result: Some(result), md: Some(core_bus::TypedMd::{ raw: task_md }), line: Some(preview) },
+      ]),
+      messages: core_bus::Rows::of([]),
+    }),
+    turn: Option::None,
+    work: Option::None,
+  }
   steps_reset()
   sf::set_words(sfbase::fill)
   let src = sffixture::fixture("history")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=480.0, h=240.0, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
-    root.box(fn(v) { item_node(v, src, "ws1/st1", "s-c1", "h1", Some(item), false, tips) }, loc="src/sfpages/history_steps_node_wbtest.mbt:154:5-154:92@stillfail") |> ignore
+    root.box(fn(v) { item_node(v, src, "ws1/st1", "s-c1", "h1", item, false, tips) }, loc="src/sfpages/history_steps_node_wbtest.mbt:154:5-154:92@stillfail") |> ignore
   }, loc="src/sfpages/history_steps_node_wbtest.mbt:151:11-155:5@stillfail")
   t.draw()
   if !(t.rect_of(title) is Some(_)) { panic("assertion failed at history_steps_node_wbtest.mbt:157: expected true") }
@@ -150,12 +179,21 @@ test "history task stays one line collapsed and opens its result in a single car
 ///|
 test "history text opens in a faint card below its header row and short single-line text omits fold button" {
   let short_words = "先看历史面板这几处样式。"
-  let short_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("content", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(short_words)), ("line", codec::Json::String(short_words)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(short_words)])])])), ("subagent", codec::Json::False)])))])))]))
+  let text_item = fn(k : String, text : String, line : String, md : Array[codec::Json]) {
+    core_bus::TypedHistoryItem::{
+      key: k,
+      entries: core_bus::Rows::of([]),
+      body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ text, md: core_bus::TypedMd::{ raw: codec::Json::Array(md).stringify() }, line, subagent: false }),
+      turn: Option::None,
+      work: Option::None,
+    }
+  }
+  let short_item = text_item("short", short_words, short_words, [codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(short_words)])])])
   let long_line = "列表只建看得见的行，其余的按估计的高度占位；量过一次的行记住它的高度。"
   let long_first_p = "列表只建看得见的行，其余的按估计的高度占位；"
   let long_detail = "展开后第二段内容收在浅底圆角框内，滚回来时不再跳。"
   let long_words = long_first_p + "\n" + long_detail
-  let long_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("content", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(long_words)), ("line", codec::Json::String(long_line)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(long_first_p)])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(long_detail)])])])), ("subagent", codec::Json::False)])))])))]))
+  let long_item = text_item("long", long_words, long_line, [codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(long_first_p)])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(long_detail)])])])
   steps_reset()
   sf::set_words(sfbase::fill)
   let src = sffixture::fixture("history")
@@ -163,8 +201,8 @@ test "history text opens in a faint card below its header row and short single-l
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
     root.lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node_wbtest.mbt:209:5-209:28@stillfail") |> ignore
-    steps_box_node(root, steps_row_first(), fn(v) { item_node(v, src, "ws1/st1", "s-c1", "short", Some(short_item), false, tips) })
-    steps_box_node(root, steps_row_first(), fn(v) { item_node(v, src, "ws1/st1", "s-c1", "long", Some(long_item), false, tips) })
+    steps_box_node(root, steps_row_first(), fn(v) { item_node(v, src, "ws1/st1", "s-c1", "short", short_item, false, tips) })
+    steps_box_node(root, steps_row_first(), fn(v) { item_node(v, src, "ws1/st1", "s-c1", "long", long_item, false, tips) })
   }, loc="src/sfpages/history_steps_node_wbtest.mbt:206:11-212:5@stillfail")
   t.draw()
   let (_, short_y, short_w, _) = collections::opt_unwrap(t.rect_of(short_words))
@@ -187,12 +225,12 @@ test "history text opens in a faint card below its header row and short single-l
   if !(shut_h <= 20.0 && (shut_y - collapsed_y).abs() < 0.5) { panic("assertion failed at history_steps_node_wbtest.mbt:231: shut again, one line where it was: \{dmath::format_double_shortest(shut_y)} \{dmath::format_double_shortest(shut_h)}") }
   if !(t.rect_of(long_detail) is Option::None) { panic("assertion failed at history_steps_node_wbtest.mbt:232: expected true") }
   // (on a wider desktop panel where single-line long_line fits on one line, it omits the fold button so tapping does not toggle a no-op state)
-  let single_long_item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("content", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(long_line)), ("line", codec::Json::String(long_line)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(long_line)])])])), ("subagent", codec::Json::False)])))])))]))
+  let single_long_item = text_item("wide-long", long_line, long_line, [codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(long_line)])])])
   let wide_t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=760.0, h=300.0, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
     root.lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node_wbtest.mbt:248:5-248:28@stillfail") |> ignore
-    steps_box_node(root, steps_row_first(), fn(v) { item_node(v, src, "ws1/st1", "s-c1", "wide-long", Some(single_long_item), false, tips) })
+    steps_box_node(root, steps_row_first(), fn(v) { item_node(v, src, "ws1/st1", "s-c1", "wide-long", single_long_item, false, tips) })
   }, loc="src/sfpages/history_steps_node_wbtest.mbt:245:16-250:5@stillfail")
   wide_t.draw()
   wide_t.tap_text(long_line)
@@ -205,7 +243,23 @@ test "history text opens in a faint card below its header row and short single-l
 test "history group thought keeps first-line summary steady when expanded and empty Read omits dead chevron" {
   let first = "行高先按估计值占位（摘要）"
   let full = "行高先按估计值占位，滚过一次就记住实测高度。"
-  let item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("group")), ("content", codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::String("读取 1 个文件")), ("failures", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Read")), ("said", codec::Json::String("")), ("hint", codec::Json::String("src/list.ts")), ("meta", codec::Json::String("40 行")), ("call", codec::Json::String("{}")), ("failed", codec::Json::False)])))])), codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("thought")), ("content", codec::Json::Object(collections::ordered_map_from_array([("first", codec::Json::String(first)), ("text", codec::Json::String(full)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(full)])])])), ("brief", codec::Json::False)])))]))]))])))])))]))
+  let th_md = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String(full)])])]).stringify()
+  let item = core_bus::TypedHistoryItem::{
+    key: "g1",
+    entries: core_bus::Rows::of([]),
+    body: core_bus::TypedHistoryBody::Group(core_bus::TypedHistoryGroup::{
+      summary: "读取 1 个文件",
+      title: "",
+      failures: 0L,
+      pending: 0L,
+      rows: core_bus::Rows::of([
+        core_bus::TypedHistoryRow::Step(core_bus::TypedHistoryStep::{ said: Some(""), name: "Read", hint: "src/list.ts", meta: "40 行", failed: false, call: "{}", result: Option::None, entries: core_bus::Rows::of([]), brief: false }),
+        core_bus::TypedHistoryRow::Thought(core_bus::TypedHistoryThought::{ text: full, md: core_bus::TypedMd::{ raw: th_md }, first, entries: core_bus::Rows::of([]), brief: false }),
+      ]),
+    }),
+    turn: Option::None,
+    work: Option::None,
+  }
   steps_reset()
   sf::set_words(sfbase::fill)
   let src = sffixture::fixture("history")
@@ -214,7 +268,7 @@ test "history group thought keeps first-line summary steady when expanded and em
     let tips = sf::TipLayer::new(fn() { Some(root) })
     root.lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node_wbtest.mbt:293:5-293:28@stillfail") |> ignore
     steps_box_node(root, steps_row_first(), fn(v) {
-      item_node(v, src, "ws1/st1", "s-c1", "g1", Some(item), false, tips)
+      item_node(v, src, "ws1/st1", "s-c1", "g1", item, false, tips)
     })
   }, loc="src/sfpages/history_steps_node_wbtest.mbt:290:11-297:5@stillfail")
   t.draw()
@@ -236,7 +290,21 @@ test "history tool step renders borderless dispatch block, full-width stacked lo
   let sum = "Tell verifier all 4 findings are valid, ask to fix all"
   let call_json = "{\"to\":\"a036720bc24844903\",\"message\":\"All 4 review findings are valid\",\"summary\":\"Tell verifier all 4 findings are valid, ask to fix all\"}"
   let res_json = "{\"status\":\"pending_approval\"}"
-  let item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("group")), ("content", codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::String("读取 1 个文件 · 共 2 步")), ("failures", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("pending", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rows", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("SendMessage")), ("said", codec::Json::String(sum)), ("hint", codec::Json::String("")), ("meta", codec::Json::String("")), ("call", codec::Json::String(call_json)), ("result", codec::Json::String(res_json)), ("failed", codec::Json::False)])))]))]))])))])))]))
+  let item = core_bus::TypedHistoryItem::{
+    key: "g-send",
+    entries: core_bus::Rows::of([]),
+    body: core_bus::TypedHistoryBody::Group(core_bus::TypedHistoryGroup::{
+      summary: "读取 1 个文件 · 共 2 步",
+      title: "",
+      failures: 0L,
+      pending: 0L,
+      rows: core_bus::Rows::of([
+        core_bus::TypedHistoryRow::Step(core_bus::TypedHistoryStep::{ said: Some(sum), name: "SendMessage", hint: "", meta: "", failed: false, call: call_json, result: Some(res_json), entries: core_bus::Rows::of([]), brief: false }),
+      ]),
+    }),
+    turn: Option::None,
+    work: Option::None,
+  }
   steps_reset()
   sf::set_words(sfbase::fill)
   let src = sffixture::fixture("history")
@@ -256,7 +324,7 @@ test "history tool step renders borderless dispatch block, full-width stacked lo
       let tips = sf::TipLayer::new(fn() { Some(root) })
       root.lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node_wbtest.mbt:387:9-387:32@stillfail") |> ignore
       steps_box_node(root, steps_row_first(), fn(v) {
-        item_node(v, src, "ws1/st1", "s-c1", "g-send", Some(item), false, tips)
+        item_node(v, src, "ws1/st1", "s-c1", "g-send", item, false, tips)
       })
       sf::presented_nodes(root, loc="src/sfpages/history_steps_node_wbtest.mbt:391:9-391:34@stillfail")
     }, loc="src/sfpages/history_steps_node_wbtest.mbt:376:13-393:6@stillfail")
@@ -328,9 +396,9 @@ test "rail_shapes draws one straight line at x=4 from the icon down" {
 ///|
 test "history turn divider shows deduplicated time only, breaks rail on silent turn, and measures proportional width" {
   let limit_line = "You've hit your Fable limit · resets Nov 20, 08:00"
-  let items : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t1")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String("11/14 17:10"))]))), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("")), ("tasks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("子 agent 失败：group: accounts on the page")), ("agent", codec::Json::True), ("failed", codec::Json::True)]))])), ("messages", codec::Json::Array([]))])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t1-txt")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)])), ("work", codec::Json::True), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("content", codec::Json::Object(collections::ordered_map_from_array([("line", codec::Json::String(limit_line)), ("text", codec::Json::String(limit_line)), ("subagent", codec::Json::False)])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t2")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_new())), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("")), ("tasks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("子 agent 失败：Review base-bind change")), ("agent", codec::Json::True), ("failed", codec::Json::True)]))])), ("messages", codec::Json::Array([]))])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t3")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String("17:23"))]))), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("Your turn ended without a state.")), ("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([]))])))])))]))]
+  let items : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t1")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String("11/14 17:10"))]))), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("")), ("tasks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("子 agent 失败：group: accounts on the page")), ("agent", codec::Json::True), ("failed", codec::Json::True)]))])), ("messages", codec::Json::Array([]))])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t1-txt")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)])), ("work", codec::Json::True), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("content", codec::Json::Object(collections::ordered_map_from_array([("line", codec::Json::String(limit_line)), ("text", codec::Json::String(limit_line)), ("md", codec::Json::Null), ("subagent", codec::Json::False)])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t2")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_new())), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("")), ("tasks", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("子 agent 失败：Review base-bind change")), ("agent", codec::Json::True), ("failed", codec::Json::True)]))])), ("messages", codec::Json::Array([]))])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("t3")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String("17:23"))]))), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("Your turn ended without a state.")), ("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([]))])))])))]))]
   let hist : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("edge", codec::Json::String("已到会话开头")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
-  let (_, rows) = steps_rows_of(Some(hist), collections::arr_map(items, fn(j) { sfbase::HistoryItem::Json(j) }), false)
+  let (_, rows) = steps_rows_of(sfbase::history_view_of(Some(hist)), false)
   if !(rows.length() == 5) { panic("assert_eq failed at history_steps_node_wbtest.mbt:515") }
   match rows[2] {
     .Item(_, cont1) => {
@@ -393,7 +461,7 @@ test "sent messages, received messages, and long turn-state reasons share statio
   let long_post = "第一行发送摘要\n第二行关键改动\n第三行风险核对\n第四行回归测试\n第五行截图对比\n第六行等待确认\n第七行补充说明"
   let long_recv = "收到第一行说明\n收到第二行背景\n收到第三行日志\n收到第四行要求\n收到第五行补充\n收到第六行截止"
   let long_done = "标记为已完成：已完成所有历史条目的收起与展开统一，并核对全部图标和首行文字严格水平对齐，无嵌套折叠按钮"
-  let items : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m-in")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String("11/15 23:30"))]))), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("")), ("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m0")), ("from", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Zhiyu Zhou")), ("bound", codec::Json::False)]))), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("执行历史工具调用展示优化")), ("surface", codec::Json::String("ember")), ("session", codec::Json::String("s-c1"))]))), ("text", codec::Json::String(long_recv))]))]))])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("p-out")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("post")), ("content", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(long_post)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第一行发送摘要")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第二行关键改动")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第三行风险核对")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第四行回归测试")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第五行截图对比")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第六行等待确认")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第七行补充说明")])])])), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("执行历史工具调用展示优化")), ("surface", codec::Json::String("ember")), ("session", codec::Json::String("s-c1"))]))), ("block", codec::Json::False), ("failed", codec::Json::False)])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k-done")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("mark")), ("content", codec::Json::Object(collections::ordered_map_from_array([("ends", codec::Json::String("done")), ("text", codec::Json::String(long_done))])))])))]))]
+  let items : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m-in")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)])), ("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String("11/15 23:30"))]))), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("")), ("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("m0")), ("from", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Zhiyu Zhou")), ("bound", codec::Json::False)]))), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("执行历史工具调用展示优化")), ("surface", codec::Json::String("ember")), ("session", codec::Json::String("s-c1"))]))), ("text", codec::Json::String(long_recv))]))]))])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("p-out")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("post")), ("content", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(long_post)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第一行发送摘要")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第二行关键改动")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第三行风险核对")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第四行回归测试")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第五行截图对比")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第六行等待确认")])]), codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("第七行补充说明")])])])), ("place", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("执行历史工具调用展示优化")), ("surface", codec::Json::String("ember")), ("session", codec::Json::String("s-c1"))]))), ("block", codec::Json::False), ("failed", codec::Json::False), ("unsent", codec::Json::False)])))])))])), codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("k-done")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("mark")), ("content", codec::Json::Object(collections::ordered_map_from_array([("ends", codec::Json::String("done")), ("text", codec::Json::String(long_done))])))])))]))]
   let hist : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("edge", codec::Json::String("已到会话开头")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
   let src : sfbase::Source = sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
     if name == "history" {
@@ -551,8 +619,8 @@ test "opening a record reads the selected session even when two histories use th
   let base = sffixture::fixture("history")
   let reads : Array[String] = []
   let tester = fn(station : String, key : String, name : String) {
-    let row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Read")), ("said", codec::Json::String(name)), ("call", codec::Json::String("{}")), ("brief", codec::Json::True), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)]))])))]))
-    let history : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("e1")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("group")), ("content", codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::String("读取文件组 " + key)), ("rows", codec::Json::Array([row]))])))])))]))])), ("edge", codec::Json::String("")), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
+    let row : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Read")), ("said", codec::Json::String(name)), ("hint", codec::Json::String("")), ("meta", codec::Json::String("")), ("failed", codec::Json::False), ("call", codec::Json::String("{}")), ("brief", codec::Json::True), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)]))])))]))
+    let history : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("e1")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("group")), ("content", codec::Json::Object(collections::ordered_map_from_array([("summary", codec::Json::String("读取文件组 " + key)), ("title", codec::Json::String("")), ("failures", codec::Json::Number(0.0, Option::None)), ("pending", codec::Json::Number(0.0, Option::None)), ("rows", codec::Json::Array([row]))])))])))]))])), ("live", codec::Json::Array([])), ("edge", codec::Json::String("")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
     let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(n, params) {
       if n == "history" { sfbase::Topic::{ value: Some(history), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
     }, topic_keyed: fn(_, _, _, _) { Option::None }, call: fn(n, params, reply) {
@@ -594,8 +662,18 @@ test "a record stays open on its own output when an earlier step is inserted" {
       (base.call)(n, params, reply)
     }
   } }
-  let row = fn(entry : Int, name : String, result : String) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Bash")), ("said", codec::Json::String(name)), ("result", codec::Json::String(result)), ("entries", codec::Json::Array([codec::Json::Number(entry.to_double(), Option::None), codec::Json::Number((entry + 1).to_double(), Option::None)]))])))]))
+  let row = fn(entry : Int, name : String, result : String) -> core_bus::TypedHistoryRow {
+    core_bus::TypedHistoryRow::Step(core_bus::TypedHistoryStep::{
+      said: Some(name),
+      name: "Bash",
+      hint: "",
+      meta: "",
+      failed: false,
+      call: "",
+      result: Some(result),
+      entries: core_bus::Rows::of([entry.to_int64(), (entry + 1).to_int64()]),
+      brief: false,
+    })
   }
   let earlier = row(2, "检查配置", "配置存在")
   let selected = row(4, "检查版本", "版本一致")
@@ -641,7 +719,10 @@ test "tool step failure shows retry, copy works, and brief detail retries after 
       (base.call)(n, _params, reply)
     }
   } }
-  let rows : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Bash")), ("said", codec::Json::String("测试工具失败")), ("call", codec::Json::String("{\"command\":\"echo hello_world\"}")), ("result", codec::Json::String("hello_world_out")), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)]))])))])), codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Read")), ("said", codec::Json::String("测试摘要重开")), ("brief", codec::Json::True), ("entries", codec::Json::Array([codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)]))])))]))]
+  let rows : Array[core_bus::TypedHistoryRow] = [
+    core_bus::TypedHistoryRow::Step(core_bus::TypedHistoryStep::{ said: Some("测试工具失败"), name: "Bash", hint: "", meta: "", failed: false, call: "{\"command\":\"echo hello_world\"}", result: Some("hello_world_out"), entries: core_bus::Rows::of([1L, 2L]), brief: false }),
+    core_bus::TypedHistoryRow::Step(core_bus::TypedHistoryStep::{ said: Some("测试摘要重开"), name: "Read", hint: "", meta: "", failed: false, call: "", result: Option::None, entries: core_bus::Rows::of([3L, 4L]), brief: true }),
+  ]
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     group_rows_each_node(root, src, "ws/st1", "s1", fn() { "retry-grp" }, fn() { rows })
@@ -698,7 +779,7 @@ test "floating jump-to-bottom button restores auto-follow after entry jump" {
   let hist_items : Array[codec::Json] = collections::arr_makei(25, fn(i) {
     codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("item-\{i}")), ("entries", codec::Json::Array([codec::Json::Number((i * 2 + 1).to_double(), Option::None), codec::Json::Number((i * 2 + 2).to_double(), Option::None)])), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("received")), ("content", codec::Json::Object(collections::ordered_map_from_array([("note", codec::Json::String("")), ("tasks", codec::Json::Array([])), ("messages", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("from", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("林")), ("bound", codec::Json::False)]))), ("text", codec::Json::String("第 \{i} 轮消息内容用于填充足够高度以触发滚动与回底按钮"))]))]))])))])))]))
   })
-  let history : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(hist_items)), ("edge", codec::Json::String("开始")), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
+  let history : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(hist_items)), ("live", codec::Json::Array([])), ("edge", codec::Json::String("开始")), ("empty", codec::Json::False), ("loaded", codec::Json::True), ("more", codec::Json::False)]))
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(n, params) {
     if n == "history" { sfbase::Topic::{ value: Some(history), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
   }, topic_keyed: fn(_, _, _, _) { Option::None } }
@@ -1065,7 +1146,9 @@ test "a command's card: its result's head copies with the command's own icon, no
       (base.call)(n, params, reply)
     }
   } }
-  let rows : Array[codec::Json] = [codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("step")), ("content", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("Bash")), ("said", codec::Json::String("跑一遍测试")), ("call", codec::Json::String("{\"command\":\"moon test -p ui\"}")), ("result", codec::Json::String("Total tests: 9, passed: 9")), ("entries", codec::Json::Array([codec::Json::Number(1.0, Option::None), codec::Json::Number(2.0, Option::None)]))])))]))]
+  let rows : Array[core_bus::TypedHistoryRow] = [
+    core_bus::TypedHistoryRow::Step(core_bus::TypedHistoryStep::{ said: Some("跑一遍测试"), name: "Bash", hint: "", meta: "", failed: false, call: "{\"command\":\"moon test -p ui\"}", result: Some("Total tests: 9, passed: 9"), entries: core_bus::Rows::of([1L, 2L]), brief: false }),
+  ]
   for case in [(390.0, 2), (900.0, 0)] {
     let (w, platform) = case
     steps_reset()
@@ -1165,11 +1248,11 @@ test "history waits keep their time and original text across recycled rows" {
     let n = i + 1
     sfpages_parse_json("{\"key\":\"w\{n}\",\"entries\":[\{n},\{n}],\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"Run \{n}, limit 90s\",\"wait\":{\"what\":\"Run \{n}\",\"since\":1000,\"until\":\{n * 1000 + 1999},\"seconds\":90}}}}")
   })
-  let hist = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("loaded", codec::Json::True)]))
+  let hist = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("edge", codec::Json::String("")), ("empty", codec::Json::False), ("loaded", codec::Json::True)]))
   let src = sfbase::Source::{ ..base, topic_read: fn(n, params) {
     if n == "history" { sfbase::Topic::{ value: Some(hist), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
   }, topic_keyed: fn(_, _, _, _) { Option::None } }
-  assert_ok(steps_row_shape(Some(.Item(sfbase::HistoryItem::Json(items[0]), true)), "ws/st1", "waits") == Some(63), "short wait uses shape 21")
+  assert_ok(steps_row_shape(Some(.Item(sfbase::history_items_from(src, collections::ordered_map_from_array([("station", codec::Json::String("ws/st1")), ("key", codec::Json::String("waits"))]))[0], true)), "ws/st1", "waits") == Some(63), "short wait uses shape 21")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
@@ -1202,12 +1285,16 @@ test "history waits reserve the time column and respect the limit" {
   let base = sffixture::fixture("history")
   let src = sfbase::Source::{ ..base, now: fn() { 72999.0 } }
   let raw = "Validate the monthly report across all time zones, limit 90s"
-  let make = fn(until : String) {
-    sfpages_parse_json("{\"text\":\"\{raw}\",\"wait\":{\"what\":\"Validate the monthly report across all time zones\",\"since\":1000,\"until\":\{until},\"seconds\":90}}")
+  let make = fn(until : Option[Int64]) {
+    core_bus::TypedHistoryMark::{
+      text: raw,
+      wait: Some(core_bus::TypedHistoryWait::{ since: 1000L, until, seconds: Some(90L), what: Some("Validate the monthly report across all time zones") }),
+      ends: Option::None,
+    }
   }
-  let done = make("100000")
-  let wait = settings::field(Some(done), "wait")
-  let zero = Some(sfpages_parse_json("{\"since\":1000,\"seconds\":0}"))
+  let done = make(Some(100000L))
+  let wait = done.wait
+  let zero = Some(core_bus::TypedHistoryWait::{ since: 1000L, until: Option::None, seconds: Some(0L), what: Option::None })
   assert_ok(wait_time(zero, 61999.0, true) == "1m", "a running wait with no limit has no denominator")
   assert_ok(wait_time(zero, 61999.0, false) == "0s", "a finished wait respects a zero limit")
   assert_ok(wait_time(wait, 0.0, false) == "0s", "no negative durations")
@@ -1215,8 +1302,8 @@ test "history waits reserve the time column and respect the limit" {
   assert_ok(wait_time(wait, 61000.0, false) == "1m", "exact minute")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=400.0, platform=2, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
-    mark_node(root, src, "done", Some(done), true)
-    mark_node(root, src, "running", Some(make("null")), false)
+    mark_node(root, src, "done", done, true)
+    mark_node(root, src, "running", make(Option::None), false)
   }, loc="src/sfpages/history_steps_node_wbtest_test.pion:running")
   t.set_font_scale(1.3)
   t.draw()
@@ -1237,10 +1324,10 @@ test "history failed task keeps its first line over the wrapped path and output"
   steps_reset()
   sf::set_words(sfbase::fill)
   let title = "Command failed (exit 1): compare exports/📦/orders/2026-12/reports/summary.csv against expected.csv"
-  let task = sfpages_parse_json("{\"text\":\"\{title}\",\"result\":\"Expected 48 orders\",\"failed\":true}")
+  let task = core_bus::TypedHistoryTask::{ text: title, agent: false, failed: true, result: Some("Expected 48 orders"), md: Option::None, line: Option::None }
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=500.0, platform=2, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
-    task_node(root, "compare", Some(task), false, true)
+    task_node(root, "compare", task, false, true)
   }, loc="src/sfpages/history_steps_node_wbtest_test.pion:compare")
   t.set_font_scale(1.3)
   t.draw()
@@ -1267,11 +1354,17 @@ test "history references keep named and bare chat targets beside emoji" {
     if n == "chatRow" { sfbase::Topic::{ value: Some(sfpages_parse_json("{\"title\":\"Live title\"}")), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
   }, topic_keyed: fn(_, _, _, _) { Option::None } }
   let opened : Array[String] = []
-  let msg = sfpages_parse_json("{\"text\":\"📦 [Original](\{named}) and \{bare} end\"}")
+  let msg = core_bus::TypedHistoryMessage::{
+    from: core_bus::TypedHistoryFrom::{ name: "", slack_user: Option::None, bound: false },
+    text: "📦 [Original](\{named}) and \{bare} end",
+    md: Option::None,
+    place: Option::None,
+    notice: Option::None,
+  }
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=390.0, h=400.0, platform=2, tree=fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
     let tips = sf::TipLayer::new(fn() { Some(root) })
-    received_node(root, src, "ws1/st1", "links", Some(msg), false, false, tips, on_link=fn(h) { opened.push(h) })
+    received_node(root, src, "ws1/st1", "links", msg, false, false, tips, on_link=fn(h) { opened.push(h) })
   }, loc="src/sfpages/history_steps_node_wbtest_test.pion:links")
   t.run_for(ui::move_most_ms)
   for title in ["Original", "Live title"] {
@@ -1293,9 +1386,9 @@ test "history references follow recycled messages and open below a fold" {
   let link = fn(i : Int) { "https://app.still.fail/o/w/s/chat%3Ac-\{i}" }
   let items = collections::arr_makei(80, fn(i) {
     let msg = if i == 1 { "one\\ntwo\\nthree\\nfour\\n[Target](\{link(i)})" } else { "[Row \{i}](\{link(i)})" }
-    sfpages_parse_json("{\"key\":\"m\{i}\",\"entries\":[\{i+1},\{i+1}],\"body\":{\"kind\":\"received\",\"content\":{\"messages\":[{\"from\":{\"name\":\"Lin\"},\"text\":\"\{msg}\"}]}}}")
+    sfpages_parse_json("{\"key\":\"m\{i}\",\"entries\":[\{i+1},\{i+1}],\"body\":{\"kind\":\"received\",\"content\":{\"tasks\":[],\"messages\":[{\"from\":{\"name\":\"Lin\",\"bound\":false},\"text\":\"\{msg}\"}]}}}")
   })
-  let hist = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("loaded", codec::Json::True)]))
+  let hist = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("edge", codec::Json::String("")), ("empty", codec::Json::False), ("loaded", codec::Json::True)]))
   let src = sfbase::Source::{ ..base, topic_read: fn(n, params) {
     if n == "history" { sfbase::Topic::{ value: Some(hist), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
   }, topic_keyed: fn(_, _, _, _) { Option::None } }
@@ -1354,8 +1447,18 @@ test "history recycled task icons follow failure and recovery" {
     for agent in [true, false] {
       let row = fn(k : String) {
         let failed = k == "failed"
-        let item = sfpages_parse_json("{\"key\":\"\{k}\",\"body\":{\"kind\":\"received\",\"content\":{\"tasks\":[{\"text\":\"\{k}\",\"agent\":\{agent},\"failed\":\{failed}}]}}}")
-        Some(StepsRow::Item(sfbase::HistoryItem::Json(item), true))
+        let item = core_bus::TypedHistoryItem::{
+          key: k,
+          entries: core_bus::Rows::of([]),
+          body: core_bus::TypedHistoryBody::Received(core_bus::TypedHistoryReceived::{
+            note: Option::None,
+            tasks: core_bus::Rows::of([core_bus::TypedHistoryTask::{ text: k, agent, failed, result: Option::None, md: Option::None, line: Option::None }]),
+            messages: core_bus::Rows::of([]),
+          }),
+          turn: Option::None,
+          work: Option::None,
+        }
+        Some(StepsRow::Item(item, true))
       }
       assert_ok(steps_row_shape(row("failed"), "ws/st1", "test") == Some(if agent { 15 } else { 18 }), "pooled task")
       root.box(fn(slot) {
@@ -1382,11 +1485,21 @@ test "history waits restart the clock on reassignment and finish on the same key
   let done = signals::signal(false)
   let row = fn(k : String) {
     let first = k == "first"
-    let since = if first { 1000 } else { 70000 }
-    let limit = if first { 90 } else { 30 }
-    let until = if done.get() { "72000" } else { "null" }
-    let item = sfpages_parse_json("{\"key\":\"\{k}\",\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"\{k}, limit \{limit}s\",\"wait\":{\"what\":\"\{k}\",\"since\":\{since},\"seconds\":\{limit},\"until\":\{until}}}}}")
-    Some(StepsRow::Item(sfbase::HistoryItem::Json(item), false))
+    let since = if first { 1000L } else { 70000L }
+    let limit = if first { 90L } else { 30L }
+    let until = if done.get() { Some(72000L) } else { Option::None }
+    let item = core_bus::TypedHistoryItem::{
+      key: k,
+      entries: core_bus::Rows::of([]),
+      body: core_bus::TypedHistoryBody::Mark(core_bus::TypedHistoryMark::{
+        text: "\{k}, limit \{limit}s",
+        wait: Some(core_bus::TypedHistoryWait::{ since, until, seconds: Some(limit), what: Some(k) }),
+        ends: Option::None,
+      }),
+      turn: Option::None,
+      work: Option::None,
+    }
+    Some(StepsRow::Item(item, false))
   }
   assert_ok(steps_row_shape(row("first"), "ws/st1", "test") == Some(93), "live wait pool")
   let t = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, w=320.0, h=300.0, platform=2, tree=fn(root) {
@@ -1395,7 +1508,7 @@ test "history waits restart the clock on reassignment and finish on the same key
     root.box(fn(slot) {
       steps_reused_row_node(slot, src, "ws/st1", "test", row, fn() { key.get() }, signals::signal(""), tips, fn(v, picked) {
         guard picked is .Item(item, rail) else { panic("expected a wait") }
-        history_row_node(v, src, "ws/st1", "test", Some(item.json()), rail, tips)
+        history_row_node(v, src, "ws/st1", "test", item, rail, tips)
       })
     }) |> ignore
   }, loc="src/sfpages/history_steps_node_wbtest_test.pion:clock")
@@ -1424,7 +1537,7 @@ test "history toLatest glide interrupted by notched mouse wheel restores the jum
     let n = i + 1
     sfpages_parse_json("{\"key\":\"g\{n}\",\"entries\":[\{n},\{n}],\"body\":{\"kind\":\"mark\",\"content\":{\"text\":\"Step \{n} completed\"}}}")
   })
-  let hist = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("loaded", codec::Json::True)]))
+  let hist = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("live", codec::Json::Array([])), ("edge", codec::Json::String("")), ("empty", codec::Json::False), ("loaded", codec::Json::True)]))
   let src = sfbase::Source::{ ..base, topic_read: fn(n, params) {
     if n == "history" { sfbase::Topic::{ value: Some(hist), error: Option::None, version: 1 } } else { (base.topic_read)(n, params) }
   }, topic_keyed: fn(_, _, _, _) { Option::None } }
@@ -1465,9 +1578,8 @@ test "a group's row shape is read of its kind alone, never of its JSON" {
     work: Option::None,
   }
   let decoded = sfbase::chat_typed_decoded.v
-  let j = sfpages_parse_json("{\"key\":\"g1\",\"turn\":{},\"body\":{\"kind\":\"group\",\"content\":{\"rows\":[]}}}")
-  let typed = steps_row_shape(Some(.Item(sfbase::HistoryItem::Typed(t), true)), "ws/st1", "group-shape")
-  if typed != Some(1) || steps_row_shape(Some(.Item(sfbase::HistoryItem::Json(j), true)), "ws/st1", "group-shape") != typed { panic("group shape") }
+  let typed = steps_row_shape(Some(.Item(t, true)), "ws/st1", "group-shape")
+  if typed != Some(1) { panic("group shape") }
   if sfbase::chat_typed_decoded.v != decoded { panic("read into JSON") }
 }
 
@@ -1497,7 +1609,7 @@ test "steps_head_of, steps_rows_of, history_usage and history_usage_line read re
     else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
   } }
   let sh = steps_head_of(src, history_ask("ws/st1", "vm-test").1, "vm-test")
-  let (_, rows) = steps_rows_of(Some(head), sfbase::history_items_of(Some(head)), false)
+  let (_, rows) = steps_rows_of(sfbase::history_view_of(Some(head)), false)
   let ul = history_usage_line(src, "ws/st1", "vm-test")
   let u = history_usage(src, "ws/st1", "vm-test")
   sfbase::chats_typed_lookup.v = was_lookup
@@ -1522,18 +1634,18 @@ test "history long text item reader uses short title and keeps single-line heade
   }
   blocks.push(codec::Json::Array([codec::Json::String("list"), codec::Json::Array(list_items), codec::Json::Object(collections::ordered_map_new())]))
   let full_text = body_lines.join("\n")
-  let item : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
-    ("key", codec::Json::String("txt1")),
-    ("body", codec::Json::Object(collections::ordered_map_from_array([
-      ("kind", codec::Json::String("text")),
-      ("content", codec::Json::Object(collections::ordered_map_from_array([
-        ("text", codec::Json::String(full_text)),
-        ("line", codec::Json::String(first_para)),
-        ("subagent", codec::Json::False),
-        ("md", codec::Json::Array(blocks)),
-      ]))),
-    ]))),
-  ]))
+  let item = core_bus::TypedHistoryItem::{
+    key: "txt1",
+    entries: core_bus::Rows::of([]),
+    body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+      text: full_text,
+      md: core_bus::TypedMd::{ raw: codec::Json::Array(blocks).stringify() },
+      line: first_para,
+      subagent: false,
+    }),
+    turn: Option::None,
+    work: Option::None,
+  }
   let viewports : Array[(Double, Double, Int, Double)] = [
     (320.0, 568.0, 2, 1.0),
     (320.0, 568.0, 2, 1.3),
@@ -1559,7 +1671,7 @@ test "history long text item reader uses short title and keeps single-line heade
       let tips = sf::TipLayer::new(fn() { Some(root) })
       root.lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node_wbtest_test.pion") |> ignore
       steps_box_node(root, steps_row_first(), fn(v) {
-        item_node(v, src, "ws1/st1", "s-c1", "txt1", Some(item), false, tips)
+        item_node(v, src, "ws1/st1", "s-c1", "txt1", item, false, tips)
       })
       sf::presented_nodes(root)
     })
@@ -1615,15 +1727,14 @@ test "history long task and ended readers use fixed short titles" {
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
     let expect_title = sf::t(expect_key)
-    let task_map : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
-      ("text", codec::Json::String(long_body)),
-      ("agent", if agent { codec::Json::True } else { codec::Json::False }),
-      ("failed", codec::Json::False),
-    ])
-    if with_result {
-      task_map.set("result", codec::Json::String(long_body))
+    let task = core_bus::TypedHistoryTask::{
+      text: long_body,
+      agent,
+      failed: false,
+      result: if with_result { Some(long_body) } else { Option::None },
+      md: Option::None,
+      line: Option::None,
     }
-    let task = codec::Json::Object(task_map)
     steps_own.opened.put("t1", true)
     let t = ui::Tester::new(fn(c) {
       sf::begin(c) |> ignore
@@ -1632,7 +1743,7 @@ test "history long task and ended readers use fixed short titles" {
       ui::set_tree_theme(sf::ui_theme_now)
       root.lines_up(.Is(Option::None), loc="src/sfpages/history_steps_node_wbtest_test.pion") |> ignore
       steps_box_node(root, steps_row_first(), fn(v) {
-        task_node(v, "t1", Some(task), false, true)
+        task_node(v, "t1", task, false, true)
       })
       sf::presented_nodes(root)
     })
@@ -1775,4 +1886,91 @@ test "open_tool_reader normalizes multiline title and ellipsizes long single-lin
     assert_ok(cf == [], "w=\{w}: long title corner faults clean: " + cf.join("; "))
   }
   sf::presenters_reset()
+}
+
+///|
+test "jump_to_dispatch_target matches raw quotes and ignores JSON envelope keys and entry numbers" {
+  steps_reset()
+  let station = "ws/st1"
+  let key = "s-disp"
+  let fk = station + "\u{1}" + key
+  let snap = core_bus::TypedHistoryView::{
+    items: core_bus::Rows::of([
+      core_bus::TypedHistoryItem::{
+        key: "g1",
+        entries: core_bus::Rows::of([4L, 4L]),
+        body: core_bus::TypedHistoryBody::Group(core_bus::TypedHistoryGroup::{
+          summary: "calls",
+          title: "Calls",
+          failures: 1L,
+          pending: 0L,
+          rows: core_bus::Rows::of([
+            core_bus::TypedHistoryRow::Step(core_bus::TypedHistoryStep::{
+              said: Option::None,
+              name: "invoke_subagent",
+              hint: "",
+              meta: "",
+              failed: true,
+              call: "{\"name\":\"verifier\",\"prompt\":\"q\"}",
+              result: Some(""),
+              entries: core_bus::Rows::of([4L, 4L]),
+              brief: false,
+            }),
+          ]),
+        }),
+        turn: Option::None,
+        work: Option::None,
+      },
+      core_bus::TypedHistoryItem::{
+        key: "r1",
+        entries: core_bus::Rows::of([9L, 9L]),
+        body: core_bus::TypedHistoryBody::Received(core_bus::TypedHistoryReceived::{
+          note: Option::None,
+          tasks: core_bus::Rows::of([
+            core_bus::TypedHistoryTask::{ text: "task done", agent: true, failed: true, result: Option::None, md: Option::None, line: Option::None },
+          ]),
+          messages: core_bus::Rows::of([]),
+        }),
+        turn: Option::None,
+        work: Option::None,
+      },
+    ]),
+    live: core_bus::Rows::of([]),
+    phase: Option::None,
+    usage: Option::None,
+    usage_line: Option::None,
+    edge: "start",
+    empty: false,
+    loaded: true,
+    more: Some(false),
+    failed: Option::None,
+    older: Option::None,
+  }
+  let head = codec::Json::String("view disp")
+  let was_lookup = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, head) { Some(core_bus::TypedView::History(snap)) } else { Option::None } }
+  let base_src = sffixture::fixture("history")
+  let src = sfbase::Source::{ ..base_src, topic_read: fn(name, _) {
+    if name == "history" { sfbase::Topic::{ value: Some(head), error: Option::None, version: 1 } }
+    else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  } }
+
+  // Structural JSON keys and entry numbers must not match any step or task.
+  for bad in ["failed", "content", "4"] {
+    steps_own.focus.remove(fk)
+    jump_to_dispatch_target(src, station, key, "other", bad)
+    assert_ok(steps_own.focus.get(fk) is Option::None, "must not match structural token: " + bad)
+  }
+
+  // Raw quote substrings inside `st.call` match directly (no double-escaping).
+  for good in ["\"q\"", "name\":\"verifier"] {
+    steps_own.focus.remove(fk)
+    jump_to_dispatch_target(src, station, key, "other", good)
+    assert_ok(steps_own.focus.get(fk) == Some(4), "must match raw call substring: " + good)
+    let ik = steps_item_key(station, key, "g1")
+    assert_ok(steps_own.opened.get(ik + "/group") == Some(true), "group opened for: " + good)
+  }
+
+  sfbase::chats_typed_lookup.v = was_lookup
+  steps_reset()
 }

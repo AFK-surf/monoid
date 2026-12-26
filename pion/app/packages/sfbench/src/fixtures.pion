@@ -264,9 +264,11 @@ pub fn bench_fling_history(older : Int) -> codec::Json {
       "post",
       jobj([
         ("text", jstr(sent)),
+        ("md", codec::Json::Null),
         ("place", jobj([("name", jstr("长对话渲染基准")), ("surface", jstr("ember")), ("session", jstr("s-c1"))])),
         ("block", codec::Json::False),
         ("failed", codec::Json::False),
+        ("unsent", codec::Json::False),
       ]),
       false,
     )
@@ -304,7 +306,7 @@ pub fn bench_fling_history(older : Int) -> codec::Json {
   items.push(make_item(
     "t1",
     "text",
-    jobj([("text", jstr("正在汇总基线数据")), ("line", jstr("正在汇总基线数据")), ("subagent", codec::Json::False)]),
+    jobj([("text", jstr("正在汇总基线数据")), ("md", codec::Json::Null), ("line", jstr("正在汇总基线数据")), ("subagent", codec::Json::False)]),
     false,
   ))
   items.push(make_item(

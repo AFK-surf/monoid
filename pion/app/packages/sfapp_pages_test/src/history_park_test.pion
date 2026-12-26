@@ -29,6 +29,7 @@ fn park_test_history_with_tail(base : codec::Json, tail_text : String) -> codec:
       ("kind", codec::Json::String("text")),
       ("content", codec::Json::Object(collections::ordered_map_from_array([
         ("text", codec::Json::String(tail_text)),
+        ("md", codec::Json::Null),
         ("line", codec::Json::String(tail_text)),
         ("subagent", codec::Json::False),
       ]))),
