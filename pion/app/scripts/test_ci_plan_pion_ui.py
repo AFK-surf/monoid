@@ -463,22 +463,37 @@ class PlanPionUiTest(unittest.TestCase):
         )
 
     def test_a_pull_request_runs_realsize_as_the_queue_will(self) -> None:
-        def said(path: str, *args: str) -> list[str]:
-            out = subprocess.run([sys.executable, PLANNER_SCRIPT, "--nul", *args], input=path.encode() + b"\0",
-                                 capture_output=True, check=True).stdout.decode()
+        import ci_plan_pion_ui as m
+
+        def said(path: str, *args: str, cli: bool = False) -> list[str]:
+            if cli:
+                out = subprocess.run([sys.executable, PLANNER_SCRIPT, "--nul", *args], input=path.encode() + b"\0",
+                                     capture_output=True, check=True).stdout.decode()
+            else:
+                buf = io.StringIO()
+                old_stdin = sys.stdin
+                try:
+                    sys.stdin = io.TextIOWrapper(io.BytesIO(path.encode("utf-8") + b"\0"), encoding="utf-8")
+                    with contextlib.redirect_stdout(buf):
+                        rc = m.main(["--nul", *args])
+                finally:
+                    sys.stdin = old_stdin
+                self.assertEqual(rc, 0)
+                out = buf.getvalue()
             return [x for x in out.split() if x.startswith(("ui_realsize=", "ui_suites="))]
 
-        for path, due in (
+        cases = (
             ("pion/app/packages/sfpages/src/chat_body_node.pion", True),
             ("pion/ui/packages/sf/src/button.pion", True),
             ("pion/app/packages/sffixture/src/fixture.pion", True),
             ("pion/app/packages/sfapp_realsize/src/00_init_order_test.pion", True),
             ("pion/client-core/packages/store/src/a.pion", False),
             ("cloud/src/account.ts", False),
-        ):
+        )
+        for idx, (path, due) in enumerate(cases):
             queue = said(path, "--event", "merge_group")
             self.assertEqual(queue, [f"ui_suites={'true' if due else 'false'}"], path)
-            self.assertEqual(said(path, "--event", "pull_request"),
+            self.assertEqual(said(path, "--event", "pull_request", cli=(idx == 0)),
                              ["ui_suites=false", f"ui_realsize={'true' if due else 'false'}"], path)
             self.assertEqual([x for x in said(path) if x.startswith("ui_realsize=")], [], path)
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:
@@ -1422,29 +1437,45 @@ class WebBuildGroupTest(unittest.TestCase):
         script = re.search(r"^        run: \|\n((?:          .*\n|\n)+)", plan.split(f"name: {PLAN_STEP}", 1)[1], re.M).group(1)
         script = "\n".join(line[10:] for line in script.split("\n"))
         whole = [f"{k}=true" for k in ALL_KEYS]
-        for said, rc, history, mode, want in (
+        cases = (
             (whole, 0, 0, "", True),
             (whole + [f"client_core_test_queue_sha={'a1' * 20}"], 0, 0, "", True),
             (whole, 0, 0, "shadow", False),
             (whole, 3, 0, "", False),
             (whole + ["junk"], 0, 0, "", False),
             (whole, 0, 1, "", False),
-        ):
-            with self.subTest(said=len(said), rc=rc, history=history, mode=mode), tempfile.TemporaryDirectory() as tmp:
-                os.makedirs(os.path.join(tmp, "pion/app/scripts"))
-                os.makedirs(os.path.join(tmp, "scripts"))
-                for name, text in (("step.sh", script), ("scripts/git-history.sh", f"exit {history}\n"),
-                                   ("pion/app/scripts/ci_plan_pion_ui.py", f"import sys\nprint({chr(10).join(said)!r})\nsys.exit({rc})\n")):
-                    with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            driver: list[str] = []
+            outs: list[str] = []
+            base_path = os.environ.get("PATH", "/usr/bin:/bin")
+            for i, (said, rc, history, mode, _want) in enumerate(cases):
+                case_dir = os.path.join(tmp, f"c{i}")
+                os.makedirs(os.path.join(case_dir, "pion/app/scripts"))
+                os.makedirs(os.path.join(case_dir, "scripts"))
+                for name, text in (
+                    ("step.sh", script),
+                    ("scripts/git-history.sh", f"exit {history}\n"),
+                    ("pion/app/scripts/ci_plan_pion_ui.py", f"import sys\nprint({chr(10).join(said)!r})\nsys.exit({rc})\n"),
+                ):
+                    with open(os.path.join(case_dir, name), "w", encoding="utf-8") as f:
                         f.write(text)
-                out = os.path.join(tmp, "out.txt")
-                subprocess.run(["bash", "-e", "step.sh"], cwd=tmp, check=True, capture_output=True, text=True, env={
-                    "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_OUTPUT": out, "GITHUB_EVENT_NAME": "push",
-                    "GITHUB_REF": "refs/heads/main", "PION_UI_MAIN_PLAN": mode, "RUNNER_TEMP": tmp})
-                with open(out, encoding="utf-8") as f:
-                    lines = f.read().split()
-                self.assertEqual(lines.count("main_planned=true"), int(want), lines)
-                self.assertTrue(set(whole) <= set(lines), lines)
+                out = os.path.join(case_dir, "out.txt")
+                outs.append(out)
+                driver.append(
+                    f"( cd {shlex.quote(case_dir)}"
+                    f" && env -i PATH={shlex.quote(base_path)} GITHUB_OUTPUT={shlex.quote(out)}"
+                    f" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main"
+                    f" PION_UI_MAIN_PLAN={shlex.quote(mode)} RUNNER_TEMP={shlex.quote(case_dir)}"
+                    f" bash -e step.sh ) >/dev/null 2>&1"
+                )
+            subprocess.run(["bash", "-euo", "pipefail", "-c", "\n".join(driver)], check=True)
+            for (said, rc, history, mode, want), out in zip(cases, outs):
+                with self.subTest(said=len(said), rc=rc, history=history, mode=mode):
+                    with open(out, encoding="utf-8") as f:
+                        lines = f.read().split()
+                    self.assertEqual(lines.count("main_planned=true"), int(want), lines)
+                    self.assertTrue(set(whole) <= set(lines), lines)
 
     def test_the_queues_plan_fails_open_on_a_repeated_or_extra_line(self) -> None:
         # (the plan step's own script, run as a merge_group's under bash over a planner that says too much or fails:
@@ -1546,22 +1577,32 @@ class WebBuildGroupTest(unittest.TestCase):
             write("README.md", "b\n")
             git("add", "README.md")
             git("commit", "-q", "-m", "head")
-            write("plan.sh", script(f"name: {PLAN_STEP}"))
-            write("java.sh", script("id: py-java"))
-            for i, (ev, said, rc, history, known, want) in enumerate(cases):
-                write("pion/app/scripts/ci_plan_pion_ui.py",
-                      f"import sys\nsys.stdin.buffer.read()\nprint({said!r})\nsys.exit({rc})\n")
-                write("scripts/git-history.sh", f"exit {history}\n")
+            os.makedirs(os.path.join(tmp, "pion/app/scripts"), exist_ok=True)
+            os.makedirs(os.path.join(tmp, "scripts"), exist_ok=True)
+            driver = [
+                f"__run_plan() {{\n{script(f'name: {PLAN_STEP}')}\n}}",
+                f"__run_java() {{\n{script('id: py-java')}\n}}",
+            ]
+            for i, (ev, said, rc, history, known, _want) in enumerate(cases):
+                write(f"stub_{i}.py", f"import sys\nsys.stdin.buffer.read()\nprint({said!r})\nsys.exit({rc})\n")
+                write(f"hist_{i}.sh", f"exit {history}\n")
                 temp = os.path.join(tmp, f"t{i}")
                 os.mkdir(temp)
-                env = {**os.environ, "GITHUB_EVENT_NAME": ev, "GITHUB_REF": "refs/heads/x", "RUNNER_TEMP": temp,
-                       "MERGE_GROUP_BASE_SHA": base if known else ""}
+                driver.append(
+                    f"cp {shlex.quote(os.path.join(tmp, f'stub_{i}.py'))} pion/app/scripts/ci_plan_pion_ui.py\n"
+                    f"cp {shlex.quote(os.path.join(tmp, f'hist_{i}.sh'))} scripts/git-history.sh\n"
+                    f"( export GITHUB_EVENT_NAME={shlex.quote(ev)} GITHUB_REF=refs/heads/x"
+                    f" RUNNER_TEMP={shlex.quote(temp)} MERGE_GROUP_BASE_SHA={shlex.quote(base if known else '')}\n"
+                    f"  ( export GITHUB_OUTPUT={shlex.quote(os.path.join(temp, 'plan'))}; set -e; __run_plan ) >/dev/null 2>&1\n"
+                    f"  ( export GITHUB_OUTPUT={shlex.quote(os.path.join(temp, 'java'))}; set -e; __run_java ) >/dev/null 2>&1\n"
+                    f")"
+                )
+            subprocess.run(["bash", "-euo", "pipefail", "-c", "\n".join(driver)], cwd=tmp, env=os.environ, check=True)
+            for i, (ev, said, rc, history, known, want) in enumerate(cases):
+                temp = os.path.join(tmp, f"t{i}")
                 out = {}
                 for step in ("plan", "java"):
-                    said_to = os.path.join(temp, step)
-                    subprocess.run(["bash", "-e", f"{step}.sh"], cwd=tmp, env={**env, "GITHUB_OUTPUT": said_to},
-                                   capture_output=True, text=True, check=True)
-                    with open(said_to, encoding="utf-8") as f:
+                    with open(os.path.join(temp, step), encoding="utf-8") as f:
                         out[step] = f.read().split()
                 with self.subTest(event=ev, said=said, rc=rc, history=history, known=known):
                     self.assertEqual(out["java"], [f"py_java={want}"])
@@ -5215,15 +5256,28 @@ class MainPushTest(unittest.TestCase):
             self.assertEqual(said(*args, stdin="pion/ui/packages/sf/src/b.pion\n"), [], args)
 
     def test_cli_fails_open(self) -> None:
+        import ci_plan_pion_ui as m
+
         env = dict(os.environ, GITHUB_RUN_ATTEMPT="1", GITHUB_SHA=self.git("rev-parse", "HEAD"))
         env.pop("GITHUB_REPOSITORY", None)
-        proc = subprocess.run([sys.executable, PLANNER_SCRIPT, "--main", "--workflow", WORKFLOW_PATH],
-                              cwd=self.tmp, env=env, capture_output=True, text=True, check=True)
-        self.assertEqual(proc.stdout.split(), [f"{k}=true" for k in ALL_KEYS])
-        self.assertIn("main plan failed", proc.stderr)
-        proc = subprocess.run([sys.executable, PLANNER_SCRIPT, "--main", "--shadow", "--workflow", WORKFLOW_PATH],
-                              cwd=self.tmp, env=env, capture_output=True, text=True, check=True)
-        self.assertEqual(proc.stdout.split(), [f"{k}=true" for k in ALL_KEYS])
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp)
+            with unittest.mock.patch.dict(os.environ, env, clear=True):
+                so, se = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+                    rc = m.main(["--main", "--workflow", WORKFLOW_PATH])
+                self.assertEqual(rc, 0)
+                self.assertEqual(so.getvalue().split(), [f"{k}=true" for k in ALL_KEYS])
+                self.assertIn("main plan failed", se.getvalue())
+
+                so, se = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+                    rc = m.main(["--main", "--shadow", "--workflow", WORKFLOW_PATH])
+                self.assertEqual(rc, 0)
+                self.assertEqual(so.getvalue().split(), [f"{k}=true" for k in ALL_KEYS])
+        finally:
+            os.chdir(old_cwd)
 
     def test_gh_transient_retry(self) -> None:
         import io
@@ -5726,6 +5780,24 @@ class PlanLaneGatesTest(unittest.TestCase):
             reach_dir = os.path.join(tmp, "home", ".cache", "pion-reach", "client-core-linux-x64")
             os.makedirs(reach_dir, exist_ok=True)
             reach_file = os.path.join(reach_dir, "reach.json")
+            driver_fn = f"__reach_harness() {{\n{harness}\n}}"
+            base_path = os.environ.get("PATH", "/usr/bin:/bin")
+
+            def run_reach_batch(items: list[tuple[dict[str, str], str]]) -> list[str]:
+                lines = [driver_fn]
+                outs: list[str] = []
+                for env_i, out_p in items:
+                    exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in env_i.items())
+                    lines.append(f"( export {exports}; __reach_harness ) >{shlex.quote(out_p)} 2>&1")
+                    outs.append(out_p)
+                subprocess.run(["bash", "-euo", "pipefail", "-c", "\n".join(lines)],
+                               env={"PATH": base_path}, check=True)
+                res = []
+                for out_p in outs:
+                    with open(out_p, encoding="utf-8") as fh:
+                        res.append(fh.read())
+                return res
+
             cases = [
                 ("pull_request", "refs/pull/1/merge", True, True, True, False),
                 ("pull_request", "refs/pull/1/merge", False, False, True, False),
@@ -5736,27 +5808,27 @@ class PlanLaneGatesTest(unittest.TestCase):
                 ("workflow_dispatch", "refs/heads/main", True, False, True, False),
                 ("schedule", "refs/heads/main", True, False, True, False),
             ]
-            for ev, ref, has_reach, want_aff, want_write, want_marker in cases:
+            batch1_items: list[tuple[dict[str, str], str]] = []
+            for idx, (ev, ref, has_reach, _wa, _ww, _wm) in enumerate(cases):
+                home_i = os.path.join(tmp, f"home-b1-{idx}")
+                rdir_i = os.path.join(home_i, ".cache", "pion-reach", "client-core-linux-x64")
+                os.makedirs(rdir_i, exist_ok=True)
+                if has_reach:
+                    with open(os.path.join(rdir_i, "reach.json"), "w", encoding="utf-8") as rf:
+                        rf.write("{}")
+                rtmp_i = os.path.join(tmp, f"rtmp-b1-{idx}")
+                os.makedirs(rtmp_i, exist_ok=True)
+                batch1_items.append(({
+                    "PATH": base_path, "HOME": home_i, "RUNNER_TEMP": rtmp_i,
+                    "GITHUB_EVENT_NAME": ev, "GITHUB_REF": ref, "MAIN_PLANNED": "true",
+                }, os.path.join(tmp, f"out-b1-{idx}")))
+            batch1_outs = run_reach_batch(batch1_items)
+            for (ev, ref, has_reach, want_aff, want_write, want_marker), stdout in zip(cases, batch1_outs):
                 with self.subTest(event=ev, ref=ref, has_reach=has_reach):
-                    if has_reach:
-                        with open(reach_file, "w", encoding="utf-8") as rf:
-                            rf.write("{}")
-                    elif os.path.exists(reach_file):
-                        os.remove(reach_file)
-                    env = {
-                        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                        "HOME": os.path.join(tmp, "home"),
-                        "RUNNER_TEMP": os.path.join(tmp, "rtmp"),
-                        "GITHUB_EVENT_NAME": ev,
-                        "GITHUB_REF": ref,
-                        "MAIN_PLANNED": "true",
-                    }
-                    os.makedirs(env["RUNNER_TEMP"], exist_ok=True)
-                    p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
-                    self.assertEqual("--affected-from" in p.stdout, want_aff, p.stdout)
-                    self.assertEqual("--write-reach" in p.stdout, want_write, p.stdout)
-                    self.assertIn(f"MARKER={'1' if want_marker else '0'}", p.stdout, p.stdout)
-                    self.assertNotIn("--no-run", p.stdout)
+                    self.assertEqual("--affected-from" in stdout, want_aff, stdout)
+                    self.assertEqual("--write-reach" in stdout, want_write, stdout)
+                    self.assertIn(f"MARKER={'1' if want_marker else '0'}", stdout, stdout)
+                    self.assertNotIn("--no-run", stdout)
 
             # The queue's snapshot is the baseline wherever main's own is not of a nearer commit. On a main push, one of
             # the commit the plan names builds every test, runs none, and is saved as main's own.
@@ -5798,70 +5870,66 @@ class PlanLaneGatesTest(unittest.TestCase):
                       for commits, main_at, queue_sha in (([head], old, head), ([head, mid], mid, mid), ([head], old, ""), (None, old, ""))]
             # A pull request and the queue ask nothing of main's plan.
             cases += [(pr, [head], old, "", "queue", unplanned), (mg, [head], old, "", "queue", again)]
+            batch2_items: list[tuple[dict[str, str], str]] = []
+            batch2_meta: list[tuple[str, str, str]] = []
             for n, ((ev, ref), commits, main_at, queue_sha, want, said) in enumerate(cases):
+                rtmp, home = os.path.join(tmp, f"queue-{n}"), os.path.join(tmp, f"home-{n}")
+                cached = os.path.join(home, ".cache", "pion-reach", "client-core-linux-x64")
+                os.makedirs(rtmp)
+                os.makedirs(cached)
+                files = {os.path.join(rtmp, "queue-reach.json"): "queue", os.path.join(cached, "reach.json"): "main"}
+                if commits:
+                    files[os.path.join(rtmp, "queue-reach.commits")] = "".join(f"{c}\n" for c in commits)
+                if main_at:
+                    files[os.path.join(cached, "commit")] = main_at + "\n"
+                for name, text in files.items():
+                    with open(name, "w", encoding="utf-8") as rf:
+                        rf.write(text)
+                batch2_items.append(({
+                    "PATH": base_path, "HOME": home, "RUNNER_TEMP": rtmp,
+                    "GITHUB_EVENT_NAME": ev, "GITHUB_REF": ref, "QUEUE_SHA": queue_sha, "MAIN_PLANNED": said,
+                }, os.path.join(tmp, f"out-b2-{n}")))
+                batch2_meta.append((rtmp, cached, want))
+            batch2_outs = run_reach_batch(batch2_items)
+            for ((ev, ref), commits, main_at, queue_sha, want, said), (rtmp, cached, _w), stdout in zip(cases, batch2_meta, batch2_outs):
                 with self.subTest(event=ev, commits=commits and len(commits), main_at=main_at, queue_sha=queue_sha, planned=said):
-                    rtmp, home = os.path.join(tmp, f"queue-{n}"), os.path.join(tmp, f"home-{n}")
-                    cached = os.path.join(home, ".cache", "pion-reach", "client-core-linux-x64")
-                    os.makedirs(rtmp)
-                    os.makedirs(cached)
-                    files = {os.path.join(rtmp, "queue-reach.json"): "queue", os.path.join(cached, "reach.json"): "main"}
-                    if commits:
-                        files[os.path.join(rtmp, "queue-reach.commits")] = "".join(f"{c}\n" for c in commits)
-                    if main_at:
-                        files[os.path.join(cached, "commit")] = main_at + "\n"
-                    for name, text in files.items():
-                        with open(name, "w", encoding="utf-8") as rf:
-                            rf.write(text)
-                    env = {
-                        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                        "HOME": home,
-                        "RUNNER_TEMP": rtmp,
-                        "GITHUB_EVENT_NAME": ev,
-                        "GITHUB_REF": ref,
-                        "QUEUE_SHA": queue_sha,
-                        "MAIN_PLANNED": said,
-                    }
-                    p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
-                    self.assertEqual("--no-run" in p.stdout, want == "build", p.stdout)
+                    self.assertEqual("--no-run" in stdout, want == "build", stdout)
                     out = os.path.join(rtmp, "client-core-reach.json")
                     self.assertEqual(os.path.exists(out), want == "build")
                     if want == "build":
-                        self.assertNotIn("--affected-from", p.stdout)
-                        self.assertNotIn("--write-reach", p.stdout)
-                        self.assertIn("MARKER=1", p.stdout)
+                        self.assertNotIn("--affected-from", stdout)
+                        self.assertNotIn("--write-reach", stdout)
+                        self.assertIn("MARKER=1", stdout)
                     else:
                         base = {"queue": os.path.join(rtmp, "queue-reach.json"), "main": os.path.join(cached, "reach.json")}
-                        self.assertEqual(re.findall(r"--affected-from (\S+)", p.stdout), [base[want]] if want in base else [])
+                        self.assertEqual(re.findall(r"--affected-from (\S+)", stdout), [base[want]] if want in base else [])
 
             # The queue's run takes the pull request's own snapshot before any other, waits for it while it is being taken,
             # and does without it where it is not there whole. No other event reads one.
-            for n, (ev, ref, left, want) in enumerate([
+            own_cases = [
                 (*mg, "whole", "pr"), (*mg, "coming", "pr"), (*mg, "empty", "queue"), (*mg, "none", "queue"),
                 (*pr, "whole", "queue"), (*main, "whole", "queue"),
                 ("schedule", "refs/heads/main", "whole", "all"), ("workflow_dispatch", "refs/heads/main", "whole", "all"),
-            ]):
-                with self.subTest(event=ev, left=left):
-                    rtmp = os.path.join(tmp, f"own-{n}")
-                    own = os.path.join(rtmp, "pr-reach")
-                    os.makedirs(rtmp)
-                    for name, text in (("queue-reach.json", "queue"), ("queue-reach.commits", f"{head}\n"), ("pr-reach.log", "SAID\n")):
-                        with open(os.path.join(rtmp, name), "w", encoding="utf-8") as rf:
-                            rf.write(text)
-                    taking = None
-                    if left == "coming":
+            ]
+            batch3_items: list[tuple[dict[str, str], str]] = []
+            batch3_meta: list[tuple[str, str, str, str, str]] = []
+            for n, (ev, ref, left, want) in enumerate(own_cases):
+                rtmp = os.path.join(tmp, f"own-{n}")
+                own = os.path.join(rtmp, "pr-reach")
+                os.makedirs(rtmp)
+                for name, text in (("queue-reach.json", "queue"), ("queue-reach.commits", f"{head}\n"), ("pr-reach.log", "SAID\n")):
+                    with open(os.path.join(rtmp, name), "w", encoding="utf-8") as rf:
+                        rf.write(text)
+                if left == "coming":
+                    with self.subTest(event=ev, left=left):
                         taking = subprocess.Popen(["bash", "-c", 'read -r _; mkdir "$0.part"; echo x > "$0.part/reach.json"; mv "$0.part" "$0"', own],
                                                   stdin=subprocess.PIPE)
                         with open(os.path.join(rtmp, "pr-reach.pid"), "w", encoding="utf-8") as rf:
                             rf.write(str(taking.pid))
-                    elif left != "none":
-                        os.makedirs(own)
-                        with open(os.path.join(own, "reach.json"), "w", encoding="utf-8") as rf:
-                            rf.write("x" if left == "whole" else "")
-                    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.path.join(tmp, "own-home"), "RUNNER_TEMP": rtmp,
-                           "GITHUB_EVENT_NAME": ev, "GITHUB_REF": ref, "QUEUE_SHA": "", "MAIN_PLANNED": "true"}
-                    # (the taking goes on only once the block begins to wait for it)
-                    waits = 'timeout() { echo go >&9; command timeout 30 "${@:2}"; }\n'
-                    if taking:
+                        env = {"PATH": base_path, "HOME": os.path.join(tmp, "own-home"), "RUNNER_TEMP": rtmp,
+                               "GITHUB_EVENT_NAME": ev, "GITHUB_REF": ref, "QUEUE_SHA": "", "MAIN_PLANNED": "true"}
+                        # (the taking goes on only once the block begins to wait for it)
+                        waits = 'timeout() { echo go >&9; command timeout 30 "${@:2}"; }\n'
                         # (reaped as it ends: `tail` takes a dead child nobody waited for as running)
                         reaped = threading.Thread(target=taking.wait)
                         reaped.start()
@@ -5869,12 +5937,27 @@ class PlanLaneGatesTest(unittest.TestCase):
                                            close_fds=False, preexec_fn=lambda: os.dup2(taking.stdin.fileno(), 9))
                         taking.stdin.close()
                         reaped.join()
-                    else:
-                        p = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, check=True)
+                        base = {"queue": os.path.join(rtmp, "queue-reach.json"), "pr": os.path.join(own, "reach.json")}
+                        self.assertEqual(re.findall(r"--affected-from (\S+)", p.stdout), [base[want]] if want in base else [], p.stdout)
+                        self.assertEqual("SAID" in p.stdout, ev == "merge_group", p.stdout)
+                        self.assertIn("--write-reach", p.stdout)
+                    continue
+                if left != "none":
+                    os.makedirs(own)
+                    with open(os.path.join(own, "reach.json"), "w", encoding="utf-8") as rf:
+                        rf.write("x" if left == "whole" else "")
+                batch3_items.append(({
+                    "PATH": base_path, "HOME": os.path.join(tmp, "own-home"), "RUNNER_TEMP": rtmp,
+                    "GITHUB_EVENT_NAME": ev, "GITHUB_REF": ref, "QUEUE_SHA": "", "MAIN_PLANNED": "true",
+                }, os.path.join(tmp, f"out-b3-{n}")))
+                batch3_meta.append((ev, left, want, rtmp, own))
+            batch3_outs = run_reach_batch(batch3_items)
+            for (ev, left, want, rtmp, own), stdout in zip(batch3_meta, batch3_outs):
+                with self.subTest(event=ev, left=left):
                     base = {"queue": os.path.join(rtmp, "queue-reach.json"), "pr": os.path.join(own, "reach.json")}
-                    self.assertEqual(re.findall(r"--affected-from (\S+)", p.stdout), [base[want]] if want in base else [], p.stdout)
-                    self.assertEqual("SAID" in p.stdout, ev == "merge_group", p.stdout)
-                    self.assertIn("--write-reach", p.stdout)
+                    self.assertEqual(re.findall(r"--affected-from (\S+)", stdout), [base[want]] if want in base else [], stdout)
+                    self.assertEqual("SAID" in stdout, ev == "merge_group", stdout)
+                    self.assertIn("--write-reach", stdout)
 
         # What is told of the sources is all that the job copies for the tests, and what sets them up and runs them.
         copied = [f"pion/{name}" for name in re.search(r"cp -a pion/\{([^}]*)\} \"\$test_root/pion/\"", job).group(1).split(",")]
