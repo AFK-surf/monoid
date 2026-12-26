@@ -144,7 +144,7 @@ test "runtime: monoid.link's rooms cross the bus as the struct they were made as
 }
 
 test "runtime: the chats plugins are connected to cross the bus as the struct they were made as, said again only as they change" {
-  rtn_whole_topic("pluginChats", rtn_plugin_chats)
+  rtn_whole_topic("pluginChats", rtn_plugin_chats, named=",\"session\":\"a\"")
 }
 
 test "runtime: a vault's items and an item's uses cross the bus as the struct they were made as, said again only as they change" {
