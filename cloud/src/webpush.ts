@@ -108,9 +108,6 @@ export async function vapidAuthorization(vapid: Vapid, endpoint: string, now = M
     if (!key) {
       key = crypto.subtle.importKey("jwk", jwk(fromB64url(vapid.publicKey), fromB64url(vapid.privateKey)), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
       signingKeys.set(signingKeyId, key);
-      key.catch(() => {
-        if (signingKeys.get(signingKeyId) === key) signingKeys.delete(signingKeyId);
-      });
     }
     let cryptoKey: CryptoKey;
     try {

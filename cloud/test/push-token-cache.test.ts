@@ -115,7 +115,13 @@ test("apnsPush isolates provider tokens by teamId and PEM and evicts the matchin
   rejectNext = true;
   assert.equal(await apnsPush(keyDiffPem, token, false, { title: "4" }), "sent");
   assert.equal(auths.length, 5);
+  assert.notEqual(auths[4], auths[2]);
   await verify(auths[4]!, pairB.publicKey, "TEAM_A");
+
+  // Re-sending to keyA reuses its exact cached JWT, proving keyDiffPem eviction left keyA intact.
+  assert.equal(await apnsPush(keyA, token, false, { title: "5" }), "sent");
+  assert.equal(auths.length, 6);
+  assert.equal(auths[5], auths[0]);
 });
 
 test("apnsActivity omits apns-expiration when neither dismissal-date nor stale-date is set", async (t) => {
@@ -230,16 +236,43 @@ test("google accessToken isolates rotated credentials, prevents stale expiry clo
   assert.equal(await accessToken(rotB, FCM_SCOPE), "tok-rot-4");
   assert.equal(calls, 4);
 
-  // 3. Non-numeric expires_in falls back cleanly instead of caching until=NaN.
+  // 3. Omitted expires_in applies the 3600s default (cached for 3300s).
+  const defaultTtlAcct = { project_id: "p", client_email: "default-ttl@example.test", private_key: keyA, token_uri: "https://oauth.example/default-ttl" };
+  calls = 0;
+  nextBody = { access_token: "tok-default" };
+  assert.equal(await accessToken(defaultTtlAcct, FCM_SCOPE), "tok-default-1");
+  nowMs += 3_299_000;
+  assert.equal(await accessToken(defaultTtlAcct, FCM_SCOPE), "tok-default-1");
+  assert.equal(calls, 1);
+  nowMs += 1_000;
+  assert.equal(await accessToken(defaultTtlAcct, FCM_SCOPE), "tok-default-2");
+  assert.equal(calls, 2);
+
+  // 4. Explicit non-positive expires_in (0 or negative) is rejected and immediately re-fetched.
+  const zeroTtlAcct = { project_id: "p", client_email: "zero-ttl@example.test", private_key: keyA, token_uri: "https://oauth.example/zero-ttl" };
+  calls = 0;
+  nextBody = { access_token: "tok-zero", expires_in: 0 };
+  assert.equal(await accessToken(zeroTtlAcct, FCM_SCOPE), null);
+  nextBody = { access_token: "tok-neg", expires_in: -10 };
+  assert.equal(await accessToken(zeroTtlAcct, FCM_SCOPE), null);
+  nextBody = { access_token: "tok-recovered", expires_in: 3600 };
+  assert.equal(await accessToken(zeroTtlAcct, FCM_SCOPE), "tok-recovered-3");
+  assert.equal(calls, 3);
+
+  // 5. Malformed expires_in ("invalid", "30", null) is never cached across requests and immediately re-fetches.
   const badTtlAcct = { project_id: "p", client_email: "bad-ttl@example.test", private_key: keyA, token_uri: "https://oauth.example/bad-ttl" };
   calls = 0;
   nextBody = { access_token: "tok-bad", expires_in: "invalid" };
   assert.equal(await accessToken(badTtlAcct, FCM_SCOPE), "tok-bad-1");
-  nowMs += 10_000;
-  assert.equal(await accessToken(badTtlAcct, FCM_SCOPE), "tok-bad-1");
-  assert.equal(calls, 1);
+  nextBody = { access_token: "tok-str-num", expires_in: "30" };
+  assert.equal(await accessToken(badTtlAcct, FCM_SCOPE), "tok-str-num-2");
+  nextBody = { access_token: "tok-null-ttl", expires_in: null };
+  assert.equal(await accessToken(badTtlAcct, FCM_SCOPE), "tok-null-ttl-3");
+  nextBody = { access_token: "tok-good", expires_in: 3600 };
+  assert.equal(await accessToken(badTtlAcct, FCM_SCOPE), "tok-good-4");
+  assert.equal(calls, 4);
 
-  // 4. Short expires_in (30s) is never cached past expiry.
+  // 6. Short positive expires_in (30s) is never cached past expiry, and sub-2s (1s -> ttl 0) re-fetches immediately.
   const shortAcct = { project_id: "p", client_email: "short-ttl@example.test", private_key: keyA, token_uri: "https://oauth.example/short" };
   calls = 0;
   nextBody = { access_token: "tok-short", expires_in: 30 };
@@ -248,10 +281,13 @@ test("google accessToken isolates rotated credentials, prevents stale expiry clo
   assert.equal(await accessToken(shortAcct, FCM_SCOPE), "tok-short-1");
   assert.equal(calls, 1);
   nowMs += 25_000;
-  assert.equal(await accessToken(shortAcct, FCM_SCOPE), "tok-short-2");
-  assert.equal(calls, 2);
+  nextBody = { access_token: "tok-1s", expires_in: 1 };
+  assert.equal(await accessToken(shortAcct, FCM_SCOPE), "tok-1s-2");
+  nextBody = { access_token: "tok-after-1s", expires_in: 30 };
+  assert.equal(await accessToken(shortAcct, FCM_SCOPE), "tok-after-1s-3");
+  assert.equal(calls, 3);
 
-  // 5. Empty access_token returns null and is evicted for retry.
+  // 7. Empty access_token returns null and is evicted for retry.
   const emptyAcct = { project_id: "p", client_email: "empty@example.test", private_key: keyA, token_uri: "https://oauth.example/empty" };
   calls = 0;
   nextBody = { access_token: "", expires_in: 3600 };

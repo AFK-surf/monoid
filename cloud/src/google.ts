@@ -21,12 +21,11 @@ const cached = new Map<string, CacheEntry>();
 const cacheKey = (account: ServiceAccount, scope: string): string =>
   `${account.client_email}\0${scope}\0${account.token_uri ?? TOKEN_URI}\0${account.private_key}`;
 
-function cacheTtlSeconds(rawExpiresIn: unknown): number {
-  const expiresIn =
-    typeof rawExpiresIn === "number" && Number.isFinite(rawExpiresIn) && rawExpiresIn > 0
-      ? rawExpiresIn
-      : DEFAULT_TTL_S;
-  return expiresIn > 600 ? Math.floor(expiresIn) - 300 : Math.floor(expiresIn / 2);
+function cacheTtlSeconds(rawExpiresIn: unknown): number | null {
+  if (rawExpiresIn === undefined) return DEFAULT_TTL_S - 300;
+  if (typeof rawExpiresIn !== "number" || !Number.isFinite(rawExpiresIn)) return 0;
+  if (rawExpiresIn <= 0) return null;
+  return rawExpiresIn > 600 ? Math.floor(rawExpiresIn) - 300 : Math.floor(rawExpiresIn / 2);
 }
 
 /** The service account in `json`, or null when it is not one. */
@@ -54,7 +53,10 @@ export function accessToken(account: ServiceAccount, scope: string): Promise<str
         if (cached.get(key) === entry) cached.delete(key);
         return null;
       }
-      if (cached.get(key) === entry) entry.until = now + result.ttl;
+      if (cached.get(key) === entry) {
+        if (result.ttl > 0) entry.until = now + result.ttl;
+        else cached.delete(key);
+      }
       return result.accessToken;
     },
     (error) => {
@@ -94,5 +96,10 @@ async function newToken(account: ServiceAccount, scope: string, now: number): Pr
     console.warn(`google token: ${response.status}`);
     return null;
   }
-  return { accessToken: body.access_token, ttl: cacheTtlSeconds(body.expires_in) };
+  const ttl = cacheTtlSeconds(body.expires_in);
+  if (ttl === null) {
+    console.warn("google token: non-positive expires_in");
+    return null;
+  }
+  return { accessToken: body.access_token, ttl };
 }
