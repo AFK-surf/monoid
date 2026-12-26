@@ -81,8 +81,8 @@ function isAnthropicModel(model: string): boolean {
 /// The provider as Pi's `registerProvider` takes it, for a profile's route and the session's model: its window and most
 /// output as its provider and the model catalog say them (Pi knows nothing of a model on a provider of its own), images where the model
 /// reads them, and the profile's effort taken (a model Pi has no entry for is taken as one without reasoning). As
-/// DeepSeek Harness's (dsh.ts `dshSetup`), the instructions go as "system" and `store` is omitted on an OpenAI
-/// protocol anywhere but OpenAI's own API: gateways refuse the "developer" role (FB-7), and endpoints such as Google
+/// DeepSeek Harness's (dsh.ts `dshSetup`), the instructions go as "system" and `store` is omitted on the Chat Completions
+/// API anywhere but OpenAI's own API: gateways refuse the "developer" role (FB-7), and endpoints such as Google
 /// Gemini's OpenAI-compatible API reject the `store` field with HTTP 400. `compat` goes on the model entry itself
 /// because Pi's `registerProvider` (`extensionModelFromDefinition`) copies model fields directly and ignores
 /// provider-level `compat`.
@@ -91,7 +91,7 @@ export function piProvider(route: PiRoute, model: string, effort: string | undef
   const compat: Json = {};
   if (route.api === "anthropic-messages") {
     if (thinksAdaptively(model)) compat.forceAdaptiveThinking = true;
-  } else if (!openaiOwn(route.baseURL)) {
+  } else if (route.api === "openai-completions" && !openaiOwn(route.baseURL)) {
     compat.supportsDeveloperRole = false;
     compat.supportsStore = false;
   }

@@ -1410,7 +1410,7 @@ pub fn build_pi_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
         if thinks_adaptively(m) {
           compat_entries.push(("forceAdaptiveThinking", base_codec::json_bool(true)))
         }
-      } else if !is_openai_own(route.base_url) {
+      } else if route.api == "openai-completions" && !is_openai_own(route.base_url) {
         compat_entries.push(("supportsDeveloperRole", base_codec::json_bool(false)))
         compat_entries.push(("supportsStore", base_codec::json_bool(false)))
       }
@@ -1695,9 +1695,9 @@ pub fn build_dsh_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
         if thinks_adaptively(m) {
           prov.push(("compat", base_codec::json_obj([("forceAdaptiveThinking", base_codec::json_bool(true))])))
         }
-      } else if !is_openai_own(base_url) {
+      } else if api == "openai-completions" && !is_openai_own(base_url) {
         let compat : Array[(String, base_codec::Json)] = [("supportsDeveloperRole", base_codec::json_bool(false)), ("supportsStore", base_codec::json_bool(false))]
-        if api == "openai-completions" && is_kimi_k3(m) {
+        if is_kimi_k3(m) {
           for pair in kimi_k3_compat(reasoning.is_some()) { compat.push(pair) }
         }
         prov.push(("compat", base_codec::json_obj(compat)))

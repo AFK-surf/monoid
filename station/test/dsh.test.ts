@@ -433,7 +433,15 @@ describe("what a profile runs DeepSeek Harness on", () => {
     assert.deepEqual(profileRuntimes(profile({ kind: "anthropic-api", key: "k" }, { runtime: "claude" })), ["claude", "dsh", "pi", "mar"]);
   });
 
-  test("instructions go as system and store is omitted on an OpenAI protocol anywhere but OpenAI's own API", () => {
+  test("a custom Responses endpoint gets no Chat Completions compat", () => {
+    const custom = profile({ kind: "api-provider", provider: "custom", key: "k", endpoint: "https://gateway.example/v1", protocol: "responses" });
+    const provider = dshSetup(dshRoute(custom), "gpt-5", "high", "", "/h", "r", "http://127.0.0.1:1/mcp").patch.find((p) => p.id === "llm-pi-ai").config.providers.stillfail;
+    assert.equal(provider.api, "openai-responses");
+    assert.equal(provider.compat, undefined);
+    assert.equal(provider.models[0].compat, undefined);
+  });
+
+  test("instructions go as system and store is omitted on third-party Chat Completions endpoints", () => {
     // FB-7: a gateway behind a custom provider refused the "developer" role pi-ai gives a reasoning model's instructions.
     // Google Gemini's OpenAI-compatible endpoint also rejects `store: false` with HTTP 400.
     const compat = (access: Record<string, unknown>, model = "m") =>

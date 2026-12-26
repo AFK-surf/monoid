@@ -113,14 +113,14 @@ export function dshSetup(route: DshRoute | null, model: string | undefined, effo
     const entry: Json = { id: model, ...(seesImages(model) ? { input: ["text", "image"] } : {}), ...capacity(model, route.baseURL) };
     const provider: Json = { displayName: route.name, api: route.api, baseURL: route.baseURL, apiKeyEnv: DSH_KEY, models: [entry] };
     if (route.headers) provider.headers = expandRoute(route.headers, sessionRoute);
-    // pi-ai gives a reasoning model's instructions the "developer" role and sends `store: false` on an OpenAI protocol
+    // pi-ai gives a reasoning model's instructions the "developer" role and sends `store: false` on Chat Completions
     // at an address it does not know. Gateways refuse the "developer" role (FB-7: 400 Unexpected role "developer"),
-    // and endpoints such as Google Gemini's OpenAI-compatible API reject `store` with HTTP 400. Everywhere outside
+    // and endpoints such as Google Gemini's OpenAI-compatible API reject `store` with HTTP 400. On Chat Completions endpoints outside
     // OpenAI's own API, instructions go as "system" and `store` is omitted.
     // On Anthropic's protocol, a Claude model that thinks adaptively is said to (profiles.ts `thinksAdaptively`).
     if (route.api === "anthropic-messages") {
       if (thinksAdaptively(model)) provider.compat = { forceAdaptiveThinking: true };
-    } else if (!openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false, supportsStore: false };
+    } else if (route.api === "openai-completions" && !openaiOwn(route.baseURL)) provider.compat = { supportsDeveloperRole: false, supportsStore: false };
     const reasoning = piEffort(effort);
     if (route.api === "openai-completions" && isKimiK3(model)) provider.compat = { ...(provider.compat as Json), ...kimiK3Compat(reasoning) };
     chosenEffort = reasoning;
