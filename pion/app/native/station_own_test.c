@@ -8,7 +8,20 @@
 #define STATION_OWN_WATCH_MS 20
 #include "station_own.h"
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdatomic.h>
+#include <stdio.h>
+#ifdef NDEBUG
+#undef assert
+#define assert(expr)                                                                         \
+  do {                                                                                       \
+    if (!(expr)) {                                                                           \
+      fprintf(stderr, "station_own_test:%d: assertion failed: %s\n", __LINE__, #expr);       \
+      abort();                                                                               \
+    }                                                                                        \
+  } while (0)
+#endif
 
 static atomic_int ended;
 static atomic_int watched;
@@ -31,6 +44,52 @@ static int until(int (*fn)(void)) {
 static int has_ended(void) { return atomic_load(&ended) > 0; }
 static int has_watched(void) { return atomic_load(&watched) > 0; }
 static void wait_watched(void) { assert(until(has_watched)); }
+static pid_t spawn_sleeper(int *write_fd) {
+  int fds[2];
+  if (pipe(fds) != 0) {
+    fprintf(stderr, "station_own_test: pipe: %s\n", strerror(errno));
+    _exit(2);
+  }
+  if (fcntl(fds[1], F_SETFD, FD_CLOEXEC) != 0) {
+    fprintf(stderr, "station_own_test: fcntl: %s\n", strerror(errno));
+    close(fds[0]);
+    close(fds[1]);
+    _exit(2);
+  }
+  pid_t p = fork();
+  if (p < 0) {
+    fprintf(stderr, "station_own_test: fork: %s\n", strerror(errno));
+    close(fds[0]);
+    close(fds[1]);
+    _exit(2);
+  }
+  if (p == 0) {
+    close(fds[1]);
+    char b;
+    ssize_t r;
+    for (;;) {
+      r = read(fds[0], &b, 1);
+      if (r > 0 || (r < 0 && errno == EINTR)) continue;
+      break;
+    }
+    close(fds[0]);
+    _exit(0);
+  }
+  close(fds[0]);
+  *write_fd = fds[1];
+  return p;
+}
+static void stop_sleeper(pid_t p, int write_fd) {
+  close(write_fd);
+  pid_t w;
+  do {
+    w = waitpid(p, NULL, 0);
+  } while (w < 0 && errno == EINTR);
+  if (w != p) {
+    fprintf(stderr, "station_own_test: waitpid(%ld): %s\n", (long)p, w < 0 ? strerror(errno) : "unexpected pid");
+    _exit(2);
+  }
+}
 
 int main(void) {
   char root[] = "/tmp/station-own-XXXXXX";
@@ -58,11 +117,11 @@ int main(void) {
   sh("[ -e \"$1/bundled/120/kept\" ] && [ ! -e \"$1/bundled/90\" ] && [ ! -e \"$1/bundled/.part.1\" ]", data, NULL);
 
   // one up with no door: waited for while it is up, and no longer
-  pid_t closing = fork();
-  if (closing == 0) pause(), _exit(0);
+  int closing_fd = -1;
+  pid_t closing = spawn_sleeper(&closing_fd);
   assert(station_own_door_or_end(data, 0, closing) == 0);
-  kill(closing, SIGKILL);
-  assert(waitpid(closing, NULL, 0) == closing && station_own_door_or_end(data, 60000, closing) == -1);
+  stop_sleeper(closing, closing_fd);
+  assert(station_own_door_or_end(data, 60000, closing) == -1);
 
   // run: its data and what the shell says named; the door is there while it runs, its end told
   char *more[] = {"PATH=/usr/bin:/bin:/from/the/shell", NULL};
@@ -85,11 +144,11 @@ int main(void) {
   // watched: door change alone, PID exit alone, and cloud.json change alone each fire the callback
   atomic_store(&watched, 0);
   station_own_watch(data, on_watched);
-  sh("echo '{\"pid\": 1}' > \"$1/run/station.json\"; umask 077; echo '{\"port\":8}' > \"$1/run/app.json\"", data, NULL);
+  sh("echo '{\"pid\": 1}' > \"$1/run/station.json\"; umask 077; echo '{\"port\":8}' > \"$1/run/app.json.tmp\"; mv \"$1/run/app.json.tmp\" \"$1/run/app.json\"", data, NULL);
   wait_watched();
   assert(station_own_said_pid(data) == 0);
-  pid_t dying = fork();
-  if (dying == 0) pause(), _exit(0);
+  int dying_fd = -1;
+  pid_t dying = spawn_sleeper(&dying_fd);
   char pid_json[128];
   snprintf(pid_json, sizeof pid_json, "{\"pid\": %d}", (int)dying);
   atomic_store(&watched, 0);
@@ -97,8 +156,7 @@ int main(void) {
   wait_watched();
   assert(station_own_said_pid(data) == dying);
   atomic_store(&watched, 0);
-  kill(dying, SIGKILL);
-  assert(waitpid(dying, NULL, 0) == dying);
+  stop_sleeper(dying, dying_fd);
   wait_watched();
   atomic_store(&watched, 0);
   sh("mkdir -p \"$1/mesh\"; echo '{\"workspace\":\"w1\"}' > \"$1/mesh/cloud.json\"", data, NULL);
