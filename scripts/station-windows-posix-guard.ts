@@ -127,6 +127,11 @@ function productionFile(path: string): boolean {
   return path.startsWith(HOST) && /\/src\/[^/]+\.pion$/.test(path) && !path.endsWith("_test.pion") && !path.includes("/tests/");
 }
 
+// (check-base leaves the tests' C files out of its checkout: .github/workflows/pipeline.yml)
+export function productionNativeFile(path: string): boolean {
+  return path.startsWith(HOST) && /\.[ch]$/.test(path) && !/_test\.[ch]$/.test(path) && !path.includes("/tests/") && !path.includes("/integration/");
+}
+
 export function findViolations(files: Iterable<readonly [path: string, source: string]>, allowed: readonly Pair[] = ALLOWLIST): string[] {
   const stale = new Set(allowed.map(([path, rule]) => path + ":" + rule));
   const errors: string[] = [];
@@ -164,7 +169,7 @@ function tracked(...patterns: string[]): string[] {
 export function scanRepository() {
   const read = (path: string) => [path, readFileSync(resolve(ROOT, path), "utf8")] as const;
   const files = tracked(HOST + "*.pion").filter(productionFile);
-  const natives = tracked(HOST + "*.c", HOST + "*.h");
+  const natives = tracked(HOST + "*.c", HOST + "*.h").filter(productionNativeFile);
   const violations = [...findViolations(files.map(read)), ...findLongNatives(natives.map(read))];
   return { count: files.length, violations };
 }
