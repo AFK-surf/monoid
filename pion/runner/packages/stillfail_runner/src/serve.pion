@@ -72,7 +72,9 @@ fn handle(st : State, m : Message) -> Int {
       let k = match st.keep { Some(v) => v.to_string(); None => "null" }
       return send("{\"err\":" + st.streams[1].at.to_string() +
         ",\"keep\":" + k + st.marked() +
-        ",\"op\":\"attached\",\"out\":" + st.streams[0].at.to_string() + "}\n")
+        ",\"op\":\"attached\",\"out\":" + st.streams[0].at.to_string() +
+        // (a station tells by it a runner that left no mark because none ended it from one from before, which leaves none)
+        (if st.run == "" { "" } else { ",\"run\":" + quote(st.run) }) + "}\n")
     }
     "screen" => {
       if st.cols == 0 { return error("screen: not a terminal") }
@@ -119,8 +121,10 @@ fn frame(s : Stream, b : Bytes, n : Int, d : Bytes, i : Int) -> Int {
 
 extern "C" fn rr_leave() -> Unit = "rr_leave"
 
-fn serve(a : Args) -> Unit {
+// `run`: what it leaves as the system ends it (`rr_mark_stop`), "" where it leaves nothing.
+fn serve(a : Args, run : String) -> Unit {
   let st = state(a.cols, a.rows)
+  st.run = run
   let b = Bytes::new(65536)
   let d = Bytes::new(98304)
   let mut busy = false
