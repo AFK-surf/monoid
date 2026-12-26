@@ -536,6 +536,8 @@ fn live_publish(
   settled~ : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() }, step_ms : Int64 = LIVE_STEP_MS,
   step_staged : Int64 = LIVE_STEP_STAGED, retained_logs : Option[Map[String,LiveStagedLog]] = None,
   has_newer_head : () -> Bool = fn() { false },
+  verified_packs : Option[LiveVerifiedPacks] = None,
+  now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -570,11 +572,17 @@ fn live_publish(
           sweep_seq:catalog_sweep_seq(level.client.target,ws,head.origin),
         })
       }) },op="live_publish_plan") })?
+    if let Some(vp) = verified_packs {
+      if init.cat.replayed { vp.clear() } else { vp.prepare(init.sweep_seq) }
+    }
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
-    let planned = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init)?
+    let planned = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,verified_packs,step_ms,has_newer_head,now_mono_ms)?
     let passed = match planned {
       PlanRetry(clear_proven) => {
-        if clear_proven { proven.clear() }
+        if clear_proven {
+          proven.clear()
+          if let Some(vp) = verified_packs { vp.clear() }
+        }
         retries += 1
         if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
         pass -= 1
@@ -684,7 +692,10 @@ fn live_publish(
               None
             }
             Retry(clear_proven) => {
-              if clear_proven { proven.clear() }
+              if clear_proven {
+                proven.clear()
+                if let Some(vp) = verified_packs { vp.clear() }
+              }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
