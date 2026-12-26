@@ -218,7 +218,7 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
   }
   // (no wake, no call: a socket the stop could not end would hold the pool past the station's stop)
   let wake = host_runtime::subscribe(stop)
-  let net = match host_plugins::system_net(wake) {
+  let net = match host_plugins::system_net(wake, plugin_way_out) {
     Ok(net) => net
     Err(why) => return self.answer(text_result("the plugin's tool did not run: " + why + "; ask again shortly", true))
   }

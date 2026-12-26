@@ -118,6 +118,7 @@ test "egress: the request and whole call deadlines are read from the call's cloc
   let c = Clock::{ now: 1000000L }
   let timed = fn(send_ms : Int64) -> Net {
     Net::{
+      via: fn(_u) { "" },
       resolve: fn(_h, ms) {
         given.push("dns " + ms.to_string())
         Ok(["93.184.216.34"])
@@ -173,12 +174,13 @@ test "tools: a call past its 15 s request or 60 s whole deadline ends by the cal
 
 test "egress: a read ended by the station's stop is said as stopped, and no wake runs nothing" (w : World) {
   station_sys::set_world(w)
-  ck(system_net(-1) is Err(_), "no wake: no network")
+  ck(system_net(-1, fn(_u) { "" }) is Err(_), "no wake: no network")
   // (the stop comes as the answer is read; the read ends as a woken socket does, with nothing; `host_plugins/tests`
   // does the same on real sockets, woken by the token's wake)
   let stop = host_runtime::CancelToken::new()
   let reads : Array[Int] = []
   let net = Net::{
+    via: fn(_u) { "" },
     resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
     send: fn(_ask, _ms) {
       Ok(HttpAnswer::{
@@ -250,7 +252,7 @@ test "tools: a secret echoed in a header, an error or a body never reaches the p
   header.serve = fn(_r) { "HTTP/1.1 200 OK\r\nx-seen: Bearer " + TOKEN + "\r\ncontent-length: 2\r\n\r\n{}" }
   let body = FakeNet::new()
   body.serve = fn(_r) { ok_json("{\"title\":\"" + TOKEN + "\"}") }
-  let failing = Net::{ resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) }, send: fn(_ask, _ms) { Err("refused for Authorization: Bearer " + TOKEN) } }
+  let failing = Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) }, send: fn(_ask, _ms) { Err("refused for Authorization: Bearer " + TOKEN) } }
   for net in [header.net(), body.net(), failing] {
     let a = tools.call(WS, locked(), get, "{\"id\":\"ENG-7\"}", env(net))
     ck(a.is_error && a.text.contains("secret_echo_blocked") && !a.text.contains(TOKEN), "withheld: " + a.text)
@@ -302,6 +304,7 @@ test "egress: an answer is read whole or refused: its bound, its end, a cut and 
     let reads : Array[Int] = []
     let closes : Array[Int] = []
     let net = Net::{
+      via: fn(_u) { "" },
       resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
       send: fn(_ask, _ms) {
         let a = answer_of(pieces, fn() { closes.push(1) })
@@ -356,4 +359,47 @@ test "egress: a name is resolved again after a minute, and once a request to it 
     n.put("h" + i.to_string() + ".example.com", ["93.184.216.34"].to_imm(), 0L)
   }
   ck(n.kept.length() <= NAMES_MOST, "bounded: " + n.kept.length().to_string())
+}
+
+test "egress: through a proxy a request goes by its name, unresolved here; an address in the URL is still checked" (w : World) {
+  station_sys::set_world(w)
+  let asked : Array[HttpAsk] = []
+  let resolved : Array[String] = []
+  let net = fn(via : (String) -> String) {
+    Net::{
+      via,
+      resolve: fn(h, _ms) {
+        resolved.push(h)
+        Err("this machine resolves nothing")
+      },
+      send: fn(ask, _ms) {
+        asked.push(ask)
+        Ok(answer_of([ok_json("{}")], fn() { () }))
+      },
+    }
+  }
+  let proxy = "http://proxy.example.com:3128"
+  let told : Array[String] = []
+  let through = net(fn(u) {
+    told.push(u)
+    proxy
+  })
+  let c = Clock::{ now: 0L }
+  let r = fetch_on(through, "GET", "https://api.linear.app/v1/issues/ENG-1?a=b", "", "api_token", c, CALL_DEADLINE_MS)
+  ck(code_of(r) == "HTTP 200" && resolved.length() == 0, "by the proxy: " + code_of(r))
+  ck(told == ["https://api.linear.app/v1/issues/ENG-1?a=b"], "asked for its URL: " + told.join(" "))
+  ck(asked[0].proxy == proxy && asked[0].ips.length() == 0 && asked[0].url == "https://api.linear.app/v1/issues/ENG-1?a=b", "its name kept")
+  // (no proxy for it: its name resolved here, and what cannot be is not sent)
+  ck(code_of(fetch_on(net(fn(_u) { "" }), "GET", "https://api.linear.app/v1/issues/ENG-1", "", "api_token", c, CALL_DEADLINE_MS)) == "dns" && resolved == ["api.linear.app"] && asked.length() == 1, "resolved here")
+  // (out of the manifest's reach, or a private address said outright: refused, proxy or none)
+  for url in ["https://evil.example.com/", "https://10.0.0.7/v1/x", "https://169.254.169.254/latest"] {
+    ck(fetch_on(through, "GET", url, "", "", c, CALL_DEADLINE_MS) is Err(_) && asked.length() == 1, url + ": refused")
+  }
+  // (a socket the same way)
+  let m = echo_manifest()
+  let none = fn(_h : String, _ms : Int) -> Result[Array[String], String] { panic("resolved here") }
+  match ws_target(m, "wss://echo.example.com/socket", "", fn(u) { if u == "https://echo.example.com/socket" { proxy } else { "" } }, none, token, []) {
+    Ok(t) => ck(t.proxy == proxy && t.ips.length() == 0, "a socket through the proxy")
+    Err(e) => panic(e.message)
+  }
 }

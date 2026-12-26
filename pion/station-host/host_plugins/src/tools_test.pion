@@ -68,6 +68,7 @@ fn FakeNet::new() -> FakeNet {
 
 fn FakeNet::net(self : FakeNet) -> Net {
   Net::{
+    via: fn(_u) { "" },
     resolve: fn(host, _ms) { Ok(self.dns.get(host).unwrap_or(["93.184.216.34"])) },
     send: fn(ask, _ms) {
       let u = proto::parse_url(ask.url)?

@@ -382,6 +382,83 @@ fn requests_to_checked_addresses_share_a_connection() {
     assert_eq!(shell.inner.entries.lock().unwrap().len(), crate::net::WAY_POOLS_MOST);
 }
 
+/// Through an HTTP proxy: `tls.connect` asks it for a tunnel by name with the user and password its URL holds, and TLS is
+/// the target's own, verified for its name; requests with `proxyKept` go on in one tunnel, and others each ask one of
+/// their own. A proxy that refuses is said by its status, never by its URL.
+#[test]
+fn sockets_and_requests_go_through_a_proxy() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let proxy = shell.runtime.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+    let at = proxy.local_addr().unwrap();
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let kept = asked.clone();
+    let _served = shell.runtime.spawn(async move {
+        let keys = crate::tls::test_certs::LEAF_PKCS8_KEY;
+        let certs = crate::tls::test_certs::LEAF_PEM;
+        while let Ok((mut socket, _)) = proxy.accept().await {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            let head = String::from_utf8(head).unwrap();
+            kept.lock().unwrap().push(head.clone());
+            if head.starts_with("CONNECT refused.test:") {
+                socket.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await.unwrap();
+                continue;
+            }
+            // (the tunnel's far end is played here: a TLS server for cloud.test, answering every request)
+            socket.write_all(b"HTTP/1.1 200 Connection established\r\nVia: test\r\n\r\n").await.unwrap();
+            let config = crate::tls::server_tls_config(certs, keys, None).unwrap();
+            tokio::spawn(async move {
+                let Ok(mut tls) = tokio_rustls::TlsAcceptor::from(Arc::new(config)).accept(socket).await else { return };
+                loop {
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let Ok(b) = tls.read_u8().await else { return };
+                        request.push(b);
+                    }
+                    tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+                    tls.flush().await.unwrap();
+                }
+            });
+        }
+    });
+    let ca = crate::tls::test_certs::CA_PEM;
+    let run = |id: u64, op: &str, a: Value| {
+        shell.call(id, op.into(), a.to_string().as_bytes(), None);
+        let (json, error, _) = answer(id);
+        (serde_json::from_str::<Value>(&json).unwrap_or_default(), error)
+    };
+    let through = format!("http://ann:p%40ss@{at}");
+    let (opened, error) = run(97_001, "tls.connect", json!({ "host": "cloud.test", "port": 443, "sni": "cloud.test", "caPem": ca, "proxy": through, "timeoutMs": 5000 }));
+    assert_eq!(error, "");
+    assert!(opened["id"].is_u64());
+    {
+        let asked = asked.lock().unwrap();
+        // ("ann:p@ss")
+        assert_eq!(asked[..], ["CONNECT cloud.test:443 HTTP/1.1\r\nHost: cloud.test:443\r\nProxy-Authorization: Basic YW5uOnBAc3M=\r\n\r\n"]);
+    }
+    let (_, error) = run(97_002, "tls.connect", json!({ "host": "other.test", "port": 443, "sni": "other.test", "caPem": ca, "proxy": through, "timeoutMs": 5000 }));
+    assert!(error.starts_with("tls.connect: "), "the target's certificate is checked through the proxy too: {error}");
+    let (_, error) = run(97_003, "tls.connect", json!({ "host": "refused.test", "port": 443, "caPem": ca, "proxy": through, "timeoutMs": 5000 }));
+    assert_eq!(error, "the proxy refused the tunnel (403)");
+    let (_, error) = run(97_004, "tls.connect", json!({ "host": "cloud.test", "port": 443, "proxy": format!("socks5://ann:p%40ss@{at}") }));
+    assert_eq!(error, "a proxy is http:// or https://, not socks5://");
+    let get = |id: u64, kept: bool, ca: Value| {
+        let a = json!({ "url": "https://cloud.test/a", "method": "GET", "headers": [], "caPem": ca, "proxy": through, "proxyKept": kept });
+        let (json, error) = run(id, "fetch", a);
+        assert_eq!((json["status"].as_u64(), error.as_str()), (Some(200), ""));
+    };
+    let before = asked.lock().unwrap().len();
+    get(97_005, true, json!(ca));
+    get(97_006, true, json!(ca));
+    assert_eq!(asked.lock().unwrap().len(), before + 1, "one tunnel for both");
+    get(97_007, false, json!(ca));
+    get(97_008, false, json!(ca));
+    assert_eq!(asked.lock().unwrap().len(), before + 3, "a tunnel each");
+}
+
 /// A dial the core gave up (its opening ended: client/core-ts mesh.ts) is cancelled here as a fetch is: its
 /// handshake dropped, which closes it (what that stops, the Initial sent again for ten minutes, the station addon's
 /// `a_dial_given_up_sends_no_more` counts), and the endpoint closes at once.

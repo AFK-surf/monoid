@@ -96,6 +96,7 @@ fn stall(listener : Int64, cert_pem : String, key_pem : String, until : Int, sto
 // tracker's, the name and its certificate stay the URL's.
 fn net_to(port : Int, ca_pem : String, asked : Array[String], wake : Int = -1) -> host_plugins::Net {
   host_plugins::Net::{
+    via: fn(_u) { "" },
     resolve: fn(_host, _ms) { Ok([PUBLIC_IP]) },
     send: fn(ask, ms) {
       let u = proto::parse_url(ask.url)?
