@@ -394,8 +394,8 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
   } catch {
     answer = unavailable();
   }
-  // Not known what came of it (a timeout, a 5xx, a 2xx without a sandbox): the record stays `failed`, deleted by name
-  // at L4ES only as its managers delete it, so nothing here races a create still going on there.
+  // After a timeout, 5xx or incomplete reply, keep the record for managers to delete by name.
+  // If the station already joined, it stays active and a wake can recover its sandbox id.
   await dir.managedFailed(workspace, made.managed.id, true);
   return answer;
 }
@@ -587,7 +587,8 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
   const station = validKeyHex(rawStation) ? rawStation : "";
   const last = positiveId(input?.attempt) && positiveId(input?.maxAttempts) && input.attempt >= input.maxAttempts;
   const target = typeof input?.target === "string" ? input.target : "";
-  const found = await env.DIRECTORY.getByName("primary").hubWakeTarget(token, bsh, workspace, station);
+  const dir = env.DIRECTORY.getByName("primary");
+  const found = await dir.hubWakeTarget(token, bsh, workspace, station);
   if ("error" in found) {
     if (found.error === "identity_unavailable") return reply({ status: "retry", code: "hub_identity_unavailable", retry_after_ms: 5_000 }, 503);
     if (found.error === "unauthorized") return unauthorized();
@@ -600,12 +601,24 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
     return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
   }
   try {
-    const { status, data } = await l4esCall(found, "POST", "/v1/wake", { sandbox_id: found.sandbox_id, wait_ms: 5000 });
+    // The station can enroll before the create reply arrives, or that reply can be lost.
+    let sandbox_id = found.sandbox_id;
+    const recovering = sandbox_id === null;
+    if (sandbox_id === null) {
+      const got = await readSandbox(found, found.managed);
+      if (got?.status !== 200 || got.data.name !== sandboxName(found.managed) || !positiveId(got.data.id)) return upstreamError();
+      const metadata = got.data.metadata;
+      if (!metadata || typeof metadata !== "object" || !("monoid_workspace" in metadata) || metadata.monoid_workspace !== workspace) return upstreamError();
+      const saved = await dir.recoverSandbox(workspace, found.managed, station, got.data.id);
+      if (saved === null) return refuse(404, "station_not_managed", "station is not a serverless station of this workspace");
+      sandbox_id = saved;
+    }
+    const { status, data } = await l4esCall(found, "POST", "/v1/wake", { sandbox_id, wait_ms: 5000 });
     const state = data.status;
     const safeWord = (value: unknown): value is string =>
       typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value) && !value.includes(found.token);
     if (status < 200 || status === 204 || status === 205 || status > 599 || !safeWord(state)) return upstreamError();
-    if (last && (state === "running" || state === "waking" || state === "pending")) {
+    if (last && !recovering && (state === "running" || state === "waking" || state === "pending")) {
       const why = sandboxWhy(await readSandbox(found, found.managed), found.token, target);
       if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
     }

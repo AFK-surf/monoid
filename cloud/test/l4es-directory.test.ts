@@ -107,6 +107,31 @@ function setup(t: TestContext) {
   return { db, compute, state, bindL4es };
 }
 
+test("concurrent wakes use the first saved sandbox id and stop after deletion", async (t) => {
+  const { db, compute } = setup(t);
+  const { managed, token } = await compute.createManaged(OWNER, WS, "standard", "linux");
+  const station = "d".repeat(64);
+  compute.enrolled(await digest(token), station);
+  assert.equal(compute.recoverSandbox(WS, managed.id, station, 35), 35);
+  assert.equal(compute.recoverSandbox(WS, managed.id, station, 36), 35);
+  db.run("UPDATE managed_stations SET external_id = '' WHERE id = ?", managed.id);
+  assert.deepEqual(await compute.wakeTarget(WS, station), { url: "https://l4es.example", org_id: 21, token: "tok-initial", managed: managed.id, sandbox_id: null });
+  db.run("DELETE FROM managed_stations WHERE id = ?", managed.id);
+  assert.equal(compute.recoverSandbox(WS, managed.id, station, 37), null);
+});
+
+test("a sandbox id can arrive after enrollment", async (t) => {
+  const { compute } = setup(t);
+  const { managed, token } = await compute.createManaged(OWNER, WS, "standard", "linux");
+  const station = "d".repeat(64);
+  compute.enrolled(await digest(token), station);
+  const target = { url: "https://l4es.example", org_id: 21, token: "tok-initial", managed: managed.id };
+  assert.deepEqual(await compute.wakeTarget(WS, station), { ...target, sandbox_id: null });
+  compute.managedMade(WS, managed.id, 34);
+  assert.equal(compute.recoverSandbox(WS, managed.id, station, 35), 34);
+  assert.deepEqual(await compute.wakeTarget(WS, station), { ...target, sandbox_id: 34 });
+});
+
 test("managedFailed does not corrupt or delete a managed station that already enrolled or failed", async (t) => {
   const { db, compute, state } = setup(t);
   const made = await compute.createManaged(OWNER, WS, "standard", "linux");
