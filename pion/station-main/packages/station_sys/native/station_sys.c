@@ -79,7 +79,6 @@
 #include <libproc.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
-#include <pthread/introspection.h>
 #include <sys/clonefile.h>
 #include <sys/event.h>
 #include <sys/mount.h>
@@ -653,37 +652,18 @@ static int spawn_reaper_thread(void *(*fn)(void *), void *arg) {
 #endif
 
 // ===========================================================================
-// This process's threads against what it starts, for the CPU (macOS)
+// A thread's CPU priority against what the station starts (macOS)
 // ===========================================================================
 
+int32_t sts_thread_keep_priority(void) {
 #ifdef __APPLE__
-// (run as a thread starts, before a sanitizer has set it up)
-#define STS_AT_THREAD_START __attribute__((disable_sanitizer_instrumentation))
-
-// The calling thread at its priority however much CPU it has had: fixed, in place of the timeshare every thread starts
-// as, whose priority falls as it is used.
-STS_AT_THREAD_START static kern_return_t keep_own_priority(void) {
+    // Fixed, in place of the timeshare every thread starts as.
     thread_extended_policy_data_t fixed = {.timeshare = 0};
     return thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_EXTENDED_POLICY, (thread_policy_t)&fixed,
-                             THREAD_EXTENDED_POLICY_COUNT);
-}
-
-static pthread_introspection_hook_t g_thread_hook_before;
-
-// (on a new thread before its own code, whoever made it: Pion, this file or the shell)
-STS_AT_THREAD_START static void on_thread_event(unsigned int event, pthread_t thread, void *addr, size_t size) {
-    if (event == PTHREAD_INTROSPECTION_THREAD_START) (void)keep_own_priority();
-    if (g_thread_hook_before) g_thread_hook_before(event, thread, addr, size);
-}
-#endif
-
-int32_t sts_threads_keep_priority(void) {
-#ifdef __APPLE__
-    if (keep_own_priority() != KERN_SUCCESS) return 0;
-    pthread_introspection_hook_t before = pthread_introspection_hook_install(on_thread_event);
-    if (before != on_thread_event) g_thread_hook_before = before;
-#endif
+                             THREAD_EXTENDED_POLICY_COUNT) == KERN_SUCCESS;
+#else
     return 1;
+#endif
 }
 
 // ===========================================================================

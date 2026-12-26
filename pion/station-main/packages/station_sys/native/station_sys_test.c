@@ -1391,7 +1391,7 @@ static int priority_falls(void) {
     return policy.timeshare != 0;
 }
 
-static void *priority_falls_thread(void *falls) {
+static void *says_priority_falls(void *falls) {
     *(int *)falls = priority_falls();
     return NULL;
 }
@@ -1399,30 +1399,36 @@ static void *priority_falls_thread(void *falls) {
 static int priority_falls_on_a_new_thread(void) {
     int falls = -1;
     pthread_t thread;
-    assert(pthread_create(&thread, NULL, priority_falls_thread, &falls) == 0);
+    assert(pthread_create(&thread, NULL, says_priority_falls, &falls) == 0);
     assert(pthread_join(thread, NULL) == 0);
     return falls;
 }
 
-// (last: this process's threads stay so)
-static void test_threads_keep_priority(void) {
+static void *keeps_priority(void *self) {
     assert(priority_falls() == 1);
-    assert(priority_falls_on_a_new_thread() == 1);
     for (int time = 0; time < 2; time++) {
-        assert(sts_threads_keep_priority() == 1);
+        assert(sts_thread_keep_priority() == 1);
         assert(priority_falls() == 0);
-        assert(priority_falls_on_a_new_thread() == 0);
     }
-    // A program it starts is as any other: this one, saying so by its exit code.
-    char self[PROC_PIDPATHINFO_MAXSIZE];
-    assert(proc_pidpath(getpid(), self, sizeof(self)) > 0);
+    // What it starts is as any other: a thread, and a program (this one, saying so by its exit code).
+    assert(priority_falls_on_a_new_thread() == 1);
     char *argv[] = {self, "--priority-falls", NULL};
     pid_t pid;
     int status = -1;
     assert(posix_spawn(&pid, self, NULL, NULL, argv, environ) == 0);
     assert(waitpid(pid, &status, 0) == pid);
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
-    printf("  [PASS] macOS threads keep their CPU priority, a started program's do not\n");
+    return NULL;
+}
+
+static void test_thread_keep_priority(void) {
+    char self[PROC_PIDPATHINFO_MAXSIZE];
+    assert(proc_pidpath(getpid(), self, sizeof(self)) > 0);
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, keeps_priority, self) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+    assert(priority_falls() == 1);
+    printf("  [PASS] macOS thread keeps its CPU priority, and no other thread or program does\n");
 }
 #endif
 
@@ -1768,9 +1774,9 @@ int main(int argc, char **argv) {
     }
 
 #ifdef __APPLE__
-    test_threads_keep_priority();
+    test_thread_keep_priority();
 #else
-    assert(sts_threads_keep_priority() == 1);
+    assert(sts_thread_keep_priority() == 1);
 #endif
 
     printf("station_sys_test: ALL PASSED (fds=%d->%d, threads=%d->%d)\n",

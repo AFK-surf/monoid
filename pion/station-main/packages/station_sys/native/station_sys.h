@@ -93,10 +93,10 @@ int64_t sts_proc_start_ticks(int32_t pid);
 int32_t sts_proc_ppid(void);
 void *sts_boot_id(int64_t *out_len);
 
-// The calling thread, and every thread this process starts from then on, at the CPU priority it has whatever it has used,
-// where a priority falls with use (macOS; elsewhere there is nothing to do). A program it starts is as any other.
-// Called before the process has other threads. Returns 1, or 0 where the kernel refused.
-int32_t sts_threads_keep_priority(void);
+// The calling thread at the CPU priority it has, however much it uses the CPU, where a thread's falls with use (macOS;
+// elsewhere there is nothing to do). The threads and programs it starts are as any other. Returns 1, or 0 where the
+// kernel refused.
+int32_t sts_thread_keep_priority(void);
 
 // 4. Process signals (SIGTERM, SIGINT, SIGUSR1, SIGUSR2, SIGHUP on Unix; SetConsoleCtrlHandler on Windows).
 int32_t sts_signal_watch(uint64_t event_id);

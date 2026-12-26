@@ -1,16 +1,15 @@
-// Only the threads started after `keep_threads_priority` keep their CPU priority on macOS (station_sys nice.pion), which
-// that file's own test cannot see of the station: so the station asks for it before anything else.
+// On a Mac the sessions actor's thread keeps its CPU priority (station_sys nice.pion, whose C test holds what that does):
+// that the station asks for it is read from its source, as no check runs the station on a busy Mac.
 
-test "thread priority: the first thing `run` does is keep its threads' CPU priority" (w : World) {
+test "thread priority: the sessions thread keeps its CPU priority before it runs the actor" (w : World) {
   let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
   let main = match guard_read_text(w, root + "/pion/station-host/host_main/src/main.pion") {
     Ok(s) => s
     Err(_) => panic("read main.pion")
   }
-  let from = main.index_of("Some(\"run\") => {\n")
-  debug_assert(from >= 0, "main's `run`")
-  let lines = main.slice(from, main.length()).split("\n")
-  let mut first = 1
-  while lines[first].trim().starts_with("//") { first += 1 }
-  debug_assert(lines[first].contains("station_sys::keep_threads_priority()"), "first in `run`: " + lines[first].trim())
+  let entered = main.split("tracker.enter(\"sessions\")\n")
+  debug_assert(entered.length() == 2, "one sessions thread")
+  let before = entered[1].split("host_sessions::run(")
+  debug_assert(before.length() == 2, "it runs the actor")
+  debug_assert(before[0].contains("\n      if !station_sys::keep_thread_priority() {\n"), "before it: " + before[0].trim())
 }

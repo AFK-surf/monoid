@@ -3,14 +3,15 @@
 // behind a build on every core. What they start in turn is as low as they are.
 //
 // macOS keeps everything a LaunchAgent starts at one priority, whatever its `nice`, and lowers a thread as it uses the
-// CPU. The station's busiest thread, the sessions actor, then came after the builds: with one on every core it got a
-// tenth of the CPU it needed. So there the station's own threads keep their priority (`keep_threads_priority`).
+// CPU. The sessions actor's thread, the station's busiest, which everything waits for, then came after the builds: with
+// one on every core it got a tenth of the CPU it needed. So there that thread keeps its priority
+// (`keep_thread_priority`). The others are left as they are: they use little CPU, or nobody waits for them.
 
-extern "C" fn sts_threads_keep_priority() -> Int
+extern "C" fn sts_thread_keep_priority() -> Int
 
-/// On macOS, the CPU priority of this process's threads no longer falls as they use the CPU; what the process starts is
-/// as before. Called before it has a second thread. False where the system refused.
-pub fn keep_threads_priority() -> Bool { agent_nice() == 0 || sts_threads_keep_priority() == 1 }
+/// On macOS, the calling thread's CPU priority no longer falls as it uses the CPU; the threads and programs it starts
+/// are as any other. False where the system refused.
+pub fn keep_thread_priority() -> Bool { agent_nice() == 0 || sts_thread_keep_priority() == 1 }
 
 /// How much lower than the station: STILLFAIL_AGENT_NICE (0: as the station), else 10.
 pub fn agent_nice() -> Int { agent_nice_of(env_get("STILLFAIL_AGENT_NICE")) }
