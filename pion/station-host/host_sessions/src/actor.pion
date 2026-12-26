@@ -1489,11 +1489,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 })
               }
               Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
-              Some(Hold(key,ch)) => {
-                let held = hold_for_move(db,jobs,owner,key) is MoveHoldResult::Held
-                if held { cancel_waiting(owner,key) }
-                let _ = ch.send(held)
-              }
+              Some(Hold(key,ch)) => handle_hold(db,jobs,owner,key,ch)
               Some(HoldAllOrWait(keys,ch)) => handle_hold_all_or_wait(db,jobs,owner,keys.split("\n"),ch)
               Some(PruneTurnWaiter(key,wid)) => prune_turn_waiter(owner,key,wid)
               Some(HoldStopped(key,ch)) => handle_hold_stopped(db,jobs,owner,key,ch)
@@ -2008,11 +2004,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     match owner.active.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
                     reply(200,"{}")
                   }
-                  Archive(key) => {
-                    cancel_waiting(owner,key)
-                    let _ = owner.failover.overloaded_retries.remove(key)
-                    match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => { borrow_forget(owner, key); reply(200,"{}") }; Err(e) => said(409,e.message) }
-                  }
+                  Archive(key) => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
                   Open(body) => open_local(w,db,owner,body,"local",None,plane=remoting.plane)
                   Entries(id) => {
                     record_owner_active(owner, "local", clock_now_ms(w))

@@ -11,7 +11,7 @@ test "a self move result wakes only the current turn and supersedes its original
   debug_assert(db.run("INSERT INTO turns(id,session_key,kind,outcome,declared,wait_seconds,started_at,ended_at) VALUES('t1','chat:self','message','completed','waiting',90,100,1000)", []).is_ok(), "wait")
   debug_assert(db.run("INSERT INTO moved_notes(session,text) VALUES('chat:self','moved')", []).is_ok(), "move")
   let raw = "{\"workspace\":\"ws\",\"session\":\"chat:self\",\"turn\":\"t1\",\"text\":\"station_move ended\"}"
-  restore_moved_wait(db, owner, key, 11000L, 20000L)
+  restore_wait_of(db, owner, key, 11000L, 20000L)
   debug_assert(waiting_delay_ms(owner, 20000L) == 80000L, "ten seconds already elapsed")
   debug_assert(!accept_move_result(db, owner, "other", "ws", raw, 11000L), "another workspace")
   debug_assert(accept_move_result(db, owner, "ws", "ws", raw, 11000L), "result delivered")

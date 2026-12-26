@@ -18,6 +18,11 @@ fn session_in_a_workspace(w : World, db : sql_db::Db, data : String, session : S
   session_member(w, data, ws)
 }
 
+// Whether the station is out of `ws` now. Its workspaces not read say nothing.
+fn out_of_workspace(w : World, data : String, ws : Option[String]) -> Bool {
+  disk_json(w, data + "/mesh/cloud.json") is Ok(cloud) && !full_member(cloud, ws)
+}
+
 // `launch_auto_resume_turn`'s turn kept until the station is in its workspace: true where it is not now.
 fn resume_waits_for_workspace(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Bool {
   if session_in_a_workspace(w, db, owner.data, key) { return false }
@@ -92,5 +97,6 @@ fn handle_in_workspace_again(w : World, s : Scope, engine : SessionEngine, db : 
   }
   let report = jobs.relaunch(clock_now_ms(w), Some(fn(id : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] { station_store::lookup_job_status(db, id) }), live=true)
   for id in report.adopted { schedule.adopted.add(id) }
+  waits_back(w, db, owner)
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
 }

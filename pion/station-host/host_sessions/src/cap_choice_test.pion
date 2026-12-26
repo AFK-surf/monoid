@@ -315,7 +315,7 @@ test "cap choice: old source without profile and an unrelated failure keep the o
   debug_assert(nac_run_deliver(db, owner, 100L).length() == 0 && cap_offered(ma_row(db, "SELECT notice FROM entries WHERE n=2")), "earlier actual turn wins")
   let body = "{\"thread\":1,\"seq\":2}"
   debug_assert(retry_failed_preflight(db, owner, "chat", body).is_ok(), "current pause")
-  debug_assert(db.exec("UPDATE sessions SET profile='cc2'").is_ok() && retry_failed_preflight(db, owner, "chat", body).is_err(), "old retry cannot jump on B")
+  debug_assert(db.exec("UPDATE sessions SET profile='cc2'").is_ok() && retry_failed_preflight(db, owner, "chat", body).is_ok(), "its chat on B since, with no turn of its own there: its one button is taken still")
   debug_assert(db.exec("UPDATE sessions SET profile='cc'").is_ok(), "restore")
   owner.failover.cap_queue.force_jump("chat", profile="cc")
   debug_assert(nac_run_deliver(db, owner, 110L).length() == 1 && owner.active["chat"].profile == "cc" && cap_admitted(db, "chat") == "cc", "retry jumps only on A")

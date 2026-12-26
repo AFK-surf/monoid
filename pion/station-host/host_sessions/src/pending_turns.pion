@@ -945,6 +945,8 @@ fn deliver_pending_with(
   on_steered~ : Option[(String, Int64, String) -> Unit] = None,
   // (what waited as the station began to serve, given a step at a time: catch_up.pion)
   step~ : Option[CatchUpStep] = None,
+  // (the chat a person pressed 重试 in, retry_now.pion)
+  pressed~ : String = "",
 ) -> Result[Unit, String] {
   let catch_up = owner.failover.catch_up
   let queue = owner.failover.cap_queue
@@ -990,14 +992,19 @@ fn deliver_pending_with(
     // (what a turn given up on may have read stays: held_said.pion)
     let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => continue }
     let newest = batch.newest()
-    // (a notice come since joins what is held with a turn given up on, as long as that one may be at work: `turn_gone`)
+    // (a notice come since joins what is held with a turn given up on, as long as that one may be at work: `turn_gone`.
+    // Anything else come since gives it all: it is held so no more, wherever this look leaves it)
     match owner.failover.given_up.get(key) {
-      Some(held) if held != newest && held.starts_with(batch.newest_said()) && owner.failover.strays.contains(key) => {
+      Some(held) if held != newest => if held.starts_with(batch.newest_said()) && owner.failover.strays.contains(key) {
         hold_unanswered(owner, key, newest)
         owner.failover.held_late.set(key, true)
+      } else {
+        let _ = owner.failover.given_up.remove(key)
       }
       _ => ()
     }
+    // (what 取消 left waits for a person: retry_now.pion)
+    if key != pressed && hold_left(db, owner, key, newest) is Err(_) { continue }
     hydrate_restored_retry_wait(db, owner, key, newest)
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => { held("files"); continue }; _ => () }
@@ -1224,7 +1231,7 @@ fn pending_failover_started(e : SessionEngine, keyarg : base_codec::Json) -> Res
   Ok(true)
 }
 
-fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
+fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None, pressed~ : String = "") -> Result[Unit,String] {
   // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
   let looked : Map[String, ClaudeLogin] = Map::new()
   // Lazily load config.json and home workspace once per pass, only when an idle session runs preturn_prepare_turn.
@@ -1357,6 +1364,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       working_steered(db, owner, key, thread, ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
     }),
     step~,
+    pressed~,
   ) }) }
   if only_keys.is_some() { return give(None) }
   owner.failover.catch_up.within(fn() -> Int64 { owner.mono_ms() }, give)

@@ -1,0 +1,747 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// What a chat waits for outlives a move that did not go, an archive that was refused, a store not read for a moment and
+// its station out of its workspace for a while, and ends as it is archived, stopped, gone from here or its context cleared;
+// what 取消 left waits for a person's word wherever the chat goes on (retry_now.pion, `stop_waiting_session`).
+
+// s1's last turn waits, its timer 30 s from now: for its model ("network"), for its allowance, or as its agent asked.
+fn rk_waits(db : sql_db::Db, owner : TurnOwner, what : String) -> Unit {
+  if what == "allowance" {
+    rn_waits(db, owner, "rate_limit: spent")
+    owner.failover.allowance_reset_turns.set("s1", "t-s1")
+  } else {
+    rn_waits(db, owner, "network: " + rn_unreached())
+    if what == "agent" { jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL WHERE id='t-s1'", []) }
+  }
+}
+
+// s1 waits for its own try by each of the ways there are: as `rk_waits`, or for its borrowed login; a message held for that
+// try ("message": its model full; "start", "lent": its start to be made again, its model or its login not reached); its
+// allowance back and that try due: its login asked for still ("asked"), its account full by its lender's count ("placed")
+// or with s2's turn ("queued"; "queued, held": with a message held for it).
+fn rk_tries(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, what : String) -> Unit {
+  match what {
+    "borrow" => rn_waits(db, owner, "borrow_not_lent: its station did not answer")
+    "message" => rn_hold(w, s, engine, db, owner, "overloaded")
+    "start" => rn_hold(w, s, engine, db, owner, "network")
+    "lent" => rn_hold(w, s, engine, db, owner, "borrow")
+    "asked" | "placed" | "queued" | "queued, held" => {
+      let full = what.starts_with("queued")
+      if what == "queued, held" { rn_hold(w, s, engine, db, owner, "allowance") } else { rk_waits(db, owner, "allowance") }
+      if full { let _ = rn_fill(owner); br_ready(owner) }
+      clock.advance(30000L)
+      if what == "placed" { rn_placed(db, owner) } else { fire_due_waiting(w, s, engine, db, owner, clock.now_mono()) }
+      debug_assert(owner.failover.cap_queue.is_queued("s1") == (what != "asked") && owner.waiting.contains("s1") == (what == "asked") && rn_place(owner) == !full && !owner.active.contains("s1"), what + ": due")
+    }
+    _ => rk_waits(db, owner, what)
+  }
+}
+
+// s2's turn is over: s1's account has room.
+fn rk_room(w : World, owner : TurnOwner) -> Unit {
+  match owner.active.get("s2") { Some(other) => { let _ = owner.active.remove("s2"); other.input.release(w) }; None => () }
+}
+
+// The store takes no end of a turn until `rk_written`.
+fn rk_unwritten(db : sql_db::Db) -> Unit { jno_must_run(db, "CREATE TRIGGER rk_full BEFORE UPDATE ON turns BEGIN SELECT RAISE(ABORT,'disk full'); END", []) }
+
+fn rk_written(db : sql_db::Db) -> Unit { jno_must_run(db, "DROP TRIGGER rk_full", []) }
+
+// The next process on the store of `base`, which keeps nothing of what this one has in memory.
+fn rk_next(base : TurnOwner, clock : ActorClock) -> TurnOwner {
+  let next = wt_test_owner(base.data)
+  br_clock_owner(TurnOwner::{ ..next, port: base.port, borrow: Borrowing::{ ..next.borrow, share: base.borrow.share }, hooks: base.hooks }, clock)
+}
+
+fn rk_remote(w : World, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Remoting {
+  open_remoting(w, engine, owner.data, owner.data, 0, db, waiting_jobs(owner.data), owner.notices, None, owner.box, publication_slot(), None)
+}
+
+// s1 archived by a person: how it was answered.
+fn rk_archive(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Int {
+  let path = "/sessions/s1/archive"
+  let ask = host_mesh::MemberAsk::new(viewer_as("owner", BPR_WS, true), "POST", path, "{}", "{}", 1L, host_mesh::PlaneInbox::new())
+  let answer = member_route(w, s, engine, db, waiting_jobs(owner.data), owner, None, open_member_events(owner.data, db, None), ask, path, "")
+  drain_archived(w, db, owner, rk_remote(w, engine, db, owner), None, None)
+  answer.status
+}
+
+// s1 archived by a person, then shown again.
+fn rk_put_away(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, at : String) -> Unit {
+  debug_assert(rk_archive(w, s, engine, db, owner) != 409 && session_archived(db, "s1"), at + ": archived")
+  debug_assert(show_again_at(db, owner, rk_remote(w, engine, db, owner).events, "s1", owner.wall_ms(w)).is_ok(), at + ": shown again")
+}
+
+// Whether s1 waits no more, its turn said stopped (`says`: "failed" where its notice is to offer 重试).
+fn rk_stopped(db : sql_db::Db, owner : TurnOwner, says~ : String = "aborted") -> Bool {
+  let last = ma_row(db, "SELECT outcome,declared,detail FROM turns WHERE id='t-s1'")
+  !rn_own_try(owner) && text_column(last, "outcome") == says && text_column(last, "declared") == "" && text_column(last, "detail") == "other: stopped while waiting"
+}
+
+// "add this too" said in s1's chat since its turn ended.
+fn rk_said_since(db : sql_db::Db, clock : ActorClock) -> Unit {
+  hs_say(db, 30, "add this too")
+  jno_must_run(db, "UPDATE entries SET at=?1 WHERE n=30", [sql_db::int64_to_json(clock.now_wall() + 1L)])
+}
+
+// s1's turn begun, by one launch.
+fn rk_begun(w : World, owner : TurnOwner, told : Channel[String], at : String) -> Unit {
+  let sent = bpr_launched(told)
+  debug_assert(sent.length() == 1 && !rn_own_try(owner), at + ": gone on with, once: " + sent.join("|"))
+  owner.active["s1"].input.release(w)
+}
+
+test "retry kept: what 取消 left waits for a person as the station starts again, an account comes, its chat comes here, or is shown again" (w : World) {
+  // ("alone": the next process looks at that chat's inbox alone; "unread": and cannot read how its turn ended at first;
+  // "unlooked": it is pressed there before any look)
+  for how in ["started", "alone", "unread", "account", "moved", "shown", "unlooked"] { for why in ["network", "allowance"] { for more in (if how == "unlooked" { [false] } else { [false, true] }) {
+    bpr_run(w, "kept-left-" + how + "-" + why, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let at = how + ", " + why + (if more { ", more said" } else { "" })
+      let before = br_clock_owner(base, clock)
+      rn_hold(w, s, engine, db, before, why)
+      debug_assert(cancel_retry(w, db, before, "s1", rn_notice(db)).is_ok() && before.failed_input.contains("s1"), at + ": cancelled, its message held")
+      if how == "shown" { debug_assert(rk_archive(w, s, engine, db, before) != 409 && session_archived(db, "s1"), at + ": archived") }
+      if more { rk_said_since(db, clock) }
+      let owner = rk_next(base, clock)
+      br_ready(owner)
+      let look = fn() -> Bool { deliver_pending(w, s, engine, db, owner, only_keys=if how == "alone" { Some(["s1"]) } else { None }).is_ok() }
+      match how {
+        "started" => owner.failover.catch_up.begin(owner.mono_ms())
+        "unread" => {
+          let started : Array[String] = []
+          jno_must_run(db, "ALTER TABLE turns RENAME COLUMN outcome TO outcome_away", [])
+          debug_assert(pt_deliver(db, owner, "s1", [], started, owner.wall_ms(w)).is_ok() && started.length() == 0, at + ": nothing given meanwhile: " + started.join("|"))
+          jno_must_run(db, "ALTER TABLE turns RENAME COLUMN outcome_away TO outcome", [])
+        }
+        "account" => {
+          debug_assert(look(), at)
+          let _ = profiles_came(Some(w), db, owner)
+          rn_other_account(db, owner)
+          let _ = profiles_came(Some(w), db, owner)
+        }
+        "moved" => handle_moved_keys(w, s, engine, db, owner.data, owner, rk_remote(w, engine, db, owner), None, None, "s1", fn(_) { false })
+        "shown" => debug_assert(show_again_at(db, owner, rk_remote(w, engine, db, owner).events, "s1", owner.wall_ms(w)).is_ok(), at)
+        _ => ()
+      }
+      if how != "unlooked" { for _ in 0..<2 { debug_assert(look(), at + ": looked at") } }
+      if !more {
+        debug_assert(bpr_launched(told).length() == 0 && owner.failed_input.contains("s1") == (how != "unlooked"), at + ": not given by itself")
+        let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+        debug_assert(said == "", at + ": refused: " + said)
+      }
+      br_received(w, db, owner, told)
+    })
+  } } }
+}
+
+// How what waits for s1 was left for a person (`rk_leave`): by 取消, or by a turn given up on, which may have read it
+// ("read"), as its own try was cancelled, its chat cleared or archived.
+fn rk_leavers() -> Array[String] { ["cancelled", "given up on", "read", "cleared", "archived"] }
+
+fn rk_leave(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, by : String) -> Unit {
+  if by == "cancelled" { rn_hold(w, s, engine, db, owner, "network") } else { rn_given_up(db, owner, by == "read", "network: " + rn_unreached()) }
+  match by {
+    "cleared" => rn_clear(w, db, owner)
+    "archived" => rk_put_away(w, s, engine, db, owner, by)
+    _ => debug_assert(cancel_retry(w, db, owner, "s1", rn_notice(db)).is_ok(), by)
+  }
+  debug_assert(!rn_own_try(owner) && owner.failed_input.contains("s1"), by + ": left for a person")
+}
+
+test "retry kept: what a person asked for again is given by the next process, where its turn did not begin before this one was over" (w : World) {
+  // (its login asked for still)
+  for by in rk_leavers() {
+    bpr_run(w, "kept-pressed-" + by, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let before = br_clock_owner(base, clock)
+      rk_leave(w, s, engine, db, before, by)
+      let said = rn_press(w, s, engine, db, before, rn_notice(db))
+      debug_assert(said == "" && bpr_launched(told).length() == 0, by + ": taken, none begun yet: " + said)
+      let owner = rk_next(base, clock)
+      owner.failover.catch_up.begin(owner.mono_ms())
+      br_ready(owner)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), by + ": looked at")
+      br_received(w, db, owner, told)
+    })
+  }
+}
+
+test "retry kept: a press on what was left for a person that the store does not take is said, and changes nothing, for the next process neither" (w : World) {
+  for by in rk_leavers() { for next in [false, true] {
+    bpr_run(w, "kept-unpressed-" + by + "-" + next.to_string(), ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let before = br_clock_owner(base, clock)
+      let at = by + (if next { ", the next process" } else { "" })
+      rk_leave(w, s, engine, db, before, by)
+      br_ready(before)
+      rn_store_full(db)
+      let said = rn_press(w, s, engine, db, before, rn_notice(db))
+      rn_store_mended(db)
+      debug_assert(!rn_place(before), at + ": the place it was given let go of")
+      let owner = if next { rk_next(base, clock) } else { before }
+      if next { owner.failover.catch_up.begin(owner.mono_ms()) }
+      br_ready(owner)
+      debug_assert(said == "500 disk full" && deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && owner.failed_input.contains("s1"), at + ": held still: " + said)
+      let again = rn_press(w, s, engine, db, owner, rn_notice(db))
+      debug_assert(again == "", at + ": pressed again: " + again)
+      // (what a turn given up on may have read is known in memory alone)
+      if by == "cancelled" || next { br_received(w, db, owner, told) } else { rn_took_up(w, s, engine, db, owner, told, false, at) }
+    })
+  } }
+  // (its login asked for still, and the store does not take that a person asked: said, as the next look at the inbox holds it
+  // again. What a turn given up on left goes in the turn that is kept for that login, so it is taken. "at once": pressed
+  // again before that look)
+  for by in ["cancelled", "at once", "given up on"] {
+    bpr_run(w, "kept-pressed-unwritten-" + by, ["s1"], fn(s, engine, db, base, told) {
+      let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      let kept = by == "given up on"
+      rk_leave(w, s, engine, db, owner, if kept { by } else { "cancelled" })
+      rk_unwritten(db)
+      let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+      rk_written(db)
+      debug_assert(said == (if kept { "" } else { "500 disk full" }) && bpr_kept(owner, "s1") == kept && !rn_place(owner) && bpr_launched(told).length() == 0, "unwritten, " + by + ": " + said)
+      br_ready(owner)
+      if kept {
+        bpr_answered(w, s, engine, db, owner, Ok(""))
+        rn_took_up(w, s, engine, db, owner, told, false, "unwritten, " + by)
+      } else {
+        if by == "cancelled" { debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && owner.failed_input.contains("s1"), "unwritten, " + by + ": held still as its login comes") }
+        let again = rn_press(w, s, engine, db, owner, rn_notice(db))
+        debug_assert(again == "", "unwritten, " + by + ": pressed again: " + again)
+        br_received(w, db, owner, told)
+      }
+    })
+  }
+  // (nothing was left so: there is nothing to write)
+  bpr_run(w, "kept-pressed-nothing-left", ["s1"], fn(s, engine, db, base, told) {
+    let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+    rk_waits(db, owner, "network")
+    let notice = rn_notice(db)
+    debug_assert(db.set_query_only(true).is_ok(), "it takes no write")
+    let taken = retry_failed(w, s, engine, db, owner, "s1", notice).is_ok()
+    debug_assert(db.set_query_only(false).is_ok(), "it does again")
+    debug_assert(taken && owner.waiting.contains("s1") && waiting_delay_ms(owner, owner.mono_ms()) == 0L && bpr_launched(told).length() == 0, "nothing left: its own try is due now")
+  })
+}
+
+// s1 held, as it is to be moved ("one", "all") or has no account here yet ("account", "started": as the station starts).
+fn rk_held(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, how : String) -> Bool {
+  let all : Channel[HoldOutcome] = Channel::new(1)
+  let one : Channel[Bool] = Channel::new(1)
+  if how == "all" {
+    handle_hold_all_or_wait(db, jobs, owner, ["s1"], all)
+    return all.recv() is Some(HoldOutcome::Held)
+  }
+  if how == "started" {
+    let account = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str("own:bp@s1")), ("label", base_codec::json_str("B")), ("at", base_codec::json_str("s1"))])
+    debug_assert(host_upkeep::note_arrived_stopped(owner.data, ["s1"], BPR_WS, account).is_ok(), "noted")
+    restore_arrived_holds(db, jobs, owner, owner.data, fn(why : String) -> Unit { panic(why) })
+    return owner.rooms.held("s1")
+  }
+  if how == "one" { handle_hold(db, jobs, owner, "s1", one) } else { handle_hold_stopped(db, jobs, owner, "s1", one) }
+  one.recv() == Some(true)
+}
+
+test "retry kept: a chat held to be moved that stays, or held for its account to come, waits on, and goes on once it is let go" (w : World) {
+  for how in ["one", "all", "account", "started"] { for what in ["network", "allowance", "agent"] { for when in ["before", "while"] {
+    bpr_run(w, "kept-held-" + how + "-" + what, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = how + ", " + what + ", let go " + (if when == "while" { "after" } else { "before" }) + " it is due"
+      let jobs = waiting_jobs(owner.data)
+      rk_waits(db, owner, what)
+      owner.claim_profile("s1", BPR_PROFILE)
+      debug_assert(rk_held(db, jobs, owner, how) && owner.waiting.contains("s1") && owner.waiting["s1"].due_mono_ms == 30000L, at + ": held, its wait with it")
+      debug_assert(!owner.failover.in_flight_claims.contains("s1"), at + ": no place on its account kept from others")
+      br_ready(owner)
+      let due = fn() -> Unit {
+        clock.advance(30000L)
+        fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      }
+      if when == "while" {
+        due()
+        debug_assert(bpr_launched(told).length() == 0 && owner.waiting.contains("s1"), at + ": nothing begins while it is held")
+      }
+      if how == "one" || how == "all" { handle_release(w, s, engine, db, jobs, owner, "s1", true, None, None, None) } else { handle_release_stopped(w, s, engine, db, jobs, owner, "s1", true, None, None, None) }
+      if when == "before" {
+        debug_assert(bpr_launched(told).length() == 0 && owner.waiting["s1"].due_mono_ms == 30000L, at + ": not due yet")
+        due()
+      }
+      rk_begun(w, owner, told, at)
+    })
+  } } }
+}
+
+test "retry kept: a chat cleared while its own try waits for room on its account goes on with nothing of the old conversation" (w : World) {
+  // ("message": what was held for that try goes into the new one, once)
+  for what in ["network", "allowance", "agent", "message"] {
+    bpr_run(w, "kept-queued-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      if what == "message" { rn_hold(w, s, engine, db, owner, "allowance") } else { rk_waits(db, owner, what) }
+      let other = rn_fill(owner)
+      br_ready(owner)
+      clock.advance(30000L)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      debug_assert(bpr_launched(told).length() == 0 && owner.failover.cap_queue.is_queued("s1"), what + ": queued as it came due")
+      rn_clear(w, db, owner)
+      let _ = owner.active.remove("s2")
+      other.input.release(w)
+      br_ready(owner)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), what + ": room came")
+      if what == "message" { br_received(w, db, owner, told) } else { debug_assert(bpr_launched(told).length() == 0 && !rn_own_try(owner) && !owner.failover.cap_queue.is_queued("s1"), what + ": none begun, none to come") }
+    })
+  }
+}
+
+test "retry kept: a chat archived while it waits is stopped, and shown again says so; one not archived waits on" (w : World) {
+  // ("message", "spent": held for its model or its allowance, given once the chat is shown again; "left", "read": by a turn
+  // given up on, a person's to give)
+  for what in ["network", "allowance", "agent", "message", "spent", "left", "read"] {
+    bpr_run(w, "kept-archive-" + what, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      match what {
+        "message" => rn_hold(w, s, engine, db, owner, "network")
+        "spent" => rn_hold(w, s, engine, db, owner, "allowance")
+        "left" | "read" => rn_given_up(db, owner, what == "read", "network: " + rn_unreached())
+        _ => rk_waits(db, owner, what)
+      }
+      let left = what == "left" || what == "read"
+      let says = if left { "failed" } else { "aborted" }
+      debug_assert(owner.rooms.start_stopped("s1") && rk_archive(w, s, engine, db, owner) == 409, what + ": refused")
+      owner.rooms.end_stopped("s1")
+      debug_assert(rn_own_try(owner) && !rk_stopped(db, owner, says~), what + ": waits on")
+      debug_assert(rk_archive(w, s, engine, db, owner) != 409 && session_archived(db, "s1") && rk_stopped(db, owner, says~), what + ": archived, stopped")
+      owner.inbox_changed = false
+      debug_assert(show_again_at(db, owner, rk_remote(w, engine, db, owner).events, "s1", owner.wall_ms(w)).is_ok() && owner.inbox_changed, what + ": shown again, what waits in it to be looked at")
+      br_ready(owner)
+      clock.advance(30000L)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), what + ": looked at")
+      if what == "message" || what == "spent" { br_received(w, db, owner, told) } else {
+        debug_assert(bpr_launched(told).length() == 0 && rk_stopped(db, owner, says~), what + ": stopped still")
+        if left {
+          let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+          debug_assert(said == "", what + ": refused: " + said)
+          rn_took_up(w, s, engine, db, owner, told, false, what)
+        }
+      }
+    })
+  }
+  // (left by a turn given up on, its chat's own try waiting for room on its account; "more, queued": all of it waits for that
+  // room, as more was said)
+  for how in ["left", "read", "more", "more, queued"] {
+    bpr_run(w, "kept-archive-full-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      rn_given_up(db, owner, how == "read", "network: " + rn_unreached())
+      let _ = rn_fill(owner)
+      br_ready(owner)
+      if how == "more, queued" {
+        rk_said_since(db, clock)
+        clock.advance(10L)
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), how + ": looked at")
+      } else {
+        clock.advance(30000L)
+        fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      }
+      debug_assert(owner.failover.cap_queue.is_queued("s1"), how + ": queued")
+      rk_put_away(w, s, engine, db, owner, how)
+      rk_room(w, owner)
+      if how == "more" { rk_said_since(db, clock) }
+      br_ready(owner)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && !owner.failover.cap_queue.is_queued("s1"), how + ": looked at, out of the queue")
+      if how.starts_with("more") {
+        let sent = bpr_launched(told)
+        debug_assert(sent.length() == 1 && sent[0].contains("hi") && sent[0].contains("add this too"), how + ": given with what was said since: " + sent.join("|"))
+        owner.active["s1"].input.release(w)
+      } else {
+        debug_assert(bpr_launched(told).length() == 0, how + ": not given by itself")
+        let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+        debug_assert(said == "", how + ": refused: " + said)
+        rn_took_up(w, s, engine, db, owner, told, false, how)
+      }
+    })
+  }
+  // (the end of its wait not written: its chat says that it is tried again by itself, so it is, once it is shown)
+  bpr_run(w, "kept-archive-unwritten", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    rk_waits(db, owner, "network")
+    rk_unwritten(db)
+    debug_assert(rk_archive(w, s, engine, db, owner) != 409 && session_archived(db, "s1") && !rn_own_try(owner), "unwritten: archived")
+    rk_written(db)
+    debug_assert(show_again_at(db, owner, rk_remote(w, engine, db, owner).events, "s1", owner.wall_ms(w)).is_ok(), "unwritten: shown again")
+    br_ready(owner)
+    clock.advance(30000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    rk_begun(w, owner, told, "unwritten")
+  })
+  // (held as its turn failed for good: nothing of it waits, so nothing of it ends)
+  bpr_run(w, "kept-archive-failed", ["s1"], fn(s, engine, db, owner, told) {
+    jno_must_run(db, "UPDATE turns SET detail='model: it went silent' WHERE id='t-s1'", [])
+    fail_input(owner, "s1", rn_said(db, owner).newest())
+    rk_put_away(w, s, engine, db, owner, "failed")
+    br_ready(owner)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, "failed: not given by itself")
+    let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+    debug_assert(said == "", "failed: refused: " + said)
+    br_received(w, db, owner, told)
+  })
+}
+
+test "retry kept: a 取消 the store did not take is said, and the try is to come still" (w : World) {
+  // ("pressed": after a press whose turn the store did not take either)
+  for what in ["network", "allowance", "message", "pressed"] {
+    bpr_run(w, "kept-uncancelled-" + what, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      if what == "message" || what == "pressed" { rn_hold(w, s, engine, db, owner, "network") } else { rk_waits(db, owner, what) }
+      if what == "pressed" {
+        br_ready(owner)
+        rn_store_full(db)
+        let _ = rn_press(w, s, engine, db, owner, rn_notice(db))
+        rn_store_mended(db)
+        debug_assert(owner.waiting.contains("s1") && !owner.failed_input.contains("s1"), what + ": to come by its timer")
+      }
+      rk_unwritten(db)
+      let said = match cancel_retry(w, db, owner, "s1", rn_notice(db)) { Ok(_) => "taken"; Err((code, why)) => code.to_string() + " " + why }
+      rk_written(db)
+      debug_assert(said == "500 disk full" && rn_own_try(owner), what + ": to come: " + said)
+      br_ready(owner)
+      clock.advance(30000L)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      if what == "message" || what == "pressed" { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, what) }
+    })
+  }
+}
+
+test "retry kept: a try that comes due while the store cannot be read is made once it can" (w : World) {
+  // ("pressed": a person's 重试 brought it forward, so it goes to a full account too)
+  for what in ["network", "allowance", "agent", "borrow", "pressed"] {
+    bpr_run(w, "kept-unread-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      if what == "borrow" { rn_hold(w, s, engine, db, owner, what) } else { rk_waits(db, owner, what) }
+      let other = if what == "pressed" { Some(rn_fill(owner)) } else { None }
+      if what == "pressed" { debug_assert(retry_failed(w, s, engine, db, owner, "s1", rn_notice(db)).is_ok(), "pressed") } else { clock.advance(30000L) }
+      br_ready(owner)
+      jno_must_run(db, "ALTER TABLE sessions RENAME TO sessions_away", [])
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      jno_must_run(db, "ALTER TABLE sessions_away RENAME TO sessions", [])
+      debug_assert(bpr_launched(told).length() == 0 && rn_own_try(owner), what + ": to come again")
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      debug_assert(bpr_launched(told).length() == 0 && rn_own_try(owner), what + ": after a while")
+      clock.advance(ORPHAN_RETRY_MS)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      if what == "borrow" { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, what) }
+      if let Some(run) = other { run.input.release(w) }
+    })
+  }
+  // (nor can the station's workspaces: its chat is told, never left waiting for nothing)
+  bpr_run(w, "kept-unread-workspaces", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    rk_waits(db, owner, "agent")
+    debug_assert(station_sys::write_file_atomic(owner.data + "/mesh/cloud.json", "{".to_bytes(), 384), "cloud.json")
+    br_ready(owner)
+    clock.advance(30000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let last = ma_row(db, "SELECT outcome,detail FROM turns WHERE session_key='s1' ORDER BY started_at DESC,rowid DESC LIMIT 1")
+    debug_assert(bpr_launched(told).length() == 0 && text_column(last, "outcome") == "failed" && text_column(last, "detail").contains("not a member"), "workspaces: " + text_column(last, "detail"))
+  })
+}
+
+// s1's chat was given a title since its last turn, by a station from before.
+fn rk_named(db : sql_db::Db) -> Unit { jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) VALUES('named','s1','title',30,40,'completed')", []) }
+
+// s1 stopped, what it waits for with it: by a person, by the stop of its thread, as a Monoid Hub gives it ("thread"), by
+// 取消 ("cancelled"), or put away.
+fn rk_stop(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, by : String, at : String) -> Unit {
+  let jobs = waiting_jobs(owner.data)
+  match by {
+    "person" => debug_assert(stop_session_at(db, owner, "s1", jobs, owner.wall_ms(w), fn() -> Result[Unit, (Int, String)] { Ok(()) }).is_ok(), at + ": stopped")
+    "thread" => {
+      rk_named(db)
+      let inbox = station_store::HubInboxScope::{ hub_id: "hub", station_id: "station-b", workspace_id: BPR_WS, seq: 1L, msg_id: "stop" }
+      debug_assert(stop_remote_connect_sessions(db, owner, jobs, "ember", "CHAT", "s1.1", BPR_WS, owner.wall_ms(w), fn(_ : String) -> Result[Unit, (Int, String)] { Ok(()) }, hub_inbox_key=Some(inbox)).is_ok(), at + ": stopped")
+    }
+    "cancelled" => {
+      let notice = rn_notice(db)
+      rk_named(db)
+      debug_assert(cancel_retry(w, db, owner, "s1", notice).is_ok(), at)
+    }
+    _ => rk_put_away(w, s, engine, db, owner, at)
+  }
+}
+
+test "retry kept: a stop ends the turn whose own try came due and waits for its login, or for a place on its account, and all else its chat waits for" (w : World) {
+  // ("asks": its agent waits on beside what it asks a person. "kept": a press is kept for its login, which is a turn under
+  // way to 取消 and to an archive. "said": a message waits for room on its account)
+  for by in ["person", "thread", "cancelled", "archived"] { for how in (if by == "person" || by == "thread" { ["asked", "placed", "asks", "kept", "said"] } else if by == "archived" { ["asked", "placed", "asks"] } else { ["asked", "placed"] }) {
+    bpr_run(w, "kept-stop-" + by + "-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = by + ", " + how
+      match how {
+        "asks" => {
+          jno_must_run(db, "UPDATE turns SET kind='job',outcome='completed',detail=NULL,declared='need_help',need='which one' WHERE id='t-s1'", [])
+          let handed : Map[String, (Int64, Int64)] = Map::new()
+          handed.set("s1", (30000L, 30L))
+          restore_waiting_timers(db, owner, handed, clock.now_wall(), clock.now_mono())
+          debug_assert(kept_wait_stands(owner, "s1"), at + ": it waits on beside that")
+        }
+        "kept" => {
+          // (its own try asked for a place first)
+          rk_tries(w, s, engine, db, owner, clock, "asked")
+          debug_assert(rn_press(w, s, engine, db, owner, rn_notice(db)) == "" && bpr_kept(owner, "s1") && rn_place(owner), at + ": kept for its loan")
+          clock.advance(30000L)
+          fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+          debug_assert(!owner.waiting.contains("s1"), at + ": its own try came due while the press waits, and was let go of")
+        }
+        "said" => {
+          let _ = rn_fill(owner)
+          let _ = rn_said(db, owner)
+          br_ready(owner)
+          debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && owner.failover.cap_queue.is_queued("s1"), at + ": its account full")
+        }
+        _ => rk_tries(w, s, engine, db, owner, clock, how)
+      }
+      rk_stop(w, s, engine, db, owner, by, at)
+      // (what was kept is let go of in the actor's next round)
+      if how == "kept" { drain_waiting_login_starts(w, owner, fn(_, _, _, _) { panic(at + ": no turn of it to end") }) }
+      debug_assert(!rn_place(owner) && !owner.failover.cap_queue.is_queued("s1") && !owner.failover.turn_ends.kept_waits.contains("s1"), at + ": no place asked for either")
+      rk_room(w, owner)
+      if how == "kept" { bpr_answered(w, s, engine, db, owner, Ok("")) } else { br_ready(owner) }
+      clock.advance(30000L)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": its login came")
+      let ended = match how {
+        "asks" => !rn_own_try(owner) && text_column(ma_row(db, "SELECT declared FROM turns WHERE id='t-s1'"), "declared") == "need_help"
+        "said" => !rn_own_try(owner) && !has_pending_delivery(db, "s1")
+        _ => rk_stopped(db, owner)
+      }
+      debug_assert(bpr_launched(told).length() == 0 && !owner.active.contains("s1") && ended, at + ": none begun, none to come, and its turn says so")
+    })
+  } }
+  // (one whose turn is under way keeps its place until that is over)
+  for by in ["person", "thread"] {
+    bpr_run(w, "kept-stop-begun-" + by, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      rk_waits(db, owner, "network")
+      br_ready(owner)
+      clock.advance(30000L)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      debug_assert(bpr_launched(told).length() == 1 && rn_place(owner), by + ": begun, in its place")
+      rk_stop(w, s, engine, db, owner, by, by + ", begun")
+      debug_assert(owner.stopping.contains("s1") && rn_place(owner), by + ": stopped, its place its own yet")
+      owner.active["s1"].input.release(w)
+    })
+  }
+}
+
+test "retry kept: a press on the notice of a full account its chat is on no more starts it on the one it is on, past no cap there" (w : World) {
+  // ("room": there is some there. "said": it waits with a message, else for what it was to go on with alone)
+  for room in [true, false] { for said in [false, true] {
+    bpr_run(w, "kept-elsewhere-" + room.to_string() + "-" + said.to_string(), ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = "room " + room.to_string() + ", said " + said.to_string()
+      rk_tries(w, s, engine, db, owner, clock, "queued")
+      if said { let _ = rn_said(db, owner) }
+      let paused = rn_notice(db)
+      rn_other_account(db, owner, one=!room)
+      jno_must_run(db, "UPDATE sessions SET profile='alt' WHERE key='s1'", [])
+      if !room { rk_room(w, owner); owner.active.set("s2", r2_make_run("alt", "t-other", ["alt"])) }
+      clock.advance(1000L)
+      let first = rn_press(w, s, engine, db, owner, paused)
+      debug_assert(first == "", at + ": refused: " + first)
+      if !room {
+        debug_assert(bpr_launched(told).length() == 0 && owner.failover.cap_queue.get("s1") is Some(info) && info.profile_id == "alt" && rn_notice(db) != paused, at + ": waits for room there, and is told so")
+        let past = rn_press(w, s, engine, db, owner, rn_notice(db))
+        debug_assert(past == "", at + ": refused there: " + past)
+      }
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == 1 && sent[0].contains("hi") == said && owner.active["s1"].profile == "alt" && !owner.failover.cap_queue.is_queued("s1"), at + ": begun there, once: " + sent.join("|"))
+      owner.active["s1"].input.release(w)
+      rk_room(w, owner)
+    })
+  } }
+}
+
+// Whether what s1 waits for, `what` (`rk_tries`), holds its message.
+fn rk_holds(what : String) -> Bool { what == "message" || what == "start" || what == "lent" || what == "unseen" || what.ends_with(", held") }
+
+// s1 gone from here (`gone`), or not after all: moved to another station, or its row not read as it is; deleted, or that
+// refused, the station busy.
+fn rk_goes(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, by : String, gone : Bool) -> Unit {
+  if by == "deleted" {
+    let jobs = waiting_jobs(owner.data)
+    let later : Channel[host_http::Reply] = Channel::new(1)
+    let answer = if gone { Some(finish_delete_local_session_at(Some(w), owner.wall_ms(w), db, jobs, owner, "s1", None, None, None)) } else {
+      delete_session_deferred_at(Some(w), owner.wall_ms(w), db, jobs, owner, "s1", None, None, None, CloseWaiter::Local(host_http::Pending::waiting(later)), waits=Some(WaitPool::new(1, 0)))
+    }
+    debug_assert(answer is Some(r) && r.status == (if gone { 200 } else { 503 }) && session_here(db, "s1") != gone, "deleted")
+    return
+  }
+  jno_must_run(db, if gone { "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s1','st-b','W1',1,1,1)" } else { "ALTER TABLE sessions RENAME TO sessions_away" }, [])
+  handle_moved_keys(w, s, engine, db, owner.data, owner, rk_remote(w, engine, db, owner), None, None, "s1", fn(_) { false })
+  if !gone { jno_must_run(db, "ALTER TABLE sessions_away RENAME TO sessions", []) }
+}
+
+test "retry kept: a chat gone to another station, or deleted, leaves no try of its own here; one that is not gone after all waits on" (w : World) {
+  for by in ["moved", "deleted"] { for what in ["network", "allowance", "agent", "borrow", "message", "start", "lent", "asked", "placed", "queued"] { for gone in [true, false] {
+    bpr_run(w, "kept-gone-" + by + "-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = by + ", " + what + (if gone { "" } else { ", not after all" })
+      rk_tries(w, s, engine, db, owner, clock, what)
+      rk_goes(w, s, engine, db, owner, by, gone)
+      debug_assert((rn_own_try(owner) || owner.failover.cap_queue.is_queued("s1")) != gone && !(gone && rn_place(owner)), at + ": its own try")
+      rk_room(w, owner)
+      br_ready(owner)
+      clock.advance(60000L)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": looked at")
+      if gone { debug_assert(bpr_launched(told).length() == 0 && !rn_own_try(owner), at + ": none begun, none to come") } else if rk_holds(what) { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, at) }
+    })
+  } } }
+  // (found gone as its place comes)
+  bpr_run(w, "kept-gone-found", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    rk_tries(w, s, engine, db, owner, clock, "placed")
+    jno_must_run(db, "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s1','st-b','W1',1,1,1)", [])
+    br_ready(owner)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, "found gone: none begun")
+    debug_assert(!owner.failover.cap_queue.is_queued("s1") && !rn_place(owner), "found gone: its place let go of")
+  })
+}
+
+// s1's station out of its workspace: in none ("every"), or in another still ("one").
+fn rk_leaves(w : World, db : sql_db::Db, owner : TurnOwner, how : String) -> Unit {
+  let cloud = if how == "every" { "\"workspace\":\"" + BPR_WS + "\",\"removed_at\":1700000000" } else { "\"workspace\":\"W0\"" }
+  debug_assert(station_sys::write_file_atomic(owner.data + "/mesh/cloud.json", ("{\"station\":\"station-b\"," + cloud + "}").to_bytes(), 384), "cloud.json")
+  if how == "every" { handle_out_of_workspace(w, db, waiting_jobs(owner.data), owner) } else { handle_workspace_left(w, db, owner, BPR_WS) }
+}
+
+// It is back in it.
+fn rk_back(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, how : String) -> Unit {
+  let cloud = if how == "every" { "\"workspace\":\"" + BPR_WS + "\"" } else { "\"workspace\":\"W0\",\"joined\":[{\"workspace\":\"" + BPR_WS + "\"}]" }
+  debug_assert(station_sys::write_file_atomic(owner.data + "/mesh/cloud.json", ("{\"station\":\"station-b\"," + cloud + "}").to_bytes(), 384), "cloud.json")
+  if how == "every" { handle_in_workspace_again(w, s, engine, db, waiting_jobs(owner.data), JobSchedule::new(), owner) } else { handle_workspace_back(w, s, engine, db, owner, None, Map::new(), BPR_WS) }
+}
+
+test "retry kept: a chat whose station is back in its workspace waits on to the same time, and goes on once" (w : World) {
+  // ("unreached": its lender's station not reached, which is no try of it; "unseen": with a message the station, just
+  // started, has not looked at; "started": it starts while it is out. Back before that time, or after it)
+  for how in ["every", "one"] { for away in [10000L, 40000L] { for what in ["network", "allowance", "agent", "borrow", "unreached", "message", "start", "lent", "unseen", "started", "started, held"] {
+    bpr_run(w, "kept-back-" + how + "-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let before = br_clock_owner(base, clock)
+      let at = how + ", " + what + ", away for " + away.to_string()
+      let started = what.starts_with("started")
+      let spent = what == "allowance" || what == "unseen" || what == "started, held"
+      let secs = if what == "unreached" { BORROW_UNREACHABLE_SECS } else { 30L }
+      match what {
+        "unseen" | "started, held" => { rk_waits(db, before, "allowance"); let _ = rn_said(db, before) }
+        "started" => rk_waits(db, before, "agent")
+        "unreached" => { rk_tries(w, s, engine, db, before, clock, "borrow"); before.retries.set_count(RetryCountKind::BorrowRetries, "s1", 2) }
+        _ => rk_tries(w, s, engine, db, before, clock, what)
+      }
+      jno_must_run(db, "UPDATE turns SET ended_at=1700000000000,wait_seconds=?1 WHERE id='t-s1'", [sql_db::int64_to_json(secs)])
+      // (s2 waits too, in a workspace the station is not in)
+      jno_must_run(db, "UPDATE sessions SET ws='W2' WHERE key='s2'", [])
+      jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL,declared='waiting',wait_seconds=30,ended_at=1700000000000 WHERE id='t-s2'", [])
+      if started { rk_leaves(w, db, before, how) }
+      let owner = if started || what == "unseen" { rk_next(base, clock) } else { before }
+      if started || what == "unseen" {
+        restore_waiting_timers(db, owner, Map::new(), clock.now_wall(), clock.now_mono())
+        overload_inputs_taken(db, owner)
+        debug_assert(owner.waiting.contains("s1") && owner.waiting.contains("s2"), at + ": taken up again")
+        let _ = owner.waiting.remove("s2")
+      }
+      if !started { rk_leaves(w, db, owner, how) }
+      br_ready(owner)
+      clock.advance(away)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, at + ": nothing goes on while it is out")
+      let left = if away < secs * 1000L { secs * 1000L - away } else { 0L }
+      debug_assert(waiting_delay_ms(owner, clock.now_mono()) == (if started && left > 0L { left } else { -1L }), at + ": nor wakes the station")
+      rk_back(w, s, engine, db, owner, how)
+      debug_assert(owner.waiting.contains("s1") && owner.waiting["s1"].due_mono_ms == away + left && !owner.waiting.contains("s2"), at + ": waits on, and a chat of another workspace not")
+      debug_assert(!net_redeliver_held(owner, "s1") && borrow_retry_delay_ms(owner, 0L) == -1L, at + ": one way")
+      debug_assert((what != "borrow" && what != "unreached") || owner.retries.count_of(RetryCountKind::BorrowRetries, "s1") == 2, at + ": as often as it was tried")
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, at + ": by that try, not a look at its inbox")
+      // (its allowance is there again by then)
+      if spent { owner.failover.allowance_reset_turns.set("s1", "t-s1") }
+      br_ready(owner)
+      clock.advance(left)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      if rk_holds(what) {
+        // (its login's turn, or its allowance's, gives it: a place on its account is asked for once more)
+        br_ready(owner)
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": given")
+        br_received(w, db, owner, told)
+      } else { rk_begun(w, owner, told, at) }
+    })
+  } } }
+  // (its time came before: its login or its room came meanwhile. In its account's queue it keeps its place)
+  for how in ["every", "one"] { for what in ["asked", "placed", "queued"] {
+    bpr_run(w, "kept-back-" + how + "-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = how + ", " + what
+      rk_tries(w, s, engine, db, owner, clock, what)
+      rk_room(w, owner)
+      rk_leaves(w, db, owner, how)
+      br_ready(owner)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && owner.failover.cap_queue.is_queued("s1") == (what != "asked"), at + ": nothing goes on while it is out")
+      br_ready(owner)
+      rk_back(w, s, engine, db, owner, how)
+      if what == "asked" {
+        owner.failover.allowance_reset_turns.set("s1", "t-s1")
+        fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      }
+      rk_begun(w, owner, told, at)
+    })
+  } }
+  // (stopped while it is out)
+  for how in ["every", "one"] { for what in ["network", "allowance", "agent", "asked", "placed"] { for by in (if what == "agent" { ["person", "thread", "archived"] } else { ["person", "thread", "cancelled", "archived"] }) {
+    bpr_run(w, "kept-away-" + how + "-" + what + "-" + by, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = how + ", " + what + ", " + by
+      rk_tries(w, s, engine, db, owner, clock, what)
+      rk_leaves(w, db, owner, how)
+      debug_assert(is_waiting_in_db(db, "s1") is Ok(true), at + ": it waits, whatever is armed for it")
+      rk_stop(w, s, engine, db, owner, by, at)
+      rk_back(w, s, engine, db, owner, how)
+      br_ready(owner)
+      clock.advance(60000L)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && rk_stopped(db, owner), at + ": stopped, so it does not go on as the station is back")
+    })
+  } } }
+  // (one that goes on here all along, in a workspace the station did not leave: as it was)
+  bpr_run(w, "kept-back-stayed", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    rk_tries(w, s, engine, db, owner, clock, "start")
+    jno_must_run(db, "UPDATE sessions SET ws='W0' WHERE key='s1'", [])
+    rk_leaves(w, db, owner, "one")
+    rk_back(w, s, engine, db, owner, "one")
+    debug_assert(net_redeliver_held(owner, "s1") && !owner.waiting.contains("s1") && bpr_launched(told).length() == 0, "stayed: its start to be made again, by one way")
+  })
+}

@@ -59,8 +59,9 @@ fn name_untitled_after(w : World, s : Scope, e : SessionEngine, db : sql_db::Db,
   if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.afresh_pending.contains(key) { return false }
   let k = base_codec::json_str(key)
   // (a turn ended with a state alone: one with none was nudged, nudge.pion; one that waits is not asked, its wait
-  // armed: a turn now would let it go, actor_run_turn.pion returns once it armed the wait)
-  match db.first("SELECT kind, declared FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), k]) {
+  // armed: a turn now would let it go, actor_run_turn.pion returns once it armed the wait. Nor is one after which what
+  // waited was given (`on_finished`) and is not under way: what its chat waits for now is to stay its last turn)
+  match db.first("SELECT kind, declared FROM turns WHERE id=?1 AND session_key=?2 AND id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC,rowid DESC LIMIT 1)", [base_codec::json_str(turn), k]) {
     Ok(Some(r)) if text_column(r, "declared") != "" && text_column(r, "declared") != "waiting" && text_column(r, "kind") != "compact" => ()
     _ => return false
   }
