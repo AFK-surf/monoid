@@ -119,6 +119,7 @@ function setup(t: TestContext) {
     legacyDirectoryReply: false,
     failSqlOnConnectInsert: false,
     failSeal: false,
+    onTokenExchange: null as (() => void) | null,
     revokedTokens: [] as string[],
   };
   const enterprise: DirectoryEnterprise = {
@@ -172,6 +173,11 @@ function setup(t: TestContext) {
       });
     }
     if (url.origin === L4ES_ORIGIN && url.pathname === "/oauth/token") {
+      if (state.onTokenExchange) {
+        const hook = state.onTokenExchange;
+        state.onTokenExchange = null;
+        hook();
+      }
       return Response.json({
         access_token: NEW_TOKEN,
         token_type: "Bearer",
@@ -286,10 +292,10 @@ test("finishL4esConnect revokes minted token and maps 409 l4es_in_use and 403 by
   assert.equal(db.one("SELECT token FROM workspace_l4es WHERE workspace = ?", WS), undefined);
   assert.deepEqual(state.revokedTokens, [NEW_TOKEN], "confirmed pre-commit l4es_in_use must revoke unstored token");
 
-  // Also verify 403 byod_forbidden when enterprise disables BYOD between beginGrant and finish.
+  // Also verify 403 byod_forbidden when enterprise disables BYOD during OAuth token exchange (between takeGrant and connect).
   db.run("DELETE FROM managed_stations WHERE workspace = ?", WS);
   compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-4b", "verifier-4b");
-  state.byod = false;
+  state.onTokenExchange = () => { state.byod = false; };
   state.revokedTokens.length = 0;
 
   const forbidden = await directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-4b", state: "st-4b" }, env));
@@ -356,10 +362,12 @@ test("mixed-version: new Worker + old Directory returning { l4es } keeps token l
   assert.deepEqual(await inUseRes.json(), { error: "l4es_in_use" });
   assert.deepEqual(state.revokedTokens, [NEW_TOKEN], "old DO 409 l4es_in_use must revoke unstored token once");
 
-  // 2. Old DO throws 403 forbidden (demoted member between beginGrant and finish): must revoke once and map 403.
+  // 2. Old DO throws 403 forbidden (demoted during token exchange, or older DO without takeGrant role check): must revoke once and map 403.
   db.run("DELETE FROM managed_stations WHERE workspace = ?", WS);
   compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-mv-forbid", "verifier-mv-forbid");
-  db.run("UPDATE members SET role = 'member' WHERE workspace = ? AND sub = ?", WS, OWNER);
+  state.onTokenExchange = () => {
+    db.run("UPDATE members SET role = 'member' WHERE workspace = ? AND sub = ?", WS, OWNER);
+  };
   state.revokedTokens.length = 0;
 
   const forbidRes = await directory(() => finishL4esConnect(oldDoStub, OWNER, WS, { code: "code-mv-forbid", state: "st-mv-forbid" }, env));
