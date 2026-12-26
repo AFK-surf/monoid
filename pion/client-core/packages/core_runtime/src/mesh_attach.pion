@@ -136,7 +136,8 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
     recorder=runtime_connection_recorder(),
     trace=dev.core.client_mesh_trace(),
     backup_timing=sync::channel_backup_timing(),
-    dht=Some(fn() -> Bool { slot_dev(dev).core.prefs_dht_on() }),
+    // (an account whose slot is not open yet may have it off)
+    dht=Some(fn() -> Bool { dht_accounts_here(slot_dev(dev)) && slot_dev(dev).core.prefs_dht_on() }),
     dscp=if pion_core_dscp_supported() != 0 {
       Some(fn() -> Option[Int] { slot_dev(dev).core.prefs_mesh_dscp() })
     } else {
@@ -190,6 +191,7 @@ fn take_station_mesh(sess : RuntimeSession) -> Option[sync::StationMesh] {
   for s in all_slots(sess) {
     s.core.set_runtime_topics(None)
     s.core.set_on_station_shown(None)
+    s.core.set_on_dht_moved(None)
   }
   let departing = sess.slots.station_mesh
   sess.slots.station_mesh = None

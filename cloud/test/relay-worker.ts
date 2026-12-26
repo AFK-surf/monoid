@@ -115,6 +115,7 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
   private destroyed = 0;
   private bytes = 0;
   private recvBytes = 0;
+  private frames = 0;
   private failing = 0;
   private accepts = 0;
   private disconnects = 0;
@@ -129,6 +130,21 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
     this.disconnects += this.sockets.size;
     this.sockets.clear();
   }
+  /** Stops the container process as idle sleep or a real container restart does: drops sockets and zeroes counters. */
+  stopProcess() {
+    this.running = false;
+    for (const socket of this.sockets) socket.close(1012, "stopped");
+    this.sockets.clear();
+    this.bytes = 0;
+    this.recvBytes = 0;
+    this.frames = 0;
+    this.accepts = 0;
+    this.disconnects = 0;
+  }
+  /** Marks the container process running with zero relay connections, as an admin /ping wake does. */
+  startIdle() {
+    this.running = true;
+  }
   async metrics() {
     // Not started by being asked, as Container.metrics (relay-worker.ts).
     if (!this.running) return null;
@@ -136,7 +152,7 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
       this.failing--;
       throw new Error("the relay process did not answer");
     }
-    const text = `relayserver_bytes_sent_total ${this.bytes}\nrelayserver_bytes_recv_total ${this.recvBytes}\nrelayserver_accepts_total ${this.accepts}\nrelayserver_disconnects_total ${this.disconnects}\n`;
+    const text = `relayserver_bytes_sent_total ${this.bytes}\nrelayserver_bytes_recv_total ${this.recvBytes}\nrelayserver_send_packets_recv_total ${this.frames}\nrelayserver_accepts_total ${this.accepts}\nrelayserver_disconnects_total ${this.disconnects}\n`;
     // Read now, answered only once the test lets it go (slowRead): what it says is what was counted when it was asked.
     if (this.slow > 0) {
       this.slow--;
@@ -158,8 +174,9 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
     return this.slowed.length;
   }
   /** Traffic through it, as the process counts it. */
-  carried(bytes: number) {
+  carried(bytes: number, frames = 0) {
     this.bytes += bytes;
+    this.frames += frames;
   }
   /** Traffic it received from clients, as the process counts it. */
   received(bytes: number) {

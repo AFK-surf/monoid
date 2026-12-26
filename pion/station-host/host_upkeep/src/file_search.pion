@@ -270,6 +270,7 @@ fn walk_files(
         None => match station_sys::read_dir_kinds(dir) { Some(xs) => xs; None => [] }
       }
     }
+    let mut dir_handle : Option[station_sys::NofollowDir] = None
     for pair in entries {
       let entry = pair.0
       let dkind = pair.1
@@ -321,18 +322,27 @@ fn walk_files(
         }
         if stop_depth >= 0 && !lower_name.contains(first_word) { continue }
         if !is_text_ext(entry) { continue }
-        match station_sys::read_under_nofollow(dir, entry, 0L, 262144L) {
-          Some((bytes, n)) => {
+        let dh = match dir_handle {
+          Some(d) => d
+          None => match station_sys::open_dir_nofollow(dir) {
+            Some(d) => { dir_handle = Some(d); d }
+            None => continue
+          }
+        }
+        match dh.read_file_if_le(entry, 262144L) {
+          Some(bytes) => {
             read_bytes += bytes.length().to_int64()
-            if n <= 262144L {
-              if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
-                paths.push(path)
-              }
+            if file_search_matches_entry_and_bytes(lower_name, bytes, words) {
+              paths.push(path)
             }
           }
-          _ => ()
+          None => ()
         }
       }
+    }
+    match dir_handle {
+      Some(d) => d.close()
+      None => ()
     }
   }
   WalkFilesResult::{

@@ -425,7 +425,7 @@ export class MemoryWatch {
   #since = new Map<string, number>();
   #looks = 0;
   /// The commands paused under pressure (SIGSTOP), by their units' keys.
-  #paused = new Map<string, { pids: number[]; label: string; session: string | null; bytes: number }>();
+  #paused = new Map<string, { pids: number[]; commands: ReadonlyMap<number, string>; label: string; session: string | null; bytes: number }>();
   /// Every process of the last look's units, and of the look before (a kill the kernel logs just after a look that
   /// no longer saw the process), with its unit: whose a process the kernel kills was.
   #seen = new Map<number, Unit>();
@@ -578,9 +578,26 @@ export class MemoryWatch {
       this.#looks++;
       for (const key of this.#since.keys()) if (!present.has(key)) this.#since.delete(key);
       for (const u of units) if (!this.#since.has(u.key)) this.#since.set(u.key, this.#looks);
+      const droppedPaused: Array<readonly [number, string | undefined]> = [];
       let pausedGone = false;
-      for (const key of this.#paused.keys()) if (!present.has(key)) { this.#paused.delete(key); pausedGone = true; }
-      if (pausedGone) await this.#save();
+      for (const [key, entry] of this.#paused) {
+        if (present.has(key)) continue;
+        this.#paused.delete(key);
+        pausedGone = true;
+        for (const pid of entry.pids) droppedPaused.push([pid, entry.commands.get(pid)]);
+      }
+      if (pausedGone) {
+        const stillPaused = new Set([...this.#paused.values()].flatMap((p) => p.pids));
+        const seenResume = new Set<number>();
+        const toResume: number[] = [];
+        for (const [pid, cmd] of droppedPaused) {
+          if (stillPaused.has(pid) || seenResume.has(pid) || !this.#sameLivePid(pid, cmd, byPid)) continue;
+          seenResume.add(pid);
+          toResume.push(pid);
+        }
+        if (toResume.length > 0) await this.#pause(toResume, false);
+        await this.#save();
+      }
 
       const limit = limitOf(this.#o.totalBytes());
       // A shared runtime's commands need their directories only when their agents are about to be told.
@@ -672,12 +689,12 @@ export class MemoryWatch {
         if (stoppingNow.has(u.key)) continue;
         this.#tell(u, `This station's memory is under pressure, and your ${u.label} uses ${gib(u.bytes)}, among the most of what the agents run here. New station tasks wait until it eases; if the machine is about to run out of memory, the largest is stopped.`);
       }
-      await this.#queue(units, pressure);
+      await this.#queue(units, pressure, byPid);
       // Nothing waits on what a command left behind: the largest goes, one a look.
       const orphan = units.find((u) => u.orphan === true && u.bytes >= TOLD_MIN && !this.#stopping.has(u.key));
       if (orphan !== undefined && pressure !== "critical") {
         await this.#whose([orphan]);
-        await this.#stop(orphan, `This station's memory is under pressure, so it stopped your ${orphan.label} (${gib(orphan.bytes)}): it was left running after the shell that started it ended, and nothing waits on it. End what a command starts with it (its whole process group) when its shell ends.`);
+        await this.#stop(orphan, byPid, `This station's memory is under pressure, so it stopped your ${orphan.label} (${gib(orphan.bytes)}): it was left running after the shell that started it ended, and nothing waits on it. End what a command starts with it (its whole process group) when its shell ends.`);
       }
       if (pressure === "critical" && (this.#lastStop === null || now - this.#lastStop >= SETTLE_MS)) {
         // What nothing waits on first, then the largest.
@@ -690,7 +707,7 @@ export class MemoryWatch {
           if (!toTell.has(largest)) await this.#whose([largest]);
           this.#lastStop = this.#fibers.now();
           this.#allPausedSince = null;
-          await this.#stop(largest);
+          await this.#stop(largest, byPid);
         }
       }
       return pressure;
@@ -749,10 +766,16 @@ export class MemoryWatch {
     }
   }
 
+  #sameLivePid(pid: number, expectedCommand: string | undefined, byPid: ReadonlyMap<number, ProcessInfo>): boolean {
+    const now = byPid.get(pid);
+    if (now === undefined) return false;
+    return expectedCommand === undefined || expectedCommand === "" || expectedCommand === now.command;
+  }
+
   /// The agents' big commands under pressure: the earliest runs on, the others wait paused. Once every one is paused
   /// and the memory stays high, going on would bring back what pressed it (a paused command frees nothing): after
   /// SETTLE_MS the largest is stopped instead, so the rest can go on. Nothing goes on while critical.
-  async #queue(units: readonly Unit[], pressure: Pressure): Promise<void> {
+  async #queue(units: readonly Unit[], pressure: Pressure, byPid: ReadonlyMap<number, ProcessInfo>): Promise<void> {
     const big = units
       .filter((u) => u.job === null && u.orphan !== true && u.bytes >= PAUSED_MIN && !this.#stopping.has(u.key))
       .sort((a, b) => this.#since.get(a.key)! - this.#since.get(b.key)! || a.pids[0]! - b.pids[0]!);
@@ -770,7 +793,7 @@ export class MemoryWatch {
         this.#allPausedSince = null;
         await this.#whose([largest]);
         this.#lastStop = this.#fibers.now();
-        await this.#stop(largest, `This station's memory stayed under pressure with every large command the agents run here paused, so it stopped your ${largest.label} (${gib(largest.bytes)}), the largest: letting it go on would have run the machine out of memory. Run it again with less at once, or on another station (station_task).`);
+        await this.#stop(largest, byPid, `This station's memory stayed under pressure with every large command the agents run here paused, so it stopped your ${largest.label} (${gib(largest.bytes)}), the largest: letting it go on would have run the machine out of memory. Run it again with less at once, or on another station (station_task).`);
       }
       return;
     }
@@ -780,8 +803,13 @@ export class MemoryWatch {
     await this.#whose(waiting);
     for (const u of waiting) {
       if (this.#closed) break;
+      const commands = new Map<number, string>();
+      for (const pid of u.pids) {
+        const cmd = byPid.get(pid)?.command;
+        if (cmd !== undefined && cmd !== "") commands.set(pid, cmd);
+      }
       // (written down as paused as it is asked, with nothing awaited between the two: closing meanwhile lets it go on)
-      this.#paused.set(u.key, { pids: u.pids, label: u.label, session: u.session, bytes: u.bytes });
+      this.#paused.set(u.key, { pids: u.pids, commands, label: u.label, session: u.session, bytes: u.bytes });
       await this.#pause(u.pids, true);
       log.warn("memory", "paused under pressure", { unit: u.key, label: u.label, bytes: u.bytes, session: u.session });
       this.#tell(u, `This station's memory is under pressure, so your ${u.label} (${gib(u.bytes)}) is paused (SIGSTOP) while an earlier command of the agents here runs: what the agents run on this machine queues as other stations' tasks do. It goes on by itself once the memory eases. Stop it if you no longer need it; a build or test suite need not wait, on another station (station_task).`);
@@ -816,7 +844,7 @@ export class MemoryWatch {
     }
   }
 
-  async #stop(u: Unit, text?: string): Promise<void> {
+  async #stop(u: Unit, byPid: ReadonlyMap<number, ProcessInfo>, text?: string): Promise<void> {
     log.warn("memory", "stopping what the agents run", { unit: u.key, label: u.label, bytes: u.bytes, session: u.session, orphan: u.orphan === true });
     this.#stopping.add(u.key);
     this.#tell(u, text ?? `This station was about to run out of memory, so it stopped your ${u.label} (${gib(u.bytes)}, the largest of what the agents run here) to keep the machine up.`);
@@ -825,14 +853,24 @@ export class MemoryWatch {
         await this.#o.stopJob(u.job);
         return;
       }
-      for (const pid of u.pids) this.#o.signal(pid, "SIGTERM");
+      const paused = this.#paused.get(u.key);
+      if (paused !== undefined) this.#paused.delete(u.key);
+      const stillPaused = paused === undefined ? null : new Set([...this.#paused.values()].flatMap((p) => p.pids));
+      const extraPaused =
+        paused === undefined
+          ? []
+          : paused.pids.filter(
+              (pid) => !u.pids.includes(pid) && !stillPaused!.has(pid) && this.#sameLivePid(pid, paused.commands.get(pid), byPid),
+            );
+      const pids = [...new Set([...u.pids, ...extraPaused])];
+      for (const pid of pids) this.#o.signal(pid, "SIGTERM");
       // A paused one hears it only once it goes on (where signals pause it: `pause` ends one as it is).
-      if (this.#paused.delete(u.key)) {
-        if (this.#o.pause === undefined) await this.#pause(u.pids, false);
+      if (paused !== undefined) {
+        if (this.#o.pause === undefined) await this.#pause(pids, false);
         await this.#save();
       }
       await this.#fibers.sleep(STOP_GRACE_MS);
-      for (const pid of u.pids) this.#o.signal(pid, "SIGKILL");
+      for (const pid of pids) this.#o.signal(pid, "SIGKILL");
     } catch (error) {
       log.warn("memory", "not stopped", { unit: u.key, error: (error as Error).message });
     } finally {

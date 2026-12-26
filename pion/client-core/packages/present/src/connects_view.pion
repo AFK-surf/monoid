@@ -48,6 +48,31 @@ fn person_known(p : base_codec::Json, me_email : Option[String], members : views
   }
 }
 
+/// `person_known` for a typed `ChatPerson` / `ChatCreator` (`display`: the viewer's own said as such).
+pub fn typed_person_shown(
+  id : String,
+  name : String,
+  email : Option[String],
+  picture : Option[String],
+  me_email : Option[String],
+  members : views::Members,
+  lang : String,
+) -> core_bus::TypedChatPersonShown {
+  let member = cv_member_of(members, email.unwrap_or(id))
+  let shown_name = if id == "local" {
+    i18n::tr(lang, "core-views.present.local_page")
+  } else {
+    cj_text(member, "name").unwrap_or(if name.length() > 0 { name } else { email.unwrap_or(id) })
+  }
+  let mine = cv_is_viewer(me_email, me_email, id) || (match email { Some(e) => cv_is_viewer(me_email, me_email, e); None => false })
+  core_bus::TypedChatPersonShown::{
+    name: shown_name,
+    display: if mine { i18n::tr(lang, "core-views.present.you") } else { shown_name },
+    picture: match picture { Some(x) => Some(x); None => cj_text(member, "picture") },
+    mine,
+  }
+}
+
 /// `person_known`'s as `shown` of `p`, for a view told as JSON (`display`: the viewer's own said as such).
 pub fn person_shown_of(p : base_codec::Json, me_email : Option[String], members : views::Members, lang : String) -> base_codec::Json {
   if !cj_is_obj(p) { return p }

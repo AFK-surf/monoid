@@ -875,7 +875,8 @@ fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Cha
   sf::segment_rule_node(x, segs, fn() { (agent_at, at) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   let skey = sfpages::agent_stop_key(r, key)
   let label = fn() { sfpages::agent_stop_label(sfbase::agent_json(sfbase::chat_head_json(src, r), key)) }
-  sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, fn(b) {
+  let asked = fn() { sfbase::doing(skey) }
+  sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, busy=asked, fn(b) {
     b
     .row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     .fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
@@ -886,16 +887,15 @@ fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Cha
     .padding(.Is((8.0, 0.0, if last { 10.0 } else { 8.0 }, 0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     |> ignore
     segs.made(at, b)
-    sf::hover_ground_node(b)
+    sf::hover_ground_node(b, on=fn() { !asked() })
     sf::tip_node(tips, b, label, side=view::Side::Top) |> ignore
-    b.pick(fn() { sfbase::doing(skey) }, fn(i, busy) {
+    b.box(fn(i) {
       i.width(.Is(Some(16.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").height(.Is(Some(16.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      if busy {
-        sf::spinner_node(i, size=wide_agent_stop_icon, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      } else {
-        sf::icon_node(i, "stop", wide_agent_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
-      }
+      let red = fn() { sf::theme().p.red }
+      let mark = sf::icon_node(i, "stop", wide_agent_stop_icon, .By(red), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+      sf::icon_at_work_node(i, mark, wide_agent_stop_icon, red, asked, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
     }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
+    |> ignore
   }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail")
   |> ignore
 }

@@ -125,6 +125,7 @@ pub struct Harness {
   pub mut config : proto::Json
   mut now : Int64
   routes : Array[HttpRoute]
+  routes_asked : Array[(Int, String)]
   dns : Map[String, Array[String]]
   mut default_ip : String
   secrets : Map[String, String]
@@ -147,6 +148,8 @@ pub struct Harness {
   signin_ends : Map[String, Result[String, String]]
   /// Whether this host can sign a person in (a browser cannot).
   pub mut signin_available : Bool
+  /// A failure's code where signing out fails, the token staying ("": it does not).
+  pub mut signout_fails : String
   pub violations : Array[String]
   pub crossed : Array[String]
   mut calls : Int
@@ -172,6 +175,7 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     config: proto::obj([]),
     now: 1700000000000L,
     routes: [],
+    routes_asked: [],
     dns: Map([]),
     default_ip: "93.184.216.34",
     secrets: Map([]),
@@ -192,6 +196,7 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     rpc_reply: proto::Json::Null,
     signin_ends: Map([]),
     signin_available: true,
+    signout_fails: "",
     violations: [],
     crossed: [],
     calls: 0,
@@ -241,8 +246,15 @@ pub fn Harness::calls(self : Harness) -> Int {
   self.calls
 }
 
+/// How `method url` is answered from now on.
 pub fn Harness::route(self : Harness, method : String, url : String, status : Int, body : String) -> Unit {
   self.routes.push(HttpRoute::{ method, url, status, headers: [], body })
+}
+
+/// `route`, for the requests whose body has `said` in it alone: one address asked different things.
+pub fn Harness::route_asked(self : Harness, method : String, url : String, said : String, status : Int, body : String) -> Unit {
+  self.routes_asked.push((self.routes.length(), said))
+  self.route(method, url, status, body)
 }
 
 pub fn Harness::route_with(self : Harness, r : HttpRoute) -> Unit {
@@ -312,6 +324,12 @@ pub fn Harness::view_state(self : Harness) -> proto::Json {
     }
   }
   out
+}
+
+/// The view as it is drawn now: its last tree, what it leaves to the state in its place. None: no tree yet.
+pub fn Harness::view_tree(self : Harness) -> Option[proto::Json] {
+  let n = self.ui_trees.length()
+  if n == 0 { None } else { Some(proto::tree_over_state(self.ui_trees[n - 1], self.view_state())) }
 }
 
 pub fn Harness::conn(self : Harness, id : Int64) -> Option[WsConn] {
@@ -757,6 +775,9 @@ fn Harness::signed(self : Harness, id : Int64, key : String, action : String) ->
       None => return proto::AsyncResult::Failed(id, "signin_cancelled", "the sign-in was closed")
     }
   } else if action == "out" {
+    if self.signout_fails != "" {
+      return proto::AsyncResult::Failed(id, self.signout_fails, "the sign-in is still kept")
+    }
     self.secrets.remove(key)
   }
   proto::AsyncResult::RpcReply(id, proto::obj([("signedIn", proto::Json::Bool(self.secrets.get(key).is_some())), ("available", proto::Json::Bool(self.signin_available))]))
@@ -798,10 +819,14 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
         let full = proto::url_text(u)
         self.sent.push(SentRequest::{ method, url: full, headers: hs, body })
         let mut found : Option[HttpRoute] = None
-        for r in self.routes {
-          if r.method == method && r.url == full {
+        for i, r in self.routes {
+          let mut asked = true
+          for a in self.routes_asked {
+            if a.0 == i && !body.contains(a.1) { asked = false }
+          }
+          if r.method == method && r.url == full && asked {
+            // (the last one set: a site that answers otherwise from now on)
             found = Some(r)
-            break
           }
         }
         let route = match found {

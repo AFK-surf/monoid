@@ -1,0 +1,79 @@
+import "fs"
+
+fn count_open_fds_linux(w : World) -> Int {
+  match fs::read_dir(w, "/proc/self/fd") {
+    Ok(es) => es.length()
+    Err(_) => -1
+  }
+}
+
+test "NofollowDir reads files up to max_bytes and rejects oversized, symlinks, dirs, invalid names, and closed handles" (w : World) {
+  set_world(w)
+  let root = match fs::create_temp_dir(w, fs::temp_dir(w), "station-nofollow-dir-*") {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  let sub = fs::join(root, "sub")
+  expect(mkdir_p(sub), "mkdir sub")
+  let ok_path = fs::join(root, "ok.txt")
+  let eq_path = fs::join(root, "eq.txt")
+  let over_path = fs::join(root, "over.txt")
+  let link_path = fs::join(root, "link.txt")
+  expect(write_file_atomic(ok_path, "hello".to_bytes(), mode=384), "write ok")
+  expect(write_file_atomic(eq_path, "0123456789".to_bytes(), mode=384), "write eq")
+  expect(write_file_atomic(over_path, "0123456789X".to_bytes(), mode=384), "write over")
+  expect(symlink(ok_path, link_path, false), "create symlink")
+
+  let dh = match open_dir_nofollow(root) {
+    Some(d) => d
+    None => panic("open_dir_nofollow failed")
+  }
+
+  // Normal read
+  match dh.read_file_if_le("ok.txt", 10L) {
+    Some(b) => expect(b.to_string() == "hello", "normal read")
+    None => panic("expected normal read")
+  }
+  // Exact boundary: size == max_bytes
+  match dh.read_file_if_le("eq.txt", 10L) {
+    Some(b) => expect(b.to_string() == "0123456789", "exact max_bytes read")
+    None => panic("expected exact max_bytes read")
+  }
+  // Over boundary: size == max_bytes + 1
+  expect(dh.read_file_if_le("over.txt", 10L).is_none(), "size > max_bytes skipped")
+  // Negative max_bytes
+  expect(dh.read_file_if_le("ok.txt", -1L).is_none(), "negative max_bytes rejected")
+  // Symlink rejected (O_NOFOLLOW)
+  expect(dh.read_file_if_le("link.txt", 64L).is_none(), "symlink rejected")
+  // Directory rejected
+  expect(dh.read_file_if_le("sub", 64L).is_none(), "directory rejected")
+  // Missing file
+  expect(dh.read_file_if_le("missing.txt", 64L).is_none(), "missing file returns None")
+
+  // Invalid single-component names rejected
+  let long_parts : Array[String] = []
+  for _i in 0..<512 { long_parts.push("a") }
+  let long_name = long_parts.join("")
+  for bad in ["", ".", "..", "sub/ok.txt", "sub\\ok.txt", "ok\x00.txt", "C:ok.txt", long_name] {
+    expect(dh.read_file_if_le(bad, 64L).is_none(), "invalid name rejected: " + bad)
+  }
+
+  // Close is idempotent and subsequent reads fail cleanly
+  dh.close()
+  dh.close()
+  expect(dh.read_file_if_le("ok.txt", 64L).is_none(), "read after close returns None")
+
+  // Repeated open/read/close does not leak FDs
+  let fd_before = count_open_fds_linux(w)
+  for _i in 0..<64 {
+    let d = match open_dir_nofollow(root) { Some(v) => v; None => panic("reopen") }
+    let _ = d.read_file_if_le("ok.txt", 10L)
+    let _ = d.read_file_if_le("over.txt", 10L)
+    d.close()
+    d.close()
+  }
+  let fd_after = count_open_fds_linux(w)
+  expect(fd_before < 0 || fd_after == fd_before, "FD count unchanged after 64 cycles: " + fd_before.to_string() + " -> " + fd_after.to_string())
+
+  expect(unlink(link_path) && unlink(over_path) && unlink(eq_path) && unlink(ok_path) && rmdir(sub) && rmdir(root), "cleanup")
+}

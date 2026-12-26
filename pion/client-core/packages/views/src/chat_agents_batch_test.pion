@@ -223,7 +223,7 @@ fn cab_open(n : Int) -> (Int, Int, Int) {
 }
 
 fn views_project_chat_for_test(db : sql::Sql, st : String) -> sql::SqlResult[base_codec::Json] {
-  project_chat(db, store::MdStore::new(db, st), st, 7, "lin@example.com", 1000L, page_entries=Some([]), chat_meta=Some(parse_json_or_null("{\"connect\":\"chat\"}")))
+  ct_view_res(project_chat(db, store::MdStore::new(db, st), st, 7, "lin@example.com", 1000L, page_entries=Some([]), chat_meta=Some(parse_json_or_null("{\"connect\":\"chat\"}"))))
 }
 
 test "a chat of 26 agents reads their sessions in one statement and no thread's members, one of one agent too" {
@@ -252,7 +252,7 @@ test "unchatted and missing thread views batch eight session reads and reuse the
   let meta = base_codec::json_obj([("agents", base_codec::json_arr(agents))])
   for th in [None, Some(7)] {
     let project = fn() -> String {
-      let view = cab_ok(project_chat_by_params(db, st, th, None, false, "lin@example.com", 1000L, page_entries=Some([]), chat_meta=Some(meta)))
+      let view = cab_ok(ct_view_res(project_chat_by_params(db, st, th, None, false, "lin@example.com", 1000L, page_entries=Some([]), chat_meta=Some(meta))))
       cab_must(j_arr(view, "agents").length() == 8, "eight agents")
       base_codec::json_stringify(view)
     }
@@ -282,7 +282,7 @@ test "Slack classification: a recovered member row supersedes the stale thread" 
     params=[sql::SqlParam::Text("{\"id\":\"row\",\"session\":\"k1\",\"project\":\"Monoid\",\"projectLocked\":true,\"tags\":[\"ui\"]}")],
   ))
   let open_chat = fn() -> base_codec::Json {
-    cab_ok(project_chat(db, store::MdStore::new(db, "ws/a"), "ws/a", 7, "lin@example.com", 1000L, page_entries=Some([])))
+    cab_ok(ct_view_res(project_chat(db, store::MdStore::new(db, "ws/a"), "ws/a", 7, "lin@example.com", 1000L, page_entries=Some([]))))
   }
   let view = open_chat()
   cab_must(j_str(view, "project") == "Monoid" && j_bool(view, "projectLocked") && base_codec::json_stringify(base_codec::json_arr(j_arr(view, "tags"))) == "[\"ui\"]", base_codec::json_stringify(view))

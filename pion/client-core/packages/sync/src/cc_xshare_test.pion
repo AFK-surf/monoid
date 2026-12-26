@@ -473,7 +473,8 @@ test "chat.xshare: an answer lets go only of its own asking; the page's words in
   let host = TopicHost::{ now_ms: 0L, utc_offset_min: 0, lang: "en", viewer_email: "lin@example.com", is_online: None }
   let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(OPS_WS + "/st1")), ("thread", base_codec::json_int(7))] }
   match core.answer_chat_topic(5L, topic, host) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
+    Some(ev) => {
+      let v = st_ev_json(ev)
       let x = base_codec::json_get(v, "xshare").unwrap_or(base_codec::json_null())
       xs_must(xs_s(x, "text") == i18n::tr("en", "core-views.xshare.none") && i18n::tr("en", "core-views.xshare.none") != i18n::tr("zh", "core-views.xshare.none"), "in English: " + base_codec::json_stringify(x))
     }

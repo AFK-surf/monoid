@@ -447,7 +447,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       let cmft_frames : Array[CmftFrameToken] = []
       owner.cmft.confirm_deliveries(key, run.turn, pending.deliveries, db=Some(db), confirmed=Some(cmft_frames))
       if !run.compact {
-        ledger_record_commit(owner, key, run.turn, CommittedInputBatch::{ pending, at, notices: snap_notices, bound_runs, cmft_frames, had_read_back })
+        ledger_record_commit(owner, key, run.turn, CommittedInputBatch::{ pending, at, notices: snap_notices, bound_runs, cmft_frames, had_read_back, initial: first })
       }
       match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
     }

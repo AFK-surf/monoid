@@ -73,6 +73,23 @@ export type CnProbeSummary = {
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+const positiveInt = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
+const measurementId = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+
+async function readJson(response: Response | null): Promise<unknown> {
+  if (!response) return null;
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  try {
+    return await response.json();
+  } catch {
+    await response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+}
+
 /**
  * Probes each relay (its URL) with real TLS + `GET /ping` from the same probes and gives what each found, by relay.
  * The first relay's measurement picks the probes; the others' ask for those same ones (Globalping's `locations` given a
@@ -97,8 +114,9 @@ export async function probeRelays(relays: string[], fetch: Fetch, wait: (ms: num
         measurementOptions: { protocol, port, request: { path: "/ping", method: "GET" } },
       }),
     }).catch(() => null);
-    const id: unknown = response?.ok ? ((await response.json().catch(() => null)) as { id?: unknown } | null)?.id : null;
-    if (typeof id !== "string") continue;
+    const created = (await readJson(response)) as { id?: unknown } | null;
+    const id = measurementId(created?.id);
+    if (id === null) continue;
     first ??= id;
     ids.set(relay, { id, protocol });
   }
@@ -106,7 +124,7 @@ export async function probeRelays(relays: string[], fetch: Fetch, wait: (ms: num
   await wait(SETTLE_MS);
   for (const [relay, { id, protocol }] of ids) {
     const response: Response | null = await fetch(`${GLOBALPING}/${id}`).catch(() => null);
-    const value = response?.ok ? ((await response.json().catch(() => null)) as { results?: unknown } | null) : null;
+    const value = (await readJson(response)) as { results?: unknown } | null;
     if (!Array.isArray(value?.results)) continue;
     found.set(relay, value.results.flatMap((r) => lineOf(r, protocol)));
   }
@@ -155,7 +173,7 @@ export type HttpProbeLine = {
  */
 export async function probeRelaysHttp(relays: string[], fetch: Fetch, wait: (ms: number) => Promise<void>): Promise<Map<string, HttpProbeLine[]>> {
   const found = new Map<string, HttpProbeLine[]>();
-  const ids = new Map<string, string>();
+  const ids = new Map<string, { id: string; probesCount?: number }>();
   for (const relay of relays) {
     const at = endpointOf(relay);
     if (at === null) continue;
@@ -171,18 +189,20 @@ export async function probeRelaysHttp(relays: string[], fetch: Fetch, wait: (ms:
         measurementOptions: { protocol, port, request: { path: "/ping", method: "GET" } },
       }),
     }).catch(() => null);
-    const id: unknown = response?.ok ? ((await response.json().catch(() => null)) as { id?: unknown } | null)?.id : null;
-    if (typeof id !== "string") continue;
-    ids.set(relay, id);
+    const created = (await readJson(response)) as { id?: unknown; probesCount?: unknown } | null;
+    const id = measurementId(created?.id);
+    if (id === null) continue;
+    ids.set(relay, { id, probesCount: positiveInt(created?.probesCount) });
   }
   if (ids.size === 0) return found;
   await wait(HTTP_SETTLE_MS);
-  for (const [relay, id] of ids) {
+  for (const [relay, { id, probesCount }] of ids) {
     const response: Response | null = await fetch(`${GLOBALPING}/${id}`).catch(() => null);
-    const value = response?.ok ? ((await response.json().catch(() => null)) as { status?: unknown; probesCount?: unknown; results?: unknown } | null) : null;
+    const value = (await readJson(response)) as { status?: unknown; probesCount?: unknown; results?: unknown } | null;
     if (!Array.isArray(value?.results)) continue;
     const lines = value.results.flatMap((r) => httpLineOf(r));
-    const all = typeof value.probesCount !== "number" || value.probesCount <= 0 || lines.length >= value.probesCount;
+    const expected = Math.max(positiveInt(value.probesCount) ?? 0, probesCount ?? 0);
+    const all = lines.length === value.results.length && (expected === 0 || lines.length >= expected);
     const settled = lines.some(isHttpProbeReachable) || (value.status === "finished" && all && lines.length > 0 && lines.every(isHttpProbeFailed));
     if (settled) found.set(relay, lines);
   }
@@ -310,7 +330,7 @@ function lineOf(result: unknown, protocol: "HTTP" | "HTTPS"): ProbeLine[] {
       timings?: Record<string, unknown> | null;
     };
   };
-  if (!probe || !got) return [];
+  if (!probe || typeof probe !== "object" || !got || typeof got !== "object") return [];
   const status = text(got.status);
   const line: ProbeLine = { ...probeOf(probe), status };
   const source = text(got.failureSource);
@@ -348,7 +368,7 @@ function lineOf(result: unknown, protocol: "HTTP" | "HTTPS"): ProbeLine[] {
 function httpLineOf(result: unknown): HttpProbeLine[] {
   if (!result || typeof result !== "object") return [];
   const { probe, result: got } = result as { probe?: Record<string, unknown>; result?: { status?: unknown; statusCode?: unknown; failureSource?: unknown; timings?: Record<string, unknown> | null } };
-  if (!probe || !got) return [];
+  if (!probe || typeof probe !== "object" || !got || typeof got !== "object") return [];
   const line: HttpProbeLine = { ...probeOf(probe), status: text(got.status) };
   const source = text(got.failureSource);
   if (source !== "") line.failure_source = source;

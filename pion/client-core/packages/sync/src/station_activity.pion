@@ -225,10 +225,10 @@ pub fn ClientCore::station_topic_shown(self : ClientCore, topic : protocol::Topi
   }
 }
 
-/// Whether the runtime's hooks are held (`set_runtime_topics`, `set_on_station_shown`): let go of as its mesh closes
+/// Whether the runtime's hooks are held (`set_runtime_topics`, `set_on_station_shown`, `set_on_dht_moved`): let go of as its mesh closes
 /// and as the core stops, so the core never keeps the session that holds it.
 pub fn ClientCore::station_hooks_held(self : ClientCore) -> Bool {
-  self.runtime_topics.is_some() || self.on_station_shown.is_some()
+  self.runtime_topics.is_some() || self.on_station_shown.is_some() || self.on_dht_moved.is_some()
 }
 
 /// Whether an SSE `event: lock` payload carries either inline lock entries (`entries: [...]`)

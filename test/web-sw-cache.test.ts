@@ -24,15 +24,32 @@ function makeBasicResponse(body: string, init: ResponseInit & { redirected?: boo
   return res;
 }
 
+interface FakeWindowClient {
+  id: string;
+  postMessage: (msg: unknown, transfer?: unknown[]) => void;
+}
+
 function makeSwEnv(opts: {
   fetchImpl?: (req: Request) => Promise<Response>;
   throwCache?: boolean;
   initialCaches?: Record<string, Map<string, Response>>;
+  clients?: FakeWindowClient[];
 } = {}) {
   const handlers = new Map<string, (e: unknown) => void>();
   const store = new Map<string, Map<string, Response>>(
     Object.entries(opts.initialCaches ?? {}),
   );
+  const clientList = opts.clients ?? [];
+  let nextTimerId = 1;
+  const activeTimers = new Map<number, () => void>();
+  const fakeSetTimeout = (fn: (...args: unknown[]) => void, _ms?: number, ...args: unknown[]) => {
+    const id = nextTimerId++;
+    activeTimers.set(id, () => fn(...args));
+    return id;
+  };
+  const fakeClearTimeout = (id: number | undefined) => {
+    if (id !== undefined) activeTimers.delete(id);
+  };
   const cacheApi = {
     open: async (name: string) => {
       if (opts.throwCache) throw new Error("QuotaExceededError");
@@ -72,8 +89,11 @@ function makeSwEnv(opts: {
     addEventListener: (name: string, fn: (e: unknown) => void) => handlers.set(name, fn),
     clients: {
       claim: async () => undefined,
-      matchAll: async () => [],
-      get: async () => undefined,
+      matchAll: async () => clientList.map((c) => ({ id: c.id, postMessage: c.postMessage })),
+      get: async (id: string) => {
+        const hit = clientList.find((c) => c.id === id);
+        return hit ? { id: hit.id, postMessage: hit.postMessage } : undefined;
+      },
     },
     skipWaiting: () => undefined,
     location: { origin: "https://app.example" },
@@ -88,12 +108,13 @@ function makeSwEnv(opts: {
     ReadableStream,
     TextDecoder,
     MessageChannel,
-    setTimeout,
-    clearTimeout,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
   });
 
   return {
     store,
+    activeTimers,
     async activate() {
       let pending: Promise<unknown> = Promise.resolve();
       handlers.get("activate")!({ waitUntil: (p: Promise<unknown>) => { pending = p; } });
@@ -108,11 +129,16 @@ function makeSwEnv(opts: {
       });
       await Promise.all(waited);
     },
-    async dispatchFetch(request: Request): Promise<{ intercepted: boolean; response?: Response }> {
+    async dispatchFetch(
+      request: Request,
+      meta: { clientId?: string; resultingClientId?: string } = {},
+    ): Promise<{ intercepted: boolean; response?: Response }> {
       let responded: Promise<Response> | null = null;
       const waited: Promise<unknown>[] = [];
       handlers.get("fetch")!({
         request,
+        clientId: meta.clientId,
+        resultingClientId: meta.resultingClientId,
         respondWith: (p: Promise<Response>) => { responded = p; },
         waitUntil: (p: Promise<unknown>) => { waited.push(p); },
       });
@@ -337,4 +363,131 @@ test("sw.js fails open to network when Cache Storage throws and cleans old cache
   assert.equal(swActivate.store.has("stillfail-assets-v0"), false);
   assert.equal(swActivate.store.has("stillfail-assets-v1"), true);
   assert.equal(swActivate.store.has("other-cache"), true);
+});
+
+function driveResponder(id: string, files: Record<string, Uint8Array>, asked: string[]): FakeWindowClient {
+  return {
+    id,
+    postMessage(msg, transfer) {
+      asked.push(id);
+      const port = (transfer?.[0] as MessagePort | undefined);
+      const req = msg as { token?: string; offset?: number; length?: number };
+      const data = req.token ? files[req.token] : undefined;
+      if (!data) {
+        port?.postMessage({ unknown: true });
+        return;
+      }
+      const start = req.offset ?? 0;
+      const slice = data.slice(start, start + (req.length ?? 0));
+      port?.postMessage({ bytes: slice.buffer }, [slice.buffer]);
+    },
+  };
+}
+
+test("sw.js /__drive rejects missing or malformed ?n= and ignores invalid Range: bytes=-", async () => {
+  const payload = new TextEncoder().encode("0123456789");
+  const asked: string[] = [];
+  const sw = makeSwEnv({
+    clients: [driveResponder("tab-1", { tok: payload }, asked)],
+  });
+
+  for (const badUrl of [
+    "https://app.example/__drive/tok",
+    "https://app.example/__drive/tok?n=",
+    "https://app.example/__drive/tok?n=%20",
+    "https://app.example/__drive/tok?n=-1",
+    "https://app.example/__drive/tok?n=1.5",
+    "https://app.example/__drive/tok?n=1e2",
+  ]) {
+    const res = await sw.dispatchFetch(new Request(badUrl));
+    assert.equal(res.intercepted, true);
+    assert.equal(res.response!.status, 400, `expected 400 for ${badUrl}`);
+  }
+
+  // RFC 9110 §14.1.2: "bytes=-" has neither start nor suffix length; ignore the invalid Range and stream full 200.
+  const invalidRange = await sw.dispatchFetch(
+    new Request("https://app.example/__drive/tok?n=10", { headers: { range: "bytes=-" } }),
+    { clientId: "tab-1" },
+  );
+  assert.equal(invalidRange.intercepted, true);
+  assert.equal(invalidRange.response!.status, 200);
+  assert.equal(invalidRange.response!.headers.get("content-range"), null);
+  assert.equal(invalidRange.response!.headers.get("content-length"), "10");
+  assert.equal(await invalidRange.response!.text(), "0123456789");
+
+  // Valid ranges still return 206 Partial Content (explicit start-end, open-ended start-, and suffix -N).
+  const sliceRange = await sw.dispatchFetch(
+    new Request("https://app.example/__drive/tok?n=10", { headers: { range: "bytes=2-5" } }),
+    { clientId: "tab-1" },
+  );
+  assert.equal(sliceRange.response!.status, 206);
+  assert.equal(sliceRange.response!.headers.get("content-range"), "bytes 2-5/10");
+  assert.equal(await sliceRange.response!.text(), "2345");
+
+  const openRange = await sw.dispatchFetch(
+    new Request("https://app.example/__drive/tok?n=10", { headers: { range: "bytes=6-" } }),
+    { clientId: "tab-1" },
+  );
+  assert.equal(openRange.response!.status, 206);
+  assert.equal(openRange.response!.headers.get("content-range"), "bytes 6-9/10");
+  assert.equal(await openRange.response!.text(), "6789");
+
+  const suffixRange = await sw.dispatchFetch(
+    new Request("https://app.example/__drive/tok?n=10", { headers: { range: "bytes=-3" } }),
+    { clientId: "tab-1" },
+  );
+  assert.equal(suffixRange.response!.status, 206);
+  assert.equal(suffixRange.response!.headers.get("content-range"), "bytes 7-9/10");
+  assert.equal(await suffixRange.response!.text(), "789");
+
+  const zeroSuffix = await sw.dispatchFetch(
+    new Request("https://app.example/__drive/tok?n=10", { headers: { range: "bytes=-0" } }),
+    { clientId: "tab-1" },
+  );
+  assert.equal(zeroSuffix.response!.status, 416);
+  assert.equal(zeroSuffix.response!.headers.get("content-range"), "bytes */10");
+  assert.equal(sw.activeTimers.size, 0);
+});
+
+test("sw.js /__drive falls back to other windows when requesting client answers unknown or throws on postMessage", async () => {
+  const payload = new TextEncoder().encode("hello!");
+  const askedUnknown: string[] = [];
+  const swUnknown = makeSwEnv({
+    clients: [
+      driveResponder("tab-2", {}, askedUnknown),
+      driveResponder("tab-1", { tok: payload }, askedUnknown),
+    ],
+  });
+  const resUnknown = await swUnknown.dispatchFetch(
+    new Request("https://app.example/__drive/tok?n=6"),
+    { clientId: "tab-2" },
+  );
+  assert.equal(resUnknown.response!.status, 200);
+  assert.equal(await resUnknown.response!.text(), "hello!");
+  // tab-2 was tried first and skipped on fallback (not asked twice).
+  assert.deepEqual(askedUnknown, ["tab-2", "tab-1"]);
+  assert.equal(swUnknown.activeTimers.size, 0);
+
+  const askedThrow: string[] = [];
+  const throwingTab: FakeWindowClient = {
+    id: "tab-dead",
+    postMessage() {
+      askedThrow.push("tab-dead");
+      throw new Error("Client is closed");
+    },
+  };
+  const swThrow = makeSwEnv({
+    clients: [
+      throwingTab,
+      driveResponder("tab-1", { tok: payload }, askedThrow),
+    ],
+  });
+  const resThrow = await swThrow.dispatchFetch(
+    new Request("https://app.example/__drive/tok?n=6"),
+    { clientId: "tab-dead" },
+  );
+  assert.equal(resThrow.response!.status, 200);
+  assert.equal(await resThrow.response!.text(), "hello!");
+  assert.deepEqual(askedThrow, ["tab-dead", "tab-1"]);
+  assert.equal(swThrow.activeTimers.size, 0, "throwing postMessage must clear its 60s timeout");
 });

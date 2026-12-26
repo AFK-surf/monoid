@@ -134,6 +134,12 @@ fn link_prepare(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, 
     Str(s) if host_link::name_ok(s) => s
     _ => return Some(said(400, "invalid inviterName"))
   }
+  // (an app from before says none: its room is of suite 1)
+  let box_suite = match prop(body, "box_suite") {
+    Null => 1
+    Num(n, _) if n == 1.0 || n == 2.0 => n.to_int()
+    _ => return Some(said(400, "invalid box_suite"))
+  }
   let session = match prop(body, "session") { Obj(fs) => fs; _ => return Some(said(400, "invalid session")) }
   match owner.link.find(ws, person, request) {
     Some(r) => return Some(if r.out().is_some() { link_refused("over") } else { link_room_reply(db, r) })
@@ -157,7 +163,7 @@ fn link_prepare(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, 
   let fields : Array[(String, base_codec::Json)] = [("title", base_codec::json_str(title)), ("clientKey", base_codec::json_str(client_key))]
   for f in session { if f.0 != "title" && f.0 != "clientKey" && f.0 != "cwd" { fields.push(f) } }
   let key = "chat:" + client_key_id(Some(ws), person, client_key)
-  let saved = match link_new_saved(key, request, person, ws, lang, task, inviter_name, title, inviter, prop(body, "again") is Bool(true), runtime_title_of(runtime), now_ms) {
+  let saved = match link_new_saved(key, request, person, ws, lang, task, inviter_name, title, inviter, prop(body, "again") is Bool(true), runtime_title_of(runtime), box_suite, now_ms) {
     Some(s) => s
     None => return Some(link_refused("busy"))
   }
@@ -179,12 +185,12 @@ fn link_prepare(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, 
   Some(link_room_reply(db, room))
 }
 
-fn link_new_saved(key : String, request : String, person : String, ws : String, lang : String, task : String, inviter_name : String, title : String, inviter : Bool, again : Bool, label : String, now_ms : Int64) -> Option[host_link::Saved] {
+fn link_new_saved(key : String, request : String, person : String, ws : String, lang : String, task : String, inviter_name : String, title : String, inviter : Bool, again : Bool, label : String, box_suite : Int, now_ms : Int64) -> Option[host_link::Saved] {
   let random = fn(n : Int) -> Option[Bytes] { match station_sys::random_bytes(n) { Ok(b) if b.length() == n => Some(b); _ => None } }
   let (sign_seed, box_secret, id) = match (random(32), random(32), random(16)) { (Some(a), Some(b), Some(c)) => (a, b, c); _ => return None }
   Some(host_link::Saved::new(
     session=key, request~, person~, workspace=ws, lang~, task~, inviter_name~, title~, inviter~, again~, label~, now_ms~,
-    agent_id=host_link::uuid_of(id), sign_seed~, box_secret~,
+    agent_id=host_link::uuid_of(id), sign_seed~, box_secret~, box_suite~,
   ))
 }
 

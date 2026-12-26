@@ -172,6 +172,7 @@ struct Pinned {
 struct Ways {
   dial_history : DialHistory
   mut bulk_explored_at : Option[Int64]
+  mut late_explored_at : Option[Int64]
   mut all : Array[Way]
   mut theirs : Array[String]
   mut off : Array[String]
@@ -225,6 +226,7 @@ fn Mesh::ways_at(self : Mesh, place : Place) -> Ways {
       let ws = Ways::{
         dial_history: DialHistory::{ active: -1, shown: None },
         bulk_explored_at: None,
+        late_explored_at: None,
         all: [],
         theirs: [],
         off: [],
@@ -1085,6 +1087,21 @@ fn Mesh::explore_k(
   if !main_only {
     ws.explored_at = Some(now)
   }
+  let tries = self.explore_tries(place, credentials, main_only)
+  self.each_adopted_k(place, tries, fn(ex : effect::Exit[Unit]) -> Unit {
+    ws.exploring = false
+    k(ex)
+  })
+}
+
+/// The dials a look for the place's other ways makes: each way it may go that is not open; none where all are.
+fn Mesh::explore_tries(
+  self : Mesh,
+  place : Place,
+  credentials : (String, Bool, (effect::Exit[Presented]) -> Unit) -> Unit,
+  main_only : Bool,
+) -> Array[((effect::Exit[Link]) -> Unit) -> Unit] {
+  let ws = self.ways_at(place)
   let have : Map[String, Bool] = Map::new()
   let live = self.live_ways(place)
   for i in 0..<live.length() {
@@ -1110,10 +1127,7 @@ fn Mesh::explore_k(
       }
     }
   }
-  self.each_adopted_k(place, tries, fn(ex : effect::Exit[Unit]) -> Unit {
-    ws.exploring = false
-    k(ex)
-  })
+  tries
 }
 
 fn Mesh::each_adopted_k(

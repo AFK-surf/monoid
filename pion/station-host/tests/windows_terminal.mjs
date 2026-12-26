@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { loadAddon } from "../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./e2e/member-door.ts";
-import { inTask, launcher, processes, within } from "./windows_station.mjs";
+import { again, gone, inTask, launcher, processes, within } from "./windows_station.mjs";
 
 const { args: [binary, given, native], passed } = await inTask();
 assert.ok(binary && given && native, "usage: windows_terminal.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> <mesh.node>");
@@ -30,7 +30,7 @@ const stations = launcher(binary);
 let port = 47753;
 
 /** A station of a workspace, and a member's connection to it. */
-async function place(name, env) {
+async function place(name, env, late) {
   const data = join(root, name);
   await mkdir(join(data, "mesh"), { recursive: true });
   await writeFile(join(data, "BUILD"), "");
@@ -72,7 +72,7 @@ async function place(name, env) {
     async end({ id, view, pids }) {
       const ended = await here.ask("POST", `/terminals/${id}/end`, {});
       assert.equal(ended.status, 200, ended.text);
-      await gone(pids);
+      await gone(given, pids, late);
       // (one that ended is listed for as long as somebody views it)
       await view.stream.finish();
       while (await view.reader.chunk());
@@ -109,8 +109,8 @@ const START = `$i = [Diagnostics.ProcessStartInfo]::new('waitfor.exe', "/t 600 n
 const AGAIN = `'fix' + "ture-$PID-" + 'again'`;
 
 /** Opens two terminals, whose shells start a program each, has `leave` bring the station to its next, if any, and ends them. */
-async function lived(name, leave) {
-  const at = await place(name, { STILLFAIL_RUNNER: runner });
+async function lived(late, name, leave) {
+  const at = await place(name, { STILLFAIL_RUNNER: runner }, late);
   const open = [];
   for (const _ of [1, 2]) {
     const known = open.map((t) => t.id);
@@ -142,17 +142,15 @@ async function lived(name, leave) {
   await at.end(second);
   assert.deepEqual(await at.terminals(), []);
   assert.deepEqual(await at.files(), []);
+  // (the station runs its runner for lists of processes too)
+  while (ours().length) await again(late);
 }
 
-/** Back once no process of `pids` is there (each look starts a process of its own). */
-async function gone(pids) {
-  while (pids.some((pid) => processes(given).has(pid))) await new Promise((again) => setImmediate(again));
-}
 const ours = () => [...processes(given).values()].filter((p) => p.command.toLowerCase().endsWith(`-term-${process.pid}.exe`));
 
 const cases = {
-  "opened, typed in, ended": () => lived("works"),
-  "handed over": () => lived("handed", async (at) => {
+  "opened, typed in, ended": (late) => lived(late, "works"),
+  "handed over": (late) => lived(late, "handed", async (at) => {
     const [before, next] = [at.station, await at.start()];
     await next.next("taking");
     before.send({ op: "handover" });
@@ -161,12 +159,12 @@ const cases = {
     // (its ready is said before it takes over)
     await at.serve(next, "serving");
   }),
-  "its station killed": () => lived("killed", async (at) => {
+  "its station killed": (late) => lived(late, "killed", async (at) => {
     at.station.child.kill("SIGKILL");
     await at.station.ended;
     await at.serve(await at.start());
   }),
-  "its station stopped": () => lived("stopped", async (at) => {
+  "its station stopped": (late) => lived(late, "stopped", async (at) => {
     at.station.send({ op: "stop" });
     assert.deepEqual(await at.station.ended, [0, null]);
     await at.serve(await at.start());
@@ -177,9 +175,7 @@ const failed = [];
 for (const [name, run] of Object.entries(cases)) {
   const from = performance.now();
   try {
-    await within(run());
-    // (the station runs its runner for lists of processes too)
-    while (ours().length);
+    await within(run);
     console.log(`windows_terminal: ok ${name} (${Math.round(performance.now() - from)} ms)`);
   } catch (e) {
     failed.push(name);

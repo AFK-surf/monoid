@@ -1,13 +1,10 @@
 // What inbound-taken-routed.test.ts and inbound-taken-engines.test.ts share: a station of w1 the test plays on loopback
 // iroh (blackbox-http-vault-elsewhere-peers.test.ts), its `connect.event` answers held or chosen, and a Feishu
 // stand-in (STILLFAIL_FEISHU_API) whose socket keeps the station's answers to events by their seq.
-import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import wsPkg from "../../../../station/node_modules/ws/index.js";
 import { DATA as FEISHU_DATA, decode as decodeFeishuFrame, encode as encodeFeishuFrame } from "../../../../station/test/support/feishu/frame.ts";
-import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
-import { Cloud } from "../../../../station/src/cloud/state.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN, servePeer } from "../../../../station/src/mesh/peer.ts";
+import { playStation } from "./peer-station.ts";
 const { WebSocketServer } = wsPkg;
 
 /// A station of w1 the test plays: what it is handed (`connect.event`), as it arrives and once let go; with `hold`, each
@@ -24,33 +21,22 @@ export type Played = {
 };
 
 export async function played(closers: (() => void)[], name: string, turns: number): Promise<Played> {
-  const ep = await loadAddon([process.env.STILLFAIL_MESH_NATIVE!]).bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [PEER_BYTES_ALPN, PEER_ALPN], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const p: Played = { id: ep.id(), addr: ep.sockets().find((x: string) => x.startsWith("127.0.0.1:"))!, peers: [], arrived: [], handed: [], gates: [], hold: false, answer: () => ({ delivered: true }) };
-  const cloud: any = Object.assign(Object.create(Cloud.prototype), {
-    state: { workspace: "w1", workspace_name: "团队", name, station: ep.id(), peers: p.peers, revocations: [], joined: [] },
-    lock: null, peersCurrent: true, relays: () => [],
+  const p: Played = { id: "", addr: "", peers: [], arrived: [], handed: [], gates: [], hold: false, answer: () => ({ delivered: true }) };
+  const station = await playStation({
+    name, workspace: "w1",
+    describe: { mode: "full", sessions: true, acceptAutoChats: true, load: { running: { turns }, cpus: 8, loadAvg: [0.1], memory: { totalBytes: 1000, availableBytes: 500 } } },
+    answer: async (req) => {
+      if (req.method === "connect.bots") return {};
+      if (req.method !== "connect.event") throw new Error(`unknown method ${req.method}`);
+      const said = JSON.stringify(req);
+      p.arrived.push(said);
+      if (p.hold) await new Promise<void>((r) => p.gates.push(r));
+      p.handed.push(said);
+      return p.answer(req);
+    },
   });
-  const conns: Connection[] = [];
-  void (async () => {
-    for (;;) {
-      const conn = await ep.accept();
-      if (!conn) return;
-      conns.push(conn);
-      void servePeer(conn, cloud, { handle: async (_ws: string, _peer: string, req: any) => {
-        if (req.method === "describe") {
-          return { protocol: 1, version: "0.1.99", tasks: false, peerPool: true, mode: "full", sessions: true, acceptAutoChats: true, load: { running: { turns }, cpus: 8, loadAvg: [0.1], memory: { totalBytes: 1000, availableBytes: 500 } } };
-        }
-        if (req.method === "connect.bots") return {};
-        if (req.method !== "connect.event") throw new Error(`unknown method ${req.method}`);
-        const said = JSON.stringify(req);
-        p.arrived.push(said);
-        if (p.hold) await new Promise<void>((r) => p.gates.push(r));
-        p.handed.push(said);
-        return p.answer(req);
-      } } as any).catch(() => {});
-    }
-  })();
-  closers.push(() => { for (const g of p.gates.splice(0)) g(); for (const c of conns) c.close(0, ""); void ep.close(); });
+  Object.assign(p, { id: station.id, addr: station.ips[0]!, peers: station.peers });
+  closers.push(() => { for (const g of p.gates.splice(0)) g(); void station.close(); });
   return p;
 }
 

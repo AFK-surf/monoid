@@ -274,7 +274,21 @@ fn handoff_handle_chat_prepare(
   // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
   let refused = refused_of_json(prop(request, "refused"), now_ms)
-  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change", by_person=field(request,"reason") == "manual", refused~)?
+  let (admit_rt, admit_prof) = match handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~, exact=field(request,"reason") == "model_change", by_person=field(request,"reason") == "manual", refused~) {
+    Ok(v) => v
+    Err(e) => {
+      if w_opt.is_some() {
+        handoff_emit_warn(now_ms, "refused incoming chat", [
+          ("session", base_codec::json_str(session_key)),
+          ("from", base_codec::json_str(peer)),
+          ("reason", base_codec::json_str(field(request, "reason"))),
+          ("runtime", base_codec::json_str(rt_in)),
+          ("error", base_codec::json_str(e)),
+        ])
+      }
+      return Err(e)
+    }
+  }
 
   let title = field(sess, "title")
   let th_title = { let t = field(th, "title"); if t != "" { t } else { title } }
@@ -879,7 +893,7 @@ fn handoff_chat_cleanup_prepared(
           let _ = t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j])
         }
         let _ = station_store::delete_thread_viewer_marks_in_tx(t, tid_j)
-        let _ = t.run("DELETE FROM threads WHERE id=?1", [tid_j])
+        let _ = t.run_outflow_thread("DELETE FROM threads WHERE id=?1", [tid_j], tid)
       }
     }
     Ok(())

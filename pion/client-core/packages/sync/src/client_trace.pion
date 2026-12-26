@@ -113,6 +113,7 @@ fn trace_nanos(ms : Int64) -> base_codec::Json {
 fn ClientReports::end_span(r : ClientReports, s : ClientSpan) -> Unit {
   r.span_paths.remove(s.span_id)
   r.span_asks.remove(s.span_id)
+  r.span_ways.remove(s.span_id)
   if s.ended {
     return
   }
@@ -148,6 +149,8 @@ pub fn ClientCore::clear_client_spans(self : ClientCore) -> Unit {
   self.client_reports.file_spans.clear()
   self.client_reports.span_paths.clear()
   self.client_reports.span_asks.clear()
+  self.client_reports.span_ways.clear()
+  self.client_reports.relay_numbers.clear()
   self.client_reports.station_traces.clear()
   self.client_reports.refresh_unanswered = None
 }
@@ -358,6 +361,14 @@ fn client_allowed_open_outcome(word : String) -> Bool {
   }
 }
 
+/// Why a link was kept past an open's 5 s, as a `mesh.open` span may say it (`mesh`'s `Openings`).
+fn client_allowed_open_kept(word : String) -> Bool {
+  match word {
+    "full" | "slept" | "recent" => true
+    _ => false
+  }
+}
+
 /// Which link a race kept (`mesh.race`), and what became of the one a wake's race replaced (`mesh.replaced`).
 fn client_allowed_race_word(key : String, word : String) -> Bool {
   match word {
@@ -434,6 +445,9 @@ pub fn ClientCore::client_mesh_trace(self : ClientCore) -> mesh::Trace {
             }
             "outcome" => if value is mesh::SpanValue::Str(word) && client_allowed_open_outcome(word) {
               s.put("stillfail.outcome", base_codec::json_str(word))
+            }
+            "kept" => if value is mesh::SpanValue::Str(word) && client_allowed_open_kept(word) {
+              s.put("stillfail.kept", base_codec::json_str(word))
             }
             "race" | "replaced" => if value is mesh::SpanValue::Str(word) && client_allowed_race_word(key, word) {
               s.put("stillfail." + key, base_codec::json_str(word))

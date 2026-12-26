@@ -118,30 +118,38 @@ function Uninstall([bool] $purge) {
   }
   # Also stop session/terminal/model/job runners owned by this station before deleting `run`, otherwise orphan
   # stillfail-runner processes keep holding their exclusive Windows named pipes (causing os error 5 on reinstall).
-  $runDir = (Join-Path $full 'run') + '\'
-  $appDir = $app + '\'
-  $runnerDirs = @((Join-Path $full 'run\runners'), (Join-Path $full 'run\terminals'), (Join-Path $full 'run\model-runners'))
+  # And the agents a runner of a release from before left as it ended: only what is in `run` tells them (`told`), and
+  # one is that agent only where that runner started it, as it said so.
+  $runDir = [IO.Path]::GetFullPath((Join-Path $full 'run') + '/')
+  $apps = @(($app + '\'), ($app + '.old')) # (a release an update put aside: app.old-<when>)
+  $told = @(Get-ChildItem ($runDir + '*/*.json') -ErrorAction SilentlyContinue | ForEach-Object { try { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json } catch {} } | Where-Object { $_.runner -and $_.pid -and $_.startedAt })
   $runners = {
-    Get-CimInstance Win32_Process | Where-Object {
-      if ($_.Name -notlike 'stillfail-runner*.exe') { return $false }
-      $cmd = if ($_.CommandLine) { $_.CommandLine } else { '' }
-      $sep = $cmd.IndexOf(' -- ')
-      $head = if ($sep -ge 0) { $cmd.Substring(0, $sep) } else { $cmd }
-      $m = [regex]::Match($head, '(?:^|\s)--dir(?:\s+|=)(?:"([^"]+)"|(\S+))')
-      if ($m.Success) {
-        $val = $(if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value }).TrimEnd('\', '/')
-        foreach ($d in $runnerDirs) {
-          if ($val.Equals($d.TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)) { return $true }
-        }
-        return $false
-      }
-      return [bool]($_.ExecutablePath -and ($_.ExecutablePath.StartsWith($runDir, [StringComparison]::OrdinalIgnoreCase) -or $_.ExecutablePath.StartsWith($appDir, [StringComparison]::OrdinalIgnoreCase)))
+    $all = @(Get-CimInstance Win32_Process)
+    foreach ($p in $all) {
+      if ($p.Name -notlike 'stillfail-runner*.exe') { continue }
+      # (its own, before a `--` that no quotes hold: after that is what it runs, maybe with a `--dir` of its own)
+      $m = [regex]::Match([string]$p.CommandLine, '^(?:"[^"]*"|[^"])*?\s--(?:\s|dir(?:\s+|=)(?:"([^"]+)"|(\S+)))')
+      $dir = $m.Groups[1].Value + $m.Groups[2].Value
+      if ($dir) {
+        $val = try { [IO.Path]::GetFullPath($dir) } catch { '' }
+        if ($val.StartsWith($runDir, [StringComparison]::OrdinalIgnoreCase)) { $p }
+      } elseif ($p.ExecutablePath -and (@($runDir) + $apps | Where-Object { $p.ExecutablePath.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) })) { $p }
+    }
+    foreach ($r in $told) {
+      $at = ([datetime]'1970-01-01').AddMilliseconds($r.startedAt)
+      $agent = $all | Where-Object { $_.ProcessId -eq $r.pid -and $_.ParentProcessId -eq $r.runner -and $_.CreationDate -and [Math]::Abs(($_.CreationDate.ToUniversalTime() - $at).TotalSeconds - 29) -le 30 }
+      # (its runner's pid is another's since, and that one started it, or may have: its own start is not said)
+      if ($agent -and -not ($all | Where-Object { $_.ProcessId -eq $r.runner -and $_.Name -notlike 'stillfail-runner*.exe' -and $_.CreationDate -le $agent.CreationDate })) { $agent }
     }
   }
   # Route taskkill stderr inside cmd.exe so Windows PowerShell 5.1 under $ErrorActionPreference='Stop' never aborts on an already-exited PID.
-  & $runners | ForEach-Object { & cmd.exe /c "taskkill.exe /PID $($_.ProcessId) /T /F >nul 2>&1" }
+  # (Looked for again until none is there: one may be started as the others end.)
   $rDeadline = (Get-Date).AddSeconds(5)
-  while ((& $runners) -and (Get-Date) -lt $rDeadline) { Start-Sleep -Milliseconds 250 }
+  do {
+    $rLeft = @(& $runners)
+    $rLeft | ForEach-Object { & cmd.exe /c "taskkill.exe /PID $($_.ProcessId) /T /F >nul 2>&1" }
+    if ($rLeft.Count -gt 0) { Start-Sleep -Milliseconds 250 }
+  } while ($rLeft.Count -gt 0 -and (Get-Date) -lt $rDeadline)
   $rLeft = @(& $runners)
   if ($rLeft.Count -gt 0) {
     $rpids = ($rLeft | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '

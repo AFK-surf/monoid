@@ -1,4 +1,7 @@
 extern "C" fn canonical() -> Ptr = "rr_canonical"
+// (`rr_session` does it)
+fn apart() -> Option[Int] { None }
+
 fn socket_path(dir : String, id : String) -> String {
   let full = dir + "/" + id + ".sock"
   if full.length() < 96 { return full }

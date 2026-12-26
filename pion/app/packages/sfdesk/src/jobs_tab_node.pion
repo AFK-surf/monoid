@@ -300,21 +300,12 @@ fn job_detail_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, id
           let doing = fn() { job_stopping(src, station(), job()) }
           let owner = fn() { Some(sfbase::job_chat(job()).unwrap_or(r)) }
           // (on red, its mark red: never the window's own grey square at the corner over it)
-          sf::action_box_node(s, fn() { sf::t("web-main.jobs.stop") }, disabled=fn() { sfpages::job_chat_moving(src, owner()) }, fn(_) {
-            if !signals::untracked(doing).0 {
-              job_stop(src, signals::untracked(station), signals::untracked(job), signals::untracked(owner))
-            }
+          sf::action_box_node(s, fn() { sf::t("web-main.jobs.stop") }, disabled=fn() { sfpages::job_chat_moving(src, owner()) }, busy=fn() { doing().0 }, fn(_) {
+            job_stop(src, signals::untracked(station), signals::untracked(job), signals::untracked(owner))
           }, fn(b) {
             sf::style_node(b, fn() { job_detail_stop() }, in_row=true, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
             sf::tip_node(tips, b, fn() { sf::t("web-main.jobs.stop") }) |> ignore
-            b.pick(fn() { doing().0 || doing().1 is Some(_) }, fn(k, busy) {
-              if busy {
-                sfpages::doing_mark_node(k, fn() { doing().0 }, fn() { doing().1 }, tips=tips, size=job_stop_mark)
-              } else {
-                sf::icon_node(k, "stop", job_stop_icon, .By(fn() { sf::theme().p.red }), loc="src/sfdesk/jobs_tab_node.pion@stillfail")
-                |> ignore
-              }
-            }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
+            sfpages::icon_doing_node(b, "stop", job_stop_icon, fn() { sf::theme().p.red }, fn() { doing().0 }, fn() { doing().1 }, tips=tips)
           }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
           |> ignore
         }, loc="src/sfdesk/jobs_tab_node.pion@stillfail")
@@ -458,7 +449,3 @@ fn job_output_node(v : view::View, src : sfbase::Source, station : String, id : 
 
 ///|
 // moved to 00_init_order.pion: jobs_group_gap
-
-///|
-/// The stop's mark while it is asked or failed (doing_mark's, not inline: 14).
-// moved to 00_init_order.pion: job_stop_mark

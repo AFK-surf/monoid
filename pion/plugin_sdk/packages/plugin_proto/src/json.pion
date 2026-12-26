@@ -23,15 +23,43 @@ pub enum Json {
   Str(String)
   Arr(Array[Json])
   Obj(Array[(String, Json)])
+  /// Text of a value not read yet (`parse_json_kept`, `json_items`): `jarr` and `json_read` read it, and written it is as
+  /// it came. Only what asked for it is ever handed one.
+  Kept(String)
 }
 
 struct JsonParser {
   src : String
+  /// Where `src`'s bytes are, and how many.
+  at : Int64
+  n : Int
   mut pos : Int
   mut err : String
   mut nodes : Int
   max_nodes : Int // -1: unbounded
   memo : Option[JsonMemo]
+  /// Whether `src` is known to be UTF-8: read out of a text that was checked.
+  sound : Bool
+  keeps : Bool
+  mut keep_at : Int // the depth whose lists are kept as text (below 0: none)
+  /// The short strings made last, by their bits, and each itself (jp_word).
+  words : Array[Int64]
+  word_texts : Array[String]
+  /// What a string is unescaped into, and where in it the next byte goes.
+  mut scratch : Bytes
+  mut out : Int64
+}
+
+// How the code from here to `parse_with` is cut up is most of what a plugin's call costs: the interpreter its module runs
+// on takes fuel for the whole of a function as it is called, and of a loop's body as it goes round, whatever they then
+// skip. So what is run for each string, each value or each few bytes is small, and what is rare is a function of its own.
+
+fn jp_new(src : String, max_nodes : Int, memo : Option[JsonMemo], keeps : Bool, sound : Bool) -> JsonParser {
+  JsonParser::{ src, at: ptr_addr(str_data_ptr(src)), n: src.length(), pos: 0, err: "", nodes: 0, max_nodes, memo, sound, keeps, keep_at: -1, words: [], word_texts: [], scratch: Bytes::new(0), out: 0L }
+}
+
+fn byte_at(p : JsonParser, i : Int) -> Int {
+  ptr_read_u8(ptr_null(), p.at + i.to_int64())
 }
 
 /// Objects one parse shares with the next: an object that is an element of an array of the top object (the
@@ -96,38 +124,52 @@ pub fn json_copy(v : Json) -> Json {
   }
 }
 
+/// Said once, at the byte it is met: there is nothing after it, so whatever called ends too.
 fn jp_fail(p : JsonParser, msg : String) -> Unit {
   if p.err.length() == 0 {
     p.err = msg + " at byte " + p.pos.to_string()
-  }
-}
-
-fn jp_peek(p : JsonParser) -> Int {
-  if p.pos < p.src.length() {
-    p.src.code_unit_at(p.pos) & 0xFF
-  } else {
-    -1
-  }
-}
-
-fn jp_ws(p : JsonParser) -> Unit {
-  while p.pos < p.src.length() {
-    let c = p.src.code_unit_at(p.pos) & 0xFF
-    if c == 32 || c == 9 || c == 10 || c == 13 {
-      p.pos = p.pos + 1
-    } else {
-      break
+    // (a loop, so that it is never put in the place of its calls)
+    while p.pos < p.n {
+      p.pos = p.n
     }
   }
 }
 
+fn jp_bad(p : JsonParser, msg : String) -> Json {
+  jp_fail(p, msg)
+  Json::Null
+}
+
+/// The byte at `p.pos` once past any space; -1 at the end.
+fn jp_next(p : JsonParser) -> Int {
+  if p.pos < p.n {
+    let c = byte_at(p, p.pos)
+    if c > 32 {
+      return c
+    }
+  }
+  jp_next_spaced(p)
+}
+
+fn jp_next_spaced(p : JsonParser) -> Int {
+  while p.pos < p.n {
+    let c = byte_at(p, p.pos)
+    if c == 32 || c == 9 || c == 10 || c == 13 {
+      p.pos = p.pos + 1
+    } else {
+      return c
+    }
+  }
+  -1
+}
+
 fn jp_lit(p : JsonParser, word : String) -> Bool {
   let n = word.length()
-  if p.pos + n > p.src.length() {
+  if p.pos + n > p.n {
     return false
   }
   for i in 0..<n {
-    if p.src.code_unit_at(p.pos + i) != word.code_unit_at(i) {
+    if byte_at(p, p.pos + i) != (word.code_unit_at(i) & 0xFF) {
       return false
     }
   }
@@ -245,123 +287,370 @@ pub fn is_valid_utf8(s : String) -> Bool {
   true
 }
 
-fn jp_string(p : JsonParser) -> String {
-  // at the opening quote
-  p.pos = p.pos + 1
-  let src = p.src
-  let n = src.length()
-  // Fast path: printable ASCII up to the closing quote is one slice of the source, with no builder.
-  let start = p.pos
-  let mut i = start
+// Eight bytes at once: a plugin's call is mostly text read and written, each byte of it several times over. Each of these
+// has the top bit of every byte that is told set, the lowest of them always right (one above it may not be).
+
+/// A quote, a backslash, below 32, or 0x80 and more.
+fn odd_ascii(v : Int64) -> Int64 {
+  (((v ^ 0x2222222222222222L) - 0x0101010101010101L) | ((v ^ 0x5C5C5C5C5C5C5C5CL) - 0x0101010101010101L) | (v - 0x2020202020202020L) | v) & -0x7F7F7F7F7F7F7F80L
+}
+
+/// A quote, a backslash, below 32, or 127.
+fn odd_text(v : Int64) -> Int64 {
+  (((v ^ 0x2222222222222222L) - 0x0101010101010101L) | ((v ^ 0x5C5C5C5C5C5C5C5CL) - 0x0101010101010101L) | (v - 0x2020202020202020L) | ((v ^ 0x7F7F7F7F7F7F7F7FL) - 0x0101010101010101L)) & (v ^ -1L) & -0x7F7F7F7F7F7F7F80L
+}
+
+/// Which byte the lowest told is (`hit` not 0).
+fn first_byte(hit : Int64) -> Int {
+  let low = (hit & (0L - hit)) >> 7
+  // (one bit, at 0, 8, … 56 of it: each byte's place read off what it multiplies into the top one)
+  ((((low - 1L) & 0x0101010101010101L) * 0x0101010101010101L) >> 56).to_int() & 15
+}
+
+/// The first byte of `s` from `i` on, before `n`, that odd_text tells; `n` where there is none.
+fn text_end(s : String, i : Int, n : Int) -> Int {
+  let at = ptr_addr(str_data_ptr(s))
+  let mut i = i
+  while i + 8 <= n {
+    let hit = odd_text(ptr_read_i64(ptr_null(), at + i.to_int64()))
+    if hit != 0L {
+      return i + first_byte(hit)
+    }
+    i = i + 8
+  }
   while i < n {
-    let c = src.code_unit_at(i) & 0xFF
-    if c == 34 || c == 92 || c < 32 || c >= 0x80 {
+    let c = ptr_read_u8(ptr_null(), at + i.to_int64())
+    if c == 34 || c == 92 || c < 32 || c == 127 {
+      return i
+    }
+    i = i + 1
+  }
+  n
+}
+
+/// The end of the well-formed UTF-8 of 0x80 and more that begins at `i`, or -1 - where it is malformed.
+fn utf8_end(p : JsonParser, i : Int) -> Int {
+  let mut i = i
+  while i + 4 <= p.n {
+    let v = ptr_read_i32(ptr_null(), p.at + i.to_int64())
+    // (three bytes of any lead but those that bound the next: most of what is not ASCII)
+    if (v & 0xC0C0F0) != 0x8080E0 || (v & 0xFF) == 0xE0 || (v & 0xFF) == 0xED {
+      if (v & 0x80) == 0 {
+        return i
+      }
+      let k = utf8_seq_len(p.src, i)
+      if k == 0 {
+        return -1 - i
+      }
+      i = i + k
+    } else {
+      i = i + 3
+    }
+  }
+  while i < p.n && byte_at(p, i) >= 0x80 {
+    let k = utf8_seq_len(p.src, i)
+    if k == 0 {
+      return -1 - i
+    }
+    i = i + k
+  }
+  i
+}
+
+/// A text shorter than this is parsed without `words`.
+let WORDS_MIN_BYTES : Int = 1024
+
+/// The string of the `k` bytes at `start`, `word` their bits (less than eight, no zero among them, so they are told apart
+/// by it): the one the parse made before where it is still kept. A long document is mostly a few short names over and
+/// over, each string of its own to be made and let go of.
+fn jp_word(p : JsonParser, word : Int64, start : Int, k : Int) -> String {
+  let at = ((word * 0x9E3779B97F4A7C1L) >> 40).to_int() & 63
+  if p.words[at] == word {
+    return p.word_texts[at]
+  }
+  let text = p.src.slice(start, start + k)
+  p.words[at] = word
+  p.word_texts[at] = text
+  text
+}
+
+/// The string whose opening quote is at `p.pos`.
+fn jp_string(p : JsonParser) -> String {
+  let start = p.pos + 1
+  p.pos = start
+  if p.words.length() != 0 && start + 8 <= p.n {
+    let v = ptr_read_i64(ptr_null(), p.at + start.to_int64())
+    let hit = odd_ascii(v)
+    if hit != 0L {
+      let k = first_byte(hit)
+      if byte_at(p, start + k) == 34 {
+        p.pos = start + k + 1
+        return jp_word(p, v & ((1L << (k * 8)) - 1L), start, k)
+      }
+    }
+  }
+  jp_long(p, start)
+}
+
+/// The string from `start` on, one slice of the source where nothing in it is escaped.
+fn jp_long(p : JsonParser, start : Int) -> String {
+  let mut i = start
+  while i < p.n {
+    i = text_end(p.src, i, p.n)
+    if i >= p.n || byte_at(p, i) != 127 {
       break
     }
     i = i + 1
   }
-  if i < n && (src.code_unit_at(i) & 0xFF) == 34 {
+  if i < p.n && byte_at(p, i) == 34 && jp_sound(p, start, i) {
     p.pos = i + 1
-    return src.slice(start, i)
+    return p.src.slice(start, i)
   }
-  let sb = StringBuilder::new()
-  sb.write_string(src.slice(start, i))
-  p.pos = i
-  while p.pos < n {
-    let c = p.src.code_unit_at(p.pos) & 0xFF
-    if c == 34 {
-      p.pos = p.pos + 1
-      return sb.to_string()
-    }
-    if c == 92 {
-      p.pos = p.pos + 1
-      if p.pos >= n {
-        break
-      }
-      let e = p.src.code_unit_at(p.pos) & 0xFF
-      p.pos = p.pos + 1
-      if e == 34 {
-        sb.write_byte(34 as Byte)
-      } else if e == 92 {
-        sb.write_byte(92 as Byte)
-      } else if e == 47 {
-        sb.write_byte(47 as Byte)
-      } else if e == 98 {
-        sb.write_byte(8 as Byte)
-      } else if e == 102 {
-        sb.write_byte(12 as Byte)
-      } else if e == 110 {
-        sb.write_byte(10 as Byte)
-      } else if e == 114 {
-        sb.write_byte(13 as Byte)
-      } else if e == 116 {
-        sb.write_byte(9 as Byte)
-      } else if e == 117 {
-        let u = jp_hex4(p)
-        if u < 0 {
-          jp_fail(p, "bad \\u escape")
-          return ""
-        }
-        if u >= 0xD800 && u <= 0xDBFF {
-          if !jp_lit(p, "\\u") {
-            jp_fail(p, "lone high surrogate")
-            return ""
-          }
-          let lo = jp_hex4(p)
-          if lo < 0xDC00 || lo > 0xDFFF {
-            jp_fail(p, "bad low surrogate")
-            return ""
-          }
-          write_utf8(sb, 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00))
-        } else if u >= 0xDC00 && u <= 0xDFFF {
-          jp_fail(p, "lone low surrogate")
-          return ""
-        } else {
-          write_utf8(sb, u)
-        }
-      } else {
-        jp_fail(p, "bad escape")
-        return ""
-      }
-    } else if c < 32 {
-      jp_fail(p, "control character in string")
-      return ""
-    } else if c < 0x80 {
-      sb.write_byte(c as Byte)
-      p.pos = p.pos + 1
+  if p.err.length() != 0 { "" } else { jp_unescaped(p, start) }
+}
+
+/// Whether what is from `start` to `end` is UTF-8.
+fn jp_sound(p : JsonParser, start : Int, end : Int) -> Bool {
+  if p.sound {
+    return true
+  }
+  let mut i = start.to_int64()
+  let end = end.to_int64()
+  while i + 8L <= end && (ptr_read_i64(ptr_null(), p.at + i) & -0x7F7F7F7F7F7F7F80L) == 0L {
+    i += 8L
+  }
+  while i < end {
+    if ptr_read_u8(ptr_null(), p.at + i) < 0x80 {
+      i += 1L
     } else {
-      let k = utf8_seq_len(p.src, p.pos)
-      if k == 0 {
+      let to = utf8_end(p, i.to_int())
+      if to < 0 {
+        p.pos = -1 - to
         jp_fail(p, "invalid UTF-8")
-        return ""
+        return false
       }
-      for j in 0..<k {
-        sb.write_byte((p.src.code_unit_at(p.pos + j) & 0xFF) as Byte)
-      }
-      p.pos = p.pos + k
+      i = to.to_int64()
     }
+  }
+  true
+}
+
+/// The string from `start` on, unescaped into one buffer the parse keeps: an answer of a service is JSON within the
+/// request's JSON, a quote every few bytes. No escape is shorter than what it stands for, so what is written never passes
+/// what was read; and the buffer has room for the eight bytes a copy ends over.
+fn jp_unescaped(p : JsonParser, start : Int) -> String {
+  if p.scratch.length() == 0 {
+    p.scratch = Bytes::new(p.n + 16)
+  }
+  let base = ptr_addr(bytes_data_ptr(p.scratch))
+  p.out = base
+  p.pos = start
+  jp_plain(p)
+  while p.pos < p.n {
+    jp_marks(p)
+    let c = if p.pos < p.n { byte_at(p, p.pos) } else { 0 }
+    if c == 92 {
+      jp_escape(p)
+    } else if c == 34 {
+      p.pos = p.pos + 1
+      return bytes_from_ptr(bytes_data_ptr(p.scratch), (p.out - base).to_int()).to_string()
+    } else if p.pos < p.n {
+      jp_odd(p, c)
+    }
+    jp_plain(p)
   }
   jp_fail(p, "unterminated string")
   ""
+}
+
+/// Every escaped quote and backslash from `p.pos` on, and what is plain between them: most of what is escaped where one
+/// JSON stands in another, so they have a loop to themselves.
+fn jp_marks(p : JsonParser) -> Unit {
+  while p.pos + 1 < p.n && byte_at(p, p.pos) == 92 {
+    let e = byte_at(p, p.pos + 1)
+    if e != 34 && e != 92 {
+      return
+    }
+    ptr_write_u8(ptr_null(), p.out, e)
+    p.out = p.out + 1L
+    p.pos = p.pos + 2
+    jp_plain(p)
+  }
+}
+
+/// What is plain from `p.pos` on, copied as it is looked at.
+fn jp_plain(p : JsonParser) -> Unit {
+  let mut i = p.at + p.pos.to_int64()
+  let end = p.at + p.n.to_int64()
+  let mut out = p.out
+  while i + 8L <= end {
+    let v = ptr_read_i64(ptr_null(), i)
+    ptr_write_i64(ptr_null(), out, v)
+    let hit = if p.sound { odd_text(v) } else { odd_ascii(v) }
+    if hit != 0L {
+      let k = first_byte(hit)
+      p.pos = (i - p.at).to_int() + k
+      p.out = out + k.to_int64()
+      return
+    }
+    i += 8L
+    out += 8L
+  }
+  while i < end {
+    let c = ptr_read_u8(ptr_null(), i)
+    if c == 34 || c == 92 || c < 32 || c > 126 {
+      break
+    }
+    ptr_write_u8(ptr_null(), out, c)
+    i += 1L
+    out += 1L
+  }
+  p.pos = (i - p.at).to_int()
+  p.out = out
+}
+
+/// The escape at `p.pos` (its backslash) written as what it stands for.
+fn jp_escape(p : JsonParser) -> Unit {
+  let e = if p.pos + 1 < p.n { byte_at(p, p.pos + 1) } else { 0 }
+  let b = if e == 34 || e == 92 { e } else { escaped_byte(e) }
+  if b == 0 {
+    // (a loop, so that it is never put in the place of its call)
+    let mut to_do = true
+    while to_do {
+      jp_escape_u(p, e)
+      to_do = false
+    }
+  } else {
+    ptr_write_u8(ptr_null(), p.out, b)
+    p.out = p.out + 1L
+    p.pos = p.pos + 2
+  }
+}
+
+/// The byte the escape `\\e` stands for; 0: it is none of one byte.
+fn escaped_byte(e : Int) -> Int {
+  match e {
+    47 => 47
+    110 => 10
+    116 => 9
+    114 => 13
+    98 => 8
+    102 => 12
+    _ => 0
+  }
+}
+
+/// What the escape `\\e` at `p.pos` that is no single byte's stands for, passed: `u....`, or none (-1).
+fn jp_scalar(p : JsonParser, e : Int) -> Int {
+  p.pos = p.pos + 1
+  if p.pos >= p.n {
+    jp_fail(p, "unterminated string")
+    return -1
+  }
+  p.pos = p.pos + 1
+  if e != 117 {
+    jp_fail(p, "bad escape")
+    return -1
+  }
+  let u = jp_hex4(p)
+  if u < 0 {
+    jp_fail(p, "bad \\u escape")
+    return -1
+  }
+  if u >= 0xD800 && u <= 0xDBFF {
+    if !jp_lit(p, "\\u") {
+      jp_fail(p, "lone high surrogate")
+      return -1
+    }
+    let lo = jp_hex4(p)
+    if lo < 0xDC00 || lo > 0xDFFF {
+      jp_fail(p, "bad low surrogate")
+      return -1
+    }
+    return 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
+  }
+  if u >= 0xDC00 && u <= 0xDFFF {
+    jp_fail(p, "lone low surrogate")
+    return -1
+  }
+  u
+}
+
+/// The escape `\\e` at `p.pos` that is no single byte's, written as what it stands for.
+fn jp_escape_u(p : JsonParser, e : Int) -> Unit {
+  let cp = jp_scalar(p, e)
+  if cp < 0 {
+    return
+  }
+  let (first, more) = if cp < 0x80 { (cp, 0) } else if cp < 0x800 { (0xC0 | (cp >> 6), 1) } else if cp < 0x10000 { (0xE0 | (cp >> 12), 2) } else { (0xF0 | (cp >> 18), 3) }
+  ptr_write_u8(ptr_null(), p.out, first)
+  for k in 1..=more {
+    ptr_write_u8(ptr_null(), p.out + k.to_int64(), 0x80 | ((cp >> (6 * (more - k))) & 0x3F))
+  }
+  p.out = p.out + (more + 1).to_int64()
+}
+
+/// The byte `c` at `p.pos` that jp_plain stopped at, no quote and no backslash: UTF-8 is copied, a byte below 32 is none a
+/// string may have.
+fn jp_odd(p : JsonParser, c : Int) -> Unit {
+  if c < 32 {
+    return jp_fail(p, "control character in string")
+  }
+  let end = if c == 127 { p.pos + 1 } else if p.sound { sound_end(p) } else { utf8_end(p, p.pos) }
+  if end < 0 {
+    p.pos = -1 - end
+    return jp_fail(p, "invalid UTF-8")
+  }
+  copy_over(p.at + p.pos.to_int64(), p.out, end - p.pos)
+  p.out = p.out + (end - p.pos).to_int64()
+  p.pos = end
+}
+
+/// The end of what is 0x80 and more from `p.pos` on.
+fn sound_end(p : JsonParser) -> Int {
+  let mut i = p.pos
+  while i < p.n && byte_at(p, i) >= 0x80 {
+    i += 1
+  }
+  i
+}
+
+/// `n` bytes from `from` put at `to`, none read past them.
+fn copy_over(from : Int64, to : Int64, n : Int) -> Unit {
+  let mut k = 0L
+  let n = n.to_int64()
+  while k + 8L <= n {
+    ptr_write_i64(ptr_null(), to + k, ptr_read_i64(ptr_null(), from + k))
+    k += 8L
+  }
+  while k < n {
+    ptr_write_u8(ptr_null(), to + k, ptr_read_u8(ptr_null(), from + k))
+    k += 1L
+  }
 }
 
 fn is_digit(c : Int) -> Bool {
   c >= 48 && c <= 57
 }
 
+/// The byte at `p.pos`; -1 at the end.
+fn jp_digit(p : JsonParser) -> Int {
+  if p.pos < p.n { byte_at(p, p.pos) } else { -1 }
+}
+
 fn jp_number(p : JsonParser) -> Json {
   let start = p.pos
   let n = p.src.length()
   let mut neg = false
-  if jp_peek(p) == 45 {
+  if jp_digit(p) == 45 {
     neg = true
     p.pos = p.pos + 1
   }
   let int_start = p.pos
-  if jp_peek(p) == 48 {
+  if jp_digit(p) == 48 {
     p.pos = p.pos + 1
-  } else if is_digit(jp_peek(p)) {
-    while p.pos < n && is_digit(jp_peek(p)) {
+  } else if is_digit(jp_digit(p)) {
+    while p.pos < n && is_digit(jp_digit(p)) {
       p.pos = p.pos + 1
     }
   } else {
@@ -370,28 +659,28 @@ fn jp_number(p : JsonParser) -> Json {
   }
   let int_end = p.pos
   let mut integral = true
-  if jp_peek(p) == 46 {
+  if jp_digit(p) == 46 {
     integral = false
     p.pos = p.pos + 1
-    if !is_digit(jp_peek(p)) {
+    if !is_digit(jp_digit(p)) {
       jp_fail(p, "bad fraction")
       return Json::Null
     }
-    while p.pos < n && is_digit(jp_peek(p)) {
+    while p.pos < n && is_digit(jp_digit(p)) {
       p.pos = p.pos + 1
     }
   }
-  if jp_peek(p) == 101 || jp_peek(p) == 69 {
+  if jp_digit(p) == 101 || jp_digit(p) == 69 {
     integral = false
     p.pos = p.pos + 1
-    if jp_peek(p) == 43 || jp_peek(p) == 45 {
+    if jp_digit(p) == 43 || jp_digit(p) == 45 {
       p.pos = p.pos + 1
     }
-    if !is_digit(jp_peek(p)) {
+    if !is_digit(jp_digit(p)) {
       jp_fail(p, "bad exponent")
       return Json::Null
     }
-    while p.pos < n && is_digit(jp_peek(p)) {
+    while p.pos < n && is_digit(jp_digit(p)) {
       p.pos = p.pos + 1
     }
   }
@@ -421,14 +710,10 @@ fn jp_number(p : JsonParser) -> Json {
   Json::Num(p.src.slice(start, p.pos))
 }
 
-/// Objects with at most this many keys are checked for a repeated key by a scan, not a map.
+/// Objects with at most this many keys are checked for a repeated key by a scan, not a map (never quadratic).
 let SMALL_OBJECT : Int = 8
 
-fn has_key(fields : Array[(String, Json)], seen : Option[Map[String, Bool]], key : String) -> Bool {
-  match seen {
-    Some(m) => return m.get(key).is_some()
-    None => ()
-  }
+fn has_key(fields : Array[(String, Json)], key : String) -> Bool {
   for f in fields {
     if f.0 == key {
       return true
@@ -437,149 +722,185 @@ fn has_key(fields : Array[(String, Json)], seen : Option[Map[String, Bool]], key
   false
 }
 
+/// `key` put among the keys of an object of more than SMALL_OBJECT, those of `fields` where there are none yet; said where
+/// it is there already.
+fn jp_seen(p : JsonParser, seen : Option[Map[String, Bool]], fields : Array[(String, Json)], key : String) -> Option[Map[String, Bool]] {
+  let m = match seen {
+    Some(m) => m
+    None => {
+      let m : Map[String, Bool] = Map([])
+      for f in fields {
+        m.set(f.0, true)
+      }
+      m
+    }
+  }
+  if m.get(key) is Some(_) {
+    jp_twice(p, key)
+  }
+  m.set(key, true)
+  Some(m)
+}
+
+fn jp_twice(p : JsonParser, key : String) -> Unit {
+  jp_fail(p, "duplicate key \"" + key + "\"")
+}
+
+/// One of 64 bits, by a key's length and ends: a key whose bit no key before it had is none of them.
+fn key_bit(key : String) -> Int64 {
+  let n = key.length()
+  if n == 0 {
+    return 1L
+  }
+  1L << (((key.code_unit_at(0) & 0xFF) + (key.code_unit_at(n - 1) & 0xFF) * 7 + n) & 63)
+}
+
 /// The object at `p.pos` (its `{`).
 fn jp_object(p : JsonParser, depth : Int) -> Json {
   p.pos = p.pos + 1
-  let fields : Array[(String, Json)] = Array::with_capacity(12)
-  // Duplicate keys: a scan of the few keys most objects have, a map once there are more (never quadratic).
-  let mut seen : Option[Map[String, Bool]] = None
-  if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
-    jp_ws(p)
-  }
-  if jp_peek(p) == 125 {
+  let fields : Array[(String, Json)] = Array::with_capacity(8)
+  if jp_next(p) == 125 {
     p.pos = p.pos + 1
     return Json::Obj(fields)
   }
-  while p.err.length() == 0 {
-    if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
-      jp_ws(p)
-    }
-    if jp_peek(p) != 34 {
-      jp_fail(p, "expected object key")
-      break
-    }
+  let mut seen : Option[Map[String, Bool]] = None
+  let mut bits = 0L
+  while jp_next(p) == 34 {
     let key = jp_string(p)
-    if p.err.length() > 0 {
-      break
-    }
-    if has_key(fields, seen, key) {
-      jp_fail(p, "duplicate key \"" + key + "\"")
-      break
-    }
+    let bit = key_bit(key)
     if fields.length() >= SMALL_OBJECT {
-      let m = match seen {
-        Some(m) => m
-        None => {
-          let m : Map[String, Bool] = Map([])
-          for f in fields {
-            m.set(f.0, true)
-          }
-          seen = Some(m)
-          m
-        }
-      }
-      m.set(key, true)
+      seen = jp_seen(p, seen, fields, key)
+    } else if (bits & bit) != 0L && has_key(fields, key) {
+      jp_twice(p, key)
     }
-    if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
-      jp_ws(p)
-    }
-    if jp_peek(p) != 58 {
-      jp_fail(p, "expected ':'")
-      break
+    bits = bits | bit
+    if jp_next(p) != 58 {
+      return jp_bad(p, "expected ':'")
     }
     p.pos = p.pos + 1
-    let v = jp_value(p, depth + 1)
-    if p.err.length() > 0 {
-      break
+    if p.keeps {
+      jp_keep_at(p, depth, key)
     }
-    fields.push((key, v))
-    if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
-      jp_ws(p)
+    fields.push((key, jp_value(p, depth + 1)))
+    let d = jp_next(p)
+    if d != 44 {
+      return if d == 125 { jp_shut(p, Json::Obj(fields)) } else { jp_bad(p, "expected ',' or '}'") }
     }
-    let d = jp_peek(p)
-    if d == 44 {
-      p.pos = p.pos + 1
-    } else if d == 125 {
-      p.pos = p.pos + 1
-      return Json::Obj(fields)
-    } else {
-      jp_fail(p, "expected ',' or '}'")
-    }
+    p.pos = p.pos + 1
   }
-  return Json::Null
+  jp_bad(p, "expected object key")
+}
+
+/// `v`, its closing bracket passed.
+fn jp_shut(p : JsonParser, v : Json) -> Json {
+  p.pos = p.pos + 1
+  v
+}
+
+/// Which lists of the value of `key` are kept as text: those right under a view's state, at the request's top (`state`,
+/// `view`) or in its event (`event.state`), and no other `state`: what a person configured may have one too.
+fn jp_keep_at(p : JsonParser, depth : Int, key : String) -> Unit {
+  if depth == 0 {
+    p.keep_at = if key == "state" || key == "view" { 2 } else if key == "event" { KEEP_IN_EVENT } else { -1 }
+  } else if depth == 1 && (p.keep_at == KEEP_IN_EVENT || p.keep_at == 3) {
+    p.keep_at = if key == "state" { 3 } else { KEEP_IN_EVENT }
+  }
+}
+
+/// `keep_at` in an event, whose `state` is yet to come.
+let KEEP_IN_EVENT : Int = -2
+
+fn jp_list(p : JsonParser, depth : Int) -> Json {
+  p.pos = p.pos + 1
+  let items : Array[Json] = Array::with_capacity(4)
+  if jp_next(p) == 93 {
+    return jp_shut(p, Json::Arr(items))
+  }
+  while true {
+    items.push(jp_value(p, depth + 1))
+    let d = jp_next(p)
+    if d != 44 {
+      return if d == 93 { jp_shut(p, Json::Arr(items)) } else { jp_bad(p, "expected ',' or ']'") }
+    }
+    p.pos = p.pos + 1
+  }
+  Json::Null
+}
+
+/// The list at `p.pos` as its text, where it is long enough to be worth it.
+fn jp_list_kept(p : JsonParser, depth : Int) -> Json {
+  let start = p.pos
+  jp_pass(p)
+  if p.err.length() > 0 {
+    return Json::Null
+  }
+  if p.pos - start >= KEPT_MIN_BYTES {
+    return Json::Kept(p.src.slice(start, p.pos))
+  }
+  p.pos = start
+  jp_list(p, depth)
+}
+
+/// The object at `p.pos`, taken from `m` where it is there.
+fn jp_object_memo(p : JsonParser, depth : Int, m : JsonMemo) -> Json {
+  let start = p.pos
+  match m.find_at(p.src, start) {
+    Some((v, n)) => {
+      p.pos = start + n
+      return v
+    }
+    None => ()
+  }
+  let v = jp_object(p, depth)
+  if p.err.length() == 0 && p.pos - start >= MEMO_MIN_BYTES {
+    if m.entries.length() >= MEMO_MOST {
+      m.entries = []
+    }
+    m.entries.push((p.src.slice(start, p.pos), v))
+  }
+  v
 }
 
 fn jp_value(p : JsonParser, depth : Int) -> Json {
+  let c = jp_next(p)
+  if p.max_nodes >= 0 || depth > JSON_MAX_DEPTH {
+    jp_bounds(p, depth)
+  }
+  if c == 34 && p.pos < p.n {
+    return Json::Str(jp_string(p))
+  }
+  jp_other(p, depth, c)
+}
+
+fn jp_bounds(p : JsonParser, depth : Int) -> Unit {
+  p.nodes = p.nodes + 1
   if depth > JSON_MAX_DEPTH {
     jp_fail(p, "nesting too deep")
-    return Json::Null
-  }
-  p.nodes = p.nodes + 1
-  if p.max_nodes >= 0 && p.nodes > p.max_nodes {
+  } else if p.max_nodes >= 0 && p.nodes > p.max_nodes {
     jp_fail(p, "more than " + p.max_nodes.to_string() + " values")
-    return Json::Null
   }
-  if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
-    jp_ws(p)
+}
+
+/// The value at `p.pos`, `c` its first byte and no quote.
+fn jp_other(p : JsonParser, depth : Int, c : Int) -> Json {
+  if p.pos >= p.n {
+    return jp_atom(p, -1)
   }
-  let c = jp_peek(p)
   if c == 123 {
     match p.memo {
-      Some(m) => if depth == 2 {
-        let start = p.pos
-        match m.find_at(p.src, start) {
-          Some((v, n)) => {
-            p.pos = start + n
-            return v
-          }
-          None => ()
-        }
-        let v = jp_object(p, depth)
-        if p.err.length() == 0 && p.pos - start >= MEMO_MIN_BYTES {
-          if m.entries.length() >= MEMO_MOST {
-            m.entries = []
-          }
-          m.entries.push((p.src.slice(start, p.pos), v))
-        }
-        return v
-      }
-      None => ()
+      Some(m) if depth == 2 => jp_object_memo(p, depth, m)
+      _ => jp_object(p, depth)
     }
-    return jp_object(p, depth)
+  } else if c == 91 {
+    if depth == p.keep_at { jp_list_kept(p, depth) } else { jp_list(p, depth) }
+  } else {
+    jp_atom(p, c)
   }
-  if c == 91 {
-    p.pos = p.pos + 1
-    let items : Array[Json] = Array::with_capacity(4)
-    if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
-      jp_ws(p)
-    }
-    if jp_peek(p) == 93 {
-      p.pos = p.pos + 1
-      return Json::Arr(items)
-    }
-    while p.err.length() == 0 {
-      let v = jp_value(p, depth + 1)
-      if p.err.length() > 0 {
-        break
-      }
-      items.push(v)
-      if p.pos < p.src.length() && (p.src.code_unit_at(p.pos) & 0xFF) <= 32 {
-        jp_ws(p)
-      }
-      let d = jp_peek(p)
-      if d == 44 {
-        p.pos = p.pos + 1
-      } else if d == 93 {
-        p.pos = p.pos + 1
-        return Json::Arr(items)
-      } else {
-        jp_fail(p, "expected ',' or ']'")
-      }
-    }
-    return Json::Null
-  }
-  if c == 34 {
-    return Json::Str(jp_string(p))
+}
+
+fn jp_atom(p : JsonParser, c : Int) -> Json {
+  if c == 45 || is_digit(c) {
+    return jp_number(p)
   }
   if c == 116 && jp_lit(p, "true") {
     return Json::Bool(true)
@@ -590,11 +911,204 @@ fn jp_value(p : JsonParser, depth : Int) -> Json {
   if c == 110 && jp_lit(p, "null") {
     return Json::Null
   }
-  if c == 45 || is_digit(c) {
-    return jp_number(p)
+  jp_bad(p, "unexpected character")
+}
+
+/// Past the list or object at `p.pos`, its strings looked at and its brackets counted: what else is wrong with it (brackets
+/// that do not pair, a comma too many, a word that is no value, a key twice) is found only as it is read (`json_read`).
+fn jp_pass(p : JsonParser) -> Unit {
+  let mut open = 0
+  while p.pos < p.n {
+    let c = byte_at(p, p.pos)
+    p.pos = p.pos + 1
+    if c == 34 {
+      jp_pass_string(p)
+    } else if c == 91 || c == 123 {
+      open += 1
+    } else if c == 93 || c == 125 {
+      open -= 1
+      if open == 0 {
+        return
+      }
+    }
   }
-  jp_fail(p, "unexpected character")
-  Json::Null
+  jp_fail(p, "unterminated list")
+}
+
+/// Past the string whose first byte is at `p.pos`, and its closing quote. One no reader would take (a byte below 32, an
+/// escape there is none of, half a surrogate pair, no end) is told: a text left as text may be written out unread.
+fn jp_pass_string(p : JsonParser) -> Unit {
+  while p.pos < p.n {
+    let i = text_end(p.src, p.pos, p.n)
+    let c = if i < p.n { byte_at(p, i) } else { 0 }
+    p.pos = i + 1
+    if c == 34 {
+      return
+    }
+    if c != 127 {
+      jp_pass_odd(p, i, c)
+    }
+  }
+  jp_fail(p, "unterminated string")
+}
+
+/// Past the escape at `i`, `c` its backslash; any other `c` there is none a string may have, or the end.
+fn jp_pass_odd(p : JsonParser, i : Int, c : Int) -> Unit {
+  if i >= p.n {
+    return
+  }
+  if c == 92 {
+    let e = if i + 1 < p.n { byte_at(p, i + 1) } else { 0 }
+    if e == 34 || e == 92 || escaped_byte(e) != 0 {
+      p.pos = i + 2
+      return
+    }
+    p.pos = i
+    jp_scalar(p, e) |> ignore
+    return
+  }
+  p.pos = i
+  jp_fail(p, "control character in string")
+}
+
+/// Lists shorter than this are read as they are met: their text would save nothing.
+let KEPT_MIN_BYTES : Int = 512
+
+/// A view's request, the long lists right under its `state` or `view` left as text (`Json::Kept`): a press is handed all
+/// the app holds of the view, and most need none of its lists.
+pub fn parse_json_kept(text : String) -> Result[Json, String] {
+  parse_as(text, -1, None, true, false)
+}
+
+/// `parse_json` of a text read out of one that was parsed (an answer's body in the request that handed it), so it is
+/// known to be UTF-8.
+pub fn parse_json_within(text : String) -> Result[Json, String] {
+  parse_as(text, -1, None, false, true)
+}
+
+/// `v`, read where it is text yet; one that is no JSON is Null.
+pub fn json_read(v : Json) -> Json {
+  match v {
+    Json::Kept(t) => parse_json(t).unwrap_or(Json::Null)
+    _ => v
+  }
+}
+
+/// Each value of the list `v`, a list, object or long string among them left as text where `v` is: for one that needs a
+/// few of many. None where a string in it is one no reader takes, or a comma between two is missing. Not told, for one who
+/// must know to read it whole (`json_read`): a list that does not end or ends in a comma, what comes after it, and what is
+/// wrong inside a value left as text but for its strings.
+pub fn json_items(v : Json) -> Array[Json] {
+  let out : Array[Json] = []
+  match v {
+    Json::Kept(t) => {
+      let p = jp_new(t, -1, None, false, false)
+      if jp_next(p) == 91 {
+        p.pos = p.pos + 1
+        while p.pos < p.n && jp_next(p) != 93 {
+          out.push(jp_kept(p))
+          jp_comma(p, 93)
+        }
+      }
+      if p.err.length() == 0 { out } else { [] }
+    }
+    Json::Arr(xs) => xs
+    _ => out
+  }
+}
+
+/// Item `i` of the list `v` as json_items leaves it; None where it has fewer. What is after it is not looked at.
+pub fn json_item(v : Json, i : Int) -> Option[Json] {
+  match v {
+    Json::Kept(t) => {
+      let p = jp_new(t, -1, None, false, false)
+      if i < 0 || jp_next(p) != 91 {
+        return None
+      }
+      p.pos = p.pos + 1
+      let mut left = i
+      while p.pos < p.n && jp_next(p) != 93 {
+        if left == 0 {
+          let x = jp_kept(p)
+          return if p.err.length() == 0 { Some(x) } else { None }
+        }
+        jp_pass_value(p)
+        jp_comma(p, 93)
+        left -= 1
+      }
+      None
+    }
+    Json::Arr(xs) => if i >= 0 && i < xs.length() { Some(xs[i]) } else { None }
+    _ => None
+  }
+}
+
+/// Past the value at `p.pos`, unread.
+fn jp_pass_value(p : JsonParser) -> Unit {
+  let c = jp_next(p)
+  if c == 123 || c == 91 {
+    jp_pass(p)
+  } else {
+    jp_value(p, 1) |> ignore
+  }
+}
+
+/// The fields of the object `v`, each as json_items leaves a value, and with as much not told; nor is a key there twice:
+/// both are among them.
+pub fn json_fields(v : Json) -> Array[(String, Json)] {
+  let out : Array[(String, Json)] = []
+  match v {
+    Json::Kept(t) => {
+      let p = jp_new(t, -1, None, false, false)
+      if jp_next(p) == 123 {
+        p.pos = p.pos + 1
+        while p.pos < p.n && jp_next(p) == 34 {
+          let key = jp_string(p)
+          if jp_next(p) != 58 {
+            jp_fail(p, "expected ':'")
+          }
+          p.pos = p.pos + 1
+          out.push((key, jp_kept(p)))
+          jp_comma(p, 125)
+        }
+      }
+      if p.err.length() == 0 { out } else { [] }
+    }
+    Json::Obj(fs) => fs
+    _ => out
+  }
+}
+
+/// Past the comma after a value, where the list's or object's end is not next.
+fn jp_comma(p : JsonParser, shut : Int) -> Unit {
+  let c = jp_next(p)
+  if c == 44 {
+    p.pos = p.pos + 1
+  } else if c != shut {
+    jp_fail(p, "expected ','")
+  }
+}
+
+/// The value at `p.pos`: a list, an object or a long string as its text, anything else read.
+fn jp_kept(p : JsonParser) -> Json {
+  let c = jp_next(p)
+  let start = p.pos
+  if c == 123 || c == 91 {
+    jp_pass(p)
+    return if p.err.length() == 0 { Json::Kept(p.src.slice(start, p.pos)) } else { Json::Null }
+  }
+  if c == 34 {
+    p.pos = start + 1
+    jp_pass_string(p)
+    if p.err.length() > 0 {
+      return Json::Null
+    }
+    if p.pos - start >= KEPT_MIN_BYTES {
+      return Json::Kept(p.src.slice(start, p.pos))
+    }
+    p.pos = start
+  }
+  jp_value(p, 1)
 }
 
 /// Parses exactly one JSON document (nesting bounded, size not).
@@ -613,13 +1127,20 @@ pub fn parse_json_memo(text : String, memo : JsonMemo) -> Result[Json, String] {
 }
 
 fn parse_with(text : String, max_nodes : Int, memo : Option[JsonMemo]) -> Result[Json, String] {
-  let p = JsonParser::{ src: text, pos: 0, err: "", nodes: 0, max_nodes, memo }
-  let v = jp_value(p, 0)
-  if p.err.length() == 0 {
-    jp_ws(p)
-    if p.pos != text.length() {
-      jp_fail(p, "trailing characters")
+  parse_as(text, max_nodes, memo, false, false)
+}
+
+fn parse_as(text : String, max_nodes : Int, memo : Option[JsonMemo], keeps : Bool, sound : Bool) -> Result[Json, String] {
+  let p = jp_new(text, max_nodes, memo, keeps, sound)
+  if p.n >= WORDS_MIN_BYTES {
+    for _ in 0..<64 {
+      p.words.push(0L)
+      p.word_texts.push("")
     }
+  }
+  let v = jp_value(p, 0)
+  if p.err.length() == 0 && jp_next(p) >= 0 {
+    jp_fail(p, "trailing characters")
   }
   if p.err.length() > 0 {
     return Err(p.err)
@@ -638,74 +1159,129 @@ fn hex_digit(n : Int) -> Byte {
 /// Writes `s` as a quoted JSON string.
 pub fn write_json_str(sb : StringBuilder, s : String) -> Unit {
   sb.write_byte(34 as Byte)
-  // Most strings need no escape: written whole.
-  let mut plain = true
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i) & 0xFF
-    if c == 34 || c == 92 || c < 32 || c == 127 {
-      plain = false
-      break
-    }
-  }
-  if plain {
+  let n = s.length()
+  if text_end(s, 0, n) == n {
     sb.write_string(s)
-    sb.write_byte(34 as Byte)
-    return
-  }
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i) & 0xFF
-    if c == 34 {
-      sb.write_string("\\\"")
-    } else if c == 92 {
-      sb.write_string("\\\\")
-    } else if c == 10 {
-      sb.write_string("\\n")
-    } else if c == 13 {
-      sb.write_string("\\r")
-    } else if c == 9 {
-      sb.write_string("\\t")
-    } else if c < 32 || c == 127 {
-      sb.write_string("\\u00")
-      sb.write_byte(hex_digit(c / 16))
-      sb.write_byte(hex_digit(c % 16))
-    } else {
-      sb.write_byte(c as Byte)
-    }
+  } else {
+    write_stretches(sb, s, n)
   }
   sb.write_byte(34 as Byte)
+}
+
+/// What needs no escape is written a stretch at a time, a quote or backslash the first byte of the next.
+fn write_stretches(sb : StringBuilder, s : String, n : Int) -> Unit {
+  let mut run = 0
+  let mut i = text_end(s, 0, n)
+  while i < n {
+    sb.write_substring(s, run, i)
+    let c = s.code_unit_at(i) & 0xFF
+    if c == 34 || c == 92 {
+      sb.write_byte(92 as Byte)
+      run = i
+    } else {
+      write_escaped(sb, c)
+      run = i + 1
+    }
+    i = text_end(s, i + 1, n)
+  }
+  sb.write_substring(s, run, n)
+}
+
+fn write_escaped(sb : StringBuilder, c : Int) -> Unit {
+  if c == 10 {
+    sb.write_string("\\n")
+  } else if c == 13 {
+    sb.write_string("\\r")
+  } else if c == 9 {
+    sb.write_string("\\t")
+  } else {
+    sb.write_string("\\u00")
+    sb.write_byte(hex_digit(c / 16))
+    sb.write_byte(hex_digit(c % 16))
+  }
 }
 
 /// Appends the compact JSON text of `v`.
 pub fn write_json(sb : StringBuilder, v : Json) -> Unit {
   match v {
-    Json::Null => sb.write_string("null")
-    Json::Bool(b) => sb.write_string(if b { "true" } else { "false" })
-    Json::Int(n) => sb.write_string(n.to_string())
-    Json::Num(t) => sb.write_string(t)
     Json::Str(s) => write_json_str(sb, s)
     Json::Arr(items) => {
-      sb.write_byte(91 as Byte)
-      for i, x in items {
-        if i > 0 {
-          sb.write_byte(44 as Byte)
-        }
+      let mut sep = 91
+      for x in items {
+        sb.write_byte(sep as Byte)
         write_json(sb, x)
+        sep = 44
       }
-      sb.write_byte(93 as Byte)
+      write_shut(sb, sep, 91, 93)
     }
     Json::Obj(fields) => {
-      sb.write_byte(123 as Byte)
-      for i, f in fields {
-        if i > 0 {
-          sb.write_byte(44 as Byte)
-        }
+      let mut sep = 123
+      for f in fields {
+        sb.write_byte(sep as Byte)
         write_json_str(sb, f.0)
         sb.write_byte(58 as Byte)
         write_json(sb, f.1)
+        sep = 44
       }
-      sb.write_byte(125 as Byte)
+      write_shut(sb, sep, 123, 125)
+    }
+    other => write_atom(sb, other)
+  }
+}
+
+/// The end of a list or object: its opening bracket first where nothing was in it.
+fn write_shut(sb : StringBuilder, sep : Int, open : Int, shut : Int) -> Unit {
+  if sep == open {
+    sb.write_byte(open as Byte)
+  }
+  sb.write_byte(shut as Byte)
+}
+
+fn write_atom(sb : StringBuilder, v : Json) -> Unit {
+  match v {
+    Json::Bool(b) => sb.write_string(if b { "true" } else { "false" })
+    Json::Int(n) => sb.write_string(n.to_string())
+    Json::Num(t) | Json::Kept(t) => sb.write_string(t)
+    _ => sb.write_string("null")
+  }
+}
+
+/// The bytes of `v`'s compact JSON text, counted without making it.
+pub fn json_len(v : Json) -> Int {
+  match v {
+    Json::Null => 4
+    Json::Bool(b) => if b { 4 } else { 5 }
+    Json::Int(n) => n.to_string().length()
+    Json::Num(t) => t.length()
+    Json::Str(s) => str_len(s)
+    Json::Kept(t) => t.length()
+    Json::Arr(items) => {
+      let mut n = if items.length() == 0 { 2 } else { 1 + items.length() }
+      for x in items {
+        n += json_len(x)
+      }
+      n
+    }
+    Json::Obj(fields) => {
+      let mut n = if fields.length() == 0 { 2 } else { 1 + fields.length() }
+      for f in fields {
+        n += str_len(f.0) + 1 + json_len(f.1)
+      }
+      n
     }
   }
+}
+
+fn str_len(s : String) -> Int {
+  let n = s.length()
+  let mut out = n + 2
+  let mut i = text_end(s, 0, n)
+  while i < n {
+    let c = s.code_unit_at(i) & 0xFF
+    out += if c == 34 || c == 92 || c == 10 || c == 13 || c == 9 { 1 } else { 5 }
+    i = text_end(s, i + 1, n)
+  }
+  out
 }
 
 /// Compact JSON text of `v`.
@@ -727,7 +1303,7 @@ pub fn jget(v : Json, key : String) -> Option[Json] {
   match v {
     Json::Obj(fields) => {
       for f in fields {
-        if f.0 == key {
+        if f.0.length() == key.length() && f.0 == key {
           return Some(f.1)
         }
       }
@@ -761,6 +1337,7 @@ pub fn jbool(v : Json, key : String) -> Option[Bool] {
 pub fn jarr(v : Json, key : String) -> Array[Json] {
   match jget(v, key) {
     Some(Json::Arr(xs)) => xs
+    Some(Json::Kept(t)) => match json_read(Json::Kept(t)) { Json::Arr(xs) => xs, _ => [] }
     _ => []
   }
 }

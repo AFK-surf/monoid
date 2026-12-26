@@ -321,6 +321,7 @@ fn open_schema_db_detail(
     let data = path.slice(0, path.length() - "/stillfail.db".length())
     let _ = station_sys::unlink(data + "/search.db")
   }
+  let mut live_ws_warn : Option[String] = None
   if check.is_ok() {
     on_schema_phase()
     let existing : Map[String, Bool] = Map::new()
@@ -331,7 +332,7 @@ fn open_schema_db_detail(
         ("table", "signin_asks"), ("index", "signin_asks_by_session"),
         ("table", "moved_in_sessions"), ("table", "cut_off_let_be"), ("table", "cap_admitted"),
         ("table", "profile_spent"), ("index", "profile_spent_until"),
-        ("table", "inbox_state"), ("table", "account_emails"), ("table", "sidebar_orders"),
+        ("table", "inbox_state"), ("table", "account_emails"), ("table", "sidebar_orders"), ("table", "reply_suggest_prefs"),
         ("table", "kept_sends"), ("index", "kept_sends_at"), ("index", "kept_sends_thread"),
         ("table", "kept_writes"), ("index", "kept_writes_at"),
         ("table", "session_read_back"), ("table", "session_stations"),
@@ -339,6 +340,7 @@ fn open_schema_db_detail(
         ("table", "turn_sync_seq_meta"),
         ("index", "turn_sync_seq_thread"), ("index", "turn_sync_seq_session"),
         ("index", "turn_sync_seq_hist"),
+        ("index", "sessions_live_workspace"),
       ]
       // On a failed read, run all the original DDL.
       match db.has_schemas(objects) {
@@ -463,6 +465,13 @@ fn open_schema_db_detail(
       if !existing.contains("station_home_ws") {
         let _ = db.exec(station_store::STATION_HOME_WS_DDL)
       }
+      // (live non-empty session workspaces for process argument lookup (`#16705`, core_ddl): on a v13 store from before it)
+      if !existing.contains("sessions_live_workspace") {
+        match db.exec(station_store::SESSIONS_LIVE_WORKSPACE_DDL) {
+          Ok(_) => ()
+          Err(e) => live_ws_warn = Some("sessions_live_workspace: " + e.message)
+        }
+      }
       if !existing.contains("turn_sync_seq") || !existing.contains("turn_sync_seq_meta") ||
       !existing.contains("turn_sync_seq_thread") || !existing.contains("turn_sync_seq_hist") ||
       !existing.contains("turn_sync_seq_session") {
@@ -495,12 +504,11 @@ fn open_schema_db_detail(
   }
   let indexed = match check { Ok(_) => host_sessions::read_indexes(db, fresh_schema=fresh_schema); Err(e) => Err(e.message) }
   db.close()
-  let warn = match (indexed, merge_warn) {
-    (Err(e), Some(m)) => Some(e + "; " + m)
-    (Err(e), None) => Some(e)
-    (Ok(_), Some(m)) => Some(m)
-    (Ok(_), None) => None
-  }
+  let warn_parts : Array[String] = []
+  match indexed { Err(e) => warn_parts.push(e); Ok(_) => () }
+  match merge_warn { Some(m) => warn_parts.push(m); None => () }
+  match live_ws_warn { Some(w) => warn_parts.push(w); None => () }
+  let warn = if warn_parts.length() == 0 { None } else { Some(warn_parts.join("; ")) }
   match check { Ok(_) => Ok((warn, fresh_schema)); Err(e) => Err("open schema: " + e.message) }
 }
 

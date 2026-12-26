@@ -15,6 +15,10 @@
 //   (5) Cold-start `VaultDoor::finish_handover` (NO warm-up HTTP) loads `person-chains.json` from disk and seals a carried pending save to `B2`.
 //   (6) `Sync` mode accepts retired `to` (`A -> A2`) when caller is active on descendant `A2`; safe-mode-off `safe_root` escape;
 //       teammate `A -> B -> C` with omitted intermediate chain `B` keeps teammate's root `C` on a fresh ClientCore device.
+//   (8) Workspace A's `create_vault` interrupted, workspace B set up on the same ClientCore, recovery words confirmed -> resume keeps
+//       the one `plannedVaultId`.
+//   (9) Workspace A's `PUT /vault/boxes` held while workspace B is set up -> each keeps a recovery slot of its own.
+//   (10) Two stations, safe mode turned on and off between full Core restarts -> resume keeps `resetHash` and `plannedVaultId`.
 //
 // Run with:
 //   PIONC=... PION_RT_DIR=... node --test pion/client-core/test/fb241-core-pion-e2e.test.mjs
@@ -51,6 +55,7 @@ const pionRtDir = process.env.PION_RT_DIR || (() => {
 
 const BUILD = "0.1.99999";
 const WS = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const WS_B = "01ARZ3NDEKTSV4RRFFQ69G5FBV";
 const ST1 = "st-fb241-p1";
 const ST2 = "st-fb241-p2";
 const SUB = "u-alice";
@@ -636,12 +641,18 @@ class PionStation {
     return { status: ans.status, body: ans.body, events: ans.events ?? [] };
   }
   resetsFromDb(ws = this.workspaces[0], sub = SUB) {
+    return this.rowsFromDb("SELECT ws, sub, gen, hash, prev, from_root, to_root, device, at, body FROM vault_resets WHERE ws=? AND sub=? ORDER BY gen, hash", ws, sub);
+  }
+  vaultsFromDb(ws = this.workspaces[0]) {
+    return this.rowsFromDb("SELECT id FROM vaults WHERE ws=? ORDER BY id", ws);
+  }
+  rowsFromDb(sql, ...args) {
     const dbPath = path.join(this.dir, "stillfail.db");
     for (let attempt = 0; attempt < 20; attempt++) {
       let db;
       try {
         db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
-        return db.prepare("SELECT ws, sub, gen, hash, prev, from_root, to_root, device, at, body FROM vault_resets WHERE ws=? AND sub=? ORDER BY gen, hash").all(ws, sub);
+        return db.prepare(sql).all(...args);
       } catch (e) {
         if (e?.code === "ERR_SQLITE_ERROR" && String(e.message).includes("locked") && attempt < 19) {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
@@ -1795,5 +1806,414 @@ test("FB-241 R7 Core<->Pion E2E (7b, Opus P1-1): A->B(gen1)->recover B2->safe ON
     await proxyC?.close();
     await st1.close();
     for (const d of [dirA, dirB, dirC]) fs.rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("FB-241 R4 Core<->Pion E2E (8): Workspace A create_vault interrupted -> Workspace B setup -> reopen same SQLite & resume keeps unique plannedVaultId", { timeout: 90_000 }, async () => {
+  const cloudLock = createFakeCloudPersonalLock();
+  const st1 = new PionStation(ST1, [WS, WS_B]);
+  await st1.start();
+  const stList = () => [{ id: ST1, name: `Station ${ST1}`, online: true }];
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), "fb241-cp8-a-"));
+  const dirB = fs.mkdtempSync(path.join(os.tmpdir(), "fb241-cp8-b-"));
+  let failVaultPut = false;
+  let proxyA;
+  let proxyB;
+  let coreA;
+  let coreB;
+  try {
+    proxyA = await startProxyForDevice(st1, cloudLock, [WS, WS_B], stList);
+    proxyB = await startProxyForDevice(st1, cloudLock, [WS, WS_B], stList, {
+      intercept: ({ method, path: p, sendJson }) => {
+        if (failVaultPut && method === "PUT" && p === "/vault/vaults") {
+          failVaultPut = false;
+          sendJson(400, { error: "injected create_vault refusal", code: "vault_invalid" });
+          return true;
+        }
+        return false;
+      },
+    });
+    seedCoreAccount(dirA, jwtLike("access"), jwtLike("refresh"), [WS, WS_B]);
+    seedCoreAccount(dirB, jwtLike("access"), jwtLike("refresh"), [WS, WS_B]);
+
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS, WS_B], stationListForWs: stList }, proxyA);
+    const sA = await coreA.call(10, "vault.setup", { workspace: WS });
+    assert.ok(sA.ok?.made);
+
+    const rootA = cloudLock.getState().head?.genesis;
+    coreB = await bootCore(dirB, proxyB.origin, ST1, WS, { workspaces: [WS, WS_B], stationListForWs: stList }, proxyB, rootA);
+    failVaultPut = true;
+    const rInt = await coreB.call(11, "vault.reset", { workspace: WS });
+    assert.ok(rInt.error, `expected create_vault interrupt: ${JSON.stringify(rInt)}`);
+
+    // Init Workspace B on the exact same ClientCore before resuming Workspace A!
+    const connB = await coreB.call(21, "station.connect", { station: ST1, workspace: WS_B });
+    assert.ok(!connB.error, JSON.stringify(connB));
+    let wsBProbe = 880;
+    await waitUntil(async () => {
+      const ls = await coreB.call(wsBProbe++, "lock.state", { workspace: WS_B });
+      return Boolean(ls.ok && !ls.ok.own?.checking);
+    }, "WS_B lock.state ready", 15_000, 200);
+    const sWsB = await coreB.call(12, "vault.setup", { workspace: WS_B });
+    assert.ok(sWsB.ok?.made, `WS_B setup failed: ${JSON.stringify(sWsB)}`);
+
+    // R5 Astra P1-3: Reveal and confirm recovery words while `resetWal` still holds the unique slot!
+    await coreB.stop();
+    const walMid = readHeld(dirB, WS)?.resetWal;
+    assert.equal(walMid?.step, "create_vault", JSON.stringify(walMid));
+    coreB = await bootCore(dirB, proxyB.origin, ST1, WS, null, proxyB);
+    const revealRes = await coreB.call(14, "vault.revealPendingRecovery", { workspace: WS });
+    assert.ok(!revealRes.error, `revealPendingRecovery failed: ${JSON.stringify(revealRes)}`);
+    const confirmRes = await coreB.call(15, "vault.confirmRecovery", { workspace: WS, recoveryId: walMid.recoveryPub });
+    assert.ok(!confirmRes.error, `confirmRecovery failed: ${JSON.stringify(confirmRes)}`);
+
+    // Stop and inspect WAL checkpoint persisted across Workspace B setup + confirmRecovery, then reopen exact same SQLite DB and resume Workspace A.
+    await coreB.stop();
+    const walBefore = readHeld(dirB, WS)?.resetWal;
+    assert.equal(walBefore?.step, "create_vault", JSON.stringify(walBefore));
+    const plannedId = walBefore?.plannedVaultId;
+    const slotA = walBefore?.recoverySlot;
+    assert.ok(plannedId && slotA, `missing plannedVaultId/recoverySlot: ${JSON.stringify(walBefore)}`);
+    coreB = await bootCore(dirB, proxyB.origin, ST1, WS, null, proxyB);
+    let resumeProbe4 = 760;
+    await waitUntil(async () => {
+      const vs = await coreB.call(resumeProbe4++, "vault.state", { workspace: WS });
+      return vs.ok?.state === "resetting";
+    }, "restarted coreB vault.state ready in resetting state before resume");
+    const rResumed = await coreB.call(13, "vault.reset", { workspace: WS });
+    assert.ok(rResumed.ok?.state === "unlocked", `resume after confirmRecovery must succeed (no vault_recovery_lost): ${JSON.stringify(rResumed)}`);
+    assert.equal(rResumed.ok.made, plannedId, "resumed vault must reuse exact plannedVaultId");
+    const wsVaultRows = st1.vaultsFromDb();
+    assert.ok(wsVaultRows.some((r) => r.id === plannedId), "plannedVaultId persisted on real Pion station");
+    assert.equal(wsVaultRows.filter((r) => r.id !== sA.ok.made).length, 1, "no duplicate vault created on resume");
+    // R6 Astra P2-1: Recovery words were already confirmed before resume; `plannedVault` replay must NOT re-stage a pending keep,
+    // and async cleanup must delete the unique reset slot file from disk.
+    const slotHexA = Buffer.from(slotA, "utf8").toString("hex");
+    const slotFileA = path.join(dirB, "secure", slotHexA);
+    const slotUserFileA = path.join(dirB, "secure", `${slotHexA}.user`);
+    const keepFileB = path.join(dirB, `personal-tofu-rec-keep-${Buffer.from(SUB, "utf8").toString("hex")}`);
+    await waitUntil(() => !fs.existsSync(slotFileA) && !fs.existsSync(slotUserFileA), `reset slot file ${slotA} removed after resume`, 15_000, 50);
+    if (fs.existsSync(keepFileB)) {
+      const keepRaw = fs.readFileSync(keepFileB, "utf8");
+      assert.ok(!keepRaw.includes(walMid.recoveryPub), `keeps must not re-contain confirmed recoveryPub ${walMid.recoveryPub}: ${keepRaw}`);
+    }
+    const revAfter = await coreB.call(16, "vault.revealPendingRecovery", { workspace: WS });
+    assert.ok(revAfter.error || !revAfter.ok?.recoveryId || revAfter.ok.recoveryId !== walMid.recoveryPub, `confirmed recovery words must not reappear as pending: ${JSON.stringify(revAfter)}`);
+  } finally {
+    if (process.env.FB241_TRACE) console.error("finally: stopping coreA/coreB");
+    await coreA?.stop();
+    await coreB?.stop();
+    if (process.env.FB241_TRACE) console.error("finally: closing proxyA/proxyB");
+    await proxyA?.close();
+    await proxyB?.close();
+    if (process.env.FB241_TRACE) console.error("finally: closing st1");
+    await st1.close();
+    if (process.env.FB241_TRACE) console.error("finally: rm dirs");
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+    if (process.env.FB241_TRACE) console.error("finally: done");
+  }
+});
+
+test("FB-241 R6 Core<->Pion E2E (9): concurrent stalled boxes PUT on WS_A + WS_B vault.setup keeps independent recovery slots", { timeout: 90_000 }, async () => {
+  const cloudLock = createFakeCloudPersonalLock();
+  const st1 = new PionStation(ST1, [WS, WS_B]);
+  await st1.start();
+  const stList = () => [{ id: ST1, name: `Station ${ST1}`, online: true }];
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), "fb241-cp9-a-"));
+  const dirB = fs.mkdtempSync(path.join(os.tmpdir(), "fb241-cp9-b-"));
+  let holdBoxPut = false;
+  let boxPutHeld = false;
+  let failVaultPutA = false;
+  const boxWaiters = [];
+  const releaseBoxPut = () => {
+    holdBoxPut = false;
+    for (const r of boxWaiters.splice(0)) r();
+  };
+  let proxyA;
+  let proxyB;
+  let coreA;
+  let coreB;
+  try {
+    proxyA = await startProxyForDevice(st1, cloudLock, [WS, WS_B], stList);
+    proxyB = await startProxyForDevice(st1, cloudLock, [WS, WS_B], stList, {
+      intercept: async ({ method, path: p, ws, sendJson }) => {
+        if (holdBoxPut && method === "PUT" && p === "/vault/boxes" && ws === WS) {
+          boxPutHeld = true;
+          await new Promise((r) => { boxWaiters.push(r); });
+          return false;
+        }
+        if (failVaultPutA && method === "PUT" && p === "/vault/vaults" && ws === WS) {
+          failVaultPutA = false;
+          sendJson(400, { error: "injected create_vault refusal", code: "vault_invalid" });
+          return true;
+        }
+        return false;
+      },
+    });
+    seedCoreAccount(dirA, jwtLike("access"), jwtLike("refresh"), [WS, WS_B]);
+    seedCoreAccount(dirB, jwtLike("access"), jwtLike("refresh"), [WS, WS_B]);
+
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS, WS_B], stationListForWs: stList }, proxyA);
+    const sA = await coreA.call(10, "vault.setup", { workspace: WS });
+    assert.ok(sA.ok?.made, `setupA failed: ${JSON.stringify(sA)}`);
+    const rootA = cloudLock.getState().head?.genesis;
+    assert.match(rootA, /^[0-9a-f]{64}$/);
+
+    coreB = await bootCore(dirB, proxyB.origin, ST1, WS, { workspaces: [WS, WS_B], stationListForWs: stList }, proxyB, rootA);
+    const connB = await coreB.call(21, "station.connect", { station: ST1, workspace: WS_B });
+    assert.ok(!connB.error, JSON.stringify(connB));
+    let wsBProbe = 880;
+    await waitUntil(async () => {
+      const ls = await coreB.call(wsBProbe++, "lock.state", { workspace: WS_B });
+      return Boolean(ls.ok && !ls.ok.own?.checking);
+    }, "WS_B lock.state ready before concurrent boxes PUT", 15_000, 200);
+
+    // Pause WS_A's PUT /vault/boxes (before WAL records recoverySlot), then run WS_B vault.setup to completion.
+    holdBoxPut = true;
+    failVaultPutA = true;
+    const rResetAP = coreB.call(11, "vault.reset", { workspace: WS });
+    rResetAP.catch(() => {});
+    await waitUntil(() => boxPutHeld, "WS_A PUT /vault/boxes held in flight", 15_000, 25);
+    const secureDir = path.join(dirB, "secure");
+    const slotBaseNames = () => fs.existsSync(secureDir)
+      ? [...new Set(fs.readdirSync(secureDir).filter((f) => !f.endsWith(".new")).map((f) => f.replace(/\.user$/, "")))]
+      : [];
+    const slotExists = (slotHex) => fs.existsSync(path.join(secureDir, slotHex)) || fs.existsSync(path.join(secureDir, `${slotHex}.user`));
+    const slotsBeforeB = slotBaseNames();
+    const sWsB = await coreB.call(12, "vault.setup", { workspace: WS_B });
+    assert.ok(sWsB.ok?.made, `WS_B setup while WS_A boxes PUT stalled failed: ${JSON.stringify(sWsB)}`);
+    const slotsAfterB = slotBaseNames();
+    const slotHexesAddedByB = slotsAfterB.filter((f) => !slotsBeforeB.includes(f));
+
+    // Verify WS_A's slot (if already written before boxes PUT) was not overwritten, then release boxes PUT and interrupt create_vault.
+    releaseBoxPut();
+    const rInt = await rResetAP;
+    assert.ok(rInt.error, `expected WS_A create_vault interruption after releasing boxes PUT: ${JSON.stringify(rInt)}`);
+    await coreB.stop();
+
+    const walA = readHeld(dirB, WS)?.resetWal;
+    assert.equal(walA?.step, "create_vault", JSON.stringify(walA));
+    const slotA = walA?.recoverySlot;
+    const plannedId = walA?.plannedVaultId;
+    assert.ok(slotA && plannedId, `missing WS_A recoverySlot/plannedVaultId: ${JSON.stringify(walA)}`);
+    const keepFile = path.join(dirB, `personal-tofu-rec-keep-${Buffer.from(SUB, "utf8").toString("hex")}`);
+    assert.ok(fs.existsSync(keepFile), "recovery keeps file must exist");
+    const keeps = JSON.parse(fs.readFileSync(keepFile, "utf8"));
+    const keepA = keeps.find((k) => k.ws === WS);
+    const keepB = keeps.find((k) => k.ws === WS_B);
+    assert.ok(keepA && keepB, `expected independent keeps for WS_A and WS_B: ${JSON.stringify(keeps)}`);
+    assert.notEqual(keepA.recoverySlot, keepB.recoverySlot, `WS_A and WS_B must use distinct recovery slots: ${JSON.stringify(keeps)}`);
+    assert.equal(keepA.recoverySlot, slotA, "WS_A keep recoverySlot must match WAL recoverySlot");
+    const slotHexA = Buffer.from(keepA.recoverySlot, "utf8").toString("hex");
+    const slotHexB = Buffer.from(keepB.recoverySlot, "utf8").toString("hex");
+    assert.ok(slotExists(slotHexA), `WS_A slot file missing: ${keepA.recoverySlot}`);
+    assert.ok(slotExists(slotHexB), `WS_B slot file missing: ${keepB.recoverySlot}`);
+    assert.ok(slotHexesAddedByB.includes(slotHexB) && !slotHexesAddedByB.includes(slotHexA), `unexpected slot overlap: before=${slotsBeforeB} added=${slotHexesAddedByB} A=${slotHexA} B=${slotHexB}`);
+
+    // Reopen same SQLite DB and resume WS_A reset; both WS_A and WS_B remain unlocked and independent.
+    coreB = await bootCore(dirB, proxyB.origin, ST1, WS, null, proxyB);
+    let resumeProbe7 = 760;
+    await waitUntil(async () => {
+      const vs = await coreB.call(resumeProbe7++, "vault.state", { workspace: WS });
+      return vs.ok?.state === "resetting";
+    }, "restarted coreB WS_A vault.state ready in resetting state before resume");
+    const rResumed = await coreB.call(13, "vault.reset", { workspace: WS });
+    assert.ok(rResumed.ok?.state === "unlocked", `WS_A resume failed: ${JSON.stringify(rResumed)}`);
+    assert.equal(rResumed.ok.made, plannedId, "WS_A resume must reuse plannedVaultId");
+    const stA = await coreB.call(14, "vault.state", { workspace: WS });
+    const stB = await coreB.call(15, "vault.state", { workspace: WS_B });
+    assert.equal(stA.ok?.state, "unlocked", `WS_A vault.state must be unlocked: ${JSON.stringify(stA)}`);
+    assert.equal(stB.ok?.state, "unlocked", `WS_B vault.state must be unlocked: ${JSON.stringify(stB)}`);
+    assert.ok(slotExists(slotHexB), "WS_B slot must remain intact after WS_A resume");
+    const revB = await coreB.call(16, "vault.revealPendingRecovery", { workspace: WS_B });
+    assert.ok(!revB.error && revB.ok?.words, `WS_B pending recovery words must remain readable: ${JSON.stringify(revB)}`);
+  } finally {
+    releaseBoxPut();
+    await coreA?.stop();
+    await coreB?.stop();
+    await proxyA?.close();
+    await proxyB?.close();
+    await st1.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
+  }
+});
+
+test("FB-241 R10 Core<->Pion E2E (10): dual-station safe mode pause -> full Core kill & reopen on same SQLite -> resume keeps resetHash & plannedVaultId", { timeout: 90_000 }, async () => {
+  // The Pion station goes by a workspace lock only where the lock names it, and a lock names a station by its key.
+  const ST1 = "f2".repeat(32);
+  const cloudLock = createFakeCloudPersonalLock();
+  const st1 = new PionStation(ST1, [WS]);
+  await st1.start();
+  const st2 = new PionStation(ST2, [WS]);
+  await st2.start();
+  const stList1Only = () => [{ id: ST1, name: "Station One", online: true }];
+  const stList1First = () => [
+    { id: ST1, name: "Station One", online: true },
+    { id: ST2, name: "Station Two", online: false },
+  ];
+  const stList2First = () => [
+    { id: ST2, name: "Station Two", online: true },
+    { id: ST1, name: "Station One", online: true },
+  ];
+  const dirA = fs.mkdtempSync(path.join(os.tmpdir(), "fb241-cp10-a-"));
+  const dirB = fs.mkdtempSync(path.join(os.tmpdir(), "fb241-cp10-b-"));
+  let failBoxesPutOnce = false;
+  let failVaultPutOnce = false;
+  let proxyA;
+  let proxyB1;
+  let proxyB2;
+  let coreA;
+  let core1;
+  let core2;
+  let core3;
+  let core4;
+  let core5;
+  try {
+    proxyA = await startProxyForDevice(st1, cloudLock, [WS], stList1Only);
+    proxyB1 = await startProxyForDevice(st1, cloudLock, [WS], stList1First, {
+      intercept: async ({ method, path: p, ws, sendJson }) => {
+        if (failBoxesPutOnce && method === "PUT" && p === "/vault/boxes" && ws === WS) {
+          failBoxesPutOnce = false;
+          sendJson(400, { error: "injected publish_cert pause", code: "vault_invalid" });
+          return true;
+        }
+        if (failVaultPutOnce && method === "PUT" && p === "/vault/vaults" && ws === WS) {
+          failVaultPutOnce = false;
+          sendJson(400, { error: "injected create_vault pause", code: "vault_invalid" });
+          return true;
+        }
+        return false;
+      },
+    });
+    proxyB2 = await startProxyForDevice(st2, cloudLock, [WS], stList2First);
+    seedCoreAccount(dirA, jwtLike("access"), jwtLike("refresh"), [WS]);
+    seedCoreAccount(dirB, jwtLike("access"), jwtLike("refresh"), [WS]);
+
+    coreA = await bootCore(dirA, proxyA.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList1Only }, proxyA);
+    const sA = await coreA.call(10, "vault.setup", { workspace: WS });
+    assert.ok(sA.ok?.made, `setupA failed: ${JSON.stringify(sA)}`);
+    const rootA = cloudLock.getState().head?.genesis;
+    assert.match(rootA, /^[0-9a-f]{64}$/);
+    await coreA.stop();
+    coreA = null;
+
+    // Core1: S1 accepts PUT /vault/reset (200), then pause before publish_cert so WAL records ackedStations=[ST1].
+    core1 = await bootCore(dirB, proxyB1.origin, ST1, WS, { workspaces: [WS], stationListForWs: stList1First }, proxyB1, rootA);
+    failBoxesPutOnce = true;
+    const r1 = await core1.call(11, "vault.reset", { workspace: WS });
+    assert.ok(r1.error, `expected publish_cert interruption: ${JSON.stringify(r1)}`);
+    assert.equal(st1.resetsFromDb().length, 1, "S1 must persist reset row");
+    assert.equal(st2.resetsFromDb().length, 0, "S2 must not yet have reset row");
+    await core1.stop();
+    core1 = null;
+
+    const wal1 = readHeld(dirB, WS)?.resetWal;
+    assert.equal(wal1?.step, "publish_cert", `expected WAL at publish_cert: ${JSON.stringify(wal1)}`);
+    const resetHash = wal1?.resetHash;
+    assert.match(resetHash, /^[0-9a-f]{64}$/);
+    assert.ok(wal1?.ackedStations?.includes(ST1), `expected ST1 acked in WAL: ${JSON.stringify(wal1)}`);
+
+    // Enable real safe mode on S1 (binding rootA); Core2 reopens same SQLite -> hits 403 vault_safe_mode -> keeps WAL intact.
+    const admK = ed(seed32(191));
+    const gWs = signWsEntry(WS, 0, null, 800, "genesis", {
+      owner: SUB, origins: [], rp_id: "", cloud_keys: { keys: [] },
+      members: [{ sub: SUB, email: EMAIL, role: "owner" }],
+      devices: [{ sub: SUB, kind: "app", label: "Admin", id: admK.hex, sign_key: admK.id }],
+      passkeys: [], stations: [{ key: ST1, name: "S1" }], gateways: [],
+    }, admK);
+    const gWsH = entryHash(gWs);
+    const bindA = signWsEntry(WS, 1, gWsH, 801, "person", { sub: SUB, person: rootA }, admK);
+    const lockPath1 = path.join(st1.dir, "mesh", "lock.json");
+    const offPath1 = path.join(st1.dir, "mesh", "lock.json.off");
+    fs.writeFileSync(lockPath1, JSON.stringify({ entries: [gWs, bindA], aside: [] }));
+
+    const core2SeenStart = proxyB1.seen.length;
+    core2 = await bootCore(dirB, proxyB1.origin, ST1, WS, null, proxyB1);
+    const stMid1 = await core2.call(12, "vault.state", { workspace: WS });
+    assert.equal(stMid1.ok?.state, "resetting", `Core2 must reopen in resetting state: ${JSON.stringify(stMid1)}`);
+    await waitUntil(() => proxyB1.seen.slice(core2SeenStart).some((e) => e.path === "/vault/boxes" && e.status === 200), "Core2 must read safe-mode GET /vault/boxes from S1", 10_000, 50);
+    const r2 = await core2.call(13, "vault.reset", { workspace: WS });
+    assert.equal(r2.error?.code, "vault_safe_mode", `expected real 403 vault_safe_mode from S1: ${JSON.stringify(r2)}`);
+    await core2.stop();
+    core2 = null;
+
+    const held2 = readHeld(dirB, WS);
+    assert.equal(held2?.servesReset?.[ST1], true, `safe-mode GET /vault/boxes must keep servesReset[ST1]=true: ${JSON.stringify(held2?.servesReset)}`);
+    const wal2 = held2?.resetWal;
+    assert.equal(wal2?.resetHash, resetHash, "vault_safe_mode with prior ack must keep WAL resetHash intact");
+    assert.ok(wal2?.ackedStations?.includes(ST1), "vault_safe_mode must keep ST1 ack intact");
+
+    // Disable S1 safe mode; Core3 reopens same SQLite, pauses at create_vault to persist plannedVaultId.
+    fs.unlinkSync(lockPath1);
+    fs.writeFileSync(offPath1, JSON.stringify({ genesis: [gWsH], logs: { [gWsH]: { entries: [gWs, bindA], aside: [] } } }));
+
+    core3 = await bootCore(dirB, proxyB1.origin, ST1, WS, null, proxyB1);
+    const stMid2 = await core3.call(14, "vault.state", { workspace: WS });
+    assert.equal(stMid2.ok?.state, "resetting", `Core3 must reopen in resetting state: ${JSON.stringify(stMid2)}`);
+    failVaultPutOnce = true;
+    const r3 = await core3.call(15, "vault.reset", { workspace: WS });
+    assert.equal(r3.error?.code, "vault_invalid", `expected injected create_vault pause: ${JSON.stringify(r3)}`);
+    assert.match(String(r3.error?.message ?? ""), /injected create_vault pause/);
+    await core3.stop();
+    core3 = null;
+
+    const wal3 = readHeld(dirB, WS)?.resetWal;
+    assert.equal(wal3?.step, "create_vault", `expected WAL at create_vault: ${JSON.stringify(wal3)}`);
+    assert.equal(wal3?.resetHash, resetHash, "Core3 must reuse exact resetHash");
+    const plannedId = wal3?.plannedVaultId;
+    assert.ok(plannedId, `expected plannedVaultId persisted in SQLite: ${JSON.stringify(wal3)}`);
+
+    // Core4 reopens same SQLite and resumes -> same resetHash, same plannedVaultId, only 1 new vault on S1.
+    core4 = await bootCore(dirB, proxyB1.origin, ST1, WS, null, proxyB1);
+    const stMid3 = await core4.call(16, "vault.state", { workspace: WS });
+    assert.equal(stMid3.ok?.state, "resetting", `Core4 must reopen in resetting state: ${JSON.stringify(stMid3)}`);
+    const r4 = await core4.call(17, "vault.reset", { workspace: WS });
+    assert.equal(r4.ok?.state, "partial", `expected partial before S2 replay: ${JSON.stringify(r4)}`);
+    assert.equal(r4.ok.hash, resetHash, "Core4 resume must keep exact resetHash");
+    assert.equal(r4.ok.made, plannedId, "Core4 resume must keep exact plannedVaultId");
+    const newVaults = st1.vaultsFromDb().filter((v) => v.id !== sA.ok.made);
+    assert.equal(newVaults.length, 1, `expected exactly 1 new vault, got ${JSON.stringify(newVaults)}`);
+    assert.equal(newVaults[0].id, plannedId);
+    await core4.stop();
+    core4 = null;
+
+    // Core5 reopens same SQLite pointed at real S2 -> mode:"sync" replay confirms S2 with same resetHash -> unlocked.
+    proxyB2.setDevice(proxyB1.getDevice());
+    const accDbPath = path.join(dirB, "databases", `account-${SUB}.db`);
+    const accDb = new DatabaseSync(accDbPath, { timeout: 5000 });
+    try {
+      accDb.prepare("UPDATE workspace SET json = ? WHERE id = ?").run(JSON.stringify({ id: WS, name: `WS ${WS}`, role: "owner", stations: stList2First() }), WS);
+    } finally {
+      accDb.close();
+    }
+    core5 = await bootCore(dirB, proxyB2.origin, ST2, WS, null, proxyB2);
+    await waitUntil(() => st2.resetsFromDb().length === 1, "S2 persisted replayed reset row");
+    assert.equal(st1.resetsFromDb().length, 1);
+    assert.equal(vaultResetHash(JSON.parse(st1.resetsFromDb()[0].body)), resetHash);
+    assert.equal(vaultResetHash(JSON.parse(st2.resetsFromDb()[0].body)), resetHash);
+    let probe = 940;
+    await waitUntil(async () => {
+      const vs = await core5.call(probe++, "vault.state", { workspace: WS });
+      return vs.ok?.state === "unlocked" && !(vs.ok.blockedStations?.length) && !(vs.ok.legacyStations?.length);
+    }, "Core5 vault.state reaches unlocked after S2 sync replay", 15_000, 100);
+    await core5.stop();
+    core5 = null;
+    assert.ok(!readHeld(dirB, WS)?.resetPending?.[SUB], "resetPending must be cleared after both S1 and S2 confirm");
+  } finally {
+    await coreA?.stop();
+    await core1?.stop();
+    await core2?.stop();
+    await core3?.stop();
+    await core4?.stop();
+    await core5?.stop();
+    await proxyA?.close();
+    await proxyB1?.close();
+    await proxyB2?.close();
+    await st1.close();
+    await st2.close();
+    fs.rmSync(dirA, { recursive: true, force: true });
+    fs.rmSync(dirB, { recursive: true, force: true });
   }
 });

@@ -1,10 +1,12 @@
 // An individual message as shown, kept on its subscribed page (views.ts shownMessage).
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 struct ShownMessage {
   source : base_codec::Json
   text : String
+  origin : String
   local_agent : Bool
   legacy_sender : Option[String]
   lang : String
@@ -17,13 +19,27 @@ struct ShownMessage {
   // whether its tree was drawn of an older reading (`markdown.ts` `isProvisionalMarkdown`), asked for again till its
   // own is read anew; one read as words are read now stands while its words do (it never changes)
   md_provisional : Bool
-  value : base_codec::Json
+  value : core_bus::TypedChatMessage
 }
 
 /// The same message with its tree drawn (`project_chat`'s `md_later`).
-fn ShownMessage::drawn(self : ShownMessage, md_provisional : Bool, value : base_codec::Json) -> ShownMessage {
-  ShownMessage::{ source: self.source, text: self.text, local_agent: self.local_agent, legacy_sender: self.legacy_sender, lang: self.lang, offset: self.offset, ago: self.ago,
-    mine: self.mine, waiting: self.waiting, outgoing: self.outgoing, agent: self.agent, md_provisional, value }
+fn ShownMessage::drawn(self : ShownMessage, md_provisional : Bool, value : core_bus::TypedChatMessage) -> ShownMessage {
+  ShownMessage::{
+    source: self.source,
+    text: self.text,
+    origin: self.origin,
+    local_agent: self.local_agent,
+    legacy_sender: self.legacy_sender,
+    lang: self.lang,
+    offset: self.offset,
+    ago: self.ago,
+    mine: self.mine,
+    waiting: self.waiting,
+    outgoing: self.outgoing,
+    agent: self.agent,
+    md_provisional,
+    value,
+  }
 }
 
 struct EditedMessage {
@@ -45,9 +61,9 @@ fn merge_edits(entry : base_codec::Json, edits : Array[base_codec::Json], old : 
   let mut text = j_str(entry, "text")
   for e in edits {
     let words = j_opt_str_any(e, "text")
-    match base_codec::json_get(e,"card") {
+    match base_codec::json_get(e, "card") {
       Some(base_codec::Json::Obj(card)) => {
-        base_codec::json_obj_set(fields,"card",base_codec::json_obj(card))
+        base_codec::json_obj_set(fields, "card", base_codec::json_obj(card))
         if words.unwrap_or("") == text { continue }
       }
       _ => ()
@@ -55,13 +71,13 @@ fn merge_edits(entry : base_codec::Json, edits : Array[base_codec::Json], old : 
     match words {
       Some(next) => {
         if next != text {
-          base_codec::json_obj_set(fields,"editedAt",base_codec::json_get(e,"at").unwrap_or(base_codec::json_null()))
-          base_codec::json_obj_set(fields,"noticeCode",base_codec::json_get(e,"noticeCode").unwrap_or(base_codec::json_null()))
+          base_codec::json_obj_set(fields, "editedAt", base_codec::json_get(e, "at").unwrap_or(base_codec::json_null()))
+          base_codec::json_obj_set(fields, "noticeCode", base_codec::json_get(e, "noticeCode").unwrap_or(base_codec::json_null()))
           text = next
         }
-        base_codec::json_obj_set(fields,"text",base_codec::json_str(next))
-        for k in ["quotes","attachments"] {
-          base_codec::json_obj_set(fields,k,base_codec::json_get(e,k).unwrap_or(base_codec::json_arr([])))
+        base_codec::json_obj_set(fields, "text", base_codec::json_str(next))
+        for k in ["quotes", "attachments"] {
+          base_codec::json_obj_set(fields, k, base_codec::json_get(e, k).unwrap_or(base_codec::json_arr([])))
         }
       }
       None => ()
@@ -71,22 +87,17 @@ fn merge_edits(entry : base_codec::Json, edits : Array[base_codec::Json], old : 
 }
 
 pub struct ChatMessages {
-  mut edits : Map[Int,EditedMessage]
+  mut edits : Map[Int, EditedMessage]
   mut items : Map[Int, ShownMessage]
   delivered : Map[Int, String]
   mut delivery_slot : Int
   delivery_order : Array[Int]
   pub mut made : Int
-  /// When each message's words of time were made, of what (`output.ts`: a keyed item made again only as it changes or
-  /// its minute moves on, `#made` reading the clock it was made for): by its seq, as last made.
   mut times : Map[Int, MessageMade]
-  /// When each thing its agents said elsewhere had its words of time made, by what it is (as a message's).
   mut elsewhere_times : Map[String, Int64]
 }
 
-/// A message's words of time as made: of what (`source`), for what clock (`at`, its offset and language).
 struct MessageMade {
-  // Only versions asked for on this page, for the lifetime of the same merged entry.
   mut versions : Option[Map[Int, String]]
   source : base_codec::Json
   at : Int64
@@ -98,9 +109,6 @@ pub fn ChatMessages::new() -> ChatMessages {
   ChatMessages::{ edits: Map::new(), items: Map::new(), delivered: Map::new(), delivery_slot: 0, delivery_order: [], made: 0, times: Map::new(), elsewhere_times: Map::new() }
 }
 
-/// When message `seq` (`source`) has its words of time made, asked at `now` (`output.ts` `#made`: an item kept while it
-/// is the same, made again of the clock as its minute moves on): the moment they were made in this minute where it is
-/// the same, else `now`; kept in `next` (what is kept once the page is made).
 fn message_made_at(memo : Option[ChatMessages], next : Map[Int, MessageMade], seq : Int, source : base_codec::Json, now : Int64, offset : Int, lang : String) -> Int64 {
   let mut versions : Option[Map[Int, String]] = None
   let at = match memo {
@@ -117,138 +125,136 @@ fn message_made_at(memo : Option[ChatMessages], next : Map[Int, MessageMade], se
   at
 }
 
-fn sanitize_attachment(att : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = [
-    ("name", base_codec::json_str(j_str(att, "name"))),
-    ("path", base_codec::json_str(j_str(att, "path"))),
-    ("size", base_codec::json_int64(match j_opt_int64(att, "size") { Some(v) => v; None => 0.to_int64() })),
-  ]
-  push_opt_int64(out, "width", j_opt_int64(att, "width"))
-  push_opt_int64(out, "height", j_opt_int64(att, "height"))
-  push_opt_str(out, "thumbhash", j_opt_str(att, "thumbhash"))
-  push_opt_str(out, "token", j_opt_str(att, "token"))
-  push_opt_int64(out, "duration", j_opt_int64(att, "duration"))
-  push_opt_int64(out, "frames", j_opt_int64(att, "frames"))
-  push_opt_str(out, "owner", j_opt_str(att, "owner"))
-  push_opt_str(out, "upload", j_opt_str(att, "upload"))
-  push_opt_bool(out, "held", j_opt_bool(att, "held"))
-  base_codec::json_obj(out)
-}
-
-fn sanitize_attachments(raw : base_codec::Json) -> Array[base_codec::Json] {
-  sanitize_message_files(j_arr(raw, "attachments"))
-}
-
-fn sanitize_message_files(xs : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<xs.length() {
-    out.push(sanitize_attachment(xs[i]))
+fn sanitize_message_files_typed(xs : Array[base_codec::Json], drop_inline_agy : Bool = false) -> Array[core_bus::TypedChatAttachment] {
+  let out : Array[core_bus::TypedChatAttachment] = []
+  for x in xs {
+    if drop_inline_agy && is_agy_file_input_name(j_str(x, "name")) { continue }
+    out.push(tv_attachment(x))
   }
   out
 }
 
-/// A message not gone yet as a chat's page draws it (`Outgoing`): its id (`ck` where it has none), words, files without
-/// their bytes, quotes, state and times in words.
-pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_offset_min : Int, lang : String, origin~ : String = "") -> base_codec::Json {
-  let ob_id = match j_opt_str(item, "id") {
-    Some(s) => s
-    None => ck
-  }
-  let ob_at = match j_opt_int64(item, "createdAt") { Some(v) => v; None => now_ms }
+/// A message not gone yet as a chat's page draws it (`Outgoing`).
+pub fn outgoing_shown(item : base_codec::Json, ck : String, now_ms : Int64, utc_offset_min : Int, lang : String, origin~ : String = "") -> core_bus::TypedOutgoing {
+  let ob_id = j_opt_str(item, "id").unwrap_or(ck)
+  let ob_at = tv_i64(item, "createdAt").unwrap_or(now_ms)
   let words = j_str(item, "text")
   let state = j_opt_str(item, "state").unwrap_or("sending")
-  let attachments = outgoing_files_shown(item, sanitize_attachments(item))
-  let ob_fields : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(ob_id)),
-    ("text", base_codec::json_str(words)),
-    ("quotes", base_codec::json_arr(j_arr(item, "quotes"))),
-    ("createdAt", base_codec::json_int64(ob_at)),
-    ("state", base_codec::json_str(state)),
-    (
-      "time",
-      base_codec::json_obj([
-        (
-          "createdAt",
-          base_codec::json_obj([
-            ("ago", base_codec::json_str(format_relative_time(ob_at, now_ms, utc_offset_min, lang))),
-            ("full", base_codec::json_str(format_absolute_time(ob_at, utc_offset_min))),
-          ]),
-        ),
-      ]),
-    ),
-  ]
-  if words != "" {
-    ob_fields.push(("words", drawn_words(words_units(words), false, origin~)))
+  let inline = j_opt_str(item, "inlineUpload")
+  let attachments = sanitize_message_files_typed(j_arr(item, "attachments"), drop_inline_agy=inline.is_some())
+  let words_md = if words != "" {
+    Some(core_bus::TypedMd::{ raw: base_codec::json_stringify(drawn_words(words_units(words), false, origin~)) })
+  } else {
+    None
   }
-  // (a failure kept as its station's code, `errorCode`, is said in the language now in place of the words it was kept with,
-  // and the code is not part of what is shown: `notice-code.ts` `errorSaid`)
   let error = match base_codec::json_get(item, "errorCode") {
     Some(coded) => match code_words(coded, lang, origin) {
       Some(w) => Some(w)
       None => j_opt_str(item, "error")
     }
-    _ => j_opt_str(item, "error")
+    None => j_opt_str(item, "error")
   }
-  push_opt_str(ob_fields, "error", error)
-  push_opt_int64(ob_fields, "seq", j_opt_int64(item, "seq"))
-  push_opt_bool(ob_fields, "final", j_opt_bool(item, "final"))
-  let cards : Array[base_codec::Json] = []
-  let inline = j_opt_str(item, "inlineUpload")
+  let cards : Array[core_bus::TypedComposerFile] = []
   let mut count = 0
   let mut size = 0.0
   let mut sent = 0.0
   let mut all_told = true
   for upload in j_arr(item, "uploads") {
-    let key = j_opt_str(upload, "id")
-    let name = j_opt_str(upload, "name")
-    match (key, name) {
+    match (j_opt_str(upload, "id"), j_opt_str(upload, "name")) {
       (Some(id), Some(label)) if Some(id) != inline => {
         count += 1
-        let bytes = j_opt_int64(upload, "size").unwrap_or(0L)
+        let bytes = tv_i64(upload, "size").unwrap_or(0L)
         size += bytes.to_double()
-        match j_opt_int64(upload, "sent") {
+        match tv_i64(upload, "sent") {
           Some(at) if at >= 0L => sent += at.to_double()
           _ => all_told = false
         }
-        let fields = [("name", base_codec::json_str(label)), ("size", base_codec::json_int64(bytes))]
-        let width = j_opt_int64(upload, "width")
-        let height = j_opt_int64(upload, "height")
+        let width = tv_i64(upload, "width")
+        let height = tv_i64(upload, "height")
         if is_image_name(label) || is_video_name(label) {
-          fields.push(("path", base_codec::json_str("upload:" + id)))
-          fields.push(("upload", base_codec::json_str(id)))
-          if width.unwrap_or(0L) > 0L && height.unwrap_or(0L) > 0L {
-            push_opt_int64(fields, "width", width)
-            push_opt_int64(fields, "height", height)
-          }
-          attachments.push(base_codec::json_obj(fields))
-        } else {
-          fields.push(("id", base_codec::json_str(id)))
-          push_opt_int64(fields, "sent", j_opt_int64(upload, "sent"))
-          push_opt_str(fields, "error", j_opt_str(upload, "error"))
-          push_opt_bool(fields, "waits", j_opt_bool(upload, "waits"))
-          if state == "sending" { cards.push(base_codec::json_obj(fields)) }
+          let keep_dim = width.unwrap_or(0L) > 0L && height.unwrap_or(0L) > 0L
+          attachments.push(core_bus::TypedChatAttachment::{
+            name: label,
+            path: "upload:" + id,
+            size: bytes,
+            width: if keep_dim { width } else { None },
+            height: if keep_dim { height } else { None },
+            thumbhash: None,
+            duration: None,
+            frames: None,
+            owner: None,
+            upload: Some(id),
+            sub: None,
+            unsigned: None,
+            join: None,
+            old_station: None,
+            held: None,
+            pv: None,
+          })
+        } else if state == "sending" {
+          cards.push(core_bus::TypedComposerFile::{
+            id,
+            name: label,
+            size: bytes,
+            sent: tv_i64(upload, "sent"),
+            width: None,
+            height: None,
+            done: None,
+            error: j_opt_str(upload, "error"),
+            retryable: None,
+            waits: tv_bool(upload, "waits"),
+            pasted: None,
+            file_ref: None,
+            link: None,
+          })
         }
       }
       _ => ()
     }
   }
-  let wait = j_opt_str(item, "waits")
-  match wait {
-    Some(words) => ob_fields.push(("waits", base_codec::json_str(words)))
+  let mut progress : Option[Double] = None
+  let waits = match j_opt_str(item, "waits") {
+    Some(w) => Some(w)
     None if state == "sending" && count > 0 => {
-      let words = if all_told && size > 0.0 {
-        let progress = if sent >= size { 1.0 } else { sent / size }
-        ob_fields.push(("progress", base_codec::json_num(progress)))
-        if progress >= 1.0 { i18n::tr(lang, "common.uploadConfirming") }
-        else { i18n::tr(lang, "core-views.outbox.uploading", args=[("percent", (progress * 100.0).floor().to_int().to_string())]) }
-      } else { i18n::tr(lang, "common.uploading") }
-      ob_fields.push(("waits", base_codec::json_str(words)))
+      if all_told && size > 0.0 {
+        let p = if sent >= size { 1.0 } else { sent / size }
+        if p == p && p - p == 0.0 {
+          progress = Some(p)
+          if p >= 1.0 { Some(i18n::tr(lang, "common.uploadConfirming")) }
+          else { Some(i18n::tr(lang, "core-views.outbox.uploading", args=[("percent", (p * 100.0).floor().to_int().to_string())])) }
+        } else {
+          Some(i18n::tr(lang, "common.uploading"))
+        }
+      } else {
+        Some(i18n::tr(lang, "common.uploading"))
+      }
     }
-    None => ()
+    None => None
   }
-  if cards.length() > 0 { ob_fields.push(("uploads", base_codec::json_arr(cards))) }
-  ob_fields.push(("attachments", base_codec::json_arr(attachments)))
-  base_codec::json_obj(ob_fields)
+  core_bus::TypedOutgoing::{
+    uploads: if cards.length() > 0 { Some(core_bus::Rows::of(cards)) } else { None },
+    id: ob_id,
+    text: words,
+    words: words_md,
+    attachments: core_bus::Rows::of(attachments),
+    quotes: tv_quotes(j_arr(item, "quotes")),
+    created_at: ob_at,
+    state,
+    error,
+    final_failed: tv_bool(item, "final"),
+    seq: tv_i64(item, "seq"),
+    time: Some(tv_said_at_one(
+      "createdAt",
+      format_relative_time(ob_at, now_ms, utc_offset_min, lang),
+      format_absolute_time(ob_at, utc_offset_min),
+    )),
+    followed: None,
+    joined: None,
+    waits,
+    held: None,
+    unsure: None,
+    progress,
+  }
 }
 
 fn ChatMessages::remember(self : ChatMessages, seq : Int, ck : String) -> Unit {
@@ -256,71 +262,30 @@ fn ChatMessages::remember(self : ChatMessages, seq : Int, ck : String) -> Unit {
   if self.delivery_order.length() == 512 {
     self.delivered.remove(self.delivery_order[self.delivery_slot])
     self.delivery_order[self.delivery_slot] = seq
-    self.delivery_slot = (self.delivery_slot+1) % 512
+    self.delivery_slot = (self.delivery_slot + 1) % 512
   } else { self.delivery_order.push(seq) }
   self.delivered.set(seq, ck)
 }
 
 /// Apply `compact` chat projection matching `client/core-ts/src/output.ts compactChat`:
-/// Clear `agents[].jobs` and keep the job marker when the input is already compact.
-pub fn compact_chat_json(value : base_codec::Json) -> base_codec::Json {
-  match value {
-    base_codec::Json::Obj(fields) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<fields.length() {
-        let (k, v) = fields[i]
-        if k == "agents" {
-          match v {
-            base_codec::Json::Arr(agents) => {
-              let next_agents : Array[base_codec::Json] = []
-              for ai in 0..<agents.length() {
-                match agents[ai] {
-                  base_codec::Json::Obj(af) => {
-                    let next_af : Array[(String, base_codec::Json)] = []
-                    let mut had_jobs_arr = false
-                    let mut has_jobs = false
-                    let had_jobs = base_codec::json_get(agents[ai], "hasJobs") is Some(base_codec::Json::Bool(true))
-                    for fi in 0..<af.length() {
-                      let (ak, av) = af[fi]
-                      if ak == "jobs" {
-                        match av {
-                          base_codec::Json::Arr(js) => {
-                            had_jobs_arr = true
-                            has_jobs = js.length() > 0
-                            next_af.push(("jobs", base_codec::json_arr([])))
-                          }
-                          _ => next_af.push((ak, av))
-                        }
-                      } else if ak != "hasJobs" {
-                        next_af.push((ak, av))
-                      }
-                    }
-                    // Preserve the visibility bit when compact output is decorated again with an empty jobs array.
-                    if had_jobs_arr {
-                      next_af.push(("hasJobs", base_codec::json_bool(has_jobs || had_jobs)))
-                    } else {
-                      match base_codec::json_obj_get(af, "hasJobs") {
-                        Some(hv) => next_af.push(("hasJobs", hv))
-                        None => ()
-                      }
-                    }
-                    next_agents.push(base_codec::json_obj(next_af))
-                  }
-                  other => next_agents.push(other)
-                }
-              }
-              out.push((k, base_codec::json_arr(next_agents)))
-            }
-            _ => out.push((k, v))
-          }
-        } else {
-          out.push((k, v))
-        }
-      }
-      base_codec::json_obj(out)
+/// clear `agents[].jobs` and preserve `hasJobs`.
+pub fn compact_chat_view(v : core_bus::TypedChatView) -> core_bus::TypedChatView {
+  let mut changed = false
+  let agents : Array[core_bus::TypedChatAgent] = []
+  for a in v.agents.items {
+    let had = a.has_jobs == Some(true)
+    if a.jobs.items.length() > 0 || a.has_jobs != Some(had) {
+      changed = true
+      agents.push(core_bus::TypedChatAgent::{
+        ..a,
+        jobs: core_bus::Rows::of([]),
+        has_jobs: Some(a.jobs.items.length() > 0 || had),
+      })
+    } else {
+      agents.push(a)
     }
-    _ => value
   }
+  if changed { core_bus::TypedChatView::{ ..v, agents: core_bus::Rows::of(agents) } } else { v }
 }
 
 /// Only the chat page asks, for a name placed beside quotes. Read the merged entry already kept for this
@@ -343,7 +308,6 @@ pub fn ChatMessages::preview_file(self : ChatMessages, seq : Int, name : String)
   None
 }
 
-/// Walk backwards so the first value wins even if it has the wrong type.
 struct EntryFields {
   kind : String
   letter : Bool

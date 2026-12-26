@@ -22,6 +22,7 @@ Standalone manual deployment kit for the `monoid-link-server` Cloudflare Worker 
 - **`MONOID_LINK_DEPLOY_KEY`** (repository-level secret on `AFK-surf/monoid`, **not** inside `environment: production`): read-only SSH deploy key for `AFK-surf/monoid-link`.
 - **`MONOID_LINK_BUNDLE_KEY`** (repository-level secret on `AFK-surf/monoid`, **not** inside `environment: production`): symmetric passphrase used by `cloud/monoid-link/bundle_crypto.py` only in the encrypt and decrypt steps so Actions artifacts never carry plaintext code.
 - **`MONOID_CLOUDFLARE_API_TOKEN`** (existing `production` environment secret on `AFK-surf/monoid`): kept in place, never copied elsewhere.
+- **`MONOID_LINK_WEB_CLOUDFLARE_API_TOKEN`** (`production` environment secret on `AFK-surf/monoid`): a Cloudflare token of its own for the page at `https://monoid.link` (Workers Scripts and Routes, DNS of that zone). Only `deploy-link-web.yml` reads it.
 
 ## Bundle Contract (`workers/server/dist-bundle/`)
 
@@ -49,6 +50,28 @@ Local dry-run verification:
 ```bash
 python3 cloud/monoid-link/deploy.py --bundle-dir <path-to-dist-bundle> --dry-run
 ```
+
+## The Page at `https://monoid.link` (`.github/workflows/deploy-link-web.yml`)
+
+The Worker `monoid-link-web`: the page people chat on without an account. It holds their keys, so what is served has to be what was built from the public source, and nothing else. Started by hand on `main`, in three steps:
+
+1. A dry run (the default). It builds a commit that is on `origin/main` of `AFK-surf/monoid-link-client`, and uploads the bundle.
+   ```bash
+   gh workflow run deploy-link-web.yml --ref main -f commit_sha=<40-char-sha>
+   ```
+2. Try the bundle of that run, and take the SHA-256 of its manifest. What you tried is what goes out.
+   ```bash
+   gh run download <run> -n monoid-link-web -D tried && sha256sum tried/manifest.json
+   ```
+3. Deploy it. The page is built once more, and a build that differs from the one that was tried stops there.
+   ```bash
+   gh workflow run deploy-link-web.yml --ref main -f commit_sha=<the-same-sha> -f dry_run=false -f manifest_sha256=<64-hex>
+   ```
+
+- **The source chooses no Worker, host, binding or log.** `web_deploy.py` writes the Wrangler config, and the build stops when the source's own config (which its tests run with) says something else. The same goes for the headers that keep other code out of the page. A change there is a change here first.
+- **`deploy`** has the token and runs nothing of the source. It takes only the files that the manifest names, and nothing from the Actions cache, which `build` could write to. In a dry run it does the same without the token, and deploys nothing.
+- **After a deployment** every file is read back and compared byte for byte, with those headers. Cloudflare can rewrite a page of a zone (analytics, email protection, minifying): the run fails if it does, and the new version is online all the same. Turn that off for the zone, never loosen the check.
+- **To go back**, do step 3 for the commit from before. Its SHA-256 is in the summary of the run that deployed it. No data is lost by that: chats are in the visitors' browsers and on `monoid-link-server`.
 
 ## Command Line Release (`.github/workflows/release-link-cli.yml`)
 

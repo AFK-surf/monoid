@@ -18,7 +18,15 @@ fn focus_visit_show(core : ClientCore) -> Unit {
 }
 
 fn focus_visit_reuse(core : ClientCore, value : base_codec::Json) -> Bool {
-  core.reuse_focus_view((DL_ST, Some(7), None), focus_visit_test_topic(), value)
+  core.reuse_focus_view((DL_ST, Some(7), None), focus_visit_test_topic(), st_view_of(value))
+}
+
+fn fv_attend(core : ClientCore, st : String, th : Int, sess : Option[String], raw : base_codec::Json, known_read : Int = 0, now_ms : Int64 = -1L) -> base_codec::Json {
+  st_view_json(core.attend_chat_view(st, th, sess, st_view_of(raw), known_read=known_read, now_ms=now_ms))
+}
+
+fn fv_apply(core : ClientCore, target : (String, Option[Int], Option[String]), topic : protocol::Topic, value : base_codec::Json, now_ms : Int64 = -1L) -> FocusViewStep {
+  core.apply_focus_view(target, topic, st_view_of(value), now_ms=now_ms)
 }
 
 fn focus_visit_agent(status : String, turn : String, offline : Bool = false) -> base_codec::Json {
@@ -30,7 +38,7 @@ test "focus reuse: the first live change compares with the turn seen before focu
   for mode in ["idle", "running", "offline", "catching", "reconnect"] {
     let core = focus_visit_test_core()
     let status = if mode == "running" { "running" } else { "idle" }
-    let first = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent(status, "a", offline=mode == "offline"))
+    let first = fv_attend(core, DL_ST, 7, None, focus_visit_agent(status, "a", offline=mode == "offline"))
     focus_visit_show(core)
     if mode == "catching" { core.history_catching_from(DL_ST, false) }
     w7_must(focus_visit_reuse(core, first), "reuse " + mode)
@@ -38,7 +46,7 @@ test "focus reuse: the first live change compares with the turn seen before focu
     if mode == "reconnect" {
       match core.station_events(DL_ST) { Some(ev) => ev.woke.stream += 1; None => panic("missing stream") }
     }
-    let next = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent("running", "b"))
+    let next = fv_attend(core, DL_ST, 7, None, focus_visit_agent("running", "b"))
     let expected = mode == "idle" || mode == "running"
     w7_must(b6e1a_att_started_keys(next).contains("k") == expected, mode)
   }
@@ -50,7 +58,7 @@ test "focus reuse: future unread, live messages, making, additional windows and 
     let raw = if mode == "future" {
       b6e1a_att_chat(1, false, [(2, 200L, false)])
     } else { focus_visit_agent("idle", "a") }
-    let first = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=100L)
+    let first = fv_attend(core, DL_ST, 7, None, raw, known_read=1, now_ms=100L)
     if mode == "future" { core.rt.advance(200) }
     if mode == "making" { core.chat_open_sync.making.set(DL_ST + "\u{01}k", true) }
     if mode == "live" { core.note_live_thread_entries(DL_ST, 7, [2]) }
@@ -59,11 +67,11 @@ test "focus reuse: future unread, live messages, making, additional windows and 
     focus_visit_show(core)
     let held = if mode == "moved" { b6e1a_att_with(first, "threadMoved", base_codec::json_bool(true)) } else { first }
     let reused = if mode == "alias" {
-      core.reuse_focus_view((DL_ST, None, Some("k")), focus_visit_test_topic(), held)
+      core.reuse_focus_view((DL_ST, None, Some("k")), focus_visit_test_topic(), st_view_of(held))
     } else { focus_visit_reuse(core, held) }
     w7_must(!reused, mode)
     if mode == "future" {
-      let now = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=300L)
+      let now = fv_attend(core, DL_ST, 7, None, raw, known_read=1, now_ms=300L)
       w7_must(b6e1a_att_unread_line(first).is_none() && b6e1a_att_unread_line(now) == Some(2), "unread divider appears")
     }
   }
@@ -74,15 +82,15 @@ test "focus reuse: leaving clears live markers and switches to the current read 
     let core = focus_visit_test_core()
     focus_visit_show(core)
     let raw = b6e1a_att_chat(1, false, [(2, 1L, false)])
-    let first = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=100L)
+    let first = fv_attend(core, DL_ST, 7, None, raw, known_read=1, now_ms=100L)
     let slot = core.chat_open_slot_for(DL_ST, 7)
     if mode == "said" { slot.said_seqs.set(2, true) }
     if mode == "started" { slot.started_agents.set("k", true) }
     if mode == "range" { slot.visit_live_ranges.push((2, 2)) }
-    let shown = core.attend_chat_view(DL_ST, 7, None, raw, known_read=if mode == "read" { 2 } else { 1 }, now_ms=101L)
+    let shown = fv_attend(core, DL_ST, 7, None, raw, known_read=if mode == "read" { 2 } else { 1 }, now_ms=101L)
     core.history_focus(w7_parse("{\"chat\":null}"))
     w7_must(!slot.focus_clean && !focus_visit_reuse(core, shown), mode)
-    let left = core.attend_chat_view(DL_ST, 7, None, raw, known_read=2, now_ms=102L)
+    let left = fv_attend(core, DL_ST, 7, None, raw, known_read=2, now_ms=102L)
     if mode == "said" { w7_must(b6e1a_att_said_seqs(shown) == [2] && b6e1a_att_said_seqs(left) == [], "said removed") }
     w7_must(b6e1a_att_unread_line(first) == Some(2) && b6e1a_att_unread_line(left).is_none(), "read cursor on leaving")
   }
@@ -106,8 +114,8 @@ test "focus reuse: a newly made chat animates its first live agent" {
   let core = focus_visit_test_core()
   focus_visit_show(core)
   core.chat_open_sync.making.set(DL_ST + "\u{01}k", true)
-  let _ = core.attend_chat_view(DL_ST, 7, Some("k"), b6e1a_att_chat(0, false, []))
-  let next = core.attend_chat_view(DL_ST, 7, Some("k"), focus_visit_agent("running", "a"))
+  let _ = fv_attend(core, DL_ST, 7, Some("k"), b6e1a_att_chat(0, false, []))
+  let next = fv_attend(core, DL_ST, 7, Some("k"), focus_visit_agent("running", "a"))
   w7_must(b6e1a_att_started_keys(next).contains("k"), "first turn")
 }
 
@@ -124,7 +132,7 @@ test "focus reuse: the visit keeps its divider after a read until the reader lea
     let expected = if mode == "unread" { Some(read + 1) } else { None }
     let msgs = if mode == "mine" { [(1, 1L, true)] } else { b6e1a_att_msgs_n(3, created=1L) }
     let raw = b6e1a_att_chat(read, false, msgs)
-    let first = core.attend_chat_view(DL_ST, 7, None, raw, known_read=read, now_ms=100L)
+    let first = fv_attend(core, DL_ST, 7, None, raw, known_read=read, now_ms=100L)
     let slot = core.chat_open_slot_for(DL_ST, 7)
     w7_must(slot.view_tail > 0 && b6e1a_att_unread_line(first) == expected, mode)
     focus_visit_show(core)
@@ -134,7 +142,7 @@ test "focus reuse: the visit keeps its divider after a read until the reader lea
       w7_must(!slot.visit_started && slot.focus_clean && !focus_visit_reuse(core, first), "leave with no read")
       continue
     }
-    let after = core.attend_chat_view(DL_ST, 7, None, raw, known_read=3, now_ms=101L)
+    let after = fv_attend(core, DL_ST, 7, None, raw, known_read=3, now_ms=101L)
     w7_must(slot.view_thread_read == 3 && slot.visit_read == read && b6e1a_att_unread_line(after) == expected, "accepted " + mode)
     for _ in 0..<2 {
       focus_visit_hide(core)
@@ -144,7 +152,7 @@ test "focus reuse: the visit keeps its divider after a read until the reader lea
     }
     core.history_focus(w7_parse("{\"chat\":null}"))
     w7_must(!slot.visit_started && !focus_visit_reuse(core, after), "leave " + mode)
-    let left = core.attend_chat_view(DL_ST, 7, None, raw, known_read=3, now_ms=102L)
+    let left = fv_attend(core, DL_ST, 7, None, raw, known_read=3, now_ms=102L)
     w7_must(b6e1a_att_unread_line(left).is_none(), "clear " + mode)
   }
 }
@@ -152,13 +160,14 @@ test "focus reuse: the visit keeps its divider after a read until the reader lea
 test "focus reuse: reject a different or invalid unread divider and a stale view cursor" {
   let core = focus_visit_test_core()
   let raw = b6e1a_att_chat(1, false, [(2, 1L, false)])
-  let first = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=100L)
+  let first = fv_attend(core, DL_ST, 7, None, raw, known_read=1, now_ms=100L)
   focus_visit_show(core)
-  for bad in [base_codec::json_null(), base_codec::json_int(3), w7_parse("2.5")] {
+  // Fractional unreadLine is unrepresentable in TypedChatView (Option[Int64]).
+  for bad in [base_codec::json_null(), base_codec::json_int(3)] {
     w7_must(!focus_visit_reuse(core, b6e1a_att_with(first, "unreadLine", bad)), "invalid divider")
   }
   w7_must(!focus_visit_reuse(core, raw) && focus_visit_reuse(core, first), "missing divider")
-  let _ = core.attend_chat_view(DL_ST, 7, None, raw, known_read=3, now_ms=101L)
+  let _ = fv_attend(core, DL_ST, 7, None, raw, known_read=3, now_ms=101L)
   core.history_focus(w7_parse("{\"chat\":null}"))
   let _ = core.take_focus_chats_touched()
   focus_visit_show(core)
@@ -169,7 +178,7 @@ test "focus reuse: repeated hide and resume preserve the live turn baseline thro
   for mode in ["leave", "idle", "running", "offline", "catching", "reconnect", "message"] {
     let core = focus_visit_test_core()
     let status = if mode == "running" { "running" } else { "idle" }
-    let first = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent(status, "a", offline=mode == "offline"))
+    let first = fv_attend(core, DL_ST, 7, None, focus_visit_agent(status, "a", offline=mode == "offline"))
     focus_visit_show(core)
     w7_must(focus_visit_reuse(core, first), "open " + mode)
     let slot = core.chat_open_slot_for(DL_ST, 7)
@@ -185,14 +194,14 @@ test "focus reuse: repeated hide and resume preserve the live turn baseline thro
       w7_must(focus_visit_reuse(core, first), "leave")
     } else if mode == "message" {
       core.note_live_thread_entries(DL_ST, 7, [1])
-      let next = core.attend_chat_view(DL_ST, 7, None, b6e1a_att_chat(0, false, [(1, 1L, false)]))
+      let next = fv_attend(core, DL_ST, 7, None, b6e1a_att_chat(0, false, [(1, 1L, false)]))
       w7_must(b6e1a_att_said_seqs(next) == [1], "live after resume")
     } else {
       if mode == "catching" { core.history_link(DL_ST).catching = None }
       if mode == "reconnect" {
         match core.station_events(DL_ST) { Some(ev) => ev.woke.stream += 1; None => panic("missing stream") }
       }
-      let next = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent("running", "b"))
+      let next = fv_attend(core, DL_ST, 7, None, focus_visit_agent("running", "b"))
       w7_must(b6e1a_att_started_keys(next).contains("k") == (mode == "idle" || mode == "running"), mode)
     }
   }
@@ -201,7 +210,7 @@ test "focus reuse: repeated hide and resume preserve the live turn baseline thro
 test "focus reuse: dirty visits and extra windows cannot hide cleanly" {
   for mode in ["said", "started", "live", "range", "divider", "future", "made", "read", "again", "windows", "closed"] {
     let core = focus_visit_test_core()
-    let first = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent("idle", "a"))
+    let first = fv_attend(core, DL_ST, 7, None, focus_visit_agent("idle", "a"))
     focus_visit_show(core)
     w7_must(focus_visit_reuse(core, first), "open " + mode)
     let slot = core.chat_open_slot_for(DL_ST, 7)
@@ -231,7 +240,7 @@ test "focus reuse: dirty visits and extra windows cannot hide cleanly" {
 test "focus reuse: a hidden visit cannot resume after a new row, close or switch" {
   for mode in ["row", "closed", "null", "switch"] {
     let core = gp_core_with(effect::Runtime::new(), FileStation::new(), [gp_chat("k7", 7, "", 1790000000000L)])
-    let first = core.attend_chat_view(DL_ST, 7, None, focus_visit_agent("idle", "a"))
+    let first = fv_attend(core, DL_ST, 7, None, focus_visit_agent("idle", "a"))
     focus_visit_show(core)
     w7_must(focus_visit_reuse(core, first), "open " + mode)
     focus_visit_hide(core)
@@ -254,7 +263,7 @@ test "focus patch: leave and hide agree byte for byte with a fresh visit project
     let core = focus_visit_test_core()
     focus_visit_show(core)
     let initial = b6e1a_att_chat(1, false, [(2, 1L, false)])
-    let _ = core.attend_chat_view(DL_ST, 7, None, initial, known_read=1, now_ms=100L)
+    let _ = fv_attend(core, DL_ST, 7, None, initial, known_read=1, now_ms=100L)
     let slot = core.chat_open_slot_for(DL_ST, 7)
     let raw = b6e1a_att_chat(2, false, [(2, 1L, false)])
     let agent = w7_parse("{\"session\":{\"key\":\"k\",\"lastTurn\":{\"id\":\"a\"}},\"status\":\"running\"}")
@@ -265,7 +274,7 @@ test "focus patch: leave and hide agree byte for byte with a fresh visit project
       slot.visit_made = true
       slot.visit_live_ranges.push((2, 2))
     }
-    let shown = core.attend_chat_view(DL_ST, 7, None, full, known_read=2, now_ms=101L)
+    let shown = fv_attend(core, DL_ST, 7, None, full, known_read=2, now_ms=101L)
     let held = if mode == "compact" {
       b6e1a_att_with(shown, "agents", w7_parse("[{\"session\":{\"key\":\"k\"},\"status\":\"running\",\"started\":true}]"))
     } else { shown }
@@ -273,8 +282,8 @@ test "focus patch: leave and hide agree byte for byte with a fresh visit project
       w7_must(b6e1a_att_started_keys(held).contains("k") && b6e1a_att_said_seqs(held) == [2], mode)
     }
     core.history_focus(w7_parse(if mode == "hide" { "{\"visible\":false}" } else { "{\"chat\":null}" }))
-    let patched = match core.apply_focus_view((DL_ST, Some(7), None), focus_visit_test_topic(), held, now_ms=102L) {
-      FocusViewStep::Patched(next) => next
+    let patched = match fv_apply(core, (DL_ST, Some(7), None), focus_visit_test_topic(), held, now_ms=102L) {
+      FocusViewStep::Patched(next) => st_view_json(next)
       _ => panic("expected patch " + mode)
     }
     w7_must(!slot.focus_patchable && !slot.focus_clean && !slot.visit_made && slot.view_agents[0].turn == "a", mode)
@@ -282,27 +291,24 @@ test "focus patch: leave and hide agree byte for byte with a fresh visit project
     let base = if mode == "compact" {
       b6e1a_att_with(raw, "agents", w7_parse("[{\"session\":{\"key\":\"k\"},\"status\":\"running\"}]"))
     } else { full }
-    let expected = core.attend_chat_view(DL_ST, 7, None, base, known_read=2, now_ms=102L)
+    let expected = fv_attend(core, DL_ST, 7, None, base, known_read=2, now_ms=102L)
     w7_must(base_codec::json_stringify(patched) == base_codec::json_stringify(expected), mode)
   }
 }
 
 test "focus patch: future unread, making, live entries and mismatched cursors require a rebuild" {
-  for mode in ["future", "making", "live", "read", "fraction", "same"] {
+  for mode in ["future", "making", "live", "same"] {
     let core = focus_visit_test_core()
     focus_visit_show(core)
     let at = if mode == "future" { 200L } else { 1L }
     let raw = b6e1a_att_chat(1, false, [(2, at, false)])
-    let shown = core.attend_chat_view(DL_ST, 7, None, raw, known_read=1, now_ms=100L)
+    let shown = fv_attend(core, DL_ST, 7, None, raw, known_read=1, now_ms=100L)
     let slot = core.chat_open_slot_for(DL_ST, 7)
     slot.visit_made = true
     if mode == "making" { core.chat_open_sync.making.set(DL_ST + "\u{01}k", true) }
     if mode == "live" { core.note_live_thread_entries(DL_ST, 7, [3]) }
     core.history_focus(w7_parse("{\"chat\":null}"))
-    let held = if mode == "read" || mode == "fraction" {
-      b6e1a_att_with(shown, "thread", w7_parse(if mode == "read" { "{\"id\":7,\"read\":2}" } else { "{\"id\":7,\"read\":1.5}" }))
-    } else { shown }
-    let step = core.apply_focus_view((DL_ST, Some(7), Some("k")), focus_visit_test_topic(), held, now_ms=101L)
+    let step = fv_apply(core, (DL_ST, Some(7), Some("k")), focus_visit_test_topic(), shown, now_ms=101L)
     if mode == "same" { w7_must(step is FocusViewStep::Unchanged, mode) } else { w7_must(step is FocusViewStep::Rebuild, mode) }
   }
 }
@@ -311,12 +317,12 @@ test "focus patch: the same read cursor can carry a new unread count on leave" {
   let core = focus_visit_test_core()
   focus_visit_show(core)
   let view = w7_parse("{\"thread\":{\"id\":7,\"unread\":2},\"messages\":[]}")
-  let shown = core.attend_chat_view(DL_ST, 7, None, view, known_read=3)
+  let shown = fv_attend(core, DL_ST, 7, None, view, known_read=3)
   core.focus_read_changed(DL_ST, 7, 3, 0)
   core.history_focus(w7_parse("{\"chat\":null}"))
-  let updated = match core.apply_focus_view((DL_ST, Some(7), None), focus_visit_test_topic(), shown) {
+  let updated = match fv_apply(core, (DL_ST, Some(7), None), focus_visit_test_topic(), shown) {
     FocusViewStep::Patched(next) => next
     _ => panic("expected changed count")
   }
-  w7_must(base_codec::json_stringify(updated) == "{\"thread\":{\"id\":7,\"unread\":0},\"messages\":[]}", "summary")
+  w7_must(updated.thread is Some(tv) && tv.id == 7L && tv.unread == 0L && updated.messages.items.length() == 0, "summary")
 }

@@ -318,42 +318,43 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
             at: String(n.at),
             ...(n.seq === undefined ? {} : { seq: String(n.seq) }),
           };
-    // A device signed in with several of the people named gets it once.
-    const devices = new Map<string, PushRegistration>();
-    // (signed in as two people named, one with monoid and one without: kept as the one without, who hears it only here)
-    const silenced = (device: PushRegistration) => n.kind !== "approve" && superseded(device);
+    // A device signed in with several of the people named gets it once: an eligible account's delivery is never
+    // overwritten by another account on the same device whose registration is superseded, muted, resting or quieted.
+    type Skip = "superseded" | "muted" | "resting" | "quieted";
+    const skipOf = (device: PushRegistration): Skip | null => {
+      // (still.fail's app of someone whose monoid is told: before what either shows is asked)
+      if (n.kind !== "approve" && superseded(device)) return "superseded";
+      // (a kind it does not show, or of a workspace it turned off, is not sent)
+      if (!shown(device.shows, n.kind, targets.workspace)) return "muted";
+      // (临时免打扰: nothing pushed till it ends; the station and the apps keep the notice all the same)
+      if (resting(device.shows, now)) return "resting";
+      // (the person is at a desktop or the web: heard there, not on this device too)
+      if (!opensProfiles && n.audience !== "managers" && quieted(device.shows, n.kind, groupTag, device.sub ? presence.get(device.sub) : undefined, device.sid)) {
+        return "quieted";
+      }
+      return null;
+    };
+    const devices = new Map<string, { device: PushRegistration; skip: Skip | null }>();
     const addDevice = (device: PushRegistration) => {
       const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
-      if (!devices.has(key) || !silenced(device)) devices.set(key, device);
+      const skip = skipOf(device);
+      const prev = devices.get(key);
+      if (!prev || (prev.skip !== null && (skip === null || (prev.skip === "superseded" && skip !== "superseded")))) {
+        devices.set(key, { device, skip });
+      }
     };
     if (n.audience === "managers") {
       for (const device of targets.managers ?? []) addDevice(device);
     } else {
       for (const email of n.to) for (const device of targets.devices[email.toLowerCase()] ?? []) addDevice(device);
     }
-    for (const device of devices.values()) {
-      // (still.fail's app of someone whose monoid is told: before what either shows is asked)
-      if (silenced(device)) {
-        skippedSuperseded++;
-        continue;
-      }
-      // (a kind it does not show, or of a workspace it turned off, is not sent)
-      if (!shown(device.shows, n.kind, targets.workspace)) {
-        skippedMuted++;
-        continue;
-      }
-      // (临时免打扰: nothing pushed till it ends; the station and the apps keep the notice all the same)
-      if (resting(device.shows, now)) {
-        skippedResting++;
-        continue;
-      }
-      // (the person is at a desktop or the web: heard there, not on this device too)
-      if (!opensProfiles && n.audience !== "managers" && quieted(device.shows, n.kind, groupTag, device.sub ? presence.get(device.sub) : undefined, device.sid)) {
-        skippedQuieted++;
-        continue;
-      }
+    for (const { device, skip } of devices.values()) {
+      if (skip === "superseded") skippedSuperseded++;
+      else if (skip === "muted") skippedMuted++;
+      else if (skip === "resting") skippedResting++;
+      else if (skip === "quieted") skippedQuieted++;
       // (made only for those pushed: a burst past MAX_PUSHES makes no more of them, as before)
-      sends.push({ device, said: () => withCode(payload(device.lang, device.shows), n, device) });
+      else sends.push({ device, said: () => withCode(payload(device.lang, device.shows), n, device) });
     }
   }
   // A chat read elsewhere: taken off each phone it was pushed to, silently (FCM data, APNs background); never a

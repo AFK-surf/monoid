@@ -880,6 +880,8 @@ fn execute_native_chat_handoff_with(
   let thread_j = match base_codec::json_parse(job.thread_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let out_path = handoff_out_path(job.data, job.key)
   let mut last_err = "all candidate stations refused native chat handoff"
+  let mut last_to = ""
+  let mut last_to_name = ""
   let place_req = handoff_request(job.key,job.here,job.reason,job.runtime,job.model,job.local.account,field(sess_j,"connect"),field(thread_j,"surface"),field(thread_j,"channel"),field(thread_j,"thread_ts"),speed=field(sess_j,"speed"))
   let excluded : Array[String] = []
   if cooldown_origin != "" && job.explicit_to == "" { excluded.push(cooldown_origin) }
@@ -913,6 +915,8 @@ fn execute_native_chat_handoff_with(
         pair
       }
     }
+    last_to = to_id
+    last_to_name = to_name
     if job.defer_transfer {
       return NativeChatHandoffOutcome::{..fail("",false),deferred:true,to:to_id,to_name,resolved_runtime:job.runtime,pending_reply:job.pending_reply}
     }
@@ -922,7 +926,7 @@ fn execute_native_chat_handoff_with(
         match on_stage { Some(cb) => cb("preparing", 0, 0, to_name); None => () }
         match handoff_chat_export_pages_ro_full(job.data,job.key,job.home_thread_id) {
           Ok(p) => { exported = Some(p); p }
-          Err(e) => return fail(e,false)
+          Err(e) => return NativeChatHandoffOutcome::{ ..fail(e,false), to: to_id, to_name }
         }
       }
     }
@@ -979,7 +983,7 @@ fn execute_native_chat_handoff_with(
         // Cancellation can arrive after the target already accepted `prepare`: keep `out_path` so recovery
         // sends `HANDOFF_ABORT`, and do not try other candidates.
         if host_runtime::cancelled(job.stop) {
-          return fail("native chat handoff to " + to_id + " cancelled: " + e, true)
+          return NativeChatHandoffOutcome::{ ..fail("native chat handoff to " + to_id + " cancelled: " + e, true), to: to_id, to_name }
         }
         if may_have_run_handoff_error(e) {
           let abort_ok = ask_fn(to_id, base_codec::json_obj([
@@ -987,7 +991,7 @@ fn execute_native_chat_handoff_with(
             ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(job.key)),
           ])).is_ok()
           if abort_ok { let _ = station_sys::unlink(out_path) }
-          return fail("native chat handoff to " + to_id + " uncertain: " + e, !abort_ok)
+          return NativeChatHandoffOutcome::{ ..fail("native chat handoff to " + to_id + " uncertain: " + e, !abort_ok), to: to_id, to_name }
         }
         let _ = station_sys::unlink(out_path)
         if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, e, true) }
@@ -1003,7 +1007,7 @@ fn execute_native_chat_handoff_with(
         ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(job.key)),
       ])).is_ok()
       if abort_ok { let _ = station_sys::unlink(out_path) }
-      return fail(last_err, !abort_ok)
+      return NativeChatHandoffOutcome::{ ..fail(last_err, !abort_ok), to: to_id, to_name }
     }
     write_out("staging", thread_b, target_link)
     let mut target_has_mentions = false
@@ -1042,7 +1046,7 @@ fn execute_native_chat_handoff_with(
     if rows_err != "" {
       last_err = rows_err
       if host_runtime::cancelled(job.stop) {
-        return fail("native chat row staging cancelled: " + rows_err, true)
+        return NativeChatHandoffOutcome::{ ..fail("native chat row staging cancelled: " + rows_err, true), to: to_id, to_name }
       }
       let abort_ok = ask_fn(to_id, base_codec::json_obj([
         ("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str(job.ws)),
@@ -1051,7 +1055,7 @@ fn execute_native_chat_handoff_with(
       if abort_ok { let _ = station_sys::unlink(out_path) }
       // Never blindly try C if rows failed on B without clean abort!
       if !abort_ok || may_have_run_handoff_error(rows_err) || job.reason == "manual" {
-        return fail("native chat row staging failed: " + rows_err, !abort_ok)
+        return NativeChatHandoffOutcome::{ ..fail("native chat row staging failed: " + rows_err, !abort_ok), to: to_id, to_name }
       }
       if policy_opt.is_some() { excluded.push(to_id); policy_left = connect_left_without(policy_left, job.ws, to_id, rows_err, false) }
       continue
@@ -1064,5 +1068,5 @@ fn execute_native_chat_handoff_with(
       subscription_only: job.subscription_only,
     }
   }
-  fail(last_err, false)
+  NativeChatHandoffOutcome::{ ..fail(last_err, false), to: last_to, to_name: last_to_name }
 }

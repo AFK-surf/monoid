@@ -2406,9 +2406,11 @@ export class AgySession extends AcpSession {
 
   /// Into the running turn: Antigravity CLI immediately resolves the superseded prompt and finishes on the new one.
   async steer(text: string) {
+    const cancelEpoch = this.steerCancelEpoch();
     if (!this.turn.closed && this.#skillsDir !== undefined) {
       await refreshAgySkillLinks(this.#cwd, this.#skillsDir).catch(() => {});
     }
+    if (this.steerCancelEpoch() !== cancelEpoch) return false;
     return this.promptTakeover(text);
   }
 

@@ -1,0 +1,227 @@
+// A person's message on the P2P link (`message_ways.pion`): on a standby within 3 s however slow its way is known to be,
+// on another way looked for where it has none, told once; any other request, and a long body, hedged as before.
+
+import "base_codec"
+import "effect"
+import "mesh"
+
+let MW_SLOW : String = "https://slow.example.test/"
+let MW_OTHER : String = "https://other.example.test/"
+let MW_PATH : String = "/admin/api/threads/1/messages"
+
+fn mw_standby(m : mesh::Mesh, link : mesh::Link) -> mesh::Link {
+  match m.standby(link) {
+    Some(l) => l
+    None => panic("message ways: a standby stands")
+  }
+}
+
+/// A link to a station that keeps a message's answer, beside its standby.
+fn mw_rig() -> (LfNet, MeshStationTransport, mesh::Mesh, mesh::Link) {
+  let (net, ctrl, m, link) = hd_fixture([MW_SLOW, MW_OTHER])
+  ctrl.said.hear([("stillfail-build", "0.1.18397")])
+  let _ = mw_standby(m, link)
+  (net, ctrl, m, link)
+}
+
+/// The same with no standby left, and its own look for ways not due for minutes.
+fn mw_alone() -> (LfNet, MeshStationTransport, mesh::Mesh, mesh::Link) {
+  let (net, ctrl, m, link) = mw_rig()
+  net.settle(ms=6000)
+  m.drop_way(LF_B, link=Some(mw_standby(m, link)), link_scope=LF_WS)
+  net.settle(ms=20)
+  hd_must(m.standby(link).is_none() && link.usable() && m.is_current(link), "its own way alone")
+  (net, ctrl, m, link)
+}
+
+/// Its way known to take 8 s and more.
+fn mw_slow(m : mesh::Mesh, link : mesh::Link) -> Unit {
+  for _ in 0..<6 { m.outran(link, 9000) }
+  hd_must(m.hedge_after(link) >= 8000, "expected to be slow: " + m.hedge_after(link).to_string())
+}
+
+fn mw_send(net : LfNet, ctrl : MeshStationTransport, out : Array[effect::Exit[HttpReply]]) -> Unit {
+  hd_request(net, ctrl, "POST", "/threads/1/messages", [("idempotency-key", "k-1")], out)
+}
+
+fn mw_asked(net : LfNet) -> Int { hd_asked(net, MW_PATH).length() }
+
+test "message ways: on a way that takes 8 s, a message is answered by a standby of 2 s within 5 s, told once" {
+  let (net, ctrl, m, link) = mw_rig()
+  mw_slow(m, link)
+  let out : Array[effect::Exit[HttpReply]] = []
+  let began = net.rt.now()
+  mw_send(net, ctrl, out)
+  net.settle(ms=2900)
+  let asks = hd_asked(net, MW_PATH)
+  hd_must(asks.length() == 2 && hd_conn(net, asks[0]) != hd_conn(net, asks[1]), "on the standby within 3 s: " + asks.length().to_string())
+  net.settle(ms=1900)
+  net.answer(asks[1], 200, "{\"ok\":1}")
+  net.settle(ms=50)
+  hd_must(out.length() == 1 && net.rt.now() - began <= 5000L, "answered within 5 s")
+  // (one message: one key, and the other way's stream let go of, whose late answer tells nothing)
+  hd_must(asks[0].head.contains("k-1") && asks[1].head.contains("k-1"), "under one key")
+  hd_must(net.ended.contains(asks[0].sid), "the slow one let go of")
+  net.settle(ms=3000)
+  net.answer(asks[0], 200, "{\"ok\":2}")
+  net.settle(ms=3000)
+  hd_must(out.length() == 1 && mw_asked(net) == 2, "told once, asked no more")
+  hd_close(net, ctrl)
+}
+
+test "message ways: with every way known to be slow, a message waits 3 s on its own and no longer" {
+  let (net, ctrl, m, link) = mw_rig()
+  mw_slow(m, link)
+  mw_slow(m, mw_standby(m, link))
+  hd_must(m.late_after(link) == mesh::late_most_ms, "3 s at most")
+  mw_send(net, ctrl, [])
+  net.settle(ms=2800)
+  hd_must(mw_asked(net) == 1, "not before")
+  net.settle(ms=200)
+  hd_must(mw_asked(net) == 2, "then on the standby")
+  hd_close(net, ctrl)
+}
+
+test "message ways: with no standby after 3 s another way is dialled, and the message goes on it" {
+  let (net, ctrl, _, _) = mw_alone()
+  let out : Array[effect::Exit[HttpReply]] = []
+  let dials = net.count("iroh.connect")
+  mw_send(net, ctrl, out)
+  net.settle(ms=2800)
+  hd_must(net.count("iroh.connect") == dials && mw_asked(net) == 1, "nothing dialled before 3 s")
+  net.settle(ms=1200)
+  let asks = hd_asked(net, MW_PATH)
+  hd_must(net.count("iroh.connect") > dials, "another way dialled")
+  hd_must(asks.length() == 2 && hd_conn(net, asks[0]) != hd_conn(net, asks[1]), "and asked there: " + asks.length().to_string())
+  net.answer(asks[1], 200, "{}")
+  net.settle()
+  hd_must(out.length() == 1, "answered")
+  hd_close(net, ctrl)
+}
+
+test "message ways: one answered or let go of before 3 s dials nothing, and leaves no watch behind" {
+  for cancelled in [false, true] {
+    let (net, ctrl, _, link) = mw_alone()
+    let streams = link.streams
+    let dials = net.count("iroh.connect")
+    let tr = ctrl.transport()
+    let fiber = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (tr.request_k)("POST", "/threads/1/messages", [("idempotency-key", "k-1")], "{}".to_bytes(), fn(_ : effect::Exit[HttpReply]) -> Unit { k(effect::Exit::Succeeded(())) })
+    })
+    net.settle(ms=2900)
+    if cancelled { fiber.interrupt() } else { net.answer(hd_asked(net, MW_PATH)[0], 200, "{}") }
+    net.settle(ms=20000)
+    hd_must(net.count("iroh.connect") == dials, "nothing dialled (cancelled=" + cancelled.to_string() + ")")
+    hd_must(mw_asked(net) == 1 && link.streams == streams, "asked once, no stream left")
+    hd_close(net, ctrl)
+  }
+}
+
+test "message ways: one let go of while another way is dialled asks nothing there, and the next may have one dialled" {
+  let (net, ctrl, m, link) = mw_alone()
+  let streams = link.streams
+  let tr = ctrl.transport()
+  net.hold_ops.push("iroh.connect")
+  let fiber = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("POST", "/threads/1/messages", [("idempotency-key", "k-1")], "{}".to_bytes(), fn(_ : effect::Exit[HttpReply]) -> Unit { k(effect::Exit::Succeeded(())) })
+  })
+  net.settle(ms=3400)
+  hd_must(net.held_ops.length() > 0, "the dial under way")
+  fiber.interrupt()
+  net.hold_ops.clear()
+  // (never answered: the dial gives itself up)
+  net.settle(ms=60000)
+  hd_must(mw_asked(net) == 1 && link.streams == streams, "asked nowhere else, no stream left")
+  hd_must(m.standby(link).is_none() && m.is_current(link), "its own way alone still")
+  mw_send(net, ctrl, [])
+  net.settle(ms=4000)
+  hd_must(mw_asked(net) == 3, "the next one asked on a way dialled for it: " + mw_asked(net).to_string())
+  hd_close(net, ctrl)
+}
+
+test "message ways: a read, a write of another kind, a long message and one to an older station are hedged as before" {
+  let long = Bytes::new(mesh::speed_min_bytes)
+  let small = "{}".to_bytes()
+  let key = [("idempotency-key", "k-1")]
+  let asks : Array[(String, String, String, Array[(String, String)], Bytes, Bool)] = [
+    ("GET", "/threads/1/messages", "0.1.18397", [], small, true),
+    ("PUT", "/files", "0.1.18397", [("stillfail-reads", "1")], long, true),
+    ("POST", "/threads/1/messages", "0.1.18397", key, long, true),
+    ("POST", "/threads/1/read", "0.1.18397", key, small, false),
+    ("POST", "/threads/1/messages", "0.1.18396", key, small, false),
+  ]
+  for a in asks {
+    let (net, ctrl, m, link) = mw_rig()
+    ctrl.said.hear([("stillfail-build", a.2)])
+    mw_slow(m, link)
+    let after = m.hedge_after(link)
+    let tr = ctrl.transport()
+    let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (tr.request_k)(a.0, a.1, a.3, a.4, fn(_ : effect::Exit[HttpReply]) -> Unit { k(effect::Exit::Succeeded(())) })
+    })
+    net.settle(ms=4500)
+    hd_must(hd_asked(net, "/admin/api" + a.1).length() == 1, a.0 + " " + a.1 + ": on its way alone past 3 s")
+    net.settle(ms=after)
+    hd_must(hd_asked(net, "/admin/api" + a.1).length() == (if a.5 { 2 } else { 1 }), a.0 + " " + a.1 + ": as before")
+    hd_close(net, ctrl)
+  }
+}
+
+test "message ways: a read with no standby has no way dialled for it" {
+  let (net, ctrl, _, _) = mw_alone()
+  let dials = net.count("iroh.connect")
+  hd_request(net, ctrl, "GET", "/overview", [], [])
+  net.settle(ms=8000)
+  hd_must(net.count("iroh.connect") == dials && hd_asked(net, "/admin/api/overview").length() == 1, "waited for on its way")
+  hd_close(net, ctrl)
+}
+
+test "message ways: its span says the standby it had, the way looked for and each relay by number alone" {
+  for alone in [true, false] {
+    let (net, ctrl, _, _) = if alone { mw_alone() } else { mw_rig() }
+    let core = ch_core(net.rt, ChStation::new())
+    core.client_reports.enabled = true
+    core.client_reports.on = Some(true)
+    ctrl.trace_reports = Some(core.client_reports)
+    let traced = ctrl.transport().with_client_trace("a/station", core.client_reports)
+    let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      (traced.request_k)("POST", "/threads/1/messages", [("idempotency-key", "k-1")], "{}".to_bytes(), fn(_ : effect::Exit[HttpReply]) -> Unit { k(effect::Exit::Succeeded(())) })
+    })
+    net.settle(ms=4000)
+    net.answer(hd_asked(net, MW_PATH)[1], 200, "{}")
+    net.settle()
+    let text = sw_spans(core)
+    let standby = if alone { "none" } else { "ready" }
+    for want in ["\"stillfail.standby\":\"" + standby + "\"", "\"stillfail.relay.first\":1", "\"stillfail.relay.again\":2", "\"stillfail.relay.answered\":2", "\"stillfail.asks\":2"] {
+      hd_must(text.contains(want), want + " in " + text)
+    }
+    hd_must(text.contains("\"stillfail.explored\":true") == alone, "looked for only with none")
+    hd_must(!text.contains("example.test"), "no relay named")
+    hd_must(core.client_reports.span_ways.length() == 0, "let go of with its span")
+    hd_close(net, ctrl)
+  }
+}
+
+test "message ways: its span names the relay that answered only once the answer is read whole" {
+  let (net, ctrl, _, _) = mw_rig()
+  let core = ch_core(net.rt, ChStation::new())
+  core.client_reports.enabled = true
+  core.client_reports.on = Some(true)
+  ctrl.trace_reports = Some(core.client_reports)
+  let traced = ctrl.transport().with_client_trace("a/station", core.client_reports)
+  let out : Array[effect::Exit[HttpReply]] = []
+  let fiber = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (traced.request_k)("POST", "/threads/1/messages", [("idempotency-key", "k-1")], "{}".to_bytes(), fn(ex : effect::Exit[HttpReply]) -> Unit { out.push(ex); k(effect::Exit::Succeeded(())) })
+  })
+  net.settle()
+  net.answer(hd_asked(net, MW_PATH)[0], 200, "{", hold=true)
+  net.settle()
+  hd_must(out.length() == 0, "its answer half read")
+  // (let go of, as the first of two ways is once the other answered)
+  fiber.interrupt()
+  net.settle()
+  let text = sw_spans(core)
+  hd_must(out.length() == 0 || !(out[0] is effect::Exit::Succeeded(_)), "never answered")
+  hd_must(text.contains("\"stillfail.relay.first\":1") && !text.contains("relay.answered"), text)
+  hd_close(net, ctrl)
+}

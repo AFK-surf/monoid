@@ -295,3 +295,40 @@ test "scheduler runs_on respects host and share scope for borrowed copies" {
   let empty = SchedRow::{ raw: proto::obj([]) }
   ck(!empty.runs_on("") && !empty.runs_on("here"),"missing host and scope")
 }
+
+test "sdk: a plugin with a view and tools reads long lists as text only where it says so, and in its view's requests alone" {
+  let items : Array[String] = []
+  for i in 0..<200 {
+    items.push("\"item-" + i.to_string() + "\"")
+  }
+  let state = "{\"list\":[" + items.join(",") + "]}"
+  let how = fn(v : Option[proto::Json]) -> proto::InvokeResult {
+    done(proto::js(match proto::jget(v.unwrap_or(proto::Json::Null), "list") {
+      Some(proto::Json::Arr(xs)) => "read " + xs.length().to_string()
+      Some(proto::Json::Kept(_)) => "text"
+      _ => "none"
+    }))
+  }
+  let p = Plugin::new()
+  .with_tool(ToolPlugin::{ call: fn(_ : Ctx, _ : String, args : proto::Json) { how(proto::jget(args, "state")) }, resume: fn(ctx : Ctx, _ : String, _ : Array[proto::AsyncResult]) { how(proto::jget(ctx.config, "state")) } })
+  .with_ui(UiPlugin::{
+    init: fn(ctx : Ctx) { how(proto::jget(ctx.request, "state")) },
+    event: fn(_ : Ctx, ev : proto::Json) { how(proto::jget(ev, "state")) },
+    rpc_reply: fn(_ : Ctx, _ : proto::Json) { fail("unsupported", "") },
+    resume: fn(ctx : Ctx, _ : String, _ : Array[proto::AsyncResult]) { how(Some(ctx.view())) },
+  })
+  for x in [
+    (proto::OP_TOOL_CALL, "{\"tool\":\"t\",\"args\":{\"state\":" + state + "},\"nowMs\":1}", "read 200"),
+    // (named as a view's own request names them)
+    (proto::OP_TOOL_CALL, "{\"tool\":\"t\",\"state\":{},\"view\":{},\"args\":{\"state\":" + state + "}}", "read 200"),
+    (proto::OP_ASYNC_COMPLETE, "{\"state\":\"tool:w\",\"results\":[],\"nowMs\":1,\"config\":{\"state\":" + state + "}}", "read 200"),
+    (proto::OP_UI_INIT, "{\"state\":" + state + ",\"nowMs\":1}", "text"),
+    (proto::OP_UI_EVENT, "{\"event\":{\"id\":\"a\",\"state\":" + state + "},\"nowMs\":1}", "text"),
+    (proto::OP_ASYNC_COMPLETE, "{\"state\":\"ui:w\",\"results\":[],\"nowMs\":1,\"view\":" + state + "}", "text"),
+  ] {
+    let said = p.handle(x.0, x.1)
+    ck(said.contains("\"read 200\""), "not said, " + x.1.slice(0, 40) + ": " + said)
+    let said = p.with_lists_as_text().handle(x.0, x.1)
+    ck(said.contains("\"" + x.2 + "\""), x.1.slice(0, 40) + ": " + said)
+  }
+}

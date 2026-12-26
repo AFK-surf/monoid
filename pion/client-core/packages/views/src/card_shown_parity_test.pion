@@ -18,14 +18,20 @@ test "every kind of card a station posts is shown as the TypeScript core shows i
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => panic(e)
     }
-    let (shown, _) = project_card(raw, lang="en")
+    let (shown_t, _) = project_card(raw, lang="en")
+    let shown = ct_json(shown_t)
+    let want = match base_codec::json_parse(c.1) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
     let got = base_codec::json_stringify(shown)
-    if got != c.1 {
+    if !ct_same_json(shown, want) {
       failed.push("card " + c.0 + "\n  ts:   " + c.1 + "\n  pion: " + got)
     }
     // (a card already shown keeps the asks it shows: `card_ask_shown`'s second way; its options are said again as
     // `optionsShown` says any, a station approval's `closes` not read back, in both cores)
-    let (again, _) = project_card(shown, lang="en")
+    let (again_t, _) = project_card(shown, lang="en")
+    let again = ct_json(again_t)
     for k in ["type", "assignee", "assigneeText", "vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk", "placeholder", "login", "station"] {
       let was = csp_field(shown, k)
       let now = csp_field(again, k)
@@ -38,7 +44,7 @@ test "every kind of card a station posts is shown as the TypeScript core shows i
     for k in ["\"vault\":", "\"vaultAsk\":", "\"passwordAsk\":", "\"signinAsk\":", "\"phoneAsk\":", "\"rigAsk\":", "\"pluginAsk\":"] {
       asks = asks || c.1.contains(k)
     }
-    if is_shown_system_card(shown) != asks {
+    if is_shown_system_card(shown_t) != asks {
       failed.push("system card " + asks.to_string() + " for " + got)
     }
   }

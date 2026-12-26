@@ -82,6 +82,12 @@ if ($Lock -like 'rig:*') { $Rig = $Lock; $Lock = '' }
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $forceRestart = [bool]($env:STILLFAIL_FORCE_RESTART -and $env:STILLFAIL_FORCE_RESTART -ne '0')
+# The modules of the cmdlets below, by name and before the first of them: a cmdlet of a module not loaded yet is looked
+# for by Windows PowerShell through every module of the machine, 10 s to 40 s where it keeps no list of them. One that
+# is not here or does not load is left to that.
+'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'CimCmdlets', 'ScheduledTasks' | ForEach-Object { try { Import-Module $_ -ErrorAction SilentlyContinue } catch {} }
+# The first Get-Command finds by that name, nothing for none: a name it does not find, Get-Command looks for in every module.
+function FindProgram([string]$name) { foreach ($found in $ExecutionContext.InvokeCommand.GetCommands($name, 'Alias, Function, Application, ExternalScript', $false)) { return $found } }
 Remove-Item -LiteralPath 'Env:STILLFAIL_FORCE_RESTART' -ErrorAction SilentlyContinue
 $origin = '__ORIGIN__'
 # The product its cloud is (client/i18n/brand.ts): another product's station has a data directory, a command and a task
@@ -95,7 +101,7 @@ function Say([string]$text) { Write-Host $text }
 function Fail([string]$text) { [Console]::Error.WriteLine($text); exit 1 }
 function Test-GitBash {
   if ($env:CLAUDE_CODE_GIT_BASH_PATH -and (Test-Path -LiteralPath $env:CLAUDE_CODE_GIT_BASH_PATH -PathType Leaf)) { return $true }
-  $gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
+  $gitCmd = FindProgram git.exe
   if ($gitCmd) {
     $gitSh = Join-Path (Split-Path (Split-Path $gitCmd.Source -Parent) -Parent) 'bin\\sh.exe'
     if (Test-Path -LiteralPath $gitSh -PathType Leaf) { return $true }
@@ -639,6 +645,16 @@ $arch = $null
 try { $arch = (Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment' -Name PROCESSOR_ARCHITECTURE -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch {}
 if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE; if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 } }
 if ($env:STILLFAIL_ARCH) { $arch = $env:STILLFAIL_ARCH }
+# A directory just filled, renamed. Windows refuses while a program in it is open, as one just run or being scanned for
+# viruses is for a moment: tried again for 15 s. Never onto what is there (a copy to another drive cut off half way): it
+# would be put inside.
+function MoveNew([string]$from, [string]$to) {
+  $deadline = (Get-Date).AddSeconds(15)
+  while ($true) {
+    try { Move-Item -LiteralPath $from -Destination $to -ErrorAction Stop; return }
+    catch { if ((Get-Date) -ge $deadline -or -not (Test-Path -LiteralPath $from) -or (Test-Path -LiteralPath $to)) { throw }; Start-Sleep -Milliseconds 250 }
+  }
+}
 # A station updating itself (STILLFAIL_RELEASE_SHA256: the build it chose, by the architecture it runs as) keeps the
 # release it has: its launcher's machine (PE's IMAGE_FILE_MACHINE). An x64 station on ARM64 from before stays x64 until
 # installed again; a new install or one run by hand takes the machine's own.
@@ -684,7 +700,7 @@ $channel = if ($env:STILLFAIL_CHANNEL) { $env:STILLFAIL_CHANNEL } else { '__CHAN
 # Remind before downloading when run by a person (not a silent self-update or handoff) so they can install Git in parallel.
 if (-not $env:STILLFAIL_INSTALLER_HANDED -and -not $env:STILLFAIL_RELEASE_SHA256 -and -not (Test-GitBash)) {
   Say (__SAY(cloud.install.win.noGit))
-  if (Get-Command winget -ErrorAction SilentlyContinue) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
+  if (FindProgram winget) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
   Say ''
 }
 # (Said once: not again by the release's own installer, handed the download below.)
@@ -796,7 +812,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
     if (Test-Path $part) { Remove-Item -Recurse -Force $part }
     New-Item -ItemType Directory -Force $part | Out-Null
     # The node.exe that node on PATH runs, when it is this version: what is on PATH can be a version manager's shim.
-    $own = Get-Command node.exe -ErrorAction SilentlyContinue
+    $own = FindProgram node.exe
     $ownExe = if ($own) { try { & $own.Source -e "if (process.version === 'v$nodeVersion' && process.arch === '$nodeArch') console.log(process.execPath)" 2>$null } catch { $null } }
     # With the signed hash of node.exe (STILLFAIL_NODE_SHA256), the machine's own only when it is that very one.
     $signedNode = $env:STILLFAIL_NODE_SHA256
@@ -820,7 +836,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
     }
     if ((PeMachine (Join-Path $part 'node.exe')) -ne $wantMachine -or (& (Join-Path $part 'node.exe') -v) -ne "v$nodeVersion") { Fail (__SAY(cloud.install.node.broken, version=$nodeVersion)) }
     if (Test-Path $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
-    Move-Item $part $nodeDir
+    MoveNew $part $nodeDir
   }
   New-Item -ItemType Directory -Force (Join-Path $new 'node') | Out-Null
   Copy-Item (Join-Path $nodeDir 'node.exe') (Join-Path $new 'node\\node.exe')
@@ -1013,7 +1029,7 @@ function Swap {
   & $old
   if (Test-Path $app) { $swap.aside = $app + '.old-' + (Get-Date -Format 'yyyyMMddHHmmss'); Move-Item $app $swap.aside }
   try {
-    Move-Item $new $app
+    MoveNew $new $app
   } catch {
     if ($swap.aside -and -not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $swap.aside)) {
       Move-Item $swap.aside $app
@@ -1058,6 +1074,58 @@ if ($haveTask) {
   }
 }
 
+# The runners of this station's agents: each one's process, what it runs, and whether it is held by the station that
+# started it. A release from before kept its runners as its own children, so they ended with it, however it was updated,
+# and the turns on them were cut off; since then each leaves the process that started it, which ends at once, and goes on
+# (where Windows lets it: elsewhere that process stays, and it is held as before).
+function OneWay([string]$path) { try { return [IO.Path]::GetFullPath($path.Replace('\\', '/')).TrimEnd('\\', '/') } catch { return '' } }
+function AgentRunners {
+  $dirs = @('runners', 'model-runners' | ForEach-Object { OneWay (Join-Path $run $_) })
+  $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+  $by = @{}
+  foreach ($p in $all) { $by[[string]$p.ProcessId] = $p }
+  foreach ($p in $all) {
+    if ($p.Name -notlike 'stillfail-runner*.exe') { continue }
+    # (its own --dir is the first: what it runs comes after)
+    $m = [regex]::Match([string]$p.CommandLine, '\\s--dir(?:\\s+|=)(?:"([^"]+)"|(\\S+))')
+    if (-not $m.Success -or $dirs -notcontains (OneWay ($m.Groups[1].Value + $m.Groups[2].Value))) { continue }
+    $parent = $by[[string]$p.ParentProcessId]
+    $agent = @($all | Where-Object { $_.ParentProcessId -eq $p.ProcessId -and $_.CreationDate -ge $p.CreationDate -and $_.Name -ne 'conhost.exe' })
+    [pscustomobject]@{
+      held = [bool]($parent -and $parent.CreationDate -le $p.CreationDate)
+      runs = if ($agent.Count) { (@($p) + $agent | ForEach-Object { "$($_.ProcessId) $($_.CreationDate.Ticks)" }) -join ' ' } else { '' }
+    }
+  }
+}
+# How many turns run on the station now, its store read by the release's own Node. -1: that cannot be told.
+function TurnsRun {
+  $ErrorActionPreference = 'Continue'
+  $db = Join-Path $data 'stillfail.db'
+  if (-not (Test-Path -LiteralPath $db)) { return 0 }
+  $count = "const { DatabaseSync } = require('node:sqlite'); console.log(new DatabaseSync(process.argv[1], { readOnly: true, timeout: 5000 }).prepare('SELECT COUNT(*) AS n FROM sessions WHERE running = 1 AND archived_at IS NULL').get().n)"
+  foreach ($dir in $new, $app) {
+    $node = Join-Path (Join-Path $dir 'node') 'node.exe'
+    if (-not (Test-Path -LiteralPath $node)) { continue }
+    try { $n = (@(& $node --no-warnings -e $count $db 2>$null) -join '').Trim() } catch { $n = '' }
+    if ($LASTEXITCODE -eq 0 -and $n -match '^\\d+$') { return [int]$n }
+  }
+  return -1
+}
+# Whether a turn would be cut off by the station's end (one that cannot be told may be).
+function TurnsHeld { return (@(AgentRunners | Where-Object { $_.held }).Count -gt 0 -and (TurnsRun) -ne 0) }
+# Where turns run on runners that end with their station, the update waits for them, ten minutes at most: a station that
+# always works is updated too, its turns cut off this one time and gone on with by the new release, which first ends the
+# agents they were on. A newer update that comes meanwhile takes this one's place at once.
+if ($station -and -not $joining -and -not $env:STILLFAIL_NO_DRAIN -and (TurnsHeld)) {
+  Say (__SAY(cloud.install.win.busy))
+  $idleWaitSec = if ($env:STILLFAIL_IDLE_WAIT_SEC) { [int]$env:STILLFAIL_IDLE_WAIT_SEC } else { 600 }
+  $deadline = (Get-Date).AddSeconds($idleWaitSec)
+  do { Step 'drain'; Start-Sleep 3; StandDown } while ((Get-Date) -lt $deadline -and (Get-Process -Id $station.ProcessId -ErrorAction SilentlyContinue) -and (TurnsHeld))
+}
+# (the runners with an agent each, where a turn is known to run on one of them)
+$runnersBefore = @(AgentRunners | Where-Object { $_.runs } | ForEach-Object { $_.runs })
+if ($runnersBefore.Count -gt 0 -and (TurnsRun) -le 0) { $runnersBefore = @() }
+
 # Handed over without stopping (as install.sh does): the new release goes where the old one was, and the launcher,
 # which stays, starts it beside the one serving; that one hands its sessions over once the new one is up, and the
 # station's ports stay the launcher's throughout. Said done when station.json says a new start of the same launcher.
@@ -1070,7 +1138,7 @@ if (-not $joining -and -not $forceRestart -and $station -and $sameTask -and $sai
   Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
   Remove-Item (Join-Path $run 'handoff-error') -ErrorAction SilentlyContinue
   Step 'handoff'
-  Say (__SAY(cloud.install.handoff.start))
+  Say (__SAY(cloud.install.win.handoff))
   Swap
   if (Ask 'handover') {
     # The new one's 60 s to be ready and 90 s to take over (launcher/src/lifecycle.rs Times), and some.
@@ -1400,7 +1468,10 @@ EnsureRescue
 WriteServiceTemplateRev
 
 Say ''
-if ($handed -eq 'yes') { Say (__SAY(cloud.install.updated)) } else { Say (__SAY(cloud.install.installed)) }
+# (said only where a turn ran before, and every runner and agent there was is there still)
+$runnersNow = if ($handed -eq 'yes') { @(AgentRunners | ForEach-Object { $_.runs }) } else { @() }
+$runnersKept = $runnersBefore.Count -gt 0 -and @($runnersBefore | Where-Object { $runnersNow -notcontains $_ }).Count -eq 0
+if ($handed -eq 'yes') { if ($runnersKept) { Say (__SAY(cloud.install.updated)) } else { Say (__SAY(cloud.install.win.updated)) } } else { Say (__SAY(cloud.install.installed)) }
 Say ('  ' + __SAY(cloud.install.win.where.app, app=$app))
 Say ('  ' + __SAY(cloud.install.where.data, data=$data))
 Say ('  ' + __SAY(cloud.install.where.status))
@@ -1409,11 +1480,11 @@ if (-not (Test-GitBash)) {
   Say ''
   Say (__SAY(cloud.install.win.noGit))
   # (winget there: the one line that installs it, said, never run unasked)
-  if (Get-Command winget -ErrorAction SilentlyContinue) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
+  if (FindProgram winget) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
 }
 $missing = @()
-if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { $missing += 'Claude Code' }
-if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { $missing += 'Codex' }
+if (-not (FindProgram claude)) { $missing += 'Claude Code' }
+if (-not (FindProgram codex)) { $missing += 'Codex' }
 if ($missing.Count -gt 0) {
   $list = ' ' + ($missing -join ', ')
   Say ''

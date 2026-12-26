@@ -18,6 +18,7 @@ struct CommittedInputBatch {
   bound_runs : Array[String]
   cmft_frames : Array[CmftFrameToken]
   had_read_back : Bool
+  initial : Bool
 }
 
 struct TurnDeliveryLedger {
@@ -152,6 +153,164 @@ fn zero_output_failure_tag(fail_kind : TurnFailKind, error_msg : String) -> Opti
   }
 }
 
+fn add_candidate_thread(seen : Map[String, Bool], out : Array[base_codec::Json], thread : base_codec::Json) -> Unit {
+  match thread {
+    base_codec::Json::Null => ()
+    base_codec::Json::Num(d, repr) => {
+      let id = if repr != "" { repr } else { d.to_int64().to_string() }
+      if id != "" && !seen.contains(id) {
+        seen.set(id, true)
+        out.push(thread)
+      }
+    }
+    base_codec::Json::Str(s) => {
+      let t = s.trim()
+      if t != "" && !seen.contains(t) {
+        seen.set(t, true)
+        out.push(base_codec::json_str(t))
+      }
+    }
+    _ => ()
+  }
+}
+
+fn turn_has_agent_entry_since(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
+  let k = base_codec::json_str(key)
+  match db.savepoint_swallow_err(
+    "failed_input_requeue_turn_output",
+    fn(sp : sql_db::Db) -> Result[Bool, String] {
+      let has_turns_thread = match sp.has_column("turns", "thread") {
+        Ok(b) => b
+        Err(e) => return Err(e.message)
+      }
+      let turn_sql = if has_turns_thread {
+        "SELECT kind, declared, started_at, thread FROM turns WHERE id=?1 AND session_key=?2"
+      } else {
+        "SELECT kind, declared, started_at FROM turns WHERE id=?1 AND session_key=?2"
+      }
+      let row = match sp.first(turn_sql, [base_codec::json_str(turn), k]) {
+        Ok(Some(r)) => r
+        Ok(None) => return Ok(false)
+        Err(e) => return Err(e.message)
+      }
+      let kind = text_column(row, "kind")
+      if kind == "title" || kind == "compact" { return Ok(true) }
+      if text_column(row, "declared") != "" { return Ok(true) }
+      let started_at = int_column(row, "started_at")
+      if started_at <= 0L { return Ok(false) }
+
+      let seen : Map[String, Bool] = Map::new()
+      let candidates : Array[base_codec::Json] = []
+      if has_turns_thread {
+        add_candidate_thread(seen, candidates, sql_db::row_val(row, "thread"))
+      }
+      match owner.failover.turn_deliveries.get(key) {
+        Some(l) if l.turn == turn => {
+          for b in l.batches {
+            for item in b.pending.deliveries {
+              add_candidate_thread(seen, candidates, item.thread)
+            }
+            for choice in b.pending.choices {
+              add_candidate_thread(seen, candidates, sql_db::row_val(choice, "thread"))
+            }
+            for f in b.cmft_frames {
+              add_candidate_thread(seen, candidates, sql_db::int64_to_json(f.thread))
+            }
+          }
+        }
+        _ => ()
+      }
+      let has_thread_sessions = match sp.has_schema("table", "thread_sessions") {
+        Ok(b) => b
+        Err(e) => return Err(e.message)
+      }
+      if has_thread_sessions {
+        let has_ts_idx = match sp.has_schema("index", "thread_sessions_session") {
+          Ok(b) => b
+          Err(e) => return Err(e.message)
+        }
+        let ts_sql = if has_ts_idx {
+          "SELECT thread FROM thread_sessions INDEXED BY thread_sessions_session WHERE session=?1"
+        } else {
+          "SELECT thread FROM thread_sessions WHERE session=?1"
+        }
+        match sp.all(ts_sql, [k]) {
+          Ok(rows) => {
+            for r in rows {
+              add_candidate_thread(seen, candidates, sql_db::row_val(r, "thread"))
+            }
+          }
+          Err(e) => return Err(e.message)
+        }
+      }
+      if candidates.length() == 0 { return Ok(false) }
+
+      let started_j = sql_db::int64_to_json(started_at)
+      let has_entries_edits = match sp.has_schema("index", "entries_edits") {
+        Ok(b) => b
+        Err(e) => return Err(e.message)
+      }
+      let has_old_edit_idx = if has_entries_edits {
+        false
+      } else {
+        match sp.has_old_edit_index() {
+          Ok(b) => b
+          Err(e) => return Err(e.message)
+        }
+      }
+      let has_entries_target = if has_entries_edits || has_old_edit_idx {
+        true
+      } else {
+        match sp.has_column("entries", "target") {
+          Ok(b) => b
+          Err(e) => return Err(e.message)
+        }
+      }
+      let has_entries_n = if !has_entries_edits && !has_old_edit_idx && has_entries_target {
+        match sp.has_column("entries", "n") {
+          Ok(b) => b
+          Err(e) => return Err(e.message)
+        }
+      } else {
+        false
+      }
+      let edit_sql = if has_entries_edits {
+        "SELECT 1 FROM entries INDEXED BY entries_edits WHERE thread=?1 AND target IS NOT NULL AND author_kind='agent' AND author=?2 AND at>=?3 LIMIT 1"
+      } else if has_old_edit_idx {
+        "SELECT 1 FROM entries INDEXED BY entries_target WHERE thread=?1 AND target IS NOT NULL AND author_kind='agent' AND author=?2 AND at>=?3 LIMIT 1"
+      } else if has_entries_target {
+        if has_entries_n {
+          "SELECT 1 FROM entries WHERE thread=?1 AND target IS NOT NULL AND author_kind='agent' AND author=?2 AND at>=?3 ORDER BY n DESC LIMIT 1"
+        } else {
+          "SELECT 1 FROM entries WHERE thread=?1 AND target IS NOT NULL AND author_kind='agent' AND author=?2 AND at>=?3 LIMIT 1"
+        }
+      } else {
+        ""
+      }
+
+      for tid in candidates {
+        match replied_since_in_tx(sp, key, tid, started_j) {
+          Ok(true) => return Ok(true)
+          Ok(false) => ()
+          Err(e) => return Err(e.message)
+        }
+        if edit_sql != "" {
+          match sp.first(edit_sql, [tid, k, started_j]) {
+            Ok(Some(_)) => return Ok(true)
+            Ok(None) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+      }
+      Ok(false)
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  ) {
+    Ok(v) => v
+    Err(_) => false
+  }
+}
+
 // Conservative check: returns true if the turn produced any real assistant output, tool call, posted
 // message, declared state, or was adopted across a handover (unknown prior work).
 fn turn_produced_output_or_tools(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, error_msg : String) -> Bool {
@@ -177,22 +336,7 @@ fn turn_produced_output_or_tools(db : sql_db::Db, owner : TurnOwner, key : Strin
     Some(t) if t.turn_id == turn && t.tool_calls > 0 => return true
     _ => ()
   }
-  match db.first("SELECT kind, declared, started_at FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
-    Ok(Some(row)) => {
-      let kind = text_column(row, "kind")
-      if kind == "title" || kind == "compact" { return true }
-      if text_column(row, "declared") != "" { return true }
-      let started_at = int_column(row, "started_at")
-      if started_at > 0L {
-        match db.first("SELECT 1 FROM entries WHERE author=?1 AND author_kind='agent' AND at>=?2 LIMIT 1", [base_codec::json_str(key), sql_db::int64_to_json(started_at)]) {
-          Ok(Some(_)) => return true
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  false
+  turn_has_agent_entry_since(db, owner, key, turn)
 }
 
 fn requeue_committed_batches(
@@ -219,39 +363,45 @@ fn requeue_committed_batches(
     for rid in b.bound_runs { if !all_runs.contains(rid) { all_runs.push(rid) } }
     for f in b.cmft_frames { all_frames.push(f) }
   }
-  let (requeued_deliveries, requeued_letters, pending_count) = if need_db {
+  let need_unbind = all_runs.length() > 0 && turn != ""
+  let (requeued_deliveries, requeued_letters, pending_count) = if need_db || need_unbind {
     match db.tx(fn(t : sql_db::Db) -> Result[(Int, Int, Option[Int64]), sql_db::SqlError] {
       let mut d_cnt = 0
       let mut l_cnt = 0
-      let has_moved_notes = t.has_schema("table", "moved_notes")?
-      let has_left_files = t.has_schema("table", "left_files")?
-      let has_card_choices = t.has_schema("table", "card_choices")?
-      let has_widget_states = t.has_schema("table", "widget_states")?
-      for b in batches {
-        let at_j = sql_db::int64_to_json(b.at)
-        for item in b.pending.deliveries {
-          let table = if item.letter { "letter_deliveries" } else { "deliveries" }
-          let n = t.run("UPDATE " + table + " SET delivered_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND delivered_at=?4", [k, item.thread, item.n, at_j])?
-          if item.letter { l_cnt += n } else { d_cnt += n }
-        }
-        if has_card_choices {
-          for choice in b.pending.choices {
-            let _ = t.run("UPDATE card_choices SET told_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND told_at=?4", [k, sql_db::row_val(choice, "thread"), sql_db::row_val(choice, "n"), at_j])?
+      if need_db {
+        let has_moved_notes = t.has_schema("table", "moved_notes")?
+        let has_left_files = t.has_schema("table", "left_files")?
+        let has_card_choices = t.has_schema("table", "card_choices")?
+        let has_widget_states = t.has_schema("table", "widget_states")?
+        for b in batches {
+          let at_j = sql_db::int64_to_json(b.at)
+          for item in b.pending.deliveries {
+            let table = if item.letter { "letter_deliveries" } else { "deliveries" }
+            let n = t.run("UPDATE " + table + " SET delivered_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND delivered_at=?4", [k, item.thread, item.n, at_j])?
+            if item.letter { l_cnt += n } else { d_cnt += n }
+          }
+          if has_card_choices {
+            for choice in b.pending.choices {
+              let _ = t.run("UPDATE card_choices SET told_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND told_at=?4", [k, sql_db::row_val(choice, "thread"), sql_db::row_val(choice, "n"), at_j])?
+            }
+          }
+          if has_widget_states {
+            for pair in b.pending.widgets {
+              let _ = t.run("UPDATE widget_states SET told_at=NULL WHERE session=?1 AND path=?2 AND model=?3 AND told_at=?4", [k, base_codec::json_str(pair.0), base_codec::json_str(pair.1), at_j])?
+            }
+          }
+          if b.pending.moved {
+            if has_moved_notes {
+              let _ = t.run("UPDATE moved_notes SET told_at=NULL WHERE session=?1 AND told_at=?2", [k, at_j])?
+            }
+            if has_left_files {
+              let _ = t.run("UPDATE left_files SET told_at=NULL WHERE session=?1 AND told_at=?2", [k, at_j])?
+            }
           }
         }
-        if has_widget_states {
-          for pair in b.pending.widgets {
-            let _ = t.run("UPDATE widget_states SET told_at=NULL WHERE session=?1 AND path=?2 AND model=?3 AND told_at=?4", [k, base_codec::json_str(pair.0), base_codec::json_str(pair.1), at_j])?
-          }
-        }
-        if b.pending.moved {
-          if has_moved_notes {
-            let _ = t.run("UPDATE moved_notes SET told_at=NULL WHERE session=?1 AND told_at=?2", [k, at_j])?
-          }
-          if has_left_files {
-            let _ = t.run("UPDATE left_files SET told_at=NULL WHERE session=?1 AND told_at=?2", [k, at_j])?
-          }
-        }
+      }
+      if need_unbind {
+        let _ = job_runs::job_runs_unbind(job_runs::RunsDb::of(t), all_runs, turn)?
       }
       let left = if d_cnt + l_cnt > 0 { Some(station_store::count_pending_in_tx(t, key)?) } else { None }
       Ok((d_cnt, l_cnt, left))
@@ -261,9 +411,6 @@ fn requeue_committed_batches(
     }
   } else {
     (0, 0, None)
-  }
-  if all_runs.length() > 0 && turn != "" {
-    let _ = job_runs::job_runs_unbind(job_runs::RunsDb::of(db), all_runs, turn)
   }
   let requeued_notices = owner.notices.restore_front(key, all_notices)
   let (keep_frames, keep_unnamed) = match kept_batches {
@@ -470,25 +617,23 @@ fn emit_borrow_zero_output_log(
 }
 
 // When a zero-output turn immediately switches accounts with `run.prompt`, `run.prompt` already carries
-// the opening batch (`batches[0]`), while any mid-turn steered batches (`batches[1..]`) or all batches
-// when `run.prompt` is empty must be returned to pending so the new account receives them too.
+// the opening batch (`b.initial == true`), while any mid-turn steered batches (`b.initial == false`) —
+// or all batches when `run.prompt` is empty — must be returned to pending so the new account receives them too.
 fn requeue_steered_on_switch(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, error_msg : String, has_prompt : Bool) -> Unit {
   if turn_produced_output_or_tools(db, owner, key, turn, error_msg) { return }
   let l = match owner.failover.turn_deliveries.get(key) { Some(v) if v.turn == turn => v; _ => return }
-  let start_idx = if has_prompt { 1 } else { 0 }
-  if l.batches.length() <= start_idx { return }
+  let keep : Array[CommittedInputBatch] = []
   let extra : Array[CommittedInputBatch] = []
-  for i in start_idx..<l.batches.length() { extra.push(l.batches[i]) }
-  let kept_batches : Option[Array[CommittedInputBatch]] = if start_idx > 0 {
-    let ks : Array[CommittedInputBatch] = []
-    for i in 0..<start_idx { ks.push(l.batches[i]) }
-    Some(ks)
-  } else {
-    None
+  for b in l.batches {
+    if has_prompt && b.initial {
+      keep.push(b)
+    } else {
+      extra.push(b)
+    }
   }
+  if extra.length() == 0 { return }
+  let kept_batches : Option[Array[CommittedInputBatch]] = if keep.length() > 0 { Some(keep) } else { None }
   if requeue_committed_batches(db, owner, key, turn, extra, kept_batches~).is_ok() {
-    let keep : Array[CommittedInputBatch] = []
-    for i in 0..<start_idx { keep.push(l.batches[i]) }
     l.batches.clear()
     for b in keep { l.batches.push(b) }
   }

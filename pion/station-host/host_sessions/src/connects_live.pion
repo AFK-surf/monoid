@@ -887,10 +887,17 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
             _ => false
           }
           if !already_bound {
+            let mut from_union = false
             let resolved_email = match remote_meta_cache_get(ev.connect_id, "userEmail", ev.author) {
               Some(cached_email) if cached_email.trim() != "" => Some(cached_email)
               _ => if kind == "feishu" {
-                resolve_union_peer_email(w, db, data, ev.connect_id, ev.surface, ev.author)
+                match resolve_union_peer_email(w, db, data, ev.connect_id, ev.surface, ev.author) {
+                  Some(em) => {
+                    from_union = true
+                    Some(em)
+                  }
+                  None => None
+                }
               } else {
                 None
               }
@@ -902,6 +909,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
                   connect: ev.connect_id,
                   user: ev.author,
                   email: em,
+                  union_only: from_union,
                 })) {
                   wake()
                 }

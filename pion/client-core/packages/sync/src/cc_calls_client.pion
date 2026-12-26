@@ -39,6 +39,10 @@ struct ClientReports {
   span_paths : Map[String, Option[String]]
   /// How often a request under way was asked, when it was first asked again and why, by its span (`note_asked_again`).
   span_asks : Map[String, (Int, Int64, String)]
+  /// The ways a person's message under way was asked on, by its span (`message_ways.pion`), and the number this run
+  /// gave each relay it met: all that is ever said of one.
+  span_ways : Map[String, MessageWays]
+  relay_numbers : Map[String, Int]
   station_traces : Map[String, StationOpeningTrace]
   /// Told of each station answer's body as it came over the link, before it is decoded (`read_slots.pion` `heard`).
   mut slot_bytes : Option[(String, String, Int) -> Unit]
@@ -67,7 +71,7 @@ struct ClientReports {
 }
 
 fn ClientReports::new(clock : effect::Runtime, sh : shell::Shell) -> ClientReports {
-  ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
+  ClientReports::{ on: None, device: ReportsConsent::new(), settled_off: false, settled_offs: 0, shell: sh, generation: 0L, random_fallback: 0L, current: None, answering: "", timer_who: "", calls: Map::new(), file_spans: Map::new(), span_paths: Map::new(), span_asks: Map::new(), span_ways: Map::new(), relay_numbers: Map::new(), station_traces: Map::new(), slot_bytes: None, enabled: false, refresh_unanswered: None, reported: Map::new(), bar_switches: 0, spans: [], sends: Map::new(), send_targets: Map::new(), late_sends: Map::new(), clock, trace_clock: None, send_seq: 0, backs: Map::new(), fresh: FreshWatch::new(), downs: StationDowns::new(), station_builds: Map::new(), first_rounds: Map::new(), started_at: clock.now() }
 }
 
 pub fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {

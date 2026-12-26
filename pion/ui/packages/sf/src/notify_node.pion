@@ -1,7 +1,9 @@
 import "comma_tokens"
 import "comma_ui"
 import "headless"
+import "motion"
 import "paint"
+import "signals"
 import "ui"
 import "view"
 
@@ -411,9 +413,9 @@ pub enum WayPicture {
 ///|
 /// One way of telling as a tile (Tile, way_tile's): a picture of it on this system (`look`), its `name`, on or off
 /// (`state`); while `action` says the system has to allow it first, ringed in red, its picture marked, a red capsule
-/// across its foot saying so; `busy`, a spinner in their place. On, ringed in the accent. In Comma's look a card with a switch
-/// (way_card_node). Pressed, `press`; read out a
-/// button named `name`, pressed while on.
+/// across its foot saying so; `busy`, what its press set going on its way, a spinner where the capsule's words or its
+/// state's were, not to be pressed till that is answered. On, ringed in the accent. In Comma's look a card with a switch
+/// (way_card_node). Pressed, `press`; read out a button named `name`, pressed while on.
 
 pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, name : () -> String, state : () -> String, on : () -> Bool, action : () -> String, busy : () -> Bool, press : () -> Unit, loc~ : String = "") -> Unit {
   if comma_look_set.untracked() {
@@ -421,7 +423,7 @@ pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, n
     return
   }
   let lit = fn() { on() && action() == "" }
-  headless::toggle(made_for=loc, parent, .Button, name, lit, fn(_) { press() }, fn(t, _) {
+  headless::toggle(made_for=loc, parent, .Button, name, lit, fn(_) { press() }, disabled=busy, fn(t, _) {
     t
     .grow(.Is(1.0), loc="src/controls/notify_node.pion@ui")
     .basis(.Is(Some(0.0)), loc="src/controls/notify_node.pion@ui")
@@ -449,27 +451,32 @@ pub fn way_tile_node(parent : view::View, look : NoticeLook, way : WayPicture, n
     // its picture: a screen drawn small
     middle_of(t, fn(at) { way_picture_node(at, look, way, fn() { action() != "" }) }, loc="src/controls/notify_node.pion@ui")
     middle_of(t, fn(at) { words_node(at, name, fn() { notify_tile_name }, loc="src/controls/notify_node.pion@ui") |> ignore }, loc="src/controls/notify_node.pion@ui")
-    t.pick(fn() { if busy() { 0 } else if action() != "" { 1 } else { 2 } }, fn(s, what) {
-      match what {
-        0 => middle_of(s, fn(at) { spinner_node(at, size=spinner_inline, loc="src/controls/notify_node.pion@ui") |> ignore }, loc="src/controls/notify_node.pion@ui")
-        1 =>
+    t.pick(fn() { action() != "" }, fn(s, first) {
+      if first {
         s.box(fn(btn) {
           btn
           .row(.Is(true), loc="src/controls/notify_node.pion@ui")
           .height(.Is(Some(notify_action_h)), loc="src/controls/notify_node.pion@ui")
           .margin(.Is((card_foot_in(notify_action_h) - notify_tile_x, notify_tile_gap, card_foot_in(notify_action_h) - notify_tile_x, 0.0)), loc="src/controls/notify_node.pion@ui")
           .padding(.Is((notify_action_x, 0.0, notify_action_x, 0.0)), loc="src/controls/notify_node.pion@ui")
-          .gap(.Is(1.0), loc="src/controls/notify_node.pion@ui")
           .lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui")
           .lies_along(.Is(.Middle), loc="src/controls/notify_node.pion@ui")
           .radius(.Is(word_key_corner(notify_action_h)), loc="src/controls/notify_node.pion@ui")
           .ground(.By(fn() { ui::tree_theme().color(ui::Color::Danger) }), loc="src/controls/notify_node.pion@ui")
           |> ignore
-          words_node(btn, action, fn() { notify_action_words }, loc="src/controls/notify_node.pion@ui") |> ignore
-          icon_node(btn, "chevron-right", notify_action_chevron, .By(fn() { theme().p.on_primary }), loc="src/controls/notify_node.pion@ui") |> ignore
+          let said = btn.box(fn(k) {
+            k.row(.Is(true), loc="src/controls/notify_node.pion@ui").gap(.Is(1.0), loc="src/controls/notify_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/notify_node.pion@ui") |> ignore
+            words_node(k, action, fn() { notify_action_words }, loc="src/controls/notify_node.pion@ui") |> ignore
+            icon_node(k, "chevron-right", notify_action_chevron, .By(fn() { theme().p.on_primary }), loc="src/controls/notify_node.pion@ui") |> ignore
+          }, loc="src/controls/notify_node.pion@ui")
+          words_at_work_node(btn, said, busy, fn() { notify_action_words }, loc="src/controls/notify_node.pion@ui")
         }, loc="src/controls/notify_node.pion@ui")
         |> ignore
-        _ => middle_of(s, fn(at) { words_node(at, state, fn() { notify_tile_state }, loc="src/controls/notify_node.pion@ui") |> ignore }, loc="src/controls/notify_node.pion@ui")
+      } else {
+        middle_of(s, fn(at) {
+          let said = words_node(at, state, fn() { notify_tile_state }, loc="src/controls/notify_node.pion@ui")
+          words_at_work_node(at, said, busy, fn() { notify_tile_state }, loc="src/controls/notify_node.pion@ui")
+        }, loc="src/controls/notify_node.pion@ui")
       }
     }, loc="src/controls/notify_node.pion@ui")
   }, loc="src/controls/notify_node.pion@ui")
@@ -585,8 +592,8 @@ pub fn picture_card_corner() -> Double {
 }
 
 ///|
-/// A way of telling in Comma's look: a card of one line, its picture, its name, its switch at the end; while the system
-/// has to allow it first, what does that in the switch's place.
+/// A way of telling in Comma's look: a card of one line, its picture, its name, its switch at the end, at work while what
+/// it was turned to is on its way; while the system has to allow it first, what does that in the switch's place.
 fn way_card_node(parent : view::View, look : NoticeLook, way : WayPicture, name : () -> String, on : () -> Bool, action : () -> String, busy : () -> Bool, press : () -> Unit) -> Unit {
   parent.box(fn(t) {
     t
@@ -622,12 +629,12 @@ fn way_card_node(parent : view::View, look : NoticeLook, way : WayPicture, name 
         words_node(w, name, fn() { setting_title() }, loc="src/controls/notify_node.pion@ui") |> ignore
       }, loc="src/controls/notify_node.pion@ui")
       |> ignore
-      line.pick(fn() { if busy() { 0 } else if action() != "" { 1 } else { 2 } }, fn(e, what) {
-        match what {
-          0 => spinner_node(e, size=spinner_inline, loc="src/controls/notify_node.pion@ui") |> ignore
+      line.pick(fn() { action() != "" }, fn(e, first) {
+        if first {
           // (read out with the way it is of: its own words alone do not say what they turn on)
-          1 => button_node(e, action, press, loc="src/controls/notify_node.pion@ui").says(.By(fn() { Some(view::said(.Button, label=name() + " " + action())) })) |> ignore
-          _ => switch_node(e, on, fn(_) { press() }, name, loc="src/controls/notify_node.pion@ui")
+          button_node(e, action, press, busy=busy, loc="src/controls/notify_node.pion@ui").says(.By(fn() { Some(view::said(.Button, label=name() + " " + action())) })) |> ignore
+        } else {
+          switch_node(e, on, fn(_) { press() }, name, busy=busy, loc="src/controls/notify_node.pion@ui")
         }
       }, loc="src/controls/notify_node.pion@ui")
     }, loc="src/controls/notify_node.pion@ui")

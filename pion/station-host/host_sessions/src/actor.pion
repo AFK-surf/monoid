@@ -1582,7 +1582,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
               })
               Some(PlatformIdentityResolved(ev)) => {
-                let _ = auto_bind_platform_identity(w, db, data, remoting.events, ev.ws, ev.user, ev.email, owner.wall_ms(w), publish)
+                let _ = auto_bind_platform_identity(
+                  w,
+                  db,
+                  data,
+                  remoting.events,
+                  ev.ws,
+                  ev.user,
+                  ev.email,
+                  owner.wall_ms(w),
+                  publish,
+                  connect_id=ev.connect,
+                  union_only=ev.union_only,
+                )
               }
               Some(PlatformUsersFound(found)) => {
                 identity_looks.asking = false

@@ -385,7 +385,7 @@ fn hub_connect_node(b : view::View, src : sfbase::Source, core : settings::Core,
       g.show(fn() { cd_cv_str(cv(), fn(c) { c.kind }) == "feishu" && admin() }, fn(d) {
         sf::switch_row_node(d, fn() { sf::t("web-pages.connect.feishu.directThreads") }, fn() { cd_cv_flag(cv(), fn(c) { match c.feishu { Some(fe) => fe.direct_threads == Some(true); Option::None => false } }) }, fn(on) {
           hub_put(core, here(), signals::untracked(item), settings::obj([("settings", settings::obj([("directThreads", hub_bool(on))]))]), sf::t(if on { "web-pages.connect.feishu.directThreadsOn" } else { "web-pages.connect.feishu.directThreadsOff" }))
-        }, note=fn() { sf::t("web-pages.connect.feishu.directThreadsNote") }, loc="src/sfpages/hub_connect.pion@stillfail")
+        }, note=fn() { sf::t("web-pages.connect.feishu.directThreadsNote") }, busy=fn() { settings::is_doing(core, ["connect.hubUpsert"], hub_on(here(), item())) }, loc="src/sfpages/hub_connect.pion@stillfail")
       }, loc="src/sfpages/hub_connect.pion@stillfail")
       // where its new conversations start
       g.pick(admin, fn(p, editable) {

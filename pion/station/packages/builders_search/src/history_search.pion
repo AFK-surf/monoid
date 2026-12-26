@@ -86,6 +86,8 @@ pub struct HistStats {
   pub prefilter_miss_none : Int
   pub prefilter_miss_changed : Int
   pub prefilter_miss_maybe : Int
+  pub prefilter_miss_maybe_small : Int
+  pub prefilter_miss_maybe_block : Int
   pub prefilter_miss_budget : Int
   pub collect_bytes : Int64
   pub collect_fast_lines : Int
@@ -132,7 +134,8 @@ pub struct HistoriesStepper {
   mut prefilter_skips : Int
   mut prefilter_miss_none : Int
   mut prefilter_miss_changed : Int
-  mut prefilter_miss_maybe : Int
+  mut prefilter_miss_maybe_small : Int
+  mut prefilter_miss_maybe_block : Int
   mut prefilter_miss_budget : Int
   block_filters : BlockFilterBudget
   mut fast_counted_lines : Int
@@ -186,7 +189,8 @@ pub fn HistoriesStepper::new(
     prefilter_skips: 0,
     prefilter_miss_none: 0,
     prefilter_miss_changed: 0,
-    prefilter_miss_maybe: 0,
+    prefilter_miss_maybe_small: 0,
+    prefilter_miss_maybe_block: 0,
     prefilter_miss_budget: 0,
     block_filters: BlockFilterBudget::new(),
     fast_counted_lines: 0,
@@ -212,10 +216,12 @@ pub fn HistoriesStepper::stats(self : HistoriesStepper) -> HistStats {
     files: self.files,
     bytes: self.bytes,
     prefilter_skips: self.prefilter_skips,
-    prefilter_misses: self.prefilter_miss_none + self.prefilter_miss_changed + self.prefilter_miss_maybe + self.prefilter_miss_budget,
+    prefilter_misses: self.prefilter_miss_none + self.prefilter_miss_changed + self.prefilter_miss_maybe_small + self.prefilter_miss_maybe_block + self.prefilter_miss_budget,
     prefilter_miss_none: self.prefilter_miss_none,
     prefilter_miss_changed: self.prefilter_miss_changed,
-    prefilter_miss_maybe: self.prefilter_miss_maybe,
+    prefilter_miss_maybe: self.prefilter_miss_maybe_small + self.prefilter_miss_maybe_block,
+    prefilter_miss_maybe_small: self.prefilter_miss_maybe_small,
+    prefilter_miss_maybe_block: self.prefilter_miss_maybe_block,
     prefilter_miss_budget: self.prefilter_miss_budget,
     collect_bytes: self.collect_bytes,
     collect_fast_lines: self.fast_counted_lines,
@@ -838,31 +844,32 @@ fn HistoriesStepper::step_files_with(
 /// Asks whichever filter `path` should have: by its size, the block filter's or the small one's; of a packed one, whose
 /// text's length its size does not say, the block filter's and then the small one's. With no filter that could answer,
 /// neither a stat nor a lock is spent. Filters are never made here: that is the background's.
-fn HistoriesStepper::ask_filters_with(self : HistoriesStepper, driver : HistDriver, ms : MentionsState, path : String) -> FilterAnswer {
+/// Returns `(answer, from_block)` where `from_block` is true when `answer` came from a `.hbf` block filter.
+fn HistoriesStepper::ask_filters_with(self : HistoriesStepper, driver : HistDriver, ms : MentionsState, path : String) -> (FilterAnswer, Bool) {
   if !hist_prefilter_has_entries() && !block_filter_has(path) {
-    return FilterAnswer::Missing
+    return (FilterAnswer::Missing, false)
   }
   let (stat_fn, wall_fn) = match (driver.text_stat, driver.wall_ms) {
     (Some(s), Some(w)) => (s, w)
-    _ => return FilterAnswer::Missing
+    _ => return (FilterAnswer::Missing, false)
   }
   let stat_t0 = (driver.now_us)()
   let stamp = stat_fn(path)
   self.open_read_us = add_elapsed_us(self.open_read_us, stat_t0, (driver.now_us)())
   let st = match stamp {
     Some(st) => st
-    None => return FilterAnswer::Missing
+    None => return (FilterAnswer::Missing, false)
   }
   let wall = wall_fn()
   if !hist_stamp_is_stable(st, wall) {
-    return FilterAnswer::Changed
+    return (FilterAnswer::Changed, false)
   }
   if !st.is_zst && st.size < BLOCK_FILTER_MIN_TEXT {
-    return small_filter_ask(path, st, ms.left)
+    return (small_filter_ask(path, st, ms.left), false)
   }
   let said = self.block_filters.ask(path, st, ms.left, self.open_read_us + self.match_us, self.bytes, wall, driver.now_us)
   if !st.is_zst {
-    return said
+    return (said, true)
   }
   match said {
     FilterAnswer::Missing | FilterAnswer::Changed => {
@@ -870,9 +877,9 @@ fn HistoriesStepper::ask_filters_with(self : HistoriesStepper, driver : HistDriv
       if small is FilterAnswer::Maybe {
         ms.packed_bytes = 0L
       }
-      if small is FilterAnswer::Missing { said } else { small }
+      if small is FilterAnswer::Missing { (said, true) } else { (small, false) }
     }
-    _ => said
+    _ => (said, true)
   }
 }
 
@@ -902,7 +909,8 @@ fn HistoriesStepper::step_mentions_with(
       ms.left = left
       ms.tail = []
       ms.packed_bytes = -1L
-      match self.ask_filters_with(driver, ms, fpath) {
+      let (filter_ans, filter_from_block) = self.ask_filters_with(driver, ms, fpath)
+      match filter_ans {
         FilterAnswer::Absent => {
           // Definitively absent. Skip open/read/decompress while preserving keep/visibility checks.
           self.prefilter_skips = self.prefilter_skips + 1
@@ -922,7 +930,13 @@ fn HistoriesStepper::step_mentions_with(
           }
           continue
         }
-        FilterAnswer::Maybe => self.prefilter_miss_maybe = self.prefilter_miss_maybe + 1
+        FilterAnswer::Maybe => {
+          if filter_from_block {
+            self.prefilter_miss_maybe_block = self.prefilter_miss_maybe_block + 1
+          } else {
+            self.prefilter_miss_maybe_small = self.prefilter_miss_maybe_small + 1
+          }
+        }
         FilterAnswer::OutOfTime => self.prefilter_miss_budget = self.prefilter_miss_budget + 1
         FilterAnswer::Changed => {
           self.prefilter_miss_changed = self.prefilter_miss_changed + 1

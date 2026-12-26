@@ -548,3 +548,38 @@ test "plugin view: a press that lets go of a key and adds another is taken whole
     pvt_must(snap.contains(pvt_many("n", 100)) && !snap.contains(pvt_many("o", 100)), "the new key kept, the old let go, \{if adds_first { "adding" } else { "letting go" }} first")
   }
 }
+
+test "plugin view: a version loaded over another, or after a stop, draws nothing of the tree the one before set" {
+  let old = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_tree\",\"tree\":{\"type\":\"col\",\"children\":[{\"type\":\"text\",\"text\":\"of the old\"},{\"type\":\"state\",\"key\":\"list\"}]}},{\"kind\":\"ui_patch\",\"patch\":{\"list\":[{\"type\":\"text\",\"text\":\"one\"}]}}],\"state\":\"\"}"
+  let said = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_patch\",\"patch\":{\"list\":[{\"type\":\"text\",\"text\":\"two\"}]}}],\"state\":\"\"}"
+  for stopped in [false, true] {
+    plugin_views_clear()
+    let (v, r) = pvt_made_view("ws-u", old, said, "{\"status\":\"done\"}", 0, 1)
+    pvt_must(r is Ok(_) && plugin_view_tree(v).stringify().contains("one"), "the old")
+    if stopped {
+      plugin_view_stop(v, "off")
+    }
+    let ver = v.store.tree_ver.untracked()
+    let (w, r) = pvt_made_view("ws-u", said, said, "{\"status\":\"done\"}", 0, 1)
+    pvt_must(r is Ok(_) && w.key == v.key, "the new in its place: " + pvt_failed(w))
+    pvt_must(!plugin_view_tree(w).stringify().contains("two") && w.store.tree_ver.untracked() == ver, "the old tree over the new state: " + plugin_view_tree(w).stringify())
+  }
+}
+
+test "plugin view: an answer told again as too large goes on from the step it came at" {
+  plugin_views_clear()
+  let on = "{\"status\":\"pending\",\"effects\":[{\"kind\":\"ui_patch\",\"patch\":{\"count\":5}}],\"state\":\"s\"}"
+  let (v, r) = pvt_made_view("ws-w", pvt_opened, "{\"status\":\"done\"}", on, 65536, 16)
+  pvt_must(r is Ok(_), "opened")
+  v.manifest = match v.manifest {
+    Some(m) => Some(proto::Manifest::{ ..m, limits: proto::Limits::{ ..m.limits, max_async_steps: 64L } })
+    None => None
+  }
+  let c = pv_chain(proto::OP_UI_EVENT, 0)
+  c.steps = 3L
+  c.state = "s"
+  c.results = [proto::AsyncResult::HttpResponse(1L, 200, [], "{}")]
+  // (its steps burn a press's fuel, the first time and told so: 18 of them each time)
+  pvt_must(pv_go(v, c, proto::OP_ASYNC_COMPLETE, "{}") is Err(_) && c.results[0] is proto::AsyncResult::Failed(_, "http_too_large", _), "told once more")
+  pvt_must(c.steps > 3L && c.steps < 30L, "steps counted twice: " + c.steps.to_string())
+}

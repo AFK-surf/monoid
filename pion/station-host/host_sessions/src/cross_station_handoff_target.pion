@@ -54,7 +54,7 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
         _ => false
       }
       if !has_refs {
-        let _ = t.run("DELETE FROM threads WHERE id=?1", [tid_j])
+        let _ = t.run_outflow_thread("DELETE FROM threads WHERE id=?1", [tid_j], tid)
       }
     }
     Ok(())
@@ -360,7 +360,21 @@ fn handoff_handle_prepare(
   // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
   let refused = refused_of_json(prop(request, "refused"), now_ms)
-  let (admit_rt, admit_prof) = handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~,exact=field(request,"reason") == "model_change", by_person=field(request,"reason") == "manual", refused~)?
+  let (admit_rt, admit_prof) = match handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~, exact=field(request,"reason") == "model_change", by_person=field(request,"reason") == "manual", refused~) {
+    Ok(v) => v
+    Err(e) => {
+      if w_opt.is_some() {
+        handoff_emit_warn(now_ms, "refused incoming connect", [
+          ("connect", base_codec::json_str(field(sess, "connect"))),
+          ("from", base_codec::json_str(peer)),
+          ("reason", base_codec::json_str(field(request, "reason"))),
+          ("runtime", base_codec::json_str(rt_in)),
+          ("error", base_codec::json_str(e)),
+        ])
+      }
+      return Err(e)
+    }
+  }
   let known = prop(sess, "knownConnect")
   let raw_known_id = field(known, "id")
   let raw_known_origin = { let v = field(known, "origin"); if v != "" { v } else { peer } }
@@ -501,16 +515,17 @@ fn handoff_handle_prepare(
       // (the thread's name goes with it, never over one a person gave this thread here)
       let th_title = field(th, "title")
       if th_title != "" {
-        match t.run("UPDATE threads SET title=?1 WHERE id=?2 AND (title IS NULL OR title='')", [base_codec::json_str(th_title), sql_db::int64_to_json(tid)]) {
+        match t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2 AND (title IS NULL OR title='')", [base_codec::json_str(th_title), sql_db::int64_to_json(tid)], tid) {
           Ok(_) => ()
           Err(e) => return Err(e.message)
         }
       }
       let th_auto_title = field(th, "autoTitle")
       if th_auto_title != "" {
-        match t.run(
+        match t.run_outflow_thread(
           "UPDATE threads SET auto_title=?1 WHERE id=?2 AND (title IS NULL OR title='') AND (auto_title IS NULL OR auto_title='')",
           [base_codec::json_str(th_auto_title), sql_db::int64_to_json(tid)],
+          tid,
         ) {
           Ok(_) => ()
           Err(e) => return Err(e.message)

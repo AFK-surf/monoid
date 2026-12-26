@@ -4,15 +4,22 @@ import "crypto"
 import "host_runtime"
 import "station_replica"
 
-fn LiveView::put(self : LiveView, key : String, path : String, bytes : Bytes, tagged : Bool = false) -> Result[Unit,String] {
+fn LiveView::put(self : LiveView, key : String, path : String, bytes : Bytes, tagged : Bool = false, control : Bool = false) -> Result[Unit,String] {
   let ctx = station_replica::Sfb1Context::{ws:self.ws,origin:if tagged { self.tag } else { self.origin },logical_path:path}
   let body = station_replica::sfb1_seal(self.key,ctx,bytes,ca_nonce()?)?
-  let res = match self.cat.sink.kind {
-    station_replica::ReplicaSinkKind::CloudBroker => match (self.cat.sink.put_immutable)(key,body) {
+  let res = if control {
+    match (self.cat.sink.put_control)(key,body) {
       Ok(_) => Ok(Bytes::new(0))
       Err(e) => Err(e)
     }
-    station_replica::ReplicaSinkKind::ByoS3 => self.client.object_request("PUT",key,Map::new(),body)
+  } else {
+    match self.cat.sink.kind {
+      station_replica::ReplicaSinkKind::CloudBroker => match (self.cat.sink.put_immutable)(key,body) {
+        Ok(_) => Ok(Bytes::new(0))
+        Err(e) => Err(e)
+      }
+      station_replica::ReplicaSinkKind::ByoS3 => self.client.object_request("PUT",key,Map::new(),body)
+    }
   }
   match res {
     Ok(_) => Ok(())
@@ -48,7 +55,7 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   let kept_objects = live_head_objects(kept)?
   for path in cat.previous { if prior_objects.contains(path) || kept_objects.contains(path) { return Err(catalog_bad) } }
   for path in cat.retired.keys() { if kept_objects.contains(path) { return Err(catalog_bad) } }
-  self.put(key,"head/"+gen,bytes,tagged=true)?
+  self.put(key,"head/"+gen,bytes,tagged=true,control=true)?
   if cat.entries("h:")?.length() == 0 {
     let hint = self.base+"origin.enc"
     let ctx = station_replica::Sfb1Context::{ws:self.ws,origin:self.tag,logical_path:"origin"}
@@ -427,6 +434,12 @@ enum LegacyOutcome {
 
 let LIVE_MAX_COMMIT_RETRIES : Int = 8
 
+struct LiveCommitStats {
+  mut contended : Bool
+  mut head_ms : Int64
+  mut cat : Option[Catalog]
+}
+
 // Unlocked `a:` archive reference precheck for CAS/chunk entries this pass expects to release.
 // Zero extra overhead when stepping on a whole head or when no stored entry is dropped.
 fn live_precheck_releases(
@@ -464,16 +477,33 @@ fn live_precheck_releases(
   if candidates.length() == 0 { return Ok(None) }
   let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
   if stop() { return Err(S3_STOPPED) }
-  match plan.cat.precheck_archive_releases(candidates,stop=stop) {
+  let refresh = fn() -> Result[(Catalog, Int), String] {
+    let fresh = s3_step("fence",fn() {
+      with_catalog_write_lock(level.client.target,head.workspace,head.origin,stop,
+        fn() -> Result[(Catalog, Int), String] {
+          let c = s3_step("catalog",open_catalog)?
+          Ok((c, catalog_mod_seq(level.client.target,head.workspace,head.origin)))
+        },op="live_publish_refresh")
+    })?
+    Ok(fresh)
+  }
+  let mut check_cat = plan.cat
+  let mut check_seq = plan.mod_seq
+  // If Phase 1B ran long enough for another writer to commit, refresh before prechecking
+  // so we never return a stale `archive_pages_hash()` when old `A*` leaves stay readable.
+  if catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq {
+    match refresh() {
+      Ok((c, seq)) => { check_cat = c; check_seq = seq }
+      Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
+      Err(_) => return Ok(None)
+    }
+  }
+  match check_cat.precheck_archive_releases(candidates,stop=stop) {
     Ok(chk) => Ok(Some(chk))
     Err(e) if e == S3_STOPPED || stop() => Err(S3_STOPPED)
-    Err(e) if live_is_stale_read_error(e) && catalog_mod_seq(level.client.target,head.workspace,head.origin) != plan.mod_seq => {
-      let fresh = s3_step("fence",fn() {
-        with_catalog_write_lock(level.client.target,head.workspace,head.origin,stop,
-          fn() -> Result[Catalog,String] { s3_step("catalog",open_catalog) },op="live_publish_refresh")
-      })
-      let cat = match fresh {
-        Ok(c) => c
+    Err(e) if live_is_stale_read_error(e) && catalog_mod_seq(level.client.target,head.workspace,head.origin) != check_seq => {
+      let (cat, _) = match refresh() {
+        Ok(pair) => pair
         Err(re) if re == S3_STOPPED || stop() => return Err(S3_STOPPED)
         Err(_) => return Ok(None)
       }
@@ -582,11 +612,15 @@ fn live_publish(
         // Phase 1B (cont.): unlocked `a:` archive reference precheck for released stored entries.
         let archive_releases = live_precheck_releases(level,head,tf,open_catalog,plan,stager)?
         // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small) and commit.
+        let cstats = LiveCommitStats::{ contended: false, head_ms: 0L, cat: None }
         let outcome = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
           fn() -> Result[LiveCommitOutcome,String] {
             if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-            s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases) })
-          },op="live_publish_commit") })?
+            s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats)) })
+          },op="live_publish_commit",slow_detail=fn() -> String {
+            let tail = match cstats.cat { Some(c) => " " + c.commit_detail(); None => "" }
+            "contended=" + cstats.contended.to_string() + " head_ms=" + cstats.head_ms.to_string() + tail
+        }) })?
         match outcome {
           Committed(d) => { retries = 0; carry.clear(); Some(d) }
           Stepped => { retries = 0; None }

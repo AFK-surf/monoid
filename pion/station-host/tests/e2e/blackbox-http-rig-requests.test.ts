@@ -11,12 +11,11 @@ import { test } from "node:test";
 import { signedBytes } from "../../../../shared/rig-form.ts";
 import { type Entry, endpointBytes, entryHash } from "../../../../shared/lock.ts";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN, peerCall, servePeer } from "../../../../station/src/mesh/peer.ts";
-import { Cloud } from "../../../../station/src/cloud/state.ts";
 import { LineReader, adminRaw, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./member-door.ts";
 import { FakeCommaServer } from "./fake-comma.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip, toldAgent, type Launched } from "./fault-replica-retire-harness.ts";
-import { Log, ed as movedEd, signed as movedSigned } from "../../../../station/test/lock-moved-world.ts";
+import { Log, ed as movedEd, signed as movedSigned } from "../../../../station/test/support/lock/moved-log.ts";
+import { playStation } from "./peer-station.ts";
 
 setupRetireHarness();
 
@@ -711,30 +710,8 @@ const movedAdds = laneC(async () => {
 });
 test("blackbox: on a lock moved to its people's logs a rig's add is held by the state in force, and let go when a body changes it", { skip, timeout: 180000 }, () => movedAdds);
 
-/// A station of w1 the test plays on loopback iroh (rigs/module.ts' peer side): it answers what it is asked with
-/// `answer` and asks (`ask`) as that station.
-async function fakeStation(name: string, answer: (request: any) => unknown = (r) => { throw new Error(`unknown method ${r.method}`); }) {
-  const ep = await loadAddon([process.env.STILLFAIL_MESH_NATIVE!]).bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [PEER_BYTES_ALPN, PEER_ALPN], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const sock = ep.sockets().find((x: string) => x.startsWith("127.0.0.1:"))!;
-  const peers: { id: string; name: string; ips: string[] }[] = [];
-  const cloud: any = Object.assign(Object.create(Cloud.prototype), {
-    state: { workspace: "w1", workspace_name: "Home", name, station: ep.id(), peers, revocations: [], joined: [] },
-    lock: null, peersCurrent: true, relays: () => [],
-  });
-  const conns: any[] = [];
-  void (async () => {
-    for (;;) {
-      const conn = await ep.accept();
-      if (!conn) return;
-      conns.push(conn);
-      void servePeer(conn, cloud, { handle: async (_ws: string, _peer: string, req: any) => (req.method === "describe" ? { protocol: 1, version: "0.1.99", tasks: false, peerPool: true } : answer(req)) } as any).catch(() => {});
-    }
-  })();
-  const call = peerCall(ep, cloud, (id) => ({ id, ips: peers.find((p) => p.id === id)?.ips ?? [] }));
-  const ask = (station: string, request: Record<string, unknown>) => call(station, "w1", { workspace: "w1", ...request }) as Promise<any>;
-  const close = async () => { call.close?.(); for (const c of conns) c.close(0, ""); await ep.close(); };
-  return { id: ep.id() as string, name, ips: [sock], peers, ask, close };
-}
+/// A station of w1 the test plays (rigs/module.ts' peer side), which answers nothing but what it is.
+const fakeStation = (name: string) => playStation({ name, workspace: "w1", answer: (r) => { throw new Error(`unknown method ${r.method}`); } });
 
 const ledChild = laneA(async () => {
   const pat = new Log("pat");

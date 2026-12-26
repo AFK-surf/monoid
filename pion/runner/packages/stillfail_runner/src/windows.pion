@@ -1,8 +1,12 @@
 extern "C" fn win_launch(line : Ptr, cwd : Ptr, c : Int, r : Int, kind : Int, limit : Ptr) -> Int = "win_launch"
 extern "C" fn win_ps() -> Int = "win_ps"
+extern "C" fn win_apart() -> Int = "win_apart"
 extern "C" fn win_pause(pid : Int, pause : Int) -> Int = "win_pause"
 extern "C" fn win_env(name : Ptr) -> Ptr = "win_env"
 extern "C" fn win_lower(s : Ptr) -> Ptr = "win_lower"
+
+// Leaves the process that a station started. Some: this is that one, to end with this code.
+fn apart() -> Option[Int] { match win_apart() { 0 => None; code => Some(code - 1) } }
 
 fn socket_path(dir : String, id : String) -> String {
   let p = win_lower(dir.as_cstr())

@@ -675,6 +675,7 @@ fn head_of_value(j : base_codec::Json, rows : Array[String]) -> BusJson {
 }
 
 fn rows_same[T : Eq](a : ImmArray[T], b : ImmArray[T]) -> Bool {
+  if physical_equal(a, b) { return true }
   if a.length() != b.length() { return false }
   for i in 0..<a.length() { if !physical_equal(a[i], b[i]) && a[i] != b[i] { return false } }
   true

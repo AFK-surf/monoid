@@ -723,22 +723,25 @@ fn record_station_said_ts_detail(
     } else {
       None
     }
-    let changed = t.run(
+    let changed = t.run_thread_entry(
       "UPDATE entries SET ts = ?1 WHERE thread = ?2 AND n = ?3 AND author_kind = 'station'",
       [base_codec::json_str(ts), tid_json, n_json],
+      thread,
     )?
     if changed <= 0 { return Ok(NotFound) }
     match state_snap {
       Some((known, Some(other_n))) => {
-        let _ = t.run(
+        let _ = t.run_outflow_thread(
           "UPDATE thread_state SET said_other_known = ?2, said_other_n = ?3 WHERE thread = ?1",
           [tid_json, known, other_n],
+          thread,
         )?
       }
       Some((known, None)) => {
-        let _ = t.run(
+        let _ = t.run_outflow_thread(
           "UPDATE thread_state SET said_other_known = ?2 WHERE thread = ?1",
           [tid_json, known],
+          thread,
         )?
       }
       None => ()

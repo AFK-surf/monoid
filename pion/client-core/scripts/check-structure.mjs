@@ -171,9 +171,7 @@
 //    narrowed or gone) fails until it goes. Make it a rowid table, or keep the value apart.
 //
 // 22. Every topic `packages/protocol/src/protocol.pion`'s `topic_spec_fields` names (at least 20, or it was not read)
-//    that `packages/core_runtime/src/bus_out.pion` does not say typed (`router_typed_topic`, `typed_sub`: a
-//    `core_bus::TypedView` of it, made by a branch of its own in `bus_router_sub_said`, `emit_typed`, or the one their
-//    `else` makes: `R22_TYPED_VIEWS`) and `core_bus`'s `is_view_topic` does not name (made as a struct) is in `R22_UNTYPED_TOPICS`, which only falls: a topic added goes typed, never as
+//    that `core_bus`'s `is_view_topic` does not name (made as a struct) is in `R22_UNTYPED_TOPICS`, which only falls: a topic added goes typed, never as
 //    JSON the app parses on its frame thread. An entry made typed, or one `topic_spec_fields` no longer names, fails
 //    until it goes, so a topic made typed cannot fall back to JSON unseen. The list holds `R22_UNTYPED_MOST` topics,
 //    exactly, so a new topic cannot go as JSON by being listed. A topic's struct is made by the view, not read back out
@@ -378,7 +376,7 @@ const R22_UNTYPED_TOPICS = new Set([
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
 const R22_UNTYPED_MOST = 91;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
-const R22_BRIDGE_MOST = 2;
+const R22_BRIDGE_MOST = 0;
 const BRIDGE_DIR = "packages/core_bus/src/";
 const R22_BRIDGE = /\bfn\s+(typed_\w*_from_base)\b/g;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
@@ -1956,7 +1954,7 @@ function controlCalls(raw, code) {
 }
 
 /// Rule 18: what shows a write on its way: a ring, one where words or an icon were, a doing mark or a bar.
-const R18_RING = String.raw`\b(?:spinner_node|words_spinner_node|words_at_work_node|stop_mark_node|doing_mark_node|progress_node)\s*\(`;
+const R18_RING = String.raw`\b(?:spinner_node|words_spinner_node|words_at_work_node|icon_at_work_node|stop_mark_node|doing_mark_node|words_doing_node|icon_doing_node|progress_node)\s*\(`;
 
 /// Rule 18: the names saying a write is on its way in `expr`.
 function inflightOf(expr) {
@@ -3013,20 +3011,20 @@ function fnNames(text, fn) {
   return out;
 }
 
-/// Rule 22: each function saying a topic typed, the one making its view, and the topic that one's `else` makes.
-const R22_TYPED_VIEWS = [["router_typed_topic", "bus_router_sub_said", ""], ["typed_sub", "emit_typed", "chat"]];
+/// Rule 22: each function saying a topic typed, the one making its view, and the topic that one's `else` makes (none
+/// left once every typed topic lives in `core_bus::is_view_topic`).
+const R22_TYPED_VIEWS = [];
 
-/// Rule 22: each topic `protocolText` (`topic_spec_fields`) knows that `busText` (`router_typed_topic`, `typed_sub`)
-/// says typed nowhere, `viewText` (`is_view_topic`) makes as no struct and `allowed` does not name (which only falls: a
-/// topic made typed passes).
-function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPICS, viewText = "fn is_view_topic() {}") {
+/// Rule 22: each topic `protocolText` (`topic_spec_fields`) knows that `viewText` (`is_view_topic`) makes as no struct
+/// (nor any legacy `typedViews` pair in `busText`) and `allowed` does not name (which only falls: a topic made typed passes).
+function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPICS, viewText = "fn is_view_topic() {}", typedViews = R22_TYPED_VIEWS) {
   const known = fnNames(protocolText, "topic_spec_fields");
   if (known === null) return [`rule 22: ${PROTOCOL_SRC}: \`topic_spec_fields\` not found`];
   if (known.size < 20) return [`rule 22: ${PROTOCOL_SRC}: \`topic_spec_fields\` names ${known.size} topics, fewer than 20: read it again`];
   // (a topic said typed is typed only where the function making its view names it too, or is the one its `else` makes)
   const typed = fnNames(viewText, "is_view_topic");
   if (typed === null) return [`rule 22: ${VIEW_PIPE_SRC}: \`is_view_topic\` not found`];
-  for (const [fn, view, rest] of R22_TYPED_VIEWS) {
+  for (const [fn, view, rest] of typedViews) {
     const names = fnNames(busText, fn);
     if (names === null) return [`rule 22: ${BUS_OUT_SRC}: \`${fn}\` not found`];
     const made = fnNames(busText, view);
@@ -3034,9 +3032,9 @@ function checkUntypedBusTopics(protocolText, busText, allowed = R22_UNTYPED_TOPI
     for (const t of names) if (made.has(t) || t === rest) typed.add(t);
   }
   return [
-    ...[...known].filter((t) => !typed.has(t) && !allowed.has(t)).sort().map((t) => `rule 22: topic \`${t}\` (${PROTOCOL_SRC}) goes on the core bus as untyped JSON (R22_UNTYPED_TOPICS, which only falls): give it a core_bus::TypedView in ${BUS_OUT_SRC} (\`router_typed_topic\` or \`typed_sub\`)`),
+    ...[...known].filter((t) => !typed.has(t) && !allowed.has(t)).sort().map((t) => `rule 22: topic \`${t}\` (${PROTOCOL_SRC}) goes on the core bus as untyped JSON (R22_UNTYPED_TOPICS, which only falls): give it a core_bus::TypedView in ${VIEW_PIPE_SRC} (\`is_view_topic\`)`),
     // (held exactly: an entry made typed or gone would let it fall back to JSON unseen)
-    ...[...allowed].filter((t) => typed.has(t)).sort().map((t) => `rule 22: R22_UNTYPED_TOPICS names \`${t}\`, which ${BUS_OUT_SRC} sends typed: delete its entry, so it cannot fall back to JSON unseen`),
+    ...[...allowed].filter((t) => typed.has(t)).sort().map((t) => `rule 22: R22_UNTYPED_TOPICS names \`${t}\`, which ${VIEW_PIPE_SRC} sends typed: delete its entry, so it cannot fall back to JSON unseen`),
     ...[...allowed].filter((t) => !typed.has(t) && !known.has(t)).sort().map((t) => `rule 22: R22_UNTYPED_TOPICS names \`${t}\`, which \`topic_spec_fields\` (${PROTOCOL_SRC}) no longer names: delete its entry`),
   ];
 }
@@ -3545,6 +3543,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(r18(action("")).length === 1, "rule 18: software_action_node's action_box_node(…, disabled=busy) with no ring or words of its own fails");
     assert(r18(action('k.show(doing, fn(s) { sf::spinner_node(s) |> ignore })')).length === 0, "rule 18: a ring in its look passes");
     assert(r18(action("sf::words_at_work_node(k, words, doing, style)")).length === 0, "rule 18: a spinner where its words were passes");
+    assert(r18(action("sfpages::words_doing_node(k, words, style, doing, failed)")).length === 0, "rule 18: a spinner, then its failure's mark, where its words were passes");
+    assert(r18(action('icon_doing_node(k, "trash", side, ink, doing, failed)')).length === 0, "rule 18: the same where its icon was passes");
     assert(r18('a.show(busy, fn(s) { sf::words_spinner_node(s, size, ink) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a spinner of words' size just before it passes");
     assert(r18('sf::action_box_node(w, fn() { sf::t("a.check") }, disabled=checking, fn(_) { go() }, fn(k) {\n  sf::words_node(k, fn() {\n    if checking() {\n      sf::t("a.checking")\n    } else {\n      sf::t("a.check")\n    }\n  })\n})').length === 0, "rule 18: its words while it is pass");
     assert(r18('a.show(busy, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a ring just before it passes");
@@ -4012,7 +4012,9 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const views = (routed, subs) => `\nfn bus_router_sub_said(topic : protocol::Topic) -> Bool {\n  let view = ${routed.map((t) => `if topic.name == "${t}" {\n    V(1)\n  } else `).join("")}{\n    V(0)\n  }\n  true\n}\n\nfn emit_typed(sub : RuntimeSub) -> Bool {\n  let view = ${subs.map((t) => `if sub.topic.name == "${t}" {\n    V(1)\n  } else `).join("")}{\n    V(0)\n  }\n  true\n}\n`;
     const bus = (routed, subs, made = routed, emitted = subs) => `fn router_typed_topic(topic : protocol::Topic) -> Bool {\n  ${routed.map((t) => `topic.name == "${t}"`).join(" || ")}\n}\n\nfn typed_sub(sub : RuntimeSub) -> Bool {\n  (${subs.map((t) => `sub.topic.name == "${t}"`).join(" || ")}) && bus_id(sub.id)\n}\n` + views(made, emitted);
     const allowed = new Set(known.slice(4));
-    assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2", "t3"]), allowed).length === 0, "rule 22: typed or listed passes");
+    const sampleViews = [["router_typed_topic", "bus_router_sub_said", ""], ["typed_sub", "emit_typed", "chat"]];
+    const checkSample = (p, b, a = allowed) => checkUntypedBusTopics(p, b, a, "fn is_view_topic() {}", sampleViews);
+    assert(checkSample(proto(known), bus(["t0", "t1"], ["t2", "t3"]), allowed).length === 0, "rule 22: typed or listed passes");
     const counts = busTopicCounts(proto(known), allowed);
     assert(counts.known === 22 && counts.typed === 4 && counts.untyped === 18, "rule 22: the summary counts the known topics typed and untyped");
     assert(checkUntypedMost(allowed, 18).length === 0, "rule 22: a list of as many topics as said passes");
@@ -4026,40 +4028,40 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(bridges(twoBridges, 3)[0]?.includes("lower it to 2"), "rule 22: fewer bridges than said fail until the count falls");
     assert(bridges('// fn typed_a_from_base(j)\nfn from_base(j : Json) -> J {\n  typed_a_from_base(j, "fn typed_b_from_base(")\n}\n', 0).length === 0, "rule 22: a comment, a string, a call and from_base are no bridge");
     assert(bridges(twoBridges, 0, "packages/views/src/a.pion").length === 0, "rule 22: only core_bus's bridges are counted");
-    const added = checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1"], ["t2", "t3"]), allowed);
+    const added = checkSample(proto([...known, "fresh"]), bus(["t0", "t1"], ["t2", "t3"]), allowed);
     assert(added.length === 1 && added[0].includes("`fresh`") && added[0].includes("TypedView"), "rule 22: a topic added untyped fails");
-    assert(checkUntypedBusTopics(proto([...known, "fresh"]), bus(["t0", "t1", "fresh"], ["t2", "t3"]), allowed).length === 0, "rule 22: a topic added typed passes");
-    const madeTyped = checkUntypedBusTopics(proto(known), bus(["t0", "t1", "t4"], ["t2", "t3", "t5"]), allowed);
+    assert(checkSample(proto([...known, "fresh"]), bus(["t0", "t1", "fresh"], ["t2", "t3"]), allowed).length === 0, "rule 22: a topic added typed passes");
+    const madeTyped = checkSample(proto(known), bus(["t0", "t1", "t4"], ["t2", "t3", "t5"]), allowed);
     assert(madeTyped.length === 2 && madeTyped[0].includes("`t4`") && madeTyped[1].includes("`t5`") && madeTyped.every((e) => e.includes("sends typed: delete its entry")), "rule 22: listed topics made typed (routed or subscribed) fail, to be deleted");
-    const goneTopic = checkUntypedBusTopics(proto(known.slice(0, 21)), bus(["t0", "t1"], ["t2", "t3"]), allowed);
+    const goneTopic = checkSample(proto(known.slice(0, 21)), bus(["t0", "t1"], ["t2", "t3"]), allowed);
     assert(goneTopic.length === 1 && goneTopic[0].includes("`t21`") && goneTopic[0].includes("no longer names"), "rule 22: a listed topic gone fails, to be deleted");
-    assert(checkUntypedBusTopics(proto(known.slice(0, 21)), bus(["t0", "t1"], ["t2", "t3"]), new Set(known.slice(4, 21))).length === 0, "rule 22: a topic gone with its entry passes");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2"]), allowed).length === 1, "rule 22: a typed topic made untyped fails");
+    assert(checkSample(proto(known.slice(0, 21)), bus(["t0", "t1"], ["t2", "t3"]), new Set(known.slice(4, 21))).length === 0, "rule 22: a topic gone with its entry passes");
+    assert(checkSample(proto(known), bus(["t0", "t1"], ["t2"]), allowed).length === 1, "rule 22: a typed topic made untyped fails");
     const commented = bus(["t0"], ["t2", "t3"]).replace('topic.name == "t0"', 'topic.name == "t0"\n  // || topic.name == "t1"');
-    assert(checkUntypedBusTopics(proto(known), commented, allowed).some((e) => e.includes("`t1`")), "rule 22: a name in a comment is not typed");
-    assert(checkUntypedBusTopics("fn other() {}\n", bus(["t0"], ["t2"]), allowed)[0].includes("topic_spec_fields` not found"), "rule 22: no topic_spec_fields fails");
-    assert(checkUntypedBusTopics(proto(known.slice(0, 5)), bus(["t0"], ["t2"]), allowed)[0].includes("fewer than 20"), "rule 22: fewer than 20 topics read fails");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn typed_sub", "fn typed_sub_old"), allowed)[0].includes("`typed_sub` not found"), "rule 22: no typed_sub fails");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn router_typed_topic", "fn router_topic"), allowed)[0].includes("`router_typed_topic` not found"), "rule 22: no router_typed_topic fails");
+    assert(checkSample(proto(known), commented, allowed).some((e) => e.includes("`t1`")), "rule 22: a name in a comment is not typed");
+    assert(checkSample("fn other() {}\n", bus(["t0"], ["t2"]), allowed)[0].includes("topic_spec_fields` not found"), "rule 22: no topic_spec_fields fails");
+    assert(checkSample(proto(known.slice(0, 5)), bus(["t0"], ["t2"]), allowed)[0].includes("fewer than 20"), "rule 22: fewer than 20 topics read fails");
+    assert(checkSample(proto(known), bus(["t0"], ["t2"]).replace("fn typed_sub", "fn typed_sub_old"), allowed)[0].includes("`typed_sub` not found"), "rule 22: no typed_sub fails");
+    assert(checkSample(proto(known), bus(["t0"], ["t2"]).replace("fn router_typed_topic", "fn router_topic"), allowed)[0].includes("`router_typed_topic` not found"), "rule 22: no router_typed_topic fails");
     const flipped = bus(["t0", "t1"], ["t2", "t3"]).replace('topic.name == "t1"', '"t1" == topic.name');
-    assert(checkUntypedBusTopics(proto(known), flipped, allowed).length === 0, "rule 22: a name compared from the left is read too");
+    assert(checkSample(proto(known), flipped, allowed).length === 0, "rule 22: a name compared from the left is read too");
     const matched = bus(["t0", "t1"], ["t2", "t3"], []).replace("let view = {\n    V(0)\n  }", 'let view = match topic.name {\n    "t0" | "t1" => V(1)\n    "t9" => f("t4")\n    _ => {\n      V(0)\n    }\n  }');
-    assert(checkUntypedBusTopics(proto(known), matched, allowed).length === 0, "rule 22: names a match's arms say are read too");
-    assert(checkUntypedBusTopics(proto(known), matched, new Set(known.slice(5))).some((e) => e.includes("`t4`")), "rule 22: a string an arm's body says is no arm");
+    assert(checkSample(proto(known), matched, allowed).length === 0, "rule 22: names a match's arms say are read too");
+    assert(checkSample(proto(known), matched, new Set(known.slice(5))).some((e) => e.includes("`t4`")), "rule 22: a string an arm's body says is no arm");
     const armRefused = matched.replace('"t0" | "t1" => V(1)', '"t0" => V(1)\n    "t5" | "t1" => false\n    "t6" => {\n      return false\n    }');
-    assert(checkUntypedBusTopics(proto(known), armRefused, new Set(known.slice(7))).map((e) => e.match(/`(t\d)`/)?.[1]).join() === "t1,t4,t5,t6", "rule 22: an arm answering false says no");
+    assert(checkSample(proto(known), armRefused, new Set(known.slice(7))).map((e) => e.match(/`(t\d)`/)?.[1]).join() === "t1,t4,t5,t6", "rule 22: an arm answering false says no");
     const refused = (pre) => `fn router_typed_topic(topic : protocol::Topic) -> Bool {\n  ${pre}\n  topic.name == "t0" || topic.name == "t1"\n}\n\nfn typed_sub(sub : RuntimeSub) -> Bool {\n  sub.topic.name == "t2" || sub.topic.name == "t3"\n}\n` + views(["t0", "t1", "fresh"], ["t2", "t3"]);
     const proto23 = proto([...known, "fresh"]);
-    assert(checkUntypedBusTopics(proto23, refused('if topic.name == "fresh" { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic refused by an if is not typed");
-    assert(checkUntypedBusTopics(proto23, refused('if "fresh" == topic.name {\n    false\n  } else'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a branch answering false is no yes");
-    assert(checkUntypedBusTopics(proto23, refused('guard !(topic.name == "fresh") else { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a negated name is not typed");
-    assert(checkUntypedBusTopics(proto23, refused('if topic.name == "fresh" { return true }'), allowed).length === 0, "rule 22: a branch answering true is typed");
-    assert(checkUntypedBusTopics(proto23, bus(["t0", "t1", "fresh"], ["t2", "t3"], ["t0", "t1"]), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic said typed whose view no branch makes fails");
-    assert(checkUntypedBusTopics(proto23, bus(["t0", "t1", "fresh", "jobLog"], ["t2", "t3"], ["t0", "t1", "fresh"]), allowed).length === 0, "rule 22: the view the else makes is typed");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0", "t1"], ["t2", "t3"], ["t0", "t1"], ["t2"]), allowed).some((e) => e.includes("`t3`")), "rule 22: a subscription said typed whose view emit_typed makes not fails");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn bus_router_sub_said", "fn router_said"), allowed)[0].includes("`bus_router_sub_said` not found"), "rule 22: no bus_router_sub_said fails");
-    assert(checkUntypedBusTopics(proto(known), bus(["t0"], ["t2"]).replace("fn emit_typed", "fn emit_old"), allowed)[0].includes("`emit_typed` not found"), "rule 22: no emit_typed fails");
-    assert(checkUntypedBusTopics(proto23, refused('if topic.name == "t9" ||\n    topic.name == "fresh" {\n    return false\n  }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a refusing if across lines is no yes");
+    assert(checkSample(proto23, refused('if topic.name == "fresh" { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic refused by an if is not typed");
+    assert(checkSample(proto23, refused('if "fresh" == topic.name {\n    false\n  } else'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a branch answering false is no yes");
+    assert(checkSample(proto23, refused('guard !(topic.name == "fresh") else { return false }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a negated name is not typed");
+    assert(checkSample(proto23, refused('if topic.name == "fresh" { return true }'), allowed).length === 0, "rule 22: a branch answering true is typed");
+    assert(checkSample(proto23, bus(["t0", "t1", "fresh"], ["t2", "t3"], ["t0", "t1"]), allowed).some((e) => e.includes("`fresh`")), "rule 22: a topic said typed whose view no branch makes fails");
+    assert(checkSample(proto23, bus(["t0", "t1", "fresh", "jobLog"], ["t2", "t3"], ["t0", "t1", "fresh"]), allowed).length === 0, "rule 22: the view the else makes is typed");
+    assert(checkSample(proto(known), bus(["t0", "t1"], ["t2", "t3"], ["t0", "t1"], ["t2"]), allowed).some((e) => e.includes("`t3`")), "rule 22: a subscription said typed whose view emit_typed makes not fails");
+    assert(checkSample(proto(known), bus(["t0"], ["t2"]).replace("fn bus_router_sub_said", "fn router_said"), allowed)[0].includes("`bus_router_sub_said` not found"), "rule 22: no bus_router_sub_said fails");
+    assert(checkSample(proto(known), bus(["t0"], ["t2"]).replace("fn emit_typed", "fn emit_old"), allowed)[0].includes("`emit_typed` not found"), "rule 22: no emit_typed fails");
+    assert(checkSample(proto23, refused('if topic.name == "t9" ||\n    topic.name == "fresh" {\n    return false\n  }'), allowed).some((e) => e.includes("`fresh`")), "rule 22: a refusing if across lines is no yes");
   }
   // Rule 23: `.table_generation(` called by hand held to R23_TABLE_GEN_MOST by file, exactly.
   {
@@ -4162,18 +4164,16 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkWideWithoutRowid(files, read, new Set([...R21_WIDE_WITHOUT_ROWID, "__probe_table__"])).length === 1, "rule 21: an entry no table answers to fails");
     const widened = (rel) => rel === ops ? read(rel) + '\nlet NOTE : String = "CREATE TABLE IF NOT EXISTS note (id TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID"\n' : read(rel);
     assert(checkWideWithoutRowid(files, widened).length === 1, "rule 21: a new wide WITHOUT ROWID table fails");
-    // (every typed topic in turn taken out of the bus's two functions, however they are laid out: each one fails)
+    // (every typed topic in turn taken out of is_view_topic: each one fails)
     const bus = read(BUS_OUT_SRC);
-    const typedNow = [...(fnNames(bus, "router_typed_topic") ?? []), ...(fnNames(bus, "typed_sub") ?? [])].filter((t) => !R22_UNTYPED_TOPICS.has(t));
-    assert(typedNow.length >= 2, "rule 22: the bus's typed topics read");
-    const said = fnBodyRange(codeOnly(bus), "bus_router_sub_said");
-    const viewless = bus.slice(0, said[0]) + bus.slice(said[0], said[1]).replace(/topic\.name\s*==\s*"chatLetters"|"chatLetters"(?=\s*=>)/, (m) => m.replace("chatLetters", "__gone__")) + bus.slice(said[1]);
-    assert(viewless !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), viewless).some((e) => e.includes("`chatLetters`")), "rule 22: chatLetters's view taken out of bus_router_sub_said fails");
+    const viewPipe = read(VIEW_PIPE_SRC);
+    const typedNow = [...(fnNames(viewPipe, "is_view_topic") ?? [])].filter((t) => !R22_UNTYPED_TOPICS.has(t));
+    assert(typedNow.length >= 2 && typedNow.includes("chat") && typedNow.includes("chatLetters"), "rule 22: the bus's typed topics read");
     for (const t of typedNow) {
-      const untyped = bus.replace(new RegExp(String.raw`((?:[A-Za-z_][A-Za-z0-9_]*\.)*name\s*==\s*)"${t}"|"${t}"(\s*==\s*(?:[A-Za-z_][A-Za-z0-9_]*\.)*name)`, "g"), (_m, a, b) => a !== undefined ? `${a}"__gone__"` : `"__gone__"${b}`);
-      assert(untyped !== bus && checkUntypedBusTopics(read(PROTOCOL_SRC), untyped).some((e) => e.includes(`\`${t}\``)), `rule 22: ${t} taken out of the bus fails`);
+      const untyped = viewPipe.replace(`"${t}"`, '"__gone__"');
+      assert(untyped !== viewPipe && checkUntypedBusTopics(read(PROTOCOL_SRC), bus, undefined, untyped).some((e) => e.includes(`\`${t}\``)), `rule 22: ${t} taken out of is_view_topic fails`);
     }
-    const stale = checkUntypedBusTopics(read(PROTOCOL_SRC), bus, new Set([...R22_UNTYPED_TOPICS, typedNow[0], "__gone__"]), read(VIEW_PIPE_SRC));
+    const stale = checkUntypedBusTopics(read(PROTOCOL_SRC), bus, new Set([...R22_UNTYPED_TOPICS, typedNow[0], "__gone__"]), viewPipe);
     assert(checkUntypedBusTopics(read(PROTOCOL_SRC), bus).join().includes("`usageWorkload`"), "rule 22: a topic made as a struct taken out of is_view_topic fails");
     assert(checkUntypedBusTopics(read(PROTOCOL_SRC), bus, undefined, "fn other() {}")[0].includes("`is_view_topic` not found"), "rule 22: no is_view_topic fails");
     assert(stale.length === 2 && stale.some((e) => e.includes(`\`${typedNow[0]}\``) && e.includes("sends typed")) && stale.some((e) => e.includes("`__gone__`") && e.includes("no longer names")), "rule 22: a typed or gone topic listed fails");

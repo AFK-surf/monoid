@@ -5,12 +5,12 @@ import "settings"
 
 // A chat's letters (`chatLetters`) as its tab reads them (sfdesk's letters.pion): the chats it wrote with, each read of
 // the typed view the value came with (`core_bus::TypedChatLettersView`) where it came so, else of its JSON field for
-// field as before; a letter read into the app's JSON (chat_typed_decode) only as it shows (`LetterChat::letter_at`).
+// field as before; a letter read into the app's JSON (`chat_msg_wire_text`) only as it shows (`LetterChat::letter_at`).
 
 ///|
 /// A chat's letters: as they came typed (each read into JSON as it shows), or as JSON.
 pub enum LetterMessages {
-  Typed(ImmArray[core_bus::BusJson])
+  Typed(ImmArray[core_bus::TypedChatMessage])
   Json(Array[codec::Json])
 }
 
@@ -54,8 +54,7 @@ pub fn LetterChat::letter_at(self : LetterChat, i : Int) -> Option[codec::Json] 
   match self.messages {
     Typed(xs) => {
       if i < 0 || i >= xs.length() { return Option::None }
-      chat_typed_decoded.v += 1
-      Some((chat_typed_decode.v)(xs[i]))
+      Some(chat_typed_json(xs[i]))
     }
     Json(xs) => collections::arr_get(xs, i)
   }
@@ -70,14 +69,27 @@ pub fn letters_typed_of(v : codec::Json) -> Option[core_bus::TypedChatLettersVie
   }
 }
 
+fn letter_chat_ago(c : core_bus::TypedLetterChat) -> String {
+  match c.time {
+    Some(fs) => {
+      for e in fs.items {
+        if e.key == "lastActiveAt" { return e.stamp.ago }
+      }
+      ""
+    }
+    Option::None => ""
+  }
+}
+
 ///|
 /// The chats of a `chatLetters` value `v`: those of its typed view where it came so, else read of its JSON.
 pub fn letters_chats_of(v : Option[codec::Json]) -> Array[LetterChat] {
   if v is Some(head) && letters_typed_of(head) is Some(snap) {
-    let out : Array[LetterChat] = Array::with_capacity(snap.chats.length())
-    for i in 0..<snap.chats.length() {
-      let c = snap.chats[i]
-      out.push(LetterChat::{ key: c.key, title: c.title, link: c.link, last: c.last, ago: c.ago, messages: Typed(c.letters) })
+    let cs = snap.chats.items
+    let out : Array[LetterChat] = Array::with_capacity(cs.length())
+    for i in 0..<cs.length() {
+      let c = cs[i]
+      out.push(LetterChat::{ key: c.key, title: c.title, link: c.link.unwrap_or(""), last: c.last, ago: letter_chat_ago(c), messages: Typed(c.letters.items) })
     }
     return out
   }

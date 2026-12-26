@@ -14,12 +14,28 @@ struct HandoffParkedRun {
   on_start : Option[(Map[String, base_codec::Json], String, String, Array[String]) -> Result[Unit, String]]
 }
 
+/// Whether session `key` has any active managed job, watch, port-bound exited service, or running/paused schedule
+/// on this station. Automatic cross-station handoff must not move such sessions (manual `switch_station` /
+/// `station_move` remain unaffected).
+fn handoff_session_has_active_jobs(db : sql_db::Db, key : String) -> Bool {
+  if key == "" { return false }
+  match db.first(
+    "SELECT 1 FROM jobs WHERE session_key = ?1 AND (state = 'running' OR (state = 'exited' AND port IS NOT NULL) OR (kind = 'schedule' AND state = 'paused')) LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+}
+
 /// Whether session `row` may be handed to another station by itself (spent subscriptions): a pool to do it, not pinned
 /// nor kept to listed accounts, a routed connect's, or a native chat its opener left to automatic assignment or to
 /// several stations (`session_stations.pion`): one opened on one station stays there.
 fn handoff_session_eligible(db : sql_db::Db, owner : TurnOwner, row : Map[String, base_codec::Json], pinned : Bool) -> Bool {
+  let key = text_column(row, "key")
   // (one in a monoid.link room would be out of it there: only its person moves it)
-  if owner.link.inside(text_column(row, "key")) { return false }
+  if owner.link.inside(key) { return false }
+  if handoff_session_has_active_jobs(db, key) { return false }
   let conn = text_column(row, "connect")
   if owner.failover.handoff_pool.is_none() || pinned || parse_session_profiles(row).length() > 0 { return false }
   let ws = {

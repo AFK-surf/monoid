@@ -343,7 +343,7 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
               },
             })
           }
-          let chat = src.topic("chat", sfbase::chat_params(r)).get().value
+          let chat = sfbase::chat_head_json(src, r)
           // (going to another station: read only till it is there, nothing offered that changes it)
           let moving = v.moving is Some(_) || sfbase::chat_move_asked(r.station, r.session)
           let open = !v.archived && !v.offline && !moving
