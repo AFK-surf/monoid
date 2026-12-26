@@ -492,7 +492,10 @@ class Workflow(unittest.TestCase):
         self.assertIn('"$DEST/$OUT"', notes)
         self.assertIn("UTF8Encoding", notes)
         self.assertIn("room send <number> -", notes)
-        self.assertEqual(len(re.findall(r"```powershell\n(.*?)```", notes, re.S)), 2)
+        ps_blocks = re.findall(r"```powershell\n(.*?)```", notes, re.S)
+        self.assertEqual(len(ps_blocks), 2)
+        self.assertNotIn("Get-FileHash", ps_blocks[0])
+        self.assertIn("[System.Security.Cryptography.SHA256]::Create()", ps_blocks[0])
         blocks = re.findall(r"```sh\n(.*?)```", notes, re.S)
         self.assertEqual(len(blocks), 1, "install instructions must be a single self-contained sh block")
         script_tmpl = blocks[0]
