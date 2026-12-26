@@ -199,6 +199,33 @@ export function fitted(tools: readonly Tool[], budget: number): { declared: Tool
   const finalIndWeight = leftCount === 0 ? 0 : baseEmpty + leftEntrySum + (leftCount - 1) * 3;
   if (outWeight + finalIndWeight <= budget) {
     const outSet = new Set(out);
+    // If `full` left any PRIORITY tool behind station_tool (e.g. chat_create/session_send under agy's 22 KB budget),
+    // try trading per-tool sentences for `named` (every undeclared name + enum kept) when that declares more PRIORITY tools.
+    const fullPrioCount = priority.filter((t) => outSet.has(t)).length;
+    if (fullPrioCount < priority.length) {
+      const keptPrio = [...core];
+      let keptPrioWeight = coreWeight;
+      const keptPrioSet = new Set(keptPrio);
+      let namedPrioCount = 0;
+      for (const t of priority) {
+        const tw = weights.get(t)!;
+        const candLeft = queue.filter((q) => q !== t && !keptPrioSet.has(q));
+        const indW = candLeft.length === 0 ? 0 : weight(indirectToolNamed(candLeft));
+        if (keptPrioWeight + tw + indW <= budget) {
+          keptPrio.push(t);
+          keptPrioSet.add(t);
+          keptPrioWeight += tw;
+          namedPrioCount++;
+        }
+      }
+      if (namedPrioCount > fullPrioCount) {
+        const left = queue.filter((q) => !keptPrioSet.has(q));
+        const finalNamedW = left.length === 0 ? 0 : weight(indirectToolNamed(left));
+        if (keptPrioWeight + finalNamedW <= budget) {
+          return { declared: visible.filter((t) => keptPrioSet.has(t)), indirect: left, room: budget - keptPrioWeight };
+        }
+      }
+    }
     return { declared: visible.filter((t) => outSet.has(t)), indirect, room: budget - outWeight };
   }
   const least = weight(indirectTool(queue, 0));
@@ -250,6 +277,18 @@ function groupsOf(rest: readonly Tool[]): string {
 /// parameters; given `arguments` too, it runs it (the endpoint runs it as it runs any call, refusals included); given
 /// no name, it lists them. Its fullest form that weighs at most `room` bytes: each named with its first sentence; each
 /// named; none named, for it to list.
+const indirectToolNamed = (rest: readonly Tool[]): Tool => ({
+  name: INDIRECT,
+  description: `Call a station tool not declared to you, by name. Call it with no name to list them with what each does, with only name to read one's description and parameters, then with name and arguments to run it. The tools: ${rest.map((t) => t.name).join(", ")}`,
+  inputSchema: {
+    type: "object",
+    properties: { name: { type: "string", enum: rest.map((t) => t.name) }, arguments: { type: "object", description: "The tool's arguments, as its parameters say." } },
+  },
+  run: async () => {
+    throw new Error("station_tool is run by the endpoint");
+  },
+});
+
 export function indirectTool(rest: readonly Tool[], room = Infinity): Tool {
   const run = async () => {
     throw new Error("station_tool is run by the endpoint");
@@ -270,12 +309,7 @@ export function indirectTool(rest: readonly Tool[], room = Infinity): Tool {
     run,
   };
   if (room === Infinity || weight(full) <= room) return full;
-  const named: Tool = {
-    name: INDIRECT,
-    description: `Call a station tool not declared to you, by name. Call it with no name to list them with what each does, with only name to read one's description and parameters, then with name and arguments to run it. The tools: ${rest.map((t) => t.name).join(", ")}`,
-    inputSchema: { type: "object", properties: { name: { type: "string", enum: rest.map((t) => t.name) }, arguments: args } },
-    run,
-  };
+  const named = indirectToolNamed(rest);
   if (weight(named) <= room) return named;
   return countOnly();
 }

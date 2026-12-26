@@ -297,7 +297,33 @@ test("linear fitted() and indirectTool() match brute-force byte accounting acros
       else indirect.push(t);
     }
     const sum = (list: readonly Tool[]) => list.reduce((n, t) => n + weight(t), 0);
-    if (fits(out, indirect) <= budget) return { declared: visible.filter((t) => out.includes(t)), indirect, room: budget - sum(out) };
+    if (fits(out, indirect) <= budget) {
+      const fullPrioCount = priority.filter((t) => out.includes(t)).length;
+      if (fullPrioCount < priority.length) {
+        const namedOf = (left: readonly Tool[]): Tool => ({
+          name: INDIRECT,
+          description: `Call a station tool not declared to you, by name. Call it with no name to list them with what each does, with only name to read one's description and parameters, then with name and arguments to run it. The tools: ${left.map((t) => t.name).join(", ")}`,
+          inputSchema: { type: "object", properties: { name: { type: "string", enum: left.map((t) => t.name) }, arguments: { type: "object", description: "The tool's arguments, as its parameters say." } } },
+          run: async () => "",
+        });
+        const keptPrio = [...core];
+        let namedPrioCount = 0;
+        for (const t of priority) {
+          const candLeft = queue.filter((q) => q !== t && !keptPrio.includes(q));
+          const indW = candLeft.length === 0 ? 0 : weight(namedOf(candLeft));
+          if (sum([...keptPrio, t]) + indW <= budget) {
+            keptPrio.push(t);
+            namedPrioCount++;
+          }
+        }
+        if (namedPrioCount > fullPrioCount) {
+          const left = queue.filter((q) => !keptPrio.includes(q));
+          const indW = left.length === 0 ? 0 : weight(namedOf(left));
+          if (sum(keptPrio) + indW <= budget) return { declared: visible.filter((t) => keptPrio.includes(t)), indirect: left, room: budget - sum(keptPrio) };
+        }
+      }
+      return { declared: visible.filter((t) => out.includes(t)), indirect, room: budget - sum(out) };
+    }
     const least = weight(indirectTool(queue, 0));
     const kept = [...core];
     for (const t of priority) if (sum([...kept, t]) + least <= budget) kept.push(t);
@@ -680,4 +706,41 @@ test("fitted keeps within its budget when fewer tools behind station_tool name a
     assert.ok(total <= budget, `budget ${budget}: ${total} B declared`);
   }
   assert.ok(checked > 100, `checked ${checked}`);
+});
+
+test("fitted trades station_tool per-tool sentences for named form to declare PRIORITY collaboration tools under AGY_TOOL_BUDGET", () => {
+  const core = [
+    sized("chat_post", 4840),
+    sized("station_task", 2660),
+    sized("chat_state", 1775),
+    sized("job_start", 1210),
+    sized("chat_read", 965),
+    sized("skill_read", 730),
+    sized("station_file", 700),
+    sized("chat_history", 560),
+    sized("job_log", 260),
+    sized("job_list", 240),
+    sized("job_stop", 210),
+  ];
+  const prio = [
+    sized("search", 1136),
+    sized("chat_list", 969),
+    sized("chat_create", 2400),
+    sized("session_send", 1000),
+  ];
+  const extras = Array.from({ length: 30 }, (_, i) =>
+    sized(`extra_tool_${String(i).padStart(2, "0")}`, 350),
+  );
+  const all = [...core, ...prio, ...extras];
+  const { declared, indirect, room } = fitted(all, AGY_TOOL_BUDGET);
+  const names = declared.map((t) => t.name);
+  assert.ok(names.includes("search"), "search declared");
+  assert.ok(names.includes("chat_list"), "chat_list declared");
+  assert.ok(names.includes("chat_create"), "chat_create declared");
+  assert.ok(names.includes("session_send"), "session_send declared");
+  const ind = indirectTool(indirect, room);
+  const total = declared.reduce((n, t) => n + weight(t), 0) + weight(ind);
+  assert.ok(total <= AGY_TOOL_BUDGET, `total ${total} B <= ${AGY_TOOL_BUDGET}`);
+  const nameEnum: string[] = (ind.inputSchema as any).properties.name.enum;
+  assert.ok(Array.isArray(nameEnum) && nameEnum.length === indirect.length, "named station_tool keeps enum for all undeclared tools");
 });
