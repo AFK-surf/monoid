@@ -4834,14 +4834,15 @@ pub let viz_components : String =
 #|}
 #|donut(d, unit) {
 #|const items = d.items ?? (d.labels ?? []).map((l, i) => ({ label: l, value: (d.values ?? [])[i] }));
-#|const total = items.reduce((a, it) => a + (num(it.value) || 0), 0) || 1;
+#|const total = items.reduce((a, it) => a + (num(it.value) || 0), 0);
 #|const R = 60, r = this.getAttribute("type") === "pie" ? 0 : 42, c = 70;
 #|const svg = s("svg", { viewBox: "0 0 140 140", role: "img" });
 #|let a = -Math.PI / 2;
 #|items.forEach((it, i) => {
 #|const v = num(it.value) || 0;
+#|it.color = it.tone ? ink(it.tone) : ink(null, i);
+#|if (v === 0 || total === 0) return;
 #|const span = (v / total) * Math.PI * 2;
-#|const color = it.tone ? ink(it.tone) : ink(null, i);
 #|const b = a + span;
 #|const big = span > Math.PI ? 1 : 0;
 #|const p = (rad, ang) => `${c + rad * Math.cos(ang)},${c + rad * Math.sin(ang)}`;
@@ -4849,8 +4850,7 @@ pub let viz_components : String =
 #|const d_ = span >= Math.PI * 2 - 1e-6
 #|? `M${c - R},${c}a${R},${R} 0 1,0 ${R * 2},0a${R},${R} 0 1,0 ${-R * 2},0${r ? `M${c - r},${c}a${r},${r} 0 1,1 ${r * 2},0a${r},${r} 0 1,1 ${-r * 2},0` : ""}Z`
 #|: `M${p(R, a + gap)}A${R},${R} 0 ${big},1 ${p(R, b - gap)}${r ? `L${p(r, b - gap)}A${r},${r} 0 ${big},0 ${p(r, a + gap)}` : `L${c},${c}`}Z`;
-#|svg.append(s("path", { d: d_, fill: color, "fill-rule": "evenodd", class: "viz-hit", "data-tooltip": `${it.label}: ${fmt(v)}${unit} (${fmt((v / total) * 100, 1)}%)` }));
-#|it.color = color;
+#|svg.append(s("path", { d: d_, fill: it.color, "fill-rule": "evenodd", class: "viz-hit", "data-tooltip": `${it.label}: ${fmt(v)}${unit} (${fmt((v / total) * 100, 1)}%)` }));
 #|a = b;
 #|});
 #|const center = this.getAttribute("center");
