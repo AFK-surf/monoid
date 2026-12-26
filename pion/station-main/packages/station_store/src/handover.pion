@@ -441,8 +441,9 @@ pub fn chat_page(
     return db.all("SELECT * FROM sessions WHERE key = ?1", [target_id])
   }
   if table == "thread_sessions" {
+    // (as they joined: those of one moment are told apart by the order they are written in there)
     return db.all(
-      "SELECT * FROM thread_sessions WHERE thread = ?1 AND session IN (SELECT value FROM json_each(?2))",
+      "SELECT * FROM thread_sessions WHERE thread = ?1 AND session IN (SELECT value FROM json_each(?2)) ORDER BY joined_at, rowid",
       [target_id, base_codec::json_str(json_str_arr(keys))],
     )
   }

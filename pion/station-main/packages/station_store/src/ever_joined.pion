@@ -26,9 +26,9 @@ fn members_in_order(t : sql_db::Db, tid : Int64) -> Result[Array[String], sql_db
   Ok(keys)
 }
 
-/// `places` with no more than `EVER_JOINED_MOST` named of those who are not `here`.
-fn fewer_named(places : Array[base_codec::Json], here : Array[String]) -> Array[base_codec::Json] {
-  let gone = fn(p : base_codec::Json) -> Bool { match p { base_codec::Json::Str(s) => !here.contains(s); _ => false } }
+/// `places` with no more than `EVER_JOINED_MOST` named of those who are not among `stay`.
+fn fewer_named(places : Array[base_codec::Json], stay : Array[String]) -> Array[base_codec::Json] {
+  let gone = fn(p : base_codec::Json) -> Bool { match p { base_codec::Json::Str(s) => !stay.contains(s); _ => false } }
   let mut over = 0 - EVER_JOINED_MOST
   for p in places { if gone(p) { over = over + 1 } }
   if over <= 0 { return places }
@@ -56,20 +56,22 @@ fn keep_ever_joined_in_tx(t : sql_db::Db, key : String, threads : Array[Int64]) 
     if here.length() < 2 { continue }
     let kept = match t.first("SELECT ever_joined FROM threads WHERE id = ?1", [sql_db::int64_to_json(tid)])? { Some(r) => row_str(r, "ever_joined", ""); None => continue }
     let places = ever_joined_places(kept)
-    for k in here { if !is_named_in(places, k) { places.push(base_codec::json_str(k)) } }
-    write_ever_joined(t, tid, base_codec::json_stringify(base_codec::json_arr(fewer_named(places, here))))?
+    let stay : Array[String] = []
+    for k in here {
+      if !is_named_in(places, k) { places.push(base_codec::json_str(k)) }
+      if k != key { stay.push(k) }
+    }
+    write_ever_joined(t, tid, base_codec::json_stringify(base_codec::json_arr(fewer_named(places, stay))))?
   }
   Ok(())
 }
 
 /// A chat comes to the copy of it this station kept (`tid`): its agents go by the numbers they had where it lived
-/// (`theirs`, its row there), if that names all who are in it here. (A move given up on leaves them so: they are its
-/// numbers wherever it lives.)
+/// (`theirs`, its row there), and whoever else is in it here comes after them. (A move given up on leaves them so: they
+/// are its numbers wherever it lives.)
 fn take_ever_joined_in_tx(t : sql_db::Db, tid : Int64, theirs : Map[String, base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
   let now = row_str(theirs, "ever_joined", "")
-  let places = ever_joined_places(now)
-  if places.length() == 0 || !t.has_column("threads", "ever_joined")? { return Ok(()) }
-  for k in members_in_order(t, tid)? { if !is_named_in(places, k) { return Ok(()) } }
+  if ever_joined_places(now).length() == 0 || !t.has_column("threads", "ever_joined")? { return Ok(()) }
   write_ever_joined(t, tid, now)
 }
 
