@@ -215,3 +215,88 @@ test "host_connects utf8 clip: Group secret_heard clips CJK label by code points
   debug_assert(fname1 == "a" + hc_repeat("_", 30) + ".secret", "31-char CJK secret filename keeps 31 safe chars: " + fname1)
   debug_assert(fname2 == "a" + hc_repeat("_", 79) + ".secret", "86-char CJK secret filename clips to 80 safe chars: " + fname2)
 }
+
+fn hc_assert(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+fn hc_check_comma_card(q : base_codec::Json, exp_prompt : String, exp_l0 : String, exp_d0 : String, exp_l1 : String, exp_d1 : String, ctx : String) -> Unit {
+  hc_assert(j_str(q, "type") == "question", ctx + ": type must be question")
+  hc_assert(j_bool(q, "allow_other", false), ctx + ": allow_other must be true")
+  let p = j_str(q, "prompt")
+  hc_assert(hc_is_valid_utf8(p) && utf8_char_count(p) <= 600 && p.to_bytes().length() <= 2000 && p == exp_prompt, ctx + ": prompt mismatch (bytes=" + p.to_bytes().length().to_string() + ", chars=" + utf8_char_count(p).to_string() + ")")
+  match base_codec::json_get(q, "choices") {
+    Some(Arr(cs)) if cs.length() == 2 => {
+      let l0 = j_str(cs[0], "label")
+      let d0 = j_str(cs[0], "description")
+      let l1 = j_str(cs[1], "label")
+      let d1 = j_str(cs[1], "description")
+      hc_assert(hc_is_valid_utf8(l0) && utf8_char_count(l0) <= 100 && l0.to_bytes().length() <= 300 && l0 == exp_l0, ctx + ": l0 mismatch (bytes=" + l0.to_bytes().length().to_string() + ")")
+      hc_assert(hc_is_valid_utf8(d0) && utf8_char_count(d0) <= 300 && d0.to_bytes().length() <= 1000 && d0 == exp_d0, ctx + ": d0 mismatch (bytes=" + d0.to_bytes().length().to_string() + ")")
+      hc_assert(hc_is_valid_utf8(l1) && utf8_char_count(l1) <= 100 && l1.to_bytes().length() <= 300 && l1 == exp_l1, ctx + ": l1 mismatch (bytes=" + l1.to_bytes().length().to_string() + ")")
+      hc_assert(hc_is_valid_utf8(d1) && utf8_char_count(d1) <= 300 && d1.to_bytes().length() <= 1000 && d1 == exp_d1, ctx + ": d1 mismatch (bytes=" + d1.to_bytes().length().to_string() + ")")
+    }
+    _ => panic(ctx + ": expected two comma choices")
+  }
+}
+
+test "host_connects utf8 clip: Comma question enforces UTF-8 byte caps (300/1000/2000) alongside codepoint caps" {
+  // 1. Exact byte limits: 100*3B=300B / 75*4B=300B label, 250*4B=1000B / 100*4B+200*3B=1000B description, 500*4B=2000B prompt.
+  let exact_l0 = hc_repeat("汉", 100)
+  let exact_l1 = hc_repeat("🚀", 75)
+  let exact_d0 = hc_repeat("🚀", 250)
+  let exact_d1 = hc_repeat("🚀", 100) + hc_repeat("汉", 200)
+  let exact_prompt = hc_repeat("🚀", 500)
+  let exact_card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("options", base_codec::json_arr([
+      base_codec::json_obj([("label", base_codec::json_str(exact_l0)), ("detail", base_codec::json_str(exact_d0))]),
+      base_codec::json_obj([("label", base_codec::json_str(exact_l1)), ("detail", base_codec::json_str(exact_d1))]),
+    ])),
+  ])
+  let q_exact = match comma_question_of(exact_card, exact_prompt) { Some(q) => q; None => panic("exact card dropped") }
+  hc_check_comma_card(q_exact, exact_prompt, exact_l0, exact_d0, exact_l1, exact_d1, "exact-byte-cap")
+
+  // 2. +1 byte over limit on each field with mixed 4-byte emoji + 3-byte CJK / ASCII.
+  let over1_l0 = "🚀" + hc_repeat("汉", 99) // 100 chars, 301 B -> 99 chars, 298 B
+  let over1_l1 = "a" + hc_repeat("🚀", 75) // 76 chars, 301 B -> 75 chars, 297 B
+  let over1_d0 = hc_repeat("🚀", 101) + hc_repeat("汉", 199) // 300 chars, 1001 B -> 299 chars, 998 B
+  let over1_d1 = "a" + hc_repeat("🚀", 250) // 251 chars, 1001 B -> 250 chars, 997 B
+  let over1_prompt = hc_repeat("🚀", 201) + hc_repeat("汉", 399) // 600 chars, 2001 B -> 599 chars, 1998 B
+  let over1_card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("options", base_codec::json_arr([
+      base_codec::json_obj([("label", base_codec::json_str(over1_l0)), ("detail", base_codec::json_str(over1_d0))]),
+      base_codec::json_obj([("label", base_codec::json_str(over1_l1)), ("detail", base_codec::json_str(over1_d1))]),
+    ])),
+  ])
+  let q_over1 = match comma_question_of(over1_card, over1_prompt) { Some(q) => q; None => panic("over1 card dropped") }
+  hc_check_comma_card(
+    q_over1,
+    hc_repeat("🚀", 201) + hc_repeat("汉", 398),
+    "🚀" + hc_repeat("汉", 98),
+    hc_repeat("🚀", 101) + hc_repeat("汉", 198),
+    "a" + hc_repeat("🚀", 74),
+    "a" + hc_repeat("🚀", 249),
+    "plus-one-byte",
+  )
+
+  // 3. Pure 4-byte emoji exceeding byte caps while still under 100/300/600 codepoint caps.
+  let emoji_card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("options", base_codec::json_arr([
+      base_codec::json_obj([("label", base_codec::json_str(hc_repeat("🚀", 76))), ("detail", base_codec::json_str(hc_repeat("🚀", 251)))]),
+      base_codec::json_obj([("label", base_codec::json_str("a" + hc_repeat("🚀", 76))), ("detail", base_codec::json_str("a" + hc_repeat("🚀", 251)))]),
+    ])),
+  ])
+  let q_emoji = match comma_question_of(emoji_card, hc_repeat("🚀", 501)) { Some(q) => q; None => panic("emoji card dropped") }
+  hc_check_comma_card(
+    q_emoji,
+    hc_repeat("🚀", 500),
+    hc_repeat("🚀", 75),
+    hc_repeat("🚀", 250),
+    "a" + hc_repeat("🚀", 74),
+    "a" + hc_repeat("🚀", 249),
+    "emoji-over-byte-cap",
+  )
+}
