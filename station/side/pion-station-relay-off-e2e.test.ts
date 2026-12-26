@@ -166,7 +166,8 @@ test("a relay turned off for a peer: the connection to it gives up its path ther
   const from = await own.sent();
   await until(async () => (await own.sent()) >= from + 4, "the relay kept carries its backup path");
   const before = await ours.sent();
-  await until(async () => (await own.sent()) >= from + 12, "the relay kept carries its backup path");
+  const kept = await own.sent();
+  await until(async () => (await own.sent()) >= kept + 8, "the relay kept carries its backup path");
   assert.equal(await ours.sent(), before, "still.fail's relay was sent datagrams after it was turned off");
   assert.ok((await paths(ends[0])).some((p) => p.ip), "the direct path kept");
   await round(ends, "after");

@@ -70,6 +70,7 @@ const cases: [string, boolean, boolean][] = [
   ["client/i18n/catalog/en/station.json", true, true],
   // (the binaries' keys do not read the test: they come from the release, published by main)
   ["station/side/pion-station-sessions-host-e2e.test.ts", true, false],
+  ["station/test/sessions-host-ops.json", true, false],
   ["scripts/g3-timeout.mjs", true, false],
   // (their own unit tests run in pion-station-main.yml's and pion-station.yml's jobs; their notes run nothing)
   ["pion/station-main/packages/station_cli/src/station_cli_test.pion", false, false],
@@ -2111,7 +2112,7 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     "station/test/setup-env.mjs",
     "station/test/run-files.mjs",
     "station/test/pion-station-hygiene.test.ts",
-    "station/test/notice-bodies.json",
+    "station/test/sessions-host-ops.json",
   ]) {
     for (const ev of ["pull_request", "merge_group"]) {
       checkPlan([p], { GITHUB_EVENT_NAME: ev }, (out) => {

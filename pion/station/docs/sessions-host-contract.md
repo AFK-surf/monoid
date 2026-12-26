@@ -1,7 +1,8 @@
 # `host ↔ --sessions` Wire Contract & Architectural Invariants (W2-B0)
 
 > Status: **Frozen** (Wave 1 · Track W2-B0)  
-> The Node host named here (`station/src/`), the machine-readable whitelist and its coverage tests went with the Node station (`git show 93dd85fb3f:<path>`). The tests beside the two Pion sides (`station_sessions_host`, `reader_sessions`) hold the contract.
+> Machine-readable whitelist: `station/test/sessions-host-ops.json`  
+> Automated bidirectional coverage gate: `station/test/mb-reader-asked-coverage.test.ts` holds the `--sessions` worker's sources to the whitelist, both ways. It reads no host: what the Pion hosts handle is held by their own tests. The Node host named here (`station/src/`) and the checks of its handlers went with the Node station (`git show 25e05e6735:<path>`, tag `station-node-src-final`).
 
 This document freezes the complete wire protocol, reflection-channel whitelists, mixed binary framing, and 7 architectural invariants between a station host (Node `station/src/` or Pion `pion/station-main/packages/station_sessions_host`) and the `--sessions` worker (`stillfail-pion --sessions 1 --data <dir> --sep <sep>`, assembled in `pion/station/packages/reader_sessions/`).
 

@@ -190,6 +190,7 @@ HOST_UNIT_TESTS_EXACT = frozenset({
     "station/test/handoff-chat-tables.test.ts",
     "station/test/mb-admin-cli.test.ts",
     "station/test/mb-station-e2e.test.ts",
+    "station/test/sessions-host-ops.json",
 })
 
 HOST_ENGINES_TESTS_EXACT = frozenset({

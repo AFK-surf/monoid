@@ -391,7 +391,7 @@ decide() {
     station_host_macos_build=true
   fi
   local station_host_sessions_changed=false
-  if [ "${range:-}" = all ] || [ "$station_host_all" = true ] || [ "$station_host_macos_sessions" = true ] || has '^(pion/tools/codecgen/|client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|station/test/(mb-admin-cli\.test\.ts|mb-station-e2e\.test\.ts|mb-harness\.ts)$|scripts/(acquire-shell-station|acquire-pipeline-natives|wait-shell|plan)\.sh$)' || pipeline_runs station_host_sessions; then station_host_sessions_changed=true; fi
+  if [ "${range:-}" = all ] || [ "$station_host_all" = true ] || [ "$station_host_macos_sessions" = true ] || has '^(pion/tools/codecgen/|client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|station/test/(mb-admin-cli\.test\.ts|mb-station-e2e\.test\.ts|sessions-host-ops\.json|mb-harness\.ts)$|scripts/(acquire-shell-station|acquire-pipeline-natives|wait-shell|plan)\.sh$)' || pipeline_runs station_host_sessions; then station_host_sessions_changed=true; fi
   # (after Linux's own: a change to a Mac job of pipeline.yml is no change to Linux's)
   if pipeline_runs station_host_macos_unit; then station_host_macos_unit=true; fi
   if pipeline_runs station_host_macos_sessions; then station_host_macos_sessions=true; fi

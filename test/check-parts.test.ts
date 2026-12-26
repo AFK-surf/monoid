@@ -523,9 +523,11 @@ test("a pull request alone runs the station's static guards beside check-base, w
     encoding: "utf8", env: { ...process.env, GITHUB_EVENT_NAME: event, STILLFAIL_CHECK_PART: part },
   }).trim();
   const host = "pion/station-host/host_sessions/src/a.pion";
-  for (const path of ["pion/station/packages/front/src/a.pion", "pion/station-main/packages/station_store/src/a.pion", host, "station/test/pion-static-guards.test.ts"]) {
+  for (const path of ["pion/station/packages/front/src/a.pion", "pion/station-main/packages/station_store/src/a.pion", host, "station/test/pion-static-guards.test.ts",
+    "pion/station/packages/sessions_remote/src/a.pion", "station/test/sessions-host-ops.json", "station/test/mb-reader-asked-coverage.test.ts"]) {
     assert.equal(run(path), "station: static guards", path);
   }
+  assert.deepEqual(script.match(/station\/test\/[\w-]+\.test\.ts/g), ["station/test/pion-static-guards.test.ts", "station/test/mb-reader-asked-coverage.test.ts"]);
   for (const path of ["station/test/a.test.ts", "pion/station-host/host_sessions/src/a_test.pion", "pion/station-host/tests/e2e/a.pion", "pion/app/packages/a/src/a.pion"]) {
     assert.equal(run(path), "", path);
   }
