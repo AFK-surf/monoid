@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "motion"
 import "paint"
@@ -5624,10 +5625,10 @@ pub fn history_usage(src : sfbase::Source, station : String, key : String) -> Ar
 ///|
 /// What needs seeing to in an agent's history now as `a` says it (its `attention`): the quotas left out while
 /// `skip_quota` holds (history_attention_node's).
-pub fn history_attention_notes(a : () -> Option[codec::Json], skip_quota? : () -> Bool) -> Array[codec::Json] {
-  let all = settings::items(a(), "attention")
+pub fn history_attention_notes(a : () -> Option[core_bus::TypedChatAgent], skip_quota? : () -> Bool) -> Array[core_bus::TypedAttention] {
+  let all = match a() { Some(x) => x.attention.to_array(); _ => [] }
   match skip_quota {
-    Some(skip) if skip() => collections::arr_filter(all, fn(n) { !(settings::field(Some(n), "quota") is Some(codec::Json::Object(_))) })
+    Some(skip) if skip() => collections::arr_filter(all, fn(n) { n.quota is Option::None })
     _ => all
   }
 }
@@ -5639,15 +5640,15 @@ pub fn history_attention_notes(a : () -> Option[codec::Json], skip_quota? : () -
 /// priority inside a `fits` row before squeezing siblings or truncating their own labels, while text warnings keep
 /// enough room to stay legible before shrinking. `skip_quota`: while it holds, the quotas left out, said beside it
 /// already (the model's control's own chips, model_triple's pick_shows_quota).
-pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer, amber : ui::TextStyle, red : ui::TextStyle, quota_drop? : Int, skip_quota? : () -> Bool) -> Unit {
+pub fn history_attention_node(parent : view::View, a : () -> Option[core_bus::TypedChatAgent], tips : sf::TipLayer, amber : ui::TextStyle, red : ui::TextStyle, quota_drop? : Int, skip_quota? : () -> Bool) -> Unit {
   let quota_drop = match quota_drop { Some(v) => v, None => 0 }
   let notes = fn() { history_attention_notes(a, skip_quota?=skip_quota) }
   let cut = ui::style_cut(amber) || ui::style_cut(red)
   parent.each(fn() { collections::arr_makei(notes().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
     let k = i.untracked()
     let n = fn() { collections::arr_get(notes(), k) }
-    let q = fn() { collections::opt_map(settings::field(n(), "quota"), sfbase::quota_window_of) }
-    let is_quota = fn() { settings::field(n(), "quota") is Some(codec::Json::Object(_)) }
+    let q = fn() { collections::opt_map(match n() { Some(x) => x.quota; Option::None => Option::None }, sfbase::quota_window_of_attention) }
+    let is_quota = fn() { match n() { Some(x) => x.quota is Some(_); Option::None => false } }
     let is_secondary_text = fn() {
       if is_quota() {
         return false
@@ -5655,11 +5656,11 @@ pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json]
       let all = notes()
       let mut primary = -1
       for idx, item in all {
-        if !(settings::field(Some(item), "quota") is Some(codec::Json::Object(_))) {
+        if item.quota is Option::None {
           if primary < 0 {
             primary = idx
           }
-          if settings::text(Some(item), "kind") == "account" {
+          if item.kind == "account" {
             primary = idx
             break
           }
@@ -5699,8 +5700,10 @@ pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json]
     c.pick(is_quota, fn(x, quota) {
       if quota {
         sf::fill_chip_node(x, fn() { sfbase::quota_left(q()) }, fn() { sfbase::quota_level(q()) }, fn() { sfbase::quota_mark(q()) }, fn() { sfbase::quota_figure(q()) }, small=true, label_muted=true, refill=fn() { sfbase::quota_is_refill(q()) }, said=fn() {
-          let more = settings::text(n(), "more")
-          settings::text(n(), "text") + (if more != "" { "\n" + more } else { "" })
+          match n() {
+            Some(it) => { let more = it.more.unwrap_or(""); it.text + (if more != "" { "\n" + more } else { "" }) }
+            Option::None => ""
+          }
         }, tips=tips, loc="src/sfpages/history_steps_node.mbt:5569:9-5583:10@stillfail")
         |> ignore
       } else {
@@ -5708,13 +5711,15 @@ pub fn history_attention_node(parent : view::View, a : () -> Option[codec::Json]
           x.row(.Is(true), loc="src/sfpages/history_steps_node.mbt:5587:11-5587:26@stillfail") |> ignore
         }
         x.shrink(.Is(1.0), loc="src/sfpages/history_steps_node.mbt:5589:9-5589:26@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/history_steps_node.mbt:5589:9-5589:51@stillfail") |> ignore
-        let w = sf::words_node(x, fn() { settings::text(n(), "text") }, fn() { if settings::text(n(), "kind") == "disk" { amber } else { red } }, loc="src/sfpages/history_steps_node.mbt:5590:17-5590:126@stillfail")
+        let w = sf::words_node(x, fn() { match n() { Some(it) => it.text; Option::None => "" } }, fn() { if (match n() { Some(it) => it.kind == "disk"; Option::None => false }) { amber } else { red } }, loc="src/sfpages/history_steps_node.mbt:5590:17-5590:126@stillfail")
         if !cut {
           w.shrink(.Is(1.0), loc="src/sfpages/history_steps_node.mbt:5592:11-5592:28@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/history_steps_node.mbt:5592:11-5592:53@stillfail") |> ignore
         }
         sf::tip_node(tips, w, fn() {
-          let more = settings::text(n(), "more")
-          settings::text(n(), "text") + (if more != "" { "\n" + more } else { "" })
+          match n() {
+            Some(it) => { let more = it.more.unwrap_or(""); it.text + (if more != "" { "\n" + more } else { "" }) }
+            Option::None => ""
+          }
         }, repeats=true) |> ignore
       }
     }, loc="src/sfpages/history_steps_node.mbt:5567:5-5596:7@stillfail")

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "halt"
 import "motion"
@@ -706,17 +707,13 @@ pub fn view_of_chat(src : Source, r : ChatRef) -> (Option[ChatView], Array[Entry
   match (read, topic.value, fresh_view(r)) {
     // (the chat a new chat became is never said to be empty: its first message is in it from the frame it was sent,
     // sent_local, while the core has it made and not yet sent to)
-    // (the chat a new chat became is never said to be empty: its first message is in it from the frame it was sent,
-    // sent_local, while the core has it made and not yet sent to)
-    (Some(c), Some(.Object(_)), Some(_)) if collections::arr_iter(c.list).any(fn(e) { e is Entry::Empty }) =>
+    (Some(c), Some(_), Some(_)) if collections::arr_iter(c.list).any(fn(e) { e is Entry::Empty }) =>
     (Some(c.view), collections::arr_filter(c.list, fn(e) { !(e is Entry::Empty) }), topic.error)
-    (Some(c), Some(.Object(_)), _) => {
+    (Some(c), Some(_), _) => {
       // (what was sent from here and the core does not have yet answers the last card waiting: sent_here_view)
       let (view, list) = sent_here_view(r, c.view, c.list)
       (Some(view), list, topic.error)
     }
-    // the chat a new chat became as its first words were sent, till the core's view of it is read: a chat with
-    // nothing in it yet but what was sent from here (its own first view, as the core's will be: views.ts pendingChat)
     // the chat a new chat became as its first words were sent, till the core's view of it is read: a chat with
     // nothing in it yet but what was sent from here (its own first view, as the core's will be: views.ts pendingChat)
     (_, _, Some((v, list))) => (Some(v), list, Option::None)
@@ -777,7 +774,6 @@ pub fn chat_inputs_left(r : ChatRef) -> Unit {
   chat_seeds_put(key, chat_read.kept(chat_params(r)), chat_head_read.kept(chat_params(r)))
   chat_inputs.forget(key)
   chat_heads.forget(key)
-  chat_head_jsons.forget(key)
   // (its messages by key let go with it: read again from its list as it is read again, those that did not change
   // taken as they were read)
   chat_messages_kept.remove(key)
@@ -790,7 +786,6 @@ pub fn chat_reads_forget_from(src : Source, r : ChatRef) -> Unit {
   let key = chat_inputs_key(r)
   // (what reads them first, then them: each let go leaves what it read unread by it)
   chat_heads.forget_unwatched_from(src, key)
-  chat_head_jsons.forget_unwatched_from(src, key)
   chat_read.forget_from(src, chat_params(r))
   chat_head_read.forget_from(src, chat_params(r))
 }
@@ -808,7 +803,6 @@ pub fn chat_inputs_left_from(src : Source, r : ChatRef) -> Unit {
   chat_reads_forget_from(src, r)
   chat_inputs.forget_from(src, key)
   chat_heads.forget_from(src, key)
-  chat_head_jsons.forget_from(src, key)
   // (its messages by key let go with it, chat_read_left having told where it was left: read again from its list as it
   // is read again, those that did not change taken as they were read)
   chat_messages_kept.remove(key)
@@ -833,11 +827,16 @@ fn chat_read_seed(key : String, v : codec::Json, message_json : Array[codec::Jso
     return seeds_peek(chat_read_seeds, key)
   }
   let m = message_json.length()
+  let typed = chat_typed_of(v)
   let mut i = chat_read_seeds.length() - 1
   while i >= 0 {
     let w = chat_read_seeds[i].1
     let n = w.read.length()
-    if physical_equal(w.raw, v) ||
+    let same_head = match typed {
+      Some(snap) => physical_equal(w.raw, snap) || physical_equal(w.raw, core_bus::typed_chat_head_only(snap))
+      Option::None => false
+    }
+    if same_head ||
     (n > 0 && m > 0 &&
       (physical_equal(w.read[0].0, message_json[0]) ||
         physical_equal(w.read[n - 1].0, message_json[m - 1]) ||
@@ -876,7 +875,8 @@ pub fn chat_kept_from(src : Source, r : ChatRef) -> Option[ChatView] {
 /// A chat as chat_read made it: its view, its list's entries, and each message with the JSON it was read from (the
 /// next version's same JSON, a message that did not change, not read again: made_again).
 struct ChatRead {
-  raw : codec::Json
+  raw : core_bus::TypedChatView
+  json_head : Option[collections::OrderedMap[String, codec::Json]]
   message_json : Array[codec::Json]
   view : ChatView
   list : Array[Entry]
@@ -1083,8 +1083,7 @@ fn json_exact(a : codec::Json, b : codec::Json) -> Bool {
 
 ///|
 /// A chat's view and its list's entries, as the core's `chat` topic gives them: its messages read again only as they
-/// changed (one came: that one read), and what else it says read again only where it is not the same JSON as before
-/// (chat_view_of's `was`).
+/// changed (one came: that one read), and what else it says read again only where it changed.
 // kept across runs: what it keeps is let go of by a run anew and by reset (derived.mbt)
 // moved to 00_init_order.pion: chat_read
 

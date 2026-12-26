@@ -1,9 +1,10 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "signals"
 
-// White-box tests of a chat read by key (chat_head, chat_head_json, chat_messages) as its value comes whole anew (the
+// White-box tests of a chat read by key (chat_head, chat_head_raw, chat_messages) as its value comes whole anew (the
 // core's `chat/v`, every field written again, none of it the same JSON): while its page is open, and as a page of it is
 // opened again (chat_seeds_put, chat_head_seeds, chat_messages_seeds): nothing read again, nothing told, where it says
 // what it said; what changed read and told.
@@ -104,7 +105,7 @@ let kw_ref : ChatRef = ChatRef::{ station: "ws1/st1", session: "s1", title: "", 
 /// (ChatMessages::get), each counted as it is told (computed again).
 struct KwPage {
   head : signals::Computed[Option[ChatView]]
-  json : signals::Computed[Option[codec::Json]]
+  json : signals::Computed[Option[core_bus::TypedChatView]]
   msgs : signals::Computed[Int]
   told : signals::Ref[(Int, Int)]
   watch : signals::Watch
@@ -119,7 +120,7 @@ fn kw_page(src : Source) -> KwPage {
   }, loc="src/sfbase/chat_keyed_whole_wbtest.pion@stillfail")
   let json = signals::computed(fn(_) {
     told.v = (told.v.0, told.v.1 + 1)
-    chat_head_json(src, kw_ref)
+    chat_head_raw(src, kw_ref)
   }, loc="src/sfbase/chat_keyed_whole_wbtest.pion@stillfail")
   let msgs = signals::computed(fn(_) {
     match chat_messages(src, kw_ref) {
@@ -141,7 +142,7 @@ fn kw_page(src : Source) -> KwPage {
 }
 
 ///|
-fn kw_read(p : KwPage) -> (Option[ChatView], Option[codec::Json], Int) {
+fn kw_read(p : KwPage) -> (Option[ChatView], Option[core_bus::TypedChatView], Int) {
   p.watch.read(fn() { (p.head.get(), p.json.get(), p.msgs.get()) })
 }
 
@@ -172,13 +173,13 @@ test "a keyed chat's value come whole anew, the same: no message read again, its
       _ => panic("no head")
     }
     match (j, j0) {
-      (Some(a), Some(b)) => if !physical_equal(a, b) { panic("its head's JSON made again") }
-      _ => panic("no head's JSON")
+      (Some(a), Some(b)) => if !physical_equal(a, b) { panic("its head raw made again") }
+      _ => panic("no head raw")
     }
   }
   if chat_messages_read.v != read0 { panic("messages read again: \{chat_messages_read.v - read0}") }
-  if p.told.v != told0 { panic("told: head \{p.told.v.0 - told0.0}, JSON \{p.told.v.1 - told0.1}") }
-  // (its title another: the head and its JSON told, once each; no message read)
+  if p.told.v != told0 { panic("told: head \{p.told.v.0 - told0.0}, raw \{p.told.v.1 - told0.1}") }
+  // (its title another: the head and its raw told, once each; no message read)
   let v = kw_anew(kw_chat(40, "改了标题"))
   signals::start_batch()
   kw_take_whole(list, v)
@@ -186,7 +187,7 @@ test "a keyed chat's value come whole anew, the same: no message read again, its
   signals::end_batch()
   let (h, j, _) = kw_read(p)
   if !(h is Some(x) && x.title == "改了标题") { panic("the title not read") }
-  if j is Some(x) && j0 is Some(y) && physical_equal(x, y) { panic("its head's JSON kept though its title changed") }
+  if j is Some(x) && j0 is Some(y) && physical_equal(x, y) { panic("its head raw kept though its title changed") }
   if p.told.v != (told0.0 + 1, told0.1 + 1) { panic("told on a new title: \{p.told.v.0 - told0.0} \{p.told.v.1 - told0.1}") }
   if chat_messages_read.v != read0 { panic("a message read on a new title") }
   // (its station's update another: the head told)
@@ -197,7 +198,7 @@ test "a keyed chat's value come whole anew, the same: no message read again, its
   chat.set(v2)
   signals::end_batch()
   let (h2, _, _) = kw_read(p)
-  if !(h2 is Some(x) && (match x.station_update { Some(u) => u.stringify(), None => "" }) == "{\"version\":\"0.1.3\"}") { panic("the station's update not read") }
+  if !(h2 is Some(x) && (match x.station_update { Some(u) => u.version == Some("0.1.3"), None => false })) { panic("the station's update not read") }
   if p.told.v.0 != told1.0 + 1 { panic("the head not told of its station's update") }
   // (message 7's words another: that one read again alone)
   let v3 = kw_json(v2.stringify().replace("第 7 句", "第七句"))

@@ -198,10 +198,9 @@ fn tbt_open(run : TbtRun) -> ChatBodyList {
   }
   run.msgs = Some(msgs)
   let head = fn() {
-    guard sfbase::chat_head_value(run.sub.value) is Some(codec::Json::Object(o)) else { panic("no value") }
-    let h = o.copy()
-    h.remove("messages")
-    sfbase::ChatView::{ ..sfbase::chat_view_made(codec::Json::Object(h)), messages: [] }
+    guard run.sub.value is Some(v) else { panic("no value") }
+    let raw = sfbase::chat_head_raw_of(v, Option::None)
+    sfbase::ChatView::{ ..sfbase::chat_view_from_head(raw, [], Option::None), messages: [] }
   }
   let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_typed_wbtest_test.pion@stillfail")
   let body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, head, msgs)

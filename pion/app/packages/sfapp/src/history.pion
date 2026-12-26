@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -47,8 +48,8 @@ fn history_left(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit
 /// The head's short line, made once in `v`: only what is worth a look now (sfpages' history_attention_node: a quota
 /// running out, its chip with what it says and more in its tip, in `tips`; the disk filling up, amber; an account that
 /// cannot run, red), as `a` says it; 8 of room while there is none.
-fn history_summary_node(v : view::View, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
-  v.pick(at_once=true, fn() { settings::items(a(), "attention").length() > 0 }, fn(p, any) {
+fn history_summary_node(v : view::View, a : () -> Option[core_bus::TypedChatAgent], tips : sf::TipLayer) -> Unit {
+  v.pick(at_once=true, fn() { match a() { Some(x) => x.attention.items.length() > 0; _ => false } }, fn(p, any) {
     if !any {
       p.height(.Is(Some(8.0)), loc="src/sfapp/history.pion@stillfail") |> ignore
       return
@@ -84,9 +85,8 @@ fn history_summary_node(v : view::View, a : () -> Option[codec::Json], tips : sf
 /// Its details, made once in `v` and scrolling in it, as agent `a`, its card and its station say them now: where it
 /// stands and its figures as its card has them, how it runs in a line (its model's panel opened from it), what it runs
 /// on and has done, what it used, the station.
-fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
+fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[core_bus::TypedChatAgent], tips : sf::TipLayer) -> Unit {
   let th_st = history_station_of(src, r, key)
-  let s = fn() { settings::field(a(), "session") }
   let (card_topic, card_params) = sfpages::agent_card_ask(th_st, key)
   // (what 详情 pressed asked, handed to it till it has read it: sfbase's shown_read, said as the last of what it asked
   // is read, the stations' rows its station is named from, as the details are built: said as its card was read, the
@@ -140,8 +140,8 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
       sfpages::open_triple_panel(src, th_st, "session:" + key, from, saved=sf::t("web-pages.chat.pickSaved"), chat=r)
     })
     facts(held, 12.0, fn(b) {
-      sf::fact_row_node(b, labels[0], said(fn() { settings::text(s(), "runtimeText") }), loc="src/sfapp/history.pion@stillfail")
-      sf::fact_row_node(b, labels[1], said(fn() { settings::text(s(), "processText") }), show=fn() { settings::text(s(), "processText") != "" }, loc="src/sfapp/history.pion@stillfail")
+      sf::fact_row_node(b, labels[0], said(fn() { match a() { Some(x) => x.session.runtime_text; _ => "" } }), loc="src/sfapp/history.pion@stillfail")
+      sf::fact_row_node(b, labels[1], said(fn() { match a() { Some(x) => x.session.process_text.unwrap_or(""); _ => "" } }), show=fn() { match a() { Some(x) => x.session.process_text.unwrap_or("") != ""; _ => false } }, loc="src/sfapp/history.pion@stillfail")
       // (and after it what it has going in the background and its checklist, a mark that opens them from the foot:
       // the first to give way)
       sf::fact_row_node(b, labels[2], fn(w) {
@@ -268,30 +268,25 @@ fn agent_notes_node(v : view::View, card : () -> Option[codec::Json], top : Doub
 /// How it runs, in one line (run_row's, as nodes) in `v`, as `a` says it now: the model (cut short last), how hard it
 /// thinks, the account, its allowance under them; a hairline round it. `press` as it is tapped, given where it is (the
 /// model picker opened beside it).
-fn run_row_node(v : view::View, a : () -> Option[codec::Json], press : (sf::Anchor) -> Unit) -> Unit {
-  let s = fn() { settings::field(a(), "session") }
+fn run_row_node(v : view::View, a : () -> Option[core_bus::TypedChatAgent], press : (sf::Anchor) -> Unit) -> Unit {
   let model = fn() {
-    match settings::opt_text(s(), "model") {
-      Some(m) =>
-      match settings::text(s(), "modelName") {
-        "" => m
-        n => n
-      }
-      Option::None => sfbase::tr("android-chat.pick.model")
+    match a() {
+      Some(x) if x.session.model is Some(m) => match x.session.model_name.unwrap_or("") { "" => m; n => n }
+      _ => sfbase::tr("android-chat.pick.model")
     }
   }
   let rest = fn() {
-    let name = settings::text(settings::field(a(), "account"), "name")
-    let effort = match settings::text(s(), "effort") {
+    let name = match sfbase::chat_agent_raw_account(a()) { Some((nm, _)) => nm; Option::None => "" }
+    let effort = match (match a() { Some(x) => x.session.effort.unwrap_or(""); _ => "" }) {
       "" => sfbase::tr("android-chat.pick.effort.default")
       e => e
     }
-    let account = if settings::flag(s(), "profilePinned") { name } else { sfbase::fill("android-chat.history.run.auto", [("name", name)]) }
+    let account = if (match a() { Some(x) => x.session.profile_pinned.unwrap_or(false); _ => false }) { name } else { sfbase::fill("android-chat.history.run.auto", [("name", name)]) }
     " · " + effort + " · " + account
   }
-  let quota_c = signals::computed(fn(_) { sfbase::profile_quota_of(settings::field(settings::field(a(), "account"), "quota")) }, loc="src/sfapp/history.pion@stillfail")
+  let quota_c = signals::computed(fn(_) { sfbase::chat_agent_raw_quota(a()) }, loc="src/sfapp/history.pion@stillfail")
   let quota = fn() { quota_c.get() }
-  let plan = fn() { settings::text(settings::field(a(), "account"), "planText") }
+  let plan = fn() { match sfbase::chat_agent_raw_account(a()) { Some((_, p)) => p; Option::None => "" } }
   v.box(fn(o) {
     o.padding(.Is((0.0, 6.0, 0.0, 0.0)), loc="src/sfapp/history.pion@stillfail") |> ignore
     sf::action_box_node(o, fn() { settings::join([model() + rest(), plan()], " · ") }, fn(b) {
@@ -307,7 +302,7 @@ fn run_row_node(v : view::View, a : () -> Option[codec::Json], press : (sf::Anch
       .lines_up(.Is(Some(.Start)), loc="src/sfapp/history.pion@stillfail")
       |> ignore
       sf::first_line_node(b, .Ui, fn(l) {
-        l.pick(at_once=true, fn() { (settings::text(settings::field(s(), "maker"), "id"), settings::text(s(), "runtime")) }, fn(m, k) {
+        l.pick(at_once=true, fn() { match a() { Some(x) => (match x.session.maker { Some(mk) => mk.id; _ => "" }, x.session.runtime); _ => ("", "") } }, fn(m, k) {
           sf::maker_mark_node(m, k.0, k.1, 15.0, loc="src/sfapp/history.pion@stillfail") |> ignore
         }, loc="src/sfapp/history.pion@stillfail")
       }, loc="src/sfapp/history.pion@stillfail")

@@ -43,11 +43,11 @@ test "F84 answered_at: whose cards what is on its way from here answers, of many
     "{\"id\":\"o\",\"text\":\"hi\",\"state\":\"" + state + "\",\"quotes\":[" + quotes + "]}"
   }
   let of = fn(outbox : Array[String], messages : Array[Message]) -> ChatView {
-    chat_view_of(codec::Json::Object(collections::ordered_map_from_array([
+    chat_view_from_head(chat_head_raw_of(codec::Json::Object(collections::ordered_map_from_array([
       ("title", codec::Json::String("t")),
       ("agents", parse_json_ok("[{\"session\":{\"key\":\"a0\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a1\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a2\"},\"status\":\"failed\"},{\"session\":{\"key\":\"a3\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a4\"},\"status\":\"running\"},{\"session\":{\"key\":\"a5\"},\"status\":\"idle\"},{\"session\":{\"key\":\"a6\"},\"status\":\"failed\",\"held\":true}]")),
       ("outbox", parse_json_ok("[" + outbox.join(",") + "]")),
-    ])), messages, Option::None)
+    ])), Option::None), messages, Option::None)
   }
   let set_going = fn(outbox : Array[String], messages : Array[Message]) -> String {
     let v = of(outbox, messages)

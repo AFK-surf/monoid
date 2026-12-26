@@ -684,7 +684,7 @@ test "a chat's page made with its inside nodes opens where the core says it was 
     // (in the screen's pixels: as many again under the list's top moves it as far again, whatever the screen's scale)
     for px in [Some(120.0), Some(240.0), Some(360.0), None] {
       let l = long_chat()
-      let t = place_long_open(l, s, at=Some((n.to_double() - 0.5, px)))
+      let t = place_long_open(l, s, at=Some((n.to_double(), px)))
       match t.rect_of(words) {
         Some((_, y, _, _)) => {
 

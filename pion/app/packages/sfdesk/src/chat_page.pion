@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -275,16 +276,15 @@ fn stop_agents(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) 
 
 ///|
 /// Into the archive, asked first where the chat keeps watch (in the core's words).
-fn archive_asked(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : sfbase::ChatView, chat : Option[codec::Json]) -> Unit {
+fn archive_asked(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : sfbase::ChatView, chat : Option[core_bus::TypedChatView]) -> Unit {
   if v.moving is Some(_) {
     sfbase::moving_refused_said()
     return
   }
   guard !sfbase::chat_moving_refused(src, r) else { return }
-  if settings::field(chat, "watch") is Some(codec::Json::Object(_)) {
-    sf::confirm(sf::t("web-pages.chat.archiveConfirm"), settings::text(settings::field(chat, "watch"), "ask"), sf::t("web-pages.chat.archive"), fn() { archive(src, w, r, v) }, danger=true, facts=[(sf::t("common.confirmFact.chat"), v.title)])
-  } else {
-    archive(src, w, r, v)
+  match (match chat { Some(s) => match s.watch { Some(wa) => Some(wa.ask); _ => Option::None }; _ => Option::None }) {
+    Some(ask) => sf::confirm(sf::t("web-pages.chat.archiveConfirm"), ask, sf::t("web-pages.chat.archive"), fn() { archive(src, w, r, v) }, danger=true, facts=[(sf::t("common.confirmFact.chat"), v.title)])
+    Option::None => archive(src, w, r, v)
   }
 }
 
@@ -365,7 +365,7 @@ fn chat_bar_handed_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
     signals::untracked(fn() {
       guard sfbase::workspace_in_view(src).0 is Some(w) else { return }
       nav_page_for(page)
-      chat_bar_hand(src, w, r, sfbase::chat_view_now(src, r), sfbase::chat_head_json(src, r), fn(_) {
+      chat_bar_hand(src, w, r, sfbase::chat_view_now(src, r), sfbase::chat_head_raw(src, r), fn(_) {
         bar_menu_from_node(v)
       })
     })
@@ -374,11 +374,11 @@ fn chat_bar_handed_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
 
 ///|
 /// What chat_bar_hand reads of chat `r` (`top` its page on top), as a value: changed, what it hands changes. Its head
-/// alone (sfbase's chat_view_now, chat_head_json): a message patched in place reads none of it again.
-fn chat_bar_said(src : sfbase::Source, r : sfbase::ChatRef, top : Bool) -> (Bool, (Bool, Bool, Bool), Option[(String, Option[Double], Bool, Bool, Bool, String, String, Int, String)], (Option[codec::Json], Option[codec::Json], Option[codec::Json])) {
+/// alone (sfbase's chat_view_now, chat_head_raw): a message patched in place reads none of it again.
+fn chat_bar_said(src : sfbase::Source, r : sfbase::ChatRef, top : Bool) -> (Bool, (Bool, Bool, Bool), Option[(String, Option[Double], Bool, Bool, Bool, String, String, Int, String)], (Option[core_bus::TypedChatView], Option[codec::Json], Option[codec::Json])) {
   let whole = sfbase::chat_whole_held(src, r)
   let view = sfbase::chat_view_now(src, r)
-  let chat = sfbase::chat_head_json(src, r)
+  let chat = sfbase::chat_head_raw(src, r)
   let jobs = src.topic("chatJobs", sfbase::chat_jobs_summary_params(r)).get().value
   (top, (sf::native_on(), column_short.get(), sfpages::find_chat() == sfpages::chat_key(r)), collections::opt_map(view, fn(v) {
     (v.title, v.thread, v.archivable && v.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session), v.archived, v.offline, collections::arr_map(v.agents, fn(a) { a.key }).join(" "), collections::arr_map(v.screens, fn(s) { s.id + (if s.agent { "*" } else { "" }) }).join(" "), v.led_subchats_count(), v.opened_summary_tone())
@@ -388,7 +388,7 @@ fn chat_bar_said(src : sfbase::Source, r : sfbase::ChatRef, top : Bool) -> (Bool
 ///|
 /// chat_bar_handed's, what opens from its "…" and its screens beside where `beside` says (given the page's own id's key
 /// for it).
-fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : Option[sfbase::ChatView], chat : Option[codec::Json], beside : (String) -> (sf::Beside, view::Along)) -> Unit {
+fn chat_bar_hand(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::ChatRef, v : Option[sfbase::ChatView], chat : Option[core_bus::TypedChatView], beside : (String) -> (sf::Beside, view::Along)) -> Unit {
   let own_ = own_here()
   // (its "…" is its chat's whole row's: held while its page is open, asked as it opens, @sfpages.chat_menu_of)
   sfbase::chat_whole_held(src, r) |> ignore

@@ -55,7 +55,7 @@ fn chat_body_nodes(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
   v.on_action("chat.archive", fn(_) {
     guard chat_view() is Some(cv) && !cv.archived else { return false }
     let w = signals::untracked(fn() { sfbase::chat_workspace(src, r) })
-    archive_asked(src, w, r, cv, sfbase::chat_head_json(src, r))
+    archive_asked(src, w, r, cv, sfbase::chat_head_raw(src, r))
     true
   })
   .on_action("chat.history", fn(_) {
