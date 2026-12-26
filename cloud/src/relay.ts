@@ -42,6 +42,10 @@ type ReadResult =
   | { status: "stopped" }
   | { status: "error" };
 
+const ZERO_COUNTERS: Counters = { bytes: 0, frames: 0, accepts: 0, disconnects: 0 };
+const hasCounters = (seen: Counters | undefined): boolean =>
+  seen !== undefined && (seen.bytes > 0 || seen.frames > 0 || seen.accepts > 0 || seen.disconnects > 0);
+
 /** How often traffic is read from the relay process while connections are open; the daily budget may overshoot by what flows in this time. */
 const POLL_MS = 60_000;
 /** An admitted connection may take this long to reach the relay process (the Worker's dial timeout plus the handshake). */
@@ -59,6 +63,8 @@ export class RelayBudget extends DurableObject<Env> {
   protected connections = LIMITS.connections;
   /** Connections admitted in the last DIAL_MS, with the relay's accept count then: those not yet accepted still count. */
   private pending: { at: number; accepts: number }[] = [];
+  /** Whether the last definitive metrics read observed a live container process. */
+  private processRunning = false;
 
   protected load(): Quota {
     const now = nowSeconds();
@@ -118,16 +124,28 @@ export class RelayBudget extends DurableObject<Env> {
     // until then is in today's traffic already.
     if (result.status === "ok") {
       const { counters } = result;
+      this.processRunning = true;
       // A restarted process counts from zero again. Nothing seen yet (the first read, a day counted anew): what the
       // process counted until now is not known to be today's, and is not counted. 2026-10-30, up for days, it had
       // counted 14.8 GB and 78.5M frames in all, every connect refused for the day once a count begun anew added them.
-      const seen = !q.seen ? counters : counters.bytes >= q.seen.bytes && counters.frames >= q.seen.frames ? q.seen : { bytes: 0, frames: 0 };
+      const restarted =
+        q.seen !== undefined &&
+        (counters.bytes < q.seen.bytes ||
+          counters.frames < q.seen.frames ||
+          counters.accepts < q.seen.accepts ||
+          counters.disconnects < q.seen.disconnects);
+      if (restarted) this.pending = [];
+      const seen = !q.seen ? counters : restarted ? ZERO_COUNTERS : q.seen;
       q.bytes += counters.bytes - seen.bytes;
       q.frames = (q.frames ?? 0) + counters.frames - seen.frames;
       q.seen = counters;
     } else if (result.status === "stopped") {
-      // A stopped container has no live process; when it starts again, its counters start at zero.
-      q.seen = { bytes: 0, frames: 0, accepts: 0, disconnects: 0 };
+      // A stopped container has no live process; drop pending dials anchored to the dead process while keeping
+      // cold-start dials (accepts === 0) queued while the container is already stopped and starting up.
+      if (this.processRunning || hasCounters(q.seen)) this.pending = [];
+      else this.pending = this.pending.filter((p) => p.accepts === 0);
+      this.processRunning = false;
+      q.seen = { ...ZERO_COUNTERS };
     }
     return result;
   }
@@ -144,6 +162,7 @@ export class RelayBudget extends DurableObject<Env> {
     const accepts = counters?.accepts ?? 0;
     const open = counters ? Math.max(0, counters.accepts - counters.disconnects) : 0;
     const dialing = this.pending.length ? Math.min(this.pending.length, Math.max(0, this.pending.length - (accepts - this.pending[0].accepts))) : 0;
+    if (counters && dialing === 0) this.pending = [];
     const admitted = open + dialing < this.connections && q.connects < LIMITS.connectsPerMinute && !this.exhausted(q);
     if (admitted) {
       q.connects++;
@@ -161,9 +180,10 @@ export class RelayBudget extends DurableObject<Env> {
     if (this.exhausted(q)) {
       // Dropping every connection keeps reconnects from spending past the budget; admit() refuses them until tomorrow.
       this.pending = [];
+      this.processRunning = false;
       await this.env.RELAY.getByName("primary").destroy();
       const after = this.load();
-      after.seen = { bytes: 0, frames: 0, accepts: 0, disconnects: 0 };
+      after.seen = { ...ZERO_COUNTERS };
       this.ctx.storage.kv.put("quota", after);
       return;
     }
@@ -176,6 +196,8 @@ export class RelayBudget extends DurableObject<Env> {
         await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: sample relay container counters while connections are open
       }
     } else if (read.status === "error") {
+      const now = clock.now();
+      this.pending = this.pending.filter((p) => now - p.at < DIAL_MS);
       if ((q.seen && q.seen.accepts > q.seen.disconnects) || this.pending.length > 0) {
         await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: retry relay counter sample after transient scrape failure
       }
