@@ -27,15 +27,22 @@ fn Sharing::save_slots(self : Sharing, w : Option[World], now : Int64) -> Result
   self.local_active.with_lock(fn(counts) {
     for id in counts.keys() { if counts[id] > 0 { local.push((id, base_codec::json_int(counts[id]))) } }
   })
+  let host_last_seen : Array[(String, base_codec::Json)] = []
+  for host in self.slots.host_last_seen_ms.keys() {
+    let ts = self.slots.host_last_seen_ms[host]
+    if host != "" && ts >= 0L { host_last_seen.push((host, base_codec::json_int64(ts))) }
+  }
   let path = slots_kept_path(self.data)
   // (a station sharing nothing keeps no file, but never leaves one that says otherwise)
-  if slots.length() == 0 && local.length() == 0 && !sh_exists(w, path) { return Ok(()) }
+  if slots.length() == 0 && local.length() == 0 && host_last_seen.length() == 0 && !sh_exists(w, path) { return Ok(()) }
   if !sh_mkdir_p(w, self.data + "/share") { return Err("cannot create share directory") }
-  write_private(path, base_codec::json_stringify(base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("at", base_codec::json_int64(now)),
     ("slots", base_codec::json_arr(slots)),
     ("local", base_codec::json_obj(local)),
-  ])) + "\n")
+  ]
+  if host_last_seen.length() > 0 { fields.push(("hostLastSeen", base_codec::json_obj(host_last_seen))) }
+  write_private(path, base_codec::json_stringify(base_codec::json_obj(fields)) + "\n")
 }
 
 fn kept_ms(j : base_codec::Json, name : String) -> Int64 {
@@ -79,6 +86,24 @@ fn Sharing::load_slots(self : Sharing, now : Int64) -> Unit {
       match kv.1 { Num(n, _) if n.to_int() > 0 && accounts.contains(kv.0) => counts.set(kv.0, n.to_int()); _ => () }
     }
   })
+  let loaded_seen : Array[(String, Int64)] = []
+  for kv in obj_fields(jget(kept, "hostLastSeen")) {
+    match kv.1 {
+      Num(n, _) if kv.0 != "" && n == n && n >= 0.0 && n == n.floor() && n <= now.to_double() => {
+        let ts = n.to_int64()
+        if ts >= 0L && ts <= now {
+          self.slots.host_last_seen_ms.set(kv.0, ts)
+          loaded_seen.push((kv.0, ts))
+        }
+      }
+      _ => ()
+    }
+  }
+  if loaded_seen.length() > 0 {
+    self.slots_view.with_lock(fn(view) {
+      for pair in loaded_seen { view.set("host_last_seen:" + pair.0, pair.1.to_string()) }
+    })
+  }
   // This station's own chats are let in by the same count, read of the view.
   let idx = self.build_slot_index()
   idx.count_remote(self.slots, now)
