@@ -249,9 +249,16 @@ test "a notice tells the person what to do wherever its agent stopped, and histo
   nc_must(j_str(done, "continueSession") == "k" && j_opt_str(done, "compactSession").is_none() && base_codec::json_get(done, "note").is_none(), "then going on: " + base_codec::json_stringify(done))
   let not_done = said([nc_msg(3, "⚠️ 无法压缩上下文：暂无上下文", 3000, extra=",\"noticeCode\":" + nc_code("station.notice.compactFailed", args="{\"why\":{\"key\":\"station.context.empty\"}}"))])
   nc_must(j_str(not_done, "compactSession") == "k", "one that failed is offered again: " + base_codec::json_stringify(not_done))
+  // (another account asked for and none taken: the notice it was asked at stands as it did, the answer says what else)
+  let coded = fn(n : Int, key : String) -> (Int, String) { nc_msg(n, "⚠️ text", n * 1000, extra=",\"noticeCode\":" + nc_code(key)) }
+  for answer in [("station.notice.reassignNone", "没有别的账号能接手", "可以换个模型，或者加个账号"), ("station.notice.reassignPinned", "这个对话固定用这个账号，没有换", "想换的话，把账号改成「自动分配」")] {
+    let ms = nc_messages(nc_chat([nc_msg(1, "hi", 1000), coded(2, "station.notice.limitShownAccount"), coded(3, answer.0)], nc_agent(nc_turn("failed", "limit: spent")), "{}"))
+    nc_must(j_str(nc_notice(ms[1]), "reassignSession") == "k", "still to be asked again: " + base_codec::json_stringify(ms[1]))
+    nc_must(j_str(nc_notice(ms[2]), "words") == answer.1 && j_str(nc_notice(ms[2]), "note") == answer.2, "the answer: " + base_codec::json_stringify(ms[2]))
+  }
   // The same ones once the chat went on.
   let reply = (3, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"ts\":\"t3\",\"text\":\"再试\",\"at\":3000}")
-  for code in [nc_code("station.notice.overloaded"), nc_code("station.notice.failedWhy", args="{\"why\":\"pipe closed\"}"), nc_code("station.notice.context"), nc_code("station.notice.auth"), nc_code("station.notice.rateLimit")] {
+  for code in [nc_code("station.notice.overloaded"), nc_code("station.notice.failedWhy", args="{\"why\":\"pipe closed\"}"), nc_code("station.notice.context"), nc_code("station.notice.auth"), nc_code("station.notice.rateLimit"), nc_code("station.notice.reassignNone"), nc_code("station.notice.reassignPinned")] {
     let past = nc_notice(nc_messages(nc_chat([nc_msg(1, "hi", 1000), nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + code), reply], "[]", "{}"))[1])
     for field in ["note", "then", "standing"] {
       nc_must(base_codec::json_get(past, field).is_none(), "history says no " + field + ": " + base_codec::json_stringify(past))
@@ -407,7 +414,7 @@ test "Codex harness notices are said in the chat's words and resolve current sof
     }
   }
   let cases = [
-    ("Couldn't start the agent: Codex is missing a component its tools need. Check and repair its installation in this station's software settings.", "Codex is missing a component, so the agent couldn't start", None, None),
+    ("Couldn't start the agent: Codex is missing a component its tools need. Check and repair its installation in this station's software settings.", "Codex was missing a component, so the agent couldn't start", None, None),
     ("Codex 更新后仍不支持此模型，请在 station 的软件设置中检查 Codex\n\n```\nmodel requires newer\n```", "Codex 更新后还是用不了这个模型", None, Some("model requires newer")),
     ("Codex 更新失败：无法确认更新后的 Codex 版本，请在 station 的软件设置中检查", "Codex 没更新成功", Some("无法确认更新后的 Codex 版本"), None),
     ("Couldn't update Codex: No newer Codex version is available. Check this station's software settings", "Couldn't update Codex", Some("No newer Codex version is available"), None),

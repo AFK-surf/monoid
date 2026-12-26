@@ -2,8 +2,8 @@
 // of the code and the station's text beside it (what happened, how its agent goes on by itself, what else there is to
 // know or do), and what the chat does of it (external, the software it updates), as `client/i18n/notice-codes.json` says
 // of its key (`i18n::notice_code_class`). A code that is not valid whole is not used: the chat reads the station's text
-// with `notice_of`, as it does for an entry from before codes, but a failure whose words then said what would come of it,
-// which is read as the code it would have now (`notice_code_before`).
+// with `notice_of`, as it does for an entry from before codes, but one whose words then said what would come of it, which
+// is read as the code it would have now (`notice_code_before`).
 
 import "base_codec"
 import "i18n"
@@ -303,25 +303,31 @@ pub fn notice_from_code(
   Some(base_codec::json_obj(out))
 }
 
-/// The failures whose words, as a station from before codes wrote them, go on to say what would come of it or what to do.
+/// The notices whose words, as a station from before codes wrote them, go on to say what would come of it or what to do,
+/// and whether each is a failure.
 /// (their words are the station's still, `client/i18n/AGENTS.md`; one newer than codes always comes with its own)
-let NC_BEFORE_CODES : Array[String] = [
-  "station.notice.rateLimit",
-  "station.notice.modelLimit",
-  "station.notice.overloaded",
-  "station.notice.network",
-  "station.notice.context",
-  "station.notice.blocked",
-  "station.notice.failed",
-  "station.notice.model",
-  "station.notice.exited",
-  "station.notice.openTimedOut",
-  "station.notice.cutOffRestart",
-  "station.notice.noResult",
-  "station.notice.noResultSaid",
-  "station.notice.toolsOutOfReach",
-  "station.notice.reassignNone",
-  "station.notice.reassignPinned",
+let NC_BEFORE_CODES : Array[(String, Bool)] = [
+  ("station.notice.rateLimit", true),
+  ("station.notice.modelLimit", true),
+  ("station.notice.overloaded", true),
+  ("station.notice.network", true),
+  ("station.notice.context", true),
+  ("station.notice.blocked", true),
+  ("station.notice.failed", true),
+  ("station.notice.model", true),
+  ("station.notice.exited", true),
+  ("station.notice.openTimedOut", true),
+  ("station.notice.cutOffRestart", true),
+  ("station.notice.noResult", true),
+  ("station.notice.noResultSaid", true),
+  ("station.notice.toolsOutOfReach", true),
+  ("station.notice.reassignNone", true),
+  ("station.notice.reassignPinned", true),
+  ("station.notice.codexUpdating", false),
+  ("station.notice.afresh", false),
+  ("station.notice.afreshCold", false),
+  ("station.notice.afreshRefused", false),
+  ("station.notice.cleared", false),
 ]
 
 /// What `said` has where `words` name something (`{name}`); none where it is not those words.
@@ -351,15 +357,16 @@ fn nc_filled(words : String, said : String) -> Option[Array[(String, base_codec:
 /// says something else.
 fn notice_code_before(text : String) -> Option[base_codec::Json] {
   let (failed, words, _) = nv_parts(text)
-  if !failed { return None }
   let (own, under, _) = nv_under(words)
-  for key in NC_BEFORE_CODES {
+  for before in NC_BEFORE_CODES {
+    let (key, fails) = before
     // (one alone has somebody's words under its own)
-    if (under != "") != (key == "station.notice.noResultSaid") { continue }
+    if fails != failed || (under != "") != (key == "station.notice.noResultSaid") { continue }
     for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
       match nc_filled(i18n::tr(lang, key), own) {
         Some(args) => {
-          let code = [("key", base_codec::json_str(key)), ("failed", base_codec::json_bool(true))]
+          let code = [("key", base_codec::json_str(key))]
+          if failed { code.push(("failed", base_codec::json_bool(true))) }
           if args.length() > 0 { code.push(("args", base_codec::json_obj(args))) }
           if under != "" { code.push(("restAt", base_codec::json_int(utf16_len(text.slice(0, text.index_of("\n\n") + 2))))) }
           return Some(base_codec::json_obj(code))

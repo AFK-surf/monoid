@@ -2891,7 +2891,7 @@ fn with_model_limit(v : codec::Json) -> codec::Json {
     codec::Json::Object(m) => {
       let o = m.copy()
       let en = sf::language() == "en"
-      let words = if en { "Fable's own quota is used up" } else { "Fable 的专属额度用完了" }
+      let words = if en { "Fable's own quota ran out" } else { "Fable 的专属额度用完了" }
       let state = if en { "Failed: Fable's limit spent" } else { "出错：Fable 自身限额已用完" }
       let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
         ("failed", codec::Json::True),
@@ -3011,7 +3011,7 @@ fn with_limit_turn(v : codec::Json, moved : Bool) -> codec::Json {
     codec::Json::Object(m) => {
       let o = m.copy()
       let words = if sf::language() == "en" {
-        "This account's Fable quota is used up"
+        "This account ran out of Fable quota"
       } else {
         "这个账号的 Fable 额度用完了"
       }
@@ -3040,7 +3040,7 @@ fn with_quota_turn(v : codec::Json, gone : Bool) -> codec::Json {
     codec::Json::Object(m) => {
       let o = m.copy()
       let en = sf::language() == "en"
-      let words = if en { "Out of quota" } else { "额度用完了" }
+      let words = if en { "Ran out of quota" } else { "额度用完了" }
       let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String(words)), ("detail", codec::Json::String("You've hit your weekly usage limit · resets Nov 30 at 9am (Asia/Tokyo)."))])
       if !gone {
         // (2 h 14 min on the made-up core's clock)

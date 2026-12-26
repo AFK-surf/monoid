@@ -640,12 +640,18 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.move.why.stable正式版：在它的「软件与更新」里打开「测试版」后可选正式版：在它的「軟體與更新」裡開啟「測試版」後可選Stable release: turn on Beta under its Software安定版：「ソフトウェアとアップデート」でベータ版を有効にすると選択できます정식 버전: 해당 기기의 ‘소프트웨어’에서 베타를 켜면 선택할 수 있습니다
   #|core-views.named_error{name}：{error}{name}：{error}{name}: {error}{name}: {error}{name}: {error}
   #|core-views.new_chat新对话新對話New chat新規チャット새 대화
-  #|core-views.notice.accountCap账号「{profile}」同时跑的任务满了，先排队帳號「{profile}」同時跑的任務滿了，先排隊“{profile}” is at its task limit, so this is queuedアカウント「{profile}」の同時実行が上限に達したため、順番待ちになりました“{profile}”의 동시 실행 한도가 차서 대기열에 넣었습니다
+  #|core-views.notice.accountCap账号「{profile}」同时跑的任务满了，先排队帳號「{profile}」同時跑的任務滿了，先排隊“{profile}” hit its task limit, so this was queuedアカウント「{profile}」の同時実行が上限に達したため、順番待ちになりました“{profile}”의 동시 실행 한도가 차서 대기열에 넣었습니다
   #|core-views.notice.accountCapChoiceNote最多同时跑 {cap} 个。换账号会重开会话，聊天记录还在最多同時跑 {cap} 個。換帳號會重開會話，聊天記錄還在It runs up to {cap} at once. Switching accounts starts a new model session; the chat history stays同時に実行できるのは {cap} 件までです。アカウントを変えるとモデルのセッションは新しくなりますが、チャット履歴は残ります동시에 최대 {cap}개까지 실행합니다. 계정을 바꾸면 모델 세션이 새로 시작되지만 대화 기록은 남습니다
-  #|core-views.notice.accountCapNoOther没有别的账号能接手，还在原来的账号排队沒有別的帳號能接手，還在原來的帳號排隊No other account can take over, so this still waits on the original one引き継げる別のアカウントがないため、元のアカウントで順番待ちを続けます이어받을 다른 계정이 없어 원래 계정에서 계속 기다립니다
+  #|core-views.notice.accountCapNoOther没有别的账号能接手，留在原来的账号排队沒有別的帳號能接手，留在原來的帳號排隊No other account could take over, so this stayed queued on the original one引き継げる別のアカウントがないため、元のアカウントで順番待ちのままにしました이어받을 다른 계정이 없어 원래 계정의 대기열에 그대로 두었습니다
   #|core-views.notice.accountCapNote最多同时跑 {cap} 个，可以在账号设置里改最多同時跑 {cap} 個，可以在帳號設定裡改It runs up to {cap} at once; you can change that in the account's settings同時に実行できるのは {cap} 件までです。アカウント設定で変更できます동시에 최대 {cap}개까지 실행합니다. 계정 설정에서 바꿀 수 있습니다
   #|core-views.notice.accountCapProtectionChoiceNote新号保护期内最多同时跑 {cap} 个。换账号会重开会话，聊天记录还在新帳號保護期內最多同時跑 {cap} 個。換帳號會重開會話，聊天記錄還在New-account protection keeps it to {cap} at once. Switching accounts starts a new model session; the chat history stays新規アカウントの保護期間中は同時に {cap} 件までです。アカウントを変えるとモデルのセッションは新しくなりますが、チャット履歴は残ります새 계정 보호 기간에는 동시에 최대 {cap}개까지 실행합니다. 계정을 바꾸면 모델 세션이 새로 시작되지만 대화 기록은 남습니다
   #|core-views.notice.accountCapProtectionNote新号保护期内最多同时跑 {cap} 个，可以在账号设置里关掉保护新帳號保護期內最多同時跑 {cap} 個，可以在帳號設定裡關掉保護New-account protection keeps it to {cap} at once; you can turn that off in the account's settings新規アカウントの保護期間中は同時に {cap} 件までです。アカウント設定で保護をオフにできます새 계정 보호 기간에는 동시에 최대 {cap}개까지 실행합니다. 계정 설정에서 보호를 끌 수 있습니다
+  #|core-views.notice.afresh已换新上下文已換新上下文Context started afresh新しいコンテキストに切り替えました새 컨텍스트로 전환했습니다
+  #|core-views.notice.afreshCold缓存过期了，已自动换新上下文快取過期了，已自動換新上下文The cache had expired, so the context started afreshキャッシュの有効期限が切れたため、新しいコンテキストに自動で切り替えました캐시가 만료되어 새 컨텍스트로 자동 전환했습니다
+  #|core-views.notice.afreshCompactions上下文压缩了多次，已自动换新上下文壓縮了多次，已自動換新The context had been compacted repeatedly, so it started afreshコンテキストが繰り返し圧縮されたため、新しいコンテキストに自動で切り替えました컨텍스트가 여러 번 압축되어 새 컨텍스트로 자동 전환했습니다
+  #|core-views.notice.afreshContinuing已换新上下文，任务接着做已換新上下文，任務接著做Context started afresh, and the task went on in it新しいコンテキストに切り替え、タスクを続行しました새 컨텍스트로 전환하고 작업을 이어서 진행했습니다
+  #|core-views.notice.afreshRefusedCodex 拒绝了原来的上下文，已自动换新Codex 拒絕了原來的上下文，已自動換新Codex refused the old context, so a new one was startedCodex が元のコンテキストを拒否したため、新しいコンテキストに自動で切り替えましたCodex가 기존 컨텍스트를 거부하여 새 컨텍스트로 자동 전환했습니다
+  #|core-views.notice.afreshWaiting已换新上下文，等待和后台任务都保留了已換新上下文，等待和背景任務都保留了Context started afresh; the wait and background tasks were kept新しいコンテキストに切り替えました。待機とバックグラウンドのタスクは保持しています새 컨텍스트로 전환했습니다. 대기와 백그라운드 작업은 유지했습니다
   #|core-views.notice.authBackNote这个账号又能用了，点重试就会接着做這個帳號又能用了，點重試就會接著做The account works again. Press Retry to continueこのアカウントはまた使えます。「再試行」を押すと続行します이 계정을 다시 쓸 수 있습니다. ‘다시 시도’를 누르면 이어서 진행합니다
   #|core-views.notice.authFailed账号的登录失效了帳號的登入失效了The account was signed outアカウントのサインインが切れました계정 로그인이 만료되었습니다
   #|core-views.notice.authNamed账号「{name}」的登录失效了帳號「{name}」的登入失效了“{name}” was signed outアカウント「{name}」のサインインが切れました“{name}” 로그인이 만료되었습니다
@@ -660,11 +666,13 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.notice.callsCappedStopped账号「{profile}」这一小时的调用次数满了，这轮停下了帳號「{profile}」這一小時的呼叫次數滿了，這輪停下了“{profile}” hit its hourly call limit, so this turn stoppedアカウント「{profile}」がこの 1 時間の呼び出し上限に達したため、このターンは停止しました“{profile}”이(가) 시간당 호출 한도에 도달해 이번 턴이 멈췄습니다
   #|core-views.notice.callsUnknown查不到账号「{profile}」这一小时调用了多少次查不到帳號「{profile}」這一小時呼叫了多少次Couldn't check how many calls “{profile}” made this hourアカウント「{profile}」のこの 1 時間の呼び出し回数を確認できませんでした“{profile}”의 이번 시간 호출 횟수를 확인하지 못했습니다
   #|core-views.notice.cannotStart没能启动 agent沒能啟動 agentCouldn't start the agentagent を起動できませんでしたagent를 시작하지 못했습니다
+  #|core-views.notice.cleared已清空上下文已清空上下文Context clearedコンテキストを消去しました컨텍스트를 비웠습니다
   #|core-views.notice.codexDifferentPath这个账号用的是另一份 Codex，不能在这里更新這個帳號用的是另一份 Codex，不能在這裡更新This account uses another copy of Codex, which can't be updated hereこのアカウントは別の Codex を使っているため、ここでは更新できません이 계정은 다른 Codex를 사용하므로 여기서 업데이트할 수 없습니다
-  #|core-views.notice.codexMissingToolsCodex 缺少执行组件，agent 没能启动Codex 缺少執行元件，agent 沒能啟動Codex is missing a component, so the agent couldn't startCodex の実行コンポーネントが不足しているため、agent を起動できませんでしたCodex 구성 요소가 없어 agent를 시작하지 못했습니다
-  #|core-views.notice.codexNoNewVersionCodex 已经是最新版，还是用不了这个模型Codex 已經是最新版，還是用不了這個模型Codex is already the newest version and still can't use this modelCodex は最新版ですが、このモデルに対応していませんCodex가 이미 최신 버전이지만 이 모델을 지원하지 않습니다
-  #|core-views.notice.codexStillOldCodex 更新后还是用不了这个模型Codex 更新後還是用不了這個模型Codex still can't use this model after the update更新後も Codex はこのモデルに対応していません업데이트 후에도 Codex가 이 모델을 지원하지 않습니다
+  #|core-views.notice.codexMissingToolsCodex 缺少执行组件，agent 没能启动Codex 缺少執行元件，agent 沒能啟動Codex was missing a component, so the agent couldn't startCodex の実行コンポーネントが不足しているため、agent を起動できませんでしたCodex 구성 요소가 없어 agent를 시작하지 못했습니다
+  #|core-views.notice.codexNoNewVersionCodex 已经是最新版，还是用不了这个模型Codex 已經是最新版，還是用不了這個模型Codex was already the newest version and still couldn't use this modelCodex は最新版でしたが、このモデルに対応していませんでしたCodex가 이미 최신 버전이었지만 이 모델을 지원하지 않았습니다
+  #|core-views.notice.codexStillOldCodex 更新后还是用不了这个模型Codex 更新後還是用不了這個模型Codex still couldn't use this model after the update更新後も Codex はこのモデルに対応していませんでした업데이트 후에도 Codex가 이 모델을 지원하지 않았습니다
   #|core-views.notice.codexUpdateFailedCodex 没更新成功Codex 沒更新成功Couldn't update CodexCodex をアップデートできませんでしたCodex를 업데이트하지 못했습니다
+  #|core-views.notice.codexUpdatingCodex 版本太旧，已开始更新Codex 版本太舊，已開始更新Codex was out of date, so an update startedCodex のバージョンが古いため、アップデートを開始しましたCodex 버전이 오래되어 업데이트를 시작했습니다
   #|core-views.notice.codexVersionUnknown没能确认 Codex 更新后的版本沒能確認 Codex 更新後的版本Couldn't confirm the updated Codex version更新後の Codex のバージョンを確認できませんでした업데이트된 Codex 버전을 확인하지 못했습니다
   #|core-views.notice.compactFailed没能压缩上下文沒能壓縮上下文Couldn't compact the contextコンテキストを圧縮できませんでした컨텍스트를 압축하지 못했습니다
   #|core-views.notice.context这段对话太长，超出了模型的上限這段對話太長，超出了模型的上限This chat got too long for the modelチャットが長くなりすぎて、モデルの上限を超えました대화가 너무 길어 모델의 한도를 넘었습니다
@@ -675,10 +683,10 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.notice.exitedagent 意外退出了agent 意外結束了The agent exited unexpectedlyagent が予期せず終了しましたagent가 예기치 않게 종료되었습니다
   #|core-views.notice.failed这轮出错了這輪出錯了This turn failedこのターンでエラーが発生しました이번 턴에서 오류가 발생했습니다
   #|core-views.notice.goOnNote再发一条消息就会接着做再發一則訊息就會接著做Send a message to continueメッセージを送ると続行します메시지를 보내면 이어서 진행합니다
-  #|core-views.notice.limitAccount这个账号的额度用完了這個帳號的額度用完了This account's quota is used upこのアカウントの利用枠を使い切りました이 계정의 한도를 모두 사용했습니다
-  #|core-views.notice.limitModel这个账号的 {model} 额度用完了這個帳號的 {model} 額度用完了This account's {model} quota is used upこのアカウントの {model} の利用枠を使い切りました이 계정의 {model} 한도를 모두 사용했습니다
+  #|core-views.notice.limitAccount这个账号的额度用完了這個帳號的額度用完了This account ran out of quotaこのアカウントの利用枠を使い切りました이 계정의 한도를 모두 사용했습니다
+  #|core-views.notice.limitModel这个账号的 {model} 额度用完了這個帳號的 {model} 額度用完了This account ran out of {model} quotaこのアカウントの {model} の利用枠を使い切りました이 계정의 {model} 한도를 모두 사용했습니다
   #|core-views.notice.model模型服务出错了模型服務出錯了The model service failedモデルサービスでエラーが発生しました모델 서비스에서 오류가 발생했습니다
-  #|core-views.notice.modelLimit{model} 的专属额度用完了{model} 的專屬額度用完了{model}'s own quota is used up{model} 専用の利用枠を使い切りました{model} 전용 한도를 모두 사용했습니다
+  #|core-views.notice.modelLimit{model} 的专属额度用完了{model} 的專屬額度用完了{model}'s own quota ran out{model} 専用の利用枠を使い切りました{model} 전용 한도를 모두 사용했습니다
   #|core-views.notice.modelLimitNote换个模型现在就能聊換個模型現在就能聊Switch models to continue nowモデルを変えれば今すぐ続けられます모델을 바꾸면 지금 바로 이어갈 수 있습니다
   #|core-views.notice.network和模型服务的连接断了，这轮停下了和模型服務的連線斷了，這輪停下了Lost the connection to the model service, so this turn stoppedモデルサービスとの接続が切れ、このターンは停止しました모델 서비스와의 연결이 끊겨 이번 턴이 멈췄습니다
   #|core-views.notice.networkRetrying和模型服务的连接断了和模型服務的連線斷了Lost the connection to the model serviceモデルサービスとの接続が切れました모델 서비스와의 연결이 끊겼습니다
@@ -690,23 +698,25 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.notice.overageBudget「{profile}」的月度额度用完了，开始用额外预算「{profile}」的月度額度用完了，開始用額外預算“{profile}” used up its monthly allowance and started on its extra budget「{profile}」が月間枠を使い切り、追加予算の使用を開始しました“{profile}”의 월 한도를 모두 사용해 추가 예산을 쓰기 시작했습니다
   #|core-views.notice.overageUnlimited「{profile}」开始用积分了（不限额）「{profile}」開始用點數了（不限額）“{profile}” started using credits (unlimited)「{profile}」がクレジットの使用を開始しました（無制限）“{profile}”에서 크레딧 사용을 시작했습니다(무제한)
   #|core-views.notice.overloaded模型满载了模型滿載了The model was at capacityモデルが混雑していました모델이 혼잡했습니다
-  #|core-views.notice.rateLimit额度用完了額度用完了Out of quota利用枠を使い切りました한도를 모두 사용했습니다
-  #|core-views.notice.reassignNone没有别的账号能接手，可以换个模型，或者加个账号沒有別的帳號能接手，可以換個模型，或者加個帳號No other account can take over. You can pick another model or add an account引き継げる別のアカウントがありません。モデルを変えるか、アカウントを追加してください이어받을 다른 계정이 없습니다. 모델을 바꾸거나 계정을 추가하세요
-  #|core-views.notice.reassignPinned这个对话固定用这个账号，没有换。想换的话，把账号改成「自动分配」這個對話固定用這個帳號，沒有換。想換的話，把帳號改成「自動分配」This chat keeps to its account, so it wasn't switched. To let it switch, set its account to Autoこのチャットはアカウントが固定されているため、切り替えませんでした。切り替えるには、アカウントを「自動割り当て」にしてください이 대화는 계정이 고정되어 있어 바꾸지 않았습니다. 바꾸려면 계정을 ‘자동 배정’으로 설정하세요
+  #|core-views.notice.rateLimit额度用完了額度用完了Ran out of quota利用枠を使い切りました한도를 모두 사용했습니다
+  #|core-views.notice.reassignNone没有别的账号能接手沒有別的帳號能接手No other account could take over引き継げる別のアカウントがありませんでした이어받을 다른 계정이 없었습니다
+  #|core-views.notice.reassignNoneNote可以换个模型，或者加个账号可以換個模型，或者加個帳號Pick another model, or add an accountモデルを変えるか、アカウントを追加してください모델을 바꾸거나 계정을 추가하세요
+  #|core-views.notice.reassignPinned这个对话固定用这个账号，没有换這個對話固定用這個帳號，沒有換This chat keeps to its account, so it wasn't switchedこのチャットはアカウントが固定されているため、切り替えませんでした이 대화는 계정이 고정되어 있어 바꾸지 않았습니다
+  #|core-views.notice.reassignPinnedNote想换的话，把账号改成「自动分配」想換的話，把帳號改成「自動分配」To let it switch, set its account to Auto切り替えるには、アカウントを「自動割り当て」にしてください바꾸려면 계정을 ‘자동 배정’으로 설정하세요
   #|core-views.notice.regionRefused这台 station 所在的地区用不了这个模型服务這台 station 所在的地區用不了這個模型服務The model service isn't available in this station's regionこの station の地域ではこのモデルサービスを利用できません이 station이 있는 지역에서는 이 모델 서비스를 사용할 수 없습니다
   #|core-views.notice.regionRefusedNote设好代理后，再发一条消息就会接着做設好代理伺服器後，再發一則訊息就會接著做After setting a proxy, send a message to continueプロキシを設定してからメッセージを送ると続行します프록시를 설정한 뒤 메시지를 보내면 이어서 진행합니다
   #|core-views.notice.repairFailed{name} 没修好{name} 沒修好Couldn't repair {name}{name} を修復できませんでした{name}을(를) 복구하지 못했습니다
   #|core-views.notice.repairNpm用 npm 修复用 npm 修復Repair with npmnpm で修復npm으로 복구
   #|core-views.notice.repairing正在修复 {name}正在修復 {name}Repairing {name}{name} を修復中{name} 복구 중
   #|core-views.notice.retryStopped已停止自动重试已停止自動重試Automatic retry stopped自動再試行を停止しました자동 재시도를 중지했습니다
-  #|core-views.notice.runtimeMissing这台 station 还没装 {name}這台 station 還沒裝 {name}{name} isn't installed on this stationこの station には {name} がインストールされていません이 station에 {name}이(가) 설치되어 있지 않습니다
+  #|core-views.notice.runtimeMissing这台 station 没装 {name}這台 station 沒裝 {name}{name} wasn't installed on this stationこの station には {name} がインストールされていませんでした이 station에 {name}이(가) 설치되어 있지 않았습니다
   #|core-views.notice.setProxy设置代理設定代理伺服器Set proxyプロキシを設定프록시 설정
   #|core-views.notice.signInAgain重新登录重新登入Sign in again再度サインイン다시 로그인
   #|core-views.notice.silentRetryingagent 很久没有回应agent 很久沒有回應No answer from the agent for a long timeagent から長時間応答がありませんでしたagent가 오랫동안 응답하지 않았습니다
   #|core-views.notice.softwareSettings软件设置軟體設定Software settingsソフトウェア設定소프트웨어 설정
   #|core-views.notice.startUnansweredCodex 没有回应，已经停下Codex 沒有回應，已經停下Codex didn't answer, so it was stoppedCodex から応答がなく、停止しましたCodex가 응답하지 않아 중지했습니다
   #|core-views.notice.startUnansweredNote可能已经做了一部分，重试前先看看做到哪了可能已經做了一部分，重試前先看看做到哪了It may have done part of the work; check before you retry一部の作業が済んでいる可能性があります。再試行の前に確認してください일부 작업이 이미 진행되었을 수 있으니 다시 시도하기 전에 확인하세요
-  #|core-views.notice.stoppedChat对话暂停了，在等「{item}」對話暫停了，在等「{item}」This chat is paused, waiting for “{item}”「{item}」を待つため、このチャットは一時停止しました“{item}”을(를) 기다리느라 이 대화가 일시 중지되었습니다
+  #|core-views.notice.stoppedChat对话暂停了，在等「{item}」對話暫停了，在等「{item}」This chat was paused to wait for “{item}”「{item}」を待つため、このチャットは一時停止しました“{item}”을(를) 기다리느라 이 대화가 일시 중지되었습니다
   #|core-views.notice.stoppedChatHereNote它已经迁走了。把它迁回「{here}」，或者把这个对话迁到它所在的 station，就能继续。你说的话都留着它已經遷走了。把它遷回「{here}」，或者把這個對話遷到它所在的 station，就能繼續。你說的話都留著It was moved away. To continue, move it back to “{here}”, or move this chat to its station. Your messages are kept別の station に移されました。「{here}」に戻すか、このチャットを同じ station に移すと続行できます。送ったメッセージは残っています다른 station으로 옮겨졌습니다. “{here}”(으)로 되돌리거나 이 대화를 그 station으로 옮기면 계속할 수 있습니다. 보낸 메시지는 그대로 남아 있습니다
   #|core-views.notice.stoppedChatNote它在「{there}」上。把它迁回「{here}」，或者把这个对话迁过去，就能继续。你说的话都留着它在「{there}」上。把它遷回「{here}」，或者把這個對話遷過去，就能繼續。你說的話都留著It's on “{there}” now. To continue, move it back to “{here}”, or move this chat there. Your messages are keptいまは「{there}」にあります。「{here}」に戻すか、このチャットを移すと続行できます。送ったメッセージは残っています지금은 “{there}”에 있습니다. “{here}”(으)로 되돌리거나 이 대화를 그쪽으로 옮기면 계속할 수 있습니다. 보낸 메시지는 그대로 남아 있습니다
   #|core-views.notice.thenCalls降下来就接着做降下來就接著做Continues once that drops上限を下回ると続行します한도 아래로 내려가면 이어서 진행합니다
@@ -715,7 +725,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.notice.thenRefill恢复后接着做恢復後接著做Continues once it refills回復すると続行します회복되면 이어서 진행합니다
   #|core-views.notice.thenRetry稍后自动重试稍後自動重試Retries by itself soonまもなく自動で再試行します잠시 후 자동으로 다시 시도합니다
   #|core-views.notice.thenSlot有空位就开始有空位就開始Starts once a slot opens空き次第開始します자리가 나면 시작합니다
-  #|core-views.notice.toolsOutOfReach{runtime} 连不上 station 的工具{runtime} 連不上 station 的工具{runtime} can't reach the station's tools{runtime} が station のツールに接続できません{runtime}이(가) station의 도구에 연결하지 못합니다
+  #|core-views.notice.toolsOutOfReach{runtime} 连不上 station 的工具{runtime} 連不上 station 的工具{runtime} couldn't reach the station's tools{runtime} が station のツールに接続できませんでした{runtime}이(가) station의 도구에 연결하지 못했습니다
   #|core-views.notice.toolsOutOfReachNote换个运行时或账号，再发一条消息就会接着做換個執行環境或帳號，再發一則訊息就會接著做Switch the runtime or account, then send a message to continueランタイムかアカウントを変えてからメッセージを送ると続行します런타임이나 계정을 바꾼 뒤 메시지를 보내면 이어서 진행합니다
   #|core-views.notice.update更新更新Updateアップデート업데이트
   #|core-views.notice.updateFailed{name} 没更新成功{name} 沒更新成功Couldn't update {name}{name} をアップデートできませんでした{name}을(를) 업데이트하지 못했습니다

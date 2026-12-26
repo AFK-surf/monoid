@@ -506,7 +506,7 @@ test "a row offered another station is drawn with nothing wrong at every width a
       for room in nt_rooms() {
         let (w, scale, comma) = room
         sf::set_language(Some(lang))
-        let m = nt_msg(words=if lang == "en" { "Out of quota" } else { "额度用完了" }, failed=true, state="refill", at=9000000.0, retry=true, cont=true, detail=nt_failed_said)
+        let m = nt_msg(words=if lang == "en" { "Ran out of quota" } else { "额度用完了" }, failed=true, state="refill", at=9000000.0, retry=true, cont=true, detail=nt_failed_said)
         let t = nt_new(w, nt_src(now=fn() { 1000.0 }), fn() { m }, view=fn() { view }, platform=if w < 700.0 { 2 } else { 0 }, comma=comma)
         t.set_font_scale(scale)
         t.run_for(ui::move_most_ms)
