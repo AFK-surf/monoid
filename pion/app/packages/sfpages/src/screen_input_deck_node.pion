@@ -17,7 +17,10 @@ import "view"
 // the keys row's arrows are: arrow_hold_node), the modifiers the page holds (u.held) going with it; one finger slid on
 // past deck_slop sends no key and drives the pointer as the trackpad does (u.pad, pad_finger_moved), the keys fading
 // back to their outlines while it does and coming back deck_linger_ms after it is let go of (a finger put down again
-// before then goes on moving it); two fingers moving together scroll, two thumbs' keys overlapping are each sent in turn
+// before then goes on moving it); in trackpad mode (locked or lingering), holding a finger still past screen_hold_ms
+// holds the primary button to drag with its pointer lifted (u.grab), or with hold_menu opens the right-click menu path
+// (400–850 ms hover: move to drag, release to right-click; 850 ms: right-click menu, move and release to left-click);
+// two fingers moving together scroll, two thumbs' keys overlapping are each sent in turn
 // (as a trackpad, two fingers tapped click the right button). Up from 控制中心's tile or 按键's tray's head. Its head says which it is
 // (键盘 | 触控板, the trackpad kept till 键盘 is chosen again), puts the system's keyboard up instead, and its × puts it
 // away. Like 按键's tray it floats over the stage's foot (ScreenUi::foot_over: the picture's foot pans up clear of it,
@@ -377,7 +380,14 @@ struct DeckTouch {
   mut lx : Double
   mut ly : Double
   mut last_at : Double
+  mut seen_at : Double
   mut speed : Option[Double]
+  mut driver : Int
+  mut hold_sx : Double
+  mut hold_sy : Double
+  mut menu_moved : Bool
+  mut hold_mods : Int
+  mut hold_mods_down : Bool
   mut two_c : (Double, Double)
   mut two_last : (Double, Double)
   mut two_at : Double
@@ -387,6 +397,8 @@ struct DeckTouch {
   mut rep_finger : Int
   mut rep_mods : Int
   mut rep_took : Bool
+  mut hold_off : () -> Unit
+  mut menu_off : () -> Unit
   mut linger_off : () -> Unit
   mut geom : DeckGeom
   mut keys : Array[DeckKey]
@@ -394,8 +406,12 @@ struct DeckTouch {
 
 ///|
 /// The deck's hand's modes: its keys under fingers, sent as they are let go; one finger driving the pointer (the
-/// trackpad's, by a slide or chosen); two fingers scrolling or about to tap; done till the last is let go.
+/// trackpad's, by a slide or chosen); two fingers scrolling or about to tap; done till the last is let go; holding the
+/// primary button to drag; waiting between screen_hold_ms and screen_menu_hold_ms with hold_menu on; and menu open.
 // moved to 00_init_order.pion: deck_keys_mode, deck_pad_mode, deck_two_mode, deck_done_mode
+let deck_drag_mode : Int = 4
+let deck_menu_wait_mode : Int = 5
+let deck_menu_open_mode : Int = 6
 
 ///|
 fn deck_touch_new() -> DeckTouch {
@@ -408,7 +424,14 @@ fn deck_touch_new() -> DeckTouch {
     lx: 0.0,
     ly: 0.0,
     last_at: 0.0,
+    seen_at: 0.0,
     speed: Option::None,
+    driver: -1,
+    hold_sx: 0.0,
+    hold_sy: 0.0,
+    menu_moved: false,
+    hold_mods: 0,
+    hold_mods_down: false,
     two_c: (0.0, 0.0),
     two_last: (0.0, 0.0),
     two_at: 0.0,
@@ -418,6 +441,8 @@ fn deck_touch_new() -> DeckTouch {
     rep_finger: -1,
     rep_mods: 0,
     rep_took: false,
+    hold_off: fn() { },
+    menu_off: fn() { },
     linger_off: fn() { },
     geom: deck_geom_none(),
     keys: [],
@@ -615,17 +640,159 @@ fn deck_down_shown(u : ScreenUi) -> Unit {
 }
 
 ///|
+/// Cancel pending trackpad long-press and menu-hold timers.
+fn deck_timers_stop(u : ScreenUi) -> Unit {
+  let d = u.deck
+  (d.hold_off)()
+  d.hold_off = fn() { }
+  (d.menu_off)()
+  d.menu_off = fn() { }
+}
+
+///|
+/// Pair held modifiers round a trackpad long-press drag: down before pointer down, up after pointer up.
+fn deck_hold_mods(u : ScreenUi, send : (codec::Json) -> Unit, down : Bool) -> Unit {
+  let d = u.deck
+  if down {
+    guard !d.hold_mods_down else { return }
+    d.hold_mods = u.held.consume_once()
+    d.hold_mods_down = true
+    mods_round(send, d.hold_mods, "down")
+  } else {
+    guard d.hold_mods_down else { return }
+    d.hold_mods_down = false
+    let mods = d.hold_mods
+    d.hold_mods = 0
+    mods_round(send, mods, "up")
+  }
+}
+
+///|
+/// Stop active trackpad hold timers, drag hold, held modifiers, and grab ring (idempotent).
+fn deck_drag_release(s : ScreenSess, u : ScreenUi, at : Double) -> Unit {
+  let d = u.deck
+  deck_timers_stop(u)
+  let had_grab = d.mode == deck_drag_mode || d.mode == deck_menu_wait_mode
+  if d.mode == deck_drag_mode {
+    if s.driving() {
+      let send = fn(j : codec::Json) { s.input(s.src, j) }
+      send(pointer_input("up", u.pad.at(), btn_primary))
+      deck_hold_mods(u, send, false)
+    } else {
+      d.hold_mods = 0
+      d.hold_mods_down = false
+    }
+    d.mode = deck_done_mode
+  } else {
+    d.hold_mods = 0
+    d.hold_mods_down = false
+  }
+  if had_grab {
+    grab_to(u, false, at)
+  }
+}
+
+///|
 /// The deck's hand let go of whole (put away, or no longer driving): nothing held on, nothing sent after, its keys back.
-fn deck_reset(u : ScreenUi) -> Unit {
+fn deck_reset(s : ScreenSess, u : ScreenUi, at : Double) -> Unit {
   let d = u.deck
   deck_repeat_stop(u)
+  deck_drag_release(s, u, at)
   (d.linger_off)()
   d.linger_off = fn() { }
   d.fingers.clear()
   d.mode = deck_keys_mode
+  d.driver = -1
   d.live = false
   u.deck_down.set(-1)
   u.deck_morph.set((u.deck_pad_lock.untracked(), -1.0e9, if u.deck_pad_lock.untracked() { 1.0 } else { 0.0 }))
+}
+
+///|
+/// Trackpad finger held still for screen_hold_ms: drag hold (default) or menu-wait hover (hold_menu=true).
+fn deck_pad_held(n : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
+  let d = u.deck
+  d.hold_off = fn() { }
+  guard d.mode == deck_pad_mode && !d.moved && d.fingers.length() == 1 && !u.left_locked.untracked() else { return }
+  if !s.driving() {
+    d.mode = deck_done_mode
+    return
+  }
+  let at = n.logic_at()
+  let f = d.fingers[0]
+  d.lx = f.x
+  d.ly = f.y
+  d.last_at = d.seen_at
+  if signals::untracked(fn() { s.hold_menu() }) {
+    ui::haptic(.LongPress)
+    d.mode = deck_menu_wait_mode
+    grab_to(u, true, at)
+    (d.menu_off)()
+    // every=true skips once_at_late so a host_clock stall past 400 ms and 850 ms still opens the menu in the same advance.
+    d.menu_off = n.at_moment(d.down_at + screen_menu_hold_ms, fn() { deck_menu_held(n, s, u) }, every=true, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
+    return
+  }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
+  deck_hold_mods(u, send, true)
+  send(pointer_input("down", u.pad.at(), btn_primary))
+  ui::haptic(.LongPress)
+  d.mode = deck_drag_mode
+  grab_to(u, true, at)
+}
+
+///|
+/// Menu-hold timer (screen_menu_hold_ms): right-click to open the menu, lower the grab ring, and re-anchor slop.
+fn deck_menu_held(n : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
+  let d = u.deck
+  d.menu_off = fn() { }
+  guard d.mode == deck_menu_wait_mode && d.fingers.length() == 1 && !u.left_locked.untracked() else { return }
+  let at = n.logic_at()
+  if !s.driving() {
+    grab_to(u, false, at)
+    d.mode = deck_done_mode
+    return
+  }
+  let send = fn(j : codec::Json) { s.input(s.src, j) }
+  click(send, u.pad.at(), btn_secondary, u.held.consume_once())
+  ui::haptic(.ContextClick)
+  let f = d.fingers[0]
+  d.mode = deck_menu_open_mode
+  d.menu_moved = false
+  d.hold_sx = f.x
+  d.hold_sy = f.y
+  d.lx = f.x
+  d.ly = f.y
+  d.last_at = d.seen_at
+  grab_to(u, false, at)
+}
+
+///|
+/// Single-finger trackpad step shared by Moved and Up-with-displacement.
+fn deck_pad_step(u : ScreenUi, x : Double, y : Double, at : Double, send : (codec::Json) -> Unit) -> Unit {
+  let d = u.deck
+  let locked = u.left_locked.untracked()
+  let hfar = ((x - d.hold_sx) * (x - d.hold_sx) + (y - d.hold_sy) * (y - d.hold_sy)).sqrt()
+  if d.mode == deck_pad_mode && !d.moved && hfar > screen_slop {
+    d.moved = true
+    (d.hold_off)()
+    d.hold_off = fn() { }
+  } else if d.mode == deck_menu_wait_mode && hfar > screen_slop && !locked {
+    (d.menu_off)()
+    d.menu_off = fn() { }
+    deck_hold_mods(u, send, true)
+    send(pointer_input("down", u.pad.at(), btn_primary))
+    d.mode = deck_drag_mode
+    d.moved = true
+  } else if d.mode == deck_menu_open_mode && !d.menu_moved && hfar > screen_slop {
+    d.menu_moved = true
+  }
+  if d.mode == deck_drag_mode || d.mode == deck_menu_open_mode || (d.mode == deck_pad_mode && d.moved) {
+    let buttons = if d.mode == deck_drag_mode || (d.mode == deck_pad_mode && locked) { btn_primary } else { 0 }
+    d.speed = pad_finger_moved(u, d.speed, x - d.lx, y - d.ly, at - d.last_at, at, buttons, send)
+    d.lx = x
+    d.ly = y
+    d.last_at = at
+  }
 }
 
 ///|
@@ -634,6 +801,21 @@ fn deck_reset(u : ScreenUi) -> Unit {
 fn deck_pad_start(s : ScreenSess, u : ScreenUi) -> Unit {
   if !s.pad(s.src) || !u.pad.placed {
     u.pad.start_at(s.cursor())
+  }
+}
+
+///|
+/// Remove finger `id` from `d.fingers`, keeping the rest in order.
+fn deck_finger_drop(d : DeckTouch, id : Int) -> Unit {
+  let rest : Array[DeckFinger] = []
+  for f in d.fingers {
+    if f.id != id {
+      rest.push(f)
+    }
+  }
+  d.fingers.clear()
+  for f in rest {
+    d.fingers.push(f)
   }
 }
 
@@ -676,16 +858,23 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
       u.fling.stop()
       (d.linger_off)()
       d.linger_off = fn() { }
+      deck_timers_stop(u)
       d.down_at = at
+      d.driver = e.finger
       d.moved = false
+      d.menu_moved = false
+      d.hold_sx = e.x
+      d.hold_sy = e.y
       d.lx = e.x
       d.ly = e.y
       d.last_at = at
+      d.seen_at = at
       d.speed = Option::None
       if deck_pads(u) {
         d.mode = deck_pad_mode
         deck_pad_start(s, u)
         d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
+        d.hold_off = n.at_moment(at + screen_hold_ms, fn() { deck_pad_held(n, s, u) }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
       } else {
         d.mode = deck_keys_mode
         let key = d.geom.hit(e.x, e.y)
@@ -707,7 +896,17 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
       d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: d.geom.hit(e.x, e.y), sent: false })
       ui::haptic(.KeyboardTap)
       deck_down_shown(u)
-    } else if d.mode == deck_pad_mode {
+    } else if d.mode == deck_drag_mode {
+      d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
+      return
+    } else if d.mode == deck_pad_mode || d.mode == deck_menu_wait_mode || d.mode == deck_menu_open_mode {
+      deck_timers_stop(u)
+      if d.mode == deck_menu_wait_mode {
+        grab_to(u, false, at)
+      }
+      if d.mode == deck_menu_wait_mode || d.mode == deck_menu_open_mode {
+        d.moved = true
+      }
       d.fingers.push(DeckFinger::{ id: e.finger, sx: e.x, sy: e.y, x: e.x, y: e.y, key: -1, sent: true })
       deck_two_from(u, at)
     } else {
@@ -720,6 +919,9 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
       }
       f.x = e.x
       f.y = e.y
+      if e.finger == d.driver {
+        d.seen_at = at
+      }
       let far = ((e.x - f.sx) * (e.x - f.sx) + (e.y - f.sy) * (e.y - f.sy)).sqrt()
       if d.mode == deck_keys_mode {
         if far > deck_slop {
@@ -742,17 +944,11 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
             d.two_moved = true
           }
         }
-      } else if d.mode == deck_pad_mode {
-        if !d.moved && far > screen_slop {
-          d.moved = true
+      } else if d.mode == deck_pad_mode || d.mode == deck_drag_mode || d.mode == deck_menu_wait_mode || d.mode == deck_menu_open_mode {
+        if d.mode == deck_drag_mode && e.finger != d.driver {
+          return
         }
-        if d.moved {
-          let buttons = if u.left_locked.untracked() { btn_primary } else { 0 }
-          d.speed = pad_finger_moved(u, d.speed, e.x - d.lx, e.y - d.ly, at - d.last_at, at, buttons, send)
-          d.lx = e.x
-          d.ly = e.y
-          d.last_at = at
-        }
+        deck_pad_step(u, e.x, e.y, at, send)
       } else if d.mode == deck_two_mode {
         // (the way since the last move scrolled, each move's own; their pace measured over a moment at least, from
         // `two_c`, as the stage's two fingers' is)
@@ -784,6 +980,28 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
     view::DragIs::Up | view::DragIs::Off => {
       let called_off = e.kind is view::DragIs::Off
       guard d.finger(e.finger) is Some(_) else { return }
+      let is_pad = d.mode == deck_pad_mode || d.mode == deck_drag_mode || d.mode == deck_menu_wait_mode || d.mode == deck_menu_open_mode
+      if d.mode == deck_drag_mode && d.fingers.length() > 1 {
+        if e.finger == d.driver && !called_off && (e.x != d.lx || e.y != d.ly) {
+          deck_pad_step(u, e.x, e.y, at, send)
+        }
+        deck_finger_drop(d, e.finger)
+        if e.finger == d.driver {
+          let f0 = d.fingers[0]
+          d.driver = f0.id
+          d.lx = f0.x
+          d.ly = f0.y
+          d.last_at = at
+          d.speed = Option::None
+        }
+        return
+      }
+      if is_pad {
+        if !called_off && (e.x != d.lx || e.y != d.ly) {
+          deck_pad_step(u, e.x, e.y, at, send)
+        }
+        deck_timers_stop(u)
+      }
       if d.mode == deck_keys_mode {
         if called_off {
           for f in d.fingers {
@@ -811,29 +1029,36 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
           }
         }
         d.mode = deck_done_mode
-      } else if d.mode == deck_pad_mode && !called_off && !d.moved && d.fingers.length() == 1 && at - d.down_at <= screen_hold_ms {
-        // (the trackpad tapped: a click where it points; 左键 held from its button, let go there instead, as the stage's)
-        if u.left_locked.untracked() {
-          left_let_go(s, u, Some(u.pad.at()))
-        } else {
+      } else if d.mode == deck_pad_mode {
+        if !called_off && !d.moved && d.fingers.length() == 1 && (u.left_locked.untracked() || at - d.down_at <= screen_hold_ms) {
+          // (the trackpad tapped: a click where it points; 左键 held from its button, let go there instead, as the stage's)
+          if u.left_locked.untracked() {
+            left_let_go(s, u, Some(u.pad.at()))
+          } else {
+            click(send, u.pad.at(), btn_primary, u.held.consume_once())
+          }
+          ui::haptic(.KeyboardTap)
+        }
+      } else if d.mode == deck_drag_mode {
+        deck_drag_release(s, u, at)
+      } else if d.mode == deck_menu_wait_mode {
+        grab_to(u, false, at)
+        if !called_off && !u.left_locked.untracked() {
+          click(send, u.pad.at(), btn_secondary, u.held.consume_once())
+          ui::haptic(.ContextClick)
+        }
+      } else if d.mode == deck_menu_open_mode {
+        if !called_off && d.menu_moved {
           click(send, u.pad.at(), btn_primary, u.held.consume_once())
-        }
-        ui::haptic(.KeyboardTap)
-      }
-      let rest : Array[DeckFinger] = []
-      for f in d.fingers {
-        if f.id != e.finger {
-          rest.push(f)
+          ui::haptic(.KeyboardTap)
         }
       }
-      d.fingers.clear()
-      for f in rest {
-        d.fingers.push(f)
-      }
+      deck_finger_drop(d, e.finger)
       if d.mode == deck_two_mode && d.fingers.length() < 2 {
         d.mode = deck_done_mode
       }
       if d.fingers.is_empty() {
+        deck_timers_stop(u)
         // (the trackpad by a slide: its keys back once deck_linger_ms has gone by with no finger put down again)
         if d.live && !u.deck_pad_lock.untracked() {
           d.linger_off = n.at_moment(at + deck_linger_ms, fn() {
@@ -843,6 +1068,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
           }, later=true, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
         }
         d.mode = deck_keys_mode
+        d.driver = -1
       }
       deck_down_shown(u)
     }
@@ -899,10 +1125,10 @@ fn input_deck_node(st : view::View, pg : ScreenPage) -> Unit {
     }, fn(_) {
       o.at_moment(o.cause_at(), fn() { foot_clear(u, o.cause_at()) }, loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
     })
-    deck_reset(u)
+    deck_reset(s, u, o.logic_at())
     o.owns(fn() {
       u.deck_h.set(0.0)
-      deck_reset(u)
+      deck_reset(s, u, o.logic_at())
       // (no modifier locked on where nothing shows it)
       u.held.unlock()
     })
@@ -933,7 +1159,7 @@ fn input_deck_node(st : view::View, pg : ScreenPage) -> Unit {
   // (not driving any more: nothing held on, nothing more sent)
   st.reacts(fn() { s.driving_now() }, fn(driving) {
     if !driving {
-      deck_reset(u)
+      deck_reset(s, u, st.logic_at())
     }
   }, at_start=false)
 }
@@ -952,10 +1178,20 @@ fn deck_head_node(deck : view::View, pg : ScreenPage, hide : () -> Unit) -> Unit
         sf::chip_tabs_node(tabs, fn() { sf::t("web-pages.screen.deck") }, modes, fn() { modes[if u.deck_pad_lock.get() { 1 } else { 0 }] }, fn(key) {
           let on = key == modes[1]
           let at = tabs.cause_at()
+          let d = u.deck
           u.deck_pad_lock.set(on)
-          (u.deck.linger_off)()
-          u.deck.linger_off = fn() { }
-          u.deck.live = false
+          (d.linger_off)()
+          d.linger_off = fn() { }
+          deck_drag_release(pg.s, u, at)
+          d.live = false
+          if !d.fingers.is_empty() {
+            deck_repeat_stop(u)
+            for f in d.fingers {
+              f.sent = true
+            }
+            d.mode = deck_done_mode
+            u.deck_down.set(-1)
+          }
           if on {
             deck_pad_start(pg.s, u)
           }
