@@ -176,7 +176,9 @@ export class ChatShares {
   private sharing = new Map<string, number>();
   /// Per-chat serialization tail for `share()` / `add()` so concurrent updates and stops on the same chat never interleave.
   private shareQueue = new Map<string, Promise<void>>();
+  private started = false;
   private closed = false;
+  private closing: Promise<void> | null = null;
 
   constructor(deps: XshareDeps) {
     this.deps = deps;
@@ -220,7 +222,7 @@ export class ChatShares {
   private writeState(): Promise<void> {
     this.file ??= new PrivateFile(join(this.root, "state.json"));
     const done = this.file.write(JSON.stringify(this.readState(), null, 2));
-    done.catch((error) => log.warn("xshare", "chat shares not written", { error: (error as Error).message }));
+    done.catch((error) => log.warn("xshare", "chat shares not written", { error: error instanceof Error ? error.message : String(error) }));
     return done;
   }
 
@@ -500,8 +502,12 @@ export class ChatShares {
   // ── running ──
 
   start() {
+    if (this.started || this.closed) return;
+    this.started = true;
     void this.deps.previousExited?.then(() => {
       if (!this.closed) this.keepLateGrants();
+    }, (error) => {
+      if (!this.closed) log.warn("xshare", "previous station exit wait failed", { error: error instanceof Error ? error.message : String(error) });
     });
     if (this.deps.previousGone === undefined) return this.begin();
     void this.deps.previousGone.then(() => {
@@ -510,6 +516,8 @@ export class ChatShares {
       this.state = null;
       this.readState();
       this.begin();
+    }, (error) => {
+      if (!this.closed) log.warn("xshare", "previous station handover wait failed", { error: error instanceof Error ? error.message : String(error) });
     });
   }
 
@@ -564,26 +572,37 @@ export class ChatShares {
     void this.reconcile();
   }
 
-  async close() {
+  close(): Promise<void> {
+    if (this.closing !== null) return this.closing;
     this.closed = true;
+    this.again = false;
     for (const stop of this.stops.splice(0)) stop();
     this.lapsing?.();
-    await this.time.close();
-    // What was noted (a reply grant of a send that went) is on disk before the station stops.
-    await this.file?.written();
+    this.lapsing = null;
+    this.retry?.();
+    this.retry = null;
+    this.closing = (async () => {
+      await this.time.close();
+      while (this.shareQueue.size > 0) await Promise.allSettled([...this.shareQueue.values()]);
+      // What was noted (a reply grant of a send that went) is on disk before the station stops.
+      await this.file?.written();
+    })();
+    return this.closing;
   }
 
   /// Once the next share lapses (unused too long), its chat's views change and its workspace's stations are told it is
   /// no longer shared with them.
   private lapseLater() {
+    if (this.closed) return;
     this.deps.prepareIndex?.();
     this.lapsing?.();
     this.lapsing = null;
     const next = this.deps.store.lapseChatShares(this.lapsed);
     this.lapsed = this.time.now();
-    if (next === null) return;
+    if (next === null || this.closed) return;
     this.lapsing = this.time.after(next - this.lapsed, () => {
       this.lapsing = null;
+      if (this.closed) return;
       this.lapseLater();
       void this.reconcile();
     });
@@ -591,6 +610,7 @@ export class ChatShares {
 
   /// Brings what is told and asked in line: one at a time, again if asked meanwhile.
   reconcile(): Promise<void> {
+    if (this.closed) return Promise.resolve();
     this.deps.prepareIndex?.();
     if (this.reconciling) {
       this.again = true;
@@ -599,26 +619,30 @@ export class ChatShares {
     this.reconciling = (async () => {
       do {
         this.again = false;
+        if (this.closed) break;
         try {
           await this.reconcileOnce();
         } catch (e) {
-          log.warn("xshare", "bringing chat shares in line failed", { error: (e as Error).message });
+          if (!this.closed) log.warn("xshare", "bringing chat shares in line failed", { error: e instanceof Error ? e.message : String(e) });
         }
-      } while (this.again);
+      } while (this.again && !this.closed);
     })().finally(() => (this.reconciling = null));
     return this.reconciling;
   }
 
   private async reconcileOnce() {
+    if (this.closed) return;
     const me = this.station();
     if (this.home() === null || me === null) return;
     const state = this.readState();
     let pending = false;
     const tell = async (station: string, workspace: string, request: Json): Promise<boolean> => {
+      if (this.closed) return false;
       try {
         await this.deps.ask(station, { ...request, workspace });
-        return true;
+        return !this.closed;
       } catch (e) {
+        if (this.closed) return false;
         pending = true;
         log.info("xshare", "a station of another workspace was not told", { station, error: (e as Error).message });
         return false;
@@ -626,13 +650,19 @@ export class ChatShares {
     };
 
     const flushStaleFrom = async (chat: string, hosted: Hosted) => {
-      if (!hosted.staleFrom) return;
+      if (!hosted.staleFrom || this.closed) return;
       for (const [oldFrom, keys] of Object.entries(hosted.staleFrom)) {
+        if (this.closed) return;
         const staleGone = { method: "xshare.changed", chat, gone: true, from: oldFrom };
         const left: string[] = [];
         for (const key of keys) {
+          if (this.closed) return;
           const [workspace, station] = this.toldTarget(key);
-          if (workspace === null || (await tell(station, workspace, staleGone))) continue;
+          if (workspace === null || (await tell(station, workspace, staleGone))) {
+            if (this.closed) return;
+            continue;
+          }
+          if (this.closed) return;
           left.push(key);
         }
         if (left.length === 0) delete hosted.staleFrom[oldFrom];
@@ -645,6 +675,7 @@ export class ChatShares {
     // longer for it that they are not.
     const shares = this.deps.store.chatShares();
     for (const [chat, share] of shares) {
+      if (this.closed) return;
       const link = this.deps.link(chat);
       if (link === null) continue;
       const title = this.deps.title(chat, share.thread);
@@ -693,19 +724,28 @@ export class ChatShares {
       this.dropSuperseded(hosted, from, audience);
       this.writeState();
       await flushStaleFrom(chat, hosted);
+      if (this.closed) return;
       for (const [key, [workspace, station]] of audience) {
+        if (this.closed) return;
         if (hosted.told[key] === hosted.version) continue;
         const said = { method: "xshare.changed", chat, version: hosted.version, title, link, write: share.write, from, fromName: this.nameOf(from) };
         if (await tell(station, workspace, said)) hosted.told[key] = hosted.version;
+        if (this.closed) return;
       }
       const gone = from !== "" ? { method: "xshare.changed", chat, gone: true, from } : { method: "xshare.changed", chat, gone: true };
       for (const key of Object.keys(hosted.told)) {
+        if (this.closed) return;
         if (audience.has(key)) continue;
         const [workspace, station] = this.toldTarget(key);
-        if (workspace === null || (await tell(station, workspace, gone))) delete hosted.told[key];
+        if (workspace === null || (await tell(station, workspace, gone))) {
+          if (this.closed) return;
+          delete hosted.told[key];
+        }
+        if (this.closed) return;
       }
     }
     for (const [chat, hosted] of Object.entries(state.hosted)) {
+      if (this.closed) return;
       if (shares.has(chat) || this.sharing.has(chat)) continue;
       this.expandLegacyTold(hosted);
       const from = hosted.from ?? (this.chatWs(chat) ?? "");
@@ -726,15 +766,22 @@ export class ChatShares {
         this.writeState();
       }
       await flushStaleFrom(chat, hosted);
+      if (this.closed) return;
       const gone = from !== "" ? { method: "xshare.changed", chat, gone: true, from } : { method: "xshare.changed", chat, gone: true };
       for (const key of Object.keys(hosted.told)) {
+        if (this.closed) return;
         const [workspace, station] = this.toldTarget(key);
-        if (workspace === null || (await tell(station, workspace, gone))) delete hosted.told[key];
+        if (workspace === null || (await tell(station, workspace, gone))) {
+          if (this.closed) return;
+          delete hosted.told[key];
+        }
+        if (this.closed) return;
       }
       const stillLapsed = this.deps.store.chatShareLapsed(chat, null);
       const stillShared = this.deps.store.chatShares().has(chat) || this.sharing.has(chat);
       if (!stillShared && !stillLapsed && Object.keys(hosted.told).length === 0 && (!hosted.staleFrom || Object.keys(hosted.staleFrom).length === 0)) delete state.hosted[chat];
     }
+    if (this.closed) return;
     // Workspaces nothing is shared with any more, once told so: forgotten (those a share with lapsed are answered why).
     // Re-read current chatShares() after the async tell loops so a concurrent share() cannot have its new guest pruned.
     const used = new Set([...this.deps.store.chatShares().values()].flatMap((s) => s.to.map((t) => t.workspace)));
@@ -769,6 +816,7 @@ export class ChatShares {
     }
     const authorized = new Set<string>();
     for (const [key, { as, host, workspace }] of hosts) {
+      if (this.closed) return;
       // A workspace this station is out of (or this station itself, whose own shares are listed directly) asks nothing.
       if (host === me || this.deps.cloud.membership(as) === null) {
         if (this.hostOf(host, as, workspace) !== null) authorized.add(key);
@@ -778,6 +826,7 @@ export class ChatShares {
       // `xshare.trusts`) before dialing, listing, or sending workspace `as`'s roster for a legacy `borrowed`-only row.
       if (this.hostOf(host, as, workspace) === null) {
         const trust = await this.askTrust(host, as, workspace);
+        if (this.closed) return;
         if (trust.status === "trusted") {
           for (const [k] of this.hostsOf(host, as, trust.host.workspace)) delete state.hosts[k];
           state.hosts[`${as}/${host}/${trust.host.workspace}`] = { ...trust.host, as };
@@ -793,6 +842,7 @@ export class ChatShares {
         const mark = this.heard.get(key) ?? 0;
         try {
           const got = await this.deps.ask(host, this.outsideRequest({ method: "xshare.list" }, workspace, as));
+          if (this.closed) return;
           if ((this.heard.get(key) ?? 0) !== mark) {
             this.again = true;
             continue;
@@ -800,6 +850,7 @@ export class ChatShares {
           this.listed.add(key);
           this.took(host, workspace, as, got);
         } catch (e) {
+          if (this.closed) return;
           if (!(e instanceof Refused)) pending = true;
           else if ((this.heard.get(key) ?? 0) !== mark) {
             this.again = true;
@@ -811,26 +862,30 @@ export class ChatShares {
           }
         }
       }
+      if (this.closed) return;
       const roster = this.roster(as);
       if (roster !== null && Object.values(state.borrowed).some(ofHost) && state.roster[key] !== roster.hash) {
         try {
           await this.deps.ask(host, this.outsideRequest({ method: "xshare.roster", stations: roster.stations }, workspace, as));
+          if (this.closed) return;
           state.roster[key] = roster.hash;
         } catch (e) {
+          if (this.closed) return;
           if (!(e instanceof Refused)) pending = true;
         }
       }
     }
+    if (this.closed) return;
     for (const key of Object.keys(state.roster)) if (!authorized.has(key)) delete state.roster[key];
     this.writeState();
 
     if (!pending) this.retryMs = RETRY_MS;
-    else if (this.retry === null) {
+    else if (this.retry === null && !this.closed) {
       const wait = this.retryMs;
       this.retryMs = Math.min(this.retryMs * 2, RETRY_MAX_MS);
       this.retry = this.time.after(wait, () => {
         this.retry = null;
-        void this.reconcile();
+        if (!this.closed) void this.reconcile();
       });
     }
   }
