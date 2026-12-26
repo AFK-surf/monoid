@@ -1,0 +1,28 @@
+import "station_sys"
+import "base_codec"
+
+test "the exchange removes the finished spool on success, refusal and timeout" (w : World) {
+  station_sys::set_world(w)
+  let root = spool_scratch("reply")
+  let peer = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let plane = stream_test_plane(root, peer, true)
+  for token in [-71L, -72L, -73L] {
+    let q = exchange_for(peer, "w1", Bytes::new(0), None, None, None, 30L, Handle, 90000L)
+    q.stream = -token
+    let spool = spool_open(root, TEST_SPOOL, token, 1000L, floor=0L)
+    q.frame.spool = Some(spool)
+    spool.put("body".to_bytes())
+    let file = spool.finish()
+    debug_assert(read_all(file.path).to_string() == "body", "available to the handler")
+    plane.net.waiting.set(token, q)
+    if token == -71L {
+      plane.answered(token, Ok(PeerAnswer::of(base_codec::json_obj([]), None)))
+    } else if token == -72L {
+      plane.answered(token, Err("station stopping"))
+    } else {
+      plane.waiting_tick(90000L)
+    }
+    debug_assert(q.stage is Reply && q.frame.spool.is_none(), "reply releases the spool")
+    debug_assert(station_sys::lstat_raw(file.path).is_none(), "temporary file removed")
+  }
+}
