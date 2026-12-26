@@ -104,3 +104,28 @@ test "a process whose first thread alone has ended is not over" (w : World) {
   ur_end(w, child)
   debug_assert(!over, "its other thread runs")
 }
+
+// Starts one after another that is over at once and leads a group of its own, says its pid, and reaps it at the next line.
+let UR_REAPER_PY : String = "import os, sys\nwhile True:\n  pid = os.fork()\n  if pid == 0: os.setpgid(0, 0); os._exit(0)\n  print(pid, flush=True)\n  if not sys.stdin.readline(): break\n  os.waitpid(pid, 0)\n"
+
+test "a process that is over is over all the while its parent reaps it, and so is its group" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let child = match proc::child_spawn(w, ["python3", "-c", UR_REAPER_PY], proc::spawn_options()) { Ok(c) => c; Err(e) => panic(e.to_string()) }
+  let wrong = [0, 0]
+  for round in 0..<100 {
+    let pid = match proc::child_read_stdout_timeout(w, child, 64, 10000) { Ok(Data(b)) => b.to_string().trim().to_int().unwrap_or(0); _ => 0 }
+    debug_assert(pid > 1, "it said no pid")
+    let group = round % 2 == 0
+    // (itself first: until it leads its group there is none, as if that were over)
+    rs_wait("it is over", fn() -> Bool { host_upkeep::process_over(pid) && host_upkeep::process_over(pid, group~) })
+    let _ = proc::child_write_stdin_str(w, child, "\n")
+    let mut there = true
+    while there {
+      there = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
+      if !host_upkeep::process_over(pid, group~) { wrong[round % 2] += 1 }
+    }
+  }
+  ur_end(w, child)
+  debug_assert(wrong == [0, 0], "said to run: its group " + wrong[0].to_string() + " times, itself " + wrong[1].to_string())
+}

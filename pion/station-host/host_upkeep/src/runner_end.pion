@@ -258,7 +258,9 @@ pub fn runner_group_over(pgid : Int, wait_ms : Int) -> Bool { unsafe { hu_group_
 /// no child of this one, and in a container whose first process reaps nobody it waits so for good. One that cannot be
 /// looked at is not over. (Windows: there is none.)
 pub fn process_over(pid : Int, group~ : Bool = false) -> Bool {
-  station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, group)) || unsafe { hu_process_over(pid, if group { 1 } else { 0 }) } == 1
+  let gone = fn() -> Bool { station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, group)) }
+  // (asked again: one reaped while it was looked at could not be looked at)
+  gone() || unsafe { hu_process_over(pid, if group { 1 } else { 0 }) } == 1 || gone()
 }
 
 /// Windows: whether a process that is no runner has `pid` now, by its program: Windows may give a pid out again at once, so
