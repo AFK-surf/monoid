@@ -1,0 +1,26 @@
+name: zz-win-tests (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-rights]
+permissions: { contents: read }
+jobs:
+  t:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2025, windows-11-arm] }
+    defaults: { run: { shell: bash } }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            .github/actions/node
+            cloud
+            client/i18n
+            bin
+            pion/app/native
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
+      - run: node --test --test-reporter=spec cloud/test/install-windows.test.ts

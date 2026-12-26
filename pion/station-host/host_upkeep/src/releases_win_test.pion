@@ -52,7 +52,8 @@ test "Windows rollback checks the installed build and passes the verified zip to
   let config = data + "/config.json"
   let original = "{\"autoUpdate\":true}"
   back_write(config, original)
-  back_write(data + "/windows.json", "{\"task\":\"Lin's station\",\"admin\":true}")
+  // (as install.ps1 wrote it under Windows PowerShell: UTF-8 with its mark)
+  back_write(data + "/windows.json", ps_bom() + "{\"task\":\"Lin's station\",\"admin\":true}\r\n")
   back_write(mesh + "/stillfail-station-w.exe", "launcher")
   let archive = data + "/stillfail.zip"
   let token = host_runtime::CancelToken::new()
