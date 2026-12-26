@@ -26,7 +26,7 @@ pub struct ChatReads {
   pub agy_wanted : (String, Option[String]) -> Unit
   pub sent_message : (base_codec::Json, String) -> Option[(String, base_codec::Json, Bool)]
   pub person_by : (base_codec::Json) -> Option[base_codec::Json]
-  pub elsewhere : (Array[ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[base_codec::Json]
+  pub elsewhere : (Array[ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[core_bus::TypedChatSentElsewhere]
   pub is_viewer : (String) -> Bool
   pub expand_mentions : (String, Array[ShownChatAgent]) -> String
   pub on_agent_jobs : (String, Array[base_codec::Json]) -> Unit
@@ -41,7 +41,7 @@ pub fn no_elsewhere(
   _m : Array[core_bus::TypedChatMessage],
   _more : Bool,
   _newer : Bool,
-) -> Array[base_codec::Json] {
+) -> Array[core_bus::TypedChatSentElsewhere] {
   []
 }
 

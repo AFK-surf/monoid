@@ -169,7 +169,10 @@ fn ClientCore::outline_sources(self : ClientCore, st : String, overview : base_c
           p
         }
       }
-      lookup.elsewhere(to, self.lang)
+      match lookup.elsewhere(to, self.lang) {
+        Some(p) => present::typed_to_json(p)
+        None => base_codec::Json::Null
+      }
     }
     let source = OutlineSource::{ place, picture, name }
     sources.set(key, source)
@@ -730,7 +733,7 @@ pub fn ClientCore::sent_elsewhere_of(
   newer : Bool,
   lang : String,
   overview : base_codec::Json,
-) -> Array[base_codec::Json] {
+) -> Array[core_bus::TypedChatSentElsewhere] {
   if !self.can_read_station(st) {
     return []
   }
@@ -836,8 +839,8 @@ pub fn ClientCore::elsewhere_reads(
   ident : String,
   lang : String,
   overview : base_codec::Json,
-) -> (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[base_codec::Json] {
-  fn(shown : Array[views::ShownChatAgent], raws : Array[session_state::RawSession], own : Option[String], messages : Array[core_bus::TypedChatMessage], more : Bool, newer : Bool) -> Array[base_codec::Json] {
+) -> (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[core_bus::TypedChatSentElsewhere] {
+  fn(shown : Array[views::ShownChatAgent], raws : Array[session_state::RawSession], own : Option[String], messages : Array[core_bus::TypedChatMessage], more : Bool, newer : Bool) -> Array[core_bus::TypedChatSentElsewhere] {
     let from = self.spent_begin()
     let out = self.sent_elsewhere_of(st, ident, shown, raws, own, messages, more, newer, lang, overview)
     self.spent_end("chat.project.elsewhere", from)
@@ -846,7 +849,7 @@ pub fn ClientCore::elsewhere_reads(
 }
 
 /// The `views` reads with what the chat's agents said elsewhere.
-pub fn with_elsewhere(r : views::ChatReads, f : (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[base_codec::Json]) -> views::ChatReads {
+pub fn with_elsewhere(r : views::ChatReads, f : (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[core_bus::TypedChatSentElsewhere]) -> views::ChatReads {
   views::ChatReads::{ ..r, elsewhere: f }
 }
 
