@@ -99,6 +99,7 @@ export class DirectoryDb {
     return this.rows(
       `SELECT DISTINCT m2.workspace FROM station_members m1
        JOIN station_members m2 ON m2.station = m1.station
+       JOIN workspaces w ON w.id = m2.workspace
        WHERE m1.workspace = ? AND m2.workspace != ?`,
       workspace,
       workspace,
@@ -119,6 +120,7 @@ export class DirectoryDb {
        WHERE m1.workspace = ?
          AND EXISTS (
            SELECT 1 FROM station_members m3
+           JOIN workspaces w3 ON w3.id = m3.workspace
            WHERE m3.station = m1.station AND m3.workspace != m1.workspace
          )
        ORDER BY m1.enrolled_at, m1.rowid, (m2.rig IS NOT NULL), m2.enrolled_at, m2.rowid`,
@@ -135,9 +137,11 @@ export class DirectoryDb {
            SELECT DISTINCT m2.workspace
            FROM station_members m1
            JOIN station_members m2 ON m2.station = m1.station
+           JOIN workspaces w2 ON w2.id = m2.workspace
            WHERE m1.workspace = ?
              AND EXISTS (
                SELECT 1 FROM station_members m3
+               JOIN workspaces w3 ON w3.id = m3.workspace
                WHERE m3.station = m1.station AND m3.workspace != m1.workspace
              )
          )
@@ -164,7 +168,7 @@ export class DirectoryDb {
       });
       byStation.set(station, list);
     }
-    return [...byStation.entries()].map(([id, workspaces]) => ({ id, workspaces }));
+    return [...byStation.entries()].filter(([, workspaces]) => workspaces.length > 1).map(([id, workspaces]) => ({ id, workspaces }));
   }
 
   /**
@@ -181,15 +185,24 @@ export class DirectoryDb {
 
   /** Accounts signed in with this email (invitations are addressed by email). */
   byEmail(email: string | null): string[] {
-    if (!email) return [];
+    const clean = email?.trim().toLowerCase();
+    if (!clean) return [];
     this.lowerEmails();
-    return this.rows("SELECT sub FROM users WHERE email_lower = ?", email.toLowerCase()).map((r) => r.sub as string);
+    return this.rows("SELECT sub FROM users WHERE email_lower = ?", clean).map((r) => r.sub as string);
   }
 
   /** Accounts with an open invitation to this workspace; they see its name. */
   invitees(workspace: string): string[] {
+    const emails = [
+      ...new Set(
+        this.rows("SELECT DISTINCT email FROM invitations WHERE workspace = ? AND expires_at > ? AND email IS NOT NULL", workspace, nowSeconds())
+          .map((r) => String(r.email).trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    ];
+    if (emails.length === 0) return [];
     this.lowerEmails();
-    return this.rows("SELECT u.sub FROM invitations i JOIN users u ON u.email_lower = i.email WHERE i.workspace = ? AND i.expires_at > ?", workspace, nowSeconds()).map((r) => r.sub as string);
+    return this.rows("SELECT DISTINCT sub FROM users WHERE email_lower IN (SELECT value FROM json_each(?))", JSON.stringify(emails)).map((r) => r.sub as string);
   }
 
   /**
@@ -197,6 +210,7 @@ export class DirectoryDb {
    * there, `joined` where it is not the station's home (a station in one workspace says nothing of it).
    */
   stationViews(workspace: string | readonly string[] | null): (StationView & { workspace: string })[] {
+    if (Array.isArray(workspace) && workspace.length === 0) return [];
     const [sql, args] = stationViewsQuery(workspace, this.enterprise.hasOrgSchema);
     return this.rows(sql, ...args)
       // (`managed` an org's own station's alone: anyone else's says what it always did)
@@ -242,6 +256,7 @@ export class DirectoryDb {
 
   /** The rigs of a workspace (of every workspace, grouped by the caller, without one), each with its person (who added it). */
   rigViews(workspace: string | readonly string[] | null): RigView[] {
+    if (Array.isArray(workspace) && workspace.length === 0) return [];
     const scope = stationScope(workspace);
     const rows = this.rows(`SELECT m.workspace, m.station AS id, m.name, m.enrolled_at, m.enrolled_by AS owner, COALESCE(u.email, '') AS owner_email, COALESCE(u.name, '') AS owner_name, s.last_seen, s.version
       FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN users u ON u.sub = m.enrolled_by
@@ -250,10 +265,28 @@ export class DirectoryDb {
   }
 
   meshRelays(): MeshRelay[] {
-    return this.rows("SELECT node, name, generation, revision, address FROM mesh_relays WHERE revoked = 0 ORDER BY node").map((row) => ({
-      node: row.node as string, name: row.name as string, generation: row.generation as number,
-      revision: row.revision as number, address: JSON.parse(row.address as string),
-    }));
+    const relays: MeshRelay[] = [];
+    for (const row of this.rows("SELECT node, name, generation, revision, address FROM mesh_relays WHERE revoked = 0 ORDER BY node")) {
+      let address: unknown;
+      try {
+        address = JSON.parse(row.address as string);
+      } catch (error) {
+        console.warn(`directory: skipping mesh relay ${String(row.node)} with invalid address JSON: ${String(error)}`);
+        continue;
+      }
+      if (address === null || typeof address !== "object" || Array.isArray(address)) {
+        console.warn(`directory: skipping mesh relay ${String(row.node)} with non-object address JSON`);
+        continue;
+      }
+      relays.push({
+        node: row.node as string,
+        name: row.name as string,
+        generation: row.generation as number,
+        revision: row.revision as number,
+        address: address as MeshRelay["address"],
+      });
+    }
+    return relays;
   }
 
   /** The relays as this cloud has them: its own, and its list in the order its relays were put on it. */
