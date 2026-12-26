@@ -1,0 +1,31 @@
+name: zz-win-word (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-word]
+permissions: { contents: read }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
+      - run: bash zz/pack.sh "$PWD/rel"
+      - uses: actions/upload-artifact@v7
+        with: { name: rel, path: rel, retention-days: 2, compression-level: 0 }
+  e2e:
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: zz, sparse-checkout-cone-mode: false }
+      - uses: actions/download-artifact@v8
+        with: { name: rel, path: rel }
+      - shell: powershell
+        run: |
+          Start-Process node -ArgumentList 'zz\cloud.mjs', "$PWD\rel" -RedirectStandardOutput "$PWD\cloud.txt" -RedirectStandardError "$PWD\cloud.err" -WindowStyle Hidden
+          cmd /c "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File zz\as.ps1 real-k"; $code = $LASTEXITCODE
+          "== the cloud"; Get-Content cloud.txt, cloud.err -Encoding UTF8 | Select-Object -Last 40 | ForEach-Object { "      $_" }; exit $code
+        env: { ZZ_ARCH: x64 }
