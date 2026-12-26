@@ -41,8 +41,7 @@ fn exs_exp_str(body : Option[base_codec::Json]) -> String {
 
 fn exs_make_core(sub : String, open_id : Int = 1) -> (ClientCore, Array[ExpReq]) {
   let rt = effect::Runtime::new()
-  let core = ops_core(rt, SimAccountDb::new(rt, open_id=open_id), HeldStation::new())
-  let _ = core.set_db_account_sub(sub)
+  let core = ops_core(rt, SimAccountDb::new(rt, open_id=open_id), HeldStation::new(), sub=sub)
   core.set_viewer(sub + "@example.com", sub=sub)
   let reqs : Array[ExpReq] = []
   core.set_cloud_op_executor(fn(

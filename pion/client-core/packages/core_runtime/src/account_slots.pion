@@ -567,6 +567,32 @@ fn wire_slot_mesh(slot : RuntimeSession) -> Unit {
       None => ()
     }
   }))
+  slot.core.set_on_dht_moved(Some(fn() -> Unit { follow_mesh_lookup(slot) }))
+}
+
+/// Whether every account signed in here has its slot mounted, so each says whether it has the DHT lookup on (this
+/// device's own space has no say).
+fn dht_accounts_here(dev : RuntimeSession) -> Bool {
+  for a in dev.accounts {
+    if a.sub != LOCAL_SUB {
+      match slot_of(dev, a.sub) {
+        Some(s) => if s.core.db_account_sub.is_none() { return false }
+        None => return false
+      }
+    }
+  }
+  true
+}
+
+/// What the DHT lookup or DSCP marking goes by may have moved: the primary's core told whether an account is still
+/// without a slot, and the one mesh bound anew where either is another now (`StationMesh::follow_lookup`).
+fn follow_mesh_lookup(sess : RuntimeSession) -> Unit {
+  let dev = slot_dev(sess)
+  dev.core.set_dht_waits(!dht_accounts_here(dev))
+  match sess.slots.station_mesh {
+    Some(m) => m.follow_lookup()
+    None => ()
+  }
 }
 
 /// Account `a`'s slot opened (once; the one open, else made and its account mounted on it), `done` with it, or none
@@ -1044,6 +1070,7 @@ fn open_startup_slots(sess : RuntimeSession, known_primary : Bool) -> Unit {
       sess.slots.deferred.push(a.sub)
     }
   }
+  follow_mesh_lookup(sess)
   if !known_primary {
     open_deferred_slots(sess)
   }

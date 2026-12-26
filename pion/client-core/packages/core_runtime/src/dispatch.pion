@@ -347,11 +347,6 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     _ => []
   }
   let previous_lang = sess.core.lang
-  let prev_net_prefs : Option[(Bool, Option[Int])] = match req {
-    protocol::CoreRequest::Call(_, "prefs.set", params, _) if !quiet && (base_codec::json_get(params, "dht").is_some() || base_codec::json_get(params, "meshDscp").is_some()) =>
-    Some((slot_dev(sess).core.prefs_dht_on(), slot_dev(sess).core.prefs_mesh_dscp()))
-    _ => None
-  }
   let call = chat_call_refresh(sess, req)
   let composer = if quiet { None } else { composer_call_refresh(sess, req) }
   let read_unchanged : Option[() -> Unit] = if call is Some(c) && c.read is Some(r) { Some(fn() { r.unchanged = true }) } else { None }
@@ -469,19 +464,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       if prefs_moves_view_after_drain(req) {
         reconcile_workspace_prefs_change(sess)
       }
-      match prev_net_prefs {
-        Some((was_dht, was_dscp)) => {
-          let dht_changed = slot_dev(sess).core.prefs_dht_on() != was_dht
-          let dscp_changed = pion_core_dscp_supported() != 0 && slot_dev(sess).core.prefs_mesh_dscp() != was_dscp
-          if dht_changed || dscp_changed {
-            match sess.slots.station_mesh {
-              Some(sm) => if !sm.is_closed() { sm.relook() }
-              None => ()
-            }
-          }
-        }
-        None => ()
-      }
+      if !quiet { follow_mesh_lookup(sess) }
     } else if call_name == "client.focus" {
       if (sess.core.focus_workspaces() != prev_focus_ws || sess.core.focus_stations() != prev_focus_stations) && !sess.core.other_workspaces_on() {
         let _ = reconcile_station_autodial(sess, frame_alone=true)

@@ -1416,17 +1416,6 @@ pub fn dismiss_station_update(db : sql::Sql, station : String, version : String)
   update_device_prefs(db, fn(cur) { Ok(dismiss_station_update_in(cur, station, version)) })
 }
 
-/// Whether Mainline DHT lookup is enabled on this device (`prefs.dht != "off"`, 1:1 with `prefs.ts` `dhtOn`).
-pub fn prefs_dht_on(db : sql::Sql) -> Bool {
-  match get_device_prefs(db) {
-    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "dht") {
-      Some(base_codec::Json::Str("off")) => false
-      _ => true
-    }
-    sql::SqlResult::Err(_) => true
-  }
-}
-
 /// Canonical DSCP value (1..63) configured on this device (`prefs.meshDscp`), or `None` when off (`prefs.ts` `meshDscpOf`).
 /// Pure variant of `prefs_mesh_dscp` operating on an already-loaded prefs document.
 pub fn prefs_mesh_dscp_in(p : base_codec::Json) -> Option[Int] {
