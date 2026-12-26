@@ -110,9 +110,14 @@ planTest("the core's end to end runs run on a branch", (checkPlan) => {
   checkPlan("pion/client-core/packages/core_runtime/native/core_runtime_stdio.c", {}, (flags) => assert.equal(flags.side_core, "true"));
   checkPlan("scripts/e2e-local.sh", {}, (flags) => assert.equal(flags.side_core, "true"));
   // (the builds the runs' devices say are held to these floors: a raise alone must run them, #13686 did not)
-  checkPlan("station/src/api/oldest.ts", {}, (flags) => assert.equal(flags.side_core, "true"));
   checkPlan("pion/station-host/host_mesh/src/member_builds.pion", {}, (flags) => assert.equal(flags.side_core, "true"));
   checkPlan("shared/moved-from.ts", {}, (flags) => assert.equal(flags.side_core, "true"));
+  // (the station's side of the locks the runs hold it to; not their own unit tests)
+  for (const f of ["pion/station-main/packages/station_cloud/src/vault_lock", "pion/station-main/packages/station_vault/src/device_keys",
+    "pion/station-host/host_mesh/src/member_lock_parts", "pion/station-host/host_mesh/src/peer_lock_sync", "pion/station-host/host_mesh/src/peer_person_sync"]) {
+    checkPlan(`${f}.pion`, {}, (flags) => assert.equal(flags.side_core, "true", f));
+    checkPlan(`${f}_test.pion`, {}, (flags) => assert.equal(flags.side_core, "false", f));
+  }
 });
 
 planTest("station host inputs select the matching Mac shards and Linux session tests on a branch", (checkPlan) => {

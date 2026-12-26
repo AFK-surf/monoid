@@ -1169,16 +1169,26 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
   p.cancel_cloud_dials()
   match p.client.ws_handle { Some(id) => { let _=p.call("ws.close",socket_arg(id)) }; None => () }
   inbox.remove_presence(fs,path)
-  match p.front { Some(f) => { let _=(fs.remove_file)(f.streams) }; None => () }
-  match stopping {
-    None => ()
-    Some(done) => {
-      // (the endpoint's close answered once its connections are closed and their peers told: waited for, bounded)
-      let stop_ms = plane_stop_wait_ms(p.front.is_some())
-      let _ = p.wait_for_close(inbox, closing, fn() -> Int64 { clock_monotonic_us() / 1000L }, stop_ms=stop_ms)
-      let _ = done.send(true)
-    }
+  p.leave_endpoint(inbox, closing, fs, fn() -> Int64 { clock_monotonic_us() / 1000L }, waited=stopping.is_some())
+  match stopping { Some(done) => { let _ = done.send(true) }; None => () }
+}
+
+// The last of a stop. Where someone waits on it, the endpoint's close is waited for (bounded): answered once its
+// connections are closed and their peers told. Only then is the socket the mesh front gives streams to taken away
+// (front.ts `FrontEndpoint.close`): with it gone first, a stream given meanwhile finds none, and the front closes its
+// connection as broken, not as a station stopping, so what was asked on it fails instead of being asked again.
+fn Plane::leave_endpoint(
+  self : Plane,
+  inbox : PlaneInbox,
+  closing : Int64,
+  fs : station_cloud::CloudFs,
+  now_ms : () -> Int64,
+  waited~ : Bool,
+) -> Unit {
+  if waited {
+    let _ = self.wait_for_close(inbox, closing, now_ms, stop_ms=plane_stop_wait_ms(self.front.is_some()))
   }
+  match self.front { Some(f) => { let _ = (fs.remove_file)(f.streams) }; None => () }
 }
 
 // Takes any synthetic completions queued on the mesh front during shutdown, reporting whether `closing` arrived.

@@ -6,7 +6,7 @@
 // unread, is refused. The station's own tests that outlive the Node station (`KEPT`) are held to the same: they reach
 // station/src by nothing they import, and name none of it; nor do they, or whatever they import, read a file of it or
 // put a path into it together (`readInto`). An import made as the program runs, out of pieces, is refused in the
-// support modules and not seen in the others.
+// support modules, and in the others it is found where the file itself says the pieces (`placesIn`).
 // Prints each line that is not so, and fails then.
 //   node scripts/station-support-apart.ts
 import { execFileSync } from "node:child_process";
@@ -426,11 +426,27 @@ function constantsOf(list: Token[], heads: Set<Token>, constants = new Map<strin
   return constants;
 }
 
-/// Each place of `text` that reads a file of station/src, or joins a path into it: its index, and the path. A path from
-/// a place the text does not say is taken from the root and from beside the file; one as written, from station/ too,
-/// where its tests run.
-export function readInto(file: string, text: string): { at: number; path: string }[] {
-  if (!/\bsrc\b/.test(text)) return [];
+/// A place of a file, by its index, and the path from the root it says. `cut`: more of it follows that the file does
+/// not say.
+type Place = { at: number; path: string; cut?: boolean };
+
+/// Each place of `text` that reads a file of station/src, or joins a path into it.
+export const readInto = (file: string, text: string): Place[] => (/\bsrc\b/.test(text) ? placesIn(file, text).read : []);
+
+/// An import, or what else `NAMED` finds, whose path may be put together: not one string alone, from beside the file.
+const ONE = String.raw`${GAP}(?:"[^"\n]*"|'[^'\n]*')${GAP}`;
+const MADE = new RegExp(String.raw`\b(?:(?:import(?:\.meta\.resolve)?|require(?:\.resolve)?)${GAP}\((?!${ONE}[,)])|URL${GAP}\((?!${ONE}(?:\)|,${GAP}import\.meta\.url\b)))`);
+
+/// `import`, `require`, and the `resolve` of either.
+const isLoad = (of: Value): boolean => (of.is === "token" ? isWord(of.token, "import", "require")
+  : of.is === "member" && of.name === "resolve" && (of.of.is === "token" ? isWord(of.of.token, "require")
+    : of.of.is === "member" && of.of.name === "meta" && of.of.of.is === "token" && isWord(of.of.of.token, "import")));
+
+/// What `text` puts together of paths, as far as it says them. `read`: each file of station/src it reads, or path it
+/// joins into it. `loaded`: each module it imports, or file beside itself it makes a URL of, by more than one string:
+/// `"../a/" + "b.ts"`, a constant, a template with something in it. A path from a place the text does not say is taken
+/// from the root and from beside the file; a read's as it is written, from station/ too, where its tests run.
+function placesIn(file: string, text: string): { read: Place[]; loaded: Place[] } {
   const { tokens } = tokensOf(text);
   const here = posix.dirname(file);
   const heads = new Set<Token>();
@@ -493,7 +509,9 @@ export function readInto(file: string, text: string): { at: number; path: string
     if (value.is === "made") {
       if (name !== "URL" || value.args.length !== 2) return somewhere;
       const [path, base] = [of(value.args[0]), of(value.args[1])];
-      return path.from === "written" && base.from === "root" ? { ...path, from: "root", path: posix.join(posix.dirname(base.path), path.path) } : somewhere;
+      if (path.from !== "written" || base.from !== "root" || base.cut) return somewhere;
+      // (from the directory a URL's last `/` ends, which one that ends in `..` has too)
+      return { ...path, from: "root", path: posix.join(base.path.endsWith("/") ? base.path : posix.dirname(base.path), path.path.replace(/(?<=^|\/)\.\.?$/, "$&/")) };
     }
     if (name === "join" || name === "resolve") {
       // (`words.join("/")` is no path's)
@@ -508,14 +526,31 @@ export function readInto(file: string, text: string): { at: number; path: string
     return somewhere;
   };
 
-  const found: { at: number; path: string }[] = [];
+  const read: Place[] = [];
+  const loaded: Place[] = [];
   const looked = (at: number, whole: Said): boolean => {
     const bases = whole.from === "root" ? ["."] : whole.from === "somewhere" ? [".", here] : [".", here, "station"];
     if (whole.from === "written" && whole.path.startsWith("/")) return false;
     const path = bases.map((base) => posix.join(base, whole.path)).find((one) => `${one}/`.startsWith(SOURCE));
-    if (path !== undefined) found.push({ at, path });
+    if (path !== undefined) read.push({ at, path });
     return path !== undefined;
   };
+  /// A module put together, or a file beside this one: whether it is one of station/src.
+  const loads = (at: number, whole: Said): boolean => {
+    // (a query is no part of the file: `./a.ts?fresh=${n}` says the whole of it)
+    const asked = whole.path.search(/[?#]/);
+    const said = asked < 0 ? whole : { ...whole, path: whole.path.slice(0, asked), cut: false };
+    const cut = said.cut === true;
+    // (a module's name that begins with `.` is from beside the file, any other as it is written a package's)
+    const bases = said.from === "root" ? ["."] : said.from === "somewhere" ? [".", here] : /^\.{1,2}(?:\/|$)/.test(said.path) ? [here] : [];
+    if (said.path === "" || bases.length === 0) return false;
+    const paths = bases.map((base) => posix.join(base, said.path));
+    const path = paths.find((one) => `${one}/`.startsWith(SOURCE));
+    if (path !== undefined || said.from !== "somewhere") loaded.push({ at, path: path ?? paths[0]!, cut });
+    return path !== undefined;
+  };
+  /// Whether an argument is one string alone, which `NAMED` finds as it is written.
+  const alone = ({ list, a, b }: Range) => b - a === 1 && (list[a]!.kind === "text" || (list[a]!.kind === "template" && list[a]!.inner.length === 0));
   const visit = ({ list, a, b }: Range): void => {
     for (let i = a; i < b;) {
       const value = valueAt(list, i, b);
@@ -528,15 +563,17 @@ export function readInto(file: string, text: string): { at: number; path: string
     // (`open(name) {` and `open(name: string)` say what is called so, and call nothing)
     if (value.is === "called" && !heads.has(list[value.range.a - 1]!) && !value.args.some(({ a }) => isWord(list[a]) && (isMark(list[a + 1], ":") || (isMark(list[a + 1], "?") && isMark(list[a + 2], ":"))))) {
       const name = called(value.of);
+      if (isLoad(value.of) && value.args[0] && !alone(value.args[0]) && loads(list[value.at]!.at, said(value.args[0]))) return;
       // (the whole of it said once: not the join a read is given as well)
       if ((name === "join" || name === "resolve") && looked(list[value.at]!.at, saidOf(value, []))) return;
       if (READS.has(name) && value.args[0] && looked(list[value.at]!.at, said(value.args[0]))) return;
     }
+    if (value.is === "made" && called(value.of) === "URL" && value.args.length === 2 && !(alone(value.args[0]!) && said(value.args[1]!).path === file) && loads(list[value.at]!.at, saidOf(value, []))) return;
     if ("of" in value) visitValue(list, value.of);
     if ("range" in value) visit(value.range);
   };
   visit({ list: tokens, a: 0, b: tokens.length });
-  return found;
+  return { read, loaded };
 }
 
 /// Each place where a kept test, or what it imports, however far, reads a file of station/src or joins a path into it,
@@ -559,24 +596,26 @@ function reached(root: string, files: string[], told: Set<string>, from = new Ma
   const found: string[] = [];
   // (a map gives what is added while it is walked)
   for (const [file] of from) {
-    const at = join(root, file);
-    if (!CODE.test(file) || !existsSync(at)) continue;
-    const whole = readFileSync(at, "utf8");
+    if (!CODE.test(file) || !existsSync(join(root, file))) continue;
+    const all = readFileSync(join(root, file), "utf8");
     // (a support module says in its comments where it came from)
-    const text = file.startsWith(SUPPORT) ? stripComments(whole) : whole;
-    const named = [
+    const text = file.startsWith(SUPPORT) ? stripComments(all) : all;
+    const named: (Place & { written: number })[] = [
       ...[...text.matchAll(NAMED)].map((m) => ({ m, said: (m[2] ?? m[3])!, dir: posix.dirname(file) })),
       ...[...text.matchAll(FROM_ROOT)].map((m) => ({ m, said: m[2]!, dir: "." })),
-    ];
-    for (const { m, said, dir } of named) {
-      const path = posix.join(dir, said.replace(/[?#].*$/, ""));
-      if (`${path}/`.startsWith(SOURCE)) {
-        // (where the path is written: an import of many lines is said there)
-        const lineOf = (index: number) => text.slice(0, index).split("\n").length;
-        const written = m.index + m[0].lastIndexOf(said);
-        if ([lineOf(m.index), lineOf(written)].some((line) => told.has(`${file}:${line} ${path}`))) continue;
-        found.push(`${file}:${lineOf(m.index)}: names ${path}${wayOf(from, file)}`);
-      } else if (!path.startsWith("..")) {
+      // (where the path is written: an import of many lines is said there)
+    ].map(({ m, said, dir }) => ({ at: m.index, path: posix.join(dir, said.replace(/[?#].*$/, "")), written: m.index + m[0].lastIndexOf(said) }));
+    const loaded = MADE.test(text) ? placesIn(file, text).loaded : [];
+    const lineOf = (index: number) => text.slice(0, index).split("\n").length;
+    const into = ({ path }: Place) => `${path}/`.startsWith(SOURCE);
+    // (one put together is said by the whole of it, not by its first string as well)
+    const whole = new Set(loaded.filter(into).map(({ at }) => at));
+    for (const one of [...named.filter((n) => !into(n) || !whole.has(n.at)), ...loaded.map((l) => ({ ...l, written: l.at }))]) {
+      const { at, path, cut, written } = one;
+      if (into(one)) {
+        if ([lineOf(at), lineOf(written)].some((line) => told.has(`${file}:${line} ${path}`))) continue;
+        found.push(`${file}:${lineOf(at)}: names ${path}${wayOf(from, file)}`);
+      } else if (!cut && !path.startsWith("..")) {
         const to = fileOf(root, path);
         if (!from.has(to)) from.set(to, file);
       }
