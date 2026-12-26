@@ -53,7 +53,7 @@ function trackOf(el: Element, axis: Axis, size: number, content: number): { star
   let start = axis === "y" ? startOf(el) : left;
   let track = axis === "y" ? size - start - endOf(el) : size - left - right;
   if (track < MIN_THUMB * 2) { start = 0; track = size; }
-  const length = Math.min(track, Math.max(MIN_THUMB, (track * size) / content)) - INSET * 2;
+  const length = Math.max(0, Math.min(track, Math.max(MIN_THUMB, content > 0 ? (track * size) / content : track)) - INSET * 2);
   return { start, track, length };
 }
 
@@ -71,8 +71,14 @@ function scrollerOf(from: EventTarget | null): Element | null {
   return page && (page.scrollHeight > page.clientHeight || page.scrollWidth > page.clientWidth) ? page : null;
 }
 
-export function startScrollbars(): void {
-  if (!window.matchMedia("(pointer: fine)").matches) return;
+let activeStop: (() => void) | null = null;
+
+export function startScrollbars(): () => void {
+  if (activeStop) return activeStop;
+  if (typeof window === "undefined" || typeof document === "undefined" || typeof window.matchMedia !== "function" || typeof ResizeObserver === "undefined") {
+    return () => {};
+  }
+  if (!window.matchMedia("(pointer: fine)").matches) return () => {};
   document.documentElement.dataset.floatingScrollbars = "";
 
   /** One pane's pair of thumbs. Two at most are out: the pane under the pointer (at its bar) keeps its own while another pane
@@ -87,6 +93,8 @@ export function startScrollbars(): void {
    * taken out of the page (another chat opened in its place) without the pointer moving. */
   let pointer: { x: number; y: number } | null = null;
   let dragging: { bar: Bar; axis: Axis } | null = null;
+  let stopDrag: (() => void) | null = null;
+  let stopped = false;
   let frame = 0;
   const under = bar();
   const moving = bar();
@@ -105,6 +113,7 @@ export function startScrollbars(): void {
   }
 
   function show(b: Bar, el: Element | null) {
+    if (stopped) return;
     if (el !== b.el) {
       if (b.el) b.resize.unobserve(b.el);
       b.el = el;
@@ -121,21 +130,25 @@ export function startScrollbars(): void {
 
   /** Where a thumb is put, as the viewport has it: its own origin (the viewport's, or a transformed ancestor's) aside. */
   function put(thumb: HTMLDivElement, x: number, y: number) {
-    const [tx, ty] = (thumb.dataset.at ?? "0 0").split(" ").map(Number);
+    const [rawX, rawY] = (thumb.dataset.at ?? "0 0").split(" ").map(Number);
+    const tx = Number.isFinite(rawX) ? rawX! : 0;
+    const ty = Number.isFinite(rawY) ? rawY! : 0;
     const r = thumb.getBoundingClientRect();
-    const ox = r.left - tx!, oy = r.top - ty!;
+    const ox = r.left - tx, oy = r.top - ty;
     thumb.style.transform = `translate(${x - ox}px, ${y - oy}px)`;
     thumb.dataset.at = `${x - ox} ${y - oy}`;
   }
 
   function schedule() {
-    if (!frame) frame = requestAnimationFrame(() => { frame = 0; draw(); });
+    if (stopped) return;
+    if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (!stopped) draw(); });
   }
 
   /** The bar of a pane scrolled away from the pointer goes HIDE_AFTER its last move; the pointer's, once it has left. */
   function linger(b: Bar) {
     clearTimeout(b.timer);
-    b.timer = setTimeout(() => { if (dragging?.bar !== b) show(b, b === under && near ? hover : null); }, HIDE_AFTER);
+    if (stopped) return;
+    b.timer = setTimeout(() => { if (!stopped && dragging?.bar !== b) show(b, b === under && near ? hover : null); }, HIDE_AFTER);
   }
 
   /** Whether the pointer is along the pane's right edge or its foot, where its bars run. */
@@ -164,9 +177,13 @@ export function startScrollbars(): void {
 
   function draw() {
     if (hover && !hover.isConnected) {
-      hover = pointer ? scrollerOf(document.elementFromPoint(pointer.x, pointer.y)) : null;
+      hover = pointer && typeof document.elementFromPoint === "function" ? scrollerOf(document.elementFromPoint(pointer.x, pointer.y)) : null;
       near = !!hover && nearBar(hover);
-      if (near && hover === moving.el) moving.el = null;
+      if (near && hover && hover === moving.el) {
+        clearTimeout(moving.timer);
+        moving.resize.unobserve(hover);
+        moving.el = null;
+      }
       if (under.el) under.resize.unobserve(under.el);
       under.el = near ? hover : null;
       if (under.el) under.resize.observe(under.el);
@@ -176,6 +193,12 @@ export function startScrollbars(): void {
   }
 
   function drawBar(b: Bar) {
+    if (b.el && !b.el.isConnected) {
+      if (dragging?.bar === b) stopDrag?.();
+      clearTimeout(b.timer);
+      b.resize.unobserve(b.el);
+      b.el = null;
+    }
     const el = b.el;
     for (const axis of ["y", "x"] as const) {
       const thumb = b.thumbs[axis];
@@ -188,8 +211,9 @@ export function startScrollbars(): void {
       const top = box.top + (page ? 0 : el.clientTop);
       const { start, track, length } = trackOf(el, axis, size, content);
       const scrolled = axis === "y" ? el.scrollTop : Math.abs(el.scrollLeft);
+      const travel = Math.max(0, track - INSET * 2 - length);
       // Pulled past either end (an elastic scroll), the thumb stops at the track's end.
-      const at = start + INSET + Math.min(1, Math.max(0, scrolled / (content - size))) * (track - INSET * 2 - length);
+      const at = start + INSET + Math.min(1, Math.max(0, scrolled / (content - size))) * travel;
       place(thumb, el);
       if (axis === "y") {
         put(thumb, left + el.clientWidth - SIZE - INSET - rightOf(el), top + at);
@@ -204,33 +228,51 @@ export function startScrollbars(): void {
 
   function drag(b: Bar, axis: Axis, e: PointerEvent) {
     const el = b.el;
-    if (!el || e.button !== 0) return;
+    if (!el || !el.isConnected || e.button !== 0) return;
+    const size = axis === "y" ? el.clientHeight : el.clientWidth;
+    const content = axis === "y" ? el.scrollHeight : el.scrollWidth;
+    if (content <= size) return;
+    stopDrag?.();
     e.preventDefault();
     const thumb = b.thumbs[axis];
-    thumb.setPointerCapture(e.pointerId);
+    const pointerId = e.pointerId;
+    try { thumb.setPointerCapture?.(pointerId); } catch { /* ignore synthetic pointer capture errors */ }
     dragging = { bar: b, axis };
     thumb.dataset.drag = "";
     const from = axis === "y" ? e.clientY : e.clientX;
     const start = axis === "y" ? el.scrollTop : el.scrollLeft;
-    const size = axis === "y" ? el.clientHeight : el.clientWidth;
-    const content = axis === "y" ? el.scrollHeight : el.scrollWidth;
     const { track, length } = trackOf(el, axis, size, content);
     const ratio = (content - size) / Math.max(1, track - INSET * 2 - length);
+    let done = false;
     const move = (m: PointerEvent) => {
+      if (m.pointerId !== pointerId) return;
       const to = start + ((axis === "y" ? m.clientY : m.clientX) - from) * ratio;
       if (axis === "y") el.scrollTop = to; else el.scrollLeft = to;
     };
-    const end = () => {
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (stopDrag === finish) stopDrag = null;
       dragging = null;
       delete thumb.dataset.drag;
       thumb.removeEventListener("pointermove", move);
-      thumb.removeEventListener("pointerup", end);
-      thumb.removeEventListener("pointercancel", end);
-      linger(b);
+      thumb.removeEventListener("pointerup", onEnd);
+      thumb.removeEventListener("pointercancel", onEnd);
+      thumb.removeEventListener("lostpointercapture", onEnd);
+      try {
+        if (thumb.hasPointerCapture?.(pointerId)) thumb.releasePointerCapture?.(pointerId);
+      } catch { /* ignore pointer release errors */ }
+      if (!stopped) linger(b);
     };
+    const onEnd = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      finish();
+    };
+    stopDrag = finish;
     thumb.addEventListener("pointermove", move);
-    thumb.addEventListener("pointerup", end);
-    thumb.addEventListener("pointercancel", end);
+    thumb.addEventListener("pointerup", onEnd);
+    thumb.addEventListener("pointercancel", onEnd);
+    thumb.addEventListener("lostpointercapture", onEnd);
   }
 
   // Only when the pointer comes onto another element, never on every move. Which pane it is over is read once the
@@ -238,36 +280,70 @@ export function startScrollbars(): void {
   // panel's switch replaced as it opens) laid the page out in the middle of that change.
   let over: EventTarget | null = null;
   let reading = 0;
-  document.addEventListener("pointerover", (e) => {
+  let readingTimer: ReturnType<typeof setTimeout> | undefined;
+  const onPointerOver = (e: PointerEvent) => {
     if (dragging || e.pointerType !== "mouse") return;
     pointer = { x: e.clientX, y: e.clientY };
     if (e.target instanceof HTMLElement && e.target.classList.contains(css.floatingThumb)) return;
     over = e.target;
     if (reading) return;
-    reading = requestAnimationFrame(() => setTimeout(() => {
-      reading = 0;
-      if (dragging) return;
-      hover = scrollerOf(over);
-      follow();
-    }));
-  }, { passive: true });
+    reading = requestAnimationFrame(() => {
+      readingTimer = setTimeout(() => {
+        reading = 0;
+        readingTimer = undefined;
+        if (stopped || dragging) return;
+        hover = scrollerOf(over);
+        follow();
+      }, 0);
+    });
+  };
+  document.addEventListener("pointerover", onPointerOver, { passive: true });
   // Over the pane, whether the pointer has come to its bar is read once a frame.
   let moved = 0;
-  document.addEventListener("pointermove", (e) => {
+  const onPointerMove = (e: PointerEvent) => {
     if (dragging || e.pointerType !== "mouse") return;
     pointer = { x: e.clientX, y: e.clientY };
     if (!hover || moved) return;
-    moved = requestAnimationFrame(() => { moved = 0; if (!dragging && hover) follow(); });
-  }, { passive: true });
-  document.documentElement.addEventListener("pointerleave", () => { hover = null; near = false; pointer = null; linger(under); });
+    moved = requestAnimationFrame(() => { moved = 0; if (!stopped && !dragging && hover) follow(); });
+  };
+  document.addEventListener("pointermove", onPointerMove, { passive: true });
+  const onPointerLeave = () => { hover = null; near = false; pointer = null; linger(under); };
+  document.documentElement.addEventListener("pointerleave", onPointerLeave);
   // Whatever scrolls (a wheel over a pane, a chat following new messages) shows its bar for a moment; the pane under
   // the pointer keeps its own meanwhile.
-  document.addEventListener("scroll", (e) => {
+  const onScroll = (e: Event) => {
     if (dragging) { schedule(); return; }
     const el = e.target instanceof Element ? e.target : document.scrollingElement;
     if (el && el === under.el) { schedule(); if (el !== hover || !near) linger(under); return; }
     show(moving, el);
     linger(moving);
-  }, { capture: true, passive: true });
+  };
+  document.addEventListener("scroll", onScroll, { capture: true, passive: true });
   window.addEventListener("resize", schedule);
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (activeStop === stop) activeStop = null;
+    stopDrag?.();
+    cancelAnimationFrame(frame);
+    cancelAnimationFrame(reading);
+    cancelAnimationFrame(moved);
+    clearTimeout(readingTimer);
+    clearTimeout(under.timer);
+    clearTimeout(moving.timer);
+    under.resize.disconnect();
+    moving.resize.disconnect();
+    under.el = null;
+    moving.el = null;
+    document.removeEventListener("pointerover", onPointerOver);
+    document.removeEventListener("pointermove", onPointerMove);
+    document.documentElement.removeEventListener("pointerleave", onPointerLeave);
+    document.removeEventListener("scroll", onScroll, { capture: true });
+    window.removeEventListener("resize", schedule);
+    for (const thumb of [under.thumbs.y, under.thumbs.x, moving.thumbs.y, moving.thumbs.x]) thumb.remove();
+    delete document.documentElement.dataset.floatingScrollbars;
+  };
+  activeStop = stop;
+  return stop;
 }
