@@ -22,6 +22,9 @@ pub struct S3Backup {
   retry_gate : RetryGate
 }
 
+let S3_LOCAL_CHANGE_REFRESH_LIMIT : Int = 3
+let S3_LOCAL_CHANGE_STREAK_LIMIT : Int = 6
+
 struct S3Keeping {
   identity : String
   mut live : Option[LiveReceipt]
@@ -33,6 +36,12 @@ struct S3Keeping {
   mut at : Option[Int64]
   // Why its last failure was (copies.ts `Keeping.reason`), "" while it goes well.
   mut reason : String
+  // Consecutive local-change `refresh` outcomes on the same `head_said` and across head changes.
+  mut local_change_head : String
+  mut local_change_tries : Int
+  mut local_change_streak : Int
+  // Uncommitted uploaded log objects keyed by `gen + "\n" + batch` (cleared on commit or gen change).
+  retained_logs : Map[String, LiveStagedLog]
 }
 
 fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runtime::BoundedChan[ExportAsk], history : CopyHistory, refresh : LiveRefresh, plane : Option[host_mesh::PlaneInbox] = None, traces~ : Option[host_runtime::BoundedChan[String]] = None, overview~ : Option[CopiesOverviewBus] = None) -> S3Backup {
@@ -136,7 +145,7 @@ fn S3Backup::leave_sampler(self : S3Backup) -> Unit {
 // the target as it is set now goes on where it was, turned from the wall clock it is kept by to the monotonic one the
 // worker waits by (at once where it is due).
 fn s3_keeping_new(gate : RetryGate, ws : String, target : station_replica::NormalizedS3Target, identity : String, wall_ms : Int64, mono_ms : Int64) -> S3Keeping {
-  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:""}
+  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,retained_logs:Map::new()}
   match gate.get(ws + "\ns3:" + target.id, s3_retry_fingerprint(target), wall_ms) {
     Some((tries, next)) => {
       let left = next - wall_ms
@@ -562,7 +571,7 @@ fn S3Backup::sync(
         state.to = to
         state.at = Some(now_ms())
         self.record(slot,state,None,overview=overview)
-      },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store)
+      },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store,retained_logs=Some(state.retained_logs))
       _ => if target.kind == "broker" {
         return Err(s3_failed("Cloud Broker targets require live catalog sync"))
       }
@@ -673,19 +682,40 @@ fn S3Backup::sync(
     r
   } else { Err(s3_failed("CAS publication in progress")) }
   if host_runtime::cancelled(stop) { state.live = None; state.known = None; return }
+  let said = head_said(head)
+  let result = match result {
+    Err(e) if e.reason == "refresh" && is_local_copy_change(e.why) => {
+      state.local_change_streak += 1
+      if state.local_change_head == said { state.local_change_tries += 1 }
+      else { state.local_change_head = said; state.local_change_tries = 1 }
+      if state.local_change_tries >= S3_LOCAL_CHANGE_REFRESH_LIMIT || state.local_change_streak >= S3_LOCAL_CHANGE_STREAK_LIMIT {
+        Err(s3_failed(e.why))
+      } else { Err(e) }
+    }
+    other => other
+  }
   match result {
     Ok(missing) => {
       if missing > 0 { log_err("copies: S3 " + target.id + " skipped " + missing.to_string() + " unavailable attachments") }
       if !s3_step("record", fn() { self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },true,(head.chats,head.messages,head.batches.length(),head.bytes),"",None) }) { log_err("copies: backup history not saved") }
-      state.done = head_said(head)
+      state.done = said
       state.tries = 0
       state.again = -1L
       state.reason = ""
+      state.local_change_head = ""
+      state.local_change_tries = 0
+      state.local_change_streak = 0
+      state.retained_logs.clear()
       s3_step("record", fn() { self.retry_gate.note_success(head.workspace + "\ns3:" + target.id, now_ms()) })
       replica_level_s3_ok(on_trace, start_ms, now_ms(), missing)
     }
     Err(e) if e.reason == "refresh" => {
       replica_level_s3_stale(on_trace, start_ms, now_ms())
+      if !is_local_copy_change(e.why) {
+        state.local_change_head = ""
+        state.local_change_tries = 0
+        state.local_change_streak = 0
+      }
       state.live = None
       state.known = None
       state.done = ""
@@ -694,6 +724,11 @@ fn S3Backup::sync(
     }
     Err(e) => {
       replica_level_s3_failed(on_trace, start_ms, now_ms(), e.why, e.reason)
+      if !is_local_copy_change(e.why) {
+        state.local_change_head = ""
+        state.local_change_tries = 0
+        state.local_change_streak = 0
+      }
       // A PUT may have reached the bucket even if its answer was lost.
       state.live = None
       state.known = None
