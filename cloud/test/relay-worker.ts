@@ -44,6 +44,7 @@ export default {
       const body = (await request.json()) as { gen?: string; adminToken?: string };
       testGen = body.gen ?? "";
       adminTokenOverride = body.adminToken ?? null;
+      if (TEST_NOW_MS !== null) clock.now = () => TEST_NOW_MS;
       return new Response('{"ok":true}', { headers: { "content-type": "application/json" } });
     }
     return worker.fetch(request, isolatedRelayEnv(env as unknown as Record<string, unknown>) as unknown as Parameters<typeof worker.fetch>[1]);
@@ -88,6 +89,12 @@ export class RelayBudget extends ProductionRelayBudget {
   }
   protected override exhausted(q: Quota): boolean {
     return this.before === null ? super.exhausted(q) : q.bytes >= LIMITS.bytesPerDay || (q.frames ?? 0) >= this.before;
+  }
+  /** Advance this test Worker's shared clock without waiting for wall time. */
+  advanceClock(secs: number) {
+    const now = clock.now() + secs * 1000;
+    clock.now = () => now;
+    return nowSeconds();
   }
   /** What the alarm does every minute while connections are open (clearing the fired alarm as the runtime does). */
   async poll() {
