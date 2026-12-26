@@ -107,6 +107,18 @@ function setup(t: TestContext) {
   return { db, compute, state, bindL4es };
 }
 
+test("a sandbox id can arrive after enrollment", async (t) => {
+  const { compute } = setup(t);
+  const { managed, token } = await compute.createManaged(OWNER, WS, "standard", "linux");
+  const station = "d".repeat(64);
+  compute.enrolled(await digest(token), station);
+  const target = { url: "https://l4es.example", org_id: 21, token: "tok-initial", managed: managed.id };
+  assert.deepEqual(await compute.wakeTarget(WS, station), { ...target, sandbox_id: null });
+  compute.managedMade(WS, managed.id, 34);
+  assert.equal(compute.recoverSandbox(WS, managed.id, station, 35), false);
+  assert.deepEqual(await compute.wakeTarget(WS, station), { ...target, sandbox_id: 34 });
+});
+
 test("managedFailed does not corrupt or delete a managed station that already enrolled or failed", async (t) => {
   const { db, compute, state } = setup(t);
   const made = await compute.createManaged(OWNER, WS, "standard", "linux");

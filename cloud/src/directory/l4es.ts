@@ -301,14 +301,21 @@ export class DirectoryCompute {
     this.#db.run("UPDATE managed_stations SET station = ?, enrollment = NULL WHERE enrollment = ?", station, enrollment);
   }
 
+  /** A wake read the sandbox by name. A late create reply or deletion takes precedence over that read. */
+  recoverSandbox(workspace: string, id: string, station: string, externalId: number): boolean {
+    return Boolean(this.#db.one(`UPDATE managed_stations SET external_id = ?
+      WHERE workspace = ? AND id = ? AND station = ? AND provider = 'l4es' AND external_id IS NULL
+      RETURNING id`, String(externalId), workspace, id, station));
+  }
+
   /** What waking `station` asks of its provider: the binding and its sandbox there (hub.ts `wakeTarget`). */
-  async wakeTarget(workspace: string, station: string): Promise<{ error: "l4es_not_bound" | "station_not_managed" | "l4es_unreachable" } | (L4esAccess & { sandbox_id: number; managed: string })> {
+  async wakeTarget(workspace: string, station: string): Promise<{ error: "l4es_not_bound" | "station_not_managed" | "l4es_unreachable" } | (L4esAccess & { sandbox_id: number | null; managed: string })> {
     const row = this.#db.one("SELECT id, external_id FROM managed_stations WHERE workspace = ? AND station = ? AND provider = 'l4es'", workspace, station);
     const access = await this.#access(workspace);
     if (!access) return { error: "l4es_not_bound" };
-    if (!row?.external_id) return { error: "station_not_managed" };
+    if (!row) return { error: "station_not_managed" };
     if (!access.token) return { error: "l4es_unreachable" };
-    return { ...access, token: access.token, sandbox_id: Number(row.external_id), managed: row.id as string };
+    return { ...access, token: access.token, sandbox_id: row.external_id === null ? null : Number(row.external_id), managed: row.id as string };
   }
 
   /** Bindings kept before tokens were sealed (pasted wake tokens), sealed in place: run once as the Directory starts. */

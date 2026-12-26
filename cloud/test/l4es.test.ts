@@ -328,6 +328,23 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   assert.equal(woken.status, 202);
   assert.deepEqual(await woken.json(), { status: "retry", code: "starting", retry_after_ms: 1000 });
   assert.deepEqual(l4es.calls.at(-1), { method: "POST", path: "/v1/wake", auth: `Bearer ${ACCESS}`, body: '{"sandbox_id":34,"wait_ms":5000}' });
+  // The machine enrolled but the create reply never arrived. Only the matching sandbox can supply its id.
+  await (await h.object("DIRECTORY", "primary")).sqlRun("UPDATE managed_stations SET external_id = NULL WHERE id = ?", managed.id);
+  const sandbox = { name: `monoid-${managed.id}`, metadata: { monoid_workspace: ws }, id: 35 };
+  for (const bad of [{ id: 0 }, { name: "other" }, { metadata: { monoid_workspace: "other" } }]) {
+    l4es.state.sandbox = { status: 200, body: JSON.stringify({ ...sandbox, ...bad }) };
+    await failure(await wake(station.id), 502, "upstream_error");
+    assert.equal(l4es.calls.at(-1)!.method, "GET");
+  }
+  l4es.state.sandbox = { status: 200, body: JSON.stringify(sandbox) };
+  const beforeRecovery = l4es.calls.length;
+  await failure(await wake(station.id), 202, "starting");
+  await failure(await wake(station.id), 202, "starting");
+  assert.deepEqual(l4es.calls.slice(beforeRecovery).map((c) => [c.path, c.body]), [
+    [`/api/workspaces/21/sandboxes/${sandbox.name}`, ""],
+    ["/v1/wake", '{"sandbox_id":35,"wait_ms":5000}'],
+    ["/v1/wake", '{"sandbox_id":35,"wait_ms":5000}'],
+  ]);
   const plain = await enrollStation(h, (await (await owner("POST", root + "/enrollments", { name: "Desk" })).json() as { token: string }).token);
   await failure(await wake(plain.id), 404, "station_not_managed");
   await failure(await wake("a".repeat(64)), 403, "station_not_member");
