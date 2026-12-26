@@ -260,6 +260,38 @@ test "chat arrows show the message that q will quote across a long reply" {
   need(roundtrip(ui, screen, terminal).contains("See you there."), "Page Down returns to the tail")
 }
 
+test "Down to a long last message keeps the chat at the end for the next reply" {
+  for pages in [4, 0] {
+    let ui = zh_new("reading")
+    let _ = ui.open_workspace("team")
+    let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+    let lines = []
+    for i in 1..<33 { lines.push("Pack " + i.to_string() + " is ready for pickup.") }
+    let a = object([("seq", int(1L)), ("author", str("Rin")), ("text", str("Use the west gate."))])
+    let b = object([("seq", int(2L)), ("author", str("Kai")), ("text", str(lines.join("\n")))])
+    let c = object([("seq", int(3L)), ("author", str("Lee")), ("text", str("See you there."))])
+    let _ = ui.topic("chat", chat_params(), object([("messages", codec::Json::Array([a, b]))]))
+    let screen = cellbuf::ScreenBuf::new(72, 16)
+    let terminal = tuitest::Terminal::new(72, 16)
+    need(roundtrip(ui, screen, terminal).contains("Pack 32"), "start at the last line")
+    let _ = key(ui, 27)
+    let _ = key(ui, 57352)
+    let _ = roundtrip(ui, screen, terminal)
+    // Four pages take the 72-column view to the end before Down.
+    for _i in 0..<pages {
+      let _ = key(ui, 57355)
+      let _ = roundtrip(ui, screen, terminal)
+    }
+    if pages > 0 { need(!ui.scroll.locked, "Page Down reached the end") }
+    let _ = key(ui, 57353)
+    let last = roundtrip(ui, screen, terminal)
+    let _ = ui.topic("chat", chat_params(), object([("messages", codec::Json::Array([a, b, c]))]))
+    let next = roundtrip(ui, screen, terminal)
+    need(last.contains("Pack 32"), "Down keeps the last line in view after " + pages.to_string() + " pages")
+    need(next.contains("See you there.") && !ui.scroll.locked, "follow the next reply")
+  }
+}
+
 test "composer routes editor, real chat send, matching outbox, and mouse scroll lock" {
   let ui = zh_demo()
   let _ = ui.handle(input::Event::Paste("中文\ntwo\nthree\nfour\nfive\nsix".to_bytes()))
