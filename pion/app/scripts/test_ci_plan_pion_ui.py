@@ -5898,11 +5898,37 @@ class PlanLaneGatesTest(unittest.TestCase):
                     self.assertEqual(os.path.exists(out), want == "build")
                     if want == "build":
                         self.assertNotIn("--affected-from", stdout)
-                        self.assertNotIn("--write-reach", stdout)
+                        self.assertEqual(
+                            re.findall(r"--write-reach (\S+)", stdout),
+                            [os.path.join(rtmp, "no-run-reach.json")],
+                        )
+                        with open(out, encoding="utf-8") as rf:
+                            self.assertEqual(rf.read(), "queue")
                         self.assertIn("MARKER=1", stdout)
                     else:
                         base = {"queue": os.path.join(rtmp, "queue-reach.json"), "main": os.path.join(cached, "reach.json")}
                         self.assertEqual(re.findall(r"--affected-from (\S+)", stdout), [base[want]] if want in base else [])
+            m_wait = re.search(
+                r'(?m)^(          PID_CORE=\$!\n          RC=0\n          wait "\$PID_CORE" \|\| RC=\$\?\n          rm -f "\$RUNNER_TEMP/no-run-reach\.json")$',
+                job,
+            )
+            self.assertIsNotNone(m_wait)
+            with self.subTest(cleanup="no-run-reach.json on nonzero exit"):
+                rtmp_fail = os.path.join(tmp, "cleanup-fail")
+                os.makedirs(rtmp_fail)
+                stale = os.path.join(rtmp_fail, "no-run-reach.json")
+                with open(stale, "w", encoding="utf-8") as rf:
+                    rf.write("{}")
+                cleanup_script = 'set -e\n(exit 1) &\n' + m_wait.group(1) + '\necho "RC=$RC"\n'
+                cp = subprocess.run(
+                    ["bash", "-c", cleanup_script],
+                    env={"PATH": base_path, "RUNNER_TEMP": rtmp_fail},
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                )
+                self.assertIn("RC=1", cp.stdout)
+                self.assertFalse(os.path.exists(stale))
 
             # The queue's run takes the pull request's own snapshot before any other, waits for it while it is being taken,
             # and does without it where it is not there whole. No other event reads one.
