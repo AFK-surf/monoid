@@ -109,7 +109,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
       let began = sess.sh.rt.now()
       let mark = turn_mark(sess)
       mark.sample_opening(sub.opening)
-      match evaluate_runtime_topic(sess, sub.id, sub.topic) {
+      match evaluate_runtime_topic(sess, sub.id, sub.topic, wait_opening=sub.opening) {
         Some(raw_ev) => {
           if !runtime_current(sess, sub) { continue }
           let sev = runtime_wire_view(sub, raw_ev)
@@ -212,6 +212,8 @@ fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Top
     generation,
     computes: 0L,
     work_ms: 0L,
+    waiting_reason: "",
+    waiting_last: "",
     cpu_us: 0L,
     cpu_known: true,
     sql_n: 0L,
