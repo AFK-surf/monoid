@@ -272,7 +272,7 @@ test("a Windows install lock that cannot be made says why, never a wait", { skip
 });
 
 test("a run directory a Windows installer cannot write in is said before the code is used up", { skip }, async (context) => {
-  const t = await twoAt(context);
+  const t = await twoAt(context, "new");
   const run = join(t.data, "run");
   mkdirSync(run, { recursive: true });
   const me = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
@@ -282,6 +282,14 @@ test("a run directory a Windows installer cannot write in is said before the cod
   execFileSync("icacls", [run, "/remove:d", me]);
   assert.match(only.out(), /can't make or clear the install lock in /);
   assert.deepEqual(t.asked, []);
+  assert.deepEqual(await t.said(1, 1), ["K7 1 failed unwritable"]);
+  // (nor can one be made where a file has its place)
+  rmSync(run, { recursive: true });
+  writeFileSync(run, "");
+  const odd = t.at("odd", "K7M4X2");
+  assert.notEqual(await odd.end, 0, odd.out());
+  assert.deepEqual(t.asked, []);
+  assert.deepEqual(await t.said(2, 1), ["K7 1 failed unwritable"]);
 });
 
 test("a Windows installer tells the app that it waits for another, goes on, and is done", { skip }, async (context) => {

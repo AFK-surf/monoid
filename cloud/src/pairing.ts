@@ -277,7 +277,8 @@ export class Pairing extends DurableObject<Env> {
     const ended = all.filter((i) => i.expires <= nowSec() && !over(i) && !all.some((j) => j.pairing === i.pairing && j.run > i.run));
     for (const i of ended) await this.tell(i.sub, JSON.stringify({ type: "station_install", id: i.pairing, run: i.run, step: "over" }));
     const kept = this.ctx.storage.kv.get<Kept>("pairing");
-    const next = [...(kept ? [kept] : []), ...left].map((x) => x.expires).filter((at) => at > nowSec());
+    // (read again: an install may have come while the apps were told)
+    const next = [...(kept ? [kept] : []), ...this.#installs()].map((x) => x.expires).filter((at) => at > nowSec());
     if (next.length > 0) await this.scheduleAlarm(Math.min(...next) * 1000);
     if (!kept || kept.expires > nowSec()) return;
     this.#clear("expired");

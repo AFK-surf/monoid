@@ -99,6 +99,14 @@ fn ClientCore::station_install_up(self : ClientCore, p : StationPairing, station
   false
 }
 
+/// The stations said anew which of `ws`'s rigs they reach: one that is added there may be up now, which no link of this
+/// device's own says.
+fn ClientCore::station_install_rigs(self : ClientCore, ws : String) -> Unit {
+  for p in self.station_pairs() {
+    if p.ws == ws && p.tasks && p.installing is Some(_) { self.station_pair_touch(p) }
+  }
+}
+
 /// The pairing's `installStep` and `installWhy`, while the machine installs or its station is not up yet. A station
 /// once seen up has none of them again.
 fn ClientCore::station_install_fields(self : ClientCore, p : StationPairing) -> Array[(String, base_codec::Json)] {

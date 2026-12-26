@@ -823,6 +823,7 @@ if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and
 Expand-ZipFast $zip $tmp
 Set-Content -Path (Join-Path $new 'CHANNEL') -Value $channel
 
+$tells.why = 'unwritable'
 New-Item -ItemType Directory -Force $data | Out-Null
 New-Item -ItemType Directory -Force $run | Out-Null
 # (tried now: the lock is made there once the code is used up)
@@ -830,6 +831,7 @@ if ($Token) {
   $probe = Join-Path $run "write-$PID"
   try { [IO.File]::WriteAllText($probe, ''); Remove-Item -LiteralPath $probe -Force } catch { Fail (__SAY(cloud.install.lockFailed, product=$product; dir=$run; why=$_.Exception.GetBaseException().Message)) }
 }
+$tells.why = 'other'
 
 # The Node a release from before runs on (its NODE_VERSION): kept in node\\v<version> beside the data, once per version,
 # and copied to <app>\\node. A release with none (the MoonBit station: scripts/station-bundle.sh) needs no Node, as

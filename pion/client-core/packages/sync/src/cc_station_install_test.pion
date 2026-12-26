@@ -91,6 +91,35 @@ test "station install: heard past the mailbox once the machine joined, and no mo
   si_is(w, "joined//", "seen up once, it is not said to install again")
 }
 
+/// What `LW_ST` says of the rig that is added: whether it reaches it.
+fn si_rig(w : SpWorld, reached : Bool) -> Unit {
+  let said = "{\"workspace\":\"" + LW_WS + "\",\"rigs\":[{\"id\":\"" + SP_STATION + "\",\"at\":5,\"reached\":" + reached.to_string() + "}]}"
+  w.core.rigs_devices_heard("rigs", LW_WS + "/" + LW_ST, rg_json(said))
+}
+
+test "station install: one that only runs tasks is up as a station says it reaches it, and the page is told" {
+  for step in ["\"k\":1,\"step\":\"done\"", "\"k\":1,\"step\":\"failed\",\"reason\":\"other\""] {
+    let rt = effect::Runtime::new()
+    let ws = si_world(rt, "si-rig", 258)
+    let w = ws.0
+    w.tell("\"event\":\"arrived\",\"host\":\"studio\",\"os\":\"Linux\"")
+    si_joined(ws)
+    for p in w.core.station_pairs() { p.tasks = true }
+    let view = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"" + LW_ST + "\",\"name\":\"One\"}],\"rigs\":[{\"id\":\"" + SP_STATION + "\",\"name\":\"studio\",\"owner\":\"u-alice\"}]}"
+    let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(view), base_codec::json_int64(1001L)])
+    w.installs("\"run\":1," + step)
+    si_rig(w, false)
+    rg_must(!si_said(w).ends_with("joined//"), "not reached yet: " + si_said(w))
+    let _ = w.core.take_station_pair_touched()
+    si_rig(w, true)
+    rg_must(w.core.take_station_pair_touched().contains(LW_WS), "the page that adds it is told")
+    si_is(w, "joined//", "up")
+    let _ = w.core.take_station_pair_touched()
+    si_rig(w, false)
+    rg_must(w.core.take_station_pair_touched().length() == 0, "told no more once it was up")
+  }
+}
+
 test "station install: done is waited for no more; the time over, one at work is said to have gone quiet" {
   let rt = effect::Runtime::new()
   let ws = si_world(rt, "si-done", 253)

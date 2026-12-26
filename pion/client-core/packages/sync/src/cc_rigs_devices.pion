@@ -157,6 +157,7 @@ fn ClientCore::rd_take(self : ClientCore, list : String, st : String, data : bas
   // (a rig's devices are the `devices` topic's too: devices.ts)
   if list == "rigs" {
     self.push_rigs_devices(ws, "rigs")
+    self.station_install_rigs(ws)
   }
   self.push_rigs_devices(ws, "devices")
 }
