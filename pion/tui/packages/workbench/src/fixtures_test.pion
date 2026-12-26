@@ -78,6 +78,140 @@ test "chat workbench layouts and all cards roundtrip at 160, 100 and 72 columns"
   }
 }
 
+// A title and its status share a Chat target. Read the text inside the hit itself.
+fn need_sidebar_hit(ui : Workbench, screen : cellbuf::ScreenBuf, y : Int, station : String, thread : Int64, text : String, bg : Int) -> Unit {
+  let detail = text + " at y=" + y.to_string() + " on " + screen.rows.to_string() + " rows"
+  let mut found = 0
+  for hit in ui.hits {
+    if let HitTarget::Chat(row) = hit.target {
+      if hit.area.y != y { continue }
+      need(hit.area.h == 1 && words(row, "station") == station && number(row, "thread") == thread, "wrong hit for " + detail)
+      let line = StringBuilder::new()
+      for x in hit.area.x..<hit.area.right() {
+        let cell = screen.cell(x, y)
+        line.write_string(cell.glyph)
+        if cell.width > 0 && cell.glyph != " " { need(cell.style.bg == bg, "wrong background for " + detail) }
+      }
+      let visible = line.to_string().trim()
+      need(visible == text || visible.ends_with(" " + text), "wrong text for " + detail + ": " + visible)
+      found = found + 1
+    }
+  }
+  need(found == 1, "expected one hit for " + detail)
+}
+
+test "sidebar keeps the highlighted chat visible when only one row fits" {
+  let ui = zh_demo()
+  let tall = cellbuf::ScreenBuf::new(80, 24)
+  ui.render(tall)
+  let _ = lead(ui, 98)
+  ui.render(tall)
+  let _ = key(ui, 106)
+  for height in [7, 6] {
+    let screen = cellbuf::ScreenBuf::new(80, height)
+    let _ = roundtrip(ui, screen, tuitest::Terminal::new(80, height))
+    need_sidebar_hit(ui, screen, 4, "team/maple", 61L, "Review search indexes", ui.theme.selection_bg)
+    if height == 7 { need_sidebar_hit(ui, screen, 5, "team/maple", 62L, "CI watchdog", ui.theme.panel) }
+  }
+  let wide = cellbuf::ScreenBuf::new(100, 6)
+  ui.render(wide)
+  need_sidebar_hit(ui, wide, 4, "team/maple", 61L, "Review search indexes", ui.theme.selection_bg)
+  let _ = key(ui, 13)
+  let opened = match ui.target { Some(chat) => chat.station == "team/maple" && chat.thread == 61L; None => false }
+  need(opened && ui.layout.pane is widgets::Pane::Main, "Enter opens the highlighted second chat")
+  ui.render(wide)
+  need_sidebar_hit(ui, wide, 4, "team/maple", 61L, "Review search indexes", ui.theme.selection_bg)
+  let _ = ui.handle(input::Event::Mouse(64, 3, 4, false))
+  ui.render(wide)
+  need_sidebar_hit(ui, wide, 4, "team/maple", 42L, "Terminal workbench", ui.theme.panel)
+}
+
+test "sidebar fits group headers and status lines before the focused chat" {
+  let ui = zh_demo()
+  let screen = cellbuf::ScreenBuf::new(80, 24)
+  ui.render(screen)
+  let _ = key(ui, 50, mods=2)
+  let _ = lead(ui, 98)
+  let _ = key(ui, 103)
+  let groups : Array[codec::Json] = []
+  for thread in [101L, 102L, 103L, 104L, 105L, 106L, 107L, 108L] {
+    let id = thread.to_string()
+    let row = object([("station", str("sandbox/oak")), ("thread", int(thread)), ("title", str("Chat-" + id)),
+      ("project", str("Project-" + id)), ("stateText", str("State-" + id))])
+    groups.push(object([("items", codec::Json::Array([row]))]))
+  }
+  let _ = ui.topic("chats", object(ui.chat_scope()), object([("groups", codec::Json::Array(groups))]))
+  ui.render(screen)
+  for _ in 0..<7 { let _ = key(ui, 106); ui.render(screen) }
+  for height in [32, 24] {
+    let frame = cellbuf::ScreenBuf::new(80, height)
+    let text = roundtrip(ui, frame, tuitest::Terminal::new(80, height))
+    let lines = text.split("\n")
+    need(ui.target is None && ui.list_at == 7, "focus the eighth chat without opening it")
+    let preceding = if height == 32 { 7 } else { 5 }
+    let title_y = 4 + 3 * preceding + 1
+    need(lines[title_y - 1].trim() == "Project-108", "show Project-108 directly above Chat-108")
+    need_sidebar_hit(ui, frame, title_y, "sandbox/oak", 108L, "Chat-108", ui.theme.selection_bg)
+    need_sidebar_hit(ui, frame, title_y + 1, "sandbox/oak", 108L, "State-108", ui.theme.panel)
+    for i in 0..<preceding {
+      let thread = 108L - preceding.to_int64() + i.to_int64()
+      let id = thread.to_string()
+      let y = 4 + 3 * i
+      need(lines[y].trim() == "Project-" + id, "group header for " + id)
+      need_sidebar_hit(ui, frame, y + 1, "sandbox/oak", thread, "Chat-" + id, ui.theme.panel)
+      need_sidebar_hit(ui, frame, y + 2, "sandbox/oak", thread, "State-" + id, ui.theme.panel)
+    }
+  }
+  let _ = key(ui, 13)
+  let opened = match ui.target { Some(chat) => chat.station == "sandbox/oak" && chat.thread == 108L; None => false }
+  need(opened, "Enter opens the highlighted chat")
+  let _ = lead(ui, 98)
+  let _ = key(ui, 107)
+  let frame = roundtrip(ui, screen, tuitest::Terminal::new(80, 24))
+  need(!frame.contains("Chat-108"), "do not put the next title under Project-107")
+}
+
+test "sidebar shares a project header but separates matching chat titles by station" {
+  let ui = zh_demo()
+  let screen = cellbuf::ScreenBuf::new(80, 24)
+  ui.render(screen)
+  let _ = key(ui, 50, mods=2)
+  let _ = lead(ui, 98)
+  let first = object([("station", str("sandbox/oak")), ("stationName", str("Oak")), ("thread", int(101L)),
+    ("project", str("Docs")), ("title", str("Guide")), ("stateText", str("Ready"))])
+  let tools : Array[codec::Json] = []
+  let day : Array[codec::Json] = [first]
+  for thread in [102L, 103L, 104L, 105L, 106L, 107L, 108L, 109L] {
+    let (station, name) = if thread == 109L { ("sandbox/pine", "Pine") } else { ("sandbox/maple", "Maple") }
+    let title = if thread >= 108L { "Review" } else { "Chat-" + thread.to_string() }
+    let row = object([("station", str(station)), ("stationName", str(name)), ("thread", int(thread)),
+      ("project", str("Tools")), ("title", str(title)), ("stateText", str("Ready"))])
+    tools.push(row)
+    day.push(row)
+  }
+
+  // Two project headers, eight titles with status and the focused title fit exactly.
+  let _ = key(ui, 103)
+  let groups = [object([("items", codec::Json::Array([first]))]), object([("items", codec::Json::Array(tools))])]
+  let _ = ui.topic("chats", object(ui.chat_scope()), object([("groups", codec::Json::Array(groups))]))
+  for _ in 0..<8 { let _ = key(ui, 106); ui.render(screen) }
+  let terminal = tuitest::Terminal::new(80, 24)
+  let projects = roundtrip(ui, screen, terminal).split("\n")
+  need(projects[4].trim() == "Docs" && projects[7].trim() == "Tools", "count the shared Tools header once")
+  need_sidebar_hit(ui, screen, 5, "sandbox/oak", 101L, "Guide", ui.theme.panel)
+  need_sidebar_hit(ui, screen, 22, "sandbox/pine", 109L, "Review", ui.theme.selection_bg)
+
+  // Group the same chats by station. Pine needs its own header even though both titles say Review.
+  let _ = key(ui, 103)
+  let days = [object([("daysAgo", int(0L)), ("items", codec::Json::Array(day))])]
+  let _ = ui.topic("chats", object(ui.chat_scope()), object([("days", codec::Json::Array(days))]))
+  for _ in 0..<8 { let _ = key(ui, 106); ui.render(screen) }
+  let stations = roundtrip(ui, screen, terminal).split("\n")
+  need(stations[4].trim() == "Maple" && stations[19].trim() == "Pine", "show both station headers")
+  need_sidebar_hit(ui, screen, 17, "sandbox/maple", 108L, "Review", ui.theme.panel)
+  need_sidebar_hit(ui, screen, 20, "sandbox/pine", 109L, "Review", ui.theme.selection_bg)
+}
+
 test "board, commands, and new-chat screens roundtrip" {
   let ui = zh_demo()
   let screen = cellbuf::ScreenBuf::new(100, 32)
