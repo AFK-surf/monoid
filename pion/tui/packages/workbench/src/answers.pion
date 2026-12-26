@@ -165,8 +165,7 @@ pub fn Workbench::answer(self : Workbench, op : String, params : codec::Json, re
       "draft.get" => {
         if let Some(target) = self.target {
           if target.station == words(params, "station") && target.session == words(params, "chat") && self.composer.text() == "" && !self.draft_cleared {
-            self.composer.replace(words(value, "text"))
-            self.quote = list(value, "quotes")
+            self.restore_reply(words(value, "text"), list(value, "quotes"))
           }
         }
         []
