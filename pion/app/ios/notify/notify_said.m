@@ -136,7 +136,7 @@ NSString *sf_js_number_string(double value) {
 // (a flag-less JavaScript `.`)
 #define DOT @"[^\\n\\r\\x{2028}\\x{2029}]"
 
-static NSRegularExpression *rx_names, *rx_fill, *rx_key, *rx_spaces;
+static NSRegularExpression *rx_names, *rx_fill, *rx_key, *rx_spaces, *rx_grapheme;
 static NSRegularExpression *rx_fence, *rx_rule, *rx_heading, *rx_bullet, *rx_row, *rx_hrule;
 static NSRegularExpression *rx_held;
 static NSRegularExpression *rx_image_link, *rx_link, *rx_image_cut, *rx_link_cut, *rx_angle_label, *rx_angle, *rx_angle_label_cut, *rx_angle_cut;
@@ -162,6 +162,7 @@ static void sf_rules(void) {
     rx_fill = rx(@"\\{([A-Za-z0-9_]+)\\}");
     rx_key = rx(@"\\Astation\\.[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)+\\z");
     rx_spaces = rx(WSP @"+");
+    rx_grapheme = rx(@"\\X");
     // plainText's lines
     rx_fence = rx(@"\\A {0,3}(?:```|~~~)");
     rx_rule = rx(@"\\A" WSP @"*\\|?" WSP @"*:?-{3,}:?" WSP @"*(?:\\|" WSP @"*:?-{3,}:?" WSP @"*)*\\|?" WSP @"*\\z");
@@ -716,19 +717,19 @@ static NSString *sf_said(NSDictionary *words, NSDictionary *c, NSNumber *monoid)
 static NSString *sf_line(NSString *text) {
   NSString *flat = sf_trim(sf_replace(rx_spaces, text, YES, ^NSString *(NSTextCheckingResult *m) { (void)m; return @" "; }));
   const NSUInteger max = 140;
-  NSUInteger count = 0, at = 0, cut = flat.length;
+  NSUInteger count = 0, at = 0;
   while (at < flat.length && count < max) {
-    if (count == max - 1) cut = at;
     unichar c = [flat characterAtIndex:at];
     at += (c >= 0xD800 && c <= 0xDBFF && at + 1 < flat.length && [flat characterAtIndex:at + 1] >= 0xDC00 && [flat characterAtIndex:at + 1] <= 0xDFFF) ? 2 : 1;
     count++;
   }
   if (at == flat.length) return flat;
-  // Drop the cluster containing the last code point and any space before it.
+  // Match the web's grapheme boundaries, including Thai and Lao spacing marks.
   NSString *prefix = [flat substringToIndex:at];
-  cut = [prefix rangeOfComposedCharacterSequenceAtIndex:cut].location;
-  while (cut > 0 && [prefix characterAtIndex:cut - 1] == ' ') {
-    cut = [prefix rangeOfComposedCharacterSequenceAtIndex:cut - 1].location;
+  NSUInteger cut = 0;
+  for (NSTextCheckingResult *cluster in [rx_grapheme matchesInString:prefix options:0 range:NSMakeRange(0, at)]) {
+    NSUInteger start = cluster.range.location;
+    if (start > 0 && [prefix characterAtIndex:start - 1] != ' ') cut = start;
   }
   return [[prefix substringToIndex:cut] stringByAppendingString:@"…"];
 }

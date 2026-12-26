@@ -31,6 +31,8 @@ test("what a code says is shown as the cloud shows the same words as its text: t
     "账".repeat(200),
     "🙂".repeat(200),
     "a".repeat(111) + "🇯🇵!",
+    "a".repeat(111) + "กำ!",
+    "a".repeat(111) + "ກຳ!",
     "a".repeat(110) + "🇯🇵!!",
     "a".repeat(111) + "e\u0301!",
     "first paragraph\n\nsecond paragraph with more",
