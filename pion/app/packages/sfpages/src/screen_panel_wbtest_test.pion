@@ -2026,8 +2026,8 @@ fn terminal_center_saying(terms : signals::Signal[codec::Json], screens : codec:
 
 ///|
 /// Terminal term-1 of a station that says `terms` (its terminals, as they change) and `screens`, in a Mac's window or a
-/// `phone`'s, typed into and `shown` on its first line where given: what the station is asked in `calls`.
-fn terminal_saying(terms : signals::Signal[codec::Json], screens : codec::Json, calls : Array[(String, codec::Json)], shown? : String, phone? : Bool) -> ui::Tester {
+/// `phone`'s, typed into and `shown` on its first line where given (in `folder`): what the station is asked in `calls`.
+fn terminal_saying(terms : signals::Signal[codec::Json], screens : codec::Json, calls : Array[(String, codec::Json)], shown? : String, folder? : String, phone? : Bool) -> ui::Tester {
   let (w, h, platform) = if phone is Some(true) { (390.0, 844.0, 2) } else { (1280.0, 800.0, 0) }
   sfbase::reset()
   reset()
@@ -2050,7 +2050,7 @@ fn terminal_saying(terms : signals::Signal[codec::Json], screens : codec::Json, 
   })
   let src : sfbase::Source = sfbase::Source::{ ..base, asks_terminals: fn() { true }, stream: fn(name, params, bytes, value, done) {
     guard name == "terminal.view" && shown is Some(line) else { return (base.stream)(name, params, bytes, value, done) }
-    value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("id", settings::str("term-1")), ("phase", settings::str("live")), ("types", codec::Json::True)])))])), Option::None)
+    value(codec::Json::Object(collections::ordered_map_from_array([("state", codec::Json::Object(collections::ordered_map_from_array([("id", settings::str("term-1")), ("phase", settings::str("live")), ("types", codec::Json::True), ("cwd", settings::str(folder.unwrap_or("")))])))])), Option::None)
     value(codec::Json::Object(collections::ordered_map_from_array([("screen", codec::Json::True)])), Some(utf16::encode_utf8(line)))
     1
   } }
@@ -2255,6 +2255,96 @@ test "an address on a terminal's screen: 在远程浏览器中打开 is offered 
     if !(calls.length() == 1 && calls[0].0 == "screen.openBrowser" && settings::text(Some(calls[0].1), "url") == url) { panic("a tab on the address: " + collections::arr_map(calls, fn(c) { c.0 }).join(", ")) }
     if !(sfbase::app.nav.top() is .Screen(at) && at.screen == "browser:" + settings::text(Some(calls[0].1), "id")) { panic("it is shown") }
     calls.clear()
+    screen_done(t)
+  }
+}
+
+///|
+test "what a menu's item, a row of 控制中心 or a phone's button copies off a terminal is said, a copy refused too; no folder to copy where the terminal says none" {
+  sf::set_words(sfbase::fill)
+  let (screen, folder) = (tr("web-pages.terminal.copyScreen"), tr("web-pages.terminal.copyCwd"))
+  let made = fn(folder : String, phone : Bool) {
+    terminal_saying(signals::signal(switch_terminals(true)), switch_screens(true, true), [], shown="ready", folder=folder, phone=phone)
+  }
+  // what is on the clipboard once `words` is pressed, and what is said of it
+  let copied = fn(t : ui::Tester, words : String) {
+    sfbase::toast_later("")
+    t.tap_text(words)
+    t.run_for(motion::presence_out_ms + ui::move_most_ms)
+    (t.clipboard(), sfbase::toast_words())
+  }
+  let (done, path, refused) = (tr("common.copied"), tr("web-pages.drive.pathCopied"), tr("common.copyFailed"))
+  let t = made("~/code", false)
+  terminal_center_up(t)
+  if copied(t, folder) != ("~/code", path) { panic("its folder: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
+  terminal_center_up(t)
+  if copied(t, screen) != ("ready", done) { panic("its screen: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
+  t.clipboard_refuses(true)
+  t.right_click(640.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  if copied(t, screen).1 != refused { panic("refused, said: " + sfbase::toast_words()) }
+  screen_done(t)
+  let t = made("", true)
+  terminal_center_up(t)
+  if t.find(folder) is Some(_) || t.find(screen) is None { panic("no folder said: its screen alone to copy") }
+  t.press("Escape")
+  t.run_for(motion::presence_out_ms + sf::later_ms)
+  to_sheet_rest(t)
+  let (x, y) = (terminal_in + terminal_cell() * 1.5, sf::viewer_bar_h_now() + terminal_over + terminal_line / 2.0)
+  t.touch(0, x, y)
+  t.run_for(ui::long_press_ms)
+  t.touch(2, x, y)
+  t.run_for(ui::move_most_ms)
+  if copied(t, tr("web-pages.terminal.copySelection")) != ("ready", done) { panic("the word held: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
+  screen_done(t)
+}
+
+///|
+test "terminal 控制中心's 字号 is a row as 适应 80 列 under it is, on a computer and a phone: its words begin where that one's do, its ＋ ends where that one's switch ends; what it is now stands between − and ＋, a press moves neither, so the next steps again, and what it is now goes back to 100%; with 80 columns fitted, a step is from what that made it, and lets go of it" {
+  sf::set_words(sfbase::fill)
+  let fit = tr("web-pages.terminal.fit80")
+  for phone in [false, true] {
+    let on = if phone { "a phone: " } else { "a computer: " }
+    let t = terminal_saying(signals::signal(switch_terminals(true)), switch_screens(true, true), [], shown="ready", phone=phone)
+    terminal_center_up(t)
+    let begins = fn(words : String) {
+      match collections::arr_find_first(t.text_runs(), fn(r) { r.text == words }) {
+        Some(r) => r.x0
+        None => panic(on + words + " is not there")
+      }
+    }
+    let (words, under) = (begins(tr("web-pages.remote.fontSize")), begins(fit))
+    if (words - under).abs() > 0.5 { panic(on + "its words at \{words}, the switch's at \{under}") }
+    let ends = fn(r : (Double, Double, Double, Double)) { r.0 + r.2 }
+    let (plus, switch) = (ends(t.get(.Button, label="+").rect), ends(t.get(.Switch, label=fit).rect))
+    if (plus - switch).abs() > 0.5 { panic(on + "its ＋ ends at \{plus}, the switch at \{switch}") }
+    // (pressed where it was at first, whatever stands there now)
+    let step = fn(label : String, times : Int, to : String) {
+      let (x, y, w, h) = t.get(.Button, label=label).rect
+      for _ in 0..<times {
+        t.tap(x + w / 2.0, y + h / 2.0)
+        t.run_for(ui::move_most_ms)
+      }
+      if t.query(.Button, label=to) is None { panic(on + label + " pressed \{times} times: not " + to + "\n" + t.semantics_dump()) }
+      if t.get(.Button, label=label).rect != (x, y, w, h) { panic(on + label + " moved at " + to) }
+    }
+    t.get(.Button, label="100%", disabled=true) |> ignore
+    step("−", 2, "80%")
+    step("−", 2, "60%")
+    t.get(.Button, label="−", disabled=true) |> ignore
+    t.click(.Button, label="60%")
+    t.run_for(ui::move_most_ms)
+    step("+", 10, "200%")
+    t.get(.Button, label="+", disabled=true) |> ignore
+    // (80 columns take all but the least of it on a phone, nothing on a computer this wide)
+    t.click(.Switch, label=fit)
+    t.run_for(ui::move_most_ms)
+    t.get(.Button, label=if phone { "68%" } else { "200%" }) |> ignore
+    if phone { step("+", 1, "78%") } else { step("−", 1, "190%") }
+    t.get(.Switch, label=fit, checked=.Off) |> ignore
+    if t.audit() != [] || t.corner_faults() != [] { panic(on + t.audit().join("; ") + t.corner_faults().join("; ")) }
+    t.press("Escape")
+    t.run_for(motion::presence_out_ms + sf::later_ms)
     screen_done(t)
   }
 }
