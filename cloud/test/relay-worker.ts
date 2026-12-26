@@ -139,7 +139,28 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
   private sockets = new Set<WebSocket>();
   /** Whether the process runs: a connection starts it, destroy() stops it. */
   private running = true;
-  destroy() {
+  private heldDestroy: (() => void)[] | null = null;
+  private destroyWaiters: (() => void)[] = [];
+  holdDestroy() {
+    this.heldDestroy = [];
+  }
+  destroyArrived() {
+    if (this.heldDestroy && this.heldDestroy.length > 0) return Promise.resolve();
+    return new Promise<void>((resolve) => this.destroyWaiters.push(resolve));
+  }
+  releaseDestroy() {
+    const held = this.heldDestroy ?? [];
+    this.heldDestroy = null;
+    for (const go of held) go();
+  }
+  async destroy() {
+    if (this.heldDestroy) {
+      const held = this.heldDestroy;
+      await new Promise<void>((go) => {
+        held.push(go);
+        for (const wake of this.destroyWaiters.splice(0)) wake();
+      });
+    }
     this.destroyed++;
     this.running = false;
     // Like the process going away: every connection drops.

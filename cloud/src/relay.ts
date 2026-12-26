@@ -198,13 +198,15 @@ export class RelayBudget extends DurableObject<Env> {
     const q = this.load();
     if (this.exhausted(q)) {
       // Dropping every connection keeps reconnects from spending past the budget; admit() refuses them until tomorrow.
+      const exhaustedDay = q.day;
       q.pending = [];
       this.ctx.storage.kv.put("quota", q);
       await this.env.RELAY.getByName("primary").destroy();
       const after = this.load();
-      after.seen = { ...ZERO_COUNTERS };
-      after.pending = [];
-      this.ctx.storage.kv.put("quota", after);
+      if (after.day === exhaustedDay) {
+        after.seen = { ...ZERO_COUNTERS };
+        this.ctx.storage.kv.put("quota", after);
+      }
       return;
     }
     const dialing = this.reconcilePending(q, read, clock.now());

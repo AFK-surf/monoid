@@ -535,3 +535,54 @@ test("RelayBudget reconciles older reservation before pruning on poll recovery a
   sockets.push(bRes.webSocket!);
   for (const socket of sockets) socket.close();
 });
+
+test("RelayBudget keeps a new UTC day's dial admitted while destroy() is in flight", async (t) => {
+  const h = await harness({ noGoogle: true });
+  t.after(async () => {
+    await h.close();
+  });
+  const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+  const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+  const relay = relays.get(relays.idFromName("primary"));
+  let budget = budgets.get(budgets.idFromName("primary"));
+
+  // Exhaust today's budget while a connection is open, then hold destroy() in flight.
+  const first = await openRelay(h);
+  assert.equal(first.status, 101);
+  await budget.exhaustBudget();
+  await relay.holdDestroy();
+
+  const destroyPoll = budget.poll();
+  await relay.destroyArrived();
+
+  // Roll UTC midnight while destroy() is suspended and admit a new day's dial B.
+  await budget.advanceClock(86_400);
+  assert.equal(await budget.admit(), null, "new UTC day must admit dial B while yesterday's destroy() is in flight");
+  assert.equal((await budget.statistics()).pending.length, 1);
+
+  await relay.releaseDestroy();
+  await destroyPoll;
+  first.webSocket!.close();
+
+  // Dial B must survive in persisted pending (even across DO eviction) and keep a failed poll rescheduling.
+  assert.equal((await budget.statistics()).pending.length, 1, "post-destroy cleanup must not wipe new-day dial B");
+  budget = await recreateBudget(budgets, budget);
+  assert.equal((await budget.statistics()).pending.length, 1, "new-day dial B must remain persisted after DO recreation");
+
+  await relay.startIdle();
+  await relay.failReads(1);
+  await budget.poll();
+  assert.notEqual(await budget.alarmAt(), null, "failed poll must still reschedule while new-day dial B is in flight");
+
+  // With B still in flight, opening TEST_CONNECTIONS - 1 connections fills capacity so the next dial is refused.
+  await relay.stopProcess();
+  await relay.startIdle();
+  const sockets: NonNullable<Awaited<ReturnType<typeof h.fetch>>["webSocket"]>[] = [];
+  for (let i = 0; i < TEST_CONNECTIONS - 1; i++) {
+    const r = await openRelay(h);
+    assert.equal(r.status, 101);
+    sockets.push(r.webSocket!);
+  }
+  assert.equal((await h.fetch("/relay", { headers: upgrade })).status, 429, "in-flight dial B must count toward capacity");
+  for (const socket of sockets) socket.close();
+});
