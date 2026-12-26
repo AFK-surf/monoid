@@ -454,7 +454,7 @@ fn chat_nodes_find_list(r : sfbase::ChatRef) -> FindList {
       sfbase::go_to(r, seq, keep_place=false)
     },
     forget: fn() {
-      sfbase::go_tos.remove(k)
+      sfbase::forget_message(k)
       find_goes.remove(k)
     },
     drawn: fn(words, seqs) {

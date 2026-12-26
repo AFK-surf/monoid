@@ -130,7 +130,8 @@ fn long_value(base : codec::Json, l : LongChat) -> codec::Json {
 ///|
 /// The long chat's made-up core over the fixture `mode`'s, read as the app's client asks it: what it is told before the
 /// chat is asked (sfbase's chats_told_before, as @core.Client tells it) told first.
-fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
+fn long_source(l : LongChat, mode? : String, found? : Int) -> sfbase::Source {
+  let found = found.unwrap_or(20)
   let mode = match mode { Some(x) => x, None => "chat" }
 
   let base = sffixture::fixture(mode)
@@ -215,11 +216,11 @@ fn long_source(l : LongChat, mode? : String) -> sfbase::Source {
           done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(seq.to_double(), Option::None))]))))
         })
       }
-      // (what ⌘F finds: message 20's words, there alone)
-      // (what ⌘F finds: message 20's words, there alone)
+      // (what ⌘F finds: one message's words, there alone)
+      // (what ⌘F finds: one message's words, there alone)
       "chat.find" =>
-      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("words", codec::Json::Array([codec::Json::String("第20条")])), ("hits", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("held", codec::Json::Number((long_count).to_double(), Option::None)), ("of", codec::Json::Number((long_count).to_double(), Option::None)), ("whole", codec::Json::True)]))))
-      "chat.find.go" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x4034000000000000UL.reinterpret_as_int64()), Option::None)), ("k", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("position", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))))
+      done(Ok(codec::Json::Object(collections::ordered_map_from_array([("words", codec::Json::Array([codec::Json::String("第\{found}条")])), ("hits", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(found.to_double(), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))])), ("held", codec::Json::Number((long_count).to_double(), Option::None)), ("of", codec::Json::Number((long_count).to_double(), Option::None)), ("whole", codec::Json::True)]))))
+      "chat.find.go" => done(Ok(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(found.to_double(), Option::None)), ("k", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))]))), ("position", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))))
       _ => (base.call)(name, params, done)
     }
   } }
@@ -1349,4 +1350,312 @@ test "top older spinner spins only while view.older is reading, never while idle
   if back_lines != 0 {
     panic("expected 0 top spinner lines after view.older returns to idle (got \{back_lines})")
   }
+}
+
+///|
+test "Jump to latest supersedes a pending Find outside the chat window" {
+  latest_during_find(false)
+}
+
+///|
+test "Jump to latest supersedes a pending Find after closing the search bar" {
+  latest_during_find(true)
+}
+
+///|
+test "Jump to latest supersedes a pending Find after dragging and closing the search bar" {
+  latest_during_find(true, drag=true)
+}
+
+///|
+fn latest_during_find(close_first : Bool, drag : Bool = false) -> Unit {
+  let l = long_chat()
+  let (_, w, h, platform) = if drag { long_screens[0] } else { long_screens[1] }
+  new_run()
+  sf::presenters_reset()
+  let base = long_source(l)
+  let pending : Array[() -> Unit] = []
+  let latest = signals::ref_new(0)
+  let route = fn(params : codec::Json) {
+    (settings::text(Some(params), "station"), settings::number(Some(params), "thread"))
+  }
+  let target = signals::ref_new(("", 0.0))
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "chat.latest" {
+      if route(params) != target.v { panic("wrong chat") }
+      latest.v += 1
+      done(Ok(codec::Json::Null))
+    } else if name == "chat.around" && pending.is_empty() {
+      if settings::number(Some(params), "seq") != 20.0 { panic("expected the hit at 20") }
+      target.v = route(params)
+      pending.push(fn() {
+        ui::came_from_outside()
+        // The core answers an overtaken jump with a null seq and leaves the window alone.
+        if latest.v > 0 {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
+        } else {
+          (base.call)(name, params, done)
+        }
+      })
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest_test.pion:1406@stillfail")
+  long_run(t, l, long_opened_ms)
+  let chat = sfpages::chat_key(long_ref)
+  let find_in_details = fn() {
+    t.click(.Button, label=sf::t("android-chat.info.title"))
+    t.run_for(sf::presented_rest() - t.time())
+    t.tap_text(sf::t("web-main.keymap.chat.find"))
+    t.run_for(sf::presented_rest() - t.time())
+    long_run(t, l, ui::move_most_ms)
+    t.type_text("第20条")
+    t.draw()
+  }
+  if drag {
+    find_in_details()
+  } else {
+    t.move_to(800.0, 400.0)
+    t.wheel(800.0, 400.0, -600.0)
+    long_run(t, l, long_rest_ms)
+    find_typed(t, "第20条")
+  }
+  long_run(t, l, sfpages::find_typing_ms + long_rest_ms)
+  if pending.length() != 1 || latest.v != 0 || l.last.get() != long_count || sfbase::message_target(chat) != Some(20.0) {
+    panic("expected a pending find on the latest page")
+  }
+  if drag {
+    t.drag(w / 2.0, 300.0, w / 2.0, 600.0, steps=20)
+    long_run(t, l, long_rest_ms)
+    if sfpages::find_chat() != chat || collections::ordered_map_contains_mapkey(sfbase::go_tos, chat) {
+      panic("expected the drag to cancel the target while Find is still open")
+    }
+  }
+  if long_drawn(t, long_count, h) { panic("expected the end to be off screen") }
+  if close_first {
+    t.click(.Button, label=sf::t("web-main.find.close"))
+    long_run(t, l, ui::move_most_ms)
+    if sfpages::find_chat() != "" || latest.v != 0 { panic("closing Find should leave the page alone") }
+  }
+  guard float_pill_button(t, sf::t("web-main.chat.toLatest")) is Some(b) else { panic("missing jump to latest") }
+  let (x, y, bw, bh) = b.rect
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  long_run(t, l, ui::move_most_ms * 3.0)
+  if !long_drawn(t, long_count, h) { panic("the press did not reach the end") }
+  (pending[0])()
+  long_answered(l)
+  t.run_for(ui::frame_period_default)
+  if l.last.get() != long_count || !long_drawn(t, long_count, h) {
+    panic("the old result replaced the latest page before the next scroll")
+  }
+  long_run(t, l, long_opened_ms)
+  if !long_drawn(t, long_count, h) { panic("the old hit took the reader away from the end") }
+  if latest.v != 1 { panic("expected one request to supersede the hit") }
+  if sfbase::toast_words() == sf::t("web-main.chat.messageGone") { panic("the hit was cancelled, not missing") }
+  if !close_first {
+    t.click(.Button, label=sf::t("web-main.find.close"))
+    long_run(t, l, ui::move_most_ms)
+  }
+  if drag { find_in_details() } else { find_typed(t, "第20条") }
+  long_run(t, l, sfpages::find_typing_ms + long_opened_ms)
+  if !long_drawn(t, 20, h) { panic("a new find did not reach the same hit") }
+  pending.clear()
+}
+
+///|
+test "Find can ask for the same message again after sending from an older page" {
+  find_after_send(.SearchAgain)
+}
+
+///|
+test "Jump to latest waits for the page requested by sending and retries after failure" {
+  find_after_send(.RetryLatest)
+}
+
+///|
+test "Sending with Find open stays at the end until the reader searches again" {
+  find_after_send(.LeaveOpen)
+}
+
+///|
+test "Sending after reopening Find on the same pending hit stays at the end" {
+  find_after_send(.ReopenBeforeSend)
+}
+
+///|
+test "Find 170 again after sending stays on the hit when latest replies first" {
+  find_after_send(.InLastPage(true))
+}
+
+///|
+test "Find 170 again after sending stays on the hit when latest replies last" {
+  find_after_send(.InLastPage(false))
+}
+
+enum FindAfterSend {
+  SearchAgain
+  RetryLatest
+  LeaveOpen
+  ReopenBeforeSend
+  InLastPage(Bool)
+}
+
+fn find_after_send(action : FindAfterSend) -> Unit {
+  let target = if action is InLastPage(_) { 170 } else { 20 }
+  let keep_find = action is LeaveOpen || action is ReopenBeforeSend
+  let l = long_chat(unread=100)
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  sf::presenters_reset()
+  let base = long_source(l, found=target)
+  let around : Array[Made] = []
+  let latest : Array[Made] = []
+  let sent : Array[Made] = []
+  let route = fn(p : codec::Json) {
+    (settings::text(Some(p), "station"), settings::number(Some(p), "thread"))
+  }
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    match name {
+      "chat.around" => around.push(Made::{ name, params, bytes: Option::None, done })
+      "chat.latest" => latest.push(Made::{ name, params, bytes: Option::None, done })
+      "chat.send" => sent.push(Made::{ name, params, bytes: Option::None, done })
+      _ => (base.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest_test.pion:1507@stillfail")
+  long_run(t, l, long_opened_ms)
+  if !long_drawn(t, 100, h) || !around.is_empty() { panic("not at the unread line") }
+  let select_hit = fn() {
+    find_typed(t, "第\{target}条")
+    long_run(t, l, sfpages::find_typing_ms + long_rest_ms)
+  }
+  select_hit()
+  if around.length() != 1 || settings::number(Some(around[0].params), "seq") != target.to_double() || l.first.get() != 50 || l.last.get() != 149 {
+    panic("expected a single pending Find outside the window")
+  }
+  let chat = long_ref.station + "\u{1}" + long_ref.session
+  if !(action is LeaveOpen) {
+    t.click(.Button, label=sf::t("web-main.find.close"))
+    long_run(t, l, ui::move_most_ms)
+  }
+  if action is ReopenBeforeSend {
+    if sfpages::find_chat() != "" { panic("Find did not close") }
+    select_hit()
+    if around.length() != 1 { panic("the two selections must share the pending page before sending") }
+  }
+  guard composer_field(t) is Some((fx, fy, fw, fh)) else { panic("no composer") }
+  t.tap(fx + fw / 2.0, fy + fh / 2.0)
+  t.type_text("hello")
+  long_run(t, l, ui::move_most_ms)
+  if keep_find && (sfpages::find_chat() != chat || sfbase::message_target(chat) != Some(20.0)) {
+    panic("expected Find to keep its original target")
+  }
+  if (!keep_find && sfpages::find_chat() != "") || l.last.get() >= long_count || !latest.is_empty() || !sent.is_empty() {
+    panic("expected an older page before sending")
+  }
+  tap_send(t)
+  long_frame(t, l)
+  if latest.length() != 1 || sent.length() != 1 || around.length() != 1 || l.last.get() >= long_count {
+    panic("sending must ask for the missing tail once")
+  }
+  if route(latest[0].params) != route(around[0].params) || route(sent[0].params) != route(around[0].params) || settings::text(Some(sent[0].params), "text") != "hello" {
+    panic("wrong thread or text")
+  }
+  if action is RetryLatest {
+    // No doing update or reply has arrived. The send already asked for this page.
+    let (station, th) = route(sent[0].params)
+    if sfbase::core_doing(src, ["chat.latest"], [("station", station), ("thread", th.to_int().to_string())]) {
+      panic("expected the press before the busy update")
+    }
+    let press = fn() {
+      guard t.query(.Button, label=sf::t("web-main.chat.toLatest")) is Some(b) else { panic("missing Jump to latest") }
+      let (x, y, bw, bh) = b.rect
+      t.tap(x + bw / 2.0, y + bh / 2.0)
+      long_frame(t, l)
+    }
+    press()
+    if latest.length() != 1 { panic("another request before the first reply") }
+    ui::came_from_outside()
+    (latest[0].done)(Err(codec::Json::String("offline")))
+    long_run(t, l, long_rest_ms)
+    if latest.length() != 1 { panic("retried without a press") }
+    press()
+    if latest.length() != 2 || route(latest[1].params) != (station, th) { panic("could not retry the same page") }
+  }
+  if action is InLastPage(latest_first) {
+    // Both the selected message and the end are on the page that the second Find loads.
+    select_hit()
+    if around.length() != 2 || settings::number(Some(around[1].params), "seq") != 170.0 || route(around[1].params) != route(around[0].params) {
+      panic("expected a fresh request for message 170 before the tail answered")
+    }
+    let answer_latest = fn() {
+      ui::came_from_outside()
+      (latest[0].done)(Ok(codec::Json::Null))
+      long_frame(t, l)
+    }
+    let answer_hit = fn() {
+      let hit = around[1]
+      (base.call)(hit.name, hit.params, hit.done)
+      long_run(t, l, long_opened_ms)
+    }
+    if latest_first { answer_latest() } else { answer_hit() }
+    ui::came_from_outside()
+    (around[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
+    long_frame(t, l)
+    if sfbase::toast_words() == sf::t("web-main.chat.messageGone") { panic("stale reply said the message was gone") }
+    if latest_first { answer_hit() } else { answer_latest() }
+    long_run(t, l, long_rest_ms)
+    if l.first.get() != 120 || l.last.get() != 200 || !long_drawn(t, 170, h) || long_drawn(t, 200, h) {
+      panic("expected message 170 in view on page 120..200")
+    }
+    if around.length() != 2 || latest.length() != 1 || sent.length() != 1 { panic("unexpected extra request") }
+    around.clear()
+    latest.clear()
+    sent.clear()
+    return
+  }
+  // Supply the tail, keeping the older Find unanswered.
+  ui::came_from_outside()
+  l.first.set(long_count - long_page + 1)
+  l.last.set(long_count)
+  let pages = if action is RetryLatest { 2 } else { 1 }
+  (latest[pages - 1].done)(Ok(codec::Json::Null))
+  long_run(t, l, long_opened_ms)
+  if !long_drawn(t, long_count, h) || latest.length() != pages { panic("did not reach the last message") }
+  if !keep_find {
+    select_hit()
+  }
+  let asked = around.length()
+  // The first search lost its page to the send. Its empty reply belongs to that search alone.
+  ui::came_from_outside()
+  (around[0].done)(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
+  long_frame(t, l)
+  let gone = sfbase::toast_words() == sf::t("web-main.chat.messageGone")
+  if keep_find {
+    long_run(t, l, long_rest_ms)
+    if gone || around.length() != 1 || !long_drawn(t, long_count, h) || collections::ordered_map_contains_mapkey(sfbase::go_tos, chat) {
+      panic("sending must leave the reader at the end without repeating the old Find")
+    }
+  } else {
+    if asked != 2 || gone || around.length() != 2 || settings::number(Some(around[1].params), "seq") != 20.0 {
+      panic("expected two requests for message 20 before the old reply, got \{asked}, messageGone: \{gone}")
+    }
+    let hit = around[1]
+    if route(hit.params) != route(around[0].params) { panic("retried in another chat") }
+    (base.call)(hit.name, hit.params, hit.done)
+    long_run(t, l, long_opened_ms)
+    if !long_drawn(t, 20, h) || latest.length() != pages || around.length() != 2 || sfbase::toast_words() == sf::t("web-main.chat.messageGone") {
+      panic("the new Find must reach message 20 without saying it disappeared")
+    }
+  }
+  around.clear()
+  latest.clear()
+  sent.clear()
 }

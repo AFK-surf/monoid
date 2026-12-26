@@ -54,7 +54,7 @@ pub fn find_forget() -> Unit {
     }
     Option::None => ()
   }
-  sfbase::go_tos.remove(k)
+  sfbase::forget_message(k)
   sfbase::go_to_words.remove(k)
   find_around.v = -1.0
   find_close()

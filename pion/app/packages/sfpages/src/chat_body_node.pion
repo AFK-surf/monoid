@@ -2112,9 +2112,9 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       // the list: it goes to its end as it is sent (where the window is short of the chat's end, as its latest page,
       // asked by the send, comes in: chat_jump_node's)
       v.reacts(fn() { sfbase::sent_here_count(chat) }, fn(_) {
-        if signals::untracked(here.view).newer {
-          jump.latest = true
-        } else if !scroll.at_foot_now() {
+        if !signals::untracked(here.view).newer {
+          sfbase::take_latest(chat) |> ignore
+          if scroll.at_foot_now() || sfbase::message_target(chat).is_some() { return }
           // (a go-to: words sent from the composer take the reader to its foot in the send's frame, their bubble
           // flying in as at its foot with no glide beside a flight; an answer picked on a card has no flight, so the
           // list glides smoothly to its end as the old list did)

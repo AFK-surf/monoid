@@ -101,7 +101,7 @@ pub struct Reading {
   pub mut lined : Bool
   pub asked : signals::Signal[Double]
   pub asked_newer : signals::Signal[Double]
-  pub mut latest_asked : Bool
+  pub page_request : signals::Signal[Option[(ChatDestination, Int)]]
   pub mut end_asked : Bool
   pub mut told : String
   pub mut seen_whole : Double
@@ -196,7 +196,7 @@ pub fn reading_of(key : String) -> Reading {
         lined: false,
         asked: signals::signal(-1.0),
         asked_newer: signals::signal(-1.0, same=fn(a, b) { a == b }),
-        latest_asked: false,
+        page_request: signals::signal(Option::None),
         end_asked: false,
         told: "",
         seen_whole: -1.0,
@@ -1752,35 +1752,48 @@ pub fn tell_focus(src : Source, r : ChatRef, v : ChatView, rd : Reading, seen : 
 }
 
 ///|
-/// Asked at once, for a page made as nodes (its press's handler): the place kept forgotten, and where the
-/// window is short of the chat's end its latest page asked (true; false where it is not short of it). `ok`: its
-/// answer came (the page may still be coming in its view); `failed`: it could not be had.
-pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, ok? : () -> Unit, failed? : () -> Unit) -> Bool {
-  let ok = match ok { Some(x) => x, None => fn() { } }
-  let failed = match failed { Some(x) => x, None => fn() { } }
+/// A withdrawn selection can still have a page in flight. The next request
+/// replaces it in the core, and only that request can clear the busy state.
+pub fn Reading::begin_page(self : Reading, chat : String, page : ChatDestination) -> Int {
+  let gen = chat_generation(chat)
+  self.page_request.set(Some((page, gen)))
+  gen
+}
 
-  place_forget(r.station + "\u{1}" + r.session)
-  guard v.newer && v.thread is Some(th) else { return false }
-  let rd = reading_of(r.station + "\u{1}" + r.session)
-  rd.latest_asked = true
-  chat_latest_act(src, chat_thread_station(r, v), th, what, rd, ok=ok, failed=failed)
+pub fn Reading::end_page(self : Reading, page : ChatDestination, gen : Int) -> Bool {
+  if self.page_request.untracked() != Some((page, gen)) { return false }
+  self.page_request.set(Option::None)
   true
 }
 
-///|
-/// The chat's latest page asked (`chat.latest`), its Reading `rd` told as it is answered either way (asked no more: a
-/// press after it asks again), and `ok` or `failed`.
-fn chat_latest_act(src : Source, station : String, th : Double, what : String, rd : Reading, ok? : () -> Unit, failed? : () -> Unit) -> Unit {
-  let ok = match ok { Some(v) => v, None => fn() { } }
-  let failed = match failed { Some(v) => v, None => fn() { } }
+pub fn Reading::loading_message(self : Reading, seq : Double) -> Bool {
+  match self.page_request.untracked() {
+    Some((ChatDestination::Message(n), _)) => n == seq
+    _ => false
+  }
+}
 
-  act(src, what, "", "chat.latest", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(th, Option::None))])), ok=fn(_) {
-    rd.latest_asked = false
-    ok()
+/// Send, Jump to latest and the bell all replace the previous destination here.
+/// Even a visible tail needs a request when the core could still replace it with an older page.
+pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String) -> Bool {
+  let chat = r.station + "\u{1}" + r.session
+  let rd = reading_of(chat)
+  let pending = match rd.page_request.untracked() {
+    Some((ChatDestination::Latest, _)) | None => false
+    _ => true
+  }
+  let latest = ChatDestination::Latest
+  let gen = navigate(chat, latest)
+  if !v.newer { take_latest(chat) |> ignore }
+  guard (v.newer || pending) && v.thread is Some(th) else { return false }
+  rd.begin_page(chat, latest) |> ignore
+  let params = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(chat_thread_station(r, v))), ("thread", codec::Json::Number(th, Option::None))]))
+  act(src, what, "", "chat.latest", params, ok=fn(_) {
+    rd.end_page(latest, gen) |> ignore
   }, failed=fn() {
-    rd.latest_asked = false
-    failed()
+    if rd.end_page(latest, gen) && chat_generation(chat) == gen { take_latest(chat) |> ignore }
   })
+  v.newer
 }
 
 ///|
