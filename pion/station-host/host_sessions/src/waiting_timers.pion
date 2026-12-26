@@ -885,7 +885,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if !asked && secs < BORROW_UNREACHABLE_SECS {
       match borrow_target(Some(w), db, owner, key) {
         Some((bhost, _)) if owner.borrow.is_host_unreachable(bhost) => {
-          owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + BORROW_UNREACHABLE_MS, seconds: BORROW_UNREACHABLE_SECS })
+          put_wait_off(db, owner, key, last, BORROW_UNREACHABLE_MS, BORROW_UNREACHABLE_SECS, now_ms, now_mono_ms)
           return true
         }
         _ => ()
@@ -893,11 +893,11 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     borrow_retry_wait_ready(owner, srow, int_column(last, "ended_at"))
   }
-  if retrying && text_column(last, "detail").starts_with("network:") && !is_silent_wait(owner, key) && !net_try_now(owner, key, text_column(srow, "runtime"), secs, now_mono_ms, asked~) { return true }
+  if net_put_off(Some(w), db, owner, key, srow, last, secs, now_ms, now_mono_ms, asked~) { return true }
   let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
   let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   let held = if asked && retrying { 0L } else { waiting_wake_held(Some(w), db, owner, srow, refill, retrying && !borrowing, owner.wall_ms(w)) }
-  if held > 0L { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + held, seconds: if secs > 0L { secs } else { 1L } }); return true }
+  if held > 0L { put_wait_off(db, owner, key, last, held, secs, now_ms, now_mono_ms); return true }
   let rt = text_column(srow, "runtime")
   if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { owner.release_slot(key); return false }
   if !asked && !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, now_ms, WaitingWake(last, secs)) { return true }
@@ -912,7 +912,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   match ensure_pending_afresh(Some(w), db, owner, srow, key, owner.wall_ms(w)) {
     Err(err) => {
       io_eprintln(w, err)
-      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + AFRESH_PENDING_RETRY_MS, seconds: if secs > 0L { secs } else { 1L } })
+      put_wait_off(db, owner, key, last, AFRESH_PENDING_RETRY_MS, secs, now_ms, now_mono_ms)
       return true
     }
     Ok(_) => ()

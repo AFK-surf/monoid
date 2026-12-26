@@ -1,7 +1,8 @@
 // A turn whose model service could not be reached, tried again by the station itself (net_retry.pion), through the
 // real `actor_handle_ended_with` and SQLite store: it waits 30 s then 60 s instead of failing, its chat is told once;
 // a failure of another kind fails as before; past NET_RETRY_MOST it is left for a person; one session of a runtime
-// tries at a time; and a turn of that runtime reaching its model wakes the others, 2 s apart.
+// tries at a time; and a turn of that runtime reaching its model wakes the others, 2 s apart. What a chat put off is
+// told: wait_put_off_test.pion.
 
 import "base_codec"
 import "host_runtime"
@@ -149,12 +150,20 @@ test "net retry: one session of a runtime tries at a time; a turn reaching its m
   debug_assert(nr_end(dir, db, owner, engine, "a", "ta", Some(lost), now, mono), "a waits")
   debug_assert(nr_end(dir, db, owner, engine, "b", "tb", Some(lost), now, mono), "b waits")
 
-  // a tries (its turn under way): b's wait ending then waits on it.
-  debug_assert(net_try_now(owner, "a", "claude", 30L, mono + 30_000L), "a tries")
+  // a tries (its turn under way): b's wait ending then waits on it, once.
+  let put_off = fn(key : String, asked : Bool, at : Int64) -> Bool {
+    let last = match standing_turn(db, key) { Ok(Some(r)) => r; _ => panic("no turn of " + key) }
+    net_put_off(Some(w), db, owner, key, ma_row(db, "SELECT * FROM sessions WHERE key='" + key + "'"), last, 30L, now + at, mono + at, asked~)
+  }
+  debug_assert(!put_off("a", false, 30_000L), "a tries")
   owner.active.set("a", r2_make_run("cc1", "ta2", ["cc1"]))
-  debug_assert(!net_try_now(owner, "b", "claude", 30L, mono + 30_000L), "b waits on a")
+  debug_assert(put_off("b", false, 30_000L), "b waits on a")
   let wb = match owner.waiting.get("b") { Some(w) => w; None => panic("b not waiting again") }
-  debug_assert(wb.due_mono_ms > mono + 30_000L, "b armed again later")
+  debug_assert(wb.due_mono_ms == mono + 60_000L, "b armed again, for as long as it waited last: " + (wb.due_mono_ms - mono).to_string())
+  debug_assert(!put_off("b", false, 60_000L) && owner.retries.net_probes.get("claude") == Some("b"), "b tries next, a's still under way")
+  // (a person's 重试 waits for no other chat's try)
+  owner.retries.net_probes.set("claude", "a")
+  debug_assert(!put_off("b", true, 60_000L) && owner.retries.net_probes.get("claude") == Some("b"), "asked by a person: at once")
   let _ = owner.active.remove("a")
 
   // c reaches its model: a and b go now, 2 s apart.
@@ -167,7 +176,8 @@ test "net retry: one session of a runtime tries at a time; a turn reaching its m
   let second = if da < db2 { db2 } else { da }
   debug_assert(first == mono + 40_000L && second == mono + 42_000L, "woken 2 s apart: " + (first - mono).to_string() + ", " + (second - mono).to_string())
   // Its runtime reached: none waits on another's try any more.
-  debug_assert(net_try_now(owner, "b", "claude", 600L, mono + 42_000L), "b tries")
+  owner.active.set("a", r2_make_run("cc1", "ta3", ["cc1"]))
+  debug_assert(!put_off("b", false, 42_000L) && !net_model_waited_on(owner, "claude"), "b tries")
 }
 
 test "net retry: a held start is not made again once a turn of its own began, or ended for another reason, since" (w : World) {

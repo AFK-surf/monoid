@@ -1602,6 +1602,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 owner.cmft.live(owner, session, payload, now_wall)
                 note_live_said(owner, session, payload)
+                net_heard(Some(w), db, owner, session, payload, now_wall, now_m)
                 working_step(db, owner, session, payload, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
               })
@@ -2770,7 +2771,7 @@ fn actor_handle_ended_with(
   }
   circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, user_or_suspend, now_ms)
   // (a model reached again, or a count of tries to start anew: net_retry.pion)
-  if !is_compact && !user_or_suspend { net_turn_ended(db, owner, key, session_runtime_of(db, key), error, fail_kind, now_mono_ms) }
+  if !is_compact && !user_or_suspend { net_turn_ended(w_opt, db, owner, key, session_runtime_of(db, key), error, fail_kind, now_ms, now_mono_ms) } else { net_try_over(w_opt, db, owner, key) }
   if handle_suspended_turn_ended(engine, db, owner, key, turn, is_compact, now_ms) { on_suspended(); return false }
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.

@@ -460,10 +460,11 @@ fn is_borrow_retry_code(code : base_codec::Json) -> Bool {
   j_bool(code, "failed") && i18n::code_valid(code)
 }
 
-/// How an agent stands where its last turn left it, by what that turn says: waiting to try again (`retry`), for the station
-/// that lends its account (`host`), for its quota (`refill`), for a slot on its account (`slot`) or for its account's calls
-/// of the hour to drop (`calls`), each gone on from by itself, or `stopped`, till a person has it go on. "" where it stands
-/// nowhere: at work, a message given to it since, or its turn done.
+/// How an agent stands where its last turn left it, by what that turn says: waiting to try again (`retry`; shown as
+/// `behind` while another chat tries first, `waits_behind`), for the station that lends its account (`host`), for its
+/// quota (`refill`), for a slot on its account (`slot`) or for its account's calls of the hour to drop (`calls`), each gone
+/// on from by itself, or `stopped`, till a person has it go on. "" where it stands nowhere: at work, a message given to it
+/// since, or its turn done.
 fn standing_state(raw : session_state::RawSession, outcome : String, detail : String, status : String) -> String {
   if outcome == "completed" {
     return if status == "unexpected" { "stopped" } else { "" }
@@ -504,12 +505,23 @@ pub fn went_on_at(agents : Array[session_state::RawSession]) -> Int64 {
   at
 }
 
-/// When an agent waiting to try again does (`retry`): its turn's end and how long it said it waits.
+/// When an agent waiting to try again does (`retry`, `behind`): its turn's end and how long it said it waits.
 fn retry_at(turn : base_codec::Json) -> Option[Int64] {
   match (nv_int(turn, "endedAt"), nv_int(turn, "waitSeconds")) {
     (Some(ended), Some(seconds)) if ended > 0L => Some(ended + seconds * 1000L)
     _ => None
   }
+}
+
+/// Whether an agent waiting to try again lets another chat of its runtime try first (`behind`): its station says so by
+/// what it waits for, in its own language. One said in other words is not told apart: it is shown to try again, by when.
+fn waits_behind(turn : base_codec::Json) -> Bool {
+  let waits_for = j_str(turn, "waitFor")
+  if waits_for == "" { return false }
+  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+    if waits_for == i18n::tr(lang, "station.wait.networkOther") { return true }
+  }
+  false
 }
 
 /// `n` offering `mark` of session `key`.
@@ -630,7 +642,7 @@ pub fn mark_turn_notices(
         note: if compacted { None } else { notice.note },
         standing: Some(core_bus::TypedNoticeStanding::{
           session: key,
-          state,
+          state: if state == "retry" && waits_behind(turn) { "behind" } else { state },
           at: if state == "retry" { retry_at(turn) } else { None },
           then: if state != "stopped" { notice.then } else { None },
         }),

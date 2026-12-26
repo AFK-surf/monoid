@@ -137,6 +137,8 @@ fn main() -> Unit {
     // Restore the native GPU mesh batch hook that `ui::Tester`'s `set_host_ext` resets
     // (`invar/packages/film` restores shader/layer hooks at film.pion:133 but omits mesh).
     hostapi::set_mesh_hook(host::mesh_draw_batch)
+    // (and how its glyphs' ink stands, which the film leaves out as well: what is centred by it stands as in the app)
+    hostapi::host_ext().glyph_ink_bbox = host::native_host_ext().glyph_ink_bbox
     // In-memory SVG pictures (a widget's charts, a Mermaid chart) drawn by Invar's own SVG renderer, as the app installs
     // it at start (stillfail's main): `Tester::tree`'s `reset_globals()` lets the renderer go, so it is put back here.
     ui::set_vector_pictures_parsed(fn(data : Bytes) {

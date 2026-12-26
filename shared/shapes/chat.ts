@@ -663,8 +663,8 @@ export const CHAT_SHAPES: Record<string, Shape> = {
   ], { doc: "still.fail's notice as a chat shows it (core views.ts noticeOf)." }),
   NoticeStanding: struct([
     ["session", "String", { doc: "The agent's session." }],
-    ["state", "String", { doc: "retry | host | refill | slot | calls: it goes on by itself (tries again; its lender is reached; its quota is given\nagain; its account has a slot; its account's calls of the hour drop). stopped: it goes on once a person has it." }],
-    ["at", opt("i64"), { client: opt("I54"), doc: "When that is, as last known (ms since epoch): its next try, or its quota given again (stopped at its quota, too).\nAbsent when not known." }],
+    ["state", "String", { doc: "retry | behind | host | refill | slot | calls: it goes on by itself (tries again; does as another chat of its\nruntime, trying first, gets through; its lender is reached; its quota is given again; its account has a slot; its\naccount's calls of the hour drop). stopped: it goes on once a person has it." }],
+    ["at", opt("i64"), { client: opt("I54"), doc: "When that is, as last known (ms since epoch): its next try (behind another's: at the latest), or its quota given\nagain (stopped at its quota, too). Absent when not known." }],
     ["then", opt("String"), { said: true, doc: "What it does then, in words, for where `at` is not known (goes on once it is reached). Absent when stopped." }],
   ], { doc: "How the agent a notice is about stands where its last turn left it (views `notice_shown.pion` `standing_state`)." }),
   NoticeSoftware: struct([

@@ -161,5 +161,8 @@ fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
     if is_any_cap_paused_in_db(db, key) { restore_cap_waits(db, owner, Map::new(), due, only=Some(key)) }
     return
   }
-  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: due, seconds: secs })
+  match standing_turn(db, key) {
+    Ok(Some(last)) => put_wait_off(db, owner, key, last, secs * 1000L, secs, owner.wall_ms_opt(None), owner.mono_ms())
+    _ => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: due, seconds: secs })
+  }
 }

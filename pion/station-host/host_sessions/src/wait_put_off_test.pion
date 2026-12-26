@@ -1,0 +1,183 @@
+// When a chat is tried again by itself is told by its turn that waits, and that time holds (wait_put_off.pion,
+// net_retry.pion), through the actor's own timer and a real store: put off once for another chat's try, told till when
+// and for what; brought forward with the first thing that model gives, never sooner than 30 s after it failed; the same
+// time after a restart; put off for its account's circuit, told too.
+
+import "base_codec"
+import "sql_db"
+
+let WPO_WALL : Int64 = 1_700_000_000_000L
+
+// The last turn of each of `keys` failed just now for its model's connection, to be tried again in `secs`.
+fn wpo_waits(db : sql_db::Db, owner : TurnOwner, clock : ActorClock, keys : Array[String], secs : Int64, runtime~ : String = "codex") -> Unit {
+  for key in keys {
+    jno_must_run(
+      db,
+      "UPDATE turns SET outcome='failed',detail='network: fetch failed',declared='waiting',started_at=?2,ended_at=?2,wait_seconds=?3,wait_for='its line' WHERE id=?1",
+      [base_codec::json_str("t-" + key), sql_db::int64_to_json(clock.now_wall()), sql_db::int64_to_json(secs)],
+    )
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + secs * 1000L, seconds: secs })
+    owner.retries.set_count(RetryCountKind::NetRetries, key, 1)
+  }
+  owner.retries.net_probes.set(runtime, "")
+}
+
+// What the chat of `key` is told now: how long it waits yet, and what for.
+fn wpo_said(db : sql_db::Db, clock : ActorClock, key : String) -> String {
+  let r = ma_row(db, "SELECT ended_at,wait_seconds,wait_for FROM turns WHERE id='t-" + key + "'")
+  (int_column(r, "ended_at") + int_column(r, "wait_seconds") * 1000L - clock.now_wall()).to_string() + " " + text_column(r, "wait_for")
+}
+
+fn wpo_left(owner : TurnOwner, clock : ActorClock, key : String) -> Int64 {
+  match owner.waiting.get(key) { Some(t) => t.due_mono_ms - clock.now_mono(); None => panic(key + " waits no more") }
+}
+
+// `base` on `clock`, the chats whose rows changed put in `rows`; `s2`'s turn under way as its runtime's one try.
+fn wpo_owner(base : TurnOwner, clock : ActorClock, rows : Array[String]) -> (TurnOwner, Running) {
+  let owner = TurnOwner::{ ..br_clock_owner(base, clock), told: Some(fn(changed : Array[base_codec::Json]) -> Unit { for c in changed { rows.push(field(c, "key")) } }) }
+  let trying = r2_make_run(BPR_PROFILE, "try", [BPR_PROFILE])
+  owner.active.set("s2", trying)
+  (owner, trying)
+}
+
+test "a try put off for another chat's is told with its time and what it waits for, once, then made at that time" (w : World) {
+  bpr_run(w, "put-off", ["s1", "s2"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(WPO_WALL, 0L)
+    let rows : Array[String] = []
+    let (owner, trying) = wpo_owner(base, clock, rows)
+    let due = fn(ms : Int64) -> Array[String] {
+      clock.advance(ms)
+      br_ready(owner)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      bpr_launched(told)
+    }
+    wpo_waits(db, owner, clock, ["s1"], 30L)
+    owner.retries.net_probes.set("codex", "s2")
+    debug_assert(due(30_000L).length() == 0, "the other chat's try goes first")
+    debug_assert(wpo_said(db, clock, "s1") == "30000 " + net_words(Some(w), owner.data, "station.wait.networkOther"), "told: " + wpo_said(db, clock, "s1"))
+    debug_assert(wpo_left(owner, clock, "s1") == 30_000L && rows == ["s1"], "to the same time, told once: " + rows.join(","))
+    // (a restart takes it up to the time its chat was told, and that time holds there too)
+    let next = br_clock_owner(wt_test_owner(owner.data), clock)
+    restore_waiting_timers(db, next, Map::new(), clock.now_wall(), clock.now_mono())
+    debug_assert(wpo_left(next, clock, "s1") == 30_000L, "after a restart: " + wpo_left(next, clock, "s1").to_string())
+    next.active.set("s2", trying)
+    next.retries.net_probes.set("codex", "s2")
+    debug_assert(net_try_now(next, "s1", "codex").is_none(), "put off once, over a restart too")
+    debug_assert(due(29_999L).length() == 0, "not before it")
+    let got = due(1L)
+    debug_assert(got.length() == 1 && got[0].starts_with("s1:"), "made then, the other still at it: " + got.join("|"))
+    debug_assert(owner.retries.net_probes.get("codex") == Some("s1"), "the one try now")
+    owner.active["s1"].input.release(w)
+    trying.input.release(w)
+  })
+}
+
+test "the first thing a model gives has every chat that waits for it tried now, 2 s apart, once a turn" (w : World) {
+  bpr_run(w, "put-forward", ["s1", "s2", "s3", "s4"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(WPO_WALL, 0L)
+    let rows : Array[String] = []
+    let (owner, trying) = wpo_owner(base, clock, rows)
+    jno_must_run(db, "UPDATE sessions SET runtime='claude' WHERE key='s4'", [])
+    wpo_waits(db, owner, clock, ["s1", "s3"], 600L)
+    wpo_waits(db, owner, clock, ["s4"], 600L, runtime="claude")
+    owner.retries.net_probes.set("codex", "s2")
+    clock.advance(60_000L)
+    let gives = fn(payloads : Array[String]) -> Unit {
+      for p in payloads {
+        note_live_said(owner, "s2", p)
+        net_heard(Some(w), db, owner, "s2", p, clock.now_wall(), clock.now_mono())
+      }
+    }
+    let line = net_words(Some(w), owner.data, "station.wait.network")
+    // What its runtime says of itself is nothing of its model's.
+    gives([rq_step_start("m1", "text"), rq_step_delta("m1", " "), rq_step_delta("m1", "⚠️ Reconnecting, 1 of 5")])
+    debug_assert(rows.length() == 0 && wpo_left(owner, clock, "s1") == 540_000L, "not reached yet: " + rows.join(","))
+    gives([rq_step_start("m2", "text"), rq_step_delta("m2", "Reading the log")])
+    let (a, b) = (wpo_left(owner, clock, "s1"), wpo_left(owner, clock, "s3"))
+    debug_assert((a == 0L && b == 2_000L) || (a == 2_000L && b == 0L), "now, 2 s apart: " + a.to_string() + ", " + b.to_string())
+    for k in ["s1", "s3"] { debug_assert(wpo_said(db, clock, k) == wpo_left(owner, clock, k).to_string() + " " + line, k + " told: " + wpo_said(db, clock, k)) }
+    debug_assert(rows.length() == 2 && rows.contains("s1") && rows.contains("s3"), "each told once: " + rows.join(","))
+    debug_assert(wpo_left(owner, clock, "s4") == 540_000L && wpo_said(db, clock, "s4") == "540000 its line", "another model's waits on")
+    debug_assert(!net_model_waited_on(owner, "codex") && net_model_waited_on(owner, "claude"), "reached, that one alone")
+    // What that turn gives later is no news: one that fails since is tried at a time of its own.
+    wpo_waits(db, owner, clock, ["s1"], 600L)
+    gives([rq_step_delta("m2", " again"), rq_step_start("t1", "tool")])
+    debug_assert(wpo_left(owner, clock, "s1") == 600_000L && rows.length() == 2, "once a turn")
+    trying.input.release(w)
+  })
+}
+
+test "a wait is brought forward to no sooner than 30 s after it failed, and never put off by it" (w : World) {
+  // (a tool a model asks for, or its thinking begun, is as much its word as text)
+  for first in [rq_step_start("t1", "tool"), rq_step_start("r1", "thinking")] {
+    bpr_run(w, "put-forward-least", ["s1", "s2", "s3"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(WPO_WALL, 0L)
+      let rows : Array[String] = []
+      let (owner, trying) = wpo_owner(base, clock, rows)
+      wpo_waits(db, owner, clock, ["s1"], 600L)
+      wpo_waits(db, owner, clock, ["s3"], 8L)
+      net_redeliver_at(owner, "s5", "codex", clock.now_mono() + 600_000L, least_mono_ms=clock.now_mono() + NET_WAKE_LEAST_MS)
+      net_redeliver_at(owner, "s6", "codex", clock.now_mono() + 8_000L, least_mono_ms=clock.now_mono() + NET_WAKE_LEAST_MS)
+      clock.advance(5_000L)
+      net_heard(Some(w), db, owner, "s2", first, clock.now_wall(), clock.now_mono())
+      debug_assert(wpo_left(owner, clock, "s1") == 25_000L && wpo_said(db, clock, "s1").starts_with("25000 "), "30 s after it failed: " + wpo_said(db, clock, "s1"))
+      debug_assert(wpo_left(owner, clock, "s3") == 3_000L && rows == ["s1"], "its own time is sooner: " + rows.join(","))
+      let start = fn(key : String) -> Int64 { match owner.retries.entry_or_new(key).net_redeliver { Some(r) => r.due_mono_ms - clock.now_mono(); None => panic(key) } }
+      debug_assert(start("s5") == 25_000L && start("s6") == 3_000L, "a start held too: " + start("s5").to_string() + ", " + start("s6").to_string())
+      trying.input.release(w)
+    })
+  }
+}
+
+test "as the try a chat was put off for ends without its model, or is stopped, that chat waits for its own time and says so" (w : World) {
+  for how in ["lost", "stopped", "gone"] {
+    bpr_run(w, "put-off-over-" + how, ["s1", "s2", "s3"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(WPO_WALL, 0L)
+      let rows : Array[String] = []
+      let (owner, trying) = wpo_owner(base, clock, rows)
+      wpo_waits(db, owner, clock, ["s1"], 30L)
+      wpo_waits(db, owner, clock, ["s3"], 600L)
+      owner.retries.net_probes.set("codex", "s2")
+      r2_seed_turn(db, "s2", "try", BPR_PROFILE, "resume", clock.now_wall())
+      clock.advance(30_000L)
+      br_ready(owner)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      clock.advance(10_000L)
+      rows.clear()
+      if how == "stopped" { owner.stopping.set("s2", "try") }
+      let (said, kind) = if how == "gone" { ("codex exited (code 137) during the turn", TurnFailKind::Exited) } else { ("fetch failed: getaddrinfo EAI_AGAIN api.example.com", TurnFailKind::Network) }
+      let _ = actor_handle_ended_with(None, None, engine, db, owner, "s2", "try", Some(said), owner.data, clock.now_wall(), clock.now_mono(), fail_kind=kind)
+      debug_assert(wpo_said(db, clock, "s1") == "20000 " + net_words(None, owner.data, "station.wait.network") && wpo_left(owner, clock, "s1") == 20_000L, how + ", told: " + wpo_said(db, clock, "s1"))
+      debug_assert(rows.contains("s1") && !rows.contains("s3"), how + ", its chat alone: " + rows.join(","))
+      debug_assert(wpo_left(owner, clock, "s3") == 560_000L && wpo_said(db, clock, "s3") == "560000 its line", how + ": no other is touched")
+      // (put off once: it tries next, whoever tries meanwhile)
+      owner.active.set("s3", r2_make_run(BPR_PROFILE, "try3", [BPR_PROFILE]))
+      owner.retries.net_probes.set("codex", "s3")
+      clock.advance(20_000L)
+      br_ready(owner)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      let got = bpr_launched(told)
+      debug_assert(got.length() == 1 && got[0].starts_with("s1:"), how + ": tried at the time it was told: " + got.join("|"))
+      owner.active["s1"].input.release(w)
+      owner.active["s3"].input.release(w)
+    })
+  }
+}
+
+test "a try put off for its account's circuit is told with its time" (w : World) {
+  bpr_run(w, "put-off-circuit", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(WPO_WALL, 0L)
+    let owner = br_clock_owner(base, clock)
+    wpo_waits(db, owner, clock, ["s1"], 30L)
+    jno_must_run(db, "UPDATE turns SET detail='overloaded: server_overloaded' WHERE id='t-s1'", [])
+    clock.advance(30_000L)
+    for _ in 0..<BREAKER_RULE.failures { owner.failover.breaker.on_failure(BPR_PROFILE, clock.now_wall()) }
+    let held = owner.failover.breaker.held_ms(BPR_PROFILE, clock.now_wall())
+    br_ready(owner)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    let left = wpo_left(owner, clock, "s1")
+    debug_assert(bpr_launched(told).length() == 0 && held > 0L && left == held, "held till its circuit lets one through: " + left.to_string())
+    // (in whole seconds, never sooner than it is)
+    debug_assert(wpo_said(db, clock, "s1") == ((left + 999L) / 1000L * 1000L).to_string() + " its line", "told: " + wpo_said(db, clock, "s1"))
+  })
+}

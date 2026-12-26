@@ -12,6 +12,8 @@ struct NetRedeliver {
   key : String
   runtime : String
   due_mono_ms : Int64
+  // Its model reached meanwhile brings it forward to no sooner than this (`NET_WAKE_LEAST_MS`).
+  least_mono_ms : Int64
 }
 
 struct BorrowRetry {
@@ -43,6 +45,9 @@ struct SessionRetryState {
   mut silent_retries : Int
   mut silent_waiting : Bool
   mut net_starts : Int
+  // Its due wait was put off for another chat's try (`net_try_now`), once until it tries again: that chat, "" once that
+  // try is over.
+  mut net_behind : Option[String]
   // A person pressed 重试 during its wait (`retry_wait_now`): kept as long as that wait is, let go of with it.
   mut asked_now : Bool
   mut net_redeliver : Option[NetRedeliver]
@@ -60,6 +65,7 @@ fn SessionRetryState::new() -> SessionRetryState {
     silent_retries: 0,
     silent_waiting: false,
     net_starts: 0,
+    net_behind: None,
     asked_now: false,
     net_redeliver: None,
     borrow_retries: 0,
@@ -76,6 +82,7 @@ fn SessionRetryState::is_empty(self : SessionRetryState) -> Bool {
   self.silent_retries == 0 &&
   !self.silent_waiting &&
   self.net_starts == 0 &&
+  self.net_behind.is_none() &&
   !self.asked_now &&
   self.net_redeliver.is_none() &&
   self.borrow_retries == 0 &&
@@ -199,6 +206,16 @@ fn SessionRetries::take_asked_now(self : SessionRetries, key : String) -> Bool {
   }
 }
 
+fn SessionRetries::net_behind_of(self : SessionRetries, key : String) -> Option[String] {
+  match self.sessions.get(key) { Some(s) => s.net_behind; None => None }
+}
+
+fn SessionRetries::set_net_behind(self : SessionRetries, key : String, other : Option[String]) -> Unit {
+  if other.is_none() && !self.sessions.contains(key) { return }
+  self.entry_or_new(key).net_behind = other
+  self.prune(key)
+}
+
 fn SessionRetries::set_net_redeliver(self : SessionRetries, key : String, item : NetRedeliver) -> Unit {
   self.entry_or_new(key).net_redeliver = Some(item)
 }
@@ -314,6 +331,7 @@ fn SessionRetries::forget_net(self : SessionRetries, key : String) -> Unit {
       s.silent_retries = 0
       s.silent_waiting = false
       s.net_starts = 0
+      s.net_behind = None
       s.asked_now = false
       s.net_redeliver = None
       self.prune(key)

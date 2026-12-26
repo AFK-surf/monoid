@@ -1,0 +1,48 @@
+import "base_codec"
+import "sql_db"
+
+// When the station tries a turn again by itself (`is_retrying_wait`) is said to people by that turn alone, here and on
+// every device: `wait_seconds` after it ended, for `wait_for`. So a try put off as it came due, or brought forward, is
+// written there too: a row whose time is long past tells nobody when its chat goes on, and a restart, a move or a
+// station about to sleep reads the same time.
+
+// The wait of `key`, by its turn `last`, is over in `ms` from now; `words`: what it waits for from now on, where that
+// changed. `seconds`: the wait it was armed with, handed on.
+fn put_wait_off(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  last : Map[String, base_codec::Json],
+  ms : Int64,
+  seconds : Int64,
+  now_ms : Int64,
+  now_mono_ms : Int64,
+  words~ : Option[String] = None,
+) -> Unit {
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ms, seconds: if seconds > 0L { seconds } else { 1L } })
+  tell_wait(db, owner, key, last, at_ms=Some(now_ms + ms), words~)
+}
+
+// The chat of `key` told when its turn `last` is tried again, or what it waits for. A store not written now leaves what
+// it said: the timer stands by itself.
+fn tell_wait(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  last : Map[String, base_codec::Json],
+  at_ms~ : Option[Int64] = None,
+  words~ : Option[String] = None,
+) -> Unit {
+  let ended = int_column(last, "ended_at")
+  if !is_retrying_wait(last) || ended <= 0L { return }
+  let secs = match at_ms {
+    Some(at) => { let s = (at - ended + 999L) / 1000L; base_codec::json_int64(if s < 1L { 1L } else { s }) }
+    None => base_codec::json_null()
+  }
+  let what = match words { Some(said) => base_codec::json_str(said); None => base_codec::json_null() }
+  let sql = "UPDATE turns SET wait_seconds=COALESCE(?3,wait_seconds),wait_for=COALESCE(?4,wait_for) WHERE id=?1 AND session_key=?2 AND declared='waiting' AND ended_at IS NOT NULL"
+  match db.run_outflow_session(sql, [base_codec::json_str(text_column(last, "id")), base_codec::json_str(key), secs, what], key) {
+    Ok(n) if n > 0 => told_session(owner, key)
+    _ => ()
+  }
+}

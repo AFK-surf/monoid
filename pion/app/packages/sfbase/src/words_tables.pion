@@ -988,6 +988,8 @@ let words_keys : String =
 "web-main.chat.standing.backDays\u{1e}" +
 "web-main.chat.standing.backHours\u{1e}" +
 "web-main.chat.standing.backMinutes\u{1e}" +
+"web-main.chat.standing.behindMinutes\u{1e}" +
+"web-main.chat.standing.behindSeconds\u{1e}" +
 "web-main.chat.standing.goTo\u{1e}" +
 "web-main.chat.standing.jump\u{1e}" +
 "web-main.chat.standing.resumeDays\u{1e}" +
@@ -6715,12 +6717,14 @@ let zh_packed : String =
 "{d} 天 {h} 小时后恢复\u{1e}" +
 "{h} 小时 {m} 分钟后恢复\u{1e}" +
 "{m} 分钟后恢复\u{1e}" +
+"等另一个对话先连上，最晚 {n} 分钟后重试\u{1e}" +
+"等另一个对话先连上，最晚 {n} 秒后重试\u{1e}" +
 "去 {station} 接着做\u{1e}" +
 "插队\u{1e}" +
 "{d} 天 {h} 小时后接着做\u{1e}" +
 "{h} 小时 {m} 分钟后接着做\u{1e}" +
 "{m} 分钟后接着做\u{1e}" +
-"等待重试\u{1e}" +
+"正在重试\u{1e}" +
 "{n} 分钟后重试\u{1e}" +
 "{n} 秒后重试\u{1e}" +
 "{station} 还有 {left}% 额度，可以现在过去接着做\u{1e}" +
@@ -12442,12 +12446,14 @@ let zh_tw_packed : String =
 "{d} 天 {h} 小時後恢復\u{1e}" +
 "{h} 小時 {m} 分鐘後恢復\u{1e}" +
 "{m} 分鐘後恢復\u{1e}" +
+"等另一個對話先連上，最晚 {n} 分鐘後重試\u{1e}" +
+"等另一個對話先連上，最晚 {n} 秒後重試\u{1e}" +
 "去 {station} 接著做\u{1e}" +
 "插隊\u{1e}" +
 "{d} 天 {h} 小時後接著做\u{1e}" +
 "{h} 小時 {m} 分鐘後接著做\u{1e}" +
 "{m} 分鐘後接著做\u{1e}" +
-"等待重試\u{1e}" +
+"正在重試\u{1e}" +
 "{n} 分鐘後重試\u{1e}" +
 "{n} 秒後重試\u{1e}" +
 "{station} 還有 {left}% 額度，可以現在過去接著做\u{1e}" +
@@ -18169,12 +18175,14 @@ let en_packed : String =
 "Refills in {d}d {h}h\u{1e}" +
 "Refills in {h}h {m}m\u{1e}" +
 "Refills in {m}m\u{1e}" +
+"Retrying after another chat, within {n}m\u{1e}" +
+"Retrying after another chat, within {n}s\u{1e}" +
 "Continue on {station}\u{1e}" +
 "Skip the queue\u{1e}" +
 "Continues in {d}d {h}h\u{1e}" +
 "Continues in {h}h {m}m\u{1e}" +
 "Continues in {m}m\u{1e}" +
-"Waiting to retry\u{1e}" +
+"Retrying now\u{1e}" +
 "Retrying in {n}m\u{1e}" +
 "Retrying in {n}s\u{1e}" +
 "{station} has {left}% left and can take over now\u{1e}" +
@@ -23896,12 +23904,14 @@ let ja_packed : String =
 "{d} 日 {h} 時間後に回復\u{1e}" +
 "{h} 時間 {m} 分後に回復\u{1e}" +
 "{m} 分後に回復\u{1e}" +
+"別のチャットの接続待ち、遅くとも {n} 分後に再試行\u{1e}" +
+"別のチャットの接続待ち、遅くとも {n} 秒後に再試行\u{1e}" +
 "{station} で続ける\u{1e}" +
 "順番を飛ばす\u{1e}" +
 "{d} 日 {h} 時間後に続行\u{1e}" +
 "{h} 時間 {m} 分後に続行\u{1e}" +
 "{m} 分後に続行\u{1e}" +
-"再試行を待っています\u{1e}" +
+"再試行中\u{1e}" +
 "{n} 分後に再試行\u{1e}" +
 "{n} 秒後に再試行\u{1e}" +
 "{station} は残り {left}%。今すぐそちらで続けられます\u{1e}" +
@@ -29623,12 +29633,14 @@ let ko_packed : String =
 "{d}일 {h}시간 후 회복\u{1e}" +
 "{h}시간 {m}분 후 회복\u{1e}" +
 "{m}분 후 회복\u{1e}" +
+"다른 대화 연결 대기 중, 늦어도 {n}분 후 재시도\u{1e}" +
+"다른 대화 연결 대기 중, 늦어도 {n}초 후 재시도\u{1e}" +
 "{station}에서 계속\u{1e}" +
 "먼저 실행\u{1e}" +
 "{d}일 {h}시간 후 계속\u{1e}" +
 "{h}시간 {m}분 후 계속\u{1e}" +
 "{m}분 후 계속\u{1e}" +
-"재시도 대기 중\u{1e}" +
+"재시도 중\u{1e}" +
 "{n}분 후 재시도\u{1e}" +
 "{n}초 후 재시도\u{1e}" +
 "{station}에 {left}% 남아 있어 지금 거기서 계속할 수 있습니다\u{1e}" +
