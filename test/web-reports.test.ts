@@ -31,7 +31,7 @@ test("the web uses core preferences and shared bar timing without browser storag
     assert.equal(tell("bar_switch_ready", "", "", 0), 1);
     assert.equal(tell("set_theme_pref", "dark", "", 0), 0);
     assert.equal(tell("theme_pref", "", "", 0), 0);
-    assert.equal(firstTheme("app", storage), undefined);
+    assert.equal(firstPaint("app", storage).theme, undefined);
     assert.equal(tell("reporting", "", "", 0), 1);
     tell("set_reporting", "", "", 0);
     assert.equal(tell("reporting", "", "", 0), 0);
@@ -72,38 +72,38 @@ function memory() {
 }
 
 // Run the pages' actual pre-paint scripts on each navigation.
-function firstTheme(page: "app" | "index", localStorage: Parameters<typeof webReports>[0]) {
+function firstPaint(page: "app" | "index", localStorage: Parameters<typeof webReports>[0]) {
   const html = readFileSync(new URL(`../web/${page}.html`, import.meta.url), "utf8");
   const script = html.match(/<script>([^<]*dataset\.theme[^<]*)<\/script>/)?.[1];
   assert.ok(script);
-  const dataset: { theme?: string } = {};
+  const dataset: { theme?: string; look?: string } = {};
   runInNewContext(script, { localStorage, document: { documentElement: { dataset } } });
-  return dataset.theme;
+  return dataset;
 }
 
 test("the app keeps its loading theme across a visit to a standalone page", () => {
   const s = memory();
   const [app, other] = [webReports(s), webReports(s)];
-  const reopen = () => [firstTheme("app", s), webReports(s).tell("theme_pref", "", "", 0)];
+  const reopen = () => [firstPaint("app", s).theme, webReports(s).tell("theme_pref", "", "", 0)];
   s.setItem("stillfail.appearance", "dark");
   assert.deepEqual(reopen(), ["dark", 2]); // No app choice yet.
   app.tell("set_theme_pref", "light", "", 0);
   assert.equal(other.tell("theme_pref", "", "", 0), 1);
   assert.deepEqual(reopen(), ["light", 1]);
-  assert.equal(firstTheme("index", s), "dark");
+  assert.equal(firstPaint("index", s).theme, "dark");
   app.tell("set_theme_pref", "dark", "", 0);
   assert.equal(other.tell("theme_pref", "", "", 0), 2);
 
   // The standalone page copies its own appearance as prefs arrive (web/src/prefs.ts).
   s.setItem("stillfail.appearance", "light");
-  assert.equal(firstTheme("index", s), "light");
+  assert.equal(firstPaint("index", s).theme, "light");
   assert.deepEqual(reopen(), ["dark", 2]);
   s.removeItem("stillfail.appearance");
   assert.deepEqual(reopen(), ["dark", 2]);
 
   s.setItem("stillfail.appearance", "dark");
   app.tell("set_theme_pref", "system", "", 0);
-  assert.equal(firstTheme("index", s), "dark");
+  assert.equal(firstPaint("index", s).theme, "dark");
   assert.deepEqual(reopen(), [undefined, 0]);
 });
 
@@ -112,22 +112,27 @@ test("an unwritable theme leaves the loading page and the host on the same saved
   s.setItem("stillfail.appearance", "light");
   const full = { ...s, setItem() { throw Error(); } };
   assert.equal(webReports(full).tell("set_theme_pref", "dark", "", 0), 0);
-  assert.equal(firstTheme("app", full), "light");
+  assert.equal(firstPaint("app", full).theme, "light");
   assert.equal(webReports(full).tell("theme_pref", "", "", 0), 1);
 });
 
 test("Comma's look is on until the prefs turn it off, and only its off is kept for the next load", () => {
   const s = memory();
   const r = webReports(s);
+  const loadingLook = () => firstPaint("app", s).look;
   assert.equal(r.tell("comma_look", "", "", 0), 1);
+  assert.equal(loadingLook(), "comma");
   r.tell("set_comma_look", "", "", 0);
   assert.equal(s.kept.get("stillfail:comma_look"), "0");
+  assert.equal(loadingLook(), undefined);
   assert.equal(webReports(s).tell("comma_look", "", "", 0), 0);
   r.tell("set_comma_look", "", "", 1);
   assert.equal(s.kept.has("stillfail:comma_look"), false);
+  assert.equal(loadingLook(), "comma");
   assert.equal(webReports(s).tell("comma_look", "", "", 0), 1);
   // what an older load kept of it on reads on
   s.kept.set("stillfail:comma_look", "1");
+  assert.equal(loadingLook(), "comma");
   assert.equal(webReports(s).tell("comma_look", "", "", 0), 1);
   // no storage: on
   assert.equal(webReports(null).tell("comma_look", "", "", 0), 1);
