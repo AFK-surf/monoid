@@ -5,9 +5,9 @@ FROM alpine:3.23@sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9
 # with that rev.
 RUN apk add --no-cache ca-certificates curl \
     && curl --fail --location --retry 3 \
-       https://app.still.fail/releases/relay/iroh-relay-4d29a341614182d18907f8da9f9754566f5370af-linux-x64 \
+       https://app.still.fail/releases/relay/iroh-relay-e1056f31d98d69a50fe079d153b46eda73f6b314-linux-x64 \
        -o /usr/local/bin/iroh-relay \
-    && echo 'abde1fd07af0777ac210d0671070caac95920afd052a224bd53ae8bda66f803a  /usr/local/bin/iroh-relay' | sha256sum -c - \
+    && echo '2e66cc6f31a574ff55c5c535fc57098a200ac6ed0169b8ce1e8dd3650db8809e  /usr/local/bin/iroh-relay' | sha256sum -c - \
     && chmod 755 /usr/local/bin/iroh-relay \
     && apk del curl
 COPY relay-entrypoint.sh /usr/local/bin/relay-entrypoint

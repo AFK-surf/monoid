@@ -14,8 +14,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 out=$(realpath -m "${1:?usage: mk-relay.sh <out dir> [earlier.erofs]}")
 earlier=${2:-}
 # station/native/mesh/Cargo.toml's iroh; relay.yml publishes this binary.
-relay_rev=101e686973793e9387c75ee31d03a6a8614b15e5
-relay_sha=607ad95978704d133e6b2d67e4c8157879ab7aae580181cd3f41698cb81c45f3
+relay_rev=e1056f31d98d69a50fe079d153b46eda73f6b314
+relay_sha=2e66cc6f31a574ff55c5c535fc57098a200ac6ed0169b8ce1e8dd3650db8809e
 certbot_version=5.9.0
 l4es_work
 root=$L4ES_WORK/root
