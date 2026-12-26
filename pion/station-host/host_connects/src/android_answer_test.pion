@@ -8,15 +8,13 @@ import "station_sys"
 
 // A handle with `screens` alone in it, for as long as `use` runs.
 fn android_answer_handle(w : World, screens : AndroidScreens, use : (ConnectsHandle) -> Unit) -> Unit {
-  let box_res : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(4)
-  let box = match box_res { Ok(m) => m; Err(e) => panic(e) }
   let browser_res : Result[host_runtime::Mailbox[BrowserCmd], String] = host_runtime::Mailbox::new(4)
   let browser = match browser_res { Ok(m) => m; Err(e) => panic(e) }
   let data = station_sys::tmpdir()+"/android-answer-"+getpid().to_string()+"-"+station_sys::random_hex(4).unwrap_or("0")+"-"+clock_monotonic_us().to_string()
   let _ = station_sys::mkdir_p(data)
   let simulator_types : Mutex[Map[String,SimDeviceType]] = Mutex::new(Map::new())
   use(ConnectsHandle::{
-    box,
+    links: Mutex::new(Map::new()),
     browser,
     browser_archives: Mutex::new(Map::new()),
     running_browsers: Mutex::new([]),
@@ -38,7 +36,6 @@ fn android_answer_handle(w : World, screens : AndroidScreens, use : (ConnectsHan
     stops: Mutex::new(None),
     people: PeopleNames::new(),
   })
-  box.stop()
   browser.stop()
 }
 
