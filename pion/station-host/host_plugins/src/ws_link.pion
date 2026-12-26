@@ -207,7 +207,7 @@ pub fn payload_frame(payload : String, binary : Bool) -> Result[Bytes, String] {
 /// The station's sockets: names resolved by the system, the shell's TLS verified by Web PKI, every step ended at once
 /// by `wake` (the station's stop, or the connect's own).
 pub fn station_wire(wake : Int, secret : (String, String) -> Result[Secret, proto::PolicyError], clock : () -> Int64, reader : (Int64, Int64, String) -> Unit) -> Wire {
-  system_wire(wake, fn(h, ms) { host_native::lookup_all_timeout(h, ms) }, fn(ip, port, sni, ms) { host_native::sock_tls_dial(ip, port, sni, "", wake, ms) }, secret, clock, reader)
+  system_wire(wake, fn(h, ms) { host_native::lookup_all_timeout(h, ms) }, fn(ip, port, sni, ms) { host_native::sock_tls_dial(ip, port, sni, env_ca()?, wake, ms) }, secret, clock, reader)
 }
 
 /// Sockets of the shell: `resolve(host, ms)` a name's addresses, `dial(ip, port, sni, ms)` a TLS socket's handle to a

@@ -216,18 +216,23 @@ fn LinkRoom::is_wake(self : LinkRoom, text : String) -> Bool {
 /// A wake of the room, waiting for its agent as any station notice does. One waiting already is that one: a station
 /// started anew hands it on, and its room rings again.
 fn link_wake(db : sql_db::Db, owner : TurnOwner, room : LinkRoom, text : String, now_ms : Int64) -> Bool {
-  for note in owner.notices.pending.get(room.session).unwrap_or([]) { if note.text == text { return false } }
+  if note_waits(owner, room.session, text) { return false }
   match owner.notices.push(db, room.session, text, now_ms) { Ok(pushed) => pushed; Err(_) => false }
 }
 
 /// The room's wakes not taken yet are let go of, and given back: nothing wakes its agent for a room it is out of, or
 /// one that stands still.
 fn link_unwake(owner : TurnOwner, room : LinkRoom) -> Array[String] {
+  unwake(owner, room.session, fn(text) { room.is_wake(text) })
+}
+
+/// The notices of `session` not taken yet that `is_wake` names, let go of and given back.
+fn unwake(owner : TurnOwner, session : String, is_wake : (String) -> Bool) -> Array[String] {
   let left : Array[InboxNotice] = []
   let dropped : Array[String] = []
-  for note in owner.notices.pending.get(room.session).unwrap_or([]) { if room.is_wake(note.text) { dropped.push(note.text) } else { left.push(note) } }
+  for note in owner.notices.pending.get(session).unwrap_or([]) { if is_wake(note.text) { dropped.push(note.text) } else { left.push(note) } }
   if dropped.length() == 0 { return dropped }
-  if left.length() == 0 { owner.notices.clear(room.session) } else { owner.notices.pending.set(room.session, left) }
+  if left.length() == 0 { owner.notices.clear(session) } else { owner.notices.pending.set(session, left) }
   dropped
 }
 
@@ -363,18 +368,24 @@ fn link_untouched(db : sql_db::Db, owner : TurnOwner, room : LinkRoom) -> Bool {
   match autoarchive_has_pending_delivery(db, k) { Ok(pending) => !pending; Err(_) => false }
 }
 
-/// What a turn of a room's session took in, before it is let go of: a turn that took nothing but the room's own wakes
-/// owes no state.
+/// What a turn of a session took in, before it is let go of: one that took nothing but its room's own wakes, or the
+/// fixed sentences of the plugins bound to it (plugin_chats.pion), owes no state.
 fn link_took(owner : TurnOwner, key : String, turn : String, pending : PendingInput, first : Bool) -> Unit {
-  let room = match owner.link.rooms.get(key) { Some(r) => r; None => return }
+  let room = owner.link.rooms.get(key)
+  let tools = match plugin_tools_of(owner) { Some(t) if t.bound.wakes(key) => Some(t); _ => None }
+  if room.is_none() && tools.is_none() { return }
+  let is_wake = fn(text : String) -> Bool {
+    (match room { Some(r) => r.is_wake(text); None => false }) || (match tools { Some(t) => t.bound.is_wake(key, text); None => false })
+  }
   let mut only = pending.deliveries.length() == 0 && pending.choices.length() == 0 && pending.widgets.length() == 0 && !pending.moved && pending.notices_upto > 0L
   if only {
     for note in owner.notices.pending.get(key).unwrap_or([]) {
-      if note.id <= pending.notices_upto && !room.is_wake(note.text) { only = false }
+      if note.id <= pending.notices_upto && !is_wake(note.text) { only = false }
     }
   }
-  if first { room.wake_turn = if only { turn } else { "" } }
-  else if !only && room.wake_turn == turn { room.wake_turn = "" }
+  let now = fn(had : String) -> String { if first { if only { turn } else { "" } } else if !only && had == turn { "" } else { had } }
+  match room { Some(r) => r.wake_turn = now(r.wake_turn); None => () }
+  match tools { Some(t) => t.bound.set_wake_turn(key, now(t.bound.wake_turn(key))); None => () }
 }
 
 /// Whether a turn that ended with no state owes one. One that only the room woke does not: the chat stands as it did
@@ -382,7 +393,9 @@ fn link_took(owner : TurnOwner, key : String, turn : String, pending : PendingIn
 /// before it, or one stopped or failed, it is done: left with no state, apps would show it as having stopped by itself.
 /// One that ended well and said nothing owed a state, and goes on showing so.
 fn link_turn_owes(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_ms : Int64) -> Bool {
-  match owner.link.rooms.get(key) { Some(r) if r.wake_turn == turn && turn != "" => (); _ => return true }
+  let of_room = match owner.link.rooms.get(key) { Some(r) => r.wake_turn == turn; None => false }
+  let of_plugin = match plugin_tools_of(owner) { Some(t) => t.bound.wake_turn(key) == turn; None => false }
+  if turn == "" || !(of_room || of_plugin) { return true }
   let k = base_codec::json_str(key)
   let id = base_codec::json_str(turn)
   match db.first("SELECT rowid AS r FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared IS NULL", [id, k]) { Ok(Some(_)) => (); _ => return true }

@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "id": "monoid.example.chat-relay",
+  "version": "0.1.0",
+  "name": "A relay room in a chat",
+  "summary": "Joins a member's own chat to a room of a relay: its agent is woken, reads and answers.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "chat": "v1alpha1", "tools": "v1.1" },
+  "wasm": { "file": "plugin.wasm", "sha256": "4b5b583d57cad73be31e05fb7ff6ef60af5f98b8fe62f60449b25674f7eff23a", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "chat": {
+      "wake": {
+        "unread": {
+          "en": "Something new came in this chat's relay room. Read it with relay_read.",
+          "zh": "这个聊天的中继房间里来了新内容，用 relay_read 读。"
+        }
+      }
+    },
+    "tools": [
+      {
+        "name": "relay_read",
+        "description": "Read what came in this chat's relay room since the last read."
+      },
+      {
+        "name": "relay_send",
+        "description": "Say something in this chat's relay room.",
+        "inputSchema": { "type": "object", "required": ["text"], "properties": { "text": { "type": "string" } } }
+      }
+    ]
+  },
+  "capabilities": {
+    "ws": { "outbound": ["wss://relay.example.com/socket"] },
+    "kv": { "scope": "workspace", "maxBytes": 65536 }
+  },
+  "limits": { "maxMemoryPages": 64, "fuelPerCall": 4000000, "maxAsyncSteps": 6, "maxConcurrentOps": 4 }
+}

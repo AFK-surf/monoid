@@ -1,0 +1,225 @@
+// A plugin bound to a member's own chat (`contributes.chat`) as it runs on this station: the driver a connect has
+// (`ConnectDriver`: its thread, sockets, timers, backoff), one for each chat bound, on the station the chat is on.
+//
+// - Its ops are a chat's (`OP_CHAT_*`), and the tools its chat calls run in between them, one at a time, on the chat's
+//   sockets and store: the host names the chat (`ChatSeat`), the plugin never does.
+// - The chat's agent is woken by a sentence of the manifest alone, in the language of the member who bound it: the
+//   plugin says which (`ChatWake`, a key), so not a word it was told from outside is ever said to wake anyone.
+// - What traps here is this chat's to answer for: three within a minute stop this chat until its member starts it
+//   again or the plugin changes, every other chat bound to the plugin running on (a connect's traps count for the whole
+//   plugin). A plugin quarantined for what its other surfaces did runs in no chat either.
+// - It is started again after a backoff where its start failed, a socket did not open or its last one ended by itself.
+//   A start that dials nothing, or sockets it closed itself, are as it wants them.
+
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+
+// (the vault's own answer is far quicker; the calling thread may be gone)
+let SECRET_ASK_MS : Int64 = 10000L
+
+/// The chat a driver runs for.
+pub struct ChatSide {
+  seat : ChatSeat
+  lang : String
+  /// Hands the chat's agent a sentence of the manifest's.
+  say : (String) -> Unit
+  /// Why it is stopped, as it stops: `pause` (it may start again) or `end`.
+  reason : () -> String
+  traps : Array[Int64]
+  /// The fault that stopped this chat ("": none did).
+  pub mut faulted : String
+  // (a socket did not open, or ended by itself, since the op under way began)
+  mut lost : Bool
+  // (the calling session's word on secrets, while one of its tools runs)
+  mut asks : Option[(String, String, String) -> Result[Secret, proto::PolicyError]]
+}
+
+pub fn ChatSide::new(seat : ChatSeat, lang : String, say : (String) -> Unit, reason : () -> String) -> ChatSide {
+  ChatSide::{ seat, lang, say, reason, traps: [], faulted: "", lost: false, asks: None }
+}
+
+/// What a call in a chat whose plugin does not run now is told.
+fn chat_not_running() -> ToolAnswer {
+  said("the plugin is not running in this chat now", true)
+}
+
+fn ChatSide::ran(self : ChatSide, ran : Ran, now : Int64) -> Ran {
+  match ran {
+    Ran::Trapped(why) => {
+      let near : Array[Int64] = []
+      for at in self.traps {
+        if at > now - reg::TRAP_WINDOW_MS {
+          near.push(at)
+        }
+      }
+      near.push(now)
+      self.traps.clear()
+      for at in near {
+        self.traps.push(at)
+      }
+      if near.length() >= reg::QUARANTINE_TRAPS {
+        self.faulted = why
+      }
+    }
+    Ran::Answered(_) => self.traps.clear()
+  }
+  ran
+}
+
+fn ChatSide::woke(self : ChatSide, id : Int64, m : proto::Manifest, key : String) -> proto::AsyncResult {
+  match proto::wake_text(m, key, self.lang) {
+    Some(text) if text != "" => {
+      (self.say)(text)
+      proto::AsyncResult::Ack(id)
+    }
+    _ => proto::AsyncResult::Failed(id, "wake_unknown", "the manifest has no such sentence")
+  }
+}
+
+fn ConnectDriver::lost(self : ConnectDriver) -> Unit {
+  match self.chat {
+    Some(c) => c.lost = true
+    None => ()
+  }
+}
+
+// Whose word on a secret an op goes by: the calling session's in a tool it called, else the driver's own.
+fn ConnectDriver::asking(self : ConnectDriver) -> (String, String, String) -> Result[Secret, proto::PolicyError] {
+  match self.chat {
+    Some(c) =>
+    match c.asks {
+      Some(f) => f
+      None => self.env.secret
+    }
+    None => self.env.secret
+  }
+}
+
+// One op of the chat's own; left with no socket for one that failed it, the chat is started again after the backoff.
+fn ConnectDriver::chat_op(self : ConnectDriver, c : ChatSide, op : Int, req : proto::Json) -> Result[proto::Json, String] {
+  c.lost = false
+  let out = self.op(op, req, CONNECT_OP_MS, cls=proto::OpClass::Chat)
+  if self.conns.length() == 0 && (c.lost || (op == proto::OP_CHAT_START && out is Err(_))) {
+    self.down()
+  }
+  out
+}
+
+fn locale(c : ChatSide) -> (String, proto::Json) {
+  ("locale", proto::js(c.lang))
+}
+
+/// Binds the chat with what its member's app handed over (`input`): what the plugin answers goes back to the app. No
+/// socket or timer it made is kept: it starts next.
+pub fn ConnectDriver::take_up(self : ConnectDriver, input : String) -> Result[proto::Json, String] {
+  let c = match self.chat {
+    Some(c) => c
+    None => return Err("no chat")
+  }
+  let input = proto::parse_json_limited(input, proto::JSON_MAX_NODES)?
+  let out = self.op(proto::OP_CHAT_BIND, proto::obj([("input", input), locale(c)]), CONNECT_OP_MS, cls=proto::OpClass::Chat)
+  self.let_go()
+  out
+}
+
+fn ConnectDriver::start_chat(self : ConnectDriver, c : ChatSide) -> Result[Unit, String] {
+  match self.chat_op(c, proto::OP_CHAT_START, proto::obj([locale(c)])) {
+    Ok(_) => Ok(())
+    Err(e) => {
+      (self.said)("the plugin " + self.id + " did not start in a chat: " + e)
+      Err(e)
+    }
+  }
+}
+
+fn ConnectDriver::chat_frame(self : ConnectDriver, conn : Int64, text : String, binary : Bool) -> Result[Unit, String] {
+  let c = match self.chat {
+    Some(c) => c
+    None => return Err("no chat")
+  }
+  let _ = self.chat_op(c, proto::OP_CHAT_WS_FRAME, proto::obj([("conn", proto::ji(conn)), ("frame", proto::js(text)), ("binary", proto::Json::Bool(binary))]))?
+  if self.restart_at < 0L {
+    self.backoff = BACKOFF_FIRST_MS
+  }
+  Ok(())
+}
+
+fn ConnectDriver::chat_timer(self : ConnectDriver, req : proto::Json) -> Unit {
+  match self.chat {
+    Some(c) => {
+      let _ = self.chat_op(c, proto::OP_CHAT_TIMER, req)
+    }
+    None => ()
+  }
+}
+
+/// A tool of the plugin called from the chat, on its sockets and its store, within what is left of the call's time.
+fn ConnectDriver::chat_tool(self : ConnectDriver, call : ChatCall) -> ToolAnswer {
+  let c = match self.chat {
+    Some(c) if self.started && !self.quarantined => c
+    _ => return chat_not_running()
+  }
+  let left = call.deadline - self.now()
+  if left <= 0L {
+    return said("timeout: the plugin was busy in this chat; try again", true)
+  }
+  let args = match proto::parse_json_limited(call.args, proto::JSON_MAX_NODES) {
+    Ok(j) => j
+    Err(e) => return said("bad_args: " + e, true)
+  }
+  // (its secrets are the calling session's to give, as in any call of a tool: asked of the thread that called)
+  let caller = call.reply
+  c.asks = Some(fn(_id, key, host) {
+    let back : Channel[Result[String, (String, String)]] = Channel::new(1)
+    let _ = caller.send(ChatSaid::Wants(key, host, back))
+    match back.recv_timeout(SECRET_ASK_MS) {
+      Ok(Some(Ok(value))) => Ok(Secret::{ value, active: fn() { true } })
+      Ok(Some(Err((code, why)))) => Err(proto::policy_err(code, why))
+      _ => Err(proto::policy_err("secret_unavailable", "the call is over"))
+    }
+  })
+  let out = self.op(proto::OP_TOOL_CALL, proto::obj([("tool", proto::js(call.tool)), ("args", args)]), left, cls=proto::OpClass::Tool)
+  c.asks = None
+  match out {
+    Ok(j) => said(proto::json_text(j), false)
+    Err(e) => said(e, true)
+  }
+}
+
+/// The plugins of `ws` that may be bound to a chat, from one reckoning, no module read: what each runs as (its module,
+/// manifest and grants: one changed since is started anew), or why it does not run here now.
+pub fn PluginTools::chat_plugins(self : PluginTools, ws : String, policy : reg::SafeModePolicy) -> Result[Map[String, Result[String, String]], String] {
+  let rk = reckon(self.data, ws, policy, tally=Some(self.tally))?
+  let out : Map[String, Result[String, String]] = Map::new()
+  for e in rk.registry.entries {
+    match effective_of(e) {
+      Some(m) if m.contributes.chat.is_some() => {
+        let api = api_refusal(m, "chat")
+        out.set(
+          e.id,
+          if api != "" {
+            Err(api)
+          } else {
+            match rk.usable(e.id) {
+              Ok(_) => Ok(reg::sha256_text(e.wasm_sha256 + "\n" + e.manifest_json + "\n" + e.granted_caps))
+              Err(why) => Err(why)
+            }
+          },
+        )
+      }
+      _ => ()
+    }
+  }
+  Ok(out)
+}
+
+/// Plugin `id` of `ws` as a chat's driver runs it: its effective manifest, its module's hash and the module, read and
+/// checked (`load_entry`).
+pub fn PluginTools::chat_module(self : PluginTools, ws : String, policy : reg::SafeModePolicy, id : String) -> Result[(proto::Manifest, String, Bytes), String] {
+  let rk = reckon(self.data, ws, policy, tally=Some(self.tally))?
+  let (e, wasm) = load_entry(self.data, rk, id)?
+  match effective_of(e) {
+    Some(m) if m.contributes.chat.is_some() && api_refusal(m, "chat") == "" => Ok((m, e.wasm_sha256, wasm))
+    _ => Err(id + " runs in no chat here")
+  }
+}

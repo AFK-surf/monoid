@@ -1,0 +1,553 @@
+// The members' chats plugins are bound to on this station, and the driver running for each (`chat_driver.pion`).
+//
+// The rows are the sessions actor's, in the station's database; this is what is known of them in memory, under one
+// lock: the actor binds, ends and says what a chat woke for, the chats' thread (host_sessions
+// `plugin_chats_run.pion`) starts and stops the drivers as `settle` says, and a tool a chat calls finds its driver here.
+// Nothing here waits for a driver, reads the disk or answers a member while the lock is held.
+//
+// A chat bound twice to one plugin is refused, and each binding has one driver at most: one that is to run as another
+// version of the plugin starts only once the one before truly ended. One stopped by its own faults stays stopped, its
+// member told why, until they start it again or the plugin changes; no other chat's is touched.
+
+import "host_mesh"
+import "host_runtime"
+import "plugin_proto" as proto
+
+/// Chats bound to plugins on one station, all together: each has a thread, and one more for each of its sockets.
+pub let MAX_BOUND_CHATS : Int = 128
+
+pub struct ChatBinding {
+  pub session : String
+  pub plugin : String
+  pub ws : String
+  /// Who bound it, and the language they did it in.
+  pub member : String
+  pub lang : String
+}
+
+/// A member's ask to bind, answered as the plugin took it or not: what their app hands the plugin
+/// (JSON text).
+pub struct ChatAsk {
+  pub input : String
+  pub reply : host_mesh::MemberAsk
+}
+
+/// One driver's run: what it is told through, and the tokens that end it (`stop` lets the plugin say its last, `hard`
+/// ends whatever step it is in).
+pub struct ChatRun {
+  serial : Int
+  sha : String
+  pub inbox : ConnectInbox
+  pub stop : host_runtime::CancelToken
+  pub hard : host_runtime::CancelToken
+  /// Closed once it truly ended.
+  pub ended : Channel[Bool]
+  // (1 once its module was loaded)
+  up : AtomicInt
+}
+
+struct BoundChat {
+  b : ChatBinding
+  // (an ask not yet given to a driver)
+  mut ask : Option[ChatAsk]
+  // (whether its row is kept)
+  mut kept : Bool
+  mut run : Option[ChatRun]
+  mut ending : Bool
+  // (the chat itself goes: every plugin's store of it goes as the last driver ended)
+  mut chat_gone : Bool
+  mut why : String
+  // (what its plugin ran as when its faults stopped it)
+  mut faulted : String
+  // (the sentences its plugin's manifest wakes its agent with, in its member's language)
+  wakes : Array[String]
+}
+
+/// A driver to start: for which binding, and the ask it begins with, where it is being bound.
+pub struct ChatStart {
+  pub b : ChatBinding
+  pub run : ChatRun
+  pub ask : Option[ChatAsk]
+}
+
+/// A binding as its members are told of it: `binding`, `starting`, `running`, or `stopped` and why.
+pub struct ChatStanding {
+  pub b : ChatBinding
+  pub state : String
+  pub why : String
+}
+
+pub struct ChatHub {
+  held : Mutex[Map[String, BoundChat]]
+  // (the turn of each session that only a plugin's sentence woke)
+  turns : Mutex[Map[String, String]]
+  serial : AtomicInt
+  closed : AtomicInt
+}
+
+pub fn ChatHub::new() -> ChatHub {
+  ChatHub::{ held: Mutex::new(Map::new()), turns: Mutex::new(Map::new()), serial: AtomicInt::new(1), closed: AtomicInt::new(0) }
+}
+
+// Woken as what runs in which chat may have changed: a binding, a run's end, or anything that changes which connects
+// run (`connects_changed`). One for the process.
+let CHATS_WAKE : host_mesh::RosterLatch = host_mesh::RosterLatch::new()
+
+pub fn chats_changed() -> Unit {
+  CHATS_WAKE.notify()
+}
+
+/// Waits until told (`chats_changed`), at once where told meanwhile.
+pub fn chats_wait() -> Unit {
+  let _ = CHATS_WAKE.wait()
+}
+
+fn bound_key(session : String, plugin : String) -> String {
+  session + "\n" + plugin
+}
+
+fn bound_chat(b : ChatBinding, ask : Option[ChatAsk], kept : Bool) -> BoundChat {
+  BoundChat::{ b, ask, kept, run: None, ending: false, chat_gone: false, why: "", faulted: "", wakes: [] }
+}
+
+/// The bindings the station's rows name, as it starts.
+pub fn ChatHub::load(self : ChatHub, all : Array[ChatBinding]) -> Unit {
+  self.held.with_lock(fn(held) {
+    for b in all {
+      held.set(bound_key(b.session, b.plugin), bound_chat(b, None, true))
+    }
+  })
+  chats_changed()
+}
+
+/// A member's ask to bind a chat of theirs, answered on `ask.reply` later; or why it is refused now (status, code, words).
+pub fn ChatHub::ask(self : ChatHub, b : ChatBinding, ask : ChatAsk) -> Result[Unit, (Int, String, String)] {
+  let key = bound_key(b.session, b.plugin)
+  let out = self.held.with_lock(fn(held) {
+    let out = if self.closed.load() != 0 {
+      Err((503, "stopping", "the station is stopping; try again shortly"))
+    } else if held.contains(key) {
+      Err((409, "bound", "this chat is connected to that plugin already"))
+    } else if held.length() >= MAX_BOUND_CHATS {
+      Err((503, "busy", "this station runs plugins in as many chats as it can: disconnect one first"))
+    } else {
+      held.set(key, bound_chat(b, Some(ask), false))
+      Ok(())
+    }
+    out
+  })
+  if out is Ok(_) {
+    chats_changed()
+  }
+  out
+}
+
+/// The row of a binding its plugin took is kept. False: it is ending already.
+pub fn ChatHub::keep(self : ChatHub, session : String, plugin : String) -> Bool {
+  self.held.with_lock(fn(held) {
+    match held.get(bound_key(session, plugin)) {
+      Some(x) if !x.ending => {
+        x.kept = true
+        true
+      }
+      _ => false
+    }
+  })
+}
+
+/// Whether `session` is bound to plugin `plugin` of `ws` (one being bound is not yet).
+pub fn ChatHub::is_bound(self : ChatHub, ws : String, plugin : String, session : String) -> Bool {
+  self.held.with_lock(fn(held) {
+    match held.get(bound_key(session, plugin)) {
+      Some(x) => x.kept && !x.ending && x.b.ws == ws
+      None => false
+    }
+  })
+}
+
+/// Whether `name` is a tool of a plugin bound to `session`.
+pub fn ChatHub::is_tool(self : ChatHub, session : String, name : String) -> Bool {
+  if !is_tool_name(name) {
+    return false
+  }
+  self.held.with_lock(fn(held) {
+    let mut any = false
+    for k in held.keys() {
+      match held.get(k) {
+        Some(x) if x.b.session == session && name.starts_with(tool_names_of(x.b.plugin)) => any = true
+        _ => ()
+      }
+    }
+    any
+  })
+}
+
+/// Every binding of workspace `ws`.
+pub fn ChatHub::standing(self : ChatHub, ws : String) -> Array[ChatStanding] {
+  let out : Array[ChatStanding] = []
+  self.held.with_lock(fn(held) {
+    for k in held.keys() {
+      match held.get(k) {
+        Some(x) if x.b.ws == ws && !x.ending => {
+          let state = match x.run {
+            _ if !x.kept => "binding"
+            Some(r) => if r.up.load() == 1 { "running" } else { "starting" }
+            None => "stopped"
+          }
+          out.push(ChatStanding::{ b: x.b, state, why: if state == "stopped" { x.why } else { "" } })
+        }
+        _ => ()
+      }
+    }
+  })
+  out
+}
+
+fn told_stop(run : ChatRun) -> Unit {
+  host_runtime::cancel(run.stop)
+  run.inbox.nudge()
+}
+
+/// What runs brought in line with `runs(ws, plugin)` (what the plugin would run as here now, or why it does not): the
+/// drivers to start, each the only one of its binding; one to run otherwise or not at all is told to stop, and looked
+/// at again as it ends.
+pub fn ChatHub::settle(self : ChatHub, runs : (String, String) -> Result[String, String]) -> Array[ChatStart] {
+  let looked : Array[(String, String, String)] = []
+  self.held.with_lock(fn(held) {
+    for k in held.keys() {
+      match held.get(k) {
+        Some(x) => looked.push((k, x.b.ws, x.b.plugin))
+        None => ()
+      }
+    }
+  })
+  // (the disk read with nothing locked, each plugin once)
+  let said : Map[String, Result[String, String]] = Map::new()
+  for x in looked {
+    let (_, ws, plugin) = x
+    if !said.contains(ws + "\n" + plugin) {
+      said.set(ws + "\n" + plugin, runs(ws, plugin))
+    }
+  }
+  let start : Array[ChatStart] = []
+  let stop : Array[ChatRun] = []
+  let refused : Array[(ChatAsk, String)] = []
+  self.held.with_lock(fn(held) {
+    if self.closed.load() == 0 {
+      for l in looked {
+        let (k, ws, plugin) = l
+        match (held.get(k), said.get(ws + "\n" + plugin)) {
+          (Some(x), Some(may)) if !x.ending =>
+          match (may, x.run) {
+            (Ok(sha), Some(run)) => if run.sha != sha { stop.push(run) }
+            (Ok(sha), None) => if (x.kept || x.ask.is_some()) && x.faulted != sha {
+              let run = ChatRun::{ serial: self.serial.fetch_add(1), sha, inbox: ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1), up: AtomicInt::new(0) }
+              x.run = Some(run)
+              start.push(ChatStart::{ b: x.b, run, ask: x.ask })
+              x.ask = None
+            }
+            (Err(why), run) => {
+              x.why = why
+              match (run, x.ask) {
+                (Some(r), _) => stop.push(r)
+                (None, Some(ask)) => {
+                  refused.push((ask, why))
+                  let _ = held.remove(k)
+                }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+  })
+  for run in stop {
+    told_stop(run)
+  }
+  for r in refused {
+    let (ask, why) = r
+    chat_refused(ask, 409, "plugin", why)
+  }
+  start
+}
+
+fn chat_refused(ask : ChatAsk, status : Int, code : String, words : String) -> Unit {
+  ask.reply.answer(status, "application/json", proto::json_text(proto::obj([("error", proto::js(words)), ("code", proto::js(code))])))
+}
+
+/// Why the driver of `session` is stopped, as its plugin is told: `end` once the binding is over, else `pause`.
+pub fn ChatHub::reason(self : ChatHub, session : String, plugin : String) -> String {
+  let over = self.held.with_lock(fn(held) {
+    match held.get(bound_key(session, plugin)) {
+      Some(x) => x.ending
+      None => true
+    }
+  })
+  if over { "end" } else { "pause" }
+}
+
+/// The binding is over: its driver is told to end, its store going as it has; at once where none runs. False: none such.
+pub fn PluginTools::chat_release(self : PluginTools, session : String, plugin : String) -> Bool {
+  self.chat_over(session, Some(plugin), false)
+}
+
+/// Chat `session` is archived: every plugin bound to it is done there. `gone`: deleted or handed to another station, so
+/// every store of it goes too, once its drivers said their last.
+pub fn PluginTools::chat_left(self : PluginTools, session : String, gone~ : Bool = false) -> Unit {
+  let _ = self.chat_over(session, None, gone)
+  if gone && !self.bound.has_chat(session) {
+    self.chat_gone(session)
+  }
+}
+
+fn ChatHub::has_chat(self : ChatHub, session : String) -> Bool {
+  self.held.with_lock(fn(held) {
+    let mut any = false
+    for k in held.keys() {
+      if k.starts_with(session + "\n") {
+        any = true
+      }
+    }
+    any
+  })
+}
+
+fn PluginTools::chat_over(self : PluginTools, session : String, plugin : Option[String], gone : Bool) -> Bool {
+  let stop : Array[ChatRun] = []
+  let done : Array[ChatBinding] = []
+  let asked : Array[ChatAsk] = []
+  let any = self.bound.held.with_lock(fn(held) {
+    let mut any = false
+    for k in held.keys() {
+      match held.get(k) {
+        Some(x) if x.b.session == session && (plugin.is_none() || plugin == Some(x.b.plugin)) => {
+          any = true
+          x.ending = true
+          x.chat_gone = x.chat_gone || gone
+          match x.ask {
+            Some(a) => asked.push(a)
+            None => ()
+          }
+          match x.run {
+            Some(run) => stop.push(run)
+            None => {
+              done.push(x.b)
+              let _ = held.remove(k)
+            }
+          }
+        }
+        _ => ()
+      }
+    }
+    any
+  })
+  for run in stop {
+    told_stop(run)
+  }
+  for b in done {
+    self.chat_store_gone(b.ws, b.plugin, b.session)
+  }
+  for a in asked {
+    chat_refused(a, 409, "over", "the chat is not open here any more")
+  }
+  any
+}
+
+/// Run `run` of `b` truly ended (`faulted`: the fault of its own that stopped it, else ""). One that was over, or never
+/// bound, goes, with its store.
+pub fn PluginTools::chat_ended(self : PluginTools, b : ChatBinding, run : ChatRun, faulted : String) -> Unit {
+  run.inbox.close()
+  let (over, gone) = self.bound.held.with_lock(fn(held) {
+    let k = bound_key(b.session, b.plugin)
+    match held.get(k) {
+      Some(x) if x.run is Some(r) && r.serial == run.serial => {
+        x.run = None
+        if faulted != "" {
+          x.faulted = run.sha
+          x.why = faulted
+        }
+        if x.ending || !x.kept {
+          let _ = held.remove(k)
+          (true, x.chat_gone)
+        } else {
+          (false, false)
+        }
+      }
+      _ => (false, false)
+    }
+  })
+  if over {
+    self.chat_store_gone(b.ws, b.plugin, b.session)
+    if gone && !self.bound.has_chat(b.session) {
+      self.chat_gone(b.session)
+    }
+  }
+  run.ended.close()
+  chats_changed()
+}
+
+/// Starts a chat its faults stopped again. False: none such.
+pub fn ChatHub::again(self : ChatHub, session : String, plugin : String) -> Bool {
+  let any = self.held.with_lock(fn(held) {
+    match held.get(bound_key(session, plugin)) {
+      Some(x) if !x.ending => {
+        x.faulted = ""
+        true
+      }
+      _ => false
+    }
+  })
+  if any {
+    chats_changed()
+  }
+  any
+}
+
+/// Tool `tool` of plugin `id` called from chat `chat`, run by the chat's driver; the answer waited for on this thread.
+fn ChatHub::call(self : ChatHub, ws : String, id : String, chat : Option[ChatSeat], tool : String, args : String, env : CallEnv) -> ToolAnswer {
+  let session = match chat {
+    Some(c) => c.session
+    None => ""
+  }
+  let run = self.held.with_lock(fn(held) {
+    match held.get(bound_key(session, id)) {
+      Some(x) if x.kept && !x.ending && x.b.ws == ws =>
+      match x.run {
+        Some(r) => Ok(r)
+        None => Err("the plugin " + id + " is stopped in this chat" + (if x.why == "" { "" } else { ": " + x.why }))
+      }
+      _ => Err("this chat is not connected to the plugin " + id)
+    }
+  })
+  match run {
+    Err(why) => said(why, true)
+    Ok(r) => {
+      let reply : Channel[ChatSaid] = Channel::new(2)
+      r.inbox.call(ChatCall::{ tool, args, deadline: (env.clock)() + CALL_DEADLINE_MS, reply })
+      // (the driver answers by the call's deadline, its inbox as it closes; the rest is a driver that is no more)
+      while true {
+        match reply.recv_timeout(CALL_DEADLINE_MS + CONNECT_OP_MS) {
+          Ok(Some(ChatSaid::Done(a))) => return a
+          Ok(Some(ChatSaid::Wants(key, host, back))) => {
+            let _ = back.send(match (env.secret)(id, key, host) {
+              Ok(s) => Ok(s.value)
+              Err(pe) => Err((pe.code, pe.message))
+            })
+          }
+          _ => return chat_not_running()
+        }
+      }
+      chat_not_running()
+    }
+  }
+}
+
+/// The plugin of `b` was loaded for `run`, `m` its effective manifest: from here on it is running, not starting.
+pub fn ChatHub::loaded(self : ChatHub, b : ChatBinding, run : ChatRun, m : proto::Manifest) -> Unit {
+  run.up.store(1)
+  self.held.with_lock(fn(held) {
+    match (held.get(bound_key(b.session, b.plugin)), m.contributes.chat) {
+      (Some(x), Some(c)) => {
+        x.wakes.clear()
+        for w in c.wake {
+          x.wakes.push(w.said(b.lang))
+        }
+      }
+      _ => ()
+    }
+  })
+}
+
+/// Whether plugin `plugin` may wake `session`'s agent with `text`: bound to it now, and a sentence of its manifest.
+pub fn ChatHub::may_wake(self : ChatHub, session : String, plugin : String, text : String) -> Bool {
+  self.held.with_lock(fn(held) {
+    match held.get(bound_key(session, plugin)) {
+      Some(x) => !x.ending && x.wakes.contains(text)
+      None => false
+    }
+  })
+}
+
+/// Whether `text` is a sentence a plugin bound to `session` wakes it with; `plugin`, that one's.
+pub fn ChatHub::is_wake(self : ChatHub, session : String, text : String, plugin~ : String = "") -> Bool {
+  self.held.with_lock(fn(held) {
+    let mut any = false
+    for k in held.keys() {
+      match held.get(k) {
+        Some(x) if x.b.session == session && (plugin == "" || x.b.plugin == plugin) && x.wakes.contains(text) => any = true
+        _ => ()
+      }
+    }
+    any
+  })
+}
+
+/// Whether a plugin that wakes its agent is bound to `session`.
+pub fn ChatHub::wakes(self : ChatHub, session : String) -> Bool {
+  self.held.with_lock(fn(held) {
+    let mut any = false
+    for k in held.keys() {
+      match held.get(k) {
+        Some(x) if x.b.session == session && x.wakes.length() > 0 => any = true
+        _ => ()
+      }
+    }
+    any
+  })
+}
+
+/// The turn of `session` that only its plugins' sentences woke ("": none).
+pub fn ChatHub::wake_turn(self : ChatHub, session : String) -> String {
+  self.turns.with_lock(fn(t) { t.get(session).unwrap_or("") })
+}
+
+pub fn ChatHub::set_wake_turn(self : ChatHub, session : String, turn : String) -> Unit {
+  self.turns.with_lock(fn(t) {
+    if turn == "" {
+      let _ = t.remove(session)
+    } else {
+      t.set(session, turn)
+    }
+  })
+}
+
+/// Every driver told to stop, and none started after: those to wait for (`ChatRun::ended`), and every ask not begun
+/// answered.
+pub fn ChatHub::close(self : ChatHub) -> Array[ChatRun] {
+  let runs : Array[ChatRun] = []
+  let asks : Array[ChatAsk] = []
+  self.held.with_lock(fn(held) {
+    self.closed.store(1)
+    for k in held.keys() {
+      match held.get(k) {
+        Some(x) => {
+          match x.run {
+            Some(r) => runs.push(r)
+            None => ()
+          }
+          match x.ask {
+            Some(a) => asks.push(a)
+            None => ()
+          }
+          x.ask = None
+        }
+        None => ()
+      }
+    }
+  })
+  for r in runs {
+    told_stop(r)
+  }
+  for a in asks {
+    chat_refused(a, 503, "stopping", "the station is stopping; try again shortly")
+  }
+  chats_changed()
+  runs
+}
+
+/// Whether the hub is closed (`close`): the station is stopping.
+pub fn ChatHub::is_closed(self : ChatHub) -> Bool {
+  self.closed.load() != 0
+}

@@ -1,6 +1,6 @@
 // Typed plugin builders: a plugin is a `Plugin` value holding one handler set per surface it
 // contributes (`SchedPlugin`, `UiPlugin`, `ToolPlugin`, `ConnectPlugin`, `HookPlugin`,
-// `CredPlugin`, `SttPlugin`). `Plugin::handle` decodes the request, routes it, and encodes the answer, so a
+// `CredPlugin`, `SttPlugin`, `ChatPlugin`). `Plugin::handle` decodes the request, routes it, and encodes the answer, so a
 // handler sees typed values and returns an `InvokeResult`, never bytes or pointers.
 //
 // Continuations: a handler that returns `Pending(effects, state)` gets `state` back in its
@@ -28,7 +28,8 @@ pub fn Ctx::view(self : Ctx) -> proto::Json {
   proto::jget(self.request, "view").unwrap_or(proto::obj([]))
 }
 
-/// Open WebSocket connections the host holds for this plugin (connect requests carry them).
+/// Open WebSocket connections the host holds for this plugin (a connect's requests carry them, a chat's, and a tool's
+/// where the chat that calls is bound to the plugin).
 pub fn Ctx::ws_conns(self : Ctx) -> Array[Int64] {
   let out : Array[Int64] = []
   for x in proto::jarr(self.request, "wsConns") {
@@ -218,6 +219,43 @@ pub struct SttPlugin {
   pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
 }
 
+/// A plugin bound to a member's own chat (`contributes.chat`). A member binds it to a chat of theirs, and the host runs
+/// it for that chat alone, on the station the chat is on: its own sockets (`Ctx::ws_conns`), timers and store
+/// (`Effects::chat_kv_get`), apart from every other chat's. Its tools, called from that chat, run in between and may send
+/// over its sockets. Nothing it keeps in memory outlives an op: what must last goes in the store.
+pub struct ChatPlugin {
+  /// `(ctx, input, language)`: the chat is bound with what the member's app handed over (`input`, the plugin's own
+  /// format) and the language they use. Run once, on an empty store: an error leaves the chat unbound and nothing kept.
+  /// What it answers goes back to the app.
+  pub bind : (Ctx, proto::Json, String) -> proto::InvokeResult
+  /// `(ctx, language)`: after `bind`, and each time the host takes the chat up again (the station or a new version of
+  /// the plugin started). No socket or timer of before is left. The host starts it again by itself, after a while that
+  /// grows, where a start failed, a socket it dialed did not open, or its last socket ended by itself: never dial
+  /// again from a timer. One that dials nothing, or closed its sockets itself, is left as it is.
+  pub start : (Ctx, String) -> proto::InvokeResult
+  /// `(ctx, reason)`: `pause` (it may start again) or `end` (never here again: the store is let go of after).
+  pub stop : (Ctx, String) -> proto::InvokeResult
+  /// `(ctx, connection, frame, binary)`: a binary frame's bytes in standard base64.
+  pub ws_frame : (Ctx, Int64, String, Bool) -> proto::InvokeResult
+  /// `(ctx, timer id)`.
+  pub timer : (Ctx, Int64) -> proto::InvokeResult
+  pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
+}
+
+fn run_chat(h : ChatPlugin, op : Int, ctx : Ctx, req : proto::Json) -> proto::InvokeResult {
+  if op == proto::OP_CHAT_BIND {
+    (h.bind)(ctx, proto::jget(req, "input").unwrap_or(proto::Json::Null), proto::jstr_or(req, "locale", ""))
+  } else if op == proto::OP_CHAT_START {
+    (h.start)(ctx, proto::jstr_or(req, "locale", ""))
+  } else if op == proto::OP_CHAT_STOP {
+    (h.stop)(ctx, proto::jstr_or(req, "reason", "pause"))
+  } else if op == proto::OP_CHAT_WS_FRAME {
+    (h.ws_frame)(ctx, proto::jint_or(req, "conn", 0L), proto::jstr_or(req, "frame", ""), proto::jbool(req, "binary").unwrap_or(false))
+  } else {
+    (h.timer)(ctx, proto::jint_or(req, "timer", 0L))
+  }
+}
+
 /// A speech-to-text op's answer: the session's state for the host to keep and hand back with its next op.
 pub fn stt_done(state : String) -> proto::InvokeResult {
   proto::InvokeResult::Done(proto::obj([("state", proto::js(state))]))
@@ -273,6 +311,7 @@ pub struct Plugin {
   pub hook : Option[HookPlugin]
   pub cred : Option[CredPlugin]
   pub stt : Option[SttPlugin]
+  pub chat : Option[ChatPlugin]
   /// Whether its view reads the long lists of its state as text (`with_lists_as_text`).
   pub lists_as_text : Bool
   /// Runs on `monoid_plugin_init` with the public configuration; its `Done` data is answered.
@@ -280,7 +319,7 @@ pub struct Plugin {
 }
 
 pub fn Plugin::new() -> Plugin {
-  Plugin::{ sched: None, ui: None, tool: None, connect: None, hook: None, cred: None, stt: None, lists_as_text: false, init: None }
+  Plugin::{ sched: None, ui: None, tool: None, connect: None, hook: None, cred: None, stt: None, chat: None, lists_as_text: false, init: None }
 }
 
 pub fn Plugin::with_sched(self : Plugin, h : SchedPlugin) -> Plugin {
@@ -316,6 +355,10 @@ pub fn Plugin::with_cred(self : Plugin, h : CredPlugin) -> Plugin {
 
 pub fn Plugin::with_stt(self : Plugin, h : SttPlugin) -> Plugin {
   Plugin::{ ..self, stt: Some(h) }
+}
+
+pub fn Plugin::with_chat(self : Plugin, h : ChatPlugin) -> Plugin {
+  Plugin::{ ..self, chat: Some(h) }
 }
 
 pub fn Plugin::with_init(self : Plugin, f : (proto::Json) -> proto::InvokeResult) -> Plugin {
@@ -510,6 +553,11 @@ fn resume(p : Plugin, ctx : Ctx, req : proto::Json) -> proto::InvokeResult {
       Some(h) => tag_state("stt", (h.resume)(ctx, inner, results))
       None => err("bad_state", "no stt surface")
     }
+  } else if tag == "chat" {
+    match p.chat {
+      Some(h) => tag_state("chat", (h.resume)(ctx, inner, results))
+      None => err("bad_state", "no chat surface")
+    }
   } else {
     err("bad_state", "unknown surface `" + tag + "`")
   }
@@ -581,6 +629,11 @@ pub fn Plugin::dispatch(self : Plugin, op : Int, req : proto::Json) -> proto::In
     proto::OpClass::Stt =>
     match self.stt {
       Some(h) => tag_state("stt", run_stt(h, op, ctx, req))
+      None => unsupported(op)
+    }
+    proto::OpClass::Chat =>
+    match self.chat {
+      Some(h) => tag_state("chat", run_chat(h, op, ctx, req))
       None => unsupported(op)
     }
     proto::OpClass::Unknown => unsupported(op)

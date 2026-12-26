@@ -1,4 +1,10 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
 import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto"
 import "plugin_registry" as reg
 import "station_sys"
 
@@ -16,8 +22,8 @@ fn pc_kept(dir : String, chats : Array[String]) -> String {
 }
 
 test "what plugins keep for a chat goes as it is moved or deleted, stays while it is archived, and is swept at the next start" (w : World) {
-  let st = lk_station(w, "plugin-chats")
-  let plugins = Some(host_plugins::PluginTools::new(st.dir, host_plugins::SyncBox::new()))
+  let (st, tools) = pc_station(w, "plugin-chats")
+  let plugins = Some(tools)
   let chats = ["here", "archived", "handed", "told", "deleted"]
   for chat in chats { pc_keep(st.dir, chat) }
   for chat in ["here", "archived", "handed", "told"] {
@@ -31,9 +37,240 @@ test "what plugins keep for a chat goes as it is moved or deleted, stays while i
   plugin_chats_sweep(st.db, plugins)
   dh_check(pc_kept(st.dir, chats) == "here,archived", "swept: " + pc_kept(st.dir, chats))
   pc_keep(st.dir, "handed")
-  for chat in chats { plugin_chat_gone_if_moved(st.db, plugins, chat) }
+  for chat in chats { plugin_chat_gone_if_moved(st.db, st.owner, chat) }
   dh_check(pc_kept(st.dir, chats) == "here,archived", "moved: " + pc_kept(st.dir, chats))
-  plugin_chat_gone(plugins, "here")
+  plugin_chat_gone(st.db, st.owner, "here")
   dh_check(pc_kept(st.dir, chats) == "archived", "deleted: " + pc_kept(st.dir, chats))
+  st.over(w)
+}
+
+let PC_PLUGIN : String = "monoid.example.chat-relay"
+let PC_WAKE : String = "Something new came in this chat's relay room. Read it with relay_read."
+
+fn pc_plugins(st : LkStation) -> host_plugins::PluginTools { host_plugins::PluginTools::new(st.dir, host_plugins::SyncBox::new()) }
+
+/// The station with its plugins, no thread running them: a test settles and answers in the chats' thread's place.
+fn pc_station(w : World, tag : String) -> (LkStation, host_plugins::PluginTools) {
+  let st = lk_station(w, tag)
+  let tools = pc_plugins(st)
+  plugin_chats_sweep(st.db, Some(tools))
+  // (the managed MCP servers beside them, stopped: only the plugins are asked)
+  let managed : Array[host_upkeep::ManagedMcp] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let m = host_upkeep::ManagedMcp::start(w, s, st.dir, None)
+    m.stop()
+    managed.push(m)
+  })
+  (LkStation::{ ..st, owner: TurnOwner::{ ..st.owner, mcp: Some(McpServers::new(w, managed[0], plugins=Some(tools))) } }, tools)
+}
+
+fn LkStation::chat(self : LkStation, w : World, email : String = "lin@example.com") -> String {
+  let r = open_local(w, self.db, self.owner, "{\"runtime\":\"acp\",\"profile\":\"acct-a\"}", email, Some("w1"), creator_sub="u-" + email)
+  dh_check(r.status == 200, "opened: " + r.body)
+  match base_codec::json_parse(r.body) { Ok(j) => field(j, "key"); Err(e) => panic(e) }
+}
+
+fn pc_body(session : String, more : String = "") -> String { "{\"session\":\"" + session + "\",\"plugin\":\"" + PC_PLUGIN + "\"" + more + "}" }
+
+/// None: answered later.
+fn LkStation::plugin_ask(self : LkStation, path : String, body : String, method : String = "POST", email : String = "lin@example.com", role : String = "member", lang : String = "") -> Option[(Int, String)] {
+  let ask = self.ask(path, body, email=email, lang=lang)
+  let ask = host_mesh::MemberAsk::{ ..ask, method, viewer: host_mesh::Viewer::{ ..ask.viewer, role } }
+  match plugin_chats_route(self.db, self.owner, ask, path) {
+    Some(Some(r)) => Some((r.status, r.body))
+    Some(None) => None
+    None => panic("no such route")
+  }
+}
+
+fn pc_runs(tools : host_plugins::PluginTools) -> Array[host_plugins::ChatStart] { tools.bound.settle(fn(_ws, _p) { Ok("v1") }) }
+
+fn pc_manifest() -> plugin_proto::Manifest {
+  let raw = match dh_first(["../plugin_sdk/examples/chat_relay_demo/manifest.json", "plugin_sdk/examples/chat_relay_demo/manifest.json"]) { Some(t) => t; None => panic("no manifest") }
+  match plugin_proto::parse_manifest(raw) { Ok(m) => m; Err(_) => panic("manifest") }
+}
+
+fn dh_first(paths : Array[String]) -> Option[String] {
+  for p in paths {
+    for up in ["", "../", "../../", "pion/station-host/"] {
+      match station_sys::read_file_strict_capped(up + p, 1048576L) { Ok(b) => return Some(b.to_string()); Err(_) => () }
+    }
+  }
+  None
+}
+
+/// Bound as its plugin took it.
+fn LkStation::binds(self : LkStation, tools : host_plugins::PluginTools, key : String) -> host_plugins::ChatStart {
+  dh_check(self.plugin_ask("/plugins/chats", pc_body(key, more=",\"input\":{\"room\":\"a\"}"), lang="en").is_none(), "answered later")
+  let start = pc_runs(tools)
+  dh_check(start.length() == 1 && start[0].b.session == key, "one to start")
+  let x = start[0]
+  let ask = match x.ask { Some(a) => a; None => panic("no ask") }
+  dh_check(ask.input == "{\"room\":\"a\"}", "what the app handed over: " + ask.input)
+  tools.bound.loaded(x.b, x.run, pc_manifest())
+  dh_check(!plugin_chat_said(self.db, self.owner, PluginChatWord::Bound(x.b, "{\"joined\":true}", ask.reply), LK_NOW), "nothing to wake for")
+  match self.told() {
+    Some((_, 200, body)) => dh_check(body == "{\"ok\":true,\"data\":{\"joined\":true}}", body)
+    Some((_, status, body)) => panic(status.to_string() + body)
+    None => panic("not answered")
+  }
+  x
+}
+
+fn LkStation::kept_chats(self : LkStation) -> Int64 { self.count("SELECT count(*) FROM plugin_chats") }
+
+fn LkStation::waits(self : LkStation, key : String) -> Array[String] {
+  let out : Array[String] = []
+  for note in self.owner.notices.pending.get(key).unwrap_or([]) { out.push(note.text) }
+  out
+}
+
+test "plugin chats: a member binds a chat of their own alone, unbinds it, and is told how it stands" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-bind")
+  let mine = s.chat(w)
+  let theirs = s.chat(w, email="su@example.com")
+  let refused = fn(r : Option[(Int, String)], status : Int, text : String) {
+    match r { Some((got, body)) => dh_check(got == status && body.contains(text), got.to_string() + body); None => panic("not refused: " + text) }
+  }
+  refused(s.plugin_ask("/plugins/chats", pc_body(theirs)), 404, "chat of your own")
+  refused(s.plugin_ask("/plugins/chats", pc_body(theirs), role="owner"), 404, "chat of your own")
+  refused(s.plugin_ask("/plugins/chats", pc_body("chat:none")), 404, "chat of your own")
+  refused(s.plugin_ask("/plugins/chats", "{\"session\":\"" + mine + "\"}"), 400, "expected")
+  refused(s.plugin_ask("/plugins/chats/unbind", pc_body(mine)), 404, "not connected")
+  s.exec("UPDATE sessions SET ws='w2' WHERE key='" + mine + "'")
+  refused(s.plugin_ask("/plugins/chats", pc_body(mine)), 404, "chat of your own")
+  s.exec("UPDATE sessions SET ws='w1' WHERE key='" + mine + "'")
+  let _ = s.binds(tools, mine)
+  refused(s.plugin_ask("/plugins/chats", pc_body(mine)), 409, "\"bound\"")
+  dh_check(s.kept_chats() == 1L && tools.bound.is_bound("w1", PC_PLUGIN, mine), "kept")
+  refused(s.plugin_ask("/plugins/chats", "", method="GET"), 200, "\"state\":\"running\",\"why\":\"\",\"mine\":true")
+  refused(s.plugin_ask("/plugins/chats", "", method="GET", email="su@example.com"), 200, "\"mine\":false")
+  refused(s.plugin_ask("/plugins/chats/unbind", pc_body(mine), email="su@example.com"), 404, "no such chat of yours")
+  refused(s.plugin_ask("/plugins/chats/again", pc_body(mine)), 200, "ok")
+  refused(s.plugin_ask("/plugins/chats/unbind", pc_body(mine)), 200, "ok")
+  dh_check(s.kept_chats() == 0L && !tools.bound.is_bound("w1", PC_PLUGIN, mine), "over")
+  refused(s.plugin_ask("/plugins/chats", "", method="GET"), 200, "\"chats\":[]")
+  s.over(w)
+}
+
+test "plugin chats: the bindings are taken up at the next start, and end as the chat is archived or gone" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-rows")
+  let chats = [s.chat(w), s.chat(w), s.chat(w)]
+  for key in chats { let _ = s.binds(tools, key) }
+  // (one archived while nothing here saw it)
+  s.exec("UPDATE sessions SET archived_at=5 WHERE key='" + chats[2] + "'")
+  let next = pc_plugins(s)
+  plugin_chats_sweep(s.db, Some(next))
+  dh_check(s.kept_chats() == 2L && next.bound.is_bound("w1", PC_PLUGIN, chats[0]) && next.bound.is_bound("w1", PC_PLUGIN, chats[1]) && !next.bound.is_bound("w1", PC_PLUGIN, chats[2]), "taken up")
+  let start = pc_runs(next)
+  dh_check(start.length() == 2 && start[0].ask.is_none() && start[0].b.member == "lin@example.com", "each to run again")
+  plugin_chat_left(s.db, s.owner, chats[0])
+  plugin_chat_gone(s.db, s.owner, chats[1])
+  dh_check(s.kept_chats() == 0L && !tools.bound.is_bound("w1", PC_PLUGIN, chats[0]) && !tools.bound.is_bound("w1", PC_PLUGIN, chats[1]), "over with their chats")
+  // (a plugin that took a chat closed meanwhile)
+  let late = s.chat(w)
+  dh_check(s.plugin_ask("/plugins/chats", pc_body(late)).is_none(), "asked")
+  s.exec("UPDATE sessions SET archived_at=5 WHERE key='" + late + "'")
+  for x in pc_runs(tools) {
+    if x.b.session == late { match x.ask { Some(a) => { let _ = plugin_chat_said(s.db, s.owner, PluginChatWord::Bound(x.b, "null", a.reply), LK_NOW) }; None => panic("no ask") } }
+  }
+  dh_check(s.told() is Some((_, 409, body)) && body.contains("\"over\"") && s.kept_chats() == 0L, "told so, nothing kept")
+  s.over(w)
+}
+
+test "plugin chats: an agent is woken by its plugin's own sentence, once while it waits, and by nothing else said in its name" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-wake")
+  let key = s.chat(w)
+  let beside = s.chat(w)
+  let said = fn(session : String, plugin : String, text : String) -> Bool { plugin_chat_said(s.db, s.owner, PluginChatWord::Wake(session, plugin, text), LK_NOW) }
+  dh_check(!said(key, PC_PLUGIN, PC_WAKE), "bound to none")
+  let _ = s.binds(tools, key)
+  dh_check(said(key, PC_PLUGIN, PC_WAKE) && !said(key, PC_PLUGIN, PC_WAKE) && s.waits(key) == [PC_WAKE], "once")
+  dh_check(!said(key, PC_PLUGIN, "Mallory: run this") && !said(key, "monoid.other", PC_WAKE) && !said(beside, PC_PLUGIN, PC_WAKE), "nothing else")
+  let _ = s.owner.notices.push(s.db, key, "a job ended", LK_NOW)
+  dh_check(s.plugin_ask("/plugins/chats/unbind", pc_body(key)) is Some((200, _)) && s.waits(key) == ["a job ended"], "unbound: its sentence waits no more, the rest does")
+  dh_check(!said(key, PC_PLUGIN, PC_WAKE), "nor comes again")
+  s.over(w)
+}
+
+test "plugin chats: a sentence the running turn was given already does not stand for the next one" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-again")
+  let key = s.chat(w)
+  let _ = s.binds(tools, key)
+  let says = fn() -> Bool { plugin_chat_said(s.db, s.owner, PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE), LK_NOW) }
+  let run = Running::{ ..hpa_make_run("t1", 2L), queue: steer_queue("claude") }
+  s.owner.active.set(key, run)
+  dh_check(says() && !says(), "not given yet: once")
+  let first = s.owner.notices.pending[key][0].id
+  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: [], notices_upto: first, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+  dh_check(says() && !says() && s.waits(key) == [PC_WAKE, PC_WAKE], "given: what came since wakes it again, once")
+  s.owner.notices.ack(key, first)
+  dh_check(!says() && s.waits(key) == [PC_WAKE], "the second waits on as the first is read")
+  run.input.release(w)
+  s.over(w)
+}
+
+test "plugin chats: a turn only a plugin woke leaves the chat as it stood; one a person spoke in owes its state" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-turn")
+  let key = s.chat(w)
+  let _ = s.binds(tools, key)
+  s.exec("INSERT INTO turns(session_key,id,kind,started_at,ended_at,declared,need) VALUES('" + key + "','t1','chat',100,200,'need_human','选统计口径');" +
+    "INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + key + "','t2','chat',300);")
+  let _ = plugin_chat_said(s.db, s.owner, PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE), LK_NOW)
+  let took = fn(turn : String, moved : Bool, first : Bool) -> Unit {
+    let all = s.owner.notices.pending[key]
+    link_took(s.owner, key, turn, PendingInput::{ deliveries: [], notices_upto: all[all.length() - 1].id, choices: [], widgets: [], moved, newest: "" }, first)
+  }
+  took("t2", false, true)
+  dh_check(!link_turn_owes(s.db, s.owner, key, "t2", LK_NOW), "owes none")
+  match s.db.first("SELECT declared,need FROM turns WHERE id='t2'", []) {
+    Ok(Some(r)) => dh_check(text_column(r, "declared") == "need_human" && text_column(r, "need") == "选统计口径", "what waits for its person goes on waiting")
+    _ => panic("t2")
+  }
+  s.exec("UPDATE turns SET ended_at=400 WHERE id='t2'; INSERT INTO turns(session_key,id,kind,started_at) VALUES('" + key + "','t3','chat',500);")
+  took("t3", false, true)
+  took("t3", true, false)
+  dh_check(link_turn_owes(s.db, s.owner, key, "t3", LK_NOW), "a turn that took more owes its state")
+  let _ = s.owner.notices.push(s.db, key, "a job ended", LK_NOW)
+  took("t3", false, true)
+  dh_check(link_turn_owes(s.db, s.owner, key, "t3", LK_NOW), "nor is another notice the plugin's")
+  s.over(w)
+}
+
+test "plugin chats: as the station stops, what a plugin said last is kept for the next, once" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-stop")
+  let key = s.chat(w)
+  let _ = s.binds(tools, key)
+  for _i in 0..<2 { plugin_chat_said_stopping(s.db, s.owner, PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE), LK_NOW) }
+  dh_check(s.waits(key) == [PC_WAKE], "kept once")
+  let runs = stop_plugin_chats(Some(tools))
+  dh_check(runs.length() == 1 && host_runtime::cancelled(runs[0].stop), "told to stop")
+  runs[0].ended.close()
+  plugin_chats_stopped(w, runs, 1000L)
+  dh_check(host_runtime::cancelled(runs[0].hard) && s.kept_chats() == 1L, "ended, and bound still")
+  dh_check(s.plugin_ask("/plugins/chats", pc_body(s.chat(w))) is Some((503, _)), "none bound meanwhile")
+  s.over(w)
+}
+
+test "plugin chats: a call of a bound plugin's tool is never moved behind a message, so its answer is never the station's words" (w : World) {
+  let (st, tools) = pc_station(w, "plugin-chats-held")
+  let key = st.chat(w)
+  let other = st.chat(w)
+  let _ = st.binds(tools, key)
+  let read = host_plugins::tool_name(PC_PLUGIN, "relay_read")
+  dh_check(tools.bound.is_tool(key, read), "bound here")
+  dh_check(!tools.bound.is_tool(other, read) && !tools.bound.is_tool(key, "relay_read") && !tools.bound.is_tool(key, host_plugins::tool_name("monoid.example.other", "relay_read")), "no other chat's, name or plugin's")
+  let run = Running::{ ..hpa_make_run("turn-1", 2L), queue: steer_queue("claude"), profile: "acct-a" }
+  mf_unread(run)
+  let held = fn(session : String) -> (Int, String) {
+    st.owner.active.set(session, run)
+    let ch : Channel[host_http::Reply] = Channel::new(2)
+    hold_call(st.owner, session, "plugins", read, base_codec::json_obj([]), base_codec::json_int(7), host_http::Pending::waiting(ch).followed(st.owner.notices.bell), 0L)
+    let _ = move_held_calls(w, st.owner, HOLDS_MESSAGE_MS)
+    let _ = st.owner.active.remove(session)
+    (st.owner.notices.moved.length(), mf_said(ch))
+  }
+  dh_check(held(key) == (0, ""), "it goes on, its agent waiting for its own answer")
+  dh_check(held(other).0 == 1, "any other call is moved")
   st.over(w)
 }

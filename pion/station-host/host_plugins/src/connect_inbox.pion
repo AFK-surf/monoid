@@ -1,0 +1,156 @@
+// What a plugin's driver (`connect_driver.pion`) is told from other threads: its sockets' messages and ends, a member's
+// posts, a card's answer, a tool called from the chat it is bound to, a stop.
+
+import "host_mesh"
+
+let INBOX_MOST : Int = 256
+
+pub enum InboxItem {
+  // (a socket's message: its words, or a binary one's bytes in standard base64 and `true`)
+  Frame(Int64, String, Bool)
+  Dropped(Int64, String)
+  // (channel, text, card JSON or "", the answer)
+  Post(String, String, String, Channel[Result[String, String]])
+  // (a card answered in a chat: its thread's channel, the card JSON, the choice)
+  Card(String, String, String)
+  // (a tool called from the chat the plugin is bound to)
+  Tool(ChatCall)
+}
+
+/// A plugin's tool called from a chat it is bound to: run between the chat's other ops, on its sockets and store.
+pub struct ChatCall {
+  tool : String
+  // (JSON text, checked)
+  args : String
+  // (by the driver's clock: past it nothing is run)
+  deadline : Int64
+  reply : Channel[ChatSaid]
+}
+
+/// What the thread that called is told while its call runs: its answer, or a secret its plugin wants (`key` for `host`),
+/// which only the calling session's word gives, on that thread.
+enum ChatSaid {
+  Done(ToolAnswer)
+  Wants(String, String, Channel[Result[String, (String, String)]])
+}
+
+/// What a driver is told from other threads, under one lock, waking it once.
+pub struct ConnectInbox {
+  items : Mutex[Array[InboxItem]]
+  wake : host_mesh::RosterLatch
+  // (told as room was made: a chat's socket whose message found none waits for it)
+  room : host_mesh::RosterLatch
+  closed : AtomicInt
+}
+
+pub fn ConnectInbox::new() -> ConnectInbox {
+  ConnectInbox::{ items: Mutex::new([]), wake: host_mesh::RosterLatch::new(), room: host_mesh::RosterLatch::new(), closed: AtomicInt::new(0) }
+}
+
+fn ConnectInbox::put(self : ConnectInbox, it : InboxItem) -> Bool {
+  let ok = self.items.with_lock(fn(q) {
+    let ok = self.closed.load() == 0 && q.length() < INBOX_MOST
+    if ok {
+      q.push(it)
+    }
+    ok
+  })
+  if ok {
+    self.wake.notify()
+  }
+  ok
+}
+
+pub fn ConnectInbox::frame(self : ConnectInbox, conn : Int64, text : String) -> Unit {
+  let _ = self.put(InboxItem::Frame(conn, text, false))
+}
+
+/// Where a chat's sockets hand what they read, binary messages too. None is lost: with no room the reader waits, and
+/// so does the server it reads from.
+pub fn ConnectInbox::sink(self : ConnectInbox) -> LinkSink {
+  LinkSink::{
+    frame: fn(conn, text, binary) {
+      while !self.put(InboxItem::Frame(conn, text, binary)) {
+        if self.closed.load() != 0 || !self.room.wait() {
+          return
+        }
+      }
+      // (another socket's reader may wait too)
+      self.room.notify()
+    },
+    dropped: fn(conn, why) { self.dropped(conn, why) },
+  }
+}
+
+/// A tool's call from the chat; refused at once where the inbox takes none.
+fn ConnectInbox::call(self : ConnectInbox, c : ChatCall) -> Unit {
+  if !self.put(InboxItem::Tool(c)) {
+    let _ = c.reply.send(ChatSaid::Done(chat_not_running()))
+  }
+}
+
+pub fn ConnectInbox::dropped(self : ConnectInbox, conn : Int64, why : String) -> Unit {
+  // (an end is never lost to a full inbox: the socket would stay held)
+  self.items.with_lock(fn(q) {
+    if self.closed.load() == 0 {
+      q.push(InboxItem::Dropped(conn, why))
+    }
+  })
+  self.wake.notify()
+}
+
+/// A member's message to send out on `channel`; the answer comes on `reply` (an error at once where none is taken).
+pub fn ConnectInbox::post(self : ConnectInbox, channel : String, text : String, card : String, reply : Channel[Result[String, String]]) -> Unit {
+  if !self.put(InboxItem::Post(channel, text, card, reply)) {
+    let _ = reply.send(Err("the plugin's connect is not running here"))
+  }
+}
+
+pub fn ConnectInbox::card(self : ConnectInbox, channel : String, card : String, choice : String) -> Bool {
+  self.put(InboxItem::Card(channel, card, choice))
+}
+
+/// Wakes the driver (a stop asked for).
+pub fn ConnectInbox::nudge(self : ConnectInbox) -> Unit {
+  self.wake.notify()
+}
+
+/// Waits `ms`, or less where something came or the inbox is closed.
+pub fn ConnectInbox::rest(self : ConnectInbox, ms : Int64) -> Unit {
+  // timer: a failure's backoff
+  let _ = self.wake.wait_timeout(ms)
+}
+
+/// Closes the inbox: what still waits in it is answered as not taken.
+pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
+  let left : Array[InboxItem] = []
+  self.items.with_lock(fn(q) {
+    self.closed.store(1)
+    for item in q { left.push(item) }
+    q.clear()
+  })
+  for it in left {
+    match it {
+      InboxItem::Post(_, _, _, reply) => {
+        let _ = reply.send(Err("the plugin's connect stopped"))
+      }
+      InboxItem::Tool(c) => {
+        let _ = c.reply.send(ChatSaid::Done(chat_not_running()))
+      }
+      _ => ()
+    }
+  }
+  self.wake.close()
+  self.room.close()
+}
+
+/// What waits in the inbox, taken out.
+pub fn ConnectInbox::waiting(self : ConnectInbox) -> Array[InboxItem] {
+  let out : Array[InboxItem] = []
+  self.items.with_lock(fn(q) {
+    for item in q { out.push(item) }
+    q.clear()
+  })
+  self.room.notify()
+  out
+}

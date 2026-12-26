@@ -402,6 +402,7 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
      ALL_WORK_KEYS),
     (("pion/plugin_sdk/examples/connect_echo_demo/manifest.json",
       "pion/plugin_sdk/examples/hook_audit/manifest.json",
+      "pion/plugin_sdk/examples/chat_relay_demo/manifest.json",
       "pion/plugin_sdk/examples/chat_store_demo/manifest.json",
       "pion/plugin_sdk/examples/kv_counter/manifest.json",
       "pion/plugin_sdk/examples/provider_cred_demo/manifest.json",

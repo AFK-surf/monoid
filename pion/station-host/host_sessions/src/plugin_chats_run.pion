@@ -1,0 +1,152 @@
+// The plugins bound to members' chats on this station (host_plugins `chat_hub.pion`), run: a driver thread each, on the
+// station its chat is on, started and stopped as this thread settles them with what is bound and what may run here now
+// (told by `chats_changed`, never on a timer). A plugin's upgrade starts its chats anew one by one, each once the
+// driver before truly ended.
+//
+// A driver is one chat's alone: its sockets, timers, store and faults. What it has for the sessions actor (the chat was
+// bound, its agent is to be woken) comes as a `Request`, and nothing here reads or writes the station's database. What
+// wakes an agent is a sentence of the manifest as approved, never a word that came in over a socket.
+
+import "host_http"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "host_vault"
+import "plugin_proto"
+
+/// What a chat's driver has for the sessions actor.
+enum PluginChatWord {
+  /// Its plugin took the binding, saying this (JSON text) to the app that asked: the row is to be kept.
+  Bound(host_plugins::ChatBinding, String, host_mesh::MemberAsk)
+  /// Its session's agent is to be woken by plugin `.1` with this sentence.
+  Wake(String, String, String)
+}
+
+/// Runs the chats' plugins until the station stops (`stop_plugin_chats`).
+fn serve_plugin_chats(w : World, tools : host_plugins::PluginTools, box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor]) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    while !tools.bound.is_closed() {
+      // (each workspace's plugins reckoned once a look)
+      let known : Map[String, Result[Map[String, Result[String, String]], String]] = Map::new()
+      let start = tools.bound.settle(fn(ws, plugin) {
+        if !known.contains(ws) {
+          known.set(ws, match tools.policy(w, ws) {
+            Some(policy) => tools.chat_plugins(ws, policy)
+            None => Err("this station is not in the workspace now")
+          })
+        }
+        match known.get(ws) {
+          Some(Ok(here)) => here.get(plugin).unwrap_or(Err("the plugin is not installed in the workspace"))
+          Some(Err(why)) => Err(why)
+          None => Err("")
+        }
+      })
+      for one in start {
+        let x = one
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("plugin_chat", fn() -> Unit { run_plugin_chat(w, tools, x, box, vault) }) })
+      }
+      host_plugins::chats_wait()
+    }
+  })
+}
+
+// One chat's driver, on this thread until it is stopped; each of its sockets read on a thread of its own.
+fn run_plugin_chat(w : World, tools : host_plugins::PluginTools, x : host_plugins::ChatStart, box : host_runtime::Mailbox[Request], vault : Option[host_vault::VaultDoor]) -> Unit {
+  let b = x.b
+  let run = x.run
+  let load = fn() {
+    match tools.policy(w, b.ws) {
+      Some(policy) => tools.chat_module(b.ws, policy, b.plugin)
+      None => Err("this station is not in the workspace now")
+    }
+  }
+  let mut loaded = load()
+  let mut backoff = host_plugins::BACKOFF_FIRST_MS
+  // (a module not here yet, or not read: tried again, but where a member waits for the answer)
+  while x.ask.is_none() && loaded is Err(_) && !host_runtime::cancelled(run.stop) {
+    if backoff == host_plugins::BACKOFF_FIRST_MS { if let Err(e) = loaded { io_eprintln(w, "plugins: " + b.plugin + " does not run in its chats here: " + e) } }
+    run.inbox.rest(backoff)
+    backoff = if backoff * 2L > host_plugins::BACKOFF_MOST_MS { host_plugins::BACKOFF_MOST_MS } else { backoff * 2L }
+    loaded = load()
+  }
+  let (m, sha, wasm) = match loaded {
+    Ok(l) => l
+    Err(e) => {
+      plugin_chat_refused(x.ask, "plugin", e)
+      tools.chat_ended(b, run, "")
+      return
+    }
+  }
+  tools.bound.loaded(b, run, m)
+  let wake_fd = host_runtime::subscribe(run.hard)
+  let side = host_plugins::ChatSide::new(tools.chat_seat(b.session), b.lang, fn(text) {
+    if box.send(Request::PluginChatSaid(PluginChatWord::Wake(b.session, b.plugin, text))) { wake() }
+  }, fn() { tools.bound.reason(b.session, b.plugin) })
+  scope(w, fn(ls : Scope) -> Unit {
+    let sink = run.inbox
+    let (wire, env) = plugin_driver_ways(w, tools, b.ws, b.plugin, vault, run.hard, wake_fd, fn() { !host_runtime::cancelled(run.stop) }, fn(conn : Int64, h : Int64, first : String) -> Unit {
+      spawn(ls, fn() -> Unit { host_plugins::read_link_into(sink.sink(), conn, h, wake_fd, first) })
+    })
+    let d = host_plugins::ConnectDriver::new(tools, b.ws, b.plugin, m, sha, wasm, wire, env, fn(_m) { () }, chat=Some(side))
+    d.said = fn(words) { io_eprintln(w, "plugins: " + words) }
+    let taken = match x.ask {
+      None => true
+      Some(ask) => {
+        // (what an earlier binding, cut short, may have left)
+        tools.chat_store_gone(b.ws, b.plugin, b.session)
+        match d.take_up(ask.input) {
+          Ok(data) => {
+            let ok = box.send(Request::PluginChatSaid(PluginChatWord::Bound(b, plugin_proto::json_text(data), ask.reply)))
+            if ok { wake() } else { ask.reply.answer(503, "application/json", "{\"error\":\"the station is stopping; try again shortly\",\"code\":\"stopping\"}") }
+            ok
+          }
+          Err(why) => {
+            plugin_chat_refused(Some(ask), "refused", why)
+            false
+          }
+        }
+      }
+    }
+    if taken {
+      let ended : Channel[String] = Channel::new(1)
+      d.run(run.inbox, run.stop, ended)
+    }
+    // (a socket step still under way, and every reader, ended before the run is over)
+    host_runtime::cancel(run.hard)
+    run.inbox.close()
+  })
+  if wake_fd >= 0 { host_runtime::unsubscribe(w, run.hard, wake_fd) }
+  if side.faulted != "" { io_eprintln(w, "plugins: " + b.plugin + " stopped in one chat after it failed there: " + side.faulted) }
+  tools.chat_ended(b, run, side.faulted)
+}
+
+fn plugin_chat_refused(ask : Option[host_plugins::ChatAsk], code : String, why : String) -> Unit {
+  match ask {
+    Some(a) => {
+      let r = plugin_chat_no(409, code, why)
+      a.reply.answer(r.status, "application/json", r.body)
+    }
+    None => ()
+  }
+}
+
+/// Every chat's driver told to stop, none started after: what `plugin_chats_stopped` waits for.
+fn stop_plugin_chats(tools : Option[host_plugins::PluginTools]) -> Array[host_plugins::ChatRun] {
+  match tools { Some(t) => t.bound.close(); None => [] }
+}
+
+/// The drivers told to stop waited for, `ms` for all, then ended whatever step each is in.
+fn plugin_chats_stopped(w : World, runs : Array[host_plugins::ChatRun], ms : Int64) -> Unit {
+  let until = clock_monotonic_us() / 1000L + ms
+  let mut late = 0
+  for r in runs {
+    let left = until - clock_monotonic_us() / 1000L
+    match r.ended.recv_timeout(if left > 0L { left } else { 0L }) {
+      Ok(None) => ()
+      _ => late = late + 1
+    }
+    host_runtime::cancel(r.hard)
+  }
+  if late > 0 { io_eprintln(w, "plugins: " + late.to_string() + " chats' plugins not stopped in time: ended") }
+}

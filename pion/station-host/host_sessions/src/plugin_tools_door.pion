@@ -117,14 +117,14 @@ fn plugin_install_asked(tools : host_plugins::PluginTools, ws : String, session 
   tools.ask_install(ws, session, manifest, wasm, "", reason, policy, now_ms)
 }
 
-/// The plugins' tools for workspace `ws` not already among `seen`, as the chat is told them.
-fn plugin_decls(w : World, tools : host_plugins::PluginTools, ws : String, seen : Map[String, Bool]) -> Array[station_tools::ToolDecl] {
+/// The plugins' tools for chat `session` of workspace `ws` not already among `seen`, as it is told them.
+fn plugin_decls(w : World, tools : host_plugins::PluginTools, ws : String, seen : Map[String, Bool], session : String) -> Array[station_tools::ToolDecl] {
   let out : Array[station_tools::ToolDecl] = []
   let policy = match tools.policy(w, ws) {
     Some(p) => p
     None => return out
   }
-  for t in tools.list(ws, policy, fn(n) { seen.contains(n) || find_tool_decl(n).is_some() }) {
+  for t in tools.list(ws, policy, fn(n) { seen.contains(n) || find_tool_decl(n).is_some() }, session=session) {
     out.push(plugin_decl(t.name, t.description, t.input_schema))
   }
   out
@@ -161,7 +161,7 @@ struct PluginCallJob {
 
 // The tool's own refusal `why`, with what it takes where it was reached through `station_tool`.
 fn PluginCallJob::refuse(self : PluginCallJob, w : World, ws : String, why : String) -> Unit {
-  let decls = if !self.indirect { [] } else if self.name == PLUGIN_INSTALL { [plugin_install_decl()] } else { plugin_decls(w, self.tools, ws, Map::new()) }
+  let decls = if !self.indirect { [] } else if self.name == PLUGIN_INSTALL { [plugin_install_decl()] } else { plugin_decls(w, self.tools, ws, Map::new(), self.session) }
   let said = match managed_tool_named(decls, self.name) { Some(d) => station_tools::parameters_said(d.name, d.input_schema); None => "" }
   self.answer(text_result(why + said, true))
 }
@@ -198,7 +198,7 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
   let args = match self.args {
     Some(a) => a
     None => {
-      for d in plugin_decls(w, self.tools, ws, Map::new()) {
+      for d in plugin_decls(w, self.tools, ws, Map::new(), self.session) {
         if d.name == self.name {
           return self.answer(text_result(base_codec::json_stringify(station_tools::declared_json(d, None)), false))
         }

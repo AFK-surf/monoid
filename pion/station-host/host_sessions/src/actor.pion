@@ -594,6 +594,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           for _ in 0..<host_plugins::STT_MOST { spawn(s,fn() -> Unit { host_upkeep::sessions_thread("stt", fn() -> Unit { serve_stt(w,t,vault,stop) }) }) }
           let stt_ev = t.stt.events
           spawn(s,fn() -> Unit { host_upkeep::sessions_thread("stt_events", fn() -> Unit { while stt_ev.wake.wait() { wake() } }) })
+          spawn(s,fn() -> Unit { host_upkeep::sessions_thread("plugin_chats", fn() -> Unit { serve_plugin_chats(w,t,box,vault) }) })
           hooks_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_hooks)))
           let feed = engine.hooks
           feed.arm(fn(key : String) -> Bool { hooks_pool.submit(Job::PluginHook(PluginHookJob::{queue:feed.queue,tools:t,data:data,key:key})) }, home_workspace(w,data).unwrap_or(""))
@@ -2185,6 +2186,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(StationNotice(key,text)) => remoting.notify(key,text)
               Some(CallsBack) => ()
               Some(LinkSaid(key,word)) => if link_said(Some(w),db,owner,key,word,owner.wall_ms(w),fn(room : LinkRoom) -> Bool { link_delete_untouched(w,db,jobs,owner,remoting,connects,passwords,devices,room) }) { remoting.notified = true }
+              Some(PluginChatSaid(word)) => if plugin_chat_said(db,owner,word,owner.wall_ms(w)) { remoting.notified = true }
               Some(MoveResult(ws,home,raw)) => {
                 if accept_move_result(db,owner,ws,home,raw,owner.wall_ms(w)) { remoting.notified = true }
               }
@@ -2394,7 +2396,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         None => 0L
       }
       let plugin_ms = sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), host_plugins::STOP_BUDGET_MS, 5000L, min_ms=250L)
+      let chats = stop_plugin_chats(plugins)
       drain_plugin_connects(w, budget_ms=plugin_ms)
+      plugin_chats_stopped(w, chats, sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), host_plugins::STOP_BUDGET_MS, 5000L, min_ms=250L))
       let runner_ms = sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), SETTLE_RUNNERS_MS, 2000L, min_ms=250L)
       let (left_turns, told) = settle_for_handover(w,engine,db,owner,box,lengths=Some(lengths),wait_ms=runner_ms)
       // (what the next process takes of connect threads' first stations: each mark with its pin)
@@ -2456,7 +2460,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       dev_ev.close()
       match passwords { Some(pw) => pw.events.close(); None => () }
       term_ev.close()
-      match plugins { Some(t) => { t.stt.close(); t.stt.events.close() }; None => () }
+      match plugins { Some(t) => { t.stt.close(); t.stt.events.close(); let _ = t.bound.close() }; None => () }
       connects_reload.close()
       counter.wake.close(); counter.done.close(); lengths.reader.close()
       auto_timer.stop()

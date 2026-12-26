@@ -41,6 +41,12 @@ pub struct Secret {
   pub active : () -> Bool
 }
 
+// The roots a machine's owner adds for everything the station dials (`SSL_CERT_FILE`, else `NODE_EXTRA_CA_CERTS`): a
+// network whose own authority signs what passes through it is one a plugin works on too.
+fn env_ca() -> Result[String, String] {
+  Ok(host_native::env_ca_pem()?.unwrap_or(""))
+}
+
 /// The station's own: the system's resolver and the shell's TLS sockets, each step ended at once by `wake`. With no
 /// wake (`subscribe` failed) there is none: a socket the station's stop could not end is never opened.
 pub fn system_net(wake : Int) -> Result[Net, String] {
@@ -50,7 +56,7 @@ pub fn system_net(wake : Int) -> Result[Net, String] {
   Ok(Net::{
     resolve: fn(host, ms) { host_native::lookup_all_timeout(host, ms) },
     dial: fn(ip, port, sni, ca, ms) {
-      let h = host_native::sock_tls_dial(ip, port, sni, ca, wake, ms)?
+      let h = host_native::sock_tls_dial(ip, port, sni, if ca == "" { env_ca()? } else { ca }, wake, ms)?
       Ok(Conn::{ write: fn(b, ms) { host_native::sock_write(h, b, wake, ms) }, read: fn(ms) { host_native::sock_read(h, wake, ms) }, close: fn() { host_native::sock_close(h) } })
     },
   })

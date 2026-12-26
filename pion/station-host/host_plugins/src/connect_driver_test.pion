@@ -345,6 +345,32 @@ test "connect: a socket asking for a secret this station has none of is dialed a
   ck(said.length() == 1 && said[0].contains("secret"), "said once why")
 }
 
+test "connect: a server that cannot be reached is said once with why, and again only after a socket opened" (w : World) {
+  station_sys::set_world(w)
+  let c = TestClock::{ now: 0L }
+  let said : Array[String] = []
+  let data = temp_data("connect-unreached")
+  let env = CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "")) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
+  let up = AtomicInt::new(0)
+  let wire = Wire::{
+    open: fn(_m, _url, _r, _given, _d) { if up.load() == 1 { Ok(1L) } else { Err(proto::policy_err("network", "invalid peer certificate: UnknownIssuer")) } },
+    send: fn(_c, _t, _b) { Ok(()) },
+    close: fn(_c) { () },
+  }
+  let d = ConnectDriver::new(PluginTools::new(data, SyncBox::new()), WS, "monoid.example.connect-echo", echo_manifest(), crypto::sha256_hex(echo_wasm()), echo_wasm(), wire, env, fn(_m) { () })
+  d.said = fn(s) { said.push(s) }
+  let url = echo_manifest().capabilities.ws.outbound[0]
+  let dial = fn() -> Unit { let _ = d.perform(proto::Effect::WsConnect(1L, url, "")) }
+  dial()
+  dial()
+  ck(said.length() == 1 && said[0].contains("UnknownIssuer"), "once, with why: " + said.join(" | "))
+  up.store(1)
+  dial()
+  up.store(0)
+  dial()
+  ck(said.length() == 2, "again after it was reached")
+}
+
 test "connect (R3): a connect's users together post at most 120 messages a minute, uids changed or not" (w : World) {
   station_sys::set_world(w)
   let f = FakeWire::new()

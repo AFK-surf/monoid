@@ -312,6 +312,12 @@ test "link room: a wake waits once, says nothing the other side wrote, and goes 
   debug_assert(s.notes(room) == [host_link::news_words(room.lang)], "one notice")
   for text in s.notes(room) { debug_assert(!text.contains(LK_OTHERS), "the chat's title is the other side's words too") }
   debug_assert(!link_untouched(s.db, s.owner, room) || s.notes(room).length() == 1, "waiting")
+  let run = Running::{ ..hpa_make_run("t1", 2L), queue: steer_queue("claude") }
+  s.owner.active.set(room.session, run)
+  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: [], notices_upto: s.owner.notices.pending[room.session][0].id, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+  debug_assert(s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang))), "given to the running turn already, what came since wakes it again")
+  let _ = s.owner.active.remove(room.session)
+  run.input.release(w)
   let _ = s.hear(room, host_link::RoomWord::Stands(host_link::Standing::Out("removed")))
   debug_assert(room.out() == Some("removed") && s.notes(room).length() == 0, "taken out, it is woken for nothing")
   debug_assert(!s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang))) && s.notes(room).length() == 0, "nor later")
