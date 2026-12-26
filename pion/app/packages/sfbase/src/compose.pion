@@ -1907,7 +1907,7 @@ pub fn compose_mp4_size(b : Bytes) -> Option[(Int, Int)] {
         let mut h = 0L
         let mut turned = false
         match mp4_child(b, trak_start, trak_end, tag_tkhd) {
-          Some((ts, te)) if ts < te => {
+          Some((ts, te)) if ts < te && mp4_u8(b, ts) <= 1 => {
             let m = ts + (if mp4_u8(b, ts) == 1 { 52 } else { 40 })
             if m + 44 <= te {
               let a = mp4_be32_signed(b, m)

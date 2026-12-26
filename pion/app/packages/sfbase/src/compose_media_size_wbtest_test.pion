@@ -163,3 +163,13 @@ test "writing_add sets optimistic width and height and preserves them across cor
   }
   writings_reset()
 }
+
+test "compose_mp4_size ignores unsupported track headers and uses stsd" {
+  let mdia = cms_box("mdia", cms_cat([
+    cms_hdlr("vide"), cms_box("minf", cms_box("stbl", cms_stsd_visual(640, 360))),
+  ]))
+  let bad = cms_tkhd(320, 240, 2, 65536L, 0L, 0L, 65536L)
+  let trak = cms_box("trak", cms_cat([bad, mdia]))
+  let mp4 = cms_cat([cms_box("ftyp", "isom".to_bytes()), cms_box("moov", trak)])
+  if compose_mp4_size(mp4) != Some((640, 360)) { panic("used version 2 tkhd") }
+}
