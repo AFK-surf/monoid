@@ -429,10 +429,13 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 // resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, so its turn stays a
 // failed one: the station does no more by itself, and its notice offers 重试, which gives the message.
 fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
-  let ended = db.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held { "failed" } else { "aborted" })], key)? > 0
-  // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion)
-  crash_wait_over(db, key)?
-  Ok(ended)
+  let stop = fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    let ended = t.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held { "failed" } else { "aborted" })], key)? > 0
+    // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion)
+    crash_wait_over(t, key)?
+    Ok(ended)
+  }
+  if db.autocommit() { db.tx(stop) } else { stop(db) }
 }
 
 // All `key` waits for let go of here, a restart's resume put off too. Whether there was any that the store does not say.
@@ -444,10 +447,14 @@ fn waits_let_go(owner : TurnOwner, key : String) -> Bool {
 
 // What `key` waits for stopped (`stop_wait_in_db`), and let go of here once that is written: one the store does not take is
 // said to who asked, all as it was, or the next process would go on with it. `anyway`: where nobody can ask again, it is
-// let go of here all the same. Whether there was any.
-fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false) -> Result[Bool, (Int, String)] {
-  let ended = match stop_wait_in_db(db, key, held~) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
-  Ok(waits_let_go(owner, key) || ended)
+// let go of here all the same. `ended`: it is written already, with what asked for it, and whether there was any then.
+// Whether there was any.
+fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false, ended~ : Option[Bool] = None) -> Result[Bool, (Int, String)] {
+  let any = match ended {
+    Some(any) => any
+    None => match stop_wait_in_db(db, key, held~) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
+  }
+  Ok(waits_let_go(owner, key) || any)
 }
 
 fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false) -> Bool { stop_waits(db, owner, key, held~, anyway=true) is Ok(true) }
@@ -537,7 +544,7 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
 fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : Map[String, (Int64, Int64)], now_wall_ms : Int64, now_mono_ms : Int64, owed~ : Option[OwedEnds] = None) -> Unit {
   // (what is armed here is armed by these: a computer that sleeps before the actor first waits is seen to have, `waits_slept`)
   if owner.retries.clocks is None { owner.retries.clocks = Some((now_wall_ms, now_mono_ms)) }
-  restore_cap_waits(db, owner, handed_waiting, now_mono_ms)
+  restore_cap_waits(db, owner, handed_waiting, now_wall_ms, now_mono_ms)
   for key in handed_waiting.keys() {
     if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
     let (ms, secs) = handed_waiting[key]
@@ -546,10 +553,8 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
       Ok(Some(_)) => ()
       _ => continue
     }
-    let last = match db.first("SELECT * FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [k]) {
-      Ok(Some(r)) => r
-      _ => continue
-    }
+    // (a pause at its account's cap since ends no wait)
+    let last = match before_pause(db, key) { Ok(Some(r)) => r; _ => continue }
     // (over, its end yet to be written, owed_ends.pion: its wait stands)
     if matches_null(sql_db::row_val(last, "ended_at")) && !owes_end(owed, key) { continue }
     if secs > 0L && text_column(last, "kind") == "job" && text_column(last, "declared") == "need_help" {
@@ -817,7 +822,8 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     // (an open turn nothing runs would hide the turn that waits)
     if let Err(err) = close_orphan_turns(db, owner, key) { put_off("a turn left open not closed: " + err.message); continue }
-    let last = match standing_turn(db, key) {
+    // (its chat may stand by a pause at its account's cap since, as something else was to be given)
+    let last = match before_pause(db, key) {
       Ok(Some(r)) => r
       Ok(None) => continue
       Err(err) => { put_off(err.message); continue }

@@ -487,8 +487,8 @@ fn br_received(w : World, db : sql_db::Db, owner : TurnOwner, told : Channel[Str
 test "borrow retry: clearing context releases the held message into the new context" (w : World) {
   bpr_run(w, "reset-context", ["s1"], fn(s, engine, db, owner, told) {
     br_hold_message(w, engine, db, owner)
-    jno_must_run(db, "UPDATE sessions SET runtime_session_id=NULL WHERE key='s1'", [])
-    context_cleared(db, owner, "s1", false)
+    jno_must_run(db, "UPDATE sessions SET runtime_session_id='rs' WHERE key='s1'", [])
+    debug_assert(clear_now_at(db, owner, "s1", "rs", false, "cleared", "empty", owner.wall_ms(w)).is_ok(), "cleared")
     debug_assert(!owner.failed_input.contains("s1") && owner.inbox_changed, "context reset must wake the inbox")
     debug_assert(borrow_retry_delay_ms(owner, 0L) == -1L)
     br_ready(owner)

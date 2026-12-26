@@ -906,14 +906,6 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         account_summary_soon()
         if is_serving { if by_person { remoting.events.overviews.person_asked(overview_now()) } else { remoting.events.overviews.asked(overview_now()) }; owner.comma_bridge.push_metadata_all() }
       }
-      let run_thread_command = fn(s : Scope, key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
-        if thread_command_ready(owner,key,cmd) { thread_command_asked(s, db, key, thread, n, clock_now_ms(w), fn(s : Scope) -> Unit {
-          let upto = thread_command_bound(db, thread, n)
-          do_thread_command(w, s, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, remoting.jobs, upto=upto) }, fn(s : Scope) -> Result[Unit, CompactRefusal] { compact_chat(w, s, engine, db, owner, key) })
-        }, fn(s : Scope) -> Unit {
-          match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-        }, owner=Some(owner)) }
-      }
       // (what an agent posted given to its thread's other sessions: agents_heard.pion)
       let hear = fn(s : Scope, keys : Array[String]) -> Unit {
         if serving && keys.length() > 0 { match deliver_pending(w,s,engine,db,owner,only_keys=Some(keys)) { Err(e) => io_eprintln(w,e); _ => () } }
@@ -2420,7 +2412,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           run_publish_overview(serving, true)
         }
         match owner.rooms.take_pending_thread_command() {
-          Some((key, cmd, thread, n)) => run_thread_command(s, key, cmd, thread, n)
+          Some((key, cmd, thread, n)) => run_thread_command(w, s, engine, db, owner, remoting.jobs, key, cmd, thread, n)
           None => ()
         }
         match owner.mcp { Some(m) => m.poll_completed(w, db, owner.data); None => () }

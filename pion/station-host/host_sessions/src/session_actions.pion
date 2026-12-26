@@ -186,7 +186,8 @@ fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
 }
 
 // The person's stop: the turn under way ends as stopped (told once it has: `Ended`), else a wait or what was yet to be
-// taken is let go, said in the chat where something was.
+// taken is let go, said in the chat where something was. `ended`: that wait is over in the store already, as what asked for
+// it was taken, and whether there was any (a thread's `-stop`: `run_thread_command`).
 fn stop_session_at(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -195,6 +196,7 @@ fn stop_session_at(
   now_ms : Int64,
   post_notice : () -> Result[Unit, (Int, String)],
   upto~ : Option[station_store::HandedBound] = None,
+  ended~ : Option[Bool] = None,
 ) -> Result[Unit, (Int, String)] {
   match db.first("SELECT 1 FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(_)) => ()
@@ -216,12 +218,12 @@ fn stop_session_at(
   let _ = owner.switching.remove(key)
   match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
   let _ = owner.afresh_pending.remove(key)
-  // (a turn under way stops whatever the store takes of what waited beside it, and a thread's `-stop` is asked but once. A
-  // start kept for its login or its folder has no turn yet: its chat stands by its wait still)
-  let anyway = upto is Some(_) || (owner.active.contains(key) && !owner.failover.login_holds.contains(key))
+  // (a turn under way stops whatever the store takes of what waited beside it. A start kept for its login or its folder has
+  // no turn yet: its chat stands by its wait still)
+  let anyway = owner.active.contains(key) && !owner.failover.login_holds.contains(key)
   match owner.active.get(key) {
     Some(run) => {
-      let _ = stop_waits(db, owner, key, anyway~)?
+      let _ = stop_waits(db, owner, key, anyway~, ended~)?
       let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
       clear_failed_input(owner, key)
       let _ = owner.nudging.remove(key)
@@ -241,19 +243,16 @@ fn stop_session_at(
       // stopped, never taken up again here, handoff_subscription.pion)
       stop_parked_rate_limit_run(owner, key)
       // Stop waiting jobs BEFORE clearing the wait so a failed job query/stop can be retried without leaking jobs.
-      let waiting = owner.waiting.contains(key) || (match is_waiting_in_db(db, key) {
+      let waiting = ended == Some(true) || owner.waiting.contains(key) || (match is_waiting_in_db(db, key) {
         Ok(b) => b
         Err(e) => return Err((500, e.message))
       })
-      if waiting {
-        match stop_waiting_jobs(db, jobs, key, now_ms) {
-          Ok(_) => ()
-          Err(e) => return Err((500, e))
-        }
-      }
+      let left = if waiting { stop_waiting_jobs(db, jobs, key, now_ms) } else { Ok([]) }
+      // (with that wait over already there is none to stand by: the rest stops all the same, and who asked is told then)
+      match left { Err(e) if ended is None => return Err((500, e)); _ => () }
       let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
       let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
-      let stopped_wait = stop_waits(db, owner, key, anyway~)?
+      let stopped_wait = stop_waits(db, owner, key, anyway~, ended~)?
       // (its wait let go: its devices told at once, as store.ts' stopWait tells it)
       if stopped_wait { told_session(owner, key) }
       let stopped_tools_retry = owner.failover.tools.cancel_retry(key)
@@ -276,19 +275,20 @@ fn stop_session_at(
       if dropped || stopped_wait || stopped_tools_retry {
         post_notice()?
       }
+      if let Err(e) = left { return Err((500, e)) }
     }
   }
   Ok(())
 }
 
 // `upto`: what waited let go only up to it (a thread's `-stop`); a person's stop from the pages lets all of it go.
-fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, jobs : station_jobs::JobManager, upto~ : Option[station_store::HandedBound] = None) -> Result[Unit, (Int, String)] {
+fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, jobs : station_jobs::JobManager, upto~ : Option[station_store::HandedBound] = None, ended~ : Option[Bool] = None) -> Result[Unit, (Int, String)] {
   stop_session_at(db, owner, key, jobs, clock_now_ms(w), fn() -> Result[Unit, (Int, String)] {
     match post_session_notice(w, db, owner.data, key, "station.notice.stopped") {
       Err(e) => Err((500, e.message))
       Ok(_) => Ok(())
     }
-  }, upto=upto)
+  }, upto~, ended~)
 }
 
 fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool, Option[Int64]), sql_db::SqlError] {

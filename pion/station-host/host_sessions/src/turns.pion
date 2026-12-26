@@ -906,7 +906,7 @@ fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64,
   // again, by nothing of the station's any more, here or in the next process. Where the turn before waits by itself, that
   // goes on all the same)
   let waits = before_pause(t, key)? is Some(prev) && waits_by_itself(prev)
-  let ended = match standing_pause(t, key)? { Some(pause) if !waits => pause; _ => failed_turn }
+  let ended = match standing_pause(t, key)? { Some(pause) if !waits => text_column(pause, "id"); _ => failed_turn }
   let bind_failed_turn = fn(n : Int64, ts : String) -> Result[Unit, sql_db::SqlError] {
     if ended == "" { return Ok(()) }
     let detail = failure_detail(fail_kind, if err != "" && err != "other: session_cap" { err } else { "handoff_failed" }, ran=false) + (if said_unread(t, key) { WORDS_UNREAD } else { "" })

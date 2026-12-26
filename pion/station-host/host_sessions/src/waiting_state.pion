@@ -15,17 +15,15 @@ fn standing_turn(db : sql_db::Db, key : String) -> Result[Option[Map[String, bas
   db.first("SELECT * FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)])
 }
 
-// The turn a pause at its account's cap is for: the last one that is no such pause.
+// The turn a pause at its account's cap is for: the last one that is no such pause. What a timer of `key` waits for is
+// this one's: a pause told since changes nothing of it.
 fn before_pause(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
   db.first("SELECT * FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)])
 }
 
 // The pause at its account's cap `key` stands by, where it does: its last turn, but for those that only name the chat.
-fn standing_pause(db : sql_db::Db, key : String) -> Result[Option[String], sql_db::SqlError] {
-  match db.first("SELECT id FROM (SELECT * FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1) WHERE outcome='failed' AND detail IN " + CAP_PAUSE_DETAILS, [base_codec::json_str(key)])? {
-    Some(r) => Ok(Some(text_column(r, "id")))
-    None => Ok(None)
-  }
+fn standing_pause(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  db.first("SELECT * FROM (SELECT * FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1) WHERE outcome='failed' AND detail IN " + CAP_PAUSE_DETAILS, [base_codec::json_str(key)])
 }
 
 fn is_wait_watch(v : base_codec::Json) -> Bool {

@@ -224,9 +224,10 @@ fn CapQueue::enqueue_and_notice(
   let turn_id = info.turn
   let (text, code) = cap_paused_notice_payload(words, info)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let kind = cap_pause_kind(t, key, info.queued_auto)?
     let _ = t.run_outflow_session(
       "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, ?6, 'failed', 'other: session_cap', ?4, ?4, ?5)",
-      [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id), base_codec::json_str(cap_pause_kind(info.queued_auto))], key)?
+      [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id), base_codec::json_str(kind)], key)?
     let (next_n, ts) = station_says_in_tx(t, key, thread, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), mirror=mirror)?
     let _ = t.run_outflow_session(
       "UPDATE turns SET about_thread=?1, about_n=?2, about_ts=?3 WHERE id=?4",
@@ -668,7 +669,7 @@ fn cap_pause(
 fn keep_auto(db : sql_db::Db, owner : TurnOwner, key : String, profile : String, intent : QueuedAutoTurn) -> Unit {
   let queue = owner.failover.cap_queue
   match queue.get(key) {
-    Some(info) => { cap_place_is(db, owner, key, info, Some(intent)); owner.unclaim(key) }
+    Some(info) => { cap_place_goes_on(db, owner, key, info, intent); owner.unclaim(key) }
     None => {
       let _ = queue.enqueue(key, CapPausedInfo::{ queued_auto: Some(intent), profile_id: profile, profile_name: profile, active: 0, cap: 0, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None })
     }
@@ -714,13 +715,14 @@ enum PendingWork {
   AutoWork(String, QueuedAutoTurn)
 }
 
-// The first input replaces the resume in its FIFO position.
+// The first input replaces the resume in its FIFO position. Here alone: what the store says goes on by itself still does,
+// and has that position again where the input is taken back (cap_restart.pion).
 fn cap_place_taken(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   let queue = owner.failover.cap_queue
   let info = match queue.get(key) { Some(i) if i.queued_auto.is_some() => i; _ => return }
   info.newest = cap_latest_person_msg(db, key)
   abandon_waiting(owner, key)
-  cap_place_is(db, owner, key, info, None)
+  info.queued_auto = None
   if info.turn == "" { let _ = queue.remove(key) }
 }
 
@@ -756,15 +758,18 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
     let transient = info.turn == "" && info.queued_auto.is_some()
     let given = live.get(key)
     // Validate automatic wakes lazily, once the preceding account has been tried.
-    let goes_on = if given is None || !cap_takes_place(db, key, info.queued_auto) { info.queued_auto } else { None }
-    if owner.active.contains(key) || owner.stopping.contains(key) || (goes_on is None && !transient && !is_any_cap_paused_in_db(db, key)) {
+    let mut goes_on = if given is None || !cap_takes_place(db, key, info.queued_auto) { info.queued_auto } else { None }
+    let pause = if goes_on is None && !transient { match standing_pause(db, key) { Ok(p) => p; Err(_) => None } } else { None }
+    if owner.active.contains(key) || owner.stopping.contains(key) || (goes_on is None && !transient && pause is None) {
       if !owner.active.contains(key) { owner.release_slot(key) }
       owner.unclaim(key)
       let _ = queue.remove(key)
       continue
     }
+    if let Some(p) = pause && given is None { info.queued_auto = cap_goes_on_now(db, owner, key, p); goes_on = info.queued_auto }
     if let Some(intent) = goes_on { out.push(AutoWork(key, intent)) } else if let Some(b) = given {
-      if !keep_places { cap_place_taken(db, owner, key) }
+      // (a command is given to nobody, and may be refused: it takes no place)
+      if !keep_places && b.commands.length() == 0 { cap_place_taken(db, owner, key) }
       out.push(InputWork(b))
     }
     if given is Some(_) { added.set(key, true) }

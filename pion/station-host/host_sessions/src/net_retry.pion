@@ -357,7 +357,7 @@ fn net_reached(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
 // its account may take it sooner by then, or the store did not take its new time, or was not read.
 fn net_forward(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64, now_mono_ms : Int64) -> Bool {
   let due = match net_try_of(owner, key) { Some(t) => t; None => return true }
-  let last = match standing_turn(db, key) { Ok(Some(t)) if is_net_wait(t) => t; Ok(_) => return true; Err(_) => return false }
+  let last = match before_pause(db, key) { Ok(Some(t)) if is_net_wait(t) => t; Ok(_) => return true; Err(_) => return false }
   let held = if owner.retries.entry_or_new(key).net_off { net_held(w_opt, db, owner, key, now_ms) } else { 0L }
   let ended = now_mono_ms - (now_ms - int_column(last, "ended_at"))
   let at = net_place(owner, key, ended, max_i64(ended + NET_WAKE_LEAST_MS, now_mono_ms + held))
@@ -378,7 +378,7 @@ fn net_put_off(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64,
   match owner.retries.tried_mono_ms { Some(t) if now_mono_ms - t < NET_WAKE_APART_MS / 2L => (); _ => return false }
   if net_try_of(owner, key) is None || owner.active.contains(key) || has_suspended_turn(owner, key) { return false }
   if owner.retries.entry_or_new(key).asked_now { return false }
-  match standing_turn(db, key) {
+  match before_pause(db, key) {
     Ok(Some(last)) if is_net_wait(last) => { put_wait_off(db, owner, key, last, 0L, owner.waiting[key].seconds, now_ms, now_mono_ms); true }
     _ => false
   }
@@ -411,7 +411,7 @@ fn retry_wait_now(owner : TurnOwner, key : String, srow : Map[String, base_codec
 fn net_waits_taken(db : sql_db::Db, owner : TurnOwner, only~ : Option[String] = None) -> Unit {
   for key in owner.waiting.keys() {
     if only is Some(k) && k != key { continue }
-    let last = match standing_turn(db, key) { Ok(Some(r)) if is_retrying_wait(r) => r; _ => continue }
+    let last = match before_pause(db, key) { Ok(Some(r)) if is_retrying_wait(r) => r; _ => continue }
     if is_borrow_retry_wait(last) { borrow_wait_taken(owner, key) }
     if !is_net_wait(last) { continue }
     if !is_silent_wait(owner, key) && net_failures_of(owner, key) == 0 && owner.retries.count_of(RetryCountKind::NetStarts, key) == 0 { owner.retries.set_count(RetryCountKind::NetRetries, key, 1) }

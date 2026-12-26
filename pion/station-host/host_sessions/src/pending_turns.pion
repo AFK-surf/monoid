@@ -976,7 +976,6 @@ fn deliver_pending_with(
     let row = batch.session
     let key = text_column(row, "key")
     match only_keys { Some(ks) if !ks.contains(key) && !queue.is_queued(key) => continue; _ => () }
-    if catch_up.on { cap_place_taken(db, owner, key) }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
     let held = fn(why : String) -> Unit { owner.failover.spans.sends.held(key, why) }
@@ -993,6 +992,7 @@ fn deliver_pending_with(
       }
       continue
     }
+    if catch_up.on { cap_place_taken(db, owner, key) }
     if owner.failover.handoff_in_flight.contains(key) { held("handoff"); continue }
     // (what a turn given up on may have read stays: held_said.pion)
     let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => continue }

@@ -411,12 +411,12 @@ fn auto_resume_turn_with(
     false
   }
   borrow_forget(owner, key)
-  let _ = crash_wait_over(db, key)
-  if !ok { manual_resume_notice(w_opt, db, owner, key, turn, at) }
+  if ok { let _ = crash_wait_over(db, key) } else { manual_resume_notice(w_opt, db, owner, key, turn, at) }
 }
 
 // Turn `turn` of `key`, cut off, left to a person: their chat told so, and with that nothing of it goes on by itself any
-// more, here or in the next process.
+// more, here or in the next process. Where the store refuses that it is theirs in this process alone, nobody else told: the
+// next goes on with it, as the store says still.
 fn manual_resume_notice(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at : Int64) -> Unit {
   if turn != "" {
     let (said, code) = cut_off_notice(failover_words_for(w_opt, owner.data))
@@ -424,10 +424,9 @@ fn manual_resume_notice(w_opt : Option[World], db : sql_db::Db, owner : TurnOwne
       crash_wait_over(t, key)?
       cap_pauses_over(t, key, turn)
     }
-    let _ = turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt, with_it=Some(over))
-    match owner.opener {
-      Some(tell) => tell(turn, key, "failed", said)
-      None => ()
+    match turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt, with_it=Some(over)) {
+      Ok(_) => match owner.opener { Some(tell) => tell(turn, key, "failed", said); None => () }
+      Err(e) => match w_opt { Some(w) => io_eprintln(w, "handover: " + key + " not left to a person: " + e.message); None => () }
     }
   }
   owner.interrupted.set(key, true)
