@@ -26,10 +26,9 @@ function isValidSession(value: unknown): boolean {
     && typeof value.idle === "number" && Number.isFinite(value.idle);
 }
 
-function isValidAccount(kept: Record<string, unknown>): boolean {
+function isValidAccount(sub: string, kept: Record<string, unknown>): boolean {
   if (!Object.hasOwn(kept, "account") || kept.account === undefined) return true;
-  if (!isPlainObject(kept.account)) return false;
-  if (!Object.hasOwn(kept.account, "sessions") || kept.account.sessions === undefined) return true;
+  if (!isPlainObject(kept.account) || kept.account.sub !== sub) return false;
   return Array.isArray(kept.account.sessions) && kept.account.sessions.every(isValidSession);
 }
 
@@ -39,7 +38,7 @@ function parseMoved(raw: unknown): Moved | null {
     if (!Array.isArray(rows) || !rows.every(isPlainObject)) return null;
   }
   for (const [sub, kept] of Object.entries(raw.accounts)) {
-    if (sub.length === 0 || !isPlainObject(kept) || !isValidAccount(kept)) return null;
+    if (sub.length === 0 || !isPlainObject(kept) || !isValidAccount(sub, kept)) return null;
   }
   return {
     directory: raw.directory as Moved["directory"],
