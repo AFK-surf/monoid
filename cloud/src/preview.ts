@@ -52,8 +52,11 @@ const FRAME = `<!doctype html>
   const waiting = new Map();
   // Each WebSocket's page (/_stillfail/socket.js), by its id.
   const sockets = new Map();
+  // Copy subarray views or non-ArrayBuffer views before transferring their buffer over postMessage.
+  const own = (bytes) => bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer ? bytes : bytes.slice();
   const fromClient = (event) => {
     const data = event.data;
+    if (!data) return;
     if (typeof data?.type === "string" && data.type.startsWith("socket-")) {
       const socket = sockets.get(data.sid);
       if (!socket) return;
@@ -67,13 +70,25 @@ const FRAME = `<!doctype html>
     // Whole (an older client), or its end: nothing more comes for it.
     if (data.end || data.error || !streams) waiting.delete(data.id);
     if (asked.streams || !streams || data.error) {
-      asked.reply.postMessage(data, data.body ? [data.body.buffer] : data.chunk ? [data.chunk.buffer] : []);
+      if (data.body) {
+        const body = own(data.body);
+        asked.reply.postMessage({ ...data, body }, [body.buffer]);
+      } else if (data.chunk) {
+        const chunk = own(data.chunk);
+        asked.reply.postMessage({ ...data, chunk }, [chunk.buffer]);
+      } else {
+        asked.reply.postMessage(data);
+      }
       return;
     }
     // A service worker from before answers as they come (one that has not been replaced yet): given it whole.
     if (data.head) asked.head = data.head;
     else if (data.chunk) asked.chunks.push(data.chunk);
     else if (data.end) {
+      if (!asked.head) {
+        asked.reply.postMessage({ id: data.id, error: "preview stream ended before response headers" });
+        return;
+      }
       const body = new Uint8Array(asked.chunks.reduce((n, c) => n + c.length, 0));
       let at = 0;
       for (const c of asked.chunks) { body.set(c, at); at += c.length; }
@@ -91,7 +106,8 @@ const FRAME = `<!doctype html>
     reply.onmessage = (m) => {
       if (m.data?.cancel && streams && waiting.delete(id)) port.postMessage({ type: "cancel", id });
     };
-    const { method, path, headers, body, cache } = event.data;
+    const { method, path, headers, body: rawBody, cache } = event.data;
+    const body = rawBody ? own(rawBody) : null;
     port.postMessage({ id, method, path, headers, body, cache }, body ? [body.buffer] : []);
   });
   // A WebSocket of the service's page (/_stillfail/socket.js, same origin: it calls this): through the client to the
@@ -105,9 +121,13 @@ const FRAME = `<!doctype html>
     sockets.set(sid, on);
     port.postMessage({ type: "socket", sid, path, protocols });
     return {
-      send: (data) => typeof data === "string"
-        ? port.postMessage({ type: "socket-send", sid, text: data })
-        : port.postMessage({ type: "socket-send", sid, binary: data }, [data.buffer]),
+      send: (data) => {
+        if (typeof data === "string") port.postMessage({ type: "socket-send", sid, text: data });
+        else {
+          const binary = own(data);
+          port.postMessage({ type: "socket-send", sid, binary }, [binary.buffer]);
+        }
+      },
       close: (code, reason) => port.postMessage({ type: "socket-send", sid, close: [code, reason] }),
     };
   };
@@ -182,7 +202,14 @@ const FRAMES = ["/_stillfail/frame"];
 const OWN = /^\\/_stillfail\\//;
 const is = (data, name) => data?.type === "stillfail-preview-" + name;
 // Which outer frame each of the service's frames belongs to (by client id), and the last frame that started.
+const OWNERS_MAX = 256;
 const owners = new Map();
+function noteOwner(id, nonce) {
+  if (!id || !nonce) return;
+  owners.delete(id);
+  owners.set(id, nonce);
+  if (owners.size > OWNERS_MAX) owners.delete(owners.keys().next().value);
+}
 let latest = null;
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
@@ -201,8 +228,8 @@ function nonceOf(event) {
     if (from.origin === location.origin && FRAMES.includes(from.pathname)) nonce = from.searchParams.get("n");
   } catch {}
   nonce = nonce || owners.get(event.clientId) || latest;
-  if (nonce && event.resultingClientId) owners.set(event.resultingClientId, nonce);
-  if (nonce && event.clientId) owners.set(event.clientId, nonce);
+  noteOwner(event.resultingClientId, nonce);
+  noteOwner(event.clientId, nonce);
   return nonce;
 }
 async function frameOf(nonce) {
@@ -224,8 +251,11 @@ async function relay(event, url) {
   const channel = new MessageChannel();
   // The answer as it comes (web/src/previewBridge.ts): its head, then its body into a stream; or whole (an older client).
   let body$ = null;
+  let gotHead = false;
   let settled = false;
   let rejectHead;
+  const closeBody = () => { try { body$?.close(); } catch {} };
+  const errorBody = (err) => { try { body$?.error(err); } catch {} };
   const close = () => {
     settled = true;
     signal?.removeEventListener("abort", aborted);
@@ -239,22 +269,29 @@ async function relay(event, url) {
   const aborted = () => {
     stop();
     rejectHead(signal.reason);
-    body$.error(signal.reason);
+    errorBody(signal.reason);
   };
   const stream = new ReadableStream({ start(c) { body$ = c; }, cancel: stop });
   const head = new Promise((resolve, reject) => {
     rejectHead = reject;
     channel.port1.onmessage = (m) => {
       const reply = m.data;
-      if (reply.head) return resolve(reply.head);
+      if (!reply) return;
+      if (reply.head) { gotHead = true; return resolve(reply.head); }
       if (reply.chunk) { try { body$.enqueue(reply.chunk); } catch {} return; }
-      if (reply.end) { close(); body$.close(); return; }
+      if (reply.end) {
+        close();
+        closeBody();
+        if (!gotHead) resolve({ error: "preview stream ended before response headers" });
+        return;
+      }
       if (reply.error) {
         close();
-        body$.error(new Error(reply.error));
+        if (gotHead) errorBody(new Error(reply.error));
         return resolve({ error: reply.error });
       }
       // Whole.
+      gotHead = true;
       close();
       resolve({ status: reply.status, headers: reply.headers, whole: reply.body });
     };
@@ -275,9 +312,14 @@ async function relay(event, url) {
     return new Response(null, { status: reply.status, headers: reply.headers });
   }
   let out = reply.whole ? new Blob([reply.whole]).stream() : stream;
-  const type = new Headers(reply.headers).get("content-type") || "";
-  if (request.mode === "navigate" && type.startsWith("text/html")) out = withSocketTag(out);
-  return new Response(out, { status: reply.status, headers: reply.headers });
+  const headers = new Headers(reply.headers);
+  const type = (headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+  const encoding = (headers.get("content-encoding") || "").trim().toLowerCase();
+  if (request.mode === "navigate" && type === "text/html" && (!encoding || encoding === "identity")) {
+    out = withSocketTag(out);
+    headers.delete("content-length");
+  }
+  return new Response(out, { status: reply.status, headers });
 }
 `;
 
