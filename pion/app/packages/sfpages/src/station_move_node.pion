@@ -17,13 +17,14 @@ import "view"
 // No sentence explains it (the owner, 2026-11-14: 「字太多了，应该用更结构化更所见即所得的方式设计 UI」). Its first card
 // the station it goes to, chosen in one row (a chevron after its name while there is one to choose) and remembered for
 // this station on this device, and at its end the page's main action, 全部迁移 (the main case is retiring a station:
-// 2026-11-13), 移出 workspace once all of it is there; what moves now, with 停止; the modules that have items one
-// card, a row each (its name, done of total, its one action and a chevron on its first line, what it needs in a line
-// under it), one opened (by a press, or by itself where something of it moves, failed or stopped) showing its items in
-// the same card under its row, where each stands and its own action at its end (迁移, 迁回, 重试), why under it, a page
-// more as the list is scrolled to its end; 全部迁回 in its ⋯. While a turn runs 停止 is the only action: the station
-// answers any other a 409, so the core offers none. Everything said is the core's or the app's words by a module's id;
-// a press is a call to the core, a refusal said on the row it was pressed on.
+// 2026-11-13), 移出 workspace once all of it is there; what moves now, with 停止, or once nothing does, one line of how
+// many failed, stopped or were not brought whole; the modules that have items one card, a row each (its name, done of
+// total, its one action and a chevron on its first line, what it needs in a line under it), one opened (by a press, or
+// by itself where something of it moves, failed or stopped) showing its items in the same card under its row, where
+// each stands and its own action at its end (迁移, 迁回, 重试), why under it, a page more as the list is scrolled to
+// its end; 全部迁回 in its ⋯. While a turn runs 停止 is the only action: the station answers any other a 409, so the
+// core offers none. Everything said is the core's or the app's words by a module's id; a press is a call to the core, a
+// refusal said on the row it was pressed on.
 
 ///|
 /// Station `address`'s 迁移 (its ⋯'s 迁移到另一台 station) made once in node `v`, as wide as `width` gives it.
@@ -119,8 +120,9 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
     if !chosen() {
       return out
     }
-    if view() is Some(x) && x.moving is Some(_) {
-      out.push("now")
+    if view() is Some(x) {
+      // (nothing moving: how many failed, stopped or were not brought whole, in one line; each says why at its own row)
+      if x.moving is Some(_) { out.push("now") } else if x.note != "" { out.push("left") }
     }
     // (every module empty: its card's one line)
     if modules().length() == 0 {
@@ -237,6 +239,13 @@ pub fn station_move_node(v : view::View, core : settings::Core, here : () -> set
         }, loc="src/sfpages/station_move_node.pion@stillfail")
       }
       "foot" => sf::card_piece_node(b, fn() { sf::CardFoot }, wide_list=true, fn(_) { }, loc="src/sfpages/station_move_node.pion@stillfail")
+      "left" =>
+      // (over the modules' card, which stands with no room of its own over it)
+      b.box(fn(n) {
+        n.padding(.Is((0.0, 0.0, 0.0, ui::Space::S2.px())), loc="src/sfpages/station_move_node.pion@stillfail") |> ignore
+        sf::page_note_node(n, fn() { collections::opt_map(view(), fn(v) { v.note }).unwrap_or("") }, loc="src/sfpages/station_move_node.pion@stillfail")
+      }, loc="src/sfpages/station_move_node.pion@stillfail")
+      |> ignore
       "nothing" =>
       sf::group_node(b, fn(g) { sf::link_row_node(g, fn() { collections::opt_map(view(), fn(v) { v.nothing }).unwrap_or("") }, fn() { }, goes=false, loc="src/sfpages/station_move_node.pion@stillfail") }, loc="src/sfpages/station_move_node.pion@stillfail")
       _ if key.starts_with("i/") => {

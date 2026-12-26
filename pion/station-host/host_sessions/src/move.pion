@@ -906,7 +906,7 @@ fn resumed_named(arrived : Array[String], ready : Array[String]) -> Array[base_c
 }
 fn named_item(module : String, id : String) -> base_codec::Json { base_codec::json_str((if module == "" { "chats" } else { module }) + " " + id) }
 
-fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, how : String, station : String, by : String, asked : String, done : Array[base_codec::Json], failed : base_codec::Json, lent : Array[String], wait_done : Option[Channel[String]] = None, asked_module : String = "chats", stopped : Array[base_codec::Json] = [], resumed : Array[base_codec::Json] = [], failures : Array[base_codec::Json] = [], refused : Array[base_codec::Json] = []) -> Unit {
+fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, how : String, station : String, by : String, asked : String, done : Array[base_codec::Json], failed : base_codec::Json, lent : Array[String], wait_done : Option[Channel[String]] = None, asked_module : String = "chats", stopped : Array[base_codec::Json] = [], resumed : Array[base_codec::Json] = [], failures : Array[base_codec::Json] = [], refused : Array[base_codec::Json] = [], notes~ : Array[base_codec::Json] = []) -> Unit {
   let fields : Array[(String,base_codec::Json)] = [
     ("at",base_codec::json_int64(clock_now_ms(w))),("by",base_codec::json_str(by)),("how",base_codec::json_str(how)),("station",base_codec::json_str(station)),
     ("ws",base_codec::json_str(ws)),("done",base_codec::json_arr(done)),("refused",base_codec::json_arr(refused)),("stopped",base_codec::json_arr(stopped)),("resumed",base_codec::json_arr(resumed)),("failures",base_codec::json_arr(failures)),("failed",failed),
@@ -915,6 +915,8 @@ fn MoveHandle::ended(self : MoveHandle, w : World, data : String, ws : String, h
   if asked != "" { fields.push(("asked",named_item(asked_module,asked))) }
   // (the logins lent for what went, as routes.ts says them: by their names)
   if lent.length() > 0 { fields.push(("lent",station_common::json_str_arr(lent))) }
+  // (what people should know of an item that went, `{item, why}` as `refused`: its transcripts not all taken there)
+  if notes.length() > 0 { fields.push(("notes",base_codec::json_arr(notes))) }
   // (stopped: who asked it, as scheduler.ts keeps it with the turn)
   let stopping = self.get("stopping")
   match stopping { Obj(_) => fields.push(("stoppedBy",prop(stopping,"by"))); _ => () }
@@ -948,7 +950,7 @@ fn together_keys(data : String, key : String) -> Array[String] {
   }
 }
 
-fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, name : String, ws : String, key : String, stopped_for : String = "", no_history : Bool = false, keys_override : Option[Array[String]] = None, wait_turn : Bool = true, moved_connects~ : Array[String] = []) -> Result[Unit,String] {
+fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, name : String, ws : String, key : String, stopped_for : String = "", no_history : Bool = false, keys_override : Option[Array[String]] = None, wait_turn : Bool = true, moved_connects~ : Array[String] = [], on_left~ : (String) -> Unit = fn(_why : String) -> Unit { () }) -> Result[Unit,String] {
   let (here,home) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
   self.hand_with(
@@ -964,7 +966,7 @@ fn MoveHandle::hand(self : MoveHandle, w : World, data : String, plane : host_me
         Ok(answer)
       },fn(req : base_codec::Json, file : station_sys::ReadOnlyFile) -> Result[base_codec::Json,host_upkeep::SendFail] {
         ask_chat_file(lang,plane,ws,to,req,file)
-      },routes=Some(hub_handover_routes(plane)),kept_sends=Some(self.kept_sends_fn()),hold_all=ha,pause_check=Some(fn(final_pass : Bool) -> Result[Unit,String] { self.pause_check(o.id,lang,final_pass) }),told=Some(self.told_for(o.id)))
+      },routes=Some(hub_handover_routes(plane)),kept_sends=Some(self.kept_sends_fn()),hold_all=ha,pause_check=Some(fn(final_pass : Bool) -> Result[Unit,String] { self.pause_check(o.id,lang,final_pass) }),told=Some(self.told_for(o.id,on_left=on_left)))
     },
     stopped_for=stopped_for, no_history=no_history, keys_override=keys_override, moved_connects=moved_connects,
   )
@@ -1046,10 +1048,11 @@ fn MoveHandle::hand_with(
 }
 
 // What hand-over `id` tells as it goes, said in the overview.
-fn MoveHandle::told_for(self : MoveHandle, id : String) -> host_upkeep::HandoverTold {
+fn MoveHandle::told_for(self : MoveHandle, id : String, on_left~ : (String) -> Unit = fn(_why : String) -> Unit { () }) -> host_upkeep::HandoverTold {
   host_upkeep::HandoverTold::{
     stage: fn(stage : String, done : Int64, total : Int64) -> Unit { self.shown.stage(id,stage,done,total) },
     held: fn() -> Unit { self.shown.held(id) },
+    left: on_left,
   }
 }
 
@@ -1262,12 +1265,13 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
             let done_v : Array[base_codec::Json] = []
             let refused_v : Array[base_codec::Json] = []
             let failures_v : Array[base_codec::Json] = []
-            match self.back_single_vault_with_deps(w,data,plane,box,from,ws,key,with_needs,done_v,refused_v,failures_v) {
-              Ok(true) => { done_v.push(named_item("vault",key)); self.ended(w,data,ws,"back",from,by,key,done_v,base_codec::json_null(),[],wait_done=wait_done,asked_module="vault",refused=refused_v,failures=failures_v) }
-              Ok(false) => self.ended(w,data,ws,"back",from,by,key,done_v,base_codec::json_null(),[],wait_done=wait_done,asked_module="vault",refused=refused_v,failures=failures_v)
+            let notes_v : Array[base_codec::Json] = []
+            match self.back_single_vault_with_deps(w,data,plane,box,from,ws,key,with_needs,done_v,refused_v,failures_v,notes_v) {
+              Ok(true) => { done_v.push(named_item("vault",key)); self.ended(w,data,ws,"back",from,by,key,done_v,base_codec::json_null(),[],wait_done=wait_done,asked_module="vault",refused=refused_v,failures=failures_v,notes=notes_v) }
+              Ok(false) => self.ended(w,data,ws,"back",from,by,key,done_v,base_codec::json_null(),[],wait_done=wait_done,asked_module="vault",refused=refused_v,failures=failures_v,notes=notes_v)
               Err(e) => {
                 let f = if failures_v.length() > 0 { failures_v[0] } else { base_codec::json_obj([("item",named_item("vault",key)),("error",base_codec::json_str(e))]) }
-                self.ended(w,data,ws,"back",from,by,key,done_v,f,[],wait_done=wait_done,asked_module="vault",refused=refused_v,failures=failures_v)
+                self.ended(w,data,ws,"back",from,by,key,done_v,f,[],wait_done=wait_done,asked_module="vault",refused=refused_v,failures=failures_v,notes=notes_v)
               }
             }
             return
@@ -1304,6 +1308,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
             }
             return
           }
+          let notes : Array[base_codec::Json] = []
           let r : Result[Unit,String] = if mod_name == "repos" {
             self.back_single_repo(w,data,plane,from,ws,key)
           } else if mod_name == "jobs" {
@@ -1322,7 +1327,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
               }
             }
             match self.ask_step(lang,plane,ws,from,base_codec::json_obj(bfields),told) {
-              Ok(_) => if mod_name == "chats" { chat_back_shown(data,lang,plane,ws,from,key) } else { Ok(()) }
+              Ok(said) => if mod_name == "chats" { back_noted(notes,key,said); chat_back_shown(data,lang,plane,ws,from,key) } else { Ok(()) }
               Err(e) => Err(e)
             }
           }
@@ -1337,9 +1342,9 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
                   fn(ks : Array[String]) -> Unit { self.follow_jobs_back(w, data, plane, box, from, ws, ks, done_back) },
                 )
               }
-              self.ended(w,data,ws,"back",from,by,key,done_back,base_codec::json_null(),[],wait_done=wait_done,asked_module=mod_name,resumed=resumed)
+              self.ended(w,data,ws,"back",from,by,key,done_back,base_codec::json_null(),[],wait_done=wait_done,asked_module=mod_name,resumed=resumed,notes=notes)
             }
-            Err(e) => self.ended(w,data,ws,"back",from,by,key,[],base_codec::json_obj([("item",named_item(mod_name,key)),("error",base_codec::json_str(e))]),[],wait_done=wait_done,asked_module=mod_name)
+            Err(e) => self.ended(w,data,ws,"back",from,by,key,[],base_codec::json_obj([("item",named_item(mod_name,key)),("error",base_codec::json_str(e))]),[],wait_done=wait_done,asked_module=mod_name,notes=notes)
           }
         }
         self.sizes.set_quiet(true)
@@ -1355,6 +1360,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         let mod_name = field(request,"module")
         let key = field(request,"id")
         let name = match station_of(plane,req.workspace,req.peer) { Some(p) => { let (_,n) = p; n }; None => req.peer.slice(0,12) }
+        let left : Array[String] = []
         let r = if field(request,"to") != req.peer { Err("an item goes back only to the station asking") }
         else if key == "" { Err(move_words(lang,"station.move.pick",[])) }
         else if mod_name == "accounts" {
@@ -1384,13 +1390,13 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
           self.asked_chat_back_with(
             data, home, req.workspace, key, lang, request, host_upkeep::HISTORY_ASK_BYTES,
             fn(ks : Array[String], nh : Bool) -> Result[Unit, String] {
-              self.hand(w, data, plane, box, req.peer, name, req.workspace, key, stopped_for=stopped_for, no_history=nh, keys_override=Some(ks))
+              self.hand(w, data, plane, box, req.peer, name, req.workspace, key, stopped_for=stopped_for, no_history=nh, keys_override=Some(ks), on_left=fn(why : String) -> Unit { left.push(why) })
             },
             fn(k : String) -> Unit { self.told_unused(w, data, plane, req.workspace, k) },
           )
         }
         self.release_turn()
-        self.back_ended(w,lang,plane,req,field(request,"told"),r)
+        self.back_ended(w,lang,plane,req,field(request,"told"),r,left.join("\n"))
         self.sizes.set_quiet(false)
         update_hold.release()
       }

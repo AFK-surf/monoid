@@ -281,8 +281,16 @@ fn authorized_transcripts(files : builders_replica::Files, data : String, keys :
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let ours = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(keys)))
   let failed : Array[String] = []
-  let taken = fn(id : String) -> Bool {
-    match db.first("SELECT 1 v FROM runtime_sessions WHERE id=?1 AND session_key NOT IN (SELECT value FROM json_each(?2)) UNION ALL SELECT 1 FROM sessions WHERE runtime_session_id=?1 AND key NOT IN (SELECT value FROM json_each(?2)) LIMIT 1",[base_codec::json_str(id),ours]) { Ok(None) => false; Ok(Some(_)) => true; Err(e) => { failed.push(e.message); true } }
+  let theirs = fn(sql : String, params : Array[base_codec::Json]) -> Bool {
+    match db.first(sql,params) { Ok(None) => false; Ok(Some(_)) => true; Err(e) => { failed.push(e.message); true } }
+  }
+  // (in any case, as `collect_restore_tr_allowlist` reads them: some disks take `A` and `a` for one file.
+  // A generic ACP run's file is named by the first part of its id alone: another chat's run of that part is the same file)
+  let taken = fn(runtime : String, id : String) -> Bool {
+    if theirs("SELECT 1 v FROM runtime_sessions WHERE lower(id)=lower(?1) AND session_key NOT IN (SELECT value FROM json_each(?2)) UNION ALL SELECT 1 FROM sessions WHERE lower(runtime_session_id)=lower(?1) AND key NOT IN (SELECT value FROM json_each(?2)) LIMIT 1",[base_codec::json_str(id),ours]) { return true }
+    if runtime != "acp" { return false }
+    let name = "acp1:" + builders_replica::run_transcript_name(runtime,id)
+    theirs("SELECT 1 v FROM runtime_sessions WHERE id>=?1 AND id<?2 AND session_key NOT IN (SELECT value FROM json_each(?3)) UNION ALL SELECT 1 FROM sessions WHERE runtime_session_id>=?1 AND runtime_session_id<?2 AND key NOT IN (SELECT value FROM json_each(?3)) LIMIT 1",[base_codec::json_str(name + ":"),base_codec::json_str(name + ";"),ours])
   }
   let allowed = allowed_transcripts(files,data,runtime_sessions,workspaces,taken)
   db.close()
@@ -290,44 +298,76 @@ fn authorized_transcripts(files : builders_replica::Files, data : String, keys :
   Ok(allowed)
 }
 
-fn allowed_transcripts(files : builders_replica::Files, data : String, runtime_sessions : base_codec::Json, workspaces : Map[String,String], taken : (String) -> Bool) -> Array[String] {
+// (`Files::run_transcripts` says each runtime's places, for a restore from a copy too: a rule of its own here once
+// left out every runtime but four)
+fn allowed_transcripts(files : builders_replica::Files, data : String, runtime_sessions : base_codec::Json, workspaces : Map[String,String], taken : (String,String) -> Bool) -> Array[String] {
   let out : Array[String] = []
-  let valid = fn(s : String) -> Bool { s != "" && !s.contains("/") && !s.contains("\\") && s != "." && s != ".." }
   match runtime_sessions {
-    Arr(xs) => { for rs in xs {
-      let (key,runtime,id) = (jstr(rs,"key"),jstr(rs,"runtime"),jstr(rs,"id"))
-      if !valid(runtime) || !valid(id) || taken(id) { continue }
-      if runtime == "claude" {
-        match workspaces.get(key) {
-          Some(ws) => {
-            let candidates = [ws]
-            match files.real(ws) { Some(r) if r != ws => candidates.push(r); _ => () }
-            for c in candidates {
-              match locate::claude_project(c) {
-                Some(proj) => { for base in ["transcripts","transcripts-old"] {
-                  let dir = files.join([data,base,"claude",proj])
-                  for name in [id + ".jsonl",id + ".jsonl.zst",id] { out.push(files.join([dir,name])) }
-                } }
-                None => ()
-              }
-            }
-          }
-          None => ()
-        }
-      } else if runtime == "mar" {
-        out.push("mar-id:" + id)
-      } else if runtime == "codex" {
-        out.push("codex-id:" + id)
-        for name in [id + ".jsonl",id + ".jsonl.zst"] { out.push(files.join([data,"transcripts","codex",name])) }
-      } else if runtime == "agy" {
-        for name in [id + ".jsonl",id + ".jsonl.zst"] { out.push(files.join([data,"transcripts","agy",name])) }
-        let profile = jstr(rs,"profile")
-        if valid(profile) { for p in files.agy_cli_kept_paths(data,profile,id) { out.push(p) } }
+    Arr(xs) => {
+      for rs in xs {
+        let (runtime,id) = (jstr(rs,"runtime"),jstr(rs,"id"))
+        if runtime == "" || id == "" || taken(runtime,id) { continue }
+        let cwds = match workspaces.get(jstr(rs,"key")) { Some(ws) => [ws]; None => [] }
+        for path in files.run_transcripts(data,runtime,id,jstr(rs,"profile"),cwds) { out.push(path) }
       }
-    } }
+    }
     _ => ()
   }
   out
+}
+
+// Whether hand-over's prune may take transcript `p`, which its last copy does not name: only what stands in the way of
+// what the copy named, or what this hand-over itself put there. An original this station had is kept: the copy came
+// from a station that may never have had it (one that dropped it as the chat went there), so it may be the last one.
+fn transcript_superseded(files : builders_replica::Files, p : String, named : Map[String,Bool], made : Map[String,Bool]) -> Bool {
+  let has = fn(q : String) -> Bool { named.contains(files.key(files.resolve(q))) }
+  if made.contains(files.key(files.resolve(p))) { return true }
+  // (the same transcript as the copy names it, packed or not: which of the two is read is not the copy's to say)
+  if p.ends_with(".zst") && has(p.slice(0,p.length() - 4)) || has(p + ".zst") { return true }
+  // (left beside a newer database, SQLite replays it into that one)
+  p.ends_with("-wal") && has(p.slice(0,p.length() - 4))
+}
+
+// The transcripts among the files hand-over `id` gathered to send, by runtime.
+fn transcripts_sent(data : String, id : String) -> Result[Map[String,Int],String] {
+  with_files(data,fn(files : builders_replica::Files) -> Result[Map[String,Int],String] {
+    let sent : Map[String,Int] = Map::new()
+    let index = match files.read(files.join([scratch_of(data,id),"index.json"]))? { Some(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(e) => return Err(e) }; None => return Err("no copy index") }
+    match jget(index,"sessions") {
+      Arr(xs) => {
+        for s in xs {
+          files.each_line(jstr(s,"at"),fn(line : String) -> Result[Unit,String] {
+            let p = match base_codec::json_parse(line) { Ok(f) => jstr(f,"path"); Err(_) => "" }
+            if p != "" && files.is_transcript_path(data,p) {
+              let rt = files.transcript_runtime(data,p)
+              sent.set(rt,sent.get(rt).unwrap_or(0) + 1)
+            }
+            Ok(())
+          })?
+        }
+      }
+      _ => ()
+    }
+    Ok(sent)
+  })
+}
+
+// The runtimes whose transcripts every station takes, those too that do not say what they left (before `left`).
+let ALWAYS_TAKEN : Array[String] = ["claude","mar","codex","agy"]
+
+// What to tell people of the transcripts that did not come with the chat, by the other station's answer to placing them;
+// None where all did. One from before stations said it (no `left`) is not known to have taken them, never taken as all.
+fn transcripts_left(data : String, id : String, lang : Words, from_name : String, to_name : String, placed : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(placed,"left") {
+    Some(Num(n,_)) => if n > 0.0 { Some(lang.tr("station.move.transcriptsLeft",[("from",from_name),("station",to_name),("n",n.to_int().to_string())])) } else { None }
+    _ => {
+      let some = match transcripts_sent(data,id) {
+        Ok(sent) => { let mut some = false; for rt in sent.keys() { if !ALWAYS_TAKEN.contains(rt) { some = true } }; some }
+        Err(_) => true
+      }
+      if some { Some(lang.tr("station.move.transcriptsUnknown",[("from",from_name),("station",to_name)])) } else { None }
+    }
+  }
 }
 
 // What a hand-over's files are placed by: its index, read by the hash it was sent as, for the rooms of its own keys.
@@ -365,6 +405,11 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
     let allowed = authorized_transcripts(files,data,keys,runtime_sessions,workspaces)?
     with_room_locks(w,stop.unwrap_or(host_runtime::CancelToken::new()),rooms,fn() -> Result[base_codec::Json,String] {
       let placed = builders_replica::carry_place(files,data,index_path,in_files(data,id),Some(dir + "/made.txt"),Some(dir + "/aside"),Some(dir + "/placed.txt"),true,allowed_rooms=Some(rooms),allowed_workspaces=Some(workspaces),allowed_transcripts=Some(allowed),skip_unallowed_transcripts=true)?
+      let answer = jv(placed)
+      match base_codec::json_get(answer,"left") {
+        Some(Num(n,_)) if n > 0.0 => io_eprintln(w,"handover: " + id + ": " + n.to_int().to_string() + " files that came were given no place here, by runtime: " + base_codec::json_stringify(jget(answer,"leftOf")))
+        _ => ()
+      }
       match jget(index, "gits") {
         Arr(gs) if gs.length() > 0 => {
           let room_list : Array[String] = []
@@ -393,7 +438,7 @@ pub fn place_carried(w : World, data : String, id : String, carry : String, keys
         Some(f) => f(dir)?
         None => { let _ = flush_once(dir)? }
       }
-      Ok(jv(placed))
+      Ok(answer)
     })
   })
 }
@@ -469,7 +514,11 @@ fn unplace_carried_with_git(
         Err(e) => if first_err is None { first_err = Some(e) }
       }
     }
-    for line in aside {
+    // (the last set aside first: of one path twice there, the original is the first)
+    let mut k = aside.length()
+    while k > 0 {
+      k -= 1
+      let line = aside[k]
       if line == "" { continue }
       let (p,name) = match base_codec::json_parse(line) { Ok(j) => (jstr(j,"path"),jstr(j,"name")); Err(_) => return Err("a hand-over's record of what it set aside is unreadable: kept") }
       if p == "" || name == "" || name == "." || name == ".." || name.contains("/") || name.contains("\\") || !files.carried_place(data,p) { return Err("a hand-over's record of what it set aside is not one it made: kept") }
@@ -494,8 +543,9 @@ fn gb(n : Double) -> String {
   (tenths / 10).to_string() + "." + (tenths % 10).to_string() + " GB"
 }
 
-// What the rooms of hand-over `id`'s chats have here that its last copy no longer names (handover.ts `#prune`): set
-// aside where its drop puts it back from, let go once it is shown. What is rebuilt by name is left.
+// What the rooms of hand-over `id`'s chats have here that its last copy no longer names (handover.ts `#prune`): what the
+// hand-over put there itself taken away, the rest set aside where its drop puts it back from, let go once it is shown. What is rebuilt by name is left, and so is a
+// transcript this station had that the copy says nothing of.
 pub fn prune_carried(w : World, data : String, id : String, carry : String, keys : Array[String], runtime_sessions : base_codec::Json) -> Result[base_codec::Json,String] {
   if !valid_hash(carry) { return Ok(base_codec::json_obj([("pruned",base_codec::json_int(0))])) }
   let dir = handover_dir(data) + "/in/" + id
@@ -546,8 +596,15 @@ fn prune_carried_with_gather(
   // (what this station would carry of those chats now, as the sender's gathering decides it: a checkout's files as git
   // lists them, rebuilt ones left; less what the copy names)
   let gone : Array[String] = []
-  // (its own runtime sessions' files are its to prune, a database's -wal beside it too; another chat's never)
+  // (its own runtime sessions' files are its to prune, as `transcript_superseded` says; another chat's never)
   let allowed = authorized_transcripts(files,data,keys,runtime_sessions,workspaces)?
+  let made : Map[String,Bool] = Map::new()
+  if files.exists(dir + "/made.txt") {
+    files.each_line(dir + "/made.txt",fn(line : String) -> Result[Unit,String] {
+      match base_codec::json_parse(line) { Ok(j) => made.set(files.key(files.resolve(jstr(j,"path"))),true); Err(_) => () }
+      Ok(())
+    })?
+  }
   let scratch = dir + "/prune"
   if !fs_mkdir_p(w,scratch) { return Err("cannot write " + scratch) }
   let here = gather_fn(files,data,scratch,keys)?
@@ -569,7 +626,7 @@ fn prune_carried_with_gather(
             }
             None => true
           }
-          if p != "" && room_ok && !named.contains(p_key) && !local_keep.contains(p_key) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || files.transcript_path_allowed(data,p,allowed)) { gone.push(p) }
+          if p != "" && room_ok && !named.contains(p_key) && !local_keep.contains(p_key) && files.carried_place(data,p) && (!files.is_transcript_path(data,p) || (files.transcript_path_allowed(data,p,allowed) && transcript_superseded(files,p,named,made))) { gone.push(p) }
         }; Err(_) => () }
         Ok(())
       })?
@@ -580,7 +637,9 @@ fn prune_carried_with_gather(
   let mut n = 0
   for p in gone {
     n += 1
-    let name = "pruned-" + n.to_string()
+    if made.contains(files.key(files.resolve(p))) { files.remove(p)?; continue }
+    // (a name of its own: a prune asked again writes over nothing the first one set aside)
+    let name = "pruned-" + random_hex(8)
     // (recorded before it moves, as carry's own setting aside: a drop finds it either way)
     let line = base_codec::json_stringify(base_codec::json_obj([("path",base_codec::json_str(p)),("name",base_codec::json_str(name))])) + "\n"
     let was = if fs_exists(w,dir + "/aside/list.txt") { fs_read(w,dir + "/aside/list.txt")? } else { "" }

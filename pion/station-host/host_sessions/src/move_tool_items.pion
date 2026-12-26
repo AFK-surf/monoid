@@ -244,7 +244,7 @@ fn MoveHandle::move_single_job_with(
   base_codec::json_null()
 }
 
-fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, to_name : String, ws : String, item : String, with_needs : Bool, done : Array[base_codec::Json], lent : Array[String], failures : Array[base_codec::Json], peer_accounts~ : Option[base_codec::Json] = None, peer_accounts_err~ : String = "", here~ : String = "", w_opt~ : Option[World] = None) -> base_codec::Json {
+fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, to_name : String, ws : String, item : String, with_needs : Bool, done : Array[base_codec::Json], lent : Array[String], failures : Array[base_codec::Json], notes~ : Array[base_codec::Json] = [], peer_accounts~ : Option[base_codec::Json] = None, peer_accounts_err~ : String = "", here~ : String = "", w_opt~ : Option[World] = None) -> base_codec::Json {
   let (here_id, home) = here_of(plane)
   let eff_here = if here != "" { here } else { here_id }
   let eff_w = match w_opt { Some(_) => w_opt; None => Some(w) }
@@ -275,7 +275,7 @@ fn MoveHandle::move_single_job(self : MoveHandle, w : World, data : String, plan
     fn(k : String) -> Result[host_upkeep::ChatLend, String] { self.lend_needs(w, data, plane, home, ws, to, k) },
     fn(k : String, l : host_upkeep::ChatLend) -> Unit { self.lent_undo(w, data, plane, ws, k, l) },
     fn(ks : Array[String], sf : String, no_hist : Bool) -> Result[Unit, String] {
-      self.hand(w, data, plane, box, to, to_name, ws, session, stopped_for=sf, no_history=no_hist, keys_override=Some(ks))
+      self.hand(w, data, plane, box, to, to_name, ws, session, stopped_for=sf, no_history=no_hist, keys_override=Some(ks), on_left=fn(why : String) -> Unit { notes.push(move_note("chats", session, why)) })
     },
     fn(k : String) -> host_upkeep::HandEnd { self.hand_end(data, k, to) },
     fn(e : String) -> Unit { io_eprintln(w, "move: " + session + " went, not all of it answered yet: " + e) },
@@ -841,7 +841,8 @@ fn MoveHandle::move_single_vault(self : MoveHandle, w : World, data : String, pl
 // Checks chats currently handed to `from` that depend on `item`:
 // - `with_needs == false`: refuses without touching the vault, chat, or jobs on `from`.
 // - `with_needs == true`: brings dependent chats (and their following jobs) back first; if any fails, refuses the vault.
-fn MoveHandle::back_single_vault_with_deps(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], from : String, ws : String, item : String, with_needs : Bool, done_back : Array[base_codec::Json], refused : Array[base_codec::Json], failures : Array[base_codec::Json]) -> Result[Bool, String] {
+//   What is to be known of one that came back goes to `notes`, whatever became of the others.
+fn MoveHandle::back_single_vault_with_deps(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], from : String, ws : String, item : String, with_needs : Bool, done_back : Array[base_codec::Json], refused : Array[base_codec::Json], failures : Array[base_codec::Json], notes : Array[base_codec::Json]) -> Result[Bool, String] {
   let (here, home) = here_of(plane)
   let lang = host_upkeep::config_lang(w, data)
   let (owner, item_ws) = match parse_vault_item(item) { Some(p) => p; None => return Err("invalid vault item " + item) }
@@ -891,7 +892,7 @@ fn MoveHandle::back_single_vault_with_deps(self : MoveHandle, w : World, data : 
         None => ()
       }
       let req = base_codec::json_obj(bfields)
-      let came = match self.ask_step(lang, plane, ws, from, req, told) { Ok(_) => chat_back_shown(data, lang, plane, ws, from, ck); Err(e) => Err(e) }
+      let came = match self.ask_step(lang, plane, ws, from, req, told) { Ok(said) => { back_noted(notes, ck, said); chat_back_shown(data, lang, plane, ws, from, ck) }; Err(e) => Err(e) }
       match came {
         Ok(_) => {
           done_back.push(named(ck))

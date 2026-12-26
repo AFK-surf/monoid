@@ -591,7 +591,7 @@ fn handover_case_held(w : World, root : String, a : String, b : String, case : S
     return Ok(())
   }
   if case == "back-prune" {
-    // (its runtime session's files here: a leftover of it is pruned as it comes back, another chat's is not)
+    // (transcripts left here that the copy does not name: they may be the last there are, its own session's too)
     match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let _ = db.exec("UPDATE sessions SET runtime_session_id='rs-1' WHERE key='" + KEY + "'"); db.close() }; Err(e) => return Err(e.message) }
     let proj = claude_dir(a + "/sessions/chat/c-1/workspace")
     hand(w,a,b,"",false)?
@@ -614,7 +614,7 @@ fn handover_case_held(w : World, root : String, a : String, b : String, case : S
     debug_assert(fs_read(w,a + "/sessions/chat/c-1/workspace/new.md").unwrap_or("") == "made there\n","what was made there comes back")
     debug_assert(said(one(a,"SELECT ws v FROM sessions WHERE key=?1")) == "null","in sight here again")
     debug_assert(said(one(a,"SELECT COUNT(*) v FROM handed_over WHERE session=?1")) == "0","no longer said gone from here")
-    debug_assert(!fs_exists(w,tdir + "/rs-1.jsonl"),"its own runtime session's file the copy no longer has is pruned")
+    debug_assert(fs_read(w,tdir + "/rs-1.jsonl").unwrap_or("") == "stale\n","its own runtime session's file that the copy does not name stays")
     debug_assert(fs_read(w,tdir + "/rs-other.jsonl").unwrap_or("") == "another chat's\n","another chat's transcript stays")
     return Ok(())
   }

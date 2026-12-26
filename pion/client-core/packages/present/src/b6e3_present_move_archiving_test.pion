@@ -832,6 +832,25 @@ test "move-topic: 没有要迁移的 is said only where the station has modules 
   b6e3_pm_must(v.modules.items.length() == 0 && v.nothing == "没有要迁移的", "nothing to move: " + v.nothing)
 }
 
+test "move-topic: a chat that went or came back and is not whole says so, its module opened and the page counting it" {
+  let shown = fn(state : String, noted : Bool) -> core_bus::TypedStationMoveView {
+    let raw = b6e3_pm_parse(
+      "{\"modules\":[{\"id\":\"chats\",\"needs\":[],\"done\":1,\"total\":1,\"items\":[{\"id\":\"k1\",\"label\":\"A\",\"state\":\"" + state + "\"}],\"more\":null}],\"moving\":null,\"stopped\":[]," +
+      "\"last\":{\"done\":[\"chats k1\"],\"refused\":[],\"failed\":null" + (if noted { ",\"notes\":[{\"item\":{\"module\":\"chats\",\"id\":\"k1\"},\"why\":\"left some\"}]" } else { "" }) + "}}",
+    )
+    move_shown(raw, MoveAsked::{ to: "st2", to_name: "Elm", module: "chats", targets: [], can_move: true, full_only: false, can_skip_modules: false, size: None }, "zh")
+  }
+  for state in ["there", "here"] {
+    let v = shown(state, true)
+    let m = v.modules.items[0]
+    b6e3_pm_must(m.items.items[0].note == "left some" && m.opens, state + ": " + m.items.items[0].note)
+    b6e3_pm_must(v.note == "1 个对话没带全", state + ", counted: " + v.note)
+    // (a station that says nothing of it)
+    let none = shown(state, false)
+    b6e3_pm_must(none.note == "" && none.modules.items[0].items.items[0].note == "" && !none.modules.items[0].opens, state + ", whole")
+  }
+}
+
 test "move-topic: a number past what a double holds is said as 0, so a browser still reads the page" {
   let raw = b6e3_pm_parse(
     "{\"modules\":[{\"id\":\"chats\",\"needs\":[],\"done\":0,\"total\":1,\"items\":[{\"id\":\"k1\",\"label\":\"A\",\"state\":\"moving\",\"progress\":{\"done\":1e500,\"total\":10,\"unit\":\"bytes\"}}],\"more\":null}],\"moving\":null,\"stopped\":[],\"last\":null}",
