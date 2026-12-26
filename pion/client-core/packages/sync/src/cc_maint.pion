@@ -710,6 +710,18 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
           at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
           continue
         }
+        // A downgrade-recreated `letter_n` on an already-rowid `letter` drops in one uninterruptible OP_Destroy, so
+        // defer it until the app is hidden and idle.
+        (MaintJob::LetterLayout, Some(q)) if !q.hidden && store::letter_layout_only_index_drop(self.db) => {
+          skip.set(t.name, true)
+          continue
+        }
+        (MaintJob::LetterLayout, Some(q)) if q.hidden && now - q.since < store::MAINT_IDLE_HIDDEN_MS && store::letter_layout_only_index_drop(self.db) => {
+          let when = q.since + store::MAINT_IDLE_HIDDEN_MS
+          skip.set(t.name, true)
+          at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
+          continue
+        }
         // room.trim ends with wal_checkpoint(TRUNCATE), pausing the WAL worker and syncing on the core thread.
         // jobs.prune can scan the entire job table (NOT INDEXED). opened.layout and letter.layout change two tables'
         // names in one step, each reading the whole schema. All wait for foreground quiet.
