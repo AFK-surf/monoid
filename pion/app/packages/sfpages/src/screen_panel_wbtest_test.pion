@@ -2084,6 +2084,19 @@ test "切换远程会话 waiting for somewhere to go: the first of its station's
     if now != offers { panic(what + ": " + now) }
     screen_done(r.t)
   }
+  // (what it said last of its terminals taken back as its screens are waited for)
+  let terms = signals::signal(said_last(switch_terminals(true)))
+  let screens = signals::signal(switch_nothing("screens", false))
+  let r = switch_saying(terms, screens)
+  r.tap_label(tr("web-pages.remote.switchSession"))
+  r.t.run_for(sf::open_hold_ms / 4.0)
+  terms.set(switch_nothing("terminals", true))
+  r.t.run_for(sf::open_hold_ms / 4.0)
+  screens.set(switch_screens(true, true))
+  r.t.run_for(ui::move_most_ms)
+  let now = switch_shown(r)
+  if now != "Willow 的屏幕, 浏览器, 新建浏览器" { panic("its terminals taken back, its screens told after: " + now + ", said: " + sfbase::toast_words()) }
+  screen_done(r.t)
 }
 
 ///|

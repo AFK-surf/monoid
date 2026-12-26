@@ -1802,8 +1802,10 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
       (has_term_items && settings::flag(sub_t.get().value, "denied"))
     }, fn() { sf::close_presented_of(menu_serial) }),)
   }
-  // (the other list waited for once there is somewhere to go, the two told together both in it; with nowhere, no longer)
-  sfbase::press_wait(fn() { whole() || elsewhere() }, fn() { sfbase::press_wait(fn() { whole() || !elsewhere() }, show, let_go=let_go, most=sf::open_hold_ms) |> ignore }, let_go=let_go, most=5000.0)
+  sfbase::press_wait(fn() { whole() || elsewhere() }, fn() {
+    // (somewhere to go: the other list waited for a moment, the two told together both in it; nowhere: said at once)
+    if signals::untracked(elsewhere) { sfbase::press_wait(whole, show, let_go=let_go, most=sf::open_hold_ms) |> ignore } else { show() }
+  }, let_go=let_go, most=5000.0)
   |> ignore
 }
 
