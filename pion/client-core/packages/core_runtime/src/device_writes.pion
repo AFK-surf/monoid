@@ -93,15 +93,28 @@ fn DeviceWrites::queue_delete(self : DeviceWrites, sh : shell::Shell, key : Stri
   self.start(sh, key)
 }
 
+fn DeviceWrites::finish_told(self : DeviceWrites, key : String, result : Result[Unit, String]) -> Int {
+  let told = self.told.get(key).unwrap_or([])
+  self.told.remove(key)
+  for k in told { k(result) }
+  told.length()
+}
+
 fn DeviceWrites::start(self : DeviceWrites, sh : shell::Shell, key : String) -> Unit {
   if self.closed || self.writing.contains(key) { return }
   if self.pending_delete.contains(key) {
     self.pending_delete.remove(key)
     self.writing.set(key, true)
-    kept_storage_delete_k(sh, key, fn(_ : Result[Unit, String]) -> Unit {
+    kept_storage_delete_k(sh, key, fn(result : Result[Unit, String]) -> Unit {
       self.writing.remove(key)
-      if self.pending_delete.contains(key) || self.dirty.contains(key) {
+      if !self.closed && (self.pending_delete.contains(key) || self.dirty.contains(key)) {
         self.start(sh, key)
+      } else {
+        let err = match result {
+          Err(e) => e
+          Ok(_) => "deleted"
+        }
+        let _ = self.finish_told(key, Err(err))
       }
     })
     return
@@ -112,7 +125,7 @@ fn DeviceWrites::start(self : DeviceWrites, sh : shell::Shell, key : String) -> 
   self.writing.set(key, true)
   kept_storage_set_k(sh, key, base_codec::json_stringify(doc).to_bytes(), fn(result : Result[Unit, String]) -> Unit {
     self.writing.remove(key)
-    if self.pending_delete.contains(key) || self.dirty.contains(key) {
+    if !self.closed && (self.pending_delete.contains(key) || self.dirty.contains(key)) {
       self.start(sh, key)
     } else {
       if key == "device/conn_seq_floor" && self.gens.get(key) == Some(gen) {
@@ -153,6 +166,9 @@ fn runtime_flush_device(sess : RuntimeSession, drain : (() -> Bool, Int64) -> Bo
     sess.sh.refuse(id, "device write timed out")
   }
   let _ = sess.sh.rt.run_ready()
+  for key in writes.told.keys() {
+    let _ = writes.finish_told(key, Err("closed"))
+  }
   if sess.core.changelog_pending() && !failures.contains("device/changelog") {
     failures.set("device/changelog", "not written")
   }
