@@ -105,23 +105,30 @@ async function tool(name, args) {
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     }).then((r) => r.json());
   await call(1, "initialize", { protocolVersion: "2025-06-18" });
-  const answer = await call(2, "tools/call", { name, arguments: args });
-  let said = answer.result?.content?.[0]?.text ?? JSON.stringify(answer.error ?? answer);
-  note("tools", { tool: name, args: JSON.stringify(args).slice(0, 2000), answer: said.slice(0, 2000) });
-  const n = /^Moved to the background as #(\d+),/.exec(said)?.[1];
-  if (n !== undefined) {
-    // (what came is read now, as the real one does once a call is answered; what is done next needs the answer itself)
-    const told = new Promise((done) => moved.set(n, done));
-    requesting();
-    said = await told;
-    note("tools", { tool: name, moved: n, answer: said.slice(0, 2000) });
+  moved = new Map();
+  try {
+    const answer = await call(2, "tools/call", { name, arguments: args });
+    let said = answer.result?.content?.[0]?.text ?? JSON.stringify(answer.error ?? answer);
+    note("tools", { tool: name, args: JSON.stringify(args).slice(0, 2000), answer: said.slice(0, 2000) });
+    const n = /^Moved to the background as #(\d+),/.exec(said)?.[1];
+    if (n !== undefined) {
+      // (what came is read now, as the real one does once a call is answered; what is done next needs the answer itself)
+      requesting();
+      said = await movedAs(n).promise;
+      note("tools", { tool: name, moved: n, answer: said.slice(0, 2000) });
+    }
+    return said;
+  } finally {
+    moved = undefined;
   }
-  return said;
 }
 
-// The calls the station moved to the background, as a message came while they went on (host_sessions
-// message_first.pion), by the number it gave each: its answer comes in a later message of the station's.
-const moved = new Map();
+// A call the station moves to the background, as a message comes while it goes on (host_sessions message_first.pion),
+// is told a number alone, and a later message of the station's says the answer under it. The two come on two ways, so
+// either may be read first: what was read while the one call under way goes on is kept here, by number. With none under
+// way an answer is nobody's: it was said twice.
+let moved;
+const movedAs = (n) => moved.get(n) ?? moved.set(n, Promise.withResolvers()).get(n);
 const MOVED = /^#(\d+) \([\w-]+\), moved to the background before, (?:ended|failed):\n([^]*?)\n<\/message>/gm;
 
 /// A line of $FAKE_DUMP.<what>: when, by which process and in which session.
@@ -418,11 +425,17 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const text = msg?.type === "user" ? (msg.message?.content ?? []).map((c) => c.text ?? "").join("") : "";
   if (msg?.type === "user") {
     note("turns", { resumed: args.includes("--resume"), cwd: process.cwd(), text: text.slice(0, 8000) });
-    for (const [, n, answer] of text.matchAll(MOVED)) moved.get(n)?.(answer);
+    if (moved) for (const [, n, answer] of text.matchAll(MOVED)) movedAs(n).resolve(answer);
     if (busy || (theirs && ours(text))) return void steered.push(text);
     if (ours(text)) return void begin(text);
     theirs = child !== null;
   }
   if (child) child.stdin.write(line + "\n");
 });
-process.stdin.on("end", () => (child ? child.stdin.end() : process.exit(0)));
+process.stdin.on("end", () => {
+  // (no message comes any more: a turn that waits for the answer of a moved call fails, and says so first)
+  const cut = [...(moved ?? [])];
+  for (const [n, { reject }] of cut) reject(new Error(`the call moved to the background as #${n} was never answered`));
+  if (child) child.stdin.end();
+  else setImmediate(() => process.exit(cut.length === 0 ? 0 : 1));
+});
