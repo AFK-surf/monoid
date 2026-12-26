@@ -185,11 +185,11 @@ export function extractClientMetrics(
         switch (span.name) {
           case "app.first_page": {
             const ms = n("duration_ms") ?? duration(span);
-            if (ms === undefined) continue;
+            if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
             histogram("first_page", ms);
             if (get("expired") === true) {
               count("first_page_expired");
-            } else if (ms <= MAX_CLOCK_JUMP_MS) {
+            } else {
               // Fast starts (< first_page_ms) emit only app.first_page(expired!=true); merge them with
               // app.first_page_ready for an unbiased full distribution of first-page data readiness.
               count("first_page_ready_count");
@@ -210,11 +210,11 @@ export function extractClientMetrics(
               count("chat_open_cancelled");
               break;
             }
+            const ms = n("duration_ms") ?? duration(span);
+            if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
             const freshAtOpen = get("fresh_at_open");
             if (freshAtOpen === true) count("chat_open_fresh");
             else if (freshAtOpen === false) count("chat_open_stale");
-            const ms = n("duration_ms") ?? duration(span);
-            if (ms === undefined) continue;
             histogram("chat_open", ms);
             break;
           }
@@ -225,9 +225,9 @@ export function extractClientMetrics(
               count("interaction_cancelled");
               break;
             }
-            if (get("cut") === true) count("interaction_cut");
             const ms = n("duration_ms") ?? duration(span);
             if (ms === undefined || ms > MAX_CLOCK_JUMP_MS) continue;
+            if (get("cut") === true) count("interaction_cut");
             histogram("interaction", ms);
             break;
           }
@@ -326,13 +326,19 @@ export function extractClientMetrics(
             const outcome = get("outcome");
             if (outcome !== "live" && outcome !== "failed" && outcome !== "timeout" && outcome !== "superseded") continue;
             count(`send_${outcome}`);
-            if (outcome === "live") histogram("chat_send", n("first_live_ms"));
+            const firstLiveMs = n("first_live_ms");
+            if (outcome === "live" && firstLiveMs !== undefined && firstLiveMs <= MAX_CLOCK_JUMP_MS) {
+              histogram("chat_send", firstLiveMs);
+            }
             break;
           }
           case "mesh.connect": {
             count("connect_attempts");
             if (isErrorStatus(span)) count("connect_failures");
-            else histogram("mesh_connect", duration(span));
+            else {
+              const ms = duration(span);
+              if (ms !== undefined && ms <= MAX_CLOCK_JUMP_MS) histogram("mesh_connect", ms);
+            }
             if (get("hedged") === true) count("hedged");
             if (get("rebound") === true) count("rebound");
             break;

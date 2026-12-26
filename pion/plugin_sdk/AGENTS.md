@@ -18,7 +18,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   carry `Double`; `plugin_proto`'s float-free `Json` is the one to use.
 - Pion's `Ptr` is 64-bit even on wasm32. Exports and `#wasm_import` declarations take and return addresses as `Int`
   (Wasm i32) and convert with the SDK's `ptr_at` / `addr_of`, or the canonical signatures break.
-- Host functions are `#wasm_import("monoid", …)` and must match `plugin_proto`'s `HOST_IMPORTS` exactly. Network,
+- Host functions are `#wasm_import("monoid", …)` and must match `plugin_proto`'s `host_imports` exactly. Network,
   timers, connect messages, schedule signals and UI are effects, never imports.
 - Handlers take the clock from `Ctx.now_ms`, never from `host_now_ms`: native tests cannot link the imports, and
   schedule hooks read only the supplied `nowMs`.
@@ -61,6 +61,10 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   addresses are held to its `site`, its client id is public (no field takes a client secret), and one begins only from a
   person's press (`check_signin_press`). Only a view of `v1alpha2` or later reaches out (`view_reaches_out`), on the
   person's own device; no station runs one.
+- What a plugin keeps for one chat (`ChatKvGet`, `ChatKvPut`, `ChatKvDel`) names no chat: the host takes it from the
+  call, answers `no_chat` where none calls, and keeps it apart and sealed. Never give a plugin a chat to name.
+- A `monoid` import a host does natively is bounded and paid for in fuel by `host_call_fits` and `host_call_fuel`, or a
+  loop of them would run on after its tank. A host without one answers `HOST_CALL_REFUSED`, never a verdict on a signature.
 - A host serving a `monoid` import calls `import_allowed_in` with the class of the op being served: the static audit
   can refuse impure imports only for plugins that schedule and do nothing else.
 
@@ -71,7 +75,8 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   pinned toolchain and the pinned `wasm-opt` (`scripts/wasm-opt.sh`; pionc otherwise takes any it finds, or none). After changing the
   SDK, `plugin_proto`'s guest code (`json.pion` included), an example or the toolchain pin, run
   `scripts/examples.sh --stamp <out>` and commit the manifests. Copy `sched_vn_affinity.wasm` and
-  `sched_model_router.wasm` to `pion/sched/packages/sched_plugin/testdata/`. Copy `tool_linear_demo.wasm`,
+  `sched_model_router.wasm` to `pion/sched/packages/sched_plugin/testdata/`. Copy `tool_linear_demo.wasm`, `tool_crypto_demo.wasm`,
+  `chat_store_demo.wasm`,
   `kv_counter.wasm`, `hook_audit.wasm`, `connect_echo_demo.wasm`, `provider_cred_demo.wasm`,
   `provider_stt_stream_demo.wasm` and `provider_stt_batch_demo.wasm` to `pion/station-host/host_plugins/testdata/`.
   Run `scripts/check-app-fixture.py <out> --write` for the app and client core. Keep each example test's manifest

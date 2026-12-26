@@ -358,23 +358,7 @@ fn seal_commit_pass(
     }
     Ok(())
   }
-  let valid_prewritten : Map[String, PrewrittenLeaf] = Map::new()
-  if !swept {
-    for p in stager.prewritten_leaves.keys() {
-      let pw = stager.prewritten_leaves[p]
-      if now_ms < pw.uploaded_at_ms || now_ms - pw.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS {
-        continue
-      }
-      let mut blocked = false
-      for path in pw.paths {
-        if cat.previous.contains(path) || cat.retired.contains(path) {
-          blocked = true
-          break
-        }
-      }
-      if !blocked { valid_prewritten.set(p, pw) }
-    }
-  }
+  let valid_prewritten = catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=swept)
   let mut kept = false
   let done = cat.commit(
     [],

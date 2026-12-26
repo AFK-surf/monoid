@@ -740,6 +740,20 @@ fn ClientCore::call_composer_remove(self : ClientCore, req : protocol::CoreReque
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
   }
+  // Another page may have taken this file for sending while the remove button was still visible.
+  guard self.composers.try_state_for(key) is Some(s) else {
+    return self.composer_version_reply(id, key, None)
+  }
+  let mut found = false
+  for f in s.files {
+    if f.id == fid {
+      found = true
+      break
+    }
+  }
+  if !found {
+    return self.composer_version_reply(id, key, Some(s.version))
+  }
   let v = match self.composers.remove(key, fid) {
     Some(ver) => ver
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: "draft read failed" }))

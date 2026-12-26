@@ -631,6 +631,21 @@ pub fn maint_shared_reword_pending(db : sql::Sql, lang : String) -> Bool {
   }
 }
 
+/// `meta`'s key of `shared.marks` under way: the `[station, id]` of `shared_sidecar` its last step reached.
+pub let SHARED_MARKS_KEY : String = "shared_marks"
+
+/// `meta`'s key saying the shared rows kept were made again of the viewer's marks kept (`"1"`): before, marks could be
+/// written and their rows left as they were.
+pub let SHARED_MARKS_V_KEY : String = "shared_marks_v"
+
+/// Whether `shared.marks` is pending. One read of `meta` by its key.
+pub fn maint_shared_marks_pending(db : sql::Sql) -> Bool {
+  match db.all("SELECT 1 FROM meta WHERE key = ? AND value = '1'", params=[base_codec::json_str(SHARED_MARKS_V_KEY)]) {
+    sql::SqlResult::Ok(rows) => rows.length() == 0
+    sql::SqlResult::Err(_) => false
+  }
+}
+
 pub fn maint_slack_fill_pending(db : sql::Sql) -> Bool {
   match db.all("SELECT 1 FROM meta WHERE key = ?", params=[base_codec::json_str(SLACK_FILL_KEY)]) {
     sql::SqlResult::Ok(rows) => rows.length() > 0

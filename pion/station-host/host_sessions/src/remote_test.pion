@@ -181,3 +181,120 @@ test "open_remoting_opt persists low-disk pause across restart, holds below resu
   st2.close()
   ds_rm_rf(data)
 }
+
+test "serve_rig_only and Remoting::serve discard real spool files on refusals, spool errors, and handler errors" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  let root = ds_tmp("spool-discard-paths")
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let data = root + "/data"
+  let st = ds_open_station("station-spool", data, [host_shim::wall_ms()], 0L, 1L)
+  // Configure ws1 as an org oneway compute workspace so check_rig_peer_gate returns Ok(true) for sync.put / file.put
+  // and Err(...) for ws-other without requiring a DevicesService thread.
+  ds_must(station_sys::mkdir_p(data + "/mesh"), "mkdir mesh")
+  ds_must(
+    station_sys::write_file_atomic(
+      data + "/mesh/cloud.json",
+      ("{\"station\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"workspace\":\"ws1\",\"access\":\"oneway\",\"org\":{\"managed\":true,\"mode\":\"compute\",\"workspaces\":[\"ws1\"]}}").to_bytes(),
+    ),
+    "write cloud.json",
+  )
+  let spool_dir = data + "/remote/spool"
+  ds_must(station_sys::mkdir_p(spool_dir), "mkdir spool")
+  let make_spool = fn(name : String, err_msg : String) -> (String, host_mesh::Spooled) {
+    let p = spool_dir + "/" + name + ".part"
+    ds_must(station_sys::write_file_atomic(p, "spooled-payload".to_bytes()), "seed spool " + name)
+    ds_must(station_sys::lstat_raw(p).is_some(), "spool exists before call: " + name)
+    (p, host_mesh::Spooled::{ path: p, sha256: "abc", error: err_msg })
+  }
+  let plane = host_mesh::PlaneInbox::new()
+  let rig = RigRemoting::{
+    remote: st.remoting,
+    peer_in: st.remoting.peer_in,
+    sent: Mutex::new(Map::new()),
+    commands: Channel::new(2),
+    software_reqs: Channel::new(2),
+  }
+
+  // 1. serve_rig_only: invalid JSON -> discards spool
+  let (p1, sp1) = make_spool("rig-bad-json", "")
+  rig.serve_rig_only(w, host_mesh::PeerRequest::local("ws1", "peer-a", "{bad", plane, spool=Some(sp1)))
+  ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err(_), _))), "rig bad json answered err")
+  ds_must(station_sys::lstat_raw(p1).is_none(), "rig bad json discarded spool")
+
+  // 2. serve_rig_only: check_rig_peer_gate Err (unknown workspace) -> discards spool
+  let (p2, sp2) = make_spool("rig-gate-err", "")
+  rig.serve_rig_only(w, host_mesh::PeerRequest::local("ws-other", "peer-a", "{\"method\":\"sync.put\"}", plane, spool=Some(sp2)))
+  ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err(_), _))), "rig gate err answered err")
+  ds_must(station_sys::lstat_raw(p2).is_none(), "rig gate err discarded spool")
+
+  // 3. serve_rig_only: sandbox != "" -> discards spool
+  let (p3, sp3) = make_spool("rig-sandbox", "")
+  rig.serve_rig_only(w, host_mesh::PeerRequest::local("ws1", "peer-a", "{\"method\":\"sync.put\",\"sandbox\":\"colab1\"}", plane, spool=Some(sp3)))
+  ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err(_), _))), "rig sandbox answered err")
+  ds_must(station_sys::lstat_raw(p3).is_none(), "rig sandbox discarded spool")
+
+  // 4. serve_rig_only: sp.error != "" -> discards spool
+  let (p4, sp4) = make_spool("rig-sp-err", "spool write error")
+  rig.serve_rig_only(w, host_mesh::PeerRequest::local("ws1", "peer-a", "{\"method\":\"sync.put\"}", plane, spool=Some(sp4)))
+  ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("spool write error"), _))), "rig sp.error answered err")
+  ds_must(station_sys::lstat_raw(p4).is_none(), "rig sp.error discarded spool")
+
+  // 5. serve_rig_only: handle_peer_request Err (low disk gate) -> discards spool
+  st.disk[0] = Some(station_ops::DiskSpace::{ free: 5L * 1073741824L, total: 500L * 1073741824L })
+  let (p5, sp5) = make_spool("rig-handle-err", "")
+  rig.serve_rig_only(w, host_mesh::PeerRequest::local("ws1", "peer-a", "{\"method\":\"file.put\"}", plane, spool=Some(sp5)))
+  ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err(_), _))), "rig handle_peer_request err answered err")
+  ds_must(station_sys::lstat_raw(p5).is_none(), "rig handle_peer_request err discarded spool")
+
+  // 6. Remoting::serve: sp.error != "", check_rig_peer_gate Err, invalid JSON, and hosts == None -> discard spool
+  let owner = wt_test_owner(data)
+  let waits = WaitPool::new(1, 1)
+  scope(w, fn(s : Scope) -> Unit {
+    let (p6, sp6) = make_spool("rem-sp-err", "spool limit reached")
+    st.remoting.serve(w, s, st.engine, owner, waits, waits, host_mesh::PeerRequest::local("ws1", "peer-a", "{\"method\":\"sync.put\"}", plane, spool=Some(sp6)))
+    ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("spool limit reached"), _))), "remote sp.error answered err")
+    ds_must(station_sys::lstat_raw(p6).is_none(), "remote sp.error discarded spool")
+
+    let (p7, sp7) = make_spool("rem-gate-err", "")
+    st.remoting.serve(w, s, st.engine, owner, waits, waits, host_mesh::PeerRequest::local("ws-other", "peer-a", "{\"method\":\"sync.put\"}", plane, spool=Some(sp7)))
+    ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err(_), _))), "remote gate err answered err")
+    ds_must(station_sys::lstat_raw(p7).is_none(), "remote gate err discarded spool")
+
+    let (p8, sp8) = make_spool("rem-bad-json", "")
+    st.remoting.serve(w, s, st.engine, owner, waits, waits, host_mesh::PeerRequest::local("ws1", "peer-a", "{bad", plane, spool=Some(sp8)))
+    ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("invalid request"), _))), "remote bad json answered err")
+    ds_must(station_sys::lstat_raw(p8).is_none(), "remote bad json discarded spool")
+
+    // Stopping (hosts == None) on both serve_rig_only and Remoting::serve -> discard spool
+    let saved_hosts = st.remoting.hosts
+    st.remoting.hosts = None
+    let (p9, sp9) = make_spool("rig-stopping", "")
+    rig.serve_rig_only(w, host_mesh::PeerRequest::local("ws1", "peer-a", "{\"method\":\"sync.put\"}", plane, spool=Some(sp9)))
+    ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("rig stopping"), _))), "rig stopping answered err")
+    ds_must(station_sys::lstat_raw(p9).is_none(), "rig stopping discarded spool")
+
+    let (p10, sp10) = make_spool("rem-stopping", "")
+    st.remoting.serve(w, s, st.engine, owner, waits, waits, host_mesh::PeerRequest::local("ws1", "peer-a", "{\"method\":\"sync.put\"}", plane, spool=Some(sp10)))
+    ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("station stopping"), _))), "remote stopping answered err")
+    ds_must(station_sys::lstat_raw(p10).is_none(), "remote stopping discarded spool")
+    st.remoting.hosts = saved_hosts
+
+    // Queued PeerRead (session.put) refused on stop -> discards spool
+    let (p11, sp11) = make_spool("session-put-stopping", "")
+    refuse_wait_job(Job::PeerRead(PeerRead::{
+      ask: host_mesh::PeerRequest::local("ws1", "peer-a", "{\"method\":\"session.put\"}", plane, spool=Some(sp11)),
+      data: data,
+      assets: "",
+      stop: owner.stop,
+      plane: None,
+      poster_flight: waits.poster_flight,
+    }))
+    ds_must(plane.recv_next(0L) is Ok(Some(Answered(_, Err("station stopping"), _))), "session.put stopping answered err")
+    ds_must(station_sys::lstat_raw(p11).is_none(), "session.put stopping discarded spool")
+  })
+
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}

@@ -1,0 +1,58 @@
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_shim"
+import "sql_db"
+
+// The transcripts allowed back for a chat brought in on generic ACP runtime id `id`, which ran in `before` too, into a
+// station that holds the run ids `here`.
+fn acp_allowed(files : builders_replica::Files, id : String, here : Array[String], before : Array[String] = []) -> Array[String] {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  let run = fn(sql : String, params : Array[base_codec::Json]) { match db.run(sql, params) { Ok(_) => (); Err(e) => panic(e.message) } }
+  match db.exec(
+    "CREATE TABLE sessions(key TEXT PRIMARY KEY,runtime TEXT,runtime_session_id TEXT,profile TEXT,workspace TEXT);" +
+    "CREATE TEMP TABLE imported_sessions(key TEXT PRIMARY KEY);CREATE TEMP TABLE existing_sessions(key TEXT PRIMARY KEY);" +
+    "CREATE TEMP TABLE imported_runtime_sessions(session_key TEXT,id TEXT,runtime TEXT,profile TEXT);" +
+    "CREATE TEMP TABLE existing_runtime_ids(rt TEXT,id TEXT)",
+  ) { Ok(_) => (); Err(e) => panic(e.message) }
+  run("INSERT INTO sessions VALUES('chat:in','acp',?1,'VF_Local.1','')", [base_codec::json_str(id)])
+  run("INSERT INTO imported_sessions VALUES('chat:in')", [])
+  for ran in before { run("INSERT INTO imported_runtime_sessions VALUES('chat:in',?1,'acp','VF_Local.1')", [base_codec::json_str(ran)]) }
+  for other in here { run("INSERT INTO existing_runtime_ids VALUES('acp',lower(?1))", [base_codec::json_str(other)]) }
+  let out = match builders_replica::collect_restore_tr_allowlist(files, db, "/data", true, true, None, occupied_opt=Some(Map::new())) { Ok(xs) => xs; Err(e) => panic(e) }
+  db.close()
+  out
+}
+
+test "a restore brings back a generic ACP run's one transcript, by the id the station gave it" (w : World) {
+  host_shim::set_world(w)
+  let files = builders_replica::Files::new(builders_core::ShellClient::new(), "/")
+  let local = "00112233-4455-4677-8899-aabbccddeeff"
+  let id = "acp1:" + local + ":VF_Local.1:b64:YTovLi4vYg"
+  let dir = "/data/transcripts/acp/"
+  let allowed = acp_allowed(files, id, [])
+  for name in [local + ".jsonl", local + ".jsonl.zst"] {
+    debug_assert(files.transcript_path_allowed("/data", dir + name, allowed), name + " comes back")
+  }
+  for path in [
+    dir + "00112233-4455-4677-8899-aabbccddeefe.jsonl", dir + local + ".json", dir + local, dir + local + "/x.jsonl",
+    dir + "../codex/" + local + ".jsonl",
+  ] {
+    debug_assert(!files.transcript_path_allowed("/data", path, allowed), path + " does not")
+  }
+  // (one it ran in before, its agent's own id kept as a digest)
+  let was = "00112233-4455-4677-8899-aabbccddee00"
+  let both = acp_allowed(files, id, [], before=["acp1:" + was + ":VF_Local.1:sha256:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"])
+  for name in [local, was] {
+    debug_assert(files.transcript_path_allowed("/data", dir + name + ".jsonl", both), name + " comes back with the chat")
+  }
+  debug_assert(!files.transcript_path_allowed("/data", dir + was + ".jsonl", allowed), "one it never ran in does not")
+  // (an id that is none, or one cut short, names no file)
+  for bad in [local, "acp1:../../x:VF_Local.1:b64:MQ", "acp1:" + local + ":VF_Local.1"] {
+    debug_assert(acp_allowed(files, bad, []).length() == 0, "refused: " + bad)
+  }
+  // (a run a chat here has keeps its transcript, whatever else its id says)
+  for here in [id, "acp1:" + local + ":other:b64:MQ"] {
+    debug_assert(acp_allowed(files, id, [here]).length() == 0, "held here: " + here)
+  }
+}

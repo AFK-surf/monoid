@@ -607,17 +607,8 @@ fn restore_build_in_db(
                       Ok(_) => ()
                       Err(e) => return Err(e.message)
                     }
-                    // (its own station's, or one of a chat that is here and in this run: opened here)
                     if from_other {
-                      let key = base_codec::json_str(sk)
-                      match tx_db.first(
-                        "SELECT 1 FROM sessions WHERE key = ?1 AND runtime_session_id = ?2 AND key NOT IN (SELECT key FROM temp.imported_sessions)",
-                        [key, base_codec::json_str(rid)],
-                      ) {
-                        Ok(Some(_)) => ()
-                        Ok(None) => match run_taken_back(tx_db, key, base_codec::json_str(rid), rt) { Ok(_) => (); Err(e) => return Err(e.message) }
-                        Err(e) => return Err(e.message)
-                      }
+                      match run_taken_back(tx_db, base_codec::json_str(sk), base_codec::json_str(rid), rt) { Ok(_) => (); Err(e) => return Err(e.message) }
                     }
                   }
                 }

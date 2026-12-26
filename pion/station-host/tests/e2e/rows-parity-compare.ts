@@ -375,7 +375,7 @@ function jsonAlike(a: unknown, b: unknown): boolean {
 /// only one has, and of the rows both have each column that differs. Rows are paired by their primary key where it is
 /// the same on both, else each of Node's with Pion's that differs from it in fewest columns (at most half of them): a
 /// row written otherwise is said by its columns, one only an engine writes as that row. Node's tables and columns are
-/// the judge: one only Pion has is a difference too. A row's ids are held to `over.ids` (the tables ids are made in
+/// the judge: a table or column only Pion has was made since the last release on Node and is none. A row's ids are held to `over.ids` (the tables ids are made in
 /// first), and a row of a chat of the test's (`over.chats`) is said with that chat's name (`entries.text [app]:
 /// differs`): Node's row's, or Pion's where Node has none.
 export function compare(node: Dump, pion: Dump, over: Over = {}): Diff[] {
@@ -389,12 +389,12 @@ export function compare(node: Dump, pion: Dump, over: Over = {}): Diff[] {
   for (const name of names) {
     const n = node[name];
     const p = pion[name];
-    if (n === undefined || p === undefined) {
-      out.push({ key: `${name}: table only in ${n === undefined ? "pion" : "node"}`, node: n === undefined ? "(none)" : `${n.rows.length} rows`, pion: p === undefined ? "(none)" : `${p.rows.length} rows` });
+    if (n === undefined) continue;
+    if (p === undefined) {
+      out.push({ key: `${name}: table only in node`, node: `${n.rows.length} rows`, pion: "(none)" });
       continue;
     }
     for (const c of n.cols) if (!p.cols.includes(c)) out.push({ key: `${name}.${c}: column only in node`, node: "", pion: "" });
-    for (const c of p.cols) if (!n.cols.includes(c)) out.push({ key: `${name}.${c}: column only in pion`, node: "", pion: "" });
     const cols = n.cols.filter((c) => p.cols.includes(c));
     const pk = n.pk.filter((c) => cols.includes(c));
     const keyOf = (r: Record<string, unknown>) => JSON.stringify(pk.map((c) => r[c]));
@@ -619,6 +619,52 @@ function normalizePrompt(raw: string, namer: Namer, where: string): string[] {
     out.push(namer.text(line, where));
   }
   return out;
+}
+
+/// The notes on how agents work this host has and the judge, a release, never gets: the last one the judge has
+/// (`judge`), and those written since, numbered in order.
+export type LaterNotes = { judge: number; since: [number, string][] };
+
+/// `LaterNotes` as migrations.pion (station_drivers) says them. A later note this cannot read is refused, never left out.
+export function laterNotes(source: string, judge: number): LaterNotes {
+  const since = [...source.matchAll(/^    \((\d+),(.*)$/gm)].filter((m) => Number(m[1]) > judge).map((m): [number, string] => {
+    const text = /^ ("(?:[^"\\]|\\.)*")\),$/.exec(m[2]!)?.[1];
+    if (text === undefined) throw new Error(`note ${m[1]} of migrations.pion is written as laterNotes does not read it`);
+    return [Number(m[1]), JSON.parse(text) as string];
+  });
+  if (since.length === 0 && !source.includes(`\n    (${judge},`)) throw new Error("migrations.pion holds no notes laterNotes reads");
+  return { judge, since };
+}
+
+/// This host's rows as the judge's would say how far each session was told: a session here is at the latest note, one
+/// begun under the judge and given nothing since (`waiting`) still at the judge's latest. One behind that stays behind.
+export function asJudgeTold(rows: Dump, notes: LaterNotes, waiting: Set<string>): Dump {
+  const sessions = rows.sessions;
+  if (sessions === undefined) return rows;
+  const ahead = (notes.since.at(-1)?.[0] ?? notes.judge) - notes.judge;
+  const told = (r: Record<string, unknown>) => (r.told_notes === null || waiting.has(String(r.key)) ? r.told_notes : Number(r.told_notes) - ahead);
+  return { ...rows, sessions: { ...sessions, rows: sessions.rows.map((r) => ({ ...r, told_notes: told(r) })) } };
+}
+
+/// This host's prompts to a session, without the later notes where they are told: once, word for word, before the
+/// messages of a prompt (`instructions`: the file they name). Said any other way or again they stay, and differ.
+/// `due`: whether they were to be told, the session begun under the judge and given something since; told or not
+/// against that is a difference too.
+export function withoutLaterNotes(role: string, prompts: string[], notes: LaterNotes, instructions: string, due: boolean): { prompts: string[]; diffs: Diff[] } {
+  const block = notes.since.length === 0 ? null : `[still.fail changed how you work since this session began]
+${notes.since.map(([, text]) => `- ${text}`).join("\n")}
+Today's whole instructions, tool parameters included, are in ${instructions}: read them when you need the details (your tool list may not show the new parameters; pass them anyway).
+
+`;
+  let told = false;
+  const out = prompts.map((p) => {
+    const at = /^\[Delivered at [^\n]*\]\n/.exec(p)?.[0].length ?? 0;
+    if (told || block === null || !p.startsWith(block, at)) return p;
+    told = true;
+    return p.slice(0, at) + p.slice(at + block.length);
+  });
+  const said = (is: boolean) => (is ? "told the later notes" : "not told the later notes");
+  return { prompts: out, diffs: told === (due && block !== null) ? [] : [{ key: `prompt ${role}: later notes`, node: said(!told), pion: said(told) }] };
 }
 
 /// What a session's agent was given, prompt by prompt (`role`: which chat of the test it is): aligned in order by

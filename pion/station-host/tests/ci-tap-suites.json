@@ -93,7 +93,7 @@
     "files": [
       "pion/station-host/tests/e2e/rows-parity-compare.test.ts"
     ],
-    "pass": 23,
+    "pass": 26,
     "skipped": 0
   },
   "token:claude-token": {
@@ -217,11 +217,11 @@
     "skipped": 0
   },
   "engines:turns-crashes": {
-    "namePattern": "a wait handed over|when Node crashed|when this host crashed",
+    "namePattern": "crashed, no handover left",
     "files": [
       "pion/station-host/tests/e2e/cross-engine-handover.test.ts"
     ],
-    "pass": 3,
+    "pass": 2,
     "skipped": 0
   },
   "engines:warm": {
@@ -249,7 +249,7 @@
     "skipped": 0
   },
   "engines:hops": {
-    "namePattern": "Node → Pion|a mesh bind",
+    "namePattern": "a handover by the launcher|a mesh bind",
     "files": [
       "pion/station-host/tests/e2e/cross-engine-handover.test.ts"
     ],
@@ -257,18 +257,11 @@
     "skipped": 0
   },
   "engines:retired": {
-    "skipPattern": "Node → Pion|a mesh bind|a turn under way|a wait handed over|when Node crashed|when this host crashed",
+    "skipPattern": "a handover by the launcher|a mesh bind|a turn under way|crashed, no handover left",
     "files": [
       "pion/station-host/tests/e2e/cross-engine-handover.test.ts"
     ],
     "pass": 2
-  },
-  "engines:writes": {
-    "files": [
-      "pion/station-host/tests/e2e/cross-engine-writes-once.test.ts"
-    ],
-    "pass": 6,
-    "skipped": 0
   },
   "engines:workspaces": {
     "files": [

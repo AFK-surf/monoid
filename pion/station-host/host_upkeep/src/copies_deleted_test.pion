@@ -245,12 +245,11 @@ test "deleted chats: of two chats in one directory only the deleted one's transc
   let all = "{\"ran\":\"acp-gone\"} {\"ran\":\"acp-stays\"} {\"ran\":\"both\"} {\"ran\":\"gone\"} {\"ran\":\"other\"} {\"ran\":\"stays\"}"
   let left = "{\"ran\":\"acp-stays\"} {\"ran\":\"both\"} {\"ran\":\"other\"} {\"ran\":\"stays\"}"
   debug_assert(cdt_ran(c) == all, "as made: " + cdt_ran(c))
-  // (the restore's own filter, the one an S3 copy goes through; it brings back no generic ACP transcript)
-  let back = fn(all : String) -> String { all.split("{\"ran\":\"acp-gone\"} ").join("").split("{\"ran\":\"acp-stays\"} ").join("") }
+  // (the restore's own filter, the one an S3 copy goes through)
   let _ = cdt_restored(c, "whole")
-  debug_assert(cdt_ran_restored(c, "whole") == back(all), "restored whole: " + cdt_ran_restored(c, "whole"))
+  debug_assert(cdt_ran_restored(c, "whole") == all, "restored whole: " + cdt_ran_restored(c, "whole"))
   let _ = cdt_restored(c, "less", deleted=[("chat:gone", 1L)])
-  debug_assert(cdt_ran_restored(c, "less") == back(left), "restored without it: " + cdt_ran_restored(c, "less"))
+  debug_assert(cdt_ran_restored(c, "less") == left, "restored without it: " + cdt_ran_restored(c, "less"))
   let _ = cdt_add(c, [("chat:gone", 1L)])
   debug_assert(live_ok(cdt_prune(c, cdt_make(c))), "it was in it")
   debug_assert(cdt_ran(c) == left, "left: " + cdt_ran(c))

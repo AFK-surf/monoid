@@ -573,200 +573,215 @@ fn live_commit_pass(
   archive_releases : Option[ArchiveReleaseCheck] = None,
   commit_stats : Option[LiveCommitStats] = None,
   retained_logs : Option[Map[String, LiveStagedLog]] = None,
+  prewrite : Option[LivePrewrite] = None,
 ) -> Result[LiveCommitOutcome, String] {
-  let gen = head.gen
-  let ws = head.workspace
-  let target = level.client.target
-  let contended = catalog_mod_seq(target, ws, head.origin) != plan.mod_seq
-  let swept = catalog_sweep_seq(target, ws, head.origin) != plan.sweep_seq
-  let mut cat = plan.cat
-  let mut view = plan.view
-  let mut heads = plan.heads
-  let mut current = plan.current
-  let mut single = plan.single
-  let mut inv = plan.inv
-  let mut meta = plan.meta
-  if let Some(cs) = commit_stats { cs.contended = contended; cs.cat = Some(cat) }
-  if swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0) {
-    return Ok(Retry(true))
-  }
-  let mut prev_set : Map[String, Bool] = Map::new()
-  if contended {
-    cat = s3_step("catalog", open_catalog)?
-    if let Some(cs) = commit_stats { cs.cat = Some(cat) }
-    view = LiveView::new(level.client, ws, head.origin, cat)?
-    heads = s3_step("heads", fn() { view.all_heads() })?
-    let gens : Array[station_replica::Holding] = []
-    for g in heads.keys() {
-      seen(g)
-      let h = heads[g]
-      if h.legacy { return Ok(Retry(false)) }
-      gens.push(station_replica::Holding::{ gen: g, head: Some(h.head), batches: [] })
+  let t_enter = clock_monotonic_us() / 1000L
+  let mut head_started = false
+  let res = fn() -> Result[LiveCommitOutcome, String] {
+    let gen = head.gen
+    let ws = head.workspace
+    let target = level.client.target
+    let contended = catalog_mod_seq(target, ws, head.origin) != plan.mod_seq
+    let swept = catalog_sweep_seq(target, ws, head.origin) != plan.sweep_seq
+    let mut cat = plan.cat
+    let mut view = plan.view
+    let mut heads = plan.heads
+    let mut current = plan.current
+    let mut single = plan.single
+    let mut inv = plan.inv
+    let mut meta = plan.meta
+    if let Some(cs) = commit_stats { cs.contended = contended; cs.cat = Some(cat) }
+    if swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0) {
+      return Ok(Retry(true))
     }
-    let held = station_replica::Held::{ gens: gens, files: [], has_unverified_head: false, unverified_gens: [] }
-    if behind(head, held) || cat.get("h:" + gen)? == Some("-") { return Err("S3 already holds a newer generation") }
-    single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
-    current = heads.get(gen)
-    match current {
-      Some(h) => {
-        if h.head.to > head.to { return Err("S3 already holds a newer generation") }
-        if h.head.to == head.to {
-          if h.head.batches != head.batches { return Err("Conflicting S3 copy head") }
-          for hash in h.head.files.keys() { if h.head.files.get(hash) != head.files.get(hash) { return Err("Conflicting S3 copy head") } }
-        }
-      }
-      None => ()
-    }
-    prev_set = Map::new()
-    for p in cat.previous { prev_set.set(p, true) }
-    match live_verify_contended_deps(cat, view, heads, head, originals, light, tf, plan, stager.meta, prev_set, proven)? {
-      Some((checked_inv, checked_meta)) => {
-        inv = checked_inv
-        meta = checked_meta
-      }
-      None => return Ok(Retry(false))
-    }
-  } else {
-    for p in cat.previous { prev_set.set(p, true) }
-  }
-  if plan.hot && stager.missing > 0 {
-    if stager.uploaded_paths.length() > 0 {
-      // Fail-closed: invalidate uploaded paths from carry and retained_logs BEFORE issuing DELETE,
-      // so a partial delete or lost response can never leave deleted objects cached for reuse.
-      carry.drop_paths(stager.uploaded_paths)
-      if let Some(rl) = retained_logs { live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-      match cat.state {
-        Some(s) => cat.delete_retired(s, stager.uploaded_paths)?
-        None => if cat.sink.kind == station_replica::ReplicaSinkKind::ByoS3 {
-          ca_delete_objects_strict(cat.client, stager.uploaded_paths)?
-        } else {
-          return Err("Missing fence state for broker delete")
-        }
-      }
-    }
-    return Ok(Stepped)
-  }
-  let now_ms = cat.client.catalog_time()
-  for c in stager.cas_order {
-    if !live_adopt_cas(cat, inv, c, contended, swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
-  }
-  for b in stager.bundles {
-    if !live_adopt_bundle(cat, inv, b, contended, swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
-  }
-  for hash in stager.meta.keys() {
-    let m = stager.meta[hash]
-    if inv.present.contains(m.stored_sha256) { meta.set(hash, m) }
-  }
-  if contended {
-    for hash in tf.keys() {
-      if plan.inv.present.contains(hash) && !inv.present.contains(hash) {
-        return Ok(Retry(false))
-      }
-    }
-    for hash in head.files.keys() {
-      let must_back = originals || light.contains(hash) || tf.contains(hash)
-      if must_back && plan.meta.contains(hash) && !meta.contains(hash) {
-        return Ok(Retry(false))
-      }
-      match stager.meta.get(hash) {
-        Some(m) if !inv.present.contains(m.stored_sha256) => return Ok(Retry(false))
-        _ => ()
-      }
-    }
-  }
-  match current {
-    Some(old) if stager.stepped && !old.head.partial => {
-      if stager.sent > 0 || stager.cas_order.length() > 0 || stager.bundles.length() > 0 {
-        let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
-        let t_head0 = clock_monotonic_us() / 1000L
-        s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled) })?
-        if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
-      }
-      for hash in inv.present.keys() { proven.set(hash, true) }
-      carry.cas.clear()
-      carry.bundle_entries.clear()
-      carry.bundles.clear()
-      return Ok(Stepped)
-    }
-    _ => ()
-  }
-  let transcripts : Map[String, Int64] = Map::new()
-  for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash, tf[hash]) } }
-  let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: head.partial || plan.partial || stager.stepped }
-  let retire_older = retire && !wire.partial && stager.missing == 0
-  let prior_objects = if contended { live_head_objects(heads)? } else { plan.prior_objects }
-  let fresh_old_logs = match heads.get(gen) { Some(h) => h.logs; None => Map::new() }
-  if contended || (plan.retire_planned && !retire_older) {
-    for g in heads.keys() {
-      if live_replaces(g, gen, retire_older) { continue }
-      let h = heads[g]
-      for batch in h.logs.keys() {
-        let k = h.logs[batch]
-        if !stager.verified_logs.contains(k) || prev_set.contains(k) {
-          return Ok(Retry(false))
-        }
-      }
-    }
-  }
-  let logs : Map[String, String] = Map::new()
-  for batch in wire.batches {
-    if !station_replica::is_batch(batch) || logs.contains(batch) { return Err("Invalid or duplicate S3 batch") }
+    let mut prev_set : Map[String, Bool] = Map::new()
     if contended {
-      match fresh_old_logs.get(batch) {
-        Some(k) => {
-          if stager.verified_logs.contains(k) && !prev_set.contains(k) {
-            logs.set(batch, k)
-            continue
-          }
-          // If Phase 1B already observed this exact old log missing and uploaded a replacement, reuse it directly.
-          let replaced_missing = plan.old_logs.get(batch) == Some(k) &&
-          !stager.verified_logs.contains(k) &&
-          stager.logs_by_batch.contains(batch)
-          if !replaced_missing { return Ok(Retry(false)) }
-        }
-        None => ()
+      match live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats)? {
+        Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }
+        None => return Ok(Retry(false))
       }
-      match stager.logs_by_batch.get(batch) {
-        Some(l) => {
-          if prev_set.contains(l.path) || !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
-            let _ = carry.logs.remove(batch)
-            return Ok(Retry(false))
-          }
-          if prior_objects.contains(l.path) { return Err("Duplicate S3 log key") }
-          logs.set(batch, l.path)
-          continue
-        }
-        None => ()
-      }
-      return Ok(Retry(false))
-    }
-    match stager.resolved_logs.get(batch) {
-      Some(k) => logs.set(batch, k)
-      None => match stager.logs_by_batch.get(batch) {
-        Some(l) => {
-          if prev_set.contains(l.path) {
-            let _ = carry.logs.remove(batch)
-            return Ok(Retry(false))
-          }
-          if swept || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < l.uploaded_at_ms {
-            if !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
-              let _ = carry.logs.remove(batch)
-              return Ok(Retry(false))
-            }
-          }
-          logs.set(batch, l.path)
+      prev_set = Map::new()
+      for p in cat.previous { prev_set.set(p, true) }
+      match live_verify_contended_deps(cat, view, heads, head, originals, light, tf, plan, stager.meta, prev_set, proven)? {
+        Some((checked_inv, checked_meta)) => {
+          inv = checked_inv
+          meta = checked_meta
         }
         None => return Ok(Retry(false))
       }
+    } else {
+      match prewrite {
+        Some(pw) => match pw.snap {
+          Some(sp) => { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp) }
+          None => ()
+        }
+        None => ()
+      }
+      for p in cat.previous { prev_set.set(p, true) }
     }
+    if plan.hot && stager.missing > 0 {
+      if stager.uploaded_paths.length() > 0 {
+        // Fail-closed: invalidate uploaded paths from carry and retained_logs BEFORE issuing DELETE,
+        // so a partial delete or lost response can never leave deleted objects cached for reuse.
+        carry.drop_paths(stager.uploaded_paths)
+        if let Some(rl) = retained_logs { live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+        match cat.state {
+          Some(s) => cat.delete_retired(s, stager.uploaded_paths)?
+          None => if cat.sink.kind == station_replica::ReplicaSinkKind::ByoS3 {
+            ca_delete_objects_strict(cat.client, stager.uploaded_paths)?
+          } else {
+            return Err("Missing fence state for broker delete")
+          }
+        }
+      }
+      return Ok(Stepped)
+    }
+    let now_ms = cat.client.catalog_time()
+    for c in stager.cas_order {
+      if !live_adopt_cas(cat, inv, c, contended, swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
+    }
+    for b in stager.bundles {
+      if !live_adopt_bundle(cat, inv, b, contended, swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
+    }
+    for hash in stager.meta.keys() {
+      let m = stager.meta[hash]
+      if inv.present.contains(m.stored_sha256) { meta.set(hash, m) }
+    }
+    if contended {
+      for hash in tf.keys() {
+        if plan.inv.present.contains(hash) && !inv.present.contains(hash) {
+          return Ok(Retry(false))
+        }
+      }
+      for hash in head.files.keys() {
+        let must_back = originals || light.contains(hash) || tf.contains(hash)
+        if must_back && plan.meta.contains(hash) && !meta.contains(hash) {
+          return Ok(Retry(false))
+        }
+        match stager.meta.get(hash) {
+          Some(m) if !inv.present.contains(m.stored_sha256) => return Ok(Retry(false))
+          _ => ()
+        }
+      }
+    }
+    let pw_now = cat.client.catalog_time()
+    let pw_valid : Option[Map[String, PrewrittenLeaf]] = match prewrite {
+      Some(pw) => Some(catalog_filter_prewritten(cat, pw.leaves, pw_now, swept=swept))
+      None => None
+    }
+    let on_adopt = fn(path : String) -> Unit {
+      if let Some(pw) = prewrite { pw.adopted_paths.push(path) }
+    }
+    match current {
+      Some(old) if stager.stepped && !old.head.partial => {
+        if stager.sent > 0 || stager.cas_order.length() > 0 || stager.bundles.length() > 0 {
+          let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
+          let t_head0 = clock_monotonic_us() / 1000L
+          head_started = true
+          if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
+          cat.unpublished = Some([])
+          let pub_res = s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt) })
+          if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
+          if pub_res.is_err() { live_note_publish_err(cat, prewrite) }
+          cat.unpublished = None
+          pub_res?
+        }
+        for hash in inv.present.keys() { proven.set(hash, true) }
+        carry.cas.clear()
+        carry.bundle_entries.clear()
+        carry.bundles.clear()
+        return Ok(Stepped)
+      }
+      _ => ()
+    }
+    let transcripts : Map[String, Int64] = Map::new()
+    for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash, tf[hash]) } }
+    let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: head.partial || plan.partial || stager.stepped }
+    let retire_older = retire && !wire.partial && stager.missing == 0
+    let prior_objects = if contended { live_head_objects(heads)? } else { plan.prior_objects }
+    let fresh_old_logs = match heads.get(gen) { Some(h) => h.logs; None => Map::new() }
+    if contended || (plan.retire_planned && !retire_older) {
+      for g in heads.keys() {
+        if live_replaces(g, gen, retire_older) { continue }
+        let h = heads[g]
+        for batch in h.logs.keys() {
+          let k = h.logs[batch]
+          if !stager.verified_logs.contains(k) || prev_set.contains(k) {
+            return Ok(Retry(false))
+          }
+        }
+      }
+    }
+    let logs : Map[String, String] = Map::new()
+    for batch in wire.batches {
+      if !station_replica::is_batch(batch) || logs.contains(batch) { return Err("Invalid or duplicate S3 batch") }
+      if contended {
+        match fresh_old_logs.get(batch) {
+          Some(k) => {
+            if stager.verified_logs.contains(k) && !prev_set.contains(k) {
+              logs.set(batch, k)
+              continue
+            }
+            // If Phase 1B already observed this exact old log missing and uploaded a replacement, reuse it directly.
+            let replaced_missing = plan.old_logs.get(batch) == Some(k) &&
+            !stager.verified_logs.contains(k) &&
+            stager.logs_by_batch.contains(batch)
+            if !replaced_missing { return Ok(Retry(false)) }
+          }
+          None => ()
+        }
+        match stager.logs_by_batch.get(batch) {
+          Some(l) => {
+            if prev_set.contains(l.path) || !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
+              let _ = carry.logs.remove(batch)
+              return Ok(Retry(false))
+            }
+            if prior_objects.contains(l.path) { return Err("Duplicate S3 log key") }
+            logs.set(batch, l.path)
+            continue
+          }
+          None => ()
+        }
+        return Ok(Retry(false))
+      }
+      match stager.resolved_logs.get(batch) {
+        Some(k) => logs.set(batch, k)
+        None => match stager.logs_by_batch.get(batch) {
+          Some(l) => {
+            if prev_set.contains(l.path) {
+              let _ = carry.logs.remove(batch)
+              return Ok(Retry(false))
+            }
+            if swept || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < l.uploaded_at_ms {
+              if !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
+                let _ = carry.logs.remove(batch)
+                return Ok(Retry(false))
+              }
+            }
+            logs.set(batch, l.path)
+          }
+          None => return Ok(Retry(false))
+        }
+      }
+    }
+    let t_head0 = clock_monotonic_us() / 1000L
+    head_started = true
+    if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
+    cat.unpublished = Some([])
+    let pub_res = s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt) })
+    if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
+    if pub_res.is_err() { live_note_publish_err(cat, prewrite) }
+    cat.unpublished = None
+    pub_res?
+    for hash in inv.present.keys() { proven.set(hash, true) }
+    if stager.files_left {
+      carry.clear()
+      return Ok(Stepped)
+    }
+    Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire.partial }))
+  }()
+  if !head_started {
+    if let Some(cs) = commit_stats { cs.pre_head_ms = clock_monotonic_us() / 1000L - t_enter }
   }
-  let t_head0 = clock_monotonic_us() / 1000L
-  s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases) })?
-  if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
-  for hash in inv.present.keys() { proven.set(hash, true) }
-  if stager.files_left {
-    carry.clear()
-    return Ok(Stepped)
-  }
-  Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire.partial }))
+  res
 }

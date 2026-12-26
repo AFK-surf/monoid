@@ -1,0 +1,303 @@
+// Shared unlocked Catalog snapshot, pack seeding, and P1 leaf prewrite primitives.
+// Real mutation steps run against a snapshot (`snapshot=true, access=None`) that forbids
+// fence commits, page/object writes outside prewrite, and S3 deletes.
+import "crypto"
+import "station_replica"
+
+let LIVE_LOADED_LIMIT : Int = 256
+let CATALOG_WARM_OPENED_LIMIT : Int = 64
+
+struct PrewrittenLeaf {
+  base_page_id : Option[String]
+  rows_sha256 : String
+  children : Array[(String, String)]
+  paths : Array[String]
+  uploaded_at_ms : Int64
+}
+
+fn catalog_rows_digest(rows : Map[String, String]) -> String {
+  let keys = rows.keys()
+  keys.sort()
+  let h = crypto::Sha256::new()
+  for k in keys {
+    let v = rows.get(k).unwrap_or("")
+    let kb = k.to_bytes()
+    let vb = v.to_bytes()
+    h.update((kb.length().to_string() + ":").to_bytes())
+    h.update(kb)
+    h.update(("=" + vb.length().to_string() + ":").to_bytes())
+    h.update(vb)
+    h.update("\n".to_bytes())
+  }
+  h.finalize_hex()
+}
+
+fn catalog_copy_row_map(src : Map[String, String]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  for k in src.keys() { out.set(k, src[k]) }
+  out
+}
+
+/// Deep-copies unmodified, still-current leaf pages from `prev` (including `snap_base`
+/// copies captured before a snapshot dirtied a lazily loaded page) so a reopened writer
+/// avoids redundant `/idx/` GETs.
+fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog) -> Unit {
+  for p in prev.loaded.keys() {
+    if prev.dirty.contains(p) || self.loaded.contains(p) { continue }
+    match (prev.pages.get(p), self.pages.get(p)) {
+      (Some(old_id), Some(cur_id)) if old_id == cur_id => {
+        self.loaded.set(p, catalog_copy_row_map(prev.loaded[p]))
+      }
+      _ => ()
+    }
+  }
+  if prev.snapshot {
+    for p in prev.snap_base.keys() {
+      if self.loaded.contains(p) { continue }
+      match (prev.pages.get(p), self.pages.get(p)) {
+        (Some(old_id), Some(cur_id)) if old_id == cur_id => {
+          self.loaded.set(p, catalog_copy_row_map(prev.snap_base[p]))
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+/// Seeds immutable opened bundle directories from `other` into `self.opened`, rebuilding
+/// each pack's range reader over `self.sink` so `mark_pack` hits zero S3 GETs under lock.
+fn Catalog::seed_packs(self : Catalog, other : Catalog) -> Unit {
+  if other.opened.length() == 0 { return }
+  let need = other.opened.length() + 16
+  if self.opened_limit < CATALOG_WARM_OPENED_LIMIT { self.opened_limit = CATALOG_WARM_OPENED_LIMIT }
+  if self.opened_limit < need { self.opened_limit = need }
+  let blocked : Map[String, Bool] = Map::new()
+  for p in self.previous { blocked.set(p, true) }
+  for p in self.retired.keys() { blocked.set(p, true) }
+  for locator in other.opened.keys() {
+    if self.opened.contains(locator) { continue }
+    let pack = other.opened[locator]
+    if blocked.contains(pack.path) { continue }
+    let size = pack.dir.descriptor.size.to_int64()
+    let range = catalog_pack_range(self.sink, pack.path, size)
+    self.opened.set(locator, CatalogPack::{ path: pack.path, dir: pack.dir, range: range })
+  }
+}
+
+/// Returns a deep-copied in-memory snapshot of `self` with `access=None` and `snapshot=true`.
+/// Real mutation helpers run on it outside `with_catalog_write_lock` with zero risk of
+/// committing the fence or deleting S3 objects.
+fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
+  let root_rows = catalog_copy_row_map(self.root_rows)
+  let pages = catalog_copy_row_map(self.pages)
+  let page_parents : Map[String, Int] = Map::new()
+  for p in self.page_parents.keys() { page_parents.set(p, self.page_parents[p]) }
+  let loaded : Map[String, Map[String, String]] = Map::new()
+  for p in self.loaded.keys() { loaded.set(p, catalog_copy_row_map(self.loaded[p])) }
+  let snap_base : Map[String, Map[String, String]] = Map::new()
+  for p in self.snap_base.keys() { snap_base.set(p, catalog_copy_row_map(self.snap_base[p])) }
+  let dirty : Map[String, Bool] = Map::new()
+  for p in self.dirty.keys() { dirty.set(p, self.dirty[p]) }
+  let previous : Array[String] = []
+  for p in self.previous { previous.push(p) }
+  let retired : Map[String, Bool] = Map::new()
+  for p in self.retired.keys() { retired.set(p, self.retired[p]) }
+  let released : Map[String, Bool] = Map::new()
+  for p in self.released.keys() { released.set(p, self.released[p]) }
+  let allocated : Map[String, Bool] = Map::new()
+  for p in self.allocated.keys() { allocated.set(p, self.allocated[p]) }
+  let loaded_limit = if self.loaded_limit < LIVE_LOADED_LIMIT { LIVE_LOADED_LIMIT } else { self.loaded_limit }
+  let opened_limit = if self.opened_limit < CATALOG_WARM_OPENED_LIMIT { CATALOG_WARM_OPENED_LIMIT } else { self.opened_limit }
+  let snap = Catalog::{
+    client: self.client,
+    sink: self.sink,
+    ws: self.ws,
+    origin: self.origin,
+    key: self.key,
+    base: self.base,
+    fence: self.fence,
+    state: self.state,
+    access: None,
+    sync_pending: fn(_, _, _) { Ok(()) },
+    stage_pending: fn(_) { () },
+    read: self.read,
+    round_leaves: self.round_leaves,
+    owner: self.owner,
+    present: self.present,
+    replayed: self.replayed,
+    root_rows: root_rows,
+    root_dirty: self.root_dirty,
+    pages: pages,
+    page_parents: page_parents,
+    loaded: loaded,
+    loaded_limit: loaded_limit,
+    opened_limit: opened_limit,
+    dirty: dirty,
+    previous: previous,
+    retired: retired,
+    released: released,
+    archive_mutated: self.archive_mutated,
+    allocated: allocated,
+    unpublished: None,
+    seed: self.seed,
+    seq: self.seq,
+    committed_hash: "",
+    closed: false,
+    snapshot: true,
+    snap_base: snap_base,
+    attachment_budget: self.attachment_budget,
+    pending: Map::new(),
+    opened: Map::new(),
+    frame: "",
+    plain: Bytes::new(0),
+    last_stats: CatalogCommitStats::new(),
+  }
+  snap.seed_packs(self)
+  snap
+}
+
+fn catalog_prewrite_upload_tracked(
+  sink : station_replica::ReplicaSink,
+  client : station_replica::S3Client,
+  path : String,
+  body : Bytes,
+) -> Result[station_replica::S3Write, String] {
+  let w = match sink.kind {
+    station_replica::ReplicaSinkKind::CloudBroker => catalog_s3((sink.put_immutable)(path, body))?
+    station_replica::ReplicaSinkKind::ByoS3 => catalog_s3(client.put_tracked(path, body))?
+  }
+  if !proof_valid(w) { return Err(catalog_bad) }
+  Ok(w)
+}
+
+fn catalog_prewrite_split_page(
+  sink : station_replica::ReplicaSink,
+  client : station_replica::S3Client,
+  key : Bytes,
+  ws : String,
+  origin : String,
+  base : String,
+  prefix : String,
+  rows : Map[String, String],
+  oversized : Bool,
+  track_path : (String) -> Unit,
+  stop : () -> Bool,
+  stopped_err : String,
+  before_put : () -> Unit,
+  children : Array[(String, String)],
+  paths : Array[String],
+) -> Result[Unit, String] {
+  if rows.length() == 0 { return Ok(()) }
+  if !oversized && catalog_leaf_fits(rows) {
+    let wire = catalog_pack_page(catalog_encode("P1", rows))?
+    if wire.length() <= catalog_leaf_wire || rows.length() == 1 {
+      before_put()
+      if stop() { return Err(stopped_err) }
+      let ctx = station_replica::Sfb1Context::{ ws: ws, origin: origin, logical_path: "catalog/P1" }
+      let body = station_replica::sfb1_seal(key, ctx, wire, ca_nonce()?)?
+      let hash = crypto::sha256_hex(body)
+      let path = base + "/idx/" + hash + ".enc"
+      track_path(path)
+      let _ = catalog_prewrite_upload_tracked(sink, client, path, body)?
+      children.push((prefix, hash))
+      paths.push(path)
+      return Ok(())
+    }
+  }
+  if rows.length() == 1 || prefix.length() >= (if prefix.starts_with("A") { 66 } else { 65 }) {
+    return Err(catalog_bad)
+  }
+  let sub : Map[String, Map[String, String]] = Map::new()
+  for k in rows.keys() {
+    let child = if prefix == "" { catalog_family(k) } else { catalog_route(k).slice(0, prefix.length() + 1) }
+    let m = sub.get(child).unwrap_or(Map::new())
+    m.set(k, rows.get(k).unwrap_or(""))
+    sub.set(child, m)
+  }
+  rows.clear()
+  let unchanged = sub.length() == 1
+  for p in sub.keys() {
+    let child = sub.get(p).unwrap_or(Map::new())
+    let _ = sub.remove(p)
+    catalog_prewrite_split_page(
+      sink, client, key, ws, origin, base, p, child, unchanged,
+      track_path, stop, stopped_err, before_put, children, paths,
+    )?
+  }
+  Ok(())
+}
+
+/// Encodes, seals, and uploads every dirty `P1` leaf page on `self` outside the write lock,
+/// returning content-addressed `PrewrittenLeaf` entries for `Catalog::commit`.
+fn Catalog::prewrite_dirty_leaves(
+  self : Catalog,
+  track_path : (String) -> Unit,
+  stop : () -> Bool,
+  stopped_err : String = "Archive cancelled",
+  before_put : () -> Unit = fn() {},
+) -> Result[Map[String, PrewrittenLeaf], String] {
+  let out : Map[String, PrewrittenLeaf] = Map::new()
+  let dirty_prefixes = self.dirty.keys()
+  dirty_prefixes.sort()
+  for p in dirty_prefixes {
+    before_put()
+    if stop() { return Err(stopped_err) }
+    let src = match self.loaded.get(p) {
+      Some(m) => m
+      None => continue
+    }
+    if src.length() == 0 { continue }
+    let rows = catalog_copy_row_map(src)
+    let rows_sha256 = catalog_rows_digest(rows)
+    let base_page_id = self.pages.get(p)
+    let uploaded_at_ms = self.client.catalog_time()
+    let children : Array[(String, String)] = []
+    let paths : Array[String] = []
+    let res = catalog_prewrite_split_page(
+      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, rows, false,
+      track_path, stop, stopped_err, before_put, children, paths,
+    )
+    match res {
+      Ok(_) => {
+        if children.length() > 0 {
+          out.set(p, PrewrittenLeaf::{
+            base_page_id: base_page_id,
+            rows_sha256: rows_sha256,
+            children: children,
+            paths: paths,
+            uploaded_at_ms: uploaded_at_ms,
+          })
+        }
+      }
+      Err(e) if stop() || e == stopped_err || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => return Err(e)
+      Err(_) => return Ok(out)
+    }
+  }
+  Ok(out)
+}
+
+/// Fail-closed validation before passing unlocked prewritten leaves to `Catalog::commit`.
+fn catalog_filter_prewritten(
+  cat : Catalog,
+  prewritten : Map[String, PrewrittenLeaf],
+  now_ms : Int64,
+  swept : Bool = false,
+) -> Map[String, PrewrittenLeaf] {
+  let valid : Map[String, PrewrittenLeaf] = Map::new()
+  if swept || prewritten.length() == 0 { return valid }
+  for p in prewritten.keys() {
+    let pw = prewritten[p]
+    if now_ms < pw.uploaded_at_ms || now_ms - pw.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS {
+      continue
+    }
+    let mut blocked = false
+    for path in pw.paths {
+      if cat.previous.contains(path) || cat.retired.contains(path) {
+        blocked = true
+        break
+      }
+    }
+    if !blocked { valid.set(p, pw) }
+  }
+  valid
+}

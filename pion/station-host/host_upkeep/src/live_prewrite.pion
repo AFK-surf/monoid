@@ -1,0 +1,167 @@
+// Unlocked Phase 1B snapshot simulation and P1 leaf prewriting for `live_publish`.
+// Replays the real `live_adopt_cas`/`live_adopt_bundle`/`f:`/`release_cas`/`flush_bundles` steps
+// on `plan.cat.clone_readonly_snapshot()` so `LiveView::publish` adopts unchanged P1 leaves with
+// zero lock-time S3 GET/PUT and zero lock-time `open_pack` GETs.
+import "host_runtime"
+import "station_replica"
+
+struct LivePrewrite {
+  snap : Option[Catalog]
+  mut leaves : Map[String, PrewrittenLeaf]
+  all_paths : Array[String]
+  adopted_paths : Array[String]
+  unpublished_paths : Array[String]
+  mut commit_uncertain : Bool
+}
+
+fn live_empty_prewrite() -> LivePrewrite {
+  LivePrewrite::{ snap: None, leaves: Map::new(), all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false }
+}
+
+fn live_note_publish_err(cat : Catalog, prewrite : Option[LivePrewrite]) -> Unit {
+  if let Some(pw) = prewrite {
+    if cat.unpublished.is_none() {
+      pw.commit_uncertain = true
+    } else if let Some(pages) = cat.unpublished {
+      for p in pages { pw.unpublished_paths.push(p) }
+    }
+  }
+}
+
+fn live_prewrite_pass(
+  level : S3Level,
+  head : station_replica::Head,
+  tf : Map[String, Int64],
+  retire : Bool,
+  plan : LivePlan,
+  stager : LiveStagedPass,
+  archive_releases : Option[ArchiveReleaseCheck],
+) -> Result[LivePrewrite, String] {
+  if stager.logs_left || (plan.hot && stager.missing > 0) { return Ok(live_empty_prewrite()) }
+  match plan.current {
+    Some(old) if stager.stepped && !old.head.partial &&
+    stager.sent == 0 && stager.cas_order.length() == 0 && stager.bundles.length() == 0 => {
+      return Ok(live_empty_prewrite())
+    }
+    _ => ()
+  }
+  let stop = fn() -> Bool { host_runtime::cancelled(level.stop) }
+  if stop() { return Err(S3_STOPPED) }
+  let snap = plan.cat.clone_readonly_snapshot()
+  let pw = LivePrewrite::{ snap: Some(snap), leaves: Map::new(), all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false }
+  let step_res = fn() -> Result[Map[String, PrewrittenLeaf], String] {
+    let snap_view = LiveView::new(level.client, head.workspace, head.origin, snap)?
+    let inv_copy = LiveInventory::{ present: plan.inv.present.copy(), broken: plan.inv.broken.copy() }
+    let meta_copy = plan.meta.copy()
+    let dummy_carry = LiveCarry::new()
+    let prev_set : Map[String, Bool] = Map::new()
+    for p in snap.previous { prev_set.set(p, true) }
+    let now_ms = snap.client.catalog_time()
+    for c in stager.cas_order {
+      if stop() { return Err(S3_STOPPED) }
+      if !live_adopt_cas(snap, inv_copy, c, false, false, now_ms, dummy_carry, prev_set)? { return Ok(Map::new()) }
+    }
+    for b in stager.bundles {
+      if stop() { return Err(S3_STOPPED) }
+      if !live_adopt_bundle(snap, inv_copy, b, false, false, now_ms, dummy_carry, prev_set)? { return Ok(Map::new()) }
+    }
+    for hash in stager.meta.keys() {
+      let m = stager.meta[hash]
+      if inv_copy.present.contains(m.stored_sha256) { meta_copy.set(hash, m) }
+    }
+    let (pub_head, pub_meta, retire_arg, chk_arg) = match plan.current {
+      Some(old) if stager.stepped && !old.head.partial => {
+        let (claimed, claims) = live_claimed(old, head, tf, meta_copy, inv_copy.present)
+        (claimed, claims, false, None)
+      }
+      _ => {
+        let transcripts : Map[String, Int64] = Map::new()
+        for hash in tf.keys() { if inv_copy.present.contains(hash) || meta_copy.contains(hash) { transcripts.set(hash, tf[hash]) } }
+        let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: head.partial || plan.partial || stager.stepped }
+        (wire, meta_copy, retire && !wire.partial && stager.missing == 0, archive_releases)
+      }
+    }
+    let before = snap_view.refs(plan.heads)
+    let kept : Map[String, LiveHead] = Map::new()
+    for g in plan.heads.keys() {
+      if !live_replaces(g, pub_head.gen, retire_arg) { kept.set(g, plan.heads[g]) }
+    }
+    let chunks : Map[String, Bool] = Map::new()
+    match pub_head.transcript_files { Some(tmap) => { for hash in tmap.keys() { chunks.set(hash, true) } }; None => () }
+    kept.set(pub_head.gen, LiveHead::{
+      has_file_meta: true, head: pub_head, meta: pub_meta, key: "",
+      legacy: false, digest: "", logs: Map::new(), chunks: chunks, manifests: Map::new(),
+    })
+    let after = snap_view.refs(kept)
+    let released_hashes : Array[String] = []
+    for hash in before.stored.keys() { if !after.stored.contains(hash) { released_hashes.push(hash) } }
+    for hash in live_by_page(snap, "f:", released_hashes) {
+      snap.set("f:" + hash, None)?
+      snap.release_cas(hash)?
+    }
+    let added_hashes : Array[String] = []
+    for hash in after.stored.keys() { if !before.stored.contains(hash) { added_hashes.push(hash) } }
+    for hash in live_by_page(snap, "f:", added_hashes) { snap.set("f:" + hash, Some("1"))? }
+    snap.flush_bundles(now_ms, archive_releases=chk_arg)?
+    snap.prewrite_dirty_leaves(fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED)
+  }()
+  match step_res {
+    Ok(leaves) => {
+      pw.leaves = leaves
+      Ok(pw)
+    }
+    Err(e) if stop() || e == S3_STOPPED || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => {
+      live_delete_prewritten_best_effort(level, open_cat_opt=Some(snap), paths=pw.all_paths)
+      Err(S3_STOPPED)
+    }
+    Err(_) => Ok(pw)
+  }
+}
+
+fn live_finish_prewrite(
+  level : S3Level,
+  prewrite : LivePrewrite,
+  outcome_ok : Bool,
+  cstats_cat : Option[Catalog],
+) -> Unit {
+  if let Some(sp) = prewrite.snap { sp.release_caches() }
+  let cleanup_paths = if !outcome_ok && !prewrite.commit_uncertain {
+    let all : Array[String] = []
+    for p in prewrite.all_paths { all.push(p) }
+    for p in prewrite.unpublished_paths { all.push(p) }
+    all
+  } else {
+    dcu_unused_paths(prewrite.all_paths, prewrite.adopted_paths)
+  }
+  let cleanup_cat = match cstats_cat { Some(c) => Some(c); None => prewrite.snap }
+  live_delete_prewritten_best_effort(level, open_cat_opt=cleanup_cat, paths=cleanup_paths)
+}
+
+fn live_delete_prewritten_best_effort(
+  level : S3Level,
+  open_cat_opt : Option[Catalog] = None,
+  paths : Array[String] = [],
+) -> Unit {
+  if paths.length() == 0 { return }
+  let unique : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for p in paths {
+    if p != "" && !seen.contains(p) { seen.set(p, true); unique.push(p) }
+  }
+  if unique.length() == 0 { return }
+  match open_cat_opt {
+    Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
+      let mut cleaned = false
+      if let Some(s) = cat.state {
+        if cat.fence.delete_retired(s, unique).is_ok() { cleaned = true }
+      }
+      if !cleaned {
+        if let Ok(Some(fresh)) = cat.fence.read(None, fn(_) { Ok(()) }) {
+          let _ = cat.fence.delete_retired(fresh, unique)
+        }
+      }
+    }
+    Some(cat) => { let _ = ca_delete_objects_strict(cat.client, unique) }
+    None => { let _ = ca_delete_objects_strict(level.client, unique) }
+  }
+}

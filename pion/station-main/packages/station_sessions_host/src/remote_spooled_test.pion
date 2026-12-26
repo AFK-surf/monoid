@@ -79,3 +79,331 @@ test "a spooled sync.put lands at its spool file, never the peer's landed, and l
   expect(answered, "answered")
   expect(unlinked.length() == 1 && unlinked[0] == "/data/remote/spool/abc.part", "the spool file let go once answered")
 }
+
+fn make_spooled_test_remote(
+  unlinked : Array[String],
+  sandboxes_for~ : (String, (Array[SandboxInfo]) -> Unit) -> Unit = fn(_ws : String, cb : (Array[SandboxInfo]) -> Unit) -> Unit { cb([]) },
+  disk_gate~ : Option[station_ops::DiskLowGate] = None,
+) -> (RemoteHost, Array[String], Array[Option[(SaidFrame) -> Unit]]) {
+  let sent_lines : Array[String] = []
+  let frame_cb : Array[Option[(SaidFrame) -> Unit]] = [None]
+  let transport = WorkerTransport::{
+    post_actor: fn(m : base_codec::Json) -> Bool {
+      sent_lines.push(base_codec::json_stringify(m))
+      true
+    },
+    post_agent: fn(m : base_codec::Json) -> Bool {
+      sent_lines.push(base_codec::json_stringify(m))
+      true
+    },
+    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frame_cb[0] = Some(cb) },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = ActorsHost::new(transport, fn() -> Int64 { 1000L })
+  actors.attach_transport()
+  let ports = RemoteHostPorts::{
+    ..RemoteHostPorts::noop(),
+    sandboxes_for: sandboxes_for,
+    unlink_landed_async: fn(path : String, done : () -> Unit) -> Unit {
+      unlinked.push(path)
+      done()
+    },
+  }
+  let remote = RemoteHost::new(actors, ports, PlacesPort::noop(), RemoteBulkQueue::new(8), None, "linux", "/data/run/landing", 4242, disk_gate)
+  let _ = remote.register()
+  (remote, sent_lines, frame_cb)
+}
+
+fn call_id_of(line : String) -> Int {
+  match base_codec::json_parse(line) {
+    Ok(j) => match base_codec::json_get(j, "call") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+    Err(_) => -1
+  }
+}
+
+test "spooled sync.put registers in active_landed and unlinks on close and worker exit without double-unlinking" {
+  // 1. In-flight spooled sync.put + remote.close() must unlink the spool file.
+  let unlinked1 : Array[String] = []
+  let (remote1, sent1, _cb1) = make_spooled_test_remote(unlinked1)
+  let before1 = sent1.length()
+  remote1.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put"))]),
+    None,
+    fn(_res) -> Unit { () },
+    spooled_path=Some("/data/remote/spool/inflight-close.part"),
+  )
+  expect(sent1.length() == before1 + 1, "sync.put sent to worker")
+  expect(remote1.active_landed_count() == 1, "spooled sync.put tracked in active_landed")
+  expect(unlinked1.length() == 0, "not unlinked while in flight")
+  remote1.close()
+  expect(remote1.active_landed_count() == 0, "active_landed cleared on close")
+  expect(unlinked1.length() == 1 && unlinked1[0] == "/data/remote/spool/inflight-close.part", "close unlinked in-flight spooled sync.put")
+
+  // 2. In-flight spooled sync.put + on_worker_exited() unlinks once even if a stale worker reply arrives.
+  let unlinked2 : Array[String] = []
+  let (remote2, sent2, cb2) = make_spooled_test_remote(unlinked2)
+  let before2 = sent2.length()
+  remote2.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put"))]),
+    None,
+    fn(_res) -> Unit { () },
+    spooled_path=Some("/data/remote/spool/inflight-exit.part"),
+  )
+  let cid = call_id_of(sent2[before2])
+  remote2.on_worker_exited()
+  expect(unlinked2.length() == 1 && unlinked2[0] == "/data/remote/spool/inflight-exit.part", "worker exit unlinked spooled sync.put")
+  match cb2[0] {
+    Some(cb) => cb(SaidFrame::{
+      head: base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", base_codec::json_int(cid)), ("value", base_codec::json_obj([]))]),
+      body: None,
+    })
+    None => ()
+  }
+  expect(unlinked2.length() == 1, "stale worker reply after exit does not double-unlink")
+}
+
+test "spooled sync.put unlinks on every early refusal path in RemoteHost" {
+  let held_sb : Array[(Array[SandboxInfo]) -> Unit] = []
+  let mut sb_mode = "sync"
+  let unlinked : Array[String] = []
+  let gate = station_ops::DiskLowGate::new(
+    fn() -> Option[station_ops::DiskSpace] { Some(station_ops::DiskSpace::{ free: 5L * 1073741824L, total: 500L * 1073741824L }) },
+    fn() -> Int64 { 1000L },
+  )
+  let (remote_low, _s_low, _c_low) = make_spooled_test_remote(unlinked, disk_gate=Some(gate))
+  let mut got_err = ""
+  remote_low.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put"))]),
+    None,
+    fn(res) -> Unit { match res { Err(e) => got_err = e.message; Ok(_) => () } },
+    spooled_path=Some("/data/remote/spool/refused-disk.part"),
+  )
+  expect(got_err == station_jobs::REMOTE_DISK_LOW_REFUSAL, "disk-low refused")
+  expect(unlinked.length() == 1 && unlinked[0] == "/data/remote/spool/refused-disk.part", "disk-low refusal unlinks spool")
+
+  let (remote, _sent, _cb) = make_spooled_test_remote(
+    unlinked,
+    sandboxes_for=fn(_ws : String, cb : (Array[SandboxInfo]) -> Unit) -> Unit {
+      if sb_mode == "defer" {
+        held_sb.push(cb)
+      } else {
+        cb([
+          SandboxInfo::{ name: "local-sb", is_colab: false, accounts: 1 },
+          SandboxInfo::{ name: "empty-colab", is_colab: true, accounts: 0 },
+          SandboxInfo::{ name: "ok-colab", is_colab: true, accounts: 1 },
+        ])
+      }
+    },
+  )
+
+  // Invalid sandbox name
+  got_err = ""
+  remote.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put")), ("sandbox", base_codec::json_str("../bad"))]),
+    None,
+    fn(res) -> Unit { match res { Err(e) => got_err = e.message; Ok(_) => () } },
+    spooled_path=Some("/data/remote/spool/refused-sb-name.part"),
+  )
+  expect(got_err == "invalid sandbox name", "invalid sandbox rejected")
+  expect(unlinked.length() == 2 && unlinked[1] == "/data/remote/spool/refused-sb-name.part", "invalid sandbox unlinks spool")
+
+  // Non-Colab sandbox
+  got_err = ""
+  remote.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put")), ("sandbox", base_codec::json_str("local-sb"))]),
+    None,
+    fn(res) -> Unit { match res { Err(e) => got_err = e.message; Ok(_) => () } },
+    spooled_path=Some("/data/remote/spool/refused-non-colab.part"),
+  )
+  expect(got_err.index_of("cannot be called") >= 0, "non-colab rejected")
+  expect(unlinked.length() == 3 && unlinked[2] == "/data/remote/spool/refused-non-colab.part", "non-colab unlinks spool")
+
+  // Unavailable Colab sandbox (accounts == 0)
+  got_err = ""
+  remote.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put")), ("sandbox", base_codec::json_str("empty-colab"))]),
+    None,
+    fn(res) -> Unit { match res { Err(e) => got_err = e.message; Ok(_) => () } },
+    spooled_path=Some("/data/remote/spool/refused-empty-colab.part"),
+  )
+  expect(got_err.index_of("not available") >= 0, "empty colab rejected")
+  expect(unlinked.length() == 4 && unlinked[3] == "/data/remote/spool/refused-empty-colab.part", "empty colab unlinks spool")
+
+  // Unknown sandbox
+  got_err = ""
+  remote.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put")), ("sandbox", base_codec::json_str("missing-sb"))]),
+    None,
+    fn(res) -> Unit { match res { Err(e) => got_err = e.message; Ok(_) => () } },
+    spooled_path=Some("/data/remote/spool/refused-missing-sb.part"),
+  )
+  expect(got_err.index_of("not available") >= 0, "missing sandbox rejected")
+  expect(unlinked.length() == 5 && unlinked[4] == "/data/remote/spool/refused-missing-sb.part", "missing sandbox unlinks spool")
+
+  // recheck_peer_auth failure
+  got_err = ""
+  remote.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put"))]),
+    None,
+    fn(res) -> Unit { match res { Err(e) => got_err = e.message; Ok(_) => () } },
+    recheck_peer_auth=Some(fn(_ws, _p, _m, _r) -> Result[Unit, String] { Err("grant revoked") }),
+    spooled_path=Some("/data/remote/spool/refused-auth.part"),
+  )
+  expect(got_err == "grant revoked", "auth recheck rejected")
+  expect(unlinked.length() == 6 && unlinked[5] == "/data/remote/spool/refused-auth.part", "auth recheck failure unlinks spool")
+
+  // Closed while sandboxes_for is pending, plus late sandboxes_for callback -> unlinked exactly once.
+  sb_mode = "defer"
+  got_err = ""
+  remote.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put")), ("sandbox", base_codec::json_str("ok-colab"))]),
+    None,
+    fn(res) -> Unit { match res { Err(e) => got_err = e.message; Ok(_) => () } },
+    spooled_path=Some("/data/remote/spool/refused-close-pending-sb.part"),
+  )
+  expect(held_sb.length() == 1 && unlinked.length() == 6, "pending sandbox lookup holds spool")
+  remote.close()
+  expect(unlinked.length() == 7 && unlinked[6] == "/data/remote/spool/refused-close-pending-sb.part", "close unlinks spool while sandbox lookup pending")
+  (held_sb[0])([SandboxInfo::{ name: "ok-colab", is_colab: true, accounts: 1 }])
+  expect(got_err.length() > 0 && unlinked.length() == 7, "late sandbox callback after close does not double-unlink")
+
+  // Already-closed host refuses immediately and unlinks spool.
+  got_err = ""
+  remote.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("sync.put"))]),
+    None,
+    fn(res) -> Unit { match res { Err(e) => got_err = e.message; Ok(_) => () } },
+    spooled_path=Some("/data/remote/spool/refused-already-closed.part"),
+  )
+  expect(got_err.length() > 0 && unlinked.length() == 8 && unlinked[7] == "/data/remote/spool/refused-already-closed.part", "already-closed host unlinks spool")
+}
+
+test "spooled file.put cleans up on close, error before consume, error after consume, and preserves published file on ok" {
+  // 1. In-flight spooled file.put + close() unlinks spool and clears in_spooled.
+  let unlinked1 : Array[String] = []
+  let (remote1, sent1, _cb1) = make_spooled_test_remote(unlinked1)
+  let before1 = sent1.length()
+  remote1.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("file.put"))]),
+    None,
+    fn(_res) -> Unit { () },
+    spooled_path=Some("/data/remote/spool/file-close.part"),
+  )
+  let bid1 = match base_codec::json_parse(sent1[before1]) {
+    Ok(j) => match base_codec::json_get(j, "args") {
+      Some(Arr(args)) if args.length() >= 3 => match base_codec::json_get(args[2], "bytes") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+      _ => -1
+    }
+    Err(_) => -1
+  }
+  expect(bid1 > 0, "file.put assigned bytes id")
+  remote1.close()
+  expect(unlinked1.length() == 1 && unlinked1[0] == "/data/remote/spool/file-close.part", "close unlinks in-flight spooled file.put")
+  expect(remote1.take_in_spooled(bid1).is_none(), "in_spooled cleared on close")
+
+  // 2. Worker errors BEFORE take_in_spooled -> spool unlinked once.
+  let unlinked2 : Array[String] = []
+  let (remote2, sent2, cb2) = make_spooled_test_remote(unlinked2)
+  let before2 = sent2.length()
+  let mut err2 = ""
+  remote2.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("file.put"))]),
+    None,
+    fn(res) -> Unit { match res { Err(e) => err2 = e.message; Ok(_) => () } },
+    spooled_path=Some("/data/remote/spool/file-err-unconsumed.part"),
+  )
+  let cid2 = call_id_of(sent2[before2])
+  match cb2[0] {
+    Some(cb) => cb(SaidFrame::{
+      head: base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", base_codec::json_int(cid2)), ("error", base_codec::json_str("bad path"))]),
+      body: None,
+    })
+    None => panic("no cb2")
+  }
+  expect(err2 == "bad path" && unlinked2.length() == 1 && unlinked2[0] == "/data/remote/spool/file-err-unconsumed.part", "unconsumed file.put error unlinks spool")
+
+  // 3. take_in_spooled called, then worker errors -> spool still unlinked once.
+  let before3 = sent2.length()
+  let mut err3 = ""
+  remote2.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("file.put"))]),
+    None,
+    fn(res) -> Unit { match res { Err(e) => err3 = e.message; Ok(_) => () } },
+    spooled_path=Some("/data/remote/spool/file-err-consumed.part"),
+  )
+  let cid3 = call_id_of(sent2[before3])
+  let bid3 = match base_codec::json_parse(sent2[before3]) {
+    Ok(j) => match base_codec::json_get(j, "args") {
+      Some(Arr(args)) if args.length() >= 3 => match base_codec::json_get(args[2], "bytes") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+      _ => -1
+    }
+    Err(_) => -1
+  }
+  expect(remote2.take_in_spooled(bid3) == Some("/data/remote/spool/file-err-consumed.part"), "take_in_spooled consumed path")
+  match cb2[0] {
+    Some(cb) => cb(SaidFrame::{
+      head: base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", base_codec::json_int(cid3)), ("error", base_codec::json_str("size mismatch"))]),
+      body: None,
+    })
+    None => panic("no cb2")
+  }
+  expect(err3 == "size mismatch" && unlinked2.length() == 2 && unlinked2[1] == "/data/remote/spool/file-err-consumed.part", "consumed file.put error unlinks spool")
+
+  // 4. take_in_spooled called and worker succeeds (published) -> must NOT unlink!
+  let before4 = sent2.length()
+  let mut ok4 = false
+  remote2.handle_peer_request(
+    "ws1",
+    "peerA",
+    base_codec::json_obj([("method", base_codec::json_str("file.put"))]),
+    None,
+    fn(res) -> Unit { match res { Ok(_) => ok4 = true; Err(e) => panic("unexpected err: " + e.message) } },
+    spooled_path=Some("/data/remote/spool/file-published.part"),
+  )
+  let cid4 = call_id_of(sent2[before4])
+  let bid4 = match base_codec::json_parse(sent2[before4]) {
+    Ok(j) => match base_codec::json_get(j, "args") {
+      Some(Arr(args)) if args.length() >= 3 => match base_codec::json_get(args[2], "bytes") { Some(Num(n, _)) => n.to_int(); _ => -1 }
+      _ => -1
+    }
+    Err(_) => -1
+  }
+  expect(remote2.take_in_spooled(bid4) == Some("/data/remote/spool/file-published.part"), "take_in_spooled consumed published path")
+  match cb2[0] {
+    Some(cb) => cb(SaidFrame::{
+      head: base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", base_codec::json_int(cid4)), ("value", base_codec::json_obj([("whole", base_codec::json_bool(true))]))]),
+      body: None,
+    })
+    None => panic("no cb2")
+  }
+  expect(ok4 && unlinked2.length() == 2 && remote2.active_landed_count() == 0, "published file.put is not unlinked and leaves active_landed empty")
+}

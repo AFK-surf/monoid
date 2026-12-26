@@ -106,14 +106,14 @@ fn vault(values : Map[String, String]) -> (String, String, String) -> Result[Str
 }
 
 /// A call as the host makes it, the vault's word `v` taken as in force throughout.
-fn call(t : PluginTools, p : reg::SafeModePolicy, name : String, args : String, v : (String, String, String) -> Result[String, proto::PolicyError], net : Net, now : Int64) -> ToolAnswer {
+fn call(t : PluginTools, p : reg::SafeModePolicy, name : String, args : String, v : (String, String, String) -> Result[String, proto::PolicyError], net : Net, now : Int64, chat~ : Option[ChatSeat] = None) -> ToolAnswer {
   let secret = fn(a : String, b : String, c : String) -> Result[Secret, proto::PolicyError] {
     match v(a, b, c) {
       Ok(value) => Ok(Secret::{ value, active: fn() { true } })
       Err(e) => Err(e)
     }
   }
-  t.call(WS, p, name, args, CallEnv::{ secret, net, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } })
+  t.call(WS, p, name, args, CallEnv::{ secret, net, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } }, chat=chat)
 }
 
 fn tools_here(tag : String, keep : (String) -> Bool) -> (String, PluginTools) {

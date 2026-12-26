@@ -532,6 +532,13 @@ fn Updates::look_follow_with(
   let _ = fs_remove(w, dir + "/update.started")
   let _ = fs_remove(w, dir + "/update.step")
   if self.following_run is Some(_) { let _ = fs_remove(w, ended_in) }
+  // (once: begun again and refused again, it is a failure like any other)
+  if !fallback_failed && code == Some(NEEDS_RIGHTS) && !self.rights_tried {
+    self.rights_tried = true
+    self.rights_due = Some(st)
+    return
+  }
+  if code != Some(NEEDS_RIGHTS) { self.rights_tried = false }
   let end_fields = match failed {
     Some(why) => [("failed", base_codec::json_bool(true)), ("why", base_codec::json_str(why.say(config_lang(w, self.data))))]
     None => [("failed", base_codec::json_bool(false))]
@@ -555,6 +562,34 @@ fn Updates::look_follow_with(
     }
     None => ()
   }
+}
+
+/// How the Windows installer says it stopped before it changed anything, for lack of the administrator rights this
+/// station runs with. It has windows.json say them, so the next one has them (`host_upkeep` `start_windows_installer`).
+let NEEDS_RIGHTS : String = "77"
+
+/// The update refused for its rights begun again at once: planned anew, as the archive it was handed is used up.
+fn Updates::rights_again(self : Updates, w : World, s : Scope) -> Unit {
+  let st = match self.rights_due { Some(x) => x; None => return }
+  self.rights_due = None
+  let words = config_lang(w, self.data)
+  host_upkeep::station_log_info(w, "updates", "updating the station again, with the rights it runs with", [("to", base_codec::json_str(st.version))])
+  // (where this one cannot be planned, by itself again later, as after any failure)
+  self.retried = None
+  self.retry_due = None
+  self.retry_at = clock_now_ms(w) + UPDATE_BACKOFF_1_MS
+  match self.update_station(w, s, rights_to(st), words) {
+    Ok(_) => ()
+    Err((_, e, _)) => {
+      host_upkeep::station_log_warn(w, "updates", "the station not updated again", [("error", base_codec::json_str(e))])
+      self.set(w, "station", fn(i : Item) -> Unit { i.updating = None; i.step = None; i.percent = None; i.failed = Some(host_upkeep::Said::Text(e)) })
+    }
+  }
+}
+
+/// The release named where the station was going back to an earlier one; else its channel's latest.
+fn rights_to(st : StartedUpdate) -> Option[String] {
+  match st.from { Some(from) if st.version != "" && version_newer(st.version, from) => Some(st.version); _ => None }
 }
 
 /// Pure follow-completion state transition (used by `look_follow`): timeout or success cancels retry;

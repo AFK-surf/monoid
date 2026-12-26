@@ -85,9 +85,31 @@ fn catalog_lock_percentile(sorted : Array[Int64], pct : Int) -> Int64 {
   sorted[idx]
 }
 
-fn catalog_lock_stats_record(op : String, held_ms : Int64, now : Int64, window_ms : Int64) -> Option[String] {
+fn catalog_lock_stats_drain_entry(op_word : String, s : CatalogLockOpStats, now : Int64) -> String {
+  let elapsed = if now > s.window_start_ms { now - s.window_start_ms } else { 0L }
+  s.samples.sort()
+  let p50 = catalog_lock_percentile(s.samples, 50)
+  let p95 = catalog_lock_percentile(s.samples, 95)
+  let p99 = catalog_lock_percentile(s.samples, 99)
+  let msg = "INFO: catalog lock stats window_ms=" + elapsed.to_string() +
+  " op=" + op_word +
+  " count=" + s.count.to_string() +
+  " p50_ms=" + p50.to_string() +
+  " p95_ms=" + p95.to_string() +
+  " p99_ms=" + p99.to_string() +
+  " max_ms=" + s.max_ms.to_string()
+  s.has_start = false
+  s.window_start_ms = 0L
+  s.count = 0
+  s.max_ms = 0L
+  s.write_idx = 0
+  s.samples.clear()
+  msg
+}
+
+fn catalog_lock_stats_record(op : String, held_ms : Int64, now : Int64, window_ms : Int64) -> Array[String] {
   let op_word = catalog_op_word(op)
-  let line = CATALOG_LOCK_STATS.with_lock(fn(m) -> Option[String] {
+  let lines = CATALOG_LOCK_STATS.with_lock(fn(m) -> Array[String] {
     let s = match m.get(op_word) {
       Some(existing) => existing
       None => {
@@ -111,31 +133,41 @@ fn catalog_lock_stats_record(op : String, held_ms : Int64, now : Int64, window_m
       s.samples[s.write_idx] = h
       s.write_idx = (s.write_idx + 1) % catalog_lock_stats_max_samples
     }
-    let elapsed = now - s.window_start_ms
-    if window_ms > 0L && elapsed >= window_ms {
-      s.samples.sort()
-      let p50 = catalog_lock_percentile(s.samples, 50)
-      let p95 = catalog_lock_percentile(s.samples, 95)
-      let p99 = catalog_lock_percentile(s.samples, 99)
-      let msg = "INFO: catalog lock stats window_ms=" + elapsed.to_string() +
-      " op=" + op_word +
-      " count=" + s.count.to_string() +
-      " p50_ms=" + p50.to_string() +
-      " p95_ms=" + p95.to_string() +
-      " p99_ms=" + p99.to_string() +
-      " max_ms=" + s.max_ms.to_string()
-      s.has_start = false
-      s.window_start_ms = 0L
-      s.count = 0
-      s.max_ms = 0L
-      s.write_idx = 0
-      s.samples.clear()
-      Some(msg)
-    } else {
-      None
+    let flushed : Array[String] = []
+    if window_ms > 0L {
+      let keys = m.keys()
+      keys.sort()
+      for k in keys {
+        let entry = m[k]
+        if entry.has_start && entry.count > 0 && now - entry.window_start_ms >= window_ms {
+          flushed.push(catalog_lock_stats_drain_entry(k, entry, now))
+        }
+      }
     }
+    flushed
   })
-  line
+  lines
+}
+
+/// Flushes every pending catalog lock stats window across all ops (called on graceful station exit).
+pub fn flush_catalog_lock_stats(
+  now_ms : () -> Int64 = catalog_lock_now,
+  log : (String) -> Unit = catalog_lock_log,
+) -> Unit {
+  let now = now_ms()
+  let lines = CATALOG_LOCK_STATS.with_lock(fn(m) -> Array[String] {
+    let flushed : Array[String] = []
+    let keys = m.keys()
+    keys.sort()
+    for k in keys {
+      let entry = m[k]
+      if entry.has_start && entry.count > 0 {
+        flushed.push(catalog_lock_stats_drain_entry(k, entry, now))
+      }
+    }
+    flushed
+  })
+  for msg in lines { log(msg) }
 }
 
 let catalog_busy : String = "Backup catalog busy"
@@ -143,26 +175,32 @@ let catalog_busy : String = "Backup catalog busy"
 struct CatalogCommitStats {
   mut precheck : String
   mut scan_a_ms : Int64
+  mut flush_bundles_ms : Int64
+  mut mark_pack_ms : Int64
   mut prelist : String
   mut commit_ms : Int64
   mut write_pages_ms : Int64
   mut dirty_pages : Int
+  mut pw_hit : Int
+  mut pw_miss : Int
   mut fence_ms : Int64
   mut delete_ms : Int64
 }
 
 fn CatalogCommitStats::new() -> CatalogCommitStats {
   CatalogCommitStats::{
-    precheck: "none", scan_a_ms: 0L, prelist: "none",
-    commit_ms: 0L, write_pages_ms: 0L, dirty_pages: 0, fence_ms: 0L, delete_ms: 0L,
+    precheck: "none", scan_a_ms: 0L, flush_bundles_ms: 0L, mark_pack_ms: 0L, prelist: "none",
+    commit_ms: 0L, write_pages_ms: 0L, dirty_pages: 0, pw_hit: 0, pw_miss: 0, fence_ms: 0L, delete_ms: 0L,
   }
 }
 
 fn Catalog::commit_detail(self : Catalog) -> String {
   let s = self.last_stats
   "commit_ms=" + s.commit_ms.to_string() + " precheck=" + s.precheck +
-  " scan_a_ms=" + s.scan_a_ms.to_string() + " write_pages_ms=" + s.write_pages_ms.to_string() +
-  " dirty_pages=" + s.dirty_pages.to_string() + " fence_ms=" + s.fence_ms.to_string() +
+  " scan_a_ms=" + s.scan_a_ms.to_string() + " flush_bundles_ms=" + s.flush_bundles_ms.to_string() +
+  " mark_pack_ms=" + s.mark_pack_ms.to_string() + " write_pages_ms=" + s.write_pages_ms.to_string() +
+  " dirty_pages=" + s.dirty_pages.to_string() + " pw_hit=" + s.pw_hit.to_string() +
+  " pw_miss=" + s.pw_miss.to_string() + " fence_ms=" + s.fence_ms.to_string() +
   " delete_ms=" + s.delete_ms.to_string()
 }
 let catalog_wait_cancelled : String = "Backup catalog wait cancelled"
@@ -357,9 +395,8 @@ pub fn with_catalog_write_lock[T](t : station_replica::NormalizedS3Target, ws : 
     let suffix = if detail == "" { "" } else { " " + detail }
     log("WARN: catalog lock held long op=" + catalog_op_word(op) + " held_ms=" + held.to_string() + suffix)
   }
-  match catalog_lock_stats_record(op, held, ended, stats_window_ms) {
-    Some(msg) => log(msg)
-    None => ()
+  for msg in catalog_lock_stats_record(op, held, ended, stats_window_ms) {
+    log(msg)
   }
   result
 }

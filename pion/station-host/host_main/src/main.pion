@@ -1174,6 +1174,7 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
     loose.told()
   })
   // (the sessions actor and every other part stopped and joined; then the whole stop from its beginning)
+  host_upkeep::flush_catalog_lock_stats()
   let _ = host_upkeep::stop_step(w, "sessions and parts", stop_at[1])
   let _ = host_upkeep::stop_step(w, "all", stop_at[0])
   sessions.release(w)

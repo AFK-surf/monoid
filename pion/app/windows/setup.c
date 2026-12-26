@@ -1702,16 +1702,17 @@ static void scan_other_desktop_apps(const wchar_t *self_dir, int *other_stillfai
 // never the preview (fail.still.mbui), which looks after none. Uninstalling still.fail/youdid.wtf leaves `.stillfail`
 // alone if another still.fail OR monoid desktop app is installed, or if `.stillfail/mesh/cloud.json` already points at
 // monoid. Its data stays, said taken away, as the question said (「你的对话和设置会留着」).
-static void station_with_app(const wchar_t *dir, int other_stillfail, int other_monoid) {
+// Answers the command that takes it away as administrator, where it was installed so and is left whole for it; else NULL.
+static const wchar_t *station_with_app(const wchar_t *dir, int other_stillfail, int other_monoid) {
   (void)dir;
   char app_id8[256];
   wide_to_utf8(app_id, app_id8, sizeof app_id8);
   int brand = station_app_brand(app_id8);
-  if (brand == 0) return;
+  if (brand == 0) return NULL;
   const wchar_t *id = brand == 1 ? L"stillfail" : L"monoid";
   const wchar_t *name = brand == 1 ? L"still.fail" : L"monoid";
   const wchar_t *home = _wgetenv(L"USERPROFILE");
-  if (!home || !*home) return;
+  if (!home || !*home) return NULL;
   wchar_t data[MAX_PATH * 2], app[MAX_PATH * 2], cloud_path[MAX_PATH * 2], query[MAX_PATH];
   _snwprintf(data, MAX_PATH * 2, L"%ls\\.%ls", home, id);
   _snwprintf(cloud_path, MAX_PATH * 2, L"%ls\\mesh\\cloud.json", data);
@@ -1725,26 +1726,29 @@ static void station_with_app(const wchar_t *dir, int other_stillfail, int other_
   }
   if (!station_with_app_should_uninstall(app_id8, other_stillfail, other_monoid, cloud_is_monoid)) {
     say(L"%ls's station left as it is (other_stillfail=%d other_monoid=%d cloud_monoid=%d)", data, other_stillfail, other_monoid, cloud_is_monoid);
-    return;
+    return NULL;
   }
   _snwprintf(app, MAX_PATH * 2, L"%ls\\app", data);
   _snwprintf(query, MAX_PATH, L"schtasks.exe /Query /TN \"%ls station\"", name);
-  if (GetFileAttributesW(app) == INVALID_FILE_ATTRIBUTES && run_hidden(query, 30000) != 0) return;
+  if (GetFileAttributesW(app) == INVALID_FILE_ATTRIBUTES && run_hidden(query, 30000) != 0) return NULL;
   int u = WideCharToMultiByte(CP_UTF8, 0, data, -1, NULL, 0, NULL, NULL);
   char *d8 = (char *)malloc((size_t)u + 1);
-  if (!d8) return;
+  if (!d8) return NULL;
   WideCharToMultiByte(CP_UTF8, 0, data, -1, d8, u, NULL, NULL);
   char *c8 = station_uninstall_command(d8);
   free(d8);
-  if (!c8) return;
+  if (!c8) return NULL;
   int w = MultiByteToWideChar(CP_UTF8, 0, c8, -1, NULL, 0);
+  int code = 0;
   wchar_t *command = (wchar_t *)calloc((size_t)w + 1, sizeof(wchar_t));
   if (command) {
     MultiByteToWideChar(CP_UTF8, 0, c8, -1, command, w);
-    say(L"%ls's station taken away: exit %d", data, run_hidden(command, 120000));
+    code = run_hidden(command, 120000);
+    say(L"%ls's station taken away: exit %d", data, code);
     free(command);
   }
   free(c8);
+  return code == STATION_UNINSTALL_REFUSED ? id : NULL;
 }
 
 static int uninstall_from(const wchar_t *dir, int silent, DWORD after) {
@@ -1807,7 +1811,7 @@ static int uninstall_from(const wchar_t *dir, int silent, DWORD after) {
     _snwprintf(lnk, MAX_PATH * 2, L"%ls\\%ls.lnk", folder, app_name);
     DeleteFileW(lnk);
   }
-  station_with_app(dir, other_stillfail, other_monoid);
+  const wchar_t *station_left = station_with_app(dir, other_stillfail, other_monoid);
   remove_tree(dir);
   // Clear install-slot metadata (`state.json`, `lkg.json`) since `releases\` was removed, keeping user chats/settings.
   if (app_id[0]) {
@@ -1822,6 +1826,12 @@ static int uninstall_from(const wchar_t *dir, int silent, DWORD after) {
   }
   SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
   say(L"%ls removed", dir);
+  if (station_left && !silent) {
+    wchar_t left[SETUP_DIALOG_BUF];
+    _snwprintf(left, SETUP_DIALOG_BUF, setup_text(ui_lang(), SETUP_STATION_LEFT), station_left);
+    left[SETUP_DIALOG_BUF - 1] = 0;
+    MessageBoxW(NULL, left, app_name, MB_OK | MB_ICONWARNING);
+  }
   // this copy goes as the system next cleans the temporary folder
   return 0;
 }

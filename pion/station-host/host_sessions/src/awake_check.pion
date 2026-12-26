@@ -161,12 +161,17 @@ pub fn store_needs_hold(data : String, now_ms : Int64) -> Bool {
   held
 }
 
+// Read on `db` where the caller has the store open (the sessions actor), else on a connection opened for this look.
 fn AwakeHolder::needs_hold_at_result(
   jobs : station_jobs::JobManager,
   owner : TurnOwner,
   now_ms : Int64,
+  db~ : Option[sql_db::Db] = None,
 ) -> Result[Bool, sql_db::SqlError] {
   if owner.active.length() > 0 { return Ok(true) }
+  if let Some(conn) = db {
+    return awake_needs_hold_on_db(conn, 0, fn() -> Array[station_jobs::JobRecord] { jobs.up_jobs() }, now_ms)
+  }
   let db_path = owner.data + "/stillfail.db"
   if station_sys::stat_raw(db_path).is_some() {
     let db = sql_db::Db::attach(db_path, 50)?
@@ -191,8 +196,9 @@ fn awake_check_needs_hold(
   owner : TurnOwner,
   now_ms : Int64,
   on_err : (String) -> Unit,
+  db~ : Option[sql_db::Db] = None,
 ) -> Bool {
-  match AwakeHolder::needs_hold_at_result(jobs, owner, now_ms) {
+  match AwakeHolder::needs_hold_at_result(jobs, owner, now_ms, db~) {
     Ok(v) => v
     Err(e) => {
       on_err(e.message)

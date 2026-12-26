@@ -581,7 +581,7 @@ fn end_failed(w : World, data : String, version : String, msg : String, fields :
   io_eprintln(w, msg)
   host_upkeep::station_log_error(w, "sessions", msg, fields)
   // The exporter may not flush before exit. The next station reads this file once.
-  host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_process(code) }, crash=Some((data, host_upkeep::NodeCrash::{
+  host_upkeep::end_with_log_kept(w, fn() -> Unit { host_shim::exit_now(code) }, crash=Some((data, host_upkeep::NodeCrash::{
     origin: "actorWatch", error: msg, version: version, pid: None, at: None, still_running: still, step: step,
   })))
 }

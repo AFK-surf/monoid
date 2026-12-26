@@ -87,6 +87,10 @@ fn LiveSnapshot::refresh(self : LiveSnapshot) -> Result[Unit, String] {
       fn() { host_runtime::cancelled(self.level.stop) },
       fn() -> Result[(Catalog, LiveView, Int), String] {
         let cat = s3_step("catalog", self.open_catalog)?
+        cat.loaded_limit = LIVE_LOADED_LIMIT
+        cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+        cat.seed_unchanged_leaves(self.cat)
+        cat.seed_packs(self.cat)
         let view = LiveView::new(self.level.client, self.ws, self.origin, cat)?
         Ok((cat, view, catalog_mod_seq(self.level.client.target, self.ws, self.origin)))
       },
@@ -681,6 +685,62 @@ fn live_verify_contended_deps(
     }
   }
   Ok(Some((inv, meta)))
+}
+
+fn live_reopen_contended(
+  level : S3Level,
+  head : station_replica::Head,
+  seen : (String) -> Unit,
+  open_catalog : () -> Result[Catalog, String],
+  plan : LivePlan,
+  prewrite : Option[LivePrewrite],
+  commit_stats : Option[LiveCommitStats],
+) -> Result[Option[(Catalog, LiveView, Map[String, LiveHead], Bool, Option[LiveHead])], String] {
+  let gen = head.gen
+  let ws = head.workspace
+  let cat = s3_step("catalog", open_catalog)?
+  cat.loaded_limit = LIVE_LOADED_LIMIT
+  cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+  cat.seed_unchanged_leaves(plan.cat)
+  cat.seed_packs(plan.cat)
+  match prewrite {
+    Some(pw) => match pw.snap {
+      Some(sp) => { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp) }
+      None => ()
+    }
+    None => ()
+  }
+  if let Some(cs) = commit_stats { cs.cat = Some(cat) }
+  let view = LiveView::new(level.client, ws, head.origin, cat)?
+  // Reuse immutable native `LiveHead` objects from Phase 1B (never legacy v1 heads).
+  let cached_heads : Map[String, LiveHead] = Map::new()
+  for g in plan.heads.keys() {
+    let h = plan.heads[g]
+    if !h.legacy { cached_heads.set(h.key, h) }
+  }
+  let heads = s3_step("heads", fn() { view.all_heads(cached_heads=Some(cached_heads)) })?
+  let gens : Array[station_replica::Holding] = []
+  for g in heads.keys() {
+    seen(g)
+    let h = heads[g]
+    if h.legacy { return Ok(None) }
+    gens.push(station_replica::Holding::{ gen: g, head: Some(h.head), batches: [] })
+  }
+  let held = station_replica::Held::{ gens: gens, files: [], has_unverified_head: false, unverified_gens: [] }
+  if behind(head, held) || cat.get("h:" + gen)? == Some("-") { return Err("S3 already holds a newer generation") }
+  let single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
+  let current = heads.get(gen)
+  match current {
+    Some(h) => {
+      if h.head.to > head.to { return Err("S3 already holds a newer generation") }
+      if h.head.to == head.to {
+        if h.head.batches != head.batches { return Err("Conflicting S3 copy head") }
+        for hash in h.head.files.keys() { if h.head.files.get(hash) != head.files.get(hash) { return Err("Conflicting S3 copy head") } }
+      }
+    }
+    None => ()
+  }
+  Ok(Some((cat, view, heads, single, current)))
 }
 
 fn live_small_ok(cat : Catalog, inv : LiveInventory, stored : String, prior : String, contended : Bool) -> Bool {

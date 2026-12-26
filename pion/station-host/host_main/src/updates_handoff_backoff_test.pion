@@ -211,3 +211,37 @@ test "legacy update.started without to and corrupt update-backoff.json fail open
     close_backoff_fixture(u_bad)
   }
 }
+
+test "an update refused for its rights begins again at once, a second time only after the backoff" (w : World) {
+  let now = clock_now_ms(w)
+  let u = backoff_fixture(w, Some("0.1.17681"), Some(update_started_json(now, Some("0.1.17248"), None, to=Some("0.1.17681"))), Some("77\n"), None)
+  u.follow_started(w)
+  u.look_follow(w)
+  match u.rights_due { Some(st) => debug_assert(rights_to(st) is None, "to the latest"); None => panic("begun again") }
+  let item = u.items.get("station").unwrap_or(empty_item())
+  debug_assert(item.updating is Some(_) && item.failed is None, "still updating, nothing said to have failed")
+  debug_assert(read_update_backoff(w, u.data) is None && u.following is None, "no wait")
+  debug_assert(fs_read(w, u.data + "/run/update.started") is Err(_), "the one refused is over")
+
+  // What starts it (`rights_again`'s update_station is its worker's): refused again, the wait of a first failure.
+  u.rights_due = None
+  for step in [("77\n", 1), ("77\n", 2)] {
+    debug_assert(station_sys::write_file_atomic(u.data + "/run/update.exit", step.0.to_bytes()), "write exit")
+    u.following = Some(StartedUpdate::{ version: "0.1.17681", from: Some("0.1.17248"), at: now })
+    u.look_follow(w)
+    debug_assert(u.rights_due is None, "not a third time at once")
+    debug_assert(u.items.get("station").unwrap_or(empty_item()).failed is Some(_), "said to have failed")
+    debug_assert(read_update_backoff(w, u.data) is Some(b) && b.failures == step.1, "waits longer each time")
+  }
+
+  // One that failed for something else, or came through, may lack its rights anew.
+  debug_assert(station_sys::write_file_atomic(u.data + "/run/update.exit", "1\n".to_bytes()), "write exit")
+  u.following = Some(StartedUpdate::{ version: "0.1.17681", from: Some("0.1.17248"), at: now })
+  u.look_follow(w)
+  debug_assert(!u.rights_tried && u.rights_due is None, "a failure of its own")
+  close_backoff_fixture(u)
+
+  let back = StartedUpdate::{ version: "0.1.17248", from: Some("0.1.17681"), at: now }
+  debug_assert(rights_to(back) == Some("0.1.17248"), "one going back goes back to the same")
+  debug_assert(rights_to(StartedUpdate::{ version: "0.1.17681", from: None, at: now }) is None, "no release to go back from")
+}

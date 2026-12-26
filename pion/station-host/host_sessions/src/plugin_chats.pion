@@ -1,0 +1,33 @@
+import "base_codec"
+import "host_plugins"
+import "plugin_registry" as reg
+import "sql_db"
+
+// What plugins keep for one chat (host_plugins `chat_kv.pion`) goes with it: as it is deleted or handed to another
+// station, said here on the sessions actor, and at the next start where that was missed. An archived chat keeps its own:
+// it may come back.
+
+fn plugin_tools_of(owner : TurnOwner) -> Option[host_plugins::PluginTools] {
+  match owner.mcp { Some(m) => m.plugins; None => None }
+}
+
+fn plugin_chat_gone(tools : Option[host_plugins::PluginTools], key : String) -> Unit {
+  match tools { Some(t) => t.chat_gone(key); None => () }
+}
+
+fn plugin_chat_gone_if_moved(db : sql_db::Db, tools : Option[host_plugins::PluginTools], key : String) -> Unit {
+  if link_session_gone(db, key) == Some("moved") { plugin_chat_gone(tools, key) }
+}
+
+/// The stores of chats gone while nothing here saw it. A chat list that cannot be read takes none away.
+fn plugin_chats_sweep(db : sql_db::Db, plugins : Option[host_plugins::PluginTools]) -> Unit {
+  let tools = match plugins { Some(t) if t.keeps_chats() => t; _ => return }
+  match db.all("SELECT key FROM sessions WHERE COALESCE(ws,'') NOT LIKE 'handed:%' AND NOT EXISTS(SELECT 1 FROM handed_over h WHERE h.session=sessions.key)", []) {
+    Ok(rows) => {
+      let here : Map[String, Bool] = Map::new()
+      for row in rows { here.set(reg::sha256_text(text_column(row, "key")), true) }
+      tools.sweep_chats(fn(chat) { here.contains(chat) })
+    }
+    Err(_) => ()
+  }
+}

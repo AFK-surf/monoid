@@ -74,6 +74,7 @@ on:
       - "scripts/native.ts"
       - "scripts/acquire-shell-station.sh"
       - "scripts/acquire-pipeline-natives.sh"
+      - "scripts/last-node-release.sh"
       - "scripts/wait-shell.sh"
       - "scripts/check.sh"
       - "scripts/mesh-base.ts"
@@ -3961,9 +3962,10 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-upkeep took ${elapsed}s"; fi
 
-  # A station handed between the engines by the real launcher (tests/e2e/cross-engine-handover.test.ts) and a chat moved
-  # between a Node station and this host and back (cross-engine-move.test.ts): a job of their own, its setting up done
-  # side by side in one step (the host's headers, Node's packages, the natives), the suites in separate processes.
+  # A station handed over by the real launcher, from the last release on Node (scripts/last-node-release.sh) and from this
+  # host to itself (tests/e2e/cross-engine-handover.test.ts), and a chat moved between two of this host
+  # (cross-engine-move.test.ts): a job of their own, its setting up done side by side in one step (Node's packages, the
+  # natives, the release before), the suites in separate processes.
   station-host-engines:
     needs: [pion-main-unit, wait-shell, station-host-linux-bin]
     if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_engines == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) && needs.station-host-linux-bin.result == 'success' }}
@@ -4024,6 +4026,7 @@ jobs:
             /pion/runner/
             /pion/launcher/
             /pion/rules/js/
+            /pion/station-main/packages/station_drivers/src/migrations.pion
             /pion/station/packages/builders_legacy/
             /pion/station/packages/builders_search/
             /pion/station/packages/host_shim/native/
@@ -4056,10 +4059,11 @@ jobs:
           set -euo pipefail
           gh_token=${GH_TOKEN:-} pion_token=${PION_TOKEN:-}
           unset GH_TOKEN PION_TOKEN
-          p_pnpm="" p_other="" unit_tmp=""
+          p_pnpm="" p_other="" p_old="" unit_tmp=""
           pids=()
-          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_other:-} ${pids[@]+"${pids[@]}"}' EXIT
+          trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_pnpm:-} ${p_other:-} ${p_old:-} ${pids[@]+"${pids[@]}"}' EXIT
           pnpm --dir station install --frozen-lockfile --prefer-offline > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          bash scripts/last-node-release.sh "$RUNNER_TEMP/last-node" > "$RUNNER_TEMP/last-node.path" 2> "$RUNNER_TEMP/last-node.log" & p_old=$!
           # launcher, mesh and runner are acquired and ensured beside pnpm install; host_bin comes from station-host-linux-bin.
           (
             set -euo pipefail
@@ -4072,11 +4076,6 @@ jobs:
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           chmod +x "$host_bin"
-          # Match production multi-call layout (`scripts/station-bundle.sh`: `stillfail-pion -> stillfail-station-pion`)
-          # so Node's reader/builders and the launcher's mesh-front `--version` probe reuse `$host_bin` without
-          # rebuilding standalone `pion-reader:linux-x64` inside this 3-minute job.
-          reader_bin="$RUNNER_TEMP/stillfail-pion"
-          ln -sf "$host_bin" "$reader_bin"
           at "host ready"
           wait "$p_other" || { p_other=""; cat "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" 2>/dev/null; exit 1; }
           p_other=""
@@ -4084,18 +4083,20 @@ jobs:
           wait "$p_pnpm" || { p_pnpm=""; cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
           p_pnpm=""
           at "packages installed"
+          wait "$p_old" || { p_old=""; cat "$RUNNER_TEMP/last-node.log"; exit 1; }
+          p_old=""
+          at "last release on Node ready"
           export STILLFAIL_MB_STATION_BIN="$host_bin"
           export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
           export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
-          export STILLFAIL_PION_READER="$reader_bin"
           export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           export NODE_COMPILE_CACHE="${unit_tmp:-$RUNNER_TEMP}/node-compile-cache"
           export STILLFAIL_STAGED_BIN_DIR="${unit_tmp:-$RUNNER_TEMP}/bin-stage"
-          # Build the Node release once. Each handover still starts a fresh process.
-          pnpm --dir station run build:node
-          export STILLFAIL_ENGINE_MAIN="$PWD/station/dist/main.js"
-          node "$STILLFAIL_ENGINE_MAIN" status --data "$NODE_COMPILE_CACHE/empty-station" > /dev/null
+          STILLFAIL_LAST_NODE_RELEASE="$(cat "$RUNNER_TEMP/last-node.path")"
+          export STILLFAIL_LAST_NODE_RELEASE
+          # Compile it once. Each station still starts a fresh process.
+          node "$STILLFAIL_LAST_NODE_RELEASE/station/main.js" status --data "$NODE_COMPILE_CACHE/empty-station" > /dev/null
           unit_env=()
           [ -z "$unit_tmp" ] || unit_env=("TMPDIR=$unit_tmp")
           source /dev/stdin <<< "$TAP_SUITES"
@@ -4148,8 +4149,8 @@ jobs:
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-engines took ${elapsed}s"; fi
 
-  # Node and Pion stations given the same events side by side (rows-parity.test.ts) and handed over between the engines
-  # (rows-parity-handover.test.ts), held to rows-parity-baseline.json. Downloads the shared host binary from
+  # The last release on Node (scripts/last-node-release.sh) and a Pion station given the same events side by side
+  # (rows-parity.test.ts) and handed over between the engines (rows-parity-handover.test.ts), held to rows-parity-baseline.json. Downloads the shared host binary from
   # station-host-linux-bin; rows-parity-compare.test.ts already runs in station-host-token. PRs that change member routes
   # or their gates also run member-route-matrix-parity.test.ts in the side-by-side suite. Removed with
   # check-station when the Node station is deleted (pion/station-host/tests/e2e/AGENTS.md).
@@ -4270,21 +4271,30 @@ jobs:
               return "$rc"
             fi
           }
-          trap 'stop_bg acq-other; stop_bg pnpm-bg' EXIT
+          trap 'stop_bg acq-other; stop_bg pnpm-bg; stop_bg last-node' EXIT
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
+          rm -f "$RUNNER_TEMP/last-node.path" "$RUNNER_TEMP/last-node.log" "$RUNNER_TEMP/last-node.status" "$RUNNER_TEMP/last-node.status.tmp" "$RUNNER_TEMP/last-node.pid"
+          nohup setsid env -u GITHUB_ENV bash -c '
+            rc=0
+            bash scripts/last-node-release.sh "$1/last-node" > "$1/last-node.path" 2> "$1/last-node.log" || rc=$?
+            printf "%s\n" "$rc" > "$1/last-node.status.tmp"
+            mv "$1/last-node.status.tmp" "$1/last-node.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/last-node.pid"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           chmod +x "$host_bin"
-          reader_bin="$RUNNER_TEMP/stillfail-pion"
-          ln -sf "$host_bin" "$reader_bin"
           at "host ready"
           wait_bg acq-other "acquire-pipeline-natives" "$((JOB_END - 25))" "$RUNNER_TEMP/acq-other.log" "$RUNNER_TEMP/natives-other.log" || exit $?
           at "natives ready"
           wait_bg pnpm-bg "station pnpm install" "$((JOB_END - 25))" "$RUNNER_TEMP/pnpm.log" || exit $?
           at "packages installed"
+          wait_bg last-node "last release on Node" "$((JOB_END - 25))" "$RUNNER_TEMP/last-node.log" || exit $?
+          at "last release on Node ready"
+          STILLFAIL_LAST_NODE_RELEASE="$(cat "$RUNNER_TEMP/last-node.path")"
+          export STILLFAIL_LAST_NODE_RELEASE
           export STILLFAIL_MB_STATION_BIN="$host_bin"
           export STILLFAIL_LAUNCHER="$(node scripts/native.ts file launcher linux-x64)"
           export STILLFAIL_MESH_NATIVE="$(node scripts/native.ts file mesh linux-x64)"
-          export STILLFAIL_PION_READER="$reader_bin"
           export STILLFAIL_RUNNER="$(node scripts/native.ts file runner linux-x64)"
           unit_tmp="$(bash pion/client-core/test/ci-node-tmp.sh)"
           trap 'bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_side:-} ${p_hand:-}' EXIT
@@ -4308,7 +4318,7 @@ jobs:
       - name: Stop background rows-parity natives and pnpm if skipped
         if: always() && (steps.start-natives.outcome == 'success' || steps.start-pnpm.outcome == 'success') && steps.rows-parity.outcome != 'success'
         run: |
-          for prefix in acq-other pnpm-bg; do
+          for prefix in acq-other pnpm-bg last-node; do
             if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
               spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
               [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true
