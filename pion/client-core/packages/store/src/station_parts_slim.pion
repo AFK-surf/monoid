@@ -110,6 +110,10 @@ fn slim_profile_part_sql() -> String {
 /// by address: the count its `profiled` names, under what could have moved any of that since (`part_slim_stamp`). A
 /// profile of one held is read of its slot alone (`slim_profile_one`), never of its part again.
 let PART_SLIM_OK : String = "station_part_slim_ok"
+/// Stations verified by `chat_gpus_slim_checked` (`count(*) == n` and every `station_profile.json` valid JSON),
+/// guarded by `part_slim_stamp` (which tracks `station`, `station_part_profiles`, and untracked `station_profile`
+/// writes via `parts_gen`). Unlike `PART_SLIM_OK` (bounds-only), this proves full slot integrity for warm batch reads.
+let PART_SLIM_FULL_OK : String = "station_part_slim_full_ok"
 
 /// What a station's part kept slim is held under: what the overview's triggers may have written of it (its `made` too),
 /// and its `profiles` and `profiled` columns' generations, which every write to the part but this writer's own moves,
@@ -150,6 +154,38 @@ fn part_slim_keep(db : sql::Sql, address : String, n : Int64) -> Unit {
 /// moved where no generation says so).
 fn part_slim_forget(db : sql::Sql, address : String) -> Unit {
   match db.row_caches.get(PART_SLIM_OK) {
+    Some((_, map)) => { let _ = map.remove(address) }
+    None => ()
+  }
+  part_slim_full_forget(db, address)
+}
+
+fn part_slim_full_known(db : sql::Sql, address : String) -> Bool {
+  if db.is_closed() || !row_cache_trusted(db) { return false }
+  match db.row_caches.get(PART_SLIM_FULL_OK) {
+    Some((_, map)) => match map.get(address) {
+      Some((_, stamp)) => stamp == part_slim_stamp(db, address)
+      None => false
+    }
+    None => false
+  }
+}
+
+fn part_slim_full_keep(db : sql::Sql, address : String) -> Unit {
+  if db.is_closed() || !row_cache_trusted(db) { return }
+  let value = (None, part_slim_stamp(db, address))
+  match db.row_caches.get(PART_SLIM_FULL_OK) {
+    Some((_, map)) => row_cache_bounded_set(map, address, value)
+    None => {
+      let map : Map[String, (Option[Int64], String)] = Map::new()
+      map.set(address, value)
+      db.row_caches.set(PART_SLIM_FULL_OK, (0L, map))
+    }
+  }
+}
+
+fn part_slim_full_forget(db : sql::Sql, address : String) -> Unit {
+  match db.row_caches.get(PART_SLIM_FULL_OK) {
     Some((_, map)) => { let _ = map.remove(address) }
     None => ()
   }
@@ -259,14 +295,14 @@ fn chat_gpus_slim_count_expr(t : String) -> String {
   "CASE WHEN json_type(" + t + ".profiled,'$.profiles')='integer' THEN json_extract(" + t + ".profiled,'$.profiles') END END END END"
 }
 
-/// Check all slots in one pass against hoisted `t.n`. If none name machines, return `'{}'`. Otherwise run `machines`.
+/// Check all slots in one pass against materialized `t.n`. If none name machines, return `'{}'`. Otherwise run `machines`.
 /// Slots not as many as `profiled` names, or one not JSON, return `NULL` so the caller reads the overview whole.
 fn chat_gpus_slim_checked(t : String, addr : String, machines : String) -> String {
   "CASE WHEN " + t + ".profiles IS NULL AND " + t + ".profiles_rev IS NOT NULL AND " + t + ".n IS NOT NULL AND " +
   "EXISTS (SELECT 1 FROM station s9 WHERE s9.address=" + addr + " AND s9.kind='overview' AND s9.made IN (2,-2)) THEN " +
-  "(SELECT CASE WHEN cnt = " + t + ".n AND ok = cnt THEN CASE WHEN has_m = 0 THEN '{}' ELSE " + machines + " END END " +
-  "FROM (SELECT count(*) AS cnt, coalesce(sum(json_valid(c.json)),0) AS ok, coalesce(sum(c.pid IS NOT NULL AND instr(c.json, '\"machines\"') > 0),0) AS has_m " +
-  "FROM station_profile c WHERE c.address = " + addr + ")) END"
+  "(SELECT CASE WHEN count(*) = " + t + ".n AND coalesce(sum(json_valid(c.json)),0) = count(*) THEN " +
+  "CASE WHEN coalesce(sum(c.pid IS NOT NULL AND instr(c.json, '\"machines\"') > 0),0) = 0 THEN '{}' ELSE " + machines + " END END " +
+  "FROM station_profile c WHERE c.address = " + addr + ") END"
 }
 
 /// Project one profile object to the five fields `chatGpus` reads (`id`, `email`, `name`, `quota.checkedAt`,
@@ -438,10 +474,14 @@ pub fn station_chat_gpus_source(db : sql::Sql, address : String) -> sql::SqlResu
 // Separate whole/slim columns avoid sentinel collisions. `'M'` marks slim stations for the single follow-up slot batch.
 let GPU_FROM : String = " FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value"
 let STATION_CHAT_GPUS_BATCH_SQL : String = "SELECT p.address, " + chat_gpus_whole_expr("p") + ", NULL" + GPU_FROM
+let chat_gpus_warm_head : String =
+"SELECT j.value, NULL, CASE WHEN EXISTS (SELECT 1 FROM station_profile c WHERE c.address = j.value AND c.pid IS NOT NULL AND instr(c.json, '\"machines\"') > 0) THEN 'M' ELSE '{}' END FROM json_each("
+// Materialize `q` so SQLite computes `chat_gpus_slim_count_expr(p)` once per station instead of re-reading and re-parsing `p.profiled`.
 let STATION_CHAT_GPUS_SLIM_BATCH_SQL : String =
-"SELECT q.address, " + chat_gpus_whole_expr("q") + ", " + chat_gpus_slim_checked("q", "q.address", "'M'") +
-" FROM (SELECT p.address, p.profiles, p.profiles_rev, " + chat_gpus_slim_count_expr("p") +
-" AS n FROM json_each(?1) AS j CROSS JOIN station_part_profiles p ON p.address = j.value) AS q"
+"WITH q AS MATERIALIZED (SELECT p.address, p.profiles, p.profiles_rev, " + chat_gpus_slim_count_expr("p") +
+" AS n" + GPU_FROM + ") SELECT q.address, " + chat_gpus_whole_expr("q") + ", " + chat_gpus_slim_checked("q", "q.address", "'M'") + " FROM q"
+let STATION_CHAT_GPUS_SLIM_WARM_BATCH_SQL : String = chat_gpus_warm_head + "?1) AS j"
+let STATION_CHAT_GPUS_SLIM_MIXED_BATCH_SQL : String = STATION_CHAT_GPUS_SLIM_BATCH_SQL + " UNION ALL " + chat_gpus_warm_head + "?2) AS j"
 // Flat PK + station_profile_pid join avoids TEMP B-TREE and CORRELATED LIST SUBQUERY; first-slot guard prevents N^2 fanout on duplicate machine pids.
 let STATION_CHAT_GPUS_SLIM_SLOTS_SQL : String =
 "SELECT c.address, c.ord, c.pid, c.json FROM json_each(?1) AS a " +
@@ -460,18 +500,48 @@ pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String]) -> sql:
   let batch = db.verified_tables.contains("station_part") && uniq.length() > 1
   let m_addrs : Array[String] = []
   let whole_err : Array[(String, String)] = []
+  let cold_verified : Array[String] = []
+  let warm_set : Map[String, Bool] = Map::new()
   // Guard the entire batch (Q1 + any fallback projections + Q2) with db.write_generation() across station/part/slot writes and rollbacks.
   let gen_before = if batch { db.write_generation() } else { 0L }
   if batch {
-    let stmt = if has_slim { STATION_CHAT_GPUS_SLIM_BATCH_SQL } else { STATION_CHAT_GPUS_BATCH_SQL }
-    match db.query_each(stmt, [sql::SqlParam::Text(json_str_array(uniq))], fn(r : sql::SqlRow) -> Bool {
+    let cold_addrs : Array[String] = []
+    let warm_addrs : Array[String] = []
+    if has_slim && !db.is_closed() && row_cache_trusted(db) {
+      for st in uniq {
+        if part_slim_full_known(db, st) {
+          warm_addrs.push(st)
+          warm_set.set(st, true)
+        } else {
+          cold_addrs.push(st)
+        }
+      }
+    }
+    let (stmt, params) = if !has_slim {
+      (STATION_CHAT_GPUS_BATCH_SQL, [sql::SqlParam::Text(json_str_array(uniq))])
+    } else if warm_addrs.length() == 0 {
+      (STATION_CHAT_GPUS_SLIM_BATCH_SQL, [sql::SqlParam::Text(json_str_array(uniq))])
+    } else if cold_addrs.length() == 0 {
+      (STATION_CHAT_GPUS_SLIM_WARM_BATCH_SQL, [sql::SqlParam::Text(json_str_array(warm_addrs))])
+    } else {
+      (STATION_CHAT_GPUS_SLIM_MIXED_BATCH_SQL, [sql::SqlParam::Text(json_str_array(cold_addrs)), sql::SqlParam::Text(json_str_array(warm_addrs))])
+    }
+    match db.query_each(stmt, params, fn(r : sql::SqlRow) -> Bool {
       match (r.col_opt_text(1), r.col_opt_text(2)) {
         (Some(raw), _) => match project_chat_gpus_whole_fast(raw) {
           Some(text) => out.set(r.col_text(0), (Some(text), true))
           None => whole_err.push((r.col_text(0), raw))
         }
-        (None, Some("M")) => m_addrs.push(r.col_text(0))
-        (None, Some(t)) => out.set(r.col_text(0), (Some(t), true))
+        (None, Some("M")) => {
+          let addr = r.col_text(0)
+          m_addrs.push(addr)
+          if has_slim && !warm_set.contains(addr) { cold_verified.push(addr) }
+        }
+        (None, Some(t)) => {
+          let addr = r.col_text(0)
+          out.set(addr, (Some(t), true))
+          if has_slim && t == "{}" && !warm_set.contains(addr) { cold_verified.push(addr) }
+        }
         (None, None) => ()
       }
       true
@@ -504,7 +574,7 @@ pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String]) -> sql:
     for st in m_addrs {
       if db.write_generation() != gen_before { break }
       match m_rows.get(st) {
-        Some(by_ord) if by_ord.length() > 0 => {
+        Some(by_ord) => if by_ord.length() > 0 {
           let ords = by_ord.keys()
           ords.sort()
           let slots : Array[(String, String)] = Array::with_capacity(ords.length())
@@ -513,16 +583,31 @@ pub fn station_chat_gpus_batch(db : sql::Sql, addresses : Array[String]) -> sql:
           }
           match project_chat_gpus_slim_slots(db, slots) {
             sql::SqlResult::Ok(Some(text)) => out.set(st, (Some(text), true))
-            sql::SqlResult::Ok(None) => m_fallback.set(st, true)
+            sql::SqlResult::Ok(None) => {
+              m_fallback.set(st, true)
+              part_slim_full_forget(db, st)
+            }
             sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           }
+        } else {
+          m_fallback.set(st, true)
+          part_slim_full_forget(db, st)
         }
-        _ => m_fallback.set(st, true)
+        None => {
+          m_fallback.set(st, true)
+          part_slim_full_forget(db, st)
+        }
       }
     }
   }
   let fallback_all = batch && db.write_generation() != gen_before
-  if fallback_all { out.clear() }
+  if fallback_all {
+    out.clear()
+  } else if batch && has_slim && cold_verified.length() > 0 {
+    for addr in cold_verified {
+      if !m_fallback.get(addr).unwrap_or(false) { part_slim_full_keep(db, addr) }
+    }
+  }
   for st in uniq {
     if !fallback_all && out.contains(st) { continue }
     let got = if !batch || fallback_all || m_fallback.get(st).unwrap_or(false) { station_chat_gpus_source(db, st) } else { station_part_source(db, st, "profiles") }

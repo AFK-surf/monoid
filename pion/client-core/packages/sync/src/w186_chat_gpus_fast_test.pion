@@ -6,6 +6,7 @@ import "effect"
 import "sql"
 import "sqlite_shell"
 import "store"
+import "wire"
 
 // Embedded pre-Wave-186 SQLite JSON1 reference implementation for exact differential checks and AB/BA timing.
 fn w186_old_cold_slim_ok(t : String) -> String {
@@ -151,8 +152,8 @@ fn w186_json_same(a : Option[String], b : Option[String], label : String) -> Uni
   }
 }
 
-fn w186_check_sql_and_eqp(db : sql::Sql, sh : sqlite_shell::SqliteShell, at : Int, params_by_idx : Array[Array[base_codec::Json]], label : String) -> Unit {
-  let count = sh.ran.length() - at
+fn w186_check_sql_and_eqp(db : sql::Sql, sh : sqlite_shell::SqliteShell, at : Int, params_by_idx : Array[Array[base_codec::Json]], label : String, limit : Int = -1) -> Unit {
+  let count = if limit >= 0 { limit } else { sh.ran.length() - at }
   ocs_must(count > 0, label + ": expected at least 1 SQL statement")
   for k in 0..<count {
     let q = sh.ran[at + k]
@@ -162,10 +163,27 @@ fn w186_check_sql_and_eqp(db : sql::Sql, sh : sqlite_shell::SqliteShell, at : In
     let ps = if k < params_by_idx.length() { params_by_idx[k] } else { [] }
     let rows = pcb_ok(db.all("EXPLAIN QUERY PLAN " + q, params=ps))
     ocs_must(rows.length() > 0, label + ": empty EQP for " + q)
+    let intermediates : Array[String] = []
+    for r in rows {
+      let detail = sql::col_text(r, 3)
+      if detail.starts_with("MATERIALIZE ") {
+        intermediates.push(detail.slice(12, detail.length()))
+      } else if detail.starts_with("CO-ROUTINE ") {
+        intermediates.push(detail.slice(11, detail.length()))
+      }
+    }
     for r in rows {
       let detail = sql::col_text(r, 3)
       ocs_must(!detail.contains("CORRELATED LIST SUBQUERY"), label + ": CORRELATED LIST SUBQUERY in " + detail)
       ocs_must(!detail.contains("TEMP B-TREE"), label + ": TEMP B-TREE in " + detail)
+      if detail.starts_with("SCAN ") {
+        let rest = detail.slice(5, detail.length())
+        let sp = rest.index_of(" ")
+        let target = if sp >= 0 { rest.slice(0, sp) } else { rest }
+        let ok = target == "json_each" || target == "json_tree" || target == "sqlite_master" ||
+        rest.contains("VIRTUAL TABLE") || intermediates.contains(target)
+        ocs_must(ok, label + ": bare/alias SCAN in " + detail)
+      }
     }
   }
 }
@@ -556,6 +574,159 @@ test "w186 chat_gpus fast: SQL bans, N+1 elimination, and zero TEMP B-TREE / COR
   ocs_must(sh.ran.length() == at_w + 1, "whole-only batch stmt count")
   w186_check_sql_and_eqp(db, sh, at_w, [[base_codec::json_str(w186_addrs_json(["ws/w-m", "ws/w-0"]))]], "whole-only batch")
   db.verified_tables.set("station_profile", true)
+  sh.dispose()
+}
+
+fn w186_explain_funcs(db : sql::Sql, q : String, ps : Array[base_codec::Json]) -> Map[String, Int] {
+  let counts : Map[String, Int] = Map::new()
+  for r in pcb_ok(db.all("EXPLAIN " + q, params=ps)) {
+    let op = sql::col_text(r, 1)
+    if op == "Function" || op == "PureFunc" {
+      let fn_name = sql::col_text(r, 5)
+      counts.set(fn_name, counts.get(fn_name).unwrap_or(0) + 1)
+    }
+  }
+  counts
+}
+
+test "w186 chat_gpus fast: materialized single parse, warm cache fail-closed, and bounds-only isolation" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "w186-warm")
+  let db = core.db
+  let mp1 = w186_machine_json("m-1", "a@example.com", "Pool 1", 10, "vm-1", "s1")
+  let mp2 = w186_machine_json("m-2", "b@example.com", "Pool 2", 20, "vm-2", "s2")
+  let mp3 = w186_machine_json("m-3", "c@example.com", "Pool 3", 30, "vm-3", "s3")
+  let plain = "{\"id\":\"p-0\",\"name\":\"Plain\"}"
+  let plain1 = "{\"id\":\"p-1\",\"name\":\"Plain 1\"}"
+  let plain2 = "{\"id\":\"p-2\",\"name\":\"Plain 2\"}"
+  let ov_m1 = "{\"id\":\"w1\",\"profiles\":[" + mp1 + "," + plain1 + "]}"
+  let ov_m2 = "{\"id\":\"w2\",\"profiles\":[" + plain + "," + plain1 + "]}"
+  let ov_gap = "{\"id\":\"gap\",\"profiles\":[" + mp1 + "," + plain1 + "," + plain2 + "]}"
+  let ov_bad = "{\"id\":\"bad\",\"profiles\":[" + mp2 + "," + plain1 + "]}"
+  w186_seed_slim(db, "ws/w1", [(Some("m-1"), mp1), (Some("p-1"), plain1)], overview_json=ov_m1)
+  w186_seed_slim(db, "ws/w2", [(Some("p-0"), plain), (Some("p-1"), plain1)], overview_json=ov_m2)
+  w186_seed_slim(db, "ws/w3", [], overview_json="{\"id\":\"w3\",\"profiles\":[]}")
+  w186_seed_slim(db, "ws/w4", [(Some("m-3"), mp3)], overview_json="{\"id\":\"w4\",\"profiles\":[" + mp3 + "]}")
+  w186_seed_slim(db, "ws/nullpid", [(None, mp1)], overview_json="{\"id\":\"nullpid\",\"profiles\":[" + mp1 + "]}")
+  w186_seed_slim(db, "ws/gap-bounds", [(Some("m-1"), mp1), (Some("p-1"), plain1), (Some("p-2"), plain2)], overview_json=ov_gap)
+  mt_run(db, "DELETE FROM station_profile WHERE address='ws/gap-bounds' AND ord=1")
+  w186_seed_slim(db, "ws/bad-bounds", [(Some("m-2"), "{"), (Some("p-1"), plain1)], overview_json=ov_bad)
+  // Populate bounds-only PART_SLIM_OK on gap-bounds and bad-bounds.
+  let _ = pcb_ok(store::station_part_source(db, "ws/gap-bounds", "profiles", profile=Some("m-1")))
+  let _ = pcb_ok(store::station_part_source(db, "ws/bad-bounds", "profiles", profile=Some("p-1")))
+  ocs_must(db.row_caches.get("station_part_slim_ok").is_some(), "bounds-only cache populated")
+  // Cold batch must ignore bounds-only cache, parse p.profiled once, and fall back on gap/bad slots.
+  let at_cold = sh.ran.length()
+  let cold = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2", "ws/w3", "ws/nullpid", "ws/gap-bounds", "ws/bad-bounds"]))
+  let q_cold = sh.ran[at_cold]
+  ocs_must(sh.ran[at_cold + 1].contains("station_profile h"), "cold batch runs Q2 right after Q1")
+  ocs_must(q_cold.contains("MATERIALIZED") && !q_cold.contains("UNION ALL"), "cold Q1 materialized: " + q_cold)
+  w186_check_sql_and_eqp(db, sh, at_cold, [[base_codec::json_str(w186_addrs_json(["ws/w1", "ws/w2", "ws/w3", "ws/nullpid", "ws/gap-bounds", "ws/bad-bounds"]))], [base_codec::json_str("[\"ws/w1\"]")]], "cold materialized", limit=2)
+  let cold_funcs = w186_explain_funcs(db, q_cold, [base_codec::json_str(w186_addrs_json(["ws/w1", "ws/w2"]))])
+  ocs_must(cold_funcs.get("json_valid(1)") == Some(2) && cold_funcs.get("json_type(2)") == Some(1) && cold_funcs.get("json_extract(-1)") == Some(1) && cold_funcs.get("instr(2)") == Some(3), "cold Q1 parses profiled once")
+  ocs_must(cold.get("ws/w1").unwrap_or((None, false)).1 && w186_machines_summary(cold.get("ws/w1").unwrap_or((None, false)).0).contains("vm-1"), "cold w1")
+  ocs_must(cold.get("ws/w2") == Some((Some("{}"), true)) && cold.get("ws/w3") == Some((Some("{}"), true)) && cold.get("ws/nullpid") == Some((Some("{}"), true)), "cold empty/nullpid")
+  ocs_must(!cold.get("ws/gap-bounds").unwrap_or((None, true)).1 && !cold.get("ws/bad-bounds").unwrap_or((None, true)).1, "bounds-only cache must not skip full check")
+  // Warm batch hits PART_SLIM_FULL_OK with zero JSON parses and no station_part_profiles lookup.
+  let at_warm = sh.ran.length()
+  let warm = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2", "ws/w3", "ws/nullpid"]))
+  let q_warm = sh.ran[at_warm]
+  ocs_must(sh.ran.length() - at_warm == 2, "warm batch uses Q1 + Q2")
+  ocs_must(!q_warm.contains("station_part_profiles") && !q_warm.contains("json_valid"), "warm Q1 skips profiled and json_valid: " + q_warm)
+  w186_check_sql_and_eqp(db, sh, at_warm, [[base_codec::json_str(w186_addrs_json(["ws/w1", "ws/w2", "ws/w3", "ws/nullpid"]))], [base_codec::json_str("[\"ws/w1\"]")]], "warm batch", limit=2)
+  let warm_funcs = w186_explain_funcs(db, q_warm, [base_codec::json_str(w186_addrs_json(["ws/w1", "ws/w2"]))])
+  ocs_must(warm_funcs.get("instr(2)") == Some(1) && warm_funcs.get("json_valid(1)").is_none(), "warm Q1 only calls instr")
+  for addr in ["ws/w1", "ws/w2", "ws/w3", "ws/nullpid"] {
+    ocs_must(warm.get(addr) == cold.get(addr), "warm equals cold for " + addr)
+  }
+  // Mixed warm + cold stays 1 Q1 statement (UNION ALL) + Q2 and verifies w4.
+  let at_mix = sh.ran.length()
+  let mix = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w4"]))
+  let q_mix = sh.ran[at_mix]
+  ocs_must(sh.ran.length() - at_mix == 2, "mixed batch stays 2 statements")
+  ocs_must(q_mix.contains("MATERIALIZED") && q_mix.contains("UNION ALL"), "mixed Q1 uses UNION ALL")
+  w186_check_sql_and_eqp(db, sh, at_mix, [[base_codec::json_str("[\"ws/w4\"]"), base_codec::json_str("[\"ws/w1\"]")], [base_codec::json_str("[\"ws/w1\",\"ws/w4\"]")]], "mixed batch")
+  ocs_must(mix.get("ws/w1").unwrap_or((None, false)).1 && mix.get("ws/w4").unwrap_or((None, false)).1, "mixed kept")
+  // Read-only handle never reads or populates warm cache.
+  let _ = db.row_caches.remove("station_part_slim_full_ok")
+  db.set_read_only(true)
+  let at_ro = sh.ran.length()
+  let ro = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+  ocs_must(sh.ran[at_ro].contains("MATERIALIZED") && db.row_caches.get("station_part_slim_full_ok").is_none(), "read-only skips warm cache")
+  ocs_must(ro.get("ws/w1") == cold.get("ws/w1") && ro.get("ws/w2") == cold.get("ws/w2"), "read-only values")
+  db.set_read_only(false)
+  // Re-warm then verify every raw mutation fails closed.
+  let _ = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2", "ws/w3"]))
+  // 1) Corrupt slot JSON via raw SQL.
+  let _ = pcb_ok(db.exec("BEGIN"))
+  mt_run(db, "UPDATE station_profile SET json='{' WHERE address='ws/w1' AND ord=0")
+  let at_inv = sh.ran.length()
+  let inv = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+  ocs_must(sh.ran[at_inv].contains("MATERIALIZED") && !inv.get("ws/w1").unwrap_or((None, true)).1, "raw corrupt slot fails closed")
+  let _ = pcb_ok(db.exec("ROLLBACK"))
+  let at_rb = sh.ran.length()
+  let rb = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+  ocs_must(sh.ran[at_rb].contains("MATERIALIZED") && rb.get("ws/w1").unwrap_or((None, false)).1, "rollback invalidates warm cache")
+  // 2) Interior slot deletion via raw SQL.
+  let _ = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+  mt_run(db, "DELETE FROM station_profile WHERE address='ws/w1' AND ord=1")
+  let gap_after = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+  ocs_must(!gap_after.get("ws/w1").unwrap_or((None, true)).1, "raw deleted slot fails closed")
+  // 3) Extra slot inserted into empty ws/w3.
+  let _ = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w2", "ws/w3"]))
+  mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/w3',0,'x','{\"id\":\"x\"}')")
+  let extra = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w2", "ws/w3"]))
+  ocs_must(!extra.get("ws/w3").unwrap_or((None, true)).1, "raw extra slot fails closed")
+  // 4) Corrupt/dup/mismatched profiled and station.made flip.
+  for bad_prof in ["{", "{\"profiles\":99}", "{\"profiles\":\"x\",\"profiles\":2}", "{\"profiles\":1,\"profiles\":2}"] {
+    w186_seed_slim(db, "ws/w1", [(Some("m-1"), mp1), (Some("p-1"), plain1)], overview_json=ov_m1)
+    let _ = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+    mt_run(db, "UPDATE station_part_profiles SET profiled=?1 WHERE address='ws/w1'", params=[base_codec::json_str(bad_prof)])
+    let bp = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+    ocs_must(!bp.get("ws/w1").unwrap_or((None, true)).1, "raw bad profiled fails closed: " + bad_prof)
+  }
+  w186_seed_slim(db, "ws/w1", [(Some("m-1"), mp1), (Some("p-1"), plain1)], overview_json=ov_m1)
+  let _ = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+  mt_run(db, "UPDATE station_part_profiles SET profiles='{}' WHERE address='ws/w1'")
+  let whole_flip = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+  ocs_must(whole_flip.get("ws/w1") == Some((Some("{}"), true)), "raw whole profiles flip")
+  w186_seed_slim(db, "ws/w1", [(Some("m-1"), mp1), (Some("p-1"), plain1)], overview_json=ov_m1)
+  let _ = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+  mt_run(db, "UPDATE station SET made=1 WHERE address='ws/w1' AND kind='overview'")
+  let made_flip = pcb_ok(store::station_chat_gpus_batch(db, ["ws/w1", "ws/w2"]))
+  ocs_must(!made_flip.get("ws/w1").unwrap_or((None, true)).1, "raw made=1 flip fails closed")
+  // 5) Core split profilesPatch invalidates touched station while untouched station stays warm.
+  let core_w1 = "{\"id\":\"a\",\"name\":\"W1\",\"profiles\":[" + mp1 + "," + plain1 + "]}"
+  let _ = pcb_ok(core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview", data: core_w1 }]))
+  let _ = pcb_ok(store::station_chat_gpus_batch(db, [OR_ST, "ws/w2"]))
+  let at_core_warm = sh.ran.length()
+  let _ = pcb_ok(store::station_chat_gpus_batch(db, [OR_ST, "ws/w2"]))
+  ocs_must(!sh.ran[at_core_warm].contains("json_valid") && !sh.ran[at_core_warm].contains("UNION ALL"), "ws/a and ws/w2 warm before patch")
+  let mp1_v3 = w186_machine_json("m-1", "a@example.com", "Pool 1", 30, "vm-3", "s1")
+  let _ = pcb_ok(core.events.apply_sse_batch([wire::Event::{ id: None, name: "overview-patch", data: "{\"profilesPatch\":{\"set\":[" + mp1_v3 + "]}}" }]))
+  let at_patch = sh.ran.length()
+  let patched = pcb_ok(store::station_chat_gpus_batch(db, [OR_ST, "ws/w2"]))
+  ocs_must(sh.ran[at_patch].contains("UNION ALL"), "patched ws/a revalidated while ws/w2 stays warm")
+  ocs_must(w186_machines_summary(patched.get(OR_ST).unwrap_or((None, false)).0).contains("vm-3"), "patched ws/a shows vm-3")
+  // 6) Concurrent write_generation move between Q1 and Q2 does not populate PART_SLIM_FULL_OK.
+  w186_seed_slim(db, "ws/race1", [(Some("m-1"), mp1)], overview_json="{\"id\":\"race1\",\"profiles\":[" + mp1 + "]}")
+  w186_seed_slim(db, "ws/race2", [(Some("p-0"), plain)], overview_json="{\"id\":\"race2\",\"profiles\":[" + plain + "]}")
+  let _ = db.row_caches.remove("station_part_slim_full_ok")
+  let raced = [false]
+  db.trace_reads = Some(fn(sql_text : String) -> Unit {
+    if !raced[0] && sql_text.contains("station_profile h") {
+      raced[0] = true
+      db.trace_reads = None
+      mt_run(db, "UPDATE station_profile SET json=?1 WHERE address='ws/race1' AND ord=0", params=[base_codec::json_str(mp2)])
+    }
+  })
+  let rr = pcb_ok(store::station_chat_gpus_batch(db, ["ws/race1", "ws/race2"]))
+  db.trace_reads = None
+  ocs_must(raced[0] && w186_machines_summary(rr.get("ws/race1").unwrap_or((None, false)).0).contains("vm-2"), "race returns fresh vm-2")
+  let at_after_race = sh.ran.length()
+  let _ = pcb_ok(store::station_chat_gpus_batch(db, ["ws/race1", "ws/race2"]))
+  ocs_must(sh.ran[at_after_race].contains("MATERIALIZED") && !sh.ran[at_after_race].contains("UNION ALL"), "raced batch did not populate warm cache")
   sh.dispose()
 }
 
