@@ -321,42 +321,69 @@ fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
 
 ///|
 /// What a vault item's request asks, as its card says it (vault_ask_card's Asked).
-fn vault_asked_of(ask : sfbase::VaultAsk) -> settings::Asked {
+fn vault_asked_of(a : core_bus::TypedVaultAsk) -> settings::Asked {
+  let (save_kind, save_vault_name, save_shared, username, filename, typed, oauth) = match a.save {
+    Some(sv) => (
+      sv.kind,
+      sv.vault_name.unwrap_or(""),
+      sv.shared.unwrap_or(false),
+      sv.username.unwrap_or(""),
+      sv.filename.unwrap_or(""),
+      sv.typed.unwrap_or(false),
+      sv.oauth.unwrap_or(""),
+    )
+    _ => ("", "", false, "", "", false, "")
+  }
+  let (new_name, new_about, was_about) = match a.describe {
+    Some(d) => (d.name, d.about, d.was_about)
+    _ => ("", "", "")
+  }
+  let (browse_hint, bw, bi) = match a.browse {
+    Some(b) => (b.workspace.unwrap_or(""), b.workspaces.unwrap_or(0L).to_int(), b.items.unwrap_or(0L).to_int())
+    _ => ("", 0, 0)
+  }
+  let (cross_workspace, cross_workspace_name, cross_vault_name) = match a.cross {
+    Some(x) => (x.workspace, x.workspace_name, x.vault_name)
+    _ => ("", "", "")
+  }
   settings::Asked::{
-    name: ask.name,
-    reason: ask.reason,
-    timeout_kind: ask.timeout_kind,
-    timeout_seconds: ask.timeout_seconds,
-    approved_timeout_kind: ask.approved_timeout_kind,
-    approved_timeout_seconds: ask.approved_timeout_seconds,
-    mode: ask.mode,
-    command: ask.command,
-    how_text: ask.how_text,
-    save_kind: ask.save_kind,
-    save_vault_name: ask.save_vault_name,
-    save_shared: ask.save_shared,
-    save_targets: ask.save_targets,
-    username: ask.username,
-    filename: ask.filename,
-    typed: ask.typed,
-    oauth: ask.oauth,
-    station: ask.station,
-    describe: ask.describe,
-    new_name: ask.new_name,
-    new_about: ask.new_about,
-    was_about: ask.was_about,
-    remove: ask.remove,
-    browse: ask.browse,
-    browse_hint: ask.browse_hint,
-    browse_workspaces: ask.browse_workspaces,
-    browse_items: ask.browse_items,
-    cross_workspace: ask.cross_workspace,
-    cross_workspace_name: ask.cross_workspace_name,
-    cross_vault_name: ask.cross_vault_name,
-    hosts: ask.hosts,
-    save_plain: ask.save_plain,
-    mine: ask.mine,
-    mine_ask: ask.mine_ask,
+    name: a.name,
+    reason: a.reason,
+    timeout_kind: a.timeout_kind.unwrap_or(""),
+    timeout_seconds: a.timeout_seconds.unwrap_or(0L).to_int(),
+    approved_timeout_kind: a.approved_timeout_kind.unwrap_or(""),
+    approved_timeout_seconds: a.approved_timeout_seconds.unwrap_or(0L).to_int(),
+    mode: a.mode,
+    command: a.command.unwrap_or(""),
+    how_text: a.how_text.unwrap_or(""),
+    save_kind,
+    save_vault_name,
+    save_shared,
+    save_targets: match a.save_targets {
+      Some(ts) => collections::arr_map(ts.to_array(), fn(t) { (t.id, t.name, t.workspace.unwrap_or(false)) })
+      _ => []
+    },
+    username,
+    filename,
+    typed,
+    oauth,
+    station: a.station.unwrap_or(""),
+    describe: a.describe is Some(_),
+    new_name,
+    new_about,
+    was_about,
+    remove: a.remove.unwrap_or(false),
+    browse: a.browse is Some(_),
+    browse_hint,
+    browse_workspaces: if bw > 0 { bw } else { a.browse_workspaces.unwrap_or(0L).to_int() },
+    browse_items: if bi > 0 { bi } else { a.browse_items.unwrap_or(0L).to_int() },
+    cross_workspace,
+    cross_workspace_name,
+    cross_vault_name,
+    hosts: a.hosts.to_array(),
+    save_plain: a.save_plain.unwrap_or(false),
+    mine: a.mine.unwrap_or(false),
+    mine_ask: a.mine_ask.unwrap_or(false),
   }
 }
 
@@ -380,14 +407,18 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
   let ask = fn() { asking.get() }
   let asked_now = signals::computed(fn(_) { vault_asked_of(ask()) }, loc="src/sfpages/message_cards_node.pion@stillfail")
   let asked = fn() { asked_now.get() }
-  ask_in_place_node(v, fn() { ask().status != "" }, m, fn(open_m) {
+  ask_in_place_node(v, fn() { ask().status.unwrap_or("") != "" }, m, fn(open_m) {
     let a = ask_of(open_m())
+    let typed_file = match a.save {
+      Some(sv) => sv.typed.unwrap_or(false) && sv.kind == "file"
+      _ => false
+    }
     // (Comma's look: as wide as the post's words may be)
     let room = if sf::comma_look_now() {
       ui::css("w=Full min_w=Within(320)")
-    } else if a.typed && a.save_kind == "file" {
+    } else if typed_file {
       sf::ask_card_room_most
-    } else if a.describe {
+    } else if a.describe is Some(_) {
       sf::ask_card_room
     } else {
       sf::ask_card_room_compact
@@ -403,14 +434,30 @@ fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings
       Some(core) =>
       settings::vault_card_node(r, core, fn() { settings::workspace_of(here.station) }, fn() { collections::opt_map(card(), fn(c) { c.vault }).unwrap_or("") }, asked, fn() {
         let c = card()
-        settings::card_answer(ask().answer, ask().lasts, mine_to_node(here, collections::opt_map(c, fn(c) { c.assignee }).unwrap_or("")), who=collections::opt_bind(c, fn(c) { c.assignee_text }))
-      }, fn() { if ask().status != "" { Some((ask().status, ask().scope_)) } else { Option::None } }, on_trust=fn() {
+        let a = ask()
+        settings::card_answer(a.answer.unwrap_or(""), a.lasts.unwrap_or(""), mine_to_node(here, collections::opt_map(c, fn(c) { c.assignee }).unwrap_or("")), who=collections::opt_bind(c, fn(c) { c.assignee_text }))
+      }, fn() {
+        let a = ask()
+        match a.status {
+          Some(s) if s != "" => Some((s, a.grant_scope.unwrap_or("")))
+          _ => Option::None
+        }
+      }, on_trust=fn() {
         security_from_card(core, here, "vault", collections::opt_map(card(), fn(c) { c.vault }).unwrap_or(""), asked().name)
       }, bitwarden_enabled=fn() { ui::platform() != 4 && (sfbase::passwords_plugin_enabled.v)() })
       Option::None => settings::vault_ask_words_node(r, asked)
     }
   }, fn(p) {
-    settings::vault_outcome_node(p, asked, fn() { ask().status }, fn() { ask().scope_ }, fn() { message_inline(here) }, history=card_history_in(here, fn(from) { card_history_node(from, fn(b) { settings::vault_ask_details_node(b, asked) }) }))
+    settings::vault_outcome_node(
+      p,
+      asked,
+      fn() { ask().status.unwrap_or("") },
+      fn() { ask().grant_scope.unwrap_or("") },
+      fn() { message_inline(here) },
+      history=card_history_in(here, fn(from) {
+        card_history_node(from, fn(b) { settings::vault_ask_details_node(b, asked) })
+      }),
+    )
   })
 }
 

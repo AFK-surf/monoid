@@ -383,7 +383,7 @@ pub fn answered_at(v : ChatView, still : Array[LocalSent]) -> Array[Agent] {
     }
   }, fn() {
     match collections::arr_rev_iter(v.messages).find_first(fn(m) { !m.system }) {
-      Some(m) if m.card is Some(_) && (m.decision is Some(d) && d.resolved && !d.dismissed) => m.by.agent
+      Some(m) if m.card is Some(_) && (m.decision is Some(d) && d.resolved && !d.dismissed.unwrap_or(false)) => m.by.agent
       _ => ""
     }
   })
@@ -443,7 +443,7 @@ fn sent_here_view(r : ChatRef, v : ChatView, list : Array[Entry]) -> (ChatView, 
   let said = sf::t("core-logic.decisions.replied", args=[("name", sf::t("core-logic.decisions.you"))])
   let messages = v.messages.copy()
   // (no more asked: letting it go is not offered under it)
-  messages[at] = Message::{ ..m, asked: false, decision: Some(Decision::{ resolved: true, dismissed: false, text: Some(said), chosen: Option::None, chosen_options: [] }) }
+  messages[at] = Message::{ ..m, asked: false, decision: Some(core_bus::TypedMessageDecision::{ resolved: true, dismissed: Some(false), text: Some(said), chosen: Option::None, chosen_options: Option::None }) }
   let asks = collections::arr_filter(v.asks, fn(seq) { seq != m.seq })
   let made = ChatView::{ ..v, messages: messages, asks: asks, ask_clear: v.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None }
   let out = (made, chat_entries(made).0)

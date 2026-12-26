@@ -170,7 +170,7 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
     Some(st) => (st.session, st.state)
     Option::None => ("", "")
   }
-  let goes_on = stands is Some(st) && st.goes_on()
+  let goes_on = stands is Some(st) && st.state != "stopped"
   let ways = standing_ways(n, state, goes_on)
   let main = if elsewhere is Some(_) {
     elsewhere
@@ -188,9 +188,9 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
   let runs = (n.install is Some(i) && i.state == "installing") || (n.notice_software is Some(s) && s.kind == "updating")
   let clock : StandingClock = match stands {
     Some(st) => match (st.state, st.at) {
-      ("retry", Some(at)) => .Retries(at)
-      ("refill", Some(at)) => .GoesOn(at)
-      ("stopped", Some(at)) => .Refills(at)
+      ("retry", Some(at)) => .Retries(at.to_double())
+      ("refill", Some(at)) => .GoesOn(at.to_double())
+      ("stopped", Some(at)) => .Refills(at.to_double())
       _ => .NoClock
     }
     Option::None => .NoClock
@@ -213,7 +213,7 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
     // (said where its clock says nothing: standing_row_node)
     goes: match (percent, stands) {
       (Some(p), _) => p.to_int().to_string() + "%"
-      (_, Some(st)) => st.goes
+      (_, Some(st)) => st.then.unwrap_or("")
       _ => ""
     },
     clock,
