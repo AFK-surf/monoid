@@ -552,6 +552,9 @@ test("the monoid Windows installer keeps still.fail's command for ~/.stillfail",
   assert.equal(script.match(/\$task = RenameTasks\n/g)?.length, 2);
 });
 
+/** Where the script takes back the word that one before it left for it. */
+const takenBack = (script: string) => script.match(/^\$revAsked = ServiceTemplateRev\n.*$/m)![0];
+
 test("a launcher handed over is given this release's task program, and nothing else is stopped for it", { skip: powershell ? false : "no PowerShell here" }, async () => {
   const script = windowsInstallScript("https://app.monoid.build", "stable", "en");
   const fn = (name: string) => script.match(new RegExp(`^function ${name}(?:\\(.*?)? \\{.*?^\\}$`, "ms"))![0];
@@ -570,6 +573,8 @@ test("a launcher handed over is given this release's task program, and nothing e
     { name: "and refused again", before: "$rename.refused = $true; $rev = '3 again'", did: given, rev: "3" },
     { name: "still to do the second time", before: "$rename.left = $true; $rev = '3 again'", did: given, rev: "3" },
     { name: "asked for again", before: "$rev = '3 again'", did: given, rev: "3" },
+    { name: "asked for again, kept by one without the rights", before: "$rev = '3 again kept'", did: given, rev: "3" },
+    { name: "and refused once more", before: "$rename.refused = $true; $rev = '3 again kept'", did: given, rev: "3" },
     { name: "it comes the second time", before: "$comes = 2", did: [...given, "stop", "start"], rev: "3" },
     // (the next update by this script once more, and no reason to keep every one after going by it)
     { name: "it never stays", before: "$comes = 9", did: [...given, "stop", "start", "stop", "start"], rev: "3 again", said: "it did not stay" },
@@ -597,13 +602,13 @@ test("a launcher handed over is given this release's task program, and nothing e
           script.match(/^function ServiceTemplateRev .*$/m)![0], fn("WatchLauncher"), fn("WriteServiceTemplateRev"),
           ...cases.flatMap(({ before }, i) => [
             "& {",
-            `$data = '${q(join(dir, String(i)))}'; $run = Join-Path $data 'run'; New-Item -ItemType Directory -Force $run | Out-Null; $task = 'monoid station'; $watch.failed = $false; $watch.again = $false`,
+            `$data = '${q(join(dir, String(i)))}'; $run = Join-Path $data 'run'; New-Item -ItemType Directory -Force $run | Out-Null; $task = 'monoid station'; $watch.failed = $false; $watch.again = $false; $watch.kept = $false`,
             "$rename = @{ left = $false; refused = $false }; $log = New-Object Collections.ArrayList; $state = 'Running'; $rev = '2'; $on = $true; $there = $true; $refuse = $false; $goes = 0; $comes = 1; $ends = $true; $off = 0",
             before ?? "",
             "$now = @{ state = $state; stopped = $false; goes = 0; starts = 0; pids = @(11, 12) }; $file = Join-Path $run 'service-template-rev'; Set-Content $file $rev",
             // (however this one ends: the next goes the station's own way)
             // Nothing of the rename is known yet where this stands
-            "$then = $rename; $rename = @{ left = $false; refused = $false }", script.match(/^if \(\(ServiceTemplateRev\) .*$/m)![0], "if ((ServiceTemplateRev) -like '*again') { throw 'not taken back' }; $rename = $then",
+            "$then = $rename; $rename = @{ left = $false; refused = $false }", takenBack(script), "if ((ServiceTemplateRev) -like '*again*') { throw 'not taken back' }; $rename = $then",
             "WatchLauncher",
             "WriteServiceTemplateRev",
             "$said = Join-Path $data 'stillfail.log'",
@@ -678,7 +683,7 @@ test("a ~/.stillfail station on monoid's cloud has its tasks renamed as they are
             "& {",
             `$data = '${q(join(dir, String(i)))}'; $run = Join-Path $data 'run'; New-Item -ItemType Directory -Force $run | Out-Null`,
             "$product = 'stillfail'; $productName = 'still.fail'; $cloudName = 'monoid'; $task = 'still.fail station'; $env:STILLFAIL_TASK = $null; $binApart = 'C:\\its bin'; $adminRun = $true; $refuse = ''",
-            "$launch = 'station-w.exe'; $arguments = 'run --app a --data d'; $rescueBin = 'rescue.exe'; $rename = @{ left = $false; refused = $false }; $watch = @{ failed = $false; again = $false }; $tasks = @{}; $log = New-Object Collections.ArrayList",
+            "$launch = 'station-w.exe'; $arguments = 'run --app a --data d'; $rescueBin = 'rescue.exe'; $rename = @{ left = $false; refused = $false }; $watch = @{ failed = $false; again = $false; kept = $false }; $tasks = @{}; $log = New-Object Collections.ArrayList",
             "Put 'still.fail station' $launch $arguments '<Enabled>false</Enabled>'; Put 'still.fail station rescue' $rescueBin ('run --data \"' + $data + '\"')",
             before ?? "",
             "$task = RenameTasks",
@@ -739,7 +744,15 @@ test("an update that has to restart a station it lacks the rights for stops noth
   assert.doesNotMatch(block, /Stop-|Unregister-|drain/);
   const dir = mkdtempSync(join(tmpdir(), "install-ps-lacks-"));
   // `app`: the release in place afterwards; the station's own update put the new one there already, but for `fresh`.
-  const cases: { name: string; before?: string; fresh?: true; code: number; app: string }[] = [
+  // `rev`: what an update before asked of this one, and what this one asks of the next.
+  const cases: { name: string; before?: string; fresh?: true; code: number; app: string; rev?: [string, string] }[] = [
+    // (it changed nothing, so it is asked again, of the one the station runs with the rights; not at every update after)
+    { name: "without them, asked to run once more", code: 77, app: "old", rev: ["3 again", "3 again kept"] },
+    { name: "and without them again", code: 77, app: "old", rev: ["3 again kept", "3"] },
+    { name: "without them, nothing asked", code: 77, app: "old", rev: ["3", "3"] },
+    { name: "without them, from a release before", code: 77, app: "old", rev: ["2", "2"] },
+    { name: "an administrator, asked by one without them", before: "$admin = $true", code: 0, app: "new", rev: ["3 again kept", "3"] },
+    { name: "an administrator, asked to run once more", before: "$admin = $true", code: 0, app: "new", rev: ["3 again", "3"] },
     { name: "without them", code: 77, app: "old" },
     { name: "without them, nothing in place yet", fresh: true, code: 77, app: "old" },
     { name: "without them, the new release what runs", before: "$ran = '0.1.2'", code: 77, app: "new" },
@@ -750,7 +763,7 @@ test("an update that has to restart a station it lacks the rights for stops noth
   ];
   try {
     await Promise.all(
-      cases.map(async ({ name, before, fresh, code, app }, i) => {
+      cases.map(async ({ name, before, fresh, code, app, rev }, i) => {
         const data = join(dir, String(i));
         const release = (at: string, version: string, build: string) => {
           mkdirSync(join(data, at), { recursive: true });
@@ -762,6 +775,11 @@ test("an update that has to restart a station it lacks the rights for stops noth
         else {
           release("app", "new", "2");
           release("app.old-1700000000", "old", "1");
+        }
+        const word = join(data, "run", "service-template-rev");
+        if (rev) {
+          mkdirSync(join(data, "run"));
+          writeFileSync(word, rev[0] + "\n");
         }
         const file = join(data, "lacks.ps1");
         writeFileSync(
@@ -779,6 +797,8 @@ test("an update that has to restart a station it lacks the rights for stops noth
               "function Said { [pscustomobject]@{ version = $ran } }",
               "function Fail([string]$text) { throw $text }",
               "function KeepApart([string]$named) { [Console]::Out.Write(\"kept $named $adminRun \") }",
+              "$run = Join-Path $data 'run'; $rename = @{ left = $false; refused = $false }", script.match(/^\$watch = .*$/m)![0],
+              script.match(/^function ServiceTemplateRev .*$/m)![0], fn("WriteServiceTemplateRev"), takenBack(script),
               fn("PutBack"), fn("LacksRights"), block, "}",
               "[Console]::Out.Write('went on')",
             ].join("\n"),
@@ -788,6 +808,7 @@ test("an update that has to restart a station it lacks the rights for stops noth
         if (code) assert.match(ran.stderr, /administrator/, name);
         assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), app, name);
         assert.equal(existsSync(join(data, "app.failed")), false, name);
+        assert.equal(existsSync(word) ? readFileSync(word, "utf8").trim() : undefined, rev?.[1], name);
       }),
     );
   } finally {
