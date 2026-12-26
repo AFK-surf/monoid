@@ -166,44 +166,47 @@ fn comma_forget_k(sess : RuntimeSession, comma : CommaProvider, finish : (Result
   }
 }
 
-fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : AccountInfo, me : sync::CloudMe, done : () -> Unit) -> Unit {
-  if comma.identify_again { done(); return }
+fn comma_save_and_mount_k(sess : RuntimeSession, comma : CommaProvider, acct : AccountInfo, me : sync::CloudMe, done : (Bool) -> Unit) -> Unit {
+  if comma.identify_again { done(false); return }
   let account = account_view_json(acct)
   let sid = if acct.session == "" { None } else { Some(comma_session_doc(acct.sub, acct.session)) }
   storage_put_json_k(sess.sh, COMMA_SESSION_KEY, sid, fn(session_write : Result[Unit, String]) -> Unit {
     if sess.stopped { return }
     match session_write {
-      Err(e) => { comma_log(Err(e)); done(); return }
+      Err(e) => { comma_log(Err(e)); done(true); return }
       Ok(_) => ()
     }
     storage_put_json_k(sess.sh, COMMA_ACCOUNT_KEY, Some(account), fn(account_write : Result[Unit, String]) -> Unit {
       if sess.stopped { return }
       match account_write {
-        Err(e) => { comma_log(Err(e)); done(); return }
+        Err(e) => { comma_log(Err(e)); done(true); return }
         Ok(_) => ()
       }
-      if comma.identify_again { done(); return }
+      if comma.identify_again { done(false); return }
       comma_mount_k(sess, acct, fn(mounted : Result[Unit, String]) -> Unit {
         if sess.stopped { return }
         match mounted {
-          Err(e) => comma_log(Err(e))
+          Err(e) => {
+            comma_log(Err(e))
+            done(true)
+          }
           Ok(_) => {
             comma_account_loaded(sess, comma)
             comma_counted_account(sess, comma, me)
+            done(false)
           }
         }
-        done()
       })
     })
   })
 }
 
-fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudMe, done : () -> Unit) -> Unit {
+fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudMe, done : (Bool) -> Unit) -> Unit {
   let mounted = comma_account_now(sess)
   match mounted {
     Some(acct) if acct.sub == me.sub && acct.name == me.name && acct.email == me.email => {
       comma_counted_account(sess, comma, me)
-      done()
+      done(false)
       return
     }
     Some(acct) if acct.sub != me.sub => comma_unmount(sess, comma, acct.sub)
@@ -212,7 +215,7 @@ fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudM
   comma_load_k(sess, fn(loaded : Result[Option[AccountInfo], String]) -> Unit {
     if sess.stopped { return }
     let before = match loaded {
-      Err(e) => { comma_log(Err(e)); done(); return }
+      Err(e) => { comma_log(Err(e)); done(true); return }
       Ok(a) => a
     }
     let sid = match before {
@@ -225,7 +228,7 @@ fn comma_adopt_k(sess : RuntimeSession, comma : CommaProvider, me : sync::CloudM
       Some(old) if old.sub != me.sub => comma_purge_k(sess, old, fn(purged : Result[Unit, String]) -> Unit {
         if sess.stopped { return }
         match purged {
-          Err(e) => { comma_log(Err(e)); done() }
+          Err(e) => { comma_log(Err(e)); done(true) }
           Ok(_) => comma_save_and_mount_k(sess, comma, acct, me, done)
         }
       })

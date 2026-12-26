@@ -188,21 +188,25 @@ fn comma_identify(sess : RuntimeSession, comma : CommaProvider) -> Unit {
   comma_fetch_k(sess, comma, "GET", "/v1/comma/stations/me", None, valid, fn(result : Result[base_codec::Json, (Int, protocol::CoreError)]) -> Unit {
     if !valid() { return }
     comma.reading_me = false
-    let done = fn() -> Unit {
+    let finish = fn(retry : Bool) -> Unit {
       comma.identifying = false
+      let before_gen = comma.generation
       comma_continue(sess, comma)
+      if retry && !sess.stopped && !comma.identifying && comma.generation == before_gen {
+        comma_retry(sess, comma)
+      }
       let _ = drain_and_emit(sess)
     }
     if comma.identify_again {
-      done()
+      finish(false)
       return
     }
     match result {
-      Err((401, _)) => comma_forget_k(sess, comma, fn(result : Result[Unit, String]) -> Unit { comma_log(result); done() })
-      Err(_) => { comma_retry(sess, comma); done() }
+      Err((401, _)) => comma_forget_k(sess, comma, fn(result : Result[Unit, String]) -> Unit { comma_log(result); finish(false) })
+      Err(_) => finish(true)
       Ok(answer) => match sync::comma_cloud_me(answer) {
-        None => done()
-        Some(me) => comma_adopt_k(sess, comma, me, done)
+        None => finish(true)
+        Some(me) => comma_adopt_k(sess, comma, me, finish)
       }
     }
   })

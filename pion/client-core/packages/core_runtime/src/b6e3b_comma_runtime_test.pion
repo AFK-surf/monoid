@@ -575,11 +575,18 @@ test "B6e3b Comma R4: SSE 401 re-identifies without arming a stale retry timer" 
   let r = CommaRig::new(transport=true, setup=fn(rig : CommaRig) -> Unit {
     rig.open_statuses.push(401)
   })
+  let comma = comma_test_some(r.sess.comma, "provider")
   let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
   let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
   let _ = r.answer("/v1/comma/workspaces/ws1/stations", TEST_COMMA_STATIONS)
   comma_test_must(r.closes[0] == 1, "rejected 401 SSE stream is closed")
   comma_test_must(r.h.fetches_of(me_url) == 1, "SSE 401 immediately starts a re-identify request")
+  // Assert before the second /me resolves that SSE 401 did not arm a reread timer.
+  comma_test_must(comma.reread.is_none(), "SSE 401 leaves reread unarmed while re-identify is in flight")
+  r.h.rt.advance(sync::cloud_ws_backoff_ms(0) + 1000)
+  r.storage()
+  comma_test_must(comma.reread.is_none() && !comma.identify_again, "no reread timer fires before SSE 401 re-identify resolves")
+  comma_test_must(r.h.fetches_of(me_url) == 1, "still only the single SSE 401 re-identify request in flight")
   let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
   let _ = r.answer("/v1/comma/workspaces/ws1/stations", TEST_COMMA_STATIONS)
   comma_test_must(r.read_next.length() == 1, "recovered SSE stream is reading")
@@ -644,4 +651,105 @@ test "B6e3b Comma R4: identify start and success cancel armed reread timers" {
   r.storage()
   comma_test_must(r.h.fetches_of(me_url) == 0, "committed identify cancelled the mid-flight retry timer")
   stop_runtime_session(r.sess)
+}
+
+test "B6e3b Comma R4: malformed /me 200 after SSE 401 retries and recovers" {
+  let r = CommaRig::new(transport=true, setup=fn(rig : CommaRig) -> Unit {
+    rig.open_statuses.push(401)
+  })
+  let comma = comma_test_some(r.sess.comma, "provider")
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer("/v1/comma/workspaces/ws1/stations", TEST_COMMA_STATIONS)
+  comma_test_must(r.closes[0] == 1 && comma.reread.is_none(), "SSE 401 started re-identify without reread timer")
+  let _ = r.answer("/v1/comma/stations/me", "{}")
+  comma_test_must(r.read_next.length() == 0 && comma.reread.is_some(), "malformed /me 200 arms backoff retry")
+  r.h.rt.advance(sync::cloud_ws_backoff_ms(0) - 1)
+  r.storage()
+  comma_test_must(r.h.fetches_of(me_url) == 0, "malformed /me retry waits full backoff")
+  r.h.rt.advance(1)
+  r.storage()
+  comma_test_must(r.h.fetches_of(me_url) == 1, "backoff retry re-identifies after malformed /me")
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer("/v1/comma/workspaces/ws1/stations", TEST_COMMA_STATIONS)
+  comma_test_must(r.read_next.length() == 1 && comma.reread.is_none(), "SSE stream recovered after malformed /me retry")
+  // Superseded identify (identify_again set mid-flight) runs fresh identify immediately with no stray reread timer.
+  r.event("event: stations\ndata: {}\n\n")
+  let _ = r.answer("/v1/comma/workspaces/ws1/stations", "{\"error\":\"expired\"}", status=401)
+  let first = r.fetch("/v1/comma/stations/me")
+  r.event("event: stations\ndata: {}\n\n")
+  let _ = r.answer("/v1/comma/workspaces/ws1/stations", "{\"error\":\"expired\"}", status=401)
+  comma_test_must(comma.identify_again, "second 401 queued identify_again")
+  r.h.reply(first, 200, "{}")
+  r.storage()
+  comma_test_must(comma.reread.is_none() && r.h.fetches_of(me_url) == 1, "superseded malformed /me re-identifies immediately without arming reread")
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer("/v1/comma/workspaces/ws1/stations", TEST_COMMA_STATIONS)
+  comma_test_must(r.read_next.length() == 1 && comma.reread.is_none(), "recovered after superseded identify")
+  stop_runtime_session(r.sess)
+}
+
+test "B6e3b Comma R4: transient adopt storage and mount failures retry and sign-out preempts retry" {
+  let r = CommaRig::new(transport=true, setup=fn(rig : CommaRig) -> Unit {
+    rig.open_statuses.push(401)
+  })
+  let comma = comma_test_some(r.sess.comma, "provider")
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let updated_me = "{\"user\":{\"id\":\"usr_1\",\"email\":\"ada@example.com\",\"name\":\"Ada 2\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\"}],\"relay_urls\":[\"https://relay.comma.test\"]}"
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer("/v1/comma/workspaces/ws1/stations", TEST_COMMA_STATIONS)
+  comma_test_must(r.closes[0] == 1 && comma.reread.is_none(), "SSE 401 re-identifying without reread timer")
+  // 1. Transient comma_load_k failure on same-user profile update arms backoff retry.
+  r.faults.push(("storage.get", COMMA_ACCOUNT_KEY))
+  let _ = r.answer("/v1/comma/stations/me", updated_me)
+  comma_test_must(r.read_next.length() == 0 && comma.reread.is_some(), "comma_load_k failure during adopt arms backoff retry")
+  // 2. Transient account save failure on next attempt also backs off and retries.
+  r.faults.clear()
+  r.faults.push(("storage.set", COMMA_ACCOUNT_KEY))
+  r.h.rt.advance(sync::cloud_ws_backoff_ms(0))
+  r.storage()
+  comma_test_must(r.h.fetches_of(me_url) == 1, "first retry after comma_load_k failure")
+  let _ = r.answer("/v1/comma/stations/me", updated_me)
+  comma_test_must(r.read_next.length() == 0 && comma.reread.is_some(), "account save failure during adopt arms backoff retry")
+  // 3. Clearing storage faults lets backoff retry recover and mount the updated profile.
+  r.faults.clear()
+  r.h.rt.advance(sync::cloud_ws_backoff_ms(1))
+  r.storage()
+  comma_test_must(r.h.fetches_of(me_url) == 1, "second retry after account save failure")
+  let _ = r.answer("/v1/comma/stations/me", updated_me)
+  let _ = r.answer("/v1/comma/workspaces/ws1/stations", TEST_COMMA_STATIONS)
+  comma_test_must(r.read_next.length() == 1 && comma.reread.is_none(), "SSE stream recovered after transient adopt storage failures")
+  let mounted_name = match comma_account_now(r.sess) { Some(a) => a.name; None => "" }
+  comma_test_must(mounted_name == "Ada 2", "updated account profile mounted after retry")
+  // 4. Sign-out arriving while adopt storage is failing completes without arming a stray retry timer.
+  let third_me = "{\"user\":{\"id\":\"usr_1\",\"email\":\"ada@example.com\",\"name\":\"Ada 3\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\"}],\"relay_urls\":[\"https://relay.comma.test\"]}"
+  r.event("event: stations\ndata: {}\n\n")
+  let _ = r.answer("/v1/comma/workspaces/ws1/stations", "{\"error\":\"expired\"}", status=401)
+  let pending_me = r.fetch("/v1/comma/stations/me")
+  r.h.reply(pending_me, 200, third_me)
+  comma_test_must(comma.identifying && !comma.reading_me, "adopt storage call is in flight")
+  r.faults.push(("storage.get", COMMA_PENDING_SIGNOUT_KEY))
+  send(r.h, r.sess, "{\"id\":70,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  r.storage()
+  comma_test_must(emitted("\"id\":70,\"ok\":null") == 1, "queued sign-out completed after adopt failure")
+  comma_test_must(r.sess.core.db_account_sub.is_none() && comma.reread.is_none(), "sign-out preempted retry timer on adopt failure")
+  r.h.rt.advance(sync::cloud_ws_backoff_ms(0) + 5000)
+  r.storage()
+  comma_test_must(r.h.fetches_of(me_url) == 0, "no retry fetch fires after sign-out")
+  stop_runtime_session(r.sess)
+  // 5. Transient DB mount failure during cold adopt also retries and recovers.
+  let r2 = CommaRig::new(transport=true, setup=fn(rig : CommaRig) -> Unit {
+    rig.h.fail_open.push(encode_account_db_name("usr_1"))
+  })
+  let comma2 = comma_test_some(r2.sess.comma, "provider")
+  let _ = r2.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  comma_test_must(r2.sess.core.db_account_sub.is_none() && comma2.reread.is_some(), "mount failure during adopt arms backoff retry")
+  r2.h.fail_open.clear()
+  r2.h.rt.advance(sync::cloud_ws_backoff_ms(0))
+  r2.storage()
+  comma_test_must(r2.h.fetches_of(me_url) == 1, "backoff retry fires after mount failure")
+  let _ = r2.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r2.answer("/v1/comma/workspaces/ws1/stations", TEST_COMMA_STATIONS)
+  comma_test_must(r2.sess.core.db_account_sub == Some("usr_1") && r2.read_next.length() == 1 && comma2.reread.is_none(), "mount and SSE stream recover after transient DB open failure")
+  stop_runtime_session(r2.sess)
 }
