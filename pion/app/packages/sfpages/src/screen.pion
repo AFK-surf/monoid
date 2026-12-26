@@ -486,6 +486,18 @@ fn ScreenSess::own_stream(self : ScreenSess) -> Unit {
 }
 
 ///|
+/// What `ask` asks of a device, asked for the device, not for the window it is asked from: what is kept of a device is
+/// its page's, whichever windows have one, so its answers are taken after that window closed too (its page taken back to
+/// the first window, a movie on its way), when any other answer is let be (sfbase's shell_answers).
+fn device_asks[T](ask : () -> T) -> T {
+  let was = settings::answer_process.v
+  settings::answer_process.v = true
+  let asked = ask()
+  settings::answer_process.v = was
+  asked
+}
+
+///|
 /// A call nobody waits for (`screen.ack`): sent in order with the rest, its
 /// answer (or error) let go.
 fn screen_tell(src : sfbase::Source, name : String, params : collections::OrderedMap[String, codec::Json]) -> Unit {
@@ -1091,38 +1103,40 @@ fn ScreenSess::open(self : ScreenSess, src : sfbase::Source) -> Unit {
   let me = self
   let in_open = signals::ref_new(true)
   let done = signals::ref_new(false)
-  let id = (src.stream)(
-    "screen.view",
-    codec::Json::Object(params),
-    Option::None,
-    fn(value, bytes) {
-      if me.view == view && (in_open.v || me.call != 0) {
-        me.take(value, bytes)
-      }
-    },
-    fn(r) {
-      if me.view != view || (!in_open.v && me.call == 0) {
-        return
-      }
-      done.v = true
-      me.call = 0
-      me.audio_ready.set(false)
-      match me.stream { Some(st) => st.audio(collections::bytes_make(0, 0.to_byte())); Option::None => () }
-      match r {
-        Ok(_) => me.finished.set(true)
-        Err(e) =>
-        if settings::text(Some(e), "code") == "auth_stale" &&
-        !in_open.v &&
-        me.is_active_principal() &&
-        me.auth_stale_retries < 2 {
-          me.auth_stale_retries += 1
-          me.open(src)
-        } else {
-          me.failure.set(Some(settings::text(Some(e), "message")))
+  let id = device_asks(fn() {
+    (src.stream)(
+      "screen.view",
+      codec::Json::Object(params),
+      Option::None,
+      fn(value, bytes) {
+        if me.view == view && (in_open.v || me.call != 0) {
+          me.take(value, bytes)
         }
-      }
-    },
-  )
+      },
+      fn(r) {
+        if me.view != view || (!in_open.v && me.call == 0) {
+          return
+        }
+        done.v = true
+        me.call = 0
+        me.audio_ready.set(false)
+        match me.stream { Some(st) => st.audio(collections::bytes_make(0, 0.to_byte())); Option::None => () }
+        match r {
+          Ok(_) => me.finished.set(true)
+          Err(e) =>
+          if settings::text(Some(e), "code") == "auth_stale" &&
+          !in_open.v &&
+          me.is_active_principal() &&
+          me.auth_stale_retries < 2 {
+            me.auth_stale_retries += 1
+            me.open(src)
+          } else {
+            me.failure.set(Some(settings::text(Some(e), "message")))
+          }
+        }
+      },
+    )
+  })
   in_open.v = false
   if !done.v && self.view == view {
     self.call = id
@@ -1211,14 +1225,8 @@ fn ScreenSess::forget_device(self : ScreenSess) -> Unit {
   let (ws, st) = screen_workspace_and_station(self.station)
   let key = self.principal + "\u{2}" + ws + "\u{2}" + st + "\u{2}" + self.screen
   match collections::ordered_map_get_mapkey(screen_uis, key) {
-    Some(u) => {
-      // (settings shown before are read anew here: a panel left open meanwhile asks only as it is made)
-      let shown = u.logs.settings_asked
-      u.logs.reset_device()
-      if shown {
-        debug_settings_ask(self, u.logs)
-      }
-    }
+    // (how it is set is asked as it is live again: its page's, screen_view.pion)
+    Some(u) => u.logs.reset_device()
     Option::None => ()
   }
 }
@@ -1315,7 +1323,7 @@ fn ScreenSess::paste(self : ScreenSess, src : sfbase::Source, words : String, do
     return
   }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("text", codec::Json::String(words)), ("paste", codec::Json::True)])
-  (src.call)("screen.clipboard", codec::Json::Object(p), done)
+  device_asks(fn() { (src.call)("screen.clipboard", codec::Json::Object(p), done) })
 }
 
 ///|
@@ -1325,7 +1333,7 @@ fn ScreenSess::paste_png(self : ScreenSess, src : sfbase::Source, png : Bytes, d
     return
   }
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("view", codec::Json::String(self.view)), ("png", codec::Json::True), ("paste", codec::Json::True)])
-  (src.call_bytes)("screen.clipboard", codec::Json::Object(p), png, done)
+  device_asks(fn() { (src.call_bytes)("screen.clipboard", codec::Json::Object(p), png, done) })
 }
 
 ///|
@@ -1522,7 +1530,7 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
       let names = fn(key : String) { settings::strings(Some(s), key).join(sf::t("web-main.list.separator")) }
       if settings::number(Some(s), "taken") > settings::number(self.state, "taken") {
         let by = names("takenBy")
-        sfbase::toast_later(if by == "" {
+        sfbase::toast_here(if by == "" {
           sf::t("android-misc.screen.taken")
         } else {
           sf::t("android-misc.screen.takenBy", args=[("names", by)])
@@ -1530,14 +1538,14 @@ fn ScreenSess::take(self : ScreenSess, value : codec::Json, bytes : Option[Bytes
       }
       // the Mac's own person ended its curtain (Esc twice: this view only looks): said once
       if settings::number(Some(s), "curtainEnded") > settings::number(self.state, "curtainEnded") {
-        sfbase::toast_later(sf::t("web-pages.screen.curtainEscaped"))
+        sfbase::toast_here(sf::t("web-pages.screen.curtainEscaped"))
       }
       // its helper would not put it up (an app taking secure input…): said once, what to do with it
       if settings::number(Some(s), "curtainRefused") > settings::number(self.state, "curtainRefused") {
-        sfbase::toast_later(sf::t("web-pages.screen.curtainRefused"))
+        sfbase::toast_here(sf::t("web-pages.screen.curtainRefused"))
       }
       if settings::number(Some(s), "took") > settings::number(self.state, "took") {
-        sfbase::toast_later(sf::t("android-misc.screen.took", args=[("names", names("tookFrom"))]))
+        sfbase::toast_here(sf::t("android-misc.screen.took", args=[("names", names("tookFrom"))]))
       }
       if settings::number(Some(s), "childOpened") > settings::number(self.state, "childOpened") {
         let next = settings::text(Some(s), "childScreen")

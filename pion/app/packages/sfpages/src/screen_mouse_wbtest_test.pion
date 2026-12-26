@@ -16,8 +16,8 @@ import "view"
 
 ///|
 /// The viewer in a computer's window, a moment after it opened (正在连接 said by then, the frame round it still).
-fn mouse_rig() -> ScreenRig {
-  let r = screen_rig(w=1280.0, h=800.0, platform=0)
+fn mouse_rig(doing? : signals::Signal[Option[codec::Json]]) -> ScreenRig {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0, doing?=doing)
   r.t.run_for(sf::later_ms)
   r
 }

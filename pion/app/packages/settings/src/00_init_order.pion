@@ -569,8 +569,9 @@ let chosen_settled_rev : signals::Signal[Int] = signals::signal(0)
 // Moved on by each reset: a prefs.set sent before it answers nothing chosen after
 let chosen_epoch : signals::Ref[Int] = signals::ref_new(0)
 
-// Set while a call whose answer the process reads (not a window's: home.pion's prefs.set) is asked, for the source
-// that routes answers to the window that asked them (sfbase's shell_answers) to give it even once that window closed
+// Set while a call or a stream whose answers the process reads (not a window's: home.pion's prefs.set, a device's view) is
+// asked, for the source that routes answers to the window that asked them (sfbase's shell_answers) to give them even once
+// that window closed
 pub let answer_process : signals::Ref[Bool] = signals::ref_new(false)
 
 // A reply still updates the process after its window closes. The toast and haptic belonged to that window.

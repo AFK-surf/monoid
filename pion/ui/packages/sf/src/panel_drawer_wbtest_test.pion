@@ -143,3 +143,43 @@ test "a panel's group label, its rows, its switch, its note and its last row, ba
   }
   { if opened.v == 0 { panic("opened none") } }
 }
+
+///|
+test "what opens under a panel's last row stands as far under it as under a row that is not the last, wherever the panel is presented: in a sheet that floats and a dialog in the window's middle, whose foot that row reaches down over, and in a small panel, whose it does not" {
+  for at in [(2, 390.0, 844.0), (1, 390.0, 844.0), (0, 390.0, 844.0), (0, 1200.0, 800.0)] {
+    for beside in [false, true] {
+      let (platform, w, h) = at
+      let about = "\{platform} \{w}×\{h}, beside what opened it \{beside}"
+      // (a last row, one that is not: how far under it the panel's foot is with nothing said, and what is said then)
+      let feet : Array[Double] = []
+      let said : Array[Double] = []
+      for is_last in [true, false] {
+        let open = signals::signal(false)
+        let t = presenting_tester(at, fn(from) {
+          panel_nodes("盖住", fn(v, _) {
+            panel_row_node(v, fn() { "末行文字" }, fn() { }, last=fn() { is_last }, loc="src/controls/panel_drawer_wbtest.pion:under-last")
+            reveal_part_node(v, fn() { open.get() }, fn(n) {
+              if is_last { style_node(n, fn() { panel_under_last_node(n) }, loc="src/controls/panel_drawer_wbtest.pion:under") }
+              panel_note_node(n, fn() { "注释文字" }, loc="src/controls/panel_drawer_wbtest.pion:under-note")
+            }, loc="src/controls/panel_drawer_wbtest.pion:under-part")
+          }, from=if beside { from } else { Anchor::Unanchored })
+        })
+        open_it(t)
+        t.run_for(ui::move_most_ms)
+        let foot = fn() {
+          let (_, y, _, tall) = drawer_button_at(t, "末行文字")
+          y + tall
+        }
+        let (_, y, _, tall) = t.get(.Dialog, label="盖住").rect
+        feet.push(y + tall - foot())
+        open.set(true)
+        t.run_for(ui::move_most_ms)
+        said.push(collections::opt_unwrap(t.rect_of("注释文字")).1 - foot())
+        t.leave()
+      }
+      let reach = if w > 1000.0 && beside { 0.0 } else { corner_inset }
+      if (feet[1] - feet[0] - reach).abs() > 0.5 { panic("\{about}: a last row reached \{feet[1] - feet[0]} down over its panel's foot, not \{reach}") }
+      if (said[0] - said[1]).abs() > 0.5 || said[0] < 0.0 { panic("\{about}: \{said[0]} under a last row, \{said[1]} under another") }
+    }
+  }
+}

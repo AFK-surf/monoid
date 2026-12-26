@@ -330,6 +330,36 @@ pub fn panel_row_last_node(v : view::View) -> ui::Style {
   }
 }
 
+///|
+/// How far the last row (panel_row_node's `last`) of what a panel lending `at` holds reaches down over its foot, its
+/// ground out on a card's line: a drawer's as far as it reaches out while that foot is round, a dialog's in the window's
+/// middle as a card there does (panel_card_last_node's); not at all elsewhere.
+fn panel_last_reach(at : PanelIn) -> Double {
+  let drawer = panel_drawer_out(at)
+  let across = match panel_row_at(at) {
+    Some(p) => p.out
+    Option::None => 0.0
+  }
+  if at.centred && (drawer > 0.0 || across > 0.0) {
+    dialog_pad - panel_card_in
+  } else if drawer > 0.0 {
+    drawer * (at.round_foot)()
+  } else {
+    0.0
+  }
+}
+
+///|
+/// Over what opens under the last row of what a panel holds (in `v`, reveal_part_node's part under rows with `last`):
+/// the room that row reaches down over the panel's foot, so it stays the last there, and nothing jumps by that reach as
+/// the part opens or closes; none elsewhere.
+pub fn panel_under_last_node(v : view::View) -> ui::Style {
+  match v.lent(panel_in_lent) {
+    Some(p) => ui::style(pt=room(panel_last_reach(p)))
+    Option::None => ui::style()
+  }
+}
+
 pub fn panel_note_node(parent : view::View, words : () -> String, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(n) {
     // (on the panel's words' line, as its label and its rows' words are)
@@ -373,14 +403,15 @@ pub fn panel_row_node(parent : view::View, label : () -> String, press : () -> U
 
 ///|
 /// A panel's row (panel_row_node's) that opens a panel beside itself: `open` given the row, as it is pressed, what that
-/// panel goes beside (Anchor's Node); a chevron at its end. `last`, `busy`, `disabled`: panel_row_node's.
+/// panel goes beside (Anchor's Node); a chevron at its end, while `opens()` where its press may do something else.
+/// `last`, `busy`, `disabled`: panel_row_node's.
 
-pub fn panel_row_opens_node(parent : view::View, label : () -> String, open : (Anchor) -> Unit, made? : (view::View) -> Unit, icon? : () -> String, note? : () -> String, last? : () -> Bool, busy? : () -> Bool, disabled? : () -> Bool, loc~ : String = "") -> Unit {
+pub fn panel_row_opens_node(parent : view::View, label : () -> String, open : (Anchor) -> Unit, made? : (view::View) -> Unit, icon? : () -> String, note? : () -> String, opens? : () -> Bool, last? : () -> Bool, busy? : () -> Bool, disabled? : () -> Bool, loc~ : String = "") -> Unit {
   let made = match made { Some(v) => v, None => fn(_) { } }
   let icon = match icon { Some(v) => v, None => fn() { "" } }
   let note = match note { Some(v) => v, None => fn() { "" } }
 
-  panel_row_by(loc=loc, parent, label, fn(r) { open(Anchor::Node(r)) }, icon, note, "chevron-right", false, made=made, last?=last, busy?=busy, disabled?=disabled)
+  panel_row_by(loc=loc, parent, label, fn(r) { open(Anchor::Node(r)) }, icon, note, "chevron-right", false, end_shown?=opens, made=made, last?=last, busy?=busy, disabled?=disabled)
 }
 
 ///|
@@ -413,12 +444,7 @@ pub fn panel_content_row_node(parent : view::View, label : () -> String, press :
   let color = panel_row_hover_color(parent)
   headless::button(made_for=loc, parent, label, press, disabled?=if busy is Some(_) { Some(off) } else { disabled }, fn(row, _) {
     hover_ground_node(row, on=fn() { !off() }, lit=Some(fn() { highlighted(row) }), color=color)
-    if disabled is Some(_) {
-      // (select_node's: lit, or gone quiet, where it stands)
-      let off_w = motion::NodeWay::new(if signals::untracked(faded) { select_disabled_alpha } else { 1.0 })
-      row.reacts(faded, at_start=false, fn(o) { off_w.go_ms(row, if o { select_disabled_alpha } else { 1.0 }, dur_ms, loc="src/controls/panel_parts_node.pion@ui") })
-      row.alpha(.By(fn() { off_w.shown(row) }), loc="src/controls/panel_parts_node.pion@ui") |> ignore
-    }
+    if disabled is Some(_) { off_look_node(row, faded) }
     content(row)
   }, loc="src/controls/panel_parts_node.pion@ui")
   |> ignore
@@ -430,8 +456,9 @@ pub fn panel_content_row_node(parent : view::View, label : () -> String, press :
 /// out to where it is concentric with the dialog's foot corners, its words on the dialog's line. `made`: given the row
 /// as it is made. `last`: the last of what its panel holds (panel_row_node's), `busy` its too.
 
-/// `words_in`: its words that far in from its column (a panel whose rows stand on a line of their own).
-fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, note_cut? : Bool, words_in? : Double, busy? : () -> Bool, disabled? : () -> Bool, loc~ : String = "") -> Unit {
+/// `words_in`: its words that far in from its column (a panel whose rows stand on a line of their own). `end_shown`: while
+/// its `end` is there.
+fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) -> Unit, icon : () -> String, note : () -> String, end : String, danger : Bool, end_shown? : () -> Bool, plain? : Bool, made? : (view::View) -> Unit, lit? : () -> Bool, titled? : Bool, face? : (Double, (view::View) -> Unit), top_face? : Bool, point? : () -> Unit, last? : () -> Bool, note_cut? : Bool, words_in? : Double, busy? : () -> Bool, disabled? : () -> Bool, loc~ : String = "") -> Unit {
   let plain = match plain { Some(v) => v, None => false }
   let note_cut = match note_cut { Some(v) => v, None => false }
   let last = match last { Some(v) => v, None => fn() { false } }
@@ -524,11 +551,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     // panel's foot is round)
     .margin(.By(fn() {
       // (read only where it moves it: a row elsewhere wakes for nothing as what is last changes)
-      let foot = if foot is None && (drawer_out > 0.0 || at.centred && across > 0.0) && last() {
-        if at.centred { -(dialog_pad - panel_card_in) } else { -drawer_out * (at.round_foot)() }
-      } else {
-        0.0
-      }
+      let foot = if foot is None && (drawer_out > 0.0 || at.centred && across > 0.0) && last() { -panel_last_reach(at) } else { 0.0 }
       (-out(), 0.0, -out(), foot)
     }), loc="src/controls/panel_parts_node.pion@ui")
     |> ignore
@@ -657,10 +680,14 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
     } else {
       row_words(r)
     }
-    let end_mark = if end != "" {
-      Some(EndMark::Drawn(fn(e) { icon_node(e, end, panel_end_icon, .By(fn() { t().p.subtle }), loc="src/controls/panel_parts_node.pion@ui") }))
-    } else {
+    let end_icon = fn(e : view::View) { icon_node(e, end, panel_end_icon, .By(fn() { t().p.subtle }), loc="src/controls/panel_parts_node.pion@ui") }
+    let end_mark = if end == "" {
       None
+    } else if end_shown is Some(shown) {
+      r.show(at_once=true, shown, fn(e) { end_icon(e) |> ignore }, loc="src/controls/panel_parts_node.pion@ui")
+      None
+    } else {
+      Some(EndMark::Drawn(end_icon))
     }
     row_end_node(r, end_mark, fn() { note() != "" || icon() != "" }, end_busy, None)
     made(r)

@@ -521,6 +521,9 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
     // unseen, where the keyboard's input goes (a press on the stage gives it the focus with a mouse; 键盘 with a finger)
     screen_catcher_node(root, pg)
     screen_life_node(root, pg, src, at, shown)
+    // (asked as it can answer, and again as it is back or was started again, which may be all this page hears of it:
+    // whether 录屏 is going shows on its key, whatever of what debugs it is open)
+    root.reacts(fn() { if settings::flag(s.state_now(), "debug") && s.phase_now() == "live" { u.logs.device_gen } else { -1 } }, fn(start) { if start < 0 { u.logs.settings_asked = false } else { debug_settings_once(s, u.logs) } })
     debug_said_by(root, pg)
     // (in place of the system's tabs where it has them, as the page shown or the window of its own it is)
     if !in_tab {

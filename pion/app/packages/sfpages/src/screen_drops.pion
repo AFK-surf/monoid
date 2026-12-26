@@ -147,7 +147,7 @@ fn ScreenSess::drop_install(self : ScreenSess, d : ScreenDropItem) -> Unit {
   }
   d.state.set("installing")
   let params = ({ let pairs = [("station", codec::Json::String(self.station)), ("screen", codec::Json::String(self.screen)), ("path", codec::Json::String(d.path()))]; collections::ordered_map_from_array(pairs) })
-  (self.src.call)("screen.install", codec::Json::Object(params), fn(r) {
+  let answered = fn(r : Result[codec::Json, codec::Json]) {
     guard self.is_active_principal() && collections::arr_iter(self.drops).any(fn(x) { x.serial == d.serial }) else { return }
     match r {
       Ok(v) => {
@@ -158,7 +158,8 @@ fn ScreenSess::drop_install(self : ScreenSess, d : ScreenDropItem) -> Unit {
       }
       Err(e) => self.drop_failed(d, settings::text(Some(e), "message"))
     }
-  })
+  }
+  device_asks(fn() { (self.src.call)("screen.install", codec::Json::Object(params), answered) })
 }
 
 ///|
@@ -180,7 +181,7 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
   let len = if size - have < planned { size - have } else { planned }
   let part = collections::bytes_makei(len, fn(i) { d.bytes[have + i] })
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(self.station)), ("root", codec::Json::String(d.folder)), ("path", codec::Json::String(d.name.get())), ("id", codec::Json::String(d.id.get())), ("offset", codec::Json::Number(have.to_double(), Option::None)), ("total", codec::Json::Number(size.to_double(), Option::None))])
-  (self.src.call_bytes)("drive.upload.part", codec::Json::Object(params), part, fn(r) {
+  let answered = fn(r : Result[codec::Json, codec::Json]) {
     // let go of meanwhile: what the station says of it is not this list's any more
     if !self.is_active_principal() || !self.still_going(d) {
       return
@@ -232,7 +233,7 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
         if taken && d.tried.length() < drop_tries {
           // a name taken there: the next one beside it, from the first one asked, as the station keeps both (putFree)
           d.tried.push(d.name.get(), loc="src/sfpages/screen_drops.pion@stillfail")
-          sfbase::dv_beside_name(self.src, self.station, d.folder, "", d.tried.at(0), d.tried.copy(), fn(r) {
+          let named = fn(r : Result[String, String]) {
             if !self.still_going(d) {
               return
             }
@@ -245,13 +246,15 @@ fn ScreenSess::drop_part(self : ScreenSess, d : ScreenDropItem, have : Int, plan
               }
               Err(why) => self.drop_failed(d, why)
             }
-          })
+          }
+          device_asks(fn() { sfbase::dv_beside_name(self.src, self.station, d.folder, "", d.tried.at(0), d.tried.copy(), named) })
         } else {
           self.drop_failed(d, sfbase::error_words(e))
         }
       }
     }
-  })
+  }
+  device_asks(fn() { (self.src.call_bytes)("drive.upload.part", codec::Json::Object(params), part, answered) })
 }
 
 ///|
