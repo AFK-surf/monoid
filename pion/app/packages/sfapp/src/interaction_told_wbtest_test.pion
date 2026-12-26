@@ -336,3 +336,86 @@ test "宽屏 Profiles 侧栏点击概览/批量管理上报 ui.interaction，重
     panic("expected warm wake ui.profiles_cache, len=\{cache_told.length()} via=\{r.via} warm=\{r.warm} cr=\{r.cache_ready_ms} ff=\{r.first_frame_ms} dur=\{r.duration_ms} cut=\{r.cut} cancelled=\{r.cancelled}")
   }
 }
+
+///|
+test "冷 show_answered 仅报一次 press 冷等待，取消时不报成功完成" {
+  new_run()
+  let base0 = sffixture::fixture("chat")
+  let detail_ready : signals::Signal[Bool] = signals::signal(false)
+  let base : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "profileDetail" && !detail_ready.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else if name == "profileDetail" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([]))), error: Option::None, version: 1 }
+      } else {
+        (base0.topic_read)(name, params)
+      }
+    },
+  }
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(base).0)
+  let t = ui::Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=1440.0, h=900.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "profiles") })
+  t.run_for(ui::move_most_ms)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  let asks : Array[(String, collections::OrderedMap[String, codec::Json])] = [
+    ("profileDetail", collections::ordered_map_from_array([("scope", codec::Json::String(w.id)), ("key", codec::Json::String("k1"))])),
+  ]
+  // 1) Cold answered: 0 spans while waiting; after 60 ms answer, exactly 1 cold press span (no duplicate warm sidebar span)
+  let shown_count : signals::Ref[Int] = signals::ref_new(0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    let sync_call = signals::ref_new(true)
+    sfbase::show_answered(base, sfbase::decision_open(asks), sfbase::profile_shown_at("st1", "p1"), fn() {
+      shown_count.v += 1
+      if sync_call.v {
+        sfbase::profiles_interaction_open("Setting Profile", "sidebar", true)
+      }
+    })
+    sync_call.v = false
+  })
+  t.run_for(60.0)
+  if told.length() != 0 || shown_count.v != 0 {
+    sfbase::interaction_timing.v = Option::None
+    panic("cold show_answered must not emit before answered: told=\{told.length()} shown=\{shown_count.v}")
+  }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { detail_ready.set(true) })
+  t.run_for(ui::move_most_ms)
+  if told.length() != 1 || shown_count.v != 1 || told[0].page != "Place profiles" || told[0].via != "press" || told[0].warm != Some(false) || told[0].first_frame_ms is Option::None || told[0].ready_ms < 60.0 || told[0].cut || told[0].cancelled {
+    sfbase::interaction_timing.v = Option::None
+    panic("cold show_answered mismatch: told=\{told.length()} shown=\{shown_count.v}")
+  }
+  // 2) Cold cancelled: give_up emits cancelled=true without first_frame_ms, and show callback never runs
+  told.clear()
+  shown_count.v = 0
+  let asks2 : Array[(String, collections::OrderedMap[String, codec::Json])] = [
+    ("profileDetail", collections::ordered_map_from_array([("scope", codec::Json::String(w.id)), ("key", codec::Json::String("k2"))])),
+  ]
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { detail_ready.set(false) })
+  let pw_ref : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    let sync_call = signals::ref_new(true)
+    pw_ref.v = Some(sfbase::show_answered_wait(base, sfbase::decision_open(asks2), sfbase::profile_shown_at("st1", "p2"), fn() {
+      shown_count.v += 1
+      if sync_call.v {
+        sfbase::profiles_interaction_open("Setting Profile", "sidebar", true)
+      }
+    }))
+    sync_call.v = false
+  })
+  t.run_for(40.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    match pw_ref.v {
+      Some(pw) => pw.give_up()
+      Option::None => ()
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || shown_count.v != 0 || told[0].page != "Place profiles" || told[0].via != "press" || told[0].warm != Some(false) || !told[0].cancelled || told[0].first_frame_ms is Some(_) {
+    panic("cancelled show_answered mismatch: told=\{told.length()} shown=\{shown_count.v}")
+  }
+}

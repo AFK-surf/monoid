@@ -548,8 +548,6 @@ fn profiles_cache_observe(v : view::View, core : settings::Core, here : () -> se
     }
   }
   let schedule_draw = fn(obs : ProfilesCacheObs) {
-    (obs.due)()
-    obs.due = fn() { }
     ui::after_drawn_frame(fn() {
       if !obs.done {
         active.v = Option::None
