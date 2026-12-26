@@ -357,6 +357,9 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         Some(base_codec::Json::Str(s)) => { self.set_row_language(i18n::normalize_lang(s)) }
         _ => ()
       }
+      if base_codec::json_get(params, "language").is_some() && self.answers_device() {
+        self.refresh_push_languages()
+      }
       // (the workspace in view, known to the authorization already: `switch_workspace` would do nothing, whoever owns it)
       match base_codec::json_get(committed, "workspace") {
         Some(base_codec::Json::Str(ws)) => if ws.length() > 0 && !(ws == self.workspace && self.auth.knows_workspace(ws)) {

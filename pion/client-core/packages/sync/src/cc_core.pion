@@ -394,6 +394,7 @@ pub struct ClientCore {
   mut push_pushing : Bool
   /// How many times the push registration was let go of this run: a giving begun before writes nothing back after.
   mut push_gen : Int64
+  push_languages : Map[String, PushLanguageUpdate]
   /// What a chat runs on, chosen: drafts, borrowings, pending chats' keys (`cc_choose.pion`).
   choose : ChooseState
   /// The forms a page fills in (`cc_forms.pion`).
@@ -937,6 +938,7 @@ pub fn ClientCore::new(
     board_going: Map::new(),
     push_pushing: false,
     push_gen: 0L,
+    push_languages: Map::new(),
     choose: ChooseState::new(),
     forms: FormsState::new(),
     adb: AdbState::new(),

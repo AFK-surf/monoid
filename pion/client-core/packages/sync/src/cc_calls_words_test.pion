@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "present"
 import "protocol"
 import "views"
 
@@ -554,4 +555,158 @@ test "push.register routes a Live Activity only to the current workspace owner a
   ww_must(held[0]() && kept.get(PUSH_KEY).is_none() && !core.push_pushing, "independent of alerts")
   core.set_workspace_owner_reader(fn(_) { Some("u-bob") })
   ww_must(!held[0](), "must still own it at send time")
+}
+
+fn ww_web_push(languages : Array[String], replies~ : Option[Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit]] = None) -> ClientCore {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let kept : Map[String, Bytes] = Map::new()
+  core.set_asks_host(ww_host(kept))
+  core.set_cloud_op_executor(fn(_sub, method, path, body, _after, _may, answer) {
+    if method == "POST" && path == "/v1/push" {
+      let b = body.unwrap_or(base_codec::json_null())
+      if present::cj_string(b, "kind") == Some("language") {
+        ww_must(present::cj_string(b, "channel") == Some("web") && present::cj_string(b, "endpoint") == Some("https://example.invalid/push"), "same device")
+        ww_must(base_codec::json_get(b, "keys").is_none() && base_codec::json_get(b, "preview").is_none(), "language alone")
+        let previous = languages[languages.length() - 1]
+        if base_codec::json_get(b, "id").is_none() {
+          answer(Ok(base_codec::json_obj([("id", base_codec::json_str("one")), ("ticket", base_codec::json_str("pending")), ("lang", base_codec::json_str(previous))])))
+          return
+        }
+        ww_must(present::cj_string(b, "id") == Some("one") && present::cj_string(b, "ticket") == Some("pending") && present::cj_string(b, "from") == Some(previous), "the current registration")
+      } else {
+        ww_must(languages.is_empty(), "no second registration")
+      }
+      languages.push(present::cj_string(b, "lang").unwrap_or(""))
+      if replies is Some(held) && languages.length() > 1 {
+        held.push(answer)
+        return
+      }
+    }
+    answer(Ok(base_codec::json_null()))
+  })
+  let _ = ww_ok(ww_now(core,
+    #|{"id":1,"call":"prefs.set","params":{"language":"en"}}
+  ))
+  let _ = ww_ok(ww_now(core,
+    #|{"id":2,"call":"notify.set","params":{"on":true}}
+  ))
+  ww_later(core,
+    #|{"id":3,"call":"push.register","params":{"kind":"web","endpoint":"https://example.invalid/push","keys":{"p256dh":"test","auth":"test"}}}
+  )
+  ww_must(languages.join(",") == "en", "register in English: " + languages.join(","))
+  core
+}
+
+test "changing the app language updates the language of the next web push" {
+  let languages : Array[String] = []
+  let core = ww_web_push(languages)
+  for id in [4, 5] {
+    let _ = ww_ok(ww_now(core, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}"))
+    ww_must(core.lang == "ja", "the app switched to Japanese")
+    ww_must(languages.join(",") == "en,ja", "update the web registration once: " + languages.join(","))
+  }
+  ww_later(core,
+    #|{"id":6,"call":"notify.set","params":{"on":false}}
+  )
+  let _ = ww_ok(ww_now(core,
+    #|{"id":7,"call":"prefs.set","params":{"language":"en"}}
+  ))
+  ww_must(!core.notify_on && core.lang == "en" && languages.join(",") == "en,ja", "stay off when the language changes")
+}
+
+test "changing back while a push registration is in flight keeps the last language" {
+  let languages : Array[String] = []
+  let replies : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  let core = ww_web_push(languages, replies=Some(replies))
+  let _ = ww_ok(ww_now(core,
+    #|{"id":4,"call":"prefs.set","params":{"language":"ja"}}
+  ))
+  ww_must(languages.join(",") == "en,ja", "updating to Japanese")
+  let _ = ww_ok(ww_now(core,
+    #|{"id":5,"call":"prefs.set","params":{"language":"en"}}
+  ))
+  ww_must(languages.join(",") == "en,ja", "wait for the first answer")
+  replies[0](Ok(base_codec::json_null()))
+  ww_must(languages.join(",") == "en,ja,en", "restore English after the late reply: " + languages.join(","))
+  replies[1](Ok(base_codec::json_null()))
+  ww_must(languages.length() == 3, "the last selection has settled")
+}
+
+test "a push language change confirms the same registration only once after a restart" {
+  let core = ww_web_push([])
+  let tickets : Array[String] = []
+  core.set_cloud_op_executor(fn(_, _, _, body, _, may, answer) {
+    let change = body.unwrap_or(base_codec::json_null())
+    ww_must(may() && present::cj_string(change, "kind") == Some("language"), "only update the language")
+    let next = if present::cj_string(change, "id").is_none() {
+      "first"
+    } else {
+      ww_must(present::cj_string(change, "id") == Some("one") && present::cj_string(change, "from") == Some("en") && present::cj_string(change, "lang") == Some("ja"), "same row and choice")
+      tickets.push(present::cj_string(change, "ticket").unwrap_or(""))
+      ww_must(tickets.length() <= 2, "stop after one confirmation")
+      if tickets.length() == 1 { "replacement" } else { "lost-again" }
+    }
+    answer(Ok(base_codec::json_obj([("id", base_codec::json_str("one")), ("lang", base_codec::json_str("en")), ("ticket", base_codec::json_str(next))])))
+  })
+  let _ = ww_ok(ww_now(core,
+    #|{"id":4,"call":"prefs.set","params":{"language":"ja"}}
+  ))
+  ww_must(tickets.join(",") == "first,replacement", "confirm once with the new ticket")
+}
+
+test "only a replaced push ticket lets the active language choice check again" {
+  for code in ["push_ticket_changed", "push_changed"] {
+    let core = ww_web_push([])
+    let seen : Array[String] = []
+    core.set_cloud_op_executor(fn(_, _, _, body, _, may, answer) {
+      let b = body.unwrap_or(base_codec::json_null())
+      ww_must(may() && j_str(b, "kind") == "language" && seen.length() < 4, "no new registration or second retry")
+      if base_codec::json_get(b, "id").is_none() {
+        let ticket = if seen.is_empty() { "first" } else { "fresh" }
+        seen.push("read")
+        answer(Ok(base_codec::json_obj([("id", base_codec::json_str("one")), ("lang", base_codec::json_str("en")), ("ticket", base_codec::json_str(ticket))])))
+      } else {
+        ww_must(j_str(b, "id") == "one" && j_str(b, "from") == "en" && j_str(b, "lang") == "ja", "same row and choice")
+        seen.push(j_str(b, "ticket"))
+        answer(Err(protocol::CoreError::{ code, message: code }))
+      }
+    })
+    let _ = ww_ok(ww_now(core,
+      #|{"id":4,"call":"prefs.set","params":{"language":"ja"}}
+    ))
+    let expected = if code == "push_changed" { "read,first" } else { "read,first,read,fresh" }
+    ww_must(seen.join(",") == expected, seen.join(","))
+  }
+}
+
+test "a language confirmation stops when a new registration for the same browser succeeds" {
+  let core = ww_web_push([])
+  let calls : Array[String] = []
+  let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  let row = fn(ticket : String) -> base_codec::Json {
+    base_codec::json_obj([("id", base_codec::json_str("one")), ("lang", base_codec::json_str("en")), ("ticket", base_codec::json_str(ticket))])
+  }
+  core.set_cloud_op_executor(fn(_, _, _, body, _, may, answer) {
+    let b = body.unwrap_or(base_codec::json_null())
+    ww_must(may(), "request is current")
+    calls.push(j_str(b, "kind"))
+    if j_str(b, "kind") == "web" {
+      ww_must(j_str(b, "lang") == "ja", "register in Japanese")
+      answer(Ok(base_codec::json_null()))
+    } else if base_codec::json_get(b, "id").is_none() {
+      answer(Ok(row("first")))
+    } else {
+      held.push(answer)
+    }
+  })
+  let _ = ww_ok(ww_now(core,
+    #|{"id":4,"call":"prefs.set","params":{"language":"ja"}}
+  ))
+  ww_must(held.length() == 1, "language update in flight")
+  ww_later(core,
+    #|{"id":5,"call":"push.register","params":{"kind":"web","endpoint":"https://example.invalid/push","keys":{"p256dh":"test","auth":"test"}}}
+  )
+  held[0](Ok(row("replacement")))
+  ww_must(calls.join(",") == "language,language,web", calls.join(","))
 }
