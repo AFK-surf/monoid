@@ -47,13 +47,23 @@ fn crash_wait_over(db : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlErr
   Ok(())
 }
 
+// Whether `turn` of `key`, cut off, is one of those, and whether its words may have reached nobody.
+fn crash_wait_of(db : sql_db::Db, key : String, turn : String) -> Option[Bool] {
+  if !(db.has_schema("table", "crash_waits") is Ok(true)) { return None }
+  match db.first("SELECT unread FROM crash_waits WHERE session=?1 AND turn=?2", [base_codec::json_str(key), base_codec::json_str(turn)]) { Ok(Some(r)) => Some(int_column(r, "unread") != 0L); _ => None }
+}
+
 // Those a process killed before it began them left, under way again as the first crash left them, before what was cut
-// off is looked at. One whose chat went on since, was archived or is another station's is let be.
+// off is looked at. One whose chat went on since, was archived or is another station's is let be; one that waits for room
+// on its account waits on, its chat told so (cap_restart.pion `cap_goes_on`).
 fn crash_waits_left(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "crash_waits")? { return Ok(()) }
   let rows = db.all("SELECT c.session,c.turn,c.unread FROM crash_waits c JOIN sessions s ON s.key=c.session WHERE s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=c.session) AND c.turn=(SELECT u.id FROM turns u WHERE u.session_key=c.session AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1)", [])?
   for r in rows { leave_to_next(db, text_column(r, "session"), text_column(r, "turn"), int_column(r, "unread") != 0L)? }
-  if db.first("SELECT 1 FROM crash_waits LIMIT 1", [])?.is_some() { let _ = db.run("DELETE FROM crash_waits", [])? }
+  for r in db.all("SELECT session,turn FROM crash_waits", [])? {
+    let key = text_column(r, "session")
+    if !cap_waits_for(db, key, text_column(r, "turn"))? { crash_wait_over(db, key)? }
+  }
   Ok(())
 }
 

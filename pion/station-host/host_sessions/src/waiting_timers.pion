@@ -429,17 +429,28 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 // resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, so its turn stays a
 // failed one: the station does no more by itself, and its notice offers 重试, which gives the message.
 fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+  let ended = db.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held { "failed" } else { "aborted" })], key)? > 0
   // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion)
   crash_wait_over(db, key)?
-  Ok(db.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held { "failed" } else { "aborted" })], key)? > 0)
+  Ok(ended)
 }
 
-fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false) -> Bool {
+// All `key` waits for let go of here, a restart's resume put off too. Whether there was any that the store does not say.
+fn waits_let_go(owner : TurnOwner, key : String) -> Bool {
   let kept = kept_wait_stands(owner, key)
   wait_let_go(owner, key)
-  let put_off = stop_put_off_resume(owner, key)
-  stop_wait_in_db(db, key, held~) is Ok(true) || kept || put_off
+  stop_put_off_resume(owner, key) || kept
 }
+
+// What `key` waits for stopped (`stop_wait_in_db`), and let go of here once that is written: one the store does not take is
+// said to who asked, all as it was, or the next process would go on with it. `anyway`: where nobody can ask again, it is
+// let go of here all the same. Whether there was any.
+fn stop_waits(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false, anyway~ : Bool = false) -> Result[Bool, (Int, String)] {
+  let ended = match stop_wait_in_db(db, key, held~) { Ok(any) => any; Err(_) if anyway => false; Err(e) => return Err((500, e.message)) }
+  Ok(waits_let_go(owner, key) || ended)
+}
+
+fn stop_waiting_session(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool = false) -> Bool { stop_waits(db, owner, key, held~, anyway=true) is Ok(true) }
 
 fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Array[String], home_ws : String, rig_only : Bool) -> Unit {
   if rig_only {
@@ -834,7 +845,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
     Ok(None) => { wait_let_go(owner, key); return }
     Err(_) => return
   }
-  if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) { return }
+  if can_give(db, owner, key) && cap_takes_place(db, key, Some(intent)) && !held_for_retry_wait(db, owner, key) { return }
   // (in no workspace of its chat now: nothing starts, unbound.pion)
   if !session_member(w, owner.data, optional(text_column(row, "ws"))) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" { let _ = owner.failover.cap_queue.remove(key) }

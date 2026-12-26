@@ -216,9 +216,12 @@ fn stop_session_at(
   let _ = owner.switching.remove(key)
   match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
   let _ = owner.afresh_pending.remove(key)
+  // (a turn under way stops whatever the store takes of what waited beside it, and a thread's `-stop` is asked but once. A
+  // start kept for its login or its folder has no turn yet: its chat stands by its wait still)
+  let anyway = upto is Some(_) || (owner.active.contains(key) && !owner.failover.login_holds.contains(key))
   match owner.active.get(key) {
     Some(run) => {
-      let _ = stop_waiting_session(db, owner, key)
+      let _ = stop_waits(db, owner, key, anyway~)?
       let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }
       clear_failed_input(owner, key)
       let _ = owner.nudging.remove(key)
@@ -250,7 +253,7 @@ fn stop_session_at(
       }
       let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
       let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
-      let stopped_wait = stop_waiting_session(db, owner, key)
+      let stopped_wait = stop_waits(db, owner, key, anyway~)?
       // (its wait let go: its devices told at once, as store.ts' stopWait tells it)
       if stopped_wait { told_session(owner, key) }
       let stopped_tools_retry = owner.failover.tools.cancel_retry(key)
@@ -795,9 +798,7 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   hold_now(db,owner,key)
   // (written first: one the store does not take is said, that retry still to come. What it held is left for a person's 重试)
   let held = owner.failed_input.contains(key) || owner.failover.held_said.contains(key)
-  let stopped = match stop_wait_in_db(db,key,held~) { Ok(b) => b; Err(e) => return Err((500,e.message)) }
-  wait_let_go(owner,key)
-  if stopped { told_session(owner,key) }
+  if stop_waits(db,owner,key,held~)? { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
   match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(e) => Err((500,e.message)); Ok(_) => Ok(()) }
 }

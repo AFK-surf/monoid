@@ -270,9 +270,11 @@ test "unread words: a turn cut off that waits at its account's cap is told so af
   for out in [true, false] {
     uw_going_on(w, "unread-capped-restart", out, fn(_, _, db, owner, _, next) {
       let _ = owner.active.remove("s1")
-      debug_assert(end_cut_off_in_db(db, "s1", next, 2600L, bind_notice=false) is Ok(true), "cut off")
+      debug_assert(end_cut_off_in_db(db, "s1", next, 2600L, bind_notice=false, goes_on=Some(out)) is Ok(true), "cut off, to go on by itself")
       let _ = uw_capped(db, owner, "session", 2700L)
+      // (the next process knows what the store says alone)
       let _ = owner.failover.cap_queue.remove("s1")
+      let _ = owner.failover.words_out.remove("s1")
       restore_cap_waits(db, owner, Map::new(), 200L)
       let words = match owner.failover.cap_queue.get("s1") { Some(info) => match info.queued_auto { Some(ResumeWake(_, said, _, _, _)) => said; _ => panic("nothing goes on") }; None => panic("not queued again") }
       debug_assert(words.contains(READ_CHAT_FIRST) == out, "goes on with: " + words)

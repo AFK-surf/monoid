@@ -255,7 +255,7 @@ fn adopt_cut_off_turns_with(
           _ => 0L
         }
         note_cut_off_unread(db, owner, key, turn)
-        match end_cut_off_in_db(db, key, turn, at, bind_notice=false, goes_on=if auto_resume_cut_off { None } else { Some(owner.failover.words_out.get(key) == Some(turn)) }, by_stop=by_stop && !auto_resume_cut_off) {
+        match end_cut_off_in_db(db, key, turn, at, bind_notice=false, goes_on=Some(owner.failover.words_out.get(key) == Some(turn)), by_stop=by_stop && !auto_resume_cut_off) {
           Ok(true) => {
             let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
             if owner.rooms.held(key) {

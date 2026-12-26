@@ -754,19 +754,20 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
   for key in order {
     let info = match queue.get(key) { Some(i) => i; None => continue }
     let transient = info.turn == "" && info.queued_auto.is_some()
-    // Validate pure automatic wakes lazily, once the preceding account has been tried.
-    let auto_only = info.queued_auto.is_some() && !live.contains(key)
-    if owner.active.contains(key) || owner.stopping.contains(key) || (!auto_only && !transient && !is_any_cap_paused_in_db(db, key)) {
+    let given = live.get(key)
+    // Validate automatic wakes lazily, once the preceding account has been tried.
+    let goes_on = if given is None || !cap_takes_place(db, key, info.queued_auto) { info.queued_auto } else { None }
+    if owner.active.contains(key) || owner.stopping.contains(key) || (goes_on is None && !transient && !is_any_cap_paused_in_db(db, key)) {
       if !owner.active.contains(key) { owner.release_slot(key) }
       owner.unclaim(key)
       let _ = queue.remove(key)
       continue
     }
-    if let Some(b) = live.get(key) {
+    if let Some(intent) = goes_on { out.push(AutoWork(key, intent)) } else if let Some(b) = given {
       if !keep_places { cap_place_taken(db, owner, key) }
       out.push(InputWork(b))
-      added.set(key, true)
-    } else if let Some(intent) = info.queued_auto { out.push(AutoWork(key, intent)) }
+    }
+    if given is Some(_) { added.set(key, true) }
   }
   for b in batches {
     if !added.contains(text_column(b.session, "key")) { out.push(InputWork(b)) }
