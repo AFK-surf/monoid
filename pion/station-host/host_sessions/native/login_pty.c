@@ -251,18 +251,16 @@ static void hs_maybe_escalate_cancel(HsLoginPty *h) {
   pthread_mutex_unlock(&h->mu);
 }
 
-/* Cancelled, and not killed yet: the command may be over on SIGTERM while what it started is not. Left unreaped until
-   then, its pid still names its process group, so that kill reaches them and nobody else's. */
-static int hs_cancel_unfinished(HsLoginPty *h) {
+/* Reaps the command if it ended: 1 (its `status` said), 0 still running, -1 gone with no status to be had.
+   `kill_first`: cancelled and not killed yet, it is left as it is (0). It may be over on SIGTERM while what it started
+   is not, and unreaped, its pid still names its process group, so that kill reaches them and nobody else's. Judged
+   under the lock it is reaped under: a cancel between the two would have its kill skipped. */
+static int hs_try_reap(HsLoginPty *h, int *status, int kill_first) {
   pthread_mutex_lock(&h->mu);
-  int r = h->cancel_requested && !h->sigkill_sent;
-  pthread_mutex_unlock(&h->mu);
-  return r;
-}
-
-/* Reaps the command if it ended: 1 (its `status` said), 0 still running, -1 gone with no status to be had. */
-static int hs_try_reap(HsLoginPty *h, int *status) {
-  pthread_mutex_lock(&h->mu);
+  if (kill_first && h->cancel_requested && !h->sigkill_sent) {
+    pthread_mutex_unlock(&h->mu);
+    return 0;
+  }
   pid_t r;
   do { r = waitpid(h->pid, status, WNOHANG); } while (r < 0 && errno == EINTR);
   if (r != 0) h->reaped = 1;
@@ -296,7 +294,7 @@ static void *hs_pty_reader(void *arg) {
 
     if (closed || fd < 0) break;
     hs_maybe_escalate_cancel(h);
-    if (ended == 0 && !hs_cancel_unfinished(h) && (ended = hs_try_reap(h, &status)) != 0) ended_ms = hs_mono_ms();
+    if (ended == 0 && (ended = hs_try_reap(h, &status, 1)) != 0) ended_ms = hs_mono_ms();
     int past_exit = ended != 0 && hs_mono_ms() - ended_ms >= HS_PTY_AFTER_EXIT_MS;
 
     /* In-flight backpressure: pause POLLIN while >= 256 KiB is unconsumed, resume as soon as actor acks. */
@@ -389,7 +387,7 @@ static void *hs_pty_reader(void *arg) {
 
   /* Non-blocking waitpid loop so cancel SIGKILL escalation still fires even after PTY EOF. */
   while (ended == 0) {
-    ended = hs_try_reap(h, &status);
+    ended = hs_try_reap(h, &status, 0);
     if (ended != 0) break;
     hs_maybe_escalate_cancel(h);
     struct pollfd wpfd;
