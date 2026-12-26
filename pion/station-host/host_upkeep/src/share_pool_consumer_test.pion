@@ -267,7 +267,7 @@ test "pool consumer: share.list adopts listed shares, drops unlisted, backs off 
   let cop_reply : Channel[Result[CopilotLease, String]] = Channel::new(1)
   sharing.borrow_copilot_lease(None, "pool-sh-bbbbbbbbbbbb", "", cop_reply)
   let mut cp_tok = 0L
-  for k in sharing.asks.keys() { match sharing.asks[k] { CopilotLeaseAsked(id, _, _, _) if id == "sh-bbbbbbbbbbbb" => cp_tok = k; _ => () } }
+  for k in sharing.asks.keys() { match sharing.asks[k] { CopilotLeaseAsked(id, _, _, _, _) if id == "sh-bbbbbbbbbbbb" => cp_tok = k; _ => () } }
   debug_assert(cp_tok > 0L, "CopilotLeaseAsked emitted")
   // Revoke while in flight
   debug_assert(sharing.pool_gone(None, SPC_HOST_A, "sh-bbbbbbbbbbbb", "cust-ws").is_ok(), "revoked while copilot lease in flight")

@@ -155,7 +155,7 @@ enum Asked {
   MovedTold(String,String)
   // A copy's check and allowance asked of its host (`share.status`): (host, reply).
   Status(String,Channel[Result[String,String]])
-  CopilotLeaseAsked(String,String,Int,Channel[Result[CopilotLease,String]])
+  CopilotLeaseAsked(String,String,Int,Int64,Channel[Result[CopilotLease,String]])
   CopilotInvalidated
   SlotPushed(String,String)
   SlotClaimed(Int64)
@@ -488,7 +488,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       TakeAsked(m) => { let _ = m.reply.send(Err("station stopping")); for req in m.said { req.answer(Err("station stopping")) } }
       TakePolicyDescribed(_,_,_,reply,_) => { let _ = reply.send(Err("station stopping")) }
       Status(_,reply) => { let _ = reply.send(Err("station stopping")) }
-      CopilotLeaseAsked(_,_,_,reply) => { let _ = reply.send(Err("station stopping")) }
+      CopilotLeaseAsked(_,_,_,_,reply) => { let _ = reply.send(Err("station stopping")) }
       SlotClaimed(tok) => match self.slots.pending_claims.get(tok) { Some(p) if !p.replied => { let _ = p.reply.send(Err("station stopping")) }; _ => () }
       _ => ()
     }
@@ -950,7 +950,7 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       return
     }
     Status(host,reply) => { if !already_reached && direct_peer_replied(result, refused) { let _ = self.note_host_reply_seq(host, result, false, refused, reach_seq) }; status_told(reply,result); return }
-    CopilotLeaseAsked(share_id,host,pgen,reply) => { if !already_reached && direct_peer_replied(result, refused) { let _ = self.note_host_reply_seq(host, result, false, refused, reach_seq) }; self.copilot_lease_answered(w,share_id,pgen,result,unreached,reply); return }
+    CopilotLeaseAsked(share_id,host,pgen,lease_gen,reply) => { if !already_reached && direct_peer_replied(result, refused) { let _ = self.note_host_reply_seq(host, result, false, refused, reach_seq) }; self.copilot_lease_answered(w,share_id,pgen,lease_gen,result,unreached,reply); return }
     CopilotInvalidated => return
     SlotReleased => return
     SlotPushed(tkey,sig) => {
