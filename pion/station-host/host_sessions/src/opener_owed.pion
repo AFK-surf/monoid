@@ -259,6 +259,11 @@ fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn
   Ok(())
 }
 
+// Whether leader `parent` here is owed anything still.
+fn leader_owed(db : sql_db::Db, parent : String) -> Bool {
+  db.first("SELECT 1 FROM opened_chats WHERE parent_station='' AND parent=?1 AND owed IS NOT NULL LIMIT 1",[base_codec::json_str(parent)]) is Ok(Some(_))
+}
+
 fn owed_read_by(w : Option[World], db : sql_db::Db, owner : TurnOwner, parent : String, turn : String, gone~ : Bool = false) -> Unit {
   match owed_turn_over(db,owner.notices,parent,turn,gone~) {
     Err(e) => match w { Some(w) => io_eprintln(w,"what " + parent + " was told of the chats it leads is not struck off: " + e.message); None => () }
