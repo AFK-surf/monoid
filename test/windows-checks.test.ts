@@ -53,7 +53,7 @@ test("a timed out child has ended before the worker returns", unix, async t => {
 test("each native download, compiler and executable must succeed", unix, async t => {
   const { logs, run } = fixture(t);
   const native = checks.filter(([, script]) => script.startsWith("cc=gcc"));
-  assert.equal(native.length, 4);
+  assert.equal(native.length, 5);
   for (const [name, script] of native) {
     for (const fail of ["none", "compile", "run", ...(name === "Agent tree" ? ["pion_ioerr.h", "proc_win.c"] : [])]) {
       logs.length = 0;
@@ -84,4 +84,12 @@ exit ${program}`], { env: { ...process.env, RUNNER_TEMP: root }, encoding: "utf8
     assert.equal(r.status, lifecycle || terminal ? 1 : program, r.stderr);
     assert.equal(r.stdout, "lifecycle\nterminal scripts/native.ts file mesh win32-arm64\n");
   }
+});
+
+test("the C tests are in what the Windows job checks out", () => {
+  const paths = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8")
+    .match(/&pipeline-ui-windows-paths \|\n((?: +\S+\n)+)/)![1]!.trim().split(/\s+/);
+  const files = checks.flatMap(([, script]) => script.match(/pion\/station-host\/\S+\.c\b/g) ?? []);
+  assert.ok(files.length > 3);
+  for (const file of files) assert.ok(paths.some(dir => file.startsWith(dir + "/")), `${file} is not checked out`);
 });
