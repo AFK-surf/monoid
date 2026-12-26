@@ -175,7 +175,7 @@ test "borrow retry: new input and waiting wake both defer a refused pinned loan"
       jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(1,50,'s')", [])
     } else {
       jno_must_run(db, "UPDATE turns SET declared='waiting', wait_seconds=30 WHERE id='t'", [])
-      keep_auto(owner, "s", "copy", WaitingWake(ma_row(db, "SELECT * FROM turns WHERE id='t'"), 30L))
+      keep_auto(db, owner, "s", "copy", WaitingWake(ma_row(db, "SELECT * FROM turns WHERE id='t'"), 30L))
     }
     let cache = lend_key("copy", "ws1")
     owner.borrow.lent.set(cache, Err(br_outage()))
@@ -404,7 +404,7 @@ test "borrow retry: a full account keeps restart FIFO ahead of a fresh loan" (w 
     let queue = owner.failover.cap_queue
     for key in ["s1", "s2"] {
       owner.borrow.slot_capped.set(key, SlotDenial::{ profile: BPR_PROFILE, at: clock.now_wall(), answer: base_codec::json_null() })
-      keep_auto(owner, key, BPR_PROFILE, ResumeWake(1L, station_drivers::RESUME_AFTER_RESTART, true, None, "t-" + key))
+      keep_auto(db, owner, key, BPR_PROFILE, ResumeWake(1L, station_drivers::RESUME_AFTER_RESTART, true, None, "t-" + key))
     }
     owner.borrow.lent.set(bpr_loan(), Err(br_outage()))
     owner.borrow.lent_at.set(bpr_loan(), 1L)

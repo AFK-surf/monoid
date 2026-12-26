@@ -375,7 +375,6 @@ fn auto_resume_turn_with(
   }
   // (switched to it since: it does not go on by itself)
   if text_column(srow, "runtime") == "mar" {
-    let _ = crash_wait_over(db, key)
     manual_resume_notice(w_opt, db, owner, key, turn, at)
     return
   }
@@ -414,8 +413,12 @@ fn auto_resume_turn_with(
   if !ok { manual_resume_notice(w_opt, db, owner, key, turn, at) }
 }
 
+// Turn `turn` of `key`, cut off, left to a person: their chat told so, and nothing of it to go on by itself any more, here
+// or in the next process (let go of first: one killed in between leaves it to them all the same).
 fn manual_resume_notice(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at : Int64) -> Unit {
   if turn != "" {
+    let _ = crash_wait_over(db, key)
+    let _ = cap_pauses_over(db, key, turn)
     let (said, code) = cut_off_notice(failover_words_for(w_opt, owner.data))
     let _ = turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt)
     match owner.opener {

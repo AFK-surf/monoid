@@ -1199,7 +1199,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     if !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, owner.wall_ms(w), intent) { return Ok(ResumeTurnOutcome::Waiting) }
     let profile = text_column(srow, "profile")
     if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(srow, "ws"), model=text_column(srow, "model")) {
-      keep_auto(owner, key, profile, intent)
+      keep_auto(db, owner, key, profile, intent)
       return Ok(ResumeTurnOutcome::Waiting)
     }
   }
@@ -1303,7 +1303,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
         }
         let profile = text_column(active_srow, "profile")
         if owner.borrow.waits_slot(w, owner, key, profile, pinned_now || cap_admitted(db, key) == profile, ws=text_column(active_srow, "ws"), model=text_column(active_srow, "model")) {
-          keep_auto(owner, key, profile, intent)
+          keep_auto(db, owner, key, profile, intent)
           return Ok(ResumeTurnOutcome::Waiting)
         }
         let (_, _, plan_row2) = turn_afresh_plan(db, owner, active_srow, key, false)

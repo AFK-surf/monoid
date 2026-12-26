@@ -27,7 +27,7 @@ let CAP_CONTEXT_SQL : String =
 "AND (s.cwd<>'' OR r.id IS NULL OR (r.profile IS NULL AND NOT EXISTS (" +
 "SELECT 1 FROM runtime_sessions prior WHERE prior.session_key=s.key AND prior.id<>r.id)) " +
 "OR EXISTS (SELECT 1 FROM turns t WHERE t.session_key=s.key " +
-"AND t.ended_at>=COALESCE(r.at,0) AND t.detail IS NOT 'other: session_cap' " +
+"AND t.ended_at>=COALESCE(r.at,0) AND COALESCE(t.detail,'') NOT IN " + CAP_PAUSE_DETAILS + " " +
 "AND (t.profile=?2 OR (t.profile IS NULL AND r.profile=?2 AND t.outcome='completed'))))"
 
 fn cap_has_context_checked(db : sql_db::Db, row : Map[String, base_codec::Json], key : String, profile : String) -> Result[Bool, String] {
@@ -48,7 +48,7 @@ fn cap_has_context(db : sql_db::Db, row : Map[String, base_codec::Json], key : S
 }
 
 fn cap_first_turn(db : sql_db::Db, key : String) -> Bool {
-  match db.first("SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND COALESCE(detail,'')!='other: session_cap' LIMIT 1", [base_codec::json_str(key)]) {
+  match db.first("SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " LIMIT 1", [base_codec::json_str(key)]) {
     Ok(None) => true
     _ => false
   }

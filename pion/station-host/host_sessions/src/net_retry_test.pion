@@ -263,7 +263,7 @@ test "net retry: a person's 重试 on a turn that waits is held by no circuit; a
     owner.borrow.slot_asking.set("s1", (BPR_PROFILE, host_runtime::WaitChan::new(1)))
     let _ = owner.waiting.remove("s1")
     let last = ma_row(db, "SELECT * FROM turns WHERE id='t-s1'")
-    keep_auto(owner, "s1", BPR_PROFILE, WaitingWake(last, 600L))
+    keep_auto(db, owner, "s1", BPR_PROFILE, WaitingWake(last, 600L))
     for _ in 0..<BREAKER_RULE.failures { owner.failover.breaker.on_failure(BPR_PROFILE, owner.wall_ms(w)) }
     match retry_failed(w, s, engine, db, owner, "s1", bpr_body(1L)) { Ok(_) => (); Err((code, why)) => panic("refused: " + code.to_string() + " " + why) }
     fire_due_waiting(w, s, engine, db, owner, owner.mono_ms())

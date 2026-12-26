@@ -837,9 +837,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
   if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) { return }
   // (in no workspace of its chat now: nothing starts, unbound.pion)
   if !session_member(w, owner.data, optional(text_column(row, "ws"))) { return }
-  if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
-    let _ = owner.failover.cap_queue.remove(key)
-  }
+  if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" { let _ = owner.failover.cap_queue.remove(key) }
   match intent {
     WaitingWake(last, secs) => {
       let _ = owner.waiting.remove(key)
@@ -847,7 +845,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
       // A grant may still have to wait for a login or for usage to settle.
       // The latest turn in SQLite is now the cap notice, so keep the original wake.
       if deferred && owner.waiting.contains(key) && !owner.failover.cap_queue.is_queued(key) {
-        keep_auto(owner, key, text_column(row, "profile"), intent)
+        keep_auto(db, owner, key, text_column(row, "profile"), intent)
       }
     }
     ResumeWake(tid, _, _, _, restart) if restart != "" => {
@@ -864,6 +862,8 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
     ResumeWake(tid, words, strict, pending, _) => {
       match resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=strict, pending~) {
         Err((_, err)) => io_eprintln(w, err)
+        // (told why it cannot go on: a person's from here on, not queued again for it)
+        Ok(ResumeTurnOutcome::TerminalNotice) => { let _ = cap_goes_on_over(db, key) }
         Ok(_) => ()
       }
       // (a turn that waits, queued as its settings changed: `after_session_configured`)

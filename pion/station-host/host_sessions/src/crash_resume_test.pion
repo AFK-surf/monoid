@@ -17,13 +17,14 @@ fn cr_must(cond : Bool, what : String) -> Unit {
 }
 
 // A store with `s-once` cut off in a turn a person's message began, `s-loop` cut off in the resume of a turn cut off
-// before, `s-later` cut off in a turn begun after one it took up went on well, `s-new` cut off in a turn a new message
+// before (`s-loop-cap`, `s-loop-rate` and `s-loop-uncounted` too, each after a wait at its account's cap between the
+// two), `s-later` cut off in a turn begun after one it took up went on well, `s-new` cut off in a turn a new message
 // began after a person let one cut off be, `s-done` in a turn that said all_done, `s-asks` in one asking a person (`s-asks-bare`
 // about no post), `s-wait` in one that said it waits about a progress post (`s-wait-bare` about none), and `s-ended`
 // marked running though its latest turn ended.
 fn cr_store(dir : String) -> sql_db::Db {
   let db = hr_open_db(dir)
-  let keys = ["s-once", "s-loop", "s-later", "s-new", "s-done", "s-asks", "s-ended", "s-wait", "s-wait-bare", "s-asks-bare"]
+  let keys = ["s-once", "s-loop", "s-later", "s-new", "s-done", "s-asks", "s-ended", "s-wait", "s-wait-bare", "s-asks-bare", "s-loop-cap", "s-loop-rate", "s-loop-uncounted"]
   for i in 0..<keys.length() {
     let n = (i + 1).to_string()
     cr_must(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(" + n + ",'chat','CHAT','" + n + "',1000)").is_ok(), "thread " + n)
@@ -39,6 +40,14 @@ fn cr_store(dir : String) -> sql_db::Db {
     "loop cut off",
   )
   cr_must(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('loop-2','s-loop',2,'resume',1100)").is_ok(), "loop resumed")
+  for of in [("s-loop-cap", "11", "other: session_cap"), ("s-loop-rate", "12", RATE_CAP_DETAIL), ("s-loop-uncounted", "13", RATE_CAP_UNAVAILABLE_DETAIL)] {
+    let (key, thread, detail) = of
+    let turn = fn(n : String) -> String { "('" + key + "-" + n + "','" + key + "'," + thread + "," }
+    cr_must(
+      db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail) VALUES" + turn("1") + "'message',900,1000,'aborted','other: cut off by restart')," + turn("2") + "'input',1050,1050,'failed','" + detail + "')," + turn("3") + "'resume',1100,NULL,NULL,NULL)").is_ok(),
+      key,
+    )
+  }
   cr_must(
     db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail) VALUES('later-1','s-later',3,'message',800,900,'aborted','other: cut off by restart'),('later-2','s-later',3,'resume',900,950,'completed',NULL)").is_ok(),
     "later before",
@@ -66,7 +75,9 @@ fn cr_store(dir : String) -> sql_db::Db {
 }
 
 fn cr_adopt(w : World, dir : String, db : sql_db::Db, crash_resume : Bool) -> (Array[String], Array[String], TurnOwner) {
-  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  // (room for what every session of these stores would tell: nobody reads it, so with less one session too many taken
+  // up would wait here for ever and the test say nothing)
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
   let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
   let engine = r2_test_engine(dir, admin)
   let owner = wt_test_owner(dir)
@@ -96,7 +107,7 @@ test "crash resume: set, a turn a crash cut off is taken up once; one cut off as
   let db = cr_store(dir)
   let (resumed, manual, owner) = cr_adopt(w, dir, db, true)
   cr_must(resumed == ["s-later", "s-new", "s-once", "s-wait", "s-wait-bare"], "taken up: " + resumed.join(","))
-  cr_must(manual == ["s-asks", "s-asks-bare", "s-done", "s-loop"], "left for a person: " + manual.join(","))
+  cr_must(manual == ["s-asks", "s-asks-bare", "s-done", "s-loop", "s-loop-cap", "s-loop-rate", "s-loop-uncounted"], "left for a person: " + manual.join(","))
   // (marked running with no turn under way: let go of, nothing begun)
   cr_must(!owner.active.contains("s-ended"), "s-ended not begun")
   match db.first("SELECT running FROM sessions WHERE key='s-ended'", []) {
@@ -118,7 +129,7 @@ test "crash resume: not set, every turn a crash cut off is left for a person" (w
   let db = cr_store(dir)
   let (resumed, manual, _) = cr_adopt(w, dir, db, false)
   cr_must(resumed.length() == 0, "none taken up: " + resumed.join(","))
-  cr_must(manual == ["s-asks", "s-asks-bare", "s-done", "s-later", "s-loop", "s-new", "s-once", "s-wait", "s-wait-bare"], "all left for a person: " + manual.join(","))
+  cr_must(manual == ["s-asks", "s-asks-bare", "s-done", "s-later", "s-loop", "s-loop-cap", "s-loop-rate", "s-loop-uncounted", "s-new", "s-once", "s-wait", "s-wait-bare"], "all left for a person: " + manual.join(","))
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

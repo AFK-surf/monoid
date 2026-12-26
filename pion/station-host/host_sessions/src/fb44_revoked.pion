@@ -592,7 +592,7 @@ fn handle_open_failure_failover_outcome(
           settle_waiting_turn(db, owner, key, turn, "aborted", "queued: account at session cap", now_ms)
           remember_cap_group(owner, updated, key)
           if pending.is_none() && tid_live > 0L {
-            keep_auto(owner, key, text_column(updated, "profile"), ResumeWake(tid_live, station_drivers::GO_ON_AFTER_FAILOVER, false, None, ""))
+            keep_auto(db, owner, key, text_column(updated, "profile"), ResumeWake(tid_live, station_drivers::GO_ON_AFTER_FAILOVER, false, None, ""))
           }
           OpenFailoverOutcome::DeferredWithoutPrompt
         }

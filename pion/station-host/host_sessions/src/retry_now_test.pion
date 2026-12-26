@@ -107,7 +107,7 @@ fn rn_fill(owner : TurnOwner) -> Running {
 fn rn_placed(db : sql_db::Db, owner : TurnOwner) -> Unit {
   let _ = owner.waiting.remove("s1")
   owner.borrow.slot_asking.set("s1", (BPR_PROFILE, host_runtime::WaitChan::new(1)))
-  keep_auto(owner, "s1", BPR_PROFILE, WaitingWake(ma_row(db, "SELECT * FROM turns WHERE id='t-s1'"), 30L))
+  keep_auto(db, owner, "s1", BPR_PROFILE, WaitingWake(ma_row(db, "SELECT * FROM turns WHERE id='t-s1'"), 30L))
 }
 
 // Whether s1 has, or asks for, a place with its account's lender.

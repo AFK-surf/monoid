@@ -585,7 +585,7 @@ test "delete_tree: a chat the store does not delete waits on, one deleted leaves
   for key in ["root", "kept", "gone"] {
     let _ = dt_insert_session(db, dir, key, ws=Some("ws-home"))
     if key != "root" { dt_link_opened(db, "root", key) }
-    srt_waits(owner, key)
+    srt_waits(db, owner, key)
   }
   let cascade = fn(subs : String, stays : String) -> String {
     jno_must_run(db, "CREATE TRIGGER dt_full BEFORE DELETE ON sessions WHEN OLD.key='" + stays + "' BEGIN SELECT RAISE(ABORT,'disk full'); END", [])

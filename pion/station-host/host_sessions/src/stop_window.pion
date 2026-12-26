@@ -122,6 +122,8 @@ fn leave_restart_to_next(db : sql_db::Db, owner : TurnOwner, key : String, turn 
     Ok(None) => return
     _ => ()
   }
+  // (it waited for room on its account first, and its chat was told so: taken up by that, `restore_cap_waits`)
+  if is_any_cap_paused_in_db(db, key) && before_pause(db, key) is Ok(Some(r)) && text_column(r, "id") == turn { return }
   // (the next process takes up a chat's latest turn alone: `turn_left_under_way`)
   let latest = match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1", k) { Ok(Some(r)) => text_column(r, "id") == turn; _ => false }
   if latest && leave_to_next(db, key, turn, owner.failover.words_out.get(key) == Some(turn)).is_ok() && turn_left_under_way(db, key, None) == Some(turn) { return }

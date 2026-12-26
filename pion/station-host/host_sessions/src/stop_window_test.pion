@@ -522,7 +522,7 @@ fn sw_resume_waits(rig : StopWindowRig, how : String, key : String, unread : Boo
           fn(_row : Map[String, base_codec::Json], _words : String, _pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { panic("not begun") }, 2000L)
         "loan" => owner.retries.borrow_queue_set(BorrowQueueKind::AutoResume, key, BorrowRetry::{ key, host: "h", cache: "c", turn, tid, due_mono_ms: 9000L, scheduled_at: 0L })
         "workspace" => owner.failover.unbound_resumes.set(key, (turn, tid))
-        "place" => keep_auto(owner, key, "cc", ResumeWake(tid, cut_off_words(rig.db, owner, key), true, None, turn))
+        "place" => keep_auto(rig.db, owner, key, "cc", ResumeWake(tid, cut_off_words(rig.db, owner, key), true, None, turn))
         _ => panic("its room is in use: " + key)
       }
     },
@@ -552,6 +552,35 @@ test "stop window: a restart's resume still waiting as the station stops is the 
     let words = said.get(key).unwrap_or("")
     debug_assert(words.contains("The station restarted") && words.contains(READ_CHAT_FIRST) == key.ends_with("-unread"), key + ": " + words)
   }
+  rig.close()
+}
+
+test "stop window: a restart's resume that waited at its account's cap first, then for its room or login, keeps its place there for the next process" (w : World) {
+  station_sys::set_world(w)
+  let details = ["other: session_cap", RATE_CAP_DETAIL, RATE_CAP_UNAVAILABLE_DETAIL]
+  let ways = ["room", "login", "loan", "workspace", "held"]
+  let keys : Array[String] = []
+  for how in ways { for i in 0..<details.length() { keys.push(how + "-" + i.to_string()) } }
+  let rig = sw_rig(w, "stop-window-waits-told", keys)
+  for i in 0..<keys.length() {
+    let key = keys[i]
+    rig.owner.active_drop(key)
+    debug_assert(end_cut_off_in_db(rig.db, key, "t-" + key, 1500L, bind_notice=false) is Ok(true) && rig.db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "cut off")
+    sw_resume_waits(rig, ways[i / details.length()], key, false)
+    let pause = "INSERT INTO turns(id,session_key,thread,kind,profile,started_at,ended_at,outcome,detail) VALUES('" + (if i % details.length() == 0 { "cap:" } else { "rcap:" }) + key + ":2100','" + key + "'," + (i + 1).to_string() + ",'input','cc',2100,2100,'failed','" + details[i % details.length()] + "')"
+    debug_assert(rig.db.exec(pause).is_ok(), "told that it waits for room")
+  }
+  host_runtime::cancel(rig.leaving)
+  let _ = rig.settles()
+  let next = wt_test_owner(rig.dir)
+  restore_waiting_timers(rig.db, next, Map::new(), 4000L, 4000L)
+  for key in keys {
+    sw_must(rig.told(key), "aborted", key + " told nothing more")
+    debug_assert(!rig.owner.interrupted.contains(key), key + ": no person is asked")
+    let goes_on = match next.failover.cap_queue.get(key) { Some(info) => info.queued_auto is Some(ResumeWake(_, words, true, None, turn)) && turn == "t-" + key && words.contains("The station restarted"); None => false }
+    debug_assert(goes_on, key + ": goes on from its place")
+  }
+  debug_assert(rig.next_goes_on(4000L).length() == 0, "by that alone")
   rig.close()
 }
 

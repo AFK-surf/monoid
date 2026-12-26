@@ -187,7 +187,7 @@ test "borrowed compaction and resume: kept while lent, done as the loan comes" (
     debug_assert(owner.borrow.slot_asking.contains("s2") && owner.failover.cap_queue.is_queued("s2") && !owner.active.contains("s2"), "resume waits for a slot before the loan")
     let (queued, _) = owner.failover.cap_queue.counts()
     debug_assert(queued == 0, "pending grant is already counted as active")
-    keep_auto(owner, "later", BPR_PROFILE, ResumeWake(3L, "next", false, None, ""))
+    keep_auto(db, owner, "later", BPR_PROFILE, ResumeWake(3L, "next", false, None, ""))
     owner.borrow.slot_asking.set("later", (BPR_PROFILE, host_runtime::WaitChan::new(1)))
     debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "still waiting")
     debug_assert(owner.failover.cap_queue.order[0] == "s2", "pending grant stays first")
