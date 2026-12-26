@@ -67,15 +67,57 @@ fn pv_ask(v : PluginView, e : proto::Effect, k : (proto::AsyncResult) -> Unit) -
     proto::Effect::UiSignin(id, key, "begin") => pv_signin_begin(v, src, id, key, k)
     proto::Effect::UiSignin(id, key, action) => {
       let name = if action == "out" { "plugin.view.signin.out" } else { "plugin.view.signin.status" }
+      // (a sign-out is every window's: heard still where the one that asked it closed meanwhile)
+      let was = settings::answer_process.v
+      settings::answer_process.v = action == "out"
       (src.call)(name, pv_params(v, [("key", codec::Json::String(key))]), fn(r) {
+        if action == "out" && r is Ok(j) && !settings::flag(Some(j), "signedIn") {
+          plugin_views_signed_out(v)
+        }
         k(match r {
           Ok(j) => pv_signed(id, settings::flag(Some(j), "signedIn"), true)
           Err(e) if settings::text(Some(e), "code") == "unsupported" => pv_signed(id, false, false)
           Err(e) => pv_failed(id, e, "signin_unavailable")
         })
       })
+      settings::answer_process.v = was
     }
     _ => k(proto::AsyncResult::Failed(proto::effect_id(e), "unsupported", "not a view's"))
+  }
+}
+
+///|
+/// The workspace the core keeps `v`'s sign-ins under: its own, or for a plugin the app carries the one name they have in
+/// every workspace.
+fn pv_signin_ws(v : PluginView) -> String {
+  if v.station == speech_builtin_station { speech_builtin_station } else { v.ws }
+}
+
+///|
+/// The person signed out in `from`: every other view of that sign-in (its plugin's other windows, and of one the app
+/// carries its other workspaces) forgets what it read with it, and what is on its way to it reaches nothing. One no page
+/// shows is let go of. One shown stays, or its page would hold a view of nothing: it opens anew, finding out itself that
+/// nobody is signed in (one whose module is not here yet opens as it comes).
+fn plugin_views_signed_out(from : PluginView) -> Unit {
+  let other = fn(v : PluginView) {
+    !physical_equal(v, from) && v.owner == from.owner && v.plugin == from.plugin && pv_signin_ws(v) == pv_signin_ws(from)
+  }
+  plugin_views_let_go(fn(v) { other(v) && v.mounts <= 0 }, "", plugin_view_forget)
+  for v in collections::arr_filter(plugin_views, other) {
+    pv_cut(v)
+    plugin_view_drop(v)
+    v.embed.set(PluginViewEmbed::None)
+    plugin_view_forget(v)
+    if v.bytes is Some(_) {
+      // (what it asks is answered in its own window, which is its shell's: one asked in the window that signed out would
+      // go unheard as that closes)
+      let anew = fn() { in_shell(v.shell, fn() { pv_run(v, proto::OP_UI_INIT, pv_init_fields(v), 0) |> ignore }) }
+      if v.shell != ui::current_window_id() && ui::window_tree_of(v.shell) is Some(_) {
+        ui::as_window(v.shell, anew)
+      } else {
+        anew()
+      }
+    }
   }
 }
 

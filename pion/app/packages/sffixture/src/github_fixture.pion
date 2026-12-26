@@ -57,7 +57,7 @@ fn fix_github_signin(name : String, done : (Result[codec::Json, codec::Json]) ->
       done(if how == "web" { Err(fix_github_refused("unsupported")) } else { Ok(fix_github_said(!["out", "expired", "refused"].contains(how))) })
     }
     "plugin.view.signin.begin" =>
-    done(Ok(settings::obj([("flow", settings::str("flow-1")), ("userCode", settings::str("WDJB-MJHT")), ("verificationUri", settings::str("https://github.com/login/device")), ("site", settings::str("github.com")), ("expiresAt", fix_num(1798194060))])))
+    done(Ok(settings::obj([("flow", settings::str("flow-github")), ("userCode", settings::str("WDJB-MJHT")), ("verificationUri", settings::str("https://github.com/login/device")), ("site", settings::str("github.com")), ("expiresAt", fix_num(1798194060))])))
     "plugin.view.signin.wait" =>
     fix_github_later(2600.0, fn() {
       done(match how {

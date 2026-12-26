@@ -1,0 +1,131 @@
+import "codec"
+import "collections"
+import "settings"
+import "sfapp"
+import "sfbase"
+import "sffixture"
+import "sfpages"
+import "signals"
+import "ui"
+
+// The plugins with a page the app carries built in (sfpages' plugin_builtin_view.pion: GitHub PR): a row of 内置插件 on
+// 设置 › 插件 while the workspace's plugins are on, opened as an installed one's page is, no station of it asked; and
+// what its link says in a browser, which has none.
+
+fn pbv_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn pbv_app(mode : String, src : sfbase::Source, platform : Int) -> ui::Tester {
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=platform, env=[("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_builtin_view_test.pion:1@stillfail")
+  t.draw()
+  sfapp::open_fixture_over(mode, src)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+fn pbv_said(t : ui::Tester) -> String {
+  collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ")
+}
+
+test "plugins built in with a page: a row while the workspace's plugins are on, its page run with no station asked" {
+  let asked : Array[(String, codec::Json)] = []
+  let base = sffixture::fixture("settings-plugins")
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, reply) {
+    if name.starts_with("plugin.") {
+      asked.push((name, params))
+    }
+    (base.call)(name, params, reply)
+  }, read_bytes: fn(name, params, reply) {
+    if name.starts_with("plugin.") {
+      asked.push((name, params))
+    }
+    (base.read_bytes)(name, params, reply)
+  } }
+  let t = pbv_app("settings-plugins", src, 2)
+  pbv_must(t.find("GitHub PR") is Some(_) && t.find("登录自己的 GitHub，看最近的 PR、改动和检查") is Some(_), "its row: " + pbv_said(t))
+  pbv_must(t.audit() == [], "the page's audit: " + pbv_said(t))
+  t.tap_text("GitHub PR")
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let said = pbv_said(t)
+  pbv_must(sfbase::app.nav.top() == sfbase::Page::Setting(settings::Route::WorkspacePluginView("builtin#monoid.github-pr", "pulls")), "opened: " + said)
+  pbv_must(sfpages::settings_row_of(.WorkspacePluginView("builtin#monoid.github-pr", "pulls")) == settings::Route::Plugins && sfpages::settings_row_of(.WorkspacePluginLayer("st1#monoid.github-pr", "pulls")) == settings::Route::WsPlugins, "the row lit beside it: the list it was opened from")
+  pbv_must(collections::arr_iter(asked).any(fn(c) { c.0 == "plugin.module" }) && collections::arr_iter(asked).any(fn(c) { c.0 == "plugin.view.http" }), "its module and its reads: " + said)
+  for c in asked {
+    pbv_must(settings::text(Some(c.1), "station") == "builtin", "no station named: " + c.0)
+  }
+  pbv_must(!said.contains("插件报错") && t.audit() == [], "drawn: " + said)
+}
+
+test "plugins built in with a page: no row while the workspace's plugins are off, nor in a browser, whose link says so" {
+  let off = pbv_app("settings-plugins-off", sffixture::fixture("settings-plugins-off"), 2)
+  pbv_must(off.find("Bitwarden") is Some(_) && off.find("GitHub PR") is Option::None, "off: " + pbv_said(off))
+  let web = pbv_app("settings-plugins", sffixture::fixture("settings-plugins"), 4)
+  pbv_must(web.find("GitHub PR") is Option::None, "a browser: " + pbv_said(web))
+  sfbase::open_page(.Setting(.WorkspacePluginView("builtin#monoid.github-pr", "pulls")))
+  web.run_for(ui::move_most_ms)
+  pbv_must(web.find("浏览器里没有内置插件。团队装的插件在 Workspace 这边的「插件」里。") is Some(_) && web.audit() == [], "its link: " + pbv_said(web))
+}
+
+test "plugins built in with a page: signed out in one window that closes at once, another still says to sign in" {
+  let signed = signals::ref_new(true)
+  let waits : Array[() -> Unit] = []
+  let base = sffixture::fixture("settings-plugins")
+  let on = fn(b : Bool) { settings::obj([("signedIn", if b { codec::Json::True } else { codec::Json::False }), ("kept", settings::str(""))]) }
+  // (each answer in the window that asked, as the app's own source has them)
+  // (and ws2 has ws1's plugins)
+  let src = sfbase::shell_answers(sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    if name != "plugins" && name != "plugin" { return (base.topic_read)(name, params) }
+    let p = params.copy()
+    p.set("workspace", codec::Json::String("ws1"))
+    (base.topic_read)(name, p)
+  }, call: fn(name, params, reply) {
+    match name {
+      "plugin.view.signin.status" => if signed.v { reply(Ok(on(true))) } else { waits.push(fn() { reply(Ok(on(false))) }) }
+      "plugin.view.signin.out" => {
+        signed.v = false
+        reply(Ok(on(false)))
+      }
+      _ => (base.call)(name, params, reply)
+    }
+  } })
+  sfapp::new_run()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", "zh")], windows_beside=true, loc="src/sfapp_pages_test/plugin_builtin_view_test.pion:70@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("settings-plugins", src)
+  t.draw()
+  sfbase::plugins_feature.set(true)
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  let words = fn(wid : Int) {
+    let out = signals::ref_new("")
+    t.in_window(wid, fn() { out.v = pbv_said(t) })
+    out.v
+  }
+  let open = fn(n : Int, ws : String) {
+    t.set_window_beside_size(n, 1280.0, 800.0)
+    let wid = sfbase::open_workspace_window(ws)
+    t.run_for(ui::move_most_ms)
+    t.in_window(wid, fn() { sfbase::history_act(fn() { sfbase::app.nav.push(.Setting(.WorkspacePluginView("builtin#monoid.github-pr", "pulls"))) }) })
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    pbv_must(wid > 0 && words(wid).contains("退出登录"), ws + ", signed in: " + words(wid))
+    wid
+  }
+  let first = open(1, "ws1")
+  let second = open(2, "ws2")
+  t.in_window(first, fn() { t.tap_text("退出登录") })
+  pbv_must(waits.length() == 1 && !words(second).contains("退出登录"), "the second asks anew: " + waits.length().to_string() + " " + words(second))
+  t.close_window_beside(first)
+  t.run_for(ui::move_most_ms)
+  (waits[0])()
+  t.run_for(ui::move_most_ms)
+  pbv_must(words(second).contains("登录 GitHub"), "the second says to sign in: " + words(second))
+}

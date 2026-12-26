@@ -162,6 +162,12 @@ pub fn fix_view_signin_call(mode : String, name : String, done : (Result[codec::
 }
 
 ///|
+/// Whether a call is about a plugin the app carries built in (a sign-in's wait and cancel name its flow alone).
+fn fix_builtin_asked(params : codec::Json) -> Bool {
+  settings::text(Some(params), "station") == sfbase::speech_builtin_station || settings::text(Some(params), "flow") == "flow-github"
+}
+
+///|
 /// The pages plugin `id` adds (`mainPages`).
 fn fix_main_pages(id : String) -> Option[codec::Json] {
   if id == fix_signin_plugin {
@@ -193,7 +199,7 @@ fn fixture_plugin_module(mode : String, params : codec::Json) -> Result[(codec::
     (pfx::view_signin_manifest, pfx::view_signin_wasm_b64, fix_signin_granted)
   } else if settings::text(p, "id") == fix_list_plugin && fix_list_view(mode) {
     (pfx::view_list_manifest, pfx::view_list_wasm_b64, "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"Drafts\"]}]")
-  } else if settings::text(p, "id") == fix_github_plugin && fix_github_view(mode) {
+  } else if settings::text(p, "id") == fix_github_plugin && (fix_github_view(mode) || fix_builtin_asked(params)) {
     (pfx::view_github_manifest, pfx::view_github_wasm_b64, fix_github_granted)
   } else if settings::text(p, "id") == fix_view_plugin && fix_plugin_views(mode) {
     (pfx::view_counter_manifest, pfx::view_counter_wasm_b64, pfx::view_counter_granted)
@@ -296,6 +302,11 @@ pub fn fixture_plugins_topic(mode : String, params : collections::OrderedMap[Str
 /// The `plugin` topic: one of them whole, null where Willow has none of that id.
 pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
   let p = Some(codec::Json::Object(params))
+  // (the app's own, of no station: GitHub PR)
+  if settings::text(p, "station") == sfbase::speech_builtin_station && mode != fix_github_plugin {
+    let asked = collections::ordered_map_from_array([("workspace", settings::str(settings::text(p, "workspace"))), ("station", settings::str("st1")), ("id", settings::str(settings::text(p, "id")))])
+    return fixture_plugin_topic(fix_github_plugin, asked)
+  }
   if settings::text(p, "workspace") != "ws1" || settings::text(p, "station") != "st1" || fix_plugins_away(mode) {
     return Option::None
   }
