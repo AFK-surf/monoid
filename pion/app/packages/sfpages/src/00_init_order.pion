@@ -1364,6 +1364,10 @@ let unsent_label : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color
 // origin: chat_rows.mbt:93:1:40:40
 let unsent_label_hot : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Fg, wrap=false)
 
+/// The corners of an agent's line at work: its picture's (activity_face), so round its ends where it is one line and
+/// round the picture where its name stands over what it does.
+let activity_line_corner : Double = ui::Space::S6.px() / 2.0
+
 // origin: chat_rows.mbt:98:1:36:36
 fn activity_row_box() -> ui::Style {
   css_kept("row w=Full gap=S1 align=ACenter")
@@ -1371,21 +1375,12 @@ fn activity_row_box() -> ui::Style {
 
 // origin: chat_rows.mbt:105:1:33:33
 fn activity_line() -> ui::Style {
-  style_kept("activity_line", fn() { ui::style(row=true, w=sf::grow, gap=.S2, radius=ui::Radius::Full, align=.ACenter, ml=sf::message_avatar_out) })
+  style_kept("activity_line", fn() { ui::style(row=true, w=sf::grow, gap=.S2, radius=.Exact(activity_line_corner), align=.AFirstLine, ml=sf::message_avatar_out) })
 }
 
 // origin: chat_rows.mbt:110:1:40:40
 fn activity_line_narrow() -> ui::Style {
-  style_kept("activity_line_narrow", fn() { ui::style(row=true, w=sf::grow, gap=.S2, radius=ui::Radius::Full, align=.ACenter) })
-}
-
-/// An agent's line under its name (working_said_node): the picture beside the name, the first of its lines.
-fn activity_line_named() -> ui::Style {
-  style_kept("activity_line_named", fn() { ui::style(row=true, w=sf::grow, gap=.S2, radius=ui::Radius::Lg, align=.AStart, ml=sf::message_avatar_out) })
-}
-
-fn activity_line_named_narrow() -> ui::Style {
-  style_kept("activity_line_named_narrow", fn() { ui::style(row=true, w=sf::grow, gap=.S2, radius=ui::Radius::Lg, align=.AStart) })
+  style_kept("activity_line_narrow", fn() { ui::style(row=true, w=sf::grow, gap=.S2, radius=.Exact(activity_line_corner), align=.AFirstLine) })
 }
 
 // origin: chat_rows.mbt:117:1:33:33
@@ -1404,9 +1399,9 @@ fn ring_waiting() -> ui::Style {
   css_kept("w=S6 h=S6 radius=Full border=B1_5 border_color=Line")
 }
 
-// origin: chat_rows.mbt:126:1:33:33
-fn activity_tail() -> ui::Style {
-  css_kept("row gap=S2 align=ACenter")
+// Whose line at work it is, where that must be said, over what it does: 2 from the line's top and from what it does.
+fn working_name() -> ui::Style {
+  css_kept("row w=Full pt=S0_5 pb=S0_5")
 }
 
 // origin: chat_rows.mbt:133:1:28:28

@@ -180,6 +180,7 @@ test "comma shells: a tab strip's tab dragged over another: that one takes no ha
       tabs: fn() { ["a", "b", "c"] },
       front: fn() { front.get() },
       names,
+      keeps_end: fn(_) { false },
       mark: fn(_, _, _) { },
       on_select: fn(k) { front.set(k) },
       on_close: fn(_) { },

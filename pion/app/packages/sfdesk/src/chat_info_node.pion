@@ -258,7 +258,13 @@ fn info_agents_node(a : view::View, agents : () -> Array[core_bus::TypedChatAgen
         head.pick(at_once=true, fn() { sfbase::agent_raw_badge(av()) }, fn(m, badge) {
           sfpages::agent_mark_node(m, fn() { match av() { Some(x) => match x.session.maker { Some(mk) => mk.id; _ => "" }; _ => "" } }, fn() { match av() { Some(x) => x.session.runtime; _ => "" } }, info_mark_side, badge=badge, ground=sf::panel_ground)
         }, loc="src/sfdesk/chat_info_node.pion@stillfail")
-        sf::words_node(head, fn() { match av() { Some(x) => x.session.agent_text; _ => "" } }, fn() { info_words }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
+        sf::words_node(head, fn() { match av() { Some(x) => x.session.agent_text; _ => "" } }, fn() { info_words }, loc="src/sfdesk/chat_info_node.pion@stillfail")
+        // (its end, all that may tell it from another, kept: cut in its middle)
+        .min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_info_node.pion@stillfail")
+        .cuts(.Is(true), loc="src/sfdesk/chat_info_node.pion@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfdesk/chat_info_node.pion@stillfail")
+        .cut_middle(.Is(true), loc="src/sfdesk/chat_info_node.pion@stillfail")
+        |> ignore
       }, loc="src/sfdesk/chat_info_node.pion@stillfail")
       |> ignore
       ag.box(fn(line) {

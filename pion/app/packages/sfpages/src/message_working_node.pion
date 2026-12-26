@@ -239,14 +239,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         sf::action_box_node(area, fn() { sf::t("web-main.activity.whoSays", args=[("who", a().who), ("words", said().words)]) }, fn(_) {
           sfbase::open_detail(src, message_node_ref(here), signals::untracked(a).key)
         }, fn(line) {
-          sf::style_node(line, fn() {
-            match (named(), message_inline(here)) {
-              (false, false) => activity_line()
-              (false, true) => activity_line_narrow()
-              (true, false) => activity_line_named()
-              (true, true) => activity_line_named_narrow()
-            }
-          }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
+          sf::style_node(line, fn() { if message_inline(here) { activity_line_narrow() } else { activity_line() } }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
           // (giving way where the row has not the room, down to nothing: what it does now is cut short, as its stop
           // shows beside it, the rest whole)
           line.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
@@ -321,14 +314,20 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
             // (giving way as the line does, its words cut short and its clock whole: a box in a row that says nothing
             // of it is laid out as wide as what it holds, whatever the room)
             told.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
-            told.alpha(.By(fn() { fold.shown_on(told) }), loc="src/sfpages/message_working_node.pion@stillfail").padding(.By(fn() { (0.0, if named() { ui::Space::S0_5.px() } else { 0.0 }, 0.0, 0.0) }), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
+            told.alpha(.By(fn() { fold.shown_on(told) }), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
             told.show(named, at_once=true, fn(n) {
-              sf::style_node(n, fn() { standing_name() }, loc="src/sfpages/message_working_node.pion@stillfail")
+              sf::style_node(n, fn() { working_name() }, loc="src/sfpages/message_working_node.pion@stillfail")
               sf::words_node(n, fn() { a().who }, fn() { if sf::comma_look() { msg_name_whole.then(ui::text_style(color=.Fg)) } else { msg_name_whole } }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
             }, loc="src/sfpages/message_working_node.pion@stillfail")
             told.box(fn(tail) {
-              sf::style_node(tail, fn() { activity_tail() }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
-              tail.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
+              // (nothing of its look is the theme's: no binding of its own for it, a line at work in every chat)
+              tail
+              .row(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail")
+              .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/message_working_node.pion@stillfail")
+              .lines_up(.Is(Some(.Middle)), loc="src/sfpages/message_working_node.pion@stillfail")
+              .cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail")
+              .min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail")
+              |> ignore
               let shown = activity_steady_node(tail, steadies, key, said, came)
               let style = fn() { if sf::hovered_node(line) { now_words_hot } else { now_words } }
               tail.box(fn(words) { working_words_node(words, shown, came, style, visible, utf16::len(key)) }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore

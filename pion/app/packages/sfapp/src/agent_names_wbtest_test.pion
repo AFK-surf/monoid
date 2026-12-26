@@ -1,0 +1,147 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "ui"
+
+// Two agents of a chat that run one model, whose names part at their ends alone (`… #1`, `… #2`): wherever the chat
+// lists them or heads something with one, that end is seen, however little the room.
+
+///|
+fn alike_names() -> Array[String] {
+  let alike = alike_model + " · 超高"
+  [alike + " #1", alike + " #2"]
+}
+
+///|
+let alike_model : String = "Antigravity CLI · Gemini 4 Hydrogen Preview"
+
+///|
+/// The fixture's chat with those two in it, the tabs `tabs` open beside it, the last in front; `parts`: their names
+/// said in their parts too (a model the core knows).
+fn alike_source(tabs~ : Array[String] = [], parts~ : Bool = true) -> sfbase::Source {
+  let base = sffixture::fixture("chat")
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let got = base.topic(name, params).get().snapshot()
+    guard name == "chat" && got.value is Some(codec::Json::Object(chat)) else { return got }
+    let with = fn(v : codec::Json, kv : Array[(String, codec::Json)]) -> codec::Json {
+      match v {
+        codec::Json::Object(m) => {
+          let o = m.copy()
+          for p in kv { o.set(p.0, p.1) }
+          codec::Json::Object(o)
+        }
+        _ => v
+      }
+    }
+    let first = settings::items(got.value, "agents")[0]
+    let agents : Array[codec::Json] = []
+    for i, said in alike_names() {
+      let n = (i + 1).to_string()
+      let named : Array[(String, codec::Json)] = [("key", codec::Json::String("s-c" + n)), ("agentText", codec::Json::String(said))]
+      if parts {
+        named.push(("model", codec::Json::String("gemini-4-hydrogen-preview")))
+        named.push(("modelName", codec::Json::String(alike_model)))
+        named.push(("modelShort", codec::Json::String("Gemini 4 Hydrogen")))
+        named.push(("effort", codec::Json::String("xhigh")))
+      }
+      let session = with(settings::field(Some(first), "session").unwrap_or(codec::Json::Null), named)
+      agents.push(with(first, [("session", session), ("nth", codec::Json::Number((i + 1).to_double(), Option::None))]))
+    }
+    let out = chat.copy()
+    out.set("agents", codec::Json::Array(agents))
+    if tabs.length() > 0 {
+      let said : Array[(String, codec::Json)] = [("open", codec::Json::Array(collections::arr_map(tabs, codec::Json::string))), ("shown", codec::Json::String(tabs[tabs.length() - 1])), ("canReopen", codec::Json::False)]
+      out.set("tabs", codec::Json::Object(collections::ordered_map_from_array(said)))
+    }
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(out)) }
+  } }
+}
+
+///|
+/// The app on that chat, `comma` its look, its words `scale` times their size.
+fn alike_app(src : sfbase::Source, w : Double, comma : Bool, scale~ : Double = 1.0) -> ui::Tester {
+  sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) {
+    sf::set_comma_look(comma)
+    app_tree(src)(root)
+  }, w=w, h=844.0, platform=if w < 700.0 { 2 } else { 0 }, loc="src/sfapp/agent_names_wbtest.pion@stillfail")
+  if scale != 1.0 { t.set_font_scale(scale) }
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "小屏: a chat's agents of one model are listed by their whole names, and the card of one is headed by its own" {
+  let names = alike_names()
+  for room in [(390.0, 1.0, true), (320.0, 1.0, true), (320.0, 1.3, true), (390.0, 1.0, false), (320.0, 1.3, false)] {
+    let (w, scale, comma) = room
+    let at = "\{w}, \{scale}, comma \{comma}: "
+    new_run()
+    let t = alike_app(alike_source(), w, comma, scale=scale)
+    let whole = fn(name : String) {
+      let lines = t.lines_of(name)
+      if lines.join("").split(" ").join("") != name.split(" ").join("") { panic(at + name + " is shown as " + lines.join(" | ")) }
+      match t.rect_of(name) {
+        Some((x, _, wide, _)) if x >= 0.0 && x + wide <= w + 0.5 => ()
+        _ => panic(at + name + " is out of the window")
+      }
+    }
+    t.click(.Button, label=names.join(sf::t("web-main.list.separator")))
+    sheet_rested(t, "sf-present")
+    for name in names { whole(name) }
+    t.click(.Button, label=names[1])
+    sheet_rested(t, "sf-present")
+    whole(names[1])
+    if !t.lines_of(names[0]).is_empty() { panic(at + "the card of " + names[1] + " says " + names[0]) }
+    t.dispose()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+/// Panics where `name`, one of alike_names, is not shown on one line that keeps its end, `cut` saying whether it is cut.
+fn ends_kept(t : ui::Tester, at : String, name : String, cut~ : Bool = true) -> Unit {
+  let lines = t.lines_of(name)
+  let end = ({ let xs = name.split(" "); xs[xs.length() - 1] })
+  if !(lines.length() == 1 && lines[0].starts_with("Anti") && lines[0].ends_with(end) && (!cut || lines[0].contains("…"))) {
+    panic(at + ": " + name + " is shown as " + lines.join(" | "))
+  }
+}
+
+///|
+test "大屏: an agent's tab beside the chat, its row in the chat's info and its key over the composer keep the end of a name too long for them, and the panel's menu names it whole" {
+  for comma in [true, false] {
+    let at = "comma \{comma}, "
+    new_run()
+    let t = alike_app(alike_source(tabs=["s-c1", "s-c2"]), 1280.0, comma)
+    for name in alike_names() { ends_kept(t, at + "its tab", name) }
+    // (over the composer the number is a part of its own, there whatever gives way before it)
+    let marks = collections::arr_filter(t.words(), fn(w) { w.5 > 0.0 && (w.0 == "#1" || w.0 == "#2") })
+    if !(marks.length() == 2 && marks[0].3 > 0.0 && marks[1].3 > 0.0) { panic(at + "over the composer: \{marks.length()} numbers") }
+    t.dispose()
+    new_run()
+    let t2 = alike_app(alike_source(), 1280.0, comma)
+    t2.click(.Button, label=sfbase::tr("android-chat.info.title"))
+    t2.run_for(ui::move_most_ms)
+    for name in alike_names() { ends_kept(t2, at + "the chat's info", name, cut=false) }
+    t2.dispose()
+    new_run()
+    let t3 = alike_app(alike_source(tabs=["s-c1", "jobs"], parts=false), 1280.0, comma)
+    for name in alike_names() { ends_kept(t3, at + "over the composer, its model unknown", name, cut=false) }
+    t3.dispose()
+    new_run()
+    // (the menu of what else to open there, as wide as its words)
+    let t4 = alike_app(alike_source(tabs=["jobs"]), 1280.0, comma)
+    t4.click(.Button, label=sf::t("web-pages.chat.openPanelTab"))
+    t4.run_for(ui::move_most_ms)
+    for name in alike_names() {
+      let lines = t4.lines_of(name)
+      if !(lines.length() == 1 && lines[0] == name) { panic(at + "the panel's menu: " + name + " is shown as " + lines.join(" | ")) }
+    }
+    t4.dispose()
+  }
+  sf::set_comma_look(false)
+}

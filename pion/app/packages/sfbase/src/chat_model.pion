@@ -1051,7 +1051,8 @@ pub struct Outgoing {
 
 ///|
 /// An agent of the chat (ChatAgent), as its marks and its activity show it. `who`: its name, which is no other agent's of
-/// the chat: where others run as it does, it ends in which of them it is (`nth`, from 1; 0 none).
+/// the chat: where another there runs its model, it ends in its number (`nth`: its place among them as they joined, from
+/// 1, the same for as long as the chat lasts; 0 where none is shown).
 
 #derive(Eq)
 pub struct Agent {
