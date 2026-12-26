@@ -60,6 +60,24 @@ fn written_marks_ask(w : World, link : RunnerSocket, input : RunnerInput, stop :
   Ok(())
 }
 
+// An empty line named so tells the runner's thread that what it waits on is no more than what the turn began with.
+let STEER_FIRST : String = "first"
+
+// Whether `run` has nothing unread in its process but what `p` names. (A station from before names nothing it writes: with
+// one of its messages there too, a reply may be to the other.)
+fn written_only(run : Running, p : PendingInput) -> Bool {
+  let named = Running::{ ..run, queue: SteerQueue::{ ..steer_queue("claude"), written: [WrittenInput::{ seq: 0, pending: p, text: "" }] } }
+  for b in run.queue.written {
+    for r in written_refs(b.pending) {
+      let row : Map[String, base_codec::Json] = Map::new()
+      row.set("thread", r.1)
+      row.set("n", r.2)
+      if !in_flight_row(Some(named), row, r.0 == 1, choice=r.0 == 2) { return false }
+    }
+  }
+  run.queue.written.length() > 0
+}
+
 // On the sessions actor: those of `marks` its turn has yet to be known to have read are in flight in it. Answers whether
 // something else waits to be given to it now.
 fn written_marks_told(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, marks : String, log_err : (String) -> Unit) -> Bool {
@@ -67,8 +85,10 @@ fn written_marks_told(db : sql_db::Db, owner : TurnOwner, key : String, turn : S
   run.queue.asking = false
   if run.queue.exact && !run.compact {
     let (p, first) = written_marked(marks, turn)
-    let kept = match written_steers_keep(db, key, turn, p) { Ok(_) => written_steers_taken_up(db, key, run, run.input, first~); Err(e) => Err(e) }
+    let kept = match written_steers_keep(db, key, turn, p) { Ok(_) => written_steers_taken_up(db, key, run, run.input); Err(e) => Err(e) }
     if let Err(e) = kept { log_err("messages its runner took not noted: " + e.message) }
+    // (said apart from the taking up: a station before this one may have kept it, so it was taken up as the turn was)
+    if first && written_only(run, p) { let _ = run.input.send("seq:" + run.queue.seq.to_string() + " " + STEER_FIRST + "\n") }
   }
   should_deliver_after_turn_ack(db, owner, key, run)
 }

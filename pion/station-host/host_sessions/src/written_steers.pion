@@ -100,10 +100,8 @@ fn written_steers_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::S
 }
 
 // A turn taken up with its process: what that process holds unread is in flight in it. The empty line tells the runner's
-// thread to wait for it to be read, with nothing to write. `first`: it is what the turn began with (`STEER_FIRST`).
-let STEER_FIRST : String = "first"
-
-fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer : host_runtime::Mailbox[String], first~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
+// thread to wait for it to be read, with nothing to write.
+fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer : host_runtime::Mailbox[String]) -> Result[Unit, sql_db::SqlError] {
   if !run.queue.exact || run.compact || !written_steers_kept(db)? { return Ok(()) }
   let deliveries : Array[InputMark] = []
   let choices : Array[Map[String, base_codec::Json]] = []
@@ -113,7 +111,7 @@ fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer :
     if kind == 2L { choices.push(r) } else { deliveries.push(InputMark::{ letter: kind == 1L, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") }) }
   }
   let seq = run.queue.seq + 1
-  if deliveries.length() + choices.length() == 0 || !steer.send("seq:" + seq.to_string() + (if first { " " + STEER_FIRST } else { "" }) + "\n") { return Ok(()) }
+  if deliveries.length() + choices.length() == 0 || !steer.send("seq:" + seq.to_string() + "\n") { return Ok(()) }
   run.queue.seq = seq
   if deliveries.length() > 0 { run.queue.said = true }
   run.queue.written.push(WrittenInput::{ seq, pending: PendingInput::{ deliveries, notices_upto: 0L, choices, widgets: [], moved: false, newest: "" }, text: "" })

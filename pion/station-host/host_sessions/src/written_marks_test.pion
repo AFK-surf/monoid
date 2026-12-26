@@ -65,7 +65,7 @@ test "written marks: written as the station went and not noted, a message is not
       let (next, run) = wm_next(dir, db)
       let _ = written_marks_told(db, next, WS_KEY, "t", marks, wm_log)
       debug_assert(ws_rows(db) == 1L, "kept as its process's")
-      debug_assert(wm_taken(run) == (if first { "seq:1 first\n" } else { "seq:1\n" }), "its runner told to wait for the read")
+      debug_assert(wm_taken(run) == "seq:1\n" && wm_taken(run) == (if first { "seq:1 first\n" } else { "" }), "its runner told to wait for the read")
       debug_assert(pt_deliver(db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run) == "" && dreg_stamp_of(db, WS_KEY, letter, "unread words") == -1L, "neither written again nor taken as read")
       debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Through, 2400L).is_ok())
       debug_assert(dreg_stamp_of(db, WS_KEY, letter, "unread words") == 2400L && ws_rows(db) == 0L && ws_ends(dir, db, next).length() == 0, "read: never given again")
@@ -120,6 +120,40 @@ test "written marks: what was read, or handed over as unread, is not taken up a 
   ws_close(dir, db)
 }
 
+// The station that took it up went too, before its process replied: its runner still says the turn began with it.
+test "written marks: what a turn began with stays that for every station after, unless something else is unread too" (w : World) {
+  station_sys::set_world(w)
+  for more in [false, true] {
+    let (dir, db, _, old) = ws_written("marks-third", told=false)
+    let marks = wm_marks([wm_mark(false, old, first=true)])
+    let (second, _) = wm_next(dir, db)
+    let _ = written_marks_told(db, second, WS_KEY, "t", marks, wm_log)
+    // (written since by a station that names nothing)
+    if more { debug_assert(db.exec("INSERT INTO written_steers(session,turn,kind,thread,n) VALUES('" + WS_KEY + "','t',0,1,999)").is_ok()) }
+    let (third, run) = wm_next(dir, db)
+    let _ = written_marks_told(db, third, WS_KEY, "t", marks, wm_log)
+    debug_assert(wm_taken(run) == (if more { "" } else { "seq:1 first\n" }) && run.queue.written.length() == 1, "told once more that any reply answers it, with another: " + more.to_string())
+    ws_close(dir, db)
+  }
+}
+
+// A request that failed answers nothing: the message goes back, to be given again.
+test "written marks: an error is no reply to what a turn began with" (w : World) {
+  station_sys::set_world(w)
+  let failed = fn(tag : String) -> String { "{\"type\":\"assistant\",\"error\":\"" + tag + "\",\"message\":{\"id\":\"m\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"no\"}]}}\n" }
+  let over = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"no\"}\n"
+  for said in [failed("authentication_failed") + CARRIED_RESULT, failed("authentication_failed") + over, failed("rate_limit") + over, over] {
+    let input = warm_input("")
+    debug_assert(input.inbox.send("seq:1\n") && input.inbox.send("seq:1 first\n"))
+    let ended = stream_turn_with(None, "", input, ActiveCredential::{ token: None, known: false }, "", fn(_ : String) -> Result[Unit, String] { panic("written twice") }, fn() -> Result[AgentOutput, String] { Ok(Out(said.to_bytes())) }, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {})
+    debug_assert(ended.is_err(), "the turn failed: " + said)
+    for req in rdl_drain_requests(input.sessions) { debug_assert(!(req is SteerReceipt(_, _, _, Through)), "not read: " + said) }
+    input.inbox.release(w)
+    input.sessions.release(w)
+    input.events.release(w)
+  }
+}
+
 test "written marks: a stop meanwhile lets go of it, and no turn begins with it" (w : World) {
   station_sys::set_world(w)
   let (dir, db, _, old) = ws_written("marks-stop", told=false)
@@ -137,7 +171,7 @@ test "written marks: what a turn began with is read by its first reply, a later 
   let reply = "{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n"
   for first in [true, false] {
     let input = warm_input("")
-    debug_assert(input.inbox.send(if first { "seq:1 first\n" } else { "seq:1\n" }))
+    debug_assert(input.inbox.send("seq:1\n") && (!first || input.inbox.send("seq:1 first\n")))
     let receipts = fn() -> Int { let mut n = 0; for req in rdl_drain_requests(input.sessions) { if req is SteerReceipt(_, _, 1, Through) { n += 1 } }; n }
     let mut i = 0
     let mut read_by = -1

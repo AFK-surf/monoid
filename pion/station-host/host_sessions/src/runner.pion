@@ -312,7 +312,8 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
   // A requesting status also accompanies the initial prompt and tool results.
   // Only a successful steer write gives the next such status a Read to report.
   let mut awaiting_upto = -1
-  // It is what the turn began with, written by the station before: nothing else was under way, so any reply answers it.
+  // It is what the turn began with, written by a station before: nothing else was under way, so any reply answers it. An
+  // error is none: the message goes back, to be given again.
   let mut answered = false
   // When Claude Code was last heard since a reply that ended with such a steer not read yet: the message is in its own
   // queue by then, and it takes it up by itself at once, so the turn goes on with it. Ended here, the message would be
@@ -479,7 +480,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           if !input.report(Request::RuntimeId(input.key,input.turn,id)) { scanner.flush_ack(consumed); return Err("station stopped") }
           session_id = id
         }
-        if awaiting_upto >= 0 && ((kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting") || (answered && (kind == "assistant" || kind == "stream_event" || kind == "result"))) {
+        if awaiting_upto >= 0 && ((kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting") || (answered && !refused && auth_failure.is_none() && assistant_auth_error.is_none() && claude_replies(frame, kind))) {
           let upto = awaiting_upto
           awaiting_upto = -1
           carried_ms = -1L
@@ -717,6 +718,11 @@ fn result_failure_typed(frame : base_codec::Json) -> (TurnFailKind, String) {
 fn result_failure(frame : base_codec::Json) -> String {
   let (_, msg) = result_failure_typed(frame)
   msg
+}
+
+// Whether `frame` is of a reply, no error in its place.
+fn claude_replies(frame : base_codec::Json, kind : String) -> Bool {
+  kind == "stream_event" || (kind == "assistant" && field(frame, "error") == "") || (kind == "result" && !(prop(frame, "is_error") is Bool(true)))
 }
 
 fn claude_handle_control_and_result(
