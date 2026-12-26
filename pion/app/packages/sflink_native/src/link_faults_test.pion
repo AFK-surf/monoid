@@ -168,7 +168,7 @@ test "an identity that did not come is kept as a fault of the connection is, by 
     st.coord = st.coord.enable()
   })
   sflink_account_changed("sub-lin", "Lin", "Lin")
-  let host = make_embedded_host(None)
+  let host = make_embedded_host()
   let ask = fn(again : Bool) {
     (host.request_monoid_identity_token)("nonce-secret", fn(_) { () })
     handle_auth_post(identity_ask_body(ida_waiting().1, "nonce-secret", again), None)
@@ -223,7 +223,7 @@ test "a sign in to monoid.link that cannot reach it comes through the runtime's 
   lft_started(w, dir, "sub-lin")
   let events : Channel[link_runtime::LinkConnEvent] = Channel::new(64)
   let host = link_ui::LinkPluginHost::{
-    ..make_embedded_host(None),
+    ..make_embedded_host(),
     monoid_account_sub: fn() { "sub-lin" },
   }
   scope(w, fn(s : Scope) -> Unit {

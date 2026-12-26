@@ -46,7 +46,7 @@ fn spp_open(platform : Int, answers? : Bool, fails? : link_ui::AiTrouble, makes~
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=if wide { 1280.0 } else { 390.0 }, h=844.0, platform=platform, loc="src/sflink_native/phone_page_test.pion:29:11@stillfail")
   if !wide { ui::set_system_bars(59.0, 34.0, 0.0, 0.0) }
   sfbase::monoid_link_feature.set(true)
-  sfbase::open_page(.Place("monoid-link"))
+  sfbase::open_page_here(.Place("monoid-link"))
   t.run_for(ui::move_most_ms)
   if wide { return (t, src) }
   // (the fixture opens in a room: its list first)
@@ -78,7 +78,7 @@ fn spp_answering(fails : Option[link_ui::AiTrouble], makes : Bool) -> Unit {
         monoid_user_name: fn() { "" },
         relay_origin: link_ui::DEFAULT_SERVER_URL,
         on_request_monoid_login: fn() { () },
-        on_copy_text: make_embedded_host(None).on_copy_text,
+        on_copy_text: make_embedded_host().on_copy_text,
         on_open_url: fn(_u) { () },
         on_exit_plugin: None,
         back_hook: None,
@@ -101,7 +101,8 @@ fn spp_answering(fails : Option[link_ui::AiTrouble], makes : Bool) -> Unit {
     shutdown: fn() { () },
     system_wake: fn() { () },
     active_runtimes: fn() { 0 },
-    link_waits: fn() { () },
+    previous: fn() { Some("sub-lin") },
+    first_visit: fn() { false },
     reports_allowed: fn(_) { () },
     window_made: fn(_wid) { () },
     window_keys_middle: fn() { 36.0 },
@@ -504,7 +505,9 @@ test "monoid.link phone page: leaving the page and coming back is still the one 
   let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=390.0, h=844.0, platform=1, loc="src/sflink_native/phone_page_test.pion:29:11@stillfail")
   let (_, asked0, stopped0) = spp_runtime()
   sfbase::monoid_link_feature.set(true)
-  sfbase::open_page(.Place("monoid-link"))
+  t.run_for(ui::move_most_ms)
+  let kept = ida_chats(w, ida_current())
+  sfbase::open_page_here(.Place("monoid-link"))
   t.run_for(ui::move_most_ms)
   let mut taken : Option[SflinkPendingLaunch] = None
   sl_state.with_lock(fn(st : SflinkState) -> Unit {
@@ -532,7 +535,7 @@ test "monoid.link phone page: leaving the page and coming back is still the one 
       t.run_for(ui::move_most_ms)
       spp_must(!spp_on(), "turn \{turn}: back leaves the page")
       spp_must(spp_runtime() == same, "turn \{turn}: the page left, the runtime goes on")
-      sfbase::open_page(.Place("monoid-link"))
+      sfbase::open_page_here(.Place("monoid-link"))
       t.run_for(ui::move_most_ms)
       spp_must(spp_on() && spp_runtime() == same, "turn \{turn}: back on the page, it is the same runtime")
       spp_must(sl_ready_gen.untracked() == launch.gen, "turn \{turn}: the page is over it at once, waiting for none")
@@ -544,6 +547,7 @@ test "monoid.link phone page: leaving the page and coming back is still the one 
   })
   spp_must(spp_runtime() == (0, asked0 + 1, stopped0 + 1), "the app going, it is stopped once")
   sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = false })
+  ida_clean(w, kept)
   pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
   let _ = fs::remove_dir(w, dir)
   spp_done()

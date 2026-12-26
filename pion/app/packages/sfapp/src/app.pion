@@ -1303,7 +1303,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
     }
   }, fn(snap) {
     // (another's, or nobody's: the last one's window closed first, nothing of theirs left in view)
-    if link_as.v != "" && snap.0 != link_as.v { sfbase::monoid_link_window_close() }
+    if link_as.v != "" && snap.0 != link_as.v { sfbase::monoid_link_pages_left() }
     link_as.v = snap.0
     if sfbase::monoid_link_available() {
       sfbase::monoid_link_account_changed(snap.0, snap.1, snap.2)
@@ -2220,14 +2220,7 @@ pub fn go_place(at : Double, place : String, sets : Array[Array[String]], cur : 
 /// there (`kept`: sfbase's nav_root_kept), or let go and made anew (not `kept`: what a test compares a page kept with,
 /// bar_places_kept_test.mbt).
 pub fn go_place_by(at : Double, place : String, sets : Array[Array[String]], cur : Int, kept : Bool) -> Unit {
-  // (the built-in plugin's page takes the whole window, the bar gone with it: opened over the place shown, as a page is,
-  // so that the way back is under it and the swipe from the edge draws it off; at the root nothing would follow)
-  if place == "monoid-link" {
-    if sfbase::app.nav.top() != .Place(place) {
-      sfbase::open_page(.Place(place))
-    }
-    return
-  }
+  if place == "monoid-link" { return sfbase::monoid_link_visit() }
   let from = match place_of(sfbase::app.nav.top()) {
     Some(p) => p
     Option::None => ""
