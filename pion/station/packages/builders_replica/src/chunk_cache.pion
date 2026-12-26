@@ -15,16 +15,17 @@ struct ChunkCache {
   // True global access order `(name, turn)` oldest first; never rewritten when soft trim skips pinned chunks.
   order : Array[(String, Int)]
   mut head : Int
-  // Unpinned entries `(name, turn)` oldest first for O(1) amortized soft-budget eviction.
-  unpinned_order : Array[(String, Int)]
-  mut unpinned_head : Int
+  // Unpinned entries `(turn, name)` in a min-heap by `turn` plus live turn map (deduplicates pin/unpin cycles).
+  unpinned_heap : Array[(Int, String)]
+  unpinned_turns : Map[String, Int]
   mut turn : Int
   mut bytes : Double
   mut soft_trim_steps : Int
+  mut compact_unpinned_count : Int
 }
 
 fn ChunkCache::new() -> ChunkCache {
-  ChunkCache::{ sizes: Map::new(), order: [], head: 0, unpinned_order: [], unpinned_head: 0, turn: 0, bytes: 0.0, soft_trim_steps: 0 }
+  ChunkCache::{ sizes: Map::new(), order: [], head: 0, unpinned_heap: [], unpinned_turns: Map::new(), turn: 0, bytes: 0.0, soft_trim_steps: 0, compact_unpinned_count: 0 }
 }
 
 fn ChunkCache::put(self : ChunkCache, name : String, size : Double, pinned : Bool = false) -> Unit {
@@ -36,24 +37,29 @@ fn ChunkCache::put(self : ChunkCache, name : String, size : Double, pinned : Boo
   self.sizes.set(name, (size, self.turn))
   self.order.push((name, self.turn))
   if !pinned {
-    self.unpinned_order.push((name, self.turn))
+    self.unpinned_turns.set(name, self.turn)
+    unpinned_heap_push(self.unpinned_heap, (self.turn, name))
+  } else {
+    let _ = self.unpinned_turns.remove(name)
   }
   self.bytes = self.bytes + size
-  // (names asked for again and again under the budget pile up passed-over turns: let go of once they are most)
   if self.order.length() > 1024 && self.order.length() > self.sizes.length() * 4 {
     self.compact()
-  } else if self.unpinned_order.length() > 1024 && self.unpinned_order.length() > self.sizes.length() * 4 {
+  } else if self.unpinned_heap.length() > 1024 && self.unpinned_heap.length() > self.sizes.length() * 4 {
     self.compact_unpinned()
   }
 }
 
-/// Records that `name` transitioned from pinned to unpinned without altering its global `turn` in `order`.
+/// Records that `name` transitioned from pinned to unpinned without altering its global `turn` or duplicating entries.
 fn ChunkCache::note_unpinned(self : ChunkCache, name : String) -> Unit {
-  match self.sizes.get(name) {
-    Some((_, cur_turn)) => self.unpinned_order.push((name, cur_turn))
-    None => ()
+  let cur_turn = match self.sizes.get(name) {
+    Some((_, t)) => t
+    None => return
   }
-  if self.unpinned_order.length() > 1024 && self.unpinned_order.length() > self.sizes.length() * 4 {
+  if self.unpinned_turns.get(name) == Some(cur_turn) { return }
+  self.unpinned_turns.set(name, cur_turn)
+  unpinned_heap_push(self.unpinned_heap, (cur_turn, name))
+  if self.unpinned_heap.length() > 1024 && self.unpinned_heap.length() > self.sizes.length() * 4 {
     self.compact_unpinned()
   }
 }
@@ -76,21 +82,30 @@ fn ChunkCache::compact(self : ChunkCache) -> Unit {
   self.compact_unpinned()
 }
 
-/// Drops stale turns from `unpinned_order` while keeping remaining entries' relative order and turns intact.
+/// Rebuilds `unpinned_heap` directly from `unpinned_turns` (0 duplicates, length <= `sizes.length()`).
 fn ChunkCache::compact_unpinned(self : ChunkCache) -> Unit {
-  let rest : Array[(String, Int)] = []
-  for i in self.unpinned_head..<self.unpinned_order.length() {
-    let (name, turn) = self.unpinned_order[i]
+  self.compact_unpinned_count = self.compact_unpinned_count + 1
+  let live : Array[(Int, String)] = []
+  let stale : Array[String] = []
+  for name in self.unpinned_turns.keys() {
+    let turn = self.unpinned_turns[name]
     match self.sizes.get(name) {
-      Some((_, t)) => if t == turn { rest.push((name, turn)) }
-      None => ()
+      Some((_, t)) if t == turn => live.push((turn, name))
+      _ => stale.push(name)
     }
   }
-  self.unpinned_order.clear()
-  for i in 0..<rest.length() {
-    self.unpinned_order.push(rest[i])
+  for i in 0..<stale.length() {
+    let _ = self.unpinned_turns.remove(stale[i])
   }
-  self.unpinned_head = 0
+  self.unpinned_heap.clear()
+  for i in 0..<live.length() {
+    self.unpinned_heap.push(live[i])
+  }
+  let mut i = self.unpinned_heap.length() / 2
+  while i > 0 {
+    i = i - 1
+    unpinned_heap_sift_down(self.unpinned_heap, i)
+  }
 }
 
 /// Restores skipped `(name, turn)` entries at the front of `order` without advancing their `turn`s.
@@ -127,8 +142,9 @@ fn ChunkCache::forget(self : ChunkCache, name : String) -> Unit {
     Some((was, _)) => {
       self.bytes = self.bytes - was
       let _ = self.sizes.remove(name)
+      let _ = self.unpinned_turns.remove(name)
     }
-    None => ()
+    None => { let _ = self.unpinned_turns.remove(name) }
   }
 }
 
@@ -236,8 +252,8 @@ fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
 }
 
 /// Two-phase trim shared by `Exporter::chunk_cache_trim` and pure unit tests:
-/// 1. Soft pass (`bytes > soft_limit`): pops only from `unpinned_order` (discarding pinned or stale entries),
-///    never scanning pinned items in `order` and never rewriting `turn`s in `order`.
+/// 1. Soft pass (`bytes > soft_limit`): pops min-turn entries from `unpinned_heap` (deduped via `unpinned_turns`),
+///    never scanning pinned items in `order` and preserving true oldest-first order across unpin cycles.
 /// 2. Hard pass (`bytes > hard_limit`): pops from `order` in true global oldest-first order (preserving
 ///    `keep`/unremovable items at their original relative positions and turns).
 /// Returns how many hard evictions occurred.
@@ -256,26 +272,32 @@ fn chunk_cache_trim_with(
   for i in 0..<keep.length() {
     kept.set(keep[i], true)
   }
-  let again_unpinned : Array[(String, Int)] = []
-  let unpinned_end = cache.unpinned_order.length()
-  while cache.bytes > soft_limit && cache.unpinned_head < unpinned_end {
+  let again_unpinned : Array[(Int, String)] = []
+  while cache.bytes > soft_limit {
+    let (turn, name) = match unpinned_heap_pop(cache.unpinned_heap) {
+      Some(x) => x
+      None => break
+    }
     cache.soft_trim_steps = cache.soft_trim_steps + 1
-    let (name, turn) = cache.unpinned_order[cache.unpinned_head]
-    cache.unpinned_head = cache.unpinned_head + 1
+    if cache.unpinned_turns.get(name) != Some(turn) {
+      continue
+    }
     match cache.sizes.get(name) {
       Some((_, t)) if t == turn => {
         if is_pinned(name) {
-          ()
+          let _ = cache.unpinned_turns.remove(name)
         } else if kept.contains(name) || !remove_fn(name) {
-          again_unpinned.push((name, turn))
+          again_unpinned.push((turn, name))
         } else {
           cache.forget(name)
         }
       }
-      _ => ()
+      _ => { let _ = cache.unpinned_turns.remove(name) }
     }
   }
-  cache.unpinned_head = prepend_order_entries(cache.unpinned_order, cache.unpinned_head, again_unpinned)
+  for i in 0..<again_unpinned.length() {
+    unpinned_heap_push(cache.unpinned_heap, again_unpinned[i])
+  }
   let mut hard_evicts = 0
   if cache.bytes > hard_limit {
     let again_global : Array[(String, Int)] = []
@@ -299,7 +321,7 @@ fn chunk_cache_trim_with(
   }
   if cache.head > 1024 && cache.head * 2 > cache.order.length() {
     cache.compact()
-  } else if cache.unpinned_head > 1024 && cache.unpinned_head * 2 > cache.unpinned_order.length() {
+  } else if cache.unpinned_heap.length() > 1024 && cache.unpinned_heap.length() > cache.sizes.length() * 4 {
     cache.compact_unpinned()
   }
   hard_evicts

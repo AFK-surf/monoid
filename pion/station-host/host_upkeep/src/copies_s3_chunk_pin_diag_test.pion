@@ -204,6 +204,8 @@ test "S3Backup::sync pins inline and manifest chunks and always unpins on ok, er
 test "S3Backup::sync full queue cancel returns promptly and flushes pending unpin FIFO" (w : World) {
   station_sys::set_world(w)
   let rig = W8hRig::new("w9a-full-queue-cancel")
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
   let handle = rw3_make_handle(rig.root)
   let s3 = handle.s3
   let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w9a-fullq", clock_now_ms(w), clock_monotonic_us() / 1000L)
@@ -214,41 +216,66 @@ test "S3Backup::sync full queue cancel returns promptly and flushes pending unpi
   tf.set(c_hash, c_bytes.length().to_int64())
   let h = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(tf) }
 
-  // Capacity-1 queue with no consumer yet: pin fills slot 1, concurrent cancel exits promptly, unpin defers into pending_unpins.
+  // Deterministic barrier: mock consumer receives real pinChunks, holds reply, fills capacity-1 queue with a
+  // placeholder, then cancels stop so `s3_pin_head_chunks` exits promptly and `unpinChunks` defers into `pending_unpins`.
   let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
   let stop = host_runtime::CancelToken::new()
+  let got_scope : Channel[String] = Channel::new(1)
+  let release_reply : Channel[Bool] = Channel::new(1)
   let started_us = clock_monotonic_us()
+  let mut scope1 = ""
   scope(w, fn(s) -> Unit {
     spawn(s, fn() -> Unit {
-      // Deterministic barrier: cancel stop once the pin ask occupies the single slot (zero sleep).
-      while exports.slots.try_recv() is Ok(Some(_)) {
-        let _ = exports.slots.send(0)
+      let pin_ask = match exports.recv() {
+        Some(a) => a
+        None => panic("expected real pinChunks ask")
       }
+      let req = match base_codec::json_parse(pin_ask.line) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      debug_assert(jstr(req, "type") == "pinChunks", "expected pinChunks ask")
+      let hs = json_strings(jget(req, "hashes"))
+      debug_assert(hs.length() == 1 && hs[0] == c_hash, "expected c_hash in pinChunks hashes")
+      let sc = jstr(req, "scope")
+      debug_assert(sc != "", "expected non-empty pin scope")
+      let _ = got_scope.send(sc)
+      // Hold `pin_ask.reply`, fill the now-empty capacity-1 queue deterministically, then cancel `stop`.
+      let filler = ExportAsk::{ line: "{\"type\":\"placeholder\"}", reply: Channel::new(1) }
+      debug_assert(exports.try_send(move filler), "placeholder fills capacity-1 queue")
       host_runtime::cancel(stop)
+      let _ = release_reply.recv()
+      let _ = pin_ask.reply.send(Ok("{\"pinned\":1}"))
     })
     s3.sync(Some(w), rig.root, exports, stop, h, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=rig.stamp(), send=Some(rig.bucket.send(rig.target.bucket)))
+    let elapsed_ms = (clock_monotonic_us() - started_us) / 1000L
+    debug_assert(elapsed_ms < 2000L, "cancel returned promptly instead of waiting 30s: " + elapsed_ms.to_string() + "ms")
+    scope1 = got_scope.recv().unwrap_or("")
+    debug_assert(scope1 != "", "received scope1 from mock")
+    let queued = s3.pending_unpins.with_lock(fn(q) { q.length() })
+    debug_assert(queued == 1 && s3.pending_unpins.with_lock(fn(q) { q[0] }) == scope1, "pending_unpins holds exact scope1")
+    let _ = release_reply.send(true)
   })
-  let elapsed_ms = (clock_monotonic_us() - started_us) / 1000L
-  debug_assert(elapsed_ms < 2000L, "cancel returned promptly instead of waiting 30s: " + elapsed_ms.to_string() + "ms")
-  let queued = s3.pending_unpins.with_lock(fn(q) { q.length() })
-  debug_assert(queued == 1, "unpin deferred into pending_unpins, got " + queued.to_string())
-  let deferred_scope = s3.pending_unpins.with_lock(fn(q) { q[0] })
 
-  // Drain the queued pin, then flush pending_unpins and verify FIFO pin -> unpin delivery with matching scope.
-  let first = match exports.recv() {
+  // Multi-entry FIFO backlog verification: drain placeholder first, then flush one item per capacity-1 slot.
+  s3.pending_unpins.with_lock(fn(q) {
+    q.push("fifo-scope-2")
+    q.push("fifo-scope-3")
+  })
+  let ph = match exports.recv() {
     Some(a) => a
-    None => panic("expected queued pinChunks")
+    None => panic("expected placeholder ask")
   }
-  let req1 = match base_codec::json_parse(first.line) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  debug_assert(jstr(req1, "type") == "pinChunks" && jstr(req1, "scope") == deferred_scope, "first queued ask is pinChunks with matching scope")
-  s3_flush_pending_unpins(exports, s3.closed, s3.pending_unpins)
-  debug_assert(s3.pending_unpins.with_lock(fn(q) { q.length() == 0 }), "pending_unpins cleared once queue drained")
-  let second = match exports.recv() {
-    Some(a) => a
-    None => panic("expected flushed unpinChunks")
+  let ph_req = match base_codec::json_parse(ph.line) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  debug_assert(jstr(ph_req, "type") == "placeholder", "first queued item is placeholder")
+  let expected_scopes = [scope1, "fifo-scope-2", "fifo-scope-3"]
+  for i in 0..<expected_scopes.length() {
+    s3_flush_pending_unpins(exports, s3.closed, s3.pending_unpins)
+    let got = match exports.recv() {
+      Some(a) => a
+      None => panic("expected flushed unpinChunks #" + i.to_string())
+    }
+    let req = match base_codec::json_parse(got.line) { Ok(j) => j; Err(_) => base_codec::json_null() }
+    debug_assert(jstr(req, "type") == "unpinChunks" && jstr(req, "scope") == expected_scopes[i], "FIFO mismatch at " + i.to_string() + ": got " + jstr(req, "scope"))
   }
-  let req2 = match base_codec::json_parse(second.line) { Ok(j) => j; Err(_) => base_codec::json_null() }
-  debug_assert(jstr(req2, "type") == "unpinChunks" && jstr(req2, "scope") == deferred_scope, "flushed ask is unpinChunks with matching scope")
+  debug_assert(s3.pending_unpins.with_lock(fn(q) { q.length() == 0 }), "pending_unpins drained to zero")
   exports.close()
   rig.close()
 }

@@ -135,3 +135,45 @@ pub fn Exporter::sources_misses_json(self : Exporter) -> Option[String] {
   }
   Some(js_json::stringify(jval_obj(entries)))
 }
+
+/// Binary min-heap helpers for `ChunkCache.unpinned_heap` (ordered by ascending `turn`).
+fn unpinned_heap_sift_down(heap : Array[(Int, String)], start : Int) -> Unit {
+  let n = heap.length()
+  let mut i = start
+  while true {
+    let left = i * 2 + 1
+    if left >= n { return }
+    let right = left + 1
+    let best = if right < n && heap[right].0 < heap[left].0 { right } else { left }
+    if heap[best].0 >= heap[i].0 { return }
+    let tmp = heap[i]
+    heap[i] = heap[best]
+    heap[best] = tmp
+    i = best
+  }
+}
+
+fn unpinned_heap_push(heap : Array[(Int, String)], item : (Int, String)) -> Unit {
+  let mut i = heap.length()
+  heap.push(item)
+  while i > 0 {
+    let p = (i - 1) / 2
+    if heap[p].0 <= heap[i].0 { return }
+    let tmp = heap[p]
+    heap[p] = heap[i]
+    heap[i] = tmp
+    i = p
+  }
+}
+
+fn unpinned_heap_pop(heap : Array[(Int, String)]) -> Option[(Int, String)] {
+  let n = heap.length()
+  if n == 0 { return None }
+  let top = heap[0]
+  let last = match heap.pop() { Some(x) => x; None => return None }
+  if n > 1 {
+    heap[0] = last
+    unpinned_heap_sift_down(heap, 0)
+  }
+  Some(top)
+}
