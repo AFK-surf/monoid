@@ -31,7 +31,11 @@ export type GoneDraft = { id: string; owner: string; rev: number; gone: true; up
 
 export type KeptDraft = DraftRecord | GoneDraft;
 
-export const isGoneDraft = (r: KeptDraft): r is GoneDraft => (r as GoneDraft).gone === true;
+export const isGoneDraft = (r: KeptDraft): r is GoneDraft => Object.hasOwn(r, "gone") && (r as GoneDraft).gone === true;
+
+function setOwn<T>(out: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+}
 
 /// A person keeps so many live drafts in a workspace at most, and so many deletions (the latest) in a separate pool;
 /// so long a title, so many files a draft.
@@ -74,13 +78,14 @@ export function draftOf(raw: unknown): KeptDraft {
   if (!count(o.updatedAt, 0)) throw new DraftRefusal("updatedAt: a time in ms");
   const rev = o.rev as number;
   const updatedAt = o.updatedAt as number;
-  if (o.gone === true) return { id, owner, rev, gone: true, updatedAt };
+  if (Object.hasOwn(o, "gone") && o.gone === true) return { id, owner, rev, gone: true, updatedAt };
   if (!count(o.at, 0)) throw new DraftRefusal("at: when it was written, in ms");
   const given = o.files === undefined || o.files === null ? [] : o.files;
   if (!Array.isArray(given)) throw new DraftRefusal("files: a list of files");
   const files: DraftFile[] = [];
   for (const f of given) {
-    const fid = str((f as { id?: unknown } | null)?.id);
+    if (f === null || typeof f !== "object" || Array.isArray(f)) throw new DraftRefusal("a file needs an id");
+    const fid = str((f as { id?: unknown }).id);
     if (fid === null || !ID.test(fid)) throw new DraftRefusal("a file needs an id");
     const name = str((f as { name?: unknown }).name);
     if (name === null || name === "" || name.length > NAME_MOST) throw new DraftRefusal(`file ${fid}: a name, ${NAME_MOST} characters at most`);
@@ -120,10 +125,11 @@ export function draftsOf(raw: unknown): KeptDraft[] {
 export function mergeDrafts(kept: Record<string, KeptDraft>, given: readonly KeptDraft[]): Record<string, KeptDraft> {
   let all: Record<string, KeptDraft> | null = null;
   for (const r of given) {
-    const was = (all ?? kept)[r.id];
+    const src = all ?? kept;
+    const was = Object.hasOwn(src, r.id) ? src[r.id] : undefined;
     if (was !== undefined && (newerDraft(was, r) === was || canonical(was) === canonical(r))) continue;
     all ??= { ...kept };
-    all[r.id] = r;
+    setOwn(all, r.id, r);
   }
   const now = all ?? kept;
   const ids = Object.keys(now);
@@ -142,7 +148,7 @@ export function mergeDrafts(kept: Record<string, KeptDraft>, given: readonly Kep
   }
   if (out === null) return kept;
   const outKeys = Object.keys(out);
-  if (outKeys.length === Object.keys(kept).length && outKeys.every((id) => kept[id] !== undefined && canonical(kept[id]) === canonical(out[id]))) {
+  if (outKeys.length === Object.keys(kept).length && outKeys.every((id) => Object.hasOwn(kept, id) && canonical(kept[id]) === canonical(out[id]))) {
     return kept;
   }
   return out;
@@ -156,8 +162,11 @@ function utf8Bytes(s: string): number {
     if (c < 0x80) n += 1;
     else if (c < 0x800) n += 2;
     else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
-      n += 4;
-      i++;
+      const next = s.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        n += 4;
+        i++;
+      } else n += 3;
     } else n += 3;
   }
   return n;
@@ -185,7 +194,7 @@ export function draftTurns(drafts: readonly KeptDraft[], most = 200, bytes = 3_5
 /// Of `drafts`, those a station holding `said` (by id) lacks or holds older: what it is brought, and only that.
 export function draftsLacking(drafts: Record<string, KeptDraft>, said: Record<string, KeptDraft>): KeptDraft[] {
   return Object.values(drafts).filter((r) => {
-    const there = said[r.id];
+    const there = Object.hasOwn(said, r.id) ? said[r.id] : undefined;
     return there === undefined || (newerDraft(there, r) === r && canonical(there) !== canonical(r));
   });
 }
