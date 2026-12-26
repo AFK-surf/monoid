@@ -1009,7 +1009,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_sub(SUB_PROFILES_KIMI)
         profiles.kimi_renew_round(w,now_tick)
         watch.at_sub(SUB_AWAKE_PROCS)
-        if !suppress_host_daemons { awake.sync(w, data, jobs, owner) }
+        if !suppress_host_daemons { awake.sync(w, data, jobs, owner, db=Some(db)) }
         if let Some(sp) = status_procs {
           sp.sync_runners(owner, active_ids=active_ids)
           if sp.sync_owner(owner) {
