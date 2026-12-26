@@ -156,3 +156,81 @@ test "listed failure: warm lookups share sorted station keys without another SQL
   imt_ok(core, 1, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:" + a + "\",\"undo\":true}")
   if core.current_fails_gone_for_station(DL_ST) != [b] { panic("legacy dismissal overrode undo") }
 }
+
+fn lf_collapsed(core : ClientCore) -> String {
+  personal_seed(core, [gp_chat("other", 11, "alpha", 1790000000000L)])
+  pa_collapse(core, 10, "\\\"unclassified\\\"")
+  "{\"topic\":\"chats\",\"scope\":\"" + OPS_WS + "\",\"groupBy\":\"arc\"}"
+}
+
+fn lf_counts(value : base_codec::Json, alerts : Int, unread : Int = 0) -> Unit {
+  let group = arc_group(value, "unclassified")
+  if !pa_bool(group, "collapsed") || present::cj_arr(group, "items").length() != 0 ||
+  arc_n(group, "alertCount") != alerts || arc_n(group, "unreadCount") != unread {
+    panic("expected collapsed alerts/unread " + alerts.to_string() + "/" + unread.to_string() + ", got " + b6a_json(group))
+  }
+}
+
+test "listed failure: collapsed unclassified follows inbox dismissal, reopen and undo" {
+  let core = lf_core(effect::Runtime::new())
+  let topic = lf_collapsed(core)
+  imt_ok(core, 3, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  let before = ch_topic(core, 1, topic)
+  lf_counts(before, 1)
+  let _ = ops_frames(core)
+  let dismiss = "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:" + DL_ST + "/c8@5000\""
+  imt_ok(core, 4, "inbox.dismiss", dismiss + "}")
+  lf_counts(b6a_follow(before, ops_frames(core), 1), 0)
+  let _ = psr_wire(core, "{\"id\":1,\"unsubscribe\":true}")
+  let reopened = ch_topic(core, 2, topic)
+  lf_counts(reopened, 0)
+  imt_ok(core, 5, "inbox.dismiss", dismiss + ",\"undo\":true}")
+  lf_counts(b6a_follow(reopened, ops_frames(core), 2), 1)
+}
+
+test "listed failure: collapsed unclassified counts only matching turns in the group" {
+  let rt = effect::Runtime::new()
+  let (core, _) = pcs_open(rt, 2)
+  core.set_viewer("lin@example.com", sub="u-alice")
+  let topic = lf_collapsed(core)
+  let row = mis_fail("c8", 8, 5000L)
+  let pin = mis_fail("pin", 9, 5000L)
+  let filed = mis_fail("filed", 10, 5000L)
+  mis_put(core, DL_ST, [
+    "{\"unread\":true," + row.slice(1, row.length()),
+    "{\"pinned\":1," + pin.slice(1, pin.length()),
+    "{\"pinFolder\":\"alpha\",\"pinFolderAt\":1," + filed.slice(1, filed.length()),
+    mis_fail("send", 11, 5000L), mis_done("done", 12, 1),
+  ])
+  mis_put(core, pa_station(1), [row])
+  mis_unsent(core, DL_ST, 11, "retry")
+  let before = ch_topic(core, 1, topic)
+  lf_counts(before, 3, 1)
+  let _ = ops_frames(core)
+  let keys = [DL_ST + "/c8@4000", DL_ST + "/c8@5000", DL_ST + "/pin@5000", DL_ST + "/filed@5000", DL_ST + "/send@5000"]
+  imt_ok(core, 3, "prefs.set", "{\"failsGone\":{\"" + OPS_WS + "\":" + arc_text(keys) + "}}")
+  lf_counts(b6a_follow(before, ops_frames(core), 1), 2, 2)
+  imc_feed_sse_row(core, mis_fail("c8", 8, 9000L))
+  rt.advance(200)
+  lf_counts(ch_topic(core, 4, topic), 3, 1)
+}
+
+test "listed failure: grouped alerts read slim marks and fall back on a miss or unverified table" {
+  let core = lf_core(effect::Runtime::new())
+  let db = core.db
+  let row = mis_fail("c8", 8, 5000L)
+  mis_put(core, DL_ST, ["{\"unread\":true,\"brief\":\"" + om_repeat("a", 48000) + "\"," + row.slice(1, row.length())])
+  let q = store::ChatWindowQuery::{ stations: [DL_ST], mine: false, hidden: 0, watching: false, apart_threads: [], apart_sessions: [], limit: 30 }
+  let read = fn() -> String {
+    let rows = dns_ok(store::query_chat_group_alerts(db, q, store::chat_list_filter_none(), [(DL_ST, "c8")]))
+    gp_must(rows.length() == 1 && rows[0].0.unread == Some(1), "current unread")
+    rows[0].0.json
+  }
+  let hit = read()
+  db.verified_tables.remove(store::CHAT_MARKS_ROW)
+  let full = read()
+  db.verified_tables.set(store::CHAT_MARKS_ROW, true)
+  mt_exec(db, "DELETE FROM chat_marks_row")
+  gp_must(read() == full && full.length() > 48000, "read the record on either miss")
+  gp_must(hit == store::chat_marks_slim_json(full) && hit.length() < 1024, "group alert bytes: " + hit.length().to_string())
+}
