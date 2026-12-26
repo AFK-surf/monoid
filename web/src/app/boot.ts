@@ -260,6 +260,7 @@ export function bootWaits(opts?: { showProgress?: boolean }): void {
   clearTimeout(waiting);
   waiting = 0;
   clearProgressShowTimer();
+  clearFadeRemove();
   terminalFailed = false;
   guideShown = false;
   guidePending = false;
@@ -296,9 +297,9 @@ export function bootWaits(opts?: { showProgress?: boolean }): void {
     // (timer: delay showing boot progress bar for PROGRESS_SHOW_MS so fast/cached loads never flash it)
     progressShowTimer = window.setTimeout(() => {
       progressShowTimer = 0;
-      if (terminalFailed || !showProgressEnabled) return;
+      if (bootIsTerminal() || !showProgressEnabled || fadeRemoveTimer !== null) return;
       const b = boot();
-      if (!b) return;
+      if (!b || b.hidden) return;
       if (typeof b.querySelector === "function" && b.querySelector(".again")) return;
       renderProgress(b);
     }, PROGRESS_SHOW_MS);
@@ -313,9 +314,9 @@ export function bootProgress(
   source: BootProgressSource = "stream",
   deltaReady = false,
 ): void {
-  if (terminalFailed || !Number.isFinite(loaded) || loaded <= 0) return;
+  if (bootIsTerminal() || fadeRemoveTimer !== null || !Number.isFinite(loaded) || loaded <= 0) return;
   const b = boot();
-  if (!b) return;
+  if (!b || b.hidden) return;
   const prev = channels[channel];
   if (prev?.done) return;
   if (prev?.completedDelta && prev.source === "stream" && source === "stream") {
@@ -356,9 +357,9 @@ export function bootProgress(
 
 /** Mark one boot channel fully ready. The bar reaches 100% when both are done. */
 export function bootChannelDone(channel: BootChannel): void {
-  if (terminalFailed) return;
+  if (bootIsTerminal() || fadeRemoveTimer !== null) return;
   const b = boot();
-  if (!b) return;
+  if (!b || b.hidden) return;
   const prev = channels[channel];
   const known = appWasmSize(channel === "core" ? "core.wasm" : "stillfail_web.wasm");
   const total = prev?.total ?? known ?? prev?.loaded;
@@ -404,10 +405,15 @@ function ensureBootElement(): HTMLElement | null {
  *  while preserving (or restoring, if #boot was already removed) #boot and its 15s stall recovery timer. */
 export function bootGuidePending(): void {
   const hadBoot = boot() !== null;
+  clearFadeRemove();
   ensureBootElement();
   if (!hadBoot || waiting === 0) {
     bootWaits({ showProgress: false });
   }
+  showProgressEnabled = false;
+  clearProgressShowTimer();
+  closeProgressChannel();
+  removeProgress();
   guidePending = true;
 }
 
