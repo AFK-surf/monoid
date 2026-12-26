@@ -66,14 +66,20 @@ fn ChatCopy::open(tag : String) -> ChatCopy {
   ChatCopy::{ parent: parent, data: data, dir: data + "/replica/own/" + RW3_HOME + "/" + gen, big: big, odd: odd }
 }
 
-/// The one line the command writes for `thread` of the copy at `dir`, its scratch fold gone whatever was left there.
-fn ChatCopy::line(self : ChatCopy, thread : String, more : Array[String] = [], dir : Option[String] = None) -> js_json::JValue {
+/// All the command writes for `thread` of the copy at `dir`: one line, its scratch fold gone whatever was left there.
+fn ChatCopy::raw(self : ChatCopy, thread : String, more : Array[String] = [], dir : Option[String] = None) -> String {
   let work = self.data + "/fold.db"
   debug_assert(station_sys::write_file_mode(work, "left by one cut short".to_bytes()), "a fold left there")
   let argv = ["stillfail-pion", "--builder", "replica-chat", "--dir", dir.unwrap_or(self.dir), "--work", work, "--thread", thread, "--shell-dir", self.data + "/shell"]
   for a in more { argv.push(a) }
-  let said = rrs_said(self.data, fn() -> Unit { debug_assert(builders_replica::run_replica_chat(argv) == 0, "it ends well") })
+  let (code, said) = rrs_said(self.data, fn() -> Int { builders_replica::run_replica_chat(argv) })
+  debug_assert(code == 0, "it ends well: " + code.to_string())
   debug_assert(said.ends_with("\n") && said.index_of("\n") == said.length() - 1, "one line for " + thread + ": " + said.length().to_string())
+  said
+}
+
+fn ChatCopy::line(self : ChatCopy, thread : String, more : Array[String] = [], dir : Option[String] = None) -> js_json::JValue {
+  let said = self.raw(thread, more=more, dir=dir)
   match js_json::parse(said.slice(0, said.length() - 1)) { Ok(v) => v; Err(e) => panic("no JSON: " + e) }
 }
 
@@ -114,6 +120,13 @@ test "replica-chat asked: a chat of a copy in one line, its bounds held whatever
 
   let least = c.chat(big, more=["--entries", "0", "--text", "5", "--bytes", "10"])
   debug_assert(rcc_shape(least) == big + ": 1 entries 33..33, 0 cut, 31 earlier, 20 sessions", "asked for less than the least: " + rcc_shape(least))
+  // The bytes alone bounded: the oldest entries go until the line itself, its end with it, is within them.
+  let whole = c.raw(big).to_bytes().length()
+  let bounded = c.raw(big, more=["--bytes", "65536"])
+  let size = bounded.to_bytes().length()
+  debug_assert(whole > 65536 && size <= 65536, "the line in bytes: " + whole.to_string() + ", bounded " + size.to_string())
+  let tight = match js_json::parse(bounded.trim()) { Ok(v) => match rw3_jget(v, "chat") { Some(x) => x; None => panic("no chat") }; Err(e) => panic(e) }
+  debug_assert(rcc_shape(tight) == big + ": 11 entries 22..33, 3 cut, 21 earlier, 20 sessions", "the last entries that fit: " + rcc_shape(tight))
   let few = c.chat(big, more=["--entries", "4", "--text", "18"])
   debug_assert(rcc_shape(few) == big + ": 4 entries 29..33, 1 cut, 28 earlier, 20 sessions", "four entries: " + rcc_shape(few))
   debug_assert(rw3_jstr(rw3_jarr(few, "entries")[1], "text") == "said 30 😀😀", "18 bytes and no half character")

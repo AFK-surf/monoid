@@ -17,7 +17,7 @@ import "host_shim"
 // - station/test/mb-reader-shared-rows-perf.test.ts (D68 edge cases, EQP on standard + legacy-edits, 500+100 scale)
 // - station/test/mb-reader-session-place.test.ts (Test 1 git/worktree/bare/origin-main/subcwd + Test 2 external repos & isolation)
 
-fn mb_p2_git(client : builders_core::ShellClient, args : Array[String]) -> Unit {
+fn mb_p2_git(client : builders_core::ShellClient, args : Array[String], env : Array[(String, base_codec::Json)] = []) -> Unit {
   let jargs : Array[base_codec::Json] = [base_codec::json_str("-c"), base_codec::json_str("core.fsync=none")]
   for a in args { jargs.push(base_codec::json_str(a)) }
   match client.shell_sync_json(
@@ -25,6 +25,7 @@ fn mb_p2_git(client : builders_core::ShellClient, args : Array[String]) -> Unit 
     base_codec::json_obj([
       ("command", base_codec::json_str("git")),
       ("args", base_codec::json_arr(jargs)),
+      ("env", base_codec::json_obj(env)),
       ("timeoutMs", base_codec::json_int(15000)),
       ("maxBytes", base_codec::json_int(1048576)),
     ]),
@@ -32,6 +33,12 @@ fn mb_p2_git(client : builders_core::ShellClient, args : Array[String]) -> Unit 
     Ok(_) => ()
     Err(e) => panic("git failed: " + e.message)
   }
+}
+
+/// A commit's times, so that what is said of it is known.
+fn mb_p2_at(secs : Int) -> Array[(String, base_codec::Json)] {
+  let at = base_codec::json_str(secs.to_string() + " +0000")
+  [("GIT_AUTHOR_DATE", at), ("GIT_COMMITTER_DATE", at)]
 }
 
 fn mb_p2_put(path : String, text : String) -> Unit {
@@ -321,7 +328,7 @@ test "mb-reader-session-place full: git worktrees, bare/stale origin/main repos,
   mb_p2_git(client, ["clone", "-q", upstream, work])
   mb_p2_put(work + "/src/shared_doc.ts", "old v1\n")
   mb_p2_git(client, ["-C", work, "add", "-A"])
-  mb_p2_git(client, ["-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "v1"])
+  mb_p2_git(client, ["-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "v1"], env=mb_p2_at(1700000100))
   mb_p2_git(client, ["-C", work, "push", "-q", "origin", "HEAD:main"])
   let stale_repo = data + "/repos/stale"
   let bare_repo = data + "/repos/bare-proj"
@@ -332,7 +339,7 @@ test "mb-reader-session-place full: git worktrees, bare/stale origin/main repos,
   mb_p2_put(work + "/src/shared_doc.ts", "updated v2 content from origin/main\n")
   mb_p2_put(work + "/src/only_on_origin_main.ts", "export const fresh = 2;\n")
   mb_p2_git(client, ["-C", work, "add", "-A"])
-  mb_p2_git(client, ["-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "v2"])
+  mb_p2_git(client, ["-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "v2"], env=mb_p2_at(1700000200))
   mb_p2_git(client, ["-C", work, "push", "-q", "origin", "HEAD:main"])
   mb_p2_git(client, ["-C", stale_repo, "fetch", "-q", "origin"])
   mb_p2_git(client, ["-C", bare_repo, "fetch", "-q", "origin"])
@@ -417,6 +424,10 @@ test "mb-reader-session-place full: git worktrees, bare/stale origin/main repos,
   ] {
     let r = ask_place_ok("empty", p)
     debug_assert(r.contains("\"git\":{") && r.contains("only_on_origin_main.ts"), "git object place for " + p + ": " + r)
+    let place = match base_codec::json_parse(r) { Ok(j) => j; Err(_) => panic(r) }
+    let ref = match base_codec::json_get(place, "git") { Some(g) => match base_codec::json_get(g, "ref") { Some(Str(s)) => s; _ => "" }; None => "" }
+    debug_assert(ref != "", "which commit " + p + " is of: " + r)
+    debug_assert(match base_codec::json_get(place, "mtime") { Some(Num(n, _)) => n == 1700000200000.0; _ => false }, "written as v2 was committed, " + p + ": " + r)
   }
   let r_sub_in = ask_place_ok("subcwd", "packages/app/index.ts")
   debug_assert(r_sub_in.contains("packages/app/index.ts"), "subcwd inside allowed")

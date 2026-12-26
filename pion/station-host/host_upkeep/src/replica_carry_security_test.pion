@@ -76,9 +76,10 @@ fn CarryAt::place(
   }
 }
 
-fn CarryAt::refused(self : CarryAt, what : String, why : String, said : String) -> Unit {
+/// `said` a refusal for `why`, and `outside` holding what it held (`held`, nothing by default).
+fn CarryAt::refused(self : CarryAt, what : String, why : String, said : String, held~ : String = "") -> Unit {
   debug_assert(said.starts_with("refused: ") && said.contains(why), what + ": " + said)
-  debug_assert(station_sys::read_dir(self.outside).unwrap_or([]).length() == 0, what + ": written outside")
+  debug_assert(station_sys::read_dir(self.outside).unwrap_or([]).join(" ") == held, what + ": written outside")
 }
 
 fn CarryAt::remove(self : CarryAt) -> Unit { let _ = remove_tree_under_root(self.root, self.base) }
@@ -91,14 +92,16 @@ fn rcs_stat(path : String, i : Int) -> String {
 test "carry security: a blob or a list named out of what was sent is refused" (w : World) {
   host_shim::set_world(w)
   let c = CarryAt::new("names")
-  c.put(c.base + "/secret.txt", "SECRET")
+  let secret = c.outside + "/secret.txt"
+  c.put(secret, "SECRET")
   let body = c.blob("safe-bytes")
-  c.refused("a hash that is a path", "invalid carry blob hash", c.place([rcs_file(rcs_ws() + "/stolen.txt", "../secret.txt", 6)]))
+  c.refused("a hash that is a path", "invalid carry blob hash", c.place([rcs_file(rcs_ws() + "/stolen.txt", "../outside/secret.txt", 6)]), held="secret.txt")
   c.put(c.base + "/evil.jsonl", rcs_file(rcs_ws() + "/x.txt", body, 10) + "\n")
-  c.refused("a list elsewhere", "unsafe carry list filename", c.place([], list="../evil.jsonl"))
-  debug_assert(station_sys::symlink(c.base + "/secret.txt", c.from + "/" + rrs_hash("linked")), "a blob that is a link")
-  c.refused("a blob that is a link", "not a regular file", c.place([rcs_file(rcs_ws() + "/linked.txt", rrs_hash("linked"), 6)]))
-  debug_assert(!rw3_exists(c.data + "/sessions/chat/room-a/workspace/stolen.txt") && !rw3_exists(c.data + "/sessions/chat/room-a/workspace/x.txt"), "nothing placed")
+  c.refused("a list elsewhere", "unsafe carry list filename", c.place([], list="../evil.jsonl"), held="secret.txt")
+  debug_assert(station_sys::symlink(secret, c.from + "/" + rrs_hash("SECRET")), "a blob that is a link")
+  c.refused("a blob that is a link", "not a regular file", c.place([rcs_file(rcs_ws() + "/linked.txt", rrs_hash("SECRET"), 6)]), held="secret.txt")
+  for name in ["stolen.txt", "x.txt", "linked.txt"] { debug_assert(!rw3_exists(c.data + "/sessions/chat/room-a/workspace/" + name), name + " was placed") }
+  debug_assert(rw3_read_text(secret) == "SECRET", "the file outside is as it was")
   c.remove()
 }
 

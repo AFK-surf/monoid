@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "builders_core"
+import "builders_replica"
 import "host_native"
 import "host_shim"
 import "readops_chats"
@@ -10,6 +11,7 @@ import "readops_core"
 import "readops_local"
 import "sql_db"
 import "station_common"
+import "station_jobs"
 import "station_sys"
 
 fn ros_parsed(t : String) -> base_codec::Json {
@@ -141,9 +143,34 @@ test "agy machine: only its own files under the library's root are listed and re
       Err(e) => panic(readops_core::read_error_message(e))
     }
   }
+  match readops_local::machine_session(db, client, "/", ros_parsed("{\"runtime\":\"agy\",\"id\":\"" + id + "\",\"lang\":\"en\"," + roots + allowed + "}")) {
+    Ok(j) => debug_assert(base_codec::json_stringify(ros_at(j, "total")) == "2", "both of its messages counted")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
   let said = one(id, allowed)
   debug_assert(said == "[{\"person\":true,\"text\":\"old question\",\"at\":1790812800000},{\"person\":false,\"text\":\"old answer\",\"at\":null}]", said)
   debug_assert(one(id, "") == "404" && one("../" + id, allowed) == "404" && one(linked, allowed) == "404", "not there for anyone else")
+
+  // Another written between the first's files and its write-ahead log: that log alone says which was written last.
+  let other = "dddddddd-0000-4000-8000-000000000004"
+  let source2 = seed_agy_source(agy, other, log)
+  let live = match sql_db::Db::create(source) { Ok(d) => d; Err(e) => panic(e.message) }
+  ros_exec(live, "PRAGMA journal_mode = WAL; CREATE TABLE kept_open(x)")
+  let at = fn(path : String, secs : Double) -> Unit { debug_assert(builders_replica::c_utimes(path, secs) == 0, "utimes " + path) }
+  let log_of = fn(name : String) -> String { agy + "/brain/" + name + "/.system_generated/logs/transcript.jsonl" }
+  for p in [source, log_of(id)] { at(p, 1700000000.0) }
+  for p in [source2, log_of(other)] { at(p, 1700000050.0) }
+  let order = fn() -> String {
+    let out : Array[String] = []
+    for s in listed(allowed) { out.push(field(s, "id").slice(0, 8) + "@" + base_codec::json_stringify(ros_at(s, "updatedAt"))) }
+    out.join(" ")
+  }
+  at(source + "-wal", 1700000000.0)
+  debug_assert(order() == "dddddddd@1700000050000 aaaaaaaa@1700000000000", "an old log: " + order())
+  at(source + "-wal", 1700000100.0)
+  debug_assert(order() == "aaaaaaaa@1700000100000 dddddddd@1700000050000", "a new log: " + order())
+  live.close()
   db.close()
   host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

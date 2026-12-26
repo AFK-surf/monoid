@@ -9,6 +9,7 @@ import "host_shim"
 import "reader_data"
 import "reader_serve"
 import "sql_db"
+import "station_jobs"
 import "station_store"
 
 struct SayServe {
@@ -140,6 +141,7 @@ fn SayServe::close(self : SayServe) -> Unit {
   self.reader.close()
   self.db.close()
   host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(self.dir)
 }
 
 test "served say: a message is given in one write to those still in the chat, in the order they joined" (w : World) {
@@ -165,8 +167,19 @@ test "served say: a message is given in one write to those still in the chat, in
   debug_assert(done == "\"s0:1750000020000\",\"s1:1750000020000\",\"s4:1750000020000\",\"s2:1750000020000\"", done)
 
   // A station from before says no `command`, and gives the message itself.
-  let old = s.claimed(s.ask("plain"), "1750000030.000001", "")
-  debug_assert(!old.contains("targets") && sys_text(s.db, "SELECT COUNT(*) AS x FROM deliveries WHERE n = 3") == "0", old)
+  let active_sql = "SELECT last_active_at AS x FROM sessions ORDER BY key"
+  let before = sys_text(s.db, active_sql)
+  let plain = s.ask("plain")
+  debug_assert(!s.said[s.said.length() - 1].contains("candidate"), "plain words are no command: " + s.said[s.said.length() - 1])
+  let old = s.claimed(plain, "1750000030.000001", "")
+  let told = match base_codec::json_parse(old) { Ok(j) => j; Err(_) => panic(old) }
+  let said3 = ros_at(told, "said")
+  debug_assert(base_codec::json_stringify(ros_at(ros_at(told, "answer"), "status")) == "200" && s.answer.contains("\"status\":200") && s.answer.contains("{\"n\":3}"), "taken: " + old + s.answer)
+  debug_assert(base_codec::json_stringify(ros_at(said3, "thread")) == "1" && base_codec::json_stringify(ros_at(said3, "n")) == "3", "which message it is: " + old)
+  debug_assert(base_codec::json_get(said3, "targets") is None, "whom to give it is the station's: " + old)
+  debug_assert(sys_text(s.db, "SELECT text || '|' || ts || '|' || author AS x FROM entries WHERE thread = 1 AND n = 3") == "\"plain|1750000030.000001|lin@example.com\"", "it is in the chat")
+  debug_assert(sys_text(s.db, "SELECT COUNT(*) AS x FROM deliveries WHERE n = 3") == "0", "given to nobody here")
+  debug_assert(sys_text(s.db, active_sql) == before, "no session is active for it: " + sys_text(s.db, active_sql))
   s.close()
 }
 
