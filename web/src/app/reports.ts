@@ -7,6 +7,7 @@ const commaLookKey = "stillfail:comma_look";
 export function webReports(storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null) {
   // The browser's tabs share one choice, so it is read each time. Here only while it could not be written down.
   let held: number | null = storage ? null : 1;
+  let heldCommaLook: number | null = storage ? null : 1;
   try { storage?.removeItem("stillfail:reports_account"); } catch { /* Storage can be unavailable in private browsing. */ }
   const preference = (): number => {
     if (held !== null) return held;
@@ -14,6 +15,11 @@ export function webReports(storage: Pick<Storage, "getItem" | "setItem" | "remov
   };
 
   return {
+    sync(changedKey: string | null): void {
+      if (!storage) return;
+      if (changedKey === key || changedKey === null) held = null;
+      if (changedKey === commaLookKey || changedKey === null) heldCommaLook = null;
+    },
     tell(what: string, _a: string, _b: string, n: number): number {
       switch (what) {
         case "hello":
@@ -31,6 +37,7 @@ export function webReports(storage: Pick<Storage, "getItem" | "setItem" | "remov
           } catch { /* The core also saves the preference. */ }
           return 0;
         case "comma_look":
+          if (heldCommaLook !== null) return heldCommaLook;
           try {
             // (on by default: only a kept "0" says off)
             return storage?.getItem(commaLookKey) === "0" ? 0 : 1;
@@ -38,9 +45,11 @@ export function webReports(storage: Pick<Storage, "getItem" | "setItem" | "remov
             return 1;
           }
         case "set_comma_look":
+          heldCommaLook = n === 0 ? 0 : 1;
           try {
-            if (n === 0) storage?.setItem(commaLookKey, "0");
+            if (storage && n === 0) storage.setItem(commaLookKey, "0");
             else storage?.removeItem(commaLookKey);
+            if (storage) heldCommaLook = null;
           } catch { /* The prefs still say it once the core answers. */ }
           return 1;
         default:
@@ -55,9 +64,30 @@ export function reportsMoved(event: Pick<StorageEvent, "key">, moved: () => void
   if (event.key === key || event.key === null) moved();
 }
 
-export function installWebReports(moved: () => void): void {
+let unlistenStorage: (() => void) | null = null;
+
+export function installWebReports(moved: () => void): () => void {
+  unlistenStorage?.();
   let storage: Storage | null = null;
   try { storage = globalThis.localStorage; } catch { /* Browser policy. */ }
-  (globalThis as { __mbreports?: ReturnType<typeof webReports> }).__mbreports = webReports(storage);
-  globalThis.addEventListener?.("storage", (event) => reportsMoved(event as StorageEvent, moved));
+  const reports = webReports(storage);
+  (globalThis as { __mbreports?: ReturnType<typeof webReports> }).__mbreports = reports;
+  const onStorage = (event: Event) => {
+    const se = event as StorageEvent;
+    if (se.storageArea != null && se.storageArea !== storage) return;
+    reports.sync(se.key);
+    try {
+      reportsMoved(se, moved);
+    } catch { /* Keep the storage listener from surfacing uncaught errors. */ }
+  };
+  globalThis.addEventListener?.("storage", onStorage);
+  let active = true;
+  const dispose = () => {
+    if (!active) return;
+    active = false;
+    globalThis.removeEventListener?.("storage", onStorage);
+    if (unlistenStorage === dispose) unlistenStorage = null;
+  };
+  unlistenStorage = dispose;
+  return dispose;
 }
