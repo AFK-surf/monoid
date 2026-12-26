@@ -27,8 +27,9 @@ fn spf_expected(core : ClientCore, part : String, now : Int64) -> String {
   } else if part == "logins" {
     present::readable_station_part_view(core.station_overview_read(st).unwrap_or(base_codec::Json::Null), part, clock)
   } else {
-    let shown = present::overview_shown(core.station_overview_read(st).unwrap_or(base_codec::Json::Null), clock, st)
-    present::station_part_from_shown_view(shown, part, clock, conform=true)
+    let raw = core.station_overview_read(st).unwrap_or(base_codec::Json::Null)
+    let shown = present::overview_shown(raw, clock, st)
+    if present::cj_is_obj(shown) { present::readable_station_part_view(raw, part, clock) } else { None }
   }
   match res {
     Some(sp) => core_bus::view_text(core_bus::TypedView::StationPart(sp)).1

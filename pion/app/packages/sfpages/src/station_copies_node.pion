@@ -1563,19 +1563,7 @@ fn copies_s3_draft_wire(item : codec::Json) -> codec::Json {
 /// Dialog/sheet to add or edit an R2/S3 backup target, with connection test and one-time generated key display.
 /// When `on_save` is provided (workspace-wide draft mode), saving passes the built target entry to `on_save`
 /// instead of immediately calling `copies.setSettings` on a single station.
-pub fn copies_s3_form_dialog(core : settings::Core, address : String, backup : Option[codec::Json], editing : Option[codec::Json], show_attachments? : Bool, station_name? : String, on_save? : Option[(codec::Json, () -> Unit) -> Unit], on_saved? : Option[() -> Unit]) -> Unit {
-  let bk_t = sfbase::copy_backup_from_json(backup)
-  let ed_t = match editing {
-    Some(codec::Json::Object(o)) => collections::opt_map(Some(codec::Json::Object(o)), sfbase::copy_s3_target_from_json)
-    _ => Option::None
-  }
-  let init_access = settings::text(editing, "accessKeyId")
-  let init_secret = settings::text(editing, "secretAccessKey")
-  let init_enc = settings::text(editing, "encryptionKey")
-  copies_s3_form_dialog_t(core, address, bk_t, ed_t, show_attachments?=show_attachments, station_name?=station_name, on_save?=on_save, on_saved?=on_saved, init_access=if ed_t is Some(_) { init_access } else { "" }, init_secret=if ed_t is Some(_) { init_secret } else { "" }, init_enc=if ed_t is Some(_) { init_enc } else { "" })
-}
-
-fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup : Option[core_bus::TypedCopyBackup], editing : Option[core_bus::TypedCopyS3Target], show_attachments? : Bool, station_name? : String, on_save? : Option[(codec::Json, () -> Unit) -> Unit], on_saved? : Option[() -> Unit], init_access? : String, init_secret? : String, init_enc? : String) -> Unit {
+pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup : Option[core_bus::TypedCopyBackup], editing : Option[core_bus::TypedCopyS3Target], show_attachments? : Bool, station_name? : String, on_save? : Option[(codec::Json, () -> Unit) -> Unit], on_saved? : Option[() -> Unit], init_access? : String, init_secret? : String, init_enc? : String) -> Unit {
   let on_save = match on_save { Some(x) => x, None => Option::None }
   let on_saved = match on_saved { Some(x) => x, None => Option::None }
 
@@ -1839,14 +1827,7 @@ fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, Stri
 ///|
 /// 恢复到这台 asked first: what it restores and that the station must stay without chats until it restarts; then
 /// `copies.restore` of `copy` (CopyOffer), passing `fromS3` for S3/R2 offers or `fromStation` for peer station offers.
-pub fn copies_restore_confirm(core : settings::Core, address : String, copy : Option[codec::Json], on_restored? : () -> Unit) -> Unit {
-  match copy {
-    Some(c) => copies_restore_confirm_t(core, address, sfbase::copy_offer_from_json(c), on_restored?=on_restored)
-    Option::None => ()
-  }
-}
-
-fn copies_restore_confirm_t(core : settings::Core, address : String, copy : core_bus::TypedCopyOffer, on_restored? : () -> Unit) -> Unit {
+pub fn copies_restore_confirm_t(core : settings::Core, address : String, copy : core_bus::TypedCopyOffer, on_restored? : () -> Unit) -> Unit {
   // (one restore a station at a time: pressed again while one is on its way, nothing)
   if settings::is_doing(core, ["copies.restore"], [("station", address)]) {
     return

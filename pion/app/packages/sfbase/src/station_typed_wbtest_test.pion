@@ -88,19 +88,13 @@ test "station_part_view_of matches core_bus across all 6 parts and leaves unknow
     ("machineLogins", "[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"offered\":true,\"email\":\"\",\"planText\":\"Pro\"}]"),
     ("logins", "[{\"id\":\"l1\",\"runtime\":\"claude\",\"created\":\"\"}]"),
     ("updates", "[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"1.0\",\"newer\":true,\"updatable\":true,\"state\":\"idle\",\"shownText\":\"0.9\"}]"),
-    ("copies", "{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[{\"id\":\"s1\",\"name\":\"Omitted\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b1\",\"prefix\":\"\"},{\"id\":\"s2\",\"name\":\"ExplicitFalse\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b2\",\"prefix\":\"\",\"forcePathStyle\":false,\"includeTranscripts\":false}],\"settingsSummary\":\"auto\"}}"),
+    ("copies", "{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[{\"id\":\"s1\",\"name\":\"Omitted\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b1\",\"prefix\":\"\",\"accessKeyMask\":\"AK***\",\"keyFingerprint\":\"fp1\",\"to\":0,\"statusLine\":\"ok\",\"level\":\"ok\"},{\"id\":\"s2\",\"name\":\"ExplicitFalse\",\"endpoint\":\"https://example.com\",\"region\":\"auto\",\"bucket\":\"b2\",\"prefix\":\"\",\"forcePathStyle\":false,\"includeTranscripts\":false,\"accessKeyMask\":\"AK***\",\"keyFingerprint\":\"fp2\",\"to\":0,\"statusLine\":\"ok\",\"level\":\"ok\"}],\"settingsSummary\":\"auto\"}}"),
   ]
   for c in cases {
     let (part, raw) = c
-    let base = stt_parse_base(raw)
-    let from_core = match part {
-      "archiving" => match core_bus::archiving_of(base) { Some(a) => core_bus::TypedStationPart::Archiving(a); Option::None => panic("core " + part) }
-      "profiles" => match core_bus::view_read("stationPart profiles", raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("core " + part) }
-      "machineLogins" => match core_bus::view_read("stationPart machineLogins", raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("core " + part) }
-      "logins" => match core_bus::view_read("stationPart logins", raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("core " + part) }
-      "updates" => core_bus::TypedStationPart::Updates(core_bus::software_versions_of(base))
-      "copies" => match core_bus::copies_of(base) { Some(cp) => core_bus::TypedStationPart::Copies(cp); Option::None => panic("core " + part) }
-      _ => panic("unknown " + part)
+    let from_core = match core_bus::view_read("stationPart " + part, raw) {
+      Some(core_bus::TypedView::StationPart(p)) => p
+      _ => panic("core " + part)
     }
     let (vname, vtext) = core_bus::view_text(core_bus::TypedView::StationPart(from_core))
     if vname != "stationPart " + part { panic("view_text name " + part) }

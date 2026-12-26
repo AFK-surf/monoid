@@ -813,16 +813,6 @@ pub fn station_host_of(j : base_codec::Json) -> Option[TypedHost] {
   tst_host_of(Some(j), None, None)
 }
 
-fn tst_way_of(v : Option[base_codec::Json]) -> Option[TypedStationWay] {
-  if !bis_obj(v) { return None }
-  Some(TypedStationWay::{ path: btext(v, "path"), via: bopt_text(v, "via") })
-}
-
-/// How this device reaches a station (`StationWay`) read typed, None where `j` is no object.
-pub fn station_way_of(j : base_codec::Json) -> Option[TypedStationWay] {
-  tst_way_of(Some(j))
-}
-
 /// `==` of two overviews, what both hold as the same object told at once.
 fn tst_overview_same(a : Option[TypedStationOverview], b : Option[TypedStationOverview]) -> Bool {
   match (a, b) {

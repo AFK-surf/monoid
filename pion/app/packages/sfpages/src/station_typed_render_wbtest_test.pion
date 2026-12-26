@@ -263,8 +263,7 @@ test "station: profileStates fallback on stripped head and copies S3 omitted vs 
   let st_s3_raw = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"summary\":\"\",\"online\":true,\"reconnecting\":false,\"stateText\":\"ok\",\"stateBusy\":false,\"problems\":[],\"runtimes\":[],\"profileGroups\":[],\"profileStates\":{},\"betaOffered\":false,\"joined\":false,\"mine\":true,\"overview\":{\"copies\":" + copies_raw + "}}"
   let st_s3_snap = match core_bus::view_read("station", st_s3_raw) { Some(core_bus::TypedView::Station(sv)) => sv; _ => panic("st_s3 station") }
   let st_s3_head = codec::Json::String("view 4")
-  guard core_bus::copies_of(str_parse_base(copies_raw)) is Some(cp_t) else { panic("cp_snap") }
-  let cp_snap = core_bus::TypedStationPart::Copies(cp_t)
+  let cp_snap = match core_bus::view_read("stationPart copies", copies_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("cp_snap") }
   let cp_head = codec::Json::String("view 5")
   sfbase::chats_typed_lookup.v = fn(v) {
     if physical_equal(v, head) { Some(core_bus::TypedView::Station(snap)) }
@@ -295,8 +294,7 @@ test "station: profileStates fallback on stripped head and copies S3 omitted vs 
 
 test "stationPart: stripped TypedView::StationPart heads render backup upgrade vs connecting and all parts" {
   let copies_raw = "{\"line\":\"ok\",\"level\":\"ok\",\"keepers\":[],\"offers\":[],\"canRestore\":false,\"formerly\":[],\"canRetire\":true,\"taking\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":true,\"peers\":[],\"s3\":[],\"settingsSummary\":\"auto\"}}"
-  guard core_bus::copies_of(str_parse_base(copies_raw)) is Some(cp_t) else { panic("cp_snap") }
-  let cp_snap = core_bus::TypedStationPart::Copies(cp_t)
+  let cp_snap = match core_bus::view_read("stationPart copies", copies_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("cp_snap") }
   let cp_head = codec::Json::String("view 6")
   let ml_raw = "[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"offered\":true,\"email\":\"\",\"planText\":\"Max\"}]"
   let ml_snap = match core_bus::view_read("stationPart machineLogins", ml_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("ml_snap") }
@@ -305,14 +303,13 @@ test "stationPart: stripped TypedView::StationPart heads render backup upgrade v
   let pf_snap = match core_bus::view_read("stationPart profiles", prof_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("pf_snap") }
   let pf_head = codec::Json::String("view 8")
   let arch_raw = "{\"days\":2,\"slackDays\":0,\"canEdit\":true,\"mode\":\"idle\",\"daysOffered\":[1,2],\"slackDaysOffered\":[0],\"daysOfferedText\":[\"1d\",\"2d\"],\"slackDaysOfferedText\":[\"off\"],\"lineText\":\"2d\",\"modes\":[],\"modeNote\":\"n\"}"
-  guard core_bus::archiving_of(str_parse_base(arch_raw)) is Some(ar_t) else { panic("ar_snap") }
-  let ar_snap = core_bus::TypedStationPart::Archiving(ar_t)
+  let ar_snap = match core_bus::view_read("stationPart archiving", arch_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("ar_snap") }
   let ar_head = codec::Json::String("view 9")
   let lg_raw = "[{\"id\":\"l1\",\"runtime\":\"claude\",\"created\":\"\"}]"
   let lg_snap = match core_bus::view_read("stationPart logins", lg_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("lg_snap") }
   let lg_head = codec::Json::String("view 10")
   let up_raw = "[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"1.2.0\",\"newer\":false,\"updatable\":false,\"state\":\"idle\",\"shownText\":\"1.2.0\"}]"
-  let up_snap = core_bus::TypedStationPart::Updates(core_bus::software_versions_of(str_parse_base(up_raw)))
+  let up_snap = match core_bus::view_read("stationPart updates", up_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("up_snap") }
   let up_head = codec::Json::String("view 11")
 
   let was = sfbase::chats_typed_lookup.v

@@ -261,7 +261,7 @@ fn tsp_archiving_of(v : Option[base_codec::Json], prev : Option[TypedArchivingVi
 }
 
 /// A piece of software as its station says it, what is said of it in words "" where `row` has none.
-pub fn software_version_of(row : base_codec::Json) -> TypedSoftwareVersion {
+fn software_version_of(row : base_codec::Json) -> TypedSoftwareVersion {
   let rv = Some(row)
   TypedSoftwareVersion::{
     id: btext(rv, "id"),
@@ -452,24 +452,6 @@ fn tsp_copies_of(v : Option[base_codec::Json], prev : Option[TypedStationCopies]
   })
 }
 
-/// Part `archiving` of a station's overview read of `v`, None where `v` is no object.
-pub fn archiving_of(v : base_codec::Json) -> Option[TypedArchivingView] {
-  tsp_archiving_of(Some(v), None, None)
-}
-
-/// Part `copies` of a station's overview read of `v`, None where `v` is no object.
-pub fn copies_of(v : base_codec::Json) -> Option[TypedStationCopies] {
-  tsp_copies_of(Some(v), None, None)
-}
-
-/// Part `updates` of a station's overview read of `j`.
-pub fn software_versions_of(j : base_codec::Json) -> Rows[TypedSoftwareVersion] {
-  let rows = arr_of(Some(j))
-  let out : Array[TypedSoftwareVersion] = Array::with_capacity(rows.length())
-  for row in rows { out.push(software_version_of(row)) }
-  Rows::of(out)
-}
-
 fn bp_parse(text : String) -> base_codec::Json {
   match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -477,13 +459,7 @@ fn bp_parse(text : String) -> base_codec::Json {
   }
 }
 
-pub fn archiving_read(text : String) -> Option[TypedArchivingView] { archiving_of(bp_parse(text)) }
-pub fn copies_read(text : String) -> Option[TypedStationCopies] { copies_of(bp_parse(text)) }
-pub fn software_versions_read(text : String) -> ImmArray[TypedSoftwareVersion] { software_versions_of(bp_parse(text)).items }
 pub fn software_version_read(text : String) -> TypedSoftwareVersion { software_version_of(bp_parse(text)) }
-pub fn copy_s3_target_read(text : String) -> TypedCopyS3Target { tsp_copy_s3_of(bp_parse(text)) }
-pub fn copy_offer_read(text : String) -> TypedCopyOffer { tsp_copy_offer_of(bp_parse(text)) }
-pub fn copy_backup_read(text : String) -> Option[TypedCopyBackup] { tsp_copy_backup_of(Some(bp_parse(text)), None, None) }
 
 /// The view of part `part` as JSON text, its name the part's: one empty list may be two parts' value.
 fn station_part_text(part : TypedStationPart) -> (String, String) {
