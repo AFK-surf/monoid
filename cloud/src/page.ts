@@ -15,11 +15,11 @@ const STYLE = [
   "h1{margin:0;font-size:22px;line-height:1.3;font-weight:700}",
   "p{margin:12px 0;color:var(--muted)}",
   "strong{color:var(--text);font-weight:600}",
-  "form{display:flex;flex-direction:column;gap:12px;margin:24px 0 0}",
+  "form,.actions{display:flex;flex-direction:column;gap:12px;margin:24px 0 0}",
   "button,a.button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:10px;height:48px;padding:0 20px;border:0;border-radius:999px;background:var(--primary);color:var(--on-primary);font:inherit;font-weight:600;text-decoration:none;cursor:pointer;transition:background .15s}",
   "button:hover,a.button:hover{background:var(--primary-hover)}",
-  "button.secondary{background:var(--chip);color:var(--text)}",
-  "button.secondary:hover{background:var(--chip-hover)}",
+  "button.secondary,a.button.secondary{background:var(--chip);color:var(--text)}",
+  "button.secondary:hover,a.button.secondary:hover{background:var(--chip-hover)}",
   "button svg{flex:none}",
   "input{box-sizing:border-box;width:100%;height:48px;margin:0;padding:0 20px;border:1px solid var(--edge);border-radius:999px;background:var(--field);color:inherit;font:inherit;outline:none;scroll-margin-block:24px 160px;transition:border-color .15s}",
   "input:hover,input:focus{border-color:var(--edge-hover)}",
@@ -43,7 +43,7 @@ const STYLE = [
   "button.link:hover{background:var(--chip)}",
   ".legal{margin:24px 0 0;font-size:12px}",
   ".legal a{color:var(--text)}",
-  "@media(pointer:coarse),(max-width:600px),(max-height:780px){main{padding:20px 24px 40px}main>svg{width:168px;margin-bottom:10px}form{margin-top:16px}.or{margin:14px 0 -4px}main:has(input:focus){padding-bottom:45vh}}",
+  "@media(pointer:coarse),(max-width:600px),(max-height:780px){main{padding:20px 24px 40px}main>svg{width:168px;margin-bottom:10px}form,.actions{margin-top:16px}.or{margin:14px 0 -4px}main:has(input:focus){padding-bottom:45vh}}",
 ].join("");
 
 function pageHeaders(cookies?: string, returnTo?: string): Record<string, string> {
@@ -60,10 +60,10 @@ function pageHeaders(cookies?: string, returnTo?: string): Record<string, string
 // referrer. Chromium also applies form-action to the subsequent Google redirect,
 // and to where a form's answer sends the browser back (`returnTo`: the app's
 // scheme, a loopback listener's origin), which is blocked unless it is listed.
-export function devicePage(lang: Lang, title: string, content: string, cookies?: string, returnTo?: string): Response {
+export function devicePage(lang: Lang, title: string, content: string, cookies?: string, returnTo?: string, status = 200): Response {
   return new Response(
     `<!doctype html><html lang="${htmlLang(lang)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)} · ${escape(cloudProduct().name)}</title><style>${STYLE}</style><main>${SIGN_IN_ILLUSTRATION}<h1>${escape(title)}</h1>${content}</main></html>`,
-    { headers: pageHeaders(cookies, returnTo) },
+    { status, headers: pageHeaders(cookies, returnTo) },
   );
 }
 
@@ -130,8 +130,8 @@ const IDENTITY_STYLE = [
   "button svg,a.button svg{flex:none}",
   "button.primary,a.button.primary{background:var(--primary);color:var(--on-primary)}",
   "button.primary:hover,a.button.primary:hover{background:var(--primary-hover)}",
-  "button.oauth{background:var(--surface-btn);color:var(--text);border-color:var(--edge);box-shadow:var(--btn-shadow)}",
-  "button.oauth:hover{background:var(--surface-btn-hover);border-color:var(--edge-hover)}",
+  "button.oauth,a.button.oauth{background:var(--surface-btn);color:var(--text);border-color:var(--edge);box-shadow:var(--btn-shadow)}",
+  "button.oauth:hover,a.button.oauth:hover{background:var(--surface-btn-hover);border-color:var(--edge-hover)}",
   "button.link{width:auto;height:32px;padding:0 10px;border:0;border-radius:8px;background:none;color:var(--muted);font-size:13px;font-weight:500}",
   "button.link:hover{background:var(--well);color:var(--text)}",
   "button:focus-visible,a.button:focus-visible,.legal-out a:focus-visible{outline:2px solid var(--text);outline-offset:2px}",
@@ -164,6 +164,7 @@ export interface IdentityPageOptions {
   legalOut?: string;
   cookies?: string;
   returnTo?: string;
+  status?: number;
 }
 
 /**
@@ -175,6 +176,6 @@ export function identityPage(lang: Lang, title: string, body: string, options: I
   const legal = options.legalOut ? `<p class="legal-out">${options.legalOut}</p>` : "";
   return new Response(
     `<!doctype html><html lang="${htmlLang(lang)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escape(title)} · ${escape(cloudProduct().name)}</title><style>${IDENTITY_STYLE}</style><main class="card"><header class="idp-bar">${MONOID_MARK}<span>${escape(options.idpLabel)}</span></header><div class="body">${body}</div>${foot}</main>${legal}</html>`,
-    { headers: pageHeaders(options.cookies, options.returnTo) },
+    { status: options.status ?? 200, headers: pageHeaders(options.cookies, options.returnTo) },
   );
 }
