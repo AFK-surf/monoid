@@ -52,12 +52,6 @@ const FRAME = `<!doctype html>
   const waiting = new Map();
   // Each WebSocket's page (/_stillfail/socket.js), by its id.
   const sockets = new Map();
-  // Keep owned exact-size ArrayBuffer-backed Uint8Arrays zero-copy; slice subarray or SharedArrayBuffer views before transfer.
-  const own = (bytes) => {
-    const view = ArrayBuffer.isView(bytes) ? bytes : new Uint8Array(bytes);
-    if (Object.prototype.toString.call(view) === "[object Uint8Array]" && view.byteOffset === 0 && view.byteLength === view.buffer.byteLength && Object.prototype.toString.call(view.buffer) === "[object ArrayBuffer]") return view;
-    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice();
-  };
   const fromClient = (event) => {
     const data = event.data;
     if (typeof data?.type === "string" && data.type.startsWith("socket-")) {
@@ -73,15 +67,7 @@ const FRAME = `<!doctype html>
     // Whole (an older client), or its end: nothing more comes for it.
     if (data.end || data.error || !streams) waiting.delete(data.id);
     if (asked.streams || !streams || data.error) {
-      if (data.body) {
-        const body = own(data.body);
-        asked.reply.postMessage({ ...data, body }, [body.buffer]);
-      } else if (data.chunk) {
-        const chunk = own(data.chunk);
-        asked.reply.postMessage({ ...data, chunk }, [chunk.buffer]);
-      } else {
-        asked.reply.postMessage(data);
-      }
+      asked.reply.postMessage(data, data.body ? [data.body.buffer] : data.chunk ? [data.chunk.buffer] : []);
       return;
     }
     // A service worker from before answers as they come (one that has not been replaced yet): given it whole.
@@ -89,7 +75,7 @@ const FRAME = `<!doctype html>
     else if (data.chunk) asked.chunks.push(data.chunk);
     else if (data.end) {
       if (!asked.head) {
-        asked.reply.postMessage({ id: data.id, error: "preview stream ended before response headers" });
+        asked.reply.postMessage({ id: data.id, error: ${browserWords("cloud.preview.gone")} });
         return;
       }
       const body = new Uint8Array(asked.chunks.reduce((n, c) => n + c.length, 0));
@@ -109,8 +95,7 @@ const FRAME = `<!doctype html>
     reply.onmessage = (m) => {
       if (m.data?.cancel && streams && waiting.delete(id)) port.postMessage({ type: "cancel", id });
     };
-    const { method, path, headers, body: rawBody, cache } = event.data;
-    const body = rawBody ? own(rawBody) : null;
+    const { method, path, headers, body, cache } = event.data;
     port.postMessage({ id, method, path, headers, body, cache }, body ? [body.buffer] : []);
   });
   // A WebSocket of the service's page (/_stillfail/socket.js, same origin: it calls this): through the client to the
@@ -124,11 +109,9 @@ const FRAME = `<!doctype html>
     sockets.set(sid, on);
     port.postMessage({ type: "socket", sid, path, protocols });
     return {
-      send: (data) => {
-        if (typeof data === "string") { port.postMessage({ type: "socket-send", sid, text: data }); return; }
-        const binary = own(data);
-        port.postMessage({ type: "socket-send", sid, binary }, [binary.buffer]);
-      },
+      send: (data) => typeof data === "string"
+        ? port.postMessage({ type: "socket-send", sid, text: data })
+        : port.postMessage({ type: "socket-send", sid, binary: data }, [data.buffer]),
       close: (code, reason) => port.postMessage({ type: "socket-send", sid, close: [code, reason] }),
     };
   };
@@ -273,7 +256,7 @@ async function relay(event, url) {
       if (reply.end) {
         close();
         body$.close();
-        if (!gotHead) resolve({ error: "preview stream ended before response headers" });
+        if (!gotHead) resolve({ error: ${browserWords("cloud.preview.gone")} });
         return;
       }
       if (reply.error) {
