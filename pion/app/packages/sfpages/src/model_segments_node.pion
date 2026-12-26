@@ -116,8 +116,10 @@ pub fn model_name_segments_node(parent : view::View, full : () -> String, short 
 
 ///|
 /// Model name, effort and speed inside a `fits` row. Shortens the name and drops effort before speed.
+/// `nth`: which of its chat's agents of that name it is (sfbase's Agent: 0 none), never dropped: all that tells them apart.
 /// Falls back to `fallback_who` when `model_name == ""` (legacy fixtures/replays).
-pub fn model_agent_segments_static(parent : view::View, model_name : String, model_short : String, effort : String, fallback_who : String, look : () -> ui::TextStyle, fast_text? : String, ink? : Option[() -> Int64], drop_short? : Int, drop_effort? : Int, drop_hide? : Int, cuts_last? : Bool) -> Unit {
+pub fn model_agent_segments_static(parent : view::View, model_name : String, model_short : String, effort : String, fallback_who : String, look : () -> ui::TextStyle, nth? : Int, fast_text? : String, ink? : Option[() -> Int64], drop_short? : Int, drop_effort? : Int, drop_hide? : Int, cuts_last? : Bool) -> Unit {
+  let nth = match nth { Some(v) => v, None => 0 }
   let fast_text = match fast_text { Some(v) => v, None => "" }
   let ink = match ink { Some(v) => v, None => Option::None }
   let drop_short = match drop_short { Some(v) => v, None => 1 }
@@ -140,6 +142,17 @@ pub fn model_agent_segments_static(parent : view::View, model_name : String, mod
         .ink(.By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail")
         .shrink(.Is(0.0), loc="src/sfpages/model_segments_node.pion@stillfail")
         .drops(.Is(drop_effort), loc="src/sfpages/model_segments_node.pion@stillfail")
+        |> ignore
+      }, loc="src/sfpages/model_segments_node.pion@stillfail")
+      |> ignore
+    }
+    if nth > 0 {
+      parent.box(fn(w) {
+        w
+        .words(.Is("#" + nth.to_string()), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(look()) }), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .ink(.By(text_ink), loc="src/sfpages/model_segments_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/model_segments_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/model_segments_node.pion@stillfail")
       |> ignore
@@ -192,16 +205,17 @@ fn model_speed_icon(speed : String) -> String {
 ///|
 /// Reactive segmented agent label (`model_name` + optional `· effort`) for views whose agent changes in place
 /// (e.g. `history_head_node`).
-pub fn model_agent_segments_node(parent : view::View, model_name : () -> String, model_short : () -> String, effort : () -> String, fallback_who : () -> String, look : () -> ui::TextStyle, ink? : Option[() -> Int64], drop_short? : Int, drop_effort? : Int, drop_hide? : Int, cuts_last? : Bool) -> Unit {
+pub fn model_agent_segments_node(parent : view::View, model_name : () -> String, model_short : () -> String, effort : () -> String, fallback_who : () -> String, look : () -> ui::TextStyle, nth? : () -> Int, ink? : Option[() -> Int64], drop_short? : Int, drop_effort? : Int, drop_hide? : Int, cuts_last? : Bool) -> Unit {
+  let nth = match nth { Some(v) => v, None => fn() { 0 } }
   let ink = match ink { Some(v) => v, None => Option::None }
   let drop_short = match drop_short { Some(v) => v, None => 1 }
   let drop_effort = match drop_effort { Some(v) => v, None => 2 }
   let drop_hide = match drop_hide { Some(v) => v, None => 0 }
   let cuts_last = match cuts_last { Some(v) => v, None => false }
 
-  parent.pick(at_once=true, fn() { (model_name(), model_short(), effort(), fallback_who()) }, fn(slot, cur) {
+  parent.pick(at_once=true, fn() { (model_name(), model_short(), effort(), fallback_who(), nth()) }, fn(slot, cur) {
     slot.row(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").fits(.Is(true), loc="src/sfpages/model_segments_node.pion@stillfail").gap(.Is(4.0), loc="src/sfpages/model_segments_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/model_segments_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/model_segments_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/model_segments_node.pion@stillfail")
     |> ignore
-    model_agent_segments_static(slot, cur.0, cur.1, cur.2, cur.3, look, ink=ink, drop_short=drop_short, drop_effort=drop_effort, drop_hide=drop_hide, cuts_last=cuts_last)
+    model_agent_segments_static(slot, cur.0, cur.1, cur.2, cur.3, look, nth=cur.4, ink=ink, drop_short=drop_short, drop_effort=drop_effort, drop_hide=drop_hide, cuts_last=cuts_last)
   }, loc="src/sfpages/model_segments_node.pion@stillfail")
 }

@@ -880,6 +880,7 @@ pub fn project_chat(
     }
     chat_agents_out.push(shown)
   }
+  agents_told_apart(chat_agents_out)
   let thread_agents = match thread_rec {
     Some(_) => j_arr(thread_json, "sessions")
     None => []

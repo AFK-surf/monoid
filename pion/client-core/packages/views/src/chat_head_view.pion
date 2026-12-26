@@ -73,12 +73,24 @@ pub fn project_chat_head(db : sql::Sql, station : String, thread : Int, lang : S
     None => session_state::raw_sessions_of_row(row)
   }
   let connect = j_opt_str_any(row, "connect")
-  let shown : Array[base_codec::Json] = []
+  let sessions : Array[base_codec::Json] = []
+  let names : Array[(String, String)] = []
   for a in agents {
     let session = session_shown(a, connect, reads, lang=lang).as_json()
+    sessions.push(session)
+    names.push((j_str(session, "key"), j_str(session, "agentText")))
+  }
+  // Named as the chat's own page names them.
+  let nth = agents_nth_of_name(names)
+  let shown : Array[base_codec::Json] = []
+  for i in 0..<sessions.length() {
     let fields : Array[(String, base_codec::Json)] = []
     for key in ["key", "workspace", "agentText", "runtime", "maker", "connect"] {
-      if let Some(v) = base_codec::json_get(session, key) { fields.push((key, v)) }
+      if key == "agentText" {
+        fields.push((key, base_codec::json_str(agent_name_nth(names[i].1, nth[i]))))
+      } else if let Some(v) = base_codec::json_get(sessions[i], key) {
+        fields.push((key, v))
+      }
     }
     shown.push(base_codec::json_obj([("session", base_codec::json_obj(fields))]))
   }

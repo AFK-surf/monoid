@@ -150,7 +150,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       .shrink(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail")
       |> ignore
-      sfpages::model_agent_segments_node(n, fn() { match agent() { Some(x) => x.session.model_name.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.model_short.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.effort.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.agent_text; _ => "" } }, fn() { history_name_words }, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
+      sfpages::model_agent_segments_node(n, fn() { match agent() { Some(x) => x.session.model_name.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.model_short.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.effort.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.agent_text; _ => "" } }, fn() { history_name_words }, nth=fn() { match agent() { Some(x) => x.nth.unwrap_or(0L).to_int(); _ => 0 } }, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
     }, loc="src/sfapp/history_node.pion@stillfail")
     |> ignore
     h.box(fn(e) {

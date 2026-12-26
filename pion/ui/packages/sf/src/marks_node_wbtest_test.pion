@@ -387,6 +387,9 @@ test "maker_of returns empty for unknown makers and maker_mark_node draws the ch
   if maker_of("unknown-lab", "") != "" { panic("unknown maker without runtime should return empty") }
   if maker_of("", "unknown-rt") != "" { panic("unknown runtime without maker should return empty") }
   if maker_of("", "dsh", lend=false) != "" { panic("a maker with no mark should not borrow its runtime's when lend is false") }
+  if !maker_marks_alike("anthropic", "claude", "", "claude") { panic("one mark, said by its maker or its runtime") }
+  if !maker_marks_alike("unknown-lab", "", "", "unknown-rt") { panic("two of no known mark wear the same chip") }
+  if maker_marks_alike("anthropic", "claude", "openai", "codex") { panic("two makers' marks tell them apart") }
   let prev = drawables.v
   register_drawables(({ let pairs : Array[(String, pixels::Vector)] = [("maker_anthropic", pixels::Vector::{
     w: 24.0,

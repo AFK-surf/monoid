@@ -1131,7 +1131,7 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
               }, loc="src/sfapp/chat_bar_node.pion@stillfail")
               |> ignore
               if n == 1 {
-                sfpages::model_agent_segments_static(k, ag.model_name, ag.model_short, ag.effort, ag.who, fn() { small_composer_pill_words }, fast_text=ag.fast_text, drop_short=1, drop_effort=2, drop_hide=3)
+                sfpages::model_agent_segments_static(k, ag.model_name, ag.model_short, ag.effort, ag.who, fn() { small_composer_pill_words }, nth=ag.nth, fast_text=ag.fast_text, drop_short=1, drop_effort=2, drop_hide=3)
               }
             }
           }, loc="src/sfapp/chat_bar_node.pion@stillfail")

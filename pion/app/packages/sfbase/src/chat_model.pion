@@ -1050,7 +1050,8 @@ pub struct Outgoing {
 }
 
 ///|
-/// An agent of the chat (ChatAgent), as its marks and its activity show it.
+/// An agent of the chat (ChatAgent), as its marks and its activity show it. `who`: its name, which is no other agent's of
+/// the chat: where others run as it does, it ends in which of them it is (`nth`, from 1; 0 none).
 
 #derive(Eq)
 pub struct Agent {
@@ -1074,6 +1075,7 @@ pub struct Agent {
   pub about : Option[Double]
   pub station_auto : Option[Bool]
   pub held : Bool
+  pub nth : Int
 }
 
 ///|
@@ -1085,7 +1087,7 @@ fn cap_paused(detail : String) -> Bool {
 
 ///|
 pub fn agent_blank() -> Agent {
-  Agent::{ key: "", runtime: "", maker: "", who: "", model_name: "", model_short: "", effort: "", fast_text: "", badge: "", status: "", status_text: "", status_lead: "", cap_queued: false, since: Option::None, wait: Option::None, started: false, last_turn: "", about: Option::None, station_auto: Option::None, held: false }
+  Agent::{ key: "", runtime: "", maker: "", who: "", model_name: "", model_short: "", effort: "", fast_text: "", badge: "", status: "", status_text: "", status_lead: "", cap_queued: false, since: Option::None, wait: Option::None, started: false, last_turn: "", about: Option::None, station_auto: Option::None, held: false, nth: 0 }
 }
 
 ///|

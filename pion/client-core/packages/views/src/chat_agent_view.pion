@@ -599,6 +599,46 @@ pub fn shown_chat_agents_of_view(view : core_bus::TypedChatView) -> Array[ShownC
   out
 }
 
+/// Which of a chat's agents of its very name each is, from 1, as they joined; 0 where no other has its name. `agents`: each
+/// one's key and name (`agentText`, which says its model and effort alone), in the chat's order.
+pub fn agents_nth_of_name(agents : Array[(String, String)]) -> Array[Int] {
+  let named : Map[String, Array[String]] = Map::new()
+  for a in agents {
+    let keys = named.get(a.1).unwrap_or([])
+    if !keys.contains(a.0) { keys.push(a.0) }
+    named.set(a.1, keys)
+  }
+  let out : Array[Int] = []
+  for a in agents {
+    let keys = named.get(a.1).unwrap_or([])
+    out.push(if keys.length() < 2 { 0 } else { keys.index_of(a.0).unwrap_or(0) + 1 })
+  }
+  out
+}
+
+/// An agent's name saying which of its chat's agents of that name it is (`agents_nth_of_name`): `GPT-6.3 Astra · high #2`.
+pub fn agent_name_nth(name : String, nth : Int) -> String {
+  if nth < 1 { name } else { name + " #" + nth.to_string() }
+}
+
+/// The agents of a chat, those of one name told apart (`agents_nth_of_name`): what a message, a wait and the button that
+/// stops it are said to be of is told by that name.
+pub fn agents_told_apart(agents : Array[ShownChatAgent]) -> Unit {
+  if agents.length() < 2 { return }
+  let names : Array[(String, String)] = []
+  for a in agents { names.push((a.key(), a.agent_text())) }
+  let nth = agents_nth_of_name(names)
+  for i in 0..<agents.length() {
+    if nth[i] < 1 { continue }
+    let typed = agents[i].typed
+    agents[i] = ShownChatAgent::{ typed: core_bus::TypedChatAgent::{
+      ..typed,
+      session: core_bus::TypedSession::{ ..typed.session, agent_text: agent_name_nth(typed.session.agent_text, nth[i]) },
+      nth: Some(nth[i].to_int64()),
+    } }
+  }
+}
+
 pub fn ShownChatAgent::as_typed(self : ShownChatAgent) -> core_bus::TypedChatAgent {
   self.typed
 }
@@ -720,6 +760,7 @@ pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String
     has_jobs: if compact_jobs { Some(has_any_job) } else { None },
     station_auto: tv_bool(raw_json, "stationAuto"),
     held: None,
+    nth: None,
   } }
 }
 

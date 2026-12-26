@@ -143,7 +143,8 @@ fn working_offline_words(clock : String) -> String {
 /// its key in `steadies` (the row come into its list at `came`, None: there as the chat opened) and changing glyph by
 /// glyph in the room the row gives its words (working_words_node; its glyphs' noise by `key`), its clock from then
 /// (seen from `came` over row_size_ms); the line pressed opens its history beside the chat; where the chat has more
-/// than one agent, its stop under the pointer (session.stop). Read out as who and what it does.
+/// than one agent, its stop under the pointer (session.stop); where another of them has the same picture, its name over
+/// what it does, as a waiting row's (standing_row_node). Read out as who and what it does.
 // the chat's page as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
@@ -162,6 +163,8 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     sfbase::hold(src, sfbase::chat_scope(here.station, here.session), "live", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(th_st())), ("key", codec::Json::String(a().key))]; collections::ordered_map_from_array(pairs) })).get().value
   }
   let said = fn() { working_said(a(), live(), offline=(row.offline)()) }
+  // (by who is in the chat, not by who is at work now: no line taller or lower as another begins or ends)
+  let named = v.memo(fn() { agent_picture_shared(a(), (here.view)()) })
   // (what it does now folded into its picture as a message of its agent's comes out of it, back once that is out:
   // agent_said_node's `out_of`, emit.mbt's Fold and Return; 1 shown)
   let fold = motion::Way::new(1.0)
@@ -236,7 +239,14 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         sf::action_box_node(area, fn() { sf::t("web-main.activity.whoSays", args=[("who", a().who), ("words", said().words)]) }, fn(_) {
           sfbase::open_detail(src, message_node_ref(here), signals::untracked(a).key)
         }, fn(line) {
-          sf::style_node(line, fn() { if message_inline(here) { activity_line_narrow() } else { activity_line() } }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
+          sf::style_node(line, fn() {
+            match (named(), message_inline(here)) {
+              (false, false) => activity_line()
+              (false, true) => activity_line_narrow()
+              (true, false) => activity_line_named()
+              (true, true) => activity_line_named_narrow()
+            }
+          }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
           // (giving way where the row has not the room, down to nothing: what it does now is cut short, as its stop
           // shows beside it, the rest whole)
           line.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
@@ -306,85 +316,93 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
             |> ignore
           }, loc="src/sfpages/message_working_node.pion@stillfail")
           |> ignore
-          // what it does now, and how long
-          line.box(fn(tail) {
-            sf::style_node(tail, fn() { activity_tail() }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
+          // what it does now, and how long, under whose it is where that must be said
+          line.box(fn(told) {
             // (giving way as the line does, its words cut short and its clock whole: a box in a row that says nothing
             // of it is laid out as wide as what it holds, whatever the room)
-            tail.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
-            tail.alpha(.By(fn() { fold.shown_on(tail) }), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
-            let shown = activity_steady_node(tail, steadies, key, said, came)
-            let style = fn() { if sf::hovered_node(line) { now_words_hot } else { now_words } }
-            tail.box(fn(words) { working_words_node(words, shown, came, style, visible, utf16::len(key)) }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
-            let first_clock = signals::ref_new(true)
-            let had_clock_prev = signals::ref_new(true)
-            // (its station offline: no clock going, what it does now as it was last heard, and when it last moved on, in
-            // the clock's own place: no node more for it)
-            tail.pick(fn() { if (row.offline)() { Some((-1.0, Some(-1.0))) } else { working_clock_from(a()) } }, fn(k, from) {
-              if signals::untracked(fn() { (row.offline)() }) {
-                let words = fn() {
-                  working_offline_words(settings::text(settings::field(settings::field(live(), "activity"), "now"), "lastProgressClock"))
-                }
-                sf::words_node(k, words, fn() { activity_clock }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
-                k.reacts(words, fn(s) { clock_said.set(s) })
-                return
-              }
-              let is_first = first_clock.v
-              first_clock.v = false
-              match from {
-                Some((since, most)) => {
-                  let from_none = !is_first && !had_clock_prev.v
-                  had_clock_prev.v = true
-                  let tick = steps_seconds(k, src, since, till?=collections::opt_map(most, fn(sec) { sec * 1000.0 }), minute_past_hour=true)
-                  // (a turn under way, not waiting: how long its step took beside it, or that it may be stuck)
-                  let turn_clock = fn() {
-                    tick() |> ignore
-                    let now = (src.now)()
-                    match most {
-                      Some(_) => (working_clock_words(since, most, now), false)
-                      Option::None =>
-                      if a().wait is Some(_) {
-                        (working_clock_words(since, Option::None, now), false)
-                      } else {
-                        let n = settings::field(settings::field(live(), "activity"), "now")
-                        let num = fn(k : String) {
-                          match settings::field(n, k) {
-                            Some(codec::Json::Number(t, _)) => Some(t)
-                            _ => Option::None
-                          }
-                        }
-                        working_turn_clock(since, num("since"), num("lastProgressAt"), settings::flag(n, "mono"), now)
-                      }
-                    }
-                  }
-                  let words = fn() { turn_clock().0 }
-                  let clock = sf::words_node(k, words, fn() { if turn_clock().1 { activity_clock_stuck } else { activity_clock } }, loc="src/sfpages/message_working_node.pion@stillfail")
-                  k.reacts(words, fn(s) { clock_said.set(s) })
-                  // (seen from when the row came into its list, or when the clock first appeared after mount, as its rows' size goes)
-                  let seen = motion::Way::new(1.0)
-                  k.reacts(came, fn(at) {
-                    if from_none {
-                      let start = sf::dmax(at.unwrap_or(k.cause_at()), k.cause_at())
-                      seen.put(0.0, loc="src/sfpages/message_working_node.pion@stillfail")
-                      seen.go(1.0, motion::tween(ui::row_size_ms, ease=.Out), at=start, loc="src/sfpages/message_working_node.pion@stillfail")
-                    } else {
-                      match at {
-                        Some(at) => {
-                          seen.put(0.0, loc="src/sfpages/message_working_node.pion@stillfail")
-                          seen.go(1.0, motion::tween(ui::row_size_ms, ease=.Out), at=at, loc="src/sfpages/message_working_node.pion@stillfail")
-                        }
-                        None => seen.put(1.0, loc="src/sfpages/message_working_node.pion@stillfail")
-                      }
-                    }
-                  })
-                  clock.alpha(.By(fn() { seen.shown_on(clock) }), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
-                }
-                None => {
-                  had_clock_prev.v = false
-                  k.reacts(fn() { "" }, fn(s) { clock_said.set(s) })
-                }
-              }
+            told.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
+            told.alpha(.By(fn() { fold.shown_on(told) }), loc="src/sfpages/message_working_node.pion@stillfail").padding(.By(fn() { (0.0, if named() { ui::Space::S0_5.px() } else { 0.0 }, 0.0, 0.0) }), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
+            told.show(named, at_once=true, fn(n) {
+              sf::style_node(n, fn() { standing_name() }, loc="src/sfpages/message_working_node.pion@stillfail")
+              sf::words_node(n, fn() { a().who }, fn() { if sf::comma_look() { msg_name_whole.then(ui::text_style(color=.Fg)) } else { msg_name_whole } }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
             }, loc="src/sfpages/message_working_node.pion@stillfail")
+            told.box(fn(tail) {
+              sf::style_node(tail, fn() { activity_tail() }, in_row=true, loc="src/sfpages/message_working_node.pion@stillfail")
+              tail.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
+              let shown = activity_steady_node(tail, steadies, key, said, came)
+              let style = fn() { if sf::hovered_node(line) { now_words_hot } else { now_words } }
+              tail.box(fn(words) { working_words_node(words, shown, came, style, visible, utf16::len(key)) }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
+              let first_clock = signals::ref_new(true)
+              let had_clock_prev = signals::ref_new(true)
+              // (its station offline: no clock going, what it does now as it was last heard, and when it last moved on, in
+              // the clock's own place: no node more for it)
+              tail.pick(fn() { if (row.offline)() { Some((-1.0, Some(-1.0))) } else { working_clock_from(a()) } }, fn(k, from) {
+                if signals::untracked(fn() { (row.offline)() }) {
+                  let words = fn() {
+                    working_offline_words(settings::text(settings::field(settings::field(live(), "activity"), "now"), "lastProgressClock"))
+                  }
+                  sf::words_node(k, words, fn() { activity_clock }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
+                  k.reacts(words, fn(s) { clock_said.set(s) })
+                  return
+                }
+                let is_first = first_clock.v
+                first_clock.v = false
+                match from {
+                  Some((since, most)) => {
+                    let from_none = !is_first && !had_clock_prev.v
+                    had_clock_prev.v = true
+                    let tick = steps_seconds(k, src, since, till?=collections::opt_map(most, fn(sec) { sec * 1000.0 }), minute_past_hour=true)
+                    // (a turn under way, not waiting: how long its step took beside it, or that it may be stuck)
+                    let turn_clock = fn() {
+                      tick() |> ignore
+                      let now = (src.now)()
+                      match most {
+                        Some(_) => (working_clock_words(since, most, now), false)
+                        Option::None =>
+                        if a().wait is Some(_) {
+                          (working_clock_words(since, Option::None, now), false)
+                        } else {
+                          let n = settings::field(settings::field(live(), "activity"), "now")
+                          let num = fn(k : String) {
+                            match settings::field(n, k) {
+                              Some(codec::Json::Number(t, _)) => Some(t)
+                              _ => Option::None
+                            }
+                          }
+                          working_turn_clock(since, num("since"), num("lastProgressAt"), settings::flag(n, "mono"), now)
+                        }
+                      }
+                    }
+                    let words = fn() { turn_clock().0 }
+                    let clock = sf::words_node(k, words, fn() { if turn_clock().1 { activity_clock_stuck } else { activity_clock } }, loc="src/sfpages/message_working_node.pion@stillfail")
+                    k.reacts(words, fn(s) { clock_said.set(s) })
+                    // (seen from when the row came into its list, or when the clock first appeared after mount, as its rows' size goes)
+                    let seen = motion::Way::new(1.0)
+                    k.reacts(came, fn(at) {
+                      if from_none {
+                        let start = sf::dmax(at.unwrap_or(k.cause_at()), k.cause_at())
+                        seen.put(0.0, loc="src/sfpages/message_working_node.pion@stillfail")
+                        seen.go(1.0, motion::tween(ui::row_size_ms, ease=.Out), at=start, loc="src/sfpages/message_working_node.pion@stillfail")
+                      } else {
+                        match at {
+                          Some(at) => {
+                            seen.put(0.0, loc="src/sfpages/message_working_node.pion@stillfail")
+                            seen.go(1.0, motion::tween(ui::row_size_ms, ease=.Out), at=at, loc="src/sfpages/message_working_node.pion@stillfail")
+                          }
+                          None => seen.put(1.0, loc="src/sfpages/message_working_node.pion@stillfail")
+                        }
+                      }
+                    })
+                    clock.alpha(.By(fn() { seen.shown_on(clock) }), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
+                  }
+                  None => {
+                    had_clock_prev.v = false
+                    k.reacts(fn() { "" }, fn(s) { clock_said.set(s) })
+                  }
+                }
+              }, loc="src/sfpages/message_working_node.pion@stillfail")
+            }, loc="src/sfpages/message_working_node.pion@stillfail")
+            |> ignore
           }, loc="src/sfpages/message_working_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/message_working_node.pion@stillfail")

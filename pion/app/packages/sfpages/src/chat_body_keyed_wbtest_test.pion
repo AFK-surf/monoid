@@ -309,6 +309,40 @@ test "a station's notices by key are their rows made whole in either look: agent
 }
 
 ///|
+test "agents whose rows a chat ends with are at work under what is sent from here, in their order, by key as made whole" {
+  sfbase::reset()
+  reset()
+  let agent = fn(key : String, waits : Bool) {
+    let of = [("session", settings::obj([("key", settings::str(key)), ("agentText", settings::str(key)), ("runtime", settings::str("codex"))])), ("status", settings::str("running"))]
+    if waits { of.push(("wait", settings::obj([("text", settings::str("等"))]))) }
+    settings::obj(of)
+  }
+  let sending = [sfbase::LocalSent::{ row: sfbase::Outgoing::{ ..chat_body_no_out, id: "local:1", text: "刚发的", state: "sending" }, before: collections::ordered_map_new(), newest: 9.0 }]
+  let stands = [scale_message(1, "继续"), keyed_stands(2, "s-c1", "retry"), keyed_stands(3, "s-c3", "retry")]
+  // (the first and the third with their rows at the chat's end, one at work between them; all of them; one alone)
+  for one in [
+    ("one at work between", [agent("s-c1", true), agent("s-c2", false), agent("s-c3", true)], ["act:s-c2"], ["act:s-c1", "act:s-c2", "act:s-c3"]),
+    ("each with its row", [agent("s-c1", true), agent("s-c3", true)], [], ["act:s-c1", "act:s-c3"]),
+    ("one alone", [agent("s-c3", true)], [], ["act:s-c3"]),
+  ] {
+    let (name, agents, before, after) = one
+    for state in ["", "等你"] {
+      let chat = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(stands)), ("agents", codec::Json::Array(agents)), ("stateText", settings::str(state)), ("stateLead", settings::str("need"))]))
+      let at_work = fn(sent : Array[sfbase::LocalSent]) {
+        let whole = sfbase::chat_view_made(chat)
+        let made = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, whole, sfbase::entries_of(whole), sent)
+        collections::arr_filter(made.keys, fn(k) { k.starts_with("act:") })
+      }
+      if at_work([]) != before { panic(name + ": before it is sent at work " + at_work([]).join(", ")) }
+      if at_work(sending) != after { panic(name + ": once it is sent at work " + at_work(sending).join(", ")) }
+      let faults = keyed_faults(chat, name)
+      faults.extend(keyed_faults(chat, name + ", sent", sending=sending))
+      if !faults.is_empty() { panic(faults.join("; ")) }
+    }
+  }
+}
+
+///|
 test "a jump prefers the first exact row to a folded notice and reads updated bounds without reading bodies" {
   sfbase::reset()
   reset()

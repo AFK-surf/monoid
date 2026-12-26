@@ -227,6 +227,19 @@ fn standing_said_node(v : view::View, here : MessageNodeHere, m : () -> sfbase::
 }
 
 ///|
+/// Control `v` of row `s` read out with whose the row is before its own words, where the row says whose: the rows of two
+/// agents may offer the same.
+fn standing_whose(v : view::View, s : () -> Standing) -> Unit {
+  v.says_over(fn(d) {
+    match s().who {
+      Some((_, who)) if d.label != "" => view::Said::{ ..d, label: sf::t("web-main.activity.whoSays", args=[("who", who), ("words", d.label)]) }
+      _ => d
+    }
+  }, loc="src/sfpages/standing_row_node.pion@stillfail")
+  |> ignore
+}
+
+///|
 /// Row `s` across the chat in `v`, what it offers done as `does` says, with what the notice it is of holds besides
 /// (`notice`); each as it changes.
 fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, s : () -> Standing, does : StandingDoes, notice? : StandingNotice) -> Unit {
@@ -272,15 +285,16 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     sf::style_node(line, fn() { standing_acts() }, in_row=true, loc=loc)
     line.wraps(.Is(Some(2.0)), loc=loc).min_height(.Is(Some(20.0)), loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
     for a in others {
-      sf::link_opens_node(line, fn() { a.words() }, fn(at) { (does.press)(a, Some(at)) }, style=fn() { if (does.off)(a) { standing_act_off } else { standing_act } }, on=fn() { !(does.off)(a) }, busy=fn() { (does.busy)(a) }, loc=loc) |> ignore
+      sf::link_opens_node(line, fn() { a.words() }, fn(at) { (does.press)(a, Some(at)) }, style=fn() { if (does.off)(a) { standing_act_off } else { standing_act } }, on=fn() { !(does.off)(a) }, busy=fn() { (does.busy)(a) }, loc=loc) |> standing_whose(s)
     }
-    if reported { notice_report_node(line, src, here, n, style=fn() { standing_act_quiet }) }
+    if reported { notice_report_node(line, src, here, n, style=fn() { standing_act_quiet }) |> standing_whose(s) }
     match notice {
       Some(of) if detailed =>
       notice_detail_toggle_node(line, open, fn() {
         let k = signals::untracked(n).ts
         of.opened.put(k, !of.opened.get(k).unwrap_or(false))
       })
+      |> standing_whose(s)
       _ => ()
     }
   }
@@ -294,11 +308,12 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     standing_face_node(row, here, s)
     row.box(fn(col) {
       sf::style_node(col, fn() { standing_words() }, loc=loc)
-      // (whose it is, over what happened: as the messages of that agent are headed, its history a press away)
+      // (whose it is, over what happened: as the messages of that agent are headed, its history a press away, and whole:
+      // what is done here is done to that one)
       col.show(fn() { s().who is Some(_) }, fn(k) {
         let who = fn() { s().who.unwrap_or(("", "")) }
         sf::style_node(k, fn() { standing_name() }, loc=loc)
-        message_name_node(k, src, here, fn() { who().1 }, fn() { message_agent_of(here, who().0) }, fn() { "" })
+        message_name_node(k, src, here, fn() { who().1 }, fn() { message_agent_of(here, who().0) }, fn() { "" }, whole=true)
       }, loc=loc)
       col.box(fn(head) {
         sf::style_node(head, fn() { standing_head() }, loc=loc)
@@ -358,7 +373,7 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
           sf::style_node(line, fn() { if main is Some(_) { standing_foot() } else { standing_foot_quiet() } }, loc=loc)
           line.wraps(.Is(Some(6.0)), loc=loc) |> ignore
           match main {
-            Some(a) => sf::button_node(line, fn() { a.words() }, fn() { (does.press)(a, Option::None) }, tone=.Primary, busy=fn() { (does.busy)(a) }, disabled=fn() { (does.off)(a) }, compact=true, wrap=true, loc=loc) |> ignore
+            Some(a) => sf::button_node(line, fn() { a.words() }, fn() { (does.press)(a, Option::None) }, tone=.Primary, busy=fn() { (does.busy)(a) }, disabled=fn() { (does.off)(a) }, compact=true, wrap=true, loc=loc) |> standing_whose(s)
             Option::None => ()
           }
           if has_beside(others) {

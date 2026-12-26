@@ -187,6 +187,25 @@ fn chat_body_rows(kept : ChatBodyKept, v : sfbase::ChatView, all : Array[sfbase:
       }
     }
   }
+  // (the agents whose own rows the chat's messages end with (sfbase's standing_last): something newer under those now,
+  // their lines under it from the frame it is sent, as the core will have them once it has it, all in the agents' order)
+  if still.length() > 0 && v.outbox.is_empty() && !v.newer && !sfbase::standing_last(v.messages.length(), fn(i) { sfbase::notice_stands_of(v.messages[i]) }).is_empty() {
+    let mut at = 0
+    while at < list.length() && (!chat_entry_policy(list[at]).is_tail_slot || list[at] is sfbase::Entry::State(_, _, _)) {
+      at += 1
+    }
+    while at < list.length() && list[at] is sfbase::Entry::Working(_) {
+      collections::arr_remove(list, at) |> ignore
+      collections::arr_remove(at_keys, at) |> ignore
+    }
+    for a in v.agents {
+      if sfbase::at_work(a) {
+        collections::arr_insert(list, at, .Working(a))
+        collections::arr_insert(at_keys, at, "act:" + a.key)
+        at += 1
+      }
+    }
+  }
   // (an agent whose card what is on its way from here answers: at work from the frame it is sent, under the key its
   // line will have once the core says so (Entry::id), its line coming with the answer, after the agents' lines the
   // core says: sfbase's answered_at, as row_keys has it)

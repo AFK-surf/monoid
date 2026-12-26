@@ -1,0 +1,28 @@
+import "collections"
+import "ui"
+
+// An agent's name drawn in its parts (model_segments_node): what gives way as its row has less room, and what never does.
+
+///|
+/// The parts of an agent's name seen in a row `w` wide, in their order: `nth` which of its chat's agents of that name it is.
+fn seg_seen(w : Double, nth : Int, cuts_last~ : Bool = false) -> String {
+  let t = dec_new(w, fn() { nt_view() }, fn(f, _) {
+    model_agent_segments_node(f, fn() { "Sonnet 5.6" }, fn() { "Sonnet" }, fn() { "high" }, fn() { "Sonnet 5.6 · high" }, fn() { msg_name }, nth=fn() { nth }, cuts_last=cuts_last)
+  })
+  t.run_for(ui::move_most_ms)
+  let faults = t.audit()
+  if !faults.is_empty() { panic("\{w} wide: " + faults.join("; ")) }
+  collections::arr_map(collections::arr_filter(t.words(), fn(s) { s.5 > 0.0 && s.3 > 0.0 }), fn(s) { s.0 }).join(" ")
+}
+
+///|
+test "which of its name an agent is follows its model and effort, and stays as they give way" {
+  let whole = seg_seen(400.0, 2)
+  if !(whole.starts_with("Sonnet 5.6 ") && whole.ends_with(" #2")) { panic("whole: " + whole) }
+  if seg_seen(400.0, 0).contains("#") { panic("one alone in its name is numbered: " + seg_seen(400.0, 0)) }
+  // (the short name first, then no effort: the number there all along)
+  let seen = collections::arr_map([400.0, 110.0, 80.0], fn(w) { seg_seen(w, 2) })
+  if collections::arr_any(seen, fn(s) { !s.ends_with("#2") }) || seen[2] != "Sonnet #2" { panic(seen.join(" | ")) }
+  let cut = seg_seen(60.0, 2, cuts_last=true)
+  if !cut.ends_with("#2") { panic("cut short: " + cut) }
+}

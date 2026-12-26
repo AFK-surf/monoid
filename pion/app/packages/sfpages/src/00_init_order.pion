@@ -1379,6 +1379,15 @@ fn activity_line_narrow() -> ui::Style {
   style_kept("activity_line_narrow", fn() { ui::style(row=true, w=sf::grow, gap=.S2, radius=ui::Radius::Full, align=.ACenter) })
 }
 
+/// An agent's line under its name (working_said_node): the picture beside the name, the first of its lines.
+fn activity_line_named() -> ui::Style {
+  style_kept("activity_line_named", fn() { ui::style(row=true, w=sf::grow, gap=.S2, radius=ui::Radius::Lg, align=.AStart, ml=sf::message_avatar_out) })
+}
+
+fn activity_line_named_narrow() -> ui::Style {
+  style_kept("activity_line_named_narrow", fn() { ui::style(row=true, w=sf::grow, gap=.S2, radius=ui::Radius::Lg, align=.AStart) })
+}
+
 // origin: chat_rows.mbt:117:1:33:33
 fn activity_face() -> ui::Style {
   style_kept("activity_face", fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter").then(sf::outset(ring_room)) })
@@ -5113,6 +5122,12 @@ pub let msg_name_room : ui::Style = ui::style(w=.Cut, max_w=sf::name_max)
 
 // origin: message.mbt:285:5:36:36
 pub let msg_name : ui::TextStyle = ui::text_style(size=.Meta, weight=.Semibold, leading=.L5, color=.AccentText, wrap=false, w=.Cut)
+
+/// A name said whole (message_name_node's `whole`): all the line it stands on, on as many lines as it takes, of a length
+/// (its end, all that may tell it from another, never alone on the last).
+let msg_name_whole_room : ui::Style = ui::style(w=.Cut)
+
+let msg_name_whole : ui::TextStyle = msg_name.then(ui::text_style(wrap=true, balance=true, w=.Full))
 
 // origin: message.mbt:291:1:32:32
 let msg_time : ui::TextStyle = ui::text_style(size=.Caption, leading=.L5, color=.Muted, wrap=false)

@@ -1,0 +1,125 @@
+// The agents of a chat that share one name, told apart (`agents_told_apart`): among its agents, over what each of them
+// said, and for the pages that draw a chat's messages themselves (`project_chat_head`).
+
+import "base_codec"
+import "core_bus"
+import "sql"
+import "store"
+
+let TA_ST : String = "ws/st-1"
+
+fn ta_must(ok : Bool, why : String) -> Unit {
+  if !ok { panic(why) }
+}
+
+/// An agent `key` of a chat, as its row has it: its model, its effort, `more` beside them.
+fn ta_agent(key : String, model : String = "gpt-6.3-astra", effort : String = "high", more : String = "") -> String {
+  "{\"key\":\"" + key + "\",\"runtime\":\"codex\",\"model\":\"" + model + "\",\"effort\":\"" + effort + "\"" + more + "}"
+}
+
+/// What the agent `key` said at `n`, running as `effort` then.
+fn ta_said(n : Int, key : String, effort : String = "high") -> (Int, base_codec::Json) {
+  (n, parse_json_or_null("{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"" + key + "\",\"ts\":\"t" + n.to_string() + "\",\"text\":\"done\",\"at\":" + n.to_string() +
+    "000,\"agentIdentity\":{\"runtime\":\"codex\",\"model\":\"gpt-6.3-astra\",\"effort\":\"" + effort + "\"}}"))
+}
+
+/// A chat (thread 42) shown again and again of one database, its messages kept between.
+struct TaChat {
+  fake : ViewsFakeDb
+  db : sql::Sql
+  md : store::MdStore
+  memo : ChatMessages
+}
+
+fn ta_chat() -> TaChat {
+  let fake = ViewsFakeDb::new()
+  let db = match sql::Sql::open(fake.shell, "acct") { sql::SqlResult::Ok(d) => d; sql::SqlResult::Err(e) => panic(e.message) }
+  TaChat::{ fake, db, md: store::MdStore::new(db, TA_ST), memo: ChatMessages::new() }
+}
+
+fn TaChat::shown(self : TaChat, agents : Array[String], said : Array[(Int, base_codec::Json)]) -> core_bus::TypedChatView {
+  let row = "{\"id\":\"c\",\"thread\":42,\"agents\":[" + agents.join(",") + "]}"
+  let meta = parse_json_or_null(row)
+  let members : Array[base_codec::Json] = []
+  for a in j_arr(meta, "agents") { members.push(base_codec::json_obj([("session", base_codec::json_str(j_str(a, "key")))])) }
+  self.fake.threads.set(TA_ST + ":42", FakeThreadRow::{
+    id: 42,
+    last: Some(said.length()),
+    read: Some(0),
+    unread: Some(0),
+    sort_at: 1L,
+    created_at: 1L,
+    surface: Some("chat"),
+    first_member: None,
+    json: base_codec::json_stringify(base_codec::json_obj([("title", base_codec::json_str("T")), ("sessions", base_codec::json_arr(members))])),
+  })
+  self.fake.chats.clear()
+  self.fake.chats.push(FakeChatEntry::{ station: TA_ST, archived: 0, id: "c", ord: 0.0, thread: Some(42), session: None, pinned_at: None, last_active: 1L, unread: None, mine: 1, hidden: 0, led: 0, watched: 0, json: row })
+  match project_chat(self.db, self.md, TA_ST, 42, "lin@example.com", 90000L, page_entries=Some(said), chat_meta=Some(meta), message_memo=Some(self.memo), lang="en") {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+/// The chat's agents by name, and which of its name each is said to be.
+fn ta_names(view : core_bus::TypedChatView) -> String {
+  let out : Array[String] = []
+  for a in view.agents.items { out.push(a.session.key + "=" + a.session.agent_text + (match a.nth { Some(n) => "/" + n.to_string(); None => "" })) }
+  out.join(", ")
+}
+
+/// Whose each message is said to be.
+fn ta_heads(view : core_bus::TypedChatView) -> String {
+  let out : Array[String] = []
+  for m in view.messages.items { out.push(m.by.name) }
+  out.join(", ")
+}
+
+test "which of its name each agent of a chat is" {
+  let nth = fn(agents : Array[(String, String)]) -> String {
+    let out : Array[String] = []
+    for n in agents_nth_of_name(agents) { out.push(n.to_string()) }
+    out.join(" ")
+  }
+  ta_must(nth([]) == "" && nth([("a", "X")]) == "0" && nth([("a", "X"), ("b", "Y")]) == "0 0", "alone under its name: none")
+  ta_must(nth([("a", "X"), ("b", "Y"), ("c", "X"), ("d", "X")]) == "1 0 2 3", "as they joined")
+  // (one agent listed twice is one)
+  ta_must(nth([("a", "X"), ("a", "X")]) == "0 0" && nth([("a", "X"), ("b", "X"), ("a", "X")]) == "1 2 1", "one agent is itself")
+  ta_must(agent_name_nth("X", 0) == "X" && agent_name_nth("X", 2) == "X #2", "its name says it")
+}
+
+test "a chat's agents of one name are told apart, over what each said too, only while they share it" {
+  let chat = ta_chat()
+  let said = [ta_said(1, "one"), ta_said(2, "two"), ta_said(3, "two", effort="low"), ta_said(4, "three")]
+  let three = ta_agent("three", model="claude-opus-5-6")
+  let alone = chat.shown([ta_agent("one"), three], said)
+  ta_must(ta_names(alone) == "one=GPT-6.3 Astra · high, three=Opus 5.6 · high", "alone: " + ta_names(alone))
+  let both = chat.shown([ta_agent("one"), three, ta_agent("two")], said)
+  ta_must(ta_names(both) == "one=GPT-6.3 Astra · high #1/1, three=Opus 5.6 · high, two=GPT-6.3 Astra · high #2/2", "both: " + ta_names(both))
+  // (what it said as it ran otherwise says how it ran, which no other's does)
+  ta_must(ta_heads(both).starts_with("GPT-6.3 Astra · high #1, GPT-6.3 Astra · high #2, GPT-6.3 Astra · low, "), "each its own: " + ta_heads(both))
+  // (nothing else of the messages moved: only what says whose they are is made again)
+  let apart = chat.shown([ta_agent("one"), three, ta_agent("two", effort="max")], said)
+  ta_must(ta_names(apart) == "one=GPT-6.3 Astra · high, three=Opus 5.6 · high, two=GPT-6.3 Astra · max", "apart again: " + ta_names(apart))
+  ta_must(ta_heads(apart).starts_with("GPT-6.3 Astra · high, GPT-6.3 Astra · high, GPT-6.3 Astra · low, "), "and no number is left: " + ta_heads(apart))
+}
+
+test "a page that draws a chat's messages itself names its agents as the chat does" {
+  let chat = ta_chat()
+  for agents in [
+    [ta_agent("one")],
+    [ta_agent("one"), ta_agent("two", effort="low")],
+    [ta_agent("one"), ta_agent("two"), ta_agent("three", model="claude-opus-5-6")],
+  ] {
+    let page = chat.shown(agents, [ta_said(1, "one")])
+    let names : Array[String] = []
+    for a in page.agents.items { names.push(a.session.key + "=" + a.session.agent_text) }
+    let head = match project_chat_head(chat.db, TA_ST, 42, "en", ChatReads::none()) { Some(h) => h.0; None => panic("no head") }
+    let drawn : Array[String] = []
+    for a in j_arr(head, "agents") {
+      let session = base_codec::json_get(a, "session").unwrap_or(base_codec::Json::Null)
+      drawn.push(j_str(session, "key") + "=" + j_str(session, "agentText"))
+    }
+    ta_must(drawn.length() == agents.length() && drawn.join(", ") == names.join(", "), names.join(", ") + " but the head: " + drawn.join(", "))
+  }
+}
