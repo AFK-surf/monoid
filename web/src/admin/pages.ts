@@ -27,9 +27,23 @@ export type OverviewCounts = {
   next_expiry?: number | null;
 };
 
+// deno-lint-ignore no-explicit-any
+type J = any;
+const isObj = (v: unknown): v is Record<string, J> => v !== null && typeof v === "object" && !Array.isArray(v);
+const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isWeek = (v: unknown): boolean => isObj(v) && isNum(v.start) && isNum(v.end) && isNum(v.count);
+
 /** Whether an answer is the cloud's first page (a cloud from before has none: its 404). */
 export const isOverviewCounts = (v: unknown): v is OverviewCounts =>
-  v !== null && typeof v === "object" && typeof (v as OverviewCounts).now === "number" && Array.isArray((v as OverviewCounts).weeks) && typeof (v as OverviewCounts).users === "object";
+  isObj(v)
+  && isNum(v.now)
+  && Array.isArray(v.weeks)
+  && v.weeks.every(isWeek)
+  && isObj(v.users) && isNum(v.users.total) && isNum(v.users.active7d) && isNum(v.users.new7d) && isNum(v.users.stuck)
+  && isObj(v.workspaces) && isNum(v.workspaces.total) && isNum(v.workspaces.active7d) && isNum(v.workspaces.bare)
+  && isObj(v.stations) && isNum(v.stations.total) && isNum(v.stations.active24h) && isNum(v.stations.stale7d) && isNum(v.stations.outdated) && (v.stations.newest_version === null || typeof v.stations.newest_version === "string")
+  && isObj(v.invite_codes) && isNum(v.invite_codes.expiring3d)
+  && isObj(v.feedback) && isNum(v.feedback.fresh) && isNum(v.feedback.replied);
 
 /** The console's first page from what the cloud counted, as views/admin.ts `overview` says it (its weeks by the cloud's now). */
 export function overviewOf(o: OverviewCounts, offsetMin: number): Overview {
@@ -68,10 +82,6 @@ export function overviewOf(o: OverviewCounts, offsetMin: number): Overview {
 
 // ── one item's page ─────────────────────────────────────────────────────
 
-// deno-lint-ignore no-explicit-any
-type J = any;
-const isObj = (v: unknown): v is Record<string, J> => v !== null && typeof v === "object" && !Array.isArray(v);
-
 /** GET /v1/admin/users/:id as the lists `user` reads (a user, the workspaces it is in, the codes it redeemed; or an email given rights). */
 export function userLists(item: unknown): Record<"users" | "workspaces" | "invite-codes", unknown> | null {
   if (!isObj(item)) return null;
@@ -101,19 +111,40 @@ export type Page = { now: number; all: number; total: number; counts: Record<str
 
 /** Whether an answer is a page (a cloud from before answers a `?limit=` with the whole list, which says none of this). */
 export const isPage = (v: unknown): v is Page =>
-  isObj(v) && typeof v.has_more === "boolean" && isObj(v.counts) && typeof v.total === "number" && typeof v.all === "number";
+  isObj(v)
+  && isNum(v.now)
+  && typeof v.has_more === "boolean"
+  && isObj(v.counts)
+  && isNum(v.total)
+  && isNum(v.all)
+  && typeof v.filter === "string"
+  && typeof v.sort === "string"
+  && (v.next_cursor === null || typeof v.next_cursor === "string");
+
+const nonEmptyId = (v: unknown): string | null => {
+  if (typeof v === "string") return v === "" ? null : v;
+  if (isNum(v)) return String(v);
+  return null;
+};
 
 /** A row's id among a list's pages (an account's, an email's, a workspace's, a code's). */
-const idOf = (row: unknown): string => (isObj(row) ? String(row.sub ?? row.id ?? row.code ?? (row.email !== undefined ? `email:${String(row.email)}` : "")) : "");
+const idOf = (row: unknown): string | null => {
+  if (!isObj(row)) return null;
+  const direct = nonEmptyId(row.sub) ?? nonEmptyId(row.id) ?? nonEmptyId(row.code);
+  if (direct !== null) return direct;
+  const email = nonEmptyId(row.email);
+  return email !== null ? `email:${email}` : null;
+};
 
 /** The pages read of a list, as one list of their rows for the core's `list`: a row read twice (it moved on in the
  * order between two pages) once, as the later page has it. */
 export function pagesValue(list: List, pages: Page[]): Record<string, unknown[]> {
   const out: Record<string, unknown[]> = {};
-  for (const key of PAGED[list] ?? []) {
-    const rows = new Map<string, unknown>();
-    for (const p of pages) for (const row of Array.isArray(p[key]) ? (p[key] as unknown[]) : []) {
-      const id = idOf(row);
+  const keys = Object.hasOwn(PAGED, list) ? PAGED[list] ?? [] : [];
+  for (const key of keys) {
+    const rows = new Map<string | symbol, unknown>();
+    for (const p of pages) for (const row of Object.hasOwn(p, key) && Array.isArray(p[key]) ? (p[key] as unknown[]) : []) {
+      const id = idOf(row) ?? Symbol();
       rows.delete(id);
       rows.set(id, row);
     }
@@ -130,7 +161,10 @@ export function pagedView<V extends { total: number; found: number; filter: stri
     total: last.all,
     found: last.total,
     filter: last.filter,
-    filters: made.filters.map((f) => ({ ...f, count: last.counts[f.id] ?? 0 })),
+    filters: made.filters.map((f) => {
+      const raw = Object.hasOwn(last.counts, f.id) ? last.counts[f.id] : undefined;
+      return { ...f, count: isNum(raw) ? raw : 0 };
+    }),
     // (rows read past those shown, or more the cloud has)
     more: made.more || last.has_more,
   };
