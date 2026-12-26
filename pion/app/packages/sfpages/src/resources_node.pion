@@ -596,7 +596,8 @@ fn rs_row_body(row : view::View, lay : () -> RsLayout, names : (view::View) -> U
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
         s.box(fn(f) {
-          sf::style_node(f, fn() { rs_figures_line() }, loc="src/sfpages/resources_node.pion@stillfail")
+          sf::style_node(f, fn() { if lay().wrap_metrics { rs_row() } else { rs_figures_line() } }, loc="src/sfpages/resources_node.pion@stillfail")
+          f.wraps(.By(fn() { if lay().wrap_metrics { Some(ui::Space::S1.px()) } else { Option::None } }), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
           figures(f)
         }, loc="src/sfpages/resources_node.pion@stillfail")
         |> ignore
@@ -622,7 +623,8 @@ fn rs_heads_node(table : view::View, address : String, flat : Bool, columns : ()
     }
   }
   row(fn(h, tr) {
-    sf::style_node(h, fn() { (if lay().stacked { rs_head_row_stacked() } else { rs_head_row() }).then(sf::row_least_h()) }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(h, fn() { (if lay().stacked && !lay().wrap_metrics { rs_head_row_stacked() } else { rs_head_row() }).then(sf::row_least_h()) }, loc="src/sfpages/resources_node.pion@stillfail")
+    h.wraps(.By(fn() { if lay().wrap_metrics { Some(ui::Space::S1.px()) } else { Option::None } }), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
     h.show(fn() { !lay().stacked }, fn(first) {
       first.row(.Is(true), loc="src/sfpages/resources_node.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/resources_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
       let head_cell = fn(key : String, style : ui::Style) {
@@ -662,7 +664,7 @@ fn rs_heads_node(table : view::View, address : String, flat : Bool, columns : ()
       }, loc="src/sfpages/resources_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/resources_node.pion@stillfail")
-    h.box(fn(e) { sf::style_node(e, fn() { rs_end_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail") }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+    h.show(fn() { !lay().wrap_metrics }, fn(e) { sf::style_node(e, fn() { rs_end_cell() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail") }, loc="src/sfpages/resources_node.pion@stillfail")
   })
   |> ignore
 }
