@@ -13,13 +13,14 @@ import "utf16"
 #derive(Eq)
 pub enum ChatDestination {
   Message(Double)
+  Find(Double)
   Quote(String)
   Latest
 }
 
 pub fn message_target(chat : String) -> Option[Double] {
   match go_tos.get(chat) {
-    Some(ChatDestination::Message(seq)) => Some(seq)
+    Some(ChatDestination::Message(seq)) | Some(ChatDestination::Find(seq)) => Some(seq)
     _ => None
   }
 }
@@ -47,8 +48,11 @@ fn navigate(chat : String, target : ChatDestination) -> Int {
 }
 
 /// Closing Find withdraws its selection. The core may still be loading its page.
-pub fn forget_message(chat : String) -> Unit {
-  if message_target(chat).is_some() { go_tos.remove(chat) }
+pub fn forget_find(chat : String) -> Unit {
+  if go_tos.get(chat) is Some(ChatDestination::Find(_)) {
+    go_tos.remove(chat)
+    go_to_words.remove(chat)
+  }
 }
 
 pub fn take_latest(chat : String) -> Bool {
@@ -74,7 +78,7 @@ pub fn take_latest(chat : String) -> Bool {
 /// kept already, for the way to the newest to go back to first.
 /// Gone to for what it asks (`ask`: a notice's, a row of 待处理): while it still waits on its person, its card is what is
 /// brought before the eyes, never a long report's top with the card screens under it (go_to_asks).
-pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool, ask? : Bool) -> Unit {
+pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool, ask? : Bool, find? : Bool) -> Unit {
   let passage = match passage { Some(v) => v, None => "" }
   let keep_place = match keep_place { Some(v) => v, None => true }
 
@@ -88,7 +92,7 @@ pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool, a
   } else {
     go_to_passages.remove(k)
   }
-  navigate(k, ChatDestination::Message(seq)) |> ignore
+  navigate(k, if find.unwrap_or(false) { ChatDestination::Find(seq) } else { ChatDestination::Message(seq) }) |> ignore
 }
 
 ///|
@@ -121,7 +125,7 @@ pub fn go_to_quoted(src : Source, r : ChatRef, thread : Option[Double], shown : 
   navigate(chat, page) |> ignore
   let gen = rd.begin_page(chat, page)
   let finish = fn() {
-    guard rd.end_page(page, gen) && chat_generation(chat) == gen && go_tos.get(chat) == Some(page) else { return false }
+    guard rd.end_page(chat, page, gen) && chat_generation(chat) == gen && go_tos.get(chat) == Some(page) else { return false }
     go_tos.remove(chat)
     true
   }

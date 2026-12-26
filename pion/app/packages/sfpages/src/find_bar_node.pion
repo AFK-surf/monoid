@@ -85,6 +85,8 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
       (due.v)()
       due.v = fn() { }
       guard typed != finding.asked.untracked() else { return }
+      // Order this edit with navigation now, before the typing delay.
+      let gen = sfbase::chat_generation(key)
       let now = fn() {
         // (closed meanwhile: nothing asked)
         guard finding.chat.untracked() == key else { return }
@@ -94,7 +96,7 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
               Some(cv) => sfbase::chat_thread_station(r, cv)
               Option::None => r.station
             }
-            find_ask(finding, src, st, th, key, list, typed)
+            find_ask(finding, src, st, th, key, list, typed, navigation=gen)
           }
           Option::None => ()
         }

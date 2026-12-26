@@ -333,7 +333,8 @@ fn find_go(finding : Finding, list : FindList) -> Unit {
 /// one before (-1). The list goes there as the reader moves to another message or another time in one. How many times
 /// the words are in what the list holds as it marks them told (`drawn`), so a step goes along those marked, not those
 /// the core counts in a message's text (a link's address, a code block's: never marked, a step onto them not moving).
-fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindList, by : Int) -> Unit {
+fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindList, by : Int, navigation? : Int) -> Unit {
+  let gen = navigation.unwrap_or(sfbase::chat_generation(key))
   let f = match finding.found.get() {
     Some(f) => f
     Option::None => return
@@ -405,7 +406,8 @@ fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindL
           finding.position.set(settings::number(Some(j), "position").to_int())
           finding.total.set(settings::number(Some(j), "total").to_int())
         }
-        if (finding.at.get(), finding.k.get()) != was {
+        // Keep the count even if a newer action took over the scroll.
+        if sfbase::chat_generation(key) == gen && (finding.at.get(), finding.k.get()) != was {
           find_go(finding, list)
         }
       }
@@ -423,7 +425,8 @@ fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindL
 ///|
 /// The chat (station `station`, thread `thread`) looked in for `query`: at once in what the device holds, then with
 /// what it does not.
-fn find_ask(finding : Finding, src : sfbase::Source, station : String, thread : Double, key : String, list : FindList, query : String) -> Unit {
+fn find_ask(finding : Finding, src : sfbase::Source, station : String, thread : Double, key : String, list : FindList, query : String, navigation? : Int) -> Unit {
+  let gen = navigation.unwrap_or(sfbase::chat_generation(key))
   finding.search += 1
   let search = finding.search
   finding.asked.set(query)
@@ -477,7 +480,7 @@ fn find_ask(finding : Finding, src : sfbase::Source, station : String, thread : 
       finding.position.set(0)
       finding.total.set(index.total)
       // kept where it is still found, else where the reader starts (the core's)
-      find_move(finding, src, key, list, 0)
+      find_move(finding, src, key, list, 0, navigation=gen)
     }, bringing=fn() { finding.bringing.set(true) }, failed=fn() { finding.bringing.set(false) })
 }
 

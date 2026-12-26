@@ -101,6 +101,8 @@ pub struct Reading {
   pub mut lined : Bool
   pub asked : signals::Signal[Double]
   pub asked_newer : signals::Signal[Double]
+  // Superseded reads can still be visible in the core's list of running calls.
+  pub latest_calls : signals::Signal[Int]
   pub page_request : signals::Signal[Option[(ChatDestination, Int)]]
   pub mut end_asked : Bool
   pub mut told : String
@@ -196,6 +198,7 @@ pub fn reading_of(key : String) -> Reading {
         lined: false,
         asked: signals::signal(-1.0),
         asked_newer: signals::signal(-1.0, same=fn(a, b) { a == b }),
+        latest_calls: signals::signal(0),
         page_request: signals::signal(Option::None),
         end_asked: false,
         told: "",
@@ -1756,11 +1759,22 @@ pub fn tell_focus(src : Source, r : ChatRef, v : ChatView, rd : Reading, seen : 
 /// replaces it in the core, and only that request can clear the busy state.
 pub fn Reading::begin_page(self : Reading, chat : String, page : ChatDestination) -> Int {
   let gen = chat_generation(chat)
+  if page is Latest { self.latest_calls.set(self.latest_calls.untracked() + 1) }
   self.page_request.set(Some((page, gen)))
   gen
 }
 
-pub fn Reading::end_page(self : Reading, page : ChatDestination, gen : Int) -> Bool {
+/// A cached page can outlive the reading it was showing.
+pub fn leave_reading(chat : String) -> Unit {
+  if readings.get(chat) is Some(rd) {
+    readings.remove(chat)
+    rd.page_request.set(Option::None)
+  }
+}
+
+pub fn Reading::end_page(self : Reading, chat : String, page : ChatDestination, gen : Int) -> Bool {
+  guard readings.get(chat) is Some(active) && physical_equal(active, self) else { return false }
+  if page is Latest { self.latest_calls.set(self.latest_calls.untracked() - 1) }
   if self.page_request.untracked() != Some((page, gen)) { return false }
   self.page_request.set(Option::None)
   true
@@ -1790,9 +1804,9 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String) -
   rd.begin_page(chat, latest) |> ignore
   let params = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(chat_thread_station(r, v))), ("thread", codec::Json::Number(th, Option::None))]))
   act(src, what, "", "chat.latest", params, ok=fn(_) {
-    rd.end_page(latest, gen) |> ignore
+    rd.end_page(chat, latest, gen) |> ignore
   }, failed=fn() {
-    if rd.end_page(latest, gen) && chat_generation(chat) == gen { take_latest(chat) |> ignore }
+    if rd.end_page(chat, latest, gen) && chat_generation(chat) == gen { take_latest(chat) |> ignore }
   })
   true
 }
