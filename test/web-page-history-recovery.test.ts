@@ -541,3 +541,119 @@ test("synchronous throw from port.go cancels its timeout so a staggered navigati
   assert.deepEqual(tab.entries.map((e) => (e.state as { sf: number }).sf), [0, 1]);
   assert.deepEqual(app.went, []);
 });
+
+test("browser jump while in-app go is in flight and another is queued relocates by link without overwriting entries", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tab = new FaultyTab("/");
+  const app = new AppHistory(tab);
+  app.start("/o/ws/st/a");
+  app.open("/o/ws/st/b");
+  app.open("/o/ws/st/c");
+  app.open("/o/ws/st/d");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c", "/o/ws/st/d"]);
+
+  // First in-app back (D -> C) is ignored by the browser; second (C -> B) queues behind it.
+  const origGo = tab.go.bind(tab);
+  let dropNextGo = true;
+  tab.go = (by: number) => {
+    if (dropNextGo) {
+      dropNextGo = false;
+      tab.moves.push(`go ${by}`);
+      return;
+    }
+    origGo(by);
+  };
+  app.appBack();
+  app.appBack();
+  assert.equal(app.now, "/o/ws/st/b");
+  assert.equal(tab.here(), "/o/ws/st/d");
+
+  // Before timeout fires, user jumps via the browser history menu straight from D to B.
+  tab.person(-2);
+  assert.deepEqual(app.went, [{ go: 0, link: "https://app.example/o/ws/st/b" }]);
+  assert.equal(app.now, "/o/ws/st/b", "Pion must stay on B rather than stepping back to A");
+  assert.equal(tab.here(), "/o/ws/st/b");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c", "/o/ws/st/d"], "valid history entries must not be overwritten");
+
+  // Old timer was cleared; advancing past the timeout leaves state untouched.
+  t.mock.timers.tick(1_000);
+  assert.equal(app.now, "/o/ws/st/b");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c", "/o/ws/st/d"]);
+  assert.equal(app.went.length, 1);
+
+  // Subsequent browser Back and Forward keep navigating cleanly by link without overwriting entries.
+  tab.person(-1);
+  assert.equal(app.now, "/o/ws/st/a");
+  assert.equal(tab.here(), "/o/ws/st/a");
+  tab.person(2);
+  assert.equal(app.now, "/o/ws/st/c");
+  assert.equal(tab.here(), "/o/ws/st/c");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c", "/o/ws/st/d"]);
+});
+
+test("branch push after a throwing in-app forward marks the truncated entry missing so the next back lands on C", () => {
+  // Case 1: in-app Back from D lands on C (without skipping to B or echoing go: -1 to Pion), then B, then heals D.
+  const tab1 = new FaultyTab("/");
+  const app1 = new AppHistory(tab1);
+  app1.start("/o/ws/st/a");
+  app1.open("/o/ws/st/b");
+  app1.open("/o/ws/st/c");
+  app1.appBack();
+  tab1.land();
+  assert.equal(app1.now, "/o/ws/st/b");
+  assert.equal(tab1.here(), "/o/ws/st/b");
+
+  // In-app forward B -> C throws synchronously (browser stays on B while Pion is on C), then user opens D.
+  tab1.failGo = 1;
+  app1.appForward();
+  assert.equal(app1.now, "/o/ws/st/c");
+  assert.equal(tab1.here(), "/o/ws/st/b");
+
+  app1.open("/o/ws/st/d");
+  assert.equal(app1.now, "/o/ws/st/d");
+  assert.equal(tab1.here(), "/o/ws/st/d");
+  assert.deepEqual(tab1.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/d"]);
+  assert.deepEqual(tab1.entries.map((e) => (e.state as { sf: number }).sf), [0, 1, 3]);
+
+  // Next in-app back D -> C must stay on C and never echo go: -1 back to Pion.
+  app1.appBack();
+  tab1.land();
+  assert.deepEqual(app1.went, []);
+  assert.equal(app1.now, "/o/ws/st/c");
+  assert.equal(tab1.here(), "/o/ws/st/c");
+
+  // Back to B, then forward through C to D heals [A, B, C, D].
+  app1.appBack();
+  tab1.land();
+  assert.equal(app1.now, "/o/ws/st/b");
+  assert.equal(tab1.here(), "/o/ws/st/b");
+
+  app1.appForward();
+  tab1.land();
+  assert.equal(app1.now, "/o/ws/st/c");
+  assert.equal(tab1.here(), "/o/ws/st/c");
+
+  app1.appForward();
+  tab1.land();
+  assert.equal(app1.now, "/o/ws/st/d");
+  assert.equal(tab1.here(), "/o/ws/st/d");
+  assert.deepEqual(tab1.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c", "/o/ws/st/d"]);
+  assert.deepEqual(app1.went, []);
+
+  // Case 2: browser Back directly from D jumps over missing C straight to B (go: -2).
+  const tab2 = new FaultyTab("/");
+  const app2 = new AppHistory(tab2);
+  app2.start("/o/ws/st/a");
+  app2.open("/o/ws/st/b");
+  app2.open("/o/ws/st/c");
+  app2.appBack();
+  tab2.land();
+  tab2.failGo = 1;
+  app2.appForward();
+  app2.open("/o/ws/st/d");
+
+  tab2.person(-1);
+  assert.deepEqual(app2.went, [{ go: -2, link: "https://app.example/o/ws/st/b" }]);
+  assert.equal(app2.now, "/o/ws/st/b");
+  assert.equal(tab2.here(), "/o/ws/st/b");
+});

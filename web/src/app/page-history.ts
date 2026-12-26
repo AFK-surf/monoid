@@ -54,23 +54,37 @@ export function placeOf(said: string): Place | null {
   }
 }
 
+type QueuedOp =
+  | { kind: "push"; path: string; target: number }
+  | { kind: "replace"; path: string; target: number }
+  | { kind: "go"; path: string; target: number; uncommittedDelta: number };
+
 export class PageHistory {
   readonly #port: HistoryPort;
   readonly #went: (went: Went) => void;
   readonly #linkAt: () => string;
   /** The number of the entry the tab is at. */
   #at: number;
-  /** The entry number the app's own history is at (differs from `#at` after a failed `push` or `go`). */
-  #appAt: number;
+  /** The entry number the app's own history is committed to (updated on `place`, independent of browser drain). */
+  #pionAt: number;
   /** The lowest and highest entry numbers backed by the tab on the current branch. */
   #minBacked: number;
   #backedTip: number;
+  /** The highest entry number reached by the app on the current branch (including queued or missing entries). */
+  #pionTip: number;
   /** App entry numbers with no browser slot on the current branch. */
   readonly #missing = new Set<number>();
   /** Where a `go` the app asked for lands, till it has. */
-  #landing: { at: number; path: string | null; push: { at: number; path: string } | undefined; swapTo: number | undefined; timer: ReturnType<typeof setTimeout> } | null = null;
-  /** Changes the app asked for while the browser is still moving to another entry. */
-  readonly #queued: Place[] = [];
+  #landing: {
+    at: number;
+    path: string | null;
+    push: { at: number; path: string } | undefined;
+    swapTo: number | undefined;
+    uncommittedDelta: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  /** Changes the app committed while the browser is still moving to another entry. */
+  readonly #queued: QueuedOp[] = [];
 
   /** `linkAt`: the address now as a link the app opens ("" for its own page). */
   constructor(port: HistoryPort, went: (went: Went) => void, linkAt: () => string) {
@@ -78,9 +92,10 @@ export class PageHistory {
     this.#went = went;
     this.#linkAt = linkAt;
     this.#at = numberOf(port.state()) ?? 0;
-    this.#appAt = this.#at;
+    this.#pionAt = this.#at;
     this.#minBacked = this.#at;
     this.#backedTip = this.#at;
+    this.#pionTip = this.#at;
   }
 
   /** Whether the entry now is one the app numbered: the page loaded again on it, or come back to. */
@@ -132,9 +147,12 @@ export class PageHistory {
   }
 
   #pushAt(next: number, path: string): void {
+    const oldAt = this.#at;
     if (this.#backedTip >= next) this.#backedTip = next - 1;
     try {
       this.#port.push({ sf: next }, path);
+      // Pushing from `oldAt` truncates any browser entries after `oldAt`, so skipped app entries before `next` lose their slots.
+      for (let k = oldAt + 1; k < next; k += 1) this.#missing.add(k);
       this.#missing.delete(next);
       this.#at = next;
       this.#backedTip = next;
@@ -162,7 +180,12 @@ export class PageHistory {
     }
   }
 
-  #startGo(target: number, browserBy: number, path: string | null, extra?: { push?: { at: number; path: string }; swapTo?: number }): void {
+  #startGo(
+    target: number,
+    browserBy: number,
+    path: string | null,
+    extra?: { push?: { at: number; path: string }; swapTo?: number; uncommittedDelta?: number },
+  ): void {
     // The browser may resolve another history.go against the same entry until this one lands.
     // Arm the expected landing before calling history.go so a synchronous popstate matches it cleanly.
     const timer = setTimeout(() => {
@@ -171,7 +194,14 @@ export class PageHistory {
       if (extra?.push !== undefined) this.#missing.add(extra.push.at);
       this.#drain();
     }, LANDING_TIMEOUT_MS);
-    const landing = { at: target, path, push: extra?.push, swapTo: extra?.swapTo, timer };
+    const landing = {
+      at: target,
+      path,
+      push: extra?.push,
+      swapTo: extra?.swapTo,
+      uncommittedDelta: extra?.uncommittedDelta ?? 0,
+      timer,
+    };
     this.#landing = landing;
     try {
       this.#port.go(browserBy);
@@ -186,7 +216,19 @@ export class PageHistory {
 
   /** The app says where it is. */
   place(place: Place): void {
-    this.#queued.push(place);
+    if (place.kind === "push") {
+      const target = this.#pionAt + 1;
+      this.#pionAt = target;
+      this.#pionTip = target;
+      this.#queued.push({ kind: "push", path: place.path, target });
+    } else if (place.kind === "go" && place.by !== 0) {
+      const target = this.#pionAt + place.by;
+      const committed = this.#missing.has(target) || (target >= this.#minBacked && target <= this.#pionTip);
+      if (committed) this.#pionAt = target;
+      this.#queued.push({ kind: "go", path: place.path, target, uncommittedDelta: committed ? 0 : place.by });
+    } else {
+      this.#queued.push({ kind: "replace", path: place.path, target: this.#pionAt });
+    }
     this.#drain();
   }
 
@@ -194,57 +236,54 @@ export class PageHistory {
     while (this.#landing === null && this.#queued.length > 0) this.#placeNow(this.#queued.shift()!);
   }
 
-  #placeNow(place: Place): void {
-    if (place.kind === "go" && place.by !== 0) {
-      const target = this.#appAt + place.by;
+  #placeNow(op: QueuedOp): void {
+    if (op.kind === "go") {
+      const target = op.target;
       if (this.#missing.has(target)) {
-        this.#appAt = target;
         if (target > this.#backedTip) {
-          this.#tryPushMissingTip(target, place.path);
+          this.#tryPushMissingTip(target, op.path);
           return;
         }
         const nextBacked = this.#nextBackedAfter(target);
         if (nextBacked === null) return;
         const browserBy = this.#browserSteps(this.#at, nextBacked);
         if (browserBy === 0) {
-          this.#swapSlot(target, place.path);
+          this.#swapSlot(target, op.path);
           return;
         }
-        this.#startGo(nextBacked, browserBy, place.path, { swapTo: target });
+        this.#startGo(nextBacked, browserBy, op.path, { swapTo: target });
         return;
       }
-      if (target >= this.#minBacked && target <= this.#backedTip) this.#appAt = target;
       const browserBy = this.#browserSteps(this.#at, target);
       if (browserBy === 0) {
-        this.#appAt = target;
-        this.#put(place.path);
+        this.#put(op.path);
         return;
       }
-      this.#startGo(target, browserBy, place.path);
+      this.#startGo(target, browserBy, op.path, { uncommittedDelta: op.uncommittedDelta });
       return;
     }
-    if (place.kind === "push") {
-      const next = this.#appAt + 1;
-      this.#appAt = next;
+    if (op.kind === "push") {
+      const next = op.target;
       this.#clearMissingFrom(next);
-      if (this.#at < next) {
-        this.#pushAt(next, place.path);
+      if (this.#backedTip >= next) this.#backedTip = next - 1;
+      if (this.#at < next && !this.#missing.has(this.#at)) {
+        this.#pushAt(next, op.path);
         return;
       }
-      // Browser is parked at or ahead of `next`: step back to a valid predecessor so `pushState` truncates stale forward entries.
+      // Browser is parked at or ahead of `next` (or on a missing slot): step back to a valid predecessor so `pushState` truncates stale forward entries.
       const pred = this.#prevBackedBefore(next);
       if (pred === null) {
         this.#missing.add(next);
         return;
       }
-      this.#startGo(pred, this.#browserSteps(this.#at, pred), null, { push: { at: next, path: place.path } });
+      this.#startGo(pred, this.#browserSteps(this.#at, pred), null, { push: { at: next, path: op.path } });
       return;
     }
-    if (this.#appAt !== this.#at) {
-      this.#tryPushMissingTip(this.#appAt, place.path);
+    if (op.target !== this.#at || this.#missing.has(this.#at)) {
+      this.#tryPushMissingTip(op.target, op.path);
       return;
     }
-    this.#put(place.path);
+    this.#put(op.path);
   }
 
   /** The tab came to another entry (popstate). */
@@ -260,7 +299,11 @@ export class PageHistory {
       } else if (landing.swapTo !== undefined) {
         this.#swapSlot(landing.swapTo, landing.path!);
       } else {
-        this.#appAt = at;
+        if (landing.uncommittedDelta !== 0) {
+          this.#pionAt += landing.uncommittedDelta;
+          if (this.#pionAt > this.#pionTip) this.#pionTip = this.#pionAt;
+          for (const q of this.#queued) q.target += landing.uncommittedDelta;
+        }
         if (at < this.#minBacked) this.#minBacked = at;
         if (at > this.#backedTip) this.#backedTip = at;
         if (landing.path !== null) this.#put(landing.path);
@@ -268,35 +311,40 @@ export class PageHistory {
       this.#drain();
       return;
     }
-    // A browser move to a different entry invalidates changes based on the expected landing.
+    // A browser move to a different entry invalidates queued changes based on the expected landing.
+    const hadQueued = this.#queued.length > 0;
     this.#queued.length = 0;
     if (at === null) {
       // (an entry the app never numbered: an address typed over this one, one further on; numbered as the app says
       // where it is then)
       this.#at += 1;
-      this.#appAt = this.#at;
+      this.#pionAt = this.#at;
       this.#backedTip = this.#at;
+      this.#pionTip = this.#at;
       this.#clearMissingFrom(this.#at);
       this.#went({ go: 0, link: this.#linkAt() });
       return;
     }
-    if (this.#missing.has(at)) {
-      // Landed on a pre-existing browser entry whose number collided with a refused push: relocate by link.
+    if (landing !== null || hadQueued || this.#missing.has(at)) {
+      // An unexpected popstate while an in-app navigation is in flight or queued, or on a missing/colliding slot,
+      // cannot prove a reliable relative delta against Pion's history: relocate by link.
       this.#at = at;
-      this.#appAt = at;
+      this.#pionAt = at;
       this.#minBacked = at;
       this.#backedTip = at;
+      this.#pionTip = at;
       this.#missing.clear();
       this.#went({ go: 0, link: this.#linkAt() });
       return;
     }
-    const by = at - this.#appAt;
+    const by = at - this.#pionAt;
     this.#at = at;
     if (at < this.#minBacked) this.#minBacked = at;
     if (at > this.#backedTip) this.#backedTip = at;
     // (the entry it is at already: nothing went anywhere)
     if (by === 0) return;
-    this.#appAt = at;
+    this.#pionAt = at;
+    if (at > this.#pionTip) this.#pionTip = at;
     this.#went({ go: by, link: this.#linkAt() });
   }
 }
