@@ -1,0 +1,371 @@
+// Pure Pion deterministic zero-sleep unit tests for `outflow_chats_cache.pion`
+// (runs under `pionc test --package readops_usage` without C SQLite/shell linking).
+
+fn occ_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("outflow_chats_cache_test: " + msg)
+  }
+}
+
+fn occ_entry(at : Double, json : String, members : Array[String]) -> CachedOutflowThread {
+  CachedOutflowThread::{ at, json, members }
+}
+
+fn occ_make_text(n : Int) -> String {
+  let sb = StringBuilder::new()
+  let mut left = n
+  let chunk = "0123456789abcdef"
+  while left >= 16 {
+    sb.write_string(chunk)
+    left = left - 16
+  }
+  if left > 0 {
+    sb.write_string(chunk.slice(0, left))
+  }
+  sb.to_string()
+}
+
+fn occ_file(gen : Int, ring_seq : Int, by : Map[Int64, CachedOutflowThread]) -> OutflowThreadsFile {
+  let mut bytes = 0
+  for id in by.keys() {
+    bytes = bytes + by[id].json.length()
+  }
+  OutflowThreadsFile::{
+    gen,
+    ring_seq,
+    conn: 1L,
+    dv: 1L,
+    ext_token: None,
+    checked_at_ms: 0L,
+    seq: OUTFLOW_THREADS_SEQ.fetch_add(1),
+    by_thread: by,
+    bytes,
+  }
+}
+
+fn occ_get_kept(key : String) -> Option[OutflowThreadsFile] {
+  let mut out : Option[OutflowThreadsFile] = None
+  OUTFLOW_THREADS_KEPT.with_lock(fn(m : Map[String, OutflowThreadsFile]) -> Unit { out = m.get(key) })
+  out
+}
+
+fn occ_get_seq(key : String) -> Option[Int] {
+  match occ_get_kept(key) {
+    Some(f) => Some(f.seq)
+    None => None
+  }
+}
+
+test "outflow cache constants match capacity plan" {
+  occ_assert(OUTFLOW_THREADS_MAX_FILES == 32, "max files 32")
+  occ_assert(OUTFLOW_THREADS_MAX_THREADS == 16384, "max threads 16384")
+  occ_assert(OUTFLOW_THREADS_MAX_BYTES == 50331648, "max bytes 48 MiB")
+}
+
+test "outflow cache keeps >2048 threads across 3 pages with 100% round-2 hits" {
+  clear_outflow_threads_cache()
+  let gen = sql_db::outflow_chats_write_gen()
+  let key = "k-3000"
+  // Round 1: 3 pages x 1000 threads (previously wiped at page 3 when > 2048).
+  for p in 0..<3 {
+    let (base, from, moved, owned) = match occ_get_kept(key) {
+      Some(f) => (f, Some(f.seq), false, false)
+      None => (outflow_threads_empty(gen, 0, 1L, 1L, None, 0L), None, true, true)
+    }
+    let fresh : Map[Int64, CachedOutflowThread] = Map::new()
+    for j in 0..<1000 {
+      let id = (3000 - (p * 1000 + j)).to_int64()
+      fresh.set(id, occ_entry(id.to_double() * 10.0, "{\"thread\":1}", ["s1"]))
+    }
+    match outflow_threads_apply_and_trim(base, owned, moved, fresh, OUTFLOW_THREADS_MAX_THREADS, OUTFLOW_THREADS_MAX_BYTES) {
+      OutflowWritePlan::Keep(next) => outflow_threads_keep(key, next, from)
+      _ => occ_assert(false, "expected Keep for page " + p.to_string())
+    }
+  }
+  // Round 2: all 3 pages (3000 threads) hit with 0 misses.
+  let mut hits = 0
+  let mut misses = 0
+  let kept = match occ_get_kept(key) {
+    Some(f) => f
+    None => {
+      occ_assert(false, "missing k-3000")
+      outflow_threads_empty(gen, 0, 1L, 1L, None, 0L)
+    }
+  }
+  for id_i in 1..<3001 {
+    let id = id_i.to_int64()
+    match kept.by_thread.get(id) {
+      Some(c) if c.at == id.to_double() * 10.0 => hits = hits + 1
+      _ => misses = misses + 1
+    }
+  }
+  occ_assert(hits == 3000 && misses == 0, "round 2 expected 3000 hits / 0 misses")
+  clear_outflow_threads_cache()
+}
+
+test "outflow cache coexists across two keys of 1500 threads with zero eviction" {
+  clear_outflow_threads_cache()
+  let gen = sql_db::outflow_chats_write_gen()
+  for k in ["ws-a", "ws-b"] {
+    let m : Map[Int64, CachedOutflowThread] = Map::new()
+    for i in 1..<1501 {
+      let id = i.to_int64()
+      m.set(id, occ_entry(id.to_double(), "{}", ["s" + i.to_string()]))
+    }
+    outflow_threads_keep(k, occ_file(gen, 0, m), None)
+  }
+  let (n, _) = outflow_threads_cache_size()
+  occ_assert(n == 3000, "both 1500-thread keys kept together")
+  // Alternating touches must keep both keys 100% resident.
+  for _ in 0..<4 {
+    for k in ["ws-a", "ws-b"] {
+      match occ_get_kept(k) {
+        Some(f) => {
+          occ_assert(f.by_thread.length() == 1500, k + " full length")
+          outflow_threads_touch(k, f.seq)
+        }
+        None => occ_assert(false, k + " was evicted")
+      }
+    }
+  }
+  clear_outflow_threads_cache()
+}
+
+test "outflow cache trim preserves highest at, ties by id DESC, and guards byte limits" {
+  let gen = 0
+  // 1) Thread-count trim: deep cold page never evicts hot entries; tie-break by id DESC.
+  let base_map : Map[Int64, CachedOutflowThread] = Map::new()
+  base_map.set(10L, occ_entry(100.0, "aaaa", []))
+  base_map.set(20L, occ_entry(100.0, "bbbb", []))
+  base_map.set(30L, occ_entry(90.0, "cccc", []))
+  base_map.set(40L, occ_entry(90.0, "dddd", []))
+  let base = occ_file(gen, 0, base_map)
+  // Deep cold page (at=10..20) against full max_threads=4 must not evict any hot entry.
+  let cold : Map[Int64, CachedOutflowThread] = Map::new()
+  cold.set(1L, occ_entry(10.0, "x", []))
+  cold.set(2L, occ_entry(20.0, "y", []))
+  match outflow_threads_apply_and_trim(base, false, false, cold, 4, 1000) {
+    OutflowWritePlan::TouchOnly => ()
+    _ => occ_assert(false, "cold-only entries on full cache should TouchOnly")
+  }
+  // Same cold-only entries when moved=true keep base unchanged without sorting.
+  match outflow_threads_apply_and_trim(base, false, true, cold, 4, 1000) {
+    OutflowWritePlan::Keep(next) => {
+      occ_assert(next.by_thread.length() == 4, "moved cold-only preserves length 4")
+      occ_assert(!next.by_thread.contains(1L) && !next.by_thread.contains(2L), "cold entries excluded")
+    }
+    _ => occ_assert(false, "moved cold-only should Keep")
+  }
+  // New hot entry tying at=90 with id=35 beats id=30 (id DESC) and drops id=30.
+  let tie : Map[Int64, CachedOutflowThread] = Map::new()
+  tie.set(35L, occ_entry(90.0, "eeee", []))
+  match outflow_threads_apply_and_trim(base, false, false, tie, 4, 1000) {
+    OutflowWritePlan::Keep(next) => {
+      occ_assert(next.by_thread.length() == 4, "tie trim kept 4")
+      occ_assert(next.by_thread.contains(10L) && next.by_thread.contains(20L), "at=100 kept")
+      occ_assert(next.by_thread.contains(40L) && next.by_thread.contains(35L), "id=40,35 kept")
+      occ_assert(!next.by_thread.contains(30L), "lowest id=30 evicted")
+      occ_assert(next.bytes == 16, "exact bytes after trim")
+    }
+    _ => occ_assert(false, "expected Keep on tie trim")
+  }
+  // Updating an existing hot entry to a colder `at` re-ranks properly.
+  let demote : Map[Int64, CachedOutflowThread] = Map::new()
+  demote.set(20L, occ_entry(50.0, "bbbb", []))
+  demote.set(50L, occ_entry(95.0, "ffff", []))
+  match outflow_threads_apply_and_trim(base, false, false, demote, 4, 1000) {
+    OutflowWritePlan::Keep(next) => {
+      occ_assert(next.by_thread.contains(50L) && next.by_thread.contains(10L), "hot kept")
+      occ_assert(next.by_thread.contains(40L) && next.by_thread.contains(30L), "at=90 kept")
+      occ_assert(!next.by_thread.contains(20L), "demoted id=20 evicted")
+    }
+    _ => occ_assert(false, "expected Keep on demote")
+  }
+  // 2) Oversized single entry (> max_bytes) skipped while smaller hot entries stay cached.
+  let over_one : Map[Int64, CachedOutflowThread] = Map::new()
+  over_one.set(99L, occ_entry(999.0, occ_make_text(120), []))
+  match outflow_threads_apply_and_trim(base, false, true, over_one, 10, 100) {
+    OutflowWritePlan::Keep(next) => {
+      occ_assert(!next.by_thread.contains(99L), "oversized single skipped")
+      occ_assert(next.by_thread.length() == 4 && next.bytes == 16, "smaller hot entries kept")
+    }
+    _ => occ_assert(false, "expected Keep skipping oversized")
+  }
+  // 3) All entries oversized -> Keep empty record (0 threads, 0 bytes) to atomically overwrite any stale entry.
+  let empty = outflow_threads_empty(gen, 0, 1L, 1L, None, 0L)
+  let all_over : Map[Int64, CachedOutflowThread] = Map::new()
+  all_over.set(1L, occ_entry(10.0, occ_make_text(64), []))
+  match outflow_threads_apply_and_trim(empty, true, true, all_over, 10, 32) {
+    OutflowWritePlan::Keep(next) => occ_assert(next.by_thread.length() == 0 && next.bytes == 0, "all oversized keeps empty 0/0 record")
+    _ => occ_assert(false, "all oversized should Keep empty record")
+  }
+  // 4) Byte budget stops at prefix: tiny cold entry does not slip past a larger hot entry.
+  let prefix_base = outflow_threads_empty(gen, 0, 1L, 1L, None, 0L)
+  let prefix_fresh : Map[Int64, CachedOutflowThread] = Map::new()
+  prefix_fresh.set(3L, occ_entry(300.0, occ_make_text(60), []))
+  prefix_fresh.set(2L, occ_entry(200.0, occ_make_text(50), []))
+  prefix_fresh.set(1L, occ_entry(100.0, occ_make_text(10), []))
+  match outflow_threads_apply_and_trim(prefix_base, true, true, prefix_fresh, 10, 100) {
+    OutflowWritePlan::Keep(next) => {
+      occ_assert(next.by_thread.contains(3L) && !next.by_thread.contains(2L) && !next.by_thread.contains(1L), "strict byte-budget prefix")
+      occ_assert(next.bytes == 60, "prefix bytes exact")
+    }
+    _ => occ_assert(false, "expected Keep for prefix budget")
+  }
+  // 5) Real MAX_THREADS (16384) trim keeps exact hottest 16384 out of 16500 (including NaN ranked last).
+  let full_base : Map[Int64, CachedOutflowThread] = Map::new()
+  for i in 1..<16501 {
+    let id = i.to_int64()
+    let at = if i == 16500 { 0.0 / 0.0 } else { id.to_double() }
+    full_base.set(id, occ_entry(at, "j", []))
+  }
+  let full_f = occ_file(gen, 0, full_base)
+  let no_fresh : Map[Int64, CachedOutflowThread] = Map::new()
+  match outflow_threads_apply_and_trim(full_f, false, true, no_fresh, OUTFLOW_THREADS_MAX_THREADS, OUTFLOW_THREADS_MAX_BYTES) {
+    OutflowWritePlan::Keep(next) => {
+      occ_assert(next.by_thread.length() == OUTFLOW_THREADS_MAX_THREADS, "trimmed to 16384")
+      occ_assert(next.bytes == OUTFLOW_THREADS_MAX_THREADS, "bytes == 16384")
+      occ_assert(next.by_thread.contains(16499L), "hottest finite kept")
+      occ_assert(next.by_thread.contains(116L), "16384th kept")
+      occ_assert(!next.by_thread.contains(115L), "16385th evicted")
+      occ_assert(!next.by_thread.contains(16500L), "NaN ranked last and evicted")
+    }
+    _ => occ_assert(false, "expected Keep trimming 16500")
+  }
+}
+
+test "outflow cache ss=[] miss uses zero-copy and preserves shared map via copy-on-write" {
+  clear_outflow_threads_cache()
+  let gen = sql_db::outflow_chats_write_gen()
+  let orig : Map[Int64, CachedOutflowThread] = Map::new()
+  orig.set(1L, occ_entry(10.0, "one", ["s1"]))
+  orig.set(2L, occ_entry(20.0, "two", ["s2"]))
+  let stored = occ_file(gen, 1, orig)
+  outflow_threads_keep("k-zc", stored, None)
+  let kept_before = match occ_get_kept("k-zc") {
+    Some(f) => f
+    None => {
+      occ_assert(false, "missing k-zc")
+      stored
+    }
+  }
+  // ss empty, ts misses all cached ids -> zero-copy (owned == false)
+  let (adv, owned) = outflow_threads_advance(kept_before, gen, 2, [99L, 100L], [])
+  occ_assert(!owned, "ss=[] miss must return owned=false")
+  occ_assert(adv.ring_seq == 2 && adv.by_thread.length() == 2, "ring_seq updated and map reused")
+  // Subsequent write-back with a new miss MUST copy-on-write so `orig` / global cache is never mutated.
+  let miss_fresh : Map[Int64, CachedOutflowThread] = Map::new()
+  miss_fresh.set(3L, occ_entry(30.0, "three", ["s3"]))
+  match outflow_threads_apply_and_trim(adv, owned, true, miss_fresh, 100, 10000) {
+    OutflowWritePlan::Keep(next) => {
+      occ_assert(next.by_thread.length() == 3 && next.bytes == 11, "next has new entry")
+      occ_assert(kept_before.by_thread.length() == 2 && !kept_before.by_thread.contains(3L), "shared map unmutated")
+      occ_assert(!orig.contains(3L), "original map unmutated")
+    }
+    _ => occ_assert(false, "expected Keep on CoW write-back")
+  }
+  // ss empty, ts hits cached id 1 -> returns owned=true, drops id 1, write-back mutates owned map in place.
+  let (adv2, owned2) = outflow_threads_advance(kept_before, gen, 3, [1L], [])
+  occ_assert(owned2, "ss=[] hit must return owned=true")
+  occ_assert(adv2.by_thread.length() == 1 && !adv2.by_thread.contains(1L) && adv2.by_thread.contains(2L), "only id 1 dropped")
+  let fix_fresh : Map[Int64, CachedOutflowThread] = Map::new()
+  fix_fresh.set(1L, occ_entry(15.0, "one-new", ["s1"]))
+  match outflow_threads_apply_and_trim(adv2, owned2, true, fix_fresh, 100, 10000) {
+    OutflowWritePlan::Keep(next) => {
+      occ_assert(next.by_thread.length() == 2 && next.bytes == 10, "owned in-place update exact bytes")
+      occ_assert(next.by_thread[1L].json == "one-new", "updated value kept")
+      occ_assert(kept_before.by_thread[1L].json == "one", "previous shared entry untouched")
+    }
+    _ => occ_assert(false, "expected Keep on owned update")
+  }
+  clear_outflow_threads_cache()
+}
+
+test "outflow cache exact eviction handles ts/ss > 4 via Map lookup and LRU max files" {
+  clear_outflow_threads_cache()
+  let src : Map[Int64, CachedOutflowThread] = Map::new()
+  for i in 1..<21 {
+    let id = i.to_int64()
+    src.set(id, occ_entry(id.to_double(), "ab", ["s" + i.to_string()]))
+  }
+  let base = occ_file(0, 0, src)
+  // Both ts.length() > 4 and ss.length() > 4 -> exercises Map lookup path.
+  let ts : Array[Int64] = [1L, 3L, 5L, 7L, 9L, 999L]
+  let ss : Array[String] = ["s2", "s4", "s6", "s8", "s10", "missing"]
+  let (adv, owned) = outflow_threads_advance(base, 0, 5, ts, ss)
+  occ_assert(owned, "map-path advance owns map")
+  occ_assert(adv.by_thread.length() == 10 && adv.bytes == 20, "exact 10 remaining threads")
+  for i in 1..<11 {
+    occ_assert(!adv.by_thread.contains(i.to_int64()), "id " + i.to_string() + " evicted")
+  }
+  for i in 11..<21 {
+    occ_assert(adv.by_thread.contains(i.to_int64()), "id " + i.to_string() + " kept")
+  }
+  // Small array path (<= 4) for both ts and ss.
+  let (adv_small, owned_small) = outflow_threads_advance(base, 0, 6, [11L, 12L], ["s13", "s14"])
+  occ_assert(owned_small && adv_small.by_thread.length() == 16, "small path evicted 4")
+  // Single over-budget entry passed directly to keep_bounded is refused without evicting others.
+  let gen = sql_db::outflow_chats_write_gen()
+  for i in 0..<4 {
+    let m : Map[Int64, CachedOutflowThread] = Map::new()
+    m.set(i.to_int64(), occ_entry(1.0, "ok", []))
+    outflow_threads_keep_bounded("f" + i.to_string(), occ_file(gen, 0, m), None, 3, 100, 100)
+  }
+  occ_assert(occ_get_kept("f0") is None, "oldest file f0 evicted at max_files=3")
+  occ_assert(occ_get_kept("f1").is_some() && occ_get_kept("f2").is_some() && occ_get_kept("f3").is_some(), "f1..f3 kept")
+  // Touch f1 so f2 becomes oldest, then insert f4 -> f2 evicted.
+  match occ_get_seq("f1") {
+    Some(s) => outflow_threads_touch("f1", s)
+    None => occ_assert(false, "f1 missing")
+  }
+  let m4 : Map[Int64, CachedOutflowThread] = Map::new()
+  m4.set(4L, occ_entry(1.0, "ok", []))
+  outflow_threads_keep_bounded("f4", occ_file(gen, 0, m4), None, 3, 100, 100)
+  occ_assert(occ_get_kept("f2") is None && occ_get_kept("f1").is_some(), "LRU kept touched f1")
+  // keep_bounded accepts an empty entry (to atomically overwrite a stale entry), and refuses over-budget without evicting others.
+  let empty_f = outflow_threads_empty(gen, 0, 1L, 1L, None, 0L)
+  outflow_threads_keep_bounded("f1", empty_f, None, 3, 100, 100)
+  match occ_get_kept("f1") {
+    Some(f) => occ_assert(f.by_thread.length() == 0 && f.bytes == 0, "empty overwrote f1 with 0/0")
+    None => occ_assert(false, "empty entry must be kept to overwrite stale key")
+  }
+  let over_m : Map[Int64, CachedOutflowThread] = Map::new()
+  over_m.set(99L, occ_entry(1.0, occ_make_text(200), []))
+  outflow_threads_keep_bounded("over", occ_file(gen, 0, over_m), None, 3, 100, 100)
+  occ_assert(occ_get_kept("over") is None && occ_get_kept("f3").is_some(), "over-budget refused without evicting f3")
+  clear_outflow_threads_cache()
+}
+
+test "outflow cache multi-key keep bounds match exact max_threads and max_bytes boundaries" {
+  clear_outflow_threads_cache()
+  let gen = sql_db::outflow_chats_write_gen()
+  // Exact max_threads=4: two keys of 2 threads each both stay; adding 1 more thread evicts oldest key.
+  let ta : Map[Int64, CachedOutflowThread] = Map::new()
+  ta.set(1L, occ_entry(1.0, "a", []))
+  ta.set(2L, occ_entry(2.0, "b", []))
+  let tb : Map[Int64, CachedOutflowThread] = Map::new()
+  tb.set(3L, occ_entry(3.0, "c", []))
+  tb.set(4L, occ_entry(4.0, "d", []))
+  outflow_threads_keep_bounded("ta", occ_file(gen, 0, ta), None, 10, 4, 1000)
+  outflow_threads_keep_bounded("tb", occ_file(gen, 0, tb), None, 10, 4, 1000)
+  occ_assert(occ_get_kept("ta").is_some() && occ_get_kept("tb").is_some(), "sum == max_threads keeps both keys")
+  let tc : Map[Int64, CachedOutflowThread] = Map::new()
+  tc.set(5L, occ_entry(5.0, "e", []))
+  outflow_threads_keep_bounded("tc", occ_file(gen, 0, tc), None, 10, 4, 1000)
+  occ_assert(occ_get_kept("ta") is None && occ_get_kept("tb").is_some() && occ_get_kept("tc").is_some(), "sum > max_threads evicts oldest key")
+
+  // Exact max_bytes=10: two keys of 5 bytes each both stay; adding a 1-byte key evicts oldest key.
+  clear_outflow_threads_cache()
+  let ba : Map[Int64, CachedOutflowThread] = Map::new()
+  ba.set(1L, occ_entry(1.0, "12345", []))
+  let bb : Map[Int64, CachedOutflowThread] = Map::new()
+  bb.set(2L, occ_entry(2.0, "abcde", []))
+  outflow_threads_keep_bounded("ba", occ_file(gen, 0, ba), None, 10, 100, 10)
+  outflow_threads_keep_bounded("bb", occ_file(gen, 0, bb), None, 10, 100, 10)
+  occ_assert(occ_get_kept("ba").is_some() && occ_get_kept("bb").is_some(), "sum == max_bytes keeps both keys")
+  let bc : Map[Int64, CachedOutflowThread] = Map::new()
+  bc.set(3L, occ_entry(3.0, "z", []))
+  outflow_threads_keep_bounded("bc", occ_file(gen, 0, bc), None, 10, 100, 10)
+  occ_assert(occ_get_kept("ba") is None && occ_get_kept("bb").is_some() && occ_get_kept("bc").is_some(), "sum > max_bytes evicts oldest key")
+  clear_outflow_threads_cache()
+}

@@ -15,11 +15,13 @@ import "builders_core"
 import "readops_core"
 import "sql_db"
 
-let OUTFLOW_THREADS_MAX_FILES : Int = 16
+pub let OUTFLOW_THREADS_MAX_FILES : Int = 32
 
-let OUTFLOW_THREADS_MAX_THREADS : Int = 2048
+pub let OUTFLOW_THREADS_MAX_THREADS : Int = 16384
 
-let OUTFLOW_THREADS_MAX_BYTES : Int = 16777216
+pub let OUTFLOW_THREADS_MAX_BYTES : Int = 50331648
+
+let OUTFLOW_TOUCH_MAP_THRESHOLD : Int = 4
 
 // Another process's commit (a handover's other station, a tool) is told by data_version alone: looked at once so long.
 let OUTFLOW_THREADS_RECHECK_MS : Int64 = 15000L
@@ -176,46 +178,284 @@ fn outflow_threads_empty(
   }
 }
 
-/// Whether a commit told since (`ts` its threads, `ss` its sessions) may have changed chat `t` kept as `c`.
-fn outflow_thread_touched(t : Int64, c : CachedOutflowThread, ts : Array[Int64], ss : Array[String]) -> Bool {
-  if ts.contains(t) { return true }
-  for m in c.members {
-    if ss.contains(m) { return true }
+/// Copies untouched entries from `src` into a new owned map, switching to `Map` lookup when `ts` or `ss`
+/// exceeds `OUTFLOW_TOUCH_MAP_THRESHOLD`.
+fn outflow_threads_filter(
+  src : Map[Int64, CachedOutflowThread],
+  ts : Array[Int64],
+  ss : Array[String],
+) -> (Map[Int64, CachedOutflowThread], Int) {
+  let use_t_map = ts.length() > OUTFLOW_TOUCH_MAP_THRESHOLD
+  let use_s_map = ss.length() > OUTFLOW_TOUCH_MAP_THRESHOLD
+  let t_set : Map[Int64, Bool] = Map::new()
+  if use_t_map {
+    for id in ts { t_set.set(id, true) }
   }
-  false
+  let s_set : Map[String, Bool] = Map::new()
+  if use_s_map {
+    for k in ss { s_set.set(k, true) }
+  }
+  let check_ts = ts.length() > 0
+  let check_ss = ss.length() > 0
+  let by : Map[Int64, CachedOutflowThread] = Map::new()
+  let mut bytes = 0
+  for t in src.keys() {
+    let c = src[t]
+    let mut touched = false
+    if check_ts {
+      touched = if use_t_map { t_set.contains(t) } else { ts.contains(t) }
+    }
+    if !touched && check_ss {
+      for m in c.members {
+        let hit = if use_s_map { s_set.contains(m) } else { ss.contains(m) }
+        if hit {
+          touched = true
+          break
+        }
+      }
+    }
+    if !touched {
+      by.set(t, c)
+      bytes = bytes + c.json.length()
+    }
+  }
+  (by, bytes)
+}
+
+/// Advances `f` to `(gen0, now_seq)` after touches `(ts, ss)`, returning `(next, by_thread_owned)`.
+/// For thread-only touches (`ss` empty) that miss every cached id, reuses `f.by_thread` with zero copy
+/// and marks `by_thread_owned = false` so any later write-back copies on write.
+fn outflow_threads_advance(
+  f : OutflowThreadsFile,
+  gen0 : Int,
+  now_seq : Int,
+  ts : Array[Int64],
+  ss : Array[String],
+) -> (OutflowThreadsFile, Bool) {
+  if ss.length() == 0 {
+    if ts.length() == 0 {
+      return (OutflowThreadsFile::{ ..f, gen: gen0, ring_seq: now_seq }, false)
+    }
+    let mut any_hit = false
+    for id in ts {
+      if f.by_thread.contains(id) {
+        any_hit = true
+        break
+      }
+    }
+    if !any_hit {
+      return (OutflowThreadsFile::{ ..f, gen: gen0, ring_seq: now_seq }, false)
+    }
+  }
+  let (by, bytes) = outflow_threads_filter(f.by_thread, ts, ss)
+  (OutflowThreadsFile::{ ..f, gen: gen0, ring_seq: now_seq, by_thread: by, bytes }, true)
+}
+
+/// Returns true when `(a_at, a_id)` ranks strictly ahead of `(b_at, b_id)` under `(at DESC, id DESC)`.
+/// Non-NaN ranks ahead of NaN so ordering stays total and deterministic.
+fn outflow_rank_better(a_at : Double, a_id : Int64, b_at : Double, b_id : Int64) -> Bool {
+  let a_nan = a_at != a_at
+  let b_nan = b_at != b_at
+  if a_nan != b_nan { return !a_nan }
+  if !a_nan {
+    if a_at > b_at { return true }
+    if a_at < b_at { return false }
+  }
+  a_id > b_id
+}
+
+fn outflow_sift_down(ids : Array[Int64], ats : Array[Double], start : Int, end_excl : Int) -> Unit {
+  let mut root = start
+  while true {
+    let left = root * 2 + 1
+    if left >= end_excl { break }
+    let mut worst = root
+    if outflow_rank_better(ats[worst], ids[worst], ats[left], ids[left]) {
+      worst = left
+    }
+    let right = left + 1
+    if right < end_excl && outflow_rank_better(ats[worst], ids[worst], ats[right], ids[right]) {
+      worst = right
+    }
+    if worst == root { break }
+    let tid = ids[root]
+    ids[root] = ids[worst]
+    ids[worst] = tid
+    let tat = ats[root]
+    ats[root] = ats[worst]
+    ats[worst] = tat
+    root = worst
+  }
+}
+
+/// Sorts parallel `(ids, ats)` arrays by `(at DESC, id DESC)` in place with iterative heapsort.
+/// Worst-case O(n log n) with no recursion or per-element heap allocation.
+fn outflow_sort_by_at_id_desc(ids : Array[Int64], ats : Array[Double]) -> Unit {
+  let n = ids.length()
+  if n <= 1 { return }
+  let mut i = (n / 2) - 1
+  while i >= 0 {
+    outflow_sift_down(ids, ats, i, n)
+    i = i - 1
+  }
+  let mut end = n - 1
+  while end > 0 {
+    let tid = ids[0]
+    ids[0] = ids[end]
+    ids[end] = tid
+    let tat = ats[0]
+    ats[0] = ats[end]
+    ats[end] = tat
+    outflow_sift_down(ids, ats, 0, end)
+    end = end - 1
+  }
+}
+
+enum OutflowWritePlan {
+  Keep(OutflowThreadsFile)
+  TouchOnly
+}
+
+/// Merges `fresh_own` onto `base` without mutating any map shared with `OUTFLOW_THREADS_KEPT`.
+/// When `by_thread_owned` is true and the merged map stays within bounds, mutates `base.by_thread` in place
+/// to avoid a second clone. When limits are exceeded, trims deterministically by `(at DESC, id DESC)`:
+/// skips individually oversized entries (`> max_bytes`) and stops at the first cacheable entry that would
+/// exceed `max_bytes`, preserving the hottest prefix so deep pages never evict hot pages.
+fn outflow_threads_apply_and_trim(
+  base : OutflowThreadsFile,
+  by_thread_owned : Bool,
+  moved : Bool,
+  fresh_own : Map[Int64, CachedOutflowThread],
+  max_threads : Int,
+  max_bytes : Int,
+) -> OutflowWritePlan {
+  if !moved && fresh_own.length() == 0 {
+    return OutflowWritePlan::TouchOnly
+  }
+  let mut new_count = base.by_thread.length()
+  let mut new_bytes : Int64 = base.bytes.to_int64()
+  let max_bytes_i64 = max_bytes.to_int64()
+  for id in fresh_own.keys() {
+    let c = fresh_own[id]
+    match base.by_thread.get(id) {
+      Some(old) => new_bytes = new_bytes - old.json.length().to_int64()
+      None => new_count = new_count + 1
+    }
+    new_bytes = new_bytes + c.json.length().to_int64()
+  }
+  if new_count <= max_threads && new_bytes >= 0L && new_bytes <= max_bytes_i64 {
+    if by_thread_owned {
+      let by = base.by_thread
+      for id in fresh_own.keys() {
+        by.set(id, fresh_own[id])
+      }
+      return OutflowWritePlan::Keep(OutflowThreadsFile::{ ..base, by_thread: by, bytes: new_bytes.to_int() })
+    }
+    if fresh_own.length() == 0 {
+      return OutflowWritePlan::Keep(OutflowThreadsFile::{ ..base, bytes: new_bytes.to_int() })
+    }
+    // Copy-on-write: `base.by_thread` is still shared with `OUTFLOW_THREADS_KEPT`.
+    let by : Map[Int64, CachedOutflowThread] = Map::new()
+    for t in base.by_thread.keys() {
+      by.set(t, base.by_thread[t])
+    }
+    for id in fresh_own.keys() {
+      by.set(id, fresh_own[id])
+    }
+    return OutflowWritePlan::Keep(OutflowThreadsFile::{ ..base, by_thread: by, bytes: new_bytes.to_int() })
+  }
+  // Fast skip when cache is already full at `max_threads` within byte budget and every new entry is
+  // strictly colder than the current minimum (or individually oversized).
+  if base.by_thread.length() == max_threads && base.bytes >= 0 && base.bytes <= max_bytes && fresh_own.length() > 0 {
+    let mut has_min = false
+    let mut min_id = 0L
+    let mut min_at = 0.0
+    for t in base.by_thread.keys() {
+      let at = base.by_thread[t].at
+      if !has_min || outflow_rank_better(min_at, min_id, at, t) {
+        has_min = true
+        min_id = t
+        min_at = at
+      }
+    }
+    if has_min {
+      let mut all_cold = true
+      for id in fresh_own.keys() {
+        if base.by_thread.contains(id) {
+          all_cold = false
+          break
+        }
+        let c = fresh_own[id]
+        if c.json.length() <= max_bytes && outflow_rank_better(c.at, id, min_at, min_id) {
+          all_cold = false
+          break
+        }
+      }
+      if all_cold {
+        return if moved { OutflowWritePlan::Keep(base) } else { OutflowWritePlan::TouchOnly }
+      }
+    }
+  }
+  let ids : Array[Int64] = []
+  let ats : Array[Double] = []
+  for t in base.by_thread.keys() {
+    let at = match fresh_own.get(t) {
+      Some(nc) => nc.at
+      None => base.by_thread[t].at
+    }
+    ids.push(t)
+    ats.push(at)
+  }
+  for id in fresh_own.keys() {
+    if !base.by_thread.contains(id) {
+      ids.push(id)
+      ats.push(fresh_own[id].at)
+    }
+  }
+  outflow_sort_by_at_id_desc(ids, ats)
+  let kept : Map[Int64, CachedOutflowThread] = Map::new()
+  let mut kept_bytes = 0
+  for i in 0..<ids.length() {
+    if kept.length() >= max_threads { break }
+    let id = ids[i]
+    let c = match fresh_own.get(id) {
+      Some(nc) => nc
+      None => base.by_thread[id]
+    }
+    let sz = c.json.length()
+    if sz > max_bytes { continue }
+    if kept_bytes > max_bytes - sz { break }
+    kept.set(id, c)
+    kept_bytes = kept_bytes + sz
+  }
+  OutflowWritePlan::Keep(OutflowThreadsFile::{ ..base, by_thread: kept, bytes: kept_bytes })
 }
 
 /// What is kept under `key` that stands at generation `gen0` (the last commit told then `ring0`): what was kept (with
 /// the seq it was kept under), less the chats the commits told since may have changed, within the window for any
 /// connection of the process and past it while the connection it was read on says the same data_version; or a new
-/// one; and whether it is other than what was kept (anything let go of, data_version looked at, or new). None where
-/// data_version cannot be read.
+/// one; whether it is other than what was kept (anything let go of, data_version looked at, or new); and whether
+/// `by_thread` is freshly owned by this call (safe to mutate before publishing). None where data_version cannot be read.
 fn outflow_threads_standing(
   db : sql_db::Db,
   key : String,
   gen0 : Int,
   ring0 : Int,
   now_ms : Int64,
-) -> Option[(OutflowThreadsFile, Option[Int], Bool)] {
+) -> Option[(OutflowThreadsFile, Option[Int], Bool, Bool)] {
   let mut hit : Option[OutflowThreadsFile] = None
   OUTFLOW_THREADS_KEPT.with_lock(fn(m : Map[String, OutflowThreadsFile]) -> Unit { hit = m.get(key) })
   let mut moved = false
+  let mut by_thread_owned = false
   let kept = match hit {
     Some(f) if f.gen == gen0 => Some(f)
     Some(f) =>
     match sql_db::outflow_chats_touched_since(f.ring_seq) {
       Some((now_seq, ts, ss)) => {
-        let by : Map[Int64, CachedOutflowThread] = Map::new()
-        let mut bytes = 0
-        for t in f.by_thread.keys() {
-          let c = f.by_thread[t]
-          if !outflow_thread_touched(t, c, ts, ss) {
-            by.set(t, c)
-            bytes = bytes + c.json.length()
-          }
-        }
+        let (next, owned) = outflow_threads_advance(f, gen0, now_seq, ts, ss)
         moved = true
-        Some(OutflowThreadsFile::{ ..f, gen: gen0, ring_seq: now_seq, by_thread: by, bytes })
+        by_thread_owned = owned
+        Some(next)
       }
       None => None
     }
@@ -227,7 +467,7 @@ fn outflow_threads_standing(
   // (deferred SQLite snapshots can still lag an external commit after `read_snap_ext_token` was sampled);
   // `ext_token == None` captures its candidate token before `data_version()` so upgrades are linearizable in autocommit too)
   match kept {
-    Some(f) if now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < OUTFLOW_THREADS_RECHECK_MS => return Some((f, Some(f.seq), moved))
+    Some(f) if now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < OUTFLOW_THREADS_RECHECK_MS => return Some((f, Some(f.seq), moved, by_thread_owned))
     _ => ()
   }
   let mut dv_read : Option[Int64] = None
@@ -237,7 +477,7 @@ fn outflow_threads_standing(
       Some((fk, eg)) =>
       match db.check_external_stamp(fk, eg) {
         sql_db::ExternalStampCheck::Unchanged =>
-        return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true))
+        return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true, by_thread_owned))
         sql_db::ExternalStampCheck::InFlight => {
           let _ = OUTFLOW_THREADS_INFLIGHT_BYPASS.fetch_add(1)
           return None
@@ -257,9 +497,9 @@ fn outflow_threads_standing(
           match cand_tok {
             Some(tok) => {
               let _ = OUTFLOW_THREADS_TOKEN_UPGRADES.fetch_add(1)
-              return Some((OutflowThreadsFile::{ ..f, ext_token: own_ext_token_outflow(Some(tok)), checked_at_ms: now_ms }, Some(f.seq), true))
+              return Some((OutflowThreadsFile::{ ..f, ext_token: own_ext_token_outflow(Some(tok)), checked_at_ms: now_ms }, Some(f.seq), true, by_thread_owned))
             }
-            None => return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true))
+            None => return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true, by_thread_owned))
           }
         } else {
           let _ = OUTFLOW_THREADS_EXT_INVALIDATIONS.fetch_add(1)
@@ -269,7 +509,7 @@ fn outflow_threads_standing(
     None => ()
   }
   match db.external_write_token() {
-    Some(tok) => Some((outflow_threads_empty(gen0, ring0, db.handle_id(), 0L, own_ext_token_outflow(Some(tok)), now_ms), None, true))
+    Some(tok) => Some((outflow_threads_empty(gen0, ring0, db.handle_id(), 0L, own_ext_token_outflow(Some(tok)), now_ms), None, true, true))
     None => {
       let dv0 = match dv_read {
         Some(v) => v
@@ -279,15 +519,22 @@ fn outflow_threads_standing(
           Err(_) => return None
         }
       }
-      Some((outflow_threads_empty(gen0, ring0, db.handle_id(), dv0, None, now_ms), None, true))
+      Some((outflow_threads_empty(gen0, ring0, db.handle_id(), dv0, None, now_ms), None, true, true))
     }
   }
 }
 
-/// Keeps `f` under `key`, in place of what was kept of it (or, if none, past `OUTFLOW_THREADS_MAX_FILES` or the bytes
-/// in all, the oldest let go): only while its generation still stands, and one made from a kept one (`from` its seq)
-/// only while that is what is kept, a new one only where none of its generation begun after it was kept meanwhile.
-fn outflow_threads_keep(key : String, f : OutflowThreadsFile, from : Option[Int]) -> Unit {
+fn outflow_threads_keep_bounded(
+  key : String,
+  f : OutflowThreadsFile,
+  from : Option[Int],
+  max_files : Int,
+  max_threads : Int,
+  max_bytes : Int,
+) -> Unit {
+  if max_files <= 0 || f.by_thread.length() > max_threads || f.bytes < 0 || f.bytes > max_bytes {
+    return
+  }
   OUTFLOW_THREADS_KEPT.with_lock(fn(m : Map[String, OutflowThreadsFile]) -> Unit {
     if sql_db::outflow_chats_committing() || sql_db::outflow_chats_write_gen() != f.gen {
       return
@@ -313,7 +560,7 @@ fn outflow_threads_keep(key : String, f : OutflowThreadsFile, from : Option[Int]
           _ => oldest = Some((name, other.seq))
         }
       }
-      if m.length() < OUTFLOW_THREADS_MAX_FILES && bytes <= OUTFLOW_THREADS_MAX_BYTES && threads <= OUTFLOW_THREADS_MAX_THREADS {
+      if m.length() < max_files && bytes <= max_bytes && threads <= max_threads {
         break
       }
       match oldest {
@@ -325,6 +572,13 @@ fn outflow_threads_keep(key : String, f : OutflowThreadsFile, from : Option[Int]
     }
     m.set(key, OutflowThreadsFile::{ ..f, seq: OUTFLOW_THREADS_SEQ.fetch_add(1) })
   })
+}
+
+/// Keeps `f` under `key`, in place of what was kept of it (or, if none, past `OUTFLOW_THREADS_MAX_FILES` or the bytes
+/// in all, the oldest let go): only while its generation still stands, and one made from a kept one (`from` its seq)
+/// only while that is what is kept, a new one only where none of its generation begun after it was kept meanwhile.
+fn outflow_threads_keep(key : String, f : OutflowThreadsFile, from : Option[Int]) -> Unit {
+  outflow_threads_keep_bounded(key, f, from, OUTFLOW_THREADS_MAX_FILES, OUTFLOW_THREADS_MAX_THREADS, OUTFLOW_THREADS_MAX_BYTES)
 }
 
 /// What is kept under `key` marked as used now (the least used let go first), while it is still the one kept as `seq`.
@@ -368,7 +622,7 @@ pub fn outflow_chats_json_cached(
     _ => return whole()
   }
   let key = outflow_threads_key(db, data, sep, plan, aux)
-  let (base, from, moved) = match outflow_threads_standing(db, key, gen0, ring0, now_ms) {
+  let (base, from, moved, by_thread_owned) = match outflow_threads_standing(db, key, gen0, ring0, now_ms) {
     Some(sf) => sf
     None => return whole()
   }
@@ -428,49 +682,20 @@ pub fn outflow_chats_json_cached(
       None => ()
     }
   } else if db.outflow_chats_cache_gen() == Some((gen0, ring0)) {
-    let by : Map[Int64, CachedOutflowThread] = Map::new()
-    let mut bytes = 0
-    for t in base.by_thread.keys() {
-      let c = base.by_thread[t]
-      by.set(t, c)
-      bytes = bytes + c.json.length()
-    }
+    let fresh_own : Map[Int64, CachedOutflowThread] = Map::new()
     for c in fresh {
       if !c.own_only { continue }
       match outflow_thread_id(c.id) {
-        Some(id) => {
-          match by.get(id) {
-            Some(old) => bytes = bytes - old.json.length()
-            None => ()
-          }
-          by.set(id, CachedOutflowThread::{ at: c.at, json: c.json, members: c.members })
-          bytes = bytes + c.json.length()
-        }
+        Some(id) => fresh_own.set(id, CachedOutflowThread::{ at: c.at, json: c.json, members: c.members })
         None => ()
       }
     }
-    let next = OutflowThreadsFile::{ ..base, by_thread: by, bytes }
-    if by.length() <= OUTFLOW_THREADS_MAX_THREADS && bytes <= OUTFLOW_THREADS_MAX_BYTES {
-      outflow_threads_keep(key, next, from)
-    } else {
-      // (too much kept: only the chats of this answer)
-      let only : Map[Int64, CachedOutflowThread] = Map::new()
-      let mut n = 0
-      for t in plan.threads {
-        match outflow_thread_id(t.0) {
-          Some(id) =>
-          match by.get(id) {
-            Some(c) => {
-              only.set(id, c)
-              n = n + c.json.length()
-            }
-            None => ()
-          }
-          None => ()
-        }
-      }
-      if only.length() <= OUTFLOW_THREADS_MAX_THREADS && n <= OUTFLOW_THREADS_MAX_BYTES {
-        outflow_threads_keep(key, OutflowThreadsFile::{ ..next, by_thread: only, bytes: n }, from)
+    match outflow_threads_apply_and_trim(base, by_thread_owned, moved, fresh_own, OUTFLOW_THREADS_MAX_THREADS, OUTFLOW_THREADS_MAX_BYTES) {
+      OutflowWritePlan::Keep(next) => outflow_threads_keep(key, next, from)
+      OutflowWritePlan::TouchOnly =>
+      match from {
+        Some(seq) => outflow_threads_touch(key, seq)
+        None => ()
       }
     }
   }
