@@ -39,7 +39,11 @@ export type GoneRecord = { id: string; owner: string; rev: number; gone: true; u
 
 export type KeptRecord = PresetRecord | GoneRecord;
 
-export const isGone = (r: KeptRecord): r is GoneRecord => (r as GoneRecord).gone === true;
+export const isGone = (r: KeptRecord): r is GoneRecord => Object.hasOwn(r, "gone") && (r as GoneRecord).gone === true;
+
+function setOwn<T>(out: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+}
 
 /// A preset's name is so many characters at most; its instructions so long; so many folders.
 export const NAME_MAX = 60;
@@ -54,10 +58,19 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 /// `v` as one text whatever order its keys were put in: an object's keys sorted (by their UTF-16 code units, the same
 /// in every engine), what JSON leaves out left out.
 export function canonical(v: unknown): string {
-  if (Array.isArray(v)) return `[${v.map((x) => (x === undefined || typeof x === "function" ? "null" : canonical(x))).join(",")}]`;
+  if (Array.isArray(v)) {
+    const parts: string[] = [];
+    for (let i = 0; i < v.length; i++) {
+      const x = v[i];
+      parts.push(x === undefined || typeof x === "function" || typeof x === "symbol" ? "null" : canonical(x));
+    }
+    return `[${parts.join(",")}]`;
+  }
   if (v !== null && typeof v === "object") {
     const o = v as Record<string, unknown>;
-    const keys = Object.keys(o).filter((k) => o[k] !== undefined && typeof o[k] !== "function").sort();
+    const keys = Object.keys(o)
+      .filter((k) => o[k] !== undefined && typeof o[k] !== "function" && typeof o[k] !== "symbol")
+      .sort();
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(o[k])}`).join(",")}}`;
   }
   return JSON.stringify(v) ?? "null";
@@ -68,8 +81,8 @@ export function canonical(v: unknown): string {
 /// order they came in.
 export function newerRecord<T extends { rev: number; updatedAt: number }>(a: T, b: T): T {
   if (a.rev !== b.rev) return a.rev > b.rev ? a : b;
-  const ga = "gone" in a && a.gone === true;
-  if (ga !== ("gone" in b && b.gone === true)) return ga ? a : b;
+  const ga = Object.hasOwn(a, "gone") && (a as { gone?: unknown }).gone === true;
+  if (ga !== (Object.hasOwn(b, "gone") && (b as { gone?: unknown }).gone === true)) return ga ? a : b;
   if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt ? a : b;
   return canonical(a) >= canonical(b) ? a : b;
 }
@@ -84,7 +97,11 @@ export const GONE_KEPT = 500;
 /// id, the same whatever their order), in the order given; `gone` itself where all are.
 export function goneKept<T extends GoneRecord>(gone: readonly T[]): readonly T[] {
   const byOwner = new Map<string, T[]>();
-  for (const g of gone) byOwner.set(g.owner, [...(byOwner.get(g.owner) ?? []), g]);
+  for (const g of gone) {
+    const list = byOwner.get(g.owner);
+    if (list) list.push(g);
+    else byOwner.set(g.owner, [g]);
+  }
   if ([...byOwner.values()].every((list) => list.length <= GONE_KEPT)) return gone;
   const order = (a: T, b: T) => b.updatedAt - a.updatedAt || b.rev - a.rev || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const kept = new Set<T>();
@@ -99,7 +116,7 @@ export function recordsKept<T extends KeptRecord>(records: Record<string, T>): R
   if (kept.length === gone.length) return records;
   const keep = new Set<KeptRecord>(kept);
   const out: Record<string, T> = {};
-  for (const [id, r] of Object.entries(records)) if (!isGone(r) || keep.has(r)) out[id] = r;
+  for (const [id, r] of Object.entries(records)) if (!isGone(r) || keep.has(r)) setOwn(out, id, r);
   return out;
 }
 
@@ -108,7 +125,7 @@ const count = (v: unknown, least: number): boolean => typeof v === "number" && N
 
 /// A model configuration as a preset is given one: each field trimmed, what is empty left out; none without a model.
 export function modelOf(v: unknown): RecordModel | undefined {
-  if (typeof v !== "object" || v === null) return undefined;
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
   const o = v as Record<string, unknown>;
   const m = (str(o.model) ?? "").trim();
   if (m === "") return undefined;
@@ -166,7 +183,7 @@ export function recordOf(raw: unknown): KeptRecord {
   if (!count(o.updatedAt, 0)) throw new RecordRefusal("updatedAt: a time in ms");
   const rev = o.rev as number;
   const updatedAt = o.updatedAt as number;
-  if (o.gone === true) return { id, owner, rev, gone: true, updatedAt };
+  if (Object.hasOwn(o, "gone") && o.gone === true) return { id, owner, rev, gone: true, updatedAt };
   const name = (str(o.name) ?? "").trim();
   if (name === "") throw new RecordRefusal("a preset needs a name");
   if (Array.from(name).length > NAME_MAX) throw new RecordRefusal(`a preset's name is ${NAME_MAX} characters at most`);
@@ -176,7 +193,8 @@ export function recordOf(raw: unknown): KeptRecord {
   if (!Array.isArray(given)) throw new RecordRefusal("dirs: a list of folders");
   const dirs: RecordDir[] = [];
   for (const d of given) {
-    const path = str((d as { path?: unknown } | null)?.path);
+    if (d === null || typeof d !== "object" || Array.isArray(d)) throw new RecordRefusal("a folder needs a path");
+    const path = str((d as { path?: unknown }).path);
     if (path === null || path.trim() === "" || path.length > PATH_MOST) throw new RecordRefusal("a folder needs a path");
     const station = str((d as { station?: unknown }).station);
     if (station === null || station.trim() === "" || station.length > ADDRESS_MOST) throw new RecordRefusal(`folder ${path}: station, the address of the station it is on`);
@@ -243,13 +261,13 @@ export function starsOf(raw: unknown): Stars {
   for (const k of keys) {
     const s = (raw as Record<string, any>)[k];
     if (k === "" || k.length > STAR_KEY_MOST) throw new RecordRefusal(`stars: a model's key is 1 to ${STAR_KEY_MOST} characters`);
-    if (s === null || typeof s !== "object" || typeof s.on !== "boolean" || !count(s.rev, 1) || !count(s.at, 0)) throw new RecordRefusal(`stars: ${k} is {on, rev, at}`);
+    if (s === null || typeof s !== "object" || Array.isArray(s) || typeof s.on !== "boolean" || !count(s.rev, 1) || !count(s.at, 0)) throw new RecordRefusal(`stars: ${k} is {on, rev, at}`);
     if (s.on) {
       if (++live > STARS_MOST) throw new RecordRefusal(`stars: ${STARS_MOST} models at most`);
     } else {
       if (++gone > GONE_STARS_MOST) throw new RecordRefusal(`stars: ${GONE_STARS_MOST} unstarred tombstones at most`);
     }
-    out[k] = { on: s.on, rev: s.rev, at: s.at };
+    setOwn(out, k, { on: s.on, rev: s.rev, at: s.at });
   }
   return out;
 }
@@ -259,8 +277,9 @@ export function starsOf(raw: unknown): Stars {
 /// RecordRefusal instead of evicting active stars or tombstones; past GONE_STARS_MOST only the oldest tombstones are
 /// evicted. Keys are sorted for deterministic output.
 export function mergeStars(kept: Stars, given: Stars): Stars {
-  const all: Stars = { ...kept };
-  for (const k of Object.keys(given)) all[k] = all[k] === undefined ? given[k]! : newerStar(all[k]!, given[k]!);
+  const all: Stars = Object.create(null);
+  for (const k of Object.keys(kept)) all[k] = kept[k]!;
+  for (const k of Object.keys(given)) all[k] = Object.hasOwn(all, k) ? newerStar(all[k]!, given[k]!) : given[k]!;
   const keys = Object.keys(all).sort();
   let live = 0;
   const gone: string[] = [];
@@ -276,7 +295,7 @@ export function mergeStars(kept: Stars, given: Stars): Stars {
     keptKeys = keys.filter((k) => !dropped.has(k));
   }
   const out: Stars = {};
-  for (const k of keptKeys) out[k] = all[k]!;
+  for (const k of keptKeys) setOwn(out, k, all[k]!);
   return out;
 }
 
