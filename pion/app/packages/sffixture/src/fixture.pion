@@ -3052,6 +3052,9 @@ pub fn fixture(mode : String) -> sfbase::Source {
       done(fixture_plugin_module(f.mode, params))
       return
     }
+    if name == "plugin.view.http" && fix_github_view(f.mode) {
+      return fix_github_http(params, done)
+    }
     // the faces' files (fonts_fixture.mbt)
     match fixture_fonts_read(f, name, params=params) {
       Some(r) => {

@@ -328,7 +328,13 @@ fn viz_rows_row_look(row : view::View, o : collections::OrderedMap[String, codec
   let names = fn(l : view::View) {
     viz_rows_toned(l, title, title_words, "")
     if detail != "" {
-      viz_rows_toned(l, detail, viz_rows_quiet, "")
+      // (smaller than the title it stands beside, on its line)
+      l.box(fn(d) {
+        d.min_width(.Is(Some(0.0)), loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+        viz_rows_toned(d, detail, viz_rows_quiet, "")
+        sf::on_baseline(d, .Ui, .Meta, loc="src/sfbase/viz_rows.pion@stillfail") |> ignore
+      }, loc="src/sfbase/viz_rows.pion@stillfail")
+      |> ignore
     }
   }
   row.box(fn(col) {

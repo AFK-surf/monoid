@@ -971,6 +971,9 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode.starts_with("plugin-view-signin") {
     // (a workspace plugin's page of its own that signs its person in, as its rail's place)
     sfbase::app.nav.replace(.Place("plugin:monoid.example.view-signin/who"))
+  } else if mode.starts_with("plugin-view-github") {
+    // (a workspace plugin's page of its own over its person's GitHub, github_fixture.pion, as its rail's place)
+    sfbase::app.nav.replace(.Place("plugin:monoid.github-pr/pulls"))
   } else if mode.starts_with("plugin-view-list") {
     // (a workspace plugin's page of its own whose rows open a second page, as its rail's place)
     sfbase::app.nav.replace(.Place("plugin:monoid.example.view-list/drafts"))

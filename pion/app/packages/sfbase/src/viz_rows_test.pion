@@ -105,6 +105,15 @@ test "viz rows: a row is pressed anywhere on it and says its id alone" {
   vrt_must(said[0].contains("\"open/1\"") && said[1].contains("\"file/0\"") && !said[1].contains("evil"), said.join(" "))
 }
 
+test "viz rows: a title's detail stands on its baseline, not at the top of its line" {
+  let t = vrt_tester("{\"type\":\"rows\",\"items\":[{\"title\":\"scroll.ts\",\"detail\":\"src/list\"}]}", 390.0, [])
+  let ys : Array[Double] = []
+  for w in t.words() {
+    ys.push(w.2)
+  }
+  vrt_must(ys.length() == 2 && ys[1] - ys[0] > 0.5 && ys[1] - ys[0] < 6.0, "down by what its words are smaller: " + vrt_words(t))
+}
+
 test "viz patch: a long one is drawn a part at a time" {
   let sb : Array[String] = ["@@ -1,900 +1,900 @@"]
   for i in 1..=900 {
