@@ -424,23 +424,26 @@ fn ClientCore::drop_md_stores_for(self : ClientCore, stations : Array[String]) -
   self.md_stores.drop_stations(stations)
 }
 
-/// The words of a merged chat message that `chat_view` parses as Markdown (`md-ahead.ts` `mdWordsOf`).
-fn ClientCore::md_ahead_words_of(self : ClientCore, m : base_codec::Json) -> Option[String] {
+/// The words of a merged chat message that `chat_view` parses as Markdown (`md-ahead.ts` `mdWordsOf`), and an agent's a
+/// notice quotes.
+fn ClientCore::md_ahead_words_of(self : ClientCore, m : base_codec::Json) -> Array[String] {
   let text = match base_codec::json_get(m, "text") {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  match base_codec::json_get(m, "notice") {
-    Some(nj) => match nj {
-      base_codec::Json::Obj(_) => {
-        return match base_codec::json_get(nj, "words") {
-          Some(base_codec::Json::Str(w)) => if w.length() > 0 { Some(w) } else { None }
-          _ => None
-        }
+  let of_notice = fn(notice : base_codec::Json) -> Array[String] {
+    let out : Array[String] = []
+    for field in ["words", "said"] {
+      match base_codec::json_get(notice, field) {
+        Some(base_codec::Json::Str(w)) if w.length() > 0 => out.push(w)
+        _ => ()
       }
-      _ => ()
     }
-    None => ()
+    out
+  }
+  match base_codec::json_get(m, "notice") {
+    Some(nj) if nj is base_codec::Json::Obj(_) => return of_notice(nj)
+    _ => ()
   }
   let author_kind = match base_codec::json_get(m, "authorKind") {
     Some(base_codec::Json::Str(s)) => Some(s)
@@ -451,16 +454,12 @@ fn ClientCore::md_ahead_words_of(self : ClientCore, m : base_codec::Json) -> Opt
       Some(base_codec::Json::Str(_)) => true
       _ => false
     }
-    let notice = views::notice_shown(text, base_codec::json_get(m, "noticeCode"), profiled, None, self.lang, "")
-    return match base_codec::json_get(notice, "words") {
-      Some(base_codec::Json::Str(w)) => if w.length() > 0 { Some(w) } else { None }
-      _ => None
-    }
+    return of_notice(views::notice_shown(text, base_codec::json_get(m, "noticeCode"), profiled, None, self.lang, ""))
   }
   if author_kind == Some("person") || text.length() == 0 || text.contains("<@") {
-    return None
+    return []
   }
-  Some(text)
+  [text]
 }
 
 /// Where a chat opens when not at its end: first unread entry if previously read (`read > 0`) and `unread > 0`,
@@ -605,16 +604,13 @@ pub fn ClientCore::md_ahead_thread(
     }
     let merged = present::merge_messages(parsed_rows, self.lang)
     for i in 0..<merged.length() {
-      match self.md_ahead_words_of(merged[i]) {
-        Some(text) => {
-          let mk = store::md_key(text)
-          if seen_local.get(mk).is_none() {
-            seen_local.set(mk, true)
-            cands.push((text, mk))
-            keys.push(mk)
-          }
+      for text in self.md_ahead_words_of(merged[i]) {
+        let mk = store::md_key(text)
+        if seen_local.get(mk).is_none() {
+          seen_local.set(mk, true)
+          cands.push((text, mk))
+          keys.push(mk)
         }
-        None => ()
       }
     }
   }

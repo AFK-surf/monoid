@@ -329,6 +329,22 @@ test "an agent at work whose station is offline: no clock going, a still ring, w
 }
 
 ///|
+test "an agent put off for its account is said to queue, at its sessions as at its calls of the hour" {
+  let given = fn(detail : String) {
+    match codec::parse_json("{\"status\":\"queued\",\"session\":{\"key\":\"a1\",\"statusText\":\"排队中\",\"lastTurn\":{\"detail\":\"" + detail + "\"}}}") {
+      Ok(a) => sfbase::agent_of(a)
+      Err(e) => panic(e)
+    }
+  }
+  for detail in ["other: session_cap", "other: rate_cap", "other: rate_cap_unavailable"] {
+    let said = working_said(given(detail), Option::None)
+    if said.key != "queued" || said.words != "排队中" { panic(detail + ": " + said.key + " " + said.words) }
+  }
+  // (one only given words goes on to work on them)
+  if working_said(given("other: it stopped"), Option::None).key != "busy" { panic("at work on what it was given") }
+}
+
+///|
 test "working status words use monospace for model, tool and fallback states" {
   let agent = work_view([work_agent_json()]).agents[0]
   let requesting = Some(work_live("Requesting", key="requesting"))

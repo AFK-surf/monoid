@@ -125,42 +125,6 @@ fn is_viz(name : String) -> Bool {
 }
 
 ///|
-#derive(Eq)
-struct NoticeAction {
-  session : String
-  label : String
-  call : String
-  second_session : String
-  second_label : String
-  second_call : String
-}
-
-///|
-/// A quota-spent auto-retry notice offers both 继续 and 停止.
-/// Only a queue offering both actions for the same session can switch accounts.
-/// A quota notice offering reassign alone keeps its original action.
-fn notice_after(m : sfbase::Message) -> Option[NoticeAction] {
-  if m.notice_continue_session != "" && m.notice_retry_session != "" {
-    Some(NoticeAction::{ session: m.notice_continue_session, label: sf::t("common.continue"), call: "session.retry", second_session: m.notice_retry_session, second_label: sf::t("common.stop"), second_call: "session.cancelRetry" })
-  } else if m.notice_retry_session != "" {
-    if m.notice_reassign_session == m.notice_retry_session {
-      Some(NoticeAction::{ session: m.notice_reassign_session, label: sf::t("common.switchAccount"), call: "session.reassign", second_session: m.notice_retry_session, second_label: sf::t("common.cancel"), second_call: "session.cancelRetry" })
-    } else {
-      Some(NoticeAction::{ session: m.notice_retry_session, label: sf::t("common.cancel"), call: "session.cancelRetry", second_session: "", second_label: "", second_call: "" })
-    }
-  } else if m.notice_again_session != "" {
-    let sw = m.notice_again_session == m.notice_reassign_session
-    Some(NoticeAction::{ session: m.notice_again_session, label: sf::t("common.retry"), call: "session.retry", second_session: if sw { m.notice_reassign_session } else { "" }, second_label: if sw { sf::t("common.switchAccount") } else { "" }, second_call: if sw { "session.reassign" } else { "" } })
-  } else if m.notice_continue_session != "" {
-    Some(NoticeAction::{ session: m.notice_continue_session, label: sf::t("common.continue"), call: "session.retry", second_session: "", second_label: "", second_call: "" })
-  } else if m.notice_reassign_session != "" {
-    Some(NoticeAction::{ session: m.notice_reassign_session, label: sf::t("common.switchAccount"), call: "session.reassign", second_session: "", second_label: "", second_call: "" })
-  } else {
-    Option::None
-  }
-}
-
-///|
 /// Notices opened (all their words and their time), by message: what a notice's row reads as it is made, as it changes
 /// (notice_said_node's `opened`).
 // kept across runs: let go as the app begins anew (message_reset)
@@ -177,10 +141,6 @@ fn install_busy(src : sfbase::Source, station : String, i : sfbase::Install) -> 
 fn install_runtime(src : sfbase::Source, station : String, i : sfbase::Install) -> Unit {
   sfbase::act(src, i.action, "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("id", codec::Json::String(i.runtime))])))
 }
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: no_notice_software
 
 ///|
 /// Whether a harness failure notice's shortcut cannot be pressed now: the station is updating/repairing it, the RPC is

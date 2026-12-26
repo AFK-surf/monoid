@@ -90,6 +90,7 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["jobs", vec("Job"), { doc: "Its background jobs, newest first; those with a port are web services, shown by their names." }],
     ["hasJobs", opt("bool"), { skipNone: true, doc: "On a compact chat, whether it has jobs; their details are in chatJobs." }],
     ["stationAuto", opt("bool"), { skipNone: true, doc: "Whether automatic cross-station handoff is enabled for this session (`true` when auto or multi-station scope, `false` when locked to a single station; absent on older stations)." }],
+    ["held", opt("bool"), { skipNone: true, doc: "Held back by its station till a person moves on (a move left it no account there): what is said to it waits, and\nsets nothing going, a card of its own answered neither." }],
   ], { doc: "An agent of a chat as its page reads it: its session, the connect that started it, the account it runs on. The\ncore's own agent (views.ts `agent`) has more: the models it can move to and the accounts that can run them (choose.ts\nreads them), its turns and its threads." }),
   AgentConnect: struct([
     ["name", "String", { said: true }],

@@ -76,7 +76,8 @@ fn long_value(base : codec::Json, l : LongChat) -> codec::Json {
   let messages : Array[codec::Json] = []
   for n in first..=last {
     let m = t.copy()
-    let paras = if l.pieced.contains(n) { long_pieced_words(n) } else { [long_words(n)] }
+    // (its notices a line each, however narrow the screen: the least a row is)
+    let paras = if l.pieced.contains(n) { long_pieced_words(n) } else if l.notices { ["第\{n}条：好。"] } else { [long_words(n)] }
     let words = paras.join("\n\n")
     m.set("seq", codec::Json::Number(n.to_double(), Option::None))
     m.set("ts", codec::Json::String("ts\{n}"))
@@ -90,7 +91,7 @@ fn long_value(base : codec::Json, l : LongChat) -> codec::Json {
     }
     m.set("md", md)
     if l.notices {
-      // Standalone non-foldable notices (openedChat) remain the shortest un-folded row (38pt) for window-height sizing.
+      // Standalone non-foldable notices (openedChat) remain the shortest un-folded row (34pt) for window-height sizing.
       m.set("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", md), ("openedChat", codec::Json::True)])))
     }
     m.set("joined", (if (n > first && (l.notices || n % 4 != 1)) { codec::Json::True } else { codec::Json::False }))
@@ -351,15 +352,15 @@ test "a chat's first ask on 小屏 and 大屏: how many of its last messages it 
       said.push("\{s.0}\{if notices { " notices" } else { "" }}: \{ui::list_text(l.asked)} held \{long_count - l.first.get() + 1}, drawn \{drawn}, bones \{t.bones_drawn()}")
     }
   }
-  // (30 fill the window, notices joined at 38 points each too; at its end nothing more is asked, as it opens: the page
+  // (30 fill the window, notices at 34 points each too; at its end nothing more is asked, as it opens: the page
   // before only once the reader moves it off its end)
   if !(said == [
     "小屏: [window 30, sub] held 30, drawn 10, bones 0",
     // (10 on 大屏 since a message's head and words are 4 apart again, msg_main_share's gap: 11 before)
     "大屏: [window 30, sub] held 30, drawn 10, bones 0",
-    "小屏 notices: [window 30, sub] held 30, drawn 18, bones 0",
-    "大屏 notices: [window 30, sub] held 30, drawn 17, bones 0",
-  ]) { panic("assert_eq failed at chat_window_wbtest.mbt:332") }
+    "小屏 notices: [window 30, sub] held 30, drawn 20, bones 0",
+    "大屏 notices: [window 30, sub] held 30, drawn 19, bones 0",
+  ]) { panic("assert_eq failed at chat_window_wbtest.mbt:332: " + said.join(" | ")) }
 }
 
 ///|
@@ -393,7 +394,7 @@ test "a row the core counts is never shorter than the least a chat's first windo
     said.push("\{s.0}: message \{least.floor().to_int()}, notice \{notice.floor().to_int()}, told \{rows}")
     if !(rows.to_double() * notice >= s.2) { panic("assertion failed at chat_window_wbtest.mbt:370: \{s.0}: \{rows} notices \{dmath::format_double_shortest(notice)} high") }
   }
-  if !(said == ["小屏: message 55, notice 38, told 30", "大屏: message 61, notice 38, told 30"]) { panic("assert_eq failed at chat_window_wbtest.mbt:372") }
+  if !(said == ["小屏: message 55, notice 34, told 30", "大屏: message 61, notice 34, told 30"]) { panic("assert_eq failed at chat_window_wbtest.mbt:372: " + said.join(" | ")) }
 }
 
 ///|
@@ -515,9 +516,9 @@ test "a chat read back on 小屏 with a finger and on 大屏 with a mouse: a scr
       fastests.push(fastest.v)
     }
   }
-  if !(faults == []) { panic("assert_eq failed at chat_window_wbtest.mbt:494") }
-  if !(collections::arr_map(fastests, fn(f) { dmath::round_half_up(f).to_int() }) == [41, 30, 41, 30]) { panic("assert_eq failed at chat_window_wbtest.mbt:495") }
-  // (20 more each time less than a screen was above what showed: 760 points at the least, while what shows moved 40.5
+  if !(faults == []) { panic("assert_eq failed at chat_window_wbtest.mbt:494: " + faults.join(" | ")) }
+  if !(collections::arr_map(fastests, fn(f) { dmath::round_half_up(f).to_int() }) == [41, 30, 41, 30]) { panic("assert_eq failed at chat_window_wbtest.mbt:495: " + ui::list_text(collections::arr_map(fastests, fn(f) { dmath::round_half_up(f).to_int().to_string() }))) }
+  // (20 more each time less than a screen was above what showed: 680 points at the least, while what shows moved 40.5
   // points a frame at the most under the finger and 30 a turn of the wheel, the core answering in a frame; read back
   // through two of them, from the first frame the list left its end: nothing asked while it sat there as it opened)
   if !(said == [
@@ -525,7 +526,7 @@ test "a chat read back on 小屏 with a finger and on 大屏 with a mouse: a scr
     "大屏: [window 30, sub, older 20, older 20] held 70",
     "小屏 notices: [window 30, sub, older 20, older 20, older 20] held 90",
     "大屏 notices: [window 30, sub, older 20, older 20] held 70",
-  ]) { panic("assert_eq failed at chat_window_wbtest.mbt:499") }
+  ]) { panic("assert_eq failed at chat_window_wbtest.mbt:499: " + said.join(" | ")) }
 }
 
 ///|

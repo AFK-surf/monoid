@@ -518,7 +518,8 @@ const R24_UNGUARDED_UPSERT_MOST = {
 const R18_CONTROLS = [
   "button_node", "action_box_node", "icon_button_node", "text_action_node", "link_row_node", "panel_row_node", "choice_row_node",
   "switch_row_node", "panel_switch_row_node", "row_end_button_node", "panel_button_node", "row_action_node", "way_in_button_node",
-  "press_chip_node", "float_button_node", "float_pill_item_node", "notice_end_action_node", "card_link_node", "setting_link_node",
+  "press_chip_node", "float_button_node", "float_pill_item_node", "card_link_node", "setting_link_node",
+  "link_node", "link_opens_node",
   "note_link_node", "card_select_node", "card_choice_node", "panel_select_row_node", "seg_node", "chooser_button_node",
   "foot_chooser_node", "row_box_node", "fixed_row_node", "segmented_node", "switch_node", "select_node", "action_node", "check_row_node", "toggle_chip_node", "setting_switch_node", "card_switch_node", "setting_choice_node", "chip_node", "icon_action_node", "page_action_node", "send_button_node", "quiet_action_node", "panel_link_button_node", "words_button_node", "capsule_chooser_node", "chooser_node", "radio_rows_node", "check_node", "row_corner_button_node",
 ];

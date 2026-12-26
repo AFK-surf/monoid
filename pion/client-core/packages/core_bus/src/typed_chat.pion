@@ -613,6 +613,7 @@ pub struct TypedChatAgent {
   pub jobs : Rows[TypedJob]
   pub has_jobs : Option[Bool]
   pub station_auto : Option[Bool]
+  pub held : Option[Bool]
 }
 
 /// `shared/shapes/chat.ts` `ChatView` (no `BusJson` head).
@@ -703,7 +704,6 @@ pub struct TypedChatView {
   pub pin_folder_at : Option[Int64]
   pub folders : Option[Bool]
   pub opened_summary : Option[TypedOpenedSummary]
-  pub refills_at : Option[Int64]
 }
 
 /// Whether `a` and `b` show the same `ChatView` (pointer fast path for unchanged `messages`).
@@ -753,7 +753,6 @@ pub fn validate_chat_view(v : TypedChatView) -> Result[TypedChatView, String] {
   if v.joins_until is Some(n) { hj_i54(n, "joinsUntil")? }
   if v.state_ask is Some(n) { hj_i54(n, "stateAsk")? }
   if v.pin_folder_at is Some(n) { hj_i54(n, "pinFolderAt")? }
-  if v.refills_at is Some(n) { hj_i54(n, "refillsAt")? }
   if v.thread is Some(th) {
     hj_i54(th.id, "thread.id")?
     hj_i54(th.unread, "thread.unread")?

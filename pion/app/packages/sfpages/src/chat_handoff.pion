@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "core_bus"
-import "paint"
 import "settings"
 import "sf"
 import "sfbase"
@@ -250,117 +249,62 @@ pub fn open_chat_handoff_step(src : sfbase::Source, r : sfbase::ChatRef, step : 
 }
 
 ///|
-/// A chat whose station is not reached, as an inline card at the foot of its list (as chat_archived_node's): what is
-/// sent waits and goes once it is back, and, where its workspace has another station, 在其他 station 接着做 pressed
-/// here (open_chat_handoff). Where it is this device that is off the network (sfbase::chat_away_network), the card
-/// says that alone: every station is out of reach then, so none is offered in its place.
+/// What the row of a chat whose station is not reached says (`cv`, its page's view), and, where the chat may go on at
+/// another station of its workspace (`elsewhere`), the way there. Why: this device is off the network (every station is
+/// out of reach then: sfbase::chat_away_network), safe mode does not let it in (sfbase::chat_away_held), or the station is
+/// offline; an agent at work says that last on its own row above (working_said), so it is not said again. Then what
+/// becomes of what is sent, and what else the core or the page knows.
+fn chat_away_standing(cv : sfbase::ChatView, elsewhere : Bool) -> Standing {
+  let network = sfbase::chat_away_network(cv)
+  let then = sf::t(if network { "web-main.chat.away.networkThen" } else { "web-main.chat.away.then" })
+  let held = if network { Option::None } else { sfbase::chat_away_held(cv) }
+  let why = if network {
+    sf::t("web-main.chat.away.network")
+  } else if held is Some(words) {
+    words
+  } else if collections::arr_iter(cv.agents).any(sfbase::at_work) {
+    ""
+  } else {
+    sf::t("web-main.activity.offline")
+  }
+  // (safe mode's own words are a sentence whole: what becomes of what is sent stands under them, not after them)
+  let notes : Array[String] = if held is Some(_) { [then] } else { [] }
+  if sfbase::chat_away_late(cv) is Some(late) { notes.push(late) }
+  if cv.thread is Option::None { notes.push(sf::t(if network { "web-main.chat.away.networkUnread" } else { "web-main.chat.away.unread" })) }
+  Standing::{
+    face: .Mark(if network { "signal" } else { "unplug" }),
+    ring: .Waits,
+    title: if why == "" { then } else { why },
+    goes: if why == "" || held is Some(_) { "" } else { then },
+    clock: .NoClock,
+    note: notes.join("\n"),
+    main: Option::None,
+    others: if elsewhere { [.Elsewhere(sf::t("web-pages.chat.handoff.menu"))] } else { [] },
+  }
+}
+
+///|
+/// A chat whose station is not reached, as a row at the foot of its list (standing_row_node, chat_away_standing): what is
+/// sent waits and goes once it is back, and, where its workspace has another station, 在其他 station 接着做 pressed here
+/// (open_chat_handoff).
 fn chat_away_node(v : view::View, src : sfbase::Source, here : MessageNodeHere) -> Unit {
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
-  let network = fn() { sfbase::chat_away_network((here.view)()) }
   // (another station of its workspace to go on with it on: the way on offered here, where the wait is said, not only
   // in its "…")
-  let others = fn() {
-    let cv = (here.view)()
-    !src.read_only && !here_moving(here) && !network() && cv.thread is Some(_) && !handoff_stations_at(src, handoff_target_of(r, cv).station).is_empty()
+  let elsewhere = fn(cv : sfbase::ChatView) {
+    !src.read_only && !here_moving(here) && !sfbase::chat_away_network(cv) && cv.thread is Some(_) && !handoff_stations_at(src, handoff_target_of(r, cv).station).is_empty()
   }
-  let pressed : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
-  let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
-  let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }
-  v.box(fn(card) {
-    sf::style_node(card, fn() { cache_cold_card() }, loc="src/sfpages/chat_handoff.pion@stillfail")
-    let pad_in = fn() { paint::capsule_in(sf::card_corner, sf::theme().items.mark) }
-    let btn_in = fn() {
-      if sf::comma_look() {
-        sf::look_corner(sf::card_corner) - sf::comma_control_corner
-      } else {
-        sf::card_corner - sf::row_corner
-      }
+  let s = signals::computed(fn(_) {
+    let cv = (here.view)()
+    chat_away_standing(cv, elsewhere(cv))
+  }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_handoff.pion@stillfail")
+  let press = fn(_ : StandingAct, at : Option[view::View]) {
+    guard signals::untracked(fn() { (here.view)().thread }) is Some(thread) else { return }
+    let from = match at {
+      Some(b) if b.alive() => sf::Beside::Node(b)
+      _ => sf::at_point(0.0, 0.0)
     }
-    card
-    .radius(.Is(sf::look_corner(sf::card_corner)), loc="src/sfpages/chat_handoff.pion@stillfail")
-    .padding(.By(fn() { (pad_in(), pad_in(), pad_in(), pad_in()) }), loc="src/sfpages/chat_handoff.pion@stillfail")
-    |> ignore
-    card.box(fn(line) {
-      line
-      .row(.Is(true), loc="src/sfpages/chat_handoff.pion@stillfail")
-      .lines_up(.Is(Some(.Start)), loc="src/sfpages/chat_handoff.pion@stillfail")
-      .gap(.Is(ui::Space::S2.px()), loc="src/sfpages/chat_handoff.pion@stillfail")
-      |> ignore
-      line.box(fn(title) {
-        title
-        .row(.Is(true), loc="src/sfpages/chat_handoff.pion@stillfail")
-        .lines_up(.Is(Some(.Start)), loc="src/sfpages/chat_handoff.pion@stillfail")
-        .grow(.Is(1.0), loc="src/sfpages/chat_handoff.pion@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/chat_handoff.pion@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/chat_handoff.pion@stillfail")
-        .gap(.Is(ui::Space::S1_5.px()), loc="src/sfpages/chat_handoff.pion@stillfail")
-        |> ignore
-        title.box(fn(m) {
-          m
-          .width(.By(fn() { Some(sf::theme().items.mark) }), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .height(.By(fn() { Some(line_h(m)) }), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .lies_along(.Is(.Middle), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .shrink(.Is(0.0), loc="src/sfpages/chat_handoff.pion@stillfail")
-          |> ignore
-          sf::icon_node(m, "unplug", 16.0, .By(fn() { sf::theme().p.muted }), name_now=fn() { if network() { "signal" } else { "unplug" } }, loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
-        }, loc="src/sfpages/chat_handoff.pion@stillfail")
-        |> ignore
-        title.box(fn(words) {
-          words
-          .grow(.Is(1.0), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .shrink(.Is(1.0), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .min_width(.Is(Some(0.0)), loc="src/sfpages/chat_handoff.pion@stillfail")
-          .padding(.By(fn() {
-            let v_pad = sf::dmax(0.0, (line_h(words) - meta_line(words)) / 2.0)
-            (0.0, v_pad, 0.0, v_pad)
-          }), loc="src/sfpages/chat_handoff.pion@stillfail")
-          |> ignore
-          let uncached = fn() { (here.view)().thread is Option::None }
-          sf::words_node(words, fn() {
-            if network() {
-              sf::t(if uncached() { "web-main.chat.away.networkUncached" } else { "web-main.chat.away.network" })
-            } else if sfbase::chat_away_late((here.view)()) is Some(said) {
-              said
-            } else {
-              sf::t(if uncached() { "web-main.chat.away.textUncached" } else { "web-main.chat.away.text" })
-            }
-          }, fn() { cache_cold_detail }, loc="src/sfpages/chat_handoff.pion@stillfail") |> ignore
-        }, loc="src/sfpages/chat_handoff.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/chat_handoff.pion@stillfail")
-      |> ignore
-    }, loc="src/sfpages/chat_handoff.pion@stillfail")
-    |> ignore
-    // (the way on, under the words on a line of its own: indented to the words on wide screens, concentric with the
-    // card's lower corners on narrow/touch screens, and able to wrap within the card so long locales never overflow)
-    card.show(others, at_once=true, fn(go) {
-      let flush = fn() { sf::theme().touch || sf::layout(go.window_w()) is sf::Layout::Small }
-      go
-      .margin(.By(fn() {
-        if flush() {
-          let out = sf::dmax(0.0, pad_in() - btn_in())
-          (-out, 0.0, -out, -out)
-        } else {
-          (0.0, 0.0, 0.0, 0.0)
-        }
-      }), loc="src/sfpages/chat_handoff.pion@stillfail")
-      .padding(.By(fn() {
-        let indent = if flush() { 0.0 } else { sf::theme().items.mark + ui::Space::S1_5.px() }
-        (indent, ui::Space::S2.px(), 0.0, 0.0)
-      }), loc="src/sfpages/chat_handoff.pion@stillfail")
-      .lines_up(.Is(Some(.Start)), loc="src/sfpages/chat_handoff.pion@stillfail")
-      |> ignore
-      pressed.v = Some(sf::button_node(go, fn() { sf::t("web-pages.chat.handoff.menu") }, fn() {
-        guard signals::untracked(fn() { (here.view)().thread }) is Some(thread) else { return }
-        let from = match pressed.v {
-          Some(b) if b.alive() => sf::Beside::Node(b)
-          _ => sf::at_point(0.0, 0.0)
-        }
-        open_chat_handoff(src, r, thread, from=from)
-      }, icon="move", wrap=true, loc="src/sfpages/chat_handoff.pion@stillfail"))
-    }, loc="src/sfpages/chat_handoff.pion@stillfail")
-    |> ignore
-  }, loc="src/sfpages/chat_handoff.pion@stillfail")
-  |> ignore
+    open_chat_handoff(src, r, thread, from=from)
+  }
+  standing_row_node(v, src, here, fn() { s.get() }, StandingDoes::{ press, busy: fn(_ : StandingAct) { false }, off: fn(_ : StandingAct) { false } })
 }

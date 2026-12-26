@@ -1203,14 +1203,14 @@ test "cross-station threadMoved: strict trap source rejects any unwhitelisted ws
   sfbase::open_chat(r)
   let td = ui::Tester::new(fn(c) { view(c, d_src) }, tree=app_tree(d_src), w=1280.0, h=960.0, platform=0, loc="src/sfapp/newchat_place_wbtest_test.pion@r6-desk")
   td.run_for(ui::move_most_ms)
-  // Desktop actionable notice card (`notice_card_node`): software update button must target ws1/st2.
+  // The desktop's row of an agent stopped for its runtime's software: 更新 must target ws1/st2.
   match td.try_click(.Button, label="更新运行时") {
     Ok(_) => ()
-    Err(e) => panic("notice_card_node software update button not found/clickable: " + e)
+    Err(e) => panic("the row's 更新 not found/clickable: " + e)
   }
   td.run_for(ui::move_most_ms)
   if !collections::arr_iter(d_calls).any(fn(x) { x.0 == "software.update" && x.1 == "ws1/st2" }) {
-    panic("desktop notice_card_node software.update must target ws1/st2; d_calls=" + collections::arr_map(d_calls, fn(x) { x.0 + "@" + x.1 }).join(","))
+    panic("the row's software.update must target ws1/st2; d_calls=" + collections::arr_map(d_calls, fn(x) { x.0 + "@" + x.1 }).join(","))
   }
   // Desktop signin card: fill code + submit -> signin.fill on ws1/st2, then scroll up slightly and cancel -> signin.deny on ws1/st2.
   let code_ph = sf::t("android-misc.signin.codeField")

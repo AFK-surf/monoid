@@ -35,7 +35,7 @@ test "chat_move_watch toasts localized reason on newer moveFailed and releases s
   if !(released == []) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:41") }
   // Newer failure (at > prev_at) must toast with localized template + full reason and release subscription.
   row.set(Some(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("s1")), ("session", codec::Json::String("k1")), ("moveFailed", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("s2")), ("toName", codec::Json::String("Cedar")), ("error", codec::Json::String("disk full on Cedar")), ("at", codec::Json::Number(Double::from_bits(0x4069000000000000UL.reinterpret_as_int64()), Option::None))])))]))))
-  if !(toast_words() == "Failed to move to “Cedar”: disk full on Cedar") { panic("assert_eq failed at chat_move_watch_wbtest.mbt:49") }
+  if !(toast_words() == "Couldn't move to “Cedar”: disk full on Cedar") { panic("assert_eq failed at chat_move_watch_wbtest.mbt:49") }
   if !(released == ["chatRow"]) { panic("assert_eq failed at chat_move_watch_wbtest.mbt:50") }
   sf::set_language(Option::None)
   chat_move_watch_reset()
@@ -80,14 +80,14 @@ test "chat_move_watch leaves a failure to the card of the chat on screen, and sa
   chat_move_watch(src, "s1", "k1", "s2", "Cedar", 200.0)
   held_build()
   row.set(failed(300.0))
-  if toast_words() != "Failed to move to “Cedar”: disk full" { panic("not said away from its foot: " + toast_words()) }
+  if toast_words() != "Couldn't move to “Cedar”: disk full" { panic("not said away from its foot: " + toast_words()) }
   chat_off_foot("s1", "k1", false)
   app.toast.set(ToastSaid::{ words: "", n: 0, action: "", run: fn() { } })
   let _ = app.nav.pop()
   chat_move_watch(src, "s1", "k1", "s2", "Cedar", 300.0)
   held_build()
   row.set(failed(400.0))
-  if toast_words() != "Failed to move to “Cedar”: disk full" { panic("not said behind: " + toast_words()) }
+  if toast_words() != "Couldn't move to “Cedar”: disk full" { panic("not said behind: " + toast_words()) }
   sf::set_language(Option::None)
   chat_move_watch_reset()
   held_reset()

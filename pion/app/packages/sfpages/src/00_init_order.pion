@@ -1384,6 +1384,12 @@ fn activity_face() -> ui::Style {
   style_kept("activity_face", fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter").then(sf::outset(ring_room)) })
 }
 
+// The same out in the margin (message_avatar_out): the ring reaches into no room of the line's at its start alone, so the
+// words, 8 after it, begin where the messages' words do.
+fn activity_face_out() -> ui::Style {
+  style_kept("activity_face_out", fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter").then(sf::outset_start(ring_room)) })
+}
+
 // origin: chat_rows.mbt:121:1:32:32
 fn ring_waiting() -> ui::Style {
   css_kept("w=S6 h=S6 radius=Full border=B1_5 border_color=Line")
@@ -5021,9 +5027,6 @@ let notices_open : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 let notice_group_windows : sf::LiveMap[String, (Int, Int)] = sf::LiveMap::new()
 let notice_group_sought : sf::LiveMap[String, String] = sf::LiveMap::new()
 
-// origin: message.mbt:128:1:51:51
-let no_notice_software : sfbase::NoticeSoftware = sfbase::NoticeSoftware::{ runtime: "", kind: "", action: "" }
-
 // origin: message.mbt:192:5:30:30
 pub let body_size : Double = 14.0
 
@@ -5168,56 +5171,139 @@ fn notice_across() -> ui::Style {
   css_kept("w=Full gap=S1 align=ACenter")
 }
 
-fn notice_group_head() -> ui::Style {
-  css_kept("row align=ACenter gap=S1")
+/// Facts in a row's room, clear of the time under a message of one's own.
+fn notice_facts() -> ui::Style {
+  css_kept("w=Full gap=S1 align=ACenter py=S1")
 }
 
-fn notice_group_list() -> ui::Style {
-  css_kept("w=Full gap=S1_5 align=ACenter")
+/// A fact's line: its words, then its arrow.
+fn notice_line() -> ui::Style {
+  css_kept("row align=AStart justify=JCenter")
 }
 
-let notice_group_chevron : Double = 12.0
-
-// origin: message.mbt:346:1:38:38
-fn notice_with_action() -> ui::Style {
-  css_kept("row max_w=Full align=ACenter")
+/// A folded run's line: its newest fact, then how many more there are.
+fn notice_line_folded() -> ui::Style {
+  css_kept("row align=ACenter justify=JCenter gap=S2")
 }
+
+/// What a folded run opens to: its facts, as far under its line as from each other.
+fn notice_folded() -> ui::Style {
+  css_kept("w=Full gap=S1 align=ACenter pt=S1")
+}
+
+let notice_chevron : Double = 12.0
+
+/// What the arrow after a notice's words takes of their line, the gap before it with it.
+let notice_chevron_room : Double = 15.0
 
 // origin: message.mbt:352:1:32:32
 fn notice_sides() -> ui::Style {
-  css_kept("row align=ACenter gap=S1")
+  css_kept("row align=AStart justify=JCenter gap=S1")
 }
 
 // origin: message.mbt:357:1:37:37
 fn notice_sides_part() -> ui::Style {
-  css_kept("row align=ACenter gap=S1")
+  css_kept("row align=AStart gap=S1")
 }
 
 // origin: message.mbt:363:1:34:34
 let notice_size : ui::TextSize = .Meta
 
 // origin: message.mbt:367:1:36:36
-let notice_leading : ui::Leading = .L7
+let notice_leading : ui::Leading = .L5
 
 // origin: message.mbt:372:1:36:36
-let notice_words : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, wrap=false)
+let notice_words : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, wrap=true, balance=true)
 
-// origin: message.mbt:376:1:41:41
-let notice_words_open : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading)
+/// A fact's words on one line, cut short.
+let notice_words_one : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, wrap=false)
+
+/// 显示更早的 N 条 over a run's lines, 显示较新的 N 条 under them.
+let notice_more : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, weight=.Medium, color=.Muted, wrap=false)
 
 // origin: message.mbt:381:1:37:37
-let notice_detail : ui::TextStyle = ui::text_style(size=.Caption)
+let notice_detail : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted)
 
-// origin: message.mbt:385:1:36:36
-fn notice_copy_room() -> ui::Style {
-  css_kept("row")
+/// What stands behind a notice: under a fact, in the middle as it is; under an agent's row, from its words' start.
+fn notice_behind_fact() -> ui::Style {
+  css_kept("w=Full gap=S1 align=ACenter pb=S1")
 }
 
-// origin: message.mbt:389:1:34:34
-let notice_act : ui::TextStyle = ui::text_style(size=.Meta, leading=.L7, color=.Fg, wrap=false)
+fn notice_behind() -> ui::Style {
+  css_kept("w=Full gap=S1 align=AStart pt=S2")
+}
 
-// origin: message.mbt:393:1:41:41
-let notice_act_failed : ui::TextStyle = notice_act.then(ui::text_style(color=.Danger))
+fn notice_behind_acts() -> ui::Style {
+  css_kept("row align=ACenter gap=S4")
+}
+
+fn notice_toggle() -> ui::Style {
+  css_kept("row align=ACenter")
+}
+
+/// A row that says how something stands (standing_row_node): its mark out in the margin as an agent's picture at work, in
+/// the words' column where the list is narrow; its words; its title's line with what may be done after it; the buttons
+/// under them, closer where they are words alone.
+fn standing_row() -> ui::Style {
+  style_kept("standing_row", fn() { ui::style(row=true, w=ui::Len::Full, gap=.S2, align=.AStart, ml=sf::message_avatar_out) })
+}
+
+fn standing_row_narrow() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=AStart")
+}
+
+fn standing_words() -> ui::Style {
+  style_kept("standing_words", fn() { ui::style(w=sf::grow, pt=.S0_5) })
+}
+
+fn standing_head() -> ui::Style {
+  css_kept("row w=Full gap=S4 align=AStart")
+}
+
+/// What happened and how it goes on, in standing_head.
+fn standing_happened() -> ui::Style {
+  css_kept("row gap=S2 align=AStart")
+}
+
+fn standing_acts() -> ui::Style {
+  css_kept("row align=ACenter gap=S4")
+}
+
+fn standing_foot() -> ui::Style {
+  css_kept("row align=ACenter gap=S4 pt=S2")
+}
+
+fn standing_foot_quiet() -> ui::Style {
+  css_kept("row align=ACenter gap=S4 pt=S1")
+}
+
+/// What happened, in standing_row_node: an agent that goes on by itself; one that waits for a person, a step heavier;
+/// one that only once stood there, quieter.
+let standing_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, wrap=true, balance=true)
+
+let standing_title_stopped : ui::TextStyle = standing_title.then(ui::text_style(weight=.Medium))
+
+let standing_title_was : ui::TextStyle = standing_title.then(ui::text_style(color=.Muted))
+
+/// How large a row's icon is in its ring, where it wears no agent's picture.
+let standing_mark : Double = 14.0
+
+let standing_after : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5)
+
+let standing_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=true, balance=true)
+
+let standing_act : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Fg, wrap=false)
+
+let standing_act_off : ui::TextStyle = standing_act.then(ui::text_style(color=.Muted))
+
+/// 详情 and 上报 beside what may be done of it.
+let standing_act_quiet : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=false)
+
+/// How long before a retry its countdown's clock counts from: each second within its last hour (agent_card_seconds).
+let standing_retry_clock_from : Double = 3600000.0
+
+/// How long before a quota's refill its countdown's clock counts from: whole minutes to it, longer than any wait.
+let refill_clock_from : Double = 31536000000.0
 
 // origin: message.mbt:398:1:31:31
 fn blocked_row() -> ui::Style {
@@ -5399,14 +5485,6 @@ let archived_error_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Dan
 // origin: message_decision_node.mbt:857:1:43:43
 let feedback_open_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, wrap=false)
 
-// origin: message_decision_node.mbt:861:1:36:36
-fn move_failed_card() -> ui::Style {
-  css_kept("w=Full bg=DangerBg")
-}
-
-// origin: message_decision_node.mbt:865:1:41:41
-let move_failed_title : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, color=.Danger, wrap=true)
-
 // origin: message_decision_node.mbt:1173:1:35:35
 fn under_post_room() -> ui::Style {
   css_kept("w=Full")
@@ -5560,7 +5638,6 @@ fn coming_pill_row() -> ui::Style {
   css_kept("row gap=S1 align=ACenter")
 }
 
-// origin: message_notice_node.mbt:363:1:27:35
 let no_sides : sfbase::RunSides = sfbase::RunSides::{ was: "", now: "", to: "", was_maker: "", was_runtime: "", now_maker: "", now_runtime: "" }
 
 // origin: message_others_node.mbt:207:1:34:34
