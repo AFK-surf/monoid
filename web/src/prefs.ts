@@ -37,13 +37,48 @@ function storage(): Storage | null {
   try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; }
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function normalizePrefs(raw: unknown): Prefs {
+  if (!isPlainObject(raw)) return DEFAULTS;
+  const defaults = DEFAULTS as unknown as Record<string, unknown>;
+  const merged: Record<string, unknown> = { ...defaults };
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    const def = defaults[key];
+    if (def !== undefined) {
+      if (Array.isArray(def)) {
+        if (Array.isArray(value)) merged[key] = value;
+      } else if (isPlainObject(def)) {
+        if (isPlainObject(value)) {
+          const out: Record<string, unknown> = { ...def };
+          for (const [k, v] of Object.entries(value)) {
+            if (v !== undefined) out[k] = v;
+          }
+          merged[key] = out;
+        }
+      } else if (value !== null) {
+        merged[key] = value;
+      }
+    } else if (value !== null) {
+      merged[key] = value;
+    }
+  }
+  if (merged.appearance !== "system" && merged.appearance !== "light" && merged.appearance !== "dark") {
+    merged.appearance = DEFAULTS.appearance;
+  }
+  return merged as unknown as Prefs;
+}
+
 /** The prefs as the core says them, with what it fills in where they say nothing. */
-const fromCore = (value: PrefsView): Prefs => ({ ...DEFAULTS, ...value, device: { ...DEFAULTS.device, ...value.device } }) as Prefs;
+const fromCore = (value: PrefsView): Prefs => normalizePrefs(value);
 
 function copied(): Prefs {
   try {
     const raw = storage()?.getItem(COPY);
-    if (raw) return { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Prefs>) };
+    if (raw) return normalizePrefs(JSON.parse(raw));
   } catch { /* unreadable: the defaults */ }
   return DEFAULTS;
 }
@@ -58,23 +93,36 @@ const watchers = new Set<() => void>();
 function keep(next: Prefs): void {
   current = next;
   const s = storage();
-  try {
-    s?.setItem(COPY, JSON.stringify(next));
-    if (next.appearance === "system") s?.removeItem(APPEARANCE); else s?.setItem(APPEARANCE, next.appearance);
-    if (next.motion === "reduce" || next.motion === "full") s?.setItem(MOTION, next.motion); else s?.removeItem(MOTION);
-  } catch { /* private mode: not copied */ }
-  for (const f of watchers) f();
+  if (s) {
+    try { s.setItem(COPY, JSON.stringify(next)); } catch { /* private mode or quota: not copied */ }
+    try {
+      if (next.appearance === "system") s.removeItem(APPEARANCE);
+      else s.setItem(APPEARANCE, next.appearance);
+    } catch { /* private mode: not copied */ }
+    try {
+      if (next.motion === "reduce" || next.motion === "full") s.setItem(MOTION, next.motion);
+      else s.removeItem(MOTION);
+    } catch { /* private mode: not copied */ }
+  }
+  for (const f of [...watchers]) {
+    if (!watchers.has(f)) continue;
+    try { f(); } catch { /* isolate watcher failure */ }
+  }
 }
 
 function listen(): void {
   if (listening || typeof window === "undefined") return;
   listening = true;
-  core().subscribe({ topic: "prefs" }, (value) => {
-    if (!value || typeof value !== "object") return;
-    const next = fromCore(value as PrefsView);
-    if (sending) waiting = next;
-    else keep(next);
-  }, () => undefined);
+  try {
+    core().subscribe({ topic: "prefs" }, (value) => {
+      if (!isPlainObject(value)) return;
+      const next = fromCore(value as PrefsView);
+      if (sending) waiting = next;
+      else keep(next);
+    }, () => undefined);
+  } catch {
+    listening = false;
+  }
 }
 
 /** The prefs now: the core's, or its last value copied here until it answers. */
@@ -88,19 +136,35 @@ export function prefs(): Prefs {
 export function setPrefs(patch: PrefsPatch): void {
   const now = prefs();
   const next = { ...now } as Record<string, unknown>;
+  const defaults = DEFAULTS as unknown as Record<string, unknown>;
   for (const [field, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
     const before = (now as unknown as Record<string, unknown>)[field];
-    if (value !== null && typeof value === "object" && !Array.isArray(value) && before && typeof before === "object") {
-      const map = { ...(before as Record<string, unknown>) };
-      for (const [k, v] of Object.entries(value)) { if (v === null) delete map[k]; else map[k] = v; }
+    if (isPlainObject(value)) {
+      const map = isPlainObject(before) ? { ...before } : {};
+      for (const [k, v] of Object.entries(value)) {
+        if (v === undefined) continue;
+        if (v === null) delete map[k];
+        else map[k] = v;
+      }
       next[field] = map;
-    } else if (value === null) delete next[field];
-    else next[field] = value;
+    } else if (value === null) {
+      if (field in defaults) next[field] = defaults[field];
+      else delete next[field];
+    } else {
+      next[field] = value;
+    }
   }
-  keep(next as unknown as Prefs);
+  keep(normalizePrefs(next));
+  let pending: Promise<unknown>;
+  try {
+    pending = core().call("prefs.set", patch);
+  } catch {
+    return;
+  }
   sending++;
   // A core from before prefs refuses it: the copy here is what is kept.
-  core().call("prefs.set", patch).catch(() => undefined).finally(() => {
+  Promise.resolve(pending).catch(() => undefined).finally(() => {
     if (--sending || !waiting) return;
     const latest = waiting;
     waiting = null;
