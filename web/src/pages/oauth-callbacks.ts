@@ -14,24 +14,54 @@ export interface OAuthDeps {
   call: (method: string, params: Record<string, unknown>) => Promise<unknown>;
 }
 
+function readNonBlank(obj: object, key: "message" | "code"): string | null {
+  try {
+    const value = (obj as Record<string, unknown>)[key];
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+function validAccounts(raw: unknown): OAuthAccount[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is OAuthAccount => (
+    typeof item === "object"
+    && item !== null
+    && typeof (item as { sub?: unknown }).sub === "string"
+    && (item as { sub: string }).sub.trim() !== ""
+  ));
+}
+
 /** Readable error text from any thrown or rejected value. */
 export function errorMessage(error: unknown): string {
-  if (typeof error === "string") return error;
+  if (typeof error === "string") return error.trim();
   if (typeof error === "object" && error !== null) {
-    const msg = (error as { message?: unknown }).message;
-    if (typeof msg === "string" && msg) return msg;
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string" && code) return code;
-    if (error instanceof Error) return error.message;
+    const msg = readNonBlank(error, "message");
+    if (msg !== null) return msg;
+    const code = readNonBlank(error, "code");
+    if (code !== null) return code;
+    try {
+      if (error instanceof Error) return "";
+    } catch {
+      return "";
+    }
   }
-  return error == null ? "" : String(error);
+  if (error == null) return "";
+  try {
+    return String(error);
+  } catch {
+    return "";
+  }
 }
 
 /** Machine error code when present on a rejected value, otherwise its message. */
 export function errorCode(error: unknown): string {
   if (typeof error === "object" && error !== null) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === "string" && code) return code;
+    const code = readNonBlank(error, "code");
+    if (code !== null) return code;
   }
   return errorMessage(error);
 }
@@ -49,16 +79,17 @@ export type L4esResult = "connected" | "signedOut" | { error: string };
 /** Classifies `/l4es/connected` query params so render and effect agree 1:1. */
 export function planL4esCallback(search: string): L4esPlan {
   const query = new URLSearchParams(search);
-  const said = query.get("error");
+  const said = query.get("error")?.trim() ?? "";
   if (said) return { kind: "error", error: said };
   const code = query.get("code") ?? "";
-  if (!code) return { kind: "error", error: "l4es_refused" };
+  if (!code.trim()) return { kind: "error", error: "l4es_refused" };
+  const iss = query.get("iss");
   return {
     kind: "finish",
     workspace: query.get("workspace") ?? "",
     code,
     state: query.get("state") ?? "",
-    iss: query.get("iss"),
+    iss: iss && iss.trim() ? iss : null,
   };
 }
 
@@ -69,7 +100,7 @@ export async function finishL4es(
 ): Promise<L4esResult> {
   try {
     await deps.takeSignedIn();
-    const signedIn = await deps.accounts();
+    const signedIn = validAccounts(await deps.accounts());
     if (signedIn.length === 0) return "signedOut";
     let last = "forbidden";
     for (const { sub } of signedIn) {
@@ -108,12 +139,18 @@ export type SlackResult = { team: string | null } | { error: string } | "signedO
 /** Classifies `/slack/installed` query params so render and effect agree 1:1. */
 export function planSlackCallback(search: string): SlackPlan {
   const query = new URLSearchParams(search);
+  const error = query.get("error")?.trim() ?? "";
   const code = query.get("code") ?? "";
   const state = query.get("state") ?? "";
-  if (query.get("error") || !code || !state) return { kind: "notInstalled" };
-  const station = state.split("~")[0] ?? "";
-  const target: SlackTarget = station.endsWith("/hub") ? { workspace: station.slice(0, -4) } : { station };
-  return { kind: "install", code, state, target };
+  if (error || !code.trim() || !state.trim()) return { kind: "notInstalled" };
+  const station = (state.split("~")[0] ?? "").trim();
+  if (!station) return { kind: "notInstalled" };
+  if (station.endsWith("/hub")) {
+    const workspace = station.slice(0, -4).trim();
+    if (!workspace) return { kind: "notInstalled" };
+    return { kind: "install", code, state, target: { workspace } };
+  }
+  return { kind: "install", code, state, target: { station } };
 }
 
 /** Hands the Slack install code to the station or workspace hub named in state. */
@@ -123,9 +160,10 @@ export async function finishSlack(
 ): Promise<SlackResult> {
   try {
     await deps.takeSignedIn();
-    if ((await deps.accounts()).length === 0) return "signedOut";
+    if (validAccounts(await deps.accounts()).length === 0) return "signedOut";
     const res = await deps.call("slack.installed", { code: plan.code, state: plan.state, ...plan.target }) as { team?: unknown } | null | undefined;
-    return { team: typeof res?.team === "string" ? res.team : null };
+    const team = typeof res?.team === "string" && res.team.trim() ? res.team : null;
+    return { team };
   } catch (error) {
     return { error: errorMessage(error) };
   }
@@ -171,7 +209,7 @@ export function planVaultOauthCallback(search: string): VaultOauthPlan {
   if (!said) return { kind: "notOurs" };
   const to = vaultOauthHandedTo(said.b, query);
   if (to !== null) return { kind: "handoff", to };
-  if (said.b !== "web") return { kind: "notOurs" };
+  if (said.b !== "web" || !said.w.trim()) return { kind: "notOurs" };
   return { kind: "web", workspace: said.w, query };
 }
 
@@ -182,7 +220,7 @@ export async function finishVaultOauth(
 ): Promise<VaultOauthResult> {
   try {
     await deps.takeSignedIn();
-    if ((await deps.accounts()).length === 0) return "signedOut";
+    if (validAccounts(await deps.accounts()).length === 0) return "signedOut";
     const res = await deps.call("vault.oauthComplete", { workspace: plan.workspace, query: plan.query }) as { name?: unknown } | null | undefined;
     return { name: typeof res?.name === "string" ? res.name : "" };
   } catch (error) {
