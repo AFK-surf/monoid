@@ -5,7 +5,8 @@ import "crypto"
 import "station_replica"
 
 let LIVE_LOADED_LIMIT : Int = 256
-let CATALOG_WARM_OPENED_LIMIT : Int = 64
+let CATALOG_WARM_OPENED_LIMIT : Int = 512
+let CATALOG_WARM_OPENED_MAX : Int = 2048
 let CATALOG_STALE_PREWRITE_RETRY_MIN : Int = 3
 
 struct PrewrittenLeaf {
@@ -89,17 +90,33 @@ fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog) -> Unit {
   }
 }
 
+/// Raises `self.opened_limit` to cover `self.opened.length() + extra + 16`, bounded within
+/// `[CATALOG_WARM_OPENED_LIMIT, CATALOG_WARM_OPENED_MAX]` and never shrinking `self.opened_limit`.
+fn Catalog::ensure_warm_opened_capacity(self : Catalog, extra : Int, force : Bool = false) -> Unit {
+  if !force && !self.snapshot && self.opened_limit < CATALOG_WARM_OPENED_LIMIT { return }
+  let extra_pos = if extra > CATALOG_WARM_OPENED_MAX {
+    CATALOG_WARM_OPENED_MAX
+  } else if extra > 0 {
+    extra
+  } else {
+    0
+  }
+  let want_raw = self.opened.length() + extra_pos + 16
+  let want = if want_raw > CATALOG_WARM_OPENED_MAX { CATALOG_WARM_OPENED_MAX } else { want_raw }
+  let floor = if want > CATALOG_WARM_OPENED_LIMIT { want } else { CATALOG_WARM_OPENED_LIMIT }
+  if self.opened_limit < floor { self.opened_limit = floor }
+}
+
 /// Seeds immutable opened bundle directories from `other` into `self.opened`, rebuilding
 /// each pack's range reader over `self.sink` so `mark_pack` hits zero S3 GETs under lock.
 fn Catalog::seed_packs(self : Catalog, other : Catalog) -> Unit {
   if other.opened.length() == 0 { return }
-  let need = other.opened.length() + 16
-  if self.opened_limit < CATALOG_WARM_OPENED_LIMIT { self.opened_limit = CATALOG_WARM_OPENED_LIMIT }
-  if self.opened_limit < need { self.opened_limit = need }
+  self.ensure_warm_opened_capacity(other.opened.length(), force=true)
   let blocked : Map[String, Bool] = Map::new()
   for p in self.previous { blocked.set(p, true) }
   for p in self.retired.keys() { blocked.set(p, true) }
   for locator in other.opened.keys() {
+    if self.opened.length() >= self.opened_limit { break }
     if self.opened.contains(locator) { continue }
     let pack = other.opened[locator]
     if blocked.contains(pack.path) { continue }
