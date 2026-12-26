@@ -1,6 +1,8 @@
 #if !defined(_WIN32)
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
+#elif defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1 /* pipe2, ptsname_r */
 #elif !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -38,6 +40,10 @@ extern void sth_push_sys(int64_t id, const void *bytes, int64_t length);
 
 #define HS_PTY_WBUF_CAP (64 * 1024)
 #define HS_PTY_INFLIGHT_CAP (256 * 1024)
+/* After the command itself ended, a program it left (or any other) may hold its terminal open for as long as it runs:
+   what is there is read, for this long at least and then until none waits, and never more than what a terminal holds. */
+#define HS_PTY_AFTER_EXIT_MS 200
+#define HS_PTY_AFTER_EXIT_MAX (128 * 1024)
 
 static int64_t hs_mono_ms(void) {
   struct timespec ts;
@@ -245,11 +251,34 @@ static void hs_maybe_escalate_cancel(HsLoginPty *h) {
   pthread_mutex_unlock(&h->mu);
 }
 
+/* Cancelled, and not killed yet: the command may be over on SIGTERM while what it started is not. Left unreaped until
+   then, its pid still names its process group, so that kill reaches them and nobody else's. */
+static int hs_cancel_unfinished(HsLoginPty *h) {
+  pthread_mutex_lock(&h->mu);
+  int r = h->cancel_requested && !h->sigkill_sent;
+  pthread_mutex_unlock(&h->mu);
+  return r;
+}
+
+/* Reaps the command if it ended: 1 (its `status` said), 0 still running, -1 gone with no status to be had. */
+static int hs_try_reap(HsLoginPty *h, int *status) {
+  pthread_mutex_lock(&h->mu);
+  pid_t r;
+  do { r = waitpid(h->pid, status, WNOHANG); } while (r < 0 && errno == EINTR);
+  if (r != 0) h->reaped = 1;
+  pthread_mutex_unlock(&h->mu);
+  return r > 0 ? 1 : (r < 0 ? -1 : 0);
+}
+
 static void *hs_pty_reader(void *arg) {
   HsLoginPty *h = (HsLoginPty *)arg;
   uint8_t buf[4097];
   int64_t last_out_ms = hs_mono_ms();
   int64_t next_scan_ms = last_out_ms + 250;
+  int status = 0;
+  int ended = 0; /* hs_try_reap's answer */
+  int64_t ended_ms = 0;
+  size_t after_exit = 0;
 
   for (;;) {
     int fd = -1;
@@ -267,6 +296,8 @@ static void *hs_pty_reader(void *arg) {
 
     if (closed || fd < 0) break;
     hs_maybe_escalate_cancel(h);
+    if (ended == 0 && !hs_cancel_unfinished(h) && (ended = hs_try_reap(h, &status)) != 0) ended_ms = hs_mono_ms();
+    int past_exit = ended != 0 && hs_mono_ms() - ended_ms >= HS_PTY_AFTER_EXIT_MS;
 
     /* In-flight backpressure: pause POLLIN while >= 256 KiB is unconsumed, resume as soon as actor acks. */
     short master_ev = 0;
@@ -282,7 +313,7 @@ static void *hs_pty_reader(void *arg) {
     pfds[1].revents = 0;
     int nfds = wr_fd >= 0 ? 2 : 1;
 
-    int pr = poll(pfds, (nfds_t)nfds, 100);
+    int pr = poll(pfds, (nfds_t)nfds, past_exit && (master_ev & POLLIN) ? 0 : 100);
     if (pr < 0) {
       if (errno == EINTR) continue;
       break;
@@ -328,6 +359,7 @@ static void *hs_pty_reader(void *arg) {
         pthread_mutex_unlock(&h->mu);
         if (was_closed) break;
         sth_push_sys(h->event_id, buf, (int64_t)(n + 1));
+        if (ended != 0 && (after_exit += (size_t)n) >= HS_PTY_AFTER_EXIT_MAX) break;
         continue;
       }
       if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) {
@@ -336,8 +368,10 @@ static void *hs_pty_reader(void *arg) {
       break;
     }
 
+    if (past_exit && (master_ev & POLLIN)) break;
+
     int64_t now_ms = hs_mono_ms();
-    if (now_ms >= next_scan_ms && now_ms - last_out_ms >= 250) {
+    if (ended == 0 && now_ms >= next_scan_ms && now_ms - last_out_ms >= 250) {
       int sh = hs_scan_secret_helper(h->pid);
       pthread_mutex_lock(&h->mu);
       h->secret_helper = sh;
@@ -354,26 +388,9 @@ static void *hs_pty_reader(void *arg) {
   if (close_fd >= 0) close(close_fd);
 
   /* Non-blocking waitpid loop so cancel SIGKILL escalation still fires even after PTY EOF. */
-  int status = 0;
-  pid_t wr = 0;
-  for (;;) {
-    int wait_err = 0;
-    pthread_mutex_lock(&h->mu);
-    wr = waitpid(h->pid, &status, WNOHANG);
-    if (wr > 0) {
-      h->reaped = 1;
-    } else if (wr < 0) {
-      wait_err = errno;
-      if (wait_err != EINTR) {
-        h->reaped = 1;
-      }
-    }
-    pthread_mutex_unlock(&h->mu);
-    if (wr > 0) break;
-    if (wr < 0) {
-      if (wait_err == EINTR) continue;
-      break;
-    }
+  while (ended == 0) {
+    ended = hs_try_reap(h, &status);
+    if (ended != 0) break;
     hs_maybe_escalate_cancel(h);
     struct pollfd wpfd;
     pthread_mutex_lock(&h->mu);
@@ -394,7 +411,7 @@ static void *hs_pty_reader(void *arg) {
 
   hs_push_tag1(h->event_id, 12); /* ProcStdoutEof */
   hs_push_tag1(h->event_id, 13); /* ProcStderrEof */
-  if (wr < 0) {
+  if (ended < 0) {
     hs_push_exit_raw(h->event_id, -1, 0, "");
   } else {
     hs_push_exit(h->event_id, status);
@@ -481,6 +498,61 @@ static char *hs_resolve_program(const char *prog, char **envp) {
   return NULL;
 }
 
+/* Close-on-exec from the first: a program another thread starts meanwhile would inherit them, and a login's terminal is
+   over only once nobody holds its slave. macOS cannot say so as it makes them, so there a program started in between
+   leaves them out itself (POSIX_SPAWN_CLOEXEC_DEFAULT, station_sys' set_cloexec_from). */
+static int hs_cloexec_pipe(int fds[2], int nonblock) {
+#ifdef __linux__
+  return pipe2(fds, O_CLOEXEC | (nonblock ? O_NONBLOCK : 0));
+#else
+  if (pipe(fds) < 0) return -1;
+  for (int i = 0; i < 2; i++) {
+    fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    if (nonblock) fcntl(fds[i], F_SETFL, O_NONBLOCK);
+  }
+  return 0;
+#endif
+}
+
+static int hs_open_terminal(int *master, int *slave, struct winsize *ws) {
+#ifdef __linux__
+  char name[128];
+  int m = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+  if (m < 0) return -1;
+  int s = -1;
+  if (grantpt(m) == 0 && unlockpt(m) == 0) {
+#ifdef TIOCGPTPEER
+    s = ioctl(m, TIOCGPTPEER, O_RDWR | O_NOCTTY | O_CLOEXEC);
+#endif
+    if (s < 0 && ptsname_r(m, name, sizeof(name)) == 0) s = open(name, O_RDWR | O_NOCTTY | O_CLOEXEC);
+  }
+  if (s < 0 || ioctl(s, TIOCSWINSZ, ws) < 0) {
+    int e = errno;
+    if (s >= 0) close(s);
+    close(m);
+    errno = e;
+    return -1;
+  }
+  *master = m;
+  *slave = s;
+#else
+  if (openpty(master, slave, NULL, NULL, ws) < 0) return -1;
+  fcntl(*master, F_SETFD, FD_CLOEXEC);
+  fcntl(*slave, F_SETFD, FD_CLOEXEC);
+#endif
+  return 0;
+}
+
+/* `fd` as one the child's dup2 to 0, 1 and 2 neither overwrites nor leaves close-on-exec (onto itself it would). */
+static int hs_above_stdio(int fd) {
+  if (fd < 0 || fd > 2) return fd;
+  int up = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+  int e = errno;
+  close(fd);
+  errno = e;
+  return up;
+}
+
 int64_t hs_login_pty_spawn(
     int64_t event_id,
     const char *program,
@@ -516,20 +588,20 @@ int64_t hs_login_pty_spawn(
   ws.ws_row = (unsigned short)(rows > 0 ? rows : 40);
 
   int master = -1, slave = -1;
-  if (openpty(&master, &slave, NULL, NULL, &ws) < 0) {
+  if (hs_open_terminal(&master, &slave, &ws) < 0 || (slave = hs_above_stdio(slave)) < 0) {
     int e = errno;
+    if (master >= 0) close(master);
     free(resolved);
     hs_free_strv(argv);
     hs_free_strv(envp);
     if (err_buf && err_cap > 0) snprintf(err_buf, (size_t)err_cap, "openpty: %s", strerror(e));
     return 0;
   }
-  fcntl(master, F_SETFD, FD_CLOEXEC);
   int fl = fcntl(master, F_GETFL, 0);
   if (fl >= 0) fcntl(master, F_SETFL, fl | O_NONBLOCK);
 
   int wake_p[2] = {-1, -1};
-  if (pipe(wake_p) < 0) {
+  if (hs_cloexec_pipe(wake_p, 1) < 0) {
     int e = errno;
     close(master);
     close(slave);
@@ -539,14 +611,11 @@ int64_t hs_login_pty_spawn(
     if (err_buf && err_cap > 0) snprintf(err_buf, (size_t)err_cap, "pipe: %s", strerror(e));
     return 0;
   }
-  fcntl(wake_p[0], F_SETFD, FD_CLOEXEC);
-  fcntl(wake_p[1], F_SETFD, FD_CLOEXEC);
-  fcntl(wake_p[0], F_SETFL, O_NONBLOCK);
-  fcntl(wake_p[1], F_SETFL, O_NONBLOCK);
 
   int err_pipe[2] = {-1, -1};
-  if (pipe(err_pipe) < 0) {
+  if (hs_cloexec_pipe(err_pipe, 0) < 0 || (err_pipe[1] = hs_above_stdio(err_pipe[1])) < 0) {
     int e = errno;
+    if (err_pipe[0] >= 0) close(err_pipe[0]);
     close(wake_p[0]);
     close(wake_p[1]);
     close(master);
@@ -557,8 +626,6 @@ int64_t hs_login_pty_spawn(
     if (err_buf && err_cap > 0) snprintf(err_buf, (size_t)err_cap, "pipe: %s", strerror(e));
     return 0;
   }
-  fcntl(err_pipe[0], F_SETFD, FD_CLOEXEC);
-  fcntl(err_pipe[1], F_SETFD, FD_CLOEXEC);
 
   pid_t pid = fork();
   if (pid < 0) {
@@ -594,7 +661,7 @@ int64_t hs_login_pty_spawn(
     dup2(slave, 0);
     dup2(slave, 1);
     dup2(slave, 2);
-    if (slave > 2) close(slave);
+    close(slave);
     if (cwd && cwd[0] != '\0') {
       if (chdir(cwd) != 0) {
         int e = errno;
