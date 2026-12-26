@@ -6,8 +6,10 @@ import { useRouter } from "wouter-preact";
 
 /** The open item's id under `base` in `pathname`, decoded once (a malformed one as it is); none where none is open. */
 export function detailId(pathname: string, base: string): string | undefined {
-  if (!pathname.startsWith(`${base}/`)) return undefined;
-  const segment = pathname.slice(base.length + 1).split("/")[0] ?? "";
+  const clean = pathname.split(/[?#]/, 1)[0] ?? "";
+  const prefix = base.replace(/\/+$/, "");
+  if (!clean.startsWith(`${prefix}/`)) return undefined;
+  const segment = clean.slice(prefix.length + 1).split("/")[0] ?? "";
   if (segment === "") return undefined;
   try {
     return decodeURIComponent(segment);

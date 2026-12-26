@@ -16,6 +16,10 @@ function storage(): Storage | null {
   try { return typeof localStorage === "undefined" ? null : localStorage; } catch { return null; }
 }
 
+const isPlainObj = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === "object" && !Array.isArray(v);
+const APPEARANCES = new Set(["system", "light", "dark"]);
+
 let current: Prefs | null = null;
 const watchers = new Set<() => void>();
 
@@ -24,10 +28,14 @@ export function prefs(): Prefs {
   if (current) return current;
   try {
     const raw = storage()?.getItem(COPY);
-    const kept = raw ? (JSON.parse(raw) as Partial<Prefs>) : {};
+    const parsed: unknown = raw ? JSON.parse(raw) : {};
+    const kept = isPlainObj(parsed) ? { ...parsed } : {};
     // (the language said as the device was when the core last ran, where none was chosen: the device's now instead)
     if (!kept.language) delete kept.lang;
-    current = { ...DEFAULTS, ...kept };
+    const appearance = typeof kept.appearance === "string" && APPEARANCES.has(kept.appearance) ? kept.appearance : "system";
+    const absoluteTime = typeof kept.absoluteTime === "boolean" ? kept.absoluteTime : false;
+    const keys = isPlainObj(kept.keys) ? kept.keys : {};
+    current = { ...DEFAULTS, ...kept, appearance, absoluteTime, keys } as unknown as Prefs;
   } catch {
     current = DEFAULTS;
   }
@@ -38,9 +46,11 @@ export function prefs(): Prefs {
 export function setPrefs(patch: Partial<Record<keyof Prefs, unknown>>): void {
   const next = { ...prefs() } as Record<string, unknown>;
   for (const [field, value] of Object.entries(patch)) {
+    if (value === undefined) continue;
     if (value === null) delete next[field];
     else next[field] = value;
   }
+  if ((patch.language === null || patch.language === "") && patch.lang === undefined) delete next.lang;
   current = next as unknown as Prefs;
   try { storage()?.setItem(COPY, JSON.stringify(current)); } catch { /* private mode: not kept */ }
   for (const f of [...watchers]) f();
