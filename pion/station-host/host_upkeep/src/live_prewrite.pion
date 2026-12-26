@@ -303,7 +303,7 @@ fn live_prewrite_pass(
     snap.flush_bundles(now_ms, archive_releases=chk_arg)?
     let leaves = snap.prewrite_dirty_leaves(fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED, on_abort=fn() { pw.aborted = true })?
     pw.leaves = leaves
-    if !pw.aborted && head_ok {
+    if !pw.aborted && head_ok && catalog_mod_seq(level.client.target, head.workspace, head.origin) == plan.mod_seq {
       pw.root = snap.prewrite_root(leaves, fn(path : String) { pw.all_paths.push(path) }, stop, stopped_err=S3_STOPPED, on_abort=fn() { pw.aborted = true })?
     }
     Ok(())

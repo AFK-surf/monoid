@@ -109,6 +109,7 @@ fn Catalog::load(self : Catalog, magic : String, id : String) -> Result[Map[Stri
   let blob = match (match round { Some(r) => r.blobs.get(place); None => None }) {
     Some(kept) => kept
     None => {
+      if magic == "P1" { self.last_stats.leaf_gets += 1 }
       let read = match self.sink.kind {
         station_replica::ReplicaSinkKind::CloudBroker => catalog_sink_get_capped(self.sink,self.path(id),catalog_max+1024)?
         station_replica::ReplicaSinkKind::ByoS3 => s3_get_capped(self.client,self.path(id),catalog_max+1024)?

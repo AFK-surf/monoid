@@ -51,6 +51,7 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
     Some(k) => { cat.allocated.set(k, true); (k, true) }
     None => (cat.allocate("head"), false)
   }
+  cat.last_stats.pw_head = if adopted_head { "hit" } else if prewritten_head.is_some() { "miss" } else { "none" }
   if prior_objects.contains(key) { return Err("Duplicate S3 copy head") }
   let kept : Map[String,LiveHead] = Map::new()
   for g in heads.keys() {
@@ -486,6 +487,7 @@ fn live_precheck_releases(
         fn() -> Result[(Catalog, Int), String] {
           let c = s3_step("catalog",open_catalog)?
           c.loaded_limit = LIVE_LOADED_LIMIT
+          c.ensure_warm_loaded_capacity()
           c.opened_limit = CATALOG_WARM_OPENED_LIMIT
           c.seed_unchanged_leaves(plan.cat)
           c.seed_packs(plan.cat)
@@ -562,6 +564,7 @@ fn live_publish(
       fn() -> Result[LiveInit,String] { s3_step("publish",fn() {
         let cat = s3_step("catalog",open_catalog)?
         cat.loaded_limit = LIVE_LOADED_LIMIT
+        cat.ensure_warm_loaded_capacity()
         cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
         let view = LiveView::new(level.client,ws,head.origin,cat)?
         Ok(LiveInit::{
