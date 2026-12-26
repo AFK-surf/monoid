@@ -801,7 +801,8 @@ fn is_stale_source_reason(reason : String) -> Bool {
 
 /// Marks current `transcript_files` rows whose `path` is in `stale_paths` and still names `h` dirty after all origins
 /// failed, decoupling invalidation from diagnostic `best_reason` ranking. Also dirties the paired main database row
-/// when a dirty `path` ends with `"-wal"` (checkpoint write-back may keep the main file's size and mtime unchanged).
+/// when a dirty `path` ends with `"-wal"` and the paired `"-wal"` row when a dirty `path` is a SQLite database
+/// (`.db`, `.sqlite`, `.sqlite3`), since checkpoint write-back and WAL reuse may keep sizes and mtimes unchanged.
 /// Pre-checks read-only first so already-repacked chunks or non-stale rows take zero write lock, keeps
 /// `transcript_chunks` untouched for intermediate heads and shared chunks until whole GC, and clears `sealed_tr_runs`
 /// and `meta['full_transcripts_at']` in the same transaction.
@@ -846,6 +847,8 @@ fn Exporter::chunk_source_stale(self : Exporter, h : String, stale_paths : Map[S
             add_target(ws, path)
             if path.length() > 4 && path.ends_with("-wal") {
               add_target(ws, path.slice(0, path.length() - 4))
+            } else if path.ends_with(".db") || path.ends_with(".sqlite") || path.ends_with(".sqlite3") {
+              add_target(ws, path + "-wal")
             }
           }
         },
