@@ -1038,6 +1038,12 @@ fn comma_lifted_message(m : sfbase::Message) -> sfbase::Message {
 }
 
 ///|
+fn comma_file_is_pill(a : sfbase::Attachment) -> Bool {
+  let k = file_kind(a.name)
+  k != "image" && k != "video"
+}
+
+///|
 /// The viewer's own message (mine_message's, its words alone) in its row's room (message_row_frame_node: `key`, its
 /// list's Entry::id; `side`, `top`; `over`), as `m` says it as it changes: at the column's end, its words in their
 /// bubble; under it, unless their next message soon after says it under that one (`followed`), the runtime it waits
@@ -1154,8 +1160,10 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
                 let now = m()
                 let followed = now.followed
                 let rect = (x, y, w, h + if followed { 0.0 } else { comma_tail_hang })
-                let quote_top = if now.quotes.is_empty() { y } else { sf::dmin(y, r.placed_window_now().1) }
-                Some(sfbase::ShareBubble::{ rect, quote_top, followed })
+                // Keep short labels above the bubble readable without anchoring to a tall media preview.
+                let has_labels = !now.quotes.is_empty() || collections::arr_iter(now.attachments).any(comma_file_is_pill)
+                let content_top = if has_labels { sf::dmin(y, r.placed_window_now().1) } else { y }
+                Some(sfbase::ShareBubble::{ rect, content_top, followed })
               } else {
                 None
               }
@@ -1382,20 +1390,14 @@ fn mine_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         // Comma iMessage-style vertical stack: images/videos on top, then quotes, then compact file pills above the bubble.
         message_files_node(col, src, here.tips, files_place, fn() {
           let now = m()
-          collections::arr_filter(beside_quotes(now.quotes, now.attachments), fn(a) {
-            let k = file_kind(a.name)
-            k == "image" || k == "video"
-          })
+          collections::arr_filter(beside_quotes(now.quotes, now.attachments), fn(a) { !comma_file_is_pill(a) })
         }, fn() { true }, file_by, fn() { at() + "/f" }, flies_of=flies_of, fly=fly, side_of?=side_of(.SideMedia))
         message_quotes_node(col, src, here, fn() { if embed_quote() is Some(_) { [] } else { m().quotes } }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of=flies_of, fly=fly, side_of?=side_of(.SideQuote), commented=fn() { comma_lifted_quote_comment(said_m()) != "" })
         // (its other files, up or still going up (out's), each a pill as it will be once up, of one wrap: one landing
         // stays the pill it was, in its place and on its way: comma_file_pills_node)
         comma_file_pills_node(col, src, here.tips, files_place, fn() {
           let now = m()
-          collections::arr_filter(beside_quotes(now.quotes, now.attachments), fn(a) {
-            let k = file_kind(a.name)
-            k != "image" && k != "video"
-          })
+          collections::arr_filter(beside_quotes(now.quotes, now.attachments), comma_file_is_pill)
         }, out, file_by, fn() { at() + "/f" }, flies_of=flies_of, fly=fly, side_of?=side_of(.SideFile), up_side_of?=side_of(.SideUpload))
       } else {
         message_quotes_node(col, src, here, fn() { if embed_quote() is Some(_) { [] } else { m().quotes } }, fn() { m().attachments }, true, at, said=fn() { m().said }, shared_ids=quote_ids, flies_of=flies_of, fly=fly)

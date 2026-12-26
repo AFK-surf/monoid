@@ -75,12 +75,12 @@ fn pick_told_gone() -> Unit {
 }
 
 ///|
-/// The bubble includes its tail. A quote can start above it and extend farther left.
-/// Without a quote, quote_top is the top of the bubble.
+/// The bubble includes its tail. A quote or file name can extend farther left.
+/// content_top is the upper edge of that content or the bubble itself.
 #derive(Eq)
 pub struct ShareBubble {
   pub rect : (Double, Double, Double, Double)
-  pub quote_top : Double
+  pub content_top : Double
   pub followed : Bool
 }
 

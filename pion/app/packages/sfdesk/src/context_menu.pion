@@ -260,9 +260,9 @@ fn context_menu_anchor(v : view::View) -> ((Double, Double, Double, Double), vie
   guard sfbase::share_offered.untracked() is Some(o) && o.bubble is Some(bubble) else { return point }
   guard o.x == context.x && o.y == context.y && o.key == context.share_key else { return point }
   guard context.field == 0 && context.link == "" && context.image == "" && !context_is_selection() else { return point }
-  // The row includes the quote and margins. Keep both the bubble and the pointer clear.
+  // The click can land on a quote, a file or a margin. Keep the bubble and the pointer clear.
   let (bx, by, bw, bh) = bubble.rect
-  let (x, y) = (sf::dmin(bx, o.x), sf::dmin(bubble.quote_top, o.y))
+  let (x, y) = (sf::dmin(bx, o.x), sf::dmin(bubble.content_top, o.y))
   let (w, h) = (sf::dmax(bx + bw, o.x) - x, sf::dmax(by + bh, o.y) - y)
   let (vw, vh) = v.window()
   let (top, right, bottom, left) = v.clear()
@@ -280,9 +280,11 @@ fn context_menu_anchor(v : view::View) -> ((Double, Double, Double, Double), vie
   if above && (bubble.followed || !below) {
     ((cx, y, 0.0, h), .Top, .Middle, gap)
   } else if (bubble.followed || !below) && x - left >= inset + context_menu_w && o.x - x + gap <= min_h {
-    // A quote can be wider than the reply. Start beside its text when there is room below the quote.
-    if bubble.quote_top < by && by - o.y <= min_h && vh - bottom - by >= sf::floating_viewport_pad + min_h {
-      ((x, sf::dmax(by, o.y - min_h / 2.0), w, 0.0), .Left, .Start, gap)
+    // A quote or file can be wider than the bubble. Start beside the text when there is room below it.
+    if bubble.content_top < by && by - o.y <= min_h && vh - bottom - by >= sf::floating_viewport_pad + min_h {
+      // When the click is above, align to the bubble to avoid showing only part of the time.
+      let side_x = if o.y + gap <= by { sf::dmin(bx, o.x + half) } else { x }
+      ((side_x, sf::dmax(by, o.y - min_h / 2.0), x + w - side_x, 0.0), .Left, .Start, gap)
     } else {
       ((x, sf::dmin(y + h, o.y + min_h / 2.0), w, 0.0), .Left, .End, gap)
     }

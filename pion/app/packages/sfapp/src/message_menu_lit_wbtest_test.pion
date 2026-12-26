@@ -1,6 +1,7 @@
 import "collections"
 import "comma_ui"
 import "sf"
+import "sffixture"
 import "ui"
 
 // A message menu lights its target until it closes. A Comma text bubble has its own background.
@@ -117,6 +118,40 @@ test "Comma: a right click lights only the sent bubble and opens its menu clear 
   t.run_for(ui::move_most_ms)
   if t.clipboard() != words || bubble(cx, cy, false) is None || t.query(.Menu) is Some(_) {
     panic("Copy must use the newly highlighted message and dismiss its menu")
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+test "Comma: a right click on a sent caption leaves its file name and the next message visible" {
+  new_run()
+  let pace = sffixture::fix_pace.v
+  // Hold the answer until both messages have landed next to each other.
+  sffixture::fix_pace.v = (0.0, 30000.0, sffixture::fix_turn_end_ms)
+  let src = csm_source()
+  let t = ui::Tester::new(fn(c) { view(c, src()) }, tree=fn(root) { app_tree(src())(root) }, w=1140.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/message_menu_lit_wbtest_test.pion:file@stillfail")
+  t.run_for(ui::move_most_ms)
+  csm_file(src(), "build.log", "log".to_bytes())
+  t.run_for(ui::move_most_ms)
+  let caption = "日志也在这里"
+  let next = "先看这个"
+  t.tap_text("发消息")
+  for text in [caption, next] {
+    t.type_text(text)
+    tap_send(t)
+    t.run_for(ui::move_most_ms)
+  }
+  sffixture::fix_pace.v = pace
+  let (x, y, w, h) = words_rect(t, caption)
+  guard csm_part_at(t, "build") is Some((_, file)) else { panic("missing file above the caption") }
+  let following = words_rect(t, next)
+  t.right_click(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  let (mx, my, mw, mh) = t.get(.Menu).rect
+  for r in [file, (x, y, w, h), following] {
+    if mx < r.0 + r.2 && mx + mw > r.0 && my < r.1 + r.3 && my + mh > r.1 {
+      panic("menu at \{mx},\{my} covers text at \{r.0},\{r.1}")
+    }
   }
   sf::set_comma_look(false)
 }
