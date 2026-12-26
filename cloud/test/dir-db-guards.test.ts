@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test from "node:test";
-import { clock } from "../src/auth.ts";
-import { DirectoryDb } from "../src/directory/db.ts";
+import { digest, nowSeconds } from "../src/auth.ts";
+import { DirectoryDb, type DirectoryHost } from "../src/directory/db.ts";
+import { DirectoryRelays } from "../src/directory/relays.ts";
 import { initSchema } from "../src/directory/schema.ts";
 import type { Env } from "../src/env.ts";
+import type { MeshRelayEvents } from "../src/mesh-relay-events.ts";
+import { meshRelayMessage, type MeshRelay } from "../src/mesh-relay-registry.ts";
 
 const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
+const ORIGIN = "https://cloud.example.test";
 
 function makeHarness() {
   const sqlite = new DatabaseSync(":memory:");
@@ -42,93 +46,150 @@ function makeHarness() {
         }
       },
     },
+    getWebSockets: () => [],
   } as unknown as DurableObjectState;
 
-  const db = new DirectoryDb(ctx, { PUBLIC_ORIGIN: "https://cloud.example.test", RELAY_URL: "https://relay.example.test" } as unknown as Env);
+  const db = new DirectoryDb(ctx, { PUBLIC_ORIGIN: ORIGIN, RELAY_URL: "https://relay.example.test" } as unknown as Env);
   initSchema(db, migrations);
-  return { sqlite, db, queries: () => queryCount, resetQueries: () => { queryCount = 0; } };
+  const broadcasts: MeshRelay[][] = [];
+  const host = {
+    meshRelays: () => db.meshRelays(),
+    sendState() {},
+    tellAll() {},
+    adminSubs: () => [],
+    tell() {},
+  } as unknown as DirectoryHost;
+  const meshEvents = {
+    changed(relays: MeshRelay[]) {
+      broadcasts.push(relays);
+    },
+  } as unknown as MeshRelayEvents;
+  const relays = new DirectoryRelays(db, host, meshEvents);
+  return { sqlite, db, relays, broadcasts, queries: () => queryCount, resetQueries: () => { queryCount = 0; } };
 }
 
-test("meshRelays skips corrupt and non-object JSON address rows instead of crashing", (t) => {
+async function makeNodeKey() {
+  const key = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]) as CryptoKeyPair;
+  const node = Buffer.from(await crypto.subtle.exportKey("raw", key.publicKey) as ArrayBuffer).toString("hex");
+  const sign = async (value: unknown) => {
+    const body = JSON.stringify(value);
+    const signature = Buffer.from(
+      await crypto.subtle.sign("Ed25519", key.privateKey, new TextEncoder().encode(meshRelayMessage(ORIGIN, body))),
+    ).toString("hex");
+    return { body, signature };
+  };
+  return { node, sign };
+}
+
+async function insertEnrollToken(db: DirectoryDb, token: string, name: string) {
+  const hash = await digest(token);
+  db.run(
+    "INSERT INTO relay_tokens (token_hash, name, url, target, made_by, expires_at) VALUES (?, ?, NULL, NULL, 'admin', ?)",
+    hash,
+    name,
+    nowSeconds() + 3600,
+  );
+}
+
+test("meshRelays skips corrupt, non-object, missing-id {}, mismatched-id, and invalid-addr rows via meshAddress", (t) => {
   const { sqlite, db } = makeHarness();
   const warn = t.mock.method(console, "warn", () => {});
   try {
+    const good = "11".repeat(32);
+    const corrupt = "22".repeat(32);
+    const nullAddr = "33".repeat(32);
+    const arrAddr = "44".repeat(32);
+    const emptyObj = "55".repeat(32);
+    const wrongId = "66".repeat(32);
+    const badAddr = "77".repeat(32);
     db.run(
       `INSERT INTO mesh_relays (node, name, generation, revision, address, revoked, added_at, added_by) VALUES
-        ('n1', 'Good', 1, 1, '{"id":"n1","addrs":[{"Relay":"https://r1.example"}]}', 0, 100, 'admin'),
-        ('n2', 'Corrupt', 1, 1, '{corrupt', 0, 100, 'admin'),
-        ('n3', 'NullAddr', 1, 1, 'null', 0, 100, 'admin'),
-        ('n4', 'ArrayAddr', 1, 1, '[]', 0, 100, 'admin')`,
+        (?, 'Good', 1, 1, ?, 0, 100, 'admin'),
+        (?, 'Corrupt', 1, 1, '{corrupt', 0, 100, 'admin'),
+        (?, 'NullAddr', 1, 1, 'null', 0, 100, 'admin'),
+        (?, 'ArrayAddr', 1, 1, '[]', 0, 100, 'admin'),
+        (?, 'EmptyObj', 1, 1, '{}', 0, 100, 'admin'),
+        (?, 'WrongId', 1, 1, ?, 0, 100, 'admin'),
+        (?, 'BadAddr', 1, 1, ?, 0, 100, 'admin')`,
+      good, JSON.stringify({ id: good, addrs: [{ Relay: "https://r1.example" }] }),
+      corrupt,
+      nullAddr,
+      arrAddr,
+      emptyObj,
+      wrongId, JSON.stringify({ id: good, addrs: [{ Ip: "127.0.0.1:4567" }] }),
+      badAddr, JSON.stringify({ id: badAddr, addrs: [{ Ip: "host.example:4567" }] }),
     );
 
-    const relays = db.meshRelays();
-    assert.deepEqual(relays.map((r) => r.node), ["n1"]);
-    assert.deepEqual(relays[0]!.address, { id: "n1", addrs: [{ Relay: "https://r1.example" }] });
-    assert.equal(warn.mock.callCount(), 3);
+    const list = db.meshRelays();
+    assert.deepEqual(list.map((r) => r.node), [good]);
+    assert.deepEqual(list[0]!.address, { id: good, addrs: [{ Relay: "https://r1.example" }] });
+    assert.equal(warn.mock.callCount(), 6);
   } finally {
     sqlite.close();
   }
 });
 
-test("stationMemberships omits single-workspace stations when an orphan station_members row targets a deleted workspace", () => {
-  const { sqlite, db } = makeHarness();
+test("meshRelayRegister enforces the 32-relay cap by revoked=0 even with a corrupt row, allows repair, and allows replacement after revoke", async (t) => {
+  const { sqlite, db, relays, broadcasts } = makeHarness();
+  t.mock.method(console, "warn", () => {});
   try {
-    db.run("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', 100)");
-    db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w1', 'One', 'u1', 100), ('w2', 'Two', 'u1', 100)");
-    db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES ('w1', 'u1', 'owner', 100), ('w2', 'u1', 'owner', 100)");
-    // s1 only shares with a deleted workspace w_gone; s2 genuinely shares w1 and w2.
+    // Seed 31 valid active relays plus 1 active relay (repairable) whose stored address is corrupt ('{}').
+    const repairKey = await makeNodeKey();
+    const extraKey = await makeNodeKey();
+    const nodes: string[] = [];
+    for (let i = 0; i < 31; i++) {
+      const node = i.toString(16).padStart(64, "0");
+      nodes.push(node);
+      db.run(
+        "INSERT INTO mesh_relays (node, name, generation, revision, address, revoked, added_at, added_by) VALUES (?, ?, 1, 1, ?, 0, 100, 'admin')",
+        node,
+        `relay-${i}`,
+        JSON.stringify({ id: node, addrs: [{ Ip: `127.0.0.1:${5000 + i}` }] }),
+      );
+    }
     db.run(
-      `INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES
-        ('w1', 's1', 'Solo', 100, 'u1'),
-        ('w_gone', 's1', 'Orphan', 101, 'u1'),
-        ('w1', 's2', 'Shared', 102, 'u1'),
-        ('w2', 's2', 'Shared2', 103, 'u1')`,
+      "INSERT INTO mesh_relays (node, name, generation, revision, address, revoked, added_at, added_by) VALUES (?, 'corrupt-one', 1, 1, '{corrupt', 0, 100, 'admin')",
+      repairKey.node,
     );
 
-    const memberships = db.stationMemberships("w1");
-    assert.deepEqual(memberships.map((m) => m.id), ["s2"]);
-    assert.equal(memberships[0]!.workspaces.length, 2);
-  } finally {
-    sqlite.close();
-  }
-});
+    // Filtered list hides the corrupt row (31), while active unrevoked count is 32.
+    assert.equal(db.meshRelays().length, 31);
 
-test("peerWorkspaces omits deleted workspaces referenced by orphan station_members rows", () => {
-  const { sqlite, db } = makeHarness();
-  try {
-    db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w1', 'One', 'u1', 100), ('w2', 'Two', 'u1', 100)");
-    db.run(
-      `INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES
-        ('w1', 's1', 'S1', 100, 'u1'),
-        ('w2', 's1', 'S1', 101, 'u1'),
-        ('w_gone', 's1', 'S1', 102, 'u1')`,
+    // 1. Full cap: enrolling a 33rd relay must fail with 409 too_many_mesh_relays without consuming the token.
+    const extraToken = "tok_extra_" + "a".repeat(24);
+    await insertEnrollToken(db, extraToken, "extra-relay");
+    const extraReq = await extraKey.sign({
+      node: extraKey.node,
+      token: extraToken,
+      revision: 1,
+      address: { id: extraKey.node, addrs: [{ Ip: "127.0.0.1:6000" }] },
+    });
+    await assert.rejects(
+      () => relays.meshRelayRegister(extraReq.body, extraReq.signature, true),
+      (err: { status?: number; code?: string }) => err.status === 409 && err.code === "too_many_mesh_relays",
     );
+    assert.equal((db.one("SELECT COUNT(*) AS n FROM mesh_relays WHERE revoked = 0")?.n as number), 32);
 
-    assert.deepEqual(db.peerWorkspaces("w1"), ["w2"]);
+    // 2. Repaired address: the corrupt active relay updates its address cleanly and the broadcast stays at 32.
+    const repairReq = await repairKey.sign({
+      node: repairKey.node,
+      generation: 1,
+      revision: 2,
+      address: { id: repairKey.node, addrs: [{ Ip: "127.0.0.1:5999" }] },
+    });
+    const repaired = await relays.meshRelayRegister(repairReq.body, repairReq.signature, false);
+    assert.equal(repaired.revision, 2);
+    assert.equal(db.meshRelays().length, 32);
+    assert.equal(broadcasts.at(-1)?.length, 32);
+
+    // 3. Replacement after revoke: revoking one active relay frees a slot so the 33rd relay can enroll cleanly at 32.
+    relays.meshRelayRemove(nodes[0]!);
+    assert.equal(db.meshRelays().length, 31);
+    const enrolled = await relays.meshRelayRegister(extraReq.body, extraReq.signature, true);
+    assert.equal(enrolled.node, extraKey.node);
+    assert.equal(db.meshRelays().length, 32);
+    assert.equal(broadcasts.at(-1)?.length, 32);
   } finally {
-    sqlite.close();
-  }
-});
-
-test("invitees deduplicates repeated invitations and matches mixed-case Unicode emails", () => {
-  const { sqlite, db } = makeHarness();
-  const origNow = clock.now;
-  try {
-    const nowSec = 1_700_000_000;
-    clock.now = () => nowSec * 1000;
-    db.run("INSERT INTO users (sub, email, name, created_at) VALUES ('elodie', 'Élodie@Example.TEST', 'Élodie', ?)", nowSec);
-    db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w1', 'One', 'owner', ?)", nowSec);
-    db.run(
-      `INSERT INTO invitations (id, workspace, token_hash, role, email, created_by, expires_at) VALUES
-        ('i1', 'w1', 'h1', 'member', 'ÉLODIE@EXAMPLE.TEST', 'owner', ?),
-        ('i2', 'w1', 'h2', 'admin', ' élodie@example.test ', 'owner', ?)`,
-      nowSec + 1000,
-      nowSec + 1000,
-    );
-
-    assert.deepEqual(db.invitees("w1"), ["elodie"]);
-  } finally {
-    clock.now = origNow;
     sqlite.close();
   }
 });

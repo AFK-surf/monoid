@@ -55,7 +55,7 @@ export class DirectoryRelays {
       if (enroll) {
         const token = this.#db.one("SELECT * FROM relay_tokens WHERE token_hash = ? AND expires_at > ?", hash!, nowSeconds()) ?? fail(403, "invalid_token");
         if (token.url !== null || token.target !== null) fail(403, "wrong_relay_kind");
-        if ((!old || old.revoked) && this.#host.meshRelays().length >= 32) fail(409, "too_many_mesh_relays");
+        if ((!old || old.revoked) && (this.#db.one("SELECT COUNT(*) AS n FROM mesh_relays WHERE revoked = 0")?.n as number) >= 32) fail(409, "too_many_mesh_relays");
         if (!old && (this.#db.one("SELECT COUNT(*) AS n FROM mesh_relays")?.n as number) >= 256) fail(409, "mesh_registry_capacity");
         const generation = old ? Number(old.generation) + 1 : 1;
         if (!Number.isSafeInteger(generation)) fail(409, "mesh_generation_exhausted");

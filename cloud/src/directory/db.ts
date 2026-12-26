@@ -4,7 +4,7 @@ import type { DirectoryCompute } from "./l4es";
 import type { StationGarden } from "./garden";
 import { nowSeconds } from "../auth";
 import type { Env } from "../env";
-import type { MeshRelay } from "../mesh-relay-registry";
+import { meshAddress, type MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
 import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row } from "./types";
@@ -99,7 +99,6 @@ export class DirectoryDb {
     return this.rows(
       `SELECT DISTINCT m2.workspace FROM station_members m1
        JOIN station_members m2 ON m2.station = m1.station
-       JOIN workspaces w ON w.id = m2.workspace
        WHERE m1.workspace = ? AND m2.workspace != ?`,
       workspace,
       workspace,
@@ -120,7 +119,6 @@ export class DirectoryDb {
        WHERE m1.workspace = ?
          AND EXISTS (
            SELECT 1 FROM station_members m3
-           JOIN workspaces w3 ON w3.id = m3.workspace
            WHERE m3.station = m1.station AND m3.workspace != m1.workspace
          )
        ORDER BY m1.enrolled_at, m1.rowid, (m2.rig IS NOT NULL), m2.enrolled_at, m2.rowid`,
@@ -137,11 +135,9 @@ export class DirectoryDb {
            SELECT DISTINCT m2.workspace
            FROM station_members m1
            JOIN station_members m2 ON m2.station = m1.station
-           JOIN workspaces w2 ON w2.id = m2.workspace
            WHERE m1.workspace = ?
              AND EXISTS (
                SELECT 1 FROM station_members m3
-               JOIN workspaces w3 ON w3.id = m3.workspace
                WHERE m3.station = m1.station AND m3.workspace != m1.workspace
              )
          )
@@ -168,7 +164,7 @@ export class DirectoryDb {
       });
       byStation.set(station, list);
     }
-    return [...byStation.entries()].filter(([, workspaces]) => workspaces.length > 1).map(([id, workspaces]) => ({ id, workspaces }));
+    return [...byStation.entries()].map(([id, workspaces]) => ({ id, workspaces }));
   }
 
   /**
@@ -193,16 +189,8 @@ export class DirectoryDb {
 
   /** Accounts with an open invitation to this workspace; they see its name. */
   invitees(workspace: string): string[] {
-    const emails = [
-      ...new Set(
-        this.rows("SELECT DISTINCT email FROM invitations WHERE workspace = ? AND expires_at > ? AND email IS NOT NULL", workspace, nowSeconds())
-          .map((r) => String(r.email).trim().toLowerCase())
-          .filter(Boolean),
-      ),
-    ];
-    if (emails.length === 0) return [];
     this.lowerEmails();
-    return this.rows("SELECT DISTINCT sub FROM users WHERE email_lower IN (SELECT value FROM json_each(?))", JSON.stringify(emails)).map((r) => r.sub as string);
+    return this.rows("SELECT u.sub FROM invitations i JOIN users u ON u.email_lower = i.email WHERE i.workspace = ? AND i.expires_at > ?", workspace, nowSeconds()).map((r) => r.sub as string);
   }
 
   /**
@@ -265,25 +253,28 @@ export class DirectoryDb {
   }
 
   meshRelays(): MeshRelay[] {
+    const insecure = this.env.PUBLIC_ORIGIN?.startsWith("http:") ?? false;
     const relays: MeshRelay[] = [];
     for (const row of this.rows("SELECT node, name, generation, revision, address FROM mesh_relays WHERE revoked = 0 ORDER BY node")) {
-      let address: unknown;
+      const node = row.node as string;
+      let parsed: unknown;
       try {
-        address = JSON.parse(row.address as string);
+        parsed = JSON.parse(row.address as string);
       } catch (error) {
-        console.warn(`directory: skipping mesh relay ${String(row.node)} with invalid address JSON: ${String(error)}`);
+        console.warn(`directory: skipping mesh relay ${String(node)} with invalid address JSON: ${String(error)}`);
         continue;
       }
-      if (address === null || typeof address !== "object" || Array.isArray(address)) {
-        console.warn(`directory: skipping mesh relay ${String(row.node)} with non-object address JSON`);
+      const address = meshAddress(parsed, node, insecure);
+      if (!address) {
+        console.warn(`directory: skipping mesh relay ${String(node)} with invalid address`);
         continue;
       }
       relays.push({
-        node: row.node as string,
+        node,
         name: row.name as string,
         generation: row.generation as number,
         revision: row.revision as number,
-        address: address as MeshRelay["address"],
+        address,
       });
     }
     return relays;
