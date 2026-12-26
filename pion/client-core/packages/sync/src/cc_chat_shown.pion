@@ -129,8 +129,6 @@ fn ClientCore::chat_shown_out(
 // topic still places the files, without pulling their sources into that topic.
 struct ChatProjection {
   for_sub : Bool
-  // (going to the app typed: its agents' trees as their kept JSON, `views::project_chat`'s `raw_md_bus`)
-  raw_md_bus : Bool
   mut page : Option[(ChatPage, String, Int)]
   raw_jobs : Map[String, Array[base_codec::Json]]
   mut thread_times : (Option[Int64], Option[Int64])

@@ -34,21 +34,16 @@ pub fn chat_typed_of(v : codec::Json) -> Option[core_bus::TypedChatView] {
 
 ///|
 /// Resolve a `chat` topic value to its JSON head object: decodes `TypedChatView` once via `chat_head_wire_text`
-/// into an 8-slot MRU cache keyed by `physical_equal` then `core_bus::typed_chat_head_same` (returning the same JSON
-/// pointer across message-only streaming updates), and returns JSON values unchanged.
+/// into an 8-slot MRU cache of message-free heads (`core_bus::typed_chat_head_only`), keyed by `physical_equal` then
+/// `==` (returning the same JSON pointer across message-only streaming updates), and returns JSON values unchanged.
 pub fn chat_head_value(v : Option[codec::Json]) -> Option[codec::Json] {
   guard v is Some(raw) else { return Option::None }
   guard chat_typed_of(raw) is Some(snap) else { return v }
   let cache = chat_head_decoded.v
-  let n = cache.length()
-  for i in 0..<n {
-    if physical_equal(cache[i].0, snap) {
-      return Some(cache[i].1)
-    }
-  }
-  for i in 0..<n {
-    if core_bus::typed_chat_head_same(cache[i].0, snap) {
-      let j = cache[i].1
+  let head = core_bus::typed_chat_head_only(snap)
+  for i in 0..<cache.length() {
+    if physical_equal(cache[i].0, head) || cache[i].0 == head {
+      let entry = cache[i]
       if i > 0 {
         let mut k = i
         while k > 0 {
@@ -56,21 +51,21 @@ pub fn chat_head_value(v : Option[codec::Json]) -> Option[codec::Json] {
           k -= 1
         }
       }
-      cache[0] = (snap, j)
-      return Some(j)
+      cache[0] = (head, entry.1)
+      return Some(entry.1)
     }
   }
-  match codec::parse_json(core_bus::chat_head_wire_text(snap)) {
+  match codec::parse_json(core_bus::chat_head_wire_text(head)) {
     Ok(j) => {
       if cache.length() < 8 {
-        cache.push((snap, j))
+        cache.push((head, j))
       }
       let mut k = cache.length() - 1
       while k > 0 {
         cache[k] = cache[k - 1]
         k -= 1
       }
-      cache[0] = (snap, j)
+      cache[0] = (head, j)
       Some(j)
     }
     Err(_) => Option::None

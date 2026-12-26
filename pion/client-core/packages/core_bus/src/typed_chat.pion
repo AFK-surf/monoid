@@ -711,84 +711,16 @@ pub fn typed_chat_same(a : TypedChatView, b : TypedChatView) -> Bool {
   physical_equal(a, b) || a == b
 }
 
-/// Whether `a` and `b` carry the same chat head (every field except `messages`), avoiding allocations on pointer hits.
+let empty_chat_msgs : Rows[TypedChatMessage] = Rows::of([])
+
+/// Copy `v` with `messages` replaced by the shared empty list so head caches do not retain messages.
+pub fn typed_chat_head_only(v : TypedChatView) -> TypedChatView {
+  if v.messages.items.length() == 0 { v } else { TypedChatView::{ ..v, messages: empty_chat_msgs } }
+}
+
+/// Whether `a` and `b` carry the same chat head (every field except `messages`).
 pub fn typed_chat_head_same(a : TypedChatView, b : TypedChatView) -> Bool {
-  if physical_equal(a, b) { return true }
-  a.archived == b.archived &&
-  a.pinned == b.pinned &&
-  a.muted == b.muted &&
-  a.me == b.me &&
-  a.thread == b.thread &&
-  a.title == b.title &&
-  a.place == b.place &&
-  a.slack_url == b.slack_url &&
-  a.slack_app == b.slack_app &&
-  a.feishu_url == b.feishu_url &&
-  a.comma_url == b.comma_url &&
-  a.comma_app == b.comma_app &&
-  (physical_equal(a.cc.items, b.cc.items) || a.cc == b.cc) &&
-  (physical_equal(a.people.items, b.people.items) || a.people == b.people) &&
-  (physical_equal(a.agents.items, b.agents.items) || a.agents == b.agents) &&
-  a.inline_previews == b.inline_previews &&
-  (physical_equal(a.elsewhere.items, b.elsewhere.items) || a.elsewhere == b.elsewhere) &&
-  a.more == b.more &&
-  a.first_entry == b.first_entry &&
-  a.older == b.older &&
-  a.older_failed == b.older_failed &&
-  a.last_entry == b.last_entry &&
-  a.letters == b.letters &&
-  a.newer == b.newer &&
-  a.at == b.at &&
-  a.at_offset == b.at_offset &&
-  a.unread_line == b.unread_line &&
-  a.unread_above == b.unread_above &&
-  (physical_equal(a.outbox.items, b.outbox.items) || a.outbox == b.outbox) &&
-  a.joins_until == b.joins_until &&
-  a.link == b.link &&
-  a.offline == b.offline &&
-  a.offline_note == b.offline_note &&
-  a.updating == b.updating &&
-  a.watch == b.watch &&
-  a.pending == b.pending &&
-  a.key == b.key &&
-  a.failed == b.failed &&
-  a.connection == b.connection &&
-  a.station_update == b.station_update &&
-  (physical_equal(a.screens.items, b.screens.items) || a.screens == b.screens) &&
-  a.can_browser == b.can_browser &&
-  a.can_terminal == b.can_terminal &&
-  a.decision == b.decision &&
-  (physical_equal(a.asks.items, b.asks.items) || a.asks == b.asks) &&
-  a.state_text == b.state_text &&
-  a.state_lead == b.state_lead &&
-  a.state_rest == b.state_rest &&
-  a.ask_clear == b.ask_clear &&
-  a.state_ask == b.state_ask &&
-  a.moving == b.moving &&
-  a.move_failed == b.move_failed &&
-  a.switch_station == b.switch_station &&
-  a.handoff_stage == b.handoff_stage &&
-  a.cache_cold == b.cache_cold &&
-  a.archivable == b.archivable &&
-  a.xshare == b.xshare &&
-  a.publish == b.publish &&
-  a.opener == b.opener &&
-  (physical_equal(a.openers.items, b.openers.items) || a.openers == b.openers) &&
-  (physical_equal(a.opened.items, b.opened.items) || a.opened == b.opened) &&
-  a.opened_text == b.opened_text &&
-  a.tabs == b.tabs &&
-  a.project == b.project &&
-  a.project_locked == b.project_locked &&
-  a.tags == b.tags &&
-  a.projects == b.projects &&
-  a.projects_writable == b.projects_writable &&
-  a.thread_moved == b.thread_moved &&
-  a.thread_station == b.thread_station &&
-  a.pin_folder == b.pin_folder &&
-  a.pin_folder_at == b.pin_folder_at &&
-  a.folders == b.folders &&
-  a.opened_summary == b.opened_summary &&
-  a.refills_at == b.refills_at
+  physical_equal(a, b) || typed_chat_head_only(a) == typed_chat_head_only(b)
 }
 
 /// Encode a single chat message as compact wire JSON matching `view_text` for `TypedChatView.messages[i]`.
@@ -798,7 +730,7 @@ pub fn chat_msg_wire_text(m : TypedChatMessage) -> String {
 
 /// Encode a chat's head (all fields except `messages`) as compact wire JSON matching `view_text`.
 pub fn chat_head_wire_text(v : TypedChatView) -> String {
-  strip_null_fields(json::to_string(TypedChatView::{ ..v, messages: Rows::of([]) }), keep_md_in_content=true)
+  strip_null_fields(json::to_string(typed_chat_head_only(v)), keep_md_in_content=true)
 }
 
 fn validate_chat_quota(q : TypedQuota) -> Result[Unit, String] {

@@ -739,7 +739,6 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
     let ok = match sess.refreshes.chat_stamps.get(sub.id) {
       Some(entry) => {
         let sub_ok = match entry.bound_sub { Some(bs) => physical_equal(bs, sub); None => true }
-        let raw_md_bus = bus_id(sub.id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
         let (ag, vg) = runtime_gens(sess, sub.topic)
         if sub_ok &&
         runtime_current(sess, sub) &&
@@ -754,7 +753,7 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
         entry.topic_key == protocol::topic_key(sub.topic) &&
         sub.last_view is Some(core_bus::TypedView::Chat(prev_view)) &&
         physical_equal(entry.rendered, prev_view) {
-          match sess.core.try_patch_chat_send(sub.topic, prev_view, entry.stamp, st, th, ck, c.writes, host, raw_md_bus, check_moving=!c.no_prior, allow_decision_answer=(c.name == "decision.answer")) {
+          match sess.core.try_patch_chat_send(sub.topic, prev_view, entry.stamp, st, th, ck, c.writes, host, check_moving=!c.no_prior, allow_decision_answer=(c.name == "decision.answer")) {
             Some((next_view, next_write_gen)) => {
               let stamp = entry.stamp
               stamp.write_gen = next_write_gen
@@ -762,7 +761,7 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
               stamp.known_cks.set(ck, true)
               drop_chat_stamp(sess, sub.id)
               let tracked_ok = emit_runtime_chat_view(sess, sub, next_view, changed=true)
-              if tracked_ok && sub.last_view is Some(core_bus::TypedView::Chat(lv)) && (!stamp.raw_md_bus || (typed_sub(sub) && core_bus::active_gen() > 0)) {
+              if tracked_ok && sub.last_view is Some(core_bus::TypedView::Chat(lv)) {
                 put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..entry, bound_sub: Some(sub), rendered: lv, stamp })
               }
               true

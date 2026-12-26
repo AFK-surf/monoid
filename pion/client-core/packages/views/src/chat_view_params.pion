@@ -365,8 +365,6 @@ pub fn project_chat_by_params(
   out_thread_chat : Option[Array[ThreadChatRead]] = None,
   moved_resolved : Bool = false,
   answered : Option[(String, Int, Int) -> Bool] = None,
-  // (for a page going to the app typed: its agents' kept Markdown as JSON, unread, `project_chat`'s `raw_md_bus`)
-  raw_md_bus : Bool = false,
   out_handoff : Option[Array[base_codec::Json]] = None,
 ) -> sql::SqlResult[core_bus::TypedChatView] {
   let mut eff_station = station
@@ -525,7 +523,6 @@ pub fn project_chat_by_params(
         out_thread=out_thread,
         answered~,
         out_handoff~,
-        raw_md_bus~,
       ) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(v) => v

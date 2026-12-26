@@ -593,9 +593,42 @@ test "chat_head_value reuses head JSON pointer across message-only updates and m
     #|{"title":"Chat A Renamed","messages":[{"seq":1,"ts":"1.1","authorKind":"agent","text":"a1 streamed"}]}
   ))
   let ha3 = chat_head_value(Some(ct_head("view 6105", ct_snap(a3)))).unwrap_or(codec::Json::Null)
+  ct_must(chat_head_decoded.v.length() > 0 && chat_head_decoded.v[0].0.messages.items.length() == 0, "cached head drops messages")
+  // MRU promotion on hit: fill 8 slots (0..7), touch slot 7 to promote it, then add a 9th and verify slot 7 survives.
+  chat_head_decoded.v.clear()
+  let hs : Array[codec::Json] = []
+  let ag = "[{\"session\":{\"key\":\"ag-0\",\"runtime\":\"claude\",\"process\":\"idle\",\"pending\":0,\"statusText\":\"\",\"tone\":\"\",\"titleText\":\"\",\"agentText\":\"\",\"runtimeText\":\"\",\"efforts\":[]},\"status\":\"idle\",\"attention\":[],\"jobs\":[]}]"
+  let mut s0_agents = sa1.agents.items
+  for i in 0..<8 {
+    let extra = if i == 0 { ",\"agents\":" + ag } else { "" }
+    let c = ct_norm_chat(op_json("{\"title\":\"MRU " + i.to_string() + "\"" + extra + ",\"messages\":[{\"seq\":1,\"ts\":\"1.1\",\"authorKind\":\"agent\",\"text\":\"m\"}]}"))
+    let s = ct_snap(c)
+    if i == 0 { s0_agents = s.agents.items }
+    hs.push(chat_head_value(Some(ct_head("view 620" + i.to_string(), s))).unwrap_or(codec::Json::Null))
+  }
+  let c0_again = ct_norm_chat(op_json("{\"title\":\"MRU 0\",\"agents\":" + ag + ",\"messages\":[{\"seq\":1,\"ts\":\"1.1\",\"authorKind\":\"agent\",\"text\":\"m2\"}]}"))
+  let s0_again = ct_snap(c0_again)
+  let h0_again = chat_head_value(Some(ct_head("view 6210", s0_again))).unwrap_or(codec::Json::Null)
+  let s0_refreshed_from_7 = !physical_equal(s0_agents, s0_again.agents.items) && physical_equal(chat_head_decoded.v[0].0.agents.items, s0_again.agents.items)
+  let c0_same_slot = ct_norm_chat(op_json("{\"title\":\"MRU 0\",\"agents\":" + ag + ",\"messages\":[{\"seq\":1,\"ts\":\"1.1\",\"authorKind\":\"agent\",\"text\":\"m2b\"}]}"))
+  let s0_same_slot = ct_snap(c0_same_slot)
+  let h0_same_slot = chat_head_value(Some(ct_head("view 6214", s0_same_slot))).unwrap_or(codec::Json::Null)
+  let s0_refreshed_at_0 = !physical_equal(s0_again.agents.items, s0_same_slot.agents.items) && physical_equal(chat_head_decoded.v[0].0.agents.items, s0_same_slot.agents.items)
+  let c8 = ct_norm_chat(op_json("{\"title\":\"MRU 8\",\"messages\":[{\"seq\":1,\"ts\":\"1.1\",\"authorKind\":\"agent\",\"text\":\"m\"}]}"))
+  let _ = chat_head_value(Some(ct_head("view 6211", ct_snap(c8)))).unwrap_or(codec::Json::Null)
+  let c0_check = ct_norm_chat(op_json("{\"title\":\"MRU 0\",\"agents\":" + ag + ",\"messages\":[{\"seq\":1,\"ts\":\"1.1\",\"authorKind\":\"agent\",\"text\":\"m3\"}]}"))
+  let h0_kept = chat_head_value(Some(ct_head("view 6212", ct_snap(c0_check)))).unwrap_or(codec::Json::Null)
+  let c1_check = ct_norm_chat(op_json("{\"title\":\"MRU 1\",\"messages\":[{\"seq\":1,\"ts\":\"1.1\",\"authorKind\":\"agent\",\"text\":\"m3\"}]}"))
+  let h1_evicted = chat_head_value(Some(ct_head("view 6213", ct_snap(c1_check)))).unwrap_or(codec::Json::Null)
+  let all_empty = collections::arr_iter(chat_head_decoded.v).all(fn(e) { e.0.messages.items.length() == 0 })
   chat_head_decoded.v.clear()
   chats_typed_lookup.v = old_lookup
   ct_must(physical_equal(ha1, ha2), "chat A head reused across message-only update and chat B read")
   ct_must(physical_equal(hb1, hb2), "chat B head reused across message-only update and chat A read")
   ct_must(!physical_equal(ha2, ha3), "chat A title change returns fresh head")
+  ct_must(all_empty, "every cached head slot holds empty messages")
+  ct_must(s0_refreshed_from_7, "hit at slot 7 refreshes cached head key to latest snap Rows")
+  ct_must(s0_refreshed_at_0, "hit at slot 0 refreshes cached head key to latest snap Rows")
+  ct_must(physical_equal(hs[0], h0_again) && physical_equal(hs[0], h0_same_slot) && physical_equal(hs[0], h0_kept), "MRU touch promoted slot 7 to survive eviction")
+  ct_must(!physical_equal(hs[1], h1_evicted), "least-recently-used MRU 1 was evicted")
 }

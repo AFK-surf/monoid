@@ -1,5 +1,5 @@
-// A chat page going to the app typed (`project_chat`'s `raw_md_bus`): its agents' trees taken as their kept JSON
-// verbatim in `TypedMd.raw`, never parsed into a JSON AST, and never handed raw to a custom origin or from bad rows.
+// A chat page's Markdown trees on cloud origins are taken as their kept JSON verbatim in `TypedMd.raw`,
+// never parsed into a JSON AST, and never handed raw to a custom origin or from bad rows.
 
 import "base_codec"
 import "core_bus"
@@ -38,9 +38,9 @@ fn mr_entries(texts : Array[String]) -> Array[(Int, base_codec::Json)] {
   out
 }
 
-fn mr_show(p : MrPage, texts : Array[String], raw : Bool, origin : String = "") -> core_bus::TypedChatView {
+fn mr_show(p : MrPage, texts : Array[String], origin : String = "") -> core_bus::TypedChatView {
   let notices = NoticeContext::new(base_codec::json_null(), false, "still.fail", origin=origin)
-  match project_chat(p.db, p.md, "ws/a", 7, "lin@example.com", 2000L, page_entries=Some(mr_entries(texts)), message_memo=Some(p.memo), notices=Some(notices), raw_md_bus=raw) {
+  match project_chat(p.db, p.md, "ws/a", 7, "lin@example.com", 2000L, page_entries=Some(mr_entries(texts)), message_memo=Some(p.memo), notices=Some(notices)) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
@@ -62,35 +62,32 @@ fn mr_must(cond : Bool, msg : String) -> Unit {
   if !cond { panic("chat-md-raw: " + msg) }
 }
 
-test "chat-md-raw: a typed opening takes kept JSON verbatim in TypedMd.raw, with identical rest of page" {
+test "chat-md-raw: cloud origin takes kept JSON verbatim in TypedMd.raw and reuses memo without re-reading" {
   let kept = mr_kept(MR_TEXTS)
   let p = mr_page(kept)
-  let plain = mr_show(mr_page(kept), MR_TEXTS, false)
-  let typed = mr_show(p, MR_TEXTS, true)
+  let first = mr_show(p, MR_TEXTS)
   for i in 0..<MR_TEXTS.length() {
-    mr_must(mr_md(typed, i) == kept[i].1, "raw verbatim " + i.to_string())
-    mr_must(mr_md(plain, i) == kept[i].1, "plain matches kept " + i.to_string())
+    mr_must(mr_md(first, i) == kept[i].1, "raw verbatim " + i.to_string())
   }
-  mr_must(base_codec::json_stringify(ct_json(typed)) == base_codec::json_stringify(ct_json(plain)), "identical page JSON")
-  // typed -> untyped with same memo: no extra md_kept read
   let mark = p.fake.ran.length()
-  let untyped = mr_show(p, MR_TEXTS, false)
+  let second = mr_show(p, MR_TEXTS)
   for i in 0..<MR_TEXTS.length() {
-    mr_must(mr_md(untyped, i) == kept[i].1, "typed then untyped " + i.to_string())
+    mr_must(mr_md(second, i) == kept[i].1, "memo kept " + i.to_string())
   }
+  mr_must(base_codec::json_stringify(ct_json(second)) == base_codec::json_stringify(ct_json(first)), "identical page JSON")
   mr_must(mk_md_reads(p.fake, mark) == 0, "no row read again")
 }
 
-test "chat-md-raw: typed again after trees are cleared keeps raw JSON with zero reads or parses" {
+test "chat-md-raw: repeated open after trees are cleared keeps raw JSON with zero reads or parses" {
   let kept = mr_kept(MR_TEXTS)
   let p = mr_page(kept)
-  let first = mr_show(p, MR_TEXTS, true)
+  let first = mr_show(p, MR_TEXTS)
   let trees = p.md.trees()
   let parsed0 = mr_parsed(p.md)
   trees.clear()
   mr_must(trees.length() == 0, "let go of")
   let mark = p.fake.ran.length()
-  let second = mr_show(p, MR_TEXTS, true)
+  let second = mr_show(p, MR_TEXTS)
   mr_must(mk_md_reads(p.fake, mark) == 0, "no md_kept read")
   mr_must(mr_parsed(p.md) == parsed0, "nothing parsed again")
   for i in 0..<MR_TEXTS.length() {
@@ -101,17 +98,17 @@ test "chat-md-raw: typed again after trees are cleared keeps raw JSON with zero 
 test "chat-md-raw: another origin rewrites links and malformed rows fall back without leaking bad text" {
   let kept = mr_kept(MR_TEXTS)
   let origin = "https://my.example.org"
-  let typed = mr_show(mr_page(kept), MR_TEXTS, true, origin=origin)
-  let plain = mr_show(mr_page(kept), MR_TEXTS, false, origin=origin)
+  let rewritten = mr_show(mr_page(kept), MR_TEXTS, origin=origin)
   for i in 0..<MR_TEXTS.length() {
-    mr_must(mr_md(typed, i) == mr_md(plain, i), "another origin " + i.to_string())
+    let want = base_codec::json_stringify(md_for_origin(parse_md_ast(MR_TEXTS[i]), origin))
+    mr_must(mr_md(rewritten, i) == want, "another origin " + i.to_string())
   }
   for bad in ["not json", "[[\"p\",", "{\"a\":1}", "\"words\"", "[1e5]", "[[\"p\"]] x", "  "] {
     let rows = [(MR_TEXTS[0], bad), kept[1], kept[2]]
     let pa = mr_page(rows)
-    let x = mr_show(pa, MR_TEXTS, true)
-    let y = mr_show(mr_page(rows), MR_TEXTS, false)
-    mr_must(mr_md(x, 0) == mr_md(y, 0), "row " + bad + ": as untyped")
+    let x = mr_show(pa, MR_TEXTS)
+    let want0 = base_codec::json_stringify(md_of_kept(mr_page(rows).md, MR_TEXTS[0], 7, 2000L, raw=false).0)
+    mr_must(mr_md(x, 0) == want0, "row " + bad + ": matches parsed kept row")
     mr_must(pa.md.trees().raw_if_same(MR_TEXTS[0], base_codec::Json::Str(mr_md(x, 0))).is_none(), "row " + bad + ": never kept raw as JSON")
   }
 }

@@ -633,14 +633,12 @@ pub fn project_chat(
   held_thread : Option[store::ThreadRead] = None,
   out_thread : Option[Array[store::ThreadRead]] = None,
   answered : Option[(String, Int, Int) -> Bool] = None,
-  raw_md_bus : Bool = false,
   out_handoff : Option[Array[base_codec::Json]] = None,
 ) -> sql::SqlResult[core_bus::TypedChatView] {
   let notice_ctx = match notices {
     Some(c) => c
     None => NoticeContext::none()
   }
-  let _ = raw_md_bus
   // (a chat's agents as its row lists them, whose sessions a message's words sent as a file are read of)
   let agy_agents = match chat_meta {
     Some(cm) => j_arr(cm, "agents")

@@ -168,12 +168,13 @@ fn chat_wire_json(sub : RuntimeSub, v : core_bus::TypedChatView) -> base_codec::
   let head_fields = match sub.chat_wire_head {
     Some((prev_h, fs)) if core_bus::typed_chat_head_same(prev_h, v) => fs
     _ => {
-      let head_text = core_bus::chat_head_wire_text(v)
+      let head = core_bus::typed_chat_head_only(v)
+      let head_text = core_bus::chat_head_wire_text(head)
       let fs = match base_codec::json_parse(head_text) {
         base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
         _ => []
       }
-      sub.chat_wire_head = Some((v, fs))
+      sub.chat_wire_head = Some((head, fs))
       fs
     }
   }

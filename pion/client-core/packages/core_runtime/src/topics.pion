@@ -475,8 +475,7 @@ fn emit_topic_refresh_sliced(
         let emit_from = sess.core.spent_from()
         let tracked_ok = emit_runtime_chat_view(sess, sub, now, changed=had_prev, asked=asked)
         sess.core.spent_to("chat.emit", emit_from)
-        if tracked_ok && fresh_stamp is Some(e) && sub.last_view is Some(core_bus::TypedView::Chat(lv)) &&
-        (!e.stamp.raw_md_bus || (typed_sub(sub) && core_bus::active_gen() > 0)) {
+        if tracked_ok && fresh_stamp is Some(e) && sub.last_view is Some(core_bus::TypedView::Chat(lv)) {
           put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..e, bound_sub: Some(sub), rendered: lv })
         }
         if !had_prev { pool_chats_sent(sess, sub.topic) }
@@ -565,16 +564,14 @@ fn evaluate_runtime_topic(
   drop_chat_stamp(sess, id)
   match topic.name {
     "chats" => sess.core.answer_chats_topic(id, topic, runtime_topic_host(sess), changed_keys=changed_keys, header_only=header_only, work=chat_work, for_sub=true)
-    // (to go typed on the bus on now, `typed_sub`: its agents' trees as their kept JSON, never read on the way)
     "chat" => {
-      let raw_md_bus = bus_id(id) && core_bus::typed_enabled() && core_bus::active_gen() > 0
       let host = runtime_topic_host(sess)
-      let res = sess.core.answer_chat_topic(id, topic, host, read_parent=match opening { Some(t) => t.read_parent; None => None }, raw_md_bus~)
+      let res = sess.core.answer_chat_topic(id, topic, host, read_parent=match opening { Some(t) => t.read_parent; None => None })
       if sess.refreshes.w196_fast_send_enabled {
         match res {
           Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(rendered))) => {
             let resolved = sess.core.chat_sub_resolved_target(id)
-            match sess.core.make_chat_render_stamp(topic, rendered, host, raw_md_bus, sess.db.write_generation(), resolved) {
+            match sess.core.make_chat_render_stamp(topic, rendered, host, sess.db.write_generation(), resolved) {
               Some(stamp) => {
                 let (ag, vg) = runtime_gens(sess, topic)
                 put_chat_stamp(sess, id, ChatStampEntry::{
