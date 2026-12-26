@@ -189,7 +189,9 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
       assert.ok(existsSync(join(shData, "app.before-replace")), "official backup saved");
       const ov1 = JSON.parse(readFileSync(join(shApp, "OVERRIDE"), "utf8"));
       assert.equal(ov1.baseVersion, "0.1.11120");
+      assert.equal(ov1.baseBuild, 11120);
       assert.equal(ov1.kind, "overlay");
+      assert.equal(ov1.note, "hotfix 1");
       const cfg1 = JSON.parse(readFileSync(join(shData, "config.json"), "utf8"));
       assert.equal(cfg1.autoUpdate, false);
       assert.equal(cfg1.autoUpdateWhen.restoreAuto, true);
@@ -214,7 +216,17 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
       assert.equal(readFileSync(join(shData, "app.before-replace", "station", "main.js"), "utf8"), "// original\n");
 
       // 4c. SIGUSR2 handoff failure rolls back to bundle2.
-      const sleeper = spawn(process.execPath, ["-e", "process.on('SIGUSR2', () => { require('fs').writeFileSync(process.argv[1], 'crash'); }); setInterval(() => {}, 1000);", join(shData, "run", "handoff-failed")], { stdio: "ignore" });
+      // (a launcher that takes the signal and says its handover failed; back once it listens for it)
+      const launcherThatFails = async () => {
+        const child = spawn(process.execPath, ["-e", "process.on('SIGUSR2', () => { require('fs').writeFileSync(process.argv[1], 'crash'); }); console.log('ready'); setInterval(() => {}, 1000);", join(shData, "run", "handoff-failed")], { stdio: ["ignore", "pipe", "ignore"] });
+        await new Promise<void>((done, fail) => {
+          child.stdout!.once("data", () => done());
+          child.once("error", fail);
+          child.once("exit", (code) => fail(new Error(`ended early (${code})`)));
+        });
+        return child;
+      };
+      const sleeper = await launcherThatFails();
       try {
         writeFileSync(join(shData, "run", "station.json"), JSON.stringify({ pid: sleeper.pid, startedAt: 1000, handoff: 1 }));
         const patch3 = join(shDir, "patch3.js");
@@ -252,6 +264,32 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
       const cfgRev = JSON.parse(readFileSync(join(shData, "config.json"), "utf8"));
       assert.equal(cfgRev.autoUpdateWhen, undefined);
       assert.equal(cfgRev.autoUpdate, true);
+
+      // 4f. A first replacement whose handoff fails: no official backup left by it, config.json as it was.
+      const sleeperFirst = await launcherThatFails();
+      try {
+        writeFileSync(join(shData, "run", "station.json"), JSON.stringify({ pid: sleeperFirst.pid, startedAt: 2000, handoff: 1 }));
+        const patchBad = join(shDir, "patch-first-bad.js");
+        writeFileSync(patchBad, "// first-bad\n");
+        let firstFailed = false;
+        try {
+          execFileSync("sh", [join(shApp, "bin", "stillfail"), "replace", "--main", patchBad, "--until-pr", "9001"], {
+            env: { ...shEnv, STILLFAIL_REPLACE_ALLOW_PID: "1", STILLFAIL_REPLACE_WAIT: "5", STILLFAIL_REPLACE_POLL: "0.1" },
+            stdio: "pipe",
+          });
+        } catch { firstFailed = true; }
+        assert.equal(firstFailed, true, "first replace fails when handoff fails");
+        assert.equal(readFileSync(join(shApp, "station", "main.js"), "utf8"), "// original\n", "rolled back to the official release");
+        assert.equal(existsSync(join(shApp, "OVERRIDE")), false, "no OVERRIDE left after rollback");
+        assert.equal(existsSync(join(shData, "app.before-replace")), false, "no backup left by it");
+        const cfgFirst = JSON.parse(readFileSync(join(shData, "config.json"), "utf8"));
+        assert.equal(cfgFirst.autoUpdate, true, "autoUpdate restored");
+        assert.equal(cfgFirst.autoUpdateWhen, undefined, "autoUpdateWhen rolled back");
+      } finally {
+        sleeperFirst.kill("SIGKILL");
+        rmSync(join(shData, "run", "station.json"), { force: true });
+        rmSync(join(shData, "run", "handoff-failed"), { force: true });
+      }
     }
   } finally {
     await Promise.all(eps.map((e) => e.close()));

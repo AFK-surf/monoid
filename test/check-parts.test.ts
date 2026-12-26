@@ -676,7 +676,9 @@ test("refusal code guards run for non-test Pion station sources and catalogs wit
     "station/src/api/routes/a.ts",
     "client/i18n/catalog/en/station.refused.json",
     "client/i18n/catalog/zh-TW/station.refused.json",
+    "station/test/refusal-catalog.test.ts",
     "station/test/refusal-codes.test.ts",
+    "station/test/support/ops/notice-code.ts",
     "station/test/pion-refusal-calls.test.ts",
     "scripts/check.sh",
   ]) {

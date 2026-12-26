@@ -1,110 +1,14 @@
-// The refusal codes' own rules (not a route's): the catalog file of the keys a refusal is said with, what an answer
+// The refusal codes' own rules (not a route's; the catalog's: refusal-catalog.test.ts): what an answer
 // builder does with a code, and the two catch-alls (`thrownAnswer`, `thrownRefusal`), which pass on a code an error
 // carries and make none (a person-caused refusal never gets a "update the app" hint from a generic one).
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
 import { test } from "node:test";
 import { Refused, error, genericRefusal, refusedAnswer, thrownAnswer, thrownRefusal } from "../src/api/request.ts";
 import { Said } from "../src/ops/i18n.ts";
 import { CodedRefusal, code, errorCodeOf, genericCode, validCode } from "../src/ops/notice-code.ts";
 import { INVALID_CODES } from "./refusal-fixtures.ts";
 
-const CATALOG = new URL("../../client/i18n/catalog/", import.meta.url);
-const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
-/// A key's words: one text, or a count's (`{"one", "other"}`: station/src/ops/i18n.ts chooses by `n`).
-type Refusal = string | Record<string, string>;
-const refusedOf = (lang: string) => JSON.parse(readFileSync(new URL(`${lang}/station.refused.json`, CATALOG), "utf8")) as Record<string, Refusal>;
-/// CLDR's count categories a count's words may name; `other` is always there.
-const COUNTS = new Set(["zero", "one", "two", "few", "many", "other"]);
-const REFUSED = Object.keys(refusedOf("en")).sort();
 const said = (a: { status: number; body: unknown }) => [a.status, JSON.parse(String(a.body))] as const;
-
-test("T1: station.refused.json has the same keys, and the same {names}, in all five languages", () => {
-  assert.ok(REFUSED.length > 0);
-  const namesIn = (s: string) => [...new Set([...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1]!))].sort().join(",");
-  // (a count's words: every form a non-empty text, of CLDR's categories with `other` among them, all of one {names})
-  const names = (v: Refusal, at: string) => {
-    if (typeof v === "string") return namesIn(v);
-    assert.ok(v !== null && typeof v === "object" && !Array.isArray(v), `${at}: a text or a count's words`);
-    assert.ok(typeof v.other === "string", `${at}: other`);
-    const each = Object.entries(v).map(([form, text]) => {
-      assert.ok(COUNTS.has(form), `${at}: ${form} is no count category`);
-      assert.ok(typeof text === "string" && text.length > 0, `${at} ${form}: words`);
-      return namesIn(text);
-    });
-    // (`one` may say its count as a word rather than {n}: every other form names what `other` names)
-    for (const [form, text] of Object.entries(v)) if (form !== "one") assert.equal(namesIn(text), namesIn(v.other!), `${at} ${form}`);
-    return [...new Set(each.join(",").split(",").filter(Boolean))].sort().join(",");
-  };
-  for (const lang of LANGS) {
-    const catalog = refusedOf(lang);
-    assert.deepEqual(Object.keys(catalog).sort(), REFUSED, lang);
-    for (const key of REFUSED) assert.equal(names(catalog[key]!, `${lang} ${key}`), names(refusedOf("en")[key]!, `en ${key}`), `${lang} ${key}`);
-  }
-});
-
-/// The production files of `dir` with `ext`, each with its text (no tests, no generated catalogs, no vendored code).
-function sources(dir: URL, ext: RegExp): [string, string][] {
-  const out: [string, string][] = [];
-  for (const e of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (!e.isFile() || !ext.test(e.name) || /(^|[._-])test\./.test(e.name) || /_test\.pion$/.test(e.name)) continue;
-    if (e.name === "i18n_catalog.pion" || /^catalog_gen.*\.pion$/.test(e.name) || /_codec_gen\.pion$/.test(e.name)) continue;
-    const path = join(e.parentPath, e.name);
-    // (station-host keeps test programs and scripts beside its packages that are no production source)
-    if (path.includes("node_modules") || path.includes("/_build/") || /\/(tests|integration|scripts)\//.test(path)) continue;
-    out.push([path, readFileSync(path, "utf8")]);
-  }
-  return out;
-}
-
-/// A generic key is the answer of a status, so it is "used" only when a production generic call has a status that
-/// maps to it: `genericError(413, …)` / `genericRefusal(…)` in Node, `generic(…)`, `generic_json(…)`, `json_generic(…)`,
-/// `refused_generic(…)`, `generic(…)`, `generic_body(…)` and `Route::Refuse(…)` in Pion.
-const GENERIC_CALL = /\b(?:genericError|genericRefusal|genericCode|generic_json|json_generic|refused_generic|generic_refusal_code|generic_body|generic|Refuse)\(\s*(\d{3})\b/g;
-const GENERIC_KEYS = new Set(["badRequest", "notFound", "conflict", "tooLarge", "busy", "failed"].map((n) => `station.refused.${n}`));
-
-/// Shipped keys no source answers with any more, their words kept for the stations from before that still send them
-/// (`client/i18n/AGENTS.md`): the day the last use went, and why. One goes, words and all, once `OLDEST_STATION`
-/// (`pion/client-core/packages/sync/src/station_build.pion`) is past the last build that sent it.
-const RETIRED: Record<string, { since: string; why: string }> = {
-  "station.refused.copies.s3HomeOnly": { since: "2026-12-25", why: "every workspace has S3 targets of its own, set by its own owners and admins" },
-  "station.refused.garden.missing": { since: "2026-12-25", why: "personal reply-suggest preferences sync via the station rather than Garden" },
-  "station.refused.profile.poolHomeManagersOnly": { since: "2026-12-24", why: "every workspace's owners and admins set a pool account's local settings, not the home workspace's alone" },
-};
-
-test("T1: every station.refused key a production source names is in the catalog, and every key in the catalog is used", () => {
-  const production = [
-    ...sources(new URL("../src/", import.meta.url), /\.ts$/),
-    ...sources(new URL("../../pion/station-main/packages/", import.meta.url), /\.pion$/),
-    ...sources(new URL("../../pion/station/packages/", import.meta.url), /\.pion$/),
-    ...sources(new URL("../../pion/station-host/", import.meta.url), /\.pion$/),
-  ];
-  assert.ok(production.length > 100);
-  const named = new Set<string>();
-  for (const [path, text] of production) {
-    for (const m of text.matchAll(/"(station\.refused\.[A-Za-z0-9_.]+)"/g)) {
-      if (!REFUSED.includes(m[1]!)) assert.fail(`${path} names ${m[1]}, which station.refused.json does not have`);
-      named.add(m[1]!);
-    }
-    for (const m of text.matchAll(GENERIC_CALL)) { const g = genericCode(Number(m[1])); if (g !== undefined) named.add(g.key); }
-  }
-  // (a generic key is used by a generic call's status alone: a literal naming it, as `notice-code.ts` does, is not a use)
-  const used = (k: string) => (GENERIC_KEYS.has(k) ? genericKeysCalled(production).has(k) : named.has(k));
-  for (const [k, { since, why }] of Object.entries(RETIRED)) {
-    assert.ok(REFUSED.includes(k), `${k} is retired: its words stay in station.refused.json, or it leaves RETIRED with them`);
-    assert.ok(!used(k), `${k} is used again: take it out of RETIRED`);
-    assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(since) && why.length > 0, `${k}: the day it was retired, and why`);
-  }
-  const unused = REFUSED.filter((k) => !used(k) && !Object.hasOwn(RETIRED, k));
-  assert.deepEqual(unused, [], `station.refused keys no production source uses (never shipped: drop them from the five station.refused.json; shipped: list them in RETIRED): ${unused.join(", ")}`);
-});
-
-function genericKeysCalled(production: [string, string][]): Set<string> {
-  const keys = new Set<string>();
-  for (const [, text] of production) for (const m of text.matchAll(GENERIC_CALL)) { const g = genericCode(Number(m[1])); if (g !== undefined) keys.add(g.key); }
-  return keys;
-}
 
 test("T4: a code a client would not take is a thrown bug under STILLFAIL_STRICT_CODES, and dropped without it", () => {
   const was = process.env.STILLFAIL_STRICT_CODES;

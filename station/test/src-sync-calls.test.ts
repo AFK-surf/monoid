@@ -4,6 +4,7 @@
 // update's own process and Codex's repair it runs) is read here; what the main thread still waits on is said by file
 // below, a list that only shrinks.
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -258,4 +259,22 @@ test("no synchronous call of node:fs or node:zlib on the main thread but those s
   }
   assert.deepEqual(found, [], "off the thread (fs/promises, zlib's callbacks), or `sync:` and why on its line: read before the station serves, or one step that must not be split");
   assert.deepEqual(STANDING.filter((file) => !standing.has(file)), [], "none left standing in it: take it off STANDING");
+});
+
+test("files a module finds beside itself are named as they lie beside main.js, where every module is bundled", () => {
+  // package.json's build copies them flat beside the main.js of build:node, so a path into another directory of src only
+  // works from the source (2026-11-04: the chat's own phone screen looked for ../screens/scrcpy-server and found none).
+  const src = fileURLToPath(new URL("../src/", import.meta.url));
+  const wrong: string[] = [];
+  for (const name of readdirSync(src, { recursive: true, encoding: "utf8" })) {
+    if (!name.endsWith(".ts")) continue;
+    readFileSync(join(src, name), "utf8").split("\n").forEach((line, i) => {
+      // Built from the source only: mesh's library from a local cargo build, and skills found by where the module runs.
+      if (line.includes("native/mesh/target/") || line.includes('import.meta.url.endsWith(".ts")')) return;
+      for (const m of line.matchAll(/new URL\("([^"]*)", import\.meta\.url\)/g)) {
+        if (!/^\.\/[^/]+\/?$/.test(m[1])) wrong.push(`${name}:${i + 1} ${m[1]}`);
+      }
+    });
+  }
+  assert.deepEqual(wrong, []);
 });

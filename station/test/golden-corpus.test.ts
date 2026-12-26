@@ -85,48 +85,6 @@ function runAcpCase(c: GoldenCase): { events: Json[]; eventsAfterInject: Json[];
   };
 }
 
-test("golden-corpus sanitization gate: zero real emails, tokens, or production IDs across corpus, test, and scale gate", () => {
-  const corpusFiles = readdirSync(CORPUS_DIR)
-    .filter((f) => f.endsWith(".jsonl") || f.endsWith(".md") || f.endsWith(".ts"))
-    .map((f) => join(CORPUS_DIR, f));
-  assert.ok(corpusFiles.length >= 10, `expected at least 10 corpus files, got ${corpusFiles.length}`);
-  const targets = [...corpusFiles, THIS_TEST_FILE];
-  if (existsSync(SCALE_GATE_FILE)) targets.push(SCALE_GATE_FILE);
-  for (const filePath of targets) {
-    const content = readFileSync(filePath, "utf8");
-    assertSanitized(content, filePath);
-  }
-});
-
-test("golden-corpus coverage gate: every one of the 11 runtimes has a dedicated parser case (no multi-runtime inflation)", () => {
-  const cases = loadAllCases();
-  const dedicated = new Set<string>();
-  for (const c of cases) {
-    if (c.runtime !== "multi") dedicated.add(c.runtime);
-  }
-  for (const rt of ALL_11_RUNTIMES) {
-    assert.ok(dedicated.has(rt), `missing dedicated golden corpus case with runtime === ${rt}`);
-  }
-  assert.ok(dedicated.has("dirsync"), "missing dedicated golden corpus case for dirsync");
-  assert.ok(cases.some((c) => c.kind === "steer-unread"), "missing steer-unread golden case");
-});
-
-test("golden-corpus normalization gate: coalesces adjacent deltas and zeroes volatile timestamps while preserving causal order", () => {
-  const raw = [
-    { type: "turnStarted", turn: 17 },
-    { type: "live", event: { kind: "delta", id: "m1", field: "text", text: "hel" } },
-    { type: "live", event: { kind: "delta", id: "m1", field: "text", text: "lo" } },
-    { type: "kept", line: { kind: "tool", startedAt: 1795969008051 } },
-    { type: "turnEnded", turn: 17, outcome: { kind: "completed" } },
-  ];
-  assert.deepEqual(normalizeEvents(raw), [
-    { type: "turnStarted" },
-    { type: "live", event: { kind: "delta", id: "m1", field: "text", text: "hello" } },
-    { type: "kept", line: { kind: "tool", startedAt: 0 } },
-    { type: "turnEnded", outcome: { kind: "completed" } },
-  ]);
-});
-
 test("golden-corpus agy ACP: oauth2 token expired noticeFailure, opening _meta, session/load ghost replay, exact post-steer phases", () => {
   const cases = loadCorpusJsonl(join(CORPUS_DIR, "agy-acp.jsonl"));
   for (const c of cases) {

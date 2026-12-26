@@ -8,10 +8,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { NO_STATION, mbStationBinary } from "./mb-harness.ts";
-import type { Held } from "../src/vault/keeper.ts";
-import { Proxy } from "../src/secret-run/proxy.ts";
-import { runWith } from "../src/vault/run.ts";
-import { makeCa, makeLeaf, pem } from "../src/secret-run/x509.ts";
+import { swapProxy } from "./support/secret-run/swap-proxy.ts";
+import { makeCa, makeLeaf, pem } from "./support/secret-run/x509.ts";
 import { runAdminCli } from "../../bin/admin-cli.ts";
 import { givenElsewhere } from "./prereq.ts";
 
@@ -207,7 +205,7 @@ test("the station's admin matches admin-cli.ts across commands, filters, guards,
   }
 });
 
-test("the station's admin works end-to-end through vault Proxy + runWith(mode: proxy) without leaking plaintext key", { skip }, async () => {
+test("the station's admin works end-to-end behind a proxy that puts the vault's key in for its placeholder, and never says the key", { skip }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "sf-mb-admin-cli-proxy-"));
   const dataDir = join(dir, "data");
   const realKey = "sfa_real_vault_secret_token_9876543210abcdef";
@@ -236,52 +234,25 @@ test("the station's admin works end-to-end through vault Proxy + runWith(mode: p
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   const port = (upstream.address() as { port: number }).port;
 
-  const proxy = new Proxy(join(dir, "proxy"), () => now, [pem(upstreamCa.cert)]);
-  const usedHosts: string[] = [];
-  const held: Held = {
-    request: { id: "r_admin_1", ws: "ws", vault: "v1", item: "i1", session: "s1", chat: "CHAT/1.0", mode: "proxy", reason: "admin cli", box: "", at: Math.floor(now / 1000), status: "granted" },
-    grant: { v: 1, ws: "ws", request: "r_admin_1", vault: "v1", item: "i1", mode: "proxy", hosts: ["localhost"], scope: "once", exp: Math.floor(now / 1000) + 600, secret: "", at: Math.floor(now / 1000), sig: { key: "", alg: "Ed25519", sig: "" } },
-    secret: { kind: "token", name: "Admin API Key", fields: { value: realKey } },
-    uses: 0,
-  };
+  const proxy = await swapProxy(join(dir, "proxy"), "localhost", realKey, pem(upstreamCa.cert));
+  const behind = { ...proxy.env, STILLFAIL_ADMIN_KEY: proxy.placeholder };
+  const said = (ran: { stdout: string; stderr: string }) => ran.stdout + ran.stderr;
 
   try {
-    const ran = await runWith(
-      held,
-      {
-        command: `${JSON.stringify(binary!)} admin --origin https://localhost:${port} --data ${JSON.stringify(dataDir)} --json whoami`,
-        cwd: dir,
-        env: "STILLFAIL_ADMIN_KEY",
-        timeoutMs: 15_000,
-      },
-      proxy,
-      { PATH: process.env.PATH ?? "" },
-      (host) => usedHosts.push(host),
-    );
-    assert.equal(ran.code, 0, ran.output);
+    const ran = await execReaderAdmin(["--origin", `https://localhost:${port}`, "--json", "whoami"], behind, dataDir);
+    assert.equal(ran.code, 0, said(ran));
     assert.equal(seenAuth, `Bearer ${realKey}`, "vault proxy must substitute placeholder with real sfa_ key");
-    assert.deepEqual(usedHosts, ["localhost"]);
-    assert.doesNotMatch(ran.output, new RegExp(realKey), "plaintext key must never appear in CLI output");
-    const parsed = JSON.parse(ran.output);
+    assert.deepEqual(proxy.used, ["localhost"]);
+    assert.doesNotMatch(said(ran), new RegExp(realKey), "plaintext key must never appear in CLI output");
+    const parsed = JSON.parse(ran.stdout);
     assert.equal(parsed.email, "alice@example.test");
     assert.equal(parsed.key.name, "Vault Key");
 
     // Large (>16KB) chunked JSON response over proxy tunnel
-    const bigRan = await runWith(
-      held,
-      {
-        command: `${JSON.stringify(binary!)} admin --origin https://localhost:${port} --data ${JSON.stringify(dataDir)} --json feedback get FB-99`,
-        cwd: dir,
-        env: "STILLFAIL_ADMIN_KEY",
-        timeoutMs: 15_000,
-      },
-      proxy,
-      { PATH: process.env.PATH ?? "" },
-      (host) => usedHosts.push(host),
-    );
-    assert.equal(bigRan.code, 0, bigRan.output);
-    assert.doesNotMatch(bigRan.output, new RegExp(realKey));
-    const bigParsed = JSON.parse(bigRan.output);
+    const bigRan = await execReaderAdmin(["--origin", `https://localhost:${port}`, "--json", "feedback", "get", "FB-99"], behind, dataDir);
+    assert.equal(bigRan.code, 0, said(bigRan));
+    assert.doesNotMatch(said(bigRan), new RegExp(realKey));
+    const bigParsed = JSON.parse(bigRan.stdout);
     assert.equal(bigParsed.item.logs.length, bigLogs.length);
   } finally {
     proxy.close();

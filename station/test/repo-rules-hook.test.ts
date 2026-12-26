@@ -1,4 +1,4 @@
-// The hook a Claude Code session runs after each tool (src/agents/repo-rules-hook.mjs): a repository's rules for agents
+// The hook a Claude Code session runs after each tool (assets/agents/repo-rules-hook.mjs): a repository's rules for agents
 // (AGENTS.md, else CLAUDE.md, from its root down to the directory touched) told the first time a tool touches it, by
 // the shell too, once per session and per subagent, again when a file changed (not to the tool that changed it) and
 // after a compaction; nothing outside a repository.
@@ -9,9 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { agyPostInvocationCommand } from "../src/agents/repo-rules.ts";
+import { agyPostInvocationCommand } from "./support/agents/agy-hooks.ts";
 
-// (the file repo-rules.ts names as REPO_RULES_HOOK: test/claude.test.ts and codex.test.ts hold that it is the one started)
 const REPO_RULES_HOOK = fileURLToPath(new URL("../assets/agents/repo-rules-hook.mjs", import.meta.url));
 
 const root = mkdtempSync(join(tmpdir(), "repo-rules-"));
@@ -231,7 +230,7 @@ test("Antigravity CLI's PostInvocation starts the hook only while a conversation
       env,
     }).toString();
   // As agy runs it: `sh -c`, with the station's Node (no native program beside a checkout's hook).
-  const command = agyPostInvocationCommand(REPO_RULES_HOOK, "linux", () => false);
+  const command = agyPostInvocationCommand(REPO_RULES_HOOK);
   const postInvocation = (conversationId: string) =>
     JSON.parse(execFileSync("sh", ["-c", command], { input: payload(conversationId, { hookEventName: "PostInvocation" }), env }).toString());
 
@@ -258,7 +257,7 @@ test("Antigravity CLI's PostInvocation starts the hook only while a conversation
 
 test("Antigravity CLI's PostInvocation reads its input to the end with nothing queued", { skip: process.platform === "win32" && "cmd /c starts the hook every time" }, () => {
   const none = mkdtempSync(join(tmpdir(), "repo-rules-none-"));
-  const command = agyPostInvocationCommand(REPO_RULES_HOOK, "linux", () => false);
+  const command = agyPostInvocationCommand(REPO_RULES_HOOK);
   // More than a pipe holds, with no newline at its end: a shell that leaves it unread always fails its writer (EPIPE).
   const input = JSON.stringify({ conversationId: "c-none", hookEventName: "PostInvocation", lastUserInput: "x".repeat(200_000) });
   const ran = spawnSync("sh", ["-c", command], { input, env: { ...process.env, TMPDIR: none, TEMP: none, TMP: none } });

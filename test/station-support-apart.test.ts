@@ -6,15 +6,16 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { OUTSIDE, wrongs } from "../scripts/station-support-apart.ts";
+import { KEPT, OUTSIDE, wrongs } from "../scripts/station-support-apart.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const SEAL = "station/test/support/secret-run/seal.ts";
 /// Its old place, put together here: this file is one of those looked at.
 const OLD = ["station", "src", "secret-run/seal.ts"].join("/");
 
-/// What is wrong in a repository of these files, beside one of each tree that has to be there.
-function of(files: Record<string, string>, then?: (git: (...args: string[]) => void, dir: string) => void): string[] {
+/// What is wrong in a repository of these files, beside one of each tree that has to be there; `kept`: the station's own
+/// tests held to it.
+function of(files: Record<string, string>, then?: (git: (...args: string[]) => void, dir: string) => void, kept: string[] = []): string[] {
   const dir = mkdtempSync(join(tmpdir(), "support-apart-"));
   try {
     const git = (...args: string[]) => { execFileSync("git", args, { cwd: dir, stdio: "ignore" }); };
@@ -26,7 +27,7 @@ function of(files: Record<string, string>, then?: (git: (...args: string[]) => v
     }
     git("add", "-A");
     then?.(git, dir);
-    return wrongs(dir);
+    return wrongs(dir, kept);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -58,12 +59,18 @@ test("station/src is reached by nothing outside station/, however far the way th
     `import "${src("../")}";`, `await import("${src("../")}");`, `require("${src("../")}");`, `new URL("${src("../")}", import.meta.url);`,
     `await import(\`${src("../")}\`);`, `import {\n  a,\n} from\n  "${src("../")}";`, `import "${src("../")}?fresh";`,
     `import(/*webpackIgnore: true*/ "${src("../")}");`, `require(\n  // why\n  "${src("../")}");`, `import /* a ** b */ "${src("../")}";`,
-    `new URL(/* a */ "${src("../")}", import.meta.url);`, `require.resolve("${src("../")}");`, `import.meta.resolve("${src("../")}");`,
+    `new URL(/* a */ "${src("../")}", import.meta.url);`, `new/* a */URL("${src("../")}", import.meta.url);`, `new URL/* a */("${src("../")}", import.meta.url);`,
+    `new // why\nURL("${src("../")}", import.meta.url);`, `require.resolve("${src("../")}");`, `import.meta.resolve("${src("../")}");`,
   ]) {
     for (const file of ["test/x.ts", "web/x.tsx", "web/x.jsx", "cloud/x.mjs"]) {
       assert.match(of({ [file]: line }).join("\n"), new RegExp(`^${file}:\\d+: names ${src("")}$`), line);
     }
   }
+  // A `$` is a letter of a path in quotes; in a template the path is not written out.
+  for (const quote of ['"', "'"]) {
+    assert.deepEqual(of({ "test/x.ts": `import ${quote}${src("../", "a$b.ts")}${quote};\n` }), [`test/x.ts:1: names ${src("", "a$b.ts")}`]);
+  }
+  assert.deepEqual(of({ "test/x.ts": `newURL("${src("../")}"); renew URL;\n` }), [], "no `new` of its own");
   // Through a station's test, through two, round a circle, and through a file no commit has yet.
   const [a, b] = ["station/test/a.ts", "station/test/b.ts"];
   const through = { "test/x.ts": '\nimport "../station/test/a.ts";\n', [a]: 'import "./b.ts";\n', [b]: `import "./a.ts";\n\nimport "../${"src"}/main.ts";\n` };
@@ -71,7 +78,6 @@ test("station/src is reached by nothing outside station/, however far the way th
   assert.deepEqual(of(through, (git) => git("rm", "-q", "--cached", b)), [`${b}:3: names ${src("", "main.ts")}, reached from ${a} from test/x.ts`]);
   assert.deepEqual(of({ ...through, "test/x.ts": "export {};\n" }), [], "a station's test nothing outside imports");
   assert.deepEqual(of({ "test/x.ts": `new URL("../station/${"src"}", import.meta.url);\n` }), [`test/x.ts:1: names station/${"src"}`], "the whole of it");
-  assert.deepEqual(of({ "scripts/mesh-base.ts": `import "${src("../")}";\n` }), [], "what holds the mesh to its rule");
 });
 
 test("a module's old place is found however it is written, and each place is said once", () => {
@@ -116,6 +122,24 @@ test("a support module imports itself, shared/ and packages alone", () => {
     [file]: '// import "../../../src/vault/plain.ts"\n/* require("../../../src/a.ts") */\nimport "../secret-run/seal.ts";\n'
       + 'import "../../../../shared/lock.ts";\nimport "node:fs";\nimport "hono";\n',
   }), []);
+});
+
+test("a station's test that is kept reaches station/src by nothing, and writes no path into it", () => {
+  const [a, b] = ["station/test/a.test.ts", "station/test/b.ts"];
+  const main = `station/${"src"}/main.ts`;
+  const direct = { [a]: `import "../${"src"}/main.ts";\n` };
+  assert.deepEqual(of(direct), [], "one that goes with the Node station");
+  assert.deepEqual(of(direct, undefined, [a]), [`${a}:1: names ${main}`]);
+  assert.deepEqual(of({ [a]: 'import "./b.ts";\n', [b]: `\nimport "../${"src"}/main.ts";\n` }, undefined, [a]), [`${b}:2: names ${main}, reached from ${a}`]);
+  assert.deepEqual(of({ [a]: 'import "./support/secret-run/seal.ts";\n' }, undefined, [a]), []);
+  for (const written of [`"${main}"`, `'../../${main}'`, `\`\${root}/${main}\``, `"station/${"src"}"`]) {
+    assert.match(of({ [a]: `\nread(${written});\n` }, undefined, [a]).join("\n"), /^station\/test\/a\.test\.ts:2: writes .*, which goes with the Node station$/, written);
+  }
+  assert.deepEqual(of({ [a]: `spawn(node, ["-e", pathToFileURL(join(root, "${b}")).href]);\n`, [b]: `import "../${"src"}/main.ts";\n` }, undefined, [a]), [`${b}:1: names ${main}, reached from ${a}`], "one a program written out imports");
+  assert.deepEqual(of({ [a]: `// what ${main} said\n` }, undefined, [a]), [], "a word of it in a comment");
+  assert.deepEqual(of({}, undefined, [a]), [`${a}: a kept test that is not there: take it out of KEPT, or put it back`]);
+  assert.deepEqual([...KEPT].sort(), KEPT, "in order, so that two changes merge");
+  assert.equal(new Set(KEPT).size, KEPT.length);
 });
 
 test("a checkout that left files out, or lacks a tree, is refused and not passed", () => {

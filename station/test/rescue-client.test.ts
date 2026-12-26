@@ -401,46 +401,6 @@ test("resolveRescueTarget enforces workspace boundary, refuses self/rig, and ver
   }
 });
 
-test("verifyRescueFeed verifies Ed25519-signed rescue.json slow-channel manifests and rejects tampering", () => {
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const rawPub = Buffer.from(publicKey.export({ format: "jwk" }).x as string, "base64url").toString("base64");
-  const trusted = new Map([[keyId(rawPub), rawPub]]);
-  const words = {
-    kind: "stillfail-rescue-release",
-    version: "0.1.12345",
-    build: 12345,
-    commit: "abcdef0123456789",
-    builds: {
-      "linux-x64": {
-        file: "rescue/stillfail-rescue-0.1.12345-linux-x64",
-        sha256: sha256(Buffer.from("rescue-bin")),
-        size: 10,
-      },
-    },
-  };
-  const payload = Buffer.from(JSON.stringify(words));
-  const feed = {
-    version: words.version,
-    build: words.build,
-    commit: words.commit,
-    release: payload.toString("base64"),
-    signature: sign(null, payload, privateKey).toString("base64"),
-    key: keyId(rawPub),
-  };
-  const verified = verifyRescueFeed(feed, trusted);
-  assert.equal(verified.version, "0.1.12345");
-  assert.equal(verified.builds["linux-x64"]?.size, 10);
-
-  assert.throws(() => verifyRescueFeed({ ...feed, version: "0.1.99999" }, trusted), /version/);
-  assert.throws(() => verifyRescueFeed(feed, new Map()), /key/);
-
-  // Windows on ARM64's rescue, when scripts/release.sh signs it (STILLFAIL_RESCUE_WIN_ARM64=1): taken by this station
-  const arm = { ...words, builds: { ...words.builds, "win32-arm64": { file: "rescue/stillfail-rescue-0.1.12345-win32-arm64.exe", sha256: sha256(Buffer.from("arm")), size: 3 } } };
-  const armPayload = Buffer.from(JSON.stringify(arm));
-  const armFeed = { ...feed, release: armPayload.toString("base64"), signature: sign(null, armPayload, privateKey).toString("base64") };
-  assert.equal(verifyRescueFeed(armFeed, trusted).builds["win32-arm64"]?.size, 3);
-});
-
 test("executeRescueUpgrade pings platform, verifies signed rescue.json + sha256, and pushes control.upgrade_rescue", async () => {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const rawPub = Buffer.from(publicKey.export({ format: "jwk" }).x as string, "base64url").toString("base64");

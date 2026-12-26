@@ -15,7 +15,8 @@ import { pionBinary } from "../src/read/mb-reader.ts";
 import type { Readers } from "../src/read/pool.ts";
 import { newMessage } from "../src/store/rows.ts";
 import { readersOf } from "./reference.ts";
-import { SCALE_WS, T0, makeScaleStore } from "./scale-fixture.ts";
+import { makeScaleStore } from "./scale-fixture.ts";
+import { SCALE_WS, T0 } from "./support/scale/fixture.ts";
 import { readerSkip } from "./prereq.ts";
 
 const binary = pionBinary();

@@ -144,7 +144,6 @@ planTest("station host inputs select the matching Mac shards and Linux session t
 planTest("the station host's Windows tests alone run them on Windows, releasing no station", (checkPlan) => {
   for (const f of [
     "station/test/runner-windows.test.ts",
-    "station/test/terminals.test.ts",
     "station/test/job-cli.test.ts",
     "station/test/windows-handoff.test.ts",
     "station/test/remote-windows-paths.test.ts",

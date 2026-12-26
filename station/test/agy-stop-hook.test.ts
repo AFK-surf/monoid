@@ -1,5 +1,5 @@
 // The Stop hook Antigravity CLI runs when an execution loop terminates (assets/agents/agy-stop-hook.mjs;
-// agents/agy.ts installs it in --gemini-dir/config/hooks.json): writes `{ fullyIdle, at }` per conversationId under
+// the station installs it in --gemini-dir/config/hooks.json): writes `{ fullyIdle, at }` per conversationId under
 // STILLFAIL_AGY_STATE_DIR so the station knows whether an idle `agy acp` process still has background work running,
 // without a subagent's Stop hook overwriting its parent's state. Always answers `{}` so it never blocks stopping.
 import assert from "node:assert/strict";
@@ -8,7 +8,11 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, test } from "node:test";
-import { AGY_STOP_COMMAND, AGY_STOP_HOOK } from "../src/agents/agy.ts";
+import { fileURLToPath } from "node:url";
+import { agyHookCommand } from "./support/agents/agy-hooks.ts";
+
+const AGY_STOP_HOOK = fileURLToPath(new URL("../assets/agents/agy-stop-hook.mjs", import.meta.url));
+const AGY_STOP_COMMAND = agyHookCommand(AGY_STOP_HOOK);
 
 const root = mkdtempSync(join(tmpdir(), "agy-stop-hook-"));
 after(() => rmSync(root, { recursive: true, force: true }));

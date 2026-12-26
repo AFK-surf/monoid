@@ -970,8 +970,9 @@ jobs:
             source scripts/wait-shell.sh
             t0=$SECONDS
             tick=0
-            # Leave >= 55 s before starting a restore for R2 (~6 s), pion build + smoke (~37 s), and artifact upload (~4 s).
-            deadline=$(( JOB_END - 55 ))
+            # Leave >= 85 s before starting a restore for R2 (~6 s), pion build + smoke (~37 s), artifact upload (~4 s) and
+            # the dedup contracts (~28 s).
+            deadline=$(( JOB_END - 85 ))
             while :; do
               if [ "$GITHUB_REF" = refs/heads/main ] && [ "$tick" -gt 0 ]; then
                 if m="$(node scripts/native.ts missing shell-station:linux-x64)"; then
@@ -1128,6 +1129,23 @@ jobs:
           name: pion-station-linux-bins
           path: ${{ runner.temp }}/pion-station-bins
           retention-days: 1
+
+      - name: Files' equal extents shared on a Btrfs of its own
+        run: |
+          set -euo pipefail
+          # (the runner's own disk can share no extents: pion/station/tests/dedup/run.sh wants one that can)
+          command -v mkfs.btrfs > /dev/null || sudo apt-get install -y -qq btrfs-progs > /dev/null
+          truncate -s 2G "$RUNNER_TEMP/dedup.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/dedup.img"
+          mkdir -p "$RUNNER_TEMP/dedup"
+          sudo mount -o loop "$RUNNER_TEMP/dedup.img" "$RUNNER_TEMP/dedup"
+          sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/dedup"
+          LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
+          export LIBRARY_PATH
+          said="$(cd "$RUNNER_TEMP/dedup" && bash "$GITHUB_WORKSPACE/pion/station/tests/dedup/run.sh")"
+          printf '%s\n' "$said"
+          grep -q '^dedup contracts passed ' <<< "$said"
+          sudo umount "$RUNNER_TEMP/dedup"
 
       - id: zig-save-budget
         if: always() && !cancelled() && steps.zig-cache.outputs.cache-hit != 'true'
@@ -1323,8 +1341,6 @@ jobs:
         run: |
           set -euo pipefail
           BIN_PION="$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
-
-          STILLFAIL_PION_READER="$BIN_PION" node -e 'import { resolve } from "node:path"; import { readerBinary } from "./station/src/read/mb-reader.ts"; const got = readerBinary(); const want = resolve(process.env.STILLFAIL_PION_READER); if (got !== want) { console.error("readerBinary mismatch:", { got, want }); process.exit(1); }'
 
           VER_OUT="$("$BIN_PION" --version)"
           printf '%s\n' "$VER_OUT"

@@ -1,9 +1,9 @@
-// The mesh's base imports nothing of the station's business (station/AGENTS.md, Its shape): the files another program
-// is served by (the wire, the door, the endpoint and its connections' taking, and what watches a connection) import, by
-// a relative path, only each other and the leaves below; node's own modules and npm's packages aside. A type counts as
-// a value does: a file that names the station's credentials, locks or routes even in a type cannot be taken without
-// them. Nor does their code say still.fail's name (an environment variable's, a file's, a process's): where the
-// station's addon is and what its processes are called are the station's to give them. A comment may.
+// The mesh's base imports nothing of the station's business (station/AGENTS.md, Its shape): the packages another program
+// is served by (the Pion station's wire, door and taking of connections, below) and the client the tests dial a station
+// with import, by a relative path, only each other; node's own modules and npm's packages aside. A type counts as a
+// value does: a file that names the station's credentials, locks or routes even in a type cannot be taken without them.
+// Nor does their code say still.fail's name (an environment variable's, a file's, a process's): where the station's
+// addon is and what its processes are called are the station's to give them. A comment may.
 // It reads the files' text, comments left out, not the program: an import or a name put together as it runs (a path in
 // pieces, `createRequire` under another name) passes. It is held against a slip, not against someone set on it.
 // Prints each line that is not so, and fails then.
@@ -14,28 +14,9 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-/// The base. A file is added once it is so; none is taken out to let an import in.
-const BASE = [
-  "station/src/mesh/wire.ts",
-  "station/test/support/mesh/wire.ts",
-  "station/src/mesh/door.ts",
-  "station/src/mesh/accept.ts",
-  "station/src/mesh/reply-watch.ts",
-  // (mesh/native.ts was here until its endpoint was this file: what is left of it is the station's addon, the
-  // thumbnails, the file locks, where STILLFAIL_MESH_NATIVE says it is, and nothing here imports it.)
-  "station/src/mesh/endpoint.ts",
-  "station/test/support/mesh/endpoint.ts",
-  "station/src/mesh/compress.ts",
-  "station/src/mesh/storms.ts",
-  "station/src/mesh/superseded.ts",
-  "station/src/mesh/lan.ts",
-  "station/src/mesh/settings.ts",
-  "station/src/api/event-log.ts",
-];
-
-/// What the base may import besides itself: the station's log and its time, which import only each other. Held to the
-/// same rule as the base, so that they stay leaves. This table only shrinks.
-const LEAVES = ["station/src/ops/log.ts", "station/src/ops/fibers.ts"];
+/// The base in TypeScript: the client the tests dial a station with. A file is added once it is so; none is taken out to
+/// let an import in.
+const BASE = ["station/test/support/mesh/wire.ts", "station/test/support/mesh/endpoint.ts"];
 
 /// The file's text with its comments blanked (each character of one but a newline a space, so that a place in it is the
 /// same place in the file) and its strings as they are. A regular expression is told from a division by what stands
@@ -92,7 +73,7 @@ function codeOf(source: string): string {
   return out;
 }
 
-const allowed = new Set([...BASE, ...LEAVES]);
+const allowed = new Set(BASE);
 const wrong: string[] = [];
 for (const file of allowed) {
   if (!existsSync(join(root, file))) {

@@ -17,7 +17,7 @@ import { after, test } from "node:test";
 import { deflateSync } from "node:zlib";
 import { type ChildProcessRow, childProcesses } from "./child-processes.ts";
 import { NO_STATION, mbStationBinary, readerEnv } from "./mb-harness.ts";
-import { Store } from "../src/store/store.ts";
+import { insert } from "./support/store/fresh.ts";
 import { givenElsewhere } from "./prereq.ts";
 
 const binary = mbStationBinary();
@@ -286,23 +286,22 @@ test("run: ready, serving, its heartbeat, the loopback port, the status socket, 
   assert.equal(anonymous.status, 401);
   assert.deepEqual(JSON.parse(anonymous.body), { error: "unknown session token" });
   assert.equal((await get(mcp.port, "/health")).status, 200);
-  // the store it opened, the schema made: a session the TypeScript's store writes there is the status socket's
-  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
-  store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: data, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
-  store.setRunning("s1", true);
+  // the store it opened, the schema made: a session written there is the status socket's
+  const store = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5_000 });
+  const since = Date.now();
+  insert(store, "sessions", { key: "s1", connect: "ember", scope: "thread", runtime: "claude", profile: "cc", workspace: data, token: "t1", running: 1, created_at: since, last_active_at: since });
   // its token is the door's bearer: the endpoint's methods, and the agents' tools
   const init = JSON.parse((await get(mcp.port, "/mcp", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }), "t1")).body);
   assert.equal(init.result.serverInfo.name, "still.fail");
   const tools = JSON.parse((await get(mcp.port, "/mcp", JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }), "t1")).body).result.tools.map((t: { name: string }) => t.name);
   for (const core of ["chat_post", "chat_state", "chat_history", "chat_list", "chat_read", "session_send", "chat_create", "chat_archive", "chat_configure", "job_start", "job_list", "job_log", "job_stop", "station_list", "station_task", "station_file", "search", "skill_read", "workspace_limit", "secret_list", "feishu_api", "slack_api"]) assert.ok(tools.includes(core), `${core} listed: ${tools.join(",")}`);
   for (const hidden of ["station_retire", "adb_devices", "phone_use", "secret_reask"]) assert.ok(!tools.includes(hidden), `${hidden} hidden: ${tools.join(",")}`);
-  const running = store.runningSessions();
   const status = JSON.parse((await get({ socket: join(data, "run", "status.sock") }, "/v1/status")).body);
   assert.equal(status.version, "0.1.9400");
   assert.equal(status.enrolled, false);
   assert.deepEqual(status.agents, { busy: 1, warm: 0, total: 1 });
   assert.equal(status.tasks[0].session, "s1");
-  assert.deepEqual([status.tasks[0].title, status.tasks[0].since], [running[0]!.title, running[0]!.lastActiveAt]);
+  assert.deepEqual([status.tasks[0].title, status.tasks[0].since], [null, since]);
   assert.equal((await get({ socket: join(data, "run", "status.sock") }, "/healthz")).body, "ok\n");
   store.close();
   // `stillfail status` while it runs (the launcher's station.json, as the launcher writes it)

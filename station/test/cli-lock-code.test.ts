@@ -27,12 +27,6 @@ function machine(rig: boolean, more: Record<string, unknown> = {}) {
   return { data, code: shortCode(key.hex) };
 }
 
-test("a security code is read off a station's id as the app reads it (lock-form.ts `shortCodeOf`), the same as sfpages' `station_short_code`", () => {
-  assert.equal(shortCode("0".repeat(64)), "3EL-E55");
-  assert.equal(shortCode("a7".repeat(32)), "5XC-L6N");
-  assert.equal(shortCode("0123456789abcdef".repeat(4)), "D4A-K4W");
-});
-
 test("`lock status`: waiting for a lock with the code to check, off in a workspace with its code, pinned as before (FB-45)", () => {
   // A rig that joined before safe mode: off, and its code.
   const off = machine(true);

@@ -16,10 +16,9 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { WebSocketServer } from "ws";
 import { type Entry, apply as lockApply, endpointBytes, entryHash, genesis as lockGenesis, signedBytes } from "../../shared/lock.ts";
-import { loadMesh, type Connection, type Endpoint } from "../src/mesh/native.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
-import { ALPN as ADMIN_ALPN } from "../src/mesh/serve.ts";
-import { Reader, writeLine } from "../src/mesh/wire.ts";
+import { loadMesh, type Connection, type Endpoint } from "../test/support/mesh/native.ts";
+import { ADMIN_ALPN, PEER_ALPN, PEER_BYTES_ALPN } from "../test/support/mesh/alpns.ts";
+import { Reader, writeLine } from "../test/support/mesh/wire.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const dirs: string[] = [];

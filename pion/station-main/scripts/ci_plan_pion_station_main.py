@@ -12,7 +12,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   host_portable_x64   station-host-portable (linux-x64, incl. real-binary E2E gate)
   host_portable_arm64 station-host-portable (linux-arm64)
   host_e2e            station-host-e2e shards (faults, moves, blackbox-0, blackbox-1, blackbox-2)
-  host_token          station-host-token (claude-token-e2e + 12 workspace member suites + rows_parity's comparer + the
+  host_token          station-host-token (claude-token-e2e + 12 workspace member suites + the member routes' matrix + rows_parity's comparer + the
                       real client core against the host, tests/e2e/core-station.test.ts)
   host_engines        station-host-engines (cross-engine handover/move/stall suites)
   host_rows_parity    station-host-rows-parity (Node vs Pion rows_parity side-by-side and handover suites)
@@ -187,6 +187,7 @@ HOST_UNIT_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts",
     "pion/station-host/tests/e2e/live-accounts-handover.test.ts",
     "pion/station-host/tests/e2e/live-p5-3.test.ts",
+    "station/test/handoff-chat-tables.test.ts",
     "station/test/mb-admin-cli.test.ts",
     "station/test/mb-station-e2e.test.ts",
     "station/test/sessions-host-ops.json",
@@ -209,15 +210,15 @@ HOST_ENGINES_TESTS_EXACT = frozenset({
 })
 
 HOST_ROWS_PARITY_TESTS_EXACT = frozenset({
-    "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
-    "pion/station-host/tests/e2e/member-routes-by-node.json",
-    "pion/station-host/tests/e2e/member-routes-pion-only.json",
     "pion/station-host/tests/e2e/rows-parity.test.ts",
     "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
 })
 
 HOST_TOKEN_TESTS_EXACT = frozenset({
     "station/side/claude-token-e2e.ts",
+    "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
+    "pion/station-host/tests/e2e/member-routes-by-node.json",
+    "pion/station-host/tests/e2e/member-routes-pion-only.json",
     "pion/station-host/tests/e2e/overview-workspaces.test.ts",
     "pion/station-host/tests/e2e/drive-members.test.ts",
     "pion/station-host/tests/e2e/members-copies-move-drive.test.ts",
@@ -501,11 +502,6 @@ def _is_host_rows_parity_pr_direct(path: str) -> bool:
     return (
         path in HOST_ROWS_PARITY_TESTS_EXACT
         or path == LAST_NODE_RELEASE
-        or path.startswith("station/src/api/routes/")
-        or path in ("station/src/api/admin.ts", "station/src/api/seen.ts", "station/src/terminals/module.ts",
-                    "pion/station-host/host_sessions/src/member_reads.pion",
-                    "pion/station-host/host_sessions/src/member_marks.pion",
-                    "pion/station-host/host_sessions/src/members.pion")
         # (rows-parity-stations.ts reads the notes on how agents work from it)
         or path == "pion/station-main/packages/station_drivers/src/migrations.pion"
         or path.startswith("pion/station-main/packages/station_store/")
@@ -519,12 +515,17 @@ def _is_host_token_pr_direct(path: str) -> bool:
         or path in CORE_E2E_EXACT
         or path in SIDE_CORE_EXACT
         or _is_launcher_runtime(path)
+        # (what each role is answered on each member route: member-route-matrix-parity.test.ts)
+        or path.startswith("station/src/api/routes/")
+        or path in ("station/src/api/admin.ts", "station/src/api/seen.ts", "station/src/terminals/module.ts",
+                    "pion/station-host/host_sessions/src/member_reads.pion",
+                    "pion/station-host/host_sessions/src/member_marks.pion",
+                    "pion/station-host/host_sessions/src/members.pion")
         or path.startswith(("station/src/vault/", "station/test/support/vault/"))
         or path in (
             "cloud/test/dev.ts",
             "cloud/test/harness.ts",
             "cloud/test/bundles.ts",
-            "station/src/api/routes/vault.ts",
             "station/src/cloud/vault-lock.ts",
             "pion/station-host/host_vault/src/vault_reset.pion",
             "pion/station-main/packages/station_cloud/src/vault_lock.pion",
@@ -612,7 +613,7 @@ UPKEEP_CONTRACTS = (
     "pion/station-host/tests/hub_rig/",
 )
 
-LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/(src|test/support)/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/pion-station-main\.yml|\.node-version)$")
+LAUNCHER_INPUT = re.compile(r"^(station/test/w10-0-station-pion-guards\.test\.ts|scripts/(check\.sh|mesh-base\.ts|native\.ts|i18n-words\.ts)|pion/app/scripts/check-hygiene\.sh|pion/launcher/[\s\S]+|station/src/(cli|ops/launcher)\.ts|station/test/support/mesh/|pion/station-main/packages/mesh_(wire|door|accept)/|\.github/workflows/pion-station-main\.yml|\.node-version)$")
 
 
 def plan_paths(

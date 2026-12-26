@@ -2432,6 +2432,7 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
     "pion/station-host/host_upkeep/src/copies.pion",
     "pion/station-main/packages/station_ops/src/foo.pion",
     "cloud/src/install-windows.ts",
+    "station/src/terminals/terminals.ts",
   ]) {
     checkPlan(p, {}, (out) => {
       assert.equal(out.station, "true", `merge_group station true for ${p}`);
@@ -2440,7 +2441,7 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
   }
 
   for (const p of [
-    "station/src/terminals/terminals.ts",
+    "station/test/kill-groups.ts",
     "station/test/runner-windows.test.ts",
     "station/test/setup-env.mjs",
     "station/test/support/mesh/endpoint.ts",

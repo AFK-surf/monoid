@@ -1394,7 +1394,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertFalse(matches_workflow("station/src/sessions/hub.ts"))
         self.assertTrue(planner.plan_paths(["station/src/sessions/hub.ts"])["host_rows_parity"])
 
-    def test_member_routes_run_rows_parity_on_pr(self) -> None:
+    def test_member_routes_run_token_on_pr(self) -> None:
         for path in (
             "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts",
             "pion/station-host/tests/e2e/member-routes-by-node.json",
@@ -1407,7 +1407,9 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "station/src/api/seen.ts",
             "station/src/terminals/module.ts",
         ):
-            self.assertTrue(planner.plan_paths([path], pr=True)["host_rows_parity"], path)
+            plan = planner.plan_paths([path], pr=True)
+            self.assertTrue(plan["host_token"], path)
+            self.assertFalse(plan["host_rows_parity"], path)
         # What each role is answered is read by that one suite: a change of it alone runs no other.
         for name in ("by-node", "pion-only"):
             plan = planner.plan_paths([f"pion/station-host/tests/e2e/member-routes-{name}.json"], pr=True)

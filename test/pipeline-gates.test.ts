@@ -288,7 +288,7 @@ test("the queue runs affected Linux suites and platform checks on the combined t
     const bundleStep = armSteps.find((s) => s.name === "The release laid out for win32-arm64")!;
     const programsStep = armSteps.find((s) => s.name === "Programs and Pion station lifecycle on Windows on ARM64")!;
     const launcherStep = armSteps.find((s) => s.name === "The release's station run by its launcher, as installed")!;
-    const testsStep = armSteps.find((s) => s.name === "Agents' runners and terminals on Windows on ARM64")!;
+    const testsStep = armSteps.find((s) => s.name === "Agents' runners and jobs' command on Windows on ARM64")!;
     assert.ok(bundleStep && programsStep && launcherStep && testsStep, "station-win-arm64 holds bundle, lifecycle, launcher, and arm64 tests");
     const evalPlanStep = (cond: string, planOutputs: Record<string, string>) =>
       truthy(evaluate(cond, {
@@ -3123,11 +3123,12 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             assert.equal(typeof paths, "string", job);
             selectedFiles = selected(String(paths));
             // The native binaries come from the cache. Their keys use the Git index, including sparse entries.
-            // The setup hook imports store-template at load time, outside the static import graph.
             for (const file of [".node-version", "package.json", "pnpm-lock.yaml", "cloud/pnpm-lock.yaml",
               "station/package.json", "station/pnpm-lock.yaml", "station/pnpm-workspace.yaml", "station/test/setup-env.mjs",
-              "station/test/store-template.ts", "scripts/native.ts", "pion/rules/js/rules.wasm"]) visit(file);
+              "scripts/native.ts", "pion/rules/js/rules.wasm"]) visit(file);
             if (job.startsWith("check-station")) {
+              // The setup hook imports store-template as a test loads station/src's store, outside the static import graph.
+              visit("station/test/store-template.ts");
               // The PR job can select any test. Follow file imports and check the recursive source scans separately:
               // a URL for the Pion root does not require every app and client file below it.
               const pending = allFiles.filter(f => /^station\/test\/.*\.test\.ts$/.test(f));
@@ -3148,7 +3149,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 ".github/workflows/pion-station-main.yml", "pion/app/scripts/check-hygiene.sh",
                 "pion/app/native/station_uninstall.h", "pion/app/native/station_uninstall_test.c"]) visit(file);
             } else {
-              for (const file of ["station/src/main.ts", "station/assets/", "bin/", "scripts/installers.ts"]) visit(file);
+              for (const file of ["station/assets/", "bin/", "scripts/installers.ts"]) visit(file);
               if (job === "mac-build") {
                 visit("scripts/with-timeout.sh");
                 visit("scripts/mq-mac-station-pion.sh");
@@ -3156,7 +3157,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
                 visit("station/test/station-bundle-builders.test.ts");
               } else {
                 for (const name of ["lifecycle", "turns", "terminal", "model_server"]) visit("pion/station-host/tests/windows_" + name + ".mjs");
-                for (const name of ["runner-windows", "terminals", "job-cli"]) visit("station/test/" + name + ".test.ts");
+                for (const name of ["runner-windows", "job-cli"]) visit("station/test/" + name + ".test.ts");
               }
             }
           }

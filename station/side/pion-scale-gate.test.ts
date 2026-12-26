@@ -1,5 +1,5 @@
 // G4 Scale Latency Budget Harness: 20,000 transcriptManifest chunks + 5,000-file host-I/O tree.
-// Spawns real Rust Launcher + the Node station (in the Pion one's place) and the Pion station,
+// Spawns the real launcher and the Pion station,
 // seeds a station that already chunked a Claude session's 200 real transcripts into 20,000 chunks
 // (files under `transcripts/claude/`, `export.db` naming each as found on disk, real sha256(content)
 // == chunk hash) + a 5k-file workspace tree (concurrent host disk-I/O contention; station-side
@@ -14,8 +14,8 @@
 //   - restart_s3_put_files, restart_dup_put_files / restart_dup_put_log (sent after the restart, and held keys PUT again)
 //   - s3_refused (requests without SigV4 headers, refused 403 like S3)
 //
-// Both engines must PUT transcript chunks and keep all 20,000; Pion must PUT no held key after a
-// restart. Set STILLFAIL_SCALE_ENFORCE=1 to hard-fail if `pion` exceeds the G4 latency budget
+// The station must PUT transcript chunks and keep all 20,000, and PUT no held key after a
+// restart, and stay within the G4 latency budget
 // (mcp_timeouts === 0, mcp_errors === 0, mcp_p99_ms < 50ms, max_tick_ms < 500ms).
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
@@ -39,13 +39,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { encodeTranscriptManifest } from "../src/replica/manifest.ts";
-import { Store } from "../src/store/store.ts";
-import { installEngine, nodeEngine } from "../test/node-engine.ts";
+import { fileURLToPath } from "node:url";
+import { encodeTranscriptManifest } from "../test/support/replica/manifest.ts";
+import { insert, openStore } from "../test/support/store/fresh.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const mainTs = fileURLToPath(new URL("../src/main.ts", import.meta.url));
 
 const SCALE_CHUNKS = Number(process.env.STILLFAIL_SCALE_CHUNKS ?? 20_000);
 const SCALE_DIRSYNC_FILES = Number(process.env.STILLFAIL_SCALE_DIRSYNC_FILES ?? 5_000);
@@ -58,7 +56,6 @@ const RESTART_OBSERVE_MS = Number(process.env.STILLFAIL_SCALE_RESTART_OBSERVE_MS
 const MCP_TIMEOUT_MS = 2_000;
 const BUDGET_MCP_P99_MS = 50;
 const BUDGET_MAX_TICK_MS = 500;
-const ENFORCE_PION_BUDGET = process.env.STILLFAIL_SCALE_ENFORCE === "1";
 
 const trackedDirs: string[] = [];
 const trackedChildren: Array<{ child: ChildProcess; dataDir?: string }> = [];
@@ -258,7 +255,7 @@ function installReleaseDir(appDir: string, pionBin: string, pionReaderBin: strin
   mkdirSync(join(appDir, "station"), { recursive: true });
   for (const [src, dst] of [
     [pionBin, "stillfail-station-pion"],
-    // The launcher's mesh front and Node's reader.
+    // The launcher's mesh front and the station's reader.
     [pionReaderBin, "stillfail-pion"],
     [runnerBin, "stillfail-runner"],
   ] as const) {
@@ -269,7 +266,6 @@ function installReleaseDir(appDir: string, pionBin: string, pionReaderBin: strin
   mkdirSync(join(appDir, "node", "bin"), { recursive: true });
   const nodeLink = join(appDir, "node", "bin", "node");
   if (!existsSync(nodeLink)) symlinkSync(process.execPath, nodeLink);
-  writeFileSync(join(appDir, "station", "main.js"), `import ${JSON.stringify(pathToFileURL(mainTs).href)};\n`);
   writeFileSync(join(appDir, "BUILD"), "9918\n");
 }
 
@@ -791,7 +787,6 @@ async function until<T>(what: string, fn: () => T | null | undefined | false | P
 }
 
 export interface ScaleMetrics {
-  engine: "node" | "pion";
   chunks: number;
   host_io_tree_files: number;
   probes_total: number;
@@ -844,7 +839,6 @@ function mcpHeaders(port: number, token: string): Record<string, string> {
 }
 
 async function startStation(
-  engine: "node" | "pion",
   appDir: string,
   launcherBin: string,
   dataDir: string,
@@ -862,7 +856,7 @@ async function startStation(
       STILLFAIL_NO_DISCOVERY: "1",
       STILLFAIL_NO_DHT: "1",
       STILLFAIL_NO_CLOUD: "1",
-      ...(engine === "pion" ? { STILLFAIL_LOCAL_ADMIN: "1" } : {}),
+      STILLFAIL_LOCAL_ADMIN: "1",
     },
   });
   trackedChildren.push({ child: lc, dataDir });
@@ -873,12 +867,12 @@ async function startStation(
   lc.stdout?.resume();
 
   const tBoot = performance.now();
-  const mcpPort = await until(`${engine} mcp.json port`, () => readMcpPort(dataDir), 15_000);
+  const mcpPort = await until("mcp.json port", () => readMcpPort(dataDir), 15_000);
   let lastReady = "";
   // Ready is an authenticated `tools/list` answered with a result: `mcp.json` can name the port before the
   // station serves it (a launcher-held socket), and answers before then are refusals, not readiness.
   await until(
-    `${engine} /mcp ready`,
+    "/mcp ready",
     async () => {
       const res = await httpMcpProbe(
         mcpPort,
@@ -896,24 +890,21 @@ async function startStation(
     try {
       stationLog = readFileSync(join(dataDir, "logs/station.log"), "utf8").split("\n").slice(-30).join("\n");
     } catch {}
-    throw new Error(`${(err as Error).message} (last answer on :${mcpPort}: ${lastReady})\n--- ${engine} stderr ---\n${lcErr}\n--- station.log ---\n${stationLog}`);
+    throw new Error(`${(err as Error).message} (last answer on :${mcpPort}: ${lastReady})\n--- launcher stderr ---\n${lcErr}\n--- station.log ---\n${stationLog}`);
   });
-  process.stderr.write(`[scale-gate] ${engine}: /mcp ready on :${mcpPort} in ${(performance.now() - tBoot).toFixed(0)}ms\n`);
+  process.stderr.write(`[scale-gate] /mcp ready on :${mcpPort} in ${(performance.now() - tBoot).toFixed(0)}ms\n`);
   const adminMatch = /serves admin on port (\d{1,5})(?:\D|$)/.exec(lcErr);
   const parsedAdmin = adminMatch ? Number(adminMatch[1]) : null;
   const adminPort = readAdminPort(dataDir) ?? (parsedAdmin !== null && parsedAdmin > 0 && parsedAdmin < 65536 ? parsedAdmin : null);
   return { lc, mcpPort, adminPort, stderr: () => lcErr };
 }
 
-async function runEngineScaleBaseline(
-  engine: "node" | "pion",
+async function measureScale(
   appDir: string,
   launcherBin: string,
-  program: string,
 ): Promise<ScaleMetrics> {
-  installEngine(appDir, program);
   const ws = "test-ws-01";
-  const dataDir = freshDir(`data-${engine}`);
+  const dataDir = freshDir("data");
   const driveRoot = join(dataDir, "drive");
   mkdirSync(join(dataDir, "mesh"), { recursive: true });
   mkdirSync(driveRoot, { recursive: true });
@@ -924,7 +915,7 @@ async function runEngineScaleBaseline(
   const seed = pkcs8.subarray(pkcs8.length - 32);
   const stationId = spki.subarray(spki.length - 32).toString("hex");
   const encKey = sha256Hex("synthetic-s3-encryption-key");
-  const stationName = `scale-${engine}`;
+  const stationName = "scale-pion";
 
   writeFileSync(join(dataDir, "mesh/secret.key"), seed, { mode: 0o600 });
   writeFileSync(
@@ -946,7 +937,6 @@ async function runEngineScaleBaseline(
 
   const s3 = await startMockS3Server();
   const baseConfig = {
-    engine,
     driveRoots: [driveRoot],
     backup: {
       stations: [],
@@ -973,47 +963,58 @@ async function runEngineScaleBaseline(
   // Seed 1 synthetic Claude session + thread + 5,000-file tree for concurrent host disk-I/O contention
   // (generated strictly BEFORE the 100ms probe window; station-side `#remote` 5k dirsync scale
   // gating lands with W2-B2).
-  const syntheticToken = sha256Hex(`synthetic-mcp-token-${engine}`);
+  const syntheticToken = sha256Hex("synthetic-mcp-token");
   const runtimeSessionId = "11111111-1111-4111-8111-111111111111";
   const sessWs = join(dataDir, "sessions/chat/scale-probe-01/workspace");
   mkdirSync(sessWs, { recursive: true });
   const { count: dirsyncCount } = generateDirsyncTree(sessWs, SCALE_DIRSYNC_FILES);
   assert.equal(dirsyncCount, SCALE_DIRSYNC_FILES);
 
-  const seededStore = Store.open(join(dataDir, "stillfail.db"));
   // (used now: a station archives a chat idle past `autoArchiveDays`, and refuses its token)
   const seededAt = Date.now();
-  seededStore.insertSession({
+  const store = openStore(join(dataDir, "stillfail.db"), seededAt);
+  insert(store, "sessions", {
     key: "chat:scale-probe-01",
     connect: "chat",
     scope: "thread",
     title: "Scale Probe Session",
-    createdBy: "lin@example.com",
+    created_by: "lin@example.com",
     runtime: "claude",
     profile: "synthetic-prof",
     workspace: sessWs,
     cwd: sessWs,
-    runtimeSessionId,
+    runtime_session_id: runtimeSessionId,
     token: syntheticToken,
-    createdAt: seededAt,
-    lastActiveAt: seededAt,
+    created_at: seededAt,
+    last_active_at: seededAt,
     ws,
   });
-  const thread = seededStore.openThread("chat", "CHAT", "1700000000.000001", "Scale Probe", "lin@example.com");
-  seededStore.joinThread(thread.id, "chat:scale-probe-01", "chat");
+  insert(store, "threads", {
+    id: 1,
+    surface: "chat",
+    channel: "CHAT",
+    thread_ts: "1700000000.000001",
+    title: "Scale Probe",
+    created_by: "lin@example.com",
+    created_at: seededAt,
+  });
+  insert(store, "thread_sessions", { thread: 1, session: "chat:scale-probe-01", connect: "chat", joined_at: seededAt });
   const uploads = join(sessWs, "uploads");
   const attachment = join(uploads, "scale-attachment.bin");
   mkdirSync(uploads, { recursive: true });
   writeFileSync(attachment, Buffer.alloc(S3_STOP_FILE_BYTES, 0x73));
-  seededStore.insertMessage({
-    thread: thread.id,
+  insert(store, "entries", {
+    thread: 1,
+    n: 1,
+    kind: "message",
     ts: "1700000000.000002",
-    authorKind: "person",
+    author_kind: "person",
     author: "lin@example.com",
     text: "Scale attachment",
-    attachments: [{ name: "scale-attachment.bin", path: attachment, size: S3_STOP_FILE_BYTES }],
+    attachments: JSON.stringify([{ name: "scale-attachment.bin", path: attachment, size: S3_STOP_FILE_BYTES }]),
+    at: seededAt,
   });
-  seededStore.close();
+  store.close();
 
   // Seed 20,000 transcriptManifest chunks (files under replica/chunks/), the session's 200 real transcripts and
   // export.db BEFORE boot.
@@ -1023,16 +1024,16 @@ async function runEngineScaleBaseline(
     runtimeSessionId,
   });
   process.stderr.write(
-    `[scale-gate] ${engine}: ${SCALE_CHUNKS} chunks + ${replicaFixture.transcripts.length} transcripts + 5k tree seeded in ${(performance.now() - tFix).toFixed(0)}ms\n`,
+    `[scale-gate] ${SCALE_CHUNKS} chunks + ${replicaFixture.transcripts.length} transcripts + 5k tree seeded in ${(performance.now() - tFix).toFixed(0)}ms\n`,
   );
 
-  let station = await startStation(engine, appDir, launcherBin, dataDir, syntheticToken);
+  let station = await startStation(appDir, launcherBin, dataDir, syntheticToken);
   try {
     const authHeaders = (port: number) => mcpHeaders(port, syntheticToken);
     const stationPid = readRunningStationPid(dataDir) ?? station.lc.pid ?? 0;
     const rssBaseline = rssMiBOf(stationPid);
 
-    // A real chat write via /mcp `chat_create` so both engines schedule `replica-export` -> 20k manifest -> S3.
+    // A real chat write via /mcp `chat_create` so the station schedules `replica-export` -> 20k manifest -> S3.
     const createRes = await httpMcpProbe(
       station.mcpPort,
       authHeaders(station.mcpPort),
@@ -1042,13 +1043,13 @@ async function runEngineScaleBaseline(
         method: "tools/call",
         params: {
           name: "chat_create",
-          arguments: { key: `scale-trig-${engine}`, for: "person", title: "Scale Trigger", text: "trigger 20k replica export" },
+          arguments: { key: "scale-trig", for: "person", title: "Scale Trigger", text: "trigger 20k replica export" },
         },
       }),
       3_000,
       true,
     );
-    assert.equal(createRes.ok, true, `${engine}: chat_create trigger must return HTTP 200 + JSON-RPC result, got ${createRes.status} ${createRes.body}`);
+    assert.equal(createRes.ok, true, `chat_create trigger must return HTTP 200 + JSON-RPC result, got ${createRes.status} ${createRes.body}`);
 
     // Spawn the 5,000-file host disk-I/O tree walk in a separate child process (strictly isolated
     // from this test process's 100ms probe event loop; station-side `#remote` 5k dirsync scale
@@ -1059,7 +1060,21 @@ async function runEngineScaleBaseline(
       [
         "--input-type=module",
         "-e",
-        `import { listLocal } from ${JSON.stringify(pathToFileURL(join(root, "station/test/dirsync-reference.ts")).href)}; const r = await listLocal(process.argv[1]); if (r.files.length !== Number(process.argv[2])) process.exit(2);`,
+        // What a directory sync asks of the disk: each file found, looked at and hashed as a Git blob, 8 at a time.
+        `import { createHash } from "node:crypto";
+import { lstat, readdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+const files = (await readdir(process.argv[1], { recursive: true, withFileTypes: true })).filter((e) => e.isFile());
+let next = 0;
+await Promise.all(Array.from({ length: 8 }, async () => {
+  while (next < files.length) {
+    const file = files[next++];
+    const at = join(file.parentPath, file.name);
+    const { size } = await lstat(at);
+    createHash("sha1").update("blob " + size + "\\0").update(await readFile(at)).digest("hex");
+  }
+}));
+if (files.length !== Number(process.argv[2])) process.exit(2);`,
         join(sessWs, "dirsync-tree"),
         String(SCALE_DIRSYNC_FILES),
       ],
@@ -1127,13 +1142,13 @@ async function runEngineScaleBaseline(
       await stopChild(dirsyncWorker);
     }
     const dirsyncCode = await dirsyncDone;
-    assert.equal(dirsyncCode, 0, `${engine}: isolated 5k dirsync worker must exit 0`);
+    assert.equal(dirsyncCode, 0, `isolated 5k dirsync worker must exit 0`);
     const first = { ...s3.stats };
     process.stderr.write(
-      `[scale-gate] ${engine}: done (${probesTotal} probes, ok=${mcpOk}, err=${mcpErrors}, timeouts=${mcpTimeouts}, s3=${JSON.stringify(first)})\n`,
+      `[scale-gate] done (${probesTotal} probes, ok=${mcpOk}, err=${mcpErrors}, timeouts=${mcpTimeouts}, s3=${JSON.stringify(first)})\n`,
     );
 
-    if (engine === "pion" && first.putHead > 0) {
+    if (first.putHead > 0) {
       const view = await until("S3 target progress in backup settings", async () => {
         const rsp = await fetch(`http://127.0.0.1:${station.mcpPort}/admin-api/copies/settings`, {
           signal: AbortSignal.timeout(MCP_TIMEOUT_MS),
@@ -1153,7 +1168,7 @@ async function runEngineScaleBaseline(
     // what it lacks, so no chunk, attachment or batch held is PUT again.
     await stopChild(station.lc, dataDir);
     s3.reset();
-    station = await startStation(engine, appDir, launcherBin, dataDir, syntheticToken);
+    station = await startStation(appDir, launcherBin, dataDir, syntheticToken);
     // Wait for the listing, then (while chunks are still to send) for the first chunk PUT after it, then count
     // PUTs a little longer. A wait that runs out is not thrown here: the assertions on the counts say what is missing.
     const restartUntil = Date.now() + RESTART_WAIT_MAX_MS;
@@ -1166,27 +1181,23 @@ async function runEngineScaleBaseline(
     if (resumeExpected) await waitRestart(() => s3.stats.putFiles > 0);
     await new Promise((r) => setTimeout(r, RESTART_OBSERVE_MS));
     const restart = { ...s3.stats };
-    process.stderr.write(`[scale-gate] ${engine}: after restart s3=${JSON.stringify(restart)}\n`);
-    if (engine === "pion") {
-      // A config change wakes the backup worker without a store write. The bucket
-      // receives the large attachment and withholds the PUT response until shutdown.
-      const stalled = s3.holdLargePut("scale-reconfigured/");
-      baseConfig.backup.s3[0]!.prefix = stalled.prefix;
-      writeFileSync(join(dataDir, "config.json"), JSON.stringify(baseConfig) + "\n");
-      await until("S3 receives the large PUT under the updated prefix", () => stalled.bytes >= S3_STOP_FILE_BYTES, 5_000);
-      const stoppingAt = performance.now();
-      // Let the launcher send its normal stop command. Killing its process group
-      // also signals the exporter before the station can close it.
-      assert.ok(station.lc.kill("SIGTERM"));
-      const closedAt = await until("S3 closes its stalled PUT on stop", () => stalled.closedAt, COLD_STOP_BACKUP_MS);
-      const cancelledMs = closedAt - stoppingAt;
-      await until("launcher finishes exporter and mesh teardown", () => station.lc.exitCode !== null || station.lc.signalCode !== null, 6_000);
-      assert.equal(station.lc.exitCode, 0, station.stderr());
-      process.stderr.write(`[scale-gate] pion: S3 PUT of ${stalled.bytes} bytes cancelled after ${cancelledMs.toFixed(1)}ms, launcher exited after ${(performance.now() - stoppingAt).toFixed(0)}ms\n`);
-      await stopChild(station.lc, dataDir);
-    } else {
-      await stopChild(station.lc, dataDir);
-    }
+    process.stderr.write(`[scale-gate] after restart s3=${JSON.stringify(restart)}\n`);
+    // A config change wakes the backup worker without a store write. The bucket
+    // receives the large attachment and withholds the PUT response until shutdown.
+    const stalled = s3.holdLargePut("scale-reconfigured/");
+    baseConfig.backup.s3[0]!.prefix = stalled.prefix;
+    writeFileSync(join(dataDir, "config.json"), JSON.stringify(baseConfig) + "\n");
+    await until("S3 receives the large PUT under the updated prefix", () => stalled.bytes >= S3_STOP_FILE_BYTES, 5_000);
+    const stoppingAt = performance.now();
+    // Let the launcher send its normal stop command. Killing its process group
+    // also signals the exporter before the station can close it.
+    assert.ok(station.lc.kill("SIGTERM"));
+    const closedAt = await until("S3 closes its stalled PUT on stop", () => stalled.closedAt, COLD_STOP_BACKUP_MS);
+    const cancelledMs = closedAt - stoppingAt;
+    await until("launcher finishes exporter and mesh teardown", () => station.lc.exitCode !== null || station.lc.signalCode !== null, 6_000);
+    assert.equal(station.lc.exitCode, 0, station.stderr());
+    process.stderr.write(`[scale-gate] S3 PUT of ${stalled.bytes} bytes cancelled after ${cancelledMs.toFixed(1)}ms, launcher exited after ${(performance.now() - stoppingAt).toFixed(0)}ms\n`);
+    await stopChild(station.lc, dataDir);
     const kept = keptTranscripts(dataDir, ws, replicaFixture.transcripts);
 
     mcpLatencies.sort((a, b) => a - b);
@@ -1211,11 +1222,11 @@ async function runEngineScaleBaseline(
       kept.files === replicaFixture.transcripts.length &&
       kept.chunks === SCALE_CHUNKS &&
       restart.lists > 0 &&
-      (engine !== "pion" ||
-        (restart.dupPutFiles === 0 && restart.dupPutLog === 0 && (!resumeExpected || restart.putFiles > 0)));
+      restart.dupPutFiles === 0 &&
+      restart.dupPutLog === 0 &&
+      (!resumeExpected || restart.putFiles > 0);
 
     return {
-      engine,
       chunks: SCALE_CHUNKS,
       host_io_tree_files: SCALE_DIRSYNC_FILES,
       probes_total: probesTotal,
@@ -1253,33 +1264,31 @@ async function runEngineScaleBaseline(
   }
 }
 
-/// What both engines must show of the 20k replica upload, enforced or not.
+/// What the station must show of the 20k replica upload, enforced or not.
 function assertReplicaUpload(m: ScaleMetrics): void {
   const expectedFiles = Math.ceil(SCALE_CHUNKS / CHUNKS_PER_TRANSCRIPT);
-  assert.ok(m.s3_put_files_observed > 0, `${m.engine}: expected s3_put_files_observed > 0, got ${m.s3_put_files_observed}`);
+  assert.ok(m.s3_put_files_observed > 0, `expected s3_put_files_observed > 0, got ${m.s3_put_files_observed}`);
   // The seeded head names no batch: a `log/` PUT comes only from a real `replica-export` pass.
-  assert.ok(m.s3_put_log_observed > 0, `${m.engine}: expected s3_put_log_observed > 0, got ${m.s3_put_log_observed}`);
-  assert.ok(m.s3_put_head_observed > 0, `${m.engine}: expected s3_put_head_observed > 0, got ${m.s3_put_head_observed}`);
-  assert.equal(m.s3_refused, 0, `${m.engine}: ${m.s3_refused} S3 requests lacked SigV4 headers`);
-  assert.equal(m.transcript_files_kept, expectedFiles, `${m.engine}: every seeded transcript kept unchanged in export.db`);
-  assert.equal(m.transcript_chunks_kept, SCALE_CHUNKS, `${m.engine}: all ${SCALE_CHUNKS} chunks kept in export.db`);
-  assert.ok(m.restart_s3_lists > 0, `${m.engine}: a restarted station lists the bucket`);
+  assert.ok(m.s3_put_log_observed > 0, `expected s3_put_log_observed > 0, got ${m.s3_put_log_observed}`);
+  assert.ok(m.s3_put_head_observed > 0, `expected s3_put_head_observed > 0, got ${m.s3_put_head_observed}`);
+  assert.equal(m.s3_refused, 0, `${m.s3_refused} S3 requests lacked SigV4 headers`);
+  assert.equal(m.transcript_files_kept, expectedFiles, `every seeded transcript kept unchanged in export.db`);
+  assert.equal(m.transcript_chunks_kept, SCALE_CHUNKS, `all ${SCALE_CHUNKS} chunks kept in export.db`);
+  assert.ok(m.restart_s3_lists > 0, `a restarted station lists the bucket`);
 }
 
-/// A restarted Pion station sends none of the chunks, attachments and batches the bucket holds again (its catalog names
-/// them: `live_publish.pion` `LiveView::inventory`), and goes on with those it lacks. Node's `S3Place.held` takes a
-/// listed file as held only when a verified head names it, so chunks sent before the first whole head (behind a
-/// `partial` one) go again after a restart: reported, not held to this.
+/// A restarted station sends none of the chunks, attachments and batches the bucket holds again (its catalog names
+/// them: `live_publish.pion` `LiveView::inventory`), and goes on with those it lacks.
 function assertRestartSendsNothingHeld(m: ScaleMetrics): void {
   if (m.restart_expected_to_send) {
-    assert.ok(m.restart_s3_put_files > 0, `${m.engine}: a restarted station goes on sending what the bucket lacks`);
+    assert.ok(m.restart_s3_put_files > 0, `a restarted station goes on sending what the bucket lacks`);
   }
-  assert.equal(m.restart_dup_put_files, 0, `${m.engine}: restart re-PUT ${m.restart_dup_put_files} chunk or attachment keys the bucket held`);
-  assert.equal(m.restart_dup_put_log, 0, `${m.engine}: restart re-PUT ${m.restart_dup_put_log} batch keys the bucket held`);
+  assert.equal(m.restart_dup_put_files, 0, `restart re-PUT ${m.restart_dup_put_files} chunk or attachment keys the bucket held`);
+  assert.equal(m.restart_dup_put_log, 0, `restart re-PUT ${m.restart_dup_put_log} batch keys the bucket held`);
 }
 
 test(
-  "G4 scale latency budget: 20k transcriptManifest chunks + 5k host-I/O tree (Node baseline vs Pion)",
+  "G4 scale latency budget: 20k transcriptManifest chunks + 5k host-I/O tree",
   { skip: process.platform === "win32" ? "Unix-only scale harness" : false, timeout: 180_000 },
   async () => {
     const pionBin = resolvePionBinary();
@@ -1291,42 +1300,16 @@ test(
     const appDir = join(workDir, "app");
     installReleaseDir(appDir, pionBin, pionReaderBin, runnerBin);
 
-    const only = process.env.STILLFAIL_SCALE_ENGINE;
-    const nodeMetrics = only === "pion" ? null : await runEngineScaleBaseline("node", appDir, launcherBin, nodeEngine);
-    const pionMetrics = only === "node" ? null : await runEngineScaleBaseline("pion", appDir, launcherBin, pionBin);
+    const metrics = await measureScale(appDir, launcherBin);
 
-    console.log("SCALE_GATE_BASELINE=" + JSON.stringify({ node: nodeMetrics, pion: pionMetrics }, null, 2));
+    console.log("SCALE_GATE=" + JSON.stringify(metrics, null, 2));
 
-    // Node baseline must stay responsive with 0 timeouts, 0 errors, and real S3 transcript chunk uploads observed.
-    if (nodeMetrics) {
-      assert.ok(nodeMetrics.probes_total >= 10, `expected >= 10 node probes, got ${nodeMetrics.probes_total}`);
-      assert.equal(nodeMetrics.mcp_timeouts, 0, `node mcp_timeouts=${nodeMetrics.mcp_timeouts}`);
-      assert.equal(nodeMetrics.mcp_errors, 0, `node mcp_errors=${nodeMetrics.mcp_errors}`);
-      assertReplicaUpload(nodeMetrics);
-      assert.ok(
-        nodeMetrics.max_tick_ms < BUDGET_MAX_TICK_MS,
-        `node max_tick_ms=${nodeMetrics.max_tick_ms} exceeded ${BUDGET_MAX_TICK_MS}ms`,
-      );
-    }
-
-    // Pion measurements are always collected; the replica upload is always checked; the latency budget is
-    // hard-enforced when STILLFAIL_SCALE_ENFORCE=1.
-    if (pionMetrics) {
-      assert.ok(pionMetrics.probes_total >= 1, `expected >= 1 pion probe, got ${pionMetrics.probes_total}`);
-      assertReplicaUpload(pionMetrics);
-      assertRestartSendsNothingHeld(pionMetrics);
-      if (ENFORCE_PION_BUDGET) {
-        assert.equal(pionMetrics.mcp_timeouts, 0, `pion mcp_timeouts=${pionMetrics.mcp_timeouts}`);
-        assert.equal(pionMetrics.mcp_errors, 0, `pion mcp_errors=${pionMetrics.mcp_errors}`);
-        assert.ok(
-          pionMetrics.mcp_p99_ms < BUDGET_MCP_P99_MS,
-          `pion mcp_p99_ms=${pionMetrics.mcp_p99_ms} exceeded ${BUDGET_MCP_P99_MS}ms`,
-        );
-        assert.ok(
-          pionMetrics.max_tick_ms < BUDGET_MAX_TICK_MS,
-          `pion max_tick_ms=${pionMetrics.max_tick_ms} exceeded ${BUDGET_MAX_TICK_MS}ms`,
-        );
-      }
-    }
+    assert.ok(metrics.probes_total >= 10, `expected >= 10 probes, got ${metrics.probes_total}`);
+    assertReplicaUpload(metrics);
+    assertRestartSendsNothingHeld(metrics);
+    assert.equal(metrics.mcp_timeouts, 0, `mcp_timeouts=${metrics.mcp_timeouts}`);
+    assert.equal(metrics.mcp_errors, 0, `mcp_errors=${metrics.mcp_errors}`);
+    assert.ok(metrics.mcp_p99_ms < BUDGET_MCP_P99_MS, `mcp_p99_ms=${metrics.mcp_p99_ms} exceeded ${BUDGET_MCP_P99_MS}ms`);
+    assert.ok(metrics.max_tick_ms < BUDGET_MAX_TICK_MS, `max_tick_ms=${metrics.max_tick_ms} exceeded ${BUDGET_MAX_TICK_MS}ms`);
   },
 );

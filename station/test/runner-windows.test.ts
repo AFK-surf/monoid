@@ -1,21 +1,15 @@
 // runner.test.ts's case on Windows, where the runner's socket is a named pipe: agents are Node scripts (no sh, no
 // fifos); a station lets go (`leave`, a pipe having no one-way close) and the next reads on where it acknowledged; and
-// ending an agent takes what it started with it (its job); the same read by the reader (mb-agents.ts), its
-// pipe opened by the shell.
+// ending an agent takes what it started with it (its job). The Pion station reads the same pipes in
+// station-host/tests/e2e `windows_turns.mjs`.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { findRunner } from "../src/agents/process.ts";
-import { AgentProcess } from "./reference/process.ts";
-import { AgentsHost, HostedProcess, type HostedOptions } from "../src/agents/mb-agents.ts";
-import { RunnerConnection, allLeft, runnerBinary, startRunner } from "../src/agents/runner.ts";
-import { existingRunners } from "./runners-kept.ts";
-import { pionBinary } from "../src/read/mb-reader.ts";
-import { keepRunnerIn } from "../src/platform/processes.ts";
-import { readerSkip } from "./prereq.ts";
+import { RunnerConnection, existingRunners, findRunner, runnerBinary, startRunner } from "./support/agents/runner.ts";
 
 const skip = process.platform !== "win32" && "Windows only";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -72,7 +66,7 @@ test("lines in order; a station that lets go and comes back reads on where it ac
   writeFileSync(go, "");
   await until(() => existsSync(said));
   assert.equal(existingRunners(data).length, 1, "the runner outlives the connection");
-  assert.equal((await findRunner(data, "t1"))?.runner, info.runner, "found again without opening its pipe");
+  assert.equal(findRunner(data, "t1")?.runner, info.runner, "found again without opening its pipe");
   const second: string[] = [];
   const b = new RunnerConnection(info, (stream, text) => void second.push(`${stream}:${text.replace(/\r$/, "")}`));
   await until(() => second.includes("out:line6"));
@@ -86,57 +80,6 @@ test("lines in order; a station that lets go and comes back reads on where it ac
   await until(() => existingRunners(data).length === 0);
 });
 
-test("read by the reader: a station that lets go (leave) and comes back reads on where it acknowledged", { skip: skip || readerSkip(pionBinary(), "no stillfail-pion built") }, async () => {
-  const data = mkdtempSync(join(tmpdir(), "runner-test-"));
-  const go = join(data, "go");
-  const said = join(data, "said");
-  const script = `
-    const fs = require("fs");
-    console.log("line1"); console.log("line2");
-    const wait = () => fs.existsSync(${JSON.stringify(go)}) ? more() : setTimeout(wait, 20);
-    const more = () => {
-      for (const i of [3, 4, 5, 6]) console.log("line" + i);
-      fs.writeFileSync(${JSON.stringify(said)}, "");
-      process.stdin.once("data", (b) => { console.log("got:" + String(b).trim()); process.exit(3); });
-    };
-    wait();`;
-  const [program, args] = node(script);
-  const host = AgentsHost.where(data);
-  assert.ok(host !== null, "the program reads agents on Windows too");
-  const owner = {};
-  host.use(owner);
-  try {
-    const lines: string[] = [];
-    let exit = "";
-    const options: HostedOptions = {
-      label: "test",
-      kind: "codex",
-      heard: (heard) => void lines.push(...(heard.lines ?? []).map((l) => l.text.replace(/\r$/, ""))),
-      exit: (s) => void (exit = s),
-    };
-    const a = await HostedProcess.start(host, data, "h1", program, [...args], process.env as Record<string, string>, data, options, null);
-    await until(() => lines.length === 2);
-    a.detach();
-    // (the runner closes the pipe once it reads `leave`: a pipe has no one-way close)
-    await allLeft();
-    assert.equal(host.program(), null, "nothing left to read: the program let go");
-
-    writeFileSync(go, "");
-    await until(() => existsSync(said));
-    assert.ok(alive(a.info.runner), "the runner outlives the connection");
-    assert.equal((await findRunner(data, "h1"))?.runner, a.info.runner);
-    const b = HostedProcess.adopt(host, a.info, options, null, null);
-    await until(() => lines.includes("line6"));
-    b.write("hello");
-    assert.equal(await b.exited, "3");
-    await until(() => exit !== "");
-    assert.deepEqual(lines, ["line1", "line2", "line3", "line4", "line5", "line6", "got:hello"], "no line twice, none lost");
-    await until(() => existingRunners(data).length === 0);
-  } finally {
-    await host.close(owner);
-  }
-});
-
 test("killing an agent ends what it started too", { skip }, async () => {
   const data = mkdtempSync(join(tmpdir(), "runner-test-"));
   // Starts a Node that lives on, says its pid, and waits.
@@ -147,17 +90,14 @@ test("killing an agent ends what it started too", { skip }, async () => {
     setInterval(() => {}, 1000);`;
   const [program, args] = node(script);
   const lines: string[] = [];
-  let said = "";
-  const proc = await AgentProcess.start(data, "k1", program, [...args], process.env as Record<string, string>, data, {
-    label: "test",
-    line: (text) => void lines.push(text),
-    exit: (s) => void (said = s),
-  });
+  const info = await startRunner(data, "k1", program, [...args], process.env, data);
+  const c = new RunnerConnection(info, (stream, text) => void (stream === "out" && lines.push(text)));
   await until(() => lines.length === 1);
   const grandchild = Number(lines[0]);
   assert.ok(alive(grandchild));
-  await proc.kill(5000);
-  assert.equal(said, "SIGTERM");
+  c.signal("TERM");
+  assert.deepEqual(await c.exited, { code: null, signal: "TERM" });
+  c.done();
   await until(() => !alive(grandchild));
   await until(() => existingRunners(data).length === 0);
 });
@@ -173,49 +113,39 @@ test("runners run from a copy beside the data, which the desktop installer's swe
   const dll = join(dirname(runnerBinary()), "ghostty-vt.dll");
   const withDll = existsSync(dll);
   if (withDll) copyFileSync(dll, join(release, "ghostty-vt.dll"));
-  const before = process.env.STILLFAIL_RUNNER;
-  process.env.STILLFAIL_RUNNER = shipped;
-  const bin = join(data, "bin");
-  try {
-    keepRunnerIn(bin);
-    const [program, args] = node("setInterval(() => {}, 1000)");
-    const info = await startRunner(data, "c1", program, [...args], process.env, data);
-    // Query the runner's executable path and run electron-builder's NSIS installer sweep (allowOnlyOneInstallerInstance.nsh,
-    // KILL_PROCESS) via Get-Process (native Win32 query without WMI/CIM, avoiding ~30 s cold Get-CimInstance on windows-11-arm).
-    const releasePs = release.replace(/'/g, "''");
-    const runnerExe = powershell(
-      `$ErrorActionPreference = 'Stop'; ` +
-      `$exe = (Get-Process -Id ${info.runner} -ErrorAction Stop).Path; ` +
-      `Get-Process -ErrorAction SilentlyContinue | Where-Object { ` +
-        `try { $_.Path -and $_.Path.StartsWith('${releasePs}', [System.StringComparison]::OrdinalIgnoreCase) } catch { $false } ` +
-      `} | Stop-Process -ErrorAction Stop; ` +
-      `Write-Output $exe`,
-    );
-    assert.ok(runnerExe.toLowerCase().startsWith(bin.toLowerCase()), "the runner runs from its copy");
-    // (with its DLL, in a directory of its own)
-    if (withDll) assert.ok(existsSync(join(dirname(runnerExe), "ghostty-vt.dll")), "the runner's DLL is beside its copy");
-    assert.ok(alive(info.runner) && alive(info.pid), "runner and agent outlive the sweep");
-    assert.equal((await findRunner(data, "c1"))?.runner, info.runner, "a station after the update finds it");
+  // The copy a station makes under its data, named by what it holds (host_sessions `runner_copies.pion`; that another
+  // release's goes and one in use stays is runner_copies_test.pion's).
+  const bin = join(data, "run", "bin");
+  const hash = createHash("sha256").update(readFileSync(shipped));
+  if (withDll) hash.update(readFileSync(dll));
+  const name = `stillfail-runner-${hash.digest("hex").slice(0, 16)}`;
+  const home = withDll ? join(bin, name) : bin;
+  const copy = withDll ? join(home, "stillfail-runner.exe") : join(home, `${name}.exe`);
+  mkdirSync(home, { recursive: true });
+  copyFileSync(shipped, copy);
+  if (withDll) copyFileSync(dll, join(home, "ghostty-vt.dll"));
+  const [program, args] = node("setInterval(() => {}, 1000)");
+  const info = await startRunner(data, "c1", program, [...args], process.env, data, copy);
+  // Query the runner's executable path and run electron-builder's NSIS installer sweep (allowOnlyOneInstallerInstance.nsh,
+  // KILL_PROCESS) via Get-Process (native Win32 query without WMI/CIM, avoiding ~30 s cold Get-CimInstance on windows-11-arm).
+  const releasePs = release.replace(/'/g, "''");
+  const runnerExe = powershell(
+    `$ErrorActionPreference = 'Stop'; ` +
+    `$exe = (Get-Process -Id ${info.runner} -ErrorAction Stop).Path; ` +
+    `Get-Process -ErrorAction SilentlyContinue | Where-Object { ` +
+      `try { $_.Path -and $_.Path.StartsWith('${releasePs}', [System.StringComparison]::OrdinalIgnoreCase) } catch { $false } ` +
+    `} | Stop-Process -ErrorAction Stop; ` +
+    `Write-Output $exe`,
+  );
+  assert.ok(runnerExe.toLowerCase().startsWith(bin.toLowerCase()), "the runner runs from its copy");
+  // (with its DLL, in a directory of its own)
+  if (withDll) assert.ok(existsSync(join(dirname(runnerExe), "ghostty-vt.dll")), "the runner's DLL is beside its copy");
+  assert.ok(alive(info.runner) && alive(info.pid), "runner and agent outlive the sweep");
+  assert.equal(findRunner(data, "c1")?.runner, info.runner, "a station after the update finds it");
 
-    // Another release's copy no runner runs from goes; the one running stays.
-    const stale = join(bin, "stillfail-runner-0123456789abcdef.exe");
-    copyFileSync(shipped, stale);
-    const staleHome = join(bin, "stillfail-runner-fedcba9876543210");
-    mkdirSync(staleHome);
-    copyFileSync(shipped, join(staleHome, "stillfail-runner.exe"));
-    if (withDll) copyFileSync(dll, join(staleHome, "ghostty-vt.dll"));
-    keepRunnerIn(bin);
-    assert.ok(!existsSync(stale));
-    assert.ok(!existsSync(staleHome), "another release's directory goes too");
-    assert.ok(existsSync(runnerExe));
-
-    const c = new RunnerConnection(info, () => {});
-    process.kill(info.pid);
-    await c.exited;
-    c.done();
-    await until(() => existingRunners(data).length === 0);
-  } finally {
-    if (before === undefined) delete process.env.STILLFAIL_RUNNER;
-    else process.env.STILLFAIL_RUNNER = before;
-  }
+  const c = new RunnerConnection(info, () => {});
+  process.kill(info.pid);
+  await c.exited;
+  c.done();
+  await until(() => existingRunners(data).length === 0);
 });

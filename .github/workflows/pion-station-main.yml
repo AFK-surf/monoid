@@ -58,6 +58,7 @@ on:
       - "station/test/w10-0-station-pion-guards.test.ts"
       - "station/test/mb-harness.ts"
       - "station/test/mb-admin-cli.test.ts"
+      - "station/test/handoff-chat-tables.test.ts"
       - "station/test/mb-station-e2e.test.ts"
       - "station/test/mb-fault-lock-and-mesh.test.ts"
       - "station/test/mb-fault-net-and-backpressure.test.ts"
@@ -274,6 +275,7 @@ jobs:
             !/station/test/*.test.ts
             station/test/mb-station-e2e.test.ts
             station/test/mb-admin-cli.test.ts
+            station/test/handoff-chat-tables.test.ts
             /libs/**
             /vendor/**
             /bin/**
@@ -3201,7 +3203,7 @@ jobs:
               return "$rc"
             fi
           }
-          p_relay="" p_rows="" p_workspaces="" p_core="" p_fb241="" unit_tmp=""
+          p_relay="" p_rows="" p_workspaces="" p_members="" p_core="" p_fb241="" unit_tmp=""
           core_objs="$RUNNER_TEMP/core-e2e-objs"
           # (the stdio driver's objects, removed once the processes that may write them are stopped)
           wait_prefetch() {
@@ -3222,7 +3224,7 @@ jobs:
             rc="$(cat "$RUNNER_TEMP/$prefix.status")"
             return "$rc"
           }
-          trap 'stop_bg prefetch-other; stop_bg pnpm-bg; stop_bg pnpm-cloud-bg; stop_bg core-compile; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_relay:-} ${p_rows:-} ${p_workspaces:-} ${p_core:-} ${p_fb241:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs"' EXIT
+          trap 'stop_bg prefetch-other; stop_bg pnpm-bg; stop_bg pnpm-cloud-bg; stop_bg core-compile; bash pion/client-core/test/ci-node-tmp.sh --leave "$unit_tmp" ${p_relay:-} ${p_rows:-} ${p_workspaces:-} ${p_members:-} ${p_core:-} ${p_fb241:-}; rm -rf "$RUNNER_TEMP/core-e2e-objs"' EXIT
           export PION_TOOLCHAIN_FILE="pion/app/TOOLCHAIN"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
@@ -3287,6 +3289,22 @@ jobs:
             at "workspaces self ended (rc=$rc_ws)"
             exit "$rc_ws"
           ) & p_workspaces=$!
+          # (what each role is answered on each member route, held to what the station on Node answered. A head from
+          # before this suite asks it in rows-parity:side-by-side; test/pion-station-main-suites.test.ts holds the
+          # suite to be there.)
+          if node "$helper" list token:member-routes > /dev/null 2>&1; then
+            load_suite token:member-routes
+            (
+              rc_members=0
+              env ${unit_env[@]+"${unit_env[@]}"} \
+                STILLFAIL_MB_STATION_BIN="$host_bin" \
+                STILLFAIL_RUNNER="$runner_bin" \
+                STILLFAIL_MESH_NATIVE="$mesh_node" \
+                node --import ./station/test/setup-env.mjs --test --test-reporter=tap "${suite_args[@]}" > "$RUNNER_TEMP/member-routes.tap" 2>&1 || rc_members=$?
+              at "member routes self ended (rc=$rc_members)"
+              exit "$rc_members"
+            ) & p_members=$!
+          fi
           wait_bg core-compile "core E2E stdio compile" "$((JOB_END - 25))" "$RUNNER_TEMP/core-e2e-build.log" || exit $?
           compiler=$(PION_TOKEN="$pion_token" sh pion/station/scripts/ensure-pionc.sh --print-path)
           export PATH="$(dirname "$compiler"):$PATH"
@@ -3341,6 +3359,12 @@ jobs:
           p_workspaces=""
           at "workspaces ended"
           verify_suite token:workspaces "$RUNNER_TEMP/workspaces.tap"
+          if [ -n "$p_members" ]; then
+            wait "$p_members" || { p_members=""; cat "$RUNNER_TEMP/member-routes.tap"; exit 1; }
+            p_members=""
+            at "member routes ended"
+            verify_suite token:member-routes "$RUNNER_TEMP/member-routes.tap"
+          fi
           wait "$p_core" || { p_core=""; cat "$RUNNER_TEMP/core-station.tap"; exit 1; }
           p_core=""
           at "core and station ended"
@@ -4151,9 +4175,8 @@ jobs:
 
   # The last release on Node (scripts/last-node-release.sh) and a Pion station given the same events side by side
   # (rows-parity.test.ts) and handed over between the engines (rows-parity-handover.test.ts), held to rows-parity-baseline.json. Downloads the shared host binary from
-  # station-host-linux-bin; rows-parity-compare.test.ts already runs in station-host-token. PRs that change member routes
-  # or their gates also run member-route-matrix-parity.test.ts in the side-by-side suite. Removed with
-  # check-station when the Node station is deleted (pion/station-host/tests/e2e/AGENTS.md).
+  # station-host-linux-bin; rows-parity-compare.test.ts and member-route-matrix-parity.test.ts, which need no release on Node, run
+  # in station-host-token. Removed with check-station when the Node station is deleted (pion/station-host/tests/e2e/AGENTS.md).
   station-host-rows-parity:
     needs: [pion-main-unit, wait-shell, station-host-linux-bin]
     if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && needs.pion-main-unit.outputs.host_rows_parity == 'true' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) && needs.station-host-linux-bin.result == 'success' }}

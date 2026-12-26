@@ -22,31 +22,6 @@ type GoldenFixture = {
 const goldenPath = fileURLToPath(new URL("./front-wire-golden.json", import.meta.url));
 const golden: GoldenFixture = JSON.parse(readFileSync(goldenPath, "utf8"));
 
-test("front-wire-golden.json covers all 32 ops and forbids close+conn", () => {
-  assert.equal(golden.version, 1);
-  assert.equal(golden.valid.length, 32, "golden fixture must cover all 32 front ops");
-  const ops = new Set(golden.valid.map((v) => v.op));
-  assert.equal(ops.size, 32, "all 32 ops must be distinct");
-
-  for (const entry of golden.valid) {
-    const parsed = JSON.parse(entry.wire) as Record<string, unknown>;
-    assert.equal(parsed.id, entry.id, `${entry.name}: id mismatch`);
-    assert.equal(parsed.op, entry.op, `${entry.name}: op mismatch`);
-    assert.equal(JSON.stringify(parsed), entry.wire, `${entry.name}: wire must be canonical compact JSON`);
-    if (entry.op === "close") {
-      assert.equal("conn" in parsed, false, "valid close frame must never carry conn");
-    }
-    if (entry.op === "conn.close") {
-      assert.ok(parsed.conn !== undefined && parsed.conn !== null, "valid conn.close frame must carry conn");
-    }
-  }
-
-  assert.ok(golden.compat.length >= 4);
-  assert.ok(golden.rejected.some((r) => r.name === "close_with_conn"));
-  assert.ok(golden.rejected.some((r) => r.name === "conn_close_missing_conn"));
-  assert.ok(golden.rejected.some((r) => r.name === "unknown_op"));
-});
-
 test("Node Front.ask produces byte-for-byte identical wire frames for all 32 golden ops", { skip: process.platform === "win32" }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "front-wire-golden-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

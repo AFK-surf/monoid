@@ -13,7 +13,7 @@ compare what each did (`rows-parity-compare.ts`), held to `rows-parity-baseline.
   difference, nor is a note on how agents work written since the judge, which is held to its exact words and to being told once.
 - `member-route-matrix-parity.test.ts` asks the Pion station what the Node station's member door was asked, and
   `member-routes-by-node.json` holds that station's answers. Never edit an answer to turn a test green. PRs that edit the
-  member gates select rows parity directly. Pushes still follow the workflow's narrower path filter (#10484).
+  member gates select `station-host-token`, which asks it, directly. Pushes still follow the workflow's narrower path filter (#10484).
 - A new member route goes into `member-routes-pion-only.json` in its own pull request, with what a read-only member and
   a member are answered (`member_routes_check.py` refuses one no list has). It goes under `not_asked` only where the
   test cannot ask it, and a write a read-only member is let through says why under `viewer_may`.

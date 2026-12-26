@@ -1552,7 +1552,7 @@ jobs:
   # Windows on ARM64's station (its native parts cross-built on Linux: scripts/native.ts *:win32-arm64) where it runs,
   # GitHub's windows-11-arm: its release laid out (scripts/station-bundle.sh, which checks every program of it is
   # ARM64's and needs no Visual C++ redistributable, agent-desktop.exe apart), each of its programs started from there
-  # (the runner's ghostty-vt.dll found beside it, and missed without it), and its runner/terminal/job-cli tests when
+  # (the runner's ghostty-vt.dll found beside it, and missed without it), and its runner and job-cli tests when
   # station_win_arm64_tests is planned (sharing the single windows-11-arm checkout/setup/natives/pnpm pass).
   station-win-arm64:
     needs: [plan, natives-build]
@@ -1589,6 +1589,7 @@ jobs:
             /pion/rules/js/
             /pion/station-host/tests/e2e/member-door.ts
             /pion/station-host/tests/windows_*.mjs
+            /pion/station-main/packages/station_jobs/src/jobs.pion
             /pnpm-lock.yaml
             /scripts/ci_mq_native_artifact.py
             /scripts/mq-mac-station-pion.sh
@@ -1608,20 +1609,15 @@ jobs:
             /station/package.json
             /station/pnpm-lock.yaml
             /station/pnpm-workspace.yaml
-            /station/src/
-            /station/test/hub-fakes.ts
+            /station/test/fixtures/node-store.sql
             /station/test/job-cli.test.ts
+            /station/test/kill-groups.ts
             /station/test/left-running.ts
             /station/test/pion-pinned.ts
-            /station/test/prereq.ts
-            /station/test/reference/
             /station/test/runner-windows.test.ts
-            /station/test/runners-kept.ts
             /station/test/setup-env.mjs
             /station/test/station-bundle-builders.test.ts
-            /station/test/store-template.ts
             /station/test/support/
-            /station/test/terminals.test.ts
             /station/tsconfig.json
         id: checkout
         timeout-minutes: 1
@@ -1735,9 +1731,9 @@ jobs:
           left='"(stillfail-station|stillfail-runner|node)\.exe"'
           for _ in $(seq 1 20); do tasklist //FO CSV //NH | grep -iE "$left" >/dev/null || break; sleep 1; done
           if tasklist //FO CSV //NH | grep -iE "$left"; then echo "::error::the station left processes behind"; exit 1; fi
-      - name: Agents' runners and terminals on Windows on ARM64
+      - name: Agents' runners and jobs' command on Windows on ARM64
         if: needs.plan.outputs.station_win_arm64_tests == 'true'
-        run: cd station && node ../scripts/native.ts run runner pion-reader cli -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts test/job-cli.test.ts
+        run: cd station && node ../scripts/native.ts run runner pion-reader cli -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/job-cli.test.ts
 
   # And the installer's PowerShell there: the machine it takes, its fallback to x64's release, the programs it keeps.
   station-win-arm64-installer:
