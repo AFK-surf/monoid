@@ -20,6 +20,7 @@ fn wsp_spawn_pin_mock(
   unpin_seen : Option[Channel[String]] = None,
   pin_seen : Option[Channel[Int]] = None,
   pin_ack : Option[Channel[Unit]] = None,
+  pin_trigger_at : Int = 2,
 ) -> Unit {
   let src_items : Array[(String, base_codec::Json)] = []
   for k in sources_map.keys() { src_items.push((k, base_codec::json_str(sources_map[k]))) }
@@ -53,9 +54,9 @@ fn wsp_spawn_pin_mock(
             events.with_lock(fn(ev) { ev.push("pin:" + pin_scope + ":" + n_hashes.to_string()) })
             match pin_seen {
               Some(ch) => {
-                if n == 2 {
+                if n == pin_trigger_at {
                   let _ = ch.try_send(n)
-                  match pin_ack { Some(ack) => { let _ = ack.recv() }; None => () }
+                  match pin_ack { Some(ack) => { let _ = ack.recv_timeout(5000L) }; None => () }
                 }
               }
               None => ()
@@ -443,12 +444,18 @@ test "S3Backup::run releases retained stepped pins on slot removal, config chang
       })
       s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h0))]), urgent=true, stamps=stamps)
       if is_close {
-        debug_assert(pin_seen.recv() == Some(2), "close: observed second pin")
+        match pin_seen.recv_timeout(5000L) {
+          Ok(Some(2)) => ()
+          _ => panic("close: timed out waiting for second pin")
+        }
         s3.closed.store(1)
         s3.notify()
         let _ = pin_ack.send(())
       }
-      debug_assert(unpin_seen.recv().is_some(), mode + ": unpinChunks received")
+      match unpin_seen.recv_timeout(5000L) {
+        Ok(Some(_)) => ()
+        _ => panic(mode + ": timed out waiting for unpinChunks")
+      }
       w9a_barrier(exports)
       debug_assert(active.with_lock(fn(m) { m.length() == 0 }), mode + ": active pins dropped to 0")
       if mode == "remove_slot" || mode == "config_change" {
@@ -475,4 +482,158 @@ test "S3Backup::run releases retained stepped pins on slot removal, config chang
   run_case("remove_slot")
   run_case("config_change")
   run_case("close")
+}
+
+test "cold close completes final S3 publish with zero leaked pins, handover cancels, and pin error keeps prior ticket" (w : World) {
+  station_sys::set_world(w)
+  let run_stop = fn(handover : Bool) -> Unit {
+    let mode = if handover { "handover" } else { "cold" }
+    let rig = W8hRig::new("w9f-stop-" + mode)
+    let srcs : Map[String, String] = Map::new()
+    let c1 = wsp_make_chunk(rig.root, "w9f-stop-c1-" + mode, srcs)
+    let b0 = rig.write_batch(1L, 1L, "st-b0-" + mode, 128)
+    let h0 = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(wsp_tf([c1])) }
+    let lfd = tcp_listen(w, "127.0.0.1", 0)
+    debug_assert(lfd >= 0, "listen tcp")
+    let port = tcp_local_port(w, lfd)
+    let ca_base = "http://127.0.0.1:" + port.to_string()
+    let target = station_replica::NormalizedS3Target::{ ..rig.target, id: "w9f-stop-" + mode, ws: "w1", endpoint: ca_base }
+    let cfg = base_codec::json_obj([
+      ("backup", base_codec::json_obj([("s3", base_codec::json_arr([wsp_target_json(target)]))])),
+      ("workspaceBackups", base_codec::json_obj([("owners", base_codec::json_obj([(target.id, base_codec::json_str("w1"))]))])),
+    ])
+    let root = rig.root
+    debug_assert(station_sys::write_file_atomic(root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+    let handle = rw3_make_handle(root)
+    let s3 = handle.s3
+    let slot = "w1\n" + target.id
+    let bkt = CaBucket::new()
+    let bkt_send_raw = bkt.send(target.bucket)
+    let init_send = fn(m : String, u : String, h : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      bkt_send_raw(m, u.replace(ca_base, "http://127.0.0.1:9000"), h, b)
+    }
+    let _ = live_ok(Catalog::open(station_replica::S3Client::new(target, fn() { 1700000000000L }, init_send), "w1", ORIGIN, Some(live_ok(catalog_access(rig.db, target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(target))))))
+    let stamp = live_ok(live_stamp(rig.db, "w1", target, ORIGIN, w8h_backup_fn(target)))
+    let stamps = base_codec::json_obj([(slot, base_codec::json_str(stamp))])
+    let bkt_snap = bkt.objects_in(target.bucket)
+    let init_items : Array[(String, base_codec::Json)] = []
+    for k in bkt_snap.keys() { init_items.push((k, base_codec::json_str(base_codec::hex_encode(bkt_snap[k])))) }
+    let init_raw = base_codec::json_stringify(base_codec::json_obj(init_items))
+    let stop_srv = AtomicInt::new(0)
+    let head_puts = AtomicInt::new(0)
+    let pin_seen : Channel[Int] = Channel::new(2)
+    let pin_ack : Channel[Unit] = Channel::new(1)
+    let unpin_seen : Channel[String] = Channel::new(2)
+    let active : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
+    let events : Mutex[Array[String]] = Mutex::new([])
+    let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(8)
+    let run_done : Channel[Unit] = Channel::new(1)
+    scope(w, fn(s) -> Unit {
+      wsp_spawn_pin_mock(s, exports, srcs, events, Mutex::new([]), active, unpin_seen=Some(unpin_seen), pin_seen=Some(pin_seen), pin_ack=Some(pin_ack), pin_trigger_at=1)
+      spawn(s, fn() -> Unit {
+        let srv_bkt = CaBucket::new()
+        let m = srv_bkt.objects_in(target.bucket)
+        match json_of(init_raw) {
+          Obj(fields) => {
+            for pair in fields {
+              match pair.1 { Str(hex) => match base_codec::hex_decode(hex) { Some(b) => m.set(pair.0, b); None => () }; _ => () }
+            }
+          }
+          _ => ()
+        }
+        let srv_send = srv_bkt.send(target.bucket)
+        while stop_srv.load() == 0 {
+          let cfd = tcp_accept(w, lfd)
+          if cfd < 0 || stop_srv.load() != 0 {
+            if cfd >= 0 { let _ = tcp_close(w, cfd) }
+            break
+          }
+          let req = match bpw_read_http(w, cfd, true) { Ok(r) => r; Err(_) => { let _ = tcp_close(w, cfd); continue } }
+          let parts = req.0.split(" ")
+          if parts.length() < 2 { let _ = tcp_close(w, cfd); continue }
+          let method = parts[0]
+          let target_path = parts[1]
+          let headers : Map[String, String] = Map::new()
+          for pair in req.1 { headers.set(pair.0, pair.1) }
+          if method == "PUT" && ca_unquote(target_path.split("?")[0]).contains("/objects/head/") {
+            let _ = head_puts.fetch_add(1)
+          }
+          let resp = match srv_send(method, "http://127.0.0.1:9000" + target_path, headers, req.2) { Ok(r) => r; Err(e) => panic(e) }
+          w8h2_write_http_resp(w, cfd, method, resp)
+          let _ = tcp_close(w, cfd)
+        }
+      })
+      spawn(s, fn() -> Unit {
+        s3.run(w, root, root, exports, fn(_) {}, step_ms=0L, step_staged=16777216L)
+        let _ = run_done.try_send(())
+      })
+      s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h0))]), urgent=true, stamps=stamps)
+      match pin_seen.recv_timeout(5000L) {
+        Ok(Some(1)) => ()
+        _ => panic(mode + ": timed out waiting for first pin")
+      }
+      if handover {
+        s3.close(handover=true)
+      } else {
+        s3.closed.store(1)
+        s3.notify()
+      }
+      let _ = pin_ack.send(())
+      match run_done.recv_timeout(5000L) {
+        Ok(Some(())) => ()
+        _ => panic(mode + ": worker did not finish in time")
+      }
+      w9a_barrier(exports)
+      if handover {
+        debug_assert(head_puts.load() == 0, "handover cancelled final publish")
+      } else {
+        debug_assert(head_puts.load() >= 1, "cold close completed final publish, got " + head_puts.load().to_string())
+        let bad_status = s3.status.with_lock(fn(m) {
+          match m.get(slot) {
+            Some(st) => st.to < 1L || st.at.is_none() || st.error.is_some() || st.reason.is_some()
+            None => true
+          }
+        })
+        debug_assert(!bad_status, "cold close published with no fake error or backoff reason")
+      }
+      debug_assert(active.with_lock(fn(m) { m.length() == 0 }), mode + ": zero leaked pins")
+      exports.close()
+      stop_srv.store(1)
+      let wake_fd = tcp_connect(w, "127.0.0.1", port)
+      if wake_fd >= 0 { let _ = tcp_close(w, wake_fd) }
+    })
+    let _ = tcp_close(w, lfd)
+    rig.close()
+  }
+
+  run_stop(false)
+  run_stop(true)
+
+  // Manifest read error keeps prior ticket without unpinning; `s3_release_all_pins` flushes pending_unpins on close.
+  let rig = W8hRig::new("w9f-p2-67")
+  let missing_root = crypto::sha256_hex("no-such-manifest".to_bytes())
+  let h_bad_manifest = station_replica::Head::{ ..test_head(1L, [], Map::new()), transcript_manifest: Some(missing_root), transcript_files: None }
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  let pending : Mutex[Array[String]] = Mutex::new([])
+  let closed = AtomicInt::new(0)
+  let kept = s3_pin_head_chunks(rig.root, exports, closed, host_runtime::CancelToken::new(), pending, h_bad_manifest, rig.target, prior_ticket=S3PinTicket::Pinned("s3-keep"))
+  debug_assert(s3_pin_scope_of(kept) == "s3-keep", "manifest error preserves prior pin ticket")
+  debug_assert(pending.with_lock(fn(q) { q.length() == 0 }), "manifest error queues no unpin")
+  match exports.try_recv() {
+    Ok(Some(_)) => panic("manifest error sent unexpected export ask")
+    _ => ()
+  }
+  pending.with_lock(fn(q) { q.push("stale-pending") })
+  closed.store(1)
+  s3_release_all_pins(Map::new(), exports, closed, pending)
+  match exports.try_recv() {
+    Ok(Some(ask)) => {
+      let req = match base_codec::json_parse(ask.line) { Ok(j) => j; Err(_) => base_codec::json_null() }
+      debug_assert(jstr(req, "type") == "unpinChunks" && jstr(req, "scope") == "stale-pending", "flushed stale-pending on close")
+    }
+    _ => panic("expected s3_release_all_pins to flush pending_unpins with closed=1")
+  }
+  debug_assert(pending.with_lock(fn(q) { q.length() == 0 }), "pending_unpins drained")
+  exports.close()
+  rig.close()
 }

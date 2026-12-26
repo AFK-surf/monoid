@@ -93,11 +93,12 @@ fn s3_collect_pin_hashes(
   head : station_replica::Head,
   target : station_replica::NormalizedS3Target,
   stop : host_runtime::CancelToken,
-) -> Array[String] {
-  if !target.include_transcripts { return [] }
+) -> Result[Array[String], String] {
+  if !target.include_transcripts { return Ok([]) }
   match own_transcripts(real, head, stopped=fn() { host_runtime::cancelled(stop) }) {
-    Ok(Some(tf)) => tf.keys()
-    _ => []
+    Ok(Some(tf)) => Ok(tf.keys())
+    Ok(None) => Ok([])
+    Err(e) => Err(e)
   }
 }
 
@@ -178,7 +179,10 @@ fn s3_pin_head_chunks(
   // Drain deferred unpins ahead of any new pin to preserve FIFO ordering.
   s3_flush_pending_unpins(exports, closed, pending_unpins)
   if host_runtime::cancelled(stop) || closed.load() != 0 { return prior_ticket }
-  let hashes = s3_collect_pin_hashes(real, head, target, stop)
+  let hashes = match s3_collect_pin_hashes(real, head, target, stop) {
+    Ok(hs) => hs
+    Err(_) => return prior_ticket
+  }
   if host_runtime::cancelled(stop) || closed.load() != 0 { return prior_ticket }
   if hashes.length() == 0 {
     s3_unpin_head_chunks(exports, closed, pending_unpins, prior_ticket)
@@ -270,6 +274,7 @@ fn s3_release_all_pins(
   for slot in targets.keys() {
     s3_release_slot_pin(targets, slot, exports, closed, pending_unpins)
   }
+  s3_flush_pending_unpins(exports, closed, pending_unpins, allow_closed=true)
 }
 
 fn s3_settle_sync_pin(
@@ -357,7 +362,8 @@ fn s3_run_live_sync_pinned(
   keep_ticket : (S3PinTicket) -> Unit = fn(_) {},
 ) -> Result[Int, S3Failure] {
   let ticket = s3_pin_head_chunks(real, exports, closed, level.stop, pending_unpins, head, level.client.target, prior_ticket=prior_ticket)
-  let r = if host_runtime::cancelled(level.stop) || closed.load() != 0 {
+  // Cold close sets `closed = 1` before the final publish while `stop` remains uncancelled; only `stop` aborts here.
+  let r = if host_runtime::cancelled(level.stop) {
     Err(s3_failed(S3_STOPPED))
   } else {
     live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err))
