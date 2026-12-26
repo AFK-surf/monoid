@@ -1569,7 +1569,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
   // what a write said, over all of it, in every state and shell (sfbase's toasts_node)
   let toast_tall = signals::signal(0.0)
-  sfbase::toasts_node(root, fn() { toast_bottom_now(root, src, toast_tall.get()) }, tall=toast_tall) |> ignore
+  sfbase::toasts_node(root, fn() { toast_bottom_now(root, src, toast_tall.get()).0 }, tall=toast_tall, moved=fn() { toast_bottom_now(root, src, toast_tall.get()).1 }) |> ignore
   // what a finger hides as it drags a field's caret or what is picked, shown larger over all of it, signed in or not
   // (the library's loupe_node: a switch's knob held's glass)
   sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
@@ -2085,7 +2085,7 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
     }, on_copied=fn() { sfbase::toast_later(sf::t("common.copied")) }, loc="src/sfapp/app.pion@stillfail")
     // (at the notification center's end no composer is under it: at the window's foot, clear of what the page offers)
     let toast_tall = signals::signal(0.0)
-    sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root, src, toast_tall.get()) } }, tall=toast_tall) |> ignore
+    sfbase::toasts_node(root, fn() { if sfdesk::window_center_covers(wid) { sf::toast_bottom } else { toast_bottom_now(root, src, toast_tall.get()).0 } }, tall=toast_tall, moved=fn() { if sfdesk::window_center_covers(wid) { sfbase::toast_unmoved() } else { toast_bottom_now(root, src, toast_tall.get()).1 } }) |> ignore
     sf::loupe_node(root, fn() { true }, loc="src/sfapp/app.pion@stillfail")
     // (a station's screen's or a terminal's window: its dock 收入远程标签栏, as its bar's)
     sf::window_keys_node(root, line=fn() { if of_link { .At(sfbase::monoid_link_window_keys_middle()) } else { .Bar } }, dark=fn() {
@@ -2305,8 +2305,9 @@ fn workspace_gate_node(q : view::View, src : sfbase::Source, core : settings::Co
 /// How far over what the system's bars leave of the window's foot the toast is, for the window's tree's (toast's,
 /// followed): the wide frame's 24; the narrow one's over the bar's room, but for a settings page pushed with nothing at
 /// its foot (no bar, toolbar or composer there: a chat's, a new chat's or a web page's keep theirs), 24 too. A toast
-/// `tall` high.
-fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> Double {
+/// `tall` high. With it, when what it stands over there last moved and how far up
+/// (sfbase's toast_over_cards).
+fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> (Double, (Double, Double)) {
   let wide = !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able()
   // (over the system's bars at the window's foot: the toaster keeps clear of them itself, View::clear)
   let foot_free = if wide {
@@ -2325,11 +2326,15 @@ fn toast_bottom_now(v : view::View, src : sfbase::Source, tall : Double) -> Doub
   } else {
     bar_room_for(v.window_w())
   }
-  // (over a card or bottom offer it would lie on with something to press, without pushing its top into the top safe area)
-  let (top_safe, _, foot_safe, _) = v.clear()
+  // (over a composer, a card or a bottom offer it would lie on, without pushing its top into the top safe area)
+  let (top_safe, right_safe, foot_safe, left_safe) = v.clear()
   let foot = v.window_h() - foot_safe
   let top_min = dmath::max(top_safe + ui::Space::px(.S2), 0.0)
-  foot - sfbase::toast_over_cards(v.tree_id(), foot - base, tall, top_min)
+  // (as wide as a toast may be, in the middle: the same place whatever its words)
+  let mid = (left_safe + v.window_w() - right_safe) / 2.0
+  let band = (mid - sf::toast_max / 2.0, mid + sf::toast_max / 2.0)
+  let (at, moved) = sfbase::toast_over_cards(v.tree_id(), foot - base, tall, top_min, band)
+  (foot - at, moved)
 }
 
 ///|
