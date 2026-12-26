@@ -28,6 +28,7 @@ fn Catalog::uploaded(self : Catalog, path : String, p : station_replica::S3Write
 }
 
 fn Catalog::upload(self : Catalog, path : String, body : Bytes) -> Result[Unit,String] {
+  if self.snapshot { return Err(catalog_bad) }
   let w = match self.sink.kind {
     station_replica::ReplicaSinkKind::CloudBroker => catalog_s3((self.sink.put_immutable)(path,body))?
     station_replica::ReplicaSinkKind::ByoS3 => catalog_s3(self.client.put_tracked(path,body))?

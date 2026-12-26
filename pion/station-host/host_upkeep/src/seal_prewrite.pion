@@ -1,35 +1,8 @@
 // Speculative unlocked P1 leaf prewriting for `seal_batch_stage`.
-// Simulates the exact row mutations `seal_commit_pass` will apply to cached leaf pages,
-// compresses/seals/uploads each dirty P1 leaf outside `with_catalog_write_lock` through
-// normal `S3Pace`, and records content-addressed digests so `Catalog::commit` adopts
-// unchanged leaves with zero CPU compression or S3 PUT under the catalog write lock.
-import "crypto"
+// Simulates the exact row mutations `seal_commit_pass` will apply to cached leaf pages
+// and reuses `catalog_prewrite_split_page` from `catalog_prewrite.pion` so `Catalog::commit`
+// adopts unchanged leaves with zero CPU compression or S3 PUT under the catalog write lock.
 import "station_replica"
-
-struct PrewrittenLeaf {
-  base_page_id : Option[String]
-  rows_sha256 : String
-  children : Array[(String, String)]
-  paths : Array[String]
-  uploaded_at_ms : Int64
-}
-
-fn catalog_rows_digest(rows : Map[String, String]) -> String {
-  let keys = rows.keys()
-  keys.sort()
-  let h = crypto::Sha256::new()
-  for k in keys {
-    let v = rows.get(k).unwrap_or("")
-    let kb = k.to_bytes()
-    let vb = v.to_bytes()
-    h.update((kb.length().to_string() + ":").to_bytes())
-    h.update(kb)
-    h.update(("=" + vb.length().to_string() + ":").to_bytes())
-    h.update(vb)
-    h.update("\n".to_bytes())
-  }
-  h.finalize_hex()
-}
 
 fn prewrite_ensure_bucket(
   cat : Catalog,
@@ -59,52 +32,6 @@ fn prewrite_ensure_bucket(
 
 fn prewrite_is_cancel(arch : CloudArchive, e : String) -> Bool {
   arch.is_stopping() || e == "Archive cancelled" || e == s3_error_text(station_replica::S3ErrorKind::Cancelled)
-}
-
-fn SealStagedPass::prewrite_split_page(
-  self : SealStagedPass,
-  arch : CloudArchive,
-  carry : SealCarry,
-  prefix : String,
-  rows : Map[String, String],
-  oversized : Bool,
-  children : Array[(String, String)],
-  paths : Array[String],
-) -> Result[Unit, String] {
-  if rows.length() == 0 { return Ok(()) }
-  if !oversized && catalog_leaf_fits(rows) {
-    let wire = catalog_pack_page(catalog_encode("P1", rows))?
-    if wire.length() <= catalog_leaf_wire || rows.length() == 1 {
-      (arch.cfg.yield_asks)()
-      if arch.is_stopping() { return Err("Archive cancelled") }
-      let body = station_replica::sfb1_seal(self.key, self.ctx("catalog/P1"), wire, ca_nonce()?)?
-      let hash = crypto::sha256_hex(body)
-      let path = self.base + "/idx/" + hash + ".enc"
-      carry.track_path(path)
-      let _ = self.upload_tracked(path, body)?
-      children.push((prefix, hash))
-      paths.push(path)
-      return Ok(())
-    }
-  }
-  if rows.length() == 1 || prefix.length() >= (if prefix.starts_with("A") { 66 } else { 65 }) {
-    return Err(catalog_bad)
-  }
-  let sub : Map[String, Map[String, String]] = Map::new()
-  for k in rows.keys() {
-    let child = if prefix == "" { catalog_family(k) } else { catalog_route(k).slice(0, prefix.length() + 1) }
-    let m = sub.get(child).unwrap_or(Map::new())
-    m.set(k, rows.get(k).unwrap_or(""))
-    sub.set(child, m)
-  }
-  rows.clear()
-  let unchanged = sub.length() == 1
-  for p in sub.keys() {
-    let child = sub.get(p).unwrap_or(Map::new())
-    let _ = sub.remove(p)
-    self.prewrite_split_page(arch, carry, p, child, unchanged, children, paths)?
-  }
-  Ok(())
 }
 
 fn SealStagedPass::prewrite_dirty_leaves(
@@ -238,7 +165,15 @@ fn SealStagedPass::prewrite_dirty_leaves(
     let uploaded_at_ms = self.client.catalog_time()
     let children : Array[(String, String)] = []
     let paths : Array[String] = []
-    match self.prewrite_split_page(arch, carry, p, rows, false, children, paths) {
+    let split_res = catalog_prewrite_split_page(
+      self.sink, self.client, self.key, self.ws, self.origin, self.base, p, rows, false,
+      fn(path) { carry.track_path(path) },
+      fn() { arch.is_stopping() },
+      "Archive cancelled",
+      arch.cfg.yield_asks,
+      children, paths,
+    )
+    match split_res {
       Ok(_) => {
         if children.length() > 0 {
           self.prewritten_leaves.set(p, PrewrittenLeaf::{
