@@ -168,19 +168,28 @@ export function dscpDial(
               done(e instanceof Error ? e : new Error(String(e)));
               return;
             }
+            sock.on("error", () => {});
             rawSocket = sock;
             if (!secure) {
               done(null, sock);
               return;
             }
             const servername = isIP(host) === 0 ? host : undefined;
-            const tlsSock = tlsConnect({
-              socket: sock,
-              host,
-              ...(servername !== undefined ? { servername } : {}),
-              rejectUnauthorized: tlsOptions?.rejectUnauthorized ?? true,
-              ...(tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}),
-            });
+            let tlsSock: TLSSocket;
+            try {
+              tlsSock = tlsConnect({
+                socket: sock,
+                host,
+                ...(servername !== undefined ? { servername } : {}),
+                rejectUnauthorized: tlsOptions?.rejectUnauthorized ?? true,
+                ...(tlsOptions?.ca !== undefined ? { ca: tlsOptions.ca } : {}),
+              });
+            } catch (e) {
+              sock.destroy();
+              done(e instanceof Error ? e : new Error(String(e)));
+              return;
+            }
+            tlsSock.on("error", () => {});
             tlsSocket = tlsSock;
             const onTlsError = (err: Error) => {
               tlsSock.removeListener("close", onTlsClose);
@@ -270,8 +279,11 @@ export const nodeDial: HubDial = (url, on) => {
     closed = true;
     on.close(code, reason);
   };
-  ws.addEventListener("open", () => on.open());
+  ws.addEventListener("open", () => {
+    if (!closed) on.open();
+  });
   ws.addEventListener("message", (ev) => {
+    if (closed) return;
     const data = (ev as MessageEvent).data;
     on.message(typeof data === "string" ? data : new Uint8Array(data as ArrayBuffer));
   });
@@ -577,21 +589,34 @@ export class HubClient {
     this.counts.dials++;
     this.#dialed = wordOf(this.#opts.workspaces());
     let me: HubSocket | null = null;
-    const ws = this.#dial(this.url, {
-      open: () => {
-        if (this.#socket !== me) return;
-        this.#heardAt = this.#now();
-        this.#helloSent = false;
-      },
-      message: (text) => {
-        if (this.#socket !== me) return;
-        this.#heard(text);
-      },
-      close: (code, reason) => {
-        if (this.#socket !== me) return;
-        this.#lost(`closed ${code}${reason ? ` ${reason}` : ""}`);
-      },
-    });
+    let endedSync = false;
+    let ws: HubSocket;
+    try {
+      ws = this.#dial(this.url, {
+        open: () => {
+          if (this.#socket !== me) return;
+          this.#heardAt = this.#now();
+          this.#helloSent = false;
+        },
+        message: (text) => {
+          if (this.#socket !== me) return;
+          this.#heard(text);
+        },
+        close: (code, reason) => {
+          if (me === null) {
+            endedSync = true;
+            this.#lost(`closed ${code}${reason ? ` ${reason}` : ""}`);
+            return;
+          }
+          if (this.#socket !== me) return;
+          this.#lost(`closed ${code}${reason ? ` ${reason}` : ""}`);
+        },
+      });
+    } catch (e) {
+      this.#lost((e as Error)?.message || "dial failed");
+      return;
+    }
+    if (endedSync) return;
     me = ws;
     this.#socket = ws;
   }
@@ -607,18 +632,18 @@ export class HubClient {
       this.#said = wordOf(sendWs);
       this.#dialed = null;
       const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, sendWs);
-      this.#write({
+      this.#writeOrDrop({
         type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces: sendWs, mode: this.mode,
         epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq, caps: [STREAMS_V1, HUB_CONNECTORS, HUB_RECORDS],
         publicKey: this.#pqKey.publicKey,
         signature: this.#pqKey.sign(msg),
         ...(token ? { token } : {}),
         ...(handle ? { wake: { handle } } : {}),
-      });
+      }, "hello send failed");
     };
     const finish = (token: string | undefined, tokenWorkspaces: ReadonlySet<string> | null) => {
       const handle = stationWakeHandle(this.#opts.wakeHandleFile, this.mode === "serverless");
-      if (handle instanceof Promise) void handle.then((value) => send(token, tokenWorkspaces, value));
+      if (handle instanceof Promise) void handle.then((value) => send(token, tokenWorkspaces, value), () => send(token, tokenWorkspaces));
       else send(token, tokenWorkspaces, handle);
     };
     if (this.#opts.token) return finish(this.#opts.token, null);
@@ -628,7 +653,14 @@ export class HubClient {
     const cached = this.#cachedToken;
     const coversAll = cached !== null && (cached.workspaces === null || initialWorkspaces.every((w) => cached.workspaces!.has(w)));
     if (cached !== null && cached.expiresAt - nowSec > 600 && coversAll) return finish(cached.token, cached.workspaces);
-    void this.#opts.tokenProvider(this.#pqKey.pkSha256).then(
+    const provider = this.#opts.tokenProvider;
+    let fetched: Promise<HubTokenResult | null>;
+    try {
+      fetched = provider(this.#pqKey.pkSha256);
+    } catch (e) {
+      fetched = Promise.reject(e);
+    }
+    void fetched.then(
       (res) => {
         if (this.#stopped || this.#socket !== sock) return;
         if (!res || !res.token) {
@@ -698,11 +730,21 @@ export class HubClient {
       this.#ping = this.#after(ms, () => { // timer: hub keepalive ping
         if (!this.connected()) return;
         if (this.#now() - this.#heardAt > 2 * ms) return this.#drop("no pong");
-        this.#write({ type: "ping", id: `p${++this.#ids}` });
-        beat();
+        if (this.#writeOrDrop({ type: "ping", id: `p${++this.#ids}` }, "ping send failed")) beat();
       });
     };
     beat();
+  }
+
+  #writeOrDrop(frame: ToHub, why: string): boolean {
+    try {
+      this.#write(frame);
+      return true;
+    } catch (e) {
+      log.warn("hub", "hub frame write failed; dropping connection", { type: frame.type, why, error: (e as Error).message });
+      this.#drop(why);
+      return false;
+    }
   }
 
   #write(frame: ToHub): void {
@@ -745,7 +787,7 @@ export class HubClient {
         this.#tell("connected");
         return;
       case "ping":
-        this.#write({ type: "pong", id: f.id });
+        this.#writeOrDrop({ type: "pong", id: f.id }, "pong send failed");
         return;
       case "pong":
         return;
@@ -937,7 +979,7 @@ export class HubClient {
     this.#acked = top;
     this.#cursor.lastInboxSeq = top;
     this.#save();
-    if (this.connected()) this.#write({ type: "inbox.ack", seq: top });
+    if (this.connected()) this.#writeOrDrop({ type: "inbox.ack", seq: top }, "inbox ack send failed");
   }
 
   #remember(msgId: string): void {
@@ -954,7 +996,11 @@ export class HubClient {
         this.#write({ type: "reply", id: a.id, ...r });
       } catch (e) {
         // (an answer too large for the hub: said so, to be asked by iroh)
-        if (e instanceof HubError && e.code === "too_large") this.#write({ type: "reply", id: a.id, error: e.message });
+        if (e instanceof HubError && e.code === "too_large") {
+          this.#writeOrDrop({ type: "reply", id: a.id, error: e.message }, "reply error send failed");
+        } else {
+          this.#drop("reply send failed");
+        }
       }
     };
     if (handler === null) return reply({ error: "station is starting" });
