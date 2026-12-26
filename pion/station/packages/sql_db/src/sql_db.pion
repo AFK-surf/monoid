@@ -21,12 +21,13 @@ pub let KEPT_MOST : Int = 256
 /// What a long-lived read connection runs as it opens (`reader_data::Reader::db_now`, the members' read lane's
 /// `ReadConn::attach` in station-host): a page cache of 16 MiB (SQLite's default is 2 MiB; the writer keeps 32 MiB) and
 /// temporary b-trees (a `DISTINCT`, an `ORDER BY` with no index, `IN (SELECT ...)`) in memory, not in a file.
-/// The cache is a ceiling filled only as pages are read, so the most it holds is 16 MiB a read connection. The Pion
-/// station's lanes are at most 4 of them (fast `clamp(cores - 1, 1, 2)` + slow 1 or 2): 4 x 16 MiB = 64 MiB; its other
-/// long-lived readers open so too, and each connection holds its own parsed schema besides (about 4 MiB), so one its
-/// thread leaves idle lets both go (`Db::rest`). The Node
-/// station keeps one in each `stillfail-pion --data` reader, of 8 + 2 x `STILLFAIL_READERS` (2 unless set: read/pool.ts
-/// lines) = 12: 12 x 16 MiB = 192 MiB. Either is far under the 20 GiB a station's memory may reach.
+/// The cache fills only as pages are read, and is held to 16 MiB a read connection (more only while its statements hold
+/// more at once). The Pion station's lanes are at most 4 of them (fast `clamp(cores - 1, 1, 2)` + slow 1 or 2): 4 x 16
+/// MiB = 64 MiB; its other long-lived readers open so too, and each connection holds its own parsed schema besides (about
+/// 4 MiB), so one its thread leaves idle lets both go (`Db::rest`), and all let their pages go when the host's memory is
+/// short (`Db::release_all_memory`). The Node station keeps one in each `stillfail-pion --data` reader, of 8 + 2 x
+/// `STILLFAIL_READERS` (2 unless set: read/pool.ts lines) = 12: 12 x 16 MiB = 192 MiB. Either is far under the 20 GiB a
+/// station's memory may reach.
 pub let READ_CONN_PRAGMAS : String = "PRAGMA cache_size = -16384; PRAGMA temp_store = MEMORY;"
 
 /// What the station's one resident writer (the sessions actor's connection) runs as it opens, as store.ts `open` does:
@@ -286,6 +287,8 @@ pub struct Db {
   mut stop_word : Option[Ptr]
   // (its handle may serve another job once closed: reuse.pion)
   mut brief : Bool
+  /// `LET_GO` as this connection last looked (`let_go_asked`).
+  mut let_go_seen : Int
   /// What every table's write generation counts beside its own (table_gen.pion): a write whose table is not known, a
   /// rollback, a backup or a close.
   mut any_table_gen : Int64
@@ -925,6 +928,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     kept_most: KEPT_MOST,
     stop_word: None,
     brief: false,
+    let_go_seen: LET_GO.load(),
     any_table_gen: 0L,
     pending_outflow_chats_write: false,
     pending_mesh_announcements_write: false,
@@ -1159,6 +1163,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     kept_most: KEPT_MOST,
     stop_word: None,
     brief: false,
+    let_go_seen: LET_GO.load(),
     any_table_gen: 0L,
     pending_outflow_chats_write: false,
     pending_mesh_announcements_write: false,
@@ -1623,6 +1628,25 @@ pub fn Db::release_memory(self : Db) -> Unit {
   let _ = self.raw.release_memory()
 }
 
+/// How many times all connections of the process were asked for their pages (`release_all_memory`).
+let LET_GO : AtomicInt = AtomicInt::new(0)
+
+/// `release_memory`, and every other connection of the process lets its own go before its next statement, as one left
+/// idle does when it rests: for a host whose memory is under pressure. Each connection keeps its pages in a cache of its
+/// own (scripts/native.ts `STATION_SQLITE`) that its own thread alone may touch, so this waits for none.
+pub fn Db::release_all_memory(self : Db) -> Unit {
+  let _ = LET_GO.fetch_add(1)
+  self.let_go_asked()
+}
+
+// Before each statement: the pages let go where all were asked for theirs since this connection last looked.
+fn Db::let_go_asked(self : Db) -> Unit {
+  let asked = LET_GO.load()
+  if asked == self.let_go_seen { return }
+  self.let_go_seen = asked
+  self.release_memory()
+}
+
 /// `release_memory` for a connection its thread leaves idle: its kept statements and its parsed schema go too
 /// (`sqlite_ffi::Db::rest`), which each connection holds for itself and which is most of what an idle one costs. It
 /// stays open: `query_only`, its stop word, its waits and what is kept by `conn_token` or `data_version` stand as they
@@ -1870,6 +1894,7 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   if (self.sticky || self.stop_said()) && !closes_tx(sql) {
     return Err(preempted_error())
   }
+  self.let_go_asked()
   self.changed = self.changed + 1
   let was_auto = self.raw.autocommit()
   match self.observer {
@@ -2284,6 +2309,7 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
+  self.let_go_asked()
   if (self.brief || !self.conn_has_untrusted_temp) && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true; self.brief = false }
   // Some PRAGMAs take effect during prepare, even if binding then fails.
   if self.query_only && sql_starts(sql, "pragma") { let _ = self.before_pragma(sql) }
@@ -2411,6 +2437,7 @@ fn Db::prepared_args(self : Db, sql : String, params : Array[SqlArg]) -> Result[
   if self.sticky || self.stop_said() {
     return Err(preempted_error())
   }
+  self.let_go_asked()
   if (self.brief || !self.conn_has_untrusted_temp) && pragma_taints_untrusted_temp(sql) { self.conn_has_untrusted_temp = true; self.brief = false }
   if self.query_only && sql_starts(sql, "pragma") { let _ = self.before_pragma(sql) }
   let kept = match self.kept.take(sql) {
