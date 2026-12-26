@@ -138,6 +138,10 @@ fn ClientCore::chat_find_filling(self : ClientCore) -> Bool {
   let filling = store::chat_find_fill_at(self.db).is_some()
   if !filling {
     s.find_filled = true
+  } else {
+    // A refill rebuilds `chat_find` rowids without changing `chat`, so any saved plan or chunk run is stale.
+    s.find_chunk_run = None
+    s.find_planned = None
   }
   filling
 }
@@ -310,7 +314,8 @@ pub fn ClientCore::maint_chat_find(self : ClientCore) -> Unit {
 /// alone. A single row whose writes do not fit it is written a part a step (`ChatFindChunkRun`): its part halved as a
 /// step runs out, the row in parts never found meanwhile, and what is left of it read of the database again where
 /// `chat` was written or the app stopped between. A budget of time is the whole step's: what reading and planning spent
-/// is the writes' no more, and past half of it they wait for the next steps (`ChatFindPlannedRun`), never read twice.
+/// is the writes' no more, and past half of it (or past `CHAT_FIND_GRAM_CHUNK` grams, inline or not) they wait for the
+/// next steps (`ChatFindPlannedRun`), never read twice.
 fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], n : Int, inline~ : Bool = false) -> store::MaintStepped {
   let t0 = self.rt.now()
   let s = self.station_searches
@@ -370,11 +375,10 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   let wb = match (b, step_ms) {
     (Some(bb), Some(ms)) => {
       let spent = self.rt.now() - t0
-      // Activity-only updates change no grams. Defer heavy batches before opening a write transaction.
+      // Activity-only updates change no grams. Defer heavy batches before opening a write transaction,
+      // both inline and during background maintenance steps.
       let mut grams = 0
-      if inline {
-        for plan in plans { grams += plan.grams() }
-      }
+      for plan in plans { grams += plan.grams() }
       if spent >= ms / 2L || grams > CHAT_FIND_GRAM_CHUNK {
         return self.chat_find_held_over(key, plans, more, spent >= ms)
       }

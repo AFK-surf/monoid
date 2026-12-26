@@ -202,18 +202,97 @@ test "chat.find: a step whose read spent all its time is out of its budget, its 
   sb_done(clock, s)
 }
 
-test "chat.find: a quick read and plan are written in the same step under what is left of its time" {
+test "chat.find: a quick read and plan within CHAT_FIND_GRAM_CHUNK are written in the same step under what is left of its time" {
   let clock = sb_clock()
   let (rt, s) = sb_shell(clock)
-  let whole = ck_whole(rt, s, "acct-sb-quick-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) })
+  let whole = ck_whole(rt, s, "acct-sb-quick-whole", fn(c : ClientCore) { ck_fill(c, 0, 2) })
   let core = cb_core(rt, s, "acct-sb-quick")
-  ck_fill(core, 0, 40)
+  ck_fill(core, 0, 2)
   clock.read_ms = 5L
   let size = sb_size()
   let run = sb_run()
   let done = sb_steps(core, s, size, run, 50)
   sb_must(done, "all made")
   sb_must(run.read_and_wrote >= 1 && core.station_searches.find_planned.is_none(), "read and written in one step")
+  sb_must(cb_grams(core.db) == whole, "grams as made whole")
+  core.stop()
+  sb_done(clock, s)
+}
+
+test "chat.find: background step defers a multi-row batch over CHAT_FIND_GRAM_CHUNK and bounds each planned step" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let whole = ck_whole(rt, s, "acct-sb-chunked-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) })
+  let core = cb_core(rt, s, "acct-sb-chunked")
+  ck_fill(core, 0, 40)
+  clock.read_ms = 5L
+  let size = sb_size()
+  let run = sb_run()
+  let first = sb_step(core, s, size, run, sb_budget())
+  sb_must(first is store::MaintStepped::More(true), "deferred without Out when spent < ms / 2")
+  sb_must(run.reads == 1 && run.read_and_wrote == 0, "first step read and planned without opening a write transaction")
+  sb_must(sb_planned(core) == (40, 0) && sb_left_keyed(core) == 40, "all 40 rows deferred to find_planned")
+  let plans = match core.station_searches.find_planned {
+    Some(p) => p.plans
+    None => panic("chat_find_step_budget_test: expected find_planned")
+  }
+  let mut total_grams = 0
+  for p in plans { total_grams += p.grams() }
+  sb_must(total_grams > CHAT_FIND_GRAM_CHUNK, "fixture exceeds CHAT_FIND_GRAM_CHUNK: " + total_grams.to_string())
+  let mut write_steps = 0
+  let mut prev_at = 0
+  while run.steps < 100 {
+    let stepped = sb_step(core, s, size, run, sb_budget())
+    let next_at = match core.station_searches.find_planned {
+      Some(p) => p.at
+      None => plans.length()
+    }
+    let mut step_grams = 0
+    for i in prev_at..<next_at { step_grams += plans[i].grams() }
+    sb_must(step_grams > 0 && step_grams <= CHAT_FIND_GRAM_CHUNK, "planned step exceeds gram chunk: " + step_grams.to_string())
+    prev_at = next_at
+    write_steps += 1
+    if stepped is store::MaintStepped::More(false) { break }
+  }
+  sb_must(write_steps > 2, "batch split across multiple write steps: " + write_steps.to_string())
+  sb_must(run.reads == 1 && run.read_and_wrote == 0 && run.stuck == 0, "never re-read or stuck")
+  sb_must(core.station_searches.find_planned.is_none() && !core.chat_find_left(), "finished cleanly")
+  sb_must(ck_check(core.db, "chunked-bg") == 0, "no row in parts or orphan gram")
+  sb_must(cb_grams(core.db) == whole, "grams as made whole")
+  core.stop()
+  sb_done(clock, s)
+}
+
+test "chat.find: planned step splits around a single oversized row without dropping trailing rows" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let seed = fn(c : ClientCore) {
+    let _ = c.db.exec("BEGIN")
+    ck_put(c, 0, cb_title(0), "proj 0")
+    ck_put(c, 1, ck_big_title(0), ck_big_project(0))
+    ck_put(c, 2, cb_title(2), "proj 2")
+    let _ = c.db.exec("COMMIT")
+  }
+  let whole = ck_whole(rt, s, "acct-sb-mixed-whole", seed)
+  let core = cb_core(rt, s, "acct-sb-mixed")
+  seed(core)
+  clock.read_ms = 5L
+  let size = sb_size()
+  let run = sb_run()
+  let first = sb_step(core, s, size, run, sb_budget())
+  sb_must(first is store::MaintStepped::More(true), "mixed batch deferred")
+  sb_must(run.reads == 1 && run.read_and_wrote == 0 && sb_planned(core) == (3, 0), "all 3 rows kept in find_planned")
+  let mut saw_chunk = false
+  while run.steps < 100 {
+    let stepped = sb_step(core, s, size, run, sb_budget())
+    if core.station_searches.find_chunk_run.is_some() { saw_chunk = true }
+    if stepped is store::MaintStepped::More(false) { break }
+  }
+  sb_must(saw_chunk, "oversized row routed to chunked writer")
+  sb_must(run.reads == 1 && run.read_and_wrote == 0 && run.stuck == 0, "never re-read or stuck")
+  sb_must(core.station_searches.find_planned.is_none() && core.station_searches.find_chunk_run.is_none(), "runs cleared")
+  sb_must(sb_left_keyed(core) == 0 && !core.chat_find_left(), "trailing row written")
+  sb_must(ck_check(core.db, "mixed") == 0, "no row in parts or orphan gram")
   sb_must(cb_grams(core.db) == whole, "grams as made whole")
   core.stop()
   sb_done(clock, s)
