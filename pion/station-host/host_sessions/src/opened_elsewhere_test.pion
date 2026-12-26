@@ -31,9 +31,8 @@ test "a chat from another station begins anew only where its agent's own store h
     }
     oe_seed(db, runtime, Some("p"))
     debug_assert(anew(runtime).is_none(), runtime + " opened here goes on")
-    // (brought in from this machine, its account not known yet)
     oe_seed(db, runtime, None, cwd=Some("/w/own"))
-    debug_assert(anew(runtime).is_none(), runtime + " brought in from this machine goes on")
+    debug_assert(anew(runtime) is Some(_), runtime + " in a directory of its own begins anew as any other")
     // (moved away, talked to there and brought back, this process still knowing the account of the run it left in)
     oe_seed(db, runtime, None)
     debug_assert(starts_afresh_for(db, "s", "run-1", runtime, "p", Some("p"), data~) is Some(_), runtime + " back in a run opened there begins anew")
@@ -78,9 +77,9 @@ test "a chat this station opened, its run never recorded, goes on after a turn t
   }
   for runtime in ["kiro", "devin", "cursor", "copilot", "vibe", "fx"] {
     debug_assert(after_failed(runtime, false, None) == (true, "p"), runtime + " goes on")
-    // (an opening says nothing of one that came from another station, nor of one brought in from this machine)
-    debug_assert(after_failed(runtime, true, None) == (false, "none"), runtime + " from another station still begins anew")
-    debug_assert(after_failed(runtime, false, Some("/w/own")) == (true, "none"), runtime + " brought in from this machine goes on")
+    debug_assert(after_failed(runtime, false, Some("/w/own")) == (true, "p"), runtime + " brought in from this machine goes on")
+    // (an opening says nothing of one that came from another station)
+    for cwd in [None, Some("/w/own")] { debug_assert(after_failed(runtime, true, cwd) == (false, "none"), runtime + " from another station still begins anew") }
   }
   debug_assert(after_failed("claude", false, None) == (true, "none"), "one whose transcript is all it needs is kept as before")
   db.close()

@@ -811,7 +811,8 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   let origin = jstr(meta,"origin")
   let from = peer_name_in(w,self.data,ws,origin,short=12)
   let allow_unseeded_null = !cloud_has_promote_move(w,self.data)
-  let r = show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,origin=origin,bindings=jget(meta,"bindings"),allow_unseeded_null=allow_unseeded_null)
+  let runs = if any_coming { keep_runs_unrecorded(db,id) } else { Ok(()) }
+  let r = if runs is Err(_) { runs } else { show_chat_in_db(db,self.home,ws,keys,clock_now_ms(w),from,jstr(meta,"fromData"),self.data,origin=origin,bindings=jget(meta,"bindings"),allow_unseeded_null=allow_unseeded_null) }
   db.close()
   match r {
     Err(e) => {

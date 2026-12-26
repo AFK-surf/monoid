@@ -30,16 +30,17 @@ pub fn run_came_in(db : sql_db::Db, key : base_codec::Json, id : base_codec::Jso
 }
 
 /// The run session `key` is in as it came here, where none is recorded of it (a store from before runs were kept): kept
-/// on `profile`, none for one that came from another station. True once it was put in.
+/// on `profile`, none for one that came from another station. Asked only once every record of its runs that comes is in.
+/// One whose chat changed runtime since is of the runtime it was on before (`run_runtime`). True once it was put in.
 pub fn run_unrecorded(db : sql_db::Db, key : base_codec::Json, profile : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
-  let (runtime, id) = match db.first("SELECT runtime, runtime_session_id AS id FROM sessions WHERE key = ?1", [key])? {
+  let (runtime, id) = match db.first("SELECT COALESCE(original_runtime, runtime) AS runtime, runtime_session_id AS id FROM sessions WHERE key = ?1", [key])? {
     Some(r) => match (sql_db::row_val(r, "runtime"), sql_db::row_val(r, "id")) { (Str(rt), Str(i)) => (rt, i); _ => return Ok(false) }
     None => return Ok(false)
   }
   if id == "" || !keeps_own_store(runtime) { return Ok(false) }
   let put = db.run(
-    "INSERT OR IGNORE INTO runtime_sessions (session_key, id, profile, at, runtime) SELECT key, runtime_session_id, ?2, last_active_at, runtime FROM sessions WHERE key = ?1",
-    [key, profile],
+    "INSERT OR IGNORE INTO runtime_sessions (session_key, id, profile, at, runtime) SELECT key, runtime_session_id, ?2, last_active_at, ?3 FROM sessions WHERE key = ?1",
+    [key, profile, base_codec::json_str(runtime)],
   )?
   Ok(put > 0)
 }

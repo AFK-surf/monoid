@@ -8,12 +8,12 @@ import "station_sys"
 // back from its copy). Its transcript comes with it; what its agent needs to go on may not.
 
 // Run `id` of session `key` came from another station, kept with no account (station_conv `run_came_in`), and its agent
-// has no conversation of it here. One that says a directory of its own was brought in from this machine, its account not
-// known yet: it goes on as it did.
+// has no conversation of it here. One brought in from this machine (machine_sessions.pion `continued`) has no record of its
+// run until it opens here, then one with its account (`runtime_session_opening`).
 fn opened_elsewhere(db : sql_db::Db, key : String, id : String, runtime : String, profile : String, data : String) -> Bool {
   if !station_store::keeps_own_store(runtime) { return false }
   let came = match db.first(
-    "SELECT 1 FROM runtime_sessions r JOIN sessions s ON s.key=r.session_key WHERE r.session_key=?1 AND r.id=?2 AND r.runtime=?3 AND r.profile IS NULL AND COALESCE(s.cwd,'')=''",
+    "SELECT 1 FROM runtime_sessions WHERE session_key=?1 AND id=?2 AND runtime=?3 AND profile IS NULL",
     [base_codec::json_str(key), base_codec::json_str(id), base_codec::json_str(runtime)],
   ) { Ok(Some(_)) => true; _ => false }
   came && !own_store_has(afresh_profile_homes(None, data, profile).0, runtime, id)

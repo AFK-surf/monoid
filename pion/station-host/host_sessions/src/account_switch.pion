@@ -126,7 +126,7 @@ fn runtime_session_opened(db : sql_db::Db, e : SessionEngine, owner : TurnOwner,
 fn runtime_session_opening(db : sql_db::Db, key : String, row : Map[String, base_codec::Json], at : Int64) -> Unit {
   let rsid = text_column(row, "runtime_session_id")
   if rsid == "" { return }
-  let never = station_store::keeps_own_store(text_column(row, "runtime")) && text_column(row, "cwd") == "" && match db.first(
+  let never = station_store::keeps_own_store(text_column(row, "runtime")) && match db.first(
     "SELECT 1 FROM runtime_sessions WHERE session_key=?1 AND id=?2",
     [base_codec::json_str(key), base_codec::json_str(rsid)],
   ) { Ok(None) => true; _ => false }
