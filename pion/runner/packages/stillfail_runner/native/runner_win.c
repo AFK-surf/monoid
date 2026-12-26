@@ -6,6 +6,7 @@
 #include <sddl.h>
 #include <winternl.h>
 #include "../../../../station/packages/host_shim/native/job_memory_fence.h"
+#include "../../../../station/packages/host_shim/native/replace_file_win.h"
 #include "../../../../station/packages/host_shim/native/runner_program_win.h"
 
 // Windows headers define OUT as an empty annotation. These values cross the Pion ABI.
@@ -416,7 +417,7 @@ int rr_ready(const char *path, const char *meta, const char *line) {
   // short runs, and refuses its chat. Late, the runner is ended whole with the process the station started (win_apart).
   int bad = f == INVALID_HANDLE_VALUE || writeall(f, meta, strlen(meta)) || !FlushFileBuffers(f);
   drop(&f);
-  if (bad || !a || !b || !MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING))
+  if (bad || !a || !b || sf_replace_file(a, b))
     bad = 1;
   if (bad && a)
     DeleteFileW(a);

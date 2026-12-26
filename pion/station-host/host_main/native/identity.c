@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../../host_native/native/replace_file_win.h"
+#include "../../../station/packages/host_shim/native/replace_file_win.h"
 
 extern void *host_owner_only_security(void);
 
@@ -120,7 +120,13 @@ int host_hardlink(const char *src, const char *dst) {
   return ok ? 0 : -1;
 }
 
+static DWORD identity_error(void) {
+  DWORD err = GetLastError();
+  return err ? err : ERROR_GEN_FAILURE;
+}
+
 // Atomically publish a private file with owner-only DACL set BEFORE rename.
+// 0 when written, else minus the error Windows gave (-1: none to give).
 // Never unlinks or modifies `path` on write failure.
 static volatile LONG g_priv_write_seq = 0;
 int host_write_private_atomic(const char *path, const char *data, int32_t len) {
@@ -139,22 +145,26 @@ int host_write_private_atomic(const char *path, const char *data, int32_t len) {
   if (!sd) { free(wtmp); free(wdst); return -1; }
   SECURITY_ATTRIBUTES sa = { sizeof sa, sd, FALSE };
   HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+  DWORD err = h == INVALID_HANDLE_VALUE ? identity_error() : 0;
   LocalFree(sd);
-  if (h == INVALID_HANDLE_VALUE) { free(wtmp); free(wdst); return -1; }
-  int ok = 1;
+  if (h == INVALID_HANDLE_VALUE) {
+    free(wtmp);
+    free(wdst);
+    return -(int)err;
+  }
   int32_t off = 0;
   while (off < len) {
     DWORD wrote = 0;
-    if (!WriteFile(h, data + off, (DWORD)(len - off), &wrote, NULL) || wrote == 0) { ok = 0; break; }
+    if (!WriteFile(h, data + off, (DWORD)(len - off), &wrote, NULL) || wrote == 0) { err = identity_error(); break; }
     off += (int32_t)wrote;
   }
-  if (ok && !FlushFileBuffers(h)) ok = 0;
+  if (!err && !FlushFileBuffers(h)) err = identity_error();
   CloseHandle(h);
-  if (ok && sf_replace_file(wtmp, wdst)) ok = 0;
-  if (!ok) DeleteFileW(wtmp);
+  if (!err) err = sf_replace_file(wtmp, wdst);
+  if (err) DeleteFileW(wtmp);
   free(wtmp);
   free(wdst);
-  return ok ? 0 : -1;
+  return -(int)err;
 }
 
 int host_clear_watch(int fd) {
