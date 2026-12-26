@@ -7450,12 +7450,7 @@ jobs:
             # machine took 281 s so and 137 s with --jobs 4: branches and main had this job cut at its 3 minutes)
             # Keep glibc from repeatedly shrinking and growing the heap between tests. Each cycle
             # calls brk and incurs minor page faults when the next test writes to the pages again.
-            # Each thread keeps up to 2,000 free blocks of each size to 1,032 bytes, so the tests take and give back
-            # memory without the arena's lock. The heap is on huge pages, as the test process's Pion slabs are
-            # (sqlite_shell's native/huge_pages.c).
-            malloc=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608
-            malloc+=:glibc.malloc.tcache_count=2000:glibc.malloc.tcache_max=1032:glibc.malloc.hugetlb=1
-            time env "${sqlite_env[@]}" GLIBC_TUNABLES="$malloc" \
+            time env "${sqlite_env[@]}" GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
               python3 -B "$GITHUB_WORKSPACE/pion/app/scripts/ci_core_tests.py" "${test_args[@]}" pion/client-core
           ) &
           PID_CORE=$!
