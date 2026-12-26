@@ -52,7 +52,7 @@ export function parseParent(header: string | undefined): Parent | null {
   const parts = (header ?? "").trim().split("-");
   if (parts.length !== 4) return null;
   const [version, trace, span, flags] = parts as [string, string, string, string];
-  if (version.length !== 2 || version === "ff" || flags.length !== 2 || !/^[0-9a-f]{2}$/i.test(flags)) return null;
+  if (!/^[0-9a-f]{2}$/i.test(version) || version.toLowerCase() === "ff" || !/^[0-9a-f]{2}$/i.test(flags)) return null;
   if (!/^[0-9a-f]{32}$/i.test(trace) || !/^[0-9a-f]{16}$/i.test(span) || /^0+$/.test(trace) || /^0+$/.test(span)) return null;
   return { trace: trace.toLowerCase(), span: span.toLowerCase(), sampled: (parseInt(flags, 16) & 1) === 1 };
 }
@@ -76,13 +76,25 @@ export function route(path: string): string {
     .join("/");
 }
 
+function normalizeSlowMs(raw: number | undefined, fallback: number): number {
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : fallback;
+}
+
 function attribute(key: string, value: unknown) {
-  const v =
-    typeof value === "boolean" ? { boolValue: value }
-    : typeof value === "number" && Number.isInteger(value) ? { intValue: String(value) }
-    : typeof value === "number" ? { doubleValue: value }
-    : typeof value === "string" ? { stringValue: value }
-    : { stringValue: JSON.stringify(value) };
+  let v: Record<string, unknown>;
+  if (typeof value === "boolean") v = { boolValue: value };
+  else if (typeof value === "bigint") v = { intValue: value.toString() };
+  else if (typeof value === "number") {
+    v = Number.isInteger(value) ? { intValue: String(value) } : Number.isFinite(value) ? { doubleValue: value } : { stringValue: String(value) };
+  } else if (typeof value === "string") v = { stringValue: value };
+  else {
+    try {
+      const encoded = JSON.stringify(value);
+      v = { stringValue: encoded ?? String(value) };
+    } catch {
+      v = { stringValue: String(value) };
+    }
+  }
   return { key, value: v };
 }
 
@@ -103,9 +115,10 @@ export class Traces {
   /// When `traces dropped` was said last (monotonic ns).
   private droppedAt: bigint | null = null;
   private closed = false;
+  private closing: Promise<void> | null = null;
   /// Aborted at `close`: the batch in flight is let go then, never waited for (a slow cloud held a handover 30 s).
   private readonly abort = new AbortController();
-  /// Where batches go (set once the station is in still.fail cloud).
+  /// Where batches go (set once the station is in cloud).
   private sink: ((spans: unknown[], signal: AbortSignal) => Promise<void>) | null = null;
   /// Runs an effect as a fiber of these traces' (the wait before a flush): they end at `close`.
   private run: (effect: Effect.Effect<void>) => Promise<void>;
@@ -116,7 +129,7 @@ export class Traces {
   constructor(enabled: boolean, options: { clock?: Clock.Clock; tailOnly?: boolean; slowMs?: number } = {}) {
     this.enabled = enabled;
     this.tailOnly = options.tailOnly ?? false;
-    this.slowMs = options.slowMs ?? 1_000;
+    this.slowMs = normalizeSlowMs(options.slowMs, 1_000);
     this.scope = Effect.runSync(Scope.make());
     const runtime = Scope.provide(FiberSet.makeRuntimePromise<never, void, never>(), this.scope);
     this.run = Effect.runSync(options.clock ? runtime.pipe(Effect.provideService(Clock.Clock, options.clock)) : runtime);
@@ -124,21 +137,26 @@ export class Traces {
 
   /// Stops batching: a flush still waiting is not made (its spans are dropped, as a batch that cannot be sent is), and a
   /// batch in flight is aborted and not waited for, whether or not its sink heeds the signal.
-  async close() {
+  close(): Promise<void> {
+    if (this.closing !== null) return this.closing;
     this.closed = true;
+    this.armed = false;
+    this.spans.length = 0;
+    this.overflowed = 0;
     this.abort.abort(new Error("traces closed"));
-    await Effect.runPromise(Scope.close(this.scope, Exit.void));
+    this.closing = Effect.runPromise(Scope.close(this.scope, Exit.void));
+    return this.closing;
   }
 
   /// A span under `parent`, when traces are on and the caller records this trace.
   start(parent: Parent | null): Span | null {
-    if (!this.enabled || parent === null || !parent.sampled) return null;
+    if (!this.enabled || this.closed || parent === null || !parent.sampled) return null;
     return { parent, id: randomBytes(8).toString("hex"), wallNs: BigInt(wall.now()) * 1_000_000n, started: process.hrtime.bigint() };
   }
 
   /// A root internal span when traces are on: `parent.span` is empty so OTLP omits `parentSpanId`.
   startRoot(): Span | null {
-    if (!this.enabled) return null;
+    if (!this.enabled || this.closed) return null;
     return {
       parent: { trace: randomBytes(16).toString("hex"), span: "", sampled: true },
       id: randomBytes(8).toString("hex"),
@@ -154,8 +172,11 @@ export class Traces {
 
   /// Ends `span` as an OTLP server span with these attributes (where `tailOnly`, a quick one that did not fail is not kept).
   end(span: Span, name: string, attributes: [string, unknown][], failed: boolean) {
-    const end = span.wallNs + (process.hrtime.bigint() - span.started);
-    if (this.tailOnly && !failed && end - span.wallNs < BigInt(this.slowMs) * 1_000_000n) return;
+    if (!this.enabled || this.closed) return;
+    const now = process.hrtime.bigint();
+    const elapsed = now > span.started ? now - span.started : 0n;
+    const end = span.wallNs + elapsed;
+    if (this.tailOnly && !failed && elapsed < BigInt(this.slowMs) * 1_000_000n) return;
     this.record({
       traceId: span.parent.trace,
       spanId: span.id,
@@ -179,9 +200,9 @@ export class Traces {
     failed: boolean,
     opts?: { alwaysKeep?: boolean; slowMs?: number; traceId?: string; spanId?: string; parentSpanId?: string },
   ) {
-    if (!this.enabled) return;
+    if (!this.enabled || this.closed) return;
     const alwaysKeep = opts?.alwaysKeep ?? false;
-    const thresholdMs = opts?.slowMs !== undefined && opts.slowMs >= 0 ? opts.slowMs : this.slowMs;
+    const thresholdMs = normalizeSlowMs(opts?.slowMs, this.slowMs);
     if (this.tailOnly && !alwaysKeep && !failed && endWallNs - startWallNs < BigInt(thresholdMs) * 1_000_000n) return;
     const span: Record<string, unknown> = {
       traceId: opts?.traceId ?? randomBytes(16).toString("hex"),
@@ -199,7 +220,10 @@ export class Traces {
 
   /// Ends `span` as an OTLP internal span (`kind: 1`), omitting `parentSpanId` for root spans.
   endInternal(span: Span, name: string, attributes: [string, unknown][], failed: boolean, opts?: { alwaysKeep?: boolean; slowMs?: number }) {
-    const end = span.wallNs + (process.hrtime.bigint() - span.started);
+    if (!this.enabled || this.closed) return;
+    const now = process.hrtime.bigint();
+    const elapsed = now > span.started ? now - span.started : 0n;
+    const end = span.wallNs + elapsed;
     this.recordInternal(span.wallNs, end, name, attributes, failed, {
       ...opts,
       traceId: span.parent.trace,
@@ -209,7 +233,7 @@ export class Traces {
   }
 
   private record(span: unknown) {
-    if (!this.enabled) return;
+    if (!this.enabled || this.closed) return;
     if (this.spans.length < MAX_BUFFER) this.spans.push(span);
     else this.overflowed++;
     this.arm();
@@ -284,8 +308,11 @@ export class Traces {
       stop = () => reject(signal.reason);
       signal.addEventListener("abort", stop, { once: true });
     });
+    void closed.catch(() => {});
     try {
-      await Promise.race([sink(batch, signal), closed]);
+      const sending = Promise.resolve(sink(batch, signal));
+      void sending.catch(() => {});
+      await Promise.race([sending, closed]);
     } finally {
       signal.removeEventListener("abort", stop);
     }
