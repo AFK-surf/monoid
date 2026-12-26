@@ -1,0 +1,51 @@
+name: zz-win-kill (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-kill2]
+permissions: { contents: read, actions: read }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { which: [main, prev, fix], a: [arm64, x64] } }
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          git config user.name zz; git config user.email zz@example.com
+          if [ ${{ matrix.which }} != main ]; then git apply --index zz/${{ matrix.which }}.patch; fi
+          python3 zz/hold.py; git add pion; git commit -qm zz; git show --stat | tail -5
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
+      - uses: ./.github/actions/setup-native-linux
+        with: { parts: "station-pion:win32-${{ matrix.a }} runner:win32-${{ matrix.a }}" }
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: "natives-win32-${{ matrix.a }}" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir out
+          for p in station-pion runner; do cp -r "$(dirname "$(node scripts/native.ts file $p win32-${{ matrix.a }} | tail -1)")"/. out/; done
+          ls -la out; sha256sum out/*.exe
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ matrix.which }}-${{ matrix.a }}", path: out, retention-days: 2 }
+  loop:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.a == 'x64' && 'windows-2025' || 'windows-11-arm' }}
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { which: [main, prev, fix], a: [arm64, x64], hold: [0, 200], exclude: [{ which: prev, hold: 0 }] } }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: "zz" }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ matrix.which }}-${{ matrix.a }}", path: new }
+      - run: |
+          [ ${{ matrix.hold }} = 0 ] || export ZZ_HOLD=${{ matrix.hold }}
+          echo "machine: ${{ matrix.which }} ${{ matrix.a }} hold ${{ matrix.hold }}"
+          bash zz/loop.sh "$(cygpath -w "$PWD/new/stillfail-station-pion.exe")" "$(cygpath -w "$PWD/new/stillfail-runner.exe")" 15 4
