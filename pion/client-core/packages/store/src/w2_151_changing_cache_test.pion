@@ -532,3 +532,77 @@ test "w2_151: changing_for_chat_rows torn-snapshot retry, O(1) dedup, and store_
   w2_151_must(db.row_caches.get(CACHE_CHANGING_STATION).is_none(), "read-only skips store_batch")
   db.close()
 }
+
+fn w2_151_changing_gen(db : sql::Sql) -> Int64 {
+  let g = DbGuard::new(["changing"])
+  let _ = g.settle(db)
+  g.gens[0]
+}
+
+test "w2_151: changing_cache_advance evicts only touched stations and fails open on edge states" {
+  let m = ChangingMockDb::new()
+  let db = w2_151_open(m)
+  m.put("s0", 1, "A0")
+  m.put("s1", 1, "B0")
+  m.put("s2", 1, "C0")
+  m.put("s3", 1, "D0")
+  let _ = w2_151_ok_map(changing_for_chat_rows(db, ["s0", "s1", "s2", "s3"]), "prime all")
+
+  // Single-station write + advance evicts only s1; s0/s2/s3 stay cached at 0 SQL.
+  let b1 = w2_151_changing_gen(db)
+  let _ = db.run("UPDATE_TEST", params=[base_codec::json_str("s1"), base_codec::json_int(1), base_codec::json_str("B1")])
+  let a1 = w2_151_changing_gen(db)
+  changing_cache_advance(db, ["s1"], b1, a1)
+  m.query_count = 0
+  let r1 = w2_151_ok_map(changing_for_chat_rows(db, ["s0", "s2", "s3"]), "peers warm after single")
+  w2_151_must(m.query_count == 0 && r1.get("s0").unwrap_or([])[0].json == "A0", "peers hit 0 SQL")
+  let r1_s1 = w2_151_ok_rows(changing_for_chat_row(db, "s1"), "refetch s1")
+  w2_151_must(m.query_count == 1 && r1_s1[0].json == "B1", "s1 refetched B1")
+
+  // Dual-station transactional advance (move) evicts only s0 and s2; s1/s3 stay warm.
+  let b2 = w2_151_changing_gen(db)
+  let _ = db.exec("BEGIN")
+  let _ = db.run("UPDATE_TEST", params=[base_codec::json_str("s0"), base_codec::json_int(1), base_codec::json_str("A2")])
+  let _ = db.run("UPDATE_TEST", params=[base_codec::json_str("s2"), base_codec::json_int(1), base_codec::json_str("C2")])
+  let _ = db.exec("COMMIT")
+  let a2 = w2_151_changing_gen(db)
+  changing_cache_advance(db, ["s0", "s2", "s0"], b2, a2)
+  m.query_count = 0
+  let r2_keep = w2_151_ok_map(changing_for_chat_rows(db, ["s1", "s3"]), "peers warm after dual")
+  w2_151_must(m.query_count == 0 && r2_keep.get("s1").unwrap_or([])[0].json == "B1" && r2_keep.get("s3").unwrap_or([])[0].json == "D0", "dual peers hit 0 SQL")
+  let r2_moved = w2_151_ok_map(changing_for_chat_rows(db, ["s0", "s2"]), "refetch moved")
+  w2_151_must(m.query_count == 1 && r2_moved.get("s0").unwrap_or([])[0].json == "A2" && r2_moved.get("s2").unwrap_or([])[0].json == "C2", "moved refetched")
+
+  // Raw SQL write without advance invalidates everything (fail-open).
+  let _ = db.run("UPDATE_TEST", params=[base_codec::json_str("s3"), base_codec::json_int(1), base_codec::json_str("D3")])
+  m.query_count = 0
+  let r3 = w2_151_ok_map(changing_for_chat_rows(db, ["s0", "s3"]), "after raw sql")
+  w2_151_must(m.query_count == 1 && r3.get("s3").unwrap_or([])[0].json == "D3", "raw sql invalidated all")
+
+  // Outer transaction rollback invalidates everything.
+  let _ = w2_151_ok_map(changing_for_chat_rows(db, ["s0", "s1", "s2", "s3"]), "re-prime")
+  let _ = db.exec("BEGIN")
+  let _ = db.run("UPDATE_TEST", params=[base_codec::json_str("s0"), base_codec::json_int(1), base_codec::json_str("A_RB")])
+  let _ = db.exec("ROLLBACK")
+  m.query_count = 0
+  let r4 = w2_151_ok_map(changing_for_chat_rows(db, ["s0", "s1"]), "after rollback")
+  w2_151_must(m.query_count == 1 && r4.get("s0").unwrap_or([])[0].json == "A2", "rollback invalidated all")
+
+  // Mismatched before_gen and empty touched_stations are ignored (cache gen unchanged).
+  let g_cur = w2_151_changing_gen(db)
+  let _ = db.run("UPDATE_TEST", params=[base_codec::json_str("s0"), base_codec::json_int(1), base_codec::json_str("A3")])
+  let g_next = w2_151_changing_gen(db)
+  changing_cache_advance(db, ["s0"], g_cur - 1L, g_next)
+  changing_cache_advance(db, [], g_cur, g_next)
+  match db.row_caches.get(CACHE_CHANGING_STATION) {
+    Some((cg, _)) => w2_151_must(cg == g_cur, "mismatched/empty advance did not bump gen")
+    None => ()
+  }
+  // Read-only handle skips advance.
+  db.set_read_only(true)
+  changing_cache_advance(db, ["s0"], g_cur, g_next)
+  db.set_read_only(false)
+  db.close()
+  // Closed handle skips advance safely.
+  changing_cache_advance(db, ["s0"], g_cur, g_next)
+}

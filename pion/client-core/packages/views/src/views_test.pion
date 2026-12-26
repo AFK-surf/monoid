@@ -401,7 +401,10 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
     let values : Array[base_codec::Json] = []
     for st in stations { values.push(base_codec::json_int(counts.get(st).unwrap_or(0))); values.push(base_codec::json_int(0)) }
     rows.push(base_codec::json_arr(values))
-  } else if stmt == store::sql_chat_overlaid() {
+  } else if stmt == store::sql_chat_overlaid() ||
+  stmt == store::sql_chat_overlaid_scoped(true, false) ||
+  stmt == store::sql_chat_overlaid_scoped(false, true) ||
+  stmt == store::sql_chat_overlaid_scoped(true, true) {
     // (the rows read apart by their keys: `station\x01thread`, `station\x01session`)
     let keys = fn(i : Int) -> Array[String] {
       let out : Array[String] = []
@@ -418,12 +421,35 @@ fn ViewsFakeDb::answer(self : ViewsFakeDb, op : String, args : base_codec::Json)
       }
       out
     }
-    let ths = keys(0)
-    let sesss = keys(1)
-    let sts = keys(2)
-    let mine = vt_param_int(p, 3)
-    let hidden = vt_param_int(p, 4)
-    let watching = vt_param_int(p, 5)
+    let is_scoped = stmt != store::sql_chat_overlaid()
+    let has_t = stmt == store::sql_chat_overlaid_scoped(true, false) || stmt == store::sql_chat_overlaid_scoped(true, true)
+    let has_s = stmt == store::sql_chat_overlaid_scoped(false, true) || stmt == store::sql_chat_overlaid_scoped(true, true)
+    let ths = if is_scoped { (if has_t { keys(3) } else { [] }) } else { keys(0) }
+    let sesss = if is_scoped { (if has_s { keys(if has_t { 4 } else { 3 }) } else { [] }) } else { keys(1) }
+    let sts = if is_scoped {
+      let all_s : Array[String] = []
+      let seen_s : Map[String, Bool] = Map::new()
+      for k in ths {
+        let idx = k.index_of("\u{01}")
+        if idx > 0 {
+          let s = k.slice(0, idx)
+          if !seen_s.contains(s) { seen_s.set(s, true); all_s.push(s) }
+        }
+      }
+      for k in sesss {
+        let idx = k.index_of("\u{01}")
+        if idx > 0 {
+          let s = k.slice(0, idx)
+          if !seen_s.contains(s) { seen_s.set(s, true); all_s.push(s) }
+        }
+      }
+      all_s
+    } else {
+      keys(2)
+    }
+    let mine = vt_param_int(p, if is_scoped { 0 } else { 3 })
+    let hidden = vt_param_int(p, if is_scoped { 1 } else { 4 })
+    let watching = vt_param_int(p, if is_scoped { 2 } else { 5 })
     for si in 0..<sts.length() {
       let found : Array[FakeChatEntry] = []
       for i in 0..<self.chats.length() {

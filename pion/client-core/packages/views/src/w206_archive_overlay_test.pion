@@ -163,6 +163,8 @@ test "w206 real sqlite 6-station mixed cursor seek batch, >2^53 la, fractional R
     memo.invalidate_overlay("w1/s2")
     let prefix = list.begin_with_apart_shrink(db, q_new, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
     let cnt = cab_ok(list.count(db, q_new, f))
+    // Force sparse density so the 6-station test exercises the 1-SQL seek batch + fractional Real fallback.
+    list.density.sparse = true
     let at = sh.ran.length()
     let got = cab_ok(list.window_rows(db, q_new, f, cnt, prefix))
     let mut saw_seek_batch = false
@@ -557,5 +559,102 @@ test "w206 overlay parse memoization, generation bump, SQL error retry, and fiel
   let got_fp = source_meta_with_tail(wr, Some(1), Some(1), EMPTY_OVERLAY_FP, marks, "sl", tail)
   let want_fp = "1\u{02}" + EMPTY_OVERLAY_FP + "\u{02}" + marks_fingerprint(wr.station, wr.id, Some(1), marks, "sl", Some(1)) + "\u{02}S0\u{02}\u{02}\u{02}hint\u{02}f1\u{03}f2"
   w206v_must(got_fp == want_fp, "source_meta_with_tail byte-for-byte")
+  sh.dispose()
+}
+
+test "w206 shrink_window_from_rows undo=true matches cold visible_window on full/partial windows, pins, ties, and duplicates" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "w206-undo")
+  let stations = ["w1/s0", "w1/s1", "w1/s2", "w1/s3"]
+  // Seed rows with pinned/unpinned, identical last_active ties across stations, and distinct ord/id.
+  w206v_insert_chat_real_ord(db, "w1/s0", "c-pin-a", 1, 100L, -100.0, Some(500L))
+  w206v_insert_chat_real_ord(db, "w1/s2", "c-pin-b", 2, 100L, -100.0, Some(500L))
+  w206v_insert_chat_real_ord(db, "w1/s1", "c-tie-1", 3, 200L, -200.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s0", "c-tie-2", 4, 200L, -200.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s0", "c-tie-3", 5, 200L, -199.0, None)
+  w206v_insert_chat_real_ord(db, "w1/s3", "c-old", 6, 150L, -150.0, None)
+  pic_exec(db, store::sql_ensure_chat_window_indexes())
+  w206v_must(store::maint_chat_counts(db, None) is store::MaintStepped::More(false), "make chat_counts")
+  db.verified_tables.set("chat_visible", true)
+  let f = store::chat_list_filter_none()
+
+  // 1) Full window (limit = 4) with 2 excluded rows (one pinned, one tied unpinned) restored at once.
+  let q_excl = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: ["w1/s0\u{1}1", "w1/s0\u{1}4"], apart_sessions: [], limit: 4 }
+  let q_restored = store::ChatWindowQuery::{ ..q_excl, apart_threads: [], apart_sessions: [] }
+  let memo_full = RowsMemo::new()
+  let list_full = memo_full.list_for("undo-full")
+  list_full.begin(q_excl, f, None, gen=1L, held=true)
+  let t0 = cab_ok(list_full.count(db, q_excl, f))
+  let _ = cab_ok(list_full.window_rows(db, q_excl, f, t0, None))
+  memo_full.invalidate_overlay("w1/s0")
+  let at_full = sh.ran.length()
+  let p_full = list_full.begin_with_apart_shrink(db, q_restored, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  w206v_must(p_full.is_none() && list_full.window.is_some(), "undo=true kept incremental window (0 window SQL)")
+  w206v_must(pic_ran(sh, at_full, "chat_visible") == 0, "no window refill SQL on undo=true")
+  let got_full = list_full.window.unwrap_or([])
+  let cold_full = cab_ok(store::query_chat_window_filtered(db, q_restored, f))
+  w206v_same_rows(got_full, cold_full, "undo full window parity")
+
+  // 2) Partial window (limit = 10 > 6 total rows) restoring 2 excluded rows into a non-full window.
+  let q_partial_excl = store::ChatWindowQuery::{ ..q_excl, limit: 10 }
+  let q_partial_all = store::ChatWindowQuery::{ ..q_restored, limit: 10 }
+  let memo_part = RowsMemo::new()
+  let list_part = memo_part.list_for("undo-partial")
+  list_part.begin(q_partial_excl, f, None, gen=1L, held=true)
+  let t1 = cab_ok(list_part.count(db, q_partial_excl, f))
+  let _ = cab_ok(list_part.window_rows(db, q_partial_excl, f, t1, None))
+  memo_part.invalidate_overlay("w1/s0")
+  let p_part = list_part.begin_with_apart_shrink(db, q_partial_all, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  w206v_must(p_part.is_none() && list_part.window.is_some(), "undo=true partial window kept")
+  let cold_part = cab_ok(store::query_chat_window_filtered(db, q_partial_all, f))
+  w206v_same_rows(list_part.window.unwrap_or([]), cold_part, "undo partial window parity")
+
+  // 3) Direct shrink_window_from_rows duplicate key dedup check and >64 upper-bound fallback.
+  let dup_win = [
+    store::ChatWindowRow::{ station: "w1/s0", archived: 0, id: "c-tie-2", pinned_at: None, last_active: 200L, ord: -200.0 },
+  ]
+  let dup_row = store::ChatApartDeltaRow::{
+    rowid: "4", station: "w1/s0", id: "c-tie-2", thread: Some(4L), session: None,
+    project: "", run: 0, working: 0, asks: 0, done: 0, alert: 0,
+    last_active: 200L, priority: 0, pinned_at: None, ord: -200.0,
+  }
+  match shrink_window_from_rows(dup_win, stations, 4, 0, true, [dup_row, dup_row]) {
+    Some((rows, true)) => w206v_must(rows.length() == 1 && rows[0].id == "c-tie-2", "duplicate keys deduplicated")
+    _ => panic("expected Some((rows, true)) on dedup undo")
+  }
+  let many_rows : Array[store::ChatApartDeltaRow] = []
+  for i in 0..<65 {
+    many_rows.push(store::ChatApartDeltaRow::{ ..dup_row, rowid: i.to_string(), id: "c-m-" + i.to_string() })
+  }
+  w206v_must(shrink_window_from_rows(dup_win, stations, 4, 0, true, many_rows).is_none(), ">64 undo rows falls back to None")
+
+  // 4) Full window (limit = 4) restoring a row ranked after the 4th (tail) row truncates cleanly to match cold.
+  let q_tail_excl = store::ChatWindowQuery::{ stations, mine: false, hidden: 0, watching: false, apart_threads: ["w1/s3\u{1}6"], apart_sessions: [], limit: 4 }
+  let q_tail_rest = store::ChatWindowQuery::{ ..q_tail_excl, apart_threads: [] }
+  let memo_tail = RowsMemo::new()
+  let list_tail = memo_tail.list_for("undo-tail")
+  list_tail.begin(q_tail_excl, f, None, gen=1L, held=true)
+  let tt = cab_ok(list_tail.count(db, q_tail_excl, f))
+  let _ = cab_ok(list_tail.window_rows(db, q_tail_excl, f, tt, None))
+  memo_tail.invalidate_overlay("w1/s3")
+  let p_tail = list_tail.begin_with_apart_shrink(db, q_tail_rest, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  w206v_must(p_tail.is_none() && list_tail.window.is_some(), "undo=true tail-row restore kept window")
+  let cold_tail = cab_ok(store::query_chat_window_filtered(db, q_tail_rest, f))
+  w206v_same_rows(list_tail.window.unwrap_or([]), cold_tail, "undo tail-row truncated parity")
+
+  // 5) project_mode=1 && mine=true undo=true parity vs cold.
+  let f_pm1 = store::ChatListFilter::{ unread: false, project_mode: 1, project: "", tag: None }
+  let q_pm1_excl = store::ChatWindowQuery::{ stations, mine: true, hidden: 0, watching: false, apart_threads: ["w1/s0\u{1}1", "w1/s0\u{1}4"], apart_sessions: [], limit: 4 }
+  let q_pm1_rest = store::ChatWindowQuery::{ ..q_pm1_excl, apart_threads: [] }
+  let memo_pm1 = RowsMemo::new()
+  let list_pm1 = memo_pm1.list_for("undo-pm1")
+  list_pm1.begin(q_pm1_excl, f_pm1, None, gen=1L, held=true)
+  let tp = cab_ok(list_pm1.count(db, q_pm1_excl, f_pm1))
+  let _ = cab_ok(list_pm1.window_rows(db, q_pm1_excl, f_pm1, tp, None))
+  memo_pm1.invalidate_overlay("w1/s0")
+  let p_pm1 = list_pm1.begin_with_apart_shrink(db, q_pm1_rest, f_pm1, None, gen=1L, tag_gen= -1L, held=true, flat=true)
+  w206v_must(p_pm1.is_none() && list_pm1.window.is_some(), "undo=true project_mode=1 mine=true kept window")
+  let cold_pm1 = cab_ok(store::query_chat_window_filtered(db, q_pm1_rest, f_pm1))
+  w206v_same_rows(list_pm1.window.unwrap_or([]), cold_pm1, "undo project_mode=1 mine=true parity")
   sh.dispose()
 }
