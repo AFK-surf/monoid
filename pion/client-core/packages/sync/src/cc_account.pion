@@ -204,6 +204,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.software_batches_stop()
   self.chat_move_reads.clear()
   self.profile_pace.clear()
+  self.pace_write_epoch += 1L
   self.pace_slots.clear()
   self.etag_cache.clear()
   self.reconnect_bg_clear()

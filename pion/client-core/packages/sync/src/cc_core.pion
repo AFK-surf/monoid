@@ -263,6 +263,7 @@ pub struct ClientCore {
   pace_legacy_swept : Map[String, Bool]
   profiles_overview : present::ProfilesOverviewMemo
   model_cache_memo : ModelCacheMemo
+  mut pace_write_epoch : Int64
   mut profiles_yield_now : Option[() -> Bool]
   mut profiles_yielded : Bool
   profiles_resume : ProfilesResume
@@ -849,6 +850,7 @@ pub fn ClientCore::new(
     pace_legacy_swept: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
     model_cache_memo: ModelCacheMemo::new(),
+    pace_write_epoch: 0L,
     profiles_yield_now: None, profiles_yielded: false, profiles_resume: ProfilesResume::new(),
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),
