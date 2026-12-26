@@ -1225,6 +1225,107 @@ test "a chat a move stopped waits for nothing it waited for before" {
   }
 }
 
+/// What a person says in the chat at `n`, its agent yet to take it.
+fn nc_said(n : Int) -> (Int, String) {
+  let at = n.to_string()
+  (n, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"ts\":\"t" + at + "\",\"text\":\"go\",\"at\":" + at + "000,\"waiting\":true}")
+}
+
+/// How the chat's page shows its agent `key`: how it stands, its badge, what it waits for and what is said of it.
+fn nc_agent_shown(view : base_codec::Json, key : String) -> String {
+  for a in j_arr(view, "agents") {
+    let session = nc_get(a, "session")
+    if j_str(session, "key") != key { continue }
+    let waits = if base_codec::json_get(a, "wait").is_some() { " waits" } else { "" }
+    return j_str(a, "status") + " " + j_str(a, "badge") + waits + ": " + j_str(session, "statusText") + " " + j_str(session, "statusLead")
+  }
+  "none"
+}
+
+test "what a notice says comes by itself is what its agent waits for on the page, and what stopped is at work on nothing" {
+  let cap = "{\"profile\":\"Work\",\"active\":8,\"cap\":8}"
+  let said = ",\"pending\":1"
+  let calls = fn(key : String) -> String { nc_code("station.notice.accountRateCap" + key, args=if key == "Unavailable" { "{\"profile\":\"Work\",\"why\":\"no count yet\"}" } else { cap }, failed=false) }
+  let at_calls = nc_turn("failed", "other: rate_cap")
+  // (its code, its turn, what was said to it since, how it stands, what it does then, what may be pressed, its agent)
+  for case in [
+    (nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30), "", "retry", "稍后自动重试", "retry", "running run waits"),
+    (nc_code("station.notice.borrowNotLentRetrying"), nc_waiting("borrow_not_lent: offline", 120), "", "host", "连上就接着做", "retry", "running run waits"),
+    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), "", "slot", "有空位就开始", "again", "queued run"),
+    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), said, "slot", "有空位就开始", "again", "queued run"),
+    // (put off before it began: its station takes it up as the calls drop, whether something was said to it or not)
+    (calls("Paused"), at_calls, "", "calls", "降下来就接着做", "again", "queued run"),
+    (calls("Paused"), at_calls, said, "calls", "降下来就接着做", "", "queued run"),
+    (calls("Unavailable"), nc_turn("failed", "other: rate_cap_unavailable"), "", "calls", "查到就接着做", "again", "queued run"),
+    // (stopped under way: only what is said to it since is taken up, never the turn that stopped)
+    (calls("Stopped"), at_calls, "", "stopped", "", "again", "failed failed"),
+    (calls("Stopped"), at_calls, said, "calls", "降下来就接着做", "", "queued run"),
+    (nc_code("station.notice.failed"), nc_turn("failed", "other: boom"), "", "stopped", "", "again", "failed failed"),
+    (nc_code("station.notice.failed"), nc_turn("failed", "other: boom"), said, "", "", "", "queued run"),
+    (nc_code("station.notice.cutOffRestart"), nc_turn("aborted", "other: cut off by restart"), "", "stopped", "", "continue", "aborted "),
+    (nc_code("station.notice.noResult"), nc_turn("completed", ""), "", "stopped", "", "continue", "unexpected failed"),
+  ] {
+    let (code, turn, more, state, then, act, agent) = case
+    let view = nc_chat([nc_msg(1, "hi", 1000), nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + code)], nc_agent(turn, more~), "{}")
+    let n = nc_notice(nc_messages(view)[1])
+    let st = nc_get(n, "standing")
+    let mut offered = ""
+    for mk in ["retry", "again", "continue", "compact", "reassign"] { if base_codec::json_get(n, mk + "Session").is_some() { offered = offered + mk } }
+    let shown = nc_agent_shown(view, "k")
+    nc_must(j_str(st, "state") == state && j_str(st, "then") == then && offered == act, state + " of " + code + more + ": " + base_codec::json_stringify(n))
+    nc_must(shown.starts_with(agent + ": "), state + " of " + code + more + ", its agent: " + shown)
+    if state == "slot" || state == "calls" { nc_must(shown == "queued run: 排队中 ", "said to queue: " + shown) }
+  }
+}
+
+test "an agent a move holds back is at work on nothing, however much is said to it" {
+  let words = "对话暂停了，在等「Team」"
+  let notice = fn(code : String) -> (Int, String) { nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + code) }
+  let agent = fn(key : String, more : String) -> String { "{\"key\":\"" + key + "\",\"process\":\"cold\",\"profile\":\"p-team\",\"pending\":2" + more + "}" }
+  // (what it was at before: nothing yet, or waiting for what would have set it going by itself)
+  for before in [
+    (nc_code("station.notice.failed"), "null"),
+    (nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30).replace("\"waitSeconds\"", "\"waitFor\":\"连接恢复\",\"waitSeconds\"")),
+    (nc_code("station.notice.borrowHostOfflineRetrying", args="{\"host\":\"office-mac-01\"}"), nc_waiting("borrow_not_lent: offline", 120)),
+    (nc_code("station.notice.accountCapPaused", args="{\"profile\":\"Work\",\"active\":8,\"cap\":8}", failed=false), nc_turn("failed", "other: session_cap")),
+    (nc_code("station.notice.accountRateCapPaused", args="{\"profile\":\"Work\",\"active\":8,\"cap\":8}", failed=false), nc_turn("failed", "other: rate_cap")),
+  ] {
+    let (code, turn) = before
+    for entries in [[nc_said(1), notice(code), nc_stopped(3)], [nc_said(1), notice(code), nc_stopped(3), nc_said(4)]] {
+      let view = nc_chat(entries, "[" + agent("k", ",\"lastTurn\":" + turn) + "]", "{}")
+      let shown = nc_agent_shown(view, "k")
+      nc_must(shown == "failed failed: " + words + " ", turn + ", " + entries.length().to_string() + " said: " + shown)
+      let ms = nc_messages(view)
+      nc_must(j_bool(ms[0], "waiting") && (entries.length() == 3 || j_bool(ms[ms.length() - 1], "waiting")), "what was said is kept for it")
+    }
+  }
+  // Another agent of the chat goes on with its own, and one that keeps a watch keeps it.
+  let here = "{\"profiles\":[{\"id\":\"p-work\",\"name\":\"Work\"}]}"
+  let held = agent("one", ",\"lastTurn\":null")
+  for other in [
+    ("{\"key\":\"two\",\"process\":\"running\",\"profile\":\"p-work\"}", "running run: 进行中 "),
+    ("{\"key\":\"two\",\"process\":\"cold\",\"profile\":\"p-work\",\"pending\":1}", "queued run: 排队中 "),
+  ] {
+    let view = nc_chat([nc_stopped(1), nc_said(2)], "[" + held + "," + other.0 + "]", here)
+    nc_must(nc_agent_shown(view, "one") == "failed failed: " + words + " " && nc_agent_shown(view, "two") == other.1, "beside another: " + nc_agent_shown(view, "one") + " | " + nc_agent_shown(view, "two"))
+  }
+  let watch = agent("k", ",\"watch\":{\"names\":[\"CI\"]},\"lastTurn\":" + nc_waiting("", 30).replace("\"failed\"", "\"completed\""))
+  let watching = nc_agent_shown(nc_chat([nc_stopped(3), nc_said(4)], "[" + watch + "]", "{}"), "k")
+  nc_must(watching.starts_with("idle") && watching.ends_with(" watch"), "its watch goes on: " + watching)
+  // Moved on, it is at work as any other.
+  let back = nc_agent_shown(nc_chat([nc_stopped(3), nc_said(4)], "[{\"key\":\"k\",\"process\":\"running\",\"profile\":\"p-team\"}]", "{}"), "k")
+  nc_must(back == "running run: 进行中 ", "gone on: " + back)
+}
+
+test "an answer to an agent a move holds back sets it going no more than anything else said to it" {
+  let card = (1, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"ts\":\"t1\",\"text\":\"继续吗？\",\"at\":100,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"继续\",\"value\":\"yes\"}]}}")
+  let outgoing = "[{\"id\":\"a1\",\"clientKey\":\"a1\",\"text\":\"继续\",\"state\":\"sending\",\"createdAt\":4000,\"quotes\":[{\"role\":\"agent\",\"ts\":\"t1\"}]}]"
+  let agent = fn(pending : Int) -> String { "[{\"key\":\"k\",\"process\":\"cold\",\"pending\":" + pending.to_string() + ",\"lastTurn\":{\"outcome\":\"completed\",\"declared\":\"need_decision\",\"startedAt\":50,\"endedAt\":100}}]" }
+  let shown = fn(pending : Int) -> String { nc_agent_shown(nc_chat([card, nc_said(2), nc_stopped(3)], agent(pending), "{}", outgoing=outgoing), "k") }
+  nc_must(shown(1).starts_with("failed failed"), "held: " + shown(1))
+  nc_must(shown(0).starts_with("queued"), "nothing of it held: " + shown(0))
+}
+
 test "a retry a person stopped says what happened, never what would have come" {
   let agents = "[{\"key\":\"one\",\"process\":\"cold\"}]"
   let ms = nc_messages(nc_chat([

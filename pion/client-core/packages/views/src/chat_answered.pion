@@ -73,9 +73,9 @@ pub fn answered_agents_for_new_outbox(
 }
 
 /// `outbox_raw`: each of `outbox` as its outbox keeps it, so words sent before the last card are not taken as its
-/// answer (`outbox_answers`).
+/// answer (`outbox_answers`). `held`: the agents a move holds back, whom no answer sets going (`mark_stopped_chat`).
 fn chat_agents_answered(agents : Array[ShownChatAgent], raw_agents : Array[session_state::RawSession], messages : Array[core_bus::TypedChatMessage], outbox : Array[core_bus::TypedOutgoing],
-  outbox_raw~ : Array[base_codec::Json] = []) -> Unit {
+  outbox_raw~ : Array[base_codec::Json] = [], held~ : Array[Int] = []) -> Unit {
   let (cards, latest, last, before) = scan_answer_cards_and_last(messages)
   if cards.length() == 0 {
     return
@@ -101,7 +101,7 @@ fn chat_agents_answered(agents : Array[ShownChatAgent], raw_agents : Array[sessi
     let agent = agents[i]
     let status = agent.status()
     match waiting.get(agent.key()) {
-      Some(since) if status != "running" && status != "queued" => {
+      Some(since) if status != "running" && status != "queued" && !held.contains(i) => {
         let raw = raw_agents[i].as_json()
         let refused = status == "failed" && j_bool(raw, "startFailed") && j_opt_int64(raw, "pending").unwrap_or(0L) > 0L
         let began = j_opt_int64(base_codec::json_get(raw, "lastTurn").unwrap_or(base_codec::Json::Null), "startedAt")

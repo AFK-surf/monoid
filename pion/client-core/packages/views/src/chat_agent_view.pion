@@ -637,6 +637,27 @@ pub fn ShownChatAgent::at_work(self : ShownChatAgent) -> Bool {
   }
 }
 
+/// The agent as the notice it stands at says (`mark_stopped_chat`, `mark_turn_notices`), where its session alone does not
+/// tell it: `status`, said in `words`, with no wait of its own.
+fn ShownChatAgent::stands(self : ShownChatAgent, status : String, words : String, lang : String) -> ShownChatAgent {
+  let mark = session_state::badge_of_status(status)
+  ShownChatAgent::{ typed: core_bus::TypedChatAgent::{
+    ..self.typed,
+    session: core_bus::TypedSession::{
+      ..self.typed.session,
+      status_text: words,
+      status_lead: None,
+      status_rest: None,
+      tone: status_words(status, lang).1,
+      mark,
+      badge_text: match mark { Some(b) => Some(badge_words(b, lang)); None => None },
+    },
+    status,
+    badge: mark,
+    wait: None,
+  } }
+}
+
 pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String], env : ChatReads, lang : String = "zh", jobs : Option[Array[base_codec::Json]] = None, compact_jobs : Bool = false) -> ShownChatAgent {
   let session = session_shown(raw, connect, env, lang=lang).as_typed()
   let status = session_state::shown_status(raw)

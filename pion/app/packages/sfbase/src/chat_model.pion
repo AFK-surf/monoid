@@ -1076,6 +1076,13 @@ pub struct Agent {
 }
 
 ///|
+/// Whether a turn that ended by `detail` was put off by its station for its account: at its cap of sessions, or of calls
+/// in the hour.
+fn cap_paused(detail : String) -> Bool {
+  detail == "other: session_cap" || detail == "other: rate_cap" || detail == "other: rate_cap_unavailable"
+}
+
+///|
 pub fn agent_of(a : codec::Json) -> Agent {
   let s = Some(a)
   let session = settings::field(s, "session")
@@ -1099,7 +1106,7 @@ pub fn agent_of(a : codec::Json) -> Agent {
     status: status,
     status_text: settings::text(session, "statusText"),
     status_lead: settings::text(session, "statusLead"),
-    cap_queued: status == "queued" && settings::text(last_turn, "detail") == "other: session_cap",
+    cap_queued: status == "queued" && cap_paused(settings::text(last_turn, "detail")),
     since: opt_number(s, "since"),
     wait: agent_wait_of(s),
     started: settings::flag(s, "started"),
