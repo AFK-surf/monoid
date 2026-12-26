@@ -70,7 +70,7 @@ test "feishu_api DELETE sends non-empty JSON body and omits empty body on local 
   debug_assert(listener >= 0, "tcp_listen")
   let port = tcp_local_port(w, listener)
   let base_url = "http://127.0.0.1:" + port.to_string()
-  let reqs_ch : Channel[String] = Channel::new(8)
+  let reqs_ch : Channel[String] = Channel::new(16)
   let out_ch : Channel[Result[Unit, String]] = Channel::new(1)
   let srv_stop = AtomicInt::new(0)
   let noop_sleep = fn(_ms : Int64) -> Unit { () }
@@ -117,6 +117,13 @@ test "feishu_api DELETE sends non-empty JSON body and omits empty body on local 
       ("id_list", base_codec::json_arr([base_codec::json_str("ou_2")])),
       ("query", base_codec::json_obj([("member_id_type", base_codec::json_str("open_id"))])),
     ])
+    let post_str_query = base_codec::json_obj([
+      ("query", base_codec::json_str("weekly")),
+    ])
+    let post_obj_query = base_codec::json_obj([
+      ("query", base_codec::json_obj([("page_size", base_codec::json_num(10.0))])),
+      ("name", base_codec::json_str("team")),
+    ])
     let res : Result[Unit, String] = match feishu_api_execute(base_url, "cli_del", "sec_del", base, "DELETE /open-apis/im/v1/chats/oc_1/members", del_local, noop_sleep) {
       Err(e) => Err("local DELETE with body failed: " + e)
       Ok(_) => match feishu_api_execute(base_url, "cli_del", "sec_del", base, "DELETE /open-apis/drive/v1/files/file_1", del_empty, noop_sleep) {
@@ -125,7 +132,19 @@ test "feishu_api DELETE sends non-empty JSON body and omits empty body on local 
           Err(e) => Err("peer DELETE with body failed: " + e)
           Ok(_) => match feishu_api_call_with_head(w, data_dir, "fs", "ws", "ws", "DELETE /open-apis/drive/v1/files/file_2", del_empty) {
             Err(e) => Err("peer empty DELETE failed: " + e)
-            Ok(_) => Ok(())
+            Ok(_) => match feishu_api_execute(base_url, "cli_del", "sec_del", base, "POST /open-apis/calendar/v4/calendars/search", post_str_query, noop_sleep) {
+              Err(e) => Err("local POST string query failed: " + e)
+              Ok(_) => match feishu_api_call_with_head(w, data_dir, "fs", "ws", "ws", "POST /open-apis/calendar/v4/calendars/search", post_str_query) {
+                Err(e) => Err("peer POST string query failed: " + e)
+                Ok(_) => match feishu_api_execute(base_url, "cli_del", "sec_del", base, "POST /open-apis/calendar/v4/calendars", post_obj_query, noop_sleep) {
+                  Err(e) => Err("local POST obj query failed: " + e)
+                  Ok(_) => match feishu_api_call_with_head(w, data_dir, "fs", "ws", "ws", "POST /open-apis/calendar/v4/calendars", post_obj_query) {
+                    Err(e) => Err("peer POST obj query failed: " + e)
+                    Ok(_) => Ok(())
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -166,4 +185,22 @@ test "feishu_api DELETE sends non-empty JSON body and omits empty body on local 
   debug_assert(h4.starts_with("DELETE /open-apis/drive/v1/files/file_2?type=file HTTP/1.1"), "peer empty DELETE query appended: " + h4)
   debug_assert(http_header_value(h4, "content-type") == "", "peer empty DELETE omits content-type")
   debug_assert(b4 == "", "peer empty DELETE omits body: " + b4)
+
+  let (h5, b5) = feishu_test_split_http(reqs_ch.recv().unwrap_or(""))
+  debug_assert(h5.starts_with("POST /open-apis/calendar/v4/calendars/search HTTP/1.1"), "local POST string query keeps bare path: " + h5)
+  debug_assert(http_header_value(h5, "content-type").contains("application/json"), "local POST string query sets JSON content-type")
+  debug_assert(b5 == "{\"query\":\"weekly\"}", "local POST preserves string query in body: " + b5)
+
+  let (h6, b6) = feishu_test_split_http(reqs_ch.recv().unwrap_or(""))
+  debug_assert(h6.starts_with("POST /open-apis/calendar/v4/calendars/search HTTP/1.1"), "peer POST string query keeps bare path: " + h6)
+  debug_assert(http_header_value(h6, "content-type").contains("application/json"), "peer POST string query sets JSON content-type")
+  debug_assert(b6 == "{\"query\":\"weekly\"}", "peer POST preserves string query in body: " + b6)
+
+  let (h7, b7) = feishu_test_split_http(reqs_ch.recv().unwrap_or(""))
+  debug_assert(h7.starts_with("POST /open-apis/calendar/v4/calendars?page_size=10 HTTP/1.1"), "local POST object query extracted to URL: " + h7)
+  debug_assert(b7 == "{\"name\":\"team\"}", "local POST strips object query from body: " + b7)
+
+  let (h8, b8) = feishu_test_split_http(reqs_ch.recv().unwrap_or(""))
+  debug_assert(h8.starts_with("POST /open-apis/calendar/v4/calendars?page_size=10 HTTP/1.1"), "peer POST object query extracted to URL: " + h8)
+  debug_assert(b8 == "{\"name\":\"team\"}", "peer POST strips object query from body: " + b8)
 }
