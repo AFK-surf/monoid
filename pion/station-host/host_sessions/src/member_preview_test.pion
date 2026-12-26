@@ -96,9 +96,9 @@ test "member_preview skips interim 1xx responses before streaming final head and
         let _ = tcp_read(w2, up_fd, 4096)
         if i == 0 {
           let payload =
-            "HTTP/1.1 103 Early Hints\r\nLink: </app.js>; rel=preload\r\n\r\n" +
-            "HTTP/1.1 302 Found\r\nX-Frame-Options: DENY\r\nLocation: http://localhost:" +
-            port.to_string() + "/done\r\nContent-Length: 2\r\n\r\nok"
+          "HTTP/1.1 103 Early Hints\r\nLink: </app.js>; rel=preload\r\n\r\n" +
+          "HTTP/1.1 302 Found\r\nX-Frame-Options: DENY\r\nLocation: http://localhost:" +
+          port.to_string() + "/done\r\nContent-Length: 2\r\n\r\nok"
           let _ = tcp_write(w2, up_fd, payload)
         } else {
           let _ = tcp_write(w2, up_fd, "HTTP/1.1 100 Continue\r\n\r\n")
