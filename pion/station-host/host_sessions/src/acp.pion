@@ -233,6 +233,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
   if work.moved.length() > 0 { stall.background_count = work.moved.length(); stall.stop_stall() }
   let pending_interjects : Map[String, Int] = Map::new()
   let pending_vibe_steers = vibe_init_pending_steers(p, prompt)
+  if spec.runtime is Vibe && prompt == "" { match taken_first(input) { Some(raw) => { let _ = vibe_marks_taken(p, input, raw) }; None => () } }
   let agy_queued_steers : Array[String] = []
   // (each written into this turn: said again where the turn is, in a new conversation)
   let agy_steered : Array[String] = []
@@ -272,11 +273,12 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
         agy_drain_and_steer(w, p, spec, run, input, o, stall, eff_skills, agy_queued_steers, agy_pending_read, agy_steered)?
       } else {
         match input.inbox.receive() {
+          Some(raw) if spec.runtime is Vibe && vibe_marks_taken(p, input, raw) => ()
           Some(raw) => {
             let (seq, raw_steer) = unpack_steer(raw)
             let steer_text = match bridge_prompt_text(raw_steer) { Ok(t) => t; Err(_) => raw_steer }
             if spec.runtime is Vibe {
-              vibe_send_steer(p, o.session, steer_text, pending_vibe_steers, seq)?
+              vibe_send_steer(p, o.session, steer_text, pending_vibe_steers, seq, mark=steer_mark(raw))?
             } else if spec.runtime is Grok {
               let sid = acp_new_id("steer")
               acp_call(p.io,sid,"_x.ai/interject",base_codec::json_obj([("sessionId",base_codec::json_str(o.session)),("text",base_codec::json_str(steer_text))]))?
@@ -501,7 +503,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
           }
           continue
         }
-        Str(id) if pending_vibe_steers.contains(id) => {
+        Str(id) if spec.runtime is Vibe && (pending_vibe_steers.contains(id) || vibe_waits_read(p, id)) => {
           match vibe_handle_steer_reply(p, kept, run, input, id, frame, asked_stop, pending_vibe_steers) {
             Ok(_) => ()
             Err(e) => { finish_chunk(idx, acked); return Err(e) }

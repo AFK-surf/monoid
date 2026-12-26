@@ -202,7 +202,7 @@ test "plugin chats: a sentence the running turn was given already does not stand
   s.owner.active.set(key, run)
   dh_check(says() && !says(), "not given yet: once")
   let first = s.owner.notices.pending[key][0].id
-  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: [], notices_upto: first, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: first, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
   dh_check(says() && !says() && s.waits(key) == [PC_WAKE, PC_WAKE], "given: what came since wakes it again, once")
   s.owner.notices.ack(key, first)
   dh_check(!says() && s.waits(key) == [PC_WAKE], "the second waits on as the first is read")

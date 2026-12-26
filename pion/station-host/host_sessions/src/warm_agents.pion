@@ -86,6 +86,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         agy_state_in(if dir == "" { None } else { Some(dir) },input.data,input.key).unwrap_or(AgyState::unwatched())
       } else { agy_state(spec,input.data,input.key)? }
       let p = AcpProcess::new(io,spec,input,state,profile_id=profile_id)
+      if spec.runtime is Vibe { p.warm.vibe_names = link.names() }
       let borrowed = profile_id != "" && borrowed_profile(w, input.data, profile_id)
       if spec.runtime is Vibe && borrowed {
         p.warm.vibe_share = vibe_share
@@ -147,7 +148,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         credential_lease: None,
       })
     }
-    Mar => mar_agent(w, io, taken, runner, snap, first.input, profile_id, spec.cwd, stop)
+    Mar => mar_agent(w, io, taken, runner, snap, first.input, profile_id, spec.cwd, stop, mark=link.names().write)
     Cursor | Copilot | Pi => {
       let p = BridgeProcess::new(io,taken)
       if taken {
@@ -167,14 +168,14 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
     }
     _ => {
       let id = if taken { env_value(env,"STILLFAIL_RUNTIME_SESSION_ID") } else { spec.env_var("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or("") }
-      Ok(claude_agent(w,io,spec.env_var("CLAUDE_CODE_OAUTH_TOKEN"),known,id,resume_lost=resume_lost,profile_id=profile_id,runner=runner,snap=if taken { snap } else { "" },expires~,marks=fn(m : String) -> Unit { link.mark = m }))
+      Ok(claude_agent(w,io,spec.env_var("CLAUDE_CODE_OAUTH_TOKEN"),known,id,resume_lost=resume_lost,profile_id=profile_id,runner=runner,snap=if taken { snap } else { "" },expires~,names=link.names()))
     }
   }
 }
 
 // Claude Code on `io`, holding `token` (`known`: as far as this station knows: runner.pion `ActiveCredential`); its
 // prompt is written as its turn starts, so it may be left at any time except until its `resume_lost` note has been written.
-fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String, profile_id~ : String, resume_lost~ : Bool = false, runner~ : String = "", snap~ : String = "", expires~ : Option[Int64] = None, marks~ : (String) -> Unit = fn(_ : String) -> Unit { () }) -> WarmAgent {
+fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String, profile_id~ : String, resume_lost~ : Bool = false, runner~ : String = "", snap~ : String = "", expires~ : Option[Int64] = None, names~ : RunnerNames = RunnerNames::none()) -> WarmAgent {
   let credential = ActiveCredential::{token:token,known:known}
   let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
   let pending_resume_lost : Array[Bool] = [resume_lost]
@@ -207,7 +208,7 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
       } else {
         io.write
       }
-      let result = stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk,tasks=Some(tasks),backgrounds=fn() -> Bool { message_first(w,t.input.data,profile_id) },marks=marks)
+      let result = stream_turn(w,prompt,t.input,credential,launched_id,write_fn,io.read,scanner,io.consumed,fail_kind=fk,tasks=Some(tasks),backgrounds=fn() -> Bool { message_first(w,t.input.data,profile_id) },names=names)
       if result.is_ok() { tasks.turn.busy = false; tasks.turn.compacting = None }
       result
     },

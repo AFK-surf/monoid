@@ -102,6 +102,7 @@ fn AcpOpening::next(self : AcpOpening, w : Option[World], p : AcpProcess, spec :
   self.prompt_id = "prompt:" + match w { Some(world) => new_id(world); None => fresh_id() }
   p.owner = self.prompt_id
   p.kept.prompted(self.prompt_id,effective_said,on_live=acp_emit_live(input,run.secrets))
+  if input.mark != "" { (p.warm.vibe_names.write)(mark_known(input.mark,self.prompt_id)) }
   self.send(p.io,acp_ask(self.prompt_id,"session/prompt",base_codec::json_obj([("sessionId",base_codec::json_str(self.session)),("prompt",blocks)])))?
   run.fx_given()
   if spec.runtime is Acp {

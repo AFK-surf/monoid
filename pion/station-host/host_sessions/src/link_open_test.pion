@@ -314,7 +314,7 @@ test "link room: a wake waits once, says nothing the other side wrote, and goes 
   debug_assert(!link_untouched(s.db, s.owner, room) || s.notes(room).length() == 1, "waiting")
   let run = Running::{ ..hpa_make_run("t1", 2L), queue: steer_queue("claude") }
   s.owner.active.set(room.session, run)
-  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: [], notices_upto: s.owner.notices.pending[room.session][0].id, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: s.owner.notices.pending[room.session][0].id, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
   debug_assert(s.hear(room, host_link::RoomWord::Wake(host_link::news_words(room.lang))), "given to the running turn already, what came since wakes it again")
   let _ = s.owner.active.remove(room.session)
   run.input.release(w)

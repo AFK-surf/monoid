@@ -62,19 +62,19 @@ fn InboxNotices::clear(self : InboxNotices, key : String) -> Unit {
 
 /// The job runs session `key`'s notices through `through` woke (bound to the turn they are handed to before they are
 /// taken: `commit_pending_input`).
-fn InboxNotices::runs_through(self : InboxNotices, key : String, through : Int64) -> Array[String] {
+fn InboxNotices::runs_through(self : InboxNotices, key : String, through : Int64, after~ : Int64 = 0L) -> Array[String] {
   let runs : Array[String] = []
   for note in self.pending.get(key).unwrap_or([]) {
-    if note.id <= through && note.run != "" { runs.push(note.run) }
+    if note.id > after && note.id <= through && note.run != "" { runs.push(note.run) }
   }
   runs
 }
 
-fn InboxNotices::snapshot_through(self : InboxNotices, key : String, through : Int64) -> Array[InboxNotice] {
+fn InboxNotices::snapshot_through(self : InboxNotices, key : String, through : Int64, after~ : Int64 = 0L) -> Array[InboxNotice] {
   let out : Array[InboxNotice] = []
   if through == 0L { return out }
   for note in self.pending.get(key).unwrap_or([]) {
-    if note.id <= through { out.push(note) }
+    if note.id > after && note.id <= through { out.push(note) }
   }
   out
 }
@@ -102,11 +102,11 @@ fn InboxNotices::restore_front(self : InboxNotices, key : String, notes : Array[
   added
 }
 
-fn InboxNotices::ack(self : InboxNotices, key : String, through : Int64) -> Unit {
+fn InboxNotices::ack(self : InboxNotices, key : String, through : Int64, after~ : Int64 = 0L) -> Unit {
   if through == 0L { return }
   let left : Array[InboxNotice] = []
   for note in self.pending.get(key).unwrap_or([]) {
-    if note.id > through { left.push(note) }
+    if note.id > through || note.id <= after { left.push(note) }
   }
   if left.length() == 0 { self.clear(key) } else { self.pending.set(key,left) }
 }

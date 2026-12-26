@@ -511,9 +511,21 @@ fn a_write_taken_is_named_to_the_next_station() {
     });
     let said = attached(&mut new);
     assert_eq!(said["marks"], json!(["first \"中\"", "second"]), "{said}");
+    assert_eq!(said.get("read"), None, "none known to be read: said as before");
     // Said again to the one after, and a new runner has none of them.
     let mut third = runner.connect();
     assert_eq!(attached(&mut third)["marks"], said["marks"]);
+    // Which was read goes with what is acknowledged, or not at all: an ack refused says neither.
+    third.send(json!({"op": "ack", "out": 1 << 20, "read": ["first \"中\""]}));
+    while third.recv().expect("connection ended")["op"] != "error" {}
+    let mut fourth = runner.held(|| {
+        third.send(json!({"op": "ack", "out": 0, "err": 0, "read": ["second", "not one of them"]}));
+        drop(third);
+        runner.connect()
+    });
+    let said_now = attached(&mut fourth);
+    assert_eq!((&said_now["marks"], &said_now["read"]), (&said["marks"], &json!([1])), "{said_now}");
+    let mut third = fourth;
     third.send(json!({"op": "close_stdin"}));
     let ([out, _], _) = third.until_exit([0, 0]);
     assert_eq!(String::from_utf8(out).unwrap(), "got one\ngot no mark\ngot two\n");

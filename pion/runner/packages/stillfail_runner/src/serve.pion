@@ -10,6 +10,7 @@ fn act(st : State, op : String, m : Message) -> String {
     "ack" => {
       let e = st.ack(m)
       if e != "" { return e }
+      st.read(m)
       for i in 0..<2 {
         let s = st.streams[i]
         let top = s.bound(st.keep)

@@ -1,0 +1,204 @@
+// A station writes "unread words" to a busy Codex or MAR through the real runner (`STILLFAIL_RUNNER`) and is gone before
+// it noted that. The next takes the turn up, by what the runner says it was written (written_marks.pion); its process
+// then reads on.
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+// The next station's actor till the turn ended: what is wrong. Its process reads on once the actor was told and gave
+// what it had to give.
+fn wol_actor(w : World, s : Stuck, db : sql_db::Db, owner : TurnOwner, ended : (Request) -> Option[Option[String]]) -> String {
+  while true {
+    let req = match owner.box.recv_timeout(10000L) { Ok(Some(r)) => r; _ => return "nothing told" }
+    match req {
+      WrittenMarks(key, turn, marks, noted) => {
+        let _ = written_marks_told(db, owner, key, turn, marks, 2350L, wm_log, noted=Some(noted))
+        noted.close()
+        if !pt_deliver(db, owner, WS_KEY, [], [], 2350L).is_ok() { return "not given" }
+        wl_opens(w, s)
+      }
+      SteerReceipt(key, turn, seq, receipt) => if batch_receipt(db, owner, key, turn, seq, receipt, 2400L).is_err() { return "receipt" }
+      _ => match ended(req) { Some(Some(why)) => return "ended: " + why; Some(None) => break; None => () }
+    }
+  }
+  if dreg_stamp_of(db, WS_KEY, false, "unread words") == 2400L { "" } else { "read, and not delivered" }
+}
+
+// `does`: what the process does with what it was written, given its text. `old`: the station that writes it and goes.
+// `next`: the one after it takes the turn up.
+fn wol_live(
+  w : World, runtime : String, id : String, does : (Stuck, String) -> String, old : (RunnerSocket, String, String) -> Unit,
+  next : (Scope, Stuck, sql_db::Db, TurnOwner, Int) -> Unit, ended : (Request) -> Option[Option[String]],
+) -> Unit {
+  station_sys::set_world(w)
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  if station_sys::os_name() == "win32" { return }
+  let (dir, db, _, _, line) = wo_steered("live-" + runtime, runtime)
+  let text = wo_text(line)
+  let s = Stuck::{ bin: bin, data: dir, runners: station_drivers::runners_dir(dir, "/"), id: id, gate: dir + "/gate" }
+  debug_assert(station_sys::mkdir_p(s.runners) && mkfifo(s.gate.as_cstr(), 384) == 0)
+  let link = wl_start_on(w, s, id, does(s, text))
+  let pid = link.pid
+  old(link, steer_mark(line), text)
+  link.leave(w)
+  rs_wait("its socket is let go", fn() -> Bool { host_upkeep::runner_connected(pid) == Some(false) })
+  let owner = wt_test_owner(dir)
+  let mut wrong = ""
+  scope(w, fn(sc : Scope) -> Unit {
+    next(sc, s, db, owner, pid)
+    wrong = wol_actor(w, s, db, owner, ended)
+    host_runtime::cancel(owner.runners_stop)
+    owner.box.stop()
+  })
+  let got = wl_got(s)
+  rs_wait("ended", fn() -> Bool { s.end_hard().is_ok() })
+  db.close()
+  s.end()
+  debug_assert(wrong == "" && got.split("unread words").length() == 2, runtime + " read [" + got + "] " + wrong)
+}
+
+test "written marks others live: a Codex left with a message its station never noted reads it once" (w : World) {
+  let json = fn(text : String) -> String { base_codec::json_stringify(base_codec::json_str(text)) }
+  wol_live(
+    w, "codex", station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "cc1"),
+    fn(s : Stuck, text : String) -> String {
+      let out = "{\"id\":41,\"result\":{}}\n{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr\",\"turnId\":\"remote\",\"item\":{\"type\":\"userMessage\",\"content\":[{\"type\":\"text\",\"text\":" + json(text) + "}]}}}\n" + fake_completed("thr", "remote", "") + "\n"
+      "read x < '" + s.gate + "'; while IFS= read -r l; do case \"$l\" in *turn/steer*) printf '%s\\n' \"$l\" >> '" + s.data + "/got'; printf '%s' '" + out + "';; esac; done"
+    },
+    fn(link : RunnerSocket, mark : String, text : String) -> Unit {
+      let input = warm_input("thr")
+      let state = CodexState::{ ..arh_codex_state(input), next_id: 41 }
+      codex_follow(state, CodexRun::none(), CodexTurn::{ input, options: "", prompt: "", stop: input.stop, service_tier: "" }, "remote")
+      state.waits.names = link.names()
+      codex_mark(state, mark, text)
+      let params = base_codec::json_obj([("threadId", base_codec::json_str("thr")), ("input", base_codec::json_str(text))])
+      debug_assert(codex_send(link_io(w, link).write, state, "turn/steer", params, Answer::Steer(state.turns[input.key], text, false, 1)).is_ok())
+    },
+    fn(sc : Scope, s : Stuck, db : sql_db::Db, owner : TurnOwner, _pid : Int) -> Unit {
+      debug_assert(db.exec("UPDATE sessions SET runtime='codex',runtime_session_id='thr' WHERE key='" + WS_KEY + "'").is_ok())
+      let row = match db.first("SELECT * FROM sessions WHERE key='" + WS_KEY + "'", []) { Ok(Some(r)) => r; _ => panic("session") }
+      let taken = follow_codex_host(w, sc, db, owner, s.runners, s.id, "cc1", [(WS_KEY, "t", row)], base_codec::json_obj([(WS_KEY, base_codec::json_str("remote"))]), Map::new(), Map::new(), Map::new())
+      debug_assert(taken.is_ok(), "taken up")
+    },
+    fn(req : Request) -> Option[Option[String]] { match req { Ended(_, "t", why, _) => Some(why); _ => None } },
+  )
+}
+
+test "written marks others live: a MAR left with a message its station never noted reads it once" (w : World) {
+  let sid = "01M9MM82A0MM7RNDKB8F4FM54C"
+  let cwd = "/test"
+  wol_live(
+    w, "mar", station_drivers::runner_id(station_drivers::RuntimeKind::Mar, WS_KEY),
+    fn(s : Stuck, _text : String) -> String {
+      let status = "\"result\":{\"session_id\":\"" + sid + "\",\"protocol_version\":1,\"config_revision\":1,\"last_event_seq\":0,\"binding\":{\"workspace\":\"" + cwd + "\",\"profile_id\":\"cc1\"},\"active_turn\":{\"host_turn_id\":\"t\"},\"last_consumed_input_id\":\"1\"}}"
+      let over = "{\"session_id\":\"" + sid + "\",\"host_turn_id\":\"t\",\"event\":\"turn_ended\",\"seq\":1,\"outcome\":\"completed\"}"
+      "read x < '" + s.gate + "'; while IFS= read -r l; do case \"$l\" in *'\"method\":\"steer\"'*) printf '%s\\n' \"$l\" >> '" + s.data + "/got';; *'\"method\":\"status\"'*) id=$(printf '%s' \"$l\" | sed 's/^{\"id\":\"\\([^\"]*\\)\".*/\\1/'); printf '{\"id\":\"%s\",%s\\n%s\\n' \"$id\" '" + status + "' '" + over + "';; esac; done"
+    },
+    fn(link : RunnerSocket, mark : String, text : String) -> Unit {
+      debug_assert(wo_mar(link_io(w, link), fn(m : String) -> Unit { link.mark = m }).send_input("steer", text, mark~).is_ok())
+    },
+    fn(sc : Scope, s : Stuck, _db : sql_db::Db, owner : TurnOwner, pid : Int) -> Unit {
+      let input = RunnerInput::{ ..warm_input(sid), key: WS_KEY, turn: "t", sessions: owner.box, data: s.data }
+      let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, input: input.inbox, queue: SteerQueue::{ ..steer_queue("mar"), asking: true } }
+      owner.active.set(WS_KEY, run)
+      let stop = owner.runners_stop
+      let (sock, id) = (s.sock(), s.id)
+      // (as adopt_turn.pion `follow_left_turn` takes one up, but for the launch its account would have)
+      spawn(sc, fn() -> Unit {
+        let result = match runner_linked(w, sock, pid, stop) {
+          Err(why) => Err(why)
+          Ok(l) => match l.open(w) {
+            Err(why) => Err(why)
+            Ok(link) => {
+              let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Mar), cwd: cwd }
+              let turn = WarmTurn::{ mar: None, input, prompt: "", warm_only: false }
+              let done = match warm_agent(w, spec, id, link, turn, stop, host_runtime::CancelToken::new(), true, "", [], true, profile_id="cc1") {
+                Err(why) => Err(why)
+                Ok(agent) => match written_marks_ask(w, link, [input], stop, host_runtime::CancelToken::new()) { Err(why) => Err(why); Ok(inputs) => (agent.turn)(WarmTurn::{ ..turn, input: inputs[0] }, []) }
+              }
+              link.leave(w)
+              done
+            }
+          }
+        }
+        let _ = input.report(Request::FollowedEnded(WS_KEY, "t", true, false, match result { Err(why) => Some(why); Ok(_) => None }, TurnFailKind::Other))
+      })
+    },
+    fn(req : Request) -> Option[Option[String]] { match req { FollowedEnded(_, "t", _, _, why, _) => Some(why); _ => None } },
+  )
+}
+
+// Two messages of the same words, the first read by the time the second is written and the station goes: killed, or
+// handing over (what it wrote is marked for the next one then). Codex says it read the second to the next station alone.
+test "written marks others live: the same words said twice reach Codex once each, the station handing over or killed between them" (w : World) {
+  station_sys::set_world(w)
+  let bin = match rl_runner_bin() { Some(b) => b; None => return }
+  if station_sys::os_name() == "win32" { return }
+  for killed in [true, false] {
+    let (dir, db, before, run, first) = wo_steered("live-twice", "codex")
+    let text = wo_text(first)
+    let s = Stuck::{ bin: bin, data: dir, runners: station_drivers::runners_dir(dir, "/"), id: station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "cc1"), gate: dir + "/gate" }
+    debug_assert(station_sys::mkdir_p(s.runners) && mkfifo(s.gate.as_cstr(), 384) == 0)
+    let says = fn(id : Int) -> String {
+      let echo = wo_codex_echo("go on").split("\"userMessage\",").join("\"userMessage\",\"clientId\":\"station:" + id.to_string() + "\",")
+      "{\"id\":" + id.to_string() + ",\"result\":{}}\n" + echo + "\n"
+    }
+    let link = wl_start_on(w, s, s.id, "n=0; while IFS= read -r l; do case \"$l\" in *turn/steer*) printf '%s\\n' \"$l\" >> '" + s.data + "/got'; n=$((n+1)); if [ $n = 1 ]; then printf '%s' '" + says(41) + "'; else read x < '" + s.gate + "'; printf '%s' '" + says(42) + fake_completed("thr", "remote", "") + "\n'; fi;; esac; done")
+    let pid = link.pid
+    let input = warm_input("thr")
+    let state = CodexState::{ ..arh_codex_state(input), next_id: 41 }
+    codex_follow(state, CodexRun::none(), CodexTurn::{ input, options: "", prompt: "", stop: input.stop, service_tier: "" }, "remote")
+    state.waits.names = link.names()
+    let writes = fn(line : String, seq : Int) -> Unit {
+      codex_mark(state, steer_mark(line), "go on")
+      let params = base_codec::json_obj([("threadId", base_codec::json_str("thr")), ("input", base_codec::json_str("go on"))])
+      debug_assert(codex_send(link_io(w, link).write, state, "turn/steer", params, Answer::Steer(state.turns[input.key], "go on", false, seq)).is_ok())
+    }
+    writes(first, 1)
+    let io = link_io(w, link)
+    let heard = StringBuilder::new()
+    let mut got = ""
+    rs_wait("the first is read", fn() -> Bool {
+      if (io.read)() is Ok(Out(bytes)) {
+        heard.write_string(bytes.to_string())
+        (io.consumed)(bytes.length().to_int64())
+      }
+      heard.to_string().contains("station:41\"") && heard.to_string().ends_with("\n")
+    })
+    for line in heard.to_string().trim().split("\n") { wo_codex_says(state, line) }
+    got = wo_receipts(input)
+    debug_assert(got == "1 wrote, 1 echo", got)
+    debug_assert(batch_receipt(db, before, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L).is_ok() && batch_receipt(db, before, WS_KEY, "t", 1, BatchReceipt::Echo, 2100L).is_ok())
+    dreg_insert_incoming(db, WS_KEY, false, 101, "unread words", 2110L)
+    debug_assert(pt_deliver(db, before, WS_KEY, [], [], 2120L).is_ok())
+    let second = wm_taken(run)
+    debug_assert(wo_text(second).contains("unread words"), text)
+    writes(second, 2)
+    if !killed { debug_assert(batch_receipt(db, before, WS_KEY, "t", 2, BatchReceipt::Wrote, 2130L).is_ok() && commit_read_steers(db, before, WS_KEY, run, 2130L, read=false).is_ok()) }
+    link.leave(w)
+    rs_wait("its socket is let go", fn() -> Bool { host_upkeep::runner_connected(pid) == Some(false) })
+    let owner = wt_test_owner(dir)
+    let mut wrong = ""
+    scope(w, fn(sc : Scope) -> Unit {
+      debug_assert(db.exec("UPDATE sessions SET runtime='codex',runtime_session_id='thr' WHERE key='" + WS_KEY + "'").is_ok())
+      let row = match db.first("SELECT * FROM sessions WHERE key='" + WS_KEY + "'", []) { Ok(Some(r)) => r; _ => panic("session") }
+      debug_assert(follow_codex_host(w, sc, db, owner, s.runners, s.id, "cc1", [(WS_KEY, "t", row)], base_codec::json_obj([(WS_KEY, base_codec::json_str("remote"))]), Map::new(), Map::new(), Map::new()).is_ok(), "taken up")
+      wrong = wol_actor(w, s, db, owner, fn(req : Request) -> Option[Option[String]] { match req { Ended(_, "t", why, _) => Some(why); _ => None } })
+      host_runtime::cancel(owner.runners_stop)
+      owner.box.stop()
+    })
+    let stamps : Array[String] = []
+    match db.all("SELECT delivered_at FROM deliveries WHERE session=?1 AND n>=100 ORDER BY n", [base_codec::json_str(WS_KEY)]) { Ok(rows) => { for r in rows { stamps.push(int_column(r, "delivered_at").to_string()) } }; Err(e) => panic(e.message) }
+    let wrote = wl_got(s)
+    rs_wait("ended", fn() -> Bool { s.end_hard().is_ok() })
+    db.close()
+    s.end()
+    // (`wol_actor` looks at the first of the two)
+    debug_assert(wrong == "read, and not delivered" && stamps.join(", ") == (if killed { "2100, 2400" } else { "2100, 2130" }), "killed " + killed.to_string() + ": " + wrong + "; delivered " + stamps.join(", "))
+    debug_assert(wrote.split("turn/steer").length() == 3, "written twice over: " + wrote)
+  }
+}

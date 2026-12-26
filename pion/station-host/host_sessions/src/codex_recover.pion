@@ -133,6 +133,7 @@ fn codex_given(state : CodexState, turn : ThreadTurn) -> Unit {
     match state.pending[id] {
       Started(t) if t.request.input.turn == input.turn => {
         let _ = state.pending.remove(id)
+        (state.waits.names.read)(input.turn,id.to_string())
         let _ = input.report(Request::Written(input.key,input.turn))
         return
       }

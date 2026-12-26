@@ -565,7 +565,9 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     _ => ()
   }
   if kind is Vibe { restore_vibe_queue(adopted_run, said_json) }
-  adopted_run.queue.asking = adopted_run.queue.exact && !compact
+  // (a Vibe handed over told what it has unread itself)
+  let asks = adopted_run.queue.enabled && !compact && !(kind is Vibe && said_json is Obj(_))
+  adopted_run.queue.asking = asks
   match written_steers_taken_up(db, key, adopted_run, steer) { Ok(_) => (); Err(err) => io_eprintln(w, "handover: messages not read not taken up: " + err.message) }
   owner.active_put(key, adopted_run)
   if !compact { ledger_mark_adopted(owner, key, adopted_run.turn) }
@@ -597,12 +599,12 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
       Some(spec) => {
         warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true, profile_id=profile)
       }
-      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID"), profile_id=profile, runner=id, snap=said, expires~, marks=fn(m : String) -> Unit { link.mark = m }))
+      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID"), profile_id=profile, runner=id, snap=said, expires~, names=link.names()))
     }
     match agent { Ok(a) => tell_background(a, input, turn); Err(_) => () }
     let fail_kind : Array[TurnFailKind] = [TurnFailKind::Other]
-    let asked = if kind is Claude && !compact { written_marks_ask(w, link, input, stop, leave) } else { Ok(()) }
-    let result = match (agent, asked) { (Ok(a), Ok(_)) => (a.turn)(followed, fail_kind); (Err(why), _) => Err(why); (_, Err(why)) => Err(why) }
+    let asked = if asks { written_marks_ask(w, link, [input], stop, leave) } else { Ok([input]) }
+    let result = match (agent, asked) { (Ok(a), Ok(inputs)) => (a.turn)(WarmTurn::{ ..followed, input: inputs[0] }, fail_kind); (Err(why), _) => Err(why); (_, Err(why)) => Err(why) }
     input.inbox.stop()
     let kept = followed_let_go(leave, stop, result.is_ok() && !lost, link.broke.is_some()) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
     match agent { Ok(a) => { let snap = (a.close)(kept); if kept { let _ = told.send(snap) } }; Err(_) => () }

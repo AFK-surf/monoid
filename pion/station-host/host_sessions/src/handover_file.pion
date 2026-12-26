@@ -1136,7 +1136,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         Err(err) => log_err(err.message)
         _ => ()
       }
-      Some(WrittenMarks(key, turn, marks, noted)) => { let _ = written_marks_told(db, owner, key, turn, marks, log_err); let _ = noted.send(true) }
+      Some(WrittenMarks(key, turn, marks, noted)) => { let _ = written_marks_told(db, owner, key, turn, marks, wall_now(), log_err, noted=Some(noted)); noted.close() }
       Some(Written(key, turn)) => match owner.active.get(key) {
         Some(r) if r.turn == turn => {
           if r.direct_in_flight() {
@@ -1215,7 +1215,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
               // A surviving runner keeps its stdin. A next host from before cannot recover
               // reads for these writes. Never include the queued, unwritten input.
               if run.queue.written.length() > 0 {
-                match commit_written_prefix(db, owner, key, run, run.queue.seq, wall_now(), read=false) {
+                match commit_read_steers(db, owner, key, run, wall_now(), read=false) {
                   Err(err) => log_err(err.message)
                   _ => ()
                 }

@@ -51,10 +51,12 @@ struct AcpWarmMeta {
   // FIFO queue of already-`Written` Vibe steer batches awaiting `_monoid/steered` (`(deliveryId, read)`).
   vibe_sequences : Map[String, Int]
   mut vibe_pending_reads : Array[(String, Bool)]
+  // Names the next line written to a Vibe's runner (written_marks.pion).
+  mut vibe_names : RunnerNames
 }
 
 fn AcpWarmMeta::empty() -> AcpWarmMeta {
-  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), grok_work: GrokWork::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "", vibe_share: None, vibe_ws: "", vibe_renew_replies: None, vibe_renew_inflight: false, vibe_renew_retry_at: 0L, vibe_login_over: false, vibe_in_flight: None, vibe_sequences: Map::new(), vibe_pending_reads: [] }
+  AcpWarmMeta::{ families: [], current_model: "", current_effort: "", devin_usage: None, grok_windows: Map::new(), grok_work: GrokWork::new(), aborting: false, asked_stop_wall_ms: 0L, silent_since_wall_ms: None, config_options: base_codec::json_null(), fx_context: [0, 0], generic_instructions_due: true, generic_instructions_hash: "", generic_agent_version: "", vibe_share: None, vibe_ws: "", vibe_renew_replies: None, vibe_renew_inflight: false, vibe_renew_retry_at: 0L, vibe_login_over: false, vibe_in_flight: None, vibe_sequences: Map::new(), vibe_pending_reads: [], vibe_names: RunnerNames::none() }
 }
 
 fn devin_logical_model(raw : String) -> String {

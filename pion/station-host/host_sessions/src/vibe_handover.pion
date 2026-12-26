@@ -248,7 +248,7 @@ fn restore_vibe_queue(run : Running, agent : base_codec::Json) -> Unit {
     (Arr(ids), Arr(refs)) if refs.length() > 0 && ids.length() == refs.length() => {
       for ref in refs {
         run.queue.seq += 1
-        run.queue.written.push(WrittenInput::{ seq: run.queue.seq, pending: vibe_pending_from_fields(ref, run.turn), text: "" })
+        run.queue.written.push(WrittenInput::{ seq: run.queue.seq, notices_after: run.queue.notices_given(), pending: vibe_pending_from_fields(ref, run.turn), text: "" })
       }
       if run.pending.is_some() { run.queue.seq += 1 }
       run.refresh_unread()

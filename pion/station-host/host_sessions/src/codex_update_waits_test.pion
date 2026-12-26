@@ -80,7 +80,7 @@ test "codex too old: a message given to the turn and not read is held when the u
   let batches = match deliver_pending_prepare(db, rig.owner, noop) { Ok(bs) => bs; Err(e) => panic(e) }
   debug_assert(batches.length() == 1, "one message waits")
   let b = batches[0]
-  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest() }, text: "" })
+  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest() }, text: "" })
   rig.owner.active.set("s", run)
   rig.end("t", 100L)
   rig.answer(rig.asked(), "{\"why\":\"npm ERR! ENOSPC\"}", 200L)

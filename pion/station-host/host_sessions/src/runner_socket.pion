@@ -38,6 +38,10 @@ struct RunnerSocket {
   mut mark : String
   mut told : Bool
   mut marks : String
+  // The names of the writes not known to be read, and of those read since the last ack, told with the next
+  // (`RunnerNames`).
+  written : Array[String]
+  mut read : Array[String]
   // How its connection last failed (None: it did not, or a line has gone since).
   mut broke : Option[RunnerBreak]
 }
@@ -76,14 +80,25 @@ fn RunnerSocket::at(self : RunnerSocket) -> Int64 {
 fn RunnerSocket::consumed(self : RunnerSocket, n : Int64) -> Unit {
   if n <= 0L || self.out_from < 0L { return }
   self.taken = self.taken + n
-  let _ = self.send(runner_ack(self.out_from, self.taken, self.err, keep=self.keep))
+  let _ = self.send(runner_ack(self.out_from, self.taken, self.err, keep=self.keep, read=self.read))
+  self.read = []
 }
 
 // The acknowledgement of what came: stdout where its whole lines taken in stand (none handed on yet: 0, which the runner
-// keeps the greater of, native/runner `ack`), stderr all that came, and where what a crash reads again begins (`keep`).
-fn runner_ack(out_from : Int64, taken : Int64, err : Int64, keep~ : Int64 = -1L) -> String {
+// keeps the greater of, native/runner `ack`), stderr all that came, where what a crash reads again begins (`keep`), and
+// the writes that what is acknowledged says were read (`read`): one line, so a station that ends leaves both or neither.
+fn runner_ack(out_from : Int64, taken : Int64, err : Int64, keep~ : Int64 = -1L, read~ : Array[String] = []) -> String {
   let ack = RunnerAck::{op:"ack",out:if out_from < 0L { 0L } else { out_from+taken },err:err}.to_json_value()
-  match ack { Obj(fields) if keep >= 0L => { base_codec::json_obj_set(fields,"keep",base_codec::json_int64(keep)); base_codec::json_stringify(base_codec::json_obj(fields))+"\n" }; _ => base_codec::json_stringify(ack)+"\n" }
+  let names : Array[base_codec::Json] = []
+  for m in read { names.push(base_codec::json_str(m)) }
+  match ack {
+    Obj(fields) => {
+      if keep >= 0L { base_codec::json_obj_set(fields,"keep",base_codec::json_int64(keep)) }
+      if names.length() > 0 { base_codec::json_obj_set(fields,"read",base_codec::json_arr(names)) }
+    }
+    _ => ()
+  }
+  base_codec::json_stringify(ack)+"\n"
 }
 
 // What a write that failed says where its line may have arrived all the same (`RunnerBreak.unsent` is false): the one
@@ -133,7 +148,7 @@ struct RunnerLinked {
 fn RunnerLinked::open(self : RunnerLinked, w : World) -> Result[RunnerSocket,String] {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,self.stop)
   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,self.fd); if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }; return Err(e) } }
-  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",broke:None}
+  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",written:[],read:[],broke:None}
   if !reactor.add(w,self.fd,1,net::EV_READ) { let _ = link.close(w); return Err(RUNNER_NOT_ATTACHED) }
   Ok(link)
 }
@@ -232,7 +247,7 @@ fn RunnerSocket::frame(self : RunnerSocket, w : World, raw : Bytes) -> Result[Un
       Ok(j) => {
         match prop(j,"out") { Num(n,_) if n >= 0.0 && self.out_from < 0L => self.out_from = n.to_int64(); _ => () }
         match prop(j,"keep") { Num(n,_) if n >= 0.0 => self.kept = n.to_int64(); _ => () }
-        match prop(j,"marks") { Arr(said) if said.length() > 0 => self.marks = base_codec::json_stringify(prop(j,"marks")); _ => () }
+        self.marks_said(prop(j,"marks"),prop(j,"read"))
       }
       Err(_) => ()
     }

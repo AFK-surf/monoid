@@ -548,7 +548,8 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
 // What was handed to session `key` taken as delivered in one transaction; what it has yet to take after it, counted in
 // that transaction, where messages or letters were taken (store.ts `markDelivered`), else none.
 // The job runs whose notices were handed in are bound to the turn `turn` took them (settled as it ends: job_runs).
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false) -> Result[Option[Int64],sql_db::SqlError] {
+// `after`: the notices through that one were not handed in with it.
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L) -> Result[Option[Int64],sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
   let left = if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
@@ -568,8 +569,8 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     if pending.deliveries.length() > 0 { Ok(Some(station_store::count_pending_in_tx(t, key)?)) } else { Ok(None) }
   })? } else { None }
   // (the job runs they woke bound to the turn first, then let go of: a bind that fails leaves them waiting)
-  job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db),notices.runs_through(key,pending.notices_upto),turn,at)?
-  notices.ack(key,pending.notices_upto)
+  job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db),notices.runs_through(key,pending.notices_upto,after~),turn,at)?
+  notices.ack(key,pending.notices_upto,after~)
   Ok(left)
 }
 
@@ -1116,7 +1117,7 @@ fn deliver_pending_with(
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
-        if r.send_batch(prompt, now_ms, mark=if r.queue.exact { written_mark(r.turn, Some(pending)) } else { "" }) {
+        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending)) } else { "" }) {
           owner.failover.spans.sends.given(key, r.turn, rt, batch.deliveries, true)
           r.clear_steer_written()
           r.pending = Some(pending)
