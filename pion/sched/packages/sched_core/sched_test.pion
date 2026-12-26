@@ -1209,3 +1209,20 @@ test "accountResilience.maxCallsPerHour has no default and requires a positive i
     sched_must(code == "E_NUMBER" || code == "E_TYPE", bad + ": " + form::json_stringify(checked))
   }
 }
+
+test "defaultScheduler rules without tiers preserve builtin fallback tiers" {
+  let inherited = validate_policy_json(parse("{\"version\":1,\"defaultScheduler\":\"example.router\",\"rules\":[{\"id\":\"entry\"}]}"))
+  sched_must(jbool(inherited, "ok", false) && path_str(inherited, "policy.rules.0.tiers") == "[]", form::json_stringify(inherited))
+  let rechecked = validate_policy_json(jfield(inherited, "policy"))
+  sched_must(form::json_stringify(jfield(inherited, "policy")) == form::json_stringify(jfield(rechecked, "policy")), form::json_stringify(rechecked))
+  let overridden = validate_policy_json(parse("{\"version\":1,\"defaultScheduler\":\"example.router\",\"rules\":[{\"id\":\"entry\",\"scheduler\":\"default\"}]}"))
+  sched_must(jbool(overridden, "ok", false) && path_str(overridden, "policy.rules.0.tiers.0.name") == "default", form::json_stringify(overridden))
+  let sleeping = parse("{\"policy\":{\"version\":1,\"defaultScheduler\":\"example.router\",\"rules\":[{\"id\":\"entry\",\"stationOnly\":true}]},\"world\":{\"targets\":[{\"id\":\"s\",\"wakeState\":\"sleeping\"}]},\"request\":{\"kind\":\"chat_placement\"}}")
+  for verdict in [DecideVerdict::Pass, DecideVerdict::MissingPlugin, DecideVerdict::Fault("trap", "test")] {
+    let out = decide_json_with_hooks(sleeping, plugin_hooks_v2(None, None, Some(fn(_) { verdict })))
+    sched_must(path_str(out, "trace.matchedRuleId") == "entry" && path_str(out, "decision.action") == "wakeup" && path_str(out, "decision.selected.targetId") == "s" && path_str(out, "decision.selected.tier") == "default-wake", form::json_stringify(out))
+  }
+  let explicit_tiers = parse("{\"policy\":{\"version\":1,\"defaultScheduler\":\"example.router\",\"rules\":[{\"id\":\"entry\",\"stationOnly\":true,\"tiers\":[{\"name\":\"awake-only\"}]}]},\"world\":{\"targets\":[{\"id\":\"s\",\"wakeState\":\"sleeping\"}]},\"request\":{\"kind\":\"chat_placement\"}}")
+  let no_wake = decide_json_with_hooks(explicit_tiers, plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Pass })))
+  sched_must(path_str(no_wake, "trace.matchedRuleId") == "entry" && path_str(no_wake, "decision.action") == "reject", form::json_stringify(no_wake))
+}

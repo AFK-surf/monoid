@@ -405,7 +405,7 @@ fn Checker::scorers(self : Checker, v : form::Json, path : String) -> form::Json
   form::Json::Arr(out)
 }
 
-fn Checker::rule(self : Checker, v : form::Json, path : String, ids : Array[String], pools : Array[String]) -> form::Json {
+fn Checker::rule(self : Checker, v : form::Json, path : String, ids : Array[String], pools : Array[String], default_scheduler : String) -> form::Json {
   let _ = self.object(v, path, "rule", rule_keys)
   let id = self.str_field(v, path, "id", "")
   if id == "" {
@@ -432,7 +432,8 @@ fn Checker::rule(self : Checker, v : form::Json, path : String, ids : Array[Stri
   if scheduler != "" && scheduler != "default" && !scheduler_id(scheduler) {
     self.err(at(path, "scheduler"), "E_PLUGIN_ID", "scheduler names a plugin or default")
   }
-  if (scheduler == "" || scheduler == "default") && tiers.length() == 0 {
+  let uses_builtin = scheduler == "default" || (scheduler == "" && default_scheduler == "")
+  if uses_builtin && tiers.length() == 0 {
     tiers.push(self.tier(form::Json::Obj([("name", form::Json::Str("default"))]), idx(at(path, "tiers"), 0), 0, pools))
   }
   let so = match jget(v, "spilloverOn") {
@@ -816,12 +817,16 @@ pub fn validate_policy_json(policy : form::Json) -> form::Json {
     c.err("mode", "E_MODE", "mode is enforce, shadow or off")
   }
   let (pools, names) = c.pools(jfield(policy, "pools"))
+  let default_scheduler = match jget(policy, "defaultScheduler") {
+    Some(form::Json::Str(s)) => s
+    _ => ""
+  }
   let rs = c.list(jfield(policy, "rules"), "rules")
   let rules : Array[form::Json] = []
   let ids : Array[String] = []
   let mut i = 0
   while i < rs.length() {
-    rules.push(c.rule(rs[i], idx("rules", i), ids, names))
+    rules.push(c.rule(rs[i], idx("rules", i), ids, names, default_scheduler))
     i = i + 1
   }
   let fields : Array[(String, form::Json)] = [
