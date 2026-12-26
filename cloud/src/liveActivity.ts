@@ -14,12 +14,17 @@ interface AgentState {
   phase: Phase;
   at: number;
 }
+interface PhoneSnapshot {
+  phase: Phase;
+  since: number;
+  agents?: Record<string, Phase>;
+}
 interface Selection extends LiveRow {
   tag: string;
   agents?: Record<string, AgentState>;
   at: number;
-  /** True while this row's current phase came from a Station push rather than a newer phone registration. */
-  pushed?: boolean;
+  /** The last snapshot this phone itself registered for this row, kept apart from Station merges. */
+  phone?: PhoneSnapshot;
 }
 export interface LiveRegistration {
   group: string;
@@ -121,6 +126,80 @@ export function dropActivity(db: DirectoryDb, token: string): void {
   write(db, saved.sub as string, saved.sid as string, { ...state, rows: [] });
 }
 
+const AGENT_PRIORITY = ["approval", "reply", "attention", "running", "failed", "unavailable"] as const;
+
+function phoneSnapshot(row: Selection): PhoneSnapshot {
+  if (!row.agents) return { phase: row.phase, since: row.since };
+  const agents: Record<string, Phase> = {};
+  for (const [tag, agent] of Object.entries(row.agents)) agents[tag] = agent.phase;
+  return { phase: row.phase, since: row.since, agents };
+}
+
+function samePhoneSnapshot(a: PhoneSnapshot, b: PhoneSnapshot): boolean {
+  if (a.phase !== b.phase || a.since !== b.since) return false;
+  if (!a.agents || !b.agents) return a.agents === b.agents;
+  const keys = Object.keys(a.agents);
+  return keys.length === Object.keys(b.agents).length && keys.every((tag) => a.agents![tag] === b.agents![tag]);
+}
+
+function combinedPhase(agents: Record<string, AgentState>): Phase {
+  const active = Object.values(agents).map((agent) => agent.phase);
+  for (const phase of AGENT_PRIORITY) {
+    if (active.includes(phase)) return phase;
+  }
+  return "done";
+}
+
+function mergeRow(row: Selection, previous: Selection, old: Snapshot, reg: LiveRegistration): void {
+  const incoming = phoneSnapshot(row);
+  const lastPhone = previous.phone;
+  if (previous.at > reg.revision || (lastPhone !== undefined && samePhoneSnapshot(incoming, lastPhone))) {
+    Object.assign(row, previous);
+    row.phone = incoming;
+    return;
+  }
+  if (!lastPhone) {
+    if (row.since > 0 && row.since < previous.since && previous.at > old.revision) {
+      Object.assign(row, previous);
+    } else if (previous.phase === row.phase) {
+      row.at = previous.at;
+      const rotation = old.token !== reg.token && row.since === previous.since;
+      for (const [tag, agent] of Object.entries(row.agents ?? {})) {
+        const oldAgent = previous.agents?.[tag];
+        if (oldAgent && (rotation || oldAgent.phase === agent.phase)) Object.assign(agent, oldAgent);
+      }
+    }
+    row.phone = incoming;
+    return;
+  }
+  if (row.agents && previous.agents) {
+    for (const [tag, agent] of Object.entries(row.agents)) {
+      const oldAgent = previous.agents[tag];
+      if (!oldAgent) continue;
+      if (oldAgent.at > reg.revision || agent.phase === lastPhone.agents?.[tag] || oldAgent.phase === agent.phase) {
+        Object.assign(agent, oldAgent);
+      }
+    }
+    const mergedPhase = combinedPhase(row.agents);
+    row.phase = mergedPhase;
+    if (mergedPhase === previous.phase) {
+      row.at = previous.at;
+      if (incoming.phase !== mergedPhase) row.since = previous.since;
+    } else if (incoming.phase !== mergedPhase) {
+      row.since = reg.revision;
+    }
+    row.phone = incoming;
+    return;
+  }
+  const unsyncedStation = previous.phase !== lastPhone.phase || previous.since !== lastPhone.since;
+  if (row.since > 0 && row.since < previous.since && unsyncedStation) {
+    Object.assign(row, previous);
+  } else if (previous.phase === row.phase) {
+    row.at = previous.at;
+  }
+  row.phone = incoming;
+}
+
 export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: LiveRegistration): boolean {
   const [saved] = db.rows("SELECT snapshot FROM activity_push WHERE sub = ? AND sid = ?", sub, sid);
   const old: Snapshot | undefined = saved && JSON.parse(saved.snapshot as string);
@@ -131,30 +210,24 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
   const same = old?.group === reg.group;
   if (same) {
     if (old.workspace !== reg.workspace || old.app !== reg.app) return false;
-    // A token rotation must not overwrite a newer transition from the Station.
+    // A token rotation or sibling row change must not overwrite a newer transition from the Station.
     reg.expires = Math.min(old.expires, reg.expires);
     reg.rows = reg.rows.filter((row) => {
       const previous = old.rows.find((r) => r.id === row.id && r.number === row.number);
-      if (!previous) return row.number > old.highWater;
-      if (previous.tag !== row.tag) return true; // a local key moved to a new Station
-      const rotated = old.token !== reg.token;
-      const fromStation = (rotated && previous.pushed === true) || previous.at > old.revision;
-      const olderSince = row.since > 0 && row.since < previous.since;
-      if (previous.at > reg.revision || (olderSince && fromStation && (rotated || previous.phase !== row.phase))) {
-        Object.assign(row, previous);
-        if (olderSince && fromStation) row.pushed = true;
-      } else if (previous.phase === row.phase) {
-        row.at = previous.at;
-        // A token can rotate without a new reading. Some agents may have finished
-        // without changing the row, so the phone never saw their completion.
-        const rotation = rotated && row.since === previous.since;
-        for (const [tag, agent] of Object.entries(row.agents ?? {})) {
-          const oldAgent = previous.agents?.[tag];
-          if (oldAgent && (rotation || oldAgent.phase === agent.phase)) Object.assign(agent, oldAgent);
-        }
+      if (!previous) {
+        if (row.number <= old.highWater) return false;
+        row.phone = phoneSnapshot(row);
+        return true;
       }
+      if (previous.tag !== row.tag) {
+        row.phone = phoneSnapshot(row); // a local key moved to a new Station
+        return true;
+      }
+      mergeRow(row, previous, old, reg);
       return true;
     });
+  } else {
+    for (const row of reg.rows) row.phone = phoneSnapshot(row);
   }
   const highWater = Math.max(same ? old.highWater : 0, ...reg.rows.map((r) => r.number));
   write(db, sub, sid, { ...reg, highWater, timestamp: same ? old.timestamp : 0 });
@@ -166,11 +239,7 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
 function aggregate(row: Selection, change: LiveChange): Phase {
   if (!row.agents) return change.phase;
   row.agents[change.tag] = { phase: change.phase, at: change.at };
-  const active = Object.values(row.agents).map((agent) => agent.phase);
-  for (const phase of ["approval", "reply", "attention", "running", "failed", "unavailable"] as const) {
-    if (active.includes(phase)) return phase;
-  }
-  return "done";
+  return combinedPhase(row.agents);
 }
 
 // Apply one signed batch synchronously in the directory object. Concurrent Stations therefore
@@ -215,7 +284,6 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
       if (phase !== "running" || row.phase !== "unavailable") urgent = true;
       row.phase = phase;
       row.since = change.at;
-      row.pushed = true;
       changed = true;
     }
     if (!changed) {

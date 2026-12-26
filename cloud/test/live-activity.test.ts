@@ -7,6 +7,12 @@ import { type Harness, notice, notifyWhole, pushServices, register, type Station
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
+interface SavedPhoneSnapshot {
+  phase: string;
+  since: number;
+  agents?: Record<string, string>;
+}
+
 interface SavedRow {
   id: string;
   number: number;
@@ -14,7 +20,7 @@ interface SavedRow {
   since: number;
   tag: string;
   at: number;
-  pushed?: boolean;
+  phone?: SavedPhoneSnapshot;
   agents?: Record<string, { phase: string; at: number }>;
 }
 
@@ -73,14 +79,14 @@ test("Live Activity: repeated token rotations keep a Station-pushed phase so lat
     assert.equal(afterRotations.token, t2);
     assert.equal(afterRotations.rows[0]?.phase, "approval");
     assert.equal(afterRotations.rows[0]?.at, now + 5);
-    assert.equal(afterRotations.rows[0]?.pushed, true);
+    assert.deepEqual(afterRotations.rows[0]?.phone, { phase: "running", since: now });
 
     // A Station event timestamped between the two rotations must still apply (row.at was not bumped to now + 20).
     await sendNotify(h, station, { notices: [notice(to, { session, kind: "block", requestKind: "reply", at: now + 15 })] });
     assert.equal(services.got.length, 2, "Station event at now + 15 must not be dropped after two rotations");
     assert.ok(services.got[1]!.url.endsWith(t2));
     const replyBody = new TextDecoder().decode(services.got[1]!.body);
-    assert.doesNotMatch(replyBody, /"pushed"/, "internal pushed flag must never reach APNs");
+    assert.doesNotMatch(replyBody, /"phone"/, "internal phone snapshot must never reach APNs");
     assert.equal(JSON.parse(replyBody).aps["content-state"].rows[0].phase, "reply");
 
     // Rotate twice more without the app seeing the reply push, then answer on desktop.
@@ -142,7 +148,11 @@ test("Live Activity: repeated token rotations keep multi-agent completion beside
     await put(t2, now + 20);
     const afterRotations = await savedSnapshot(h);
     assert.equal(afterRotations.rows[0]?.phase, "approval");
-    assert.equal(afterRotations.rows[0]?.pushed, true);
+    assert.deepEqual(afterRotations.rows[0]?.phone, {
+      phase: "running",
+      since: now,
+      agents: { [tag("first")]: "running", [tag("second")]: "running" },
+    });
     assert.equal(afterRotations.rows[0]?.agents?.[tag("first")]?.phase, "done");
     assert.equal(afterRotations.rows[0]?.agents?.[tag("second")]?.phase, "approval");
 
@@ -191,14 +201,14 @@ test("Live Activity: a newer phone reading still takes effect after a Station pu
     const to = ["alice@example.test"];
     const t0 = "c0".repeat(32), t1 = "c1".repeat(32), t2 = "c2".repeat(32);
 
-    // Simulate a legacy persisted snapshot from before `pushed` existed: previous.at > old.revision without `pushed`.
+    // Simulate a legacy persisted snapshot from before `phone` existed: previous.at > old.revision without `phone`.
     await put(t0, now, "running", now);
     await sendNotify(h, station, { notices: [notice(to, { session, kind: "approve", at: now + 5 })] });
     assert.equal(services.got.length, 1);
     const dir = await h.object("DIRECTORY", "primary");
     const [stored] = await dir.sqlRows("SELECT sub, sid, snapshot FROM activity_push");
     const legacy = JSON.parse(stored.snapshot as string);
-    delete legacy.rows[0].pushed;
+    delete legacy.rows[0].phone;
     await dir.sqlRun("UPDATE activity_push SET snapshot = ? WHERE sub = ? AND sid = ?", JSON.stringify(legacy), stored.sub, stored.sid);
 
     // Two rotations on the legacy snapshot must still protect the Station-pushed approval.
@@ -206,7 +216,7 @@ test("Live Activity: a newer phone reading still takes effect after a Station pu
     await put(t2, now + 20, "running", now);
     const afterLegacyRotations = await savedSnapshot(h);
     assert.equal(afterLegacyRotations.rows[0]?.phase, "approval");
-    assert.equal(afterLegacyRotations.rows[0]?.pushed, true);
+    assert.deepEqual(afterLegacyRotations.rows[0]?.phone, { phase: "running", since: now });
     await sendNotify(h, station, { notices: [], dismiss: [{ to, session, at: now + 22, resumed: true }] });
     assert.equal(services.got.length, 2, "legacy snapshot must keep approval across two rotations so resume pushes to t2");
     assert.ok(services.got[1]!.url.endsWith(t2));
@@ -218,7 +228,7 @@ test("Live Activity: a newer phone reading still takes effect after a Station pu
     const afterNewerPhone = await savedSnapshot(h);
     assert.equal(afterNewerPhone.rows[0]?.phase, "running");
     assert.equal(afterNewerPhone.rows[0]?.since, now + 30);
-    assert.equal(afterNewerPhone.rows[0]?.pushed, undefined);
+    assert.deepEqual(afterNewerPhone.rows[0]?.phone, { phase: "running", since: now + 30 });
     await sendNotify(h, station, { notices: [], dismiss: [{ to, session, at: now + 32, resumed: true }] });
     assert.equal(services.got.length, 3, "phone already reported running at now + 30, so no redundant push");
     assert.equal((await savedSnapshot(h)).rows[0]?.at, now + 32);
@@ -227,7 +237,7 @@ test("Live Activity: a newer phone reading still takes effect after a Station pu
     await sendNotify(h, station, { notices: [notice(to, { session, kind: "approve", at: now + 35 })] });
     assert.equal(services.got.length, 4);
     await put(t2, now + 40, "approval", now + 35);
-    assert.equal((await savedSnapshot(h)).rows[0]?.pushed, undefined);
+    assert.deepEqual((await savedSnapshot(h)).rows[0]?.phone, { phase: "approval", since: now + 35 });
     await put(t2, now + 45, "running", now + 1);
     const afterPhoneTransition = await savedSnapshot(h);
     assert.equal(afterPhoneTransition.rows[0]?.phase, "running");
@@ -282,13 +292,21 @@ test("Live Activity: same-token multi-agent update after a Station resume merges
     const afterBDone = await savedSnapshot(h);
     assert.equal(afterBDone.rows[0]?.phase, "running");
     assert.equal(afterBDone.rows[0]?.since, now + 5);
-    assert.equal(afterBDone.rows[0]?.pushed, true);
+    assert.deepEqual(afterBDone.rows[0]?.phone, {
+      phase: "running",
+      since: now - 100,
+      agents: { [tag("agentA")]: "running", [tag("agentB")]: "running" },
+    });
     assert.equal(afterBDone.rows[0]?.agents?.[tag("agentB")]?.phase, "done");
 
     // Phone reports agentB done on the same token while agentA still holds the earliest `since`.
     await put(now + 10, { [tag("agentA")]: "running", [tag("agentB")]: "done" });
     const afterPhoneDone = await savedSnapshot(h);
-    assert.equal(afterPhoneDone.rows[0]?.pushed, undefined);
+    assert.deepEqual(afterPhoneDone.rows[0]?.phone, {
+      phase: "running",
+      since: now - 100,
+      agents: { [tag("agentA")]: "running", [tag("agentB")]: "done" },
+    });
     assert.equal(afterPhoneDone.rows[0]?.since, now - 100);
     assert.equal(afterPhoneDone.rows[0]?.agents?.[tag("agentB")]?.phase, "done");
 
@@ -320,7 +338,7 @@ test("Live Activity: same-token multi-agent update after a Station resume merges
   }
 });
 
-test("Live Activity: same-token direct restart merges agentB while token rotation still preserves agentB completion", async () => {
+test("Live Activity: same-token replay after removing another chat keeps completed agent done so the last agent ends the group", async () => {
   const { privateKey } = await generateKeyPair("ES256", { extractable: true });
   const services = pushServices();
   const h = await harness({
@@ -331,49 +349,75 @@ test("Live Activity: same-token direct restart merges agentB while token rotatio
     const { id, station, aliceTokens } = await workspace(h);
     const now = h.now() * 1000;
     const tag = (agent: string) => sha256(`${id}/${station.id}/${agent}`);
-    const to = ["alice@example.test"];
-
-    // Part 1: same-token update directly reports restarted agentB without an intermediate "done" registration.
-    const rowId1 = crypto.randomUUID();
-    const group1 = crypto.randomUUID();
-    const t0 = "e0".repeat(32);
-    const put1 = async (revision: number, agents: Record<string, string>) => {
+    const row1 = {
+      id: crypto.randomUUID(),
+      number: 1,
+      phase: "running",
+      since: now - 100,
+      tag: tag("agentA"),
+      agents: { [tag("agentA")]: "running", [tag("agentB")]: "running" },
+    };
+    const rowD = {
+      id: crypto.randomUUID(),
+      number: 2,
+      phase: "running",
+      since: now - 50,
+      tag: tag("chatD"),
+    };
+    const group = crypto.randomUUID();
+    const token = "e0".repeat(32);
+    const put = async (revision: number, rows: unknown[]) => {
       const response = await register(h, aliceTokens, "POST", {
         kind: "liveactivity",
         workspace: id,
         revision,
-        registration: {
-          app: "fail.still.iphone",
-          token: t0,
-          group: group1,
-          expires: now + 600_000,
-          rows: [{ id: rowId1, number: 1, phase: "running", since: now - 100, tag: tag("a1"), agents }],
-        },
+        registration: { app: "fail.still.iphone", token, group, expires: now + 600_000, rows },
       });
       assert.equal(response.status, 204);
     };
-    await put1(now, { [tag("a1")]: "running", [tag("b1")]: "running" });
-    await sendNotify(h, station, { notices: [notice(to, { session: "b1", kind: "approve", at: now + 2 })] });
-    await sendNotify(h, station, { notices: [], dismiss: [{ to, session: "b1", at: now + 5, resumed: true }] });
-    await sendNotify(h, station, { notices: [notice(to, { session: "b1", kind: "done", at: now + 6 })] });
+    const to = ["alice@example.test"];
+
+    await put(now, [row1, rowD]);
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentB", kind: "approve", at: now + 2 })] });
+    await sendNotify(h, station, { notices: [], dismiss: [{ to, session: "agentB", at: now + 5, resumed: true }] });
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentB", kind: "done", at: now + 6 })] });
     assert.equal(services.got.length, 2);
 
-    await put1(now + 20, { [tag("a1")]: "running", [tag("b1")]: "running" });
-    const afterDirectRestart = await savedSnapshot(h);
-    assert.equal(afterDirectRestart.rows[0]?.agents?.[tag("b1")]?.phase, "running");
-    assert.equal(afterDirectRestart.rows[0]?.agents?.[tag("b1")]?.at, now + 20);
-    await sendNotify(h, station, { notices: [notice(to, { session: "a1", kind: "done", at: now + 30 })] });
-    assert.equal(services.got.length, 2, "direct same-token restart must keep Live Activity active when a1 finishes");
-    assert.equal((await savedSnapshot(h)).rows[0]?.agents?.[tag("b1")]?.phase, "running");
-    await sendNotify(h, station, { notices: [notice(to, { session: "b1", kind: "done", at: now + 40 })] });
-    assert.equal(services.got.length, 3);
-    assert.equal(JSON.parse(new TextDecoder().decode(services.got[2]!.body)).aps.event, "end");
+    // Phone has not seen agentB finish yet and unfollows chatD at +20 on the same token.
+    await put(now + 20, [row1]);
+    const afterUnfollow = await savedSnapshot(h);
+    assert.equal(afterUnfollow.rows.length, 1);
+    assert.equal(afterUnfollow.rows[0]?.agents?.[tag("agentA")]?.phase, "running");
+    assert.equal(afterUnfollow.rows[0]?.agents?.[tag("agentB")]?.phase, "done");
+    assert.equal(afterUnfollow.rows[0]?.agents?.[tag("agentB")]?.at, now + 6);
 
-    // Part 2: token rotations replaying the pre-push snapshot after b2 resumed and finished still preserve b2's completion.
-    const rowId2 = crypto.randomUUID();
-    const group2 = crypto.randomUUID();
-    const r0 = "f0".repeat(32), r1 = "f1".repeat(32), r2 = "f2".repeat(32);
-    const put2 = async (token: string, revision: number) => {
+    // Finishing agentA at +30 must end the Live Activity instead of staying stuck running.
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentA", kind: "done", at: now + 30 })] });
+    assert.equal(services.got.length, 3, "same-token replay after removing another chat must not resurrect agentB");
+    const aps = JSON.parse(new TextDecoder().decode(services.got[2]!.body)).aps;
+    assert.equal(aps.event, "end");
+    assert.equal(aps["content-state"].rows[0].phase, "done");
+    assert.deepEqual((await savedSnapshot(h)).rows, []);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: second token rotation carrying fresh agent state keeps newly running agent active while preserving unupdated agents", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LAROT00006", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const tag = (agent: string) => sha256(`${id}/${station.id}/${agent}`);
+    const rowId = crypto.randomUUID();
+    const group = crypto.randomUUID();
+    const t0 = "f0".repeat(32), t1 = "f1".repeat(32), t2 = "f2".repeat(32);
+    const put = async (token: string, revision: number, agents: Record<string, string>) => {
       const response = await register(h, aliceTokens, "POST", {
         kind: "liveactivity",
         workspace: id,
@@ -381,37 +425,55 @@ test("Live Activity: same-token direct restart merges agentB while token rotatio
         registration: {
           app: "fail.still.iphone",
           token,
-          group: group2,
+          group,
           expires: now + 600_000,
-          rows: [{
-            id: rowId2,
-            number: 1,
-            phase: "running",
-            since: now - 100,
-            tag: tag("a2"),
-            agents: { [tag("a2")]: "running", [tag("b2")]: "running" },
-          }],
+          rows: [{ id: rowId, number: 1, phase: "running", since: now - 100, tag: tag("agentA"), agents }],
         },
       });
       assert.equal(response.status, 204);
     };
-    await put2(r0, now + 50);
-    await sendNotify(h, station, { notices: [notice(to, { session: "b2", kind: "approve", at: now + 52 })] });
-    await sendNotify(h, station, { notices: [], dismiss: [{ to, session: "b2", at: now + 55, resumed: true }] });
-    await sendNotify(h, station, { notices: [notice(to, { session: "b2", kind: "done", at: now + 56 })] });
-    assert.equal(services.got.length, 5);
+    const to = ["alice@example.test"];
 
-    await put2(r1, now + 60);
-    await put2(r2, now + 70);
-    const afterRotations = await savedSnapshot(h);
-    assert.equal(afterRotations.token, r2);
-    assert.equal(afterRotations.rows[0]?.pushed, true);
-    assert.equal(afterRotations.rows[0]?.agents?.[tag("b2")]?.phase, "done");
+    // Initial state: agentA and agentB running, agentC done.
+    await put(t0, now, { [tag("agentA")]: "running", [tag("agentB")]: "running", [tag("agentC")]: "done" });
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentB", kind: "approve", at: now + 2 })] });
+    await sendNotify(h, station, { notices: [], dismiss: [{ to, session: "agentB", at: now + 5, resumed: true }] });
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentB", kind: "done", at: now + 6 })] });
+    assert.equal(services.got.length, 2);
 
-    await sendNotify(h, station, { notices: [notice(to, { session: "a2", kind: "done", at: now + 80 })] });
-    assert.equal(services.got.length, 6, "token rotations must preserve b2 completion so a2 ends the group");
-    assert.ok(services.got[5]!.url.endsWith(r2));
-    assert.equal(JSON.parse(new TextDecoder().decode(services.got[5]!.body)).aps.event, "end");
+    // 1st token rotation replays the old pre-push snapshot.
+    await put(t1, now + 10, { [tag("agentA")]: "running", [tag("agentB")]: "running", [tag("agentC")]: "done" });
+    const afterRot1 = await savedSnapshot(h);
+    assert.equal(afterRot1.token, t1);
+    assert.equal(afterRot1.rows[0]?.agents?.[tag("agentB")]?.phase, "done");
+    assert.equal(afterRot1.rows[0]?.agents?.[tag("agentC")]?.phase, "done");
+
+    // Phone observes agentB=done and agentC=running (old-token registration fails), then 2nd rotation delivers it while agentA keeps since=now-100.
+    await put(t2, now + 20, { [tag("agentA")]: "running", [tag("agentB")]: "done", [tag("agentC")]: "running" });
+    const afterRot2 = await savedSnapshot(h);
+    assert.equal(afterRot2.token, t2);
+    assert.equal(afterRot2.rows[0]?.agents?.[tag("agentA")]?.phase, "running");
+    assert.equal(afterRot2.rows[0]?.agents?.[tag("agentB")]?.phase, "done");
+    assert.equal(afterRot2.rows[0]?.agents?.[tag("agentB")]?.at, now + 6);
+    assert.equal(afterRot2.rows[0]?.agents?.[tag("agentC")]?.phase, "running");
+    assert.equal(afterRot2.rows[0]?.agents?.[tag("agentC")]?.at, now + 20);
+
+    // Agent A finishes at +30 while agent C is still running: Live Activity must stay active.
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentA", kind: "done", at: now + 30 })] });
+    assert.equal(services.got.length, 2, "finishing agentA while agentC is running must not end the Live Activity");
+    const afterADone = await savedSnapshot(h);
+    assert.equal(afterADone.rows.length, 1);
+    assert.equal(afterADone.rows[0]?.phase, "running");
+    assert.equal(afterADone.rows[0]?.agents?.[tag("agentA")]?.phase, "done");
+    assert.equal(afterADone.rows[0]?.agents?.[tag("agentC")]?.phase, "running");
+
+    // Agent C finishes at +40: now Cloud ends the Live Activity on t2.
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentC", kind: "done", at: now + 40 })] });
+    assert.equal(services.got.length, 3);
+    assert.ok(services.got[2]!.url.endsWith(t2));
+    const aps = JSON.parse(new TextDecoder().decode(services.got[2]!.body)).aps;
+    assert.equal(aps.event, "end");
+    assert.equal(aps["content-state"].rows[0].phase, "done");
     assert.deepEqual((await savedSnapshot(h)).rows, []);
   } finally {
     await h.close();
