@@ -260,7 +260,7 @@ class AgentView {
   #latestPageKey = "";
   #size: Size | null = null;
   #codec: string | null = null;
-  #waiters: { matchLivePage?: boolean; resolve: (ok: boolean) => void }[] = [];
+  #waiters: { matchLivePage?: boolean; closeOnly?: boolean; resolve: (ok: boolean) => void }[] = [];
   #ended = false;
   #needsFresh = false;
   #idle: () => void = () => {};
@@ -290,6 +290,8 @@ class AgentView {
   /// Used now: it closes IDLE_MS from now, unless used again.
   touch() {
     this.#idle();
+    this.#idle = () => {};
+    if (this.#ended) return;
     this.#idle = this.#timers.later(IDLE_MS, () => this.close());
   }
 
@@ -313,8 +315,12 @@ class AgentView {
         this.#latest = frame;
         this.#latestPageKey = pageKeyOfBrowserUrl(frame.pageUrl ?? this.source.address?.() ?? "");
       }
-      const remaining: { matchLivePage?: boolean; resolve: (ok: boolean) => void }[] = [];
+      const remaining: { matchLivePage?: boolean; closeOnly?: boolean; resolve: (ok: boolean) => void }[] = [];
       for (const w of this.#waiters.splice(0)) {
+        if (w.closeOnly) {
+          remaining.push(w);
+          continue;
+        }
         if (w.matchLivePage) {
           const curPage = pageKeyOfBrowserUrl(this.source.address?.() ?? "");
           if (curPage !== "" && this.#latestPageKey !== curPage) {
@@ -338,12 +344,26 @@ class AgentView {
     if (wantFresh && this.#view.freshFrame) {
       if (this.#ended) throw new Refused(`The screen ${this.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
       let stop = () => {};
+      let closedWaiter: { closeOnly: true; resolve: (ok: boolean) => void } | null = null;
       const raced = await Promise.race([
         this.#view.freshFrame().catch(() => null).then((frame) => ({ kind: "frame" as const, frame })),
         new Promise<{ kind: "timeout" }>((resolve) => {
           stop = this.#timers.later(FIRST_MS, () => resolve({ kind: "timeout" }));
         }),
-      ]).finally(() => stop());
+        new Promise<{ kind: "closed" }>((resolve) => {
+          closedWaiter = { closeOnly: true, resolve: () => resolve({ kind: "closed" }) };
+          this.#waiters.push(closedWaiter);
+        }),
+      ]).finally(() => {
+        stop();
+        if (closedWaiter !== null) {
+          const idx = this.#waiters.indexOf(closedWaiter);
+          if (idx >= 0) this.#waiters.splice(idx, 1);
+        }
+      });
+      if (raced.kind === "closed") {
+        throw new Refused(`The screen ${this.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+      }
       if (raced.kind === "timeout") {
         this.close();
         throw new Refused(`The screen ${this.id} showed nothing within ${FIRST_MS / 1000} s; try again.`);
@@ -483,10 +503,17 @@ class AgentView {
   close() {
     if (this.#ended) return;
     this.#ended = true;
-    this.#idle();
-    this.#view.close();
-    for (const w of this.#waiters.splice(0)) w.resolve(false);
-    this.#gone(this);
+    const stopIdle = this.#idle;
+    this.#idle = () => {};
+    stopIdle();
+    try {
+      this.#view.close();
+    } catch (error) {
+      log.warn("computer", "a screen's view failed to close", { screen: this.id, error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      for (const w of this.#waiters.splice(0)) w.resolve(false);
+      this.#gone(this);
+    }
   }
 }
 
@@ -494,7 +521,7 @@ const num = (v: unknown): v is number => typeof v === "number" && Number.isFinit
 const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
 /// The tree a session read last on a screen: its refs are that snapshot's, and an action by ref reads it again so.
-type Tree = { snapshot: string; app: string; window: string };
+type Tree = { snapshot: string; app: string; window: string; source?: ScreenSource };
 
 /// The last screenshot observation for a session and screen, used for deterministic pre-action preflight checks.
 type PixelObservation = { width: number; height: number; pageKey: string; humanGen: number; uncertain: boolean; source?: ScreenSource };
@@ -538,6 +565,8 @@ export class Computer {
   #globalEpoch = 0;
   /// Lightweight agent activity registrations while `#byTree` write actions are in flight, by session.
   readonly #treeOps = new Map<string, Set<() => void>>();
+  /// Active wait/settle sleeps so `closeSession`, `closeAll`, and screen removal cancel timers promptly.
+  readonly #sleeps = new Set<{ session: string; source: ScreenSource; cancel: () => void }>();
 
   constructor(parts: ComputerParts) {
     this.#p = parts;
@@ -547,6 +576,9 @@ export class Computer {
       for (const v of [...this.#views.values()]) {
         if (parts.hub.get(v.id) !== v.source) v.close();
       }
+      for (const [k, tree] of [...this.#trees.entries()]) {
+        if (tree.source !== undefined && parts.hub.get(tree.source.id) !== tree.source) this.#trees.delete(k);
+      }
       for (const [k, obs] of [...this.#pixelObs.entries()]) {
         if (obs.source !== undefined && parts.hub.get(obs.source.id) !== obs.source) this.#pixelObs.delete(k);
       }
@@ -555,6 +587,9 @@ export class Computer {
       }
       for (const [id, entry] of [...this.#recoveryEpoch.entries()]) {
         if (parts.hub.get(id) !== entry.source) this.#recoveryEpoch.delete(id);
+      }
+      for (const sleep of [...this.#sleeps]) {
+        if (parts.hub.get(sleep.source.id) !== sleep.source) sleep.cancel();
       }
     });
   }
@@ -604,6 +639,7 @@ export class Computer {
     if (this.#activeCalls.has(session)) {
       this.#sessionEpoch.set(session, this.#nextEpoch++);
     }
+    for (const sleep of [...this.#sleeps]) if (sleep.session === session) sleep.cancel();
     for (const v of [...this.#views.values()]) if (v.session === session) v.close();
     for (const key of [...this.#trees.keys()]) if (key.startsWith(`${session}\n`)) this.#trees.delete(key);
     for (const key of [...this.#pixelObs.keys()]) if (key.startsWith(`${session}\n`)) this.#pixelObs.delete(key);
@@ -616,7 +652,9 @@ export class Computer {
 
   closeAll() {
     this.#globalEpoch++;
+    for (const sleep of [...this.#sleeps]) sleep.cancel();
     for (const v of [...this.#views.values()]) v.close();
+    this.#trees.clear();
     this.#pixelObs.clear();
     this.#pendingReleases.clear();
     this.#recoveryEpoch.clear();
@@ -807,7 +845,7 @@ export class Computer {
       if (id === "") throw new Refused(`screen is required: the id of one of this station's screens (${there()}); the \`screen\` tool lists them.`);
       const source = hub.get(id);
       if (source === undefined || !canSee(source)) throw new Refused(`no screen ${id} on this station (it has: ${there()})`);
-      if (action === "tree" || action === "set" || str(args.ref) !== "" || (action === "key" && str(args.app) !== "")) return await this.#byTree(session, source, action, args);
+      if (action === "tree" || action === "set" || str(args.ref) !== "" || (action === "key" && str(args.app) !== "")) return await this.#byTree(session, source, action, args, callEpoch);
       const acting = action !== "screenshot" && action !== "wait";
 
       // Capture human control generation & recovery epoch BEFORE any await.
@@ -959,7 +997,13 @@ export class Computer {
         did = plan.said;
       } else if (action === "wait") {
         const ms = num(args.ms) ? Math.min(WAIT_MAX, Math.max(0, args.ms)) : 1000;
-        await this.#sleep(ms);
+        if (!alive()) {
+          throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+        }
+        await this.#sleep(session, source, ms);
+        if (!alive()) {
+          throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+        }
         did = `Waited ${Math.round(ms)} ms.`;
       } else if (action === "screenshot") {
         let drained = false;
@@ -983,6 +1027,9 @@ export class Computer {
             throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
           }
         }
+        if (!alive()) {
+          throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+        }
       }
       view.touch();
       const shoot = action === "screenshot" || action === "wait" || args.screenshot !== false;
@@ -993,7 +1040,15 @@ export class Computer {
       let framePageKey: string;
       let obsHumanGen: number;
       try {
-        if (acting) await this.#sleep(num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : SETTLE_MS);
+        if (acting) {
+          if (!alive()) {
+            throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+          }
+          await this.#sleep(session, source, num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : SETTLE_MS);
+          if (!alive()) {
+            throw new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+          }
+        }
         const wasUncertain = this.#pixelObs.get(key)?.uncertain === true;
         obsHumanGen = hub.humanControlState(id).gen;
         const got = await view.frame({ matchLivePage: true, fresh: acting || wasUncertain, freshIfDirty: true });
@@ -1046,8 +1101,10 @@ export class Computer {
   }
 
   /// An app's tree (`tree`), or an action on one of its elements by ref, answered with its tree again.
-  async #byTree(session: string, source: ScreenSource, action: string, args: Record<string, unknown>): Promise<ToolReply> {
+  async #byTree(session: string, source: ScreenSource, action: string, args: Record<string, unknown>, callEpoch: string): Promise<ToolReply> {
     const id = source.id;
+    const alive = () => this.#epochOf(session) === callEpoch && this.#p.hub.get(id) === source;
+    const gone = () => new Refused(`The screen ${id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
     if (source.ui === undefined) throw new Refused(`The screen ${id} has no accessibility trees: use screenshots and coordinates there (trees are the desktop's).`);
     const assertNotTaken = () => {
       if (action === "tree" || !this.#p.hub.hasTakenView(id)) return;
@@ -1058,6 +1115,7 @@ export class Computer {
     assertNotTaken();
     if (source.access) {
       await this.#p.hub.refresh();
+      if (!alive()) throw gone();
       const access = source.access();
       if (!access.control) throw new Refused(`${accessShown(access, "en")?.message ?? `The screen ${id} cannot be driven now.`}\n${this.#handOver(session, id)}`);
     }
@@ -1084,9 +1142,13 @@ export class Computer {
     if (action === "tree") {
       const app = safeArg(str(args.app), "app");
       const window = safeArg(str(args.window), "window");
-      if (app === "" && ref === "") return { content: [{ type: "text", text: this.#apps(answered(await ui(["list-apps"]), "apps")) }] };
+      if (app === "" && ref === "") {
+        const apps = answered(await ui(["list-apps"]), "apps");
+        if (!alive()) throw gone();
+        return { content: [{ type: "text", text: this.#apps(apps) }] };
+      }
       const at: Tree = ref === "" ? { snapshot: "", app, window } : { ...(latest ?? { snapshot: "", app, window }), ...(app ? { app } : {}) };
-      return { content: [{ type: "text", text: await this.#read(key, at, ui, { root: ref === "" ? null : qualified(), skeleton: args.skeleton === true }) }] };
+      return { content: [{ type: "text", text: await this.#read(key, source, at, ui, { root: ref === "" ? null : qualified(), skeleton: args.skeleton === true }, alive) }] };
     }
 
     let cmd: string[];
@@ -1151,8 +1213,10 @@ export class Computer {
       // The app read again: its own tree, or the one named (key's).
       const again: Tree | undefined = action === "key" ? (latest?.app === str(args.app) ? latest : { snapshot: "", app: str(args.app), window: "" }) : latest;
       if (again === undefined || args.tree === false) return { content: [{ type: "text", text: said }] };
-      await this.#sleep(num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : TREE_SETTLE_MS);
-      return { content: [{ type: "text", text: `${said}\n${await this.#read(key, again, ui, { root: null, skeleton: false })}` }] };
+      if (!alive()) throw gone();
+      await this.#sleep(session, source, num(args.wait) ? Math.min(WAIT_MAX, Math.max(0, args.wait)) : TREE_SETTLE_MS);
+      if (!alive()) throw gone();
+      return { content: [{ type: "text", text: `${said}\n${await this.#read(key, source, again, ui, { root: null, skeleton: false }, alive)}` }] };
     } finally {
       ops.delete(leave);
       if (ops.size === 0 && this.#treeOps.get(session) === ops) this.#treeOps.delete(session);
@@ -1161,16 +1225,26 @@ export class Computer {
   }
 
   /// An app's window read (or the part under `root`), kept as the session's latest tree: what an agent reads.
-  async #read(key: string, at: Tree, ui: (cmd: string[]) => Promise<unknown>, o: { root: string | null; skeleton: boolean }): Promise<string> {
+  async #read(
+    key: string,
+    source: ScreenSource,
+    at: Tree,
+    ui: (cmd: string[]) => Promise<unknown>,
+    o: { root: string | null; skeleton: boolean },
+    alive: () => boolean,
+  ): Promise<string> {
     const cmd = ["snapshot", "--compact"];
     if (at.app) cmd.push("--app", at.app);
     if (at.window) cmd.push("--window-id", at.window);
     if (o.root !== null) cmd.push("--root", o.root);
     if (o.skeleton) cmd.push("--skeleton");
     const data = answered(await ui(cmd), "tree");
+    if (!alive()) {
+      throw new Refused(`The screen ${source.id} went away (closed, or the station's browser stopped): call \`screen\` for those there are now.`);
+    }
     const snapshot = String(data.snapshot_id ?? "");
     const window = data.window ?? {};
-    this.#trees.set(key, { snapshot, app: String(data.app ?? at.app), window: String(window.id ?? at.window) });
+    this.#trees.set(key, { snapshot, app: String(data.app ?? at.app), window: String(window.id ?? at.window), source });
     const head = `${data.app ?? at.app} window ${window.id ?? "?"} ${JSON.stringify(window.title ?? "")}${o.root ? `, under ${o.root.slice(o.root.lastIndexOf(":") + 1)}` : ""}${data.complete === false ? " (not all of it: read a part with ref)" : ""}. Act on an element by its ref (ref: "e12").`;
     return `${head}\n${treeText(data.tree ?? {})}`;
   }
@@ -1184,8 +1258,30 @@ export class Computer {
     return `Apps running (give one as app with action=tree): ${shown.join(", ") || "none"}`;
   }
 
-  #sleep(ms: number): Promise<void> {
-    return ms <= 0 ? Promise.resolve() : new Promise((resolve) => void this.#timers.later(ms, resolve));
+  #sleep(session: string, source: ScreenSource, ms: number): Promise<boolean> {
+    if (ms <= 0) return Promise.resolve(true);
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      let stop = () => {};
+      const entry = {
+        session,
+        source,
+        cancel: () => {
+          if (done) return;
+          done = true;
+          this.#sleeps.delete(entry);
+          stop();
+          resolve(false);
+        },
+      };
+      this.#sleeps.add(entry);
+      stop = this.#timers.later(ms, () => {
+        if (done) return;
+        done = true;
+        this.#sleeps.delete(entry);
+        resolve(true);
+      });
+    });
   }
 
   /// What a screenshot is: its screen, its size and how its pixels map to the screen's, and who else is on it.
