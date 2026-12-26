@@ -1727,7 +1727,6 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
     ]],
     // (stable builds with the release's native.ts: the token reaches the builders once the release has this one)
     "stable.yml": [stable, ["station-natives-linux", "station-natives-mac"]],
-    "pion-station.yml": [pionStation, ["gate-natives"]],
   };
   // What builds none of them: Rust alone, or only fetches what a natives job published.
   const others = new Set([
@@ -2056,7 +2055,7 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
   }
   for (const dropped of [
     "station/native",
-    "station/src/ops",
+    "station/side",
     "station/test/golden-corpus",
     "pion/app",
     "pion/client-core",
@@ -3127,8 +3126,6 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               "station/package.json", "station/pnpm-lock.yaml", "station/pnpm-workspace.yaml", "station/test/setup-env.mjs",
               "scripts/native.ts", "pion/rules/js/rules.wasm"]) visit(file);
             if (job.startsWith("check-station")) {
-              // The setup hook imports store-template as a test loads station/src's store, outside the static import graph.
-              visit("station/test/store-template.ts");
               // The PR job can select any test. Follow file imports and check the recursive source scans separately:
               // a URL for the Pion root does not require every app and client file below it.
               const pending = allFiles.filter(f => /^station\/test\/.*\.test\.ts$/.test(f));
@@ -3144,7 +3141,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               for (const file of allFiles) {
                 if (/^pion\/station-host\/.*\.pion$/.test(file) && !file.endsWith("_test.pion")) visit(file);
               }
-              for (const file of ["station/test/", "station/src/", "station/assets/", "pion/station/packages/",
+              for (const file of ["station/test/", "station/assets/", "pion/station/packages/",
                 "pion/station-main/packages/", "pion/rules/packages/", "client/i18n/catalog/", "scripts/station-slice.sh",
                 ".github/workflows/pion-station-main.yml", "pion/app/scripts/check-hygiene.sh",
                 "pion/app/native/station_uninstall.h", "pion/app/native/station_uninstall_test.c"]) visit(file);
@@ -3213,7 +3210,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               for (const file of required) visit(file);
               if (job !== "station-host-macos-build") {
                 // Pion reads these two files as text. It does not run their imports.
-                for (const file of ["station/test/golden-corpus.test.ts", "station/side/pion-scale-gate.test.ts"]) {
+                for (const file of ["station/test/golden-corpus-gates.test.ts", "station/side/pion-scale-gate.test.ts"]) {
                   assert.ok(selectedFiles.has(file), file);
                 }
               }
@@ -3252,7 +3249,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             }
           }
           if (workflow === ".github/workflows/pion-station.yml" &&
-              (job === "wait-shell" || job === "build-linux" || (job.startsWith("gate-") && job !== "gate-natives"))) {
+              (job === "wait-shell" || job === "build-linux" || job.startsWith("gate-"))) {
             assert.equal(cone, false, job);
             selectedFiles = selected(String(paths));
             for (const file of rootFiles) if (!selectedFiles.has(file)) missing.add(workflow + " / " + job + " needs " + file);
@@ -3301,11 +3298,10 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             visit("pion/station-host/host_vault/tests/pion.lock");
           }
           if (job === "launcher-guards-and-harness") {
-            // Toolchain restore key, W10-0's two host fixtures and the Rust launcher's include_str!.
+            // Toolchain restore key, and W10-0's two host fixtures (one the launcher's black box reads too).
             visit("pion/station-host/pion.lock");
             visit("pion/station-host/host_main/src/main.pion");
             visit("pion/station-host/host_upkeep/tests/integration.mjs");
-            visit("station/src/ops/launcher.ts");
           }
           if (shard || job === "station-host-engines" || job === "station-host-rows-parity") {
             for (const [file] of hostInputs) visit(file);
@@ -3388,18 +3384,6 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
     }
   }
   assert.ok(!missing.size, [...missing].join("\n"));
-});
-
-test("both session gates restore the planned natives before tests and reject a skipped planned matrix", () => {
-  const matrix = jobBlock(pionStation, "gate-natives");
-  assert.match(matrix, /needs: \[pion-unit\]/);
-  assert.match(matrix, /with-timeout\.sh @\$\(\(JOB_END - 15\)\) node scripts\/native\.ts ensure --outbox/);
-  for (const job of ["gate-w8-sessions-1", "gate-w7-w8-sessions"]) {
-    const block = jobBlock(pionStation, job);
-    assert.match(jobIf(block), /needs\.gate-natives\.result == 'skipped' && needs\.pion-unit\.outputs\.gate_natives_matrix == '\{"include":\[\]\}'/);
-    assert.ok(block.indexOf("pion-station-gate-natives-other") < block.indexOf("native.ts run mesh"));
-  }
-  assert.match(jobBlock(pionStation, "pion-station-gate"), /"\$PLAN_GATE_NATIVES" = "true" \] && \[ "\$RES_GATE_NATIVES" != "success"/);
 });
 
 // --- natives-mac / publish-mac -----------------------------------------------------------------------------------------
@@ -4949,7 +4933,7 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
   try {
     execFileSync("git", ["-C", td, "init", "-q"], { env: gitEnv });
     const expectedIn = [
-      "station/src/a.ts",
+      "station/assets/a.mjs",
       "station/test/b.test.ts",
       "bin/stillfail",
       "cloud/src/c.ts",
