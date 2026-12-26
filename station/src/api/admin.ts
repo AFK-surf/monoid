@@ -154,6 +154,14 @@ const KEPT_SENDS_CARRY_MOST = 768 * 1024;
 export type KeptSend = { viewer: string; thread: number; key: string; at: number; status: number; headers: Record<string, string>; body: string; workspace?: string };
 /// A person's message in a chat (routes/hub.ts): the thread it is written to.
 const SEND_PATH = /^\/*threads\/+([^/]+)\/+messages(?:\/.*)?$/;
+function decodeThreadId(raw: string | undefined): number {
+  if (raw === undefined) return NaN;
+  try {
+    return Number(decodeURIComponent(raw));
+  } catch {
+    return NaN;
+  }
+}
 /// A message's path with its thread said as the store and the kept sends say it (\`/threads/012/messages\`:
 /// \`/threads/12/messages\`), so its key is one however the thread was written, as the Pion station keys it
 /// (host_mesh member_once.pion \`canonical_send_path\`); any other path as it is.
@@ -516,7 +524,7 @@ export class Admin {
       const [viewer, ws, method, path, key] = parts.length >= 5 ? parts : [parts[0], "", "POST", parts[1], parts[2]];
       if (method !== "POST") continue;
       const thread = path === undefined ? undefined : SEND_PATH.exec(path)?.[1];
-      const there = thread === undefined ? undefined : threads.get(Number(decodeURIComponent(thread)));
+      const there = thread === undefined ? undefined : threads.get(decodeThreadId(thread));
       if (there === undefined || key === undefined) continue;
       const kept = this.#settled.get(slot);
       if (kept === undefined || kept.status < 200 || kept.status >= 300) continue;
@@ -554,7 +562,7 @@ export class Admin {
       const [viewer, ws, method, path, key] = parts.length >= 5 ? parts : [parts[0], "", "POST", parts[1], parts[2]];
       if (method !== "POST") continue;
       const threadStr = path === undefined ? undefined : SEND_PATH.exec(path)?.[1];
-      const threadId = threadStr === undefined ? NaN : Number(decodeURIComponent(threadStr));
+      const threadId = decodeThreadId(threadStr);
       if (!Number.isInteger(threadId) || threadId <= 0 || key === undefined) continue;
       const kept = this.#settled.get(slot);
       if (kept === undefined || kept.status < 200 || kept.status >= 300) continue;
@@ -620,7 +628,7 @@ export class Admin {
     if (denied) return { refused: denied };
     const claim = () => {
       const thread = SEND_PATH.exec(path)?.[1];
-      const id = thread === undefined ? NaN : Number(decodeURIComponent(thread));
+      const id = decodeThreadId(thread);
       try {
         return { release: admit(store, Number.isSafeInteger(id) ? members(store, viewer, id) : []) };
       } catch (e) {
@@ -631,7 +639,15 @@ export class Admin {
     if (!keyed) {
       const result = claim();
       if (result.refused) return { refused: result.refused };
-      return { ts: agents.hub.nextTs(), settle: result.release };
+      let released = false;
+      return {
+        ts: agents.hub.nextTs(),
+        settle: () => {
+          if (released) return;
+          released = true;
+          result.release();
+        },
+      };
     }
     const keyPath = canonicalSendPath("POST", path);
     const legacySendKey = `${viewer.email}\0\0POST\0${keyPath}\0${key}`;
@@ -654,21 +670,27 @@ export class Admin {
     let settle: (kept: Kept | null) => void = () => {};
     const slot: Slot = { at: null, answer: new Promise<Kept | null>((resolve) => (settle = resolve)) };
     this.slots.set(slotKey, slot);
+    let settled = false;
     return {
       ts: agents.hub.nextTs(),
       settle: (answer) => {
-        if (answer !== null && answer.status < 500) {
-          slot.at = (this.deps.clock ?? liveClock).currentTimeMillisUnsafe();
-          const kept: Kept = { status: answer.status, headers: answer.headers, body: answer.body };
-          // (as `once` keeps its answers: a hand-over carries it with its chat, `keptSends`)
-          this.#settled.set(slot, kept);
-          this.#keepSent(sent, kept);
-          settle(kept);
-        } else {
-          settle(null);
-          if (this.slots.get(slotKey) === slot) this.slots.delete(slotKey);
+        if (settled) return;
+        settled = true;
+        try {
+          if (answer !== null && answer.status < 500) {
+            slot.at = (this.deps.clock ?? liveClock).currentTimeMillisUnsafe();
+            const kept: Kept = { status: answer.status, headers: answer.headers, body: answer.body };
+            // (as `once` keeps its answers: a hand-over carries it with its chat, `keptSends`)
+            this.#settled.set(slot, kept);
+            this.#keepSent(sent, kept);
+            settle(kept);
+          } else {
+            if (this.slots.get(slotKey) === slot) this.slots.delete(slotKey);
+            settle(null);
+          }
+        } finally {
+          result.release();
         }
-        result.release();
       },
     };
   }
@@ -713,8 +735,8 @@ export class Admin {
       else for await (const chunk of answer.body) parts.push(Buffer.from(chunk));
       kept = { status: answer.status, headers: answer.headers, body: Buffer.concat(parts) };
     } catch (e) {
+      if (this.slots.get(key) === slot) this.slots.delete(key);
       settle(null);
-      this.slots.delete(key);
       throw e;
     }
     if (kept.status < 500 && !noCache) {
@@ -722,8 +744,8 @@ export class Admin {
       this.#settled.set(slot, kept);
       settle(kept);
     } else {
+      if (this.slots.get(key) === slot) this.slots.delete(key);
       settle(null);
-      this.slots.delete(key);
     }
     return { status: kept.status, headers: { ...kept.headers }, body: kept.body };
   }
@@ -792,7 +814,15 @@ export class Admin {
     const work = async () => {
       for (let i = next++; i < paths.length; i = next++) {
         if (r.signal?.aborted) return;
-        answers[i] = batchLine(await this.batchRead(r, paths[i]!, r.signal));
+        let a: Answer;
+        try {
+          a = await this.batchRead(r, paths[i]!, r.signal);
+        } catch (e) {
+          if (r.signal?.aborted) return;
+          throw e;
+        }
+        answers[i] = batchLine(a);
+        await closeStreamBody(a.body);
       }
     };
     await Promise.all(Array.from({ length: Math.min(BATCH_AT_ONCE, paths.length) }, work));
@@ -820,12 +850,26 @@ export class Admin {
           return done;
         }
         const p = paths[i++]!;
-        const a = await this.batchRead(r, p, signal);
+        let a: Answer;
+        try {
+          a = await this.batchRead(r, p, signal);
+        } catch (e) {
+          if (stopped || signal.aborted) {
+            stopped = true;
+            return done;
+          }
+          throw e;
+        }
         if (stopped || signal.aborted) {
           stopped = true;
+          await closeStreamBody(a.body);
           return done;
         }
-        return { done: false, value: Buffer.from(`${batchLine(runtimeCompatible({ ...r, method: "GET", path: pathOf(p) }, a))}\n`) };
+        const compatible = runtimeCompatible({ ...r, method: "GET", path: pathOf(p) }, a);
+        const line = batchLine(compatible);
+        await closeStreamBody(compatible.body);
+        if (compatible.body !== a.body) await closeStreamBody(a.body);
+        return { done: false, value: Buffer.from(`${line}\n`) };
       },
       return: async () => {
         stopped = true;
@@ -863,6 +907,12 @@ function batchLine(a: Answer): string {
   const text = Buffer.isBuffer(a.body) ? a.body.toString("utf8") : "";
   const isJson = Buffer.isBuffer(a.body) && (a.headers["content-type"] ?? "").startsWith("application/json") && text !== "";
   return `{"status":${a.status},"body":${isJson ? text : JSON.stringify(text)}}`;
+}
+
+async function closeStreamBody(body: Answer["body"]): Promise<void> {
+  if (Buffer.isBuffer(body)) return;
+  const it = body as Partial<AsyncIterator<Buffer>>;
+  if (typeof it.return === "function") await Promise.resolve(it.return()).catch(() => {});
 }
 
 /// The agents' side's routes (sessions/agents.ts says them as a part of the station): the station's and runtimes'
