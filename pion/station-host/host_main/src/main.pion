@@ -790,7 +790,7 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
     // (the agents' memory kept level with the workspaces' other stations: share/memory.ts, its worker `reader`'s)
     let memory = host_upkeep::MemoryHandle::start(w,loose.parts,data,reader,plane)
     // (the workspaces' installed plugins kept level with their other full stations: host_plugins, `plugin.*`)
-    let plugins = host_plugins::PluginsHandle::start(w,owners,loose.parts,data,plane)
+    let plugins = host_plugins::PluginsHandle::start(w,owners,loose.parts,data,plane,bundled=assets + "/plugins")
     let plugin_tools = plugins.tools
     // (an agent's plugin asks settled off the sessions actor: their cards closed on devices, their agents woken)
     spawn(owners, fn() -> Unit {
