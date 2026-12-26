@@ -1,0 +1,71 @@
+// The usage counter asked as a followed transcript grows (station/test/hub-parts.test.ts, "a watched session's usage is
+// what the counter recorded"), and its followers told each time it says it counted.
+
+import "base_codec"
+import "sessions_core"
+
+/// The sessions the counter was asked to count, in order, from tell `from` on.
+fn lc_counted(n : FakeNode, from : Int) -> String {
+  let out : Array[String] = []
+  for i in from..<n.tells.length() {
+    if n.tells[i].1 == "count" { out.push(sessions_core::str_of(Some(n.tells[i].2[0])).unwrap_or("none")) }
+  }
+  out.join(",")
+}
+
+test "live count: a line of a followed transcript asks the counter, one of usage alone says nothing to the followers" {
+  let n = FakeNode::new()
+  let ctx = LiveCtx::new(n.host, n.gen, LiveState::new(), n.dispatch())
+  ctx.live_called(1.0, "subscribe", [
+    sessions_core::jstr("s"), sessions_core::jnum(0.0), base_codec::json_null(), sessions_core::jint(1), sessions_core::jbool(false),
+  ])
+  n.drive_rpcs(fn(_a, f, _args) {
+    if f == "locate" { return Ok(lf_located("claude", ["/t/a.jsonl"], true)) }
+    if f == "state" { return Ok(base_codec::json_arr([lf_state("/t/a.jsonl", "claude", 10, 1)])) }
+    if f == "page" { return Ok(base_codec::json_obj([("start", sessions_core::jint(0)), ("entries", base_codec::json_arr([lf_entry("one")]))])) }
+    if f == "tailRead" { return Ok(lf_tail_reply(lf_state("/t/a.jsonl", "claude", 10, 1), 1, [])) }
+    Err("unexpected: " + f)
+  })
+  // The file changed: read again, to `offset` with `count` entries, `texts` of them new.
+  let grown = fn(offset : Int, count : Int, start : Int, texts : Array[String]) -> (String, Int) {
+    let tells = n.tells.length()
+    let told = lf_delivered(n, 1).length()
+    let mut read = 0
+    ctx.live_called(2.0, "soon", [sessions_core::jstr("s")])
+    let _ = n.advance_and_fire_due(40.0, None, Some(ctx))
+    n.drive_rpcs(fn(_a, f, _args) {
+      if f != "tailRead" { return Err("unexpected: " + f) }
+      read = read + 1
+      Ok(lf_tail_reply(lf_state("/t/a.jsonl", "claude", offset, count), start, texts))
+    })
+    debug_assert(read == 1, "read once: " + read.to_string())
+    (lc_counted(n, tells), lf_delivered(n, 1).length() - told)
+  }
+  let _ = grown(10, 1, 1, [])
+
+  // The counter's word is passed on as it comes, no entry with it. Where Node told only a usage that changed, this side
+  // holds none to compare: the same word twice is two notices alike, which a follower reads the same usage for.
+  let before = lf_delivered(n, 1).length()
+  ctx.live_called(3.0, "usage", [sessions_core::jstr("s")])
+  ctx.live_called(4.0, "usage", [sessions_core::jstr("s")])
+  n.pump()
+  let notices = lf_delivered(n, 1)
+  debug_assert(notices.length() == before + 2, "one notice a word: " + (notices.length() - before).to_string())
+  let notice = base_codec::json_stringify(notices[before])
+  debug_assert(notice == base_codec::json_stringify(notices[before + 1]), "alike: " + notice)
+  debug_assert(
+    sessions_core::int_of(sessions_core::jget(notices[before], "start")) == 1 && notice.contains("\"entries\":[]"),
+    "no entry, from the end of what was told: " + notice,
+  )
+
+  let (entry, told) = grown(20, 2, 1, ["two"])
+  debug_assert(entry == "s" && told == 1, "an entry: counted '" + entry + "', told " + told.to_string())
+  let texts = lf_timeline_texts(lf_delivered(n, 1))
+  debug_assert(texts[texts.length() - 1] == "two", "told the entry: " + texts.join(","))
+
+  let (usage, quiet) = grown(30, 2, 2, [])
+  debug_assert(usage == "s" && quiet == 0, "usage alone: counted '" + usage + "', told " + quiet.to_string())
+
+  let (same, none) = grown(30, 2, 2, [])
+  debug_assert(same == "" && none == 0, "nothing written: counted '" + same + "', told " + none.to_string())
+}

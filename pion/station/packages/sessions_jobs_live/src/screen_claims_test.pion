@@ -13,6 +13,8 @@ struct ScreenStore {
   kept : Array[String]
   /// What the agents were told, `<session>: <words>`.
   told : Array[String]
+  /// The queued tasks that were started, in order.
+  started : Array[String]
   mut now : Double
   mut idle : Double
 }
@@ -23,6 +25,17 @@ fn sc_job(id : String, name : String, session : String, screen : Bool, started :
     ("state", sessions_core::jstr("running")), ("queued", sessions_core::jbool(false)),
     ("screen", sessions_core::jbool(screen)), ("startedAt", sessions_core::jnum(started)),
   ])
+}
+
+/// A task that has the screen whole and waits its turn since `asked`.
+fn sc_queued(id : String, name : String, session : String, asked : Double) -> base_codec::Json {
+  match sc_job(id, name, session, true, asked) {
+    base_codec::Json::Obj(o) => {
+      base_codec::json_obj_set(o, "queued", sessions_core::jbool(true))
+      base_codec::Json::Obj(o)
+    }
+    other => other
+  }
 }
 
 fn ScreenStore::answer(self : ScreenStore, f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
@@ -45,7 +58,15 @@ fn ScreenStore::answer(self : ScreenStore, f : String, args : Array[base_codec::
       self.told.push(first + ": " + sessions_core::str_of(Some(args[1])).unwrap_or(""))
       Ok(base_codec::json_null())
     }
-    "node.pressure" => Ok(base_codec::json_null())
+    "node.pressure" => Ok(sessions_core::jstr("normal"))
+    "node.spawn" => {
+      self.started.push(first)
+      match self.jobs[first] {
+        base_codec::Json::Obj(o) => base_codec::json_obj_set(o, "queued", sessions_core::jbool(false))
+        _ => ()
+      }
+      Ok(sessions_core::jint(4242))
+    }
     "node.keepClaims" => { self.kept.push(base_codec::json_stringify(args[0])); Ok(base_codec::json_null()) }
     _ => Err("unexpected: " + f)
   }
@@ -60,7 +81,7 @@ struct Screen {
 fn Screen::new() -> Screen {
   let n = FakeNode::new()
   n.gen.counters.now = 1000000.0
-  let store = ScreenStore::{ jobs: Map::new(), dead: Map::new(), kept: [], told: [], now: 1000000.0, idle: 3600000.0 }
+  let store = ScreenStore::{ jobs: Map::new(), dead: Map::new(), kept: [], told: [], started: [], now: 1000000.0, idle: 3600000.0 }
   Screen::{ node: n, ctx: JobsCtx::new(n.host, n.gen, JobsState::new(), n.dispatch()), store: store }
 }
 
@@ -77,8 +98,20 @@ fn Screen::ask(self : Screen, name : String, args : Array[base_codec::Json]) -> 
       wk(effect::Exit::Succeeded(()))
     })
   })
-  self.node.drive_rpcs(fn(_actor : String, f : String, a : Array[base_codec::Json]) { self.store.answer(f, a) })
+  self.serve()
   said
+}
+
+/// Answers all the station is asked, until it asks nothing more.
+fn Screen::serve(self : Screen) -> Unit {
+  self.node.drive_rpcs(fn(_actor : String, f : String, a : Array[base_codec::Json]) { self.store.answer(f, a) })
+}
+
+/// The queue's next look, on its own timer.
+fn Screen::look(self : Screen) -> Unit {
+  let fired = self.node.advance_and_fire_due(LOOK_MS, Some(self.ctx), None)
+  debug_assert(fired == 1, "the queue looks: " + fired.to_string())
+  self.serve()
 }
 
 fn Screen::command(self : Screen, job : String, ask : String, pid : Int) -> String {
@@ -166,6 +199,29 @@ test "screen: a task that has the screen whole, or a person at the machine, is s
   let _ = s.store.jobs.remove("sim")
   s.ctx.state.person = true
   sc_same(s.holder(base_codec::json_null()), "\"a person using this machine\"", "a person")
+}
+
+test "screen: a whole-screen task's own command has it at once, and a task queued after a command asked waits for it" {
+  let s = Screen::new()
+  s.store.jobs.set("sim", sc_job("sim", "simulator", "chat:s", true, 1000000.0 - 600000.0))
+  s.store.jobs.set("j1", sc_job("j1", "one", "chat:a", false, 0.0))
+  let asked = s.command("j1", "take", 11)
+  debug_assert(asked.starts_with("{\"screen\":\"waiting\",\"place\":1,"), "a command waits for the task: " + asked)
+  sc_same(s.command("sim", "take", 55), "{\"screen\":\"yours\"}", "the task's own command, though another asked first")
+
+  s.store.jobs.set("later", sc_queued("later", "later", "chat:c", 1000001.0))
+  let _ = s.store.jobs.remove("sim")
+  sc_same(s.command("j1", "take", 11), "{\"screen\":\"yours\"}", "the task ended, the command that asked first has it")
+  s.look()
+  s.look()
+  sc_same(s.store.started.join(","), "", "the later task is not started, however often the queue looks")
+  let place = match base_codec::json_parse(s.ask("queueOf", [sessions_core::jstr("later")])) { Ok(j) => j; Err(e) => panic(e) }
+  sc_same(sessions_core::text_of(place, "why"), "screen", "what it waits for")
+  sc_same(sessions_core::text_of(place, "holder"), "one (j1) of chat chat:a, for 1 min", "who has it")
+
+  sc_same(s.command("j1", "give", 11), "{\"screen\":\"given\"}", "given back")
+  sc_same(s.store.started.join(","), "later", "the later task's turn")
+  sc_same(s.ask("queueOf", [sessions_core::jstr("later")]), "null", "queued no more")
 }
 
 test "screen: the next process reads who holds it from what was kept, and gives it on once that command is gone" {
