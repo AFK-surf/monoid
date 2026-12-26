@@ -180,11 +180,15 @@ export class DirectorySockets {
   #flushStaleLive(): void {
     if (this.#staleLive.length === 0) return;
     const batch = this.#staleLive.splice(0);
-    this.#db.ctx.storage.transactionSync(() => {
-      for (const { kind, key, gen } of batch) {
-        this.#db.run("DELETE FROM live WHERE kind = ? AND key = ? AND gen <= ?", kind, key, gen);
-      }
-    });
+    try {
+      this.#db.ctx.storage.transactionSync(() => {
+        for (const { kind, key, gen } of batch) {
+          this.#db.run("DELETE FROM live WHERE kind = ? AND key = ? AND gen <= ?", kind, key, gen);
+        }
+      });
+    } catch (error) {
+      console.error("directory: could not remove stale live rows", error);
+    }
   }
 
   /**
@@ -195,7 +199,7 @@ export class DirectorySockets {
   #deliverEphemeral(kind: "account" | "station", key: string, frames: string[], knownGen?: number): void {
     const gen = knownGen ?? (this.#db.one("SELECT gen FROM live WHERE kind = ? AND key = ?", kind, key)?.gen as number | undefined);
     if (gen === undefined) return;
-    const p: Promise<void> = this.#host.send(kind, key, { frames }).then(
+    const p: Promise<void> = Promise.resolve().then(() => this.#host.send(kind, key, { frames })).then(
       (said) => {
         // It holds no socket: out of `live`, unless one opened since (a newer gen).
         if (!said.live) {
@@ -438,7 +442,7 @@ export class DirectorySockets {
     for (const ws of this.#db.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as Attachment;
       const frame = "station" in attachment ? frames[1] : frames[0];
-      if (frame === null || ws.readyState !== WebSocket.OPEN) continue;
+      if (frame === null || ws.readyState !== WebSocket.OPEN || ("station" in attachment && attachment.dropped)) continue;
       try {
         ws.send(frame);
       } catch {
@@ -489,12 +493,14 @@ export class DirectorySockets {
    * returning deduplicated asks (capped at 64) for either `Station` DO fan-out or direct `Directory` WebSockets.
    */
   authorizePersonLockAsks(station: string, raw: string): PersonLockAsk[] {
-    let body: { type?: unknown; workspace?: unknown; asks?: unknown; sub?: unknown; root?: unknown; genesis?: unknown; after?: unknown };
+    let parsed: unknown;
     try {
-      body = JSON.parse(raw) as typeof body;
+      parsed = JSON.parse(raw);
     } catch {
       return [];
     }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+    const body = parsed as { type?: unknown; workspace?: unknown; asks?: unknown; sub?: unknown; root?: unknown; genesis?: unknown; after?: unknown };
     if (body.type !== "person_lock.get") return [];
     const all = this.#db.memberships(station);
     if (all.length === 0) return [];
@@ -555,7 +561,16 @@ export class DirectorySockets {
    */
   async fetch(request: Request): Promise<Response> {
     if (new URL(request.url).pathname === "/mesh-relays/events" && request.method === "POST") {
-      const signed = await request.json() as { body?: unknown; signature?: unknown };
+      let parsed: unknown;
+      try {
+        parsed = await request.json();
+      } catch {
+        return Response.json({ error: "invalid_request" }, { status: 400 });
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return Response.json({ error: "invalid_request" }, { status: 400 });
+      }
+      const signed = parsed as { body?: unknown; signature?: unknown };
       const input = watchRequest(signed.body, Date.now());
       if (!input || typeof signed.signature !== "string" || !await verifyKeySignature(input.node, signed.signature, watchMessage(this.#db.env.PUBLIC_ORIGIN, signed.body as string))) {
         return Response.json({ error: "invalid_signature" }, { status: 401 });
@@ -604,10 +619,21 @@ export class DirectorySockets {
     if (frame === null) return Response.json({ error: "station_removed" }, { status: 404 });
     this.#db.ctx.acceptWebSocket(pair[1], [`station:${station}`]);
     pair[1].serializeAttachment({ station, caps: header(request, "caps") ?? "", at: Date.now() } satisfies Attachment);
-    pair[1].send(frame);
+    try {
+      pair[1].send(frame);
+    } catch {
+      // Closing already; station syncs on reconnect.
+    }
     // Its relay token (grants.ts), given again as it connects again.
     const relayToken = await relayTokenFrame(this.#db.env, station);
-    if (pair[1].readyState === WebSocket.OPEN) pair[1].send(relayToken);
+    const latest = pair[1].deserializeAttachment() as Attachment | null;
+    if (pair[1].readyState === WebSocket.OPEN && latest && "station" in latest && !latest.dropped) {
+      try {
+        pair[1].send(relayToken);
+      } catch {
+        // Closing already; station syncs on reconnect.
+      }
+    }
     await this.#member(pair[1], station, this.frame(station));
     await this.#earlier(Date.now() + SILENT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
@@ -663,7 +689,7 @@ export class DirectorySockets {
         // Closing already; station syncs on reconnect.
       }
     }
-    for (const ws of kept) void this.#member(ws, station, frame);
+    for (const ws of kept) void this.#member(ws, station, frame).catch((error) => console.error("directory: could not give membership", error));
   }
 
   /** A station's membership token (membership.ts `giveMembership`) for state frame `frame`, its state as it is now, as
@@ -770,7 +796,14 @@ export class DirectorySockets {
 
   /** What a station said (here or on its object), answered with `send`. */
   async said(station: string, message: string, send: (frame: string) => void): Promise<void> {
-    let body: {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(message);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+    const body = parsed as {
       type?: unknown;
       id?: unknown;
       after?: unknown;
@@ -785,11 +818,6 @@ export class DirectorySockets {
       asks?: unknown;
       hashes?: unknown;
     };
-    try {
-      body = JSON.parse(message);
-    } catch {
-      return;
-    }
     const all = this.#db.memberships(station);
     if (body.type === "rig_revoke.put") {
       if (all.length === 0) return;
@@ -950,7 +978,7 @@ export class DirectorySockets {
       } else {
         connected = true;
         // (a token due whatever the state says, given for the state as it is now: membership.ts `membershipDue`)
-        if (membershipDue(attachment, now)) void this.#member(ws, attachment.station, this.frame(attachment.station));
+        if (membershipDue(attachment, now)) void this.#member(ws, attachment.station, this.frame(attachment.station)).catch((error) => console.error("directory: could not give membership", error));
       }
     }
     return connected;
