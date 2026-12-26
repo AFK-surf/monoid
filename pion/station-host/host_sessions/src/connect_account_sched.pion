@@ -186,9 +186,28 @@ fn connect_account(w : Option[World], db : sql_db::Db, owner : TurnOwner, ws : O
 
 // A new chat's run as the policy has it: `picked` as it is where none is in force (`usual`, what it runs on with no
 // pick, is then never read), else the policy's account for it, or the run it would have had and why it is refused.
-fn connect_run(w : Option[World], db : sql_db::Db, owner : TurnOwner, ws : Option[String], picked : Option[InboundRun], usual : () -> InboundRun, now_ms : Int64, bound : Array[String] = []) -> (Option[InboundRun], String) {
+fn connect_run(w : Option[World], db : sql_db::Db, owner : TurnOwner, ws : Option[String], picked : Option[InboundRun], usual : () -> InboundRun, now_ms : Int64, bound : Array[String] = [], local_pool~ : Option[(base_codec::Json, Option[String])] = None) -> (Option[InboundRun], String) {
   let of = match ws { Some(id) => id; None => failover_home_ws(w, owner.data).unwrap_or("") }
-  match sched_route_policy(db, of) { Ok(None) => return (picked, ""); _ => () }
+  match sched_route_policy(db, of) {
+    Ok(None) => {
+      // A workspace channel brings an eligible pool, not a load-based pick. Prefer a free account,
+      // then let the turn queue hold it if capacity alone prevented a start.
+      match (local_pool, picked) {
+        (Some((cfg, home)), Some(run)) if !run.pinned => {
+          let pick = fn(uncapped : Bool) {
+            select_profile_with_config(w, db, owner, cfg, home, now_ms, run.runtime, run.model, ws, bound, [], false, new_chat=true, uncapped~)
+          }
+          let account = match pick(false) { Ok(p) => Ok(p); Err(_) => pick(true) }
+          return match account {
+            Ok(p) => (Some(InboundRun::{ ..run, profile: p.id }), "")
+            Err(e) => (None, e)
+          }
+        }
+        _ => return (picked, "")
+      }
+    }
+    _ => ()
+  }
   let run = match picked { Some(r) => r; None => usual() }
   match connect_account(w, db, owner, ws, run, now_ms, bound=bound) {
     Ok(r) => (Some(r), "")
@@ -370,7 +389,7 @@ fn connect_refused_told_ack(owner : TurnOwner, home : Option[String], ev : host_
   let said = fn(ok : Bool) -> Unit { match ack { Some(ch) => { let _ = ch.send(ok) }; None => () } }
   // (a Telegram connect's ACP refusal is said as Node says a `PermanentSessionError`; the others by the station away)
   let acp = ev.kind == "telegram" && error.contains(ACP_REFUSED)
-  if (!error.starts_with(CONNECT_REFUSED) && !acp) || (ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "telegram") { return said(true) }
+  if (!error.starts_with(CONNECT_REFUSED) && !acp) || (ev.kind != "slack" && ev.kind != "feishu" && ev.kind != "group" && ev.kind != "telegram" && !workspace_channel(ev)) { return said(true) }
   let home_ws = home.unwrap_or("")
   let ws = if ev.workspace != "" { ev.workspace } else { home_ws }
   let away = away_key_of(ws, ev.connect_id, ev.channel, ev.thread_ts)

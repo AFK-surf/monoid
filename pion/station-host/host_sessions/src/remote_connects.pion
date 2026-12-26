@@ -1529,9 +1529,10 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       } else {
         auto_run_of(bind)
       }
-      let (picked, refused) = match account { Some(f) => f(ev, bind); None => (None, "") }
-      let eff_cfg = if !(cfg_json is Null) { cfg_json } else { config_json_from_snapshot(data) }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only)
+      let pick = fn() { match account { Some(f) => f(ev, bind); None => (None, "") } }
+      let (picked, refused) = if workspace_channel(ev) { (None, "") } else { pick() }
+      let eff_cfg = if workspace_channel(ev) || !(cfg_json is Null) { cfg_json } else { config_json_from_snapshot(data) }
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only)
     }
   }
 }
@@ -1824,7 +1825,8 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let mut auto_ws : Option[String] = None
   let mut heard : Option[host_connects::ConnectInboundEvent] = None
   let peer_forwarded = !from_hub && imported.is_none() && !(prop(request, "kept") is Bool(true))
-  let cfg_json = if field(ev, "type") == "message" {
+  let shared = !from_hub && field(prop(request, "connect"), "origin") == PLUGIN_ORIGIN && field(prop(ev, "message"), "threadTs") == station_store::WORKSPACE_THREAD
+  let cfg_json = if field(ev, "type") == "message" && !shared {
     base_codec::json_obj(read_config_obj(w, self.data))
   } else {
     base_codec::json_null()

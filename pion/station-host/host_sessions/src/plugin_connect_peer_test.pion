@@ -177,6 +177,40 @@ test "plugin connect between stations: cut short before its claim is written, it
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
+test "workspace channel: a refused chat gets a safe notice on the original plugin channel" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/workspace-refused-" + clock_monotonic_us().to_string()
+  let a = pcp_station(root, "st_a")
+  let owner = wt_test_owner(a.data)
+  let pool = WaitPool::new(1, 4)
+  owner.cmft.pool = Some(pool)
+  let ev = host_connects::ConnectInboundEvent::{ ..pcp_event("alice", "room-1", "hello", "msg"), thread_ts: station_store::WORKSPACE_THREAD, explicit_runtime: "", bind_runtime: "" }
+  let _ = station_store::open_plugin_identities("ws_a", [], ["owner@example.com"], trusted=[PCP_ECHO])
+  let cfg = "{\"language\":\"en\",\"pluginBinds\":{\"ws_a\":{\"plugin:" + PCP_ECHO + "\":{\"runtime\":\"agy\",\"profile\":\"deleted\"}}}}"
+  pcx_ck(station_sys::write_file_atomic(a.data + "/config.json", cfg.to_bytes()), "config")
+  pcx_ck(!handle_connect_inbound(Some(w), a.db, owner, ev), "refused")
+  let job = match pool.queue.try_recv() { Ok(Some(Job::ConnectRefused(j))) => j; _ => panic("no notice") }
+  let key = plugin_connect_key("ws_a", PCP_ECHO, "refused")
+  PLUGIN_CONNECTS.with_lock(fn(items) {
+    items.set(key, PluginConnectRun::{ serial: 1, inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+  })
+  scope(w, fn(s : Scope) -> Unit {
+    let (inbox, stop) = (a.inbox, a.stop)
+    spawn(s, fn() -> Unit {
+      job.run(w, stop)
+      host_runtime::cancel(stop)
+      inbox.nudge()
+    })
+    a.d.run(inbox, stop, Channel::new(1))
+  })
+  PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
+  let _ = station_store::open_plugin_identities("ws_a", [], [])
+  let out = a.sent.join(" ")
+  pcx_ck(out.contains("room-1") && out.contains("workspace admin") && !out.contains(job.error) && !out.contains("deleted"), "channel notice: " + out)
+  a.db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
 test "workspace channel: a forwarded event needs both local approval and the current holder" (w : World) {
   station_sys::set_world(w)
   let root = station_sys::tmpdir() + "/host-sessions-plugin-workspace-" + clock_monotonic_us().to_string()
@@ -185,10 +219,12 @@ test "workspace channel: a forwarded event needs both local approval and the cur
   let ev = host_connects::ConnectInboundEvent::{ ..pcp_event("alice", "room-1", "hello", "p-ws"), thread_ts: station_store::WORKSPACE_THREAD, explicit_runtime: "", bind_runtime: "" }
   let rq = build_forward_connect_event("st_b", "ws_a", plugin_route_entry("ws_a", PCP_ECHO), "", ev)
   let owner = wt_test_owner(a.data)
-  let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"g\",\"runtime\":\"agy\"}],\"pluginBinds\":{\"ws_a\":{\"plugin:" + PCP_ECHO + "\":{\"runtime\":\"agy\",\"model\":\"gemini-helium\"}}}}") { Ok(v) => v; Err(e) => panic(e) }
+  let cfg = match base_codec::json_parse("{\"profiles\":[{\"id\":\"g\",\"runtime\":\"agy\",\"home\":\"homes/google\",\"access\":{\"kind\":\"subscription\"}}],\"pluginBinds\":{\"ws_a\":{\"plugin:" + PCP_ECHO + "\":{\"runtime\":\"agy\",\"model\":\"gemini-helium\"}}}}") { Ok(v) => v; Err(e) => panic(e) }
+  let mut picks = 0
   let take = fn(peer : String) {
     handle_connect_event_db(a.db, a.data, "st_a", Some("ws_a"), 1L, peer, "ws_a", rq, account=Some(fn(e, _bind) {
-      workspace_channel_run(None, a.db, owner, cfg, Some("ws_a"), e, 1L)
+      picks += 1
+      workspace_channel_run(Some(w), a.db, owner, cfg, Some("ws_a"), e, 1L)
     }))
   }
   let cid = host_upkeep::plugin_route_id("ws_a", PCP_ECHO)
@@ -200,6 +236,7 @@ test "workspace channel: a forwarded event needs both local approval and the cur
   pcx_ck(plugin_thread_station(a.db, "ws_a", PCP_ECHO, ev) == ("st_a", ev.thread_ts), "only the shared route")
   pcx_ck(take("st_c") is Err(_), "not the holder")
   match take("st_b") { Ok(v) => pcx_ck(v, "approved holder"); Err(e) => panic(e) }
+  pcx_ck(take("st_b") is Ok(_) && picks == 1, "no second account lookup")
   let key = pcx_text(a.db, "SELECT key AS v FROM sessions")
   pcx_ck(key != "" && !is_external_plugin_session(a.db, key) && pcx_text(a.db, "SELECT runtime AS v FROM sessions") == "agy", "trusted with the receiving station's bind")
   let _ = station_store::open_plugin_identities("ws_a", [], [])

@@ -366,6 +366,7 @@ fn handle_connect_inbound_in_db(
   auto : Option[AutoRun] = None,
   made : Array[String] = [],
   picked : Option[InboundRun] = None,
+  workspace_pick~ : Option[() -> (Option[InboundRun], String)] = None,
   // (the chat this message began, where it began one: a new session's listing is of it alone)
   begun : Array[Int64] = [],
   // (why the workspace's scheduling policy lets no account run a new chat of it here, "" where it does or none is in
@@ -495,6 +496,10 @@ fn handle_connect_inbound_in_db(
             Ok(true)
           }
           None => {
+            let (picked, refused) = match workspace_pick {
+              Some(pick) if workspace_channel(ev) => pick()
+              _ => (picked, refused)
+            }
             if refused != "" { return Err(reject(CONNECT_REFUSED + refused)) }
             if workspace_channel(ev) && picked.is_none() { return Err(reject(CONNECT_REFUSED + "choose a model for this workspace channel")) }
             let target_ws_opt = optional(target_ws_str)
@@ -834,9 +839,13 @@ fn connect_picked(w : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : b
 fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner, ev : host_connects::ConnectInboundEvent, quoted : String = "", quoted_text : String = "", quoted_files_json : String = "", refusal : Option[Array[String]] = None) -> Bool {
   let data = owner.data
   let ack = ev.ack
-  let (cfg, local_desc) = match read_local_connect_config(w, data, ev.connect_id) {
-    Ok(pair) => pair
-    Err(e) => return refuse_connect_inbound(w, ack, ev.connect_id, e)
+  let (cfg, local_desc) = if workspace_channel(ev) {
+    (base_codec::json_null(), base_codec::json_null())
+  } else {
+    match read_local_connect_config(w, data, ev.connect_id) {
+      Ok(pair) => pair
+      Err(e) => return refuse_connect_inbound(w, ack, ev.connect_id, e)
+    }
   }
   let auto = if workspace_channel(ev) { None } else { resolve_inbound_auto(cfg, ev) }
   let home = match w {
@@ -861,14 +870,18 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   } else {
     filter_connect_bound_profiles_in(cfg, raw_bound, ws=ws, home=home, console_only=console_only)
   }
-  let (picked, refused) = if workspace_channel(ev) {
-    workspace_channel_run(w, db, owner, cfg, home, ev, now)
-  } else { connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, now, bound=eff_bound) }
+  let workspace_pick = fn() -> (Option[InboundRun], String) {
+    match read_local_connect_config(w, data, ev.connect_id) {
+      Ok((config, _)) => workspace_channel_run(w, db, owner, config, home, ev, now)
+      Err(e) => (None, e)
+    }
+  }
+  let (picked, refused) = if workspace_channel(ev) { (None, "") } else { connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, now, bound=eff_bound) }
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let said : Array[(Int64, base_codec::Json)] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner), console_only=Some(console_only)) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, workspace_pick=Some(workspace_pick), picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner), console_only=Some(console_only)) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       // Fence 4: `prepared` S_B never self-activates on inbound; real non-bot messages trigger off-actor route-truth check.
