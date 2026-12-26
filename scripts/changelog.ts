@@ -150,11 +150,12 @@ const NOTHING = /^(none|n\/?a|nothing|无|没有|-+)[.。]?$/i;
  * the same trailers (b7abff2e's one line showed four times in the update dialog).
  */
 export function readMessage(message: string): { text: string[]; fixes: number[]; parts: string[]; channel?: string[] } {
+  const normalized = message.replace(/\r\n?/g, "\n");
   const text: string[] = [];
   const fixes: number[] = [];
   const parts: string[] = [];
   const channels: string[] = [];
-  for (const paragraph of message.split("\n").slice(1).join("\n").split(/\n[ \t]*\n/)) {
+  for (const paragraph of normalized.split("\n").slice(1).join("\n").split(/\n[ \t]*\n/)) {
     const lines = paragraph.split("\n").filter((l) => l.trim());
     if (!lines.length || !lines.every((l, i) => TRAILER.test(l) || (i > 0 && /^\s/.test(l)))) continue;
     for (const line of lines.join("\n").replace(/\n\s+/g, " ").split("\n")) {
@@ -186,6 +187,9 @@ export function refused(message: string): string[] {
   if ((text.length || fixes.length) && !parts.length) why.push(`no Changelog-parts: say which of ${PART_NAMES.join(", ")} people see it in (none: it needs no release)`);
   const unknown = parts.filter((p) => !isPart(p) && p !== "none");
   if (unknown.length) why.push(`"Changelog-parts: ${unknown.join(", ")}": the parts are ${PART_NAMES.join(", ")}, or none`);
+  if (parts.includes("none") && parts.some((p) => isPart(p))) {
+    why.push(`"Changelog-parts": cannot combine none with release parts (${parts.filter(isPart).join(", ")})`);
+  }
   const badChannel = channel.filter((c) => c !== "beta");
   if (badChannel.length) why.push(`"Changelog-channel: ${badChannel.join(", ")}": only beta is supported`);
   return why;
@@ -252,13 +256,20 @@ export function stable(root: string, beta: Entry[] = []): Entry[] {
 }
 
 export function readRelease(file: string, name = "release"): Entry {
-  const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(file);
+  const normalized = file.replace(/\r\n?/g, "\n");
+  const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(normalized);
   if (!m) throw new Error(`${name}: no front matter (--- version, date, parts ---)`);
   const field = (key: string) => new RegExp(`^${key}:\\s*(.+)$`, "m").exec(m[1]!)?.[1]?.trim();
   const version = Number(field("version"));
   const date = field("date") ?? "";
   if (!Number.isSafeInteger(version) || version <= 0) throw new Error(`${name}: version: <the commits up to the release>`);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`${name}: date: YYYY-MM-DD`);
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!dateMatch) throw new Error(`${name}: date: YYYY-MM-DD`);
+  const year = Number(dateMatch[1]), month = Number(dateMatch[2]), day = Number(dateMatch[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
+    throw new Error(`${name}: date: invalid calendar date ${date}`);
+  }
   const parts = (field("parts") ?? "").replace(/[[\]]/g, "").split(/[,\s]+/).filter(Boolean) as Part[];
   const known: Part[] = ["station", "web", "android", "desktop", "cloud"];
   const unknown = parts.filter((p) => !known.includes(p));
@@ -275,7 +286,7 @@ export function lastBase(root: string): number {
   const dir = join(root, "docs/releases");
   const newest = (existsSync(dir) ? readdirSync(dir) : [])
     .filter((f) => /^0\.\d+\.\d+\.md$/.test(f))
-    .map((f) => readFileSync(join(dir, f), "utf8"))
+    .map((f) => readFileSync(join(dir, f), "utf8").replace(/\r\n?/g, "\n"))
     .map((file) => ({ version: readRelease(file).version, base: /^base:[ \t]*(\S+)[ \t]*$/m.exec(/^---\n([\s\S]*?)\n---/.exec(file)?.[1] ?? "")?.[1] }))
     .sort((a, b) => b.version - a.version)[0];
   if (!newest?.base) return newest?.version ?? 0;
@@ -293,19 +304,51 @@ export function draft(root: string, rev = "HEAD"): string {
   return `# The test channel's changes since the last release (0.1.${last}), up to 0.1.${head}\n\n${lines.join("\n")}\n`;
 }
 
+export type CliCommand =
+  | { mode: "beta"; rev: string }
+  | { mode: "stable"; rev: string }
+  | { mode: "draft"; rev: string }
+  | { mode: "refuse"; target: string };
+
+export function parseCli(argv: string[]): CliCommand | null {
+  const [first, second, ...rest] = argv;
+  if (rest.length > 0) return null;
+  if (first === undefined) return { mode: "beta", rev: "HEAD" };
+  if (first === "--refuse") {
+    if (!second) return null;
+    return { mode: "refuse", target: second };
+  }
+  if (first === "--stable" || first === "--draft") {
+    if (second !== undefined && (!second || second.startsWith("-"))) return null;
+    return { mode: first === "--stable" ? "stable" : "draft", rev: second ?? "HEAD" };
+  }
+  if (first.startsWith("-") || second !== undefined) return null;
+  return { mode: "beta", rev: first };
+}
+
 if (import.meta.main) {
   const root = join(import.meta.dirname, "..");
-  const [flag, rev] = process.argv[2]?.startsWith("--") ? [process.argv[2], process.argv[3]] : [undefined, process.argv[2]];
-  if (flag === "--refuse") {
+  const parsed = parseCli(process.argv.slice(2));
+  if (!parsed) {
+    console.error("usage: node scripts/changelog.ts [--stable [rev] | --draft [rev] | --refuse <file|range> | [rev]]");
+    process.exit(2);
+  }
+  if (parsed.mode === "refuse") {
     // A commit message's file (the commit-msg hook), or a range's commits (CI): what refused says.
-    const arg = rev!;
-    const messages = existsSync(arg) ? [["this commit", readFileSync(arg, "utf8")]]
-      : execFileSync("git", ["log", "--format=%h%x1f%B%x1e", arg], { cwd: root, encoding: "utf8" }).split("\x1e").map((r) => r.trim()).filter(Boolean).map((r) => r.split("\x1f"));
-    const refusals = messages.flatMap(([commit, m]) => refused(m!).map((why) => `${commit}: ${why} (scripts/changelog.ts)`));
+    const arg = parsed.target;
+    const messages: [string, string][] = existsSync(arg) ? [["this commit", readFileSync(arg, "utf8")]]
+      : execFileSync("git", ["log", "--format=%h%x1f%B%x1e", arg], { cwd: root, encoding: "utf8" })
+        .split("\x1e")
+        .filter((r) => r.includes("\x1f"))
+        .map((r) => {
+          const sep = r.indexOf("\x1f");
+          return [r.slice(0, sep).trim(), r.slice(sep + 1)];
+        });
+    const refusals = messages.flatMap(([commit, m]) => refused(m).map((why) => `${commit}: ${why} (scripts/changelog.ts)`));
     for (const why of refusals) console.error(why);
     process.exit(refusals.length ? 1 : 0);
   }
-  if (flag === "--stable") console.log(JSON.stringify(stable(root, changelog(root, rev ?? "HEAD"))));
-  else if (flag === "--draft") process.stdout.write(draft(root, rev ?? "HEAD"));
-  else console.log(JSON.stringify(changelog(root, rev ?? "HEAD")));
+  if (parsed.mode === "stable") console.log(JSON.stringify(stable(root, changelog(root, parsed.rev))));
+  else if (parsed.mode === "draft") process.stdout.write(draft(root, parsed.rev));
+  else console.log(JSON.stringify(changelog(root, parsed.rev)));
 }
