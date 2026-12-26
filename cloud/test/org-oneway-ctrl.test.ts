@@ -136,10 +136,13 @@ test("Station rejects connect with 409 capabilities_changed and drops open socke
     getWebSockets: () => (oldWs.readyState === 1 ? [oldWs] : []),
     acceptWebSocket: () => {},
   };
+  const left: Array<[string, number]> = [];
   const dirStub = {
     stationConnected: async () => ({ frame: ctrlFrame, gen: 2 }),
     stationState: async () => ctrlFrame,
-    stationDisconnected: async () => {},
+    stationLeft: async (st: string, gen: number) => {
+      left.push([st, gen]);
+    },
     stationSaid: async () => [],
     stationPersonLockAsks: async () => [],
   };
@@ -162,6 +165,8 @@ test("Station rejects connect with 409 capabilities_changed and drops open socke
   }));
   assert.equal(res.status, 409);
   assert.deepEqual(await res.json(), { error: "capabilities_changed" });
+  assert.deepEqual(left, [], "surviving socket stays live in Directory");
+  assert.equal(oldWs.attachment.gen, 2, "surviving socket adopts bumped Directory gen so its later close clears live");
 
   await obj.deliver("a".repeat(64), { state: true, frame: ctrlFrame });
   assert.deepEqual(oldWs.closed, { code: 4000, reason: "station capabilities changed" });
@@ -208,6 +213,7 @@ test("Station 409 capabilities_changed early return clears opening state", async
   const connectedReached = new Promise<void>((resolve) => {
     markConnectedReached = resolve;
   });
+  const left: Array<[string, number]> = [];
   const dirStub = {
     stationConnected: async () => {
       markConnectedReached();
@@ -215,7 +221,9 @@ test("Station 409 capabilities_changed early return clears opening state", async
       return { frame: ctrlFrame, gen: 2 };
     },
     stationState: async () => ctrlFrame,
-    stationDisconnected: async () => {},
+    stationLeft: async (st: string, gen: number) => {
+      left.push([st, gen]);
+    },
     stationSaid: async () => [],
     stationPersonLockAsks: async () => [],
   };
@@ -244,6 +252,104 @@ test("Station 409 capabilities_changed early return clears opening state", async
   const res = await pending;
   assert.equal(res.status, 409);
   assert.deepEqual(await res.json(), { error: "capabilities_changed" });
+  assert.deepEqual(left, [[stationId, 2]], "409 with no open socket releases the Directory live entry immediately");
 
   assert.deepEqual(await obj.deliver(stationId, { frames: ['{"type":"release"}'] }), { live: false });
+});
+
+test("Station reconciles Directory gen across concurrent opening abort and subsequent failure", async () => {
+  const { Station } = await loadCloudBundle();
+  const ctrlFrame = JSON.stringify({
+    type: "state",
+    workspace: "ws_a",
+    workspace_name: "A",
+    peers: [],
+    workspaces: [],
+    controlled_workspaces: [{ workspace: "ws_b", workspace_name: "B", peers: [{ id: "st_b", name: "b", version: "1.0.0" }] }],
+  });
+  const g = globalThis as Record<string, unknown>;
+  if (typeof g.WebSocketRequestResponsePair === "undefined") {
+    g.WebSocketRequestResponsePair = class WebSocketRequestResponsePair {
+      request: string;
+      response: string;
+      constructor(request: string, response: string) {
+        this.request = request;
+        this.response = response;
+      }
+    };
+  }
+  const kv = new Map<string, unknown>();
+  const ctx = {
+    storage: {
+      kv: { get: (k: string) => kv.get(k), put: (k: string, v: unknown) => { kv.set(k, v); } },
+      getAlarm: async () => Date.now() + 60_000,
+      setAlarm: async () => {},
+      deleteAlarm: async () => {},
+    },
+    setWebSocketAutoResponse: () => {},
+    getWebSockets: () => [],
+    acceptWebSocket: () => {},
+  };
+  let releaseFirst!: () => void;
+  const firstHeld = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let markFirstReached!: () => void;
+  const firstReached = new Promise<void>((resolve) => {
+    markFirstReached = resolve;
+  });
+  let calls = 0;
+  const left: Array<[string, number]> = [];
+  const dirStub = {
+    stationConnected: async () => {
+      calls++;
+      if (calls === 1) {
+        markFirstReached();
+        await firstHeld;
+        throw new Error("directory unavailable");
+      }
+      return { frame: ctrlFrame, gen: 5 };
+    },
+    stationState: async () => ctrlFrame,
+    stationLeft: async (st: string, gen: number) => {
+      left.push([st, gen]);
+    },
+    stationSaid: async () => [],
+    stationPersonLockAsks: async () => [],
+  };
+  const env = {
+    PUBLIC_ORIGIN: "https://app.example.com",
+    STATION_GRANT_KEY: "",
+    DIRECTORY: {
+      idFromName: (n: string) => n,
+      get: () => dirStub,
+      getByName: () => dirStub,
+    },
+  };
+  const stationId = "c".repeat(64);
+  const obj = new Station(ctx, env);
+  const first = obj.fetch(new Request("https://app.example.com/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": stationId,
+      "x-stillfail-caps": "org-oneway,org-oneway-ctrl,org-rpc",
+    },
+  }));
+  await firstReached;
+
+  // Second opening gets gen 5 from Directory and aborts with 409 while first is still opening.
+  const second = await obj.fetch(new Request("https://app.example.com/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": stationId,
+      "x-stillfail-caps": "org-oneway,org-rpc",
+    },
+  }));
+  assert.equal(second.status, 409);
+  assert.deepEqual(left, [], "must not call stationLeft while another opening is still in flight");
+
+  // First opening now fails before obtaining a gen of its own; the carried gen 5 must still be released.
+  releaseFirst();
+  await assert.rejects(first, /directory unavailable/);
+  assert.deepEqual(left, [[stationId, 5]], "last failing opening releases carried Directory gen");
 });
