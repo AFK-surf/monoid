@@ -822,10 +822,10 @@ test("an update that has to restart a station it lacks the rights for stops noth
 test("an update that may not rename the tasks hands nothing over, once, for the one that has the rights", { skip: powershell ? false : "no PowerShell here" }, async () => {
   const script = windowsInstallScript("https://app.monoid.build", "stable", "en");
   const fn = (name: string) => script.match(new RegExp(`^function ${name}(?:\\(.*?)? \\{.*?^\\}$`, "ms"))![0].replace(isAdmin, "$admin");
-  const block = script.match(/^if \(\$runId -and -not \$joining .*?^\}$/ms)?.[0];
+  const block = script.match(/^if \(\$runId -and -not \$Token .*?^\}$/ms)?.[0];
   assert.ok(block);
   // Before the new release is put in place, or the station asked to go.
-  assert.ok(script.indexOf(block) < script.indexOf("\nif (-not $joining -and -not $forceRestart -and $station -and $sameTask"));
+  assert.ok(script.indexOf(block) < script.indexOf("\nif (-not $anew -and -not $forceRestart -and $station -and $sameTask"));
   const dir = mkdtempSync(join(tmpdir(), "install-ps-asked-"));
   // `rev`: the word it finds, the one there should it end early, and the one it leaves once it is through.
   const cases: { name: string; before?: string; code: number; rev: [string, string, string?] }[] = [
@@ -840,7 +840,7 @@ test("an update that may not rename the tasks hands nothing over, once, for the 
     { name: "an administrator", before: "$admin = $true", code: 0, rev: ["4 again", "4 again kept", "4"] },
     { name: "a task without them", before: "$level = 'Limited'", code: 0, rev: ["4 again", "4 again kept", "4 again"] },
     { name: "one a person runs", before: "$runId = ''", code: 0, rev: ["4 again", "4 again kept", "4 again"] },
-    { name: "one that joins", before: "$joining = $true", code: 0, rev: ["4 again", "4 again kept", "4 again"] },
+    { name: "one that joins", before: "$Token = 'a-token'", code: 0, rev: ["4 again", "4 again kept", "4 again"] },
   ];
   try {
     await Promise.all(
@@ -856,7 +856,7 @@ test("an update that may not rename the tasks hands nothing over, once, for the 
             [
               "$ErrorActionPreference = 'Stop'",
               loadCmdlets,
-              `$data = '${q(data)}'; $run = Join-Path $data 'run'; $task = 'still.fail station'; $runId = '1'; $joining = $false; $forceRestart = $false; $haveTask = $true; $prevTaskXml = '<Task/>'; $adminRun = $false`,
+              `$data = '${q(data)}'; $run = Join-Path $data 'run'; $task = 'still.fail station'; $runId = '1'; $Token = ''; $forceRestart = $false; $haveTask = $true; $prevTaskXml = '<Task/>'; $adminRun = $false`,
               "$product = 'stillfail'; $productName = 'still.fail'; $cloudName = 'monoid'; $env:STILLFAIL_TASK = $null; $launch = 'station-w.exe'; $arguments = 'run'; $rescueBin = 'rescue.exe'",
               "$admin = $false; $level = 'Highest'; $rename = @{ left = $false; refused = $false }; $tasks = @{ 'still.fail station' = @{ Execute = $launch; Arguments = $arguments } }",
               before ?? "",

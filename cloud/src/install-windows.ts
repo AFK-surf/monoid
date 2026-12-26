@@ -1297,7 +1297,7 @@ function AskRights {
 # A handover needs no such rights, but the rename does, and is refused without them. Nothing is handed over yet, and the
 # station runs this again at once, with them: no person is asked, and no turn waits for it. Once an update alone: the run
 # that finds ' again kept' goes on, whatever its rights. Not one a person runs, which has nobody to run it again.
-if ($runId -and -not $joining -and -not $forceRestart -and $revAsked -ne '${WINDOWS_SERVICE_TEMPLATE_REV} again kept' -and @(TasksToRename).Count -gt 0 -and (LacksRights)) {
+if ($runId -and -not $Token -and -not $forceRestart -and $revAsked -ne '${WINDOWS_SERVICE_TEMPLATE_REV} again kept' -and @(TasksToRename).Count -gt 0 -and (LacksRights)) {
   WriteServiceTemplateRev ' again kept'
   AskRights
   exit 77
