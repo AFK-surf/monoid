@@ -240,3 +240,17 @@ test "tags as sent are TagsView: empty, plain, nextCursor, staleCursor" {
   sent(core_bus::TypedTagsView::{ items: core_bus::Rows::of([]), total: 2L, next_cursor: None, stale_cursor: Some(true) }, "staleCursor", false)
   sent(core_bus::TypedTagsView::{ items: core_bus::Rows::of([row]), total: 2L, next_cursor: Some("s:1:1"), stale_cursor: Some(true) }, "whole", true)
 }
+
+test "a chat's outline as sent is ChatOutlineView: empty, plain, with elsewhere, and whole=false" {
+  let sent = fn(v : core_bus::TypedChatOutlineView, what : String, full : Bool) {
+    ans_is("ChatOutlineView", "chatOutline", core_bus::TypedView::ChatOutline(v), what, full=full)
+  }
+  sent(present::chat_outline_value_meta([], base_codec::json_obj([]), [], 0, 0, true, 1791277200000L, 0, "en"), "empty", false)
+  let people = [present::PersonMeta::{ seq: 1, at: Some(1791270000000.0), author: "lin@example.com" }]
+  let plain = present::chat_outline_value_meta(people, base_codec::json_obj([("email", base_codec::json_str("lin@example.com"))]), [], 2, 5, false, 1791277200000L, 0, "zh")
+  if plain.others || plain.whole || plain.days.items[0].elsewhere is Some(_) { panic("plain outline") }
+  sent(plain, "plain", false)
+  let ext = present::chat_outline_value_meta(people, base_codec::json_obj([("email", base_codec::json_str("lin@example.com"))]), [], 5, 5, true, 1791277200000L, 0, "zh", elsewhere=[("s/1/0", 1, 1791270060000.0, "mei@example.com")])
+  if !ext.others || ext.count != 2 || !ext.whole { panic("ext outline") }
+  sent(ext, "with elsewhere", true)
+}

@@ -868,12 +868,12 @@ pub fn chat_outline_value_meta(
   offset_min : Int,
   lang : String,
   elsewhere : Array[(String, Int, Double, String)] = [],
-) -> base_codec::Json {
+) -> core_bus::TypedChatOutlineView {
   let dates : Array[String] = []
-  let days : Map[String, (String, Array[base_codec::Json], Array[base_codec::Json])] = Map::new()
+  let days : Map[String, (String, Array[Int64], Array[core_bus::TypedOutlineElsewhere])] = Map::new()
   let mut others = false
   let count = people.length() + elsewhere.length()
-  let get_day = fn(at : Option[Double]) -> (Array[base_codec::Json], Array[base_codec::Json]) {
+  let get_day = fn(at : Option[Double]) -> (Array[Int64], Array[core_bus::TypedOutlineElsewhere]) {
     let date = match at {
       Some(t) if t > 0.0 => {
         let (y, mo, d, _, _, _) = views::local_parts(t.floor().to_int64(), offset_min)
@@ -889,8 +889,8 @@ pub fn chat_outline_value_meta(
           Some(t) if t > 0.0 => views::format_day_label(t.floor().to_int64(), now_ms, offset_min, lang)
           _ => ""
         }
-        let seqs : Array[base_codec::Json] = []
-        let exts : Array[base_codec::Json] = []
+        let seqs : Array[Int64] = []
+        let exts : Array[core_bus::TypedOutlineElsewhere] = []
         days.set(date, (label, seqs, exts))
         (seqs, exts)
       }
@@ -901,19 +901,16 @@ pub fn chat_outline_value_meta(
       others = true
     }
     let (seqs, _) = get_day(m.at)
-    seqs.push(base_codec::json_int(m.seq))
+    seqs.push(m.seq.to_int64())
   }
   for e in elsewhere {
     let (ekey, eafter, eat, euser) = e
     if !others && !page_is_viewer(viewer, euser, slack_users) {
       others = true
     }
-    let (_, exts) = get_day(if eat > 0.0 { Some(eat) } else { None })
-    exts.push(base_codec::json_obj([
-      ("key", base_codec::json_str(ekey)),
-      ("after", base_codec::json_int(eafter)),
-      ("at", base_codec::json_int64(eat.floor().to_int64())),
-    ]))
+    let at_ok = eat > 0.0 && eat.is_finite()
+    let (_, exts) = get_day(if at_ok { Some(eat) } else { None })
+    exts.push(core_bus::TypedOutlineElsewhere::{ key: ekey, after: eafter.to_int64(), at: if eat.is_finite() { eat.floor().to_int64() } else { 0L } })
   }
   if elsewhere.length() > 0 && dates.length() > 1 {
     for i in 1..<dates.length() {
@@ -926,27 +923,12 @@ pub fn chat_outline_value_meta(
       dates[j] = cur
     }
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedOutlineDay] = []
   for d in dates {
     let (label, seqs, exts) = match days.get(d) { Some(x) => x; None => continue }
-    let fs : Array[(String, base_codec::Json)] = [
-      ("date", base_codec::json_str(d)),
-      ("day", base_codec::json_str(label)),
-      ("seqs", base_codec::json_arr(seqs)),
-    ]
-    if exts.length() > 0 {
-      fs.push(("elsewhere", base_codec::json_arr(exts)))
-    }
-    out.push(base_codec::json_obj(fs))
+    out.push(core_bus::TypedOutlineDay::{ date: d, day: label, seqs: core_bus::Rows::of(seqs), elsewhere: if exts.length() > 0 { Some(core_bus::Rows::of(exts)) } else { None } })
   }
-  base_codec::json_obj([
-    ("days", base_codec::json_arr(out)),
-    ("count", base_codec::json_int(count)),
-    ("others", base_codec::json_bool(others)),
-    ("held", base_codec::json_int(held)),
-    ("of", base_codec::json_int(of)),
-    ("whole", base_codec::json_bool(whole)),
-  ])
+  core_bus::TypedChatOutlineView::{ days: core_bus::Rows::of(out), count, others, held, of, whole }
 }
 
 fn cp_two(n : Int) -> String {

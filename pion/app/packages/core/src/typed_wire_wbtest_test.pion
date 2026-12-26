@@ -72,6 +72,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Tags(_)) => "tags;" + head.stringify()
     Some(core_bus::TypedView::StationMove(_)) => "stationMove;" + head.stringify()
     Some(core_bus::TypedView::ChatThings(_)) => "chatThings;" + head.stringify()
+    Some(core_bus::TypedView::ChatOutline(_)) => "chatOutline;" + head.stringify()
     Some(core_bus::TypedView::ChatLetters(_)) => "chatLetters;" + head.stringify()
     Some(core_bus::TypedView::Archive(_)) => "archive;" + head.stringify()
     Some(core_bus::TypedView::History(_)) => "history;" + head.stringify()
@@ -690,6 +691,7 @@ test "the archive and the notices stand for the structs they were made as" {
   for case in [
     ("archive", "{\"days\":[],\"errors\":[],\"wait\":{\"reading\":false,\"failing\":[],\"empty\":true},\"total\":1}"),
     ("notices", "{\"items\":[]}"),
+    ("chatOutline", "{\"days\":[{\"date\":\"2026-10-06\",\"day\":\"今天\",\"seqs\":[1,3]}],\"count\":2,\"others\":false,\"held\":2,\"of\":2,\"whole\":true}"),
   ] {
     guard core_bus::view_read(case.0, case.1) is Some(view) else { panic(case.0 + ": not a view") }
     let s = client.subscribe(case.0)

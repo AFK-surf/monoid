@@ -736,7 +736,7 @@ fn ClientCore::evaluate_chat_outline_topic(self : ClientCore, id : Int64, topic 
   let v = present::chat_outline_value_meta(people, viewer, slack_users, held, of, whole, now_ms, self.utc_offset_min, self.lang, elsewhere=ext_tuples)
   self.chat_page_reads.deps.read("midnight")
   self.arm_chat_outline_midnight_wake(now_ms)
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatOutlineView", v), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatOutline(v)))
 }
 
 fn ClientCore::arm_chat_outline_midnight_wake(self : ClientCore, now_ms : Int64) -> Unit {
