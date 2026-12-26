@@ -9,6 +9,8 @@ import { relayedPicture } from "../../shared/picture-relay.ts";
 /** How large a picture fetched for a page may be. */
 export const PICTURE_BYTES = 2 * 1024 * 1024;
 const KEPT_SECONDS = 86_400;
+const PICTURE_TIMEOUT_MS = 10_000;
+const IMAGE_TYPE = /^image\/[a-z0-9][a-z0-9.+-]{0,63}$/;
 
 /** GET /v1/pictures: the picture at `url`, as `get` (the Worker's fetch) has it. */
 export async function servePicture(request: Request, get: (url: string, init: RequestInit) => Promise<Response> = fetch): Promise<Response> {
@@ -16,12 +18,17 @@ export async function servePicture(request: Request, get: (url: string, init: Re
   if (!relayedPicture(url)) return reply({ error: "not_relayed" }, 400);
   let r: Response;
   try {
-    r = await get(url, { redirect: "manual", headers: { "user-agent": "stillfail-cloud" }, cf: { cacheEverything: true, cacheTtl: KEPT_SECONDS } } as RequestInit);
+    r = await get(url, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(PICTURE_TIMEOUT_MS),
+      headers: { "user-agent": "stillfail-cloud" },
+      cf: { cacheEverything: true, cacheTtl: KEPT_SECONDS },
+    } as RequestInit);
   } catch {
     return reply({ error: "unreachable" }, 502);
   }
   const type = (r.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
-  if (r.status !== 200 || !type.startsWith("image/") || type.includes("svg")) {
+  if (r.status !== 200 || !IMAGE_TYPE.test(type) || type.includes("svg") || type.endsWith("+xml")) {
     await r.body?.cancel().catch(() => {});
     return reply({ error: "not_found" }, 404);
   }
@@ -39,6 +46,7 @@ export async function servePicture(request: Request, get: (url: string, init: Re
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
+        if (!value || value.byteLength === 0) continue;
         length += value.byteLength;
         if (length > PICTURE_BYTES) {
           // A broken connection's cleanup must not turn a size rejection into an unrelated error.
@@ -53,11 +61,13 @@ export async function servePicture(request: Request, get: (url: string, init: Re
         body.set(value, length - value.byteLength);
       }
     } catch {
+      await reader.cancel().catch(() => {});
       return reply({ error: "unreachable" }, 502);
     } finally {
       reader.releaseLock();
     }
   }
+  if (length === 0) return reply({ error: "not_found" }, 404);
   return new Response(body.subarray(0, length), {
     headers: {
       "content-type": type,
