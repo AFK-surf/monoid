@@ -23,9 +23,11 @@ fn out_of_workspace(w : World, data : String, ws : Option[String]) -> Bool {
   disk_json(w, data + "/mesh/cloud.json") is Ok(cloud) && !full_member(cloud, ws)
 }
 
-// `launch_auto_resume_turn`'s turn kept until the station is in its workspace: true where it is not now.
+// `launch_auto_resume_turn`'s turn kept until the station is in its workspace: true where it is not now. One of a chat
+// that went to another station waits for none.
 fn resume_waits_for_workspace(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, tid : Int64) -> Bool {
   if session_in_a_workspace(w, db, owner.data, key) { return false }
+  if db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) is Ok(Some(r)) && handoff_ws_is_inactive(text_column(r, "ws")) { return false }
   owner.failover.unbound_resumes.set(key, (turn, tid))
   true
 }

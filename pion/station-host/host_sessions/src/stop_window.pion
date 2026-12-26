@@ -132,6 +132,7 @@ fn stop_put_off_resume(owner : TurnOwner, key : String) -> Bool {
   let waited = resume_put_off(owner, key)
   let _ = owner.rooms.take_deferred_recovery(key)
   let _ = owner.failover.unbound_resumes.remove(key)
+  if waited { wake_turn_waiters(owner, key) }
   waited
 }
 

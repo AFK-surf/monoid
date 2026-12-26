@@ -176,13 +176,71 @@ test "crash resumes: those whose room was held as the station started go on a fe
     r.adopt()
     let _ = r.tick(w, s)
     crs_must(r.owner.active.length() == 0, "none begins while its room is held")
-    for key in keys {
-      r.owner.rooms.end(key)
-      let (turn, tid) = match r.owner.rooms.take_deferred_recovery(key) { Some(t) => t; None => panic(key + " not kept") }
-      put_off_resume_begun(r.owner, key, turn, tid, fn(k : String, t : String, th : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, k, t, th) })
-    }
+    for key in keys { r.let_go(w, s, key) }
     let _ = r.tick(w, s)
     crs_must(r.owner.active.length() == CRASH_RESUMES_AT_ONCE && r.said().length() == CRASH_RESUMES_AT_ONCE, "a few at a time, each told")
+  })
+}
+
+// Room `key` let go of (`handle_release`).
+fn CrsRig::let_go(self : CrsRig, w : World, s : Scope, key : String) -> Unit {
+  self.owner.rooms.end(key)
+  if let Some((turn, tid)) = self.owner.rooms.take_deferred_recovery(key) {
+    put_off_resume_begun(self.owner, key, turn, tid, fn(k : String, t : String, th : Int64) -> Unit { launch_auto_resume_turn(w, s, self.engine, self.db, self.owner, k, t, th) })
+  }
+}
+
+test "crash resumes: one whose room was taken while it waited goes on once it is let go of, a stopped or moved one does not" (w : World) {
+  crs_run(w, "room-taken", 9, fn(s, r) {
+    r.adopt()
+    let _ = r.tick(w, s)
+    // (four begun; the next four held as they come up, by what looks for idle chats alone)
+    let order = r.owner.failover.crash_resumes.order
+    let (free, stopped, moved, mar, last) = (order[0], order[1], order[2], order[3], order[4])
+    let taken = [free, stopped, moved, mar]
+    for key in taken { crs_must(r.owner.rooms.start(key, true), key + " held") }
+    r.clock.advance(CRASH_RESUME_OPENS_MS)
+    let _ = r.tick(w, s)
+    crs_must(r.owner.active.contains(last), "none held takes another's place")
+    for key in taken { crs_must(!r.owner.active.contains(key) && resume_put_off(r.owner, key), key + " waits for its room") }
+    crs_must(stop_put_off_resume(r.owner, stopped), "a stop finds it")
+    jno_must_run(r.db, "UPDATE sessions SET ws='handed:x' WHERE key=?1", [base_codec::json_str(moved)])
+    jno_must_run(r.db, "UPDATE sessions SET runtime='mar' WHERE key=?1", [base_codec::json_str(mar)])
+    crs_must(r.said().length() == 5, "none held is told that it goes on")
+    for key in taken { r.let_go(w, s, key) }
+    for _ in 0..<3 { let _ = r.tick(w, s); r.clock.advance(CRASH_RESUME_OPENS_MS) }
+    crs_must(r.owner.active.contains(free), "the one let go of goes on")
+    for key in [stopped, moved, mar] { crs_must(!r.owner.active.contains(key) && !resume_put_off(r.owner, key), key + " does not go on") }
+    crs_must(r.said().length() == 6, "each that goes on told once, no other: " + r.said().length().to_string())
+    crs_must(r.owner.interrupted.contains(mar) && !r.owner.interrupted.contains(moved), "one switched to a runtime that does not go on is left for a person, one moved says nothing")
+    let left = match r.db.all("SELECT session FROM crash_waits WHERE session IN (?1,?2,?3)", [base_codec::json_str(free), base_codec::json_str(moved), base_codec::json_str(mar)]) { Ok(rows) => rows.length(); Err(e) => panic(e.message) }
+    crs_must(left == 0, "none of them kept for the next station")
+    let mut times = 0
+    for g in bpr_launched(r.told) { if g.starts_with(free + ":") { times = times + 1 } }
+    crs_must(times == 1, "given once")
+  })
+}
+
+test "crash resumes: a move waits for one that has not begun as for a turn at work, and is told once it will not begin" (w : World) {
+  crs_run(w, "move", 6, fn(s, r) {
+    r.adopt()
+    let _ = r.tick(w, s)
+    let order = r.owner.failover.crash_resumes.order
+    let (stopped, goes) = (order[0], order[1])
+    let jobs = waiting_jobs(r.owner.data)
+    let ask = fn(key : String) -> HoldOutcome {
+      let ch : Channel[HoldOutcome] = Channel::new(1)
+      handle_hold_all_or_wait(r.db, jobs, r.owner, [key], ch)
+      match ch.recv() { Some(h) => h; None => panic("no answer") }
+    }
+    let waits = fn(key : String) -> Channel[Bool] { match ask(key) { WaitTurn(k, _, ch) if k == key => ch; _ => panic(key + " not waited for") } }
+    crs_must(hold_for_move(r.db, jobs, r.owner, goes) is MoveHoldResult::Busy, "not taken from under it")
+    let (first, second) = (waits(stopped), waits(goes))
+    crs_must(stop_put_off_resume(r.owner, stopped) && first.try_recv() is Ok(Some(true)), "told as a person stopped it")
+    r.clock.advance(CRASH_RESUME_OPENS_MS)
+    let _ = r.tick(w, s)
+    crs_must(r.owner.active.contains(goes) && !(second.try_recv() is Ok(_)), "begun, still waited for")
+    crs_must(!(waits(goes).try_recv() is Ok(_)), "as any turn at work")
   })
 }
 
