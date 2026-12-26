@@ -103,8 +103,8 @@ fn check_heartbeat_timeout(
   w : World,
   s : State,
   a : Child,
-  buf : Ptr,
-  drain_fn : (World, State, Child, Ptr) -> Unit,
+  buf : ReadBuf,
+  drain_fn : (World, State, Child, ReadBuf) -> Unit,
   diagnose_fn : (World, Int) -> String,
   reap_fn : (Int) -> Int,
   now_mono : () -> Int64,
@@ -141,7 +141,7 @@ fn check_heartbeat_timeout(
   false
 }
 
-fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
+fn tick(w : World, s : State, a : Child, t : Int64, buf : ReadBuf) -> Unit {
   if a.id <= 1 { return }
   let status = reap(a.id)
   if status >= 0 {
@@ -158,10 +158,10 @@ fn tick(w : World, s : State, a : Child, t : Int64, buf : Ptr) -> Unit {
       buf,
       receive,
       diagnosis,
-      reap,
-      now,
+      fn(id : Int) -> Int { reap(id) },
+      fn() -> Int64 { now() },
       fn(w2 : World) -> Int64 { clock_now_ms(w2) },
-      uptime_ms,
+      fn() -> Int64 { uptime_ms() },
       ended,
       fn(w2 : World, s2 : State, a2 : Child, t2 : Int64, diag : String) -> Unit {
         info(engine_label(a2.engine.kind) + " " + a2.id.to_string() + " said nothing for " + (s2.times.heartbeat.to_double() / 1000.0).to_string() + " s")
@@ -261,7 +261,7 @@ fn poll_until(w : World, s : State) -> Unit {
   catch_up(s, at, at.mono - start - ms)
 }
 
-fn serve(w : World, s : State, buf : Ptr) -> Int {
+fn serve(w : World, s : State, buf : ReadBuf) -> Int {
   s.seen = clocks(w)
   while true {
     for a in [s.current, s.next, s.retiring] { receive(w, s, a, buf) }

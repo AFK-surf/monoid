@@ -621,7 +621,7 @@ fn WaitPool::run_worker(
     }
     lazy.with_lock(fn(st) { st.queued = st.queued - 1 })
     let kind = match next_job { Some(job) => job_kind(job); None => "" }
-    host_upkeep::sessions_pool_job(self.name, kind, fn() -> Unit { match next_job {
+    host_upkeep::sessions_pool_job(s, self.name, kind, fn(s : Scope) -> Unit { match next_job {
       None => ()
       // (what another station made of it is still kept as this one stops, and nothing more is asked)
       Some(PeerWorked(work,got)) => work.next(w, got, Some(forwards))
@@ -800,13 +800,13 @@ fn WaitPool::start(
   if with_tool_asks {
     let pool = self
     self.tool_asks.open()
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("tool_answers", fn() -> Unit { pool.tool_asks.run(pool) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "tool_answers", fn(s : Scope) -> Unit { pool.tool_asks.run(pool) }) })
   }
   if with_forwards {
     let pool = self
     let forwards = self.forwards
     forwards.open()
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("peer_forwards", fn() -> Unit { forwards.run(w, pool=Some(pool)) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "peer_forwards", fn(s : Scope) -> Unit { forwards.run(w, pool=Some(pool)) }) })
   }
   match spawner {
     Some((sp, slot)) => {
@@ -820,7 +820,7 @@ fn WaitPool::start(
       for _ in 0..<self.threads {
         let pool = self
         let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
-        spawn(s, fn() -> Unit { host_upkeep::sessions_thread(pool.name, fn() -> Unit { pool.run_worker(w, s, grants, dev_clone, false, idle_exit_ms) }) })
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, pool.name, fn(s : Scope) -> Unit { pool.run_worker(w, s, grants, dev_clone, false, idle_exit_ms) }) })
       }
     }
   }

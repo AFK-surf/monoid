@@ -172,7 +172,7 @@ pub fn decode_event(frame : Bytes) -> Option[HostEvent] {
   }
 }
 
-fn take_event(p : Ptr, out_len : Ptr) -> Option[HostEvent] {
+unsafe fn take_event(p : Ptr, out_len : Ptr) -> Option[HostEvent] {
   let n = ptr_read_i64(out_len, 0.to_int64())
   sth_free(out_len)
   if ptr_is_null(p) || n <= 0.to_int64() {

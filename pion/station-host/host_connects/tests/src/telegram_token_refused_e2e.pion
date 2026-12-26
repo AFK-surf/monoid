@@ -174,7 +174,7 @@ fn test_telegram_token_refused_e2e(w : World, base : String) -> Result[Unit, Str
         spawn(s, fn() -> Unit { tgtr_serve(w, fd, ctx) })
       }
     })
-    let ran = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let ran = with_connects_in(w, s, dir, fn(s : Scope, h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(32)
       let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(64)
       host_connects::start_live_connects(w, s, dir, h, taken_by_actor(s, inbound, stop), on_change, stop, ctx.ctl)

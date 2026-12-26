@@ -343,7 +343,7 @@ test "parity(heap): real supervise_loop_with handles pre-watch request, EMFILE w
     handle_directory_watch_event(
       watch_e,
       net::EV_READ,
-      host_clear_watch,
+      fn(fd : Int) -> Int { host_clear_watch(fd) },
       fn(fd : Int) -> Unit { if fd == wfd { removed_e = removed_e + 1 } },
       fn(fd : Int) -> Unit { if fd == wfd { closed_e = closed_e + 1 } },
       fn(_msg : String) -> Unit { () },

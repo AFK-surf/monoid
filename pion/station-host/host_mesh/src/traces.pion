@@ -588,7 +588,7 @@ fn post_cloud_traces_with(
 /// Posts a JSON array of OTLP spans to the enrolled control plane's configured telemetry endpoint
 /// signed with the station key (matching `station/src/cloud/plane.ts:70-120`).
 /// Returns `Ok(())` with zero HTTP requests when not enrolled or when the provider disables telemetry (e.g. Comma).
-fn trace_err_cstr(buf : Ptr, cap : Int) -> String {
+unsafe fn trace_err_cstr(buf : Ptr, cap : Int) -> String {
   let mut n = 0
   while n < cap && ptr_read_u8(buf, n.to_int64()) != 0 { n = n + 1 }
   bytes_from_ptr(buf, n).to_string().trim()

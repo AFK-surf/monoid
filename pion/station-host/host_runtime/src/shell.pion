@@ -104,9 +104,12 @@ pub fn parse_win_env_pairs(bs : Bytes) -> Option[Map[String, String]] {
   Some(out)
 }
 
-fn read_win_env_buf(call : (Ptr) -> Ptr) -> Option[Map[String, String]] {
+/// Where a call writes the length of what it answers.
+struct LenOut { at : Ptr }
+
+fn read_win_env_buf(call : (LenOut) -> Ptr) -> Option[Map[String, String]] {
   let n_ptr = ptr_alloc(4L)
-  let p = call(n_ptr)
+  let p = call(LenOut::{ at: n_ptr })
   if ptr_is_null(p) {
     ptr_free(n_ptr)
     return None
@@ -124,9 +127,9 @@ fn read_win_env_buf(call : (Ptr) -> Ptr) -> Option[Map[String, String]] {
 
 /// Reads Windows registry `PATH` (HKLM then HKCU) expanded against the current process environment.
 pub fn windows_saved_path_raw() -> Option[Array[String]] {
-  let env = match read_win_env_buf(host_win_proc_env_read) { Some(m) => m; None => return None }
-  let machine = match read_win_env_buf(fn(n : Ptr) -> Ptr { host_win_reg_env_read(0, n) }) { Some(m) => m; None => return None }
-  let user = match read_win_env_buf(fn(n : Ptr) -> Ptr { host_win_reg_env_read(1, n) }) { Some(m) => m; None => return None }
+  let env = match read_win_env_buf(fn(n : LenOut) -> Ptr { host_win_proc_env_read(n.at) }) { Some(m) => m; None => return None }
+  let machine = match read_win_env_buf(fn(n : LenOut) -> Ptr { host_win_reg_env_read(0, n.at) }) { Some(m) => m; None => return None }
+  let user = match read_win_env_buf(fn(n : LenOut) -> Ptr { host_win_reg_env_read(1, n.at) }) { Some(m) => m; None => return None }
   Some(windows_saved_path_of(machine, user, env))
 }
 

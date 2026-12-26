@@ -9,7 +9,7 @@ import "station_replica"
 
 test "s3_pace: a changed backup.uploadMbps holds the very next slice" (w : World) {
   station_sys::set_world(w)
-  let pace = station_replica::Pace::new()
+  let pace = UploadPace::new()
   let mut mbps = 8.0
   let paced = s3_pace(None, host_runtime::CancelToken::new(), pace, fn() { mbps }, fn() -> Array[station_replica::RttSample] { [] },
     log=fn(_) { () })

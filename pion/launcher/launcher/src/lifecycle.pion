@@ -1,4 +1,8 @@
 import "json"
+
+/// The one buffer the loop reads every pipe into (16 KiB, freed by who made it as the loop ends).
+struct ReadBuf { at : Ptr }
+
 // All deadlines are absolute monotonic milliseconds. never disables the deadline.
 struct Child {
   id : Int

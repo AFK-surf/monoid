@@ -43,7 +43,7 @@ fn route_current(s : State) -> Unit {
 fn install(_w : World, _c : Config, _v : json::JsonValue) -> Unit { () }
 fn recycle_front(_w : World, _s : State) -> Unit { () }
 fn diagnosis(_w : World, id : Int) -> String { "\"pid\":" + id.to_string() }
-fn platform_tick(_w : World, s : State, _t : Int64, _buf : Ptr) -> Unit {
+fn platform_tick(_w : World, s : State, _t : Int64, _buf : ReadBuf) -> Unit {
   if s.parent_at != never && s.ports.parent == 0 { stop(s, now(), 0) }
 }
 fn finish_platform(s : State) -> Unit {
@@ -232,7 +232,7 @@ fn run(w : World, c : Config, port : Int, named : Bool, own : Bool, parent : Boo
     launch(w, s, false)
   }
   let buf = ptr_alloc(16384L)
-  let result = serve(w, s, buf)
+  let result = serve(w, s, ReadBuf::{ at: buf })
   ptr_free(buf)
   result
 }

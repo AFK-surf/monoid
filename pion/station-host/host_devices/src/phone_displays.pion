@@ -658,7 +658,7 @@ fn PhoneDisplays::close_all(self : PhoneDisplays) -> Unit {
 
 fn make_actor_phone_displays(
   w : World,
-  s : Scope,
+  starts : Array[(Scope) -> Unit],
   cfg : DevicesConfig,
   store : DevicesStore,
   event_subs : Array[DeviceEventsQueue],
@@ -704,9 +704,11 @@ fn make_actor_phone_displays(
     DisplayRunner::real(w, token),
     async_close=Some(fn(job : DisplayCleanupJob) -> Unit {
       let gid = own_str(job.grant)
-      spawn(s, fn() -> Unit {
-        run_display_cleanup_off_actor(w, token, job)
-        let _ = actor_mailbox.send(DeviceCommand::FinishDisplayClose(gid))
+      starts.push(fn(s : Scope) -> Unit {
+        spawn(s, fn() -> Unit {
+          run_display_cleanup_off_actor(w, token, job)
+          let _ = actor_mailbox.send(DeviceCommand::FinishDisplayClose(gid))
+        })
       })
     }),
   )

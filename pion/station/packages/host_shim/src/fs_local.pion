@@ -256,8 +256,8 @@ fn codec(epoch : Epoch) -> station_fs_ops::Codec {
     unpack: fn(input : Bytes) -> Result[Bytes, String] { zstd_bytes(epoch, "zstd.unpack", "{\"most\":9223372036854775806}", input) },
     open: fn() -> Result[Int64, String] { id_in(zstd_call(epoch, "zstd.open", "{}", None)?.json) },
     // What the next piece holds, `TEXT_PART` at most a call (`more`: there is more of it, asked with an empty piece).
-    push: fn(id : Int64, input : Bytes) -> Result[(Bytes, Bool), String] {
-      let d = zstd_call(epoch, "zstd.push", "{\"id\":" + id.to_string() + ",\"chunk\":" + station_fs_ops::TEXT_PART.to_string() + "}", Some(input))?
+    push: fn(id : Int64, input : ImmBytes) -> Result[(ImmBytes, Bool), String] {
+      let d = zstd_call(epoch, "zstd.push", "{\"id\":" + id.to_string() + ",\"chunk\":" + station_fs_ops::TEXT_PART.to_string() + "}", Some(input.to_bytes()))?
       let more = match base_codec::json_parse(d.json) {
         base_codec::JsonParseResult::Ok(j) =>
         match base_codec::json_get(j, "more") {
@@ -266,7 +266,11 @@ fn codec(epoch : Epoch) -> station_fs_ops::Codec {
         }
         base_codec::JsonParseResult::Err(_) => false
       }
-      Ok((d.bytes.unwrap_or(Bytes::new(0)), more))
+      let out = match d.bytes {
+        Some(b) => b.take_imm()
+        None => ImmBytes::new()
+      }
+      Ok((out, more))
     },
     close: fn(id : Int64) -> Unit {
       let _ = zstd_call(epoch, "zstd.close", "{\"id\":" + id.to_string() + "}", None)

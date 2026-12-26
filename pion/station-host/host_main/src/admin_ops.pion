@@ -228,27 +228,36 @@ fn sample_with_refresh(
   host_upkeep::host_sample_attach(info, gpus, match egress { Some(e) => e.now(); None => None })
 }
 
-fn register_host_routes(w : World, s : Scope, stop : host_runtime::CancelToken, routes : host_http::Routes, data : String, local_admin : Bool, parts : Bool, resources : host_upkeep::ProcessWatchHandle, plane : host_mesh::PlaneInbox) -> Unit {
+// Each refresh a read of the machine asked for, on a thread of its own in `s`, until the door closes `refreshes`.
+fn run_host_refreshes(w : World, s : Scope, stop : host_runtime::CancelToken, data : String, cache : host_upkeep::HostSampleCache, refreshes : host_runtime::BoundedChan[(HostRefresh, Int64)]) -> Unit {
+  while let Some((job, now)) = refreshes.recv() {
+    let target = cache
+    spawn(s, fn() -> Unit {
+      let local_cache = move target
+      match move job {
+        RefreshEgress(e) => e.run_started_until(w, stop)
+        RefreshInfo => {
+          let info = host_sample_json(w, data, base_codec::json_null(), egress=None)
+          local_cache.finish_info(now, base_codec::json_stringify(info))
+        }
+      }
+    })
+  }
+}
+
+// `refreshes`: the door closes it once it serves no more.
+fn register_host_routes(w : World, s : Scope, stop : host_runtime::CancelToken, refreshes : host_runtime::BoundedChan[(HostRefresh, Int64)], routes : host_http::Routes, data : String, local_admin : Bool, parts : Bool, resources : host_upkeep::ProcessWatchHandle, plane : host_mesh::PlaneInbox) -> Unit {
   if local_admin {
     // (an isolated recording's machine is made up: where its traffic leaves is neither asked nor said, host.ts)
     let egress = if env_get(w, "STILLFAIL_TEST_HOST") == Some("1") { None } else { Some(host_upkeep::STATION_EGRESS) }
     let cache = host_upkeep::HostSampleCache::new(host_upkeep::GpuSampleCache::new())
+    let looked = cache
+    spawn(s, fn() -> Unit { run_host_refreshes(w, s, stop, data, move looked, refreshes) })
     routes.get("/admin-api/host", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
       let now = clock_now_ms(w)
       let load = plane.host_load()
-      let start = fn(job : HostRefresh) -> Unit {
-        let target = cache
-        spawn(s, fn() -> Unit {
-          let local_cache = move target
-          match move job {
-            RefreshEgress(e) => e.run_started_until(w, stop)
-            RefreshInfo => {
-              let info = host_sample_json(w, data, base_codec::json_null(), egress=None)
-              local_cache.finish_info(now, base_codec::json_stringify(info))
-            }
-          }
-        })
-      }
+      // (never full: one of each kind is under way at a time)
+      let start = fn(job : HostRefresh) -> Unit { let _ = refreshes.try_send((job, now)) }
       let body = sample_with_refresh(now, load, cache, egress, start)
       host_http::Handler::Respond(host_http::Reply::{status:200,body:base_codec::json_stringify(body)})
     }))

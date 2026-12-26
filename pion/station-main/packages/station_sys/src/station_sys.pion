@@ -216,7 +216,7 @@ pub fn decode_sys_event(payload : Bytes) -> Option[SysEvent] {
   }
 }
 
-fn take_owned_string(p : Ptr, n : Int64) -> Option[String] {
+unsafe fn take_owned_string(p : Ptr, n : Int64) -> Option[String] {
   if ptr_is_null(p) {
     return None
   }
@@ -229,7 +229,7 @@ fn take_owned_string(p : Ptr, n : Int64) -> Option[String] {
   Some(bytes_to_str(raw))
 }
 
-fn read_cstr_from_buf(p : Ptr, cap : Int) -> String {
+unsafe fn read_cstr_from_buf(p : Ptr, cap : Int) -> String {
   let raw = bytes_from_ptr(p, cap)
   let sb = StringBuilder::new()
   for i in 0..<raw.length() {

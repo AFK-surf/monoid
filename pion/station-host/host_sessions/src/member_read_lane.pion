@@ -343,7 +343,7 @@ pub struct MemberReadLane {
 
 // A stop word's address, and the word at an address (`sql_db::stop_word`'s are never freed, so one outlives every lane
 // that keeps it).
-fn stop_word_addr(word : Ptr) -> Int64 {
+unsafe fn stop_word_addr(word : Ptr) -> Int64 {
   let cell = ptr_alloc(8L)
   ptr_write_ptr(cell, 0L, word)
   let addr = ptr_read_i64(cell, 0L)
@@ -398,7 +398,7 @@ pub fn start_member_read_lane(w : World, s : Scope, data : String, cores : Int) 
     for _ in 0..<q.threads {
       let lane_q = q
       let ln = lane
-      spawn(s, fn() -> Unit { host_upkeep::sessions_thread(name, fn() -> Unit {
+      spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, name, fn(s : Scope) -> Unit {
         let mine = move ln
         let my_q = move lane_q
         mine.serve(w, my_q)

@@ -657,7 +657,7 @@ fn http_multipart_upload(
   Ok((status, text))
 }
 
-fn cstr_to_string_cap(p : Ptr, cap : Int) -> String {
+unsafe fn cstr_to_string_cap(p : Ptr, cap : Int) -> String {
   if ptr_is_null(p) || cap <= 1 { return "" }
   let bs = bytes_from_ptr(p, cap - 1)
   let mut n = 0

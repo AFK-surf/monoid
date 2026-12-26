@@ -39,7 +39,7 @@ fn vf_run(id : String, version : String, until : Int64) -> RunGrant {
   RunGrant::{
     id: id, mode: "browser", hosts: ["example.test"].to_imm(), secret: "[]", signer: "", device: "", sign_key: "",
     filename: "", variable: "", username: "", version: version, locked: false, until: until, run_on: "", run_on_name: "",
-    secret_json: "", timeout_json: "", extra_scrub: [].to_imm(),
+    secret_json: "", timeout_json: "", extra_scrub: ImmArray::new(),
   }
 }
 

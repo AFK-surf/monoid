@@ -1556,7 +1556,7 @@ pub fn stop_word() -> Ptr {
 }
 
 /// Turns a stop word (`stop_word`) into a `Send`-safe integer handle for another thread (`stop_word_from_id`).
-pub fn stop_word_id(word : Ptr) -> Int64 {
+pub unsafe fn stop_word_id(word : Ptr) -> Int64 {
   let cell = ptr_alloc(8L)
   ptr_write_ptr(cell, 0L, word)
   let addr = ptr_read_i64(cell, 0L)
@@ -1574,18 +1574,18 @@ pub fn stop_word_from_id(id : Int64) -> Ptr {
 }
 
 /// `word` said (any thread): every connection stopped on it gives up what it runs and waits for.
-pub fn stop_word_say(word : Ptr) -> Unit {
+pub unsafe fn stop_word_say(word : Ptr) -> Unit {
   sqlite_ffi::word_store(word, 1L)
 }
 
 /// Whether `word` was said.
-pub fn stop_word_said(word : Ptr) -> Bool {
+pub unsafe fn stop_word_said(word : Ptr) -> Bool {
   sqlite_ffi::word_load(word) > 0L
 }
 
 /// `sqlite_ffi::Db::stop_on`: while `word` is above 0 every statement here fails and every wait for a lock gives up (a
 /// `*_within` call ends `Out`, `by` "stop"). Called by the connection's thread outside any `*_within` call.
-pub fn Db::stop_on(self : Db, word : Ptr) -> Bool {
+pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Bool {
   if self.raw.stop_on(word) != 0 { return false }
   self.stop_word = Some(word)
   true
@@ -2390,7 +2390,7 @@ fn Db::prepared(self : Db, sql : String, params : Array[base_codec::Json]) -> Re
   Ok(kept)
 }
 
-fn read_column_value(stmt : sqlite_ffi::Stmt, index : Int, len_buf : Ptr) -> base_codec::Json {
+unsafe fn read_column_value(stmt : sqlite_ffi::Stmt, index : Int, len_buf : Ptr) -> base_codec::Json {
   let ty = stmt.column_type(index)
   if ty == sqlite_ffi::COL_INTEGER {
     int64_to_json(stmt.column_int64(index))

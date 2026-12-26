@@ -140,7 +140,7 @@ pub fn lookup_all_timeout(host : String, ms : Int) -> Result[Array[String], Stri
   Ok(out)
 }
 
-fn cstr_in(p : Ptr, cap : Int) -> String {
+unsafe fn cstr_in(p : Ptr, cap : Int) -> String {
   let mut n = 0
   while n < cap && ptr_read_u8(p, n.to_int64()) != 0 { n = n + 1 }
   bytes_from_ptr(p, n).to_string()

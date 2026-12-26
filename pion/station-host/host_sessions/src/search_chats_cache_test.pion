@@ -1273,16 +1273,20 @@ test "search_chats_cache: T2 recheck immunity, InFlight handling, external fail-
   let a2_ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("a2 ext") }
   let a2_saw_fresh = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
+    // (begun here, held until `go`: only the scope's own callback starts its threads)
+    let go : Channel[Unit] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      if go.recv() is None { return }
+      let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let _ = bw.run("UPDATE jobs SET name = 'x' WHERE id = 'no-such-t2-a2'", [])
+      bw.close()
+    })
     db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
       if sql == "SAVEPOINT search_chat_list_read" && a2_fired.fetch_add(1) == 0 {
         debug_assert(a2_ext.exec("UPDATE threads SET title = 'Deploy InFlightExt' WHERE id = 101").is_ok(), "a2 ext write")
         let seq0 = sql_db::file_stamp_commit_seq()
         debug_assert(a2_locker.exec("BEGIN IMMEDIATE").is_ok(), "a2 locker begin")
-        spawn(s, fn() -> Unit {
-          let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
-          let _ = bw.run("UPDATE jobs SET name = 'x' WHERE id = 'no-such-t2-a2'", [])
-          bw.close()
-        })
+        let _ = go.send(())
         let dl = clock_monotonic_us() + 2000000L
         while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl {
           sleep_ms(w, 1)
@@ -1298,6 +1302,7 @@ test "search_chats_cache: T2 recheck immunity, InFlight handling, external fail-
       Err(e) => panic(readops_core::read_error_message(e))
     }
     let _ = a2_locker.exec("ROLLBACK")
+    go.close()
   })
   db.set_timing_hook(None)
   db.set_query_observer(None)

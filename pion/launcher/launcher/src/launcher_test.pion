@@ -456,7 +456,7 @@ fn check_handoff_label(w : World, kind : String, label : String) -> Unit {
     ptr_free(args)
     debug_assert(id > 1, "spawn")
     s.next = child(id, peer(), e, 0L, 20L)
-    tick(w, s, s.next, 20L, ptr_null())
+    tick(w, s, s.next, 20L, ReadBuf::{ at: ptr_null() })
     let _ = close_fd(s.next.fd)
     while reap(id) < 0 {}
     let timeout = read(w, path)
@@ -567,8 +567,8 @@ test "heartbeat timeout check skips diagnosis when initial drain already receive
     w,
     s,
     a,
-    ptr_null(),
-    fn(_w2 : World, _s2 : State, a2 : Child, _buf : Ptr) -> Unit {
+    ReadBuf::{ at: ptr_null() },
+    fn(_w2 : World, _s2 : State, a2 : Child, _buf : ReadBuf) -> Unit {
       a2.heartbeat = 100L + s.times.heartbeat
       a2.extended = false
     },
@@ -606,8 +606,8 @@ test "heartbeat timeout check cancels kill when heartbeat arrives during diagnos
     w,
     s,
     a,
-    ptr_null(),
-    fn(_w2 : World, _s2 : State, a2 : Child, _buf : Ptr) -> Unit {
+    ReadBuf::{ at: ptr_null() },
+    fn(_w2 : World, _s2 : State, a2 : Child, _buf : ReadBuf) -> Unit {
       drains = drains + 1
       if pending_hb {
         a2.heartbeat = mono + s.times.heartbeat
@@ -652,8 +652,8 @@ test "heartbeat timeout check extends instead of killing when sleep occurs durin
     w,
     s,
     a,
-    ptr_null(),
-    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { () },
+    ReadBuf::{ at: ptr_null() },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : ReadBuf) -> Unit { () },
     fn(_w2 : World, _id : Int) -> String {
       mono = mono + 500L
       wall = wall + 20000L
@@ -689,8 +689,8 @@ test "heartbeat timeout check reports hung with diagnosis when no heartbeat slee
     w,
     s,
     a,
-    ptr_null(),
-    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { () },
+    ReadBuf::{ at: ptr_null() },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : ReadBuf) -> Unit { () },
     fn(_w2 : World, _id : Int) -> String {
       mono = mono + 1100L
       wall = wall + 1100L
@@ -734,8 +734,8 @@ test "heartbeat timeout check takes exit path when child exits during diagnosis"
     w,
     s,
     a,
-    ptr_null(),
-    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { drains = drains + 1 },
+    ReadBuf::{ at: ptr_null() },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : ReadBuf) -> Unit { drains = drains + 1 },
     fn(_w2 : World, _id : Int) -> String {
       mono = mono + 500L
       wall = wall + 500L
@@ -785,8 +785,8 @@ test "consecutive macOS DarkWakes extend heartbeat using uptime while real hangs
     w,
     s,
     a,
-    ptr_null(),
-    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { () },
+    ReadBuf::{ at: ptr_null() },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : ReadBuf) -> Unit { () },
     fn(_w2 : World, _id : Int) -> String {
       mono = mono + 60000L
       wall = wall + 60000L
@@ -809,8 +809,8 @@ test "consecutive macOS DarkWakes extend heartbeat using uptime while real hangs
     w,
     s,
     a,
-    ptr_null(),
-    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { () },
+    ReadBuf::{ at: ptr_null() },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : ReadBuf) -> Unit { () },
     fn(_w2 : World, _id : Int) -> String {
       mono = mono + 60000L
       wall = wall + 60000L
@@ -834,8 +834,8 @@ test "consecutive macOS DarkWakes extend heartbeat using uptime while real hangs
     w,
     s,
     a,
-    ptr_null(),
-    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : Ptr) -> Unit { () },
+    ReadBuf::{ at: ptr_null() },
+    fn(_w2 : World, _s2 : State, _a2 : Child, _buf : ReadBuf) -> Unit { () },
     fn(_w2 : World, _id : Int) -> String {
       mono = mono + 1100L
       wall = wall + 1100L

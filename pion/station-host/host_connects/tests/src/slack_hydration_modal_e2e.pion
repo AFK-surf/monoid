@@ -266,7 +266,7 @@ fn test_slack_check_file_info_hydration_e2e(w : World, base : String) -> Result[
     })
 
     let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + http_port.to_string()).as_cstr(), 1)
-    let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let _ = with_connects_in(w, s, dir, fn(s : Scope, h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
       let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
       let ctl = host_connects::ConnectsCtlQueue::new()
@@ -518,9 +518,9 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
   let http_port = tcp_local_port(w, http_listener)
   let _ = tcp_set_nonblock(w, http_listener, true)
 
-  let views_ev : Channel[Int] = Channel::new(4)
-  let post_ev : Channel[Int] = Channel::new(4)
-  let st_mu = Mutex::new(SlackSfState::{ ws_port, fail_post: false, views_open: [], posts: [], views_ev, post_ev })
+  let st_mu = Mutex::new(SlackSfState::{ ws_port, fail_post: false, views_open: [], posts: [], views_ev: Channel::new(4), post_ev: Channel::new(4) })
+  let views_ev = st_mu.with_lock(fn(st) { st.views_ev })
+  let post_ev = st_mu.with_lock(fn(st) { st.post_ev })
   let ack_ev : Channel[String] = Channel::new(16)
   let send_q : Channel[String] = Channel::new(16)
   let sock_ev : Channel[Bool] = Channel::new(2)
@@ -682,7 +682,7 @@ fn test_slack_sf_modal_typeahead_e2e(w : World, base : String) -> Result[Unit, S
     })
 
     let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + http_port.to_string()).as_cstr(), 1)
-    let _ = host_connects::with_connects(w, dir, "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let _ = with_connects_in(w, s, dir, fn(s : Scope, h : host_connects::ConnectsHandle) -> Unit {
       let inbound : Channel[host_connects::ConnectInboundEvent] = Channel::new(16)
       let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
       let ctl = host_connects::ConnectsCtlQueue::new()

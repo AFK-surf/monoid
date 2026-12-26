@@ -784,7 +784,7 @@ test "helper/r2: mixed normal<->protected rename, home-mounted disk table, and m
   let mount_sample = "/dev/disk3s1s1 on / (apfs, sealed, local)\ndevfs on /dev (devfs)\n/dev/disk3s5 on /System/Volumes/Data (apfs)\n/dev/disk4s1 on /Volumes/USB (exfat)\nlocalhost:/orb on " + orb + " (nfs, nodev)\n"
   let parsed_mounts = parse_mount_output(mount_sample)
   debug_assert(parsed_mounts.length() == 1 && parsed_mounts[0] == orb, "parse_mount_output keeps non-/Volumes mounts only")
-  hf.set_mounts(parsed_mounts)
+  hf.set_mounts(parse_mount_output(mount_sample))
   rig.mounts.push(orb)
   rig.grants.set("network", "unknown")
   // Without grant, drive_root_view reports unreadable from HelperFiles cache without listing locally.

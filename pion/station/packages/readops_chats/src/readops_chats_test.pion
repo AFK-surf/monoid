@@ -4,12 +4,6 @@ import "base_codec"
 import "readops_core"
 import "sql_db"
 
-fn assert(cond : Bool) -> Unit {
-  if !cond {
-    panic("assertion failed")
-  }
-}
-
 test "archive session_json and turn_summary_json parity" {
   let r : Map[String, base_codec::Json] = Map::new()
   r.set("key", base_codec::json_str("s1"))

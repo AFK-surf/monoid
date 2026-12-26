@@ -358,3 +358,19 @@ test "memory-dirs-bounded parity: live directory takes precedence while old arch
     _ => ()
   }
 }
+
+test "an archived directory's first answer stays, whichever thread gives it" (w : World) {
+  let cache = ArchivedDirCache::new()
+  assert(cache.keep_first("/one", Some("first")) == Some("first"), "nothing kept: its own answer")
+  assert(cache.keep_first("/one", Some("later")) == Some("first"), "a later answer gives way to the one kept")
+  assert(cache.get("/one") == Some(Some("first")), "and is not written over it")
+  // (that no session was found is an answer too)
+  assert(cache.keep_first("/none", None).is_none() && cache.keep_first("/none", Some("later")).is_none(), "none stays none")
+  let given : Channel[Option[String]] = Channel::new(8)
+  scope(w, fn(s : Scope) {
+    for i in 0..<8 { spawn(s, fn() { let _ = given.send(cache.keep_first("/raced", Some("by " + i.to_string()))) }) }
+  })
+  let kept = cache.get("/raced").unwrap_or(None)
+  assert(kept.is_some(), "one was kept")
+  for _i in 0..<8 { assert(given.try_recv() is Ok(Some(k)) && k == kept, "every thread was given the one kept") }
+}

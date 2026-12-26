@@ -855,7 +855,7 @@ fn configure_here(db : sql_db::Db, cloud : base_codec::Json, workspace : Option[
   Ok((target,out,led))
 }
 
-fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, workspace : Option[String], caller : String, args : base_codec::Json, on_configured~ : Option[(String, ConfigureEffect) -> Unit] = None) -> Result[base_codec::Json,sql_db::SqlError] {
+fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting, workspace : Option[String], caller : String, args : base_codec::Json, on_configured~ : Option[(Scope, String, ConfigureEffect) -> Unit] = None, s_opt~ : Option[Scope] = None) -> Result[base_codec::Json,sql_db::SqlError] {
   if is_external_plugin_session(db,caller) { return Err(reject(PLUGIN_EXTERNAL_REFUSAL)) }
   let cloud = remoting.cloud_state()
   if has_classification(args) && has_chat_settings(args) {
@@ -874,9 +874,9 @@ fn configure(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remoting,
     None => ()
   }
   if eff.updated {
-    match on_configured {
-      Some(f) => f(target, eff)
-      None => after_session_configured_with(Some(w), db, owner, target, eff, now, now_switch=false)
+    match (on_configured, s_opt) {
+      (Some(f), Some(s)) => f(s, target, eff)
+      _ => after_session_configured_with(Some(w), db, owner, target, eff, now, now_switch=false)
     }
   } else if eff.afresh_only || led.is_some() {
     told_session(owner,target)
@@ -919,14 +919,15 @@ fn configure_settings_at(
   key : String,
   args : base_codec::Json,
   now_ms : Int64,
+  s_opt~ : Option[Scope] = None,
   now_switch~ : Bool = false,
   by~ : String = "",
-  on_compact~ : Option[(String) -> Unit] = None,
-  on_deliver~ : Option[(String) -> Unit] = None,
-  on_resume~ : Option[(Map[String, base_codec::Json], Int64, String) -> Bool] = None,
+  on_compact~ : Option[(Option[Scope], String) -> Unit] = None,
+  on_deliver~ : Option[(Option[Scope], String) -> Unit] = None,
+  on_resume~ : Option[(Option[Scope], Map[String, base_codec::Json], Int64, String) -> Bool] = None,
 ) -> Result[base_codec::Json,sql_db::SqlError] {
   let (out, eff) = configure_settings_db(w_opt,db,owner,key,args,now_ms,by=by)?
-  after_session_configured_with(w_opt,db,owner,key,eff,now_ms,now_switch=now_switch,on_compact=on_compact,on_deliver=on_deliver,on_resume=on_resume)
+  after_session_configured_with(w_opt,db,owner,key,eff,now_ms,s_opt=s_opt,now_switch=now_switch,on_compact=on_compact,on_deliver=on_deliver,on_resume=on_resume)
   Ok(out)
 }
 

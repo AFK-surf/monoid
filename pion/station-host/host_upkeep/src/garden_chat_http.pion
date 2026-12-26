@@ -54,7 +54,7 @@ pub enum GardenApiErr {
   Cancelled
 }
 
-fn gc_read_cstr(buf : Ptr, cap : Int) -> String {
+unsafe fn gc_read_cstr(buf : Ptr, cap : Int) -> String {
   let mut n = 0
   while n < cap {
     if ptr_read_u8(buf, n.to_int64()) == 0 { break }

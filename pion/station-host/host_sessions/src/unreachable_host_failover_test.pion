@@ -25,6 +25,7 @@ fn uhf_owner(dir : String, share : Option[host_upkeep::ShareHandle]) -> TurnOwne
     moves: None,
     mcp: None,
     rooms: RoomUses::new(),
+    cascades: Map::new(),
     inbox_changed: false,
     assets: "",
     site_instructions: "",

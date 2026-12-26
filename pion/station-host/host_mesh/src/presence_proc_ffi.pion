@@ -73,7 +73,7 @@ fn pt_alloc_cstrs(items : Array[String]) -> Ptr {
   arr
 }
 
-fn pt_free_if_nonnull(p : Ptr) -> Unit {
+unsafe fn pt_free_if_nonnull(p : Ptr) -> Unit {
   if !ptr_is_null(p) { ptr_free(p) }
 }
 

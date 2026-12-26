@@ -99,10 +99,8 @@ struct LogOut {
 }
 
 fn LogOut::new(most_lines : Int, most_bytes : Int) -> LogOut {
-  let ring : Array[String] = Array::with_capacity(most_lines)
-  for _ in 0..<most_lines { ring.push("") }
   LogOut::{
-    queue: Mutex::new(LogOutQueue::{ mode: LogOutMode::Here, ring, head: 0, count: 0, bytes: 0, dropped: 0, taken: 0L, written: 0L }),
+    queue: Mutex::new(LogOutQueue::{ mode: LogOutMode::Here, ring: Array::make(most_lines, ""), head: 0, count: 0, bytes: 0, dropped: 0, taken: 0L, written: 0L }),
     wake: BoundedChan::new(1),
     wrote: BoundedChan::new(1),
     most_lines,

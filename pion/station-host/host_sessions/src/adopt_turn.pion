@@ -134,13 +134,14 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   // A handed-over turn already marked `stopRequested` whose runner exited before adoption ends stopped (never cut off / auto-resumed).
   finish_unadopted_stop_requested_with(Some(w), e, db, owner, stop_requested, owner.wall_ms(w), fn(msg : String) -> Unit { io_eprintln(w, msg) })
   adopt_cut_off_turns_with(
+    s,
     e,
     db,
     owner,
     handed,
     auto_resume_cut_off,
     owner.wall_ms(w),
-    fn(key : String, turn : String, tid : Int64) -> Unit {
+    fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit {
       // (after a crash a few at a time: crash_resumes.pion)
       if auto_resume_cut_off { launch_auto_resume_turn(w, s, e, db, owner, key, turn, tid) } else { crash_resume_later(owner, key, turn, tid) }
     },
@@ -218,13 +219,14 @@ fn finish_unadopted_stop_requested_with(
 }
 
 fn adopt_cut_off_turns_with(
+  s : Scope,
   e : SessionEngine,
   db : sql_db::Db,
   owner : TurnOwner,
   handed : Map[String, String],
   auto_resume_cut_off : Bool,
   at : Int64,
-  on_auto_resume : (String, String, Int64) -> Unit,
+  on_auto_resume : (Scope, String, String, Int64) -> Unit,
   on_end_cut_off : (String, String) -> Unit,
   log_err : (String) -> Unit,
   crash_resume~ : Bool = false,
@@ -258,7 +260,7 @@ fn adopt_cut_off_turns_with(
               if !auto_resume_cut_off { crash_resume_untold(owner, key, turn) }
               owner.rooms.defer_recovery(key, turn, tid)
             } else {
-              on_auto_resume(key, turn, tid)
+              on_auto_resume(s, key, turn, tid)
             }
           }
           Ok(false) => ()
@@ -323,6 +325,7 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
   // stop-aware hold for both, and read the session again after the reply.
   auto_resume_turn_with(
     Some(w),
+    s,
     db,
     owner,
     key,
@@ -336,7 +339,7 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
       // for its token as it is, where a parked one comes back to this entry as `KimiHanded` answers)
       owner.borrow.waits(w, owner, profile, runtime, ws) || kimi_waiting(w, owner, row) || launch_dir_waiting(owner, row)
     },
-    fn(row : Map[String, base_codec::Json], words : String, pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
+    fn(s : Scope, row : Map[String, base_codec::Json], words : String, pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] {
       resume_turn(w, s, e, db, owner, row, key, tid, words, fail_on_plan_err=true, pending=pending, restart_turn=turn)
     },
     owner.wall_ms(w),
@@ -348,13 +351,14 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
 // back here once it is; otherwise resumed with what waits for it, and where that fails left to be resumed by hand.
 fn auto_resume_turn_with(
   w_opt : Option[World],
+  s : Scope,
   db : sql_db::Db,
   owner : TurnOwner,
   key : String,
   turn : String,
   tid : Int64,
   reading : (Map[String, base_codec::Json]) -> Bool,
-  resume : (Map[String, base_codec::Json], String, Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)],
+  resume : (Scope, Map[String, base_codec::Json], String, Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)],
   at : Int64,
   park~ : Option[(String, Parked) -> Bool] = None,
 ) -> Unit {
@@ -391,7 +395,7 @@ fn auto_resume_turn_with(
   if tid > 0L && reading(srow) && keep(text_column(srow, "profile"), ParkedResume(key, ResumeAfterRestart(turn, tid))) { return }
   let (words, pending_input) = auto_resume_prompt_for(db, owner, key)
   let ok = if tid > 0L {
-    match resume(srow, words, pending_input) {
+    match resume(s, srow, words, pending_input) {
       Ok(ResumeTurnOutcome::Waiting) => return
       Ok(ResumeTurnOutcome::Started) => { crash_resumed_said(w_opt, db, owner, key, turn, at); true }
       Ok(ResumeTurnOutcome::TerminalNotice) => false
@@ -599,7 +603,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let box = slot.box
   let joined = slot.joined
   let told = slot.told
-  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("followed_turn", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "followed_turn", fn(s : Scope) -> Unit {
     let link = match link.open(w) {
       Ok(l) => l
       Err(why) => {

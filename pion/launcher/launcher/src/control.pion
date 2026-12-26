@@ -104,19 +104,19 @@ fn said(w : World, s : State, a : Child, t : Int64, v : json::JsonValue) -> Unit
   publish(w, s)
 }
 
-fn receive(w : World, s : State, a : Child, buf : Ptr) -> Unit {
+fn receive(w : World, s : State, a : Child, buf : ReadBuf) -> Unit {
   if a.fd <= 2 { return }
   flush(a)
   let mut reads = 0
   while reads < 64 {
-    let n = read_fd(a.fd, buf, 16384)
+    let n = read_fd(a.fd, buf.at, 16384)
     if n < 0 { break }
     if n == 0 {
       let _ = close_fd(a.fd)
       a.fd = -1
       break
     }
-    for line in feed(a, bytes_from_ptr(buf, n).to_string()) { said(w, s, a, now(), parse(line)) }
+    for line in feed(a, bytes_from_ptr(buf.at, n).to_string()) { said(w, s, a, now(), parse(line)) }
     reads = reads + 1
   }
 }

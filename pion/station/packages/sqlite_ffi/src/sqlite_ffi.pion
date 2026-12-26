@@ -264,7 +264,7 @@ fn bytes_to_str(b : Bytes) -> String {
   b.to_string()
 }
 
-fn take_c_bytes(p : Ptr, out_len : Ptr) -> Bytes {
+unsafe fn take_c_bytes(p : Ptr, out_len : Ptr) -> Bytes {
   let n = ptr_read_i64(out_len, 0.to_int64())
   stq_free(out_len)
   if ptr_is_null(p) || n <= 0.to_int64() {
@@ -284,11 +284,11 @@ pub fn alloc_len_buf() -> Ptr {
   buf
 }
 
-pub fn free_ptr(p : Ptr) -> Unit {
+pub unsafe fn free_ptr(p : Ptr) -> Unit {
   stq_free(p)
 }
 
-fn copy_borrowed_bytes(p : Ptr, out_len : Ptr) -> Bytes {
+unsafe fn copy_borrowed_bytes(p : Ptr, out_len : Ptr) -> Bytes {
   let n = ptr_read_i64(out_len, 0L)
   if ptr_is_null(p) || n <= 0L {
     return Bytes::new(0)
@@ -442,17 +442,17 @@ pub fn Db::budget_steps(self : Db) -> Int64 {
 /// A word (`alloc_len_buf`, living as long as the connection) that stops this connection: while it is above 0 every
 /// statement fails SQLITE_INTERRUPT and every wait for another's lock gives up, a budget armed or not (`BY_STOP`).
 /// Called by the connection's thread with no budget armed; the word is set from any thread (`word_store`).
-pub fn Db::stop_on(self : Db, word : Ptr) -> Int {
+pub unsafe fn Db::stop_on(self : Db, word : Ptr) -> Int {
   stq_stop_on(self.handle, word)
 }
 
 /// `word` set to `v`, atomically (any thread).
-pub fn word_store(word : Ptr, v : Int64) -> Unit {
+pub unsafe fn word_store(word : Ptr, v : Int64) -> Unit {
   stq_word_store(word, v)
 }
 
 /// `word`, read atomically (any thread).
-pub fn word_load(word : Ptr) -> Int64 {
+pub unsafe fn word_load(word : Ptr) -> Int64 {
   stq_word_load(word)
 }
 
@@ -496,7 +496,7 @@ pub fn Db::rest(self : Db) -> Int {
 }
 
 /// Where the process counts what waits for it: an aligned 64-bit word read atomically, alive while any budget is.
-pub fn set_waiting(word : Ptr) -> Unit {
+pub unsafe fn set_waiting(word : Ptr) -> Unit {
   stq_set_waiting(word)
 }
 
@@ -677,7 +677,7 @@ pub fn Stmt::column_text(self : Stmt, index : Int) -> String {
 }
 
 /// Copy the borrowed bytes before the next step or reset. The caller owns the eight-byte length buffer.
-pub fn Stmt::column_text_with(self : Stmt, index : Int, out_len : Ptr) -> String {
+pub unsafe fn Stmt::column_text_with(self : Stmt, index : Int, out_len : Ptr) -> String {
   ptr_write_i64(out_len, 0L, 0L)
   let p = stq_column_text_borrowed(self.handle, index, out_len)
   let n = ptr_read_i64(out_len, 0L)
@@ -693,7 +693,7 @@ pub fn Stmt::column_text_bytes(self : Stmt, index : Int) -> Bytes {
 }
 
 /// Copy the borrowed bytes before the next step or reset. The caller owns the eight-byte length buffer.
-pub fn Stmt::column_text_bytes_with(self : Stmt, index : Int, out_len : Ptr) -> Bytes {
+pub unsafe fn Stmt::column_text_bytes_with(self : Stmt, index : Int, out_len : Ptr) -> Bytes {
   ptr_write_i64(out_len, 0L, 0L)
   let p = stq_column_text_borrowed(self.handle, index, out_len)
   copy_borrowed_bytes(p, out_len)
@@ -707,7 +707,7 @@ pub fn Stmt::column_blob(self : Stmt, index : Int) -> Bytes {
 }
 
 /// Copy the borrowed bytes before the next step or reset. The caller owns the eight-byte length buffer.
-pub fn Stmt::column_blob_with(self : Stmt, index : Int, out_len : Ptr) -> Bytes {
+pub unsafe fn Stmt::column_blob_with(self : Stmt, index : Int, out_len : Ptr) -> Bytes {
   ptr_write_i64(out_len, 0L, 0L)
   let p = stq_column_blob_borrowed(self.handle, index, out_len)
   copy_borrowed_bytes(p, out_len)

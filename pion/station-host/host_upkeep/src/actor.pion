@@ -373,9 +373,9 @@ pub fn UpkeepHandle::run_forewarn_patrol(
   poll.close(w)
 }
 
-pub fn start_monitor(start : (Channel[Result[Unit, String]]) -> Unit) -> Result[Unit, String] {
+pub fn start_monitor(s : Scope, start : (Scope, Channel[Result[Unit, String]]) -> Unit) -> Result[Unit, String] {
   let ready : Channel[Result[Unit, String]] = Channel::new(1)
-  start(ready)
+  start(s, ready)
   ready.recv().unwrap_or(Err("monitor failed to start"))
 }
 

@@ -51,7 +51,7 @@ fn run(w : World, c : Config, port : Int, named : Bool, own : Bool, parent : Boo
     if resume.is_some() { prepare_next(w, s) } else { launch(w, s, false) }
   }
   let buf = ptr_alloc(16384L)
-  let result = serve(w, s, buf)
+  let result = serve(w, s, ReadBuf::{ at: buf })
   ptr_free(buf)
   result
 }
@@ -257,13 +257,13 @@ fn prepare_next(w : World, s : State) -> Unit {
   launch(w, s, true)
 }
 
-fn advance_check(w : World, s : State, t : Int64, buf : Ptr) -> Unit {
+fn advance_check(w : World, s : State, t : Int64, buf : ReadBuf) -> Unit {
   let check = s.checking
   let mut status = -1
   let expired = t >= check.deadline
   if !expired && !s.stopping && s.current.id > 1 {
     while check.fd > 2 {
-      let n = read_fd(check.fd, buf, 16384)
+      let n = read_fd(check.fd, buf.at, 16384)
       if n < 0 { return }
       if n == 0 {
         let _ = close_fd(check.fd)
@@ -271,7 +271,7 @@ fn advance_check(w : World, s : State, t : Int64, buf : Ptr) -> Unit {
         break
       }
       if check.output.length() + n > 65536 { break }
-      check.output = check.output + bytes_from_ptr(buf, n).to_string()
+      check.output = check.output + bytes_from_ptr(buf.at, n).to_string()
     }
     if check.fd < 0 {
       status = reap(check.id)
@@ -319,7 +319,7 @@ let pion_file : String = "stillfail-station-pion"
 fn station_args(s : State) -> Array[String] { launcher_args(s.c, "", "") }
 fn route_current(_s : State) -> Unit { () }
 fn process_ops(_s : State) -> Int { signal_next() }
-fn platform_tick(w : World, s : State, t : Int64, buf : Ptr) -> Unit {
+fn platform_tick(w : World, s : State, t : Int64, buf : ReadBuf) -> Unit {
   if s.checking.id > 1 { advance_check(w, s, t, buf) }
   if !s.stopping { front_tick(w, s, t) }
 }
@@ -328,7 +328,7 @@ fn recycle_front(w : World, s : State) -> Unit {
   close_front(s, false)
   start_front(w, s)
 }
-fn passthrough(list : Ptr) -> Int {
+unsafe fn passthrough(list : Ptr) -> Int {
   let _ = become(list,-1,-1,-1,-1,-1)
   -1
 }

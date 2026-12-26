@@ -215,7 +215,7 @@ fn main(w : World) -> Unit {
 ///| The lines of `f`, each handed to `take` with its place (1-based) as it ends, a last one with no newline too, and
 ///| one longer than `max_stdin` bytes as `None`: once past, its count stays there and its bytes are let go as they
 ///| are read, so no line's length wraps or is held. A failed read is an error.
-fn each_line(f : Ptr, take : (Int, Option[String]) -> Unit) -> Result[Unit, String] {
+unsafe fn each_line(f : Ptr, take : (Int, Option[String]) -> Unit) -> Result[Unit, String] {
   let mut sb = StringBuilder::new()
   let mut size = 0
   let mut no = 1

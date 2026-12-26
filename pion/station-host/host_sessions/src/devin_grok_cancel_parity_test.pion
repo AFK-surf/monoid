@@ -401,7 +401,7 @@ test "parity(devin): real stillfail-runner stopping-turn handover preserves abor
   owner.stopping.set("k-ho", "t-ho")
   owner.active.set("k-ho", Running::{ queue: steer_queue(), progress_post: false, progress_seq: 0L, pending: None, tried: [], profile: "p-dv", prompt: "", steerable: true, input: sb, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: s2_turn_stop, turn: "t-ho", thread_id: 0L, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
   let stopped_branch : Array[Bool] = [false]
-  let _ = actor_handle_ended_with(None, None, eng, db, owner, "k-ho", "t-ho", None, dir, host_shim::wall_ms(), clock_monotonic_us() / 1000L, on_stopping=fn(_ : Running) -> Unit {
+  let _ = actor_handle_ended_with(None, None, eng, db, owner, "k-ho", "t-ho", None, dir, host_shim::wall_ms(), clock_monotonic_us() / 1000L, on_stopping=fn(_ : Option[Scope], _ : Running) -> Unit {
     stopped_branch[0] = true
     let _ = eng.store("endTurn", [base_codec::json_str("t-ho"), base_codec::json_str("aborted"), base_codec::json_str("other: stopped"), base_codec::json_null(), base_codec::json_null()])
     let _ = eng.store("setRunning", [base_codec::json_str("k-ho"), base_codec::json_bool(false)])

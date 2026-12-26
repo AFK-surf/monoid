@@ -371,7 +371,7 @@ test "plugin connect: a card answered in its thread is told the plugin holding i
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "plugin connect between stations: a claimed user's station gone, its own route alone is let go, and the message goes to the channel's chat" {
+test "plugin connect between stations: a claimed user's station gone, its own route alone is let go, and the message goes to the channel's chat" (w : World) {
   let ws = "ws_gone"
   let db = pcp_db("")
   let cid = host_upkeep::plugin_route_id(ws, PCP_ECHO)
@@ -400,7 +400,7 @@ test "plugin connect between stations: a claimed user's station gone, its own ro
       pcx_ck(k == rkey && tts == routed && pin == "" && drop_old, "that very route dropped: " + tts)
       let again : Array[String] = []
       let _ = route_intents_ensure(db)
-      settle_connect_route_core(db, k, c, ch, tts, pin, drop_old, fn(e) { panic(e) }, fn(_i) { panic("nothing begun here") }, fn(i) { match i { PendingInboundItem::Direct(e, _, _) => again.push(e.message_ts); _ => () } }, fn(_i) { panic("nothing failed") })
+      settle_connect_route_core_bare(w, db, k, c, ch, tts, pin, drop_old, fn(e) { panic(e) }, fn(_i) { panic("nothing begun here") }, fn(i) { match i { PendingInboundItem::Direct(e, _, _) => again.push(e.message_ts); _ => () } }, fn(_i) { panic("nothing failed") })
       pcx_ck(again == ["p-1"] && !thread_route_is_active(rkey), "the message looked at again, once")
     }
     _ => panic("not settled")

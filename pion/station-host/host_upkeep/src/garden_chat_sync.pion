@@ -69,7 +69,7 @@ enum GcSnapPlan {
   Plan(GcThreadCursorRow, GcDeltaPlan)
 }
 
-fn gc_stop_word_addr(word : Ptr) -> Int64 {
+unsafe fn gc_stop_word_addr(word : Ptr) -> Int64 {
   let cell = ptr_alloc(8L)
   ptr_write_ptr(cell, 0L, word)
   let addr = ptr_read_i64(cell, 0L)

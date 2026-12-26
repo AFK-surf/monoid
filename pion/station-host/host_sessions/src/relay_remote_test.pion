@@ -1310,6 +1310,22 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
         }
       }
     })
+    // Six answerers, one a remote, wait for what the dispatch below hands them.
+    let asked : Channel[(String, host_mesh::Reply)] = Channel::new(6)
+    for _ in 0..<6 {
+      spawn(s, fn() -> Unit {
+        let (vid, reply) = match asked.recv() { Some(a) => a; None => return }
+        let _ = wave_gate.recv_timeout(5000L)
+        inflight.with_lock(fn(st) { st[0] = st[0] - 1 })
+        let body = base_codec::json_obj([("result", base_codec::json_arr([
+          base_codec::json_obj([("id", base_codec::json_str("C_" + vid)), ("name", base_codec::json_str("c")), ("kind", base_codec::json_str("channel"))]),
+        ]))])
+        reply.tell(Ok(host_mesh::PeerAnswer::of(body, None)))
+        if remote_done_cnt.fetch_add(1) + 1 == 6 && loc2_done.load() == 1 {
+          let _ = hang_release.send(())
+        }
+      })
+    }
     let got_all = relay_places_collect_async(
       w,
       groups,
@@ -1320,7 +1336,6 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
       None,
       timeout_ms=5000L,
       dispatch_remote=Some(fn(_idx, v, reply) {
-        let vid = v.id
         inflight.with_lock(fn(st) {
           st[0] = st[0] + 1
           if st[0] > st[1] { st[1] = st[0] }
@@ -1329,22 +1344,13 @@ test "T19 relay_remote: concurrent places/open, 429 deadline+default, mixed-vers
         if arr == 4 {
           for _ in 0..<6 { let _ = wave_gate.send(()) }
         }
-        spawn(s, fn() -> Unit {
-          let _ = wave_gate.recv_timeout(5000L)
-          inflight.with_lock(fn(st) { st[0] = st[0] - 1 })
-          let body = base_codec::json_obj([("result", base_codec::json_arr([
-            base_codec::json_obj([("id", base_codec::json_str("C_" + vid)), ("name", base_codec::json_str("c")), ("kind", base_codec::json_str("channel"))]),
-          ]))])
-          reply.tell(Ok(host_mesh::PeerAnswer::of(body, None)))
-          if remote_done_cnt.fetch_add(1) + 1 == 6 && loc2_done.load() == 1 {
-            let _ = hang_release.send(())
-          }
-        })
+        let _ = asked.send((v.id, reply))
         Ok(true)
       }),
       local_hook=Some(hook_ch),
       read_pool=Some(read_pool),
     )
+    asked.close()
     hook_stop.store(1)
     hook_ch.close()
     host_runtime::cancel(pool_stop)

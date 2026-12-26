@@ -193,7 +193,7 @@ fn resolve_sse_endpoint(base_url : String, raw_endpoint : String) -> Result[Stri
 pub struct SseMcp {
   pub name : String
   pub url : String
-  headers : Mutex[Array[(String, String)]]
+  headers : Mutex[ImmArray[(String, String)]]
   endpoint : Mutex[String]
   next : AtomicInt
   // Pending JSON-RPC waiters: `(ok, has_result, body_json_or_error)`.
@@ -204,7 +204,7 @@ pub struct SseMcp {
   egress : Mutex[EgressProxy]
 }
 
-pub fn SseMcp::new(name : String, url : String, headers : Array[(String, String)], stop : host_runtime::CancelToken, egress : Mutex[EgressProxy] = Mutex::new(EgressProxy::none())) -> SseMcp {
+pub fn SseMcp::new(name : String, url : String, headers : ImmArray[(String, String)], stop : host_runtime::CancelToken, egress : Mutex[EgressProxy] = Mutex::new(EgressProxy::none())) -> SseMcp {
   SseMcp::{
     name,
     url,
@@ -218,10 +218,8 @@ pub fn SseMcp::new(name : String, url : String, headers : Array[(String, String)
   }
 }
 
-pub fn SseMcp::update_headers(self : SseMcp, headers : Array[(String, String)]) -> Unit {
-  self.headers.with_lock(fn(_) {
-    self.headers.set(headers)
-  })
+pub fn SseMcp::update_headers(self : SseMcp, headers : ImmArray[(String, String)]) -> Unit {
+  self.headers.set(headers)
 }
 
 pub fn SseMcp::is_closed(self : SseMcp) -> Bool {
@@ -251,7 +249,7 @@ pub fn SseMcp::close(self : SseMcp) -> Unit {
   let _ = self.close_and_fail("MCP server " + self.name + " closed")
 }
 
-fn sse_cstr(p : Ptr, cap : Int) -> String {
+unsafe fn sse_cstr(p : Ptr, cap : Int) -> String {
   if ptr_is_null(p) || cap <= 0 { return "" }
   let bs = bytes_from_ptr(p, cap)
   let mut n = 0

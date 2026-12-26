@@ -374,7 +374,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
     add_watch: fn(fd : Int) -> Bool { r.add(w, fd, Directory, net::EV_READ) },
     remove_watch: fn(fd : Int) -> Unit { r.remove(w, fd) },
     close_watch: fn(fd : Int) -> Unit { tcp_close(w, fd) },
-    clear_watch: host_clear_watch,
+    clear_watch: fn(fd : Int) -> Int { host_clear_watch(fd) },
     now_us: fn() -> Int64 { clock_monotonic_us() },
     wait_events: fn(timeout_ms : Int) -> Result[Array[host_runtime::Ready[Control]], String] { r.wait(w, timeout_ms) },
     on_heartbeat: fn(seq : Int) -> Result[Bool, String] {
@@ -966,7 +966,7 @@ fn wait_for_owner(w : World, dir : String, control : Launcher, signals : Int, wa
     add_watch: fn(fd : Int) -> Bool { r.add(w, fd, Directory, net::EV_READ) },
     remove_watch: fn(fd : Int) -> Unit { r.remove(w, fd) },
     close_watch: fn(fd : Int) -> Unit { tcp_close(w, fd) },
-    clear_watch: host_clear_watch,
+    clear_watch: fn(fd : Int) -> Int { host_clear_watch(fd) },
     try_lock: fn() -> Int { try_acquire(w, dir, false) },
     open_owner_fd: fn() -> Int { host_owner_fd(owner(dir + "/hub.json")) },
     add_owner: fn(fd : Int) -> Bool {
@@ -1000,12 +1000,16 @@ fn pid_in(path : String) -> Int64 {
 // were told; a station on its own leaves neither. hub.json and health.json are this process's by the pid they name
 // (sessions/agents.ts), the rest by which file it wrote (`host_file_id`).
 fn leave_run(dir : String, pid : Int64, control : Launcher, status_id : Int64, mcp_unix_id : Int64 = -1L, account_lease_unix_id : Int64 = -1L) -> Unit {
+  leave_run_ids(dir, pid, control.fd, control.ports_id, control.mcp_id, status_id, mcp_unix_id=mcp_unix_id, account_lease_unix_id=account_lease_unix_id)
+}
+
+fn leave_run_ids(dir : String, pid : Int64, control_fd : Int, ports_id : Int64, mcp_id : Int64, status_id : Int64, mcp_unix_id : Int64 = -1L, account_lease_unix_id : Int64 = -1L) -> Unit {
   let gone = fn(name : String, mine : Bool) -> Unit { if mine { let _ = station_sys::unlink(dir + "/" + name) } }
   gone("status.sock", status_id >= 0L && file_id(dir + "/status.sock") == status_id)
   gone("mcp.sock", mcp_unix_id >= 0L && file_id(dir + "/mcp.sock") == mcp_unix_id)
   gone("account-lease.sock", account_lease_unix_id >= 0L && file_id(dir + "/account-lease.sock") == account_lease_unix_id)
   gone("health.json", pid_in(dir + "/health.json") == pid)
-  gone("ports.json", control.fd < 0 && control.ports_id >= 0L && file_id(dir + "/ports.json") == control.ports_id)
-  gone("mcp.json", control.fd < 0 && control.mcp_id >= 0L && file_id(dir + "/mcp.json") == control.mcp_id)
+  gone("ports.json", control_fd < 0 && ports_id >= 0L && file_id(dir + "/ports.json") == ports_id)
+  gone("mcp.json", control_fd < 0 && mcp_id >= 0L && file_id(dir + "/mcp.json") == mcp_id)
   gone("hub.json", pid_in(dir + "/hub.json") == pid)
 }

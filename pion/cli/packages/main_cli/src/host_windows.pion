@@ -62,7 +62,7 @@ fn zeroed(n : Int) -> Ptr {
 }
 
 /// A NUL-terminated UTF-16 text as UTF-8.
-fn narrow(src : Ptr) -> String {
+unsafe fn narrow(src : Ptr) -> String {
   let n = c_narrow(65001, 0, src, -1, ptr_null(), 0, ptr_null(), ptr_null())
   if n <= 0 {
     return ""

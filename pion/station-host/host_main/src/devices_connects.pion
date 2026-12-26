@@ -185,7 +185,7 @@ fn open_serial_device_fd(w : World, stop : host_runtime::CancelToken, path : Str
   Ok(fd)
 }
 
-fn write_all_posix(dst_fd : Int, buf : Ptr, n : Int, cancel_fd : Int) -> Bool {
+unsafe fn write_all_posix(dst_fd : Int, buf : Ptr, n : Int, cancel_fd : Int) -> Bool {
   let pfs = ptr_alloc(16L)
   let mut rem = n
   let mut ok = true

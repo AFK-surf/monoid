@@ -104,7 +104,7 @@ test "Helper shared by each product's programs apart: a station gone to the othe
     fn() -> HelperHello { HelloUp(4242L) },
     fn() -> Result[HelperInstallResult, String] { Ok(HelperInstallResult::{ path: base + "/monoid Helper/monoid Helper.app", replaced: false, had_existing: true }) },
     fn(_pid : Int64) -> Bool { quits += 1; true },
-    fn(_path : String, _attempt : Array[Int64]) -> Result[Unit, String] { Err("started again") },
+    fn(_path : String) -> Result[Unit, String] { Err("started again") },
     wanted="monoid Helper.app",
   )
   debug_assert(up is Ok(()) && quits == 0, "left up")

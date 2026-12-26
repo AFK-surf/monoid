@@ -19,19 +19,19 @@ pub struct WaitChan[T] {
 }
 
 /// A capacity of zero leaves the queue unbounded, as for Channel::new.
-pub fn[T] WaitChan::new(cap : Int) -> WaitChan[T] {
+pub fn[T : Send] WaitChan::new(cap : Int) -> WaitChan[T] {
   WaitChan::{ queue: Channel::new(cap), waiters: Mutex::new([]) }
 }
 
 // Never hold the waiters' lock while waiting for room. After putting the message
 // in the queue wake every current waiter, even if the first one has just stopped.
-pub fn[T] WaitChan::send(self : WaitChan[T], msg : T) -> Bool {
+pub fn[T : Send] WaitChan::send(self : WaitChan[T], msg : T) -> Bool {
   if !self.queue.send(move msg) { return false }
   close_gates(self.waiters)
   true
 }
 
-pub fn[T] WaitChan::try_send(self : WaitChan[T], msg : T) -> Bool {
+pub fn[T : Send] WaitChan::try_send(self : WaitChan[T], msg : T) -> Bool {
   if self.queue.try_send(move msg) is Ok(true) {
     close_gates(self.waiters)
     return true
@@ -39,16 +39,16 @@ pub fn[T] WaitChan::try_send(self : WaitChan[T], msg : T) -> Bool {
   false
 }
 
-pub fn[T] WaitChan::close(self : WaitChan[T]) -> Unit {
+pub fn[T : Send] WaitChan::close(self : WaitChan[T]) -> Unit {
   self.queue.close()
   close_gates(self.waiters)
 }
 
-pub fn[T] WaitChan::recv(self : WaitChan[T]) -> Option[T] { self.queue.recv() }
+pub fn[T : Send] WaitChan::recv(self : WaitChan[T]) -> Option[T] { self.queue.recv() }
 
-pub fn[T] WaitChan::try_recv(self : WaitChan[T]) -> Result[Option[T], Unit] { self.queue.try_recv() }
+pub fn[T : Send] WaitChan::try_recv(self : WaitChan[T]) -> Result[Option[T], Unit] { self.queue.try_recv() }
 
-pub fn[T] WaitChan::recv_timeout(self : WaitChan[T], ms : Int64) -> Result[Option[T], Unit] {
+pub fn[T : Send] WaitChan::recv_timeout(self : WaitChan[T], ms : Int64) -> Result[Option[T], Unit] {
   self.queue.recv_timeout(ms)
 }
 
@@ -61,7 +61,7 @@ fn wait_on_gate(gate : Channel[Unit], left : Option[Int64]) -> Unit {
 
 // Sample the stop before the read, so the read includes anything already
 // queued when the stop was observed. A queued value also wins over a close.
-fn[T] WaitChan::poll(self : WaitChan[T], stop : CancelToken, expired : Bool) -> Option[Waited[T]] {
+fn[T : Send] WaitChan::poll(self : WaitChan[T], stop : CancelToken, expired : Bool) -> Option[Waited[T]] {
   let stopped = cancelled(stop)
   match self.queue.try_recv() {
     Ok(Some(v)) => Some(Waited::Got(v))
@@ -70,7 +70,7 @@ fn[T] WaitChan::poll(self : WaitChan[T], stop : CancelToken, expired : Bool) -> 
   }
 }
 
-fn[T] WaitChan::receive(
+fn[T : Send] WaitChan::receive(
   self : WaitChan[T],
   stop : CancelToken,
   timeout : Option[Int64],
@@ -101,11 +101,11 @@ fn[T] WaitChan::receive(
 }
 
 /// Take what arrived before the stop was seen, even at the deadline.
-pub fn[T] WaitChan::recv_until(self : WaitChan[T], stop : CancelToken, ms : Int64) -> Waited[T] {
+pub fn[T : Send] WaitChan::recv_until(self : WaitChan[T], stop : CancelToken, ms : Int64) -> Waited[T] {
   self.receive(stop, Some(ms))
 }
 
 /// Wait without a deadline. Only a value, a close or a stop ends the wait.
-pub fn[T] WaitChan::recv_unless(self : WaitChan[T], stop : CancelToken) -> Waited[T] {
+pub fn[T : Send] WaitChan::recv_unless(self : WaitChan[T], stop : CancelToken) -> Waited[T] {
   self.receive(stop, None)
 }

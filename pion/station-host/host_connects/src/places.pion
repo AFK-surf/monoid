@@ -170,7 +170,7 @@ fn cached_mounts_soon(
   let wake : Array[Channel[Unit]] = []
   flight_slot.with_lock(fn(imap2) {
     if let Some(ms) = res {
-      mounts_slot.set(ms)
+      mounts_slot.set(ms.copy())
     }
     at_slot.with_lock(fn(at3) {
       at3[0] = done_at
@@ -375,7 +375,7 @@ pub fn place_walk(path : String, locked : (String) -> Option[ProtectedPlace]) ->
   if read_dir_names(real).is_none() { PlaceLook::LookDenied } else { PlaceLook::LookOk(real) }
 }
 
-fn read_probe_buf(buf : Ptr, n : Int) -> String {
+unsafe fn read_probe_buf(buf : Ptr, n : Int) -> String {
   if n <= 0 { return "" }
   let bs = Bytes::new(n)
   for i in 0..<n { bs[i] = ptr_read_u8(buf, i.to_int64()).to_byte() }

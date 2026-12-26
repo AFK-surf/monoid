@@ -404,7 +404,7 @@ fn suite_wave7_wal_upkeep_patrol(w : World) -> Unit {
       Err(e) => panic("UpkeepHandle::start: " + e)
     }
     let ticked : Channel[Bool] = Channel::new(4)
-    let started = host_upkeep::start_monitor(fn(ready) {
+    let started = host_upkeep::start_monitor(s, fn(s, ready) {
       spawn(s, fn() -> Unit {
         upkeep.run_forewarn_patrol(w, ready,
           dir,

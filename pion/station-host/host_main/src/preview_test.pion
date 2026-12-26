@@ -220,15 +220,15 @@ test "preview host_tcp_connect_cancellable and proxy_one reach IPv6-only loopbac
   // 1) direct host_tcp_connect_cancellable probe
   // 2) full proxy_one HTTP request returning 200 OK with body
   scope(w, fn(s) {
-    spawn(s, fn(w2 : World) -> Unit {
+    spawn(s, fn() -> Unit {
       for i in 0..<2 {
-        let up_fd = tcp_accept(w2, listen_fd)
+        let up_fd = tcp_accept(w, listen_fd)
         if up_fd < 0 { return }
         if i == 1 {
-          let _ = tcp_read(w2, up_fd, 4096)
-          let _ = tcp_write(w2, up_fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 10\r\nConnection: close\r\n\r\nipv6-hello")
+          let _ = tcp_read(w, up_fd, 4096)
+          let _ = tcp_write(w, up_fd, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 10\r\nConnection: close\r\n\r\nipv6-hello")
         }
-        let _ = tcp_close(w2, up_fd)
+        let _ = tcp_close(w, up_fd)
       }
     })
 

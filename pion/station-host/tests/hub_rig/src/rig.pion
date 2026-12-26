@@ -19,17 +19,12 @@ extern "C" fn sth_push_sys(id : Int64, bytes : Ptr, length : Int64) -> Unit
 // mailboxes, deterministic virtual wall/monotonic clocks, and scripted in-process turns.
 
 let HUB_RIG_SEQ : AtomicInt = AtomicInt::new(1)
-let HUB_RIG_DB_TEMPLATES : Mutex[Map[Int64, Bytes]] = Mutex::new(Map::new())
+let HUB_RIG_DB_TEMPLATES : Mutex[Map[Int64, ImmBytes]] = Mutex::new(Map::new())
 
 fn hub_rig_write_template_db(dest : String, initial_wall_ms : Int64) -> Bool {
-  let wrote = HUB_RIG_DB_TEMPLATES.with_lock(fn(m) {
-    match m.get(initial_wall_ms) {
-      Some(b) => Some(station_sys::write_file_atomic(dest, b))
-      None => None
-    }
-  })
-  match wrote {
-    Some(ok) => return ok
+  let kept = HUB_RIG_DB_TEMPLATES.with_lock(fn(m) { m.get(initial_wall_ms) })
+  match kept {
+    Some(b) => return station_sys::write_file_atomic(dest, b.to_bytes())
     None => ()
   }
   let tmp = station_sys::tmpdir() + "/sf-hub-rig-tpl-" + station_sys::random_hex(6).unwrap_or("0") + ".db"
@@ -55,7 +50,8 @@ fn hub_rig_write_template_db(dest : String, initial_wall_ms : Int64) -> Bool {
   let _ = station_sys::unlink(tmp + "-wal")
   let _ = station_sys::unlink(tmp + "-shm")
   let ok = station_sys::write_file_atomic(dest, bytes)
-  HUB_RIG_DB_TEMPLATES.with_lock(fn(m) { m.set(initial_wall_ms, bytes) })
+  let kept = bytes.to_imm()
+  HUB_RIG_DB_TEMPLATES.with_lock(fn(m) { m.set(initial_wall_ms, kept) })
   ok
 }
 

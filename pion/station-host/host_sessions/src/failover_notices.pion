@@ -388,10 +388,11 @@ fn after_session_configured_with(
   key : String,
   eff : ConfigureEffect,
   now_ms : Int64,
+  s_opt~ : Option[Scope] = None,
   now_switch~ : Bool = false,
-  on_compact~ : Option[(String) -> Unit] = None,
-  on_deliver~ : Option[(String) -> Unit] = None,
-  on_resume~ : Option[(Map[String, base_codec::Json], Int64, String) -> Bool] = None,
+  on_compact~ : Option[(Option[Scope], String) -> Unit] = None,
+  on_deliver~ : Option[(Option[Scope], String) -> Unit] = None,
+  on_resume~ : Option[(Option[Scope], Map[String, base_codec::Json], Int64, String) -> Bool] = None,
 ) -> Unit {
   if !eff.updated {
     if eff.afresh_only {
@@ -427,7 +428,7 @@ fn after_session_configured_with(
   if announce { post_run_changed_notice(w_opt, db, owner.data, key, was, now, now_ms) }
   if switching { let _ = stop_for_switch_now(db, owner, key) }
   told_session(owner, key)
-  match on_compact { Some(f) => f(key); None => () }
+  match on_compact { Some(f) => f(s_opt, key); None => () }
   // If this chat (or its `handover_together` group) was move-stopped waiting on an account it no longer needs
   // after configure, clear stopped.log + release every group member's stopped hold immediately, delivering queued
   // pending messages once (or notifying the session if none are pending; lifecycle.ts `configure`).
@@ -455,7 +456,7 @@ fn after_session_configured_with(
             if !owner.rooms.held(gk) {
               if can_give(db, owner, gk) {
                 if gk == key { released_delivered_self = true }
-                match on_deliver { Some(f) => f(gk); None => () }
+                match on_deliver { Some(f) => f(s_opt, gk); None => () }
               } else {
                 told_session(owner, gk)
               }
@@ -489,10 +490,10 @@ fn after_session_configured_with(
       if item.key == key {
         borrow_forget(owner, key)
         if can_give(db, owner, key) && on_deliver is Some(deliver) {
-          deliver(key)
+          deliver(s_opt, key)
           return
         }
-        if on_resume is Some(resume) && resume(srow, item.tid, cut_off_words(db, owner, key)) { return }
+        if on_resume is Some(resume) && resume(s_opt, srow, item.tid, cut_off_words(db, owner, key)) { return }
         manual_resume_notice(w_opt, db, owner, key, item.turn, now_ms)
         return
       }
@@ -523,7 +524,7 @@ fn after_session_configured_with(
     net_forget(owner, key)
     let _ = owner.failover.refill_failures.remove(key)
     let _ = owner.failover.overloaded_retries.remove(key)
-    match on_deliver { Some(f) => f(key); None => () }
+    match on_deliver { Some(f) => f(s_opt, key); None => () }
     return
   }
   let tid = match sql_db::row_val(last, "thread") {
@@ -532,7 +533,7 @@ fn after_session_configured_with(
   }
   if tid <= 0L { return }
   let resumed = match on_resume {
-    Some(f) => f(srow, tid, words)
+    Some(f) => f(s_opt, srow, tid, words)
     None => false
   }
   if !resumed { return }
@@ -559,10 +560,12 @@ fn after_session_configured(
     key,
     eff,
     owner.wall_ms(w),
+    s_opt=Some(s),
     now_switch=now_switch,
-    on_compact=Some(fn(k : String) -> Unit { let _ = try_compact_to_cap(w, s, e, db, owner, k) }),
-    on_deliver=Some(fn(k : String) -> Unit { match deliver_pending(w, s, e, db, owner, only_keys=Some([k])) { Err(err) => io_eprintln(w, err); _ => () } }),
-    on_resume=Some(fn(srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool {
+    on_compact=Some(fn(s_opt : Option[Scope], k : String) -> Unit { if let Some(s) = s_opt { let _ = try_compact_to_cap(w, s, e, db, owner, k) } }),
+    on_deliver=Some(fn(s_opt : Option[Scope], k : String) -> Unit { if let Some(s) = s_opt { match deliver_pending(w, s, e, db, owner, only_keys=Some([k])) { Err(err) => io_eprintln(w, err); _ => () } } }),
+    on_resume=Some(fn(s_opt : Option[Scope], srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool {
+      let s = match s_opt { Some(s) => s; None => return false }
       match resume_turn(w, s, e, db, owner, srow, key, tid, words) {
         Err((_, err)) => {
           io_eprintln(w, "going on with " + key + " after configure failed: " + err)
