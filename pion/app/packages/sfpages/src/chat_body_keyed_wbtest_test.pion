@@ -1280,7 +1280,7 @@ test "row insertion commits seen keys only after the complete old order matches"
 ///|
 test "chat_body metadata agrees with every entry and handles ending turns" {
   let empty = codec::Json::Object(collections::ordered_map_new())
-  let agent = sfbase::Agent::{ ..sfbase::agent_of(empty), key: "agent", started: true, last_turn: "turn" }
+  let agent = sfbase::Agent::{ ..sfbase::agent_blank(), key: "agent", started: true, last_turn: "turn" }
   let m = sfbase::Message::{ ..chat_body_none, by: sfbase::By::{ ..chat_body_none.by, agent: agent.key }, author_kind: "agent", ending: "done", system: false, mine: false, said: true }
   let group = sfbase::NoticeGroupInfo::{ first_ts: "a", first_seq: 1.0, last_seq: 2.0, last_notice_seq: 2.0, total: 2, count: 2, failed: false, last_said: true, items: [] }
   let turns = ChatTurnsOut::{ answered: sf::LiveMap::new(), lingers: sf::LiveMap::new() }

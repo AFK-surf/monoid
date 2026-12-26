@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "settings"
 import "sf"
@@ -683,12 +684,12 @@ fn bar_end_node(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view 
       k.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
       let more_btn = sf::round_key_opens_node(k, "more", fn() { sfbase::tr("common.more") }, fn(more) {
         let w = signals::untracked(fn() { sfbase::chat_workspace(src, r).id })
-        let chat = sfbase::chat_head_json(src, r)
+        let chat = sfbase::chat_head_raw(src, r)
         sfpages::open_chat_menu(src, w, r, sfpages::chat_extra_items(src, r, chat), from=.Node(more), along=.End, lead=chat_more_lead(r, chat))
       }, icon_size=sf::nav_icon_size(touch_size=18.0), loc="src/sfapp/chat_bar_node.pion@stillfail")
       sf::menu_drag_button(more_btn, count=fn() {
         let w = sfbase::chat_workspace(src, r).id
-        let chat = sfbase::chat_head_json(src, r)
+        let chat = sfbase::chat_head_raw(src, r)
 
         collections::arr_iter(sfpages::chat_menu_of(src, w, r, sfpages::chat_extra_items(src, r, chat), share_from=fn() { .Node(more_btn) }))
         .filter(fn(x) { x is Some(_) })
@@ -1256,8 +1257,8 @@ fn chat_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
 ///|
 /// What a phone's chat bar's "…" offers before the chat's own (`chat` the core's view of it): ⌘F's bar, a phone having
 /// no keys for it and its 详情's Tools being a sheet away; none before the chat has a thread to look in.
-fn chat_more_lead(r : sfbase::ChatRef, chat : Option[codec::Json]) -> Array[Option[sf::MenuItem]] {
-  if sfbase::opt_number(settings::field(chat, "thread"), "id") is Some(_) {
+fn chat_more_lead(r : sfbase::ChatRef, chat : Option[core_bus::TypedChatView]) -> Array[Option[sf::MenuItem]] {
+  if chat is Some(s) && s.thread is Some(_) {
     [Some(sf::menu_item_of(sfbase::tr("web-main.keymap.chat.find"), icon="search", fn() { sfpages::find_open(sfpages::chat_key(r)) }))]
   } else {
     []
@@ -1269,7 +1270,7 @@ fn small_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Ch
   x.row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").fits(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/chat_bar_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfapp/chat_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
   sf::segment_rule_node(x, segs, fn() { (1, 2) }, loc="src/sfapp/chat_bar_node.pion@stillfail") |> ignore
   let skey = sfpages::agent_stop_key(r, key)
-  let label = fn() { sfpages::agent_stop_label(sfbase::agent_json(sfbase::chat_head_json(src, r), key)) }
+  let label = fn() { sfpages::agent_stop_label(sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), key)) }
   sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, fn(b) {
     b
     .row(.Is(true), loc="src/sfapp/chat_bar_node.pion@stillfail")

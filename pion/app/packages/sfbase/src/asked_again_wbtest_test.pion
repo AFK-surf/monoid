@@ -3,7 +3,7 @@ import "collections"
 import "signals"
 import "ui"
 
-// Unit tests for `topic_value_held` and `chat_head_json_held` reference-equality semantics
+// Unit tests for `topic_value_held` and `chat_head_raw_held` reference-equality semantics
 // and `(None, None)` retention while topics are re-asked.
 
 ///|
@@ -76,17 +76,17 @@ test "topic_value_held retains previous value on (None, None) and compares Some 
 }
 
 ///|
-test "chat_head_json_held ignores messages-only updates and retains head on (None, None)" {
+test "chat_head_raw_held ignores messages-only updates and retains head on (None, None)" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/asked_again_wbtest.mbt:85:17-85:44@stillfail")
   let title : codec::Json = codec::Json::String("demo")
-  let agents : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a1")), ("working", codec::Json::False)]))])
+  let agents : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::String("idle")), ("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a1"))])))]))])
   let val_ : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(codec::Json::Object(collections::ordered_map_from_array([("title", title), ("agents", agents), ("messages", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)]))]))))
   let err : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
   let rev = signals::signal(0)
   let src = held_test_source(val_, err, rev)
   let r : ChatRef = ChatRef::{ station: "st1", session: "c1", title: "demo", station_name: "St1" }
-  let held = chat_head_json_held(src, r)
+  let held = chat_head_raw_held(src, r)
   let runs = signals::ref_new(0)
   let stop = signals::effect(fn() {
     held.get() |> ignore
@@ -95,7 +95,7 @@ test "chat_head_json_held ignores messages-only updates and retains head on (Non
   if !(runs.v == 1) { panic("assert_eq failed at asked_again_wbtest.mbt:99") }
   let first = collections::opt_unwrap(held.get())
 
-  // Updating only `messages` keeps `chat_head_json` identical by reference -> zero downstream runs.
+  // Updating only `messages` keeps `chat_head_raw` equal -> zero downstream runs.
   val_.v = Some(codec::Json::Object(collections::ordered_map_from_array([("title", title), ("agents", agents), ("messages", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)]))])))
   rev.set(1)
   if !(runs.v == 1) { panic("assert_eq failed at asked_again_wbtest.mbt:105") }
@@ -108,7 +108,7 @@ test "chat_head_json_held ignores messages-only updates and retains head on (Non
   if !(physical_equal(collections::opt_unwrap(held.get()), first)) { panic("assertion failed at asked_again_wbtest.mbt:112: expected true") }
 
   // Head field change notifies downstream.
-  let agents2 : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a1")), ("working", codec::Json::True)]))])
+  let agents2 : codec::Json = codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("status", codec::Json::String("running")), ("session", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String("a1"))])))]))])
   val_.v = Some(codec::Json::Object(collections::ordered_map_from_array([("title", title), ("agents", agents2), ("messages", codec::Json::Array([codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)]))])))
   rev.set(3)
   if !(runs.v == 2) { panic("assert_eq failed at asked_again_wbtest.mbt:118") }

@@ -194,12 +194,6 @@ pub fn opened_item_of(o : Option[codec::Json]) -> OpenedChat {
 }
 
 ///|
-/// A chat's `opened`, as the core gives it.
-pub fn opened_of(v : Option[codec::Json]) -> Array[OpenedChat] {
-  collections::arr_map(settings::items(v, "opened"), fn(j) { opened_item_of(Some(j)) })
-}
-
-///|
 /// A sub-chat or opened chat matched by `chatSubchats`: its `OpenedChat` fields plus optional single-line message
 /// excerpt (`found_text` / `found_marks`) when matched by message body.
 
@@ -336,17 +330,6 @@ pub fn opener_of(v : Option[codec::Json]) -> Option[Opener] {
     Some(codec::Json::Object(_)) => Some(opener_item(o))
     _ => Option::None
   }
-}
-
-///|
-/// A chat's led parent chain (`openers`), root first, ending with its direct opener.
-pub fn openers_of(v : Option[codec::Json]) -> Array[Opener] {
-  collections::arr_filter_map(settings::items(v, "openers"), fn(j) {
-    match j {
-      codec::Json::Object(_) => Some(opener_item(Some(j)))
-      _ => Option::None
-    }
-  })
 }
 
 ///|

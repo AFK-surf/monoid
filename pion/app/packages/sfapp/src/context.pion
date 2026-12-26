@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -31,15 +32,15 @@ struct ContextTile {
 ///|
 /// The card's entry for its context (canCompact, canClear, canAfresh) as its session `s` says it now, read in node `v`: none when
 /// nothing can be done to it; opened, the card closed (`close`) for it, a step further in from it.
-fn context_entry_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, s : () -> Option[codec::Json], close : () -> Unit) -> () -> Option[ContextTile] {
+fn context_entry_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[core_bus::TypedChatAgent], close : () -> Unit) -> () -> Option[ContextTile] {
   let compacting = context_key("session.compact", r.station, key)
   let clearing = context_key("session.clear", r.station, key)
   let compact_failed = sfbase::failed_lately_node(v, compacting)
   let clear_failed = sfbase::failed_lately_node(v, clearing)
   fn() {
     if sfbase::chat_moving(src, r) { return Option::None }
-    let sv = s()
-    if !settings::flag(sv, "canCompact") && !settings::flag(sv, "canClear") && !settings::flag(sv, "canAfresh") {
+    let (can_compact, can_clear, can_afresh) = sfbase::chat_agent_raw_caps(a())
+    if !can_compact && !can_clear && !can_afresh {
       return Option::None
     }
     Some(ContextTile::{
@@ -49,7 +50,7 @@ fn context_entry_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef,
       },
       busy: sfbase::doing(compacting) || sfbase::doing(clearing),
       failed: compact_failed() || clear_failed(),
-      compacts: settings::flag(sv, "canCompact"),
+      compacts: can_compact,
     })
   }
 }
@@ -59,7 +60,7 @@ fn context_entry_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef,
 /// @sf.panel_nodes): compacted, or cleared (asked first: @sf.confirm); each row there while its session says it can.
 fn open_context(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit {
   sf::panel_nodes(sfbase::tr("web-pages.chat.context"), from=.Unanchored, fn(v, close) {
-    let s = fn() { settings::field(sfbase::agent_json(src.topic("chat", sfbase::chat_params(r)).get().value, key), "session") }
+    let caps = fn() { sfbase::chat_agent_raw_caps(sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), key)) }
     let params = fn() -> codec::Json {
       let st = sfbase::chat_live_station(src, r)
       codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(st)), ("key", codec::Json::String(key))]))
@@ -78,20 +79,20 @@ fn open_context(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Unit
     // (in a dialog in the window's middle, its last as far over the foot as in from the sides, concentric with its foot
     // corners; a sheet's rows as they are)
     sf::dialog_foot_choices_node(v, fn(rows) {
-      rows.show(fn() { !sfbase::chat_moving(src, r) && settings::flag(s(), "canCompact") }, fn(row) {
+      rows.show(fn() { !sfbase::chat_moving(src, r) && caps().0 }, fn(row) {
         sf::choice_row_node(row, fn() { sfbase::tr("web-pages.chat.compact") }, fn() { false }, note=fn() { sfbase::tr("web-mobile.agent.compactSub") }, press=fn() {
           close()
           guard !sfbase::chat_moving_refused(src, r) else { return }
           sfbase::act(src, sfbase::tr("web-pages.chat.compact"), context_key("session.compact", r.station, key), "session.compact", params(), done=sfbase::tr("web-mobile.agent.compacting"))
         }, loc="src/sfapp/context.pion@stillfail")
       }, loc="src/sfapp/context.pion@stillfail")
-      rows.show(fn() { !sfbase::chat_moving(src, r) && settings::flag(s(), "canAfresh") }, fn(row) {
+      rows.show(fn() { !sfbase::chat_moving(src, r) && caps().2 }, fn(row) {
         sf::choice_row_node(row, fn() { sfbase::tr("web-main.chat.afresh") }, fn() { false }, note=fn() { sfbase::tr("web-mobile.agent.afreshSub") }, press=fn() {
           close()
           sfpages::confirm_afresh_context(src, r, key, doing_key=context_key("session.clear", r.station, key), haptic=true)
         }, loc="src/sfapp/context.pion@stillfail")
       }, loc="src/sfapp/context.pion@stillfail")
-      rows.show(fn() { !sfbase::chat_moving(src, r) && settings::flag(s(), "canClear") }, fn(row) {
+      rows.show(fn() { !sfbase::chat_moving(src, r) && caps().1 }, fn(row) {
         sf::choice_row_node(row, fn() { sfbase::tr("web-pages.chat.clear") }, fn() { false }, note=fn() { sfbase::tr("web-mobile.agent.clearSub") }, ink=fn() { sf::theme().p.red }, press=fn() {
           close()
           // asked first: the row shows it under way, a failure said by a toast

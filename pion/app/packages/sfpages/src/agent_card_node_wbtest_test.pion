@@ -693,12 +693,17 @@ test "desktop agent card compaction attention note and context menu offer non-de
   }
   // 2) Context actions menu shows 压缩上下文, 换新上下文, and 清空上下文 in order
   sf::presenters_reset()
-  let s_json = Some(codec::Json::Object(collections::ordered_map_from_array([
-    ("canCompact", codec::Json::True),
-    ("canClear", codec::Json::True),
-    ("canAfresh", codec::Json::True),
-  ])))
-  open_context_actions(src, agent_ref(), agent_at, s_json, .At(20.0, 20.0, 40.0, 20.0))
+  let a_json = sfbase::chat_agent_raw_from_topic(Some(codec::Json::Object(collections::ordered_map_from_array([
+    ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+      ("session", codec::Json::Object(collections::ordered_map_from_array([
+        ("key", codec::Json::String("k")),
+        ("canCompact", codec::Json::True),
+        ("canClear", codec::Json::True),
+        ("canAfresh", codec::Json::True),
+      ]))),
+    ]))])),
+  ]))), "k")
+  open_context_actions(src, agent_ref(), agent_at, a_json, .At(20.0, 20.0, 40.0, 20.0))
   t.run_for(ui::move_most_ms)
   let y_compact = match t.find(sf::t("web-pages.chat.compact")) { Some((_, y)) => y, Option::None => panic("missing compact item") }
   let y_afresh = match t.find(sf::t("web-main.chat.afresh")) { Some((_, y)) => y, Option::None => panic("missing afresh item") }

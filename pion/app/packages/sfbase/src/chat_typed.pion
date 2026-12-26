@@ -3,6 +3,7 @@ import "collections"
 import "core_bus"
 import "settings"
 import "sf"
+import "utf16"
 
 // A chat as the core hands it typed (`core_bus::TypedChatView`, a native app's own core: `core::typed_views`): the
 // topic's value is a `view_mark()` string head, and its messages are the core's `TypedChatMessage`s, kept by key beside
@@ -14,62 +15,431 @@ import "sf"
 /// The typed view a `chat` value `v` came with (the host's, `chats_typed_lookup`; or one said before, kept with its
 /// value: last_said), None for a value said as JSON.
 pub fn chat_typed_of(v : codec::Json) -> Option[core_bus::TypedChatView] {
-  match (chats_typed_lookup.v)(v) {
-    Some(core_bus::TypedView::Chat(snap)) => return Some(snap)
-    _ => ()
-  }
+  if (chats_typed_lookup.v)(v) is Some(core_bus::TypedView::Chat(snap)) { return Some(snap) }
   let mut i = last_said.v.length() - 1
   while i >= 0 {
     let l = last_said.v[i]
-    if physical_equal(l.value, v) {
-      match l.typed {
-        Some(core_bus::TypedView::Chat(snap)) => return Some(snap)
-        _ => ()
-      }
-    }
+    if physical_equal(l.value, v) && l.typed is Some(core_bus::TypedView::Chat(snap)) { return Some(snap) }
     i -= 1
   }
   Option::None
 }
 
 ///|
-/// Resolve a `chat` topic value to its JSON head object: decodes `TypedChatView` once via `chat_head_wire_text`
-/// into an 8-slot MRU cache of message-free heads (`core_bus::typed_chat_head_only`), keyed by `physical_equal` then
-/// `==` (returning the same JSON pointer across message-only streaming updates), and returns JSON values unchanged.
-pub fn chat_head_value(v : Option[codec::Json]) -> Option[codec::Json] {
+fn ct_fill_fields(o : collections::OrderedMap[String, codec::Json], spec : String) -> Unit {
+  for tok in spec.split(" ") {
+    if tok == "" { continue }
+    if tok.contains("@") {
+      let p = tok.split("@")
+      if collections::ordered_map_get_mapkey(o, p[0]) is Some(.Array(xs)) { o.set(p[0], .Array(collections::arr_filter(xs, fn(x) { x is .Object(m) && collections::ordered_map_get_mapkey(m, p[1]) is Some(.Number(_, _)) }))) }
+      continue
+    }
+    let n = utf16::len(tok)
+    let (k, d) : (String, codec::Json) = if tok.ends_with("[]") {
+      (utf16::exact_view(tok, end=n - 2), .Array([]))
+    } else if tok.ends_with("{}") {
+      (utf16::exact_view(tok, end=n - 2), .Object(collections::ordered_map_new()))
+    } else if tok.ends_with("#") {
+      (utf16::exact_view(tok, end=n - 1), .Number(0.0, Option::None))
+    } else if tok.ends_with("?") {
+      (utf16::exact_view(tok, end=n - 1), .False)
+    } else if tok.contains("=") {
+      let p = tok.split("=")
+      (p[0], .String(p[1]))
+    } else { (tok, .String("")) }
+    match collections::ordered_map_get_mapkey(o, k) {
+      Some(codec::Json::Null) | Option::None => o.set(k, d)
+      _ => ()
+    }
+  }
+}
+
+///|
+fn ct_fill_path(o : collections::OrderedMap[String, codec::Json], segs : Array[String], i : Int, spec : String) -> Unit {
+  if i >= segs.length() || segs[i] == "" { ct_fill_fields(o, spec); return }
+  let seg = segs[i]
+  let n = utf16::len(seg)
+  if seg.ends_with("[]") {
+    let k = utf16::exact_view(seg, end=n - 2)
+    if collections::ordered_map_get_mapkey(o, k) is Some(.Array(xs)) && xs.length() > 0 {
+      o.set(k, .Array(collections::arr_map(xs, fn(x) { match x { .Object(m) => { let c = m.copy(); ct_fill_path(c, segs, i + 1, spec); .Object(c) }; _ => x } })))
+    }
+  } else if seg.ends_with("!") {
+    let k = utf16::exact_view(seg, end=n - 1)
+    let c = match collections::ordered_map_get_mapkey(o, k) { Some(.Object(m)) => m.copy(); _ => collections::ordered_map_new() }
+    ct_fill_path(c, segs, i + 1, spec)
+    o.set(k, .Object(c))
+  } else if seg == "*" {
+    let ks : Array[String] = []
+    for idx in 0..<o.slot_len() { if o.slot_live(idx) { ks.push(o.slot_key(idx)) } }
+    for k in ks { if collections::ordered_map_get_mapkey(o, k) is Some(.Object(m)) { let c = m.copy(); ct_fill_path(c, segs, i + 1, spec); o.set(k, .Object(c)) } }
+  } else if collections::ordered_map_get_mapkey(o, seg) is Some(.Object(m)) {
+    let c = m.copy()
+    ct_fill_path(c, segs, i + 1, spec)
+    o.set(seg, .Object(c))
+  }
+}
+
+///|
+fn ct_fill_rules(o : collections::OrderedMap[String, codec::Json], rules : Array[(String, String)]) -> Unit {
+  for r in rules { ct_fill_path(o, r.0.split("."), 0, r.1) }
+}
+
+///|
+fn ct_fill_quota(o : collections::OrderedMap[String, codec::Json], p : String) -> Unit {
+  ct_fill_rules(o, [
+    (p, "state checkedAt# windows[] windows@left"), (p + ".windows[]", "label mark level usedPercent# left#"),
+    (p + ".resets[]", "kind title leftText text left# usable?"), (p + ".machines[]", "id"),
+    (p + ".credits", "hasCredits? unlimited?"), (p + ".last", "ago windows[] windows@left"), (p + ".last.windows[]", "label mark level left#"),
+    (p + ".time.*", "at# ago full until past?"), (p + ".windows[].time.*", "at# ago full until past?"), (p + ".last.windows[].time.*", "at# ago full until past?"),
+  ])
+}
+
+///|
+fn ct_fill_chat(o : collections::OrderedMap[String, codec::Json]) -> Unit {
+  ct_fill_rules(o, [
+    ("", "title more? offline? me{} people[] agents[] outbox[]"), ("link!", "state=live"), ("thread", "surface id# unread#"),
+    ("thread.time.*", "ago full"), ("thread.lastMessage.time.*", "ago full"), ("thread.creator", "id name via"), ("thread.creator.shown", "name display mine?"),
+    ("people[]", "id name via"), ("people[].shown!", "name display mine?"), ("agents[]", "status attention[] jobs[]"),
+    ("agents[].session!", "key runtime process statusText tone titleText agentText runtimeText pending# efforts[]"),
+    ("agents[].session.time.*", "at# ago full until past?"), ("agents[].session.creator", "id name via"), ("agents[].session.creator.shown", "name display mine?"), ("agents[].session.maker", "id"),
+    ("agents[].session.lastTurn", "kind"), ("agents[].session.lastTurn.about", "thread# seq# ts"), ("agents[].session.watch", "names[] since# at#"),
+    ("agents[].wait", "since#"), ("agents[].connect", "name"), ("agents[].profile", "name"), ("agents[].account", "id name current?"),
+    ("agents[].account.spent", "text"), ("agents[].account.quotaLine", "text"), ("agents[].attention[]", "kind text"), ("agents[].attention[].quota", "left# mark level"),
+    ("agents[].jobs[]", "id name state"), ("agents[].jobs[].notices[]", "at# text"), ("agents[].jobs[].meta[]", "text"), ("agents[].jobs[].stop", "call word"),
+    ("agents[].jobs[].runs[]", "id triggerKind outcome summary at#"), ("agents[].jobs[].schedule", "type tz mode"), ("agents[].jobs[].scheduleView", "cadenceText tz mode modeText paused?"), ("agents[].jobs[].chat", "id"),
+    ("outbox[]", "id text state createdAt# attachments[] quotes[]"), ("outbox[].time.*", "ago full"), ("outbox[].attachments[]", "name path size#"), ("outbox[].quotes[]", "author text comment"),
+    ("outbox[].uploads[]", "id name size#"), ("outbox[].uploads[].done", "name path size#"), ("outbox[].uploads[].pasted", "preview characters#"), ("outbox[].uploads[].ref", "station stationName path mode dir?"), ("outbox[].uploads[].link", "url"),
+    ("elsewhere[]", "key text after# createdAt#"), ("elsewhere[].time.*", "ago full"), ("elsewhere[].by!", "name"), ("elsewhere[].by.maker", "id"), ("elsewhere[].place", "name surface"), ("elsewhere[].attachments[]", "name path size#"),
+    ("cc[]", "thread# place via on?"), ("screens[]", "id kind title line"), ("asks[]", "seq# card? mine? text"), ("tabs", "open[]"), ("watch", "text ask"),
+    ("connection", "tone text"), ("stationUpdate", "tone text"), ("moving", "to text held?"), ("moving.progress", "done# total# unit text"), ("moveFailed", "to toName error at#"),
+    ("handoffStage", "stage toName done# total#"), ("cacheCold", "session status detail afresh?"), ("switchStation", "session reason at# targets[]"), ("switchStation.targets[]", "id name fit"),
+    ("decision", "seq# options[]"), ("decision.options[]", "label"), ("xshare", "session text write? may? to[] places[]"), ("xshare.to[]", "workspace name"), ("xshare.places[]", "workspace name on?"),
+    ("publish", "may?"), ("opener", "station session title text"), ("openers[]", "station session title text"), ("opened[]", "station session title"),
+    ("opened[].last", "seq# preview"), ("opened[].last.by", "mine?"), ("opened[].agents[]", "runtime agentText"), ("opened[].agents[].maker", "id"), ("openedSummary", "count# ledCount#"),
+  ])
+  ct_fill_quota(o, "agents[].profile.quota")
+  ct_fill_quota(o, "agents[].account.quota")
+}
+
+///|
+fn empty_typed_chat() -> core_bus::TypedChatView {
+  match core_bus::view_read("chat", "{\"me\":{},\"title\":\"\",\"people\":[],\"agents\":[],\"messages\":[],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false}") {
+    Some(core_bus::TypedView::Chat(snap)) => snap
+    _ => panic("empty_typed_chat")
+  }
+}
+
+///|
+fn chat_typed_from_json(o : collections::OrderedMap[String, codec::Json]) -> core_bus::TypedChatView {
+  let head = o.copy()
+  head.set("messages", .Array([]))
+  if core_bus::view_read("chat", codec::Json::Object(head).stringify()) is Some(core_bus::TypedView::Chat(snap)) { return core_bus::typed_chat_head_only(snap) }
+  ct_fill_chat(head)
+  match core_bus::view_read("chat", codec::Json::Object(head).stringify()) {
+    Some(core_bus::TypedView::Chat(snap)) => core_bus::typed_chat_head_only(snap)
+    _ => empty_typed_chat()
+  }
+}
+
+///|
+fn chat_head_json_same(o : collections::OrderedMap[String, codec::Json], w : collections::OrderedMap[String, codec::Json]) -> Bool {
+  if w.length() != (if collections::ordered_map_contains_mapkey(o, "messages") { o.length() - 1 } else { o.length() }) { return false }
+  for i in 0..<o.slot_len() {
+    if !o.slot_live(i) || o.slot_key(i) == "messages" { continue }
+    match collections::ordered_map_get_mapkey(w, o.slot_key(i)) {
+      Some(x) if physical_equal(x, o.slot_val(i)) || json_exact(x, o.slot_val(i)) => ()
+      _ => return false
+    }
+  }
+  true
+}
+
+///|
+/// Extract a message-free `TypedChatView` head from topic value `v`, skipping JSON stringify/decode when `v` matches
+/// `was_json` outside `messages` and reusing `was_raw` when unchanged.
+pub fn chat_head_raw_step(v : codec::Json, was_raw : Option[core_bus::TypedChatView], was_json : Option[collections::OrderedMap[String, codec::Json]]) -> (core_bus::TypedChatView, Option[collections::OrderedMap[String, codec::Json]]) {
+  if chat_typed_of(v) is Some(snap) {
+    let head = core_bus::typed_chat_head_only(snap)
+    return (match was_raw { Some(pw) if physical_equal(pw, head) || pw == head => pw; _ => head }, Option::None)
+  }
+  guard v is .Object(o) else { return (empty_typed_chat(), Option::None) }
+  if was_raw is Some(pw) && was_json is Some(wj) && chat_head_json_same(o, wj) { return (pw, Some(wj)) }
+  let head : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(o.length())
+  for i in 0..<o.slot_len() { if o.slot_live(i) && o.slot_key(i) != "messages" { head.set(o.slot_key(i), o.slot_val(i)) } }
+  let decoded = chat_typed_from_json(head)
+  (match was_raw { Some(pw) if physical_equal(pw, decoded) || pw == decoded => pw; _ => decoded }, Some(head))
+}
+
+///|
+/// Extract a message-free `TypedChatView` head from topic value `v`, reusing `was` when unchanged.
+pub fn chat_head_raw_of(v : codec::Json, was : Option[core_bus::TypedChatView]) -> core_bus::TypedChatView {
+  chat_head_raw_step(v, was, Option::None).0
+}
+
+///|
+pub fn chat_head_raw_same(a : core_bus::TypedChatView, b : core_bus::TypedChatView) -> Bool {
+  physical_equal(a, b) || a == b
+}
+
+///|
+pub fn ct_stamp(fs : Option[core_bus::Fields[core_bus::TypedStampEntry]], key : String) -> Option[Stamp] {
+  guard fs is Some(f) else { return Option::None }
+  for e in f.items { if e.key == key { return Some(Stamp::{ ago: e.stamp.ago, full: e.stamp.full }) } }
+  Option::None
+}
+
+///|
+pub fn ct_said_at(fs : Option[core_bus::Fields[core_bus::TypedSaidAtEntry]], key : String) -> Option[Stamp] {
+  guard fs is Some(f) else { return Option::None }
+  for e in f.items { if e.key == key { return Some(Stamp::{ ago: e.at.ago, full: e.at.full }) } }
+  Option::None
+}
+
+///|
+fn ct_opt_d(x : Option[Int64]) -> Option[Double] {
+  match x { Some(n) => Some(n.to_double()); Option::None => Option::None }
+}
+
+///|
+fn ct_person(p : core_bus::TypedChatPerson) -> Person {
+  Person::{ id: p.id, email: p.email.unwrap_or(""), name: p.shown.name, display: p.shown.display, picture: p.shown.picture.unwrap_or(""), mine: p.shown.mine }
+}
+
+///|
+fn ct_creator(c : core_bus::TypedChatCreator) -> Person {
+  let (name, display, picture, mine) = match c.shown {
+    Some(sh) => (sh.name, sh.display, sh.picture.unwrap_or(c.picture.unwrap_or("")), sh.mine)
+    Option::None => (c.name, c.name, c.picture.unwrap_or(""), false)
+  }
+  Person::{ id: c.id, email: c.email.unwrap_or(""), name, display, picture, mine }
+}
+
+///|
+fn ct_att(a : core_bus::TypedChatAttachment) -> Attachment {
+  Attachment::{ name: a.name, path: a.path, size: a.size.to_double(), width: a.width.unwrap_or(0L).to_double(), height: a.height.unwrap_or(0L).to_double(), thumbhash: a.thumbhash.unwrap_or(""), owner: a.owner.unwrap_or(""), upload: a.upload.unwrap_or(""), duration: a.duration.unwrap_or(0L).to_double(), frames: a.frames.unwrap_or(0L).to_int(), held: a.held.unwrap_or(false) }
+}
+
+///|
+fn ct_quote(q : core_bus::TypedQuote) -> Quote {
+  Quote::{ author: q.author, text: q.text, comment: q.comment, ts: q.ts.unwrap_or(""), role: q.role.unwrap_or(""), file: q.file.unwrap_or("") }
+}
+
+///|
+fn ct_by(b : core_bus::TypedMessageBy) -> By {
+  By::{ name: b.name, agent: b.agent.unwrap_or(""), maker: match b.maker { Some(m) => m.id; Option::None => "" }, runtime: b.runtime.unwrap_or(""), picture: b.picture.unwrap_or(""), from: b.from.unwrap_or("") }
+}
+
+///|
+fn ct_opener(o : core_bus::TypedChatOpener) -> Opener {
+  Opener::{ chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "" }, text: o.text, archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false) }
+}
+
+///|
+fn ct_opened(o : core_bus::TypedOpenedChat) -> OpenedChat {
+  OpenedChat::{
+    chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: o.station_name.unwrap_or("") },
+    mark: o.mark.unwrap_or(""), state_lead: o.state_lead.unwrap_or(""), state_text: o.state_text.unwrap_or(""),
+    archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false), tone: o.tone.unwrap_or(""),
+    state_lead_text: o.state_lead_text.unwrap_or(""), state_rest: o.state_rest.unwrap_or(""),
+    last: match o.last { Some(l) => l.preview; Option::None => "" }, station_emoji: o.station_emoji.unwrap_or(""), station_icon: o.station_icon.unwrap_or(""),
+    agents: match o.agents { Some(xs) => collections::arr_map(xs.to_array(), fn(a) { RowAgent::{ key: "", maker: match a.maker { Some(m) => m.id; Option::None => "" }, runtime: a.runtime, text: a.agent_text } }); Option::None => [] },
+    since: ct_opt_d(o.since),
+  }
+}
+
+///|
+fn ct_moving(m : core_bus::TypedChatMoving) -> ChatMoving {
+  let progress = match m.progress {
+    Some(p) if (p.unit == "bytes" || p.unit == "files") && p.total > 0L && p.done >= 0L && p.done <= p.total =>
+    Some(MoveProgress::{ done: p.done.to_double(), total: p.total.to_double(), unit: p.unit, text: p.text })
+    _ => Option::None
+  }
+  ChatMoving::{ can_move: m.can_move.unwrap_or(false), can_pause: m.can_pause.unwrap_or(false), paused: m.paused.unwrap_or(false), stopping: m.stopping.unwrap_or(false), to: m.to, text: m.text, held: m.held, detail: m.detail.unwrap_or(""), progress }
+}
+
+///|
+fn ct_agent(a : core_bus::TypedChatAgent) -> Agent {
+  let s = a.session
+  let lt = s.last_turn
+  Agent::{
+    key: s.key, runtime: s.runtime, maker: match s.maker { Some(m) => m.id; Option::None => "" }, who: s.agent_text,
+    model_name: s.model_name.unwrap_or(""), model_short: s.model_short.unwrap_or(""), effort: s.effort.unwrap_or(""),
+    fast_text: a.fast_text.unwrap_or(""), badge: a.badge.unwrap_or(""), status: a.status,
+    status_text: s.status_text, status_lead: s.status_lead.unwrap_or(""),
+    cap_queued: a.status == "queued" && (match lt { Some(t) => match t.detail { Some(d) => cap_paused(d); Option::None => false }; Option::None => false }),
+    since: ct_opt_d(a.since),
+    wait: match a.wait { Some(w) => Some((w.since.to_double(), ct_opt_d(w.seconds), w.text.unwrap_or(""))); Option::None => Option::None },
+    started: a.started.unwrap_or(false), last_turn: match lt { Some(t) => t.id.unwrap_or(""); Option::None => "" },
+    about: match lt { Some(t) => match t.about { Some(ab) => Some(ab.seq.to_double()); Option::None => Option::None }; Option::None => Option::None },
+    station_auto: a.station_auto,
+    held: a.held.unwrap_or(false),
+  }
+}
+
+///|
+fn chat_previews_typed(snap : core_bus::TypedChatView) -> Array[(String, String)] {
+  guard snap.inline_previews is Some(fs) && fs.items.length() <= 4 else { return [] }
+  let out : Array[(String, String)] = []
+  let mut left = 16384
+  for e in fs.items {
+    let size = e.value.length()
+    if size > left { return [] }
+    left -= size
+    if e.key != "" && size > 0 && !e.value.contains("\x00") && !e.value.trim().starts_with("wasm:base64:") { out.push((e.key, e.value)) }
+  }
+  out
+}
+
+///|
+pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Message], was : Option[(core_bus::TypedChatView, ChatView)]) -> ChatView {
+  chat_remote_caps.set(snap.key.unwrap_or(""), (snap.can_browser.unwrap_or(false), snap.can_terminal.unwrap_or(false)))
+  let people = match was { Some((p, v)) if physical_equal(p.people.items, snap.people.items) || p.people == snap.people => v.people; _ => collections::arr_map(snap.people.to_array(), ct_person) }
+  let agents = match was { Some((p, v)) if physical_equal(p.agents.items, snap.agents.items) || p.agents == snap.agents => v.agents; _ => collections::arr_map(snap.agents.to_array(), ct_agent) }
+  let inline_previews = match was { Some((p, v)) if physical_equal(p.inline_previews, snap.inline_previews) || p.inline_previews == snap.inline_previews => v.inline_previews; _ => chat_previews_typed(snap) }
+  let elsewhere = match was {
+    Some((p, v)) if physical_equal(p.elsewhere.items, snap.elsewhere.items) || p.elsewhere == snap.elsewhere => v.elsewhere
+    _ => collections::arr_map(snap.elsewhere.to_array(), fn(e) {
+      Elsewhere::{
+        key: e.key, after: e.after.to_double(), text: e.text,
+        place: match e.place { Some(pl) => Some(Place::{ name: pl.name, surface: pl.surface, session: pl.session.unwrap_or(""), url: pl.url.unwrap_or(""), app: pl.app.unwrap_or("") }); Option::None => Option::None },
+        failed: e.failed, received: e.received.unwrap_or(false), attachments: collections::arr_map(e.attachments.to_array(), ct_att), by: ct_by(e.by), time: ct_said_at(e.time, "createdAt"),
+      }
+    })
+  }
+  let outbox = match was {
+    Some((p, v)) if physical_equal(p.outbox.items, snap.outbox.items) || p.outbox == snap.outbox => v.outbox
+    _ => collections::arr_map(snap.outbox.to_array(), fn(o) {
+      Outgoing::{
+        id: o.id, text: o.text, words: match o.words { Some(w) => match codec::parse_json(w.raw) { Ok(j) => Some(j); Err(_) => Option::None }; Option::None => Option::None },
+        attachments: collections::arr_map(o.attachments.to_array(), ct_att), quotes: collections::arr_map(o.quotes.to_array(), ct_quote),
+        state: o.state, error: o.error.unwrap_or(""), joined: o.joined.unwrap_or(false), followed: o.followed.unwrap_or(false),
+        seq: match o.seq { Some(n) => n.to_double(); Option::None => -1.0 }, time: ct_said_at(o.time, "createdAt"),
+        waits: o.waits.unwrap_or(""), progress: o.progress,
+        uploads: match o.uploads { Some(us) => collections::arr_map(us.to_array(), fn(u) { (u.name, u.size.to_int(), u.sent.unwrap_or(0L).to_int()) }); Option::None => [] },
+        created_at: o.created_at.to_double(), refused: o.final_failed.unwrap_or(false), held: o.held.unwrap_or(false), unsure: o.unsure.unwrap_or(false),
+      }
+    })
+  }
+  let (asks, mine_asks) = match was {
+    Some((p, v)) if physical_equal(p.asks.items, snap.asks.items) || p.asks == snap.asks => (v.asks, v.mine_asks)
+    _ => (collections::arr_map(snap.asks.to_array(), fn(a) { a.seq.to_double() }), collections::arr_filter_map(snap.asks.to_array(), fn(a) { if a.mine { Some(a.seq.to_double()) } else { Option::None } }))
+  }
+  let tabs = match was {
+    Some((p, v)) if physical_equal(p.tabs, snap.tabs) || p.tabs == snap.tabs => v.tabs
+    _ => match snap.tabs { Some(t) => ChatTabs::{ open: t.open.to_array(), shown: t.shown, auto: t.auto.unwrap_or(false), can_reopen: t.can_reopen.unwrap_or(false) }; Option::None => ChatTabs::{ open: [], shown: Option::None, auto: false, can_reopen: false } }
+  }
+  let cc = match was { Some((p, v)) if physical_equal(p.cc.items, snap.cc.items) || p.cc == snap.cc => v.cc; _ => collections::arr_map(snap.cc.to_array(), fn(c) { ChatCcTo::{ thread: c.thread.to_double(), place: c.place, via: c.via, on: c.on } }) }
+  let screens = match was { Some((p, v)) if physical_equal(p.screens.items, snap.screens.items) || p.screens == snap.screens => v.screens; _ => collections::arr_map(snap.screens.to_array(), fn(s) { ChatScreen::{ id: s.id, kind: s.kind, title: s.title, line: s.line, agent: s.agent } }) }
+  let opener = match was { Some((p, v)) if physical_equal(p.opener, snap.opener) || p.opener == snap.opener => v.opener; _ => collections::opt_map(snap.opener, ct_opener) }
+  let openers = match was {
+    Some((p, v)) if (physical_equal(p.openers.items, snap.openers.items) || p.openers == snap.openers) && (physical_equal(p.opener, snap.opener) || p.opener == snap.opener) => v.openers
+    _ => if snap.openers.items.length() > 0 { collections::arr_map(snap.openers.to_array(), ct_opener) } else { match opener { Some(op) if op.led => [op]; _ => [] } }
+  }
+  let opened = match was { Some((p, v)) if physical_equal(p.opened.items, snap.opened.items) || p.opened == snap.opened => v.opened; _ => collections::arr_map(snap.opened.to_array(), ct_opened) }
+  let tags = match was { Some((p, v)) if physical_equal(p.tags, snap.tags) || p.tags == snap.tags => v.tags; _ => match snap.tags { Some(ts) => ts.to_array(); Option::None => [] } }
+  ChatView::{
+    title: snap.title, thread: match snap.thread { Some(th) => Some(th.id.to_double()); Option::None => Option::None },
+    thread_moved: snap.thread_moved.unwrap_or(false), thread_station: match snap.thread_station { Some(st) if st != "" => Some(st); _ => Option::None },
+    unread: match snap.thread { Some(th) => th.unread.to_double(); Option::None => 0.0 },
+    people, agents, inline_previews, messages, elsewhere, outbox, asks, mine_asks, tabs, cc, screens, opener, openers, opened, tags,
+    more: snap.more, newer: snap.newer, first_entry: ct_opt_d(snap.first_entry), last_entry: ct_opt_d(snap.last_entry),
+    older: snap.older.unwrap_or(""), older_failed: snap.older_failed.unwrap_or(""), letters: snap.letters.unwrap_or(0L).to_int(),
+    at: ct_opt_d(snap.at), at_offset: snap.at_offset, unread_line: ct_opt_d(snap.unread_line), unread_above: snap.unread_above.unwrap_or(false),
+    joins_until: ct_opt_d(snap.joins_until), offline: snap.offline, offline_note: snap.offline_note,
+    updating: snap.updating.unwrap_or(false), link_cause: snap.link.cause, moving: collections::opt_map(snap.moving, ct_moving),
+    move_failed: match snap.move_failed { Some(mf) => Some((mf.to, mf.to_name, mf.error, mf.at.to_double())); Option::None => Option::None },
+    switch_station: match snap.switch_station {
+      Some(sw) if sw.session != "" && sw.targets.items.length() > 0 => {
+        let targets = collections::arr_filter_map(sw.targets.to_array(), fn(t) { if t.id == "" { Option::None } else { Some(ChatSwitchTarget::{ id: t.id, name: t.name, fit: t.fit, profile: t.profile.unwrap_or(""), left: ct_opt_d(t.left) }) } })
+        if targets.length() > 0 { Some(ChatSwitchStation::{ session: sw.session, reason: sw.reason, at: sw.at.to_double(), targets }) } else { Option::None }
+      }
+      _ => Option::None
+    },
+    handoff_stage: match snap.handoff_stage { Some(h) if h.stage != "" => Some(ChatHandoffStage::{ stage: h.stage, done: h.done.to_int(), total: h.total.to_int(), to_name: h.to_name }); _ => Option::None },
+    cache_cold: match snap.cache_cold { Some(c) => Some((c.session, c.status, c.detail, c.afresh)); Option::None => Option::None },
+    state: match snap.state_text { Some(words) => Some((words, snap.state_lead.unwrap_or(""), snap.state_rest.unwrap_or(""))); Option::None => Option::None },
+    state_ask: ct_opt_d(snap.state_ask), ask_clear: snap.ask_clear.unwrap_or(false),
+    archived: snap.archived, archivable: snap.archivable.unwrap_or(false), muted: snap.muted.unwrap_or(false),
+    station_update: snap.station_update, me: snap.me.email.unwrap_or(""), pending: snap.pending, key: snap.key.unwrap_or(""),
+    opened_summary: match snap.opened_summary { Some(s) => Some(OpenedSummary::{ count: s.count.to_int(), led_count: s.led_count.to_int(), tone: s.tone.unwrap_or("") }); Option::None => Option::None },
+    opened_text: snap.opened_text.unwrap_or(""),
+    projects: snap.projects.unwrap_or(false), projects_writable: snap.projects_writable.unwrap_or(false), folders: snap.folders.unwrap_or(false),
+    pinned: snap.pinned.unwrap_or(false), pin_folder: snap.pin_folder,
+  }
+}
+
+///|
+pub fn chat_head_raw_creator(h : Option[core_bus::TypedChatView]) -> Option[Person] {
+  match h { Some(s) => match s.thread { Some(th) => collections::opt_map(th.creator, ct_creator); Option::None => Option::None }; Option::None => Option::None }
+}
+
+///|
+pub fn chat_head_raw_station(fallback : String, h : Option[core_bus::TypedChatView]) -> String {
+  match h { Some(s) => match s.thread_station { Some(st) if st != "" => st; _ => fallback }; Option::None => fallback }
+}
+
+///|
+pub fn chat_head_raw_urls(h : Option[core_bus::TypedChatView]) -> (Bool, Bool, String, String, String, String, String) {
+  match h {
+    Some(s) => (match s.xshare { Some(x) => x.may; Option::None => false }, match s.publish { Some(p) => p.may; Option::None => false }, s.slack_url.unwrap_or(""), s.slack_app.unwrap_or(""), s.feishu_url.unwrap_or(""), s.comma_url.unwrap_or(""), s.comma_app.unwrap_or(""))
+    Option::None => (false, false, "", "", "", "", "")
+  }
+}
+
+///|
+pub fn chat_agent_raw(h : Option[core_bus::TypedChatView], key : String) -> Option[core_bus::TypedChatAgent] {
+  guard h is Some(s) else { return Option::None }
+  for a in s.agents.items { if a.session.key == key { return Some(a) } }
+  Option::None
+}
+
+///|
+pub fn chat_agent_raw_from_topic(v : Option[codec::Json], key : String) -> Option[core_bus::TypedChatAgent] {
   guard v is Some(raw) else { return Option::None }
-  guard chat_typed_of(raw) is Some(snap) else { return v }
-  let cache = chat_head_decoded.v
-  let head = core_bus::typed_chat_head_only(snap)
-  for i in 0..<cache.length() {
-    if physical_equal(cache[i].0, head) || cache[i].0 == head {
-      let entry = cache[i]
-      if i > 0 {
-        let mut k = i
-        while k > 0 {
-          cache[k] = cache[k - 1]
-          k -= 1
-        }
-      }
-      cache[0] = (head, entry.1)
-      return Some(entry.1)
-    }
+  chat_agent_raw(Some(chat_head_raw_of(raw, Option::None)), key)
+}
+
+///|
+pub fn chat_agent_raw_wait(a : Option[core_bus::TypedChatAgent]) -> Option[(Double, Option[Double])] {
+  guard a is Some(x) else { return Option::None }
+  match x.wait {
+    Some(w) => Some((w.since.to_double(), match w.seconds { Some(sec) if sec > 0L => Some(sec.to_double() * second_ms); _ => Option::None }))
+    Option::None => match x.since { Some(from) if from > 0L => Some((from.to_double(), Option::None)); _ => Option::None }
   }
-  match codec::parse_json(core_bus::chat_head_wire_text(head)) {
-    Ok(j) => {
-      if cache.length() < 8 {
-        cache.push((head, j))
-      }
-      let mut k = cache.length() - 1
-      while k > 0 {
-        cache[k] = cache[k - 1]
-        k -= 1
-      }
-      cache[0] = (head, j)
-      Some(j)
-    }
-    Err(_) => Option::None
+}
+
+///|
+pub fn agent_raw_badge(a : Option[core_bus::TypedChatAgent]) -> String {
+  match a { Some(x) => badge_of(x.badge.unwrap_or(""), x.wait.is_some()); Option::None => "" }
+}
+
+///|
+pub fn chat_agent_raw_caps(a : Option[core_bus::TypedChatAgent]) -> (Bool, Bool, Bool) {
+  match a { Some(x) => (x.session.can_compact.unwrap_or(false), x.session.can_clear.unwrap_or(false), x.session.can_afresh.unwrap_or(false)); Option::None => (false, false, false) }
+}
+
+///|
+pub fn chat_agent_raw_account(a : Option[core_bus::TypedChatAgent], fallback_profile? : Bool) -> Option[(String, String)] {
+  guard a is Some(x) else { return Option::None }
+  match x.account {
+    Some(ac) => Some((ac.name, ac.plan_text.unwrap_or("")))
+    Option::None if fallback_profile.unwrap_or(false) => collections::opt_map(x.profile, fn(p) { (p.name, "") })
+    Option::None => Option::None
   }
+}
+
+///|
+pub fn chat_agent_raw_quota(a : Option[core_bus::TypedChatAgent], fallback_profile? : Bool) -> Option[core_bus::TypedProfileQuota] {
+  guard a is Some(x) else { return Option::None }
+  let aq = match x.account { Some(ac) => ac.quota; Option::None => Option::None }
+  let q = match aq { Some(_) => aq; Option::None if fallback_profile.unwrap_or(false) => match x.profile { Some(p) => p.quota; Option::None => Option::None }; Option::None => Option::None }
+  collections::opt_map(q, quota_shown_of)
+}
+
+///|
+pub fn quota_window_of_attention(q : core_bus::TypedQuotaAttention) -> core_bus::TypedPickQuotaWindow {
+  core_bus::TypedPickQuotaWindow::{ label: "", window_scope: Option::None, mark: q.mark, left: q.left, level: q.level, refills: Option::None, refill_short: q.refill_short }
 }
 
 ///|

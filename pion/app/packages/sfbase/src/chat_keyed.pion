@@ -415,26 +415,16 @@ fn chat_head_seed(key : String, v : codec::Json) -> Option[ChatHead] {
   if key != "" {
     return seeds_peek(chat_head_seeds, key)
   }
-  let s = Some(v)
   let mut i = chat_head_seeds.length() - 1
   while i >= 0 {
     let w = chat_head_seeds[i].1
-    if physical_equal(w.raw, v) || chat_head_part_same(settings::field(s, "people"), settings::field(Some(w.raw), "people")) ||
-    chat_head_part_same(settings::field(s, "agents"), settings::field(Some(w.raw), "agents")) {
-      return Some(w)
+    match chat_typed_of(v) {
+      Some(snap) if physical_equal(w.raw, snap) || physical_equal(w.raw.people.items, snap.people.items) || physical_equal(w.raw.agents.items, snap.agents.items) => return Some(w)
+      _ => ()
     }
     i -= 1
   }
   Option::None
-}
-
-///|
-/// Whether parts `a` and `b` of two chats' values are the same JSON (none is no part).
-fn chat_head_part_same(a : Option[codec::Json], b : Option[codec::Json]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => physical_equal(x, y)
-    _ => false
-  }
 }
 
 ///|
@@ -509,18 +499,18 @@ fn chat_seeds_reset() -> Unit {
   chat_openings.clear()
   messages_read_last.clear()
   chat_typed_jsons_last.v = Option::None
-  chat_head_decoded.v.clear()
 }
 
 ///|
-/// A chat's head as chat_head_read made it: the topic's value it was read from and the view.
+/// A chat's head as chat_head_read made it: the message-free typed head it was read from and the view.
 struct ChatHead {
-  raw : codec::Json
+  raw : core_bus::TypedChatView
+  json_head : Option[collections::OrderedMap[String, codec::Json]]
   view : ChatView
 }
 
 ///|
-/// Whether chat heads `a` and `b` say the same (each part chat_view_of keeps as it was where its JSON is: by identity;
+/// Whether chat heads `a` and `b` say the same (each part kept as it was where its value is unchanged: by identity;
 /// the rest by value).
 fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.title == b.title &&
@@ -560,7 +550,7 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.key == b.key &&
   physical_equal(a.asks, b.asks) &&
   physical_equal(a.mine_asks, b.mine_asks) &&
-  physical_equal(a.station_update, b.station_update) &&
+  a.station_update == b.station_update &&
   a.me == b.me &&
   physical_equal(a.tabs, b.tabs) &&
   physical_equal(a.cc, b.cc) &&
@@ -576,7 +566,7 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
 
 ///|
 /// A chat's head: its view as the core gives it but its messages (none read: ChatMessages' by key), each part read
-/// again only where its JSON is another (chat_view_of's `was`), and the view of before where it says the same, so what
+/// again only where its head changed, and the view of before where it says the same, so what
 /// reads it is told only as its head changes, not as a word comes into a message.
 // kept across runs: what it keeps is let go of by a run anew and by reset (derived.mbt)
 // moved to 00_init_order.pion: chat_head_read
@@ -607,63 +597,10 @@ pub fn chat_head(src : Source, r : ChatRef) -> (Option[ChatView], Option[codec::
 }
 
 ///|
-// kept across runs: the Kept is registered on first use and its stored values are cleared by kept_reset (derived.mbt)
-// moved to 00_init_order.pion: chat_head_jsons
-
-///|
-/// Chat `r`'s topic's value as `src` holds it but its messages (an object of every other field of it, none while it has
-/// none): the same object while each of those fields is the same JSON (the core's deltas keep what they do not touch:
-/// core's delta.mbt) or one written exactly alike (a value come whole anew: chat_head_json_same), so what reads a field of the chat's head that its view does not say (its row's `place`, its
-/// agents' sessions, `watch`, `xshare`) is told as that changes, never as a word comes into a message.
-pub fn chat_head_json(src : Source, r : ChatRef) -> Option[codec::Json] {
-  chat_head_jsons.read(src, chat_inputs_key(r), fn(was) {
-    guard chat_head_value(src.topic("chat", chat_params(r)).get().value) is Some(codec::Json::Object(o)) else { return Option::None }
-    match was {
-      Option::Some(Option::Some(before)) if (match before { .Object(w) => chat_head_json_same(o, w), _ => false }) => Some(before)
-      _ => {
-        let head : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(o.length())
-        for i in 0..<o.slot_len() {
-          if o.slot_live(i) && o.slot_key(i) != "messages" {
-            head.set(o.slot_key(i), o.slot_val(i))
-          }
-        }
-        Some(codec::Json::Object(head))
-      }
-    }
-  }, same=fn(a, b) {
-    match (a, b) {
-      (Some(x), Some(y)) => physical_equal(x, y)
-      (None, None) => true
-      _ => false
-    }
-  })
-}
-
-///|
-/// Whether chat value `o` says, but for its messages, what head `w` (chat_head_json's before) does: each field the same
-/// JSON, or one written exactly alike (a value come whole anew: json_exact). Nothing made to walk them.
-fn chat_head_json_same(o : collections::OrderedMap[String, codec::Json], w : collections::OrderedMap[String, codec::Json]) -> Bool {
-  let n = if collections::ordered_map_contains_mapkey(o, "messages") { o.length() - 1 } else { o.length() }
-  if w.length() != n {
-    return false
-  }
-  for i in 0..<o.slot_len() {
-    if o.slot_live(i) {
-      let k = o.slot_key(i)
-      if k != "messages" {
-        match collections::ordered_map_get_mapkey(w, k) {
-          Some(x) => {
-            let v = o.slot_val(i)
-            if !(physical_equal(x, v) || json_exact(x, v)) {
-              return false
-            }
-          }
-          Option::None => return false
-        }
-      }
-    }
-  }
-  true
+/// Chat `r`'s typed head without its messages: shares `chat_head_read` with `chat_head` via `Derived::value`, so
+/// message-only updates and identical whole-value refreshes neither re-decode nor notify callers.
+pub fn chat_head_raw(src : Source, r : ChatRef) -> Option[core_bus::TypedChatView] {
+  collections::opt_map(chat_head_read.value(src, chat_params(r)), fn(h) { h.raw })
 }
 
 ///|

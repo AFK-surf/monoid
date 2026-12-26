@@ -343,7 +343,7 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
               },
             })
           }
-          let chat = sfbase::chat_head_json(src, r)
+          let chat = sfbase::chat_head_raw(src, r)
           // (going to another station: read only till it is there, nothing offered that changes it)
           let moving = v.moving is Some(_) || sfbase::chat_move_asked(r.station, r.session)
           let open = !v.archived && !v.offline && !moving
@@ -365,13 +365,14 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
             offer(action_offered("chat.relay", "arrow-up-right", fn() { sfpages::open_relay(src, sfbase::chat_thread_ref(r, v), th, from=sf::Anchor::Unanchored) }))
             _ => ()
           }
-          let notice = v.station_update
-          let upd_st = sfbase::chat_thread_station(r, v)
-          let on = [("station", upd_st), ("id", "station")]
-          if settings::flag(notice, "canUpdate") && !sfbase::core_doing(src, ["software.update"], on) {
-            offer(action_offered("update.station", "update", station=settings::text(notice, "station"), fn() {
-              sfbase::act(src, sf::t("web-main.stationUpdate.updateAction"), "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(upd_st)), ("id", codec::Json::String("station"))])))
-            }))
+          match v.station_update {
+            Some(notice) if notice.can_update && !sfbase::core_doing(src, ["software.update"], [("station", sfbase::chat_thread_station(r, v)), ("id", "station")]) => {
+              let upd_st = sfbase::chat_thread_station(r, v)
+              offer(action_offered("update.station", "update", station=notice.station.unwrap_or(""), fn() {
+                sfbase::act(src, sf::t("web-main.stationUpdate.updateAction"), "", "software.update", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(upd_st)), ("id", codec::Json::String("station"))])))
+              }))
+            }
+            _ => ()
           }
         }
         Option::None => ()

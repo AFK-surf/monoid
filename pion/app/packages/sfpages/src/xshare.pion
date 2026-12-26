@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -45,17 +46,17 @@ fn xsharing_reset() -> Unit {
 ///|
 /// Ticked as the chat is shared now (its `share`, the chat's `xshare`), once it is read (once only: what is ticked
 /// afterwards is the viewer's).
-fn xsharing_read(share : Option[codec::Json]) -> Unit {
+fn xsharing_read(share : Option[core_bus::TypedChatShare]) -> Unit {
   let xsharing = xshares.v
   if xsharing.read.untracked() {
     return
   }
-  guard share is Some(_) else { return }
+  guard share is Some(s) else { return }
   xsharing.read.set(true)
-  xsharing.ticked.set(collections::arr_map(collections::arr_filter(settings::items(share, "places"), fn(p) { settings::flag(Some(p), "on") }), fn(p) { settings::text(Some(p), "workspace") }))
-  xsharing.write.set(settings::flag(share, "write"))
-  xsharing.idle.set(match settings::field(share, "idleMs") {
-    Some(codec::Json::Number(n, _)) => if n >= 0.0 { n } else { xshare_idle_default }
+  xsharing.ticked.set(collections::arr_map(collections::arr_filter(s.places.to_array(), fn(p) { p.on }), fn(p) { p.workspace }))
+  xsharing.write.set(s.write)
+  xsharing.idle.set(match s.idle_ms {
+    Some(n) if n >= 0L => n.to_double()
     _ => xshare_idle_default
   })
 }
@@ -145,7 +146,7 @@ pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Do
   let xsharing = xshares.v
   guard !sfbase::chat_moving_refused(src, r) else { return }
   xsharing_reset()
-  let share = fn() { settings::field(sfbase::chat_head_json(src, r), "xshare") }
+  let share = fn() { match sfbase::chat_head_raw(src, r) { Some(s) => s.xshare; _ => Option::None } }
   sf::panel_nodes(sf::t("web-pages.chat.xshare"), fn(v, _) { xshare_body(v, share) }, from=from, description=sf::t("web-pages.chat.xshare.lead"), foot=fn(v, close) {
     // (not before what it is shared with now is read: 完成 would share it with none)
     sf::button_node(v, fn() { sf::t("common.done") }, fn() {
@@ -162,10 +163,10 @@ pub fn open_xshare(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Do
 fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double]) -> Unit {
   let xsharing = xshares.v
   guard !sfbase::chat_moving_refused(src, r) else { return }
-  let share = settings::field(sfbase::chat_head_json(src, r), "xshare")
+  guard sfbase::chat_head_raw(src, r) is Some(sh_chat) && sh_chat.xshare is Some(share) else { return }
   let ticked = xsharing.ticked.untracked()
-  let to = collections::arr_filter(collections::arr_map(settings::items(share, "places"), fn(p) { settings::text(Some(p), "workspace") }), fn(ws) { ticked.contains(ws) })
-  let session = settings::text(share, "session")
+  let to = collections::arr_filter(collections::arr_map(share.places.to_array(), fn(p) { p.workspace }), fn(ws) { ticked.contains(ws) })
+  let session = share.session
   let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station)), ("session", codec::Json::String(session)), ("to", codec::Json::Array(collections::arr_map(to, fn(x) { codec::Json::String(x) }))), ("write", (if xsharing.write.untracked() { codec::Json::True } else { codec::Json::False })), ("idleMs", codec::Json::Number(xsharing.idle.untracked(), Option::None))])
   match thread {
     Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
@@ -209,25 +210,25 @@ fn xshare_done(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
 /// How many workspaces the chat is shared with (`share`, the core's `xshare`) that the viewer is not in: those its
 /// `to` names that are none of the `places` to tick. They are kept as they are whatever is ticked here (the core's
 /// `share`), and 允许它们的 agent 发言 is one setting for all it is shared with.
-fn xshare_others(share : Option[codec::Json]) -> Int {
-  let mine = collections::arr_map(settings::items(share, "places"), fn(p) { settings::text(Some(p), "workspace") })
-  collections::arr_filter(settings::items(share, "to"), fn(w) { !mine.contains(settings::text(Some(w), "workspace")) }).length()
+fn xshare_others(share : Option[core_bus::TypedChatShare]) -> Int {
+  guard share is Some(s) else { return 0 }
+  let mine = collections::arr_map(s.places.to_array(), fn(p) { p.workspace })
+  collections::arr_filter(s.to.to_array(), fn(w) { !mine.contains(w.workspace) }).length()
 }
 
 ///|
 /// The workspaces the chat's sharing (`share`, as it is now) lists, each a row with its box, in node `v` (the panel's
 /// body's); 允许它们的 agent 发言 (off while none is ticked: the switch's note says so). Ticked as it is shared once that
 /// is read, as it comes; how long it lasts unused under the switch, off with it.
-fn xshare_body(v : view::View, share : () -> Option[codec::Json]) -> Unit {
+fn xshare_body(v : view::View, share : () -> Option[core_bus::TypedChatShare]) -> Unit {
   let xsharing = xshares.v
   let none = fn() { xsharing.ticked.get().is_empty() && xshare_others(share()) == 0 }
   v.reacts(share, xsharing_read)
   v.box(fn(list) {
     sf::style_node(list, fn() { xshare_list() }, loc="src/sfpages/xshare.pion@stillfail")
-    list.each(fn() { settings::items(share(), "places") }, fn(p) { settings::text(Some(p), "workspace") }, fn(row, p) {
-      let ws = settings::text(Some(p.untracked()), "workspace")
-      let place = fn(k : String) { settings::text(Some(p.get()), k) }
-      sf::check_row_node(row, fn() { place("name") }, fn() { xsharing_ticks(ws) }, fn(now) { xsharing_tick(ws, now) }, lead=fn(l) { sf::workspace_badge_node(l, fn() { place("name") }, fn() { place("emoji") }, fn() { place("icon") }, xshare_mark, loc="src/sfpages/xshare.pion@stillfail") }, loc="src/sfpages/xshare.pion@stillfail")
+    list.each(fn() { match share() { Some(s) => s.places.to_array(); Option::None => [] } }, fn(p) { p.workspace }, fn(row, p) {
+      let ws = p.untracked().workspace
+      sf::check_row_node(row, fn() { p.get().name }, fn() { xsharing_ticks(ws) }, fn(now) { xsharing_tick(ws, now) }, lead=fn(l) { sf::workspace_badge_node(l, fn() { p.get().name }, fn() { p.get().emoji.unwrap_or("") }, fn() { p.get().icon.unwrap_or("") }, xshare_mark, loc="src/sfpages/xshare.pion@stillfail") }, loc="src/sfpages/xshare.pion@stillfail")
     }, loc="src/sfpages/xshare.pion@stillfail")
   }, loc="src/sfpages/xshare.pion@stillfail")
   |> ignore

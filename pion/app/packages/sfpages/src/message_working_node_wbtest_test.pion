@@ -331,8 +331,8 @@ test "an agent at work whose station is offline: no clock going, a still ring, w
 ///|
 test "an agent put off for its account is said to queue, at its sessions as at its calls of the hour" {
   let given = fn(detail : String) {
-    match codec::parse_json("{\"status\":\"queued\",\"session\":{\"key\":\"a1\",\"statusText\":\"排队中\",\"lastTurn\":{\"detail\":\"" + detail + "\"}}}") {
-      Ok(a) => sfbase::agent_of(a)
+    match codec::parse_json("{\"agents\":[{\"status\":\"queued\",\"session\":{\"key\":\"a1\",\"statusText\":\"排队中\",\"lastTurn\":{\"detail\":\"" + detail + "\"}}}]}") {
+      Ok(v) => sfbase::chat_view_made(v).agents[0]
       Err(e) => panic(e)
     }
   }

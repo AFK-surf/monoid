@@ -482,7 +482,7 @@ test "cross-station threadMoved chat: composer send uses {station, session} with
     }
     other => other
   }
-  let extra = sfpages::chat_extra_items(raw_src, r, chat_with_share)
+  let extra = sfpages::chat_extra_items(raw_src, r, collections::opt_map(chat_with_share, fn(j) { sfbase::chat_head_raw_of(j, Option::None) }))
   let mut shared_img = false
   for it in extra {
     if it is Some(item) && item.label == sf::t("web-pages.chat.shareImage") {
@@ -704,7 +704,7 @@ test "cross-station threadMoved: image thumb_id matches viewer, file card reads 
     }
   }
   t.run_for(ui::move_most_ms)
-  sfpages::open_context_actions(src, r, "agent-b-2", Some(second_session), .At(100.0, 100.0, 40.0, 24.0))
+  sfpages::open_context_actions(src, r, "agent-b-2", sfbase::chat_agent_raw_from_topic(Some(codec::Json::Object(collections::ordered_map_from_array([("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("session", second_session)]))]))]))), "agent-b-2"), .At(100.0, 100.0, 40.0, 24.0))
   t.run_for(ui::move_most_ms)
   t.tap_text(sf::t("web-pages.chat.compact"))
   t.run_for(ui::move_most_ms)
