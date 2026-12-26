@@ -1,0 +1,171 @@
+// What an export pass says it did, over a real store and real files (station/test/builders-replica-diag.test.ts; its
+// JSON alone is builders_replica `pass_diag_test.pion`): how the transcripts were looked at, what was read and packed,
+// the chunks found made and made anew. And a head without `--ipc-reuse-files` (replica-ipc-files.test.ts).
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+struct DiagExport {
+  data : String
+  parent : String
+  notes : String
+  db : sql_db::Db
+}
+
+/// A chat whose Antigravity brain holds `notes.md` (3,360 bytes) and `extra.json`.
+fn DiagExport::open(tag : String) -> DiagExport {
+  let (parent, data) = rw3_tmp(tag)
+  debug_assert(host_native::acquire_shell(data), "shell")
+  let db = rw3_open_db(data + "/stillfail.db")
+  let _ = rw3_insert_chat(db, data, "chat:a", None, 1)
+  debug_assert(
+    db.run("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES ('chat:a', 'cid-diag', 'p1', 1, 'agy')", []).is_ok(),
+    "its conversation",
+  )
+  let dir = data + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-diag"
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  rw20_write(dir + "/notes.md", rpd_notes(), 1690000000.0)
+  rw20_write(dir + "/extra.json", "{\"ok\":true,\"data\":\"" + rw3_str_repeat("x", 2500) + "\"}", 1690000000.0)
+  DiagExport::{ data: data, parent: parent, notes: dir + "/notes.md", db: db }
+}
+
+fn rpd_notes() -> String {
+  rw3_str_repeat("transcript-diag-payload-", 140)
+}
+
+fn DiagExport::exporter(self : DiagExport, replica : String, pass_files : Int = 512) -> builders_replica::Exporter {
+  let exp = match builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", self.data + "/stillfail.db", self.data + "/" + replica, self.data, RW3_ORIGIN,
+    fn() -> Double { 1700000000000.0 }, chunk_bytes=1024, transcript_pass_files=pass_files,
+  ) { Ok(e) => e; Err(e) => panic(e) }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop")]))
+  exp
+}
+
+fn DiagExport::close(self : DiagExport) -> Unit {
+  self.db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(self.parent, self.data)
+}
+
+fn rpd_pass(exp : builders_replica::Exporter, told : js_json::JValue) -> (js_json::JValue, builders_replica::PassDiag) {
+  match exp.pass(told) { Ok(v) => (v, exp.last_diag()); Err(e) => panic("pass: " + e) }
+}
+
+fn rpd_eq(what : String, got : Int, want : Int) -> Unit {
+  debug_assert(got == want, what + ": " + got.to_string() + " != " + want.to_string())
+}
+
+/// The files the home head of a pass says, which must be an object said outright, with no word that they are the same.
+fn rpd_files(ans : js_json::JValue) -> String {
+  let head = match rw3_jget(ans, "heads") { Some(hs) => rw3_jget(hs, RW3_HOME); None => None }
+  let head = match head { Some(h) => h; None => panic("no home head: " + js_json::stringify(ans)) }
+  debug_assert(builders_replica::jval_get(head, "filesSame") is None, "said as the same: " + js_json::stringify(head))
+  match builders_replica::jval_get(head, "files") {
+    Some(js_json::JValue::Obj(o)) => js_json::stringify(js_json::JValue::Obj(o))
+    _ => panic("no files said: " + js_json::stringify(head))
+  }
+}
+
+test "pass diag: a sweep says the files it read and the chunks it made, a session's look only its own, an idle pass none" (w : World) {
+  host_shim::set_world(w)
+  let s = DiagExport::open("rpd-pass")
+  let exp = s.exporter("replica")
+  let (p, sweep) = rpd_pass(exp, rw20_whole())
+  debug_assert(sweep.tr_mode == "sweep", sweep.tr_mode)
+  // notes.md in 4 chunks, extra.json (2,521 bytes) in 3.
+  rpd_eq("files", sweep.tr_files_packed, 2)
+  debug_assert(sweep.tr_bytes_read == 3360L + 2521L, "bytes: " + sweep.tr_bytes_read.to_string())
+  rpd_eq("made anew", sweep.tr_chunks_written, 7)
+  rpd_eq("found made", sweep.tr_chunks_cached, 0)
+  rpd_eq("failed", sweep.tr_pack_failed, 0)
+  debug_assert(!sweep.tr_trunc && !sweep.tr_resume, "whole at once")
+  debug_assert(builders_replica::jval_get(p, "diag") is None, "beside the pass, never in it")
+  if rw3_jbool(p, "more") { let _ = rw3_drain(exp, rw3_nothing_told()) }
+
+  // Its notes grown by a few bytes: that file alone read again, its first three chunks found made, the last anew.
+  rw20_write(s.notes, rpd_notes() + "tail-1", 1690000010.0)
+  let (_, look) = rpd_pass(exp, rw20_only(["chat:a"]))
+  debug_assert(look.tr_mode == "sessions", look.tr_mode)
+  rpd_eq("the notes alone", look.tr_files_packed, 1)
+  debug_assert(look.tr_bytes_read == 3366L, "read whole: " + look.tr_bytes_read.to_string())
+  rpd_eq("its first three found", look.tr_chunks_cached, 3)
+  rpd_eq("its last anew", look.tr_chunks_written, 1)
+  debug_assert(look.tr_rows_asked >= 1, "its rows asked")
+  debug_assert(!look.tr_trunc && !look.tr_resume, "not cut short")
+
+  let (_, idle) = rpd_pass(exp, rw3_nothing_told())
+  debug_assert(idle.tr_mode == "none", idle.tr_mode)
+  rpd_eq("nothing packed", idle.tr_files_packed + idle.tr_chunks_cached + idle.tr_chunks_written, 0)
+  debug_assert(idle.tr_bytes_read == 0L, "nothing read")
+  exp.close()
+  s.close()
+}
+
+test "pass diag: a sweep cut short by its budget says so, and the pass going on with it that it resumed" (w : World) {
+  host_shim::set_world(w)
+  let s = DiagExport::open("rpd-cut")
+  let exp = s.exporter("replica", pass_files=1)
+  let (cut, first) = rpd_pass(exp, rw20_whole())
+  debug_assert(first.tr_mode == "sweep" && first.tr_trunc && !first.tr_resume, "cut short, begun here")
+  rpd_eq("one file a pass", first.tr_files_packed, 1)
+  debug_assert(rw3_jbool(cut, "more"), "more to do")
+  let (_, second) = rpd_pass(exp, rw3_nothing_told())
+  debug_assert(second.tr_mode == "sweep" && second.tr_resume, "gone on with")
+  rpd_eq("the other file", second.tr_files_packed, 1)
+  debug_assert(first.tr_bytes_read + second.tr_bytes_read == 3360L + 2521L, "each file read once")
+  rpd_eq("failed as it was cut short", first.tr_pack_failed, 0)
+  rpd_eq("failed as it went on", second.tr_pack_failed, 0)
+  exp.close()
+  s.close()
+}
+
+test "pass diag: a chunk whose file is in chunks/ already is not said written, though no row named it" (w : World) {
+  host_shim::set_world(w)
+  let s = DiagExport::open("rpd-there")
+  let a = s.exporter("first")
+  let (_, made) = rpd_pass(a, rw20_whole())
+  rpd_eq("made", made.tr_chunks_written, 7)
+  a.close()
+  // Another replica holding those files and no rows.
+  let from = s.data + "/first/chunks"
+  let to = s.data + "/second/chunks"
+  debug_assert(station_sys::mkdir_p(to), "mkdir")
+  let names = station_sys::read_dir(from).unwrap_or([])
+  rpd_eq("their files", names.length(), 7)
+  for n in names {
+    match station_sys::read_file_strict(from + "/" + n) {
+      Ok(b) => debug_assert(station_sys::write_file_atomic(to + "/" + n, b), "copy")
+      Err(_) => panic("read " + n)
+    }
+  }
+  let b = s.exporter("second")
+  let (_, again) = rpd_pass(b, rw20_whole())
+  rpd_eq("no row named them", again.tr_chunks_cached, 0)
+  rpd_eq("their files were there", again.tr_chunks_written, 0)
+  rpd_eq("the same files read", again.tr_files_packed, made.tr_files_packed)
+  debug_assert(again.tr_bytes_read == made.tr_bytes_read, "as many bytes")
+  b.close()
+  s.close()
+}
+
+test "replica export: without --ipc-reuse-files a head says its files whole each pass, though they are the same" (w : World) {
+  host_shim::set_world(w)
+  let s = DiagExport::open("rpd-files")
+  let uploads = s.data + "/sessions/chat/chat:a/workspace/uploads"
+  debug_assert(station_sys::mkdir_p(uploads), "mkdir")
+  w24x_attach(s.db, 2, uploads + "/a.png", "a.png")
+  let exp = s.exporter("replica")
+  let first = rpd_files(rw3_drain(exp, rw20_whole()))
+  let next = rpd_files(rw3_drain(exp, rw3_nothing_told()))
+  let want = "{\"" + rrs_hash("file a.png") + "\":10}"
+  debug_assert(first == want && next == want, "its one attachment, both times: " + first + " / " + next)
+  exp.close()
+  s.close()
+}

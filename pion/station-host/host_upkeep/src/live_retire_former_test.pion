@@ -68,6 +68,13 @@ fn former_test_case(mode : String) -> Unit {
   }
   let log_path = if held.legacy { source.base+"log/"+GEN+"/"+S3_BATCH+".enc" } else { held.logs[S3_BATCH] }
   former_test_source(rig,client,held)
+  if mode == "other workspace" {
+    // A copy restored from another workspace's root is none of this one's to retire.
+    let path = rig.root+"/replica/restored.json"
+    let said = rw3_read_text(path)
+    let other = said.replace("\"workspace\":\"w1\"","\"workspace\":\"w2\"")
+    debug_assert(other != said && station_sys::write_file_atomic(path,other.to_bytes()),"restored from w2")
+  }
   let archive_id = "11111111111111111111111111111111"
   let manifest_id = "a:"+archive_id
   let manifest_text = if mode == "shared" {
@@ -170,7 +177,7 @@ test "former Live root in a v1 layout disappears after a complete successor publ
 
 test "former Live root is kept until the successor holds the fence and publishes a complete copy" (w : World) {
   station_sys::set_world(w)
-  for mode in ["unclaimed","partial","missing","new generation","same generation","v1 update"] { former_test_case(mode) }
+  for mode in ["unclaimed","partial","missing","other workspace","new generation","same generation","v1 update"] { former_test_case(mode) }
 }
 
 test "former Live root retirement preserves an archive that shares the attachment" (w : World) {

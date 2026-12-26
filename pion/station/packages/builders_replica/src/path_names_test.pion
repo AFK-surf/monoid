@@ -1,0 +1,20 @@
+// The names a restore takes a file by (station/test/replica-path-escape-security.test.ts): each exact, none only
+// looking like one.
+
+test "restore names: a DSH transcript is session.v and digits alone, whole or packed" {
+  for name in ["session.v2.jsonl", "session.v10.jsonl.zst", "session.v0.jsonl"] { debug_assert(dsh_version_file(name), name) }
+  for name in [
+    "", "session.v.jsonl", "session.v.jsonl.zst", "session.v2", "session.v2.zst", "session.v2.evil.jsonl", "session.v2a.jsonl",
+    "session.v-2.jsonl", "session.2.jsonl", "Session.v2.jsonl", "asession.v2.jsonl", "session.v2.jsonl.zst.sh", "session.v2/3.jsonl", "../session.v2.jsonl",
+  ] { debug_assert(!dsh_version_file(name), "taken: " + name) }
+}
+
+test "restore names: a digest's first twelve are twelve small hexadecimal digits" {
+  for s in ["0123456789ab", "ffffffffffff"] { debug_assert(is_hex12(s), s) }
+  for s in ["", "0123456789a", "0123456789abc", "0123456789aB", "0123456789ag", "../456789abc", "0123 56789ab"] { debug_assert(!is_hex12(s), "taken: " + s) }
+}
+
+test "restore names: a thread's number is found only as itself" {
+  debug_assert(arr_contains_double([7.0, 70.0], 70.0) && arr_contains_double([-0.0], 0.0), "there")
+  debug_assert(!arr_contains_double([], 0.0) && !arr_contains_double([70.0, 7.5], 7.0), "not there")
+}
