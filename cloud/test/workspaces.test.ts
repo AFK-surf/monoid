@@ -625,7 +625,7 @@ test("deleteAccount's email sweeps and createInviteCode's read of its one code s
       ["invitations", "invitations_by_lower_email"],
       ["added_mail_retries", "added_mail_retries_by_lower_email"],
     ] as const) {
-      const detail = plan(`DELETE FROM ${table} WHERE lower(email) = lower(?)`, "A@B.c");
+      const detail = plan(`DELETE FROM ${table} WHERE lower(email) IN (?, lower(?))`, "ö@b.c", "Ö@B.c");
       assert.match(detail, new RegExp(`SEARCH ${table} USING (?:COVERING )?INDEX ${index}`), `${table}: ${detail}`);
     }
     const one = plan("SELECT c.code FROM invite_codes c WHERE c.code IN (SELECT value FROM json_each(?))", JSON.stringify(["abc"]));
