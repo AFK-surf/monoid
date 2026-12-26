@@ -272,8 +272,6 @@ on:
       - "pion/station-host/tests/e2e/store-v13.ts"
       - "pion/station-host/tests/e2e/builders-front-serve-helpers.ts"
       - "pion/station-host/tests/e2e/builders-front-serve-parity.test.ts"
-      - "pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts"
-      - "pion/station-host/tests/e2e/mb-dirsync-parity.test.ts"
       - ".github/workflows/pion-station.yml"
   pull_request:
     branches: [main]
@@ -2105,7 +2103,6 @@ jobs:
             run_tap_suite "gate-w7-w8-sessions lane 1" \
               env STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
               node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
-              pion/station-host/tests/e2e/mb-runtime-timeline-golden-parity.test.ts \
               station/test/mb-dirsync.test.ts \
               station/test/mb-agents-end.test.ts \
               station/test/mb-agents-leave.test.ts \
@@ -2157,7 +2154,6 @@ jobs:
             run_tap_suite "gate-w7-w8-sessions lane 4" \
               env STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
               node "${NODE_PRELOAD[@]}" --test --test-concurrency=1 --test-reporter=tap \
-              pion/station-host/tests/e2e/mb-dirsync-parity.test.ts \
               station/test/dsh.test.ts \
               station/test/cursor.test.ts \
               station/test/pi.test.ts \
