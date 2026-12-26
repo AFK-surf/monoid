@@ -869,12 +869,14 @@ fn ClientCore::inbox_write(
       }
       if notify {
         self.device_touch("workspaceMarks")
-        // The runtime drains the device touch for both sets of subscribers. Standalone callers push here.
+        // The runtime drains device touches. Standalone callers push here.
         let push = !(defer_marks_push || self.inbox_memo.defer_marks_push)
         if push { self.push_topic_changes("workspaceMarks") }
         if moved.failure_changed() {
-          self.device_touch("chat")
-          if push { self.push_topic_changes("chat") }
+          for name in ["chat", "chats", "chatRow"] {
+            self.device_touch(name)
+            if push { self.push_topic_changes(name) }
+          }
         }
         self.inbox_arm_wake()
       }

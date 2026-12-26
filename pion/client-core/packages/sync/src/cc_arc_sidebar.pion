@@ -95,7 +95,7 @@ fn ClientCore::chats_project(
       match a.work { Some(w) => w.rows_to_here(); None => () }
       decorated
     }),
-    fails_gone_by_station=self.current_fails_gone_by_station(a.ws, a.briefs),
+    fails_gone_by_station=self.current_fails_gone_by_station(a.ws),
     paging~,
     folder_order=if filter.group_by_project && filter.project.is_some() { self.chats_folder_order_of(a.ws) } else { "" },
     arc_pins~,
