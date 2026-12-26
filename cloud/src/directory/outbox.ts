@@ -6,16 +6,6 @@ export type Target = { kind: OutboxKind; key: string; ids: number[] };
 const BIND_LIMIT = 100;
 const byId = (n: number) => n === 1 ? "id = ?" : `id IN (${Array(n).fill("?").join(",")})`;
 
-function ensureId(ids: number[], id: number): void {
-  let lo = 0, hi = ids.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (ids[mid]! < id) lo = mid + 1;
-    else hi = mid;
-  }
-  if (ids[lo] !== id) ids.splice(lo, 0, id);
-}
-
 /**
  * Only the ids are kept here. The outbox is durable, including the payload, retry count and deadline.
  * No persistent target index: it would cost another write on both insertion and deletion of every delivery.
@@ -26,7 +16,6 @@ export class DirectoryOutbox {
   #through: number | undefined;
   #lastFlush: number | undefined;
   #fresh = new Map<Target, number>();
-  #restored = new Map<string, Target>();
 
   constructor(db: DirectoryDb) {
     this.#db = db;
@@ -51,22 +40,11 @@ export class DirectoryOutbox {
   next(): number | null {
     if (this.#through === undefined) this.#collect();
     if (!this.#targets.size) return null;
-    if (this.#fresh.size) return 0;
-    if (this.#restored.size) {
+    if (this.#fresh.size) {
       if (this.#lastFlush === undefined) return 0;
-      // Restored after a failed write: the sender already requested a backoff for those targets.
-      // Keep any other target's already-due retry (e.g. after a clock step-back), else the earliest later retry.
-      const overdue = this.#db.rows(
-        "SELECT kind, key, next_at FROM outbox INDEXED BY outbox_retry WHERE tries > 0 AND next_at <= ? ORDER BY next_at",
-        this.#lastFlush,
-      );
-      for (const row of overdue) {
-        if (!this.#restored.has(`${row.kind} ${row.key}`)) return row.next_at as number;
-      }
-      return this.#db.one(
-        "SELECT MIN(next_at) AS at FROM outbox INDEXED BY outbox_retry WHERE tries > 0 AND next_at > ?",
-        this.#lastFlush,
-      )!.at as number | null;
+      // Restored after a failed write: the sender already requested a backoff. Do not replace it with
+      // an immediate alarm for those same rows. Keep the earliest retry that was not due in that flush.
+      return this.#db.one("SELECT MIN(next_at) AS at FROM outbox WHERE tries > 0 AND next_at > ?", this.#lastFlush)!.at as number | null;
     }
     return this.#db.one("SELECT MIN(next_at) AS at FROM outbox WHERE tries > 0")!.at as number | null;
   }
@@ -78,18 +56,10 @@ export class DirectoryOutbox {
     this.#lastFlush = now;
     const ready = this.#fresh;
     this.#fresh = new Map();
-    for (const target of this.#restored.values()) {
-      if (target.ids.length) ready.set(target, Math.min(ready.get(target) ?? Infinity, target.ids[0]!));
-    }
-    this.#restored.clear();
-    // A retry can precede a fresh row for the same target. Dispatch by first due id, not by deadline.
+    // A retry or restored target can precede a fresh row. Dispatch by first due id, not insertion or deadline order.
     for (const row of retries) {
-      const id = row.id as number, kind = row.kind as Target["kind"], key = row.key as string;
-      const k = `${kind} ${key}`;
-      let target = this.#targets.get(k);
-      if (!target) this.#targets.set(k, target = { kind, key, ids: [id] });
-      else ensureId(target.ids, id);
-      ready.set(target, Math.min(ready.get(target) ?? Infinity, id));
+      const target = this.#targets.get(`${row.kind} ${row.key}`)!;
+      ready.set(target, Math.min(ready.get(target) ?? Infinity, row.id as number));
     }
     if (ready.size <= 1) return ready.keys();
     return [...ready.keys()].sort((a, b) => ready.get(a)! - ready.get(b)!);
@@ -97,7 +67,6 @@ export class DirectoryOutbox {
 
   // Snapshot only this target's prefix. A later flush may append ids while the send is in flight.
   read(ids: number[]): Row[] {
-    if (!ids.length) return [];
     if (ids.length === 1) return this.#db.rows("SELECT id, body, tries FROM outbox WHERE id = ?", ids[0]!);
     const rows: Row[] = [];
     for (let i = 0; i < ids.length; i += BIND_LIMIT) {
@@ -108,7 +77,6 @@ export class DirectoryOutbox {
   }
 
   #write(ids: number[], sql: string, ...values: number[]): void {
-    if (!ids.length) return;
     const limit = BIND_LIMIT - values.length;
     if (ids.length <= limit) return this.#db.run(sql + byId(ids.length), ...values, ...ids);
     this.#db.ctx.storage.transactionSync(() => {
@@ -120,36 +88,18 @@ export class DirectoryOutbox {
   }
 
   sent(target: Target, ids: number[]): void {
-    if (!ids.length) return;
     this.#write(ids, "DELETE FROM outbox WHERE ");
-    const isPrefix = ids.length <= target.ids.length && ids.every((id, i) => target.ids[i] === id);
-    if (isPrefix) {
-      target.ids.splice(0, ids.length);
-    } else {
-      const done = new Set(ids);
-      let w = 0;
-      for (const id of target.ids) if (!done.has(id)) target.ids[w++] = id;
-      target.ids.length = w;
-    }
-    const k = `${target.kind} ${target.key}`;
-    if (!target.ids.length) {
-      if (this.#targets.get(k) === target) this.#targets.delete(k);
-      this.#fresh.delete(target);
-      if (this.#restored.get(k) === target) this.#restored.delete(k);
-    } else if (this.#fresh.has(target)) {
-      const first = this.#fresh.get(target)!;
-      if (first < target.ids[0]!) this.#fresh.set(target, target.ids[0]!);
-    }
+    target.ids.splice(0, ids.length);
+    if (!target.ids.length) this.#targets.delete(`${target.kind} ${target.key}`);
   }
 
   // A payload read may have failed partway through. Keep the backoff of every row in the snapshot.
   maxTries(ids: number[]): number {
-    if (!ids.length) return 0;
     let max = 0;
     for (let i = 0; i < ids.length; i += BIND_LIMIT) {
       const part = ids.slice(i, i + BIND_LIMIT);
       const row = this.#db.one(`SELECT MAX(tries) AS n FROM outbox WHERE ${byId(part.length)}`, ...part);
-      max = Math.max(max, typeof row?.n === "number" ? row.n : 0);
+      max = Math.max(max, row!.n as number);
     }
     return max;
   }
@@ -160,13 +110,6 @@ export class DirectoryOutbox {
 
   // A failed storage transaction left the snapshot intact and may have left fresh ids below #through.
   restore(target: Target): void {
-    const k = `${target.kind} ${target.key}`;
-    if (!target.ids.length) {
-      this.#fresh.delete(target);
-      if (this.#restored.get(k) === target) this.#restored.delete(k);
-      return;
-    }
-    if (!this.#targets.has(k)) this.#targets.set(k, target);
-    this.#restored.set(k, this.#targets.get(k)!);
+    this.#fresh.set(target, target.ids[0]!);
   }
 }
