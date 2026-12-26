@@ -380,7 +380,9 @@ fn debug_said_by(v : view::View, pg : ScreenPage) -> Unit {
     if d.beside_now() && d.shown.untracked() && !pg.u.full.untracked() {
       d.acted.set(said)
     } else {
-      sfbase::toast_later(said)
+      // (what the foot says of one before is over: not there as that shows again; 正在保存 not, its movie on its way)
+      if d.acted.untracked() != sf::t("web-pages.screen.debug.recordSaving") { d.acted.set("") }
+      sfbase::toast_here(said)
     }
   }, at_start=false)
 }
@@ -861,7 +863,7 @@ fn debug_relaunch(s : ScreenSess, d : DebugLogs, id : String, name : String, by 
   d.restart_at.set(by)
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("app", codec::Json::String(id))]; collections::ordered_map_from_array(pairs) })
   let my_gen = d.device_gen
-  (s.src.call)("screen.relaunch", codec::Json::Object(params), fn(r) {
+  debug_ask(s, "screen.relaunch", codec::Json::Object(params), fn(r) {
     if my_gen != d.device_gen {
       return
     }
@@ -880,7 +882,7 @@ fn debug_shot(s : ScreenSess, d : DebugLogs) -> Unit {
     return
   }
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))]; collections::ordered_map_from_array(pairs) })
-  (s.src.call)("screen.screenshot", codec::Json::Object(params), fn(r) {
+  debug_ask(s, "screen.screenshot", codec::Json::Object(params), fn(r) {
     if !s.is_active_principal() {
       return
     }
@@ -944,9 +946,9 @@ enum RestartFrom {
 /// What debugs an app holds, the pane beside the device's and the 日志 panel's alike: what the panel's nodes read of it
 /// told as it changes (a signal each). `restart_at`: where the last restart was asked (restart_is_at); `app_rows`: how
 /// many App's are there now, each with its row of it. `gone`: the apps taken off the device here, in turn. `recording`:
-/// whether 录屏 is going, as the device last answered; `record_answers`: how many starts and ends of it it answered.
-/// `place_asked`, `face_asked`: which of what asks the device's place here, and of what asks its face or finger, has one
-/// on its way, "" for none of them.
+/// whether 录屏 is going, as the device last answered; `set_asks`: how many times it was asked how it is set, of which
+/// what the first `going_asks` say of 录屏 is past (going_as). `place_asked`, `face_asked`: which of what asks the
+/// device's place here, and of what asks its face or finger, has one on its way, "" for none of them.
 struct DebugLogs {
   mut after : Double
   lines : signals::Signal[Array[DebugLine]]
@@ -973,7 +975,8 @@ struct DebugLogs {
   acted : signals::Signal[String]
   tidy_bar : signals::Signal[Bool]
   recording : signals::Signal[Bool]
-  mut record_answers : Int
+  mut set_asks : Int
+  mut going_asks : Int
   place_asked : signals::Signal[String]
   face_asked : signals::Signal[String]
   enrolled : signals::Signal[Option[Bool]]
@@ -1055,17 +1058,25 @@ fn DebugLogs::restart_is_at(self : DebugLogs, at : RestartFrom) -> Bool {
 }
 
 ///|
-/// How the device says it is set (`v`), whether 录屏 is going with it (going_as).
-fn DebugLogs::set_as(self : DebugLogs, v : codec::Json, answers : Int) -> Unit {
-  self.settings.set(Some(v))
-  self.going_as(v, answers)
+/// The device about to be asked how it is set: which of these asks it is (going_as).
+fn DebugLogs::set_ask(self : DebugLogs) -> Int {
+  self.set_asks += 1
+  self.set_asks
 }
 
 ///|
-/// Whether 录屏 is going, as the device says it (`v`), asked as `answers` starts and ends of it were answered: not where
-/// one was answered since (asked before it, the device may say how it was before).
-fn DebugLogs::going_as(self : DebugLogs, v : codec::Json, answers : Int) -> Unit {
-  if answers == self.record_answers {
+/// How the device says it is set (`v`), asked as its `ask`th, whether 录屏 is going with it (going_as).
+fn DebugLogs::set_as(self : DebugLogs, v : codec::Json, ask : Int) -> Unit {
+  self.settings.set(Some(v))
+  self.going_as(v, ask)
+}
+
+///|
+/// Whether 录屏 is going, as the device says it (`v`), asked as its `ask`th: not where a later ask was answered before
+/// it, nor where a start or an end was answered since (asked before that, the device may say how it was before).
+fn DebugLogs::going_as(self : DebugLogs, v : codec::Json, ask : Int) -> Unit {
+  if ask > self.going_asks {
+    self.going_asks = ask
     self.recording.set(settings::flag(Some(v), "recording"))
   }
 }
@@ -1125,7 +1136,8 @@ fn debug_logs_new() -> DebugLogs {
     acted: signals::signal("", same=fn(a, b) { a == b }),
     tidy_bar: signals::signal(false, same=fn(a, b) { a == b }),
     recording: signals::signal(false, same=fn(a, b) { a == b }),
-    record_answers: 0,
+    set_asks: 0,
+    going_asks: 0,
     place_asked: signals::signal("", same=fn(a, b) { a == b }),
     face_asked: signals::signal("", same=fn(a, b) { a == b }),
     enrolled: signals::signal(Option::None, same=fn(a, b) { a == b }),
@@ -1143,7 +1155,7 @@ fn debug_logs_ask(s : ScreenSess, d : DebugLogs, answered : () -> Unit) -> Unit 
   let n = d.asks
   let my_gen = d.device_gen
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("after", codec::Json::Number(d.after, Option::None))]; collections::ordered_map_from_array(pairs) })
-  (s.src.call)("screen.logs", codec::Json::Object(params), fn(r) {
+  debug_ask(s, "screen.logs", codec::Json::Object(params), fn(r) {
     if my_gen == d.device_gen {
       match r {
         Ok(v) => {
@@ -1171,14 +1183,14 @@ fn debug_setting_chosen(s : ScreenSess, d : DebugLogs, name : String, value : St
   if !s.is_active_principal() {
     return
   }
-  let (my_gen, answers) = (d.device_gen, d.record_answers)
+  let (my_gen, ask) = (d.device_gen, d.set_ask())
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("name", codec::Json::String(name)), ("value", codec::Json::String(value))]; collections::ordered_map_from_array(pairs) })
-  (s.src.call)("screen.setSetting", codec::Json::Object(params), fn(r) {
+  debug_ask(s, "screen.setSetting", codec::Json::Object(params), fn(r) {
     if my_gen != d.device_gen {
       return
     }
     match r {
-      Ok(v) => d.set_as(v, answers)
+      Ok(v) => d.set_as(v, ask)
       Err(e) => d.failed.set(settings::text(Some(e), "message"))
     }
   })
@@ -1201,14 +1213,14 @@ fn debug_settings_ask(s : ScreenSess, d : DebugLogs) -> Unit {
     return
   }
   d.settings_asked = true
-  let (my_gen, answers) = (d.device_gen, d.record_answers)
+  let (my_gen, ask) = (d.device_gen, d.set_ask())
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))]; collections::ordered_map_from_array(pairs) })
-  (s.src.call)("screen.settings", codec::Json::Object(params), fn(r) {
+  debug_ask(s, "screen.settings", codec::Json::Object(params), fn(r) {
     if my_gen != d.device_gen {
       return
     }
     match r {
-      Ok(v) => d.set_as(v, answers)
+      Ok(v) => d.set_as(v, ask)
       Err(e) => {
         // (a device still starting refuses: asked again as they show next)
         d.settings_asked = false
@@ -1268,14 +1280,14 @@ fn debug_record_pressed(s : ScreenSess, d : DebugLogs) -> Unit {
   }
   let saving = sf::t("web-pages.screen.debug.recordSaving")
   d.acted.set(if going { saving } else { "" })
-  (s.src.call)(if going { "screen.recordStop" } else { "screen.recordStart" }, codec::Json::Object(params), fn(r) {
+  debug_ask(s, if going { "screen.recordStop" } else { "screen.recordStart" }, codec::Json::Object(params), fn(r) {
     // (its page left meanwhile, its movie is theirs all the same; whoever signed in since has none of it)
     if s.principal != screen_principal_for(s.station) {
       return
     }
     let movie = match r { Ok(v) => settings::text(Some(v), "path"), Err(_) => "" }
     if my_gen == d.device_gen {
-      d.record_answers += 1
+      d.going_asks = d.set_asks
       // (正在保存, over: not what was said in its place meanwhile)
       if d.acted.untracked() == saving { d.acted.set("") }
       match r {
@@ -1302,9 +1314,9 @@ fn debug_record_ask(s : ScreenSess, d : DebugLogs) -> Unit {
   if !s.is_active_principal() {
     return
   }
-  let (my_gen, answers) = (d.device_gen, d.record_answers)
-  (s.src.call)("screen.settings", settings::obj([("station", settings::str(s.station)), ("screen", settings::str(s.screen))]), fn(r) {
-    if r is Ok(v) && my_gen == d.device_gen { d.going_as(v, answers) }
+  let (my_gen, ask) = (d.device_gen, d.set_ask())
+  debug_ask(s, "screen.settings", settings::obj([("station", settings::str(s.station)), ("screen", settings::str(s.screen))]), fn(r) {
+    if r is Ok(v) && my_gen == d.device_gen { d.going_as(v, ask) }
   })
 }
 
@@ -1320,8 +1332,9 @@ fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::Ord
   let my_gen = d.device_gen
   d.acted.set("")
   if by is Some((asked, who)) { asked.set(who) }
-  (s.src.call)(op, codec::Json::Object(params), fn(r) {
-    if by is Some((asked, _)) { asked.set("") }
+  debug_ask(s, op, codec::Json::Object(params), fn(r) {
+    // (another of them pressed since: that one's)
+    if by is Some((asked, who)) && asked.untracked() == who { asked.set("") }
     if my_gen != d.device_gen {
       return
     }
@@ -1333,6 +1346,17 @@ fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::Ord
       Err(e) => settings::text(Some(e), "message")
     })
   })
+}
+
+///|
+/// `op` asked of the device `s` shows, `answered` done with its answer. What is kept of a device is its page's, whichever
+/// window has that: done after the window it was asked from closed too (its page taken back to the first window, a movie
+/// on its way), when any other answer is let be (sfbase's shell_answers).
+fn debug_ask(s : ScreenSess, op : String, params : codec::Json, answered : (Result[codec::Json, codec::Json]) -> Unit) -> Unit {
+  let was = settings::answer_process.v
+  settings::answer_process.v = true
+  (s.src.call)(op, params, answered)
+  settings::answer_process.v = was
 }
 
 ///|
@@ -1506,7 +1530,7 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
           }
         }
         let my_gen = logs.device_gen
-        (s.src.call)(op, codec::Json::Object(params), fn(r) {
+        debug_ask(s, op, codec::Json::Object(params), fn(r) {
           d.going = false
           let words = match r {
             Ok(_) => {

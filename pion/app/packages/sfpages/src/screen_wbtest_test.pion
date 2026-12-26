@@ -128,7 +128,8 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
       }
     }
   }
-  let src : sfbase::Source = sfbase::Source::{ ..base, asks_terminals: if terminals is Some(_) || said is Some(_) { fn() { true } } else { base.asks_terminals }, topic_read: fn(name, params) {
+  // (each answer in the window that asked it, as the app's own source has them)
+  let src : sfbase::Source = sfbase::shell_answers(sfbase::Source::{ ..base, asks_terminals: if terminals is Some(_) || said is Some(_) { fn() { true } } else { base.asks_terminals }, topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     if name == "stations" && os != "" {
       sfbase::Topic::{ ..tp, value: Some(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws-1/st-1")), ("host", codec::Json::Object(collections::ordered_map_from_array([("os", codec::Json::String(os))])))]))])) }
@@ -263,7 +264,7 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
     calls.push((name, params, bytes))
     views.push((on_value, done))
     views.length()
-  }, cancel: fn(id) { cancelled.push(id) } }
+  }, cancel: fn(id) { cancelled.push(id) } })
   // the page alone, while it is the stack's top, the presenters over it; left (closed), let go of as the shell lets a
   // page go (screen_left): by a node of the window's tree for each screen on top, which lets it go as it goes
   let t = ui::Tester::new(// (the old frame around the window's tree, its old view put here, in still.fail's theme, as the app's)
