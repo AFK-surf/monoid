@@ -341,34 +341,35 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   }
   self.ensure_search_chat_observer()
   let key = self.chat_find_key()
+  let mut read_b = b
   match s.find_chunk_run {
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
-      return self.chat_find_chunk_step(b, run, inline=inline)
+      let res = self.chat_find_chunk_step(b, run, inline=inline)
+      match s.find_planned {
+        Some(p) if p.gen != run.gen => if !(res is store::MaintStepped::Out) || run.at > 0 {
+          s.find_planned = None
+        }
+        _ => ()
+      }
+      return res
     } else if run.key == key && run.at > 0 {
+      if inline {
+        return store::MaintStepped::More(true)
+      }
       match self.chat_find_chunk_still_valid(b, run) {
         sql::Within::Done(true) => {
           run.gen = s.chat_table_gen.gen
           // The write that moved `gen` may have dirtied another row, so keep `find_owed` armed when this row ends.
           run.more_after = true
           s.find_planned = None
-          let wb = match b {
-            Some(bb) => match bb.ms {
-              Some(ms) => {
-                let spent = self.rt.now() - t0
-                if spent >= ms {
-                  return store::MaintStepped::Out
-                }
-                Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
-              }
-              None => b
-            }
-            None => None
-          }
-          return self.chat_find_chunk_step(wb, run, inline=inline)
+          guard self.chat_find_left_budget(b, t0) is Some(wb) else { return store::MaintStepped::Out }
+          return self.chat_find_chunk_step(wb, run, inline=false)
         }
         sql::Within::Done(false) => {
           s.find_chunk_run = None
           s.find_planned = None
+          guard self.chat_find_left_budget(b, t0) is Some(rem) else { return store::MaintStepped::Out }
+          read_b = rem
         }
         sql::Within::Out(_) => return store::MaintStepped::Out
         sql::Within::Refused(why) => {
@@ -389,13 +390,24 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   }
   match s.find_planned {
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
-      return self.chat_find_planned_step(b, run, n, inline=inline)
+      return self.chat_find_planned_step(read_b, run, n, inline=inline)
+    } else if run.key == key && run.at > 0 && run.at < run.plans.length() {
+      if inline {
+        return store::MaintStepped::More(true)
+      }
+      match self.chat_find_rescue_planned_step(b, read_b, t0, key, run) {
+        Some(res) => return res
+        None => {
+          guard self.chat_find_left_budget(b, t0) is Some(rem) else { return store::MaintStepped::Out }
+          read_b = rem
+        }
+      }
     } else {
       s.find_planned = None
     }
     None => ()
   }
-  let records = match store::chat_find_unmade_within(self.db, b, key, n) {
+  let records = match store::chat_find_unmade_within(self.db, read_b, key, n) {
     sql::Within::Done(rs) => rs
     sql::Within::Out(_) => return store::MaintStepped::Out
     sql::Within::Refused(why) => return store::MaintStepped::Refused(why)
@@ -421,6 +433,8 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
       // Keep inline subscription calls from opening a write transaction on heavy batches; background steps with time
       // left still commit one `<= find_gram_chunk` slice below so unrelated writes cannot starve them.
       if spent >= ms / 2L || (inline && grams > CHAT_FIND_GRAM_CHUNK) {
+        // Inline `chat_find_settle` uses an 8ms budget. Never save a plan truncated by its cap, or it hijacks background turns.
+        if inline && cut { return if spent >= ms { store::MaintStepped::Out } else { store::MaintStepped::More(true) } }
         return self.chat_find_held_over(key, plans, more, spent >= ms)
       }
       Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
