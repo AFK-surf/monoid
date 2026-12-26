@@ -109,6 +109,7 @@ export function micHook(owner: string): string {
     if (closed || !constraints || !wanted(constraints.audio)) return apply(origGum, md, [constraints]);
     if (constraints.video) {
       return apply(origGum, md, [{ video: constraints.video }]).then((video) => {
+        if (closed) return video;
         const { stream } = virtualTrack();
         for (const t of video.getVideoTracks()) stream.addTrack(t);
         return stream;
@@ -136,9 +137,10 @@ export function micHook(owner: string): string {
   };
   const endAll = () => { for (const t of [...live]) { try { apply(origStop, t, []); } catch {} ended(t); } };
   const hook = {
-    feed(b64) {
-      if (closed || live.size === 0 || typeof b64 !== "string") return 0;
-      const bin = atob(b64);
+    feed(b64, recording) {
+      if (closed || live.size === 0 || (recording !== undefined && recording !== epoch) || typeof b64 !== "string") return 0;
+      let bin;
+      try { bin = atob(b64); } catch { return 0; }
       const n = bin.length >> 1;
       for (let i = 0; i < n; i++) {
         let s = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
@@ -159,6 +161,10 @@ export function micHook(owner: string): string {
       if (closed) return;
       endAll();
       closed = true;
+      if (typeof window.removeEventListener === "function") {
+        window.removeEventListener("pagehide", endAll);
+        window.removeEventListener("beforeunload", endAll);
+      }
       if (md.getUserMedia === gum) md.getUserMedia = origGum;
       if (origEnumerate !== null && md.enumerateDevices === enumerate) md.enumerateDevices = origEnumerate;
       if (Track && Track.prototype.stop === stop) Track.prototype.stop = origStop;
@@ -192,21 +198,39 @@ export function attachBrowserMic(cdp: Cdp, session: string, options?: { onDemand
   let demand: MicDemand = { active: false, epoch: 0 };
   // What the page said last (its own epoch restarts with each document): a change of either is a new epoch here.
   let heard: { active: boolean; epoch: number } | null = null;
+  let activeContext: number | null = null;
+  let heardContext: number | null = null;
   let inFlight = 0;
+  const safeSend = (method: string, params: Record<string, unknown>) => {
+    try {
+      void cdp.send(method, params, session).catch(() => {});
+    } catch {}
+  };
   const set = (active: boolean) => {
     demand = { active, epoch: demand.epoch + 1, ...(active ? { device: MIC_DEVICE_ID } : {}) };
-    options?.onDemand?.({ active, epoch: demand.epoch });
+    try {
+      options?.onDemand?.({ active, epoch: demand.epoch });
+    } catch {}
+  };
+  const discardDocument = () => {
+    activeContext = null;
+    heardContext = null;
+    heard = null;
+    if (demand.active) set(false);
   };
   const undo = () => {
-    void cdp.send("Runtime.evaluate", { expression: `${call("close")}()` }, session).catch(() => {});
+    const ctx = activeContext;
+    activeContext = null;
+    if (ctx !== null) safeSend("Runtime.evaluate", { expression: `${call("close")}()`, contextId: ctx });
+    safeSend("Runtime.evaluate", { expression: `${call("close")}()` });
     if (bindingAdded) {
       bindingAdded = false;
-      void cdp.send("Runtime.removeBinding", { name }, session).catch(() => {});
+      safeSend("Runtime.removeBinding", { name });
     }
     if (script !== null) {
       const id = script;
       script = null;
-      void cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: id }, session).catch(() => {});
+      safeSend("Page.removeScriptToEvaluateOnNewDocument", { identifier: id });
     }
   };
   const addBinding = async (sync = false) => {
@@ -217,38 +241,53 @@ export function attachBrowserMic(cdp: Cdp, session: string, options?: { onDemand
       return;
     }
     if (sync) {
-      void cdp.send("Runtime.evaluate", { expression: `${call("sync")}()` }, session).catch(() => {});
+      safeSend("Runtime.evaluate", { expression: `${call("sync")}()` });
     }
   };
   const unlisten = cdp.on((e) => {
     if (!on || e.sessionId !== session) return;
     if (e.method === "Runtime.executionContextsCleared") {
       // A new document: nothing of the old one records any more.
-      heard = null;
-      if (demand.active) set(false);
+      discardDocument();
+      return;
+    }
+    if (e.method === "Runtime.executionContextDestroyed") {
+      const dead = typeof e.params?.executionContextId === "number" ? e.params.executionContextId : null;
+      if (dead !== null && dead === activeContext) {
+        discardDocument();
+      } else if (dead !== null && dead === heardContext) {
+        heardContext = null;
+        heard = null;
+      }
       return;
     }
     if (e.method === "Page.frameNavigated" && e.params?.frame && !e.params.frame.parentId) {
       // A new document: nothing of the old one records any more; re-install the binding without Runtime.enable.
-      heard = null;
-      if (demand.active) set(false);
+      discardDocument();
       void addBinding(true).catch(() => {});
       return;
     }
     if (e.method !== "Runtime.bindingCalled" || e.params?.name !== name) return;
+    const rawCtx = e.params.executionContextId;
+    const ctxId = typeof rawCtx === "number" && Number.isSafeInteger(rawCtx) && rawCtx > 0 ? rawCtx : null;
     let said: any = null;
     try {
       said = JSON.parse(String(e.params.payload));
     } catch {}
-    if (said?.owner !== owner || typeof said.active !== "boolean" || !Number.isSafeInteger(said.epoch)) return;
-    if (heard !== null && heard.active === said.active && heard.epoch === said.epoch) return;
-    // (an older say of this document come late: its epoch is behind the one heard)
-    if (heard !== null && said.epoch < heard.epoch) return;
-    heard = { active: said.active, epoch: said.epoch };
+    if (said?.owner !== owner || typeof said.active !== "boolean" || !Number.isSafeInteger(said.epoch) || said.epoch < 0) return;
+    const sameContext = ctxId === heardContext;
+    if (heard !== null && sameContext && (said.epoch < heard.epoch || (said.epoch === heard.epoch && heard.active === said.active))) return;
     if (!said.active) {
+      if (activeContext !== null && ctxId !== null && ctxId !== activeContext) return;
+      activeContext = null;
+      heardContext = ctxId;
+      heard = { active: false, epoch: said.epoch };
       if (demand.active) set(false);
       return;
     }
+    activeContext = ctxId;
+    heardContext = ctxId;
+    heard = { active: true, epoch: said.epoch };
     // (active again with no inactive heard between: the old lifetime is retired first)
     if (demand.active) set(false);
     set(true);
@@ -277,12 +316,17 @@ export function attachBrowserMic(cdp: Cdp, session: string, options?: { onDemand
       return demand;
     },
     feedPcm16(pcm16le) {
-      if (!on || !demand.active || pcm16le.byteLength < 2 || inFlight >= FEEDS_IN_FLIGHT) return;
+      if (!on || !demand.active || heard === null || pcm16le.byteLength < 2 || inFlight >= FEEDS_IN_FLIGHT) return;
+      const params: Record<string, unknown> = { expression: `${call("feed")}(${JSON.stringify(base64(pcm16le))},${heard.epoch})` };
+      if (activeContext !== null) params.contextId = activeContext;
+      let req: Promise<unknown>;
+      try {
+        req = cdp.send("Runtime.evaluate", params, session);
+      } catch {
+        return;
+      }
       inFlight++;
-      void cdp
-        .send("Runtime.evaluate", { expression: `${call("feed")}(${JSON.stringify(base64(pcm16le))})` }, session)
-        .catch(() => {})
-        .finally(() => inFlight--);
+      void req.catch(() => {}).finally(() => inFlight--);
     },
     close() {
       if (!on) return;
