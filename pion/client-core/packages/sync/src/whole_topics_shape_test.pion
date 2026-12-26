@@ -228,3 +228,15 @@ test "an agent's history as sent is HistoryView: empty, all variants, non-finite
   if odd.phase.is_some() { panic("non-finite phase.since must be omitted") }
   ans_is("HistoryView", "history", core_bus::TypedView::History(odd), "non-finite", full=false)
 }
+
+test "tags as sent are TagsView: empty, plain, nextCursor, staleCursor" {
+  let sent = fn(v : core_bus::TypedTagsView, what : String, full : Bool) {
+    ans_is("TagsView", "tags", core_bus::TypedView::Tags(v), what, full=full)
+  }
+  sent(core_bus::TypedTagsView::{ items: core_bus::Rows::of([]), total: 0L, next_cursor: None, stale_cursor: None }, "empty", false)
+  let row = core_bus::TypedTagSummary::{ name: "a \"b\"\n中文😀:null", chat_count: 9007199254740991L }
+  sent(core_bus::TypedTagsView::{ items: core_bus::Rows::of([row]), total: 1L, next_cursor: None, stale_cursor: None }, "plain", false)
+  sent(core_bus::TypedTagsView::{ items: core_bus::Rows::of([row]), total: 2L, next_cursor: Some("s:1:1"), stale_cursor: None }, "nextCursor", false)
+  sent(core_bus::TypedTagsView::{ items: core_bus::Rows::of([]), total: 2L, next_cursor: None, stale_cursor: Some(true) }, "staleCursor", false)
+  sent(core_bus::TypedTagsView::{ items: core_bus::Rows::of([row]), total: 2L, next_cursor: Some("s:1:1"), stale_cursor: Some(true) }, "whole", true)
+}

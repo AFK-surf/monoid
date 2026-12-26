@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "vaultItems" || name == "vaultUses" ||
   name == "drive" || name == "handover" || name == "chatThings" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "history" || name == "chat" || name == "chatLetters"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -82,6 +82,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Station(v) => ("station", strip_null_fields(json::to_string(v)))
     TypedView::Chat(v) => ("chat", strip_null_fields(json::to_string(v), keep_md_in_content=true))
     TypedView::ChatLetters(v) => ("chatLetters", strip_null_fields(json::to_string(v), keep_md_in_content=true))
+    TypedView::Tags(v) => ("tags", strip_null_fields(json::to_string(v)))
     _ => ("", "")
   }
 }
@@ -122,6 +123,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "agentEnvForm" => read_as(text, fn(v : TypedAgentEnvForm) -> TypedView { TypedView::AgentEnvForm(v) }, unread)
     "notices" => read_as(text, fn(v : TypedNoticesView) -> TypedView { TypedView::Notices(v) }, unread)
     "archive" => read_as(text, fn(v : TypedArchiveView) -> TypedView { TypedView::Archive(v) }, unread)
+    "tags" => read_as(text, fn(v : TypedTagsView) -> TypedView { TypedView::Tags(v) }, unread)
     "changelog" => read_as(text, fn(v : TypedChangelogView) -> TypedView { TypedView::Changelog(v) }, unread)
     "linkRooms" => read_as(text, fn(v : TypedLinkRoomsView) -> TypedView { TypedView::LinkRooms(v) }, unread)
     "vaultItems" => read_as(text, fn(v : TypedVaultItemsView) -> TypedView { TypedView::VaultItems(v) }, unread)

@@ -244,3 +244,7 @@ pub fn vault_uses_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::Typed
 pub fn job_log_of(v : Option[codec::Json]) -> Option[core_bus::TypedJobLogView] {
   match view_said("jobLog", v) { Some(core_bus::TypedView::JobLog(x)) => Some(x); _ => Option::None }
 }
+
+fn tags_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedTagsView] {
+  match view_said("tags", v) { Some(core_bus::TypedView::Tags(x)) => Some(x); _ => Option::None }
+}

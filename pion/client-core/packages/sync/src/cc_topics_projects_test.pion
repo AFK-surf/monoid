@@ -2,6 +2,7 @@
 // workspace this viewer may read, refused for one it may not.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "protocol"
 
@@ -19,11 +20,17 @@ test "projects, project and tags topics: real values for a readable workspace, r
   let names = ["projects", "project", "tags"]
   for i in 0..<names.length() {
     match tp_sub(core, (i + 1).to_int64(), names[i], OPS_WS) {
-      protocol::CoreEvent::Value(_, v, _) => {
+      protocol::CoreEvent::Value(_, v, _) if names[i] != "tags" => {
         let s = base_codec::json_stringify(v)
         if names[i] == "project" {
           if !s.contains("\"name\":\"P\"") || !s.contains("\"infoRevision\"") { panic("project: " + s) }
         } else if !s.contains("\"items\":[]") || !s.contains("\"total\":0") {
+          panic(names[i] + ": " + s)
+        }
+      }
+      protocol::CoreEvent::View(_, core_bus::TypedView::Tags(v)) if names[i] == "tags" => {
+        let s = core_bus::view_text(core_bus::TypedView::Tags(v)).1
+        if !s.contains("\"items\":[]") || !s.contains("\"total\":0") {
           panic(names[i] + ": " + s)
         }
       }
@@ -79,7 +86,8 @@ test "projects, project and tags topics: waiting while the workspace's permissio
   // the same topics read now
   for i in 0..<names.length() {
     match tp_sub(core, (i + 30).to_int64(), names[i], OPS_WS) {
-      protocol::CoreEvent::Value(_, _, _) => ()
+      protocol::CoreEvent::Value(_, _, _) if names[i] != "tags" => ()
+      protocol::CoreEvent::View(_, core_bus::TypedView::Tags(_)) if names[i] == "tags" => ()
       _ => panic(names[i] + " no value once confirmed")
     }
   }
