@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "signals"
 import "ui"
 
@@ -264,4 +265,167 @@ test "station_mark_held and chat_station_held resolve cross-workspace addresses,
   held_reset()
   kept_reset()
   app_frame_reset()
+}
+
+///|
+test "topic_typed_held retains decoded struct across native-bus eviction, deduplicates equal handles, and clears on null or error" {
+  kept_reset()
+  last_said_set([])
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/asked_again_wbtest_test.pion:273@stillfail")
+  let g1 = "{\"id\":\"g1\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"profile\":\"colab\",\"account\":\"lin@example.com\",\"title\":\"NVIDIA L4\",\"shortTitle\":\"L4\",\"note\":\"n\",\"usage\":\"u\",\"infoEnd\":\"5m · 4.24 CU/h\"}"
+  let text1 = "{\"items\":[" + g1 + "],\"capsuleTitle\":\"L4\",\"infoTitle\":\"NVIDIA L4\",\"infoEnd\":\"5m · 4.24 CU/h\"}"
+  let text2 = "{\"items\":[],\"capsuleTitle\":\"\",\"infoTitle\":\"\",\"infoEnd\":\"\"}"
+  guard core_bus::view_read("chatGpus", text1) is Some(view1) && view1 is core_bus::TypedView::ChatGpus(s1) else { panic("view1") }
+  guard core_bus::view_read("chatGpus", text1) is Some(view1_dup) else { panic("view1_dup") }
+  guard core_bus::view_read("chatGpus", text2) is Some(view2) && view2 is core_bus::TypedView::ChatGpus(s2) else { panic("view2") }
+  let mark1 = codec::Json::String("view 1")
+  let mark2 = codec::Json::String("view 2")
+  let mark3 = codec::Json::String("view 3")
+  let bus : signals::Ref[Array[(codec::Json, core_bus::TypedView)]] = signals::ref_new([(mark1, view1)])
+  let was_lookup = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    for pair in bus.v {
+      if physical_equal(pair.0, v) { return Some(pair.1) }
+    }
+    was_lookup(v)
+  }
+  let val_ : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(mark1))
+  let err : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let rev = signals::signal(0)
+  let src = held_test_source(val_, err, rev)
+  let r = ChatRef::{ station: "ws1/st1", session: "s1", title: "demo", station_name: "Willow" }
+
+  // Cold start on (None, None) stays None.
+  let cold = topic_typed_held(held_test_source(signals::ref_new(Option::None), signals::ref_new(Option::None), signals::signal(0)), "chatGpus", chat_gpus_params(r), chat_gpus_view_of)
+  if cold.get() is Some(_) { panic("cold start must be None") }
+  if chat_gpus_view_of(Option::None) is Some(_) || parse_chat_gpus(Option::None) != empty_chat_gpus() { panic("chat_gpus_view_of/empty mismatch") }
+
+  let held = topic_typed_held(src, "chatGpus", chat_gpus_params(r), chat_gpus_view_of)
+  let runs = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    held.get() |> ignore
+    runs.v += 1
+  }, loc="src/sfbase/asked_again_wbtest_test.pion:307@stillfail")
+  guard held.get() is Some(first) && runs.v == 1 && first == s1 else { panic("initial decode") }
+
+  // Evict native-bus handle and enter (None, None) re-ask: must keep the decoded struct, never flash None.
+  bus.v = []
+  val_.v = Option::None
+  rev.set(1)
+  guard held.get() is Some(retained) && runs.v == 1 && physical_equal(retained, first) && retained == s1 else { panic("evicted handle must stay retained") }
+  // Read again with nobody watching, as a page left and come back to reads it: a hold of the raw handle, right while
+  // it is watched all along, decodes the evicted handle here and shows nothing.
+  stop()
+  guard held.get() is Some(again) && physical_equal(again, first) else { panic("evicted handle lost as it is shown again") }
+  runs.v = 0
+  let stop = signals::effect(fn() {
+    held.get() |> ignore
+    runs.v += 1
+  }, loc="src/sfbase/asked_again_wbtest_test.pion@stillfail")
+
+  // New native-bus handle with equal content deduplicates downstream runs via same.
+  bus.v = [(mark2, view1_dup)]
+  val_.v = Some(mark2)
+  rev.set(2)
+  if runs.v != 1 || held.get() != Some(s1) { panic("equal handle re-ran downstream") }
+
+  // Distinct value updates downstream.
+  bus.v = [(mark3, view2)]
+  val_.v = Some(mark3)
+  rev.set(3)
+  if runs.v != 2 || held.get() != Some(s2) { panic("updated value missing") }
+
+  // Explicit null clears held struct.
+  val_.v = Some(codec::Json::Null)
+  rev.set(4)
+  if runs.v != 3 || held.get() is Some(_) { panic("explicit null did not clear") }
+
+  // Restore then clear via error state.
+  val_.v = Some(mark3)
+  rev.set(5)
+  if runs.v != 4 || held.get() != Some(s2) { panic("restore before error") }
+  bus.v = []
+  val_.v = Option::None
+  err.v = Some(codec::Json::String("offline"))
+  rev.set(6)
+  if runs.v != 5 || held.get() is Some(_) { panic("error did not clear") }
+
+  stop()
+  chats_typed_lookup.v = was_lookup
+  last_said_set([])
+  kept_reset()
+}
+
+///|
+test "chat_feedback_held survives native-bus eviction across (None, None) re-asks without last_said" {
+  kept_reset()
+  last_said_set([])
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/asked_again_wbtest_test.pion:347@stillfail")
+  let raw1 = "{\"reports\":[{\"id\":\"f1\",\"workspace\":\"ws1\",\"account\":\"u1\",\"number\":12,\"label\":\"FB-12\",\"title\":\"Broken\",\"heading\":\"h\",\"latest\":\"l\",\"latestId\":\"r1\",\"dismissed\":false,\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"who\":\"Team\",\"text\":\"l\",\"when\":\"10:00\"}]}]}"
+  let raw2 = "{\"reports\":[{\"id\":\"f1\",\"workspace\":\"ws1\",\"account\":\"u1\",\"number\":12,\"label\":\"FB-12\",\"title\":\"Broken\",\"heading\":\"h\",\"latest\":\"l\",\"latestId\":\"r1\",\"dismissed\":true,\"replies\":[{\"id\":\"r1\",\"from\":\"team\",\"who\":\"Team\",\"text\":\"l\",\"when\":\"10:00\"}]}]}"
+  guard core_bus::view_read("chatFeedback", raw1) is Some(view1) && view1 is core_bus::TypedView::ChatFeedback(fb1) else { panic("fb view1") }
+  guard core_bus::view_read("chatFeedback", raw1) is Some(view1_dup) else { panic("fb view1_dup") }
+  guard core_bus::view_read("chatFeedback", raw2) is Some(view2) && view2 is core_bus::TypedView::ChatFeedback(fb2) else { panic("fb view2") }
+  let mark1 = codec::Json::String("view 10")
+  let mark2 = codec::Json::String("view 11")
+  let mark3 = codec::Json::String("view 12")
+  let bus : signals::Ref[Array[(codec::Json, core_bus::TypedView)]] = signals::ref_new([(mark1, view1)])
+  let was_lookup = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    for pair in bus.v {
+      if physical_equal(pair.0, v) { return Some(pair.1) }
+    }
+    was_lookup(v)
+  }
+  let val_ : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(mark1))
+  let err : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let rev = signals::signal(0)
+  let src = held_test_source(val_, err, rev)
+  let r = ChatRef::{ station: "ws1/st1", session: "s1", title: "demo", station_name: "Willow" }
+  let held = chat_feedback_held(src, r)
+  let runs = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    held.get() |> ignore
+    runs.v += 1
+  }, loc="src/sfbase/asked_again_wbtest_test.pion:375@stillfail")
+  guard held.get() is Some(first) && runs.v == 1 && first == fb1 else { panic("feedback initial") }
+  if last_said.v.length() != 0 { panic("chatFeedback must not enter last_said") }
+
+  // Evict native-bus entry and re-ask (None, None): decoded struct must survive.
+  bus.v = []
+  val_.v = Option::None
+  rev.set(1)
+  guard held.get() is Some(retained) && runs.v == 1 && physical_equal(retained, first) && retained == fb1 else { panic("feedback lost after eviction") }
+  // Read again with nobody watching, as a page left and come back to reads it.
+  stop()
+  guard held.get() is Some(again) && physical_equal(again, first) else { panic("feedback lost as it is shown again") }
+  runs.v = 0
+  let stop = signals::effect(fn() {
+    held.get() |> ignore
+    runs.v += 1
+  }, loc="src/sfbase/asked_again_wbtest_test.pion@stillfail")
+
+  // New handle with equal content suppresses downstream re-run.
+  bus.v = [(mark2, view1_dup)]
+  val_.v = Some(mark2)
+  rev.set(2)
+  if runs.v != 1 || held.get() != Some(fb1) { panic("equal feedback handle notified") }
+
+  // Changed content notifies downstream.
+  bus.v = [(mark3, view2)]
+  val_.v = Some(mark3)
+  rev.set(3)
+  if runs.v != 2 || held.get() != Some(fb2) { panic("updated feedback missing") }
+
+  // Error clears held feedback.
+  bus.v = []
+  val_.v = Option::None
+  err.v = Some(codec::Json::String("offline"))
+  rev.set(4)
+  if runs.v != 3 || held.get() is Some(_) { panic("feedback error did not clear") }
+
+  stop()
+  chats_typed_lookup.v = was_lookup
+  last_said_set([])
+  kept_reset()
 }
