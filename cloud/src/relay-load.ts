@@ -30,17 +30,34 @@ import type { RelayHealthSnapshot } from "./relay-registry";
 const KEEP = 8 * 86_400;
 const CLIENT_REFRESH = 60;
 
+const NUMERIC_PROBE_FIELDS = [
+  "probe_asn",
+  "rtt_avg",
+  "rtt_min",
+  "rtt_max",
+  "total_ms",
+  "loss",
+  "status_code",
+  "dns_ms",
+  "tcp_ms",
+  "tls_ms",
+  "first_byte_ms",
+  "rtt_ms",
+] as const;
+
 function parseProbeLines<T>(raw: string): T[] | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return null;
-    const valid = parsed.filter(
-      (line): line is T =>
-        typeof line === "object" &&
-        line !== null &&
-        !Array.isArray(line) &&
-        typeof (line as { status?: unknown }).status === "string",
-    );
+    const valid = parsed.filter((line): line is T => {
+      if (typeof line !== "object" || line === null || Array.isArray(line)) return false;
+      const record = line as Record<string, unknown>;
+      if (typeof record.status !== "string") return false;
+      return NUMERIC_PROBE_FIELDS.every((field) => {
+        const value = record[field];
+        return value === undefined || (typeof value === "number" && Number.isFinite(value));
+      });
+    });
     return valid.length > 0 ? valid : null;
   } catch {
     return null;

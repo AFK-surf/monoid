@@ -156,7 +156,19 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
     const text =
       this.rawMetrics.length > 0
         ? this.rawMetrics.shift()!
-        : `relayserver_bytes_sent_total ${this.bytes}\nrelayserver_bytes_recv_total ${this.recvBytes}\nrelayserver_send_packets_recv_total ${this.frames}\nrelayserver_accepts_total ${this.accepts}\nrelayserver_disconnects_total ${this.disconnects}\n`;
+        : [
+            `relayserver_bytes_sent_total ${this.bytes}`,
+            `relayserver_bytes_recv_total ${this.recvBytes}`,
+            "relayserver_send_packets_sent_total 0",
+            `relayserver_send_packets_recv_total ${this.frames}`,
+            "relayserver_other_packets_sent_total 0",
+            "relayserver_other_packets_recv_total 0",
+            "relayserver_got_ping_total 0",
+            "relayserver_sent_pong_total 0",
+            `relayserver_accepts_total ${this.accepts}`,
+            `relayserver_disconnects_total ${this.disconnects}`,
+            "",
+          ].join("\n");
     // Read now, answered only once the test lets it go (slowRead): what it says is what was counted when it was asked.
     if (this.slow > 0) {
       this.slow--;

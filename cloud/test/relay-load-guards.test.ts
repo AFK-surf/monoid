@@ -9,6 +9,44 @@ import { evaluateRelayQuarantine, QUARANTINE_GRACE_SEC, QUARANTINE_SILENT_SEC } 
 const EVERY_MINUTE_ONLY = new Date(Date.UTC(2026, 0, 1, 0, 1));
 const UPGRADE = { upgrade: "websocket", "sec-websocket-protocol": "iroh-relay" };
 
+function fullMetrics(
+  counts: Partial<
+    Record<
+      | "bytes_sent"
+      | "bytes_recv"
+      | "send_packets_sent"
+      | "send_packets_recv"
+      | "other_packets_sent"
+      | "other_packets_recv"
+      | "got_ping"
+      | "sent_pong"
+      | "accepts"
+      | "disconnects",
+      number | null
+    >
+  >,
+): string {
+  const defaults: Record<string, number> = {
+    bytes_sent: 0,
+    bytes_recv: 0,
+    send_packets_sent: 0,
+    send_packets_recv: 0,
+    other_packets_sent: 0,
+    other_packets_recv: 0,
+    got_ping: 0,
+    sent_pong: 0,
+    accepts: 0,
+    disconnects: 0,
+  };
+  const lines: string[] = [];
+  for (const [k, def] of Object.entries(defaults)) {
+    const v = counts[k as keyof typeof counts];
+    if (v === null) continue;
+    lines.push(`relayserver_${k}_total ${v ?? def}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 function lastRelayMinute(batches: unknown[]): Record<string, unknown> {
   const lines = batches
     .flatMap((b) => ((b as { resourceLogs?: unknown[] }).resourceLogs ?? []) as Array<{ scopeLogs: Array<{ logRecords: Array<{ body: { stringValue?: string }; attributes: Array<{ key: string; value: Record<string, unknown> }> }> }> }>)
@@ -144,6 +182,7 @@ test("RelayLoad skips malformed probe elements ([null], mixed arrays) and keeps 
     const now = h.now();
     const GOOD = "https://good.relay.example";
     const NULL_ONLY = "https://null-only.relay.example";
+    const NULL_FIELDS = "https://null-fields.relay.example";
     const MIXED = "https://mixed.relay.example";
     const CORRUPT = "https://corrupt.relay.example";
     const okLine = {
@@ -161,33 +200,39 @@ test("RelayLoad skips malformed probe elements ([null], mixed arrays) and keeps 
     await load.recordProbes({ [GOOD]: [okLine] });
     await load.recordHttpProbes({ [GOOD]: [{ ...okLine, rtt_ms: 40 }] });
 
-    // Inject corrupt JSON, [null], and mixed valid+malformed arrays directly into probes and http_probes.
+    // Inject corrupt JSON, [null], explicit null numeric probe fields, and mixed valid+malformed arrays directly into probes and http_probes.
+    const nullFieldProbe = { probe_country: "CN", status: "finished", tcp_ms: null, status_code: null };
+    const nullFieldHttpProbe = { probe_country: "CN", status: "finished", status_code: null, rtt_ms: null };
     await load.sqlRows("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", CORRUPT, now, "{not-json");
     await load.sqlRows("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", NULL_ONLY, now, "[null]");
+    await load.sqlRows("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", NULL_FIELDS, now, JSON.stringify([nullFieldProbe]));
     await load.sqlRows(
       "INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)",
       MIXED,
       now,
-      JSON.stringify([null, 42, { missing_status: true }, okLine]),
+      JSON.stringify([null, 42, { missing_status: true }, nullFieldProbe, okLine]),
     );
     await load.sqlRows("INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)", NULL_ONLY, now, "[null]");
+    await load.sqlRows("INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)", NULL_FIELDS, now, JSON.stringify([nullFieldHttpProbe]));
     await load.sqlRows(
       "INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)",
       MIXED,
       now,
-      JSON.stringify([null, "bad", { ...okLine, rtt_ms: 35 }]),
+      JSON.stringify([null, "bad", nullFieldHttpProbe, { ...okLine, rtt_ms: 35 }]),
     );
 
-    const snapshot = await load.healthSnapshot([CORRUPT, NULL_ONLY, MIXED, GOOD]);
+    const snapshot = await load.healthSnapshot([CORRUPT, NULL_ONLY, NULL_FIELDS, MIXED, GOOD]);
     assert.equal(snapshot.probes[CORRUPT], undefined);
     assert.equal(snapshot.probes[NULL_ONLY], undefined, "[null] must not produce a crashing probe entry");
     assert.equal(snapshot.httpProbes?.[NULL_ONLY], undefined, "[null] must not produce a crashing http probe entry");
+    assert.equal(snapshot.probes[NULL_FIELDS], undefined, "explicit null numeric probe fields must be skipped");
+    assert.equal(snapshot.httpProbes?.[NULL_FIELDS], undefined, "explicit null numeric http probe fields must be skipped");
     assert.equal(snapshot.probes[MIXED]?.lines.length, 1, "mixed array keeps only valid probe elements");
     assert.equal(snapshot.httpProbes?.[MIXED]?.lines.length, 1, "mixed http array keeps only valid probe elements");
     assert.equal(snapshot.probes[GOOD]?.lines.length, 1);
 
     // Downstream quarantine evaluation must succeed without throwing on any of these relays.
-    const rows = [CORRUPT, NULL_ONLY, MIXED, GOOD].map((url) => ({
+    const rows = [CORRUPT, NULL_ONLY, NULL_FIELDS, MIXED, GOOD].map((url) => ({
       url,
       target: null,
       added_at: now - QUARANTINE_GRACE_SEC - QUARANTINE_SILENT_SEC - 60,
@@ -195,13 +240,17 @@ test("RelayLoad skips malformed probe elements ([null], mixed arrays) and keeps 
     }));
     assert.doesNotThrow(() => evaluateRelayQuarantine(h.origin, rows, snapshot, now));
 
-    // view() + summarizeCnProbe must succeed on mixed arrays and omit [null]/corrupt rows.
-    const views = await load.view([CORRUPT, NULL_ONLY, MIXED, GOOD]);
+    // view() + summarizeCnProbe must succeed on mixed arrays and omit [null]/null-field/corrupt rows.
+    const views = await load.view([CORRUPT, NULL_ONLY, NULL_FIELDS, MIXED, GOOD]);
     assert.equal(views[0]?.probes, undefined);
     assert.equal(views[1]?.probes, undefined);
-    assert.equal(views[2]?.probes?.lines.length, 1);
-    assert.equal(views[2]?.probes?.cn?.cn_ok, 1);
+    assert.equal(views[2]?.probes, undefined);
+    assert.equal(views[3]?.probes?.lines.length, 1);
     assert.equal(views[3]?.probes?.cn?.cn_ok, 1);
+    assert.equal(views[4]?.probes?.cn?.cn_ok, 1);
+
+    // Populate #officialRelays in DO memory before the rollback so pre-commit cache pollution would stick.
+    await load.clientMetricsView();
 
     // Transaction rollback in recordProbes must not pollute the in-memory #officialRelays cache.
     const ROLLED_BACK = "https://rolled-back.relay.example";
@@ -250,4 +299,147 @@ test("RelayLoad.alarm resolves cleanly and keeps the next refresh alarm schedule
   } finally {
     await h.close();
   }
+});
+
+test("omitting one non-zero frame counter (complete -> missing one -> complete) does not trigger false restart on budget or stats paths", async (t) => {
+  const got: unknown[] = [];
+  const h = await harness({
+    noGoogle: true,
+    telemetry: async (request) => (got.push(JSON.parse(await request.text())), new Response("{}")),
+  });
+  t.after(async () => {
+    await h.close();
+  });
+  const api = (await h.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+  const cron = async () => assert.equal((await api.scheduled({ cron: "* * * * *", scheduledTime: EVERY_MINUTE_ONLY })).outcome, "ok");
+
+  const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+  const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+  const relay = relays.get(relays.idFromName("primary"));
+  const budget = budgets.get(budgets.idFromName("primary"));
+  const dir = await h.object("DIRECTORY", "primary");
+  const load = await h.object("RELAY_LOAD", "primary");
+  const gib = 1024 ** 3;
+
+  // --- Path 1: RelayBudget usage/budget ---
+  // Complete scrape #1: 17 GiB bytes_sent, 1,000 total frames (400 send_packets_sent + 600 send_packets_recv).
+  const initialComplete = fullMetrics({
+    bytes_sent: 17 * gib,
+    bytes_recv: 1000,
+    send_packets_sent: 400,
+    send_packets_recv: 600,
+    accepts: 1,
+    disconnects: 0,
+  });
+  await relay.returnMetrics(initialComplete);
+  const first = await h.fetch("/relay", { headers: UPGRADE });
+  assert.equal(first.status, 101);
+  const ws1 = first.webSocket!;
+  ws1.accept();
+  assert.equal((await budget.statistics()).bytes, 0);
+  assert.equal((await budget.statistics()).seen.bytes, 17 * gib);
+  assert.equal((await budget.statistics()).seen.frames, 1_000);
+
+  // Partial scrape #2: omits the 400-frame send_packets_sent line (only 5 of 6 frame counters present).
+  const missingOneFrame = fullMetrics({
+    bytes_sent: 17 * gib,
+    bytes_recv: 1000,
+    send_packets_sent: null,
+    send_packets_recv: 600,
+    accepts: 1,
+    disconnects: 0,
+  });
+  await relay.returnMetrics(missingOneFrame);
+  await budget.poll();
+  const afterMissing = await budget.statistics();
+  assert.equal(afterMissing.bytes, 0, "missing one frame counter must not trigger restart reset and add 17 GiB");
+  assert.equal(afterMissing.seen.bytes, 17 * gib);
+  assert.equal(afterMissing.seen.frames, 1_000);
+  assert.equal(await relay.destroyCount(), 0, "relay container must not be destroyed by false daily-cap exhaustion");
+  assert.notEqual(await budget.alarmAt(), null, "monitoring alarm must remain armed");
+
+  // Duplicate frame counter line is also rejected as invalid.
+  await relay.returnMetrics(`${initialComplete}relayserver_send_packets_sent_total 400\n`);
+  await budget.poll();
+  assert.equal((await budget.statistics()).bytes, 0);
+  assert.equal(await relay.destroyCount(), 0);
+
+  // Complete scrape #3: +10 KiB bytes and +10 frames -> counts only the delta, and new connections succeed with 101.
+  const nextComplete = fullMetrics({
+    bytes_sent: 17 * gib + 10 * 1024,
+    bytes_recv: 1500,
+    send_packets_sent: 405,
+    send_packets_recv: 605,
+    accepts: 1,
+    disconnects: 0,
+  });
+  await relay.returnMetrics(nextComplete);
+  await budget.poll();
+  assert.equal((await budget.statistics()).bytes, 10 * 1024);
+  assert.equal((await budget.statistics()).frames, 10);
+
+  await relay.returnMetrics(nextComplete);
+  const second = await h.fetch("/relay", { headers: UPGRADE });
+  assert.equal(second.status, 101, "new connection must not receive false 429 after transient partial scrape");
+  const ws2 = second.webSocket!;
+  ws2.accept();
+  ws1.close();
+  ws2.close();
+
+  // --- Path 2: sampleOwnRelay / RelayLoad stats ---
+  // Complete scrape #1: 50,000 bytes, 1,000 frames (400 send_packets_sent + 600 send_packets_recv).
+  const statsComplete1 = fullMetrics({
+    bytes_sent: 50_000,
+    bytes_recv: 20_000,
+    send_packets_sent: 400,
+    send_packets_recv: 600,
+    accepts: 2,
+    disconnects: 0,
+  });
+  await relay.returnMetrics(statsComplete1);
+  await cron();
+  assert.equal(lastRelayMinute(got)["log.scrape_error"], undefined);
+  assert.equal((await load.sqlRows("SELECT COUNT(*) AS n FROM samples"))[0]!.n, 1);
+
+  // Partial scrape #2: omits send_packets_sent -> rejected with invalid_metrics and no sample recorded.
+  await dir.advanceClock(60);
+  await relay.returnMetrics(
+    fullMetrics({
+      bytes_sent: 50_000,
+      bytes_recv: 20_000,
+      send_packets_sent: null,
+      send_packets_recv: 600,
+      accepts: 2,
+      disconnects: 0,
+    }),
+  );
+  await cron();
+  assert.equal(lastRelayMinute(got)["log.scrape_error"], "invalid_metrics");
+  assert.equal(lastRelayMinute(got)["log.running"], undefined);
+  assert.equal((await load.sqlRows("SELECT COUNT(*) AS n FROM samples"))[0]!.n, 1);
+
+  // Duplicate frame counter scrape is also rejected on stats path.
+  await dir.advanceClock(60);
+  await relay.returnMetrics(`${statsComplete1}relayserver_send_packets_sent_total 400\n`);
+  await cron();
+  assert.equal(lastRelayMinute(got)["log.scrape_error"], "invalid_metrics");
+  assert.equal((await load.sqlRows("SELECT COUNT(*) AS n FROM samples"))[0]!.n, 1);
+
+  // Complete scrape #3: +10,000 bytes and +100 frames -> today counts only the 10,000 / 100 delta.
+  await dir.advanceClock(60);
+  await relay.returnMetrics(
+    fullMetrics({
+      bytes_sent: 60_000,
+      bytes_recv: 25_000,
+      send_packets_sent: 450,
+      send_packets_recv: 650,
+      accepts: 2,
+      disconnects: 0,
+    }),
+  );
+  await cron();
+  assert.equal(lastRelayMinute(got)["log.scrape_error"], undefined);
+  assert.equal((await load.sqlRows("SELECT COUNT(*) AS n FROM samples"))[0]!.n, 2);
+  const today = await load.today(h.origin);
+  assert.deepEqual({ bytes: today.bytes, frames: today.frames }, { bytes: 10_000, frames: 100 });
 });
