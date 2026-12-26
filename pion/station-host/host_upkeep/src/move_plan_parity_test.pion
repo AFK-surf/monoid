@@ -19,7 +19,7 @@ fn mpp_tmp_dir(tag : String) -> String {
 }
 
 fn mpp_cleanup(dir : String) -> Unit {
-  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), dir.as_cstr(), -1, 30000)
+  let _ = unsafe { upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), dir.as_cstr(), -1, 30000) }
 }
 
 test "station workspace paths in a move plan use the local separator" (w : World) {

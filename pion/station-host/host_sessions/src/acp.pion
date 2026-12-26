@@ -315,7 +315,7 @@ fn acp_exchange(w : Option[World], p : AcpProcess, spec : station_drivers::Drive
       }
       grok_move_commands(w,p,input.data)?
     }
-    if state.fd>=0 && host_agy_changed(state.fd)>0 {
+    if state.fd>=0 && (unsafe { host_agy_changed(state.fd) })>0 {
       state.sync(match w { Some(world) => clock_now_ms(world); None => 0L })
     }
     p.maybe_renew_vibe_live(w, input.profile_home)

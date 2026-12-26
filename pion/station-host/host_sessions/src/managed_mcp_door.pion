@@ -215,7 +215,7 @@ fn McpServers::start_writer(self : McpServers, s : Scope, box : host_runtime::Ma
   self.writer.worker_stopped = false
   let completed = self.writer.completed
   let has_completed = self.writer.has_completed
-  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("mcp_asks_writer", fn() -> Unit {
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "mcp_asks_writer", fn(s : Scope) -> Unit {
     while true {
       match ch.recv() {
         None => break
@@ -599,7 +599,7 @@ fn McpServers::prune_ended_in_thread(self : McpServers, w : World, db : sql_db::
 
 fn random_hex(n : Int) -> String {
   let b = Bytes::new(n)
-  let _ = hn_random(bytes_data_ptr(b), n.to_int64())
+  let _ = unsafe { hn_random(bytes_data_ptr(b), n.to_int64()) }
   base_codec::hex_encode(b)
 }
 

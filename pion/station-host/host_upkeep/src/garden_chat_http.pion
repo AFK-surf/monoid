@@ -54,7 +54,7 @@ pub enum GardenApiErr {
   Cancelled
 }
 
-fn gc_read_cstr(buf : Ptr, cap : Int) -> String {
+unsafe fn gc_read_cstr(buf : Ptr, cap : Int) -> String {
   let mut n = 0
   while n < cap {
     if ptr_read_u8(buf, n.to_int64()) == 0 { break }
@@ -96,11 +96,11 @@ fn garden_http_do(
   if wake < 0 {
     return Err(GardenApiErr::Retryable(0, "cannot subscribe to cancel token", None))
   }
-  let out = ptr_alloc(12L)
+  let out = unsafe { ptr_alloc(12L) }
   let err_cap = 256
-  let err_buf = ptr_alloc(err_cap.to_int64())
+  let err_buf = unsafe { ptr_alloc(err_cap.to_int64()) }
   let (mode, proxy) = egress_now(AGENT_EGRESS, url)
-  let raw = hn_http_full_via_err(
+  let raw = unsafe { hn_http_full_via_err(
     method.as_cstr(),
     url.as_cstr(),
     lines.to_string().as_cstr(),
@@ -116,13 +116,13 @@ fn garden_http_do(
     ptr_offset(out, 8L),
     err_buf,
     err_cap,
-  )
+  ) }
   let _ = payload.length()
   host_runtime::unsubscribe(w, stop, wake)
   if ptr_is_null(raw) {
-    let detail = gc_read_cstr(err_buf, err_cap)
-    ptr_free(err_buf)
-    ptr_free(out)
+    let detail = unsafe { gc_read_cstr(err_buf, err_cap) }
+    unsafe { ptr_free(err_buf) }
+    unsafe { ptr_free(out) }
     if host_runtime::cancelled(stop) { return Err(GardenApiErr::Cancelled) }
     if detail.contains("too large") {
       return Err(GardenApiErr::ResponseTooLarge(detail))
@@ -133,14 +133,14 @@ fn garden_http_do(
     let msg = if detail != "" { detail } else { "Garden request failed" }
     return Err(GardenApiErr::Retryable(0, msg, None))
   }
-  ptr_free(err_buf)
-  let status = ptr_read_i32(out, 0L)
-  let head_len = ptr_read_i32(out, 4L)
-  let body_len = ptr_read_i32(out, 8L)
-  let head_str = if head_len > 0 { bytes_from_ptr(raw, head_len).to_string() } else { "" }
-  let body_str = if body_len > 0 { bytes_from_ptr(ptr_offset(raw, head_len.to_int64()), body_len).to_string() } else { "" }
-  ptr_free(out)
-  ptr_free(raw)
+  unsafe { ptr_free(err_buf) }
+  let status = unsafe { ptr_read_i32(out, 0L) }
+  let head_len = unsafe { ptr_read_i32(out, 4L) }
+  let body_len = unsafe { ptr_read_i32(out, 8L) }
+  let head_str = if head_len > 0 { unsafe { bytes_from_ptr(raw, head_len) }.to_string() } else { "" }
+  let body_str = if body_len > 0 { unsafe { bytes_from_ptr(ptr_offset(raw, head_len.to_int64()), body_len) }.to_string() } else { "" }
+  unsafe { ptr_free(out) }
+  unsafe { ptr_free(raw) }
   Ok(GardenHttpResp::{ status: status, head: head_str, body: body_str })
 }
 

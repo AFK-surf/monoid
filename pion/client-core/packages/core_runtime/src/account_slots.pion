@@ -369,8 +369,8 @@ fn new_slot_session(dev : RuntimeSession, account_db : Option[sql::Sql] = None) 
   core.set_maint_web(runtime_web())
   core.defer_station_wants()
   core.utc_offset_min = dev.core.utc_offset_min
-  core.utc_offset_at = Some(fn(at : Int64) -> Int { pion_core_utc_offset_min(at) })
-  core.set_spent_clock_us(Some(fn() -> Int64 { pion_core_mono_us() }))
+  core.utc_offset_at = Some(fn(at : Int64) -> Int { unsafe { pion_core_utc_offset_min(at) } })
+  core.set_spent_clock_us(Some(fn() -> Int64 { unsafe { pion_core_mono_us() } }))
   core.init_client_reporting_from(dev.core)
   match account_db {
     None => {
@@ -515,7 +515,7 @@ fn wire_slot_identity(slot : RuntimeSession) -> Unit {
     Some(i) => i
     None => return
   }
-  let e2e_mode = pion_core_e2e_device_mode()
+  let e2e_mode = unsafe { pion_core_e2e_device_mode() }
   if e2e_mode == 2 {
     slot.core.device_kind = "web"
     tell_slot_identity(slot, identity)

@@ -2263,6 +2263,7 @@ class WorkflowTableTest(unittest.TestCase):
             "pion/app/packages/core/src/no_engine_native_test.pion",
             "pion/app/packages/core/src/pion_client_core_e2e_test.pion",
             "pion/app/packages/stillfail/src/crash_pending_test.pion",
+            "pion/app/packages/sflink_native/src/station_ask_test.pion",
             "pion/app/packages/sfscreens/src/platform_native_test.pion",
             "pion/app/packages/sfreplay/src/platform_native_test.pion",
             "pion/app/packages/sf_smoke/src/core_bridge_test.pion",

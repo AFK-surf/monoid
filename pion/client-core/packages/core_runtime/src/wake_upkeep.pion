@@ -27,7 +27,7 @@ fn DeviceWake::reset_upkeep(self : DeviceWake) -> Unit {
 }
 
 fn DeviceWake::expired(self : DeviceWake) -> Bool {
-  pion_core_mono_us() - self.started >= WAKE_SLICE_US
+  unsafe { pion_core_mono_us() } - self.started >= WAKE_SLICE_US
 }
 
 fn DeviceWake::spent(self : DeviceWake) -> Bool {
@@ -63,7 +63,7 @@ fn wake_upkeep(sess : RuntimeSession, next_due : Option[Int64]) -> Int64 {
     if wake.expired() { return 0L }
     let at = wake.upkeep
     wake.upkeep += 1
-    let from = pion_core_mono_us()
+    let from = unsafe { pion_core_mono_us() }
     if at == 0 {
       flush_credential_receipts(sess)
       steps.note("maintenance", "credential_receipts", from)

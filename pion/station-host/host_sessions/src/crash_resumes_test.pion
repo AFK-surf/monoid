@@ -34,10 +34,10 @@ fn crs_rig(name : String, n : Int) -> CrsRig {
 }
 
 // What a station begun after a crash does with them.
-fn CrsRig::adopt(self : CrsRig) -> Unit {
+fn CrsRig::adopt(self : CrsRig, s : Scope) -> Unit {
   adopt_cut_off_turns_with(
-    self.engine, self.db, self.owner, Map::new(), false, self.clock.now_wall(),
-    fn(key : String, turn : String, tid : Int64) -> Unit { crash_resume_later(self.owner, key, turn, tid) },
+    s, self.engine, self.db, self.owner, Map::new(), false, self.clock.now_wall(),
+    fn(_s : Scope, key : String, turn : String, tid : Int64) -> Unit { crash_resume_later(self.owner, key, turn, tid) },
     fn(key : String, _turn : String) -> Unit { self.manual.push(key) },
     fn(msg : String) -> Unit { panic(msg) },
     crash_resume=true,
@@ -45,11 +45,11 @@ fn CrsRig::adopt(self : CrsRig) -> Unit {
 }
 
 fn CrsRig::tick(self : CrsRig, w : World, s : Scope) -> Int64 {
-  crash_resumes_tick(self.owner, fn(key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, self.engine, self.db, self.owner, key, turn, tid) })
+  crash_resumes_tick(s, self.owner, fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, self.engine, self.db, self.owner, key, turn, tid) })
 }
 
 // The station killed as it is, what it holds in memory gone, and another begun after it.
-fn CrsRig::killed(self : CrsRig) -> Unit {
+fn CrsRig::killed(self : CrsRig, s : Scope) -> Unit {
   for key in self.owner.active.keys() { self.owner.active_drop(key) }
   self.owner.failover.unbound_resumes.clear()
   self.owner.failover.words_out.clear()
@@ -58,7 +58,7 @@ fn CrsRig::killed(self : CrsRig) -> Unit {
   c.opening.clear()
   c.untold.clear()
   crs_must(crash_waits_left(self.db).is_ok(), "what waited read")
-  self.adopt()
+  self.adopt(s)
 }
 
 fn CrsRig::opened(self : CrsRig, key : String) -> Unit {
@@ -87,7 +87,7 @@ fn crs_run(w : World, name : String, n : Int, body : (Scope, CrsRig) -> Unit) ->
 
 test "crash resumes: as many begin at once as may, the next as one is at work, ends or is too long about it" (w : World) {
   crs_run(w, "pace", 7, fn(s, r) {
-    r.adopt()
+    r.adopt(s)
     crs_must(r.owner.active.length() == 0, "none begun as they are found")
     crs_must(deliver_pending(w, s, r.engine, r.db, r.owner).is_ok(), "deliver")
     crs_must(r.owner.active.length() == 0, "what waits for a chat waits with it")
@@ -114,7 +114,7 @@ test "crash resumes: as many begin at once as may, the next as one is at work, e
 
 test "crash resumes: one killed again as it goes on is left for a person" (w : World) {
   crs_run(w, "again", 1, fn(s, r) {
-    r.adopt()
+    r.adopt(s)
     let kind = fn() -> String { text_column(ma_row(r.db, "SELECT kind FROM turns WHERE session_key='c-1' ORDER BY started_at DESC, rowid DESC LIMIT 1"), "kind") }
     // (as its process is asked for, before it answers: what a station killed then leaves in its store)
     let seen : Channel[String] = Channel::new(1)
@@ -125,7 +125,7 @@ test "crash resumes: one killed again as it goes on is left for a person" (w : W
     // (a title given between the two is no turn of its own)
     jno_must_run(r.db, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome) SELECT 'title-1','c-1','title',started_at-1,started_at-1,'completed' FROM turns WHERE kind='resume'", [])
     r.owner.active_drop("c-1")
-    r.adopt()
+    r.adopt(s)
     crs_must(r.manual == ["c-1"], "left for a person")
     crs_must(r.tick(w, s) == -1L && r.owner.active.length() == 0, "not begun again")
     crs_must(bpr_launched(r.told).length() == 1, "one start in all")
@@ -134,7 +134,7 @@ test "crash resumes: one killed again as it goes on is left for a person" (w : W
 
 test "crash resumes: a person's stop, an archive and a hand-over let go of one that waits" (w : World) {
   crs_run(w, "let-go", 4, fn(s, r) {
-    r.adopt()
+    r.adopt(s)
     crs_must(stop_put_off_resume(r.owner, "c-1"), "stopped")
     jno_must_run(r.db, "UPDATE sessions SET archived_at=5 WHERE key='c-2'", [])
     jno_must_run(r.db, "UPDATE sessions SET ws='handed:W1' WHERE key='c-3'", [])
@@ -146,7 +146,7 @@ test "crash resumes: a person's stop, an archive and a hand-over let go of one t
 
 test "crash resumes: a station that stops leaves those not begun to the next" (w : World) {
   crs_run(w, "stops", 6, fn(s, r) {
-    r.adopt()
+    r.adopt(s)
     let _ = r.tick(w, s)
     settle_login_holds_for_handover(r.db, r.owner, r.clock.now_wall(), fn(_m) -> Unit { () })
     let open = ma_row(r.db, "SELECT COUNT(*) AS n FROM turns t JOIN sessions s ON s.key=t.session_key WHERE t.kind='message' AND t.ended_at IS NULL AND s.running=1")
@@ -156,13 +156,13 @@ test "crash resumes: a station that stops leaves those not begun to the next" (w
 
 test "crash resumes: those kept until the station is in its workspace again go on a few at a time too" (w : World) {
   crs_run(w, "unbound", 6, fn(s, r) {
-    r.adopt()
+    r.adopt(s)
     // (its workspace gone as they are begun: each is kept, launch_auto_resume_turn)
-    let _ = crash_resumes_tick(r.owner, fn(key : String, turn : String, tid : Int64) -> Unit { r.owner.failover.unbound_resumes.set(key, (turn, tid)) })
+    let _ = crash_resumes_tick(s, r.owner, fn(_s : Scope, key : String, turn : String, tid : Int64) -> Unit { r.owner.failover.unbound_resumes.set(key, (turn, tid)) })
     crs_must(r.owner.failover.crash_resumes.order.length() == 0 && r.owner.failover.unbound_resumes.length() == 6, "all kept")
     r.owner.failover.unbound_resumes.set("c-0", ("t-0", 0L))
     let at_once : Array[String] = []
-    let kept = unbound_resumes_again(r.owner, fn(key : String, _turn : String, _tid : Int64) -> Unit { at_once.push(key) })
+    let kept = unbound_resumes_again(s, r.owner, fn(_s : Scope, key : String, _turn : String, _tid : Int64) -> Unit { at_once.push(key) })
     crs_must(kept.length() == 7 && at_once == ["c-0"], "an update's goes on at once, a crash's waits its turn: " + at_once.join(","))
     let _ = r.tick(w, s)
     crs_must(r.owner.active.length() == CRASH_RESUMES_AT_ONCE, "a few at a time")
@@ -173,14 +173,14 @@ test "crash resumes: those that waited for what their process still held go on a
   crs_run(w, "held", 6, fn(s, r) {
     let keys = ["c-1", "c-2", "c-3", "c-4", "c-5", "c-6"]
     for key in keys { written_hold(r.owner, key, "r-" + key, None) }
-    r.adopt()
+    r.adopt(s)
     let _ = r.tick(w, s)
     crs_must(r.owner.active.length() == 0, "none begins while its process may still act")
     let asked : Channel[HoldOutcome] = Channel::new(1)
     handle_hold_all_or_wait(r.db, waiting_jobs(r.owner.data), r.owner, ["c-1"], asked)
     crs_must(asked.recv() is Some(HoldOutcome::WaitTurn("c-1", _, _)), "a move waits for it")
     for key in keys {
-      let over = written_held_over(r.db, r.owner, key, "r-" + key, true, Map::new(), fn(turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, key, turn, tid) }, fn(why : String) -> Unit { panic(why) })
+      let over = written_held_over(s, r.db, r.owner, key, "r-" + key, true, Map::new(), fn(s : Scope, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, key, turn, tid) }, fn(why : String) -> Unit { panic(why) })
       crs_must(over, key + " waits no longer")
     }
     let _ = r.tick(w, s)
@@ -194,18 +194,18 @@ test "crash resumes: those that waited for what their process still held go on a
 test "crash resumes: those that come up one after another go on a few at a time too" (w : World) {
   crs_run(w, "one-by-one", 30, fn(s, r) {
     for i in 1..<31 { let key = "c-" + i.to_string(); written_hold(r.owner, key, "r-" + key, None) }
-    r.adopt()
+    r.adopt(s)
     let _ = r.tick(w, s)
     // (looked at before the next comes up: often none waits then, which is no word of those being opened)
-    let comes_up = fn(i : Int) -> Unit {
+    let comes_up = fn(s : Scope, i : Int) -> Unit {
       let key = "c-" + i.to_string()
-      crs_must(written_held_over(r.db, r.owner, key, "r-" + key, true, Map::new(), fn(turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, key, turn, tid) }, fn(why : String) -> Unit { panic(why) }), key + " waits no longer")
+      crs_must(written_held_over(s, r.db, r.owner, key, "r-" + key, true, Map::new(), fn(s : Scope, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, key, turn, tid) }, fn(why : String) -> Unit { panic(why) }), key + " waits no longer")
       let _ = r.tick(w, s)
       let _ = r.tick(w, s)
     }
     let begun = fn(n : Int, what : String) -> Unit { crs_must(r.owner.active.length() == n, what + ": " + r.owner.active.length().to_string()) }
     for i in 1..<21 {
-      comes_up(i)
+      comes_up(s, i)
       begun(if i < CRASH_RESUMES_AT_ONCE { i } else { CRASH_RESUMES_AT_ONCE }, "no more than a few at once")
     }
     r.opened("c-1")
@@ -225,7 +225,7 @@ test "crash resumes: those that come up one after another go on a few at a time 
     // (those begun last over while none waited: no place is theirs)
     for key in r.owner.active.keys() { r.owner.active_drop(key) }
     for i in 21..<31 {
-      comes_up(i)
+      comes_up(s, i)
       begun(if i < 24 { i - 20 } else { 4 }, "as many as before for those that come up later")
     }
     for n in [8, 10] {
@@ -242,7 +242,7 @@ test "crash resumes: those whose room was held as the station started go on a fe
   crs_run(w, "room", 6, fn(s, r) {
     let keys = ["c-1", "c-2", "c-3", "c-4", "c-5", "c-6"]
     for key in keys { crs_must(r.owner.rooms.start(key, true), key + " held") }
-    r.adopt()
+    r.adopt(s)
     let _ = r.tick(w, s)
     crs_must(r.owner.active.length() == 0, "none begins while its room is held")
     for key in keys { r.let_go(w, s, key) }
@@ -255,13 +255,13 @@ test "crash resumes: those whose room was held as the station started go on a fe
 fn CrsRig::let_go(self : CrsRig, w : World, s : Scope, key : String) -> Unit {
   self.owner.rooms.end(key)
   if let Some((turn, tid)) = self.owner.rooms.take_deferred_recovery(key) {
-    put_off_resume_begun(self.owner, key, turn, tid, fn(k : String, t : String, th : Int64) -> Unit { launch_auto_resume_turn(w, s, self.engine, self.db, self.owner, k, t, th) })
+    put_off_resume_begun(s, self.owner, key, turn, tid, fn(s : Scope, k : String, t : String, th : Int64) -> Unit { launch_auto_resume_turn(w, s, self.engine, self.db, self.owner, k, t, th) })
   }
 }
 
 test "crash resumes: one whose room was taken while it waited goes on once it is let go of, a stopped or moved one does not" (w : World) {
   crs_run(w, "room-taken", 9, fn(s, r) {
-    r.adopt()
+    r.adopt(s)
     let _ = r.tick(w, s)
     // (four begun; the next four held as they come up, by what looks for idle chats alone)
     let order = r.owner.failover.crash_resumes.order
@@ -292,7 +292,7 @@ test "crash resumes: one whose room was taken while it waited goes on once it is
 
 test "crash resumes: a move waits for one that has not begun as for a turn at work, and is told once it will not begin" (w : World) {
   crs_run(w, "move", 6, fn(s, r) {
-    r.adopt()
+    r.adopt(s)
     let _ = r.tick(w, s)
     let order = r.owner.failover.crash_resumes.order
     let (stopped, goes) = (order[0], order[1])
@@ -312,7 +312,7 @@ test "crash resumes: a move that waits is told of one that comes up and does not
     let path = r.owner.data + "/config.json"
     let cfg = read_text(path)
     crs_must(station_sys::write_file_atomic(path, cfg.replace("\"enabled\":true", "\"enabled\":true,\"maxConcurrentSessions\":1").to_bytes()), "config.json written")
-    r.adopt()
+    r.adopt(s)
     let order = r.owner.failover.crash_resumes.order
     let keys : Array[String] = []
     for key in order { keys.push(key) }
@@ -339,13 +339,13 @@ test "crash resumes: a move that waits for a turn an update cut off is told wher
     let path = r.owner.data + "/config.json"
     let cfg = read_text(path)
     crs_must(station_sys::write_file_atomic(path, cfg.replace("\"enabled\":true", "\"enabled\":true,\"maxConcurrentSessions\":1").to_bytes()), "config.json written")
-    let go = fn(key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, key, turn, tid) }
+    let go = fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, key, turn, tid) }
     // (each asked at once, as after an update: none waits for its turn among a crash's)
-    for i in 1..<3 { let n = i.to_string(); written_hold(r.owner, "c-" + n, "r-" + n, None); go("c-" + n, "t-" + n, i.to_int64()) }
+    for i in 1..<3 { let n = i.to_string(); written_hold(r.owner, "c-" + n, "r-" + n, None); go(s, "c-" + n, "t-" + n, i.to_int64()) }
     let waiting = [r.move_waits("c-1"), r.move_waits("c-2")]
     for i in 1..<3 {
       let key = "c-" + i.to_string()
-      crs_must(written_held_over(r.db, r.owner, key, "r-" + i.to_string(), true, Map::new(), fn(turn : String, tid : Int64) -> Unit { go(key, turn, tid) }, fn(why : String) -> Unit { panic(why) }), key + " waits no longer")
+      crs_must(written_held_over(s, r.db, r.owner, key, "r-" + i.to_string(), true, Map::new(), fn(s : Scope, turn : String, tid : Int64) -> Unit { go(s, key, turn, tid) }, fn(why : String) -> Unit { panic(why) }), key + " waits no longer")
     }
     crs_must(r.owner.active.contains("c-1") && !r.owner.active.contains("c-2"), "its account takes one at a time")
     crs_must(!(waiting[0].try_recv() is Ok(Some(true))), "c-1 is at work")
@@ -363,7 +363,7 @@ fn CrsRig::move_waits(self : CrsRig, key : String) -> Channel[Bool] {
 test "crash resumes: a station killed again before it began them all leaves those to the next, once each" (w : World) {
   crs_run(w, "killed", 7, fn(s, r) {
     jno_must_run(r.db, "UPDATE turns SET detail=?1", [base_codec::json_str(WORDS_UNREAD)])
-    r.adopt()
+    r.adopt(s)
     let _ = r.tick(w, s)
     let begun = r.owner.active.keys()
     let waits = r.owner.failover.crash_resumes.order.copy()
@@ -371,7 +371,7 @@ test "crash resumes: a station killed again before it began them all leaves thos
     // (of the three that wait, one is stopped by a person and one archived)
     crs_must(stop_waiting_session(r.db, r.owner, waits[0]), "stopped")
     jno_must_run(r.db, "UPDATE sessions SET archived_at=5 WHERE key=?1", [base_codec::json_str(waits[1])])
-    r.killed()
+    r.killed(s)
     let left = r.manual.copy()
     left.sort()
     begun.sort()
@@ -380,7 +380,7 @@ test "crash resumes: a station killed again before it began them all leaves thos
     let _ = r.tick(w, s)
     crs_must(r.owner.active.keys() == [waits[2]], "the one that waited goes on: " + r.owner.active.keys().join(","))
     crs_must(al_count(r.db, "SELECT COUNT(*) AS n FROM crash_waits WHERE session!=?1", [base_codec::json_str(waits[1])]) == 0L, "none waits now")
-    r.killed()
+    r.killed(s)
     crs_must(r.tick(w, s) == -1L && r.owner.active.length() == 0, "nor again")
   })
 }
@@ -388,7 +388,7 @@ test "crash resumes: a station killed again before it began them all leaves thos
 test "crash resumes: a runtime that does not go on by itself is left for a person, who is told to reply" (w : World) {
   crs_run(w, "mar", 2, fn(s, r) {
     jno_must_run(r.db, "UPDATE sessions SET runtime='mar' WHERE key='c-1'", [])
-    r.adopt()
+    r.adopt(s)
     crs_must(r.manual == ["c-1"], "left for a person: " + r.manual.join(","))
     end_cut_off(w, r.engine, r.db, r.owner, "c-1", "t-1")
     let _ = r.tick(w, s)
@@ -412,7 +412,7 @@ test "crash resumes: one killed before its session was known begins a new one, t
     jno_must_run(r.db, "UPDATE sessions SET afresh=1 WHERE key IN ('c-4','c-5')", [])
     // (people cleared these two: told so as it opens)
     for key in ["c-3", "c-5"] { crs_must(station_store::ran_in(r.db, key, "before", None, 1000L).is_ok(), key + " ran in one before") }
-    r.adopt()
+    r.adopt(s)
     let _ = r.tick(w, s)
     r.clock.advance(CRASH_RESUME_OPENS_MS)
     let _ = r.tick(w, s)

@@ -176,7 +176,7 @@ fn Reply::told(
     no_bytes: no_bytes,
   }
   if self.queue.try_send(move r) && self.wake != 0L {
-    sth_push_sys(self.wake, ptr_null(), 0L)
+    unsafe { sth_push_sys(self.wake, ptr_null(), 0L) }
   }
 }
 
@@ -400,7 +400,7 @@ fn dispatch_peer_request(sinks : Array[Sink], method : String, asked : PeerReque
   match select_sink(sinks, method) {
     Some(s) => match s.queue.try_put(move asked) {
       Some(true) => {
-        if s.wake != 0L { sth_push_sys(s.wake, ptr_null(), 0L) }
+        if s.wake != 0L { unsafe { sth_push_sys(s.wake, ptr_null(), 0L) } }
         Queued
       }
       Some(false) => Closed

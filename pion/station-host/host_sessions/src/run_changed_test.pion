@@ -10,6 +10,7 @@ import "station_store"
 import "station_sys"
 
 struct RunChangedFixture {
+  w : World
   dir : String
   store : station_store::Store
   db : sql_db::Db
@@ -27,7 +28,7 @@ fn rch_fixture(w : World, tag : String) -> RunChangedFixture {
   debug_assert(db.run("UPDATE sessions SET model='opus', effort='high' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "its run")
   let owner = wt_test_owner(dir)
   owner.active_put(key, hpa_make_run("turn-1", 2L))
-  RunChangedFixture::{ dir, store, db, key, owner }
+  RunChangedFixture::{ w, dir, store, db, key, owner }
 }
 
 fn RunChangedFixture::end(self : RunChangedFixture) -> Unit {
@@ -49,7 +50,7 @@ fn RunChangedFixture::configure(self : RunChangedFixture, model : String, effort
 fn RunChangedFixture::said(self : RunChangedFixture, n : Int, text : String) -> Unit {
   let (at, row) = (n.to_string(), (n + 10).to_string())
   debug_assert(self.db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(2," + row + ",'1701." + at + "','message','person','lin@example.com','" + text + "',2000); INSERT INTO deliveries(thread,n,session) VALUES(2," + row + ",'" + self.key + "')").is_ok(), "said")
-  debug_assert(pt_deliver(self.db, self.owner, self.key, [], [], 1250L).is_ok(), "delivered")
+  debug_assert(pt_deliver(self.w, self.db, self.owner, self.key, [], [], 1250L).is_ok(), "delivered")
 }
 
 fn RunChangedFixture::steered(self : RunChangedFixture) -> Option[String] {

@@ -206,7 +206,7 @@ test "net retry: a held start is not made again once a turn of its own began, or
   let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s7','ember',1)", [base_codec::json_num(thread.to_double())])
   debug_assert(db.run("INSERT INTO deliveries(session,thread,n) VALUES('s7',?1,(SELECT MAX(n) FROM entries WHERE thread=?1))", [base_codec::json_num(thread.to_double())]).is_ok(), "its delivery")
   let started : Array[String] = []
-  let res = deliver_pending_with(
+  let res = deliver_pending_with_bare(w,
     db,
     owner,
     Some(["s7"]),

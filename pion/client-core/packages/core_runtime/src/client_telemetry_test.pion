@@ -329,16 +329,16 @@ test "client telemetry says how long a chat's opening waited on the core thread 
   sess.core.set_spent_clock_us(Some(fn() -> Int64 {
     if measuring[0] { h.rt.advance(10) }
     us[0] = us[0] + 1200L
-    pion_rt_test_set_cpu_us(us[0] / 2L)
+    unsafe { pion_rt_test_set_cpu_us(us[0] / 2L) }
     us[0]
   }))
-  pion_rt_test_set_queued(0L, 37L)
+  unsafe { pion_rt_test_set_queued(0L, 37L) }
   // (meanwhile the core's thread read Markdown ahead for 30 ms of those 37, its longest step: `core_steps.pion`)
-  pion_rt_test_set_mono_us(5_000_000L)
+  unsafe { pion_rt_test_set_mono_us(5_000_000L) }
   sess.telemetry.steps.note("md_ahead", "", 4_970_000L)
   send(h, sess, "{\"id\":93,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
-  pion_rt_test_set_queued(0L, 0L)
-  pion_rt_test_set_mono_us(0L)
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  unsafe { pion_rt_test_set_mono_us(0L) }
   ct_must(emitted("\"id\":93,\"value\"") > 0, "the chat's first view")
   ct_pass(h, sess, 3000)
   let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
@@ -391,7 +391,7 @@ test "client telemetry says how long a chat's opening waited on the core thread 
   for part in ["chat.gate", "chat.project", "chat.project.reads", "chat.attend", "chat.tabs", "chat.shape"] {
     ct_must(flush.contains("\"stillfail.ms." + part + "\":"), "its part " + part + ": " + flush)
   }
-  pion_rt_test_set_cpu_us(0L)
+  unsafe { pion_rt_test_set_cpu_us(0L) }
 }
 
 test "client telemetry station open and initial reads share the exported trace" {
@@ -700,7 +700,7 @@ test "client telemetry stops sampling a waiting opening after opt-out" { ct_wait
 test "client telemetry records switches on an opening that ends in error" { ct_waiting_open("error") }
 
 fn ct_waiting_open(mode : String) -> Unit {
-  pion_rt_test_open_samples(0L)
+  unsafe { pion_rt_test_open_samples(0L) }
   let h = Harness::new()
   let sess = signed_in_session(h)
   sess.core.init_client_reporting(base_codec::json_obj([]))
@@ -710,7 +710,7 @@ fn ct_waiting_open(mode : String) -> Unit {
   answer_workspace(h, IT_WS1, [IT_ST1])
   let station = IT_WS1 + "/" + IT_ST1
   let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
-  ct_must(pion_rt_test_open_count() == 0L, "no open samples during setup")
+  ct_must(unsafe { pion_rt_test_open_count() } == 0L, "no open samples during setup")
   if mode == "error" {
     rsl_canned_chat(h, station)
     send(h, sess, "{\"id\":73,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42,\"session\":\"no-such-session\"},\"keyed\":true}")
@@ -719,7 +719,7 @@ fn ct_waiting_open(mode : String) -> Unit {
     ct_must(ct_num(ct_get(ct_get(span, "status"), "code")) == 2.0, "the opening failed")
     ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.nvcsw"), "intValue") is base_codec::Json::Str("1"), "error turn sampled")
     ct_must(ct_attribute(span, "stillfail.offcpu.inblock") is base_codec::Json::Null, "no evidence of block accounting")
-    pion_rt_test_open_samples(-1L)
+    unsafe { pion_rt_test_open_samples(-1L) }
     return
   }
   let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
@@ -746,12 +746,12 @@ fn ct_waiting_open(mode : String) -> Unit {
   ])
   if mode == "off" {
     ct_reports(h, sess, false)
-    let n = pion_rt_test_open_count()
+    let n = unsafe { pion_rt_test_open_count() }
     emit_topic_refresh(sess, "chat")
     ct_reports(h, sess, true)
     handle_runtime_auth_boundary(sess, sync::AuthBoundaryEvent::Workspace(IT_WS1, gen.to_int()))
-    ct_must(n == 4L && pion_rt_test_open_count() == n, "old generation is not sampled after opt-out or re-enable")
-    pion_rt_test_open_samples(-1L)
+    ct_must(n == 4L && unsafe { pion_rt_test_open_count() } == n, "old generation is not sampled after opt-out or re-enable")
+    unsafe { pion_rt_test_open_samples(-1L) }
     return
   }
   sess.core.membership.clear_pending_auth_confirm(IT_WS1)
@@ -761,10 +761,10 @@ fn ct_waiting_open(mode : String) -> Unit {
     emit_topic_refresh(sess, "chat")
   }
   ct_must(emitted("\"id\":82,\"value\"") > 0, "the remaining subscriber saw the first value")
-  ct_must(pion_rt_test_open_count() == 6L, "two subscriptions and the refresh each sampled twice")
+  ct_must(unsafe { pion_rt_test_open_count() } == 6L, "two subscriptions and the refresh each sampled twice")
   emit_topic_refresh(sess, "chat")
-  ct_must(pion_rt_test_open_count() == 6L, "no samples after the opening")
-  pion_rt_test_open_samples(-1L)
+  ct_must(unsafe { pion_rt_test_open_count() } == 6L, "no samples after the opening")
+  unsafe { pion_rt_test_open_samples(-1L) }
   ct_pass(h, sess, 3000)
   let spans = ct_array(ct_get(ct_scope(ct_body(ct_take(h, CT_EXPORT))), "spans"))
   let mut count = 0
@@ -915,9 +915,9 @@ test "client telemetry leaves a chat's opening's CPU time unsaid where the threa
       base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"t\",\"agents\":[]}"),
     ]),
   ])
-  pion_rt_test_set_cpu_us(-1L)
+  unsafe { pion_rt_test_set_cpu_us(-1L) }
   send(h, sess, "{\"id\":94,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
-  pion_rt_test_set_cpu_us(0L)
+  unsafe { pion_rt_test_set_cpu_us(0L) }
   ct_must(emitted("\"id\":94,\"value\"") > 0, "the chat's first view")
   ct_pass(h, sess, 3000)
   let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")

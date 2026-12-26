@@ -101,13 +101,14 @@ fn pnt_control_decide(
   ws : String,
   scope_json : String,
   now_ms : Int64,
-  on_granted : () -> Unit = fn() -> Unit { () },
+  s_opt : Option[Scope] = None,
+  on_granted : (Option[Scope]) -> Unit = fn(_ : Option[Scope]) -> Unit { () },
 ) -> PhoneControlReply {
   let reply : Channel[PhoneControlReply] = Channel::new(1)
   let head = "{\"adb\":{\"op\":\"decide\",\"request\":\"" + req_id + "\",\"scope\":" + scope_json + "}}"
   handle_phone_control_op(
     store, Map::new(), Map::new(), subs, station_ops::stillfail_product(),
-    now_ms, now_ms / 1000L, owner, ws, head, reply, on_granted=on_granted,
+    now_ms, now_ms / 1000L, owner, ws, head, reply, s_opt=s_opt, on_granted=on_granted,
   )
   match reply.recv() {
     Some(r) => r
@@ -212,7 +213,7 @@ test "phone notices: control decide emits exact grant/deny wording and actor dec
   let c_ok : Channel[Result[String, String]] = Channel::new(1)
   handle_decide_phone_grant(store, t0 + 3000L, s0 + 3L, grant_proto::PhoneDecideRequest::{
     request_id: "p-act", email: "lin@example.com", workspace: "ws-a", grant_scope: Some(grant_proto::GrantScope::Idle), thread: None, card_n: None,
-  }, c_ok, event_subs=subs, on_granted=fn() -> Unit { fired.store(fired.load() + 1) })
+  }, c_ok, event_subs=subs, on_granted=fn(_ : Option[Scope]) -> Unit { fired.store(fired.load() + 1) })
   debug_assert(pnt_recv_str(c_ok).is_ok(), "actor decide ok")
   debug_assert(fired.load() == 1, "on_granted fired once")
   let act_notes = q.drain_notices()
@@ -221,7 +222,7 @@ test "phone notices: control decide emits exact grant/deny wording and actor dec
   let c_stale : Channel[Result[String, String]] = Channel::new(1)
   handle_decide_phone_grant(store, t0 + 4000L, s0 + 4L, grant_proto::PhoneDecideRequest::{
     request_id: "p-act", email: "lin@example.com", workspace: "ws-a", grant_scope: Some(grant_proto::GrantScope::Hour), thread: None, card_n: None,
-  }, c_stale, event_subs=subs, on_granted=fn() -> Unit { fired.store(fired.load() + 1) })
+  }, c_stale, event_subs=subs, on_granted=fn(_ : Option[Scope]) -> Unit { fired.store(fired.load() + 1) })
   debug_assert(pnt_recv_str(c_stale).is_err(), "stale decide fails")
   debug_assert(fired.load() == 1, "on_granted skipped on failure")
   debug_assert(q.drain_notices().length() == 0, "no notice on failed decide")
@@ -230,7 +231,7 @@ test "phone notices: control decide emits exact grant/deny wording and actor dec
   let c_deny : Channel[Result[String, String]] = Channel::new(1)
   handle_decide_phone_grant(store, t0 + 5000L, s0 + 5L, grant_proto::PhoneDecideRequest::{
     request_id: "p-act-deny", email: "lin@example.com", workspace: "ws-a", grant_scope: None, thread: None, card_n: None,
-  }, c_deny, event_subs=subs, on_granted=fn() -> Unit { fired.store(fired.load() + 1) })
+  }, c_deny, event_subs=subs, on_granted=fn(_ : Option[Scope]) -> Unit { fired.store(fired.load() + 1) })
   debug_assert(pnt_recv_str(c_deny).is_ok(), "actor deny ok")
   debug_assert(fired.load() == 1, "on_granted skipped on deny")
   let ad_notes = q.drain_notices()
@@ -298,8 +299,8 @@ test "phone notices: told_link deduplicates linkSaid and already-connected regra
     let mb_res : Result[host_runtime::Mailbox[DeviceCommand], String] = host_runtime::Mailbox::new(4)
     let mb = match mb_res { Ok(m) => m; Err(e) => panic(e) }
     let tcp_asked : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
-    let rep = pnt_control_decide(store, subs, "g2", "pat@example.com", "ws-a", "\"chat\"", t0 + 9000L, on_granted=fn() -> Unit {
-      regrant_owner_phones_in_actor(w, s, store, mb, phones, subs, tcp_asked, station_ops::stillfail_product(), "pat@example.com", "ws-a", t0 + 9000L)
+    let rep = pnt_control_decide(store, subs, "g2", "pat@example.com", "ws-a", "\"chat\"", t0 + 9000L, s_opt=Some(s), on_granted=fn(within : Option[Scope]) -> Unit {
+      if let Some(s) = within { regrant_owner_phones_in_actor(w, s, store, mb, phones, subs, tcp_asked, station_ops::stillfail_product(), "pat@example.com", "ws-a", t0 + 9000L) }
     })
     debug_assert(rep.status == 200, "decide g2 ok")
   })

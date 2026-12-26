@@ -18,7 +18,7 @@ fn wm_log(why : String) -> Unit { panic(why) }
 fn wm_taken(run : Running) -> String { match run.input.try_recv() { Ok(Some(line)) => line; _ => "" } }
 
 // The next station on the same process, before its runner said what it took: nothing is written to it.
-fn wm_next(dir : String, db : sql_db::Db) -> (TurnOwner, Running) {
+fn wm_next(w : World, dir : String, db : sql_db::Db) -> (TurnOwner, Running) {
   let next = wt_test_owner(dir)
   let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
   run.queue.asking = true
@@ -26,7 +26,7 @@ fn wm_next(dir : String, db : sql_db::Db) -> (TurnOwner, Running) {
   next.active.set(WS_KEY, run)
   written_steers_left(db, next, wm_log)
   let _ = wm_taken(run)
-  debug_assert(pt_deliver(db, next, WS_KEY, [], [], 2300L).is_ok() && wm_taken(run) == "", "nothing is written till its runner was asked")
+  debug_assert(pt_deliver(w, db, next, WS_KEY, [], [], 2300L).is_ok() && wm_taken(run) == "", "nothing is written till its runner was asked")
   (next, run)
 }
 
@@ -60,15 +60,15 @@ test "written marks: written as the station went and not noted, a message is not
   station_sys::set_world(w)
   for letter in [false, true] {
     for first in [false, true] {
-      let (dir, db, _, old) = ws_written("marks-read", letter~, told=false)
+      let (dir, db, _, old) = ws_written(w, "marks-read", letter~, told=false)
       let marks = wm_marks([wm_mark(letter, old, first~)])
-      let (next, run) = wm_next(dir, db)
+      let (next, run) = wm_next(w, dir, db)
       let _ = written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log)
       debug_assert(ws_rows(db) == 1L, "kept as its process's")
       debug_assert(wm_taken(run) == "seq:1\n" && wm_taken(run) == (if first { "seq:1 first\n" } else { "" }), "its runner told to wait for the read")
-      debug_assert(pt_deliver(db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run) == "" && dreg_stamp_of(db, WS_KEY, letter, "unread words") == -1L, "neither written again nor taken as read")
+      debug_assert(pt_deliver(w, db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run) == "" && dreg_stamp_of(db, WS_KEY, letter, "unread words") == -1L, "neither written again nor taken as read")
       debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Through, 2400L).is_ok())
-      debug_assert(dreg_stamp_of(db, WS_KEY, letter, "unread words") == 2400L && ws_rows(db) == 0L && ws_ends(dir, db, next).length() == 0, "read: never given again")
+      debug_assert(dreg_stamp_of(db, WS_KEY, letter, "unread words") == 2400L && ws_rows(db) == 0L && ws_ends(w, dir, db, next).length() == 0, "read: never given again")
       ws_close(dir, db)
     }
   }
@@ -88,13 +88,13 @@ test "written marks: the turn is read on only once the actor noted them, however
 test "written marks: a message its process took and never read is given again, once" (w : World) {
   station_sys::set_world(w)
   for first in [false, true] {
-    let (dir, db, _, old) = ws_written("marks-lost", told=false)
+    let (dir, db, _, old) = ws_written(w, "marks-lost", told=false)
     let marks = wm_marks([wm_mark(false, old, first~)])
-    let (next, _) = wm_next(dir, db)
+    let (next, _) = wm_next(w, dir, db)
     let _ = written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log)
     debug_assert(db.exec("UPDATE turns SET declared='final' WHERE id='t'").is_ok())
-    let started = ws_ends(dir, db, next)
-    debug_assert(pt_deliver(db, next, WS_KEY, [], started, 2700L).is_ok() && started.length() == 1 && started[0].contains("unread words"), "given to the next turn once")
+    let started = ws_ends(w, dir, db, next)
+    debug_assert(pt_deliver(w, db, next, WS_KEY, [], started, 2700L).is_ok() && started.length() == 1 && started[0].contains("unread words"), "given to the next turn once")
     ws_close(dir, db)
   }
 }
@@ -102,29 +102,29 @@ test "written marks: a message its process took and never read is given again, o
 test "written marks: a runner that says nothing of it, or of another turn, has it given as before" (w : World) {
   station_sys::set_world(w)
   for of in ["", "another turn"] {
-    let (dir, db, _, old) = ws_written("marks-none", told=false)
+    let (dir, db, _, old) = ws_written(w, "marks-none", told=false)
     let marks = if of == "" { "" } else { wm_marks([written_mark("t0", old.pending)]) }
-    let (next, run) = wm_next(dir, db)
+    let (next, run) = wm_next(w, dir, db)
     debug_assert(written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log) && ws_rows(db) == 0L, "it waits to be given")
-    debug_assert(pt_deliver(db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run).contains("unread words"), "written to its process")
+    debug_assert(pt_deliver(w, db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run).contains("unread words"), "written to its process")
     ws_close(dir, db)
   }
 }
 
 test "written marks: what was read, or handed over as unread, is not taken up a second time" (w : World) {
   station_sys::set_world(w)
-  let (dir, db, owner, old) = ws_written("marks-known", told=false)
+  let (dir, db, owner, old) = ws_written(w, "marks-known", told=false)
   let marks = wm_marks([wm_mark(false, old)])
   debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L).is_ok() && batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Through, 2150L).is_ok())
   debug_assert(db.exec("UPDATE turns SET declared='waiting' WHERE id='t'").is_ok())
-  let (next, run) = wm_next(dir, db)
+  let (next, run) = wm_next(w, dir, db)
   let _ = written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log)
   debug_assert(ws_rows(db) == 0L && wm_taken(run) == "" && run.queue.written.length() == 0 && text_column(dreg_turn_row(db, WS_KEY, "t"), "declared") == "waiting", "read before: nothing of it is under way, the state said on it stands")
   ws_close(dir, db)
 
-  let (dir, db, owner, _) = ws_written("marks-handed")
+  let (dir, db, owner, _) = ws_written(w, "marks-handed")
   ws_hand_over(dir, db, owner)
-  let (next, run) = wm_next(dir, db)
+  let (next, run) = wm_next(w, dir, db)
   let _ = written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log)
   debug_assert(ws_rows(db) == 1L && wm_taken(run) == "" && run.queue.written.length() == 1, "handed over: under way once")
   debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Through, 2400L).is_ok() && ws_rows(db) == 0L && dreg_stamp_of(db, WS_KEY, false, "unread words") >= 0L, "delivered as it is read")
@@ -135,13 +135,13 @@ test "written marks: what was read, or handed over as unread, is not taken up a 
 test "written marks: what a turn began with stays that for every station after, unless something else is unread too" (w : World) {
   station_sys::set_world(w)
   for more in [false, true] {
-    let (dir, db, _, old) = ws_written("marks-third", told=false)
+    let (dir, db, _, old) = ws_written(w, "marks-third", told=false)
     let marks = wm_marks([wm_mark(false, old, first=true)])
-    let (second, _) = wm_next(dir, db)
+    let (second, _) = wm_next(w, dir, db)
     let _ = written_marks_told(db, second, WS_KEY, "t", marks, 2350L, wm_log)
     // (written since by a station that names nothing)
     if more { debug_assert(db.exec("INSERT INTO written_steers(session,turn,kind,thread,n) VALUES('" + WS_KEY + "','t',0,1,999)").is_ok()) }
-    let (third, run) = wm_next(dir, db)
+    let (third, run) = wm_next(w, dir, db)
     let _ = written_marks_told(db, third, WS_KEY, "t", marks, 2350L, wm_log)
     debug_assert(wm_taken(run) == (if more { "" } else { "seq:1 first\n" }) && run.queue.written.length() == 1, "told once more that any reply answers it, with another: " + more.to_string())
     ws_close(dir, db)
@@ -167,12 +167,12 @@ test "written marks: an error is no reply to what a turn began with" (w : World)
 
 test "written marks: a stop meanwhile lets go of it, and no turn begins with it" (w : World) {
   station_sys::set_world(w)
-  let (dir, db, _, old) = ws_written("marks-stop", told=false)
+  let (dir, db, _, old) = ws_written(w, "marks-stop", told=false)
   let marks = wm_marks([wm_mark(false, old)])
-  let (next, _) = wm_next(dir, db)
+  let (next, _) = wm_next(w, dir, db)
   ws_stop(dir, db, next)
   let _ = written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log)
-  debug_assert(ws_rows(db) == 0L && ws_ends(dir, db, next).length() == 0)
+  debug_assert(ws_rows(db) == 0L && ws_ends(w, dir, db, next).length() == 0)
   ws_close(dir, db)
 }
 
@@ -204,10 +204,10 @@ fn wm_live(w : World, tag : String, marked~ : Bool, first~ : Bool) -> Option[(St
   station_sys::set_world(w)
   let bin = match rl_runner_bin() { Some(b) => b; None => return None }
   if station_sys::os_name() == "win32" { return None }
-  let (dir, db, _, old) = ws_written(tag, told=false)
+  let (dir, db, _, old) = ws_written(w, tag, told=false)
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, WS_KEY)
   let s = Stuck::{ bin: bin, data: dir, runners: station_drivers::runners_dir(dir, "/"), id: id, gate: dir + "/gate" }
-  debug_assert(station_sys::mkdir_p(s.runners) && mkfifo(s.gate.as_cstr(), 384) == 0)
+  debug_assert(station_sys::mkdir_p(s.runners) && unsafe { mkfifo(s.gate.as_cstr(), 384) } == 0)
   let result = "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"session_id\":\"22222222-2222-4222-8222-222222222222\"}\n"
   let link = wl_start(w, s, "old", true, id, answers=(if first { "{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"role\":\"assistant\",\"content\":[]}}\n" } else { CARRIED_READ }) + result)
   let pid = link.pid
@@ -226,7 +226,7 @@ fn wm_live(w : World, tag : String, marked~ : Bool, first~ : Bool) -> Option[(St
     adopt_left_turns(w, sc, engine, db, owner, handed, auto_resume_cut_off=true, has_snapshot=true)
     engine.close()
     if !owner.active.contains(WS_KEY) { wrong.push("not taken up") }
-    let give = fn(at : Int64) -> Unit { if !pt_deliver(db, owner, WS_KEY, [], [], at).is_ok() { wrong.push("not given") } }
+    let give = fn(at : Int64) -> Unit { if !pt_deliver(w, db, owner, WS_KEY, [], [], at).is_ok() { wrong.push("not given") } }
     give(2300L)
     while wrong.length() == 0 {
       let req = match owner.box.recv_timeout(10000L) { Ok(Some(r)) => r; _ => { wrong.push("nothing told"); break } }

@@ -581,14 +581,15 @@ test "garden_chat_perf: worker mixed backfill flushes skipped cursor before 429/
   sdb.close()
 
   let mock = gct_new_mock()
-  let f_init : Map[String, Int] = Map::new()
-  f_init.set("ws-a/chat/CHAT/t4", 429)
-  f_init.set("ws-b/chat/CHAT/t6", 504)
   let hook = Mutex::new(GcpHookState::{
-    fail_seg_ext: f_init,
+    fail_seg_ext: Map::new(),
     fail_seg_keys: Map::new(),
     create_auth: Map::new(),
     hook_fired: false,
+  })
+  hook.with_lock(fn(h) {
+    h.fail_seg_ext.set("ws-a/chat/CHAT/t4", 429)
+    h.fail_seg_ext.set("ws-b/chat/CHAT/t6", 504)
   })
 
   let lfd = tcp_listen(w, "127.0.0.1", 0)
