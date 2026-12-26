@@ -1616,7 +1616,7 @@ test "大屏: a picture's tab steps to the one after it in its chat and back by 
 }
 
 ///|
-test "大屏: a picture's tab in a window of its own steps there, whatever chat the app's window shows by then: the one after and the one before in that window, nothing put beside a chat; one open beside its chat taken from there as it is, one in another window that window's; closed, the picture it shows let go of" {
+test "大屏: a picture's tab in a window of its own steps there, whatever chat the app's window shows by then: the one after and the one before in that window, nothing put beside a chat; one in the app's window, over the whole of it or beside its chat, taken from there as it is, once what is being drawn on it is answered; one in another window that window's; closed, the picture it shows let go of" {
   let t = beside_tester()
   beside_windows(t)
   let (one, two) = ("界面草图.png", "第二版.png")
@@ -1671,15 +1671,42 @@ test "大屏: a picture's tab in a window of its own steps there, whatever chat 
     shows("stepped to \{name}", wid, name, [])
     if t.windows_beside().length() != 1 || sfbase::tab_viewer_held(beside_chat, was) { panic("stepped to \{name}: \{t.windows_beside().length()} windows, what it left kept \{sfbase::tab_viewer_held(beside_chat, was)}") }
   }
-  // the one after open beside its chat: that very viewer the window's
+  // the one after in the app's window, over the whole of it (in no panel) or beside its chat: that very viewer the
+  // window's; being marked there, only the app's window to the front, both as they were till that is answered
   sfbase::open_chat(chats[0])
   nav_rested(t)
-  beside(two, 1.0)
-  shows("the one after beside its chat", wid, one, [two])
-  let viewer = collections::opt_unwrap(sfbase::tab_viewer(beside_chat, view_tabs(t)[0]))
-  step(wid, "web-main.preview.nextKey")
-  shows("stepped to the one beside its chat", wid, two, [])
-  if !physical_equal(collections::opt_unwrap(sfbase::tab_viewer(beside_chat, tab_in(wid))), viewer) { panic("read again") }
+  let come = windows_come()
+  for full in [true, false] {
+    let at = if full { "the one over the app's window" } else { "the one beside its chat" }
+    let there = if full { [] } else { [two] }
+    if full {
+      sfbase::open_preview("ws1/st1", "s-c1", made_file(two), steps=.InChat(Some(1.0), "s-c1"), full=true)
+      t.run_for(ui::move_most_ms)
+    } else {
+      beside(two, 1.0)
+    }
+    shows("\{at} open", wid, one, there)
+    let tab = if full { collections::opt_unwrap(sfbase::tab_full.untracked()).tab } else { view_tabs(t)[0] }
+    let viewer = collections::opt_unwrap(sfbase::tab_viewer(beside_chat, tab))
+    t.in_window(0, fn() {
+      viewer.marks_start_here()
+      mark_drawn()
+    })
+    t.run_for(ui::move_most_ms)
+    come.clear()
+    step(wid, "web-main.preview.nextKey")
+    shows("stepped to \{at}, being marked", wid, one, there)
+    if !marked_in(t, 0) || come != [0] { panic("stepped to \{at}, being marked: as it was \{marked_in(t, 0)}, to the front \{collections::arr_map(come, fn(w) { w.to_string() }).join(" ")}") }
+    if !cw_press(t, 0, sf::t("common.cancel")) { panic("\{at}: its marks not answered") }
+    t.run_for(ui::move_most_ms)
+    step(wid, "web-main.preview.nextKey")
+    shows("stepped to \{at}", wid, two, [])
+    if sfbase::tab_full.untracked() is Some(_) || !physical_equal(collections::opt_unwrap(sfbase::tab_viewer(beside_chat, tab_in(wid))), viewer) { panic("\{at}: read again, or there still") }
+    if full {
+      step(wid, "web-main.preview.prevKey")
+      shows("back from \{at}", wid, one, [])
+    }
+  }
   // the one before in another window: that one to the front, this one as it was
   beside(one, 1.0)
   let other = to_window()

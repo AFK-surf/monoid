@@ -700,7 +700,7 @@ pub fn window_workspace_to(ws : String, write : (String) -> Unit, found? : Bool)
   // (a search is of the workspace it was opened in: closed first, the lists' own too, so that what is typed in it is
   // asked of none of the other's stations)
   if !found.unwrap_or(false) && ws != shell_workspace_now() {
-    ui::as_window(current_shell(), fn() { (shell.v.search_put_by)(true) })
+    ui::as_window(current_shell(), fn() { (shell.v.search_put_by)() })
   }
   app.picked.set(ws)
   if window_writes_workspace() {

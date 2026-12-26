@@ -506,14 +506,18 @@ pub fn tab_window_open(src : sfbase::Source, r : sfbase::ChatRef, tab : String) 
 
 ///|
 /// Picture's tab `was` in the window of its own this is stepped to `tab` (sfbase's tab_step): the window goes on to it,
-/// the app's windows and their panels left as they are. That file beside its chat already, that tab the window's from
-/// now on (tab_window_has); in another window of its own, that one brought to the front, this one left as it is. Whether
-/// this is such a window.
+/// the app's windows and their panels left as they are. That file beside its chat already, or over the whole window
+/// there, that tab the window's from now on (tab_window_has), once what the app's window it is taken from asks is
+/// answered (sfbase's window_asks_first); in another window of its own, that one brought to the front, this one left as
+/// it is. Whether this is such a window.
 pub fn tab_window_step(src : sfbase::Source, tab : String, was : String) -> Bool {
   guard signals::untracked(fn() { sfbase::window_here_page(ui::current_window_id()) }) is Some(.SideTab(f)) && f.tab == was else { return false }
   let r = f.chat
   if sfbase::tab_window_front(r, tab) is Some(_) { return true }
-  let next = side_tab_of_file(r, side_now(src, r).0, tab).unwrap_or(tab)
+  let beside = side_now(src, r).0
+  let next = side_tab_of_file(r, beside, tab).unwrap_or(tab)
+  let taken = beside.contains(next) || signals::untracked(fn() { sfbase::tab_full_is(r.station, r.session, next) })
+  if taken && sfbase::window_home_asks_first(ui::current_window_id()) { return true }
   // (let go of as its window closes, `was` now: tab_window_left's)
   tab_window_srcs.remove(tab_hold_key(r, was))
   tab_window_srcs.set(tab_hold_key(r, next), src)
@@ -556,14 +560,17 @@ fn tab_window_has(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> Un
 
 ///|
 /// Tab `f` of the window of its own this is back in its chat's panel, in front (移到侧边): the window gives it back
-/// first (sfbase's window_gives_back: nothing let go of as it closes), the caller closing it after.
-fn tab_window_back(src : sfbase::Source, f : sfbase::TabFull) -> Unit {
+/// first (sfbase's window_gives_back: nothing let go of as it closes), the caller closing it after. Whether it was: what
+/// the app's window it goes back to asks is answered before (sfbase's window_asks_first), this one staying as it is.
+fn tab_window_back(src : sfbase::Source, f : sfbase::TabFull) -> Bool {
   let wid = ui::current_window_id()
+  if sfbase::window_home_asks_first(wid) { return false }
   sfbase::window_gives_back(wid)
   tab_window_srcs.remove(tab_hold_key(f.chat, f.tab))
   side_change(src, f.chat, "open", Some(f.tab))
   // (the app's window that shows its chat's workspace to the front, where its chat's panel shows the tab)
   sfbase::window_home_front(wid)
+  true
 }
 
 ///|
@@ -599,16 +606,10 @@ fn tab_window_body_node(n : view::View, src : sfbase::Source, f : sfbase::TabFul
   let app_src = src
   let src = src.owned_by(n)
   n.grow(.Is(1.0), loc="src/sfdesk/tab_full_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfdesk/tab_full_node.pion@stillfail").ground(.By(fn() { sf::theme().p.bg }), loc="src/sfdesk/tab_full_node.pion@stillfail") |> ignore
-  let back = fn() {
-    tab_window_back(app_src, f)
-    on_close()
-  }
+  let back = fn() { if tab_window_back(app_src, f) { on_close() } }
   // (sent here from the whole window's viewer, in no panel: given back to it, sfbase's viewer_window_back)
   let viewing = signals::untracked(fn() { sfbase::window_here_tab_viewing(ui::reactive_window_id(), f) })
-  let back_to_main = fn() {
-    sfbase::viewer_window_back(f)
-    on_close()
-  }
+  let back_to_main = fn() { if sfbase::viewer_window_back(f) { on_close() } }
   let tips_at : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() { tips_at.v })
   let width = fn() { n.window_w() }

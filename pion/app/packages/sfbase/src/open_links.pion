@@ -280,9 +280,20 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
       flush_keep()
       return true
     }
-    let open_new = prefs.value is Some(_) && settings::pref_from(prefs.value, "noticeWindow") == "on"
+    // (as the settings say; or while the window it would open in asks something (asks_here): a notice is tapped once, so
+    // its chat goes in a window of its own then, what is being written or drawn there left)
+    let home = workspace_home(t.workspace).unwrap_or(current_shell())
+    let asks = window_asks(home)
+    let open_new = asks || (prefs.value is Some(_) && settings::pref_from(prefs.value, "noticeWindow") == "on")
     if open_new && workspace_explicit_owner_of(t.workspace) is Some(_) {
       if chat_window_front_at(r, at) { flush_keep(); return true }
+      // (the chat in view there already, under what it asks: at that message, never taken from it)
+      if asks && chat_on_top_of(home, r) {
+        shell_window_front(home)
+        match at { Some(seq) => go_to(r, seq, keep_place=false, ask=true); Option::None => () }
+        flush_keep()
+        return true
+      }
       // It goes in the window the last notice's chat is in, where that one is free (chat_window_open).
       // A tap or its reply can arrive in a chat's runtime. Only its full shell can open another window. Tapped outside
       // the app, the system may bring the app forward first: the window goes to the display under the pointer.
@@ -336,12 +347,16 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   let current = link_workspace.v
   // A registered chat can still fail to come forward. In that case, continue in its workspace.
   if target_chat(t) is Some(r) && chat_window_front_at(r, at) { return true }
-  if ws != "" && t.opens != "history" && t.opens != "invite" &&
-  in_workspace_window(ws, fn() {
-    let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false) |> ignore }) }
-    if claimed { ui::as_window(current_shell(), route) } else { route() }
-  }) {
-    return true
+  if ws != "" && t.opens != "history" && t.opens != "invite" {
+    if in_workspace_window(ws, fn() {
+      let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false) |> ignore }) }
+      if claimed { ui::as_window(current_shell(), route) } else { route() }
+    }) {
+      return true
+    }
+    // (pressed in a page's own window, it opens in this shell's: what that one asks is answered first, nothing of it put
+    // down nor left before. A login of the workspace in view is asked in the window it is pressed in)
+    if (t.opens != "login" || ws != current) && window_asks_first(current_shell()) { return true }
   }
   // No window took the tap. Restore the first window if the host left that to us.
   if claimed { first_window_back() }
@@ -719,7 +734,8 @@ fn open_workspace_security_here(src : Source, ws : String, outside : Bool) -> Bo
 
 ///|
 /// Opens workspace `ws`'s Settings › Security page: activates another window already showing `ws`,
-/// otherwise switches this window to `ws`, clears overlays, and opens Security over Home.
+/// otherwise switches this window to `ws`, clears overlays, and opens Security over Home (what the window it opens in
+/// asks of a press in another answered before: window_asks_first).
 pub fn open_workspace_security(src : Source, ws : String, outside? : Bool) -> Bool {
   if ws == "" {
     return false
@@ -729,7 +745,7 @@ pub fn open_workspace_security(src : Source, ws : String, outside? : Bool) -> Bo
   let run = fn() {
     history_act(fn() { opened.v = open_workspace_security_here(src, ws, outside) })
   }
-  if in_workspace_window(ws, run) {
+  if in_workspace_window(ws, run) || window_asks_first(current_shell()) {
     return true
   }
   run()

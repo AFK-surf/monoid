@@ -71,6 +71,8 @@ pub fn web_page_beside(src : sfbase::Source, r : sfbase::ChatRef, url : String, 
     Some(wid) => if ui::window_front_here(wid) { return true }
     Option::None => ()
   }
+  // (asked in another window: what the app's window asks is answered before it is made, or it would be in no tab)
+  if sfbase::window_asks_first(sfbase::current_shell()) { return true }
   let key = sfbase::web_url_key(url)
   for t in side_now(src, r).0 {
     match web_tab(t) {
@@ -436,8 +438,10 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
         }
         Option::None => ()
       }
-      // 移到侧边: the one in front back beside its chat, in front there; the window closed with its last
+      // 移到侧边: the one in front back beside its chat, in front there (what the app's window it goes to asks answered
+      // before); the window closed with its last
       let beside = fn() {
+        if sfbase::window_home_asks_first(wid) { return }
         drop(tab)
         side_change(app_src, r, "open", Some(tab))
         if w.tabs.untracked().is_empty() || !w.tabs.untracked().contains(w.front.untracked()) { sfbase::window_home_front(wid) }

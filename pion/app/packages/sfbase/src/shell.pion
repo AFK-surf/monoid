@@ -9,9 +9,9 @@ import "view"
 pub struct Shell {
   pub home : () -> Unit
   pub close_overlays : () -> Unit
-  /// The search over the pages (⌘K's, laid out Small the one over a chat) closed, and nothing else that is over them;
-  /// told `true`, the one in the lists' own page too.
-  pub search_put_by : (Bool) -> Unit
+  /// The window's search closed (⌘K's, laid out Small the one over a chat and the lists' own), and nothing else that is
+  /// over its pages.
+  pub search_put_by : () -> Unit
   /// One of the app's own actions (menu_own) done here, asked from another window (own_action_in): asked before the
   /// pages have said theirs (the window's first frame), done as they do (own_asked).
   pub own : (String) -> Unit
@@ -55,7 +55,7 @@ pub fn bare_shell() -> Shell {
   Shell::{
     home: nav_home,
     close_overlays: fn() { app.menu = false },
-    search_put_by: fn(_) { },
+    search_put_by: fn() { },
     own: fn(action) { own_asked.v = action },
     open_invite: fn(_) { },
     open_login: fn(_, _) { },

@@ -1691,13 +1691,17 @@ fn viewer_from_tab(f : TabFull, to : Int) -> Bool {
 ///|
 /// Chat tab `f` in the window of its own this is, from the whole window's viewer, back there (移回主窗口): the window gives
 /// it back first (nothing let go of as it closes), the caller closing it after; the app's window it goes back to
-/// (window_home) to the front, one still opening showing it as it comes.
-pub fn viewer_window_back(f : TabFull) -> Unit {
+/// (window_home) to the front, one still opening showing it as it comes. Whether it was: what that one asks is answered
+/// before (window_asks_first), this window staying as it is.
+pub fn viewer_window_back(f : TabFull) -> Bool {
   let wid = ui::current_window_id()
   let to = window_home(wid)
+  if window_asks_first(to) { return false }
   // (by the account the window was opened under, whichever is current now)
   tab_windows_viewing.remove(window_here_tab_key(wid, f))
   window_gives_back(wid)
-  workspace_window_waits(to, fn() { viewer_from_tab(f, to) |> ignore })
+  // (before it is there: that window's own, over its pages, put down first)
   shell_window_opens(to)
+  workspace_window_waits(to, fn() { viewer_from_tab(f, to) |> ignore })
+  true
 }

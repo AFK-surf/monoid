@@ -1686,12 +1686,12 @@ fn open_page_here_inner(p : Page, note_full : Bool) -> Unit {
     .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page_inner(p, note_full) }) => return
     _ => ()
   }
+  guard first_window_front() else { return }
   if note_full {
     full_page_noted(p)
   } else {
     full_page.v = Option::None
   }
-  first_window_front()
   history_act(fn() { (shell.v.open)(p) })
 }
 
@@ -1712,11 +1712,15 @@ pub fn open_page_here(p : Page) -> Unit {
 ///|
 /// Asked from a window of this run beside the first (a chat's window of its own: a link, a popover's way to a page),
 /// what it opens is the first window's (or the workspace's own window it was opened from, window_shell.pion): that
-/// window to the front for it, never a page changed behind it, or under its search, unseen (shell_window_opens).
-pub fn first_window_front() -> Unit {
+/// window to the front for it, never a page changed behind it, or under what is over its pages, unseen
+/// (shell_window_opens). Whether it is opened there: what that window asks is answered before (window_asks_first).
+pub fn first_window_front() -> Bool {
   // (the window that is the app whole for this shell: the first, or a workspace's own; never another that is)
   let sid = current_shell()
-  if ui::current_window_id() != sid { shell_window_opens(sid) }
+  guard ui::current_window_id() != sid else { return true }
+  if window_asks_first(sid) { return false }
+  shell_window_opens(sid)
+  true
 }
 
 ///|
@@ -1761,7 +1765,7 @@ pub fn open_page_over(p : Page) -> Unit {
     .Chat(r) if in_workspace_window(settings::workspace_of(r.station), fn() { open_page_over(p) }) => return
     _ => ()
   }
-  first_window_front()
+  guard first_window_front() else { return }
   history_act(fn() { (shell.v.open_over)(p) })
 }
 

@@ -483,7 +483,7 @@ pub fn side_tab_open(src : sfbase::Source, r : sfbase::ChatRef, tab : String) ->
     return
   }
   // (asked from a chat's window of its own: the panel is the first window's, that window to the front)
-  sfbase::first_window_front()
+  guard sfbase::first_window_front() else { return }
   let open = fn() { side_change(src, r, "open", Some(tab)) }
   if side_history_tab(tab) {
     history_side_open(src, r, tab, open)

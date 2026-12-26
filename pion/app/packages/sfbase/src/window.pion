@@ -1059,17 +1059,11 @@ pub fn window_take_back(p : Page) -> Bool {
 ///|
 /// Page `p` taken back from its window of its own (移回主窗口, 收入远程标签栏), that window closed: on top of the stack
 /// (window_page_on_top) of the app's window it goes back to (window_home), come to the front.
-/// Whether it was: not while its window, asked from another, asks something (window_asks_first), nor one that has the
-/// other go on to its workspace's 远程 (Shell's `tab`) while that asks something of another (shell_asks_first).
+/// Whether it was: not while either asks something of a press in another window (window_asks_first).
 pub fn window_take_in(p : Page) -> Bool {
   guard signals::untracked(fn() { window_showing(p) }) is Some(wid) && !window_asks_first(wid) else { return false }
-  let ws = signals::untracked(fn() { window_workspace(wid) })
   let to = window_home(wid)
-  if remote_space_kind(p) && signals::untracked(remote_workspace_on_now) {
-    let tabbed = signals::ref_new(false)
-    in_shell(to, fn() { tabbed.v = !shell.v.stacked })
-    if tabbed.v && shell_asks_first(to, ws=ws) { return false }
-  }
+  if window_asks_first(to) { return false }
   guard window_hand_back(p) else { return false }
   shell_window_opens(to)
   workspace_window_waits(to, fn() { ui::as_window(to, fn() { window_page_on_top(p) }) })

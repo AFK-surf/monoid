@@ -373,7 +373,7 @@ test "open_security pushes Security in same workspace, switches workspace when a
       w => w
     }
   })
-  if closed_shells != [1] || other_menu {
+  if closed_shells.is_empty() || collections::arr_any(closed_shells, fn(sid) { sid != 1 }) || other_menu {
     panic("cross-workspace open_security on existing Security page must close target window overlays")
   }
   if other_top != Some(Page::Setting(settings::Route::Security)) || other_depth != 2 || other_ws != "ws2" {

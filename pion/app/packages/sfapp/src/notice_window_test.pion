@@ -1581,8 +1581,8 @@ test "desktop notice window going on to another chat gives the one before it bac
   }
 }
 
-test "desktop notice window holding a draft, an answer not sent or a name half written is left alone; the next notice opens one more, which the ones after share" {
-  for kind in ["draft", "answer", "name"] {
+test "desktop notice window holding a draft, an answer not sent, a name half written or a picture being marked is left alone; the next notice opens one more, which the ones after share" {
+  for kind in ["draft", "answer", "name", "marks"] {
     let calls : Array[Made] = []
     let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
     let t = wide_tester(calls, mode=if kind == "answer" { "chat-ask-text" } else { "chat" }, w=1440.0, h=900.0, before=fn(s) { made.v = Some(s); enable_notice_window(s) }, windows_beside=true)
@@ -1590,15 +1590,16 @@ test "desktop notice window holding a draft, an answer not sent or a name half w
     tap_chat_notice(t, "/o/ws1/st1/s-c1\n99")
     t.run_for(ui::move_most_ms)
     let first = check_chat_spec(t, "chat-notice", 560.0, 640.0)
+    if kind == "marks" { mark_in(t, first, name="compare.png") }
     t.in_window(first, fn() {
       if kind == "name" {
         open_rename(collections::opt_unwrap(made.v), cw_chat, None, "", from=.Unanchored)
-      } else {
+      } else if kind != "marks" {
         t.tap_text(if kind == "answer" { "比如：对话页更顺滑了" } else { "发消息" })
       }
     })
     t.run_for(ui::move_most_ms)
-    t.in_window(first, fn() { t.type_text("还没写完") })
+    if kind != "marks" { t.in_window(first, fn() { t.type_text("还没写完") }) }
     t.run_for(ui::move_most_ms)
     tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
     t.run_for(ui::move_most_ms)
@@ -1612,6 +1613,39 @@ test "desktop notice window holding a draft, an answer not sent or a name half w
       t.set_window_state(first, true, true)
       t.run_for(ui::move_most_ms)
       t.in_window(first, fn() { if !sf::presenting_modal() || collections::opt_map(t.focused(), fn(s) { s.value }) != Some("还没写完") { panic("the name asked for \{sf::presenting_modal()}, what was written of it gone") } })
+    }
+    if kind == "marks" && !marked_in(t, first) { panic("what was drawn gone") }
+  }
+}
+
+test "desktop notice window: a notice tapped while the window its chat would open in asks something (a dialog, a picture being marked) opens the chat in a window of its own, whatever the settings say, what is asked left; the chat in view there already stays, that window alone to the front, at the notice's message" {
+  for what in what_asks() {
+    for own in [false, true] {
+      for shown in [false, true] {
+        let session = if shown { "s-c1" } else { "s-c2" }
+        let at = "\{what.0}, the workspace in a window of its own \{own}, the notice of \{session}"
+        let d = menu_desk()
+        let home = if own { d.workspace_window("ws1") } else { 0 }
+        let windows = d.beside()
+        let top = fn() { d.there(home, fn() { sfbase::app.nav.top() is .Chat(r) && r.session == "s-c1" }) }
+        if !top() { panic("\{at}: the chat s-c1 not on top there") }
+        d.front(home)
+        (what.1)(d, home)
+        d.fronted.clear()
+        let gone = sfbase::chat_generation("ws1/st1\u{1}\{session}")
+        tap_chat_notice(d.t, "/o/ws1/st1/\{session}\n2")
+        d.t.run_for(ui::move_most_ms)
+        let made = collections::arr_filter(d.beside(), fn(w) { !windows.contains(w) })
+        let in_window = sfbase::chat_window_of("ws1/st1", session)
+        if shown {
+          if !made.is_empty() || in_window is Some(_) || d.fronted != [home] { panic("\{at}: \{made.length()} windows more, to the front \{d.came()}") }
+          if sfbase::chat_generation("ws1/st1\u{1}\{session}") == gone { panic("\{at}: its message not gone to") }
+        } else if made.length() != 1 || in_window != Some(made[0]) || d.fronted.contains(home) || !cw_finds(d.t, made[0], "好的，我来处理。") {
+          panic("\{at}: \{made.length()} windows more, to the front \{d.came()}")
+        }
+        d.front(home)
+        if !(what.2)(d, home) || !top() { panic("\{at}: asked there still \{(what.2)(d, home)}, the chat on top as it was \{top()}") }
+      }
     }
   }
 }

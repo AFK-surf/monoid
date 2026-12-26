@@ -101,7 +101,7 @@ impl Eq for FindLine {
 /// as last shown (what Enter opens) and those of them to choose; how many times ↑ ↓ chose a line (the one chosen
 /// brought into view then) and the list was sent back to its top (into one kind or out of it). Each a signal: what
 /// shows it follows it. `idle_order`: the latest chats' keys in the order this opening first showed them (idle_steady).
-/// `looks_in`: the workspace it looks in still, once a chat it found of another was opened (finder_workspace).
+/// `looks_in`: the workspace it was opened in, which it looks in till it closes (finder_workspace).
 #derive(Eq)
 struct SearchFilterKey {
   query : String
@@ -354,26 +354,37 @@ pub fn finder_cleared() -> Unit {
 }
 
 ///|
-/// The workspace the search looks in: `now`, the one in view; or the one it was opened in, where a chat it found of
-/// another put that one in view (finder_goes): come back to, it still says what it found, never looks for the same words
-/// in the other.
+/// The workspace the search looks in: the one in view as it was opened (`now` till that is noted), whatever is in view
+/// since (a chat it found of another opened, that one left): what is typed in it is asked of no other's machines. None
+/// while its own is not among the person's.
 fn finder_workspace(src : sfbase::Source, now : Option[sfbase::Workspace]) -> Option[sfbase::Workspace] {
   finder.v.open_gen.get() |> ignore
-  match finder.v.looks_in {
-    Some(of) if sfbase::workspace_is_member(src, of.id) => Some(of)
-    _ => now
+  match (finder.v.looks_in, now) {
+    (Some(of), Some(w)) if w.id == of.id => now
+    (Some(of), _) => if sfbase::workspace_is_member(src, of.id) { Some(of) } else { Option::None }
+    (Option::None, _) => now
   }
 }
 
 ///|
-/// What the search found about to be opened, of workspace `other` where it says one: that one to be put in view, the
-/// search kept to its own (finder_workspace); else of the search's own, put in view again first where it is no more.
-fn finder_goes(src : sfbase::Source, other? : String) -> Unit {
+/// Whether the workspace the search was opened in is the person's no more, every account's read whole: not one whose
+/// read failed for now.
+fn finder_left(src : sfbase::Source) -> Bool {
+  finder.v.open_gen.get() |> ignore
+  let all = sfbase::workspaces_settled(src.topic("workspaces", collections::ordered_map_new()).get().value)
+  match (finder.v.looks_in, all) {
+    (Some(of), Some(all)) => !collections::arr_any(all, fn(w) { w.id == of.id })
+    _ => false
+  }
+}
+
+///|
+/// What the search found in its own workspace about to be opened: that one put in view again first where it is no more (a
+/// chat of another it found was opened).
+fn finder_goes(src : sfbase::Source) -> Unit {
   let in_view = signals::untracked(fn() { sfbase::workspace_in_view(src).0 })
   let own = signals::untracked(fn() { finder_workspace(src, in_view) })
-  if other.unwrap_or("") != "" {
-    finder.v.looks_in = own
-  } else if own is Some(of) && collections::opt_map(in_view, fn(w) { w.id }) != Some(of.id) {
+  if own is Some(of) && collections::opt_map(in_view, fn(w) { w.id }) != Some(of.id) {
     sfbase::pick_workspace(src, of.id, found=true)
   }
 }
@@ -743,7 +754,7 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
       // (one of another workspace: its workspace put in view first, by the source the search was asked of)
       match finder_src.v {
         Some(src) => {
-          finder_goes(src, other=ch.outside_workspace)
+          if ch.outside_workspace == "" { finder_goes(src) }
           sfbase::open_found_chat(src, ch)
         }
         Option::None => sfbase::open_page(sfbase::Page::Chat(sfbase::chat_ref_of(ch.item)))
@@ -1025,9 +1036,9 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
 }
 
 ///|
-/// The search's list (finder_list's, made once) in node `v`, for the workspace in view (`workspace()`) or the one the
-/// search was opened in where what it found put another in view (finder_workspace): what the words
-/// in the field find and what of `offered()` can be done by them; with nothing typed the latest chats where
+/// The search's list (finder_list's, made once) in node `v`, for the workspace in view (`workspace()`) as it was opened
+/// (finder_workspace), closed with that one left: what the words in the field find and what of `offered()` can be done
+/// by them; with nothing typed the latest chats where
 /// `idle_chats`. `most()`: as tall as its lines up to so much (⌘K's panel), else the room it is given. A line chosen by
 /// ↑ / ↓ (finder_combobox_node, on what holds its field) or by the pointer over it where the screen has keys, shown so,
 /// opened by Enter or a press (what the frame does as one opens the combobox's `close`: ⌘K closes; the phone's page
@@ -1044,6 +1055,10 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
 
   let in_view = workspace
   let workspace = fn() { finder_workspace(src, in_view()) }
+  v.reacts(fn() { (finder.v.open_gen.get(), in_view()) }, fn(at) {
+    if finder.v.looks_in is Option::None { finder.v.looks_in = at.1 }
+  })
+  v.reacts(fn() { finder_left(src) }, fn(left) { if left { (sfbase::shell.v.search_put_by)() } })
   let theme = fn() { sf::theme().chat_list }
   // (the words as the field has them, as they are typed: the first line chosen again as they change)
   v.reacts(fn() { finder.v.field.text() }, fn(words) { finder_typed(words) })

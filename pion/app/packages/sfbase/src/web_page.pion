@@ -1184,6 +1184,8 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int, from? : WebPage
   // held already; of the chat that one was tapped in)
   match from {
     Some(f) => {
+      // (what the app's window it goes to asks is answered before it is made, or it would be in no window's stack)
+      if window_asks_first(current_shell()) { return true }
       let at = web_page_new_at(url, owner, epoch=epoch)
       guard web_session(at) is Some(_) else { return false }
       match web_chats.get(f.id) {
@@ -1209,6 +1211,8 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int, from? : WebPage
     }
     Option::None => ()
   }
+  // (what the app's window it goes to asks answered before, as above)
+  if window_asks_first(current_shell()) { return true }
   let at = match web_page_held_at(url, owner=owner) {
     Some(a) => a
     Option::None => web_page_new_at(url, owner, epoch=epoch)

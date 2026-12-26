@@ -66,6 +66,8 @@ struct MenuDesk {
   searches_left : Array[String]
   /// Fields the chats' views say in their own place, each by its chat's session, and how many times they changed.
   over : signals::Signal[(Int, Array[(String, String, codec::Json)])]
+  /// A workspace the account is said to be in no more, and whether its workspaces only failed to be read.
+  without : signals::Signal[Option[(String, Bool)]]
 }
 
 ///|
@@ -77,6 +79,7 @@ fn menu_desk(mode? : String, w? : Double) -> MenuDesk {
   let searched : Array[String] = []
   let searches_left : Array[String] = []
   let over : signals::Signal[(Int, Array[(String, String, codec::Json)])] = signals::signal_ref((0, []))
+  let without : signals::Signal[Option[(String, Bool)]] = signals::signal(None)
   let base = sffixture::fixture(mode)
   let src : sfbase::Source = sfbase::shell_answers(sfbase::Source::{
     ..base,
@@ -89,6 +92,7 @@ fn menu_desk(mode? : String, w? : Double) -> MenuDesk {
         if !searched.contains(said) { searched.push(said) }
       }
       let kept = (base.topic_read)(name, params)
+      if name == "workspaces" { return match without.get() { Some(w) => workspaces_without(kept, w.0, w.1); None => kept } }
       let (n, fields) = over.get()
       guard name == "chat" && n > 0 && kept.value is Some(.Object(m)) else { return kept }
       let session = settings::text(Some(codec::Json::Object(params)), "session")
@@ -112,11 +116,31 @@ fn menu_desk(mode? : String, w? : Double) -> MenuDesk {
   t.set_window_opens(true)
   t.set_windows_in_process(true)
   t.set_window_beside_size(1, 960.0, 780.0)
-  let fronted : Array[Int] = []
+  MenuDesk::{ t: t, src: src, calls: calls, bar: menu_heard(t), fronted: windows_come(), searched: searched, searches_left: searches_left, over: over, without: without }
+}
+
+///|
+/// The windows brought to the front from now on, in turn, the first (0) too, which Tester::window_ids_fronted leaves out.
+fn windows_come() -> Array[Int] {
   let h = hostapi::host()
   let front = h.window_front_id
-  h.window_front_id = fn(wid) { fronted.push(wid); front(wid) }
-  MenuDesk::{ t: t, src: src, calls: calls, bar: menu_heard(t), fronted: fronted, searched: searched, searches_left: searches_left, over: over }
+  let come : Array[Int] = []
+  h.window_front_id = fn(wid) { come.push(wid); front(wid) }
+  come
+}
+
+///|
+/// `said` (`workspaces`) with workspace `ws` in no account's, each read whole, or `failed` to be read for now.
+fn workspaces_without(said : sfbase::Topic, ws : String, failed : Bool) -> sfbase::Topic {
+  guard said.value is Some(.Array(accounts)) else { return said }
+  let left = collections::arr_map(accounts, fn(a) {
+    guard a is .Object(m) else { return a }
+    let o = m.copy()
+    o.set("workspaces", codec::Json::Array(collections::arr_filter(settings::items(Some(a), "workspaces"), fn(w) { settings::text(Some(w), "id") != ws })))
+    if failed { o.set("error", codec::Json::String("offline")) }
+    codec::Json::Object(o)
+  })
+  sfbase::Topic::{ ..said, value: Some(codec::Json::Array(left)), version: said.version + (if failed { 1000 } else { 2000 }) }
 }
 
 ///|
@@ -635,18 +659,22 @@ test "every workspace in a window of its own: 设置, a new chat, ⌘K and the s
 test "a chat's own window in front: 设置, a new chat, ⌘K and the shortcuts, by their keys and from the menu bar, open in the app's window, brought to the front" {
   for by_key in [false, true] {
     for a in menu_own_opens() {
-      // what stands open there before: nothing; ⌘K's search, put by for it; a dialog, which stays, to be answered first
-      for before in ["nothing", "⌘K", "a dialog"] {
+      // what stands open there before: nothing; ⌘K's search, put by for it; what is answered first, and stays: a dialog,
+      // a picture being marked
+      for before in ["nothing", "⌘K", "a dialog", "a picture being marked"] {
         let at = "\{a.0}, by its key \{by_key}, \{before} open there"
+        let asks = before == "a dialog" || before == "a picture being marked"
         let d = menu_desk()
         if before == "⌘K" { menu_choose(d.t, "chat.switch", 0) }
         if before == "a dialog" { sf::confirm("一", "二", "三", fn() { }) }
+        if before == "a picture being marked" { mark_in(d.t, 0) }
         let wid = d.window(sfbase::chat_ref("ws1/st1", "s-c2"))
         d.chosen(a.0, wid, by=if by_key { Some(a.1) } else { None })
         if d.fronted != [0] { panic("\{at}: \{d.fronted.length()} brought to the front") }
-        if (a.2)() != (before != "a dialog") { panic("\{at}: opened there \{(a.2)()}") }
-        if sfdesk::switcher_open() != (a.0 == "chat.switch" && before != "a dialog") { panic("\{at}: ⌘K open \{sfdesk::switcher_open()}") }
-        if sf::presenting() != (before == "a dialog" || a.0 == "shortcuts") { panic("\{at}: a dialog over it \{sf::presenting()}") }
+        if (a.2)() == asks { panic("\{at}: opened there \{(a.2)()}") }
+        if sfdesk::switcher_open() != (a.0 == "chat.switch" && !asks) { panic("\{at}: ⌘K open \{sfdesk::switcher_open()}") }
+        if sf::presenting() != (before == "a dialog" || (a.0 == "shortcuts" && !asks)) { panic("\{at}: a dialog over it \{sf::presenting()}") }
+        if before == "a picture being marked" && !marked_in(d.t, 0) { panic("\{at}: what was drawn gone") }
         // (the keys in the search's field, as it opens)
         if sfdesk::switcher_open() {
           d.t.in_window(0, fn() { d.t.type_text("登录") })
