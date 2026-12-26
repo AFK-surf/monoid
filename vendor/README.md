@@ -105,6 +105,10 @@ the same.
   - src/stillfail.rs: what the socket and lookups went through (failed reads, their kind and errno, the backoff, binding
     anew, reads back; each lookup of an endpoint asked, first answered, done), lines per DHT kept for the app's
     performance record while it is on (client/shell's `dht.said`), bounded and rate-limited. Ours alone.
+  - Left as upstream has it: `core.rs` keeps the new public address before it compares it with the old one, so the node
+    never pings itself, stays `firewalled` and never turns to server mode. Before this is fixed (here or by a newer
+    version), change the privacy policy (web/public/privacy.html and its English page): machines that can be reached
+    from the internet would then answer strangers' lookups, which it does not say.
 
 - **netwatch 0.19.3** (Cargo.toml, src/interfaces/windows.rs, src/interfaces/netdev_impl.rs): on Windows, the
   default-route interface and the home router come from the routing table (`GetBestRoute2`, a local lookup that sends
