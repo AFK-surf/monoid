@@ -328,15 +328,20 @@ fn rate_cap_kind_of(detail : String) -> String {
   if detail == RATE_CAP_DETAIL { "rate_cap" } else if detail == RATE_CAP_UNAVAILABLE_DETAIL { "rate_unavailable" } else { "" }
 }
 
+// Whether the pause of `r` (its `notice`) told of a turn the cap cut short: what waits in its chat now came after it, and
+// was told nothing.
+fn rate_cap_cut_short(r : Map[String, base_codec::Json]) -> Bool {
+  match base_codec::json_parse(text_column(r, "notice")) {
+    Ok(j) => station_ops::notice_key(j) == Some("station.notice.accountRateCapStopped")
+    Err(_) => false
+  }
+}
+
 // The pause `key` was told of on `profile` before a restart, its last turn still: taken up again with no second notice,
-// as `CapQueue::enqueue_and_notice` does at the cap of sessions. Never the notice of a turn the cap cut short: what
-// waits now came after it, and was told nothing.
+// as `CapQueue::enqueue_and_notice` does at the cap of sessions. Never the notice of a turn the cap cut short.
 fn rate_cap_told(db : sql_db::Db, key : String, profile : String) -> Option[CapPausedInfo] {
   match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
-    Ok(Some(r)) if text_column(r, "outcome") == "failed" && is_rate_cap_detail(text_column(r, "detail")) && text_column(r, "profile") == profile => {
-      let code = match base_codec::json_parse(text_column(r, "notice")) { Ok(j) => station_ops::notice_key(j); _ => None }
-      if code == Some("station.notice.accountRateCapStopped") { None } else { Some(cap_restored_pause(db, key, profile, r)) }
-    }
+    Ok(Some(r)) if text_column(r, "outcome") == "failed" && is_rate_cap_detail(text_column(r, "detail")) && text_column(r, "profile") == profile && !rate_cap_cut_short(r) => Some(cap_restored_pause(db, key, profile, r))
     _ => None
   }
 }

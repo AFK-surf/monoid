@@ -47,6 +47,33 @@ fn hcr_told(db : sql_db::Db) -> String {
 
 fn hcr_kind(owner : TurnOwner) -> String { owner.failover.cap_queue.rate_cap_kind("chat").unwrap_or("") }
 
+// `chat`'s turn over, waiting 30 seconds before it goes on.
+fn hcr_waits(db : sql_db::Db, key : String, thread : Int) -> Unit {
+  sched_must(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,thread,profile) VALUES('wait','" + key + "','message',10,20,'completed','waiting',30," + thread.to_string() + ",'p1')").is_ok(), "the wait")
+}
+
+// A person's `text` said to `chat` and not given to it yet.
+fn hcr_says(db : sql_db::Db, text : String) -> Unit {
+  sched_must(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,9,'message','9.1','person','lin@example.com','" + text + "',30); INSERT INTO deliveries(thread,n,session) VALUES(1,9,'chat')").is_ok(), "said: " + text)
+}
+
+// Another chat of the account, `b` (thread 2), its context there too: over, waiting before it goes on.
+fn hcr_beside(db : sql_db::Db, dir : String) -> Unit {
+  rpf_insert_session(db, dir, "b", 2L, "p1", 0)
+  sched_must(db.exec("UPDATE sessions SET model='claude-opus-4-1', runtime_session_id='rt-b' WHERE key='b'").is_ok(), "its context")
+  hcr_waits(db, "b", 2)
+}
+
+// Who goes first of those with something to be given or gone on with, and which of the two.
+fn hcr_line(db : sql_db::Db, owner : TurnOwner) -> String {
+  let batches = match pending_batches(db, owner.notices) { Ok(bs) => bs; Err(_) => panic("what waits to be given") }
+  let out : Array[String] = []
+  for work in cap_order_batches(db, owner, batches) {
+    match work { AutoWork(k, _) => out.push(k + " goes on"); InputWork(b) => out.push(text_column(b.session, "key") + " is given") }
+  }
+  out.join(", ")
+}
+
 // `f` with a launcher answering every start, and what it started.
 fn hcr_run(w : World, f : (Scope, Channel[ActorRunnerRequest], Channel[String]) -> Unit) -> Unit {
   let launches : Channel[ActorRunnerRequest] = Channel::new(8)
@@ -61,7 +88,7 @@ fn hcr_run(w : World, f : (Scope, Channel[ActorRunnerRequest], Channel[String]) 
 test "hourly cap restart: a wait put off there stands over a restart, told once and gone on with once" (w : World) {
   station_sys::set_world(w)
   let (dir, engine, db) = hcr_station("wait")
-  sched_must(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,thread,profile) VALUES('wait','chat','message',10,20,'completed','waiting',30,1,'p1')").is_ok(), "the wait")
+  hcr_waits(db, "chat", 1)
   let clock = ActorClock::new(HCR_NOW, 100L)
   hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
     let before = hcr_process(dir, clock, launches)
@@ -107,6 +134,7 @@ test "hourly cap restart: a turn a restart cut off, put off before its calls wer
     let went = bpr_launched(launched)
     sched_must(went.length() == 1 && went[0].contains(station_drivers::RESUME_AFTER_RESTART), "goes on: " + went.join("|"))
     sched_must(after.active.contains("chat") && after.failover.cap_queue.len() == 0 && hcr_told(db) == "Unavailable", "told once: " + hcr_told(db))
+    sched_must(!crash_resumable(db, "chat"), "a crash as it goes on is left for a person, though it waited here between the two")
   })
   engine.close()
 }
@@ -122,12 +150,16 @@ test "hourly cap restart: a turn the cap cut short is not gone on with, and what
     sched_must(hcr_told(db) == "Stopped", "told that it stopped: " + hcr_told(db))
 
     clock.advance(1000L)
+    let idle = hcr_process(dir, clock, launches)
+    restore_waiting_timers(db, idle, Map::new(), clock.now_wall(), clock.now_mono())
+    sched_must(idle.failover.cap_queue.len() == 0 && idle.waiting.length() == 0, "nothing of it goes on by itself")
+
+    hcr_says(db, "go on, please")
     let after = hcr_process(dir, clock, launches)
     restore_waiting_timers(db, after, Map::new(), clock.now_wall(), clock.now_mono())
-    sched_must(after.failover.cap_queue.len() == 0 && after.waiting.length() == 0, "nothing of it goes on by itself")
+    sched_must(after.failover.cap_queue.len() == 0, "what is said after it was told of no wait")
     let _ = after.failover.hourly_calls.enable_and_request(clock.now_wall())
     hcr_counted(w, s, engine, db, after, clock, 10)
-    sched_must(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,9,'message','9.1','person','lin@example.com','go on, please',30); INSERT INTO deliveries(thread,n,session) VALUES(1,9,'chat')").is_ok(), "said after it")
     sched_must(deliver_pending(w, s, engine, db, after).is_ok(), "given")
     sched_must(hcr_kind(after) == "rate_cap" && hcr_told(db) == "Stopped,Paused", "told that it waits: " + hcr_told(db))
 
@@ -142,6 +174,94 @@ test "hourly cap restart: a turn the cap cut short is not gone on with, and what
     let went = bpr_launched(launched)
     sched_must(went.length() == 1 && went[0].contains("go on, please") && hcr_told(db) == "Stopped,Paused", "gone on with once: " + went.join("|"))
   })
+  engine.close()
+}
+
+test "hourly cap restart: a chat whose account a person changed as it waited goes on on the new one, as with no restart" (w : World) {
+  station_sys::set_world(w)
+  for restarts in [false, true] {
+    let at = if restarts { "over a restart, " } else { "with no restart, " }
+    let (dir, engine, db) = hcr_station(if restarts { "changed" } else { "changed-live" })
+    sched_must(station_sys::mkdir_p(dir + "/homes/p3"), "its new home")
+    hcr_waits(db, "chat", 1)
+    let clock = ActorClock::new(HCR_NOW, 100L)
+    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+      let before = hcr_process(dir, clock, launches)
+      let _ = before.failover.hourly_calls.enable_and_request(clock.now_wall())
+      before.waiting.set("chat", WaitingTimer::{ due_mono_ms: 100L, seconds: 30L })
+      hcr_counted(w, s, engine, db, before, clock, 10)
+      sched_must(hcr_kind(before) == "rate_cap", at + "waits for the account it had")
+      sched_must(configure_settings(w, s, engine, db, before, "chat", pk_json("{\"profile\":\"p3\"}")).is_ok(), at + "its account changed")
+
+      clock.advance(1000L)
+      let after = if restarts { hcr_process(dir, clock, launches) } else { before }
+      if restarts {
+        restore_waiting_timers(db, after, Map::new(), clock.now_wall(), clock.now_mono())
+        let _ = after.failover.hourly_calls.enable_and_request(clock.now_wall())
+      }
+      // (the account it had stays at the cap: as the next count comes, the new one is under it)
+      hcr_counted(w, s, engine, db, after, clock, 11)
+      let went = bpr_launched(launched)
+      sched_must(went.length() == 1 && went[0].contains("(30 seconds)"), at + "gone on with once: " + went.join("|"))
+      let ran = text_column(ma_row(db, "SELECT profile FROM turns WHERE session_key='chat' AND ended_at IS NULL"), "profile")
+      sched_must(ran == "p3" && after.failover.cap_queue.len() == 0 && after.waiting.length() == 0, at + "on " + ran)
+      sched_must(hcr_told(db) == "Paused", at + "told no more of the account it had: " + hcr_told(db))
+    })
+    engine.close()
+  }
+}
+
+test "hourly cap restart: whoever waited at either cap keeps the place they had, and none is told again" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = hcr_station("line")
+  // (one session at a time on an account here)
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", hc_cfg(dir).replace("Sessions\":8", "Sessions\":1").to_bytes(), mode=384), "one at a time")
+  sched_must(db.exec("UPDATE sessions SET profile_pinned=1").is_ok(), "kept to its account")
+  hcr_beside(db, dir)
+  hcr_says(db, "go on, please")
+  let clock = ActorClock::new(HCR_NOW, 100L)
+  hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
+    let before = hcr_process(dir, clock, launches)
+    before.active.set("busy", nac_fake_running("p1", "busy", 3L))
+    let _ = before.failover.hourly_calls.enable_and_request(clock.now_wall())
+    hcr_counted(w, s, engine, db, before, clock, 9)
+    sched_must(deliver_pending(w, s, engine, db, before).is_ok(), "given")
+    before.waiting.set("b", WaitingTimer::{ due_mono_ms: 100L, seconds: 30L })
+    hcr_counted(w, s, engine, db, before, clock, 10)
+    let told = fn() -> String {
+      let out : Array[String] = []
+      for r in ma_rows(db, "SELECT session_key,detail FROM turns WHERE outcome='failed' ORDER BY started_at,rowid") { out.push(text_column(r, "session_key") + " " + text_column(r, "detail")) }
+      out.join(", ")
+    }
+    sched_must(told() == "chat other: session_cap, b other: rate_cap", "each at a cap of its own: " + told())
+
+    clock.advance(1000L)
+    let after = hcr_process(dir, clock, launches)
+    restore_waiting_timers(db, after, Map::new(), clock.now_wall(), clock.now_mono())
+    sched_must(hcr_line(db, after) == "chat is given, b goes on", "in the order they were told: " + hcr_line(db, after))
+    let _ = after.failover.hourly_calls.enable_and_request(clock.now_wall())
+    sched_must(deliver_pending(w, s, engine, db, after).is_ok(), "given before its calls are counted")
+    sched_must(bpr_launched(launched).length() == 0, "waits for them")
+    hcr_counted(w, s, engine, db, after, clock, 9)
+    sched_must(deliver_pending(w, s, engine, db, after).is_ok(), "given")
+    let went = bpr_launched(launched)
+    sched_must(went.length() == 1 && went[0].contains("go on, please"), "the first told goes first: " + went.join("|"))
+    sched_must(after.active.contains("chat") && !after.active.contains("b") && after.failover.cap_queue.is_queued("b"), "the other waits on")
+    sched_must(told() == "chat other: session_cap, b other: rate_cap", "none told again: " + told())
+  })
+  engine.close()
+}
+
+test "hourly cap restart: a chat with only a word of the station's to be given keeps its place" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = hcr_station("notice")
+  hcr_beside(db, dir)
+  sched_must(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,detail,thread,profile) VALUES('rcap:chat:40','chat','input',40,40,'failed','other: rate_cap',1,'p1'),('rcap:b:50','b','input',50,50,'failed','other: rate_cap',2,'p1')").is_ok(), "both told")
+  let notices : Map[String, Array[String]] = Map::new()
+  notices.set("chat", ["The job is done."])
+  let after = wt_test_owner(dir)
+  restore_handed(db, after, ClaimedHandover::{ ..ClaimedHandover::none(dir + "/run"), notices }, HCR_NOW, 100L)
+  sched_must(hcr_line(db, after) == "chat is given, b goes on", "in the order they were told: " + hcr_line(db, after))
   engine.close()
 }
 

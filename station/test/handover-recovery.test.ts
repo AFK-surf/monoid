@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { handoverFile, keptSendsFile, sessionKey } from "../src/sessions/hub.ts";
-import { CUT_OFF_AT, CUT_OFF_KEPT, CUT_OFF_LAST, CUT_OFF_LED, CUT_OFF_LET_BE } from "../src/store/store.ts";
+import { CRASH_RESUMABLE, CUT_OFF_AT, CUT_OFF_KEPT, CUT_OFF_LAST, CUT_OFF_LED, CUT_OFF_LET_BE } from "../src/store/store.ts";
 import { FakeDriver, Rig, message, settle, testClock } from "./hub-fakes.ts";
 
 test("handOver aborts an in-flight user-message open, drains before beforeFreeze, and the next station delivers it", async () => {
@@ -305,8 +305,10 @@ test("missing handover.json during launcher handover resumes cut-off turns inste
 });
 
 test("the store's cut-off statements are one text with the Pion station's", () => {
-  const pion = readFileSync(new URL("../../pion/station-host/host_sessions/src/cut_off_kept.pion", import.meta.url), "utf8");
-  for (const sql of [CUT_OFF_KEPT, CUT_OFF_AT, CUT_OFF_LAST, CUT_OFF_LED, CUT_OFF_LET_BE]) assert.ok(pion.includes(JSON.stringify(sql)), sql);
+  const pion = readFileSync(new URL("../../pion/station-host/host_sessions/src/cut_off_kept.pion", import.meta.url), "utf8")
+    // (what a pause at an account's cap is told by, said once there for every statement: hourly_calls.pion)
+    .replace('" + CAP_PAUSE_DETAILS + "', "('other: session_cap','other: rate_cap','other: rate_cap_unavailable')");
+  for (const sql of [CUT_OFF_KEPT, CUT_OFF_AT, CUT_OFF_LAST, CRASH_RESUMABLE, CUT_OFF_LED, CUT_OFF_LET_BE]) assert.ok(pion.includes(JSON.stringify(sql)), sql);
 });
 
 test("fifty chats a restart cut off: the overview says the first 20, GET /interrupted all 50 in the same order, each taken up or let be alone", async () => {

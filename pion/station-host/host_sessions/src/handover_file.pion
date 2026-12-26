@@ -911,9 +911,10 @@ fn restore_silent_retry_state(owner : TurnOwner, handed : ClaimedHandover) -> Un
 fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64, owed~ : Option[OwedEnds] = None) -> Unit {
   close_all_orphan_turns(db, owner)
   restore_silent_retry_state(owner, handed)
+  // (before the waits: a chat at its account's cap has its place there for what it was told too, `restore_cap_waits`)
+  take_up_notices(db, owner, handed.notices, now)
   restore_waiting_timers(db, owner, handed.waiting, now, now_mono, owed~)
   restore_mid_turn_waits(db, owner, handed.mid_waiting, now_mono)
-  take_up_notices(db, owner, handed.notices, now)
   overload_inputs_taken(db, owner)
   for k in handed.tools_restarts.keys() { owner.failover.tools.restarts.set(k, handed.tools_restarts[k]) }
   for k in handed.tools_retry_ms.keys() {

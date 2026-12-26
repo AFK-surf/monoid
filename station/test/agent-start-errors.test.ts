@@ -264,6 +264,22 @@ async function crashRestart(r: Rig) {
   return claude;
 }
 
+test("set to take up turns a crash cut off, one that waited at its account's cap before it went on from one cut off is left for a person too", async () => {
+  const { r, key } = await cutOff();
+  await crashRestart(r);
+  const resumed = r.store.listTurns(key).at(-1)!;
+  assert.equal(resumed.summary.endedAt, null, "its resume runs");
+  assert.equal(r.store.crashResumable(key), false, "taken up once");
+  for (const detail of ["other: session_cap", "other: rate_cap", "other: rate_cap_unavailable"]) {
+    // (what its wait there is kept as: a turn that never ran, told between the one cut off and its resume)
+    r.store.db.prepare("INSERT INTO turns (id, session_key, thread, kind, started_at, ended_at, outcome, detail) SELECT 'cap', session_key, thread, 'input', started_at + 1, started_at + 1, 'failed', ? FROM turns WHERE id = ?").run(detail, resumed.id);
+    r.store.db.prepare("UPDATE turns SET started_at = started_at + 2 WHERE id = ?").run(resumed.id);
+    assert.equal(r.store.crashResumable(key), false, `however it waited: ${detail}`);
+    r.store.db.prepare("DELETE FROM turns WHERE id = 'cap'").run();
+  }
+  await r.close();
+});
+
 test("set to take up turns a crash cut off, one that said all_done or asks a person is not taken up and keeps its state", async () => {
   for (const declare of [
     (r: Rig, key: string) => r.call(key, "chat_state", { kind: "all_done", done: "合进 main" }),
