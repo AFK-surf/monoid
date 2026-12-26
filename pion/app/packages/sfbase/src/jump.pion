@@ -42,9 +42,13 @@ fn navigate(chat : String, target : ChatDestination) -> Int {
   }
   let gen = chat_generation(chat) + 1
   go_tos_rev.set(chat, gen)
+  show_destination(chat, target)
+  gen
+}
+
+fn show_destination(chat : String, target : ChatDestination) -> Unit {
   go_tos.set(chat, target)
   go_tos_said.set(go_tos_said.untracked() + 1)
-  gen
 }
 
 /// Closing Find withdraws its selection. The core may still be loading its page.
@@ -79,20 +83,19 @@ pub fn take_latest(chat : String) -> Bool {
 /// Gone to for what it asks (`ask`: a notice's, a row of 待处理): while it still waits on its person, its card is what is
 /// brought before the eyes, never a long report's top with the card screens under it (go_to_asks).
 pub fn go_to(r : ChatRef, seq : Double, passage? : String, keep_place? : Bool, ask? : Bool, find? : Bool) -> Unit {
-  let passage = match passage { Some(v) => v, None => "" }
-  let keep_place = match keep_place { Some(v) => v, None => true }
-
   let k = r.station + "\u{1}" + r.session
-  if keep_place {
-    keep_place_of(k)
-  }
-  if ask.unwrap_or(false) { go_to_asks.set(k, seq) } else { go_to_asks.remove(k) }
+  prepare_message(k, seq, passage.unwrap_or(""), keep_place.unwrap_or(true), ask.unwrap_or(false))
+  navigate(k, if find.unwrap_or(false) { ChatDestination::Find(seq) } else { ChatDestination::Message(seq) }) |> ignore
+}
+
+fn prepare_message(k : String, seq : Double, passage : String, keep_place : Bool, ask : Bool) -> Unit {
+  if keep_place { keep_place_of(k) }
+  if ask { go_to_asks.set(k, seq) } else { go_to_asks.remove(k) }
   if utf16::trim(passage, chars=" \n\t") != "" {
     go_to_passages.set(k, passage)
   } else {
     go_to_passages.remove(k)
   }
-  navigate(k, if find.unwrap_or(false) { ChatDestination::Find(seq) } else { ChatDestination::Message(seq) }) |> ignore
 }
 
 ///|
@@ -133,8 +136,10 @@ pub fn go_to_quoted(src : Source, r : ChatRef, thread : Option[Double], shown : 
     guard finish() else { return }
     match v {
       codec::Json::Object(o) if collections::ordered_map_get_mapkey(o, "seq") is Some(codec::Json::Number(seq, _)) => {
-        go_to_around.set(r.station + "\u{1}" + r.session, seq)
-        go_to(r, seq, passage=passage)
+        // Resolve the original click. A search started since then still owns its turn.
+        go_to_around.set(chat, seq)
+        prepare_message(chat, seq, passage, true, false)
+        show_destination(chat, ChatDestination::Message(seq))
       }
       _ => gone()
     }

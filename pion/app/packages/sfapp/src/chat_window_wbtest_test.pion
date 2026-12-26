@@ -1893,7 +1893,12 @@ test "ordinary doing without a superseding Find still blocks Jump to latest unti
   latest_while_busy(.OtherWindow)
 }
 
+test "the state bell shares Send's request and supersedes a later pending Find" {
+  latest_while_busy(.FindThenBell)
+}
+
 enum LatestWhileBusy {
+  FindThenBell
   StateBell
   NewFind
   OtherWindow
@@ -1918,7 +1923,7 @@ fn latest_progress(station : String, thread : Double) -> codec::Json {
 fn latest_while_busy(step : LatestWhileBusy) -> Unit {
   new_run()
   sf::presenters_reset()
-  let bell = step is StateBell
+  let bell = step is StateBell || step is FindThenBell
   let l = if bell { long_chat(unread=100, asks=[long_count]) } else { long_chat(unread=100) }
   let (_, w, h, platform) = long_screens[1]
   let mode = if bell { "chat-need" } else { "chat" }
@@ -1971,9 +1976,11 @@ fn latest_while_busy(step : LatestWhileBusy) -> Unit {
     if page_route(latest[0].params) != route || page_route(sent[0].params) != route || settings::text(Some(sent[0].params), "text") != "hello" { panic("wrong thread or message") }
   }
   if bell {
+    if step is FindThenBell { find_typed(t, "第20条") }
     guard sfbase::chat_view_now(src, long_ref) is Some(now) && now.newer && now.last_entry == Some(149.0) && now.state_ask == Some(long_count.to_double()) else { panic("missing state ask beyond the current page") }
     t.click(.Button, label=sf::t("web-main.chat.asks.go"))
     long_run(t, l, long_rest_ms)
+    if step is FindThenBell && sfpages::find_position() != (1, 1) { panic("expected the count without leaving the end") }
     if latest.length() != 1 || !around.is_empty() { panic("Send then state bell: \{latest.length()} latest, \{around.length()} around") }
   } else {
     // A normal matching row may come from another window. In the Find case
@@ -2017,4 +2024,91 @@ fn latest_while_busy(step : LatestWhileBusy) -> Unit {
   around.clear()
   latest.clear()
   sent.clear()
+}
+
+test "Editing Find retires the first search before the new typing delay ends" {
+  find_after_edit(false)
+}
+
+test "Editing Find retires the first match before the new typing delay ends" {
+  find_after_edit(true)
+}
+
+fn find_after_edit(hold_match : Bool) -> Unit {
+  new_run()
+  sf::presenters_reset()
+  let l = long_chat(unread=100)
+  let (_, w, h, platform) = long_screens[1]
+  let first = long_source(l, found=20)
+  let next = long_source(l, found=170)
+  let queries : Array[String] = []
+  let pages : Array[Int] = []
+  let held : Array[Made] = []
+  let src = sfbase::Source::{ ..first, call: fn(name, params, done) {
+    if name == "chat.find" { queries.push(settings::text(Some(params), "query")) }
+    if name == "chat.around" { pages.push(settings::number(Some(params), "seq").to_int()) }
+    if queries.length() == 1 && name == (if hold_match { "chat.find.go" } else { "chat.find" }) {
+      held.push(Made::{ name, params, bytes: Option::None, done })
+    } else if queries.length() > 1 {
+      (next.call)(name, params, done)
+    } else {
+      (first.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest_test.pion@stillfail")
+  long_run(t, l, long_opened_ms)
+  find_typed(t, "第20条")
+  long_run(t, l, sfpages::find_typing_ms + long_rest_ms)
+  if held.length() != 1 || queries != ["第20条"] { panic("missing the first lookup") }
+  t.key(ui::key_code_select_all, mods=ui::mod_cmd)
+  t.type_text("第170条")
+  long_run(t, l, sfpages::find_typing_ms / 3.0)
+  if sfpages::find_query() != "第170条" || queries.length() != 1 { panic("expected the new word before its lookup") }
+  let old = held[0]
+  ui::came_from_outside()
+  (first.call)(old.name, old.params, old.done)
+  long_run(t, l, sfpages::find_typing_ms + long_opened_ms)
+  if queries != ["第20条", "第170条"] || pages != [170] || sfpages::find_position() != (1, 1) || !long_drawn(t, 170, h) {
+    panic("expected only the second match in view, pages \{pages.length()}")
+  }
+  held.clear()
+}
+
+test "Resolving a quote while Find chooses a match leaves the newer search in charge" {
+  new_run()
+  sf::presenters_reset()
+  let l = long_chat(unread=100)
+  let (_, w, h, platform) = long_screens[1]
+  let base = long_source(l, found=20)
+  let held : Array[Made] = []
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "chat.find.go" || (name == "chat.around" && settings::text(Some(params), "ts") != "") {
+      held.push(Made::{ name, params, bytes: Option::None, done })
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest_test.pion@stillfail")
+  long_run(t, l, long_opened_ms)
+  signals::start_batch()
+  sfbase::go_to_quoted(src, long_ref, Some(7.0), Option::None, "ts170", "")
+  signals::end_batch()
+  find_typed(t, "第20条")
+  long_run(t, l, sfpages::find_typing_ms + long_rest_ms)
+  if held.length() != 2 || held[0].name != "chat.around" || held[1].name != "chat.find.go" { panic("expected both answers on hold") }
+  for call in held {
+    ui::came_from_outside()
+    (base.call)(call.name, call.params, call.done)
+    long_run(t, l, long_opened_ms)
+  }
+  if !l.asked.contains("around ts170") || !l.asked.contains("around 20") || !long_drawn(t, 20, h) || sfpages::find_position() != (1, 1) {
+    panic("the quote displaced the later search: \{ui::list_text(l.asked)}")
+  }
+  held.clear()
 }

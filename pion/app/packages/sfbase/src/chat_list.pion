@@ -104,6 +104,8 @@ pub struct Reading {
   // Superseded reads can still be visible in the core's list of running calls.
   pub latest_calls : signals::Signal[Int]
   pub page_request : signals::Signal[Option[(ChatDestination, Int)]]
+  // A bell press can take over a pending request without changing its callback's identity.
+  priv mut latest_intent : Int
   pub mut end_asked : Bool
   pub mut told : String
   pub mut seen_whole : Double
@@ -199,6 +201,7 @@ pub fn reading_of(key : String) -> Reading {
         asked: signals::signal(-1.0),
         asked_newer: signals::signal(-1.0, same=fn(a, b) { a == b }),
         latest_calls: signals::signal(0),
+        latest_intent: -1,
         page_request: signals::signal(Option::None),
         end_asked: false,
         told: "",
@@ -1759,7 +1762,10 @@ pub fn tell_focus(src : Source, r : ChatRef, v : ChatView, rd : Reading, seen : 
 /// replaces it in the core, and only that request can clear the busy state.
 pub fn Reading::begin_page(self : Reading, chat : String, page : ChatDestination) -> Int {
   let gen = chat_generation(chat)
-  if page is Latest { self.latest_calls.set(self.latest_calls.untracked() + 1) }
+  if page is Latest {
+    self.latest_intent = gen
+    self.latest_calls.set(self.latest_calls.untracked() + 1)
+  }
   self.page_request.set(Some((page, gen)))
   gen
 }
@@ -1789,24 +1795,31 @@ pub fn Reading::loading_message(self : Reading, seq : Double) -> Bool {
 
 /// Send, Jump to latest and the bell all replace the previous destination here.
 /// Even a visible tail needs a request when the core could still replace it with an older page.
-/// Return whether this call requested the page. A visible tail can scroll immediately.
-pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String) -> Bool {
+/// Return whether a request covers this action. A visible tail can scroll immediately.
+pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, share~ : Bool = false) -> Bool {
   let chat = r.station + "\u{1}" + r.session
   let rd = reading_of(chat)
-  let pending = match rd.page_request.untracked() {
+  let request = rd.page_request.untracked()
+  let reuse = share && request is Some((ChatDestination::Latest, _)) && rd.latest_intent == chat_generation(chat)
+  let pending = match request {
     Some((ChatDestination::Latest, _)) | None => false
     _ => true
   }
   let latest = ChatDestination::Latest
   let gen = navigate(chat, latest)
   if !v.newer { take_latest(chat) |> ignore }
+  if reuse {
+    rd.latest_intent = gen
+    return true
+  }
   guard (v.newer || pending) && v.thread is Some(th) else { return false }
   rd.begin_page(chat, latest) |> ignore
   let params = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(chat_thread_station(r, v))), ("thread", codec::Json::Number(th, Option::None))]))
   act(src, what, "", "chat.latest", params, ok=fn(_) {
     rd.end_page(chat, latest, gen) |> ignore
   }, failed=fn() {
-    if rd.end_page(chat, latest, gen) && chat_generation(chat) == gen { take_latest(chat) |> ignore }
+    let intent = rd.latest_intent
+    if rd.end_page(chat, latest, gen) && chat_generation(chat) == intent { take_latest(chat) |> ignore }
   })
   true
 }
