@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "hostapi"
 import "paint"
 import "sf"
 import "sfbase"
@@ -535,8 +534,8 @@ fn tab_window_back(src : sfbase::Source, f : sfbase::TabFull) -> Unit {
   sfbase::window_gives_back(ui::current_window_id())
   tab_window_srcs.remove(tab_hold_key(f.chat, f.tab))
   side_change(src, f.chat, "open", Some(f.tab))
-  // (the first window to the front, where its chat's panel shows the tab: put away by the person, brought back)
-  hostapi::window_front_id(0) |> ignore
+  // (the app's window it was opened from to the front, where its chat's panel shows the tab)
+  sfbase::first_window_front()
 }
 
 ///|

@@ -3,7 +3,6 @@ import "sf"
 import "sfbase"
 import "sfpages"
 import "signals"
-import "hostapi"
 import "ui"
 import "utf16"
 import "view"
@@ -441,9 +440,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
       let beside = fn() {
         drop(tab)
         side_change(app_src, r, "open", Some(tab))
-        if w.tabs.untracked().is_empty() || !w.tabs.untracked().contains(w.front.untracked()) {
-          hostapi::window_front_id(0) |> ignore
-        }
+        if w.tabs.untracked().is_empty() || !w.tabs.untracked().contains(w.front.untracked()) { sfbase::first_window_front() }
       }
       // (⌘W: the one in front closed, the window with its last)
       let keys = sfpages::WebKeys::{ ..sfpages::web_keys(), close: Some(fn() { close_tab(tab) }), beside: Some(beside), quote: Some(fn(s) { sfbase::web_quote(s, r) }), open_tab: Some(fn(url) { open_here(url) |> ignore }), under_top: Some(fn() { w.tabs.get().length() > 1 }) }

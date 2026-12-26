@@ -665,9 +665,16 @@ pub fn window_writes_workspace() -> Bool {
 /// (the core's `prefs.set`): where the app opens next. A pinned window's switch never moves where the first opens. One
 /// another window shows live (window_workspace.pion's one live view of each): that window to the front, nothing changed
 /// here; whether it is in view here now (false: what was to follow it is that window's: in_workspace_window).
-pub fn window_workspace_to(ws : String, write : (String) -> Unit) -> Bool {
+/// `found`: gone to by what the window's search found of it, which stays, back to it (the lists' own, which a page opens
+/// over).
+pub fn window_workspace_to(ws : String, write : (String) -> Unit, found? : Bool) -> Bool {
   if workspace_window_front(ws) {
     return false
+  }
+  // (a search is of the workspace it was opened in: closed first, the lists' own too, so that what is typed in it is
+  // asked of none of the other's stations)
+  if !found.unwrap_or(false) && ws != shell_workspace_now() {
+    ui::as_window(current_shell(), fn() { (shell.v.search_put_by)(true) })
   }
   app.picked.set(ws)
   if window_writes_workspace() {

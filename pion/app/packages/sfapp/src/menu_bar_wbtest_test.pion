@@ -60,6 +60,8 @@ struct MenuDesk {
   calls : Array[Made]
   bar : signals::Ref[String]
   fronted : Array[Int]
+  /// Each search asked, once: its workspace, then its words.
+  searched : Array[String]
   /// The words of each search let go of.
   searches_left : Array[String]
   /// Fields the chats' views say in their own place, each by its chat's session, and how many times they changed.
@@ -72,6 +74,7 @@ fn menu_desk(mode? : String, w? : Double) -> MenuDesk {
   let mode = mode.unwrap_or("chat")
   new_run()
   let calls : Array[Made] = []
+  let searched : Array[String] = []
   let searches_left : Array[String] = []
   let over : signals::Signal[(Int, Array[(String, String, codec::Json)])] = signals::signal_ref((0, []))
   let base = sffixture::fixture(mode)
@@ -80,6 +83,11 @@ fn menu_desk(mode? : String, w? : Double) -> MenuDesk {
     topic_read: fn(name, params) {
       // (its machine's browser has a tab, whether the chat's view says it has one or not)
       if name == "screens" { return sfbase::Topic::{ value: browser_says(true, true, true, ["browser:u_mail"]), error: None, version: 1 } }
+      if name == "search" {
+        let asked = Some(codec::Json::Object(params))
+        let said = "\{settings::text(asked, "scope")} \{settings::text(asked, "query")}"
+        if !searched.contains(said) { searched.push(said) }
+      }
       let kept = (base.topic_read)(name, params)
       let (n, fields) = over.get()
       guard name == "chat" && n > 0 && kept.value is Some(.Object(m)) else { return kept }
@@ -108,7 +116,7 @@ fn menu_desk(mode? : String, w? : Double) -> MenuDesk {
   let h = hostapi::host()
   let front = h.window_front_id
   h.window_front_id = fn(wid) { fronted.push(wid); front(wid) }
-  MenuDesk::{ t: t, src: src, calls: calls, bar: menu_heard(t), fronted: fronted, searches_left: searches_left, over: over }
+  MenuDesk::{ t: t, src: src, calls: calls, bar: menu_heard(t), fronted: fronted, searched: searched, searches_left: searches_left, over: over }
 }
 
 ///|
@@ -700,6 +708,33 @@ test "a new chat is a task of the board's where the first window shows it, asked
         d.chosen("chat.new", from, by=Some('n'))
         menu_task_written(d, at, at)
       }
+    }
+  }
+}
+
+///|
+test "新建对话 chosen in the search over the board is a task of the board's, as by its key: wide and narrow, by Enter and pressed" {
+  for w in [1440.0, 520.0] {
+    for pressed in [false, true] {
+      let at = "\{w} wide, pressed \{pressed}"
+      let d = menu_desk(mode="board", w=w)
+      d.front(0)
+      d.chosen("chat.switch", 0, by=Some('k'))
+      d.typed(0, "新建对话")
+      // (what the words name is the core's to say)
+      let asked = collections::opt_unwrap(collections::arr_last(named(d.calls, "commands.find")))
+      let new_chat = settings::obj([("id", codec::Json::String("chat.new")), ("label", codec::Json::String("新建对话"))])
+      let group = settings::obj([("group", codec::Json::String("global")), ("title", codec::Json::String("操作")), ("commands", codec::Json::Array([new_chat]))])
+      d.t.in_window(0, fn() { (asked.done)(Ok(settings::obj([("groups", codec::Json::Array([group]))]))) })
+      d.t.run_for(ui::move_most_ms)
+      if pressed {
+        let (x, y) = collections::opt_unwrap(d.t.find_last("新建对话"))
+        d.t.tap(x, y)
+      } else {
+        d.t.in_window(0, fn() { d.t.enter() })
+      }
+      d.t.run_for(ui::move_most_ms)
+      menu_task_written(d, at, at)
     }
   }
 }
