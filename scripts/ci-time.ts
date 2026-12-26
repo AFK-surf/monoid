@@ -3,7 +3,7 @@
 // and what to look at first: what got slower (a step, a missed cache, a test waiting in real time, a queue), fixed or
 // the budget changed on purpose.
 //   node scripts/ci-time.ts <run id> [attempt]   the run's times as text; exit 3 when over budget
-//   node scripts/ci-time.ts <run id> --json      the same, as JSON
+//   node scripts/ci-time.ts <run id> [attempt] --json   the same, as JSON
 //   node scripts/ci-time.ts <run id> <attempt> --released   `true` when that attempt's put or tui-put succeeded
 // Reads the run through `gh api` (GH_TOKEN in CI). `.github/workflows/pipeline-after.yml` runs it on each main run of the
 // pipeline once that run has ended (outside the pipeline's concurrency group, which the next run waits on), into its
@@ -56,27 +56,45 @@ export function retryApi<T>(fn: () => T, opts?: { attempts?: number; sleepMs?: (
 
 const api = <T>(path: string): T =>
   retryApi(() => JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 64 << 20 })));
-const secs = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 1000);
+const msOf = (iso: string | null | undefined) => (iso ? Date.parse(iso) : NaN);
+const secsMs = (a: number, b: number) => Math.round((b - a) / 1000);
 
-export function timing(id: string, attempt?: number) {
-  const n = attempt ?? api<Run>(`repos/${REPO}/actions/runs/${id}`).run_attempt;
-  const run = api<Run>(`repos/${REPO}/actions/runs/${id}/attempts/${n}`);
-  const jobs = api<{ jobs: Job[] }>(`repos/${REPO}/actions/runs/${id}/attempts/${n}/jobs?per_page=100`).jobs.filter(
-    // Ran (not skipped), and not the job measuring it; in an attempt after the first, ran in it: the jobs a re-run of the
-    // failed ones keeps from before carry their old times, and the hours between the attempts were counted as the run's
-    // (windows-station's second attempt, 576 s of which 180 s waiting for it to be asked, 2026-10-10).
-    (j) => j.started_at && j.completed_at && j.conclusion !== "skipped" && j.name !== "timing" && (n === 1 || j.started_at >= run.run_started_at),
-  ) as (Job & { started_at: string; completed_at: string })[];
+export function timing(id: string, attempt?: number, get: <T>(path: string) => T = api) {
+  const n = attempt ?? get<Run>(`repos/${REPO}/actions/runs/${id}`).run_attempt;
+  const run = get<Run>(`repos/${REPO}/actions/runs/${id}/attempts/${n}`);
+  const runStartedAt = msOf(run.run_started_at);
+  const jobs = jobsOf(id, n, get)
+    .map((j) => ({ job: j, startMs: msOf(j.started_at), endMs: msOf(j.completed_at) }))
+    .filter(
+      // Ran (not skipped), and not the job measuring it; in an attempt after the first, ran in it: the jobs a re-run of the
+      // failed ones keeps from before carry their old times, and the hours between the attempts were counted as the run's
+      // (windows-station's second attempt, 576 s of which 180 s waiting for it to be asked, 2026-10-10).
+      ({ job: j, startMs, endMs }) =>
+        Number.isFinite(startMs) &&
+        Number.isFinite(endMs) &&
+        j.conclusion !== "skipped" &&
+        j.name !== "timing" &&
+        (n === 1 || !Number.isFinite(runStartedAt) || startMs >= runStartedAt),
+    );
   if (jobs.length === 0) return undefined;
-  const start = jobs.map((j) => j.started_at).sort()[0]!;
-  const end = jobs.map((j) => j.completed_at).sort().at(-1)!;
-  const branchKind = run.head_branch !== "main" ? "branch" : jobs.some((j) => RELEASES.has(j.name)) ? "release" : "main";
+  let startMs = jobs[0]!.startMs;
+  let endMs = jobs[0]!.endMs;
+  for (const j of jobs) {
+    if (j.startMs < startMs) startMs = j.startMs;
+    if (j.endMs > endMs) endMs = j.endMs;
+  }
+  const branchKind = run.head_branch !== "main" ? "branch" : jobs.some(({ job: j }) => RELEASES.has(j.name)) ? "release" : "main";
   const kind =
     branchKind === "release" ? branchKind
-    : jobs.some((j) => j.name.startsWith("check-android")) ? "android"
+    : jobs.some(({ job: j }) => j.name.startsWith("check-android")) ? "android"
     : branchKind;
   const steps = jobs
-    .flatMap((j) => (j.steps ?? []).filter((s) => s.started_at && s.completed_at).map((s) => ({ job: j.name, step: s.name, seconds: secs(s.started_at!, s.completed_at!) })))
+    .flatMap(({ job: j }) =>
+      (j.steps ?? [])
+        .map((s) => ({ job: j.name, step: s.name, startMs: msOf(s.started_at), endMs: msOf(s.completed_at) }))
+        .filter((s) => Number.isFinite(s.startMs) && Number.isFinite(s.endMs))
+        .map((s) => ({ job: s.job, step: s.step, seconds: secsMs(s.startMs, s.endMs) })),
+    )
     .sort((a, b) => b.seconds - a.seconds)
     .slice(0, 8);
   return {
@@ -86,12 +104,12 @@ export function timing(id: string, attempt?: number) {
     branch: run.head_branch,
     commit: run.head_sha.slice(0, 8),
     kind,
-    seconds: secs(start, end),
+    seconds: secsMs(startMs, endMs),
     budget: BUDGET[kind],
     /** Waiting for a runner before the first job: not counted, said when it is long. */
-    queued: secs(run.run_started_at, start),
+    queued: Number.isFinite(runStartedAt) ? secsMs(runStartedAt, startMs) : 0,
     jobs: jobs
-      .map((j) => ({ name: j.name, conclusion: j.conclusion, from: secs(start, j.started_at), seconds: secs(j.started_at, j.completed_at) }))
+      .map(({ job: j, startMs: s, endMs: e }) => ({ name: j.name, conclusion: j.conclusion, from: secsMs(startMs, s), seconds: secsMs(s, e) }))
       .sort((a, b) => a.from - b.from),
     steps,
   };
@@ -108,9 +126,10 @@ export function released(jobs: Pick<Job, "name" | "conclusion">[]) {
 export function jobsOf(id: string, attempt: number, get: <T>(path: string) => T = api) {
   const all: Job[] = [];
   for (let page = 1; ; page++) {
-    const { jobs } = get<{ jobs: Job[] }>(`repos/${REPO}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100&page=${page}`);
+    const res = get<{ jobs: Job[]; total_count?: number }>(`repos/${REPO}/actions/runs/${id}/attempts/${attempt}/jobs?per_page=100&page=${page}`);
+    const jobs = res.jobs ?? [];
     all.push(...jobs);
-    if (jobs.length < 100) return all;
+    if (jobs.length < 100 || (typeof res.total_count === "number" && all.length >= res.total_count)) return all;
   }
 }
 
@@ -130,21 +149,49 @@ export function text(t: NonNullable<ReturnType<typeof timing>>) {
   return lines.join("\n");
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  const [id, second, third] = process.argv.slice(2);
-  if (!id) {
-    console.error("usage: node scripts/ci-time.ts <run id> [attempt | --json] | <run id> <attempt> --released");
+export type CliArgs =
+  | { mode: "released"; id: string; attempt: number }
+  | { mode: "timing"; id: string; attempt: number | undefined; json: boolean };
+
+const positiveInt = (raw: string): number | null => {
+  if (!/^[1-9]\d*$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) ? n : null;
+};
+
+export function parseCli(argv: string[]): CliArgs | null {
+  const [id, second, third, ...rest] = argv;
+  if (!id || !/^[1-9]\d*$/.test(id) || rest.length > 0) return null;
+  if (third === "--released") {
+    const attempt = second ? positiveInt(second) : null;
+    return attempt === null ? null : { mode: "released", id, attempt };
+  }
+  if (third === "--json") {
+    const attempt = second ? positiveInt(second) : null;
+    return attempt === null ? null : { mode: "timing", id, attempt, json: true };
+  }
+  if (third !== undefined) return null;
+  if (second === undefined) return { mode: "timing", id, attempt: undefined, json: false };
+  if (second === "--json") return { mode: "timing", id, attempt: undefined, json: true };
+  const attempt = positiveInt(second);
+  return attempt === null ? null : { mode: "timing", id, attempt, json: false };
+}
+
+if (import.meta.main) {
+  const parsed = parseCli(process.argv.slice(2));
+  if (!parsed) {
+    console.error("usage: node scripts/ci-time.ts <run id> [attempt] [--json] | <run id> <attempt> --released");
     process.exit(2);
   }
-  if (third === "--released") {
-    console.log(String(released(jobsOf(id, Number(second)))));
+  if (parsed.mode === "released") {
+    console.log(String(released(jobsOf(parsed.id, parsed.attempt))));
     process.exit(0);
   }
-  const t = timing(id, second && second !== "--json" ? Number(second) : undefined);
+  const t = timing(parsed.id, parsed.attempt);
   if (!t) {
-    console.log(`run ${id}: no job ran`);
+    console.log(`run ${parsed.id}: no job ran`);
     process.exit(0);
   }
-  console.log(second === "--json" ? JSON.stringify(t) : text(t));
+  console.log(parsed.json ? JSON.stringify(t) : text(t));
   if (t.seconds > t.budget) process.exit(3);
 }
