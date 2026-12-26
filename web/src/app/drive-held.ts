@@ -15,6 +15,15 @@ export interface DriveTaken {
   pickedFiles: PickedFileEntry[];
 }
 
+function safeHeldFile(heldFile: (id: number) => Blob | null, id: number): Blob | null {
+  if (!Number.isFinite(id)) return null;
+  try {
+    return heldFile(id) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export class DriveHeld {
   readonly #files = new Map<number, Blob>();
 
@@ -22,19 +31,26 @@ export class DriveHeld {
   /// held `Blob` in `pickedFiles` on `drive.upload.part` (or removes `blob` when the host has it no more, so the core
   /// refuses the part cleanly), and drops it on `drive.upload.release` (draining `heldFile` even before any part went).
   take(m: DriveCall, heldFile: (id: number) => Blob | null): DriveTaken {
-    const id = m.params?.blob?.hostFile as number;
-    let file = this.#files.get(id) ?? null;
-    if (file === null) {
-      file = heldFile(id);
-      if (file !== null && m.call === "drive.upload.part") this.#files.set(id, file);
+    const id = m.params?.blob?.hostFile;
+    if (typeof id !== "number" || !Number.isFinite(id)) {
+      if (m.call === "drive.upload.release") return { message: m, pickedFiles: [] };
+      const out = structuredClone(m) as { params?: Record<string, unknown> };
+      if (out.params && typeof out.params === "object") delete out.params.blob;
+      return { message: out, pickedFiles: [] };
     }
     if (m.call === "drive.upload.release") {
-      this.#files.delete(id);
+      const had = this.#files.delete(id);
+      if (!had) safeHeldFile(heldFile, id);
       return { message: m, pickedFiles: [] };
     }
+    let file = this.#files.get(id) ?? null;
+    if (file === null) {
+      file = safeHeldFile(heldFile, id);
+      if (file !== null && m.call === "drive.upload.part") this.#files.set(id, file);
+    }
     if (file !== null) return { message: m, pickedFiles: [[id, file]] };
-    const out = structuredClone(m) as { params: Record<string, unknown> };
-    delete out.params.blob;
+    const out = structuredClone(m) as { params?: Record<string, unknown> };
+    if (out.params && typeof out.params === "object") delete out.params.blob;
     return { message: out, pickedFiles: [] };
   }
 
@@ -66,23 +82,25 @@ export function prepareCoreMessage(
     out = taken.message;
     pickedFiles = taken.pickedFiles;
   } else if (m?.call === "composer.add" && Array.isArray(m.params?.files)) {
-    const files = m.params.files as { blob?: { hostBytes?: unknown; hostFile?: unknown } }[];
-    let cloned: ({ params: { files: { blob?: { hostBytes?: unknown; hostFile?: unknown } }[] } }) | null = null;
+    const files = m.params.files as ({ blob?: { hostBytes?: unknown; hostFile?: unknown } } | null | undefined)[];
+    let cloned: ({ params: { files: ({ blob?: { hostBytes?: unknown; hostFile?: unknown } } | null | undefined)[] } }) | null = null;
     const seen = new Map<number, Blob | null>();
     for (let i = 0; i < files.length; i++) {
       const b = files[i]?.blob;
       if (!b || b.hostBytes !== undefined || typeof b.hostFile !== "number") continue;
       const id = b.hostFile;
       let file: Blob | null;
-      if (seen.has(id)) {
+      if (!Number.isFinite(id)) {
+        file = null;
+      } else if (seen.has(id)) {
         file = seen.get(id)!;
       } else {
-        file = heldFile(id);
+        file = safeHeldFile(heldFile, id);
         seen.set(id, file);
         if (file !== null) pickedFiles.push([id, file]);
       }
       if (file === null) {
-        cloned ??= structuredClone(m) as { params: { files: { blob?: { hostBytes?: unknown; hostFile?: unknown } }[] } };
+        cloned ??= structuredClone(m) as { params: { files: ({ blob?: { hostBytes?: unknown; hostFile?: unknown } } | null | undefined)[] } };
         delete cloned.params.files[i]!.blob;
       }
     }
