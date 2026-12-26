@@ -112,6 +112,8 @@ export class ImServer {
   #feeds = new Set<Feed>();
   #conns = new Set<Connection>();
   readonly #serving: Promise<void>;
+  /// Each connection still being served: ended before `close` is.
+  readonly #doors = new Set<Promise<void>>();
   #clock = 1_000;
   #waiters: (() => void)[] = [];
 
@@ -125,10 +127,12 @@ export class ImServer {
     for (let conn = await this.endpoint.accept(); conn; conn = await this.endpoint.accept()) {
       const came = conn;
       this.#conns.add(came);
-      void door(came, (hello, conn) => this.#admit(hello, conn)).catch(() => {}).finally(() => {
+      const served: Promise<void> = door(came, (hello, conn) => this.#admit(hello, conn)).catch(() => {}).then(() => {
         this.#conns.delete(came);
         came.close(0, "served");
+        this.#doors.delete(served);
       });
+      this.#doors.add(served);
     }
   }
 
@@ -169,7 +173,7 @@ export class ImServer {
       const code = said === "" ? undefined : this.codes.get(said);
       if (code === undefined) {
         const why = this.devices.has(device) ? "device_removed" : said === "" ? "not_joined" : "code_unknown";
-        return { refused: { error: why, code: "credential_refused", why } };
+        return { refused: { line: { error: why, code: "credential_refused", why }, code: 1, reason: "credential_refused" } };
       }
       this.codes.delete(said);
       if (code.member !== null) member = code.member;
@@ -549,5 +553,6 @@ export class ImServer {
     for (const conn of [...this.#conns]) conn.close(0, "server stopping");
     await this.endpoint.close();
     await this.#serving;
+    await Promise.all(this.#doors);
   }
 }

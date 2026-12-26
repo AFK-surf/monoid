@@ -625,16 +625,24 @@ function normalizePrompt(raw: string, namer: Namer, where: string): string[] {
 /// (`judge`), and those written since, numbered in order.
 export type LaterNotes = { judge: number; since: [number, string][] };
 
-/// `LaterNotes` as migrations.pion (station_drivers) says them. A later note this cannot read is refused, never left out.
+/// `LaterNotes` as migrations.pion (station_drivers) says them: its list from the judge's last note to the list's end,
+/// a line each. Anything else there, or a later note anywhere else in the file, is refused, never left out.
 export function laterNotes(source: string, judge: number): LaterNotes {
-  // (every note however it is laid out, so one written another way is refused, not passed over)
-  const all = [...source.matchAll(/^[ \t]*\(\s*(\d+)\b(.*)$/gm)].map((m) => ({ n: Number(m[1]), line: m[0], rest: m[2]! }));
-  if (!all.some(({ n }) => n === judge)) throw new Error(`migrations.pion holds no note ${judge}, the judge's last`);
-  const since = all.filter(({ n }) => n > judge).map(({ n, line, rest }): [number, string] => {
-    const text = /^, ("(?:[^"\\]|\\.)*")\),$/.exec(rest)?.[1];
-    if (text === undefined || !line.startsWith("    (")) throw new Error(`note ${n} of migrations.pion is written as laterNotes does not read it`);
-    return [n, JSON.parse(text) as string];
-  });
+  const lines = source.split("\n");
+  const note = (line: string | undefined) => /^    \((\d+), ("(?:[^"\\]|\\.)*")\),$/.exec(line ?? "");
+  const first = lines.findIndex((line) => Number(note(line)?.[1]) === judge);
+  if (first < 0) throw new Error(`migrations.pion holds no note ${judge}, the judge's last, as laterNotes reads one`);
+  const since: [number, string][] = [];
+  let last = judge;
+  for (let i = first + 1; lines[i] !== "  ]"; i++) {
+    const m = note(lines[i]);
+    if (m === null || Number(m[1]) <= last) throw new Error(`migrations.pion's line ${i + 1} is written as laterNotes does not read it: ${lines[i] ?? "the end, its list not closed"}`);
+    last = Number(m[1]);
+    since.push([last, JSON.parse(m[2]!) as string]);
+  }
+  // (the notes' own words left out: they may name a number so)
+  const all = [...source.replace(/"(?:[^"\\\n]|\\.)*"/g, '""').matchAll(/\(\s*(\d+)\s*,/g)].filter((m) => Number(m[1]) > judge);
+  if (all.length !== since.length) throw new Error(`migrations.pion holds ${all.length} notes after ${judge}, ${since.length} of them as laterNotes does read`);
   return { judge, since };
 }
 

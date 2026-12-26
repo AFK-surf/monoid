@@ -36,7 +36,7 @@ test("this repository's support modules stand apart", () => assert.deepEqual(wro
 
 test("an old place named outside station/ is found: either quote, every extension, every tree", () => {
   for (const tree of OUTSIDE) {
-    for (const ext of ["ts", "mts", "cts", "mjs", "cjs", "js"]) {
+    for (const ext of ["ts", "mts", "cts", "mjs", "cjs", "js", "tsx", "jsx"]) {
       for (const quote of ['"', "'"]) {
         const file = `${tree}deep/x.${ext}`;
         assert.deepEqual(of({ [file]: `\nimport { seal } from ${quote}../../${OLD}${quote};\n` }),
@@ -57,8 +57,10 @@ test("station/src is reached by nothing outside station/, however far the way th
     `import { a } from "${src("../")}";`, `import type { A } from '${src("../")}';`, `export * from "${src("../")}";`,
     `import "${src("../")}";`, `await import("${src("../")}");`, `require("${src("../")}");`, `new URL("${src("../")}", import.meta.url);`,
     `await import(\`${src("../")}\`);`, `import {\n  a,\n} from\n  "${src("../")}";`, `import "${src("../")}?fresh";`,
+    `import(/*webpackIgnore: true*/ "${src("../")}");`, `require(\n  // why\n  "${src("../")}");`, `import /* a ** b */ "${src("../")}";`,
+    `new URL(/* a */ "${src("../")}", import.meta.url);`, `require.resolve("${src("../")}");`, `import.meta.resolve("${src("../")}");`,
   ]) {
-    for (const file of ["test/x.ts", "web/x.tsx", "cloud/x.mjs"]) {
+    for (const file of ["test/x.ts", "web/x.tsx", "web/x.jsx", "cloud/x.mjs"]) {
       assert.match(of({ [file]: line }).join("\n"), new RegExp(`^${file}:\\d+: names ${src("")}$`), line);
     }
   }
@@ -68,7 +70,32 @@ test("station/src is reached by nothing outside station/, however far the way th
   assert.deepEqual(of(through), [`${b}:3: names ${src("", "main.ts")}, reached from ${a} from test/x.ts`]);
   assert.deepEqual(of(through, (git) => git("rm", "-q", "--cached", b)), [`${b}:3: names ${src("", "main.ts")}, reached from ${a} from test/x.ts`]);
   assert.deepEqual(of({ ...through, "test/x.ts": "export {};\n" }), [], "a station's test nothing outside imports");
+  assert.deepEqual(of({ "test/x.ts": `new URL("../station/${"src"}", import.meta.url);\n` }), [`test/x.ts:1: names station/${"src"}`], "the whole of it");
   assert.deepEqual(of({ "scripts/mesh-base.ts": `import "${src("../")}";\n` }), [], "what holds the mesh to its rule");
+});
+
+test("a module's old place is found however it is written, and each place is said once", () => {
+  for (const line of [
+    `import "../${OLD}?fresh";`, `await import(\`../${OLD}\`);`, `import(/*webpackIgnore: true*/ "../${OLD}");`,
+    `new URL(\`../${OLD}\`, import.meta.url);`, `import "../${OLD.replace(/\.ts$/, "")}";`,
+  ]) assert.match(of({ "test/x.ts": line }).join("\n"), /^test\/x\.ts:1: names station\/src\/secret-run\/seal(\.ts)?(: take it from station\/test\/support\/)?$/, line);
+  assert.deepEqual(of({ "test/x.ts": `import "../${OLD}"; import "../station/${"src"}/main.ts";\n` }),
+    [`test/x.ts:1: names ${OLD}: take it from station/test/support/`, `test/x.ts:1: names station/${"src"}/main.ts`], "two on a line");
+  assert.deepEqual(of({ "test/x.ts": `import {\n  a,\n} from\n  "../${OLD}";\n` }), [`test/x.ts:4: names ${OLD}: take it from station/test/support/`]);
+});
+
+test("station/src is reached through a file named without its ending, by the .js it is built to, or by its directory", () => {
+  const src = `names station/${"src"}/main.ts, reached from`;
+  const main = `require("../${"src"}/main.ts");\n`;
+  for (const ext of ["ts", "mts", "cts", "js", "mjs", "cjs", "tsx", "jsx"]) {
+    assert.deepEqual(of({ "test/x.cjs": 'require("../station/test/a");\n', [`station/test/a.${ext}`]: main }), [`station/test/a.${ext}:1: ${src} test/x.cjs`]);
+    assert.deepEqual(of({ "test/x.cjs": 'require("../station/test");\n', [`station/test/index.${ext}`]: main }), [`station/test/index.${ext}:1: ${src} test/x.cjs`]);
+  }
+  assert.deepEqual(of({ "test/x.cjs": 'require("../station/test/a.js");\n', "station/test/a.js": 'require("./b");\n', "station/test/b/index.js": `require("../../${"src"}/main.ts");\n` }),
+    [`station/test/b/index.js:1: ${src} station/test/a.js from test/x.cjs`]);
+  for (const [said, there] of [["a.js", "a.ts"], ["a.mjs", "a.mts"], ["a.cjs", "a.cts"], ["a.js", "a.tsx"], ["a.jsx", "a.tsx"]]) {
+    assert.deepEqual(of({ "test/x.ts": `import "../station/test/${said}";\n`, [`station/test/${there}`]: main }), [`station/test/${there}:1: ${src} test/x.ts`]);
+  }
 });
 
 test("a support module imports itself, shared/ and packages alone", () => {
@@ -79,6 +106,11 @@ test("a support module imports itself, shared/ and packages alone", () => {
     'import "../../../src/vault/plain.ts";', 'await import("../../../src/vault/plain.ts");',
     'require("../../../src/vault/plain.ts");', "import {\n  a,\n} from\n  '../../../src/vault/plain.ts';",
   ]) assert.match(of({ [file]: line }).join("\n"), /^station\/test\/support\/vault\/x\.ts:\d+: imports station\/src\/vault\/plain\.ts$/, line);
+  for (const line of ['new URL("../../../src/vault/plain.ts", import.meta.url);', "new URL(`../../../src/vault/plain.ts`, import.meta.url);"]) {
+    assert.deepEqual(of({ [file]: line }), [`${file}:1: names station/${"src"}/vault/plain.ts`], line);
+  }
+  assert.match(of({ [file]: 'await import(/* a */ "../../../src/vault/plain.ts?fresh");' }).join("\n"), /imports station\/src\/vault\/plain\.ts/);
+  assert.notDeepEqual(of({ [file]: "await import(`../../../src/vault/plain.ts`);" }), []);
   assert.deepEqual(of({ [file]: "require(path);" }), [`${file}:1: imports a path it does not write out`]);
   assert.deepEqual(of({
     [file]: '// import "../../../src/vault/plain.ts"\n/* require("../../../src/a.ts") */\nimport "../secret-run/seal.ts";\n'
@@ -90,6 +122,11 @@ test("a checkout that left files out, or lacks a tree, is refused and not passed
   const bad = { "test/x.ts": `import "../${OLD}";\n` };
   assert.equal(of(bad).length, 1);
   assert.match(of(bad, (git) => git("sparse-checkout", "set", "--no-cone", "/station/")).join("\n"), /not checked out \(\d+ such files\)/);
+  // One of the station's own tests, which a way there may go through.
+  const through = { "test/x.ts": 'import "../station/test/a.ts";\n', "station/test/a.ts": `import "../${"src"}/main.ts";\n` };
+  assert.equal(of(through).length, 1);
+  assert.deepEqual(of(through, (git) => git("sparse-checkout", "set", "--no-cone", "/*", "!/station/test/a.ts")),
+    ["station/test/a.ts: not checked out (1 such files): run this on a whole checkout"]);
   assert.deepEqual(of({}, (git) => git("rm", "-rqf", "e2e")), ["e2e/: no file there, so nothing of it was looked at"]);
 });
 
@@ -101,6 +138,6 @@ test("check.sh runs it for a change to any of these trees, in plan or in check-l
   assert.ok(ts > 0 && ts < found.index && found.index < check.indexOf("\nfi\n", ts), "in the ts part, which plan runs on the whole tree when check-linux does not");
   const touches = new RegExp(found[1]!);
   for (const tree of [...OUTSIDE, "station/test/support/", "scripts/"]) {
-    for (const ext of ["ts", "mts", "cts", "mjs", "cjs", "js", "tsx"]) assert.match(`${tree}x.${ext}`, touches);
+    for (const ext of ["ts", "mts", "cts", "mjs", "cjs", "js", "tsx", "jsx"]) assert.match(`${tree}x.${ext}`, touches);
   }
 });

@@ -21,6 +21,8 @@ import { JsonLineProc } from "./builders-front-serve-helpers.ts";
 import { emptyStore, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
 const bin = process.env.STILLFAIL_MB_STATION_BIN;
+/// What asks the program alone needs no launcher, runner or mesh, as a store made by a station does (`skip`).
+const binSkip = !bin && "STILLFAIL_MB_STATION_BIN not set";
 
 setupRetireHarness();
 
@@ -37,7 +39,7 @@ const session = (db: DatabaseSync, key: string, runtimeSession: string | null = 
 const openThread = (db: DatabaseSync, ts: string): number =>
   Number(db.prepare("INSERT INTO threads (surface, channel, thread_ts, created_at) VALUES ('chat', 'CHAT', ?, 1)").run(ts).lastInsertRowid);
 
-test("blackbox HTTP: station-bundle-builders status command starts cleanly", { skip, timeout: 30000 }, () => {
+test("blackbox HTTP: station-bundle-builders status command starts cleanly", { skip: binSkip, timeout: 30000 }, () => {
   const data = mkdtempSync(join(tmpdir(), "station-bundle-builders-status-"));
   try {
     const run = spawnSync(bin!, ["status", "--data", data], { encoding: "utf8" });
@@ -47,7 +49,7 @@ test("blackbox HTTP: station-bundle-builders status command starts cleanly", { s
   }
 });
 
-test("blackbox HTTP: station-bundle-builders --pion-reader --version reports modes", { skip, timeout: 30000 }, () => {
+test("blackbox HTTP: station-bundle-builders --pion-reader --version reports modes", { skip: binSkip, timeout: 30000 }, () => {
   const run = spawnSync(bin!, ["--pion-reader", "--version"], { encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /modes:/);
@@ -60,7 +62,7 @@ test("blackbox HTTP: station-bundle-builders --pion-reader --version reports mod
 // The program says the target it was built for as pion/station-host/scripts/build.sh stamps it (STH_TARGET_NAME and
 // STH_PION_SHA, always both): a release build names this platform and its Pion; a binary pionc built outside build.sh
 // is stamped with neither, `unknown` for both, never a wrong target nor half a stamp.
-test("blackbox HTTP: station-bundle-builders --pion-reader --version reports its target as built", { skip, timeout: 30000 }, () => {
+test("blackbox HTTP: station-bundle-builders --pion-reader --version reports its target as built", { skip: binSkip, timeout: 30000 }, () => {
   const run = spawnSync(bin!, ["--pion-reader", "--version"], { encoding: "utf8" });
   assert.equal(run.status, 0, run.stderr);
   const m = /^stillfail-pion \S+ \(target=([^,\s]+), pion=([^)\s]+)\) modes:\S+$/m.exec(run.stdout);

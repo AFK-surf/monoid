@@ -287,10 +287,18 @@ const NOTES = laterNotes('  [\n    (7, "old"),\n    (8, "say \\"hi\\""),\n    (9
 
 test("the later notes told to a session taken over are left out of its prompt, and nothing else of it is", () => {
   assert.deepEqual(NOTES.since, [[8, 'say "hi"'], [9, "second"]]);
-  for (const later of ["    (8, words()),", '      (8, "deeper"),', '    (8, "a"), (9, "b"),', '    (\n      8,\n      "split",\n    ),']) {
-    assert.throws(() => laterNotes(`    (7, "old"),\n${later}\n`, 7), /as laterNotes does not read it/, later);
-  }
-  assert.throws(() => laterNotes('    (8, "new"),\n', 7), /holds no note 7/);
+  const list = (...lines: string[]) => `fn notes() {\n  [\n    (6, "older"),\n${lines.join("\n")}\n  ]\n}\n`;
+  const old = '    (7, "old"),';
+  assert.deepEqual(laterNotes(list(old, '    (8, "as (9, \\"x\\") says"),'), 7).since, [[8, 'as (9, "x") says']]);
+  assert.deepEqual(laterNotes(list(old), 7).since, []);
+  for (const later of [
+    "    (8, words()),", '      (8, "deeper"),', '    (8, "a"), (9, "b"),', '    (8, "a"),(9, "b"),', "    (\n      8,\n      \"split\",\n    ),",
+    '    (8, "a"), // said since', '    // (8, "a"),', '    (8, "a")', '    note(8, "a"),', '    (9, "a"),\n    (8, "b"),', '    (8, "a"),\n    (8, "b"),', "",
+  ]) assert.throws(() => laterNotes(list(old, later), 7), /as laterNotes does not read it/, later);
+  assert.throws(() => laterNotes(`${old}\n    (8, "a"),\n`, 7), /as laterNotes does not read it/, "a list that never ends");
+  assert.throws(() => laterNotes(list('    (8, "early"),', old), 7), /holds 1 notes after 7, 0 of them/);
+  assert.throws(() => laterNotes(`${list(old)}let more = [(8, "elsewhere")]\n`, 7), /holds 1 notes after 7, 0 of them/);
+  for (const none of ['    (8, "new"),', '    (7, "old"), (8, "a"),', '    (7, words()),']) assert.throws(() => laterNotes(list(none), 7), /holds no note 7/, none);
   const at = "/d/w/.stillfail-instructions.md";
   const block = `[still.fail changed how you work since this session began]\n- say "hi"\n- second\nToday's whole instructions, tool parameters included, are in ${at}: read them when you need the details (your tool list may not show the new parameters; pass them anyway).\n\n`;
   const prompt = (body: string, notes = "") => `[Delivered at 2027-01-15T08:00:01.000Z (UTC)]\n${notes}<message via="web">\n${body}\n</message>`;
