@@ -182,9 +182,17 @@
           sr.values.forEach((v, i) => {
             if (!Number.isFinite(num(v))) return;
             svg.append(s("circle", { cx: X(i), cy: Y(num(v)), r: pts.length > 24 ? 0 : 3, fill: sr.color }));
-            svg.append(s("rect", { x: X(i) - Math.max(6, plotW / n / 2), y: top, width: Math.max(12, plotW / n), height: plotH, fill: "transparent", "data-tooltip": tip(i, sr, num(v)) }));
           });
         });
+        const cols = Math.max(labels.length, ...series.map((sr) => sr.values.length));
+        for (let i = 0; i < cols; i++) {
+          const entries = series.map((sr) => [sr, num(sr.values[i])]).filter(([, v]) => Number.isFinite(v));
+          if (!entries.length) continue;
+          const text = series.length === 1
+            ? tip(i, entries[0][0], entries[0][1])
+            : [...(labels[i] != null && String(labels[i]) !== "" ? [String(labels[i])] : []), ...entries.map(([sr, v]) => `${sr.name ? `${sr.name}: ` : ""}${fmt(v)}${unit}`)].join("\n");
+          svg.append(s("rect", { x: X(i) - Math.max(6, plotW / n / 2), y: top, width: Math.max(12, plotW / n), height: plotH, fill: "transparent", "data-tooltip": text }));
+        }
       }
       const legend = series.length > 1 && h("div.viz-chart-legend", {}, series.map((sr) => h("span", {}, h("i", { style: `background:${sr.color}` }), sr.name)));
       put(this, this.title_(), svg, legend);

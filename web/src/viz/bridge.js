@@ -79,7 +79,9 @@
   const hide = () => tip?.remove();
   addEventListener("pointerover", (e) => { const t = e.target.closest?.("[data-tooltip]"); t ? show(t) : hide(); });
   addEventListener("focusin", (e) => { const t = e.target.closest?.("[data-tooltip]"); t ? show(t) : hide(); });
-  addEventListener("pointerleave", hide);
+  addEventListener("focusout", (e) => { if (!e.relatedTarget?.closest?.("[data-tooltip]")) hide(); });
+  root.addEventListener("pointerleave", hide);
+  addEventListener("blur", hide);
   addEventListener("scroll", hide, true);
 
   addEventListener("DOMContentLoaded", () => {
