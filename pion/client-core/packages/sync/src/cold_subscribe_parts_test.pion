@@ -151,7 +151,7 @@ fn csp_batch(db : sql::Sql, stations : Array[String], column : String) -> String
   out.join("\n")
 }
 
-test "every station's part is read in one statement, each as station_part_source reads it, and held as it holds it" {
+test "every station's part is read in one statement and those not kept in one more, each as station_part_source reads it, and held as it holds it" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, s, "csp-batch")
@@ -175,7 +175,10 @@ test "every station's part is read in one statement, each as station_part_source
     let at = s.ran.length()
     let many = csp_batch(db, stations, column)
     csp_must(many == one, column + ": as each is read alone:\n" + many + "\n--\n" + one)
-    csp_must(s.ran.length() == at + 1 && csp_ran(s, at, "FROM json_each(?1) AS j LEFT JOIN station_part p") == 1, column + ": one statement for 17 stations")
+    csp_must(s.ran.length() == at + 2 && csp_ran(s, at, "FROM json_each(?1) AS j LEFT JOIN station_part p") == 2, column + ": two statements for 17 stations")
+    // (what makes a part of an overview is long to compile: asked of the stations whose part is not kept alone)
+    csp_must(!s.ran[at].contains(" ELSE (") && s.ran[at + 1].contains(" ELSE ("), column + ": the overview read apart")
+    csp_must(base_codec::json_stringify(s.ran_params[at + 1][0]).contains("ws/s03") && !base_codec::json_stringify(s.ran_params[at + 1][0]).contains("ws/s01"), column + ": of those not kept")
     // (each kept part held: read again alone, it asks nothing; the one not kept is read again)
     let held_at = s.ran.length()
     for st in (if column == "alerts" { ["ws/s01", "ws/s02"] } else { ["ws/s01", "ws/s02", "ws/orphan"] }) {
@@ -187,7 +190,12 @@ test "every station's part is read in one statement, each as station_part_source
     // (held parts let go of as their station's overview is written)
     let again_at = s.ran.length()
     csp_must(csp_batch(db, stations, column) == one, column + ": read again from what is held")
-    csp_must(s.ran.length() == again_at + 1, column + ": the rest in one statement")
+    csp_must(s.ran.length() == again_at + 2, column + ": the rest in as many")
+    let kept_at = s.ran.length()
+    db.row_caches.remove("station_part_hot_val")
+    let kept = csp_batch(db, ["ws/s01", "ws/s02"], column)
+    csp_must(s.ran.length() == kept_at + 1 && !s.ran[kept_at].contains(" ELSE ("), column + ": one short statement where every part is kept")
+    csp_must(kept == csp_sources(db, ["ws/s01", "ws/s02"], column), column + ": of kept parts alone, as each is read alone")
   }
   mt_run(db, "UPDATE station SET json = '{\"counts\":{\"running\":42},\"mesh\":{\"origin\":\"moved\"}}' WHERE address = 'ws/s02'")
   for column in ["part", "origin"] {
@@ -205,7 +213,7 @@ test "every station's part is read in one statement, each as station_part_source
   s.dispose()
 }
 
-test "a list's stations' chat parts are read in one statement and shown as each read alone shows them" {
+test "a list's stations' chat parts are read at once and shown as each read alone shows them" {
   // (no station with Colab accounts: every overview kept whole)
   let r = cgk_rig(15, 0, colab=[99])
   let db = r.core.db
@@ -224,7 +232,7 @@ test "a list's stations' chat parts are read in one statement and shown as each 
   let parses = r.core.overview_parses
   let at = r.sh.ran.length()
   let shown = r.core.chat_station_parts(briefs)
-  csp_must(csp_ran(r.sh, at, "station_part") == 1, "one statement of station_part for every station: " + csp_ran(r.sh, at, "station_part").to_string())
+  csp_must(csp_ran(r.sh, at, "station_part") == 2, "one statement of station_part for every station, one for the one not kept: " + csp_ran(r.sh, at, "station_part").to_string())
   csp_must(r.core.overview_parses - parses == readable.length().to_int64(), "each part parsed once")
   csp_must(shown.length() == readable.length(), "every station read shown")
   for a in readable {
