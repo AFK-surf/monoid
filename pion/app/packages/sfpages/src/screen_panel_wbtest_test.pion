@@ -1938,6 +1938,13 @@ fn switch_saying(terms : signals::Signal[codec::Json], screens : signals::Signal
 }
 
 ///|
+/// The station's next word `v` of one of its lists (switch_saying's `terms`, `screens`), told as the core's client tells
+/// one: an answer, so what it brings (the tab's ×) is there at once.
+fn switch_told(list : signals::Signal[codec::Json], v : codec::Json) -> Unit {
+  view::answering(fn() { list.set(v) })
+}
+
+///|
 /// `said`, what a station says of its `name` (`screens`, `terminals`), with those of its list alone that `keep` keeps.
 fn switch_only(said : codec::Json, name : String, keep : (codec::Json) -> Bool) -> codec::Json {
   guard said is codec::Json::Object(m) else { panic("what its station says of its " + name) }
@@ -1986,8 +1993,8 @@ test "切换远程会话 where the station lets the person in to none of its ter
   let r = switch_saying(terms, screens)
   let now = switch_offers(r, 1000.0)
   if now != "Willow 的屏幕, station, 浏览器, 新建" { panic("what it said last: " + now) }
-  screens.set(switch_screens(true, true))
-  terms.set(switch_nothing("terminals", true))
+  switch_told(screens, switch_screens(true, true))
+  switch_told(terms, switch_nothing("terminals", true))
   r.t.run_for(ui::move_most_ms)
   let now = switch_shown(r)
   if now != "none" { panic("refused as it is open: " + now) }
@@ -2003,8 +2010,8 @@ test "切换远程会话 of a station that has said nothing yet: its menu waits 
   let r = switch_saying(terms, screens)
   let now = switch_offers(r, 1000.0)
   if now != "none" || sfbase::toast_words() != "" { panic("not answered yet: " + now + ", said: " + sfbase::toast_words()) }
-  terms.set(switch_terminals(true))
-  screens.set(switch_screens(true, true))
+  switch_told(terms, switch_terminals(true))
+  switch_told(screens, switch_screens(true, true))
   r.t.run_for(ui::move_most_ms)
   let now = switch_shown(r)
   if now != "Willow 的屏幕, station, 浏览器, 新建" { panic("answered: " + now) }
@@ -2025,7 +2032,7 @@ test "切换远程会话 of a station that has said nothing yet: its menu waits 
     let now = switch_offers(r, ms + 50.0)
     if now != "none" || sfbase::toast_words() != words { panic(words + ": " + now + ", said: " + sfbase::toast_words()) }
     // (its terminals told a moment after: the press is over)
-    terms.set(switch_terminals(true))
+    switch_told(terms, switch_terminals(true))
     r.t.run_for(ui::move_most_ms)
     let now = switch_shown(r)
     if now != "none" { panic(words + ", its terminals told after: " + now) }
@@ -2047,7 +2054,7 @@ test "切换远程会话 of a station that has said one of its lists and not the
   pick("web-pages.remote.newSession")
   pick("web-pages.terminal.new")
   if !(sfbase::app.nav.top() is .Screen(at) && at.screen == "browser:u_mail") { panic("no terminal before its station lets one be made") }
-  terms.set(switch_terminals(true))
+  switch_told(terms, switch_terminals(true))
   pick("web-pages.terminal.new")
   if !(sfbase::app.nav.top() is .Terminal(at) && at.terminal == "new") { panic("told, a new terminal opens, in the menu opened before") }
   screen_done(r.t)
@@ -2076,9 +2083,9 @@ test "切换远程会话 waiting for somewhere to go: the first of its station's
     let r = switch_saying(terms, screens)
     let now = switch_offers(r, 1000.0)
     if now != "none" || sfbase::toast_words() != "" { panic(what + ", nowhere to go yet: " + now + ", said: " + sfbase::toast_words()) }
-    match terms_then { Some(v) => terms.set(v); Option::None => () }
+    match terms_then { Some(v) => switch_told(terms, v); Option::None => () }
     r.t.run_for(sf::open_hold_ms / 2.0)
-    match screens_then { Some(v) => screens.set(v); Option::None => () }
+    match screens_then { Some(v) => switch_told(screens, v); Option::None => () }
     r.t.run_for(ui::move_most_ms)
     let now = switch_shown(r)
     if now != offers { panic(what + ": " + now) }
@@ -2090,9 +2097,9 @@ test "切换远程会话 waiting for somewhere to go: the first of its station's
   let r = switch_saying(terms, screens)
   r.tap_label(tr("web-pages.remote.switchSession"))
   r.t.run_for(sf::open_hold_ms / 4.0)
-  terms.set(switch_nothing("terminals", true))
+  switch_told(terms, switch_nothing("terminals", true))
   r.t.run_for(sf::open_hold_ms / 4.0)
-  screens.set(switch_screens(true, true))
+  switch_told(screens, switch_screens(true, true))
   r.t.run_for(ui::move_most_ms)
   let now = switch_shown(r)
   if now != "Willow 的屏幕, 浏览器, 新建浏览器" { panic("its terminals taken back, its screens told after: " + now + ", said: " + sfbase::toast_words()) }
