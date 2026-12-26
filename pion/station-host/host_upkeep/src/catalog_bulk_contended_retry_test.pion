@@ -630,7 +630,7 @@ test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, c
   rig_s.db.close()
   ca_cleanup(rig_s.root)
 
-  // 3) compact hits attempt == 2 cap then falls back and commits.
+  // 3) compact hits attempt == 3 cap then falls back and commits.
   let rig_c = CaRig::new()
   let (t_c, _, _, _, old_pack_c, _, _) = dcu_seed_split_fixture(rig_c, true, false)
   let orphans_c = w8d_seed_aged_orphans(rig_c, t_c, cap_buckets, "cap-c-orph")
@@ -668,7 +668,7 @@ test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, c
     base_c(method, url, h, body)
   }, fn() {})
   live_ok(cloud_c.compact(rig_c.db, rig_c.now_ref[0], false, workspace="ws"))
-  debug_assert(c_muts == 3, "expected compact cap rounds=3, got " + c_muts.to_string())
+  debug_assert(c_muts == 4, "expected compact cap rounds=4, got " + c_muts.to_string())
   debug_assert(!rig_c.bucket.objects.contains(old_pack_c), "capped compact must retire old dirty pack")
   for op in orphans_c { debug_assert(!rig_c.bucket.objects.contains(op), "capped compact must retire aged orphan: " + op) }
   w8d_assert_no_orphan_idx(live_ok(rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN)), rig_c.bucket.objects, c_pw_puts, "cap compact")

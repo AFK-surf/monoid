@@ -240,7 +240,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
       // `upkeep` runs `compact_due` at the same `now` right after `evict_round` sets `last_evict_at`;
       // avoid calling `yield_asks` after evictions in that round have started.
       let allow_yield = force || self.last_evict_at != Some(now)
-      for attempt in 0..<3 {
+      for attempt in 0..<4 {
         if self.is_stopping() { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
         if !force && catalog_is_write_locked(t, pair.0, pair.1) {
           failure = Some(catalog_busy)
@@ -269,7 +269,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           let cat = self.catalog(db,t,pair.0,pair.1)?
           locked_cat = Some(cat)
           cmp_contended = dcu_catalog_changed(t, pair.0, pair.1, mod_seq0, warm.cat, cat)
-          if attempt < 2 && ((cmp_contended && warm.prewrite_aborted) || catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
+          if attempt < 3 && ((cmp_contended && warm.prewrite_aborted) || catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
             cat.release_caches()
             return Err(DCU_RETRY_PREWRITE)
           }
@@ -293,7 +293,18 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             }
             let swept = catalog_sweep_seq(t, pair.0, pair.1) != sweep_seq0
             let sweep = !force && sweep_due(db,cat,now)?
-            if !sweep && !cat.root_rows.contains("v:pending") && !cat.compaction_due(now,force)? { return Ok(()) }
+            let pending = cat.root_rows.contains("v:pending")
+            let compact_due = cat.compaction_due(now,force)?
+            if !sweep && !pending && !compact_due { return Ok(()) }
+            let unwarmed_work = !pending && (
+              warm.snap.is_none() ||
+              (sweep && warm.prelisted.is_none()) ||
+              (compact_due && !warm.did_compact_due)
+            )
+            if attempt < 3 && cmp_contended && unwarmed_work {
+              cat.release_caches()
+              return Err(DCU_RETRY_PREWRITE)
+            }
             let t_mark0 = clock_monotonic_us() / 1000L
             self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
               cached_heads=warm.cached_heads,prelisted=warm.prelisted)?

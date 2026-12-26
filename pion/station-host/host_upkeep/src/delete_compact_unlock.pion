@@ -51,6 +51,7 @@ struct CompactWarmup {
   staged : Array[StagedCompact]
   prewritten : Map[String,PrewrittenLeaf]
   prewrite_aborted : Bool
+  did_compact_due : Bool
   all_uploaded : Array[String]
   skip_attempted : Bool
 }
@@ -58,7 +59,7 @@ struct CompactWarmup {
 fn dcu_empty_compact() -> CompactWarmup {
   CompactWarmup::{
     cat: None, snap: None, cached_heads: None, prelisted: None,
-    staged: [], prewritten: Map::new(), prewrite_aborted: false, all_uploaded: [], skip_attempted: false,
+    staged: [], prewritten: Map::new(), prewrite_aborted: false, did_compact_due: false, all_uploaded: [], skip_attempted: false,
   }
 }
 
@@ -579,6 +580,6 @@ fn dcu_warm_compact(
   }
   Ok(CompactWarmup::{
     cat: Some(cat), snap: Some(snap), cached_heads: cached_heads, prelisted: prelisted,
-    staged: staged, prewritten: prewritten, prewrite_aborted: prewrite_aborted, all_uploaded: all_uploaded, skip_attempted: false,
+    staged: staged, prewritten: prewritten, prewrite_aborted: prewrite_aborted, did_compact_due: compact_due, all_uploaded: all_uploaded, skip_attempted: false,
   })
 }

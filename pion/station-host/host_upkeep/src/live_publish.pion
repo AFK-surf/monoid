@@ -344,7 +344,8 @@ fn live_append(base : LiveHead, head : station_replica::Head, tf : Map[String,In
 
 // Confirm cold reuse and all other retained generations before retiring any log.
 fn LiveView::publish_logs(self : LiveView, level : S3Level, data : String, head : station_replica::Head,
-  heads : Map[String,LiveHead], base : Option[LiveHead], retire : Bool) -> Result[Map[String,String],String] {
+  heads : Map[String,LiveHead], base : Option[LiveHead], retire : Bool,
+  prefetched_logs : Option[Map[String, Bytes]] = None) -> Result[Map[String,String],String] {
   let logs : Map[String,String] = Map::new()
   let prior = live_head_objects(heads)?
   let old = heads.get(head.gen)
@@ -389,10 +390,7 @@ fn LiveView::publish_logs(self : LiveView, level : S3Level, data : String, head 
     let key = self.cat.allocate("log")
     if prior.contains(key) { return Err("Duplicate S3 log key") }
     let id = head.gen+"/"+batch
-    let bytes = match s3_step("files",fn() { s3_replica_bytes(data+"/replica/own/"+head.workspace+"/"+head.gen+"/log/"+batch) }) {
-      Ok(b) => b
-      Err(e) => return Err(e.why)
-    }
+    let bytes = live_take_prefetched_log(prefetched_logs, batch, data+"/replica/own/"+head.workspace+"/"+head.gen+"/log/"+batch)?
     self.put(key,"log/"+id,bytes)?
     logs.set(batch,key)
   }
@@ -619,7 +617,7 @@ fn live_publish(
             let held = station_replica::Held::{gens:gens,files:[],has_unverified_head:false,unverified_gens:[]}
             if behind(head,held) || cat.get("h:"+gen)? == Some("-") { return Err("S3 already holds a newer generation") }
             if legacy.length() == 0 { return Ok(LegacyOutcome::Gone) }
-            Ok(LegacyOutcome::Step(live_publish_legacy_locked(level,data,head,originals,light,tf,sources,retire,cat,view,base,heads,legacy,single,proven,pass,settled,step_ms,step_staged)?))
+            Ok(LegacyOutcome::Step(live_publish_legacy_locked(level,data,head,originals,light,tf,sources,retire,cat,view,base,heads,legacy,single,proven,pass,settled,step_ms,step_staged,prefetched_logs=Some(prefetched_logs))?))
           }) },op="live_publish_legacy") })?
         match leg {
           LegacyOutcome::Step(d) => { retries = 0; d }
