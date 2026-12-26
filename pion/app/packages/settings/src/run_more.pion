@@ -68,7 +68,9 @@ pub fn machine_sessions_offer_node(parent : view::View, core : Core, station : (
 }
 
 ///|
-/// The offer (offer: 4 by 10 in, its parts 6 apart, the hover's ground; 13 on 20, muted) and its mark (Monitor 14).
+/// The offer (offer: 4 by 10 in, its parts 6 apart, the hover's ground, which stands out of what holds it at both sides,
+/// so its words have all of that width; 13 on 20, muted, on as many lines as it takes) and its mark (Monitor 14, on the
+/// first of them).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: machine_offer_box
 
@@ -249,28 +251,33 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
         }
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
       |> ignore
-      f.show(at_once=true, fn() { among.get().0.length() > 1 }, fn(seg) {
-        sf::segmented_node(seg, fn() {
-          let (runtimes, _, _, shown_n) = among.get()
-          let labels = [tr("android-chat.new.machine.all") + " " + shown_n.to_string()]
-          for r in runtimes {
-            labels.push(runtime_label(r.0) + " " + r.1.to_string())
-          }
-          labels
-        }, fn() {
-          let rt = rt_now()
-          let runtimes = among.get().0
-          let mut at = 0
-          for i in 0..<runtimes.length() {
-            if runtimes[i].0 == rt {
-              at = i + 1
-              break
+      // (as wide as the line over it, so both end on one edge; made again as another folder has more or fewer runtimes: a
+      // choice of a few keeps the number of options it is made with)
+      f.show(at_once=true, fn() { among.get().0.length() > 1 }, fn(ran) {
+        ran.pick(at_once=true, fn() { among.get().0.length() }, fn(seg, _) {
+          sf::seg_fill_node(seg, fn() {
+            let (runtimes, _, _, shown_n) = among.get()
+            let labels = [tr("android-chat.new.machine.all") + " " + shown_n.to_string()]
+            for r in runtimes {
+              labels.push(runtime_label(r.0) + " " + r.1.to_string())
             }
-          }
-          at
-        }, fn(picked) {
-          let runtimes = among.untracked().0
-          runtime.set(if picked == 0 || picked > runtimes.length() { "" } else { runtimes[picked - 1].0 })
+            labels
+          }, fn() {
+            let rt = rt_now()
+            let runtimes = among.get().0
+            let mut at = 0
+            for i in 0..<runtimes.length() {
+              if runtimes[i].0 == rt {
+                at = i + 1
+                break
+              }
+            }
+            at
+          }, fn(picked) {
+            let runtimes = among.untracked().0
+            runtime.set(if picked == 0 || picked > runtimes.length() { "" } else { runtimes[picked - 1].0 })
+          }, loc="src/sfapp/settings/run_more.pion@stillfail")
+          |> ignore
         }, loc="src/sfapp/settings/run_more.pion@stillfail")
       }, loc="src/sfapp/settings/run_more.pion@stillfail")
     }, loc="src/sfapp/settings/run_more.pion@stillfail")
@@ -298,11 +305,25 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
         } else {
           let sv = fn() { session_of(key) }
           let r = b.box(fn(r) {
-            sf::choice_row_node(r, fn() { first_text(sv(), ["title", "first"], "") }, fn() { false }, note=fn() { first_text(sv(), ["where", "meta"], "") }, lead=fn(m) { sf::maker_mark_node(m, "", signals::untracked(fn() { text(sv(), "runtime") }), machine_mark, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore }, tag=fn(g) {
-              g.show(at_once=true, fn() { has(sv(), "session") }, fn(p) {
+            // (when it last went on: at its title's end on a wide window, where the eye goes down the times; on a phone
+            // after where it ran, the title's lines whole. `meta`, said where no folder is known, has it already)
+            let narrow = sf::look_node(r) is .Narrow
+            let when = fn() { text(sv(), "when") }
+            let note = fn() {
+              let at = first_text(sv(), ["where", "meta"], "")
+              if narrow && when() != "" && text(sv(), "where") != "" { at + " · " + when() } else { at }
+            }
+            sf::choice_row_node(r, fn() { first_text(sv(), ["title", "first"], "") }, fn() { false }, label_lines=machine_title_lines, note=note, note_made=fn(n) {
+              // (that it is a chat already stands after them, on a line of its own where theirs has not the room)
+              n.row(.Is(true), loc="src/sfapp/settings/run_more.pion@stillfail").wraps(.Is(Some(ui::Space::S1.px())), loc="src/sfapp/settings/run_more.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfapp/settings/run_more.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
+              let words = sf::words_node(n, note, fn() { machine_note_words(narrow) }, loc="src/sfapp/settings/run_more.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/run_more.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/run_more.pion@stillfail")
+              n.show(at_once=true, fn() { has(sv(), "session") }, fn(p) {
                 sf::pill_node(p, fn() { fill("android-chat.new.machine.inApp", [("app", sf::product())]) }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore
               }, loc="src/sfapp/settings/run_more.pion@stillfail")
-            }, trail=fn(t) { sf::words_node(t, fn() { text(sv(), "when") }, fn() { machine_when }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore }, press=fn() {
+              words
+            }, lead=fn(m) { sf::maker_mark_node(m, "", signals::untracked(fn() { text(sv(), "runtime") }), machine_mark, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore }, trail?=if narrow { Option::None } else {
+              Some(fn(t : view::View) { sf::words_node(t, when, fn() { machine_when }, loc="src/sfapp/settings/run_more.pion@stillfail") |> ignore })
+            }, press=fn() {
               match signals::untracked(sv) {
                 Some(s) => look_at_machine_session(core, station, s)
                 Option::None => ()
@@ -329,6 +350,16 @@ pub fn open_machine_sessions(core : Core, station : String, name : String) -> Un
 
 ///|
 // moved to 00_init_order.pion: machine_mark
+
+///|
+/// How many lines a session's title goes on at most (all of it is on its look, a press further in).
+let machine_title_lines : Int = 2
+
+///|
+/// A session's note: a page row's, only as wide as its words, the rest of the line left to what stands after them.
+fn machine_note_words(narrow : Bool) -> ui::TextStyle {
+  (if narrow { sf::pg_link_note } else { sf::wide_list_note }).then(ui::text_style(w=.Hug))
+}
 
 ///|
 /// The filters over the machine's sessions (their search and folder's line, the runtimes under it), 10 apart.

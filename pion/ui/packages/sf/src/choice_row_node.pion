@@ -17,10 +17,13 @@ import "view"
 /// open: it is that one's, as a menu's trigger is). `ink`: its label's own (red for one that takes something away).
 /// `grounded`: given the box its ground is drawn on as it is made (what is put up beside it stands by that).
 /// `label_made`, `note_made`: what makes its label's words and its note's in the box given, where they are not a page
-/// row's words as said (a face's name and a line of it, each drawn in that face), where those would be. Read out a
-/// button named `label` (a radio where `radio`: one of a list that is one choice), selected while chosen.
+/// row's words as said (a face's name and a line of it, each drawn in that face), where those would be. `label_lines`:
+/// how many lines its label goes on at most, the last ending in an ellipsis (a list of titles of any length, looked
+/// through); all of them where not said, and one in a `compact` row. `tag` is for a label known to be short, whose line
+/// it shares; what belongs to one of any length is part of its note (`note_made`). Read out a button named `label` (a
+/// radio where `radio`: one of a list that is one choice), selected while chosen.
 
-pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () -> Bool, press? : () -> Unit, note? : () -> String, body? : (view::View) -> Unit, lead? : (view::View) -> Unit, tag? : (view::View) -> Unit, trail? : (view::View) -> Unit, ink? : () -> Int64, note_ink? : () -> Int64, compact? : Bool, disabled? : () -> Bool, held? : () -> Bool, grounded? : (view::View) -> Unit, label_made? : (view::View) -> view::View, note_made? : (view::View) -> view::View, radio? : Bool, loc~ : String = "") -> Unit {
+pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () -> Bool, press? : () -> Unit, note? : () -> String, body? : (view::View) -> Unit, lead? : (view::View) -> Unit, tag? : (view::View) -> Unit, trail? : (view::View) -> Unit, ink? : () -> Int64, note_ink? : () -> Int64, compact? : Bool, disabled? : () -> Bool, held? : () -> Bool, grounded? : (view::View) -> Unit, label_made? : (view::View) -> view::View, note_made? : (view::View) -> view::View, label_lines? : Int, radio? : Bool, loc~ : String = "") -> Unit {
   let radio = match radio { Some(x) => x, None => false }
   let note = match note { Some(x) => x, None => fn() { "" } }
   let compact = match compact { Some(x) => x, None => false }
@@ -185,7 +188,9 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
               words.gap(view::Live::Is(ui::Space::S0_5.px()), loc="src/controls/choice_row_node.pion@ui") |> ignore
             }
             words.box(fn(first) {
-              first.row(view::Live::Is(true), loc="src/controls/choice_row_node.pion@ui").gap(view::Live::Is(12.0), loc="src/controls/choice_row_node.pion@ui").lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/controls/choice_row_node.pion@ui") |> ignore
+              // (its end on the first of its label's lines, never across the middle of them; a label always on one line,
+              // or made of its own, as tall as it is drawn: across its middle)
+              first.row(view::Live::Is(true), loc="src/controls/choice_row_node.pion@ui").gap(view::Live::Is(12.0), loc="src/controls/choice_row_node.pion@ui").lines_up(view::Live::Is(Some(if compact || label_made is Some(_) { view::Along::Middle } else { .Start })), loc="src/controls/choice_row_node.pion@ui") |> ignore
               // (its label and what follows it on its line, 6 apart: choice_label_line)
               first.box(fn(line) {
                 line.row(view::Live::Is(true), loc="src/controls/choice_row_node.pion@ui").gap(view::Live::Is(6.0), loc="src/controls/choice_row_node.pion@ui").lines_up(view::Live::Is(Some(view::Along::Middle)), loc="src/controls/choice_row_node.pion@ui").grow(view::Live::Is(1.0), loc="src/controls/choice_row_node.pion@ui").basis(view::Live::Is(Some(0.0)), loc="src/controls/choice_row_node.pion@ui").min_width(view::Live::Is(Some(0.0)), loc="src/controls/choice_row_node.pion@ui") |> ignore
@@ -196,6 +201,8 @@ pub fn choice_row_node(parent : view::View, label : () -> String, chosen : () ->
                     let base = if narrow { pg_row_title } else { desk_list_title }
                     if compact {
                       base.then(ui::text_style(wrap=false, w=ui::Len::Cut))
+                    } else if label_lines is Some(most) {
+                      base.then(ui::text_style(wrap=true, max_lines=most))
                     } else {
                       base.then(in_lines)
                     }

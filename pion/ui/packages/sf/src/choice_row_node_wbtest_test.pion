@@ -410,3 +410,30 @@ test "a compact choice row, a note under its label or none, in both looks, narro
   }
   bw_over()
 }
+
+///|
+test "a choice row's long label on so many lines at most, the last ending in an ellipsis, all of them where none is said; the row's end on the first: both looks, narrow and wide, at large words" {
+  let long = "把上个季度每个项目的发布清单逐条核对一遍，缺负责人和截止日期的都补齐，再按优先级排好写进文档里发给大家看"
+  let fails : Array[String] = []
+  for comma in [false, true] {
+    for c in [(Look::Wide, 0, 1.0), (Look::Wide, 0, 1.3), (Look::Narrow, 2, 1.0), (Look::Narrow, 1, 2.0)] {
+      let (look, platform, fs) = c
+      for most in [Some(2), Option::None] {
+        let at = "\{look.repr()} on \{platform}, words \{fs} times, Comma \{comma}, \{if most is Some(_) { "two at most" } else { "all" }}"
+        let t = bw_case(comma, platform, fs, 360.0, fn(col) {
+          look_lent(col, look)
+          choice_row_node(col, fn() { long }, fn() { false }, label_lines?=most, note=fn() { "Fleet" }, trail=fn(e) { words_node(e, fn() { "Now" }, fn() { ui::text_style(size=.Caption, wrap=false) }) |> ignore }, loc="src/controls/choice_row_node_wbtest.pion@ui")
+        })
+        let lines = t.lines_of(long)
+        cc_fail(fails, if most is Some(_) { lines.length() == 2 && lines[1].ends_with("…") } else { lines.length() > 2 && lines.join("") == long }, "\{at}: \{lines.join(" | ")}")
+        // (across the middle of its label's first line, however many are under that)
+        let (_, y, _, h) = collections::opt_unwrap(t.rect_of(long))
+        let (_, end_y, _, end_h) = collections::opt_unwrap(t.rect_of("Now"))
+        let (first, end) = (y + h / lines.length().to_double() / 2.0, end_y + end_h / 2.0)
+        cc_fail(fails, (first - end).abs() < 0.5, "\{at}: its end across \{end}, its label's first line across \{first}")
+      }
+    }
+  }
+  bw_over()
+  cc_end(fails)
+}
