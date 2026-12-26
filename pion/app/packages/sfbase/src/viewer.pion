@@ -269,6 +269,8 @@ pub struct Viewer {
   pub reads : signals::Signal[Int]
   pub mut pinned : Option[player::MediaStatus]
   pub steps : Stepping
+  // Keep the layout the strip opened with, even if the chat is rebuilt mid-swipe.
+  mut own_media_first : Bool
   pub mut at : String
   pub mut swiping : Bool
   pub mut pulling : Bool
@@ -1004,6 +1006,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     reads: signals::signal(0),
     pinned: Option::None,
     steps: steps,
+    own_media_first: sf::comma_look_now(),
     at: at,
     swiping: false,
     pulling: false,
@@ -3281,7 +3284,7 @@ pub fn Viewer::near(self : Viewer, src : Source, kept? : collections::OrderedMap
   let kept = match kept { Some(v) => v, None => pv_strip.near }
 
   self.near_by(src, fn(id, f) {
-    match collections::ordered_map_get_mapkey(kept, id) {
+    let neighbor = match collections::ordered_map_get_mapkey(kept, id) {
       Some(n) => n
       Option::None => {
         let n = f()
@@ -3289,6 +3292,9 @@ pub fn Viewer::near(self : Viewer, src : Source, kept? : collections::OrderedMap
         n
       }
     }
+    // A cached neighbour can have been read ahead for a previous opening.
+    if self.steps is .InChat(_, _) { neighbor.own_media_first = self.own_media_first }
+    neighbor
   })
 }
 
@@ -3306,16 +3312,8 @@ fn Viewer::near_by[T](self : Viewer, src : Source, made : (String, () -> Viewer)
   }
   match self.steps {
     .NoSteps => (Option::None, Option::None)
-    .InChat(thread, session) => {
-      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(self.station)), ("path", codec::Json::String(self.file.path))])
-      let at = self.gallery_at()
-      if at != "" {
-        p.set("at", codec::Json::String(at))
-      }
-      match thread {
-        Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
-        Option::None => p.set("session", codec::Json::String(session))
-      }
+    .InChat(_, session) => {
+      guard image_near_params(self) is Some(p) else { return (Option::None, Option::None) }
       near_asked.set(codec::Json::Object(p).stringify(), p)
       let told = src.topic("imageNear", p).get().value
       let side = fn(k : String) -> Option[T] {

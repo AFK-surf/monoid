@@ -680,17 +680,20 @@ pub struct ImageOrder {
   first : Map[String, Int]
   places : Map[String, Array[Int]]
   sent : Map[String, Int]
+  // Only for mixed rows of mine. At each slot, its display index and the
+  // stored index at that display slot when media precede quotes.
+  media_first : Map[Int, (Int, Int)]
 }
 
 pub fn ImageOrder::new() -> ImageOrder {
-  ImageOrder::{ files: [], first: Map::new(), places: Map::new(), sent: Map::new() }
+  ImageOrder::{ files: [], first: Map::new(), places: Map::new(), sent: Map::new(), media_first: Map::new() }
 }
 
 fn image_key(path : String, place : String) -> String {
   path.length().to_string() + ":" + path + place
 }
 
-fn ImageOrder::message(self : ImageOrder, m : base_codec::Json, row : String, seq : Int) -> Unit {
+fn ImageOrder::message(self : ImageOrder, m : base_codec::Json, row : String, seq : Int, mine : Bool) -> Unit {
   let add = fn(f : base_codec::Json, suffix : String) -> Unit {
     match (cj_get(f, "name"), cj_get(f, "owner")) {
       (Some(base_codec::Json::Str(name)), Some(base_codec::Json::Str(_))) => if is_image_name(name) {
@@ -716,6 +719,7 @@ fn ImageOrder::message(self : ImageOrder, m : base_codec::Json, row : String, se
     }
   }
   let files = cj_arr(m, "attachments")
+  let start = self.files.length()
   let quotes = cj_arr(m, "quotes")
   let quoted : Array[String] = []
   for i in 0..<quotes.length() {
@@ -731,6 +735,7 @@ fn ImageOrder::message(self : ImageOrder, m : base_codec::Json, row : String, se
       }
     }
   }
+  let split = self.files.length()
   let beside : Array[base_codec::Json] = []
   for f in files {
     let name = match cj_text(f, "name") { Some(n) => n; None => "" }
@@ -765,6 +770,14 @@ fn ImageOrder::message(self : ImageOrder, m : base_codec::Json, row : String, se
       add(beside[i], "/f")
     }
   }
+  // Count actual images, not quote entries. Rotate the two runs as units.
+  let size = self.files.length() - start
+  let q = split - start
+  if mine && q > 0 && q < size {
+    for i in 0..<size {
+      self.media_first.set(start + i, (start + (i + size - q) % size, start + (i + q) % size))
+    }
+  }
 }
 
 /// Files in source order, before quote and inline placement.
@@ -784,7 +797,7 @@ pub fn image_placed(text : String, files : Array[base_codec::Json]) -> base_code
 
 /// The parts of page_shown and page_drawn consumed by ImageOrder. Owner and
 /// mention resolution depend on the current chat and never go into storage.
-pub fn ImageOrder::append_messages(self : ImageOrder, messages : Array[base_codec::Json], agents : Array[base_codec::Json], members : views::Members) -> Unit {
+pub fn ImageOrder::append_messages(self : ImageOrder, messages : Array[base_codec::Json], agents : Array[base_codec::Json], members : views::Members, is_viewer? : (String) -> Bool) -> Unit {
   let owner = attachment_owner(agents)
   for m in messages {
     let files = image_files(m)
@@ -812,7 +825,11 @@ pub fn ImageOrder::append_messages(self : ImageOrder, messages : Array[base_code
       }
     }
     let row = match cj_text(m, "outgoing") { Some(o) if o != "" => "o:" + o; _ => "m:" + tg_ts(m) }
-    self.message(base_codec::json_obj(fields), row, cj_num(m, "seq").unwrap_or(-1.0).to_int())
+    let mine = match is_viewer {
+      Some(matches) if cj_text(m, "authorKind") == Some("person") => matches(cj_text(m, "author").unwrap_or(""))
+      _ => false
+    }
+    self.message(base_codec::json_obj(fields), row, cj_num(m, "seq").unwrap_or(-1.0).to_int(), mine)
   }
 }
 
@@ -822,7 +839,7 @@ pub fn ImageOrder::append(self : ImageOrder, m : base_codec::Json) -> Unit {
     Some(o) if o != "" => "o:" + o
     _ => "m:" + tg_ts(m)
   }
-  self.message(m, row, seq)
+  self.message(m, row, seq, cj_true(m, "mine"))
 }
 
 fn ImageOrder::find(self : ImageOrder, path : String, at : Option[String], outgoing : Map[Int, String]) -> Int {
@@ -855,10 +872,10 @@ fn ImageOrder::find(self : ImageOrder, path : String, at : Option[String], outgo
 
 /// The outbox is a separately drawn tail. Resolve the two neighbors' current
 /// delivery identities and upload tokens only after looking up the occurrence.
-pub fn ImageOrder::near(self : ImageOrder, path : String, at : Option[String], outgoing : Map[Int, String], outbox : Array[base_codec::Json], upload : (String) -> Option[String]) -> base_codec::Json {
+pub fn ImageOrder::near(self : ImageOrder, path : String, at : Option[String], outgoing : Map[Int, String], outbox : Array[base_codec::Json], upload : (String) -> Option[String], own_media_first~ : Bool = false) -> base_codec::Json {
   let tail = ImageOrder::new()
   for o in outbox {
-    tail.message(o, "o:" + (match cj_get(o, "id") { Some(base_codec::Json::Str(s)) => s; Some(base_codec::Json::Num(n, _)) => ch_num_text(n); _ => "" }), -1)
+    tail.message(o, "o:" + (match cj_get(o, "id") { Some(base_codec::Json::Str(s)) => s; Some(base_codec::Json::Num(n, _)) => ch_num_text(n); _ => "" }), -1, true)
   }
   let n = self.files.length()
   let count = n + tail.files.length()
@@ -867,7 +884,15 @@ pub fn ImageOrder::near(self : ImageOrder, path : String, at : Option[String], o
     let j = tail.find(path, at, Map::new())
     if j >= 0 { index = n + j }
   }
-  let item = fn(i : Int) -> (base_codec::Json, String) {
+  let positions = fn(i : Int) -> (Int, Int) {
+    if !own_media_first { return (i, i) }
+    if i < n { return self.media_first.get(i).unwrap_or((i, i)) }
+    let j = i - n
+    let (shown, stored) = tail.media_first.get(j).unwrap_or((j, j))
+    (n + shown, n + stored)
+  }
+  let item = fn(slot : Int) -> (base_codec::Json, String) {
+    let (_, i) = positions(slot)
     let (file, row, suffix, seq) = if i < n { self.files[i] } else { tail.files[i - n] }
     let now = match outgoing.get(seq) { Some(id) if id != "" => "o:" + id; _ => row }
     let f = if i >= n { file } else {
@@ -881,6 +906,7 @@ pub fn ImageOrder::near(self : ImageOrder, path : String, at : Option[String], o
   if index < 0 {
     return base_codec::json_obj([("count", base_codec::json_int(count))])
   }
+  index = positions(index).0
   let out : Array[(String, base_codec::Json)] = []
   if index > 0 {
     let (bf, bat) = item(index - 1)
@@ -902,10 +928,10 @@ pub fn ImageOrder::near(self : ImageOrder, path : String, at : Option[String], o
 }
 
 /// The same order for a one-off page without a retained thread.
-pub fn image_near(chat : base_codec::Json, path : String, at : Option[String]) -> base_codec::Json {
+pub fn image_near(chat : base_codec::Json, path : String, at : Option[String], own_media_first~ : Bool = false) -> base_codec::Json {
   let order = ImageOrder::new()
   for m in cj_arr(chat, "messages") { order.append(m) }
-  order.near(path, at, Map::new(), cj_arr(chat, "outbox"), fn(_) { None })
+  order.near(path, at, Map::new(), cj_arr(chat, "outbox"), fn(_) { None }, own_media_first~)
 }
 
 /// A message's `ts` as a row key reads it (`${m?.ts ?? ""}`).
