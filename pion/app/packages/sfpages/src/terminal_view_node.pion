@@ -447,10 +447,12 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   }
   let listed = src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(at.station))]; collections::ordered_map_from_array(pairs) }))
   let screens_topic = src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(at.station))]; collections::ordered_map_from_array(pairs) }))
-  // Display/layout capability (avoids strip-height jump while retained); write actions must use `may_act`.
+  // Display/layout capability (avoids strip-height jump while retained); a write, as it is pressed, asks `may_act`, which
+  // says it where it waits for the station's answer.
   let may = fn() { settings::flag(listed.get().value, "open") }
   let may_act = fn() {
-    let st = listed.get()
+    let st = listed.untracked()
+    if !st.is_confirmed_known() { sfbase::station_wait_said(src, at.station, st) }
     st.is_confirmed_known() && settings::flag(st.value, "open")
   }
   let typing_here : signals::Computed[Bool] = signals::computed(fn(was) {
@@ -765,16 +767,15 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     let origin = sfbase::cloud_origin()
     sfbase::copy_then(if origin != "" { origin + path } else { path }, fn() { sfbase::toast_later(sf::t("web-pages.remote.linkCopied")) })
   }
+  // (offered till the station says this person may have no tab of its browser)
+  let browser_none = fn() {
+    let sr = screens_topic.get()
+    sfbase::cap_settled(sr) && !(settings::flag(sr.value, "browser") && settings::flag(sr.value, "control"))
+  }
   let open_url_in_station_browser = fn(url : String) {
-    let sr = signals::untracked(fn() { screens_topic.get() })
-    if !sr.is_confirmed_known() || !(settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")) {
-      return
+    if sfbase::station_new_tab(src, at.station, signals::untracked(fn() { screens_topic.get() }), url=url) is Some(screen) {
+      sfbase::open_screen(at.station, screen, Option::None)
     }
-    let scs = settings::items(sr.value, "screens")
-    let listed_ids = collections::arr_map(collections::arr_filter(scs, fn(sc) {
-      settings::flag(Some(sc), "userTab") || settings::text(Some(sc), "id").starts_with("browser:u_")
-    }), fn(sc) { settings::text(Some(sc), "id") })
-    sfbase::open_remote_browser(src, at.station, listed_ids, url=url)
   }
   let title = fn() { settings::terminal_name(cwd()) }
   let meta = fn() {
@@ -785,7 +786,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     None => ""
   }
   let set_control = fn(control : Bool) {
-    if sfbase::is_window_switching_away(v, station_ws) || !signals::untracked(may_act) {
+    if sfbase::is_window_switching_away(v, station_ws) || !may_act() {
       return
     }
     cur_watch.v = !control
@@ -795,7 +796,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     (src.call)("terminal.take", settings::obj([("view", settings::str(sess.view)), ("control", (if control { codec::Json::True } else { codec::Json::False }))]), sfbase::answer_unread)
   }
   let take = fn() {
-    if sfbase::is_window_switching_away(v, station_ws) || !signals::untracked(may_act) {
+    if sfbase::is_window_switching_away(v, station_ws) || !may_act() {
       return
     }
     cur_watch.v = false
@@ -952,16 +953,14 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     // 结束会话) stands in its place from the start, quiet until the answer lets it, and stays so where it does not)
     let at_open = screens_topic.untracked()
     let screens_known = settings::flag(at_open.value, "known")
+    let tab_at_open = sfbase::new_tab_offered(at_open)
     let terms_at_open = listed.untracked()
     let terms_known = settings::flag(terms_at_open.value, "known")
     let may_waits = terms_at_open.value is None
     sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(p, done) {
       let terms = fn() { if terms_known { settings::items(listed.get().value, "terminals") } else { [] } }
       let scs = fn() { if screens_known { settings::items(screens_topic.get().value, "screens") } else { [] } }
-      let can_browser = fn() {
-        let sr = screens_topic.get()
-        at_open.is_confirmed_known() && sr.is_confirmed_known() && settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")
-      }
+      let can_browser = fn() { tab_at_open && sfbase::new_tab_offered(screens_topic.get()) }
       let other_scs = fn() { collections::arr_filter(scs(), fn(sc) { settings::text(Some(sc), "kind") != "browser" }) }
       let user_browser_ids = fn() {
         collections::arr_map(collections::arr_filter(scs(), fn(sc) { settings::flag(Some(sc), "userTab") || settings::text(Some(sc), "id").starts_with("browser:u_") }), fn(sc) { settings::text(Some(sc), "id") })
@@ -976,32 +975,15 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             let stitle = settings::text(signals::untracked(sv), "title")
             let kind = settings::text(signals::untracked(sv), "kind")
             sf::panel_row_node(row, fn() { settings::text(sv(), "title") }, fn() {
-              let sr = screens_topic.untracked()
-              if !sfbase::live_screen_confirmed(sr, sid) {
-                return
-              }
               done()
               switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen: sid, title: stitle, until_gone: false }))
             }, icon=fn() { if kind == "simulator" { "phone" } else { "monitor" } }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           g.show(fn() { !user_browser_ids().is_empty() || can_browser() }, fn(br) {
             sf::panel_row_node(br, fn() { sf::t("web-pages.remote.openBrowser") }, fn() {
-              let sr = screens_topic.untracked()
-              if !sr.is_confirmed_known() {
-                return
-              }
-              let ids = sfbase::confirmed_user_browser_ids(sr)
-              let target = match settings::browser_tab_to_open(at.station, ids) {
-                Some(id) => id
-                Option::None => {
-                  if !(settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")) {
-                    return
-                  }
-                  settings::new_browser_tab(src.call, at.station, ids, sfbase::answer_unread)
-                }
-              }
+              guard sfbase::station_browser_screen(src, at.station, screens_topic.untracked()) is Some(screen) else { return }
               done()
-              switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen: target, title: "", until_gone: false }))
+              switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen, title: "", until_gone: false }))
             }, icon=fn() { "web" }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           g.each(terms, fn(t) { settings::text(Some(t), "id") }, fn(row, t) {
@@ -1009,35 +991,19 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
             let tid = settings::text(signals::untracked(tv), "id")
             let here = fn() { tid == cur_terminal_id() }
             sf::panel_row_node(row, fn() { terminal_title(tv()) }, fn() {
-              let tr = listed.untracked()
-              if !tr.is_confirmed_known() || !collections::arr_iter(settings::items(tr.value, "terminals")).any(fn(x) { settings::text(Some(x), "id") == tid && !settings::flag(Some(x), "ended") }) {
-                return
-              }
               done()
               if !signals::untracked(here) {
-                go_terminal(tid, !settings::flag(tr.value, "open"), settings::text(signals::untracked(tv), "cwd"))
+                go_terminal(tid, !settings::flag(listed.untracked().value, "open"), settings::text(signals::untracked(tv), "cwd"))
               }
             }, icon=fn() { if here() { "check" } else { "terminal" } }, note=fn() { settings::text(tv(), "cwd") }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           }, loc="src/sfpages/terminal_view_node.pion@stillfail")
           let open_new_browser = fn() {
-            let sr = screens_topic.untracked()
-            if !sr.is_confirmed_known() || !(settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")) {
-              return
-            }
-
-            let ids = collections::arr_map(collections::arr_filter(settings::items(sr.value, "screens"), fn(sc) { settings::flag(Some(sc), "userTab") || settings::text(Some(sc), "id").starts_with("browser:u_") }), fn(sc) { settings::text(Some(sc), "id") })
-
-            let target = settings::new_browser_tab(src.call, at.station, ids, failed_said(sf::t("web-pages.screen.openBrowserWhat")))
-            let nu = screen_ui(screen_key(at.station, target))
+            guard sfbase::station_new_tab(src, at.station, screens_topic.untracked()) is Some(screen) else { return }
+            let nu = screen_ui(screen_key(at.station, screen))
             nu.address_asked.set(nu.address_asked.untracked() + 1)
-            switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen: target, title: "", until_gone: false }))
+            switch_page(.Screen(sfbase::ScreenAt::{ station: at.station, screen, title: "", until_gone: false }))
           }
-          remote_new_session_rows_node(g, may, may_waits, can_browser, done, fn() {
-            if !signals::untracked(may_act) {
-              return
-            }
-            go_terminal("new", false, signals::untracked(cwd))
-          }, open_new_browser)
+          remote_new_session_rows_node(g, may, may_waits, can_browser, done, fn() { go_terminal("new", false, signals::untracked(cwd)) }, open_new_browser)
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
       }, loc="src/sfpages/terminal_view_node.pion@stillfail")
       sf::panel_group_node(p, fn() { "" }, fn(g) {
@@ -1137,7 +1103,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         g.show(ends, fn(e) {
           sf::panel_rule_node(e, loc="src/sfpages/terminal_view_node.pion@stillfail")
           sf::panel_row_node(e, fn() { sf::t("web-pages.terminal.end") }, fn() {
-            if sfbase::is_window_switching_away(v, station_ws) || !signals::untracked(may_act) || signals::untracked(ending) {
+            if sfbase::is_window_switching_away(v, station_ws) || !may_act() || signals::untracked(ending) {
               return
             }
             let id = signals::untracked(cur_terminal_id)
@@ -1539,7 +1505,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       let found_url = terminal_url_at(kept.v, mrow, mcol, has_sel)
       let menu_items : Array[Option[sf::MenuItem]] = []
       match found_url {
-        Some(u) => {
+        Some(u) => if !signals::untracked(browser_none) {
           menu_items.push(Some(sf::menu_item_of(sf::t("web-pages.remote.openInRemoteBrowser"), fn() {
             open_url_in_station_browser(u)
           }, icon="web"),))
@@ -1654,7 +1620,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         let _ = drawn.get()
         sf::soft_keyboard() &&
         (modes_sig.get() & hostapi::term_mode_has_selection) != 0 &&
-        terminal_url_at(kept.v, -1, -1, true) is Some(_)
+        terminal_url_at(kept.v, -1, -1, true) is Some(_) &&
+        !browser_none()
       }, fn(ob) {
         float_pill(ob, fn() { sf::t("web-pages.remote.openInRemoteBrowser") }, fn() {
           match terminal_url_at(kept.v, -1, -1, true) {

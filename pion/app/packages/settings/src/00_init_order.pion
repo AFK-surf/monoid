@@ -71,6 +71,8 @@ pub let answer_unread : (Result[codec::Json, codec::Json]) -> Unit = fn(_) { () 
 // origin: core.mbt:843:5:74:86
 pub let open_terminal_of : signals::Ref[(String, String, String, Bool) -> Unit] = signals::ref_new(fn(_, _, _, _) { })
 
+pub let open_screen_of : signals::Ref[(String, String, String) -> Unit] = signals::ref_new(fn(_, _, _) { })
+
 // origin: devices.mbt:162:1:34:34
 let devices_row_glyph : Double = 18.0
 

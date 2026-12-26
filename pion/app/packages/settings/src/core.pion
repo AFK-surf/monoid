@@ -917,3 +917,10 @@ pub fn Core::quiet(self : Core) -> Core {
 /// compiled by.
 // kept across runs: the app's, said once as it starts
 // moved to 00_init_order.pion: open_terminal_of
+
+///|
+/// What is on a station's screen opened as itself, by station, screen id and title ("" for none): a display, a device,
+/// a tab of its browser. Not `Core`'s `open_screen`, a sign-in's page, which goes as the sign-in ends and is listed as
+/// one. Set as open_terminal_of is.
+// kept across runs: the app's, said once as it starts
+// moved to 00_init_order.pion: open_screen_of

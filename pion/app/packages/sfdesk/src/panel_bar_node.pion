@@ -595,12 +595,7 @@ fn side_mode_menu_open(src : sfbase::Source, r : sfbase::ChatRef, view : () -> O
             }),), ""))
           }
           if can_browser {
-
-            let user_browser_ids = collections::arr_map(collections::arr_filter(cv.screens, fn(s) { s.id.starts_with("browser:u_") }), fn(s) { s.id })
-
-            out.push((Some(sf::menu_item_of(sf::t("web-pages.screen.openBrowserRow"), icon="web", fn() {
-              sfbase::open_remote_browser(src, th_st, user_browser_ids)
-            }),), ""))
+            out.push((Some(sf::menu_item_of(sf::t("web-pages.screen.openBrowserRow"), icon="web", fn() { sfbase::open_remote_browser(src, th_st) })), ""))
           }
           for s in cv.screens {
             let sid = s.id
