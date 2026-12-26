@@ -1,0 +1,25 @@
+# pack.sh <out>: r0 the current beta as it is but for its build number, r1 the same with this change's installer, r2 that one as the next build; signed feed
+set -euo pipefail; O=$1; mkdir -p "$O"
+curl -fsSL --retry 3 -o base.zip https://app.monoid.build/releases/beta/stillfail-station-win32-x64.zip
+python3 - "$O" <<'P'
+import zipfile,sys
+o=sys.argv[1]
+def pack(out,build,ver,mine):
+    z=zipfile.ZipFile('base.zip'); w=zipfile.ZipFile(f'{o}/{out}','w',zipfile.ZIP_DEFLATED,compresslevel=1)
+    put={'BUILD':f'{build}\n'.encode(),'VERSION':(ver*20+'\n').encode()}
+    if mine:
+        for f in 'install.zh.ps1','install.en.ps1': put['bin/'+f]=open('zz/ins/'+f,'rb').read()
+    seen=set()
+    for i in z.infolist():
+        if i.filename.endswith('/'): w.writestr(i,b''); continue
+        k=i.filename.split('/',1)[1]; d=z.read(i)
+        if k=='BUILD': print('base build',d)
+        if k in put: d=put[k]; seen.add(k)
+        w.writestr(i.filename,d)
+    assert seen==set(put),set(put)-seen
+    w.close(); print(out,build,ver)
+pack('r0.zip',99001,'a1',False); pack('r1.zip',99001,'a1',True); pack('r2.zip',99002,'b2',True)
+P
+node scripts/release-sign.ts keygen k.pem | tee k.txt >/dev/null; grep -oE '[A-Za-z0-9+/]{43}=' k.txt | head -1 > "$O/key.txt"
+env -u CI RELEASE_SIGNING_KEY="$(cat k.pem)" node scripts/release-sign.ts station "$O/r2.json" --build 99002 --commit $(printf 'c%.0s' $(seq 40)) win32-x64="$O/r2.zip"
+ls -la "$O"
