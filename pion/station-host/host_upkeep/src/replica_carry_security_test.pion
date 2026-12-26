@@ -1,0 +1,266 @@
+// What another station sends with its chats is not trusted (station/test/replica-path-escape-security.test.ts, its
+// "carry: …" and "export: …" tests): a file is placed only in its own session's room and transcripts, by the hash it
+// was sent under, through no link; and an export follows no link out of a chat's own directories.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+struct CarryAt {
+  root : String
+  base : String
+  data : String
+  /// Where the sent blobs, lists and index are, and a directory no file may land in.
+  from : String
+  outside : String
+}
+
+fn CarryAt::new(tag : String) -> CarryAt {
+  let (root, base) = rw3_tmp("rcs-" + tag)
+  let c = CarryAt::{ root: root, base: base, data: base + "/new-data", from: base + "/from", outside: base + "/outside" }
+  for d in [c.data, c.from, c.outside] { debug_assert(station_sys::mkdir_p(d), "mkdir " + d) }
+  c
+}
+
+fn CarryAt::put(_self : CarryAt, path : String, body : String) -> Unit {
+  let parts = path.split("/")
+  parts.truncate(parts.length() - 1)
+  debug_assert(station_sys::mkdir_p(parts.join("/")) && station_sys::write_file_mode(path, body.to_bytes()), "write " + path)
+}
+
+/// The blob of `body` as it is sent, and its hash.
+fn CarryAt::blob(self : CarryAt, body : String) -> String {
+  self.put(self.from + "/" + rrs_hash(body), body)
+  rrs_hash(body)
+}
+
+fn rcs_room() -> String { rrs_room("room-a") }
+
+fn rcs_ws() -> String { rcs_room() + "/workspace" }
+
+fn rcs_file(path : String, hash : String, size : Int, mode~ : Int = 420) -> String {
+  "{\"path\":" + rrs_q(path) + ",\"hash\":" + rrs_q(hash) + ",\"size\":" + size.to_string() + ",\"mode\":" + mode.to_string() + ",\"mtimeMs\":1700000000000}"
+}
+
+fn rcs_link(path : String, to : String) -> String { "{\"path\":" + rrs_q(path) + ",\"link\":" + rrs_q(to) + "}" }
+
+fn rcs_rooms(c : CarryAt) -> Map[String, String] {
+  let rooms : Map[String, String] = Map::new()
+  rooms.set("chat:room-a", c.data + "/sessions/chat/room-a")
+  rooms
+}
+
+/// Places what `lines` list of session chat:room-a: how many placed, missing and kept, or why it was refused.
+fn CarryAt::place(
+  self : CarryAt, lines : Array[String], list~ : String = "s.jsonl", workspace~ : String = "", room~ : String = "",
+  rooms~ : Option[Map[String, String]] = None, transcripts~ : Option[Array[String]] = None, skip~ : Bool = false,
+  logs~ : Bool = false, projects~ : Bool = false,
+) -> String {
+  if list == "s.jsonl" { self.put(self.from + "/s.jsonl", lines.join("\n") + "\n") }
+  let index = self.from + "/index.json"
+  self.put(index, "{\"v\":2,\"dataDir\":" + rrs_q(rrs_old()) + ",\"sessions\":[{\"key\":\"chat:room-a\",\"workspace\":" + rrs_q(if workspace == "" { rcs_ws() } else { workspace }) +
+    ",\"room\":" + rrs_q(if room == "" { rcs_room() } else { room }) + ",\"list\":" + rrs_q(list) + ",\"files\":" + lines.length().to_string() + ",\"bytes\":0,\"at\":\"\"}],\"gits\":[]}")
+  let log = fn(name : String) -> Option[String] { if logs { Some(self.base + "/" + name) } else { None } }
+  let got = with_files(self.data, fn(files : builders_replica::Files) -> Result[js_json::JValue, String] {
+    builders_replica::carry_place(files, self.data, index, self.from, log("made.txt"), log("aside"), log("placed.txt"), projects,
+      allowed_rooms=rooms, allowed_transcripts=transcripts, skip_unallowed_transcripts=skip)
+  })
+  match got {
+    Ok(v) => rw3_jnum(v, "placed").to_int().to_string() + " " + rw3_jnum(v, "missing").to_int().to_string() + " " + rw3_jnum(v, "kept").to_int().to_string()
+    Err(e) => "refused: " + e
+  }
+}
+
+fn CarryAt::refused(self : CarryAt, what : String, why : String, said : String) -> Unit {
+  debug_assert(said.starts_with("refused: ") && said.contains(why), what + ": " + said)
+  debug_assert(station_sys::read_dir(self.outside).unwrap_or([]).length() == 0, what + ": written outside")
+}
+
+fn CarryAt::remove(self : CarryAt) -> Unit { let _ = remove_tree_under_root(self.root, self.base) }
+
+/// Field `i` of what a path is: kind, size, executable, time, device, inode, mode, owner.
+fn rcs_stat(path : String, i : Int) -> String {
+  match station_sys::lstat_raw(path) { Some(s) => s.split("|")[i]; None => "nothing at " + path }
+}
+
+test "carry security: a blob or a list named out of what was sent is refused" (w : World) {
+  host_shim::set_world(w)
+  let c = CarryAt::new("names")
+  c.put(c.base + "/secret.txt", "SECRET")
+  let body = c.blob("safe-bytes")
+  c.refused("a hash that is a path", "invalid carry blob hash", c.place([rcs_file(rcs_ws() + "/stolen.txt", "../secret.txt", 6)]))
+  c.put(c.base + "/evil.jsonl", rcs_file(rcs_ws() + "/x.txt", body, 10) + "\n")
+  c.refused("a list elsewhere", "unsafe carry list filename", c.place([], list="../evil.jsonl"))
+  debug_assert(station_sys::symlink(c.base + "/secret.txt", c.from + "/" + rrs_hash("linked")), "a blob that is a link")
+  c.refused("a blob that is a link", "not a regular file", c.place([rcs_file(rcs_ws() + "/linked.txt", rrs_hash("linked"), 6)]))
+  debug_assert(!rw3_exists(c.data + "/sessions/chat/room-a/workspace/stolen.txt") && !rw3_exists(c.data + "/sessions/chat/room-a/workspace/x.txt"), "nothing placed")
+  c.remove()
+}
+
+test "carry security: nothing is written through a link, one there already or one sent just before" (w : World) {
+  host_shim::set_world(w)
+  let body = "safe-bytes"
+  let here = CarryAt::new("link-here")
+  let hash = here.blob(body)
+  let ws = here.data + "/sessions/chat/room-a/workspace"
+  debug_assert(station_sys::mkdir_p(ws) && station_sys::symlink(here.outside, ws + "/esc", is_dir=true), "a link out of the room")
+  here.refused("a link there already", "intermediate directory is a symlink", here.place([rcs_file(rcs_ws() + "/esc/pwn.txt", hash, 10)]))
+  here.remove()
+  let sent = CarryAt::new("link-sent")
+  let _ = sent.blob(body)
+  sent.refused("a link sent just before", "intermediate directory is a symlink", sent.place([rcs_link(rcs_ws() + "/esc", sent.outside), rcs_file(rcs_ws() + "/esc/pwn.txt", hash, 10)]))
+  // A chat's uploads are followed by what serves them, so none may be made a link, in any case of its letters.
+  for path in [rcs_ws() + "/uploads", rcs_ws() + "/UPLOADS", rcs_room() + "/Uploads"] {
+    sent.refused(path, "uploads", sent.place([rcs_link(path, sent.outside)], rooms=Some(rcs_rooms(sent)), projects=true))
+  }
+  sent.remove()
+}
+
+test "carry security: a session's files go in its own room alone, however its room is told" (w : World) {
+  host_shim::set_world(w)
+  let c = CarryAt::new("rooms")
+  let hash = c.blob("safe-bytes")
+  let victim = rrs_room("victim") + "/workspace"
+  let mine = [rcs_file(rcs_ws() + "/a.txt", hash, 10)]
+  c.refused("a file of another room", "outside session room", c.place([rcs_file(victim + "/pwn.txt", hash, 10)]))
+  c.refused("a room that is every room", "without session room", c.place(mine, room=rrs_old() + "/sessions/chat"))
+  c.refused("a room and a workspace that are not one's", "without session room", c.place([rcs_file(victim + "/a.txt", hash, 10)], workspace=victim, room=rcs_room() + "/extra"))
+  c.refused("no room allowed", "not in authorized rooms", c.place(mine, rooms=Some(Map::new())))
+  debug_assert(station_sys::read_dir(c.data + "/sessions/chat").unwrap_or([]).length() == 0, "nothing placed in any room")
+  debug_assert(c.place(mine, rooms=Some(rcs_rooms(c))) == "1 0 0", "its own room, allowed")
+  c.remove()
+}
+
+test "carry security: a file placed keeps no special mode, shares nothing with its blob, and is placed again once changed" (w : World) {
+  host_shim::set_world(w)
+  let c = CarryAt::new("placed")
+  let body = "hello-world"
+  let hash = c.blob(body)
+  let tr = fn(rest : String) -> String { rcs_file(rrs_old() + "/transcripts/" + rest, hash, body.length()) }
+  let lines = [
+    rcs_file(rcs_ws() + "/suid.sh", hash, body.length(), mode=2541),
+    rcs_file(rcs_ws() + "/tab\tname.txt", hash, body.length()),
+    rcs_link(rcs_ws() + "/ext-link", "/usr/bin/env"),
+    tr("grok/projA/g1/chat_history.jsonl"),
+    tr("dsh/projA/d1/session.v2.jsonl.zst"),
+    tr("codex/2026/rollout-2026-11-30T12-00-00-cid1.jsonl"),
+  ]
+  let mine = Some(["grok-id:g1", "dsh-id:d1", "codex-id:cid1"])
+  let place = fn(lines : Array[String], skip : Bool) -> String { c.place(lines, rooms=Some(rcs_rooms(c)), transcripts=mine, logs=true, skip=skip) }
+  let first = place(lines, false)
+  debug_assert(first == "6 0 0", first)
+  let ws = c.data + "/sessions/chat/room-a/workspace"
+  debug_assert(rcs_stat(ws + "/suid.sh", 6) == "493", "0755, set-user-ID taken off: " + rcs_stat(ws + "/suid.sh", 6))
+  debug_assert(rcs_stat(ws + "/suid.sh", 5) != rcs_stat(c.from + "/" + hash, 5), "a file of its own, not the blob's")
+  debug_assert(station_sys::readlink(ws + "/ext-link") == Some("/usr/bin/env"), "a link that is only a link is kept")
+  debug_assert(rw3_read_text(c.base + "/made.txt").split("\n").contains("{\"path\":" + rrs_q(ws + "/tab\tname.txt") + "}"), "a name with a tab is one line of the log")
+  debug_assert(place(lines, false) == "0 0 6", "all there as they were sent")
+  debug_assert(station_sys::write_file_mode(ws + "/suid.sh", "TAMPERED!!!".to_bytes()), "changed to the same length")
+  let again = place(lines, false)
+  debug_assert(again == "1 0 5" && rw3_read_text(ws + "/suid.sh") == body, "the changed one alone: " + again)
+
+  for path in [
+    "transcripts/codex/2026/rollout-2026-11-30T12-00-00-other-cid1.jsonl", "transcripts/dsh/projA/d1/session.v2.evil.jsonl", "transcripts/grok/projA/g10/chat_history.jsonl",
+    "homes/p1/agy/.gemini/antigravity-cli/conversations/other.pb",
+  ] {
+    let other = [rcs_file(rrs_old() + "/" + path, hash, body.length())]
+    c.refused(path, "transcript path outside authorized sessions", place(other, false))
+    debug_assert(place(other, true) == "0 0 0", path + " is left where files may be left")
+    debug_assert(!rw3_exists(c.data + "/" + path), path + " was placed")
+  }
+  c.remove()
+}
+
+test "carry security: a file put aside as the one before was cut short is put where that one said" (w : World) {
+  host_shim::set_world(w)
+  let c = CarryAt::new("aside")
+  let hash = c.blob("REPLACED-NEW")
+  let dest = c.data + "/sessions/chat/room-a/workspace/keep.txt"
+  c.put(dest, "KEEP-ORIGINAL")
+  // It said where it would put the original and ended before it moved it there.
+  c.put(c.base + "/aside/list.txt", "{\"path\":" + rrs_q(dest) + ",\"name\":\"missing-slot-1234\"}\n")
+  let said = c.place([rcs_file(rcs_ws() + "/keep.txt", hash, 12)], rooms=Some(rcs_rooms(c)), logs=true, projects=true)
+  debug_assert(said == "1 0 0" && rw3_read_text(dest) == "REPLACED-NEW", said)
+  debug_assert(rw3_read_text(c.base + "/aside/missing-slot-1234") == "KEEP-ORIGINAL", "the original is where it was said to be")
+  debug_assert(rw3_read_text(c.base + "/aside/list.txt").trim().split("\n").length() == 1, "said once")
+  c.remove()
+}
+
+test "carry security: a repository's bundle is kept beside it only as a blob that was sent, and through no link" (w : World) {
+  host_shim::set_world(w)
+  let c = CarryAt::new("bundles")
+  let room = c.data + "/sessions/chat/room-a"
+  debug_assert(station_sys::mkdir_p(room + "/workspace"), "mkdir")
+  c.put(c.base + "/secret.txt", "SECRET")
+  let git = fn(name : String, bundle : String) -> base_codec::Json {
+    match base_codec::json_parse("{\"dir\":" + rrs_q(room + "/workspace/" + name) + ",\"remote\":\"https://example.com/r.git\",\"head\":\"" + rw3_str_repeat("a", 40) + "\",\"branch\":null,\"bundle\":" + rrs_q(bundle) + "}") {
+      Ok(j) => j
+      Err(e) => panic(e)
+    }
+  }
+  let sent = c.blob("bundle")
+  debug_assert(station_sys::symlink(c.base + "/secret.txt", room + "/workspace/repo.carried.bundle"), "a link where the bundle would go")
+  let rebuilt = with_files(c.data, fn(files : builders_replica::Files) -> Result[(Int, Int), String] {
+    Ok(rebuild_gits(files, c.data, c.data + "/repos", c.data, [git("repo", sent), git("evil", "../secret.txt"), git("fine", sent)], c.from,
+      fn(_dir : String, _args : Array[String]) -> Result[String, String] { Err("git fail") }, Some([room]), fn(_m : MadeGit) -> Result[Unit, String] { Ok(()) }))
+  })
+  debug_assert(match rebuilt { Ok((0, 3)) => true; _ => false }, "none rebuilt")
+  debug_assert(rw3_read_text(c.base + "/secret.txt") == "SECRET", "written through the link")
+  debug_assert(!rw3_exists(room + "/workspace/evil.carried.bundle"), "another file taken for a bundle")
+  debug_assert(rw3_read_text(room + "/workspace/fine.carried.bundle") == "bundle", "a bundle sent is kept beside")
+  c.remove()
+}
+
+test "export security: an attachment is taken through no link but its own chat's uploads on another disk" (w : World) {
+  host_shim::set_world(w)
+  let c = CarryAt::new("export")
+  let rooms = c.data + "/sessions/chat"
+  c.put(c.base + "/secret.txt", "TOP-SECRET")
+  c.put(c.base + "/ext-ws/legit.txt", "EXT-OK")
+  c.put(c.base + "/ext-disk/xfile.txt", "XDISK-OK")
+  c.put(rooms + "/chat:victim/workspace/uploads/v.txt", "VICTIM")
+  let link = fn(to : String, at : String) -> Unit { debug_assert(station_sys::symlink(to, at), "link " + at) }
+  link(c.base + "/secret.txt", c.base + "/ext-disk/xfile-sym.txt")
+  debug_assert(host_native::acquire_shell(c.data), "shell")
+  let db = rw3_open_db(c.data + "/stillfail.db")
+  let attach = fn(thread : Int64, paths : Array[String]) -> Unit {
+    let files : Array[String] = []
+    for p in paths { files.push("{\"name\":\"f\",\"size\":10,\"path\":" + rrs_q(p) + "}") }
+    debug_assert(db.run("UPDATE entries SET attachments = ?1 WHERE thread = ?2", [base_codec::json_str("[" + files.join(",") + "]"), base_codec::json_int64(thread)]).is_ok(), "attach")
+  }
+  let sym = rw3_insert_chat(db, c.data, "chat:sym", None, 1)
+  let ws = rooms + "/chat:sym/workspace"
+  debug_assert(station_sys::mkdir_p(ws), "mkdir")
+  link(c.base + "/secret.txt", ws + "/sym.txt")
+  link(c.base, ws + "/symdir")
+  link(c.base + "/ext-disk", ws + "/uploads")
+  attach(sym, [ws + "/sym.txt", ws + "/symdir/secret.txt", ws + "/uploads/xfile.txt", ws + "/uploads/xfile-sym.txt"])
+  let cross = rw3_insert_chat(db, c.data, "chat:xroom", None, 1)
+  debug_assert(station_sys::mkdir_p(rooms + "/chat:xroom/workspace"), "mkdir")
+  link(rooms + "/chat:victim/workspace/uploads", rooms + "/chat:xroom/workspace/uploads")
+  attach(cross, [rooms + "/chat:xroom/workspace/uploads/v.txt"])
+  let ext = rw3_insert_chat(db, c.data, "chat:ext", None, 1)
+  debug_assert(db.run("UPDATE sessions SET workspace = ?1 WHERE key = 'chat:ext'", [base_codec::json_str(c.base + "/ext-ws")]).is_ok(), "a workspace of its own")
+  attach(ext, [c.base + "/ext-ws/legit.txt"])
+  let exp = match builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", c.data + "/stillfail.db", c.data + "/replica", c.data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 },
+  ) { Ok(e) => e; Err(e) => panic(e) }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop")]))
+  let heads = match rw3_jget(rw3_drain(exp, rw3_nothing_told()), "heads") { Some(h) => h; None => panic("heads") }
+  let files = match rw3_jget(heads, RW3_HOME) { Some(h) => rw3_jget(h, "files"); None => None }
+  exp.close()
+  db.close()
+  host_native::release_shell()
+  let taken : Array[String] = []
+  match files {
+    Some(f) => { for body in ["TOP-SECRET", "VICTIM", "EXT-OK", "XDISK-OK"] { if rw3_jget(f, rrs_hash(body)) is Some(_) { taken.push(body) } } }
+    None => panic("files")
+  }
+  debug_assert(taken.join(",") == "EXT-OK,XDISK-OK", "taken: " + taken.join(","))
+  c.remove()
+}

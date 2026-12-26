@@ -1,0 +1,237 @@
+import "builders_replica"
+import "flate"
+import "station_replica"
+import "station_sys"
+
+// Attachments packed and given back as `station/test/cas-image.test.ts` held the reader to: a real PNG and a real PDF,
+// each stored smaller than any general compressor makes it, and every byte of it back.
+
+fn atr_bytes(a : Array[Byte]) -> Bytes {
+  let out = Bytes::new(a.length())
+  for i in 0..<a.length() { out[i] = a[i] }
+  out
+}
+
+fn atr_put(out : Array[Byte], b : Bytes) -> Unit {
+  for i in 0..<b.length() { out.push(b[i]) }
+}
+
+fn atr_deflate(plain : Bytes, level : Int) -> Bytes {
+  match flate::zlib_compress(plain, level) {
+    Ok(z) => z
+    Err(_) => panic("deflate")
+  }
+}
+
+/// A picture's rows, `lead` bytes before each (a PNG's filter byte).
+fn atr_gradient(w : Int, h : Int, lead : Int) -> Bytes {
+  let stride = lead + w * 3
+  let out = Bytes::new(stride * h)
+  for y in 0..<h {
+    for x in 0..<w {
+      let i = y * stride + lead + x * 3
+      out[i] = (x >> 2).to_byte()
+      out[i + 1] = (y >> 2).to_byte()
+      out[i + 2] = ((x + y) >> 2).to_byte()
+    }
+  }
+  out
+}
+
+/// `extra`: the bytes of a private chunk before the end, as an editor keeps its own.
+fn atr_png(w : Int, h : Int, extra : Int = 0) -> Bytes {
+  let table = hr_crc32_table()
+  let out : Array[Byte] = []
+  for n in [137, 80, 78, 71, 13, 10, 26, 10] { out.push(n.to_byte()) }
+  let head : Array[Byte] = []
+  hr_put_u32_be(head, w)
+  hr_put_u32_be(head, h)
+  for n in [8, 2, 0, 0, 0] { head.push(n.to_byte()) }
+  hr_png_chunk(table, out, "IHDR", head)
+  let idat : Array[Byte] = []
+  atr_put(idat, atr_deflate(atr_gradient(w, h, 1), 1))
+  hr_png_chunk(table, out, "IDAT", idat)
+  if extra > 0 { hr_png_chunk(table, out, "paDd", Array::make(extra, 0.to_byte())) }
+  hr_png_chunk(table, out, "IEND", [])
+  atr_bytes(out)
+}
+
+fn atr_hex(plain : Bytes) -> Bytes {
+  let digits = "0123456789ABCDEF".to_bytes()
+  let out : Array[Byte] = []
+  for i in 0..<plain.length() {
+    let v = plain[i].to_int() & 255
+    out.push(digits[v >> 4])
+    out.push(digits[v & 15])
+    if i % 32 == 31 { out.push(10.to_byte()) }
+  }
+  atr_put(out, ">".to_bytes())
+  atr_bytes(out)
+}
+
+fn atr_ascii85(plain : Bytes) -> Bytes {
+  let out : Array[Byte] = []
+  let mut i = 0
+  while i < plain.length() {
+    let have = if plain.length() - i < 4 { plain.length() - i } else { 4 }
+    let mut v = 0L
+    for k in 0..<4 { v = v * 256L + (if k < have { (plain[i + k].to_int() & 255).to_int64() } else { 0L }) }
+    if v == 0L && have == 4 {
+      out.push(122.to_byte())
+    } else {
+      let five : Array[Int] = [0, 0, 0, 0, 0]
+      for k in 0..<5 {
+        five[4 - k] = (v % 85L).to_int()
+        v = v / 85L
+      }
+      for k in 0..<(have + 1) { out.push((five[k] + 33).to_byte()) }
+    }
+    i += 4
+  }
+  atr_put(out, "~>".to_bytes())
+  atr_bytes(out)
+}
+
+/// A picture whose bytes are each half as frequent as the one before, so its codes run from one bit to many.
+fn atr_grain(w : Int, h : Int) -> Bytes {
+  let out = Bytes::new(w * h * 3)
+  let mut seed = 20261L
+  for i in 0..<out.length() {
+    seed = (seed * 1103515245L + 12345L) % 2147483648L
+    let bits = (seed / 65536L).to_int()
+    let mut v = 0
+    while v < 14 && ((bits >> v) & 1) == 1 { v += 1 }
+    out[i] = (v * 17).to_byte()
+  }
+  out
+}
+
+/// The words of a page as a PDF writes them.
+fn atr_page_words() -> Bytes {
+  let sb = StringBuilder::new()
+  sb.write_string("BT /F1 12 Tf 14 TL 72 720 Td\n")
+  for n in 0..<400 {
+    sb.write_string("(Line " + n.to_string() + " of the report: " + (n * 7919 % 1000).to_string() + " chats read.) Tj T*\n")
+  }
+  sb.write_string("ET\n")
+  sb.to_string().to_bytes()
+}
+
+/// A PDF of one page: its words deflated, their length in an object of its own; a deflated picture; a grainy one
+/// deflated and written in base 85; a grey one in hexadecimal; and streams no codec knows or whose length is not true, kept as they are.
+fn atr_pdf() -> Bytes {
+  let out : Array[Byte] = []
+  let say = fn(s : String) -> Unit { atr_put(out, s.to_bytes()) }
+  let stream = fn(id : Int, dict : String, body : Bytes) -> Unit {
+    say(id.to_string() + " 0 obj\n<< " + dict + " >>\nstream\n")
+    atr_put(out, body)
+    say("\nendstream\nendobj\n")
+  }
+  let picture = fn(w : Int, h : Int, space : String) -> String {
+    "/Type /XObject /Subtype /Image /Width " + w.to_string() + " /Height " + h.to_string() + " /ColorSpace /" + space + " /BitsPerComponent 8"
+  }
+  say("%PDF-1.7\n% a comment ( with >> marks\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Lang (en \\(US\\)) /Marked true /Extra null >>\nendobj\n")
+  say("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+  say("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612.0 -792] /Contents 4 0 R /ID <48656C6C6F> /Resources << /XObject << /Im#31 6 0 R /Im2 7 0 R /Im3 8 0 R >> >> >>\nendobj\n")
+  let words = atr_deflate(atr_page_words(), 6)
+  stream(4, "/Length 5 0 R /Filter /FlateDecode", words)
+  say("5 0 obj\n" + words.length().to_string() + "\nendobj\n")
+  let whole = atr_deflate(atr_gradient(640, 480, 0), 1)
+  stream(6, picture(640, 480, "DeviceRGB") + " /Length " + whole.length().to_string() + " /Filter /FlateDecode", whole)
+  let small = atr_ascii85(atr_deflate(atr_grain(200, 100), 6))
+  stream(7, picture(200, 100, "DeviceRGB") + " /Length " + small.length().to_string() + " /Filter [/ASCII85Decode /FlateDecode]", small)
+  let grey = Bytes::new(128 * 128)
+  for i in 0..<grey.length() { grey[i] = ((i % 128 + i / 128) >> 1).to_byte() }
+  let hex = atr_hex(grey)
+  stream(8, picture(128, 128, "DeviceGray") + " /Length " + hex.length().to_string() + " /Filter /ASCIIHexDecode", hex)
+  let odd = "no deflate at all, whatever the dictionary says".to_bytes()
+  stream(9, "/Length " + odd.length().to_string() + " /Filter /FlateDecode", odd)
+  stream(10, "/Length 999999 /Filter /FlateDecode", odd)
+  stream(11, "/Length " + odd.length().to_string() + " /Filter /SomeonesOwn", odd)
+  say("trailer\n<< /Root 1 0 R /Size 12 >>\n%%EOF\n")
+  atr_bytes(out)
+}
+
+/// Packed with the images' codec, in no more than nine tenths of what zstd alone makes of it, and given back whole.
+fn atr_packed(plain : Bytes, what : String) -> (station_replica::FileMeta, Bytes) {
+  let general = cas_pack(plain)
+  let (meta, stored) = cas_pack(plain, recode=true)
+  debug_assert(general.0.codec == "zstd" && meta.codec == "precomp2+zstd", what + ": the codecs are " + general.0.codec + " and " + meta.codec)
+  debug_assert(stored.length() * 10 <= general.1.length() * 9, what + ": " + stored.length().to_string() + " bytes of " + general.1.length().to_string())
+  debug_assert(meta.orig_size == plain.length().to_int64() && meta.stored_size == stored.length().to_int64(), what + ": sizes")
+  debug_assert(meta.orig_sha256 == general.0.orig_sha256 && meta.stored_sha256 != general.0.stored_sha256, what + ": hashes")
+  debug_assert(atr_back(meta, stored) == plain, what + ": not every byte came back")
+  debug_assert(atr_back(general.0, general.1) == plain, what + ": not every byte came back from zstd")
+  (meta, stored)
+}
+
+fn atr_back(meta : station_replica::FileMeta, stored : Bytes, preview : Bool = false) -> Bytes {
+  match cas_decode(meta, stored, preview) {
+    Ok(b) => b
+    Err(e) => panic("not given back: " + e)
+  }
+}
+
+fn atr_refused(meta : station_replica::FileMeta, stored : Bytes) -> String {
+  match cas_decode(meta, stored, false) {
+    Ok(_) => panic("bytes that are not the attachment's were given out")
+    Err(e) => e
+  }
+}
+
+/// A byte of what is stored changed, or another original named: nothing is given out.
+fn atr_holds_to_its_hashes(meta : station_replica::FileMeta, stored : Bytes) -> Unit {
+  let bad = stored.slice(0, stored.length())
+  bad[0] = (bad[0].to_int() ^ 1).to_byte()
+  debug_assert(atr_refused(meta, bad) == "stored attachment hash mismatch", "a changed byte")
+  debug_assert(atr_refused(meta, stored.slice(0, stored.length() - 1)) == "stored attachment size mismatch", "a byte short")
+  let other = station_replica::FileMeta::{ ..meta, orig_sha256: rw3_str_repeat("0", 64) }
+  debug_assert(atr_refused(other, stored) == "original attachment hash mismatch", "another original")
+}
+
+test "attachment kept: a PNG is given back to the byte, and shown as a WebP of its size" (w : World) {
+  station_sys::set_world(w)
+  let png = atr_png(1280, 720)
+  let (meta, stored) = atr_packed(png, "PNG")
+  let shown = atr_back(meta, stored, preview=true)
+  debug_assert(cas_image_type(shown) == "image/webp" && shown.length() < png.length(), "the picture shown is a WebP")
+  // A lossless WebP says its width and height less one in the 28 bits after its 0x2f mark.
+  let at = fn(i : Int) -> Int { shown[i].to_int() & 255 }
+  debug_assert(shown.slice(12, 16) == "VP8L".to_bytes() && at(20) == 0x2f, "it loses nothing")
+  let size = at(21) | (at(22) << 8) | (at(23) << 16) | (at(24) << 24)
+  debug_assert((size & 0x3fff) == 1279 && ((size >> 14) & 0x3fff) == 719, "it is as wide and as high")
+  atr_holds_to_its_hashes(meta, stored)
+}
+
+test "attachment kept: a PDF is given back to the byte, its words, pictures and what no codec knows" (w : World) {
+  station_sys::set_world(w)
+  let pdf = atr_pdf()
+  let (meta, stored) = atr_packed(pdf, "PDF")
+  debug_assert(atr_back(meta, stored, preview=true) == pdf, "a PDF is shown as itself")
+  atr_holds_to_its_hashes(meta, stored)
+}
+
+test "attachment kept: 16 MiB of a PNG or a PDF is packed, a byte more is kept as it is" (w : World) {
+  station_sys::set_world(w)
+  let most = 16 * 1024 * 1024
+  let bare = atr_png(640, 360).length()
+  let png = atr_png(640, 360, extra=most - bare - 12)
+  let page = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n".to_bytes()
+  let pdf_of = fn(size : Int) -> Bytes {
+    let out = Bytes::new(size)
+    for i in 0..<size { out[i] = 32.to_byte() }
+    for i in 0..<page.length() { out[i] = page[i] }
+    let end = "\n%%EOF\n".to_bytes()
+    for i in 0..<end.length() { out[size - end.length() + i] = end[i] }
+    out
+  }
+  for whole in [png, pdf_of(most)] {
+    debug_assert(whole.length() == most, "exactly 16 MiB")
+    let (meta, stored) = cas_pack(whole, recode=true)
+    debug_assert(meta.codec != "raw" && stored.length() * 10 < most, "packed small as " + meta.codec)
+    debug_assert(atr_back(meta, stored) == whole, "every byte back")
+  }
+  let over = pdf_of(most + 1)
+  let (meta, stored) = cas_pack(over, recode=true)
+  debug_assert(meta.codec == "raw" && stored == over && atr_back(meta, stored) == over, "one byte past the most")
+}

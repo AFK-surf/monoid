@@ -1,0 +1,151 @@
+// `--builder replica-chat` as another process asks it (station/test/replica-chat-builder.test.ts): the line it writes for
+// a chat of a copy, its bounds as asked, what it says of a chat or a copy that is not there, and its scratch fold gone.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+struct ChatCopy {
+  parent : String
+  data : String
+  dir : String
+  big : Int64
+  odd : Int64
+}
+
+/// A copy of two chats. The big one: 30 messages, every third far longer than the least text asked, in characters of
+/// three and four bytes; a station notice; an edit; twelve files; 23 more sessions, the last to join and its own left.
+/// The odd one: attachments that are no JSON, and a session nobody has a row of.
+fn ChatCopy::open(tag : String) -> ChatCopy {
+  let (parent, data) = rw3_tmp(tag)
+  debug_assert(host_native::acquire_shell(data), "shell")
+  let db = rw3_open_db(data + "/stillfail.db")
+  let run = fn(sql : String, params : Array[base_codec::Json]) -> Unit {
+    match db.run(sql, params) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+  }
+  let str = fn(s : String) -> base_codec::Json { base_codec::json_str(s) }
+  let int = fn(n : Int) -> base_codec::Json { base_codec::json_int(n) }
+  let big = rw3_insert_chat(db, data, "chat:big", None, 0)
+  let entry = fn(n : Int, kind : String, by : String, text : String, files : String, target : Int) -> Unit {
+    run("INSERT INTO entries(thread,n,ts,kind,target,author_kind,author,text,attachments,at) VALUES(?1,?2,?3,?4,?5,?6,'p@x',?7,?8,?2)",
+      [base_codec::json_int64(big), int(n), str("big." + n.to_string()), str(kind), if target > 0 { int(target) } else { base_codec::json_null() }, str(by), str(text), str(files)])
+  }
+  for i in 1..<31 {
+    let long = if i % 6 == 0 { rw3_str_repeat("😀", 5000) } else if i % 3 == 0 { rw3_str_repeat("字", 6000) } else { "" }
+    entry(i, "message", if i % 2 == 0 { "agent" } else { "person" }, "said " + i.to_string() + " " + long, "[]", 0)
+  }
+  entry(31, "message", "station", "a notice", "[]", 0)
+  entry(32, "edit", "person", "edited 字", "[]", 29)
+  let files : Array[String] = []
+  for i in 0..<12 { files.push("{\"name\":\"文件-" + i.to_string() + ".txt\",\"size\":1,\"path\":\"/nowhere/" + i.to_string() + "\"}") }
+  entry(33, "message", "person", "看附件", "[" + files.join(",") + "]", 0)
+  for s in 0..<23 {
+    let key = "chat:extra" + s.to_string()
+    run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES(?1,'chat','thread','codex','cx','/w',?1,1,1)", [str(key)])
+    run("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(?1,?2,'chat',?3,?4)",
+      [base_codec::json_int64(big), str(key), int(10 + s), if s == 22 { int(999) } else { base_codec::json_null() }])
+  }
+  run("UPDATE thread_sessions SET left_at = 999 WHERE session = 'chat:big'", [])
+  let odd = rw3_insert_chat(db, data, "chat:odd", None, 2)
+  run("UPDATE entries SET attachments = '[{\"name\":\"half' WHERE thread = ?1", [base_codec::json_int64(odd)])
+  run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'chat:ghost','chat',5)", [base_codec::json_int64(odd)])
+  let exp = match builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", data + "/stillfail.db", data + "/replica", data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 },
+  ) { Ok(e) => e; Err(e) => panic(e) }
+  exp.set_places(rw3_places([(RW3_HOME, "大站 😀")]))
+  let heads = match rw3_jget(rw3_drain(exp, rw3_nothing_told()), "heads") { Some(h) => h; None => panic("heads") }
+  let gen = match rw3_jget(heads, RW3_HOME) { Some(h) => rw3_jstr(h, "gen"); None => panic("head") }
+  exp.close()
+  db.close()
+  host_native::release_shell()
+  ChatCopy::{ parent: parent, data: data, dir: data + "/replica/own/" + RW3_HOME + "/" + gen, big: big, odd: odd }
+}
+
+/// The one line the command writes for `thread` of the copy at `dir`, its scratch fold gone whatever was left there.
+fn ChatCopy::line(self : ChatCopy, thread : String, more : Array[String] = [], dir : Option[String] = None) -> js_json::JValue {
+  let work = self.data + "/fold.db"
+  debug_assert(station_sys::write_file_mode(work, "left by one cut short".to_bytes()), "a fold left there")
+  let argv = ["stillfail-pion", "--builder", "replica-chat", "--dir", dir.unwrap_or(self.dir), "--work", work, "--thread", thread, "--shell-dir", self.data + "/shell"]
+  for a in more { argv.push(a) }
+  let said = rrs_said(self.data, fn() -> Unit { debug_assert(builders_replica::run_replica_chat(argv) == 0, "it ends well") })
+  debug_assert(said.ends_with("\n") && said.index_of("\n") == said.length() - 1, "one line for " + thread + ": " + said.length().to_string())
+  match js_json::parse(said.slice(0, said.length() - 1)) { Ok(v) => v; Err(e) => panic("no JSON: " + e) }
+}
+
+fn ChatCopy::chat(self : ChatCopy, thread : String, more : Array[String] = []) -> js_json::JValue {
+  match rw3_jget(self.line(thread, more=more), "chat") { Some(c) => c; None => panic("no chat for " + thread) }
+}
+
+fn rcc_shape(chat : js_json::JValue) -> String {
+  let entries = rw3_jarr(chat, "entries")
+  let mut cut = 0
+  for e in entries { if rw3_jbool(e, "cut") { cut += 1 } }
+  let ends = if entries.length() == 0 { "none" } else {
+    rw3_jnum(entries[0], "n").to_int().to_string() + ".." + rw3_jnum(entries[entries.length() - 1], "n").to_int().to_string()
+  }
+  let thread = match rw3_jget(chat, "thread") { Some(js_json::JValue::Null) => "no thread"; Some(t) => rw3_jnum(t, "id").to_int().to_string(); None => "nothing said of its thread" }
+  thread + ": " + entries.length().to_string() + " entries " + ends + ", " + cut.to_string() + " cut, " + rw3_jnum(chat, "earlier").to_int().to_string() + " earlier, " +
+  rw3_jarr(chat, "sessions").length().to_string() + " sessions"
+}
+
+test "replica-chat asked: a chat of a copy in one line, its bounds held whatever is asked" (w : World) {
+  host_shim::set_world(w)
+  let c = ChatCopy::open("rcc-read")
+  let big = c.big.to_string()
+  let chat = c.chat(big)
+  debug_assert(rcc_shape(chat) == big + ": 32 entries 1..33, 10 cut, 0 earlier, 20 sessions", rcc_shape(chat))
+  debug_assert(rw3_jstr(chat, "origin") == RW3_ORIGIN && rw3_jstr(chat, "workspace") == RW3_HOME && rw3_jstr(chat, "name") == "大站 😀" && c.dir.ends_with("/" + rw3_jstr(chat, "gen")), "the copy's head")
+  let entries = rw3_jarr(chat, "entries")
+  for e in entries {
+    let text = rw3_jstr(e, "text")
+    debug_assert(text.to_bytes().length() <= 16384 && !text.contains("\u{FFFD}") && rw3_jstr(e, "author_kind") != "station", "no text past the most, none cut in a character, no notice")
+    if rw3_jbool(e, "cut") { debug_assert(text.to_bytes().length() > 16380, "cut at the last whole character") }
+  }
+  debug_assert(rw3_jstr(entries[30], "kind") == "edit" && rw3_jnum(entries[30], "target") == 29.0 && rw3_jstr(entries[30], "text") == "edited 字", "the edit, and of what")
+  let files = rw3_jarr(entries[31], "files")
+  debug_assert(rw3_jstr(entries[31], "text") == "看附件" && files.length() == 10 && js_json::stringify(files[9]) == "\"文件-9.txt\"", "ten of its files, by name")
+  let sessions = rw3_jarr(chat, "sessions")
+  debug_assert(rw3_jstr(sessions[0], "key") == "chat:extra21" && rw3_jstr(sessions[19], "key") == "chat:extra2", "the newest to join first, those that left last")
+
+  let least = c.chat(big, more=["--entries", "0", "--text", "5", "--bytes", "10"])
+  debug_assert(rcc_shape(least) == big + ": 1 entries 33..33, 0 cut, 31 earlier, 20 sessions", "asked for less than the least: " + rcc_shape(least))
+  let few = c.chat(big, more=["--entries", "4", "--text", "18"])
+  debug_assert(rcc_shape(few) == big + ": 4 entries 29..33, 1 cut, 28 earlier, 20 sessions", "four entries: " + rcc_shape(few))
+  debug_assert(rw3_jstr(rw3_jarr(few, "entries")[1], "text") == "said 30 😀😀", "18 bytes and no half character")
+  let most = c.chat(big, more=["--entries", "100000", "--text", "10000000", "--bytes", "100000000"])
+  debug_assert(js_json::stringify(most) == js_json::stringify(chat), "asked for more than the most")
+
+  let odd = c.chat(c.odd.to_string())
+  debug_assert(rcc_shape(odd) == c.odd.to_string() + ": 2 entries 1..2, 0 cut, 0 earlier, 2 sessions", rcc_shape(odd))
+  for e in rw3_jarr(odd, "entries") { debug_assert(rw3_jarr(e, "files").length() == 0, "attachments that are no JSON are no files") }
+  let mut ghost = ""
+  for s in rw3_jarr(odd, "sessions") { if rw3_jstr(s, "key") == "chat:ghost" { ghost = js_json::stringify(s) } }
+  debug_assert(ghost == "{\"key\":\"chat:ghost\",\"runtime\":null,\"model\":null,\"effort\":null,\"title\":null,\"cwd\":null,\"workspace\":null,\"archived_at\":null,\"left_at\":null}", "a session with no row: " + ghost)
+  debug_assert(!rw3_exists(c.data + "/fold.db"), "the fold is gone")
+  let _ = remove_tree_under_root(c.parent, c.data)
+}
+
+test "replica-chat asked: no such chat is the copy with none, a word for a number or no copy is refused" (w : World) {
+  host_shim::set_world(w)
+  let c = ChatCopy::open("rcc-refused")
+  for thread in ["987654", "-1", "nan"] {
+    let none = c.chat(thread)
+    debug_assert(rcc_shape(none) == "no thread: 0 entries none, 0 cut, 0 earlier, 0 sessions" && rw3_jstr(none, "origin") == RW3_ORIGIN, thread + ": " + rcc_shape(none))
+    debug_assert(!rw3_exists(c.data + "/fold.db"), "the fold is gone")
+  }
+  for thread in ["1e309", "seven", ""] {
+    let said = js_json::stringify(c.line(thread))
+    debug_assert(said == "{\"error\":\"--thread is a chat's id\"}", "'" + thread + "': " + said)
+  }
+  let empty = c.data + "/no-copy"
+  debug_assert(station_sys::mkdir_p(empty) && station_sys::write_file_mode(empty + "/head.json", "{\"v\":1,\"origin\":\"x\"}".to_bytes()), "a head that is none")
+  debug_assert(js_json::stringify(c.line("1", dir=Some(empty))) == "{\"error\":\"no copy here, or one of a newer station's\"}", "a head that is none")
+  let nowhere = rw3_jstr(c.line("1", dir=Some(c.data + "/nowhere")), "error")
+  debug_assert(nowhere == "ENOENT: no such file or directory, open '" + c.data + "/nowhere/head.json'", nowhere)
+  let _ = remove_tree_under_root(c.parent, c.data)
+}

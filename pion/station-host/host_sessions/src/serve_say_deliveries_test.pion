@@ -1,0 +1,195 @@
+// A device's message taken by the reader's `--serve` (station/test/reader-serve.test.ts "served chat …"): who it is
+// given to, decided again in the transaction that writes it, since the chat may change while the station's claim is
+// waited for. The program runs as it does behind the front, its socket and its station played here.
+
+import "base_codec"
+import "builders_core"
+import "host_native"
+import "host_shim"
+import "reader_data"
+import "reader_serve"
+import "sql_db"
+import "station_store"
+
+struct SayServe {
+  dir : String
+  db : sql_db::Db
+  reader : reader_data::Reader
+  runner : reader_serve::ServeRunner
+  events : Array[host_shim::HostEvent]
+  /// What it said to the station, one JSON a line.
+  said : Array[String]
+  /// The device's request, not read yet, and what was written back to it.
+  mut asked : Option[Bytes]
+  mut answer : String
+  mut accept : Int64
+}
+
+fn sys_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+fn sys_text(db : sql_db::Db, sql : String) -> String {
+  match db.all(sql, []) {
+    Ok(rows) => {
+      let out : Array[String] = []
+      for r in rows { out.push(base_codec::json_stringify(sql_db::row_val(r, "x"))) }
+      out.join(",")
+    }
+    Err(e) => panic(e.message)
+  }
+}
+
+/// A chat 1 of the home workspace with s0, s1 (busy later than any message), s2 (joined last), s3, s4 and one whose
+/// session is gone; the reader that serves it, for `viewer`.
+fn SayServe::open(tag : String, viewer : String) -> SayServe {
+  let dir = scratch(tag)
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  sys_exec(db, "PRAGMA journal_mode = WAL")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  sys_exec(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1)")
+  for i in 0..<5 {
+    let k = "s" + i.to_string()
+    sys_exec(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('" + k + "','chat','" + k + "','claude','p','/w','tok-" + k + "',1," + (1000 + i).to_string() + ")")
+    sys_exec(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'" + k + "','chat'," + (if i == 2 { "2" } else { "1" }) + ")")
+  }
+  sys_exec(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'gone','chat',1); UPDATE sessions SET last_active_at = 9007199254740991 WHERE key = 's1'")
+  let events : Array[host_shim::HostEvent] = []
+  let said : Array[String] = []
+  let cell : Array[SayServe] = []
+  let transport = builders_core::MuxTransport::{
+    call_async: fn(id : Int64, op : String, _json : String, bytes : Option[Bytes]) -> Unit { cell[0].called(id, op, bytes) },
+    call_sync: fn(_op : String, _json : String) -> String { "{\"value\":null}" },
+    write_stdout_line: fn(line : String) -> Bool { said.push(line); true },
+    write_stdout_frame: fn(_h : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
+    now_ms: fn() -> Int64 { 5L },
+    wall_ms: fn() -> Int64 { 1750000000000L },
+    wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] {
+      if events.length() == 0 { return None }
+      let ev = events[0]
+      for i in 1..<events.length() { events[i - 1] = events[i] }
+      events.truncate(events.length() - 1)
+      Some(ev)
+    },
+  }
+  let reader = reader_data::Reader::new(builders_core::ShellClient::new(), dir, "/")
+  let runner = reader_serve::ServeRunner::new(builders_core::ShellMux::new(transport, start_stdin=false), reader, "say.sock", fn(m : String) -> Unit { panic(m) })
+  let s = SayServe::{ dir: dir, db: db, reader: reader, runner: runner, events: events, said: said, asked: None, answer: "", accept: 0L }
+  cell.push(s)
+  runner.start()
+  s.settle()
+  runner.told("{\"set\":{\"runtimes\":[],\"words\":{}}}")
+  runner.told("{\"viewer\":{\"conn\":42,\"viewer\":" + viewer + "}}")
+  s
+}
+
+fn SayServe::done(self : SayServe, id : Int64, json : String, bytes~ : Option[Bytes] = None) -> Unit {
+  self.events.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, error: "", json: json, bytes: bytes }))
+}
+
+fn SayServe::called(self : SayServe, id : Int64, op : String, bytes : Option[Bytes]) -> Unit {
+  if op == "unix.listen" {
+    self.done(id, "{\"id\":1}")
+  } else if op == "tcp.accept" {
+    self.accept = id
+  } else if op == "tcp.read" {
+    self.done(id, "{}", bytes=self.asked)
+    self.asked = None
+  } else {
+    if op == "tcp.write" {
+      match bytes { Some(b) => self.answer = self.answer + host_shim::decode_utf8_lossy_bytes(b); None => () }
+    }
+    self.done(id, "{}")
+  }
+}
+
+fn SayServe::settle(self : SayServe) -> Unit {
+  while self.runner.step(0L) { }
+}
+
+/// The device's `text`, asked up to the station's claim, whose number is given back.
+fn SayServe::ask(self : SayServe, text : String) -> String {
+  let sent = "{\"method\":\"POST\",\"path\":\"/admin/api/threads/1/messages\",\"headers\":{\"stillfail-lang\":\"en\"}}\n{\"text\":\"" + text + "\"}"
+  let body = sent.to_bytes()
+  let b = Bytes::new(25 + 4 + body.length() + 4)
+  b[7] = 42 as Byte
+  b[16] = 2 as Byte
+  b[27] = (body.length() / 256) as Byte
+  b[28] = (body.length() % 256) as Byte
+  for i in 0..<body.length() { b[29 + i] = body[i] }
+  for i in 0..<4 { b[29 + body.length() + i] = (if i == 3 { 254 } else { 255 }) as Byte }
+  self.asked = Some(b)
+  self.answer = ""
+  self.done(self.accept, "{\"id\":7}")
+  self.settle()
+  let line = self.said[self.said.length() - 1]
+  debug_assert(line.contains("\"claim\":") && line.contains("\"enqueue\":true"), "asked its station: " + line + self.answer)
+  base_codec::json_stringify(match base_codec::json_get(match base_codec::json_parse(line) { Ok(j) => j; Err(_) => panic(line) }, "claim") { Some(n) => n; None => panic(line) })
+}
+
+/// The station's answer to claim `n`, and what the program then says of the message.
+fn SayServe::claimed(self : SayServe, n : String, ts : String, more : String) -> String {
+  self.runner.told("{\"claimed\":" + n + ",\"ts\":\"" + ts + "\"" + more + "}")
+  self.settle()
+  for l in self.said { if l.contains("\"of\":" + n + ",") || l.contains("\"of\":" + n + "}") { return l } }
+  panic("nothing said of " + n)
+}
+
+fn SayServe::close(self : SayServe) -> Unit {
+  self.reader.close()
+  self.db.close()
+  host_native::release_shell()
+}
+
+test "served say: a message is given in one write to those still in the chat, in the order they joined" (w : World) {
+  host_shim::set_world(w)
+  let s = SayServe::open("serve-say", "{\"email\":\"lin@example.com\",\"workspace\":\"ws\"}")
+  let n = s.ask("hello")
+  // While the claim is waited for one leaves and one is put away.
+  sys_exec(s.db, "UPDATE thread_sessions SET left_at = 1 WHERE session = 's3'; UPDATE sessions SET archived_at = 1, archived_by = 'manual' WHERE key = 's4'")
+  let said = s.claimed(n, "1750000010.000001", ",\"command\":false")
+  debug_assert(said.contains("\"targets\":[{\"key\":\"s0\",\"ws\":null},{\"key\":\"s1\",\"ws\":null},{\"key\":\"s2\",\"ws\":null}]"), said)
+  debug_assert(s.answer.contains("\"status\":200") && s.answer.contains("{\"n\":1}"), s.answer)
+  let given = sys_text(s.db, "SELECT session || ':' || COALESCE(delivered_at,'waits') AS x FROM deliveries WHERE thread = 1 AND n = 1 ORDER BY rowid")
+  debug_assert(given == "\"s0:waits\",\"s1:waits\",\"s2:waits\"", given)
+  let active = sys_text(s.db, "SELECT last_active_at AS x FROM sessions ORDER BY key")
+  debug_assert(active == "1750000010000,9007199254740991,1750000010000,1003,1004", "active as of the message, never earlier: " + active)
+
+  // A command's deliveries are made as given: no session is told of it as a message.
+  sys_exec(s.db, "UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = 's4'")
+  let stop = s.ask("-stop")
+  debug_assert(s.said[s.said.length() - 1].contains("\"candidate\":\"-stop\""), "named to the station as one")
+  let _ = s.claimed(stop, "1750000020.000001", ",\"command\":true")
+  let done = sys_text(s.db, "SELECT session || ':' || COALESCE(delivered_at,'waits') AS x FROM deliveries WHERE thread = 1 AND n = 2 ORDER BY rowid")
+  debug_assert(done == "\"s0:1750000020000\",\"s1:1750000020000\",\"s4:1750000020000\",\"s2:1750000020000\"", done)
+
+  // A station from before says no `command`, and gives the message itself.
+  let old = s.claimed(s.ask("plain"), "1750000030.000001", "")
+  debug_assert(!old.contains("targets") && sys_text(s.db, "SELECT COUNT(*) AS x FROM deliveries WHERE n = 3") == "0", old)
+  s.close()
+}
+
+test "served say: a chat that changed while its claim was waited for keeps nothing of the message" (w : World) {
+  host_shim::set_world(w)
+  let s = SayServe::open("serve-say-moved", "{\"email\":\"lin@example.com\",\"workspace\":\"ws\",\"home\":false}")
+  sys_exec(s.db, "DELETE FROM thread_sessions WHERE session IN ('s0','s1','gone'); UPDATE thread_sessions SET left_at = 1 WHERE session IN ('s3','s4'); UPDATE sessions SET ws = 'ws'")
+  let refused = fn(at : Int, change : String, back : String) -> Unit {
+    let n = s.ask("retry " + at.to_string())
+    sys_exec(s.db, change)
+    let said = s.claimed(n, "175000010" + at.to_string() + ".000001", ",\"command\":false")
+    debug_assert(said == "{\"said\":null,\"of\":" + n + "}", change + ": " + said)
+    debug_assert(s.answer.contains("\"status\":500") && s.answer.contains("chat changed; retry the write"), change + ": " + s.answer)
+    debug_assert(sys_text(s.db, "SELECT (SELECT COUNT(*) FROM entries) + (SELECT COUNT(*) FROM deliveries) AS x") == "0", change + ": nothing written")
+    sys_exec(s.db, back)
+  }
+  // Its one session went to another workspace; another workspace's joined beside it; hidden; given to another home.
+  refused(1, "UPDATE sessions SET ws = 'handed:ws' WHERE key = 's2'", "UPDATE sessions SET ws = 'ws' WHERE key = 's2'")
+  refused(2, "UPDATE sessions SET ws = 'other' WHERE key = 's3'; UPDATE thread_sessions SET left_at = NULL WHERE session = 's3'", "UPDATE sessions SET ws = 'ws' WHERE key = 's3'; UPDATE thread_sessions SET left_at = 1 WHERE session = 's3'")
+  refused(3, "UPDATE threads SET hidden_at = 1", "UPDATE threads SET hidden_at = NULL")
+  refused(4, "UPDATE threads SET home = 'other'", "UPDATE threads SET home = NULL")
+  // As it was again: given to the one still in it.
+  let said = s.claimed(s.ask("again"), "1750000200.000001", ",\"command\":false")
+  debug_assert(said.contains("\"targets\":[{\"key\":\"s2\",\"ws\":\"ws\"}]") && s.answer.contains("\"status\":200"), said + s.answer)
+  s.close()
+}

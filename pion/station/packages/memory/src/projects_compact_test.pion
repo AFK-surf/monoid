@@ -1,0 +1,75 @@
+// PROJECTS.jsonl folded to one line a project once a merge has grown past its bound
+// (station/test/projects-jsonl-and-sync.test.ts): what is newest is kept, what was deleted or cleared stays so.
+
+import "base_codec"
+
+fn pc_same(got : String, want : String, msg : String) -> Unit {
+  if got != want { panic(msg + "\n got: " + got + "\nwant: " + want) }
+}
+
+fn pc_reversed(text : String) -> String {
+  let lines = text.trim().split("\n")
+  let out : Array[String] = []
+  for i in 0..<lines.length() { out.push(lines[lines.length() - 1 - i]) }
+  out.join("\n") + "\n"
+}
+
+test "projects compact: refs are kept once, in the order first said, none empty" {
+  pc_same(dedup_refs_pion(["b", "", "a", "b"], ["a", "c", "", "c"]).join(","), "b,a,c", "both lists")
+  expect(dedup_refs_pion([], ["", ""]).length() == 0, "empty refs are none")
+}
+
+test "projects compact: names sort by UTF-16 units, refs newest first and then by name" {
+  // (a surrogate pair sorts before U+E000, unlike its UTF-8 bytes)
+  pc_same(sort_names_merge(["\u{E000}", "b", "\u{1F600}", "a", "B", "ab"]).join("|"), "B|a|ab|b|\u{1F600}|\u{E000}", "names")
+  pc_same(sort_names_merge(["only"]).join("|"), "only", "one name")
+  let (names, ats) = sort_refs_by_at_pion(["z", "old", "a", "new", "m"], [5.0, 1.0, 5.0, 9.0, 5.0])
+  pc_same(names.join("|"), "new|a|m|z|old", "refs")
+  expect(ats.length() == 5 && ats[0] == 9.0 && ats[1] == 5.0 && ats[3] == 5.0 && ats[4] == 1.0, "each ref keeps its own time")
+}
+
+test "projects compact: lines of one project become one, whichever came first" {
+  let text = "{\"name\":\"farview\",\"note\":\"old\",\"refs\":[\"tokyo:~/f\",\"tokyo:~/f\",\"\"],\"updatedAt\":1000}\n" +
+  "{\"name\":\"alpha\",\"note\":\"A\",\"updatedAt\":1500}\n" +
+  "\n" +
+  "{\"name\":\"farview\",\"note\":\"browser\",\"refs\":[\"gt1:~/f\"],\"icon\":\"eye\",\"updatedAt\":2000}\n"
+  let want = "{\"name\":\"alpha\",\"note\":\"A\",\"noteAt\":1500,\"updatedAt\":1500}\n" +
+  "{\"name\":\"farview\",\"note\":\"browser\",\"noteAt\":2000,\"refs\":[\"gt1:~/f\",\"tokyo:~/f\"],\"refsAt\":2000," +
+  "\"refAts\":{\"gt1:~/f\":2000,\"tokyo:~/f\":1000},\"icon\":\"eye\",\"iconAt\":2000,\"updatedAt\":2000}\n"
+  pc_same(compact_projects_jsonl(text), want, "folded")
+  pc_same(compact_projects_jsonl(pc_reversed(text)), want, "the same from the other side")
+  pc_same(compact_projects_jsonl(want), want, "folding again changes nothing")
+}
+
+test "projects compact: a deletion holds against what was written before it, never after" {
+  let gone = "{\"name\":\"p\",\"note\":\"before\",\"updatedAt\":10}\n{\"name\":\"p\",\"deleted\":true,\"updatedAt\":20}\n"
+  pc_same(compact_projects_jsonl(gone), "{\"name\":\"p\",\"deleted\":true,\"updatedAt\":20}\n", "deleted")
+  let back = gone + "{\"name\":\"p\",\"refs\":[\"r\"],\"updatedAt\":30}\n"
+  let want = "{\"name\":\"p\",\"refs\":[\"r\"],\"refsAt\":30,\"refAts\":{\"r\":30},\"updatedAt\":30,\"deletedAt\":20}\n"
+  pc_same(compact_projects_jsonl(back), want, "made again, without its old note")
+  pc_same(compact_projects_jsonl(pc_reversed(back)), want, "in either order")
+}
+
+test "projects compact: a note, refs and an icon cleared stay cleared, one written later comes back" {
+  let text = "{\"name\":\"p\",\"note\":\"n\",\"noteAt\":5,\"refs\":[\"a\",\"b\"],\"refAts\":{\"a\":5,\"b\":9},\"icon\":\"x\",\"iconAt\":5,\"updatedAt\":9}\n" +
+  "{\"name\":\"p\",\"noteClearedAt\":6,\"refsClearedAt\":7,\"iconClearedAt\":8,\"updatedAt\":10}\n"
+  let cleared = "\"updatedAt\":10,\"noteClearedAt\":6,\"refsClearedAt\":7,\"iconClearedAt\":8}\n"
+  pc_same(compact_projects_jsonl(text), "{\"name\":\"p\",\"refs\":[\"b\"],\"refsAt\":9,\"refAts\":{\"b\":9}," + cleared, "only the ref newer than the clearing")
+  let later = "{\"name\":\"p\",\"note\":\"again\",\"noteAt\":7,\"updatedAt\":7}\n"
+  pc_same(
+    compact_projects_jsonl(later + text),
+    "{\"name\":\"p\",\"note\":\"again\",\"noteAt\":7,\"refs\":[\"b\"],\"refsAt\":9,\"refAts\":{\"b\":9}," + cleared,
+    "a later note",
+  )
+}
+
+test "projects compact: a line it cannot read is carried as it is, and __proto__ is a name like any other" {
+  let odd = "{not valid json\n{\"v\":2,\"future\":true}\n"
+  pc_same(compact_projects_jsonl(odd), odd, "unread lines alone")
+  pc_same(
+    compact_projects_jsonl(odd + "{\"name\":\"__proto__\",\"note\":\"safe\",\"updatedAt\":3}\n"),
+    "{\"name\":\"__proto__\",\"note\":\"safe\",\"noteAt\":3,\"updatedAt\":3}\n" + odd,
+    "after the projects",
+  )
+  pc_same(compact_projects_jsonl("\n  \n"), "", "nothing")
+}

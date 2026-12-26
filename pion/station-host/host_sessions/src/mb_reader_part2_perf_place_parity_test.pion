@@ -411,7 +411,10 @@ test "mb-reader-session-place full: git worktrees, bare/stale origin/main repos,
   debug_assert(r_plain_warm.contains("apps/x/lib/b.md"), "warm plain repo listing cache")
   let r_repo = ask_place_ok("s", "src/main.ts")
   debug_assert(r_repo.contains("repos/new/src/main.ts"), "most recently fetched repo wins: " + r_repo)
-  for p in ["src/only_on_origin_main.ts", "stale/src/only_on_origin_main.ts", "bare-proj/src/only_on_origin_main.ts"] {
+  for p in [
+    "src/only_on_origin_main.ts", "stale/src/only_on_origin_main.ts", "bare-proj/src/only_on_origin_main.ts",
+    stale_repo + "/src/only_on_origin_main.ts", bare_repo + "/src/only_on_origin_main.ts",
+  ] {
     let r = ask_place_ok("empty", p)
     debug_assert(r.contains("\"git\":{") && r.contains("only_on_origin_main.ts"), "git object place for " + p + ": " + r)
   }

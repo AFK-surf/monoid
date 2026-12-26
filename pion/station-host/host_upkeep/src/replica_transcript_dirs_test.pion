@@ -1,0 +1,150 @@
+// What the export takes of a Claude transcript (station/test/replica-export.test.ts, replica-node-hardening.test.ts):
+// the files of its subagents, in the directory named by its id beside it, at any depth and through no link; and a
+// transcript that could not be read whole leaves its last whole copy named, and no chunk nobody names.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+let RTD_ID : String = "3f0c1a52-6f0e-4b6f-9b1e-2d4f5a6b7c8d"
+
+struct ClaudeExport {
+  data : String
+  parent : String
+  /// The project directory its transcript is in.
+  at : String
+  db : sql_db::Db
+  exp : builders_replica::Exporter
+}
+
+/// A chat whose Claude session is `RTD_ID`, and an export of it in chunks of 64 bytes, what no row names going at once.
+fn ClaudeExport::open(tag : String) -> ClaudeExport {
+  let (parent, data) = rw3_tmp(tag)
+  debug_assert(host_native::acquire_shell(data), "shell")
+  let path = data + "/stillfail.db"
+  let db = rw3_open_db(path)
+  let _ = rw3_insert_chat(db, data, "chat:c", None, 1)
+  debug_assert(db.run("UPDATE sessions SET runtime_session_id = ?1", [base_codec::json_str(RTD_ID)]).is_ok(), "its runtime session")
+  let project = StringBuilder::new()
+  let work = (data + "/sessions/chat/chat:c/workspace").to_bytes()
+  for i in 0..<work.length() {
+    let b = work[i]
+    let c = b.to_int() & 0xFF
+    let plain = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57)
+    project.write_byte(if plain { b } else { 45 as Byte })
+  }
+  let at = data + "/transcripts/claude/" + project.to_string()
+  debug_assert(station_sys::mkdir_p(at), "mkdir")
+  let exp = match builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", path, data + "/replica", data, RW3_ORIGIN, fn() -> Double { 1700000000000.0 },
+    chunk_bytes=64, chunk_gc_grace_ms=0.0,
+  ) { Ok(e) => e; Err(e) => panic(e) }
+  exp.set_places(rw3_places([(RW3_HOME, "laptop")]))
+  ClaudeExport::{ data: data, parent: parent, at: at, db: db, exp: exp }
+}
+
+fn ClaudeExport::close(self : ClaudeExport) -> Unit {
+  self.exp.close()
+  self.db.close()
+  host_native::release_shell()
+  let _ = remove_tree_under_root(self.parent, self.data)
+}
+
+/// The files it has a copy of, each named from its project directory, with its size.
+fn ClaudeExport::kept(self : ClaudeExport) -> String {
+  let db = match sql_db::Db::attach(self.data + "/replica/export.db", 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let out : Array[String] = []
+  match db.all("SELECT path, size FROM transcript_files ORDER BY path", []) {
+    Ok(rows) => {
+      for r in rows {
+        let p = match sql_db::row_val(r, "path") { base_codec::Json::Str(s) => s; _ => panic("path") }
+        out.push((if p.starts_with(self.at + "/") { p.slice(self.at.length() + 1, p.length()) } else { p }) + "=" + base_codec::json_stringify(sql_db::row_val(r, "size")))
+      }
+    }
+    Err(e) => panic(e.message)
+  }
+  db.close()
+  out.join("\n")
+}
+
+/// The chunks its rows name, and those of them and of none on its disk.
+fn ClaudeExport::chunks(self : ClaudeExport) -> (Int, Int, Int) {
+  let named : Map[String, Bool] = Map::new()
+  let db = match sql_db::Db::attach(self.data + "/replica/export.db", 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  match db.all("SELECT c.value AS h FROM transcript_files f, json_each(f.chunks_json) c", []) {
+    Ok(rows) => { for r in rows { match sql_db::row_val(r, "h") { base_codec::Json::Str(s) => named.set(s, true); _ => () } } }
+    Err(e) => panic(e.message)
+  }
+  db.close()
+  let mut there = 0
+  let mut left = 0
+  for f in station_sys::read_dir(self.data + "/replica/chunks").unwrap_or([]) {
+    if named.contains(f) { there = there + 1 } else { left = left + 1 }
+  }
+  (named.length(), there, left)
+}
+
+fn rtd_put(path : String, body : String, secs : Double) -> Unit {
+  let parts = path.split("/")
+  parts.truncate(parts.length() - 1)
+  debug_assert(station_sys::mkdir_p(parts.join("/")), "mkdir " + path)
+  rw20_write(path, body, secs)
+}
+
+test "replica export: a Claude transcript goes with its subagents' files at any depth, none through a link" (w : World) {
+  host_shim::set_world(w)
+  let c = ClaudeExport::open("rtd-subagents")
+  rtd_put(c.at + "/" + RTD_ID + ".jsonl", "main", 1690000000.0)
+  rtd_put(c.at + "/" + RTD_ID + "/subagents/agent-a1.jsonl", "agent one", 1690000000.0)
+  rtd_put(c.at + "/" + RTD_ID + "/subagents/agent-a1.meta.json", "{}", 1690000000.0)
+  rtd_put(c.at + "/" + RTD_ID + "/subagents/workflows/wf/agent-b2.jsonl", "agent two!", 1690000000.0)
+  // Another conversation's in the same project, one whose name only begins as this one's, and links out of it.
+  rtd_put(c.at + "/other.jsonl", "other", 1690000000.0)
+  rtd_put(c.at + "/" + RTD_ID + "-b/subagents/agent-c3.jsonl", "not its", 1690000000.0)
+  rtd_put(c.data + "/outside/secret.jsonl", "secret", 1690000000.0)
+  debug_assert(station_sys::symlink(c.data + "/outside/secret.jsonl", c.at + "/" + RTD_ID + "/subagents/agent-link.jsonl"), "file link")
+  debug_assert(station_sys::symlink(c.data + "/outside", c.at + "/" + RTD_ID + "/subagents/linked", is_dir=true), "directory link")
+  let _ = rw3_drain(c.exp, rw20_whole())
+  let sub = RTD_ID + "/subagents/"
+  let first = c.kept()
+  debug_assert(first == RTD_ID + ".jsonl=4\n" + sub + "agent-a1.jsonl=9\n" + sub + "agent-a1.meta.json=2\n" + sub + "workflows/wf/agent-b2.jsonl=10", first)
+
+  // One written since is taken, one gone is let go.
+  rtd_put(c.at + "/" + sub + "workflows/wf/agent-d4.jsonl", "agent four", 1690000100.0)
+  debug_assert(station_sys::unlink(c.at + "/" + sub + "agent-a1.meta.json"), "unlink")
+  let _ = rw3_drain(c.exp, rw20_whole())
+  let next = c.kept()
+  debug_assert(next == RTD_ID + ".jsonl=4\n" + sub + "agent-a1.jsonl=9\n" + sub + "workflows/wf/agent-b2.jsonl=10\n" + sub + "workflows/wf/agent-d4.jsonl=10", next)
+  c.close()
+}
+
+test "replica export: a transcript cut short as it is read keeps its last whole copy, and leaves no chunk nobody names" (w : World) {
+  host_shim::set_world(w)
+  let c = ClaudeExport::open("rtd-short")
+  let path = c.at + "/" + RTD_ID + ".jsonl"
+  let body = fn(mark : String) -> String { rw3_str_repeat(mark + "1", 32) + rw3_str_repeat(mark + "2", 32) + rw3_str_repeat(mark + "3", 5) }
+  rtd_put(path, body("a"), 1690000000.0)
+  let _ = rw3_drain(c.exp, rw20_whole())
+  let whole = RTD_ID + ".jsonl=138"
+  debug_assert(c.kept() == whole && c.chunks() == (3, 3, 0), "three chunks: " + c.kept())
+
+  // Written again, and only its first chunk can be read: what is kept is the copy from before, whole.
+  rtd_put(path, body("b") + "more", 1690000100.0)
+  c.exp.set_test_faults(rw8_faults("{\"read_short_after_first\":[\"" + path + "\"]}"))
+  let _ = c.exp.pass(rw20_whole())
+  debug_assert(c.exp.last_diag().tr_pack_failed == 1, "not read whole")
+  let (named, there, left) = c.chunks()
+  debug_assert(c.kept() == whole && named == 3 && there == 3, "the copy from before: " + c.kept())
+  debug_assert(left == 0, "the chunk written before the read failed is gone: " + left.to_string())
+
+  // Read whole again, it is the new copy, and the old one's chunks go.
+  c.exp.set_test_faults(None)
+  let _ = rw3_drain(c.exp, rw20_whole())
+  debug_assert(c.kept() == RTD_ID + ".jsonl=142" && c.chunks() == (3, 3, 0), "the new copy: " + c.kept())
+  c.close()
+}
