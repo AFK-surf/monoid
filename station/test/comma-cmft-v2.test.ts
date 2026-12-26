@@ -1419,6 +1419,7 @@ test("CmftConnectRuntime.hostIsolated: an mcp_only session is host-isolated and 
     await r.send("cmft:worker:p1:a2:s1", { outbound_mode: "channel_outbound" });
     assert.equal(r.cmft.hostIsolated(iso), true);
     assert.equal(r.cmft.extraInstructions(iso), "You are Worker 1.", "its owner's contract is still given");
+    assert.equal(r.cmft.sessionToolsFor(iso).withheld?.has("chat_archive"), false);
     assert.deepEqual([...(r.cmft.sessionToolsFor(iso).withheld ?? [])].sort(), [...HOST_CHAT_TOOLS].sort());
     assert.equal(r.cmft.hostIsolated(out), false);
     assert.equal(r.cmft.sessionToolsFor(out).withheld, undefined);

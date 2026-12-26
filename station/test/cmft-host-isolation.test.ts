@@ -1,7 +1,7 @@
 // Host isolation of CMFT `mcp_only` sessions (actor.ts `SessionDeps.hostIsolated`, comma/cmft.ts `hostIsolated`,
 // tools/mcp.ts `HOST_CHAT_TOOLS`): such a session is told only where it runs and how its turn ends, then its owner's
 // `extraInstructions`; never still.fail's chat rules, notes, workspace MEMORY.md or a person's memory. Its workspace's
-// skills stay linked, and the station's own chat tools are neither declared to it nor callable. Every other session
+// skills stay linked, and HOST_CHAT_TOOLS are neither declared to it nor callable. Every other session
 // is told and declared what it was before.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -147,6 +147,7 @@ test("a host-isolated session is declared none of HOST_CHAT_TOOLS and cannot cal
     const isoListed = (await ask(mcp, "iso", "tools/list")).result.tools.map((t: any) => t.name);
     for (const name of HOST_CHAT_TOOLS) assert.ok(!isoListed.includes(name), `${name} not declared (budget ${budget})`);
     for (const name of ["chat_state", "skill_read"]) assert.ok(isoListed.includes(name), `${name} declared (budget ${budget})`);
+    if (budget === undefined) assert.ok(isoListed.includes("chat_archive"));
     const normalListed = (await ask(mcp, "normal", "tools/list")).result.tools.map((t: any) => t.name);
     for (const name of ["chat_post", "chat_state"]) assert.ok(normalListed.includes(name), `ordinary session keeps ${name} (budget ${budget})`);
     if (budget === undefined) assert.deepEqual(normalListed, names, "an ordinary session is declared every tool, as before");

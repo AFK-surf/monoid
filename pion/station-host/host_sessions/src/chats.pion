@@ -759,11 +759,21 @@ fn archive_chat_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : Tur
   Ok("Archived "+key)
 }
 
-fn archive_chat_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, cloud : base_codec::Json, caller : String, given : String) -> Result[String,sql_db::SqlError] {
-  archive_chat_tool_at(db,jobs,owner,cloud,caller,given,clock_now_ms(w))
+let ARCHIVE_LED_ONLY : String = "host-isolated sessions can only archive still.fail chats they lead"
+
+fn check_archive_leader(db : sql_db::Db, home : String, station : String, parent : String) -> Result[Unit,sql_db::SqlError] {
+  if home == "" || parent == "" { return Err(reject(ARCHIVE_LED_ONLY)) }
+  let row = db.first("SELECT 1 FROM opened_chats WHERE child_station='' AND child=?1 AND parent_station=?2 AND parent=?3 AND led=1",
+    [base_codec::json_str(home),base_codec::json_str(station),base_codec::json_str(parent)])?
+  if row.is_none() { return Err(reject(ARCHIVE_LED_ONLY)) }
+  Ok(())
 }
 
-fn archive_chat_tool_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, cloud : base_codec::Json, caller : String, given : String, now : Int64) -> Result[String,sql_db::SqlError] {
+fn archive_chat_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, cloud : base_codec::Json, caller : String, given : String, isolated : Bool) -> Result[String,sql_db::SqlError] {
+  archive_chat_tool_at(db,jobs,owner,cloud,caller,given,clock_now_ms(w),isolated=isolated)
+}
+
+fn archive_chat_tool_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, cloud : base_codec::Json, caller : String, given : String, now : Int64, isolated~ : Bool = false) -> Result[String,sql_db::SqlError] {
   let raw = given.trim()
   if raw == "" { return Err(reject("chat is required")) }
   let caller_ws = match db.first("SELECT ws FROM sessions WHERE key=?1",[base_codec::json_str(caller)])? {
@@ -839,6 +849,7 @@ fn archive_chat_tool_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner 
     _ => ()
   }
   let home = text_column(row,"home")
+  if isolated { check_archive_leader(db,home,"",caller)? }
   if home == "" {
     if text_column(row,"hidden_by") == "manual" { return Ok("Already archived "+raw) }
     let _ = station_store::hide_thread(db,target_tid,now)?

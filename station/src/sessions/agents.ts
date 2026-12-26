@@ -672,7 +672,7 @@ export const AgentsLive = (control: Control) =>
           case CREATE_PRESET_SPEED:
             return createForPeer(hub, peer, request, ws);
           case ARCHIVE:
-            return archiveForPeer(hub, request, ws);
+            return archiveForPeer(hub, request, ws, peer);
           case CONFIGURE:
             return configureForPeer(hub, request, ws, peer);
           case PROJECTS_NAMES:

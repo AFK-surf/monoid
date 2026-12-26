@@ -86,11 +86,11 @@ const EVERY_TURN_SET: ReadonlySet<string> = new Set(EVERY_TURN);
 /// A new tool is sorted into these or out of them in test/speaks.test.ts.
 export const SPEAKS = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure"];
 /// The tools for still.fail's own chats that a host-isolated session (comma/cmft.ts `hostIsolated`) is neither
-/// declared nor let call: posting, a chat's title and settings, and leaving or archiving a chat contradict the
+/// declared nor let call: posting, a chat's title and settings, and leaving a chat contradict the
 /// contract its owner gives it (it answers only through the owner's MCP tools). It keeps chat_state (how its turns
-/// end), chat_create and session_send (the owner's contract names the workspace's own chats) and the rest. Pion
+/// end), chat_create, session_send and chat_archive for chats it leads. Pion
 /// `speaks.pion` `host_chat_tools` is the same list.
-export const HOST_CHAT_TOOLS = ["chat_post", "chat_configure", "chat_leave", "chat_archive"];
+export const HOST_CHAT_TOOLS = ["chat_post", "chat_configure", "chat_leave"];
 export const HOST_CHAT_TOOL_SET: ReadonlySet<string> = new Set(HOST_CHAT_TOOLS);
 
 /// The one that speaks only where its method writes (a post, an edit, a reaction, a direct message, as the session's

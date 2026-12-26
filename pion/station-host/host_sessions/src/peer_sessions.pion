@@ -102,7 +102,7 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
     }
   }
   let result = match method {
-    "session.archive" => match archive_for_peer(w,self,owner,cloud,ws,field(request,"chat").trim()) {
+    "session.archive" => match archive_for_peer(w,self,owner,cloud,ws,req.peer,request) {
       Ok(v) => Ok(peer_text(v))
       Err(e) => Err(e)
     }
@@ -570,11 +570,12 @@ fn peer_thread(db : sql_db::Db, cloud : base_codec::Json, ws : String, given : S
   match db.first(sql,args)? { Some(row) => Ok(row); None => Err(reject("unknown chat in this workspace")) }
 }
 
-fn archive_for_peer(w : World, remote : Remoting, owner : TurnOwner, cloud : base_codec::Json, ws : String, given : String) -> Result[String,sql_db::SqlError] {
-  archive_for_peer_at(remote.db,remote.jobs,owner,cloud,ws,given,clock_now_ms(w))
+fn archive_for_peer(w : World, remote : Remoting, owner : TurnOwner, cloud : base_codec::Json, ws : String, peer : String, request : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  let leader = if prop(request,"led_only") is Bool(true) { Some((peer,field(request,"session"))) } else { None }
+  archive_for_peer_at(remote.db,remote.jobs,owner,cloud,ws,field(request,"chat").trim(),clock_now_ms(w),leader=leader)
 }
 
-fn archive_for_peer_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, cloud : base_codec::Json, ws : String, given : String, now : Int64) -> Result[String,sql_db::SqlError] {
+fn archive_for_peer_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, cloud : base_codec::Json, ws : String, given : String, now : Int64, leader~ : Option[(String,String)] = None) -> Result[String,sql_db::SqlError] {
   if given == "" { return Err(reject("chat is required")) }
   let row = match peer_thread(db,cloud,ws,given) {
     Ok(r) => r
@@ -597,6 +598,13 @@ fn archive_for_peer_at(db : sql_db::Db, jobs : station_jobs::JobManager, owner :
   }
   if text_column(row,"surface") != "chat" { return Err(reject("only still.fail chats can be archived with chat_archive")) }
   let key = text_column(row,"home")
+  match leader {
+    Some((peer,parent)) => {
+      if peer == "" { return Err(reject(ARCHIVE_LED_ONLY)) }
+      check_archive_leader(db,key,peer,parent)?
+    }
+    None => ()
+  }
   if key == "" {
     if text_column(row,"hidden_by") == "manual" { return Ok("Already archived: "+given+".") }
     let thread = row_id(row,"id")?

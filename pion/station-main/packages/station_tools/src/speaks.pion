@@ -69,9 +69,9 @@ pub fn hidden_tools() -> Array[String] {
 
 /// The tools for still.fail's own chats a host-isolated session (a CMFT `mcp_only` one) is neither declared nor let
 /// call: its owner's contract has it answer only through the owner's MCP tools (1:1 with `station/src/tools/mcp.ts`
-/// `HOST_CHAT_TOOLS`). It keeps chat_state, chat_create, session_send and the rest.
+/// `HOST_CHAT_TOOLS`). It keeps chat_state, chat_create, session_send and chat_archive for chats it leads.
 pub fn host_chat_tools() -> Array[String] {
-  ["chat_post", "chat_configure", "chat_leave", "chat_archive"]
+  ["chat_post", "chat_configure", "chat_leave"]
 }
 
 /// Tools called on every turn (marked always-loaded for runtimes that defer tool loading).

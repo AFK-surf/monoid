@@ -13,6 +13,7 @@ test "CMFT R2 P1-1: mcp_only hides host_chat_tools in list, indirect station_too
     debug_assert(mcp_indirect_decl(true, name).is_err(), "indirect station_tool lookup blocks " + name)
     debug_assert(mcp_indirect_decl(false, name).is_ok(), "non-isolated indirect lookup allows " + name)
   }
+  debug_assert(mcp_indirect_decl(true, "chat_archive").is_ok(), "isolated leaders can archive their children")
   debug_assert(!mcp_tool_hidden_for_session(true, "chat_state"), "chat_state remains allowed in mcp_only")
   debug_assert(mcp_indirect_decl(true, "chat_state").is_ok(), "indirect station_tool lookup allows chat_state")
 }
