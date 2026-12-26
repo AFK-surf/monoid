@@ -170,6 +170,7 @@ CONTRACT_EXACT = frozenset({
     "station/test/fixtures/vault-vectors.json",
     "pion/station-host/host_sessions/src/runtime_compat.pion",
     "pion/station-host/host_sessions/src/plugins_door.pion",
+    "pion/station-host/host_sessions/src/plugin_chats.pion",
     "pion/station-host/host_sessions/src/move_member.pion",
     "pion/station-host/host_sessions/src/member_reads.pion",
     "pion/station-host/host_sessions/src/git_identities.pion",
