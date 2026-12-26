@@ -30,7 +30,7 @@ pub fn sized_words_node(parent : view::View, words : () -> String, size : () -> 
         wrap: wrap && !cut,
         tracking: view::letters_own,
         balance: false,
-        max_lines: 0, diagonal_fractions: false, tabular: Option::None
+        max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
       }
     }), loc="src/controls/sized_words_node.pion@ui")
     .ink(.By(ink), loc="src/controls/sized_words_node.pion@ui")

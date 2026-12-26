@@ -71,7 +71,7 @@ pub fn chooser_button_node(parent : view::View, words : () -> String, choices : 
       lv.box(fn(w) {
         let th = signals::untracked(theme)
         w
-        .words(.By(words), look=view::WordsLook::{ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }, loc="src/controls/chooser_button_node.pion@ui")
+        .words(.By(words), look=view::WordsLook::{ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }, loc="src/controls/chooser_button_node.pion@ui")
         .ink(.By(ink), loc="src/controls/chooser_button_node.pion@ui")
         |> ignore
       }, loc="src/controls/chooser_button_node.pion@ui")

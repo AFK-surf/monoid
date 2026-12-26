@@ -1,5 +1,6 @@
 import "desktop_tokens"
 import "desktop_ui"
+import "invar_icons"
 import "motion"
 import "signals"
 import "ui"
@@ -49,7 +50,7 @@ pub fn moving_icon_node(parent : view::View, name : () -> String, size : Double,
 ///|
 /// How Invar's icon `of` acts: the share of its clock it begins at, how long all of it takes (ms), and the share at which
 /// one with two states turns back (1: an act that ends where it began). None: it has no act.
-fn moving_icon_way(of : String) -> Option[(Double, Double, Double)] {
+fn moving_icon_way(of : invar_icons::Icon) -> Option[(Double, Double, Double)] {
   match desktop_tokens::icon_motion(of) {
     desktop_tokens::IconMotion::Script => Some((desktop_tokens::icon_begins(of), desktop_tokens::icon_duration(of), 1.0))
     desktop_tokens::IconMotion::StateMorph => {

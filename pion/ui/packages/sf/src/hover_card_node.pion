@@ -440,17 +440,23 @@ pub fn hover_card_node(layer : TipLayer, anchor : view::View, body : (view::View
         }
       }
       let held_now = signals::ref_new(false)
-      let on_it = fn(d : view::Drag) { anchor.finger_target(d.wx, d.wy) }
       // (said `press`, every input's; said `tapped` alone, a finger's only: a mouse's press there what holds it's as
       // ever, a bar's dragging the window, as the current input changes)
-      if press is Some(_) {
-        anchor.presses(view::Live::Is(true)).on_press(pressed) |> ignore
+      let on = if press is Some(_) {
+        anchor.presses(view::Live::Is(true)).on_press(pressed)
       } else {
-        // (no on_press of its own (`press` unsaid, nothing to do): a pointing node with one takes the press itself
-        // (View::points), and a mouse's press here is what holds it's)
-        anchor.presses(view::Live::Is(true)).points(view::Live::By(fn() { ui::pointing() is .Mouse })) |> ignore
+        // (a node with a drag of its own takes a mouse's as well, pointing or not (View::points): the finger's is taken
+        // over the anchor, where no mouse is)
+        anchor.presses(view::Live::Is(true)).points(view::Live::Is(true)) |> ignore
+        anchor.box(fn(o) {
+          o
+          .over(view::Live::Is(true), edges=(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), loc="src/controls/hover_card_node.pion@ui")
+          .takes(fn(w, h, _) { if ui::pointing() is .Mouse { [] } else { [(0.0, 0.0, w, h)] } })
+          |> ignore
+        }, loc="src/controls/hover_card_node.pion@ui")
       }
-      anchor.gesture(ui::touch_slop(), tap=fn(d) { if on_it(d) { tap() } }, hold=(ui::long_press_ms, fn(d) {
+      let on_it = fn(d : view::Drag) { on.finger_target(d.wx, d.wy) }
+      on.gesture(ui::touch_slop(), tap=fn(d) { if on_it(d) { tap() } }, hold=(ui::long_press_ms, fn(d) {
         held_now.v = true
         on_held(d)
       }), drag=fn(d) {

@@ -614,23 +614,7 @@ let pace_chat_still : Array[Double] = [0.0, 16.0, 1000.0]
 let corners_known : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 // origin: corners_known_wbtest.mbt:12:1:51:70
-// origin-probes: mbt_idx_probe=17:14,23:8,28:8,31:8,38:8,39:8,40:8,41:8,44:8,45:8,51:8,52:8,53:8,54:8;mbt_show_probe=17:18,17:25,17:33
-let corners_everywhere_known : collections::OrderedMap[String, Int] = {
-  let known = collections::ordered_map_new()
-  // All of them one thing: a settings page shorter than its panel (42 round) does not scroll, and its last card (26 round,
-  // 16 in from the panel's sides) ends where its words and the window's height leave it, 39 over the panel's foot,
-  // where its end would stand 16 (page_foot). No place it is stood at: gone as the page is any other height. Two in a
-  // Windows window, one in a Mac's, whose own corner is the panel's at the right.
-  for at in [
-    // (an account on three stations: Birch's row)
-    ("desk-zh settings-profile-account", 1), ("desk-en settings-profile-account", 1),
-    ("desk-win-zh settings-profile-account", 2), ("desk-win-en settings-profile-account", 2),
-    ("touch-zh settings-experimental", 2),
-  ] {
-    known.set(at.0, at.1)
-  }
-  known
-}
+let corners_everywhere_known : collections::OrderedMap[String, Int] = collections::ordered_map_new()
 
 // origin: corners_known_wbtest.mbt:152:1:49:68
 let corners_outgrown_known : collections::OrderedMap[String, Int] = collections::ordered_map_new()

@@ -205,7 +205,7 @@ fn stage_note_node(parent : view::View, words : () -> String) -> Unit {
       .words(.By(words), loc="src/sfbase/viewer_stage_node.pion@stillfail")
       .words_look(.By(fn() {
         let size = sf::theme().t.body
-        view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
       .words_centered(.Is(true), loc="src/sfbase/viewer_stage_node.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
@@ -271,7 +271,7 @@ fn pdf_stage_node(parent : view::View, src : Source, vw : Viewer, width : () -> 
             .words(.By(fn() { pv_fill("android-chat.file.pdf.failed", [("error", "")]) }))
             .words_look(.By(fn() {
               let size = sf::theme().t.body
-              view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+              view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
             }))
             .words_centered(.Is(true))
             .ink(.By(fn() { sf::theme().p.muted }))
@@ -825,7 +825,7 @@ fn lines_stage_node(parent : view::View, stage : view::View, src : Source, vw : 
         wrap: !code,
         tracking: view::letters_own,
         balance: false,
-        max_lines: 0, diagonal_fractions: false, tabular: Option::None
+        max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
       }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.text }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
       // (code unwrapped, each of its lines on its own: an old view's `breaks`)
@@ -856,7 +856,7 @@ fn lines_stage_node(parent : view::View, stage : view::View, src : Source, vw : 
             wrap: false,
             tracking: view::letters_own,
             balance: false,
-            max_lines: 0, diagonal_fractions: false, tabular: Option::None
+            max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
           }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
           .words_breaks(.Is(true), loc="src/sfbase/viewer_stage_node.pion@stillfail")
           .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
@@ -929,7 +929,7 @@ fn cut_line_node(parent : view::View, words : () -> String, again? : (() -> Bool
       .words(.By(words), loc="src/sfbase/viewer_stage_node.pion@stillfail")
       .words_look(.By(fn() {
         let size = sf::theme().t.meta
-        view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/sfbase/viewer_stage_node.pion@stillfail")
       .ink(.Is(cut_warn), loc="src/sfbase/viewer_stage_node.pion@stillfail")
       |> ignore
@@ -1120,7 +1120,7 @@ fn csv_stage_node(parent : view::View, vw : Viewer, tab : Bool, width : () -> Do
   // (as wide as said at the page's size of words, wider as the system's size of words draws them larger)
   let scaled = fn(v : view::View, w : Double) { w * sf::node_sp(v, desk_cell_size) / desk_cell_size }
   let look = fn(weight : Int) -> view::WordsLook {
-    view::WordsLook::{ size: desk_cell_size, weight: weight, line: -desk_cell_share, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+    view::WordsLook::{ size: desk_cell_size, weight: weight, line: -desk_cell_share, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
   }
   let cells = fn(row : view::View, of : Array[String], weight : Int) {
     row.each(fn() { collections::arr_makei(head.length(), fn(j) { j }) }, fn(j) { j }, fn(c, j) {

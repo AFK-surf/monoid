@@ -217,7 +217,7 @@ test "home again: a place of the bar tapped from Home at rest, and Home tapped a
         home_again_measure(t, "\{tag} \{place}→home", fn() { t.tap(xs[0], y) })
         ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
         // (Home taken back: nothing made; the place put by, 额度 as 连接)
-        if !(home_again_peak.v == acts((0, 1, 6))) { panic("assert_eq failed at home_again_test.mbt:201: \{tag} \{place}→home") }
+        if !(home_again_peak.v == acts((0, 1, 5))) { panic("assert_eq failed at home_again_test.mbt:201: \{tag} \{place}→home") }
       }
     }
   }
@@ -399,7 +399,7 @@ test "home again: Home come back to in a taller phone's window, and from a page 
       t.run_for(sfapptest::kept_switch_over_ms)
       home_again_measure(t, "\{tag} \{place}→home", fn() { t.tap(xs[0], y) })
       ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
-      if !(home_again_peak.v == home_again_first_act((0, 1, 6))) { panic("assert_eq failed at home_again_test.mbt:392: \{tag} \{place}→home") }
+      if !(home_again_peak.v == home_again_first_act((0, 1, 5))) { panic("assert_eq failed at home_again_test.mbt:392: \{tag} \{place}→home") }
     }
     // (the phone's window: Home put back at the stack's root by the shell itself, no finger on the bar)
     for place in ["connects", "usage"] {
@@ -415,7 +415,7 @@ test "home again: Home come back to in a taller phone's window, and from a page 
         collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfapp::go_place(t.time(), "chats", [], -1) })
       })
       ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
-      if !(home_again_peak.v == (0, 1, 6)) { panic("assert_eq failed at home_again_test.mbt:408: \{tag} \{place}→home, no tap") }
+      if !(home_again_peak.v == (0, 1, 5)) { panic("assert_eq failed at home_again_test.mbt:408: \{tag} \{place}→home, no tap") }
     }
   }
 }
@@ -466,7 +466,7 @@ test "home again: the bar's place already shown tapped again (no switch), on Hom
   })
   // (a finger's switch lays out what the same switch at an event does: the page leaving is put by as it was, never
   // laid out nowhere first, nav_view's `laid_nowhere`)
-  if !(home_again_peak.v == (1, 0, 7)) { panic("assert_eq failed at home_again_test.mbt:459: home→connects, down then up") }
+  if !(home_again_peak.v == (1, 0, 6)) { panic("assert_eq failed at home_again_test.mbt:459: home→connects, down then up: \{home_again_peak.v.0} \{home_again_peak.v.1} \{home_again_peak.v.2}") }
   t.run_for(sfapptest::kept_switch_over_ms)
   home_again_measure(t, "\{tag} connects→home, down then up", fn() {
     t.press_at(xs[0], y)
@@ -474,6 +474,6 @@ test "home again: the bar's place already shown tapped again (no switch), on Hom
     t.release(xs[0], y)
   })
   // (Home chosen by a finger for the first time here: its icon's first act)
-  if !(home_again_peak.v == home_again_first_act((0, 1, 6))) { panic("assert_eq failed at home_again_test.mbt:466: connects→home, down then up") }
+  if !(home_again_peak.v == home_again_first_act((0, 1, 5))) { panic("assert_eq failed at home_again_test.mbt:466: connects→home, down then up: \{home_again_peak.v.0} \{home_again_peak.v.1} \{home_again_peak.v.2}") }
   ui::log(("home-again \{tag}: on \{match (sfapp::place_of(sfbase::app.nav.top())) { Some(o) => repr_some(utf16::debug_quote(o)), None => "None" }} (asked chats)").to_string())
 }

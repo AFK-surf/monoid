@@ -512,7 +512,7 @@ fn station_peek_node(
                   let n = peek_running(s())
                   if n > 0 { fill("core-views.station.running", [("n", n.to_string())]) } else { "" }
                 }), loc="src/sfapp/settings/station_peek.pion@stillfail")
-                .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: 400, line: net_peek_line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/sfapp/settings/station_peek.pion@stillfail")
+                .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: 400, line: net_peek_line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None } }), loc="src/sfapp/settings/station_peek.pion@stillfail")
                 .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfapp/settings/station_peek.pion@stillfail")
                 |> ignore
               }, loc="src/sfapp/settings/station_peek.pion@stillfail")

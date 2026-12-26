@@ -135,7 +135,7 @@ fn change_narrow_node(parent : view::View, lines : () -> Array[ChangeLine], vers
 /// high, 6 round, 6 before the words), the accent's for something fresh).
 fn change_kind_runs(l : ChangeLine) -> Array[text::Run] {
   let t = theme()
-  let ground : text::Ground = text::Ground::{ room: 6.0 / 13.0, height: 19.0 / 13.0, corner: 6.0 / 13.0, after: 6.0 / 13.0 }
+  let ground : text::Ground = text::ground(room=6.0 / 13.0, height=19.0 / 13.0, corner=6.0 / 13.0, after=6.0 / 13.0)
   [text::span(l.label, scale=13.0 / 15.0, color=if l.fresh { t.p.accent_text } else { t.p.muted }, bg=if l.fresh { t.p.accent_bg } else { t.p.chip }, ground=Some(ground)), text::plain(l.text)]
 }
 
