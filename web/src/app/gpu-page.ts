@@ -87,21 +87,41 @@ function words(into: HTMLElement, parts: Words[]): void {
   for (const p of parts) into.append(typeof p === "string" ? document.createTextNode(p) : el("b", "", p.b));
 }
 
-let kept: string | null = null;
-try {
-  kept = localStorage.getItem("stillfail.prefs");
-} catch {
-  kept = null;
+function lang(): Lang {
+  let kept: string | null = null;
+  try {
+    kept = localStorage.getItem("stillfail.prefs");
+  } catch {
+    kept = null;
+  }
+  return langFor(navigator.language || "", kept);
 }
 
-function renderGuide(g: Guide, lang: Lang): void {
-  document.documentElement.lang = lang === "zh" ? "zh-CN" : lang;
-  const style = el("style");
-  style.textContent = STYLE;
-  document.head.append(style);
+let renderGen = 0;
+const copyTimers = new Set<number>();
 
-  const page = el("main");
-  page.id = "gpu";
+function clearCopyTimers(): void {
+  for (const id of copyTimers) window.clearTimeout(id);
+  copyTimers.clear();
+}
+
+function renderGuide(g: Guide, l: Lang): void {
+  const myRender = ++renderGen;
+  clearCopyTimers();
+  document.documentElement.lang = l === "zh" ? "zh-CN" : l;
+  if (!document.getElementById("gpu-style")) {
+    const style = el("style");
+    style.id = "gpu-style";
+    style.textContent = STYLE;
+    document.head.append(style);
+  }
+
+  let page = document.getElementById("gpu");
+  if (!page) {
+    page = el("main");
+    page.id = "gpu";
+    document.body.append(page);
+  }
   const card = el("div", "card");
   card.setAttribute("role", "alert");
   const head = el("div", "head");
@@ -119,20 +139,41 @@ function renderGuide(g: Guide, lang: Lang): void {
       const copy = el("button", "copy", g.copy);
       copy.type = "button";
       copy.setAttribute("aria-live", "polite");
-      let back = 0;
+      let back: number | null = null;
+      let copyGen = 0;
       copy.onclick = () => {
-        void copied(address).then((ok) => {
-          if (!ok) {
-            // the address selected for the person to copy themselves
-            const range = document.createRange();
-            range.selectNodeContents(code);
-            getSelection()?.removeAllRanges();
-            getSelection()?.addRange(range);
-          }
-          copy.textContent = ok ? g.copied : g.copyBy;
-          clearTimeout(back);
-          back = window.setTimeout(() => { copy.textContent = g.copy; }, 1600); // (the word back once it was seen)
-        });
+        const myCopy = ++copyGen;
+        void copied(address)
+          .then(
+            (ok) => ok,
+            () => false,
+          )
+          .then((ok) => {
+            if (renderGen !== myRender || copyGen !== myCopy) return;
+            if (!ok) {
+              // the address selected for the person to copy themselves
+              try {
+                const range = document.createRange();
+                range.selectNodeContents(code);
+                getSelection()?.removeAllRanges();
+                getSelection()?.addRange(range);
+              } catch {
+                // Selection API may fail in restricted contexts; still update button text.
+              }
+            }
+            copy.textContent = ok ? g.copied : g.copyBy;
+            if (back !== null) {
+              window.clearTimeout(back);
+              copyTimers.delete(back);
+            }
+            const timer = window.setTimeout(() => {
+              copyTimers.delete(timer);
+              if (back === timer) back = null;
+              if (renderGen === myRender && copyGen === myCopy) copy.textContent = g.copy;
+            }, 1600); // (the word back once it was seen)
+            back = timer;
+            copyTimers.add(timer);
+          });
       };
       row.append(code, copy);
       body.append(row);
@@ -146,21 +187,20 @@ function renderGuide(g: Guide, lang: Lang): void {
   retry.type = "button";
   retry.onclick = () => location.reload();
   card.append(head, list, note, retry);
-  page.append(card);
-  document.body.append(page);
+  page.replaceChildren(card);
 }
 
 /** Puts the page up in place of the app (start.ts, where hasWebgl2 says no). */
 export function showGpuGuide(): void {
-  const lang = langFor(navigator.language || "", kept);
+  const l = lang();
   // (the product this host is: monoid on monoid's, client/i18n/brand.ts)
-  const g = guideFor(browserOf(navigator.userAgent, "brave" in navigator), lang, productOf(location.hostname).name);
-  renderGuide(g, lang);
+  const g = guideFor(browserOf(navigator.userAgent, "brave" in navigator), l, productOf(location.hostname).name);
+  renderGuide(g, l);
 }
 
 /** Puts the upgrade guide up in place of the app (start.ts, where hasWasmJspi says no). */
 export function showJspiGuide(): void {
-  const lang = langFor(navigator.language || "", kept);
-  const g = jspiGuideFor(browserOf(navigator.userAgent, "brave" in navigator), lang, productOf(location.hostname).name);
-  renderGuide(g, lang);
+  const l = lang();
+  const g = jspiGuideFor(browserOf(navigator.userAgent, "brave" in navigator), l, productOf(location.hostname).name);
+  renderGuide(g, l);
 }
