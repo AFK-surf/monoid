@@ -129,7 +129,7 @@ pub struct ToolContrib {
 
 pub struct ConnectContrib {
   pub kind : String
-  /// `external` (default: authors are `plugin:<id>:<uid>`) or `claimed` (needs `identityClaim`).
+  /// `external` (default), `claimed` (needs `identityClaim`) or `workspace` (owner-approved shared channels).
   pub identity_mode : String
 }
 
@@ -876,8 +876,8 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
         v.add("contributes.connect.kind", "invalid", "must match [a-z][a-z0-9-]{0,31}")
       }
       let mode = opt_str(v, c, "identityMode", "contributes.connect", "external")
-      if mode != "external" && mode != "claimed" {
-        v.add("contributes.connect.identityMode", "invalid", "must be `external` or `claimed`")
+      if mode != "external" && mode != "claimed" && mode != "workspace" {
+        v.add("contributes.connect.identityMode", "invalid", "must be `external`, `claimed` or `workspace`")
       }
       connect = Some(ConnectContrib::{ kind, identity_mode: mode })
     }
@@ -1504,7 +1504,7 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
       None => v.add("capabilities.identityClaim", "unused", "only a connect plugin can claim identities")
       Some(cc) =>
       if cc.identity_mode != "claimed" {
-        v.add("capabilities.identityClaim", "identity", "an `external` connect claims no identities; use `identityMode: claimed` or drop the grant")
+        v.add("capabilities.identityClaim", "identity", "only a claimed connect can claim identities; use `identityMode: claimed` or drop the grant")
       }
     }
   }

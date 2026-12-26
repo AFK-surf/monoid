@@ -1474,6 +1474,7 @@ let words_keys : String =
 "web-pages.plugins.ask.ownerDevice\u{1e}" +
 "web-pages.plugins.ask.perm.connect\u{1e}" +
 "web-pages.plugins.ask.perm.connectClaim\u{1e}" +
+"web-pages.plugins.ask.perm.connectWorkspace\u{1e}" +
 "web-pages.plugins.ask.perm.events\u{1e}" +
 "web-pages.plugins.ask.perm.http\u{1e}" +
 "web-pages.plugins.ask.perm.kv\u{1e}" +
@@ -3745,6 +3746,7 @@ let zh_packed : String =
 "安全模式下，需要工作区所有者在自己的受信任设备上批准\u{1e}" +
 "连接 {kind}（外部用户以插件身份出现）\u{1e}" +
 "连接 {kind}，并可把外部用户认作工作区成员\u{1e}" +
+"{kind} · 信任所有频道和群聊。每个频道内所有人共享上下文，均可使用工作区工具（含终端和文件）\u{1e}" +
 "接收工作区事件：{events}\u{1e}" +
 "访问网络：{hosts}\u{1e}" +
 "使用自己的存储（最多 {size}）\u{1e}" +
@@ -6016,6 +6018,7 @@ let zh_tw_packed : String =
 "安全模式下，需要工作區擁有者在自己的受信任裝置上核准\u{1e}" +
 "連接 {kind}（外部使用者以外掛身分出現）\u{1e}" +
 "連接 {kind}，並可把外部使用者認作工作區成員\u{1e}" +
+"{kind} · 信任所有頻道和群組聊天。每個頻道內所有人共享上下文，均可使用工作區工具（含終端機和檔案）\u{1e}" +
 "接收工作區事件：{events}\u{1e}" +
 "存取網路：{hosts}\u{1e}" +
 "使用自己的儲存空間（最多 {size}）\u{1e}" +
@@ -8287,6 +8290,7 @@ let en_packed : String =
 "In safe mode, a workspace owner approves it on their own trusted device\u{1e}" +
 "Connect {kind} (outside users appear as the plugin’s)\u{1e}" +
 "Connect {kind}, and take outside users for workspace members\u{1e}" +
+"{kind} · Trust all channels and group chats. Everyone in each channel shares context and can use workspace tools, including the shell and files.\u{1e}" +
 "Hear the workspace’s events: {events}\u{1e}" +
 "Reach the network: {hosts}\u{1e}" +
 "Keep its own store (up to {size})\u{1e}" +
@@ -10558,6 +10562,7 @@ let ja_packed : String =
 "セーフモードでは、ワークスペースのオーナーが自分の信頼済みデバイスで承認します\u{1e}" +
 "{kind} に接続（外部ユーザーはプラグインのユーザーとして表示）\u{1e}" +
 "{kind} に接続し、外部ユーザーをワークスペースのメンバーとみなす\u{1e}" +
+"{kind} · すべてのチャンネルとグループを信頼します。各チャンネルの全員が会話の文脈を共有し、端末やファイルなどのワークスペースツールを使えます\u{1e}" +
 "ワークスペースのイベントを受信：{events}\u{1e}" +
 "ネットワークにアクセス：{hosts}\u{1e}" +
 "専用ストレージを使用（最大 {size}）\u{1e}" +
@@ -12829,6 +12834,7 @@ let ko_packed : String =
 "안전 모드에서는 워크스페이스 소유자가 자신의 신뢰할 수 있는 기기에서 승인합니다\u{1e}" +
 "{kind}에 연결(외부 사용자는 플러그인 사용자로 표시)\u{1e}" +
 "{kind}에 연결하고 외부 사용자를 워크스페이스 멤버로 인정\u{1e}" +
+"{kind} · 모든 채널과 그룹 채팅을 신뢰합니다. 각 채널의 모든 사용자가 대화 맥락을 공유하며 터미널과 파일을 포함한 워크스페이스 도구를 사용할 수 있습니다\u{1e}" +
 "워크스페이스 이벤트 받기: {events}\u{1e}" +
 "네트워크 접근: {hosts}\u{1e}" +
 "자체 저장소 사용(최대 {size})\u{1e}" +

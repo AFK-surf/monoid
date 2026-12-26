@@ -3,6 +3,7 @@
 // external user writes in.
 
 import "base_codec"
+import "host_connects"
 import "host_mesh"
 import "host_plugins"
 import "host_runtime"
@@ -196,6 +197,50 @@ test "plugin identity: a uid is a member's only while the plugin may claim, the 
   pcx_ck(member() == "", "not an address: nobody")
   let _ = station_store::open_plugin_identities(ws, [], [])
   db.close()
+}
+
+test "workspace channel: one context per channel, station model choice, separate history and live revocation" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws_channels"
+  let (tmp, data) = pid_start("channels")
+  tmp.close()
+  let store = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let owner = wt_test_owner(data)
+  let (outside, _) = pid_says(db, data, ws, "alice", "old")
+  let event = fn(uid : String, ts : String, channel : String) {
+    plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: PID, ws, author: "plugin:" + PID + ":" + uid, channel, text: "hi", ts }, trusted=true)
+  }
+  let first = event("alice", "a", "room-1")
+  pcx_ck(first.explicit_runtime == "" && first.bind_runtime == "", "no hard-coded runtime")
+  let cfg = fn(model : String) {
+    let bind = if model == "" { "" } else { ",\"pluginBinds\":{\"ws_channels\":{\"plugin:acme.claims\":{\"runtime\":\"agy\",\"profile\":\"google\",\"model\":\"" + model + "\"}}}" }
+    match base_codec::json_parse("{\"profiles\":[{\"id\":\"google\",\"runtime\":\"agy\",\"model\":\"gemini-helium\",\"models\":[\"gemini-helium\",\"other\"]}]" + bind + "}") { Ok(j) => j; Err(e) => panic(e) }
+  }
+  let take = fn(ev : host_connects::ConnectInboundEvent, model : String) {
+    let (run, refused) = workspace_channel_run(None, db, owner, cfg(model), Some(ws), ev, 11L)
+    pcx_ck(refused == "", "picked: " + refused)
+    handle_connect_inbound_in_db(db, data, Some(ws), 11L, ev, picked=run, refused=refused)
+  }
+  pcx_ck(take(first, "gemini-helium") is Err(_), "not approved")
+  let _ = station_store::open_plugin_identities(ws, [], PID_MEMBERS, trusted=[PID])
+  let missing = match base_codec::json_parse(base_codec::json_stringify(cfg("gemini-helium")).replace("\"profile\":\"google\"", "\"profile\":\"gone\"")) { Ok(j) => j; Err(e) => panic(e) }
+  pcx_ck(workspace_channel_run(None, db, owner, missing, Some(ws), first, 10L).0.is_none(), "no silent account replacement")
+  pcx_ck(take(first, "gemini-helium") is Ok(true), "first sender")
+  pcx_ck(take(event("bob", "b", "room-1"), "other") is Ok(true), "second sender")
+  let key = pcx_text(db, "SELECT key AS v FROM sessions WHERE profile='google'")
+  pcx_ck(key != "" && key != outside && !is_external_plugin_session(db, key) && pid_isolated(db, ws, outside), "only the new thread is trusted")
+  pcx_ck(pcx_count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='" + key + "'") == 2L, "both delivered to one context")
+  pcx_ck(pcx_text(db, "SELECT runtime || '/' || model AS v FROM sessions WHERE key='" + key + "'") == "agy/gemini-helium", "existing chat keeps its model")
+  pcx_ck(take(event("bob", "c", "room-2"), "other") is Ok(true) && pcx_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE model='other'") == 1L, "changed default for new chats")
+  pcx_ck(take(event("bob", "d", "room-3"), "") is Ok(true) && pcx_count(db, "SELECT COUNT(*) AS n FROM sessions WHERE runtime='agy'") == 3L, "normal choice without a bind")
+  owner.active.set(key, r2_make_run("google", "turn", []))
+  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+  let _ = station_store::open_plugin_identities(ws, [], [])
+  pcx_ck(pid_reverted(db, key) && take(event("bob", "e", "room-1"), "other") is Err(_), "revoked even on a queued event")
+  pcx_ck(end_reverted_claims_at(db, owner, jobs, 13L, fn(_k) { Ok(()) }).length() == 0 && host_runtime::cancelled(owner.active[key].stop), "turn stopped")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
 test "claimed identity: as it goes, the turn, the process, the wait and every job of her chat end, and nothing of another's" (w : World) {

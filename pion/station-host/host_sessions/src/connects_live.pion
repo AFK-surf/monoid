@@ -404,7 +404,12 @@ fn handle_connect_inbound_in_db(
     }
   }
   // (a connect plugin's external user a member claimed as themselves: that member, in a thread of their own)
-  let ev = if ev.kind == "plugin" { plugin_claimed_event(db, ev, ev.workspace) } else { ev }
+  let ev = if workspace_channel(ev) {
+    if !station_store::plugin_workspace_open(ev.workspace, plugin_of_connect(ev.connect_id).unwrap_or("")) {
+      return Err("workspace channel not approved here")
+    }
+    ev
+  } else if ev.kind == "plugin" { plugin_claimed_event(db, ev, ev.workspace) } else { ev }
   let single = field(hub_description,"mode") == "single-session"
   let hub_bind = prop(hub_description,"bind")
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
@@ -491,6 +496,7 @@ fn handle_connect_inbound_in_db(
           }
           None => {
             if refused != "" { return Err(reject(CONNECT_REFUSED + refused)) }
+            if workspace_channel(ev) && picked.is_none() { return Err(reject(CONNECT_REFUSED + "choose a model for this workspace channel")) }
             let target_ws_opt = optional(target_ws_str)
             let home_ws_opt = optional(home_ws_str)
             let run = inbound_run(data, ev, hub_bind, auto, picked=picked, ws=target_ws_opt, home=home_ws_opt, console_only=console_only)
@@ -832,7 +838,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     Ok(pair) => pair
     Err(e) => return refuse_connect_inbound(w, ack, ev.connect_id, e)
   }
-  let auto = resolve_inbound_auto(cfg, ev)
+  let auto = if workspace_channel(ev) { None } else { resolve_inbound_auto(cfg, ev) }
   let home = match w {
     Some(world) => home_workspace(world, data)
     None => match read_inbound_json_opt(None, data + "/mesh/cloud.json") {
@@ -841,7 +847,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     }
   }
   let ws = if ev.workspace != "" { Some(ev.workspace) } else { home }
-  let picked = connect_picked(w, db, owner, cfg, ws, home, ev, auto)
+  let picked = if workspace_channel(ev) { None } else { connect_picked(w, db, owner, cfg, ws, home, ev, auto) }
   let now = owner.wall_ms_opt(w)
   // (where the workspace's scheduling policy is in force a new chat's account is its pick, and a chat it lets no
   // account run is not begun here: connect_account_sched.pion)
@@ -855,7 +861,9 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   } else {
     filter_connect_bound_profiles_in(cfg, raw_bound, ws=ws, home=home, console_only=console_only)
   }
-  let (picked, refused) = connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, now, bound=eff_bound)
+  let (picked, refused) = if workspace_channel(ev) {
+    workspace_channel_run(w, db, owner, cfg, home, ev, now)
+  } else { connect_run(w, db, owner, ws, picked, fn() -> InboundRun { inbound_run(data, ev, bind, auto, ws=ws, home=home, console_only=console_only) }, now, bound=eff_bound) }
   let made : Array[String] = []
   let begun : Array[Int64] = []
   let said : Array[(Int64, base_codec::Json)] = []

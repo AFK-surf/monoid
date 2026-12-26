@@ -135,6 +135,11 @@ test "tier: classification is the highest grant and monotone" {
   ck(classify_tier(parsed(private)) == Tier::Tier3Privileged, "private network is tier 3")
   let claimed = full_manifest().replace("\"identityMode\":\"external\"", "\"identityMode\":\"claimed\"").replace("\"identityClaim\":false", "\"identityClaim\":true")
   ck(classify_tier(parsed(claimed)) == Tier::Tier3Privileged, "identity claim is tier 3")
+  let workspace = parsed(full_manifest().replace("\"identityMode\":\"external\"", "\"identityMode\":\"workspace\""))
+  ck(classify_tier(workspace) == Tier::Tier3Privileged, "workspace connect is tier 3")
+  ck(effective_manifest(workspace, ["connect", "connect.identity_claim"]).contributes.connect.is_none(), "older grants never give workspace access")
+  ck(effective_manifest(workspace, ["connect.workspace"]).contributes.connect.is_some(), "separate workspace grant")
+  ck(effective_manifest(parsed(claimed), ["connect.workspace"]).contributes.connect.is_none(), "workspace grant cannot claim identities")
   let perms = permissions(parsed(full_manifest()))
   let mut saw_secret = false
   for p in perms {

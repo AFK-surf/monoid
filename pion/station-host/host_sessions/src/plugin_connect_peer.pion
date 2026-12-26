@@ -198,6 +198,14 @@ fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_co
   let none = ("", ev.thread_ts)
   let prefix = "plugin:" + id + ":"
   let uid = if ev.author.starts_with(prefix) { ev.author.slice(prefix.length(), ev.author.length()) } else { return none }
+  if ev.thread_ts == station_store::WORKSPACE_THREAD {
+    // A queued event may have lost its grant. Keep it here for the inbound gate to refuse.
+    if !station_store::plugin_workspace_open(ws, id) { return none }
+    return match db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3", [base_codec::json_str(host_upkeep::plugin_route_id(ws, id)), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)]) {
+      Ok(Some(r)) => (text_column(r, "station"), ev.thread_ts)
+      _ => none
+    }
+  }
   let claim = "@" + uid + "/"
   let own = station_store::claimed_member(db, ws, id, uid) != ""
   match db.first(
@@ -215,7 +223,9 @@ fn plugin_remote_event(ws : String, id : String, request : base_codec::Json) -> 
   let uid = if author.starts_with(prefix) { author.slice(prefix.length(), author.length()) } else { return Err("not an external user of that plugin") }
   if !proto::is_valid_external_uid(uid) || field(prop(request, "event"), "type") != "message" || field(m, "ts") == "" { return Err("not a plugin's message") }
   match proto::connect_thread(id, field(m, "channel")) { Ok(_) => (); Err(e) => return Err(e.message) }
-  Ok(plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: id, ws, author, channel: field(m, "channel"), text: field(m, "text"), ts: field(m, "ts") }))
+  let trusted = field(m, "threadTs") == station_store::WORKSPACE_THREAD
+  if trusted && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
+  Ok(plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: id, ws, author, channel: field(m, "channel"), text: field(m, "text"), ts: field(m, "ts") }, trusted~))
 }
 
 /// The threads the station holding plugin `id`'s connect of `ws` hands on with it, kept before its claim comes (`peer` is
