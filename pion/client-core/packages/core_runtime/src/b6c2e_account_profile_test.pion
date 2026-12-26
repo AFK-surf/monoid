@@ -1,5 +1,7 @@
 // accounts.test.ts: a missed picture is recovered from /v1/me and a repeated profile does not republish the account.
 
+import "base_codec"
+
 test "B6c-2e the first profile the Cloud returns fills the account picture and writes it once" {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -42,4 +44,83 @@ test "B6c-2e R2 signing in again keeps an existing profile while the new lookup 
   rcw_must(ac_disk().contains("ref-a2") && ac_disk().contains("Alice Profile") && ac_disk().contains("https://pic.example/a"), "signing in again keeps the existing profile beside new credentials")
   rct_reply(h, url, 503, "{}")
   rcw_must(emitted("\"id\":211,\"ok\"") > 0 && emitted("https://pic.example/a") > 0, "the answer retains the kept picture when the lookup fails")
+}
+
+test "B6c-2e secondary slot profile update refreshes primary accounts topic and all live slot stores" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let b = AccountInfo::{ ..sl_account("b"), picture: "https://pictures.example.com/b-old.png" }
+  let dev = sl_session(h, a, [a, b])
+  wire_asks_host(dev.core, h.sh, false)
+  dev.core.asks_accounts_said(runtime_account_pictures(dev))
+  persist_accounts_doc(dev.db, dev.core)
+  let slot_b = sl_open(h, dev, b.sub)
+  send(h, dev, "{\"id\":42,\"subscribe\":{\"topic\":\"accounts\"}}")
+  let shown = emitted_view(42L)
+  rcw_must(base_codec::json_stringify(shown).contains("b-old.png"), "initial accounts topic holds b's old picture")
+  let profile = "{\"user\":{\"sub\":\"u-b\",\"email\":\"bob-new@example.com\",\"name\":\"Bob Updated\",\"picture\":\"https://pictures.example.com/b-new.png\"},\"workspaces\":[]}"
+  pion_rt_test_emitted_clear()
+  read_me(h, slot_b)
+  rls_answer_as(h, IT_ORIGIN + "/v1/me", b.access, 200, profile)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(slot_b)
+  let _ = h.rt.run_ready()
+  let updated = base_codec::json_stringify(emitted_view(42L, previous=shown))
+  rcw_must(
+    updated.contains("Bob Updated") && updated.contains("b-new.png") && updated.contains("bob-new@example.com"),
+    "accounts topic reflects secondary slot profile update: " + updated,
+  )
+  let dev_doc = match h.own_docs.get(encode_account_db_name(a.sub)) {
+    Some(docs) => docs.get("accounts").unwrap_or("")
+    None => ""
+  }
+  rcw_must(
+    dev_doc.contains("Bob Updated") && dev_doc.contains("b-new.png") && dev_doc.contains("bob-new@example.com"),
+    "primary account DB persists secondary slot profile update: " + dev_doc,
+  )
+  let mut asks_read = false
+  for c in h.held {
+    if !c.taken && c.op == "storage.get" && opt_str_param(c.args, "key") == Some("pictures") {
+      asks_read = true
+    }
+  }
+  rcw_must(asks_read, "primary asks picture follower notified of secondary slot picture change")
+  pion_rt_test_emitted_clear()
+  read_me(h, slot_b)
+  rls_answer_as(h, IT_ORIGIN + "/v1/me", b.access, 200, profile)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(slot_b)
+  rcw_must(emitted("b-new.png") == 0, "identical secondary profile produces no new frame")
+  stop_runtime_session(dev)
+  set_current_session(None)
+}
+
+test "B6c-2e primary slot profile update syncs open secondary slot store and DB" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let b = sl_account("b")
+  let dev = sl_session(h, a, [a, b])
+  let slot_b = sl_open(h, dev, b.sub)
+  let profile = "{\"user\":{\"sub\":\"u-a\",\"email\":\"alice-new@example.com\",\"name\":\"Alice Updated\",\"picture\":\"https://pictures.example.com/a-new.png\"},\"workspaces\":[]}"
+  read_me(h, dev)
+  rls_answer_as(h, IT_ORIGIN + "/v1/me", a.access, 200, profile)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(dev)
+  let mut synced = false
+  for acct in slot_b.core.auth_store.accounts {
+    if acct.sub == a.sub && acct.name == "Alice Updated" && acct.picture == "https://pictures.example.com/a-new.png" && acct.email == "alice-new@example.com" {
+      synced = true
+    }
+  }
+  rcw_must(synced, "secondary slot auth_store.accounts reflects primary profile update")
+  let b_doc = match h.own_docs.get(encode_account_db_name(b.sub)) {
+    Some(docs) => docs.get("accounts").unwrap_or("")
+    None => ""
+  }
+  rcw_must(
+    b_doc.contains("Alice Updated") && b_doc.contains("a-new.png") && b_doc.contains("alice-new@example.com"),
+    "secondary slot DB persists primary profile update: " + b_doc,
+  )
+  stop_runtime_session(dev)
+  set_current_session(None)
 }
