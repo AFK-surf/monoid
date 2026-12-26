@@ -183,11 +183,14 @@ export function state(replica: string): Json {
   const d = new DatabaseSync(join(replica, "export.db"), { readOnly: true });
   const out: Json = {};
   for (const t of ["meta", "digests", "threads", "files", "sent", "entering", "replaying"]) {
-    out[t] = d.prepare(`SELECT * FROM ${t} ORDER BY 1, 2`).all().map((r: Json) => {
-      if (t === "meta" && String(r.k).startsWith("gen:")) return { ...r, v: genOf(r.v) };
-      if (t === "meta" && String(r.k).startsWith("head_state:")) return { ...r, v: headStateOf(r.v) };
-      return { ...r };
-    });
+    out[t] = (d.prepare(`SELECT * FROM ${t} ORDER BY 1, 2`).all() as Json[])
+      // `zst_raw_repack_v1` is a Pion-only one-time migration sentinel not written by the retired TS reference.
+      .filter((r: Json) => !(t === "meta" && r.k === "zst_raw_repack_v1"))
+      .map((r: Json) => {
+        if (t === "meta" && String(r.k).startsWith("gen:")) return { ...r, v: genOf(r.v) };
+        if (t === "meta" && String(r.k).startsWith("head_state:")) return { ...r, v: headStateOf(r.v) };
+        return { ...r };
+      });
   }
   d.close();
   return out;
