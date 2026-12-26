@@ -87,6 +87,7 @@ fn screen_content_node(fill : view::View, pg : ScreenPage, pair? : () -> Bool) -
       screen_stage_node(c, pg, pair=pair)
       return
     }
+    debug_said_by(c, pg)
     // (beside a chat, in its tab, as narrow whatever the window; in 远程's workbench, by its pane's width)
     sf::by_look_node(c, fn() { pg.sim_width(c) }, fn(w) {
       // Proposal C on mouse/keyboard wide panes (远程's workbench & standalone Viewer): pure full-bleed canvas with
@@ -94,9 +95,6 @@ fn screen_content_node(fill : view::View, pg : ScreenPage, pair? : () -> Bool) -
       // default; touch tablets (Sideways/Native, no top bar) keep device controls beside/under the device.
       let top_bar = !sf::soft_keyboard() && !(!pg.in_tab && sf::native_on())
       d.by_device.set(!top_bar)
-      if top_bar {
-        debug_said_by(w, pg)
-      }
       if !d.shown_set {
         d.shown.set(!top_bar)
       }
@@ -200,7 +198,6 @@ fn debug_row_node(parent : view::View, pg : ScreenPage, column : Bool) -> Unit {
   let s = pg.s
   let u = pg.u
   let d = u.logs
-  debug_said_by(parent, pg)
   parent.box(fn(bar) {
     sf::style_node(bar, fn() { if column { debug_tools_column() } else { debug_tools_bar() } }, loc="src/sfpages/screen_debug.pion@stillfail")
     bar.show(at_once=true, fn() { s.driving_now() }, fn(k) {
@@ -211,8 +208,8 @@ fn debug_row_node(parent : view::View, pg : ScreenPage, column : Bool) -> Unit {
     bar.show(at_once=true, fn() { settings::flag(s.state_now(), "debug") }, fn(k) {
       k.row(.Is(!column), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
       screen_round_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
-      let going = fn() { debug_going(d) }
-      screen_round_node(k, pg, fn() { if going() { "stop" } else { "play" } }, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn(_) { debug_record_pressed(s, d, signals::untracked(going)) }, lit=going, busy=debug_doing(s, ["screen.recordStart", "screen.recordStop"]))
+      let going = fn() { d.recording.get() }
+      screen_round_node(k, pg, fn() { if going() { "stop" } else { "play" } }, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn(_) { debug_record_pressed(s, d) }, lit=going, busy=debug_doing(s, ["screen.recordStart", "screen.recordStop"]))
       |> ignore
       // what is done with the device put away for it to have all the room, or brought back
       screen_round_node(k, pg, fn() { if d.shown.get() { "shrink" } else { "expand" } }, fn() { sf::t(if d.shown.get() { "web-pages.screen.debug.paneHide" } else { "web-pages.screen.debug.paneShow" }) }, fn(_) {
@@ -366,8 +363,8 @@ fn debug_said_by(v : view::View, pg : ScreenPage) -> Unit {
   let d = pg.u.logs
   // (told while no page of it was there to say it: over)
   d.said.clear()
-  // (the last of each act's: the act, its words, when they were said)
-  let lately : signals::Ref[Array[(String, String, Double)]] = signals::ref_new([])
+  // (the last of each act's: the act, its words, when they were said, of which start of the device)
+  let lately : signals::Ref[Array[(String, String, Double, Int)]] = signals::ref_new([])
   v.reacts(fn() { d.told.get() }, fn(_) {
     if d.said.is_empty() {
       return
@@ -375,8 +372,8 @@ fn debug_said_by(v : view::View, pg : ScreenPage) -> Unit {
     let now = v.logic_at()
     for one in d.said {
       let (act, words) = one
-      lately.v = collections::arr_filter(lately.v, fn(l) { l.0 != act && now - l.2 < sf::toast_ms })
-      lately.v.push((act, words, now))
+      lately.v = collections::arr_filter(lately.v, fn(l) { l.0 != act && now - l.2 < sf::toast_ms && l.3 == d.device_gen })
+      lately.v.push((act, words, now, d.device_gen))
     }
     d.said.clear()
     let said = collections::arr_map(lately.v, fn(l) { l.1 }).join("\n")
@@ -509,8 +506,8 @@ fn sim_bar_tools_node(parent : view::View, pg : ScreenPage) -> Unit {
       pill.show(at_once=true, fn() { settings::flag(s.state_now(), "debug") }, fn(k) {
         k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
         sim_pill_icon_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
-        let going = fn() { debug_going(d) }
-        sim_pill_icon_node(k, pg, fn() { if going() { "stop" } else { "play" } }, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn(_) { debug_record_pressed(s, d, signals::untracked(going)) }, lit=going, danger=true, busy=debug_doing(s, ["screen.recordStart", "screen.recordStop"]))
+        let going = fn() { d.recording.get() }
+        sim_pill_icon_node(k, pg, fn() { if going() { "stop" } else { "play" } }, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn(_) { debug_record_pressed(s, d) }, lit=going, danger=true, busy=debug_doing(s, ["screen.recordStart", "screen.recordStop"]))
         |> ignore
         let (turns, waits) = debug_restarting(s, d, .ToolKey)
         sim_pill_icon_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) { debug_restart_pressed(s, u, b) }, busy=turns, disabled=waits)
@@ -578,7 +575,6 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   let d = u.logs
-  debug_said_by(bar, pg)
   if !sf::soft_keyboard() {
     bar.show(at_once=true, fn() { s.driving_now() || settings::flag(s.state_now(), "debug") }, fn(slot) {
       sf::bar_pill_group_node(slot, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, fn(pill) {
@@ -843,10 +839,16 @@ fn debug_restart_pressed(s : ScreenSess, u : ScreenUi, b : view::View) -> Unit {
 }
 
 ///|
-/// 重启 App at `at` with a restart under way: whether it turns, and whether it only waits for one that turns elsewhere.
+/// One of a few that ask the device the same, one at a time: whether it turns (`doing`, one of them on its way, asked
+/// `here`), and whether it only waits for the one that does.
+fn debug_turns(doing : () -> Bool, here : () -> Bool) -> (() -> Bool, () -> Bool) {
+  (fn() { doing() && here() }, fn() { doing() && !here() })
+}
+
+///|
+/// 重启 App at `at` with a restart under way: debug_turns'.
 fn debug_restarting(s : ScreenSess, d : DebugLogs, at : RestartFrom) -> (() -> Bool, () -> Bool) {
-  let doing = debug_doing(s, ["screen.relaunch"])
-  (fn() { doing() && d.restart_is_at(at) }, fn() { doing() && !d.restart_is_at(at) })
+  debug_turns(debug_doing(s, ["screen.relaunch"]), fn() { d.restart_is_at(at) })
 }
 
 ///|
@@ -941,7 +943,9 @@ enum RestartFrom {
 ///|
 /// What debugs an app holds, the pane beside the device's and the 日志 panel's alike: what the panel's nodes read of it
 /// told as it changes (a signal each). `restart_at`: where the last restart was asked (restart_is_at); `app_rows`: how
-/// many App's are there now, each with its row of it.
+/// many App's are there now, each with its row of it. `gone`: the apps taken off the device here, in turn. `recording`:
+/// whether 录屏 is going, as the device last answered; `record_answers`: how many starts and ends of it it answered.
+/// `place_asked`, `face_asked`: which of what asks the device's place, and of what asks its face or finger, was last.
 struct DebugLogs {
   mut after : Double
   lines : signals::Signal[Array[DebugLine]]
@@ -961,12 +965,16 @@ struct DebugLogs {
   last_app : signals::Signal[Option[(String, String)]]
   restart_at : signals::Signal[RestartFrom]
   app_rows : signals::Signal[Int]
+  gone : signals::Signal[Array[String]]
   said : Array[(String, String)]
   mut half_open : Bool
   pose_asked : signals::Signal[Int]
   acted : signals::Signal[String]
   tidy_bar : signals::Signal[Bool]
   recording : signals::Signal[Bool]
+  mut record_answers : Int
+  place_asked : signals::Signal[String]
+  face_asked : signals::Signal[String]
   enrolled : signals::Signal[Option[Bool]]
   buttons_held : collections::OrderedMap[String, Bool]
 }
@@ -1046,6 +1054,16 @@ fn DebugLogs::restart_is_at(self : DebugLogs, at : RestartFrom) -> Bool {
 }
 
 ///|
+/// How the device says it is set (`v`), asked as `answers` starts and ends of 录屏 were answered: whether that is going
+/// with it, but where one was answered since (asked before it, the device may say how it was before).
+fn DebugLogs::set_as(self : DebugLogs, v : codec::Json, answers : Int) -> Unit {
+  self.settings.set(Some(v))
+  if answers == self.record_answers {
+    self.recording.set(settings::flag(Some(v), "recording"))
+  }
+}
+
+///|
 /// `words` to be said of what came of `act` (debug_said_by), in the place of what it came to before.
 fn DebugLogs::tell(self : DebugLogs, act : String, words : String) -> Unit {
   if words != "" {
@@ -1093,12 +1111,16 @@ fn debug_logs_new() -> DebugLogs {
     last_app: signals::signal(Option::None, same=fn(a, b) { a == b }),
     restart_at: signals::signal(RestartFrom::ToolKey, same=fn(a, b) { a == b }),
     app_rows: signals::signal(0, same=fn(a, b) { a == b }),
+    gone: signals::signal([]),
     said: [],
     half_open: false,
     pose_asked: signals::signal(-1, same=fn(a, b) { a == b }),
     acted: signals::signal("", same=fn(a, b) { a == b }),
     tidy_bar: signals::signal(false, same=fn(a, b) { a == b }),
     recording: signals::signal(false, same=fn(a, b) { a == b }),
+    record_answers: 0,
+    place_asked: signals::signal("", same=fn(a, b) { a == b }),
+    face_asked: signals::signal("", same=fn(a, b) { a == b }),
     enrolled: signals::signal(Option::None, same=fn(a, b) { a == b }),
     buttons_held: collections::ordered_map_new(),
   }
@@ -1142,14 +1164,14 @@ fn debug_setting_chosen(s : ScreenSess, d : DebugLogs, name : String, value : St
   if !s.is_active_principal() {
     return
   }
-  let my_gen = d.device_gen
+  let (my_gen, answers) = (d.device_gen, d.record_answers)
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen)), ("name", codec::Json::String(name)), ("value", codec::Json::String(value))]; collections::ordered_map_from_array(pairs) })
   (s.src.call)("screen.setSetting", codec::Json::Object(params), fn(r) {
     if my_gen != d.device_gen {
       return
     }
     match r {
-      Ok(v) => d.settings.set(Some(v))
+      Ok(v) => d.set_as(v, answers)
       Err(e) => d.failed.set(settings::text(Some(e), "message"))
     }
   })
@@ -1166,24 +1188,24 @@ fn debug_setting_chosen(s : ScreenSess, d : DebugLogs, name : String, value : St
 // moved to 00_init_order.pion: debug_text_sizes
 
 ///|
-/// How the device is set, asked (`screen.settings`).
-fn debug_settings_ask(s : ScreenSess, d : DebugLogs) -> Unit {
+/// How the device is set, asked (`screen.settings`); why it does not say, said but where `quiet` (asked for by no one).
+fn debug_settings_ask(s : ScreenSess, d : DebugLogs, quiet? : Bool) -> Unit {
   if !s.is_active_principal() {
     return
   }
   d.settings_asked = true
-  let my_gen = d.device_gen
+  let (my_gen, answers) = (d.device_gen, d.record_answers)
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))]; collections::ordered_map_from_array(pairs) })
   (s.src.call)("screen.settings", codec::Json::Object(params), fn(r) {
     if my_gen != d.device_gen {
       return
     }
     match r {
-      Ok(v) => d.settings.set(Some(v))
+      Ok(v) => d.set_as(v, answers)
       Err(e) => {
         // (a device still starting refuses: asked again as they show next)
         d.settings_asked = false
-        d.failed.set(settings::text(Some(e), "message"))
+        if quiet != Some(true) { d.failed.set(settings::text(Some(e), "message")) }
       }
     }
   })
@@ -1198,8 +1220,7 @@ fn debug_status_labels() -> Array[String] {
 ///|
 /// Its status bar made tidy (9:41), or as it is again.
 fn debug_tidy_chosen(s : ScreenSess, d : DebugLogs, tidy : Bool) -> Unit {
-  d.tidy_bar.set(tidy)
-  debug_act(s, d, "screen.statusBar", ({ let pairs : Array[(String, codec::Json)] = [("tidy", (if tidy { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }), sf::t("web-pages.screen.debug.done"))
+  debug_act(s, d, "screen.statusBar", ({ let pairs : Array[(String, codec::Json)] = [("tidy", (if tidy { codec::Json::True } else { codec::Json::False }))]; collections::ordered_map_from_array(pairs) }), sf::t("web-pages.screen.debug.done"), took=fn() { d.tidy_bar.set(tidy) })
 }
 
 ///|
@@ -1217,70 +1238,58 @@ fn debug_enrolled(d : DebugLogs) -> Bool {
 ///|
 /// A face or a finger enrolled, or not.
 fn debug_enrolled_chosen(s : ScreenSess, d : DebugLogs, on : Bool) -> Unit {
-  d.enrolled.set(Some(on))
-  debug_act(s, d, "screen.biometrics", ({ let pairs : Array[(String, codec::Json)] = [("what", codec::Json::String(if on { "enrol" } else { "unenrol" }))]; collections::ordered_map_from_array(pairs) }), sf::t("web-pages.screen.debug.done"))
-}
-
-///|
-/// Whether 录屏 is going: started here, or before this page as the device says.
-fn debug_going(d : DebugLogs) -> Bool {
-  d.recording.get() || settings::flag(d.settings.get(), "recording")
+  debug_act(s, d, "screen.biometrics", ({ let pairs : Array[(String, codec::Json)] = [("what", codec::Json::String(if on { "enrol" } else { "unenrol" }))]; collections::ordered_map_from_array(pairs) }), sf::t("web-pages.screen.debug.done"), took=fn() { d.enrolled.set(Some(on)) })
 }
 
 ///|
 /// 录屏 started, of the panel in use where the device has two, or ended: its movie downloaded, whatever shows by then.
-fn debug_record_pressed(s : ScreenSess, d : DebugLogs, going : Bool) -> Unit {
+/// It is going once the device says so and till it says not. One that failed may have been done all the same: the device
+/// is asked which.
+fn debug_record_pressed(s : ScreenSess, d : DebugLogs) -> Unit {
   if !s.is_active_principal() {
     return
   }
+  let going = d.recording.untracked()
   let my_gen = d.device_gen
   let params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))])
-  if !going {
-    if settings::flag(s.state, "poses") {
-      let cover = match s.frame_size() {
-        Some((w, h)) => w.to_double() / h.to_double() < duo_cover_shape
-        Option::None => true
-      }
-      params.set("panel", codec::Json::String(if cover { "cover" } else { "inner" }))
+  if !going && settings::flag(s.state, "poses") {
+    let cover = match s.frame_size() {
+      Some((w, h)) => w.to_double() / h.to_double() < duo_cover_shape
+      Option::None => true
     }
-    d.recording.set(true)
-    d.acted.set("")
-    (s.src.call)("screen.recordStart", codec::Json::Object(params), fn(r) {
-      if my_gen != d.device_gen {
-        return
-      }
+    params.set("panel", codec::Json::String(if cover { "cover" } else { "inner" }))
+  }
+  let saving = sf::t("web-pages.screen.debug.recordSaving")
+  d.acted.set(if going { saving } else { "" })
+  (s.src.call)(if going { "screen.recordStop" } else { "screen.recordStart" }, codec::Json::Object(params), fn(r) {
+    if !s.is_active_principal() {
+      return
+    }
+    let movie = match r { Ok(v) => settings::text(Some(v), "path"), Err(_) => "" }
+    if my_gen == d.device_gen {
+      d.record_answers += 1
+      // (正在保存, over: not what was said in its place meanwhile)
+      if d.acted.untracked() == saving { d.acted.set("") }
       match r {
-        Ok(_) => ()
+        Ok(_) => {
+          d.recording.set(!going)
+          if movie != "" { d.tell("screen.record", sf::t("web-pages.screen.debug.recordSaved")) }
+        }
         Err(e) => {
-          d.recording.set(false)
           d.tell("screen.record", settings::text(Some(e), "message"))
+          debug_settings_ask(s, d, quiet=true)
         }
       }
-    })
-    return
-  }
-  d.recording.set(false)
-  d.settings.set(Option::None)
-  d.settings_asked = false
-  d.acted.set(sf::t("web-pages.screen.debug.recordSaving"))
-  (s.src.call)("screen.recordStop", codec::Json::Object(params), fn(r) {
-    let same = my_gen == d.device_gen
-    // (正在保存, over)
-    if same { d.acted.set("") }
-    match r {
-      Ok(v) if settings::text(Some(v), "path") != "" => {
-        if same { d.tell("screen.record", sf::t("web-pages.screen.debug.recordSaved")) }
-        sfbase::download_start_drive(s.src, s.station, settings::text(Some(v), "root"), settings::text(Some(v), "path"), "recording.mp4", 0.0, 0.0)
-      }
-      Ok(_) => ()
-      Err(e) => if same { d.tell("screen.record", settings::text(Some(e), "message")) }
+    }
+    if r is Ok(v) && movie != "" {
+      sfbase::download_start_drive(s.src, s.station, settings::text(Some(v), "root"), movie, "recording.mp4", 0.0, 0.0)
     }
   })
 }
 
 ///|
-/// `op` of the device told, what comes back said where 设备 says things.
-fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::OrderedMap[String, codec::Json], done : String) -> Unit {
+/// `op` of the device told, what comes back said where 设备 says things; `took`: what is so once the device took it.
+fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::OrderedMap[String, codec::Json], done : String, took? : () -> Unit) -> Unit {
   if !s.is_active_principal() {
     return
   }
@@ -1293,7 +1302,10 @@ fn debug_act(s : ScreenSess, d : DebugLogs, op : String, more : collections::Ord
       return
     }
     d.acted.set(match r {
-      Ok(_) => done
+      Ok(_) => {
+        if took is Some(f) { f() }
+        done
+      }
       Err(e) => settings::text(Some(e), "message")
     })
   })
@@ -1365,7 +1377,8 @@ fn debug_pane_node(k : view::View, pg : ScreenPage) -> Unit {
 ///|
 /// What 重启 App's panel holds (its sending a notification and taking an app off alike): the apps as the device said
 /// them (None: still asked), what the last thing done says (asked for the apps, one started again), whether one is
-/// being done, each told as it changes. `by`: where it was opened, a restart's.
+/// being done, each told as it changes. `by`: where it was opened, a restart's; `gone_then`: how many had been taken off
+/// the device here (DebugLogs' `gone`) as the apps were asked for.
 struct DebugApps {
   apps : signals::Signal[Option[Array[codec::Json]]]
   said : signals::Signal[String]
@@ -1373,6 +1386,7 @@ struct DebugApps {
   push : Option[String]
   uninstall : Bool
   by : RestartFrom
+  gone_then : Int
 }
 
 ///|
@@ -1384,7 +1398,7 @@ fn debug_apps_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, push? : Stri
   if !s.is_active_principal() {
     return
   }
-  let d : DebugApps = DebugApps::{ apps: signals::signal(Option::None), said: signals::signal(""), going: false, push: push, uninstall: uninstall, by: by.unwrap_or(RestartFrom::ToolKey) }
+  let d : DebugApps = DebugApps::{ apps: signals::signal(Option::None), said: signals::signal(""), going: false, push: push, uninstall: uninstall, by: by.unwrap_or(RestartFrom::ToolKey), gone_then: u.logs.gone.untracked().length() }
   let params = ({ let pairs = [("station", codec::Json::String(s.station)), ("screen", codec::Json::String(s.screen))]; collections::ordered_map_from_array(pairs) })
   (s.src.call)("screen.apps", codec::Json::Object(params), fn(r) {
     match r {
@@ -1408,9 +1422,17 @@ fn debug_apps_open(s : ScreenSess, u : ScreenUi, from : sf::Anchor, push? : Stri
 }
 
 ///|
+/// The apps `d`'s list offers: as the device said them, but those taken off it here since they were asked for.
+fn debug_apps_there(logs : DebugLogs, d : DebugApps) -> Array[codec::Json] {
+  let gone = logs.gone.get()
+  let since = collections::array_slice_clamp(gone, d.gone_then, gone.length())
+  collections::arr_filter(d.apps.get().unwrap_or([]), fn(a) { !since.contains(settings::text(Some(a), "id")) })
+}
+
+///|
 /// The apps on the device in `v` (debug_apps_open's), each pressed what the panel is for: started again (the next
-/// 重启 App's), sent the notification, or taken off (not offered again); what came of it said under them, or, the list
-/// shut by then, as the tools say things. One app at a time: its row turns till it is answered, the others held.
+/// 重启 App's), sent the notification, or taken off (offered nowhere from then on); what came of it said under them, or,
+/// the list shut by then, as the tools say things. One app at a time: its row turns till it is answered, the others held.
 fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) -> Unit {
   let logs = u.logs
   let (op, doing) = match d.push {
@@ -1422,7 +1444,8 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
   // (a restart asked elsewhere turns there: every one of them held then)
   let here = fn() { op != "screen.relaunch" || logs.restart_is_at(.AppsList) }
   v.on_leaving(fn() { if logs.restart_at.untracked() == RestartFrom::AppsList { logs.restart_at.set(d.by) } }) |> ignore
-  let none = fn() { d.apps.get().unwrap_or([]).is_empty() }
+  let there = fn() { debug_apps_there(logs, d) }
+  let none = fn() { there().is_empty() }
   sf::panel_group_node(v, fn() { "" }, fn(g) {
     // (none to press: being read, none on it, or why not, each where the one before it was)
     g.show(at_once=true, none, fn(n) {
@@ -1436,9 +1459,9 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
         }
       }, loc="src/sfpages/screen_debug.pion@stillfail")
     }, loc="src/sfpages/screen_debug.pion@stillfail")
-    g.each(at_once=true, fn() { collections::arr_map(d.apps.get().unwrap_or([]), fn(a) { (settings::text(Some(a), "id"), settings::text(Some(a), "name"), settings::flag(Some(a), "running")) }) }, fn(a) { a.0 }, fn(row, a) {
+    g.each(at_once=true, fn() { collections::arr_map(there(), fn(a) { (settings::text(Some(a), "id"), settings::text(Some(a), "name"), settings::flag(Some(a), "running")) }) }, fn(a) { a.0 }, fn(row, a) {
       let its = doing(Some(a.untracked().0))
-      let turns = fn() { its() && here() }
+      let (turns, waits) = debug_turns(any, fn() { its() && here() })
       sf::panel_row_node(row, fn() { a.get().1 }, fn() {
         if d.going || !s.is_active_principal() {
           return
@@ -1463,9 +1486,10 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
           d.going = false
           let words = match r {
             Ok(_) => {
-              // (one taken off the device is not offered again)
+              // (one taken off is offered in no list, nor started again by the next 重启 App)
               if d.uninstall {
-                d.apps.set(collections::opt_map(d.apps.untracked(), fn(all) { collections::arr_filter(all, fn(x) { settings::text(Some(x), "id") != id }) }))
+                logs.gone.set(collections::arr_concat(logs.gone.untracked(), [id]))
+                if logs.last_app.untracked() is Some((last, _)) && last == id { logs.last_app.set(Option::None) }
               }
               done
             }
@@ -1479,9 +1503,9 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
         })
       }, icon=fn() { "phone" }, note=fn() { if a.get().2 { sf::t("web-pages.screen.debug.appRunning") } else { "" } }, last=fn() {
         // (the panel's last: the last app, nothing said under it)
-        let all = d.apps.get().unwrap_or([])
+        let all = there()
         all.length() > 0 && settings::text(Some(all[all.length() - 1]), "id") == a.get().0 && d.said.get() == ""
-      }, busy=turns, disabled=fn() { any() && !turns() }, loc="src/sfpages/screen_debug.pion@stillfail")
+      }, busy=turns, disabled=waits, loc="src/sfpages/screen_debug.pion@stillfail")
     }, loc="src/sfpages/screen_debug.pion@stillfail")
     // (its room opened under them: a panel as tall as what it holds never jumps by it)
     sf::reveal_part_node(g, fn() { d.said.get() != "" && !none() }, fn(n) { sf::panel_note_node(n, fn() { d.said.get() }, loc="src/sfpages/screen_debug.pion@stillfail") }, loc="src/sfpages/screen_debug.pion@stillfail")

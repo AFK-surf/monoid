@@ -60,7 +60,7 @@ test "runtime pairing: an ask is said under way before the try it takes the plac
   send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"lock\",\"workspace\":\"" + IT_WS1 + "\"}}")
   let before = emitted_view(97L)
   pr_must(pdo_state(before) == "finding", "a try under way: " + emitted_text())
-  pion_rt_test_emitted_clear()
+  unsafe { pion_rt_test_emitted_clear() }
   // (asked again of the person's own lock: what is kept beside it is read first, so the call waits)
   send(h, sess, "{\"id\":98,\"call\":\"adb.personalJoin\",\"params\":{\"sub\":\"u-a\"}}")
   let _ = drain_and_emit(sess)

@@ -133,7 +133,7 @@ test "日志's choices: 设备's set as chosen, told once; the tab shared with t
 }
 
 ///|
-test "a choice of 设备's, what was chosen on its way as the core says it: a ring by its group's label, another taken only once it is answered" {
+test "a choice of 设备's, what was chosen on its way as the core says it: a ring by its group's label, another taken only once it is answered; chosen once the device took it, one refused where it was and there to be chosen again" {
   let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
   let r = screen_rig(doing=doing)
   simulator_live(r)
@@ -146,12 +146,15 @@ test "a choice of 设备's, what was chosen on its way as the core says it: a ri
     ("screen.setSetting", "web-pages.screen.debug.appearance", "web-pages.screen.debug.dark", "web-pages.screen.debug.light"),
   ]
   // (each asked is on its way from then on)
+  let refused = signals::ref_new(true)
   r.answer.v = fn(name, params) {
     if !collections::arr_any(choices, fn(c) { c.0 == name }) { return Option::None }
     // (its params as the core says them of one under way: words)
     doing.set(aw_doing(name, settings::obj(collections::arr_map(["station", "screen", "name"], fn(k) { (k, settings::str(settings::text(Some(params), k))) }))))
-    Some(Ok(codec::Json::Null))
+    if refused.v { return Some(Err(settings::obj([("message", settings::str("它没有回应"))]))) }
+    Some(Ok(settings::obj([(settings::text(Some(params), "name"), settings::str(settings::text(Some(params), "value")))])))
   }
+  let on = fn() { collections::arr_map(r.t.all(.Radio, checked=.On), fn(o) { o.label }) }
   for choice in choices {
     let (call, group, chosen, other) = choice
     let press = fn(word : String) {
@@ -163,15 +166,20 @@ test "a choice of 设备's, what was chosen on its way as the core says it: a ri
       collections::arr_any(r.t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && a.0 - a.2 > x + w && (a.1 - y - h / 2.0).abs() <= 1.0 })
     }
     if ring() { panic(call + ": at rest, a ring by its label") }
-    press(chosen)
-    if r.told(call).length() != 1 || !ring() { panic("\{call}: chosen, asked \{r.told(call).length()} times, a ring by its label: \{ring()}") }
+    let was = on()
+    for round in 1..=2 {
+      refused.v = round == 1
+      press(chosen)
+      if r.told(call).length() != round || !ring() { panic("\{call}: chosen, asked \{r.told(call).length()} times, not \{round}, a ring by its label: \{ring()}") }
+      press(other)
+      if r.told(call).length() != round { panic(call + ": on its way, another taken") }
+      doing.set(Option::None)
+      logs_rest(r)
+      if ring() { panic(call + ": answered, still turning") }
+      if (if refused.v { on() != was } else { !on().contains(tr(chosen)) }) { panic("\{call}, refused \{refused.v}: chosen now " + on().join("|") + ", was " + was.join("|")) }
+    }
     press(other)
-    if r.told(call).length() != 1 { panic(call + ": on its way, another taken") }
-    doing.set(Option::None)
-    logs_rest(r)
-    if ring() { panic(call + ": answered, still turning") }
-    press(other)
-    if r.told(call).length() != 2 { panic(call + ": answered, another not taken") }
+    if r.told(call).length() != 3 { panic(call + ": answered, another not taken") }
     doing.set(Option::None)
     logs_rest(r)
   }
@@ -275,13 +283,19 @@ fn rs_rig(w : Double, h : Double, platform : Int, in_tab? : Bool) -> (ScreenRig,
   simulator_live(r)
   r.holds.v = ["screen.relaunch", "screen.push", "screen.uninstall", "screen.screenshot", "screen.recordStart", "screen.recordStop"]
   r.answer.v = fn(name, params) {
-    // (what the core says of one: where it is, and which app it is of)
-    if r.holds.v.contains(name) { doing.set(aw_doing(name, settings::obj(collections::arr_map(if settings::has(Some(params), "app") { ["station", "screen", "app"] } else { ["station", "screen"] }, fn(k) { (k, settings::str(settings::text(Some(params), k))) })))) }
-    if name != "screen.apps" { return Option::None }
-    Some(Ok(settings::obj([("apps", codec::Json::Array(collections::arr_map(["Demo", "Other"], fn(a) { settings::obj([("id", settings::str("app." + a)), ("name", settings::str(a))]) })))])))
+    // (what the core says of one: where it is, and which app it is of; nothing of what is only read)
+    if r.holds.v.contains(name) && !["screen.apps", "screen.settings"].contains(name) { doing.set(aw_doing(name, settings::obj(collections::arr_map(if settings::has(Some(params), "app") { ["station", "screen", "app"] } else { ["station", "screen"] }, fn(k) { (k, settings::str(settings::text(Some(params), k))) })))) }
+    if name != "screen.apps" || r.holds.v.contains(name) { return Option::None }
+    Some(rs_apps())
   }
   r.t.run_for(ui::move_most_ms)
   (r, doing)
+}
+
+///|
+/// The apps on rs_rig's device, as it says them.
+fn rs_apps() -> Result[codec::Json, codec::Json] {
+  Ok(settings::obj([("apps", codec::Json::Array(collections::arr_map(["Demo", "Other"], fn(a) { settings::obj([("id", settings::str("app." + a)), ("name", settings::str(a))]) })))]))
 }
 
 ///|
@@ -418,17 +432,31 @@ test "重启 App pressed at the key over the device or at App's row beside it: t
   }
   rs_pane(r, false)
   screen_done(r.t)
-  // one not asked at either (in another window, or on this page before it was left): at the key, or, by a device whose
-  // tools have none, at App's row
-  for how in [(0, key), (2, row)] {
-    let (platform, turns) = how
+  // one not asked at either (in another window, or on this page before it was left), an app started again here before
+  // (`known`) or none: at the key, or, by a device whose tools have none, at App's first row; what else of 重启 App there
+  // is held, faint, and opens no list
+  for how in [(0, true), (0, false), (2, true), (2, false)] {
+    let (platform, known) = how
+    let tag = "not asked here, platform \{platform}, an app before \{known}"
     let (r, doing) = rs_rig(1280.0, 600.0, platform)
-    r.ui().logs.last_app.set(Some(("app.Demo", "Demo")))
+    if known { r.ui().logs.last_app.set(Some(("app.Demo", "Demo"))) }
     rs_pane(r, true)
+    let all = fn() { collections::arr_filter(r.t.all(.Button), fn(b) { b.label.starts_with(key) }) }
+    let icons = fn() { collections::arr_map(all(), fn(b) { aw_clear(r.t, b.rect) }) }
+    let was = icons()
+    if was.length() != (if platform == 0 { 1 } else { 0 }) + (if known { 2 } else { 1 }) { panic("\{tag}: there \{was.length()} times") }
     doing.set(aw_doing("screen.relaunch", settings::obj([("station", settings::str("ws-1/st-1")), ("screen", settings::str("browser:tab-1")), ("app", settings::str("app.Demo"))])))
     logs_rest(r)
-    rs_one_ring(r, r.t.get(.Button, label=turns).rect, "not asked here, platform \{platform}")
+    rs_one_ring(r, all()[0].rect, tag)
+    let now = icons()
+    for i, b in all() {
+      if !b.disabled || i > 0 && now[i] * 10L > was[i] * 6L { panic("\{tag}: \{b.label}, the \{i}th: held \{b.disabled}, its icon \{now[i]} clear, was \{was[i]}") }
+      rs_tap(r, b.rect)
+    }
+    if !r.told("screen.apps").is_empty() || !r.told("screen.relaunch").is_empty() { panic("\{tag}: pressed, a list opened or an app started again") }
     doing.set(Option::None)
+    logs_rest(r)
+    if icons() != was || collections::arr_any(all(), fn(b) { b.disabled }) { panic("\{tag}: over, not as it was") }
     rs_pane(r, false)
     screen_done(r.t)
   }
@@ -498,6 +526,12 @@ test "截图 and 重启 App answered in one go: both said, in one toast or at th
       if (if beside { n == 0 && foot == words } else { toast == words && foot == "" && r.t.find(again) is Some(_) == words.contains(again) }) { continue }
       panic("beside it \{beside}, a picture asked for \{shot}: \{n} toasts: \{toast}; at the foot: \{foot}; not \{words}")
     }
+    // (the device itself started again since: nothing of before that said with what comes then)
+    d.reset_device()
+    d.tell("screen.screenshot", "之后的")
+    logs_rest(r)
+    let (_, toast, foot) = rs_said(r, toasts)
+    if (if beside { foot } else { toast }) != "之后的" { panic("beside it \{beside}, its device started again: \{toast}; at the foot: \{foot}") }
     rs_pane(r, false)
     screen_done(r.t)
   }
@@ -515,6 +549,36 @@ test "截图 and 重启 App answered in one go: both said, in one toast or at th
   d.tell("screen.screenshot", "回来之后的")
   logs_rest(r)
   if rs_said(r, toasts) != (1, "回来之后的", "") { panic("back: \{rs_said(r, toasts).0} toasts: \{rs_said(r, toasts).1}") }
+  // (a no that says not why: no empty toast)
+  d.tell("screen.record", "")
+  logs_rest(r)
+  if rs_said(r, toasts).0 != 1 { panic("no words to say: a toast") }
+  screen_done(r.t)
+}
+
+///|
+test "what came of a device's tools beside it by touch: said before its first picture too, under what came just before as that picture comes and as the device is turned" {
+  aw_words()
+  let r = screen_rig(w=1280.0, h=600.0, platform=2)
+  r.state("live", more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("simulator")), ("debug", codec::Json::True)]; collections::ordered_map_from_array(pairs) }))
+  r.t.run_for(ui::move_most_ms)
+  let (d, toasts) = (r.ui().logs, sfbase::app.toast.untracked().n)
+  let keys = fn() { collections::arr_map(r.t.all(.Button, label=tr("web-pages.screen.device.shot")), fn(b) { b.rect }) }
+  let tell = fn(act : String, words : String, want : String, when : String) {
+    d.tell(act, words)
+    r.t.run_for(ui::move_most_ms)
+    if rs_said(r, toasts) != (0, "", want) { panic("\{when}: \{rs_said(r, toasts).0} toasts: \{rs_said(r, toasts).1}; at the foot: \{rs_said(r, toasts).2}, not \{want}") }
+  }
+  if !keys().is_empty() { panic("no picture yet: its tools there") }
+  tell("screen.relaunch", "甲", "甲", "no picture yet")
+  r.config()
+  r.frame(1.0)
+  let lying = keys()
+  tell("screen.screenshot", "乙", "甲\n乙", "its first picture come")
+  r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 2.0, rig_h.to_int(), rig_w.to_int())
+  r.t.draw()
+  if lying.length() != 1 || keys().length() != 1 || keys() == lying { panic("turned: its tools where they were") }
+  tell("screen.record", "丙", "甲\n乙\n丙", "turned")
   screen_done(r.t)
 }
 
@@ -538,7 +602,11 @@ test "录屏 at its key among the tools, over the device and by it: at work till
         r.t.tap(at.0 + at.2 / 2.0, at.1 + at.3 / 2.0)
         logs_rest(r)
         rs_one_ring(r, at, "\{tag}, \{call}")
+        if r.t.get(.Button, label=tr(key)).rect != at { panic("\{tag}, \{call}: at work, called otherwise or not where it was") }
         if r.told(call).length() != asked + 1 || rs_said(r, toasts).0 != 0 { panic("\{tag}, \{call}: asked \{r.told(call).length() - asked} times, said \{rs_said(r, toasts).0}") }
+        // (its movie being kept: said beside it)
+        let saving = r.t.find(tr("web-pages.screen.debug.recordSaving")) is Some(_)
+        if saving != (beside && call == "screen.recordStop") { panic("\{tag}, \{call}: shown as being saved \{saving}") }
       }
       rs_answer(r, doing, answer)
       if !occ_rings(r.t).is_empty() || r.t.get(.Button, label=tr(after)).disabled { panic("\{tag}, \{call} answered: at work still") }
@@ -554,9 +622,206 @@ test "录屏 at its key among the tools, over the device and by it: at work till
     r.ui().logs.reset_device()
     rs_answer(r, doing, movie)
     if rs_said(r, toasts) != (0, "", "") || r.told("download.start").length() != 2 { panic("\{tag}, its device started again: \{rs_said(r, toasts).0} toasts, \{rs_said(r, toasts).2} at the foot, \{r.told("download.start").length() - 1} movies") }
+    // (what is said while its movie is being kept: there still as that is answered, with none)
+    rs_tap(r, at)
+    rs_answer(r, doing, Ok(codec::Json::Null))
+    let toasts = sfbase::app.toast.untracked().n
+    rs_tap(r, at)
+    r.ui().logs.tell("screen.screenshot", "截不了")
+    logs_rest(r)
+    rs_answer(r, doing, Ok(codec::Json::Null))
+    let (said, _, foot) = rs_said(r, toasts)
+    if (said, foot) != (if beside { (0, "截不了") } else { (1, "") }) { panic("\{tag}, a picture refused meanwhile: \{said} toasts; at the foot: \{foot}") }
+    // (one ended by whoever is signed in no longer as it is answered: no movie for them)
+    rs_tap(r, at)
+    rs_answer(r, doing, Ok(codec::Json::Null))
+    rs_tap(r, at)
+    let s = r.sess()
+    s.revoked = true
+    (r.held[r.held.length() - 1])(movie)
+    s.revoked = false
+    doing.set(Option::None)
+    logs_rest(r)
+    if r.told("screen.recordStop").length() != 5 || r.told("download.start").length() != 2 { panic("\{tag}: ended \{r.told("screen.recordStop").length()} times, \{r.told("download.start").length()} movies") }
     rs_pane(r, false)
     screen_done(r.t)
   }
+}
+
+///|
+test "录屏's key over the device and its row in App: going as the device last answered, what it was till then; one that failed is asked about, done all the same or not; what the device says of an ask from before a start or an end was answered is old" {
+  let says = fn(going : Bool) -> Result[codec::Json, codec::Json] { Ok(settings::obj([("recording", if going { codec::Json::True } else { codec::Json::False })])) }
+  let done : Result[codec::Json, codec::Json] = Ok(codec::Json::Null)
+  let no : Result[codec::Json, codec::Json] = Err(settings::obj([("message", settings::str("连接断了"))]))
+  // (each: whether it is going at first; then, in turn, 录屏 pressed, that answered, the device asked how it is set, that
+  // answered, and whether it shows as going after each)
+  let stories = [
+    ("an end that never came there", true, [("pressed", done, true), ("answered", no, true), ("told", says(true), true), ("pressed", done, true), ("answered", done, false)]),
+    ("an end done, its answer lost", true, [("pressed", done, true), ("answered", no, true), ("told", says(false), false)]),
+    ("an end that failed, the device not to be asked either", true, [("pressed", done, true), ("answered", no, true), ("told", no, true)]),
+    ("a start done, its answer lost", false, [("pressed", done, false), ("answered", no, false), ("told", says(true), true)]),
+    ("a start that never came there", false, [("pressed", done, false), ("answered", no, false), ("told", says(false), false)]),
+    ("an end, the device asked before it", true, [("asked", done, true), ("pressed", done, true), ("answered", done, false), ("told", says(true), false)]),
+    ("an end, the device asked meanwhile", true, [("pressed", done, true), ("asked", done, true), ("answered", done, false), ("told", says(true), false)]),
+    ("a start, the device asked before it", false, [("asked", done, false), ("pressed", done, false), ("answered", done, true), ("told", says(false), true)]),
+    ("started from elsewhere", false, [("asked", done, false), ("told", says(true), true), ("pressed", done, true), ("answered", done, false)]),
+  ]
+  for how in [("its key", 1280.0, 800.0, 0), ("App's row", 390.0, 844.0, 2)] {
+    let (where_, w, h, platform) = how
+    let (r, doing) = rs_rig(w, h, platform)
+    let d = r.ui().logs
+    let by_row = where_ == "App's row"
+    if by_row {
+      d.tab.set(0)
+      r.tap_label(tr("web-pages.screen.debug.logs"))
+      logs_rest(r)
+    }
+    r.holds.v.push("screen.settings")
+    let (start, stop) = (tr("web-pages.screen.debug.recordStart"), tr("web-pages.screen.debug.recordStop"))
+    // (what it is called: the row's with what it says at its end)
+    let called = fn(going : Bool, at_work : Bool) { if !going { start } else if by_row && !at_work { stop + " " + tr("web-pages.screen.debug.recordNote") } else { stop } }
+    for story in stories {
+      let (name, first, steps) = story
+      d.recording.set(first)
+      logs_rest(r)
+      let mut at_work = false
+      let mut last = 0
+      let mut read = 0
+      for i, step in steps {
+        let (what, answer, going) = step
+        let tag = "\{where_}, \{name}, \{i}, \{what}"
+        let (asked, toasts) = (r.told("screen.settings").length(), sfbase::app.toast.untracked().n)
+        if what == "pressed" {
+          rs_tap(r, r.t.get(.Button, label=called(d.recording.untracked(), false)).rect)
+          last = r.held.length() - 1
+          at_work = true
+        } else if what == "asked" {
+          debug_settings_ask(r.sess(), d)
+          read = r.held.length() - 1
+        } else if what == "answered" {
+          doing.set(Option::None)
+          (r.held[last])(answer)
+          at_work = false
+          if answer is Err(_) { read = r.held.length() - 1 }
+        } else {
+          (r.held[read])(answer)
+        }
+        logs_rest(r)
+        let failed = what == "answered" && answer is Err(_)
+        if r.told("screen.settings").length() != asked + (if failed || what == "asked" { 1 } else { 0 }) { panic("\{tag}: how it is set, asked \{r.told("screen.settings").length() - asked} times") }
+        let key = collections::arr_filter(r.t.all(.Button), fn(b) { b.label.starts_with(start) || b.label.starts_with(stop) })
+        if key.length() != 1 || key[0].label != called(going, at_work) || key[0].disabled != at_work { panic("\{tag}: " + collections::arr_map(key, fn(b) { "\{b.label}, to be pressed \{!b.disabled}" }).join("|") + ", not \{called(going, at_work)}, \{!at_work}") }
+        if occ_rings(r.t).length() != (if at_work { 1 } else { 0 }) { panic("\{tag}: \{occ_rings(r.t).length()} rings, at work \{at_work}") }
+        // (why it failed, once: nothing of the asking after it)
+        if (rs_said(r, toasts).0, rs_said(r, toasts).1, d.failed.untracked()) != (if failed { (1, "连接断了", "") } else { (0, "", "") }) { panic("\{tag}: said \{rs_said(r, toasts).0} times: \{rs_said(r, toasts).1}; \{d.failed.untracked()}") }
+      }
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "an app taken off the device, its list opened again meanwhile: gone from that one as it is answered, whether the device had said its apps before or says them only then; the other to be pressed, 重启 App not for it any more; put on the device again, there as the list is next opened" {
+  for late in [false, true] {
+    let (r, doing) = rs_rig(1280.0, 800.0, 0)
+    r.ui().logs.last_app.set(Some(("app.Other", "Other")))
+    let open = fn() {
+      debug_apps_open(r.sess(), r.ui(), .Unanchored, uninstall=true)
+      logs_rest(r)
+    }
+    let there = fn(want : Array[String], when : String) {
+      let now = collections::arr_filter(["Demo", "Other"], fn(a) { !r.t.all(.Button, label=a).is_empty() })
+      if now != want { panic("said late \{late}, \{when}: " + now.join("|") + ", not " + want.join("|")) }
+    }
+    open()
+    rs_tap(r, occ_row(r.t, "Other").0)
+    shut(r)
+    let taken = r.held[r.held.length() - 1]
+    if late { r.holds.v.push("screen.apps") }
+    open()
+    there(if late { [] } else { ["Demo", "Other"] }, "being taken off")
+    doing.set(Option::None)
+    taken(Ok(codec::Json::Null))
+    logs_rest(r)
+    if late {
+      there([], "taken off, the apps not said yet")
+      (r.held[r.held.length() - 1])(rs_apps())
+      logs_rest(r)
+      r.holds.v = collections::arr_filter(r.holds.v, fn(name) { name != "screen.apps" })
+    }
+    there(["Demo"], "taken off")
+    if r.ui().logs.last_app.untracked() is Some(_) { panic("said late \{late}: 重启 App for it still") }
+    // (the next 重启 App for one that stays)
+    r.ui().logs.last_app.set(Some(("app.Kept", "Kept")))
+    rs_tap(r, occ_row(r.t, "Demo").0)
+    if r.told("screen.uninstall").length() != 2 { panic("said late \{late}: the other not to be pressed") }
+    rs_answer(r, doing, Ok(codec::Json::Null))
+    there([], "both taken off")
+    if r.ui().logs.last_app.untracked() is Option::None { panic("said late \{late}: 重启 App not for the one that stays") }
+    r.ui().logs.last_app.set(Option::None)
+    shut(r)
+    r.tap_label(tr("web-pages.screen.debug.relaunch"))
+    logs_rest(r)
+    if !r.told("screen.relaunch").is_empty() { panic("said late \{late}: started again, though it is taken off") }
+    there(["Demo", "Other"], "both put on again")
+    screen_done(r.t)
+  }
+}
+
+///|
+test "设备's rows that ask the same of the device (its place; its face or finger): the one pressed turns, the other is held, faint and pressed by nothing, no other choice taken, and so again as 设备 is back after App; both held for one asked elsewhere" {
+  let (r, doing) = rs_rig(1280.0, 800.0, 0)
+  for call in ["screen.location", "screen.biometrics"] { r.holds.v.push(call) }
+  let d = r.ui().logs
+  d.enrolled.set(Some(true))
+  rs_pane(r, true)
+  let device = fn() {
+    d.tab.set(debug_tab_device)
+    logs_rest(r)
+  }
+  device()
+  let icon = fn(label : String) { aw_clear(r.t, r.t.get(.Button, label=label).rect) }
+  for one in [("screen.location", "locationSet", "locationClear"), ("screen.location", "locationClear", "locationSet"), ("screen.biometrics", "bioMatch", "bioNoMatch"), ("screen.biometrics", "bioNoMatch", "bioMatch")] {
+    let (call, mine, its) = one
+    let (pressed, other) = (tr("web-pages.screen.debug." + mine), tr("web-pages.screen.debug." + its))
+    if r.told(call).is_empty() {
+      doing.set(aw_doing(call, settings::obj([("station", settings::str("ws-1/st-1")), ("screen", settings::str("browser:tab-1"))])))
+      logs_rest(r)
+      if !occ_rings(r.t).is_empty() || !r.t.get(.Button, label=pressed).disabled || !r.t.get(.Button, label=other).disabled { panic("\{call} asked elsewhere: \{occ_rings(r.t).length()} rings, or one to be pressed") }
+      doing.set(Option::None)
+      logs_rest(r)
+    }
+    if mine == "locationSet" {
+      r.t.tap_text(tr("web-pages.screen.debug.locationHint"))
+      r.t.type_text("31.2, 121.5")
+      logs_rest(r)
+    }
+    let (asked, was) = (r.told(call).length(), (icon(pressed), icon(other)))
+    let turns = fn(when : String) {
+      rs_one_ring(r, r.t.get(.Button, label=pressed).rect, "\{pressed} \{when}")
+      if !r.t.get(.Button, label=other).disabled || icon(other) * 10L > was.1 * 6L { panic("\{pressed} \{when}, \{other}: held \{r.t.get(.Button, label=other).disabled}, its icon \{icon(other)} clear, was \{was.1}") }
+    }
+    rs_tap(r, r.t.get(.Button, label=pressed).rect)
+    turns("pressed")
+    rs_tap(r, r.t.get(.Button, label=other).rect)
+    if call == "screen.biometrics" {
+      r.t.tap_text(tr("web-pages.screen.debug.notEnrolled"))
+    } else if mine == "locationClear" {
+      r.t.tap_text(tr("web-pages.screen.debug.locationHint"))
+      r.t.type_text("1, 2")
+      r.t.key(ui::key_code_enter)
+    }
+    logs_rest(r)
+    if r.told(call).length() != asked + 1 { panic("\{pressed} pressed, then what asks the same: asked \{r.told(call).length() - asked} times") }
+    d.tab.set(0)
+    logs_rest(r)
+    device()
+    turns("pressed, 设备 back after App")
+    rs_answer(r, doing, Ok(codec::Json::Null))
+    if !occ_rings(r.t).is_empty() || r.t.get(.Button, label=other).disabled || (icon(pressed), icon(other)) != was { panic("\{pressed} answered: not as it was") }
+  }
+  rs_pane(r, false)
+  screen_done(r.t)
 }
 
 ///|
@@ -659,7 +924,7 @@ test "the apps to start again: what came of a press opens its room under them, o
   }
   let r = screen_rig()
   simulator_live(r)
-  let d : DebugApps = DebugApps::{ apps: signals::signal(Option::None), said: signals::signal(""), going: false, push: Option::None, uninstall: false, by: RestartFrom::ToolKey }
+  let d : DebugApps = DebugApps::{ apps: signals::signal(Option::None), said: signals::signal(""), going: false, push: Option::None, uninstall: false, by: RestartFrom::ToolKey, gone_then: 0 }
   let (s, u) = (r.sess(), r.ui())
   sf::panel_nodes(title, fn(v, _) { debug_apps_node(v, s, u, d) }, from=.Unanchored)
   logs_rest(r)

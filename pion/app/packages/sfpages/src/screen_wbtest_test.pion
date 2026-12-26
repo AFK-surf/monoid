@@ -4711,7 +4711,7 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     let mut answered_old = false
     debug_logs_ask(s_logs, d, fn() { answered_old = true })
     if !(log_calls.length() == 1 && log_calls[0].0 == 450.0) { panic(case_ + ": old log ask used after=450") }
-    if !debug_going(d) { panic(case_ + ": recording before stop") }
+    if !d.recording.get() { panic(case_ + ": recording before stop") }
     r.state("away", others=[], message=away_sim_why)
     if case_ == "pressed" {
       r.t.tap_text("重新打开")
@@ -4723,7 +4723,7 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     (log_calls[0].1)(Ok(codec::Json::Object(collections::ordered_map_from_array([("next", codec::Json::Number(999.0, Option::None)), ("lines", codec::Json::Array([]))]))))
     if !answered_old { panic(case_ + ": answered callback still fires to keep polling alive") }
     if !(d.after == 0.0) { panic(case_ + ": log cursor reset to 0 and stale reply ignored") }
-    if debug_going(d) { panic(case_ + ": recording button returns to 录屏") }
+    if d.recording.get() { panic(case_ + ": recording button returns to 录屏") }
     if d.settings.untracked() is Some(codec::Json::Object(_)) { panic(case_ + ": settings of before let go of") }
     if d.tidy_bar.untracked() { panic(case_ + ": tidy_bar reset") }
     if !(d.enrolled.untracked() is Option::None) { panic(case_ + ": enrolled reset") }
