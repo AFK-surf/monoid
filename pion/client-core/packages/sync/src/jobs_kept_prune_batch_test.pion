@@ -227,6 +227,13 @@ fn jpb_has_ran(sh : sqlite_shell::SqliteShell, from : Int, q : String) -> Bool {
   jpb_count_ran(sh, from, q) > 0
 }
 
+fn jpb_has_op(ops : Array[String], from : Int, op : String) -> Bool {
+  for i in from..<ops.length() {
+    if ops[i] == op { return true }
+  }
+  false
+}
+
 test "jobs kept: tight step budget interrupts both NOT INDEXED scans without writing" {
   let edge_sql = "SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIMIT 1 OFFSET ?"
   let range_sql = "SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?"
@@ -415,25 +422,226 @@ test "jobs kept: Phase 3 Out preserves found and refreshes job_gen so halved bat
   jpb_must(match st.found { Some(xs) => xs.length() == 250; None => false }, "found 250")
 
   let from_out = ops.length()
-  let r_out = store::maint_prune_step(db, Some(sql::budget(steps=Some(2L))), st, 250, never_spared)
-  jpb_must(r_out is store::MaintStepped::Out, "phase 3 hit Out on tight step budget")
-  jpb_must(jpb_sql_begins(ops, from_out) == 1, "phase 3 attempted sql.begin")
+  let gen_before = db.table_generation("job")
+  let r_out = store::maint_prune_step(db, Some(sql::budget(steps=Some(200L))), st, 250, never_spared)
+  jpb_must(r_out is store::MaintStepped::Out, "phase 3 hit Out on mid-DELETE step budget")
+  jpb_must(jpb_has_op(ops, from_out, "sql.begin") && jpb_has_op(ops, from_out, "sql.run") && jpb_has_op(ops, from_out, "sql.end"), "phase 3 entered DELETE (sql.begin, sql.run, sql.end)")
+  jpb_must(db.table_generation("job") > gen_before, "phase 3 DELETE bumped job table generation before rollback")
   jpb_must(match st.found { Some(xs) => xs.length() == 250; None => false }, "found preserved after Out rollback")
   jpb_must(jpb_count(db, 0) == 450, "rollback kept all rows")
 
-  // Next turn with halved n=100 slices the cached found without re-running edge_sql.
+  // Next turn with halved n=100 slices the cached found without re-running edge_sql or range_sql.
+  let range_sql = "SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?"
   let from_slice = ops.length()
   let r1 = store::maint_prune_step(db, b, st, 100, never_spared)
-  let mut ran_edge = false
+  let mut ran_scan = false
   for i in from_slice..<ops.length() {
-    if sqls[i] == edge_sql { ran_edge = true }
+    if sqls[i] == edge_sql || sqls[i] == range_sql { ran_scan = true }
   }
-  jpb_must(r1 is store::MaintStepped::More(true) && !ran_edge, "reused found without re-running edge_sql")
+  jpb_must(r1 is store::MaintStepped::More(true) && !ran_scan, "reused found without re-running edge_sql or range_sql")
   jpb_must(jpb_count(db, 0) == 350, "deleted first 100")
   jpb_must(match st.found { Some(xs) => xs.length() == 150; None => false }, "kept remaining 150")
   jpb_must(store::maint_prune_step(db, b, st, 200, never_spared) is store::MaintStepped::More(true), "deleted rest")
   jpb_must(jpb_count(db, 0) == store::CLOSED_JOBS_KEPT, "200 left")
   sh.dispose()
+}
+
+test "jobs kept: unwatched writes and handle reuse trigger reset_all and keep exact 200 closed" {
+  let never_spared = fn(_ : String, _ : String) -> Bool { false }
+  let b = store::maint_budget_of(false, false, false)
+
+  // Case A: job_close_in_burst after Phase 3 batch resets delete_after to 0 and keeps the newly closed job.
+  let (sh1, _, _, _, db1) = jpb_tracked_db("jpb-unwatched-close")
+  jpb_fill_mixed(db1, 350, 1, 0)
+  let st1 = store::JobPruneState::new()
+  jpb_must(store::maint_prune_step(db1, b, st1, 100, never_spared) is store::MaintStepped::More(true), "close phase 1")
+  jpb_must(store::maint_prune_step(db1, b, st1, 100, never_spared) is store::MaintStepped::More(true), "close phase 2")
+  jpb_must(store::maint_prune_step(db1, b, st1, 100, never_spared) is store::MaintStepped::More(true), "close phase 3")
+  jpb_must(st1.delete_after == 100L, "delete_after advanced to 100")
+  let count = store::ClosedJobsCount::new()
+  let burst1 = sql::Burst::new(db1)
+  match burst1.in_tx(fn(bx : sql::Burst) -> sql::SqlResult[Unit] { store::job_close_in_burst(bx, count, "ws/a", "m0") }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("jobs_kept_prune_batch: job_close_in_burst: " + e.message)
+  }
+  jpb_must(store::maint_prune_step(db1, b, st1, 100, never_spared) is store::MaintStepped::More(true), "post-close step")
+  jpb_must(st1.delete_after == 0L && st1.found.is_none() && st1.edge.is_some(), "job_close_in_burst triggered reset_all")
+  let mut done1 = false
+  for _ in 0..<20 {
+    match store::maint_prune_step(db1, b, st1, 100, never_spared) {
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => { done1 = true; break }
+      _ => panic("jobs_kept_prune_batch: unexpected post-close step")
+    }
+  }
+  jpb_must(done1 && jpb_count(db1, 0) == store::CLOSED_JOBS_KEPT && jpb_ids(db1).contains("m0"), "exact 200 closed kept with newly closed m0")
+  sh1.dispose()
+
+  // Case B: raw UPDATE job SET open = 0 WHERE rowid = 1 (below delete_after=101) triggers reset_all.
+  let (sh2, _, _, _, db2) = jpb_tracked_db("jpb-unwatched-raw-open")
+  jpb_fill_mixed(db2, 0, 1, 350)
+  let st2 = store::JobPruneState::new()
+  jpb_must(store::maint_prune_step(db2, b, st2, 100, never_spared) is store::MaintStepped::More(true), "raw phase 1")
+  jpb_must(store::maint_prune_step(db2, b, st2, 100, never_spared) is store::MaintStepped::More(true), "raw phase 2")
+  jpb_must(store::maint_prune_step(db2, b, st2, 100, never_spared) is store::MaintStepped::More(true), "raw phase 3")
+  jpb_must(st2.delete_after == 101L, "delete_after advanced past open rowid 1")
+  match db2.run("UPDATE job SET open = 0 WHERE rowid = 1") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("jobs_kept_prune_batch: raw update: " + e.message)
+  }
+  jpb_must(store::maint_prune_step(db2, b, st2, 100, never_spared) is store::MaintStepped::More(true), "post-raw step")
+  jpb_must(st2.delete_after == 0L && st2.found.is_none() && st2.edge.is_some(), "raw UPDATE open=0 triggered reset_all")
+  let mut done2 = false
+  for _ in 0..<20 {
+    match store::maint_prune_step(db2, b, st2, 100, never_spared) {
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => { done2 = true; break }
+      _ => panic("jobs_kept_prune_batch: unexpected post-raw step")
+    }
+  }
+  jpb_must(done2 && jpb_count(db2, 0) == store::CLOSED_JOBS_KEPT, "raw UPDATE open=0 converged to exact 200 closed, got " + jpb_count(db2, 0).to_string())
+  sh2.dispose()
+
+  // Case C: reusing JobPruneState on a second DB resets delete_after to 0 instead of skipping rows 1..100.
+  let (sh3a, _, _, _, db3a) = jpb_tracked_db("jpb-reuse-a")
+  let (sh3b, _, _, _, db3b) = jpb_tracked_db("jpb-reuse-b")
+  jpb_fill_mixed(db3a, 450, 0, 0)
+  jpb_fill_mixed(db3b, 300, 0, 0)
+  let st3 = store::JobPruneState::new()
+  jpb_must(store::maint_prune_step(db3a, b, st3, 100, never_spared) is store::MaintStepped::More(true), "reuse A phase 1")
+  jpb_must(store::maint_prune_step(db3a, b, st3, 100, never_spared) is store::MaintStepped::More(true), "reuse A phase 2")
+  jpb_must(store::maint_prune_step(db3a, b, st3, 100, never_spared) is store::MaintStepped::More(true), "reuse A phase 3")
+  jpb_must(st3.delete_after == 100L, "reuse A delete_after=100")
+  jpb_must(store::maint_prune_step(db3b, b, st3, 250, never_spared) is store::MaintStepped::More(true), "reuse B first step")
+  jpb_must(st3.delete_after == 0L && st3.edge.is_some(), "reusing state on second db triggered reset_all")
+  let mut done3 = false
+  for _ in 0..<20 {
+    match store::maint_prune_step(db3b, b, st3, 250, never_spared) {
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => { done3 = true; break }
+      _ => panic("jobs_kept_prune_batch: unexpected reuse B step")
+    }
+  }
+  jpb_must(done3 && jpb_count(db3b, 0) == store::CLOSED_JOBS_KEPT, "reuse B converged to exact 200 closed, got " + jpb_count(db3b, 0).to_string())
+  sh3a.dispose()
+  sh3b.dispose()
+
+  // Case D: sql_job_upsert keeps watch on 0 changed rows and invalidates watch when inserting a row.
+  let (sh4, _, _, _, db4) = jpb_tracked_db("jpb-upsert-watch")
+  jpb_fill_mixed(db4, 350, 1, 0)
+  let st4 = store::JobPruneState::new()
+  jpb_must(store::maint_prune_step(db4, b, st4, 100, never_spared) is store::MaintStepped::More(true), "upsert phase 1")
+  jpb_must(store::maint_prune_step(db4, b, st4, 100, never_spared) is store::MaintStepped::More(true), "upsert phase 2")
+  jpb_must(st4.found.is_some(), "upsert found cached")
+  let burst4a = sql::Burst::new(db4)
+  match burst4a.in_tx(fn(bx : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(bx, "ws/a", "m0", None, true, 0.0, None, "{}", None)
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("jobs_kept_prune_batch: upsert 0-row: " + e.message)
+  }
+  jpb_must(store::maint_prune_step(db4, b, st4, 100, never_spared) is store::MaintStepped::More(true), "upsert 0-row kept found")
+  jpb_must(st4.delete_after == 100L && st4.edge.is_some(), "0-row upsert preserved scan and deleted first batch")
+  let burst4b = sql::Burst::new(db4)
+  match burst4b.in_tx(fn(bx : sql::Burst) -> sql::SqlResult[Unit] {
+    store::job_put_in_burst(bx, "ws/new", "new1", Some("s1"), false, 0.0, None, "{}", None)
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("jobs_kept_prune_batch: upsert 1-row: " + e.message)
+  }
+  jpb_must(store::maint_prune_step(db4, b, st4, 100, never_spared) is store::MaintStepped::More(true), "upsert 1-row step")
+  jpb_must(st4.delete_after == 0L && st4.found.is_none() && st4.edge.is_some(), "1-row upsert invalidated watch and reset_all")
+  sh4.dispose()
+}
+
+test "jobs kept: maint_prune_unbudgeted flushes soon before reading and ignores stale scan_after" {
+  let never_spared = fn(_ : String, _ : String) -> Bool { false }
+  let no_cancel = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit { () } }
+
+  // Subcase A (None) and Subcase B (MAINT_NO_BUDGETS): on_soon_before_commit reopens row 201 out of 202 closed.
+  for via_no_budgets in [false, true] {
+    let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+    let wrapped = shell::Shell::stood_in(
+      effect::Runtime::new(),
+      fn(_, _, _, _) {},
+      fn(op : String, args : base_codec::Json) -> shell::AskResult {
+        if via_no_budgets && op == "sql.all" && base_codec::json_get(args, "budget").is_some() {
+          return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + store::MAINT_NO_BUDGETS })
+        }
+        sh.sh.ask(op, args)
+      },
+      fn(n : Int) -> Bytes { Bytes::new(n) },
+    )
+    let db = match sql::Sql::open(wrapped, if via_no_budgets { "jpb-unbud-nb" } else { "jpb-unbud-none" }) {
+      sql::SqlResult::Ok(d) => d
+      sql::SqlResult::Err(_) => panic("jobs_kept_prune_batch: open unbudgeted")
+    }
+    match db.exec("CREATE TABLE job (station TEXT NOT NULL, id TEXT NOT NULL, session TEXT, open INTEGER NOT NULL DEFAULT 0, ord REAL NOT NULL DEFAULT 0, chat TEXT, json TEXT NOT NULL, PRIMARY KEY (station, id)); CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)") {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(_) => panic("jobs_kept_prune_batch: schema unbudgeted")
+    }
+    jpb_fill_mixed(db, 202, 0, 0)
+    let burst = sql::Burst::new(db)
+    match burst.in_soon_tx(no_cancel, fn(bx : sql::Burst) -> sql::SqlResult[Int] {
+      bx.run_typed("INSERT OR REPLACE INTO meta (key, value) VALUES ('k', 'v')", params=[])
+    }) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("jobs_kept_prune_batch: soon setup: " + e.message)
+    }
+    db.on_soon_before_commit("reopen-201", fn(bx : sql::Burst) -> sql::SqlResult[Unit] {
+      match bx.run_typed("UPDATE job SET open = 1 WHERE rowid = 201", params=[]) {
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      }
+    })
+    let st = store::JobPruneState::new()
+    let b = if via_no_budgets { Some(sql::budget(steps=Some(10000L))) } else { None }
+    jpb_must(store::maint_prune_step(db, b, st, store::CLOSED_JOBS_STEP, never_spared) is store::MaintStepped::More(true), "unbudgeted delete step")
+    jpb_must(jpb_count(db, 0) == store::CLOSED_JOBS_KEPT, "must keep 200 closed (not 199), got " + jpb_count(db, 0).to_string())
+    jpb_must(jpb_count(db, 1) == 1, "row 201 reopened before reading")
+    jpb_must(store::maint_prune_step(db, b, st, store::CLOSED_JOBS_STEP, never_spared) is store::MaintStepped::More(false), "unbudgeted finish")
+    jpb_must(st.delete_after == 0L && !db.has_table_watch("job"), "reset_all cleared cursor and watch lease")
+    sh.dispose()
+  }
+
+  // Subcase C: 2b holds found with scan_after >= 4096 and delete_after == 0, then switches to None.
+  let edge_sql = "SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIMIT 1 OFFSET ?"
+  let range_sql = "SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?"
+  let sh_c = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let wrapped_c = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_, _, _, _) {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+      if op == "sql.all" && base_codec::json_get(args, "budget").is_some() && (q == edge_sql || q == range_sql) {
+        return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"scan\"}" })
+      }
+      sh_c.sh.ask(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_c = match sql::Sql::open(wrapped_c, "jpb-unbud-2b") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(_) => panic("jobs_kept_prune_batch: open 2b")
+  }
+  match db_c.exec("CREATE TABLE job (station TEXT NOT NULL, id TEXT NOT NULL, session TEXT, open INTEGER NOT NULL DEFAULT 0, ord REAL NOT NULL DEFAULT 0, chat TEXT, json TEXT NOT NULL, PRIMARY KEY (station, id))") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(_) => panic("jobs_kept_prune_batch: schema 2b")
+  }
+  jpb_fill_mixed(db_c, 1, 4500, 200)
+  let st_c = store::JobPruneState::new()
+  let b_c = store::maint_budget_of(false, false, false)
+  let mut ready = false
+  for _ in 0..<20 {
+    if st_c.found.is_some() { ready = true; break }
+    let _ = store::maint_prune_step(db_c, b_c, st_c, store::CLOSED_JOBS_STEP, never_spared)
+  }
+  jpb_must(ready && st_c.scan_after >= 4096L && st_c.delete_after == 0L, "2b cached found with scan_after=" + st_c.scan_after.to_string())
+  jpb_must(store::maint_prune_step(db_c, None, st_c, store::CLOSED_JOBS_STEP, never_spared) is store::MaintStepped::More(true), "unbudgeted deleted from delete_after=0")
+  jpb_must(jpb_count(db_c, 0) == store::CLOSED_JOBS_KEPT, "2b->None converged to exact 200 closed, got " + jpb_count(db_c, 0).to_string())
+  jpb_must(store::maint_prune_step(db_c, None, st_c, store::CLOSED_JOBS_STEP, never_spared) is store::MaintStepped::More(false), "2b->None finished")
+  jpb_must(!db_c.has_table_watch("job"), "watch lease released")
+  sh_c.dispose()
 }
 
 test "jobs kept: closed_past_within keeps non-no_budgets refusals and falls back on no_budgets" {

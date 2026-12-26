@@ -111,6 +111,7 @@ pub enum PruneStep {
 
 pub let JOB_PRUNE_SCAN_PAGE_MAX : Int = 4096
 let JOB_PRUNE_INT64_MIN : Int64 = -9223372036854775807L - 1L
+let JOB_PRUNE_WATCH_KEY : String = "jobs_prune"
 
 let CLOSED_PAST_EDGE_SQL : String = "SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIMIT 1 OFFSET ?"
 let CLOSED_PAST_RANGE_SQL : String = "SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?"
@@ -131,6 +132,8 @@ pub struct JobPruneState {
   pub mut delete_after : Int64
   pub mut scan_after : Int64
   guard_ : DbGuard
+  mut watch : Option[sql::WatchLease]
+  pub mut out_shrank : Bool
   pub mut edge : Option[Int64]
   pub mut edge_fallback : Bool
   pub mut edge_before : Option[Int64]
@@ -146,6 +149,8 @@ pub fn JobPruneState::new() -> JobPruneState {
     delete_after: 0L,
     scan_after: 0L,
     guard_: DbGuard::new(["job"], require_trusted=false),
+    watch: None,
+    out_shrank: false,
     edge: None,
     edge_fallback: false,
     edge_before: None,
@@ -157,22 +162,38 @@ pub fn JobPruneState::new() -> JobPruneState {
   }
 }
 
-/// Returns `false` while physical fallback paging can still halve `scan_page` (so `cc_maint.pion` does not enter
-/// 60s `stuck` backoff during fallback halving); returns `true` at `scan_page <= 1` or outside fallback paging.
+/// Returns `false` only when the last `Out` entered physical fallback paging or shrank `scan_page` (so `cc_maint.pion`
+/// skips backoff while fallback paging shrinks down to 1); returns `true` for `MAX(rowid)`, `scan_page` stuck at 1, and
+/// Phase 3 `DELETE` `Out`.
 pub fn JobPruneState::at_least(self : JobPruneState) -> Bool {
-  !((self.edge_fallback || self.range_fallback) && self.scan_page > 1)
+  !self.out_shrank
 }
 
 fn JobPruneState::has_scan_state(self : JobPruneState) -> Bool {
   self.edge.is_some() || self.edge_fallback || self.range_fallback || self.found.is_some()
 }
 
+fn JobPruneState::release_watch(self : JobPruneState) -> Unit {
+  match self.watch {
+    Some(w) => {
+      w.release()
+      self.watch = None
+    }
+    None => ()
+  }
+}
+
 fn JobPruneState::pin_guard(self : JobPruneState, db : sql::Sql) -> Unit {
-  self.guard_.clear()
-  let _ = self.guard_.settle(db)
+  self.release_watch()
+  match self.guard_.settle(db) {
+    DbSettle::Unusable => self.reset_scan()
+    _ => self.watch = Some(db.watch_table("job", JOB_PRUNE_WATCH_KEY, false))
+  }
 }
 
 fn JobPruneState::reset_scan(self : JobPruneState) -> Unit {
+  self.release_watch()
+  self.out_shrank = false
   self.edge = None
   self.edge_fallback = false
   self.edge_before = None
@@ -183,6 +204,12 @@ fn JobPruneState::reset_scan(self : JobPruneState) -> Unit {
   self.found = None
   self.guard_.clear()
   self.scan_after = self.delete_after
+}
+
+fn JobPruneState::reset_all(self : JobPruneState) -> Unit {
+  self.reset_scan()
+  self.delete_after = 0L
+  self.scan_after = 0L
 }
 
 fn JobPruneState::note_scan_ok(self : JobPruneState) -> Unit {
