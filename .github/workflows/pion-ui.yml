@@ -1396,7 +1396,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -1996,7 +1996,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Check cache save budget (main / workflow_dispatch / schedule)
         id: save-budget
@@ -2189,7 +2189,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -2406,7 +2406,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -2724,7 +2724,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -3122,7 +3122,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -3365,7 +3365,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -3634,7 +3634,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/rules/**/pion.lock', 'pion/sched/**/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/rules/**/pion.lock', 'pion/sched/**/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -3962,7 +3962,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -4233,7 +4233,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -4499,7 +4499,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -4772,7 +4772,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-fullstack-v1-${{ hashFiles('pion/fullstack/pion.lock') }}
+          key: pion-ui-git-fullstack-v1-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/fullstack/pion.lock') }}
           restore-keys: |
             pion-ui-git-fullstack-v1-
             pion-ui-git-v8-
@@ -4834,7 +4834,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-fullstack-v1-${{ hashFiles('pion/fullstack/pion.lock') }}
+          key: pion-ui-git-fullstack-v1-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/fullstack/pion.lock') }}
 
       - name: Check CAS save budget
         id: save-budget
@@ -5026,7 +5026,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -5254,7 +5254,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
 
@@ -7706,7 +7706,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v2-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
+          key: pion-client-core-git-v2-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
           restore-keys: |
             pion-client-core-git-v2-
 
@@ -7751,7 +7751,10 @@ jobs:
           rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
           "$PIONC" cache pack-ci --drop-ssa --used-since "$JOB_START_EPOCH" \
             --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"
-          tar --zstd -cf "$RUNNER_TEMP/pion-client-core-cold-cas.tar.zst" -C "$HOME/.cache/pion" cas
+          # (with the git checkouts as this pin's pionc made them: main's are still those of the pionc before, and the
+          # test job would make them again. pionc reads no mirror once the checkouts are there)
+          tar --zstd -cf "$RUNNER_TEMP/pion-client-core-cold-cas.tar.zst" -C "$HOME/.cache/pion" \
+            --anchored --exclude='git/repos*' --exclude=git/trash cas git
           ls -lh "$RUNNER_TEMP/pion-client-core-cold-cas.tar.zst"
 
       - name: Upload prewarmed cold client-core CAS
@@ -8139,12 +8142,14 @@ jobs:
           ' _ "$RUNNER_TEMP" "$PIONC" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/fmt-bg.pid"
 
+      # (the cold prewarm's artifact brings its own)
       - name: Restore Pion git checkouts
         id: git-cache
+        if: needs.pion-client-core-cold-cas.result != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v2-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
+          key: pion-client-core-git-v2-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
           restore-keys: |
             pion-client-core-git-v2-
 
@@ -8650,7 +8655,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v2-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
+          key: pion-client-core-git-v2-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
 
       # (only once all three are here: one saved without the apps' SQLite would run every later test on the runner's)
       - name: Check the SQLite, pionc and mold bundle's save (main / workflow_dispatch)
@@ -9031,7 +9036,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-client-core-git-v2-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
+          key: pion-client-core-git-v2-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
           restore-keys: |
             pion-client-core-git-v2-
 

@@ -17,6 +17,7 @@ import tomllib
 
 INVAR = "https://github.com/AFK-surf/invar.git"
 LOCKS = ("pion/app/pion.lock", "pion/ui/pion.lock")
+TOOLCHAIN = "pion/app/TOOLCHAIN"
 ARCHIVES = {"invar": ("win-invar.tar", "win-invar"), "deps": ("win-deps.tar", "git")}
 
 
@@ -223,9 +224,12 @@ def pins(locks=LOCKS):
     return sorted(sdk), sorted(revs), sorted(other)
 
 
-def keys(locks=LOCKS):
+def keys(locks=LOCKS, toolchain=TOOLCHAIN):
+    # A new pionc can make again the parts of a commit an older one checked out, which `deps` holds: keyed by the
+    # lockfiles alone, the old ones would be an exact hit that main never saves over. It takes Invar's whole commits.
     sdk, revs, other = pins(locks)
-    for name, inputs in (("invar", [sdk, revs]), ("deps", other)):
+    pionc = hashlib.sha256(Path(toolchain).read_bytes()).hexdigest()
+    for name, inputs in (("invar", [sdk, revs]), ("deps", [pionc, other])):
         digest = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
         print(f"{name}={digest}")
 

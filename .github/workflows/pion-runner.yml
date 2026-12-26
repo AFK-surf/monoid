@@ -69,7 +69,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-station-git-v2-${{ hashFiles('pion/runner/pion.lock') }}
+          key: pion-station-git-v2-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/runner/pion.lock') }}
           restore-keys: pion-station-git-v2-
 
       - name: Cache Ghostty VT archives
@@ -198,7 +198,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-station-git-v2-${{ hashFiles('pion/runner/pion.lock') }}
+          key: pion-station-git-v2-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/runner/pion.lock') }}
           restore-keys: pion-station-git-v2-
 
       - name: Cache Ghostty VT archives

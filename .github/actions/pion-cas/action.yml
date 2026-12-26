@@ -17,11 +17,13 @@
 # `~/.cache/pion/git` (platform-independent checkouts, bare `repos/` & `repos-v2/` mirrors and transient
 # `trash/`/`pins`/`*.tmp.*` staging dropped before saving because pionc never touches mirrors once `checkouts/<rev>`
 # or sealed `sparse/<rev>` is present) is cached ONCE per lockfile scope across all slots instead of duplicated
-# inside every per-slot CAS archive:
-#   - `pion-station-git-v2-<lock-hash>` for station/station-main/station-test-harness slots
-#   - `pion-station-git-host-v3-<lock-hash>` for pion/station-host and `station-pion` slots (not seeded from
+# inside every per-slot CAS archive (<hash>: hash.mjs's digest of the scope's TOOLCHAIN and lockfiles. A new compiler
+# can make every checkout again: keyed by the lockfiles alone, the old ones would be an exact hit that main never saves
+# over):
+#   - `pion-station-git-v2-<hash>` for station/station-main/station-test-harness slots
+#   - `pion-station-git-host-v3-<hash>` for pion/station-host and `station-pion` slots (not seeded from
 #     `pion-station-git-v2-`, so legacy full `checkouts/` trees do not migrate into v3)
-#   - `pion-updater-git-v1-<lock-hash>` for standalone `updater` slots (seeded from `pion-station-git-v2-`)
+#   - `pion-updater-git-v1-<hash>` for standalone `updater` slots (seeded from `pion-station-git-v2-`)
 # To prevent a partial-rev job (such as a pion-reader-only or upkeep-only run) or a failed fetch from locking an
 # incomplete archive into that key, git save runs only when `job.status == 'success'` AND every `(rev, subdir)`
 # manifest named in that scope's lockfiles is present (`checkouts/<rev>/<subdir>/pion.toml`, or for non-empty
