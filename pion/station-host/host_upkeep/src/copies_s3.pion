@@ -45,6 +45,7 @@ struct S3Keeping {
   mut step_yields : Int
   // Uncommitted uploaded log objects keyed by `gen + "\n" + batch` (cleared on commit or gen change).
   retained_logs : Map[String, LiveStagedLog]
+  verified_packs : LiveVerifiedPacks
 }
 
 fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runtime::BoundedChan[ExportAsk], history : CopyHistory, refresh : LiveRefresh, plane : Option[host_mesh::PlaneInbox] = None, traces~ : Option[host_runtime::BoundedChan[String]] = None, overview~ : Option[CopiesOverviewBus] = None) -> S3Backup {
@@ -159,7 +160,7 @@ fn S3Backup::leave_sampler(self : S3Backup) -> Unit {
 // the target as it is set now goes on where it was, turned from the wall clock it is kept by to the monotonic one the
 // worker waits by (at once where it is due).
 fn s3_keeping_new(gate : RetryGate, ws : String, target : station_replica::NormalizedS3Target, identity : String, wall_ms : Int64, mono_ms : Int64) -> S3Keeping {
-  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,retained_logs:Map::new()}
+  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,retained_logs:Map::new(),verified_packs:LiveVerifiedPacks::new()}
   match gate.get(ws + "\ns3:" + target.id, s3_retry_fingerprint(target), wall_ms) {
     Some((tries, next)) => {
       let left = next - wall_ms
@@ -571,6 +572,7 @@ fn S3Backup::sync(
   on_yield : () -> Unit = fn() {},
   step_ms : Int64 = LIVE_STEP_MS,
   step_staged : Int64 = LIVE_STEP_STAGED,
+  now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
 ) -> Unit {
   let said = head_said(head)
   let now_ms = fn() -> Int64 { match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L } }
@@ -592,7 +594,7 @@ fn S3Backup::sync(
         state.to = to
         state.at = Some(now_ms())
         self.record(slot,state,None,overview=overview)
-      },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store,retained_logs=Some(state.retained_logs),has_newer_head=fn() -> Bool { state.step_yields < S3_STEP_YIELD_LIMIT && self.has_newer_head_for(head.workspace, target, slot, said) },step_ms=step_ms,step_staged=step_staged)
+      },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store,retained_logs=Some(state.retained_logs),has_newer_head=fn() -> Bool { state.step_yields < S3_STEP_YIELD_LIMIT && self.has_newer_head_for(head.workspace, target, slot, said) },step_ms=step_ms,step_staged=step_staged,verified_packs=Some(state.verified_packs),now_mono_ms=now_mono_ms)
       _ => if target.kind == "broker" {
         return Err(s3_failed("Cloud Broker targets require live catalog sync"))
       }
@@ -702,7 +704,7 @@ fn S3Backup::sync(
     cas_leave(target.id)
     r
   } else { Err(s3_failed("CAS publication in progress")) }
-  if host_runtime::cancelled(stop) { state.live = None; state.known = None; state.step_yields = 0; return }
+  if host_runtime::cancelled(stop) { state.live = None; state.known = None; state.step_yields = 0; state.verified_packs.clear(); return }
   let result = match result {
     Err(e) if e.reason == "refresh" && is_local_copy_change(e.why) => {
       state.local_change_streak += 1
@@ -744,6 +746,7 @@ fn S3Backup::sync(
       state.step_yields = 0
       replica_level_s3_stale(on_trace, start_ms, now_ms())
       if !is_local_copy_change(e.why) {
+        state.verified_packs.clear()
         state.local_change_head = ""
         state.local_change_tries = 0
         state.local_change_streak = 0
@@ -755,6 +758,7 @@ fn S3Backup::sync(
       state.again = -1L
     }
     Err(e) => {
+      state.verified_packs.clear()
       state.step_yields = 0
       replica_level_s3_failed(on_trace, start_ms, now_ms(), e.why, e.reason)
       if !is_local_copy_change(e.why) {

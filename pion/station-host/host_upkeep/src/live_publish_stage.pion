@@ -603,7 +603,7 @@ fn live_commit_pass(
     if contended {
       match live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats, allow_contended_retry=allow_contended_retry)? {
         Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }
-        None => return Ok(Retry(false))
+        None => return Ok(Retry(true))
       }
       prev_set = Map::new()
       for p in cat.previous { prev_set.set(p, true) }
@@ -612,7 +612,7 @@ fn live_commit_pass(
           inv = checked_inv
           meta = checked_meta
         }
-        None => return Ok(Retry(false))
+        None => return Ok(Retry(true))
       }
     } else {
       match prewrite {

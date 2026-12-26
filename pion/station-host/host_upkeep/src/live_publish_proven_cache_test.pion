@@ -1,0 +1,764 @@
+// Zero-sleep regression tests for Wave 8-Hotfix-3 Round 2 (`LiveVerifiedPacks` + cold inventory slicing):
+// 1. P1 #1: Deleted S3 bundle object and deleted CAS object are detected by `live_objects_sink` and repaired while intact packs do 0 open_pack GETs.
+// 2. P1 #2: Contended revocation of 2 required dependencies triggers Retry(true), clears local `proven`, and restores both attachments with exact bytes.
+// 3. P1 #3: Hot LiveReceipt append does not renew expired `LiveVerifiedPacks`, and monotonic TTL + clock rollback force re-verification.
+// 4. Multi-round cold slicing (pack 1 yield -> pack 2 yield -> pack 3 commit) with 0 log/head/trace/refresh on yielded heads and 1 GET per pack.
+// 5. Cross local log compaction refresh and catalog revision bump reuse `verified_packs` with 0 open_pack GETs.
+// 6. Fail-closed invalidation matrix (concurrent sweep with partial cache, live_stale trace, offline, HTTP 500, cancelled, replayed) + max_packs anti-livelock.
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_sys"
+
+struct LpPackFixture {
+  files : Map[String, Int64]
+  paths : Map[String, String]
+  hashes : Array[String]
+  bundle_keys : Array[String]
+}
+
+fn lpv_write_config(rig : W8hRig) -> Unit {
+  let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
+  debug_assert(station_sys::write_file_atomic(rig.root + "/config.json", base_codec::json_stringify(cfg).to_bytes()), "write config")
+}
+
+fn lpv_add_file(rig : W8hRig, label : String, size : Int, files : Map[String, Int64], paths : Map[String, String], hashes : Array[String]) -> String {
+  let bytes = w8h_bytes(label, size)
+  let h = crypto::sha256_hex(bytes)
+  let p = rig.root + "/" + h
+  debug_assert(station_sys::write_file_atomic(p, bytes), "write file " + label)
+  files.set(h, bytes.length().to_int64())
+  paths.set(h, p)
+  hashes.push(h)
+  h
+}
+
+fn lpv_sources(paths : Map[String, String]) -> (Array[String]) -> Result[Map[String, String], String] {
+  fn(hs) {
+    let out : Map[String, String] = Map::new()
+    for h in hs { if paths.contains(h) { out.set(h, paths[h]) } }
+    Ok(out)
+  }
+}
+
+fn lpv_seed_three_packs(rig : W8hRig, b0 : String, prefix : String) -> LpPackFixture {
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  let keys : Array[String] = []
+  for p in 0..<3 {
+    let _ = lpv_add_file(rig, prefix + "-p" + p.to_string() + "-a", 512, files, paths, hashes)
+    let _ = lpv_add_file(rig, prefix + "-p" + p.to_string() + "-b", 512, files, paths, hashes)
+    let head = test_head((p + 1).to_int64(), [b0], files.copy())
+    debug_assert(live_ok(live_publish(
+      rig.level, rig.root, head, fn() { Ok(rig.open()) }, lpv_sources(paths),
+      fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+    )) == 0, "seed pack " + p.to_string())
+    let (_, held) = rig.held()
+    let cat = rig.open()
+    let stored_h = held.meta[hashes[p * 2]].stored_sha256
+    let loc = live_ok(cat.get("b:s:" + stored_h)).unwrap_or("")
+    debug_assert(loc != "", "seeded file stored in bundle pack " + p.to_string())
+    let key = live_ok(live_bundle_path(cat, loc))
+    if !keys.contains(key) { keys.push(key) }
+  }
+  debug_assert(keys.length() == 3, "expected 3 distinct bundle packs, got " + keys.length().to_string())
+  LpPackFixture::{ files: files, paths: paths, hashes: hashes, bundle_keys: keys }
+}
+
+fn lpv_make_exports(s : Scope, paths : Map[String, String]) -> host_runtime::BoundedChan[ExportAsk] {
+  let kv : Array[(String, base_codec::Json)] = []
+  for k in paths.keys() { kv.push((k, base_codec::json_str(paths[k]))) }
+  let raw_map = base_codec::json_stringify(base_codec::json_obj(kv))
+  let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
+  spawn(s, fn() -> Unit {
+    let lookup : Map[String, String] = Map::new()
+    match base_codec::json_parse(raw_map) {
+      Ok(Obj(fields)) => { for pair in fields { if let Str(v) = pair.1 { lookup.set(pair.0, v) } } }
+      _ => ()
+    }
+    while true {
+      match exports.recv() {
+        Some(ask) => {
+          let entries : Array[(String, base_codec::Json)] = []
+          match base_codec::json_parse(ask.line) {
+            Ok(j) => match jget(j, "hashes") {
+              Arr(items) => {
+                for item in items {
+                  if let Str(h) = item { if lookup.contains(h) { entries.push((h, base_codec::json_str(lookup[h]))) } }
+                }
+              }
+              _ => ()
+            }
+            Err(_) => ()
+          }
+          let _ = ask.reply.send(Ok(base_codec::json_stringify(base_codec::json_obj(entries))))
+        }
+        None => break
+      }
+    }
+  })
+  exports
+}
+
+fn lpv_count_total(m : Map[String, Int]) -> Int {
+  let mut total = 0
+  for k in m.keys() { total += m[k] }
+  total
+}
+
+fn lpv_ok(r : Result[Int, S3Failure]) -> Int {
+  match r { Ok(n) => n; Err(f) => panic(f.why) }
+}
+
+fn lpv_bump_rev(rig : W8hRig, tag : String) -> Unit {
+  let sc_access = live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target)))
+  let sc = live_ok(Catalog::open(rig.client, "w1", ORIGIN, Some(sc_access)))
+  live_ok(sc.set("x:" + crypto::sha256_hex(tag.to_bytes()).slice(0, 32), Some(crypto::sha256_hex((tag + "-v").to_bytes()))))
+  live_ok(sc.commit([], 1700000001000L))
+}
+
+test "P1-1: deleted S3 bundle and CAS objects are detected and repaired while intact packs do 0 open_pack GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("lpv-p1-1")
+  lpv_write_config(rig)
+  let b0 = rig.write_batch(1L, 1L, "p11-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "p11")
+  let big_h = lpv_add_file(rig, "p11-big-cas", 614400, packs.files, packs.paths, packs.hashes)
+  let b1 = rig.write_batch(2L, 2L, "p11-b1", 128)
+  let h1 = test_head(4L, [b0], packs.files.copy())
+  let h2 = test_head(5L, [b0, b1], packs.files.copy())
+  let stamp = rig.stamp()
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-p11", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let pack_gets : Map[String, Int] = Map::new()
+  let mut bundle_puts = 0
+  let mut cas_puts = 0
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if method == "GET" && key.contains("/objects/bundle/") { pack_gets.set(key, pack_gets.get(key).unwrap_or(0) + 1) }
+    if method == "PUT" && key.contains("/objects/bundle/") { bundle_puts += 1 }
+    if method == "PUT" && key.contains("/objects/cas/") { cas_puts += 1 }
+    base_send(method, url, headers, body)
+  }
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    debug_assert(state.done == head_said(h1) && state.verified_packs.packs.length() == 3, "warmed 3 packs")
+
+    let (_, held1) = rig.held()
+    let cat1 = rig.open()
+    let cas_stored = held1.meta[big_h].stored_sha256
+    let cas_path = live_ok(live_key(cat1, "cas", live_ok(cat1.get("c:" + cas_stored)).unwrap_or("")))
+    let objs = rig.bucket.objects_in(rig.target.bucket)
+    debug_assert(objs.contains(packs.bundle_keys[0]), "bundle pack 0 existed before delete")
+    debug_assert(objs.contains(cas_path), "large CAS object existed before delete")
+    let _ = objs.remove(packs.bundle_keys[0])
+    let _ = objs.remove(cas_path)
+    lpv_bump_rev(rig, "p11-rev")
+
+    pack_gets.clear()
+    bundle_puts = 0
+    cas_puts = 0
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h2, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    debug_assert(state.done == head_said(h2), "h2 repaired missing bundle and CAS")
+    debug_assert(pack_gets.get(packs.bundle_keys[1]).unwrap_or(0) == 0, "intact pack 1 skipped open_pack")
+    debug_assert(pack_gets.get(packs.bundle_keys[2]).unwrap_or(0) == 0, "intact pack 2 skipped open_pack")
+    debug_assert(bundle_puts >= 1 && cas_puts >= 1, "missing bundle and CAS were re-uploaded, bundle=" + bundle_puts.to_string() + " cas=" + cas_puts.to_string())
+    let (view, held2) = rig.held()
+    for h in packs.hashes {
+      let got = live_ok(view.read(held2, "", h)).unwrap_or(Bytes::new(0))
+      debug_assert(crypto::sha256_hex(got) == h, "exact restored bytes for " + h)
+    }
+    exports.close()
+  })
+  rig.close()
+}
+
+test "P1-2: contended revocation of 2 required dependencies triggers Retry(true) and restores both" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("lpv-p1-2")
+  let b0 = rig.write_batch(1L, 1L, "p12-b0", 128)
+  let b1 = rig.write_batch(2L, 2L, "p12-b1", 128)
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  let att1 = lpv_add_file(rig, "p12-att-1", 614400, files, paths, hashes)
+  let att2 = lpv_add_file(rig, "p12-att-2", 614400, files, paths, hashes)
+  let _ = lpv_add_file(rig, "p12-att-3", 614400, files, paths, hashes)
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, base_send)
+  let open_plain = fn() -> Result[Catalog, String] {
+    let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: pin_ref[0], check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(plain_client, "w1", ORIGIN, Some(access))
+  }
+  let _ = live_ok(open_plain())
+  debug_assert(live_ok(live_publish(rig.level, rig.root, test_head(1L, [b0], Map::new()), open_plain, lpv_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed whole h1")
+
+  let mut cas_puts = 0
+  let mut mutated = false
+  let mut saw_vp_cleared = false
+  let mut p12_opens = 0
+  let revoked : Array[String] = []
+  let reasked : Array[String] = []
+  let p12_vp = LiveVerifiedPacks::new()
+  p12_vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+  let dummy_e : Map[String, Bool] = Map::new()
+  dummy_e.set("b:s:warm", true)
+  debug_assert(p12_vp.record("warm-loc", dummy_e, 1000L), "pre-warmed p12_vp")
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    let resp = base_send(method, url, headers, body)
+    if method == "PUT" && key.contains("/objects/cas/") {
+      cas_puts += 1
+      // After pass 0 + pass 1 committed 2 attachments to claimed head and pass 2 uploaded the 3rd, revoke both c: entries.
+      if cas_puts == 3 && !mutated {
+        mutated = true
+        let (_, held_mid) = rig.held()
+        let claimed = held_mid.meta.keys()
+        debug_assert(claimed.length() == 2, "expected 2 claimed attachments before 3rd upload, got " + claimed.length().to_string())
+        let sc = live_ok(open_plain())
+        for h in claimed {
+          revoked.push(h)
+          live_ok(sc.set("c:" + held_mid.meta[h].stored_sha256, None))
+        }
+        live_ok(sc.commit([], 1700000002000L))
+      }
+    }
+    resp
+  }
+  let level = S3Level::{ ..rig.level, client: station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send) }
+  let open_hook = fn() -> Result[Catalog, String] {
+    p12_opens += 1
+    if mutated && !saw_vp_cleared && p12_vp.packs.length() == 0 && p12_vp.sweep_seq == -1 { saw_vp_cleared = true }
+    let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: pin_ref[0], check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(level.client, "w1", ORIGIN, Some(access))
+  }
+  let sources = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    let out : Map[String, String] = Map::new()
+    for h in hs {
+      if mutated && !reasked.contains(h) { reasked.push(h) }
+      if paths.contains(h) { out.set(h, paths[h]) }
+    }
+    Ok(out)
+  }
+  let h2 = test_head(2L, [b0, b1], files.copy())
+  let _ = att1
+  let _ = att2
+  debug_assert(live_ok(live_publish(level, rig.root, h2, open_hook, sources, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, verified_packs=Some(p12_vp), now_mono_ms=fn() { 1000L })) == 0, "h2 restored both revoked dependencies")
+  debug_assert(mutated && saw_vp_cleared && revoked.length() == 2 && reasked.contains(revoked[0]) && reasked.contains(revoked[1]), "Retry(true) cleared verified_packs and re-requested both revoked attachments")
+  // 3 initial + 2 restored (5 if 3rd lands first and hits carry.cas; 6 if step_ms=0L steps after a restored file and clears carry).
+  debug_assert(cas_puts == 5 || cas_puts == 6, "expected 5 or 6 CAS PUTs, got " + cas_puts.to_string())
+  let (view, held) = rig.held()
+  for h in hashes {
+    let got = live_ok(view.read(held, "", h)).unwrap_or(Bytes::new(0))
+    debug_assert(crypto::sha256_hex(got) == h, "exact restored bytes for " + h)
+  }
+  rig.close()
+}
+
+test "P1-3: hot LiveReceipt does not renew expired LiveVerifiedPacks and monotonic TTL/rollback re-verify" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("lpv-p1-3")
+  lpv_write_config(rig)
+  let b0 = rig.write_batch(1L, 1L, "p13-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "p13")
+  let b1 = rig.write_batch(2L, 2L, "p13-b1", 128)
+  let b2 = rig.write_batch(3L, 3L, "p13-b2", 128)
+  let b3 = rig.write_batch(4L, 4L, "p13-b3", 128)
+  let stamp = rig.stamp()
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let mut pack_gets = 0
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if method == "GET" && url.contains("/objects/bundle/") { pack_gets += 1 }
+    base_send(method, url, headers, body)
+  }
+  let level = S3Level::{ ..rig.level, client: station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send) }
+  let mono_ref : Array[Int64] = [1000L]
+  let now_mono = fn() { mono_ref[0] }
+  let vp = LiveVerifiedPacks::new()
+  let mut receipt : Option[LiveReceipt] = None
+  let remember = fn(r : LiveReceipt) { receipt = Some(r) }
+
+  pack_gets = 0
+  debug_assert(lpv_ok(live_sync_with(rig.db, rig.root, level, test_head(4L, [b0], packs.files.copy()), stamp, w8h_backup_fn(rig.target), lpv_sources(packs.paths), fn(_) {}, fn(_) {}, None, remember, verified_packs=Some(vp), now_mono_ms=now_mono)) == 0, "seed h1")
+  debug_assert(pack_gets == 3 && vp.packs.length() == 3 && receipt.is_some(), "warmed 3 packs and receipt")
+
+  // Just before monotonic TTL expiry: cold sync (prior=None) reuses all 3 packs.
+  mono_ref[0] = 1000L + LIVE_VERIFIED_PACKS_TTL_MS - 1L
+  pack_gets = 0
+  debug_assert(lpv_ok(live_sync_with(rig.db, rig.root, level, test_head(5L, [b0], packs.files.copy()), stamp, w8h_backup_fn(rig.target), lpv_sources(packs.paths), fn(_) {}, fn(_) {}, None, remember, verified_packs=Some(vp), now_mono_ms=now_mono)) == 0, "within TTL")
+  debug_assert(pack_gets == 0, "within monotonic TTL does 0 open_pack GETs")
+
+  // At TTL boundary: hot live_append commit succeeds via LiveReceipt but must NOT renew expired vp entries.
+  mono_ref[0] = 1000L + LIVE_VERIFIED_PACKS_TTL_MS
+  pack_gets = 0
+  debug_assert(lpv_ok(live_sync_with(rig.db, rig.root, level, test_head(6L, [b0, b1], packs.files.copy()), stamp, w8h_backup_fn(rig.target), lpv_sources(packs.paths), fn(_) {}, fn(_) {}, receipt, remember, verified_packs=Some(vp), now_mono_ms=now_mono)) == 0, "hot append at TTL")
+  debug_assert(pack_gets == 0, "hot append used LiveReceipt")
+
+  // Invalidate LiveReceipt with x: revision bump: next sync must re-open all 3 packs.
+  lpv_bump_rev(rig, "p13-rev")
+  pack_gets = 0
+  debug_assert(lpv_ok(live_sync_with(rig.db, rig.root, level, test_head(7L, [b0, b1, b2], packs.files.copy()), stamp, w8h_backup_fn(rig.target), lpv_sources(packs.paths), fn(_) {}, fn(_) {}, receipt, remember, verified_packs=Some(vp), now_mono_ms=now_mono)) == 0, "post-hot cold sync")
+  debug_assert(pack_gets == 3, "hot LiveReceipt must not renew expired LiveVerifiedPacks, got " + pack_gets.to_string())
+
+  // Monotonic clock rollback invalidates entries and re-opens all 3 packs.
+  mono_ref[0] -= 1L
+  pack_gets = 0
+  debug_assert(lpv_ok(live_sync_with(rig.db, rig.root, level, test_head(8L, [b0, b1, b2, b3], packs.files.copy()), stamp, w8h_backup_fn(rig.target), lpv_sources(packs.paths), fn(_) {}, fn(_) {}, None, remember, verified_packs=Some(vp), now_mono_ms=now_mono)) == 0, "rollback cold sync")
+  debug_assert(pack_gets == 3, "monotonic rollback must re-open all 3 packs, got " + pack_gets.to_string())
+  rig.close()
+}
+
+test "multi-round cold slicing yields twice with zero log/head PUTs and commits with 1 GET per pack" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("lpv-slice2")
+  lpv_write_config(rig)
+  let b0 = rig.write_batch(1L, 1L, "sl2-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "sl2")
+  let b1 = rig.write_batch(2L, 2L, "sl2-b1", 128)
+  let b2 = rig.write_batch(3L, 3L, "sl2-b2", 128)
+  let b3 = rig.write_batch(4L, 4L, "sl2-b3", 128)
+  let h1 = test_head(4L, [b0, b1], packs.files.copy())
+  let h2 = test_head(5L, [b0, b1, b2], packs.files.copy())
+  let h3 = test_head(6L, [b0, b1, b2, b3], packs.files.copy())
+  let stamp = rig.stamp()
+  let next_stamps = base_codec::json_obj([("w1\ntest", base_codec::json_str(stamp))])
+
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-sl2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let pack_gets : Map[String, Int] = Map::new()
+  let mut log_puts = 0
+  let mut head_puts = 0
+  let mut open_n = 0
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if method == "GET" && key.contains("/objects/bundle/") {
+      open_n += 1
+      pack_gets.set(key, pack_gets.get(key).unwrap_or(0) + 1)
+      if open_n == 1 { s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h2))]), stamps=next_stamps) }
+      if open_n == 2 { s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h3))]), stamps=next_stamps) }
+    }
+    if method == "PUT" && key.contains("/objects/log/") { log_puts += 1 }
+    if method == "PUT" && key.contains("/objects/head/") { head_puts += 1 }
+    base_send(method, url, headers, body)
+  }
+  let traces : Array[base_codec::Json] = []
+  let refreshes : Array[Int64] = []
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    let mut yielded = false
+    s3.sync(Some(w), rig.root, exports, stop, h1, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, refresh=fn(a) { refreshes.push(a) }, send=Some(send), on_trace=Some(fn(p) { traces.push(p) }), on_yield=fn() { yielded = true }, step_ms=0L)
+    debug_assert(yielded && open_n == 1 && log_puts == 0 && head_puts == 0 && traces.length() == 0 && refreshes.length() == 0, "round 1 yielded after pack 1 with 0 log/head PUTs")
+    debug_assert(state.verified_packs.packs.length() == 1, "round 1 cached 1 pack")
+
+    yielded = false
+    s3.sync(Some(w), rig.root, exports, stop, h2, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, refresh=fn(a) { refreshes.push(a) }, send=Some(send), on_trace=Some(fn(p) { traces.push(p) }), on_yield=fn() { yielded = true }, step_ms=0L)
+    debug_assert(yielded && open_n == 2 && log_puts == 0 && head_puts == 0 && traces.length() == 0 && refreshes.length() == 0, "round 2 yielded after pack 2 with 0 log/head PUTs")
+    debug_assert(state.verified_packs.packs.length() == 2, "round 2 cached 2 packs")
+
+    s3.pending.with_lock(fn(p) { p.clear() })
+    yielded = false
+    s3.sync(Some(w), rig.root, exports, stop, h3, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, refresh=fn(a) { refreshes.push(a) }, send=Some(send), on_trace=Some(fn(p) { traces.push(p) }), on_yield=fn() { yielded = true }, step_ms=0L)
+    debug_assert(!yielded && state.done == head_said(h3) && head_puts == 1 && log_puts == 3, "round 3 committed h3")
+    debug_assert(pack_gets.length() == 3 && lpv_count_total(pack_gets) == 3, "strictly 1 open_pack GET per pack")
+    for k in packs.bundle_keys { debug_assert(pack_gets.get(k) == Some(1), "single GET for " + k) }
+    debug_assert(traces.length() == 1 && !jtrue(traces[0], "failed"), "single ok trace for h3")
+    exports.close()
+  })
+  rig.close()
+}
+
+test "local log compaction refresh and catalog revision bump reuse verified_packs with 0 open_pack GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("lpv-comp-rev")
+  lpv_write_config(rig)
+  let b0 = rig.write_batch(1L, 1L, "cr-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "cr")
+  let missing_b = w8h_batch(2L, 2L, "deleted-during-inventory".to_bytes())
+  let b_merged = rig.write_batch(2L, 3L, "cr-merged", 128)
+  let b_next = rig.write_batch(4L, 4L, "cr-next", 128)
+  let h1 = test_head(4L, [b0, missing_b], packs.files.copy())
+  let h2 = test_head(5L, [b0, b_merged], packs.files.copy())
+  let h3 = test_head(6L, [b0, b_merged, b_next], packs.files.copy())
+  let stamp = rig.stamp()
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-cr", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let mut pack_gets = 0
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if method == "GET" && url.contains("/objects/bundle/") { pack_gets += 1 }
+    base_send(method, url, headers, body)
+  }
+  let traces : Array[base_codec::Json] = []
+  let refreshes : Array[Int64] = []
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    s3.sync(Some(w), rig.root, exports, stop, h1, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, refresh=fn(a) { refreshes.push(a) }, send=Some(send), on_trace=Some(fn(p) { traces.push(p) }))
+    debug_assert(pack_gets == 3 && traces.length() == 1 && ct_str(traces[0], "stillfail.reason") == "stale_export", "cold h1 opened 3 packs then hit stale_export")
+    debug_assert(refreshes == [-1L] && state.verified_packs.packs.length() == 3, "verified_packs retained across local-change refresh")
+
+    pack_gets = 0
+    traces.clear()
+    s3.sync(Some(w), rig.root, exports, stop, h2, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send), on_trace=Some(fn(p) { traces.push(p) }))
+    debug_assert(pack_gets == 0 && state.done == head_said(h2), "compacted h2 reused verified_packs with 0 open_pack GETs")
+
+    lpv_bump_rev(rig, "cr-rev")
+    pack_gets = 0
+    s3.sync(Some(w), rig.root, exports, stop, h3, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    debug_assert(pack_gets == 0 && state.done == head_said(h3), "revision bump h3 reused verified_packs with 0 open_pack GETs")
+    exports.close()
+  })
+  rig.close()
+}
+
+test "LiveVerifiedPacks fail-closed invalidation matrix, partial-cache sweep, and max_packs anti-livelock" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("lpv-matrix")
+  lpv_write_config(rig)
+  let b0 = rig.write_batch(1L, 1L, "mx-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "mx")
+  let stamp = rig.stamp()
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-mx", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let mut pack_gets = 0
+  let mut fail_500 = false
+  let mut fail_offline = false
+  let mut sweep_on_second = false
+  let mut did_sweep = false
+  let mut newer_flag = false
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if fail_offline && method == "PUT" && url.contains("/objects/head/") { return Err("connect ECONNREFUSED") }
+    if fail_500 { return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "boom".to_bytes() }) }
+    if method == "GET" && url.contains("/objects/bundle/") {
+      pack_gets += 1
+      if sweep_on_second && !did_sweep && pack_gets == 1 {
+        did_sweep = true
+        catalog_note_sweep(rig.target, "w1", ORIGIN)
+        newer_flag = true
+      }
+    }
+    base_send(method, url, headers, body)
+  }
+  let warm = fn(exports : host_runtime::BoundedChan[ExportAsk], to : Int64) {
+    state.live = None
+    state.verified_packs.clear()
+    pack_gets = 0
+    let h = test_head(to, [b0], packs.files.copy())
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    debug_assert(state.done == head_said(h) && pack_gets == 3 && state.verified_packs.packs.length() == 3, "warmed 3 packs")
+  }
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    let traces : Array[base_codec::Json] = []
+
+    // (a) live_stale refresh clears verified_packs and emits stale_export trace.
+    warm(exports, 4L)
+    traces.clear()
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(5L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp="999999999:", send=Some(send), on_trace=Some(fn(p) { traces.push(p) }))
+    debug_assert(state.verified_packs.packs.length() == 0 && traces.length() == 1 && ct_str(traces[0], "stillfail.reason") == "stale_export", "live_stale cleared cache with stale_export trace")
+
+    // (b) offline error clears verified_packs with reason == "offline".
+    warm(exports, 6L)
+    fail_offline = true
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(7L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    fail_offline = false
+    debug_assert(state.verified_packs.packs.length() == 0 && state.reason == "offline", "offline cleared verified_packs with reason=offline, got " + state.reason)
+
+    // (c) HTTP 500 hard error clears verified_packs with reason == "error".
+    warm(exports, 8L)
+    fail_500 = true
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), test_head(9L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    fail_500 = false
+    debug_assert(state.verified_packs.packs.length() == 0 && state.reason == "error", "HTTP 500 cleared verified_packs with reason=error, got " + state.reason)
+
+    // (d) cancelled(stop) clears verified_packs.
+    warm(exports, 10L)
+    let stopped = host_runtime::CancelToken::new()
+    host_runtime::cancel(stopped)
+    s3.sync(Some(w), rig.root, exports, stopped, test_head(11L, [b0], packs.files.copy()), rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    debug_assert(state.verified_packs.packs.length() == 0, "cancelled cleared verified_packs")
+
+    // (e) init.cat.replayed clears verified_packs.
+    let rep_vp = LiveVerifiedPacks::new()
+    let rep_client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
+    let rep_level = S3Level::{ ..rig.level, client: rep_client }
+    let rep_cat0 = rig.open()
+    let rep_dummy : Map[String, Bool] = Map::new()
+    rep_dummy.set("b:s:dummy", true)
+    rep_vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+    debug_assert(rep_vp.record("loc-rep", rep_dummy, 100L), "seeded rep_vp")
+    let open_replayed = fn() -> Result[Catalog, String] {
+      let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      Catalog::open(rep_client, "w1", ORIGIN, Some(access))
+    }
+    let _ = rep_cat0
+    debug_assert(live_ok(live_publish(rep_level, rig.root, test_head(12L, [b0], packs.files.copy()), open_replayed, lpv_sources(packs.paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, verified_packs=Some(rep_vp))) == 0, "replayed publish finished")
+    // All 3 packs were re-opened after replayed cleared rep_vp (loc-rep gone).
+    debug_assert(!rep_vp.packs.contains("loc-rep"), "init.cat.replayed cleared prior verified_packs")
+
+    // (f) Concurrent Catalog::sweep mid-loop AND after the last pack with real DB pin (!cat.replayed) clears all packs.
+    let _ = rig.stamp()
+    let pre_cat = rig.open()
+    let (_, pre_held) = rig.held()
+    let p0_loc = live_ok(pre_cat.get("b:s:" + pre_held.meta[packs.hashes[0]].stored_sha256)).unwrap_or("")
+    let p0_entries : Map[String, Bool] = Map::new()
+    for i in 0..<2 { p0_entries.set("b:s:" + pre_held.meta[packs.hashes[i]].stored_sha256, true) }
+    let mut trigger_at = 1
+    let mut seed_loc = p0_loc
+    let mut sw_seen_pre = false
+    let mut sw_not_replayed = false
+    let mut sw_opens = 0
+    let mut saw_cleared = false
+    let sw_vp = LiveVerifiedPacks::new()
+    let sw_send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      if method == "GET" && url.contains("/objects/bundle/") {
+        pack_gets += 1
+        if sweep_on_second && !did_sweep && pack_gets == trigger_at {
+          sw_seen_pre = sw_vp.packs.contains(seed_loc)
+          did_sweep = true
+          catalog_note_sweep(rig.target, "w1", ORIGIN)
+          newer_flag = true
+        }
+      }
+      base_send(method, url, headers, body)
+    }
+    let sw_client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, sw_send)
+    let sw_level = S3Level::{ ..rig.level, client: sw_client }
+    let open_sw = fn() -> Result[Catalog, String] {
+      sw_opens += 1
+      if did_sweep && sw_opens == 2 && sw_vp.packs.length() == 0 && sw_vp.sweep_seq == -1 {
+        saw_cleared = true
+        newer_flag = false
+      }
+      let access = catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target))?
+      let c = Catalog::open(sw_client, "w1", ORIGIN, Some(access))?
+      if sw_opens == 1 { sw_not_replayed = !c.replayed }
+      Ok(c)
+    }
+    for case_i in 0..<2 {
+      trigger_at = if case_i == 0 { 1 } else { 3 }
+      seed_loc = if case_i == 0 { p0_loc } else { "unused-sw-loc" }
+      let seed_entries : Map[String, Bool] = if case_i == 0 { p0_entries.copy() } else { let m : Map[String, Bool] = Map::new(); m.set("b:s:unused", true); m }
+      sw_vp.clear()
+      sw_vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+      debug_assert(sw_vp.record(seed_loc, seed_entries, 1000L), "pre-seeded sweep loc")
+      sw_opens = 0; pack_gets = 0; sweep_on_second = true; did_sweep = false; newer_flag = false; saw_cleared = false; sw_seen_pre = false; sw_not_replayed = false
+      let sw_res = live_publish(sw_level, rig.root, test_head((13 + case_i).to_int64(), [b0], packs.files.copy()), open_sw, lpv_sources(packs.paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, has_newer_head=fn() { newer_flag }, verified_packs=Some(sw_vp), now_mono_ms=fn() { 1000L })
+      sweep_on_second = false
+      debug_assert(sw_not_replayed && sw_seen_pre && did_sweep && saw_cleared && sw_res != Err(LIVE_STEP_YIELDED), "sweep case " + case_i.to_string() + " kept seed_loc without replay then cleared before retry")
+      debug_assert(live_ok(sw_res) == 0 && pack_gets >= 3 + trigger_at && sw_vp.packs.length() == 3 && !sw_vp.packs.contains("unused-sw-loc"), "sweep case " + case_i.to_string() + " re-verified all 3 packs")
+      debug_assert(sw_vp.sweep_seq == catalog_sweep_seq(rig.target, "w1", ORIGIN), "sw_vp synced to new sweep_seq")
+    }
+
+    // (g) max_packs eviction + full-capacity anti-livelock.
+    let cap_vp = LiveVerifiedPacks::new()
+    let e_map : Map[String, Bool] = Map::new()
+    e_map.set("b:s:x", true)
+    debug_assert(cap_vp.record("old-1", e_map, 100L, max_packs=2), "slot 1")
+    debug_assert(cap_vp.record("fresh-2", e_map, 100L + LIVE_VERIFIED_PACKS_TTL_MS - 10L, max_packs=2), "slot 2")
+    debug_assert(!cap_vp.record("over-3", e_map, 100L + LIVE_VERIFIED_PACKS_TTL_MS - 10L, max_packs=2), "full live cache refuses new entry")
+    debug_assert(cap_vp.record("evict-3", e_map, 100L + LIVE_VERIFIED_PACKS_TTL_MS, max_packs=2) && !cap_vp.packs.contains("old-1"), "expired entry evicted before insert")
+
+    let full_vp = LiveVerifiedPacks::new()
+    full_vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+    for i in 0..<LIVE_VERIFIED_PACKS_MAX {
+      full_vp.packs.set("dummy-" + i.to_string(), LiveVerifiedPack::{ entries: e_map, verified_at_mono_ms: 1000L })
+    }
+    let full_client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
+    let full_level = S3Level::{ ..rig.level, client: full_client }
+    let open_full = fn() -> Result[Catalog, String] {
+      let access = catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target))?
+      Catalog::open(full_client, "w1", ORIGIN, Some(access))
+    }
+    pack_gets = 0
+    let full_res = live_publish(
+      full_level, rig.root, test_head(14L, [b0], packs.files.copy()),
+      open_full, lpv_sources(packs.paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {},
+      step_ms=0L, has_newer_head=fn() { true }, verified_packs=Some(full_vp), now_mono_ms=fn() { 1000L },
+    )
+    debug_assert(live_ok(full_res) == 0 && pack_gets == 3 && full_vp.packs.length() == LIVE_VERIFIED_PACKS_MAX, "full cache never livelocks when has_newer_head is true")
+    exports.close()
+  })
+  rig.close()
+}
+
+test "P1-combo: bulk-stale prewrite bypass clears proven and verified_packs and restores 2 revoked deps without re-uploading kept file" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("lpv-p1-combo")
+  let (keep_files, _) = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let pin_ref : Array[Option[station_replica::FencePin]] = [None]
+  let open_plain = fn() -> Result[Catalog, String] {
+    let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: pin_ref[0], check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(plain_client, "w1", ORIGIN, Some(access))
+  }
+  let _ = live_ok(open_plain())
+  let (_, seed_held) = live_ok(live_restore(plain_client, "w1", ORIGIN, GEN))
+  // Drop 1 old chunk from each of 4 distinct B<nibble> leaves (preferring B0..B3) so final pass dirties >=4 leaves.
+  let drop_buckets : Array[String] = []
+  let drop_hashes : Map[String, Bool] = Map::new()
+  let mut keep_h = ""
+  for h in keep_files.keys() {
+    let bp = catalog_route("c:" + seed_held.meta[h].stored_sha256).slice(0, 2)
+    if drop_buckets.length() < 4 && !drop_buckets.contains(bp) {
+      drop_buckets.push(bp)
+      drop_hashes.set(h, true)
+    } else if keep_h == "" {
+      keep_h = h
+    }
+  }
+  debug_assert(drop_buckets.length() == 4 && keep_h != "", "picked 4 distinct drop buckets and kept file")
+  let add_big = rig.parts("combo-new", 3, small=false)
+  let h2_files : Map[String, Int64] = Map::new()
+  for h in keep_files.keys() { if !drop_hashes.contains(h) { h2_files.set(h, keep_files[h]) } }
+  for h in add_big.keys() { h2_files.set(h, add_big[h]) }
+  let h2 = w8b_make_head(2L, h2_files, [S3_BATCH])
+  let vp = LiveVerifiedPacks::new()
+  vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+  let dummy_e : Map[String, Bool] = Map::new()
+  dummy_e.set("b:s:warm", true)
+  debug_assert(vp.record("combo-warm-loc", dummy_e, 1000L), "pre-warmed vp")
+
+  let mut cas_puts = 0
+  let mut injected = false
+  let mut injected_root = ""
+  let mut r1_entered_lock = false
+  let mut in_round2 = false
+  let mut r1_locked_leaf_gets = 0
+  let mut r1_locked_head_gets = 0
+  let mut r1_locked_idx_puts = 0
+  let mut vp_alive_at_inject = false
+  let mut r1_contended_opened = false
+  let mut vp_alive_at_contended_open = false
+  let mut r2_open_checked = false
+  let mut vp_cleared_on_retry = false
+  let revoked : Array[String] = []
+  let reasked : Array[String] = []
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if r1_entered_lock && !in_round2 && catalog_write_locks_held() == 0 { in_round2 = true }
+    if method == "PUT" && key.contains("/objects/cas/") { cas_puts += 1 }
+    if injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") && !in_round2 {
+      r1_entered_lock = true
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != injected_root { r1_locked_leaf_gets += 1 }
+      if method == "GET" && key.contains("/objects/head/") { r1_locked_head_gets += 1 }
+      if method == "PUT" && w8b_is_idx_enc(key) { r1_locked_idx_puts += 1 }
+    }
+    let resp = base_send(method, url, headers, body)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) && cas_puts == 3 && !injected {
+      injected = true
+      vp_alive_at_inject = vp.packs.contains("combo-warm-loc")
+      let (_, held_mid) = live_ok(live_restore(plain_client, "w1", ORIGIN, GEN))
+      let sc = live_ok(open_plain())
+      for h in add_big.keys() {
+        if held_mid.meta.contains(h) {
+          revoked.push(h)
+          live_ok(sc.set("c:" + held_mid.meta[h].stored_sha256, None))
+        }
+      }
+      debug_assert(revoked.length() == 2, "expected 2 claimed new files before 3rd upload")
+      let _ = w8d_mutate_buckets(sc, drop_buckets, "p1-combo", 1700000003000L)
+      injected_root = match live_ok(open_plain()).state { Some(s) => s.root.unwrap_or(""); None => "" }
+    }
+    resp
+  }
+  let level = lpu_level(rig.target, send)
+  let open_hook = fn() -> Result[Catalog, String] {
+    if injected && !r1_contended_opened {
+      r1_contended_opened = true
+      if vp.packs.contains("combo-warm-loc") { vp_alive_at_contended_open = true }
+    } else if injected && r1_contended_opened && !r2_open_checked {
+      r2_open_checked = true
+      if vp.packs.length() == 0 && vp.sweep_seq == -1 { vp_cleared_on_retry = true }
+    }
+    let access = CatalogAccess::{ owner: ORIGIN, formerly: false, pin: pin_ref[0], check: fn() { Ok(()) }, save: fn(p, _) { pin_ref[0] = Some(p); Ok(()) }, replay: empty_catalog_replay }
+    Catalog::open(level.client, "w1", ORIGIN, Some(access))
+  }
+  let sources = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    let out : Map[String, String] = Map::new()
+    for h in hs {
+      if injected && !reasked.contains(h) { reasked.push(h) }
+      if rig.paths.contains(h) { out.set(h, rig.paths[h]) }
+    }
+    Ok(out)
+  }
+  debug_assert(live_ok(live_publish(level, rig.root, h2, open_hook, sources, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, verified_packs=Some(vp), now_mono_ms=fn() { 1000L })) == 0, "combo retry succeeded")
+  debug_assert(injected && in_round2 && vp_alive_at_inject && vp_alive_at_contended_open && vp_cleared_on_retry,
+    "vp state: inj=" + injected.to_string() + " r1lock=" + r1_entered_lock.to_string() + " r2=" + in_round2.to_string() +
+    " alive_inj=" + vp_alive_at_inject.to_string() + " alive_open=" + vp_alive_at_contended_open.to_string() +
+    " cleared=" + vp_cleared_on_retry.to_string() + " leaf=" + r1_locked_leaf_gets.to_string() + " cas=" + cas_puts.to_string())
+  debug_assert(r1_locked_leaf_gets == 0 && r1_locked_head_gets == 0 && r1_locked_idx_puts == 0, "line 606 returned early with 0 locked leaf/head GETs and 0 idx PUTs, leaf=" + r1_locked_leaf_gets.to_string() + " head=" + r1_locked_head_gets.to_string() + " idx=" + r1_locked_idx_puts.to_string())
+  debug_assert(reasked.contains(revoked[0]) && reasked.contains(revoked[1]) && !reasked.contains(keep_h) && (cas_puts == 5 || cas_puts == 6), "restored both revoked deps without re-uploading kept file, cas_puts=" + cas_puts.to_string())
+  lpu_verify_all(plain_client, h2)
+  brd_rm_rf(rig.root)
+}
+
+test "P2-2: LiveVerifiedPacks skips b:r: entries and enforces max_entries without livelock" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("lpv-p2-2")
+  let b0 = rig.write_batch(1L, 1L, "p22-b0", 128)
+  let r_bytes = w8h_bytes("p22-raw-br", 512)
+  let s_bytes = rgp_incompressible_bytes(99173L, 512)
+  let r_h = crypto::sha256_hex(r_bytes)
+  let s_h = crypto::sha256_hex(s_bytes)
+  let cat = rig.open()
+  let _ = live_ok(cat.stage(station_replica::BundleItem::{ hash: r_h, raw_size: r_bytes.length(), session: "", load: fn() { Ok(r_bytes) }, tier: "T1", expiry: "", stored: false }))
+  let _ = live_ok(cat.stage_small(s_h, s_bytes.length(), "", fn() { Ok(s_bytes) }))
+  live_ok(cat.commit([], 1700000000000L))
+  let cat2 = rig.open()
+  let loc = live_ok(cat2.get("b:s:" + s_h)).unwrap_or("")
+  let view = live_ok(LiveView::new(rig.level.client, "w1", ORIGIN, cat2))
+  let snap = LiveSnapshot::{ cat: cat2, view: view, mod_seq: 0, level: rig.level, ws: "w1", origin: ORIGIN, open_catalog: fn() { Ok(rig.open()) } }
+  let vp = LiveVerifiedPacks::new()
+  vp.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+  debug_assert(live_ok(live_verify_pack_cached(snap, loc, [s_h], LiveInvState::new(), Some(vp), vp.sweep_seq, fn() { 100L })) == 1, "cached mixed pack")
+  debug_assert(vp.packs[loc].entries.contains("b:s:" + s_h) && !vp.packs[loc].entries.contains("b:r:" + r_h) && vp.total_entries == 1, "only b:s: stored and counted")
+
+  // max_entries refuses new pack while unexpired, evicts expired pack once TTL passes, and never livelocks when full.
+  let cap = LiveVerifiedPacks::new()
+  let e2 : Map[String, Bool] = Map::new()
+  e2.set("b:s:1", true); e2.set("b:s:2", true)
+  debug_assert(cap.record("p1", e2, 100L, max_entries=3) && cap.total_entries == 2, "entry cap slot 1")
+  debug_assert(!cap.record("p2", e2, 200L, max_entries=3) && cap.total_entries == 2, "entry cap refuses unexpired overflow")
+  debug_assert(cap.record("p2", e2, 100L + LIVE_VERIFIED_PACKS_TTL_MS, max_entries=3) && !cap.packs.contains("p1") && cap.total_entries == 2, "expired pack evicted for entry cap")
+
+  let full = LiveVerifiedPacks::new()
+  full.prepare(catalog_sweep_seq(rig.target, "w1", ORIGIN))
+  let big_e : Map[String, Bool] = Map::new()
+  for i in 0..<LIVE_VERIFIED_PACKS_MAX_ENTRIES { big_e.set("b:s:" + i.to_string(), true) }
+  debug_assert(full.record("full-dummy", big_e, 1000L) && full.total_entries == LIVE_VERIFIED_PACKS_MAX_ENTRIES, "filled max_entries")
+  let files : Map[String, Int64] = Map::new()
+  files.set(s_h, s_bytes.length().to_int64())
+  let p_s = rig.root + "/" + s_h
+  debug_assert(station_sys::write_file_atomic(p_s, s_bytes), "write s")
+  let p22_src = fn(hs : Array[String]) -> Result[Map[String, String], String] {
+    let out : Map[String, String] = Map::new(); if hs.contains(s_h) { out.set(s_h, p_s) }; Ok(out)
+  }
+  debug_assert(live_ok(live_publish(rig.level, rig.root, test_head(1L, [b0], files.copy()), fn() { Ok(rig.open()) }, p22_src, fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed p22 live head")
+  let _ = rig.stamp()
+  let mut p22_not_replayed = false
+  let open_p22 = fn() -> Result[Catalog, String] {
+    let access = catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target))?
+    let c = Catalog::open(rig.level.client, "w1", ORIGIN, Some(access))?
+    p22_not_replayed = !c.replayed
+    Ok(c)
+  }
+  let res = live_publish(rig.level, rig.root, test_head(2L, [b0], files), open_p22, p22_src, fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, has_newer_head=fn() { true }, verified_packs=Some(full), now_mono_ms=fn() { 1000L })
+  debug_assert(p22_not_replayed && live_ok(res) == 0 && full.total_entries == LIVE_VERIFIED_PACKS_MAX_ENTRIES, "max_entries full cache never livelocks")
+  let (_, p22_held) = rig.held()
+  debug_assert(p22_held.meta[s_h].stored_sha256 == s_h, "p22 stored_sha256 matches raw s_h (incompressible)")
+  rig.close()
+}
