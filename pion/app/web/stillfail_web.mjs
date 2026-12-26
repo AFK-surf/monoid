@@ -208,6 +208,55 @@ function isOffline() {
   return typeof navigator !== "undefined" && navigator.onLine === false;
 }
 
+/// Tells sandboxed viz iframes (`sandbox="allow-scripts"`) when the pointer leaves them onto the parent page or window.
+/// Chromium site isolation can omit `pointerleave` inside an opaque-origin OOPIF when the pointer moves straight out.
+export function watchSandboxedFrames(doc = globalThis.document) {
+  if (!doc || typeof doc.addEventListener !== "function") return () => {};
+  const win = doc.defaultView ?? globalThis;
+  const openWindows = new Set();
+  const isSandboxedFrame = (el) => el?.tagName === "IFRAME" && typeof el.hasAttribute === "function" && el.hasAttribute("sandbox");
+  const notifyWindow = (targetWin) => {
+    openWindows.delete(targetWin);
+    try {
+      targetWin?.postMessage({ vizMessage: true, type: "leave" }, "*");
+    } catch {}
+  };
+  const dismissAll = () => {
+    for (const targetWin of [...openWindows]) notifyWindow(targetWin);
+  };
+  const onMessage = (event) => {
+    if (!event?.data?.vizMessage || event.data.type !== "tooltip" || !event.source) return;
+    if (event.data.open) openWindows.add(event.source);
+    else openWindows.delete(event.source);
+  };
+  const onParentPointer = (event) => {
+    if (openWindows.size === 0 || isSandboxedFrame(event.target)) return;
+    dismissAll();
+  };
+  const onOut = (event) => {
+    if (isSandboxedFrame(event.target) && event.target.contentWindow) {
+      notifyWindow(event.target.contentWindow);
+    }
+  };
+  win?.addEventListener?.("message", onMessage);
+  doc.addEventListener("pointermove", onParentPointer, true);
+  doc.addEventListener("pointerover", onParentPointer, true);
+  doc.addEventListener("pointerdown", onParentPointer, true);
+  doc.addEventListener("pointerout", onOut, true);
+  doc.documentElement?.addEventListener("pointerleave", dismissAll);
+  win?.addEventListener?.("blur", dismissAll);
+  return () => {
+    win?.removeEventListener?.("message", onMessage);
+    doc.removeEventListener("pointermove", onParentPointer, true);
+    doc.removeEventListener("pointerover", onParentPointer, true);
+    doc.removeEventListener("pointerdown", onParentPointer, true);
+    doc.removeEventListener("pointerout", onOut, true);
+    doc.documentElement?.removeEventListener("pointerleave", dismissAll);
+    win?.removeEventListener?.("blur", dismissAll);
+    openWindows.clear();
+  };
+}
+
 /// Instantiates `stillfail_web.wasm` (fetched beside this module, or `wasmBytes`) and runs its `main`, the words of the
 /// language it opens in fetched at the same time (`words.mjs`; `wordsLang` and `wordsText` where the caller has them).
 export async function bootStillfail({ wasmUrl, wasmBytes, wordsUrl, wordsLang, wordsText, pdfWorkerUrl, pdfWasmUrl, beforeRun, perfHooks = {}, print = console.log, eprint = console.error, fetchImpl, retryDelays, stallMs } = {}) {
@@ -248,6 +297,7 @@ export async function bootStillfail({ wasmUrl, wasmBytes, wordsUrl, wordsLang, w
   await firstWords;
   rt.bindExports(instance.exports);
   globalThis.__mbBootChannelDone?.("app");
+  const unwatchSandboxed = watchSandboxedFrames();
   if (typeof beforeRun === "function") await beforeRun();
   const run = instance.exports.main ?? instance.exports._start;
   // (through the host bridge's fail-stop, as every call into the instance: a throw out of `main` ends the instance
@@ -255,6 +305,7 @@ export async function bootStillfail({ wasmUrl, wasmBytes, wordsUrl, wordsLang, w
   hostBridge.enter(run, 0, 0n);
   const failed = hostBridge.dead();
   if (failed !== null) {
+    unwatchSandboxed();
     gpuBridge.dispose?.();
     throw failed;
   }
