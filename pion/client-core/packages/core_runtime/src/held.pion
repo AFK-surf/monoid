@@ -527,7 +527,9 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   let (shown, csw) = (shown_now, csw_delta(csw_from, csw_end))
   let faults = csw_delta(faults_from, faults_end)
   let sched_wait_us = sched_wait_delta(sched_wait_from, sched_wait_end)
-  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db), snapshot=snapshot, shown=shown, csw=csw, faults=faults, sched_wait_us=sched_wait_us, nice=nice_end, process=process, seen=seen) {
+  // `cc_maint_wal` skips web, so `wal_dirty_writes` is never cleared there and would climb monotonically.
+  let wal_db = if sess.core.maint_web() { None } else { Some(sess.core.db) }
+  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=wal_db, snapshot=snapshot, shown=shown, csw=csw, faults=faults, sched_wait_us=sched_wait_us, nice=nice_end, process=process, seen=seen) {
     Some(attrs) => {
       let dev = slot_dev(sess)
       let cores : Array[sync::ClientCore] = [dev.core]
