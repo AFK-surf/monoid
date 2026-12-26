@@ -16,13 +16,13 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - What every surface's runs come to (a tool, hook, connect or provider op, a schedule plugin's load or placement) is
   one state a plugin, changed in the order the runs end by `local-state.json`'s own steps (`local_traps.pion`): every
   reckoning reads the disk with it over it (a running connect asks it before every op), the box only marks a workspace
-  due, and its syncing thread writes each plugin's latest state, marked written only once the file is, so no run is
+  due, and its syncing thread writes each plugin's latest state, marked written only once the file is, so none is
   let go for room. It is a module's: another module's runs never touch it, and it goes as that module does.
 - A member's install is a whole registry their device made and signed: the station signs nothing, takes it only
   through `commit_from` (`policy_of` deciding) at `expectedEpoch + 1` or as the same body signed again, and answers
   409 for anything else that is not a refusal (an epoch moved on meanwhile, a copy as good here), never a silent 200.
 - Schedule plugins are taken for each decision on its own thread from one reckoning (whether each may run asked every
-  time), each started in a clean instance whose memory is let go after it; no instance is kept. A compiled module is
+  time), each started in a clean instance whose memory is let go after it. A compiled module is
   kept by the deciding thread alone (`CompiledSchedCache`: not `Send`, never handed to another thread), by its
   module's and manifest's hashes and while `lstat` says its file is unchanged, so a file changed on disk is read and
   checked again. Filter and score failures are fail-open. A bound scheduler follows `onSchedulerFault`. A trap is a module failing as it loads while still the one installed and
@@ -46,7 +46,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - A file read here is never trusted for having been written here: the registry is parsed strictly, a module served
   only while it hashes to its name (`BlobCache`, keyed by what `lstat` says), and handed to be loaded only by
   `load_entry` (`verify_install` on the bytes it just read; `load_plugin` is it from a reckoning of its own). A
-  registry that cannot be read is an error, never taken for empty, so it is never written over. Nothing is written
+  registry that cannot be read is an error, never empty, so never written over. Nothing is written
   larger than it may be read back.
 - Safe mode's approving keys come from the lock in force here (`policy_of`), never from a request or the cloud; a
   workspace said to be locked whose lock this station cannot read approves nothing.
@@ -55,32 +55,31 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   Methods answering with bytes stay off the hub (`station_mesh::HUB_STREAM_ONLY_METHODS`). Nothing of it goes to
   `cloud/`.
 - A failed exchange is tried again with a backoff and said once until it works; never a timer to look for changes. One
-  this station had no slot for is due as slots free (`PlaneInbox::watch_slots`), its backoff not grown, and never waits
-  for one on a syncing thread, which answers the members too.
+  this station had no slot for is due as slots free (`PlaneInbox::watch_slots`), its backoff not grown, never waited
+  for on a syncing thread, which answers members too.
 - A plugin's tool is listed and called from one reckoning (`reckon`: the registry read and its head checked once;
   `Reckoning::usable`, not quarantined, `tool:<name>` granted; a listing reads no module, a call its own through
   `load_entry`), and every policy check of a call is given the effective manifest
-  (`plugin_proto::effective_manifest`) alone, never the manifest the plugin asked with. A call runs off the
+  (`plugin_proto::effective_manifest`) alone. A call runs off the
   sessions actor in an instance of its own, let go of as it ends whatever happened, holding its own plugin's module
   alone, within a whole-call deadline and the station's stop (its token's wake given to every socket; with no wake,
   no call).
 - A plugin's request is made to an address checked after resolving, TLS verified for the name; nothing is exempt for
   loopback or tests (they inject `Net`). Connections are kept by checked addresses and name, never
   name alone. A read lost with its connection is sent once more, a write never; reads in a row go together. The host adds its secret; nothing echoing it reaches the plugin.
-- Every deadline of a call (the whole 60 s, each request's 15 s, a resolving's 3 s) is read from `CallEnv.clock` alone.
+- Every deadline of a call is read from `CallEnv.clock` alone.
 - `echoes_secret` is an exact substring match, blind to a secret split, re-encoded or cased otherwise: hand one to
   nothing that could transform it before a plugin.
 - A call's instance runs its start function on the sandbox's `initial_fuel`, then the ABI check, init, the call and each
-  continuation on a full tank of `min(fuelPerCall, HOST_FUEL_MOST)` each: it may burn
-  `initial_fuel + (3 + steps) × min(fuelPerCall, HOST_FUEL_MOST)`, never `fuelPerCall` alone.
+  continuation on a full tank of `min(fuelPerCall, HOST_FUEL_MOST)` each.
 - A plugin's event hook (`hooks.pion`) is fed from the station's own writes (`host_sessions`
   `plugin_hooks_door.pion`), never `ActorHooks` or a bus of its own. The writer only puts the event in the
-  `HookQueue`, in memory (one waiting a subject and event, bounded, a subject's burst bounded so a hook that starts a
-  turn cannot loop unbounded), and the hooks' own pool takes it: nothing is read, waited for or run on the sessions
+  `HookQueue`, in memory (one waiting a subject and event, bounded, its burst too, or a hook could
+  loop), and the hooks' own pool takes it: nothing is read, waited for or run on the sessions
   actor, and what does not fit, or waits as the station stops, is dropped and counted. The pool takes an event as the
   store kept it (a turn's committed declared state, a chat of no workspace of its own the home's only while the home
-  is the one the station started with: after a change of home it is told to no one). Two threads take events, so no
-  order across events is kept: a plugin orders them by `atMs`. `chat.created` is fed once a made chat's rows are committed
+  is the one the station started with: after a change of home it is told to no one). Two threads take events: a plugin
+  orders them by `atMs`. `chat.created` is fed once a made chat's rows are committed
   (`chat_made`); Comma's silent close of a card by a reply is not, nor what a restart or a failover writes directly.
 - A tool, hook, connect, provider or schedule plugin runs only at an API version this station speaks (`api_gate.pion`, asked of
   the effective manifest before a module is read): one of another is refused for that surface alone, never a trap (a
@@ -118,7 +117,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - A member is told an ask's row and its bytes alone (hashed against the row each time they are served or installed),
   never a permission, tier or grant worked out here: a device in safe mode works those out from the bytes it read.
 - `GET /plugins/module` serves members a pending ask's module, and an installed one only while a plugin naming it is
-  `Reckoning::usable` (judged before any module is read), each piece cut from bytes hashed whole for that answer.
+  `Reckoning::usable` (judged first), each piece cut from bytes hashed whole for that answer.
 - `plugin_install` stays off (`STILLFAIL_PLUGIN_INSTALL_TOOL=1` turns it on) while the apps draw its card only behind
   the experimental `plugins` feature: an agent offered it where nobody turned that on would wait on a card nobody sees.
 - A connect plugin runs on a driver of its own (`connect_driver.pion`): each op in a fresh instance as a tool's call
@@ -136,6 +135,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   bound chats alone, on the chat's driver with the calling session's secrets. It wakes the agent by a key of its
   manifest's sentences: never its words. What it shows (`ChatShow`, in memory) and answers a member's ask with go to
   that member alone. A binding ends with its chat (archived, deleted, handed over), its store after its last op. A socket's reader waits where the inbox is full: nothing it read is dropped.
+- A plugin the station comes with (`bundled.pion`; its files under `station/assets`) is pinned by its manifest's hash in
+  the binary and checked once at start; a chat plugin alone. The pin stands for approval and the experiment switch, and
+  an installed entry of its id never runs. What may run is `Reckoning::entries`, never `registry.entries`.
 - A provider plugin (`providers.pion`) is asked or run only as granted (`provider`). A `credentials` provider is told who
   asks (`plugin`) beside the key and host, or any plugin declaring the same key would be given the secret; its own
   requests' secrets never come from a provider; what it gives is never logged, kept or told an agent, nor are its

@@ -70,7 +70,7 @@ pub fn PluginTools::provider_secret(self : PluginTools, ws : String, policy_now 
     }
     None => return None
   }
-  for entry in rk.registry.entries {
+  for entry in rk.entries() {
     let m = match provider_of(entry, "credentials") {
       Some(m) if entry.id != plugin && rk.usable(entry.id) is Ok(_) => m
       _ => continue
@@ -137,7 +137,7 @@ fn claims_identities(m : proto::Manifest) -> Bool {
 /// The plugins of this reckoning that may claim identities: usable here, the claim granted.
 pub fn Reckoning::claiming(self : Reckoning) -> Array[String] {
   let out : Array[String] = []
-  for e in self.registry.entries {
+  for e in self.entries() {
     match effective_of(e) {
       Some(m) if claims_identities(m) && self.usable(e.id) is Ok(_) => out.push(e.id)
       _ => ()

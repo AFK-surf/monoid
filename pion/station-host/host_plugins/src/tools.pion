@@ -131,11 +131,12 @@ fn effective_of(e : reg::InstalledPlugin) -> Option[proto::Manifest] {
   }
 }
 
-// Every granted tool of registry `r` under its name, the first in the registry's order owning a name (no module read).
-fn named(r : reg::PluginRegistry) -> Array[Named] {
+// Every granted tool of `entries` (`Reckoning::entries`) under its name, the first in their order owning a name (no module
+// read).
+fn named(entries : Array[reg::InstalledPlugin]) -> Array[Named] {
   let out : Array[Named] = []
   let seen : Map[String, Bool] = Map::new()
-  for e in r.entries {
+  for e in entries {
     let m = match effective_of(e) {
       Some(m) => m
       None => continue
@@ -166,7 +167,7 @@ pub fn PluginTools::list(self : PluginTools, ws : String, policy : reg::SafeMode
     Err(_) => return out
   }
   let usable : Map[String, Bool] = Map::new()
-  for n in named(rk.registry) {
+  for n in named(rk.entries()) {
     if taken(n.name) || n.api != "" || (n.m.contributes.chat.is_some() && !self.bound.is_bound(ws, n.entry.id, session)) {
       continue
     }
@@ -226,7 +227,7 @@ fn PluginTools::found(self : PluginTools, ws : String, policy : reg::SafeModePol
     Ok(rk) => rk
     Err(why) => return Err("the workspace's plugins cannot be read here: " + why)
   }
-  for n in named(rk.registry) {
+  for n in named(rk.entries()) {
     if n.name == name {
       if n.api != "" {
         return Err("the plugin " + n.entry.id + " cannot run here: " + n.api)
