@@ -68,6 +68,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::WsRecords(_)) => "wsRecords;" + head.stringify()
     Some(core_bus::TypedView::StationRecords(_)) => "stationRecords;" + head.stringify()
     Some(core_bus::TypedView::Notices(_)) => "notices;" + head.stringify()
+    Some(core_bus::TypedView::Tags(_)) => "tags;" + head.stringify()
     Some(core_bus::TypedView::StationMove(_)) => "stationMove;" + head.stringify()
     Some(core_bus::TypedView::ChatThings(_)) => "chatThings;" + head.stringify()
     Some(core_bus::TypedView::ChatLetters(_)) => "chatLetters;" + head.stringify()
@@ -507,6 +508,35 @@ test "an agent's history is found by its typed view_mark head" {
   match typed_of(head) {
     Some(core_bus::TypedView::History(v)) => if !physical_equal(v, snap) || v.items.items[0].key != "k1" || !(v.items.items[0].body is core_bus::TypedHistoryBody::Text(_)) { panic("another history") }
     _ => panic("its items not found by its value")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "tags are found by their typed view_mark head across peek_topic and off-bus view_wire" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("tags")
+  let raw = "{\"items\":[{\"name\":\"ui\",\"chatCount\":5}],\"total\":1}"
+  guard core_bus::view_read("tags", raw) is Some(core_bus::TypedView::Tags(snap)) else { panic("bad tags view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Tags(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("not taken") }
+  guard client.peek_topic("tags") is Some(peeked) && physical_equal(peeked, s) else { panic("peek_topic tags") }
+  guard peeked.value is Some(head) else { panic("no value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  if tw_rows(peeked.value) != "tags;" + head.stringify() { panic("tw_rows tags") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::Tags(v)) => if !physical_equal(v, snap) || v.total != 1L || v.items.items[0].name != "ui" || v.items.items[0].chat_count != 5L { panic("another tags view") }
+    _ => panic("its tags not found by its value")
+  }
+  let wire = "{\"id\":\{s.id},\"value\":" + raw + ",\"view\":\"tags\",\"conn\":7,\"authGen\":2}"
+  guard view_wire(wire) is Some(codec::Json::Object(m)) && m.get("value") is Some(whead) else { panic("view_wire tags") }
+  guard whead is codec::Json::String(wtag) && wtag.starts_with("view ") else { panic("expected wire view_mark head") }
+  match typed_of(whead) {
+    Some(core_bus::TypedView::Tags(v)) => if v != snap { panic("wire tags differ") }
+    _ => panic("wire tags not found")
   }
   tw_off()
   serve_end()

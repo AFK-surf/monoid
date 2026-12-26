@@ -9,6 +9,7 @@
 // `q` is trimmed and matched as JavaScript's `trim()` and `toLowerCase()` make it (`js_trim`, `js_lower`).
 
 import "base_codec"
+import "core_bus"
 import "sql"
 import "store"
 
@@ -783,7 +784,7 @@ pub fn project_tags(
   q : String = "",
   collate : Option[(Array[String]) -> Option[Array[Int]]] = None,
   owner : Option[(RowsMemo, Int)] = None,
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[core_bus::TypedTagsView] {
   match tag_counts(db, stations, owner~) {
     sql::SqlResult::Ok(counts) => sql::SqlResult::Ok(tags_page(counts, stations, pages, cursor, q, collate=collate))
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -791,7 +792,7 @@ pub fn project_tags(
 }
 
 /// One page of `counts` (`tagsView` past its reads).
-pub fn tags_page(counts : Map[String, Int], stations : Array[String], pages : ProjectPages, cursor : String, q : String, collate : Option[(Array[String]) -> Option[Array[Int]]] = None) -> base_codec::Json {
+pub fn tags_page(counts : Map[String, Int], stations : Array[String], pages : ProjectPages, cursor : String, q : String, collate : Option[(Array[String]) -> Option[Array[Int]]] = None) -> core_bus::TypedTagsView {
   let nq = js_lower(js_trim(q))
   let all = counts.keys()
   let matched : Array[String] = []
@@ -819,12 +820,7 @@ pub fn tags_page(counts : Map[String, Int], stations : Array[String], pages : Pr
       None => None
     }
     match found {
-      None =>
-      return base_codec::json_obj([
-        ("items", base_codec::json_arr([])),
-        ("total", base_codec::json_int(total)),
-        ("staleCursor", base_codec::json_bool(true)),
-      ])
+      None => return core_bus::TypedTagsView::{ items: core_bus::Rows::of([]), total: total.to_int64(), next_cursor: None, stale_cursor: Some(true) }
       Some((id, names, off)) => {
         snap_id = id
         ordered = names
@@ -842,33 +838,21 @@ pub fn tags_page(counts : Map[String, Int], stations : Array[String], pages : Pr
     snap_id = hash_ordered_names(ordered)
   }
   let worst = "s:" + snap_id + ":" + ordered.length().to_string()
-  let mut used = json_bytes(base_codec::json_obj([
-    ("items", base_codec::json_arr([])),
-    ("total", base_codec::json_int(total)),
-    ("nextCursor", base_codec::json_str(worst)),
-  ]))
-  let items : Array[base_codec::Json] = []
+  let mut used = 37 + total.to_string().length() + worst.length()
+  let items : Array[core_bus::TypedTagSummary] = []
   let mut idx = start
   while idx < ordered.length() {
     let name = ordered[idx]
-    let n = match counts.get(name) {
-      Some(c) => c
-      None => {
-        idx += 1
-        continue
-      }
-    }
-    let mut item = base_codec::json_obj([("name", base_codec::json_str(name)), ("chatCount", base_codec::json_int(n))])
-    let mut item_bytes = json_bytes(item) + 1
+    let n = match counts.get(name) { Some(c) => c; None => { idx += 1; continue } }
+    let mut item_name = name
+    let mut item_bytes = json_bytes(base_codec::json_str(name)) + 23 + n.to_string().length()
     if used + item_bytes > PAGE_BYTE_BUDGET {
-      if items.length() > 0 {
-        break
-      }
+      if items.length() > 0 { break }
       let avail = if PAGE_BYTE_BUDGET - used - 64 > MIN_ITEM_TEXT_BYTES { PAGE_BYTE_BUDGET - used - 64 } else { MIN_ITEM_TEXT_BYTES }
-      item = base_codec::json_obj([("name", base_codec::json_str(truncate_json_string(name, avail))), ("chatCount", base_codec::json_int(n))])
-      item_bytes = json_bytes(item) + 1
+      item_name = truncate_json_string(name, avail)
+      item_bytes = json_bytes(base_codec::json_str(item_name)) + 23 + n.to_string().length()
     }
-    items.push(item)
+    items.push(core_bus::TypedTagSummary::{ name: item_name, chat_count: n.to_int64() })
     used += item_bytes
     idx += 1
   }
@@ -876,14 +860,8 @@ pub fn tags_page(counts : Map[String, Int], stations : Array[String], pages : Pr
   if more && cursor.length() == 0 {
     snap_id = pages.save(bucket, ordered)
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("items", base_codec::json_arr(items)),
-    ("total", base_codec::json_int(total)),
-  ]
-  if more {
-    fields.push(("nextCursor", base_codec::json_str("s:" + snap_id + ":" + idx.to_string())))
-  }
-  base_codec::json_obj(fields)
+  let next_cursor = if more { Some("s:" + snap_id + ":" + idx.to_string()) } else { None }
+  core_bus::TypedTagsView::{ items: core_bus::Rows::of(items), total: total.to_int64(), next_cursor, stale_cursor: None }
 }
 
 // ── `project` ──

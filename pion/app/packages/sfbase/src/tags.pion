@@ -85,7 +85,6 @@ pub fn normalize_tags(raw : Array[String]) -> Result[Array[String], String] {
 pub struct TagRow {
   pub tag : String
   pub chat_count : Int
-  pub last_active_at : Double
 }
 
 #derive(Eq)
@@ -95,15 +94,6 @@ pub struct TagsSnapshot {
   pub has_more : Bool
   pub loading : Bool
   pub error : Option[String]
-}
-
-fn tag_row_of(j : codec::Json) -> TagRow {
-  let s = Some(j)
-  TagRow::{
-    tag: settings::text(s, "name"),
-    chat_count: settings::number(s, "chatCount").to_int(),
-    last_active_at: settings::number(s, "latestActiveAt"),
-  }
 }
 
 ///|
@@ -205,19 +195,10 @@ fn TagListChain::plan(self : TagListChain, src : Source) -> ChainAction {
     if !collections::ordered_map_contains_mapkey(self.lease_keys, k) {
       missing.push(cur)
     }
-    let ts = src.topic("tags", self.page_params(cur)).get()
-    { let subject = (ts.value); match subject {
-      Option::Some(_) => { let v = subject; {
-        if settings::flag(v, "staleCursor") {
-          return ChainAction::Reset
-        }
-        let page_nc = settings::opt_text(v, "nextCursor")
-        if i < cs.length() - 1 && page_nc != cs[i + 1] {
-          return ChainAction::SetCursors(collections::array_slice_clamp(cs, 0, i + 1), true)
-        }
-      } }
-      None => ()
-    } }
+    if let Some(v) = tags_view_of(src.topic("tags", self.page_params(cur)).get().value) {
+      if v.stale_cursor == Some(true) { return ChainAction::Reset }
+      if i < cs.length() - 1 && v.next_cursor != cs[i + 1] { return ChainAction::SetCursors(collections::array_slice_clamp(cs, 0, i + 1), true) }
+    }
   }
   if !missing.is_empty() {
     ChainAction::Lease(missing)
@@ -290,34 +271,21 @@ pub fn TagListChain::read(self : TagListChain, src : Source) -> TagsSnapshot {
       Some(e) => if error is Option::None { error = Some(settings::text(Some(e), "message")) }
       None => ()
     }
-    { let subject = (ts.value); match subject {
+    match tags_view_of(ts.value) {
       None => loading = true
-      Option::Some(_) => { let v = subject; {
-        if settings::flag(v, "staleCursor") {
-          stale = true
-          break
-        }
-        if i == 0 {
-          total = settings::number(v, "total").to_int()
-        }
-        for raw in settings::items(v, "items") {
-          let row = tag_row_of(raw)
-          if row.tag != "" && !collections::ordered_map_contains_mapkey(seen, row.tag) {
-            seen.set(row.tag, true)
-            out.push(row)
+      Some(v) => {
+        if v.stale_cursor == Some(true) { stale = true; break }
+        if i == 0 { total = v.total.to_int() }
+        for r in v.items.items {
+          if r.name != "" && !collections::ordered_map_contains_mapkey(seen, r.name) {
+            seen.set(r.name, true)
+            out.push(TagRow::{ tag: r.name, chat_count: r.chat_count.to_int() })
           }
         }
-        let page_nc = settings::opt_text(v, "nextCursor")
-        if i < cs.length() - 1 {
-          if page_nc != cs[i + 1] {
-            next_cursor = page_nc
-            break
-          }
-        } else {
-          next_cursor = page_nc
-        }
-      } }
-    } }
+        next_cursor = v.next_cursor
+        if i < cs.length() - 1 && next_cursor != cs[i + 1] { break }
+      }
+    }
   }
   if stale {
     return TagsSnapshot::{ items: [], total: 0, has_more: false, loading: true, error: Option::None }
@@ -343,13 +311,15 @@ pub fn TagListChain::load_more(self : TagListChain, src : Source) -> Unit {
   let cs = self.cursors.untracked()
   let last_cur = cs[cs.length() - 1]
   let ts = src.topic("tags", self.page_params(last_cur)).untracked()
-  match settings::opt_text(ts.value, "nextCursor") {
-    Some(nc) if nc != "" && !cs.contains(Some(nc)) => {
-      let next = cs.copy()
-      next.push(Some(nc))
-      self.cursors.set(next)
+  if let Some(v) = tags_view_of(ts.value) {
+    match v.next_cursor {
+      Some(nc) if nc != "" && !cs.contains(Some(nc)) => {
+        let next = cs.copy()
+        next.push(Some(nc))
+        self.cursors.set(next)
+      }
+      _ => ()
     }
-    _ => ()
   }
 }
 

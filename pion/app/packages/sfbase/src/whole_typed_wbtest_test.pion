@@ -33,6 +33,55 @@ test "monoid.link's rooms told as a struct are read as their JSON is" {
   if rooms.length() != 1 || rooms[0].waiting.items.length() != 1 || rooms[0].at != 1796000000000L || rooms[0].session != "" { panic("a room") }
 }
 
+test "tags told as a struct are read via topic, read_held_found, view_mark, and last_said SWR" {
+  let text = "{\"items\":[{\"name\":\"ui\",\"chatCount\":5},{\"name\":\"ops\",\"chatCount\":2}],\"total\":2,\"nextCursor\":\"s:1:2\"}"
+  guard wtw_read("tags", text, tags_view_of) is Some(t) else { panic("none") }
+  if t.total != 2L || t.next_cursor != Some("s:1:2") || t.stale_cursor is Some(_) || t.items.items[0].name != "ui" || t.items.items[0].chat_count != 5L { panic("its fields") }
+  let mark = codec::Json::String("view 1")
+  guard core_bus::view_read("tags", text) is Some(view) else { panic("no view") }
+  last_said_set([])
+  dl_marked(mark, view, fn() { last_put(made_source(), "tags", collections::ordered_map_new(), "tags", mark) })
+  if tags_view_of(Some(mark)) != Some(t) { panic("the one last said") }
+  last_said_set([])
+  // TagListChain over topic() and read_held_found() with view_mark() string heads across pages and staleCursor reset
+  let rev = signals::signal(0)
+  let p1 = codec::Json::String("view 10")
+  let p2 = codec::Json::String("view 11")
+  let p1_stale = codec::Json::String("view 12")
+  guard core_bus::view_read("tags", "{\"items\":[{\"name\":\"ui\",\"chatCount\":5}],\"total\":2,\"nextCursor\":\"c2\"}") is Some(v1) else { panic("v1") }
+  guard core_bus::view_read("tags", "{\"items\":[{\"name\":\"ops\",\"chatCount\":2}],\"total\":2}") is Some(v2) else { panic("v2") }
+  guard core_bus::view_read("tags", "{\"items\":[],\"total\":2,\"staleCursor\":true}") is Some(vs) else { panic("vs") }
+  let stale_now = signals::ref_new(false)
+  let src = made_source(topic=fn(name, params) {
+    let _ = rev.get()
+    if name != "tags" { return Option::None }
+    match collections::ordered_map_get_mapkey(params, "cursor") {
+      Some(codec::Json::String("c2")) => Some(if stale_now.v { p1_stale } else { p2 })
+      _ => Some(p1)
+    }
+  })
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, p1) { Some(v1) } else if physical_equal(v, p2) { Some(v2) } else if physical_equal(v, p1_stale) { Some(vs) } else { was(v) }
+  }
+  let chain = TagListChain::new("ws1")
+  let holder = signals::watch(fn() { })
+  let _ = holder.read(fn() { chain.read(src) })
+  let held = read_held_found(src)
+  let p1_params = collections::ordered_map_from_array([("scope", codec::Json::String("ws1"))])
+  if !(held("tags", p1_params) is Some(st) && tags_view_of(st.value) == Some(match v1 { core_bus::TypedView::Tags(x) => x; _ => panic("not tags") })) { panic("held tags") }
+  let s1 = chain.read(src)
+  if s1.total != 2 || !s1.has_more || s1.items.length() != 1 || s1.items[0].tag != "ui" || s1.items[0].chat_count != 5 { panic("page 1") }
+  chain.load_more(src)
+  let s2 = chain.read(src)
+  if s2.has_more || s2.items.length() != 2 || s2.items[1].tag != "ops" || s2.items[1].chat_count != 2 { panic("page 2") }
+  stale_now.v = true
+  rev.set(1)
+  if !(chain.plan(src) is ChainAction::Reset) { panic("stale reset") }
+  holder.stop()
+  chats_typed_lookup.v = was
+}
+
 test "a vault's items and an item's uses told as a struct are read as their JSON is, unlocked and locked" {
   let row = "{\"id\":\"i\",\"listed\":false,\"modes\":[],\"hosts\":[],\"kindText\":\"K\",\"agentText\":\"\",\"lineText\":\"\",\"howText\":\"\",\"lastsText\":\"\",\"shut\":[]}"
   for open in [true, false] {

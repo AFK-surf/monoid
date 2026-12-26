@@ -1,5 +1,6 @@
 // Exercise committed notifications and compare each page with fresh SQL.
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "sqlite_shell"
@@ -21,7 +22,13 @@ test "project summaries share only confirmed unchanged stations across pages" {
     base_codec::json_arr([
       page(views::project_projects(core.db, stations, "ws", pages, owner~)),
       page(views::project_detail(core.db, stations, "ws", "p", owner~)),
-      page(views::project_tags(core.db, stations, pages, owner~)),
+      match views::project_tags(core.db, stations, pages, owner~) {
+        sql::SqlResult::Ok(v) => match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::Tags(v)).1) {
+          base_codec::JsonParseResult::Ok(j) => j
+          base_codec::JsonParseResult::Err(e) => panic(e)
+        }
+        sql::SqlResult::Err(e) => panic(e.message)
+      },
     ])
   }
   let check = fn(why : String, projects : Int, tags : Int) -> Unit {

@@ -369,12 +369,12 @@ const R22_UNTYPED_TOPICS = new Set([
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
   "settings", "shareIn", "slackApp",
   "stationRates", "stationResources", "stationSearch",
-  "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread",
+  "stations", "status", "sttSession", "terminalCard", "terminals", "thread",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
   "workspaces",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 91;
+const R22_UNTYPED_MOST = 90;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 const BRIDGE_DIR = "packages/core_bus/src/";

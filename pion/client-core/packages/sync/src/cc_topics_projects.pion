@@ -2,6 +2,7 @@
 // `views/projects.ts`): a workspace's stations whose chats may be read now, counted from what is kept of them here.
 
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "sql"
 import "store"
@@ -143,9 +144,9 @@ fn ClientCore::evaluate_tags_topic(self : ClientCore, id : Int64, topic : protoc
     match views::tag_station_counts(self.db, stations, owner=Some((self.rows_memo, self.auth.auth_gen_of(topic)))) {
       sql::SqlResult::Ok(each) => {
         let counts = self.tags_shown(ws_scope, each)
-        topic_answer(id, sql::SqlResult::Ok(views::tags_page(counts, stations, self.project_pages, topic_text(topic, "cursor"), topic_text(topic, "q"), collate=Some(self.browse_collate))))
+        Some(protocol::CoreEvent::View(id, core_bus::TypedView::Tags(views::tags_page(counts, stations, self.project_pages, topic_text(topic, "cursor"), topic_text(topic, "q"), collate=Some(self.browse_collate)))))
       }
-      sql::SqlResult::Err(e) => topic_answer(id, sql::SqlResult::Err(e))
+      sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     }
   }
 }
