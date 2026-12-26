@@ -60,7 +60,7 @@ export class WorkerSubMux {
     const localId = msg.id;
     const subs = this.clientSubs.get(client);
     const calls = this.clientCalls.get(client);
-    if (typeof localId !== "number" || !Number.isSafeInteger(localId) || localId < 0 || !subs || !calls) return [];
+    if (typeof localId !== "number" || !subs || !calls) return [];
     if ("unsubscribe" in msg) {
       const coreId = subs.get(localId);
       if (coreId === undefined) return [];
@@ -94,8 +94,7 @@ export class WorkerSubMux {
       }
     }
     const coreId = ++this.nextCoreId;
-    const trackedPicked = composerPickedIds && composerPickedIds.length > 0 ? composerPickedIds.slice() : undefined;
-    this.coreToClient.set(coreId, { client, localId, isSub, ...(trackedPicked ? { composerPickedIds: trackedPicked } : {}) });
+    this.coreToClient.set(coreId, { client, localId, isSub, ...(composerPickedIds ? { composerPickedIds } : {}) });
     let rewritten: Record<string, unknown> = { ...msg, id: coreId };
     if (msg.call === "client.metric") rewritten = this.rewriteChatOpen(client, subs, rewritten);
     if (isSub && "from" in msg) {

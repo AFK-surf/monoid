@@ -55,7 +55,7 @@ test("WorkerSubMux drops cancels for unknown, completed, subscription, disconnec
   assert.equal(mux.routed, 0);
 
   // Subscription IDs are not calls; cancel must neither touch the subscription nor leak a route.
-  const subId = mux.inbound(1, { id: 2, subscribe: { name: "chat", chat: "c1" } })[0]!.id as number;
+  const subId = mux.inbound(1, { id: 2, subscribe: { topic: "chat", station: "ws/st-1", thread: 1 } })[0]!.id as number;
   assert.deepEqual(mux.inbound(1, { id: 2, cancel: true }), []);
   assert.equal(mux.routed, 1);
   assert.deepEqual(mux.outbound({ id: subId, value: { ok: 1 } }), { client: 1, msg: { id: 2, value: { ok: 1 } } });
@@ -100,14 +100,11 @@ test("WorkerSubMux preserves a reused local call ID when an earlier cancelled ca
   assert.equal(mux.routed, 0);
 });
 
-test("WorkerSubMux releases composer.add picked IDs when a cancelled call errors and ignores empty lists", () => {
+test("WorkerSubMux releases composer.add picked IDs when a cancelled call errors", () => {
   const mux = new WorkerSubMux();
   mux.connect(1);
 
-  const picked = [41, 42];
-  const callId = mux.inbound(1, { id: 5, call: "composer.add" }, picked)[0]!.id as number;
-  // Mutating the caller's array after inbound must not drop tracked IDs.
-  picked.length = 0;
+  const callId = mux.inbound(1, { id: 5, call: "composer.add" }, [41, 42])[0]!.id as number;
 
   assert.deepEqual(mux.inbound(1, { id: 5, cancel: true }), [{ id: callId, cancel: true }]);
   assert.deepEqual(mux.outbound({ id: callId, error: { code: "cancelled" } }), {
@@ -116,20 +113,19 @@ test("WorkerSubMux releases composer.add picked IDs when a cancelled call errors
     release: [41, 42],
   });
   assert.equal(mux.routed, 0);
-
-  // An empty picked-file array must not emit a spurious empty `release: []`.
-  const emptyId = mux.inbound(1, { id: 6, call: "composer.add" }, [])[0]!.id as number;
-  const out = mux.outbound({ id: emptyId, error: "refused" });
-  assert.deepEqual(out, { client: 1, msg: { id: 6, error: "refused" } });
-  assert.equal("release" in out!, false);
 });
 
 test("WorkerSubMux strips outbound `from` for call IDs and for keeping subscriptions whose local ID was reused", () => {
   const mux = new WorkerSubMux();
   mux.connect(1);
 
-  const base = mux.inbound(1, { id: 10, subscribe: { name: "chat", chat: "c1" } })[0]!.id as number;
-  const derived = mux.inbound(1, { id: 11, subscribe: { name: "chat", chat: "c2" }, from: 10 })[0]!.id as number;
+  const base = mux.inbound(1, { id: 10, subscribe: { topic: "chats", workspace: "ws-1" }, keyed: true })[0]!.id as number;
+  const derived = mux.inbound(1, {
+    id: 11,
+    subscribe: { topic: "chats", workspace: "ws-1", unread: true },
+    keyed: true,
+    from: 10,
+  })[0]!.id as number;
   const callId = mux.inbound(1, { id: 12, call: "chat.send" })[0]!.id as number;
 
   // Outbound `from` referencing a call (not a subscription) must be stripped.
@@ -146,7 +142,7 @@ test("WorkerSubMux strips outbound `from` for call IDs and for keeping subscript
   });
 
   // Once the tab opens a new subscription under local ID 10, `from: base` refers to the old topic and must be stripped.
-  const replaced = mux.inbound(1, { id: 10, subscribe: { name: "chat", chat: "c3" } })[0]!.id as number;
+  const replaced = mux.inbound(1, { id: 10, subscribe: { topic: "chats", workspace: "ws-2" }, keyed: true })[0]!.id as number;
   assert.notEqual(replaced, base);
   assert.deepEqual(mux.outbound({ id: derived, delta: [], from: base }), {
     client: 1,
@@ -157,17 +153,4 @@ test("WorkerSubMux strips outbound `from` for call IDs and for keeping subscript
     client: 1,
     msg: { id: 11, delta: [], from: 10 },
   });
-});
-
-test("WorkerSubMux rejects non-safe-integer or negative local IDs on inbound", () => {
-  const mux = new WorkerSubMux();
-  mux.connect(1);
-
-  for (const badId of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
-    assert.deepEqual(mux.inbound(1, { id: badId, call: "chat.send" }), []);
-    assert.deepEqual(mux.inbound(1, { id: badId, subscribe: { name: "chat" } }), []);
-    assert.deepEqual(mux.inbound(1, { id: badId, cancel: true }), []);
-    assert.deepEqual(mux.inbound(1, { id: badId, unsubscribe: true }), []);
-  }
-  assert.equal(mux.routed, 0);
 });
