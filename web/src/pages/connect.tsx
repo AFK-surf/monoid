@@ -8,7 +8,7 @@
 // In provisioning mode the console gets a reusable key. Only a workspace key can carry a lock head.
 // Organization keys can also enroll stations into inventory or a compute pool without a workspace.
 import { render } from "preact";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { addWords, I18nRoot, t, type Words } from "@stillfail/ui/i18n.ts";
 import zhPages from "../../../client/i18n/catalog/zh/web-pages.json" with { type: "json" };
 import zhTwPages from "../../../client/i18n/catalog/zh-TW/web-pages.json" with { type: "json" };
@@ -38,16 +38,79 @@ type OrgTarget = {
 type OrgChoice = { kind: "org"; id: string; account: string; email: string; target: OrgTarget };
 type Choice = Workspace | OrgChoice;
 
+function readNonBlank(obj: object, key: "message" | "code"): string | null {
+  try {
+    const value = (obj as Record<string, unknown>)[key];
+    if (typeof value !== "string") return null;
+    const trimmed = value.trim();
+    return trimmed ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+function errorText(err: unknown): string {
+  if (typeof err === "string") return err.trim();
+  if (typeof err === "object" && err !== null) {
+    const msg = readNonBlank(err, "message");
+    if (msg !== null) return msg;
+    const code = readNonBlank(err, "code");
+    if (code !== null) return code;
+    try {
+      if (err instanceof Error) return "";
+    } catch {
+      return "";
+    }
+  }
+  if (err == null) return "";
+  try {
+    return String(err);
+  } catch {
+    return "";
+  }
+}
+
+function parseReturnHost(back: string): string {
+  const trimmed = back.trim();
+  if (!trimmed) return "";
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "";
+    return url.host;
+  } catch {
+    return "";
+  }
+}
+
+function isOrgTarget(value: unknown): value is OrgTarget {
+  if (typeof value !== "object" || value === null) return false;
+  const target = value as Record<string, unknown>;
+  return (
+    typeof target.org === "string"
+    && target.org.trim() !== ""
+    && typeof target.org_name === "string"
+    && (target.mode === "agent" || target.mode === "compute")
+  );
+}
+
 function isUnsupportedOrgTargets(err: unknown): boolean {
-  const code = (err as { code?: unknown })?.code;
-  return code === "not_found" || code === "http_404" || code === "unsupported";
+  try {
+    const code = (err as { code?: unknown })?.code;
+    return code === "not_found" || code === "http_404" || code === "unsupported";
+  } catch {
+    return false;
+  }
 }
 
 async function orgChoices({ sub, email }: { sub: string; email: string }): Promise<OrgChoice[]> {
   try {
-    const res = await core().call("org.provisionTargets", { account: sub }) as OrgTarget[] | { targets?: OrgTarget[] };
-    const targets = Array.isArray(res) ? res : Array.isArray(res?.targets) ? res.targets : [];
-    return targets.map((target) => ({
+    const res = await core().call("org.provisionTargets", { account: sub }) as unknown;
+    const rawTargets = Array.isArray(res)
+      ? res
+      : typeof res === "object" && res !== null && Array.isArray((res as { targets?: unknown }).targets)
+        ? (res as { targets: unknown[] }).targets
+        : [];
+    return rawTargets.filter(isOrgTarget).map((target) => ({
       kind: "org", account: sub, email, target,
       id: JSON.stringify([sub, target.org, target.mode, target.workspace, target.pool]),
     }));
@@ -88,16 +151,33 @@ const MANAGERS = ["owner", "admin"];
 function managedOf(value: unknown): Listed {
   if (!Array.isArray(value)) return null;
   const managed: Workspace[] = [];
-  for (const entry of value as Record<string, unknown>[]) {
+  for (const rawEntry of value) {
+    if (typeof rawEntry !== "object" || rawEntry === null) continue;
+    const entry = rawEntry as Record<string, unknown>;
     if (entry.loaded !== true && entry.error === undefined) return null;
-    const of = (entry.account ?? {}) as { sub?: unknown; email?: unknown };
-    if (typeof of.sub !== "string") continue;
+    const of = (typeof entry.account === "object" && entry.account !== null ? entry.account : {}) as { sub?: unknown; email?: unknown };
+    if (typeof of.sub !== "string" || of.sub.trim() === "") continue;
     const email = typeof of.email === "string" ? of.email : "";
-    for (const w of Array.isArray(entry.workspaces) ? (entry.workspaces as Record<string, unknown>[]) : []) {
-      if (typeof w.id !== "string" || !MANAGERS.includes(String(w.role)) || managed.some((m) => m.id === w.id)) continue;
+    for (const rawWorkspace of Array.isArray(entry.workspaces) ? entry.workspaces : []) {
+      if (typeof rawWorkspace !== "object" || rawWorkspace === null) continue;
+      const w = rawWorkspace as Record<string, unknown>;
+      if (typeof w.id !== "string" || w.id.trim() === "" || !MANAGERS.includes(String(w.role)) || managed.some((m) => m.id === w.id)) continue;
+      const rawOrg = w.org;
+      const org: Workspace["org"] = (
+        typeof rawOrg === "object"
+        && rawOrg !== null
+        && typeof (rawOrg as { id?: unknown }).id === "string"
+        && (rawOrg as { id: string }).id.trim() !== ""
+      )
+        ? {
+            id: (rawOrg as { id: string }).id,
+            name: typeof (rawOrg as { name?: unknown }).name === "string" ? (rawOrg as { name: string }).name : "",
+            ...((rawOrg as { allow_byod_station?: unknown }).allow_byod_station === false ? { allow_byod_station: false } : {}),
+          }
+        : null;
       managed.push({
         kind: "workspace", id: w.id, name: typeof w.name === "string" && w.name !== "" ? w.name : w.id,
-        email, account: of.sub, org: (w.org ?? null) as Workspace["org"],
+        email, account: of.sub, org,
       });
     }
   }
@@ -106,6 +186,8 @@ function managedOf(value: unknown): Listed {
 
 /** Sends `fields` to the console as a form, leaving this page. */
 function postBack(to: string, fields: Record<string, string>): void {
+  const host = document.body ?? document.documentElement;
+  if (!host) return;
   const form = document.createElement("form");
   form.method = "post";
   form.action = to;
@@ -116,7 +198,7 @@ function postBack(to: string, fields: Record<string, string>): void {
     input.value = value;
     form.append(input);
   }
-  document.body.append(form);
+  host.append(form);
   form.submit();
 }
 
@@ -128,13 +210,9 @@ function Connect() {
   const provision = query.get("mode") === "provision";
   /** The catalog's key for this mode's words: the provisioning key's where it has its own. */
   const k = (key: string) => `web-pages.cloud.connect.${provision ? `provision.${key}` : key}`;
-  const consoleHost = useMemo(() => {
-    try {
-      return new URL(back).host;
-    } catch {
-      return "";
-    }
-  }, [back]);
+  const consoleHost = useMemo(() => parseReturnHost(back), [back]);
+  const refused = query.has("refused") || !consoleHost || !state.trim();
+  const mounted = useRef(true);
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [listed, setListed] = useState<Listed>(null);
   const [orgs, setOrgs] = useState<OrgChoice[] | null>(null);
@@ -146,30 +224,49 @@ function Connect() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (query.has("refused") || !back || !state) return;
-    void takeSignedIn().then(async () => {
-      const signed = await accounts();
-      setSignedIn(signed.length > 0);
-      if (provision && signed.length) {
-        setMultiAccount(signed.length > 1);
-        try {
-          setOrgs((await Promise.all(signed.map(orgChoices))).flat());
-        } catch (err) {
-          setLoadError(err instanceof Error ? err.message : String(err));
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (refused) return;
+    let active = true;
+    void (async () => {
+      try {
+        await takeSignedIn();
+        if (!active) return;
+        const rawAccounts = await accounts();
+        if (!active) return;
+        const signed = Array.isArray(rawAccounts)
+          ? rawAccounts.filter((item) => typeof item?.sub === "string" && item.sub.trim() !== "")
+          : [];
+        setSignedIn(signed.length > 0);
+        if (provision && signed.length) {
+          setMultiAccount(signed.length > 1);
+          const loadedOrgs = (await Promise.all(signed.map(orgChoices))).flat();
+          if (active) setOrgs(loadedOrgs);
         }
+      } catch (err) {
+        if (active) setLoadError(errorText(err));
       }
-    });
+    })();
+    return () => { active = false; };
   }, []);
   useEffect(() => {
     if (!signedIn) return;
-    return core().subscribe({ topic: "workspaces" }, (value) => {
-      const now = managedOf(value);
-      setListed(now);
-      if (!provision && now?.managed.length === 1) setSelection((w) => w || now.managed[0]!.id);
-    }, () => setListed({ managed: [] }), () => {
-      setListed(null);
-      setSelection("");
-    });
+    try {
+      return core().subscribe({ topic: "workspaces" }, (value) => {
+        const now = managedOf(value);
+        setListed(now);
+        if (!provision && now?.managed.length === 1) setSelection((w) => w || now.managed[0]!.id);
+      }, () => setListed({ managed: [] }), () => {
+        setListed(null);
+        setSelection("");
+      });
+    } catch (err) {
+      setLoadError(errorText(err));
+      return;
+    }
   }, [signedIn]);
 
   const page = (title: string, lead: string, action?: [string, string]) => (
@@ -177,10 +274,10 @@ function Connect() {
   );
   const home: [string, string] = [t("web-pages.cloud.backTo", { name: NAME }), "/"];
 
-  if (query.has("refused") || !back || !state) return page(t("web-pages.cloud.connect.refused"), t("web-pages.cloud.connect.refusedBody", { name: NAME }), home);
+  if (refused) return page(t("web-pages.cloud.connect.refused"), t("web-pages.cloud.connect.refusedBody", { name: NAME }), home);
   if (signedIn === false) return page(t("web-pages.cloud.slackInstalled.signIn", { name: NAME }), t("web-pages.cloud.connect.signInBody", { name: NAME }), [t("web-pages.cloud.slackInstalled.signIn", { name: NAME }), signInHere()]);
   if (busy === "handing") return page(t("web-pages.cloud.connect.handing", { host: consoleHost }), "");
-  if (provision && loadError !== null) return page(t(k("title")), t(k("loadFailed"), { error: loadError }), home);
+  if (loadError !== null) return page(t(k("title")), t(provision ? "web-pages.cloud.connect.provision.loadFailed" : "web-pages.cloud.connect.failed", { error: loadError }), home);
   if (signedIn === null || listed === null || (provision && !orgs)) return page(t("web-pages.cloud.connect.reading"), "");
   const choices = orgs ? provisionChoices(orgs, listed.managed) : listed.managed;
   if (provision && !choices.length) return page(t(k("empty")), t(k("emptyBody"), { name: NAME }), home);
@@ -202,6 +299,7 @@ function Connect() {
           account: chosen.account, org, name: name.trim(), mode,
           ...(workspace ? { workspace } : {}), ...(pool ? { pool } : {}),
         }) as { key?: unknown };
+        if (!mounted.current) return;
         if (typeof made?.key !== "string") throw new Error(t(k("noKey")));
         setBusy("handing");
         postBack(back, { state, provision_key: made.key, ...(workspace ? { workspace, workspace_name: workspace_name ?? workspace } : {}) });
@@ -210,18 +308,21 @@ function Connect() {
       const workspace = chosen.id;
       if (provision) {
         const made = (await core().call("workspace.createProvisionKey", { workspace, name: name.trim(), account: chosen.account })) as { key?: unknown; lock?: unknown };
+        if (!mounted.current) return;
         if (typeof made?.key !== "string") throw new Error(t("web-pages.cloud.connect.provision.noKey"));
         setBusy("handing");
         postBack(back, { state, provision_key: made.key, workspace: chosen.id, workspace_name: chosen.name, ...(typeof made.lock === "string" ? { lock: made.lock } : {}) });
         return;
       }
       const made = (await core().call("workspace.enroll", { workspace, name: name.trim(), account: chosen.account })) as { command?: unknown };
+      if (!mounted.current) return;
       if (typeof made?.command !== "string") throw new Error(t("web-pages.cloud.connect.noCommand"));
       setBusy("handing");
       postBack(back, { state, command: made.command });
     } catch (err) {
+      if (!mounted.current) return;
       setBusy(null);
-      setError((err as Error).message);
+      setError(errorText(err));
     }
   };
   return (
@@ -235,12 +336,12 @@ function Connect() {
           <TextInput id="connect-name" value={name} maxLength={64} disabled={busy !== null} onInput={(e) => setName(e.currentTarget.value)} />
         </Field>
         <p className={own.note}>{t(k(provision ? "targetNote" : "note"), { host: consoleHost })}</p>
-        {error && <ErrorLine>{t(k("failed"), { error })}</ErrorLine>}
+        {error !== null && <ErrorLine>{t(k("failed"), { error })}</ErrorLine>}
         <StandActions>
           <Button disabled={busy !== null} onClick={() => { setBusy("handing"); postBack(back, { state, error: "access_denied" }); }}>
             {t("web-pages.cloud.connect.cancel")}
           </Button>
-          <Button type="submit" variant="primary" busy={busy === "adding"} disabled={!(provision ? chosen : selected) || !name.trim() || busy !== null}>
+          <Button type="submit" variant="primary" busy={busy === "adding"} disabled={!chosen || !name.trim() || busy !== null}>
             {busy === "adding" ? t(k("adding")) : t(k("add"))}
           </Button>
         </StandActions>
