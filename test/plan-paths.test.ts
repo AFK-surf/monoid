@@ -150,6 +150,7 @@ planTest("the station host's Windows tests alone run them on Windows, releasing 
     "station/test/ui-live.test.ts",
     "station/test/support/mesh/endpoint.ts",
     "scripts/windows-checks.ts",
+    "cloud/test/install-windows-waiting.test.ts",
     "pion/station-host/tests/windows_lifecycle.mjs",
     "pion/station-host/tests/windows_station.mjs",
     "pion/station-host/tests/windows_terminal.mjs",

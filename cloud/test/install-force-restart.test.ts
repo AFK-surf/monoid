@@ -205,10 +205,10 @@ test("Windows installer reads and clears STILLFAIL_FORCE_RESTART, forwards on ha
       script,
       /if \(\$forceRestart -and \(Select-String -LiteralPath \(Join-Path \$keep 'install\.ps1'\) -Pattern 'STILLFAIL_FORCE_RESTART' -SimpleMatch -Quiet\)\) \{ \$env:STILLFAIL_FORCE_RESTART = '1' \}/,
     );
-    assert.match(script, /if \(-not \$joining -and -not \$forceRestart -and \$station -and \(StartedReady \$said\)/);
+    assert.match(script, /if \(-not \$anew -and -not \$forceRestart -and \$station -and \(StartedReady \$said\)/);
     assert.match(
       script,
-      /if \(-not \$joining -and -not \$forceRestart -and \$station -and \$sameTask -and \$said\.handoff -eq 1 -and \$said\.renew -eq 1\)/,
+      /if \(-not \$anew -and -not \$forceRestart -and \$station -and \$sameTask -and \$said\.handoff -eq 1 -and \$said\.renew -eq 1\)/,
     );
     assert.match(script, /function WriteServiceTemplateRev/);
     assert.match(script, /\$rev = '3'\n/);

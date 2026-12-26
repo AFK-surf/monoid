@@ -38,7 +38,7 @@ test("joining from a shell whose PATH lacks ~/.local/bin says how to run the com
 test("without a token the installer only updates a station already in a workspace", () => {
   const script = installScript("https://ember.test");
   assert.match(script, /if \[ -z "\$token" \] && \[ -z "\$token_file" \] && \{ \[ -n "\$pairing" \] \|\| \[ ! -f "\$cur\/mesh\/cloud.json" \]; \} && ! ask_code; then/);
-  assert.match(script, /\{ \[ -z "\$token" \] && \[ -z "\$token_file" \]; \} \|\| joining=yes/);
+  assert.match(script, /^if \[ -n "\$token" \] \|\| \[ -n "\$token_file" \]; then\n  joined_at=/m);
 });
 
 test("Linux with glibc older than 2.28 stops before downloading and points to the docs; musl and glibc 2.28 pass", () => {
@@ -181,8 +181,9 @@ test("a running station joins one more workspace before it is stopped for its up
     const over = m.run(["k7m-4x2"]);
     rmSync(chmod);
     assert.equal(over.status, 3, over.out);
-    assert.equal(readFileSync(join(m.home, "ran"), "utf8"), `${data}/app.new/bin/stillfail\n`);
-    assert.ok(!existsSync(join(data, "app.new")), "not left behind");
+    const ran = readFileSync(join(m.home, "ran"), "utf8");
+    assert.ok(ran.startsWith(`${data}/joining.`) && ran.endsWith("/bin/stillfail\n"), ran);
+    assert.deepEqual(readdirSync(data).filter((n) => n.startsWith("joining.")), [], "not left behind");
     assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "old\n");
     assert.doesNotThrow(() => process.kill(pid, 0), "runs on");
 
@@ -202,7 +203,7 @@ test("a running station joins one more workspace before it is stopped for its up
   }
 });
 
-test("a station taken out of its workspace is stopped before it enrolls anew", () => {
+test("a station taken out of its workspace enrolls anew as it runs, and is then stopped and started, never left as up to date", () => {
   const m = machine();
   const data = join(m.home, ".stillfail");
   let pid = 0;
@@ -219,7 +220,33 @@ test("a station taken out of its workspace is stopped before it enrolls anew", (
     const done = m.run(["A".repeat(43)]);
     assert.equal(done.status, 0, done.out);
     const lines = done.said.split("\n");
-    assert.ok(lines.findIndex((l) => /launchctl bootout/.test(l)) < lines.findIndex((l) => /station enroll/.test(l)), done.said);
+    const at = (what: RegExp) => lines.findIndex((l) => what.test(l));
+    assert.ok(at(/station enroll/) >= 0 && at(/station enroll/) < at(/launchctl bootout/) && at(/launchctl bootout/) < at(/launchctl bootstrap/), done.said);
+  } finally {
+    if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    m.done();
+  }
+});
+
+test("in a container a station taken out of its workspace is stopped once the machine enrolled anew, so its entrypoint starts the new release", () => {
+  const m = machine("linux", false);
+  const data = join(m.home, ".stillfail");
+  const container = { STILLFAIL_CONTAINER: "1" };
+  let pid = 0;
+  try {
+    assert.equal(m.run(["A".repeat(43)], container).status, 0);
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin":"https://app.still.fail","workspace":"w1","removed_at":1700000000}');
+    writeFileSync(join(data, "app", "VERSION"), "old\n");
+    assert.ok(!existsSync(join(data, "stillfail.pid")), "nothing but run/station.json says which it is");
+    pid = running(m, data, true);
+    writeFileSync(join(m.home, "said"), "");
+    const done = m.run(["A".repeat(43)], container);
+    assert.equal(done.status, 0, done.out);
+    assert.match(done.said, /station enroll/);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "new\n");
+    assert.throws(() => process.kill(pid, 0), /ESRCH/, "the one that ran before is stopped");
+    pid = 0;
   } finally {
     if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
     m.done();
@@ -234,12 +261,12 @@ test("the installer passes only the enrollment file path to the station CLI", ()
 
 test("an update hands over to the new release only when the running station says it can and its service is unchanged", () => {
   const script = installScript("https://ember.test");
-  assert.match(script, /if \[ -n "\$pid" \] && \[ -n "\$\(said handoff\)" \] && \[ -n "\$\(said renew\)" \] && same_service && \[ -z "\$force_restart" \]; then/);
+  assert.match(script, /if \[ -n "\$pid" \] && \[ -z "\$anew" \] && \[ -n "\$\(said handoff\)" \] && \[ -n "\$\(said renew\)" \] && same_service && \[ -z "\$force_restart" \]; then/);
   // The caller's PATH is not a change: an update from another shell (an agent's, the station's own) still hands over.
   assert.match(script, /without_path\(\) \{ sed -e 's#<key>PATH<\/key><string>\[\^<\]\*<\/string>##' -e '\/\^Environment=PATH=\/d'/);
   assert.match(script, /kill -USR2 "\$pid"/);
   // Otherwise drained first (when it can be), then restarted as before.
-  assert.match(script, /if \[ -z "\$handed" \] && \[ -n "\$pid" \] && \[ -n "\$\(said drain\)" \]/);
+  assert.match(script, /if \[ -z "\$handed" \] && \[ -n "\$pid" \] && \[ -z "\$anew" \] && \[ -n "\$\(said drain\)" \]/);
   assert.match(script, /kill -USR1 "\$pid"/);
   assert.match(script, /KillMode=process/);
   assert.match(script, /OOMPolicy=continue/);
@@ -250,7 +277,7 @@ test("an update started inside the station restarts it in the background, and on
   // The drain waits for the caller's own turn: waiting on it there would wait on itself.
   assert.match(script, /if \[ -z "\$handed" \] && \[ -n "\$pid" \] && inside_station; then/);
   assert.match(script, /set -m\n(  #.*\n)*  \( trap '' HUP[\s\S]*?my_lock_pid=\$\(cat "\$lock_dir\/pid"[\s\S]*?restart_and_finish\n  \) > "\$cur\/run\/update\.log" 2>&1 < \/dev\/null &\n  bg_pid=\$!/);
-  assert.match(script, /cmp -s "\$tmp\/stillfail\/VERSION" "\$app\/VERSION" && same_service && \[ -z "\$force_restart" \]; then/);
+  assert.match(script, /cmp -s "\$tmp\/stillfail\/VERSION" "\$app\/VERSION" && same_service; \}; \} && \[ -z "\$force_restart" \]; then/);
 });
 
 test("the releases bucket serves the station's releases and the apps' builds, and nothing else", () => {
@@ -358,7 +385,7 @@ test("the releases bucket serves the station's releases and the apps' builds, an
 
 test("install.sh does not short-circuit upToDate when OVERRIDE exists, and cleans app.before-replace on official update", () => {
   const script = installScript("https://ember.test");
-  assert.match(script, /\[ ! -f "\$app\/OVERRIDE" \] && \[ -f "\$app\/VERSION" \] && cmp -s "\$tmp\/stillfail\/VERSION" "\$app\/VERSION"/);
+  assert.match(script, /\[ ! -f "\$app\/OVERRIDE" \] && \[ -f "\$app\/VERSION" \] && \{ \[ -n "\$other_in" \] \|\| \{ cmp -s "\$tmp\/stillfail\/VERSION" "\$app\/VERSION"/);
   assert.match(script, /rm -rf "\$app\.old" "\$data\/app\.before-replace"/);
 });
 

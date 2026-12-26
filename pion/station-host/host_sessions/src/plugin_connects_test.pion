@@ -158,7 +158,7 @@ test "connect plugin: end to end on the real module: a message out there is a ch
   pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   let sent : Array[String] = []
   let now = 1700000000000L
-  let env = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "")) }, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("") }, dial: fn(_a, _b, _c, _d, _e) { Err("") } }, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } }
+  let env = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "")) }, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("") }, send: fn(_a, _ms) { Err("") } }, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } }
   let taken : Array[Bool] = []
   let d = host_plugins::ConnectDriver::new(host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()), "ws_a", m.id, m, crypto::sha256_hex(wasm), wasm, pcx_wire(sent), env, fn(msg) {
     taken.push(handle_connect_inbound_in_db(db, data, Some("ws_a"), now, plugin_inbound_event(msg)) == Ok(true))

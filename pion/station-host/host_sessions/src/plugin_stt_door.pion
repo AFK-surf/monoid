@@ -192,7 +192,7 @@ fn run_stt_session(w : World, tools : host_plugins::PluginTools, slot : host_plu
     // (the station's stop reaches the driver through the hub: `SttHub::close` wakes every session to end)
     let net = match host_plugins::system_net(wake) {
       Ok(n) => n
-      Err(e) => host_plugins::Net::{ resolve: fn(_h, _ms) { Err(e) }, dial: fn(_i, _p, _n, _c, _ms) { Err(e) } }
+      Err(e) => host_plugins::Net::{ resolve: fn(_h, _ms) { Err(e) }, send: fn(_a, _ms) { Err(e) } }
     }
     let secret = fn(key : String, host : String) { tools.connect_secret(w, a.ws, a.plugin, key, host, fn(item, h) { connect_vault(w, vault, a.ws, item, h) }, net, hard, fn(words) { io_eprintln(w, "plugins: " + words) }) }
     let inbox = slot.inbox

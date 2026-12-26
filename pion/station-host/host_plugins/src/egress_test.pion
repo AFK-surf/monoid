@@ -116,41 +116,34 @@ test "egress: the request and whole call deadlines are read from the call's cloc
   // (what each step was given: DNS within 3 s, the request within 15 s, both within what is left of the call)
   let given : Array[String] = []
   let c = Clock::{ now: 1000000L }
-  let timed = fn(write_ms : Int64) -> Net {
+  let timed = fn(send_ms : Int64) -> Net {
     Net::{
       resolve: fn(_h, ms) {
         given.push("dns " + ms.to_string())
         Ok(["93.184.216.34"])
       },
-      dial: fn(_ip, _port, _sni, _ca, ms) {
-        given.push("dial " + ms.to_string())
-        let mut answer = Bytes::new(0)
-        Ok(Conn::{
-          write: fn(_b, ms) {
-            given.push("write " + ms.to_string())
-            c.now = c.now + write_ms
-            answer = ok_json("{}").to_bytes()
-            Ok(())
-          },
+      send: fn(_ask, ms) {
+        given.push("send " + ms.to_string())
+        c.now = c.now + send_ms
+        let a = answer_of([ok_json("{}")], fn() { () })
+        Ok(HttpAnswer::{
+          ..a,
           read: fn(ms) {
             given.push("read " + ms.to_string())
-            let a = answer
-            answer = Bytes::new(0)
-            Ok(a)
+            (a.read)(ms)
           },
-          close: fn() { () },
         })
       },
     }
   }
   let url = "https://api.linear.app/v1/issues/ENG-1"
   ck(code_of(fetch_on(timed(1000L), "GET", url, "", "", c, CALL_DEADLINE_MS)) == "HTTP 200", "within its time")
-  ck(given == ["dns 3000", "dial 15000", "write 15000", "read 14000"], given.join(", "))
+  ck(given == ["dns 3000", "send 15000", "read 14000", "read 14000"], given.join(", "))
   given.clear()
-  ck(code_of(fetch_on(timed(0L), "GET", url, "", "", c, 2000L)) == "HTTP 200" && given[0] == "dns 2000" && given[1] == "dial 2000", "the call's end comes first: " + given.join(", "))
+  ck(code_of(fetch_on(timed(0L), "GET", url, "", "", c, 2000L)) == "HTTP 200" && given[0] == "dns 2000" && given[1] == "send 2000", "the call's end comes first: " + given.join(", "))
   given.clear()
   let late = fetch_on(timed(HTTP_DEADLINE_MS), "GET", url, "", "", c, CALL_DEADLINE_MS)
-  ck(code_of(late) == "timeout" && given.length() == 3, "past 15 s nothing more is read: " + code_of(late) + " " + given.join(", "))
+  ck(code_of(late) == "timeout" && given.length() == 2, "past 15 s nothing more is read: " + code_of(late) + " " + given.join(", "))
 }
 
 test "tools: a call past its 15 s request or 60 s whole deadline ends by the call's clock" (w : World) {
@@ -187,15 +180,14 @@ test "egress: a read ended by the station's stop is said as stopped, and no wake
   let reads : Array[Int] = []
   let net = Net::{
     resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
-    dial: fn(_ip, _port, _sni, _ca, _ms) {
-      Ok(Conn::{
-        write: fn(_b, _ms) { Ok(()) },
+    send: fn(_ask, _ms) {
+      Ok(HttpAnswer::{
+        ..answer_of([ok_json("{}")], fn() { () }),
         read: fn(ms) {
           reads.push(ms)
           host_runtime::cancel(stop)
-          Err("socket read failed")
+          Err("cancelled")
         },
-        close: fn() { () },
       })
     },
   }
@@ -258,7 +250,7 @@ test "tools: a secret echoed in a header, an error or a body never reaches the p
   header.serve = fn(_r) { "HTTP/1.1 200 OK\r\nx-seen: Bearer " + TOKEN + "\r\ncontent-length: 2\r\n\r\n{}" }
   let body = FakeNet::new()
   body.serve = fn(_r) { ok_json("{\"title\":\"" + TOKEN + "\"}") }
-  let failing = Net::{ resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) }, dial: fn(_ip, _port, _sni, _ca, _ms) { Err("refused for Authorization: Bearer " + TOKEN) } }
+  let failing = Net::{ resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) }, send: fn(_ask, _ms) { Err("refused for Authorization: Bearer " + TOKEN) } }
   for net in [header.net(), body.net(), failing] {
     let a = tools.call(WS, locked(), get, "{\"id\":\"ENG-7\"}", env(net))
     ck(a.is_error && a.text.contains("secret_echo_blocked") && !a.text.contains(TOKEN), "withheld: " + a.text)
@@ -301,163 +293,67 @@ test "egress: a base64 body goes as its bytes, counted as such, near the bound a
   ck(f2.dials.length() == 0, "nothing dialed")
 }
 
-test "egress: framed and bodyless responses return immediately on keep-alive servers without waiting for EOF" (w : World) {
+test "egress: an answer is read whole or refused: its bound, its end, a cut and the bodyless ones" (w : World) {
   station_sys::set_world(w)
   let url = "https://api.linear.app/v1/issues/ENG-1"
-  // Helper: delivers `chunks` across reads, then simulates a keep-alive server holding the socket open until deadline.
-  let keep_alive_net = fn(c : Clock, chunks : Array[String], reads : Array[Int], closes : Array[Int]) -> Net {
-    Net::{
+  let c = Clock::{ now: 1000L }
+  // (each row's pieces, whether the connection is cut after them; what is told, and how many reads it took)
+  let run = fn(method : String, pieces : Array[String], cut : Bool) -> (Result[(Int, Array[proto::Header], String), proto::PolicyError], Int, Int) {
+    let reads : Array[Int] = []
+    let closes : Array[Int] = []
+    let net = Net::{
       resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
-      dial: fn(_ip, _port, _sni, _ca, _ms) {
-        let mut idx = 0
-        Ok(Conn::{
-          write: fn(_b, _ms) { Ok(()) },
+      send: fn(_ask, _ms) {
+        let a = answer_of(pieces, fn() { closes.push(1) })
+        Ok(HttpAnswer::{
+          ..a,
           read: fn(ms) {
             reads.push(ms)
-            if idx < chunks.length() {
-              let out = chunks[idx].to_bytes()
-              idx = idx + 1
-              Ok(out)
-            } else {
-              c.now = c.now + HTTP_DEADLINE_MS
-              Err("timed out waiting for peer close")
+            match (a.read)(ms) {
+              Ok(None) if cut => Err("unexpected end of file")
+              r => r
             }
           },
-          close: fn() { closes.push(1) },
         })
       },
     }
+    (fetch_on(net, method, url, "", "", c, CALL_DEADLINE_MS), reads.length(), closes.length())
   }
-
-  // 1. Content-Length complete in 1 read
-  let c1 = Clock::{ now: 1000L }
-  let r1_reads : Array[Int] = []
-  let r1_closes : Array[Int] = []
-  let r1 = fetch_on(keep_alive_net(c1, ["HTTP/1.1 200 OK\r\ncontent-length: 11\r\n\r\n{\"ok\":true}"], r1_reads, r1_closes), "GET", url, "", "", c1, CALL_DEADLINE_MS)
-  match r1 {
-    Ok((200, _, "{\"ok\":true}")) => ck(r1_reads.length() == 1 && r1_closes.length() == 1, "content-length 1 read: " + r1_reads.length().to_string())
-    _ => panic("expected 200 content-length, got " + code_of(r1))
+  let text_of = fn(r : Result[(Int, Array[proto::Header], String), proto::PolicyError]) { match r { Ok((s, _, b)) => s.to_string() + " " + b, Err(pe) => pe.code } }
+  let head = "HTTP/1.1 200 OK\r\n"
+  let most = proto::MAX_HTTP_BODY
+  let sb = StringBuilder::new()
+  for _ in 0..<most {
+    sb.write_string("x")
   }
-
-  // 2. Transfer-Encoding: chunked complete in 1 read
-  let c2 = Clock::{ now: 1000L }
-  let r2_reads : Array[Int] = []
-  let r2_closes : Array[Int] = []
-  let r2 = fetch_on(keep_alive_net(c2, ["HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n"], r2_reads, r2_closes), "GET", url, "", "", c2, CALL_DEADLINE_MS)
-  match r2 {
-    Ok((200, _, "{\"a\":1}")) => ck(r2_reads.length() == 1 && r2_closes.length() == 1, "chunked 1 read: " + r2_reads.length().to_string())
-    _ => panic("expected 200 chunked, got " + code_of(r2))
+  let full = sb.to_string()
+  let (pieces, reads, closes) = run("GET", [head + "\r\nhel", "lo"], false)
+  ck(text_of(pieces) == "200 hello" && reads == 3 && closes == 1, "in pieces, to its end: " + text_of(pieces))
+  let (cut, _, cut_closes) = run("GET", [head + "\r\nhel", "lo"], true)
+  ck(text_of(cut) == "network" && cut_closes == 1, "cut short: nothing of it is told: " + text_of(cut))
+  let (whole, _, _) = run("GET", [head + "\r\n", full], false)
+  ck(text_of(whole).length() == most + 4, "at the bound")
+  let (over, over_reads, over_closes) = run("GET", [head + "\r\n", full, "x", "y"], false)
+  ck(text_of(over) == "http_body" && over_reads == 2 && over_closes == 1, "past the bound, read no further: " + text_of(over))
+  let (long, long_reads, _) = run("GET", [head + "content-length: " + (most + 1).to_string() + "\r\n\r\n"], false)
+  ck(text_of(long) == "http_body" && long_reads == 0, "said to be past it: not read: " + text_of(long))
+  let (h, h_reads, h_closes) = run("HEAD", [head + "content-length: 99999999\r\n\r\n"], false)
+  ck(text_of(h) == "200 " && h_reads == 0 && h_closes == 1, "HEAD: " + text_of(h))
+  for status in ["204", "304"] {
+    let (r, n, closed) = run("GET", ["HTTP/1.1 " + status + " Empty\r\n\r\n"], false)
+    ck(text_of(r) == status + " " && n == 0 && closed == 1, status + ": " + text_of(r))
   }
+}
 
-  // 3. 204 No Content and 304 Not Modified without Content-Length
-  for status in [204, 304] {
-    let cs = Clock::{ now: 1000L }
-    let s_reads : Array[Int] = []
-    let s_closes : Array[Int] = []
-    let rs = fetch_on(keep_alive_net(cs, ["HTTP/1.1 " + status.to_string() + " Empty\r\n\r\n"], s_reads, s_closes), "GET", url, "", "", cs, CALL_DEADLINE_MS)
-    match rs {
-      Ok((st, _, "")) => ck(st == status && s_reads.length() == 1 && s_closes.length() == 1, status.to_string() + " 1 read")
-      _ => panic("expected " + status.to_string() + ", got " + code_of(rs))
-    }
+test "egress: a name is resolved again after a minute, and once a request to it failed" (_w : World) {
+  let n = Names::{ kept: Map::new() }
+  n.put("api.example.com", ["93.184.216.34"].to_imm(), 1000L)
+  ck(n.get("api.example.com", 60999L) == Some(["93.184.216.34"].to_imm()) && n.get("api.example.com", 61000L) is None, "a minute")
+  n.put("api.example.com", ["93.184.216.35"].to_imm(), 61000L)
+  n.forget("api.example.com")
+  ck(n.get("api.example.com", 61001L) is None, "forgotten")
+  for i in 0..<(NAMES_MOST * 2 + 1) {
+    n.put("h" + i.to_string() + ".example.com", ["93.184.216.34"].to_imm(), 0L)
   }
-
-  // 4. HEAD response with large Content-Length returns immediately without reading body or rejecting size
-  let c4 = Clock::{ now: 1000L }
-  let r4_reads : Array[Int] = []
-  let r4_closes : Array[Int] = []
-  let r4 = fetch_on(keep_alive_net(c4, ["HTTP/1.1 200 OK\r\ncontent-length: 99999999\r\n\r\n"], r4_reads, r4_closes), "HEAD", url, "", "", c4, CALL_DEADLINE_MS)
-  match r4 {
-    Ok((200, _, "")) => ck(r4_reads.length() == 1 && r4_closes.length() == 1, "HEAD 1 read: " + r4_reads.length().to_string())
-    _ => panic("expected 200 HEAD, got " + code_of(r4))
-  }
-
-  // 5. Split 100 Continue + split chunked body complete without touching the keep-alive read
-  let c5 = Clock::{ now: 1000L }
-  let r5_reads : Array[Int] = []
-  let r5_closes : Array[Int] = []
-  let r5 = fetch_on(
-    keep_alive_net(
-      c5,
-      [
-        "HTTP/1.1 100 Continue\r\n\r\n",
-        "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhel",
-        "lo\r\n0\r\n\r\n",
-      ],
-      r5_reads,
-      r5_closes,
-    ),
-    "GET",
-    url,
-    "",
-    "",
-    c5,
-    CALL_DEADLINE_MS,
-  )
-  match r5 {
-    Ok((200, _, "hello")) => ck(r5_reads.length() == 3 && r5_closes.length() == 1, "interim+split chunked 3 reads: " + r5_reads.length().to_string())
-    _ => panic("expected 200 hello, got " + code_of(r5))
-  }
-
-  // 6. Oversize Content-Length rejected upfront on read #1 without waiting for body/EOF
-  let c6 = Clock::{ now: 1000L }
-  let r6_reads : Array[Int] = []
-  let r6_closes : Array[Int] = []
-  let too_big = (proto::MAX_HTTP_BODY + 1).to_string()
-  let r6 = fetch_on(keep_alive_net(c6, ["HTTP/1.1 200 OK\r\ncontent-length: " + too_big + "\r\n\r\n"], r6_reads, r6_closes), "GET", url, "", "", c6, CALL_DEADLINE_MS)
-  ck(code_of(r6) == "http_body" && r6_reads.length() == 1 && r6_closes.length() == 1, "oversize Content-Length upfront: " + code_of(r6) + " reads=" + r6_reads.length().to_string())
-
-  // 6b. Split Content-Length completes in 2 reads without touching keep-alive read #3
-  let c6b = Clock::{ now: 1000L }
-  let r6b_reads : Array[Int] = []
-  let r6b_closes : Array[Int] = []
-  let r6b = fetch_on(keep_alive_net(c6b, ["HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhe", "llo"], r6b_reads, r6b_closes), "GET", url, "", "", c6b, CALL_DEADLINE_MS)
-  match r6b {
-    Ok((200, _, "hello")) => ck(r6b_reads.length() == 2 && r6b_closes.length() == 1, "split content-length 2 reads")
-    _ => panic("expected 200 split content-length, got " + code_of(r6b))
-  }
-
-  // 6c. > MAX_INTERIM (9) interim responses rejected before body/EOF
-  let c6c = Clock::{ now: 1000L }
-  let r6c_reads : Array[Int] = []
-  let r6c_closes : Array[Int] = []
-  let h103 = "HTTP/1.1 103 Early Hints\r\nlink: </a>\r\n\r\n"
-  let r6c = fetch_on(keep_alive_net(c6c, [h103 + h103 + h103 + h103 + h103 + h103 + h103 + h103 + h103], r6c_reads, r6c_closes), "GET", url, "", "", c6c, CALL_DEADLINE_MS)
-  ck(code_of(r6c) == "network" && r6c_reads.length() == 1 && r6c_closes.length() == 1, ">8 interim rejected: " + code_of(r6c))
-
-  // 7. Close-delimited body still reads until clean TCP EOF, and rejects dropped connection without TLS close
-  let c7 = Clock::{ now: 1000L }
-  let close_reads : Array[Int] = []
-  let close_net = fn(cut : Bool) -> Net {
-    let chunks = ["HTTP/1.1 200 OK\r\n\r\nhel", "lo"]
-    Net::{
-      resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
-      dial: fn(_ip, _port, _sni, _ca, _ms) {
-        let mut idx = 0
-        Ok(Conn::{
-          write: fn(_b, _ms) { Ok(()) },
-          read: fn(ms) {
-            close_reads.push(ms)
-            if idx < chunks.length() {
-              let out = chunks[idx].to_bytes()
-              idx = idx + 1
-              Ok(out)
-            } else if cut {
-              Err("unexpected eof without tls close_notify")
-            } else {
-              Ok(Bytes::new(0))
-            }
-          },
-          close: fn() { () },
-        })
-      },
-    }
-  }
-  let r7_ok = fetch_on(close_net(false), "GET", url, "", "", c7, CALL_DEADLINE_MS)
-  match r7_ok {
-    Ok((200, _, "hello")) => ck(close_reads.length() == 3, "close-delimited waits for EOF")
-    _ => panic("expected 200 close-delimited, got " + code_of(r7_ok))
-  }
-  close_reads.clear()
-  let r7_cut = fetch_on(close_net(true), "GET", url, "", "", c7, CALL_DEADLINE_MS)
-  ck(code_of(r7_cut) == "network" && close_reads.length() == 3, "close-delimited rejects cut connection: " + code_of(r7_cut))
+  ck(n.kept.length() <= NAMES_MOST, "bounded: " + n.kept.length().to_string())
 }

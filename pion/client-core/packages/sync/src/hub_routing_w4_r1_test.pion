@@ -388,6 +388,83 @@ test "w4 R1 P2-6 & P2-9: open_duplex_k cancel sends HUB_RST; interrupting writer
   h.stop()
 }
 
+test "w4 duplex remote HUB_FIN wakes blocked writer and settles queued writes" {
+  for with_tail in [false, true] {
+    let h = FakeHub::new(workspace="ent")
+    let (tasks0, _, _, _, _, _) = h.rt.holding()
+    let ep = w4_endpoint(h, [TrustMode::EnterpriseHubOnly], ["ent"], [1L], [true], [], [], [])
+    w4_bring_hub_up(h, "ent", "st-ent", caps="[\"streams-v1\",\"duplex-v1\"]")
+
+    let opened : Array[StationDuplex] = []
+    let _ = h.rt.fork_quiet_named("w4-fin-open", fn(k) -> Unit {
+      match ep.streams().duplex_k {
+        Some(dk) => dk("POST", "/terminals/t-fin/view", [], [], fn(ex) {
+          if ex is effect::Exit::Succeeded(d) { opened.push(d) }
+          k(effect::Exit::Succeeded(()))
+        })
+        None => panic("duplex_k missing")
+      }
+    })
+    h.drain()
+    let sid = h.sent[h.sent.length() - 1].sid
+    h.frame(hub_test_res(sid, 0, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+    w4_must(opened.length() == 1, "duplex opened before remote HUB_FIN")
+
+    let part_a = w4_fill_bytes(HUB_WINDOW + 100, 65)
+    let part_b = w4_fill_bytes(500, 66)
+    let a_interrupted = [false]
+    let b_interrupted = [false]
+    let _ = h.rt.fork_quiet_named("w4-fin-wa", fn(k) -> Unit {
+      (opened[0].write_k)(part_a, fn(ex) {
+        if ex is effect::Exit::Interrupted { a_interrupted[0] = true }
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    let _ = h.rt.fork_quiet_named("w4-fin-wb", fn(k) -> Unit {
+      (opened[0].write_k)(part_b, fn(ex) {
+        if ex is effect::Exit::Interrupted { b_interrupted[0] = true }
+        k(effect::Exit::Succeeded(()))
+      })
+    })
+    h.drain()
+    w4_must(!a_interrupted[0] && !b_interrupted[0], "writes are parked awaiting HUB_WIN")
+
+    // Remote station closes cleanly with HUB_FIN (empty DATA+FIN or DATA+FIN with trailing bytes).
+    let fin_payload = if with_tail { "bye".to_bytes() } else { Bytes::new(0) }
+    h.frame(hub_test_frame(HUB_DATA, sid, HUB_FIN, fin_payload))
+
+    let got_tail = [false]
+    let got_eof = [false]
+    let _ = h.rt.fork_quiet_named("w4-fin-read", fn(k) -> Unit {
+      (opened[0].take_k)(fn(ex1) {
+        if with_tail {
+          if ex1 is effect::Exit::Succeeded(Some(_)) { got_tail[0] = true }
+          (opened[0].take_k)(fn(ex2) {
+            if ex2 is effect::Exit::Succeeded(None) { got_eof[0] = true }
+            (opened[0].close)()
+            k(effect::Exit::Succeeded(()))
+          })
+        } else {
+          if ex1 is effect::Exit::Succeeded(None) { got_eof[0] = true }
+          (opened[0].close)()
+          k(effect::Exit::Succeeded(()))
+        }
+      })
+    })
+    h.drain()
+
+    w4_must(!with_tail || got_tail[0], "final payload delivered before EOF")
+    w4_must(got_eof[0], "remote HUB_FIN delivered EOF")
+    w4_must(a_interrupted[0], "blocked in-flight write_k settled after remote HUB_FIN")
+    w4_must(b_interrupted[0], "queued write_k settled after remote HUB_FIN")
+    h.stop()
+    h.rt.advance(400000)
+    h.drain()
+    let (tasks1, _, _, _, _, _) = h.rt.holding()
+    w4_must(tasks1 == tasks0, "no leaked hub-duplex-write fibers: " + tasks0.to_string() + " -> " + tasks1.to_string())
+  }
+}
+
 test "w4 R1 rotation handshake failure keeps old link open and retries with backoff" {
   let rt = effect::Runtime::new()
   let t0 = rt.now() / 1000L
