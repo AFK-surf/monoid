@@ -591,7 +591,9 @@ test "parity(v13-fast-path): open_schema_db on frozen full v13 baseline matches 
     Err(e) => panic("attach drifted db: " + e.message)
   }
   debug_assert(drifted_db.has_schema("table", "rig_adds") is Ok(true), "reconcile_core_schema restored dropped core table rig_adds")
+  debug_assert(drifted_db.has_column("sessions", "began_on") is Ok(true), "reconcile_core_schema restored dropped core column sessions.began_on")
   debug_assert(drifted_db.exec("DROP TABLE rig_adds").is_ok(), "drop rig_adds after open to test missing-table drift detector")
+  debug_assert(drifted_db.exec("ALTER TABLE sessions DROP COLUMN began_on").is_ok(), "drop sessions.began_on after open to test missing-column drift detector")
   let neg_drift = v13_find_schema_drift(drifted_db, fresh_db, tables)
   let neg_joined = neg_drift.join("; ")
   debug_assert(

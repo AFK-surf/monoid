@@ -22,15 +22,6 @@ pub let INBOX_STATE_DDL : String = "CREATE TABLE IF NOT EXISTS inbox_state (ws T
 // though the account's email changes. `first_at`, `last_at`: when seen with it, unix ms; 0: before the station kept when.
 pub let ACCOUNT_EMAILS_DDL : String = "CREATE TABLE IF NOT EXISTS account_emails (ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL, cred_iat INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0, shown TEXT NOT NULL DEFAULT '', PRIMARY KEY (ws, sub, email)) WITHOUT ROWID;"
 
-/// The table where there is none, else the columns one made before them lacks.
-pub fn ensure_account_emails(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  if !db.has_schema("table", "account_emails")? { return db.exec(ACCOUNT_EMAILS_DDL) }
-  for column in ["cred_iat INTEGER NOT NULL DEFAULT 0", "settled INTEGER NOT NULL DEFAULT 0", "shown TEXT NOT NULL DEFAULT ''"] {
-    if !db.has_column("account_emails", column.slice(0, column.index_of(" ")))? { let _ = db.exec("ALTER TABLE account_emails ADD COLUMN " + column)? }
-  }
-  Ok(())
-}
-
 pub let SIDEBAR_ORDERS_DDL : String = "CREATE TABLE IF NOT EXISTS sidebar_orders (ws TEXT NOT NULL, sub TEXT NOT NULL, orders TEXT NOT NULL, PRIMARY KEY (ws, sub));"
 
 // Per-person reply suggestion preference (host_sessions `member_settings.pion`, station `api/routes/reply-suggest.ts`),
@@ -63,6 +54,14 @@ pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentio
 // Last applied home workspace; updated atomically with `sessions.ws` rewrites so home workspace
 // promotion / re-enrollment survives a crash between `cloud.json` write and DB commit.
 pub let STATION_HOME_WS_DDL : String = "CREATE TABLE IF NOT EXISTS station_home_ws (id INTEGER PRIMARY KEY CHECK (id = 1), home TEXT NOT NULL, last_move TEXT NOT NULL DEFAULT '');"
+
+/// A card posted in a chat its connect hid shows it again for everyone (schema.ts `DEFAULT_HIDDEN_ASKED`, the same words).
+/// Included in `core_schema_ddl()` relying on SQLite not validating trigger column names at `CREATE TRIGGER` time;
+/// during v12 upgrades nothing may write rows to `entries` before `add_client_columns_and_merged` completes.
+pub let DEFAULT_HIDDEN_ASKED : String =
+"CREATE TRIGGER IF NOT EXISTS default_hidden_asked AFTER INSERT ON entries\n" +
+"WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN\n" +
+"  UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;\nEND;"
 
 // Strictly monotonic AUTOINCREMENT sequence of ended declared turns resolved to their verified local thread_id.
 // Single invariant: `seq` advances ONLY when a turn's synced status content (`declared`, `ended_at`, `need`,
@@ -105,8 +104,16 @@ fn core_index(name : String, ddl : String) -> CoreSchemaUnit {
   CoreSchemaUnit::{ objects: [("index", name)], ddl, atomic: false, fatal_prefix: "" }
 }
 
+fn core_trigger(name : String, ddl : String) -> CoreSchemaUnit {
+  CoreSchemaUnit::{ objects: [("trigger", name)], ddl, atomic: false, fatal_prefix: "" }
+}
+
 fn core_unit(objects : Array[(String, String)], ddl : String, atomic : Bool) -> CoreSchemaUnit {
   CoreSchemaUnit::{ objects, ddl, atomic, fatal_prefix: "" }
+}
+
+fn core_unit_fatal(objects : Array[(String, String)], ddl : String, atomic : Bool, fatal_prefix : String) -> CoreSchemaUnit {
+  CoreSchemaUnit::{ objects, ddl, atomic, fatal_prefix }
 }
 
 fn unit_has_table(u : CoreSchemaUnit) -> Bool {
@@ -262,6 +269,7 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
       ");",
     ),
   )
+  units.push(core_trigger("default_hidden_asked", DEFAULT_HIDDEN_ASKED))
   units.push(
     core_table(
       "proposal_outcomes",
@@ -562,10 +570,11 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
     ),
   )
   units.push(
-    core_unit(
+    core_unit_fatal(
       [("table", "folder_migrations"), ("table", "user_folders")],
       USER_FOLDERS_DDL,
       false,
+      "pin folders",
     ),
   )
   units.push(
@@ -1015,11 +1024,525 @@ pub fn core_schema_ddl() -> String {
   mesh_schema_ddl() + concat_unit_ddl(core_only_schema_units())
 }
 
-/// Reconcile an existing v13+ store against every unit in `core_schema_units()`.
-/// Performs a single `db.has_schemas(...)` check (zero writes when current).
-/// When objects are missing, creates missing table units before index/trigger/atomic units.
-/// Stops immediately on the first `SQLITE_BUSY` error with a concise warning (including remaining unit count) instead of stacking waits or blocking startup/handover;
-/// non-busy errors on fatal units (`thread_mentions`, `session_compactions`) return `Err`.
+/// Reconcilable core column metadata derived directly from `core_schema_units()`.
+pub struct CoreColumnSpec {
+  pub table : String
+  pub column : String
+  pub def : String
+  pub fatal_prefix : String
+}
+
+fn core_column_fatal_prefix(table : String, column : String) -> String {
+  if (table == "pins" && column == "folder") ||
+  (table == "session_creators" && column == "initial_folder") {
+    "pin folders"
+  } else if table == "handed_over" && column == "vault_owners" {
+    "handed_over vault_owners"
+  } else if table == "entries" && column == "from_bot" {
+    "entries from_bot"
+  } else {
+    ""
+  }
+}
+
+fn ddl_is_ident_char(b : Int) -> Bool {
+  station_common::is_ascii_alnum(b) || b == 0x5F || b == 0x24
+}
+
+fn ddl_skip_single_quote(bs : Bytes, start : Int) -> Int {
+  let mut i = start + 1
+  while i < bs.length() {
+    if (bs[i].to_int() & 0xFF) == 0x27 {
+      if i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x27 {
+        i += 2
+      } else {
+        return i + 1
+      }
+    } else {
+      i += 1
+    }
+  }
+  bs.length()
+}
+
+fn ddl_skip_quoted_ident(bs : Bytes, start : Int, close_b : Int) -> Int {
+  let mut i = start + 1
+  while i < bs.length() {
+    if (bs[i].to_int() & 0xFF) == close_b {
+      if close_b != 0x5D && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == close_b {
+        i += 2
+      } else {
+        return i + 1
+      }
+    } else {
+      i += 1
+    }
+  }
+  bs.length()
+}
+
+fn ddl_skip_line_comment(bs : Bytes, start : Int) -> Int {
+  let mut i = start + 2
+  while i < bs.length() && (bs[i].to_int() & 0xFF) != 0x0A {
+    i += 1
+  }
+  i
+}
+
+fn ddl_skip_block_comment(bs : Bytes, start : Int) -> Int {
+  let mut i = start + 2
+  while i + 1 < bs.length() {
+    if (bs[i].to_int() & 0xFF) == 0x2A && (bs[i + 1].to_int() & 0xFF) == 0x2F {
+      return i + 2
+    }
+    i += 1
+  }
+  bs.length()
+}
+
+fn ddl_skip_ws_and_comments(bs : Bytes, start : Int) -> Int {
+  let mut i = start
+  while i < bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if station_common::is_ascii_space(b) {
+      i += 1
+    } else if b == 0x2D && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2D {
+      i = ddl_skip_line_comment(bs, i)
+    } else if b == 0x2F && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2A {
+      i = ddl_skip_block_comment(bs, i)
+    } else {
+      break
+    }
+  }
+  i
+}
+
+fn ddl_unquote_ident(raw : String) -> String {
+  let bs = raw.to_bytes()
+  if bs.length() >= 2 {
+    let first = bs[0].to_int() & 0xFF
+    let last = bs[bs.length() - 1].to_int() & 0xFF
+    if (first == 0x22 && last == 0x22) || (first == 0x60 && last == 0x60) {
+      let q = if first == 0x22 { "\"" } else { "`" }
+      return station_common::slice_bytes_str(bs, 1, bs.length() - 1).replace(q + q, q)
+    }
+    if first == 0x5B && last == 0x5D {
+      return station_common::slice_bytes_str(bs, 1, bs.length() - 1)
+    }
+  }
+  raw
+}
+
+fn ddl_next_token(bs : Bytes, start : Int) -> Option[(String, Bool, Int)] {
+  let i = ddl_skip_ws_and_comments(bs, start)
+  if i >= bs.length() {
+    return None
+  }
+  let b = bs[i].to_int() & 0xFF
+  if b == 0x22 || b == 0x60 {
+    let end = ddl_skip_quoted_ident(bs, i, b)
+    return Some((ddl_unquote_ident(station_common::slice_bytes_str(bs, i, end)), true, end))
+  }
+  if b == 0x5B {
+    let end = ddl_skip_quoted_ident(bs, i, 0x5D)
+    return Some((ddl_unquote_ident(station_common::slice_bytes_str(bs, i, end)), true, end))
+  }
+  if ddl_is_ident_char(b) {
+    let mut j = i + 1
+    while j < bs.length() && ddl_is_ident_char(bs[j].to_int() & 0xFF) {
+      j += 1
+    }
+    return Some((station_common::slice_bytes_str(bs, i, j), false, j))
+  }
+  None
+}
+
+fn ddl_split_statements(ddl : String) -> Array[String] {
+  let bs = ddl.to_bytes()
+  let out : Array[String] = []
+  let mut start = 0
+  let mut i = 0
+  while i < bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if b == 0x27 {
+      i = ddl_skip_single_quote(bs, i)
+    } else if b == 0x22 || b == 0x60 {
+      i = ddl_skip_quoted_ident(bs, i, b)
+    } else if b == 0x5B {
+      i = ddl_skip_quoted_ident(bs, i, 0x5D)
+    } else if b == 0x2D && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2D {
+      i = ddl_skip_line_comment(bs, i)
+    } else if b == 0x2F && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2A {
+      i = ddl_skip_block_comment(bs, i)
+    } else if b == 0x3B {
+      let piece = station_common::trim_ascii(station_common::slice_bytes_str(bs, start, i))
+      if piece != "" {
+        out.push(piece)
+      }
+      i += 1
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  let tail = station_common::trim_ascii(station_common::slice_bytes_str(bs, start, bs.length()))
+  if tail != "" {
+    out.push(tail)
+  }
+  out
+}
+
+fn ddl_find_matching_paren(bs : Bytes, open_pos : Int) -> Int {
+  let mut depth = 0
+  let mut i = open_pos
+  while i < bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if b == 0x27 {
+      i = ddl_skip_single_quote(bs, i)
+    } else if b == 0x22 || b == 0x60 {
+      i = ddl_skip_quoted_ident(bs, i, b)
+    } else if b == 0x5B {
+      i = ddl_skip_quoted_ident(bs, i, 0x5D)
+    } else if b == 0x2D && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2D {
+      i = ddl_skip_line_comment(bs, i)
+    } else if b == 0x2F && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2A {
+      i = ddl_skip_block_comment(bs, i)
+    } else if b == 0x28 {
+      depth += 1
+      i += 1
+    } else if b == 0x29 {
+      depth -= 1
+      if depth == 0 {
+        return i
+      }
+      i += 1
+    } else {
+      i += 1
+    }
+  }
+  -1
+}
+
+fn ddl_split_top_level_commas(body : String) -> Array[String] {
+  let bs = body.to_bytes()
+  let out : Array[String] = []
+  let mut start = 0
+  let mut depth = 0
+  let mut i = 0
+  while i < bs.length() {
+    let b = bs[i].to_int() & 0xFF
+    if b == 0x27 {
+      i = ddl_skip_single_quote(bs, i)
+    } else if b == 0x22 || b == 0x60 {
+      i = ddl_skip_quoted_ident(bs, i, b)
+    } else if b == 0x5B {
+      i = ddl_skip_quoted_ident(bs, i, 0x5D)
+    } else if b == 0x2D && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2D {
+      i = ddl_skip_line_comment(bs, i)
+    } else if b == 0x2F && i + 1 < bs.length() && (bs[i + 1].to_int() & 0xFF) == 0x2A {
+      i = ddl_skip_block_comment(bs, i)
+    } else if b == 0x28 {
+      depth += 1
+      i += 1
+    } else if b == 0x29 {
+      if depth > 0 {
+        depth -= 1
+      }
+      i += 1
+    } else if b == 0x2C && depth == 0 {
+      let piece = station_common::trim_ascii(station_common::slice_bytes_str(bs, start, i))
+      if piece != "" {
+        out.push(piece)
+      }
+      i += 1
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  let tail = station_common::trim_ascii(station_common::slice_bytes_str(bs, start, bs.length()))
+  if tail != "" {
+    out.push(tail)
+  }
+  out
+}
+
+fn ddl_parse_create_table(stmt : String) -> Option[(String, String)] {
+  let bs = stmt.to_bytes()
+  let (t0, q0, p0) = match ddl_next_token(bs, 0) { Some(v) => v; None => return None }
+  if q0 || station_common::ascii_lower(t0) != "create" { return None }
+  let first_tok = match ddl_next_token(bs, p0) { Some(v) => v; None => return None }
+  if first_tok.1 { return None }
+  let mut kw = station_common::ascii_lower(first_tok.0)
+  let mut pos = first_tok.2
+  if kw == "temp" || kw == "temporary" {
+    let next_tok = match ddl_next_token(bs, pos) { Some(v) => v; None => return None }
+    if next_tok.1 { return None }
+    kw = station_common::ascii_lower(next_tok.0)
+    pos = next_tok.2
+  }
+  if kw != "table" { return None }
+  let name_tok = match ddl_next_token(bs, pos) { Some(v) => v; None => return None }
+  let mut name = name_tok.0
+  let mut name_q = name_tok.1
+  let mut after_name = name_tok.2
+  if !name_q && station_common::ascii_lower(name) == "if" {
+    let (t_not, q_not, p_not) = match ddl_next_token(bs, after_name) { Some(v) => v; None => return None }
+    let (t_ex, q_ex, p_ex) = match ddl_next_token(bs, p_not) { Some(v) => v; None => return None }
+    if q_not || q_ex || station_common::ascii_lower(t_not) != "not" || station_common::ascii_lower(t_ex) != "exists" {
+      return None
+    }
+    let next = match ddl_next_token(bs, p_ex) { Some(v) => v; None => return None }
+    name = next.0
+    name_q = next.1
+    after_name = next.2
+  }
+  let mut cur = ddl_skip_ws_and_comments(bs, after_name)
+  if cur < bs.length() && (bs[cur].to_int() & 0xFF) == 0x2E {
+    let next = match ddl_next_token(bs, cur + 1) { Some(v) => v; None => return None }
+    name = next.0
+    cur = ddl_skip_ws_and_comments(bs, next.2)
+  }
+  if cur >= bs.length() || (bs[cur].to_int() & 0xFF) != 0x28 {
+    return None
+  }
+  let close = ddl_find_matching_paren(bs, cur)
+  if close < 0 {
+    return None
+  }
+  Some((name, station_common::slice_bytes_str(bs, cur + 1, close)))
+}
+
+fn ddl_collect_constraint_cols(bs : Bytes, open_pos : Int) -> Array[String] {
+  let close = ddl_find_matching_paren(bs, open_pos)
+  if close < 0 {
+    return []
+  }
+  let inner = station_common::slice_bytes_str(bs, open_pos + 1, close)
+  let cols : Array[String] = []
+  for part in ddl_split_top_level_commas(inner) {
+    match ddl_next_token(part.to_bytes(), 0) {
+      Some((col, _, _)) => cols.push(station_common::ascii_lower(col))
+      None => ()
+    }
+  }
+  cols
+}
+
+fn ddl_is_table_constraint_kw(kw : String) -> Bool {
+  kw == "constraint" || kw == "primary" || kw == "unique" || kw == "check" || kw == "foreign"
+}
+
+fn ddl_parse_reconcilable_columns(table_name : String, body : String, out : Array[CoreColumnSpec]) -> Unit {
+  let items = ddl_split_top_level_commas(body)
+  let excluded : Map[String, Bool] = Map::new()
+  // Pass 1: collect columns referenced by any table-level PRIMARY KEY (...) or UNIQUE (...).
+  for item in items {
+    let bs = item.to_bytes()
+    let tok0_v = match ddl_next_token(bs, 0) { Some(v) => v; None => continue }
+    if tok0_v.1 { continue }
+    let mut kw = station_common::ascii_lower(tok0_v.0)
+    let mut pos = tok0_v.2
+    if kw == "constraint" {
+      let (_, _, p_name) = match ddl_next_token(bs, pos) { Some(v) => v; None => continue }
+      let (t_next, q_next, p_next) = match ddl_next_token(bs, p_name) { Some(v) => v; None => continue }
+      if q_next { continue }
+      kw = station_common::ascii_lower(t_next)
+      pos = p_next
+    }
+    if kw == "primary" {
+      match ddl_next_token(bs, pos) {
+        Some((t_key, false, p_key)) if station_common::ascii_lower(t_key) == "key" => {
+          let op = ddl_skip_ws_and_comments(bs, p_key)
+          if op < bs.length() && (bs[op].to_int() & 0xFF) == 0x28 {
+            for c in ddl_collect_constraint_cols(bs, op) {
+              excluded.set(c, true)
+            }
+          }
+        }
+        _ => ()
+      }
+    } else if kw == "unique" {
+      let op = ddl_skip_ws_and_comments(bs, pos)
+      if op < bs.length() && (bs[op].to_int() & 0xFF) == 0x28 {
+        for c in ddl_collect_constraint_cols(bs, op) {
+          excluded.set(c, true)
+        }
+      }
+    }
+  }
+  // Pass 2: emit columns valid for SQLite `ALTER TABLE <table> ADD COLUMN <col> <def>`.
+  // Excludes PRIMARY KEY, UNIQUE, generated columns (`GENERATED` / `AS (...)`), `NOT NULL DEFAULT NULL`,
+  // and non-constant defaults (`DEFAULT (...)`, `CURRENT_TIME`, `CURRENT_DATE`, `CURRENT_TIMESTAMP`).
+  for item in items {
+    let bs = item.to_bytes()
+    let (col_name, col_q, col_end) = match ddl_next_token(bs, 0) { Some(v) => v; None => continue }
+    if !col_q && ddl_is_table_constraint_kw(station_common::ascii_lower(col_name)) {
+      continue
+    }
+    if excluded.contains(station_common::ascii_lower(col_name)) {
+      continue
+    }
+    let def = station_common::trim_ascii(station_common::slice_bytes_str(bs, col_end, bs.length()))
+    let def_bs = def.to_bytes()
+    let mut depth = 0
+    let mut i = 0
+    let mut has_pk = false
+    let mut has_unique = false
+    let mut has_not_null = false
+    let mut has_default = false
+    let mut has_bad_default = false
+    let mut has_default_null = false
+    let mut has_generated = false
+    let mut expect_default_val = false
+    let mut prev_kw = ""
+    while i < def_bs.length() {
+      let b = def_bs[i].to_int() & 0xFF
+      if station_common::is_ascii_space(b) {
+        i += 1
+      } else if b == 0x2D && i + 1 < def_bs.length() && (def_bs[i + 1].to_int() & 0xFF) == 0x2D {
+        i = ddl_skip_line_comment(def_bs, i)
+      } else if b == 0x2F && i + 1 < def_bs.length() && (def_bs[i + 1].to_int() & 0xFF) == 0x2A {
+        i = ddl_skip_block_comment(def_bs, i)
+      } else if b == 0x27 {
+        expect_default_val = false
+        prev_kw = ""
+        i = ddl_skip_single_quote(def_bs, i)
+      } else if b == 0x22 || b == 0x60 {
+        expect_default_val = false
+        prev_kw = ""
+        i = ddl_skip_quoted_ident(def_bs, i, b)
+      } else if b == 0x5B {
+        expect_default_val = false
+        prev_kw = ""
+        i = ddl_skip_quoted_ident(def_bs, i, 0x5D)
+      } else if b == 0x28 {
+        if depth == 0 && expect_default_val {
+          has_bad_default = true
+          expect_default_val = false
+        }
+        depth += 1
+        i += 1
+      } else if b == 0x29 {
+        if depth > 0 {
+          depth -= 1
+        }
+        i += 1
+      } else if ddl_is_ident_char(b) {
+        let mut j = i + 1
+        while j < def_bs.length() && ddl_is_ident_char(def_bs[j].to_int() & 0xFF) {
+          j += 1
+        }
+        if depth == 0 {
+          let w = station_common::ascii_lower(station_common::slice_bytes_str(def_bs, i, j))
+          if expect_default_val {
+            if w == "null" {
+              has_default_null = true
+            } else if w == "current_time" || w == "current_date" || w == "current_timestamp" {
+              has_bad_default = true
+            }
+            expect_default_val = false
+          }
+          if prev_kw == "primary" && w == "key" {
+            has_pk = true
+          } else if w == "unique" {
+            has_unique = true
+          } else if prev_kw == "not" && w == "null" {
+            has_not_null = true
+          } else if w == "default" {
+            has_default = true
+            expect_default_val = true
+          } else if w == "generated" || w == "as" {
+            has_generated = true
+          }
+          prev_kw = w
+        }
+        i = j
+      } else {
+        if depth == 0 && expect_default_val {
+          expect_default_val = false
+        }
+        i += 1
+      }
+    }
+    if !has_pk && !has_unique && !has_generated && !has_bad_default && (!has_not_null || (has_default && !has_default_null)) {
+      out.push(CoreColumnSpec::{
+        table: table_name,
+        column: col_name,
+        def,
+        fatal_prefix: core_column_fatal_prefix(table_name, col_name),
+      })
+    }
+  }
+}
+
+let CORE_RECONCILABLE_COLS_CACHE : Mutex[Array[CoreColumnSpec]] = Mutex::new([])
+
+/// All core columns safe to add via `ALTER TABLE <table> ADD COLUMN <col> <def>`, parsed once from `core_schema_units()`.
+pub fn core_schema_reconcilable_columns() -> ImmArray[CoreColumnSpec] {
+  CORE_RECONCILABLE_COLS_CACHE.with_lock(fn(xs : Array[CoreColumnSpec]) -> ImmArray[CoreColumnSpec] {
+    if xs.length() == 0 {
+      for u in core_schema_units() {
+        if !unit_has_table(u) {
+          continue
+        }
+        for stmt in ddl_split_statements(u.ddl) {
+          match ddl_parse_create_table(stmt) {
+            Some((tbl, body)) => ddl_parse_reconcilable_columns(tbl, body, xs)
+            None => ()
+          }
+        }
+      }
+    }
+    xs.to_imm()
+  })
+}
+
+fn quote_sql_ident(name : String) -> String {
+  "\"" + name.replace("\"", "\"\"") + "\""
+}
+
+/// Add any missing reconcilable core columns inside an active transaction.
+/// Called in `init_schema` during v12 -> v13 upgrades strictly AFTER `run_v13_migrations(t, now_ms)`,
+/// so both backfill-sensitive migrations (`add_archive_columns` for `threads.home` and `add_letter_column`
+/// for `entries.letter`) have already run before generic `ALTER TABLE` fills remaining columns such as
+/// `pins.folder` and `session_creators.initial_folder`. Ignores `duplicate column name`; propagates all
+/// other errors so the caller's transaction rolls back cleanly.
+pub fn reconcile_core_columns_in_tx(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let specs = core_schema_reconcilable_columns()
+  let queries : Array[(String, String)] = []
+  for spec in specs {
+    queries.push((spec.table, spec.column))
+  }
+  let found = t.has_columns(queries)?
+  for i in 0..<specs.length() {
+    if !found[i] {
+      let spec = specs[i]
+      match t.exec("ALTER TABLE " + quote_sql_ident(spec.table) + " ADD COLUMN " + quote_sql_ident(spec.column) + " " + spec.def) {
+        Ok(_) => ()
+        Err(e) if e.message.contains("duplicate column name") => ()
+        Err(e) => return Err(e)
+      }
+    }
+  }
+  Ok(())
+}
+
+/// Reconcile an existing v13+ store against every unit and reconcilable column in `core_schema_units()`,
+/// plus the `merged` view when present and stale.
+/// Warm-open fast path calls `db.has_schemas(...)` + `db.has_columns(...)` (zero SQLite column queries when
+/// `SHARED_SCHEMA_COLS` is warm, one `SELECT name FROM pragma_table_info(?1)` per core table with reconcilable
+/// columns plus `merged` when cold) and performs zero writes.
+/// When drift exists, executes in causal order:
+///   Phase 1: missing non-atomic table units
+///   Phase 2: missing reconcilable columns on tables that already existed before Phase 1
+///   Phase 2.5: rebuild `merged` view if present and lacking client/agent_identity/letter/from_bot (once `entries` has all 4)
+///   Phase 3: missing index, trigger (incl. `default_hidden_asked`), and atomic multi-object units (incl. `turn_sync_seq`)
+/// Note: Phase 2 adds missing reconcilable columns before downstream migrations run; any future migration that
+/// needs to backfill data based on a column being absent must NOT rely solely on checking whether the column is missing.
+/// Stops immediately on the first `SQLITE_BUSY` error with a concise warning reporting remaining pending items;
+/// non-busy errors on fatal units/columns (`thread_mentions`, `session_compactions`, `pin folders`,
+/// `handed_over vault_owners`, `entries from_bot`) return `Err`.
 pub fn reconcile_core_schema(db : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
   let units = core_schema_units()
   let all_objects = core_schema_declared_objects()
@@ -1029,43 +1552,257 @@ pub fn reconcile_core_schema(db : sql_db::Db) -> Result[Array[String], sql_db::S
     unit_starts.push(pos)
     pos += u.objects.length()
   }
-  let found = match db.has_schemas(all_objects) {
+  let merged_idx = all_objects.length()
+  let schema_queries : Array[(String, String)] = []
+  for o in all_objects {
+    schema_queries.push(o)
+  }
+  schema_queries.push(("view", "merged"))
+  let found = match db.has_schemas(schema_queries) {
     Ok(f) => f
     Err(e) => if sql_db::is_busy(e) { return Ok(["core_schema: " + e.message]) } else { return Err(e) }
   }
-  let missing_units : Array[(CoreSchemaUnit, String)] = []
+  let table_existed_before : Map[String, Bool] = Map::new()
+  let missing_table_units : Array[(CoreSchemaUnit, String)] = []
+  let missing_other_units : Array[(CoreSchemaUnit, String)] = []
   for i in 0..<units.length() {
     let u = units[i]
     let start = unit_starts[i]
     let mut first_missing = ""
     for j in 0..<u.objects.length() {
-      if !found[start + j] && first_missing == "" {
-        first_missing = u.objects[j].1
+      let obj = u.objects[j]
+      let present = found[start + j]
+      if obj.0 == "table" && present {
+        table_existed_before.set(obj.1, true)
+      }
+      if !present && first_missing == "" {
+        first_missing = obj.1
       }
     }
     if first_missing != "" {
-      missing_units.push((u, first_missing))
+      if !u.atomic && unit_has_table(u) {
+        missing_table_units.push((u, first_missing))
+      } else {
+        missing_other_units.push((u, first_missing))
+      }
     }
   }
-  if missing_units.length() == 0 {
+  let candidate_cols : Array[CoreColumnSpec] = []
+  let col_queries : Array[(String, String)] = []
+  for spec in core_schema_reconcilable_columns() {
+    if table_existed_before.get(spec.table).unwrap_or(false) {
+      candidate_cols.push(spec)
+      col_queries.push((spec.table, spec.column))
+    }
+  }
+  let has_merged_view = found[merged_idx]
+  let merged_col_start = col_queries.length()
+  if has_merged_view {
+    col_queries.push(("merged", "client"))
+    col_queries.push(("merged", "agent_identity"))
+    col_queries.push(("merged", "letter"))
+    col_queries.push(("merged", "from_bot"))
+  }
+  let mut need_merged_rebuild = false
+  let mut col_found : Array[Bool] = []
+  match db.has_columns(col_queries) {
+    Ok(f) => {
+      col_found = f
+      need_merged_rebuild = has_merged_view && (
+        !col_found[merged_col_start] ||
+        !col_found[merged_col_start + 1] ||
+        !col_found[merged_col_start + 2] ||
+        !col_found[merged_col_start + 3]
+      )
+    }
+    Err(e) =>
+    if sql_db::is_busy(e) {
+      return Ok(["core_schema: " + e.message])
+    } else if has_merged_view {
+      // A legacy `merged` view may project columns (e.g. `m.agent_identity`, `m.letter`) not yet on
+      // `entries`, making `pragma_table_info('merged')` fail with `no such column`. Retry base tables alone.
+      let base_queries : Array[(String, String)] = []
+      for i in 0..<merged_col_start {
+        base_queries.push(col_queries[i])
+      }
+      match db.has_columns(base_queries) {
+        Ok(base_found) => {
+          col_found = base_found
+          need_merged_rebuild = true
+        }
+        Err(e2) =>
+        if sql_db::is_busy(e2) {
+          return Ok(["core_schema: " + e2.message])
+        } else {
+          return Err(e2)
+        }
+      }
+    } else {
+      return Err(e)
+    }
+  }
+  let entries_cols : Map[String, Bool] = Map::new()
+  let missing_columns : Array[CoreColumnSpec] = []
+  for i in 0..<candidate_cols.length() {
+    let spec = candidate_cols[i]
+    if col_found[i] {
+      if spec.table == "entries" {
+        entries_cols.set(spec.column, true)
+      }
+    } else {
+      missing_columns.push(spec)
+    }
+  }
+  let mut missing_threads_home = false
+  let mut missing_entries_letter = false
+  for spec in missing_columns {
+    if spec.table == "threads" && spec.column == "home" {
+      missing_threads_home = true
+    } else if spec.table == "entries" && spec.column == "letter" {
+      missing_entries_letter = true
+    }
+  }
+  let generic_missing_columns : Array[CoreColumnSpec] = []
+  for spec in missing_columns {
+    if spec.table == "entries" && spec.column == "letter" {
+      continue
+    }
+    if missing_threads_home && spec.table == "threads" && (
+      spec.column == "home" ||
+      spec.column == "hidden_at" ||
+      spec.column == "hidden_by" ||
+      spec.column == "shown_at"
+    ) {
+      continue
+    }
+    generic_missing_columns.push(spec)
+  }
+  if missing_table_units.length() == 0 && missing_columns.length() == 0 && !need_merged_rebuild && missing_other_units.length() == 0 {
     return Ok([])
   }
-  // Order non-atomic table units before index and atomic multi-object units (e.g. turn_sync_seq triggers/meta)
-  // so indexes/triggers never reference an absent table.
-  let ordered : Array[(CoreSchemaUnit, String)] = []
-  for entry in missing_units {
-    if !entry.0.atomic && unit_has_table(entry.0) {
-      ordered.push(entry)
-    }
-  }
-  for entry in missing_units {
-    if entry.0.atomic || !unit_has_table(entry.0) {
-      ordered.push(entry)
-    }
-  }
+  let total_pending = missing_table_units.length() +
+  generic_missing_columns.length() +
+  (if missing_threads_home { 1 } else { 0 }) +
+  (if missing_entries_letter { 1 } else { 0 }) +
+  (if need_merged_rebuild { 1 } else { 0 }) +
+  missing_other_units.length()
+  let mut attempted = 0
   let warns : Array[String] = []
-  for i in 0..<ordered.length() {
-    let (u, label) = ordered[i]
+  let mut entries_created_in_phase1 = false
+
+  // Phase 1: create missing non-atomic table units.
+  for entry in missing_table_units {
+    let (u, label) = entry
+    attempted += 1
+    match db.exec(u.ddl) {
+      Ok(_) => {
+        for o in u.objects {
+          if o.0 == "table" && o.1 == "entries" {
+            entries_created_in_phase1 = true
+          }
+        }
+      }
+      Err(e) =>
+      if sql_db::is_busy(e) {
+        let remaining = total_pending - attempted
+        let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+        warns.push(label + ": " + e.message + suffix)
+        return Ok(warns)
+      } else if u.fatal_prefix != "" {
+        return Err(sql_db::sql_error(e.code, u.fatal_prefix + ": " + e.message))
+      } else {
+        warns.push(label + ": " + e.message)
+      }
+    }
+  }
+
+  // Phase 2: add generic missing reconcilable columns to pre-existing tables first (including
+  // `sessions.archived_at`/`archived_by` and `entries.{agent_identity,client,from_bot}`), then run the
+  // two backfill-sensitive migrations (`threads.home` and `entries.letter`) that rely on column absence.
+  for spec in generic_missing_columns {
+    attempted += 1
+    let label = spec.table + "." + spec.column
+    match db.exec("ALTER TABLE " + quote_sql_ident(spec.table) + " ADD COLUMN " + quote_sql_ident(spec.column) + " " + spec.def) {
+      Ok(_) => if spec.table == "entries" { entries_cols.set(spec.column, true) }
+      Err(e) if e.message.contains("duplicate column name") =>
+      if spec.table == "entries" { entries_cols.set(spec.column, true) }
+      Err(e) =>
+      if sql_db::is_busy(e) {
+        let remaining = total_pending - attempted
+        let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+        warns.push(label + ": " + e.message + suffix)
+        return Ok(warns)
+      } else if spec.fatal_prefix != "" {
+        return Err(sql_db::sql_error(e.code, spec.fatal_prefix + ": " + e.message))
+      } else {
+        warns.push(label + ": " + e.message)
+      }
+    }
+  }
+  if missing_threads_home {
+    attempted += 1
+    match add_threads_home_and_backfill(db) {
+      Ok(_) => ()
+      Err(e) =>
+      if sql_db::is_busy(e) {
+        let remaining = total_pending - attempted
+        let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+        warns.push("threads.home: " + e.message + suffix)
+        return Ok(warns)
+      } else {
+        warns.push("threads.home: " + e.message)
+      }
+    }
+  }
+  if missing_entries_letter {
+    attempted += 1
+    match add_letter_column(db) {
+      Ok(_) => entries_cols.set("letter", true)
+      Err(e) =>
+      if sql_db::is_busy(e) {
+        let remaining = total_pending - attempted
+        let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+        warns.push("entries.letter: " + e.message + suffix)
+        return Ok(warns)
+      } else {
+        warns.push("entries.letter: " + e.message)
+      }
+    }
+  }
+
+  // Phase 2.5: rebuild stale `merged` view once `entries` carries all four projected columns.
+  if need_merged_rebuild {
+    attempted += 1
+    let entries_ready = entries_created_in_phase1 || (
+      entries_cols.contains("client") &&
+      entries_cols.contains("agent_identity") &&
+      entries_cols.contains("letter") &&
+      entries_cols.contains("from_bot")
+    )
+    if entries_ready {
+      match with_write_tx(db, "st_reconcile_merged", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+        rebuild_merged_view_in_tx(t)
+      }) {
+        Ok(_) => ()
+        Err(e) =>
+        if sql_db::is_busy(e) {
+          let remaining = total_pending - attempted
+          let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
+          warns.push("merged: " + e.message + suffix)
+          return Ok(warns)
+        } else {
+          return Err(sql_db::sql_error(e.code, "entries from_bot: " + e.message))
+        }
+      }
+    } else {
+      warns.push("merged: entries lacks client/agent_identity/letter/from_bot")
+    }
+  }
+
+  // Phase 3: create missing indexes, triggers (incl. `default_hidden_asked`), and atomic multi-object units.
+  for entry in missing_other_units {
+    let (u, label) = entry
+    attempted += 1
     let res = if u.atomic && db.autocommit() {
       db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(u.ddl) })
     } else {
@@ -1075,9 +1812,7 @@ pub fn reconcile_core_schema(db : sql_db::Db) -> Result[Array[String], sql_db::S
       Ok(_) => ()
       Err(e) =>
       if sql_db::is_busy(e) {
-        // Stop on the first busy error so a locked store never stacks per-unit busy timeouts
-        // or emits cascading `no such table` errors for dependent indexes/triggers.
-        let remaining = ordered.length() - i - 1
+        let remaining = total_pending - attempted
         let suffix = if remaining > 0 { " (" + remaining.to_string() + " remaining)" } else { "" }
         warns.push(label + ": " + e.message + suffix)
         return Ok(warns)

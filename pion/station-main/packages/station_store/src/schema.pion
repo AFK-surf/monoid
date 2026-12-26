@@ -202,6 +202,10 @@ fn add_archive_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let (col, kind) = turn_cols[i]
     add_column_if_missing(db, "turns", col, kind)?
   }
+  add_threads_home_and_backfill(db)
+}
+
+fn add_threads_home_and_backfill(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let has_home = match has_column(db, "threads", "home") {
     Ok(v) => v
     Err(e) => return Err(e)
@@ -429,12 +433,6 @@ fn add_client_columns_and_merged(db : sql_db::Db) -> Result[Unit, sql_db::SqlErr
   }
   Ok(())
 }
-
-/// A card posted in a chat its connect hid shows it again for everyone (schema.ts `DEFAULT_HIDDEN_ASKED`, the same words).
-pub let DEFAULT_HIDDEN_ASKED : String =
-"CREATE TRIGGER IF NOT EXISTS default_hidden_asked AFTER INSERT ON entries\n" +
-"WHEN NEW.kind = 'message' AND (NEW.card IS NOT NULL OR NEW.options IS NOT NULL) BEGIN\n" +
-"  UPDATE threads SET default_hidden = 0 WHERE id = NEW.thread AND default_hidden = 1;\nEND;"
 
 // Skip malformed usage when SQLite builds or updates the index.
 let SESSION_USAGE_UNPRICED_INDEX : String =
@@ -1159,6 +1157,7 @@ pub fn init_schema(
         )
       }
       run_v13_migrations(t, now_ms)?
+      reconcile_core_columns_in_tx(t)?
       install_post_blocks_in_tx(t)?
       if !has_archived_threads {
         t.exec("DROP INDEX IF EXISTS threads_archived; DROP TABLE IF EXISTS items;")?

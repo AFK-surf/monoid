@@ -360,6 +360,8 @@ test "open_schema_db skips reconcile_core_schema on future user_version above SC
     Err(e) => panic("attach seed db: " + e.message)
   }
   debug_assert(seed.exec("DROP TABLE rig_adds").is_ok(), "drop rig_adds")
+  debug_assert(seed.exec("ALTER TABLE sessions DROP COLUMN began_on").is_ok(), "drop sessions.began_on")
+  debug_assert(seed.exec("DROP VIEW merged; " + V13G_FEA98115_LEGACY_MERGED).is_ok(), "downgrade merged view")
   debug_assert(seed.exec("PRAGMA user_version = " + (station_store::SCHEMA_VERSION + 1).to_string()).is_ok(), "bump user_version to 14")
   seed.close()
 
@@ -374,6 +376,383 @@ test "open_schema_db skips reconcile_core_schema on future user_version above SC
     Err(e) => panic("attach check db: " + e.message)
   }
   debug_assert(check.has_schema("table", "rig_adds") is Ok(false), "v14 store must not recreate dropped rig_adds")
+  debug_assert(check.has_column("sessions", "began_on") is Ok(false), "v14 store must not re-add dropped sessions.began_on")
+  debug_assert(check.has_column("merged", "from_bot") is Ok(false), "v14 store must not rebuild stale merged view")
+  check.close()
+  v13g_cleanup_db(path)
+}
+
+// Frozen 2026-11-27 Node v13 (`fea98115ca6f`) SCHEMA fixture (59 tables, 36 indexes, 46 missing columns on shared tables).
+let V13G_FEA98115_SCHEMA : String =
+"CREATE TABLE IF NOT EXISTS mesh_relay_tokens ( hash TEXT PRIMARY KEY, scope TEXT NOT NULL, name TEXT NOT NULL, made_by TEXT NOT NULL, expires INTEGER NOT NULL );" +
+"CREATE INDEX IF NOT EXISTS mesh_relay_tokens_scope ON mesh_relay_tokens(scope, expires);" +
+"CREATE TABLE IF NOT EXISTS mesh_relay_registrations ( scope TEXT NOT NULL, node TEXT NOT NULL, issuer TEXT NOT NULL, generation INTEGER NOT NULL, name TEXT NOT NULL, made_by TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope, node) );" +
+"CREATE TABLE IF NOT EXISTS mesh_announcements ( scope TEXT NOT NULL, node TEXT NOT NULL, revision INTEGER NOT NULL, body TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(scope, node) );" +
+"CREATE TABLE IF NOT EXISTS mesh_relay_records ( scope TEXT NOT NULL, node TEXT NOT NULL, issuer TEXT NOT NULL, generation INTEGER NOT NULL, body TEXT NOT NULL, signature TEXT NOT NULL, PRIMARY KEY(scope,node) );" +
+"CREATE TABLE IF NOT EXISTS archive_suggestions ( thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS archive_policy ( id INTEGER PRIMARY KEY, at INTEGER NOT NULL, policy TEXT NOT NULL, author TEXT NOT NULL, summary TEXT NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS archive_verdicts ( thread INTEGER PRIMARY KEY, version INTEGER NOT NULL, at INTEGER NOT NULL, verdict TEXT NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS decision_checks ( id INTEGER PRIMARY KEY, session TEXT NOT NULL, created_at INTEGER NOT NULL, result TEXT NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS sessions ( key TEXT PRIMARY KEY, connect TEXT NOT NULL, scope TEXT NOT NULL, title TEXT, created_by TEXT, runtime TEXT NOT NULL, profile TEXT NOT NULL, profile_pinned INTEGER NOT NULL DEFAULT 0, profiles TEXT, model TEXT, effort TEXT, fast INTEGER, speed TEXT, tui INTEGER, afresh INTEGER, context INTEGER, context_before INTEGER, compactions INTEGER, runtime_session_id TEXT, workspace TEXT NOT NULL, token TEXT NOT NULL UNIQUE, running INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, last_active_at INTEGER NOT NULL, archived_at INTEGER, archived_by TEXT, shown_at INTEGER, cwd TEXT, original_runtime TEXT, conv TEXT );" +
+"CREATE INDEX IF NOT EXISTS sessions_live ON sessions (last_active_at) WHERE archived_at IS NULL;" +
+"CREATE INDEX IF NOT EXISTS sessions_live_profile ON sessions (profile, key) WHERE archived_at IS NULL;" +
+"CREATE INDEX IF NOT EXISTS sessions_running ON sessions (key) WHERE running = 1;" +
+"CREATE INDEX IF NOT EXISTS sessions_by_creator ON sessions (created_by, created_at);" +
+"CREATE TABLE IF NOT EXISTS threads ( id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, created_by TEXT, created_at INTEGER NOT NULL, archived_at INTEGER, home TEXT, hidden_at INTEGER, hidden_by TEXT, shown_at INTEGER, auto_title TEXT, auto_title_n INTEGER, auto_title_changes INTEGER NOT NULL DEFAULT 0, links TEXT, project TEXT, project_locked INTEGER NOT NULL DEFAULT 0, tags TEXT, UNIQUE (surface, channel, thread_ts) );" +
+"CREATE TABLE IF NOT EXISTS thread_sessions ( thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, left_at INTEGER, PRIMARY KEY (thread, session) );" +
+"CREATE INDEX IF NOT EXISTS thread_sessions_session ON thread_sessions (session);" +
+"CREATE TABLE IF NOT EXISTS slack_stops ( session TEXT NOT NULL, connect TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, event_ts TEXT NOT NULL, turn_id TEXT, PRIMARY KEY (session, connect, channel, thread_ts) );" +
+"CREATE INDEX IF NOT EXISTS threads_at ON threads (channel, thread_ts);" +
+"CREATE TABLE IF NOT EXISTS entries ( thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT, attachments TEXT, quotes TEXT, declared TEXT, at INTEGER NOT NULL, client TEXT, profile TEXT, runtime TEXT, options TEXT, card TEXT, proposal TEXT, PRIMARY KEY (thread, n) );" +
+"CREATE TABLE IF NOT EXISTS proposal_outcomes ( thread INTEGER NOT NULL, n INTEGER NOT NULL, status TEXT NOT NULL, project TEXT, resolved_by TEXT NOT NULL, resolved_at INTEGER NOT NULL, info_note TEXT, info_refs TEXT, info_synced INTEGER NOT NULL DEFAULT 0, info_op_id TEXT, PRIMARY KEY (thread, n) );" +
+"CREATE UNIQUE INDEX IF NOT EXISTS entries_ts ON entries (thread, ts) WHERE ts IS NOT NULL;" +
+"CREATE INDEX IF NOT EXISTS entries_people_by_n ON entries (thread, n) WHERE author_kind = 'person' AND kind = 'message';" +
+"CREATE TABLE IF NOT EXISTS deferred_files ( thread INTEGER NOT NULL, n INTEGER NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, url TEXT, ord INTEGER NOT NULL, resolved_at INTEGER, PRIMARY KEY (thread, n, file_id) );" +
+"CREATE INDEX IF NOT EXISTS deferred_files_by_id ON deferred_files (thread, file_id, n, ord);" +
+"CREATE INDEX IF NOT EXISTS deferred_files_unresolved ON deferred_files (thread, n, ord) WHERE resolved_at IS NULL;" +
+"CREATE TABLE IF NOT EXISTS downloaded_files ( scope TEXT NOT NULL, file_id TEXT NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (scope, file_id) );" +
+"CREATE INDEX IF NOT EXISTS downloaded_files_at ON downloaded_files (at);" +
+"CREATE TABLE IF NOT EXISTS comma_router_once ( id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, pending INTEGER NOT NULL );" +
+"CREATE INDEX IF NOT EXISTS comma_router_once_age ON comma_router_once (at);" +
+"CREATE INDEX IF NOT EXISTS comma_router_once_thread ON comma_router_once (thread);" +
+"CREATE TABLE IF NOT EXISTS comma_router_once_targets ( id INTEGER NOT NULL, position INTEGER NOT NULL, session TEXT NOT NULL, PRIMARY KEY (id, position) ) WITHOUT ROWID;" +
+"CREATE INDEX IF NOT EXISTS comma_router_once_target_session ON comma_router_once_targets (session, id);" +
+"CREATE TABLE IF NOT EXISTS comma_router_connects ( thread INTEGER NOT NULL, connect TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, connect) );" +
+"CREATE TABLE IF NOT EXISTS comma_task_participants ( thread INTEGER NOT NULL, connect TEXT NOT NULL, email TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, connect, email) );" +
+"CREATE TABLE IF NOT EXISTS deliveries ( thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session) );" +
+"CREATE INDEX IF NOT EXISTS deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL;" +
+"CREATE INDEX IF NOT EXISTS deliveries_session ON deliveries (session, thread);" +
+"CREATE INDEX IF NOT EXISTS deliveries_taken ON deliveries (session, delivered_at) WHERE delivered_at IS NOT NULL;" +
+"CREATE TABLE IF NOT EXISTS reads ( viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread) );" +
+"CREATE TABLE IF NOT EXISTS hidden_chats ( viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread) );" +
+"CREATE TABLE IF NOT EXISTS muted_chats ( viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread) );" +
+"CREATE TABLE IF NOT EXISTS profile_status ( profile TEXT PRIMARY KEY, check_json TEXT, checked_at INTEGER, quota_json TEXT, quota_at INTEGER );" +
+"CREATE TABLE IF NOT EXISTS bindings ( connect TEXT PRIMARY KEY, session_key TEXT NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS turns ( id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, wait_for TEXT, need TEXT, about_thread INTEGER, about_n INTEGER, about_ts TEXT, wait_watch INTEGER );" +
+"CREATE INDEX IF NOT EXISTS turns_by_session ON turns (session_key, started_at);" +
+"CREATE INDEX IF NOT EXISTS turns_ended ON turns (ended_at);" +
+"CREATE TABLE IF NOT EXISTS processes ( pgid INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, runtime TEXT NOT NULL, label TEXT NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS jobs ( id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL, cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, pgid INTEGER, exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0, log TEXT NOT NULL, watch INTEGER NOT NULL DEFAULT 0, queued INTEGER, screen INTEGER, size TEXT, small INTEGER );" +
+"CREATE INDEX IF NOT EXISTS jobs_by_session ON jobs (session_key);" +
+"CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state);" +
+"CREATE INDEX IF NOT EXISTS jobs_up ON jobs (state, port);" +
+"CREATE TABLE IF NOT EXISTS job_notices ( job_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL );" +
+"CREATE INDEX IF NOT EXISTS job_notices_by_job ON job_notices (job_id, at);" +
+"CREATE TABLE IF NOT EXISTS identities ( viewer TEXT NOT NULL, slack_user TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, slack_user) );" +
+"CREATE TABLE IF NOT EXISTS pins ( viewer TEXT NOT NULL, session TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, session) );" +
+"CREATE TABLE IF NOT EXISTS widget_states ( session TEXT NOT NULL, path TEXT NOT NULL, state TEXT NOT NULL, model TEXT, updated_at INTEGER NOT NULL, told_at INTEGER, PRIMARY KEY (session, path) );" +
+"CREATE TABLE IF NOT EXISTS dismissed ( viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread, n) );" +
+"CREATE TABLE IF NOT EXISTS kept_chats ( viewer TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (viewer, thread) );" +
+"CREATE TABLE IF NOT EXISTS closed_cards ( thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n) );" +
+"CREATE TABLE IF NOT EXISTS card_choices ( thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, ts TEXT, viewer TEXT NOT NULL, option TEXT NOT NULL, at INTEGER NOT NULL, told_at INTEGER, PRIMARY KEY (thread, n) );" +
+"CREATE INDEX IF NOT EXISTS card_choices_untold ON card_choices (session, at) WHERE told_at IS NULL;" +
+"CREATE TABLE IF NOT EXISTS moved_notes ( session TEXT PRIMARY KEY, text TEXT NOT NULL, told_at INTEGER );" +
+"CREATE TABLE IF NOT EXISTS usage ( id TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL, turn TEXT, thread INTEGER, person TEXT, profile TEXT, runtime TEXT NOT NULL, model TEXT, subagent INTEGER NOT NULL DEFAULT 0, fast INTEGER NOT NULL DEFAULT 0, input INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cache_write_long INTEGER NOT NULL, output INTEGER NOT NULL, calls INTEGER NOT NULL DEFAULT 1, context INTEGER, context_window INTEGER );" +
+"CREATE INDEX IF NOT EXISTS usage_at ON usage (at);" +
+"CREATE INDEX IF NOT EXISTS usage_session ON usage (session, at);" +
+"CREATE TABLE IF NOT EXISTS runtime_sessions ( session_key TEXT NOT NULL, id TEXT NOT NULL, profile TEXT, at INTEGER NOT NULL, runtime TEXT, PRIMARY KEY (session_key, id) );" +
+"CREATE INDEX IF NOT EXISTS runtime_sessions_by_id ON runtime_sessions (id);" +
+"CREATE INDEX IF NOT EXISTS sessions_by_runtime_id ON sessions (runtime_session_id) WHERE runtime_session_id IS NOT NULL;" +
+"CREATE TABLE IF NOT EXISTS usage_files ( path TEXT PRIMARY KEY, session TEXT, offset INTEGER NOT NULL, model TEXT );" +
+"CREATE TABLE IF NOT EXISTS opened_chats ( child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL, key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL, PRIMARY KEY (child_station, child) );" +
+"CREATE INDEX IF NOT EXISTS opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);" +
+"CREATE TABLE IF NOT EXISTS chat_shares ( session TEXT PRIMARY KEY, shared TEXT NOT NULL, write INTEGER NOT NULL DEFAULT 0, by TEXT NOT NULL, at INTEGER NOT NULL );" +
+"DROP TABLE IF EXISTS published;" +
+"CREATE TABLE IF NOT EXISTS relayed_to ( connect TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (connect, channel) );" +
+"CREATE TABLE IF NOT EXISTS connect_threads ( connect TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, station TEXT NOT NULL, PRIMARY KEY (connect, channel, thread_ts) );" +
+"CREATE TABLE IF NOT EXISTS remote_runs ( job TEXT PRIMARY KEY, at INTEGER NOT NULL, session TEXT NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS transcript_lengths ( session TEXT PRIMARY KEY, n INTEGER NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS session_usage ( session TEXT PRIMARY KEY, usage TEXT NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS device_builds ( id TEXT PRIMARY KEY, build INTEGER NOT NULL, at INTEGER NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS device_builds_since ( one INTEGER PRIMARY KEY CHECK (one = 1), at INTEGER NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS model_stars ( ws TEXT NOT NULL, sub TEXT NOT NULL, stars TEXT NOT NULL, PRIMARY KEY (ws, sub) );" +
+"CREATE TABLE IF NOT EXISTS progress_prefs ( ws TEXT NOT NULL, sub TEXT NOT NULL, email TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (ws, sub) );" +
+"CREATE INDEX IF NOT EXISTS progress_prefs_by_email ON progress_prefs (ws, email);" +
+"CREATE TABLE IF NOT EXISTS preset_projects ( workspace TEXT NOT NULL, sub TEXT NOT NULL, json TEXT NOT NULL, meta TEXT, PRIMARY KEY (workspace, sub) );" +
+"CREATE TABLE IF NOT EXISTS session_creators ( session_key TEXT PRIMARY KEY, email_lower TEXT, sub TEXT NOT NULL );" +
+"CREATE INDEX IF NOT EXISTS session_creators_by_email ON session_creators (email_lower, sub) WHERE email_lower IS NOT NULL;" +
+"CREATE TABLE IF NOT EXISTS project_rename_events ( seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT NOT NULL, action TEXT NOT NULL DEFAULT 'rename', from_name TEXT NOT NULL, to_name TEXT NOT NULL, renamed_at INTEGER NOT NULL, wall_at INTEGER NOT NULL DEFAULT 0, origin_seq INTEGER NOT NULL DEFAULT 0, op_key TEXT, op_id TEXT, pending_peers TEXT NOT NULL DEFAULT '[]', pending_roster INTEGER NOT NULL DEFAULT 0, pending_info INTEGER NOT NULL DEFAULT 0, local_updated INTEGER NOT NULL DEFAULT 0, remote_updated INTEGER NOT NULL DEFAULT 0 );" +
+"CREATE INDEX IF NOT EXISTS project_rename_events_ws_seq ON project_rename_events (workspace, seq);" +
+"CREATE INDEX IF NOT EXISTS project_rename_events_ws_at ON project_rename_events (workspace, renamed_at);" +
+"CREATE UNIQUE INDEX IF NOT EXISTS project_rename_events_ws_op ON project_rename_events (workspace, op_key) WHERE op_key IS NOT NULL;" +
+"CREATE UNIQUE INDEX IF NOT EXISTS project_rename_events_ws_opid ON project_rename_events (workspace, op_id) WHERE op_id IS NOT NULL;" +
+"CREATE TABLE IF NOT EXISTS project_rename_op_keys ( workspace TEXT NOT NULL, op_key TEXT NOT NULL, event_seq INTEGER NOT NULL, PRIMARY KEY (workspace, op_key) );" +
+"CREATE TABLE IF NOT EXISTS board_drafts ( ws TEXT NOT NULL, sub TEXT NOT NULL, drafts TEXT NOT NULL, PRIMARY KEY (ws, sub) );" +
+"CREATE TABLE IF NOT EXISTS handed_over ( session TEXT PRIMARY KEY, station TEXT NOT NULL, ws TEXT, thread INTEGER, there INTEGER, at INTEGER NOT NULL );" +
+"CREATE TABLE IF NOT EXISTS handover_in ( id TEXT PRIMARY KEY, ctx TEXT NOT NULL );"
+
+let V13G_FEA98115_LEGACY_MERGED : String = "CREATE VIEW merged AS SELECT m.thread, m.n, m.ts, m.author_kind, m.author, CASE WHEN e.n IS NULL THEN m.text ELSE e.text END AS text, CASE WHEN e.n IS NULL THEN m.attachments ELSE e.attachments END AS attachments, CASE WHEN e.n IS NULL THEN m.quotes ELSE e.quotes END AS quotes, m.declared, m.client, m.at AS created_at, e.at AS edited_at FROM entries m LEFT JOIN entries e ON e.thread = m.thread AND e.n = (SELECT MAX(x.n) FROM entries x WHERE x.thread = m.thread AND x.target = m.n) WHERE m.kind = 'message';"
+
+fn v13g_col_map(db : sql_db::Db, tbl : String) -> Map[String, String] {
+  let rows = match db.all("PRAGMA table_info('" + tbl + "')", []) {
+    Ok(rs) => rs
+    Err(e) => panic("table_info(" + tbl + "): " + e.message)
+  }
+  let out : Map[String, String] = Map::new()
+  for r in rows {
+    let name = match sql_db::row_val(r, "name") { Str(s) => s; _ => "" }
+    let typ = match sql_db::row_val(r, "type") { Str(s) => s; _ => "" }
+    let notnull = station_store::json_i64(sql_db::row_val(r, "notnull")).unwrap_or(-1L)
+    let dflt = match sql_db::row_val(r, "dflt_value") {
+      base_codec::Json::Null => "<NULL>"
+      base_codec::Json::Str(s) => "S:" + s
+      other => base_codec::json_stringify(other)
+    }
+    out.set(name, typ + "|" + notnull.to_string() + "|" + dflt)
+  }
+  out
+}
+
+fn v13g_seed_fea98115_db(path : String) -> Unit {
+  let seed = match sql_db::Db::create(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create fea98115 db: " + e.message)
+  }
+  debug_assert(seed.exec("PRAGMA user_version = 13").is_ok(), "set user_version=13")
+  debug_assert(seed.exec(V13G_FEA98115_SCHEMA).is_ok(), "seed fea98115 schema")
+  debug_assert(seed.exec(V13G_FEA98115_LEGACY_MERGED).is_ok(), "seed legacy merged view")
+  debug_assert(
+    seed.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('s1','chat','thread','claude','p1','/ws','tok-1',1000,1000);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','t1',1000);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,client) VALUES(1,1,'message','1000.1','person','alice@example.com','hello legacy',1000,'web');" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,client) VALUES(1,2,'message','1000.2','agent','other-agent','来自 [其他对话](https://app.still.fail/o/ws/st/chat:other)',1000,'web');" +
+      "INSERT INTO turns(id,session_key,kind,started_at) VALUES('turn1','s1','message',1000);" +
+      "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j1','s1','job','echo ok','/ws','jtok','running',1000,'/tmp/j1');" +
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at) VALUES('','s2','','s1','k1',1000);" +
+      "INSERT INTO deferred_files(thread,n,file_id,name,size,ord) VALUES(1,1,'f1','a.png',10,0);" +
+      "INSERT INTO usage(id,at,session,runtime,input,cache_read,cache_write,cache_write_long,output) VALUES('u1',1000,'s1','claude',1,0,0,0,2);" +
+      "INSERT INTO usage_files(path,session,offset) VALUES('/t1','s1',10);" +
+      "INSERT INTO pins(viewer,session,at) VALUES('alice@example.com','s1',1000);" +
+      "INSERT INTO chat_shares(session,shared,by,at) VALUES('s1','[]','alice@example.com',1000);" +
+      "INSERT INTO handed_over(session,station,at) VALUES('s3','st-2',1000);",
+    ).is_ok(),
+    "seed fea98115 sample rows",
+  )
+  seed.close()
+}
+
+test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 46 missing columns, legacy merged view, default_hidden_asked, and stays write-free on reopen" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-fea98115-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let disk_path = path + ".disk.db"
+  v13g_cleanup_db(path)
+  v13g_cleanup_db(disk_path)
+  v13g_seed_fea98115_db(path)
+
+  // 1) Verbatim fea98115 SCHEMA (no addLetters/addListState): reconcile_core_schema alone returns Ok([]) with zero drift.
+  let ref_db = match sql_db::Db::create(":memory:", wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("create ref db: " + e.message)
+  }
+  debug_assert(ref_db.exec(station_store::core_schema_ddl()).is_ok(), "exec core_schema_ddl")
+  let declared = station_store::core_schema_declared_objects()
+  let ref_tables : Array[String] = []
+  for o in declared {
+    if o.0 == "table" { ref_tables.push(o.1) }
+  }
+  debug_assert(ref_tables.length() >= 82, "expected >= 82 core tables, got " + ref_tables.length().to_string())
+
+  let db = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach verbatim fea98115 db: " + e.message)
+  }
+  let pre_objs = v13g_schema_objects(db)
+  let mut pre_missing = 0
+  for tbl in ref_tables {
+    if v13g_has_object(pre_objs, "table", tbl) {
+      let want = v13g_col_map(ref_db, tbl)
+      let got = v13g_col_map(db, tbl)
+      for col in want.keys() {
+        if !got.contains(col) {
+          pre_missing += 1
+        }
+      }
+    }
+  }
+  debug_assert(pre_missing == 46, "expected exactly 46 missing columns on verbatim fea98115 before reconcile, got " + pre_missing.to_string())
+
+  match station_store::reconcile_core_schema(db) {
+    Ok(ws) => debug_assert(ws.length() == 0, "expected zero warnings from reconcile_core_schema on verbatim fea98115: " + ws.join("; "))
+    Err(e) => panic("reconcile_core_schema failed on verbatim fea98115: " + e.message)
+  }
+
+  let got_objs = v13g_schema_objects(db)
+  let missing_objs : Array[String] = []
+  for o in declared {
+    if !v13g_has_object(got_objs, o.0, o.1) {
+      missing_objs.push(o.0 + ":" + o.1)
+    }
+  }
+  debug_assert(missing_objs.length() == 0, "missing declared objects after fea98115 reconcile: " + missing_objs.join(", "))
+  debug_assert(v13g_has_object(got_objs, "trigger", "default_hidden_asked"), "default_hidden_asked present")
+  debug_assert(v13g_has_object(got_objs, "trigger", "turn_sync_seq_ins"), "turn_sync_seq_ins present")
+  debug_assert(v13g_has_object(got_objs, "trigger", "turn_sync_seq_upd"), "turn_sync_seq_upd present")
+
+  // Verify every table in core_schema_ddl matches (type, notnull, dflt_value) column-by-column.
+  let col_diffs : Array[String] = []
+  for tbl in ref_tables {
+    let want = v13g_col_map(ref_db, tbl)
+    let got = v13g_col_map(db, tbl)
+    for col in want.keys() {
+      match got.get(col) {
+        Some(sig) => if sig != want.get(col).unwrap_or("") {
+          col_diffs.push(tbl + "." + col + " got=" + sig + " want=" + want.get(col).unwrap_or(""))
+        }
+        None => col_diffs.push(tbl + "." + col + " MISSING")
+      }
+    }
+  }
+  ref_db.close()
+  debug_assert(col_diffs.length() == 0, "column drift after fea98115 reconcile: " + col_diffs.join("; "))
+
+  // Verify merged view gained all 4 columns and still returns the seeded row.
+  for col in ["client", "agent_identity", "letter", "from_bot"] {
+    debug_assert(db.has_column("merged", col) is Ok(true), "merged missing " + col)
+  }
+  match db.first("SELECT text, client, agent_identity, letter, from_bot FROM merged WHERE thread = 1 AND n = 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(base_codec::json_eq(sql_db::row_val(r, "text"), base_codec::json_str("hello legacy")), "merged row text")
+      debug_assert(base_codec::json_eq(sql_db::row_val(r, "client"), base_codec::json_str("web")), "merged row client")
+      debug_assert(sql_db::row_val(r, "from_bot") is base_codec::Json::Null, "merged row from_bot NULL")
+    }
+    _ => panic("legacy row missing from rebuilt merged view")
+  }
+
+  // Direct `reconcile_core_schema` warm call must run zero DDL, emit zero warnings, and change zero rows/schema_version.
+  let sv_before = v13g_schema_version(db)
+  let tc_before = db.total_changes()
+  let _ = sql_db::take_meter_top(most=256)
+  match station_store::reconcile_core_schema(db) {
+    Ok(ws) => debug_assert(ws.length() == 0, "expected zero warnings on direct warm reconcile: " + ws.join("; "))
+    Err(e) => panic("direct warm reconcile failed: " + e.message)
+  }
+  let reconcile_sql = sql_db::take_meter_top(most=256)
+  for line in reconcile_sql {
+    debug_assert(
+      !line.contains("CREATE ") && !line.contains("ALTER ") && !line.contains("DROP VIEW"),
+      "direct warm reconcile ran DDL: " + line,
+    )
+  }
+  debug_assert(v13g_schema_version(db) == sv_before, "schema_version changed on direct warm reconcile")
+  debug_assert(db.total_changes() == tc_before, "total_changes changed on direct warm reconcile")
+
+  // Verify entries.letter backfill preserved the incoming cross-chat agent message.
+  match db.first("SELECT letter FROM entries WHERE thread = 1 AND n = 2", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "letter") {
+      base_codec::Json::Str(s) => debug_assert(s.contains("\"way\":\"in\""), "expected way=in in letter JSON, got: " + s)
+      other => panic("expected non-NULL letter string after reconcile, got: " + base_codec::json_stringify(other))
+    }
+    _ => panic("incoming letter row missing after reconcile")
+  }
+
+  // Verify default_hidden_asked trigger actually fires after reconciliation.
+  debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at,default_hidden) VALUES(2,'slack:c','C1','t2',1000,1)").is_ok(), "insert hidden thread")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(2,1,'message','2000.1','agent','s1','ask','{\"type\":\"options\"}',2000)").is_ok(), "insert card message")
+  match db.first("SELECT default_hidden FROM threads WHERE id = 2", []) {
+    Ok(Some(r)) => debug_assert(station_store::json_i64(sql_db::row_val(r, "default_hidden")) == Some(0L), "default_hidden cleared by trigger")
+    _ => panic("thread 2 missing")
+  }
+  db.close()
+  v13g_cleanup_db(path)
+
+  // 2) Full on-disk 2026-11-27 baseline (SCHEMA + addLetters + addListState tables): full open_schema_db_detail
+  // returns Ok((None, false)) and subsequent warm reopen performs zero CREATE/ALTER/DROP VIEW and zero writes.
+  v13g_seed_fea98115_db(disk_path)
+  let extra = match sql_db::Db::attach(disk_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach disk fea98115 db: " + e.message)
+  }
+  debug_assert(
+    extra.exec(
+      "CREATE TABLE IF NOT EXISTS letters (thread INTEGER NOT NULL, n INTEGER NOT NULL, ts TEXT NOT NULL, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, attachments TEXT, at INTEGER NOT NULL, letter TEXT NOT NULL, PRIMARY KEY (thread, n));" +
+      "CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session));" +
+      "CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;" +
+      "CREATE TABLE IF NOT EXISTS thread_state (thread INTEGER PRIMARY KEY, last_n INTEGER NOT NULL, said_n INTEGER, person_n INTEGER, letters INTEGER NOT NULL);" +
+      "CREATE TABLE IF NOT EXISTS thread_people (thread INTEGER NOT NULL, author TEXT NOT NULL, first_n INTEGER NOT NULL, PRIMARY KEY (thread, author)) WITHOUT ROWID;" +
+      "CREATE TABLE IF NOT EXISTS session_first (session TEXT PRIMARY KEY, thread INTEGER NOT NULL, n INTEGER NOT NULL) WITHOUT ROWID;",
+    ).is_ok(),
+    "seed addLetters + addListState tables",
+  )
+  extra.close()
+
+  match open_schema_db_detail(disk_path, 2000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("unexpected on-disk fea98115 reopen: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("on-disk fea98115 reopen failed: " + e)
+  }
+  let obs = match sql_db::Db::attach(disk_path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach repaired disk fea98115 db: " + e.message)
+  }
+  let dv2_before = v13g_data_version(obs)
+  let sv2_before = v13g_schema_version(obs)
+  let _ = sql_db::take_meter_top(most=256)
+  match open_schema_db_detail(disk_path, 3000L) {
+    Ok((None, false)) => ()
+    Ok((warn, fresh)) =>
+    panic("unexpected second warm reopen: fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("second warm reopen failed: " + e)
+  }
+  let ran_sql = sql_db::take_meter_top(most=256)
+  for line in ran_sql {
+    debug_assert(
+      !line.contains("CREATE ") && !line.contains("ALTER ") && !line.contains("DROP VIEW"),
+      "second warm reopen ran DDL: " + line,
+    )
+  }
+  debug_assert(v13g_data_version(obs) == dv2_before, "data_version changed on warm reopen")
+  debug_assert(v13g_schema_version(obs) == sv2_before, "schema_version changed on warm reopen")
+  match obs.first("SELECT letter FROM entries WHERE thread = 1 AND n = 2", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "letter") {
+      base_codec::Json::Str(s) => debug_assert(s.contains("\"way\":\"in\""), "expected way=in in letter JSON after reopen, got: " + s)
+      other => panic("expected non-NULL letter string after reopen, got: " + base_codec::json_stringify(other))
+    }
+    _ => panic("incoming letter row missing after reopen")
+  }
+  obs.close()
+  v13g_cleanup_db(disk_path)
+}
+
+test "missing columns and stale merged view stop at first SQLITE_BUSY with remaining count and recover after unlock" (w : World) {
+  station_sys::set_world(w)
+  let path = station_sys::tmpdir() + "/v13-cols-busy-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  v13g_cleanup_db(path)
+  v13g_seed_fea98115_db(path)
+
+  let lock = match sql_db::Db::attach(path, wait_ms=0) {
+    Ok(d) => d
+    Err(e) => panic("attach lock db: " + e.message)
+  }
+  debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), "hold BEGIN IMMEDIATE")
+  match open_schema_db_detail(path, 2000L, nonfatal_busy_ms=20) {
+    Ok((Some(warn), false)) => {
+      debug_assert(warn.contains("remaining"), "busy lock warning must report remaining count, got: " + warn)
+    }
+    Ok((warn, fresh)) =>
+    panic("expected Some(warn) and fresh=false under busy lock, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("open_schema_db_detail must not fail startup under busy lock: " + e)
+  }
+  let _ = lock.exec("ROLLBACK")
+  lock.close()
+
+  // Unlock -> reconcile_core_schema recovers everything cleanly; only non-core `main.letters` warns in read_indexes.
+  match open_schema_db_detail(path, 3000L) {
+    Ok((Some("no such table: main.letters"), false)) => ()
+    Ok((warn, fresh)) =>
+    panic("expected clean recovery after unlock, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
+    Err(e) => panic("recovery reopen failed: " + e)
+  }
+  let check = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("attach check db: " + e.message)
+  }
+  debug_assert(check.has_column("turns", "thread") is Ok(true), "turns.thread restored after unlock")
+  debug_assert(check.has_column("entries", "from_bot") is Ok(true), "entries.from_bot restored after unlock")
+  debug_assert(check.has_column("merged", "from_bot") is Ok(true), "merged.from_bot restored after unlock")
+  debug_assert(check.has_schema("trigger", "default_hidden_asked") is Ok(true), "default_hidden_asked restored after unlock")
+  debug_assert(check.has_schema("trigger", "turn_sync_seq_ins") is Ok(true), "turn_sync_seq_ins restored after unlock")
   check.close()
   v13g_cleanup_db(path)
 }

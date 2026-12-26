@@ -1630,8 +1630,23 @@ pub fn Db::has_column(self : Db, table : String, column : String) -> Result[Bool
   }
 }
 
+fn Db::table_column_names(self : Db, table : String) -> Result[Map[String, Bool], SqlError] {
+  let rows = self.all_rows("SELECT name FROM pragma_table_info(?1)", [base_codec::json_str(table)])?
+  let cols : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    if rows[i].length() > 0 {
+      match rows[i][0] {
+        base_codec::Json::Str(name) => cols.set(name, true)
+        _ => ()
+      }
+    }
+  }
+  Ok(cols)
+}
+
 /// `has_column` of each `(table, column)`, in order, the schema cookie read once for all of them (and once more after
-/// what SQLite had to be asked, to keep it).
+/// what SQLite had to be asked, to keep it). Cache misses are grouped per table so each table runs
+/// `SELECT name FROM pragma_table_info(?1)` at most once and populates every existing column plus missing queried ones.
 pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[Array[Bool], SqlError] {
   let out : Array[Bool] = []
   if queries.length() == 0 {
@@ -1639,13 +1654,18 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
   }
   // An unqualified column lookup sees a TEMP table before main. Its columns
   // cannot be read from or kept under main's cookie, even on this connection.
-  let sql = "SELECT 1 AS x FROM pragma_table_info(?1) WHERE name = ?2 LIMIT 1"
   if (self.conn_has_untrusted_temp && self.conn_has_temp) || !self.schema_usable()? {
+    let loaded : Map[String, Map[String, Bool]] = Map::new()
     for q in queries {
-      match self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)]) {
-        Ok(r) => out.push(r is Some(_))
-        Err(e) => return Err(e)
+      let cols = match loaded.get(q.0) {
+        Some(c) => c
+        None => {
+          let c = self.table_column_names(q.0)?
+          loaded.set(q.0, c)
+          c
+        }
       }
+      out.push(cols.contains(q.1))
     }
     return Ok(out)
   }
@@ -1655,13 +1675,39 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
   }
   let cookie = self.schema.cookie
   let file_key = self.schema_file_key()
-  let asked : Array[(String, Bool)] = []
+  // Resolve local cache keys once; batch any local misses into a single SHARED_SCHEMA_COLS lock acquisition.
+  let keys : Array[Option[String]] = []
+  let local_misses : Array[String] = []
   for q in queries {
-    let key = match column_cache_key(q.0, q.1) {
+    let key = column_cache_key(q.0, q.1)
+    keys.push(key)
+    match key {
+      Some(k) if !self.cols.contains(k) => local_misses.push(k)
+      _ => ()
+    }
+  }
+  let shared_hits : Map[String, Bool] = match file_key {
+    Some(fk) if local_misses.length() > 0 => shared_schema_cols_get_many(fk, cookie, local_misses)
+    _ => Map::new()
+  }
+  let loaded_tables : Map[String, Map[String, Bool]] = Map::new()
+  let temp_loaded : Map[String, Map[String, Bool]] = Map::new()
+  let asked : Array[(String, Bool)] = []
+  let asked_seen : Map[String, Bool] = Map::new()
+  for i in 0..<queries.length() {
+    let q = queries[i]
+    let key = match keys[i] {
       Some(k) => k
       None => {
-        let row = self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)])?
-        out.push(row is Some(_))
+        let cols = match temp_loaded.get(q.0) {
+          Some(c) => c
+          None => {
+            let c = self.table_column_names(q.0)?
+            temp_loaded.set(q.0, c)
+            c
+          }
+        }
+        out.push(cols.contains(q.1))
         continue
       }
     }
@@ -1672,11 +1718,7 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
       }
       None => ()
     }
-    let shared = match file_key {
-      Some(fk) => shared_schema_col_get(fk, cookie, key)
-      None => None
-    }
-    match shared {
+    match shared_hits.get(key) {
       Some(b) => {
         self.cols.set(key, b)
         out.push(b)
@@ -1684,11 +1726,26 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
       }
       None => ()
     }
-    let has = match self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)]) {
-      Ok(r) => r is Some(_)
-      Err(e) => return Err(e)
+    let cols = match loaded_tables.get(q.0) {
+      Some(c) => c
+      None => {
+        let c = self.table_column_names(q.0)?
+        for cname in c.keys() {
+          let ckey = q.0 + "\u{0}" + cname
+          if !asked_seen.contains(ckey) {
+            asked_seen.set(ckey, true)
+            asked.push((ckey, true))
+          }
+        }
+        loaded_tables.set(q.0, c)
+        c
+      }
     }
-    asked.push((key, has))
+    let has = cols.contains(q.1)
+    if !has && !asked_seen.contains(key) {
+      asked_seen.set(key, true)
+      asked.push((key, false))
+    }
     out.push(has)
   }
   if asked.length() > 0 && self.schema_still()? && self.cols_cookie == self.schema.cookie {
