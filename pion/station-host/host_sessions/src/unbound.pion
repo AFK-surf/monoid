@@ -84,9 +84,7 @@ fn unbound_resumes_again(owner : TurnOwner, go : (String, String, Int64) -> Unit
   let kept = owner.failover.unbound_resumes.keys()
   for key in kept {
     let (turn, tid) = match owner.failover.unbound_resumes.get(key) { Some(t) => t; None => continue }
-    if owner.failover.crash_resumes.untold.get(key) == Some(turn) { crash_resume_later(owner, key, turn, tid); continue }
-    let _ = owner.failover.unbound_resumes.remove(key)
-    go(key, turn, tid)
+    put_off_resume_begun(owner, key, turn, tid, go)
   }
   kept
 }

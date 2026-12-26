@@ -797,7 +797,7 @@ fn handle_release(w : World,s : Scope,engine : SessionEngine,db : sql_db::Db,job
   complete_pending_closes_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, copies, devices=devices, remoting=remoting)
   if !owner.rooms.held(key) {
     match owner.rooms.take_deferred_recovery(key) {
-      Some((turn, tid)) => launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid)
+      Some((turn, tid)) => put_off_resume_begun(owner, key, turn, tid, fn(k : String, t : String, th : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, owner, k, t, th) })
       None => ()
     }
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -810,7 +810,7 @@ fn handle_release_stopped(w : World,s : Scope,engine : SessionEngine,db : sql_db
   complete_pending_closes_at(Some(w), clock_now_ms(w), db, jobs, owner, key, connects, passwords, copies, devices=devices, remoting=remoting)
   if !owner.rooms.held(key) {
     match owner.rooms.take_deferred_recovery(key) {
-      Some((turn, tid)) => launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid)
+      Some((turn, tid)) => put_off_resume_begun(owner, key, turn, tid, fn(k : String, t : String, th : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, owner, k, t, th) })
       None => ()
     }
     match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }

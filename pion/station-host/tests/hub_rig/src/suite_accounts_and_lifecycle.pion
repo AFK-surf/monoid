@@ -264,13 +264,13 @@ fn suite_agent_start_errors_restart(w : World) -> Unit {
     let _ = rig.mcp_ok(t2.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("finished"))]))
 
     // Simulate an abrupt crash: stop rig1, then restore the exact DB state left by a crash
-    // (`turns.ended_at IS NULL, outcome IS NULL` and `sessions.running = 1`, no handover.json)
+    // (`turns.ended_at IS NULL, outcome IS NULL`, about no notice of a stop, and `sessions.running = 1`, no handover.json)
     // so `rig2`'s startup recovery exercises `adopt_turn.pion::end_cut_off`!
     let dir = rig.data
     rig.stop_keep_dir()
     let _ = (station_jobs::sys_fs().remove_file)(dir + "/run/handover.json")
     let crash_db = match sql_db::Db::attach(dir + "/stillfail.db", 5000) { Ok(d) => d; Err(e) => panic(e.message) }
-    let _ = crash_db.run("UPDATE turns SET ended_at=NULL, outcome=NULL, detail=NULL WHERE session_key IN (?1, ?2)", [base_codec::json_str(k1), base_codec::json_str(k2)])
+    let _ = crash_db.run("UPDATE turns SET ended_at=NULL, outcome=NULL, detail=NULL, about_n=NULL WHERE session_key IN (?1, ?2)", [base_codec::json_str(k1), base_codec::json_str(k2)])
     let _ = crash_db.run("UPDATE sessions SET running=1 WHERE key IN (?1, ?2)", [base_codec::json_str(k1), base_codec::json_str(k2)])
     crash_db.close()
 

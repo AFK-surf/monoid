@@ -48,7 +48,7 @@ fn crash_wait_over(db : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlErr
 // off is looked at. One whose chat went on since, was archived or is another station's is let be.
 fn crash_waits_left(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "crash_waits")? { return Ok(()) }
-  let rows = db.all("SELECT c.session,c.turn,c.unread FROM crash_waits c JOIN sessions s ON s.key=c.session WHERE s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=c.session) AND c.turn=(SELECT u.id FROM turns u WHERE u.session_key=c.session ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1)", [])?
+  let rows = db.all("SELECT c.session,c.turn,c.unread FROM crash_waits c JOIN sessions s ON s.key=c.session WHERE s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=c.session) AND c.turn=(SELECT u.id FROM turns u WHERE u.session_key=c.session AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1)", [])?
   for r in rows { leave_to_next(db, text_column(r, "session"), text_column(r, "turn"), int_column(r, "unread") != 0L)? }
   let _ = db.run("DELETE FROM crash_waits", [])?
   Ok(())
@@ -60,7 +60,17 @@ fn crash_resume_later(owner : TurnOwner, key : String, turn : String, tid : Int6
   let c = owner.failover.crash_resumes
   owner.failover.unbound_resumes.set(key, (turn, tid))
   if !c.order.contains(key) { c.order.push(key) }
-  c.untold.set(key, turn)
+  crash_resume_untold(owner, key, turn)
+}
+
+fn crash_resume_untold(owner : TurnOwner, key : String, turn : String) -> Unit { owner.failover.crash_resumes.untold.set(key, turn) }
+
+// A resume that waited for something else (its workspace, its room) gone on with (`go`). One of a crash waits for its
+// turn among those: what they waited for may be there for all at once.
+fn put_off_resume_begun(owner : TurnOwner, key : String, turn : String, tid : Int64, go : (String, String, Int64) -> Unit) -> Unit {
+  if owner.failover.crash_resumes.untold.get(key) == Some(turn) { crash_resume_later(owner, key, turn, tid); return }
+  let _ = owner.failover.unbound_resumes.remove(key)
+  go(key, turn, tid)
 }
 
 // Whether `key`'s resume is still being opened: begun, or kept until its account's login is there. An agent is at work

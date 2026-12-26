@@ -254,6 +254,7 @@ fn adopt_cut_off_turns_with(
           Ok(true) => {
             let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
             if owner.rooms.held(key) {
+              if !auto_resume_cut_off { crash_resume_untold(owner, key, turn) }
               owner.rooms.defer_recovery(key, turn, tid)
             } else {
               on_auto_resume(key, turn, tid)
@@ -283,9 +284,9 @@ fn adopt_cut_off_turns_with(
 fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (String, Option[PendingInput]) {
   let mut words = cut_off_words(db, owner, key)
   // (cut off before the agent said which session it is: it goes on in a new one, which holds nothing of what was asked.
-  // One begun afresh is told where to read as it opens)
-  match db.first("SELECT 1 FROM sessions WHERE key=?1 AND ifnull(runtime_session_id,'')='' AND ifnull(afresh,0)=0", [base_codec::json_str(key)]) {
-    Ok(Some(_)) => words = told_resume_lost(db, key) + "\n\n" + words
+  // One cleared is told where to read as it opens: `turn_afresh_plan`)
+  match db.first("SELECT 1 FROM sessions WHERE key=?1 AND ifnull(runtime_session_id,'')=''", [base_codec::json_str(key)]) {
+    Ok(Some(_)) if cleared_note(db, owner, key).is_none() => words = told_resume_lost(db, key) + "\n\n" + words
     _ => ()
   }
   let mut pending_input : Option[PendingInput] = None

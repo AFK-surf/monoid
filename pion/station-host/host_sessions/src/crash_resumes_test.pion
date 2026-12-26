@@ -169,6 +169,23 @@ test "crash resumes: those kept until the station is in its workspace again go o
   })
 }
 
+test "crash resumes: those whose room was held as the station started go on a few at a time too, and are told" (w : World) {
+  crs_run(w, "room", 6, fn(s, r) {
+    let keys = ["c-1", "c-2", "c-3", "c-4", "c-5", "c-6"]
+    for key in keys { crs_must(r.owner.rooms.start(key, true), key + " held") }
+    r.adopt()
+    let _ = r.tick(w, s)
+    crs_must(r.owner.active.length() == 0, "none begins while its room is held")
+    for key in keys {
+      r.owner.rooms.end(key)
+      let (turn, tid) = match r.owner.rooms.take_deferred_recovery(key) { Some(t) => t; None => panic(key + " not kept") }
+      put_off_resume_begun(r.owner, key, turn, tid, fn(k : String, t : String, th : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, k, t, th) })
+    }
+    let _ = r.tick(w, s)
+    crs_must(r.owner.active.length() == CRASH_RESUMES_AT_ONCE && r.said().length() == CRASH_RESUMES_AT_ONCE, "a few at a time, each told")
+  })
+}
+
 test "crash resumes: a station killed again before it began them all leaves those to the next, once each" (w : World) {
   crs_run(w, "killed", 7, fn(s, r) {
     jno_must_run(r.db, "UPDATE turns SET detail=?1", [base_codec::json_str(WORDS_UNREAD)])
@@ -207,18 +224,35 @@ test "crash resumes: a runtime that does not go on by itself is left for a perso
   })
 }
 
-test "crash resumes: one killed before its session was known begins a new one, and is told where to read what was asked" (w : World) {
-  crs_run(w, "no-session", 3, fn(s, r) {
-    jno_must_run(r.db, "UPDATE sessions SET runtime_session_id='known' WHERE key='c-2'", [])
-    // (one begun afresh is told so as it opens)
-    jno_must_run(r.db, "UPDATE sessions SET runtime_session_id=NULL,afresh=CASE WHEN key='c-3' THEN 1 ELSE 0 END WHERE key!='c-2'", [])
-    for i in 1..<4 {
-      let (words, _) = auto_resume_prompt_for(r.db, r.owner, "c-" + i.to_string())
-      let lost = words.contains("Your earlier conversation could not be restored") && words.contains("session_history with chat c-1")
-      crs_must(words.contains(station_drivers::RESUME_AFTER_RESTART) && lost == (i == 1), i.to_string() + ": " + words)
-    }
+// How often `text` says to read the earlier conversation back, in any of the ways it is said.
+fn crs_read_backs(text : String) -> Int {
+  let mut n = 0
+  for say in ["Your earlier conversation could not be restored", "People cleared your context", "This is a new conversation: your earlier one"] { n = n + text.split(say).length() - 1 }
+  n
+}
+
+test "crash resumes: one killed before its session was known begins a new one, told once where to read what was asked" (w : World) {
+  crs_run(w, "no-session", 5, fn(s, r) {
+    jno_must_run(r.db, "UPDATE sessions SET runtime_session_id=CASE WHEN key='c-2' THEN 'known' END", [])
+    // (`afresh`: set to begin anew once its cache is cold, or handed here from another station. It says of no session)
+    jno_must_run(r.db, "UPDATE sessions SET afresh=1 WHERE key IN ('c-4','c-5')", [])
+    // (people cleared these two: told so as it opens)
+    for key in ["c-3", "c-5"] { crs_must(station_store::ran_in(r.db, key, "before", None, 1000L).is_ok(), key + " ran in one before") }
     r.adopt()
     let _ = r.tick(w, s)
-    crs_must(bpr_launched(r.told).length() == 3, "all go on")
+    r.clock.advance(CRASH_RESUME_OPENS_MS)
+    let _ = r.tick(w, s)
+    let given = bpr_launched(r.told)
+    crs_must(given.length() == 5, "all go on: " + given.length().to_string())
+    for i in 1..<6 {
+      let key = "c-" + i.to_string()
+      let said : Array[String] = []
+      for g in given { if g.starts_with(key + ":") { said.push(g) } }
+      crs_must(said.length() == 1, key + " given once: " + given.join("\n---\n"))
+      let text = said[0]
+      crs_must(text.contains(station_drivers::RESUME_AFTER_RESTART), key + " told that it was cut off")
+      crs_must(crs_read_backs(text) == (if i == 2 { 0 } else { 1 }), key + " told once where to read: " + text)
+      crs_must(text.contains("People cleared your context") == (i == 3 || i == 5), key + " told of the clearing alone where it was cleared: " + text)
+    }
   })
 }
