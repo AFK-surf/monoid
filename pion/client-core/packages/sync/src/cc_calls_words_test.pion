@@ -555,3 +555,68 @@ test "push.register routes a Live Activity only to the current workspace owner a
   core.set_workspace_owner_reader(fn(_) { Some("u-bob") })
   ww_must(!held[0](), "must still own it at send time")
 }
+
+fn ww_web_push(languages : Array[String], replies~ : Option[Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit]] = None) -> ClientCore {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let kept : Map[String, Bytes] = Map::new()
+  core.set_asks_host(ww_host(kept))
+  core.set_cloud_op_executor(fn(_sub, method, path, body, _after, _may, answer) {
+    if method == "POST" && path == "/v1/push" {
+      languages.push(match body {
+        Some(b) => present::cj_string(b, "lang").unwrap_or("")
+        None => ""
+      })
+      if replies is Some(held) && languages.length() > 1 {
+        held.push(answer)
+        return
+      }
+    }
+    answer(Ok(base_codec::json_null()))
+  })
+  let _ = ww_ok(ww_now(core,
+    #|{"id":1,"call":"prefs.set","params":{"language":"en"}}
+  ))
+  let _ = ww_ok(ww_now(core,
+    #|{"id":2,"call":"notify.set","params":{"on":true}}
+  ))
+  ww_later(core,
+    #|{"id":3,"call":"push.register","params":{"kind":"web","endpoint":"https://example.invalid/push","keys":{"p256dh":"test","auth":"test"}}}
+  )
+  ww_must(languages.join(",") == "en", "register in English: " + languages.join(","))
+  core
+}
+
+test "changing the app language updates the language of the next web push" {
+  let languages : Array[String] = []
+  let core = ww_web_push(languages)
+  for id in [4, 5] {
+    let _ = ww_ok(ww_now(core, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}"))
+    ww_must(core.lang == "ja", "the app switched to Japanese")
+    ww_must(languages.join(",") == "en,ja", "update the web registration once: " + languages.join(","))
+  }
+  ww_later(core,
+    #|{"id":6,"call":"notify.set","params":{"on":false}}
+  )
+  let _ = ww_ok(ww_now(core,
+    #|{"id":7,"call":"prefs.set","params":{"language":"en"}}
+  ))
+  ww_must(!core.notify_on && core.lang == "en" && languages.join(",") == "en,ja", "stay off when the language changes")
+}
+
+test "changing back while a push registration is in flight keeps the last language" {
+  let languages : Array[String] = []
+  let replies : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  let core = ww_web_push(languages, replies=Some(replies))
+  let _ = ww_ok(ww_now(core,
+    #|{"id":4,"call":"prefs.set","params":{"language":"ja"}}
+  ))
+  ww_must(languages.join(",") == "en,ja", "updating to Japanese")
+  let _ = ww_ok(ww_now(core,
+    #|{"id":5,"call":"prefs.set","params":{"language":"en"}}
+  ))
+  replies[0](Ok(base_codec::json_null()))
+  ww_must(languages.join(",") == "en,ja,en", "restore English after the late reply: " + languages.join(","))
+  replies[1](Ok(base_codec::json_null()))
+  ww_must(languages.length() == 3, "the last selection has settled")
+}
