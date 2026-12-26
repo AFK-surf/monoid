@@ -165,8 +165,8 @@ pub struct RemoteHost {
   in_spooled : Map[Int, String]
   /// Outgoing binary payloads for peers (`file.get` / `sync.get`) keyed by `outBytes` ID.
   out_bytes : Map[Int, Bytes]
-  /// In-flight landed `sync.put` file paths cleaned up on completion, worker exit or close.
-  active_landed : Map[Int, String]
+  /// Cleanup for local files only. The mesh exchange owns its spool until reply or cancellation.
+  active_landed : Map[Int, () -> Unit]
   /// Active manifest write barriers from `tell("writing", [path, id])` / `tell("wrote", [path, id])`.
   writing_barriers : Map[String, Array[Int]]
   /// Pending `when_written` / `node.written` callbacks waiting for `writing_barriers[path]` to drain.
@@ -306,17 +306,16 @@ pub fn RemoteHost::when_written(
 }
 
 fn RemoteHost::cleanup_active_landed(self : RemoteHost) -> Unit {
-  let paths : Array[String] = []
-  let keys = self.active_landed.keys()
-  for i in 0..<keys.length() {
-    match self.active_landed.get(keys[i]) {
-      Some(p) => paths.push(p)
-      None => ()
+  for id in self.active_landed.keys() { self.release_landed(id) }
+}
+
+fn RemoteHost::release_landed(self : RemoteHost, id : Int) -> Unit {
+  match self.active_landed.get(id) {
+    Some(cleanup) => {
+      let _ = self.active_landed.remove(id)
+      cleanup()
     }
-  }
-  self.active_landed.clear()
-  for i in 0..<paths.length() {
-    (self.ports.unlink_landed_async)(paths[i], fn() -> Unit { () })
+    None => ()
   }
 }
 
@@ -390,6 +389,25 @@ pub fn RemoteHost::expire(
   self.call_remote("expire", [base_codec::json_int64(now_ms)], on_done)
 }
 
+/// A local copy has no mesh exchange. Keep its cleanup until file.put publishes it.
+pub fn RemoteHost::handle_local_upload(
+  self : RemoteHost,
+  workspace : String,
+  peer : String,
+  request : base_codec::Json,
+  path : String,
+  cleanup : () -> Unit,
+  on_done : (Result[HandleResult, RpcError]) -> Unit,
+) -> Unit {
+  self.bytes_next += 1
+  let id = self.bytes_next
+  self.active_landed.set(id, cleanup)
+  self.handle_peer_request(workspace, peer, request, None, fn(res) {
+    if res.is_err() { self.release_landed(id) } else { let _ = self.active_landed.remove(id) }
+    on_done(res)
+  }, spooled_path=Some(path))
+}
+
 /// 7. Full `handle_peer_request` (`station/src/jobs/remote.ts:469-523` `answer()` 1:1):
 /// - Sandbox gate: rejects invalid names, non-Colab cross-station calls (`cannot be called from
 ///   another station`), and unavailable Colab sandboxes; canonicalizes matched sandbox name.
@@ -411,37 +429,8 @@ pub fn RemoteHost::handle_peer_request(
   spooled_path~ : Option[String] = None,
 ) -> Unit {
   if self.closed {
-    match spooled_path {
-      Some(p) => (self.ports.unlink_landed_async)(p, fn() -> Unit { () })
-      None => ()
-    }
     on_done(Err(RpcError::actor_closed()))
     return
-  }
-  let spooled_id = match spooled_path {
-    Some(p) => {
-      self.bytes_next = self.bytes_next + 1
-      let sid = self.bytes_next
-      self.active_landed.set(sid, p)
-      sid
-    }
-    None => 0
-  }
-  let unlink_spooled_once = fn() -> Unit {
-    if spooled_id == 0 {
-      return
-    }
-    match self.active_landed.get(spooled_id) {
-      Some(p) => {
-        let _ = self.active_landed.remove(spooled_id)
-        (self.ports.unlink_landed_async)(p, fn() -> Unit { () })
-      }
-      None => ()
-    }
-  }
-  let reject_early = fn(err : RpcError) -> Unit {
-    unlink_spooled_once()
-    on_done(Err(err))
   }
   let method = match base_codec::json_get(request, "method") {
     Some(base_codec::Json::Str(s)) => s
@@ -453,7 +442,7 @@ pub fn RemoteHost::handle_peer_request(
       let no_dir = match base_codec::json_get(spec, "dir") { None | Some(Null) | Some(Str("")) => true; _ => false }
       let small = method == "task.prepare" && no_dir && (base_codec::json_get(spec, "small") is Some(Bool(true))) && !(base_codec::json_get(spec, "screen") is Some(Bool(true)))
       if gate.emergency || incoming_bytes.is_some() || spooled_path.is_some() || (!small && method != "task.start") {
-        reject_early(RpcError::simple(station_jobs::REMOTE_DISK_LOW_REFUSAL))
+        on_done(Err(RpcError::simple(station_jobs::REMOTE_DISK_LOW_REFUSAL)))
         return
       }
       true
@@ -466,7 +455,7 @@ pub fn RemoteHost::handle_peer_request(
   }
   let proceed = fn(canonical_sb : Option[String]) -> Unit {
     if self.closed {
-      reject_early(RpcError::actor_closed())
+      on_done(Err(RpcError::actor_closed()))
       return
     }
     // Security invariant: NEVER trust peer-supplied host-reserved fields (`landed`, `bytes`)!
@@ -511,7 +500,6 @@ pub fn RemoteHost::handle_peer_request(
     }
     match incoming_bytes {
       Some(raw_bytes) => {
-        unlink_spooled_once()
         if method == "sync.put" {
           if self.landing_root.length() == 0 || self.pid <= 0 {
             on_done(Err(RpcError::simple("sync.put landing_root and positive pid must be configured")))
@@ -546,20 +534,15 @@ pub fn RemoteHost::handle_peer_request(
                   }
                   None => ()
                 }
-                self.active_landed.set(counter, landed_path)
+                let unlink = self.ports.unlink_landed_async
+                self.active_landed.set(counter, fn() { unlink(landed_path, fn() -> Unit { () }) })
                 let with_landed = json_obj_set_key(asked, "landed", base_codec::json_str(landed_path))
                 let _ = self.call_remote(
                   "handle",
                   [base_codec::json_str(workspace), base_codec::json_str(peer), with_landed],
                   fn(res : Result[base_codec::Json, String]) -> Unit {
                     // `finally`: always unlink landed file on success or error!
-                    match self.active_landed.get(counter) {
-                      Some(p) => {
-                        let _ = self.active_landed.remove(counter)
-                        (self.ports.unlink_landed_async)(p, fn() -> Unit { () })
-                      }
-                      None => ()
-                    }
+                    self.release_landed(counter)
                     finish_answer(res)
                   },
                 )
@@ -598,7 +581,7 @@ pub fn RemoteHost::handle_peer_request(
           Some(recheck) => {
             match recheck(workspace, peer, method, asked) {
               Err(auth_err) => {
-                reject_early(RpcError::simple(auth_err))
+                on_done(Err(RpcError::simple(auth_err)))
                 return
               }
               Ok(_) => ()
@@ -613,28 +596,19 @@ pub fn RemoteHost::handle_peer_request(
             let _ = self.call_remote(
               "handle",
               [base_codec::json_str(workspace), base_codec::json_str(peer), with_landed],
-              fn(res : Result[base_codec::Json, String]) -> Unit {
-                unlink_spooled_once()
-                finish_answer(res)
-              },
+              finish_answer,
             )
           }
           Some(sp_path) => {
-            let bid = spooled_id
+            self.bytes_next = self.bytes_next + 1
+            let bid = self.bytes_next
             self.in_spooled.set(bid, sp_path)
             let with_bid = json_obj_set_key(asked, "bytes", base_codec::json_int(bid))
             let _ = self.call_remote(
               "handle",
               [base_codec::json_str(workspace), base_codec::json_str(peer), with_bid],
               fn(res : Result[base_codec::Json, String]) -> Unit {
-                let consumed = self.in_spooled.get(bid).is_none()
                 let _ = self.in_spooled.remove(bid)
-                match res {
-                  Ok(_) if consumed => {
-                    let _ = self.active_landed.remove(spooled_id)
-                  }
-                  _ => unlink_spooled_once()
-                }
                 finish_answer(res)
               },
             )
@@ -655,7 +629,7 @@ pub fn RemoteHost::handle_peer_request(
     return
   }
   if !is_valid_sandbox_name(sb_name) {
-    reject_early(RpcError::refused("invalid sandbox name"))
+    on_done(Err(RpcError::refused("invalid sandbox name")))
     return
   }
   let want_lower = station_common::ascii_lower(sb_name)
@@ -670,13 +644,15 @@ pub fn RemoteHost::handle_peer_request(
     match matched {
       Some(sb) => {
         if !sb.is_colab {
-          reject_early(RpcError::refused("sandbox " + sb_name + " cannot be called from another station"))
+          on_done(Err(RpcError::refused("sandbox " + sb_name + " cannot be called from another station")))
           return
         }
         if !is_remote_sandbox_read_or_cleanup(method) && sb.accounts <= 0 {
-          reject_early(
-            RpcError::refused(
-              "Colab sandbox " + sb_name + " is not available for this workspace on this station",
+          on_done(
+            Err(
+              RpcError::refused(
+                "Colab sandbox " + sb_name + " is not available for this workspace on this station",
+              ),
             ),
           )
           return
@@ -685,9 +661,11 @@ pub fn RemoteHost::handle_peer_request(
       }
       None => {
         if !is_remote_sandbox_read_or_cleanup(method) {
-          reject_early(
-            RpcError::refused(
-              "Colab sandbox " + sb_name + " is not available for this workspace on this station",
+          on_done(
+            Err(
+              RpcError::refused(
+                "Colab sandbox " + sb_name + " is not available for this workspace on this station",
+              ),
             ),
           )
           return
