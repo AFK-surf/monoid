@@ -194,6 +194,7 @@ HOST_UNIT_TESTS_EXACT = frozenset({
 
 HOST_ENGINES_TESTS_EXACT = frozenset({
     "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
+    "pion/station-host/tests/e2e/hermes-conversation-gone.test.ts",
     "pion/station-host/tests/e2e/cmft-handover-mcp.test.ts",
     "pion/station-host/tests/e2e/cross-engine-handover.test.ts",
     "pion/station-host/tests/e2e/cross-engine-move.test.ts",

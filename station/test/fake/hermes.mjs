@@ -44,7 +44,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (!existsSync(join(process.env.HERMES_HOME, sessionId))) say({ id: m.id, error: { code: -32602, message: 'session not found' } });
     else {
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'past replay' } });
-      reply(m.id, {});
+      reply(m.id, { modes: { currentModeId: 'default', availableModes: [] } });
     }
   } else if (m.method === 'session/set_model') {
     if (p.modelId === 'bad') say({ id: m.id, error: { code: -32602, message: 'unknown model' } });
