@@ -229,11 +229,13 @@ fn handoff_handle_chat_prepare(
   // Conflict check + bounce-back (`handed:<ws>`) detection.
   let mut was_handed = false
   let mut prev_session = base_codec::json_null()
-  match db.first("SELECT ws, runtime, profile, profile_pinned, fast, tui, came_from, archived_at, began_on, title, model, effort, speed, context, runtime_session_id, afresh FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
+  let mut prev_listed : Array[String] = []
+  match db.first("SELECT ws, runtime, profile, profile_pinned, profiles, fast, tui, came_from, archived_at, began_on, title, model, effort, speed, context, runtime_session_id, afresh FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(existing)) => {
       let ex_ws = text_column(existing, "ws")
       if ex_ws == "handed:" + ws {
         was_handed = true
+        prev_listed = parse_session_profiles(existing)
         prev_session = base_codec::json_obj([
           ("ws", sql_db::row_val(existing, "ws")),
           ("runtime", sql_db::row_val(existing, "runtime")),
@@ -280,7 +282,18 @@ fn handoff_handle_chat_prepare(
   // (an automatic handoff off spent subscriptions takes a subscription here or none: its asker tries the next station)
   let subscription_only = prop(request, "subscriptionOnly") is Bool(true)
   let refused = refused_of_json(prop(request, "refused"), now_ms)
-  let (admit_rt, admit_prof) = match handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~, exact=field(request,"reason") == "model_change", by_person=field(request,"reason") == "manual", refused~) {
+  let last_ran = field(request, HANDOFF_LAST_RAN)
+  let exact = field(request, "reason") == "model_change"
+  let admit = fn(listed : Array[String]) -> Result[(String, station_drivers::Profile), String] {
+    handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~, exact~, by_person=field(request, "reason") == "manual", refused~, listed~)
+  }
+  // (handed back with no turn run elsewhere: the account it had here before any other, for its runtime session is that
+  // account's)
+  let own = field(prev_session, "profile")
+  let keeps = was_handed && !exact && handoff_goes_on_here(prev_session, last_ran, here, rt_in, own) &&
+  field(prev_session, "model") == field(sess, "model") && (prev_listed.length() == 0 || prev_listed.contains(own))
+  let kept = if keeps { admit([own]) } else { Err("") }
+  let (admit_rt, admit_prof) = match (if kept.is_ok() { kept } else { admit([]) }) {
     Ok(v) => v
     Err(e) => {
       if w_opt.is_some() {
@@ -323,7 +336,6 @@ fn handoff_handle_chat_prepare(
     if r == "manual" || r == "model_change" || r == "pre_turn_exhausted" { r } else { "rate_limit" }
   }
   // (handed back with no turn run elsewhere: its own runtime session goes on, with nothing to read back)
-  let last_ran = field(request, HANDOFF_LAST_RAN)
   let goes_on = was_handed && handoff_goes_on_here(prev_session, last_ran, here, admit_rt, admit_prof.id)
   let note = if goes_on { "" } else {
     format_cross_station_handoff_note(

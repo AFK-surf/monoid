@@ -591,7 +591,10 @@ fn handoff_admit_local(
   speed~ : String = "",
   // (what the chat was refused by before it came: none of it is a way for it here)
   refused~ : Array[RefusedAccount] = [],
+  // (these accounts alone, and only one that runs its model: `handoff_goes_on_here`'s own)
+  listed~ : Array[String] = [],
 ) -> Result[(String, station_drivers::Profile), String] {
+  let strict = listed.length() > 0
   // A model change waits in cap_queue on its next turn, and so does a chat a person moved here.
   if !exact && !by_person {
     let (pending_total, _) = connect_pending_starts(db, owner)
@@ -620,14 +623,14 @@ fn handoff_admit_local(
     }
   }
   let mut last_err = ""
-  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=true, snap~, speed~, refused~, note_pass=if by_person { None } else { collect }) {
+  match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), listed, [], strict, only_paid=subscription_only, moving=true, snap~, speed~, refused~, note_pass=if by_person { None } else { collect }) {
     Ok((rt, prof)) => return Ok((rt, prof))
     Err(e) => last_err = e
   }
   // (then one an automatic move leaves its room to, then one at its cap, where the chat waits in its queue)
   if by_person {
     for uncapped in [false, true] {
-      match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [], [], false, only_paid=subscription_only, moving=false, uncapped~, snap~, speed~, refused~, note_pass=if uncapped { collect } else { None }) {
+      match select_profile_across_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), listed, [], strict, only_paid=subscription_only, moving=false, uncapped~, snap~, speed~, refused~, note_pass=if uncapped { collect } else { None }) {
         Ok((rt, prof)) => return Ok((rt, prof))
         Err(e) => last_err = e
       }

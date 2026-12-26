@@ -211,3 +211,77 @@ test "handoff_last_ran: a message nobody was told waits for the agent again as t
   a.db.close()
   b.db.close()
 }
+
+/// Gives `s` a second account, before `prof-1` in its config: the one a pick takes. `prof-1`'s own config gets `own`.
+fn lr_second_account(w : World, s : LrStation, own~ : Array[(String, base_codec::Json)] = []) -> Unit {
+  let p = s.dir + "/config.json"
+  let cfg = match disk_json(w, p) { Ok(c) => c; Err(e) => panic(e) }
+  let one = values(prop(cfg, "profiles"))[0]
+  let mut two = one
+  for x in [("id", "prof-0"), ("name", "prof-0"), ("home", s.dir + "/home-prof-0")] { two = with_key(two, x.0, base_codec::json_str(x.1)) }
+  let mut first = one
+  for x in own { first = with_key(first, x.0, x.1) }
+  debug_assert(handoff_write_json(p, with_key(cfg, "profiles", base_codec::json_arr([two, first]))), "the config is written")
+  let _ = s.db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, quota_json) SELECT 'prof-0', check_json, quota_json FROM profile_status WHERE profile='prof-1'", [])
+}
+
+fn lr_account(s : LrStation) -> String { lr_one(s, "SELECT profile AS v FROM sessions WHERE key=?1") }
+
+test "handoff_last_ran: a chat handed back goes on its own account though another would be picked" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("own")
+  let b = lr_station("own", "station-b")
+  lr_second_account(w, a)
+  lr_move(w, a, b, 10000L)
+  lr_move(w, b, a, 20000L)
+  debug_assert(lr_account(a) == "prof-1", "its own account: " + lr_account(a))
+  debug_assert(lr_state(a) == "rt-a 0 0", "and its own session: " + lr_state(a))
+  // (a turn ran elsewhere: nothing to go on with, so the pick is the ordinary one, which takes the other)
+  lr_move(w, a, b, 30000L)
+  lr_turn(b, 30000)
+  lr_move(w, b, a, 40000L)
+  debug_assert(lr_account(a) == "prof-0", "the ordinary pick: " + lr_account(a))
+  debug_assert(lr_state(a) == "- 1 1", "anew: " + lr_state(a))
+  a.db.close()
+  b.db.close()
+}
+
+test "handoff_last_ran: a chat handed back leaves its own account where that cannot take it, and starts anew" (w : World) {
+  station_sys::set_world(w)
+  let of = fn(tag : String, own : Array[(String, base_codec::Json)], sql : String) -> Unit {
+    let a = lr_first(tag)
+    let b = lr_station(tag, "station-b")
+    lr_move(w, a, b, 10000L)
+    lr_second_account(w, a, own~)
+    if sql != "" { lr_run(a, sql) }
+    lr_move(w, b, a, 20000L)
+    debug_assert(lr_account(a) == "prof-0", tag + ": another account: " + lr_account(a))
+    debug_assert(lr_state(a) == "- 1 1", tag + ": anew: " + lr_state(a))
+    a.db.close()
+    b.db.close()
+  }
+  of("off", [("enabled", base_codec::json_bool(false))], "")
+  of("model", [("disabledModels", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")]))], "")
+  of("unlisted", [("model", base_codec::json_str("claude-opus-5-5")), ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5")]))], "UPDATE profile_status SET check_json='{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}' WHERE profile='prof-1' AND ?1<>''")
+  of("quota", [], "UPDATE profile_status SET quota_json='{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"minutes\":10080,\"usedPercent\":100,\"resetsAt\":9000000}]}', quota_at=15000 WHERE profile='prof-1' AND ?1<>''")
+  of("listed", [], "UPDATE sessions SET profiles='[\"prof-0\"]' WHERE key=?1")
+}
+
+test "handoff_last_ran: a way back called off leaves the chat on the account it had, whichever was picked for it" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("abort-own")
+  let b = lr_station("abort-own", "station-b")
+  lr_second_account(w, a)
+  lr_move(w, a, b, 10000L)
+  for old in [true, false] {
+    let out = lr_stage(w, b, a, 20000L, old~)
+    debug_assert(lr_account(a) == (if old { "prof-0" } else { "prof-1" }), "staged on: " + lr_account(a))
+    let req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(out.handoff_id)), ("session", base_codec::json_str(LR_KEY))])
+    debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req).is_ok(), "called off")
+    debug_assert(lr_account(a) == "prof-1" && lr_state(a) == "rt-a 0 0", "as it was: " + lr_account(a) + " " + lr_state(a))
+  }
+  lr_move(w, b, a, 30000L)
+  debug_assert(lr_account(a) == "prof-1" && lr_state(a) == "rt-a 0 0", "back for good: " + lr_account(a) + " " + lr_state(a))
+  a.db.close()
+  b.db.close()
+}
