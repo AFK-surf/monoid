@@ -51,6 +51,8 @@ window.stillfailAnnotate = { attach };
 
 function attach(inner: HTMLIFrameElement, nonce: string) {
   let on = false;
+  let hiding = 0;
+  const active = () => on && hiding === 0;
   let hover: Element | null = null;
   // Where ↑ went from, for ↓ to come back down the same way.
   let below: Element[] = [];
@@ -76,7 +78,7 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
 
   const draw = () => {
     // What is marked already shows as its mark.
-    if (hover && hover.isConnected && on && !marks.some((m) => m.el === hover)) {
+    if (hover && hover.isConnected && active() && !marks.some((m) => m.el === hover)) {
       const r = hover.getBoundingClientRect();
       Object.assign(hoverBox.style, { display: "block", left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
       hoverName.textContent = `${kindOf(hover)} · ${Math.round(r.width)}×${Math.round(r.height)}`;
@@ -92,7 +94,7 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
   let frame = 0;
   const loop = () => {
     draw();
-    frame = on || marks.length ? requestAnimationFrame(loop) : 0;
+    frame = active() || marks.length ? requestAnimationFrame(loop) : 0;
   };
   const wake = () => { place(); if (!frame) frame = requestAnimationFrame(loop); };
 
@@ -100,12 +102,12 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
     if (!doc) return;
     const id = "stillfail-annotate-cursor";
     const had = doc.getElementById(id);
-    if (on && !had) {
+    if (active() && !had) {
       const style = doc.createElement("style");
       style.id = id;
       style.textContent = "*, *::before, *::after { cursor: crosshair !important; }";
       (doc.head ?? doc.documentElement).append(style);
-    } else if (!on) had?.remove();
+    } else if (!active()) had?.remove();
   };
   const setOn = (value: boolean) => {
     on = value;
@@ -114,8 +116,12 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
     wake();
   };
 
-  const target = (el: Element | null): Element | null => {
-    if (!el) return null;
+  const target = (raw: EventTarget | null): Element | null => {
+    if (!raw || typeof raw !== "object") return null;
+    const el = typeof (raw as Element).closest === "function"
+      ? (raw as Element)
+      : ((raw as Node).parentElement ?? null);
+    if (!el || typeof el.closest !== "function") return null;
     // A drawing's shapes are the drawing.
     const svg = el.closest("svg");
     return svg && svg !== el ? svg : el;
@@ -124,7 +130,8 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
     if (!doc) return;
     const had = marks.find((m) => m.el === el);
     if (had) { say({ event: "focus", n: had.n }); return; }
-    const win = doc.defaultView!;
+    const win = doc.defaultView;
+    if (!win) return;
     const r = el.getBoundingClientRect();
     const n = next++;
     marks.push({ n, el, rect: r });
@@ -146,22 +153,22 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
   };
 
   const hold = (event: Event) => {
-    if (!on) return;
+    if (!active()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (event.type === "click" && (event as MouseEvent).button === 0) {
-      const el = hover ?? target(event.target as Element);
+      const el = hover ?? target(event.target);
       if (el) pick(el);
     }
   };
   const move = (event: PointerEvent) => {
-    if (!on) return;
-    const el = target(event.target as Element);
+    if (!active()) return;
+    const el = target(event.target);
     // After ↑, moving within what is picked keeps it.
     if (el && el !== hover && !(below.length && hover?.contains(el))) { hover = el; below = []; }
   };
   const key = (event: KeyboardEvent) => {
-    if (!on) return;
+    if (!active()) return;
     if (event.key === "Escape") { setOn(false); say({ event: "off" }); }
     else if (event.key === "ArrowUp" && hover?.parentElement && hover.parentElement !== doc?.documentElement) { below.push(hover); hover = hover.parentElement; }
     else if (event.key === "ArrowDown" && hover) hover = below.pop() ?? hover.firstElementChild ?? hover;
@@ -198,6 +205,16 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
       gesture({ kind: "space", down: false });
     }
   };
+  const resetGestures = () => {
+    if (spaceDown) {
+      spaceDown = false;
+      gesture({ kind: "space", down: false });
+    }
+    if (fingers) {
+      fingers = false;
+      gesture({ kind: "fingers", points: [] });
+    }
+  };
   const touch = (event: TouchEvent) => {
     if (!canvas) return;
     if (event.touches.length >= 2) fingers = true;
@@ -214,6 +231,7 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
     let now: Document | null = null;
     try { now = inner.contentDocument; } catch { /* not the service's page */ }
     if (!now || now === doc) return;
+    resetGestures();
     doc = now;
     for (const type of ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu", "submit"]) doc.addEventListener(type, hold, true);
     doc.addEventListener("pointermove", move, true);
@@ -223,7 +241,10 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
     doc.addEventListener("keydown", space, true);
     doc.addEventListener("keyup", space, true);
     for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) doc.addEventListener(type, touch as EventListener, { capture: true, passive: false });
+    now.defaultView?.addEventListener?.("blur", resetGestures);
     if (marks.length) { marks = []; say({ event: "reset" }); }
+    next = 1;
+    told = "";
     hover = null;
     below = [];
     cursor();
@@ -237,7 +258,10 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
     if (event.source !== parent || event.data?.type !== "stillfail-preview-annotate") return;
     const data = event.data as { on?: boolean; remove?: number; clear?: boolean; capture?: number; each?: boolean; canvas?: boolean };
     hook();
-    if (typeof data.canvas === "boolean") canvas = data.canvas;
+    if (typeof data.canvas === "boolean") {
+      canvas = data.canvas;
+      if (!canvas) resetGestures();
+    }
     if (typeof data.on === "boolean") setOn(data.on);
     if (typeof data.remove === "number") { marks = marks.filter((m) => m.n !== data.remove); wake(); }
     if (data.clear) { marks = []; next = 1; wake(); }
@@ -251,9 +275,16 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
 
   /** Picking's box is not in the pictures. */
   async function unseen<T>(take: () => Promise<T>): Promise<T> {
-    const wasOn = on;
-    if (wasOn) setOn(false);
-    try { return await take(); } finally { if (wasOn) setOn(true); }
+    hiding++;
+    cursor();
+    draw();
+    try {
+      return await take();
+    } finally {
+      hiding--;
+      cursor();
+      wake();
+    }
   }
 
   const ground = (d: Document) => {
@@ -267,10 +298,12 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
    * or, for a mark out of sight, the page scrolled to it (as it would show there).
    */
   async function shootEach(shown: typeof marks): Promise<{ n: number; png: ArrayBuffer }[]> {
-    if (!doc) throw new Error("no-page");
-    const win = doc.defaultView!;
-    const root = doc.documentElement;
+    const d = doc;
+    const win = d?.defaultView;
+    const root = d?.documentElement;
+    if (!d || !win || !root) throw new Error("no-page");
     const w = win.innerWidth, h = win.innerHeight;
+    if (shown.length > 0 && (w <= 0 || h <= 0)) throw new Error("no-size");
     const scale = Math.min(win.devicePixelRatio || 1, 2);
     const left = win.scrollX, top = win.scrollY;
     const most = Math.max(0, Math.max(root.scrollHeight, h) - h);
@@ -284,7 +317,7 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
     });
     const pictures = new Map<number, HTMLCanvasElement>();
     await unseen(async () => {
-      for (const y of new Set(places.map((p) => p.y))) pictures.set(y, await windowAt(doc!, left, y, scale, y === top));
+      for (const y of new Set(places.map((p) => p.y))) pictures.set(y, await windowAt(d, left, y, scale, y === top));
     });
     const out: { n: number; png: ArrayBuffer }[] = [];
     for (const place of places) {
@@ -308,7 +341,8 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
    * window, and, for where it is now (`now`), what is sticky where it is stuck.
    */
   async function windowAt(d: Document, x: number, y: number, scale: number, now: boolean): Promise<HTMLCanvasElement> {
-    const win = d.defaultView!;
+    const win = d.defaultView;
+    if (!win) throw new Error("no-page");
     const tag = "data-stillfail-shot";
     const held = new Map<string, { x: number; y: number } | null>();
     let i = 0;
@@ -319,10 +353,14 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
         // How far it is stuck from where it would be: its place now, against its place in the flow.
         const at = el.getBoundingClientRect();
         const inline = el.style.getPropertyValue("position"), priority = el.style.getPropertyPriority("position");
+        let flow: DOMRect;
         el.style.setProperty("position", "static", "important");
-        const flow = el.getBoundingClientRect();
-        if (inline) el.style.setProperty("position", inline, priority);
-        else el.style.removeProperty("position");
+        try {
+          flow = el.getBoundingClientRect();
+        } finally {
+          if (inline) el.style.setProperty("position", inline, priority);
+          else el.style.removeProperty("position");
+        }
         held.set(String(i), { x: at.left - flow.left, y: at.top - flow.top });
       } else continue;
       el.setAttribute(tag, String(i++));
@@ -352,14 +390,16 @@ function attach(inner: HTMLIFrameElement, nonce: string) {
 
   /** The whole page (as tall as MAX_HEIGHT), with each mark boxed and numbered. */
   async function shoot(shown: typeof marks): Promise<ArrayBuffer> {
-    if (!doc) throw new Error("no-page");
-    const win = doc.defaultView!;
-    const root = doc.documentElement;
+    const d = doc;
+    const win = d?.defaultView;
+    const root = d?.documentElement;
+    if (!d || !win || !root) throw new Error("no-page");
     const width = Math.max(root.scrollWidth, win.innerWidth);
     const height = Math.min(Math.max(root.scrollHeight, win.innerHeight), MAX_HEIGHT);
+    if (width <= 0 || height <= 0) throw new Error("no-size");
     const scale = Math.min(win.devicePixelRatio || 1, 2, Math.sqrt(MAX_PIXELS / (width * height)));
     const canvas = await unseen(() => domToCanvas(root, {
-      width, height, scale, timeout: 15000, backgroundColor: ground(doc!),
+      width, height, scale, timeout: 15000, backgroundColor: ground(d),
       // The page is shown from its top: where it is scrolled to is not the picture's.
       style: { margin: "0" },
     }));
@@ -483,7 +523,9 @@ function component(el: Element): string | null {
   const fiberKey = Object.keys(own).find((k) => k.startsWith("__reactFiber$"));
   if (fiberKey) {
     type Fiber = { type: unknown; return: Fiber | null; _debugSource?: { fileName: string; lineNumber: number } };
-    for (let fiber = own[fiberKey] as Fiber | null; fiber && names.length < 4; fiber = fiber.return) {
+    const seen = new Set<Fiber>();
+    for (let fiber = own[fiberKey] as Fiber | null; fiber && names.length < 4 && seen.size < 256 && !seen.has(fiber); fiber = fiber.return) {
+      seen.add(fiber);
       if (!source && fiber._debugSource) source = `${fiber._debugSource.fileName}:${fiber._debugSource.lineNumber}`;
       const type = fiber.type as { displayName?: string; name?: string; render?: { name?: string } } | string | null;
       if (!type || typeof type === "string") continue;
@@ -491,12 +533,16 @@ function component(el: Element): string | null {
       if (name && !names.includes(name) && /^[A-Z]/.test(name)) names.unshift(name);
     }
   } else {
-    type Vue = { type: { __name?: string; name?: string; __file?: string }; parent: Vue | null };
+    type Vue = { type?: { __name?: string; name?: string; __file?: string } | null; parent: Vue | null };
     let node: Element | null = el;
     while (node && !(node as unknown as { __vueParentComponent?: Vue }).__vueParentComponent) node = node.parentElement;
-    for (let c = (node as unknown as { __vueParentComponent?: Vue } | null)?.__vueParentComponent ?? null; c && names.length < 4; c = c.parent) {
-      const name = c.type.__name || c.type.name || c.type.__file?.split("/").pop()?.replace(/\.vue$/, "");
-      if (!source && c.type.__file) source = c.type.__file;
+    const seen = new Set<Vue>();
+    for (let c = (node as unknown as { __vueParentComponent?: Vue } | null)?.__vueParentComponent ?? null; c && names.length < 4 && seen.size < 256 && !seen.has(c); c = c.parent) {
+      seen.add(c);
+      const t = c.type;
+      if (!t || typeof t !== "object") continue;
+      const name = t.__name || t.name || t.__file?.split("/").pop()?.replace(/\.vue$/, "");
+      if (!source && t.__file) source = t.__file;
       if (name && !names.includes(name)) names.unshift(name);
     }
   }
