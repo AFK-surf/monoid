@@ -117,6 +117,7 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
   private recvBytes = 0;
   private frames = 0;
   private failing = 0;
+  private rawMetrics: string[] = [];
   private accepts = 0;
   private disconnects = 0;
   private sockets = new Set<WebSocket>();
@@ -152,7 +153,10 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
       this.failing--;
       throw new Error("the relay process did not answer");
     }
-    const text = `relayserver_bytes_sent_total ${this.bytes}\nrelayserver_bytes_recv_total ${this.recvBytes}\nrelayserver_send_packets_recv_total ${this.frames}\nrelayserver_accepts_total ${this.accepts}\nrelayserver_disconnects_total ${this.disconnects}\n`;
+    const text =
+      this.rawMetrics.length > 0
+        ? this.rawMetrics.shift()!
+        : `relayserver_bytes_sent_total ${this.bytes}\nrelayserver_bytes_recv_total ${this.recvBytes}\nrelayserver_send_packets_recv_total ${this.frames}\nrelayserver_accepts_total ${this.accepts}\nrelayserver_disconnects_total ${this.disconnects}\n`;
     // Read now, answered only once the test lets it go (slowRead): what it says is what was counted when it was asked.
     if (this.slow > 0) {
       this.slow--;
@@ -185,6 +189,10 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
   /** The next `n` reads of its counters fail, as while the process is too busy to answer. */
   failReads(n = 1) {
     this.failing = n;
+  }
+  /** Queue a verbatim `metrics()` body for the next read (HTML error page, unrelated or partial metrics). */
+  returnMetrics(body: string) {
+    this.rawMetrics.push(body);
   }
   destroyCount() {
     return this.destroyed;

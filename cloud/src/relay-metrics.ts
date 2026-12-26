@@ -103,6 +103,27 @@ export function hasRelayCounterSample(text: string): boolean {
   return false;
 }
 
+const REQUIRED_SCRAPE_COUNTERS = ["bytes_sent", "bytes_recv", "accepts", "disconnects"] as const;
+const FRAME_SCRAPE_COUNTERS = ["send_packets_sent", "send_packets_recv", "other_packets_sent", "other_packets_recv", "got_ping", "sent_pong"] as const;
+
+/**
+ * Whether `text` is a valid own-relay scrape containing all required core counters
+ * (`bytes_sent`, `bytes_recv`, `accepts`, `disconnects`, and at least one frame counter) as finite non-negative numbers.
+ */
+export function hasValidRelayCounters(text: string): boolean {
+  const seen = new Set<string>();
+  for (const raw of text.split("\n")) {
+    const m = /^relayserver_([a-z_]+)_total(?: (.*))?$/.exec(raw);
+    if (!m || !RELAY_COUNTER_NAMES.has(m[1]!)) continue;
+    const val = m[2];
+    if (!val || !/^\S+$/.test(val)) return false;
+    const v = Number(val);
+    if (!Number.isFinite(v) || v < 0) return false;
+    seen.add(m[1]!);
+  }
+  return REQUIRED_SCRAPE_COUNTERS.every((name) => seen.has(name)) && FRAME_SCRAPE_COUNTERS.some((name) => seen.has(name));
+}
+
 /** The relay writes each counter once as a decimal integer. A missing or ambiguous count cannot stand for zero. */
 function readSendCounters(text: string, load: Load): void {
   const counts = new Map<string, number | undefined>();

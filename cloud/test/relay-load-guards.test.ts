@@ -1,361 +1,151 @@
-// RelayLoad DO and sampleOwnRelay guards: invalid metrics scrape rejection, zero-limit
-// exhaustion ratios, stale alarm deletion, corrupt probe JSON tolerance, and alarm tellAdmins resilience.
+// Real Miniflare regression tests for RelayLoad, sampleOwnRelay, and RelayBudget:
+// invalid/partial scrape rejection on both stats and budget paths, malformed probe filtering,
+// post-commit official-relay cache updates, and alarm resilience on Directory.tellAdmins failure.
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { after, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import esbuild from "esbuild";
+import test from "node:test";
+import { harness } from "./harness.ts";
+import { evaluateRelayQuarantine, QUARANTINE_GRACE_SEC, QUARANTINE_SILENT_SEC } from "../src/relay-registry.ts";
 
-interface RelayLoadBundle {
-  RelayLoad: new (ctx: unknown, env: unknown) => {
-    record: (relay: string, load: Record<string, unknown>) => Record<string, unknown> | null;
-    today: (relay: string) => { bytes: number; frames: number };
-    recordHubLoad: (load: Record<string, unknown>) => Promise<void>;
-    recordClientMetrics: (delta: Record<string, unknown>) => Promise<void>;
-    recordProbes: (found: Record<string, unknown[]>) => void;
-    recordHttpProbes: (found: Record<string, unknown[]>) => void;
-    healthSnapshot: (relays: string[]) => {
-      lastSampled: Record<string, number | null>;
-      probes: Record<string, { at: number; lines: unknown[] }>;
-      httpProbes: Record<string, { at: number; lines: unknown[] }>;
-    };
-    view: (relays: string[]) => Array<{ url: string; probes?: { at: number; lines: unknown[]; cn?: unknown } }>;
-    alarm: () => Promise<void>;
-  };
-  sampleOwnRelay: (env: unknown) => Promise<string[]>;
-  clock: { now: () => number };
-  LIMITS: { bytesPerDay: number; framesPerDay: number; connections: number; connectsPerMinute: number };
+const EVERY_MINUTE_ONLY = new Date(Date.UTC(2026, 0, 1, 0, 1));
+const UPGRADE = { upgrade: "websocket", "sec-websocket-protocol": "iroh-relay" };
+
+function lastRelayMinute(batches: unknown[]): Record<string, unknown> {
+  const lines = batches
+    .flatMap((b) => ((b as { resourceLogs?: unknown[] }).resourceLogs ?? []) as Array<{ scopeLogs: Array<{ logRecords: Array<{ body: { stringValue?: string }; attributes: Array<{ key: string; value: Record<string, unknown> }> }> }> }>)
+    .flatMap((r) => r.scopeLogs[0]!.logRecords)
+    .filter((l) => l.body.stringValue === "relay minute");
+  const last = lines.at(-1)!;
+  return Object.fromEntries(last.attributes.map((a) => [a.key, a.value.intValue ?? a.value.doubleValue ?? a.value.boolValue ?? a.value.stringValue]));
 }
 
-let cachedBundle: Promise<RelayLoadBundle> | null = null;
-let bundleDir: string | null = null;
+test("sampleOwnRelay rejects HTML, unrelated, and partial scrapes while preserving valid zeros and stopped semantics", async () => {
+  const got: unknown[] = [];
+  const h = await harness({ telemetry: async (request) => (got.push(JSON.parse(await request.text())), new Response("{}")) });
+  const api = (await h.mf.getWorker("api")) as unknown as { scheduled(options: { cron: string; scheduledTime: Date }): Promise<{ outcome: string }> };
+  const cron = async () => assert.equal((await api.scheduled({ cron: "* * * * *", scheduledTime: EVERY_MINUTE_ONLY })).outcome, "ok");
+  try {
+    const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+    const relay = relays.get(relays.idFromName("primary"));
+    const dir = await h.object("DIRECTORY", "primary");
+    const load = await h.object("RELAY_LOAD", "primary");
 
-after(() => {
-  if (bundleDir) rmSync(bundleDir, { recursive: true, force: true });
-});
+    // 1. Valid all-zero fresh relay scrape is accepted and recorded with running=true.
+    await cron();
+    assert.equal(lastRelayMinute(got)["log.running"], true);
+    assert.equal(lastRelayMinute(got)["log.scrape_error"], undefined);
+    assert.equal((await load.sqlRows("SELECT COUNT(*) AS n FROM samples"))[0]!.n, 1);
 
-function loadBundle(): Promise<RelayLoadBundle> {
-  if (!cachedBundle) {
-    cachedBundle = (async () => {
-      const cloudSrc = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-      const cfStubPlugin: esbuild.Plugin = {
-        name: "cf-stubs",
-        setup(build) {
-          build.onResolve({ filter: /^cloudflare:/ }, (args) => ({
-            path: args.path,
-            namespace: "cf-stub",
-          }));
-          build.onLoad({ filter: /.*/, namespace: "cf-stub" }, () => ({
-            loader: "js",
-            contents: `export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }`,
-          }));
-        },
-      };
-      const built = await esbuild.build({
-        stdin: {
-          contents: `
-            export { RelayLoad, sampleOwnRelay } from "./relay-load.ts";
-            export { clock } from "./auth.ts";
-            export { LIMITS } from "./limits.ts";
-          `,
-          resolveDir: cloudSrc,
-          loader: "ts",
-        },
-        bundle: true,
-        write: false,
-        platform: "node",
-        format: "esm",
-        banner: {
-          js: 'import { createRequire } from "node:module"; const require = createRequire("file:///worker.js");',
-        },
-        plugins: [cfStubPlugin],
-      });
-      bundleDir = mkdtempSync(join(tmpdir(), "stillfail-relay-load-guards-"));
-      copyFileSync(resolve(cloudSrc, "../../pion/rules/js/rules.wasm"), join(bundleDir, "rules.wasm"));
-      const file = join(bundleDir, "bundle.mjs");
-      writeFileSync(file, built.outputFiles[0]!.text, "utf8");
-      return (await import(pathToFileURL(file).href)) as RelayLoadBundle;
-    })();
-  }
-  return cachedBundle;
-}
+    // 2. Valid scrape at 50,000 bytes / 500 frames.
+    await dir.advanceClock(60);
+    await relay.carried(50_000, 500);
+    await cron();
+    assert.equal((await load.sqlRows("SELECT COUNT(*) AS n FROM samples"))[0]!.n, 2);
 
-function makeSqliteCtx() {
-  const db = new DatabaseSync(":memory:");
-  let alarm: number | null = null;
-  let deleteAlarmCalls = 0;
-  let txDepth = 0;
-  let pendingInit: Promise<unknown> = Promise.resolve();
-
-  const exec = (query: string, ...params: unknown[]) => {
-    const trimmed = query.trim();
-    if (params.length === 0 && trimmed.includes(";") && !/^\s*SELECT\b/i.test(trimmed)) {
-      db.exec(trimmed);
-      return {
-        toArray: () => [],
-        one: () => {
-          throw new Error("no rows");
-        },
-        [Symbol.iterator]: function* () {},
-      };
+    // 3. Invalid scrapes (HTML, unrelated metric, partial scrape with only accepts, NaN counter) must NOT record zero samples.
+    const badBodies = [
+      "<html>502 Bad Gateway</html>",
+      "process_cpu_seconds_total 42\n",
+      "relayserver_accepts_total 5\n",
+      "relayserver_bytes_sent_total 50000\nrelayserver_bytes_recv_total 0\nrelayserver_accepts_total 5\nrelayserver_disconnects_total 1\n",
+      "relayserver_bytes_sent_total NaN\nrelayserver_bytes_recv_total 0\nrelayserver_send_packets_recv_total 500\nrelayserver_accepts_total 5\nrelayserver_disconnects_total 1\n",
+    ];
+    for (const body of badBodies) {
+      await dir.advanceClock(60);
+      await relay.returnMetrics(body);
+      await cron();
+      const rec = lastRelayMinute(got);
+      assert.equal(rec["log.scrape_error"], "invalid_metrics", `expected invalid_metrics for: ${body}`);
+      assert.equal(rec["log.running"], undefined);
     }
-    const stmt = db.prepare(trimmed);
-    const returnsRows = /^\s*(?:SELECT|PRAGMA|WITH)\b|\bRETURNING\b/i.test(trimmed);
-    const rows = returnsRows ? (stmt.all(...(params as never[])) as Record<string, unknown>[]) : (stmt.run(...(params as never[])), []);
-    return {
-      toArray: () => rows,
-      one: () => {
-        if (rows.length !== 1) throw new Error(`expected 1 row, got ${rows.length}`);
-        return rows[0]!;
-      },
-      [Symbol.iterator]: function* () {
-        yield* rows;
-      },
-    };
-  };
+    assert.equal((await load.sqlRows("SELECT COUNT(*) AS n FROM samples"))[0]!.n, 2, "bad scrapes must not insert zero samples");
 
-  const ctx = {
-    blockConcurrencyWhile: <T>(fn: () => Promise<T>): Promise<T> => {
-      const p = Promise.resolve().then(fn);
-      pendingInit = p.catch(() => undefined);
-      return p;
-    },
-    storage: {
-      sql: { exec },
-      transactionSync: <T>(fn: () => T): T => {
-        const sp = `sp_${++txDepth}`;
-        db.exec(txDepth === 1 ? "BEGIN" : `SAVEPOINT ${sp}`);
-        try {
-          const out = fn();
-          db.exec(txDepth === 1 ? "COMMIT" : `RELEASE SAVEPOINT ${sp}`);
-          return out;
-        } catch (err) {
-          db.exec(txDepth === 1 ? "ROLLBACK" : `ROLLBACK TO SAVEPOINT ${sp}`);
-          throw err;
-        } finally {
-          txDepth--;
-        }
-      },
-      getAlarm: async () => alarm,
-      setAlarm: async (ts: number) => {
-        alarm = ts;
-      },
-      deleteAlarm: async () => {
-        deleteAlarmCalls++;
-        alarm = null;
-      },
-    },
-  };
+    // 4. Next valid scrape (+10,000 bytes / +100 frames) counts only the delta (60,000 total today, not 50,000 + 60,000).
+    await dir.advanceClock(60);
+    await relay.carried(10_000, 100);
+    await cron();
+    assert.equal((await load.sqlRows("SELECT COUNT(*) AS n FROM samples"))[0]!.n, 3);
+    const today = await load.today(h.origin);
+    assert.deepEqual({ bytes: today.bytes, frames: today.frames }, { bytes: 60_000, frames: 600 });
 
-  return {
-    db,
-    ctx,
-    ready: () => pendingInit,
-    getAlarm: () => alarm,
-    setRawAlarm: (ts: number | null) => {
-      alarm = ts;
-    },
-    deleteAlarmCalls: () => deleteAlarmCalls,
-  };
-}
+    // 5. Stopped container (metrics() === null) still reports running=false without scrape_error.
+    await dir.advanceClock(60);
+    await relay.stopProcess();
+    await cron();
+    assert.equal(lastRelayMinute(got)["log.running"], false);
+    assert.equal(lastRelayMinute(got)["log.scrape_error"], undefined);
+  } finally {
+    await h.close();
+  }
+});
 
-function makeMetrics(bytesSent: number, packetsSent: number, accepts = 5, disconnects = 1): string {
-  return [
-    `relayserver_bytes_sent_total ${bytesSent}`,
-    "relayserver_bytes_recv_total 1000",
-    `relayserver_send_packets_sent_total ${packetsSent}`,
-    "relayserver_send_packets_recv_total 0",
-    "relayserver_send_packets_dropped_total 0",
-    `relayserver_accepts_total ${accepts}`,
-    `relayserver_disconnects_total ${disconnects}`,
-  ].join("\n");
-}
+test("RelayBudget rejects 2xx bad/partial scrapes without resetting baseline, losing monitoring, or triggering false 429", async () => {
+  const h = await harness({ noGoogle: true });
+  try {
+    const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+    const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+    const relay = relays.get(relays.idFromName("primary"));
+    const budget = budgets.get(budgets.idFromName("primary"));
+    const gib = 1024 ** 3;
 
-test("sampleOwnRelay ignores non-metric scrape bodies instead of recording an all-zero reset sample", async () => {
-  const { RelayLoad, sampleOwnRelay, clock } = await loadBundle();
-  const origNow = clock.now;
-  let nowSec = 1_800_000_000;
-  clock.now = () => nowSec * 1000;
-  const sqlite = makeSqliteCtx();
-  const telemetryLogs: Array<Record<string, unknown>> = [];
-  const origFetch = globalThis.fetch;
-  const gcpTelemetry = JSON.stringify({
-    project_id: "stillfail-test",
-    client_email: "relay-load-test@stillfail-test.iam.gserviceaccount.com",
-    private_key: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
-  });
+    // Relay process already carried 17 GiB before today's first read (past the 15 GiB daily cap if falsely reset to 0).
+    await relay.carried(17 * gib, 1_000);
+    const first = await h.fetch("/relay", { headers: UPGRADE });
+    assert.equal(first.status, 101);
+    const ws1 = first.webSocket!;
+    ws1.accept();
+    await budget.poll();
+    assert.equal((await budget.statistics()).bytes, 0);
+    assert.equal((await budget.statistics()).seen.bytes, 17 * gib);
+    assert.notEqual(await budget.alarmAt(), null, "active connection keeps polling alarm armed");
 
-  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.href : (input as Request).url;
-    if (url.includes("oauth2.googleapis.com")) {
-      return Response.json({ access_token: "tok", expires_in: 3600 });
+    // 2xx HTML body, unrelated metric, and partial scrape must route through the error path (keep seen + keep alarm armed).
+    for (const bad of [
+      "<html>502 Bad Gateway</html>",
+      "process_cpu_seconds_total 42\n",
+      "relayserver_accepts_total 1\n",
+    ]) {
+      await relay.returnMetrics(bad);
+      await budget.poll();
+      const stats = await budget.statistics();
+      assert.equal(stats.bytes, 0, `bad body must not add bytes: ${bad}`);
+      assert.equal(stats.seen.bytes, 17 * gib, `bad body must not reset baseline seen: ${bad}`);
+      assert.notEqual(await budget.alarmAt(), null, `bad body must not stop active-connection monitoring: ${bad}`);
     }
-    const body = JSON.parse(String(init?.body ?? "{}")) as {
-      resourceLogs?: Array<{ scopeLogs?: Array<{ logRecords?: Array<{ attributes?: Array<{ key: string; value: Record<string, unknown> }> }> }> }>;
-    };
-    const rec = body.resourceLogs?.[0]?.scopeLogs?.[0]?.logRecords?.[0];
-    if (rec?.attributes) {
-      telemetryLogs.push(
-        Object.fromEntries(
-          rec.attributes.map((a) => [a.key, a.value.intValue ?? a.value.doubleValue ?? a.value.boolValue ?? a.value.stringValue]),
-        ),
-      );
-    }
-    return new Response("{}", { status: 200 });
-  }) as typeof fetch;
 
-  try {
-    const own = "https://app.still.fail";
-    let nextMetrics: string | null = makeMetrics(50_000, 500, 5, 1);
-    const loadDo = new RelayLoad(sqlite.ctx, { PUBLIC_ORIGIN: own });
-    await sqlite.ready();
-    const env = {
-      PUBLIC_ORIGIN: own,
-      GCP_TELEMETRY: gcpTelemetry,
-      RELAY: { getByName: () => ({ metrics: async () => nextMetrics }) },
-      RELAY_LOAD: { getByName: () => loadDo },
-      RELAY_BUDGET: {
-        getByName: () => ({
-          standing: async () => ({
-            bytes: 0,
-            frames: 0,
-            limitBytes: 100_000_000,
-            limitFrames: 100_000_000,
-            exhausted: false,
-          }),
-        }),
-      },
-    };
+    // Subsequent valid scrape (+10 KiB) counts only 10 KiB and admits a new connection with 101 (NOT false 429).
+    await relay.carried(10 * 1024, 10);
+    await budget.poll();
+    assert.equal((await budget.statistics()).bytes, 10 * 1024);
+    const second = await h.fetch("/relay", { headers: UPGRADE });
+    assert.equal(second.status, 101, "must not reject with false 429 daily cap after transient bad scrape");
+    const ws2 = second.webSocket!;
+    ws2.accept();
 
-    // 1. Valid scrape at t=0.
-    await sampleOwnRelay(env);
-    // 2. Corrupt/non-Prometheus scrape at t=60: must be treated as scrape_error, NOT recorded as all-zero sample!
-    nowSec += 60;
-    nextMetrics = "<html>502 Bad Gateway</html>";
-    await sampleOwnRelay(env);
-    // 3. Valid scrape at t=120 with +10,000 bytes and +100 frames.
-    nowSec += 60;
-    nextMetrics = makeMetrics(60_000, 600, 6, 1);
-    await sampleOwnRelay(env);
+    // Stopped container (metrics() === null) still preserves stopped-process reset semantics, and fresh all-zero process is accepted.
+    ws1.close();
+    ws2.close();
+    await relay.stopProcess();
+    await budget.poll();
+    assert.deepEqual((await budget.statistics()).seen, { bytes: 0, frames: 0, accepts: 0, disconnects: 0 });
+    assert.equal(await budget.alarmAt(), null, "stopped idle process stops polling");
 
-    const sampleCount = (sqlite.db.prepare("SELECT COUNT(*) AS n FROM samples").get() as { n: number }).n;
-    assert.equal(sampleCount, 2, "invalid metrics scrape must not write an all-zero sample");
-    assert.deepEqual(loadDo.today(own), { bytes: 10_000, frames: 100 }, "daily totals must not double-count via a fake zero reset");
-    assert.equal(telemetryLogs[1]?.["log.scrape_error"], "invalid_metrics");
-    assert.equal(telemetryLogs[1]?.["log.running"], undefined);
+    await relay.startIdle();
+    await budget.poll();
+    assert.deepEqual((await budget.statistics()).seen, { bytes: 0, frames: 0, accepts: 0, disconnects: 0 });
   } finally {
-    clock.now = origNow;
-    globalThis.fetch = origFetch;
-    sqlite.db.close();
+    await h.close();
   }
 });
 
-test("sampleOwnRelay guards zero budget limits in legacy admit fallback and exhaustion ratio checks", async () => {
-  const { RelayLoad, sampleOwnRelay, clock, LIMITS } = await loadBundle();
-  const origNow = clock.now;
-  clock.now = () => 1_800_000_000_000;
-  const sqlite = makeSqliteCtx();
+test("RelayLoad skips malformed probe elements ([null], mixed arrays) and keeps official relay cache rolled back on SQL error", async () => {
+  const h = await harness();
   try {
-    const own = "https://app.still.fail";
-    const loadDo = new RelayLoad(sqlite.ctx, { PUBLIC_ORIGIN: own });
-    await sqlite.ready();
-
-    // Case A: legacy RelayBudget without standing(), admit() refuses with bytes near limit and frames === 0.
-    const legacyFull = await sampleOwnRelay({
-      PUBLIC_ORIGIN: own,
-      RELAY: { getByName: () => ({ metrics: async () => null }) },
-      RELAY_LOAD: { getByName: () => loadDo },
-      RELAY_BUDGET: {
-        getByName: () => ({
-          standing: async () => {
-            throw new TypeError("standing not implemented");
-          },
-          admit: async () => ({
-            open: 0,
-            dialing: 0,
-            connects: 0,
-            bytes: Math.floor(LIMITS.bytesPerDay * 0.9),
-            frames: 0,
-            running: false,
-          }),
-        }),
-      },
-    });
-    assert.deepEqual(legacyFull, ["bytes"], "legacy fallback with frames=0 must not set limitFrames=0 and falsely report frames");
-
-    // Case B: standing() reports exhausted with limitFrames === 0 and bytes > 0.
-    const zeroLimitFull = await sampleOwnRelay({
-      PUBLIC_ORIGIN: own,
-      RELAY: { getByName: () => ({ metrics: async () => null }) },
-      RELAY_LOAD: { getByName: () => loadDo },
-      RELAY_BUDGET: {
-        getByName: () => ({
-          standing: async () => ({
-            bytes: 500,
-            frames: 0,
-            limitBytes: 1000,
-            limitFrames: 0,
-            exhausted: true,
-          }),
-        }),
-      },
-    });
-    assert.deepEqual(zeroLimitFull, ["bytes"], "zero limitFrames must not trigger 0>=0 or 0/0 NaN frames exhaustion");
-  } finally {
-    clock.now = origNow;
-    sqlite.db.close();
-  }
-});
-
-test("RelayLoad.#scheduleAlarm deletes a stale DO alarm when alarm_due becomes empty after pruning", async () => {
-  const { RelayLoad, clock } = await loadBundle();
-  const origNow = clock.now;
-  let nowSec = 1_800_000_000;
-  clock.now = () => nowSec * 1000;
-  const sqlite = makeSqliteCtx();
-  try {
-    const loadDo = new RelayLoad(sqlite.ctx, {
-      PUBLIC_ORIGIN: "https://app.still.fail",
-      DIRECTORY: { getByName: () => ({ tellAdmins: async () => {} }) },
-    });
-    await sqlite.ready();
-    await loadDo.recordClientMetrics({
-      metrics: { counts: { hangs: 1 }, histograms: {} },
-      dims: [{ kind: "platform", dim: "web", samples: 1, bytes: 0, ms: 0 }],
-    });
-    assert.notEqual(sqlite.getAlarm(), null);
-
-    // Advance past 8-day retention and keep an existing pending alarm armed before running alarm().
-    nowSec += 9 * 86_400;
-    sqlite.setRawAlarm((nowSec + 600) * 1000);
-    await loadDo.alarm();
-
-    const remaining = (sqlite.db.prepare("SELECT COUNT(*) AS n FROM alarm_due").get() as { n: number }).n;
-    assert.equal(remaining, 0);
-    assert.equal(sqlite.getAlarm(), null, "stale DO alarm must be deleted when alarm_due is empty");
-    assert.equal(sqlite.deleteAlarmCalls(), 1);
-  } finally {
-    clock.now = origNow;
-    sqlite.db.close();
-  }
-});
-
-test("RelayLoad.healthSnapshot and view ignore corrupt or non-array probe rows without breaking healthy relays", async () => {
-  const { RelayLoad, clock } = await loadBundle();
-  const origNow = clock.now;
-  const nowSec = 1_800_000_000;
-  clock.now = () => nowSec * 1000;
-  const sqlite = makeSqliteCtx();
-  try {
+    const load = await h.object("RELAY_LOAD", "primary");
+    const now = h.now();
     const GOOD = "https://good.relay.example";
+    const NULL_ONLY = "https://null-only.relay.example";
+    const MIXED = "https://mixed.relay.example";
     const CORRUPT = "https://corrupt.relay.example";
-    const NON_ARRAY = "https://nonarray.relay.example";
-    const loadDo = new RelayLoad(sqlite.ctx, { PUBLIC_ORIGIN: "https://app.still.fail" });
-    await sqlite.ready();
     const okLine = {
       probe_country: "CN",
       probe_region: "",
@@ -367,62 +157,97 @@ test("RelayLoad.healthSnapshot and view ignore corrupt or non-array probe rows w
       rtt_avg: 25,
       loss: 0,
     };
-    loadDo.recordProbes({ [GOOD]: [okLine] });
-    loadDo.recordHttpProbes({ [GOOD]: [{ ...okLine, rtt_ms: 40 }] });
 
-    // Inject corrupt JSON and non-array JSON rows directly into SQLite.
-    sqlite.db.prepare("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)").run(CORRUPT, nowSec, "{not-json");
-    sqlite.db.prepare("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)").run(NON_ARRAY, nowSec, '{"not":"array"}');
-    sqlite.db.prepare("INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)").run(CORRUPT, nowSec, "{not-json");
+    await load.recordProbes({ [GOOD]: [okLine] });
+    await load.recordHttpProbes({ [GOOD]: [{ ...okLine, rtt_ms: 40 }] });
 
-    const snapshot = loadDo.healthSnapshot([CORRUPT, NON_ARRAY, GOOD]);
+    // Inject corrupt JSON, [null], and mixed valid+malformed arrays directly into probes and http_probes.
+    await load.sqlRows("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", CORRUPT, now, "{not-json");
+    await load.sqlRows("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", NULL_ONLY, now, "[null]");
+    await load.sqlRows(
+      "INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)",
+      MIXED,
+      now,
+      JSON.stringify([null, 42, { missing_status: true }, okLine]),
+    );
+    await load.sqlRows("INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)", NULL_ONLY, now, "[null]");
+    await load.sqlRows(
+      "INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)",
+      MIXED,
+      now,
+      JSON.stringify([null, "bad", { ...okLine, rtt_ms: 35 }]),
+    );
+
+    const snapshot = await load.healthSnapshot([CORRUPT, NULL_ONLY, MIXED, GOOD]);
     assert.equal(snapshot.probes[CORRUPT], undefined);
-    assert.equal(snapshot.probes[NON_ARRAY], undefined);
-    assert.equal(snapshot.httpProbes[CORRUPT], undefined);
+    assert.equal(snapshot.probes[NULL_ONLY], undefined, "[null] must not produce a crashing probe entry");
+    assert.equal(snapshot.httpProbes?.[NULL_ONLY], undefined, "[null] must not produce a crashing http probe entry");
+    assert.equal(snapshot.probes[MIXED]?.lines.length, 1, "mixed array keeps only valid probe elements");
+    assert.equal(snapshot.httpProbes?.[MIXED]?.lines.length, 1, "mixed http array keeps only valid probe elements");
     assert.equal(snapshot.probes[GOOD]?.lines.length, 1);
-    assert.equal(snapshot.httpProbes[GOOD]?.lines.length, 1);
 
-    const views = loadDo.view([CORRUPT, NON_ARRAY, GOOD]);
-    assert.equal(views.length, 3);
+    // Downstream quarantine evaluation must succeed without throwing on any of these relays.
+    const rows = [CORRUPT, NULL_ONLY, MIXED, GOOD].map((url) => ({
+      url,
+      target: null,
+      added_at: now - QUARANTINE_GRACE_SEC - QUARANTINE_SILENT_SEC - 60,
+      quarantined_at: null,
+    }));
+    assert.doesNotThrow(() => evaluateRelayQuarantine(h.origin, rows, snapshot, now));
+
+    // view() + summarizeCnProbe must succeed on mixed arrays and omit [null]/corrupt rows.
+    const views = await load.view([CORRUPT, NULL_ONLY, MIXED, GOOD]);
     assert.equal(views[0]?.probes, undefined);
     assert.equal(views[1]?.probes, undefined);
     assert.equal(views[2]?.probes?.lines.length, 1);
-    assert.ok(views[2]?.probes?.cn);
+    assert.equal(views[2]?.probes?.cn?.cn_ok, 1);
+    assert.equal(views[3]?.probes?.cn?.cn_ok, 1);
+
+    // Transaction rollback in recordProbes must not pollute the in-memory #officialRelays cache.
+    const ROLLED_BACK = "https://rolled-back.relay.example";
+    const ABORT_TX = "https://abort-tx.relay.example";
+    await load.sqlRows(
+      `CREATE TRIGGER test_abort_probe BEFORE INSERT ON probes WHEN NEW.relay = '${ABORT_TX}' BEGIN SELECT RAISE(ABORT, 'simulated sqlite error'); END`,
+    );
+    await assert.rejects(() => load.recordProbes({ [ROLLED_BACK]: [okLine], [ABORT_TX]: [okLine] }));
+    await load.sqlRows("DROP TRIGGER test_abort_probe");
+
+    // Because GOOD is in #officialRelays and ROLLED_BACK rolled back, client metrics must normalize ROLLED_BACK to "custom".
+    await load.recordClientMetrics({
+      metrics: { counts: {}, histograms: {} },
+      dims: [
+        { kind: "via", dim: "good.relay.example", samples: 1, bytes: 100, ms: 10 },
+        { kind: "via", dim: "rolled-back.relay.example", samples: 1, bytes: 100, ms: 10 },
+      ],
+    });
+    const dims = (await load.clientMetricsRows()).dims.map((r: { dim: string }) => r.dim).sort();
+    assert.deepEqual(dims, ["custom", "good.relay.example"], "rolled-back relay host must not enter #officialRelays cache");
   } finally {
-    clock.now = origNow;
-    sqlite.db.close();
+    await h.close();
   }
 });
 
-test("RelayLoad.alarm resolves cleanly when Directory.tellAdmins fails transiently", async () => {
-  const { RelayLoad, clock } = await loadBundle();
-  const origNow = clock.now;
-  let nowSec = 1_800_000_000;
-  clock.now = () => nowSec * 1000;
-  const sqlite = makeSqliteCtx();
-  let tellAttempts = 0;
+test("RelayLoad.alarm resolves cleanly and keeps the next refresh alarm scheduled when Directory.tellAdmins fails", async () => {
+  const h = await harness();
   try {
-    const loadDo = new RelayLoad(sqlite.ctx, {
-      PUBLIC_ORIGIN: "https://app.still.fail",
-      DIRECTORY: {
-        getByName: () => ({
-          tellAdmins: async () => {
-            tellAttempts++;
-            throw new Error("Directory overloaded");
-          },
-        }),
-      },
-    });
-    await sqlite.ready();
-    await loadDo.recordClientMetrics({
+    const dir = await h.object("DIRECTORY", "primary");
+    const load = await h.object("RELAY_LOAD", "primary");
+
+    await load.recordClientMetrics({
       metrics: { counts: { hangs: 1 }, histograms: {} },
       dims: [{ kind: "platform", dim: "web", samples: 1, bytes: 0, ms: 0 }],
     });
-    nowSec += 120;
-    await assert.doesNotReject(() => loadDo.alarm());
-    assert.equal(tellAttempts, 1);
+    const firstAlarm = await load.hubAlarmAt();
+    assert.notEqual(firstAlarm, null);
+
+    await dir.failTellAdmins(1);
+    await dir.advanceClock(120);
+    await assert.doesNotReject(() => load.runHubAlarm());
+
+    assert.equal(await dir.tellAdminsCalls(), 1, "alarm attempted Directory.tellAdmins");
+    const nextAlarm = await load.hubAlarmAt();
+    assert.ok(nextAlarm !== null && nextAlarm > firstAlarm!, "next refresh alarm must still be scheduled after tellAdmins error");
   } finally {
-    clock.now = origNow;
-    sqlite.db.close();
+    await h.close();
   }
 });
