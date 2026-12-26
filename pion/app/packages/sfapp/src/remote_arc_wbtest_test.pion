@@ -147,10 +147,11 @@ test "大屏 远程: a tab handed to a window of its own and taken back (收入�
   if t.windows_beside().length() != 1 || !sfbase::remote_space_tabs("ws1").is_empty() { panic("handed to its window") }
   if !sfbase::window_has_screen("ws1/st1", "desktop") { panic("the window holds the screen") }
   if t.query(.Link, label="Willow 的桌面") is Option::None || t.find("↗") is Option::None { panic("the list's 已打开 lists its window, ↗ beside it") }
-  // 收入远程标签栏: the window closed, a tab again, 远程 in place
-  if !sfbase::window_take_back(desk) { panic("taken back") }
-  sfbase::window_page_on_top(desk)
+  // 收入远程标签栏, in its row's menu: the window closed, a tab again, 远程 in place
+  let (x, y, w, h) = t.get(.Link, label="Willow 的桌面").rect
+  t.right_click(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
+  if !wsw_press(t, 0, "收入远程标签栏") { panic("no 收入远程标签栏 in its row's menu") }
   t.run_for(ui::move_most_ms)
   if t.windows_beside().length() != 0 { panic("its window closed") }
   if arc_pages() != [desk] || sfbase::app.nav.top() != .Place("remote") || sfbase::remote_space_active("ws1") != arc_id(desk) { panic("a tab of 远程's again, shown") }

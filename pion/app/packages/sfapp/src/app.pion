@@ -192,6 +192,8 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
     },
     beside: fn(tab, full) { beside_where(src, wide, tab, full) },
     beside_for: fn(tab, was) {
+      // (in a window of its own: that window goes on to it, whatever the app's shows)
+      if sfdesk::tab_window_step(src, tab, was) { return Some(tab) }
       match sfbase::app.nav.top() {
         .Chat(r) if wide => Some(sfdesk::view_step(src, r, tab, was))
         _ => Option::None
@@ -200,8 +202,8 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
     beside_room: fn() { wide && sfbase::app.nav.top() is .Chat(_) },
     // (a page of the open web tapped in the chat in view: its side panel's tab, sfdesk's web_page_beside)
     web_beside: fn(url, owner, epoch) {
-      match sfbase::app.nav.top() {
-        .Chat(r) if wide => sfdesk::web_page_beside(src, r, url, owner, epoch)
+      match sfbase::chat_asked_here() {
+        Some(r) if wide => sfdesk::web_page_beside(src, r, url, owner, epoch)
         _ => false
       }
     },
@@ -255,12 +257,10 @@ fn open_where(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> Unit {
     sfbase::stack_open(p)
     return
   }
-  match sfbase::app.nav.top() {
-    .Chat(r) => if sfdesk::station_page_beside(src, r, p) { return }
-    // (the new 远程 off: a screen or a terminal opened from 远程 a tab of its workbench, as it ever was)
-    sfbase::Page::Place("remote") if !sfbase::remote_workspace_on(src) => if sfdesk::remote_page_in_workbench(src, p) { return }
-    _ => ()
-  }
+  // (never beside a chat that did not ask it: what another window asks, another chat's own too, is a page here)
+  if sfbase::chat_asked_here() is Some(r) && sfdesk::station_page_beside(src, r, p) { return }
+  // (the new 远程 off: a screen or a terminal opened from 远程 a tab of its workbench, as it ever was)
+  if sfbase::app.nav.top() == .Place("remote") && !sfbase::remote_workspace_on(src) && sfdesk::remote_page_in_workbench(src, p) { return }
   // (a chat put in the page pane's place from the board (待处理's, ⌘K's, ⌘N, a row of the list beside it): the list
   // again, so that the board shows as Home again only as 看板 is pressed; on the tape over the board in use, back
   // coming to it again: page_goes_on's)
@@ -315,12 +315,9 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
   // till it is gone (a sign-in's), which a window of its own would have taken: 远程's, as every other there; in a window,
   // one such beside the chat as main has it, its tab closing as it goes)
   if wide && !signals::untracked(fn() { sfbase::remote_space_has(p) }) && !(p is sfbase::Page::Screen(at) && at.until_gone && ui::full_screen()) {
-    match sfbase::app.nav.top() {
-      .Chat(r) if asked_of_chat(r) => if sfdesk::station_page_beside(src, r, p) {
-        sfbase::first_window_front()
-        return true
-      }
-      _ => ()
+    if sfbase::chat_asked_here() is Some(r) && sfdesk::station_page_beside(src, r, p) {
+      sfbase::first_window_front()
+      return true
     }
   }
   let (cur_ws, _, _, _) = sfbase::workspace_in_view(src)
@@ -348,18 +345,8 @@ fn open_in_remote_space(src : sfbase::Source, wide : Bool, p : sfbase::Page) -> 
 }
 
 ///|
-/// Whether what is opened now is asked of chat `r`, on top here: in this window, or in that chat's own, never another.
-fn asked_of_chat(r : sfbase::ChatRef) -> Bool {
-  let wid = ui::current_window_id()
-  match signals::untracked(fn() { sfbase::window_here_page(wid) }) {
-    Some(.Chat(asks)) => asks.station == r.station && asks.session == r.session
-    _ => wid == sfbase::current_shell()
-  }
-}
-
-///|
 /// Page `p` taken back from a window of its own (收入远程标签栏) on the wide frame: a tab of its workspace's 远程, shown,
-/// 远程 put in place; what it plays goes on as it was (the window handed it back: sfbase's window_take_back).
+/// 远程 put in place; what it plays goes on as it was (the window handed it back: sfbase's window_take_in).
 fn take_to_remote_space(src : sfbase::Source, p : sfbase::Page) -> Bool {
   guard sfbase::remote_space_kind(p) else { return false }
   let (cur_ws, _, _, _) = sfbase::workspace_in_view(src)
@@ -367,13 +354,6 @@ fn take_to_remote_space(src : sfbase::Source, p : sfbase::Page) -> Bool {
   let target_ws = sfbase::remote_space_open_ws(w.id, p)
   if target_ws != w.id {
     guard sfbase::workspace_is_member(src, target_ws) else { return false }
-    if sfbase::in_workspace_window(target_ws, fn() {
-      if sfbase::remote_space_open(target_ws, p) != "" {
-        sfbase::go_place("remote", kept=true) |> ignore
-      }
-    }) {
-      return true
-    }
     guard sfbase::window_workspace_to(target_ws, fn(ws) { sfbase::workspace_pref_set(src, ws) }) else { return false }
   }
   guard sfbase::remote_space_open(target_ws, p) != "" else { return false }
@@ -462,10 +442,10 @@ fn detail_where(src : sfbase::Source, wide : Bool, r : sfbase::ChatRef, tab : St
 ///|
 /// A file's tab `tab` asked beside (Shell's `beside`, `full` to go over the whole window at once): on the wide frame,
 /// in the side panel of the chat in view, in front (that file's tab there already, brought to the front): the tab put
-/// there and whether it is new there; else nowhere (None: it opens over the whole window).
+/// there and whether it is new there; else, or asked of another chat, nowhere (None: it opens over the whole window).
 fn beside_where(src : sfbase::Source, wide : Bool, tab : String, full : Bool) -> Option[(String, Bool)] {
-  match sfbase::app.nav.top() {
-    .Chat(r) if wide => Some(sfdesk::view_beside(src, r, tab, full=full))
+  match sfbase::chat_asked_here() {
+    Some(r) if wide => Some(sfdesk::view_beside(src, r, tab, full=full))
     _ => Option::None
   }
 }
@@ -2092,8 +2072,10 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       sfnoel::recap_register_backdrop_node(v)
       lone_tree(v, src)
     }, loc="src/sfapp/app.pion@stillfail")
-    if sfbase::window_here_page(wid) is Some(.Chat(_)) {
-      full_layers_node(root, src)
+    match sfbase::window_here_page(wid) {
+      Some(.Chat(_)) => full_layers_node(root, src)
+      Some(.SideTab(_)) => viewer_layer_node(root, src)
+      _ => ()
     }
     sf::presented_nodes(root, loc="src/sfapp/app.pion@stillfail")
     sfdesk::context_menu_node(root)

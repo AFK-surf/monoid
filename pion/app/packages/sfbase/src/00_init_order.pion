@@ -5663,7 +5663,7 @@ let answer_window_gone : signals::Ref[Bool] = signals::ref_new(false)
 
 let shell_in : signals::Ref[Int] = signals::ref_new(0)
 
-let window_shells : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+let window_shells : collections::OrderedMap[Int, (Int, String)] = collections::ordered_map_new()
 
 let shells_open : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 

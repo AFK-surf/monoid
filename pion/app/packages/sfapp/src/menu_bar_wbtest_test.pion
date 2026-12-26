@@ -498,6 +498,86 @@ test "the menu bar: with a chat's own window in front its items are that chat's,
 }
 
 ///|
+/// Chat s-c1's view says its tabs beside it are `open`, the last of them in front, and that one closed can be reopened.
+fn menu_tabs(open : Array[String]) -> (String, codec::Json) {
+  let text = fn(s : String) { codec::Json::String(s) }
+  ("tabs", settings::obj([("open", codec::Json::Array(collections::arr_map(open, text))), ("shown", text(collections::opt_unwrap(collections::arr_last(open)))), ("canReopen", .True)]))
+}
+
+///|
+test "历史 in a chat's own window, from the menu bar and by its key, opens and closes that window's own panel, wide beside the chat and narrow over it; the panel's keys go through its tabs and close them, what is pressed in it opens in it; the first window's panel of that chat stays as it was" {
+  for size in [(960.0, 780.0), (520.0, 740.0)] {
+    let at = "\{size.0} wide"
+    let d = menu_desk()
+    // (a narrow window and a wide one: "what is opened in a window from outside it is seen" says why)
+    if size.0 == 520.0 { d.t.check_looks(false) }
+    d.t.set_window_beside_size(1, size.0, size.1)
+    d.says("s-c1", [menu_tabs(["jobs"])])
+    let first = fn() { signals::untracked(fn() { sfdesk::side_now(d.src, cw_chat) }) }
+    let wid = d.window(cw_chat)
+    if first() != (["jobs"], "jobs") { panic("\{at}: the first's panel at [\{first().0.join(" ")}], \{first().1} in front") }
+    d.calls.clear()
+    let press = fn(key : Char, mods : Int) {
+      d.t.in_window(wid, fn() { d.t.key(ui::key_of_char(key), mods=mods) })
+      d.t.run_for(ui::move_most_ms)
+    }
+    // (an agent's history has 只看收发, no other tab has)
+    let shows = fn(how : String, open : Bool, history : Bool) {
+      let (panel, agent) = (cw_button_at(d.t, wid, sf::t("web-pages.chat.closePanel")) is Some(_), cw_finds(d.t, wid, "只看收发"))
+      if panel != open || agent != history { panic("\{at}, \{how}: its panel \{panel}, the agent's history in front \{agent}: \{cw_listed(cw_words(d.t, wid))}") }
+    }
+    let shift = ui::mod_cmd | ui::mod_shift_key
+    for by_key in [false, true] {
+      for open in [true, false] {
+        let how = "历史 by its key \{by_key}, to open \{open}"
+        if !menu_items_lit(d.bar).contains("chat.history") { panic("\{at}, \{how}: not lit") }
+        if by_key { press('h', shift) } else { menu_choose(d.t, "chat.history", wid) }
+        shows(how, open, open)
+      }
+    }
+    // two tabs there, the second in front: round them both ways, then one closed after the other
+    press('h', shift)
+    d.t.in_window(wid, fn() { sfdesk::side_tab_open(d.src, cw_chat, "jobs") })
+    d.t.run_for(ui::move_most_ms)
+    shows("任务 opened", true, false)
+    // (⇧⌘T too: the one the core says can be reopened is the first window's)
+    for step in [("⇧⌘]", ']', true, true), ("⇧⌘] again", ']', true, false), ("⇧⌘[", '[', true, true), ("⇧⌘W", 'w', true, false), ("⇧⌘W again", 'w', false, false), ("⇧⌘T", 't', false, false)] {
+      press(step.1, shift)
+      shows(step.0, step.2, step.3)
+    }
+    // what a run pressed in 任务 there goes to, the agent's history
+    for tab in ["jobs", "s-c1"] {
+      d.t.in_window(wid, fn() { sfdesk::side_front_pressed(d.src, cw_chat, tab) })
+      d.t.run_for(ui::move_most_ms)
+      shows("\{tab} pressed in the panel there", true, tab == "s-c1")
+    }
+    let asked = collections::arr_filter(d.calls, fn(c) { c.name.starts_with("chat.tabs.") })
+    if first() != (["jobs"], "jobs") || !asked.is_empty() { panic("\{at}: the first's panel at [\{first().0.join(" ")}], \{first().1} in front, asked \{collections::arr_map(asked, fn(c) { c.name }).join(" ")}") }
+  }
+}
+
+///|
+test "of a chat's several agents the one whose history is in front in its own window's panel is marked there, never the one in front in the first window's" {
+  let d = menu_desk()
+  guard wide_bar_agents(2)("chat", (d.src.topic_read)("chat", sfbase::chat_params(cw_chat))).value is Some(chat) else { panic("no chat") }
+  d.says("s-c1", [("agents", codec::Json::Array(settings::items(Some(chat), "agents"))), menu_tabs(["s-x1"])])
+  let wid = d.window(cw_chat)
+  let marked = fn() {
+    d.there(wid, fn() {
+      // (their names over the composer)
+      let named = collections::arr_filter(d.t.all(.Button), fn(b) { wide_bar_agent_named(b.label) && b.rect.1 > 400.0 })
+      if named.length() != 2 { panic("\{named.length()} agents over the composer") }
+      collections::arr_map(collections::arr_filter(named, fn(b) { wide_bar_lit(d.t, b.rect) }), fn(b) { b.label }).join(", ")
+    })
+  }
+  if marked() != "" { panic("nothing open there: \{marked()} marked") }
+  menu_choose(d.t, "chat.history", wid)
+  if !marked().starts_with("Claude") || marked().contains("Agent 1") { panic("the first agent's history open there: \{marked()} marked") }
+  menu_choose(d.t, "chat.history", wid)
+  if marked() != "" { panic("closed there: \{marked()} marked") }
+}
+
+///|
 test "the menu bar: an item chosen in a chat's own window that is gone by then does nothing to what the first shows; the app's own opens there" {
   let d = menu_desk()
   d.says("s-c1", [("agents", d.agents(cw_chat, "running"))])

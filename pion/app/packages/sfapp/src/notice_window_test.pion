@@ -1524,6 +1524,28 @@ test "desktop notice window is one for every notice: the next chat takes it in p
   }
 }
 
+test "desktop notice window gone on to a chat of a workspace that is in a window of its own: a page opened there is opened in that one, not in the first" {
+  new_run()
+  let src = notice_window_on(sffixture::fixture("home"))
+  sfbase::open_chat(cw_chat)
+  let t = wsw_tester(src, 60.0)
+  if !sfbase::workspace_window_open("ws2") { panic("no window of its own") }
+  t.run_for(ui::move_most_ms)
+  let own = collections::opt_unwrap(sfbase::workspace_window_of("ws2"))
+  tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
+  t.run_for(ui::move_most_ms)
+  let wid = collections::opt_unwrap(sfbase::chat_window_of("ws1/st1", "s-c2"))
+  tap_chat_notice(t, "/o/ws2/st2/s-w2\n1")
+  t.run_for(ui::move_most_ms)
+  if sfbase::chat_window_of("ws2/st2", "s-w2") != Some(wid) { panic("setup: the window did not go on") }
+  let page = sfbase::Page::DriveRead(sfbase::DriveAt::{ station: "ws2/st2", root: Some(sffixture::fix_docs), path: "说明.md" })
+  t.in_window(wid, fn() { sfbase::open_page(page) })
+  t.run_for(ui::move_most_ms)
+  let there = signals::ref_new(false)
+  t.in_window(own, fn() { there.v = sfbase::app.nav.top() == page })
+  if !there.v || sfbase::app.nav.top() != .Chat(cw_chat) { panic("in that window \{there.v}, the first's chat on top there \{sfbase::app.nav.top() == .Chat(cw_chat)}") }
+}
+
 test "desktop notice window: two notices before its first frame leave one window, on the second's chat" {
   new_run()
   let src = notice_window_on(sffixture::fixture("home"))
@@ -1559,8 +1581,8 @@ test "desktop notice window going on to another chat gives the one before it bac
   }
 }
 
-test "desktop notice window holding a draft or an answer not sent is left alone; the next notice opens one more, which the ones after share" {
-  for kind in ["draft", "answer"] {
+test "desktop notice window holding a draft, an answer not sent or a name half written is left alone; the next notice opens one more, which the ones after share" {
+  for kind in ["draft", "answer", "name"] {
     let calls : Array[Made] = []
     let made : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
     let t = wide_tester(calls, mode=if kind == "answer" { "chat-ask-text" } else { "chat" }, w=1440.0, h=900.0, before=fn(s) { made.v = Some(s); enable_notice_window(s) }, windows_beside=true)
@@ -1569,9 +1591,14 @@ test "desktop notice window holding a draft or an answer not sent is left alone;
     t.run_for(ui::move_most_ms)
     let first = check_chat_spec(t, "chat-notice", 560.0, 640.0)
     t.in_window(first, fn() {
-      t.tap_text(if kind == "answer" { "比如：对话页更顺滑了" } else { "发消息" })
-      t.type_text("还没写完")
+      if kind == "name" {
+        open_rename(collections::opt_unwrap(made.v), cw_chat, None, "", from=.Unanchored)
+      } else {
+        t.tap_text(if kind == "answer" { "比如：对话页更顺滑了" } else { "发消息" })
+      }
     })
+    t.run_for(ui::move_most_ms)
+    t.in_window(first, fn() { t.type_text("还没写完") })
     t.run_for(ui::move_most_ms)
     tap_chat_notice(t, "/o/ws1/st1/s-c2\n2")
     t.run_for(ui::move_most_ms)
@@ -1581,6 +1608,11 @@ test "desktop notice window holding a draft or an answer not sent is left alone;
     tap_chat_notice(t, "/o/ws1/st1/s-c4\n1")
     t.run_for(ui::move_most_ms)
     if t.windows_beside().length() != 2 || sfbase::chat_window_of("ws1/st1", "s-c4") != Some(second) { panic(kind + ": the free window not taken") }
+    if kind == "name" {
+      t.set_window_state(first, true, true)
+      t.run_for(ui::move_most_ms)
+      t.in_window(first, fn() { if !sf::presenting_modal() || collections::opt_map(t.focused(), fn(s) { s.value }) != Some("还没写完") { panic("the name asked for \{sf::presenting_modal()}, what was written of it gone") } })
+    }
   }
 }
 

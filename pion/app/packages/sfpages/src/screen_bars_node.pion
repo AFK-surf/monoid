@@ -1872,12 +1872,10 @@ fn center_wait_give_up() -> Unit {
 }
 
 ///|
-/// The page alone in the window of this run this is (a station's screen, its browser, a terminal) taken back to the first
-/// window (收入远程标签栏): a tab of its 远程 there, what it shows handed back as it is (sfbase's window_take_back), the
-/// window closed.
+/// The page alone in the window of this run this is (a station's screen, its browser, a terminal) taken back to the app's
+/// window (收入远程标签栏): a tab of its 远程 there, what it shows handed back as it is, the window closed (sfbase's
+/// window_take_in).
 pub fn screen_window_back() -> Unit {
   guard sfbase::lone_page.v is Some(page) else { return }
-  if sfbase::window_take_back(page) {
-    sfbase::window_page_on_top(page)
-  }
+  sfbase::window_take_in(page) |> ignore
 }
