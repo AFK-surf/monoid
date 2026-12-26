@@ -64,6 +64,7 @@ let CHROME_MIC_HOOK : String =
 "    if (closed || !constraints || !wanted(constraints.audio)) return apply(origGum, md, [constraints]);\n"+
 "    if (constraints.video) {\n"+
 "      return apply(origGum, md, [{ video: constraints.video }]).then((video) => {\n"+
+"        if (closed) return video;\n"+
 "        const { stream } = virtualTrack();\n"+
 "        for (const t of video.getVideoTracks()) stream.addTrack(t);\n"+
 "        return stream;\n"+
@@ -80,9 +81,8 @@ let CHROME_MIC_HOOK : String =
 "    return Object.freeze(o);\n"+
 "  };\n"+
 "  const enumerate = function enumerateDevices() {\n"+
-"    const own = closed ? [] : [info()];\n"+
-"    if (origEnumerate === null) return Promise.resolve(own);\n"+
-"    return apply(origEnumerate, md, []).then((list) => own.concat(Array.from(list).filter((d) => d.deviceId !== \"stillfail-mic\")));\n"+
+"    if (origEnumerate === null) return Promise.resolve(closed ? [] : [info()]);\n"+
+"    return apply(origEnumerate, md, []).then((list) => (closed ? [] : [info()]).concat(Array.from(list).filter((d) => d.deviceId !== \"stillfail-mic\")));\n"+
 "  };\n"+
 "  const stop = function stop() {\n"+
 "    const r = apply(origStop, this, []);\n"+
@@ -117,6 +117,10 @@ let CHROME_MIC_HOOK : String =
 "      if (md.getUserMedia === gum) md.getUserMedia = origGum;\n"+
 "      if (origEnumerate !== null && md.enumerateDevices === enumerate) md.enumerateDevices = origEnumerate;\n"+
 "      if (Track && Track.prototype.stop === stop) Track.prototype.stop = origStop;\n"+
+"      if (typeof window.removeEventListener === \"function\") {\n"+
+"        window.removeEventListener(\"pagehide\", endAll);\n"+
+"        window.removeEventListener(\"beforeunload\", endAll);\n"+
+"      }\n"+
 "      if (node !== null) { try { node.disconnect(); } catch {} node.onaudioprocess = null; }\n"+
 "      if (ctx !== null && typeof ctx.close === \"function\") { try { const p = ctx.close(); if (p && typeof p.catch === \"function\") p.catch(() => {}); } catch {} }\n"+
 "      ctx = null; node = null;\n"+
