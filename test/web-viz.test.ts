@@ -14,6 +14,7 @@ function chart(type: string, data: object) {
     children: (Node | string)[] = [];
     setAttribute(k: string, v: string) { this.attrs[k] = v; }
     getAttribute(k: string) { return this.attrs[k] ?? null; }
+    hasAttribute(k: string) { return Object.hasOwn(this.attrs, k); }
     append(child: Node | string) { this.children.push(child); }
     replaceChildren(...children: Node[]) { this.children = children; }
     all(tag: string): Node[] {
@@ -33,6 +34,26 @@ function chart(type: string, data: object) {
   el.draw();
   return el;
 }
+
+test("a stacked bar keeps gains above zero and losses below it even when they cancel", () => {
+  const stack = (values: number[]) => {
+    const bar = chart("bar", {
+      labels: ["Mon"], series: values.map(value => ({ values: [value] })),
+    });
+    bar.setAttribute("stacked", "");
+    bar.draw();
+    return bar;
+  };
+  const bar = stack([6, -4, 4, -6]);
+  const ticks = bar.all("text").map(t => t.children[0]);
+  for (const v of [-10, 0, 10]) assert.ok(ticks.includes(`${v.toLocaleString()} ms`));
+
+  // Swap the first gain and loss. Neither should move the other.
+  const paths = bar.all("path").map(p => p.attrs.d);
+  assert.equal(paths.length, 4);
+  const swapped = stack([-4, 6, 4, -6]).all("path").map(p => p.attrs.d);
+  assert.deepEqual(swapped, [paths[1], paths[0], paths[2], paths[3]]);
+});
 
 test("an all-zero donut shows the real total and no slices", () => {
   const el = chart("donut", { labels: ["Read", "Write"], values: [0, 0] });

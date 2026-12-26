@@ -127,7 +127,15 @@
       const series = (d.series ?? [{ name: d.name ?? "", values: d.values ?? [], tone: d.tone }]).map((sr, i) => ({ ...sr, color: sr.tone ? ink(sr.tone) : ink(null, i) }));
       const stacked = this.hasAttribute("stacked") && type === "bar";
       const height = num(this.getAttribute("height")) || 200;
-      const all = stacked ? labels.map((_, i) => series.reduce((a, sr) => a + (num(sr.values[i]) || 0), 0)) : series.flatMap((sr) => sr.values.map(num).filter(Number.isFinite));
+      const all = stacked ? labels.flatMap((_, i) => {
+        let positive = 0, negative = 0;
+        for (const sr of series) {
+          const v = num(sr.values[i]) || 0;
+          if (v < 0) negative += v;
+          else positive += v;
+        }
+        return [negative, positive];
+      }) : series.flatMap((sr) => sr.values.map(num).filter(Number.isFinite));
       const lo = Math.min(0, ...all);
       const hi = Math.max(0, ...all);
       const ys = ticks(lo, hi);
@@ -155,12 +163,13 @@
         const each = stacked ? inner : inner / series.length;
         const r = Math.min(4, each / 4);
         labels.forEach((_, i) => {
-          let acc = 0;
+          let positive = 0, negative = 0;
           series.forEach((sr, k) => {
             const v = num(sr.values[i]) || 0;
             const x = left + band * i + (band - inner) / 2 + (stacked ? 0 : each * k);
-            const from = stacked ? acc : 0;
-            acc += v;
+            const from = !stacked ? 0 : v < 0 ? negative : positive;
+            if (v < 0) negative += v;
+            else positive += v;
             const ya = Y(Math.max(from, from + v)), yb = Y(Math.min(from, from + v));
             const w = Math.max(1, each - (stacked || series.length === 1 ? 0 : 2));
             const hgt = Math.max(v === 0 ? 0 : 1, yb - ya);
