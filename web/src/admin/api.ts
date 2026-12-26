@@ -6,7 +6,7 @@ import { lang as current, t } from "../../ui/src/words.ts";
 import { NAME } from "../channel.ts";
 import { accessToken, AuthError, sessionOfSub } from "./auth.ts";
 import { getAdminEnterprise } from "./enterprise.ts";
-import { afterWrite, onPendingRemoval } from "./store.ts";
+import * as store from "./store.ts";
 import type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
 
 export type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView };
@@ -156,12 +156,12 @@ export async function write<T>(sub: string, method: string, path: string, body?:
     if (!whole(answer as Record<string, unknown>)) throw new ApiError("invalid_response", `${t("core-logic.choose.error.place_unread")} (HTTP 200)`, 200);
   } catch (e) {
     same();
-    if (e instanceof ApiError && (e.code === "network" || e.code === "invalid_response")) void afterWrite(sub, method, path).catch(() => undefined);
+    if (e instanceof ApiError && (e.code === "network" || e.code === "invalid_response")) void store.afterWrite(sub, method, path).catch(() => undefined);
     throw e;
   }
   same();
   confirmed?.();
-  await afterWrite(sub, method, path);
+  await store.afterWrite(sub, method, path);
   same();
   return answer;
 }
@@ -214,7 +214,7 @@ export const admin = {
     post<{ email: string; sub: string | null }>(sub, "/v1/admin/pending", pick({ email, beta: rights.beta, may_create: rights.may_create }), (a) => text(a.email) && (a.sub === null || text(a.sub))),
   /** Takes back what an email nobody signed in with yet was given. */
   removePending: (sub: string, email: string) =>
-    write<{ ok: true }>(sub, "POST", "/v1/admin/pending/remove", { email }, (a) => a.ok === true, onPendingRemoval(sub, email)),
+    write<{ ok: true }>(sub, "POST", "/v1/admin/pending/remove", { email }, (a) => a.ok === true, store.onPendingRemoval(sub, email)),
   deleteWorkspace: (sub: string, workspace: string) => post<{ ok: true }>(sub, `/v1/admin/workspaces/${at(workspace)}/delete`),
   /**
    * A workspace for a company: its owners by email (members when they first sign in), and limits of its own. With

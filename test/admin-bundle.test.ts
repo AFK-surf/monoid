@@ -82,6 +82,56 @@ test("the console's build carries no core, and its first screen is small in ever
   // (no language's words in the page's own script)
   for (const f of seen) assert.doesNotMatch(readFileSync(join(out, "assets", f), "utf8"), /"web-pages\.admin\.title":/, f);
 
+  await t.test("a failed user detail on a narrow screen leads back to the same search", { skip: !process.env.CHROMIUM_PATH }, async (t) => {
+    const { chromium } = await import("playwright-core");
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH! });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "zh-CN", offline: true, serviceWorkers: "block" });
+    const origin = "https://admin.example.invalid", list = "/users?q=pending";
+    const email = "pending@example.invalid", now = 1_750_000_000;
+    await page.clock.setFixedTime(now * 1000);
+    await page.addInitScript((now) => {
+      localStorage.setItem("stillfail.signedIn", JSON.stringify([{
+        sub: "op", email: "op@example.invalid", name: "Op", picture: "", access: "a", refresh: "r", accessExpires: now + 3600,
+      }]));
+    }, now);
+    await page.routeWebSocket("**/*", () => {});
+    let documents = 0;
+    await page.route("**/*", (route, request) => {
+      const { origin: host, pathname: path } = new URL(request.url());
+      if (host !== origin || request.method() !== "GET") return route.abort();
+      if (path === "/users") {
+        documents++;
+        return route.fulfill({ contentType: "text/html", body: html });
+      }
+      if (path.startsWith("/assets/") && assets.includes(path.slice(8))) return route.fulfill({ path: join(out, path) });
+      if (["/wordmark.svg", "/wordmark-dark.svg", "/favicon.svg", "/favicon-32.png"].includes(path)) return route.fulfill({ path: join(out, path) });
+      if (path === "/v1/admin/me") return route.fulfill({ json: { pages: true } });
+      if (path === "/v1/admin/users") return route.fulfill({ json: {
+        now, users: [], pending: [{ email, added_at: now - 100, may_create: true, beta: false }], total: 1, all: 1,
+        counts: { all: 1, pending: 1, creators: 1 }, filter: "all", sort: "seen", has_more: false, next_cursor: null,
+      } });
+      // The address disappeared between reading the list and opening the row.
+      if (path === "/v1/admin/users/" + encodeURIComponent("email:" + email)) return route.fulfill({ status: 404, json: { error: "user_not_found" } });
+      return route.abort();
+    });
+    await page.goto(origin + list);
+    const row = page.locator("main a").filter({ hasText: email });
+    await row.click();
+    const pane = page.locator("main aside");
+    const words = (await import("../web/admin-build.ts")).catalog("zh");
+    assert.ok((await pane.getByRole("alert").innerText()).includes(String(words["core-views.admin.error.no_user"])));
+    assert.equal(await row.getAttribute("aria-current"), "page");
+    assert.equal(await row.isVisible(), false);
+    const back = pane.getByRole("link", { name: String(words["web-pages.admin.backToList"]), exact: true });
+    assert.equal(await back.count(), 1);
+    await back.click();
+    await row.click({ trial: true });
+    assert.equal(await pane.count(), 0);
+    assert.equal(page.url(), origin + list);
+    assert.equal(documents, 1, "back to the list without reloading the console");
+  });
+
   const headers = readFileSync(join(out, "_headers"), "utf8");
   assert.doesNotMatch(headers, /immutable/, "a missing file answered with the page would be kept for good");
   assert.match(headers, /^\/build\.json\n {2}Cache-Control: no-store$/m);

@@ -446,7 +446,12 @@ function AuditRow({ row }: { row: Row }) {
 
 function UserDetail({ account, id, close, search }: { account: Account; id: string; close: string; search: string }) {
   const { value: u, error } = useKept<UserPage>({ topic: "adminItem", account: account.sub, list: "users", id });
-  if (!u) return error ? <aside className={css.detail}><Failed error={error} /></aside> : <UserShown account={account} id={id} close={close} search={search} u={SAMPLE_USER} bones />;
+  if (!u && error) return (
+    <Detail close={close} head={<span className={css.detailTitle}><b>{TITLE.users}</b></span>}>
+      <Failed error={error} />
+    </Detail>
+  );
+  if (!u) return <UserShown account={account} id={id} close={close} search={search} u={SAMPLE_USER} bones />;
   return <UserShown account={account} id={id} close={close} search={search} u={u} />;
 }
 

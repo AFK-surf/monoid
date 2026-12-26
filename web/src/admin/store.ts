@@ -75,8 +75,9 @@ type Entry = {
   sub: string;
   list: string;
   value: unknown;
-  /** The read that supplied the value, or the last read invalidated when the item was removed. */
-  valueRead?: number;
+  /** A removal invalidates a read even if the read started while the write was in flight. */
+  ignoredRead?: number;
+  missingRead?: number;
   error: ApiError | null;
   reading: Promise<void> | null;
   again: boolean;
@@ -263,7 +264,7 @@ export function read(sub: string, list: string): Promise<void> {
   const epoch = extend ? e.fullEpoch : e.wanted;
   e.readingEpoch = epoch;
   e.begun = ++begun;
-  const accepts = () => current(e) && e.begun !== e.valueRead;
+  const accepts = () => current(e) && e.begun !== e.ignoredRead;
   // (whether it was read, and how many of a list's rows were read before: a list's pages are read on after a read only
   // where it read more and more are shown, never after a failure, which waits as a failure does)
   let ok = false;
@@ -286,7 +287,6 @@ export function read(sub: string, list: string): Promise<void> {
       // (read again as what it counts by the clock next changes: a cloud from before says when only of codes)
       if (list.startsWith("page:")) e.expires = expiresOf(value as Pages, list.startsWith("page:invite-codes?"));
       else if (list === "overview") e.expires = expiryAt(value as OverviewCounts, asked);
-      e.valueRead = e.begun;
       ok = true;
       e.wait = RETRY_MS;
       e.asked = false;
@@ -306,6 +306,7 @@ export function read(sub: string, list: string): Promise<void> {
       // One gone (a user, a workspace): said so, what was read of it before no longer shown.
       if (itemOf(list) !== null && (err.code === "user_not_found" || err.code === "workspace_not_found")) {
         e.value = undefined;
+        e.missingRead = e.begun;
         e.error = err;
         return;
       }
@@ -379,18 +380,18 @@ export function toldMany(sub: string, lists: string[]): Promise<void> {
   return Promise.all(reads).then(() => undefined);
 }
 
-/** Drop the detail shown at removal and ignore a read already in flight. Another tab can add the email back
- * and this tab can read the new detail before the removal answers. */
+/** A read started before confirmation can still return the old permissions. Only a read that
+ * saw the email gone lets us keep a later addition that arrived ahead of the confirmation. */
 export function onPendingRemoval(sub: string, email: string): (() => void) | undefined {
   const instance = instanceOf(sub);
   if (instance === null) return;
-  const e = entries.get(keyOf(instance, itemKey("users", `email:${email.trim().toLowerCase()}`)));
-  if (!e) return;
-  const before = e.begun;
+  const key = keyOf(instance, itemKey("users", `email:${email.trim().toLowerCase()}`));
+  const before = begun;
   return () => {
-    if (!current(e) || (e.valueRead ?? 0) > before) return;
+    const e = entries.get(key);
+    if (!e || (e.missingRead ?? 0) > before) return;
     e.value = undefined;
-    e.valueRead = before;
+    e.ignoredRead = e.begun;
     changed();
   };
 }

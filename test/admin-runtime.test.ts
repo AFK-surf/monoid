@@ -610,6 +610,52 @@ test("removing a pending email drops its old detail but keeps a later addition",
   assert.equal(detail(), true);
 });
 
+for (const order of ["before", "after"]) {
+  test(`a pending email stays removed when a workspace change returns its old detail ${order} confirmation`, async () => {
+    const { idb } = browser();
+    const { store, api } = await signedIn(idb, [account()]);
+    const email = "pending@example.test";
+    const pending = { email, added_at: 1_750_000_000, beta: false, may_create: true };
+    const topic = { topic: "adminItem", account: "op", list: "users", id: "email:" + email };
+    const key = store.listsOf(topic)[0]!;
+    const users = to("/v1/admin/users");
+    const detail = to("/v1/admin/" + key);
+    answer = (c) => users(c)
+      ? json({ users: [], pending: [pending], now: NOW_S(), all: 1, total: 1, counts: { all: 1 }, filter: "all", sort: "seen", next_cursor: null, has_more: false })
+      : json({ pending });
+    const stopList = store.show("op", store.pageKey("users", {}));
+    const stop = store.show("op", key);
+    await store.settledForTests();
+    assert.equal(store.viewOf<{ beta: boolean }>(topic).value?.beta, false);
+
+    const held = holding();
+    answer = held.answer;
+    const removing = api.admin.removePending("op", email);
+    const confirm = await held.take(to("/v1/admin/pending/remove"));
+    store.heard("op", JSON.stringify({ type: "admin", lists: ["workspaces"] }));
+    const old = await held.take(detail);
+    const snapshot = json({ pending });
+    if (order === "before") {
+      old(snapshot);
+      await store.settledForTests();
+    }
+    confirm(json({ ok: true }));
+    // Only the confirmed removal refreshes the users list. The workspace change rereads just the detail.
+    const list = await held.take(users);
+    if (order === "after") old(snapshot);
+    const refresh = await held.take(detail);
+    const beforeRefresh = store.viewOf(topic).value;
+    list(json({ error: "unavailable" }, 503));
+    refresh(json({ error: "unavailable" }, 503));
+    await removing;
+    stop();
+    stopList();
+    assert.equal(beforeRefresh, undefined);
+    assert.equal(store.viewOf(topic).value, undefined);
+    assert.equal(store.viewOf(topic).error?.status, 503);
+  });
+}
+
 test("the pages' reads as their lists change: told while reading on, a change is read from the first; an item gone is said gone; one change one read; a cloud that serves pages never taken for one from before; what the clock turns read again", async () => {
   const { idb } = browser();
   const { store } = await signedIn(idb, [account()]);
