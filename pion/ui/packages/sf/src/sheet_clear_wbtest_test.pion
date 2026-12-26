@@ -3,6 +3,7 @@ import "dmath"
 import "hostapi"
 import "signals"
 import "ui"
+import "view"
 
 // A sheet from the foot (小屏's) between the system's bars down the window's sides (2026-11-17 「还是有问题」: an
 // iPhone Duo on its side, the system's column of the app's tabs down its right side over the sheet of 归档「…」？, its
@@ -155,4 +156,49 @@ test "a sheet growing over what it holds: what is laid out under its foot drawn 
   t.run_for(ui::move_most_ms)
   if !(collections::opt_unwrap(t.shown_of("异步补齐")).3 > 0.0) { panic("assertion failed at sheet_clear_wbtest: at rest what it holds shows") }
   if !(t.audit() == []) { panic("assert_eq failed at sheet_clear_wbtest: grown audit") }
+}
+
+///|
+/// A phone's sheet that waits for what it reads (`ready`), a button 好 in its foot, its body `grown` by 200.
+fn waiting_sheet(ready : signals::Signal[Bool], grown : signals::Signal[Bool]) -> (Anchor) -> Unit {
+  fn(_) {
+    panel_nodes("动态", from=.Unanchored, form=true, tall=0.72, fn(v, _) {
+      view::hold_note(fn() { ready.get() }, loc="src/controls/sheet_clear_wbtest.pion@ui")
+      v.reacts(at_start=false, fn() { grown.get() }, fn(_) { panel_reshaped_node(v) }) |> ignore
+      words_node(v, fn() { "顶部摘要" }, fn() { paragraph }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+      v.show(fn() { grown.get() }, fn(extra) {
+        extra.box(fn(b) { b.height(.Is(Some(200.0)), loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore }, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore
+      }, loc="src/controls/sheet_clear_wbtest.pion@ui")
+    }, foot=fn(f, close) { button_node(f, fn() { "好" }, close, loc="src/controls/sheet_clear_wbtest.pion@ui") |> ignore })
+  }
+}
+
+///|
+test "a sheet whose body comes to another height before it rises: at rest its foot and its glass stand where one that opened that tall has them" {
+  let rest_of = fn(before : Bool) {
+    let ready = signals::signal(before)
+    let grown = signals::signal(before)
+    let t = presenting_tester(phone, waiting_sheet(ready, grown))
+    open_it(t)
+    if !before {
+      t.run_for(3.0 * ui::frame_period_default)
+      if !(t.shown_of("顶部摘要") is Option::None) { panic("assertion failed at sheet_clear_wbtest: the sheet is up before what it reads has come") }
+      grown.set(true)
+      t.run_for(ui::frame_period_default)
+      ready.set(true)
+    }
+    t.run_for(2.0 * ui::move_most_ms)
+    if !(t.audit() == []) { panic("assert_eq failed at sheet_clear_wbtest: waited audit") }
+    let (_, gy, _, gh) = sheet_glass_box(t)
+    let foot_at = match t.shown_of("好") {
+      Some((_, y, _, h)) if h > 0.0 => y
+      _ => panic("assertion failed at sheet_clear_wbtest: its foot does not show (grown before it rose: \{!before})")
+    }
+    (foot_at, gy, gh)
+  }
+  let (foot, top, tall) = rest_of(true)
+  let (foot2, top2, tall2) = rest_of(false)
+  if !((foot2 - foot).abs() < 0.5 && (top2 - top).abs() < 0.5 && (tall2 - tall).abs() < 0.5) {
+    panic("assertion failed at sheet_clear_wbtest: at rest foot \{dmath::format_double_shortest(foot2)}, glass \{dmath::format_double_shortest(top2)} + \{dmath::format_double_shortest(tall2)}; opened that tall: \{dmath::format_double_shortest(foot)}, \{dmath::format_double_shortest(top)} + \{dmath::format_double_shortest(tall)}")
+  }
 }

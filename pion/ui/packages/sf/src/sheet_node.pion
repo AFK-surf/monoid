@@ -510,6 +510,10 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
       below.risen = true
       below.said.set(below.said.untracked() + 1)
     }
+    // (still under the window, no way up said yet: it waits for what it reads (OpenGate). None of it is seen, so there is
+    // no height to go on from: it rises as tall as it is laid out by then. Its rise taken up then (settle) would be one
+    // that never moves, its foot drawn that far under the window for good)
+    let unrisen = fn() { !bare && !below.risen && below.way is Option::None }
     // (how tall it is seen at moment `at`, on its way from as tall as it stood and rising from below, and how fast its
     // top goes then; its rise over from then, what is left of it on that way: drawn once at least, else none)
     let seen_from = fn(at : Double, settles : Bool) -> Option[(Double, Double, Double)] {
@@ -648,7 +652,7 @@ fn sheet_node(parent : view::View, open : () -> Bool, pages : () -> Array[SheetP
     }
     let reshaped = fn() {
       // (closed: it sinks away as tall as it was; what it holds let go of meanwhile is no height to go to)
-      guard signals::untracked(live) && signals::untracked(open) else { return }
+      guard signals::untracked(live) && signals::untracked(open) && !unrisen() else { return }
       let at = layer.cause_at()
       guard seen_from(at, true) is Some((stood, v, left)) else { return }
       placed_plan.v = own_now()
