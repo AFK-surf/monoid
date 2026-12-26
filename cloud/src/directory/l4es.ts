@@ -116,6 +116,8 @@ export class DirectoryCompute {
     const row = this.#db.one("SELECT workspace, sub, url, verifier FROM l4es_grants WHERE state = ? AND expires_at > ?", state, nowSeconds());
     if (!row) fail(409, "l4es_expired");
     if (row!.sub !== sub || row!.workspace !== workspace) fail(403, "forbidden");
+    this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkByod(workspace);
     this.#db.run("DELETE FROM l4es_grants WHERE state = ? OR expires_at <= ?", state, nowSeconds());
     return { url: row!.url as string, verifier: row!.verifier as string };
   }
@@ -254,13 +256,20 @@ export class DirectoryCompute {
   /** What deleting a managed station asks of its provider: its names there and the binding's token. */
   async deleting(sub: string, workspace: string, id: string): Promise<{ l4es: L4esAccess }> {
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     if (!this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id)) fail(404, "managed_not_found");
-    return { l4es: await this.#usable(workspace) };
+    const l4es = await this.#usable(workspace);
+    // (asked again after the await: role, writability, or the station record may have changed while unsealing)
+    this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
+    if (!this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id)) fail(404, "managed_not_found");
+    return { l4es };
   }
 
   /** Its sandbox and volume gone at the provider: the station leaves the workspace, its enrollment and record go. */
   async deleted(sub: string, workspace: string, id: string): Promise<{ ok: true }> {
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const row = this.#db.one("SELECT enrollment, station FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!row) return { ok: true };
     const stillMember = row.station !== null
