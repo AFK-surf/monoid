@@ -38,6 +38,7 @@ fn w206pin_seed_scene(live_sync : Bool, install_counter : Bool, classified : Boo
   pf_send("{\"id\":34,\"subscribe\":{\"topic\":\"chatRow\",\"station\":\"" + st + "\",\"session\":\"chat:c-12\"}}")
   pf_send("{\"id\":35,\"subscribe\":{\"topic\":\"chatWatch\",\"station\":\"" + st + "\",\"session\":\"chat:c-12\"}}")
   pf_send("{\"id\":36,\"subscribe\":{\"topic\":\"chatSearch\",\"scope\":\"" + IT_WS1 + "\",\"query\":\"\",\"limit\":8}}")
+  pf_send("{\"id\":39,\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + IT_WS1 + "\",\"query\":\"\",\"limit\":8}}")
   fsl_wakes(sess)
   (sess, st, counts)
 }
@@ -66,11 +67,13 @@ fn w206pin_run_case(
       w206pin_must(frd_count(counts, 34L) == 0, "chatRow eval deferred (got " + frd_count(counts, 34L).to_string() + ")")
       w206pin_must(frd_count(counts, 35L) == 0, "chatWatch eval deferred (got " + frd_count(counts, 35L).to_string() + ")")
       w206pin_must(frd_count(counts, 36L) == 0, "chatSearch eval deferred (got " + frd_count(counts, 36L).to_string() + ")")
+      w206pin_must(frd_count(counts, 39L) == 0, "search eval deferred (got " + frd_count(counts, 39L).to_string() + ")")
     }
     w206pin_must(w206p_count_sub_events(33L) == 0, "chat sub 33 deferred on foreground turn")
     w206pin_must(w206p_count_sub_events(34L) == 0, "chatRow sub 34 deferred on foreground turn")
     w206pin_must(w206p_count_sub_events(35L) == 0, "chatWatch sub 35 deferred on foreground turn")
     w206pin_must(w206p_count_sub_events(36L) == 0, "chatSearch sub 36 deferred on foreground turn")
+    w206pin_must(w206p_count_sub_events(39L) == 0, "search sub 39 deferred on foreground turn")
     w206pin_must(sess.refreshes.left() > 0, "secondary refreshes queued for wake")
   } else if !live_sync && install_counter {
     w206pin_must(frd_count(counts, 32L) >= 1, "fallback evaluates workspaceMarks synchronously")
@@ -82,6 +85,7 @@ fn w206pin_run_case(
       w206pin_must(frd_count(counts, 34L) == 1, "chatRow evaluated once after wake, got " + frd_count(counts, 34L).to_string())
       w206pin_must(frd_count(counts, 35L) == 1, "chatWatch evaluated once after wake, got " + frd_count(counts, 35L).to_string())
       w206pin_must(frd_count(counts, 36L) == 1, "chatSearch evaluated once after wake, got " + frd_count(counts, 36L).to_string())
+      w206pin_must(frd_count(counts, 39L) == 1, "search evaluated once after wake, got " + frd_count(counts, 39L).to_string())
     }
     w206pin_must(w206p_count_sub_events(33L) >= 1, "chat sub 33 emitted after wake, got " + w206p_count_sub_events(33L).to_string())
     w206pin_must(sess.refreshes.left() == 0, "all deferred refreshes drained")
@@ -286,6 +290,7 @@ test "w206 unclassified arc and folder chat.pin deduplicate grouped chats refres
     w206pin_must(frd_count(counts, 34L) == 0, "arc: chatRow deferred")
     w206pin_must(frd_count(counts, 35L) == 0, "arc: chatWatch deferred")
     w206pin_must(frd_count(counts, 36L) == 0, "arc: chatSearch deferred")
+    w206pin_must(frd_count(counts, 39L) == 0, "arc: search deferred")
     w206pin_must(w206p_count_sub_events(33L) == 0, "arc: chat sub 33 deferred")
     w206pin_must(sess.refreshes.left() > 0, "arc: secondary refreshes queued for wake")
     fsl_wakes(sess)
@@ -293,6 +298,7 @@ test "w206 unclassified arc and folder chat.pin deduplicate grouped chats refres
     w206pin_must(frd_count(counts, 34L) == 1, "arc: chatRow drained once")
     w206pin_must(frd_count(counts, 35L) == 1, "arc: chatWatch drained once")
     w206pin_must(frd_count(counts, 36L) == 1, "arc: chatSearch drained once")
+    w206pin_must(frd_count(counts, 39L) == 1, "arc: search drained once")
     w206pin_must(w206p_count_sub_events(33L) >= 1, "arc: chat sub 33 emitted after wake")
     w206pin_must(sess.refreshes.left() == 0, "arc: all deferred refreshes drained")
     set_current_session(None)
@@ -321,6 +327,7 @@ test "w206 unclassified arc and folder chat.pin deduplicate grouped chats refres
     w206pin_must(frd_count(counts, 34L) == 0, "folder(no-sub): chatRow deferred")
     w206pin_must(frd_count(counts, 35L) == 0, "folder(no-sub): chatWatch deferred")
     w206pin_must(frd_count(counts, 36L) == 0, "folder(no-sub): chatSearch deferred")
+    w206pin_must(frd_count(counts, 39L) == 0, "folder(no-sub): search deferred")
     w206pin_must(w206p_count_sub_events(33L) == 0, "folder(no-sub): chat sub 33 deferred")
     w206pin_must(sess.refreshes.left() > 0, "folder(no-sub): secondary refreshes queued for wake")
     fsl_wakes(sess)
@@ -328,6 +335,7 @@ test "w206 unclassified arc and folder chat.pin deduplicate grouped chats refres
     w206pin_must(frd_count(counts, 34L) == 1, "folder(no-sub): chatRow drained once")
     w206pin_must(frd_count(counts, 35L) == 1, "folder(no-sub): chatWatch drained once")
     w206pin_must(frd_count(counts, 36L) == 1, "folder(no-sub): chatSearch drained once")
+    w206pin_must(frd_count(counts, 39L) == 1, "folder(no-sub): search drained once")
     w206pin_must(sess.refreshes.left() == 0, "folder(no-sub): all deferred refreshes drained")
     set_current_session(None)
     sess.core.stop()
@@ -358,4 +366,24 @@ test "w206 unclassified arc and folder chat.pin deduplicate grouped chats refres
     set_current_session(None)
     sess.core.stop()
   }
+}
+
+test "w206 foreground chat.archive defers search and chatSearch to wake" {
+  let (sess, st, counts) = w206pin_seed_scene(true, true)
+  counts.clear()
+  unsafe { pion_rt_test_emitted_clear() }
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  pf_send("{\"id\":106,\"call\":\"chat.archive\",\"params\":{\"station\":\"" + st + "\",\"thread\":12,\"session\":\"chat:c-12\",\"archived\":true}}")
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  w206pin_must(w206p_count_sub_events(30L) >= 1, "archive: chats sub 30 updated immediately")
+  w206pin_must(frd_count(counts, 36L) == 0, "archive: chatSearch deferred (got " + frd_count(counts, 36L).to_string() + ")")
+  w206pin_must(frd_count(counts, 39L) == 0, "archive: search deferred (got " + frd_count(counts, 39L).to_string() + ")")
+  w206pin_must(w206p_count_sub_events(36L) == 0, "archive: chatSearch sub 36 deferred")
+  w206pin_must(w206p_count_sub_events(39L) == 0, "archive: search sub 39 deferred")
+  fsl_wakes(sess)
+  w206pin_must(frd_count(counts, 36L) == 1, "archive: chatSearch evaluated once after wake, got " + frd_count(counts, 36L).to_string())
+  w206pin_must(frd_count(counts, 39L) == 1, "archive: search evaluated once after wake, got " + frd_count(counts, 39L).to_string())
+  w206pin_must(sess.refreshes.left() == 0, "archive: all deferred refreshes drained")
+  set_current_session(None)
+  sess.core.stop()
 }

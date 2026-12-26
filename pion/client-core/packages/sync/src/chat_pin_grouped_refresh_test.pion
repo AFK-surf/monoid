@@ -257,9 +257,9 @@ test "folder chat.pin moved while in flight does not revert folder order when so
   core.stop()
 }
 
-test "chat.pin write_refused reverts order cleanly in both arc and folder modes" {
+test "chat.pin refused before write leaves order and grouped list unchanged" {
   let now = 1790000000000L
-  // 1) Arc mode write_refused (pending auth confirm makes write_refused return Some).
+  // 1) Arc mode write_refused (pending auth confirm makes write_refused return Some before writing order).
   {
     let rt = effect::Runtime::new()
     let st = FileStation::new()
@@ -280,12 +280,12 @@ test "chat.pin write_refused reverts order cleanly in both arc and folder modes"
     let _ = core.membership.install_pending_auth_confirm(OPS_WS, gen, 2L)
     let reply = core.handle_wire("{\"id\":40,\"call\":\"chat.pin\",\"params\":{\"station\":\"" + DL_ST + "\",\"session\":\"b0\",\"thread\":11,\"pinned\":true}}")
     cpg_must(reply is Some((txt, _)) && txt.contains("\"error\""), "arc write_refused returns Err")
-    cpg_must(cpg_top_raw(core) == top_before, "arc write_refused reverted arcTopOrder")
-    let _ = core.drain_pending_wire_events()
-    cpg_must(!cpg_group_keys(prev[0]).contains(arc_k("b0")), "arc write_refused leaves no stale b0 pin")
+    cpg_must(cpg_top_raw(core) == top_before, "arc write_refused left arcTopOrder unchanged")
+    let _ = cpg_drain_sub(core, 1L, prev)
+    cpg_must(!cpg_group_keys(prev[0]).contains(arc_k("b0")), "arc write_refused emitted no stale b0 pin")
     core.stop()
   }
-  // 2) Folder mode write_refused reverts folder order.
+  // 2) Folder mode write_refused leaves folder order unchanged.
   {
     let rt = effect::Runtime::new()
     let st = FileStation::new()
@@ -300,7 +300,7 @@ test "chat.pin write_refused reverts order cleanly in both arc and folder modes"
     let reply = core.handle_wire("{\"id\":41,\"call\":\"chat.pin\",\"params\":{\"station\":\"" + DL_ST + "\",\"session\":\"x0\",\"thread\":11,\"folder\":\"alpha\",\"place\":{\"at\":\"first\"},\"pinned\":true}}")
     cpg_must(reply is Some((txt, _)) && txt.contains("\"error\""), "folder write_refused returns Err")
     let order_after = base_codec::json_stringify(shared_field(core.folder_doc(OPS_WS), "order"))
-    cpg_must(order_after == order_before, "folder write_refused reverted folder order: got " + order_after + " want " + order_before)
+    cpg_must(order_after == order_before, "folder write_refused left folder order unchanged: got " + order_after + " want " + order_before)
     core.stop()
   }
 }
@@ -375,8 +375,9 @@ test "chat.pin apply_op Err rolls back order and pushes restored grouped chats" 
     let reply = core.handle_wire("{\"id\":50,\"call\":\"chat.pin\",\"params\":{\"station\":\"" + DL_ST + "\",\"session\":\"b0\",\"thread\":11,\"pinned\":true}}")
     cpg_must(reply is Some((txt, _)) && txt.contains("\"code\":\"sql_error\""), "arc apply_op Err surfaces sql_error")
     cpg_must(cpg_top_raw(core) == top_before, "arc apply_op Err reverted arcTopOrder")
-    let _ = cpg_drain_sub(core, 1L, prev)
-    cpg_must(!cpg_group_keys(prev[0]).contains(arc_k("b0")), "arc apply_op Err leaves no stale b0 pin")
+    let arc_frames = cpg_drain_sub(core, 1L, prev)
+    cpg_must(arc_frames.length() == 1, "arc apply_op Err must emit restored grouped chats once, got " + arc_frames.length().to_string())
+    cpg_must(!cpg_group_keys(arc_frames[0]).contains(arc_k("b0")), "arc apply_op Err leaves no stale b0 pin")
     core.stop()
   }
   // 2) Folder mode apply_op Err rolls back folder order and notifies grouped chats with reverted order.
@@ -402,9 +403,10 @@ test "chat.pin apply_op Err rolls back order and pushes restored grouped chats" 
     cpg_must(reply is Some((txt, _)) && txt.contains("\"code\":\"sql_error\""), "folder apply_op Err surfaces sql_error")
     let after_obj = shared_field(core.folder_doc(OPS_WS), "order")
     cpg_must(base_codec::json_stringify(shared_field(after_obj, "byFolder")) == base_codec::json_stringify(shared_field(before_obj, "byFolder")), "folder apply_op Err reverted byFolder")
-    let _ = cpg_drain_sub(core, 1L, prev)
+    let folder_frames = cpg_drain_sub(core, 1L, prev)
+    cpg_must(folder_frames.length() == 1, "folder apply_op Err must emit restored grouped chats once, got " + folder_frames.length().to_string())
     let mut alpha_ids : Array[String] = []
-    for g in present::cj_arr(prev[0], "groups") {
+    for g in present::cj_arr(folder_frames[0], "groups") {
       if present::cj_string(g, "key") == Some("folder:alpha") {
         for it in present::cj_arr(g, "items") { alpha_ids.push(present::cj_string(it, "id").unwrap_or("?")) }
       }
@@ -437,11 +439,11 @@ test "chat.pin account_epoch change while in flight returns signed_out without s
   let evs = core.drain_pending_wire_events()
   let mut saw_err = false
   for pair in evs {
-    if pair.0.contains("\"id\":60") && pair.0.contains("\"error\"") {
+    if pair.0.contains("\"id\":60") && pair.0.contains("\"error\"") && pair.0.contains("\"code\":\"signed_out\"") {
       saw_err = true
     }
   }
-  cpg_must(saw_err, "epoch-changed chat.pin answers with error")
+  cpg_must(saw_err, "epoch-changed chat.pin answers with signed_out error")
   cpg_must(base_codec::json_stringify(shared_field(core.folder_doc(OPS_WS), "order")) == order_opt, "stale epoch does not trigger undo mutation")
   core.stop()
 }

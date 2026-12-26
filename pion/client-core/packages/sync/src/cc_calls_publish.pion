@@ -500,7 +500,7 @@ fn ClientCore::abort_publish_preview_for(self : ClientCore, station : Option[Str
       if active_id == Some(req.id) { active_dropped = true }
       self.reply_later(protocol::CoreEvent::Err(req.id, protocol::CoreError::{
         code: "cache_cleared",
-        message: "chat cache cleared while building publish preview",
+        message: i18n::tr(self.lang, "core-misc.call.publish_preview_cleared"),
       }))
     } else {
       kept.push(req)
