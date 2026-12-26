@@ -466,7 +466,7 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
         const input = organizeInputOf(body, r.path === "/folders/organize-plan");
         if (typeof input === "string") return error(400, input);
         try {
-          const plan = await planOrganize(hub, viewerWs(r), r.viewer, input);
+          const plan = await planOrganize(hub, viewerWs(r), r.viewer, input, undefined, r.signal);
           return json(200, JSON.stringify(plan));
         } catch (e) {
           if (e instanceof OrganizeError) {

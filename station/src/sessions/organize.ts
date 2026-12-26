@@ -106,6 +106,7 @@ export async function planOrganize(
   input: OrganizeInput,
   /// Deadlines' timer (tests give one they fire by hand).
   after: (ms: number, f: () => void) => () => void = wall.after,
+  callerSignal?: AbortSignal,
 ): Promise<OrganizePlan> {
   const completion = decisionCompletion(hub, ws);
   const candidates = orderOrganizeCandidates(pickCandidates(hub, organizeMembers(hub, ws, viewer, input), null));
@@ -114,23 +115,41 @@ export async function planOrganize(
   let closed = false;
   const whole = new AbortController();
   const held: HelperHeld = { agent: null, closed: () => closed };
-  const stopWhole = after(ORGANIZE_TIMEOUT_MS, () => whole.abort());
+  const releaseHeld = () => {
+    const ending = held.agent;
+    held.agent = null;
+    if (ending !== null) void ending.dispose().catch(() => {});
+  };
+  const onCallerAbort = () => whole.abort();
+  if (callerSignal?.aborted) whole.abort();
+  else callerSignal?.addEventListener("abort", onCallerAbort, { once: true });
+  const stopWhole = whole.signal.aborted ? () => {} : after(ORGANIZE_TIMEOUT_MS, () => whole.abort());
   // One attempt within `ms` and the whole's time: its plan, or null where it gave none (said why).
   const attempt = async (what: string, ms: number, ask: (signal: AbortSignal) => Promise<string>): Promise<OrganizePlan | null> => {
+    if (whole.signal.aborted) throw new AttemptFailure("timeout", "the attempt's time ran out", true, false);
     const own = new AbortController();
     const stop = after(ms, () => own.abort());
     const signal = AbortSignal.any([whole.signal, own.signal]);
+    let onAbort: (() => void) | undefined;
     try {
-      const late = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new AttemptFailure("timeout", "the attempt's time ran out", true, false)), { once: true }));
-      const plan = sanitizePlan(await Promise.race([ask(signal), late]), input);
+      const late = new Promise<never>((_, reject) => {
+        onAbort = () => reject(new AttemptFailure("timeout", "the attempt's time ran out", true, false));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      });
+      late.catch(() => {});
+      const plan = sanitizePlan(await Promise.race([Promise.resolve().then(() => ask(signal)), late]), input);
       if (plan === null) log.warn("organize", "a folder plan's answer held no plan", { what });
       return plan;
     } finally {
       stop();
+      if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
+      own.abort();
+      releaseHeld();
     }
   };
   try {
-    if (completion !== null) {
+    if (completion !== null && !whole.signal.aborted) {
       try {
         const plan = await attempt("decision", ORGANIZE_COMPLETION_MS, (signal) => completeTitle(completion, ORGANIZE_INSTRUCTIONS, modelInput, signal, ORGANIZE_MAX_TOKENS));
         if (plan !== null) return plan;
@@ -161,9 +180,8 @@ export async function planOrganize(
   } finally {
     closed = true;
     stopWhole();
+    callerSignal?.removeEventListener("abort", onCallerAbort);
     whole.abort();
-    const ending = held.agent;
-    held.agent = null;
-    if (ending !== null) void ending.dispose().catch(() => {});
+    releaseHeld();
   }
 }
