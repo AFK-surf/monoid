@@ -1667,9 +1667,6 @@ let sent_discarded : collections::OrderedMap[String, Array[(Int, String)]] = col
 // origin: composer_send.mbt:74:1:35:47
 let sent_discard_seq : signals::Ref[Int] = signals::ref_new(0)
 
-// origin: connect.mbt:283:1:40:59
-let cd_switching : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-
 // origin: connect.mbt:1398:1:31:31
 let cd_sessions_shown : Int = 5
 
@@ -9629,9 +9626,6 @@ let waiting_key : String = "newcomer/"
 
 // origin: security.mbt:831:1:28:28
 let station_key : String = "station/"
-
-// origin: security.mbt:1373:1:25:25
-let sec_spin : Double = 14.0
 
 // origin: security.mbt:1377:1:32:32
 let sec_actions_gap : Double = 10.0
@@ -18054,9 +18048,6 @@ let rig_logs : sf::LiveMap[String, Option[codec::Json]] = sf::LiveMap::new()
 fn rig_vouch_column() -> ui::Style {
   css_kept("w=Full gap=S3")
 }
-
-// origin: station_rig.mbt:458:1:28:28
-let rig_spinner : Double = 16.0
 
 // origin: station_terminals_node.mbt:43:1:40:59
 let terminals_here_kept : signals::Ref[Option[Bool]] = signals::ref_new(Option::None)

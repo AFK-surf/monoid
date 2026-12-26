@@ -45,6 +45,15 @@ fn bw_case(comma : Bool, platform : Int, fs : Double, w : Double, dark? : Bool, 
 }
 
 ///|
+/// What these tests set for the whole run put back, as the first of another file's finds it: the look, the theme, and the
+/// system and the size of words a Tester was made for.
+fn bw_over() -> Unit {
+  set_comma_look(false)
+  set_dark(Option::None)
+  ui::Tester::new(fn(_c) { }, loc="src/controls/button_work_wbtest_test.pion:60@ui") |> ignore
+}
+
+///|
 /// Each frame of the display's for `ms` from now, looked at by `seen`.
 fn bw_frames(t : ui::Tester, ms : Double, seen : () -> Unit) -> Unit {
   let end = t.time() + ms
@@ -468,6 +477,103 @@ test "what a part does at its heading's end on a narrow page: at work a spinner 
 }
 
 ///|
+test "words to press that end a line asking something, at work: a spinner where they were, they and what the line asks where they were on every frame, there and back; pressed again meanwhile, nothing; not to be pressed, they fade, at work they do not" {
+  for c in [(false, 0, 1.0), (true, 0, 1.0), (false, 2, 1.3), (true, 1, 2.0)] {
+    let (comma, platform, fs) = c
+    let busy = signals::signal(false, same=fn(a, b) { a == b })
+    let pressed = signals::ref_new(0)
+    let make = fn(off : Bool, at_work : Option[() -> Bool]) {
+      bw_case(comma, platform, fs, 340.0, fn(col) {
+        col.box(fn(row) {
+          row.row(.Is(true)).width_share(.Is(1.0)) |> ignore
+          row.box(fn(said) {
+            said.grow(.Is(1.0)).shrink(.Is(1.0)).min_width(.Is(Some(0.0))) |> ignore
+            words_node(said, fn() { "Put away; what is sent here brings it back to the list" }, fn() { pg_note }) |> ignore
+          })
+          |> ignore
+          ask_line_button_node(row, fn() { "Bring back" }, 16.0, fn() { off }, fn() { pressed.v += 1 }, busy?=at_work) |> ignore
+        })
+        |> ignore
+      })
+    }
+    let t = make(false, Some(fn() { busy.get() }))
+    let tag = "comma=\{comma} platform=\{platform} words at \{bw_n(fs)}"
+    let asks = t.rect_of("Put away; what is sent here brings it back to the list")
+    let size = ui::sp_at(fs, signals::untracked(fn() { ui::style_words(ask_line_words(theme().chat_list.state_quiet.then(ask_line_button_words))).size }))
+    bw_works(t, busy, "Bring back", ["Bring back"], size, tag)
+    busy.set(true)
+    bw_frames(t, 300.0, fn() { if t.rect_of("Put away; what is sent here brings it back to the list") != asks { panic("\{tag}: what the line asks moved") } })
+    if !t.get(.Button, label="Bring back").disabled { panic("\{tag}: at work, said to be pressed") }
+    t.click(.Button, label="Bring back")
+    busy.set(false)
+    t.run_for(past_button_ms)
+    t.click(.Button, label="Bring back")
+    if pressed.v != 1 { panic("\{tag}: pressed \{pressed.v} times, once at rest") }
+    let drawn = fn(off : Bool, at_work : Option[Bool]) {
+      let one = make(off, collections::opt_map(at_work, fn(on) { fn() { on } }))
+      one.run_for(past_button_ms)
+      one.drawn_instances()
+    }
+    if drawn(true, Some(true)) != drawn(false, Some(true)) { panic("\{tag}: at work and not to be pressed too, drawn otherwise") }
+    if drawn(false, Some(false)) != drawn(false, None) || drawn(true, None) == drawn(false, None) { panic("\{tag}: at rest not as one never at work, or not to be pressed and not faded") }
+  }
+  bw_over()
+}
+
+///|
+test "what a marked picture is for, kept or put in the message: the one pressed alone at work, a spinner in its icon's place in its ink, the other quiet; all of them where they were on every frame, there and back, and none of the two pressed meanwhile; nothing marked yet, both quiet" {
+  for c in [(false, 0, 1.0), (true, 0, 1.0), (false, 2, 1.3), (true, 1, 2.0)] {
+    let (comma, platform, fs) = c
+    let none = MarksActionsSaid::{ error: "", ready: true, keeping: false, putting: false, can_put: true, cancel: "Cancel", download: "Keep the picture", put: "Put in the message" }
+    let said = signals::signal(none)
+    let pressed : signals::Ref[Array[String]] = signals::ref_new([])
+    let t = bw_case(comma, platform, fs, 340.0, fn(col) {
+      marks_actions_node(col, fn() { said.get() }, page_viewer_ink, .Is(tool_side / 2.0), fn() { pressed.v.push("cancel") }, fn() { pressed.v.push("keep") }, fn() { pressed.v.push("put") }) |> ignore
+    })
+    let labels = [none.cancel, none.download, none.put]
+    let rects = fn() { collections::arr_map(labels, fn(l) { t.get(.Button, label=l).rect }) }
+    let (at, words) = (rects(), t.rect_of(none.put))
+    let icon = fn(i : Int) { bw_icon(t, at[i]) }
+    let rest = [icon(1), icon(2)]
+    guard rest[0] is Some(_) && rest[1] is Some(_) else { panic("comma=\{comma} platform=\{platform}: no icon at rest") }
+    for one in [1, 2] {
+      let other = 3 - one
+      let tag = "comma=\{comma} platform=\{platform} words at \{bw_n(fs)}, \{labels[one]}"
+      let steady = fn() {
+        if rects() != at || t.rect_of(none.put) != words { panic("\{tag}: \{collections::arr_map(rects(), bw_at).join("; ")}, at rest \{collections::arr_map(at, bw_at).join("; ")}") }
+        if icon(one) is Some(_) && bw_shown(t, at[one]).1 is Some(_) { panic("\{tag}: its icon and its spinner one over the other") }
+      }
+      said.set(MarksActionsSaid::{ ..none, keeping: one == 1, putting: one == 2 })
+      bw_frames(t, 300.0, steady)
+      guard collections::opt_unwrap(rest[one - 1]) is (x, y, ink) else { panic("\{tag}: no icon") }
+      guard bw_shown(t, at[one]).1 is Some((sx, sy, _)) else { panic("\{tag}: at work, no spinner") }
+      if (sx - x).abs() > 1.0 || (sy - y).abs() > 1.0 { panic("\{tag}: its spinner's middle at \{bw_n(sx)},\{bw_n(sy)}, its icon's at \{bw_n(x)},\{bw_n(y)}") }
+      if bw_spin_ink(t) != ink { panic("\{tag}: at work, its spinner not in its icon's ink") }
+      if icon(one) is Some(_) || bw_shown(t, at[other]).1 is Some(_) { panic("\{tag}: its icon there still, or the other at work too") }
+      match (icon(other), rest[other - 1]) {
+        (Some(now), Some(was)) if (now.2 & 0xFFL) < (was.2 & 0xFFL) => ()
+        _ => panic("\{tag}: the other not quiet")
+      }
+      if collections::arr_map(labels, fn(l) { t.get(.Button, label=l).disabled }) != [false, true, true] { panic("\{tag}: at work, said to be pressed") }
+      pressed.v = []
+      for l in labels { t.click(.Button, label=l) }
+      if pressed.v != ["cancel"] { panic("\{tag}: at work, pressed: \{pressed.v.join(", ")}") }
+      said.set(none)
+      bw_frames(t, 300.0, steady)
+      t.run_for(past_button_ms)
+      if [icon(1), icon(2)] != rest || bw_shown(t, at[one]).1 is Some(_) { panic("\{tag}: not as it was once let go") }
+    }
+    said.set(MarksActionsSaid::{ ..none, ready: false })
+    t.run_for(past_button_ms)
+    pressed.v = []
+    for l in [none.download, none.put] { t.click(.Button, label=l) }
+    let faint = fn(i : Int) { match (icon(i), rest[i - 1]) { (Some(now), Some(was)) => (now.2 & 0xFFL) < (was.2 & 0xFFL), _ => false } }
+    if !faint(1) || !faint(2) || !pressed.v.is_empty() || rects() != at { panic("comma=\{comma} platform=\{platform}: nothing marked, one not quiet, pressed or moved") }
+  }
+  bw_over()
+}
+
+///|
 test "a button never at work and never done has nothing made for either; one that may be, an empty place for each at rest, and one binding for its work" {
   let no = fn() { false }
   let held = fn(t : ui::Tester) {
@@ -562,13 +668,14 @@ test "work done in the moment it began shows nothing on any frame after; begun a
 }
 
 ///|
-test "an icon button, a bar's round key or a secret's key at work: a spinner where its icon was, as far across as that and in its ink, never the two at once, the button not faded; it and the one beside it where they were; no press nor the focus taken till it is back" {
-  for c in [("icon", false, 0, 1.0, 32.0, 16.0), ("icon", true, 0, 1.0, 32.0, 15.0), ("icon", false, 2, 1.3, 28.0, 14.0), ("icon", true, 1, 2.0, 24.0, 14.0), ("round", false, 2, 1.0, 34.0, 20.0), ("round", true, 1, 1.3, 40.0, 22.0), ("opens", false, 2, 1.0, 34.0, 20.0), ("secret", false, 0, 1.0, secret_key_side, 16.0), ("secret", true, 2, 1.3, secret_key_side, 16.0)] {
+test "an icon button, a bar's round key, its tool or a secret's key at work: a spinner where its icon was, as far across as that and in its ink, never the two at once, the button not faded; it and the one beside it where they were; no press nor the focus taken till it is back" {
+  for c in [("icon", false, 0, 1.0, 32.0, 16.0), ("icon", true, 0, 1.0, 32.0, 15.0), ("icon", false, 2, 1.3, 28.0, 14.0), ("icon", true, 1, 2.0, 24.0, 14.0), ("round", false, 2, 1.0, 34.0, 20.0), ("round", true, 1, 1.3, 40.0, 22.0), ("tool", false, 0, 1.0, tool_side, viewer_tool_icon), ("tool", true, 2, 1.3, tool_side, viewer_tool_icon), ("opens", false, 2, 1.0, 34.0, 20.0), ("secret", false, 0, 1.0, secret_key_side, 16.0), ("secret", true, 2, 1.3, secret_key_side, 16.0)] {
     let (kind, comma, platform, fs, side, icon) = c
     let key = fn(row : view::View, mark : String, label : String, press : () -> Unit, at_work : Option[() -> Bool]) {
       match kind {
         "round" => round_key_node(row, mark, fn() { label }, press, side=side, icon_size=icon, busy?=at_work, loc="src/controls/button_work_wbtest_test.pion@ui")
         "opens" => round_key_node(row, mark, fn() { label }, press, side=side, icon_size=icon, opener=Opener::new(), busy?=at_work, loc="src/controls/button_work_wbtest_test.pion@ui")
+        "tool" => tool_node(row, fn() { ToolSaid::{ icon: mark, label: label, on: false, disabled: false } }, page_viewer_ink, .Is(tool_side / 2.0), press, busy?=at_work) |> ignore
         "secret" => secret_key_node(row, mark, fn() { label }, press, busy?=at_work, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
         _ => icon_button_node(row, mark, fn() { label }, press, size=side, icon_size=icon, busy?=at_work, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
       }
@@ -1051,12 +1158,12 @@ test "a narrow page's own head, its new name on its way: a spinner in its mark's
 }
 
 ///|
-/// A row in `col` with a switch at its end (`on`, `turn`, `busy`: switch_node's), `title` and `note` its words: a panel's,
-/// a group's, or among a card's words, as `kind` says.
-fn bw_switch_row(col : view::View, kind : String, title : String, note : String, on : () -> Bool, turn : (Bool) -> Unit, busy? : () -> Bool, disabled? : () -> Bool) -> Unit {
+/// A row in `col` with a switch at its end (`on`, `turn`, `busy`, `held`, `refused`: switch_node's), `title` and `note` its
+/// words: a panel's, a group's, or among a card's words, as `kind` says.
+fn bw_switch_row(col : view::View, kind : String, title : String, note : String, on : () -> Bool, turn : (Bool) -> Unit, busy? : () -> Bool, held? : () -> Bool, refused? : () -> Int64, disabled? : () -> Bool) -> Unit {
   match kind {
-    "panel" => panel_switch_row_node(col, fn() { title }, on, turn, note=fn() { note }, disabled?=disabled, busy?=busy, loc="src/controls/button_work_wbtest_test.pion@ui")
-    _ => switch_row_node(col, fn() { title }, on, turn, note=fn() { note }, in_words=kind == "words", disabled?=disabled, busy?=busy, loc="src/controls/button_work_wbtest_test.pion@ui")
+    "panel" => panel_switch_row_node(col, fn() { title }, on, turn, note=fn() { note }, disabled?=disabled, busy?=busy, refused?=refused, loc="src/controls/button_work_wbtest_test.pion@ui")
+    _ => switch_row_node(col, fn() { title }, on, turn, note=fn() { note }, in_words=kind == "words", disabled?=disabled, busy?=busy, held?=held, refused?=refused, loc="src/controls/button_work_wbtest_test.pion@ui")
   }
 }
 
@@ -1228,18 +1335,18 @@ test "a row's words beside a switch whose work may show: laid out as beside one 
 }
 
 ///|
-test "a switch turned, that refused: its ring goes back with its knob on every frame, whichever of the two is told first; shown as turned only once that is answered, its ring is on its knob wherever that stands till then" {
+test "a switch turned and shown so at once by its caller, that refused: its ring goes back with its knob on every frame, whichever of the two is told first" {
   for comma in [false, true] {
     for look in [Look::Wide, Look::Narrow] {
       // (where its knob rests once turned)
       let mut there = 0.0
-      for how in ["refused at once", "back, then done", "done, then back", "shown once answered", "refused on its knob's way"] {
+      for how in ["refused at once", "back, then done", "done, then back", "refused on its knob's way"] {
         let on = signals::signal(false, same=fn(a, b) { a == b })
         let busy = signals::signal(false, same=fn(a, b) { a == b })
         let t = bw_case(comma, 0, 1.0, 320.0, fn(col) {
           look_lent(col, look)
           bw_switch_row(col, "row", "Sounds", "", fn() { on.get() }, fn(v) {
-            if how != "shown once answered" { on.set(v) }
+            on.set(v)
             busy.set(true)
           }, busy=fn() { busy.get() })
         })
@@ -1271,14 +1378,294 @@ test "a switch turned, that refused: its ring goes back with its knob on every f
         }
         busy.set(false)
         if how == "done, then back" { t.frame() }
-        on.set(how == "shown once answered")
+        on.set(false)
         away("answered")
         if !t.drawn_arcs().is_empty() { panic("\{tag}: answered, still turning") }
         let (x, _, w, _) = at
         guard bw_knob(t, at) is Some((k, _, _)) else { panic("\{tag}: answered, no knob") }
-        if (k > x + w / 2.0) != (how == "shown once answered") { panic("\{tag}: answered, its knob at \{bw_n(k)} of \{bw_at(at)}") }
+        if k > x + w / 2.0 { panic("\{tag}: answered, its knob at \{bw_n(k)} of \{bw_at(at)}") }
       }
     }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "a switch turned, its caller saying so only later: over at once and not moved on any frame from then on, its ring in its knob while that is on its way; refused, back at once, the next time too, or in the very press; answered and nothing come of it, back after a while" {
+  for comma in [false, true] {
+    for look in [Look::Wide, Look::Narrow] {
+      let on = signals::signal(false, same=fn(a, b) { a == b })
+      let busy = signals::signal(false, same=fn(a, b) { a == b })
+      let refused = signals::signal(0L, same=fn(a, b) { a == b })
+      let (turned, in_press) = (signals::ref_new(0), signals::ref_new(false))
+      let t = bw_case(comma, 0, 1.0, 320.0, fn(col) {
+        look_lent(col, look)
+        bw_switch_row(col, "row", "Sounds", "", fn() { on.get() }, fn(_) {
+          turned.v += 1
+          if in_press.v { refused.set(refused.untracked() + 1L) } else { busy.set(true) }
+        }, busy=fn() { busy.get() }, refused=fn() { refused.get() })
+      })
+      let tag = "\{if look is .Wide { "wide" } else { "narrow" }} comma=\{comma}"
+      let sw = fn() { t.get(.Switch, label="Sounds") }
+      let at = sw().rect
+      let knob = fn() { match bw_knob(t, at) { Some((x, _, _)) => x; None => 0.0 } }
+      let away = fn() {
+        t.move_to(340.0, 470.0)
+        t.run_for(past_button_ms)
+      }
+      away()
+      let rest = t.drawn_instances()
+      let off = knob()
+      // (turned by a press: said so at once, its ring on its knob all the way)
+      let turn = fn(to : Bool, how : String) {
+        let n = turned.v
+        t.click(.Switch, label="Sounds")
+        if turned.v != n + 1 || (sw().check == Some(view::Check::On)) != to { panic("\{tag}, \{how}: turned, not said so at once") }
+        bw_frames(t, 300.0, fn() { bw_on_knob(t, at, bw_slide_off(comma), "\{tag}, \{how}") |> ignore })
+        away()
+        if !bw_on_knob(t, at, 0.5, tag) { panic("\{tag}, \{how}: on its way, no ring in its knob") }
+        knob()
+      }
+      // (as it stands on every frame for `ms`)
+      let stays = fn(ms : Double, to : Bool, x : Double, how : String) {
+        bw_frames(t, ms, fn() {
+          if (sw().check == Some(view::Check::On)) != to || (knob() - x).abs() > 0.01 { panic("\{tag}, \{how}: its knob at \{bw_n(knob())}, it stood at \{bw_n(x)}") }
+        })
+      }
+      // (said so by the next frame, and as it was at first once its knob is there)
+      let back = fn(how : String) {
+        t.frame()
+        if sw().check != Some(view::Check::Off) { panic("\{tag}, \{how}: not back at once") }
+        t.run_for(300.0)
+        away()
+        if t.drawn_instances() != rest { panic("\{tag}, \{how}: back, not drawn as it was") }
+      }
+      let there = turn(true, "on its way")
+      let (x, _, w, _) = at
+      if !(off < x + w / 2.0 && there > x + w / 2.0) { panic("\{tag}: its knob from \{bw_n(off)} to \{bw_n(there)} in \{bw_at(at)}") }
+      busy.set(false)
+      stays(switch_waits_ms / 2.0, true, there, "answered, its caller saying nothing yet")
+      if !t.drawn_arcs().is_empty() || sw().disabled { panic("\{tag}: answered, still turning, or said not to be turned") }
+      on.set(true)
+      stays(switch_waits_ms, true, there, "its caller saying so")
+      turn(false, "off again") |> ignore
+      busy.set(false)
+      on.set(false)
+      stays(500.0, false, off, "off again, its caller saying so")
+      // (refused twice, the first still told as the second is asked; whichever is told first, that or its work over)
+      for second in [false, true] {
+        let how = if second { "refused again" } else { "refused" }
+        turn(true, how) |> ignore
+        stays(500.0, true, there, "\{how}, on its way")
+        if !second { busy.set(false) }
+        refused.set(refused.untracked() + 1L)
+        if second { busy.set(false) }
+        back(how)
+      }
+      // (done after that, the last refusal told a while longer)
+      turn(true, "after a refusal") |> ignore
+      busy.set(false)
+      stays(500.0, true, there, "answered, one before refused")
+      refused.set(0L)
+      stays(500.0, true, there, "answered, that refusal told no more")
+      on.set(true)
+      stays(500.0, true, there, "answered, its caller saying so")
+      turn(false, "off once more") |> ignore
+      busy.set(false)
+      on.set(false)
+      stays(500.0, false, off, "off once more, its caller saying so")
+      turn(true, "to come to nothing") |> ignore
+      busy.set(false)
+      stays(switch_waits_ms - 100.0, true, there, "answered, nothing come of it yet")
+      t.run_for(200.0)
+      back("answered, nothing come of it")
+      in_press.v = true
+      t.click(.Switch, label="Sounds")
+      back("refused in the press")
+    }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "a switch turned back before its first turning is told: as the hand left it on every frame, whether that is told while the second is on its way or only after it, its work said in the press or a frame later; then as its caller says" {
+  for c in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, true, true)] {
+    let (comma, late, slow) = c
+    let on = signals::signal(false, same=fn(a, b) { a == b })
+    let busy = signals::signal(false, same=fn(a, b) { a == b })
+    let t = bw_case(comma, 0, 1.0, 320.0, fn(col) { switch_node(col, fn() { on.get() }, fn(_) { if !slow { busy.set(true) } }, fn() { "Sounds" }, busy=fn() { busy.get() }, refused=fn() { 0L }, loc="src/controls/button_work_wbtest_test.pion@ui") })
+    let tag = "comma=\{comma}, the first told \{if late { "after" } else { "within" }} the second, its work said \{if slow { "a frame later" } else { "in the press" }}"
+    let stands = fn(to : Bool, ms : Double, how : String) {
+      bw_frames(t, ms, fn() { if (t.get(.Switch, label="Sounds").check == Some(view::Check::On)) != to { panic("\{tag}: \{how}, not as it was left") } })
+    }
+    let turn = fn(to : Bool, how : String) {
+      t.click(.Switch, label="Sounds")
+      stands(to, 20.0, how)
+      busy.set(true)
+      stands(to, 300.0, how)
+    }
+    turn(true, "turned on")
+    busy.set(false)
+    stands(true, 300.0, "answered, not told")
+    turn(false, "turned back")
+    if late { busy.set(false) }
+    stands(false, 100.0, "turned back, the first not told")
+    on.set(true)
+    stands(false, 300.0, "turned back, the first told")
+    on.set(false)
+    stands(false, 300.0, "turned back, both told")
+    if !late { busy.set(false) }
+    stands(false, switch_waits_ms + 100.0, "both answered and told")
+    on.set(true)
+    stands(true, 300.0, "its caller saying so")
+  }
+  bw_over()
+}
+
+///|
+test "a switch that only asks, or says nothing of its work, stands as its caller says alone: pressed, as it was on every frame, taken back in the very press too; once that says so, over" {
+  for c in [(false, true), (true, true), (false, false), (true, false)] {
+    let (comma, asks) = c
+    let on = signals::signal(false, same=fn(a, b) { a == b })
+    let asked = signals::ref_new(0)
+    let turn = fn(to : Bool) {
+      asked.v += 1
+      if !asks {
+        on.set(to)
+        on.set(!to)
+      }
+    }
+    let busy : Option[() -> Bool] = if asks { Some(fn() { false }) } else { None }
+    let t = bw_case(comma, 0, 1.0, 320.0, fn(col) { switch_node(col, fn() { on.get() }, turn, fn() { "Sounds" }, busy?=busy, controlled=asks, loc="src/controls/button_work_wbtest_test.pion@ui") })
+    let tag = "comma=\{comma}, \{if asks { "asking alone" } else { "nothing said of its work" }}"
+    let sw = fn() { t.get(.Switch, label="Sounds") }
+    let at = sw().rect
+    let away = fn() {
+      t.move_to(340.0, 470.0)
+      t.run_for(past_button_ms)
+    }
+    away()
+    let rest = t.drawn_instances()
+    t.click(.Switch, label="Sounds")
+    bw_frames(t, 300.0, fn() { if sw().check != Some(view::Check::Off) { panic("\{tag}: asked, shown as turned") } })
+    away()
+    if asked.v != 1 || t.drawn_instances() != rest { panic("\{tag}: asked \{asked.v} times, or not drawn as it was") }
+    on.set(true)
+    t.run_for(300.0)
+    if sw().check != Some(view::Check::On) || !(bw_knob(t, at) is Some((x, _, _)) && x > at.0 + at.2 / 2.0) { panic("\{tag}: its caller saying so, not over") }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "switches that one call saves, one of them turned: a ring in its knob alone; the others turned by nothing and passed by for the keys till that is answered, drawn as they stood on every frame, one not to be turned as well" {
+  for c in [(false, Look::Wide), (true, Look::Wide), (false, Look::Narrow), (true, Look::Narrow)] {
+    let (comma, look) = c
+    let asked = signals::signal("", same=fn(a, b) { a == b })
+    let turned : Array[String] = []
+    let t = bw_case(comma, 0, 1.0, 320.0, fn(col) {
+      look_lent(col, look)
+      for s in [("Sounds", false, true), ("Previews", true, true), ("Beta", false, false)] {
+        let (name, on, can) = s
+        bw_switch_row(col, "row", name, "", fn() { on }, fn(_) {
+          turned.push(name)
+          asked.set(name)
+        }, disabled=fn() { !can }, busy=fn() { asked.get() == name }, held=fn() { asked.get() != "" })
+      }
+    })
+    let tag = "\{if look is .Wide { "wide" } else { "narrow" }} comma=\{comma}"
+    let sw = fn(name : String) { t.get(.Switch, label=name) }
+    let away = fn() {
+      t.move_to(340.0, 470.0)
+      t.run_for(past_button_ms)
+    }
+    away()
+    let first = sw("Sounds").rect
+    // (all that is drawn of the others)
+    let others = fn() { collections::arr_filter(t.drawn_instances(), fn(i) { i[1] >= first.1 + first.3 }) }
+    let rest = others()
+    t.click(.Switch, label="Sounds")
+    bw_frames(t, 300.0, fn() { if others() != rest { panic("\{tag}: one on its way, the others drawn otherwise") } })
+    if !bw_on_knob(t, first, 0.5, tag) { panic("\{tag}: on its way, no ring in its knob") }
+    for name in ["Sounds", "Previews", "Beta"] {
+      if !sw(name).disabled { panic("\{tag}: one on its way, \{name} said to be turned") }
+      t.click(.Switch, label=name)
+      t.tab()
+      if t.focus_said() != "none" { panic("\{tag}: one on its way, the keys' focus on \{t.focus_said()}") }
+    }
+    if turned != ["Sounds"] { panic("\{tag}: one on its way, turned: \{turned.join(" ")}") }
+    away()
+    if others() != rest { panic("\{tag}: pressed meanwhile, the others drawn otherwise") }
+    asked.set("")
+    bw_frames(t, 300.0, fn() { if others() != rest { panic("\{tag}: answered, the others drawn otherwise") } })
+    if sw("Previews").disabled || !sw("Beta").disabled { panic("\{tag}: answered, not each to be turned as it was") }
+    t.click(.Switch, label="Previews")
+    if turned != ["Sounds", "Previews"] { panic("\{tag}: answered, turned: \{turned.join(" ")}") }
+  }
+  set_comma_look(false)
+  set_dark(Option::None)
+}
+
+///|
+test "a setting chosen from a list, what was chosen in it on its way, or what another beside it was: its menu shut till that is answered, its words where they were and not dimmed; a ring by it for its own alone, else drawn as it stood on every frame" {
+  for c in [(false, Look::Wide), (true, Look::Wide), (false, Look::Narrow), (true, Look::Narrow)] {
+    let (comma, look) = c
+    let own = signals::signal(false, same=fn(a, b) { a == b })
+    let other = signals::signal(false, same=fn(a, b) { a == b })
+    let made = fn(busy : Option[() -> Bool], held : Option[() -> Bool]) {
+      bw_case(comma, 0, 1.0, 360.0, fn(col) {
+        look_lent(col, look)
+        col.box(fn(page) {
+          page.width_share(.Is(1.0), loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+          card_select_node(page, fn() { "Scope" }, fn() { "all" }, fn() { [("all", "All of it"), ("some", "A part")] }, fn(_) { }, busy?=busy, held?=held, loc="src/controls/button_work_wbtest_test.pion@ui")
+        }, loc="src/controls/button_work_wbtest_test.pion@ui")
+        |> ignore
+        words_node(col, fn() { "Below" }, fn() { ui::text_style(size=.Ui) }, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+        col.box(fn(over) { presented_nodes(over, loc="src/controls/button_work_wbtest_test.pion@ui") }, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+      })
+    }
+    let tag = "\{if look is .Wide { "wide" } else { "narrow" }} comma=\{comma}"
+    let never = made(None, None).drawn_instances()
+    // (at work as one that nothing beside it holds is)
+    let alone = made(Some(fn() { true }), None)
+    alone.run_for(300.0)
+    let (alone_words, alone_arcs) = (alone.glyphs_shown(), alone.drawn_arcs().length())
+    let t = made(Some(fn() { own.get() }), Some(fn() { own.get() || other.get() }))
+    let label = if look is .Wide { "Scope: All of it" } else { "Scope, All of it" }
+    let away = fn() {
+      t.move_to(340.0, 470.0)
+      t.run_for(past_button_ms)
+    }
+    away()
+    let rest = t.drawn_instances()
+    if rest != never { panic("\{tag}: at rest, not drawn as one that waits for nothing") }
+    let opens = fn() {
+      t.click(.Button, label=label)
+      t.run_for(ui::move_most_ms)
+      t.find("A part") is Some(_)
+    }
+    other.set(true)
+    bw_frames(t, 300.0, fn() { if t.drawn_instances() != rest { panic("\{tag}: another's on its way, drawn otherwise") } })
+    if !t.get(.Button, label=label).disabled || opens() { panic("\{tag}: another's on its way, its menu opens") }
+    away()
+    if t.drawn_instances() != rest { panic("\{tag}: pressed meanwhile, drawn otherwise") }
+    other.set(false)
+    bw_frames(t, 300.0, fn() { if t.drawn_instances() != rest { panic("\{tag}: another's answered, drawn otherwise") } })
+    let words = fn() { (collections::arr_map(t.drawn_glyphs(), fn(g) { g.2 }), t.glyphs_shown()) }
+    let read = words()
+    own.set(true)
+    bw_frames(t, 300.0, fn() { if words() != read { panic("\{tag}: its own on its way, its words dimmed, or moved") } })
+    if t.drawn_arcs().length() != alone_arcs || alone_arcs == 0 || t.glyphs_shown() != alone_words { panic("\{tag}: its own on its way, not drawn as one that nothing beside it holds") }
+    if opens() { panic("\{tag}: its own on its way, its menu opens") }
+    own.set(false)
+    t.run_for(300.0)
+    away()
+    if t.drawn_instances() != rest { panic("\{tag}: answered, not drawn as it was") }
+    if !opens() { panic("\{tag}: answered, its menu does not open") }
+    presenters_reset()
   }
   set_comma_look(false)
   set_dark(Option::None)
@@ -1340,19 +1727,21 @@ test "two switches in one line, each right after its words, one's work on its wa
 }
 
 ///|
-test "a panel's group, what was chosen in it on its way: a ring after its label, clear of it and on its line; its label and what is under it where they were on every frame" {
-  for c in [(false, 0, 1.0), (true, 2, 1.3)] {
-    let (comma, platform, fs) = c
+test "a panel's group, what was chosen in it on its way: a ring after its label, on one line or two, clear of it and in its middle; its label and what is under it where they were on every frame" {
+  let long = "Words of a group whose label is longer than the panel is wide"
+  for c in [(false, 0, 1.0, "Words"), (true, 2, 1.3, "Words"), (false, 0, 1.0, long), (true, 2, 1.3, long)] {
+    let (comma, platform, fs, label) = c
     let busy = signals::signal(false, same=fn(a, b) { a == b })
     let t = bw_case(comma, platform, fs, 320.0, fn(col) {
-      panel_group_node(col, fn() { "Words" }, busy=fn() { busy.get() }, fn(g) {
+      panel_group_node(col, fn() { label }, busy=fn() { busy.get() }, fn(g) {
         segmented_node(g, fn() { ["Small", "Large"] }, fn() { 0 }, fn(_) { }, loc="src/controls/button_work_wbtest_test.pion@ui")
       }, loc="src/controls/button_work_wbtest_test.pion@ui")
     })
-    let tag = "comma=\{comma} platform=\{platform} words at \{bw_n(fs)}"
-    let places = fn() { collections::arr_map(["Words", "Small", "Large"], fn(l) { collections::opt_unwrap(t.rect_of(l)) }) }
+    let tag = "comma=\{comma} platform=\{platform} words at \{bw_n(fs)}: \{label}"
+    let places = fn() { (collections::arr_map([label, "Small", "Large"], fn(l) { collections::opt_unwrap(t.rect_of(l)) }), t.glyphs_shown()) }
     let at = places()
-    let (x, y, w, h) = at[0]
+    let (x, y, w, h) = at.0[0]
+    if (h > ui::sp_at(fs, 20.0) * 1.5) != (label == long) { panic("\{tag}: \{bw_n(h)} high") }
     let steady = fn() { if places() != at { panic("\{tag}: its label or what is under it moved") } }
     busy.set(true)
     bw_frames(t, 300.0, steady)
@@ -1362,6 +1751,5 @@ test "a panel's group, what was chosen in it on its way: a ring after its label,
     bw_frames(t, 300.0, steady)
     if !t.drawn_arcs().is_empty() { panic("\{tag}: answered, still turning") }
   }
-  set_comma_look(false)
-  set_dark(Option::None)
+  bw_over()
 }

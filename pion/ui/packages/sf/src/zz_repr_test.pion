@@ -163,7 +163,7 @@ fn MdPiece::repr(self : MdPiece) -> String {
 
 ///|
 fn MarksActionsSaid::repr(self : MarksActionsSaid) -> String {
-  repr_struct([("error", utf16::debug_quote(self.error)), ("ready", self.ready.to_string()), ("busy", self.busy.to_string()), ("can_put", self.can_put.to_string()), ("cancel", utf16::debug_quote(self.cancel)), ("download", utf16::debug_quote(self.download)), ("put", utf16::debug_quote(self.put)), ("making", utf16::debug_quote(self.making))])
+  repr_struct([("error", utf16::debug_quote(self.error)), ("ready", self.ready.to_string()), ("keeping", self.keeping.to_string()), ("putting", self.putting.to_string()), ("can_put", self.can_put.to_string()), ("cancel", utf16::debug_quote(self.cancel)), ("download", utf16::debug_quote(self.download)), ("put", utf16::debug_quote(self.put))])
 }
 
 ///|

@@ -443,8 +443,8 @@ fn pair_tab(flow : Adding) -> Int {
 }
 
 ///|
-/// What is pressed now, in node `p`: 确认添加 where a machine asks to be let in, 获取新的配对码 where the code is over, or used
-/// by a machine whose installer failed.
+/// What is pressed now, in node `p`: 确认添加 where a machine asks to be let in, 获取新的配对码 where the code is over (it may
+/// be by the time that is pressed), or used by a machine whose installer failed: as wide through both.
 fn pair_act_node(p : view::View, core : Core, here : Here, flow : Adding) -> Unit {
   let asking = fn() { pair_stage(core, here) == "asking" }
   let busy = fn() { is_doing(core, ["station.pairConfirm"], [("workspace", here.workspace)]) }
@@ -466,6 +466,6 @@ fn pair_act_node(p : view::View, core : Core, here : Here, flow : Adding) -> Uni
     } else {
       pair_begin(core, here, flow)
     }
-  }, tone=.Primary, busy=busy, disabled=busy, loc="src/sfapp/settings/station_pair.pion@stillfail")
+  }, tone=.Primary, busy=busy, disabled=busy, in_turn=fn() { [tr("android-settings.station.pairConfirm"), tr("android-settings.station.pairAgain")] }, loc="src/sfapp/settings/station_pair.pion@stillfail")
   |> ignore
 }
