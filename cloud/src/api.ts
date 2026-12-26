@@ -27,7 +27,7 @@ import { serveChangelog, serveFixed } from "./changelog";
 import { changelogFixesNow } from "./admin-isolate";
 import { noteOperatorOnce } from "./admin-noted";
 import { serveModels } from "./models";
-import { FEEDBACK_LIMITS, receiveFeedback, receiveReply } from "./feedback";
+import { FEEDBACK_LIMITS, receiveFeedback, receiveReply, safeSlice } from "./feedback";
 import { lockRequestPush, pushKey, registration, stationNotify } from "./push";
 import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
@@ -855,7 +855,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // those chats; a member's answer on one: { text }.
   if (kind === "feedback" && !target && method === "GET") return directory(() => readDirectory(env, (d) => d.feedbackOf(sub, ws)));
   if (kind === "feedback" && target && action === "reply" && method === "POST") {
-    const said = text("text").trim().slice(0, FEEDBACK_LIMITS.reply);
+    const said = safeSlice(text("text").trim(), FEEDBACK_LIMITS.reply);
     if (!said || !/^[0-9A-Z]{26}$/.test(target)) return reply({ error: "invalid_request" }, 400);
     return directory(() => dir.memberFeedbackReply(sub, ws, target, said));
   }
