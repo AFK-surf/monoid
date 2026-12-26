@@ -16,6 +16,10 @@ let HOURLY_RETRY_COOLDOWN_MS : Int64 = 5000L
 let RATE_CAP_DETAIL : String = "other: rate_cap"
 let RATE_CAP_UNAVAILABLE_DETAIL : String = "other: rate_cap_unavailable"
 
+// What a chat waiting at its account's cap, of sessions or of calls in an hour, has for a last turn: no turn that ran,
+// only what its notice is bound to. Whoever looks for the turn before it passes over all of these.
+let CAP_PAUSE_DETAILS : String = "('other: session_cap','" + RATE_CAP_DETAIL + "','" + RATE_CAP_UNAVAILABLE_DETAIL + "')"
+
 struct HourlyCallsSnapshot {
   enabled : Bool
   ready : Bool
@@ -319,6 +323,24 @@ fn is_rate_cap_detail(detail : String) -> Bool {
   detail == RATE_CAP_DETAIL || detail == RATE_CAP_UNAVAILABLE_DETAIL
 }
 
+// What the queue keeps of a pause by its turn's detail (`CapQueue::set_rate_cap_kind`): "" for one at no hourly cap.
+fn rate_cap_kind_of(detail : String) -> String {
+  if detail == RATE_CAP_DETAIL { "rate_cap" } else if detail == RATE_CAP_UNAVAILABLE_DETAIL { "rate_unavailable" } else { "" }
+}
+
+// The pause `key` was told of on `profile` before a restart, its last turn still: taken up again with no second notice,
+// as `CapQueue::enqueue_and_notice` does at the cap of sessions. Never the notice of a turn the cap cut short: what
+// waits now came after it, and was told nothing.
+fn rate_cap_told(db : sql_db::Db, key : String, profile : String) -> Option[CapPausedInfo] {
+  match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
+    Ok(Some(r)) if text_column(r, "outcome") == "failed" && is_rate_cap_detail(text_column(r, "detail")) && text_column(r, "profile") == profile => {
+      let code = match base_codec::json_parse(text_column(r, "notice")) { Ok(j) => station_ops::notice_key(j); _ => None }
+      if code == Some("station.notice.accountRateCapStopped") { None } else { Some(cap_restored_pause(db, key, profile, r)) }
+    }
+    _ => None
+  }
+}
+
 fn rate_cap_notice_payload(words : host_upkeep::Words, kind : String, profile_name : String, active : Int, cap : Int, why : String) -> (String, base_codec::Json) {
   if kind == "unavailable" {
     let text = words.tr("station.notice.accountRateCapUnavailable", [("profile", profile_name), ("why", why)])
@@ -359,10 +381,13 @@ fn rate_cap_pause_and_notice(
 ) -> Unit {
   let queue = owner.failover.cap_queue
   let detail = if kind == "unavailable" { RATE_CAP_UNAVAILABLE_DETAIL } else { RATE_CAP_DETAIL }
-  let queue_kind = if kind == "unavailable" { "rate_unavailable" } else { "rate_cap" }
-  if kind != "stopped" && queue.is_queued(key) {
-    queue.set_rate_cap_kind(key, queue_kind)
-    return
+  let queue_kind = rate_cap_kind_of(detail)
+  if kind != "stopped" {
+    if !queue.is_queued(key) && rate_cap_told(db, key, prof_id) is Some(told) { let _ = queue.enqueue(key, told) }
+    if queue.is_queued(key) {
+      queue.set_rate_cap_kind(key, queue_kind)
+      return
+    }
   }
   if thread_id <= 0L { return }
   let turn_id = "rcap:" + key + ":" + now_ms.to_string()

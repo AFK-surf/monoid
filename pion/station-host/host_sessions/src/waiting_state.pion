@@ -8,7 +8,7 @@ let STANDS_SQL : String = "(kind!='title' OR COALESCE(outcome,'')!='completed' O
 
 // The turn chat ?1 stands by, where it waits: as its agent said, for room on its account, or to be tried again. What a start
 // takes up (`waits_in_store`) is what a stop ends, whatever is armed for it here.
-let WAITS_SQL : String = "id=(SELECT id FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND (detail IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable') OR detail LIKE 'rate_limit:%')))"
+let WAITS_SQL : String = "id=(SELECT id FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND (detail IN " + CAP_PAUSE_DETAILS + " OR detail LIKE 'rate_limit:%')))"
 
 // The turn `key` stands by: what its buttons are about, and how what waits for it is held.
 fn standing_turn(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
@@ -17,7 +17,7 @@ fn standing_turn(db : sql_db::Db, key : String) -> Result[Option[Map[String, bas
 
 // The turn a pause at its account's cap is for: the last one that is no such pause.
 fn before_pause(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
-  db.first("SELECT * FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " AND COALESCE(detail,'')!='other: session_cap' ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)])
+  db.first("SELECT * FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)])
 }
 
 fn is_wait_watch(v : base_codec::Json) -> Bool {

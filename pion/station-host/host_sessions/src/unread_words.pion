@@ -27,7 +27,7 @@ fn with_unread_words(words : String, unread : Bool) -> String {
 fn left_unread(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   if cut_off_unread(db, owner, key) { return true }
   match db.first(
-    "SELECT detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND kind!='title' AND COALESCE(detail,'') NOT IN ('other: cut off by restart','other: session_cap','" + RATE_CAP_DETAIL + "','" + RATE_CAP_UNAVAILABLE_DETAIL + "') ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    "SELECT detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND kind!='title' AND COALESCE(detail,'')!='other: cut off by restart' AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC, rowid DESC LIMIT 1",
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => text_column(r, "detail").ends_with(WORDS_UNREAD)
@@ -40,7 +40,7 @@ fn left_unread(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
 fn cut_off_unread(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let turn = match owner.failover.words_out.get(key) { Some(t) => t; None => return false }
   match db.first(
-    "SELECT id,detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND kind!='title' AND COALESCE(detail,'') NOT IN ('other: session_cap','" + RATE_CAP_DETAIL + "','" + RATE_CAP_UNAVAILABLE_DETAIL + "') ORDER BY started_at DESC,rowid DESC LIMIT 1",
+    "SELECT id,detail FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL AND kind!='title' AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT 1",
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => text_column(r, "id") == turn && text_column(r, "detail") == "other: cut off by restart"

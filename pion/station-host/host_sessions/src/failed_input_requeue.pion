@@ -684,8 +684,8 @@ fn hydrate_restored_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String,
 
 // Whether `key`'s pending inbox is held by `failed_input` (or an unhydrated restored retry wait)
 // for a rate-limit or borrow retry wait (as opposed to a permanently failed or unanswered turn).
-// Checks `cap_queue`'s queued wake first and skips synthetic `other: session_cap` pause rows so
-// `pause_for_alternative` never hides it.
+// Checks `cap_queue`'s queued wake first and skips the synthetic pause rows (`CAP_PAUSE_DETAILS`) so
+// `pause_for_alternative` or an hourly cap never hides it.
 fn held_for_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   if held_unanswered(owner, key) || owner.failover.held_said.contains(key) {
     return false
