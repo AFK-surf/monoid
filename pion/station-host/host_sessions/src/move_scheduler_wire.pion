@@ -855,7 +855,7 @@ fn MoveHandle::build_scheduled_move_modules(
     }
     match self.ask_step(lang, plane, ws, src, base_codec::json_obj(bfields), told) {
       Ok(said) => { if mod_name == "chats" { back_noted(extra_notes, item_id, said) }; Ok(()) }
-      Err(e) => Err(e)
+      Err(e) => Err(if mod_name == "chats" { self.back_refused(lang, plane, ws, src, e) } else { e })
     }
   }
 
