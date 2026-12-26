@@ -142,6 +142,50 @@ test "the parent gone, a serving Pion is asked to finish its turns and one that 
   debug_assert(n.stopping, "Node stops at once")
 }
 
+test "the parent gone, a serving pion-prev fallback is asked to finish its turns" {
+  let cur = fixture()
+  let pion = child(22, 99999, Engine::{ ..empty_engine(), kind : "pion" }, 0L, never)
+  pion.taken = true
+  cur.current = pion
+  parent_ended(cur, 5L)
+  debug_assert(!cur.stopping && !pion.ending && pion.by == never, "serving pion finishes turns")
+  let fb = fixture()
+  let prev = child(23, 99999, Engine::{ ..empty_engine(), kind : "pion-prev", version : "0.1.17155" }, 0L, never)
+  prev.taken = true
+  fb.current = prev
+  parent_ended(fb, 5L)
+  debug_assert(!fb.stopping && !prev.ending && prev.by == never, "serving finish-capable pion-prev finishes turns")
+  // Pre-#14881 fallback binaries (e.g. 0.1.16820) read --app/BUILD first and report the new app version in `ready`.
+  // parent_ended must trust the probed engine version (0.1.16820), not ready.version (0.1.18990), and stop immediately.
+  let fb_ready = fixture()
+  let prev_ready = child(24, 99999, Engine::{ ..empty_engine(), kind : "pion-prev", version : "0.1.16820" }, 0L, never)
+  prev_ready.version = "0.1.18990"
+  prev_ready.taken = true
+  fb_ready.current = prev_ready
+  parent_ended(fb_ready, 5L)
+  debug_assert(fb_ready.stopping && fb_ready.exit == 0 && prev_ready.ending, "old probed pion-prev reporting newer ready.version stops immediately")
+  let legacy = fixture()
+  let old_prev = child(25, 99999, Engine::{ ..empty_engine(), kind : "pion-prev", version : "0.1.17150" }, 0L, never)
+  old_prev.taken = true
+  legacy.current = old_prev
+  parent_ended(legacy, 5L)
+  debug_assert(legacy.stopping && legacy.exit == 0 && old_prev.ending, "pre-14884 pion-prev stops immediately")
+  let unknown = fixture()
+  let unk_prev = child(26, 99999, Engine::{ ..empty_engine(), kind : "pion-prev", version : "0.1.0" }, 0L, never)
+  unk_prev.taken = true
+  unknown.current = unk_prev
+  parent_ended(unknown, 5L)
+  debug_assert(unknown.stopping && unknown.exit == 0 && unk_prev.ending, "unknown-version pion-prev stops immediately")
+  debug_assert(!finish_capable_version("0.2.0") && !finish_capable_version("1.0.0"), "only 0.1.<n> >= 17155 is finish-capable")
+  let ending = fixture()
+  let prev_end = child(27, 99999, Engine::{ ..empty_engine(), kind : "pion-prev", version : "0.1.18990" }, 0L, 60L)
+  prev_end.taken = true
+  prev_end.ending = true
+  ending.current = prev_end
+  parent_ended(ending, 5L)
+  debug_assert(ending.stopping && ending.exit == 0, "ending pion-prev stops")
+}
+
 test "failure delay saturates and fifth failed start exits" {
   let s = fixture()
   delay_restart(s, 10L, true)

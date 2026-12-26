@@ -1,3 +1,37 @@
+extern "C" fn test_pipe(fds : Ptr) -> Int = "pipe"
+
+fn read_le_i32(p : Ptr, off : Int) -> Int {
+  let bs = bytes_from_ptr(p, off + 4)
+  bs[off].to_int() | (bs[off + 1].to_int() << 8) | (bs[off + 2].to_int() << 16) | (bs[off + 3].to_int() << 24)
+}
+
+fn capture_parent_ended_wire(kind : String, probed_version : String, ready_version : String) -> (Bool, String) {
+  let fds = ptr_alloc(8L)
+  let rc = test_pipe(fds)
+  debug_assert(rc == 0, "pipe creation failed")
+  let rfd = read_le_i32(fds, 0)
+  let wfd = read_le_i32(fds, 4)
+  ptr_free(fds)
+  let s = fixture()
+  let c = child(200, wfd, Engine::{ program : "", kind : kind, version : probed_version, key : "k" + probed_version }, 0L, never)
+  c.version = ready_version
+  c.taken = true
+  s.current = c
+  parent_ended(s, 5L)
+  // Close write end immediately so reading from rfd is deterministic and never blocks even if nothing was written.
+  let _ = close_fd(wfd)
+  let buf = ptr_alloc(4096L)
+  let mut out = ""
+  let mut n = read_fd(rfd, buf, 4096)
+  while n > 0 {
+    out = out + bytes_from_ptr(buf, n).to_string()
+    n = read_fd(rfd, buf, 4096)
+  }
+  ptr_free(buf)
+  let _ = close_fd(rfd)
+  (s.stopping, out)
+}
+
 test "renew keeps unsent bytes, ports and linked front" {
   let s = fixture()
   s.current = child(99, 14, empty_engine(), 0L, never)
@@ -8,4 +42,13 @@ test "renew keeps unsent bytes, ports and linked front" {
   debug_assert(yes(v, "linkedFront") && num(v, "lock") == 10, "handoff")
   debug_assert(decode_bytes(get(get(v, "node"), "outgoing")).unwrap_or("") == "unfinished\n", "outgoing")
   debug_assert(decode_bytes(get(get(v, "node"), "pending")).unwrap_or("") == "partial", "pending")
+}
+
+test "parent_ended writes exact wire control op for pion-prev probed versions" {
+  let (stop_ok, wire_ok) = capture_parent_ended_wire("pion-prev", "0.1.17155", "0.1.17155")
+  debug_assert(!stop_ok && wire_ok == "{\"op\":\"finish\"}\n", "finish-capable pion-prev receives finish op: " + wire_ok)
+  let (stop_mismatch, wire_mismatch) = capture_parent_ended_wire("pion-prev", "0.1.16820", "0.1.18990")
+  debug_assert(stop_mismatch && wire_mismatch == "{\"op\":\"stop\"}\n", "0.1.16820 reporting ready 0.1.18990 receives stop op: " + wire_mismatch)
+  let (stop_old, wire_old) = capture_parent_ended_wire("pion-prev", "0.1.17150", "0.1.17150")
+  debug_assert(stop_old && wire_old == "{\"op\":\"stop\"}\n", "pre-14884 pion-prev receives stop op: " + wire_old)
 }
