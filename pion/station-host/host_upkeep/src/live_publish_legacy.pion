@@ -33,12 +33,13 @@ fn live_matches_legacy(legacy : Array[LiveHead], hash : String, size : Int64) ->
 }
 
 // Pre-include native cross-generation `stored_sha256` candidates for attachments that
-// match any legacy head with the same size so Phase 1B `live_inventory_verified` verifies
-// them once outside the lock before `live_recover_attachment_unlocked` runs.
+// match any legacy head with the same size, plus any `stored` keys already staged in
+// `carry` (so compressed archive-written `c:<stored>` rows are inventoried on retry).
 fn live_add_legacy_wanted(
   heads : Map[String, LiveHead],
   legacy : Array[LiveHead],
   head : station_replica::Head,
+  carry : LiveCarry,
   wanted : Map[String, Bool],
 ) -> Unit {
   for hash in head.files.keys() {
@@ -52,6 +53,7 @@ fn live_add_legacy_wanted(
       }
     }
   }
+  for keys in [carry.cas.keys(), carry.bundle_entries.keys()] { for stored in keys { wanted.set(stored, true) } }
 }
 
 // During Phase 2 contention, permit legacy heads iff the exact `(gen -> (key, digest))`

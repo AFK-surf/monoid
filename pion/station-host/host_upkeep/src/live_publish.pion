@@ -571,7 +571,7 @@ fn live_publish(
       if init.cat.replayed { vp.clear() } else { vp.prepare(init.sweep_seq) }
     }
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
-    let planned = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,verified_packs,step_ms,has_newer_head,now_mono_ms)?
+    let planned = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms)?
     let passed = match planned {
       PlanRetry(clear_proven) => {
         if clear_proven {
