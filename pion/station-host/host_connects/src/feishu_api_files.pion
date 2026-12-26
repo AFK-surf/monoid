@@ -460,6 +460,24 @@ fn feishu_api_raw_http_attempt(
   FeishuRawOutcome::Failed("feishu " + what + ": retry loop exhausted")
 }
 
+fn feishu_api_request_spec(
+  base : String,
+  http_method : String,
+  raw_path : String,
+  params : base_codec::Json,
+) -> (String, String) {
+  if http_method == "GET" {
+    return (feishu_append_query(base + raw_path, Some(params)), "")
+  }
+  let (query_opt, body_obj) = feishu_extract_non_get_query_and_body(params)
+  let url = feishu_append_query(base + raw_path, query_opt)
+  let body_str = match body_obj {
+    Obj(pairs) if pairs.length() == 0 && http_method == "DELETE" => ""
+    _ => base_codec::json_stringify(body_obj)
+  }
+  (url, body_str)
+}
+
 fn feishu_api_raw_attempt(
   base : String,
   http_method : String,
@@ -468,16 +486,7 @@ fn feishu_api_raw_attempt(
   token : String,
   sleep_fn : (Int64) -> Unit,
 ) -> FeishuRawOutcome {
-  if http_method == "GET" {
-    let url = feishu_append_query(base + raw_path, Some(params))
-    return feishu_api_raw_http_attempt(http_method, raw_path, url, Bytes::new(0), "", token, 30000, sleep_fn)
-  }
-  let (query_opt, body_obj) = feishu_extract_non_get_query_and_body(params)
-  let url = feishu_append_query(base + raw_path, query_opt)
-  let body_str = match body_obj {
-    Obj(pairs) if pairs.length() == 0 && http_method == "DELETE" => ""
-    _ => if http_method == "DELETE" { "" } else { base_codec::json_stringify(body_obj) }
-  }
+  let (url, body_str) = feishu_api_request_spec(base, http_method, raw_path, params)
   let ct = if body_str != "" { "application/json; charset=utf-8" } else { "" }
   feishu_api_raw_http_attempt(http_method, raw_path, url, body_str.to_bytes(), ct, token, 30000, sleep_fn)
 }
