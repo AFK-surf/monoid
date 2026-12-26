@@ -74,10 +74,13 @@ export class Told {
     const at = `${to}\n${key}`;
     return new Promise<Json>((resolve, reject) => {
       // (waited on before it is asked: its end may be told before the answer that it is under way comes back)
+      this.#waiting.get(at)?.reject(new Error("replaced by a newer ask of the same step"));
       const w: Waiter = { to, key, make, progress, resolve, reject, silent: () => {}, heard: this.#d.fibers.now(), asking: false, over: false };
       const end = () => {
         w.over = true;
-        w.silent();
+        const stop = w.silent;
+        w.silent = () => {};
+        stop();
         if (this.#waiting.get(at) === w) this.#waiting.delete(at);
       };
       w.resolve = ((r) => (v: Json) => (end(), r(v)))(resolve);
@@ -90,26 +93,39 @@ export class Told {
   /// The step `w` waits on asked (again): under way, its silence's deadline armed; its result taken; its ask failing,
   /// the step failed with that.
   #askAgain(w: Waiter): void {
-    if (w.over || w.asking) return;
+    if (w.over || w.asking || this.#closed) return;
     w.asking = true;
-    w.silent();
-    void this.#d.ask(w.to, w.make()).then(
+    const stop = w.silent;
+    w.silent = () => {};
+    stop();
+    let pending: Promise<Json>;
+    try {
+      pending = this.#d.ask(w.to, w.make());
+    } catch (e) {
+      w.asking = false;
+      if (!w.over) w.reject(e instanceof Error ? e : new Error(String(e)));
+      return;
+    }
+    void Promise.resolve(pending).then(
       (answer) => {
         w.asking = false;
-        if (w.over) return;
+        if (w.over || this.#closed) return;
         if (isUnder(answer, w.key)) return this.#arm(w);
         // (its result, given again or at once; a station from before answers the request so)
         w.resolve(answer);
       },
       (e) => {
         w.asking = false;
-        if (!w.over) w.reject(e as Error);
+        if (!w.over) w.reject(e instanceof Error ? e : new Error(String(e)));
       },
     );
   }
 
   #arm(w: Waiter): void {
-    w.silent();
+    if (w.over || this.#closed) return;
+    const stop = w.silent;
+    w.silent = () => {};
+    stop();
     w.silent = this.#d.fibers.after(TOLD_SILENT_MS, () => this.#askAgain(w)); // timer: a deadline (told nothing that long, the step is asked again)
   }
 
@@ -125,8 +141,10 @@ export class Told {
       else w.resolve(request.result ?? null);
       return { ok: true };
     }
-    if (request.progress !== undefined && request.progress !== null) w.progress?.(request.progress);
-    if (!w.asking) this.#arm(w);
+    if (request.progress !== undefined && request.progress !== null) {
+      try { w.progress?.(request.progress); } catch {}
+    }
+    if (!w.over && !w.asking && !this.#closed) this.#arm(w);
     return { ok: true };
   }
 
@@ -140,7 +158,12 @@ export class Told {
   /// link opened again).
   reached(peer: string): void {
     const now = this.#d.fibers.now();
-    for (const w of this.#waiting.values()) if (w.to === peer && now - w.heard >= HEARD_AGAIN_MS) (w.heard = now), this.#askAgain(w);
+    for (const w of [...this.#waiting.values()]) {
+      if (w.to === peer && !w.over && !w.asking && now - w.heard >= HEARD_AGAIN_MS) {
+        w.heard = now;
+        this.#askAgain(w);
+      }
+    }
   }
 
   // ── the station asked ──
@@ -164,8 +187,11 @@ export class Told {
     // (how far it is told every beat, whatever it is doing; one that does not get there is the asker's silence)
     const beat = this.#d.fibers.every(TOLD_EVERY_MS, async () => { // timer: a heartbeat (a step under way tells it still works)
       if (this.#closed) return;
-      if (opts.measure !== undefined) told = await opts.measure().catch(() => told);
-      await tell({ progress: told ?? {} }).catch(() => {});
+      if (opts.measure !== undefined) {
+        try { told = await opts.measure(); } catch {}
+      }
+      if (this.#closed) return;
+      try { await tell({ progress: told ?? {} }); } catch {}
     });
     this.#stops.add(beat);
     const ran = (async () => {
@@ -179,10 +205,16 @@ export class Told {
         this.#stops.delete(beat);
         letGo();
       }
+      this.#steps.delete(at);
       this.#steps.set(at, { state: "ended", ...end });
+      let endedCount = 0;
+      for (const s of this.#steps.values()) if (s.state === "ended") endedCount++;
       for (const k of this.#steps.keys()) {
-        if (this.#steps.size <= ENDED_MOST) break;
-        if (this.#steps.get(k)?.state === "ended") this.#steps.delete(k);
+        if (endedCount <= ENDED_MOST) break;
+        if (this.#steps.get(k)?.state === "ended") {
+          this.#steps.delete(k);
+          endedCount--;
+        }
       }
       if (end.error !== undefined) log.info("move", "a step asked of this station failed", { station: origin.slice(0, 12), step: key.split(":")[0], error: end.error });
       await this.#tellEnd(tell, { ended: true, ...end }, 0);
@@ -200,7 +232,15 @@ export class Told {
       await tell(body);
     } catch (e) {
       if (e instanceof Refused || this.#closed) return;
-      const again = this.#d.fibers.after(Math.min(RETRY_MS * 2 ** n, RETRY_MOST_MS), () => void this.#tellEnd(tell, body, n + 1)); // timer: a retry after a failure
+      let again: () => void = () => {};
+      again = this.#d.fibers.after(Math.min(RETRY_MS * 2 ** n, RETRY_MOST_MS), () => { // timer: a retry after a failure
+        this.#stops.delete(again);
+        if (!this.#closed) void this.#tellEnd(tell, body, n + 1);
+      });
+      if (this.#closed) {
+        again();
+        return;
+      }
       this.#stops.add(again);
     }
   }
