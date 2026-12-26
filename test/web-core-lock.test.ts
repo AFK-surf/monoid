@@ -35,9 +35,12 @@ function origin(t: TestContext) {
     ] }),
   };
   function open(id: string, delayTab = false) {
-    const sent: unknown[] = [], page: unknown[] = [], received: unknown[] = [];
+    const sent: unknown[] = [], page: unknown[] = [], received: unknown[] = [], closedPostErrors: string[] = [];
     const start = Promise.withResolvers<void>(), lifetime = Promise.withResolvers<void>();
     const tab = Promise.withResolvers<void>(), disconnected: number[] = [];
+    const tabWatches = new Map<string, PromiseWithResolvers<void>[]>();
+    let connectCalls = 0, stopCalls = 0, scopeClosed = false;
+    let stopGate: PromiseWithResolvers<void> | null = null;
     let grant!: () => void, grantTab!: () => void, emit!: (client: number, message: unknown) => void;
     const channels = new Map<string, Channel>();
     class Channel {
@@ -46,6 +49,10 @@ function origin(t: TestContext) {
       closed = false;
       constructor(name: string) { this.name = name; channels.set(name, this); }
       postMessage(message: unknown) {
+        if (this.closed) {
+          closedPostErrors.push(this.name);
+          throw new Error(`InvalidStateError: BroadcastChannel ${this.name} is closed`);
+        }
         if (!this.name.startsWith("stillfail-page-")) return void sent.push(structuredClone(message));
         const channel = this;
         probes.push({ name: this.name, data: structuredClone(message), get closed() { return channel.closed; },
@@ -54,15 +61,18 @@ function origin(t: TestContext) {
       close() { this.closed = true; }
     }
     const scope = {
-      BUILT_AT: 1, CORE_LOCK: coreLock, createRetryableLoader, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, setTimeout, clearTimeout,
-      addEventListener() {}, close() {}, onmessage: (_event: { data: unknown }) => {},
+      BUILT_AT: 1, CORE_LOCK: coreLock, createRetryableLoader, crypto: { randomUUID: () => id }, BroadcastChannel: Channel, Date, Error, setTimeout, clearTimeout, queueMicrotask, WebAssembly,
+      addEventListener() {}, close() { scopeClosed = true; }, onmessage: (_event: { data: unknown }) => {},
       postMessage(message: unknown) { page.push(structuredClone(message)); },
       startPionWeb({ emit: send }: { emit: typeof emit }) {
         emit = send;
         return start.promise.then(() => ({
-          connect: () => 1, receive: (_client: number, message: unknown) => received.push(message),
+          connect: () => ++connectCalls, receive: (_client: number, message: unknown) => received.push(message),
           disconnect: (client: number) => disconnected.push(client),
-          stop: async () => {},
+          stop: async () => {
+            stopCalls++;
+            if (stopGate) await stopGate.promise;
+          },
         }));
       },
       navigator: { locks: {
@@ -71,7 +81,14 @@ function origin(t: TestContext) {
           if (name.startsWith("stillfail-tab-")) {
             if (typeof options !== "function") throw new Error("missing tab callback");
             if (name !== `stillfail-tab-${id}`) {
-              await tabs.get(name);
+              const watch = Promise.withResolvers<void>();
+              const list = tabWatches.get(name) ?? [];
+              list.push(watch);
+              tabWatches.set(name, list);
+              const remote = tabs.get(name);
+              if (remote) void remote.then(watch.resolve, watch.reject);
+              else watch.resolve();
+              await watch.promise;
               return options();
             }
             grantTab = () => {
@@ -83,13 +100,13 @@ function origin(t: TestContext) {
           if (name === coreLock) {
             if (typeof options === "function") {
               locks.queued.push(id);
-              grant = () => { locks.holder = id; options(); };
+              grant = () => { locks.holder = id; Promise.resolve(options()).then(() => lifetime.resolve(), lifetime.reject); };
             } else {
               assert.equal(options.steal, true);
               steals.push(id);
               locks.holder = id;
               // The lock changes hands before the browser delivers its callback or any broadcast.
-              grant = () => run({ name });
+              grant = () => { Promise.resolve(run({ name })).then(() => lifetime.resolve(), lifetime.reject); };
             }
             return lifetime.promise;
           }
@@ -113,13 +130,29 @@ function origin(t: TestContext) {
     };
     runInNewContext(worker, scope);
     if (!delayTab) grantTab();
-    const send = (data: unknown, name = "stillfail-core-1") => channels.get(name)!.onmessage?.({ data });
+    const send = (data: unknown, name = "stillfail-core-1") => {
+      assert.equal(scopeClosed, false, `cannot deliver ${name} message after scope.close()`);
+      const channel = channels.get(name)!;
+      assert.equal(channel.closed, false, `cannot deliver ${name} message after channel.close()`);
+      channel.onmessage?.({ data });
+    };
     return {
-      id, sent, page, received, send, grant: () => grant(), ready: start.resolve, disconnected,
+      id, sent, page, received, send, grant: () => grant(), ready: start.resolve, failStart: start.reject, disconnected, closedPostErrors,
+      get connectCalls() { return connectCalls; }, get stopCalls() { return stopCalls; }, get scopeClosed() { return scopeClosed; },
       grantTab, failTab: () => tab.reject(new Error("tab lock denied")), exit: tab.resolve,
-      reply: (message: unknown) => emit(1, message),
-      post: (data: unknown) => scope.onmessage({ data }), retire: () => send({ built: 2 }, "stillfail-core-builds"),
-      lose: () => lifetime.reject({ name: "AbortError" }),
+      rejectWatch: (remoteId: string, error: Error, index = 0) => {
+        const watch = tabWatches.get(`stillfail-tab-${remoteId}`)?.[index];
+        assert.ok(watch, `expected tab watch #${index} for ${remoteId}`);
+        watch.reject(error);
+      },
+      pauseStop: () => { stopGate = Promise.withResolvers<void>(); return stopGate.resolve; },
+      reply: (message: unknown, client = 1) => emit(client, message),
+      post: (data: unknown) => {
+        assert.equal(scopeClosed, false, "cannot deliver page message after scope.close()");
+        scope.onmessage({ data });
+      },
+      retire: () => send({ built: 2 }, "stillfail-core-builds"),
+      lose: (error: unknown = { name: "AbortError" }) => lifetime.reject(error),
     };
   }
   const tick = async (ms = 3000) => { t.mock.timers.tick(ms); await settled(); };
@@ -644,3 +677,209 @@ for (const failure of ["refused", "stalled"]) {
     assert.equal(locks.busy, false);
   });
 }
+
+test("a leader booting the core ignores a late leader broadcast instead of diverting queued messages", async (t) => {
+  const { open } = origin(t);
+  const a = open("a");
+  a.post({ id: 1, call: "before-grant" });
+  a.grant();
+  await settled();
+  assert.deepEqual(a.page, [{ coreHolder: "a" }]);
+
+  // A delayed broadcast from the previous leader arrives while startPionWeb is still pending.
+  a.send({ leader: "old-leader" });
+  a.post({ id: 2, call: "during-boot" });
+  await settled();
+  assert.deepEqual(a.page, [{ coreHolder: "a" }]);
+  assert.deepEqual(a.sent.filter((m) => typeof m === "object" && m !== null && "up" in m), []);
+
+  a.ready();
+  await settled();
+  assert.deepEqual(a.page, [{ coreHolder: "a" }, { coreReady: true }]);
+  assert.deepEqual(a.received, [{ id: 1, call: "before-grant" }, { id: 2, call: "during-boot" }]);
+});
+
+test("a former follower taking over stops relaying to and from the dead leader while starting", async (t) => {
+  const { open } = origin(t);
+  const b = open("b");
+  b.send({ leader: "old-leader" });
+  assert.deepEqual(b.page, [{ coreReady: true }]);
+
+  b.grant();
+  await settled();
+  const sentBeforeBootTraffic = b.sent.length;
+  b.post({ id: 9, call: "during-takeover-boot" });
+  b.send({ from: "old-leader", to: "b", down: { stale: true } });
+  await settled();
+  assert.deepEqual(b.sent.slice(sentBeforeBootTraffic), []);
+  assert.deepEqual(b.page, [{ coreReady: true }, { coreHolder: "b" }]);
+
+  b.ready();
+  await settled();
+  assert.deepEqual(b.page, [{ coreReady: true }, { coreHolder: "b" }, { rejoin: true }]);
+  assert.equal(b.connectCalls, 1);
+  assert.deepEqual(b.received, []);
+});
+
+for (const order of ["lose-then-ready", "ready-then-lose", "ready-then-retire"] as const) {
+  test(`same-tick shutdown during boot stops the core without publishing leader (${order})`, async (t) => {
+    const { open } = origin(t);
+    const a = open("a");
+    a.grant();
+    await settled();
+    assert.equal(a.scopeClosed, false);
+
+    // Interleave start completion and shutdown in the same tick before close() stops future tasks.
+    if (order === "lose-then-ready") {
+      a.lose();
+      a.ready();
+    } else if (order === "ready-then-lose") {
+      a.ready();
+      a.lose();
+    } else {
+      a.ready();
+      a.retire();
+    }
+    await settled();
+
+    assert.equal(a.scopeClosed, true);
+    assert.equal(a.stopCalls, 1);
+    assert.deepEqual(a.closedPostErrors, []);
+    assert.equal(a.sent.some((m) => typeof m === "object" && m !== null && "leader" in m), false);
+    assert.deepEqual(a.page, [
+      { coreHolder: "a" },
+      order === "ready-then-retire" ? { retired: true } : { fatal: "core lock taken by another tab" },
+    ]);
+  });
+}
+
+test("a failed core start reports fatal once without a duplicate fault from lost", async (t) => {
+  const { open } = origin(t);
+  const a = open("a");
+  a.grant();
+  await settled();
+
+  a.failStart(new Error("wasm failed"));
+  await settled();
+
+  assert.deepEqual(a.page, [
+    { coreHolder: "a" },
+    { fatal: "core failed to start: Error: wasm failed" },
+  ]);
+  assert.equal(a.scopeClosed, true);
+});
+
+test("a retired worker ignores a same-tick core lock error instead of posting fault", async (t) => {
+  const { open } = origin(t);
+  const a = open("a");
+  a.grant();
+  await settled();
+
+  a.retire();
+  a.lose(new Error("lock backend closed"));
+  await settled();
+
+  assert.deepEqual(a.page, [{ coreHolder: "a" }, { retired: true }]);
+  assert.equal(a.scopeClosed, true);
+});
+
+test("an active remote tab lock watch rejection reports fault on join and message paths", async (t) => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+
+  const { open } = origin(t);
+  const a = open("a");
+  open("remote-join");
+  open("remote-msg");
+  a.grant();
+  a.ready();
+  await settled();
+
+  a.send({ from: "remote-join", to: "a", up: { join: true } });
+  a.send({ from: "remote-msg", to: "a", up: { ping: 1 } });
+  await settled();
+
+  a.rejectWatch("remote-join", new Error("join watch failed"));
+  a.rejectWatch("remote-msg", new Error("msg watch failed"));
+  await settled();
+
+  assert.deepEqual(unhandled, []);
+  const faults = a.page
+    .filter((m): m is { fault: { message: string } } => typeof m === "object" && m !== null && "fault" in m)
+    .map((m) => m.fault.message);
+  assert.deepEqual(faults, ["join watch failed", "msg watch failed"]);
+});
+
+test("replaced, disconnected, and closing remote tab lock watch rejections are ignored", async (t) => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+
+  const { open } = origin(t);
+  const a = open("a");
+  open("replaced");
+  open("departed");
+  open("closing");
+  a.grant();
+  a.ready();
+  await settled();
+
+  a.send({ from: "replaced", to: "a", up: { join: true } });
+  a.send({ from: "departed", to: "a", up: { join: true } });
+  a.send({ from: "closing", to: "a", up: { join: true } });
+  await settled();
+
+  // Replace the first client and disconnect the second before their watches reject.
+  a.send({ from: "replaced", to: "a", up: { join: true } });
+  a.send({ from: "departed", to: "a", up: { bye: true } });
+  await settled();
+
+  a.rejectWatch("replaced", new Error("stale replaced watch"), 0);
+  a.rejectWatch("departed", new Error("stale bye watch"), 0);
+  await settled();
+
+  // Hold coreStop open so scope.close() has not run yet while the closing worker sees a watch error.
+  const finishStop = a.pauseStop();
+  a.retire();
+  assert.equal(a.scopeClosed, false);
+  a.rejectWatch("closing", new Error("closing worker watch"), 0);
+  await settled();
+
+  finishStop();
+  await settled();
+
+  assert.equal(a.scopeClosed, true);
+  assert.deepEqual(unhandled, []);
+  assert.equal(a.page.some((m) => typeof m === "object" && m !== null && "fault" in m), false);
+});
+
+test("in-flight shutdown ignores core emissions and remote tab exits before scope closes", async (t) => {
+  const { open } = origin(t);
+  const a = open("a");
+  const b = open("b");
+  a.grant();
+  a.ready();
+  await settled();
+
+  a.send({ from: "b", to: "a", up: { join: true } });
+  await settled();
+
+  const finishStop = a.pauseStop();
+  a.retire();
+  assert.equal(a.scopeClosed, false);
+
+  a.reply({ lateDown: true });
+  b.exit();
+  await settled();
+
+  assert.equal(a.scopeClosed, false);
+  assert.deepEqual(a.closedPostErrors, []);
+  assert.deepEqual(a.disconnected, []);
+
+  finishStop();
+  await settled();
+  assert.equal(a.scopeClosed, true);
+});
