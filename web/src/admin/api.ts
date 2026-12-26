@@ -6,7 +6,7 @@ import { lang as current, t } from "../../ui/src/words.ts";
 import { NAME } from "../channel.ts";
 import { accessToken, AuthError, sessionOfSub } from "./auth.ts";
 import { getAdminEnterprise } from "./enterprise.ts";
-import { afterWrite } from "./store.ts";
+import { afterWrite, onPendingRemoval } from "./store.ts";
 import type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
 
 export type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView };
@@ -143,7 +143,7 @@ export async function call<T = unknown>(sub: string, method: string, path: strin
 
 /** A write as `sub`: answered once the lists it changed are read again. One whose answer did not come whole may have
  * been done: never made again, the lists read again all the same (so the page shows what the cloud has), and said. */
-export async function write<T>(sub: string, method: string, path: string, body?: unknown, whole: (answer: Record<string, unknown>) => boolean = () => true): Promise<T> {
+export async function write<T>(sub: string, method: string, path: string, body?: unknown, whole: (answer: Record<string, unknown>) => boolean = () => true, confirmed?: () => void): Promise<T> {
   // (made as one sign-in: answered, and its lists read again, only while that sign-in is the account's; else signed out)
   const session = sessionOfSub(sub);
   const same = () => {
@@ -160,6 +160,7 @@ export async function write<T>(sub: string, method: string, path: string, body?:
     throw e;
   }
   same();
+  confirmed?.();
   await afterWrite(sub, method, path);
   same();
   return answer;
@@ -212,7 +213,8 @@ export const admin = {
   setPending: (sub: string, email: string, rights: { beta?: boolean; may_create?: boolean }) =>
     post<{ email: string; sub: string | null }>(sub, "/v1/admin/pending", pick({ email, beta: rights.beta, may_create: rights.may_create }), (a) => text(a.email) && (a.sub === null || text(a.sub))),
   /** Takes back what an email nobody signed in with yet was given. */
-  removePending: (sub: string, email: string) => post<{ ok: true }>(sub, "/v1/admin/pending/remove", { email }),
+  removePending: (sub: string, email: string) =>
+    write<{ ok: true }>(sub, "POST", "/v1/admin/pending/remove", { email }, (a) => a.ok === true, onPendingRemoval(sub, email)),
   deleteWorkspace: (sub: string, workspace: string) => post<{ ok: true }>(sub, `/v1/admin/workspaces/${at(workspace)}/delete`),
   /**
    * A workspace for a company: its owners by email (members when they first sign in), and limits of its own. With

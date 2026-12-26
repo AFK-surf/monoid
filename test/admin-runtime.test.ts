@@ -540,6 +540,76 @@ test("a cloud that serves the console a page at a time: the first page's counts,
   for (const stop of [stopOverview, stopList, stopOne, stopGone]) stop();
 });
 
+test("removing a pending email drops its old detail but keeps a later addition", async () => {
+  const { idb } = browser();
+  const { store, api } = await signedIn(idb, [account()]);
+  const email = "a+pending@example.test";
+  const topic = { topic: "adminItem", account: "op", list: "users", id: "email:" + email };
+  const key = store.listsOf(topic)[0]!;
+  const detail = () => store.viewOf<{ beta: boolean }>(topic).value?.beta;
+  const item = (beta: boolean, address = email) => json({ pending: { email: address, added_at: 1_750_000_000, beta, may_create: !beta } });
+  const unavailable = () => json({ error: "unavailable" }, 503);
+  const otherTopic = { ...topic, id: "email:b@example.test" };
+  const otherKey = store.listsOf(otherTopic)[0]!;
+  answer = (c) => to("/v1/admin/" + key)(c) ? item(false) : item(true, "b@example.test");
+  const stop = store.show("op", key);
+  const stopOther = store.show("op", otherKey);
+  await store.settledForTests();
+
+  // The read in flight can finish on either side of the removal reply.
+  const held = holding();
+  for (const oldFirst of [false, true]) {
+    if (oldFirst) {
+      answer = () => item(false);
+      await store.read("op", key);
+    }
+    assert.equal(detail(), false);
+    answer = held.answer;
+    const reading = store.read("op", key);
+    let pending = await held.take(to("/v1/admin/" + key));
+    const removing = api.admin.removePending("op", email);
+    const confirm = await held.take(to("/v1/admin/pending/remove"));
+    if (oldFirst) {
+      pending(item(false));
+      await reading;
+      // The next read has started, but the value still belongs to the old one.
+      void store.read("op", key);
+      pending = await held.take(to("/v1/admin/" + key));
+    }
+    confirm(json({ ok: true }));
+    const other = await held.take(to("/v1/admin/" + otherKey));
+    pending(oldFirst ? unavailable() : item(false));
+    const refresh = await held.take(to("/v1/admin/" + key));
+    const afterOld = detail();
+    refresh(unavailable());
+    other(unavailable());
+    await removing;
+    assert.equal(afterOld, undefined);
+    assert.equal(detail(), undefined);
+    assert.equal(store.viewOf<{ beta: boolean }>(otherTopic).value?.beta, true);
+  }
+  stopOther();
+
+  // Two user updates arrive before the removal reply. The second shows the email added back.
+  answer = () => item(false);
+  await store.read("op", key);
+  assert.equal(detail(), false);
+  answer = held.answer;
+  const delayed = api.admin.removePending("op", email);
+  const confirm = await held.take(to("/v1/admin/pending/remove"));
+  answer = () => json({ error: "user_not_found" }, 404);
+  await store.told("op", "users");
+  assert.equal(detail(), undefined);
+  answer = () => item(true);
+  await store.told("op", "users");
+  assert.equal(detail(), true);
+  answer = unavailable;
+  confirm(json({ ok: true }));
+  await delayed;
+  stop();
+  assert.equal(detail(), true);
+});
+
 test("the pages' reads as their lists change: told while reading on, a change is read from the first; an item gone is said gone; one change one read; a cloud that serves pages never taken for one from before; what the clock turns read again", async () => {
   const { idb } = browser();
   const { store } = await signedIn(idb, [account()]);
