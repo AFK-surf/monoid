@@ -1,4 +1,5 @@
 import "host_runtime"
+import "net"
 
 // A door whose grace runs has an answer of its own for the requests that `when_closing` takes, their body read whole;
 // the rest are refused as they were, and a request it already had is still answered.
@@ -68,4 +69,93 @@ test "when_closing: a draining door answers what it is told to, refuses the rest
   tcp_close(w, listener)
   inbox.stop()
   inbox.release(w)
+}
+
+// A complete POST request already buffered on a connected socket when drain starts is read by
+// drain's initial peek: `when_closing` must consume its leftover body bytes instead of dropping them.
+test "when_closing: a draining door consumes leftover body bytes of a complete request peeked on drain" (w : World) {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "listen")
+  let port = tcp_local_port(w, listener)
+  debug_assert(port > 0, "port")
+  let accept_pair = fn() -> (Int, Int) {
+    let cli = tcp_connect(w, "127.0.0.1", port)
+    debug_assert(cli >= 0, "connect")
+    let srv = tcp_accept(w, listener)
+    debug_assert(srv >= 0 && tcp_set_nonblock(w, srv, true), "accept")
+    (cli, srv)
+  }
+  let wait_readable = fn(fd : Int) -> Unit {
+    let poll = match net::poller_new(w) { Ok(p) => p; Err(e) => panic(e) }
+    debug_assert(net::poller_add(w, poll, fd, net::EV_READ), "poller_add")
+    debug_assert(net::poller_wait(w, poll, 5000) > 0, "readable")
+    net::poller_close(w, poll)
+  }
+  let read_all = fn(cli : Int) -> String {
+    let out = StringBuilder()
+    while true { let part = tcp_read(w, cli, 4096); if part == "" { break }; out.write_string(part) }
+    tcp_close(w, cli)
+    out.to_string()
+  }
+  let host = "127.0.0.1:" + port.to_string()
+  let (had_cli, had_srv) = accept_pair()
+  let (body_cli, body_srv) = accept_pair()
+  let (empty_cli, empty_srv) = accept_pair()
+  let (chunked_cli, chunked_srv) = accept_pair()
+  let (other_cli, other_srv) = accept_pair()
+
+  debug_assert(tcp_write(w, body_cli, "POST /mcp HTTP/1.1\r\nHost: " + host + "\r\nContent-Length: 6\r\n\r\nabcdef") > 0, "write body")
+  debug_assert(tcp_write(w, empty_cli, "POST /mcp HTTP/1.1\r\nHost: " + host + "\r\nContent-Length: 0\r\n\r\n") > 0, "write empty")
+  debug_assert(tcp_write(w, chunked_cli, "POST /mcp HTTP/1.1\r\nHost: " + host + "\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nabcdef\r\n0\r\n\r\n") > 0, "write chunked")
+  debug_assert(tcp_write(w, other_cli, "POST /other HTTP/1.1\r\nHost: " + host + "\r\nContent-Length: 6\r\n\r\nabcdef") > 0, "write other")
+  wait_readable(body_srv)
+  wait_readable(empty_srv)
+  wait_readable(chunked_srv)
+  wait_readable(other_srv)
+
+  let token = host_runtime::CancelToken::new()
+  let opened : Result[host_runtime::Reactor[Source], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened { Ok(r) => r; Err(e) => panic(e) }
+  let answers_res : Result[host_runtime::Mailbox[Answered], String] = host_runtime::Mailbox::new(16)
+  let answers = match answers_res { Ok(b) => b; Err(e) => panic(e) }
+  let routes = Routes::new()
+  routes.when_closing(fn(req : Request) -> Option[Handler] {
+    if req.path != "/mcp" { return None }
+    Some(Handler::LaterText(fn(body : String, done : Pending) -> Unit {
+      let _ = done.send(Reply::{ status: 200, body: "closing:" + body })
+    }))
+  })
+  let srv = Server::{
+    reactor: reactor, answers: answers, serial: 1L, clients: Map::new(), routes: routes,
+    history: History::new(), port: port, shown: -1, token: token, active_hijacks: AtomicInt::new(0),
+    status_dirty: false, status_due_us: 0L, last_status_sent: "", closing: false, close_on_eof: true,
+    now: fn() -> Int64 { clock_monotonic_us() }, write_idle_us: client_idle_us, status_at_us: None,
+  }
+  for fd in [had_srv, body_srv, empty_srv, chunked_srv, other_srv] {
+    debug_assert(srv.watch_client(w, fd, client_idle_us), "watch")
+  }
+  srv.clients[had_srv].held = 1L
+  let no_headers : Array[(String, String)] = []
+  debug_assert(answers.send(Answered::{ client: had_srv, serial: 1L, reply: Reply::{ status: 200, body: "had" }, headers: no_headers.to_imm() }), "answer had")
+
+  let far = clock_monotonic_us() + 3_600_000_000L
+  scope(w, fn(workers : Scope) -> Unit {
+    srv.drain(w, workers, fn() -> String { "" }, far, far, fn(_left : ImmArray[DrainLeft]) -> Unit { () })
+  })
+
+  let got_body = read_all(body_cli)
+  debug_assert(got_body.starts_with("HTTP/1.1 200") && got_body.contains("closing:abcdef"), "peeked body: " + got_body)
+  let got_empty = read_all(empty_cli)
+  debug_assert(got_empty.starts_with("HTTP/1.1 200") && got_empty.ends_with("\r\n\r\nclosing:"), "peeked empty: " + got_empty)
+  let got_chunked = read_all(chunked_cli)
+  debug_assert(got_chunked.starts_with("HTTP/1.1 200") && got_chunked.contains("closing:abcdef"), "peeked chunked: " + got_chunked)
+  let got_other = read_all(other_cli)
+  debug_assert(got_other.starts_with("HTTP/1.1 503") && got_other.contains(CLOSING_SAID), "peeked other: " + got_other)
+  let got_had = read_all(had_cli)
+  debug_assert(got_had.starts_with("HTTP/1.1 200") && got_had.contains("had"), "held: " + got_had)
+
+  srv.reactor.close(w)
+  answers.stop()
+  answers.release(w)
+  tcp_close(w, listener)
 }

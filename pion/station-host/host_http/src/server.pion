@@ -473,7 +473,12 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
             c.buf = StringBuilder()
             let leftover = raw.slice(used, raw.length()).to_bytes()
             if !self.answer(w, workers, fd, c, req, leftover, status) {
-              self.update(w, fd, c)
+              self.serial = self.serial + 1L
+              if !consume(c, leftover, self.answers, self.serial) {
+                self.drop_client(w, fd)
+              } else {
+                self.update(w, fd, c)
+              }
             }
           }
           Ok(Partial) => ()
