@@ -250,7 +250,7 @@ fn Plane::meter_path(self : Plane, q : Exchange) -> Unit {
 }
 
 // The selected path's kind of a `conn.paths` answer kept.
-fn AskMeter::path_said(self : AskMeter, json : String) -> Unit {
+pub fn AskMeter::path_said(self : AskMeter, json : String) -> Unit {
   let tier = station_mesh::path_tier(decoded(json))
   if tier != "unknown" { self.note_tier(tier) }
 }
@@ -269,28 +269,4 @@ fn Plane::meter_path_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
     }
     None => false
   }
-}
-
-// The selected path's kind in a `conn.paths` answer (Node peer.ts `pathKind`): "relay" where it names a relay,
-// "direct" where an address, "" where neither or none is selected. Shell (`{"value":[...]}`), front (`{"paths":[...]}`)
-// or a bare array.
-pub fn selected_path_kind(raw : base_codec::Json) -> String {
-  let paths = match raw {
-    Arr(xs) => xs
-    Obj(_) => match base_codec::json_get(raw, "paths") {
-      Some(Arr(xs)) => xs
-      _ => match base_codec::json_get(raw, "value") {
-        Some(Arr(xs)) => xs
-        _ => return ""
-      }
-    }
-    _ => return ""
-  }
-  for p in paths {
-    if !station_common::json_bool_field(p, "selected").unwrap_or(false) { continue }
-    match base_codec::json_get(p, "relay") { Some(Str(r)) if r != "" => return "relay"; _ => () }
-    match base_codec::json_get(p, "ip") { Some(Str(a)) if a != "" => return "direct"; _ => () }
-    return ""
-  }
-  ""
 }

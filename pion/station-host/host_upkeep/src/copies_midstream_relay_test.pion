@@ -250,5 +250,232 @@ test "mid-stream migration under budget charges only post-migration bytes, hando
     Ok(_) => panic("handover must not succeed over relay")
   }
 
+  // 4. Mid-stream LAN -> public direct keeps path="direct" and preserves not_lan backoff (never cleared by lan_went).
+  let peer_d = rep("5", 64)
+  let cd = rg_copies(data, ws, [RW3_ORIGIN, peer_d])
+  cd.paths.set(peer_d, "lan")
+  let rd = cd.ask_counted_with(
+    "sync", ws, peer_d, put, fn() -> Int64 { RG_T0 + 7000L }, fn(_) { () },
+    fn(m : host_mesh::AskMeter) -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
+      m.path_said("{\"value\":[{\"selected\":true,\"ip\":\"198.51.100.2:7000\"}]}")
+      let _ = m.sent.fetch_add(1048576)
+      Ok(ok_ans)
+    },
+    fn(_) { () },
+  )
+  debug_assert(rd is Ok(_), "LAN -> direct finishes ok")
+  debug_assert(cd.paths.get(peer_d) == Some("direct"), "LAN -> direct records path=direct")
+  debug_assert(cd.not_lan.contains(peer_d), "LAN -> direct preserves not_lan for future LAN re-probe")
+
   let _ = remove_tree_under_root(parent, data)
+}
+
+// Simulates Plane's chunked write + mid-stream relay_limit cut-off so reverting either the `any` exemption or
+// the `lan`/`direct` cap fails the tests below.
+fn cmr_stream_with_limit(
+  m : host_mesh::AskMeter,
+  total_len : Int,
+  lan_prefix : Int,
+) -> Result[Unit, Failed] {
+  let mut sent = 0
+  if lan_prefix > 0 {
+    let pre = if lan_prefix < total_len { lan_prefix } else { total_len }
+    m.path.store(1)
+    let _ = m.sent.fetch_add(pre)
+    sent += pre
+  }
+  m.path.store(2)
+  let piece = if m.relay_limit() >= 0L { 262144 } else { 1048576 }
+  while sent < total_len {
+    let rem = total_len - sent
+    let n = if rem < piece { rem } else { piece }
+    let _ = m.sent.fetch_add(n)
+    let _ = m.relay_sent.fetch_add(n)
+    sent += n
+    if sent < total_len && m.relay_limit() >= 0L && m.relay_bytes() >= m.relay_limit() {
+      return Err(relay_error(RELAY_QUOTA))
+    }
+  }
+  Ok(())
+}
+
+test "34 MiB batch finishes in one pass under any mode, and LAN to relay migration delivers batch, next file, and head without looping" (w : World) {
+  station_sys::set_world(w)
+  let batch_name = "0000000001-0000000010-01234567.ndjson.zst"
+  let big_len = 34 * 1048576
+  let big_bytes = Bytes::new(big_len)
+  big_bytes[0] = (42).to_byte()
+  big_bytes[big_len - 1] = (99).to_byte()
+
+  // --- Scenario A: >32 MiB batch admitted under `any` finishes in 1 pass, charges actual >32 MiB, then pauses ---
+  let (parent_a, data_a) = rw3_tmp("big-any-once")
+  let gen = "100-01234567"
+  let ws = RW3_HOME
+  let own_log_a = data_a + "/replica/own/" + ws + "/" + gen + "/log"
+  let src_a = data_a + "/src"
+  let kroot_a = kept_root(data_a + "/keeper")
+  debug_assert(station_sys::mkdir_p(own_log_a) && station_sys::mkdir_p(src_a) && station_sys::mkdir_p(kroot_a), "mkdirs A")
+  debug_assert(station_sys::write_file_mode(own_log_a + "/" + batch_name, big_bytes), "write big batch A")
+  let (fh_a, fp_a, fb_a) = cmr_file(src_a, "small.bin", 7, 4096)
+  let files_a : Map[String, Int64] = Map::new()
+  files_a.set(fh_a, fb_a.length().to_int64())
+  let srcs_a : Map[String, String] = Map::new()
+  srcs_a.set(fh_a, fp_a)
+
+  let peer_a = rep("3", 64)
+  let ca = rg_copies(data_a, ws, [RW3_ORIGIN, peer_a])
+  ca.paths.set(peer_a, "relay")
+  ca.heads.set(ws, station_replica::Head::{
+    v: 1, gen: gen, origin: RW3_ORIGIN, workspace: ws, name: "here", data_dir: data_a,
+    to: 10L, made: RG_T0, chats: 1, messages: 1, bytes: (big_len + fb_a.length()).to_int64(),
+    batches: [batch_name], runs: [], files: files_a,
+    light_files: None, transcript_files: None, transcript_manifest: None, partial: false,
+  })
+  let mut now_a = RG_T0
+  let mut batch_puts_a = 0
+  let ask_a = fn(w2 : String, p2 : String, r : base_codec::Json, body : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    ca.ask_counted_with(
+      "sync", w2, p2, r, fn() -> Int64 { now_a }, fn(_) { () },
+      fn(m : host_mesh::AskMeter) -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
+        let method = jstr(r, "method")
+        if method == "replica.held" {
+          let raw = base_codec::json_stringify(held_json(kept_held(kroot_a, w2, RW3_ORIGIN))).to_bytes()
+          let _ = m.sent.fetch_add(64)
+          let _ = m.recv.fetch_add(raw.length())
+          m.path.store(2)
+          let _ = m.relay_sent.fetch_add(64)
+          let _ = m.relay_recv.fetch_add(raw.length())
+          return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(raw.length()))]), Some(raw)))
+        }
+        if method == "replica.put" {
+          let kind = jstr(r, "kind")
+          let name = jstr(r, "name")
+          let bytes = match body { Some(b) => b; None => Bytes::new(0) }
+          if kind == "batch" {
+            batch_puts_a += 1
+            debug_assert(m.relay_limit() == -1L, "any mode has no mid-stream cut-off")
+          }
+          match cmr_stream_with_limit(m, bytes.length(), 0) {
+            Err(f) => return Err((f, false))
+            Ok(_) => ()
+          }
+          let res = if kind == "file" {
+            kept_put_file(kroot_a, w2, RW3_ORIGIN, name, bytes)
+          } else {
+            kept_put(kroot_a, w2, RW3_ORIGIN, jstr(r, "gen"), kind, name, bytes)
+          }
+          match res {
+            Ok(_) => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+            Err(e) => return Err((Failed::{ refused: true, why: e, unreached: false }, false))
+          }
+        }
+        Err((Failed::{ refused: true, why: "unexpected " + method, unreached: false }, false))
+      },
+      fn(_) { () },
+    )
+  }
+  ca.level_on(ws, peer_a, true, false, ask_a, fn(_) { Ok(srcs_a) }, fn() -> Int64 { now_a }, fn(_) { () }, fn(_, _) { "peer" }, fn() { None }, fn(_, _, _, _) { ("error", true) })
+  let ka1 = ca.keeping_of(ws + "\n" + peer_a)
+  debug_assert(batch_puts_a == 1, "34 MiB batch sent once under any")
+  debug_assert(kept_read(kroot_a, ws, RW3_ORIGIN, gen, batch_name) == Ok(Some(big_bytes)), "34 MiB batch stored on keeper in one pass")
+  debug_assert(ka1.reason == "quota" && ka1.error == Some(RELAY_QUOTA), "paused after >32 MiB batch exhausted budget")
+  debug_assert(relay_window(data_a, now_a, RELAY_DAILY_BYTES) == Err(RELAY_QUOTA), "actual >32 MiB charged")
+  // Next window finishes small file and head without resending the 34 MiB batch.
+  now_a = RG_T0 + RELAY_DAY + 2000L
+  ca.fire_due_keeping_on(ask_a, fn(_) { Ok(srcs_a) }, fn() -> Int64 { now_a }, fn(_) { () }, fn(_, _) { "peer" }, fn() { None }, fn(_, _, _, _) { ("error", true) })
+  debug_assert(ca.keeping_of(ws + "\n" + peer_a).error is None, "next window delivers small file and head")
+  debug_assert(batch_puts_a == 1, "34 MiB batch never retransmitted")
+  debug_assert(kept_read(kroot_a, ws, RW3_ORIGIN, "", fh_a) == Ok(Some(fb_a)), "small file stored")
+  debug_assert(kept_read(kroot_a, ws, RW3_ORIGIN, gen, "head.json") is Ok(Some(_)), "head stored")
+  let _ = remove_tree_under_root(parent_a, data_a)
+
+  // --- Scenario B: same 34 MiB batch starts on LAN, migrates mid-stream to relay: cut off once, next window finishes, total 2 puts ---
+  let (parent_b, data_b) = rw3_tmp("big-lan-migrate-finish")
+  let own_log_b = data_b + "/replica/own/" + ws + "/" + gen + "/log"
+  let src_b = data_b + "/src"
+  let kroot_b = kept_root(data_b + "/keeper")
+  debug_assert(station_sys::mkdir_p(own_log_b) && station_sys::mkdir_p(src_b) && station_sys::mkdir_p(kroot_b), "mkdirs B")
+  debug_assert(station_sys::write_file_mode(own_log_b + "/" + batch_name, big_bytes), "write big batch B")
+  let (fh_b, fp_b, fb_b) = cmr_file(src_b, "after.bin", 13, 4096)
+  let files_b : Map[String, Int64] = Map::new()
+  files_b.set(fh_b, fb_b.length().to_int64())
+  let srcs_b : Map[String, String] = Map::new()
+  srcs_b.set(fh_b, fp_b)
+
+  let peer_b = rep("4", 64)
+  let cb = rg_copies(data_b, ws, [RW3_ORIGIN, peer_b])
+  cb.paths.set(peer_b, "lan")
+  cb.heads.set(ws, station_replica::Head::{
+    v: 1, gen: gen, origin: RW3_ORIGIN, workspace: ws, name: "here", data_dir: data_b,
+    to: 10L, made: RG_T0, chats: 1, messages: 1, bytes: (big_len + fb_b.length()).to_int64(),
+    batches: [batch_name], runs: [], files: files_b,
+    light_files: None, transcript_files: None, transcript_manifest: None, partial: false,
+  })
+  let mut now_b = RG_T0
+  let mut batch_puts_b = 0
+  let ask_b = fn(w2 : String, p2 : String, r : base_codec::Json, body : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+    cb.ask_counted_with(
+      "sync", w2, p2, r, fn() -> Int64 { now_b }, fn(_) { () },
+      fn(m : host_mesh::AskMeter) -> Result[host_mesh::PeerAnswer, (Failed, Bool)] {
+        let method = jstr(r, "method")
+        if method == "replica.held" {
+          let raw = base_codec::json_stringify(held_json(kept_held(kroot_b, w2, RW3_ORIGIN))).to_bytes()
+          let _ = m.sent.fetch_add(64)
+          let _ = m.recv.fetch_add(raw.length())
+          if m.path_limit == "any" {
+            m.path.store(2)
+            let _ = m.relay_sent.fetch_add(64)
+            let _ = m.relay_recv.fetch_add(raw.length())
+          } else {
+            m.path.store(1)
+          }
+          return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("size", base_codec::json_int(raw.length()))]), Some(raw)))
+        }
+        if method == "replica.put" {
+          let kind = jstr(r, "kind")
+          let name = jstr(r, "name")
+          let bytes = match body { Some(b) => b; None => Bytes::new(0) }
+          if kind == "batch" { batch_puts_b += 1 }
+          let lan_pre = if m.path_limit == "lan" { 1048576 } else { 0 }
+          match cmr_stream_with_limit(m, bytes.length(), lan_pre) {
+            Err(f) => return Err((f, false))
+            Ok(_) => ()
+          }
+          let res = if kind == "file" {
+            kept_put_file(kroot_b, w2, RW3_ORIGIN, name, bytes)
+          } else {
+            kept_put(kroot_b, w2, RW3_ORIGIN, jstr(r, "gen"), kind, name, bytes)
+          }
+          match res {
+            Ok(_) => return Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None))
+            Err(e) => return Err((Failed::{ refused: true, why: e, unreached: false }, false))
+          }
+        }
+        Err((Failed::{ refused: true, why: "unexpected " + method, unreached: false }, false))
+      },
+      fn(_) { () },
+    )
+  }
+  // Window 1 (LAN -> migrates to relay after 1 MiB): cut off at 32 MiB, path recorded as relay.
+  cb.level_on(ws, peer_b, true, false, ask_b, fn(_) { Ok(srcs_b) }, fn() -> Int64 { now_b }, fn(_) { () }, fn(_, _) { "peer" }, fn() { None }, fn(_, _, _, _) { ("error", true) })
+  debug_assert(batch_puts_b == 1, "first attempt cut off")
+  debug_assert(kept_read(kroot_b, ws, RW3_ORIGIN, gen, batch_name) == Ok(None), "cut-off batch not stored partially")
+  debug_assert(cb.paths.get(peer_b) == Some("relay"), "path switched to relay")
+  debug_assert(cb.keeping_of(ws + "\n" + peer_b).reason == "quota", "paused on quota")
+
+  // Window 2 (+RELAY_DAY, now under `any`): 34 MiB batch finishes in one pass, then pauses for remaining file.
+  now_b = RG_T0 + RELAY_DAY + 2000L
+  cb.fire_due_keeping_on(ask_b, fn(_) { Ok(srcs_b) }, fn() -> Int64 { now_b }, fn(_) { () }, fn(_, _) { "peer" }, fn() { None }, fn(_, _, _, _) { ("error", true) })
+  debug_assert(batch_puts_b == 2, "second attempt finishes 34 MiB batch")
+  debug_assert(kept_read(kroot_b, ws, RW3_ORIGIN, gen, batch_name) == Ok(Some(big_bytes)), "34 MiB batch stored on keeper")
+  debug_assert(cb.keeping_of(ws + "\n" + peer_b).reason == "quota", "paused after >32 MiB batch charged")
+
+  // Window 3 (+2*RELAY_DAY): skips completed 34 MiB batch, delivers follow-up file and head.
+  now_b = RG_T0 + 2L * RELAY_DAY + 4000L
+  cb.fire_due_keeping_on(ask_b, fn(_) { Ok(srcs_b) }, fn() -> Int64 { now_b }, fn(_) { () }, fn(_, _) { "peer" }, fn() { None }, fn(_, _, _, _) { ("error", true) })
+  debug_assert(cb.keeping_of(ws + "\n" + peer_b).error is None, "follow-up file and head delivered cleanly")
+  debug_assert(batch_puts_b == 2, "34 MiB batch sent exactly twice total, no loop")
+  debug_assert(kept_read(kroot_b, ws, RW3_ORIGIN, "", fh_b) == Ok(Some(fb_b)), "follow-up file stored")
+  debug_assert(kept_read(kroot_b, ws, RW3_ORIGIN, gen, "head.json") is Ok(Some(_)), "head stored")
+  let _ = remove_tree_under_root(parent_b, data_b)
 }

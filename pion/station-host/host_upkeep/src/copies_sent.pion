@@ -252,14 +252,15 @@ fn Copies::ask_counted_with(
         if !station_common::str_array_contains(self.targets(ws),peer) { return Err(relay_error(RELAY_NO_LONGER_NEEDED)) }
         // One copies actor serializes admission and settlement. A retry is another stream.
         ask_place_with_retry(self.stop,fn() -> Result[host_mesh::PeerAnswer,(Failed,Bool)] {
-          let (charge, remaining) = match relay_window_remaining(self.data,now_ms(),RELAY_DAILY_BYTES) {
+          let (charge, _) = match relay_window_remaining(self.data,now_ms(),RELAY_DAILY_BYTES) {
             Ok(pair) => pair
             Err(e) => return Err((relay_error(e),false))
           }
           self.sent.set_relay_ledger(charge)
           let before_relay = m.relay_bytes()
           let before_total = relay_bytes(m)
-          m.set_relay_limit(before_relay + remaining)
+          // Admitted relay streams are not cut off mid-stream so a single >32 MiB file/batch can finish.
+          m.set_relay_limit(-1L)
           let got = send_once(m)
           let spent = if m.relay_bytes() > before_relay {
             m.relay_bytes() - before_relay
@@ -329,7 +330,7 @@ fn Copies::ask_counted_with(
     },
     limit=limit,
   ) })
-  if got is Ok(_) && limit == "lan" && purpose == "sync" && !migrated_relay { self.lan_went(peer) }
+  if got is Ok(_) && limit == "lan" && purpose == "sync" && !migrated_relay && self.paths.get(peer) == Some("lan") { self.lan_went(peer) }
   got
 }
 
@@ -376,8 +377,10 @@ let RELAY_QUOTA : String = host_mesh::RELAY_QUOTA_WHY
 fn relay_error(why : String) -> Failed { Failed::{why:why,unreached:false,refused:false} }
 
 // Same rolling [completion time, sent + received bytes] ledger as sent.ts. Admission is
-// before the first write and long streams also recheck the path mid-stream so a QUIC
-// migration onto a relay charges bytes from that point onward and stops at the limit.
+// before the first write: a stream already admitted under `any` (relay) is not cut off
+// mid-stream so a single >32 MiB batch/file can finish and charge its actual bytes before
+// pausing, while a `lan`/`direct` stream that migrates onto a relay mid-stream charges
+// bytes from migration onward and stops once the remaining budget is exhausted.
 fn relay_window_remaining(data : String, now : Int64, limit : Int64) -> Result[(Array[(Int64,Int64)],Int64),String] {
   let file = data+"/replica/relay-budget.json"
   let live : Array[(Int64,Int64)] = []
