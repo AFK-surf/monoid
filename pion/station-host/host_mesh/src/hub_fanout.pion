@@ -192,7 +192,13 @@ fn Plane::hub_finish_put(
   let p = match h.puts.get(id) { Some(p) => p; None => return }
   let _ = h.puts.remove(id)
   if ok {
-    match h.state.get(p.key) { Some(was) if was >= seq => (); _ => h.state.set(p.key, seq) }
+    let advanced = match h.state.get(p.key) {
+      Some(was) if was >= seq => false
+      _ => {
+        h.state.set(p.key, seq)
+        true
+      }
+    }
     self.hub_sched_put_done(p.key)
     match p.confirm {
       DirConfirm(map_key, signed, field) => {
@@ -206,7 +212,7 @@ fn Plane::hub_finish_put(
         }
       }
       MemConfirm(map_key, entry) => {
-        h.memory_state.set(map_key, entry)
+        if advanced { h.memory_state.set(map_key, entry) }
       }
       NoConfirm => ()
     }
@@ -239,16 +245,19 @@ fn Plane::hub_finish_put(
   }
   match current_seq {
     Some(n) if code == "cas_mismatch" => {
-      h.state.set(p.key, n)
-      if p.key.contains("\nmemory\n") {
-        match current_value {
-          Some(Null) => { let _ = h.memory_state.remove(p.key) }
-          Some(cv) => h.memory_state.set(p.key, cv)
-          None => ()
+      let newer = match h.state.get(p.key) { Some(was) if was >= n => false; _ => true }
+      if newer {
+        h.state.set(p.key, n)
+        if p.key.contains("\nmemory\n") {
+          match current_value {
+            Some(Null) => { let _ = h.memory_state.remove(p.key) }
+            Some(cv) => h.memory_state.set(p.key, cv)
+            None => ()
+          }
         }
       }
     }
-    _ => { let _ = h.state.remove(p.key) }
+    _ => ()
   }
   self.hub_sched_put_failed(p.key, code)
   if p.ex_id != 0L {
