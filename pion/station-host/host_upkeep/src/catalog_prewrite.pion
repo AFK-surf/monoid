@@ -107,58 +107,143 @@ fn Catalog::ensure_warm_opened_capacity(self : Catalog, extra : Int, force : Boo
   if self.opened_limit < floor { self.opened_limit = floor }
 }
 
-/// Reserves warm cache slots for `keep`, raising `self.opened_limit` up to `CATALOG_WARM_OPENED_MAX`
-/// and evicting only non-`keep` entries when the cache would otherwise overflow.
-fn Catalog::reserve_warm_opened_for(self : Catalog, keep : Map[String, Bool], force : Bool = false) -> Unit {
-  if !force && !self.snapshot && self.opened_limit < CATALOG_WARM_OPENED_LIMIT { return }
-  let mut missing = 0
-  for locator in keep.keys() {
-    if !self.opened.contains(locator) { missing += 1 }
-  }
-  if missing == 0 { return }
-  self.ensure_warm_opened_capacity(missing, force=force)
-  if self.opened.length() + missing > self.opened_limit {
-    let need_evict = self.opened.length() + missing - self.opened_limit
-    let drop : Array[String] = []
-    for locator in self.opened.keys() {
-      if drop.length() >= need_evict { break }
-      if !keep.contains(locator) { drop.push(locator) }
-    }
-    for locator in drop { let _ = self.opened.remove(locator) }
+fn catalog_tick_lt(a : (Int64, String), b : (Int64, String)) -> Bool {
+  a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
+}
+
+fn catalog_sift_down_ticks(items : Array[(Int64, String)], start : Int, end : Int) -> Unit {
+  let mut root = start
+  while true {
+    let left = root * 2 + 1
+    if left >= end { break }
+    let mut best = left
+    let right = left + 1
+    if right < end && catalog_tick_lt(items[best], items[right]) { best = right }
+    if !catalog_tick_lt(items[root], items[best]) { break }
+    let tmp = items[root]
+    items[root] = items[best]
+    items[best] = tmp
+    root = best
   }
 }
 
-/// Seeds immutable opened bundle directories from `other` into `self.opened`, rebuilding
-/// each pack's range reader over `self.sink` so `mark_pack` hits zero S3 GETs under lock.
-/// When `prioritize` is true, evicts only entries absent from `other.opened` if `self` is full.
+fn catalog_sort_opened_ticks(items : Array[(Int64, String)]) -> Unit {
+  let n = items.length()
+  if n <= 1 { return }
+  let mut i = n / 2 - 1
+  while i >= 0 {
+    catalog_sift_down_ticks(items, i, n)
+    i -= 1
+  }
+  let mut end = n - 1
+  while end > 0 {
+    let tmp = items[0]
+    items[0] = items[end]
+    items[end] = tmp
+    catalog_sift_down_ticks(items, 0, end)
+    end -= 1
+  }
+}
+
+/// Evicts the least-recently-used entries from `self.opened` until `need_slots` entries fit
+/// within `self.opened_limit`, skipping any locator present in `protect`.
+fn Catalog::evict_warm_opened_lru(
+  self : Catalog,
+  need_slots : Int,
+  protect : Option[Map[String, Bool]] = None,
+) -> Unit {
+  let excess = self.opened.length() + need_slots - self.opened_limit
+  if excess <= 0 { return }
+  let is_protected = fn(loc : String) -> Bool {
+    match protect {
+      Some(p) => p.contains(loc)
+      None => false
+    }
+  }
+  if excess == 1 {
+    let mut oldest_loc = ""
+    let mut oldest_tick = 0L
+    let mut found = false
+    for loc in self.opened.keys() {
+      if is_protected(loc) { continue }
+      let tick = self.opened_used.get(loc).unwrap_or(0L)
+      if !found || tick < oldest_tick || (tick == oldest_tick && loc < oldest_loc) {
+        found = true
+        oldest_loc = loc
+        oldest_tick = tick
+      }
+    }
+    if found {
+      let _ = self.opened.remove(oldest_loc)
+      let _ = self.opened_used.remove(oldest_loc)
+    }
+    return
+  }
+  let ranked : Array[(Int64, String)] = []
+  for loc in self.opened.keys() {
+    if is_protected(loc) { continue }
+    ranked.push((self.opened_used.get(loc).unwrap_or(0L), loc))
+  }
+  catalog_sort_opened_ticks(ranked)
+  let drop_n = if excess < ranked.length() { excess } else { ranked.length() }
+  for i in 0..<drop_n {
+    let loc = ranked[i].1
+    let _ = self.opened.remove(loc)
+    let _ = self.opened_used.remove(loc)
+  }
+}
+
+/// Seeds immutable opened bundle directories from `other` into `self.opened` in LRU order,
+/// rebuilding each pack's range reader over `self.sink` so `mark_pack` hits zero S3 GETs under lock.
+/// When `prioritize` is true, evicts only oldest entries absent from `other.opened` if `self` is full
+/// and refreshes ticks for shared entries present in both caches.
 fn Catalog::seed_packs(self : Catalog, other : Catalog, prioritize : Bool = false) -> Unit {
   if other.opened.length() == 0 { return }
   let blocked : Map[String, Bool] = Map::new()
   for p in self.previous { blocked.set(p, true) }
   for p in self.retired.keys() { blocked.set(p, true) }
-  let incoming : Array[String] = []
+  let incoming : Array[(Int64, String)] = []
   for locator in other.opened.keys() {
     if self.opened.contains(locator) { continue }
     let pack = other.opened[locator]
     if blocked.contains(pack.path) { continue }
-    incoming.push(locator)
+    incoming.push((other.opened_used.get(locator).unwrap_or(0L), locator))
   }
+  catalog_sort_opened_ticks(incoming)
   self.ensure_warm_opened_capacity(incoming.length(), force=true)
   if prioritize && self.opened.length() + incoming.length() > self.opened_limit {
-    let need_evict = self.opened.length() + incoming.length() - self.opened_limit
-    let drop : Array[String] = []
-    for locator in self.opened.keys() {
-      if drop.length() >= need_evict { break }
-      if !other.opened.contains(locator) { drop.push(locator) }
-    }
-    for locator in drop { let _ = self.opened.remove(locator) }
+    let keep_other : Map[String, Bool] = Map::new()
+    for locator in other.opened.keys() { keep_other.set(locator, true) }
+    self.evict_warm_opened_lru(incoming.length(), protect=Some(keep_other))
   }
-  for locator in incoming {
-    if self.opened.length() >= self.opened_limit { break }
-    let pack = other.opened[locator]
-    let size = pack.dir.descriptor.size.to_int64()
-    let range = catalog_pack_range(self.sink, pack.path, size)
-    self.opened.set(locator, CatalogPack::{ path: pack.path, dir: pack.dir, range: range })
+  let room = self.opened_limit - self.opened.length()
+  if room > 0 {
+    let start = if incoming.length() > room { incoming.length() - room } else { 0 }
+    for i in start..<incoming.length() {
+      if self.opened.length() >= self.opened_limit { break }
+      let locator = incoming[i].1
+      let pack = other.opened[locator]
+      let size = pack.dir.descriptor.size.to_int64()
+      let range = catalog_pack_range(self.sink, pack.path, size)
+      self.opened.set(locator, CatalogPack::{ path: pack.path, dir: pack.dir, range: range })
+      self.opened_tick += 1L
+      self.opened_used.set(locator, self.opened_tick)
+    }
+  }
+  if prioritize {
+    let shared_hot : Array[(Int64, String)] = []
+    for locator in other.opened.keys() {
+      if self.opened.contains(locator) && !blocked.contains(self.opened[locator].path) {
+        shared_hot.push((other.opened_used.get(locator).unwrap_or(0L), locator))
+      }
+    }
+    if shared_hot.length() > 0 {
+      catalog_sort_opened_ticks(shared_hot)
+      for pair in shared_hot {
+        self.opened_tick += 1L
+        self.opened_used.set(pair.1, self.opened_tick)
+      }
+    }
   }
 }
 
@@ -226,6 +311,8 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     attachment_budget: self.attachment_budget,
     pending: Map::new(),
     opened: Map::new(),
+    opened_used: Map::new(),
+    opened_tick: 0L,
     frame: "",
     plain: Bytes::new(0),
     last_stats: CatalogCommitStats::new(),
