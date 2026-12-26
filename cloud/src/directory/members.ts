@@ -206,11 +206,15 @@ export class DirectoryMembers {
   }
 
   /** What an invitation leads to, for the page that asks to accept it. */
-  async previewInvitation(token: string): Promise<{ workspace: string; name: string; role: Role; inviter: string; email: string | null }> {
-    const row = this.#db.one(`SELECT i.workspace, w.name, i.role, i.email, COALESCE(NULLIF(u.name, ''), u.email, '') AS inviter FROM invitations i
+  async previewInvitation(token: string, viewerEmail?: string): Promise<{ workspace: string; name: string; role: Role; inviter: string; email: string | null }> {
+    const row = this.#db.one(`SELECT i.workspace, w.name, i.role, i.email, COALESCE(u.name, '') AS inviter_name, COALESCE(u.email, '') AS inviter_email FROM invitations i
       JOIN workspaces w ON w.id = i.workspace LEFT JOIN users u ON u.sub = i.created_by WHERE i.token_hash = ? AND i.expires_at > ?`, await digest(token), nowSeconds());
     if (!row) fail(404, "invitation_not_found");
-    return { workspace: row!.workspace as string, name: row!.name as string, role: row!.role as Role, inviter: row!.inviter as string, email: (row!.email as string | null) ?? null };
+    const email = (row!.email as string | null) ?? null;
+    const inviterName = row!.inviter_name as string;
+    const isRecipient = email !== null && typeof viewerEmail === "string" && email === viewerEmail.toLowerCase();
+    const inviter = inviterName || (isRecipient ? (row!.inviter_email as string) : "");
+    return { workspace: row!.workspace as string, name: row!.name as string, role: row!.role as Role, inviter, email };
   }
 
   async acceptInvitation(sub: string, email: string, token: string): Promise<WorkspaceView> {
@@ -310,7 +314,10 @@ export class DirectoryMembers {
     // device signing it after the cloud's role was given), it answers as done.
     const signed = this.#host.lockMembers(workspace);
     if (signed !== null && signed.get(target) !== role) fail(409, "lock_role_required");
-    if (current!.role === role) return this.#host.view(sub, workspace);
+    if (current!.role === role) {
+      await this.#host.deliveredFor(this.#db.stationsIn(workspace).map((station) => `station ${station}`));
+      return this.#host.view(sub, workspace);
+    }
     const at = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, target);

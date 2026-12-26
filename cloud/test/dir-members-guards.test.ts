@@ -53,22 +53,53 @@ async function emailLogin(h: Harness, ip: string, email: string): Promise<Tokens
   return (await tokenRes.json()) as Tokens;
 }
 
-test("POST /v1/invitations/preview falls back to inviter email when email-OTP user has empty display name", async (t) => {
+test("POST /v1/invitations/preview falls back to inviter email only for matching recipient accounts", async (t) => {
   const h = await harness({ mail: true });
   t.after(() => h.close());
 
   const inviterTokens = await emailLogin(h, "198.51.100.10", "nameless@example.test");
   const inviter = h.as(inviterTokens);
+  const alice = h.as(await h.login("alice"));
   const bob = h.as(await h.login("bob"));
+  const carol = h.as(await h.login("carol"));
 
   const ws = await json(inviter("POST", "/v1/workspaces", { name: "Team" }));
-  const inv = await json(inviter("POST", `/v1/workspaces/${ws.id}/invitations`, { role: "member", email: "bob@example.test" }));
+  const targeted = await json(inviter("POST", `/v1/workspaces/${ws.id}/invitations`, { role: "member", email: "bob@example.test" }));
+  const openWs = await json(inviter("POST", "/v1/workspaces", { name: "Open Team" }));
+  const open = await json(inviter("POST", `/v1/workspaces/${openWs.id}/invitations`, { role: "member" }));
 
+  // Matching recipient sees the nameless inviter's email on both /v1/me and /v1/invitations/preview.
   const me = await json(bob("GET", "/v1/me"));
   assert.equal(me.invitations[0]?.inviter, "nameless@example.test");
+  const recipientPreview = await json(bob("POST", "/v1/invitations/preview", { token: targeted.token }));
+  assert.equal(recipientPreview.inviter, "nameless@example.test");
 
-  const preview = await json(bob("POST", "/v1/invitations/preview", { token: inv.token }));
-  assert.equal(preview.inviter, "nameless@example.test");
+  // Non-recipient signed-in account must NOT receive the nameless inviter's raw email.
+  const otherPreview = await json(carol("POST", "/v1/invitations/preview", { token: targeted.token }));
+  assert.equal(otherPreview.inviter, "");
+
+  // Open-link invitations must NOT expose a nameless inviter's raw email to any caller.
+  const openBob = await json(bob("POST", "/v1/invitations/preview", { token: open.token }));
+  assert.equal(openBob.inviter, "");
+  const openCarol = await json(carol("POST", "/v1/invitations/preview", { token: open.token }));
+  assert.equal(openCarol.inviter, "");
+
+  // Unauthenticated HTTP preview is rejected and direct DO preview without viewerEmail omits the raw email.
+  const anon = await h.fetch("/v1/invitations/preview", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: targeted.token }),
+  });
+  assert.equal(anon.status, 401);
+  const dir = await h.object("DIRECTORY", "primary");
+  const direct = (await dir.previewInvitation(targeted.token)) as { inviter: string };
+  assert.equal(direct.inviter, "");
+
+  // Named inviters still display their display name on open links.
+  const namedWs = await json(alice("POST", "/v1/workspaces", { name: "Named Team" }));
+  const namedOpen = await json(alice("POST", `/v1/workspaces/${namedWs.id}/invitations`, { role: "member" }));
+  const namedPreview = await json(carol("POST", "/v1/invitations/preview", { token: namedOpen.token }));
+  assert.equal(namedPreview.inviter, "Name of alice");
 });
 
 test("PATCH /v1/workspaces/:id/members/:target with the member's current role skips credential revocation and broadcasts", async (t) => {
@@ -154,10 +185,38 @@ test("PATCH /v1/workspaces/:id/members/:target with the member's current role sk
   const revAtAfter = ((await dir.sqlRows("SELECT at FROM revocations WHERE workspace = ? AND kind = 'sub' AND id = ?", ws.id, bobTokens.subject))[0] as { at: number }).at;
   assert.equal(revAtAfter, revAtBefore, "same-role PATCH must not bump revocation timestamp");
 
-  // Subsequent real role change admin -> member still revokes credentials.
-  await json(alice("PATCH", `/v1/workspaces/${ws.id}/members/${bobTokens.subject}`, { role: "member" }));
+  // Subsequent real role change admin -> member while an earlier station message is paused:
+  // retrying the demotion must wait for the first delivery attempt and must not enqueue a duplicate revocation.
+  stationFrames.length = 0;
+  await dir.holdSend(`station ${key.id}`);
+  t.after(() => dir.letSend());
+  await json(alice("PATCH", `/v1/workspaces/${ws.id}`, { name: "Team 2" }));
+  await dir.sendHeld();
+
+  let firstSettled = false;
+  let retrySettled = false;
+  const firstDemote = json(alice("PATCH", `/v1/workspaces/${ws.id}/members/${bobTokens.subject}`, { role: "member" })).finally(() => {
+    firstSettled = true;
+  });
+  await dir.waitCommitted(`setRole:${ws.id}:${bobTokens.subject}:member`, 1);
+
+  const retryDemote = json(alice("PATCH", `/v1/workspaces/${ws.id}/members/${bobTokens.subject}`, { role: "member" })).finally(() => {
+    retrySettled = true;
+  });
+  await dir.waitCommitted(`setRole:${ws.id}:${bobTokens.subject}:member`, 2);
+
+  // Flush a read round-trip against the same Directory DO (zero sleeps): both demotion requests must still be waiting.
+  await json(alice("GET", `/v1/workspaces/${ws.id}`));
+  assert.equal(firstSettled, false, "first demotion must wait for the station delivery attempt");
+  assert.equal(retrySettled, false, "retried demotion must wait for the in-flight revocation delivery attempt");
+
+  await dir.letSend();
+  const [firstView, retryView] = await Promise.all([firstDemote, retryDemote]);
+  assert.equal(firstView.members.find((m: { sub: string }) => m.sub === bobTokens.subject)?.role, "member");
+  assert.equal(retryView.members.find((m: { sub: string }) => m.sub === bobTokens.subject)?.role, "member");
+
   await h.settled();
   await h.heard(stationWs);
   const demoteRevokes = stationFrames.filter((f) => f.type === "revoke" && f.id === bobTokens.subject);
-  assert.equal(demoteRevokes.length, 1);
+  assert.equal(demoteRevokes.length, 1, "retried demotion during in-flight delivery must not enqueue a duplicate revocation");
 });

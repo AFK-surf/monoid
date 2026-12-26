@@ -277,6 +277,7 @@ export interface DirectoryHost {
   sendPrimaryAccount(sub: string, event: AccountEvent): void;
   deliver(kind: OutboxKind, key: string, body: Delivery, how?: { urgent?: boolean; always?: boolean }): void;
   delivered(): Promise<void>;
+  deliveredFor(targets: Iterable<string>): Promise<void>;
   send(kind: OutboxKind, key: string, body: Delivery): Promise<{ live: boolean }>;
   opened(kind: "account" | "station", key: string): number;
   presence(station: string): WebSocket[];
