@@ -355,11 +355,12 @@ export class DirectoryWorkspaces {
     if (!old || old.email !== identity.email || old.name !== nextName || old.picture !== nextPicture) this.#host.adminChanged("users");
     if (!old || (old.email === identity.email && old.name === nextName && old.picture === nextPicture)) return;
     // Members lists show them; invitations they sent show their name; a new email has other invitations.
+    const identityChanged = old.email !== identity.email || old.name !== nextName;
     for (const row of this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", identity.sub)) {
       const ws = row.workspace as string;
       if (old.email !== identity.email) this.#host.forgetMailRetry(ws, old.email as string);
-      const ownerChanged = row.role === "owner" && (old.email !== identity.email || old.name !== nextName);
-      this.changed(ws, false, [], null, "all", ownerChanged && this.#db.peerWorkspaces(ws).length > 0);
+      const ownerChanged = row.role === "owner" && identityChanged;
+      this.changed(ws, false, [], null, identityChanged ? "all" : "none", ownerChanged && this.#db.peerWorkspaces(ws).length > 0);
       if (ownerChanged) this.notifyStationPeers(ws);
     }
     const invited = this.#db.rows("SELECT i.email FROM invitations i WHERE i.created_by = ? AND i.expires_at > ?", identity.sub, nowSeconds()).flatMap((r) => this.#db.byEmail(r.email as string));
@@ -375,7 +376,7 @@ export class DirectoryWorkspaces {
   setOwnPicture(sub: string, picture: unknown): { picture: string } {
     const own = picture === null ? null : cleanPicture(picture, publicOrigins(this.#db.env)) ?? fail(400, "invalid_icon");
     this.#db.run("UPDATE users SET own_picture = ? WHERE sub = ?", own, sub);
-    for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) this.changed(row.workspace as string, false);
+    for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) this.changed(row.workspace as string, false, [], null, "none");
     this.#host.tell([sub], LIST);
     return { picture: own ?? (this.#db.one("SELECT picture FROM users WHERE sub = ?", sub)?.picture as string | undefined) ?? "" };
   }
@@ -392,21 +393,29 @@ export class DirectoryWorkspaces {
 
   /** An account whose email was added to workspaces: a member of each from now on. */
   #joinAdded(sub: string, email: string): void {
-    const rows = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", email.toLowerCase()).filter(({ workspace }) => this.#canJoin(workspace as string, [], [sub]));
+    const address = email.toLowerCase();
+    const rows = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", address).filter(({ workspace }) => this.#canJoin(workspace as string, [], [sub]));
     if (rows.length === 0) return;
     const newlyJoined: string[] = [];
+    const joinedRoles = new Map<string, Role>();
     this.#db.ctx.storage.transactionSync(() => {
       for (const row of rows) {
         const ws = row.workspace as string;
+        const signed = this.#host.lockMembers(ws);
+        // Under a linear lock, align first join with the signed lock role so stale `added.role` cannot diverge.
+        const memberRole: Role = signed === null
+          ? (row.role as Role)
+          : (signed.get(sub) ?? signed.get(`pending:${address}`) ?? "member");
+        joinedRoles.set(ws, memberRole);
         if (!this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", ws, sub)) newlyJoined.push(ws);
-        this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", ws, sub, row.role, nowSeconds());
+        this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", ws, sub, memberRole, nowSeconds());
       }
-      for (const { workspace } of rows) this.#db.run("DELETE FROM added WHERE workspace = ? AND email = ?", workspace, email.toLowerCase());
+      for (const { workspace } of rows) this.#db.run("DELETE FROM added WHERE workspace = ? AND email = ?", workspace, address);
       this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
     });
     for (const row of rows) {
       const ws = row.workspace as string;
-      const ownerJoined = row.role === "owner";
+      const ownerJoined = joinedRoles.get(ws) === "owner";
       this.changed(ws, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(ws).length > 0);
       if (ownerJoined) this.notifyStationPeers(ws);
     }
@@ -439,12 +448,16 @@ export class DirectoryWorkspaces {
       if (open.length > 0) this.#db.lowerEmails();
       for (const row of open) {
         const workspace = row.id as string;
-        if (!this.#canJoin(workspace, [address], this.#db.byEmail(address))) continue;
+        const accounts = this.#db.byEmail(address);
+        if (!this.#canJoin(workspace, [address], accounts)) continue;
+        const signed = this.#host.lockMembers(workspace);
         const members = this.#db.rows("SELECT m.sub, m.role FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, address);
         if (members.length > 0) {
           if (role === null) continue;
           for (const m of members) {
             if (m.role === role) continue;
+            // A linear lock on signs each member's role (directory/members.ts `setRole`): OIDC re-login never overrides it.
+            if (signed !== null && signed.get(m.sub as string) !== role) continue;
             const owners = this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", workspace)!.n as number;
             if (m.role === "owner" && owners <= 1) continue;
             this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, m.sub);
@@ -454,16 +467,27 @@ export class DirectoryWorkspaces {
           }
           continue;
         }
+        const pendingRole = signed === null
+          ? null
+          : (accounts.length === 1 && signed.has(accounts[0]!) ? signed.get(accounts[0]!) : signed.get(`pending:${address}`));
         const added = this.#db.one("SELECT role FROM added WHERE workspace = ? AND email = ?", workspace, address);
-        if (added && (role === null || added.role === role)) continue;
+        if (added) {
+          // Updating an existing `added` row adds zero seats, so keep the seat check separate from role updates;
+          // under a linear lock, only update to the role signed in the lock.
+          if (role === null || added.role === role) continue;
+          if (signed !== null && pendingRole !== role) continue;
+          this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
+          this.#db.run("UPDATE added SET role = ? WHERE workspace = ? AND email = ?", role, workspace, address);
+          changed.set(workspace, changed.get(workspace) ?? []);
+          continue;
+        }
         const invited = this.#db.one("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND email = ? AND expires_at > ?", workspace, address, nowSeconds())!.n as number;
         // (without a role of the provider's, an invitation of their own is theirs to accept, with its role)
         if (role === null && invited > 0) continue;
-        const replaces = added ? 1 : invited;
-        if (this.seats(workspace, true) - replaces >= this.memberCap(workspace)) continue;
+        if (this.seats(workspace, true) - invited >= this.memberCap(workspace)) continue;
         this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
-        this.#db.run(`INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT (workspace, email) DO UPDATE SET role = excluded.role`, workspace, address, role ?? "member", row.created_by, nowSeconds());
+        const nextRole: Role = signed === null ? (role ?? "member") : (role !== null && pendingRole === role ? role : "member");
+        this.#db.run("INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)", workspace, address, nextRole, row.created_by, nowSeconds());
         changed.set(workspace, changed.get(workspace) ?? []);
       }
     });
@@ -566,8 +590,10 @@ export class DirectoryWorkspaces {
       if (redeem) {
         this.#db.run("UPDATE invite_codes SET used_by = ?, used_at = ?, workspace = ? WHERE code = ?", sub, now, id, redeem);
         // A code made with the test channel lets its account in too.
-        this.#db.run("UPDATE users SET beta = 1 WHERE sub = ? AND (SELECT beta FROM invite_codes WHERE code = ?) = 1", sub, redeem);
-        this.#host.betaTold(sub);
+        if (this.#db.one("SELECT beta FROM invite_codes WHERE code = ?", redeem)?.beta === 1) {
+          this.#db.run("UPDATE users SET beta = 1 WHERE sub = ?", sub);
+          this.#host.betaTold(sub);
+        }
         this.#db.run("UPDATE users SET admitted = 'code' WHERE sub = ? AND (admitted IS NULL OR admitted IN ('invitation', 'free'))", sub);
       } else if (!standard) {
         // In a workspace, but not from before codes (#standard).
@@ -823,7 +849,7 @@ export class DirectoryWorkspaces {
           this.#host.enqueueHubKickTx(id, sub, at);
         }
       }
-      for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "stations_taken_out", "enrollments", "lock_entries", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "workspace_garden", "garden_grants", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
+      for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "stations_taken_out", "enrollments", "revocations", "lock_entries", "lock_turned_off", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "workspace_garden", "garden_grants", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
       if (org) this.#db.enterprise.onWorkspaceDeletedTx(org, id, old!.name as string, actor);
     });

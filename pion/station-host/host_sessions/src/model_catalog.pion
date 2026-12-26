@@ -57,6 +57,177 @@ fn read_saved_catalog_models(data : String) -> Option[base_codec::Json] {
   }
 }
 
+// Price-only projection of `model-catalog.json` cached by regular-file fingerprint so hot usage
+// reads (`comma_read_usage_made`, `live_ports`) avoid re-reading and re-parsing the full catalog
+// on every call while staying `Send`-safe across threads (`Mutex`).
+struct CachedCatalogPrice {
+  key : String
+  has_cost : Bool
+  input : Double
+  output : Double
+  cache_read : Double
+  has_cache_write : Bool
+  cache_write : Double
+}
+
+struct CachedCatalogEntry {
+  data : String
+  fp : String
+  prices : Array[CachedCatalogPrice]
+}
+
+let CATALOG_PRICE_CACHE_CAP : Int = 4
+let CATALOG_PRICE_CACHE : Mutex[Array[CachedCatalogEntry]] = Mutex::new([])
+
+fn catalog_file_fingerprint(data : String) -> Option[String] {
+  if data == "" { return Some("-") }
+  match host_native::file_fingerprint(data + "/model-catalog.json") {
+    Ok(Some(fp)) => Some(fp)
+    Ok(None) => Some("-")
+    Err(_) => None
+  }
+}
+
+// Matches `readops_local::price` (`pion/station/packages/readops_local/src/models.pion:135-167`):
+// keep non-priced keys with `has_cost: false` so `readops_local::facts` still shadows
+// `split_agy_tier` base models exactly like `load_catalog_into_reader_state`.
+fn parse_cached_catalog_price(key : String, entry : base_codec::Json) -> CachedCatalogPrice {
+  let no_cost = CachedCatalogPrice::{
+    key: own_str(key),
+    has_cost: false,
+    input: 0.0,
+    output: 0.0,
+    cache_read: 0.0,
+    has_cache_write: false,
+    cache_write: 0.0,
+  }
+  let cost = match builders_core::json_get_last(entry, "cost") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return no_cost
+  }
+  let inp = match builders_core::json_get_last(cost, "input") {
+    Some(base_codec::Json::Num(v, _)) => v
+    _ => return no_cost
+  }
+  let outp = match builders_core::json_get_last(cost, "output") {
+    Some(base_codec::Json::Num(v, _)) => v
+    _ => return no_cost
+  }
+  let cr = match builders_core::json_get_last(cost, "cacheRead") {
+    Some(base_codec::Json::Num(v, _)) => v
+    _ => inp
+  }
+  let (has_cw, cw) = match builders_core::json_get_last(cost, "cacheWrite") {
+    Some(base_codec::Json::Num(v, _)) if v >= 0.0 => (true, v)
+    _ => (false, 0.0)
+  }
+  CachedCatalogPrice::{
+    key: own_str(key),
+    has_cost: true,
+    input: inp,
+    output: outp,
+    cache_read: cr,
+    has_cache_write: has_cw,
+    cache_write: cw,
+  }
+}
+
+fn parse_catalog_prices(raw : Bytes) -> Option[Array[CachedCatalogPrice]] {
+  let doc = match base_codec::json_parse(raw.to_string()) {
+    Ok(j) => j
+    Err(_) => return None
+  }
+  let out : Array[CachedCatalogPrice] = []
+  match base_codec::json_get(doc, "models") {
+    Some(Obj(fs)) => {
+      for pair in fs {
+        out.push(parse_cached_catalog_price(pair.0, pair.1))
+      }
+    }
+    _ => ()
+  }
+  Some(out)
+}
+
+fn copy_cached_catalog_prices(src : Array[CachedCatalogPrice]) -> Array[CachedCatalogPrice] {
+  let out : Array[CachedCatalogPrice] = []
+  for p in src { out.push(p) }
+  out
+}
+
+fn cached_catalog_entry_json(e : CachedCatalogPrice) -> base_codec::Json {
+  if !e.has_cost { return base_codec::json_obj([]) }
+  let cost_fields : Array[(String, base_codec::Json)] = [
+    ("input", base_codec::json_num(e.input)),
+    ("output", base_codec::json_num(e.output)),
+    ("cacheRead", base_codec::json_num(e.cache_read)),
+  ]
+  if e.has_cache_write {
+    cost_fields.push(("cacheWrite", base_codec::json_num(e.cache_write)))
+  }
+  base_codec::json_obj([("cost", base_codec::json_obj(cost_fields))])
+}
+
+fn read_catalog_prices_cached(data : String) -> Option[(String, Array[CachedCatalogPrice])] {
+  if data == "" { return Some(("-", [])) }
+  let fp = match catalog_file_fingerprint(data) {
+    Some(f) => f
+    None => return None
+  }
+  if fp == "-" { return Some(("-", [])) }
+  let mut hit : Option[Array[CachedCatalogPrice]] = None
+  CATALOG_PRICE_CACHE.with_lock(fn(saved) {
+    for entry in saved {
+      if entry.data == data && entry.fp == fp {
+        hit = Some(copy_cached_catalog_prices(entry.prices))
+        break
+      }
+    }
+  })
+  match hit {
+    Some(prices) => return Some((fp, prices))
+    None => ()
+  }
+  let raw = match station_sys::read_file_strict(data + "/model-catalog.json") {
+    Ok(b) => b
+    Err(_) => return None
+  }
+  let prices = match parse_catalog_prices(raw) {
+    Some(ps) => ps
+    None => return None
+  }
+  // Keep the fingerprint read before the file so a replacement during the read invalidates next time.
+  let stored = copy_cached_catalog_prices(prices)
+  CATALOG_PRICE_CACHE.with_lock(fn(saved) {
+    let rest : Array[CachedCatalogEntry] = []
+    for entry in saved {
+      if entry.data != data { rest.push(entry) }
+    }
+    let skip = if rest.length() >= CATALOG_PRICE_CACHE_CAP { rest.length() - CATALOG_PRICE_CACHE_CAP + 1 } else { 0 }
+    saved.clear()
+    for i in skip..<rest.length() { saved.push(rest[i]) }
+    saved.push(CachedCatalogEntry::{ data: own_str(data), fp: own_str(fp), prices: stored })
+  })
+  Some((fp, prices))
+}
+
+fn load_catalog_prices_into_reader_state(state : readops_core::ReaderState, data : String) -> Option[String] {
+  match read_catalog_prices_cached(data) {
+    Some((fp, prices)) => {
+      let next : Map[String, base_codec::Json] = Map::new()
+      for p in prices {
+        next.set(p.key, cached_catalog_entry_json(p))
+      }
+      state.model_catalog = next
+      Some(fp)
+    }
+    None => {
+      state.model_catalog = Map::new()
+      None
+    }
+  }
+}
+
 fn reprice_saved_catalog_on_startup(data : String) -> Array[String] {
   if read_saved_catalog_models(data).is_none() { return [] }
   reprice_unpriced_sessions(data)

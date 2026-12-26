@@ -10,7 +10,80 @@ fn typed_station_of(v : codec::Json) -> Option[core_bus::TypedStationView] {
 }
 
 fn typed_profile_from(v : codec::Json) -> core_bus::TypedProfile {
-  sfbase::profiles_from_json(codec::Json::Array([v]))[0]
+  let filled = match v {
+    codec::Json::Object(fs) => {
+      let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+      let it = collections::ordered_map_iter_lazy(fs)
+      while true {
+        match (it.next)() {
+          Some((k, x)) => out.set(k, x)
+          Option::None => break
+        }
+      }
+      let defaults : Array[(String, codec::Json)] = [
+        ("id", codec::Json::String("")),
+        ("name", codec::Json::String("")), ("runtimes", codec::Json::Array([])), ("home", codec::Json::String("")),
+        ("homeExists", codec::Json::False), ("models", codec::Json::Array([])), ("env", codec::Json::Array([])),
+        ("usedBy", codec::Json::Array([])), ("loginCommand", codec::Json::String("")), ("checkText", codec::Json::String("")),
+        ("checkTone", codec::Json::String("")), ("makers", codec::Json::Object(collections::ordered_map_new())),
+        ("names", codec::Json::Object(collections::ordered_map_new())), ("series", codec::Json::Array([])),
+        ("modelsText", codec::Json::String("")),
+      ]
+      for d in defaults {
+        if !collections::ordered_map_contains_mapkey(out, d.0) { out.set(d.0, d.1) }
+      }
+      // Fill nested required wire fields omitted by terse test fixtures.
+      match collections::ordered_map_get_mapkey(out, "access") {
+        Some(codec::Json::Object(m)) if !collections::ordered_map_contains_mapkey(m, "key") => {
+          let c = m.copy()
+          c.set("key", codec::Json::String(""))
+          out.set("access", codec::Json::Object(c))
+        }
+        _ => ()
+      }
+      match collections::ordered_map_get_mapkey(out, "share") {
+        Some(codec::Json::Object(m)) if !collections::ordered_map_contains_mapkey(m, "id") => {
+          let c = m.copy()
+          c.set("id", codec::Json::String(""))
+          out.set("share", codec::Json::Object(c))
+        }
+        _ => ()
+      }
+      match collections::ordered_map_get_mapkey(out, "quota") {
+        Some(codec::Json::Object(m)) => {
+          let c = m.copy()
+          if !collections::ordered_map_contains_mapkey(c, "checkedAt") {
+            c.set("checkedAt", codec::Json::Number(0.0, Option::None))
+          }
+          match collections::ordered_map_get_mapkey(c, "windows") {
+            Some(codec::Json::Array(ws)) => {
+              let filled_ws : Array[codec::Json] = []
+              for w in ws {
+                match w {
+                  codec::Json::Object(wm) if !collections::ordered_map_contains_mapkey(wm, "usedPercent") => {
+                    let wc = wm.copy()
+                    wc.set("usedPercent", codec::Json::Number(0.0, Option::None))
+                    filled_ws.push(codec::Json::Object(wc))
+                  }
+                  _ => filled_ws.push(w)
+                }
+              }
+              c.set("windows", codec::Json::Array(filled_ws))
+            }
+            _ => ()
+          }
+          out.set("quota", codec::Json::Object(c))
+        }
+        _ => ()
+      }
+      codec::Json::Object(out)
+    }
+    _ => v
+  }
+  match core_bus::view_read("stationPart profiles", "[" + filled.stringify() + "]") {
+    Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Profiles(ps))) if ps.items.length() == 1 => ps.items[0]
+    _ => panic("typed_profile_from: decode failed")
+  }
 }
 
 fn typed_state_from(v : codec::Json) -> Option[core_bus::TypedProfileState] {

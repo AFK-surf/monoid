@@ -1,0 +1,34 @@
+fn ttv_text() -> String {
+  "{\"items\":[{\"name\":\"ui\",\"chatCount\":5},{\"name\":\"ops:null\",\"chatCount\":2}],\"total\":2,\"nextCursor\":\"s:abc:2\",\"staleCursor\":true}"
+}
+
+fn ttv_read(text : String) -> Option[TypedTagsView] {
+  match view_read("tags", text) { Some(TypedView::Tags(v)) => Some(v); _ => None }
+}
+
+test "tags read back as sent, compare by every field, and preserve literal :null in names" {
+  guard ttv_read(ttv_text()) is Some(a) else { panic("not tags") }
+  if ttv_read(view_text(TypedView::Tags(a)).1) != Some(a) { panic("round trip") }
+  if a.total != 2L || a.next_cursor != Some("s:abc:2") || a.stale_cursor != Some(true) { panic("head") }
+  if a.items.items.length() != 2 || a.items.items[0].name != "ui" || a.items.items[0].chat_count != 5L || a.items.items[1].name != "ops:null" { panic("items") }
+  for w in [
+    ("\"ui\"", "\"ux\""), ("5", "6"), ("\"ops:null\"", "\"ops:none\""), ("\"total\":2", "\"total\":3"),
+    ("\"s:abc:2\"", "\"s:abc:3\""), ("true", "false"),
+  ] {
+    let text = ttv_text().replace(w.0, w.1)
+    if text == ttv_text() { panic("not in it: " + w.0) }
+    guard ttv_read(text) is Some(b) else { panic("unread: " + w.1) }
+    if typed_view_same(TypedView::Tags(a), TypedView::Tags(b)) { panic("the same with " + w.1) }
+  }
+}
+
+test "tags omit absent optional fields on the wire and reject malformed shapes" {
+  let plain = TypedTagsView::{ items: Rows::of([TypedTagSummary::{ name: "a:null", chat_count: 1L }]), total: 1L, next_cursor: None, stale_cursor: None }
+  let wire = view_text(TypedView::Tags(plain)).1
+  if wire != "{\"items\":[{\"name\":\"a:null\",\"chatCount\":1}],\"total\":1}" { panic("wire: " + wire) }
+  guard ttv_read(wire) is Some(v) else { panic("not tags") }
+  if v.next_cursor is Some(_) || v.stale_cursor is Some(_) || v.items.items[0].name != "a:null" { panic("absent") }
+  for odd in ["null", "[]", "{}", "{\"items\":[]}", "{\"items\":[null],\"total\":0}", "{\"items\":[{\"name\":\"a\"}],\"total\":0}"] {
+    if ttv_read(odd) is Some(_) { panic("read: " + odd) }
+  }
+}

@@ -23,7 +23,7 @@ fn overloaded_wait(
   let tries = owner.failover.overloaded_retries.get(key).unwrap_or(0)
   let secs = sessions_actors::retry_after(tries).to_int64()
   owner.failover.overloaded_retries.set(key, tries + 1)
-  if !overloaded_said_in(db, key, run.turn) {
+  if !overloaded_said_in(db, owner, key, run.turn) {
     net_tell(w_opt, db, owner, key, run.turn, now_ms, notice="station.notice.overloaded")
   }
   let _ = engine.store("setWaitFor", [base_codec::json_str(run.turn), base_codec::json_str(net_words(w_opt, owner.data, "station.wait.overloaded")), base_codec::json_bool(false)])
@@ -83,16 +83,14 @@ fn overload_inputs_taken(db : sql_db::Db, owner : TurnOwner) -> Unit {
   }
 }
 
-// Whether `turn`'s own runtime said the model is at capacity in its chat already (codex.pion `OverloadNotice`): the
-// turn's end is bound to that notice.
-fn overloaded_said_in(db : sql_db::Db, key : String, turn : String) -> Bool {
-  let args = [base_codec::json_str(turn), base_codec::json_str(key)]
-  let rows = match db.all("SELECT e.thread,e.n,e.ts,e.notice FROM turns u JOIN entries e ON e.thread=u.thread AND e.n > (SELECT COALESCE(MAX(n),0)-50 FROM entries WHERE thread=u.thread) WHERE u.id=?1 AND u.session_key=?2 AND e.author_kind='station' AND e.at>=u.started_at ORDER BY e.n DESC", args) { Ok(rs) => rs; Err(_) => return false }
-  for r in rows {
-    if failure_notice_key(text_column(r, "notice")) != "station.notice.overloaded" { continue }
-    return db.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), sql_db::row_val(r, "ts"), args[0], args[1]], key).is_ok()
-  }
-  false
+// Whether `turn`'s own runtime said the model is at capacity in its chat already (`overloaded_mid_turn`): the turn's end
+// is bound to that notice. One another agent of the chat said is never taken for it: this one's wait would be told
+// nowhere, with nothing to stop it or try it at once by.
+fn overloaded_said_in(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Bool {
+  let said = owner.failover.turn_ends.overload_said.get(key)
+  let _ = owner.failover.turn_ends.overload_said.remove(key)
+  let (thread, n, ts) = match said { Some((of, at)) if of == turn => at; _ => return false }
+  db.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5", [sql_db::int64_to_json(thread), sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(turn), base_codec::json_str(key)], key).is_ok()
 }
 
 // A runtime trying again by itself says its model is at capacity (`Request::OverloadNotice`): said once for a run of
@@ -102,5 +100,8 @@ fn overloaded_mid_turn(w : World, db : sql_db::Db, owner : TurnOwner, key : Stri
   if owner.failover.overloaded_retries.get(key).unwrap_or(0) > 0 { return }
   let text = host_upkeep::config_lang(w, owner.data).tr("station.notice.overloaded", [])
   let coded = station_store::EntryNotice::coded(station_ops::notice_code("station.notice.overloaded"))
-  let _ = turn_notice(w, db, key, turn, text, bind_retry=false, notice=Some(coded), hooks=owner.hooks, owner=Some(owner), data=owner.data)
+  match turn_notice(w, db, key, turn, text, bind_retry=false, notice=Some(coded), hooks=owner.hooks, owner=Some(owner), data=owner.data) {
+    Ok(Some(at)) => owner.failover.turn_ends.overload_said.set(key, (turn, at))
+    _ => ()
+  }
 }

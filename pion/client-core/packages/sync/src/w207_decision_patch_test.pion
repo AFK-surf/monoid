@@ -159,6 +159,7 @@ fn w207s_check_parity(
   expect_prev_state_lead : Option[String] = None,
   expect_archivable : Option[Bool] = None,
   sessions_json : String = "[{\"session\":\"chat:c-43\"}]",
+  held : Bool = false,
 ) -> Unit {
   let (core, s, rt) = w207s_open(name)
   let mult_s = if multiple { ",\"multiple\":true" } else { "" }
@@ -172,6 +173,10 @@ fn w207s_check_parity(
     entries.push(w207s_json("{\"thread\":43,\"n\":3,\"ts\":\"30\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Pick?\",\"createdAt\":" + (W207S_NOW - 10000L).to_string() + ",\"card\":" + inner_card + "}"))
   } else {
     entries.push(w207s_json("{\"thread\":43,\"n\":1,\"ts\":\"10\",\"kind\":\"message\",\"author\":\"chat:c-43\",\"authorKind\":\"agent\",\"text\":\"Pick?\",\"createdAt\":" + (W207S_NOW - 10000L).to_string() + ",\"card\":" + inner_card + "}"))
+  }
+  if held {
+    // (its account went to another station: what its station says of the chat, after the card)
+    entries.push(w207s_json("{\"thread\":43,\"n\":" + (card_seq + 1).to_string() + ",\"ts\":\"40\",\"kind\":\"message\",\"author\":\"station\",\"authorKind\":\"ember\",\"text\":\"stopped\",\"createdAt\":" + (W207S_NOW - 5000L).to_string() + ",\"noticeCode\":{\"key\":\"station.move.stoppedChat\",\"args\":{\"here\":\"Willow\",\"item\":\"Team\",\"there\":\"Maple\"},\"failed\":true}}"))
   }
   let row_card = "{\"seq\":" + card_seq.to_string() + ",\"card\":" + inner_card + ",\"message\":{\"text\":\"Pick?\",\"authorName\":\"agent\",\"ts\":\"" + card_ts + "\"}}"
   w207s_seed_chat(core, agents_json, row_card, entries, row_extra=row_extra, sessions_json=sessions_json)
@@ -259,6 +264,9 @@ test "w207 patch parity: single, multi-1, multi-2, old-card, time_moved, and age
   w207s_check_parity("oldcard", idle_agent, false, "Alpha", old_card=true, expect_statuses=["queued"], expect_archivable=Some(true))
   w207s_check_parity("timemoved", idle_agent, false, "Alpha", dt_ms=10000L, expect_statuses=["queued"], expect_archivable=Some(true))
   w207s_check_parity("wait2q", wait_agent, false, "Alpha", expect_statuses=["queued"], expect_archivable=Some(true))
+  // (one a move holds back: an answer sets it going neither at once nor as the core reads the chat whole)
+  let held_agent = "[{\"key\":\"chat:c-43\",\"process\":\"cold\",\"pending\":1,\"lastTurn\":{\"startedAt\":1796000020000,\"endedAt\":1796000030000,\"outcome\":\"completed\",\"ending\":\"all_done\",\"done\":\"finished\"}}]"
+  w207s_check_parity("held", held_agent, false, "Alpha", expect_statuses=["failed"], held=true)
   w207s_check_parity("runkeep", running_agent, false, "Alpha", expect_statuses=["running"], expect_archivable=Some(false))
   w207s_check_parity("multiagent", multi_agents, false, "Alpha", expect_statuses=["queued", "final"], expect_archivable=Some(true), sessions_json="[{\"session\":\"chat:c-43\"},{\"session\":\"chat:other\"}]")
   let w207s_seed_session = fn(core : ClientCore, data : String) -> Unit {

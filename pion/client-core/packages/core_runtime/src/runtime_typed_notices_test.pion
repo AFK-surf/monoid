@@ -67,8 +67,8 @@ fn rtn_things(title : String) -> core_bus::TypedView {
 }
 
 /// A topic whose views `of` makes crosses the bus as the struct it was made as, said again only as it changes, and as
-/// its text with the bus off.
-fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView, named : String = "") -> Unit {
+/// its text with the bus off (`wire_delta`: keyed off-bus topics normalize to plain `CoreEvent::Value` without `"view"`).
+fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView, named : String = "", wire_delta : Bool = false) -> Unit {
   let h = Harness::new()
   let sess = rtc_session(h, 1)
   let now = [of("a")]
@@ -110,7 +110,11 @@ fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView, named :
   if ask() != "view" { panic(topic + " asked again: " + emitted_text()) }
   core_bus::disable()
   refresh("only-as-text")
-  if emitted("\"view\":\"" + topic + "\"") != 1 || emitted("\"only-as-text\"") != 1 { panic(topic + " as text: " + emitted_text()) }
+  if wire_delta {
+    if emitted("\"value\":{") != 1 || emitted("\"view\":\"" + topic + "\"") != 0 || emitted("\"only-as-text\"") != 1 { panic(topic + " as text: " + emitted_text()) }
+  } else if emitted("\"view\":\"" + topic + "\"") != 1 || emitted("\"only-as-text\"") != 1 {
+    panic(topic + " as text: " + emitted_text())
+  }
 }
 
 test "runtime: notices cross the bus as the struct they were made as, said again only as they change" { rtn_whole_topic("notices", rtn_notices) }
@@ -134,4 +138,12 @@ test "runtime: a drive's folder crosses the bus as the struct it was made as, sa
 
 test "runtime: a chat's things cross the bus as the struct they were made as, said again only as they change" {
   rtn_whole_topic("chatThings", rtn_things, named=",\"station\":\"s\",\"thread\":1001,\"q\":\"png\"")
+}
+
+fn rtn_tags(name : String) -> core_bus::TypedView {
+  core_bus::TypedView::Tags(core_bus::TypedTagsView::{ items: core_bus::Rows::of([core_bus::TypedTagSummary::{ name, chat_count: 2L }]), total: 1L, next_cursor: None, stale_cursor: None })
+}
+
+test "runtime: tags cross the bus as the struct they were made as, said again only as they change" {
+  rtn_whole_topic("tags", rtn_tags, wire_delta=true)
 }

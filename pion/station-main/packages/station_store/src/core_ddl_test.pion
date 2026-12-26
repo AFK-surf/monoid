@@ -21,16 +21,62 @@ test "core_schema_ddl derives from mesh_schema_ddl and core_schema_declared_obje
   let mut has_live_profile = false
   let mut has_live_ws = false
   let mut has_turn_ins = false
+  let mut has_default_hidden_asked = false
   for o in declared {
     if o.0 == "index" && o.1 == "sessions_live_profile" { has_live_profile = true }
     if o.0 == "index" && o.1 == "sessions_live_workspace" { has_live_ws = true }
     if o.0 == "trigger" && o.1 == "turn_sync_seq_ins" { has_turn_ins = true }
+    if o.0 == "trigger" && o.1 == "default_hidden_asked" { has_default_hidden_asked = true }
   }
-  expect(has_live_profile && has_live_ws && has_turn_ins, "key core objects declared")
+  expect(has_live_profile && has_live_ws && has_turn_ins && has_default_hidden_asked, "key core objects declared")
 }
 
 test "cloud_archive_ddl_objects covers CLOUD_ARCHIVE_DDL and EVICTED_ATTACHMENTS_DDL without duplicates" {
   let objs = cloud_archive_ddl_objects()
   expect(objs.length() == 21, "expected 21 CLOUD_ARCHIVE_DDL objects, got " + objs.length().to_string())
   cdt_assert_unique_and_present(objs, CLOUD_ARCHIVE_DDL, "CLOUD_ARCHIVE_DDL")
+}
+
+test "DDL parser handles CHECK, DEFAULT quotes/brackets, block comments, generated cols, non-constant defaults, table constraints, and WITHOUT ROWID" {
+  let out : Array[CoreColumnSpec] = []
+  let sample = "CREATE TABLE IF NOT EXISTS edge_case (" +
+  "  id INTEGER PRIMARY KEY CHECK (id = 1)," +
+  "  a TEXT NOT NULL," +
+  "  b TEXT NOT NULL," +
+  "  uniq_inline TEXT UNIQUE," +
+  "  uniq_tbl TEXT," +
+  "  uniq_comp_a TEXT," +
+  "  uniq_comp_b TEXT," +
+  "  empty_s TEXT /* note, with comma */ NOT NULL DEFAULT ''," +
+  "  arr_s TEXT NOT NULL DEFAULT '[]'," +
+  "  act TEXT NOT NULL DEFAULT 'rename'," +
+  "  opt_note TEXT," +
+  "  nn_dflt_null TEXT NOT NULL DEFAULT NULL," +
+  "  dflt_now TEXT DEFAULT CURRENT_TIMESTAMP," +
+  "  dflt_date TEXT DEFAULT /* c */ CURRENT_DATE," +
+  "  dflt_time TEXT DEFAULT CURRENT_TIME," +
+  "  dflt_expr INTEGER DEFAULT (1 + 2)," +
+  "  gen_full TEXT GENERATED ALWAYS AS (opt_note || 'x') STORED," +
+  "  gen_short TEXT AS (opt_note || 'y')," +
+  "  CHECK (a != '' AND b != '')," +
+  "  CONSTRAINT u_one UNIQUE (uniq_tbl)," +
+  "  UNIQUE (uniq_comp_a, uniq_comp_b)," +
+  "  UNIQUE (a, b)," +
+  "  PRIMARY KEY (a, b)" +
+  ") WITHOUT ROWID;"
+  for stmt in ddl_split_statements(sample) {
+    match ddl_parse_create_table(stmt) {
+      Some((tbl, body)) => ddl_parse_reconcilable_columns(tbl, body, out)
+      None => panic("failed to parse sample CREATE TABLE")
+    }
+  }
+  let got : Array[String] = []
+  for spec in out {
+    got.push(spec.table + "." + spec.column + ":" + spec.def)
+  }
+  expect(got.length() == 4, "expected 4 reconcilable columns, got " + got.length().to_string() + ": " + got.join("; "))
+  expect(got[0] == "edge_case.empty_s:TEXT /* note, with comma */ NOT NULL DEFAULT ''", "empty_s: " + got[0])
+  expect(got[1] == "edge_case.arr_s:TEXT NOT NULL DEFAULT '[]'", "arr_s: " + got[1])
+  expect(got[2] == "edge_case.act:TEXT NOT NULL DEFAULT 'rename'", "act: " + got[2])
+  expect(got[3] == "edge_case.opt_note:TEXT", "opt_note: " + got[3])
 }

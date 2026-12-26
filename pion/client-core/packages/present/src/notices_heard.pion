@@ -884,7 +884,13 @@ pub fn notice_body(kind : String, by : String, text : String, lang : String) -> 
   } else {
     words
   }
-  nh_cut(nh_trim_end_marks(line), notice_body_chars())
+  let clean = nh_trim_end_marks(line)
+  let max = notice_body_chars()
+  if kind != "message" { return nh_cut(clean, max) }
+  if clean.length() <= max { return clean }
+  let head = cp_head(clean, max)
+  if head.length() == clean.length() { return clean }
+  views::notice_prefix(head) + "…"
 }
 
 /// `.replace(/[ ·:]+$/, "")`.

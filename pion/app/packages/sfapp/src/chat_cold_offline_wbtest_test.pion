@@ -33,11 +33,11 @@ test "cold offline deep link shows offline card without empty hint, new-chat tit
         if t.find(sf::t("web-pages.chat.handoff.menu")) is Some(_) {
           panic("cold offline deep link without thread offered handoff button (\{where_s})")
         }
-        let want_card = sf::t(if network { "web-main.chat.away.networkUncached" } else { "web-main.chat.away.textUncached" })
+        let want_card = sf::t(if network { "web-main.chat.away.networkUnread" } else { "web-main.chat.away.unread" })
         if !(t.find(want_card) is Some(_)) {
           panic("cold offline deep link missing uncached offline card copy (\{where_s})")
         }
-        let wrong_card = sf::t(if network { "web-main.chat.away.textUncached" } else { "web-main.chat.away.networkUncached" })
+        let wrong_card = sf::t(if network { "web-main.chat.away.unread" } else { "web-main.chat.away.networkUnread" })
         if t.find(wrong_card) is Some(_) {
           panic("cold offline deep link showed wrong offline cause (\{where_s})")
         }

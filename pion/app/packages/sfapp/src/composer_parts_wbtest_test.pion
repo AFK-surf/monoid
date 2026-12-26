@@ -1380,7 +1380,7 @@ test "chat-move-failed card renders wrapped error with a light move, a full move
   let calls : Array[Made] = []
   let mut t = decide_core(calls, "chat-move-failed", wide=true)
   t.run_for(ui::move_most_ms)
-  if !(t.find("未能迁移到「Cedar」") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1398: move failed title visible") }
+  if !(t.find("没迁到「Cedar」") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1398: move failed title visible") }
   if !(t.find("Cedar 磁盘可用空间不足") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1399: move failed reason visible") }
   if !(t.first_line_faults().join("; ") == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1400: desktop wide first-line alignment clean") }
   if !(t.line_start_faults().join("; ") == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1401: desktop wide line-start alignment clean") }
@@ -1400,7 +1400,8 @@ test "chat-move-failed card renders wrapped error with a light move, a full move
       t.tap(rx, ry)
       t.run_for(ui::move_most_ms)
       if !(collections::arr_iter(calls).any(fn(c) { c.name == "move.start" && settings::text(Some(c.params), "files") == "without" && settings::text(Some(c.params), "to") == "st-cedar" && settings::text(Some(c.params), "module") == "chats" })) { panic("assertion failed at composer_parts_wbtest.mbt:1408: retry sends move.start with target station") }
-      match collections::arr_iter(t.all(.Button)).find_first(fn(s) { s.label == "关闭迁移失败提示" }) {
+      // (the row's own, over the composer: a decision of the chat's may be put aside too)
+      match collections::arr_iter(t.all(.Button)).find_first(fn(s) { s.label == "忽略" && s.rect.1 >= ry - 20.0 }) {
         Some(dismiss_btn) => {
 
           t.tap(dismiss_btn.rect.0 + dismiss_btn.rect.2 / 2.0, dismiss_btn.rect.1 + dismiss_btn.rect.3 / 2.0)
@@ -1411,7 +1412,7 @@ test "chat-move-failed card renders wrapped error with a light move, a full move
           let calls_narrow : Array[Made] = []
           let tn = decide_core(calls_narrow, "chat-move-failed", wide=false)
           tn.run_for(ui::move_most_ms)
-          if !(tn.find("未能迁移到「Cedar」") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1426: narrow title visible") }
+          if !(tn.find("没迁到「Cedar」") is Some(_)) { panic("assertion failed at composer_parts_wbtest.mbt:1426: narrow title visible") }
           let a2 = tn.audit().join("; ")
           if !(a2 == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1428: narrow chat-move-failed audit: \{a2}") }
           if !(tn.first_line_faults().join("; ") == "") { panic("assert_eq failed at composer_parts_wbtest.mbt:1429: narrow first-line alignment clean") }

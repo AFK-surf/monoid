@@ -481,6 +481,7 @@ fn XShares::address(self : XShares, station : String, raw : String) -> (String, 
 
 // A send that went (`Sent`): its pending grant let go, and kept once that station took it (index.ts `send`).
 fn XShares::sent(self : XShares, session : String, grant : String, took : Bool) -> Unit {
+  self.reach_dirty = true
   let k = session + "\n" + grant
   let left = self.sending.get(k).unwrap_or(0) - 1
   if left > 0 { self.sending.set(k, left) } else { let _ = self.sending.remove(k) }
@@ -496,6 +497,7 @@ fn XShares::sent(self : XShares, session : String, grant : String, took : Bool) 
 // A message about to go: its grant is on disk before it does, so a process that ends at any moment after leaves at most
 // a grant nobody uses, never a chat that took the message and may not answer. One refused takes back what this wrote.
 fn XShares::going(self : XShares, session : String, grant : String) -> Unit {
+  self.reach_dirty = true
   let k = session + "\n" + grant
   let out = self.sending.get(k).unwrap_or(0)
   self.sending.set(k, out + 1)
@@ -507,6 +509,7 @@ fn XShares::going(self : XShares, session : String, grant : String) -> Unit {
 // An answer taken under a grant kept when it came: that grant goes on from now (index.ts `answered`).
 fn XShares::answered_from(self : XShares, session : String, grant : String) -> Unit {
   if !self.state.replies.get(session).unwrap_or([]).contains(grant) { return }
+  self.reach_dirty = true
   let _ = self.before.remove(session + "\n" + grant)
   match self.state.answered.get(session) {
     Some(a) => a.set(grant, self.now())

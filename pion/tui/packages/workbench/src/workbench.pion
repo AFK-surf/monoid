@@ -53,6 +53,7 @@ pub struct Workbench {
   mut mode : Mode
   mut overlay : Overlay
   mut filter : Filter
+  mut project_filter : String
   mut grouping : Grouping
   mut leader : Bool
   mut chat_focus : Bool
@@ -127,7 +128,7 @@ pub fn Workbench::new(client_prefix : String) -> Workbench {
   Workbench::{
     layout: widgets::LayoutState::new(), composer: composer, theme: widgets::Theme::dark(),
     scroll: widgets::VirtualList::new(), workspace: "", target: None, theme_background: -1, appearance: "", account: "", viewer: "",
-    mode: Mode::Loading, overlay: Overlay::None, filter: Filter::All, grouping: Grouping::Time, leader: false, chat_focus: true,
+    mode: Mode::Loading, overlay: Overlay::None, filter: Filter::All, project_filter: "", grouping: Grouping::Time, leader: false, chat_focus: true,
     workspaces: [], workspace_marks: codec::Json::Null, chats: codec::Json::Null, archived: codec::Json::Null, chat: codec::Json::Null,
     lock_view: codec::Json::Null, live: codec::Json::Null, history: codec::Json::Null, tail: [], tail_dirty: true, live_session: "", drafts: codec::Json::Null, prefs: codec::Json::Null, new_chat: codec::Json::Null,
     pick: codec::Json::Null, skills: codec::Json::Null, stations: codec::Json::Null, login: Map::new(), login_leases: Map::new(), qr: Map::new(),
@@ -272,6 +273,7 @@ fn Workbench::leave_workspace(self : Workbench, actions : Array[Action], save_dr
   self.list_at = 0
   self.sidebar_rows = []
   self.filter = Filter::All
+  self.project_filter = ""
   self.pair_started = false
 }
 
@@ -279,6 +281,7 @@ pub fn Workbench::open_workspace(self : Workbench, workspace : String) -> Array[
   if workspace == "" || self.workspace == workspace { return [] }
   let actions = []
   self.leave_workspace(actions)
+  self.menu_row = codec::Json::Null
   self.workspace = workspace
   self.mode = Mode::Ready
   actions.push(call("prefs.set", [("workspace", str(workspace))]))

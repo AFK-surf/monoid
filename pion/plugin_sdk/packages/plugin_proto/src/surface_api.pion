@@ -4,7 +4,7 @@
 // laid out by file, and a file before it would move every example module's hash.)
 //
 // A point is a surface a plugin contributes, named as the manifest names it: `sched`, `views.<slot>`, `tools`,
-// `hooks`, `connect`, `provider.<kind>`. Each has its own version, so one surface's wire moves on without another's
+// `hooks`, `connect`, `chat`, `provider.<kind>`. Each has its own version, so one surface's wire moves on without another's
 // plugins being rebuilt. A version is `v<major>.<minor>` once it is generally available, `v<major>alpha<n>` or
 // `v<major>beta<n>` before. Within a major a minor only adds (a host of `v1.3` runs a plugin built for `v1.0..v1.3`);
 // an alpha or beta is taken only exactly, and only where the host allows experiments (`allow_alpha`), so it may
@@ -65,14 +65,14 @@ pub let MAX_API_VERSIONS : Int = 32
 /// build as it starts.)
 pub fn api_points() -> Array[String] {
   [
-    "sched", "tools", "hooks", "views.sidebar_applet", "views.main_page", "views.message_card", "views.settings_panel", "connect",
+    "sched", "tools", "hooks", "views.sidebar_applet", "views.main_page", "views.message_card", "views.settings_panel", "connect", "chat",
     "provider.credentials", "provider.signal", "provider.stt",
   ]
 }
 
 /// The points a station runs (a view is the app's).
 pub fn station_api_points() -> Array[String] {
-  ["sched", "tools", "hooks", "connect", "provider.credentials", "provider.signal", "provider.stt"]
+  ["sched", "tools", "hooks", "connect", "chat", "provider.credentials", "provider.signal", "provider.stt"]
 }
 
 /// The points an app runs on its own device: its views, and a speech-to-text provider it may run beside a station
@@ -99,7 +99,7 @@ pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
     "hooks" => [ga(1L, 0L)]
     // (`v1alpha2` adds a view's own requests and its person's sign-in: `views_reach_out`)
     "views.sidebar_applet" | "views.main_page" => [alpha(1L, 1L), alpha(1L, 2L)]
-    "connect" | "provider.credentials" | "provider.signal" | "provider.stt" => [alpha(1L, 1L)]
+    "connect" | "chat" | "provider.credentials" | "provider.signal" | "provider.stt" => [alpha(1L, 1L)]
     _ => []
   }
 }
@@ -107,7 +107,7 @@ pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
 /// The version a manifest that names none is at `point`: what each point was before `apiVersions` was said, frozen
 /// whatever a host speaks now (`sched`'s is its protocol: `api_version_of`).
 pub fn api_default_of(point : String) -> SurfaceApiVersion {
-  if point.starts_with("views.") || point == "connect" || point.starts_with("provider.") {
+  if point.starts_with("views.") || point == "connect" || point == "chat" || point.starts_with("provider.") {
     SurfaceApiVersion::{ major: 1L, minor: 0L, stage: ApiStage::Alpha, pre: 1L }
   } else {
     SurfaceApiVersion::{ major: 1L, minor: 0L, stage: ApiStage::Ga, pre: 0L }
@@ -269,13 +269,15 @@ pub fn views_reach_out(m : Manifest) -> Bool {
 }
 
 /// `effect_allowed_in`, and beside it what a view of `m`'s API version adds: its own HTTP requests and its person's
-/// sign-in (`views_reach_out`).
+/// sign-in (`views_reach_out`), and what a tool of a plugin with a chat's surface (`contributes.chat`) may do over that
+/// surface's sockets: send, and set its timers (where the calling chat is not bound to the plugin its host refuses both).
 pub fn effect_allowed_for(m : Manifest, c : OpClass, e : Effect) -> Bool {
   if effect_allowed_in(c, e) {
     return true
   }
   match (c, e) {
     (OpClass::Ui, Effect::HttpRequest(_, _, _, _, _, _, _)) | (OpClass::Ui, Effect::UiSignin(_, _, _)) => views_reach_out(m)
+    (OpClass::Tool, Effect::WsSend(_, _, _, _, _)) | (OpClass::Tool, Effect::SetTimer(_, _)) => m.contributes.chat.is_some()
     _ => false
   }
 }
@@ -290,6 +292,7 @@ pub fn api_points_used(m : Manifest) -> Array[String] {
       "tools" => c.tools.length() > 0
       "hooks" => c.hook_events.length() > 0
       "connect" => c.connect.is_some()
+      "chat" => c.chat.is_some()
       _ =>
       if p.starts_with("views.") {
         let slot = p.slice(6, p.length())

@@ -1,0 +1,478 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+fn xsc_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic(msg) }
+}
+
+fn xsc_seed_guest(x : XShares, chat : String, ws : String, station : String) -> Unit {
+  let st : Kept[String] = Kept::new()
+  st.set(station, "Guest")
+  let guests : Kept[Guest] = Kept::new()
+  guests.set(ws, Guest::{ name: ws, stations: st })
+  x.state.hosted.set(chat, Hosted::{ version: 1L, hash: "", told: Kept::new(), from: "", stale_from: Kept::new(), guests: guests })
+}
+
+test "xshare cache: non-shared XStore skips shares SQL and duplicate KEY_CHAT_SHARE, sync_reach reads once, invalidations fire, and empty lapsed_share_workspaces runs 0 SQL" (w : World) {
+  station_sys::set_world(w)
+  // 1) 0 rows and 10 rows: non-shared XStore + sync_reach_if_needed runs 0 chat_shares scans and 0 duplicate KEY_CHAT_SHARE enqueues.
+  for share_count in [0, 10] {
+    let (dir, x, _, _) = xs_harness("cache-" + share_count.to_string())
+    let path = dir + "/stillfail.db"
+    let now = x.now()
+    xs_session(x.db, "s-norm", None, "lin@example.com")
+    let norm_th = xs_thread(x.db, "1.0", Some("s-norm"), ["s-norm"])
+    for i in 0..<share_count {
+      let k = "sh-" + i.to_string()
+      xs_session(x.db, k, None, "lin@example.com")
+      let _ = xs_thread(x.db, (10 + i).to_string() + ".0", Some(k), [k])
+      xsc_must(station_store::set_chat_share(x.db, k, [("w2", "W2")], false, "lin@example.com", None, now).is_ok(), "seed share")
+    }
+    let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
+    let _ = rihc_drain(b, x.db)
+    set_active_read_index_builder(Some(b))
+    // Cold sync_reach() reads chat_shares at most once (not twice for read_grants + put_grants).
+    let cold_all = AtomicInt::new(0)
+    let cold_off32 = AtomicInt::new(0)
+    x.db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _cost : Int) -> Unit {
+      if sql == "SELECT * FROM chat_shares ORDER BY rowid" { let _ = cold_all.fetch_add(1) }
+      else if sql == "SELECT 1 FROM chat_shares LIMIT 1 OFFSET 32" { let _ = cold_off32.fetch_add(1) }
+    }))
+    x.sync_reach()
+    let drained0 = rihc_drain(b, x.db)
+    xsc_must(cold_all.load() == 1, "cold sync_reach() must scan chat_shares once, got " + cold_all.load().to_string())
+    xsc_must(drained0 == 1 && cold_off32.load() == 1, "initial prepare runs once, got drained=" + drained0.to_string() + " off32=" + cold_off32.load().to_string())
+    // Steady-state non-shared XStore + sync_reach_if_needed() triggers 0 scans and 0 KEY_CHAT_SHARE work.
+    let q_all = AtomicInt::new(0)
+    let q_off32 = AtomicInt::new(0)
+    let q_empty_lapsed = AtomicInt::new(0)
+    x.db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _cost : Int) -> Unit {
+      if sql == "SELECT * FROM chat_shares ORDER BY rowid" { let _ = q_all.fetch_add(1) }
+      else if sql == "SELECT 1 FROM chat_shares LIMIT 1 OFFSET 32" { let _ = q_off32.fetch_add(1) }
+      else { let _ = q_empty_lapsed.fetch_add(1) }
+    }))
+    let rows = "[{\"type\":\"thread\",\"id\":" + norm_th.to_string() + "}]"
+    for _ in 0..<5 {
+      x.store_said(rows)
+      x.sync_reach_if_needed()
+      xsc_must(rihc_drain(b, x.db) == 0, "non-shared XStore must not enqueue KEY_CHAT_SHARE")
+    }
+    xsc_must(q_all.load() == 0, "non-shared XStore must run 0 chat_shares scans")
+    xsc_must(q_off32.load() == 0, "non-shared XStore must run 0 OFFSET 32 checks")
+    // Warm sync_reach() hits cache with 0 SQL.
+    x.sync_reach()
+    xsc_must(q_all.load() == 0 && q_off32.load() == 0, "warm sync_reach() hits cache with 0 SQL")
+    // Empty lapsed_share_workspaces executes 0 SQL.
+    let empty_before = q_all.load() + q_off32.load() + q_empty_lapsed.load()
+    match station_store::lapsed_share_workspaces(x.db, Some([]), now) {
+      Ok(ws) => xsc_must(ws.length() == 0, "empty lapsed_share_workspaces returns []")
+      Err(e) => panic("lapsed_share_workspaces: " + e.message)
+    }
+    xsc_must(q_all.load() + q_off32.load() + q_empty_lapsed.load() == empty_before, "lapsed_share_workspaces(Some([])) must execute 0 SQL")
+    // Shallow copy prevents caller mutation from corrupting cache.
+    if share_count == 10 {
+      let copy = x.shares()
+      let _ = copy.pop()
+      xsc_must(x.shares().length() == 10, "mutating returned shares copy must not mutate cache")
+    }
+    x.db.set_query_observer(None)
+    clear_active_read_index_builder(path)
+    b.stop()
+    x.db.close()
+    rihc_rm(dir)
+  }
+
+  // 2) No active ReadIndexBuilder: prepared_shares_gen must stay -1 until a builder actually accepts enqueue.
+  let (dir_nb, x_nb, _, _) = xs_harness("cache-no-builder")
+  let _ = x_nb.shares()
+  xsc_must(x_nb.prepared_shares_gen == -1 && x_nb.prepared_shares_ext == None, "no builder must not mark shares prepared")
+  x_nb.db.close()
+  rihc_rm(dir_nb)
+
+  // 3) Cache invalidation: set_chat_share, used_chat_share, external process UPDATE, next_lapse_at, and clock rollback.
+  let (dir2, x2, _, _) = xs_harness("cache-inval")
+  let path2 = dir2 + "/stillfail.db"
+  let now2 = x2.now()
+  xs_session(x2.db, "inv-1", None, "lin@example.com")
+  let scans = AtomicInt::new(0)
+  x2.db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _cost : Int) -> Unit {
+    if sql == "SELECT * FROM chat_shares ORDER BY rowid" { let _ = scans.fetch_add(1) }
+  }))
+  xsc_must(x2.shares().length() == 0 && scans.load() == 1, "initial empty scan")
+  xsc_must(x2.shares().length() == 0 && scans.load() == 1, "cache hit before write")
+  // In-process set_chat_share invalidates cache.
+  xsc_must(station_store::set_chat_share(x2.db, "inv-1", [("w2", "W2")], false, "lin@example.com", None, now2).is_ok(), "set_chat_share")
+  xsc_must(x2.shares().length() == 1 && scans.load() == 2, "set_chat_share invalidates cache")
+  // In-process used_chat_share invalidates cache (after USED_NOTE_MS elapsed since row.used).
+  xsc_must(station_store::set_chat_share(x2.db, "inv-1", [("w2", "W2")], false, "lin@example.com", None, now2 - 120000L).is_ok(), "backdate used")
+  let _ = x2.shares()
+  let scans_before_used = scans.load()
+  xsc_must(station_store::used_chat_share(x2.db, "inv-1", ["w2"], now2).unwrap_or(false), "used_chat_share updated")
+  let got_after_used = x2.shares()
+  xsc_must(scans.load() == scans_before_used + 1 && got_after_used.length() == 1 && got_after_used[0].1.to[0].used == now2, "used_chat_share invalidates cache")
+  // Clock crossing next_lapse_at invalidates cache.
+  match x2.cached_shares {
+    Some(c) => x2.cached_shares = Some(CachedShares::{ ..c, next_lapse_at: x2.now() })
+    None => panic("expected cached_shares")
+  }
+  let scans_before_lapse = scans.load()
+  let _ = x2.shares()
+  xsc_must(scans.load() == scans_before_lapse + 1, "crossing next_lapse_at invalidates cache")
+  // Clock rollback (now < min_now) invalidates cache.
+  match x2.cached_shares {
+    Some(c) => x2.cached_shares = Some(CachedShares::{ ..c, min_now: x2.now() + 60000L })
+    None => panic("expected cached_shares")
+  }
+  let scans_before_rollback = scans.load()
+  let _ = x2.shares()
+  xsc_must(scans.load() == scans_before_rollback + 1, "clock rollback invalidates cache")
+  // External process UPDATE chat_shares invalidates cache even without moving in-process chat_shares_write_gen.
+  let gen_before_ext = sql_db::chat_shares_write_gen()
+  let scans_before_ext = scans.load()
+  let lapsed_json = "[{\"workspace\":\"w2\",\"name\":\"W2\",\"used\":1}]"
+  aip_external(path2, "UPDATE chat_shares SET shared = '" + lapsed_json + "' WHERE session = 'inv-1';", 9301L)
+  xsc_must(sql_db::chat_shares_write_gen() == gen_before_ext, "external process did not bump in-process gen")
+  let after_ext = x2.shares()
+  xsc_must(scans.load() == scans_before_ext + 1 && after_ext.length() == 0, "external UPDATE invalidates cache")
+  // chat_shares_with_meta: permanent share has next_lapse_at = -1L; 32 vs 33 row threshold sets may_need_index.
+  xsc_must(station_store::set_chat_share(x2.db, "inv-1", [("w2", "W2")], false, "lin@example.com", None, now2, idle_ms=0L).is_ok(), "permanent share")
+  match station_store::chat_shares_with_meta(x2.db, now2) {
+    Ok((rows, may, next_at)) => xsc_must(rows.length() == 1 && !may && next_at == -1L, "permanent share meta")
+    Err(e) => panic(e.message)
+  }
+  for i in 1..<32 {
+    let k = "th-" + i.to_string()
+    xs_session(x2.db, k, None, "lin@example.com")
+    xsc_must(station_store::set_chat_share(x2.db, k, [("w2", "W2")], false, "lin@example.com", None, now2).is_ok(), "seed 32")
+  }
+  match station_store::chat_shares_with_meta(x2.db, now2) {
+    Ok((rows, may, next_at)) => xsc_must(rows.length() == 32 && !may && next_at == now2 + station_store::XSHARE_IDLE_MS, "32 rows meta")
+    Err(e) => panic(e.message)
+  }
+  xs_session(x2.db, "th-32", None, "lin@example.com")
+  xsc_must(station_store::set_chat_share(x2.db, "th-32", [("w2", "W2")], false, "lin@example.com", None, now2).is_ok(), "seed 33")
+  match station_store::chat_shares_with_meta(x2.db, now2) {
+    Ok((rows, may, _)) => xsc_must(rows.length() == 33 && may, "33 rows sets may_need_index=true")
+    Err(e) => panic(e.message)
+  }
+  x2.db.set_query_observer(None)
+  x2.db.close()
+  rihc_rm(dir2)
+}
+
+test "xshare cache: InFlight bypasses cache to expose external revocation without wiping cache or enqueueing KEY_CHAT_SHARE, and pure in-process wave stays Unchanged" (w : World) {
+  station_sys::set_world(w)
+  // (a) External revocation overlapping an unrelated in-flight write -> InFlight reads live SQLite (zero stale grant),
+  //     keeps cached_shares intact, and avoids KEY_CHAT_SHARE/OFFSET 32 enqueue; after wave ends, Changed refreshes cache.
+  let (dir, x, _, _) = xs_harness("cache-inflight")
+  let path = dir + "/stillfail.db"
+  let now = x.now()
+  xs_session(x.db, "if-1", None, "lin@example.com")
+  let th = xs_thread(x.db, "20.0", Some("if-1"), ["if-1"])
+  xsc_must(station_store::set_chat_share(x.db, "if-1", [("w2", "W2")], true, "lin@example.com", Some(th), now).is_ok(), "seed share")
+  xsc_seed_guest(x, "if-1", "w2", "st-guest")
+  let b = ReadIndexBuilder::new(path, host_runtime::CancelToken::new(), handover_open=true)
+  let _ = rihc_drain(b, x.db)
+  set_active_read_index_builder(Some(b))
+  x.sync_reach()
+  let _ = rihc_drain(b, x.db)
+  xsc_must(x.plane.can_read("st-guest", "w2", "if-1") && x.plane.can_put("st-guest", "w2", "w1", "if-1", now), "grants active before revoke")
+  let (fk, eg) = match x.cached_shares { Some(c) => c.ext_token; None => panic("expected cached_shares") }
+  let q_all = AtomicInt::new(0)
+  let q_off32 = AtomicInt::new(0)
+  x.db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _cost : Int) -> Unit {
+    if sql == "SELECT * FROM chat_shares ORDER BY rowid" { let _ = q_all.fetch_add(1) }
+    else if sql == "SELECT 1 FROM chat_shares LIMIT 1 OFFSET 32" { let _ = q_off32.fetch_add(1) }
+  }))
+  // Revoke chat_shares externally before holding BEGIN IMMEDIATE so blocked unrelated write yields true InFlight.
+  let lapsed_json = "[{\"workspace\":\"w2\",\"name\":\"W2\",\"used\":1}]"
+  let ext_w = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext open") }
+  xsc_must(ext_w.exec("UPDATE chat_shares SET shared = '" + lapsed_json + "' WHERE session = 'if-1'").is_ok(), "ext revoke")
+  let _ = ext_w.close()
+  let locker = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) {
+    Ok(d) => d
+    Err(_) => panic("locker open")
+  }
+  xsc_must(locker.exec("BEGIN IMMEDIATE").is_ok(), "locker begin")
+  let seq0 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic("bw attach: " + e.message) }
+      let _ = bw.run("UPDATE jobs SET name = 'x' WHERE id = 'missing-job'", [])
+      bw.close()
+    })
+    let dl = clock_monotonic_us() + 2000000L
+    while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl { () }
+    xsc_must(sql_db::file_stamp_commit_seq() != seq0, "blocked writer entered begin_file_commit")
+    xsc_must(x.db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::InFlight, "stamp must be InFlight")
+    xsc_must(x.shares().length() == 0, "InFlight bypasses cache so external revocation is visible immediately")
+    xsc_must(match x.cached_shares { Some(c) => c.ext_token == (fk, eg); None => false }, "InFlight keeps cached_shares intact")
+    x.sync_reach_if_needed()
+    xsc_must(!x.plane.can_read("st-guest", "w2", "if-1") && !x.plane.can_put("st-guest", "w2", "w1", "if-1", now), "InFlight revokes plane grants immediately")
+    xsc_must(x.reach_dirty && x.reach_synced_shares_ext == None, "InFlight publish does not falsely mark stale cached token as synced")
+    xsc_must(match x.cached_shares { Some(c) => c.ext_token == (fk, eg); None => false }, "sync_reach_if_needed during InFlight keeps cached_shares intact")
+    xsc_must(q_all.load() == 2, "InFlight bypassed cache twice (shares + sync_reach_if_needed)")
+    xsc_must(q_off32.load() == 0, "InFlight must run 0 OFFSET 32 checks")
+    xsc_must(rihc_drain(b, x.db) == 0, "InFlight must not enqueue KEY_CHAT_SHARE")
+    let _ = locker.exec("ROLLBACK")
+  })
+  xsc_must(x.db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Changed, "stamp resolves to Changed once writer exits")
+  let scans_after = q_all.load()
+  x.sync_reach_if_needed()
+  xsc_must(q_all.load() == scans_after + 1, "Changed refreshes cache cleanly after InFlight")
+  xsc_must(match x.cached_shares { Some(c) => c.ext_token != (fk, eg) && c.rows.length() == 0; None => false }, "refreshed cache carries new token and empty rows")
+
+  // (b) Pure in-process overlapping write wave on unrelated table: stays Unchanged before/after wave, 0 SQL and 0 enqueue.
+  xsc_must(station_store::set_chat_share(x.db, "if-1", [("w2", "W2")], true, "lin@example.com", Some(th), now).is_ok(), "re-seed share")
+  x.sync_reach()
+  let _ = rihc_drain(b, x.db)
+  let (fk2, eg2) = match x.cached_shares { Some(c) => c.ext_token; None => panic("expected cached_shares 2") }
+  let q_wave_all = AtomicInt::new(0)
+  let q_wave_off32 = AtomicInt::new(0)
+  x.db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _cost : Int) -> Unit {
+    if sql == "SELECT * FROM chat_shares ORDER BY rowid" { let _ = q_wave_all.fetch_add(1) }
+    else if sql == "SELECT 1 FROM chat_shares LIMIT 1 OFFSET 32" { let _ = q_wave_off32.fetch_add(1) }
+  }))
+  xsc_must(locker.exec("BEGIN IMMEDIATE").is_ok(), "locker begin 2")
+  let seq1 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    for ts_val in [2, 3] {
+      spawn(s, fn() -> Unit {
+        let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic("bw attach 2: " + e.message) }
+        xsc_must(bw.run("UPDATE sessions SET last_active_at = ?1 WHERE key = 'if-1'", [base_codec::json_int(ts_val)]).is_ok(), "unrelated write")
+        bw.close()
+      })
+    }
+    let dl = clock_monotonic_us() + 2000000L
+    while sql_db::file_stamp_commit_seq() < seq1 + 2 && clock_monotonic_us() < dl { () }
+    xsc_must(sql_db::file_stamp_commit_seq() == seq1 + 2, "both unrelated writers in flight")
+    xsc_must(x.db.external_write_token() is None, "external_write_token None during wave")
+    xsc_must(x.db.check_external_stamp(fk2, eg2) is sql_db::ExternalStampCheck::Unchanged, "pure wave stays Unchanged")
+    xsc_must(x.shares().length() == 1, "shares hits cache during pure wave")
+    x.sync_reach_if_needed()
+    let _ = locker.exec("ROLLBACK")
+  })
+  let _ = locker.close()
+  xsc_must(x.db.check_external_stamp(fk2, eg2) is sql_db::ExternalStampCheck::Unchanged, "pure wave commits cleanly to Unchanged")
+  xsc_must(match x.cached_shares { Some(c) => c.ext_token == (fk2, eg2); None => false }, "cache token retained after wave")
+  xsc_must(x.shares().length() == 1, "shares hits retained cache after wave")
+  x.sync_reach_if_needed()
+  xsc_must(q_wave_all.load() == 0 && q_wave_off32.load() == 0 && rihc_drain(b, x.db) == 0, "zero SQL and zero enqueue across pure wave")
+  x.db.set_query_observer(None)
+  clear_active_read_index_builder(path)
+  b.stop()
+  x.db.close()
+  rihc_rm(dir)
+}
+
+test "xshare cache: external UPDATE, next_lapse_at expiry, and clock rollback trigger sync_reach_if_needed without reach_dirty, and read error keeps reach_dirty" (w : World) {
+  station_sys::set_world(w)
+  let (dir, x, _, _) = xs_harness("cache-reach-inval")
+  let path = dir + "/stillfail.db"
+  let now = x.now()
+  xs_session(x.db, "r-1", None, "lin@example.com")
+  let th = xs_thread(x.db, "30.0", Some("r-1"), ["r-1"])
+  xsc_must(station_store::set_chat_share(x.db, "r-1", [("w2", "W2")], true, "lin@example.com", Some(th), now).is_ok(), "seed writable share")
+  xsc_seed_guest(x, "r-1", "w2", "st-guest")
+  let scans = AtomicInt::new(0)
+  x.db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _cost : Int) -> Unit {
+    if sql == "SELECT * FROM chat_shares ORDER BY rowid" { let _ = scans.fetch_add(1) }
+  }))
+  x.sync_reach()
+  xsc_must(!x.reach_dirty && scans.load() == 1, "cold sync_reach populates cache and clears reach_dirty")
+  xsc_must(x.plane.can_read("st-guest", "w2", "r-1"), "read grant active")
+  xsc_must(x.plane.can_put("st-guest", "w2", "w1", "r-1", now), "put grant active")
+  // External process UPDATE lapses share without setting reach_dirty (no reconcile call).
+  let lapsed_json = "[{\"workspace\":\"w2\",\"name\":\"W2\",\"used\":1}]"
+  aip_external(path, "UPDATE chat_shares SET shared = '" + lapsed_json + "' WHERE session = 'r-1';", 9302L)
+  xsc_must(!x.reach_dirty, "external UPDATE did not set reach_dirty")
+  let scans_ext = scans.load()
+  x.sync_reach_if_needed()
+  xsc_must(scans.load() == scans_ext + 1, "sync_reach_if_needed re-synced on external UPDATE")
+  xsc_must(!x.plane.can_read("st-guest", "w2", "r-1"), "read grant revoked after external UPDATE")
+  xsc_must(!x.plane.can_put("st-guest", "w2", "w1", "r-1", now), "put grant revoked after external UPDATE")
+  // Re-seed live share and sync; next_lapse_at expiry triggers sync_reach_if_needed without reach_dirty.
+  xsc_must(station_store::set_chat_share(x.db, "r-1", [("w2", "W2")], true, "lin@example.com", Some(th), now).is_ok(), "re-seed writable share")
+  x.sync_reach()
+  xsc_must(!x.reach_dirty && x.plane.can_read("st-guest", "w2", "r-1"), "grant restored")
+  match x.cached_shares {
+    Some(c) => x.cached_shares = Some(CachedShares::{ ..c, next_lapse_at: x.now() })
+    None => panic("expected cached_shares")
+  }
+  let scans_lapse = scans.load()
+  x.sync_reach_if_needed()
+  xsc_must(scans.load() == scans_lapse + 1, "sync_reach_if_needed re-synced on next_lapse_at expiry")
+  // Clock rollback triggers sync_reach_if_needed without reach_dirty.
+  match x.cached_shares {
+    Some(c) => x.cached_shares = Some(CachedShares::{ ..c, min_now: x.now() + 60000L })
+    None => panic("expected cached_shares")
+  }
+  let scans_rb = scans.load()
+  x.sync_reach_if_needed()
+  xsc_must(scans.load() == scans_rb + 1, "sync_reach_if_needed re-synced on clock rollback")
+  // Read error during sync_reach() keeps reach_dirty = true and reach_synced_* cleared.
+  xsc_must(x.db.exec("DROP TABLE chat_shares").is_ok(), "drop chat_shares to force read error")
+  x.sync_reach()
+  xsc_must(x.reach_dirty && x.reach_synced_shares_gen == -1 && x.reach_synced_shares_ext == None && x.reach_synced_ws_gen == -1, "read error keeps reach_dirty=true and clears synced markers")
+  x.db.set_query_observer(None)
+  x.db.close()
+  rihc_rm(dir)
+}
+
+test "xshare cache: P1-1 shares() refresh preserves unpublished revocation, P1-2 tracks sessions.ws and read error, P2-1 33-row InFlight skips enqueue, P2-2 mixed targets next_lapse_at" (w : World) {
+  station_sys::set_world(w)
+  // 1) P1-1: external revocation read first by plain x.shares() must still be published by sync_reach_if_needed().
+  let (dir1, x1, _, _) = xs_harness("cache-p1-1")
+  let path1 = dir1 + "/stillfail.db"
+  let now1 = x1.now()
+  xs_session(x1.db, "p11", None, "lin@example.com")
+  let th1 = xs_thread(x1.db, "40.0", Some("p11"), ["p11"])
+  xsc_must(station_store::set_chat_share(x1.db, "p11", [("w2", "W2")], true, "lin@example.com", Some(th1), now1).is_ok(), "seed p11")
+  xsc_seed_guest(x1, "p11", "w2", "st-guest")
+  x1.sync_reach()
+  xsc_must(!x1.reach_dirty && x1.plane.can_read("st-guest", "w2", "p11") && x1.plane.can_put("st-guest", "w2", "w1", "p11", now1), "p11 grants live")
+  let old_ext = x1.reach_synced_shares_ext
+  let lapsed_json = "[{\"workspace\":\"w2\",\"name\":\"W2\",\"used\":1}]"
+  aip_external(path1, "UPDATE chat_shares SET shared = '" + lapsed_json + "' WHERE session = 'p11';", 9401L)
+  xsc_must(x1.shares().length() == 0, "plain shares() observes external revocation")
+  xsc_must(x1.reach_dirty, "plain shares() refresh marks reach_dirty")
+  xsc_must(match x1.cached_shares { Some(c) => Some(c.ext_token) != old_ext; None => false }, "plain shares() stored new ext_token")
+  let new_ext = match x1.cached_shares { Some(c) => Some(c.ext_token); None => None }
+  x1.sync_reach_if_needed()
+  xsc_must(!x1.plane.can_read("st-guest", "w2", "p11") && !x1.plane.can_put("st-guest", "w2", "w1", "p11", now1), "sync_reach_if_needed publishes revocation after plain shares()")
+  xsc_must(!x1.reach_dirty && x1.reach_synced_shares_ext == new_ext, "sync_reach_if_needed records new synced ext_token")
+  // 2) P1-2: in-process UPDATE sessions SET ws moves put grant via thread_ws_write_gen; session_ws SQL error keeps reach_dirty.
+  xsc_must(station_store::set_chat_share(x1.db, "p11", [("w2", "W2")], true, "lin@example.com", Some(th1), now1).is_ok(), "re-seed p11")
+  x1.sync_reach()
+  xsc_must(x1.plane.can_put("st-guest", "w2", "w1", "p11", now1), "p11 put targets w1")
+  let cs_gen_before = sql_db::chat_shares_write_gen()
+  let ws_gen_before = sql_db::thread_ws_write_gen()
+  xsc_must(x1.db.run("UPDATE sessions SET ws = 'w3' WHERE key = 'p11'", []).is_ok(), "move session ws to w3")
+  xsc_must(sql_db::chat_shares_write_gen() == cs_gen_before && sql_db::thread_ws_write_gen() != ws_gen_before, "only thread_ws_write_gen moved")
+  x1.sync_reach_if_needed()
+  xsc_must(!x1.plane.can_put("st-guest", "w2", "w1", "p11", now1) && x1.plane.can_put("st-guest", "w2", "w3", "p11", now1), "sync_reach_if_needed moved put grant to w3")
+  xsc_must(!x1.reach_dirty && x1.reach_synced_ws_gen == sql_db::thread_ws_write_gen(), "synced ws_gen recorded")
+  xsc_must(x1.db.exec("DROP TABLE sessions").is_ok(), "drop sessions to force session_ws read error")
+  x1.sync_reach()
+  xsc_must(x1.reach_dirty && x1.reach_synced_shares_gen == -1 && x1.reach_synced_shares_ext == None && x1.reach_synced_ws_gen == -1, "session_ws read error keeps reach_dirty=true and clears synced markers")
+  x1.db.close()
+  rihc_rm(dir1)
+
+  // 3) P2-1: 33-row large table under InFlight strictly runs 0 OFFSET 32 and enqueues 0 KEY_CHAT_SHARE.
+  let (dir2, x2, _, _) = xs_harness("cache-p2-1-33rows")
+  let path2 = dir2 + "/stillfail.db"
+  let now2 = x2.now()
+  for i in 0..<33 {
+    let k = "big-" + i.to_string()
+    xs_session(x2.db, k, None, "lin@example.com")
+    let th = xs_thread(x2.db, (50 + i).to_string() + ".0", Some(k), [k])
+    xsc_must(station_store::set_chat_share(x2.db, k, [("w2", "W2")], false, "lin@example.com", Some(th), now2).is_ok(), "seed big share")
+  }
+  let b = ReadIndexBuilder::new(path2, host_runtime::CancelToken::new(), handover_open=true)
+  let _ = rihc_drain(b, x2.db)
+  set_active_read_index_builder(Some(b))
+  x2.sync_reach()
+  let _ = rihc_drain(b, x2.db)
+  // Re-sync after the initial 33-row index DDL finishes so (fk, eg) tracks the current ext_gen.
+  x2.sync_reach()
+  let _ = rihc_drain(b, x2.db)
+  let (fk, eg) = match x2.cached_shares { Some(c) => c.ext_token; None => panic("expected 33-row cache") }
+  xsc_must(x2.db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::Unchanged, "33-row stamp settled Unchanged before ext revoke")
+  let ext_w = match sqlite_ffi::Db::open(path2, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext open 33") }
+  xsc_must(ext_w.exec("UPDATE chat_shares SET shared = '" + lapsed_json + "' WHERE session = 'big-0'").is_ok(), "ext revoke big-0")
+  let _ = ext_w.close()
+  let q_off32 = AtomicInt::new(0)
+  x2.db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], _rows : Int, _cost : Int) -> Unit {
+    if sql == "SELECT 1 FROM chat_shares LIMIT 1 OFFSET 32" { let _ = q_off32.fetch_add(1) }
+  }))
+  let locker = match sqlite_ffi::Db::open(path2, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("locker open 33") }
+  xsc_must(locker.exec("BEGIN IMMEDIATE").is_ok(), "locker begin 33")
+  let seq0 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let bw = match sql_db::Db::attach(path2, wait_ms=5000) { Ok(d) => d; Err(e) => panic("bw attach 33: " + e.message) }
+      let _ = bw.run("UPDATE jobs SET name = 'x' WHERE id = 'missing-job'", [])
+      bw.close()
+    })
+    let dl = clock_monotonic_us() + 2000000L
+    while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl { () }
+    xsc_must(sql_db::file_stamp_commit_seq() != seq0, "blocked writer entered begin_file_commit 33")
+    xsc_must(x2.db.check_external_stamp(fk, eg) is sql_db::ExternalStampCheck::InFlight, "33-row stamp must be InFlight")
+    xsc_must(x2.shares().length() == 32, "33-row InFlight returns live 32 shares immediately")
+    xsc_must(q_off32.load() == 0 && rihc_drain(b, x2.db) == 0, "33-row InFlight must skip OFFSET 32 and KEY_CHAT_SHARE")
+    let _ = locker.exec("ROLLBACK")
+  })
+  let _ = locker.close()
+  x2.db.set_query_observer(None)
+  clear_active_read_index_builder(path2)
+  b.stop()
+  x2.db.close()
+  rihc_rm(dir2)
+
+  // 4) P2-2: single row with 3 targets (1 permanent, 1 lapsed, 1 soon-to-lapse) reports exact next_lapse_at and target sets.
+  let (dir3, x3, _, _) = xs_harness("cache-p2-2-mixed")
+  let now3 = x3.now()
+  xs_session(x3.db, "mix-1", None, "lin@example.com")
+  let used_soon = now3 - station_store::XSHARE_IDLE_MS + 5000L
+  let exp_soon = used_soon + station_store::XSHARE_IDLE_MS
+  let mixed_json =
+  "[{\"workspace\":\"w-perm\",\"name\":\"Perm\",\"used\":" + now3.to_string() + ",\"idleMs\":0}," +
+  "{\"workspace\":\"w-gone\",\"name\":\"Gone\",\"used\":1,\"idleMs\":" + station_store::XSHARE_IDLE_MS.to_string() + "}," +
+  "{\"workspace\":\"w-soon\",\"name\":\"Soon\",\"used\":" + used_soon.to_string() + ",\"idleMs\":" + station_store::XSHARE_IDLE_MS.to_string() + "}]"
+  xsc_must(x3.db.run("INSERT INTO chat_shares (session, shared, write, by, at) VALUES ('mix-1', ?1, 0, 'lin@example.com', ?2)", [base_codec::json_str(mixed_json), sql_db::int64_to_json(now3)]).is_ok(), "insert mixed share")
+  match station_store::chat_shares_with_meta(x3.db, now3) {
+    Ok((rows, may, next_at)) => {
+      xsc_must(rows.length() == 1 && !may && next_at == exp_soon, "mixed targets exact next_lapse_at")
+      let to = rows[0].1.to
+      xsc_must(to.length() == 2 && to[0].workspace == "w-perm" && to[1].workspace == "w-soon", "mixed targets live before expiry")
+    }
+    Err(e) => panic("mixed before: " + e.message)
+  }
+  match station_store::chat_shares_with_meta(x3.db, exp_soon) {
+    Ok((rows, _, next_at)) => {
+      xsc_must(rows.length() == 1 && next_at == -1L, "after expiry only permanent target remains with next_lapse_at=-1")
+      let to = rows[0].1.to
+      xsc_must(to.length() == 1 && to[0].workspace == "w-perm", "mixed targets live at expiry")
+    }
+    Err(e) => panic("mixed after: " + e.message)
+  }
+  x3.db.close()
+  rihc_rm(dir3)
+}
+
+test "xshare cache: sql_db Db::exec multi-statement BEGIN..COMMIT holds and releases chat_shares barrier" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-sql-db-cs-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  xsc_must(station_sys::mkdir_p(dir), "mkdir")
+  let path = dir + "/stillfail.db"
+  let setup = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create db: " + e.message) }
+  xsc_must(setup.exec("CREATE TABLE IF NOT EXISTS chat_shares (session TEXT PRIMARY KEY, shared TEXT NOT NULL, write INTEGER NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL)").is_ok(), "create table")
+  setup.close()
+  let db = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach db: " + e.message) }
+  let g0 = sql_db::chat_shares_write_gen()
+  xsc_must(db.exec("BEGIN; INSERT INTO chat_shares (session, shared, write, by, at) VALUES ('s1', '[]', 0, 'lin@example.com', 1); COMMIT; SELECT 1").is_ok(), "batch commit+select")
+  xsc_must(!sql_db::chat_shares_committing() && sql_db::chat_shares_write_gen() == g0 + 2, "batch commit+select double-bumped and released barrier")
+  let g1 = sql_db::chat_shares_write_gen()
+  xsc_must(db.exec("BEGIN; INSERT INTO chat_shares (session, shared, write, by, at) VALUES ('s2', '[]', 0, 'lin@example.com', 2); COMMIT; BEGIN").is_ok(), "batch commit+trailing begin")
+  xsc_must(!sql_db::chat_shares_committing() && sql_db::chat_shares_write_gen() == g1 + 2, "trailing begin still double-bumped and released barrier")
+  xsc_must(db.exec("ROLLBACK").is_ok(), "rollback trailing begin")
+  xsc_must(!sql_db::chat_shares_committing() && sql_db::chat_shares_write_gen() > g1 + 2, "rollback published pending chat_shares write")
+  // was_auto = false multi-statement batches crossing COMMIT/BEGIN must also double-bump and release before trailing ROLLBACK.
+  xsc_must(db.exec("BEGIN").is_ok(), "open tx for delete batch")
+  let g2 = sql_db::chat_shares_write_gen()
+  xsc_must(db.exec("DELETE FROM chat_shares; COMMIT; BEGIN").is_ok(), "delete+commit+begin batch")
+  xsc_must(!sql_db::chat_shares_committing() && sql_db::chat_shares_write_gen() == g2 + 2, "delete+commit+begin double-bumped and released barrier")
+  xsc_must(db.exec("ROLLBACK").is_ok(), "rollback delete batch")
+  xsc_must(db.exec("BEGIN").is_ok(), "open empty tx for commit+delete batch")
+  let g3 = sql_db::chat_shares_write_gen()
+  xsc_must(db.exec("COMMIT; DELETE FROM chat_shares; BEGIN").is_ok(), "commit+delete+begin batch")
+  xsc_must(!sql_db::chat_shares_committing() && sql_db::chat_shares_write_gen() == g3 + 2, "commit+delete+begin double-bumped and released barrier")
+  xsc_must(db.exec("ROLLBACK").is_ok(), "rollback commit+delete batch")
+  db.close()
+  rihc_rm(dir)
+}

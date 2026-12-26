@@ -20,8 +20,8 @@ fn policy_test_feedback_json() -> codec::Json {
 test "chat_entry_policy covers all 14 Entry variants accurately" {
   let msg_mine : sfbase::Message = sfbase::Message::{ ..chat_body_none, mine: true, said: true }
   let msg_other : sfbase::Message = sfbase::Message::{ ..chat_body_none, mine: false, said: false }
-  let ag_started : sfbase::Agent = sfbase::Agent::{ ..sfbase::agent_of(codec::Json::Object(collections::ordered_map_new())), key: "a1", started: true }
-  let ag_idle : sfbase::Agent = sfbase::Agent::{ ..sfbase::agent_of(codec::Json::Object(collections::ordered_map_new())), key: "a2", started: false }
+  let ag_started : sfbase::Agent = sfbase::Agent::{ ..sfbase::agent_blank(), key: "a1", started: true }
+  let ag_idle : sfbase::Agent = sfbase::Agent::{ ..sfbase::agent_blank(), key: "a2", started: false }
   let sent_else : sfbase::Elsewhere = sfbase::elsewhere_of(codec::Json::Object(collections::ordered_map_new()))
 
   // Structural non-list items

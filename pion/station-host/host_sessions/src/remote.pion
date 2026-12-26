@@ -555,10 +555,10 @@ fn answer_outflow_reads(
 // A request of another station, admitted by the roster (jobs/remote.ts `answer`; `task.changed`: a task started
 // from here changed there, its source asks it what).
 fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner, waits : WaitPool, connect_pool : WaitPool, req : host_mesh::PeerRequest) -> Unit {
-  let hosts = match self.hosts { Some(h) => h; None => { req.discard_spool(); req.answer(Err("station stopping")); return } }
-  let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.discard_spool(); req.answer(Err("invalid request")); return } }
+  let hosts = match self.hosts { Some(h) => h; None => { req.answer(Err("station stopping")); return } }
+  let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid request")); return } }
   let is_rig_ws = match check_rig_peer_gate(self.data, self.devices, req.workspace, req.peer, request, allow_rig=req.allow_rig) {
-    Err(e) => { req.discard_spool(); req.answer(Err(e)); return }
+    Err(e) => { req.answer(Err(e)); return }
     Ok(v) => v
   }
   if !is_rig_ws && req.workspace != "" && req.peer != "" {
@@ -751,7 +751,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   let mut spooled_path : Option[String] = None
   match req.spool {
     Some(sp) => {
-      if sp.error != "" { req.discard_spool(); req.answer(Err(sp.error)); return }
+      if sp.error != "" { req.answer(Err(sp.error)); return }
       spooled_path = Some(sp.path)
     }
     None => ()
@@ -766,7 +766,6 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     }
   }
   hosts.remote.handle_peer_request(req.workspace,req.peer,request,req.bytes(),fn(r : Result[station_sessions_host::HandleResult,station_sessions_host::RpcError]) -> Unit {
-    if r.is_err() { req.discard_spool() }
     if is_rig_ws && r.is_ok() { record_rig_prepare_command(devs, req.workspace, req.peer, request) }
     req.answer(match r { Ok(h) => Ok(host_mesh::PeerAnswer::of(h.response,h.out_bytes)); Err(e) => Err(e.message) })
   },recheck_peer_auth=Some(recheck),spooled_path=spooled_path)
@@ -944,7 +943,13 @@ fn Remoting::forward(self : Remoting, session : String, workspace : Option[Strin
     Ok(Some(job)) => fields.push(("job", base_codec::json_str(job)))
     Ok(None) => ()
   }
+  // (a stop answers it at once, peer_tool_calls.pion: what that station answers after is dropped)
+  let calls = self.peer_calls
+  let restarted = fn(sent : Bool) -> Unit { done(Ok(base_codec::json_stringify(peer_restarts(field(args, "station").trim(), sent, acts=true)))) }
+  if calls.closing { restarted(false); return }
+  let n = calls.begin(fn() -> Unit { restarted(true) })
   let _ = plane.try_forward_to(base_codec::json_obj(fields),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+    if !calls.end(n) { return }
     match r {
       Err(e) => done(Err(e))
       Ok(a) => done(Ok(match a.json() { Str(text) => text; v => base_codec::json_stringify(v) }))

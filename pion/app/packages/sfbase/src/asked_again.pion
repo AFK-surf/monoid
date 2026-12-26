@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "signals"
 
@@ -28,11 +29,11 @@ pub fn topic_value_held(src : Source, name : String, params : collections::Order
 }
 
 ///|
-/// Chat `r`'s head JSON (`chat_head_json`, without `messages`): what it last was while the `chat` topic is asked again
+/// Chat `r`'s head (`chat_head_raw`, without `messages`): what it last was while the `chat` topic is asked again
 /// (no value, no error), read as it changes.
-pub fn chat_head_json_held(src : Source, r : ChatRef) -> signals::Computed[Option[codec::Json]] {
+pub fn chat_head_raw_held(src : Source, r : ChatRef) -> signals::Computed[Option[core_bus::TypedChatView]] {
   signals::computed(fn(was) {
-    match chat_head_json(src, r) {
+    match chat_head_raw(src, r) {
       Some(v) => Some(v)
       Option::None =>
       match (src.topic("chat", chat_params(r)).get().error, was) {
@@ -42,7 +43,7 @@ pub fn chat_head_json_held(src : Source, r : ChatRef) -> signals::Computed[Optio
     }
   }, same=fn(a, b) {
     match (a, b) {
-      (Some(x), Some(y)) => physical_equal(x, y)
+      (Some(x), Some(y)) => chat_head_raw_same(x, y)
       (None, None) => true
       _ => false
     }

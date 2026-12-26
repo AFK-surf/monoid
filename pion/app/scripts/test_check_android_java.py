@@ -609,7 +609,9 @@ class CheckAndroidJavaTest(unittest.TestCase):
 class PlainJvmTest(unittest.TestCase):
     """The app's plain Java, run off a phone: each class with its own test's `main`."""
 
-    def run_jvm(self, name: str) -> None:
+    def run_jvm(
+        self, name: str, *, source_name: str | None = None, javac_args: tuple[str, ...] = (),
+    ) -> None:
         javac = shutil.which("javac")
         java = shutil.which("java")
         if (not javac or not java) and os.environ.get("JAVA_HOME"):
@@ -621,7 +623,7 @@ class PlainJvmTest(unittest.TestCase):
                 self.fail(f"javac/java required in CI for {name}Test")
             self.skipTest("javac/java not available")
         app_root = SCRIPT_DIR.parent
-        src = app_root / f"android/app/src/main/java/dev/mbui/{name}.java"
+        src = app_root / f"android/app/src/main/java/dev/mbui/{source_name or name}.java"
         test_src = app_root / f"android/test/{name}Test.java"
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "classes"
@@ -638,7 +640,7 @@ class PlainJvmTest(unittest.TestCase):
                     "static void said(byte[] json, byte[] pcm) { SpeechCaptureTest.said(json); }",
                 ), encoding="utf-8")
             comp = subprocess.run(
-                [javac, "-source", "17", "-target", "17", "-d", str(out), str(src), str(test_src)],
+                [javac, "-source", "17", "-target", "17", *javac_args, "-d", str(out), str(src), str(test_src)],
                 capture_output=True,
                 text=True,
             )
@@ -659,6 +661,19 @@ class PlainJvmTest(unittest.TestCase):
 
     def test_handover_peers_jvm_suite(self) -> None:
         self.run_jvm("HandoverPeers")
+
+    def test_live_watch_text_jvm_suite(self) -> None:
+        # Only javac needs org.json. The text checks build the snapshot directly.
+        try:
+            android_jar, _, _ = MOD.find_sdk_tools(None, "36")
+        except MOD.GateError as exc:
+            if os.environ.get("CI") == "true" and sys.platform == "linux":
+                raise
+            self.skipTest(str(exc))
+        self.run_jvm(
+            "LiveWatchText", source_name="LiveWatchSnapshot",
+            javac_args=("-encoding", "UTF-8", "-cp", str(android_jar)),
+        )
 
 
 if __name__ == "__main__":

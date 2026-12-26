@@ -24,14 +24,14 @@ pub enum ChatThrough {
 /// Where chat `chat` (its head, as the core's `chat` says it) came from: a Comma Task's (Comma alone, in no place),
 /// a Feishu chat's (its thread's surface, or a link to it), else Slack's where it is in a place; none where it is
 /// still.fail's own (no place, no surface of another).
-pub fn chat_through(chat : Option[codec::Json]) -> Option[ChatThrough] {
-  let surface = settings::text(settings::field(chat, "thread"), "surface")
-  let place = settings::text(chat, "place")
+pub fn chat_through(chat : Option[core_bus::TypedChatView]) -> Option[ChatThrough] {
+  let surface = match chat { Some(s) => match s.thread { Some(th) => th.surface; _ => "" }; _ => "" }
+  let place = match chat { Some(s) => s.place.unwrap_or(""); _ => "" }
   if surface.starts_with("comma:") {
     Some(.Comma)
   } else if place == "" {
     Option::None
-  } else if surface.starts_with("feishu:") || settings::text(chat, "feishuUrl") != "" {
+  } else if surface.starts_with("feishu:") || (match chat { Some(s) => s.feishu_url.unwrap_or("") != ""; _ => false }) {
     Some(.Feishu)
   } else {
     Some(.Slack)
@@ -39,14 +39,10 @@ pub fn chat_through(chat : Option[codec::Json]) -> Option[ChatThrough] {
 }
 
 ///|
-/// Who started the chat whose thread is `thread`, as its info names them: the name they are shown by, else the one
-/// they have; "" where it is not said.
-pub fn chat_creator_said(thread : Option[codec::Json]) -> String {
-  let creator = settings::field(thread, "creator")
-  match settings::text(settings::field(creator, "shown"), "display") {
-    "" => settings::text(creator, "name")
-    d => d
-  }
+/// Who started chat `chat` (its head), as its info names them: the name they are shown by, else the one they have; ""
+/// where it is not said.
+pub fn chat_creator_said(chat : Option[core_bus::TypedChatView]) -> String {
+  match sfbase::chat_head_raw_creator(chat) { Some(p) => if p.display != "" { p.display } else { p.name }; Option::None => "" }
 }
 
 ///|
@@ -72,13 +68,13 @@ pub fn ChatHolds::any(self : ChatHolds) -> Bool {
 /// What is in chat `r` as its head `chat` says it (ChatHolds): what is in its thread (things_now; none before it has
 /// one), its letters (only once it has a thread), and the files of its workspace's stations (their rows, read as every
 /// list reads them: sfbase's dv_stations).
-pub fn chat_holds_said(src : sfbase::Source, r : sfbase::ChatRef, chat : Option[codec::Json]) -> ChatHolds {
-  let thread = sfbase::opt_number(settings::field(chat, "thread"), "id")
+pub fn chat_holds_said(src : sfbase::Source, r : sfbase::ChatRef, chat : Option[core_bus::TypedChatView]) -> ChatHolds {
+  let thread = match chat { Some(s) => match s.thread { Some(th) => Some(th.id.to_double()); _ => Option::None }; _ => Option::None }
   let (said, pulls) = match thread {
-    Some(th) => things_now(src, sfbase::chat_station_of_json(r.station, chat), th)
+    Some(th) => things_now(src, sfbase::chat_head_raw_station(r.station, chat), th)
     Option::None => (0, [].take_imm())
   }
-  let letters = if thread is Some(_) { settings::number(chat, "letters").to_int() } else { 0 }
+  let letters = if thread is Some(_) { match chat { Some(s) => s.letters.unwrap_or(0L).to_int(); _ => 0 } } else { 0 }
   let files = collections::arr_iter(sfbase::dv_stations(src, settings::workspace_of(r.station)).0.unwrap_or([])).any(fn(s) { s.drive })
   ChatHolds::{ thread: thread, pulls: pulls, said: said, files: files, letters: letters }
 }

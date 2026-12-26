@@ -348,9 +348,7 @@ uncalled readops_chats::clear_search_chats_cache | 2026-12-24 | empties a cache 
 uncalled readops_chats::member_mentions_scan_count | 2026-12-24 | reads the state tests check
 uncalled readops_chats::opened_view_cache_counts | 2026-12-24 | reads the state tests check
 uncalled readops_chats::opened_view_kept_files | 2026-12-24 | reads the state tests check
-uncalled readops_chats::search_chats_cache_counts | 2026-12-24 | reads the state tests check
 uncalled readops_chats::search_chats_kept_files | 2026-12-24 | reads the state tests check
-uncalled readops_chats::search_chats_rebuild_counts | 2026-12-25 | reads the zero-PII search corpus rebuild reason counters tests check
 uncalled readops_chats::search_chats_waiter_count | 2026-12-24 | reads the state tests check
 uncalled readops_chats::set_answers_cache_off | 2026-12-24 | turns a cache off or lowers its bound, for tests
 uncalled readops_chats::set_opened_view_cache_off | 2026-12-24 | turns a cache off or lowers its bound, for tests
@@ -372,7 +370,6 @@ uncalled readops_local::usage_groups_cache_probes | 2026-12-24 | reads the state
 uncalled readops_local::usage_groups_kept_entries | 2026-12-24 | reads the state tests check
 uncalled readops_local::usage_groups_kept_rows | 2026-12-24 | reads the state tests check
 uncalled readops_usage::clear_outflow_threads_cache | 2026-12-24 | empties a cache between tests
-uncalled readops_usage::outflow_threads_cache_counts | 2026-12-24 | reads the state tests check
 uncalled readops_usage::outflow_threads_cache_size | 2026-12-24 | reads the state tests check
 uncalled readops_usage::set_outflow_threads_cache_off | 2026-12-24 | turns a cache off or lowers its bound, for tests
 uncalled readops_views::SESSION_STATS_SQL | 2026-12-24 | the statement over every session, which the tests hold the bounded one to
@@ -424,6 +421,9 @@ uncalled station_store::Store::set_chat_kept | 2026-12-24 | a test writes by it 
 uncalled station_store::Store::set_pin | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
 uncalled station_store::Store::update_thread_metadata | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's
 uncalled station_store::TimedTracker::take_stats | 2026-12-24 | reads the state tests check
+uncalled station_store::ensure_pin_folders | 2026-12-26 | replaced in open_schema_db_detail by reconcile_core_schema; kept exported for host_sessions tests
+uncalled station_store::ensure_thread_auto_project_column | 2026-12-26 | replaced in open_schema_db_detail by reconcile_core_schema; kept exported for host_sessions tests
+uncalled station_store::ensure_thread_project_rev_column | 2026-12-26 | replaced in open_schema_db_detail by reconcile_core_schema; kept exported for host_sessions tests
 uncalled station_store::fresh_schema_kept_count | 2026-12-24 | reads the state tests check
 uncalled station_store::get_handed_over | 2026-12-24 | reads the state tests check
 uncalled station_store::hub_inbox_apply_tx | 2026-12-24 | a test writes by it in a transaction of its own; the station writes the same in the part's

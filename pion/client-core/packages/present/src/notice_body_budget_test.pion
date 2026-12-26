@@ -1,0 +1,49 @@
+import "views"
+
+fn notice_budget_repeat(unit : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+fn notice_budget_check(by : String, raw : String, want : String) -> Unit {
+  let text = views::plain_text_preview(raw, lang="en")
+  let got = notice_body("message", by, text, "en")
+  if got != want {
+    panic("notice body got [" + got + "] want [" + want + "]")
+  }
+}
+
+test "a notice keeps a flag ending at exactly 140 code points" {
+  let raw = notice_budget_repeat("a", 138) + "🇯🇵"
+  notice_budget_check("", raw, raw)
+}
+
+test "the sender and ellipsis leave too little room for the whole flag in a notice body" {
+  let pad = notice_budget_repeat("a", 133)
+  notice_budget_check("Lee", pad + "🇯🇵!", "Lee: " + pad + "…")
+}
+
+test "a notice shows just the ellipsis when its first grapheme exceeds the budget" {
+  notice_budget_check("", "e" + notice_budget_repeat("\u{0301}", 140), "…")
+}
+
+test "the sender and the visible mention label share the notice budget" {
+  let pad = notice_budget_repeat("a", 128)
+  let raw = "[@Lin](mailto:lin@example.com) " + pad
+  let shown = "Lee: @Lin " + pad
+  notice_budget_check("Lee", raw + "🇯🇵", shown + "🇯🇵")
+  notice_budget_check("Lee", raw + "🇯🇵!", shown + "…")
+}
+
+test "a notice keeps the space before a Devanagari avagraha at the cut" {
+  let pad = notice_budget_repeat("a", 138)
+  notice_budget_check("", pad + " \u{093D}x", pad + " …")
+}
+
+test "a notice never separates a Bengali consonant from its vowel sign" {
+  let pad = notice_budget_repeat("a", 138)
+  notice_budget_check("", pad + "\u{0995}\u{09C1}x", pad + "…")
+}

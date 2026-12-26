@@ -42,10 +42,11 @@ struct LiveCarry {
   bundle_entries : Map[String, LiveStagedBundle]
   bundles : Map[String, LiveStagedBundle]
   logs : Map[String, LiveStagedLog]
+  mut swept : Bool
 }
 
 fn LiveCarry::new() -> LiveCarry {
-  LiveCarry::{ cas: Map::new(), bundle_entries: Map::new(), bundles: Map::new(), logs: Map::new() }
+  LiveCarry::{ cas: Map::new(), bundle_entries: Map::new(), bundles: Map::new(), logs: Map::new(), swept: false }
 }
 
 struct LiveStagedPass {
@@ -115,6 +116,7 @@ fn LiveCarry::clear(self : LiveCarry) -> Unit {
   self.bundle_entries.clear()
   self.bundles.clear()
   self.logs.clear()
+  self.swept = false
 }
 
 fn LiveCarry::drop_paths(self : LiveCarry, paths : Array[String]) -> Unit {
@@ -574,6 +576,7 @@ fn live_commit_pass(
   commit_stats : Option[LiveCommitStats] = None,
   retained_logs : Option[Map[String, LiveStagedLog]] = None,
   prewrite : Option[LivePrewrite] = None,
+  allow_contended_retry : Bool = false,
 ) -> Result[LiveCommitOutcome, String] {
   let t_enter = clock_monotonic_us() / 1000L
   let mut head_started = false
@@ -582,7 +585,9 @@ fn live_commit_pass(
     let ws = head.workspace
     let target = level.client.target
     let contended = catalog_mod_seq(target, ws, head.origin) != plan.mod_seq
-    let swept = catalog_sweep_seq(target, ws, head.origin) != plan.sweep_seq
+    let round_swept = catalog_sweep_seq(target, ws, head.origin) != plan.sweep_seq
+    let obj_swept = round_swept || carry.swept
+    if round_swept { carry.swept = true }
     let mut cat = plan.cat
     let mut view = plan.view
     let mut heads = plan.heads
@@ -591,12 +596,12 @@ fn live_commit_pass(
     let mut inv = plan.inv
     let mut meta = plan.meta
     if let Some(cs) = commit_stats { cs.contended = contended; cs.cat = Some(cat) }
-    if swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0) {
+    if round_swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0) {
       return Ok(Retry(true))
     }
     let mut prev_set : Map[String, Bool] = Map::new()
     if contended {
-      match live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats)? {
+      match live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats, allow_contended_retry=allow_contended_retry)? {
         Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }
         None => return Ok(Retry(false))
       }
@@ -638,10 +643,10 @@ fn live_commit_pass(
     }
     let now_ms = cat.client.catalog_time()
     for c in stager.cas_order {
-      if !live_adopt_cas(cat, inv, c, contended, swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
+      if !live_adopt_cas(cat, inv, c, contended, obj_swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
     }
     for b in stager.bundles {
-      if !live_adopt_bundle(cat, inv, b, contended, swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
+      if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
     }
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]
@@ -666,7 +671,7 @@ fn live_commit_pass(
     }
     let pw_now = cat.client.catalog_time()
     let pw_valid : Option[Map[String, PrewrittenLeaf]] = match prewrite {
-      Some(pw) => Some(catalog_filter_prewritten(cat, pw.leaves, pw_now, swept=swept))
+      Some(pw) => Some(catalog_filter_prewritten(cat, pw.leaves, pw_now, swept=round_swept))
       None => None
     }
     let on_adopt = fn(path : String) -> Unit {
@@ -732,7 +737,7 @@ fn live_commit_pass(
         }
         match stager.logs_by_batch.get(batch) {
           Some(l) => {
-            if prev_set.contains(l.path) || !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
+            if prev_set.contains(l.path) || !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms)? {
               let _ = carry.logs.remove(batch)
               return Ok(Retry(false))
             }
@@ -752,8 +757,8 @@ fn live_commit_pass(
               let _ = carry.logs.remove(batch)
               return Ok(Retry(false))
             }
-            if swept || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < l.uploaded_at_ms {
-              if !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, swept, now_ms)? {
+            if obj_swept || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < l.uploaded_at_ms {
+              if !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms)? {
                 let _ = carry.logs.remove(batch)
                 return Ok(Retry(false))
               }

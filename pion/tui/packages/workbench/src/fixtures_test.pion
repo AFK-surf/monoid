@@ -299,6 +299,29 @@ test "sign-out and account changes clear the chat without saving the old draft" 
   }
 }
 
+test "a chat menu in one workspace does not filter projects in another" {
+  let ui = zh_demo()
+  let screen = cellbuf::ScreenBuf::new(100, 24)
+  ui.render(screen)
+  let _ = lead(ui, 98)
+  ui.render(screen)
+  let _ = key(ui, 109)
+  need(ui.overlay is Overlay::Menu && words(ui.menu_row, "project") != "", "open a chat menu with a project")
+  let _ = key(ui, 27)
+  let _ = key(ui, 50, mods=2)
+  need(ui.workspace == "sandbox" && ui.filter is Filter::All, "Alt+2 switches to all chats in Sandbox")
+
+  // Press f through Mine, Watching, Unread and Archived, then group by project.
+  for _ in 0..<4 { let _ = key(ui, 102) }
+  let requests : Array[codec::Json] = []
+  for action in key(ui, 102) {
+    if let Action::Subscribe("chats", params) = action { requests.push(params) }
+  }
+  need(ui.filter is Filter::Project && requests.length() == 1, "subscribe to the project list")
+  let expected = object([("scope", str("sandbox")), ("groupBy", str("arc"))])
+  need(codec::json_eq(requests[0], expected), "expected all Sandbox projects, got " + requests[0].stringify())
+}
+
 test "workspace selection ignores stale chat topics and changes subscriptions" {
   let ui = zh_demo()
   let actions = key(ui, 50, mods=2)
@@ -317,6 +340,49 @@ test "workspace selection ignores stale chat topics and changes subscriptions" {
   need(words(ui.chat, "title") == "", "drop late chat values")
   let _ = lead(ui, 49)
   need(ui.workspace == "team", "leader can select the same workspace")
+}
+
+test "cancelling a chat menu keeps unread updates on the original project list" {
+  let ui = zh_new("menu-updates")
+  let _ = ui.open_workspace("team")
+  // Start with the project list, before any particular project has been selected.
+  let mut params = codec::Json::Null
+  for action in ui.filter_to(Filter::Project) {
+    if let Action::Subscribe("chats", original) = action { params = original }
+  }
+  need(words(params, "scope") == "team" && words(params, "project") == "", "the subscription spans projects")
+
+  let project_group = fn(project : String, thread : Int64, title : String, unread : Bool) {
+    let row = object([
+      ("station", str("team/maple")), ("thread", int(thread)), ("title", str(title)),
+      ("project", str(project)), ("unread", bool(unread)),
+    ])
+    object([("items", codec::Json::Array([row]))])
+  }
+  let chats = fn(unread : Bool) {
+    let oak = project_group("Oak", 1L, "Falcon", false)
+    let pine = project_group("Pine", 2L, "Robin", unread)
+    object([("groups", codec::Json::Array([oak, pine]))])
+  }
+  let _ = ui.topic("chats", params, chats(false))
+  let screen = cellbuf::ScreenBuf::new(100, 24)
+  ui.render(screen)
+  let rows = ui.sidebar_rows
+  need(rows.length() == 2 && words(rows[0], "title") == "Falcon", "the menu will open on Falcon")
+  need(words(rows[1], "title") == "Robin" && !flag(rows[1], "unread"), "Robin starts read")
+
+  let _ = lead(ui, 98)
+  let _ = key(ui, 109)
+  need(ui.overlay is Overlay::Menu, "m opens the chat menu")
+  let _ = key(ui, 27)
+  need(ui.overlay is Overlay::None, "Esc cancels the menu")
+
+  // The host delivers the next value with the parameters from the original subscription.
+  let _ = ui.topic("chats", params, chats(true))
+  ui.render(screen)
+  let updated = ui.sidebar_rows
+  need(updated.length() == 2 && words(updated[1], "title") == "Robin", "both projects remain listed")
+  need(flag(updated[1], "unread"), "the other project shows the new unread message after Esc")
 }
 
 test "active history capsules expand without reflowing completed messages" {

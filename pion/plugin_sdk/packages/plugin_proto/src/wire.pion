@@ -9,7 +9,8 @@
 /// One operation's wire: its id, the point it serves, the top-level keys of the request every host hands it, those a
 /// host may add beside them (`config`, which the station and the test host add to a continuation and an app does not;
 /// `view`, a view's state as it is at a continuation, which an app adds from `v1alpha2` on; `locale`, the language the
-/// app speaks to its person as a view opens),
+/// app speaks to its person as a view opens; `wsConns`, the sockets a tool's call may send over, said only where the
+/// calling chat is bound to the plugin),
 /// and the keys of the `done` answer's `data` a host reads ([]: the host reads none, or any).
 pub struct OpWire {
   pub op : Int
@@ -52,7 +53,7 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_UI_INIT, "views.sidebar_applet", ["state", "hostApi", "capabilities", "nowMs"], [], optional=["locale"]),
     wire(OP_UI_EVENT, "views.sidebar_applet", ["event", "nowMs"], []),
     wire(OP_UI_RPC_REPLY, "views.sidebar_applet", ["reply", "nowMs"], []),
-    wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], []),
+    wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], [], optional=["wsConns"]),
     wire(OP_CONNECT_START, "connect", start, []),
     wire(OP_CONNECT_STOP, "connect", connect([]), []),
     wire(OP_CONNECT_POST, "connect", connect(["message"]), []),
@@ -77,6 +78,11 @@ pub fn op_wires() -> Array[OpWire] {
       optional=["audioBase64", "mimeType"],
     ),
     wire(OP_STT_TIMER, "provider.stt", ["sessionId", "timer", "state", "wsConns", "nowMs", "config"], ["state"]),
+    wire(OP_CHAT_BIND, "chat", ["input", "locale", "nowMs", "config", "wsConns", "hostApi", "capabilities"], []),
+    wire(OP_CHAT_START, "chat", ["locale", "nowMs", "config", "wsConns", "hostApi", "capabilities"], []),
+    wire(OP_CHAT_STOP, "chat", ["reason", "nowMs", "config", "wsConns"], []),
+    wire(OP_CHAT_WS_FRAME, "chat", ["conn", "frame", "binary", "nowMs", "config", "wsConns"], []),
+    wire(OP_CHAT_TIMER, "chat", ["timer", "nowMs", "config", "wsConns"], []),
   ]
 }
 
@@ -105,8 +111,8 @@ pub fn op_point(m : Manifest, op : Int) -> String {
 }
 
 /// What operations of class `cls` may do for `m` (its effective manifest) on this host, each a tag: `net.http`,
-/// `net.ws` (a connect's or a speech-to-text session's own sockets alone), `secret.inject` (added to either, where a request of that class may carry
-/// one), `secret.signin` (a view's person may sign in with their own account), `timer`, `kv`, `kv.chat` (the calling chat's own store, a tool's alone), `connect.message`, `sched.signal`, `ui.tree` and `ui.patch_state` (what a view's host draws),
+/// `net.ws` (a connect's, a chat's or a speech-to-text session's own sockets alone), `secret.inject` (added to either, where a request of that class may carry
+/// one), `secret.signin` (a view's person may sign in with their own account), `timer`, `kv`, `kv.chat` (the calling chat's own store), `chat.wake` (the manifest's sentences for the chat's agent), `connect.message`, `sched.signal`, `ui.tree` and `ui.patch_state` (what a view's host draws),
 /// `stt.transcript` (what a speech-to-text session says it heard), and `workspace.read:<scope>` for each scope granted,
 /// to a hook alone (what reads the workspace: a chat's title under `chats.meta`). A tag is said only where the class may ask for the effect and the manifest grants what it needs.
 pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
@@ -114,8 +120,8 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
   let caps = m.capabilities
   let may = fn(e : Effect) -> Bool { effect_allowed_for(m, cls, e) }
   let http = may(Effect::HttpRequest(1L, "GET", "", [], "", "", BODY_UTF8)) && caps.http.outbound.length() > 0
-  // (a socket is a connect's or a speech-to-text session's: a signal provider, run as a connect is, dials none)
-  let ws = may(Effect::WsConnect(1L, "", "")) && opens_sockets(m) && caps.ws.outbound.length() > 0
+  // (a socket is a connect's, a chat's or a speech-to-text session's: a signal provider, run as a connect is, dials none)
+  let ws = may(Effect::WsConnect(1L, "", "")) && opens_sockets(m, cls) && caps.ws.outbound.length() > 0
   let mut injected = false
   let mut signin = false
   for s in caps.secrets {
@@ -144,6 +150,9 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
   }
   if may(Effect::ChatKvGet(1L, "")) && caps.kv.is_some() {
     out.push("kv.chat")
+  }
+  if may(Effect::ChatWake(1L, "")) && has_wakes(m) {
+    out.push("chat.wake")
   }
   if may(Effect::EmitConnectMessage(1L, "", "", "")) && m.contributes.connect.is_some() {
     out.push("connect.message")

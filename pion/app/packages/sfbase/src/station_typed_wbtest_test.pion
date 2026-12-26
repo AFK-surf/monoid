@@ -84,7 +84,7 @@ test "station_view_of matches core_bus decoder and preserves baseline empty-stri
 test "station_part_view_of matches core_bus across all 6 parts and leaves unknown/null as None" {
   let cases : Array[(String, String)] = [
     ("archiving", "{\"days\":1,\"slackDays\":3,\"canEdit\":true,\"mode\":\"idle\",\"daysOffered\":[1],\"slackDaysOffered\":[3],\"daysOfferedText\":[\"1d\"],\"slackDaysOfferedText\":[\"3d\"],\"lineText\":\"idle\",\"modes\":[],\"modeNote\":\"n\"}"),
-    ("profiles", "[{\"id\":\"p1\",\"name\":\"Work\",\"email\":\"\",\"access\":{\"kind\":\"env\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"runtimes\":[\"claude\"]}]"),
+    ("profiles", "[{\"id\":\"p1\",\"name\":\"Work\",\"email\":\"\",\"access\":{\"kind\":\"env\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"runtimes\":[\"claude\"],\"models\":[],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"checkText\":\"\",\"checkTone\":\"\",\"makers\":{},\"names\":{},\"series\":[],\"modelsText\":\"\"}]"),
     ("machineLogins", "[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"offered\":true,\"email\":\"\",\"planText\":\"Pro\"}]"),
     ("logins", "[{\"id\":\"l1\",\"runtime\":\"claude\",\"created\":\"\"}]"),
     ("updates", "[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"1.0\",\"newer\":true,\"updatable\":true,\"state\":\"idle\",\"shownText\":\"0.9\"}]"),
@@ -95,9 +95,9 @@ test "station_part_view_of matches core_bus across all 6 parts and leaves unknow
     let base = stt_parse_base(raw)
     let from_core = match part {
       "archiving" => match core_bus::archiving_of(base) { Some(a) => core_bus::TypedStationPart::Archiving(a); Option::None => panic("core " + part) }
-      "profiles" => core_bus::TypedStationPart::Profiles(core_bus::profiles_of(base))
-      "machineLogins" => core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(base))
-      "logins" => core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(base))
+      "profiles" => match core_bus::view_read("stationPart profiles", raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("core " + part) }
+      "machineLogins" => match core_bus::view_read("stationPart machineLogins", raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("core " + part) }
+      "logins" => match core_bus::view_read("stationPart logins", raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("core " + part) }
       "updates" => core_bus::TypedStationPart::Updates(core_bus::software_versions_of(base))
       "copies" => match core_bus::copies_of(base) { Some(cp) => core_bus::TypedStationPart::Copies(cp); Option::None => panic("core " + part) }
       _ => panic("unknown " + part)
@@ -176,20 +176,25 @@ test "an allowance's windows that do not say what is left are left out, as core_
   let good_page = "{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"summary\":\"\",\"online\":true,\"stateText\":\"idle\",\"overview\": {\"profiles\": [{\"id\": \"p\", \"name\": \"P\", \"access\": {\"kind\": \"subscription\", \"key\": \"\"}, \"home\": \"/h\", \"homeExists\": true, \"runtimes\": [\"claude\"], \"quota\": {\"state\": \"ok\", \"windows\": [{\"label\": \"W\", \"mark\": \"W\", \"left\": 0, \"level\": \"red\"}]}}]}}"
   guard core_bus::view_read("station", good_page) is Some(core_bus::TypedView::Station(pv)) else { panic("page view_read") }
   if station_view_of(Some(stt_parse_app(good_page))) != Some(pv) { panic("a station's overview read otherwise") }
-  let part = "[{\"id\": \"p\", \"quota\": " + quota + "}]"
-  let own = profiles_from_json(stt_parse_app(part))
-  if marks(collections::opt_map(own[0].quota, quota_shown_of)) != "W" { panic("a station's profiles") }
-  let v = core_bus::TypedStationPart::Profiles(core_bus::profiles_of(stt_parse_base(part)))
+  let good_quota = "{\"state\":\"ok\",\"checkedAt\":0,\"windows\":[{\"label\":\"W\",\"usedPercent\":100,\"mark\":\"W\",\"left\":0,\"level\":\"red\"}]}"
+  let part = "[{\"id\":\"p\",\"name\":\"\",\"runtimes\":[],\"home\":\"\",\"homeExists\":false,\"models\":[],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"checkText\":\"\",\"checkTone\":\"\",\"makers\":{},\"names\":{},\"series\":[],\"modelsText\":\"\",\"quota\":" + good_quota + "}]"
+  let q_filtered = collections::opt_map(core_bus::tp_quota_of(Some(stt_parse_base(quota))), core_bus::profile_quota_of_quota)
+  if marks(q_filtered) != "W" { panic("tp_quota_of must filter missing left: " + marks(q_filtered)) }
+  let ml_part = "[{\"runtime\":\"claude\",\"quota\":" + quota + "}]"
+  let ml_read = machine_logins_from_json(stt_parse_app(ml_part))
+  if marks(ml_read[0].quota) != "W" { panic("machine_logins_from_json must filter missing left") }
+  guard core_bus::view_read("stationPart profiles", part) is Some(core_bus::TypedView::StationPart(v)) else { panic("profiles view_read") }
   let (_, vtext) = core_bus::view_text(core_bus::TypedView::StationPart(v))
   if station_part_view_of("profiles", Some(stt_parse_app(vtext))) != Some(v) { panic("a station's profiles read otherwise") }
 }
 
 test "a station's own account keeps what was last read of an allowance that cannot be read now" {
-  let part = "[{\"id\": \"p\", \"quota\": {\"state\": \"unavailable\", \"windows\": [], \"last\": {\"ago\": \"12 min ago\", \"windows\": [{\"mark\": \"5H\", \"left\": 62, \"level\": \"ok\"}, {\"mark\": \"W\", \"left\": 30, \"level\": \"ok\"}]}}}]"
-  let v = core_bus::TypedStationPart::Profiles(core_bus::profiles_of(stt_parse_base(part)))
+  let part = "[{\"id\":\"p\",\"name\":\"\",\"runtimes\":[],\"home\":\"\",\"homeExists\":false,\"models\":[],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"checkText\":\"\",\"checkTone\":\"\",\"makers\":{},\"names\":{},\"series\":[],\"modelsText\":\"\",\"quota\":{\"state\":\"unavailable\",\"checkedAt\":0,\"windows\":[],\"last\":{\"ago\":\"12 min ago\",\"windows\":[{\"label\":\"5H\",\"mark\":\"5H\",\"left\":62,\"level\":\"ok\"},{\"label\":\"W\",\"mark\":\"W\",\"left\":30,\"level\":\"ok\"}]}}}]"
+  guard core_bus::view_read("stationPart profiles", part) is Some(core_bus::TypedView::StationPart(v)) else { panic("profiles last view_read") }
   let (_, vtext) = core_bus::view_text(core_bus::TypedView::StationPart(v))
   if station_part_view_of("profiles", Some(stt_parse_app(vtext))) != Some(v) { panic("read otherwise as JSON") }
-  let q = collections::opt_map(profiles_from_json(stt_parse_app(part))[0].quota, quota_shown_of)
+  guard v is core_bus::TypedStationPart::Profiles(ps) && ps.items[0].quota is Some(pq) else { panic("last quota") }
+  let q = Some(core_bus::profile_quota_of_quota(pq))
   guard q is Some(x) && x.last is Some(l) else { panic("its last reading") }
   if l.ago != "12 min ago" || collections::arr_map(l.windows.to_array(), fn(w) { w.mark }) != ["5H", "W"] { panic("as said: " + l.ago) }
 }

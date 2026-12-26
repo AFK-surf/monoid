@@ -750,6 +750,63 @@ test "file peek reissues a numbered line and renders Core ink for CJK text" {
   require(captured.contains("32") && captured.contains("const 好"), "file peek lost range or wide glyph")
 }
 
+test "memory document search reveals wide hits on next and previous lines" {
+  say(tui_words::Lang::En)
+  let ctx = test_context(48, 12)
+  // The gutter leaves 45 columns. Only one cell is free before the match on line 3.
+  let lines = ["中", "skip", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa中", "甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲中"] // non-ui: UTF-8 test data
+  let file = obj([("path", str("/example/agent/MEMORY.md")), ("text", str(lines.join("\n")))])
+  let memory = obj([("global", file), ("skills", codec::Json::Array([]))])
+  let list = Settings::new(Route::Memory(ctx.settings.station), ctx.settings)
+  list.receive("memory", memory) |> ignore
+  list.handle(press(13), 48, 12) |> ignore
+  let opened = list.handle(press(13), 48, 12)
+  require(opened.length() == 1, "memory entry did not open")
+  let view = match opened[0] {
+    SurfaceEffect::Navigate("Setting", args) => match bind_page(Page::Setting, args, ctx) {
+      PageBinding::Professional(Surface::Configuration(doc)) if doc.route is Route::MemoryDoc(_, "/example/agent/MEMORY.md", _) => doc
+      _ => panic("missing memory document")
+    }
+    _ => panic("expected settings navigation")
+  }
+  view.receive("memory", memory) |> ignore
+  for code in [47, 0x4e2d, 13] { view.handle(press(code), 48, 12) |> ignore }
+  let check = fn(number : Int, cols : Int, x : Int) {
+    let buf = cellbuf::ScreenBuf::new(cols, 12)
+    view.render(buf, cellbuf::Rect::new(0, 0, cols, 12))
+    require(buf.cell(0, 2).glyph == number.to_string(), "search moved to the wrong line")
+    let hit = buf.cell(x, 2)
+    require(hit.glyph == "中" && hit.width == 2 && buf.cell(x + 1, 2).width == 0, "wide match clipped") // non-ui: UTF-8 test data
+    require(hit.style.bg == dark_theme.selection_bg, "match lost its highlight")
+  }
+  check(1, 48, 3)
+  view.handle(press(110), 48, 12) |> ignore
+  check(3, 48, 46)
+  check(3, 80, 47)
+  view.handle(press(110), 48, 12) |> ignore
+  check(4, 48, 45)
+  view.handle(press(110), 48, 12) |> ignore
+  check(1, 48, 3)
+  view.handle(press(78), 48, 12) |> ignore
+  check(4, 48, 45)
+  view.handle(press(78), 48, 12) |> ignore
+  check(3, 48, 46)
+}
+
+test "numbered document search keeps ink aligned after a clipped prefix" {
+  say(tui_words::Lang::En)
+  let doc = Document::new("example.ts")
+  doc.replace("//甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲甲中\nthis;", 1) // non-ui: UTF-8 test data
+  // TypeScript comment including the newline, then this and the semicolon.
+  doc.ink = "b26k4c"
+  for code in [47, 0x4e2d, 13] { doc.handle(press(code), 12) |> ignore }
+  let buf = cellbuf::ScreenBuf::new(48, 12)
+  doc.render(buf, cellbuf::Rect::new(0, 0, 48, 12), true, "")
+  require(buf.cell(45, 2).style.bg == dark_theme.selection_bg, "missing hit in the comment")
+  require(buf.cell(3, 3).style.fg == heading.fg && buf.cell(6, 3).style.fg == heading.fg, "shifted constant ink")
+  require(buf.cell(7, 3).style.fg == muted.fg, "shifted punctuation ink")
+}
+
 test "connect uses Core steps and masks tokens before drawing" {
   say(tui_words::Lang::En)
   let settings = Settings::new(Route::Connect("example/station-a", ""), test_context(80, 24).settings)

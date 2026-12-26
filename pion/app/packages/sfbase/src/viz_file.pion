@@ -462,7 +462,7 @@ fn preview_bytes_match(raw : Bytes, version : String) -> Bool {
 fn opening_preview(r : ChatRef, raw : codec::Json, limit : Int) -> Option[(String, String, Double, Option[String], String)] {
   // (a chat handed typed: its posts looked through by what the core read of them, those that may hold a file read whole)
   match chat_typed_of(raw) {
-    Some(snap) => return opening_preview_typed(r, chat_head_value(Some(raw)).unwrap_or(raw), snap, limit)
+    Some(snap) => return opening_preview_typed(r, snap, limit)
     Option::None => ()
   }
   let messages = settings::items(Some(raw), "messages")
@@ -494,9 +494,9 @@ fn opening_preview(r : ChatRef, raw : codec::Json, limit : Int) -> Option[(Strin
 }
 
 ///|
-/// opening_preview of a chat handed typed (`snap`, its value `raw`): its posts in the same order, a post read into JSON
+/// opening_preview of a chat handed typed (`snap`): its posts in the same order, a post read into JSON
 /// only where it is an agent's with words and something placed that may be drawn (is_viz), the others never.
-fn opening_preview_typed(r : ChatRef, raw : codec::Json, snap : core_bus::TypedChatView, limit : Int) -> Option[(String, String, Double, Option[String], String)] {
+fn opening_preview_typed(r : ChatRef, snap : core_bus::TypedChatView, limit : Int) -> Option[(String, String, Double, Option[String], String)] {
   let messages = snap.messages.items
   let at = match snap.unread_line {
     Some(line) => Some(line.to_double())
@@ -530,7 +530,7 @@ fn opening_preview_typed(r : ChatRef, raw : codec::Json, snap : core_bus::TypedC
       }
     }
     guard has_viz else { continue }
-    match opening_preview_of(r, raw, chat_typed_json(m)) {
+    match opening_preview_of_typed(r, snap, chat_typed_json(m)) {
       Some(found) => return Some(found)
       None => ()
     }
@@ -539,9 +539,22 @@ fn opening_preview_typed(r : ChatRef, raw : codec::Json, snap : core_bus::TypedC
 }
 
 ///|
+fn opening_preview_of_typed(r : ChatRef, snap : core_bus::TypedChatView, msg : codec::Json) -> Option[(String, String, Double, Option[String], String)] {
+  let agent = if snap.agents.items.length() > 0 { Some(snap.agents.items[0].session.key) } else { Option::None }
+  opening_preview_msg(r, agent, chat_typed_has_preview_versions(snap), chat_previews_typed(snap), msg)
+}
+
+///|
 /// What opening_preview finds in post `m` of chat value `raw`: the last file placed in it that may be drawn, its key,
 /// path, size, words carried and version; none where it has none.
 fn opening_preview_of(r : ChatRef, raw : codec::Json, msg : codec::Json) -> Option[(String, String, Double, Option[String], String)] {
+  let first = collections::arr_get(settings::items(Some(raw), "agents"), 0)
+  let agent = collections::opt_map(first, fn(ag) { settings::text(settings::field(Some(ag), "session"), "key") })
+  opening_preview_msg(r, agent, raw_has_preview_versions(raw), chat_previews(raw), msg)
+}
+
+///|
+fn opening_preview_msg(r : ChatRef, agent : Option[String], has_pv : Bool, previews : Array[(String, String)], msg : codec::Json) -> Option[(String, String, Double, Option[String], String)] {
   let m = Some(msg)
   if settings::text(m, "authorKind") != "agent" || settings::text(m, "text") == "" { return None }
   guard settings::field(m, "placed") is Some(.Array(placed)) else { return None }
@@ -560,13 +573,11 @@ fn opening_preview_of(r : ChatRef, raw : codec::Json, msg : codec::Json) -> Opti
     }
     guard collections::arr_iter(candidates).find_first(fn(a) { a.name == name }) is Some(a) else { continue }
     if a.path == "" || a.size > big_file { continue }
-    let first = collections::arr_get(settings::items(Some(raw), "agents"), 0)
-    let agent = collections::opt_map(first, fn(ag) { settings::text(settings::field(Some(ag), "session"), "key") })
     let key = attachment_owner(a, agent, r.session)
     if key != "" {
       let file = collections::arr_iter(settings::items(m, "attachments")).find_first(fn(f) { settings::text(Some(f), "name") == name })
       let version = settings::text(file, "pv")
-      let carried = if version != "" || !raw_has_preview_versions(raw) { preview_text(chat_previews(raw), a) } else { None }
+      let carried = if version != "" || !has_pv { preview_text(previews, a) } else { None }
       return Some((key, a.path, a.size, carried, version))
     }
   }

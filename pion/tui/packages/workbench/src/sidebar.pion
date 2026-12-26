@@ -10,8 +10,8 @@ fn Workbench::chat_scope(self : Workbench) -> Array[(String, codec::Json)] {
   if self.filter is Filter::Mine { params.push(("mine", bool(true))) }
   if self.filter is Filter::Watching { params.push(("watching", bool(true))) }
   if self.grouping is Grouping::Projects { params.push(("groupBy", str("arc"))) }
-  if self.filter is Filter::Project && words(self.menu_row, "project") != "" {
-    params.push(("project", field(self.menu_row, "project")))
+  if self.filter is Filter::Project && self.project_filter != "" {
+    params.push(("project", str(self.project_filter)))
   }
   params
 }
@@ -37,6 +37,8 @@ fn Workbench::filter_to(self : Workbench, filter : Filter) -> Array[Action] {
   let actions = []
   if self.filter is Filter::Archived { actions.push(drop("archive", archive)) }
   self.filter = filter
+  // Opening another menu must not change the active chat list subscription.
+  self.project_filter = if filter is Filter::Project { words(self.menu_row, "project") } else { "" }
   self.list_at = 0
   self.sidebar_rows = []
   if filter is Filter::Board { self.layout.pane = widgets::Pane::Main; self.chat_focus = false }

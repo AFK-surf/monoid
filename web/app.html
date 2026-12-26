@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <!-- The appearance and motion as chosen on this device (the web's pages keep a copy: src/prefs.ts), before the first
-       paint, as index.html reads them: the ground and the mark below follow them till the app draws. -->
-  <script>try{var a=localStorage.getItem("stillfail.appearance");if(a==="light"||a==="dark")document.documentElement.dataset.theme=a;if(localStorage.getItem("stillfail:comma_look")==="1")document.documentElement.dataset.look="comma"}catch(e){}</script>
+  <!-- Read the app's saved theme as src/app/reports.ts does. Until the app has saved one, use the standalone
+       pages' appearance. An explicit "system" follows the browser even if those pages keep a fixed colour. -->
+  <script>try{var a=localStorage.getItem("stillfail:app_theme")??localStorage.getItem("stillfail.appearance");if(a==="light"||a==="dark")document.documentElement.dataset.theme=a;if(localStorage.getItem("stillfail:comma_look")==="1")document.documentElement.dataset.look="comma"}catch(e){}</script>
   <script>try{var m=localStorage.getItem("stillfail.motion");if(m==="reduce"||(m!=="full"&&matchMedia("(prefers-reduced-motion: reduce)").matches))document.documentElement.setAttribute("data-reduced-motion","")}catch(e){}</script>
   <title>still.fail</title>
   <meta name="description" content="still.fail — 把你的机器连到任何地方">

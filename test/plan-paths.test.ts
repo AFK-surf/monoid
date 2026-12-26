@@ -159,6 +159,8 @@ planTest("the station host's Windows tests alone run them on Windows, releasing 
     "pion/station-host/tests/e2e/member-door.ts",
     "pion/station-host/host_upkeep/native/command_win_test.c",
     "pion/station-host/host_upkeep/native/memory_watch_win_test.c",
+    "pion/station-host/host_upkeep/native/runner_proc_win_test.c",
+    "pion/station-host/host_upkeep/native/share_files_win_test.c",
     "pion/station-host/host_runtime/native/tree_win_test.c",
     "pion/station-host/host_main/native/identity_win_test.c",
     "pion/station-host/host_native/native/net_wake_win_test.c",

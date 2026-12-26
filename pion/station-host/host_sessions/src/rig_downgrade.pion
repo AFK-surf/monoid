@@ -207,11 +207,12 @@ fn decide_unreachable_runner_cleanup(
   }
 }
 
-fn wait_pid_exited(pid : Int, timeout_ms : Int64, group~ : Bool = false) -> Result[Unit, String] {
+// (`over`: another word that it has)
+fn wait_pid_exited(pid : Int, timeout_ms : Int64, group~ : Bool = false, over~ : (Int) -> Bool = fn(_ : Int) -> Bool { false }) -> Result[Unit, String] {
   let deadline = clock_monotonic_us() / 1000L + timeout_ms
   while true {
     let _ = host_reap_nohang(pid)
-    if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, group)) {
+    if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, group)) || over(pid) {
       return Ok(())
     }
     if clock_monotonic_us() / 1000L >= deadline {
@@ -220,6 +221,11 @@ fn wait_pid_exited(pid : Int, timeout_ms : Int64, group~ : Bool = false) -> Resu
     let _ = usleep(20000)
   }
   Ok(())
+}
+
+// The same for the runner that ran as `pid`, over as well once a process that is no runner has its pid (Windows).
+fn wait_runner_exited(pid : Int, timeout_ms : Int64, taken~ : (Int) -> Bool = host_upkeep::runner_pid_taken) -> Result[Unit, String] {
+  wait_pid_exited(pid, timeout_ms, over=taken)
 }
 
 // How the end of a left runner went. `Ended`: seen to be over, or none there. `OutOfReach` (on the sessions actor alone):
@@ -321,7 +327,7 @@ fn end_left_runner_with(runners : String, id : String, term_grace_ms : Int64, ki
         fn() -> Unit { if eh >= 0 { let _ = close(eh) } },
         fn() -> Result[Unit, String] {
           host_runner_wait_exit(eh)
-          wait_pid_exited(pid, 3000L)
+          wait_runner_exited(pid, 3000L)
         },
         wait_exit_frame=Some(fn(ms : Int64) -> RunnerExitWait { wait_runner_socket_exit_frame(fd, parts, ms) }),
         group_alive=Some(fn() -> Bool {

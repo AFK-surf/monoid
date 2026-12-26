@@ -129,6 +129,15 @@ fn remove_chat(dir : String) -> Unit {
   let _ = station_sys::rmdir(dir)
 }
 
+/// Plugin `id`'s store of chat `session` alone goes: the chat was bound to it, and is no more (or is not yet).
+pub fn PluginTools::chat_store_gone(self : PluginTools, ws : String, id : String, session : String) -> Unit {
+  self.chat_kv.with_lock(fn(_) {
+    let _ = station_sys::unlink(chat_file(self.data, ws, id, session))
+    // (only where it was the chat's last: a directory not empty stays)
+    let _ = station_sys::rmdir(chat_dir(self.data, session))
+  })
+}
+
 /// The stores of chats this station no longer has go, as it starts. `has`: whether it has the chat whose session's
 /// SHA-256 is given.
 pub fn PluginTools::sweep_chats(self : PluginTools, has : (String) -> Bool) -> Unit {

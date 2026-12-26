@@ -115,17 +115,26 @@ test "each field of a station overview changed alone is read as it reads afresh"
   }
 }
 
+fn tkp_prof_json(id : String, name : String) -> String {
+  "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"runtimes\":[],\"home\":\"\",\"homeExists\":false,\"models\":[],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"checkText\":\"\",\"checkTone\":\"\",\"makers\":{},\"names\":{},\"series\":[],\"modelsText\":\"\"}"
+}
+
 test "a station overview read beside its last view says what it says read afresh, through any run of changes" {
   let mut taken = 0
   let mut told_same = 0
   let start = match bfield(Some(tkp_station(4)), "overview") { Some(o) => o; None => panic("overview") }
+  let base_wire = "[" + tkp_prof_json("p0", "n0") + "," + tkp_prof_json("p1", "n1") + "," + tkp_prof_json("p2", "n2") + "," + tkp_prof_json("p3", "n3") + "]"
+  let base_ps = match view_read("stationPart profiles", base_wire) {
+    Some(TypedView::StationPart(TypedStationPart::Profiles(ps))) => Rows::of([station_profile_of_profile(ps.items[0]), station_profile_of_profile(ps.items[1]), station_profile_of_profile(ps.items[2]), station_profile_of_profile(ps.items[3])])
+    _ => panic("base_ps")
+  }
   prop::check_tape("station kept", prop::config(1200), fn(t) { tkp_run(start, 14, t) }, fn(run) {
     let mut was = Some(run[0])
-    let mut prev = tst_overview_of(was, None, None)
+    let mut prev = tst_overview_of(was, None, None, profiles=base_ps)
     for step in 1..<run.length() {
       let next = Some(run[step])
-      let kept = tst_overview_of(next, prev, was)
-      let fresh = tst_overview_of(next, None, None)
+      let kept = tst_overview_of(next, prev, was, profiles=base_ps)
+      let fresh = tst_overview_of(next, None, None, profiles=base_ps)
       if kept != fresh { return Some(prop::failure("kept_is_fresh", "read otherwise beside the last", step_index=step)) }
       let same = prev == fresh
       if tst_overview_same(prev, kept) != same || tst_overview_same(prev, fresh) != same { return Some(prop::failure("same_is_eq", "same says otherwise", step_index=step)) }
@@ -163,17 +172,34 @@ fn tkp_at(j : base_codec::Json, path : Array[String], f : (base_codec::Json) -> 
 
 test "one account renamed or moved: the others, the host and the rest are the last view's own" {
   let was = bfield(Some(tkp_station(5)), "overview")
-  let a = tst_overview_of(was, None, None)
+  let ps_wire = "[" + tkp_prof_json("p0", "n0") + "," + tkp_prof_json("p1", "n1") + "," + tkp_prof_json("p2", "n2") + "," + tkp_prof_json("p3", "n3") + "," + tkp_prof_json("p4", "n4") + "]"
+  let ps_a = match view_read("stationPart profiles", ps_wire) {
+    Some(TypedView::StationPart(TypedStationPart::Profiles(ps))) => Rows::of([
+      station_profile_of_profile(ps.items[0]),
+      station_profile_of_profile(ps.items[1]),
+      station_profile_of_profile(ps.items[2]),
+      station_profile_of_profile(ps.items[3]),
+      station_profile_of_profile(ps.items[4]),
+    ])
+    _ => panic("ps_a")
+  }
+  let a = tst_overview_of(was, None, None, profiles=ps_a)
   guard a is Some(oa) else { panic("read") }
+  let ps_b_arr = ps_a.items.to_array()
+  ps_b_arr[2] = TypedStationProfile::{ ..ps_b_arr[2], name: "Birch" }
+  let ps_b = Rows::of(ps_b_arr)
   let next = match was { Some(w) => Some(tkp_at(w, ["profiles", "2", "name"], fn(_) { base_codec::json_str("Birch") })); None => None }
-  let b = tst_overview_of(next, a, was)
+  let b = tst_overview_of(next, a, was, profiles=ps_b)
   guard b is Some(ob) else { panic("read again") }
   if ob.profiles.items[2].name != "Birch" { panic("not changed") }
   for i in 0..<5 {
     if physical_equal(oa.profiles.items[i], ob.profiles.items[i]) != (i != 2) { panic("account " + i.to_string()) }
   }
   match (oa.copies, ob.copies) { (Some(x), Some(y)) if physical_equal(x, y) => (); _ => panic("copies read again") }
-  // the last one put first: each is found by its id
+  // the last one put first
+  let ps_c_arr = ps_b.items.to_array()
+  let last_p = ps_c_arr.remove(4)
+  ps_c_arr.insert(0, last_p)
   let moved = match next {
     Some(w) => Some(tkp_at(w, ["profiles"], fn(j) {
       let out = arr_of(Some(j)).copy()
@@ -183,7 +209,7 @@ test "one account renamed or moved: the others, the host and the rest are the la
     }))
     None => None
   }
-  let c = tst_overview_of(moved, b, next)
+  let c = tst_overview_of(moved, b, next, profiles=Rows::of(ps_c_arr))
   guard c is Some(oc) else { panic("moved") }
   for i in 0..<5 { if !physical_equal(oc.profiles.items[i], ob.profiles.items[(i + 4) % 5]) { panic("moved " + i.to_string()) } }
 }

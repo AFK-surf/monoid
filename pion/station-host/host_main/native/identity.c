@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../../host_native/native/replace_file_win.h"
 
 extern void *host_owner_only_security(void);
 
@@ -149,9 +150,7 @@ int host_write_private_atomic(const char *path, const char *data, int32_t len) {
   }
   if (ok && !FlushFileBuffers(h)) ok = 0;
   CloseHandle(h);
-  if (ok) {
-    if (!MoveFileExW(wtmp, wdst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ok = 0;
-  }
+  if (ok && sf_replace_file(wtmp, wdst)) ok = 0;
   if (!ok) DeleteFileW(wtmp);
   free(wtmp);
   free(wdst);

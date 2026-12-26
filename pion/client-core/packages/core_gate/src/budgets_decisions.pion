@@ -204,19 +204,19 @@ fn budget_run_changes(g : Budgets,world : World) -> Result[Unit,String] {
   let account = ba_at(tuple1,7)
   let same = ba_at(tuple1,8)
   let legacy = ba_at(tuple1,9)
-  ba_eq(jarr([ba_prop(model,"words"),ba_prop(model,"short")]),jarr([js("Opus 5.5 · High → Sonnet 5.5 · Medium"),js("换成 Sonnet 5.5 · Medium")]),"the valid run change replaces the station's generic words")? // non-ui: wire fixture
+  ba_eq(ba_prop(model,"words"),js("Opus 5.5 · High → Sonnet 5.5 · Medium"),"the valid run change replaces the station's generic words")?
   ba_eq(ba_prop(model,"lines"),jarr([js("之前：Claude Code · Opus 5.5 · High · 自动 · lin@example.com"),js("现在：Claude Code · Sonnet 5.5 · Medium · 自动 · lin@example.com")]),"model.lines")? // non-ui: wire fixture
   ba_eq(ba_prop(model,"failed"),jb(false),"model.failed")?
   ba_eq(ba_prop(model,"sides"),jobj([("was", js("Opus 5.5 · High")),("now", js("Sonnet 5.5 · Medium")),("to", js("换成")),("wasMaker", js("anthropic")),("wasRuntime", js("claude")),("nowMaker", js("anthropic")),("nowRuntime", js("claude"))]),"model.sides")? // non-ui: wire fixture
   ba_eq(ba_prop(runtime,"sides"),jobj([("was", js("Claude Code · Opus 5.5")),("now", js("Codex · GPT-6")),("to", js("换成")),("wasMaker", js("anthropic")),("wasRuntime", js("claude")),("nowMaker", js("openai")),("nowRuntime", js("codex"))]),"runtime.sides")? // non-ui: wire fixture
   ba_eq(ba_at(ba_prop(runtime,"lines"),1),js("现在：Codex · GPT-6 · High · Fast · kai@example.com · 上下文 200K"),"runtime.lines[1]")? // non-ui: wire fixture
   ba_eq(ba_prop(ba_prop(fallback,"sides"),"nowMaker"),js(""),"fallback.sides.nowMaker")?
-  ba_eq(jarr([ba_prop(effort,"words"),ba_prop(effort,"sides"),ba_prop(speed,"short")]),jarr([js("思考深度：High → Low"),ba_absent(),js("速度：Fast")]),"[effort.words, effort.sides, speed.short]")? // non-ui: wire fixture
-  ba_eq(jarr([ba_prop(ultra,"words"),ba_prop(ultra,"short"),ba_prop(standard,"words")]),jarr([js("速度：Fast → Ultrafast"),js("速度：Ultrafast"),js("速度：Ultrafast → 标准")]),"[ultra.words, ultra.short, standard.words]")? // non-ui: wire fixture
+  ba_eq(jarr([ba_prop(effort,"words"),ba_prop(effort,"sides"),ba_prop(speed,"words")]),jarr([js("思考深度：High → Low"),ba_absent(),js("速度：标准 → Fast")]),"[effort.words, effort.sides, speed.words]")? // non-ui: wire fixture
+  ba_eq(jarr([ba_prop(ultra,"words"),ba_prop(standard,"words")]),jarr([js("速度：Fast → Ultrafast"),js("速度：Ultrafast → 标准")]),"[ultra.words, standard.words]")? // non-ui: wire fixture
   ensure(ba_text(ba_at(ba_prop(ultra,"lines"),1)).contains("Ultrafast"),"ultra.lines[1].includes(\"Ultrafast\")")?
-  ba_eq(jarr([ba_prop(account,"words"),ba_prop(account,"short"),ba_at(ba_prop(account,"lines"),1)]),jarr([js("账号：lin@example.com → kai@example.com"),js("账号：kai@example.com"),js("现在：Claude Code · Opus 5.5 · High · 自动 · kai@example.com")]),"[account.words, account.short, account.lines[1]]")? // non-ui: wire fixture
+  ba_eq(jarr([ba_prop(account,"words"),ba_at(ba_prop(account,"lines"),1)]),jarr([js("账号：lin@example.com → kai@example.com"),js("现在：Claude Code · Opus 5.5 · High · 自动 · kai@example.com")]),"[account.words, account.lines[1]]")? // non-ui: wire fixture
   ba_eq(ba_prop(same,"words"),ba_at(ba_prop(same,"lines"),1),"same.words")?
-  ba_eq(ba_prop(legacy,"short"),ba_absent(),"legacy.short")?
+  ba_eq(ba_prop(legacy,"lines"),ba_absent(),"legacy.lines")?
   ensure(ba_truth(ba_every(ms,fn(m : base_codec::Json) -> Bool { ((ba_truth(ba_prop(m,"system")) && !(ba_truth(ba_prop(m,"mine")))) && !has(m,"change")) })),"system notices hide raw changes")?
   Ok(())
 }

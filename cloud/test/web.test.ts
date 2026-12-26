@@ -568,3 +568,145 @@ test("the words a push is said in (/push-words/<lang>.json) are answered no-cach
   // other pages of an old host still move
   assert.equal((await serveWeb(new Request("https://old.example/chats"), aliased, withWords)).status, 302);
 });
+
+test("mixed-case HTML Content-Type keeps no-store, rewritten beta responses drop stale ETag, and HEAD omits bodies", async () => {
+  const manifest = '{"name":"still.fail","short_name":"still.fail","start_url":"./"}';
+  const html = "<!doctype html><title>still.fail</title>";
+  const makeCancelledStream = (text: string, onCancel: () => void) => new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(text)); },
+    cancel() { onCancel(); },
+  });
+
+  // Mixed-case text/html gets Cache-Control: no-store on both web and admin hosts.
+  const mixedHtml = () => new Response(html, { headers: { "content-type": "Text/HTML; charset=utf-8", etag: '"index-v1"' } });
+  const webHtml = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/`), env, mixedHtml);
+  assert.equal(webHtml.headers.get("cache-control"), "no-store");
+  assert.equal(webHtml.headers.get("etag"), '"index-v1"');
+  const adminHtml = await serveAdmin(new Request("https://admin.example/"), mixedHtml);
+  assert.equal(adminHtml.headers.get("cache-control"), "no-store");
+
+  // Beta HEAD /robots.txt returns headers with no body; GET still returns the disallow rules.
+  const robotsHead = await serveWeb(new Request(`${env.BETA_ORIGIN}/robots.txt`, { method: "HEAD" }), env, files);
+  assert.equal(robotsHead.status, 200);
+  assert.equal(robotsHead.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(robotsHead.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await robotsHead.text(), "");
+  const robotsGet = await serveWeb(new Request(`${env.BETA_ORIGIN}/robots.txt`), env, files);
+  assert.equal(await robotsGet.text(), "User-agent: *\nDisallow: /\n");
+
+  // Beta /site.webmanifest drops stale stable ETag on GET and HEAD, strips concrete If-None-Match so stale clients
+  // receive a fresh 200 without ETag while preserving If-None-Match: *, and HEAD cancels body and returns empty.
+  let manifestCancelled = 0;
+  const manifestAssets = (request: Request): Response => {
+    const inm = request.headers.get("if-none-match");
+    if (inm !== null && (inm.trim() === "*" || inm.includes('"manifest-v1"'))) {
+      return new Response(null, { status: 304, headers: { etag: '"manifest-v1"' } });
+    }
+    if (request.method === "HEAD") {
+      return new Response(makeCancelledStream(manifest, () => { manifestCancelled++; }), {
+        headers: { "content-type": "application/manifest+json", "content-length": String(manifest.length), etag: '"manifest-v1"' },
+      });
+    }
+    return new Response(manifest, {
+      headers: { "content-type": "application/manifest+json", "content-length": String(manifest.length), etag: '"manifest-v1"' },
+    });
+  };
+  const betaManifest = await serveWeb(new Request(`${env.BETA_ORIGIN}/site.webmanifest`), env, manifestAssets);
+  assert.equal(betaManifest.status, 200);
+  assert.equal(betaManifest.headers.get("etag"), null);
+  assert.equal(betaManifest.headers.get("content-length"), null);
+  assert.equal(betaManifest.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(await betaManifest.text(), '{"name":"youdid.wtf","short_name":"youdid.wtf","start_url":"./"}');
+
+  const betaManifestHead = await serveWeb(new Request(`${env.BETA_ORIGIN}/site.webmanifest`, { method: "HEAD" }), env, manifestAssets);
+  assert.equal(betaManifestHead.status, 200);
+  assert.equal(betaManifestHead.headers.get("etag"), null);
+  assert.equal(betaManifestHead.headers.get("content-length"), null);
+  assert.equal(betaManifestHead.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(await betaManifestHead.text(), "");
+  assert.equal(manifestCancelled, 1);
+
+  const betaManifestRevalGet = await serveWeb(
+    new Request(`${env.BETA_ORIGIN}/site.webmanifest`, { headers: { "if-none-match": '"manifest-v1"' } }),
+    env,
+    manifestAssets,
+  );
+  assert.equal(betaManifestRevalGet.status, 200);
+  assert.equal(betaManifestRevalGet.headers.get("etag"), null);
+  assert.equal(betaManifestRevalGet.headers.get("content-length"), null);
+  assert.equal(betaManifestRevalGet.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(await betaManifestRevalGet.text(), '{"name":"youdid.wtf","short_name":"youdid.wtf","start_url":"./"}');
+
+  const betaManifestRevalHead = await serveWeb(
+    new Request(`${env.BETA_ORIGIN}/site.webmanifest`, { method: "HEAD", headers: { "if-none-match": '"manifest-v1"' } }),
+    env,
+    manifestAssets,
+  );
+  assert.equal(betaManifestRevalHead.status, 200);
+  assert.equal(betaManifestRevalHead.headers.get("etag"), null);
+  assert.equal(betaManifestRevalHead.headers.get("content-length"), null);
+  assert.equal(betaManifestRevalHead.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(await betaManifestRevalHead.text(), "");
+  assert.equal(manifestCancelled, 2);
+
+  const betaManifestWildcard = await serveWeb(
+    new Request(`${env.BETA_ORIGIN}/site.webmanifest`, { headers: { "if-none-match": "*" } }),
+    env,
+    manifestAssets,
+  );
+  assert.equal(betaManifestWildcard.status, 304);
+  assert.equal(betaManifestWildcard.headers.get("etag"), null);
+  assert.equal(betaManifestWildcard.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(await betaManifestWildcard.text(), "");
+
+  const stableManifest = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/site.webmanifest`), env, manifestAssets);
+  assert.equal(stableManifest.headers.get("etag"), '"manifest-v1"');
+  assert.equal(await stableManifest.text(), manifest);
+
+  for (const method of ["GET", "HEAD"] as const) {
+    const stableManifest304 = await serveWeb(
+      new Request(`${env.PUBLIC_ORIGIN}/site.webmanifest`, { method, headers: { "if-none-match": '"manifest-v1"' } }),
+      env,
+      manifestAssets,
+    );
+    assert.equal(stableManifest304.status, 304, method);
+    assert.equal(stableManifest304.headers.get("etag"), '"manifest-v1"', method);
+    assert.equal(await stableManifest304.text(), "", method);
+  }
+
+  // Beta HEAD and 304 HTML skip HTMLRewriter, drop stale ETag/content-length, and return no body.
+  let htmlCancelled = false;
+  const betaHtmlHead = await serveWeb(new Request(`${env.BETA_ORIGIN}/`, { method: "HEAD" }), env, () =>
+    new Response(makeCancelledStream(html, () => { htmlCancelled = true; }), {
+      headers: { "content-type": "Text/HTML; charset=utf-8", "content-length": String(html.length), etag: '"index-v1"' },
+    }),
+  );
+  assert.equal(betaHtmlHead.status, 200);
+  assert.equal(betaHtmlHead.headers.get("cache-control"), "no-store");
+  assert.equal(betaHtmlHead.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(betaHtmlHead.headers.get("etag"), null);
+  assert.equal(betaHtmlHead.headers.get("content-length"), null);
+  assert.equal(await betaHtmlHead.text(), "");
+  assert.equal(htmlCancelled, true);
+
+  const betaHtml304 = await serveWeb(new Request(`${env.BETA_ORIGIN}/`), env, () =>
+    new Response(null, { status: 304, headers: { "content-type": "Text/HTML; charset=utf-8", etag: '"index-v1"' } }),
+  );
+  assert.equal(betaHtml304.status, 304);
+  assert.equal(betaHtml304.headers.get("cache-control"), "no-store");
+  assert.equal(betaHtml304.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(betaHtml304.headers.get("etag"), null);
+  assert.equal(await betaHtml304.text(), "");
+
+  // HEAD on synthesized 404 responses (missing push-words and admin /assets/) omits body.
+  for (const origin of [env.PUBLIC_ORIGIN, env.BETA_ORIGIN]) {
+    const missingWordsHead = await serveWeb(new Request(`${origin}/push-words/ko.json`, { method: "HEAD" }), env, files);
+    assert.equal(missingWordsHead.status, 404, origin);
+    assert.equal(missingWordsHead.headers.get("cache-control"), "no-store", origin);
+    assert.equal(await missingWordsHead.text(), "", origin);
+  }
+  const missingAdminAssetHead = await serveAdmin(new Request("https://admin.example/assets/gone-BBBBBBBB.js", { method: "HEAD" }), mixedHtml);
+  assert.equal(missingAdminAssetHead.status, 404);
+  assert.equal(missingAdminAssetHead.headers.get("cache-control"), "no-store");
+  assert.equal(await missingAdminAssetHead.text(), "");
+});

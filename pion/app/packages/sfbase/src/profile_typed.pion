@@ -219,6 +219,26 @@ pub fn profile_state_of(v : Option[codec::Json]) -> core_bus::TypedProfileState 
   }
 }
 
-pub fn profiles_from_json(j : codec::Json) -> ImmArray[core_bus::TypedProfile] { core_bus::profiles_read(j.stringify()) }
-
-pub fn machine_logins_from_json(j : codec::Json) -> ImmArray[core_bus::TypedMachineLogin] { core_bus::machine_logins_read(j.stringify()) }
+pub fn machine_logins_from_json(j : codec::Json) -> ImmArray[core_bus::TypedMachineLogin] {
+  match j {
+    codec::Json::Array(rows) => {
+      let out : Array[core_bus::TypedMachineLogin] = Array::with_capacity(rows.length())
+      for row in rows {
+        let rv = Some(row)
+        out.push(core_bus::TypedMachineLogin::{
+          runtime: settings::text(rv, "runtime"),
+          installed: ct_opt_bool(rv, "installed"),
+          logged_in: ct_opt_bool(rv, "loggedIn"),
+          keyed: ct_opt_bool(rv, "keyed"),
+          email: ct_opt_text(rv, "email"),
+          plan_text: settings::text(rv, "planText"),
+          usable: settings::flag(rv, "usable"),
+          quota: profile_quota_of(settings::field(rv, "quota")),
+          offered: settings::flag(rv, "offered"),
+        })
+      }
+      out.take_imm()
+    }
+    _ => [].take_imm()
+  }
+}

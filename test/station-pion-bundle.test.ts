@@ -393,6 +393,11 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
       files: (t) => [exe("stillfail-runner")(t)], targets: STATION_BINS, publish: STATION_BINS,
       env: "STILLFAIL_RUNNER", rust: false, inputs: ${JSON.stringify(inputs)}, recipe: () => ({ pion: "native release" }),
     }),`));
+  } else if (!source.includes('"pion/station/packages/host_shim/native/runner_program_win.h"')) {
+    // Add only the header the runner shares with the station (which program has a pid) to an older base's runner.
+    const fence = '      "pion/station/packages/host_shim/native/job_memory_fence.h",\n';
+    assert.equal(source.split(fence).length, 2, "the merge base's runner lists job_memory_fence.h");
+    runnerScript = keying(tmp, "native-base-runner.ts", source.replace(fence, fence + '      "pion/station/packages/host_shim/native/runner_program_win.h",\n'));
   }
   // Only the Rust-to-Pion cutover changes the launcher recipe. Keep all other keys.
   let launcherScript = baseScript;

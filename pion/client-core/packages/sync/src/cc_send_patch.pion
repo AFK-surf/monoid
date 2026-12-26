@@ -514,7 +514,7 @@ pub fn ClientCore::try_patch_chat_send(
     let agents = prev_val.agents.items
     for i in 0..<agents.length() {
       let cur_a = match agents_arr { Some(xs) => xs[i]; None => agents[i] }
-      if waiting_agents.contains(cur_a.session.key) && cur_a.status != "running" && cur_a.status != "queued" {
+      if waiting_agents.contains(cur_a.session.key) && views::answer_sets_going(cur_a) {
         let arr = match agents_arr { Some(xs) => xs; None => { let xs = agents.to_array(); agents_arr = Some(xs); xs } }
         arr[i] = core_bus::TypedChatAgent::{ ..cur_a, status: "queued" }
       }

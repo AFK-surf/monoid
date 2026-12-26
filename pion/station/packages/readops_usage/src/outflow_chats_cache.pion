@@ -60,6 +60,28 @@ let OUTFLOW_THREADS_MISSES : AtomicInt = AtomicInt::new(0)
 
 let OUTFLOW_THREADS_BYPASS : AtomicInt = AtomicInt::new(0)
 
+let OUTFLOW_THREADS_EXT_INVALIDATIONS : AtomicInt = AtomicInt::new(0)
+
+let OUTFLOW_THREADS_INFLIGHT_BYPASS : AtomicInt = AtomicInt::new(0)
+
+let OUTFLOW_THREADS_TOKEN_UPGRADES : AtomicInt = AtomicInt::new(0)
+
+/// Zero-PII diagnostic counters for `outflow_threads_standing` rechecks since process start.
+pub struct OutflowThreadsCacheDiag {
+  pub ext_invalidations : Int
+  pub inflight_bypass : Int
+  pub token_upgrades : Int
+}
+
+/// Zero-allocation snapshot of outflow threads cache recheck counters (no PII).
+pub fn outflow_threads_cache_diag() -> OutflowThreadsCacheDiag {
+  OutflowThreadsCacheDiag::{
+    ext_invalidations: OUTFLOW_THREADS_EXT_INVALIDATIONS.load(),
+    inflight_bypass: OUTFLOW_THREADS_INFLIGHT_BYPASS.load(),
+    token_upgrades: OUTFLOW_THREADS_TOKEN_UPGRADES.load(),
+  }
+}
+
 /// Lets go of everything kept (tests).
 pub fn clear_outflow_threads_cache() -> Unit {
   OUTFLOW_THREADS_KEPT.with_lock(fn(m : Map[String, OutflowThreadsFile]) -> Unit { m.clear() })
@@ -200,7 +222,10 @@ fn outflow_threads_standing(
     None => None
   }
   // (this process's commits move data_version on every other connection too, told by the ring: external
-  // writers are verified once per window via `external_unchanged`, falling back to `data_version`)
+  // writers are verified once per window via `check_external_stamp`, falling back to `data_version`;
+  // `InFlight` unconditionally bypasses to `whole()` without erasing or overwriting the warm entry
+  // (deferred SQLite snapshots can still lag an external commit after `read_snap_ext_token` was sampled);
+  // `ext_token == None` captures its candidate token before `data_version()` so upgrades are linearizable in autocommit too)
   match kept {
     Some(f) if now_ms >= f.checked_at_ms && now_ms - f.checked_at_ms < OUTFLOW_THREADS_RECHECK_MS => return Some((f, Some(f.seq), moved))
     _ => ()
@@ -210,17 +235,34 @@ fn outflow_threads_standing(
     Some(f) =>
     match f.ext_token {
       Some((fk, eg)) =>
-      if db.external_unchanged(fk, eg) {
+      match db.check_external_stamp(fk, eg) {
+        sql_db::ExternalStampCheck::Unchanged =>
         return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true))
+        sql_db::ExternalStampCheck::InFlight => {
+          let _ = OUTFLOW_THREADS_INFLIGHT_BYPASS.fetch_add(1)
+          return None
+        }
+        sql_db::ExternalStampCheck::Changed => {
+          let _ = OUTFLOW_THREADS_EXT_INVALIDATIONS.fetch_add(1)
+        }
       }
       None => {
+        let cand_tok = if f.conn == db.handle_id() { db.external_write_token() } else { None }
         let dv0 = match db.data_version() {
           Ok(v) => v
           Err(_) => return None
         }
         dv_read = Some(dv0)
         if f.conn == db.handle_id() && f.dv == dv0 {
-          return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true))
+          match cand_tok {
+            Some(tok) => {
+              let _ = OUTFLOW_THREADS_TOKEN_UPGRADES.fetch_add(1)
+              return Some((OutflowThreadsFile::{ ..f, ext_token: own_ext_token_outflow(Some(tok)), checked_at_ms: now_ms }, Some(f.seq), true))
+            }
+            None => return Some((OutflowThreadsFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq), true))
+          }
+        } else {
+          let _ = OUTFLOW_THREADS_EXT_INVALIDATIONS.fetch_add(1)
         }
       }
     }

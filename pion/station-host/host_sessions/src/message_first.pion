@@ -67,11 +67,14 @@ let MOVED_SAYS_MOST : Int = 50000
 
 // Every tool call of a turn, the station's own tool or another's, as it begins, in the list `place` (`mcp_scope_of`);
 // one answered at once is dropped at the next look. Not what speaks for the turn: its answer says whether
-// the turn may end; nor a station_move, which answers before its move ends and tells the rest itself.
+// the turn may end; nor a station_move, which answers before its move ends and tells the rest itself; nor a tool of a
+// plugin bound to the chat: what people outside wrote reaches the agent in its tool's answer alone, never in the station's
+// own words, and the message that would move it is mostly the plugin's own sentence about one more.
 fn hold_call(owner : TurnOwner, session : String, place : String, name : String, args : base_codec::Json, id : base_codec::Json, done : host_http::Pending, since : Int64) -> Unit {
   let q = match owner.active.get(session) { Some(r) => r.queue; _ => return }
   let name = if name == "station_tool" { field(args, "name").trim() } else { name }
   if station_scope(place) && (name == "chat_post" || name == "chat_state" || name == "station_move") { return }
+  if plugin_tools_of(owner) is Some(t) && t.bound.is_tool(session, name) { return }
   let left : Array[HeldCall] = []
   for c in q.calls { if !c.done.answered() { left.push(c) } }
   left.push(HeldCall::{ id: base_codec::json_stringify(id), name, done, since, asked: false })

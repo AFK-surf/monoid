@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { end, inTask, launcher, processes, program, within } from "./windows_station.mjs";
 
 const { args: [binary, runner], passed } = await inTask();
@@ -50,6 +50,7 @@ const kept = async () => {
 try {
   await within(async () => {
     const station = await stations.start(data, [47743, 47744], { [path]: `${bin};${process.env.PATH}`, STILLFAIL_RUNNER: runner, STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_NO_DHT: "1" });
+    assert.ok(station.child.pid, "the station runs");
     // (the port app.json names is the launcher's, which carries what comes to it on to this one)
     const { serving, port } = await station.next("serving");
     assert.equal(serving, "admin");
@@ -67,15 +68,23 @@ try {
     const all = processes(runner);
     assert.ok(all.has(own.runner), "its runner runs on");
     assert.ok(all.has(own.pid), "the server runs on");
-    // (asked of Windows itself: over before the runner says it is ready, it may be listed a moment longer)
-    assert.throws(() => process.kill(all.get(own.runner).ppid, 0), { code: "ESRCH" }, "the process the station started is gone");
+    // It is over before the runner says it is ready. Windows may list it a moment longer, so Windows itself is asked; or
+    // may have given its pid to another process by now, so only this station's own child of the runner's program is it.
+    const runnerProc = all.get(own.runner);
+    const parent = all.get(runnerProc.ppid);
+    if (parent && parent.ppid === station.child.pid && basename(parent.command).toLowerCase() === basename(runnerProc.command).toLowerCase()) {
+      assert.throws(() => process.kill(runnerProc.ppid, 0), { code: "ESRCH" }, "the process the station started is gone");
+    }
     const at = own.args[own.args.indexOf("--port") + 1];
     assert.equal((await fetch(`http://127.0.0.1:${at}/health`)).status, 200);
   });
   console.log("windows_model_server: ok");
 } catch (e) {
   const own = await kept().catch((e) => e.message);
-  console.log(`  runner ${JSON.stringify(own)}\n  processes ${JSON.stringify([...processes(runner).values()].filter((p) => /stillfail|llama/.test(p.command)))}`);
+  const all = processes(runner);
+  // (whatever has the pid of the runner's parent, by any name)
+  const ppid = all.get(own?.runner)?.ppid;
+  console.log(`  runner ${JSON.stringify(own)}\n  processes ${JSON.stringify([...all.values()].filter((p) => p.pid === ppid || /stillfail|llama/.test(p.command)))}`);
   throw e;
 } finally {
   await stations.close();

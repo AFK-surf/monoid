@@ -10,6 +10,7 @@ interface SocketCallbacks {
 }
 
 interface PreviewWebSocket extends EventTarget {
+  url: string;
   readyState: number;
   send(data: unknown): void;
   close(code?: number, reason?: string): void;
@@ -21,6 +22,7 @@ interface PreviewWebSocketCtor {
 
 class FakePort {
   other?: FakePort;
+  closed = false;
   onmessage?: (event: { data: unknown }) => void;
   #listeners = new Set<(event: { data: unknown; stopImmediatePropagation(): void }) => void>();
 
@@ -30,7 +32,12 @@ class FakePort {
 
   start(): void {}
 
+  close(): void {
+    this.closed = true;
+  }
+
   postMessage(data: unknown): void {
+    if (this.closed) return;
     // Mimic browser structuredClone rejection on non-cloneable objects (e.g. objects with methods).
     const clone = (value: unknown): unknown => {
       if (value instanceof FakePort || value instanceof Blob || value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return value;
@@ -43,8 +50,9 @@ class FakePort {
     };
     const cloned = clone(data);
     const target = this.other;
-    if (!target) return;
+    if (!target || target.closed) return;
     queueMicrotask(() => {
+      if (target.closed) return;
       let stopped = false;
       const event = { data: cloned, stopImmediatePropagation() { stopped = true; } };
       for (const fn of [...target.#listeners]) {
@@ -62,7 +70,10 @@ async function flush(): Promise<void> {
   }
 }
 
-function makeHarness(opts: { onSend?: (data: string | Uint8Array) => void; onClose?: (code: number, reason: string) => void } = {}) {
+function makeHarness(opts: {
+  onSend?: (data: string | Uint8Array) => void;
+  onClose?: (code: number, reason: string) => void;
+} = {}) {
   const sent: Array<string | Uint8Array> = [];
   const closed: Array<{ code: number; reason: string }> = [];
   const opened: SocketCallbacks[] = [];
@@ -70,6 +81,7 @@ function makeHarness(opts: { onSend?: (data: string | Uint8Array) => void; onClo
   const pageEvents = new EventTarget();
   const blobs = new Map<string, string>();
   let nextBlob = 0;
+  let nextSid = 0;
 
   const link = (_path: string, _protocols: string[], on: SocketCallbacks) => {
     opened.push(on);
@@ -90,6 +102,7 @@ function makeHarness(opts: { onSend?: (data: string | Uint8Array) => void; onClo
   let workerSidePort: FakePort | null = null;
 
   class FakeWorker {
+    terminated = 0;
     readonly #listeners = new Set<(event: { data: unknown; stopImmediatePropagation(): void }) => void>();
     constructor(url: string) {
       workerScript = blobs.get(url) ?? "";
@@ -103,6 +116,9 @@ function makeHarness(opts: { onSend?: (data: string | Uint8Array) => void; onClo
     }
     addEventListener(type: string, fn: (event: { data: unknown; stopImmediatePropagation(): void }) => void): void {
       if (type === "message") this.#listeners.add(fn);
+    }
+    terminate(): void {
+      this.terminated++;
     }
   }
 
@@ -133,14 +149,20 @@ function makeHarness(opts: { onSend?: (data: string | Uint8Array) => void; onClo
     send(): void { this.responseText = blobs.get(this.#url) ?? ""; }
   }
 
+  const pageLocation = new URL(`${origin}/app`);
   const win: Record<string, unknown> = {
     WebSocket: class NativeWebSocket {},
     Worker: FakeWorker,
+    location: pageLocation,
+    crypto: { randomUUID: () => `sid-${++nextSid}` },
   };
+  win.top = win;
   const ctx: Record<string, unknown> = {
     window: win,
+    self: win,
     __link: link,
-    location: new URL(`${origin}/app`),
+    location: pageLocation,
+    navigator: { language: "en" },
     URL: URLWithBlob,
     Blob: SyncReadableBlob,
     DOMException,
@@ -171,14 +193,15 @@ function makeHarness(opts: { onSend?: (data: string | Uint8Array) => void; onClo
     return { ws, peer };
   }
 
-  function startBlobWorker(): { workerWs: PreviewWebSocketCtor } {
+  function startBlobWorker(): { worker: FakeWorker; workerWs: PreviewWebSocketCtor } {
     const WrappedWorker = win.Worker as new (url: string) => FakeWorker;
     const rawUrl = URLWithBlob.createObjectURL(new SyncReadableBlob(["/* user worker */"]));
-    new WrappedWorker(rawUrl);
+    const worker = new WrappedWorker(rawUrl);
     const workerSelf = new EventTarget() as EventTarget & { WebSocket?: PreviewWebSocketCtor };
     const workerCtx: Record<string, unknown> = {
       self: workerSelf,
       location: { origin, protocol: "blob:", href: rawUrl },
+      navigator: { language: "en" },
       URL,
       Blob: SyncReadableBlob,
       DOMException,
@@ -198,7 +221,7 @@ function makeHarness(opts: { onSend?: (data: string | Uint8Array) => void; onClo
       const event = Object.assign(new Event("message"), { data: ev.data });
       workerSelf.dispatchEvent(event);
     });
-    return { workerWs: workerSelf.WebSocket! };
+    return { worker, workerWs: workerSelf.WebSocket! };
   }
 
   return { WebSocketCtor, sent, closed, opened, openSocket, startBlobWorker, BlobCtor: SyncReadableBlob, ctx };
@@ -334,5 +357,37 @@ test("blob Worker WebSocket coerces non-Blob/BufferSource sends including undefi
     await flush();
 
     assert.deepEqual(h.sent, ["123", "undefined", "from-worker", "done"]);
+  });
+});
+
+test("WorkerSocket (web) normalizes relative and http/https URLs and rejects non-ws schemes", async () => {
+  await withNoUnhandledRejections(async () => {
+    const h = makeHarness();
+    const { workerWs: WorkerWebSocket } = h.startBlobWorker();
+    await flush();
+
+    assert.equal(new WorkerWebSocket("/hmr").url, "wss://preview.example/hmr");
+    assert.equal(new WorkerWebSocket("http://preview.example/hmr").url, "ws://preview.example/hmr");
+    assert.equal(new WorkerWebSocket("https://preview.example/hmr").url, "wss://preview.example/hmr");
+    assert.throws(() => new WorkerWebSocket("ftp://preview.example/hmr"), { name: "SyntaxError" });
+  });
+});
+
+test("dedicated blob Worker terminate (web) closes relayed sockets on the page", async () => {
+  await withNoUnhandledRejections(async () => {
+    const h = makeHarness();
+    const { worker, workerWs: WorkerWebSocket } = h.startBlobWorker();
+    await flush();
+
+    new WorkerWebSocket("wss://preview.example/hmr");
+    await flush();
+    h.opened.at(-1)!.open("");
+    await flush();
+
+    worker.terminate();
+    await flush();
+
+    assert.equal(worker.terminated, 1);
+    assert.deepEqual(h.closed, [{ code: 1001, reason: "" }]);
   });
 });

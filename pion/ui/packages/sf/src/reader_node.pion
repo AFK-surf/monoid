@@ -1056,6 +1056,9 @@ impl ReaderLit for headless::Toggle {
 fn reader_find_node(col : view::View, r : Reading, paper : () -> ReaderPaper, done : () -> Unit, loc~ : String = "") -> Unit {
   let waits : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
   let go_first = fn() {
+    if !col.alive() || r.panel.untracked() != .Find {
+      return
+    }
     let all = r.matches.untracked()
     if all.length() > 0 {
       r.hit.set(0)
@@ -1070,19 +1073,36 @@ fn reader_find_node(col : view::View, r : Reading, paper : () -> ReaderPaper, do
       ui::field(f, r.search, placeholder_by=fn() { t("web-pages.drive.reader.findPlaceholder") }, line=if theme().touch { narrow_field_line_h } else { desk_field_line_h }, max_lines=1, enter_sends=true, size_by=fn() { if theme().touch { narrow_field_size } else { desk_field_size } }, colors_by=fn() {
         let p = paper()
         (p.ink, p.muted, p.accent)
-      }, submitted=fn(_) { go_first() }, edited=fn(words) {
+      }, submitted=fn(words) {
+        if utf16::trim(words, chars=" ") == "" || r.query.untracked() != words {
+          return
+        }
+        (waits.v)()
+        if r.finding is Some(request) {
+          request.first = Some(go_first)
+        } else if r.searched.untracked() == words {
+          go_first()
+        } else if r.book.untracked() is Some(book) {
+          reader_search(r, book, words, first=go_first)
+        }
+      }, edited=fn(words) {
         r.query.set(words)
         (waits.v)()
-        if utf16::trim(words, chars=" ") == "" {
-          r.searched.set(words)
+        // Ignore late replies now, but keep the active hit for Escape until the next search starts.
+        reader_cancel_search(r)
+        let blank = utf16::trim(words, chars=" ") == ""
+        if blank || r.hit.untracked() < 0 || r.matches.untracked().length() == 0 {
+          r.searched.set("")
           r.search_error.set(Option::None)
           r.matches.set([])
           r.hit.set(-1)
-        } else {
+        }
+        if !blank {
           match r.book.untracked() {
             Some(book) =>
             waits.v = col.at_moment(col.cause_at() + reader_search_ms, fn() {
-              if r.query.untracked() == words {
+              // Enter in a reopened field may have already started or finished this search.
+              if r.query.untracked() == words && r.finding is Option::None && r.searched.untracked() != words {
                 reader_search(r, book, words)
               }
             }, loc="src/controls/reader_node.pion@ui")

@@ -9,6 +9,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -747,6 +748,23 @@ fn a_pid_taken_by_a_later_process_does_not_hold_the_id() {
     assert_ne!(runner.pid("runner"), i64::from(later.id()));
     later.kill().unwrap();
     later.wait().unwrap();
+}
+
+/// Windows may give a pid out again at once: its process began when the runner said it did, and is another program's.
+#[test]
+fn a_pid_another_program_got_at_once_does_not_hold_the_id() {
+    let dir = tmpdir("at-once");
+    fs::create_dir_all(&dir).unwrap();
+    let mut other = Command::new("cmd").args(["/c", "pause"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    fs::write(dir.join("a.json"), json!({ "id": "a", "runner": other.id(), "startedAt": now }).to_string()).unwrap();
+    let mut child = runner_command().args(["--dir", dir.to_str().unwrap(), "--id", "a", "--"]).args(cmd("set /p x=")).stdout(Stdio::piped()).spawn().unwrap();
+    let info = ready_line(child.stdout.take().unwrap());
+    let runner = Runner { dir, info, child: Some(child) };
+    assert_ne!(runner.pid("runner"), i64::from(other.id()));
+    assert!(alive(i64::from(other.id())));
+    other.kill().unwrap();
+    other.wait().unwrap();
 }
 
 /// A system service's, as the pid of a runner gone long ago may be since Windows started again.

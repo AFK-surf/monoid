@@ -145,6 +145,13 @@ pub enum ReaderPanel {
 }
 
 ///|
+/// One request, including its retry. Enter can join it while the core is looking.
+struct ReaderSearch {
+  query : String
+  mut first : Option[() -> Unit]
+}
+
+///|
 /// A text being read: how it comes (how much so far), then the book and where it starts; where the reader is (a block
 /// and how far down it the top of the screen is, a share of it), a phone's bars, a panel, the search, a jump on its way
 /// (what its block marks for its list to bring: reader_jump), where it was last kept; a desktop's bar on its scroll.
@@ -165,6 +172,7 @@ pub struct Reading {
   pub panel : signals::Signal[ReaderPanel]
   pub query : signals::Signal[String]
   pub search : ui::Field
+  priv mut finding : Option[ReaderSearch]
   pub searched : signals::Signal[String]
   pub search_error : signals::Signal[Option[String]]
   pub matches : signals::Signal[Array[TextMatch]]
@@ -211,6 +219,7 @@ pub fn reading_for(key : String) -> Reading {
         panel: signals::signal(.NoPanel),
         query: signals::signal(""),
         search: ui::Field::new(),
+        finding: Option::None,
         searched: signals::signal(""),
         search_error: signals::signal(Option::None),
         matches: signals::signal([]),
@@ -256,8 +265,18 @@ pub fn reader_let_go(key : String) -> Unit {
 }
 
 ///|
+/// Drop the pending jump as well as the request. Its callback can hold the reader and its view.
+fn reader_cancel_search(r : Reading) -> Unit {
+  if r.finding is Some(request) {
+    request.first = Option::None
+    r.finding = Option::None
+  }
+}
+
+///|
 /// Every text read let go of (the app begun again).
 fn readings_reset() -> Unit {
+  readings.each(fn(_, r) { reader_cancel_search(r) })
   readings.clear()
   panels_told.set(0)
   panels_told.dispose()
@@ -286,17 +305,26 @@ fn reader_to_end(r : Reading) -> Unit {
 }
 
 ///|
+/// A closed search may keep its results, but must not move the reader when they arrive.
+fn reader_change_panel(r : Reading, panel : ReaderPanel) -> Unit {
+  if panel != .Find && r.finding is Some(request) {
+    request.first = Option::None
+  }
+  r.panel.set(panel)
+}
+
+///|
 /// The text read as `key` in a tab (reader_node's `beside`): `panel` opened from the tab's tools, or closed again by
 /// the same tool (or the layout's own close), at the press's moment; the search's field given the keys as it opens. The
 /// layout's is the tab's own (its stage lays it, reader_layout_docked), never the window's: layout_open is not told.
 pub fn reader_panel_toggle(key : String, panel : ReaderPanel) -> Unit {
   let r = reading_for(key)
   if r.panel.untracked() == panel {
-    r.panel.set(.NoPanel)
+    reader_change_panel(r, .NoPanel)
     r.search.let_go()
     return
   }
-  r.panel.set(panel)
+  reader_change_panel(r, panel)
   if panel == .Find {
     r.search.focus()
   }
@@ -319,7 +347,7 @@ pub fn reader_panel_toggle(key : String, panel : ReaderPanel) -> Unit {
 /// panel closed, told that), at a cause: as a tool opens it, Escape or its close closes it, or what opens a reader at
 /// a panel (sffix's reader-layout) does.
 pub fn reader_panel_set(r : Reading, panel : ReaderPanel) -> Unit {
-  r.panel.set(panel)
+  reader_change_panel(r, panel)
   let open = layout_open.untracked()
   if panel == .Layout {
     if open != Some(r.key) {
@@ -373,6 +401,7 @@ fn reader_load(r : Reading, file : ViewerFile, markdown : Bool) -> Unit {
 /// prior failure and progress, and starts a fresh load.
 pub fn reader_retry(r : Reading, file : ViewerFile, markdown : Bool) -> Unit {
   r.load_gen += 1
+  reader_cancel_search(r)
   r.source_text = ""
   r.failed.set(Option::None)
   r.got.set(Option::None)
@@ -557,10 +586,17 @@ fn reader_held_place(r : Reading, first : Int, into : Double, within : Double) -
 /// `query` looked for in the text (searchBook): the places it is, kept as long as it is still what was asked. If the
 /// core evicted the book from its cache (`invalid_params`), rebuild it once from `r.source_text` and retry while
 /// preserving the reading state; surface any other search error explicitly instead of reporting "not found".
-fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bool) -> Unit {
+fn reader_search_once(r : Reading, book : Book, request : ReaderSearch, can_rebuild : Bool) -> Unit {
   let gen = r.load_gen
+  let query = request.query
+  // The same word may have been typed again since this search started.
+  let current = fn() { r.load_gen == gen && r.finding is Some(active) && physical_equal(active, request) }
+  let finish = fn() {
+    r.finding = Option::None
+    r.searched.set(query)
+  }
   (viewer_host().search_book)(book.id, query, fn(res) {
-    if r.load_gen != gen || r.searched.untracked() != query {
+    if !current() {
       return
     }
     match res {
@@ -570,27 +606,33 @@ fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bo
           let (k, o) = book.at(at)
           TextMatch::{ chunk: k, start: o, length: utf16::len(query) }
         }))
+        finish()
+        if request.first is Some(first) {
+          first()
+        }
       }
       Err((code, msg)) => {
         if can_rebuild && code == "invalid_params" && r.source_text != "" {
           (viewer_host().read_book)(r.source_text, book.markdown, fn(rb) {
-            if r.load_gen != gen || r.searched.untracked() != query {
+            if !current() {
               return
             }
             match rb {
               Ok(rebuilt) => {
                 book.id = rebuilt.id
-                reader_search_once(r, book, query, false)
+                reader_search_once(r, book, request, false)
               }
               Err(err) => {
                 r.matches.set([])
                 r.search_error.set(Some(if err != "" { err } else if msg != "" { msg } else { t("web-pages.drive.reader.failed", args=[("error", code)]) }))
+                finish()
               }
             }
           })
         } else {
           r.matches.set([])
           r.search_error.set(Some(if msg != "" { msg } else { t("web-pages.drive.reader.failed", args=[("error", code)]) }))
+          finish()
         }
       }
     }
@@ -598,11 +640,14 @@ fn reader_search_once(r : Reading, book : Book, query : String, can_rebuild : Bo
 }
 
 ///|
-fn reader_search(r : Reading, book : Book, query : String) -> Unit {
-  r.searched.set(query)
+fn reader_search(r : Reading, book : Book, query : String, first? : () -> Unit) -> Unit {
+  let request = ReaderSearch::{ query: query, first: first }
+  r.finding = Some(request)
+  r.matches.set([])
+  r.searched.set("")
   r.hit.set(-1)
   r.search_error.set(Option::None)
-  reader_search_once(r, book, query, true)
+  reader_search_once(r, book, request, true)
 }
 
 ///|

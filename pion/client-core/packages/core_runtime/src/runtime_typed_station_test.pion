@@ -81,9 +81,9 @@ fn rtst_part_event(id : Int64, part : String, v : base_codec::Json) -> protocol:
     _ => {
       let sp = match part {
         "archiving" => match core_bus::archiving_of(v) { Some(a) => Some(core_bus::TypedStationPart::Archiving(a)); None => None }
-        "profiles" => Some(core_bus::TypedStationPart::Profiles(core_bus::profiles_of(v)))
-        "machineLogins" => Some(core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(v)))
-        "logins" => Some(core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(v)))
+        "profiles" => match core_bus::view_read("stationPart profiles", base_codec::json_stringify(v)) { Some(core_bus::TypedView::StationPart(p)) => Some(p); _ => None }
+        "machineLogins" => match core_bus::view_read("stationPart machineLogins", base_codec::json_stringify(v)) { Some(core_bus::TypedView::StationPart(p)) => Some(p); _ => None }
+        "logins" => match core_bus::view_read("stationPart logins", base_codec::json_stringify(v)) { Some(core_bus::TypedView::StationPart(p)) => Some(p); _ => None }
         "updates" => Some(core_bus::TypedStationPart::Updates(core_bus::software_versions_of(v)))
         "copies" => match core_bus::copies_of(v) { Some(c) => Some(core_bus::TypedStationPart::Copies(c)); None => None }
         _ => None
@@ -145,7 +145,16 @@ test "runtime: stationPart types the six known parts and keeps null and unknown 
   let h = Harness::new()
   let sess = rtc_session(h, 1)
   let arch_val = [base_codec::json_obj([("days", base_codec::json_int(1)), ("slackDays", base_codec::json_int(3)), ("canEdit", base_codec::json_bool(true)), ("mode", base_codec::json_str("idle"))])]
-  let prof_val = [base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("p1")), ("name", base_codec::json_str("Work"))])])]
+  let rtst_prof = fn(id : String, name : String) {
+    base_codec::json_obj([
+      ("id", base_codec::json_str(id)), ("name", base_codec::json_str(name)), ("runtimes", base_codec::json_arr([])),
+      ("home", base_codec::json_str("")), ("homeExists", base_codec::json_bool(false)), ("models", base_codec::json_arr([])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("checkText", base_codec::json_str("")), ("checkTone", base_codec::json_str("")), ("makers", base_codec::json_obj([])),
+      ("names", base_codec::json_obj([])), ("series", base_codec::json_arr([])), ("modelsText", base_codec::json_str("")),
+    ])
+  }
+  let prof_val = [base_codec::json_arr([rtst_prof("p1", "Work")])]
   let ml_val = [base_codec::json_arr([base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("offered", base_codec::json_bool(true))])])]
   let lg_val = [base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("l1"))])])]
   let up_val = [base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station")), ("state", base_codec::json_str("idle"))])])]
@@ -226,7 +235,14 @@ test "runtime: a station and each part that go null and come back the same are s
   let sess = rtc_session(h, 1)
   let obj = fn(k : String, v : String) { base_codec::json_obj([(k, base_codec::json_str(v))]) }
   let parts : Array[(String, base_codec::Json)] = [
-    ("archiving", obj("mode", "idle")), ("profiles", base_codec::json_arr([obj("id", "p1")])),
+    ("archiving", obj("mode", "idle")),
+    ("profiles", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("p1")), ("name", base_codec::json_str("Work")), ("runtimes", base_codec::json_arr([])),
+      ("home", base_codec::json_str("")), ("homeExists", base_codec::json_bool(false)), ("models", base_codec::json_arr([])),
+      ("env", base_codec::json_arr([])), ("usedBy", base_codec::json_arr([])), ("loginCommand", base_codec::json_str("")),
+      ("checkText", base_codec::json_str("")), ("checkTone", base_codec::json_str("")), ("makers", base_codec::json_obj([])),
+      ("names", base_codec::json_obj([])), ("series", base_codec::json_arr([])), ("modelsText", base_codec::json_str("")),
+    ])])),
     ("machineLogins", base_codec::json_arr([obj("runtime", "claude")])), ("logins", base_codec::json_arr([obj("id", "l1")])),
     ("updates", base_codec::json_arr([obj("id", "station")])), ("copies", obj("line", "ok")),
   ]

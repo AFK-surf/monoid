@@ -64,7 +64,7 @@ fn join(xs : Array[String], sep : String) -> String {
 /// Every grant of the manifest, one line each, in a fixed order. Tiers: 0 an ephemeral display
 /// (a message card); 1 what stays inside the workspace (schedule hooks, resident views, KV,
 /// workspace reads, providers); 2 what reaches out or acts (network, injected secrets, tools,
-/// hooks, schedule signals, an external-identity connect); 3 privileged (raw secrets, private
+/// hooks, schedule signals, an external-identity connect, a member's own chat); 3 privileged (raw secrets, private
 /// networks, claimed identities).
 pub fn permissions(m : Manifest) -> Array[Permission] {
   let out : Array[Permission] = []
@@ -140,6 +140,18 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
       out.push(perm("connect.identity_claim", [cc.kind], Tier::Tier3Privileged, "连接 " + cc.kind + "，并可把外部用户认作工作区成员"))
     } else {
       out.push(perm("connect", [cc.kind], Tier::Tier2Networked, "连接 " + cc.kind + "（外部用户以 plugin:" + m.id + ":<uid> 身份出现）"))
+    }
+    None => ()
+  }
+  match c.chat {
+    Some(ch) => {
+      let said : Array[String] = []
+      let shown : Array[String] = []
+      for w in ch.wake {
+        said.push(w.key)
+        shown.push("「" + w.said("zh") + "」")
+      }
+      out.push(perm("chat", said, Tier::Tier2Networked, "由成员接到自己的聊天里运行" + (if shown.length() > 0 { "，可用这些固定的话唤醒那里的智能体：" + join(shown, "、") } else { "" })))
     }
     None => ()
   }

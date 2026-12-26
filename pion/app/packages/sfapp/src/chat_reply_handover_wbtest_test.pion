@@ -132,7 +132,7 @@ test "reply under a pending card delivered while parked stays drawn after waking
 /// An outbox entry of the reply (rk_out1_json's words) by its own id, failed and held: what the core keeps of words
 /// sent while their station cannot be reached (views/calls.ts's `!stations.reachable`).
 fn rv_out_held(id : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("seq", codec::Json::Null), ("text", codec::Json::String(rk_reply)), ("state", codec::Json::String("failed")), ("held", codec::Json::True), ("createdAt", codec::Json::Number(Double::from_bits(0x427A207C19D78000UL.reinterpret_as_int64()), Option::None)), ("joined", codec::Json::False), ("followed", codec::Json::False), ("time", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String("刚刚")), ("full", codec::Json::String(""))])))]))
+  codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("seq", codec::Json::Null), ("text", codec::Json::String(rk_reply)), ("state", codec::Json::String("failed")), ("held", codec::Json::True), ("createdAt", codec::Json::Number(Double::from_bits(0x427A207C19D78000UL.reinterpret_as_int64()), Option::None)), ("joined", codec::Json::False), ("followed", codec::Json::False), ("time", codec::Json::Object(collections::ordered_map_from_array([("createdAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String("刚刚")), ("full", codec::Json::String(""))])))])))]))
 }
 
 ///|

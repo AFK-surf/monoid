@@ -329,7 +329,7 @@ test "a message gone to is lit whole as a band: across the list from edge to edg
 }
 
 ///|
-test "a notice gone to lights a full-width band across the list behind its pill" {
+test "a notice gone to lights a full-width band across the list behind its words" {
   // (opened at still.fail's notice, its flash held at its peak)
   let t = (match screen("chat-flash-notice", ui::move_most_ms) { Ok(v) => v, Err(e) => panic((e).to_string()) })
   // (its flash as the chat's reading holds it: the node page's, not the old list's flashing_now)
@@ -342,12 +342,17 @@ test "a notice gone to lights a full-width band across the list behind its pill"
   let (bx, by, bw, bh, _, bcorners) = rects[bi]
   if !(bx.abs() < 0.5 && (bw - 390.0).abs() < 0.5 && bh > 0.0) { panic("assertion failed at notices_wbtest.mbt:345: expected true") }
   if !(bcorners == (0.0, 0.0, 0.0, 0.0)) { panic("assert_eq failed at notices_wbtest.mbt:346") }
-  // the notice's own pill sits after (on top of) the band, stepping apart over it
-  let pill_at = collections::arr_search_by(rects, fn(r) {
-    let (px, py, pw, ph, pc, pcorners) = r
-    (pc & 0xFFL) != 0L && px > 1.0 && pw < 388.0 && py >= by - 0.5 && py + ph <= by + bh + 0.5 && pcorners.0 >= ph / 2.0 - 0.5
-  })
-  if !(pill_at is Some(pi) && pi > bi) { panic("assertion failed at notices_wbtest.mbt:352: expected true") }
+  // the notice's words stand on the band itself, no ground of their own between
+  match t.rect_of("Willow 上的 claude 已启动") {
+    Some((wx, wy, ww, wh)) => {
+      if !(wy >= by - 0.5 && wy + wh <= by + bh + 0.5) { panic("the notice's words \{wy}+\{wh} out of the band \{by}+\{bh}") }
+      let own = collections::arr_iter(rects).any(fn(r) {
+        (r.4 & 0xFFL) != 0L && r.0 > 1.0 && r.2 < 388.0 && r.0 <= wx + 0.5 && r.0 + r.2 >= wx + ww - 0.5 && r.1 <= wy + 0.5 && r.1 + r.3 >= wy + wh - 0.5
+      })
+      if own { panic("the notice has a ground of its own over the band") }
+    }
+    None => panic("the notice gone to is not in view")
+  }
 }
 
 ///|

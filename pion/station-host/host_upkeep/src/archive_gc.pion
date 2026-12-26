@@ -8,6 +8,7 @@ import "station_replica"
 import "station_store"
 
 let archive_busy : Mutex[Map[String,Map[String,Bool]]] = Mutex::new(Map::new())
+let DCU_RETRY_PREWRITE : String = "__dcu_retry_prewrite__"
 
 fn archive_matches(t : station_replica::NormalizedS3Target,id : String,binding : String) -> Bool {
   if binding == "" { id == t.id } else { binding == delete_target_scope(t) }
@@ -122,91 +123,97 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
     let defer_shared = self.has_unverified_recovery(db,t)?
     if defer_shared && self.has_unverified_recovery(db,t,allow_partial=true)? { return Err("Archive recovery is incomplete") }
     let origin = if first.origin=="" { self.cfg.origin } else { first.origin }
-    let sweep_seq0 = catalog_sweep_seq(t,first.ws,origin)
-    let warm = if try_only && catalog_is_write_locked(t,first.ws,origin) {
-      DeleteWarmup::{ cat: None, snap: None, cached_heads: None, prewritten: Map::new(), all_uploaded: [] }
-    } else {
-      dcu_warm_delete_batch(self,db,t,first.ws,origin,jobs,defer_shared=defer_shared)?
-    }
-    let stopping = fn() { self.is_stopping() }
-    let adopted_uploads : Array[String] = []
-    let unpublished_pages : Array[String] = []
-    let mut commit_uncertain = false
-    let mut del_mark_ms = 0L
-    let mut del_cat : Option[Catalog] = None
-    let lock_res = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
-      let cat = self.catalog(db,t,first.ws,origin)?
-      del_cat = Some(cat)
-      cat.loaded_limit = DCU_LOADED_LIMIT
-      cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
-      if let Some(wc) = warm.cat {
-        cat.seed_unchanged_leaves(wc)
-        cat.seed_packs(wc)
-        wc.release_caches()
-      }
-      if let Some(sp) = warm.snap {
-        cat.seed_unchanged_leaves(sp)
-        cat.seed_packs(sp)
-        sp.release_caches()
-      }
-      let run = fn() -> Result[Unit,String] {
-        self.display=None
-        let texts : Map[String,String] = Map::new()
-        let mut ready = cat.ready_deletes(jobs,failed,texts)?
-        if failed.length()>0 {
-          // A transfer can depend on a failed predecessor even without a shared name.
-          let deferred : Map[String,String] = Map::new()
-          ready=[]
-          for job in jobs {
-            if let Some(e) = deferred.get(job.chain) { failed.set(job.id,e) }
-            match failed.get(job.id) { Some(e) => deferred.set(job.chain,e); None => ready.push(job) }
-          }
+    for attempt in 0..<3 {
+      if self.is_stopping() { return Err("Archive cancelled") }
+      if try_only && catalog_is_write_locked(t,first.ws,origin) { return Err(catalog_busy) }
+      let sweep_seq0 = catalog_sweep_seq(t,first.ws,origin)
+      let warm = dcu_warm_delete_batch(self,db,t,first.ws,origin,jobs,defer_shared=defer_shared)?
+      let stopping = fn() { self.is_stopping() }
+      let adopted_uploads : Array[String] = []
+      let unpublished_pages : Array[String] = []
+      let mut commit_uncertain = false
+      let mut del_mark_ms = 0L
+      let mut del_cat : Option[Catalog] = None
+      let lock_res = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
+        let cat = self.catalog(db,t,first.ws,origin)?
+        del_cat = Some(cat)
+        if attempt < 2 && catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN {
+          cat.release_caches()
+          return Err(DCU_RETRY_PREWRITE)
         }
-        if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
-        let t_mark0 = clock_monotonic_us() / 1000L
-        let swept = catalog_sweep_seq(t,first.ws,origin) != sweep_seq0
-        let valid_pw = catalog_filter_prewritten(cat, warm.prewritten, cat.client.catalog_time(), swept=swept)
-        cat.unpublished = Some([])
-        let res = self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared,cached_heads=warm.cached_heads,
-          prewritten=Some(valid_pw),on_adopt_prewritten=fn(p) { adopted_uploads.push(p) })
-        if res.is_err() {
-          if cat.unpublished.is_none() {
-            commit_uncertain = true
-          } else if let Some(pages) = cat.unpublished {
-            for p in pages { unpublished_pages.push(p) }
+        cat.loaded_limit = DCU_LOADED_LIMIT
+        cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+        if let Some(wc) = warm.cat {
+          cat.seed_unchanged_leaves(wc)
+          cat.seed_packs(wc)
+          wc.release_caches()
+        }
+        if let Some(sp) = warm.snap {
+          cat.seed_unchanged_leaves(sp)
+          cat.seed_packs(sp)
+          sp.release_caches()
+        }
+        let run = fn() -> Result[Unit,String] {
+          self.display=None
+          let texts : Map[String,String] = Map::new()
+          let mut ready = cat.ready_deletes(jobs,failed,texts)?
+          if failed.length()>0 {
+            // A transfer can depend on a failed predecessor even without a shared name.
+            let deferred : Map[String,String] = Map::new()
+            ready=[]
+            for job in jobs {
+              if let Some(e) = deferred.get(job.chain) { failed.set(job.id,e) }
+              match failed.get(job.id) { Some(e) => deferred.set(job.chain,e); None => ready.push(job) }
+            }
+          }
+          if ready.length()==0 { return Err(failed.get(first.id).unwrap_or(catalog_bad)) }
+          let t_mark0 = clock_monotonic_us() / 1000L
+          let swept = catalog_sweep_seq(t,first.ws,origin) != sweep_seq0
+          let valid_pw = catalog_filter_prewritten(cat, warm.prewritten, cat.client.catalog_time(), swept=swept)
+          cat.unpublished = Some([])
+          let res = self.mark_archives(db,cat,ready,texts=texts,defer_shared=defer_shared,cached_heads=warm.cached_heads,
+            prewritten=Some(valid_pw),on_adopt_prewritten=fn(p) { adopted_uploads.push(p) })
+          if res.is_err() {
+            if cat.unpublished.is_none() {
+              commit_uncertain = true
+            } else if let Some(pages) = cat.unpublished {
+              for p in pages { unpublished_pages.push(p) }
+              cat.unpublished = None
+            }
+          } else {
             cat.unpublished = None
           }
-        } else {
-          cat.unpublished = None
+          del_mark_ms = clock_monotonic_us() / 1000L - t_mark0
+          res
+        }()
+        cat.release_caches()
+        run
+      },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch",slow_detail=fn() -> String {
+        let tail = match del_cat { Some(c) => " " + c.commit_detail(); None => "" }
+        "mark_ms=" + del_mark_ms.to_string() + " prelist=none compact_ms=0" + tail
+      })
+      if let Some(wc) = warm.cat { wc.release_caches() }
+      if let Some(sp) = warm.snap { sp.release_caches() }
+      let cleanup_paths = match lock_res {
+        Ok(_) => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
+        Err(_) if commit_uncertain => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
+        Err(_) => {
+          let all : Array[String] = []
+          for p in warm.all_uploaded { all.push(p) }
+          for p in unpublished_pages { all.push(p) }
+          all
         }
-        del_mark_ms = clock_monotonic_us() / 1000L - t_mark0
-        res
-      }()
-      cat.release_caches()
-      run
-    },try_only=try_only,on_wait=self.cfg.yield_asks,op="delete_batch",slow_detail=fn() -> String {
-      let tail = match del_cat { Some(c) => " " + c.commit_detail(); None => "" }
-      "mark_ms=" + del_mark_ms.to_string() + " prelist=none compact_ms=0" + tail
-    })
-    if let Some(wc) = warm.cat { wc.release_caches() }
-    if let Some(sp) = warm.snap { sp.release_caches() }
-    let cleanup_paths = match lock_res {
-      Ok(_) => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
-      Err(_) if commit_uncertain => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
-      Err(_) => {
-        let all : Array[String] = []
-        for p in warm.all_uploaded { all.push(p) }
-        for p in unpublished_pages { all.push(p) }
-        all
       }
+      let cleanup_cat = match del_cat { Some(c) => Some(c); None => warm.cat }
+      dcu_delete_paths_best_effort(self, db, t, first.ws, origin, cleanup_cat, cleanup_paths)
+      if lock_res == Err(DCU_RETRY_PREWRITE) { continue }
+      lock_res?
+      // The deletion holds once its tombstones are committed. What it leaves dead in bundles shared with archives that
+      // stay is marked pending (`Catalog::pending_work`, `compact_needed_locally`) and compacted once due by the archive
+      // thread's next round (`compact_due`): never under a second hold of the catalog from here.
+      return Ok(())
     }
-    let cleanup_cat = match del_cat { Some(c) => Some(c); None => warm.cat }
-    dcu_delete_paths_best_effort(self, db, t, first.ws, origin, cleanup_cat, cleanup_paths)
-    lock_res?
-    // The deletion holds once its tombstones are committed. What it leaves dead in bundles shared with archives that
-    // stay is marked pending (`Catalog::pending_work`, `compact_needed_locally`) and compacted once due by the archive
-    // thread's next round (`compact_due`): never under a second hold of the catalog from here.
-    return Ok(())
+    return Err(catalog_bad)
   }
   Err("Archive target unavailable")
 }
@@ -231,102 +238,114 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
       // `upkeep` runs `compact_due` at the same `now` right after `evict_round` sets `last_evict_at`;
       // avoid calling `yield_asks` after evictions in that round have started.
       let allow_yield = force || self.last_evict_at != Some(now)
-      let sweep_seq0 = catalog_sweep_seq(t, pair.0, pair.1)
-      let warm = if !force && catalog_is_write_locked(t, pair.0, pair.1) {
-        dcu_empty_compact()
-      } else {
-        match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, allow_yield=allow_yield) {
+      for attempt in 0..<3 {
+        if self.is_stopping() { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
+        if !force && catalog_is_write_locked(t, pair.0, pair.1) {
+          failure = Some(catalog_busy)
+          break
+        }
+        let mod_seq0 = catalog_mod_seq(t, pair.0, pair.1)
+        let sweep_seq0 = catalog_sweep_seq(t, pair.0, pair.1)
+        let warm = match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, allow_yield=allow_yield) {
           Ok(w) => w
           Err(e) => {
             if dcu_is_cancel(self, e) { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
             failure = Some(e)
-            continue
+            break
           }
         }
-      }
-      if warm.skip_attempted { continue }
-      let adopted_uploads : Array[String] = []
-      let unpublished_pages : Array[String] = []
-      let mut commit_uncertain = false
-      let mut locked_cat : Option[Catalog] = None
-      let mut cmp_mark_ms = 0L
-      let mut cmp_compact_ms = 0L
-      let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
-        let cat = self.catalog(db,t,pair.0,pair.1)?
-        locked_cat = Some(cat)
-        cat.loaded_limit = DCU_LOADED_LIMIT
-        cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
-        if let Some(wc) = warm.cat {
-          cat.seed_unchanged_leaves(wc)
-          cat.seed_packs(wc)
-          wc.release_caches()
-        }
-        if let Some(sp) = warm.snap {
-          cat.seed_unchanged_leaves(sp)
-          cat.seed_packs(sp)
-          sp.release_caches()
-        }
-        let run = fn() -> Result[Unit,String] {
-          if cat.root_rows.contains("v:pending") {
-            let domain = delete_target_scope(t)+"\n"+cat.base
-            if attempted.contains(domain) { return Ok(()) }
-            attempted.set(domain,true)
+        if warm.skip_attempted { break }
+        let adopted_uploads : Array[String] = []
+        let unpublished_pages : Array[String] = []
+        let mut commit_uncertain = false
+        let mut locked_cat : Option[Catalog] = None
+        let mut cmp_mark_ms = 0L
+        let mut cmp_compact_ms = 0L
+        let mut cmp_contended = false
+        let result = with_catalog_write_lock(t,pair.0,pair.1,fn() { self.is_stopping() },fn() -> Result[Unit,String] {
+          cmp_contended = catalog_mod_seq(t, pair.0, pair.1) != mod_seq0
+          let cat = self.catalog(db,t,pair.0,pair.1)?
+          locked_cat = Some(cat)
+          if attempt < 2 && catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN {
+            cat.release_caches()
+            return Err(DCU_RETRY_PREWRITE)
           }
-          let swept = catalog_sweep_seq(t, pair.0, pair.1) != sweep_seq0
-          let sweep = !force && sweep_due(db,cat,now)?
-          if !sweep && !cat.root_rows.contains("v:pending") && !cat.compaction_due(now,force)? { return Ok(()) }
-          let t_mark0 = clock_monotonic_us() / 1000L
-          self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
-            cached_heads=warm.cached_heads,prelisted=warm.prelisted)?
-          cmp_mark_ms = clock_monotonic_us() / 1000L - t_mark0
-          if self.is_stopping() { return Err("Backup cleanup stopped") }
-          dcu_apply_staged_compacts(cat,warm.staged,adopted_uploads)?
-          cat.unpublished = Some([])
-          let finish = fn() -> Result[Unit,String] {
-            let t_cmp0 = clock_monotonic_us() / 1000L
-            cat.compact_bundles(now,force)?
-            cmp_compact_ms = clock_monotonic_us() / 1000L - t_cmp0
-            if cat.changed() {
-              let valid_pw = catalog_filter_prewritten(cat, warm.prewritten, cat.client.catalog_time(), swept=swept)
-              cat.commit([],now,prewritten=Some(valid_pw),on_adopt_prewritten=fn(p) { adopted_uploads.push(p) })?
+          cat.loaded_limit = DCU_LOADED_LIMIT
+          cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+          if let Some(wc) = warm.cat {
+            cat.seed_unchanged_leaves(wc)
+            cat.seed_packs(wc)
+            wc.release_caches()
+          }
+          if let Some(sp) = warm.snap {
+            cat.seed_unchanged_leaves(sp)
+            cat.seed_packs(sp)
+            sp.release_caches()
+          }
+          let run = fn() -> Result[Unit,String] {
+            if cat.root_rows.contains("v:pending") {
+              let domain = delete_target_scope(t)+"\n"+cat.base
+              if attempted.contains(domain) { return Ok(()) }
+              attempted.set(domain,true)
             }
-            if sweep { record_sweep(db,cat,now)? }
-            Ok(())
-          }()
-          if finish.is_err() {
-            if cat.unpublished.is_none() {
-              commit_uncertain = true
-            } else if let Some(pages) = cat.unpublished {
-              for p in pages { unpublished_pages.push(p) }
+            let swept = catalog_sweep_seq(t, pair.0, pair.1) != sweep_seq0
+            let sweep = !force && sweep_due(db,cat,now)?
+            if !sweep && !cat.root_rows.contains("v:pending") && !cat.compaction_due(now,force)? { return Ok(()) }
+            let t_mark0 = clock_monotonic_us() / 1000L
+            self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
+              cached_heads=warm.cached_heads,prelisted=warm.prelisted)?
+            cmp_mark_ms = clock_monotonic_us() / 1000L - t_mark0
+            if self.is_stopping() { return Err("Backup cleanup stopped") }
+            dcu_apply_staged_compacts(cat,warm.staged,adopted_uploads)?
+            cat.unpublished = Some([])
+            let finish = fn() -> Result[Unit,String] {
+              let t_cmp0 = clock_monotonic_us() / 1000L
+              cat.compact_bundles(now,force)?
+              cmp_compact_ms = clock_monotonic_us() / 1000L - t_cmp0
+              if cat.changed() {
+                let valid_pw = catalog_filter_prewritten(cat, warm.prewritten, cat.client.catalog_time(), swept=swept)
+                cat.commit([],now,prewritten=Some(valid_pw),on_adopt_prewritten=fn(p) { adopted_uploads.push(p) })?
+              }
+              if sweep { record_sweep(db,cat,now)? }
+              Ok(())
+            }()
+            if finish.is_err() {
+              if cat.unpublished.is_none() {
+                commit_uncertain = true
+              } else if let Some(pages) = cat.unpublished {
+                for p in pages { unpublished_pages.push(p) }
+                cat.unpublished = None
+              }
+            } else {
               cat.unpublished = None
             }
-          } else {
-            cat.unpublished = None
+            finish
+          }()
+          cat.release_caches()
+          run
+        },try_only=!force,on_wait=self.cfg.yield_asks,op="compact",slow_detail=fn() -> String {
+          let prelist = match locked_cat { Some(c) => c.last_stats.prelist; None => "none" }
+          let tail = match locked_cat { Some(c) => " " + c.commit_detail(); None => "" }
+          "contended=" + cmp_contended.to_string() + " mark_ms=" + cmp_mark_ms.to_string() + " prelist=" + prelist + " compact_ms=" + cmp_compact_ms.to_string() + tail
+        })
+        if let Some(wc) = warm.cat { wc.release_caches() }
+        if let Some(sp) = warm.snap { sp.release_caches() }
+        let cleanup_paths = match result {
+          Ok(_) => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
+          Err(_) if commit_uncertain => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
+          Err(_) => {
+            let all : Array[String] = []
+            for p in warm.all_uploaded { all.push(p) }
+            for p in unpublished_pages { all.push(p) }
+            all
           }
-          finish
-        }()
-        cat.release_caches()
-        run
-      },try_only=!force,on_wait=self.cfg.yield_asks,op="compact",slow_detail=fn() -> String {
-        let prelist = match locked_cat { Some(c) => c.last_stats.prelist; None => "none" }
-        let tail = match locked_cat { Some(c) => " " + c.commit_detail(); None => "" }
-        "mark_ms=" + cmp_mark_ms.to_string() + " prelist=" + prelist + " compact_ms=" + cmp_compact_ms.to_string() + tail
-      })
-      if let Some(wc) = warm.cat { wc.release_caches() }
-      if let Some(sp) = warm.snap { sp.release_caches() }
-      let cleanup_paths = match result {
-        Ok(_) => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
-        Err(_) if commit_uncertain => dcu_unused_paths(warm.all_uploaded, adopted_uploads)
-        Err(_) => {
-          let all : Array[String] = []
-          for p in warm.all_uploaded { all.push(p) }
-          for p in unpublished_pages { all.push(p) }
-          all
         }
+        let cleanup_cat = match locked_cat { Some(c) => Some(c); None => warm.cat }
+        dcu_delete_paths_best_effort(self, db, t, pair.0, pair.1, cleanup_cat, cleanup_paths)
+        if result == Err(DCU_RETRY_PREWRITE) { continue }
+        match result { Err(e) => failure=Some(e); Ok(_) => () }
+        break
       }
-      let cleanup_cat = match locked_cat { Some(c) => Some(c); None => warm.cat }
-      dcu_delete_paths_best_effort(self, db, t, pair.0, pair.1, cleanup_cat, cleanup_paths)
-      match result { Err(e) => failure=Some(e); Ok(_) => () }
     }
   }
   if let Some(e) = failure { return Err(e) }

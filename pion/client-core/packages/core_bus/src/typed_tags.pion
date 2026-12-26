@@ -1,0 +1,9 @@
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedTagSummary { pub name : String, pub chat_count : Int64 }
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedTagsView { pub items : Rows[TypedTagSummary], pub total : Int64, pub next_cursor : Option[String], pub stale_cursor : Option[Bool] }

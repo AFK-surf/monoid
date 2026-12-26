@@ -537,7 +537,6 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/test_check_android_java.py": ("ui_check",),
     "pion/app/scripts/test_check_shell_syntax.py": ("ui_check",),
     "pion/app/scripts/test_ci_core_reach.py": ("ui_check",),
-    "pion/app/scripts/test_ci_core_records.py": ("ui_check",),
     "pion/app/scripts/test_ci_core_tests.py": ("ui_check",),
     "pion/app/scripts/test_ci_mq_artifact.py": ("ui_check",),
     "pion/app/scripts/test_ci_plan_pion_ui.py": ("ui_check",),

@@ -165,7 +165,7 @@ fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : 
 // `link` told to end: whether its app-server (`agent`, its whole process group) is seen to have, and its runner.
 fn link_ended(w : World, link : RunnerSocket, agent : Option[SeenProcess]) -> Bool {
   let took = link.close(w)
-  match agent { Some(a) => (took || wait_pid_exited(link.pid, 0L).is_ok()) && a.over(group=true); None => false }
+  match agent { Some(a) => (took || wait_runner_exited(link.pid, 0L).is_ok()) && a.over(group=true); None => false }
 }
 
 // The turns given up on on the app-server `agent` of the runner `pid` are over with it, now or once it is

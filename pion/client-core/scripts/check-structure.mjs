@@ -369,14 +369,22 @@ const R22_UNTYPED_TOPICS = new Set([
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
   "settings", "shareIn", "slackApp",
   "stationRates", "stationResources", "stationSearch",
-  "stations", "status", "sttSession", "tags", "terminalCard", "terminals", "thread",
+  "stations", "status", "sttSession", "terminalCard", "terminals", "thread",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
   "workspaces",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 91;
+const R22_UNTYPED_MOST = 90;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
+// Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
+const R22_CB_JSON_FN_MOST = 97;
+const R22_CB_PUB_BRIDGE_MOST = 7;
+const R22_TV_DECODE_MOST = 15;
+const R22_APP_ROUNDTRIP_MOST = 4;
+const R22_CB_JSON_FN = /^\s*(?:pub )?fn [A-Za-z0-9_]+.*base_codec::Json/;
+const R22_CB_PUB_RET = /-> (?:Typed|Option\[Typed|Rows\[Typed|Array\[Typed)/;
+const R22_APP_RT_KEYS = ["to_string", "wire_text", "view_text", "strip_null"];
 const BRIDGE_DIR = "packages/core_bus/src/";
 const R22_BRIDGE = /\bfn\s+(typed_\w*_from_base)\b/g;
 const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
@@ -518,7 +526,8 @@ const R24_UNGUARDED_UPSERT_MOST = {
 const R18_CONTROLS = [
   "button_node", "action_box_node", "icon_button_node", "text_action_node", "link_row_node", "panel_row_node", "choice_row_node",
   "switch_row_node", "panel_switch_row_node", "row_end_button_node", "panel_button_node", "row_action_node", "way_in_button_node",
-  "press_chip_node", "float_button_node", "float_pill_item_node", "notice_end_action_node", "card_link_node", "setting_link_node",
+  "press_chip_node", "float_button_node", "float_pill_item_node", "card_link_node", "setting_link_node",
+  "link_node", "link_opens_node",
   "note_link_node", "card_select_node", "card_choice_node", "panel_select_row_node", "seg_node", "chooser_button_node",
   "foot_chooser_node", "row_box_node", "fixed_row_node", "segmented_node", "switch_node", "select_node", "action_node", "check_row_node", "toggle_chip_node", "setting_switch_node", "card_switch_node", "setting_choice_node", "chip_node", "icon_action_node", "page_action_node", "send_button_node", "quiet_action_node", "panel_link_button_node", "words_button_node", "capsule_chooser_node", "chooser_node", "radio_rows_node", "check_node", "row_corner_button_node",
 ];
@@ -3060,6 +3069,162 @@ function checkBridgeMost(files, read, most = R22_BRIDGE_MOST) {
   return [];
 }
 
+/// Rule 22 honest scoreboard (1:1 with tools/r3-pr-gate.py): core_bus functions naming `base_codec::Json` in their
+/// signature line (includes return-only `bp_parse`), `pub fn` implicit typed bridges, and `tv_decode` calls outside defs.
+function honestCoreCounts(files, read) {
+  let cbJsonFn = 0;
+  let cbPubBridge = 0;
+  let tvDecode = 0;
+  for (const rel of files) {
+    if (!rel.endsWith(".pion") || rel.endsWith("_test.pion") || rel.endsWith("wbtest.pion")) continue;
+    const lines = read(rel).split("\n");
+    const inBus = rel.startsWith(BRIDGE_DIR) && !rel.slice(BRIDGE_DIR.length).includes("/");
+    for (const line of lines) {
+      if (inBus && R22_CB_JSON_FN.test(line)) {
+        cbJsonFn++;
+        if (line.includes("pub fn ") && R22_CB_PUB_RET.test(line)) cbPubBridge++;
+      }
+      if (line.includes("tv_decode") && !line.includes("fn tv_decode")) tvDecode++;
+    }
+  }
+  return { cbJsonFn, cbPubBridge, tvDecode };
+}
+
+/// Rule 22 honest scoreboard (1:1 with tools/r3-pr-gate.py): production `pion/app/` roundtrips parsing serialized JSON.
+function appRoundtripHits(appFiles, appRead) {
+  const hits = [];
+  for (const rel of appFiles) {
+    if (!rel.endsWith(".pion") || rel.endsWith("_test.pion") || rel.endsWith("wbtest.pion") || rel.includes("sffixture") || rel.includes("sflink_native")) continue;
+    const lines = appRead(rel).split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line.trimStart().startsWith("//")) continue;
+      if (line.includes("parse_json") && R22_APP_RT_KEYS.some((k) => line.includes(k))) hits.push(`${rel}:${i + 1}`);
+    }
+  }
+  return hits;
+}
+
+function checkRatchet(label, n, most, why) {
+  if (n > most) return [`rule 22: ${label} is ${n}, more than the ${most} ratchet, which only falls: ${why}`];
+  if (n < most) return [`rule 22: ${label} is ${n}, fewer than the ${most} ratchet: lower it to ${n}`];
+  return [];
+}
+
+function checkHonestRatchets(files, read, appFiles, appRead, caps = {
+  cbJsonFn: R22_CB_JSON_FN_MOST,
+  cbPubBridge: R22_CB_PUB_BRIDGE_MOST,
+  tvDecode: R22_TV_DECODE_MOST,
+  appRoundtrip: R22_APP_ROUNDTRIP_MOST,
+}) {
+  const c = honestCoreCounts(files, read);
+  const rt = appRoundtripHits(appFiles, appRead);
+  return [
+    ...checkRatchet("core_bus base_codec::Json fn count", c.cbJsonFn, caps.cbJsonFn, "keep core_bus typed without JSON-taking functions"),
+    ...checkRatchet("core_bus pub fn -> Typed* implicit bridges", c.cbPubBridge, caps.cbPubBridge, "construct Typed* directly in views/present/sync"),
+    ...checkRatchet("client-core tv_decode calls", c.tvDecode, caps.tvDecode, "do not add tv_decode fallbacks"),
+    ...checkRatchet("pion/app Typed->JSON->parse_json roundtrips", rt.length, caps.appRoundtrip, `read typed view structs directly (${rt.join(", ")})`),
+  ];
+}
+
+function matchClose(text, openAt, openCh, closeCh) {
+  let depth = 0;
+  for (let i = openAt; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === "\\") i++;
+        i++;
+      }
+      continue;
+    }
+    if (ch === openCh) depth++;
+    else if (ch === closeCh && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/// Rule 22: scan `pion/app/` prod files for `topic`/`held`/`peek_topic` on an `is_view_topic` topic whose `.value`
+/// (with optional `.get()` / `.snapshot()` between call and `.value`) is directly matched against `Json::Object/Array`.
+function checkViewTopicValueShape(viewText, appFiles, appRead) {
+  const topics = fnNames(viewText, "is_view_topic");
+  if (topics === null) return [`rule 22: ${VIEW_PIPE_SRC}: \`is_view_topic\` not found`];
+  const errors = [];
+  const callRe = /\b(?:topic|held|peek_topic)\s*\(/g;
+  const firstStrRe = /^\s*"([A-Za-z0-9_]+)"/;
+  const tailValRe = /^(?:\s*\.\s*(?:get|snapshot)\s*\(\s*\))?\s*\.value\b/;
+  const jsonShapeRe = /(?:Json::|(?<![A-Za-z0-9_])\.)(?:Object|Array)\s*\(/;
+  for (const rel of appFiles) {
+    if (!rel.endsWith(".pion") || rel.endsWith("_test.pion") || rel.endsWith("wbtest.pion")) continue;
+    const text = withStrings(appRead(rel), false);
+    for (const m of text.matchAll(callRe)) {
+      const openAt = m.index + m[0].length - 1;
+      const closeAt = matchClose(text, openAt, "(", ")");
+      if (closeAt < 0) continue;
+      const first = firstStrRe.exec(text.slice(openAt + 1, closeAt));
+      if (!first || !topics.has(first[1])) continue;
+      const tail = tailValRe.exec(text.slice(closeAt + 1));
+      if (!tail) continue;
+      const valEnd = closeAt + 1 + tail[0].length;
+      const line = text.slice(0, m.index).split("\n").length;
+      const lineStart = text.lastIndexOf("\n", m.index) + 1;
+      const lineEnd = (() => { const n = text.indexOf("\n", valEnd); return n < 0 ? text.length : n; })();
+      const before = text.slice(lineStart, m.index);
+      const after = text.slice(valEnd, lineEnd);
+      // Direct inline `is ... Json::Object/Array` or `guard ... is ... .Object/.Array`
+      if (/^\s*is\s+[^;{]*(?:Json::|(?<![A-Za-z0-9_])\.)(?:Object|Array)\s*\(/.test(after)) {
+        errors.push(`rule 22: ${rel}:${line}: \`${first[1]}\` view_mark() .value checked directly against Json::Object/Array (use typed sfbase reader)`);
+        continue;
+      }
+      // Direct `match <call>.value { ... Json::Object/Array ... }`
+      if (/\bmatch\s+(?:\([^)]*\)|[^;\n]*)$/.test(before) && after.includes("{")) {
+        const braceAt = valEnd + after.indexOf("{");
+        const braceEnd = matchClose(text, braceAt, "{", "}");
+        const body = braceEnd > braceAt ? text.slice(braceAt, braceEnd + 1) : after;
+        if (jsonShapeRe.test(body)) {
+          errors.push(`rule 22: ${rel}:${line}: \`${first[1]}\` view_mark() .value matched directly against Json::Object/Array (use typed sfbase reader)`);
+          continue;
+        }
+      }
+      // Bound `let x = <call>.value` followed in the same block by `match x { ... Json::Object/Array ... }`, `guard x is ...`, or `x is ...`
+      const bind = /\blet\s+([A-Za-z_]\w*)(?:\s*:[^=]+)?\s*=\s*(?:[A-Za-z_]\w*\s*\.\s*)?$/.exec(before);
+      if (bind) {
+        const v = bind[1];
+        const restLines = text.slice(lineEnd).split("\n").slice(0, 61);
+        const rest = restLines.join("\n");
+        const stop = rest.length;
+        // Stop at the end of the enclosing block where brace depth drops below 0.
+        let depth = 0;
+        let scopeEnd = stop;
+        for (let i = 0; i < rest.length; i++) {
+          if (rest[i] === "{") depth++;
+          else if (rest[i] === "}") {
+            if (depth === 0) { scopeEnd = i; break; }
+            depth--;
+          }
+        }
+        const scope = rest.slice(0, scopeEnd);
+        const isRe = new RegExp(`\\b(?:guard\\s+)?${v}\\s+is\\s+[^;\\n{]*(?:Json::|(?<![A-Za-z0-9_])\\.)(?:Object|Array)\\s*\\(`);
+        const matchVarRe = new RegExp(`\\bmatch\\s+${v}\\s*\\{`, "g");
+        let bad = isRe.test(scope);
+        if (!bad) {
+          for (const mm of scope.matchAll(matchVarRe)) {
+            const bAt = mm.index + mm[0].length - 1;
+            const bEnd = matchClose(scope, bAt, "{", "}");
+            const body = bEnd > bAt ? scope.slice(bAt, bEnd + 1) : "";
+            if (jsonShapeRe.test(body)) { bad = true; break; }
+          }
+        }
+        if (bad) {
+          errors.push(`rule 22: ${rel}:${line}: \`${first[1]}\` view_mark() .value bound to \`${v}\` and checked against Json::Object/Array (use typed sfbase reader)`);
+        }
+      }
+    }
+  }
+  return errors;
+}
+
 /// Rule 22: the topics `protocolText` knows and how many of them `R22_UNTYPED_TOPICS` leaves typed, for the summary.
 function busTopicCounts(protocolText, untyped = R22_UNTYPED_TOPICS) {
   const known = fnNames(protocolText, "topic_spec_fields") ?? new Set();
@@ -4181,6 +4346,36 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const bridgeHome = files.find((rel) => rel.startsWith(BRIDGE_DIR));
     const bridged = (rel) => rel === bridgeHome ? read(rel) + "\npub fn typed_probe_from_base(j : base_codec::Json) -> Int {\n  0\n}\n" : read(rel);
     assert(checkBridgeMost(files, bridged)[0]?.includes("only falls"), "rule 22: one more bridge in core_bus fails");
+    const appBase = path.resolve(root, "..", "app");
+    const appFiles = productionSources(appBase);
+    const appRead = cachedReader(appBase);
+    const hNow = honestCoreCounts(files, read);
+    assert(checkHonestRatchets(files, read, appFiles, appRead, { cbJsonFn: R22_CB_JSON_FN_MOST, cbPubBridge: R22_CB_PUB_BRIDGE_MOST, tvDecode: R22_TV_DECODE_MOST, appRoundtrip: appRoundtripHits(appFiles, appRead).length }).length === 0, `rule 22 honest: core counts match (${JSON.stringify(hNow)})`);
+    const cbMore = (rel) => rel === "packages/core_bus/src/typed_chat.pion" ? read(rel) + "\npub fn __probe_cb__(j : base_codec::Json) -> TypedChatView { todo }\n" : read(rel);
+    assert(checkHonestRatchets(files, cbMore, [], () => "", { cbJsonFn: R22_CB_JSON_FN_MOST, cbPubBridge: R22_CB_PUB_BRIDGE_MOST, tvDecode: R22_TV_DECODE_MOST, appRoundtrip: 0 }).length === 2, "rule 22 honest: extra core_bus pub fn -> Typed* fails both cbJsonFn and cbPubBridge");
+    const tvMore = (rel) => rel === ops ? read(rel) + "\nlet _ = tv_decode(x)\n" : read(rel);
+    assert(checkHonestRatchets(files, tvMore, [], () => "", { cbJsonFn: R22_CB_JSON_FN_MOST, cbPubBridge: R22_CB_PUB_BRIDGE_MOST, tvDecode: R22_TV_DECODE_MOST, appRoundtrip: 0 }).length === 1, "rule 22 honest: extra tv_decode call fails");
+    const rtSample = (rel) => rel === "packages/sfbase/src/probe.pion" ? "codec::parse_json(core_bus::chat_head_wire_text(h))\n" : "";
+    assert(checkHonestRatchets([], () => "", ["packages/sfbase/src/probe.pion"], rtSample, { cbJsonFn: 0, cbPubBridge: 0, tvDecode: 0, appRoundtrip: 0 }).length === 1, "rule 22 honest: app roundtrip fails");
+    assert(checkHonestRatchets([], () => "", ["packages/sffixture/src/probe.pion"], rtSample, { cbJsonFn: 0, cbPubBridge: 0, tvDecode: 0, appRoundtrip: 0 }).length === 0, "rule 22 honest: sffixture excluded");
+    const rtComment = (rel) => rel === "packages/sfbase/src/probe.pion" ? "  // codec::parse_json(core_bus::chat_head_wire_text(h))\n" : "";
+    assert(checkHonestRatchets([], () => "", ["packages/sfbase/src/probe.pion"], rtComment, { cbJsonFn: 0, cbPubBridge: 0, tvDecode: 0, appRoundtrip: 0 }).length === 0, "rule 22 honest: comment line excluded");
+    assert(checkViewTopicValueShape(viewPipe, appFiles, appRead).length === 0, "rule 22 view_mark: origin/main app has 0 false positives");
+    const vmBad = {
+      "a.pion": 'fn f() {\n  match src.topic("chats", collections::ordered_map_new()).get().value {\n    Some(codec::Json::Object(o)) => ()\n    _ => ()\n  }\n}\n',
+      "b.pion": 'fn f() {\n  let v = src.topic("chat", p).snapshot().value\n  guard v is Some(codec::Json::Array(_)) else { return }\n}\n',
+      "c.pion": 'fn f() {\n  guard held("history", p).value is Some(codec::Json::Object(_)) else { return }\n}\n',
+      "d.pion": 'fn f() {\n  let v = src.topic("chat", p).get().value\n  match v {\n    Some(codec::Json::Object(o)) => ()\n    _ => ()\n  }\n}\n',
+      "e.pion": 'fn f() {\n  match src.topic("chat", p).get().value {\n    Some(.Object(_)) => ()\n    _ => ()\n  }\n}\n',
+    };
+    const vmBadErrs = checkViewTopicValueShape(viewPipe, Object.keys(vmBad), (k) => vmBad[k]);
+    assert(vmBadErrs.length === 5, `rule 22 view_mark: expected 5 hits, got ${vmBadErrs.length}: ${vmBadErrs.join("; ")}`);
+    const vmOk = {
+      "ok1.pion": 'fn f() {\n  match src.topic("prefs", collections::ordered_map_new()).get().value {\n    Some(codec::Json::Object(o)) => ()\n    _ => ()\n  }\n}\n',
+      "ok2.pion": 'fn f() {\n  let v = src.topic("chats", p).get().value\n  sfbase::chats_read(v)\n}\n',
+      "ok3.pion": 'fn f() {\n  // match src.topic("chats", p).get().value { Some(codec::Json::Object(o)) => () }\n}\n',
+    };
+    assert(checkViewTopicValueShape(viewPipe, Object.keys(vmOk), (k) => vmOk[k]).length === 0, "rule 22 view_mark: non-view/typed/comment pass");
     assert(checkTableGeneration(files, read).length === 0, "rule 23: the sources as they stand pass");
     const genMore = (rel) => rel === ops ? read(rel) + '\nfn __probe_gen__(db : Sql) -> Int { db.table_generation("meta") }\n' : read(rel);
     const genProbed = checkTableGeneration(files, genMore);
@@ -4226,6 +4421,9 @@ if (process.argv.includes("--self-test")) {
     console.error("check-structure: rule 6 reads the app's sources and pion/app/packages is not here (check it out)");
     process.exit(1);
   }
+  const appBase = path.resolve(root, "..", "app");
+  const appProdFiles = productionSources(appBase);
+  const appProdRead = cachedReader(appBase);
   const shipped = shippedSources(shippedPackages((p) => {
     const f = path.join(appRoot, p, "pion.toml");
     return fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null;
@@ -4271,6 +4469,8 @@ if (process.argv.includes("--self-test")) {
     ...checkUntypedBusTopics(read(PROTOCOL_SRC), read(BUS_OUT_SRC), undefined, read(VIEW_PIPE_SRC)),
     ...checkUntypedMost(),
     ...checkBridgeMost(files, read),
+    ...checkHonestRatchets(files, read, appProdFiles, appProdRead),
+    ...checkViewTopicValueShape(read(VIEW_PIPE_SRC), appProdFiles, appProdRead),
     ...checkTableGeneration(files, read),
     ...checkUnguardedUpserts(files, read),
     ...checkEngine(read(R25_MANIFEST), read(R25_DRIVER), need("client/Cargo.lock", 25)),
@@ -4281,5 +4481,7 @@ if (process.argv.includes("--self-test")) {
   }
   const listed = Object.keys(OVER).length;
   const bus = busTopicCounts(read(PROTOCOL_SRC));
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus, no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite})`);
+  const honest = honestCoreCounts(files, read);
+  const appRt = appRoundtripHits(appProdFiles, appProdRead).length;
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files, bounded views reading what is kept alone, every gated read asked by the app (${shipped.length} shipped sources) and the list read of what is kept, ${names.size} operations and calls each classed once (${(classes.todo ?? []).length} todo), rows on doing put by cc_call_doing.pion alone and its policy of every write decided, no counted row kept by an ignored insert, a person's lock verified through the core's cache and no lock's signatures checked with the workspace crypto made without it, ${SESSION_TOPICS.length} topics addressed to a session, no route no station serves in ${routed.length} .pion, .c and .h files, a chat's title said by ${TITLES_SRC} alone and a row's named read by ${NAMED_READERS.length} sources, every shipped control showing a write of its own on its way, every event the stream's memory takes let through to it, no INSERT OR REPLACE past R20_REPLACE_MOST (${Object.keys(R20_REPLACE_MOST).length} file tables), no wide WITHOUT ROWID table past R21_WIDE_WITHOUT_ROWID (${R21_WIDE_WITHOUT_ROWID.size}), no untyped bus topic past R22_UNTYPED_TOPICS (${bus.typed} typed, ${bus.untyped} untyped of ${bus.known}), ${R22_BRIDGE_MOST} typed_*_from_base bridges in core_bus (honest: cb_json_fn ${honest.cbJsonFn}/${R22_CB_JSON_FN_MOST}, cb_pub_bridge ${honest.cbPubBridge}/${R22_CB_PUB_BRIDGE_MOST}, tv_decode ${honest.tvDecode}/${R22_TV_DECODE_MOST}, app_roundtrip ${appRt}/${R22_APP_ROUNDTRIP_MOST}), no hand-written .table_generation( past R23_TABLE_GEN_MOST (${Object.keys(R23_TABLE_GEN_MOST).length} files, ${Object.values(R23_TABLE_GEN_MOST).reduce((a, b) => a + b, 0)} calls), no unguarded ON CONFLICT DO UPDATE past R24_UNGUARDED_UPSERT_MOST (${Object.keys(R24_UNGUARDED_UPSERT_MOST).length} file tables, ${Object.values(R24_UNGUARDED_UPSERT_MOST).reduce((a, b) => a + b, 0)} writes), the apps' SQLite the one R25_ENGINE says (${R25_ENGINE.sqlite})`);
 }

@@ -69,6 +69,9 @@ export const INTS: Record<string, [number, number]> = {
   usize: [0, 2 ** 64],
 };
 
+const intBounds = (ty: string): [number, number] | undefined => (Object.hasOwn(INTS, ty) ? INTS[ty] : undefined);
+const shapeOf = (ty: string) => (Object.hasOwn(SHAPES, ty) ? SHAPES[ty] : undefined);
+
 /// serde's words for what a value is ("invalid type: string \"a\", expected …").
 function unexpected(v: unknown): string {
   if (v === null || v === undefined) return "null";
@@ -96,9 +99,9 @@ function expecting(ty: Ty): string {
   if (typeof ty === "string") {
     if (ty === "String") return "a string";
     if (ty === "bool") return "a boolean";
-    if (ty in INTS) return ty;
+    if (intBounds(ty) !== undefined) return ty;
     if (ty === "f64" || ty === "f32") return ty;
-    const shape = SHAPES[ty];
+    const shape = shapeOf(ty);
     if (shape?.kind === "struct") return `struct ${ty}`;
     if (shape?.kind === "enum") return `variant identifier`;
     return ty;
@@ -117,9 +120,9 @@ export function defaultOf(ty: Ty): unknown {
   if (typeof ty === "string") {
     if (ty === "String") return "";
     if (ty === "bool") return false;
-    if (ty in INTS || ty === "f64" || ty === "f32") return 0;
+    if (intBounds(ty) !== undefined || ty === "f64" || ty === "f32") return 0;
     if (ty === "Value") return null;
-    const shape = SHAPES[ty];
+    const shape = shapeOf(ty);
     if (shape?.kind === "struct") {
       const out: Record<string, unknown> = {};
       for (const f of shape.fields) {
@@ -152,7 +155,7 @@ export function shapeKey(ty: Ty): string {
       else for (const x of t.tuple) reach(x);
       return;
     }
-    const shape = SHAPES[t];
+    const shape = shapeOf(t);
     if (shape === undefined || reached.has(t)) return;
     if (shape.kind === "struct") {
       reached.set(t, [shape.default, shape.fields.map((f) => [f.name, f.ty, f.default, f.skipNone])]);
@@ -239,7 +242,9 @@ export function conformerOf(hooks: ConformHooks): {
       const out: Record<string, unknown> = {};
       for (const [k, item] of Object.entries(v)) {
         const one = orLeft(item, ty.map, at(path, k), LEFT, onDrop);
-        if (one !== LEFT) out[k] = one;
+        if (one !== LEFT) {
+          Object.defineProperty(out, k, { value: one, enumerable: true, writable: true, configurable: true });
+        }
       }
       return out;
     }
@@ -257,13 +262,14 @@ export function conformerOf(hooks: ConformHooks): {
         if (typeof v !== "number") throw new Wrong(path, `invalid type: ${unexpected(v)}, expected ${ty}`);
         return v;
     }
-    if (ty in INTS) {
+    const bounds = intBounds(ty);
+    if (bounds !== undefined) {
       if (typeof v !== "number" || !Number.isInteger(v)) throw new Wrong(path, `invalid type: ${unexpected(v)}, expected ${ty}`);
-      const [lo, hi] = INTS[ty]!;
+      const [lo, hi] = bounds;
       if (v < lo || v > hi) throw new Wrong(path, `invalid value: ${unexpected(v)}, expected ${ty}`);
       return v;
     }
-    const shape = SHAPES[ty];
+    const shape = shapeOf(ty);
     if (!shape) throw new Error(`no shape ${ty}`);
     if (shape.kind === "enum") {
       if (typeof v !== "string") throw new Wrong(path, `invalid type: ${unexpected(v)}, expected variant identifier`);
@@ -278,10 +284,10 @@ export function conformerOf(hooks: ConformHooks): {
     if (v === null || typeof v !== "object" || Array.isArray(v)) throw new Wrong(path, `invalid type: ${unexpected(v)}, expected ${expecting(ty)}`);
     const obj = v as Record<string, unknown>;
     if (shape.kind === "tagged") {
-      const tag = obj[shape.tag];
+      const tag = Object.hasOwn(obj, shape.tag) ? obj[shape.tag] : undefined;
       if (tag === undefined) throw new Wrong(path, `missing field \`${shape.tag}\``);
-      if (typeof tag !== "string" || !(tag in shape.variants)) throw new Wrong(path, `unknown variant \`${String(tag)}\`, ${oneOf(Object.keys(shape.variants))}`);
-      if (!(shape.content in obj)) throw new Wrong(path, `missing field \`${shape.content}\``);
+      if (typeof tag !== "string" || !Object.hasOwn(shape.variants, tag)) throw new Wrong(path, `unknown variant \`${String(tag)}\`, ${oneOf(Object.keys(shape.variants))}`);
+      if (!Object.hasOwn(obj, shape.content)) throw new Wrong(path, `missing field \`${shape.content}\``);
       return { [shape.tag]: tag, [shape.content]: walk(obj[shape.content], shape.variants[tag]!, at(path, shape.content), onDrop) };
     }
     const out: Record<string, unknown> = {};

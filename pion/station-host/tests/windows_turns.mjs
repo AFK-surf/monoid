@@ -1,5 +1,6 @@
 // A turn under way on Windows as its station goes and the next one comes, in real processes: handed over, stopped, killed,
-// its runner killed, its runner's pid a service's since, and an agent that a release from before left with no runner. One agent runs at a time, throughout:
+// its runner killed, its runner's pid a service's since, and an agent that a release from before left with no runner, whose
+// pid another process may have. One agent runs at a time, throughout:
 // each says as it starts whether another of its chat does (a mutex it holds for as long as it lives), so no moment is
 // between two looks.
 // Usage: node pion/station-host/tests/windows_turns.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> [case]
@@ -21,7 +22,7 @@ assert.ok(binary && runner, "usage: windows_turns.mjs <stillfail-station-pion.ex
 // Claude Code as the station talks to it. It tells this test over a pipe what it does, starts a child that lives until it
 // is ended, and answers a prompt once it is told `go`.
 const AGENT = String.raw`
-using System; using System.Diagnostics; using System.IO; using System.IO.Pipes; using System.Text; using System.Threading;
+using System; using System.Diagnostics; using System.IO; using System.IO.Pipes; using System.Text; using System.Text.RegularExpressions; using System.Threading;
 class Agent {
   static int Main(string[] a) {
     if (Array.IndexOf(a, "--version") >= 0) { Console.WriteLine("2.1.0 (Claude Code)"); return 0; }
@@ -52,7 +53,10 @@ class Agent {
       n++;
       say("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"" + sid + "\",\"model\":\"default\",\"tools\":[],\"mcp_servers\":[]}");
       say("{\"type\":\"assistant\",\"message\":{\"id\":\"m" + pid + "-" + n + "\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]},\"session_id\":\"" + sid + "\"}");
-      tell("prompt " + pid + (line.IndexOf("fixture-first") >= 0 ? " first" : line.IndexOf("fixture-second") >= 0 ? " second" : " station"));
+      // (every message in it, as often as it is there: one prompt may hold what two sent)
+      string held = "";
+      for (Match m = Regex.Match(line, "fixture-(first|second)"); m.Success; m = m.NextMatch()) held += (held == "" ? "" : ",") + m.Groups[1].Value;
+      tell("prompt " + pid + " " + (held == "" ? "station" : held));
       if (told.ReadLine() == null) return 1;
       say("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"duration_ms\":1,\"num_turns\":1,\"session_id\":\"" + sid + "\",\"result\":\"done\"}");
     }
@@ -110,7 +114,7 @@ async function agents(name) {
     createInterface({ input: socket }).on("error", () => {}).on("line", (line) => {
       const [kind, pid, what] = line.split(" ");
       if (kind === "prompt") {
-        prompts.push({ pid: Number(pid), what });
+        prompts.push({ pid: Number(pid), what: what.split(",") });
         if (go) socket.write("go\n");
         told();
         return;
@@ -195,6 +199,8 @@ async function place(name) {
       };
     },
     say: (door, text) => at.ask(door, `/threads/${thread}/messages`, { text }),
+    /** Whether the first message is noted as read by its agent, so that it is not given again. */
+    noted: () => rows("SELECT d.delivered_at FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n WHERE e.text = 'fixture-first'")[0].delivered_at !== null,
     turns: () => existsSync(join(data, "stillfail.db")) ? rows("SELECT id, kind, started_at, ended_at, outcome, detail FROM turns ORDER BY started_at") : [],
     async runner() {
       const dir = join(data, "run", "runners");
@@ -211,7 +217,8 @@ async function place(name) {
       rows("UPDATE sessions SET ws = ?", "0".repeat(26));
       await at.say(door, "fixture-first");
       await fixture.when(() => fixture.prompts.length > 0 && fixture.all().length === 2);
-      at.agent = fixture.agents()[0].pid;
+      at.one = fixture.agents()[0];
+      at.agent = at.one.pid;
     },
     /** Ends what is left: the station, then its runner, which waits for the next one and works in the directory. */
     async close() {
@@ -231,16 +238,58 @@ async function wentOn(at, door) {
   at.fixture.go();
   const turn = await ended();
   assert.equal(turn.outcome, "completed", JSON.stringify(turn));
-  assert.deepEqual(at.fixture.prompts.filter((p) => p.what === "first").map((p) => p.pid), [at.agent], "its message given once");
+  assert.deepEqual(at.fixture.prompts.flatMap((p) => p.what.filter((w) => w === "first").map(() => p.pid)), [at.agent], "its message given once");
 }
 
 /** A message after the turn was cut off is answered by one agent, a new one. */
 async function begunAgain(at, door) {
   at.fixture.go();
   await at.say(door, "fixture-second");
-  const { pid } = await at.fixture.when(() => at.fixture.prompts.find((p) => p.what === "second"));
-  assert.notEqual(pid, at.agent);
+  const { pid } = await at.fixture.when(() => at.fixture.prompts.find((p) => p.what.includes("second")));
+  // (it is over, not only another by its pid: Windows may give the new one the same)
+  await at.one.ended;
   assert.deepEqual(at.fixture.agents().map((p) => p.pid), [pid]);
+}
+
+/** The station killed, its runner too, and an agent left as a release from before did: its parent, whose pid the runner's
+ *  file gives, is gone, or stays and is given to `stays`. The agent and what it started. */
+async function leftBy(at, late, stays) {
+  const { file, runner: pid, ...said } = await at.runner();
+  at.first.child.kill("SIGKILL");
+  await at.first.ended;
+  const kept = await readFile(file, "utf8");
+  await kill(pid, late);
+  // (its own agent goes with it: one still seen here would be taken for the one left)
+  await at.fixture.when(() => at.fixture.all().length === 0);
+  let startedAt = Date.now();
+  const parent = spawn(process.execPath, ["-e", `require("node:child_process").spawn(process.argv[1], ["--left"], { detached: true, stdio: "ignore" }).unref(); ${stays ? "process.stdin.resume()" : ""}`, join(bin, "claude.exe")], {
+    stdio: ["pipe", "ignore", "inherit"], env: { ...process.env, FIXTURE_PIPE: `stillfail-turns-${process.pid}-${at.name}` },
+  });
+  const over = once(parent, "exit");
+  if (stays) {
+    // (it began no later than the runner said it did, as one does that got the pid within the second)
+    startedAt = Date.now();
+    stays(parent);
+  } else await over;
+  const [left] = await at.fixture.when(() => at.fixture.all().length === 2 && at.fixture.agents().length === 1 && at.fixture.agents());
+  const both = at.fixture.all();
+  await writeFile(file, JSON.stringify({ ...JSON.parse(kept), ...said, runner: parent.pid, pid: left.pid, pgid: left.pid, startedAt }));
+  return both;
+}
+
+/** The next station ends the agent left and what that started, `both`, and only then begins one for the next message. That
+ *  one is given each message once, but not the first where the station before noted that its agent read it. */
+async function endedFirst(at, both) {
+  const noted = at.noted(), before = at.fixture.prompts.length;
+  await at.say(await at.door(await at.start()), "fixture-second");
+  // (none is told to go before: the one left would end by itself)
+  await Promise.all(both.map((p) => p.ended));
+  // (the turn that was cut off may go on by itself before that message is taken)
+  at.fixture.go();
+  const { pid } = await at.fixture.when(() => at.fixture.prompts.find((p) => p.what.includes("second")));
+  assert.deepEqual(at.fixture.agents().map((p) => p.pid), [pid]);
+  const given = at.fixture.prompts.slice(before).flatMap((p) => p.what).filter((w) => w !== "station");
+  assert.deepEqual(given, noted ? ["second"] : ["first", "second"], `the first message ${noted ? "" : "not "}noted as read`);
 }
 
 const cases = {
@@ -293,21 +342,19 @@ const cases = {
   },
   // A release from before: its runner ended with it, its agent did not.
   async "left by a release from before"(at, late) {
-    const { file, runner: pid, ...said } = await at.runner();
-    at.first.child.kill("SIGKILL");
-    await at.first.ended;
-    const kept = await readFile(file, "utf8");
-    await kill(pid, late);
-    const startedAt = Date.now();
-    // (its parent starts it and is gone, as that runner)
-    const parent = spawnSync(process.execPath, ["-e", `require("node:child_process").spawn(process.argv[1], ["--left"], { detached: true, stdio: "ignore" }).unref(); console.log(process.pid)`, join(bin, "claude.exe")], {
-      encoding: "utf8", env: { ...process.env, FIXTURE_PIPE: `stillfail-turns-${process.pid}-${at.name}` },
-    });
-    const [left] = await at.fixture.when(() => at.fixture.all().length === 2 && at.fixture.agents().length === 1 && at.fixture.agents());
-    const both = at.fixture.all();
-    await writeFile(file, JSON.stringify({ ...JSON.parse(kept), ...said, runner: Number(parent.stdout), pid: left.pid, pgid: left.pid, startedAt }));
-    await begunAgain(at, await at.door(await at.start()));
-    await Promise.all(both.map((p) => p.ended));
+    await endedFirst(at, await leftBy(at, late));
+  },
+  // The same, and Windows gave the runner's pid out again within the second: a process that is no runner has it. The agent
+  // left is ended first, then one begins. Were that process taken for the runner in the first alone, both would run.
+  async "left by a release from before, its runner's pid another's"(at, late) {
+    let parent;
+    const both = await leftBy(at, late, (p) => { parent = p; });
+    try {
+      await endedFirst(at, both);
+      assert.equal(parent.exitCode, null, "the process that has the runner's pid is let be");
+    } finally {
+      parent.kill();
+    }
   },
 };
 

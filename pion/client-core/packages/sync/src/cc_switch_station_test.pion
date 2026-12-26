@@ -366,8 +366,28 @@ fn sws_put_accounts(core : ClientCore, id : String, name : String, accounts : Ar
   let _ = store::upsert_station_doc(core.db, OPS_WS + "/" + id, "overview", "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"features\":" + SWS_PION + ",\"profiles\":[" + ps + "]}", confirmed=Some(1000L))
 }
 
-fn sws_stuck(key : String, extra : String, detail~ : String = "rate_limit:quota exhausted") -> String {
-  "{\"key\":\"" + key + "\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false" + extra + ",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"" + detail + "\",\"startedAt\":4000,\"endedAt\":5000}}"
+fn sws_stuck(key : String, extra : String, detail~ : String = "rate_limit:quota exhausted", about~ : String = "") -> String {
+  "{\"key\":\"" + key + "\",\"connect\":\"chat\",\"runtime\":\"claude\",\"model\":\"claude-sonnet-4-6\",\"stationAuto\":false" + extra + ",\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"" + detail + "\",\"startedAt\":4000,\"endedAt\":5000" + about + "}}"
+}
+
+/// The turn's notice (`sws_seed_notice`) named by the turn it is of.
+let SWS_ABOUT : String = ",\"about\":{\"thread\":1,\"seq\":1,\"ts\":\"1.0\"}"
+
+/// The chat's thread, its one entry the station's notice `code`, a failure.
+fn sws_seed_notice(sim_db : SimAccountDb, key : String, code : String) -> Unit {
+  sim_db.threads.set(DL_ST + ":1", "{\"id\":1,\"session\":\"" + key + "\",\"sessions\":[{\"session\":\"" + key + "\"}],\"title\":\"Stuck chat\",\"read\":0,\"last\":1}")
+  sim_db.put_entry_row(DL_ST, 1, 1, "{\"thread\":1,\"n\":1,\"kind\":\"message\",\"ts\":\"1.0\",\"authorKind\":\"ember\",\"author\":\"station\",\"at\":5000,\"text\":\"⚠️ Stuck\",\"noticeCode\":{\"key\":\"" + code + "\",\"failed\":true}}")
+}
+
+/// How the chat's agent stands at its notice, as its page says it (`NoticeStanding`).
+fn sws_standing(page : String) -> base_codec::Json {
+  let frame = match base_codec::json_parse(page) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad page: " + e)
+  }
+  let msgs = present::cj_arr(present::cj_at(frame, "value"), "messages")
+  sws_must(msgs.length() == 1, "the chat's one notice: " + page)
+  present::cj_at(present::cj_at(msgs[0], "notice"), "standing")
 }
 
 test "switch_station: the station with the most quota left first, by its best account" {
@@ -389,28 +409,39 @@ test "switch_station: the station with the most quota left first, by its best ac
   sws_must(shown.contains("\"targets\":[{\"id\":\"st3\",\"name\":\"Beta\",\"fit\":\"ready\",\"profile\":\"b2\",\"left\":84},{\"id\":\"st2\",\"name\":\"Alpha\",\"fit\":\"ready\",\"profile\":\"a1\",\"left\":30},{\"id\":\"st4\",\"name\":\"Cedar\",\"fit\":\"ready\",\"profile\":\"c1\"}]"), "by quota left: " + shown)
 }
 
-test "switch_station: refillsAt is when the chat's own quota is given again, or sooner on another it may go on on" {
-  let page = fn(accounts : Array[String], agent : String) -> String {
+test "switch_station: the notice a chat is stuck at says when its own quota is given again, or sooner another's it may go on on" {
+  let standing = fn(accounts : Array[String], agent : String, code : String) -> base_codec::Json {
     let rt = effect::Runtime::new()
     let sim_db = SimAccountDb::new(rt)
     sim_db.user_version = Some(store::schema_version())
     let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, false, "[]")
     sws_put_accounts(core, "st1", "Willow", accounts)
+    sws_seed_notice(sim_db, "k-re", code)
     sws_seed_chat(core, DL_ST, "k-re", agent)
-    lt_page(core, 60, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-re\"}")
+    sws_standing(lt_page(core, 60, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-re\"}"))
   }
-  let at = fn(ms : Int64) -> String { "\"refillsAt\":" + (SWS_LATER + ms).to_string() }
+  let stuck = fn(extra : String, detail : String) -> String { sws_stuck("k-re", ",\"profile\":\"p1\"" + extra, detail~, about=SWS_ABOUT) }
+  let quota = "rate_limit:quota exhausted"
+  let at = fn(accounts : Array[String], extra : String) -> Option[Double] {
+    let st = standing(accounts, stuck(extra, quota), "station.notice.rateLimit")
+    sws_must(cj_string(st, "session") == Some("k-re") && cj_string(st, "state") == Some("refill"), "waiting for its quota: " + base_codec::json_stringify(st))
+    present::cj_num(st, "at")
+  }
+  let later = fn(ms : Int64) -> Option[Double] { Some((SWS_LATER + ms).to_double()) }
   let own = sws_account("p1", [(100, SWS_LATER + 1000L), (100, SWS_LATER + 9000L), (20, SWS_LATER + 99000L)])
   let other = sws_account("p2", [(100, SWS_LATER + 3000L)])
-  // Its used-up windows' last reset, with nowhere to switch to.
-  let alone = page([own], sws_stuck("k-re", ",\"profile\":\"p1\""))
-  sws_must(alone.contains(at(9000L)) && !alone.contains("\"switchStation\""), "its own refill: " + alone)
-  sws_must(page([own, other], sws_stuck("k-re", ",\"profile\":\"p1\"")).contains(at(3000L)), "the sooner of those it may go on on")
-  sws_must(page([own, other], sws_stuck("k-re", ",\"profile\":\"p1\",\"profilePinned\":true")).contains(at(9000L)), "pinned: its own alone")
-  sws_must(page([own, sws_account("p2", [(100, SWS_LATER)], runtimes="[\"codex\"]")], sws_stuck("k-re", ",\"profile\":\"p1\"")).contains(at(9000L)), "never another runtime's")
+  // Its used-up windows' last reset.
+  sws_must(at([own], "") == later(9000L), "its own refill")
+  sws_must(at([own, other], "") == later(3000L), "the sooner of those it may go on on")
+  sws_must(at([own, other], ",\"profilePinned\":true") == later(9000L), "pinned: its own alone")
+  sws_must(at([own, sws_account("p2", [(100, SWS_LATER)], runtimes="[\"codex\"]")], "") == later(9000L), "never another runtime's")
   // Nothing said where nothing is known, or it is not its quota it is stuck on.
-  sws_must(!page([sws_account("p1", [(40, SWS_LATER)])], sws_stuck("k-re", ",\"profile\":\"p1\"")).contains("refillsAt"), "quota there: no wait")
-  sws_must(!page([own], sws_stuck("k-re", ",\"profile\":\"p1\"", detail="auth:expired")).contains("refillsAt"), "signed out: no wait")
+  sws_must(at([sws_account("p1", [(40, SWS_LATER)])], "") == None, "quota there: no wait")
+  let signed_out = standing([own], stuck("", "auth:expired"), "station.notice.auth")
+  sws_must(cj_string(signed_out, "state") == Some("stopped") && present::cj_num(signed_out, "at") == None, "signed out: no wait")
+  // A limit it does not go on from by itself says when it is over, too.
+  let limited = standing([own], stuck("", "limit:account"), "station.notice.limitAccount")
+  sws_must(cj_string(limited, "state") == Some("stopped") && present::cj_num(limited, "at") == later(9000L), "stopped, till then: " + base_codec::json_stringify(limited))
 }
 
 test "switch_station: gone on, a chat is stuck no more though its last turn is still the failed one" {
@@ -420,15 +451,16 @@ test "switch_station: gone on, a chat is stuck no more though its last turn is s
   let core = sws_core_with_peer(rt, FileStation::new(), sim_db, OPS_WS, true, "[]")
   sws_put_accounts(core, "st1", "Willow", [sws_account("p1", [(100, SWS_LATER)])])
   sws_put_accounts(core, "st2", "Maple", [sws_account("p2", [(16, SWS_LATER)])])
+  sws_seed_notice(sim_db, "k-on", "station.notice.rateLimit")
   let page = fn(id : Int, extra : String) -> String {
-    sws_seed_chat(core, DL_ST, "k-on", sws_stuck("k-on", ",\"profile\":\"p1\"" + extra))
+    sws_seed_chat(core, DL_ST, "k-on", sws_stuck("k-on", ",\"profile\":\"p1\"" + extra, about=SWS_ABOUT))
     lt_page(core, id, "{\"topic\":\"chat\",\"station\":\"" + DL_ST + "\",\"session\":\"k-on\"}")
   }
   let stuck = page(65, "")
-  sws_must(stuck.contains("\"switchStation\":{") && stuck.contains("\"refillsAt\":"), "stuck: " + stuck)
+  sws_must(stuck.contains("\"switchStation\":{") && present::cj_num(sws_standing(stuck), "at") == Some(SWS_LATER.to_double()), "stuck: " + stuck)
   for on in [(66, ",\"process\":\"running\""), (67, ",\"pending\":1")] {
     let shown = page(on.0, on.1)
-    sws_must(!shown.contains("\"switchStation\"") && !shown.contains("\"refillsAt\""), "gone on" + on.1 + ": " + shown)
+    sws_must(!shown.contains("\"switchStation\"") && sws_standing(shown) is base_codec::Json::Null, "gone on" + on.1 + ": " + shown)
   }
   sws_must(page(68, ",\"process\":\"idle\",\"pending\":0").contains("\"switchStation\":{"), "stuck again")
 }

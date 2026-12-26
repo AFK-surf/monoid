@@ -338,10 +338,13 @@ pub struct Db {
   mut committing_rig_adds : Bool
   mut pending_identities_write : Bool
   mut pending_account_emails_write : Bool
+  mut pending_chat_shares_write : Bool
   mut committing_identities : Bool
   mut committing_account_emails : Bool
+  mut committing_chat_shares : Bool
   mut read_snap_identities_gen : Option[Int]
   mut read_snap_account_emails_gen : Option[Int]
+  mut read_snap_chat_shares_gen : Option[Int]
   mut pending_session_paths_write : Bool
   mut committing_session_paths : Bool
   mut pending_sessions_conv_write : Bool
@@ -961,10 +964,13 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     committing_rig_adds: false,
     pending_identities_write: false,
     pending_account_emails_write: false,
+    pending_chat_shares_write: false,
     committing_identities: false,
     committing_account_emails: false,
+    committing_chat_shares: false,
     read_snap_identities_gen: None,
     read_snap_account_emails_gen: None,
+    read_snap_chat_shares_gen: None,
     pending_session_paths_write: false,
     committing_session_paths: false,
     pending_sessions_conv_write: false,
@@ -1192,10 +1198,13 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     committing_rig_adds: false,
     pending_identities_write: false,
     pending_account_emails_write: false,
+    pending_chat_shares_write: false,
     committing_identities: false,
     committing_account_emails: false,
+    committing_chat_shares: false,
     read_snap_identities_gen: None,
     read_snap_account_emails_gen: None,
+    read_snap_chat_shares_gen: None,
     pending_session_paths_write: false,
     committing_session_paths: false,
     pending_sessions_conv_write: false,
@@ -1352,8 +1361,10 @@ pub fn Db::close(self : Db) -> Unit {
   self.end_rig_adds_commit()
   self.end_identities_commit()
   self.end_account_emails_commit()
+  self.end_chat_shares_commit()
   self.read_snap_identities_gen = None
   self.read_snap_account_emails_gen = None
+  self.read_snap_chat_shares_gen = None
   self.end_session_paths_commit()
   self.end_sessions_conv_commit()
   self.end_profile_status_commit()
@@ -1442,6 +1453,21 @@ pub fn Db::account_emails_cache_gen(self : Db) -> Option[Int] {
   }
   match self.read_snap_account_emails_gen {
     Some(g) => if !account_emails_committing() && account_emails_write_gen() == g { Some(g) } else { None }
+    None => None
+  }
+}
+
+/// The `chat_shares` generation (`chat_shares_write_gen`) a cache may be read or kept under on this
+/// connection now, matching `identities_cache_gen` for both autocommit and `sql_db` read snapshots.
+pub fn Db::chat_shares_cache_gen(self : Db) -> Option[Int] {
+  if self.closed || self.sticky || self.stop_said() || self.path == "" || self.path == ":memory:" || self.path.starts_with("file:") || self.schema.dirty {
+    return None
+  }
+  if self.raw.autocommit() {
+    return chat_shares_cache_gen()
+  }
+  match self.read_snap_chat_shares_gen {
+    Some(g) => if !chat_shares_committing() && chat_shares_write_gen() == g { Some(g) } else { None }
     None => None
   }
 }
@@ -1630,8 +1656,23 @@ pub fn Db::has_column(self : Db, table : String, column : String) -> Result[Bool
   }
 }
 
+fn Db::table_column_names(self : Db, table : String) -> Result[Map[String, Bool], SqlError] {
+  let rows = self.all_rows("SELECT name FROM pragma_table_info(?1)", [base_codec::json_str(table)])?
+  let cols : Map[String, Bool] = Map::new()
+  for i in 0..<rows.length() {
+    if rows[i].length() > 0 {
+      match rows[i][0] {
+        base_codec::Json::Str(name) => cols.set(name, true)
+        _ => ()
+      }
+    }
+  }
+  Ok(cols)
+}
+
 /// `has_column` of each `(table, column)`, in order, the schema cookie read once for all of them (and once more after
-/// what SQLite had to be asked, to keep it).
+/// what SQLite had to be asked, to keep it). Cache misses are grouped per table so each table runs
+/// `SELECT name FROM pragma_table_info(?1)` at most once and populates every existing column plus missing queried ones.
 pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[Array[Bool], SqlError] {
   let out : Array[Bool] = []
   if queries.length() == 0 {
@@ -1639,13 +1680,18 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
   }
   // An unqualified column lookup sees a TEMP table before main. Its columns
   // cannot be read from or kept under main's cookie, even on this connection.
-  let sql = "SELECT 1 AS x FROM pragma_table_info(?1) WHERE name = ?2 LIMIT 1"
   if (self.conn_has_untrusted_temp && self.conn_has_temp) || !self.schema_usable()? {
+    let loaded : Map[String, Map[String, Bool]] = Map::new()
     for q in queries {
-      match self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)]) {
-        Ok(r) => out.push(r is Some(_))
-        Err(e) => return Err(e)
+      let cols = match loaded.get(q.0) {
+        Some(c) => c
+        None => {
+          let c = self.table_column_names(q.0)?
+          loaded.set(q.0, c)
+          c
+        }
       }
+      out.push(cols.contains(q.1))
     }
     return Ok(out)
   }
@@ -1655,13 +1701,39 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
   }
   let cookie = self.schema.cookie
   let file_key = self.schema_file_key()
-  let asked : Array[(String, Bool)] = []
+  // Resolve local cache keys once; batch any local misses into a single SHARED_SCHEMA_COLS lock acquisition.
+  let keys : Array[Option[String]] = []
+  let local_misses : Array[String] = []
   for q in queries {
-    let key = match column_cache_key(q.0, q.1) {
+    let key = column_cache_key(q.0, q.1)
+    keys.push(key)
+    match key {
+      Some(k) if !self.cols.contains(k) => local_misses.push(k)
+      _ => ()
+    }
+  }
+  let shared_hits : Map[String, Bool] = match file_key {
+    Some(fk) if local_misses.length() > 0 => shared_schema_cols_get_many(fk, cookie, local_misses)
+    _ => Map::new()
+  }
+  let loaded_tables : Map[String, Map[String, Bool]] = Map::new()
+  let temp_loaded : Map[String, Map[String, Bool]] = Map::new()
+  let asked : Array[(String, Bool)] = []
+  let asked_seen : Map[String, Bool] = Map::new()
+  for i in 0..<queries.length() {
+    let q = queries[i]
+    let key = match keys[i] {
       Some(k) => k
       None => {
-        let row = self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)])?
-        out.push(row is Some(_))
+        let cols = match temp_loaded.get(q.0) {
+          Some(c) => c
+          None => {
+            let c = self.table_column_names(q.0)?
+            temp_loaded.set(q.0, c)
+            c
+          }
+        }
+        out.push(cols.contains(q.1))
         continue
       }
     }
@@ -1672,11 +1744,7 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
       }
       None => ()
     }
-    let shared = match file_key {
-      Some(fk) => shared_schema_col_get(fk, cookie, key)
-      None => None
-    }
-    match shared {
+    match shared_hits.get(key) {
       Some(b) => {
         self.cols.set(key, b)
         out.push(b)
@@ -1684,11 +1752,26 @@ pub fn Db::has_columns(self : Db, queries : Array[(String, String)]) -> Result[A
       }
       None => ()
     }
-    let has = match self.first(sql, [base_codec::json_str(q.0), base_codec::json_str(q.1)]) {
-      Ok(r) => r is Some(_)
-      Err(e) => return Err(e)
+    let cols = match loaded_tables.get(q.0) {
+      Some(c) => c
+      None => {
+        let c = self.table_column_names(q.0)?
+        for cname in c.keys() {
+          let ckey = q.0 + "\u{0}" + cname
+          if !asked_seen.contains(ckey) {
+            asked_seen.set(ckey, true)
+            asked.push((ckey, true))
+          }
+        }
+        loaded_tables.set(q.0, c)
+        c
+      }
     }
-    asked.push((key, has))
+    let has = cols.contains(q.1)
+    if !has && !asked_seen.contains(key) {
+      asked_seen.set(key, true)
+      asked.push((key, false))
+    }
     out.push(has)
   }
   if asked.length() > 0 && self.schema_still()? && self.cols_cookie == self.schema.cookie {
@@ -1805,133 +1888,144 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
     // No main write to bracket.
   } else if self.readonly_temp_probe(sql) {
     self.skipped_readonly_temp_probe = true
-  } else if was_auto && is_begin_or_savepoint_word(sql) {
-    self.tx_before_tc = self.raw.total_changes()
-    self.tx_before_cw = self.raw.cache_writes()
-    self.tx_had_write = false
-    self.tx_untracked_write = false
-  } else if !is_tx_control_sql(sql) && was_auto {
-    let untracked = self.note_file_write_sql(sql)
-    self.begin_file_commit(self.raw.total_changes(), self.raw.cache_writes(), untracked)
-    if !is_non_shared_ddl(sql) {
-      let touches = match sql_write_target_table(sql) {
-        Some(tbl) => opened_view_write_touches(tbl, sql)
-        None => true
-      }
-      if touches { self.begin_opened_view_commit() }
-      let plive = match sql_write_target_table(sql) {
-        Some(tbl) => projects_live_write_touches(tbl, sql)
-        None => true
-      }
-      if plive { self.begin_projects_live_commit() }
-      let answers = match sql_write_target_table(sql) {
-        Some(tbl) => answers_write_touches(tbl, sql)
-        None => true
-      }
-      if answers { self.begin_answers_commit() }
-      let tproj = match sql_write_target_table(sql) {
-        Some(tbl) => thread_project_write_touches(tbl, sql)
-        None => true
-      }
-      if tproj { self.begin_thread_project_commit() }
-      let rig_adds = match sql_write_target_table(sql) {
-        Some(tbl) => tbl == "rig_adds"
-        None => true
-      }
-      if rig_adds { self.begin_rig_adds_commit() }
-      let identities = match sql_write_target_table(sql) {
-        Some(tbl) => tbl == "identities"
-        None => true
-      }
-      if identities { self.begin_identities_commit() }
-      let account_emails = match sql_write_target_table(sql) {
-        Some(tbl) => tbl == "account_emails"
-        None => true
-      }
-      if account_emails { self.begin_account_emails_commit() }
-      let session_paths = match sql_write_target_table(sql) {
-        Some(tbl) => session_paths_write_touches(tbl, sql)
-        None => true
-      }
-      if session_paths { self.begin_session_paths_commit() }
-      let sessions_conv = match sql_write_target_table(sql) {
-        Some(tbl) => sessions_conv_write_touches(tbl, sql)
-        None => true
-      }
-      if sessions_conv { self.begin_sessions_conv_commit() }
-      let profile_status = match sql_write_target_table(sql) {
-        Some(tbl) => tbl == "profile_status"
-        None => true
-      }
-      if profile_status { self.begin_profile_status_commit() }
-      let pending_cards = match sql_write_target_table(sql) {
-        Some(tbl) => pending_cards_write_touches(tbl, sql)
-        None => true
-      }
-      if pending_cards { self.begin_pending_cards_commit() }
-      let search_threads = match sql_write_target_table(sql) {
-        Some(tbl) => search_threads_write_touches(tbl, sql)
-        None => true
-      }
-      if search_threads { self.begin_search_threads_commit() }
-      let search_jobs = match sql_write_target_table(sql) {
-        Some(tbl) => search_jobs_write_touches(tbl, sql)
-        None => true
-      }
-      if search_jobs { self.begin_search_jobs_commit() }
-      let search_entries = match sql_write_target_table(sql) {
-        Some(tbl) => search_entries_write_touches(tbl, sql)
-        None => true
-      }
-      if search_entries { self.begin_search_entries_commit() }
-      let jobs_added = match sql_write_target_table(sql) {
-        Some(tbl) => jobs_added_write_touches(tbl, sql)
-        None => true
-      }
-      if jobs_added { self.begin_jobs_added_commit() }
-      let outflow = match sql_write_target_table(sql) {
-        Some(tbl) => outflow_chats_write_touches(tbl, sql)
-        None => true
-      }
-      if outflow { self.begin_outflow_commit() }
-      let hist = match sql_write_target_table(sql) {
-        Some(tbl) => usage_15m_hist_touches(tbl, sql)
-        None => true
-      }
-      if hist { self.begin_usage_15m_commit() }
-      let ranged = match sql_write_target_table(sql) {
-        Some(tbl) => usage_range_kinds(tbl, sql) != 0
-        None => true
-      }
-      if ranged { self.begin_usage_range_commit() }
+  } else {
+    if sql.contains(";") {
+      self.begin_chat_shares_commit()
     }
-  } else if !was_auto && is_commit_word(sql) {
-    if self.tx_had_write {
-      self.begin_file_commit(self.tx_before_tc, self.tx_before_cw, self.tx_untracked_write)
-    }
-    if self.pending_opened_view_write { self.begin_opened_view_commit() }
-    if self.pending_projects_live_write { self.begin_projects_live_commit() }
-    if self.has_pending_answers() { self.begin_answers_commit() }
-    if self.pending_thread_project_write { self.begin_thread_project_commit() }
-    if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
-    if self.pending_identities_write { self.begin_identities_commit() }
-    if self.pending_account_emails_write { self.begin_account_emails_commit() }
-    if self.pending_session_paths_write { self.begin_session_paths_commit() }
-    if self.pending_sessions_conv_write { self.begin_sessions_conv_commit() }
-    if self.pending_profile_status_write { self.begin_profile_status_commit() }
-    if self.pending_pending_cards_write { self.begin_pending_cards_commit() }
-    if self.pending_search_threads_write { self.begin_search_threads_commit() }
-    if self.pending_search_jobs_write { self.begin_search_jobs_commit() }
-    if self.pending_search_entries_write { self.begin_search_entries_commit() }
-    if self.pending_jobs_added_write { self.begin_jobs_added_commit() }
-    if self.pending_outflow_chats_write { self.begin_outflow_commit() }
-    if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
-    if !self.pending_usage_15m_hist_write && self.pending_usage_15m_sessions.length() > 0 { self.begin_usage_15m_sess_commit() }
-    if self.has_pending_usage_range() { self.begin_usage_range_commit() }
-  } else if !was_auto && !is_tx_control_sql(sql) {
-    self.tx_had_write = true
-    if self.note_file_write_sql(sql) {
-      self.tx_untracked_write = true
+    if was_auto && is_begin_or_savepoint_word(sql) {
+      self.tx_before_tc = self.raw.total_changes()
+      self.tx_before_cw = self.raw.cache_writes()
+      self.tx_had_write = false
+      self.tx_untracked_write = false
+    } else if !is_tx_control_sql(sql) && was_auto {
+      let untracked = self.note_file_write_sql(sql)
+      self.begin_file_commit(self.raw.total_changes(), self.raw.cache_writes(), untracked)
+      if !is_non_shared_ddl(sql) {
+        let touches = match sql_write_target_table(sql) {
+          Some(tbl) => opened_view_write_touches(tbl, sql)
+          None => true
+        }
+        if touches { self.begin_opened_view_commit() }
+        let plive = match sql_write_target_table(sql) {
+          Some(tbl) => projects_live_write_touches(tbl, sql)
+          None => true
+        }
+        if plive { self.begin_projects_live_commit() }
+        let answers = match sql_write_target_table(sql) {
+          Some(tbl) => answers_write_touches(tbl, sql)
+          None => true
+        }
+        if answers { self.begin_answers_commit() }
+        let tproj = match sql_write_target_table(sql) {
+          Some(tbl) => thread_project_write_touches(tbl, sql)
+          None => true
+        }
+        if tproj { self.begin_thread_project_commit() }
+        let rig_adds = match sql_write_target_table(sql) {
+          Some(tbl) => tbl == "rig_adds"
+          None => true
+        }
+        if rig_adds { self.begin_rig_adds_commit() }
+        let identities = match sql_write_target_table(sql) {
+          Some(tbl) => tbl == "identities"
+          None => true
+        }
+        if identities { self.begin_identities_commit() }
+        let account_emails = match sql_write_target_table(sql) {
+          Some(tbl) => tbl == "account_emails"
+          None => true
+        }
+        if account_emails { self.begin_account_emails_commit() }
+        let chat_shares = match sql_write_target_table(sql) {
+          Some(tbl) => tbl == "chat_shares"
+          None => true
+        }
+        if chat_shares { self.begin_chat_shares_commit() }
+        let session_paths = match sql_write_target_table(sql) {
+          Some(tbl) => session_paths_write_touches(tbl, sql)
+          None => true
+        }
+        if session_paths { self.begin_session_paths_commit() }
+        let sessions_conv = match sql_write_target_table(sql) {
+          Some(tbl) => sessions_conv_write_touches(tbl, sql)
+          None => true
+        }
+        if sessions_conv { self.begin_sessions_conv_commit() }
+        let profile_status = match sql_write_target_table(sql) {
+          Some(tbl) => tbl == "profile_status"
+          None => true
+        }
+        if profile_status { self.begin_profile_status_commit() }
+        let pending_cards = match sql_write_target_table(sql) {
+          Some(tbl) => pending_cards_write_touches(tbl, sql)
+          None => true
+        }
+        if pending_cards { self.begin_pending_cards_commit() }
+        let search_threads = match sql_write_target_table(sql) {
+          Some(tbl) => search_threads_write_touches(tbl, sql)
+          None => true
+        }
+        if search_threads { self.begin_search_threads_commit() }
+        let search_jobs = match sql_write_target_table(sql) {
+          Some(tbl) => search_jobs_write_touches(tbl, sql)
+          None => true
+        }
+        if search_jobs { self.begin_search_jobs_commit() }
+        let search_entries = match sql_write_target_table(sql) {
+          Some(tbl) => search_entries_write_touches(tbl, sql)
+          None => true
+        }
+        if search_entries { self.begin_search_entries_commit() }
+        let jobs_added = match sql_write_target_table(sql) {
+          Some(tbl) => jobs_added_write_touches(tbl, sql)
+          None => true
+        }
+        if jobs_added { self.begin_jobs_added_commit() }
+        let outflow = match sql_write_target_table(sql) {
+          Some(tbl) => outflow_chats_write_touches(tbl, sql)
+          None => true
+        }
+        if outflow { self.begin_outflow_commit() }
+        let hist = match sql_write_target_table(sql) {
+          Some(tbl) => usage_15m_hist_touches(tbl, sql)
+          None => true
+        }
+        if hist { self.begin_usage_15m_commit() }
+        let ranged = match sql_write_target_table(sql) {
+          Some(tbl) => usage_range_kinds(tbl, sql) != 0
+          None => true
+        }
+        if ranged { self.begin_usage_range_commit() }
+      }
+    } else if !was_auto && is_commit_word(sql) {
+      if self.tx_had_write {
+        self.begin_file_commit(self.tx_before_tc, self.tx_before_cw, self.tx_untracked_write)
+      }
+      if self.pending_opened_view_write { self.begin_opened_view_commit() }
+      if self.pending_projects_live_write { self.begin_projects_live_commit() }
+      if self.has_pending_answers() { self.begin_answers_commit() }
+      if self.pending_thread_project_write { self.begin_thread_project_commit() }
+      if self.pending_rig_adds_write { self.begin_rig_adds_commit() }
+      if self.pending_identities_write { self.begin_identities_commit() }
+      if self.pending_account_emails_write { self.begin_account_emails_commit() }
+      if self.pending_chat_shares_write { self.begin_chat_shares_commit() }
+      if self.pending_session_paths_write { self.begin_session_paths_commit() }
+      if self.pending_sessions_conv_write { self.begin_sessions_conv_commit() }
+      if self.pending_profile_status_write { self.begin_profile_status_commit() }
+      if self.pending_pending_cards_write { self.begin_pending_cards_commit() }
+      if self.pending_search_threads_write { self.begin_search_threads_commit() }
+      if self.pending_search_jobs_write { self.begin_search_jobs_commit() }
+      if self.pending_search_entries_write { self.begin_search_entries_commit() }
+      if self.pending_jobs_added_write { self.begin_jobs_added_commit() }
+      if self.pending_outflow_chats_write { self.begin_outflow_commit() }
+      if self.pending_usage_15m_hist_write { self.begin_usage_15m_commit() }
+      if !self.pending_usage_15m_hist_write && self.pending_usage_15m_sessions.length() > 0 { self.begin_usage_15m_sess_commit() }
+      if self.has_pending_usage_range() { self.begin_usage_range_commit() }
+    } else if !was_auto && !is_tx_control_sql(sql) {
+      self.tx_had_write = true
+      if self.note_file_write_sql(sql) {
+        self.tx_untracked_write = true
+      }
     }
   }
   // (the test's ceiling armed where nothing else is, as for a prepared statement: `meter_start`)
@@ -3441,6 +3535,7 @@ pub fn Db::read_snapshot_err[T, E](
   let answers_gen = if was_auto { capture_answers_gen() } else { None }
   let identities_gen = if was_auto { identities_cache_gen() } else { None }
   let account_emails_gen = if was_auto { account_emails_cache_gen() } else { None }
+  let chat_shares_gen = if was_auto { chat_shares_cache_gen() } else { None }
   let thread_project_gen = if was_auto { capture_thread_project_gens() } else { None }
   let outflow_gen = if was_auto { capture_outflow_gen() } else { None }
   let usage_gen = if was_auto { capture_usage_15m_gens() } else { None }
@@ -3456,6 +3551,7 @@ pub fn Db::read_snapshot_err[T, E](
   self.read_snap_answers_gen = answers_gen
   self.read_snap_identities_gen = identities_gen
   self.read_snap_account_emails_gen = account_emails_gen
+  self.read_snap_chat_shares_gen = chat_shares_gen
   self.read_snap_thread_project_gen = thread_project_gen
   self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
@@ -3468,6 +3564,7 @@ pub fn Db::read_snapshot_err[T, E](
   self.read_snap_answers_gen = None
   self.read_snap_identities_gen = None
   self.read_snap_account_emails_gen = None
+  self.read_snap_chat_shares_gen = None
   self.read_snap_thread_project_gen = None
   self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None
@@ -3737,6 +3834,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   let answers_gen = capture_answers_gen()
   let identities_gen = identities_cache_gen()
   let account_emails_gen = account_emails_cache_gen()
+  let chat_shares_gen = chat_shares_cache_gen()
   let thread_project_gen = capture_thread_project_gens()
   let outflow_gen = capture_outflow_gen()
   let usage_gen = capture_usage_15m_gens()
@@ -3751,6 +3849,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   self.read_snap_answers_gen = answers_gen
   self.read_snap_identities_gen = identities_gen
   self.read_snap_account_emails_gen = account_emails_gen
+  self.read_snap_chat_shares_gen = chat_shares_gen
   self.read_snap_thread_project_gen = thread_project_gen
   self.read_snap_outflow_gen = outflow_gen
   self.read_snap_usage_gen = usage_gen
@@ -3761,6 +3860,7 @@ pub fn Db::read_snapshot_within[T](self : Db, b : Budget, f : () -> T) -> Within
   self.read_snap_answers_gen = None
   self.read_snap_identities_gen = None
   self.read_snap_account_emails_gen = None
+  self.read_snap_chat_shares_gen = None
   self.read_snap_thread_project_gen = None
   self.read_snap_outflow_gen = None
   self.read_snap_usage_gen = None

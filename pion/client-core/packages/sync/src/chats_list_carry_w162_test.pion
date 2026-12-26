@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "shell"
@@ -199,7 +200,10 @@ test "chats_list_carry_w162 fleet and project summaries" {
     let owner = Some((m, 1))
     let parts = [
       base_codec::json_stringify(batch_ok(views::project_projects(c.db, stations, OPS_WS, pages, owner~))),
-      base_codec::json_stringify(batch_ok(views::project_tags(c.db, stations, pages, owner~))),
+      match views::project_tags(c.db, stations, pages, owner~) {
+        sql::SqlResult::Ok(v) => core_bus::view_text(core_bus::TypedView::Tags(v)).1
+        sql::SqlResult::Err(e) => panic(e.message)
+      },
     ]
     m.begin_fleet(c.db, allowed, 1)
     for st in stations {

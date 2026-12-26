@@ -150,6 +150,20 @@ pub struct Contributes {
   pub provider : Option[String]
   /// Set exactly where `provider` is `stt`.
   pub stt : Option[SttContrib]
+  pub chat : Option[ChatContrib]
+}
+
+/// What a plugin bound to a member's own chat says of itself (`contributes.chat`): the sentences it may wake the chat's
+/// agent with. They are its whole say there: `Effect::ChatWake` names one by its key, so nothing the plugin learnt from
+/// outside is ever put before an agent unasked.
+pub struct ChatContrib {
+  pub wake : Array[WakeText]
+}
+
+/// One sentence, by language (`en` always, then any others).
+pub struct WakeText {
+  pub key : String
+  pub texts : Array[(String, String)]
 }
 
 pub struct NetCap {
@@ -692,8 +706,8 @@ fn note_unknown(v : V, unknown : Array[String], name : String, path : String) ->
 
 fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Array[String]) -> Contributes {
   let path = "contributes"
-  let empty = Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None }
-  let known = ["sched", "views", "tools", "connect", "hooks", "provider"]
+  let empty = Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None, chat: None }
+  let known = ["sched", "views", "tools", "connect", "hooks", "provider", "chat"]
   match j {
     Json::Obj(fields) => {
       for f in fields {
@@ -914,9 +928,9 @@ fn parse_contributes(v : V, j : Json, sched_said : Option[Int64], unknown : Arra
     }
     None => ()
   }
-  let c = Contributes::{ sched, views, tools, connect, hook_events, provider, stt }
+  let c = Contributes::{ sched, views, tools, connect, hook_events, provider, stt, chat: parse_chat(v, jget(j, "chat")) }
   if !has_any_surface(c) && unknown.length() == 0 {
-    v.add("contributes", "missing", "contribute at least one of sched, views, tools, connect, hooks, provider")
+    v.add("contributes", "missing", "contribute at least one of sched, views, tools, connect, hooks, provider, chat")
   }
   c
 }
@@ -1002,13 +1016,13 @@ fn is_valid_kind(s : String) -> Bool {
 
 pub fn has_any_surface(c : Contributes) -> Bool {
   c.sched.is_some() || c.views.length() > 0 || c.tools.length() > 0 || c.connect.is_some() ||
-  c.hook_events.length() > 0 || c.provider.is_some()
+  c.hook_events.length() > 0 || c.provider.is_some() || c.chat.is_some()
 }
 
 /// Whether the plugin contributes only pure schedule hooks (no other surface).
 pub fn is_sched_only(c : Contributes) -> Bool {
   c.sched.is_some() && c.views.length() == 0 && c.tools.length() == 0 && c.connect.is_none() &&
-  c.hook_events.length() == 0 && c.provider.is_none()
+  c.hook_events.length() == 0 && c.provider.is_none() && c.chat.is_none()
 }
 
 fn parse_net(v : V, j : Json, key : String, scheme : String) -> NetCap {
@@ -1471,7 +1485,7 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
     Some(c) => parse_contributes(v, c, sched_major(api_versions), unknown_points)
     None => {
       v.add("contributes", "missing", "required")
-      Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None }
+      Contributes::{ sched: None, views: [], tools: [], connect: None, hook_events: [], provider: None, stt: None, chat: None }
     }
   }
   let capabilities = parse_capabilities(v, id, jget(j, "capabilities"))
@@ -1497,6 +1511,7 @@ pub fn parse_manifest_json(j : Json) -> Result[Manifest, Array[Issue]] {
   if capabilities.sched_signal_prefix.is_some() && unknown_points.length() == 0 && contributes.hook_events.length() == 0 &&
   contributes.provider.is_none() &&
   contributes.connect.is_none() &&
+  contributes.chat.is_none() &&
   contributes.tools.length() == 0 {
     v.add("capabilities.schedSignal", "unused", "schedule signals are written from hooks, tools, connects or providers")
   }

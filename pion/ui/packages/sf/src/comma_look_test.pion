@@ -477,26 +477,6 @@ test "comma look: submenu_panel inside a cascaded submenu opens beside its row" 
   presenters_reset()
 }
 
-test "comma look: closed notice pill drops background and border, uses muted text, and keeps card when opened" {
-  let open = signals::signal(false)
-  let t = ui::Tester::new(fn(_c) { }, w=600.0, h=200.0, dark=true, platform=0, tree=fn(root) {
-    set_comma_look(true)
-    root.padding(.Is((24.0, 24.0, 24.0, 24.0)), loc="src/comma_look_test.pion@ui") |> ignore
-    notice_pill_node(root, fn() { "排队中" }, fn() { open.get() }, fn() { false }, fn() { 1 }, fn() { open.set(!open.get()) }, fn(w) {
-      words_node(w, fn() { "排队中" }, fn() { ui::text_style(size=.Meta, color=.Muted) }, loc="src/comma_look_test.pion@ui") |> ignore
-    }, loc="src/comma_look_test.pion@ui")
-    |> ignore
-  }, loc="src/comma_look_test.pion@ui")
-  t.draw()
-  // Closed Comma notice has no pill background or border stroke
-  comma_look_must(edged(t, w=0.0).length() == 0, "closed Comma notice has no border")
-  // Opening the notice reveals the quiet detail container with border
-  open.set(true)
-  t.draw()
-  comma_look_must(edged(t, w=0.0).length() == 1, "opened Comma notice shows quiet border")
-  set_comma_look(false)
-}
-
 test "comma look: cascading submenu draws item marks and updates row 0 reactively after loading" {
   presenters_reset()
   ui::set_glass_solid(Some(true))

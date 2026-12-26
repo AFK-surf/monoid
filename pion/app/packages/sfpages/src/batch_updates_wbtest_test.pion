@@ -283,7 +283,7 @@ test "batch staging reads no Said rows at the foot or away" {
   for follows in [true, false] {
     sfbase::reset()
     reset()
-    let agent = sfbase::Agent::{ ..sfbase::agent_of(codec::Json::Object(collections::ordered_map_new())), key: "a", last_turn: "turn", started: true }
+    let agent = sfbase::Agent::{ ..sfbase::agent_blank(), key: "a", last_turn: "turn", started: true }
     let head = sfbase::ChatView::{ ..sfbase::chat_view_made(scale_chat(1)), agents: [agent] }
     let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { head }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { None }), stint: fn() { 0 }, jump: None, picture: None }
     let sent = sfbase::sent_local("stage", None, "send", [], from=Some(sfbase::SentFrom::{ words: Some((1.0, 2.0)), words_room: None, quote_ids: [], parts: [], delay: 0.0, looks: [] }), now=0.0)

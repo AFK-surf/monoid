@@ -6,6 +6,7 @@
 #include <sddl.h>
 #include <winternl.h>
 #include "../../../../station/packages/host_shim/native/job_memory_fence.h"
+#include "../../../../station/packages/host_shim/native/runner_program_win.h"
 
 // Windows headers define OUT as an empty annotation. These values cross the Pion ABI.
 _Static_assert(RR_OUT == 3 && RR_ERR == 4, "unexpected output event codes");
@@ -86,29 +87,19 @@ uint64_t rr_now(int wall) {
 }
 int rr_pid(void) { return GetCurrentProcessId(); }
 int rr_win(void) { return 1; }
-// Whether `pid` runs a runner's program, for a process nobody may open: its name alone, which needs no right to it.
-static bool named_runner(DWORD pid) {
-  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-  // (not known: it may be)
-  if (snap == INVALID_HANDLE_VALUE)
-    return true;
-  PROCESSENTRY32W e = {.dwSize = sizeof(e)};
-  BOOL more = Process32FirstW(snap, &e);
-  bool its = !more;
-  for (; more && !its; more = Process32NextW(snap, &e))
-    its = e.th32ProcessID == pid && !_wcsnicmp(e.szExeFile, L"stillfail-runner", 16);
-  CloseHandle(snap);
-  return its;
-}
 int rr_live(int pid, uint64_t start) {
   if (pid <= 0 || pid == rr_pid())
     return 0;
   HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
   // (a system service's since Windows started again: no runner, or its chat would never start another)
   if (!p)
-    return GetLastError() == ERROR_ACCESS_DENIED && named_runner(pid);
+    return GetLastError() == ERROR_ACCESS_DENIED && sf_runner_named(pid) != 0;
   FILETIME ft, e, k, u;
   bool live = WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
+  // (Windows gives a pid out again, at times at once: when its process began does not tell it from the runner then. The
+  // station judges alike, host_upkeep's runner_proc.c, or it would start a runner that refuses to run)
+  if (live && sf_other_program(p))
+    live = false;
   if (live && GetProcessTimes(p, &ft, &e, &k, &u)) {
     uint64_t t = epoch(ft);
     live = t <= start || t - start <= 60000;

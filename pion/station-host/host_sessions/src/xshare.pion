@@ -199,6 +199,14 @@ struct XShares {
   // What chat_list lists (`XshareHandle.listed`), and whether it is to be made again.
   listed_now : Mutex[Map[String, String]]
   mut dirty : Bool
+  // Whether `sync_reach` must re-publish grants; synced generation/ext/ws-gen, prepared index state, and cached live shares.
+  mut reach_dirty : Bool
+  mut reach_synced_shares_gen : Int
+  mut reach_synced_shares_ext : Option[(String, Int)]
+  mut reach_synced_ws_gen : Int
+  mut prepared_shares_gen : Int
+  mut prepared_shares_ext : Option[(String, Int)]
+  mut cached_shares : Option[CachedShares]
   // What the thread reading and writing for other workspaces' stations is handed (xshare_serve.pion `run_xwork`).
   jobs : Channel[XWork]
 }
@@ -227,7 +235,8 @@ pub fn XshareHandle::start(w : World, s : Scope, data : String, plane : host_mes
         let x = XShares::{
           w: Some(w), data: data, plane: plane, box: box, answers: h.answers, db: db, state: read_xstate(data, now), world: read_world(w, data, plane),
           asks: Map::new(), trusts: Map::new(), next: 0L, round: false, outstanding: 0, again: false, pending: false, retry_at: -1L, retry_ms: XSHARE_RETRY_MS,
-          listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: now, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: h.listed, dirty: true, jobs: jobs,
+          listed: Map::new(), heard: Map::new(), authorized: Map::new(), lapsed: now, lapse_at: -1L, sending: Map::new(), before: Map::new(), listed_now: h.listed, dirty: true,
+          reach_dirty: true, reach_synced_shares_gen: -1, reach_synced_shares_ext: None, reach_synced_ws_gen: -1, prepared_shares_gen: -1, prepared_shares_ext: None, cached_shares: None, jobs: jobs,
         }
         x.run(h)
         jobs.close()
@@ -278,7 +287,7 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
       Err(_) => ()
       Ok(Some(XPeer(req))) => self.serve(req)
       Ok(Some(XHeard(r))) => match self.asks.get(r.token) { Some(a) => { let _ = self.asks.remove(r.token); self.answered(a, r) }; None => () }
-      Ok(Some(XChanged)) => { h.roster_pending.store(0); self.dirty = true; match self.w { Some(w) => self.world = read_world(w, self.data, self.plane); None => () }; self.reconcile() }
+      Ok(Some(XChanged)) => { h.roster_pending.store(0); self.dirty = true; self.reach_dirty = true; match self.w { Some(w) => self.world = read_world(w, self.data, self.plane); None => () }; self.reconcile() }
       Ok(Some(XStore(rows))) => self.store_said(rows)
       Ok(Some(XPageAsk(page, done))) => { let _ = done.send(self.page(page)) }
       Ok(Some(XPageLater(page, done))) => { let (status, body) = self.page(page); let _ = done.send(host_http::Reply::{ status: status, body: body }) }
@@ -290,7 +299,7 @@ fn XShares::run(self : XShares, h : XshareHandle) -> Unit {
     let at = self.now()
     if self.retry_at >= 0L && self.retry_at <= at { self.retry_at = -1L; self.reconcile() }
     if self.lapse_at >= 0L && self.lapse_at <= at { self.lapse_at = -1L; self.lapse_later(); self.reconcile() }
-    self.sync_reach()
+    self.sync_reach_if_needed()
     if self.dirty { self.list_borrowed() }
   }
   for token in self.asks.keys() {
@@ -307,6 +316,7 @@ fn XShares::log(self : XShares, msg : String) -> Unit { match self.w { Some(w) =
 
 fn XShares::save_strict(self : XShares) -> Result[Unit, String] {
   self.dirty = true
+  self.reach_dirty = true
   match write_xstate(self.data, self.state) {
     Ok(_) => Ok(())
     Err(e) => { self.log("xshare: chat shares not written: " + e); Err("chat shares not written: " + e) }
@@ -319,13 +329,18 @@ fn XShares::save(self : XShares) -> Unit {
 
 fn XShares::home(self : XShares) -> String { self.world.home }
 
-// The workspace a chat of this station is in ("" when its session row is gone: unknown).
-fn XShares::chat_ws(self : XShares, chat : String) -> String {
+// The workspace a chat of this station is in ("" when its session row is gone; Err on SQL read error).
+fn XShares::chat_ws_checked(self : XShares, chat : String) -> Result[String, String] {
   match station_store::session_ws(self.db, chat) {
-    Ok(Some(Some(ws))) => ws
-    Ok(Some(None)) => self.home()
-    _ => ""
+    Ok(Some(Some(ws))) => Ok(ws)
+    Ok(Some(None)) => Ok(self.home())
+    Ok(None) => Ok("")
+    Err(e) => Err(e.message)
   }
+}
+
+fn XShares::chat_ws(self : XShares, chat : String) -> String {
+  self.chat_ws_checked(chat).unwrap_or("")
 }
 
 // A chat's link as its workspace names it ("" outside one: index.ts `link`).
@@ -345,19 +360,22 @@ fn XShares::title(self : XShares, chat : String, thread : Option[Int64]) -> Stri
 }
 
 fn XShares::shares(self : XShares) -> Array[(String, station_store::ChatShare)] {
-  prepare_chat_share_index(self.data)
-  match station_store::chat_shares(self.db, self.now()) { Ok(s) => s; Err(e) => { self.log("xshare: shares not read: " + e.message); [] } }
+  self.shares_checked().0
 }
 
 // All currently authorized outside `session.put` targets `(peer, as_ws, target_ws, session, expires_at_ms)` for
 // pre-spool rejection of unauthorized/read-only guests in `Plane::spool_decide` and revocation cuts in `outside_still`.
-fn XShares::put_grants(self : XShares) -> Array[(String, String, String, String, Int64)] {
+fn XShares::put_grants_of_checked(self : XShares, shares : Array[(String, station_store::ChatShare)]) -> (Array[(String, String, String, String, Int64)], Bool) {
   let out : Array[(String, String, String, String, Int64)] = []
+  let mut ws_ok = true
   let now = self.now()
-  for cs in self.shares() {
+  for cs in shares {
     let (chat, share) = cs
     if !share.write || share.thread.is_none() { continue }
-    let target_ws = self.chat_ws(chat)
+    let target_ws = match self.chat_ws_checked(chat) {
+      Ok(ws) => ws
+      Err(e) => { self.log("xshare: session ws not read: " + e); ws_ok = false; continue }
+    }
     if target_ws == "" { continue }
     for t in share.to {
       if !self.world.allows(t.workspace) { continue }
@@ -380,11 +398,17 @@ fn XShares::put_grants(self : XShares) -> Array[(String, String, String, String,
     if slash <= 0 { continue }
     let as_ws = grant.slice(0, slash)
     let peer = grant.slice(slash + 1, grant.length())
-    let target_ws = self.chat_ws(session)
+    let target_ws = match self.chat_ws_checked(session) {
+      Ok(ws) => ws
+      Err(e) => { self.log("xshare: session ws not read: " + e); ws_ok = false; continue }
+    }
     if target_ws != "" { out.push((peer, as_ws, target_ws, session, 0L)) }
   }
   for session in self.state.replies.keys {
-    let target_ws = self.chat_ws(session)
+    let target_ws = match self.chat_ws_checked(session) {
+      Ok(ws) => ws
+      Err(e) => { self.log("xshare: session ws not read: " + e); ws_ok = false; continue }
+    }
     if target_ws == "" { continue }
     let answered = self.state.answered.get(session)
     for grant in self.state.replies.get(session).unwrap_or([]) {
@@ -397,12 +421,20 @@ fn XShares::put_grants(self : XShares) -> Array[(String, String, String, String,
       out.push((peer, as_ws, target_ws, session, at + station_store::XSHARE_IDLE_MS))
     }
   }
-  out
+  (out, ws_ok)
 }
 
-fn XShares::read_grants(self : XShares) -> Array[(String, String, String)] {
+fn XShares::put_grants_of(self : XShares, shares : Array[(String, station_store::ChatShare)]) -> Array[(String, String, String, String, Int64)] {
+  self.put_grants_of_checked(shares).0
+}
+
+fn XShares::put_grants(self : XShares) -> Array[(String, String, String, String, Int64)] {
+  self.put_grants_of(self.shares())
+}
+
+fn XShares::read_grants_of(self : XShares, shares : Array[(String, station_store::ChatShare)]) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
-  for cs in self.shares() {
+  for cs in shares {
     let (chat, share) = cs
     if share.thread.is_none() { continue }
     for t in share.to {
@@ -416,17 +448,57 @@ fn XShares::read_grants(self : XShares) -> Array[(String, String, String)] {
   out
 }
 
+fn XShares::read_grants(self : XShares) -> Array[(String, String, String)] {
+  self.read_grants_of(self.shares())
+}
+
 fn XShares::sync_reach(self : XShares) -> Unit {
+  let gen_before = self.db.chat_shares_cache_gen()
+  let (shares, ok, synced_ext) = self.shares_checked()
   self.plane.reach(self.world.allowed_pairs(self.state.reach_pairs()), owed=self.world.allowed_pairs(self.state.owed_pairs()))
-  self.plane.reach_read(self.read_grants())
+  self.plane.reach_read(self.read_grants_of(shares))
+  let ws_gen_before = sql_db::thread_ws_write_gen()
+  let (raw_put, ws_ok) = self.put_grants_of_checked(shares)
   let put : Array[(String, String, String, String, Int64)] = []
-  for g in self.put_grants() { if self.world.allows(g.1) { put.push(g) } }
+  for g in raw_put { if self.world.allows(g.1) { put.push(g) } }
   self.plane.reach_put(put)
+  match (ok, ws_ok, gen_before, self.db.chat_shares_cache_gen(), synced_ext) {
+    (true, true, Some(g0), Some(g1), Some(ext)) if g0 == g1 && sql_db::thread_ws_write_gen() == ws_gen_before => {
+      self.reach_dirty = false
+      self.reach_synced_shares_gen = g0
+      self.reach_synced_shares_ext = Some(ext)
+      self.reach_synced_ws_gen = ws_gen_before
+    }
+    _ => {
+      self.reach_dirty = true
+      self.reach_synced_shares_gen = -1
+      self.reach_synced_shares_ext = None
+      self.reach_synced_ws_gen = -1
+    }
+  }
+}
+
+fn XShares::sync_reach_if_needed(self : XShares) -> Unit {
+  let now = self.now()
+  let cache_valid = match self.cached_shares {
+    Some(c) =>
+    !sql_db::chat_shares_committing() &&
+    sql_db::chat_shares_write_gen() == c.gen &&
+    c.gen == self.reach_synced_shares_gen &&
+    self.reach_synced_shares_ext == Some(c.ext_token) &&
+    sql_db::thread_ws_write_gen() == self.reach_synced_ws_gen &&
+    now >= c.min_now &&
+    (c.next_lapse_at < 0L || now < c.next_lapse_at) &&
+    (self.db.check_external_stamp(c.ext_token.0, c.ext_token.1) is sql_db::ExternalStampCheck::Unchanged)
+    None => false
+  }
+  if self.reach_dirty || !cache_valid { self.sync_reach() }
 }
 
 // The views of these chats changed (a share given, gone or lapsed): told as the store's changes are (store.ts:2376,2418).
 fn XShares::views_changed(self : XShares, sessions : Array[String], threads : Array[Int64]) -> Unit {
   self.dirty = true
+  self.reach_dirty = true
   if sessions.length() == 0 && threads.length() == 0 { return }
   let rows : Array[base_codec::Json] = []
   for t in threads {
@@ -471,7 +543,8 @@ fn XShares::store_said(self : XShares, rows : String) -> Unit {
 
 // Once the next share lapses (unused too long), its chat's views change and its stations are told (index.ts `lapseLater`).
 fn XShares::lapse_later(self : XShares) -> Unit {
-  prepare_chat_share_index(self.data)
+  self.reach_dirty = true
+  self.maybe_prepare_chat_share_index(match self.cached_shares { Some(c) => c.may_need_index; None => true })
   let now = self.now()
   match station_store::lapse_chat_shares(self.db, self.lapsed, now) {
     Ok((gone, next)) => {
@@ -519,7 +592,7 @@ fn XShares::ask(self : XShares, station : String, ws : String, request : base_co
   self.asks.set(self.next, what)
   if round_ask && self.round { self.outstanding += 1 }
   // (the plane told whom this station reaches as it is now, before it is asked to reach one: outside.pion)
-  self.sync_reach()
+  self.sync_reach_if_needed()
   let _ = self.plane.ask_to(Some(ws), station, request, None, host_mesh::Reply::{ queue: self.answers, token: self.next, wake: 0L })
 }
 
@@ -658,6 +731,7 @@ fn host_key_parts(key : String) -> (String, String, String) {
 // What a host answered `xshare.list` with: its chats of `workspace` shared with workspace `as_ws` of this station's, in
 // place of what was had from it for `as_ws` (index.ts `took`).
 fn XShares::took(self : XShares, host : String, workspace : String, as_ws : String, got : base_codec::Json) -> Unit {
+  self.reach_dirty = true
   for k in self.state.borrowed.list() { match self.state.borrowed.get(k) { Some(b) if b.station == host && b.workspace == workspace && as_of(b.as_ws, self.home()) == as_ws => self.state.borrowed.remove(k); _ => () } }
   if !self.world.allows(workspace) { return }
   let named = xs_text(prop(got, "fromName"), 80)

@@ -31,34 +31,34 @@ fn stuck_called(calls : Array[Made], name : String) -> Array[Made] {
 }
 
 ///|
-test "a chat stuck on its quota is one card: 继续, 停止, and 在其他 station 继续 asks which in a dialog, the card as it was" {
+test "a chat stuck on its quota is one row: 立即重试, 停止等待, and 在其他 station 继续 asks which in a dialog, the row as it was" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-stuck", wide=true)
   t.run_for(ui::move_most_ms)
-  let titles = collections::arr_filter(t.words(), fn(w) { w.0.contains("额度已用完") })
+  let titles = collections::arr_filter(t.words(), fn(w) { w.0.contains("额度用完了") })
   if titles.length() != 1 { panic("why it is stuck is said once, not \{titles.length()} times") }
-  for label in ["继续", "停止", "在其他 station 继续"] {
+  for label in ["立即重试", "停止等待", "在其他 station 继续"] {
     if !(t.query(.Button, label=label) is Some(_)) { panic("missing: " + label) }
   }
   for later in ["切换并继续", "以后账号用不了时，自动切换到其他 station"] {
     if t.find(later) is Some(_) { panic("shown before it is asked: " + later) }
   }
-  // when its quota is there again, and where there is some now: the provider's own words fold
-  for now in ["额度将在 2 小时 14 分钟后恢复", "「Maple」还有 84% 额度，可以切过去继续", "详情"] {
+  // when it goes on by itself, and where there is some now: the provider's own words fold
+  for now in ["2 小时 14 分钟后接着做", "Maple 还有 84% 额度，可以现在过去接着做", "详情"] {
     if !(t.find(now) is Some(_)) { panic("not said: " + now) }
   }
   stuck_faults(t, "ways on")
-  // which station, asked over the card, and let go of
+  // which station, asked over the chat, and let go of
   stuck_press(t, "在其他 station 继续")
   let read = collections::arr_map(stuck_called(calls, "profile.quota"), fn(c) { settings::text(Some(c.params), "station") + " " + settings::text(Some(c.params), "id") })
   if !(read == ["ws1/st2 p-maple", "ws1/st3 p-cedar"]) { panic("the quotas not read again as it opens: " + read.join(", ")) }
   for now in ["切换并继续", "取消", "Cedar", "剩余 84%", "剩余 31%", "以后账号用不了时，自动切换到其他 station"] {
     if !(t.find(now) is Some(_)) { panic("not asked: " + now) }
   }
-  if collections::arr_filter(t.words(), fn(w) { w.0.contains("额度已用完") }).length() != 1 { panic("the card changed under the dialog") }
+  if collections::arr_filter(t.words(), fn(w) { w.0.contains("额度用完了") }).length() != 1 { panic("the row changed under the dialog") }
   stuck_faults(t, "choosing")
   stuck_press(t, "取消")
-  if !(t.query(.Button, label="停止") is Some(_)) || t.find("切换并继续") is Some(_) { panic("取消 does not shut the dialog") }
+  if !(t.query(.Button, label="停止等待") is Some(_)) || t.find("切换并继续") is Some(_) { panic("取消 does not shut the dialog") }
   if stuck_called(calls, "session.handoff").length() != 0 { panic("switched before it was confirmed") }
   // switched, as asked
   stuck_press(t, "在其他 station 继续")
@@ -70,7 +70,7 @@ test "a chat stuck on its quota is one card: 继续, 停止, and 在其他 stati
 }
 
 ///|
-test "a stuck chat's card: moved once without letting it move by itself; 停止 stops waiting and lets the offer go" {
+test "a stuck chat's row: moved once without letting it move by itself; 停止等待 stops waiting and lets the offer go" {
   let calls : Array[Made] = []
   let t = decide_core(calls, "chat-stuck", wide=true)
   t.run_for(ui::move_most_ms)
@@ -85,13 +85,13 @@ test "a stuck chat's card: moved once without letting it move by itself; 停止 
   let stops : Array[Made] = []
   let s = decide_core(stops, "chat-stuck", wide=true)
   s.run_for(ui::move_most_ms)
-  stuck_press(s, "停止")
-  if stuck_called(stops, "session.cancelRetry").length() != 1 { panic("停止 does not stop the wait") }
-  if stuck_called(stops, "chat.dismissSwitchStation").length() != 1 { panic("停止 leaves the switch offered") }
+  stuck_press(s, "停止等待")
+  if stuck_called(stops, "session.cancelRetry").length() != 1 { panic("停止等待 does not stop the wait") }
+  if stuck_called(stops, "chat.dismissSwitchStation").length() != 1 { panic("停止等待 leaves the switch offered") }
 }
 
 ///|
-test "a stuck chat's card fits 390, 320, 1.3x and English, its ways on and its dialog" {
+test "a stuck chat's row fits 390, 320, 1.3x and English, its ways on and its dialog" {
   for lang in ["zh", "en"] {
     for size in [("phone", 390.0, 844.0, 2, ""), ("small", 320.0, 568.0, 2, "")] {
       for scale in [1.0, 1.3] {
@@ -119,12 +119,12 @@ fn stuck_words_x(t : ui::Tester, says : String) -> Double {
 }
 
 ///|
-test "a stuck chat's card that is a row of its own at the chat's foot stands where its notice's card does" {
+test "a stuck chat's row at the chat's foot, no notice of its own to stand in, stands where its notice's does" {
   for wide in [true, false] {
     let xs = collections::arr_map(["chat-stuck", "chat-switch-station"], fn(mode) {
       let t = decide_core([], mode, wide=wide)
       t.run_for(ui::move_most_ms)
-      stuck_words_x(t, "额度已用完")
+      stuck_words_x(t, "额度用完了")
     })
     if (xs[0] - xs[1]).abs() > 0.5 { panic("wide \{wide}: the notice's at \{xs[0]}, its own row's at \{xs[1]}") }
   }

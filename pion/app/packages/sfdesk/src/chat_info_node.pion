@@ -22,8 +22,7 @@ import "view"
 /// Chat `r`'s info in `v` (the presented panel's body): its view as it is now (`view`), its pictures asked for on the
 /// page's time (`stint`); `done` closes it.
 fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], stint : () -> Int, done : () -> Unit) -> Unit {
-  // (the chat's head alone: sfbase's chat_head_json, told as it changes, not as a word comes into a message)
-  let chat = fn() { sfbase::chat_head_json(src, r) }
+  let chat = fn() { sfbase::chat_head_raw(src, r) }
   let tips = match sf::panel_tips_of(v) {
     Some(t) => t
     Option::None => sf::TipLayer::new(fn() { Option::None })
@@ -33,7 +32,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   let facts = signals::computed(fn(_) { info_facts_said(chat(), view()) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   v.show(fn() { facts.get().known }, fn(f) { info_facts_node(f, src, fn() { facts.get() }, tips, stint, done) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   sfpages::chat_info_pin_node(v, src, r, view, in_sheet=false)
-  let agents = fn() { settings::items(chat(), "agents") }
+  let agents = fn() { match chat() { Some(s) => s.agents.to_array(); _ => [] } }
   v.show(fn() { agents().length() > 0 }, fn(a) { info_agents_node(a, agents) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   let opened = signals::computed(fn(_) {
     match view() {
@@ -69,7 +68,11 @@ struct InfoFacts {
   known : Bool
   place : String
   through : Option[sfpages::ChatThrough]
-  thread : Option[codec::Json]
+  thread_id : Option[Double]
+  creator : Option[sfbase::Person]
+  creator_name : String
+  created : Option[sfbase::Stamp]
+  last : Option[sfbase::Stamp]
   opener : Option[sfbase::Opener]
   people : Array[sfbase::Person]
   native : Bool
@@ -77,17 +80,20 @@ struct InfoFacts {
 
 ///|
 /// The info's facts (info_facts_node's) as the chat's head `chat` and its view `view` say them.
-fn info_facts_said(chat : Option[codec::Json], view : Option[sfbase::ChatView]) -> InfoFacts {
-  let thread = settings::field(chat, "thread")
+fn info_facts_said(chat : Option[core_bus::TypedChatView], view : Option[sfbase::ChatView]) -> InfoFacts {
   let (opener, people) = match view {
     Some(cv) => (cv.opener, cv.people)
     Option::None => (None, [])
   }
   InfoFacts::{
     known: view is Some(_),
-    place: settings::text(chat, "place"),
+    place: match chat { Some(s) => s.place.unwrap_or(""); _ => "" },
     through: sfpages::chat_through(chat),
-    thread: thread,
+    thread_id: match chat { Some(s) => match s.thread { Some(th) => Some(th.id.to_double()); _ => Option::None }; _ => Option::None },
+    creator: sfbase::chat_head_raw_creator(chat),
+    creator_name: sfpages::chat_creator_said(chat),
+    created: match chat { Some(s) => match s.thread { Some(th) => sfbase::ct_said_at(th.time, "createdAt"); _ => Option::None }; _ => Option::None },
+    last: match chat { Some(s) => match s.thread { Some(th) => match th.last_message { Some(lm) => sfbase::ct_said_at(lm.time, "createdAt"); _ => Option::None }; _ => Option::None }; _ => Option::None },
     opener: opener,
     people: people,
     native: sf::native_on(),
@@ -98,12 +104,11 @@ fn info_facts_said(chat : Option[codec::Json], view : Option[sfbase::ChatView]) 
 /// The info's facts in `f` (chat_info's first group), as `facts` says them now: in a column of their labels, as wide
 /// as the widest in this language, 80 at least, each its words after it; each fact there while it says something.
 fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts, tips : sf::TipLayer, stint : () -> Int, done : () -> Unit) -> Unit {
-  let thread = fn() { facts().thread }
   let labels = collections::arr_map(["from", "started", "people", "created", "lastMessage"], fn(k) { sf::t("web-pages.chat.info." + k) })
   // (a Comma Task's: in no place, Comma alone, as the old view's chat_info said it)
   let comma = fn() { facts().through is Some(sfpages::ChatThrough::Comma) }
-  let in_thread = fn() { sfbase::opt_number(thread(), "id") is Some(_) }
-  let creator = fn() { sfpages::chat_creator_said(thread()) }
+  let in_thread = fn() { facts().thread_id is Some(_) }
+  let creator = fn() { facts().creator_name }
   // (its first fact's words as far under the panel's top as a menu's first item's: the fact's row taller than its
   // line, centred in it; its labels in a column 80 wide, or as wide as the widest of them in this language)
   let over = fn() {
@@ -177,9 +182,9 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
           _ =>
           s.box(fn(i) {
             sf::style_node(i, fn() { info_inline() }, in_row=true, loc="src/sfdesk/chat_info_node.pion@stillfail")
-            i.pick(at_once=true, fn() { settings::field(thread(), "creator") }, fn(face, p) {
+            i.pick(at_once=true, fn() { facts().creator }, fn(face, p) {
               match p {
-                Some(p) if (match p { .Object(_) => true, _ => false }) => wide_people(face, src, [sfbase::person_of(p)], 1, tips, stint)
+                Some(p) => wide_people(face, src, [p], 1, tips, stint)
                 _ => ()
               }
             }, loc="src/sfdesk/chat_info_node.pion@stillfail")
@@ -192,7 +197,7 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
     // who takes part, only when that is more than who started it
     let only_starter = fn() {
       let people = facts().people
-      let creator_id = settings::text(settings::field(thread(), "creator"), "id")
+      let creator_id = match facts().creator { Some(c) => c.id; Option::None => "" }
       people.length() == 0 || (people.length() == 1 && creator_id != "" && people[0].id == creator_id)
     }
     fact(fn() { in_thread() && !only_starter() }, labels[2], fn(row) {
@@ -222,9 +227,8 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
         }
       }, loc="src/sfdesk/chat_info_node.pion@stillfail")
     })
-    fact(in_thread, labels[3], fn(row) { info_time_node(row, tips, fn() { settings::field(settings::field(thread(), "time"), "createdAt") }) })
-    let last = fn() { settings::field(settings::field(settings::field(thread(), "lastMessage"), "time"), "createdAt") }
-    fact(fn() { in_thread() && last() is Some(codec::Json::Object(_)) }, labels[4], fn(row) { info_time_node(row, tips, last) })
+    fact(in_thread, labels[3], fn(row) { info_time_node(row, tips, fn() { facts().created }) })
+    fact(fn() { in_thread() && facts().last is Some(_) }, labels[4], fn(row) { info_time_node(row, tips, fn() { facts().last }) })
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   |> ignore
 }
@@ -232,10 +236,10 @@ fn info_facts_node(f : view::View, src : sfbase::Source, facts : () -> InfoFacts
 ///|
 /// A time as the core says it now (`stamp`: info_time's, ui.tsx Time) in `row`: how long ago, the date in its tip as
 /// the pointer rests on it.
-fn info_time_node(row : view::View, tips : sf::TipLayer, stamp : () -> Option[codec::Json]) -> Unit {
+fn info_time_node(row : view::View, tips : sf::TipLayer, stamp : () -> Option[sfbase::Stamp]) -> Unit {
   row.box(fn(b) {
-    sf::words_node(b, fn() { settings::text(stamp(), "ago") }, fn() { info_words }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
-    sf::tip_node(tips, b, fn() { settings::text(stamp(), "full") }, within=true) |> ignore
+    sf::words_node(b, fn() { match stamp() { Some(st) => st.ago; Option::None => "" } }, fn() { info_words }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
+    sf::tip_node(tips, b, fn() { match stamp() { Some(st) => st.full; Option::None => "" } }, within=true) |> ignore
   }, loc="src/sfdesk/chat_info_node.pion@stillfail")
   |> ignore
 }
@@ -243,31 +247,30 @@ fn info_time_node(row : view::View, tips : sf::TipLayer, stamp : () -> Option[co
 ///|
 /// Who works in it (info_agents's) in `a`, under who and when (the user, 2026-10-30: 信息和排布不是很合理), as `agents`
 /// says them now: each agent's mark (its badge on the panel's ground) and label over its line, a row by its session.
-fn info_agents_node(a : view::View, agents : () -> Array[codec::Json]) -> Unit {
+fn info_agents_node(a : view::View, agents : () -> Array[core_bus::TypedChatAgent]) -> Unit {
   a.box(fn(list) {
     sf::style_node(list, fn() { info_agents() }, loc="src/sfdesk/chat_info_node.pion@stillfail")
-    list.each(agents, fn(one) { settings::text(settings::field(Some(one), "session"), "key") }, fn(ag, one) {
+    list.each(agents, fn(one) { one.session.key }, fn(ag, one) {
       let av = fn() { Some(one.get()) }
-      let s = fn() { settings::field(av(), "session") }
       sf::style_node(ag, fn() { info_agent() }, loc="src/sfdesk/chat_info_node.pion@stillfail")
       ag.box(fn(head) {
         sf::style_node(head, fn() { info_agent_head() }, loc="src/sfdesk/chat_info_node.pion@stillfail")
-        head.pick(at_once=true, fn() { sfbase::agent_json_badge(av()) }, fn(m, badge) {
-          sfpages::agent_mark_node(m, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, info_mark_side, badge=badge, ground=sf::panel_ground)
+        head.pick(at_once=true, fn() { sfbase::agent_raw_badge(av()) }, fn(m, badge) {
+          sfpages::agent_mark_node(m, fn() { match av() { Some(x) => match x.session.maker { Some(mk) => mk.id; _ => "" }; _ => "" } }, fn() { match av() { Some(x) => x.session.runtime; _ => "" } }, info_mark_side, badge=badge, ground=sf::panel_ground)
         }, loc="src/sfdesk/chat_info_node.pion@stillfail")
-        sf::words_node(head, fn() { settings::text(s(), "agentText") }, fn() { info_words }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
+        sf::words_node(head, fn() { match av() { Some(x) => x.session.agent_text; _ => "" } }, fn() { info_words }, loc="src/sfdesk/chat_info_node.pion@stillfail") |> ignore
       }, loc="src/sfdesk/chat_info_node.pion@stillfail")
       |> ignore
       ag.box(fn(line) {
         sf::style_node(line, fn() { info_agent_line() }, loc="src/sfdesk/chat_info_node.pion@stillfail")
         sf::words_node(line, fn() {
           let parts = []
-          let connect = settings::field(av(), "connect")
-          if connect is Some(codec::Json::Object(_)) {
-            parts.push(settings::text(connect, "name"))
+          match (match av() { Some(x) => match x.connect { Some(c) => Some(c.name); _ => Option::None }; _ => Option::None }) {
+            Some(c) => parts.push(c)
+            Option::None => ()
           }
-          parts.push(settings::text(s(), "processText"))
-          parts.push(sf::t("web-pages.chat.lastActive", args=[("time", settings::text(settings::field(settings::field(s(), "time"), "lastActiveAt"), "ago"))]))
+          parts.push(match av() { Some(x) => x.session.process_text.unwrap_or(""); _ => "" })
+          parts.push(sf::t("web-pages.chat.lastActive", args=[("time", match av() { Some(x) => match sfbase::ct_stamp(x.session.time, "lastActiveAt") { Some(st) => st.ago; _ => "" }; _ => "" })]))
           parts.join(" · ")
         }, fn() { info_quiet }, loc="src/sfdesk/chat_info_node.pion@stillfail")
         |> ignore

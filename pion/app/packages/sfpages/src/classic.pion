@@ -33,16 +33,16 @@ pub fn chat_esc_stop(src : sfbase::Source, r : sfbase::ChatRef) -> Bool {
   if collections::ordered_map_get_mapkey(sfbase::writings, r.station + ":" + r.session) is Some(w) && ((w.field.focused() && w.field.composing()) || recall_on(w.key)) {
     return false
   }
-  let agents = match settings::field(sfbase::chat_head_json(src, r), "agents") {
-    Some(codec::Json::Array(xs)) => xs
-    _ => []
-  }
   let keys : Array[String] = []
-  for a in agents {
-    let ag = sfbase::agent_of(a)
-    if ag.key != "" && (ag.status == "running" || ag.status == "queued") {
-      keys.push(ag.key)
+  match sfbase::chat_head(src, r).0 {
+    Some(cv) => {
+      for ag in cv.agents {
+        if ag.key != "" && (ag.status == "running" || ag.status == "queued") {
+          keys.push(ag.key)
+        }
+      }
     }
+    Option::None => ()
   }
   guard !keys.is_empty() else { return false }
   for key in keys {

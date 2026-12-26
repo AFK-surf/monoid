@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -22,8 +23,8 @@ import "view"
 fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, entry : Option[Int], frame : () -> sf::PageFrame, _serial : Int) -> Unit {
   let src = src.owned_by(v)
   let th_st = history_station_of(src, r, key)
-  let chat = fn() { sfbase::chat_head_json(src, r) }
-  let agent = fn() { sfbase::agent_json(chat(), key) }
+  let chat = fn() { sfbase::chat_head_raw(src, r) }
+  let agent = fn() { sfbase::chat_agent_raw(chat(), key) }
   v
   .grow(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail")
   .min_height(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail")
@@ -31,7 +32,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
   .padding(.By(fn() { (0.0, 0.0, 0.0, frame().foot) }), loc="src/sfapp/history_node.pion@stillfail")
   |> ignore
   // its bar: back, its title, its link copied at its end (where the chat has one)
-  let title = fn() { settings::text(chat(), "title") }
+  let title = fn() { match chat() { Some(s) => s.title; _ => "" } }
   let link = fn() {
     match sfbase::chat_link(th_st, key) {
       "" => ""
@@ -109,8 +110,7 @@ fn history_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key :
 /// first and the page stays as it is, the tab shown pressed, till it is answered (in the press's frame where it is
 /// already): then they open as they did at the press (sfpages' history_details_open). 步骤 pressed meanwhile gives that
 /// up; 步骤 itself asks nothing.
-fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, agent : () -> Option[codec::Json]) -> Unit {
-  let s = fn() { settings::field(agent(), "session") }
+fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, agent : () -> Option[core_bus::TypedChatAgent]) -> Unit {
   // (the tab pressed while what it shows is asked, and what waits for it)
   let pressed : signals::Signal[Option[Int]] = signals::signal(Option::None)
   let waiting : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
@@ -139,7 +139,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
   }
   v.box(fn(h) {
     h.row(.Is(true), loc="src/sfapp/history_node.pion@stillfail").padding(.Is((18.0, 4.0, 18.0, 0.0)), loc="src/sfapp/history_node.pion@stillfail").gap(.Is(6.0), loc="src/sfapp/history_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/history_node.pion@stillfail") |> ignore
-    model_mark_big_node(h, fn() { settings::text(settings::field(s(), "maker"), "id") }, fn() { settings::text(s(), "runtime") }, 20.0, fn() { state_of_badge(sfbase::agent_json_badge(agent())) })
+    model_mark_big_node(h, fn() { match agent() { Some(x) => match x.session.maker { Some(mk) => mk.id; _ => "" }; _ => "" } }, fn() { match agent() { Some(x) => x.session.runtime; _ => "" } }, 20.0, fn() { state_of_badge(sfbase::agent_raw_badge(agent())) })
     h.box(fn(n) {
       n
       .row(.Is(true), loc="src/sfapp/history_node.pion@stillfail")
@@ -150,7 +150,7 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       .shrink(.Is(1.0), loc="src/sfapp/history_node.pion@stillfail")
       .min_width(.Is(Some(0.0)), loc="src/sfapp/history_node.pion@stillfail")
       |> ignore
-      sfpages::model_agent_segments_node(n, fn() { settings::text(s(), "modelName") }, fn() { settings::text(s(), "modelShort") }, fn() { settings::text(s(), "effort") }, fn() { settings::text(s(), "agentText") }, fn() { history_name_words }, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
+      sfpages::model_agent_segments_node(n, fn() { match agent() { Some(x) => x.session.model_name.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.model_short.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.effort.unwrap_or(""); _ => "" } }, fn() { match agent() { Some(x) => x.session.agent_text; _ => "" } }, fn() { history_name_words }, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
     }, loc="src/sfapp/history_node.pion@stillfail")
     |> ignore
     h.box(fn(e) {
@@ -172,11 +172,10 @@ fn history_head_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 ///|
 /// What can be done to the agent now: stop a turn while it runs or waits, let an idle process go; each a 28 disc, a
 /// spinner while it is asked.
-fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, agent : () -> Option[codec::Json]) -> Unit {
-  let s = fn() { settings::field(agent(), "session") }
-  let key = fn() { settings::text(s(), "key") }
+fn history_actions_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, agent : () -> Option[core_bus::TypedChatAgent]) -> Unit {
+  let key = fn() { match agent() { Some(x) => x.session.key; _ => "" } }
   let has_stop = fn() { sfpages::history_working(agent()) }
-  let has_evict = fn() { settings::text(s(), "process") == "warm" }
+  let has_evict = fn() { match agent() { Some(x) => x.session.process == "warm"; _ => false } }
   v.show(at_once=true, fn() { (has_stop() || has_evict()) && !sfbase::chat_moving(src, r) }, fn(row) {
     sf::style_node(row, fn() { sf::keys_row(size=28.0) }, loc="src/sfapp/history_node.pion@stillfail")
     row.shrink(.Is(0.0), loc="src/sfapp/history_node.pion@stillfail") |> ignore

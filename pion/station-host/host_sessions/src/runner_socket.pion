@@ -334,5 +334,5 @@ fn runner_close_fds(w : World, pid : Int, fd : Int, exit_handle : Int, cut~ : Bo
     tcp_close(w,exit_handle)
   }
   tcp_close(w,fd)
-  wrote_ok && wait_pid_exited(pid, 3000L).is_ok()
+  wrote_ok && wait_runner_exited(pid, 3000L).is_ok()
 }

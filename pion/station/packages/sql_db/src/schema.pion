@@ -200,17 +200,27 @@ fn shared_schema_oldest(keys : Array[String], used : Map[String, Int64]) -> Opti
   oldest
 }
 
-/// Whether what is shared of columns for `file_key` under `cookie` says whether `key` (`table` NUL `column`) is there.
-fn shared_schema_col_get(file_key : String, cookie : Int64, key : String) -> Option[Bool] {
-  SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Option[Bool] {
+/// Batch lookup in `SHARED_SCHEMA_COLS` under a single lock acquisition for `(file_key, cookie)`.
+/// Returns only entries present in the shared map.
+fn shared_schema_cols_get_many(file_key : String, cookie : Int64, keys : Array[String]) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  if keys.length() == 0 {
+    return out
+  }
+  SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
     match cols.get(file_key) {
-      Some(e) if e.get(SCHEMA_META_COOKIE) == Some(cookie) => match e.get(key) {
-        Some(v) => Some(v == 1L)
-        None => None
+      Some(e) if e.get(SCHEMA_META_COOKIE) == Some(cookie) => {
+        for key in keys {
+          match e.get(key) {
+            Some(v) => out.set(key, v == 1L)
+            None => ()
+          }
+        }
       }
-      _ => None
+      _ => ()
     }
   })
+  out
 }
 
 /// Shares what was learned of columns (`table` NUL `column`, has it) for `file_key` under `cookie`: an entry made anew,
@@ -223,14 +233,34 @@ fn shared_schema_col_put(file_key : String, cookie : Int64, got : Array[(String,
     SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
       SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
         SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
+          let existing = match cols.get(file_key) {
+            Some(e) if e.get(SCHEMA_META_COOKIE) == Some(cookie) => Some(e)
+            _ => None
+          }
+          let mut added = false
+          match existing {
+            Some(e) => {
+              for g in got {
+                let want = if g.1 { 1L } else { 0L }
+                if e.get(g.0) != Some(want) {
+                  added = true
+                  break
+                }
+              }
+              if !added {
+                return
+              }
+            }
+            None => added = true
+          }
           let entry : Map[String, Int64] = Map::new()
-          match cols.get(file_key) {
-            Some(e) if e.get(SCHEMA_META_COOKIE) == Some(cookie) => {
+          match existing {
+            Some(e) => {
               for k in e.keys() {
                 entry.set(schema_own_str(k), e.get(k).unwrap_or(0L))
               }
             }
-            _ => ()
+            None => ()
           }
           for g in got {
             entry.set(schema_own_str(g.0), if g.1 { 1L } else { 0L })
@@ -345,6 +375,7 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool, succeeded : B
     self.read_snap_answers_gen = None
     self.read_snap_identities_gen = None
     self.read_snap_account_emails_gen = None
+    self.read_snap_chat_shares_gen = None
     self.read_snap_thread_project_gen = None
     self.read_snap_outflow_gen = None
     self.read_snap_usage_gen = None
@@ -399,6 +430,7 @@ fn Db::schema_note(self : Db, sql : String, sqlite_readonly : Bool) -> Unit {
     self.read_snap_answers_gen = None
     self.read_snap_identities_gen = None
     self.read_snap_account_emails_gen = None
+    self.read_snap_chat_shares_gen = None
     self.read_snap_thread_project_gen = None
     self.read_snap_outflow_gen = None
     self.read_snap_usage_gen = None
@@ -425,6 +457,9 @@ fn Db::schema_note(self : Db, sql : String, sqlite_readonly : Bool) -> Unit {
   }
   if self.pending_account_emails_write && commits {
     self.begin_account_emails_commit()
+  }
+  if self.pending_chat_shares_write && commits {
+    self.begin_chat_shares_commit()
   }
   if self.pending_session_paths_write && commits {
     self.begin_session_paths_commit()

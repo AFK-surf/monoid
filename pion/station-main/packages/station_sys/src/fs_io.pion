@@ -173,6 +173,11 @@ fn rename_retrying(
   result
 }
 
+fn replace_waiting(w : World, from : String, to : String) -> Result[Unit, ioerr::IoError] {
+  // timer: wait only for transient Windows rename locks.
+  rename_retrying(fs::is_windows(), fn() { fs::rename(w, from, to) }, fn(ms) { sleep_ms(w, ms) })
+}
+
 fn finish_temp(w : World, tmp : String, published : Bool) -> Bool {
   if !published {
     let _ = fs::remove_file(w, tmp)
@@ -190,12 +195,7 @@ pub fn write_file_atomic(path : String, data : Bytes, mode : Int = 384, sync~ : 
     match fs::open(w, tmp, opts) {
       Err(e) => if fs_code(e) != -7 { return false }
       Ok(f) => {
-        let published = flush_temp(w, f, data, mode, sync) && (if fs::is_windows() {
-          // timer: wait only for transient Windows rename locks.
-          rename_retrying(true, fn() { fs::rename(w, tmp, path) }, fn(ms) { sleep_ms(w, ms) })
-        } else {
-          fs::rename(w, tmp, path)
-        }).is_ok()
+        let published = flush_temp(w, f, data, mode, sync) && replace_waiting(w, tmp, path).is_ok()
         if !finish_temp(w, tmp, published) { return false }
         return !sync || fs::is_windows() || fs::sync_dir(w, if prefix == "" { "." } else { prefix }).is_ok()
       }

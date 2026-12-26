@@ -9,6 +9,9 @@ import "ui"
 test "39-send-flying" {
   sfreplay::orders(fn(seed) {
     let f = sfreplay::Flow::start(sfreplay::trace("send-flying"), seed=seed, loc="src/sfreplay/flows/send_flying_test.mbt:7:13-7:73@stillfail")
+    // (the first screen's cover gone at every rate before its chat is pressed)
+    f.see("端到端测试")
+    f.run_for(ui::move_most_ms)
     f.tap("端到端测试", loc="src/sfreplay/flows/send_flying_test.mbt:8:5-8:19@stillfail")
     f.run_for(ui::move_most_ms * 2.0)
     f.see("=willow", loc="src/sfreplay/flows/send_flying_test.mbt:10:5-10:21@stillfail")

@@ -1,4 +1,4 @@
-// Tests that `compute_chat_unread_line` skips non-failure queued/compact (`short`) and foldable system notices,
+// Tests that `compute_chat_unread_line` skips a notice an agent waits its turn at and one that asks nothing of anybody,
 // while keeping failure notices and advancing to the next real message.
 
 import "base_codec"
@@ -19,7 +19,7 @@ fn snul_must(cond : Bool, msg : String) -> Unit {
 test "compute_chat_unread_line skips queued and foldable notices and keeps failure notices" {
   let slot = ChatOpenSlot::new(1L, "st1", 7)
   let first = st_msg_of(snul_parse("{\"seq\":1,\"createdAt\":100,\"mine\":true}"))
-  let queued = st_msg_of(snul_parse("{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"⏳ 排队中 · 「cc」并发已满（1/1）\",\"short\":\"⏳ 排队中 · 并发已满（1/1）\",\"retrySession\":\"s1\"}}"))
+  let queued = st_msg_of(snul_parse("{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"账号「cc」同时跑的任务满了，先排队\",\"standing\":{\"session\":\"s1\",\"state\":\"slot\"},\"againSession\":\"s1\"}}"))
   let foldable = st_msg_of(snul_parse("{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"上下文已压缩\"}}"))
   let fail = st_msg_of(snul_parse("{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":true,\"words\":\"与模型服务的连接中断\"}}"))
   let reply = st_msg_of(snul_parse("{\"seq\":3,\"createdAt\":300,\"mine\":false,\"system\":false}"))

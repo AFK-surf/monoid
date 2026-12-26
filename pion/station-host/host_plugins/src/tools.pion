@@ -50,10 +50,12 @@ pub struct PluginTools {
   heard : Option[Mutex[Array[(Int, String)]]]
   /// Members' speech-to-text sessions here (stt_hub.pion).
   pub stt : SttHub
+  /// The members' chats plugins are bound to here (chat_hub.pion).
+  pub bound : ChatHub
 }
 
 pub fn PluginTools::new(data : String, box : SyncBox) -> PluginTools {
-  PluginTools::{ data, box, kv: Mutex::new(Map::new()), chat_kv: Mutex::new(true), chats: ChatsGone::new(), tally: DiskTally::new(), signals: SignalStore::new(), heard: None, stt: SttHub::new() }
+  PluginTools::{ data, box, kv: Mutex::new(Map::new()), chat_kv: Mutex::new(true), chats: ChatsGone::new(), tally: DiskTally::new(), signals: SignalStore::new(), heard: None, stt: SttHub::new(), bound: ChatHub::new() }
 }
 
 // What a test listening hears of op `op`'s request (`req`, as the plugin is handed it).
@@ -85,8 +87,13 @@ pub struct PluginTool {
   pub input_schema : String
 }
 
+// What every tool of plugin `plugin_id` is named with.
+fn tool_names_of(plugin_id : String) -> String {
+  "p_" + reg::sha256_text(plugin_id).slice(0, 8) + "_"
+}
+
 pub fn tool_name(plugin_id : String, tool : String) -> String {
-  "p_" + reg::sha256_text(plugin_id).slice(0, 8) + "_" + tool
+  tool_names_of(plugin_id) + tool
 }
 
 /// Whether `name` is spelled as a plugin's tool.
@@ -133,7 +140,11 @@ fn named(r : reg::PluginRegistry) -> Array[Named] {
       Some(m) => m
       None => continue
     }
-    let api = api_refusal(m, "tools")
+    // (a chat plugin's tools are its chat's: neither runs without the other)
+    let api = match api_refusal(m, "tools") {
+      "" if m.contributes.chat.is_some() => api_refusal(m, "chat")
+      why => why
+    }
     for t in m.contributes.tools {
       let name = tool_name(e.id, t.name)
       if is_tool_name(name) && !seen.contains(name) {
@@ -146,8 +157,9 @@ fn named(r : reg::PluginRegistry) -> Array[Named] {
 }
 
 /// The tools a chat of workspace `ws` is shown, but for names `taken` by the station's own or other servers' tools:
-/// one reckoning (the registry read and its head checked once), each plugin judged once from it, no module read.
-pub fn PluginTools::list(self : PluginTools, ws : String, policy : reg::SafeModePolicy, taken : (String) -> Bool) -> Array[PluginTool] {
+/// one reckoning (the registry read and its head checked once), each plugin judged once from it, no module read. The
+/// tools of a plugin a member binds to a chat are shown in the chats it is bound to alone (`session`, the one asking).
+pub fn PluginTools::list(self : PluginTools, ws : String, policy : reg::SafeModePolicy, taken : (String) -> Bool, session~ : String = "") -> Array[PluginTool] {
   let out : Array[PluginTool] = []
   let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
     Ok(rk) => rk
@@ -155,7 +167,7 @@ pub fn PluginTools::list(self : PluginTools, ws : String, policy : reg::SafeMode
   }
   let usable : Map[String, Bool] = Map::new()
   for n in named(rk.registry) {
-    if taken(n.name) || n.api != "" {
+    if taken(n.name) || n.api != "" || (n.m.contributes.chat.is_some() && !self.bound.is_bound(ws, n.entry.id, session)) {
       continue
     }
     if !usable.contains(n.entry.id) {
@@ -208,6 +220,7 @@ pub fn wall_clock() -> Int64 {
 // Tool `name` of workspace `ws` and its module, from one reckoning: the registry read once, the module of the plugin
 // owning the name alone read and checked (`load_entry`). A name no plugin has is `unknown tool`; one whose plugin may
 // not run here says why (needing approval, disabled, quarantined, its module missing or changed).
+// (One of a plugin bound to chats is given no module: its chat's driver runs it, with its own.)
 fn PluginTools::found(self : PluginTools, ws : String, policy : reg::SafeModePolicy, name : String) -> Result[(Named, Bytes), String] {
   let rk = match reckon(self.data, ws, policy, tally=Some(self.tally)) {
     Ok(rk) => rk
@@ -217,6 +230,12 @@ fn PluginTools::found(self : PluginTools, ws : String, policy : reg::SafeModePol
     if n.name == name {
       if n.api != "" {
         return Err("the plugin " + n.entry.id + " cannot run here: " + n.api)
+      }
+      if n.m.contributes.chat.is_some() {
+        return match rk.usable(n.entry.id) {
+          Ok(_) => Ok((n, Bytes::new(0)))
+          Err(why) => Err("the plugin " + n.entry.id + " cannot run here: " + why)
+        }
       }
       return match load_entry(self.data, rk, n.entry.id) {
         Ok((_, b)) => Ok((n, b))
@@ -238,6 +257,9 @@ pub fn PluginTools::call(self : PluginTools, ws : String, policy : reg::SafeMode
     Err(e) => return said("bad_args: " + e, true)
   }
   let id = n.entry.id
+  if n.m.contributes.chat.is_some() {
+    return self.bound.call(ws, id, chat, n.tool.name, proto::json_text(a), env)
+  }
   let run = Run::{ tools: self, ws, id, m: n.m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: (env.clock)() + CALL_DEADLINE_MS, signalled: 0, fx: None, chat }
   match self.kept(ws, id, n.entry.wasm_sha256, run.go(wasm, proto::obj([("tool", proto::js(n.tool.name)), ("args", a)]))) {
     Ran::Trapped(why) => said("the plugin " + id + " failed: " + why, true)
@@ -384,7 +406,7 @@ pub struct ConnectFx {
 fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
   // (only to an op whose wire names them: a speech-to-text session's beginning holds none)
   let named = match proto::op_wire(self.op) {
-    Some(w) => w.request.contains("wsConns")
+    Some(w) => w.request.contains("wsConns") || w.optional.contains("wsConns")
     None => false
   }
   match (self.fx, req) {
@@ -402,7 +424,7 @@ fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
 
 fn is_connect_effect(e : proto::Effect) -> Bool {
   match e {
-    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) | proto::Effect::EmitTranscript(_, _, _, _) => true
+    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) | proto::Effect::EmitTranscript(_, _, _, _) | proto::Effect::ChatWake(_, _) => true
     _ => false
   }
 }

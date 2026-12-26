@@ -79,36 +79,79 @@ pub fn cloud_archive_ddl_objects() -> Array[(String, String)] {
 
 /// The cloud archive's columns and tables, made as the store opens (forward only).
 pub fn add_cloud_archive(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  add_column_if_missing(db, "threads", "cloud_evicted_at", "INTEGER")?
-  add_column_if_missing(db, "sessions", "cloud_evicted_at", "INTEGER")?
   let objects = cloud_archive_ddl_objects()
   let domain_idx = objects.length()
   objects.push(("index", "cloud_delete_domain"))
   let found = db.has_schemas(objects)?
+  let table_exists : Map[String, Bool] = Map::new()
   let mut archive_missing = false
   for i in 0..<domain_idx {
-    if !found[i] { archive_missing = true; break }
+    if objects[i].0 == "table" && found[i] {
+      table_exists.set(objects[i].1, true)
+    }
+    if !found[i] {
+      archive_missing = true
+    }
+  }
+  let all_specs : Array[(String, String, String)] = [
+    ("threads", "cloud_evicted_at", "INTEGER"),
+    ("sessions", "cloud_evicted_at", "INTEGER"),
+    ("cloud_catalog_upkeep", "pending_compaction", "INTEGER NOT NULL DEFAULT 0"),
+    ("cloud_archive_objects", "orig_sha256", "TEXT"),
+    ("cloud_archive_objects", "orig_size", "INTEGER"),
+    ("cloud_archive_objects", "stored_sha256", "TEXT"),
+    ("cloud_archive_objects", "stored_size", "INTEGER"),
+    ("cloud_archive_objects", "codec", "TEXT"),
+    ("cloud_archives", "target_scope", "TEXT NOT NULL DEFAULT ''"),
+    ("cloud_delete_queue", "chat_key", "TEXT NOT NULL DEFAULT ''"),
+    ("cloud_delete_queue", "session_key", "TEXT NOT NULL DEFAULT ''"),
+    ("cloud_delete_queue", "target_scope", "TEXT NOT NULL DEFAULT ''"),
+    ("cloud_delete_queue", "survivor", "TEXT NOT NULL DEFAULT ''"),
+    ("cloud_delete_queue", "session_created_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("cloud_delete_queue", "upload_transfers", "TEXT NOT NULL DEFAULT '[]'"),
+    ("cloud_delete_queue", "removed_threads", "TEXT NOT NULL DEFAULT '[]'"),
+    ("cloud_archives", "origin", "TEXT NOT NULL DEFAULT ''"),
+  ]
+  let check_specs : Array[(String, String, String)] = []
+  let col_queries : Array[(String, String)] = []
+  for spec in all_specs {
+    let pre_existing = spec.0 == "threads" || spec.0 == "sessions" || table_exists.contains(spec.0)
+    if pre_existing {
+      check_specs.push(spec)
+      col_queries.push((spec.0, spec.1))
+    }
+  }
+  let col_found = db.has_columns(col_queries)?
+  let missing_before : Array[(String, String, String)] = []
+  let missing_after : Array[(String, String, String)] = []
+  let mut origin_missing = false
+  for i in 0..<check_specs.length() {
+    if !col_found[i] {
+      let spec = check_specs[i]
+      if spec.0 == "threads" || spec.0 == "sessions" {
+        missing_before.push(spec)
+      } else if spec.0 == "cloud_archives" && spec.1 == "origin" {
+        origin_missing = true
+      } else {
+        missing_after.push(spec)
+      }
+    }
+  }
+  for spec in missing_before {
+    add_column_if_missing(db, spec.0, spec.1, spec.2)?
   }
   if archive_missing {
     db.exec(CLOUD_ARCHIVE_DDL)?
   }
-  let _ = add_column_if_missing(db,"cloud_catalog_upkeep","pending_compaction","INTEGER NOT NULL DEFAULT 0")?
-  add_column_if_missing(db, "cloud_archive_objects", "orig_sha256", "TEXT")?
-  add_column_if_missing(db, "cloud_archive_objects", "orig_size", "INTEGER")?
-  add_column_if_missing(db, "cloud_archive_objects", "stored_sha256", "TEXT")?
-  add_column_if_missing(db, "cloud_archive_objects", "stored_size", "INTEGER")?
-  add_column_if_missing(db, "cloud_archive_objects", "codec", "TEXT")?
-  let _ = add_column_if_missing(db, "cloud_archives", "target_scope", "TEXT NOT NULL DEFAULT ''")?
-  for col in ["chat_key", "session_key", "target_scope", "survivor"] {
-    let _ = add_column_if_missing(db, "cloud_delete_queue", col, "TEXT NOT NULL DEFAULT ''")?
+  for spec in missing_after {
+    let _ = add_column_if_missing(db, spec.0, spec.1, spec.2)?
   }
-  let _ = add_column_if_missing(db, "cloud_delete_queue", "session_created_at", "INTEGER NOT NULL DEFAULT 0")?
-  let _ = add_column_if_missing(db, "cloud_delete_queue", "upload_transfers", "TEXT NOT NULL DEFAULT '[]'")?
-  let _ = add_column_if_missing(db, "cloud_delete_queue", "removed_threads", "TEXT NOT NULL DEFAULT '[]'")?
   if !found[domain_idx] {
     db.exec("CREATE INDEX IF NOT EXISTS cloud_delete_domain ON cloud_delete_queue(ws,target_scope,id)")?
   }
-  add_column_if_missing(db, "cloud_archives", "origin", "TEXT NOT NULL DEFAULT ''")?
+  if origin_missing {
+    add_column_if_missing(db, "cloud_archives", "origin", "TEXT NOT NULL DEFAULT ''")?
+  }
   Ok(())
 }
 

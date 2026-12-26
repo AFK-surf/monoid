@@ -1,8 +1,9 @@
-// A station's notice as a code (`client/i18n/notice-code.ts`) said in the reader's language, 1:1 with
-// `client/core-ts/src/notice-code.ts` (`noticeFromCode`, `noticeClassOf`, `noticeShown`): the notice a chat shows made
-// of the code and the station's text beside it, and what the chat does of it (external, the software it updates), as
-// `client/i18n/notice-codes.json` says of its key (`i18n::notice_code_class`). A code that is not valid whole is not
-// used: the chat reads the station's text with `notice_of`, as it does for every entry from before codes.
+// A station's notice as a code (`client/i18n/notice-code.ts`) said in the reader's language: the notice a chat shows made
+// of the code and the station's text beside it (what happened, how its agent goes on by itself, what else there is to
+// know or do), and what the chat does of it (external, the software it updates), as `client/i18n/notice-codes.json` says
+// of its key (`i18n::notice_code_class`). A code that is not valid whole is not used: the chat reads the station's text
+// with `notice_of`, as it does for an entry from before codes, but one whose words then said what would come of it, which
+// is read as the code it would have now (`notice_code_before`).
 
 import "base_codec"
 import "i18n"
@@ -23,6 +24,13 @@ let NC_EXTERNAL_REASONS : Array[String] = [
 
 let g_nc_gap : regex::Regex = nv_re(NV_S + "*$")
 
+/// The longest a reason in what failed's own words is said beside what happened, in letters (a wide one counts two): two
+/// lines of a phone's. A longer one is read with what failed.
+let NC_RAW_NOTE_MOST : Int = 96
+
+/// What the station puts before each line of an agent's words it quotes (`turn_gave_up.pion`).
+let g_nc_quoted : regex::Regex = nv_re("(?m)^> ?")
+
 fn nc_key(j : base_codec::Json) -> Option[String] {
   match j {
     base_codec::Json::Obj(_) =>
@@ -42,48 +50,28 @@ fn nc_why(code : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 fn nc_none() -> i18n::NoticeCodeClass {
-  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, pill: "", short: "", mark: "", opened_chat: false }
+  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false }
 }
 
-/// What `notice-codes.json` says of a code as a notice; of a `station.notice.cannotStartWhy`, its `why`'s software and
-/// pill where that has either (`entryOf`; only a start failure: another with the same reason keeps its own): the entry,
-/// the code it is of, and whether that is the code itself.
-fn nc_entry_of(code : base_codec::Json) -> (i18n::NoticeCodeClass, base_codec::Json, Bool) {
+/// What `notice-codes.json` says of a code as a notice, and the code its words are of: of a
+/// `station.notice.cannotStartWhy` whose `why` has words of its own (a runtime missing a part), that reason's (only a start
+/// failure: another with the same reason keeps its own).
+fn nc_entry_of(code : base_codec::Json) -> (i18n::NoticeCodeClass, base_codec::Json) {
   let entry = match nc_key(code) {
-    Some(k) =>
-    match i18n::notice_code_class(k) {
-      Some(e) => e
-      None => nc_none()
-    }
+    Some(k) => i18n::notice_code_class(k).unwrap_or(nc_none())
     None => nc_none()
   }
-  if nc_key(code) == Some("station.notice.cannotStartWhy") && entry.software == "" && entry.pill == "" {
-    match nc_why(code) {
-      Some(why) =>
-      match nc_key(why) {
-        Some(wk) =>
-        match i18n::notice_code_class(wk) {
-          Some(inner) => if inner.software != "" || inner.pill != "" {
-            let merged = i18n::NoticeCodeClass::{
-              external: entry.external,
-              profile_action: entry.profile_action,
-              software: inner.software,
-              prefer_repair: inner.prefer_repair,
-              pill: inner.pill,
-              short: entry.short,
-              mark: entry.mark,
-              opened_chat: entry.opened_chat,
-            }
-            return (merged, why, false)
-          }
-          None => ()
-        }
-        None => ()
-      }
-      None => ()
-    }
+  if nc_key(code) != Some("station.notice.cannotStartWhy") {
+    return (entry, code)
   }
-  (entry, code, true)
+  let why = match nc_why(code) {
+    Some(w) => w
+    None => return (entry, code)
+  }
+  match i18n::notice_code_class(nc_key(why).unwrap_or("")) {
+    Some(inner) if inner.words != "" => (i18n::NoticeCodeClass::{ ..inner, external: entry.external }, why)
+    _ => (entry, code)
+  }
 }
 
 /// Whether a coded notice's `why` makes it another's by `rule` (`notice-code.ts` `RULES`).
@@ -111,7 +99,7 @@ pub fn notice_code_says(code : base_codec::Json, profiled : Bool) -> Option[Noti
   if !i18n::code_valid(code) {
     return None
   }
-  let (entry, _, _) = nc_entry_of(code)
+  let (entry, _) = nc_entry_of(code)
   let external = entry.external == "true" ||
   (entry.external != "" && nc_rule(entry.external, nc_why(code))) ||
   (profiled && entry.profile_action != "")
@@ -120,60 +108,50 @@ pub fn notice_code_says(code : base_codec::Json, profiled : Bool) -> Option[Noti
     _ => false
   }
   let software = if failed && !profiled && entry.software != "" {
-    Some(SoftwareTarget::{ runtime: entry.software, prefer_repair: entry.prefer_repair, words: "" })
+    Some(SoftwareTarget::{ runtime: entry.software, prefer_repair: entry.prefer_repair, words: "", note: "" })
   } else {
     None
   }
   Some(NoticeCodeSays::{ external: external, software: software })
 }
 
-/// The pill's own words of a notice whose key has them (`pillSaid`): its values as the notice's, a balance in credits
-/// said as its number where the pill says credits already (en), an update failure's words without its `why` where
-/// nothing says it.
-fn nc_pill_said(pill : String, code : base_codec::Json, lang : String, origin : String) -> String {
-  let args = i18n::code_args_said(code, lang, origin, pills=true)
-  if i18n::normalize_lang(lang) == "en" {
-    match base_codec::json_get(code, "args") {
-      Some(a) =>
-      match base_codec::json_get(a, "credits") {
-        Some(credits) => if nc_key(credits) == Some("station.notice.creditsBalance") {
-          let balance = match base_codec::json_get(credits, "args") {
-            Some(ca) =>
-            match base_codec::json_get(ca, "balance") {
-              Some(base_codec::Json::Str(s)) => Some(s)
-              Some(base_codec::Json::Num(d, r)) => Some(i18n::code_value_said(base_codec::Json::Num(d, r), lang, origin))
-              _ => None
-            }
-            None => None
+/// What else a notice has to say (`NoticeCodeClass.note`): its own reason where the table says `why`, a station's in the
+/// station's words (a client's own words of one say that the agent could not start), else the words of its key; "" where
+/// there is nothing.
+fn nc_note(entry : i18n::NoticeCodeClass, code : base_codec::Json, lang : String, origin : String) -> String {
+  if entry.note == "" {
+    return ""
+  }
+  if entry.note != "why" {
+    return i18n::tr_branded(lang, entry.note, origin, i18n::code_args_said(code, lang, origin, own=true))
+  }
+  for a in i18n::code_args_said(code, lang, origin) {
+    if a.0 == "why" {
+      let said = g_nv_end_stop.replace(nv_trim(a.1), "")
+      // (a sentence of the station's with no stop at its end, as every note is; what failed said is left as it is)
+      let whole = nc_why(code) is Some(base_codec::Json::Obj(_)) && said.ends_with(".") && !said.ends_with("..")
+      return if whole { said.slice(0, said.length() - 1) } else { said }
+    }
+  }
+  ""
+}
+
+/// Whether `cause`, the end of what `code` says, is a reason it holds as what failed said it, not the station's words.
+fn nc_raw(code : base_codec::Json, cause : String) -> Bool {
+  match base_codec::json_get(code, "args") {
+    Some(base_codec::Json::Obj(given)) => {
+      for g in given {
+        match g.1 {
+          base_codec::Json::Str(said) => if said.contains(cause) {
+            return true
           }
-          match balance {
-            Some(b) => {
-              for i in 0..<args.length() {
-                if args[i].0 == "credits" {
-                  args[i] = ("credits", b)
-                }
-              }
-            }
-            None => ()
-          }
+          _ => ()
         }
-        None => ()
-      }
-      None => ()
-    }
-  }
-  if pill == "core-views.notice.codexUpdateFailed" {
-    let mut why = ""
-    for a in args {
-      if a.0 == "why" {
-        why = a.1
       }
     }
-    if nv_trim(why) == "" {
-      return i18n::tr_branded(lang, "core-views.notice.codexUpdateFailedBare", origin)
-    }
+    _ => ()
   }
-  i18n::tr_branded(lang, pill, origin, args)
+  false
 }
 
 /// The byte offset in `text` of UTF-16 offset `at`; none where it is past the end or between the halves of a
@@ -198,9 +176,10 @@ fn nc_byte_at(text : String, at : Int) -> Option[Int] {
 }
 
 /// still.fail's notice as a chat shows it (`notice_of`), from the station's code of it, in the reader's language
-/// (`lang`, said as the product whose cloud is at `origin` says it); none where `code` is not a valid code
-/// (`noticeFromCode`). `text` is what the station wrote with it: the words it quotes after its own (from `restAt`) and
-/// what failed said under it (`detail`) come from there as they are.
+/// (`lang`, said as the product whose cloud is at `origin` says it); none where `code` is not a valid code. `words` say
+/// what happened, true for as long as the chat is read; `then` and `note` what holds only while its agent stands there
+/// (`settle_notices` keeps or drops them). `text` is what the station wrote with it: the words it quotes after its own
+/// (from `restAt`; those under them apart, `said`) and what failed said under it (`detail`) come from there as they are.
 pub fn notice_from_code(
   code : base_codec::Json,
   text : String,
@@ -227,95 +206,96 @@ pub fn notice_from_code(
         Some(m) => m.as_str()
         None => ""
       }
-      (at, Some(inner))
+      (at, nv_trim(inner))
     }
-    None => (all.length(), None)
+    None => (all.length(), "")
   }
   let end = start + block_at
   // The words the station quotes as they are after its own, with what came between (a blank line).
+  let mut gap = ""
   let mut rest = ""
   match base_codec::json_get(code, "restAt") {
     Some(base_codec::Json::Num(d, _)) => if d > 0.0 && d == d.to_int64().to_double() && d <= utf16_len(text).to_double() {
       match nc_byte_at(text, d.to_int64().to_int()) {
         Some(at) => if at >= start && at <= end {
           let before = text.slice(start, at)
-          let gap = match g_nc_gap.find(before) {
+          gap = match g_nc_gap.find(before) {
             Some(m) => before.slice(m.start, before.length())
             None => ""
           }
-          rest = gap + text.slice(at, end)
+          rest = text.slice(at, end)
         }
         None => ()
       }
     }
     _ => ()
   }
-  let (entry, of, own) = nc_entry_of(code)
-  let plain = g_nv_end_stop.replace(entry.mark + i18n::code_said(code, lang, origin) + rest, "")
+  let (entry, of) = nc_entry_of(code)
+  // (under its own, after a blank line: somebody's words, an agent's with the station's marks; on their line, the end
+  // of them)
+  let under = entry.quotes || gap.contains("\n")
+  let said = if entry.quotes { nv_trim(g_nc_quoted.replace_all(rest, "")) } else if under { nv_trim(rest) } else { "" }
+  let plain = if entry.words != "" { i18n::code_said(of, lang, origin, own=true) } else { i18n::code_said(code, lang, origin) }
+  let mut words = g_nv_end_stop.replace(entry.mark + plain + (if under { "" } else { gap + rest }), "")
   let failed = match base_codec::json_get(code, "failed") {
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  let out : Array[(String, base_codec::Json)] = [("failed", base_codec::json_bool(failed)), ("words", base_codec::json_str(plain))]
-  let own_short = match nc_key(code) {
-    Some(k) =>
-    match i18n::notice_code_class(k) {
-      Some(c) => c.short != ""
-      None => false
-    }
-    None => false
-  }
-  if !failed && own_short && entry.pill != "" {
-    out[1] = ("words", base_codec::json_str(nc_pill_said(entry.pill, code, lang, origin)))
-    out.push(("short", base_codec::json_str(nc_pill_said(entry.short, code, lang, origin))))
-    out.push(("lines", base_codec::json_arr([base_codec::json_str(plain)])))
-  } else if profiled && entry.profile_action != "" {
-    let auth = entry.profile_action == "auth"
-    let name = match profile_name {
-      Some(n) => if n != "" { Some(n) } else { None }
-      None => None
-    }
-    let words = if auth {
-      match name {
-        Some(n) => i18n::tr_branded(lang, "core-views.notice.authNamed", origin, [("name", n)])
-        None => i18n::tr_branded(lang, "core-views.notice.authFailed", origin)
+  let why = nc_note(entry, of, lang, origin)
+  let mut note = if entry.note == "why" && nc_why(of) is Some(base_codec::Json::Str(_)) && mh_units(why) > NC_RAW_NOTE_MOST { "" } else { why }
+  let mut action = ""
+  let mut link_at = -1
+  if profiled {
+    match entry.profile_action {
+      "auth" => {
+        match profile_name {
+          Some(n) if n != "" => words = i18n::tr_branded(lang, "core-views.notice.authNamed", origin, [("name", n)])
+          _ => ()
+        }
+        action = i18n::tr_branded(lang, "core-views.notice.signInAgain", origin)
       }
-    } else {
-      i18n::tr_branded(lang, "core-views.notice.regionRefused", origin)
+      "refused" => action = i18n::tr_branded(lang, "core-views.notice.setProxy", origin)
+      _ => {
+        let zh = words.index_of("：") // non-ui: where a profile notice's cause begins, as notice_of finds it
+        let en = words.index_of(": ")
+        if zh >= 0 {
+          link_at = utf16_len(words.slice(0, zh)) + 1
+        } else if en >= 0 {
+          link_at = utf16_len(words.slice(0, en)) + 2
+        }
+      }
     }
-    out[1] = ("words", base_codec::json_str(words))
-    let action = if auth {
-      i18n::tr_branded(lang, "core-views.notice.signInAgain", origin)
-    } else {
-      i18n::tr_branded(lang, "core-views.notice.setProxy", origin)
+  }
+  let mut cause = ""
+  if failed && !profiled {
+    let (what, of_it) = nv_failure_apart(words)
+    words = what
+    cause = of_it
+    // (what the station says to do of it is read there whole, however long)
+    if note == "" && (mh_units(cause) <= NC_RAW_NOTE_MOST || !nc_raw(code, cause)) {
+      note = cause
     }
+  }
+  let out : Array[(String, base_codec::Json)] = [("failed", base_codec::json_bool(failed)), ("words", base_codec::json_str(words))]
+  if note != "" {
+    out.push(("note", base_codec::json_str(note)))
+  }
+  if entry.then != "" {
+    out.push(("then", base_codec::json_str(i18n::tr_branded(lang, entry.then, origin, i18n::code_args_said(of, lang, origin, own=true)))))
+  }
+  if said != "" {
+    out.push(("said", base_codec::json_str(said)))
+  }
+  if action != "" {
     out.push(("profileAction", base_codec::json_str(action)))
-  } else if profiled {
-    let zh = plain.index_of("：") // non-ui: where a profile notice's cause begins, as notice_of finds it
-    if zh >= 0 {
-      out.push(("linkAt", base_codec::json_int(utf16_len(plain.slice(0, zh)) + 1)))
-    } else {
-      let en = plain.index_of(": ")
-      if en >= 0 {
-        out.push(("linkAt", base_codec::json_int(utf16_len(plain.slice(0, en)) + 2)))
-      }
-    }
-  } else if failed && entry.software != "" && entry.pill != "" {
-    let words = if own {
-      nc_pill_said(entry.pill, code, lang, origin)
-    } else {
-      i18n::code_said(of, lang, origin, pills=true)
-    }
-    out[1] = ("words", base_codec::json_str(words))
   }
-  match detail {
-    Some(d) => {
-      let t = nv_trim(d)
-      if t != "" {
-        out.push(("detail", base_codec::json_str(t)))
-      }
-    }
-    None => ()
+  if link_at >= 0 {
+    out.push(("linkAt", base_codec::json_int(link_at)))
+  }
+  // (a reason that is all there is stays to be read once the notice is only history, its note gone)
+  let detail = if detail == "" && entry.note == "why" { why } else { nv_both(cause, detail) }
+  if detail != "" {
+    out.push(("detail", base_codec::json_str(detail)))
   }
   if !failed && entry.opened_chat {
     out.push(("openedChat", base_codec::json_bool(true)))
@@ -323,8 +303,83 @@ pub fn notice_from_code(
   Some(base_codec::json_obj(out))
 }
 
-/// still.fail's notice as a chat shows it: from the station's code of it where that is valid, else from its text
-/// (`noticeShown`).
+/// The notices whose words, as a station from before codes wrote them, go on to say what would come of it or what to do,
+/// and whether each is a failure.
+/// (their words are the station's still, `client/i18n/AGENTS.md`; one newer than codes always comes with its own)
+let NC_BEFORE_CODES : Array[(String, Bool)] = [
+  ("station.notice.rateLimit", true),
+  ("station.notice.modelLimit", true),
+  ("station.notice.overloaded", true),
+  ("station.notice.network", true),
+  ("station.notice.context", true),
+  ("station.notice.blocked", true),
+  ("station.notice.failed", true),
+  ("station.notice.model", true),
+  ("station.notice.exited", true),
+  ("station.notice.openTimedOut", true),
+  ("station.notice.cutOffRestart", true),
+  ("station.notice.noResult", true),
+  ("station.notice.noResultSaid", true),
+  ("station.notice.toolsOutOfReach", true),
+  ("station.notice.reassignNone", true),
+  ("station.notice.reassignPinned", true),
+  ("station.notice.codexUpdating", false),
+  ("station.notice.afresh", false),
+  ("station.notice.afreshCold", false),
+  ("station.notice.afreshRefused", false),
+  ("station.notice.cleared", false),
+]
+
+/// What `said` has where `words` name something (`{name}`); none where it is not those words.
+fn nc_filled(words : String, said : String) -> Option[Array[(String, base_codec::Json)]] {
+  let given : Array[(String, base_codec::Json)] = []
+  let mut of = words
+  let mut rest = said
+  while true {
+    let at = of.index_of("{")
+    if at < 0 { return if rest == of { Some(given) } else { None } }
+    if !rest.starts_with(of.slice(0, at)) { return None }
+    rest = rest.slice(at, rest.length())
+    let end = of.index_of("}")
+    let name = of.slice(at + 1, end)
+    of = of.slice(end + 1, of.length())
+    // (up to the words after it)
+    let next = of.index_of("{")
+    let upto = rest.index_of(if next < 0 { of } else { of.slice(0, next) })
+    if upto <= 0 { return None }
+    given.push((name, base_codec::json_str(rest.slice(0, upto))))
+    rest = rest.slice(upto, rest.length())
+  }
+  None
+}
+
+/// The code a station from before codes would send with `text`, one of `NC_BEFORE_CODES` in any language; none where it
+/// says something else.
+fn notice_code_before(text : String) -> Option[base_codec::Json] {
+  let (failed, words, _) = nv_parts(text)
+  let (own, under, _) = nv_under(words)
+  for before in NC_BEFORE_CODES {
+    let (key, fails) = before
+    // (one alone has somebody's words under its own)
+    if fails != failed || (under != "") != (key == "station.notice.noResultSaid") { continue }
+    for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+      match nc_filled(i18n::tr(lang, key), own) {
+        Some(args) => {
+          let code = [("key", base_codec::json_str(key))]
+          if failed { code.push(("failed", base_codec::json_bool(true))) }
+          if args.length() > 0 { code.push(("args", base_codec::json_obj(args))) }
+          if under != "" { code.push(("restAt", base_codec::json_int(utf16_len(text.slice(0, text.index_of("\n\n") + 2))))) }
+          return Some(base_codec::json_obj(code))
+        }
+        None => ()
+      }
+    }
+  }
+  None
+}
+
+/// still.fail's notice as a chat shows it: from the station's code of it where that is valid, or the one its words from
+/// before codes are of, else from its text.
 pub fn notice_shown(
   text : String,
   code : Option[base_codec::Json],
@@ -333,7 +388,7 @@ pub fn notice_shown(
   lang : String,
   origin : String,
 ) -> base_codec::Json {
-  match code {
+  match (match code { Some(c) => Some(c); None => notice_code_before(text) }) {
     Some(c) =>
     match notice_from_code(c, text, profiled, profile_name, lang, origin) {
       Some(n) => return n

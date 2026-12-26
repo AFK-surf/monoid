@@ -104,43 +104,6 @@ fn sp_runtimes(j : base_codec::Json) -> core_bus::Rows[core_bus::TypedRuntimeMod
   core_bus::Rows::of(out)
 }
 
-fn sp_profile_groups(j : base_codec::Json) -> Option[core_bus::Rows[core_bus::TypedStationProfileGroup]] {
-  match j {
-    base_codec::Json::Arr(rows) => {
-      let out : Array[core_bus::TypedStationProfileGroup] = Array::with_capacity(rows.length())
-      for row in rows {
-        let profiles : Array[String] = []
-        for p in cj_arr(row, "profiles") {
-          if p is base_codec::Json::Str(s) { profiles.push(s) }
-        }
-        out.push(core_bus::TypedStationProfileGroup::{
-          group: cj_string(row, "group").unwrap_or(""),
-          title: cj_string(row, "title").unwrap_or(""),
-          profiles: core_bus::Rows::of(profiles),
-          attention: match pt_u64(cj_get(row, "attention")) { Some(n) => n.floor().to_int64(); None => 0L },
-        })
-      }
-      Some(core_bus::Rows::of(out))
-    }
-    _ => None
-  }
-}
-
-fn sp_profile_states(j : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedProfileStateEntry]] {
-  match j {
-    base_codec::Json::Obj(fields) => {
-      let out : Array[core_bus::TypedProfileStateEntry] = Array::with_capacity(fields.length())
-      for f in fields {
-        if f.1 is base_codec::Json::Obj(_) {
-          out.push(core_bus::TypedProfileStateEntry::{ id: f.0, state: core_bus::profile_state_of(Some(f.1)) })
-        }
-      }
-      Some(core_bus::Fields::of(out))
-    }
-    _ => None
-  }
-}
-
 /// `#stationsOf`'s `page` item for one station; its overview decorated for `overview_clock` where given (the clock it
 /// was first decorated for in this minute, `views.ts` `#stationShownOf`'s `full` through `present.ts` `made`), or
 /// `decorated` where the caller holds what that makes (`overview_shown` of the same overview and clock), and
@@ -153,7 +116,7 @@ pub fn station_page_view(
   overview_clock : Option[PresentClock] = None,
   decorated : Option[base_codec::Json] = None,
   station_overview : Option[Option[core_bus::TypedStationOverview]] = None,
-  profile_summary : Option[(base_codec::Json, base_codec::Json)] = None,
+  profile_summary : Option[(core_bus::Rows[core_bus::TypedStationProfileGroup], core_bus::Fields[core_bus::TypedProfileStateEntry])] = None,
 ) -> core_bus::TypedStationView {
   let s = input.station
   let lang = c.lang
@@ -231,13 +194,26 @@ pub fn station_page_view(
     Some(o) => serving_in(o, input.ws, s.joined)
     None => base_codec::Json::Null
   }
-  let (groups, states) = match profile_summary {
-    Some(made) if read.is_some() && decorated.is_some() => made
-    _ => station_profile_summary(shown, s, input.stations, lang)
+  let oc = overview_clock.unwrap_or(c)
+  let fallback_profiles = match (overview, profile_summary, station_overview) {
+    (Some(o), None, _) | (Some(o), _, None) => Some(present_profiles_typed(o, oc))
+    (Some(o), _, _) if decorated is None => Some(present_profiles_typed(o, oc))
+    (Some(o), _, _) if read is None => Some(present_profiles_typed(o, oc))
+    _ => None
   }
-  let ov_typed = match station_overview {
-    Some(o) if read.is_some() && decorated.is_some() => o
-    _ => core_bus::station_overview_of(shown)
+  let (groups, states) = match (overview, profile_summary) {
+    (Some(_), Some(made)) if read.is_some() && decorated.is_some() => made
+    (Some(_), _) => station_profile_summary(fallback_profiles.unwrap_or(core_bus::Rows::of([])), s, input.stations, lang)
+    (None, _) => (core_bus::Rows::of([]), core_bus::Fields::of([]))
+  }
+  let ov_typed = match (overview, station_overview) {
+    (Some(_), Some(o)) if read.is_some() && decorated.is_some() => o
+    (Some(o), _) => {
+      let ps = station_profiles_of_profiles(fallback_profiles.unwrap_or(core_bus::Rows::of([])))
+      let mls = logins_offered_typed(cj_arr(o, "machineLogins"), cj_arr(o, "profiles"), oc)
+      core_bus::station_overview_of(shown, profiles=ps, machine_logins=mls)
+    }
+    (None, _) => None
   }
   core_bus::TypedStationView::{
     station: s.address,
@@ -260,8 +236,8 @@ pub fn station_page_view(
     link: Some(sp_link(input)),
     runtimes: sp_runtimes(station_runtimes(serving)),
     overview: ov_typed,
-    profile_groups: sp_profile_groups(groups),
-    profile_states: sp_profile_states(states),
+    profile_groups: Some(groups),
+    profile_states: Some(states),
     beta_offered: match overview { Some(o) => beta_offered(o, input.in_beta); None => false },
     host: core_bus::station_host_of(input.host),
     way: core_bus::station_way_of(input.way),

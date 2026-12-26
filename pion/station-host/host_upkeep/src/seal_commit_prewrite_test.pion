@@ -329,7 +329,7 @@ test "wave7a: partial contention adopts unchanged prewritten leaves and falls ba
 
 test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-closed with 0 pace sleeps" (w : World) {
   station_sys::set_world(w)
-  // Subcase A: concurrent sweep marks swept=true -> reject all prewritten leaves, 0 locked sleeps, 0 orphans.
+  // Subcase A1: concurrent sweep epoch bump (stale=0) -> reject all prewritten leaves fail-closed, 0 locked sleeps, 0 orphans.
   let rig_a = CaRig::new()
   let t_a = rig_a.cloud().targets(true)[0]
   let (anchors_a, _, _) = w7a_seed_multi_leaf(rig_a, t_a)
@@ -339,26 +339,18 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   let lip_a : Array[String] = []
   let uip_a : Array[String] = []
   let mut swept_once = false
-  let mut in_side_a = false
   let send_a = rig_a.bucket.send("kept")
   let cloud_a = w7a_custom_cloud(rig_a, fn(method, url, headers, body) {
     let named = sbu_key_from_url("kept", url)
     let resp = send_a(method, url, headers, body)
     if method == "PUT" && named.contains("/idx/") {
       if catalog_write_locks_held() > 0 {
-        if !in_side_a { lip_a.push(named) }
+        lip_a.push(named)
       } else {
         uip_a.push(named)
         if uip_a.length() == 2 && !swept_once {
           swept_once = true
-          in_side_a = true
-          let r = with_catalog_write_lock(t_a, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
-            let side = rig_a.cloud().catalog(rig_a.db, t_a, "ws", CA_ORIGIN)?
-            let _ = side.sweep(rig_a.now_ref[0])?
-            side.commit([], rig_a.now_ref[0])
-          }, try_only=true, op="sweep_race")
-          in_side_a = false
-          debug_assert(r.is_ok(), "concurrent sweep succeeded")
+          catalog_note_sweep(t_a, "ws", CA_ORIGIN)
         }
       }
     }
@@ -377,6 +369,73 @@ test "wave7a: sweep, previous-list, and expiry reject prewritten leaves fail-clo
   }
   rig_a.db.close()
   ca_cleanup(rig_a.root)
+
+  // Subcase A2: real side.sweep() rotating >=3 leaves -> Wave 8D bulk-stale SealRetry re-prewrites unlocked, 1 locked C1 PUT, 0 orphans.
+  let rig_a2 = CaRig::new()
+  let t_a2 = rig_a2.cloud().targets(true)[0]
+  let (anchors_a2, _, _) = w7a_seed_multi_leaf(rig_a2, t_a2)
+  let ls_a2 : Array[Int] = [0]
+  let us_a2 : Array[Int] = [0]
+  let tk_a2 : Array[Int] = [0]
+  let lip_a2 : Array[String] = []
+  let uip_a2 : Array[String] = []
+  let mut swept_real = false
+  let mut in_side_a2 = false
+  let mut saw_lock_a2 = false
+  let mut retried_a2 = false
+  let mut r1_uip_a2 = 0
+  let mut r2_uip_a2 = 0
+  let send_a2 = rig_a2.bucket.send("kept")
+  let cloud_a2 = w7a_custom_cloud(rig_a2, fn(method, url, headers, body) {
+    let named = sbu_key_from_url("kept", url)
+    if !in_side_a2 && saw_lock_a2 && !retried_a2 && catalog_write_locks_held() == 0 {
+      retried_a2 = true
+    }
+    if !in_side_a2 && swept_real && !retried_a2 && catalog_write_locks_held() > 0 {
+      saw_lock_a2 = true
+    }
+    let resp = send_a2(method, url, headers, body)
+    if method == "PUT" && named.contains("/idx/") {
+      if catalog_write_locks_held() > 0 {
+        if !in_side_a2 { lip_a2.push(named) }
+      } else {
+        uip_a2.push(named)
+        if retried_a2 { r2_uip_a2 += 1 } else { r1_uip_a2 += 1 }
+        if uip_a2.length() == 2 && !swept_real {
+          swept_real = true
+          in_side_a2 = true
+          let r = with_catalog_write_lock(t_a2, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let side = rig_a2.cloud().catalog(rig_a2.db, t_a2, "ws", CA_ORIGIN)?
+            let _ = side.sweep(rig_a2.now_ref[0])?
+            side.commit([], rig_a2.now_ref[0])
+          }, try_only=true, op="sweep_race")
+          in_side_a2 = false
+          debug_assert(r.is_ok(), "concurrent sweep succeeded")
+        }
+      }
+    }
+    resp
+  }, Some(w7a_floor_pace(ls_a2, us_a2, tk_a2)))
+  let (rs_a2, _) = match cloud_a2.seal_batch_taking(rig_a2.db, t_a2, "ws", anchors_a2) {
+    Ok(v) => v
+    Err(e) => panic("wave7a real sweep retry failed: " + e)
+  }
+  debug_assert(swept_real && retried_a2 && r1_uip_a2 >= 12 && r2_uip_a2 >= 12 && rs_a2.length() == 12,
+    "real sweep subcase must retry and re-prewrite across rounds, got retried=" + retried_a2.to_string() +
+    " r1=" + r1_uip_a2.to_string() + " r2=" + r2_uip_a2.to_string())
+  debug_assert(ls_a2[0] == 0, "real sweep retry must have 0 locked sleeps")
+  debug_assert(lip_a2.length() == 1,
+    "expected bulk-stale sweep retry to commit with 1 locked C1 PUT, got locked=" + lip_a2.length().to_string())
+  let live_a2 = live_ok(rig_a2.cloud().catalog(rig_a2.db, t_a2, "ws", CA_ORIGIN))
+  let live_idx_a2 : Map[String, Bool] = Map::new()
+  for p in live_a2.pages.keys() { live_idx_a2.set(live_a2.path(live_a2.pages[p]), true) }
+  for p in uip_a2 {
+    if !live_idx_a2.contains(p) {
+      debug_assert(!rig_a2.bucket.objects.contains(p), "stale prewritten leaf after real sweep retry must be deleted: " + p)
+    }
+  }
+  rig_a2.db.close()
+  ca_cleanup(rig_a2.root)
 
   // Subcase B: prewritten path listed in cat.previous -> rejected and deleted outside lock.
   let rig_b = CaRig::new()

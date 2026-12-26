@@ -687,6 +687,43 @@ test "Db::opened_file_key defaults to None and identities_cache_gen respects com
   expect(identities_write_gen() == g0 + 2, "commit moved identities_write_gen twice")
 }
 
+test "chat_shares_write_gen tracks chat_shares writes and DDL alone with committing barrier" {
+  let db = Db::mock_for_test(46L)
+  expect(db.read_snap_chat_shares_gen == None, "mock db starts with no read_snap_chat_shares_gen")
+  for sql in [
+    "INSERT INTO chat_shares (session, shared, write, by, at) VALUES ('s1', '[]', 0, 'lin@example.com', 1)",
+    "INSERT OR REPLACE INTO chat_shares (session, shared, write, by, at) VALUES ('s1', '[]', 0, 'lin@example.com', 1)",
+    "UPDATE chat_shares SET shared = '[]' WHERE session = 's1'",
+    "DELETE FROM chat_shares WHERE session = 's1'",
+    "CREATE TABLE IF NOT EXISTS chat_shares (session TEXT PRIMARY KEY, shared TEXT NOT NULL, write INTEGER NOT NULL, by TEXT NOT NULL, at INTEGER NOT NULL)",
+    "DROP TABLE IF EXISTS chat_shares",
+    "WITH x AS (SELECT 1) DELETE FROM chat_shares",
+    "ROLLBACK",
+  ] {
+    let before = chat_shares_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(chat_shares_write_gen() == before + 1, "advances: " + sql)
+  }
+  for sql in [
+    "INSERT INTO usage (id, at, session, runtime, input, cache_read, cache_write, cache_write_long, output) VALUES ('u1', 1, 's', 'claude', 1, 0, 0, 0, 1)",
+    "INSERT INTO entries (id, thread, seq, body) VALUES (1, 1, 1, '{}')",
+    "UPDATE sessions SET archived_at = 1 WHERE key = 'a'",
+    "INSERT INTO identities (viewer, slack_user, at) VALUES ('lin@example.com', 'U1', 1)",
+    "UPDATE search_jobs_sidecar_epoch SET epoch = epoch + 1 WHERE id = 1",
+  ] {
+    let before = chat_shares_write_gen()
+    db.note_table_write(sql, false)
+    db.publish_shared_writes()
+    expect(chat_shares_write_gen() == before, "stays: " + sql)
+  }
+  let bc = chat_shares_write_gen()
+  db.begin_chat_shares_commit()
+  expect(chat_shares_committing() && chat_shares_cache_gen() == None && chat_shares_write_gen() == bc + 1, "held while committing")
+  db.end_chat_shares_commit()
+  expect(!chat_shares_committing() && chat_shares_cache_gen() == Some(bc + 2), "released after commit")
+}
+
 test "account_emails_write_gen tracks account_emails writes and DDL alone with committing barrier" {
   let db = Db::mock_for_test(45L)
   for sql in [

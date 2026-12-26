@@ -63,6 +63,9 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   person's own device; no station runs one.
 - What a plugin keeps for one chat (`ChatKvGet`, `ChatKvPut`, `ChatKvDel`) names no chat: the host takes it from the
   call, answers `no_chat` where none calls, and keeps it apart and sealed. Never give a plugin a chat to name.
+- A plugin bound to a member's own chat (`contributes.chat`) wakes that chat's agent by naming a sentence of its
+  manifest (`ChatWake`, a key): the effect has no field for words, so nothing an outsider wrote can be said to wake
+  one. Never add one. What was written is read through a tool, which says whose words they are.
 - A `monoid` import a host does natively is bounded and paid for in fuel by `host_call_fits` and `host_call_fuel`, or a
   loop of them would run on after its tank. A host without one answers `HOST_CALL_REFUSED`, never a verdict on a signature.
 - A host serving a `monoid` import calls `import_allowed_in` with the class of the op being served: the static audit
@@ -76,7 +79,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   SDK, `plugin_proto`'s guest code (`json.pion` included), an example or the toolchain pin, run
   `scripts/examples.sh --stamp <out>` and commit the manifests. Copy `sched_vn_affinity.wasm` and
   `sched_model_router.wasm` to `pion/sched/packages/sched_plugin/testdata/`. Copy `tool_linear_demo.wasm`, `tool_crypto_demo.wasm`,
-  `chat_store_demo.wasm`,
+  `chat_store_demo.wasm`, `chat_relay_demo.wasm`,
   `kv_counter.wasm`, `hook_audit.wasm`, `connect_echo_demo.wasm`, `provider_cred_demo.wasm`,
   `provider_stt_stream_demo.wasm` and `provider_stt_batch_demo.wasm` to `pion/station-host/host_plugins/testdata/`.
   Run `scripts/check-app-fixture.py <out> --write` for the app and client core. Keep each example test's manifest

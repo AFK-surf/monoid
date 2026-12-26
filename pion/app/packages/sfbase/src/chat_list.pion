@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "halt"
 import "motion"
@@ -325,80 +326,61 @@ pub fn at_work(a : Agent) -> Bool {
 }
 
 ///|
-/// The agents of view `v` whose card an answer on its way from here quotes (`all`'s outgoing rows: the core's outbox
-/// and what was sent from here before the core has it), not at work by the view nor in `all` yet: at work from the
-/// frame the answer is sent, as the core says them once it has it (views.ts answeredAt), so the agent's line comes in
-/// with the answer, the card folding and the answer coming on one way of the list, not a moment after it (the user,
-/// 2026-11-09: 「点选项时「处理中」立刻出来」). The old page's rows (row_keys) and the page made as nodes'
-/// (sfpages' chat_body_rows) alike.
-pub fn answered_at(v : ChatView, all : Array[Entry]) -> Array[Agent] {
-  let mut has_out = false
-  for e in all {
-    if e is Entry::Out(o) && o.state != "failed" {
-      has_out = true
-      break
-    }
-  }
-  guard has_out else { return [] }
-  let agent_by_key : collections::OrderedMap[String, Agent] = collections::ordered_map_new()
-  for a in v.agents {
-    if !collections::ordered_map_contains_mapkey(agent_by_key, a.key) {
-      agent_by_key.set(a.key, a)
-    }
-  }
-  let working_keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for x in all {
-    if x is .Working(w) {
-      working_keys.set(w.key, true)
-    }
-  }
+/// Whether an answer sent to agent `a` from here sets it at work: none at work already, nor one its station holds back
+/// whatever is said to it (its `held`).
+pub fn answer_sets_going(a : Agent) -> Bool {
+  !at_work(a) && !a.held
+}
+
+///|
+/// The agents of `agents` whose card is answered by what is on its way from here before the core has it (`still`): at
+/// work from the frame it is sent, as the core says them once it has it, so the agent's line comes in with the answer,
+/// the card folding and the answer coming on one way of the list, not a moment after it (the user, 2026-11-09:
+/// 「点选项时「处理中」立刻出来」). Of what the core has it alone says whom it sets at work, its outbox's too.
+/// `asks`: the agent whose latest card the message `ts` is, "" none (one asked again since waits for that one's answer);
+/// `last`: the agent whose card, answered, is the chat's last word, "" none: words sent under it answer it as a pick does.
+pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], asks : (String) -> String, last : () -> String) -> Array[Agent] {
   let out : Array[Agent] = []
-  let out_seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let take = fn(by : String) {
-    match collections::ordered_map_get_mapkey(agent_by_key, by) {
-      Some(a) =>
-      if !at_work(a) && !collections::ordered_map_contains_mapkey(working_keys, a.key) && !collections::ordered_map_contains_mapkey(out_seen, a.key) {
-        out_seen.set(a.key, true)
-        out.push(Agent::{ ..a, status: "queued", started: true })
-      }
-      None => ()
+    if by == "" || collections::arr_iter(out).any(fn(a) { a.key == by }) {
+      return
     }
-  }
-  // (the chat's last word a card, answered by what is on its way: words sent under it answer it as a pick does)
-  let last = collections::arr_rev_iter(v.messages).find_first(fn(m) { !m.system })
-  let mut first_card_agent_by_ts : Option[collections::OrderedMap[String, String]] = Option::None
-  let card_agent_for_ts = fn(ts : String) -> Option[String] {
-    let idx = match first_card_agent_by_ts {
-      Some(m) => m
-      Option::None => {
-        let m : collections::OrderedMap[String, String] = collections::ordered_map_new()
-        for msg in v.messages {
-          if msg.card is Some(_) && !collections::ordered_map_contains_mapkey(m, msg.ts) {
-            m.set(msg.ts, msg.by.agent)
-          }
-        }
-        first_card_agent_by_ts = Some(m)
-        m
-      }
-    }
-    collections::ordered_map_get_mapkey(idx, ts)
-  }
-  for e in all {
-    guard e is Entry::Out(o) && o.state != "failed" else { continue }
-    for q in o.quotes {
-      guard q.role == "agent" && q.ts != "" else { continue }
-      match card_agent_for_ts(q.ts) {
-        Some(agent) => take(agent)
-        Option::None => ()
-      }
-    }
-    match last {
-      Some(m) if m.card is Some(_) && m.by.agent != "" && (m.decision is Some(d) && d.resolved && !d.dismissed) =>
-      take(m.by.agent)
+    match collections::arr_iter(agents).find_first(fn(a) { a.key == by }) {
+      Some(a) if answer_sets_going(a) => out.push(Agent::{ ..a, status: "queued", started: true })
       _ => ()
     }
   }
+  for l in still {
+    if l.row.state == "failed" {
+      continue
+    }
+    for q in l.row.quotes {
+      if q.role == "agent" && q.ts != "" {
+        take(asks(q.ts))
+      }
+    }
+    take(last())
+  }
   out
+}
+
+///|
+/// answered_by of view `v`'s messages.
+pub fn answered_at(v : ChatView, still : Array[LocalSent]) -> Array[Agent] {
+  let card = fn(fits : (Message) -> Bool) -> Option[Message] {
+    collections::arr_rev_iter(v.messages).find_first(fn(m) { m.card is Some(_) && fits(m) })
+  }
+  answered_by(v.agents, still, fn(ts) {
+    match card(fn(m) { m.ts == ts }) {
+      Some(m) if (match card(fn(c) { c.by.agent == m.by.agent }) { Some(c) => c.ts == ts, _ => false }) => m.by.agent
+      _ => ""
+    }
+  }, fn() {
+    match collections::arr_rev_iter(v.messages).find_first(fn(m) { !m.system }) {
+      Some(m) if m.card is Some(_) && (m.decision is Some(d) && d.resolved && !d.dismissed) => m.by.agent
+      _ => ""
+    }
+  })
 }
 
 ///|
@@ -516,55 +498,46 @@ fn chat_entries(v : ChatView) -> (Array[Entry], Int) {
 }
 
 ///|
-/// Whether a system notice may fold into a consecutive-notice group: excludes new-chat-creation notices (`openedChat`)
-/// and notices carrying live or required user actions (`install`, `software`, retry/continue/reassign, `profileAction`,
-/// `asked`).
+/// Whether notice `m` still stands: it says how its agent stands now, what goes on from here, or offers what to do about
+/// it. It is drawn as its agent's own row (message_standing_node); any other is a fact, a plain line of the chat's.
+pub fn notice_stands(m : Message) -> Bool {
+  if !m.system {
+    return false
+  }
+  m.notice_standing is Some(_) || m.notice_note != "" || m.notice_said != "" || m.install is Some(_) || m.notice_software is Some(_) || (m.profile != "" && m.notice_profile_action != "") || m.notice_retry_session != "" || m.notice_again_session != "" || m.notice_continue_session != "" || m.notice_compact_session != "" || m.notice_reassign_session != ""
+}
+
+///|
+/// Whether a system notice may fold into a run with the ones beside it: a fact alone, but one that says a chat was
+/// opened (`openedChat`), whose link is what it is for, and what a person asked still.fail (`asked`).
 pub fn notice_group_foldable(m : Message) -> Bool {
-  if !m.system || m.notice_opened_chat || m.asked {
-    return false
-  }
-  if m.install is Some(i) && i.action != "" {
-    return false
-  }
-  if m.notice_software is Some(sw) && sw.action != "" {
-    return false
-  }
-  if m.notice_retry_session != "" || m.notice_again_session != "" || m.notice_continue_session != "" || m.notice_reassign_session != "" {
-    return false
-  }
-  if m.profile != "" && m.notice_profile_action != "" {
-    return false
-  }
-  true
+  m.system && !m.notice_opened_chat && !m.asked && !notice_stands(m)
 }
 
 ///|
 /// Raw-JSON counterpart of `notice_group_foldable` for keyed message lists (`chat_body_keyed`): inspects only the
-/// fields that govern grouping without decoding the full `Message`.
+/// fields that govern it without decoding the full `Message`.
 pub fn notice_group_foldable_raw(j : codec::Json) -> Bool {
   let s = Some(j)
   if !settings::flag(s, "system") || settings::flag(s, "asked") {
     return false
   }
   let n = settings::field(s, "notice")
-  if settings::flag(n, "openedChat") {
+  let object = fn(of : Option[codec::Json], key : String) -> Bool {
+    match settings::field(of, key) {
+      Some(codec::Json::Object(_)) => true
+      _ => false
+    }
+  }
+  if settings::flag(n, "openedChat") || object(n, "standing") || object(n, "software") || object(s, "install") {
     return false
   }
-  match settings::field(s, "install") {
-    Some(codec::Json::Object(_)) if settings::text(settings::field(s, "install"), "action") != "" => return false
-    _ => ()
+  for key in ["note", "said", "retrySession", "againSession", "continueSession", "compactSession", "reassignSession"] {
+    if settings::text(n, key) != "" {
+      return false
+    }
   }
-  match settings::field(n, "software") {
-    Some(codec::Json::Object(_)) if settings::text(settings::field(n, "software"), "action") != "" => return false
-    _ => ()
-  }
-  if settings::text(n, "retrySession") != "" || settings::text(n, "againSession") != "" || settings::text(n, "continueSession") != "" || settings::text(n, "reassignSession") != "" {
-    return false
-  }
-  if settings::text(s, "profile") != "" && settings::text(n, "profileAction") != "" {
-    return false
-  }
-  true
+  settings::text(s, "profile") == "" || settings::text(n, "profileAction") == ""
 }
 
 ///|
@@ -614,36 +587,38 @@ fn chat_entry_message(out : Array[Entry], m : Message, unread : Option[Double]) 
 }
 
 ///|
-/// How far back from a chat's end the notice that says why its agent is stuck is looked for (switch_carried).
-fn switch_carried_within() -> Int { 20 }
-
-///|
-/// Whether notice `m` is the one of the turn `sw` says is stuck (it offers something of that turn's session): it is
-/// drawn as a card, the switch to another station one of its ways on.
-pub fn notice_carries_switch(m : Message, sw : ChatSwitchStation) -> Bool {
-  m.system && m.notice_failed && sw.session != "" && (m.notice_retry_session == sw.session || m.notice_continue_session == sw.session || m.notice_again_session == sw.session || m.notice_reassign_session == sw.session)
+/// The session whose standing notice `m` says (its NoticeStanding's), "" none.
+pub fn notice_stands_of(m : Message) -> String {
+  match m.notice_standing { Some(st) => st.session, Option::None => "" }
 }
 
 ///|
-/// Whether one of a chat's latest messages (`count` of them, the `i`th by `at`) carries the switch `sw`: no card of its
-/// own at the chat's end then.
-pub fn switch_carried(sw : ChatSwitchStation, count : Int, at : (Int) -> Option[Message]) -> Bool {
-  let mut i = count - 1
-  while i >= 0 && i >= count - switch_carried_within() {
-    match at(i) {
-      Some(m) if notice_carries_switch(m, sw) => return true
-      _ => ()
-    }
+/// Whether notice `m` is the one that says how the agent `sw` would move stands: the switch to another station is one of
+/// the ways on it offers.
+pub fn notice_carries_switch(m : Message, sw : ChatSwitchStation) -> Bool {
+  m.system && sw.session != "" && notice_stands_of(m) == sw.session
+}
+
+///|
+/// Whether one of a chat's messages carries the switch `sw` (notice_carries_switch), however far back: no row of its own
+/// at the chat's end then, or one press would be offered twice. Of the `count` messages, `stands` gives the session whose
+/// standing the `i`th says, "" none.
+pub fn switch_carried(sw : ChatSwitchStation, count : Int, stands : (Int) -> String) -> Bool {
+  let mut i = if sw.session == "" { 0 } else { count }
+  while i > 0 {
     i -= 1
+    if stands(i) == sw.session {
+      return true
+    }
   }
   false
 }
 
 ///|
-/// Whether a trailing failed retry notice already represents agent `a`'s indeterminate wait, so the duplicate working row
-/// right beneath it stays hidden until a newer message arrives (the notice pill renders the live elapsed clock).
-pub fn retry_notice_hides_working(m : Message, a : Agent) -> Bool {
-  m.system && m.notice_failed && m.notice_retry_session == a.key && a.wait is Some((_, Option::None, _))
+/// Whether the chat's last message already says how agent `a` stands (a notice's NoticeStanding): the row that would say
+/// it is at work stays away till something newer comes.
+pub fn standing_said(m : Message, a : Agent) -> Bool {
+  m.system && a.key != "" && notice_stands_of(m) == a.key
 }
 
 ///|
@@ -669,7 +644,7 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
     for a in v.agents {
       if at_work(a) {
         match trailing {
-          Some(m) if retry_notice_hides_working(m, a) => continue
+          Some(m) if standing_said(m, a) => continue
           _ => out.push(.Working(a))
         }
       }
@@ -689,7 +664,7 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
   }
   if !v.newer && !v.archived && !v.offline && v.moving is Option::None {
     match v.switch_station {
-      Some(sw) if !switch_carried(sw, v.messages.length(), fn(i) { Some(v.messages[i]) }) => out.push(Entry::SwitchStation(sw))
+      Some(sw) if !switch_carried(sw, v.messages.length(), fn(i) { notice_stands_of(v.messages[i]) }) => out.push(Entry::SwitchStation(sw))
       _ => ()
     }
   }
@@ -732,17 +707,13 @@ pub fn view_of_chat(src : Source, r : ChatRef) -> (Option[ChatView], Array[Entry
   match (read, topic.value, fresh_view(r)) {
     // (the chat a new chat became is never said to be empty: its first message is in it from the frame it was sent,
     // sent_local, while the core has it made and not yet sent to)
-    // (the chat a new chat became is never said to be empty: its first message is in it from the frame it was sent,
-    // sent_local, while the core has it made and not yet sent to)
-    (Some(c), Some(.Object(_)), Some(_)) if collections::arr_iter(c.list).any(fn(e) { e is Entry::Empty }) =>
+    (Some(c), Some(_), Some(_)) if collections::arr_iter(c.list).any(fn(e) { e is Entry::Empty }) =>
     (Some(c.view), collections::arr_filter(c.list, fn(e) { !(e is Entry::Empty) }), topic.error)
-    (Some(c), Some(.Object(_)), _) => {
+    (Some(c), Some(_), _) => {
       // (what was sent from here and the core does not have yet answers the last card waiting: sent_here_view)
       let (view, list) = sent_here_view(r, c.view, c.list)
       (Some(view), list, topic.error)
     }
-    // the chat a new chat became as its first words were sent, till the core's view of it is read: a chat with
-    // nothing in it yet but what was sent from here (its own first view, as the core's will be: views.ts pendingChat)
     // the chat a new chat became as its first words were sent, till the core's view of it is read: a chat with
     // nothing in it yet but what was sent from here (its own first view, as the core's will be: views.ts pendingChat)
     (_, _, Some((v, list))) => (Some(v), list, Option::None)
@@ -803,7 +774,6 @@ pub fn chat_inputs_left(r : ChatRef) -> Unit {
   chat_seeds_put(key, chat_read.kept(chat_params(r)), chat_head_read.kept(chat_params(r)))
   chat_inputs.forget(key)
   chat_heads.forget(key)
-  chat_head_jsons.forget(key)
   // (its messages by key let go with it: read again from its list as it is read again, those that did not change
   // taken as they were read)
   chat_messages_kept.remove(key)
@@ -816,7 +786,6 @@ pub fn chat_reads_forget_from(src : Source, r : ChatRef) -> Unit {
   let key = chat_inputs_key(r)
   // (what reads them first, then them: each let go leaves what it read unread by it)
   chat_heads.forget_unwatched_from(src, key)
-  chat_head_jsons.forget_unwatched_from(src, key)
   chat_read.forget_from(src, chat_params(r))
   chat_head_read.forget_from(src, chat_params(r))
 }
@@ -834,7 +803,6 @@ pub fn chat_inputs_left_from(src : Source, r : ChatRef) -> Unit {
   chat_reads_forget_from(src, r)
   chat_inputs.forget_from(src, key)
   chat_heads.forget_from(src, key)
-  chat_head_jsons.forget_from(src, key)
   // (its messages by key let go with it, chat_read_left having told where it was left: read again from its list as it
   // is read again, those that did not change taken as they were read)
   chat_messages_kept.remove(key)
@@ -859,11 +827,16 @@ fn chat_read_seed(key : String, v : codec::Json, message_json : Array[codec::Jso
     return seeds_peek(chat_read_seeds, key)
   }
   let m = message_json.length()
+  let typed = chat_typed_of(v)
   let mut i = chat_read_seeds.length() - 1
   while i >= 0 {
     let w = chat_read_seeds[i].1
     let n = w.read.length()
-    if physical_equal(w.raw, v) ||
+    let same_head = match typed {
+      Some(snap) => physical_equal(w.raw, snap) || physical_equal(w.raw, core_bus::typed_chat_head_only(snap))
+      Option::None => false
+    }
+    if same_head ||
     (n > 0 && m > 0 &&
       (physical_equal(w.read[0].0, message_json[0]) ||
         physical_equal(w.read[n - 1].0, message_json[m - 1]) ||
@@ -902,7 +875,8 @@ pub fn chat_kept_from(src : Source, r : ChatRef) -> Option[ChatView] {
 /// A chat as chat_read made it: its view, its list's entries, and each message with the JSON it was read from (the
 /// next version's same JSON, a message that did not change, not read again: made_again).
 struct ChatRead {
-  raw : codec::Json
+  raw : core_bus::TypedChatView
+  json_head : Option[collections::OrderedMap[String, codec::Json]]
   message_json : Array[codec::Json]
   view : ChatView
   list : Array[Entry]
@@ -1109,8 +1083,7 @@ fn json_exact(a : codec::Json, b : codec::Json) -> Bool {
 
 ///|
 /// A chat's view and its list's entries, as the core's `chat` topic gives them: its messages read again only as they
-/// changed (one came: that one read), and what else it says read again only where it is not the same JSON as before
-/// (chat_view_of's `was`).
+/// changed (one came: that one read), and what else it says read again only where it changed.
 // kept across runs: what it keeps is let go of by a run anew and by reset (derived.mbt)
 // moved to 00_init_order.pion: chat_read
 
@@ -1825,6 +1798,13 @@ pub fn chat_hides_empty(v : ChatView) -> Bool {
 /// long, and what to look at. None of one away for anything else.
 pub fn chat_away_late(v : ChatView) -> Option[String] {
   if v.link_cause == Some("update_late") { v.offline_note } else { Option::None }
+}
+
+///|
+/// Why chat view `v`'s station is out of reach though it may be up: safe mode does not let this device in (the core's
+/// `link.cause` `lock`), in the core's words, which say what to do about it. None of one away for anything else.
+pub fn chat_away_held(v : ChatView) -> Option[String] {
+  if v.link_cause == Some("lock") { v.offline_note } else { Option::None }
 }
 
 ///|

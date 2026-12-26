@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { checks, runChecks } from "../scripts/windows-checks.ts";
 
@@ -53,7 +53,7 @@ test("a timed out child has ended before the worker returns", unix, async t => {
 test("each native download, compiler and executable must succeed", unix, async t => {
   const { logs, run } = fixture(t);
   const native = checks.filter(([, script]) => script.startsWith("cc=gcc"));
-  assert.equal(native.length, 6);
+  assert.equal(native.length, 8);
   for (const [name, script] of native) {
     for (const fail of ["none", "compile", "run", ...(name === "Agent tree" ? ["pion_ioerr.h", "proc_win.c"] : [])]) {
       logs.length = 0;
@@ -75,6 +75,16 @@ test("ui-windows checks out every directory its checks compile from", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../.github/workflows/pipeline.yml"), "utf8");
   const paths = yaml.match(/&pipeline-ui-windows-paths \|\n((?: {12}\S+\n)+)/)![1]!.trim().split(/\s+/);
   const sources = checks.flatMap(([, script]) => script.match(/\bpion\/[\w./-]+\.(?:c|mjs)\b/g) ?? []);
+  // (and what a C file includes by a path of its own, and those files in turn)
+  for (const file of sources.filter(s => s.endsWith(".c"))) (function follow(from: string) {
+    for (const [, name] of readFileSync(join(import.meta.dirname, "..", from), "utf8").matchAll(/^\s*#include "([^"]+)"/gm)) {
+      const path = join(dirname(from), name!);
+      if (sources.includes(path) || !existsSync(join(import.meta.dirname, "..", path))) continue;
+      sources.push(path);
+      follow(path);
+    }
+  })(file);
+  assert.ok(sources.some(s => s.endsWith(".h")));
   assert.ok(sources.some(s => s.endsWith(".c")) && sources.some(s => s.endsWith(".mjs")));
   assert.deepEqual(sources.filter(s => !paths.some(p => s.startsWith(p + "/"))), []);
 });

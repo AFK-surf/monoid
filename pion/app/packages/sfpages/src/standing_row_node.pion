@@ -1,0 +1,373 @@
+import "hostapi"
+import "sf"
+import "sfbase"
+import "signals"
+import "text"
+import "ui"
+import "utf16"
+import "view"
+
+// A row at a chat's end that says how something stands: a mark in its ring, what happened in a sentence, how it goes on
+// after it, what else there is to know, and what may be done (an agent where its turn left it: message_standing_node; the
+// chat's station not reached: chat_away_node; a move that failed: chat_move_failed_node). No ground of its own, and as
+// heavy as it asks of the person: what goes on by itself is said in plain words with how long that takes, what waits for
+// a person a step heavier, with the one button that has it go on. What else may be done stands beside in words, and what
+// failed, as it was said, folds under 详情.
+
+///|
+/// Whose mark a row wears: an agent's picture (its maker, its runtime), or an icon where it is about the chat itself.
+
+#derive(Eq)
+enum StandingFace {
+  Agent(String, String)
+  Mark(String)
+}
+
+///|
+/// One thing to do from a row, in its words: a call on an agent's session (the words, the call, the session), its
+/// runtime installed or mended, its account seen to, going on at another station, moving there again (whole, or light),
+/// or putting the row away.
+
+#derive(Eq)
+enum StandingAct {
+  Call(String, String, String)
+  Install(sfbase::Install)
+  Software(sfbase::NoticeSoftware)
+  Profile(String)
+  Elsewhere(String)
+  Move(String, Bool)
+  Dismiss(String)
+}
+
+///|
+fn StandingAct::words(self : StandingAct) -> String {
+  match self {
+    .Call(words, _, _) => words
+    .Install(i) => i.action
+    .Software(s) => s.action
+    .Profile(words) => words
+    .Elsewhere(words) => words
+    .Move(words, _) => words
+    .Dismiss(words) => words
+  }
+}
+
+///|
+/// What is counted down after what happened: till it tries again, goes on, or its quota is there again (it goes on by
+/// itself in none of the last).
+
+#derive(Eq)
+enum StandingClock {
+  NoClock
+  Retries(Double)
+  GoesOn(Double)
+  Refills(Double)
+}
+
+///|
+/// The ring round a row's mark: still and quiet while it goes on by itself, turning while something is under way for it,
+/// red while it stands still till a person has it go on; none where the row says only what was (an older turn's words).
+
+#derive(Eq)
+enum StandingRing {
+  NoRing
+  Waits
+  Turns
+  Stopped
+}
+
+///|
+/// What a row says and offers: its mark (`face`, `ring`), what happened (`title`), how it goes on in a word or two after
+/// it (`goes`, `clock`), a sentence of what to do or expect (`note`), the one button (`main`) and what else may be done
+/// (`others`).
+
+#derive(Eq)
+struct Standing {
+  face : StandingFace
+  ring : StandingRing
+  title : String
+  goes : String
+  clock : StandingClock
+  note : String
+  main : Option[StandingAct]
+  others : Array[StandingAct]
+}
+
+///|
+/// How each thing a row offers is done, and how it stands: `press` it (given its words' node where it is one of the
+/// `others`: what it opens goes beside it), whether it is under way (`busy`), and whether it cannot be done now (`off`).
+struct StandingDoes {
+  press : (StandingAct, Option[view::View]) -> Unit
+  busy : (StandingAct) -> Bool
+  off : (StandingAct) -> Bool
+}
+
+///|
+/// What a notice's row holds besides: the notice (`n`), and whether what failed is shown and when it was copied, by the
+/// notice's ts (`opened`, `copied`).
+struct StandingNotice {
+  n : () -> sfbase::Message
+  opened : sf::LiveMap[String, Bool]
+  copied : sf::LiveMap[String, Double]
+}
+
+///|
+/// How long is left till `at`, `left` ms from now, as a clock's words say it: in seconds within the minute (where
+/// `seconds` has words for it), else in whole minutes, hours and minutes, or days and hours.
+fn standing_left_words(left : Double, seconds : Option[(Int) -> String], minutes : (Int) -> String, hours : (Int, Int) -> String, days : (Int, Int) -> String) -> String {
+  let s = (left / 1000.0).ceil().to_int()
+  match seconds {
+    Some(words) if s < 60 => return words(s)
+    _ => ()
+  }
+  let m = (left / 60000.0).ceil().to_int()
+  if m >= 1440 {
+    days(m / 1440, m % 1440 / 60)
+  } else if m >= 60 {
+    hours(m / 60, m % 60)
+  } else {
+    minutes(m)
+  }
+}
+
+///|
+/// What a row's clock says at `now` (StandingClock); once it is there, that it waits its turn to try, the quota's own
+/// said no more.
+fn standing_clock_words(clock : StandingClock, now : Double) -> String {
+  let n = fn(x : Int) { x.to_string() }
+  match clock {
+    .NoClock => ""
+    .Retries(at) => {
+      if at <= now { return sf::t("web-main.chat.standing.retryDue") }
+      let minutes = fn(m : Int) { sf::t("web-main.chat.standing.retryMinutes", args=[("n", n(m))]) }
+      standing_left_words(at - now, Some(fn(s) { sf::t("web-main.chat.standing.retrySeconds", args=[("n", n(s))]) }), minutes, fn(h, m) { minutes(h * 60 + m) }, fn(d, h) { minutes((d * 24 + h) * 60) })
+    }
+    .GoesOn(at) => {
+      if at <= now { return sf::t("web-main.chat.standing.retryDue") }
+      standing_left_words(at - now, Option::None, fn(m) { sf::t("web-main.chat.standing.resumeMinutes", args=[("m", n(m))]) }, fn(h, m) { sf::t("web-main.chat.standing.resumeHours", args=[("h", n(h)), ("m", n(m))]) }, fn(d, h) { sf::t("web-main.chat.standing.resumeDays", args=[("d", n(d)), ("h", n(h))]) })
+    }
+    .Refills(at) => {
+      if at <= now { return "" }
+      standing_left_words(at - now, Option::None, fn(m) { sf::t("web-main.chat.standing.backMinutes", args=[("m", n(m))]) }, fn(h, m) { sf::t("web-main.chat.standing.backHours", args=[("h", n(h)), ("m", n(m))]) }, fn(d, h) { sf::t("web-main.chat.standing.backDays", args=[("d", n(d)), ("h", n(h))]) })
+    }
+  }
+}
+
+///|
+/// Whether a line may break between any two letters of `words` (Chinese, Japanese and Korean).
+fn standing_breaks_within(words : String) -> Bool {
+  let mut at = 0
+  while at < words.length() {
+    let (c, next) = utf16::cursor_step(words, at)
+    if c.to_int() >= 0x2E80 { return true }
+    at = next
+  }
+  false
+}
+
+///|
+/// The look of what happened: a step heavier where it stands still for a person, quieter where it says only what was.
+fn standing_title_look(ring : StandingRing) -> ui::TextStyle {
+  match ring {
+    .Stopped => standing_title_stopped
+    .NoRing => standing_title_was
+    _ => standing_title
+  }
+}
+
+///|
+/// The mark of row `s` in `v`, in its ring (StandingRing) as an agent at work wears its picture (working_said_node), as
+/// tall as the row's first line stands.
+fn standing_face_node(v : view::View, here : MessageNodeHere, s : () -> Standing) -> Unit {
+  let loc = "src/sfpages/standing_row_node.pion@stillfail"
+  v.box(fn(at) {
+    at.height(.Is(Some(ring_side)), loc=loc).shrink(.Is(0.0), loc=loc).lies_along(.Is(.Middle), loc=loc) |> ignore
+    at.box(fn(face) {
+      sf::style_node(face, fn() { if message_inline(here) { activity_face() } else { activity_face_out() } }, loc=loc)
+      face.pick(fn() { s().face is .Agent(_, _) }, fn(of, agent) {
+        if agent {
+          let who = fn() { match s().face { .Agent(maker, runtime) => (maker, runtime), .Mark(_) => ("", "") } }
+          agent_avatar_node(of, fn() { who().0 }, fn() { who().1 }, bare=true) |> ignore
+        } else {
+          let icon = fn() { match s().face { .Mark(name) => name, .Agent(_, _) => "" } }
+          pb_invar_icon_node(of, "", standing_mark, .By(fn() { if s().ring == .Stopped { sf::theme().p.text } else { sf::theme().p.muted } }), name_now=icon) |> ignore
+        }
+      }, loc=loc)
+      face.box(fn(ring) {
+        ring.over(.Is(true), loc=loc) |> ignore
+        sf::style_node(ring, fn() { ring_room_style() }, loc=loc)
+        ring.pick(fn() { s().ring }, fn(k, now) {
+          match now {
+            .NoRing => ()
+            .Waits => k.box(fn(w) { sf::style_node(w, fn() { ring_waiting() }, loc=loc) }, loc=loc) |> ignore
+            .Turns => sf::segments_node(k, ring_side, ring_stroke, fn() { sf::theme().p.accent }, fn() { sf::theme().p.bg }, loc=loc) |> ignore
+            .Stopped =>
+            k.box(fn(w) {
+              sf::style_node(w, fn() { ring_waiting() }, loc=loc)
+              w.edge(.By(fn() { (ring_stroke, sf::theme().p.red) }), loc=loc) |> ignore
+            }, loc=loc)
+            |> ignore
+          }
+        }, loc=loc)
+      }, loc=loc)
+      |> ignore
+    }, loc=loc)
+    |> ignore
+  }, loc=loc)
+  |> ignore
+}
+
+///|
+/// What an agent had written last where notice `m` quotes it, in `v`, as its messages are.
+fn standing_said_node(v : view::View, here : MessageNodeHere, m : () -> sfbase::Message) -> Unit {
+  let loc = "src/sfpages/standing_row_node.pion@stillfail"
+  v.padding(.Is((0.0, 6.0, 0.0, 0.0)), loc=loc) |> ignore
+  sf::markdown_node(v, fn() { m().notice_said }, tree=fn() { m().notice_said_md }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, loc=loc) |> ignore
+}
+
+///|
+/// Row `s` across the chat in `v`, what it offers done as `does` says, with what the notice it is of holds besides
+/// (`notice`); each as it changes.
+fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, s : () -> Standing, does : StandingDoes, notice? : StandingNotice) -> Unit {
+  let loc = "src/sfpages/standing_row_node.pion@stillfail"
+  let n = fn() { match notice { Some(of) => (of.n)(), Option::None => chat_body_none } }
+  // (what failed stands under 详情; a report of it beside, where there is nothing to unfold it from; neither while
+  // something is under way for it)
+  let detailed = fn() { s().ring != .Turns && (notice_detail_said(n()) != "" || n().notice_lines.length() > 0) }
+  let reported = fn() { s().ring != .Turns && n().reportable && !detailed() }
+  let open = fn() { notice is Some(of) && of.opened.get(n().ts).unwrap_or(false) }
+  let tick = agent_card_seconds(v, src, fn() {
+    match s().clock {
+      .Retries(at) => Some((at - standing_retry_clock_from, Some(standing_retry_clock_from)))
+      .GoesOn(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
+      .Refills(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
+      .NoClock => Option::None
+    }
+  })
+  let clock = signals::computed(fn(_) {
+    tick() |> ignore
+    standing_clock_words(s().clock, (src.now)())
+  }, same=fn(a, b) { a == b }, loc=loc)
+  // (after what happened: how it goes on, else when it was, and how many times it came to that)
+  let after = fn() -> String {
+    if clock.get() != "" { return clock.get() }
+    if s().goes != "" { return s().goes }
+    let ago = match n().time {
+      Some(st) => if sfbase::absolute_times.get() { st.full } else { st.ago }
+      Option::None => ""
+    }
+    if ago != "" && n().notice_count > 1 {
+      sf::t("web-main.chat.standing.times", args=[("n", n().notice_count.to_string()), ("ago", ago)])
+    } else {
+      ago
+    }
+  }
+  // (when it was, as the time of any message; how it goes on is said as what else there is to know)
+  let after_ink = fn() -> ui::Color { if clock.get() != "" || s().goes != "" { .Muted } else { .Subtle } }
+  // (kept whole, whatever room is left on its line: words that break only at their spaces run on after what happened, no
+  // space of theirs breaking; those that break anywhere stand as a part of their own, taking the next line together)
+  let runs_on = fn() { after() != "" && !standing_breaks_within(after()) }
+  let quiet = fn(line : view::View, others : Array[StandingAct], detailed : Bool, reported : Bool) {
+    sf::style_node(line, fn() { standing_acts() }, in_row=true, loc=loc)
+    line.wraps(.Is(Some(2.0)), loc=loc).min_height(.Is(Some(20.0)), loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+    for a in others {
+      sf::link_opens_node(line, fn() { a.words() }, fn(at) { (does.press)(a, Some(at)) }, style=fn() { if (does.off)(a) { standing_act_off } else { standing_act } }, on=fn() { !(does.off)(a) }, busy=fn() { (does.busy)(a) }, loc=loc) |> ignore
+    }
+    if reported { notice_report_node(line, src, here, n, style=fn() { standing_act_quiet }) }
+    match notice {
+      Some(of) if detailed =>
+      notice_detail_toggle_node(line, open, fn() {
+        let k = signals::untracked(n).ts
+        of.opened.put(k, !of.opened.get(k).unwrap_or(false))
+      })
+      _ => ()
+    }
+  }
+  // (with nothing under what happened to follow, what may be done follows it on its line, where that has the room)
+  let in_line = fn() { s().main is Option::None && s().note == "" && n().notice_said == "" }
+  let beside = fn() { (s().others, detailed(), reported()) }
+  let has_beside = fn(b : (Array[StandingAct], Bool, Bool)) { b.0.length() > 0 || b.1 || b.2 }
+  v.box(fn(row) {
+    sf::style_node(row, fn() { if message_inline(here) { standing_row_narrow() } else { standing_row() } }, loc=loc)
+    sfbase::toast_keeps_off(row, chat=Some((here.station, here.session)))
+    standing_face_node(row, here, s)
+    row.box(fn(col) {
+      sf::style_node(col, fn() { standing_words() }, loc=loc)
+      col.box(fn(head) {
+        sf::style_node(head, fn() { standing_head() }, loc=loc)
+        head.wraps(.Is(Some(4.0)), loc=loc).lines_up_baseline(.Is(true), loc=loc) |> ignore
+        head.box(fn(said) {
+          sf::style_node(said, fn() { standing_happened() }, in_row=true, loc=loc)
+          said
+          .wraps(.Is(Some(0.0)), loc=loc)
+          .lines_up_baseline(.Is(true), loc=loc)
+          .shrink(.Is(1.0), loc=loc)
+          .min_width(.Is(Some(0.0)), loc=loc)
+          |> ignore
+          said.pick(runs_on, along_row=true, fn(w, on) {
+            w.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+            let look = fn() { standing_title_look(s().ring) }
+            if on {
+              sf::runs_node(w, fn() {
+                let th = ui::tree_theme()
+                [
+                  text::span(s().title),
+                  text::span("  " + after().split(" ").join("\u{A0}"), weight=400, color=th.color(after_ink()), scale=th.text_size(.Meta).0 / th.text_size(.Ui).0, tabular=Some(true)),
+                ]
+              }, look, loc=loc)
+              |> ignore
+            } else {
+              // (as wide as it is on one line, whatever its lines come to once evened out: what follows it stands beside
+              // it where it is one line, else under it, never beside the first of two)
+              w.basis(.By(fn() {
+                let l = ui::style_words(look())
+                Some(sf::node_words_w(s().title, ui::sp_at(w.words_scale(), l.size), weight=l.weight).ceil())
+              }), loc=loc)
+              |> ignore
+              sf::words_node(w, fn() { s().title }, look, loc=loc) |> ignore
+            }
+          }, loc=loc)
+          said.show(fn() { after() != "" && !runs_on() }, along_row=true, fn(k) {
+            // (as wide as they are on one line as well: longer than the row, they break on lines of their own)
+            k.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc).basis(.By(fn() {
+              let l = ui::style_words(standing_after)
+              Some(ui::text_advance(after(), size=ui::sp_at(k.words_scale(), l.size), weight=l.weight, style=hostapi::style_tabular).ceil())
+            }), loc=loc)
+            |> ignore
+            sf::runs_node(k, fn() { [text::span(after(), tabular=Some(true))] }, fn() { standing_after.then(ui::text_style(color=after_ink())) }, loc=loc) |> ignore
+          }, loc=loc)
+        }, loc=loc)
+        |> ignore
+        head.show(fn() { in_line() && has_beside(beside()) }, along_row=true, fn(a) {
+          a.pick(beside, fn(line, now) { quiet(line, now.0, now.1, now.2) }, loc=loc)
+        }, loc=loc)
+      }, loc=loc)
+      |> ignore
+      col.show(fn() { s().note != "" }, fn(k) { sf::words_node(k, fn() { s().note }, fn() { standing_note }, loc=loc) |> ignore }, loc=loc)
+      col.show(fn() { n().notice_said != "" }, fn(k) { standing_said_node(k, here, n) }, loc=loc)
+      col.show(fn() { !in_line() && (s().main is Some(_) || has_beside(beside())) }, fn(foot) {
+        foot.pick(fn() { (s().main, beside()) }, fn(line, now) {
+          let (main, others) = now
+          sf::style_node(line, fn() { if main is Some(_) { standing_foot() } else { standing_foot_quiet() } }, loc=loc)
+          line.wraps(.Is(Some(6.0)), loc=loc) |> ignore
+          match main {
+            Some(a) => sf::button_node(line, fn() { a.words() }, fn() { (does.press)(a, Option::None) }, tone=.Primary, busy=fn() { (does.busy)(a) }, disabled=fn() { (does.off)(a) }, compact=true, wrap=true, loc=loc) |> ignore
+            Option::None => ()
+          }
+          if has_beside(others) {
+            line.box(fn(q) { quiet(q, others.0, others.1, others.2) }, loc=loc) |> ignore
+          }
+        }, loc=loc)
+      }, loc=loc)
+      match notice {
+        Some(of) =>
+        col.show(detailed, fn(d) {
+          sf::fold_part_node(d, open, fn(f) { notice_behind_node(f, src, here, n, of.copied, fact=false) }, loc=loc)
+        }, loc=loc)
+        Option::None => ()
+      }
+    }, loc=loc)
+    |> ignore
+  }, loc=loc)
+  |> ignore
+}

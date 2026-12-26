@@ -151,6 +151,7 @@ let SEARCH_CORPUS_REBUILD_PROJ_ALL : AtomicInt = AtomicInt::new(0)
 let SEARCH_CORPUS_REBUILD_OPENED_ALL : AtomicInt = AtomicInt::new(0)
 let SEARCH_CORPUS_REBUILD_DIRTY_CAP : AtomicInt = AtomicInt::new(0)
 let SEARCH_CORPUS_REBUILD_OVERFLOW : AtomicInt = AtomicInt::new(0)
+let SEARCH_CORPUS_INFLIGHT_BYPASS : AtomicInt = AtomicInt::new(0)
 
 enum RebuildReason {
   Cold
@@ -180,6 +181,7 @@ fn note_rebuild_reason(reason : RebuildReason) -> Unit {
 /// - `ext_changed`: includes switching read connections when no external write token is available.
 /// - `outflow_all`: includes ring eviction (>2,048 threads); when multiple rings moved at once, only `outflow_all` is recorded.
 /// - Incremented on entering `search_corpus_rebuild`, so totals may differ from `SEARCH_CORPUS_FILLS` if a fill aborts or races.
+/// - `inflight_bypass`: times `check_external_stamp` returned `InFlight` and the lookup bypassed to live `Fallback` without erasing or rebuilding the warm corpus.
 pub struct SearchCorpusRebuildCounts {
   pub cold : Int
   pub ext_changed : Int
@@ -188,6 +190,7 @@ pub struct SearchCorpusRebuildCounts {
   pub opened_all : Int
   pub dirty_cap : Int
   pub overflow : Int
+  pub inflight_bypass : Int
 }
 
 /// Zero-allocation snapshot of search corpus rebuild reason counters (no PII).
@@ -200,6 +203,7 @@ pub fn search_chats_rebuild_counts() -> SearchCorpusRebuildCounts {
     opened_all: SEARCH_CORPUS_REBUILD_OPENED_ALL.load(),
     dirty_cap: SEARCH_CORPUS_REBUILD_DIRTY_CAP.load(),
     overflow: SEARCH_CORPUS_REBUILD_OVERFLOW.load(),
+    inflight_bypass: SEARCH_CORPUS_INFLIGHT_BYPASS.load(),
   }
 }
 
@@ -880,9 +884,9 @@ fn search_corpus_standing(
             Some((fk, eg)) =>
             match sp_db.check_external_stamp(fk, eg) {
               sql_db::ExternalStampCheck::Unchanged => checked_ms = now_ms
-              sql_db::ExternalStampCheck::InFlight =>
-              if sp_db.external_write_token() != Some((fk, eg)) {
-                dv_ok = false
+              sql_db::ExternalStampCheck::InFlight => {
+                let _ = SEARCH_CORPUS_INFLIGHT_BYPASS.fetch_add(1)
+                return Ok(SearchCorpusLookup::Fallback)
               }
               sql_db::ExternalStampCheck::Changed => dv_ok = false
             }

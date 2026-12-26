@@ -1,33 +1,206 @@
 import "base_codec"
+import "host_http"
+import "host_mesh"
 import "host_plugins"
 import "plugin_registry" as reg
 import "sql_db"
 
-// What plugins keep for one chat (host_plugins `chat_kv.pion`) goes with it: as it is deleted or handed to another
-// station, said here on the sessions actor, and at the next start where that was missed. An archived chat keeps its own:
-// it may come back.
+// Plugins and the chats on this station, on the sessions actor.
+//
+// A member binds a plugin to a chat of their own (`POST /plugins/chats` `{session, plugin, input}`: `input` is the
+// plugin's own, handed over by its app), unbinds it (`POST /plugins/chats/unbind`), starts one its faults stopped again
+// (`POST /plugins/chats/again`), and is told of them (`GET /plugins/chats`). The rows are kept here, one a chat and
+// plugin; what runs is the chats' thread's (plugin_chats_run.pion), and an ask to bind is answered once the plugin took
+// it there. A binding ends with its chat here: archived, deleted or handed to another station.
+//
+// What plugins keep for one chat (host_plugins `chat_kv.pion`) goes with it: as it is deleted or handed over, and at
+// the next start where that was missed. An archived chat keeps what it called tools with; a binding's own goes with it.
+
+let PLUGIN_CHATS_SCHEMA : String = "CREATE TABLE IF NOT EXISTS plugin_chats ( session TEXT NOT NULL, plugin TEXT NOT NULL, ws TEXT NOT NULL, member TEXT NOT NULL, lang TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (session, plugin))"
+
+let PLUGIN_CHAT_INPUT_MOST : Int = 65536
 
 fn plugin_tools_of(owner : TurnOwner) -> Option[host_plugins::PluginTools] {
   match owner.mcp { Some(m) => m.plugins; None => None }
 }
 
-fn plugin_chat_gone(tools : Option[host_plugins::PluginTools], key : String) -> Unit {
-  match tools { Some(t) => t.chat_gone(key); None => () }
+/// Chat `key` was deleted or handed to another station.
+fn plugin_chat_gone(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  plugin_chat_left(db, owner, key, gone=true)
 }
 
-fn plugin_chat_gone_if_moved(db : sql_db::Db, tools : Option[host_plugins::PluginTools], key : String) -> Unit {
-  if link_session_gone(db, key) == Some("moved") { plugin_chat_gone(tools, key) }
+fn plugin_chat_gone_if_moved(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  if link_session_gone(db, key) == Some("moved") { plugin_chat_gone(db, owner, key) }
 }
 
-/// The stores of chats gone while nothing here saw it. A chat list that cannot be read takes none away.
+/// Chat `key` was archived (or, `gone`, is no longer here): nothing of a plugin runs in it or wakes it.
+fn plugin_chat_left(db : sql_db::Db, owner : TurnOwner, key : String, gone~ : Bool = false) -> Unit {
+  let tools = match plugin_tools_of(owner) { Some(t) => t; None => return }
+  let _ = unwake(owner, key, fn(text) { tools.bound.is_wake(key, text) })
+  tools.bound.set_wake_turn(key, "")
+  tools.chat_left(key, gone=gone)
+  let _ = db.run("DELETE FROM plugin_chats WHERE session=?1", [base_codec::json_str(key)])
+}
+
+/// As the station starts: the stores of chats gone while nothing here saw it go, and the bindings of chats still here
+/// are taken up. A chat list that cannot be read takes none away.
 fn plugin_chats_sweep(db : sql_db::Db, plugins : Option[host_plugins::PluginTools]) -> Unit {
-  let tools = match plugins { Some(t) if t.keeps_chats() => t; _ => return }
-  match db.all("SELECT key FROM sessions WHERE COALESCE(ws,'') NOT LIKE 'handed:%' AND NOT EXISTS(SELECT 1 FROM handed_over h WHERE h.session=sessions.key)", []) {
-    Ok(rows) => {
-      let here : Map[String, Bool] = Map::new()
-      for row in rows { here.set(reg::sha256_text(text_column(row, "key")), true) }
-      tools.sweep_chats(fn(chat) { here.contains(chat) })
+  let tools = match plugins { Some(t) => t; None => return }
+  if tools.keeps_chats() {
+    match db.all("SELECT key FROM sessions WHERE COALESCE(ws,'') NOT LIKE 'handed:%' AND NOT EXISTS(SELECT 1 FROM handed_over h WHERE h.session=sessions.key)", []) {
+      Ok(rows) => {
+        let here : Map[String, Bool] = Map::new()
+        for row in rows { here.set(reg::sha256_text(text_column(row, "key")), true) }
+        tools.sweep_chats(fn(chat) { here.contains(chat) })
+      }
+      Err(_) => ()
     }
-    Err(_) => ()
   }
+  match db.exec(PLUGIN_CHATS_SCHEMA) { Ok(_) => (); Err(_) => return }
+  let held : Array[host_plugins::ChatBinding] = []
+  for row in db.all("SELECT session,plugin,ws,member,lang FROM plugin_chats ORDER BY at,session,plugin", []).unwrap_or([]) {
+    let b = host_plugins::ChatBinding::{ session: text_column(row, "session"), plugin: text_column(row, "plugin"), ws: text_column(row, "ws"), member: text_column(row, "member"), lang: text_column(row, "lang") }
+    if link_session_gone(db, b.session).is_none() {
+      held.push(b)
+    } else {
+      tools.chat_store_gone(b.ws, b.plugin, b.session)
+      let _ = db.run("DELETE FROM plugin_chats WHERE session=?1 AND plugin=?2", [base_codec::json_str(b.session), base_codec::json_str(b.plugin)])
+    }
+  }
+  tools.bound.load(held)
+}
+
+fn plugin_chat_no(status : Int, code : String, words : String) -> host_http::Reply {
+  reply(status, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(words)), ("code", base_codec::json_str(code))])))
+}
+
+/// Whether chat `key` is member `v`'s own: one they opened here, live, in a still.fail chat of their workspace, no
+/// external user in it.
+fn plugin_chat_own(db : sql_db::Db, v : host_mesh::Viewer, key : String) -> Bool {
+  if !session_seen(db, v, key, here=true) || link_session_gone(db, key).is_some() || !handoff_session_is_native_chat(db, key) || is_external_plugin_session(db, key) { return false }
+  match db.first("SELECT COALESCE(sub,'') AS sub, COALESCE(email_lower,'') AS email FROM session_creators WHERE session_key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(row)) => {
+      let sub = text_column(row, "sub")
+      let email = text_column(row, "email")
+      if sub != "" { sub == v.sub } else { email != "" && email == station_common::ascii_lower(v.email.trim()) }
+    }
+    _ => false
+  }
+}
+
+/// None: not one of these routes. Some(None): answered later.
+fn plugin_chats_route(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::MemberAsk, path : String) -> Option[Option[host_http::Reply]] {
+  let what = match (ask.method, path) {
+    ("GET", "/plugins/chats") => "list"
+    ("POST", "/plugins/chats") => "bind"
+    ("POST", "/plugins/chats/unbind") => "unbind"
+    ("POST", "/plugins/chats/again") => "again"
+    _ => return None
+  }
+  let v = ask.viewer
+  if !sched_member(v) { return Some(Some(said(403, "plugins belong to a workspace"))) }
+  let tools = match plugin_tools_of(owner) { Some(t) => t; None => return Some(Some(said(503, "plugins are not available on this station yet; try again shortly"))) }
+  if what == "list" { return Some(Some(plugin_chats_list(db, tools, v))) }
+  let body = ask.json()
+  let session = field(body, "session")
+  let plugin = field(body, "plugin")
+  if session == "" || plugin == "" || plugin.length() > 128 { return Some(Some(said(400, "expected {session, plugin}"))) }
+  if what == "bind" {
+    if !plugin_chat_own(db, v, session) { return Some(Some(plugin_chat_no(404, "none", "a plugin is connected only to a chat of your own, open on this station"))) }
+    let input = base_codec::json_stringify(prop(body, "input"))
+    if input.length() > PLUGIN_CHAT_INPUT_MOST { return Some(Some(said(413, "request too large"))) }
+    let b = host_plugins::ChatBinding::{ session, plugin, ws: v.workspace, member: link_person(v), lang: ask_lang(ask) }
+    return match tools.bound.ask(b, host_plugins::ChatAsk::{ input, reply: ask.bare() }) {
+      Ok(_) => Some(None)
+      Err((status, code, words)) => Some(Some(plugin_chat_no(status, code, words)))
+    }
+  }
+  // (a workspace's owners and admins may take a plugin out of any chat of it they see)
+  if !plugin_chat_own(db, v, session) && !(v.manages() && session_seen(db, v, session, here=true)) { return Some(Some(plugin_chat_no(404, "none", "no such chat of yours on this station"))) }
+  if !tools.bound.is_bound(v.workspace, plugin, session) { return Some(Some(plugin_chat_no(404, "none", "this chat is not connected to that plugin"))) }
+  if what == "again" {
+    let _ = tools.bound.again(session, plugin)
+    return Some(Some(reply(200, "{\"ok\":true}")))
+  }
+  match db.run("DELETE FROM plugin_chats WHERE session=?1 AND plugin=?2", [base_codec::json_str(session), base_codec::json_str(plugin)]) {
+    Err(e) => return Some(Some(said(500, e.message)))
+    Ok(_) => ()
+  }
+  let _ = unwake(owner, session, fn(text) { tools.bound.is_wake(session, text, plugin=plugin) })
+  let _ = tools.chat_release(session, plugin)
+  plugin_chat_changed(owner, session)
+  Some(Some(reply(200, "{\"ok\":true}")))
+}
+
+fn plugin_chats_list(db : sql_db::Db, tools : host_plugins::PluginTools, v : host_mesh::Viewer) -> host_http::Reply {
+  let out : Array[base_codec::Json] = []
+  for s in tools.bound.standing(v.workspace) {
+    if !session_seen(db, v, s.b.session, here=true) { continue }
+    out.push(base_codec::json_obj([
+      ("session", base_codec::json_str(s.b.session)),
+      ("plugin", base_codec::json_str(s.b.plugin)),
+      ("state", base_codec::json_str(s.state)),
+      ("why", base_codec::json_str(s.why)),
+      ("mine", base_codec::json_bool(s.b.member == link_person(v))),
+    ]))
+  }
+  reply(200, base_codec::json_stringify(base_codec::json_obj([("chats", base_codec::json_arr(out))])))
+}
+
+// Which tools chat `key`'s agent has changed: its process starts anew before its next turn, and lists them.
+fn plugin_chat_changed(owner : TurnOwner, key : String) -> Unit {
+  cmft_reopen(owner, key)
+  told_session(owner, key)
+}
+
+/// What a chat's driver said. True: something waits for the session's agent.
+fn plugin_chat_said(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, now_ms : Int64) -> Bool {
+  let tools = match plugin_tools_of(owner) { Some(t) => t; None => return false }
+  match word {
+    Bound(b, data, ask) => {
+      let r = plugin_chat_bound(db, tools, b, data, now_ms)
+      if r.status == 200 { plugin_chat_changed(owner, b.session) } else { let _ = tools.chat_release(b.session, b.plugin) }
+      ask.answer(r.status, "application/json", r.body)
+      false
+    }
+    Wake(session, plugin, text) => {
+      if !tools.bound.may_wake(session, plugin, text) { return false }
+      // (one waiting already is that one)
+      if note_waits(owner, session, text) { return false }
+      match owner.notices.push(db, session, text, now_ms) { Ok(pushed) => pushed; Err(_) => false }
+    }
+  }
+}
+
+fn plugin_chat_bound(db : sql_db::Db, tools : host_plugins::PluginTools, b : host_plugins::ChatBinding, data : String, now_ms : Int64) -> host_http::Reply {
+  let over = plugin_chat_no(409, "over", "the chat is not open here any more")
+  if link_session_gone(db, b.session).is_some() { return over }
+  match db.run("INSERT OR REPLACE INTO plugin_chats(session,plugin,ws,member,lang,at) VALUES(?1,?2,?3,?4,?5,?6)", [base_codec::json_str(b.session), base_codec::json_str(b.plugin), base_codec::json_str(b.ws), base_codec::json_str(b.member), base_codec::json_str(b.lang), sql_db::int64_to_json(now_ms)]) {
+    Err(e) => return said(500, e.message)
+    Ok(_) => ()
+  }
+  if !tools.bound.keep(b.session, b.plugin) {
+    let _ = db.run("DELETE FROM plugin_chats WHERE session=?1 AND plugin=?2", [base_codec::json_str(b.session), base_codec::json_str(b.plugin)])
+    return over
+  }
+  let answer = match base_codec::json_parse(data) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  reply(200, base_codec::json_stringify(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("data", answer)])))
+}
+
+/// `plugin_chat_said` as the station stops: a binding made is kept, and a sentence handed on with the other notices.
+fn plugin_chat_said_stopping(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, now_ms : Int64) -> Unit {
+  match word {
+    Wake(session, plugin, text) => match plugin_tools_of(owner) {
+      Some(t) if t.bound.may_wake(session, plugin, text) && !note_waits(owner, session, text) => owner.notices.keep(session, text, now_ms)
+      _ => ()
+    }
+    _ => { let _ = plugin_chat_said(db, owner, word, now_ms) }
+  }
+}
+
+// Whether `text` waits for `session`'s agent, given to no turn yet. One a running turn was written is none: its agent
+// may have read what it was woken for already, and would never hear of what came since.
+fn note_waits(owner : TurnOwner, session : String, text : String) -> Bool {
+  for note in fresh_notices(owner.active.get(session), owner.notices.pending.get(session).unwrap_or([])) { if note.text == text { return true } }
+  false
 }

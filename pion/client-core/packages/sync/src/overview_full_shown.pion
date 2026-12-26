@@ -15,13 +15,16 @@ struct OverviewFullShown {
   raw : base_codec::Json
   clock : present::PresentClock
   shown : base_codec::Json
-  /// Each part of it a `stationPart` took, as a typed view (`present::station_part_from_shown_view`).
+  /// Each part of it a `stationPart` took, as a typed view.
   parts : Map[String, core_bus::TypedStationPart]
+  /// Its typed profiles and machine logins built directly from `raw` alongside `shown`.
+  profiles_typed : core_bus::Rows[core_bus::TypedProfile]
+  machine_logins_typed : core_bus::Rows[core_bus::TypedMachineLogin]
   /// It put through the station page's typed overview (`core_bus::station_overview_of`), once a page first took it.
   mut station_overview : Option[Option[core_bus::TypedStationOverview]]
   /// Its profiles' summary on the station's page (`present::station_profile_summary`), by what else that reads
   /// (`present::station_profile_summary_key`), as a page last took it.
-  mut summary : Option[(String, (base_codec::Json, base_codec::Json))]
+  mut summary : Option[(String, (core_bus::Rows[core_bus::TypedStationProfileGroup], core_bus::Fields[core_bus::TypedProfileStateEntry]))]
   /// When it was last taken (`OverviewCache::full_shown_tick`): which is let go of first past `FULL_SHOWN_MOST`.
   mut used : Int64
 }
@@ -97,14 +100,17 @@ fn ClientCore::full_overview_entry(self : ClientCore, station : String, raw : ba
   }
 }
 
-/// `present::station_profile_summary` of what `e` decorated, for station `s` of `stations` said in `lang`: made again
+/// `present::station_profile_summary` of what `e` holds, for station `s` of `stations` said in `lang`: made again
 /// only where what else it reads moved.
-fn full_shown_summary(e : OverviewFullShown, s : present::StationInfo, stations : Array[present::StationInfo], lang : String) -> (base_codec::Json, base_codec::Json) {
+fn full_shown_summary(e : OverviewFullShown, s : present::StationInfo, stations : Array[present::StationInfo], lang : String) -> (core_bus::Rows[core_bus::TypedStationProfileGroup], core_bus::Fields[core_bus::TypedProfileStateEntry]) {
+  if !present::cj_is_obj(e.shown) {
+    return (core_bus::Rows::of([]), core_bus::Fields::of([]))
+  }
   let key = present::station_profile_summary_key(s, stations, lang)
   match e.summary {
     Some((k, made)) if k == key => made
     _ => {
-      let made = present::station_profile_summary(e.shown, s, stations, lang)
+      let made = present::station_profile_summary(e.profiles_typed, s, stations, lang)
       e.summary = Some((key, made))
       made
     }
@@ -116,7 +122,13 @@ fn full_shown_station_overview(e : OverviewFullShown) -> Option[core_bus::TypedS
   match e.station_overview {
     Some(o) => o
     None => {
-      let o = core_bus::station_overview_of(e.shown)
+      let o = if present::cj_is_obj(e.shown) {
+        core_bus::station_overview_of(
+          e.shown,
+          profiles=present::station_profiles_of_profiles(e.profiles_typed),
+          machine_logins=e.machine_logins_typed,
+        )
+      } else { None }
       e.station_overview = Some(o)
       o
     }
@@ -131,9 +143,9 @@ fn ClientCore::make_full_shown(self : ClientCore, station : String, raw : base_c
   if kept.length() >= FULL_SHOWN_MOST {
     full_shown_let_go_least(kept)
   }
-  let shown = present::overview_shown(raw, c, station)
+  let (shown, profiles_typed, machine_logins_typed) = present::overview_shown_with_typed(raw, c, station)
   self.overview_cache.full_shown_tick += 1L
-  let entry = OverviewFullShown::{ raw, clock: c, shown, parts: Map::new(), station_overview: None, summary: None, used: self.overview_cache.full_shown_tick }
+  let entry = OverviewFullShown::{ raw, clock: c, shown, parts: Map::new(), profiles_typed, machine_logins_typed, station_overview: None, summary: None, used: self.overview_cache.full_shown_tick }
   kept.set(station, entry)
   entry
 }
@@ -174,7 +186,20 @@ fn ClientCore::full_overview_part_view(self : ClientCore, station : String, raw 
   match entry.parts.get(part) {
     Some(v) => Some(v)
     None => {
-      let v = present::station_part_from_shown_view(entry.shown, part, c)
+      let v = if !present::cj_is_obj(entry.shown) {
+        None
+      } else if part == "profiles" {
+        match present::cj_get(entry.raw, "profiles") {
+          Some(base_codec::Json::Arr(_)) => Some(core_bus::TypedStationPart::Profiles(entry.profiles_typed))
+          _ => None
+        }
+      } else if part == "machineLogins" {
+        Some(core_bus::TypedStationPart::MachineLogins(entry.machine_logins_typed))
+      } else if part == "logins" {
+        present::readable_station_part_view(entry.raw, "logins", entry.clock)
+      } else {
+        present::station_part_from_shown_view(entry.shown, part, c)
+      }
       if present::cj_is_obj(entry.shown) && v is Some(sp) && entry.parts.length() < FULL_SHOWN_PARTS_MOST {
         entry.parts.set(part, sp)
       }

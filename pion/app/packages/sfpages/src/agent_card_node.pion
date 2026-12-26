@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -29,10 +30,8 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
   let close = match close { Some(f) => f, None => fn() { } }
 
   let station = sfbase::chat_live_station(src, r)
-  let chat = src.topic("chat", sfbase::chat_params(r))
   let card_topic = src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) }))
-  let a = fn() { sfbase::agent_json(chat.get().value, key) }
-  let s = fn() { settings::field(a(), "session") }
+  let a = fn() { sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), key) }
   let card = fn() { card_topic.get().value }
   // (what was last opened from it, while it is presented: the card kept open)
   let opened : signals::Signal[Option[sf::Anchor]] = signals::signal(Option::None, same=fn(x, y) { x == y })
@@ -73,8 +72,8 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
   }
   v.box(fn(b) {
     sf::style_node(b, fn() { agent_card_box() }, loc="src/sfpages/agent_card_node.pion@stillfail")
-    agent_card_head_node(b, a, s, tips, runs, hand)
-    agent_card_stands_node(b, src, r, key, a, s, tips)
+    agent_card_head_node(b, a, tips, runs, hand)
+    agent_card_stands_node(b, src, r, key, a, tips)
     // its latest lines, what it does now in the words' colour
     b.show(fn() { settings::items(card(), "latest").length() > 0 }, fn(l) {
       sf::style_node(l, fn() { agent_card_lines() }, loc="src/sfpages/agent_card_node.pion@stillfail")
@@ -114,12 +113,15 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
       card() is Some(codec::Json::Object(_)) &&
       (settings::text(card(), "cost") != "" || settings::field(card(), "cache") is Some(_) || settings::field(card(), "context") is Some(_))
     }, fn(x) {
-      x.pick(fn() { !sfbase::chat_moving(src, r) && (settings::flag(s(), "canCompact") || settings::flag(s(), "canClear") || settings::flag(s(), "canAfresh")) }, fn(y, can) {
+      x.pick(fn() {
+        let (can_compact, can_clear, can_afresh) = sfbase::chat_agent_raw_caps(a())
+        !sfbase::chat_moving(src, r) && (can_compact || can_clear || can_afresh)
+      }, fn(y, can) {
         if can {
           usage_tiles_node(y, card, tips, context=fn(at) {
-            open_context_actions(src, r, key, signals::untracked(s), at)
+            open_context_actions(src, r, key, signals::untracked(a), at)
             opened.set(Some(at.anchor()))
-          }, busy=fn() { sfbase::core_doing(src, context_calls, [("station", station), ("key", key)]) }, compacts=fn() { settings::flag(s(), "canCompact") })
+          }, busy=fn() { sfbase::core_doing(src, context_calls, [("station", station), ("key", key)]) }, compacts=fn() { sfbase::chat_agent_raw_caps(a()).0 })
         } else {
           usage_tiles_node(y, card, tips)
         }
@@ -174,7 +176,7 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
           let k = settings::text(one(), "kind")
           if k == "account" {
             1
-          } else if k == "compaction" && !sfbase::chat_moving(src, r) && settings::flag(s(), "canAfresh") {
+          } else if k == "compaction" && !sfbase::chat_moving(src, r) && sfbase::chat_agent_raw_caps(a()).2 {
             2
           } else {
             0
@@ -188,7 +190,7 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
-    let ws_path = fn() { settings::text(s(), "workspace") }
+    let ws_path = fn() { match a() { Some(x) => x.session.workspace.unwrap_or(""); _ => "" } }
     let can_open_ws = fn() {
       let ws = ws_path()
       guard ws != "" else { return false }
@@ -256,28 +258,23 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
 ///|
 /// Its head in `p` (agent_card's): its mark (28) in the head's ground's top left corner, its label on its line and the
 /// account it runs on under it with what is left of it; a small panel's row, pressed how it runs (`runs`).
-fn agent_card_head_node(p : view::View, a : () -> Option[codec::Json], s : () -> Option[codec::Json], tips : sf::TipLayer, runs : () -> Unit, hand : (Bool) -> Unit) -> Unit {
-  let account = fn() {
-    match settings::field(a(), "account") {
-      x if (match x { Some(codec::Json::Object(_)) => true, _ => false }) => x
-      _ => settings::field(a(), "profile")
-    }
-  }
-  let plan = fn() { settings::text(account(), "planText") }
-  let quota_c = signals::computed(fn(_) { sfbase::profile_quota_of(settings::field(settings::field(a(), "account"), "quota")) }, loc="src/sfpages/agent_card_node.pion@stillfail")
+fn agent_card_head_node(p : view::View, a : () -> Option[core_bus::TypedChatAgent], tips : sf::TipLayer, runs : () -> Unit, hand : (Bool) -> Unit) -> Unit {
+  let account = fn() { sfbase::chat_agent_raw_account(a(), fallback_profile=true) }
+  let plan = fn() { match account() { Some((_, p)) => p; Option::None => "" } }
+  let quota_c = signals::computed(fn(_) { sfbase::chat_agent_raw_quota(a()) }, loc="src/sfpages/agent_card_node.pion@stillfail")
   let quota = fn() { quota_c.get() }
   let windows = fn() { if sfbase::has_quota(quota()) { sfbase::quota_windows(quota()) } else { [] } }
-  sf::panel_content_row_node(p, fn() { settings::text(s(), "agentText") }, fn(_) { runs() }, fn(h) {
+  sf::panel_content_row_node(p, fn() { match a() { Some(x) => x.session.agent_text; _ => "" } }, fn(_) { runs() }, fn(h) {
     // (its corners concentric with the card's, its ground the small panel's row's: agent_card_head's Inner)
     sf::style_node(h, fn() { agent_card_head().then(agent_card_head_round()) }, loc="src/sfpages/agent_card_node.pion@stillfail")
     h.focus_ring_theme(loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
     // (the hand come to it, a pointer over it or a finger down on it: what its press opens asked ahead)
     h.reacts(fn() { sf::lit_node(h) }, hand, at_start=false)
     h.owns(fn() { hand(false) }) |> ignore
-    agent_card_mark_node(h, a, s)
+    agent_card_mark_node(h, a)
     h.box(fn(w) {
       sf::style_node(w, fn() { agent_card_who() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
-      sf::words_node(w, fn() { settings::text(s(), "agentText") }, fn() { agent_card_label }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
+      sf::words_node(w, fn() { match a() { Some(x) => x.session.agent_text; _ => "" } }, fn() { agent_card_label }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
       w.show(fn() { account() is Some(_) || windows().length() > 0 }, fn(ways) {
         // (beside its account's name where the line has the room for both whole; else under it, at the line's end)
         sf::style_node(ways, fn() { agent_card_account_ways() }, loc="src/sfpages/agent_card_node.pion@stillfail")
@@ -290,7 +287,7 @@ fn agent_card_head_node(p : view::View, a : () -> Option[codec::Json], s : () ->
           .gap(.By(fn() { if tiered() { 6.0 } else { 0.0 } }), loc="src/sfpages/agent_card_node.pion@stillfail")
           .lines_up(.By(fn() { if tiered() { Some(.Middle) } else if cut { Some(.Start) } else { Option::None } }), loc="src/sfpages/agent_card_node.pion@stillfail")
           |> ignore
-          let name = sf::words_node(n, fn() { settings::text(account(), "name") }, fn() { if cut { agent_card_line_cut } else { agent_card_line } }, loc="src/sfpages/agent_card_node.pion@stillfail")
+          let name = sf::words_node(n, fn() { match account() { Some((nm, _)) => nm; Option::None => "" } }, fn() { if cut { agent_card_line_cut } else { agent_card_line } }, loc="src/sfpages/agent_card_node.pion@stillfail")
           if cut {
             name
             .shrink(.By(fn() { if tiered() { 1.0 } else { 0.0 } }), loc="src/sfpages/agent_card_node.pion@stillfail")
@@ -338,23 +335,23 @@ fn agent_card_head_node(p : view::View, a : () -> Option[codec::Json], s : () ->
 /// Its mark (agent_mark's, 28): its model's maker on a tile of the neutral ground, round as a block within its head's
 /// corner (InnerOr: the ladder's small block's), its badge at its corner ringed in the panel's ground (agent_badge_node's,
 /// as a chat's bar and its info draw it).
-fn agent_card_mark_node(p : view::View, a : () -> Option[codec::Json], s : () -> Option[codec::Json]) -> Unit {
+fn agent_card_mark_node(p : view::View, a : () -> Option[core_bus::TypedChatAgent]) -> Unit {
   let side = agent_card_mark
   p.box(fn(t) {
     sf::style_node(t, fn() { agent_tile().then(agent_card_mark_tile()) }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
     t.shrink(.Is(0.0), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
     t.says(.By(fn() {
-      match settings::text(s(), "badgeText") {
+      match (match a() { Some(x) => x.session.badge_text.unwrap_or(""); _ => "" }) {
         "" => Option::None
         said => Some(view::said(.Image, label=said))
       }
     }), loc="src/sfpages/agent_card_node.pion@stillfail")
     |> ignore
-    t.pick(fn() { (settings::text(settings::field(s(), "maker"), "id"), settings::text(s(), "runtime")) }, fn(m, k) {
+    t.pick(fn() { match a() { Some(x) => (match x.session.maker { Some(mk) => mk.id; _ => "" }, x.session.runtime); _ => ("", "") } }, fn(m, k) {
       sf::maker_mark_node(m, k.0, k.1, dmath::round_half_up((side * agent_logo_of)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
     // (over the tile, as large as it: the badge at its corner)
-    t.pick(fn() { sfbase::agent_json_badge(a()) }, fn(b, badge) {
+    t.pick(fn() { sfbase::agent_raw_badge(a()) }, fn(b, badge) {
       b.over(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail").width(.Is(Some(side)), loc="src/sfpages/agent_card_node.pion@stillfail").height(.Is(Some(side)), loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
       agent_badge_node(b, badge, side, ground=fn() { sf::panel_ground() })
     }, loc="src/sfpages/agent_card_node.pion@stillfail")
@@ -380,20 +377,20 @@ pub fn open_session_model_picker(src : sfbase::Source, r : sfbase::ChatRef, key 
 ///|
 /// Whether agent `a` keeps watch (its session's lead `watch`: a wait or schedule watching for it, the core showing it
 /// idle).
-pub fn agent_watching(a : Option[codec::Json]) -> Bool {
-  settings::text(settings::field(a, "session"), "statusLead") == "watch"
+pub fn agent_watching(a : Option[core_bus::TypedChatAgent]) -> Bool {
+  match a { Some(x) => x.session.status_lead == Some("watch"); _ => false }
 }
 
 ///|
 /// Whether agent `a` has something a stop ends: at work, queued, or keeping watch.
-pub fn agent_can_stop(a : Option[codec::Json]) -> Bool {
-  let status = settings::text(a, "status")
+pub fn agent_can_stop(a : Option[core_bus::TypedChatAgent]) -> Bool {
+  let status = match a { Some(x) => x.status; _ => "" }
   status == "running" || status == "queued" || agent_watching(a)
 }
 
 ///|
 /// What stopping agent `a` is called: its watch while it keeps one, else its turn.
-pub fn agent_stop_label(a : Option[codec::Json]) -> String {
+pub fn agent_stop_label(a : Option[core_bus::TypedChatAgent]) -> String {
   if agent_watching(a) {
     sf::t("web-pages.chat.stopWatching")
   } else {
@@ -405,7 +402,7 @@ pub fn agent_stop_label(a : Option[codec::Json]) -> String {
 /// Whether agent `key` of chat `r` can be stopped now (its card's stop shows): at work, queued or keeping watch, its
 /// chat not moving. Followed.
 pub fn agent_stoppable(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Bool {
-  agent_can_stop(sfbase::agent_json(sfbase::chat_head_json(src, r), key)) && !sfbase::chat_moving(src, r)
+  agent_can_stop(sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), key)) && !sfbase::chat_moving(src, r)
 }
 
 ///|
@@ -434,7 +431,7 @@ pub fn agent_stop(src : sfbase::Source, r : sfbase::ChatRef, key : String) -> Un
 ///|
 /// Where it stands in `p` (agent_card's): a dot in its tone, its words and for how long (agent_waited's, each whole
 /// second as it is shown), three lines at most; a stop at their first line's end while it works or keeps watch.
-fn agent_card_stands_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[codec::Json], s : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
+fn agent_card_stands_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[core_bus::TypedChatAgent], tips : sf::TipLayer) -> Unit {
   p.box(fn(row) {
     sf::style_node(row, fn() { agent_card_stands() }, loc="src/sfpages/agent_card_node.pion@stillfail")
     row.box(fn(st) {
@@ -442,7 +439,7 @@ fn agent_card_stands_node(p : view::View, src : sfbase::Source, r : sfbase::Chat
       st.box(fn(d) {
         sf::style_node(d, fn() { agent_card_dot_room() }, loc="src/sfpages/agent_card_node.pion@stillfail")
         d.box(fn(dot) {
-          sf::style_node(dot, fn() { agent_card_dot().then(ui::style(bg=tone_token(settings::text(s(), "tone")))) }, loc="src/sfpages/agent_card_node.pion@stillfail")
+          sf::style_node(dot, fn() { agent_card_dot().then(ui::style(bg=tone_token(match a() { Some(x) => x.session.tone; _ => "" }))) }, loc="src/sfpages/agent_card_node.pion@stillfail")
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
@@ -454,7 +451,7 @@ fn agent_card_stands_node(p : view::View, src : sfbase::Source, r : sfbase::Chat
           tick() |> ignore
           let since = agent_waited_words((src.now)(), a())
           let t = sf::theme()
-          let runs = [text::span(settings::text(s(), "statusText"))]
+          let runs = [text::span(match a() { Some(x) => x.session.status_text; _ => "" })]
           if since != "" {
             runs.push(text::span(" · " + since, color=t.p.muted))
           }
@@ -481,26 +478,14 @@ fn agent_card_stands_node(p : view::View, src : sfbase::Source, r : sfbase::Chat
 ///|
 /// Since when it stands where it does and for how long at most (agent_waited's): waiting, from when (of at most so
 /// long); else at work since its turn began; none else.
-pub fn agent_wait_of(a : Option[codec::Json]) -> Option[(Double, Option[Double])] {
-  let wait = settings::field(a, "wait")
-  match wait {
-    Some(codec::Json::Object(_)) =>
-    Some((settings::number(wait, "since"), match sfbase::opt_number(wait, "seconds") {
-      Some(sec) if sec > 0.0 => Some(sec * sfbase::second_ms)
-      _ => Option::None
-    }),)
-    _ =>
-    match sfbase::opt_number(a, "since") {
-      Some(from) if from > 0.0 => Some((from, Option::None))
-      _ => Option::None
-    }
-  }
+pub fn agent_wait_of(a : Option[core_bus::TypedChatAgent]) -> Option[(Double, Option[Double])] {
+  sfbase::chat_agent_raw_wait(a)
 }
 
 ///|
 /// For how long it has stood where it does at `now` (agent_waited's words): waiting as long as it has (of at most),
 /// else at work since its turn began; nothing else.
-pub fn agent_waited_words(now : Double, a : Option[codec::Json]) -> String {
+pub fn agent_waited_words(now : Double, a : Option[core_bus::TypedChatAgent]) -> String {
   match agent_wait_of(a) {
     Some((from, Some(most))) => {
       let ran = if now < from + most { now - from } else { most }
@@ -556,7 +541,7 @@ pub fn agent_card_seconds(v : view::View, src : sfbase::Source, since : () -> Op
 ///|
 /// Stopping its turn or its watch, for it alone (agent_card_stop's) in `p`: its icon in the red on the red's ground, a circle, what
 /// it does in its tip; a spinner in its place while asked.
-fn agent_card_stop_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[codec::Json], tips : sf::TipLayer) -> Unit {
+fn agent_card_stop_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[core_bus::TypedChatAgent], tips : sf::TipLayer) -> Unit {
   let skey = agent_stop_key(r, key)
   let label = fn() { agent_stop_label(a()) }
   let asked = fn() { sfbase::doing(skey) }

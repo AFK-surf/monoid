@@ -800,7 +800,7 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
       if a.fast_text == "" { who } else { who + " · " + a.fast_text }
     }
     let badge = badge_of(i, a.key)
-    let badge_said = fn() { settings::text(settings::field(sfbase::agent_json(sfbase::chat_head_json(src, r), a.key), "session"), "badgeText") }
+    let badge_said = fn() { match sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), a.key) { Some(x) => x.session.badge_text.unwrap_or(""); _ => "" } }
     let hand : signals::Ref[Option[sf::HoverHand]] = signals::ref_new(Option::None)
     let hold_card = fn() { if hand.v is Some(h) { (h.hold)() } }
     let close_card = fn() { if hand.v is Some(h) { (h.close)() } }
@@ -874,7 +874,7 @@ fn wide_agent_stop_segment(x : view::View, src : sfbase::Source, r : sfbase::Cha
   x.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   sf::segment_rule_node(x, segs, fn() { (agent_at, at) }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   let skey = sfpages::agent_stop_key(r, key)
-  let label = fn() { sfpages::agent_stop_label(sfbase::agent_json(sfbase::chat_head_json(src, r), key)) }
+  let label = fn() { sfpages::agent_stop_label(sfbase::chat_agent_raw(sfbase::chat_head_raw(src, r), key)) }
   let asked = fn() { sfbase::doing(skey) }
   sf::action_box_node(x, label, fn(_) { sfpages::agent_stop(src, r, key) }, busy=asked, fn(b) {
     b
@@ -941,7 +941,7 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
   e.show(own, at_once=true, fn(slot) {
     slot.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").gap(.Is(6.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     let scope_ = fn() { sfbase::chat_workspace(src, r) }
-    let chat = fn() { sfbase::chat_head_json(src, r) }
+    let chat = fn() { sfbase::chat_head_raw(src, r) }
     // nothing left in it (the core's `archivable`): standalone 36×36 liquid glass circle so dynamic show/hide
     // outside a transition never steps the width of the persistent action pill (main window only; standalone uses "…")
     slot.show(fn() {

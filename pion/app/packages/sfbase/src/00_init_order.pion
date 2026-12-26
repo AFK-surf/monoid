@@ -437,9 +437,6 @@ let init_chat_keyed : Unit = {
 // origin: chat_keyed.mbt:310:1:51:80
 let chat_heads : SourceKept[(Option[ChatView], Option[codec::Json])] = SourceKept::{ kept: collections::ordered_map_new(), listed: false }
 
-// origin: chat_keyed.mbt:340:1:43:65
-let chat_head_jsons : SourceKept[Option[codec::Json]] = SourceKept::{ kept: collections::ordered_map_new(), listed: false }
-
 // origin: chat_keyed.mbt:428:5:37:49
 pub let chat_read_made : signals::Ref[Int] = signals::ref_new(0)
 
@@ -1883,23 +1880,24 @@ pub let app : App = App::{
 // (made from nothing, a source's first: from the head read of this chat as a page of it was left, chat_head_seeds:
 // Derived::seeded)
 let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
-  let head = chat_head_value(Some(v)).unwrap_or(v)
-  let view = chat_view_of(head, [], match was {
-    Some(w) => Some((w.raw, w.view))
-    Option::None => Option::None
-  })
+  let (next_raw, next_json) = chat_head_raw_step(v, match was { Some(w) => Some(w.raw); _ => Option::None }, match was { Some(w) => w.json_head; _ => Option::None })
   match was {
-    Some(w) if chat_head_same(w.view, view) => ChatHead::{ raw: head, view: w.view }
-    _ => ChatHead::{ raw: head, view: view }
+    Some(w) if chat_head_raw_same(w.raw, next_raw) => return if (match (w.json_head, next_json) { (Some(a), Some(b)) => physical_equal(a, b); (Option::None, Option::None) => true; _ => false }) { w } else { ChatHead::{ raw: w.raw, json_head: next_json, view: w.view } }
+    _ => ()
   }
-}, same=fn(a, b) { physical_equal(a.view, b.view) }).seeded(fn(params, v) { chat_head_seed(chat_params_key(params), v) })
+  let view = chat_view_from_head(next_raw, [], match was { Some(w) => Some((w.raw, w.view)); Option::None => Option::None })
+  match was {
+    Some(w) if chat_head_same(w.view, view) => ChatHead::{ raw: next_raw, json_head: next_json, view: w.view }
+    _ => ChatHead::{ raw: next_raw, json_head: next_json, view: view }
+  }
+}, same=fn(a, b) { physical_equal(a.view, b.view) && chat_head_raw_same(a.raw, b.raw) }).seeded(fn(params, v) { chat_head_seed(chat_params_key(params), v) })
 
 // origin: chat_list.mbt:914:1:37:37
 // origin-probes: mbt_val_set_probe=915:18
 let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
   chat_read_made.v += 1
   let message_json = chat_message_jsons(v)
-  let head = chat_head_value(Some(v)).unwrap_or(v)
+  let (head, json_head) = chat_head_raw_step(v, match was { Some(w) => Some(w.raw); _ => Option::None }, match was { Some(w) => w.json_head; _ => Option::None })
   // (made from nothing, a source's first: from what was read of this chat as a page of it was left, where it is the
   // same chat's, as from the read before: chat_read_seeds, Derived::seeded)
   let (read, messages) = match was {
@@ -1922,10 +1920,7 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
       }
     }
   }
-  let view = chat_view_of(head, messages, match was {
-    Some(w) => Some((w.raw, w.view))
-    Option::None => Option::None
-  })
+  let view = chat_view_from_head(head, messages, match was { Some(w) => Some((w.raw, w.view)); Option::None => Option::None })
   let (list, message_end) = match was {
     Some(w) if chat_entries_same(w.view, view) => (w.list, w.message_end)
     Some(w) =>
@@ -1935,8 +1930,8 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
     }
     Option::None => chat_entries(view)
   }
-  ChatRead::{ raw: head, message_json: message_json, view: view, list: list, message_end: message_end, read: read }
-}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), chat_head_value(Some(v)).unwrap_or(v), chat_message_jsons(v)) })
+  ChatRead::{ raw: head, json_head: json_head, message_json: message_json, view: view, list: list, message_end: message_end, read: read }
+}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), v, chat_message_jsons(v)) })
 
 // origin: pick.mbt:59:1:30:42
 let pick_serial : signals::Ref[Int] = signals::ref_new(0)
@@ -2216,7 +2211,7 @@ let chats_asked_order : Array[String] = []
 pub let window_tall : signals::Ref[Double] = signals::ref_new(0.0)
 
 // origin: rows.mbt:178:5:35:35
-pub let chat_row_least : Double = 38.0
+pub let chat_row_least : Double = 34.0
 
 // origin: rows.mbt:199:5:32:32
 pub let chat_grow_rows : Int = 20
@@ -2275,9 +2270,6 @@ pub let chat_typed_decoded : signals::Ref[Int] = signals::ref_new(0)
 /// messages that did not change are read as.
 // monoid-process-global: made of the core's messages, the same whichever window reads them; emptied as a run begins
 let chat_typed_jsons_last : signals::Ref[Option[(core_bus::TypedChatView, Array[codec::Json], Array[(core_bus::TypedChatMessage, codec::Json)])]] = signals::ref_new(Option::None)
-
-// monoid-process-global: bounded MRU cache of decoded typed chat heads (without messages), cleared with chat_typed_jsons_last
-let chat_head_decoded : signals::Ref[Array[(core_bus::TypedChatView, codec::Json)]] = signals::ref_new([])
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")
@@ -4737,7 +4729,7 @@ pub let page_js : String =
 #|Object.assign(PreviewSocket.prototype, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });
 #|addEventListener("pagehide", () => { for (const socket of [...live]) socket.close(1001, ""); });
 #|window.WebSocket = PreviewSocket;
-#|const shim = "(() => {\n  const Native = self.WebSocket;\n  let relay = null;\n  const queued = [];\n  const sockets = new Map();\n  let next = 0;\n  const post = (message) => (relay ? relay.postMessage(message) : queued.push(message));\n  const take = (event) => {\n    if (!(event.data && event.data.stillfailSockets instanceof MessagePort)) return;\n    event.stopImmediatePropagation();\n    relay = event.data.stillfailSockets;\n    relay.onmessage = ({ data }) => sockets.get(data.id)?._on(data);\n    for (const message of queued.splice(0)) relay.postMessage(message);\n  };\n  if (typeof SharedWorkerGlobalScope !== \"undefined\" && self instanceof SharedWorkerGlobalScope) {\n    self.addEventListener(\"connect\", (event) => {\n      const port = event.ports[0];\n      port.addEventListener(\"message\", take);\n      port.start();\n    });\n  } else {\n    self.addEventListener(\"message\", take);\n  }\n  class WorkerSocket extends EventTarget {\n    static CONNECTING = 0;\n    static OPEN = 1;\n    static CLOSING = 2;\n    static CLOSED = 3;\n    constructor(url, protocols) {\n      super();\n      // A blob: worker's own location has no host: the page's origin is its.\n      const here = new URL(location.origin);\n      const to = new URL(url, location.protocol === \"blob:\" ? here : location.href);\n      if (to.host !== here.host) return new Native(url, protocols);\n      this.url = to.href;\n      this.readyState = 0;\n      this.protocol = \"\";\n      this.extensions = \"\";\n      this.bufferedAmount = 0;\n      this.binaryType = \"blob\";\n      this.onopen = this.onmessage = this.onerror = this.onclose = null;\n      this._id = ++next;\n      sockets.set(this._id, this);\n      post({ open: this._id, url: to.href, protocols: protocols === undefined ? [] : [].concat(protocols).map(String) });\n    }\n    _on(data) {\n      if (data.opened && this.readyState === 0) {\n        this.readyState = 1;\n        this.protocol = data.protocol || \"\";\n        this._fire(new Event(\"open\"));\n      } else if (data.message !== undefined && this.readyState === 1) {\n        const got = typeof data.message === \"string\" || this.binaryType === \"arraybuffer\" ? data.message : new Blob([data.message]);\n        this._fire(new MessageEvent(\"message\", { data: got }));\n      } else if (data.close && this.readyState !== 3) {\n        this.readyState = 3;\n        sockets.delete(this._id);\n        if (data.failed) this._fire(new Event(\"error\"));\n        this._fire(new CloseEvent(\"close\", { code: data.code, reason: data.reason, wasClean: !data.failed }));\n      }\n    }\n    _fire(event) {\n      const handler = this[\"on\" + event.type];\n      if (typeof handler === \"function\") handler.call(this, event);\n      this.dispatchEvent(event);\n    }\n    send(data) {\n      if (this.readyState === 0) throw new DOMException(" + JSON.stringify(en ? "WebSocket is not connected yet" : "WebSocket 还没连上") + ", \"InvalidStateError\");\n      if (this.readyState === 1) post({ id: this._id, send: data });\n    }\n    close(code, reason) {\n      if (this.readyState >= 2) return;\n      this.readyState = 2;\n      post({ id: this._id, close: [code ?? 1000, reason ?? \"\"] });\n    }\n  }\n  Object.assign(WorkerSocket.prototype, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });\n  self.WebSocket = WorkerSocket;\n})();\n";
+#|const shim = "(() => {\n  const Native = self.WebSocket;\n  let relay = null;\n  const queued = [];\n  const sockets = new Map();\n  let next = 0;\n  const post = (message) => (relay ? relay.postMessage(message) : queued.push(message));\n  const take = (event) => {\n    if (!(event.data && event.data.stillfailSockets instanceof MessagePort)) return;\n    event.stopImmediatePropagation();\n    relay = event.data.stillfailSockets;\n    relay.onmessage = ({ data }) => sockets.get(data.id)?._on(data);\n    for (const message of queued.splice(0)) relay.postMessage(message);\n  };\n  if (typeof SharedWorkerGlobalScope !== \"undefined\" && self instanceof SharedWorkerGlobalScope) {\n    self.addEventListener(\"connect\", (event) => {\n      const port = event.ports[0];\n      port.addEventListener(\"message\", take);\n      port.start();\n    });\n  } else {\n    self.addEventListener(\"message\", take);\n  }\n  class WorkerSocket extends EventTarget {\n    static CONNECTING = 0;\n    static OPEN = 1;\n    static CLOSING = 2;\n    static CLOSED = 3;\n    constructor(url, protocols) {\n      super();\n      // A blob: worker's own location has no host: the page's origin is its.\n      const here = new URL(location.origin);\n      const to = new URL(url, location.protocol === \"blob:\" ? here : location.href);\n      if (to.protocol === \"http:\" || to.protocol === \"https:\") to.protocol = to.protocol === \"http:\" ? \"ws:\" : \"wss:\";\n      if (to.protocol !== \"ws:\" && to.protocol !== \"wss:\") throw new DOMException(" + JSON.stringify(en ? "Not a WebSocket address: " : "不是 WebSocket 地址：") + " + url, \"SyntaxError\");\n      if (to.host !== here.host) return new Native(url, protocols);\n      this.url = to.href;\n      this.readyState = 0;\n      this.protocol = \"\";\n      this.extensions = \"\";\n      this.bufferedAmount = 0;\n      this.binaryType = \"blob\";\n      this.onopen = this.onmessage = this.onerror = this.onclose = null;\n      this._id = ++next;\n      sockets.set(this._id, this);\n      post({ open: this._id, url: to.href, protocols: protocols === undefined ? [] : [].concat(protocols).map(String) });\n    }\n    _on(data) {\n      if (data.opened && this.readyState === 0) {\n        this.readyState = 1;\n        this.protocol = data.protocol || \"\";\n        this._fire(new Event(\"open\"));\n      } else if (data.message !== undefined && this.readyState === 1) {\n        const got = typeof data.message === \"string\" || this.binaryType === \"arraybuffer\" ? data.message : new Blob([data.message]);\n        this._fire(new MessageEvent(\"message\", { data: got }));\n      } else if (data.close && this.readyState !== 3) {\n        this.readyState = 3;\n        sockets.delete(this._id);\n        if (data.failed) this._fire(new Event(\"error\"));\n        this._fire(new CloseEvent(\"close\", { code: data.code, reason: data.reason, wasClean: !data.failed }));\n      }\n    }\n    _fire(event) {\n      const handler = this[\"on\" + event.type];\n      if (typeof handler === \"function\") handler.call(this, event);\n      this.dispatchEvent(event);\n    }\n    send(data) {\n      if (this.readyState === 0) throw new DOMException(" + JSON.stringify(en ? "WebSocket is not connected yet" : "WebSocket 还没连上") + ", \"InvalidStateError\");\n      if (this.readyState === 1) post({ id: this._id, send: data });\n    }\n    close(code, reason) {\n      if (this.readyState >= 2) return;\n      this.readyState = 2;\n      post({ id: this._id, close: [code ?? 1000, reason ?? \"\"] });\n    }\n  }\n  Object.assign(WorkerSocket.prototype, { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 });\n  self.WebSocket = WorkerSocket;\n})();\n";
 #|const relay = (port) => {
 #|const open = new Map();
 #|port.onmessage = ({ data }) => {
@@ -4757,6 +4749,12 @@ pub let page_js : String =
 #|} else if (data.close) {
 #|open.get(data.id)?.close(data.close[0], data.close[1]);
 #|}
+#|};
+#|return () => {
+#|port.onmessage = null;
+#|for (const socket of [...open.values()]) socket.close(1001, "");
+#|open.clear();
+#|port.close();
 #|};
 #|};
 #|const withShim = (code) => {
@@ -4778,7 +4776,11 @@ pub let page_js : String =
 #|}
 #|const worker = new Native(URL.createObjectURL(new Blob([withShim(code)], { type: "text/javascript" })), options);
 #|const { port1, port2 } = new MessageChannel();
-#|relay(port1);
+#|const closeAll = relay(port1);
+#|if (!shared && typeof worker.terminate === "function") {
+#|const terminate = worker.terminate.bind(worker);
+#|worker.terminate = () => { closeAll(); return terminate(); };
+#|}
 #|(shared ? worker.port : worker).postMessage({ stillfailSockets: port2 }, [port2]);
 #|return worker;
 #|};

@@ -120,7 +120,6 @@ fn tch_sample_chat(msgs : Array[TypedChatMessage]) -> TypedChatView {
     pin_folder_at: None,
     folders: None,
     opened_summary: None,
-    refills_at: None,
   }
 }
 
@@ -167,19 +166,52 @@ test "validate_chat_view rejects non-finite floats and out-of-range I54 integers
   tch_must(validate_chat_view(TypedChatView::{ ..tch_sample_chat([]), outbox: Rows::of([bad_prog]) }) is Err(_), "Inf progress rejected")
 }
 
-test "chat_msg helpers match notice folding, in-place cards, and login cards" {
-  let plain = TypedChatMessage::{
-    ..tch_sample_msg(5L, "n"),
-    system: true,
-    notice: Some(TypedNoticeShown::{
-      failed: true, words: "w", retry_session: None, reassign_session: None, again_session: None, continue_session: None,
-      link_at: None, profile_action: None, software: None, detail: None, short: None, lines: None, md: None, sides: None,
-      count: Some(3L), last_seq: Some(9L), opened_chat: None, icon: None,
-    }),
+/// A failure no agent stands at and nothing is offered of.
+let TCH_FACT : TypedNoticeShown = TypedNoticeShown::{
+  failed: true, words: "w", note: None, then: None, said: None, said_md: None, standing: None, retry_session: None,
+  reassign_session: None, again_session: None, continue_session: None, compact_session: None, link_at: None,
+  profile_action: None, software: None, detail: Some("raw"), lines: None, md: None, sides: None, count: Some(3L),
+  last_seq: Some(9L), opened_chat: None,
+}
+
+test "a notice's times stay whole numbers a reader keeps" {
+  let big = 9007199254740993L
+  let of = fn(n : TypedNoticeShown) -> Result[Unit, String] {
+    validate_chat_message(TypedChatMessage::{ ..tch_sample_msg(5L, "n"), system: true, notice: Some(n) })
   }
+  let standing = fn(at : Int64) -> TypedNoticeShown {
+    TypedNoticeShown::{ ..TCH_FACT, standing: Some(TypedNoticeStanding::{ session: "s1", state: "retry", at: Some(at), then: None }) }
+  }
+  let software = fn(percent : Int64) -> TypedNoticeShown {
+    TypedNoticeShown::{ ..TCH_FACT, software: Some(TypedNoticeSoftware::{ runtime: "codex", kind: "updating", action: "", title: None, percent: Some(percent) }) }
+  }
+  tch_must(of(standing(1790000000000L)) is Ok(_) && of(software(45L)) is Ok(_), "a time and a share are taken")
+  tch_must(of(standing(big)) is Err(_), "when an agent tries again")
+  tch_must(of(software(big)) is Err(_), "how far an update is")
+}
+
+test "chat_msg helpers match notice folding, in-place cards, and login cards" {
+  let plain = TypedChatMessage::{ ..tch_sample_msg(5L, "n"), system: true, notice: Some(TCH_FACT) }
   tch_must(chat_msg_notice_foldable(plain), "plain notice folds")
   tch_must(!chat_msg_notice_foldable(TypedChatMessage::{ ..plain, asked: Some(true) }), "asked does not fold")
   tch_must(!chat_msg_notice_foldable(TypedChatMessage::{ ..plain, system: false }), "non-system does not fold")
+  let with_notice = fn(n : TypedNoticeShown) -> Bool { chat_msg_notice_foldable(TypedChatMessage::{ ..plain, notice: Some(n) }) }
+  let stands : Array[(String, TypedNoticeShown)] = [
+    ("how its agent stands", TypedNoticeShown::{ ..TCH_FACT, standing: Some(TypedNoticeStanding::{ session: "s1", state: "slot", at: None, then: None }) }),
+    ("what goes on from here", TypedNoticeShown::{ ..TCH_FACT, note: Some("why") }),
+    ("what an agent said", TypedNoticeShown::{ ..TCH_FACT, said: Some("so far") }),
+    ("its software", TypedNoticeShown::{ ..TCH_FACT, software: Some(TypedNoticeSoftware::{ runtime: "codex", kind: "update", action: "Update", title: None, percent: None }) }),
+    ("a retry to cancel", TypedNoticeShown::{ ..TCH_FACT, retry_session: Some("s1") }),
+    ("to try again", TypedNoticeShown::{ ..TCH_FACT, again_session: Some("s1") }),
+    ("to go on", TypedNoticeShown::{ ..TCH_FACT, continue_session: Some("s1") }),
+    ("to compact", TypedNoticeShown::{ ..TCH_FACT, compact_session: Some("s1") }),
+    ("another account", TypedNoticeShown::{ ..TCH_FACT, reassign_session: Some("s1") }),
+    ("a chat opened", TypedNoticeShown::{ ..TCH_FACT, opened_chat: Some(true) }),
+  ]
+  for s in stands { tch_must(!with_notice(s.1), s.0 + " keeps a notice whole") }
+  let action = TypedNoticeShown::{ ..TCH_FACT, profile_action: Some("Sign in again") }
+  tch_must(with_notice(action), "an action of no account is none")
+  tch_must(!chat_msg_notice_foldable(TypedChatMessage::{ ..plain, profile: Some("p1"), notice: Some(action) }), "an account's action keeps it whole")
   let empty_card = TypedMessageCard::{
     assignee: None, assignee_text: None, card_type: "login", options: None, multiple: None, placeholder: None,
     vault: None, phone_ask: None, plugin_ask: None, rig_ask: None, enroll_ask: None, folder_organize_ask: None,
@@ -244,5 +276,5 @@ test "typed_chat_head_only strips messages and typed_chat_head_same compares eve
   tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, at_offset: Some(13.0) }), "at_offset differs")
   tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, inline_previews: Some(Fields::of([TypedStrEntry::{ key: "x", value: "other" }])) }), "inline_previews differs")
   tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, tags: Some(Rows::of(["t1"])) }), "tags differs")
-  tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, refills_at: Some(99L) }), "refills_at differs")
+  tch_must(!typed_chat_head_same(base, TypedChatView::{ ..base, pin_folder_at: Some(99L) }), "pin_folder_at differs")
 }

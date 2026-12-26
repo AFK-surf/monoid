@@ -198,10 +198,9 @@ fn tbt_open(run : TbtRun) -> ChatBodyList {
   }
   run.msgs = Some(msgs)
   let head = fn() {
-    guard sfbase::chat_head_value(run.sub.value) is Some(codec::Json::Object(o)) else { panic("no value") }
-    let h = o.copy()
-    h.remove("messages")
-    sfbase::ChatView::{ ..sfbase::chat_view_made(codec::Json::Object(h)), messages: [] }
+    guard run.sub.value is Some(v) else { panic("no value") }
+    let raw = sfbase::chat_head_raw_of(v, Option::None)
+    sfbase::ChatView::{ ..sfbase::chat_view_from_head(raw, [], Option::None), messages: [] }
   }
   let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_typed_wbtest_test.pion@stillfail")
   let body = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, head, msgs)
@@ -467,17 +466,22 @@ test "a chat handed typed with words on their way and an outbox reads none of it
   tbt_must(sfbase::chat_typed_decoded.v - d0 <= 8, "rows read: " + (sfbase::chat_typed_decoded.v - d0).to_string())
   w.stop()
   keyed.rest_unwatched()
-  // (its last that is no system line has a card: that one alone read whole for who answers)
-  let carded = tbt_outbox_chat(119, true)
-  let ms2 = typed_messages_of(carded)
-  let head2 = sfbase::ChatView::{ ..sfbase::chat_view_made(carded), messages: [] }
-  let d1 = sfbase::chat_typed_decoded.v
-  let keyed2 = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, fn() { head2 }, ms2, sending=fn() { [sent] })
-  let w2 = signals::watch(fn() { })
-  w2.read(fn() { keyed2.read().keys |> ignore })
-  tbt_must(sfbase::chat_typed_decoded.v - d1 == 1, "the card alone read: " + (sfbase::chat_typed_decoded.v - d1).to_string())
-  w2.stop()
-  keyed2.rest_unwatched()
+  // (its last that is no system line has a card: that one alone read whole, for who answers what is on its way from here;
+  // of its own outbox the core says it)
+  for in_outbox in [false, true] {
+    let carded = tbt_outbox_chat(119, true)
+    let ms2 = typed_messages_of(carded)
+    let made = sfbase::chat_view_made(carded)
+    let head2 = sfbase::ChatView::{ ..made, messages: [], outbox: if in_outbox { made.outbox } else { [] } }
+    let d1 = sfbase::chat_typed_decoded.v
+    let keyed2 = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, fn() { head2 }, ms2, sending=fn() { [sent] })
+    let w2 = signals::watch(fn() { })
+    w2.read(fn() { keyed2.read().keys |> ignore })
+    let read = sfbase::chat_typed_decoded.v - d1
+    tbt_must(read == (if in_outbox { 0 } else { 1 }), "the card alone read: " + read.to_string())
+    w2.stop()
+    keyed2.rest_unwatched()
+  }
 }
 
 ///|

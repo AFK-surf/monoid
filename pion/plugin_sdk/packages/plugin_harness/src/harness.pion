@@ -83,8 +83,8 @@ struct PendingTimer {
   id : Int64
   due_ms : Int64
   seq : Int64
-  /// Set by a speech-to-text session's op (fired as `OP_STT_TIMER`), else a connect's.
-  stt : Bool
+  /// The class of the op that set it, whose own timer op it is fired as (a tool's: its chat's).
+  of : proto::OpClass
 }
 
 pub struct Outcome {
@@ -133,6 +133,9 @@ pub struct Harness {
   /// Each chat's own store (`ChatKvGet`), and the chat whose tool calls run now (`in_chat`; "": none).
   chat_kvs : Map[String, Map[String, String]]
   mut chat : String
+  /// Whether that chat is bound to the plugin (`chat_bind`), and the sentences its agent was woken with, by key.
+  mut bound : Bool
+  pub wakes : Array[String]
   ws_refused : Array[String]
   mut next_conn : Int64
   pub conns : Array[WsConn]
@@ -185,6 +188,8 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     kv: Map([]),
     chat_kvs: Map([]),
     chat: "chat-1",
+    bound: false,
+    wakes: [],
     ws_refused: [],
     next_conn: 1L,
     conns: [],
@@ -428,7 +433,8 @@ fn Harness::envelope(self : Harness, op : Int, req : proto::Json) -> proto::Json
   match proto::op_class(op) {
     // Schedule hooks get no clock and no configuration: they must decide from the request alone.
     proto::OpClass::Sched => req
-    proto::OpClass::Connect => {
+    proto::OpClass::Tool if !self.bound => with_fields(req, [("nowMs", proto::Json::Int(self.now)), ("config", self.config)])
+    proto::OpClass::Connect | proto::OpClass::Chat | proto::OpClass::Tool => {
       let conns : Array[proto::Json] = []
       for id in self.open_conns() {
         conns.push(proto::Json::Int(id))
@@ -459,9 +465,10 @@ pub fn Harness::call(self : Harness, op : Int, req : proto::Json) -> Outcome {
     self.violate("bad_op", "op " + op.to_string() + " is not invokable")
     return Outcome::{ result: proto::InvokeResult::Err("bad_op", "not invokable"), steps: 0 }
   }
-  if op == proto::OP_CONNECT_START {
+  if op == proto::OP_CONNECT_START || op == proto::OP_CHAT_START {
     self.stopped = false
-  } else if self.stopped && (op == proto::OP_CONNECT_TIMER || op == proto::OP_CONNECT_WS_FRAME) {
+  } else if self.stopped &&
+  (op == proto::OP_CONNECT_TIMER || op == proto::OP_CONNECT_WS_FRAME || op == proto::OP_CHAT_TIMER || op == proto::OP_CHAT_WS_FRAME) {
     self.violate("stopped", "the connect is stopped")
     return Outcome::{ result: proto::InvokeResult::Err("stopped", "the connect is stopped"), steps: 0 }
   }
@@ -477,8 +484,8 @@ pub fn Harness::call(self : Harness, op : Int, req : proto::Json) -> Outcome {
       _ => ()
     }
   }
-  if op == proto::OP_CONNECT_STOP {
-    // A stopped connect gets no timer or frame until it is started again.
+  if op == proto::OP_CONNECT_STOP || op == proto::OP_CHAT_STOP {
+    // A stopped connect (a chat's surface too) gets no timer or frame until it is started again.
     self.stopped = true
     self.timers.clear()
   }
@@ -570,11 +577,12 @@ pub fn Harness::advance(self : Harness, ms : Int64) -> Array[Outcome] {
     if t.due_ms > self.now {
       self.now = t.due_ms
     }
-    if t.stt {
-      out.push(self.call(proto::OP_STT_TIMER, proto::obj([("timer", proto::Json::Int(t.id))])))
-    } else {
-      out.push(self.call(proto::OP_CONNECT_TIMER, proto::obj([("timer", proto::Json::Int(t.id))])))
+    let op = match t.of {
+      proto::OpClass::Stt => proto::OP_STT_TIMER
+      proto::OpClass::Chat | proto::OpClass::Tool => proto::OP_CHAT_TIMER
+      _ => proto::OP_CONNECT_TIMER
     }
+    out.push(self.call(op, proto::obj([("timer", proto::Json::Int(t.id))])))
   }
   self.now = target
   out
@@ -587,6 +595,73 @@ pub fn Harness::server_frame(self : Harness, conn : Int64, frame : String) -> Ou
     return Outcome::{ result: proto::InvokeResult::Err("secret_echo_blocked", "frame withheld"), steps: 0 }
   }
   self.call(proto::OP_CONNECT_WS_FRAME, proto::obj([("conn", proto::Json::Int(conn)), ("frame", proto::js(frame))]))
+}
+
+// ---- a member's chat ----
+
+/// Binds the chat (`in_chat`) to the plugin with `input`, then starts it, as a host does: tools called from now on may
+/// send over its sockets. An error of `bind` leaves it unbound, its store let go of.
+pub fn Harness::chat_bind(self : Harness, input : proto::Json, locale : String) -> Outcome {
+  let said = fn(op : Int) -> Array[(String, proto::Json)] {
+    proto::handshake_fields(self.manifest, op, proto::api_supports_of("chat"), true)
+  }
+  self.bound = true
+  self.chat_kvs.remove(self.chat)
+  let out = self.call(proto::OP_CHAT_BIND, with_fields(proto::obj([("input", input), ("locale", proto::js(locale))]), said(proto::OP_CHAT_BIND)))
+  if !out.is_done() {
+    self.bound = false
+    self.chat_kvs.remove(self.chat)
+    return out
+  }
+  let _ = self.chat_start(locale)
+  out
+}
+
+/// Takes the bound chat up again, as after a station's restart: no socket or timer of before is left.
+pub fn Harness::chat_start(self : Harness, locale : String) -> Outcome {
+  self.timers.clear()
+  for c in self.conns {
+    c.open = false
+  }
+  let said = proto::handshake_fields(self.manifest, proto::OP_CHAT_START, proto::api_supports_of("chat"), true)
+  self.call(proto::OP_CHAT_START, with_fields(proto::obj([("locale", proto::js(locale))]), said))
+}
+
+/// Stops it: `pause`, or `end`, after which the chat is unbound and its store let go of.
+pub fn Harness::chat_stop(self : Harness, reason : String) -> Outcome {
+  let out = self.call(proto::OP_CHAT_STOP, proto::obj([("reason", proto::js(reason))]))
+  for c in self.conns {
+    c.open = false
+  }
+  if reason == "end" {
+    self.bound = false
+    self.chat_kvs.remove(self.chat)
+  }
+  out
+}
+
+/// Connection `conn` of the chat ended by itself: with none left its timers go and the chat is started again (a host
+/// waits first), else nothing is told.
+pub fn Harness::chat_dropped(self : Harness, conn : Int64, locale : String) -> Option[Outcome] {
+  for c in self.conns {
+    if c.id == conn {
+      c.open = false
+    }
+  }
+  if self.open_conns().length() > 0 {
+    return None
+  }
+  Some(self.chat_start(locale))
+}
+
+/// A frame from the server on connection `conn` of the chat (`frame` a binary frame's bytes where `binary`).
+pub fn Harness::chat_frame(self : Harness, conn : Int64, frame : String, binary : Bool) -> Outcome {
+  if proto::echoes_secret(self.secret_values(), frame) {
+    self.violate("secret_echo_blocked", "a frame carrying a secret was not delivered")
+    return Outcome::{ result: proto::InvokeResult::Err("secret_echo_blocked", "frame withheld"), steps: 0 }
+  }
+  let said = if binary { proto::b64_encode(frame) } else { frame }
+  self.call(proto::OP_CHAT_WS_FRAME, proto::obj([("conn", proto::Json::Int(conn)), ("frame", proto::js(said)), ("binary", proto::Json::Bool(binary))]))
 }
 
 // ---- speech-to-text sessions ----
@@ -837,6 +912,9 @@ fn Harness::signed(self : Harness, id : Int64, key : String, action : String) ->
 
 fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
   match e {
+    // (a chat not bound to the plugin has no sockets or timers: a tool it calls is told so)
+    proto::Effect::WsSend(id, _, _, _, _) | proto::Effect::SetTimer(id, _) if self.serving == proto::OpClass::Tool && !self.bound =>
+    proto::AsyncResult::Failed(id, "no_chat", "this chat is not bound to the plugin")
     proto::Effect::HttpRequest(id, method0, url, headers, body_said, secret_ref, enc) => {
       let mut method = method0
       // (the remote side sees bytes: a base64 body is decoded before it goes, checked by `check_effect` already)
@@ -1000,7 +1078,7 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
     }
     proto::Effect::SetTimer(id, delay) => {
       self.timer_seq = self.timer_seq + 1L
-      self.timers.push(PendingTimer::{ id, due_ms: self.now + delay, seq: self.timer_seq, stt: self.serving == proto::OpClass::Stt })
+      self.timers.push(PendingTimer::{ id, due_ms: self.now + delay, seq: self.timer_seq, of: self.serving })
       proto::AsyncResult::Ack(id)
     }
     proto::Effect::KvGet(id, key) => proto::AsyncResult::KvValue(id, self.kv.get(key))
@@ -1020,6 +1098,10 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
       proto::AsyncResult::Ack(id)
     }
     proto::Effect::ChatKvGet(id, _) | proto::Effect::ChatKvPut(id, _, _) | proto::Effect::ChatKvDel(id, _) => self.chat_kv_done(id, e)
+    proto::Effect::ChatWake(id, key) => {
+      self.wakes.push(key)
+      proto::AsyncResult::Ack(id)
+    }
     proto::Effect::EmitConnectMessage(id, uid, thread, text) =>
     match (proto::connect_author(self.manifest.id, uid), proto::connect_thread(self.manifest.id, thread)) {
       (Ok(author), Ok(t)) => {
