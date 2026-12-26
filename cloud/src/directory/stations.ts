@@ -443,17 +443,26 @@ export class DirectoryStations {
       if (mode === "tasks") {
         if (!mine && !MANAGERS.includes(role)) fail(403, "forbidden");
         if (!this.#db.one("SELECT 1 AS x FROM station_members WHERE workspace = ? AND rig IS NULL AND station != ?", workspace, station)) fail(409, "last_station");
-        // Demoting a locked home workspace to tasks-only would promote another full workspace to home; refuse if that
-        // successor workspace is unlocked (a locked station's `succeed()` refuses an unpinned home and would split-brain).
-        if (oldHome === workspace && this.#host.locked(oldHome) && !this.#host.moved(oldHome)) {
-          const nextHome = this.#db.one("SELECT workspace FROM station_members WHERE station = ? AND workspace != ? AND rig IS NULL ORDER BY enrolled_at, rowid LIMIT 1", station, workspace)?.workspace as string | undefined;
-          if (nextHome !== undefined && !this.#host.locked(nextHome)) fail(409, "locked_workspace");
-        }
+      } else {
+        if (!mine || !MANAGERS.includes(role)) fail(403, "forbidden");
+      }
+      // Changing a station's mode can shift its home workspace (ordered by full-before-rig, enrolled_at, rowid).
+      // Refuse shifting away from a locked home to an unlocked workspace: a locked station's `succeed()` refuses
+      // an unpinned home and would split-brain.
+      if (oldHome !== undefined && this.#host.locked(oldHome) && !this.#host.moved(oldHome)) {
+        const nextHome = this.#db.one(
+          "SELECT workspace FROM station_members WHERE station = ? ORDER BY CASE WHEN workspace = ? THEN ? ELSE (rig IS NOT NULL) END, enrolled_at, rowid LIMIT 1",
+          station,
+          workspace,
+          mode === "tasks" ? 1 : 0,
+        )?.workspace as string | undefined;
+        if (nextHome !== undefined && nextHome !== oldHome && !this.#host.locked(nextHome)) fail(409, "locked_workspace");
+      }
+      if (mode === "tasks") {
         if (this.#rigsFull(workspace)) fail(429, "too_many_rigs");
         // Theirs already, or (an owner's or admin's doing) theirs now: the rig's owner is who made it one.
         this.#db.run("UPDATE station_members SET rig = 1, enrolled_by = ? WHERE station = ? AND workspace = ?", sub, station, workspace);
       } else {
-        if (!mine || !MANAGERS.includes(role)) fail(403, "forbidden");
         if (this.#stationsFull(workspace)) fail(429, "too_many_stations");
         this.#db.run("UPDATE station_members SET rig = NULL WHERE station = ? AND workspace = ?", station, workspace);
       }
