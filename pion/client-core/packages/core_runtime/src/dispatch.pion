@@ -276,7 +276,7 @@ fn initial_profiles_yield(web : Bool) -> () -> Bool {
 /// Hand one parsed request the runtime does not answer itself to `sess.core`, then refresh the
 /// runtime topics the call changed (`affected_topic_for_call`, `call_refresh_followers`). `quiet`: a device call
 /// told to another account's slot beside the primary (`tell_other_slots`), its answer said by the primary's alone.
-fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool = false, reread_tried : Bool = false, profiles_yield : Option[() -> Bool] = None) -> Unit {
+fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : Bool = false, reread_tried : Bool = false, profiles_yield : Option[() -> Bool] = None, focus_was_shown : Option[Bool] = None) -> Unit {
   // Which account's database is mounted is the runtime's to change (account_switch.pion): another account switched
   // to, or one signed out, before the core answers anything of it.
   match req {
@@ -337,15 +337,20 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
     protocol::CoreRequest::Unsubscribe(id, _, _) => sess.core.router.active_sub_topic(id)
     _ => None
   }
-  let was_hidden = req is protocol::CoreRequest::Call(_, "client.focus", _, _) && !sess.core.attend_shown_now()
-  let prev_focus_ws : Array[String] = match req {
-    protocol::CoreRequest::Call(_, "client.focus", _, _) => sess.core.focus_workspaces()
-    _ => []
+  let is_focus_call = req is protocol::CoreRequest::Call(_, "client.focus", _, _)
+  let classify_focus = is_focus_call && !quiet && slot_dev(sess).held.focus_turn_kind == ""
+  let was_shown = classify_focus && match focus_was_shown {
+    Some(w) => w
+    None => sess.core.attend_shown()
   }
-  let prev_focus_stations : Array[String] = match req {
-    protocol::CoreRequest::Call(_, "client.focus", _, _) => sess.core.focus_stations()
-    _ => []
+  let was_hidden = is_focus_call && !sess.core.attend_shown_now()
+  let prev_focus_ws : Array[String] = if is_focus_call { sess.core.focus_workspaces() } else { [] }
+  let prev_focus_stations : Array[String] = if is_focus_call { sess.core.focus_stations() } else { [] }
+  let focus_win = match req {
+    protocol::CoreRequest::Call(_, "client.focus", params, _) if classify_focus => sync::focus_window_id(params)
+    _ => 0L
   }
+  let prev_focus_chat = if classify_focus { sess.core.focus_window_chat(focus_win) } else { None }
   let previous_lang = sess.core.lang
   let call = chat_call_refresh(sess, req)
   let composer = if quiet { None } else { composer_call_refresh(sess, req) }
@@ -466,7 +471,8 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       }
       if !quiet { follow_mesh_lookup(sess) }
     } else if call_name == "client.focus" {
-      if (sess.core.focus_workspaces() != prev_focus_ws || sess.core.focus_stations() != prev_focus_stations) && !sess.core.other_workspaces_on() {
+      let focus_ws_changed = sess.core.focus_workspaces() != prev_focus_ws
+      if (focus_ws_changed || sess.core.focus_stations() != prev_focus_stations) && !sess.core.other_workspaces_on() {
         let autodial_from = unsafe { pion_core_mono_us() }
         let _ = reconcile_station_autodial(sess, frame_alone=true)
         read_linked_workspaces(sess, only_unfetched=true)
@@ -485,13 +491,36 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       sess.telemetry.steps.note_part("focus", "autodial", autodial_moved_from, unsafe { pion_core_mono_us() })
       // (no page in view: an idle on-demand P2P link let go of sooner, `mesh.ts` `setBackground`)
       let shown = sess.core.attend_shown()
+      if classify_focus {
+        let dev = slot_dev(sess)
+        if dev.held.focus_turn_kind == "" {
+          dev.held.focus_turn_kind = if !was_shown && shown {
+            "show"
+          } else if was_shown && !shown {
+            "hide"
+          } else if focus_ws_changed {
+            "ws_switch"
+          } else if !sync::same_focus_window_chat(prev_focus_chat, sess.core.focus_window_chat(focus_win)) {
+            "chat_switch"
+          } else {
+            "other"
+          }
+        }
+      }
       // (hidden, the app may be stopped at any time: what is written commits now, not at its deadline)
       if !shown && !sess.core.db.is_closed() {
         let flush_from = unsafe { pion_core_mono_us() }
+        let notices_from = unsafe { pion_core_mono_us() }
         sess.core.flush_notices_saves()
+        sess.telemetry.steps.note_part("focus", "flush_notices", notices_from, unsafe { pion_core_mono_us() })
+        let heard_from = unsafe { pion_core_mono_us() }
         sess.core.flush_heard_deferred_all()
+        sess.telemetry.steps.note_part("focus", "flush_heard", heard_from, unsafe { pion_core_mono_us() })
+        let commit_from = unsafe { pion_core_mono_us() }
         let _ = sess.core.db.flush_soon()
         sess.core.sync_soon_losses_all()
+        sess.telemetry.steps.note_part("focus", "flush_commit", commit_from, unsafe { pion_core_mono_us() })
+        // Keep outer `focus:flush_hidden` intact for existing step assertions and any gap outside the inner parts.
         sess.telemetry.steps.note_part("focus", "flush_hidden", flush_from, unsafe { pion_core_mono_us() })
       }
       // (and its log checkpointed a little after, if it stays hidden: wal_checkpoint.pion)

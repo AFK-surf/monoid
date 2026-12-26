@@ -32,6 +32,15 @@ let FG_EXTRA_MAX_BYTES : Int = 1024
 let FG_BY_MAX_BYTES : Int = 640
 let FG_BY_LEADERS_MOST : Int = 24
 
+/// WAL counters read from `sql.turn`'s `wal` object, shared between `core.held` and `core.focus`.
+let HELD_WAL_KEYS : Array[(String, String)] = [
+  ("walKb", "wal_kb"), ("walWrittenKb", "wal_written_kb"), ("commitDbGrowthKb", "commit_db_growth_kb"), ("commitMs", "commit_ms"),
+  ("walWorker", "wal_worker"), ("walWorkerRuns", "wal_worker_runs"), ("walWorkerWholes", "wal_worker_wholes"),
+  ("walWorkerHookCkpts", "wal_worker_hook_ckpts"), ("walWorkerFallback", "wal_worker_fallback"),
+  ("walWorkerPartials", "wal_worker_partials"), ("walWorkerHwWaits", "wal_worker_hw_waits"), ("walSqliteVer", "wal_sqlite_ver"),
+  ("walWorkerCan", "wal_worker_can"),
+]
+
 struct HeldTurns {
   mut rounds : Int
   mut ms : Int64
@@ -58,8 +67,8 @@ struct HeldTurns {
   mut asked_from : Int64
   mut asked_us_from : Int64
   mut cpu_us_from : Int64
-  /// (shown, `csw_delta`) of the worst turn; (count, worst ms) of shown ones; (shown, `pion_core_thread_csw`) as a turn
-  /// began (-1 where unknown or not reporting, or a turn of another session's: its switches then unsaid).
+  /// `csw_delta` of the worst turn; (count, worst ms) of shown ones; `pion_core_thread_csw` as a turn began
+  /// (-1 where unknown or not reporting).
   mut worst_ctx : (Bool, Option[(Int64, Int64)])
   mut worst_faults : Option[(Int64, Int64)]
   mut worst_sched_wait_us : Option[Int64]
@@ -76,7 +85,7 @@ struct HeldTurns {
   mut faults_from : Int64
   mut sched_wait_us_from : Int64
   mut shown : (Int, Int64)
-  mut turn_from : (Bool, Int64)
+  mut turn_from : Int64
   /// The app's subscriptions and calls the core answered in front (no wake), every one however short, in the window
   /// `core.fg` says once a minute (`fg_record`): how many, those of 16 ms or more, the longest and what it asked, and
   /// how many fell in each of `FG_BUCKETS_US`'s bands.
@@ -98,7 +107,26 @@ struct HeldTurns {
   fg_call_over16_by : Map[String, (Int, Int64)]
   mut fg_call_worst_detail : Option[base_codec::Json]
   mut fg_sent_at : Option[Int64]
-  /// A turn ended with reporting off: both windows, and the shell's meter, are begun again before the next one counted.
+  /// Per-window summary for every `client.focus` call (including `<16ms` and `<100ms`), emitted as `core.focus`.
+  mut focus_seq : Int
+  mut focus_n : Int
+  mut focus_over_16 : Int
+  mut focus_over_100 : Int
+  focus_buckets : Array[Int]
+  focus_by_kind : Map[String, Int]
+  focus_over100_by_kind : Map[String, Int]
+  mut focus_max_us : Int64
+  mut focus_max_kind : String
+  mut focus_max_shown : Bool
+  mut focus_max_cpu_us : Option[Int64]
+  mut focus_max_sql_us : Int64
+  mut focus_max_sql_n : Int64
+  mut focus_max_steps : base_codec::Json
+  mut focus_max_sql_top : Option[String]
+  mut focus_max_wal : Option[String]
+  mut focus_sent_at : Option[Int64]
+  mut focus_turn_kind : String
+  /// A turn ended with reporting off: all windows, and the shell's meter, are begun again before the next one counted.
   mut unreported : Bool
 }
 
@@ -106,9 +134,12 @@ fn HeldTurns::new() -> HeldTurns {
   HeldTurns::{
     rounds: 0, ms: 0L, worst_ms: 0L, worst_holder: "", worst_wal: None, worst_dirty: 0L, worst_top: base_codec::json_arr([]), worst_steps: base_codec::json_arr([]),
     worst_asked: 0L, worst_asked_us: 0L, worst_sqlite_us: None, worst_cache_miss: None, worst_cpu_us: None, rounds_cpu_us: 0L, rounds_cpu_known: true,
-    sent_at: None, window_from: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, worst_process: (None, None), worst_seen: "", process_from: (-1L, -1L), faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: (false, -1L), fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
+    sent_at: None, window_from: None, asked_from: 0L, asked_us_from: 0L, cpu_us_from: -1L, worst_ctx: (false, None), worst_faults: None, worst_sched_wait_us: None, worst_nice: None, worst_process: (None, None), worst_seen: "", process_from: (-1L, -1L), faults_from: -1L, sched_wait_us_from: -1L, shown: (0, 0L), turn_from: -1L, fg_seq: 0, fg_sub_by: Map::new(), fg_call_by: Map::new(), fg_sub_n: 0, fg_sub_over_16: 0, fg_sub_max_us: 0L,
     fg_sub_over16_by: Map::new(), fg_sub_worst_detail: None, fg_sub_worst: "", fg_sub_buckets: Array::make(FG_BUCKETS, 0), fg_call_n: 0, fg_call_over_16: 0, fg_call_max_us: 0L,
-    fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None, unreported: false,
+    fg_call_over16_by: Map::new(), fg_call_worst_detail: None, fg_call_worst: "", fg_call_buckets: Array::make(FG_BUCKETS, 0), fg_sent_at: None,
+    focus_seq: 0, focus_n: 0, focus_over_16: 0, focus_over_100: 0, focus_buckets: Array::make(FG_BUCKETS, 0), focus_by_kind: Map::new(), focus_over100_by_kind: Map::new(),
+    focus_max_us: 0L, focus_max_kind: "", focus_max_shown: false, focus_max_cpu_us: None, focus_max_sql_us: 0L, focus_max_sql_n: 0L,
+    focus_max_steps: base_codec::json_arr([]), focus_max_sql_top: None, focus_max_wal: None, focus_sent_at: None, focus_turn_kind: "", unreported: false,
   }
 }
 
@@ -184,6 +215,7 @@ fn held_begin(sess : RuntimeSession) -> Unit {
     let _ = sql::meter(sess.sh, take=true)
     h.held_anew(sess.sh.rt.now())
     h.fg_anew()
+    h.focus_anew()
     h.unreported = false
   }
   // (a turn begun with reporting off counts for nothing, though it turns it on: the first of all does so)
@@ -194,7 +226,8 @@ fn held_begin(sess : RuntimeSession) -> Unit {
   h.asked_from = t.calls
   h.asked_us_from = t.us
   h.cpu_us_from = unsafe { pion_core_thread_cpu_us() }
-  h.turn_from = (sess.core.attend_shown(), if t.mark == "" { -1L } else { unsafe { pion_core_thread_csw() } })
+  h.turn_from = if t.mark == "" { -1L } else { unsafe { pion_core_thread_csw() } }
+  h.focus_turn_kind = ""
   h.faults_from = if t.mark == "" { -1L } else { unsafe { pion_core_thread_faults() } }
   h.sched_wait_us_from = if t.mark == "" { -1L } else { unsafe { pion_core_thread_sched_wait_us() } }
   h.process_from = if t.mark == "" { (-1L, -1L) } else { (unsafe { pion_core_process_cpu_us() }, unsafe { pion_core_asleep_us() }) }
@@ -381,8 +414,10 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   let h = sess.held
   let cpu_from = h.cpu_us_from
   h.cpu_us_from = -1L
-  let (shown_from, csw_from) = h.turn_from
-  h.turn_from = (false, -1L)
+  let csw_from = h.turn_from
+  h.turn_from = -1L
+  let focus_kind = h.focus_turn_kind
+  h.focus_turn_kind = ""
   let faults_from = h.faults_from
   h.faults_from = -1L
   let sched_wait_from = h.sched_wait_us_from
@@ -396,8 +431,18 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
     h.unreported = true
     return
   }
-  // The native SQL meter consumes the peak commit. Share one snapshot when both spans need it.
-  let cpu_end = if ms >= HELD_MS { Some(unsafe { pion_core_thread_cpu_us() }) } else { None }
+  // The native SQL meter consumes the peak commit. Share one snapshot when core.held, core.fg, or core.focus needs it.
+  let cpu_box : Array[Option[Int64]] = [if ms >= HELD_MS { Some(unsafe { pion_core_thread_cpu_us() }) } else { None }]
+  let read_cpu = fn() -> Int64 {
+    match cpu_box[0] {
+      Some(c) => c
+      None => {
+        let c = unsafe { pion_core_thread_cpu_us() }
+        cpu_box[0] = Some(c)
+        c
+      }
+    }
+  }
   let csw_end = if ms >= HELD_MS && csw_from >= 0L { unsafe { pion_core_thread_csw() } } else { -1L }
   let faults_end = if ms >= HELD_MS && faults_from >= 0L { unsafe { pion_core_thread_faults() } } else { -1L }
   let sched_wait_end = if ms >= HELD_MS && sched_wait_from >= 0L { unsafe { pion_core_thread_sched_wait_us() } } else { -1L }
@@ -407,21 +452,54 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   )
   let nice_end = if ms >= HELD_MS { nice_known(unsafe { pion_core_thread_nice() }) } else { None }
   let seen = if ms >= HELD_MS && ms > h.worst_ms { turn_seen() } else { "" }
-  let snapshot = if ms >= HELD_MS && ms > h.worst_ms { Some(sql::turn_top(sess.sh, ms)) } else { None }
+  let snap_box : Array[Option[sql::SqlResult[base_codec::Json]]] = [None]
+  let take_snap = fn() -> sql::SqlResult[base_codec::Json] {
+    match snap_box[0] {
+      Some(j) => j
+      None => {
+        let j = sql::turn_top(sess.sh, ms)
+        snap_box[0] = Some(j)
+        j
+      }
+    }
+  }
+  let now_ms = sess.sh.rt.now()
+  let shown_now = sess.core.attend_shown()
   if !wake {
     match raw {
       Some(r) => {
         let detail = if held_us >= FG_OVER_US && fg_new_max(h, r, held_us) {
           Some(fn() -> base_codec::Json {
-            let cpu = match cpu_end { Some(c) => c; None => unsafe { pion_core_thread_cpu_us() } }
+            let cpu = read_cpu()
             let t = sql::statements(sess.sh)
-            let report = match snapshot { Some(j) => j; None => sql::turn_top(sess.sh, ms) }
-            fg_detail(cpu_from, cpu, t.us - h.asked_us_from, t.calls - h.asked_from, slot_dev(sess).telemetry.steps.turn_top(held_us, 3), report)
+            fg_detail(cpu_from, cpu, t.us - h.asked_us_from, t.calls - h.asked_from, slot_dev(sess).telemetry.steps.turn_top(held_us, 3), take_snap())
           })
         } else { None }
-        match fg_record(h, sess.sh.rt.now(), held_us, r, detail=detail, stations=sess.station_online.length()) {
+        match fg_record(h, now_ms, held_us, r, detail=detail, stations=sess.station_online.length()) {
           Some(attrs) => sess.core.client_span("core.fg", attrs)
           None => ()
+        }
+        if is_focus_call(r) {
+          let focus_detail = if held_us >= FG_OVER_US && held_us > h.focus_max_us {
+            Some(fn() -> FocusDetail {
+              let cpu_now = read_cpu()
+              let cpu_us = if cpu_from >= 0L && cpu_now >= cpu_from { Some(cpu_now - cpu_from) } else { None }
+              let report = take_snap()
+              FocusDetail::{ cpu_us, sql_top: focus_sql_top_json(report), wal: focus_wal_json(report) }
+            })
+          } else { None }
+          let focus_turn = fn() -> FocusTurn {
+            let t = sql::statements(sess.sh)
+            FocusTurn::{
+              sql_us: t.us - h.asked_us_from,
+              sql_n: t.calls - h.asked_from,
+              steps: slot_dev(sess).telemetry.steps.turn_top(held_us, HELD_STEPS_MOST),
+            }
+          }
+          match focus_record(h, now_ms, held_us, focus_kind, shown_now, turn=Some(focus_turn), detail=focus_detail, stations=sess.station_online.length()) {
+            Some(attrs) => sess.core.client_span("core.focus", attrs)
+            None => ()
+          }
         }
       }
       None => ()
@@ -431,8 +509,9 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
     return
   }
   let holder = if wake { "wake" } else { match raw { Some(r) => held_holder(r); None => "message" } }
-  let cpu_now = cpu_end.unwrap_or(-1L)
+  let cpu_now = cpu_box[0].unwrap_or(-1L)
   let cpu_us = if cpu_from >= 0L && cpu_now >= cpu_from { Some(cpu_now - cpu_from) } else { None }
+  let snapshot = if ms > h.worst_ms { Some(take_snap()) } else { None }
   // (made only where it is the worst yet: `held_count`)
   let turn = fn() -> HeldTurn {
     let t = sql::statements(sess.sh)
@@ -445,7 +524,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
       cache_miss,
     }
   }
-  let (shown, csw) = (shown_from || sess.core.attend_shown(), csw_delta(csw_from, csw_end))
+  let (shown, csw) = (shown_now, csw_delta(csw_from, csw_end))
   let faults = csw_delta(faults_from, faults_end)
   let sched_wait_us = sched_wait_delta(sched_wait_from, sched_wait_end)
   match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db), snapshot=snapshot, shown=shown, csw=csw, faults=faults, sched_wait_us=sched_wait_us, nice=nice_end, process=process, seen=seen) {
@@ -590,13 +669,7 @@ fn held_count(
     attrs.push(("stillfail.sql.write_top", base_codec::json_str(base_codec::json_stringify(wt))))
   }
   if h.worst_wal is Some(wal) {
-    for pair in [
-      ("walKb", "wal_kb"), ("walWrittenKb", "wal_written_kb"), ("commitDbGrowthKb", "commit_db_growth_kb"), ("commitMs", "commit_ms"),
-      ("walWorker", "wal_worker"), ("walWorkerRuns", "wal_worker_runs"), ("walWorkerWholes", "wal_worker_wholes"),
-      ("walWorkerHookCkpts", "wal_worker_hook_ckpts"), ("walWorkerFallback", "wal_worker_fallback"),
-      ("walWorkerPartials", "wal_worker_partials"), ("walWorkerHwWaits", "wal_worker_hw_waits"), ("walSqliteVer", "wal_sqlite_ver"),
-      ("walWorkerCan", "wal_worker_can"),
-    ] {
+    for pair in HELD_WAL_KEYS {
       match base_codec::json_get(wal, pair.0) {
         Some(base_codec::Json::Num(n, _)) => attrs.push(("stillfail.sql." + pair.1, base_codec::json_int64(n.to_int64())))
         _ => ()
