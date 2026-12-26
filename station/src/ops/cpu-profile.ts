@@ -9,7 +9,7 @@
 // waiting for the answer.
 import { randomUUID } from "node:crypto";
 import { type FSWatcher, watch } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, stat, utimes } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, utimes } from "node:fs/promises";
 import { Session, type Profiler } from "node:inspector/promises";
 import { join } from "node:path";
 import { positionals, writePrivateSoon } from "./files.ts";
@@ -91,6 +91,40 @@ function parseRequest(raw: string): { seconds: number; id: string | null } {
   }
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message || String(error) : String(error);
+}
+
+function parseAnswer(raw: string): CpuProfileAnswer | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.error === "string") return { error: obj.error };
+    if (
+      typeof obj.path === "string" &&
+      obj.path !== "" &&
+      typeof obj.bytes === "number" && Number.isFinite(obj.bytes) && obj.bytes >= 0 &&
+      typeof obj.ms === "number" && Number.isFinite(obj.ms) && obj.ms >= 0 &&
+      typeof obj.seconds === "number" && Number.isFinite(obj.seconds) && obj.seconds >= 0 &&
+      typeof obj.samples === "number" && Number.isFinite(obj.samples) && obj.samples >= 0
+    ) {
+      return { path: obj.path, bytes: obj.bytes, ms: obj.ms, seconds: obj.seconds, samples: obj.samples };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function removeOlderProfiles(dir: string, keepName: string): Promise<void> {
+  const entries = await readdir(dir).catch(() => null);
+  if (entries === null) return;
+  for (const name of entries) {
+    if (PROFILE.test(name) && name !== keepName) await rm(join(dir, name), { force: true }).catch(() => {});
+  }
+}
+
 function defaultWaitForCapture(ms: number, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
   return new Promise((resolve) => {
@@ -161,26 +195,26 @@ export function answerCpuProfileRequests(data: string, opts: CpuProfileOptions =
 
   const writeAnswer = (id: string | null, answer: CpuProfileAnswer) =>
     writePrivateSoon(answerFile(dir, id), JSON.stringify(answer)).catch((error) =>
-      log.warn("cpu-profile", "cpu profile's answer not written", { error: (error as Error).message }),
+      log.warn("cpu-profile", "cpu profile's answer not written", { error: errorMessage(error) }),
     );
 
   const runCapture = async (seconds: number, id: string | null): Promise<void> => {
-    const filename = `cpu-${new Date(now()).toISOString().replace(/[:.]/g, "-")}.cpuprofile`;
-    const path = join(dir, filename);
     const started = now();
     let answer: CpuProfileAnswer;
     try {
       const profile = await captureCpuProfile(seconds * 1000, stopController.signal, wait, createSession);
-      await writePrivateSoon(path, JSON.stringify(profile));
-      for (const name of await readdir(dir)) {
-        if (PROFILE.test(name) && name !== filename) await rm(join(dir, name), { force: true });
-      }
+      if (stopController.signal.aborted) throw new Error("station stopping");
+      const filename = `cpu-${new Date(now()).toISOString().replace(/[:.]/g, "-")}.cpuprofile`;
+      const path = join(dir, filename);
+      const body = JSON.stringify(profile);
+      await writePrivateSoon(path, body);
+      await removeOlderProfiles(dir, filename);
       const samples = Array.isArray(profile.samples) ? profile.samples.length : 0;
-      answer = { path, bytes: (await stat(path)).size, ms: Math.max(0, now() - started), seconds, samples };
+      answer = { path, bytes: Buffer.byteLength(body), ms: Math.max(0, now() - started), seconds, samples };
       log.info("cpu-profile", "cpu profile written", answer);
     } catch (error) {
-      await rm(path, { force: true }).catch(() => {});
-      answer = { error: (error as Error).message };
+      // Never unlink `path`: writePrivateSoon writes atomically, and an earlier valid profile at the same millisecond may still live there.
+      answer = { error: errorMessage(error) };
       log.warn("cpu-profile", "cpu profile not written", answer);
     }
     await writeAnswer(id, answer);
@@ -218,11 +252,23 @@ export function answerCpuProfileRequests(data: string, opts: CpuProfileOptions =
   const look = () => {
     if (stopped || scanQueued) return;
     scanQueued = true;
-    scanning = scanning.then(async () => {
-      scanQueued = false;
-      if (stopped) return;
-      if (await claimOne()) look();
-    });
+    scanning = scanning
+      .then(async () => {
+        scanQueued = false;
+        if (stopped) return;
+        if (await claimOne()) look();
+      })
+      .catch((error) => {
+        scanQueued = false;
+        log.warn("cpu-profile", "cpu profile scan failed", { error: errorMessage(error) });
+      });
+  };
+
+  const closeWatcher = (w: FSWatcher | null) => {
+    if (w === null) return;
+    try {
+      w.close();
+    } catch {}
   };
 
   const notWatching = (error: unknown) =>
@@ -238,7 +284,7 @@ export function answerCpuProfileRequests(data: string, opts: CpuProfileOptions =
         w.on("error", (error) => {
           notWatching(error);
           if (watcher === w) watcher = null;
-          w.close();
+          closeWatcher(w);
         });
       } catch (error) {
         // Not watched: a request is still taken when the station starts, and the command's touches are not seen.
@@ -251,8 +297,9 @@ export function answerCpuProfileRequests(data: string, opts: CpuProfileOptions =
   return () => {
     stopped = true;
     stopController.abort();
-    watcher?.close();
+    const w = watcher;
     watcher = null;
+    closeWatcher(w);
   };
 }
 
@@ -268,8 +315,8 @@ export async function cpuProfileCommand(
     requestId?: string;
   } = {},
 ): Promise<number> {
-  const waitMs = opts.waitMs ?? seconds * 1000 + WAIT_SLACK_MS;
-  const now = opts.now ?? wall.now;
+  const waitMs = Math.max(0, opts.waitMs ?? seconds * 1000 + WAIT_SLACK_MS);
+  const now = opts.now ?? (() => wall.mono());
   const sleep = opts.sleep ?? wall.sleep;
   const id = opts.requestId ?? `${process.pid}-${randomUUID().slice(0, 8)}`;
   const dir = runDir(data);
@@ -279,22 +326,36 @@ export async function cpuProfileCommand(
   // Single request path: if two CLIs fire in the same millisecond before the station renames the first request away,
   // the second write overwrites the first and the overwritten CLI times out instead of seeing `already running`.
   await writePrivateSoon(request, JSON.stringify({ pid: process.pid, seconds, id }));
-  let answer: CpuProfileAnswer | null = null;
-  for (const until = now() + waitMs; now() < until; ) {
+  let answeredRaw: string | null = null;
+  let waited = 0;
+  const until = now() + waitMs;
+  for (;;) {
     const said = await readFile(answerPath, "utf8").catch(() => null);
     if (said !== null) {
-      answer = JSON.parse(said) as CpuProfileAnswer;
+      answeredRaw = said;
       break;
     }
+    if (waited >= waitMs || now() >= until) break;
     // Not taken yet: told again (a station whose watcher missed it, or started after it); taken, it is gone.
-    const stamp = new Date(now());
+    const stamp = new Date(wall.now());
     await utimes(request, stamp, stamp).catch(() => {});
-    await sleep(LOOK_MS);
+    const step = Math.min(LOOK_MS, Math.max(0, waitMs - waited));
+    await sleep(step);
+    waited += step;
   }
   await rm(answerPath, { force: true });
-  if (answer === null) {
-    await rm(request, { force: true });
+  if (answeredRaw === null) {
+    const current = await readFile(request, "utf8").catch(() => null);
+    if (current !== null) {
+      const currentId = parseRequest(current).id;
+      if (currentId === null || currentId === id) await rm(request, { force: true }).catch(() => {});
+    }
     console.error("the station did not answer: is it running on this data directory?");
+    return 1;
+  }
+  const answer = parseAnswer(answeredRaw);
+  if (answer === null) {
+    console.error("the station returned an invalid cpu profile answer");
     return 1;
   }
   if ("error" in answer) {
