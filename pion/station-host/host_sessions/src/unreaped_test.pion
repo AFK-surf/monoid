@@ -2,6 +2,7 @@
 // process reaps none: a probe by signal takes it for one that runs, and what asks here whether it is over must not.
 
 import "base_codec"
+import "host_runtime"
 import "host_shim"
 import "host_upkeep"
 import "proc"
@@ -75,6 +76,24 @@ test "what a runner that is over and not reaped left is cleared for the next of 
   ur_end(w, child)
   rl_rm_tree(data)
   debug_assert(ended.is_ok() && !left, "kept: " + (match ended { Err(why) => why; Ok(_) => "its file" }))
+}
+
+test "a machine that a process over and not reaped was starting is let go" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let data = rl_temp_dir("unreaped-colab")
+  let state = data + "/colab/state.json"
+  debug_assert(station_sys::mkdir_p(data + "/colab"), "mkdir pool")
+  let (child, pids) = ur_start(w, UR_PARENT_PY)
+  let vm = fn(holder : Int) -> base_codec::Json { base_codec::json_obj([("state", base_codec::json_str("starting")), ("holder", base_codec::json_int(holder))]) }
+  let doc = base_codec::json_obj([("vms", base_codec::json_obj([("over", vm(pids[0])), ("runs", vm(pids[1]))]))])
+  debug_assert(station_sys::write_file_mode(state, base_codec::json_stringify(doc).to_bytes(), 384, false), "write it")
+  ur_kill(pids[0])
+  let reaped = host_upkeep::reap_colab(w, host_runtime::CancelToken::new(), data, base_codec::json_obj([]), "/usr/bin/true", "-")
+  let left = match station_sys::read_file_strict(state) { Ok(b) => b.to_string(); Err(_) => panic("read it") }
+  ur_end(w, child)
+  rl_rm_tree(data)
+  debug_assert(reaped.is_ok() && !left.contains("\"over\"") && left.contains("\"runs\""), "left: " + left)
 }
 
 test "a process whose first thread alone has ended is not over" (w : World) {

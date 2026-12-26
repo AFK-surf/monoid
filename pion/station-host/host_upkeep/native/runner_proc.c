@@ -530,6 +530,26 @@ static int all_over(const Proc *ps, int n, int64_t until) {
 
 static int ended(const Proc *p) { return p->state == 'Z' || p->state == 'X'; }
 
+#ifndef __APPLE__
+// Whether a `/proc` mounted here hides processes from some users (`hidepid`), or that cannot be read. Which of several
+// mounts is the one looked at is not asked.
+static int proc_hides(void) {
+    FILE *f = fopen("/proc/self/mountinfo", "re");
+    if (!f) return 1;
+    char *line = NULL;
+    size_t cap = 0;
+    int hides = 0;
+    while (!hides && getline(&line, &cap, f) > 0) {
+        const char *how = strstr(line, "hidepid=");
+        hides = how && how[8] != '0' && strncmp(how + 8, "off", 3);
+    }
+    if (ferror(f)) hides = 1;
+    free(line);
+    fclose(f);
+    return hides;
+}
+#endif
+
 // The processes that may be in the group `pgid`, whoever's they are. NULL: the system does not list them all.
 static int *pids_near(int pgid, int *count) {
 #ifdef __APPLE__
@@ -545,8 +565,8 @@ static int *pids_near(int pgid, int *count) {
     }
 #else
     (void)pgid;
-    // (mounted so that others' processes are hidden, it does not say who else is in the group)
-    if (access("/proc/1/stat", R_OK)) return NULL;
+    // (it would not say who else is in the group)
+    if (proc_hides()) return NULL;
     return pids_listed(0, count);
 #endif
 }
