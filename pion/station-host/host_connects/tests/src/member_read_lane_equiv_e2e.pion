@@ -534,7 +534,8 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
       let ends_now = fn() -> Int { match host_sessions::member_read_lane_for(data) { Some(l) => l.timeline_ends_taken(); None => 0 } }
       let mut ends = ends_now()
       // (what the actor's connection ran: settled for an ask once the actor answered the ask after it, the barrier,
-      // which itself runs no statement there (checked first))
+      // which itself runs no statement there (checked first, and for each write: what the barrier ran after one is what
+      // that write left undone))
       let mut counts = eqv_actor_counts(data)
       let members_of = fn(path : String) -> Int {
         let parts = path.split("/")
@@ -655,6 +656,9 @@ fn eqv_run(w : World, base : String, name : String, inline : Bool, wrong : Array
           if l != 0 { wrong.push(name + " " + label + ": the meter lost some of what the actor ran") }
           if g > most { wrong.push(name + " " + label + ": the gate ran " + g.to_string() + " statements, at most " + most.to_string()) }
           if r != 0 { wrong.push(name + " " + label + ": " + r.to_string() + " other reads on the actor's connection " + eqv_actor_prints(data)) }
+        }
+        if !eqv_member_read(method, bare) && (r != 0 || wr != 0) {
+          wrong.push(name + " " + label + ": left " + r.to_string() + " reads and " + wr.to_string() + " writes to the next ask " + eqv_actor_prints(data))
         }
         // (a route the actor answers itself reads there as it did before the lane, whatever it read: not the lane's to
         // account for, so what it ran there is no part of the comparison (its first answer reads what its overview has
@@ -847,6 +851,9 @@ fn test_member_read_lane_equivalence(w : World, base : String) -> Result[Unit, S
   let _ = station_sys::write_file_atomic(out + "/read-lane-equiv-inline.txt", (before.join("\n") + "\n").to_bytes())
   let _ = station_sys::write_file_atomic(out + "/read-lane-equiv-lane.txt", (after.join("\n") + "\n").to_bytes())
   if before.length() != after.length() { return Err("asks: " + before.length().to_string() + " as the actor read them, " + after.length().to_string() + " on the lane") }
+  // (what a member's read ran on the actor's connection: the gate alone, within its bound, but where it stays; and a
+  // write left nothing: said first, for what one left makes the two stations differ below)
+  if wrong.length() > 0 { return Err("member request or actor read check failed:\n  " + wrong.join("\n  ")) }
   let diffs : Array[String] = []
   for i in 0..<before.length() {
     if before[i] != after[i] && diffs.length() < 5 {
@@ -854,8 +861,6 @@ fn test_member_read_lane_equivalence(w : World, base : String) -> Result[Unit, S
     }
   }
   if diffs.length() > 0 { return Err("the read lane answers otherwise than the actor did (" + out + "/read-lane-equiv-*.txt):\n  " + diffs.join("\n  ")) }
-  // (what a member's read ran on the actor's connection: the gate alone, within its bound, but where it stays)
-  if wrong.length() > 0 { return Err("member request or actor read check failed:\n  " + wrong.join("\n  ")) }
   for l in after {
     if !l.starts_with("unseen GET ") { continue }
     match eqv_unseen_said(l) { Some(e) => return Err(e); None => () }
