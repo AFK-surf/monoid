@@ -6320,11 +6320,11 @@ class PlanLaneGatesTest(unittest.TestCase):
         # Workflow structure parity and sparse-checkout identity.
         for job, cold_job, arch, cap in (
             ("pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "400"),
-            ("pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "320"),
+            ("pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "400"),
         ):
             cold = blocks[cold_job]
             self.assertIn(f'PION_CACHE_MAX_MB: "{cap}"', cold)
-            self.assertIn("DEADLINE=135", cold)
+            self.assertIn("DEADLINE=150", cold)
             self.assertIn(f'build-stillfail.sh windows "$RUNNER_TEMP/libstillfail_win_{arch}.a"', cold)
             self.assertNotIn("check-native-host.sh", cold)
             self.assertNotIn("fetch-webview2", cold)

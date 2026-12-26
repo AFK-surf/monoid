@@ -6528,7 +6528,8 @@ jobs:
           export PATH="$LLVM:$PATH"
           clang --version | head -n 1
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
-          DEADLINE=135
+          # pack-ci, tar, and upload took 6-8s; 150s leaves 30s headroom within 3m.
+          DEADLINE=150
           left=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) ))
           if [ "$left" -le 0 ]; then
             echo "::error::Windows x64 cold CAS prewarm ran out of time before starting"
@@ -6600,7 +6601,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 3
     env:
-      PION_CACHE_MAX_MB: "320"
+      PION_CACHE_MAX_MB: "400"
     defaults:
       run:
         shell: bash
@@ -7241,7 +7242,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 3
     env:
-      PION_CACHE_MAX_MB: "320"
+      PION_CACHE_MAX_MB: "400"
     defaults:
       run:
         shell: bash
@@ -7544,7 +7545,8 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 STILLFAIL_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          DEADLINE=135
+          # pack-ci, tar, and upload took 6-8s; 150s leaves 30s headroom within 3m.
+          DEADLINE=150
           left=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) ))
           if [ "$left" -le 0 ]; then
             echo "::error::Windows ARM64 cold CAS prewarm ran out of time before starting"
