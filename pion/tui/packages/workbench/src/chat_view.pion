@@ -120,11 +120,13 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
     previous[self.scroll.offset].message
   } else { -1 }
   self.transcript = []
+  self.message_starts.clear()
   let theme = self.theme
   let text_ink = widgets::style(theme.text, -1, 0)
   let muted = widgets::style(theme.muted, -1, 0)
   let messages = list(self.chat, "messages")
   for i in 0..<messages.length() {
+    self.message_starts.push(self.transcript.length())
     let message = messages[i]
     let text = words(message, "text")
     let who = first(words(field(message, "by"), "name"), words(message, "author"))
@@ -161,6 +163,7 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
     } else if message_kind != "" { self.push_line(if message_kind == "login" { "↗  " + tui_words::tr("tui.ui.chat.loginCardHint") } else { "!  " + tui_words::tr("tui.ui.chat.inputCardHint") }, widgets::style(theme.warning_amber, -1, 0), i) }
     self.push_line("", text_ink, i)
   }
+  self.message_starts.push(self.transcript.length())
   let outbox = list(self.chat, "outbox")
   for i in 0..<outbox.length() {
     let entry = outbox[i]

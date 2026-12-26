@@ -220,6 +220,46 @@ test "multi-select options card toggles and submits options array in card order"
   }
 }
 
+test "chat arrows show the message that q will quote across a long reply" {
+  let ui = zh_new("reading")
+  let _ = ui.open_workspace("team")
+  let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+  let lines = []
+  for i in 1..<33 { lines.push("Pack " + i.to_string() + " is ready for pickup.") }
+  let _ = ui.topic("chat", chat_params(), object([
+    ("title", str("Afternoon pickup")), ("thread", object([("id", int(42L))])),
+    ("messages", codec::Json::Array([
+      object([("seq", int(1L)), ("author", str("Rin")), ("text", str("Use the west gate."))]),
+      object([("seq", int(2L)), ("author", str("Kai")), ("text", str(lines.join("\n")))]),
+      object([("seq", int(3L)), ("author", str("Lee")), ("text", str("See you there."))]),
+    ])),
+  ]))
+  let screen = cellbuf::ScreenBuf::new(72, 16)
+  let terminal = tuitest::Terminal::new(72, 16)
+  let first = roundtrip(ui, screen, terminal)
+  need(first.contains("See you there.") && !first.contains("Use the west gate."), "start at the end")
+  let _ = key(ui, 27)
+  let _ = key(ui, 57352)
+  let _ = roundtrip(ui, screen, terminal)
+  let _ = key(ui, 57352)
+  let above = roundtrip(ui, screen, terminal)
+  let _ = key(ui, 113)
+  need(ui.composer.quote.contains("Use the west gate."), "q quotes Rin")
+  need(above.contains("Use the west gate."), "show Rin before quoting")
+  let _ = key(ui, 27)
+  let _ = key(ui, 27)
+  let _ = key(ui, 57353)
+  let _ = roundtrip(ui, screen, terminal)
+  let _ = key(ui, 57353)
+  need(roundtrip(ui, screen, terminal).contains("See you there."), "show Lee after moving down")
+  need(!ui.scroll.locked, "moving back to the last message follows the tail")
+  let _ = key(ui, 57354)
+  let page = roundtrip(ui, screen, terminal)
+  need(!page.contains("See you there.") && ui.scroll.locked, "Page Up still scrolls by lines")
+  let _ = key(ui, 57355)
+  need(roundtrip(ui, screen, terminal).contains("See you there."), "Page Down returns to the tail")
+}
+
 test "composer routes editor, real chat send, matching outbox, and mouse scroll lock" {
   let ui = zh_demo()
   let _ = ui.handle(input::Event::Paste("中文\ntwo\nthree\nfour\nfive\nsix".to_bytes()))

@@ -87,6 +87,7 @@ pub struct Workbench {
   mut history_dirty : Bool
   mut history_width : Int
   mut transcript : Array[TranscriptRow]
+  message_starts : Array[Int]
   mut seen_seq : Int64
   mut arrivals : Int
   mut visible_height : Int
@@ -133,7 +134,7 @@ pub fn Workbench::new(client_prefix : String) -> Workbench {
     lock_view: codec::Json::Null, live: codec::Json::Null, history: codec::Json::Null, tail: [], tail_dirty: true, live_session: "", drafts: codec::Json::Null, prefs: codec::Json::Null, new_chat: codec::Json::Null,
     pick: codec::Json::Null, skills: codec::Json::Null, stations: codec::Json::Null, login: Map::new(), login_leases: Map::new(), qr: Map::new(),
     auth_url: "", auth_listening: false, pair_started: false, result: "", result_error: false, field: widgets::TextInput::new("", false),
-    cache: richtext::HistoryCache::new(), history_dirty: true, history_width: 0, transcript: [], seen_seq: 0L,
+    cache: richtext::HistoryCache::new(), history_dirty: true, history_width: 0, transcript: [], message_starts: [], seen_seq: 0L,
     arrivals: 0, visible_height: 0, selected_message: -1, anchor_seq: None, anchor_requested: false, draft_cleared: false, collapsed: Map::new(), quote: [], pending: [],
     send_id: 0, client_prefix, list_at: 0, sidebar_rows: [], board_col: 0, board_row: 0, menu_row: codec::Json::Null,
     selection: 0, card_picks: [], keymap_scroll: 0, command_result: codec::Json::Null, find_hits: [], find_index: -1, search_text: "",
@@ -208,6 +209,7 @@ fn Workbench::clear_chat(self : Workbench, actions : Array[Action], save_draft :
   self.composer.reset()
   self.draft_cleared = false
   self.transcript = []
+  self.message_starts.clear()
   self.selected_message = -1
   self.anchor_seq = None
   self.seen_seq = 0L

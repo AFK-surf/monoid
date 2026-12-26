@@ -147,7 +147,19 @@ fn Workbench::reader_key(self : Workbench, key : Int) -> Array[Action] {
     }
   } else if key == 57353 || key == 106 || key == 57352 || key == 107 {
     let delta = if key == 57353 || key == 106 { 1 } else { -1 }
+    let previous = self.selected_message
     self.selected_message = widgets::clamp(self.selected_message + delta, 0, messages.length() + list(self.chat, "outbox").length())
+    let i = self.selected_message
+    if i != previous && i < messages.length() && self.visible_height > 0 && self.history_width > 0 {
+      self.rebuild_transcript(self.history_width)
+      // Include the separator so returning to the last message can resume following the tail.
+      let start = self.message_starts[i]
+      let end = self.message_starts[i + 1]
+      let top = if end - start >= self.visible_height { start } else {
+        widgets::clamp(self.scroll.offset, end - self.visible_height, start)
+      }
+      return self.scroll_chat(top - self.scroll.offset)
+    }
     return self.scroll_chat(delta)
   } else if key == 13 { return self.open_message(self.selected_message) }
   else if key == 113 { return self.quote_message() }
