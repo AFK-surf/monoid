@@ -9,7 +9,9 @@ import "sql_db"
 //
 // A member binds a plugin to a chat of their own (`POST /plugins/chats` `{session, plugin, input}`: `input` is the
 // plugin's own, handed over by its app), unbinds it (`POST /plugins/chats/unbind`), starts one its faults stopped again
-// (`POST /plugins/chats/again`), and is told of them (`GET /plugins/chats`). The rows are kept here, one a chat and
+// (`POST /plugins/chats/again`), and is told of them (`GET /plugins/chats`, read again as `plugin_chats` says it changed).
+// Their app asks a plugin of theirs things in the plugin's own words (`POST /plugins/chats/ask` `{session, plugin, name,
+// args}`) and shows what it shows of the chat (`view`): the binding member's alone, no other member's. The rows are kept here, one a chat and
 // plugin; what runs is the chats' thread's (plugin_chats_run.pion), and an ask to bind is answered once the plugin took
 // it there. A binding ends with its chat here: archived, deleted or handed to another station.
 //
@@ -95,6 +97,7 @@ fn plugin_chats_route(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::Membe
     ("POST", "/plugins/chats") => "bind"
     ("POST", "/plugins/chats/unbind") => "unbind"
     ("POST", "/plugins/chats/again") => "again"
+    ("POST", "/plugins/chats/ask") => "ask"
     _ => return None
   }
   let v = ask.viewer
@@ -111,6 +114,17 @@ fn plugin_chats_route(db : sql_db::Db, owner : TurnOwner, ask : host_mesh::Membe
     if input.length() > PLUGIN_CHAT_INPUT_MOST { return Some(Some(said(413, "request too large"))) }
     let b = host_plugins::ChatBinding::{ session, plugin, ws: v.workspace, member: link_person(v), lang: ask_lang(ask) }
     return match tools.bound.ask(b, host_plugins::ChatAsk::{ input, reply: ask.bare() }) {
+      Ok(_) => Some(None)
+      Err((status, code, words)) => Some(Some(plugin_chat_no(status, code, words)))
+    }
+  }
+  if what == "ask" {
+    if !plugin_chat_own(db, v, session) || !tools.bound.is_bound(v.workspace, plugin, session) { return Some(Some(plugin_chat_no(404, "none", "this chat is not connected to that plugin"))) }
+    let name = field(body, "name")
+    let args = base_codec::json_stringify(prop(body, "args"))
+    if name == "" || name.length() > 64 { return Some(Some(said(400, "expected {session, plugin, name}"))) }
+    if args.length() > PLUGIN_CHAT_INPUT_MOST { return Some(Some(said(413, "request too large"))) }
+    return match tools.bound.question(session, plugin, host_plugins::ChatQuestion::{ name, args, lang: ask_lang(ask), reply: ask.bare() }) {
       Ok(_) => Some(None)
       Err((status, code, words)) => Some(Some(plugin_chat_no(status, code, words)))
     }
@@ -136,13 +150,16 @@ fn plugin_chats_list(db : sql_db::Db, tools : host_plugins::PluginTools, v : hos
   let out : Array[base_codec::Json] = []
   for s in tools.bound.standing(v.workspace) {
     if !session_seen(db, v, s.b.session, here=true) { continue }
-    out.push(base_codec::json_obj([
+    let mine = s.b.member == link_person(v)
+    let row = [
       ("session", base_codec::json_str(s.b.session)),
       ("plugin", base_codec::json_str(s.b.plugin)),
       ("state", base_codec::json_str(s.state)),
       ("why", base_codec::json_str(s.why)),
-      ("mine", base_codec::json_bool(s.b.member == link_person(v))),
-    ]))
+      ("mine", base_codec::json_bool(mine)),
+    ]
+    if mine && s.view != "" { if let Ok(view) = base_codec::json_parse(s.view) { row.push(("view", view)) } }
+    out.push(base_codec::json_obj(row))
   }
   reply(200, base_codec::json_stringify(base_codec::json_obj([("chats", base_codec::json_arr(out))])))
 }
@@ -153,6 +170,12 @@ fn plugin_chat_changed(owner : TurnOwner, key : String) -> Unit {
   told_session(owner, key)
 }
 
+// `GET /plugins/chats` answers otherwise: the apps of `person` ("": of every member of `ws`) are told to read it again.
+fn told_plugin_chats(owner : TurnOwner, ws : String, person : String) -> Unit {
+  let row = base_codec::json_obj([("type", base_codec::json_str("pluginChats")), ("ws", base_codec::json_str(ws)), ("person", base_codec::json_str(person))])
+  match owner.told { Some(tell) => tell([row]); None => () }
+}
+
 /// What a chat's driver said. True: something waits for the session's agent.
 fn plugin_chat_said(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, now_ms : Int64) -> Bool {
   let tools = match plugin_tools_of(owner) { Some(t) => t; None => return false }
@@ -161,6 +184,15 @@ fn plugin_chat_said(db : sql_db::Db, owner : TurnOwner, word : PluginChatWord, n
       let r = plugin_chat_bound(db, tools, b, data, now_ms)
       if r.status == 200 { plugin_chat_changed(owner, b.session) } else { let _ = tools.chat_release(b.session, b.plugin) }
       ask.answer(r.status, "application/json", r.body)
+      false
+    }
+    ViewShown(b) => {
+      tools.bound.shown(b)
+      told_plugin_chats(owner, b.ws, b.member)
+      false
+    }
+    ChatsMoved(ws) => {
+      told_plugin_chats(owner, ws, "")
       false
     }
     Wake(session, plugin, text) => {

@@ -467,7 +467,7 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
     let scope_ws = topic_scope(self, topic)
     return scope_ws.length() == 0 || scope_ws == ws
   }
-  if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" || topic.name == "linkRooms" {
+  if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" || topic.name == "linkRooms" || topic.name == "pluginChats" {
     return topic_text(topic, "workspace") == ws
   }
   // (its stations' use, billing/fleet, and long-running work followed again as the workspace or any of its stations is confirmed)
@@ -524,6 +524,8 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.rigs_devices_shown(topic)
   } else if topic.name == "linkRooms" {
     self.link_rooms_shown(topic)
+  } else if topic.name == "pluginChats" {
+    self.plugin_chats_shown(topic)
   } else if is_plugin_topic(topic) {
     self.plugins_shown(topic)
   } else if views::owed_read_of(topic.name) == Some("machineLogins") {
@@ -668,6 +670,8 @@ fn ClientCore::station_stream_opened(
   self.usage_stream_opened(st, resumed)
   self.workloads_stream_opened(st, resumed)
   self.link_rooms_stream_opened(st)
+  // (`plugin_chats` is of what the station holds in memory alone, as `link_rooms` is: a stream gone on tells none again)
+  self.plugin_chats_moved(st)
   self.recaps_stream_opened(st)
   self.jobs_stream_opened(st, resumed)
   // (the logs shown read again as its stream opens: `sync.ts`' reconnect `readLog`)
@@ -975,6 +979,8 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     self.station_memory_said(name, st, data)
   } else if name == "link_rooms" {
     self.link_rooms_moved(st)
+  } else if name == "plugin_chats" {
+    self.plugin_chats_moved(st)
   } else if name == "rigs" || name == "devices" {
     self.rigs_devices_heard(name, st, data)
   } else if name == "machine-logins" || name == "login-screen" {

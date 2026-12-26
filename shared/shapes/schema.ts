@@ -163,6 +163,7 @@ export const TOPIC_SHAPES: Record<string, Ty> = {
   rigs: "RigsView",
   devices: "DevicesView",
   linkRooms: "LinkRoomsView",
+  pluginChats: "PluginChatsView",
   plugins: "PluginsView",
   plugin: { opt: "PluginView" },
   sttSession: { opt: "SttSessionView" },

@@ -424,7 +424,7 @@ fn Run::with_conns(self : Run, req : proto::Json) -> proto::Json {
 
 fn is_connect_effect(e : proto::Effect) -> Bool {
   match e {
-    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) | proto::Effect::EmitTranscript(_, _, _, _) | proto::Effect::ChatWake(_, _) => true
+    proto::Effect::WsConnect(_, _, _) | proto::Effect::WsSend(_, _, _, _, _) | proto::Effect::WsClose(_, _) | proto::Effect::SetTimer(_, _) | proto::Effect::EmitConnectMessage(_, _, _, _) | proto::Effect::EmitTranscript(_, _, _, _) | proto::Effect::ChatWake(_, _) | proto::Effect::ChatShow(_, _) => true
     _ => false
   }
 }

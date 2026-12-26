@@ -286,7 +286,7 @@ const STATION_ROW_WRITERS = {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // Rule 14: the topics a station routes by session, in order.
-const SESSION_TOPICS = ["chat", "chatFeedback", "chatGpus", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "chatWatch", "imageNear"];
+const SESSION_TOPICS = ["chat", "chatFeedback", "chatGpus", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "chatWatch", "imageNear", "pluginChats"];
 const PROTOCOL_SRC = "packages/protocol/src/protocol.pion";
 // Rule 15: routes and parameters no station serves, each with the word its finding is told by.
 const NEVER_SERVED = [[/\/messages\/.*\/edit/, "edit-route"], [/\/cards\/.*\/answer/, "card-answer-route"], [/\/events\?after=/, "events-after-param"]];

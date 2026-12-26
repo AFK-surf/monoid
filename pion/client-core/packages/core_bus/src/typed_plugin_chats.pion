@@ -1,0 +1,23 @@
+// Which chats a workspace's plugins are connected to (`pluginChats`), as the core makes it and the app reads it, whole
+// (`view_pipe.pion`). The names are `shared/shapes/plugins.ts`' own, and so is what each field says.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedPluginChat {
+  pub station : String
+  pub session : String
+  pub plugin : String
+  pub state : String
+  pub why : String
+  pub mine : Bool
+  #json(default = "")
+  pub view : String
+  #json(default = false)
+  pub cut : Bool
+}
+
+#derive(Eq, Json)
+pub struct TypedPluginChatsView {
+  pub items : Rows[TypedPluginChat]
+}

@@ -99,7 +99,9 @@ pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
     "hooks" => [ga(1L, 0L)]
     // (`v1alpha2` adds a view's own requests and its person's sign-in: `views_reach_out`)
     "views.sidebar_applet" | "views.main_page" => [alpha(1L, 1L), alpha(1L, 2L)]
-    "connect" | "chat" | "provider.credentials" | "provider.signal" | "provider.stt" => [alpha(1L, 1L)]
+    // (`v1alpha2` adds what a member's app asks a chat's plugin, `OP_CHAT_ASK`, and is shown by it, `ChatShow`)
+    "chat" => [alpha(1L, 1L), alpha(1L, 2L)]
+    "connect" | "provider.credentials" | "provider.signal" | "provider.stt" => [alpha(1L, 1L)]
     _ => []
   }
 }
@@ -266,6 +268,13 @@ pub fn views_reach_out(m : Manifest) -> Bool {
     }
   }
   false
+}
+
+/// Whether `m`'s chats answer their member's app (`OP_CHAT_ASK`) and show it how they stand (`ChatShow`): `v1alpha2`
+/// and later.
+pub fn chat_shows(m : Manifest) -> Bool {
+  m.contributes.chat.is_some() &&
+  api_version_cmp(api_version_of(m, "chat"), SurfaceApiVersion::{ major: 1L, minor: 0L, stage: ApiStage::Alpha, pre: 2L }) >= 0
 }
 
 /// `effect_allowed_in`, and beside it what a view of `m`'s API version adds: its own HTTP requests and its person's

@@ -236,6 +236,41 @@ test "plugins: a quarantined plugin is lifted on its station, switched for the w
 }
 
 ///|
+test "plugins: the chats a plugin is connected to are listed with how it stands, started again and disconnected after asking" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = ws_plugins_tester("settings-plugin-chats", calls, h=2400.0)
+  let said = fn() { collections::arr_map(t.words(), fn(w) { w.0 }).join(" | ") }
+  for w in ["接入的对话", "运行中", "已停止", "正在启动", "the plugin failed 3 times in a row in this chat: wasm trap: unreachable", "接入成员自己的对话"] {
+    if t.find(w) is Option::None { panic("the page shows " + w + ", got: " + said()) }
+  }
+  if collections::arr_iter(t.words()).any(fn(w) { w.0.starts_with("web-pages.") }) { panic("a bare key: " + said()) }
+  let menus = t.all(.Button, label="更多操作")
+  if menus.length() != 3 { panic("a menu a chat, got " + menus.length().to_string()) }
+  // (one running offers no start; asked before it is cut)
+  let mid = fn(i : Int) {
+    let r = t.all(.Button, label="更多操作")[i].rect
+    t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  }
+  mid(0)
+  t.run_for(ui::move_most_ms)
+  if t.find("重新开始") is Some(_) { panic("a running one has nothing to start") }
+  t.tap_text("断开")
+  t.run_for(ui::move_most_ms)
+  if collections::arr_iter(calls).any(fn(c) { c.0 == "plugin.chat.unbind" }) { panic("disconnecting waits for the confirm") }
+  t.click(.Button, label="断开")
+  t.run_for(ui::move_most_ms)
+  let cut = ws_plugin_call(calls, "plugin.chat.unbind")
+  if !(ws_param(cut, "workspace") == Some(codec::Json::String("ws1")) && ws_param(cut, "station") == Some(codec::Json::String("st1")) && ws_param(cut, "id") == Some(codec::Json::String("monoid.example.chat-relay")) && ws_param(cut, "session") == Some(codec::Json::String("s-c1"))) { panic("unbind params: " + cut.stringify()) }
+  mid(1)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("重新开始")
+  t.run_for(ui::move_most_ms)
+  let again = ws_plugin_call(calls, "plugin.chat.again")
+  if !(ws_param(again, "session") == Some(codec::Json::String("s-c2"))) { panic("again params: " + again.stringify()) }
+  if !(t.audit() == []) { panic("chats audit: " + said()) }
+}
+
+///|
 test "plugins: a registry no owner signed is signed again from the list by an owner's own device" {
   let calls : Array[(String, codec::Json)] = []
   let t = ws_plugins_tester("settings-ws-plugins-resign", calls)

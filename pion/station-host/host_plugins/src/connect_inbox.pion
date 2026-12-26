@@ -15,6 +15,16 @@ pub enum InboxItem {
   Card(String, String, String)
   // (a tool called from the chat the plugin is bound to)
   Tool(ChatCall)
+  // (asked by the app of the member who bound the chat)
+  Ask(ChatQuestion)
+}
+
+/// What the app of the member who bound a chat asks of its plugin: `name` and `args` (JSON text) in the plugin's own words.
+pub struct ChatQuestion {
+  pub name : String
+  pub args : String
+  pub lang : String
+  pub reply : host_mesh::MemberAsk
 }
 
 /// A plugin's tool called from a chat it is bound to: run between the chat's other ops, on its sockets and store.
@@ -89,6 +99,11 @@ fn ConnectInbox::call(self : ConnectInbox, c : ChatCall) -> Unit {
   }
 }
 
+/// False: the inbox takes none now, and nothing is answered.
+fn ConnectInbox::ask(self : ConnectInbox, q : ChatQuestion) -> Bool {
+  self.put(InboxItem::Ask(q))
+}
+
 pub fn ConnectInbox::dropped(self : ConnectInbox, conn : Int64, why : String) -> Unit {
   // (an end is never lost to a full inbox: the socket would stay held)
   self.items.with_lock(fn(q) {
@@ -137,6 +152,7 @@ pub fn ConnectInbox::close(self : ConnectInbox) -> Unit {
       InboxItem::Tool(c) => {
         let _ = c.reply.send(ChatSaid::Done(chat_not_running()))
       }
+      InboxItem::Ask(q) => chat_ask_refused(q)
       _ => ()
     }
   }

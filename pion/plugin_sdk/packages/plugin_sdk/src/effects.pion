@@ -162,6 +162,15 @@ pub fn Effects::chat_wake(self : Effects, key : String) -> Int64 {
   id
 }
 
+/// Shows the app of the member who bound the chat how it stands: `view`, in the plugin's own words and shape, at most
+/// `proto::MAX_CHAT_VIEW` bytes, in place of the one before. The host keeps it in memory alone, so a `ChatPlugin` shows it
+/// again as it starts. For a chat's API of `v1alpha2` or later.
+pub fn Effects::chat_show(self : Effects, view : proto::Json) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::ChatShow(id, view))
+  id
+}
+
 /// Posts `text` into `thread` as external user `uid` (the host names them `plugin:<id>:<uid>`).
 pub fn Effects::connect_message(self : Effects, uid : String, thread : String, text : String) -> Int64 {
   let id = self.id()
