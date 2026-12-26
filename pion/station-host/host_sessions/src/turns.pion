@@ -898,12 +898,17 @@ fn post_retry_failure_notice_in_tx(t : sql_db::Db, key : String, thread : Int64,
   let profile = match t.first("SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str(key)])? { Some(r) => optional(text_column(r, "profile")); None => None }
   let (text, notice) = failed_turn_notice_payload(err, words=language, kind=fail_kind, profile~)
   let tid = sql_db::int64_to_json(thread)
+  // (one that waited for room on its account stands by that pause, which is this failure from here on: a person's to try
+  // again, by nothing of the station's any more, here or in the next process. Where the turn before waits by itself, that
+  // goes on all the same)
+  let waits = before_pause(t, key)? is Some(prev) && waits_by_itself(prev)
+  let ended = match standing_pause(t, key)? { Some(pause) if !waits => pause; _ => failed_turn }
   let bind_failed_turn = fn(n : Int64, ts : String) -> Result[Unit, sql_db::SqlError] {
-    if failed_turn == "" { return Ok(()) }
-    let detail = failure_detail(fail_kind, if err != "" && err != "other: session_cap" { err } else { "handoff_failed" }, ran=false)
+    if ended == "" { return Ok(()) }
+    let detail = failure_detail(fail_kind, if err != "" && err != "other: session_cap" { err } else { "handoff_failed" }, ran=false) + (if said_unread(t, key) { WORDS_UNREAD } else { "" })
     let _ = t.run_outflow_session(
-      "UPDATE turns SET outcome='failed', detail=?2, about_thread=?3, about_n=?4, about_ts=?5 WHERE id=?1 AND session_key=?6 AND outcome='aborted'",
-      [base_codec::json_str(failed_turn), base_codec::json_str(detail), tid, sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(key)],
+      "UPDATE turns SET outcome='failed', detail=?2, about_thread=?3, about_n=?4, about_ts=?5 WHERE id=?1 AND session_key=?6 AND (outcome='aborted' OR detail IN " + CAP_PAUSE_DETAILS + ")",
+      [base_codec::json_str(ended), base_codec::json_str(detail), tid, sql_db::int64_to_json(n), base_codec::json_str(ts), base_codec::json_str(key)],
       key,
     )?
     Ok(())
@@ -1428,9 +1433,11 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
 }
 
 // The station's words in the thread of `turn`: where they were written (its thread, seq and ts), none where it has none.
-fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, at : Int64, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "") -> Result[Option[(Int64, Int64, String)],sql_db::SqlError] {
+// `with_it`: what the store takes together with them, or refuses with them.
+fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, at : Int64, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "", with_it : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None) -> Result[Option[(Int64, Int64, String)],sql_db::SqlError] {
   let wrote : Array[(Int64, Int64, String)] = []
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    if let Some(write) = with_it { write(t)? }
     let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
     let tid = match row_id(row,"thread") {
       Ok(id) if id > 0L => id

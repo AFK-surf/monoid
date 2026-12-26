@@ -1,9 +1,10 @@
 // What waits for room on its account over a restart of the station (cap_queue.pion, hourly_calls.pion): kept by its last
-// turn, a pause, with the notice bound to it, and by the turn before that, which says what goes on; where that does not
-// say it, by the words it is to go on with (`cap_goes_on`).
+// turn alone, a pause, with the notice bound to it, which says whether something goes on by itself (`cap_pause_kind`). What
+// that is, the turn before it says.
 
 import "base_codec"
 import "sql_db"
+import "station_drivers"
 
 // The normal wait index follows the last turn and excludes cap notices.
 // Each live session's last turn is asked for, never every cap notice there was: those are kept for good, and reading
@@ -11,7 +12,7 @@ import "sql_db"
 // sessions (`cap:`) and at the hourly one (`rcap:`, hourly_calls.pion) in one line. `paused_on`: the account the notice
 // told of, which a person may have changed since.
 let RESTORE_CAP_WAITS_SQL : String =
-"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.detail,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
+"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.kind,t.detail,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
 "WHERE (?1 IS NULL OR s.key=?1) AND (t.id GLOB 'cap:*' OR t.id GLOB 'rcap:*') AND t.detail IN " + CAP_PAUSE_DETAILS + " AND t.outcome='failed' AND t.ended_at IS NOT NULL AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
 "AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
 "ORDER BY t.started_at,t.rowid"
@@ -46,72 +47,51 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
       _ => continue
     }
     if matches_null(sql_db::row_val(prev, "ended_at")) { continue }
-    if cap_goes_on_with(db, key, text_column(row, "id")) is Some((thread, words)) {
-      info.queued_auto = Some(ResumeWake(thread, words, false, None, ""))
-    } else if text_column(prev, "outcome") == "aborted" && text_column(prev, "detail") == "other: cut off by restart" {
+    if text_column(prev, "outcome") == "aborted" && text_column(prev, "detail") == "other: cut off by restart" {
+      // (let be by a person as it stood by that pause: left to them, whose pause the store would not let go of)
+      if db.first("SELECT 1 FROM cut_off_let_be WHERE session=?1 AND turn=?2", [base_codec::json_str(key), sql_db::row_val(row, "id")]) is Ok(Some(_)) { continue }
       info.queued_auto = Some(ResumeWake(int_column(row, "thread"), cut_off_words(db, owner, key), true, None, text_column(prev, "id")))
-    } else {
-      if !wait_outcome_eligible(prev) || (!is_rate_limit_refill(prev) && text_column(prev, "declared") != "waiting") { continue }
+    } else if waits_by_itself(prev) {
       let (left, seconds) = handed.get(key).unwrap_or((0L, wait_seconds_of(prev)))
       let secs = if seconds > 0L { seconds } else { 1L }
       info.queued_auto = Some(WaitingWake(prev, secs))
       owner.waiting.set(key, WaitingTimer::{ due_mono_ms: mono + (if left > 0L { left } else { 0L }), seconds: secs })
-    }
+    } else if text_column(row, "kind") == "resume" {
+      // (stopped only to go on on another run or account or afresh, or asked for again by a person as it had failed: the
+      // words it was to go on with went with that process)
+      let ran_in = int_column(prev, "thread")
+      info.queued_auto = Some(ResumeWake(if ran_in > 0L { ran_in } else { int_column(row, "thread") }, with_unread_words(station_drivers::GO_ON_AFTER_CAP, left_unread(db, owner, key)), false, None, ""))
+    } else { continue }
     if queue.enqueue(key, info) {
       queue.set_rate_cap_kind(key, kind)
       remember_cap_group(owner, row, key)
     }
   }
-  if only is None { let _ = cap_goes_on_tidy(db) }
 }
 
-// The words a chat goes on with as its account has room, where the turn before its pause says nothing of it: that was
-// stopped only to go on on another run or account or afresh, or had failed and a person asked for it again. For that pause
-// alone (`turn`): a later one has its own, and once a turn began since it is nobody's.
-let CAP_GOES_ON_DDL : String = "CREATE TABLE IF NOT EXISTS cap_goes_on (session TEXT PRIMARY KEY NOT NULL, turn TEXT NOT NULL, thread INTEGER NOT NULL, words TEXT NOT NULL) WITHOUT ROWID"
-
-fn cap_goes_on_with(db : sql_db::Db, key : String, turn : String) -> Option[(Int64, String)] {
-  if !(db.has_schema("table", "cap_goes_on") is Ok(true)) { return None }
-  match db.first("SELECT thread,words FROM cap_goes_on WHERE session=?1 AND turn=?2", [base_codec::json_str(key), base_codec::json_str(turn)]) {
-    Ok(Some(r)) => Some((int_column(r, "thread"), text_column(r, "words")))
-    _ => None
-  }
-}
-
-fn cap_goes_on_kept(db : sql_db::Db, key : String, turn : String, thread : Int64, words : String) -> Result[Unit, sql_db::SqlError] {
-  if !db.has_schema("table", "cap_goes_on")? { db.exec(CAP_GOES_ON_DDL)? }
-  let _ = db.run("INSERT OR REPLACE INTO cap_goes_on(session,turn,thread,words) VALUES(?1,?2,?3,?4)", [base_codec::json_str(key), base_codec::json_str(turn), sql_db::int64_to_json(thread), base_codec::json_str(words)])?
-  Ok(())
-}
-
-fn cap_goes_on_over(db : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {
-  if !db.has_schema("table", "cap_goes_on")? { return Ok(()) }
-  let _ = db.run("DELETE FROM cap_goes_on WHERE session=?1", [base_codec::json_str(key)])?
-  Ok(())
-}
-
-// As the station starts: what was kept for a pause no chat stands by any more.
-fn cap_goes_on_tidy(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  if !db.has_schema("table", "cap_goes_on")? { return Ok(()) }
-  let _ = db.run("DELETE FROM cap_goes_on WHERE turn!=COALESCE((SELECT u.id FROM turns u INDEXED BY turns_by_session WHERE u.session_key=cap_goes_on.session AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1),'')", [])?
-  Ok(())
-}
-
-fn cap_words_of(auto : Option[QueuedAutoTurn]) -> Option[(Int64, String)] {
-  match auto { Some(ResumeWake(thread, words, _, _, "")) => Some((thread, words)); _ => None }
-}
+// What the turn of a pause says of its place: "resume" where something goes on by itself as there is room, "input" where
+// only what was said to the chat does.
+fn cap_pause_kind(auto : Option[QueuedAutoTurn]) -> String { if auto.is_some() { "resume" } else { "input" } }
 
 // `info`, the place of `key` in the queue, is `auto`'s from now on: what goes on by itself, or None as what was said to the
-// chat takes it. Its words are kept as they change, where the chat was told that it waits. (Not written, the store refusing:
-// they wait on here, and the next process leaves the chat to a person.)
-fn cap_place_is(db : sql_db::Db, key : String, info : CapPausedInfo, auto : Option[QueuedAutoTurn]) -> Unit {
-  let (was, now) = (cap_words_of(info.queued_auto), cap_words_of(auto))
+// chat takes it. Where the chat was told of a pause, that says so too.
+fn cap_place_is(db : sql_db::Db, owner : TurnOwner, key : String, info : CapPausedInfo, auto : Option[QueuedAutoTurn]) -> Unit {
   info.queued_auto = auto
-  if info.turn == "" || was == now { return }
-  let _ = match now {
-    Some((thread, words)) => cap_goes_on_kept(db, key, info.turn, thread, words)
-    None => cap_goes_on_over(db, key)
+  if info.turn == "" { return }
+  let (id, kind) = (base_codec::json_str(info.turn), base_codec::json_str(cap_pause_kind(auto)))
+  let said = match db.first("SELECT 1 FROM turns WHERE id=?1 AND kind!=?2", [id, kind]) {
+    Ok(None) => return
+    Ok(Some(_)) => db.run_outflow_session("UPDATE turns SET kind=?2 WHERE id=?1", [id, kind], key).is_ok()
+    Err(_) => false
   }
+  if !said { cap_look_again(owner, key, auto) }
+}
+
+// timer: backoff. The store did not take what the pause of `key` says of `auto`: its place is looked at again (`wake_auto`),
+// so the chat is told, and the next process goes on with it, all the same.
+fn cap_look_again(owner : TurnOwner, key : String, auto : Option[QueuedAutoTurn]) -> Unit {
+  if auto is None || owner.waiting.contains(key) { return }
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: owner.mono_ms() + ORPHAN_RETRY_MS, seconds: 1L })
 }
 
 // The pauses `key` was told of since `turn` was cut off, let go of as that is left to a person: it is the chat's last turn

@@ -20,6 +20,14 @@ fn before_pause(db : sql_db::Db, key : String) -> Result[Option[Map[String, base
   db.first("SELECT * FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " AND COALESCE(detail,'') NOT IN " + CAP_PAUSE_DETAILS + " ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)])
 }
 
+// The pause at its account's cap `key` stands by, where it does: its last turn, but for those that only name the chat.
+fn standing_pause(db : sql_db::Db, key : String) -> Result[Option[String], sql_db::SqlError] {
+  match db.first("SELECT id FROM (SELECT * FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1) WHERE outcome='failed' AND detail IN " + CAP_PAUSE_DETAILS, [base_codec::json_str(key)])? {
+    Some(r) => Ok(Some(text_column(r, "id")))
+    None => Ok(None)
+  }
+}
+
 fn is_wait_watch(v : base_codec::Json) -> Bool {
   match v {
     Bool(true) => true
@@ -72,6 +80,11 @@ fn is_rate_limit_refill(row : Map[String, base_codec::Json]) -> Bool {
 fn wait_outcome_eligible(row : Map[String, base_codec::Json]) -> Bool {
   let outcome = text_column(row, "outcome")
   outcome == "" || outcome == "completed" || is_retrying_wait(row) || is_rate_limit_refill(row)
+}
+
+// Whether `row`, a turn that ended, brings its chat back by itself: its agent waits, or the station tries it again.
+fn waits_by_itself(row : Map[String, base_codec::Json]) -> Bool {
+  wait_outcome_eligible(row) && (is_rate_limit_refill(row) || text_column(row, "declared") == "waiting")
 }
 
 // A schedule runs indefinitely. Only an explicit watch wait can rely on its notices.

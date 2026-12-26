@@ -160,8 +160,11 @@ fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   let due = owner.mono_ms() + secs * 1000L
   // (not read now: read again as that try is due)
   if own_try_since(db, key) is Ok(None) {
-    // (queued at its full account, as its chat was told: its place there)
-    if is_any_cap_paused_in_db(db, key) { restore_cap_waits(db, owner, Map::new(), due, only=Some(key)) }
+    // (queued at its full account, as its chat was told: its place there, looked at then too)
+    if is_any_cap_paused_in_db(db, key) {
+      restore_cap_waits(db, owner, Map::new(), due, only=Some(key))
+      if owner.failover.cap_queue.get(key) is Some(info) && info.queued_auto.is_some() && !owner.waiting.contains(key) { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: due, seconds: secs }) }
+    }
     return
   }
   match standing_turn(db, key) {

@@ -383,6 +383,7 @@ fn rate_cap_pause_and_notice(
   why : String,
   now_ms : Int64,
   mirror~ : Bool = true,
+  auto~ : Option[QueuedAutoTurn] = None,
 ) -> Unit {
   let queue = owner.failover.cap_queue
   let detail = if kind == "unavailable" { RATE_CAP_UNAVAILABLE_DETAIL } else { RATE_CAP_DETAIL }
@@ -397,7 +398,7 @@ fn rate_cap_pause_and_notice(
   if thread_id <= 0L { return }
   let turn_id = "rcap:" + key + ":" + now_ms.to_string()
   let info = CapPausedInfo::{
-    queued_auto: None,
+    queued_auto: auto,
     profile_id: prof_id,
     profile_name: prof_name,
     active: active,
@@ -414,8 +415,8 @@ fn rate_cap_pause_and_notice(
   let (text, code) = rate_cap_notice_payload(cap_words_from_cfg(cfg), kind, prof_name, active, cap, why)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run_outflow_session(
-      "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, 'input', 'failed', ?4, ?5, ?5, ?6)",
-      [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread_id), base_codec::json_str(detail), sql_db::int64_to_json(now_ms), base_codec::json_str(prof_id)],
+      "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, ?7, 'failed', ?4, ?5, ?5, ?6)",
+      [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread_id), base_codec::json_str(detail), sql_db::int64_to_json(now_ms), base_codec::json_str(prof_id), base_codec::json_str(cap_pause_kind(auto))],
       key,
     )?
     let (next_n, ts) = station_says_in_tx(t, key, thread_id, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), mirror=mirror)?
@@ -432,7 +433,7 @@ fn rate_cap_pause_and_notice(
     } else {
       told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
     }
-    Err(_) => { let _ = queue.remove(key) }
+    Err(_) => { let _ = queue.remove(key); cap_look_again(owner, key, auto) }
   }
 }
 

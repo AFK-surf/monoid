@@ -415,14 +415,16 @@ fn auto_resume_turn_with(
   if !ok { manual_resume_notice(w_opt, db, owner, key, turn, at) }
 }
 
-// Turn `turn` of `key`, cut off, left to a person: their chat told so, and nothing of it to go on by itself any more, here
-// or in the next process (let go of first: one killed in between leaves it to them all the same).
+// Turn `turn` of `key`, cut off, left to a person: their chat told so, and with that nothing of it goes on by itself any
+// more, here or in the next process.
 fn manual_resume_notice(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at : Int64) -> Unit {
   if turn != "" {
-    let _ = crash_wait_over(db, key)
-    let _ = cap_pauses_over(db, key, turn)
     let (said, code) = cut_off_notice(failover_words_for(w_opt, owner.data))
-    let _ = turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt)
+    let over = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      crash_wait_over(t, key)?
+      cap_pauses_over(t, key, turn)
+    }
+    let _ = turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt, with_it=Some(over))
     match owner.opener {
       Some(tell) => tell(turn, key, "failed", said)
       None => ()
