@@ -111,7 +111,7 @@ fn SearchSidecarWorkerState::close_db(self : SearchSidecarWorkerState) -> Unit {
 fn SearchSidecarWorkerState::flush_and_close_db(self : SearchSidecarWorkerState) -> Unit {
   match self.db {
     Some(d) => {
-      if self.active_is_new && self.builder.has_staged() {
+      if self.builder.has_staged() {
         let _ = self.builder.flush_staged(d)
       }
       if self.builder.sync_off_active {
