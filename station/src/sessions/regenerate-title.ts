@@ -9,7 +9,7 @@ import type { SessionRow } from "../store/rows.ts";
 import type { Hub } from "./hub.ts";
 import { allModelsDisabled, refusesModel } from "./config.ts";
 import { cleanTitle } from "./titles.ts";
-import { pickAgySmallModel } from "./selection-intent.ts";
+import { disposeHelperAgent, pickAgySmallModel } from "./selection-intent.ts";
 import { completeTitle, titleCompletion } from "./title-completion.ts";
 
 export type TitleProblem = "noAgent" | "unsupported" | "empty" | "failed" | "changed" | "timeout";
@@ -23,7 +23,13 @@ export class TitleError extends CodedRefusal {
 const requests = new WeakMap<Hub, Map<number, string>>();
 const TIMEOUT_MS = 50_000;
 
-export async function regenerateTitle(hub: Hub, thread: number, members: SessionRow[]): Promise<string> {
+export async function regenerateTitle(
+  hub: Hub,
+  thread: number,
+  members: SessionRow[],
+  /// Deadline timer (tests give one they fire by hand).
+  after: (ms: number, f: () => void) => () => void = wall.after,
+): Promise<string> {
   const original = hub.store.getThread(thread);
   if (!original) throw new TitleError("changed");
   const candidate = members.filter((s) => s.archivedAt === null).map((row) => {
@@ -100,23 +106,40 @@ export async function regenerateTitle(hub: Hub, thread: number, members: Session
           } else if (event.type === "closed") failed(new TitleError("failed"));
         };
         const profileWithEgress = await withPoolEgressProfile(profile);
+        if (closed) throw new TitleError("timeout");
         const opened = await driver!.open({
           // Codex shares the original sandbox's host, while Claude and Antigravity need a distinct process runner.
           key: runtime === "codex" ? row.key : `${row.key}-title-${id}`,
           profile: profileWithEgress, cwd: row.cwd ?? row.workspace, model, effort: sameRuntime ? (row.effort ?? undefined) : undefined,
           instructions, mcpToken: "", mcpUrl: "", route: row.key, textOnly: true, signal: abort.signal,
         }, events);
-        if (closed) { await opened.dispose(); throw new TitleError("timeout"); }
+        if (closed) { disposeHelperAgent(opened); throw new TitleError("timeout"); }
         agent = opened;
-        await opened.prompt(input);
-        answer = await ended;
+        const release = () => {
+          if (agent === opened) {
+            agent = null;
+            disposeHelperAgent(opened);
+          }
+        };
+        const onAbort = () => {
+          release();
+          failed(new TitleError("timeout"));
+        };
+        abort.signal.addEventListener("abort", onAbort, { once: true });
+        try {
+          await Promise.race([opened.prompt(input), ended]);
+          answer = await ended;
+        } finally {
+          abort.signal.removeEventListener("abort", onAbort);
+          release();
+        }
       }
       const line = answer.trim();
       const title = cleanTitle(line.replace(/^["'“‘「『]+|["'”’」』]+$/gu, ""));
       if (title === "" || /[\r\n]/u.test(line)) throw new TitleError("failed");
       return title;
     })();
-    const timeout = new Promise<never>((_, reject) => { stopTimer = wall.after(TIMEOUT_MS, () => reject(new TitleError("timeout"))); });
+    const timeout = new Promise<never>((_, reject) => { stopTimer = after(TIMEOUT_MS, () => reject(new TitleError("timeout"))); });
     const title = await Promise.race([work, timeout]);
     if (pending.get(thread) !== id || hub.store.titleRevision(thread) !== revision || hub.store.getThread(thread) === null) throw new TitleError("changed");
     hub.store.setGeneratedTitle(thread, title);
@@ -131,10 +154,8 @@ export async function regenerateTitle(hub: Hub, thread: number, members: Session
     if (pending.get(thread) === id) pending.delete(thread);
     if (agent !== null) {
       const ending = agent as AgentSession;
-      void (async () => {
-        if (ending.busy()) await Promise.race([ending.abort().catch(() => {}), wall.sleep(2000)]);
-        await ending.dispose().catch(() => {});
-      })();
+      agent = null;
+      disposeHelperAgent(ending);
     }
   }
 }

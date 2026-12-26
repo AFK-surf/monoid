@@ -38,7 +38,10 @@ export async function completeTitle(config: TitleCompletion, instructions: strin
   if (config.model.toLowerCase().includes("deepseek")) payload.thinking = { type: "disabled" };
   const body = JSON.stringify(payload);
   const response = await profileFetch(config.endpoint, { method: "POST", headers, body, redirect: "manual", signal });
-  if (!response.ok) throw new Error("title completion failed");
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("title completion failed");
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of response.body ?? []) {

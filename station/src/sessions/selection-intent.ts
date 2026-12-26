@@ -367,13 +367,21 @@ export function parseIntentAnswer(raw: string): { intent: string; reply: string 
   return { intent: "", reply: trimmed };
 }
 
-function disposeAgent(ending: AgentSession) {
+export function disposeHelperAgent(
+  ending: AgentSession,
+  after: (ms: number, f: () => void) => () => void = wall.after,
+) {
   if (!ending.busy()) {
     void ending.dispose().catch(() => {});
     return;
   }
   void (async () => {
-    await Promise.race([ending.abort().catch(() => {}), wall.sleep(2000)]);
+    let cancel = () => {};
+    // timer: a grace wait for the helper's abort before disposing its process
+    const grace = new Promise<void>((resolve) => {
+      cancel = after(2000, resolve);
+    });
+    await Promise.race([ending.abort().catch(() => {}), grace]).finally(cancel);
     await ending.dispose().catch(() => {});
   })();
 }
@@ -387,15 +395,21 @@ export async function askCandidate(hub: Hub, candidate: Candidate, what: string,
   const { row, profile, runtime, model, completion } = candidate;
   let answer: string;
   if (runtime === "api" && completion !== null) {
+    if (held.closed()) throw new IntentError("timeout");
+    if (signal.aborted) throw new AttemptFailure("timeout", "the attempt's time ran out", true, false);
     try {
       answer = await completeTitle(completion, instructions, input, signal, maxTokens);
     } catch (error) {
+      if (held.closed()) throw new IntentError("timeout");
+      if (signal.aborted) throw new AttemptFailure("timeout", "the attempt's time ran out", true, false);
       const message = error instanceof Error ? error.message : String(error);
       throw new AttemptFailure("api", message, true, true);
     }
   } else {
     const driver = hub.drivers.get(runtime);
     if (!driver) throw new AttemptFailure("unsupported", `driver ${runtime} missing`, true, true);
+    if (held.closed()) throw new IntentError("timeout");
+    if (signal.aborted) throw new AttemptFailure("timeout", "the attempt's time ran out", true, false);
     const id = randomUUID();
     let said = "";
     let textId = "";
@@ -433,9 +447,19 @@ export async function askCandidate(hub: Hub, candidate: Candidate, what: string,
         failed(new AttemptFailure("closed", event.why || "runtime closed", true, true));
       }
     };
+    let profileWithEgress: RunOn;
+    try {
+      profileWithEgress = await withPoolEgressProfile(profile);
+    } catch (error) {
+      if (held.closed()) throw new IntentError("timeout");
+      if (signal.aborted) throw new AttemptFailure("timeout", "the attempt's time ran out", true, false);
+      const message = error instanceof Error ? error.message : String(error);
+      throw new AttemptFailure("open", message, true, true);
+    }
+    if (held.closed()) throw new IntentError("timeout");
+    if (signal.aborted) throw new AttemptFailure("timeout", "the attempt's time ran out", true, false);
     let opened: AgentSession | null = null;
     try {
-      const profileWithEgress = await withPoolEgressProfile(profile);
       opened = await driver.open(
         {
           key: runtime === "codex" ? row.key : `${row.key}-${what}-${id}`,
@@ -448,35 +472,50 @@ export async function askCandidate(hub: Hub, candidate: Candidate, what: string,
           mcpUrl: "",
           route: row.key,
           textOnly: true,
+          signal,
         },
         events,
       );
     } catch (error) {
+      if (held.closed()) throw new IntentError("timeout");
+      if (signal.aborted) throw new AttemptFailure("timeout", "the attempt's time ran out", true, false);
       const message = error instanceof Error ? error.message : String(error);
       throw new AttemptFailure("open", message, true, true);
     }
     if (held.closed()) {
-      disposeAgent(opened);
+      disposeHelperAgent(opened);
       throw new IntentError("timeout");
     }
     if (signal.aborted) {
-      disposeAgent(opened);
+      disposeHelperAgent(opened);
       throw new AttemptFailure("timeout", "the attempt's time ran out", true, false);
     }
     held.agent = opened;
-    // (an attempt's own deadline ends its helper as the request's does)
-    signal.addEventListener("abort", () => failed(new AttemptFailure("timeout", "the attempt's time ran out", true, false)), { once: true });
-    try {
-      try {
-        await opened.prompt(input);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new AttemptFailure("prompt", message, true, true);
+    const release = () => {
+      if (held.agent === opened) {
+        held.agent = null;
+        disposeHelperAgent(opened);
       }
+    };
+    const onAbort = () => {
+      release();
+      failed(new AttemptFailure("timeout", "the attempt's time ran out", true, false));
+    };
+    // (an attempt's own deadline ends its helper as the request's does)
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const prompted = opened.prompt(input).then(
+        () => undefined,
+        (error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new AttemptFailure("prompt", message, true, true);
+        },
+      );
+      await Promise.race([prompted, ended]);
       answer = await ended;
     } finally {
-      if (held.agent === opened) held.agent = null;
-      disposeAgent(opened);
+      signal.removeEventListener("abort", onAbort);
+      release();
     }
   }
 
@@ -637,7 +676,7 @@ export async function inferSelectionIntent(
     if (held.agent !== null) {
       const ending = held.agent;
       held.agent = null;
-      disposeAgent(ending);
+      disposeHelperAgent(ending);
     }
   }
 }
