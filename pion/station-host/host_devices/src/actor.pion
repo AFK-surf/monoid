@@ -101,6 +101,7 @@ enum DeviceCommand {
   // Async phone_send (validates session grant + online phone, stages upload, runs fetch protocol)
   StartPhoneSend(PhoneSendRequest, Option[host_runtime::CancelToken], Channel[Result[PhoneSendHandle, String]])
   CancelPhoneSend(String, Channel[Result[Unit, String]])
+  FinishPhoneSend(String)
 
   // Rig management, personal lock chain, GET /rigs, station_use, POST /mode, tunnels
   RegisterRig(String, String, String, String, rig_proto::StationMode, Bool, Channel[Result[Unit, String]])
@@ -577,6 +578,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::AdmitGrantDoorConn(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::StartPhoneSend(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::CancelPhoneSend(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::FinishPhoneSend(_) => ()
     DeviceCommand::RegisterRig(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::SetRigPersonChain(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AttachRigDevice(_, _, _, reply) => { let _ = reply.send(Err(reason)) }

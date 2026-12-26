@@ -641,6 +641,7 @@ fn handle_start_phone_send(
   let alive = AtomicInt::new(1)
   let done : Channel[Result[PhoneSendOutcome, String]] = Channel::new(1)
   sends.set(tid, ActiveSend::{ token: send_tok, alive: alive })
+  let finish_tid = own_str(tid)
   let send_host = own_str(thost)
   let send_port = tport
   let spawn_sess = own_str(req.session_key)
@@ -652,11 +653,9 @@ fn handle_start_phone_send(
   let spawn_use_rev = use_reverse
   let spawn_phone_key = own_str(phone_key)
   spawn(s, fn() -> Unit {
+    let work_done : Channel[Result[PhoneSendOutcome, String]] = Channel::new(1)
     match stage_phone_send_file(spawn_ws_dir, spawn_path, spawn_name, send_tok) {
-      Err(e) => {
-        alive.store(0)
-        let _ = done.send(Err(e))
-      }
+      Err(e) => { let _ = work_done.send(Err(e)) }
       Ok(staged) => {
         let touch_gid = own_str(spawn_gid)
         let on_prog = fn(_at : Int64) -> Unit {
@@ -666,28 +665,31 @@ fn handle_start_phone_send(
           let rep : Channel[Result[(Int, host_runtime::CancelToken, Channel[Result[Unit, String]]), String]] = Channel::new(1)
           let cmd = DeviceCommand::OpenPhoneReverseTunnel(spawn_phone_key, spawn_ws, spawn_sess, spawn_gid, "fetch", false, Some(send_tok), 10000L, rep)
           if !actor_mailbox.send(cmd) {
-            let _ = done.send(Err("devices actor stopped"))
+            let _ = work_done.send(Err("devices actor stopped"))
           } else {
             match rep.recv().unwrap_or(Err("devices actor stopped")) {
-              Err(e) => { let _ = done.send(Err(e)) }
+              Err(e) => { let _ = work_done.send(Err(e)) }
               Ok((lfd, ctok, rdy)) => {
                 match await_reverse_tunnel_ready(w, lfd, ctok, rdy, 10000L) {
                   Ok((rfd, rtok)) => {
-                    run_phone_send_worker_on_fd(w, rfd, spawn_sess, staged, rtok, done, on_progress=on_prog)
+                    run_phone_send_worker_on_fd(w, rfd, spawn_sess, staged, rtok, work_done, on_progress=on_prog)
                     host_runtime::cancel(rtok)
                   }
-                  Err(e) => { let _ = done.send(Err(e)) }
+                  Err(e) => { let _ = work_done.send(Err(e)) }
                 }
               }
             }
           }
         } else {
-          run_phone_send_worker(w, send_host, send_port, spawn_sess, staged, send_tok, done, on_progress=on_prog)
+          run_phone_send_worker(w, send_host, send_port, spawn_sess, staged, send_tok, work_done, on_progress=on_prog)
         }
-        alive.store(0)
       }
     }
+    alive.store(0)
+    let _ = actor_mailbox.send(DeviceCommand::FinishPhoneSend(finish_tid))
     host_runtime::cancel(send_tok)
+    work_done.close()
+    if let Some(res) = work_done.recv() { let _ = done.send(res) }
   })
   let _ = reply.send(Ok(PhoneSendHandle::{
     transfer_id: own_str(tid),
