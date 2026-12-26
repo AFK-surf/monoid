@@ -15,9 +15,12 @@ import type { Lang } from "../ops/i18n.ts";
 
 type Json = any;
 
-/// Answers kept at most (the latest used last).
+/// Answers kept at most (the latest used last), and their text at most in all (matching Pion `comma_chats_cache.pion`
+/// and `comma_usage_cache.pion`).
 export const CHATS_CAP = 32;
+export const CHATS_MAX_BYTES = 16 * 1024 * 1024;
 export const USAGE_CAP = 16;
+export const USAGE_MAX_BYTES = 8 * 1024 * 1024;
 const QUARTER_MS = 900_000;
 /// A span of usage read at once, at most (readops_usage usagepage.pion `SPAN_MAX_MS`).
 const SPAN_MAX_MS = 32 * 24 * 60 * 60_000;
@@ -135,14 +138,41 @@ const sameRows = (keptTo: number, maxAt: number | null | undefined, to: number) 
 
 type ChatsKept = { stamp: string; aux: string; answer: string };
 type UsageKept = { stamp: string; aux: string; to: number; maxAt: number | null; tail: string; sig: string | null };
-type UsageRead = { answer: string; head: string };
+type UsageRead = { answer: string; head: string; stands: boolean };
 type UsageFlight = { stamp: string; aux: string; to: number; maxAt: number | null | undefined; read: Promise<UsageRead> };
 
-/// Kept again under `key` as the latest used, past `cap` the least used let go.
-function touch<T>(kept: Map<string, T>, key: string, value: T, cap: number) {
+export type CommaReadCacheOptions = {
+  chatsMaxBytes?: number;
+  usageMaxBytes?: number;
+};
+
+/// Drops entries read under another `aux` signature (matching Pion `drop_aux` / `retain`).
+function dropStaleAux<T extends { aux: string }>(kept: Map<string, T>, aux: string): void {
+  for (const [k, v] of kept) if (v.aux !== aux) kept.delete(k);
+}
+
+/// Kept again under `key` as the latest used, dropping oversized values and evicting least-used entries past `cap` or `maxBytes`.
+function touch<T>(
+  kept: Map<string, T>,
+  key: string,
+  value: T,
+  cap: number,
+  maxBytes: number,
+  sizeOf: (v: T) => number,
+): void {
   kept.delete(key);
+  const adding = sizeOf(value);
+  if (adding > maxBytes) return;
+  let total = adding;
+  for (const v of kept.values()) total += sizeOf(v);
+  while (kept.size >= cap || total > maxBytes) {
+    const oldest = kept.keys().next();
+    if (oldest.done) break;
+    const evicted = kept.get(oldest.value)!;
+    kept.delete(oldest.value);
+    total -= sizeOf(evicted);
+  }
   kept.set(key, value);
-  while (kept.size > cap) kept.delete(kept.keys().next().value!);
 }
 
 export class CommaReadCache {
@@ -150,14 +180,18 @@ export class CommaReadCache {
   readonly #usage = new Map<string, UsageKept>();
   readonly #chatsInFlight = new Map<string, Promise<string>>();
   readonly #usageInFlight = new Map<string, UsageFlight>();
+  readonly #chatsMaxBytes: number;
+  readonly #usageMaxBytes: number;
   #auxNow: Promise<string | null> | null = null;
 
   readonly db: DatabaseSync;
   readonly data: string;
 
-  constructor(db: DatabaseSync, data: string) {
+  constructor(db: DatabaseSync, data: string, options?: CommaReadCacheOptions) {
     this.db = db;
     this.data = data;
+    this.#chatsMaxBytes = options?.chatsMaxBytes ?? CHATS_MAX_BYTES;
+    this.#usageMaxBytes = options?.usageMaxBytes ?? USAGE_MAX_BYTES;
   }
 
   /// The read `op` of `args` in `lang`, as `fill` reads it: an `outflowChats` or `outflowUsage` shared with any
@@ -184,9 +218,10 @@ export class CommaReadCache {
     const aux = await this.#aux();
     const stamp = dbStamp(this.db);
     if (aux === null || stamp === null) return await fill();
+    dropStaleAux(this.#chats, aux);
     const kept = this.#chats.get(key);
     if (kept !== undefined && kept.stamp === stamp && kept.aux === aux) {
-      touch(this.#chats, key, kept, CHATS_CAP);
+      touch(this.#chats, key, kept, CHATS_CAP, this.#chatsMaxBytes, (v) => v.answer.length);
       return kept.answer;
     }
     const flight = `${key}\0${stamp}\0${aux}`;
@@ -198,9 +233,14 @@ export class CommaReadCache {
         const answer = await fill();
         // (kept only if the store and the files stand as they were read: one written as it was read could be half in
         // the answer)
-        const stands = (await auxSig(this.data)) === aux && dbStamp(this.db) === stamp;
-        if (stands) touch(this.#chats, key, { stamp, aux, answer }, CHATS_CAP);
-        else this.#chats.delete(key);
+        const nowAux = await auxSig(this.data);
+        const stands = nowAux === aux && dbStamp(this.db) === stamp;
+        if (stands) {
+          touch(this.#chats, key, { stamp, aux, answer }, CHATS_CAP, this.#chatsMaxBytes, (v) => v.answer.length);
+        } else {
+          const cur = this.#chats.get(key);
+          if (cur !== undefined && cur.stamp === stamp && cur.aux === aux) this.#chats.delete(key);
+        }
         return answer;
       } finally {
         this.#chatsInFlight.delete(flight);
@@ -214,17 +254,18 @@ export class CommaReadCache {
     const aux = await this.#aux();
     const stamp = dbStamp(this.db);
     if (aux === null || stamp === null) return await fill();
+    dropStaleAux(this.#usage, aux);
     const { key, from, to, tz } = ask;
     const head = usageHead(from, to, tz);
     const k = this.#usage.get(key);
     if (k !== undefined && k.aux === aux && sameRows(k.to, k.maxAt, to)) {
       if (k.stamp === stamp) {
-        touch(this.#usage, key, k, USAGE_CAP);
+        touch(this.#usage, key, k, USAGE_CAP, this.#usageMaxBytes, (v) => v.tail.length);
         return head + k.tail;
       }
       // (the store moved on: elsewhere alone, where the usage is as it was; then the stamp is the answer's again)
       if (k.sig !== null && usageDbSig(this.db, ask.ws, ask.home) === k.sig) {
-        touch(this.#usage, key, { ...k, stamp }, USAGE_CAP);
+        touch(this.#usage, key, { ...k, stamp }, USAGE_CAP, this.#usageMaxBytes, (v) => v.tail.length);
         return head + k.tail;
       }
     }
@@ -232,7 +273,7 @@ export class CommaReadCache {
     if (flying !== undefined && flying.stamp === stamp && flying.aux === aux && sameRows(flying.to, flying.maxAt, to)) {
       const got = await flying.read;
       if (got.head === head) return got.answer;
-      if (got.answer.startsWith(got.head)) return head + got.answer.slice(got.head.length);
+      if (got.stands && got.answer.startsWith(got.head)) return head + got.answer.slice(got.head.length);
       return await fill();
     }
     const sig = usageDbSig(this.db, ask.ws, ask.home);
@@ -240,14 +281,17 @@ export class CommaReadCache {
     const read = Promise.resolve().then(async (): Promise<UsageRead> => {
       try {
         const answer = await fill();
-        const stands = (await auxSig(this.data)) === aux &&
-          (dbStamp(this.db) === stamp || (sig !== null && usageDbSig(this.db, ask.ws, ask.home) === sig));
+        const nowAux = await auxSig(this.data);
+        const nowStamp = dbStamp(this.db);
+        const stands = nowAux === aux && nowStamp !== null &&
+          (nowStamp === stamp || (sig !== null && usageDbSig(this.db, ask.ws, ask.home) === sig));
         if (stands && maxAt !== undefined && answer.startsWith(head)) {
-          touch(this.#usage, key, { stamp, aux, to, maxAt, tail: answer.slice(head.length), sig }, USAGE_CAP);
+          touch(this.#usage, key, { stamp: nowStamp, aux, to, maxAt, tail: answer.slice(head.length), sig }, USAGE_CAP, this.#usageMaxBytes, (v) => v.tail.length);
         } else {
-          this.#usage.delete(key);
+          const cur = this.#usage.get(key);
+          if (cur !== undefined && cur.stamp === stamp && cur.aux === aux) this.#usage.delete(key);
         }
-        return { answer, head };
+        return { answer, head, stands };
       } finally {
         if (this.#usageInFlight.get(key)?.read === read) this.#usageInFlight.delete(key);
       }
