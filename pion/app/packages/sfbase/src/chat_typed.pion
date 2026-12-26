@@ -7,9 +7,8 @@ import "utf16"
 
 // A chat as the core hands it typed (`core_bus::TypedChatView`, a native app's own core: `core::typed_views`): the
 // topic's value is a `view_mark()` string head, and its messages are the core's `TypedChatMessage`s, kept by key beside
-// the subscription's keyed lists (`chat_typed_beside`, read by ChatMessages). What the list reads of every message it
-// holds (its seq, time, keys, a notice's fold, how many slices its words are) is read directly off the typed struct; a
-// message is decoded into JSON (`core_bus::chat_msg_wire_text`) only as what shows it asks for it whole.
+// the subscription's keyed lists (`chat_typed_beside`, read by ChatMessages). Heads, messages, `ChatSaid`, and slices
+// are read directly off the typed structs with incremental `TypedMd.raw` prefix reuse on streaming updates.
 
 ///|
 /// The typed view a `chat` value `v` came with (the host's, `chats_typed_lookup`; or one said before, kept with its
@@ -69,6 +68,13 @@ fn ct_fill_path(o : collections::OrderedMap[String, codec::Json], segs : Array[S
     let c = match collections::ordered_map_get_mapkey(o, k) { Some(.Object(m)) => m.copy(); _ => collections::ordered_map_new() }
     ct_fill_path(c, segs, i + 1, spec)
     o.set(k, .Object(c))
+  } else if seg.ends_with("?") {
+    let k = utf16::exact_view(seg, end=n - 1)
+    match collections::ordered_map_get_mapkey(o, k) {
+      Some(.Object(m)) => { let c = m.copy(); ct_fill_path(c, segs, i + 1, spec); o.set(k, .Object(c)) }
+      Some(.Null) | Option::None => ()
+      _ => o.set(k, .Null)
+    }
   } else if seg == "*" {
     let ks : Array[String] = []
     for idx in 0..<o.slot_len() { if o.slot_live(idx) { ks.push(o.slot_key(idx)) } }
@@ -293,21 +299,86 @@ fn chat_previews_typed(snap : core_bus::TypedChatView) -> Array[(String, String)
 }
 
 ///|
+fn ct_elsewhere(e : core_bus::TypedChatSentElsewhere) -> Elsewhere {
+  Elsewhere::{
+    key: e.key, after: e.after.to_double(), text: e.text,
+    place: match e.place { Some(pl) => Some(Place::{ name: pl.name, surface: pl.surface, session: pl.session.unwrap_or(""), url: pl.url.unwrap_or(""), app: pl.app.unwrap_or("") }); Option::None => Option::None },
+    failed: e.failed, received: e.received.unwrap_or(false), attachments: collections::arr_map(e.attachments.to_array(), ct_att), by: ct_by(e.by), time: ct_said_at(e.time, "createdAt"),
+  }
+}
+
+///|
+fn ct_choices(xs : Option[core_bus::Rows[core_bus::TypedDecisionOption]]) -> Option[Array[Choice]] {
+  collections::opt_map(xs, fn(rs) {
+    collections::arr_map(rs.to_array(), fn(o) { Choice::{ label: o.label, detail: o.detail.unwrap_or(""), recommended: o.recommended.unwrap_or(false), closes: o.closes.unwrap_or(false) } })
+  })
+}
+
+///|
+fn ct_install(ins : Option[core_bus::TypedRuntimeInstall]) -> Option[Install] {
+  collections::opt_map(ins, fn(i) { Install::{ runtime: i.runtime, state: i.state, title: i.title, note: i.note.unwrap_or(""), action: i.action.unwrap_or(""), percent: ct_opt_d(i.percent), detail: i.detail.unwrap_or("") } })
+}
+
+///|
+fn ct_card(c : core_bus::TypedMessageCard) -> Card {
+  Card::{
+    kind: c.card_type, assignee_text: c.assignee_text, assignee: c.assignee.unwrap_or(""), options: ct_choices(c.options),
+    multiple: c.multiple.unwrap_or(false), placeholder: c.placeholder.unwrap_or(""), login: c.login.unwrap_or(""), station: c.station.unwrap_or(""), vault: c.vault.unwrap_or(""),
+    ask: collections::opt_map(c.vault_ask, fn(a) {
+      let (sk, svn, ss, un, fnm, ty, oa) = match a.save { Some(sv) => (sv.kind, sv.vault_name.unwrap_or(""), sv.shared.unwrap_or(false), sv.username.unwrap_or(""), sv.filename.unwrap_or(""), sv.typed.unwrap_or(false), sv.oauth.unwrap_or("")); _ => ("", "", false, "", "", false, "") }
+      let (dn, da, dw) = match a.describe { Some(d) => (d.name, d.about, d.was_about); _ => ("", "", "") }
+      let (bh, bw, bi) = match a.browse { Some(b) => (b.workspace.unwrap_or(""), b.workspaces.unwrap_or(0L).to_int(), b.items.unwrap_or(0L).to_int()); _ => ("", 0, 0) }
+      let (cw, cwn, cvn) = match a.cross { Some(x) => (x.workspace, x.workspace_name, x.vault_name); _ => ("", "", "") }
+      VaultAsk::{
+        name: a.name, reason: a.reason, timeout_kind: a.timeout_kind.unwrap_or(""), timeout_seconds: a.timeout_seconds.unwrap_or(0L).to_int(),
+        approved_timeout_kind: a.approved_timeout_kind.unwrap_or(""), approved_timeout_seconds: a.approved_timeout_seconds.unwrap_or(0L).to_int(),
+        mode: a.mode, command: a.command.unwrap_or(""), how_text: a.how_text.unwrap_or(""),
+        save_kind: sk, save_vault_name: svn, save_shared: ss,
+        save_targets: match a.save_targets { Some(ts) => collections::arr_map(ts.to_array(), fn(t) { (t.id, t.name, t.workspace.unwrap_or(false)) }); _ => [] },
+        username: un, filename: fnm, typed: ty, oauth: oa, describe: a.describe is Some(_), new_name: dn, new_about: da, was_about: dw,
+        remove: a.remove.unwrap_or(false), browse: a.browse is Some(_), browse_hint: bh,
+        browse_workspaces: if bw > 0 { bw } else { a.browse_workspaces.unwrap_or(0L).to_int() },
+        browse_items: if bi > 0 { bi } else { a.browse_items.unwrap_or(0L).to_int() },
+        cross_workspace: cw, cross_workspace_name: cwn, cross_vault_name: cvn,
+        status: a.status.unwrap_or(""), scope_: a.grant_scope.unwrap_or(""), station: a.station.unwrap_or(""), answer: a.answer.unwrap_or(""),
+        lasts: a.lasts.unwrap_or(""), hosts: a.hosts.to_array(), save_plain: a.save_plain.unwrap_or(false), mine: a.mine.unwrap_or(false), mine_ask: a.mine_ask.unwrap_or(false),
+      }
+    }),
+    signin: collections::opt_map(c.signin_ask, fn(a) { SignInAsk::{ id: a.id, site: a.site, origin: a.origin.unwrap_or(""), farview: a.farview.unwrap_or(true), reason: a.reason, screen: a.screen, status: a.status.unwrap_or(""), why: a.why.unwrap_or(""), said: a.said.unwrap_or(""), keep: a.keep.unwrap_or(true), save: a.save.unwrap_or(""), kept: a.kept.unwrap_or("") } }),
+    phone: collections::opt_map(c.phone_ask, fn(a) { PhoneAsk::{ request: a.request, reason: a.reason, status: a.status.unwrap_or(""), scope_: a.grant_scope.unwrap_or(""), why: a.why.unwrap_or(""), link: a.link.unwrap_or(""), lasts: a.lasts.unwrap_or("") } }),
+    rig: collections::opt_map(c.rig_ask, fn(a) { RigAsk::{ request: a.request, rig: a.rig, name: a.name, reason: a.reason, timeout_kind: a.timeout_kind, timeout_seconds: a.timeout_seconds.to_int(), session: a.session, chat: a.chat, title: a.title, by: a.by, status: a.status.unwrap_or(""), why: a.why.unwrap_or(""), delivered: a.delivered.unwrap_or(false), granted_kind: a.granted_kind.unwrap_or(""), granted_seconds: a.granted_seconds.unwrap_or(0L).to_int(), device: a.device.unwrap_or(""), device_name: a.device_name.unwrap_or(""), station: a.station.unwrap_or("") } }),
+    password: collections::opt_map(c.password_ask, fn(a) {
+      let (mid, mname, mnf, mef) = match a.matched_item { Some(mi) => (mi.id, mi.name, match mi.notice_fields { Some(x) => x.to_array(); _ => [] }, match mi.env_fields { Some(x) => x.to_array(); _ => [] }); _ => ("", "", [], []) }
+      PasswordAsk::{ request: a.request, query: a.query.unwrap_or(""), uri: a.uri.unwrap_or(""), kind: a.kind.unwrap_or(""), reason: a.reason, mode: a.mode, hosts: a.hosts.to_array(), how_text: a.how_text.unwrap_or(""), command: a.command.unwrap_or(""), timeout_kind: a.timeout_kind.unwrap_or(""), timeout_seconds: a.timeout_seconds.unwrap_or(0L).to_int(), status: a.status.unwrap_or(""), scope_: a.grant_scope.unwrap_or(""), approved_timeout_kind: a.approved_timeout_kind.unwrap_or(""), approved_timeout_seconds: a.approved_timeout_seconds.unwrap_or(0L).to_int(), provider: a.provider.unwrap_or(""), matched_name: a.matched_name.unwrap_or(""), answer: a.answer.unwrap_or(""), matched_item_id: mid, matched_item_name: mname, matched_notice_fields: mnf, matched_env_fields: mef }
+    }),
+    plugin: collections::opt_map(c.plugin_ask, fn(a) { PluginAsk::{ request: a.request, ws: a.ws, kind: a.kind, plugin_id: a.plugin_id, version: a.version, name: a.name, wasm_size: a.wasm_size.to_int(), status: a.status.unwrap_or("") } }),
+    enroll: collections::opt_map(c.enroll_ask, fn(a) { EnrollAsk::{ request: a.request, ws: a.ws, name: a.name, mode: a.mode, reason: a.reason, person: a.person.unwrap_or(""), status: a.status.unwrap_or(""), by: a.by.unwrap_or("") } }),
+    folder_organize: collections::opt_map(c.folder_organize_ask, fn(a) { FolderOrganizeAsk::{ request: a.request, ws: a.ws, reason: a.reason, person: a.person.unwrap_or(""), create_count: a.create_count.to_int(), update_count: a.update_count.to_int(), delete_count: a.delete_count.to_int(), move_count: a.move_count.to_int(), creates: a.creates.to_array(), updates: a.updates.to_array(), deletes: a.deletes.to_array(), moves: a.moves.to_array(), status: a.status.unwrap_or(""), by: a.by.unwrap_or(""), created: a.created.unwrap_or(0L).to_int(), updated: a.updated.unwrap_or(0L).to_int(), deleted: a.deleted.unwrap_or(0L).to_int(), applied: a.applied.unwrap_or(0L).to_int(), skipped: a.skipped.unwrap_or(0L).to_int(), failed: a.failed.unwrap_or(0L).to_int() } }),
+  }
+}
+
+///|
+fn ct_linked_chat(c : core_bus::TypedLinkedChat) -> LinkedChat {
+  let agents : Array[(String, String)] = []
+  if c.agents is Some(xs) {
+    for a in xs.items {
+      let maker = a.maker.unwrap_or("")
+      let key = if maker != "" { maker } else { a.runtime }
+      let mut has = false
+      for o in agents { if (if o.0 != "" { o.0 } else { o.1 }) == key { has = true; break } }
+      if !has { agents.push((maker, a.runtime)) }
+    }
+  }
+  LinkedChat::{ href: c.href, title: c.title, archived: c.archived.unwrap_or(false), note: c.note.unwrap_or(""), thread: ct_opt_d(c.thread), agents }
+}
+
+///|
 pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Message], was : Option[(core_bus::TypedChatView, ChatView)]) -> ChatView {
   chat_remote_caps.set(snap.key.unwrap_or(""), (snap.can_browser.unwrap_or(false), snap.can_terminal.unwrap_or(false)))
   let people = match was { Some((p, v)) if physical_equal(p.people.items, snap.people.items) || p.people == snap.people => v.people; _ => collections::arr_map(snap.people.to_array(), ct_person) }
   let agents = match was { Some((p, v)) if physical_equal(p.agents.items, snap.agents.items) || p.agents == snap.agents => v.agents; _ => collections::arr_map(snap.agents.to_array(), ct_agent) }
   let inline_previews = match was { Some((p, v)) if physical_equal(p.inline_previews, snap.inline_previews) || p.inline_previews == snap.inline_previews => v.inline_previews; _ => chat_previews_typed(snap) }
-  let elsewhere = match was {
-    Some((p, v)) if physical_equal(p.elsewhere.items, snap.elsewhere.items) || p.elsewhere == snap.elsewhere => v.elsewhere
-    _ => collections::arr_map(snap.elsewhere.to_array(), fn(e) {
-      Elsewhere::{
-        key: e.key, after: e.after.to_double(), text: e.text,
-        place: match e.place { Some(pl) => Some(Place::{ name: pl.name, surface: pl.surface, session: pl.session.unwrap_or(""), url: pl.url.unwrap_or(""), app: pl.app.unwrap_or("") }); Option::None => Option::None },
-        failed: e.failed, received: e.received.unwrap_or(false), attachments: collections::arr_map(e.attachments.to_array(), ct_att), by: ct_by(e.by), time: ct_said_at(e.time, "createdAt"),
-      }
-    })
-  }
+  let elsewhere = match was { Some((p, v)) if physical_equal(p.elsewhere.items, snap.elsewhere.items) || p.elsewhere == snap.elsewhere => v.elsewhere; _ => collections::arr_map(snap.elsewhere.to_array(), ct_elsewhere) }
   let outbox = match was {
     Some((p, v)) if physical_equal(p.outbox.items, snap.outbox.items) || p.outbox == snap.outbox => v.outbox
     _ => collections::arr_map(snap.outbox.to_array(), fn(o) {
@@ -443,37 +514,118 @@ pub fn quota_window_of_attention(q : core_bus::TypedQuotaAttention) -> core_bus:
   core_bus::TypedPickQuotaWindow::{ label: "", window_scope: Option::None, mark: q.mark, left: q.left, level: q.level, refills: Option::None, refill_short: q.refill_short }
 }
 
+struct MdArraySplit {
+  raw : String
+  prefix : String
+  split_at : Int
+  end_at : Int
+  count : Int
+}
+
 ///|
-/// Message `m` that came typed decoded into the app's JSON via `core_bus::chat_msg_wire_text`, counted
-/// (`chat_typed_decoded`).
-pub fn chat_typed_json(m : core_bus::TypedChatMessage) -> codec::Json {
-  chat_typed_decoded.v += 1
-  match codec::parse_json(core_bus::chat_msg_wire_text(m)) {
-    Ok(j) => j
-    Err(_) => codec::Json::Null
+fn md_array_split(raw : String) -> Option[MdArraySplit] {
+  let n = raw.length()
+  if n < 2 || raw.code_unit_at(0) != 91 { return Option::None }
+  let mut i = 1
+  let mut depth = 0
+  let mut commas = 0
+  let mut last_comma = -1
+  let mut has_val = false
+  let mut end_at = -1
+  while i < n {
+    let c = raw.code_unit_at(i)
+    if c == 34 {
+      has_val = true
+      i += 1
+      while i < n {
+        let d = raw.code_unit_at(i)
+        i += 1
+        if d == 34 { break }
+        if d == 92 { if i < n { i += 1 } }
+      }
+      continue
+    }
+    if c == 91 || c == 123 { depth += 1; has_val = true }
+    else if c == 93 || c == 125 {
+      if depth == 0 {
+        if c == 93 { end_at = i; break }
+        return Option::None
+      }
+      depth -= 1
+    } else if c == 44 && depth == 0 {
+      commas += 1
+      last_comma = i
+    } else if c != 32 && c != 9 && c != 10 && c != 13 {
+      has_val = true
+    }
+    i += 1
+  }
+  if end_at < 0 || !has_val { return Option::None }
+  let split_at = if last_comma > 0 { last_comma + 1 } else { 0 }
+  Some(MdArraySplit::{ raw, prefix: if split_at > 0 { raw.slice(0, split_at) } else { "" }, split_at, end_at, count: commas + 1 })
+}
+
+///|
+fn md_split_of(prev_raw : String) -> Option[MdArraySplit] {
+  for e in md_split_cache { if physical_equal(e.raw, prev_raw) { return Some(e) } }
+  for e in md_split_cache { if e.raw == prev_raw { return Some(e) } }
+  match md_array_split(prev_raw) {
+    Some(sp) => {
+      if md_split_cache.length() >= 4 { collections::arr_remove(md_split_cache, 0) |> ignore }
+      md_split_cache.push(sp)
+      Some(sp)
+    }
+    Option::None => Option::None
   }
 }
 
 ///|
-/// Message `m` decoded from its previous reading `(prev_m, prev_j)`, reusing unchanged `md` block pointers so streaming
-/// appends do not churn rendered markdown prefixes.
-pub fn chat_typed_json_prev(prev_m : core_bus::TypedChatMessage, prev_j : codec::Json, m : core_bus::TypedChatMessage) -> codec::Json {
-  let next_j = chat_typed_json(m)
-  match (prev_m.md, m.md, prev_j, next_j) {
-    (Some(_), Some(_), codec::Json::Object(po), codec::Json::Object(no)) =>
-    match (collections::ordered_map_get_mapkey(po, "md"), collections::ordered_map_get_mapkey(no, "md")) {
-      (Some(codec::Json::Array(pm)), Some(codec::Json::Array(nm))) => {
-        let mut i = 0
-        while i < pm.length() && i < nm.length() {
-          if json_exact(pm[i], nm[i]) { nm[i] = pm[i] }
-          i += 1
+fn md_json_parse(raw : String) -> Option[codec::Json] {
+  if raw == "" || raw == "null" { return Option::None }
+  match codec::parse_json(raw) { Ok(j) => Some(j); Err(_) => Option::None }
+}
+
+///|
+fn md_join_tail(prev_arr : Array[codec::Json], keep : Int, tail_raw : String) -> Option[codec::Json] {
+  guard codec::parse_json("[" + tail_raw) is Ok(.Array(tail)) && tail.length() > 0 else { return Option::None }
+  let out : Array[codec::Json] = Array::with_capacity(keep + tail.length())
+  for i in 0..<keep { out.push(prev_arr[i]) }
+  for x in tail { out.push(x) }
+  Some(.Array(out))
+}
+
+///|
+/// Parse `TypedMd.raw` directly with incremental top-level array prefix reuse against `(prev_md, prev_j)`.
+pub fn md_json_incremental(next_md : Option[core_bus::TypedMd], prev_md : Option[core_bus::TypedMd], prev_j : Option[codec::Json]) -> Option[codec::Json] {
+  guard next_md is Some(nm) && nm.raw != "" && nm.raw != "null" else { return Option::None }
+  let raw = nm.raw
+  if prev_md is Some(pm) && prev_j is Some(pj) {
+    if physical_equal(pm.raw, raw) || pm.raw == raw { return Some(pj) }
+    if pj is .Array(prev_arr) && prev_arr.length() > 0 && raw.length() > 1 && raw.code_unit_at(0) == 91 {
+      if md_split_of(pm.raw) is Some(s) && s.count == prev_arr.length() {
+        if s.split_at > 0 && raw.length() > s.split_at && raw.starts_with(s.prefix) {
+          let joined = if raw.length() > s.end_at + 1 && raw.code_unit_at(s.end_at) == 44 && raw.slice(s.split_at, s.end_at) == pm.raw.slice(s.split_at, s.end_at) {
+            md_join_tail(prev_arr, s.count, raw.slice(s.end_at + 1, raw.length()))
+          } else {
+            md_join_tail(prev_arr, s.count - 1, raw.slice(s.split_at, raw.length()))
+          }
+          if joined is Some(_) { return joined }
+        } else if s.split_at == 0 && raw.length() > s.end_at + 1 && raw.code_unit_at(s.end_at) == 44 && raw.starts_with(pm.raw.slice(0, s.end_at)) {
+          let joined = md_join_tail(prev_arr, s.count, raw.slice(s.end_at + 1, raw.length()))
+          if joined is Some(_) { return joined }
         }
       }
-      _ => ()
+    }
+  }
+  guard md_json_parse(raw) is Some(next_j) else { return Option::None }
+  match (prev_j, next_j) {
+    (Some(.Array(pm)), .Array(nm)) => {
+      let n = if pm.length() < nm.length() { pm.length() } else { nm.length() }
+      for i in 0..<n { if json_exact(pm[i], nm[i]) { nm[i] = pm[i] } }
     }
     _ => ()
   }
-  next_j
+  Some(next_j)
 }
 
 ///|
@@ -483,41 +635,118 @@ fn typed_msg_same_id(a : core_bus::TypedChatMessage, b : core_bus::TypedChatMess
 }
 
 ///|
-/// The messages of chat value `v` as JSON: its `messages` where it came as JSON; where it came typed, each of its
-/// messages read into JSON (`chat_typed_json`) where it was not read before (`chat_typed_jsons_last`: the same message
-/// the same JSON), the same array for the same view.
-pub fn chat_message_jsons(v : codec::Json) -> Array[codec::Json] {
-  guard chat_typed_of(v) is Some(snap) else { return settings::items(Some(v), "messages") }
-  match chat_typed_jsons_last.v {
-    Some((s, a, _)) if physical_equal(s, snap) => return a
-    _ => ()
+fn ct_message_key(m : core_bus::TypedChatMessage) -> String {
+  m.seq.to_string() + "\u{1}" + m.outgoing.unwrap_or("")
+}
+
+///|
+/// Build a `Message` directly from `core_bus::TypedChatMessage`, reusing `md`/`words`/`notice_md`/`notice_said_md`
+/// prefix pointers from `prev` when message identity matches.
+pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus::TypedChatMessage, Message)]) -> Message {
+  messages_decoded.v += 1
+  let (pm_md, p_md, pm_w, p_w, pn, p_nmd, p_nsmd) = match prev {
+    Some((pm, pmsg)) if typed_msg_same_id(pm, m) => (pm.md, pmsg.md, pm.words, pmsg.words, pm.notice, pmsg.notice_md, pmsg.notice_said_md)
+    _ => (Option::None, Option::None, Option::None, Option::None, Option::None, Option::None, Option::None)
   }
-  let prev = match chat_typed_jsons_last.v {
-    Some((_, _, p)) => p
-    Option::None => []
+  let pm_nmd = match pn { Some(x) => x.md; _ => Option::None }
+  let pm_nsmd = match pn { Some(x) => x.said_md; _ => Option::None }
+  let seq = m.seq.to_double()
+  let n = m.notice
+  Message::{
+    seq, thread: m.thread.to_double(), ts: m.ts, author_kind: m.author_kind, author: m.author, text: m.text,
+    md: md_json_incremental(m.md, pm_md, p_md), words: md_json_incremental(m.words, pm_w, p_w),
+    attachments: collections::arr_map(m.attachments.to_array(), ct_att),
+    quotes: collections::arr_map(m.quotes.to_array(), ct_quote),
+    created_at: m.created_at.to_double(), mine: m.mine, system: m.system, profile: m.profile.unwrap_or(""),
+    install: ct_install(m.install), blocked: ct_install(m.blocked), by: ct_by(m.by),
+    waiting: m.waiting, followed: m.followed.unwrap_or(false), joined: m.joined.unwrap_or(false),
+    time: ct_said_at(m.time, "createdAt"), options: ct_choices(m.options), card: collections::opt_map(m.card, ct_card),
+    decision: collections::opt_map(m.decision, fn(d) { Decision::{ resolved: d.resolved, dismissed: d.dismissed.unwrap_or(false), text: d.text, chosen: d.chosen, chosen_options: match d.chosen_options { Some(xs) => xs.to_array(); _ => [] } } }),
+    asked: m.asked.unwrap_or(false), ending: m.ending.unwrap_or(""),
+    elsewhere: match m.elsewhere { Some(es) => collections::arr_map(es.to_array(), ct_elsewhere); _ => [] },
+    preview_versions: collections::arr_map(m.attachments.to_array(), fn(a) { a.pv.unwrap_or("") }),
+    placed: match m.placed { Some(ps) => ps.to_array(); _ => [] },
+    said: m.said.unwrap_or(false), outgoing: m.outgoing.unwrap_or(""), reportable: m.reportable.unwrap_or(false),
+    notice_failed: match n { Some(x) => x.failed; _ => false },
+    notice_words: match n { Some(x) => x.words; _ => "" },
+    notice_link: match n { Some(x) => match x.link_at { Some(la) => la.to_int(); _ => -1 }; _ => -1 },
+    notice_profile_action: match n { Some(x) => x.profile_action.unwrap_or(""); _ => "" },
+    notice_software: match n { Some(x) => collections::opt_map(x.software, fn(sw) { NoticeSoftware::{ runtime: sw.runtime, kind: sw.kind, action: sw.action, title: sw.title.unwrap_or(""), percent: ct_opt_d(sw.percent) } }); _ => Option::None },
+    notice_md: match n { Some(x) => md_json_incremental(x.md, pm_nmd, p_nmd); _ => Option::None },
+    notice_retry_session: match n { Some(x) => x.retry_session.unwrap_or(""); _ => "" },
+    notice_again_session: match n { Some(x) => x.again_session.unwrap_or(""); _ => "" },
+    notice_continue_session: match n { Some(x) => x.continue_session.unwrap_or(""); _ => "" },
+    notice_compact_session: match n { Some(x) => x.compact_session.unwrap_or(""); _ => "" },
+    notice_reassign_session: match n { Some(x) => x.reassign_session.unwrap_or(""); _ => "" },
+    notice_detail: match n { Some(x) => x.detail.unwrap_or(""); _ => "" },
+    notice_count: match n { Some(x) => match x.count { Some(c) if c >= 2L => c.to_int(); _ => 1 }; _ => 1 },
+    notice_last_seq: match n { Some(x) => match x.last_seq { Some(ls) => ls.to_double(); _ => seq }; _ => seq },
+    notice_opened_chat: match n { Some(x) => x.opened_chat.unwrap_or(false); _ => false },
+    notice_lines: match n { Some(x) => match x.lines { Some(ls) => ls.to_array(); _ => [] }; _ => [] },
+    notice_sides: match n { Some(x) => collections::opt_map(x.sides, fn(d) { RunSides::{ was: d.was, now: d.now, to: d.to, was_maker: d.was_maker, was_runtime: d.was_runtime, now_maker: d.now_maker, now_runtime: d.now_runtime } }); _ => Option::None },
+    notice_note: match n { Some(x) => x.note.unwrap_or(""); _ => "" },
+    notice_said: match n { Some(x) => x.said.unwrap_or(""); _ => "" },
+    notice_said_md: match n { Some(x) => md_json_incremental(x.said_md, pm_nsmd, p_nsmd); _ => Option::None },
+    notice_standing: match n { Some(x) => collections::opt_map(x.standing, fn(st) { NoticeStanding::{ session: st.session, state: st.state, at: ct_opt_d(st.at), goes: st.then.unwrap_or("") } }); _ => Option::None },
+    chats: match m.chats { Some(cs) => collections::arr_map(cs.to_array(), ct_linked_chat); _ => [] },
+    proposal: collections::opt_map(m.proposal, fn(p) { MessageProposal::{ id: p.id, name: p.name, note: p.note.unwrap_or(""), refs: match p.refs { Some(rs) => rs.to_array(); _ => [] }, proposer: p.proposer.unwrap_or(""), status: p.status, resolved_project: p.resolved_project, resolved_by: p.resolved_by.unwrap_or(""), resolved_at: ct_opt_d(p.resolved_at) } }),
   }
-  let msgs = snap.messages.items
-  let shift = msgs.length() - prev.length()
-  let out : Array[codec::Json] = Array::with_capacity(msgs.length())
-  let read : Array[(core_bus::TypedChatMessage, codec::Json)] = Array::with_capacity(msgs.length())
-  for i in 0..<msgs.length() {
-    let m = msgs[i]
-    let j = if i < prev.length() && physical_equal(prev[i].0, m) {
-      prev[i].1
-    } else if i - shift >= 0 && i - shift < prev.length() && physical_equal(prev[i - shift].0, m) {
-      prev[i - shift].1
-    } else if i < prev.length() && typed_msg_same_id(prev[i].0, m) {
-      chat_typed_json_prev(prev[i].0, prev[i].1, m)
-    } else if i - shift >= 0 && i - shift < prev.length() && typed_msg_same_id(prev[i - shift].0, m) {
-      chat_typed_json_prev(prev[i - shift].0, prev[i - shift].1, m)
-    } else {
-      chat_typed_json(m)
-    }
-    out.push(j)
-    read.push((m, j))
+}
+
+///|
+fn ct_fill_msg(o : collections::OrderedMap[String, codec::Json]) -> Unit {
+  ct_fill_rules(o, [
+    ("", "seq# thread# ts authorKind author text attachments[] quotes[] createdAt# mine? system? waiting?"),
+    ("by!", "name"), ("by.maker?", "id"), ("time.*", "ago full"),
+    ("attachments[]", "name path size#"), ("quotes[]", "author text comment"),
+    ("install", "runtime state title"), ("blocked", "runtime state title"),
+    ("options[]", "label"), ("decision", "resolved?"),
+    ("card", "type"), ("card.options[]", "label"),
+    ("card.vaultAsk", "name reason mode hosts[]"), ("card.vaultAsk.save", "kind"),
+    ("card.vaultAsk.saveTargets[]", "id name"), ("card.vaultAsk.describe", "name about wasAbout"),
+    ("card.vaultAsk.cross", "workspace workspaceName vaultName"),
+    ("card.phoneAsk", "request reason"), ("card.pluginAsk", "request ws kind pluginId version name wasmSize#"),
+    ("card.rigAsk", "request rig name owner reason timeoutKind timeoutSeconds# session chat title by"),
+    ("card.enrollAsk", "request ws name mode reason"),
+    ("card.folderOrganizeAsk", "request ws reason createCount# updateCount# deleteCount# moveCount#"),
+    ("card.passwordAsk", "request reason mode"), ("card.passwordAsk.matchedItem", "id name kind"),
+    ("card.signinAsk", "id site reason screen"),
+    ("notice", "failed? words"), ("notice.software", "runtime kind action"), ("notice.standing", "session state"),
+    ("notice.sides", "was now to wasMaker wasRuntime nowMaker nowRuntime"),
+    ("elsewhere[]", "key after# createdAt# text"), ("elsewhere[].by!", "name"), ("elsewhere[].by.maker?", "id"),
+    ("elsewhere[].place", "name surface"), ("elsewhere[].attachments[]", "name path size#"), ("elsewhere[].time.*", "ago full"),
+    ("chats[]", "href title"), ("chats[].agents[]", "runtime"),
+    ("proposal", "id name status"),
+  ])
+}
+
+///|
+fn ct_wrap_msg(msg_json : String) -> String {
+  "{\"me\":{},\"title\":\"\",\"people\":[],\"agents\":[],\"messages\":[" + msg_json + "],\"more\":false,\"outbox\":[],\"link\":{\"state\":\"live\"},\"offline\":false}"
+}
+
+///|
+fn empty_typed_msg() -> core_bus::TypedChatMessage {
+  let c : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  ct_fill_msg(c)
+  match core_bus::view_read("chat", ct_wrap_msg(codec::Json::Object(c).stringify())) {
+    Some(core_bus::TypedView::Chat(snap)) if snap.messages.items.length() > 0 => snap.messages.items[0]
+    _ => panic("empty_typed_msg")
   }
-  chat_typed_jsons_last.v = Some((snap, out, read))
-  out
+}
+
+///|
+pub fn msg_typed_from_json(v : codec::Json) -> core_bus::TypedChatMessage {
+  guard v is .Object(o) else { return empty_typed_msg() }
+  if core_bus::view_read("chat", ct_wrap_msg(v.stringify())) is Some(core_bus::TypedView::Chat(snap)) && snap.messages.items.length() > 0 {
+    return snap.messages.items[0]
+  }
+  let c = o.copy()
+  ct_fill_msg(c)
+  match core_bus::view_read("chat", ct_wrap_msg(codec::Json::Object(c).stringify())) {
+    Some(core_bus::TypedView::Chat(snap)) if snap.messages.items.length() > 0 => snap.messages.items[0]
+    _ => empty_typed_msg()
+  }
 }
 
 ///|
@@ -670,7 +899,7 @@ pub fn chat_said_slices_raw(j : codec::Json) -> Int {
 
 ///|
 /// `chat_said_slices_raw` of message `m` that came typed, reading its card and `TypedMd.raw` directly.
-pub fn chat_said_slices_typed(m : core_bus::TypedChatMessage, json : () -> codec::Json) -> Int {
+pub fn chat_said_slices_typed(m : core_bus::TypedChatMessage) -> Int {
   if core_bus::chat_msg_in_place_card(m) {
     return 1
   }
@@ -684,7 +913,11 @@ pub fn chat_said_slices_typed(m : core_bus::TypedChatMessage, json : () -> codec
     Some(md) if m.text != "" && md.raw != "[]" =>
     match core_bus::md_raw_facts(md.raw, false) {
       Some((n, _)) => if n > 1 { n } else { 1 }
-      Option::None => chat_said_slices_raw(json())
+      Option::None =>
+      match sf::markdown_pieces(m.text, md_json_parse(md.raw)) {
+        Some(ps) if ps.length() > 1 => ps.length()
+        _ => 1
+      }
     }
     Some(_) => 1
     Option::None => match sf::markdown_pieces(m.text, Option::None) {

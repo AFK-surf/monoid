@@ -1,0 +1,48 @@
+import "codec"
+import "settings"
+
+// What a chat's messages said as JSON (the web's way) keep, matching the typed path: a reply keeps its tree's nodes
+// that did not change as it grows, and a message whose tree is nested deep is read whole.
+
+///|
+fn tw_tree(m : Option[codec::Json]) -> Array[codec::Json] {
+  match m {
+    Some(codec::Json::Array(xs)) => xs
+    _ => panic("no tree")
+  }
+}
+
+///|
+test "twin a reply said as JSON keeps its tree's nodes that did not change as it grows" {
+  chat_seeds_reset()
+  let list = kw_list()
+  let ms = chat_messages_of(list)
+  let first = kw_json("{\"seq\":1,\"ts\":\"1797000000.1\",\"authorKind\":\"agent\",\"text\":\"one\\n\\ntwo\\n\\nthree\",\"md\":[[\"p\",[\"one\"]],[\"p\",[\"two\"]],[\"p\",[\"three\"]]]}")
+  list.put("[1,null]", first)
+  guard ms.get("[1,null]") is Some(a) else { panic("not read") }
+  let was = tw_tree(a.md)
+  // (as core::apply_delta leaves it: the message a new object, the nodes that did not change those it had)
+  let said = tw_tree(settings::field(Some(first), "md"))
+  let next = match first {
+    codec::Json::Object(o) => o.copy()
+    _ => panic("no message")
+  }
+  next.set("text", codec::Json::String("one\n\ntwo\n\nthree more"))
+  next.set("md", codec::Json::Array([said[0], said[1], kw_json("[\"p\",[\"three more\"]]")]))
+  list.put("[1,null]", codec::Json::Object(next))
+  guard ms.get("[1,null]") is Some(b) else { panic("not read again") }
+  let now = tw_tree(b.md)
+  if now.length() != 3 || now[2].stringify() != "[\"p\",[\"three more\"]]" { panic("its tree: " + codec::Json::Array(now).stringify()) }
+  if !physical_equal(now[0], was[0]) || !physical_equal(now[1], was[1]) { panic("the nodes that did not change made anew") }
+}
+
+///|
+test "twin a message said as JSON whose tree is nested deep is read whole" {
+  // (a list in a list as the core's own reader makes them, forty deep: `- - - … deep`)
+  let mut md = "[\"p\",[\"deep\"]]"
+  for _i in 0..<40 { md = "[\"list\",[[\"li\",[" + md + "]]]]" }
+  md = "[" + md + "]"
+  let m = message_of(kw_json("{\"seq\":1,\"ts\":\"1797000000.1\",\"authorKind\":\"agent\",\"author\":\"Claude\",\"text\":\"deep\",\"md\":" + md + "}"))
+  if m.text != "deep" || m.author != "Claude" { panic("the message gone: its author \"" + m.author + "\", its words \"" + m.text + "\"") }
+  if codec::Json::Array(tw_tree(m.md)).stringify() != md { panic("its tree gone") }
+}
