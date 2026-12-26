@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { checks, runChecks } from "../scripts/windows-checks.ts";
 
@@ -75,6 +75,16 @@ test("ui-windows checks out every directory its checks compile from", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../.github/workflows/pipeline.yml"), "utf8");
   const paths = yaml.match(/&pipeline-ui-windows-paths \|\n((?: {12}\S+\n)+)/)![1]!.trim().split(/\s+/);
   const sources = checks.flatMap(([, script]) => script.match(/\bpion\/[\w./-]+\.(?:c|mjs)\b/g) ?? []);
+  // (and what a C file includes by a path of its own, and those files in turn)
+  for (const file of sources.filter(s => s.endsWith(".c"))) (function follow(from: string) {
+    for (const [, name] of readFileSync(join(import.meta.dirname, "..", from), "utf8").matchAll(/^\s*#include "([^"]+)"/gm)) {
+      const path = join(dirname(from), name!);
+      if (sources.includes(path) || !existsSync(join(import.meta.dirname, "..", path))) continue;
+      sources.push(path);
+      follow(path);
+    }
+  })(file);
+  assert.ok(sources.some(s => s.endsWith(".h")));
   assert.ok(sources.some(s => s.endsWith(".c")) && sources.some(s => s.endsWith(".mjs")));
   assert.deepEqual(sources.filter(s => !paths.some(p => s.startsWith(p + "/"))), []);
 });
