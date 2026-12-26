@@ -29,6 +29,8 @@ export const PAIRING_CONNECTIONS = 8;
 const MESSAGE_BYTES = 4096;
 /** What the machine said that is kept for an app whose events socket was away: more than any whole pairing says. */
 const KEPT = 32;
+/** Maximum delivery attempts for a persisted pairing expiry notification (initial try plus exponential backoff retries). */
+const EXPIRY_MAX_ATTEMPTS = 6;
 /** The slots tried for a free one before the app is told to ask again. */
 const SLOTS_TRIED = 12;
 /** The installs a pairing takes, and what one may say in all: an installer waits for another once or twice, then ends. */
@@ -47,6 +49,7 @@ export type PairingEvent = { n: number } & (
   | { event: "expired" }
 );
 type Kept = { id: string; sub: string; workspace: string; rig: boolean; made: number; expires: number; conns: number; n: number; arrived: boolean; events: PairingEvent[] };
+type PendingExpiry = { id: string; sub: string; n: number; attempts: number; retryAt: number };
 
 /**
  * One run of the installer: its `key`, which only it has, its pairing and whose that is, which of the pairing's runs it is
@@ -148,9 +151,10 @@ export class Pairing extends DurableObject<Env> {
     return this.ctx.storage.setAlarm(atMs); // timer: the pairing's own deadline
   }
 
-  /** The alarm at `expires`, a pairing's, or sooner for an install of the one before. */
+  /** The alarm at `expires`, a pairing's, or sooner for an install of the one before or a pending expiry retry. */
   #wake(expires: number): Promise<void> {
-    return this.scheduleAlarm(Math.min(expires, ...this.#installs().map((i) => i.expires)) * 1000);
+    const next = this.#nextAlarm();
+    return this.scheduleAlarm(Math.max(nowSec(), next !== null ? Math.min(expires, next) : expires) * 1000);
   }
 
   /** The slot taken for a new pairing; false while another holds it. */
@@ -221,9 +225,9 @@ export class Pairing extends DurableObject<Env> {
     const frame = this.#record(kept, { event: "arrived", host, os });
     await this.#wake(kept.expires);
     const current = this.ctx.storage.kv.get<Kept>("pairing");
-    if (current === undefined) return;
-    if (current.id !== kept.id) {
-      if (current.expires < kept.expires) await this.#wake(current.expires);
+    if (current === undefined || current.id !== kept.id) {
+      const next = this.#nextAlarm();
+      if (next !== null && next < kept.expires) await this.scheduleAlarm(next * 1000);
       return;
     }
     await this.tell(kept.sub, frame);
@@ -269,20 +273,85 @@ export class Pairing extends DurableObject<Env> {
     await this.webSocketClose(ws);
   }
 
+  #pendingExpired(): PendingExpiry[] {
+    return this.ctx.storage.kv.get<PendingExpiry[]>("pending_expired") ?? [];
+  }
+
+  #keepPendingExpired(entries: PendingExpiry[]): void {
+    if (entries.length > 0) this.ctx.storage.kv.put("pending_expired", entries);
+    else this.ctx.storage.kv.delete("pending_expired");
+  }
+
+  #expireKept(now: number): void {
+    const kept = this.ctx.storage.kv.get<Kept>("pairing");
+    if (!kept || kept.expires > now) return;
+    const pending = this.#pendingExpired();
+    if (!pending.some((p) => p.id === kept.id)) {
+      this.#keepPendingExpired([...pending, { id: kept.id, sub: kept.sub, n: kept.n + 1, attempts: 0, retryAt: now }].slice(-KEPT));
+    }
+    this.#clear("expired");
+  }
+
+  #nextAlarm(): number | null {
+    const kept = this.ctx.storage.kv.get<Kept>("pairing");
+    const installs = this.ctx.storage.kv.get<Install[]>("installs") ?? [];
+    const pending = this.#pendingExpired();
+    const next = [
+      ...(kept ? [kept.expires] : []),
+      ...installs.map((x) => x.expires),
+      ...pending.map((x) => x.retryAt ?? 0),
+    ];
+    return next.length > 0 ? Math.max(nowSec(), Math.min(...next)) : null;
+  }
+
   async alarm(): Promise<void> {
+    const now = nowSec();
     // The installs whose time is over: an app that still shows one lets go of it. The log is told nothing.
     const all = this.ctx.storage.kv.get<Install[]>("installs") ?? [];
-    const left = all.filter((i) => i.expires > nowSec());
+    const left = all.filter((i) => i.expires > now);
     if (left.length < all.length) this.#keepInstalls(left);
-    const ended = all.filter((i) => i.expires <= nowSec() && !over(i) && !all.some((j) => j.pairing === i.pairing && j.run > i.run));
-    for (const i of ended) await this.tell(i.sub, JSON.stringify({ type: "station_install", id: i.pairing, run: i.run, step: "over" }));
-    const kept = this.ctx.storage.kv.get<Kept>("pairing");
-    // (read again: an install may have come while the apps were told)
-    const next = [...(kept ? [kept] : []), ...this.#installs()].map((x) => x.expires).filter((at) => at > nowSec());
-    if (next.length > 0) await this.scheduleAlarm(Math.min(...next) * 1000);
-    if (!kept || kept.expires > nowSec()) return;
-    this.#clear("expired");
-    await this.tell(kept.sub, JSON.stringify({ type: "station_pairing", id: kept.id, n: kept.n + 1, event: "expired" }));
+    const ended = all.filter((i) => i.expires <= now && !over(i) && !all.some((j) => j.pairing === i.pairing && j.run > i.run));
+    // Clear an expired pairing and persist its pending expiry notification before awaiting I/O
+    // so a newer pairing opened on the freed slot cannot be cleared and transient failures retry with backoff.
+    this.#expireKept(now);
+    const errors: unknown[] = [];
+    for (const i of ended) {
+      try {
+        await this.tell(i.sub, JSON.stringify({ type: "station_install", id: i.pairing, run: i.run, step: "over" }));
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    this.#expireKept(nowSec());
+    for (const entry of this.#pendingExpired()) {
+      if ((entry.retryAt ?? 0) > nowSec()) continue;
+      try {
+        await this.tell(entry.sub, JSON.stringify({ type: "station_pairing", id: entry.id, n: entry.n, event: "expired" }));
+        this.#keepPendingExpired(this.#pendingExpired().filter((p) => p.id !== entry.id));
+      } catch {
+        const attempts = (entry.attempts ?? 0) + 1;
+        if (attempts >= EXPIRY_MAX_ATTEMPTS) {
+          this.#keepPendingExpired(this.#pendingExpired().filter((p) => p.id !== entry.id));
+        } else {
+          const retryAt = nowSec() + 2 ** attempts;
+          this.#keepPendingExpired(
+            this.#pendingExpired().map((p) => (p.id === entry.id ? { ...p, attempts, retryAt } : p)),
+          );
+        }
+      }
+    }
+    // (read again: an install, pairing, or pending expiry retry may still need an alarm after awaiting tell/setAlarm)
+    const nextAt = this.#nextAlarm();
+    if (nextAt !== null) {
+      try {
+        await this.scheduleAlarm(nextAt * 1000);
+        const freshAt = this.#nextAlarm();
+        if (freshAt !== null && freshAt < nextAt) await this.scheduleAlarm(freshAt * 1000);
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length > 0) throw errors[0];
   }
 }
 
