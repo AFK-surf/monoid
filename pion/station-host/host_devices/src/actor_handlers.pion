@@ -38,7 +38,7 @@ fn handle_command(
       handle_share_phone(w, s, actor_mailbox, actor_token, phones, retired_phones, event_subs, seq, conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply)
     }
     DeviceCommand::SharePhoneReverse(conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, reply) => {
-      handle_share_phone_reverse(w, s, actor_mailbox, actor_token, phones, retired_phones, event_subs, tcp_asked, product, seq, conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, reply)
+      handle_share_phone_reverse(w, s, store, actor_mailbox, actor_token, phones, retired_phones, event_subs, tcp_asked, product, seq, conn_fd, phone_key, owner_email, owner_name, workspace, handoff_ch, now_ms, reply)
     }
     DeviceCommand::TriggerPhoneConnect(phone_key, workspace) => {
       handle_trigger_phone_connect(w, s, store, actor_mailbox, phones, event_subs, tcp_asked, product, phone_key, workspace, now_ms)
