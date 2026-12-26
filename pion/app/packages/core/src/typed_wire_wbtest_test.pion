@@ -91,6 +91,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::ProfileFlow(_)) => "profileFlow;" + head.stringify()
     Some(core_bus::TypedView::SlackTokens(_)) => "slackTokens;" + head.stringify()
     Some(core_bus::TypedView::AgentEnvForm(_)) => "agentEnvForm;" + head.stringify()
+    Some(core_bus::TypedView::ChatGpus(_)) => "chatGpus;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }

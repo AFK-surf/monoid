@@ -1099,34 +1099,20 @@ pub struct ChatGpuInput {
 struct ChatGpuSortRow {
   has_started : Bool
   started_at : Double
-  station : String
-  profile : String
-  id : String
   rate : Option[Double]
-  short_title : String
-  title : String
-  info_end : String
-  json : base_codec::Json
+  item : core_bus::TypedChatGpu
 }
 
 fn chat_gpu_row_less(a : ChatGpuSortRow, b : ChatGpuSortRow) -> Bool {
-  if a.has_started != b.has_started {
-    return a.has_started
-  }
-  if a.has_started && a.started_at != b.started_at {
-    return a.started_at < b.started_at
-  }
-  if a.station != b.station {
-    return a.station < b.station
-  }
-  if a.profile != b.profile {
-    return a.profile < b.profile
-  }
-  a.id < b.id
+  if a.has_started != b.has_started { return a.has_started }
+  if a.has_started && a.started_at != b.started_at { return a.started_at < b.started_at }
+  if a.item.station != b.item.station { return a.item.station < b.item.station }
+  if a.item.profile != b.item.profile { return a.item.profile < b.item.profile }
+  a.item.id < b.item.id
 }
 
-/// Formats active/warm Google Colab pool GPUs serving a chat into a `ChatGpusView` payload (`present.ts` `presentChatGpus`).
-pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> base_codec::Json {
+/// Formats active/warm Google Colab pool GPUs serving a chat into a `ChatGpusView` (`present.ts` `presentChatGpus`).
+pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> core_bus::TypedChatGpusView {
   let rows : Array[ChatGpuSortRow] = []
   for e in entries {
     let m = e.machine
@@ -1189,29 +1175,11 @@ pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> base_c
     }
     let info_end = pt_join(info_parts, " · ")
     let id = cj_string(m, "id").unwrap_or("")
-    let item = base_codec::json_obj([
-      ("id", base_codec::json_str(id)),
-      ("station", base_codec::json_str(e.station)),
-      ("stationName", base_codec::json_str(e.station_name)),
-      ("profile", base_codec::json_str(e.profile)),
-      ("account", base_codec::json_str(e.account)),
-      ("title", base_codec::json_str(title)),
-      ("shortTitle", base_codec::json_str(short_title)),
-      ("note", base_codec::json_str(note)),
-      ("usage", base_codec::json_str(usage)),
-      ("infoEnd", base_codec::json_str(info_end)),
-    ])
     rows.push(ChatGpuSortRow::{
       has_started: started_opt.is_some(),
       started_at: started_opt.unwrap_or(0.0),
-      station: e.station,
-      profile: e.profile,
-      id: id,
-      rate: rate,
-      short_title: short_title,
-      title: title,
-      info_end: info_end,
-      json: item,
+      rate,
+      item: core_bus::TypedChatGpu::{ id, station: e.station, station_name: e.station_name, profile: e.profile, account: e.account, title, short_title, note, usage, info_end },
     })
   }
   let mut i = 1
@@ -1225,23 +1193,18 @@ pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> base_c
     rows[j] = cur
     i = i + 1
   }
-  let items : Array[base_codec::Json] = []
-  for r in rows { items.push(r.json) }
+  let items : Array[core_bus::TypedChatGpu] = []
+  for r in rows { items.push(r.item) }
   if rows.length() == 0 {
-    return base_codec::json_obj([
-      ("items", base_codec::json_arr([])),
-      ("capsuleTitle", base_codec::json_str("")),
-      ("infoTitle", base_codec::json_str("")),
-      ("infoEnd", base_codec::json_str("")),
-    ])
+    return core_bus::TypedChatGpusView::{ items: core_bus::Rows::of([]), capsule_title: "", info_title: "", info_end: "" }
   }
   if rows.length() == 1 {
-    return base_codec::json_obj([
-      ("items", base_codec::json_arr(items)),
-      ("capsuleTitle", base_codec::json_str(rows[0].short_title)),
-      ("infoTitle", base_codec::json_str(rows[0].title)),
-      ("infoEnd", base_codec::json_str(rows[0].info_end)),
-    ])
+    return core_bus::TypedChatGpusView::{
+      items: core_bus::Rows::of(items),
+      capsule_title: rows[0].item.short_title,
+      info_title: rows[0].item.title,
+      info_end: rows[0].item.info_end,
+    }
   }
   let count_text = i18n::tr(lang, "core-views.present.machine.count", args=[("n", rows.length().to_string())])
   let mut all_rates = true
@@ -1257,12 +1220,7 @@ pub fn present_chat_gpus(entries : Array[ChatGpuInput], lang : String) -> base_c
   } else {
     count_text
   }
-  base_codec::json_obj([
-    ("items", base_codec::json_arr(items)),
-    ("capsuleTitle", base_codec::json_str(rows.length().to_string())),
-    ("infoTitle", base_codec::json_str("Colab GPU")),
-    ("infoEnd", base_codec::json_str(info_end)),
-  ])
+  core_bus::TypedChatGpusView::{ items: core_bus::Rows::of(items), capsule_title: rows.length().to_string(), info_title: "Colab GPU", info_end }
 }
 
 /// Only account views carry stamps. Keep the rest in PickView order and omit the call's private fields.

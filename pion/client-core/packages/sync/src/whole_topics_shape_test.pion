@@ -281,3 +281,22 @@ test "a station's memberships as sent are MembershipsView: non-manager, workspac
   if st_only.unavailable is None || st_only.workspaces.items.length() != 2 || st_only.station_workspaces is None { panic("station-only") }
   sent(st_only, "station-only", false)
 }
+
+test "chatGpus as sent are ChatGpusView: empty, single, multi" {
+  let sent = fn(v : core_bus::TypedChatGpusView, what : String, full : Bool) {
+    ans_is("ChatGpusView", "chatGpus", core_bus::TypedView::ChatGpus(v), what, full=full)
+  }
+  let g1 = core_bus::TypedChatGpu::{
+    id: "g1", station: "ws1/st1", station_name: "Willow", profile: "colab", account: "lin@example.com",
+    title: "NVIDIA RTX PRO 6000 Blackwell", short_title: "RTX PRO 6000", note: "lin@example.com · G4 · 96 GB",
+    usage: "1h · 12.35 CU/h", info_end: "1h · 12.35 CU/h",
+  }
+  let g2 = core_bus::TypedChatGpu::{
+    id: "g2", station: "ws1/st2", station_name: "Maple", profile: "colab-2", account: "kai@example.com",
+    title: "NVIDIA L4", short_title: "L4", note: "kai@example.com · Maple · L4 · 24 GB",
+    usage: "30m · 4.24 CU/h", info_end: "30m · 4.24 CU/h",
+  }
+  sent(core_bus::TypedChatGpusView::{ items: core_bus::Rows::of([]), capsule_title: "", info_title: "", info_end: "" }, "empty", false)
+  sent(core_bus::TypedChatGpusView::{ items: core_bus::Rows::of([g1]), capsule_title: "RTX PRO 6000", info_title: "NVIDIA RTX PRO 6000 Blackwell", info_end: "1h · 12.35 CU/h" }, "single", false)
+  sent(core_bus::TypedChatGpusView::{ items: core_bus::Rows::of([g1, g2]), capsule_title: "2", info_title: "Colab GPU", info_end: "2 GPUs · 16.59 CU/h" }, "multi", true)
+}

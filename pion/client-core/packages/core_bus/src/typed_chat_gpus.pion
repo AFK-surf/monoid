@@ -1,0 +1,25 @@
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatGpu {
+  pub id : String
+  pub station : String
+  pub station_name : String
+  pub profile : String
+  pub account : String
+  pub title : String
+  pub short_title : String
+  pub note : String
+  pub usage : String
+  pub info_end : String
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatGpusView {
+  pub items : Rows[TypedChatGpu]
+  pub capsule_title : String
+  pub info_title : String
+  pub info_end : String
+}

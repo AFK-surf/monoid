@@ -6,6 +6,7 @@
 // cut by SQLite to what is read of it, or none where the row a station's stream holds parsed makes it.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 import "sql"
@@ -281,7 +282,7 @@ fn ClientCore::chat_gpus_checked_at(self : ClientCore, station : String, m : Cha
 }
 
 fn ClientCore::chat_gpus_empty(id : Int64, lang : String) -> Option[protocol::CoreEvent] {
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatGpusView", present::present_chat_gpus([], lang)), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatGpus(present::present_chat_gpus([], lang))))
 }
 
 fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -435,5 +436,5 @@ fn ClientCore::evaluate_chat_gpus_topic(self : ClientCore, id : Int64, topic : p
       checked_at: self.chat_gpus_checked_at(s_addr, m),
     })
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatGpusView", present::present_chat_gpus(entries, self.lang)), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatGpus(present::present_chat_gpus(entries, self.lang))))
 }
