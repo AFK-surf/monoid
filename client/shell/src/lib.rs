@@ -179,9 +179,9 @@ pub(crate) struct Inner {
     /// Node.js and local HTTP/1.1 servers' default 5 s keep-alive close.
     pub(crate) http_plain: Mutex<reqwest::Client>,
     pub(crate) http_plain_follow: Mutex<reqwest::Client>,
-    /// A pool for each cloud entry requests go through (`entry`: station/AGENTS.md, Cloud TCP entries), by its host and
-    /// port and whether it follows redirects.
-    pub(crate) entries: Mutex<HashMap<(String, u16, bool), reqwest::Client>>,
+    /// A pool for each way requests go (`entry`: station/AGENTS.md, Cloud TCP entries; `addrs`: a plugin's checked
+    /// addresses) and whether it follows redirects, the last used at the end (`net::WAY_POOLS_MOST`).
+    pub(crate) entries: Mutex<Vec<(net::Way, bool, reqwest::Client)>>,
     /// A pool for each set of extra certificates requests bring (`caPem`), the last used at the end. A station with
     /// `NODE_EXTRA_CA_CERTS` sends the same text with each request.
     pub(crate) ca_pools: Mutex<Vec<(net::CaPool, reqwest::Client)>>,

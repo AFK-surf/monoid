@@ -322,6 +322,66 @@ fn a_request_and_a_websocket_go_through_a_cloud_entry() {
     assert_eq!(answer(95_003).1, "an entry has a host");
 }
 
+/// A request to checked addresses (`addrs`) goes to the first that takes it, at the URL's own port and under the URL's
+/// Host; the next request there goes on the same connection, and one to other addresses never does. A name in place of an
+/// address, or a proxy or an entry beside them, is refused with nothing dialed, and only so many pools are kept.
+#[test]
+fn requests_to_checked_addresses_share_a_connection() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let listener = shell.runtime.block_on(async { tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap() });
+    let port = listener.local_addr().unwrap().port();
+    // (each connection's requests, by the order the connections came in)
+    let heard = Arc::new(Mutex::new(Vec::<(usize, String)>::new()));
+    let kept = heard.clone();
+    let _served = shell.runtime.spawn(async move {
+        let mut n = 0;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            n += 1;
+            let kept = kept.clone();
+            tokio::spawn(async move {
+                loop {
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let Ok(b) = socket.read_u8().await else { return };
+                        request.push(b);
+                    }
+                    kept.lock().unwrap().push((n, String::from_utf8(request).unwrap().to_lowercase()));
+                    socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+                }
+            });
+        }
+    });
+    let ask = |id: u64, extra: Value| {
+        let mut args = json!({ "url": format!("http://api.invalid:{port}/a"), "method": "GET", "headers": [] });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        shell.call(id, "fetch".into(), serde_json::to_vec(&args).unwrap().as_slice(), None);
+        answer(id).1
+    };
+    assert_eq!(ask(96_001, json!({ "addrs": ["127.0.0.1"] })), "");
+    assert_eq!(ask(96_002, json!({ "addrs": ["127.0.0.1"] })), "");
+    // (nothing listens on the first: the second takes it)
+    assert_eq!(ask(96_003, json!({ "addrs": ["::1", "127.0.0.1"] })), "");
+    {
+        let heard = heard.lock().unwrap();
+        assert_eq!(heard.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1, 1, 2]);
+        assert!(heard[0].1.starts_with("get /a http/1.1\r\n") && heard[0].1.contains(&format!("host: api.invalid:{port}\r\n")), "{}", heard[0].1);
+    }
+    for bad in [json!({ "addrs": ["localhost"] }), json!({ "addrs": [] }), json!({ "addrs": "127.0.0.1" })] {
+        assert_eq!(ask(96_004, bad), "addrs is a list of addresses");
+    }
+    for beside in [json!({ "proxy": "http://127.0.0.1:1" }), json!({ "entry": { "host": "127.0.0.1", "port": port } })] {
+        let mut args = json!({ "addrs": ["127.0.0.1"] });
+        args.as_object_mut().unwrap().extend(beside.as_object().unwrap().clone());
+        assert_eq!(ask(96_005, args), "addrs go with no entry and no proxy");
+    }
+    assert_eq!(heard.lock().unwrap().len(), 3);
+    for i in 0..=crate::net::WAY_POOLS_MOST {
+        assert_eq!(ask(96_010 + i as u64, json!({ "addrs": vec!["127.0.0.1"; i + 2] })), "");
+    }
+    assert_eq!(shell.inner.entries.lock().unwrap().len(), crate::net::WAY_POOLS_MOST);
+}
+
 /// A dial the core gave up (its opening ended: client/core-ts mesh.ts) is cancelled here as a fetch is: its
 /// handshake dropped, which closes it (what that stops, the Initial sent again for ten minutes, the station addon's
 /// `a_dial_given_up_sends_no_more` counts), and the endpoint closes at once.
@@ -5846,7 +5906,7 @@ fn an_entry_request_takes_no_proxy_of_the_environment() {
         let tls = crate::tls::tls_config();
         let entry = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = entry.local_addr().unwrap().port();
-        let client = crate::net::entry_http_client(&tls, false, "127.0.0.1".into(), port).unwrap();
+        let client = crate::net::entry_http_client(&tls, false, crate::net::Way::Entry("127.0.0.1".into(), port)).unwrap();
         let asked = tokio::spawn(client.get("https://api.example.test/user").send());
         let (mut to, _) = entry.accept().await.unwrap();
         assert_eq!(to.read_u8().await.unwrap(), 0x16, "TLS's hello, at the address itself");

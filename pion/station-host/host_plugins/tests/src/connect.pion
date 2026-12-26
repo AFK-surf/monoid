@@ -249,7 +249,7 @@ fn connect_run(world : World, data : String, door : host_vault::VaultDoor, provi
         })
       },
     )
-    let env = host_plugins::CallEnv::{ secret: fn(_p, k, h) { secret(k, h) }, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("unused") }, dial: fn(_a, _b, _c, _d, _e) { Err("unused") } }, stop: hard, now_ms: now, clock: host_plugins::wall_clock }
+    let env = host_plugins::CallEnv::{ secret: fn(_p, k, h) { secret(k, h) }, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("unused") }, send: fn(_a, _ms) { Err("unused") } }, stop: hard, now_ms: now, clock: host_plugins::wall_clock }
     let pc = posted
     let d = host_plugins::ConnectDriver::new(tools, WS, ECHO, m, m.wasm.sha256, wasm, wire, env, fn(msg) { let _ = pc.send(msg.author + " " + msg.channel + " " + msg.text) })
     d.run(inbox, stop, drained)
@@ -262,7 +262,7 @@ fn connect_run(world : World, data : String, door : host_vault::VaultDoor, provi
     let summary = match replied.recv_timeout(10000L) { Ok(Some(x)) => x; _ => "" }
     let parts = summary.split("|")
     let reader_at = match reader_ended.recv_timeout(5000L) { Ok(Some(t)) => t; _ => -1L }
-    out = if provided && (!mint.contains("\r\nAuthorization: Bearer " + BROKER_KEY + "\r\n") || !mint.contains("\"host\":\"echo.example.com\"")) {
+    out = if provided && (!mint.contains("\r\nauthorization: Bearer " + BROKER_KEY + "\r\n") || !mint.contains("\"host\":\"echo.example.com\"")) {
       Err("the broker heard: " + mint)
     } else if !head.contains("\r\nAuthorization: Bot " + BOT + "\r\n") {
       Err("the upgrade lacks the host's secret: " + head)

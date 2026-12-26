@@ -65,9 +65,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   alone, within a whole-call deadline and the station's stop (its token's wake given to every socket; with no wake,
   no call).
 - A plugin's request is made to an address checked after resolving, TLS verified for the name; nothing is exempt for
-  loopback or tests (they inject `Net`). Its secret is added by the host and nothing echoing one reaches the plugin.
-- Every deadline of a call (the whole call's 60 s, each request's 15 s, a name's resolving within `DNS_MS`, 3 s) is
-  read from `CallEnv.clock`, never the wall clock beside it.
+  loopback or tests (they inject `Net`). Connections are kept by checked addresses and name, never
+  name alone. The host adds its secret; nothing echoing it reaches the plugin.
+- Every deadline of a call (the whole 60 s, each request's 15 s, a resolving's 3 s) is read from `CallEnv.clock` alone.
 - `echoes_secret` is an exact substring match: a result holding the secret anywhere is withheld whole, but one split,
   re-encoded or cased otherwise is not seen, so a secret is never handed to anything that could transform it before it
   reaches a plugin.

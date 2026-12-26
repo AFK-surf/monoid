@@ -50,13 +50,14 @@ fn install_tools(data : String, manifest : String, wasm : Bytes, keep : (String)
   must(save_registry(data, must(reg::sign_registry_head(seed(1), sub_of(1), r), "head")), "save")
 }
 
-/// A simulated network: names resolved as `dns` says, every dial and request kept, each request answered by `serve`.
+/// A simulated network: names resolved as `dns` says; every request sent is kept with where to (`dials`: its first
+/// checked address, port and name) and as HTTP/1.1 would say it (`sent`), and answered by `serve`, as HTTP/1.1 text too.
 struct FakeNet {
   dns : Map[String, Array[String]]
   dials : Array[String]
   sent : Array[String]
   mut serve : (String) -> String
-  // (a connection that takes no request; each close kept)
+  // (a network that takes no request; each answer let go of kept)
   mut broken : Bool
   closes : Array[String]
 }
@@ -66,28 +67,76 @@ fn FakeNet::new() -> FakeNet {
 }
 
 fn FakeNet::net(self : FakeNet) -> Net {
-  let mut answer = Bytes::new(0)
   Net::{
     resolve: fn(host, _ms) { Ok(self.dns.get(host).unwrap_or(["93.184.216.34"])) },
-    dial: fn(ip, port, sni, _ca, _ms) {
-      self.dials.push(ip + ":" + port.to_string() + " " + sni)
-      Ok(Conn::{
-        write: fn(b, _ms) {
-          if self.broken {
-            return Err("reset")
-          }
-          self.sent.push(b.to_string())
-          answer = (self.serve)(b.to_string()).to_bytes()
-          Ok(())
-        },
-        read: fn(_ms) {
-          let a = answer
-          answer = Bytes::new(0)
-          Ok(a)
-        },
-        close: fn() { self.closes.push(ip) },
-      })
+    send: fn(ask, _ms) {
+      let u = proto::parse_url(ask.url)?
+      self.dials.push(ask.ips[0] + ":" + u.port.to_string() + " " + u.host)
+      if self.broken {
+        return Err("reset")
+      }
+      let said = http_text(ask)
+      self.sent.push(said)
+      Ok(answer_of([(self.serve)(said)], fn() { self.closes.push(ask.ips[0]) }))
     },
+  }
+}
+
+/// A request as HTTP/1.1 says it.
+fn http_text(ask : HttpAsk) -> String {
+  let u = match proto::parse_url(ask.url) {
+    Ok(u) => u
+    Err(e) => panic(e)
+  }
+  let sb = StringBuilder::new()
+  sb.write_string(ask.method + " " + u.path + (if u.query != "" { "?" + u.query } else { "" }) + " HTTP/1.1\r\nhost: " + u.host + "\r\n")
+  match ask.body {
+    Some(b) => sb.write_string("content-length: " + b.length().to_string() + "\r\n")
+    None => ()
+  }
+  for h in ask.headers {
+    sb.write_string(h.name + ": " + h.value + "\r\n")
+  }
+  sb.write_string("\r\n" + (match ask.body { Some(b) => b.to_string(), None => "" }))
+  sb.to_string()
+}
+
+/// An answer written as HTTP/1.1 text: its head whole in the first of `pieces`, what follows given a piece a read.
+fn answer_of(pieces : Array[String], close : () -> Unit) -> HttpAnswer {
+  let head_end = pieces[0].index_of("\r\n\r\n")
+  let lines = pieces[0].slice(0, head_end).split("\r\n")
+  let mut status = 0
+  let headers : Array[proto::Header] = []
+  let mut first = true
+  for line in lines {
+    if first {
+      status = line.slice(9, 12).to_int().unwrap_or(0)
+      first = false
+    } else {
+      let k = line.index_of(":")
+      headers.push(proto::Header::{ name: line.slice(0, k), value: line.slice(k + 1, line.length()).trim() })
+    }
+  }
+  let rest : Array[String] = []
+  for i in 0..<pieces.length() {
+    let p = if i == 0 { pieces[0].slice(head_end + 4, pieces[0].length()) } else { pieces[i] }
+    if p != "" {
+      rest.push(p)
+    }
+  }
+  let mut at = 0
+  HttpAnswer::{
+    status,
+    headers,
+    read: fn(_ms) {
+      if at < rest.length() {
+        at = at + 1
+        Ok(Some(rest[at - 1].to_bytes()))
+      } else {
+        Ok(None)
+      }
+    },
+    close,
   }
 }
 
@@ -275,8 +324,7 @@ test "tools: a used lease, the station stopping, a broken or coded answer, and n
   let get = tool_name("monoid.example.tool-linear", "linear_get_issue")
   let secrets = Map::new()
   secrets.set("api_token", TOKEN)
-  // (the lease ends while the connection is made: no byte goes, the connection is closed once; and while a redirect
-  // is followed: its next hop is not sent)
+  // (the lease ends before the request goes: nothing is sent; and while a redirect is followed: its next hop is not)
   let asked : Array[String] = []
   let checks : Array[Bool] = []
   let ending = fn(_p : String, _k : String, _h : String) -> Result[Secret, proto::PolicyError] {
@@ -286,12 +334,12 @@ test "tools: a used lease, the station stopping, a broken or coded answer, and n
   let f0 = FakeNet::new()
   let stop = host_runtime::CancelToken::new()
   let a0 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f0.net(), stop, now_ms: 1L, clock: fn() { 1L } })
-  ck(a0.is_error && a0.text.contains("secret_unavailable") && f0.dials.length() == 1 && f0.sent.length() == 0 && f0.closes.length() == 1, "ended while connecting: " + a0.text)
+  ck(a0.is_error && a0.text.contains("secret_unavailable") && f0.dials.length() == 0, "ended before it went: " + a0.text)
   let f9 = FakeNet::new()
   f9.serve = fn(_r) { "HTTP/1.1 302 Found\r\nlocation: /v1/issues/ENG-9x\r\ncontent-length: 0\r\n\r\n" }
   checks.push(true)
   let a9 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f9.net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { 1L } })
-  ck(a9.is_error && a9.text.contains("secret_unavailable") && f9.sent.length() == 1 && f9.closes.length() == 2 && asked.length() == 2, "no next hop on an ended lease: " + a9.text)
+  ck(a9.is_error && a9.text.contains("secret_unavailable") && f9.sent.length() == 1 && f9.closes.length() == 1 && asked.length() == 2, "no next hop on an ended lease: " + a9.text)
   host_runtime::cancel(stop)
   let f1 = FakeNet::new()
   let a1 = tools.call(WS, locked(), get, "{\"id\":\"ENG-9\"}", CallEnv::{ secret: ending, net: f1.net(), stop, now_ms: 1L, clock: fn() { 1L } })
@@ -299,20 +347,11 @@ test "tools: a used lease, the station stopping, a broken or coded answer, and n
   let f2 = FakeNet::new()
   f2.broken = true
   let a2 = call(tools, locked(), get, "{\"id\":\"ENG-10\"}", vault(secrets), f2.net(), 1L)
-  ck(a2.is_error && f2.closes.length() == 1, "a connection that failed is closed once: " + a2.text)
-  let f3 = FakeNet::new()
-  f3.serve = fn(_r) { "HTTP/1.1 100 Continue\r\n\r\n" + ok_json("{\"title\":\"After 100\"}") }
-  let a3 = call(tools, locked(), get, "{\"id\":\"ENG-11\"}", vault(secrets), f3.net(), 1L)
-  ck(!a3.is_error && a3.text.contains("After 100") && f3.closes.length() == 1, "an interim answer is passed over: " + a3.text)
-  let f6 = FakeNet::new()
-  let interim = "HTTP/1.1 103 Early Hints\r\nlink: </x>\r\n\r\n"
-  f6.serve = fn(_r) { interim + interim + interim + interim + interim + interim + interim + interim + interim + ok_json("{}") }
-  let a6 = call(tools, locked(), get, "{\"id\":\"ENG-13\"}", vault(secrets), f6.net(), 1L)
-  ck(a6.is_error && a6.text.contains("interim"), "more than 8 interim answers are refused: " + a6.text)
+  ck(a2.is_error && a2.text.contains("network"), "a request that failed: " + a2.text)
   let f4 = FakeNet::new()
   f4.serve = fn(_r) { "HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: 2\r\n\r\n{}" }
   let a4 = call(tools, locked(), get, "{\"id\":\"ENG-12\"}", vault(secrets), f4.net(), 1L)
-  ck(a4.is_error && a4.text.contains("http_encoding"), "a coded answer is refused: " + a4.text)
+  ck(a4.is_error && a4.text.contains("http_encoding") && f4.closes.length() == 1, "a coded answer is refused: " + a4.text)
   remove_tree(data)
   // (no continuation allowed: the request is never made)
   let d2 = temp_data("tools-steps")
