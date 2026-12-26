@@ -18,13 +18,15 @@ static void need(int ok, const char *what) {
     exit(1);
 }
 
-/* This program under `name`, in the temporary directory, until it is ended. */
+/* This program under `name`, in a temporary directory of this run, until it is ended. */
 static PROCESS_INFORMATION run_as(const WCHAR *name, WCHAR *copy) {
     WCHAR self[MAX_PATH], dir[MAX_PATH], line[MAX_PATH + 16];
     STARTUPINFOW si = {.cb = sizeof si};
     PROCESS_INFORMATION pi = {0};
     need(GetModuleFileNameW(NULL, self, MAX_PATH) > 0 && GetTempPathW(MAX_PATH, dir) > 0, "its own path");
-    _snwprintf(copy, MAX_PATH, L"%ls%ls", dir, name);
+    _snwprintf(copy, MAX_PATH, L"%lsrunner-proc-%lu", dir, GetCurrentProcessId());
+    need(CreateDirectoryW(copy, NULL) || GetLastError() == ERROR_ALREADY_EXISTS, "a directory for it");
+    _snwprintf(copy, MAX_PATH, L"%lsrunner-proc-%lu\\%ls", dir, GetCurrentProcessId(), name);
     need(CopyFileW(self, copy, FALSE), "a copy of it");
     _snwprintf(line, MAX_PATH + 16, L"\"%ls\" --wait", copy);
     need(CreateProcessW(copy, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi), "the copy started");
@@ -54,6 +56,9 @@ int main(int argc, char **argv) {
         need(blind != NULL, "a handle that may only wait");
         expect(!sf_other_program(blind), "a program that cannot be read is taken for the runner's");
         CloseHandle(blind);
+        /* (what has a runner's pid since is not ended for it) */
+        expect(hu_runner_stop(pid, (int64_t)at, 10000) == runner, "a runner is ended, and no other program");
+        expect(is_live(pi.hProcess) == !runner, "another program goes on");
         TerminateProcess(pi.hProcess, 0);
         WaitForSingleObject(pi.hProcess, INFINITE);
         /* (still held here, so its pid is nobody else's yet) */
@@ -62,6 +67,8 @@ int main(int argc, char **argv) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
         DeleteFileW(copy);
+        *wcsrchr(copy, L'\\') = 0;
+        RemoveDirectoryW(copy);
     }
     return failed;
 }

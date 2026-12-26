@@ -6,7 +6,7 @@
 #include <sddl.h>
 #include <winternl.h>
 #include "../../../../station/packages/host_shim/native/job_memory_fence.h"
-#include "../../../../station-host/host_upkeep/native/runner_program_win.h"
+#include "../../../../station/packages/host_shim/native/runner_program_win.h"
 
 // Windows headers define OUT as an empty annotation. These values cross the Pion ABI.
 _Static_assert(RR_OUT == 3 && RR_ERR == 4, "unexpected output event codes");

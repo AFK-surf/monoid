@@ -121,7 +121,8 @@ fn old_app_server_gone(runners : String, id : String, pid : Int, late : Bool, ta
   let known = agent > 1 && json_int64_field(doc, "pgid").to_int() == agent
   if known && began(agent) { let _ = station_sys::proc_kill(agent, station_sys::SIG_KILL, true) }
   if late {
-    let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
+    // (it may have ended with its agent, and its pid been given out again)
+    if !taken(pid) { host_upkeep::kill_named_runner(pid, started_at) }
     wait_runner_exited(pid, CODEX_KILLED_MS, taken~)?
   }
   if !known { return Err("runner metadata " + id + " names no agent") }

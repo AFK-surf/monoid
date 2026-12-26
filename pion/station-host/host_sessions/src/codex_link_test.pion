@@ -233,6 +233,32 @@ test "link: what has a gone runner's pid is not ended for it, and what that runn
   other.over()
 }
 
+test "link: what has a runner's pid once its agent was ended is not ended for it" (w : World) {
+  let r = match clk_runner(w, "codex-late-taken", agent=["/bin/sleep", "60"]) { Some(r) => r; None => return }
+  let other = match clk_runner(w, "codex-late-taker") { Some(r) => r; None => return }
+  let path = r.runners + "/" + r.id + ".json"
+  let info = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("its metadata") }
+  let agent = match base_codec::json_parse(info) { Ok(j) => json_int64_field(j, "pid").to_int(); Err(e) => panic(e) }
+  r.signal(station_sys::SIG_KILL)
+  debug_assert(wait_pid_exited(r.ready.runner, 3000L).is_ok(), "its runner gone")
+  debug_assert(wait_pid_exited(agent, 0L).is_err(), "its agent goes on")
+  let pid = other.ready.runner
+  let named = info.replace("\"runner\":" + r.ready.runner.to_string(), "\"runner\":" + pid.to_string())
+  debug_assert(named != info && station_sys::write_file_atomic(path, named.to_bytes()), "written")
+  // (as if the runner lived until its agent was ended, and its pid was given out again then)
+  let asked : Array[Bool] = []
+  let taken = fn(p : Int) -> Bool {
+    let now = asked.length() > 0 && wait_pid_exited(agent, 3000L).is_ok()
+    asked.push(now)
+    p == pid && now
+  }
+  let _ = old_app_server_gone(r.runners, r.id, pid, true, taken~)
+  debug_assert(asked.length() > 1 && !asked[0] && asked[1], "its pid is taken only once its agent is over")
+  debug_assert(other.alive(), "that process goes on")
+  r.over()
+  other.over()
+}
+
 test "link: a planned hand-over leaves the runner, though its last write fails" (w : World) {
   let r = match clk_runner(w, "codex-plan") { Some(r) => r; None => return }
   r.signal(CLK_STOP)

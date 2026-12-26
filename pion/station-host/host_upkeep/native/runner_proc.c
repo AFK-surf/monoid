@@ -11,7 +11,7 @@
 #include <stdlib.h>
 #include <windows.h>
 #include <tlhelp32.h>
-#include "runner_program_win.h"
+#include "../../../station/packages/host_shim/native/runner_program_win.h"
 
 int hu_runner_count(const char *dir, const char *id) { (void)dir; (void)id; return -1; }
 int hu_runner_is(int pid, const char *dir, const char *id) { (void)pid; (void)dir; (void)id; return 0; }
@@ -90,13 +90,11 @@ int hu_runner_stop(int pid, int64_t started, int wait_ms) {
     if (live <= 0) return live;
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)pid);
     if (!h) return GetLastError() == ERROR_INVALID_PARAMETER ? 0 : -1;
-    WCHAR path[32768];
-    DWORD n = 32768;
     uint64_t at = began(h);
-    int said = -1;
+    int is = sf_runner_of(h), said = -1;
     // (asked again of what is held now)
-    if (at && QueryFullProcessImageNameW(h, 0, path, &n)) {
-        if (!sf_runner_name(path) || at > (uint64_t)started + CLOCK_SLACK_MS || at + START_SLACK_MS < (uint64_t)started) said = 0;
+    if (at && is >= 0) {
+        if (!is || at > (uint64_t)started + CLOCK_SLACK_MS || at + START_SLACK_MS < (uint64_t)started) said = 0;
         else if (TerminateProcess(h, 1) || !is_live(h)) said = WaitForSingleObject(h, wait_ms > 0 ? (DWORD)wait_ms : 0) == WAIT_OBJECT_0 ? 1 : -2;
     }
     CloseHandle(h);

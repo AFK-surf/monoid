@@ -256,6 +256,13 @@ pub fn runner_group_over(pgid : Int, wait_ms : Int) -> Bool { hu_group_over(pgid
 /// when that process began does not tell. False where its program cannot be read, and elsewhere.
 pub fn runner_pid_taken(pid : Int) -> Bool { hu_runner_pid_taken(pid) == 1 }
 
+/// Tells the runner that ran as `pid` and said it began at `started_at` (ms) to end, and does not wait for it. On Windows
+/// it is held, and seen to be that runner, before it is ended: what has its pid since is let be.
+pub fn kill_named_runner(pid : Int, started_at : Int64) -> Unit {
+  if station_sys::os_name() == "win32" { let _ = hu_runner_stop(pid, started_at, 0) }
+  else { let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false) }
+}
+
 /// Whether the runner `id` of `dir` that ran as `pid` is over: no process has that pid, or another one does.
 pub fn runner_pid_over(dir : String, id : String, pid : Int) -> Bool {
   station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) || runner_pid_taken(pid) ||

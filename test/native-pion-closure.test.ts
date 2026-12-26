@@ -190,7 +190,7 @@ for (const { part, script } of PRODUCTS) {
 test("the runner keys what it shares with the station on Windows and the PE check, without Rust or test inputs", () => {
   const inKey = pathspec(inputsOf("runner"))!;
   const fence = "pion/station/packages/host_shim/native/job_memory_fence.h";
-  const program = "pion/station-host/host_upkeep/native/runner_program_win.h";
+  const program = "pion/station/packages/host_shim/native/runner_program_win.h";
   for (const f of [fence, program]) assert.ok(scriptFiles("pion/runner/scripts/build.sh").includes(f), f);
   for (const path of [fence, program, "pion/cli/scripts/pe-imports.py", "pion/station/TOOLCHAIN", "pion/station/scripts/ensure-pionc.sh", "pion/runner/pion.lock", "pion/runner/scripts/build.sh"]) assert.ok(inKey(path), path);
   for (const path of ["pion/runner/tests/blackbox/tests/runner.rs", "pion/runner/scripts/test.sh", "pion/runner/tests/native.c", "pion/runner/packages/stillfail_runner/src/main_test.pion"]) assert.ok(!inKey(path), path);
