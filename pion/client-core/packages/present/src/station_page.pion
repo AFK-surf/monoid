@@ -206,9 +206,16 @@ pub fn station_page_view(
   let ov_typed = match (overview, station_overview) {
     (Some(_), Some(o)) if read.is_some() && decorated.is_some() => o
     (Some(o), _) => {
-      let ps = station_profiles_of_profiles(fallback_profiles.unwrap_or(core_bus::Rows::of([])))
-      let mls = logins_offered_typed(cj_arr(o, "machineLogins"), cj_arr(o, "profiles"), oc)
-      core_bus::station_overview_of(shown, profiles=ps, machine_logins=mls)
+      let made = overview_shown_with_typed(o, oc, s.address)
+      core_bus::station_overview_of(
+        shown,
+        profiles=station_profiles_of_profiles(made.profiles),
+        machine_logins=made.machine_logins,
+        archiving=made.archiving,
+        updates=made.updates,
+        copies=made.copies,
+        connects=made.connects,
+      )
     }
     (None, _) => None
   }
