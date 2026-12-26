@@ -245,6 +245,51 @@ test "composer routes editor, real chat send, matching outbox, and mouse scroll 
   need(!ui.scroll.locked && ui.scroll.unseen == 0, "G follows tail")
 }
 
+fn draft_call(actions : Array[Action], op : String) -> codec::Json {
+  for action in actions {
+    if let Action::CallOp(name, params) = action {
+      if name == op { return params }
+    }
+  }
+  panic("missing " + op)
+}
+
+test "reopening a quoted draft shows the quote and lets Escape remove it before sending" {
+  let a = ChatTarget::{station: "team/maple", session: "layout", thread: 42L}
+  let b = ChatTarget::{station: "team/maple", session: "pickup", thread: 43L}
+  let chat = test_json(
+    #|{"title":"Directions","thread":{"id":42},"messages":[{"seq":1,"ts":"1.000000","by":{"name":"Rin"},"text":"West gate."}]}
+  )
+  for cancel in [false, true] {
+    let ui = zh_new("draft")
+    let _ = ui.open_workspace("team")
+    let screen = cellbuf::ScreenBuf::new(72, 24)
+    let terminal = tuitest::Terminal::new(72, 24)
+    let _ = ui.open_chat(a)
+    let _ = ui.topic("chat", object(a.params()), chat)
+    let _ = key(ui, 27)
+    let _ = key(ui, 113)
+    let _ = ui.handle(input::Event::Paste("Meet at noon.".to_bytes()))
+    let preview = "↪ Rin  West gate."
+    need(roundtrip(ui, screen, terminal).contains(preview), "show the quote chosen with q")
+    let saved = draft_call(ui.open_chat(b), "draft.put")
+    need(ui.quote.length() == 0 && ui.composer.quote == "", "leave the quote in the first chat")
+    let get = draft_call(ui.open_chat(a), "draft.get")
+    let _ = ui.topic("chat", object(a.params()), chat)
+    let _ = ui.answer("draft.get", get, Ok(object([("text", field(saved, "text")), ("quotes", field(saved, "quotes"))])))
+    let restored = roundtrip(ui, screen, terminal)
+    need(restored.contains(preview), "show the saved quote on return")
+    if cancel {
+      let _ = key(ui, 27)
+      need(ui.chat_focus && !roundtrip(ui, screen, terminal).contains(preview), "Escape removes just the quote")
+    }
+    let send = draft_call(key(ui, 13), "chat.send")
+    need(words(send, "text") == "Meet at noon.", "keep the draft text")
+    if cancel { need(list(send, "quotes").length() == 0, "omit the cancelled quote") }
+    else { need(codec::json_eq(field(send, "quotes"), field(saved, "quotes")), "send the quote shown") }
+  }
+}
+
 test "switching workspaces saves the pasted draft for the chat being left" {
   let ui = zh_demo()
   let text = "one\ntwo\nthree\nfour\nfive\nsix 🌱"

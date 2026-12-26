@@ -166,7 +166,7 @@ pub fn Workbench::answer(self : Workbench, op : String, params : codec::Json, re
         if let Some(target) = self.target {
           if target.station == words(params, "station") && target.session == words(params, "chat") && self.composer.text() == "" && !self.draft_cleared {
             self.composer.replace(words(value, "text"))
-            self.quote = list(value, "quotes")
+            if self.quote.length() == 0 { self.set_quotes(list(value, "quotes")) }
           }
         }
         []

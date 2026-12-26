@@ -280,14 +280,22 @@ fn Workbench::open_message(self : Workbench, index : Int) -> Array[Action] {
   []
 }
 
+fn Workbench::set_quotes(self : Workbench, quotes : Array[codec::Json]) -> Unit {
+  self.quote = quotes
+  let previews = []
+  for quote in quotes {
+    previews.push(words(quote, "author") + "  " + words(quote, "text").split("\n")[0])
+  }
+  self.composer.quote = previews.join(" · ")
+}
+
 fn Workbench::quote_message(self : Workbench) -> Array[Action] {
   let messages = list(self.chat, "messages")
   let i = self.selected_message
   if i < 0 || i >= messages.length() { return [] }
   let message = messages[i]
   let author = first(words(field(message, "by"), "name"), words(message, "author"))
-  self.quote = [object([("author", str(author)), ("text", field(message, "text")), ("ts", field(message, "ts")), ("role", field(message, "authorKind")), ("comment", str(""))])]
-  self.composer.quote = author + "  " + words(message, "text").split("\n")[0]
+  self.set_quotes([object([("author", str(author)), ("text", field(message, "text")), ("ts", field(message, "ts")), ("role", field(message, "authorKind")), ("comment", str(""))])])
   self.chat_focus = true
   []
 }
