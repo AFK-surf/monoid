@@ -5407,7 +5407,7 @@ pub let page_js : String =
 #|let told = "";
 #|const draw = () => {
 #|const at = marks.map((m) => ({ n: m.n, ...box(m.el.isConnected ? m.el.getBoundingClientRect() : m.rect) }));
-#|const now = JSON.stringify([innerWidth, at]);
+#|const now = JSON.stringify([innerWidth, innerHeight, at]);
 #|if (now !== told) { told = now; say({ event: "at", at, width: innerWidth, height: innerHeight }); }
 #|};
 #|let frame = 0;
