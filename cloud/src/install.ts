@@ -904,8 +904,11 @@ node_dir=""
 if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
   node_version=$(cat "$tmp/stillfail/NODE_VERSION")
   node_dir="$cur/node/v$node_version"
+  # Made ready here, before the lock below, in a directory of this install's own; put in its place only under that lock
+  # (put_node): others may be at the same, and none takes away what another just put there or runs on.
+  node_part=""
   take_node() {
-    [ ! -x "$node_dir/bin/node" ] || return 0
+    [ -z "$node_part" ] && [ ! -x "$node_dir/bin/node" ] || return 0
     # This install's own (the station's update and one asked for can run at once), not one of the v* the next one prunes.
     part="$cur/node/.part-v$node_version.$$"
     rm -rf "$part"
@@ -943,8 +946,15 @@ if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
       tar -xzf "$tmp/$node_file" -C "$part"
     fi
     "$part/bin/node" -v >/dev/null 2>&1 || { rm -rf "$part"; echo "${say("cloud.install.node.broken", { version: "${node_version}" })}" >&2; exit 1; }
-    # Another install may have put the same one there meanwhile: the first one stays.
-    if [ -x "$node_dir/bin/node" ]; then rm -rf "$part"; else rm -rf "$node_dir" && mv "$part" "$node_dir"; fi
+    node_part=$part
+  }
+  put_node() {
+    # (one that went first took away the Nodes its own release does not run on)
+    take_node
+    if [ -z "$node_part" ]; then return 0; fi
+    # Another install put the same one there meanwhile: that one stays.
+    if [ -x "$node_dir/bin/node" ]; then rm -rf "$node_part"; else rm -rf "$node_dir" && mv "$node_part" "$node_dir"; fi
+    node_part=""
   }
   take_node
   ln -s "$node_dir" "$tmp/stillfail/node"
@@ -1120,6 +1130,8 @@ join_station() {
     set -- "$cli" "$token"
   done
 }
+# Whether process $1 is there: another user's too, though it may not be signalled.
+lock_alive() { kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1; }
 # Joined before the lock below is asked for, by the new release's command: a person may take their time (another code to
 # type, a yes in the app), and an install that waits for one holds up no other, nor the station here, which runs on.
 # Refused or given up, nothing here was touched; joined, the rest is an update as any other, and reads what is here anew
@@ -1142,7 +1154,7 @@ if [ -n "$token" ] || [ -n "$token_file" ]; then
   if ! "$tmp/can-run" 2>/dev/null; then
     mkdir -p "$data"
     for left in "$data"/joining.*; do
-      [ -d "$left" ] && ! kill -0 "\${left##*.}" 2>/dev/null && rm -rf "$left"
+      if [ -d "$left" ] && ! lock_alive "\${left##*.}"; then rm -rf "$left" 2>/dev/null || true; fi
     done
     new="$data/joining.$$"
     trap 'rm -rf "$tmp" "$data/joining.$$"' EXIT
@@ -1176,8 +1188,6 @@ lock_mtime() {
   stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true
 }
 cur_boot=$(lock_boot_id)
-# (another user's process is there too, though it may not be signalled)
-lock_alive() { kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1; }
 lock_failed() {
   echo "${say("cloud.install.lockFailed", { product: "\${product}", dir: "\${cur}/run", why: "\${lock_why}" })}" >&2
 }
@@ -1260,8 +1270,13 @@ acquire_install_lock() {
 acquire_install_lock "$$" || exit 1
 trap 'rm -rf "$tmp"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
 stand_down
-# (one that went first took away the Nodes its own release does not run on)
-[ -z "$node_dir" ] || take_node
+if [ -n "$node_dir" ]; then
+  put_node
+  # (those of installers that were cut off)
+  for left in "$cur/node"/.part-*; do
+    if [ -d "$left" ] && ! lock_alive "\${left##*.}"; then rm -rf "$left" 2>/dev/null || true; fi
+  done
+fi
 
 # Verify a PID actually belongs to this station's data/app directory (using kernel NUL-delimited argv on Linux
 # or exact boundary matching on macOS) before sending any lifecycle signal (USR1, USR2, TERM, KILL).
@@ -1358,6 +1373,7 @@ is_our_station_pid() {
 # A positive integer startedAt means a child station is serving (0 is the launcher's idle self-heal receipt).
 started_ready() { case "$1" in *[!0-9]*|"") return 1 ;; *[1-9]*) return 0 ;; *) return 1 ;; esac; }
 pid=""
+anew=""
 if [ -f "$station_json" ]; then
   pid=$(said pid)
   # Still this station (a pid is reused once its process is gone): signals go to nothing else.
@@ -1366,7 +1382,7 @@ if [ -f "$station_json" ]; then
   fi
   # The one that ran before this machine enrolled anew: stopped and started, never handed over nor left as it is.
   # (Another one meanwhile, an install that went first: it started with the workspace.)
-  if [ -n "$pid" ] && [ "$joined_over" = "$pid:$(said startedAt)" ]; then pid=""; fi
+  if [ -n "$pid" ] && [ "$joined_over" = "$pid:$(said startedAt)" ]; then anew=yes; fi
 fi
 # The service's definition, less its PATH and the name it is shown by: what makes a service "changed".
 without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' -e '/^Description=/d' "$1"; }
@@ -1729,7 +1745,7 @@ write_service_template_rev() {
 other_in=""
 [ -z "$joined_at" ] || [ "$(app_now)" = "$joined_at" ] || other_in=yes
 # Already on this release, and running as its service would: nothing to do (unless locally replaced).
-if [ -n "$pid" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && { [ -n "$other_in" ] || { cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; }; } && [ -z "$force_restart" ]; then
+if [ -n "$pid" ] && [ -z "$anew" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && { [ -n "$other_in" ] || { cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; }; } && [ -z "$force_restart" ]; then
   name_station
   ensure_rescue
   write_service_template_rev
@@ -1826,7 +1842,7 @@ swap_app() {
 # launcher that becomes the release's own as it hands over (\`renew\`, pion/launcher/launcher/src/renew.pion) is handed
 # over to: one from before would run on, never changed, until the machine's next start; it is restarted once instead.
 handed=""
-if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_service && [ -z "$force_restart" ]; then
+if [ -n "$pid" ] && [ -z "$anew" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_service && [ -z "$force_restart" ]; then
   started=$(said startedAt)
   swap_app
   rm -f "$data/run/handoff-failed"
@@ -2014,7 +2030,7 @@ rollback_restart() {
   exit 1
 }
 
-if [ -z "$handed" ] && [ -n "$pid" ] && [ -n "$(said drain)" ] && [ -z "\${STILLFAIL_NO_DRAIN:-}" ] && is_our_station_pid "$pid"; then
+if [ -z "$handed" ] && [ -n "$pid" ] && [ -z "$anew" ] && [ -n "$(said drain)" ] && [ -z "\${STILLFAIL_NO_DRAIN:-}" ] && is_our_station_pid "$pid"; then
   # Restarted: once no turn runs, so none is cut off (at most 10 minutes; it takes no new ones meanwhile).
   rm -f "$cur/run/drained"
   step drain

@@ -228,6 +228,31 @@ test("a station taken out of its workspace enrolls anew as it runs, and is then 
   }
 });
 
+test("in a container a station taken out of its workspace is stopped once the machine enrolled anew, so its entrypoint starts the new release", () => {
+  const m = machine("linux", false);
+  const data = join(m.home, ".stillfail");
+  const container = { STILLFAIL_CONTAINER: "1" };
+  let pid = 0;
+  try {
+    assert.equal(m.run(["A".repeat(43)], container).status, 0);
+    mkdirSync(join(data, "mesh"), { recursive: true });
+    writeFileSync(join(data, "mesh", "cloud.json"), '{"origin":"https://app.still.fail","workspace":"w1","removed_at":1700000000}');
+    writeFileSync(join(data, "app", "VERSION"), "old\n");
+    assert.ok(!existsSync(join(data, "stillfail.pid")), "nothing but run/station.json says which it is");
+    pid = running(m, data, true);
+    writeFileSync(join(m.home, "said"), "");
+    const done = m.run(["A".repeat(43)], container);
+    assert.equal(done.status, 0, done.out);
+    assert.match(done.said, /station enroll/);
+    assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "new\n");
+    assert.throws(() => process.kill(pid, 0), /ESRCH/, "the one that ran before is stopped");
+    pid = 0;
+  } finally {
+    if (pid) { try { process.kill(pid, "SIGKILL"); } catch {} }
+    m.done();
+  }
+});
+
 test("the installer passes only the enrollment file path to the station CLI", () => {
   const script = installScript("https://ember.test");
   assert.match(script, /set -- "\$1" --token-file "\$token_file"/);
@@ -236,12 +261,12 @@ test("the installer passes only the enrollment file path to the station CLI", ()
 
 test("an update hands over to the new release only when the running station says it can and its service is unchanged", () => {
   const script = installScript("https://ember.test");
-  assert.match(script, /if \[ -n "\$pid" \] && \[ -n "\$\(said handoff\)" \] && \[ -n "\$\(said renew\)" \] && same_service && \[ -z "\$force_restart" \]; then/);
+  assert.match(script, /if \[ -n "\$pid" \] && \[ -z "\$anew" \] && \[ -n "\$\(said handoff\)" \] && \[ -n "\$\(said renew\)" \] && same_service && \[ -z "\$force_restart" \]; then/);
   // The caller's PATH is not a change: an update from another shell (an agent's, the station's own) still hands over.
   assert.match(script, /without_path\(\) \{ sed -e 's#<key>PATH<\/key><string>\[\^<\]\*<\/string>##' -e '\/\^Environment=PATH=\/d'/);
   assert.match(script, /kill -USR2 "\$pid"/);
   // Otherwise drained first (when it can be), then restarted as before.
-  assert.match(script, /if \[ -z "\$handed" \] && \[ -n "\$pid" \] && \[ -n "\$\(said drain\)" \]/);
+  assert.match(script, /if \[ -z "\$handed" \] && \[ -n "\$pid" \] && \[ -z "\$anew" \] && \[ -n "\$\(said drain\)" \]/);
   assert.match(script, /kill -USR1 "\$pid"/);
   assert.match(script, /KillMode=process/);
   assert.match(script, /OOMPolicy=continue/);

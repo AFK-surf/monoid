@@ -2,8 +2,8 @@
 // the other installs at once. A made-up machine (_install-helpers.ts); its release's `station enroll` answers as the
 // test says, by the code it is given.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { installScript } from "../src/install.ts";
@@ -227,5 +227,46 @@ test("a lock that cannot be made says why, and one let go of between two looks i
   const next = t.at("K7M4X2");
   assert.equal(await next.end, 0, next.out());
   assert.doesNotMatch(next.out(), /install lock/);
+  t.whole();
+});
+
+test("a Node made ready while a person is asked goes among the kept ones under the lock alone, never over another's", async (at) => {
+  const t = twoAt(at);
+  writeFileSync(join(t.m.root, "release", "stillfail", "NODE_VERSION"), "1.2.3\n");
+  execFileSync("tar", ["-czf", join(t.m.root, "release.tar.gz"), "-C", join(t.m.root, "release"), "stillfail"]);
+  writeFileSync(join(t.stub, "node"), "#!/bin/sh\necho v1.2.3\n", { mode: 0o755 });
+  const kept = () => readdirSync(join(t.data, "node")).filter((n) => n.startsWith("v"));
+  const first = t.at("OVER42");
+  await first.says(ASKS);
+  assert.deepEqual(kept(), []);
+  // (one that was cut off)
+  const gone = spawnSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout.trim();
+  mkdirSync(join(t.data, "node", `.part-v1.2.3.${gone}`));
+  const second = t.at("K7M4X2");
+  assert.equal(await second.end, 0, second.out());
+  assert.deepEqual(kept(), ["v1.2.3"]);
+  assert.equal(readdirSync(join(t.data, "node")).length, 2, "the first one's own is left to it");
+  const inode = statSync(join(t.data, "node", "v1.2.3")).ino;
+  first.types("K7M4X3");
+  assert.equal(await first.end, 0, first.out());
+  assert.deepEqual(readdirSync(join(t.data, "node")), ["v1.2.3"]);
+  assert.equal(statSync(join(t.data, "node", "v1.2.3")).ino, inode);
+  t.whole();
+});
+
+test("what an installer cut off left behind, not this user's to remove, ends no install", { skip: process.getuid?.() === 0 && "root removes anything" }, async (at) => {
+  const t = twoAt(at);
+  // (a temporary directory whose mount runs no programs: the release joins from a copy beside the data)
+  writeFileSync(join(t.stub, "chmod"), '#!/bin/sh\ncase "$*" in *can-run) exit 0 ;; esac\nexec /bin/chmod "$@"\n', { mode: 0o755 });
+  const gone = spawnSync("sh", ["-c", "echo $$"], { encoding: "utf8" }).stdout.trim();
+  const left = join(t.data, `joining.${gone}`);
+  mkdirSync(join(left, "bin"), { recursive: true });
+  writeFileSync(join(left, "bin", "stillfail"), "");
+  chmodSync(join(left, "bin"), 0o555);
+  const only = t.at("K7M4X2");
+  assert.equal(await only.end, 0, only.out());
+  assert.ok(existsSync(join(left, "bin", "stillfail")));
+  chmodSync(join(left, "bin"), 0o755);
+  rmSync(left, { recursive: true });
   t.whole();
 });

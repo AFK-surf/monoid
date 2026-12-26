@@ -1564,12 +1564,17 @@ test("a Windows release with no NODE_VERSION (the MoonBit station) gets no Node:
   assert.ok(from > 0);
   const to = script.indexOf("\n}\n", from);
   const block = script.slice(from, to + 3);
-  // Every Node the installer asks for, and every node.exe it puts in the release, only inside that block.
-  for (const what of ["releases/node/", "node\\node.exe", "FindProgram node.exe"]) {
-    const outside = script.replace(block, "");
+  // Every Node the installer asks for, and every node.exe it puts in the release, only inside that block; kept beside the
+  // data only where it is one of those.
+  const keeps = script.slice(script.indexOf("if ($nodeDir -and -not (& $nodeKept)) {\n"), script.indexOf("MoveNew $part $nodeDir\n}\n"));
+  assert.ok(keeps.includes("node\\node.exe"));
+  assert.ok(!block.includes("MoveNew"), "nothing kept before the lock is held");
+  const outside = script.replace(block, "").replace(keeps, "");
+  for (const what of ["releases/node/", "Join-Path $new 'node'", "FindProgram node.exe"]) {
     assert.ok(block.includes(what), what);
     assert.ok(!outside.includes(what), `${what} outside the block for a release that names its Node`);
   }
+  assert.ok(!outside.includes("node\\node.exe"));
   // Its cache beside the data: only legacy v[0-9]* runtime dirs are pruned (preserving station-owned node-v* and global).
   assert.match(script, /\$keepNode = if \(\$nodeDir\) \{ Split-Path -Leaf \$nodeDir \} else \{ \$null \}\n  Get-ChildItem -LiteralPath \(Join-Path \$data 'node'\) -Directory -ErrorAction SilentlyContinue \| Where-Object \{ \$_\.Name -cmatch '\^v\[0-9\]' -and \(-not \$keepNode -or \$_\.Name -ne \$keepNode\) \} \| Remove-Item -Recurse -Force -ErrorAction SilentlyContinue/);
   // What runs of a release is ended by its programs' names, the MoonBit station's among them.
@@ -1714,8 +1719,9 @@ test("the Windows installer keeps no program of the other machine: Node, the up-
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   assert.match(script, /\$wantMachine = if \(\$arch -eq 'ARM64'\) \{ 0xAA64 \} else \{ 0x8664 \}/);
   // A kept node.exe of the other machine (an x64 station's on ARM64, same version) is fetched again, not copied beside ARM64's mesh.node
-  assert.match(script, /if \(-not \(Test-Path \(Join-Path \$nodeDir 'node\.exe'\)\) -or \(PeMachine \(Join-Path \$nodeDir 'node\.exe'\)\) -ne \$wantMachine\) \{/);
-  assert.match(script, /if \(Test-Path \$nodeDir\) \{ Remove-Item -Recurse -Force \$nodeDir \}\n\s*try \{ MoveNew \$part \$nodeDir \} catch/);
+  assert.match(script, /\$nodeKept = \{ \(Test-Path \(Join-Path \$nodeDir 'node\.exe'\)\) -and \(PeMachine \(Join-Path \$nodeDir 'node\.exe'\)\) -eq \$wantMachine \}/);
+  assert.match(script, /if \(& \$nodeKept\) \{ try \{ Copy-Item /);
+  assert.match(script, /if \(\$nodeDir -and -not \(& \$nodeKept\)\) \{\n[^}]*\} \}\n[^}]*\n  MoveNew \$part \$nodeDir\n\}/);
   // The machine's own node.exe on PATH only when it is this machine's build
   assert.match(script, /process\.arch === '\$nodeArch'/);
   assert.match(script, /if \(\$ownExe -and \(Test-Path -LiteralPath \$ownExe\) -and \(PeMachine \$ownExe\) -eq \$wantMachine -and/);

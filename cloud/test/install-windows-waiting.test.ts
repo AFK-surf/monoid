@@ -35,6 +35,8 @@ function release(): string {
   mkdirSync(bin, { recursive: true });
   mkdirSync(join(made, "stillfail", "bin"));
   writeFileSync(join(made, "stillfail", "VERSION"), "newnewnew\n");
+  // (this very Node, which the installer finds on PATH)
+  writeFileSync(join(made, "stillfail", "NODE_VERSION"), `${process.versions.node}\n`);
   writeFileSync(join(made, "stillfail", "bin", "stillfail.cmd"), "@exit /b 0\r\n");
   writeFileSync(join(made, "station.cs"), STATION);
   for (const name of ["stillfail-station.exe", "stillfail-station-w.exe"])
@@ -148,6 +150,8 @@ async function twoAt(context: TestContext) {
     whole: () => {
       assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8"), "newnewnew\n");
       assert.ok(existsSync(join(data, "app", "mesh", "target", "release", "stillfail-station-w.exe")));
+      assert.ok(existsSync(join(data, "app", "node", "node.exe")));
+      assert.deepEqual(readdirSync(join(data, "node")), [`v${process.versions.node}`]);
       assert.ok(existsSync(join(data, "mesh", "cloud.json")));
       assert.ok(!existsSync(join(data, "run", "install.lock")), "the lock is let go of");
       assert.ok(asked.some((a) => a.startsWith("start?")), "started");
@@ -164,6 +168,7 @@ test("a Windows installer asking for another code holds up no other, and once gi
   t.answers("sleep", "end");
   const first = t.at("first", "OVER42");
   await first.asks("code?first");
+  assert.ok(!existsSync(join(t.data, "node")), "its Node goes among the kept ones under the lock alone");
   const second = t.at("second", "K7M4X2");
   assert.equal(await second.end, 0, second.out());
   assert.doesNotMatch(second.out(), WAITS);
@@ -237,4 +242,17 @@ test("a Windows install lock that cannot be made says why, never a wait", { skip
   const odd = t.at("odd", "K7M4X2");
   assert.equal(await odd.end, 1, odd.out());
   assert.match(odd.out(), /can't make or clear the install lock in /);
+});
+
+test("a run directory a Windows installer cannot write in is said before the code is used up", { skip }, async (context) => {
+  const t = await twoAt(context);
+  const run = join(t.data, "run");
+  mkdirSync(run, { recursive: true });
+  const me = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
+  execFileSync("icacls", [run, "/deny", `${me}:(WD)`]);
+  const only = t.at("only", "K7M4X2");
+  assert.equal(await only.end, 1, only.out());
+  execFileSync("icacls", [run, "/remove:d", me]);
+  assert.match(only.out(), /can't make or clear the install lock in /);
+  assert.deepEqual(t.asked, []);
 });

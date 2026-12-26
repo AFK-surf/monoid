@@ -792,6 +792,11 @@ Set-Content -Path (Join-Path $new 'CHANNEL') -Value $channel
 
 New-Item -ItemType Directory -Force $data | Out-Null
 New-Item -ItemType Directory -Force $run | Out-Null
+# (tried now: the lock is made there once the code is used up)
+if ($Token) {
+  $probe = Join-Path $run "write-$PID"
+  try { [IO.File]::WriteAllText($probe, ''); Remove-Item -LiteralPath $probe -Force } catch { Fail (__SAY(cloud.install.lockFailed, product=$product; dir=$run; why=$_.Exception.GetBaseException().Message)) }
+}
 
 # The Node a release from before runs on (its NODE_VERSION): kept in node\\v<version> beside the data, once per version,
 # and copied to <app>\\node. A release with none (the MoonBit station: scripts/station-bundle.sh) needs no Node, as
@@ -800,12 +805,14 @@ $nodeDir = $null
 if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
   $nodeVersion = (Get-Content (Join-Path $new 'NODE_VERSION') -Raw).Trim()
   $nodeDir = Join-Path $data "node\\v$nodeVersion"
+  # Into this install's own release here: no lock is held yet, and another may be at the same (kept under it, below).
+  $part = Join-Path $new 'node'
+  New-Item -ItemType Directory -Force $part | Out-Null
   # (kept only when it is this machine's: an x64 station's Node of the same version, from before, is not)
-  if (-not (Test-Path (Join-Path $nodeDir 'node.exe')) -or (PeMachine (Join-Path $nodeDir 'node.exe')) -ne $wantMachine) {
-    # (this install's own: no lock is held yet, and another may be at the same)
-    $part = "$nodeDir.part-$PID"
-    if (Test-Path $part) { Remove-Item -Recurse -Force $part }
-    New-Item -ItemType Directory -Force $part | Out-Null
+  $nodeKept = { (Test-Path (Join-Path $nodeDir 'node.exe')) -and (PeMachine (Join-Path $nodeDir 'node.exe')) -eq $wantMachine }
+  $took = $false
+  if (& $nodeKept) { try { Copy-Item (Join-Path $nodeDir 'node.exe') (Join-Path $part 'node.exe'); $took = $true } catch {} }
+  if (-not $took) {
     # The node.exe that node on PATH runs, when it is this version: what is on PATH can be a version manager's shim.
     $own = FindProgram node.exe
     $ownExe = if ($own) { try { & $own.Source -e "if (process.version === 'v$nodeVersion' && process.arch === '$nodeArch') console.log(process.execPath)" 2>$null } catch { $null } }
@@ -830,16 +837,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
       if ($signedNode -and (Get-FileHash -Algorithm SHA256 (Join-Path $part 'node.exe')).Hash -ne $signedNode) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
     }
     if ((PeMachine (Join-Path $part 'node.exe')) -ne $wantMachine -or (& (Join-Path $part 'node.exe') -v) -ne "v$nodeVersion") { Fail (__SAY(cloud.install.node.broken, version=$nodeVersion)) }
-    # Another install may have put the same one there meanwhile: the first one stays.
-    $there = { (Test-Path (Join-Path $nodeDir 'node.exe')) -and (PeMachine (Join-Path $nodeDir 'node.exe')) -eq $wantMachine }
-    if (-not (& $there)) {
-      if (Test-Path $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
-      try { MoveNew $part $nodeDir } catch { if (-not (& $there)) { throw } }
-    }
-    Remove-Item -Recurse -Force $part -ErrorAction SilentlyContinue
   }
-  New-Item -ItemType Directory -Force (Join-Path $new 'node') | Out-Null
-  Copy-Item (Join-Path $nodeDir 'node.exe') (Join-Path $new 'node\\node.exe')
 }
 
 # Joins the workspace the token or the code is for, by the station's own command in the release at $release; its exit code.
@@ -928,6 +926,16 @@ while (-not $installLock) {
   }
 }
 StandDown
+
+# This release's Node, for the next one that runs on it: put there under the lock alone, so none takes away what another
+# just put there (one that went first may have put the same one there, or taken away what its release does not run on).
+if ($nodeDir -and -not (& $nodeKept)) {
+  $part = "$nodeDir.part"
+  foreach ($left in $part, $nodeDir) { if (Test-Path $left) { Remove-Item -Recurse -Force $left } }
+  New-Item -ItemType Directory -Force $part | Out-Null
+  Copy-Item (Join-Path $new 'node\\node.exe') (Join-Path $part 'node.exe')
+  MoveNew $part $nodeDir
+}
 
 # Refresh persisted task/bin/admin settings under the lock so a queued installer never overwrites a preceding
 # update's windows.json settings with a stale pre-lock snapshot.
