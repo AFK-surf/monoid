@@ -6,9 +6,9 @@
 // How long before the stop began a turn may have failed so.
 let STOP_LOOK_BACK_MS : Int64 = 5000L
 
-// What tells of the runner whose agent went. A runner that marks (`marksStop` in its `<id>.json`) writes, as the system
-// ends it with SIGTERM, which run of it that was (runner_unix.c `rr_mark_stop`): neither a station nor a launcher sends a
-// runner that.
+// What tells of the runner whose agent went. A runner that marks says which run of it this is as a station attaches (`run`
+// of its `attached` line, `RunnerSocket.run`), and writes that run as the system ends it with SIGTERM (runner_unix.c
+// `rr_mark_stop`): neither a station nor a launcher sends a runner that.
 enum RunnerStop {
   // It left the mark of this very run.
   Marked

@@ -131,6 +131,7 @@ fn crash_resumed_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner,
   match back {
     Some((t, restated)) if t == turn => {
       match owner.opener { Some(tell) => tell(turn, key, OPENER_GOES_ON, ""); None => () }
+      let _ = db.run("DELETE FROM stopped_back WHERE session=?1", [base_codec::json_str(key)])
       if restated { return }
     }
     _ => ()

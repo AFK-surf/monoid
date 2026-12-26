@@ -21,7 +21,7 @@ fn stop_resumes_of(db : sql_db::Db, key : String) -> Result[Int, sql_db::SqlErro
   let since = [k, sql_db::int64_to_json(at)]
   if db.first("SELECT 1 FROM turns WHERE session_key=?1 AND started_at>=?2 AND outcome='completed' AND kind!='title' LIMIT 1", since)?.is_some() { return Ok(0) }
   // (each thread's last by its number, entries_people_by_n: never a walk of a long chat)
-  if db.first("SELECT 1 FROM thread_sessions j WHERE j.session=?1 AND (SELECT e.at FROM entries e WHERE e.thread=j.thread AND e.author_kind='person' AND e.kind='message' ORDER BY e.n DESC LIMIT 1)>?2 LIMIT 1", since)?.is_some() { return Ok(0) }
+  if db.first("SELECT 1 FROM thread_sessions j WHERE j.session=?1 AND j.left_at IS NULL AND (SELECT e.at FROM entries e WHERE e.thread=j.thread AND e.author_kind='person' AND e.kind='message' ORDER BY e.n DESC LIMIT 1)>?2 LIMIT 1", since)?.is_some() { return Ok(0) }
   Ok(int_column(row, "count").to_int())
 }
 

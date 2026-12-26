@@ -107,6 +107,13 @@ fn FakeTurn::mark_written(self : FakeTurn) -> Unit {
   }
 }
 
+// Its words were written to its agent, which answered nothing.
+fn FakeTurn::mark_unanswered(self : FakeTurn) -> Unit {
+  if self.sessions.send(host_sessions::Request::WordsOut(self.key, self.turn)) {
+    host_sessions::wake()
+  }
+}
+
 fn FakeTurn::mark_read(self : FakeTurn) -> Unit {
   if self.sessions.send(host_sessions::Request::Read(self.key, self.turn)) {
     host_sessions::wake()
