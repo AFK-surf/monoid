@@ -2165,6 +2165,15 @@ jobs:
           T3="$(date +%s)"
           rm -f "$RUNNER_TEMP"/prewarm-*.bin
           echo "Prewarm sfapp CAS: plain=$((T1 - T0))s, 60fps-judge=$((T2 - T1))s, 120fps-judge=$((T3 - T2))s, total=$((T3 - T0))s"
+          T4="$(date +%s)"
+          "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/prewarm-stillfail.a" pion/app/packages/stillfail >/dev/null
+          T5="$(date +%s)"
+          "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/prewarm-sflink.a" pion/app/packages/sflink_native >/dev/null
+          T6="$(date +%s)"
+          "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/prewarm-threep.a" pion/app/packages/sfnoel_threep >/dev/null
+          T7="$(date +%s)"
+          rm -f "$RUNNER_TEMP"/prewarm-*.a
+          echo "Prewarm host staticlib CAS: stillfail=$((T5 - T4))s, sflink=$((T6 - T5))s, threep=$((T7 - T6))s, total=$((T7 - T4))s"
 
       - name: Pack and archive prewarmed cold Pion CAS
         run: |
