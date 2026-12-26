@@ -1618,3 +1618,36 @@ test "core.held says what its worst turn was seen stopped in, asked only of a he
   held_must(off.0 == "" && off.1 == 0L && off.3 == 0L, "watched with reporting off")
   held_set_seen("")
 }
+
+test "core.held omits wal_dirty_writes on web where cc_maint_wal does not clear it" {
+  let f = pf_open(1)
+  let sess = f.sess
+  sess.core.client_reports.enabled = true
+  sess.core.client_reports.on = Some(true)
+  let _ = sess.core.take_client_spans()
+  match sess.core.db.run("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", params=[base_codec::json_str("held-web"), base_codec::json_str("1")]) {
+    sql::SqlResult::Err(e) => panic(e.message)
+    _ => ()
+  }
+  held_must(sess.core.db.wal_dirty_writes() > 0L, "expected dirty write")
+  let run_held = fn() -> String {
+    unsafe { pion_rt_test_set_mono_us(1000000L) }
+    held_begin(sess)
+    unsafe { pion_rt_test_set_mono_us(1150000L) }
+    held_turn(sess, None, 1000000L, wake=true)
+    unsafe { pion_rt_test_set_mono_us(0L) }
+    let mut told = ""
+    for sp in sess.core.take_client_spans() {
+      let text = base_codec::json_stringify(sp)
+      if text.contains("\"core.held\"") { told = text }
+    }
+    told
+  }
+  sess.core.set_maint_web(false)
+  let native_told = run_held()
+  held_must(native_told.contains("stillfail.sql.wal_dirty_writes"), "native reports dirty writes: " + native_told)
+  f.h.rt.advance(HELD_TOLD_EVERY_MS.to_int())
+  sess.core.set_maint_web(true)
+  let web_told = run_held()
+  held_must(web_told.contains("stillfail.held_ms") && !web_told.contains("stillfail.sql.wal_dirty_writes"), "web omits dirty writes: " + web_told)
+}
