@@ -980,7 +980,9 @@ fn turn_gone(owner : TurnOwner, key : String, turn : String) -> Bool {
   true
 }
 
-fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None) -> Result[RetryFailedOutcome, RetryFailedErr] {
+// A person's 重试 (retry_now.pion: what it gives, and the station's own try). `replayed`: one kept for its login, asked
+// again as that came (`replay_parked`).
+fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None, replayed~ : Bool = false) -> Result[RetryFailedOutcome, RetryFailedErr] {
   if owner.leaving() { return Err(RetryFailedErr::RetryTransient(503, STATION_STOPPING)) }
   let (thread, srow, last, cmft_prep) = retry_failed_preflight_checked(db, owner, key, raw_body)?
   let outcome = optional(text_column(last, "outcome"))
@@ -988,11 +990,17 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   let declared = optional(text_column(last, "declared"))
   let cap_paused = station_sessions::is_cap_paused(outcome, detail)
   let auth_failed = outcome == Some("failed") && declared is None && match detail { Some(d) => d.starts_with("auth:"); None => false }
+  hold_now(db, owner, key)
   // (tried again by itself: a person's press makes that try now. A Hub card's press is settled by the turn it starts or
-  // a login it waits for, neither of which this is: refused as before)
+  // a login it waits for, neither of which this is: given what is held below, else refused as before)
   if is_retrying_wait(last) && hub_action_key.is_none() {
     retry_wait_now(owner, key, srow, owner.mono_ms())
     return Ok(RetryFailedOutcome::Waiting)
+  }
+  // (its login's station did not lend it a moment ago: asked again, but by a press kept for the answer that came now)
+  if !replayed { borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws"))) }
+  if !cap_paused && owner.failed_input.contains(key) && !held_unanswered(owner, key) {
+    match give_held_now(w, s, e, db, owner, key) { Some(given) => return given; None => () }
   }
   if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {
     return Err(RetryFailedErr::RetryStale(409, "turn is not retryable"))
@@ -1001,13 +1009,13 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     Ok(b) => b
     Err(err) => return Err(RetryFailedErr::RetryTransient(500, err.message))
   }
-  let has_pending_any = has_pending || owner.notices.pending.get(key).unwrap_or([]).length() > 0
   // (held as its turn was given up on: handed in the turn that takes it up again, as its prompt is written,
-  // `should_deliver_after_turn_ack`; held by a zero-output retry requeue: delivered whole below)
-  let retry_held = held_for_requeued_retry(db, owner, key, last)
-  if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) && !retry_held {
+  // `should_deliver_after_turn_ack`)
+  if !cap_paused && has_pending && !held_unanswered(owner, key) && !owner.failover.held_said.contains(key) {
     return Err(RetryFailedErr::RetryStale(409, "session has pending messages"))
   }
+  // (at its account's cap: what waits is given, notices alone too where a turn that read nothing put them back)
+  let gives = cap_paused && (has_pending || (owner.notices.pending.get(key).unwrap_or([]).length() > 0 && held_for_retry_wait(db, owner, key)))
   // (a local Claude login being read: retried as it is read; a borrowed login being lent: retried as it comes,
   // claude_handed.pion)
   // (its place not held, it is not kept: refused below as a login not at hand)
@@ -1023,11 +1031,10 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   let _ = owner.nudging.remove(key)
   // (a person asks for it: what that turn may have read is handed again)
   let _ = owner.failover.held_said.remove(key)
-  abandon_waiting(owner, key)
-  let _ = owner.failover.overloaded_retries.remove(key)
-  if (cap_paused && has_pending) || (retry_held && has_pending_any) {
+  own_try_over(owner, key)
+  if gives {
     owner.release_slot(key)
-    if cap_paused { owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile")) }
+    owner.failover.cap_queue.force_jump(key, profile=text_column(srow, "profile"))
     clear_failed_input(owner, key)
     match deliver_pending(w, s, e, db, owner) {
       Ok(_) => return Ok(RetryFailedOutcome::ViaDeliverPending)
@@ -1053,7 +1060,9 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
     Some((hk, seq_idx, _)) => Some((hk, seq_idx))
     None => None
   }
-  match resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared=cmft_prep, park_item=Some(park_item), settle_action~) {
+  let asked = resume_turn_checked(w, s, e, db, owner, srow, key, thread, words, cmft_prepared=cmft_prep, park_item=Some(park_item), settle_action~)
+  keep_own_try(db, owner, key)
+  match asked {
     Ok(ResumeTurnOutcome::Started) => Ok(RetryFailedOutcome::Started)
     Ok(ResumeTurnOutcome::TerminalNotice) => Ok(RetryFailedOutcome::TerminalNotice)
     Ok(ResumeTurnOutcome::Waiting) => Ok(RetryFailedOutcome::Waiting)
@@ -1061,8 +1070,8 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   }
 }
 
-fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None) -> Result[Unit, (Int, String)] {
-  match retry_failed_checked(w, s, e, db, owner, key, raw_body, hub_action_key~) {
+fn retry_failed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None, replayed~ : Bool = false) -> Result[Unit, (Int, String)] {
+  match retry_failed_checked(w, s, e, db, owner, key, raw_body, hub_action_key~, replayed~) {
     Ok(_) => Ok(())
     Err(err) => Err(err.to_pair())
   }

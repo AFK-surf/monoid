@@ -141,14 +141,27 @@ pub fn session_ending(s : RawSession) -> Option[String] {
   }
 }
 
+/// Whether its agent did not start and what was said to it waits for a person. Never one its station tries again by
+/// itself, whose message is held for that try: it waits (`is_session_waiting`).
 pub fn failed_start(s : RawSession) -> Bool {
-  if !j_bool(s.json, "startFailed") {
+  if !j_bool(s.json, "startFailed") || is_tried_again_by_itself(s) {
     return false
   }
   match j_u64(base_codec::json_get(s.json, "pending")) {
     Some(n) => n > 0.to_int64()
     None => false
   }
+}
+
+/// Whether its last turn waits for its station's own try: failed and waiting, its model service not reached or at
+/// capacity or its borrowed login not lent. One that said it waits and then failed of anything else is over.
+fn is_tried_again_by_itself(s : RawSession) -> Bool {
+  let turn = match base_codec::json_get(s.json, "lastTurn") {
+    Some(t) => t
+    None => return false
+  }
+  let why = j_str(turn, "detail")
+  j_str(turn, "outcome") == "failed" && opt_str_is_cv(session_ending(s), "waiting") && (why.starts_with("network:") || why.starts_with("overloaded") || why.starts_with("borrow_not_lent:"))
 }
 
 fn opt_str_is_cv(o : Option[String], s : String) -> Bool {

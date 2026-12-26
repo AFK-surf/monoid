@@ -1541,7 +1541,7 @@ pub fn shared_rows(
       ("pending", pending_v),
       ("lastTurn", last_turn_v),
     ]
-    if process == "warmFailed" || process == "coldFailed" {
+    if start_left_failed(process, last_turn_v) {
       v.push(("startFailed", base_codec::json_bool(true)))
     }
     match watches.get(key) {

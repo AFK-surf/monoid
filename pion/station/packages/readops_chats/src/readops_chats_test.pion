@@ -87,6 +87,27 @@ test "chatparts latest_turn and is_integer_json" {
   assert(is_integer_json(base_codec::json_num(9007199254740992.0)))
 }
 
+// A start that failed is a person's to try again, but while its station does by itself.
+test "chatparts start_left_failed: never while its last turn waits for its station's own try" {
+  let turn = fn(outcome : String, declared : String, detail : String) -> base_codec::Json {
+    let said = fn(v : String) -> base_codec::Json { if v == "" { base_codec::json_null() } else { base_codec::json_str(v) } }
+    base_codec::json_obj([("outcome", said(outcome)), ("declared", said(declared)), ("detail", said(detail))])
+  }
+  for process in ["coldFailed", "warmFailed"] {
+    for why in ["network: reset", "overloaded: server_overloaded", "borrow_not_lent: its station did not answer"] {
+      assert(!start_left_failed(process, turn("failed", "waiting", why)))
+      // (its tries spent)
+      assert(start_left_failed(process, turn("failed", "", why)))
+    }
+    // (it said it waits, and then failed of what is not tried again; it waited for its own work; no turn yet)
+    assert(start_left_failed(process, turn("failed", "waiting", "model: it went silent")))
+    assert(start_left_failed(process, turn("failed", "", "other: stopped while waiting")))
+    assert(start_left_failed(process, turn("completed", "waiting", "")))
+    assert(start_left_failed(process, base_codec::json_null()))
+  }
+  for process in ["cold", "warm", "running"] { assert(!start_left_failed(process, turn("failed", "", "network: reset"))) }
+}
+
 test "notices turn_notice went_wrong and js_blank" {
   assert(js_blank("  \t\n "))
   assert(!js_blank(" a "))

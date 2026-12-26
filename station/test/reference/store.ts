@@ -1799,6 +1799,12 @@ function sessionRows(s: Store, key: string | string[] | null, select: string): J
 }
 const latestTurn = (r: Json): TurnSummary | null => r.started_at === null ? null : { ...turnSummary(r, r.started_at), id: r.turn_id };
 
+/// Whether a start that failed is left for a person (`startFailed`): never one its station tries again by itself, its
+/// last turn failed and waiting, its model service not reached or at capacity or its borrowed login not lent.
+export const startLeftFailed = (process: string, turn: TurnSummary | null | undefined): boolean =>
+  (process === "coldFailed" || process === "warmFailed")
+  && !(turn?.outcome === "failed" && turn.declared === "waiting" && /^(network:|overloaded|borrow_not_lent:)/.test(turn.detail ?? ""));
+
 /// Per session (or for one): turn count and how long its ended turns ran, the latest turn (with its id: a client holding
 /// the turns puts it in place rather than read them all again), undelivered messages and the first one it heard.
 /// Each session's counts and last turn: one's, those named (`keys`), or all (null).

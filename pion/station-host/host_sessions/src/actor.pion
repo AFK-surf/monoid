@@ -1988,7 +1988,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   JobReport(auth,text) => job_report_at(db,jobs,auth,text,clock_now_ms(w),told=fn(key : String) -> Unit { told_rows(owner,[comma_session_row(key)]) })
                   SessionFile(key,action,query) => match local_session_file(w,s,db,owner,waits,key,action,query,done) { Some(r) => r; None => continue }
                   JobScreen(auth,text) => match remoting.screen_asked(auth,text,done) { Some(r) => r; None => continue }
-                  Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err.text()) }
+                  Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => said_refusal(409,err.text()) }
                   SessionHandoff(key, body) => {
                     let (to, move_turn) = match base_codec::json_parse(if body == "" { "{}" } else { body }) {
                       Ok(j) => (field(j, "to").trim(), prop(j, "moveTurn") is Bool(true))

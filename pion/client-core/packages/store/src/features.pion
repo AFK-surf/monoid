@@ -192,6 +192,12 @@ pub fn station_acts_on_auth(overview : base_codec::Json) -> Bool {
   station_has_capability(overview, "authActions")
 }
 
+/// Whether `session.retry` on a turn that waits for its station's own retry (`is_session_waiting` of a failed one) tries
+/// it now; older stations refuse it with 409, so clients must not offer it there.
+pub fn station_retries_waiting(overview : base_codec::Json) -> Bool {
+  station_has_capability(overview, "retryWaiting")
+}
+
 /// `stationFeatureIds`: the `beta` features a station decides (`station: true`).
 pub fn station_feature_ids(registry : Array[FeatureSpec] = features()) -> Array[String] {
   let out : Array[String] = []

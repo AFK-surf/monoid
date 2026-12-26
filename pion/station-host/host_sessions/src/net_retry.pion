@@ -314,8 +314,9 @@ fn net_try_now(owner : TurnOwner, key : String, runtime : String, secs : Int64, 
 }
 
 // A person's 重试 on a turn the station tries again by itself (`is_retrying_wait`): that try is made now, by the timer or
-// the hold it waited for, so nothing is given twice. What is held for its chat goes with it, a borrowed login is asked
-// for anew, and it runs as what a person says does (`asked_now`). One whose timer is gone is armed anew.
+// the hold it waited for, so nothing is given twice. What is held for its chat goes with it (what a turn given up on left,
+// in the turn it takes up: held_said.pion), a borrowed login is asked for anew, and it runs as what a person says does
+// (`asked_now`). One whose timer is gone is armed anew.
 fn retry_wait_now(owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], now_mono_ms : Int64) -> Unit {
   let _ = owner.failover.held_said.remove(key)
   // (its own try still asking a lender for a place: this one asks as a person's does, not in that one's queue)
@@ -327,7 +328,7 @@ fn retry_wait_now(owner : TurnOwner, key : String, srow : Map[String, base_codec
     (_, Some(r)) => state.borrow_redeliver = Some(BorrowRetry::{ ..r, due_mono_ms: now_mono_ms })
     _ => {
       state.asked_now = true
-      clear_failed_input(owner, key)
+      if !held_unanswered(owner, key) { clear_failed_input(owner, key) }
       let seconds = match owner.waiting.get(key) { Some(t) => t.seconds; None => 30L }
       owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms, seconds })
     }

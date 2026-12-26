@@ -400,9 +400,10 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 }
 
 // Persists an explicit stop-while-waiting in SQLite (1:1 `actor_store.pion` `stopWait`) so a stopped wait never
-// resurrects on crash recovery or `Pion -> Node` handover.
-fn stop_wait_in_db(db : sql_db::Db, key : String, refill~ : Bool = false) -> Bool {
-  match db.run_outflow_session("UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable')) OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))", [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L })], key) {
+// resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, so its turn stays a
+// failed one: the station does no more by itself, and its notice offers 重试, which gives the message.
+fn stop_wait_in_db(db : sql_db::Db, key : String, refill~ : Bool = false, held~ : Bool = false) -> Bool {
+  match db.run_outflow_session("UPDATE turns SET outcome=?3, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE id=(SELECT id FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable')) OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))", [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L }), base_codec::json_str(if held { "failed" } else { "aborted" })], key) {
     Ok(n) => n > 0
     Err(_) => false
   }
@@ -723,7 +724,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   let again = net_redeliver_due(owner, now_mono_ms)
   for k in borrow_redeliver_due(Some(w), db, owner, now_mono_ms) { again.push(k) }
-  if again.length() > 0 { match deliver_pending(w, s, e, db, owner, only_keys=Some(again)) { Err(err) => io_eprintln(w, err); _ => () } }
+  if again.length() > 0 { give_due(w, s, e, db, owner, again) }
   // (what waits in the store as the station begins to serve goes before the waits that are over, and before nothing else here)
   if owner.waiting.length() == 0 || owner.failover.catch_up.before_waits() { return }
   let began = owner.mono_ms()
@@ -762,7 +763,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Ok(Some(r)) => r
       _ => { borrow_abandon(owner, key); continue }
     }
-    if overload_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
+    if !held_unanswered(owner, key) && overload_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
     if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) {
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
       untaken.push(key)
@@ -800,7 +801,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     // (a login or usage it waits for: still what a person asked for as it comes)
     if put_off && asked && owner.waiting.contains(key) { owner.retries.entry_or_new(key).asked_now = true }
   }
-  if untaken.length() > 0 { match deliver_pending(w, s, e, db, owner, only_keys=Some(untaken)) { Err(err) => io_eprintln(w, err); _ => () } }
+  if untaken.length() > 0 { give_due(w, s, e, db, owner, untaken) }
   if drain { let _ = deliver_pending(w, s, e, db, owner) }
 }
 
@@ -843,6 +844,8 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
         Err((_, err)) => io_eprintln(w, err)
         Ok(_) => ()
       }
+      // (a turn that waits, queued as its settings changed: `after_session_configured`)
+      keep_own_try(db, owner, key)
     }
   }
 }
@@ -930,10 +933,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     clear_failed_input(owner, key)
     let _ = owner.failover.restored_retry_waits.remove(key)
     let _ = owner.failover.allowance_reset_turns.remove(key)
-    match deliver_pending(w, s, e, db, owner, only_keys=Some([key])) {
-      Err(err) => io_eprintln(w, err)
-      _ => ()
-    }
+    give_due(w, s, e, db, owner, [key])
     return false
   }
   let turn = new_id(w)
@@ -944,7 +944,14 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let again = if retrying { take_kept_start(owner, key, text_column(last, "id")) } else { None }
   let turn_kind = match again { Some(k) => k.kind; None => if refill || retrying || lost { "resume" } else { "nudge" } }
   match e.start_turn_for(owner.wall_ms(w), turn, k, turn_kind, by, quiet=true) {
-    Err(err) => { owner.release_slot(key); io_eprintln(w, err); return false }
+    Err(err) => {
+      owner.release_slot(key)
+      io_eprintln(w, err)
+      // timer: backoff. The store could not be written: the same wait, tried again.
+      match again { Some(k) => owner.failover.turn_ends.starts.set(key, k); None => () }
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ORPHAN_RETRY_MS, seconds: if secs > 0L { secs } else { 1L } })
+      return true
+    }
     _ => ()
   }
   let _ = owner.failover.allowance_reset_turns.remove(key)

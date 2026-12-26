@@ -247,9 +247,8 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
     None => match text {
       // A refusal said by the key of its words (`station.files.notFound`…): in the reader's words where the catalog has
       // it; any other key-shaped text as `i18n::tr` says it, as the TypeScript core's `t(e)` does (R6).
-      Some(e) => if e == "no usable account on target station" || e == "no usable subscription account on target station" {
-        // (a station from before this refusal had a code)
-        i18n::tr(lang, "station.refused.chat.noAccountThere")
+      Some(e) => if uncoded_said(e, lang, status) is Some(words) {
+        words
       } else if away_said(e, lang, status) is Some(words) {
         words
       } else if is_station_error_key(e) {
@@ -267,6 +266,20 @@ pub fn station_http_error(lang : String, status : Int, body : Bytes, origin~ : S
   }
   let eff_code = if status == 409 && base_codec::json_get(data, "moved").is_some() { "moved" } else { code }
   protocol::CoreError::{ code: eff_code, message: said }
+}
+
+/// What a station from before these refusals had a code says of them, in the reader's words; None for any other. A
+/// session's own (`retry`, `compact`) are said with 409 alone.
+fn uncoded_said(said : String, lang : String, status : Int) -> Option[String] {
+  match said {
+    "no usable account on target station" | "no usable subscription account on target station" => Some(i18n::tr(lang, "station.refused.chat.noAccountThere"))
+    _ if status != 409 => None
+    "session is busy" => Some(i18n::tr(lang, "station.refused.session.busy"))
+    "no failed turn to retry" | "turn is not retryable" | "notice is not the latest failed turn" => Some(i18n::tr(lang, "station.refused.session.nothingToRetry"))
+    "session has pending messages" => Some(i18n::tr(lang, "station.refused.session.hasPending"))
+    "the account's login is being lent by its station; retry again in a moment" | "the account's login is being lent by its station; compact again in a moment" => Some(i18n::tr(lang, "station.refused.session.notLentYet"))
+    _ => None
+  }
 }
 
 /// What a station that cannot take a request just now says with no code, as every version of it says it (its door, its

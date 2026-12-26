@@ -1,0 +1,91 @@
+import "base_codec"
+import "sessions_actors"
+import "sql_db"
+
+// What is held for a person's word, and the station's own try of a turn that waits: one its model service or borrowed
+// login failed (`is_retrying_wait`), or its allowance (`is_rate_limit_refill`).
+// - Messages held as a start failed, or as a turn failed without reading them, are given by a person's 重试, however their
+//   turn ended, as what is said now would be (at a full account queued, their chat told how to start them at once). What
+//   a turn given up on left is handed in the turn the press takes up again, as its prompt is written
+//   (`held_unanswered`, held_said.pion). On a turn that waits the press makes the station's own try now instead
+//   (`retry_wait_now`, net_retry.pion).
+// - What a turn that waits left in the inbox is held before a person's action goes by it (`hold_now`), as the store says
+//   it waits: the mark is in memory alone, and none stands as the station starts, or once a try gave what was held and no
+//   turn began. Not marked, it would go by itself after 取消, or keep 重试 from being offered.
+// - What lets go of the station's own try and begins no turn (a press, a change of its settings or account, that try
+//   itself as it comes due: its login gone, its account full, the store not written) is not the end of it: the chat would
+//   say for ever that it is tried again by itself. It is armed again (`keep_own_try`). What that try gave is not held for
+//   it: it was asked for, or due, so a look at the inbox before then may give it (its login come, the store mended).
+
+// What waits for `key` held now, its last turn waiting for the station's own try: what was said before that turn ended,
+// what a turn given up on may have read among it (held_said.pion).
+fn hold_now(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  if owner.active.contains(key) || owner.failed_input.contains(key) { return }
+  // (not read now: what waits stays as the next look at the inbox will find it)
+  let since = match own_try_since(db, key) { Ok(Some(at)) => at; _ => return }
+  let batches = match pending_batches(db, owner.notices, held=owner.failover.held_runners) { Ok(rows) => rows; Err(_) => return }
+  let _ = owner.failover.restored_retry_waits.remove(key)
+  for b in batches {
+    if text_column(b.session, "key") != key { continue }
+    if only_held(owner, key, b) { hold_unanswered(owner, key, b.newest()) } else if !pending_input_arrived_after(db, owner, key, since) { fail_input(owner, key, b.newest()) }
+  }
+}
+
+// What is held for `key`, given now by a press. None: nothing of it waits any more, so its turn is gone on with.
+fn give_held_now(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Result[RetryFailedOutcome, RetryFailedErr]] {
+  // (it goes to another station, or a process may act on what it holds yet: the station's own try waits for that too)
+  if begins_held(owner, key) || moving_here(owner, key) { return Some(Err(RetryFailedErr::RetryBusy(409, "session is busy"))) }
+  if !has_pending_delivery(db, key, notices=Some(owner.notices)) { return None }
+  // (what a turn given up on may have read is given again too: held_said.pion)
+  let (held, said) = (owner.failed_input.get(key), owner.failover.held_said.get(key))
+  let _ = owner.failover.held_said.remove(key)
+  clear_failed_input(owner, key)
+  own_try_over(owner, key)
+  let given = deliver_pending(w, s, e, db, owner, only_keys=Some([key]))
+  keep_own_try(db, owner, key)
+  match given {
+    Ok(_) => Some(Ok(RetryFailedOutcome::ViaDeliverPending))
+    Err(err) => {
+      // (with no try of the station's to give it: held as it was, for the next press)
+      if !owner.active.contains(key) && own_try_since(db, key) is Ok(None) {
+        match held { Some(newest) => fail_input(owner, key, newest); None => () }
+        match said { Some(words) => owner.failover.held_said.set(key, words); None => () }
+      }
+      Some(Err(RetryFailedErr::RetryTransient(500, err)))
+    }
+  }
+}
+
+// The station's own try of `key` is over, its counts to begin anew.
+fn own_try_over(owner : TurnOwner, key : String) -> Unit {
+  abandon_waiting(owner, key)
+  net_forget(owner, key)
+  let _ = owner.failover.overloaded_retries.remove(key)
+}
+
+// Since when the last turn of `key` waits for the station's own try, or for its allowance to try it then: as it ended.
+// None: it does not.
+fn own_try_since(db : sql_db::Db, key : String) -> Result[Option[Int64], sql_db::SqlError] {
+  match db.first("SELECT outcome,declared,detail,ended_at FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)])? {
+    Some(last) if is_retrying_wait(last) || is_rate_limit_refill(last) => Ok(Some(int_column(last, "ended_at")))
+    _ => Ok(None)
+  }
+}
+
+// What of `keys` is held for a try that is due now, given. One none of it began for is armed again: the store not
+// written, its login asked for still.
+fn give_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, keys : Array[String]) -> Unit {
+  match deliver_pending(w, s, e, db, owner, only_keys=Some(keys)) { Err(err) => io_eprintln(w, err); Ok(_) => () }
+  for key in keys { keep_own_try(db, owner, key) }
+}
+
+// The station's own try of a turn that waits, armed again where nothing will make it: it was let go of and no turn began,
+// or it came due while a press was kept for its login (`fire_due_waiting` lets such a one go).
+fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+  if owner.active.contains(key) || owner.waiting.contains(key) || net_redeliver_held(owner, key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) || owner.failover.cap_queue.get(key).is_some() { return }
+  // (not read now: read again as that try is due)
+  if own_try_since(db, key) is Ok(None) { return }
+  // timer: backoff.
+  let secs = sessions_actors::retry_after(0).to_int64()
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: owner.mono_ms() + secs * 1000L, seconds: secs })
+}

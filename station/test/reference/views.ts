@@ -787,10 +787,8 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     };
     // (how many wait is said only once its process no longer runs)
     if (v.process === "running") v.pending = 0;
-    if (v.process === "coldFailed" || v.process === "warmFailed") {
-      v.startFailed = true;
-      v.process = v.process === "warmFailed" ? "warm" : "cold";
-    }
+    if (store.startLeftFailed(v.process, stat?.lastTurn)) v.startFailed = true;
+    if (v.process === "coldFailed" || v.process === "warmFailed") v.process = v.process === "warmFailed" ? "warm" : "cold";
     const watch = watches.get(key);
     if (watch !== undefined) v.watch = watch;
     // (it waits on work it started that is not a watch: client/core-ts chat-stage.ts keeps such a chat at work)
