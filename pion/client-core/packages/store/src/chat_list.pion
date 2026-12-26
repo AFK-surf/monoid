@@ -876,17 +876,15 @@ fn model_overview_sql(split : Bool, legacy : Bool = false, fields : Bool = false
     "CASE WHEN o.key='profiles' THEN json(coalesce(" + profile_array_sql("raw", legacy, col="jb", binary=true) + ",raw.jb -> o.fullkey)) ELSE raw.jb -> o.fullkey END"
   } else { "raw.jb -> o.fullkey" }
   let raw_cols = if split { "address, kind, made, " } else { "address, " }
-  let cut = "WITH raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN jsonb(json) END AS jb FROM station WHERE address = ?1 AND kind = ?2), " +
+  let raw_jb = if fields {
+    "CASE WHEN ?2='overview' THEN coalesce((SELECT CASE WHEN f.present=0 THEN jsonb_remove(station.json,'$.updates') WHEN f.present=1 AND json_valid(f.json) THEN jsonb_set(station.json,'$.updates',jsonb(f.json)) END FROM station_overview_field AS f WHERE f.address=?1 AND f.field='updates'),jsonb(station.json)) ELSE jsonb(station.json) END"
+  } else { "jsonb(json)" }
+  let cut = "WITH raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN " + raw_jb + " END AS jb FROM station WHERE address = ?1 AND kind = ?2), " +
   "base AS MATERIALIZED (SELECT raw.address, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN " +
   "(SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1 " +
   "THEN json_group_object(o.key, " + value +
   ") ELSE '' END FROM json_each(raw.jb) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced')) END AS cut FROM raw) "
-  if !fields { return cut + "SELECT base.cut FROM base" }
-  let at = " FROM station_overview_field WHERE address=base.address AND field='updates'"
-  let put_path = "coalesce((SELECT '$.updates'" + at + " AND present=1 AND json_valid(json)),'$[0]')"
-  let put_val = "json((SELECT json" + at + " AND present=1 AND json_valid(json)))"
-  let drop_path = "coalesce((SELECT '$.updates'" + at + " AND present=0),'$[0]')"
-  cut + "SELECT CASE WHEN base.cut IS NOT NULL AND base.cut <> '' AND EXISTS(SELECT 1" + at + ") THEN json_remove(json_set(base.cut," + put_path + "," + put_val + ")," + drop_path + ") ELSE base.cut END FROM base"
+  cut + "SELECT base.cut FROM base"
 }
 
 pub let STATION_MODEL_OVERVIEW_SQL : String = model_overview_sql(true, fields=true)

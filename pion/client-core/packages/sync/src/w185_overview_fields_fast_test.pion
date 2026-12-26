@@ -266,12 +266,10 @@ test "w185 overview fields fast paths match overview_fields_sql across overlays 
       w185_json_same(old_txt, got.json, "docs_many " + addr)
     }
   }
-  for addr in ["ws/split-ws-bad", "ws/split-ws-frac"] {
+  for addr in ["ws/split-ws-bad", "ws/split-ws-unk", "ws/split-ws-frac"] {
     let got = match new_docs.get(store::station_doc_key(addr, "overview")) { Some(row) => row; None => panic("missing " + addr) }
     ocs_must(got.json.contains("\"profiles\":[]"), addr + " invalid overlay compacted profiles: " + got.json)
   }
-  let unk = match new_docs.get(store::station_doc_key("ws/split-ws-unk", "overview")) { Some(row) => row; None => panic("missing ws/split-ws-unk") }
-  ocs_must(unk.json.contains("\"profiles\" :0"), "ws/split-ws-unk skipped compaction for unknown field: " + unk.json)
   // 4. overview_field_json_sql standalone & inside json_object (subtype + duplicate/escape tombstones)
   let mesh_cmp = mt_rows(db, "SELECT s.address,(" + store::overview_fields_sql(db) + ")->'$.mesh'," + store::overview_field_json_sql(db, "s", "mesh") +
     ",json_object('mesh',(" + store::overview_fields_sql(db) + ")->'$.mesh'),json_object('mesh'," + store::overview_field_json_sql(db, "s", "mesh") + ")" +

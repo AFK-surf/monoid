@@ -1101,40 +1101,36 @@ pub fn pc_station_overview_slice(db : sql::Sql, address : String) -> sql::SqlRes
     "WHEN 'profiles' THEN coalesce(" + profile_array_sql("raw", db.verified_tables.contains("station_overview_profiles"), col="jb", binary=true) + ", raw.jb -> o.fullkey) "
   } else { "" }
   let raw_cols = if split { "address, kind, made, " } else { "address, " }
-  let raw_cte = "WITH raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN jsonb(json) END AS jb FROM station WHERE address = ?1 AND kind = 'overview')"
+  let projection = "CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN " +
+  "(SELECT json_group_object(o.key, json(CASE o.key " + profiles +
+  "WHEN 'autoChats' THEN CASE WHEN json_type(raw.jb, '$.autoChats.enabled') IS NOT NULL THEN json_object('enabled', raw.jb -> '$.autoChats.enabled') ELSE json_object() END " +
+  "WHEN 'mesh' THEN CASE WHEN json_type(raw.jb, '$.mesh.reached') IS NOT NULL THEN json_object('reached', raw.jb -> '$.mesh.reached') ELSE json_object() END " +
+  // (a share's selector is matched against its labels and egress group alone: the rest of it, which changes with
+  // what it runs, crosses nothing)
+  "WHEN 'scheduling' THEN CASE WHEN json_type(raw.jb, '$.scheduling.station.labels') IS NOT NULL OR json_type(raw.jb, '$.scheduling.station.egressGroup') IS NOT NULL THEN json_object('station', json_object('labels', raw.jb -> '$.scheduling.station.labels', 'egressGroup', raw.jb -> '$.scheduling.station.egressGroup')) ELSE json_object() END " +
+  "ELSE raw.jb -> o.fullkey END)) " +
+  "FROM json_each(raw.jb) AS o " +
+  "WHERE o.key IN ('" + PC_OVERVIEW_FIELDS.join("', '") + "')) END FROM raw"
   let query = if !fields {
-    raw_cte + " SELECT CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN " +
-    "(SELECT json_group_object(o.key, json(CASE o.key " + profiles +
-    "WHEN 'autoChats' THEN CASE WHEN json_type(raw.jb, '$.autoChats.enabled') IS NOT NULL THEN json_object('enabled', raw.jb -> '$.autoChats.enabled') ELSE json_object() END " +
-    "WHEN 'mesh' THEN CASE WHEN json_type(raw.jb, '$.mesh.reached') IS NOT NULL THEN json_object('reached', raw.jb -> '$.mesh.reached') ELSE json_object() END " +
-    // (a share's selector is matched against its labels and egress group alone: the rest of it, which changes with
-    // what it runs, crosses nothing)
-    "WHEN 'scheduling' THEN CASE WHEN json_type(raw.jb, '$.scheduling.station.labels') IS NOT NULL OR json_type(raw.jb, '$.scheduling.station.egressGroup') IS NOT NULL THEN json_object('station', json_object('labels', raw.jb -> '$.scheduling.station.labels', 'egressGroup', raw.jb -> '$.scheduling.station.egressGroup')) ELSE json_object() END " +
-    "ELSE raw.jb -> o.fullkey END)) " +
-    "FROM json_each(raw.jb) AS o " +
-    "WHERE o.key IN ('" + PC_OVERVIEW_FIELDS.join("', '") + "')) END FROM raw"
+    "WITH raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN jsonb(json) END AS jb FROM station WHERE address = ?1 AND kind = 'overview') SELECT " + projection
   } else {
-    let rsrc = " FROM station_overview_field WHERE address=raw.address"
-    let bsrc = " FROM station_overview_field WHERE address=base.address"
-    let ov_mesh = ", ov_mesh AS MATERIALIZED (SELECT CASE WHEN json_type(m.jb, '$.reached') IS NOT NULL THEN json_object('reached', m.jb -> '$.reached') ELSE json_object() END AS v " +
-    "FROM (SELECT jsonb(json) AS jb FROM station_overview_field WHERE address=?1 AND field='mesh' AND present=1 AND json_valid(json) AND EXISTS(SELECT 1 FROM raw WHERE json_type(raw.jb)='object')) AS m)"
-    let base = ", base AS MATERIALIZED (SELECT raw.address, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN " +
-    "(SELECT json_group_object(o.key, json(CASE o.key " + profiles +
-    "WHEN 'connects' THEN coalesce((SELECT json" + rsrc + " AND field='connects' AND present=1 AND json_valid(json)), raw.jb -> o.fullkey) " +
-    "WHEN 'machineLogins' THEN coalesce((SELECT json" + rsrc + " AND field='machineLogins' AND present=1 AND json_valid(json)), raw.jb -> o.fullkey) " +
-    "WHEN 'autoChats' THEN CASE WHEN json_type(raw.jb, '$.autoChats.enabled') IS NOT NULL THEN json_object('enabled', raw.jb -> '$.autoChats.enabled') ELSE json_object() END " +
-    "WHEN 'mesh' THEN coalesce((SELECT v FROM ov_mesh), CASE WHEN json_type(raw.jb, '$.mesh.reached') IS NOT NULL THEN json_object('reached', raw.jb -> '$.mesh.reached') ELSE json_object() END) " +
-    // (a share's selector is matched against its labels and egress group alone: the rest of it, which changes with
-    // what it runs, crosses nothing)
-    "WHEN 'scheduling' THEN CASE WHEN json_type(raw.jb, '$.scheduling.station.labels') IS NOT NULL OR json_type(raw.jb, '$.scheduling.station.egressGroup') IS NOT NULL THEN json_object('station', json_object('labels', raw.jb -> '$.scheduling.station.labels', 'egressGroup', raw.jb -> '$.scheduling.station.egressGroup')) ELSE json_object() END " +
-    "ELSE raw.jb -> o.fullkey END)) " +
-    "FROM json_each(raw.jb) AS o " +
-    "WHERE o.key IN ('" + PC_OVERVIEW_FIELDS.join("', '") + "') " +
-    "AND CASE WHEN o.key IN ('connects','machineLogins','mesh') THEN NOT EXISTS(SELECT 1" + rsrc + " AND field=o.key AND present=0) ELSE 1 END) END AS cut FROM raw)"
-    let puts = "coalesce((SELECT '$.connects'" + bsrc + " AND field='connects' AND present=1 AND json_valid(json)),'$[0]'),json((SELECT json" + bsrc + " AND field='connects' AND present=1 AND json_valid(json)))," +
-    "coalesce((SELECT '$.machineLogins'" + bsrc + " AND field='machineLogins' AND present=1 AND json_valid(json)),'$[0]'),json((SELECT json" + bsrc + " AND field='machineLogins' AND present=1 AND json_valid(json)))," +
-    "coalesce((SELECT '$.mesh' FROM ov_mesh),'$[0]'),json((SELECT v FROM ov_mesh))"
-    raw_cte + ov_mesh + base + " SELECT CASE WHEN base.cut IS NOT NULL AND EXISTS(SELECT 1" + bsrc + " AND field IN ('connects','machineLogins','mesh') AND present=1 AND json_valid(json)) THEN json_insert(base.cut," + puts + ") ELSE base.cut END FROM base"
+    let puts : Array[String] = []
+    let drops : Array[String] = []
+    for k in ["connects", "machineLogins", "mesh"] {
+      let at = " FROM station_overview_field WHERE address=?1 AND field='" + k + "'"
+      let ok_at = at + " AND present=1 AND json_valid(json)"
+      let path = "'$." + k + "'"
+      if k == "mesh" {
+        puts.push("coalesce((SELECT '$.mesh' FROM ov_mesh),'$[0]'),jsonb((SELECT v FROM ov_mesh))")
+      } else {
+        puts.push("coalesce((SELECT " + path + ok_at + "),'$[0]'),jsonb((SELECT json" + ok_at + "))")
+      }
+      drops.push("coalesce((SELECT " + path + at + " AND present=0),'$[0]')")
+    }
+    let ov_mesh = "WITH ov_mesh AS MATERIALIZED (SELECT CASE WHEN json_type(json,'$.reached') IS NOT NULL THEN json_object('reached',json -> '$.reached') ELSE json_object() END AS v " +
+    "FROM station_overview_field WHERE address=?1 AND field='mesh' AND present=1 AND json_valid(json)), "
+    let body = "CASE WHEN EXISTS(SELECT 1 FROM station_overview_field WHERE address=?1 AND field IN ('connects','machineLogins','mesh')) AND json_type(json)='object' THEN jsonb_remove(jsonb_set(json," + puts.join(",") + ")," + drops.join(",") + ") ELSE jsonb(json) END"
+    ov_mesh + "raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN " + body + " END AS jb FROM station WHERE address = ?1 AND kind = 'overview') SELECT " + projection
   }
   match row_typed(db, query, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
