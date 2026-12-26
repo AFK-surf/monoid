@@ -1406,11 +1406,12 @@ test("a Windows station updating itself downloads its build's own archive, never
       const data = join(dir, "data");
       mkdirSync(join(data, "mesh"), { recursive: true });
       writeFileSync(join(data, "mesh", "cloud.json"), "{}");
+      const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
       const script = join(dir, "install.ps1");
       writeFileSync(script, bundledWindowsInstallScript("en"));
       const done = await new Promise<{ code: number; out: string }>((resolve) =>
         execFile(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
-          env: { ...process.env, STILLFAIL_ORIGIN: `http://127.0.0.1:${(server.address() as { port: number }).port}`, STILLFAIL_DATA: data, STILLFAIL_CHANNEL: "beta", STILLFAIL_RELEASE_SHA256: sha.toUpperCase(), STILLFAIL_RELEASE_BUILD: "8164", STILLFAIL_INSTALL_LANG: "en", PROCESSOR_ARCHITECTURE: "AMD64", USERPROFILE: dir },
+          env: { ...process.env, STILLFAIL_ORIGIN: origin, STILLFAIL_DATA: data, STILLFAIL_CHANNEL: "beta", STILLFAIL_RELEASE_SHA256: sha.toUpperCase(), STILLFAIL_RELEASE_BUILD: "8164", STILLFAIL_INSTALL_LANG: "en", PROCESSOR_ARCHITECTURE: "AMD64", USERPROFILE: dir },
           timeout: 120_000,
         }, (e, out, err) => resolve({ code: e ? ((e as { code?: number }).code ?? 1) : 0, out: out + err })),
       );
@@ -1418,6 +1419,9 @@ test("a Windows station updating itself downloads its build's own archive, never
       assert.doesNotMatch(done.out, /doesn't match its signature/, name);
       assert.deepEqual([...new Set(said)], asked.map((a) => (a === "own" ? ownPath : "/releases/beta/stillfail-station-win32-x64.zip")), name);
       assert.equal(existsSync(join(data, "handed")), ok, name);
+      // (refused or cut off: from where it was asked and what to do, said last)
+      const told = `Couldn't download the still.fail station from ${origin}. Check the network, then run the install command again`;
+      assert.equal(done.out.trimEnd().endsWith(told), !ok, `${name}: ${done.out}`);
     } finally {
       server.close();
       rmSync(dir, { recursive: true, force: true });
@@ -1901,6 +1905,7 @@ test("Windows on ARM64 installs x64's release where its own is not out on the ch
         [
           "$ErrorActionPreference = 'Stop'",
           "function Say([string]$m) {}",
+          "function Fail([string]$m) { throw $m }",
           download,
           `$origin = '${origin}'`,
           ...each,
