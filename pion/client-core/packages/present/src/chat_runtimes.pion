@@ -37,6 +37,13 @@ pub fn runtime_words() -> Array[String] {
   }
 }
 
+fn known_runtime(known : Array[String], r : Option[String]) -> Option[String] {
+  match r {
+    Some(w) if known.contains(w) => Some(w)
+    _ => None
+  }
+}
+
 pub fn chat_known_runtime_agents(chat : base_codec::Json) -> base_codec::Json {
   known_runtime_agents(chat, runtime_words(), [])
 }

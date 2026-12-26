@@ -397,9 +397,22 @@ test "station and stationPart keep, rekey, sanitize kept values, and evict sensi
   let p_raw = base_codec::json_arr([base_codec::json_obj([
     ("id", base_codec::json_str("p1")),
     ("name", base_codec::json_str("Work")),
+    ("runtimes", base_codec::json_arr([])),
+    ("home", base_codec::json_str("")),
+    ("homeExists", base_codec::json_bool(false)),
+    ("models", base_codec::json_arr([])),
+    ("env", base_codec::json_arr([])),
+    ("usedBy", base_codec::json_arr([])),
+    ("loginCommand", base_codec::json_str("")),
+    ("checkText", base_codec::json_str("")),
+    ("checkTone", base_codec::json_str("")),
+    ("makers", base_codec::json_obj([])),
+    ("names", base_codec::json_obj([])),
+    ("series", base_codec::json_arr([])),
+    ("modelsText", base_codec::json_str("")),
     ("login", base_codec::json_obj([("profile", base_codec::json_str("p1")), ("state", base_codec::json_str("verifying")), ("startedAt", base_codec::json_int(1)), ("expiresAt", base_codec::json_int(2))])),
   ])])
-  let p_snap = core_bus::TypedStationPart::Profiles(core_bus::profiles_of(p_raw))
+  let p_snap = match core_bus::view_read("stationPart profiles", base_codec::json_stringify(p_raw)) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("p_snap") }
   if !c.receive(core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ps.id.to_int64(), core_bus::TypedView::StationPart(p_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })) { panic("first profiles part") }
   guard ps.value is Some(p_head) && typed_of(p_head) is Some(core_bus::TypedView::StationPart(pv)) else { panic("profiles part typed") }
   guard pv is core_bus::TypedStationPart::Profiles(live_ps) && live_ps.items[0].login is Some(_) && p_head.stringify().starts_with("\"view ") else { panic("live profiles part") }

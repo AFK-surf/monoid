@@ -299,17 +299,17 @@ test "stationPart: stripped TypedView::StationPart heads render backup upgrade v
   let cp_snap = core_bus::TypedStationPart::Copies(cp_t)
   let cp_head = codec::Json::String("view 6")
   let ml_raw = "[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"offered\":true,\"email\":\"\",\"planText\":\"Max\"}]"
-  let ml_snap = core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(str_parse_base(ml_raw)))
+  let ml_snap = match core_bus::view_read("stationPart machineLogins", ml_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("ml_snap") }
   let ml_head = codec::Json::String("view 7")
-  let prof_raw = "[{\"id\":\"p1\",\"name\":\"TypedProfile\",\"email\":\"\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"enabled\":true,\"serves\":true}]"
-  let pf_snap = core_bus::TypedStationPart::Profiles(core_bus::profiles_of(str_parse_base(prof_raw)))
+  let prof_raw = "[{\"id\":\"p1\",\"name\":\"TypedProfile\",\"email\":\"\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"\",\"homeExists\":false,\"models\":[],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"checkText\":\"\",\"checkTone\":\"\",\"makers\":{},\"names\":{},\"series\":[],\"modelsText\":\"\",\"enabled\":true,\"serves\":true}]"
+  let pf_snap = match core_bus::view_read("stationPart profiles", prof_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("pf_snap") }
   let pf_head = codec::Json::String("view 8")
   let arch_raw = "{\"days\":2,\"slackDays\":0,\"canEdit\":true,\"mode\":\"idle\",\"daysOffered\":[1,2],\"slackDaysOffered\":[0],\"daysOfferedText\":[\"1d\",\"2d\"],\"slackDaysOfferedText\":[\"off\"],\"lineText\":\"2d\",\"modes\":[],\"modeNote\":\"n\"}"
   guard core_bus::archiving_of(str_parse_base(arch_raw)) is Some(ar_t) else { panic("ar_snap") }
   let ar_snap = core_bus::TypedStationPart::Archiving(ar_t)
   let ar_head = codec::Json::String("view 9")
   let lg_raw = "[{\"id\":\"l1\",\"runtime\":\"claude\",\"created\":\"\"}]"
-  let lg_snap = core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(str_parse_base(lg_raw)))
+  let lg_snap = match core_bus::view_read("stationPart logins", lg_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("lg_snap") }
   let lg_head = codec::Json::String("view 10")
   let up_raw = "[{\"id\":\"station\",\"name\":\"Station\",\"installed\":true,\"latest\":\"1.2.0\",\"newer\":false,\"updatable\":false,\"state\":\"idle\",\"shownText\":\"1.2.0\"}]"
   let up_snap = core_bus::TypedStationPart::Updates(core_bus::software_versions_of(str_parse_base(up_raw)))
@@ -462,7 +462,7 @@ test "RPC runtime.setEnabled and profile.useMachineLogin emit exact baseline pay
   let raw = str_rich_station_raw()
   let snap = match core_bus::view_read("station", raw) { Some(core_bus::TypedView::Station(sv)) => sv; _ => panic("rich station") }
   let ml_raw = "[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"offered\":true,\"email\":\"\",\"planText\":\"Max\"}]"
-  let ml_snap = core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(str_parse_base(ml_raw)))
+  let ml_snap = match core_bus::view_read("stationPart machineLogins", ml_raw) { Some(core_bus::TypedView::StationPart(p)) => p; _ => panic("ml_snap") }
   let ml_head = codec::Json::String("view 13")
   let was = sfbase::chats_typed_lookup.v
   sfbase::chats_typed_lookup.v = fn(v) {

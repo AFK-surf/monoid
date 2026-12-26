@@ -763,9 +763,10 @@ test "kept_values: remember_view strips stationPart(profiles).login, rejects mac
   let t_lg = Topic::{ name: "stationPart", params: [("scope", ft_str("ws1")), ("station", ft_str("ws1/st")), ("part", ft_str("logins"))] }
   let t_up = Topic::{ name: "stationPart", params: [("scope", ft_str("ws1")), ("station", ft_str("ws1/st")), ("part", ft_str("updates"))] }
 
-  let prof_live = core_bus::TypedView::StationPart(core_bus::TypedStationPart::Profiles(core_bus::profiles_of(ft_parse(
-    "[{\"id\":\"p1\",\"name\":\"Work\",\"login\":{\"profile\":\"p1\",\"state\":\"verifying\",\"startedAt\":1,\"expiresAt\":2,\"url\":\"https://example.com/secret\"}}]"
-  ))))
+  let prof_live = match core_bus::view_read(
+    "stationPart profiles",
+    "[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[],\"home\":\"\",\"homeExists\":false,\"models\":[],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"checkText\":\"\",\"checkTone\":\"\",\"makers\":{},\"names\":{},\"series\":[],\"modelsText\":\"\",\"login\":{\"profile\":\"p1\",\"state\":\"verifying\",\"startedAt\":1,\"expiresAt\":2,\"url\":\"https://example.com/secret\"}}]",
+  ) { Some(v) => v; None => panic("prof_live") }
   let tok_prof = kv.remember_view(t_prof, prof_live, 1L, 0L)
   ft_must(tok_prof.length() > 0, "profiles returns keep token")
   // Stored entry must have login stripped even before take_view.
@@ -777,12 +778,8 @@ test "kept_values: remember_view strips stationPart(profiles).login, rejects mac
   ft_must(stored_text.contains("\"login\":null") && stored_text.contains("\"Work\""), "kept profiles lost name or failed to null login: " + stored_text)
 
   // Sensitive parts must return "" and store nothing.
-  let ml_view = core_bus::TypedView::StationPart(core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(ft_parse(
-    "[{\"runtime\":\"claude\",\"email\":\"lin@example.com\",\"offered\":true}]"
-  ))))
-  let lg_view = core_bus::TypedView::StationPart(core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(ft_parse(
-    "[{\"id\":\"l1\",\"runtime\":\"claude\",\"job\":{\"profile\":\"p1\",\"state\":\"waiting\",\"url\":\"https://example.com/login\",\"startedAt\":1,\"expiresAt\":2}}]"
-  ))))
+  let ml_view = match core_bus::view_read("stationPart machineLogins", "[{\"runtime\":\"claude\",\"email\":\"lin@example.com\",\"offered\":true}]") { Some(v) => v; None => panic("ml_view") }
+  let lg_view = match core_bus::view_read("stationPart logins", "[{\"id\":\"l1\",\"runtime\":\"claude\",\"job\":{\"profile\":\"p1\",\"state\":\"waiting\",\"url\":\"https://example.com/login\",\"startedAt\":1,\"expiresAt\":2}}]") { Some(v) => v; None => panic("lg_view") }
   ft_must(kv.remember_view(t_ml, ml_view, 1L, 0L) == "" && kv.length() == 0, "machineLogins must never be kept")
   ft_must(kv.remember_view(t_lg, lg_view, 1L, 0L) == "" && kv.length() == 0, "logins must never be kept")
   // Even if a sensitive view is paired with a keepable topic, remember_view refuses it.

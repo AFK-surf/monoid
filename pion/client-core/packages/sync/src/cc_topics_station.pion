@@ -301,8 +301,6 @@ fn ClientCore::evaluate_overview_topic(self : ClientCore, id : Int64, topic : pr
 }
 
 /// The `stationPart` topic: one part of a station's overview as a typed view (`null` JSON when absent or unreadable).
-/// `archiving`, `updates`, `copies` and `logins` construct structs directly; `profiles` and `machineLogins`
-/// temporarily reuse `present_profile_core` / `logins_offered_inner` decorated JSON.
 fn ClientCore::evaluate_station_part_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   match self.station_gate(id, topic) {
     StationGate::Said(ev) => Some(ev)

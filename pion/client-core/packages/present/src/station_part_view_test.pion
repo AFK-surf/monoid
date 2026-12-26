@@ -27,9 +27,8 @@ test "all 6 stationPart views round-trip via view_text/view_read and conform to 
     "\"machineLogins\":[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"plan\":\"max_20x\",\"email\":\"lin@example.com\"}]}"
   )
   let parts = ["archiving", "updates", "copies", "logins", "profiles", "machineLogins"]
-  let shown = overview_shown(raw, c, "ws1/st1")
   for part in parts {
-    let sp = match station_part_from_shown_view(shown, part, c, conform=true) {
+    let sp = match station_part_view(Some(raw), "ws1/st1", part, c) {
       Some(p) => p
       None => panic("missing part " + part)
     }
@@ -60,16 +59,12 @@ test "all 6 stationPart views round-trip via view_text/view_read and conform to 
   }
   // Empty lists, null, unknown part, wrong shape
   let empty_raw = spv_parse("{\"updates\":[],\"logins\":[],\"profiles\":[],\"machineLogins\":[]}")
-  for part in ["updates", "logins", "machineLogins"] {
+  for part in ["updates", "logins", "machineLogins", "profiles"] {
     guard readable_station_part_view(empty_raw, part, c) is Some(sp) else { panic("empty " + part) }
     let (vname, text) = core_bus::view_text(core_bus::TypedView::StationPart(sp))
     spv_must(text == "[]", "empty wire " + part + ": " + text)
     spv_must(match core_bus::view_read(vname, text) { Some(core_bus::TypedView::StationPart(again)) => again == sp; _ => false }, "empty round-trip " + part)
   }
-  guard station_part_from_shown_view(empty_raw, "profiles", c) is Some(empty_profs) else { panic("empty profiles") }
-  let (ep_name, ep_text) = core_bus::view_text(core_bus::TypedView::StationPart(empty_profs))
-  spv_must(ep_text == "[]", "empty wire profiles: " + ep_text)
-  spv_must(match core_bus::view_read(ep_name, ep_text) { Some(core_bus::TypedView::StationPart(again)) => again == empty_profs; _ => false }, "empty round-trip profiles")
   spv_must(readable_station_part_view(spv_parse("{}"), "__unknown__", c) is None, "unknown part rejected")
   spv_must(station_part_from_shown_view(spv_parse("{}"), "__unknown__", c) is None, "unknown shown rejected")
   spv_must(station_part_from_shown_view(base_codec::Json::Null, "archiving", c) is None, "null overview rejected")
@@ -136,4 +131,93 @@ test "copies and archiving guard non-finite, fractional, and out-of-range number
   spv_must(cb.s3.items[0].to == 0L, "fractional s3.to falls back to 0")
   spv_must(cb.s3.items[0].at is None, "fractional s3.at dropped")
   spv_must(cb.s3.items[0].others_held is None, "huge s3.othersHeld dropped")
+}
+
+test "present_profiles_typed and logins_offered_typed preserve missing-left quota window filtering" {
+  let c = PresentClock::{ now: 1795442400000L, offset_min: 0, lang: "en", origin: "" }
+  let quota = "{\"state\":\"ok\",\"windows\":[{\"mark\":\"5H\",\"level\":\"ok\"},{\"mark\":\"D\",\"left\":null},{\"mark\":\"M\",\"left\":\"12\"},{\"mark\":\"W\",\"left\":0,\"level\":\"red\"}]}"
+  let raw = spv_parse("{\"profiles\":[{\"id\":\"p1\",\"quota\":" + quota + "}],\"machineLogins\":[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"quota\":" + quota + "}]}")
+  let ps = present_profiles_typed(raw, c)
+  guard ps.items.length() == 1 && ps.items[0].quota is Some(pq) else { panic("profile quota") }
+  spv_must(pq.windows.items.length() == 1 && pq.windows.items[0].mark == "W", "profile quota dropped missing-left windows")
+  let mls = logins_offered_typed(cj_arr(raw, "machineLogins"), cj_arr(raw, "profiles"), c)
+  guard mls.items.length() == 1 && mls.items[0].quota is Some(mq) else { panic("login quota") }
+  spv_must(mq.windows.items.length() == 1 && mq.windows.items[0].mark == "W", "machine login quota dropped missing-left windows")
+}
+
+test "overview_shown_with_typed rejects missing profiles like overview_shown while keeping default machineLogins" {
+  let c = PresentClock::{ now: 1795442400000L, offset_min: 0, lang: "en", origin: "" }
+  let base = "{\"viewer\":{\"via\":\"local\"},\"connects\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"sharing\":true,\"logins\":[]}"
+  let raw_missing_profiles = spv_parse(base)
+  spv_must(overview_shown(raw_missing_profiles, c, "ws1/st1") is base_codec::Json::Null, "overview_shown rejects missing profiles")
+  let (shown_miss, ps_miss, mls_miss) = overview_shown_with_typed(raw_missing_profiles, c, "ws1/st1")
+  spv_must(shown_miss is base_codec::Json::Null, "overview_shown_with_typed returns Null when profiles is missing")
+  spv_must(ps_miss.items.length() == 0 && mls_miss.items.length() == 0, "overview_shown_with_typed returns empty rows when profiles is missing")
+  let raw_missing_mls = cj_with(raw_missing_profiles, "profiles", base_codec::json_arr([]))
+  spv_must(cj_is_obj(overview_shown(raw_missing_mls, c, "ws1/st1")), "overview_shown accepts missing machineLogins")
+  let (shown_ok, ps_ok, mls_ok) = overview_shown_with_typed(raw_missing_mls, c, "ws1/st1")
+  spv_must(cj_is_obj(shown_ok) && ps_ok.items.length() == 0 && mls_ok.items.length() == 0, "overview_shown_with_typed keeps default empty machineLogins")
+}
+
+test "typed profiles, pending logins, and machine logins filter unknown runtimes" {
+  let c = PresentClock::{ now: 1795442400000L, offset_min: 0, lang: "en", origin: "" }
+  let raw = spv_parse(
+    "{\"viewer\":{\"via\":\"local\"},\"connects\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"sharing\":true," +
+    "\"profiles\":[" +
+    "{\"id\":\"p1\",\"name\":\"Nova\",\"runtime\":\"nova\",\"runtimes\":[\"codex\",\"nova\",\"pi\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"x\",\"models\":[],\"login\":{\"profile\":\"p1\",\"runtime\":\"nova\",\"state\":\"waiting\",\"startedAt\":0,\"expiresAt\":0}}," +
+    "{\"id\":\"p2\",\"name\":\"Claude\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"access\":{\"kind\":\"subscription\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"env\":[],\"usedBy\":[],\"loginCommand\":\"x\",\"models\":[],\"login\":{\"profile\":\"p2\",\"runtime\":\"claude\",\"state\":\"waiting\",\"startedAt\":0,\"expiresAt\":0}}" +
+    "]," +
+    "\"logins\":[" +
+    "{\"id\":\"l1\",\"runtime\":\"nova\",\"job\":{\"profile\":\"p1\",\"runtime\":\"nova\",\"state\":\"waiting\",\"startedAt\":0,\"expiresAt\":0}}," +
+    "{\"id\":\"l2\",\"runtime\":\"pi\",\"job\":{\"profile\":\"p2\",\"runtime\":\"claude\",\"state\":\"waiting\",\"startedAt\":0,\"expiresAt\":0}}" +
+    "]," +
+    "\"machineLogins\":[" +
+    "{\"runtime\":\"nova\",\"installed\":true,\"loggedIn\":true,\"usable\":true}," +
+    "{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"plan\":\"max_20x\"}" +
+    "]}"
+  )
+  let ps = present_profiles_typed(raw, c)
+  spv_must(ps.items.length() == 2, "two profiles kept")
+  for p in ps.items {
+    if p.id == "p1" {
+      spv_must(p.runtime is None, "unknown profile.runtime cleared")
+      spv_must(p.runtimes.items.to_array() == ["codex", "pi"], "unknown profile.runtimes filtered")
+      guard p.login is Some(j) else { panic("p1 login") }
+      spv_must(j.runtime is None, "unknown profile.login.runtime cleared")
+    } else {
+      spv_must(p.runtime == Some("claude"), "known profile.runtime kept")
+      spv_must(p.runtimes.items.to_array() == ["claude"], "known profile.runtimes kept")
+      guard p.login is Some(j) else { panic("p2 login") }
+      spv_must(j.runtime == Some("claude"), "known profile.login.runtime kept")
+    }
+  }
+  let (shown, ov_ps, ov_mls) = overview_shown_with_typed(raw, c, "ws1/st1")
+  spv_must(cj_is_obj(shown), "overview with unknown runtimes stays readable")
+  spv_must(ov_ps.items.length() == 2, "overview typed profiles kept")
+  for p in ov_ps.items {
+    if p.id == "p1" {
+      spv_must(p.runtime is None && p.runtimes.items.to_array() == ["codex", "pi"], "overview p1 runtimes filtered")
+      guard p.login is Some(j) else { panic("ov p1 login") }
+      spv_must(j.runtime is None, "overview p1 login.runtime cleared")
+    }
+  }
+  spv_must(cj_arr(shown, "machineLogins").length() == 1 && ov_mls.items.length() == 1, "unknown machineLogin row dropped")
+  spv_must(ov_mls.items[0].runtime == "claude", "known machineLogin kept")
+  // Missing required runtime on a machineLogin fails overview conformance (like overview_shown),
+  // and direct logins_offered_typed skips it as well.
+  let missing_rt_mls = spv_parse("[{\"installed\":true,\"loggedIn\":true,\"usable\":true},{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true}]")
+  let raw_missing_rt = cj_with(raw, "machineLogins", missing_rt_mls)
+  spv_must(overview_shown(raw_missing_rt, c, "ws1/st1") is base_codec::Json::Null, "overview_shown rejects missing machineLogin runtime")
+  let (shown_mrt, ps_mrt, mls_mrt) = overview_shown_with_typed(raw_missing_rt, c, "ws1/st1")
+  spv_must(shown_mrt is base_codec::Json::Null && ps_mrt.items.length() == 0 && mls_mrt.items.length() == 0, "overview_shown_with_typed rejects missing machineLogin runtime")
+  let direct_mls = logins_offered_typed(cj_arr_of(missing_rt_mls), cj_arr(raw, "profiles"), c)
+  spv_must(direct_mls.items.length() == 1 && direct_mls.items[0].runtime == "claude", "direct logins_offered_typed drops missing runtime")
+  guard readable_station_part_view(raw, "logins", c) is Some(core_bus::TypedStationPart::Logins(ls)) else { panic("logins part") }
+  spv_must(ls.items.length() == 2, "two pending logins kept")
+  spv_must(ls.items[0].runtime is None, "unknown pending login runtime cleared")
+  guard ls.items[0].job is Some(j0) else { panic("l1 job") }
+  spv_must(j0.runtime is None, "unknown pending login job runtime cleared")
+  spv_must(ls.items[1].runtime == Some("pi"), "known pending login runtime kept")
+  guard ls.items[1].job is Some(j1) else { panic("l2 job") }
+  spv_must(j1.runtime == Some("claude"), "known pending login job runtime kept")
 }
