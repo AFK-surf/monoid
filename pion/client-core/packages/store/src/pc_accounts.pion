@@ -1127,10 +1127,10 @@ pub fn pc_station_overview_slice(db : sql::Sql, address : String) -> sql::SqlRes
       }
       drops.push("coalesce((SELECT " + path + at + " AND present=0),'$[0]')")
     }
-    let ov_mesh = "WITH ov_mesh AS MATERIALIZED (SELECT CASE WHEN json_type(json,'$.reached') IS NOT NULL THEN json_object('reached',json -> '$.reached') ELSE json_object() END AS v " +
+    let ov_mesh_head = "WITH ov_mesh AS MATERIALIZED (SELECT CASE WHEN json_type(json,'$.reached') IS NOT NULL THEN json_object('reached',json -> '$.reached') ELSE json_object() END AS v " +
     "FROM station_overview_field WHERE address=?1 AND field='mesh' AND present=1 AND json_valid(json)), "
     let body = "CASE WHEN EXISTS(SELECT 1 FROM station_overview_field WHERE address=?1 AND field IN ('connects','machineLogins','mesh')) AND json_type(json)='object' THEN jsonb_remove(jsonb_set(json," + puts.join(",") + ")," + drops.join(",") + ") ELSE jsonb(json) END"
-    ov_mesh + "raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN " + body + " END AS jb FROM station WHERE address = ?1 AND kind = 'overview') SELECT " + projection
+    ov_mesh_head + "raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN " + body + " END AS jb FROM station WHERE address = ?1 AND kind = 'overview') SELECT " + projection
   }
   match row_typed(db, query, [sql::SqlParam::Text(address)], fn(r : sql::SqlRow) -> Option[String] { r.col_opt_text(0) }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
