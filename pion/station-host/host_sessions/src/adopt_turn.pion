@@ -125,6 +125,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   // (each Codex app-server left with turns under way on it: taken up as its profile's, those turns followed)
   follow_codex_turns(w, s, e, db, owner, handed, recover_cut_off~, stop_requested=stop_requested, has_snapshot=has_snapshot, switching=quiet, interrupt_pending~)
   // (before any of the rest ends its turn)
+  written_ids_left(w, db, owner, stop_requested, fn(msg : String) -> Unit { io_eprintln(w, msg) })
   written_steers_left(db, owner, fn(msg : String) -> Unit { io_eprintln(w, msg) })
   for key in owner.active.keys() { cmft_mount(key) }
   for key in cmft_idle { cmft_mount(key) }
@@ -361,8 +362,8 @@ fn auto_resume_turn_with(
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   // (its room taken since it was asked, while it waited for others, for its login or for a loan: once it is let go of)
   if owner.rooms.held(key) { owner.rooms.defer_recovery(key, turn, tid); return }
-  // (what its process may still act on begins the turn that goes on, once that one is over: written_held.pion)
-  if owner.failover.held_runners.contains(key) { return }
+  // (once its process is over, with what that held: written_held.pion `written_held_over`)
+  if owner.failover.held_runners.contains(key) { owner.failover.unbound_resumes.set(key, (turn, tid)); return }
   let srow = match resumable_session(db, key) {
     Ok(Some(r)) => r
     Ok(None) => { let _ = crash_wait_over(db, key); return }

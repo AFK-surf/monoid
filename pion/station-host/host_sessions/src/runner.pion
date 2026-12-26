@@ -307,7 +307,7 @@ let CARRIED_STEER_MS : Int64 = 30000L
 fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None, tasks : Option[ClaudeTasks] = None, backgrounds : () -> Bool = fn() -> Bool { false }, now_ms : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L }, names : RunnerNames = RunnerNames::none()) -> Result[Unit,String] {
   if prompt != "" {
     (names.write)(input.mark)
-    write(prompt)?
+    write(line_named(prompt, input.mark))?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   }
   // A requesting status also accompanies the initial prompt and tool results.
@@ -358,7 +358,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           moving = seq > 0 && backgrounds()
           if moving { moves += 1; write(background_request(input.turn, moves))? }
           (names.write)(steer_mark(raw))
-          write(line)?
+          write(line_named(line, steer_mark(raw)))?
           answered = false
           if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
           awaiting_upto = seq

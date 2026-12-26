@@ -169,6 +169,28 @@ test "crash resumes: those kept until the station is in its workspace again go o
   })
 }
 
+test "crash resumes: those that waited for what their process still held go on a few at a time too" (w : World) {
+  crs_run(w, "held", 6, fn(s, r) {
+    let keys = ["c-1", "c-2", "c-3", "c-4", "c-5", "c-6"]
+    for key in keys { written_hold(r.owner, key, "r-" + key, None) }
+    r.adopt()
+    let _ = r.tick(w, s)
+    crs_must(r.owner.active.length() == 0, "none begins while its process may still act")
+    let asked : Channel[HoldOutcome] = Channel::new(1)
+    handle_hold_all_or_wait(r.db, waiting_jobs(r.owner.data), r.owner, ["c-1"], asked)
+    crs_must(asked.recv() is Some(HoldOutcome::WaitTurn("c-1", _, _)), "a move waits for it")
+    for key in keys {
+      let over = written_held_over(r.db, r.owner, key, "r-" + key, true, Map::new(), fn(turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, key, turn, tid) }, fn(why : String) -> Unit { panic(why) })
+      crs_must(over, key + " waits no longer")
+    }
+    let _ = r.tick(w, s)
+    crs_must(r.owner.active.length() == CRASH_RESUMES_AT_ONCE, "a few at once: " + r.owner.active.length().to_string())
+    r.clock.advance(CRASH_RESUME_OPENS_MS)
+    let _ = r.tick(w, s)
+    crs_must(r.owner.active.length() == 6, "and the rest after them: " + r.owner.active.length().to_string())
+  })
+}
+
 test "crash resumes: those whose room was held as the station started go on a few at a time too, and are told" (w : World) {
   crs_run(w, "room", 6, fn(s, r) {
     let keys = ["c-1", "c-2", "c-3", "c-4", "c-5", "c-6"]
@@ -262,6 +284,25 @@ test "crash resumes: a move that waits is told of one that comes up and does not
       let begun = r.owner.active.contains(keys[i])
       crs_must((waiting[i].try_recv() is Ok(Some(true))) == !begun, keys[i] + (if begun { " is at work" } else { " waits for its account: the move does not" }))
     }
+  })
+}
+
+test "crash resumes: a move that waits for a turn an update cut off is told where that does not begin once its process is over" (w : World) {
+  crs_run(w, "held-told", 2, fn(s, r) {
+    let path = r.owner.data + "/config.json"
+    let cfg = read_text(path)
+    crs_must(station_sys::write_file_atomic(path, cfg.replace("\"enabled\":true", "\"enabled\":true,\"maxConcurrentSessions\":1").to_bytes()), "config.json written")
+    let go = fn(key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, key, turn, tid) }
+    // (each asked at once, as after an update: none waits for its turn among a crash's)
+    for i in 1..<3 { let n = i.to_string(); written_hold(r.owner, "c-" + n, "r-" + n, None); go("c-" + n, "t-" + n, i.to_int64()) }
+    let waiting = [r.move_waits("c-1"), r.move_waits("c-2")]
+    for i in 1..<3 {
+      let key = "c-" + i.to_string()
+      crs_must(written_held_over(r.db, r.owner, key, "r-" + i.to_string(), true, Map::new(), fn(turn : String, tid : Int64) -> Unit { go(key, turn, tid) }, fn(why : String) -> Unit { panic(why) }), key + " waits no longer")
+    }
+    crs_must(r.owner.active.contains("c-1") && !r.owner.active.contains("c-2"), "its account takes one at a time")
+    crs_must(!(waiting[0].try_recv() is Ok(Some(true))), "c-1 is at work")
+    crs_must(waiting[1].try_recv() is Ok(Some(true)), "c-2 waits for its account: the move does not")
   })
 }
 

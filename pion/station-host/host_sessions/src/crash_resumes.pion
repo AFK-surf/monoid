@@ -54,7 +54,8 @@ fn crash_waits_left(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   Ok(())
 }
 
-fn crash_resume_waits(owner : TurnOwner, key : String) -> Bool { owner.failover.crash_resumes.order.contains(key) && owner.failover.unbound_resumes.contains(key) }
+// Whether a resume of `key` waits for its turn, or for its process to be over (written_held.pion).
+fn crash_resume_waits(owner : TurnOwner, key : String) -> Bool { owner.failover.unbound_resumes.contains(key) && (owner.failover.crash_resumes.order.contains(key) || owner.failover.held_runners.contains(key)) }
 
 fn crash_resume_later(owner : TurnOwner, key : String, turn : String, tid : Int64) -> Unit {
   let c = owner.failover.crash_resumes
@@ -69,8 +70,15 @@ fn crash_resume_untold(owner : TurnOwner, key : String, turn : String) -> Unit {
 // turn among those: what they waited for may be there for all at once.
 fn put_off_resume_begun(owner : TurnOwner, key : String, turn : String, tid : Int64, go : (String, String, Int64) -> Unit) -> Unit {
   if owner.failover.crash_resumes.untold.get(key) == Some(turn) { crash_resume_later(owner, key, turn, tid); return }
+  resume_begun(owner, key, turn, tid, go)
+}
+
+// A resume that waits no longer, gone on with (`go`). Whatever keeps it from beginning may be long (its account's room, a
+// loan): a move that waited for it looks again, as one waits for none of these.
+fn resume_begun(owner : TurnOwner, key : String, turn : String, tid : Int64, go : (String, String, Int64) -> Unit) -> Unit {
   let _ = owner.failover.unbound_resumes.remove(key)
   go(key, turn, tid)
+  if !owner.active.contains(key) && !has_suspended_turn(owner, key) && !owner.rooms.recovery_put_off(key) && !crash_resume_waits(owner, key) { wake_turn_waiters(owner, key) }
 }
 
 // Whether `key`'s resume is still being opened: begun, or kept until its account's login is there. An agent is at work
@@ -97,11 +105,7 @@ fn crash_resumes_tick(owner : TurnOwner, go : (String, String, Int64) -> Unit) -
   while c.order.length() > 0 && c.opening.length() < CRASH_RESUMES_AT_ONCE {
     let key = c.order.remove(0)
     let (turn, tid) = match owner.failover.unbound_resumes.get(key) { Some(t) => t; None => continue }
-    let _ = owner.failover.unbound_resumes.remove(key)
-    go(key, turn, tid)
-    // (whatever kept it from beginning may be long: its account's room, a loan, its old process. A move that waited for it
-    // looks again, as one waits for none of these)
-    if !owner.active.contains(key) && !has_suspended_turn(owner, key) && !owner.rooms.recovery_put_off(key) && !crash_resume_waits(owner, key) { wake_turn_waiters(owner, key) }
+    resume_begun(owner, key, turn, tid, go)
     if crash_resume_opening(owner, key) { c.opening.set(key, now + CRASH_RESUME_OPENS_MS) }
   }
   if c.order.length() == 0 { return -1L }

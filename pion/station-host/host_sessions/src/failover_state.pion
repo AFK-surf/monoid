@@ -200,7 +200,8 @@ struct FailoverState {
   kimi_asked : Map[String, Int64]
   // session_key -> what is known of the directory its start waits for, and what looks at it goes by (launch_dir.pion).
   launch_dirs : Map[String, LaunchDir]
-  // Turns to resume once the station is in their chat's workspace again (unbound.pion), by session.
+  // Turns to resume once the station is in their chat's workspace again (unbound.pion), or the process that may still act
+  // on their messages is over (written_held.pion), by session.
   unbound_resumes : Map[String, (String, Int64)]
   crash_resumes : CrashResumes
   mut launch_drive : Option[host_connects::DriveHttpState]

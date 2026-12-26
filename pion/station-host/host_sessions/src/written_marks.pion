@@ -76,12 +76,15 @@ fn mark_read(mark : String) -> String {
 
 // What the write of `p` into `turn` is named: `{"turn","first","refs":[[kind,thread,n]…]}`, `first` where the turn begins
 // with it. "": nothing in it to give again.
-fn written_mark(turn : String, p : Option[PendingInput], first~ : Bool = false) -> String {
+// `uuid`: what Claude Code is to know it by (written_ids.pion).
+fn written_mark(turn : String, p : Option[PendingInput], first~ : Bool = false, uuid~ : String = "") -> String {
   let refs = match p { Some(v) => written_refs(v); None => [] }
   if refs.length() == 0 { return "" }
   let items : Array[base_codec::Json] = []
   for r in refs { items.push(base_codec::json_arr([base_codec::json_int(r.0), r.1, r.2])) }
-  base_codec::json_stringify(base_codec::json_obj([("turn", base_codec::json_str(turn)), ("first", base_codec::json_bool(first)), ("refs", base_codec::json_arr(items))]))
+  let said = [("turn", base_codec::json_str(turn)), ("first", base_codec::json_bool(first)), ("refs", base_codec::json_arr(items))]
+  if uuid != "" { said.push(("uuid", base_codec::json_str(uuid))) }
+  base_codec::json_stringify(base_codec::json_obj(said))
 }
 
 // What `marks` say `turn` was written, and whether it was no more than what the turn begins with.

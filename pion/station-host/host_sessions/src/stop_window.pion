@@ -128,7 +128,8 @@ fn leave_restart_to_next(db : sql_db::Db, owner : TurnOwner, key : String, turn 
   manual_resume_notice(None, db, owner, key, turn, at)
 }
 
-// Whether a restart's resume of `key` waits for its room or for its workspace (maintenance.pion, unbound.pion).
+// Whether a restart's resume of `key` waits for its room, its workspace or its process (maintenance.pion, unbound.pion,
+// written_held.pion).
 fn resume_put_off(owner : TurnOwner, key : String) -> Bool { owner.rooms.recovery_put_off(key) || owner.failover.unbound_resumes.contains(key) }
 
 // That resume let go of, as a person stopped it: nothing goes on once what it waited for is there, here or in the next

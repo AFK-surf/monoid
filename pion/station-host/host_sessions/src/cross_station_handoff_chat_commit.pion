@@ -219,6 +219,8 @@ fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, n
       HANDOFF_CHAT_MARK_LETTERS,
       [sql_db::int64_to_json(now_ms), base_codec::json_str(key)],
     )
+    // (its messages are the other station's now)
+    let _ = written_ids_forget(t, key)
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })?
   enqueue_usage_maintenance()
