@@ -111,7 +111,21 @@ function lang(): Lang {
   } catch {
     kept = null;
   }
-  return langFor(navigator.language || "", kept);
+  let browserLang = "";
+  try {
+    browserLang = typeof navigator === "object" ? navigator.language || "" : "";
+  } catch {
+    browserLang = "";
+  }
+  return langFor(browserLang, kept);
+}
+
+let renderGen = 0;
+const copyTimers = new Set<number>();
+
+function clearCopyTimers(): void {
+  for (const id of copyTimers) clearTimeout(id);
+  copyTimers.clear();
 }
 
 /** The page put up, or put to `state` where it is up already; `acts` what its buttons do. In the `offer` state, its
@@ -143,21 +157,39 @@ export function showJoin(plan: JoinPlan): void {
   });
   // (in a tab of its own: this page stays, to come back to once the app is there)
   if (downloadUrl !== null) buttons.push({ words: w.download, act: () => void window.open(downloadUrl, "_blank", "noopener") });
+  let myRender = 0;
   if (copyUrl !== null) {
-    let back = 0;
+    let back: number | null = null;
+    let copyGen = 0;
     buttons.push({
       words: w.copy,
       act: async (b) => {
         const url = current()?.copyUrl;
         if (!url) return;
-        const ok = await copied(url);
+        const myCopy = ++copyGen;
+        let ok = false;
+        try {
+          ok = await copied(url);
+        } catch {
+          ok = false;
+        }
+        if (renderGen !== myRender || copyGen !== myCopy) return;
         b.textContent = ok ? w.copied : w.notCopied;
-        clearTimeout(back);
-        back = window.setTimeout(() => { b.textContent = w.copy; }, 1600); // (the words back once they were seen)
+        if (back !== null) {
+          clearTimeout(back);
+          copyTimers.delete(back);
+        }
+        const timer = window.setTimeout(() => {
+          copyTimers.delete(timer);
+          if (back === timer) back = null;
+          if (renderGen === myRender && copyGen === myCopy) b.textContent = w.copy;
+        }, 1600); // (the words back once they were seen)
+        back = timer;
+        copyTimers.add(timer);
       },
     });
   }
-  stand(l, w.title, openUrl === null ? w.onComputer : w.lead, buttons, null);
+  myRender = stand(l, w.title, openUrl === null ? w.onComputer : w.lead, buttons, null);
 }
 
 interface Button {
@@ -166,7 +198,9 @@ interface Button {
 }
 
 /** The page put up with these words and buttons, the first the one most want. */
-function stand(l: Lang, title: string, lead: string, buttons: readonly Button[], quiet: Button | null): void {
+function stand(l: Lang, title: string, lead: string, buttons: readonly Button[], quiet: Button | null): number {
+  const myRender = ++renderGen;
+  clearCopyTimers();
   document.documentElement.lang = l === "zh" ? "zh-CN" : l;
   if (!document.getElementById("handoff-style")) {
     const style = el("style");
@@ -201,9 +235,13 @@ function stand(l: Lang, title: string, lead: string, buttons: readonly Button[],
     body.append(foot);
   }
   page.replaceChildren(body);
+  return myRender;
 }
 
 /** The page taken away (the app, the sign-in page or the guide comes in its place). */
 export function hideHandoff(): void {
+  renderGen++;
+  clearCopyTimers();
   document.getElementById("handoff")?.remove();
+  document.getElementById("handoff-style")?.remove();
 }
