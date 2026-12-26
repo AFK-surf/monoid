@@ -116,11 +116,13 @@ export type PushDevice =
   | { kind: "web"; endpoint: string; p256dh: string; auth: string }
   | { kind: "fcm"; token: string; app?: string }
   | { kind: "apns"; token: string; sandbox: boolean; app?: string };
+/** Existing registration sharing the same mobile `(token, kind, sandbox)` at target selection time (`pushApps`). */
+export type PushAppTarget = { id: string; app?: string };
 /**
  * A device registered, with the language its notifications are said in (Chinese for one registered before languages) and
  * the product whose origin it registered on (`Product.id`; none for one registered before that was kept).
  */
-export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string };
+export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[] };
 
 /** What the console shows of the directory's own load (adminLoad). */
 export type DirectoryLoad = {

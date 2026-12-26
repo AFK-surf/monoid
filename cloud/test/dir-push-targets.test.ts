@@ -393,3 +393,50 @@ test("unregister + restart under clock rollback never reuses a registration ID a
   };
   assert.deepEqual({ ...finalRow }, { id: sandboxRow.id, sandbox: 1, app: null });
 });
+
+test("pushTargets records sameToken peer IDs strictly by (token, kind, sandbox) and pushApps checks kind and sandbox", (t) => {
+  setClockMs(t, 1_700_000_000_000);
+  const f = makeFixture();
+  t.after(() => f.sqlite.close());
+
+  f.addWorkspaceWithStation("ws_1", "st_1");
+  f.addMember("ws_1", "u1", "u1@example.test", "owner");
+  f.addMember("ws_1", "u2", "u2@example.test", "member");
+  f.addMember("ws_1", "u3", "u3@example.test", "member");
+  f.addMember("ws_1", "u4", "u4@example.test", "member");
+
+  const tok = "d4".repeat(32);
+  f.stations.registerPush("u1", "s1", { kind: "apns", token: tok, sandbox: false }, "en", null, null);
+  f.stations.registerPush("u2", "s2", { kind: "apns", token: tok, sandbox: false }, "en", null, "monoid");
+  f.stations.registerPush("u3", "s3", { kind: "apns", token: tok, sandbox: true }, "en", null, "monoid");
+  f.stations.registerPush("u4", "s4", { kind: "fcm", token: tok }, "en", null, "monoid");
+
+  const id1 = (f.db.one("SELECT id FROM push WHERE sub = 'u1'") as { id: string }).id;
+  const id2 = (f.db.one("SELECT id FROM push WHERE sub = 'u2'") as { id: string }).id;
+  const id3 = (f.db.one("SELECT id FROM push WHERE sub = 'u3'") as { id: string }).id;
+  const id4 = (f.db.one("SELECT id FROM push WHERE sub = 'u4'") as { id: string }).id;
+
+  // Querying only u2 must attach both prod APNs rows (u1 and u2) and exclude u3 (sandbox) and u4 (fcm).
+  const targets = f.stations.pushTargets("st_1", ["u2@example.test"], "ws_1", false);
+  assert.ok(targets);
+  const u2Dev = targets.devices["u2@example.test"]![0]!;
+  assert.deepEqual(
+    (u2Dev.sameToken ?? []).map((p) => p.id).sort(),
+    [id1, id2].sort(),
+  );
+
+  // pushApps with mismatched sandbox or kind must not update u3 or u4.
+  f.stations.pushApps([
+    { id: id1, token: tok, app: "build.monoid.iphone", kind: "apns", sandbox: false },
+    { id: id2, token: tok, app: "build.monoid.iphone", kind: "apns", sandbox: false },
+    { id: id3, token: tok, app: "build.monoid.iphone", kind: "apns", sandbox: false },
+    { id: id4, token: tok, app: "build.monoid.iphone", kind: "apns", sandbox: false },
+  ]);
+  const apps = new Map(
+    f.db.rows("SELECT sub, app FROM push ORDER BY sub").map((r) => [r.sub as string, r.app as string | null]),
+  );
+  assert.equal(apps.get("u1"), "build.monoid.iphone");
+  assert.equal(apps.get("u2"), "build.monoid.iphone");
+  assert.equal(apps.get("u3"), null, "sandbox row must not be updated by prod receipt");
+  assert.equal(apps.get("u4"), null, "fcm row must not be updated by apns receipt");
+});

@@ -1987,11 +1987,11 @@ test("muted monoid past the 32-row email cap or 200-row manager cap still suppre
     await notify(h, station, [notice(ALICE)]);
     assert.equal(heard().includes("sf-alice"), false, "muted monoid past 32-row email cap must still suppress still.fail");
 
-    // Safe-mode approval and dismissal must still reach still.fail.
+    // Safe-mode approval reaches still.fail; dismissal clears both still.fail and backfilled monoid.
     await notify(h, station, [notice(ALICE, { kind: "approve" })]);
     assert.equal(heard().includes("sf-alice"), true, "approve must still reach still.fail");
     await notifyWhole(h, station, { workspace: id, notices: [], dismiss: [{ to: ALICE, session: "chat:c-1/x y", at: 1 }] });
-    assert.deepEqual([heard(), cleared()], [[], ["sf-alice"]], "dismiss must still reach still.fail");
+    assert.deepEqual([heard(), cleared().sort()], [[], ["mo-alice", "sf-alice"]], "dismiss must clear both still.fail and backfilled monoid");
 
     // Push Alice's muted Monoid registration past the 200-row managers cap while keeping sf-alice inside.
     const mgrFiller: [string, ...unknown[]][] = [];
@@ -2155,11 +2155,11 @@ test("unmuted monoid still receives normal notices when superseded still.fail + 
     assert.equal(emailDelivered.includes("mo-alice"), true, "unmuted monoid must receive normal notice past raw 32-row email cap");
     assert.equal(emailDelivered.includes("sf-alice"), false, "superseded still.fail must not receive normal notice");
 
-    // Approvals and dismissals still use the original candidate set and reach sf-alice.
+    // Approvals still use the original candidate set; dismissals clear both sf-alice and backfilled mo-alice.
     await notify(h, station, [notice(ALICE, { kind: "approve" })]);
     assert.equal(heard().includes("sf-alice"), true, "approve must still reach sf-alice");
     await notifyWhole(h, station, { workspace: id, notices: [], dismiss: [{ to: ALICE, session: "chat:c-1/x y", at: 1 }] });
-    assert.deepEqual([heard(), cleared()], [[], ["sf-alice"]], "dismiss must still reach sf-alice");
+    assert.deepEqual([heard(), cleared().sort()], [[], ["mo-alice", "sf-alice"]], "dismiss must clear both sf-alice and backfilled mo-alice");
 
     // Same for the 200-row managers cap: 199 newer manager rows + sf-alice push mo-alice past raw top 200.
     const mgrFiller: [string, ...unknown[]][] = [];
@@ -2181,6 +2181,69 @@ test("unmuted monoid still receives normal notices when superseded still.fail + 
     const mgrDelivered = heard();
     assert.equal(mgrDelivered.includes("mo-alice"), true, "unmuted monoid must receive manager notice past raw 200-row manager cap");
     assert.equal(mgrDelivered.includes("sf-alice"), false, "superseded still.fail must not receive manager notice");
+  } finally {
+    await h.close();
+  }
+});
+
+test("provider-confirmed app updates all accounts sharing (token, channel, apns_env) at send time without polluting re-registered rows", async () => {
+  let reregister: (() => Promise<void>) | null = null;
+  const { h, heard, on, directory } = await bothProducts({
+    beforePush: async (request) => {
+      if (request.url.includes("api.push.apple.com") && reregister) {
+        const fn = reregister;
+        reregister = null;
+        await fn();
+      }
+    },
+  });
+  try {
+    const { id, station, aliceTokens, bobTokens } = await workspace(h);
+
+    // 1. Cross-account mute coexistence on a shared legacy Monoid FCM token:
+    //    Alice has a legacy muted row (empty product/app) + unmuted still.fail device; Bob shares the same token.
+    await on("mo", aliceTokens, { kind: "fcm", token: "mo-shared-legacy", kinds: {}, preview: true, muted: [id] });
+    await on("sf", aliceTokens, { kind: "fcm", token: "sf-alice-legacy", kinds: {}, preview: true, muted: [] });
+    await on("mo", bobTokens, { kind: "fcm", token: "mo-shared-legacy", kinds: {}, preview: true, muted: [] });
+    // Clear product and app on Alice's shared row to simulate a pre-product legacy registration.
+    await directory.sqlBatch([
+      ["UPDATE push SET product = NULL, app = NULL WHERE sub = ? AND token = 'mo-shared-legacy'", aliceTokens.subject],
+      ["UPDATE push SET app = NULL WHERE sub = ? AND token = 'mo-shared-legacy'", bobTokens.subject],
+    ]);
+
+    // Sending first to Bob confirms monoid-build on the shared token and must update Alice's legacy row too.
+    await notify(h, station, [notice(BOB)]);
+    assert.deepEqual(heard(), ["mo-shared-legacy"]);
+
+    const rowsAfterBob = await directory.sqlRows(
+      "SELECT sub, app FROM push WHERE token = 'mo-shared-legacy' ORDER BY sub",
+    );
+    assert.deepEqual(
+      rowsAfterBob.map((r: any) => r.app),
+      ["monoid-build", "monoid-build"],
+      "confirming monoid-build on Bob must also update Alice's matching legacy row",
+    );
+
+    // Notifying Alice next must see Alice has Monoid (muted) and suppress sf-alice-legacy.
+    await notify(h, station, [notice(ALICE)]);
+    assert.deepEqual(heard(), [], "Alice's muted legacy Monoid row must suppress sf-alice-legacy after Bob confirmed app");
+
+    // 2. Preserving send-time ID checks: if Alice re-registers the shared APNs token to sandbox while Bob's prod send
+    //    is in flight, Bob's prod row gets build.monoid.iphone while Alice's newer sandbox row is not polluted.
+    await on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo, sandbox: false });
+    await on("mo", bobTokens, { kind: "apns", token: IPHONE.mo, sandbox: false });
+    reregister = () => on("mo", aliceTokens, { kind: "apns", token: IPHONE.mo, sandbox: true });
+
+    await notify(h, station, [notice(BOB)]);
+    assert.equal(heard().includes(IPHONE.mo), true);
+
+    const apnsRows = await directory.sqlRows(
+      "SELECT sub, sandbox, app FROM push WHERE token = ? ORDER BY sub",
+      IPHONE.mo,
+    );
+    const bySub = new Map(apnsRows.map((r: any) => [r.sub as string, { sandbox: r.sandbox, app: r.app }]));
+    assert.deepEqual(bySub.get(bobTokens.subject), { sandbox: 0, app: "build.monoid.iphone" });
+    assert.deepEqual(bySub.get(aliceTokens.subject), { sandbox: 1, app: null }, "mid-flight re-registered sandbox row must not be polluted by prod receipt");
   } finally {
     await h.close();
   }

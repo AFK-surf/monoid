@@ -672,7 +672,7 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#stations.unregisterPush(sub, device);
   }
 
-  pushApps(took: { id: string; token: string; app: string }[]): void {
+  pushApps(took: { id: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[]): void {
     this.#stations.pushApps(took);
   }
 

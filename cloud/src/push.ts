@@ -389,15 +389,23 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     }
   }
   // A chat read elsewhere: taken off each phone it was pushed to, silently (FCM data, APNs background); never a
-  // browser's, whose pushes must each show something (`userVisibleOnly`).
+  // browser's, whose pushes must each show something (`userVisibleOnly`). Union both the raw and coexistence-filtered
+  // mobile target lists so backfilled Monoid devices also clear read notifications.
   for (const d of dismiss) {
     // A resumed turn updates the Live Activity only. A separate read clears alerts.
     if (d.resumed) continue;
     const groupTag = `${targets.workspace}/${station}/${d.session}`;
-    const seen = new Set<string>();
-    for (const email of d.to) for (const device of targets.devices[email.toLowerCase()] ?? []) {
-      if (device.kind === "web" || seen.has(device.token)) continue;
-      seen.add(device.token);
+    const clearDevices = new Map<string, PushRegistration>();
+    for (const email of d.to) {
+      const key = email.toLowerCase();
+      for (const device of [...(targets.devices[key] ?? []), ...(targets.normalDevices?.[key] ?? [])]) {
+        if (device.kind === "web") continue;
+        const deviceKey = `${device.kind} ${device.token}`;
+        const existing = clearDevices.get(deviceKey);
+        if (!existing || device.id > existing.id) clearDevices.set(deviceKey, device);
+      }
+    }
+    for (const device of clearDevices.values()) {
       sends.push({
         device,
         silent: true,
@@ -539,8 +547,22 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
     });
   }
   // What took each app's registration, where it is not the one kept: tried first next time.
-  const took = new Map<string, { id: string; token: string; app: string }>();
-  for (const r of results) if (r.app && r.device.kind !== "web" && r.device.app !== r.app) took.set(r.device.id, { id: r.device.id, token: r.device.token, app: r.app });
+  // Also update every peer row recorded at send time for the same (token, kind, sandbox).
+  const took = new Map<string, { id: string; token: string; app: string; kind: "fcm" | "apns"; sandbox?: boolean }>();
+  for (const r of results) {
+    if (!r.app || r.device.kind === "web") continue;
+    const peers = r.device.sameToken ?? [{ id: r.device.id, app: r.device.app }];
+    for (const peer of peers) {
+      if (peer.app === r.app) continue;
+      took.set(peer.id, {
+        id: peer.id,
+        token: r.device.token,
+        app: r.app,
+        kind: r.device.kind,
+        ...(r.device.kind === "apns" ? { sandbox: r.device.sandbox } : {}),
+      });
+    }
+  }
   if (took.size) {
     await dir.pushApps([...took.values()]).catch((error) => {
       console.warn(`push: pushApps failed: ${errorText(error)}`);

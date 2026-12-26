@@ -9,7 +9,7 @@ import { appProduct, type MovedApp } from "../pushProduct.ts";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
 import { sendIfOpen } from "../ws-send";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushDevice, type PushRegistration, type Row } from "./types";
+import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushAppTarget, type PushDevice, type PushRegistration, type Row } from "./types";
 
 /** Uppercase Crockford Base32 ULID, used to advance past persisted future push IDs after clock rollbacks or restarts. */
 const ULID_UPPER = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -712,9 +712,17 @@ export class DirectoryStations {
     else this.#db.run("DELETE FROM push WHERE sub = ? AND token = ?", sub, device.token);
   }
 
-  /** The credential that took each of these registrations (push.ts), conditioned on the sent registration ID. */
-  pushApps(took: { id: string; token: string; app: string }[]): void {
-    for (const { id, token, app } of took) this.#db.run("UPDATE push SET app = ? WHERE id = ? AND token = ?", app, id, token);
+  /** The credential that took each of these registrations (push.ts), conditioned on the send-time registration ID and channel/env. */
+  pushApps(took: { id: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[]): void {
+    for (const { id, token, app, kind, sandbox } of took) {
+      if (kind === "apns") {
+        this.#db.run("UPDATE push SET app = ? WHERE id = ? AND kind = 'apns' AND token = ? AND sandbox = ?", app, id, token, sandbox ? 1 : 0);
+      } else if (kind === "fcm") {
+        this.#db.run("UPDATE push SET app = ? WHERE id = ? AND kind = 'fcm' AND token = ?", app, id, token);
+      } else {
+        this.#db.run("UPDATE push SET app = ? WHERE id = ? AND token = ?", app, id, token);
+      }
+    }
   }
 
   /** Devices whose push service said they are gone: their registrations with every account. */
@@ -809,6 +817,12 @@ export class DirectoryStations {
           workspace, 200,
         ).map(registration)
       : undefined;
+    attachTokenPeers(this.#db, [
+      ...Object.values(devices),
+      ...(managers ? [managers] : []),
+      ...Object.values(normalDevices),
+      ...(normalManagers ? [normalManagers] : []),
+    ]);
     return {
       workspace,
       devices,
@@ -817,6 +831,47 @@ export class DirectoryStations {
       ...(Object.keys(normalDevices).length ? { normalDevices } : {}),
       ...(normalManagers ? { normalManagers } : {}),
     };
+  }
+}
+
+/**
+ * Records all existing registration IDs sharing each mobile device's `(token, kind, sandbox)` at target selection time,
+ * so receipt-time `pushApps` updates every matching account row without polluting rows re-registered mid-flight.
+ */
+export function attachTokenPeers(db: DirectoryDb, lists: PushRegistration[][]): void {
+  const mobile: Extract<PushRegistration, { kind: "fcm" | "apns" }>[] = [];
+  const tokenSet = new Set<string>();
+  for (const list of lists) {
+    for (const d of list) {
+      if (d.kind === "web") continue;
+      mobile.push(d);
+      tokenSet.add(d.token);
+    }
+  }
+  if (!tokenSet.size) return;
+  const byKey = new Map<string, PushAppTarget[]>();
+  const tokens = [...tokenSet];
+  for (let i = 0; i < tokens.length; i += 100) {
+    const batch = tokens.slice(i, i + 100);
+    const placeholders = batch.map(() => "?").join(", ");
+    for (const r of db.rows(
+      `SELECT id, kind, token, sandbox, app FROM push WHERE kind IN ('fcm', 'apns') AND token IN (${placeholders})`,
+      ...batch,
+    )) {
+      const kind = r.kind as "fcm" | "apns";
+      const key = kind === "apns" ? `apns ${r.sandbox === 1 ? 1 : 0} ${r.token as string}` : `fcm ${r.token as string}`;
+      let peers = byKey.get(key);
+      if (!peers) {
+        peers = [];
+        byKey.set(key, peers);
+      }
+      peers.push(typeof r.app === "string" ? { id: r.id as string, app: r.app } : { id: r.id as string });
+    }
+  }
+  for (const d of mobile) {
+    const key = d.kind === "apns" ? `apns ${d.sandbox ? 1 : 0} ${d.token}` : `fcm ${d.token}`;
+    const peers = byKey.get(key);
+    if (peers && peers.length > 1) d.sameToken = peers;
   }
 }
 

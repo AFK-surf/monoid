@@ -228,7 +228,7 @@ test("stationNotify returns 200 with sent count and deduplicated cleanup params 
   const goneDevice: PushRegistration = { id: "01ARZ3NDEKTSV4RRFFQ69G5FA2", lang: "en", shows: null, sub: "u_bob", sid: "s_2", kind: "apns", token: goneToken, sandbox: false };
 
   const dropPushCalls: PushDevice[][] = [];
-  const pushAppsCalls: { token: string; app: string }[][] = [];
+  const pushAppsCalls: { id?: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[][] = [];
   const dirStub = {
     pushTargets: async () => ({
       workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
@@ -239,7 +239,7 @@ test("stationNotify returns 200 with sent count and deduplicated cleanup params 
       dropPushCalls.push(devices);
       throw new Error("directory_drop_failed");
     },
-    pushApps: async (took: { token: string; app: string }[]) => {
+    pushApps: async (took: { id?: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[]) => {
       pushAppsCalls.push(took);
       throw new Error("directory_apps_failed");
     },
@@ -292,7 +292,7 @@ test("stationNotify returns 200 with sent count and deduplicated cleanup params 
   assert.equal(dropPushCalls[0]!.length, 1, "repeated gone responses for the same device must be deduplicated");
   assert.equal(dropPushCalls[0]![0]!.kind, "apns");
   assert.equal((dropPushCalls[0]![0]! as Extract<PushDevice, { kind: "apns" }>).token, goneToken);
-  assert.deepEqual(pushAppsCalls, [[{ token: okToken, app: "fail.still.iphone" }]]);
+  assert.deepEqual(pushAppsCalls, [[{ id: okDevice.id, token: okToken, app: "fail.still.iphone", kind: "apns", sandbox: false }]]);
 });
 
 test("stationNotify handles repeated gone responses for one device in a single batch and removes it cleanly", async (t) => {
