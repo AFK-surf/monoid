@@ -5582,3 +5582,22 @@ chmod +x "$2"
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the api job's sparse checkout holds every file the API's Worker is bundled of", () => {
+  const block = /sparse-checkout: &cloud-api-paths \|\n((?: {12}\S+\n)+)/.exec(pipeline)![1]!;
+  const held = block.trim().split(/\s+/);
+  const root = new URL("..", import.meta.url).pathname, seen = new Set<string>(), todo = ["cloud/src/index.ts"];
+  for (let file = todo.pop(); file; file = todo.pop()) {
+    if (seen.has(file)) continue;
+    seen.add(file);
+    // (a type's import is no file of the bundle)
+    if (/\.(ts|mjs|js)$/.test(file)) for (const [, from] of readFileSync(join(root, file), "utf8").matchAll(/^(?:import(?! type)|export(?! type)|\})[^"\n]*?(?:from )?"(\.[^"]+)"/gm)) {
+      const at = posix.join(dirname(file), from!);
+      todo.push([at, `${at}.ts`, `${at}/index.ts`].find((p) => existsSync(join(root, p)) && statSync(join(root, p)).isFile())!);
+    }
+  }
+  for (const file of ["web/public/privacy.html", "web/public/en/privacy.html", "shared/legal.ts", "pion/rules/js/rules.wasm"]) assert.ok(seen.has(file), `${file} is followed`);
+  // (a cone also holds the files of each directory above the ones it names)
+  const isHeld = (f: string) => held.some((d) => f.startsWith(d + "/") || d.startsWith(dirname(f) + "/"));
+  assert.deepEqual([...seen].filter((f) => !isHeld(f)), []);
+});

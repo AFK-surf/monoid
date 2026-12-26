@@ -462,7 +462,7 @@ plan_covers_ran=0
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
 # client/i18n/catalog/zh/core-views.json is loaded dynamically via cloud/test/admin-scale.test.ts -> test/admin-words.ts
 # -> web/src/admin/views/admin.ts & web/src/admin/pages.ts.
-cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json"
+cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json shared/legal.ts web/public/privacy.html web/public/en/privacy.html"
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
@@ -602,6 +602,13 @@ if part ts; then
   # (scripts/build-sw.mjs), never edited.
   if touches '^web/(src/(sw\.js|push-notice\.ts)$|vendor/|public/sw\.js$)|^scripts/build-sw\.mjs$|^shared/plain\.ts$|^client/i18n/brand\.ts$'; then
     step "the service worker as build-sw.mjs makes it" node scripts/build-sw.mjs --check
+  fi
+  # The privacy policy is every released version's, not the newest's alone: it goes out with the cloud.
+  if [ -n "${range:-}" ] && touches '^web/public/(en/)?privacy\.html$|^scripts/privacy-page\.ts$'; then
+    step --inline "the privacy policy holds for every released version" node scripts/privacy-page.ts "$range"
+  fi
+  if [ $tests_ran = 0 ] && touches '^web/public/(en/)?privacy\.html$|^(scripts|test)/privacy-page(\.test)?\.ts$'; then
+    step --inline "the privacy policy check's own test" node --test test/privacy-page.test.ts
   fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
   step --inline "AGENTS.md paths and sizes" index node scripts/agents-paths.ts
