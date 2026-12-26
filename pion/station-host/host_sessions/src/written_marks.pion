@@ -54,10 +54,18 @@ fn written_marks_ask(w : World, link : RunnerSocket, input : RunnerInput, stop :
   if !input.report(Request::WrittenMarks(input.key, input.turn, link.marks, noted)) { return Err("station stopped") }
   if link.marks == "" { return Ok(()) }
   let until = clock_monotonic_us() / 1000L + MARKS_NOTED_MS
-  while clock_monotonic_us() / 1000L < until && !host_runtime::cancelled(stop) && !host_runtime::cancelled(leave) {
-    if !(noted.recv_timeout(100L) is Ok(None)) { break }
-  }
+  written_marks_noted(fn() -> Result[Option[Bool], Unit] { noted.recv_timeout(100L) }, fn() -> Bool {
+    clock_monotonic_us() / 1000L >= until || host_runtime::cancelled(stop) || host_runtime::cancelled(leave)
+  })
   Ok(())
+}
+
+// Waits till the sessions actor noted them (or let go of the ask), or `over`. A look of `next` that ran out (Err) is no
+// answer: the actor of a station just begun takes far longer than one, and read on before it, the turn's end is missed.
+fn written_marks_noted(next : () -> Result[Option[Bool], Unit], over : () -> Bool) -> Unit {
+  while !over() {
+    if next() is Ok(_) { return }
+  }
 }
 
 // An empty line named so tells the runner's thread that what it waits on is no more than what the turn began with.

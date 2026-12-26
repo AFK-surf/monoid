@@ -74,6 +74,17 @@ test "written marks: written as the station went and not noted, a message is not
   }
 }
 
+test "written marks: the turn is read on only once the actor noted them, however many looks that takes" {
+  let look = fn(answer : Option[Bool], limit : Int) -> Int {
+    let mut looks = 0
+    written_marks_noted(fn() -> Result[Option[Bool], Unit] { looks += 1; if looks < 4 { Err(()) } else { Ok(answer) } }, fn() -> Bool { looks >= limit })
+    looks
+  }
+  debug_assert(look(Some(true), 100) == 4, "looks that ran out are no answer")
+  debug_assert(look(None, 100) == 4, "let go of by the actor: not waited on")
+  debug_assert(look(Some(true), 2) == 2, "no longer than it may take")
+}
+
 test "written marks: a message its process took and never read is given again, once" (w : World) {
   station_sys::set_world(w)
   for first in [false, true] {
