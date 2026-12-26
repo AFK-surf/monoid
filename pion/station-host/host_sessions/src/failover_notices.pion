@@ -450,7 +450,11 @@ fn after_session_configured_with(
   }
   if any_held {
     let home = failover_home_ws(w_opt, owner.data).unwrap_or("")
-    match host_upkeep::take_stopped_if_unneeded(owner.data, db, "", home, key) {
+    let here = match failover_disk_json(w_opt, owner.data + "/mesh/cloud.json") {
+      Ok(j) => field(j, "station")
+      Err(_) => ""
+    }
+    match host_upkeep::take_stopped_if_unneeded(owner.data, db, here, home, key) {
       Ok(released) => {
         for rk in released {
           let rel_keys = host_upkeep::handover_together(db, rk)

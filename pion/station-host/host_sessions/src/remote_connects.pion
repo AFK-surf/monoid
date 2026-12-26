@@ -847,6 +847,26 @@ fn reconcile_remote_connects_impl(
             }
           }
         }
+        // Drop a stale qualified alias (`<id>@<here>`) even when only the alias exists in `remote-connects.json`.
+        if !removed && holder == here && origin == here && is_active_local_connect_in_ws(data, local, ws, home_ws) {
+          let qual_alias = cid + "@" + here
+          let mut dropped_alias = false
+          let next_fs : Array[(String, base_codec::Json)] = []
+          for kv in fs {
+            let drop_alias = kv.0 == qual_alias && field(kv.1, "station") != station_mesh::HUB_PEER && (field(prop(kv.1, "described"), "workspace") == "" || ws == "" || field(prop(kv.1, "described"), "workspace") == ws)
+            if drop_alias {
+              deleted_keys.push(kv.0)
+              dropped_alias = true
+            } else {
+              next_fs.push(kv)
+            }
+          }
+          if dropped_alias {
+            fs.clear()
+            for kv in next_fs { fs.push(kv) }
+            phase1_changed = phase1_changed + 1
+          }
+        }
         // Collect stale double-`@` residue (`id@origin@peer...`); promote `local` in Phase 1 before
         // Phase 2 persists coexistence, Phase 3 repoints SQLite, and Phase 4 removes cleared ghosts.
         if local.contains("@") && (removed || holder != "") {
