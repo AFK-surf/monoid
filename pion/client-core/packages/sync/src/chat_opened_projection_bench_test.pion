@@ -61,7 +61,7 @@ test "chat_opened projection benchmark on SQLite" {
     let mut parent = opb_parent(items)
     let warm = core.chat_opened(CO_ST, parent, "zh")
     com_must(warm.length() == n, "fixture size")
-    if n > 0 { com_must(present::hw_arr(warm[0], "agents").length() > 0, "missing agents") }
+    if n > 0 { com_must(match warm.items[0].agents { Some(a) => a.length() > 0; None => false }, "missing agents") }
     core.flush_all_md_stores()
     let _ = core.db.flush_soon()
     for round in 0..<40 {
