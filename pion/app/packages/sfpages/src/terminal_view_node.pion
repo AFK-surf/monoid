@@ -808,6 +808,9 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     kept_size.v = Option::None
     (src.call)("terminal.take", settings::obj([("view", settings::str(sess.view))]), sfbase::answer_unread)
   }
+  // (接管 while somebody types there, else 控制: the button as wide whichever)
+  let take_label = fn() { sf::t(if typing() != "" { "android-misc.screen.takeOver" } else { "web-pages.screen.control" }) }
+  let take_says = fn() { [sf::t("web-pages.screen.control"), sf::t("android-misc.screen.takeOver")] }
   let raw_send = fn(said : String) {
     if sfbase::is_window_switching_away(v, station_ws) {
       return
@@ -1302,9 +1305,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
           |> ignore
         }, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
-        sf::button_node(st_bar, fn() {
-          if typing() != "" { sf::t("android-misc.screen.takeOver") } else { sf::t("web-pages.screen.control") }
-        }, take, tone=.Primary, loc="src/sfpages/terminal_view_node.pion@stillfail")
+        sf::button_node(st_bar, take_label, take, tone=.Primary, in_turn=take_says, loc="src/sfpages/terminal_view_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     } else {
@@ -1316,7 +1317,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         } else {
           sf::t("web-pages.screen.look")
         }
-      }, fn() { if typing() != "" { sf::t("android-misc.screen.takeOver") } else { sf::t("web-pages.screen.control") } }, take, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, back_to_main_label=fn() { if sfbase::remote_workspace_on_now() { sf::t("web-pages.remote.arc.toTab") } else { sf::t("web-pages.window.backToMain") } }, loc="src/sfpages/terminal_view_node.pion@stillfail")
+      }, take_label, take, act_in_turn=take_says, keys_shown=fn() { types() && !ended() }, keys_on=fn() { keys_open.get() }, keys=fn(_) { keys_open.set(!keys_open.untracked()) }, paste=paste_clipboard, back_to_main=back_to_main, back_to_main_label=fn() { if sfbase::remote_workspace_on_now() { sf::t("web-pages.remote.arc.toTab") } else { sf::t("web-pages.window.backToMain") } }, loc="src/sfpages/terminal_view_node.pion@stillfail")
     }
   }, loc="src/sfpages/terminal_view_node.pion@stillfail")
   let last_kb : signals::Ref[Double] = signals::ref_new(signals::untracked(fn() { v.keyboard_inset() }))

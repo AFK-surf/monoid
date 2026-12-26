@@ -1056,9 +1056,6 @@ fn sec_device_row_node(row : view::View, core : settings::Core, ws : () -> Strin
   })
   row.pick(fn() { menu && (renews() || removes()) }, fn(r, can) {
     sf::link_row_opens_node(r, name, fn(at) {
-      if signals::untracked(busy) {
-        return
-      }
       let (device, called, full, renew, remove) = signals::untracked(fn() { (id(), name(), settings::text(d(), "fullText"), renews(), removes()) })
       let w = signals::untracked(ws)
       let choices : Array[Option[sf::MenuItem]] = []
@@ -1084,7 +1081,7 @@ fn sec_device_row_node(row : view::View, core : settings::Core, ws : () -> Strin
       sf::menu(choices, from=.Node(at), title=called, along=.End)
     }, value=fn() { if soon() { settings::text(d(), "leftText") } else { "" } }, value_warn=soon, note=note, lead=.LeadIcon(kind), goes=can, chevron=can, title_after=fn(a) {
       ws_you_node(a, fn() { sf::t(if settings::flag(d(), "mine") { "web-pages.security.thisDevice" } else { "web-pages.security.recent" }) })
-    }, title_after_shown=fn() { settings::flag(d(), "mine") || settings::flag(d(), "recent") }, tail=fn(t) { sf::spinner_node(t, size=sec_spin, loc="src/sfpages/security.pion@stillfail") |> ignore }, tail_shown=busy, loc="src/sfpages/security.pion@stillfail")
+    }, title_after_shown=fn() { settings::flag(d(), "mine") || settings::flag(d(), "recent") }, busy=busy, loc="src/sfpages/security.pion@stillfail")
   }, loc="src/sfpages/security.pion@stillfail")
 }
 
@@ -1402,10 +1399,6 @@ pub fn turn_off_dialog(core : settings::Core, ws : String, name : String) -> Uni
     |> ignore
   })
 }
-
-///|
-/// A spinner in place of what a sentence does, and at a device's row's end while it is at work (@settings.spinner's 14).
-// moved to 00_init_order.pion: sec_spin
 
 ///|
 /// The lines apart where a row of buttons and words goes on under (sec_actions' gap, sec_open_foot's).

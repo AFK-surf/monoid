@@ -496,12 +496,13 @@ fn joined_foot_nodes(v : view::View, core : Core, here : Here, flow : Adding, cl
 fn join_existing_foot(v : view::View, core : Core, here : Here, manager : Bool, flow : Adding, now : AddingNow, close : () -> Unit) -> Unit {
   let has_primary = fn() { join_chosen(flow, core, here, (now.rows)()).0 is Some(_) }
   let dismiss_label = fn() { tr(if flow.took.length() > 0 { "common.done" } else { "common.cancel" }) }
+  let dismiss_says = fn() { [tr("common.cancel"), tr("common.done")] }
   sf::foot_place_node(v, has_primary, fn(p) {
-    sf::button_node(p, dismiss_label, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::button_node(p, dismiss_label, fn() { close() }, in_turn=dismiss_says, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, fn() { !has_primary() }, fn(p) {
-    sf::button_node(p, dismiss_label, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::button_node(p, dismiss_label, fn() { close() }, in_turn=dismiss_says, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, has_primary, fn(p) {

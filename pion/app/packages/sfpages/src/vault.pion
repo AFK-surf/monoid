@@ -637,12 +637,12 @@ fn vault_kept_node(b : view::View, core : settings::Core, here : () -> settings:
 
 ///|
 /// A row that does one thing (vault_do_row's, as a node) in `g`: its `title`, how it stands under it (`note`, in amber
-/// where it `lacks`), what it does in the link's ink at its end (`action`), turning while it is done (`busy`: not done
-/// again then); pressed anywhere, `press`.
+/// where it `lacks`), what it does in the link's ink at its end (`action`), a ring in its place while it is done
+/// (`busy`: not done again then); pressed anywhere, `press`.
 fn vault_do_row_node(g : view::View, title : () -> String, note : () -> String, action : () -> String, busy : () -> Bool, lacks? : Bool, press : () -> Unit) -> Unit {
   let lacks = match lacks { Some(v) => v, None => false }
 
-  sf::link_row_node(g, title, fn() { if !busy() { press() } }, note=note, lacks=lacks, value=action, value_lit=true, chevron=false, tail=fn(t) { t.show(busy, fn(s) { sf::spinner_node(s, size=doing_mark_inline, loc="src/sfpages/vault.pion@stillfail") |> ignore }, loc="src/sfpages/vault.pion@stillfail") }, loc="src/sfpages/vault.pion@stillfail")
+  sf::link_row_node(g, title, press, note=note, lacks=lacks, value=action, value_lit=true, chevron=false, busy=busy, loc="src/sfpages/vault.pion@stillfail")
 }
 
 ///|
@@ -667,9 +667,8 @@ fn vault_lasts_row_node(g : view::View, core : settings::Core, ws : () -> String
         }
       }, from=.Node(row))
     }
-  }, fn(s) {
+  }, busy=fn() { settings::is_doing(core, ["vault.setLasts"], on()) }, lost=failed_there(fn() { settings::failed_of(core, ["vault.setLasts"], on()) }), fn(s) {
     s.note(fn() { sf::t("web-pages.vault.lasts." + now()) })
-    s.tail(fn(t) { doing_mark_node(t, fn() { settings::is_doing(core, ["vault.setLasts"], on()) }, fn() { settings::failed_of(core, ["vault.setLasts"], on()) }) })
     s.chevron()
   }, loc="src/sfpages/vault.pion@stillfail")
 }
@@ -704,16 +703,14 @@ fn vault_delete_row_node(row : view::View, core : settings::Core, ws : () -> Str
       sf::t("web-pages.vault.deleteVault")
     }
   }, fn() {
-    if !settings::is_doing(core, ["vault.delete"], signals::untracked(on)) {
-      // (as the core says it now, how many items it keeps with it)
-      let w = signals::untracked(ws)
-      let id = settings::text(signals::untracked(rv), "id")
-      let whole = collections::arr_iter(settings::items((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(w))]; collections::ordered_map_from_array(pairs) })).untracked().value, "vaults")).find_first(fn(r) {
-        settings::text(Some(r), "id") == id
-      })
-      vault_delete_ask(core, w, whole)
-    }
-  }, danger=true, chevron=false, tail=fn(t) { doing_mark_node(t, fn() { settings::is_doing(core, ["vault.delete"], on()) }, fn() { settings::failed_of(core, ["vault.delete"], on()) }) }, loc="src/sfpages/vault.pion@stillfail")
+    // (as the core says it now, how many items it keeps with it)
+    let w = signals::untracked(ws)
+    let id = settings::text(signals::untracked(rv), "id")
+    let whole = collections::arr_iter(settings::items((core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(w))]; collections::ordered_map_from_array(pairs) })).untracked().value, "vaults")).find_first(fn(r) {
+      settings::text(Some(r), "id") == id
+    })
+    vault_delete_ask(core, w, whole)
+  }, danger=true, chevron=false, busy=fn() { settings::is_doing(core, ["vault.delete"], on()) }, lost=failed_there(fn() { settings::failed_of(core, ["vault.delete"], on()) }), loc="src/sfpages/vault.pion@stillfail")
 }
 
 ///|

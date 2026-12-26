@@ -325,7 +325,8 @@ test "trusted devices: when creating a rig, close the panel before opening Secur
 
 ///|
 /// 添加 station's panel over a core whose pairing is `pairing` and whose calls `answer` answers, what was called in `calls`.
-fn pair_panel(pairing : signals::Signal[codec::Json], calls : Array[(String, codec::Json)], answer : (String) -> Result[codec::Json, codec::Json]) -> (ui::Tester, Adding) {
+fn pair_panel(pairing : signals::Signal[codec::Json], calls : Array[(String, codec::Json)], answer : (String) -> Result[codec::Json, codec::Json], wide? : Bool) -> (ui::Tester, Adding) {
+  let wide = wide.unwrap_or(false)
   sf::presenters_reset()
   sf::set_words(pw_ask_words)
   let here = Here::{ workspace: "ws-a", name: "WS A", sub: "owner", email: "lin@example.com", person: "Lin", picture: "" }
@@ -342,8 +343,13 @@ fn pair_panel(pairing : signals::Signal[codec::Json], calls : Array[(String, cod
   } }
   let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
     add_station_body(root, core, here, true, flow, fn() { () })
-    root.box(fn(f) { pair_act_node(f, core, here, flow) }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail") |> ignore
-  }, w=390.0, h=844.0, platform=2, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    // (at the end of a line, as in its dialog's foot)
+    root.box(fn(f) {
+      f.row(.Is(true), loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail").lies_along(.Is(.End), loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail") |> ignore
+      pair_act_node(f, core, here, flow)
+    }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    |> ignore
+  }, w=if wide { 1280.0 } else { 390.0 }, h=844.0, platform=if wide { 0 } else { 2 }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
   t.run_for(ui::move_most_ms)
   (t, flow)
 }
@@ -397,6 +403,59 @@ test "a machine is called what this window has typed, whatever another window's 
   let yes = collections::arr_filter(calls, fn(c) { c.0 == "station.pairConfirm" })
   if yes.length() != 1 || text(Some(yes[0].1), "name") != "studio" { panic("the name this window shows") }
   if !flag(Some(yes[0].1), "tasks") { panic("what this window chose it for") }
+}
+
+///|
+test "a machine asking to be let in whose code is over as 确认添加 is pressed: the button that says 获取新的配对码 then as wide as it was, where it was on every frame" {
+  for wide in [false, true] {
+    let calls : Array[(String, codec::Json)] = []
+    let asking = obj([("stage", str("asking")), ("name", str("studio")), ("host", str("studio")), ("os", str("Ubuntu 24.04"))])
+    let pairing = signals::signal(asking)
+    let (t, _) = pair_panel(pairing, calls, fn(_) { Ok(obj([])) }, wide=wide)
+    // (the one under the panel, not in it: what its panel says over it is as tall as it says)
+    let last = fn(label : String) { collections::arr_fold(t.all(view::Role::Button, label=label), (0.0, 0.0, 0.0, 0.0), fn(r, b) { if b.rect.1 >= r.1 { b.rect } else { r } }) }
+    let (yes, again) = (tr("android-settings.station.pairConfirm"), tr("android-settings.station.pairAgain"))
+    let at = last(yes)
+    pairing.set(obj([("stage", str("over")), ("error", str(""))]))
+    for f in 0..<24 {
+      t.frame()
+      let now = last(again)
+      if (now.0, now.2, now.3) != (at.0, at.2, at.3) { panic("wide=\{wide}, frame \{f}: \{now.2} wide at \{now.0}, \{at.2} at \{at.0} as 确认添加") }
+    }
+  }
+}
+
+///|
+test "a station of another workspace taken in: the way out that says 取消, then 完成, as wide, where it was on every frame, with another still to take in beside it or none" {
+  sf::presenters_reset()
+  sf::set_words(pw_ask_words)
+  let here = Here::{ workspace: "ws-a", name: "WS A", sub: "owner", email: "lin@example.com", person: "Lin", picture: "" }
+  for more in [false, true] {
+    let flow = adding_new([], workspace=here.workspace)
+    let open_ = obj([("station", str("ws4/st7")), ("id", str("st7")), ("name", str("Maple")), ("online", codec::Json::True), ("canFull", codec::Json::True), ("line", str("online"))])
+    let core = join_ux_core(obj([("role", str("owner"))]), if more { [open_] } else { [] }, [])
+    let now = adding_now(flow, core, here)
+    let t = ui::Tester::new(fn(_) { () }, tree=fn(root) {
+      root.box(fn(f) {
+        f.row(.Is(true), loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail").lies_along(.Is(.End), loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail").gap(.Is(8.0), loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail") |> ignore
+        join_existing_foot(f, core, here, true, flow, now, fn() { })
+      }, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+      |> ignore
+    }, w=1280.0, h=844.0, platform=0, loc="src/sfapp/settings/station_add_wbtest_test.pion@stillfail")
+    // (said after the Tester, which says none of its own; in Chinese the two are as wide)
+    sf::set_language(Some("en"))
+    t.run_for(ui::move_most_ms)
+    if tr("common.cancel") != "Cancel" { panic("in another language: " + tr("common.cancel")) }
+    if (t.query(.Button, label=tr("web-pages.settings.stations.joinAction")) is Some(_)) != more { panic("more=\{more}: \{t.semantics_dump()}") }
+    let at = t.get(.Button, label=tr("common.cancel")).rect
+    flow.took.push(obj([("station", str("ws4/st8")), ("name", str("BBox"))]))
+    for f in 0..<24 {
+      t.frame()
+      let r = t.get(.Button, label=tr("common.done")).rect
+      if r != at { panic("more=\{more}, frame \{f}: \{r.2} wide at \{r.0}, \{at.2} at \{at.0} as 取消") }
+    }
+  }
+  sf::set_language(Option::None)
 }
 
 ///|

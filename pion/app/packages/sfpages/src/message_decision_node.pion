@@ -612,7 +612,7 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
             } else {
               sf::t("web-main.decisions.replyCount", args=[("n", n.to_string())])
             }
-          }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || settled() || picked_indices().length() == 0 }, card_words=!comma, pad_x?=if comma { Some(16.0) } else { Option::None }, min_width?=if comma { Some(72.0) } else { Option::None }, loc="src/sfpages/message_decision_node.pion@stillfail")
+          }, send, tone=.Primary, busy=busy, disabled=fn() { busy() || shut() || settled() || picked_indices().length() == 0 }, card_words=!comma, pad_x?=if comma { Some(16.0) } else { Option::None }, min_width?=if comma { Some(72.0) } else { Option::None }, in_turn=fn() { [sf::t("web-main.decisions.reply"), sf::t("web-main.decisions.replyCount", args=[("n", tuples().length().to_string())])] }, loc="src/sfpages/message_decision_node.pion@stillfail")
           |> ignore
         }, loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
@@ -1081,7 +1081,7 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: here.station, session: here.session, title: "", station_name: "" }
   let busy = fn() { composing.restoring.get(key).unwrap_or(false) }
   // The core can undo an archive that is still queued, as it does from the archive list.
-  let off = fn() { busy() || (row.moving)() || src.read_only }
+  let off = fn() { (row.moving)() || src.read_only }
   let failed = fn() { composing.restore_errors.get(key).unwrap_or("") }
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let line_h = fn(b : view::View) { sf::dmax(meta_line(b), sf::theme().items.mark) }
@@ -1133,7 +1133,7 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
         |> ignore
       }, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
-      sf::ask_line_button_node(line, fn() { sf::t(if busy() { "web-main.archived.restoring" } else { "web-main.archived.restore" }) }, 16.0, off, fn() { notice_restore(src, r, key) }, loc="src/sfpages/message_decision_node.pion@stillfail")
+      sf::ask_line_button_node(line, fn() { sf::t("web-main.archived.restore") }, 16.0, off, fn() { notice_restore(src, r, key) }, busy=busy, loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/message_decision_node.pion@stillfail")
     |> ignore

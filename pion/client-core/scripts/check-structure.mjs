@@ -146,8 +146,9 @@
 //    (`sf::menu_item_of`) shuts the menu as it is pressed, so one whose call (or a `let … = fn` of its file it hands
 //    on, a `confirm` in it too) names a `server` write shows that write where it acts instead: a page or row of the
 //    app's shipped sources shows that write on its way (its name, or a `let` naming it, in a doing mark, ring or bar,
-//    a `busy=`, or words under `if`), else it opens what acts (`further=`) or says at once (`toast_later(`). None shows
-//    it nowhere (`R18_MENU_OWED` is empty and `R18_MENU_OWED_MOST` 0, which only fall).
+//    a `busy=`, the `going=` of a row leading to it, or words under `if`), else it opens what acts (`further=`) or says
+//    at once (`toast_later(`). None shows it nowhere (`R18_MENU_OWED` is empty and `R18_MENU_OWED_MOST` 0, which only
+//    fall).
 //
 // 19. Every event `ClientCore::station_memory_told` (`packages/sync/src/cc_station_reads.pion`) takes by its name
 //    (`name == "…"`) is one `is_memory_event` (`packages/sync/src/station_events.pion`) hands it, but those the stream
@@ -540,14 +541,13 @@ const R18_OPENS = /\b(?:sf::panel_nodes|open_dialog_nodes|sf::dialog_nodes|sf::s
 const R18_INFLIGHT = /(?<![A-Za-z0-9_])(?:[a-z0-9]+_)*(?:busy|doing|saving|checking|testing|stopping|updating|sending|submitting|removing|deleting|installing|switching|working|retiring|restoring|joining|signing|verifying|connecting|uploading|approving|pending)(?:_[a-z0-9]+)*(?![A-Za-z0-9_])|\bis_doing\s*\(/g;
 const R18_COMPANION = /"[a-zA-Z0-9-]+(?:\.[A-Za-z0-9]+)*\.(?:cancel|close|clear|back|notNow|later|skip|dismiss)"/;
 const R18_ELSEWHERE = {
-  "sfpages/src/profiles_batch.pion#web-pages.profiles.manage.more": "opens the batch's menu; the share or delete it asked turns on its own button",
   "sfpages/src/publish.pion#web-pages.chat.publish.deselectAll": "chooses here alone; publishing turns on its own button",
   "sfpages/src/station_copies_node.pion#web-pages.stations.copies.s3Edit": "opens the target's form; its delete beside it and the form's save turn",
   "sfpages/src/news_node.pion#web-main.restartInterrupted.resumeAll": "shown at once: the card leaves as pressed (restart_interrupted_gone), back with why where refused",
   "sfpages/src/news_node.pion#web-main.restartInterrupted.dismissAll": "shown at once: the card leaves as pressed (restart_interrupted_gone), back with why where refused",
   "sfpages/src/connect.pion#web-pages.connect.moveDo": "goes back to the connects at once, where the connect is the other station's",
 };
-const R18_ELSEWHERE_MOST = 6;
+const R18_ELSEWHERE_MOST = 5;
 // Rule 18: the menus' items naming a `server` write the app shows nowhere on its way (`<package>/src/<file>#<write>`:
 // what it owes), which only fall.
 const R18_MENU_OWED = {};
@@ -2495,7 +2495,7 @@ function r18MenuShownOf(env, server) {
         }
       }
     }
-    for (const m of code.matchAll(/\bbusy\s*=(?!=)/g)) {
+    for (const m of code.matchAll(/\b(?:busy|going)\s*=(?!=)/g)) {
       if (/\blet(?:\s+mut)?\s+$/.test(code.slice(Math.max(0, m.index - 16), m.index))) continue;
       let at = m.index + m[0].length;
       while (at < code.length && (code[at] === " " || code[at] === "\t")) at++;
@@ -3774,6 +3774,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(menu(item).length === 1, "rule 18: a menu's item asking a server write shown nowhere fails");
     assert(menu(item, 'doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 0, "rule 18: a doing mark of its write in another file passes");
     assert(menu(item, 'sf::button_node(v, label, go, busy=fn() { is_doing(core, ["x.remove"], on()) })').length === 0, "rule 18: a busy= of its write passes");
+    assert(menu(item, 'sf::link_row_node(v, label, go, going=fn() { is_doing(core, ["x.remove"], on()) })').length === 0, "rule 18: the going= of a row leading to its write passes");
+    assert(menu(item, 'sf::link_row_node(v, label, go, going=fn() { is_doing(core, ["x.other"], on()) })').length === 1, "rule 18: the going= of a row leading to another write fails");
     assert(menu(item, 'let calls : Array[String] = ["x.remove"]\nlet busy = fn() { core_doing(src, calls, on) }\nsf::spinner_node(a) |> ignore\nk.show(busy, fn(s) { sf::spinner_node(s) })').length === 0, "rule 18: its write shown through lets naming it passes");
     assert(menu(item, 'doing_mark_node(row, fn() { is_doing(core, ["x.other"], on()) }, failed)').length === 1, "rule 18: a doing mark of another write fails");
     assert(menu(item, '// doing_mark_node(row, fn() { is_doing(core, ["x.remove"], on()) }, failed)').length === 1, "rule 18: a doing mark in a comment alone fails");
