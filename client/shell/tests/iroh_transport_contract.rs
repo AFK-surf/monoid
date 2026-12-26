@@ -1012,7 +1012,7 @@ fn said_scopes(lines: &mut std::io::BufReader<std::net::TcpStream>) -> Value {
 }
 
 /// A station's front keeps its endpoint while one station process hands over to the next: the next subscribes to the
-/// scopes and configures them again, the first unsubscribes and closes its connections. One stream between two devices
+/// scopes and configures them again, then the first unsubscribes and closes its connections. One stream between two devices
 /// that only the front can reach both of goes on through all of it, in both directions, and by no other way.
 #[test]
 fn iroh_mesh_scope_carries_one_stream_across_an_owner_handover() {
@@ -1097,15 +1097,24 @@ fn iroh_mesh_scope_carries_one_stream_across_an_owner_handover() {
     assert_eq!(kept[0]["descriptor"]["binding"], descriptors[1]["binding"], "the scope keeps its identity");
     exchange(&mut native, 1);
 
-    native.call("iroh.meshUnsubscribe", json!({ "id": front, "socket": first })).unwrap();
-    exchange(&mut native, 2);
-
     let again = native.call("iroh.meshConfigure", front_config).unwrap().0;
     assert_eq!(again["binding"], descriptors[1]["binding"], "configured again, it is the same scope");
-    exchange(&mut native, 3);
+    exchange(&mut native, 2);
 
-    // The first owner's connection closes with it, and its control socket. The next one's opens on the same endpoint.
+    // The next owner's connection opens on the same endpoint, and the first's still carries both ways beside it.
     let (second_conn, second_peer) = native.connect(front, client, &front_addr, alpn);
+    let (taken, asked) = native.open_bi(first_conn, first_peer, b"still here");
+    assert_eq!(native.read_exact(taken, 10), b"still here");
+    native.call_bytes("istream.write", json!({ "id": taken }), b"and here").unwrap();
+    assert_eq!(native.read_exact(asked, 8), b"and here");
+    for (from, to) in [(asked, taken), (taken, asked)] {
+        native.finish(from);
+        native.expect_end(to);
+    }
+
+    // The first owner leaves: told of no scope any more, its connection and its control socket closed, and no other.
+    native.call("iroh.meshUnsubscribe", json!({ "id": front, "socket": first })).unwrap();
+    exchange(&mut native, 3);
     native.call("conn.close", json!({ "id": first_conn, "reason": "handed over" })).unwrap();
     assert_eq!(native.call("conn.closed", json!({ "id": first_peer })).unwrap().0["kind"], "application");
     native.call("tcp.close", json!({ "id": first })).unwrap();

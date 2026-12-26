@@ -3334,15 +3334,16 @@ fn tcp_pipe_keeps_many_connections_apart() {
                 got
             })
         }).collect();
-        begun.wait().await;
-        let mut piping = Vec::new();
-        for _ in 0..MANY {
-            let accepted = inner.run("tcp.accept", json!({ "id": front["id"] }), None).await.unwrap().json["id"].clone();
-            let opened = inner.run("tcp.open", json!({ "port": target_port }), None).await.unwrap().json["id"].clone();
-            let inner = inner.clone();
-            piping.push(tokio::spawn(async move { inner.run("tcp.pipe", json!({ "ids": [accepted, opened] }), None).await.unwrap().json }));
-        }
+        // (a client that fails before it has begun leaves the others waiting for it: the bound is on all of it)
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            begun.wait().await;
+            let mut piping = Vec::new();
+            for _ in 0..MANY {
+                let accepted = inner.run("tcp.accept", json!({ "id": front["id"] }), None).await.unwrap().json["id"].clone();
+                let opened = inner.run("tcp.open", json!({ "port": target_port }), None).await.unwrap().json["id"].clone();
+                let inner = inner.clone();
+                piping.push(tokio::spawn(async move { inner.run("tcp.pipe", json!({ "ids": [accepted, opened] }), None).await.unwrap().json }));
+            }
             for (i, client) in clients.into_iter().enumerate() {
                 let mut want = sent(i);
                 want.reverse();
@@ -3364,7 +3365,7 @@ fn tcp_pipe_keeps_many_connections_apart() {
             assert_eq!(carried, lengths);
         })
         .await
-        .expect("every pipe ends");
+        .expect("every client begins, and every pipe ends");
     });
 }
 

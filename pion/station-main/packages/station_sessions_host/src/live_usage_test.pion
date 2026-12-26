@@ -1,0 +1,122 @@
+// The usage a follower is told with a session's timeline (station/test/hub-parts.test.ts, "a watched session's usage is
+// what the counter recorded"): the sessions program itself behind `LiveHost`, which puts what `usage_of` says at the
+// time on every timeline message it hands a follower.
+
+import "base_codec"
+
+fn lu_usage(calls : Int, input : Int, cost : Double) -> base_codec::Json {
+  base_codec::json_obj([
+    ("modelCalls", base_codec::json_int(calls)), ("inputTokens", base_codec::json_int(input)), ("cost", base_codec::json_num(cost)),
+  ])
+}
+
+fn lu_state(offset : Int, count : Int) -> base_codec::Json {
+  base_codec::json_obj([
+    ("path", base_codec::json_str("/t/a.jsonl")), ("runtime", base_codec::json_str("claude")),
+    ("offset", base_codec::json_int(offset)), ("partial", base_codec::json_str("")), ("count", base_codec::json_int(count)),
+  ])
+}
+
+fn lu_entries(texts : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for text in texts {
+    out.push(base_codec::json_obj([("kind", base_codec::json_str("assistant")), ("text", base_codec::json_str(text))]))
+  }
+  base_codec::json_arr(out)
+}
+
+/// A timeline message as a follower reads it: where it starts, its entries' texts and the usage on it.
+fn lu_said(message : base_codec::Json) -> String {
+  let texts : Array[String] = []
+  match base_codec::json_get(message, "entries") {
+    Some(base_codec::Json::Arr(entries)) => {
+      for entry in entries {
+        texts.push(match base_codec::json_get(entry, "text") { Some(base_codec::Json::Str(text)) => text; _ => "?" })
+      }
+    }
+    _ => texts.push("no entries")
+  }
+  let part = fn(key : String) -> String {
+    match base_codec::json_get(message, key) { Some(v) => base_codec::json_stringify(v); None => "none" }
+  }
+  "from " + part("start") + " [" + texts.join(",") + "] " + part("usage")
+}
+
+test "live usage: a follower is told what the counter recorded, with no entry as it records more and with each entry after" {
+  let mem_tr = InProcessMemTransport::new()
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { mem_tr.now_ms() })
+  actors.attach_transport()
+  let none = lu_usage(0, 0, 0.0)
+  let counted = lu_usage(4, 900, 1.5)
+  let mut recorded = none
+  // The transcript: how far it is written, and what of it is new to a reader at `count` entries.
+  let mut offset = 10
+  let texts : Array[String] = ["one"]
+  let asked : Array[String] = []
+  let failed : Array[String] = []
+  let host = LiveHost::new(actors, LiveHostPorts::{
+    ..LiveHostPorts::noop(),
+    locate: fn(_k, _f, reply) -> Unit {
+      reply(Ok(base_codec::json_obj([
+        ("runtime", base_codec::json_str("claude")), ("paths", base_codec::json_arr([base_codec::json_str("/t/a.jsonl")])),
+        ("current", base_codec::json_bool(true)),
+      ])))
+    },
+    state: fn(_k, reply) -> Unit { reply(Ok(base_codec::json_arr([lu_state(offset, texts.length())]))) },
+    page: fn(_k, _b, _l, _brief, reply) -> Unit {
+      reply(Ok(base_codec::json_obj([("start", base_codec::json_int(0)), ("entries", lu_entries(texts))])))
+    },
+    tail_read: fn(_r, state, reply) -> Unit {
+      let from = match base_codec::json_get(state, "count") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
+      let fresh : Array[String] = []
+      for i in from..<texts.length() { fresh.push(texts[i]) }
+      reply(Ok(base_codec::json_obj([
+        ("state", lu_state(offset, texts.length())), ("start", base_codec::json_int(from)), ("entries", lu_entries(fresh)),
+      ])))
+    },
+    on_count: fn(key) -> Unit { asked.push(key) },
+    on_log: fn(level, words, _f) -> Unit { failed.push(level + ": " + words) },
+    usage_of: fn(key) -> Option[base_codec::Json] { if key == "s" { Some(recorded) } else { None } },
+  }, FsWatchPort::noop())
+  host.register()
+  // What is due by then is done: a reading the program put off a moment is made.
+  let pass = fn(ms : Int64) -> Unit {
+    mem_tr.advance_now(ms)
+    let _ = actors.fire_due_timers(mem_tr.now_ms())
+  }
+  let got : Array[String] = []
+  let told = fn(what : String, want : Array[String]) -> Unit {
+    debug_assert(got.join("\n") == want.join("\n"), what + "\n got: " + got.join("\n      ") + "\nwant: " + want.join("\n      ") + "\nlog: " + failed.join("; "))
+  }
+  let zero = base_codec::json_stringify(none)
+  let more = base_codec::json_stringify(counted)
+
+  let sub = host.subscribe("s", 0, None, false, fn(message) -> Unit {
+    // (its steps, its work and its rate are told too, on messages of their own)
+    if base_codec::json_get(message, "type") is Some(base_codec::Json::Str("timeline")) { got.push(lu_said(message)) }
+  })
+  pass(1000L)
+  told("none recorded yet: none, though its transcript has a call", ["from 0 [one] " + zero])
+
+  // Told again each time the counter says it recorded, the same usage too: Node kept the last to compare.
+  got.clear()
+  asked.clear()
+  recorded = counted
+  host.notify_usage("s")
+  told("the usage recorded, and no entry", ["from 1 [] " + more])
+  host.notify_usage("s")
+  told("each word of the counter's is told", ["from 1 [] " + more, "from 1 [] " + more])
+  debug_assert(asked.length() == 0, "nothing new to count: " + asked.join(","))
+
+  got.clear()
+  offset = 20
+  texts.push("two")
+  let _ = host.soon("s", fn(_r) -> Unit { () })
+  pass(1000L)
+  told("what it gained, with what was recorded so far", ["from 1 [two] " + more])
+  debug_assert(asked.join(",") == "s", "the counter is asked to count it: " + asked.join(","))
+
+  host.unsubscribe("s", sub)
+  host.close()
+  actors.close()
+}

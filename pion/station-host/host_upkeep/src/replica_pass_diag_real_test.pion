@@ -122,7 +122,7 @@ test "pass diag: a sweep cut short by its budget says so, and the pass going on 
   debug_assert(first.tr_bytes_read + second.tr_bytes_read == 3360L + 2521L, "each file read once")
   rpd_eq("failed as it was cut short", first.tr_pack_failed, 0)
   rpd_eq("failed as it went on", second.tr_pack_failed, 0)
-  debug_assert(!rw3_jbool(rest, "more"), "both files done, nothing more to do: " + js_json::stringify(rest))
+  debug_assert(rw3_jget(rest, "more") is Some(js_json::JValue::Bool(false)), "both files done, nothing more to do: " + js_json::stringify(rest))
   exp.close()
   s.close()
 }
