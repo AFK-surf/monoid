@@ -401,7 +401,7 @@ const WRAPPER_KEYS = ["cloud.notice.block", "cloud.notice.failed", "cloud.notice
 function pushWordsComplete(words         )                     {
   if (words === null || typeof words !== "object" || Array.isArray(words)) return false;
   const found = words                           ;
-  return WRAPPER_KEYS.every((key) => typeof found[key] === "string" && found[key].trim() !== "");
+  return WRAPPER_KEYS.every((key) => Object.hasOwn(found, key) && typeof found[key] === "string" && found[key].trim() !== "");
 }
 
 const KEY = /^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
@@ -411,21 +411,33 @@ const MAX_TEXT = 140;
 
 
 
+
+function ownWord(words           , key        )                        {
+  if (!Object.hasOwn(words, key)) return undefined;
+  const found          = words[key];
+  if (typeof found === "string") return found;
+  if (found === null || typeof found !== "object" || Array.isArray(found)) return undefined;
+  const plural = found                           ;
+  if (!Object.hasOwn(plural, "other") || typeof plural.other !== "string") return undefined;
+  if (Object.hasOwn(plural, "one") && plural.one !== undefined && typeof plural.one !== "string") return undefined;
+  return plural                                               ;
+}
+
 /** The words for `key`, `{names}` filled once; its `{one}` form where `n` is 1. Unbranded unless `origin` is named. */
 function tr(words           , key        , args                         , origin         )         {
-  const found = words[key];
+  const found = ownWord(words, key);
   let text = key;
   if (typeof found === "string") text = found;
-  else if (found) text = (args && String(args.n).trim() === "1" ? found.one : undefined) ?? found.other;
+  else if (found) text = (args && Object.hasOwn(args, "n") && String(args.n).trim() === "1" ? found.one : undefined) ?? found.other;
   if (origin !== undefined) text = branded(text, productOf(origin));
   return args ? text.replace(/\{(\w+)\}/g, (all, name        ) => (Object.hasOwn(args, name) ? args[name]  : all)) : text;
 }
 
 /** The `{names}` the words of `key` take, each once, sorted: none where the catalog lacks it. */
 function names(words           , key        )                       {
-  const found = words[key];
+  const found = ownWord(words, key);
   if (found === undefined) return undefined;
-  const texts = typeof found === "string" ? [found] : Object.values(found);
+  const texts = typeof found === "string" ? [found] : typeof found.one === "string" ? [found.one, found.other] : [found.other];
   return [...new Set(texts.flatMap((s) => [...s.matchAll(/\{([A-Za-z0-9_]+)\}/g)].map((m) => m[1] )))].sort();
 }
 
@@ -449,22 +461,23 @@ function argValid(words           , v         , depth        )          {
   if (typeof v === "string") return true;
   if (typeof v === "number") return Number.isFinite(v);
   if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
-  if (Object.prototype.hasOwnProperty.call(v, "list")) {
+  if (Object.hasOwn(v, "list")) {
     const list = (v                     ).list;
-    return Object.keys(v).length === 1 && Array.isArray(list) && list.every((s) => typeof s === "string");
+    if (Object.keys(v).length !== 1 || !Array.isArray(list) || !list.every((s) => typeof s === "string")) return false;
+    return list.length <= 1 || typeof ownWord(words, "station.list.separator") === "string";
   }
   return valid(words, v, depth);
 }
 
 /** What the code says: its values first (a nested code said, a list joined, a number as text), then its words. */
 function said(words           , c      , origin        )         {
-  const args                         = {};
+  const args = Object.create(null)                          ;
   for (const [name, v] of Object.entries(c.args ?? {})) {
     args[name] =
       typeof v === "string" ? v
       : typeof v === "number" ? String(v)
-      : "list" in v ? v.list.join(tr(words, "station.list.separator", undefined, origin))
-      : said(words, v, origin);
+      : Object.hasOwn(v, "list") ? (v                      ).list.join(tr(words, "station.list.separator", undefined, origin))
+      : said(words, v        , origin);
   }
   return tr(words, c.key, Object.keys(args).length > 0 ? args : undefined, origin);
 }
@@ -506,9 +519,13 @@ function pushBody(kind        , codeText        , words           , lang        
 function langOf(locale                           )                                      {
   const l = (locale ?? "").trim().toLowerCase().replaceAll("_", "-");
   if (!l) return "zh";
-  if (l.startsWith("zh-hans")) return "zh";
-  if (l.startsWith("zh-hant") || l === "zh-tw" || l === "zh-hk" || l === "zh-mo" || l.startsWith("zh-tw-") || l.startsWith("zh-hk-") || l.startsWith("zh-mo-")) return "zh-TW";
-  if (l.startsWith("zh")) return "zh";
+  if (l === "zh-hans" || l.startsWith("zh-hans-")) return "zh";
+  if (
+    l === "zh-hant" || l.startsWith("zh-hant-") ||
+    l === "zh-tw" || l === "zh-hk" || l === "zh-mo" ||
+    l.startsWith("zh-tw-") || l.startsWith("zh-hk-") || l.startsWith("zh-mo-")
+  ) return "zh-TW";
+  if (l === "zh" || l.startsWith("zh-")) return "zh";
   if (l === "ja" || l.startsWith("ja-")) return "ja";
   if (l === "ko" || l.startsWith("ko-")) return "ko";
   return "en";
