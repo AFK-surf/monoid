@@ -286,7 +286,7 @@ fn info_agents_node(a : view::View, agents : () -> Array[core_bus::TypedChatAgen
 /// (the user, 2026-10-29: most chats have one or two, seen at a look), each a row by its link, 全部 N 个 to the rest
 /// beside the chat, pressed, one opens in the browser; what else was said in it besides words, the stations' files
 /// beside it, what its agents and other chats' wrote each other: each row there while it has something to say.
-fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, holds : () -> (sfpages::ChatHolds, Bool), bg_count : () -> Int, gpus_val : () -> sfbase::ChatGpus, done : () -> Unit) -> Unit {
+fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, holds : () -> (sfpages::ChatHolds, Bool), bg_count : () -> Int, gpus_val : () -> core_bus::TypedChatGpusView, done : () -> Unit) -> Unit {
   let said = fn() { holds().0 }
   g.box(fn(t) {
     sf::style_node(t, fn() { info_tools(true) }, loc="src/sfdesk/chat_info_node.pion@stillfail")
@@ -345,7 +345,7 @@ fn info_things_node(g : view::View, src : sfbase::Source, r : sfbase::ChatRef, h
         let t = gpus_val().info_title
         if t != "" { t } else { sf::t("web-pages.chat.colabGpu") }
       }, fn() { gpus_val().info_end }, fn() {
-        let items = signals::untracked(fn() { gpus_val().items })
+        let items = signals::untracked(fn() { gpus_val().items.items })
         done()
         if items.length() == 1 {
           sfbase::open_page(.Setting(settings::Route::Profile(items[0].station, items[0].profile)))

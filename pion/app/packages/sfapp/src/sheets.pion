@@ -458,7 +458,7 @@ fn chat_info_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, clo
             let t = gpus_val.get().info_title
             if t != "" { t } else { sfbase::tr("web-pages.chat.colabGpu") }
           }, fn() { gpus_val.get().info_end }, fn() {
-            let items = signals::untracked(fn() { gpus_val.get().items })
+            let items = signals::untracked(fn() { gpus_val.get().items.items })
             close()
             if items.length() == 1 {
               sfbase::open_page(.Setting(settings::Route::Profile(items[0].station, items[0].profile)))
@@ -2084,7 +2084,7 @@ fn open_side_sheet(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> U
 /// The chat's led sub-chats bottom sheet on Small screens (`open_subchats`): grouped cards in a virtualized
 /// `panel_list_node` with live running/waiting counts in `head_end`, pull-down search bar, and collapsible done and
 /// archived groups.
-fn colab_gpu_key(g : sfbase::ChatGpu) -> String {
+fn colab_gpu_key(g : core_bus::TypedChatGpu) -> String {
   g.station + "\u{1}" + g.profile + "\u{1}" + g.id
 }
 
@@ -2102,7 +2102,7 @@ fn open_colab_gpus(src : sfbase::Source, r : sfbase::ChatRef) -> Unit {
 ///|
 fn colab_gpus_sheet_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, close : () -> Unit) -> Unit {
   let gpus = signals::computed(fn(_) { sfbase::chat_gpus_now(src, r) }, loc="src/sfapp/sheets.pion@stillfail")
-  let keys = signals::computed(fn(_) { collections::arr_map(gpus.get().items, colab_gpu_key) }, loc="src/sfapp/sheets.pion@stillfail")
+  let keys = signals::computed(fn(_) { collections::arr_map(gpus.get().items.to_array(), colab_gpu_key) }, loc="src/sfapp/sheets.pion@stillfail")
   v.reacts(at_start=true, fn() { keys.get().length() == 0 }, fn(empty) {
     if empty {
       close()
@@ -2117,7 +2117,7 @@ fn colab_gpus_sheet_node(v : view::View, src : sfbase::Source, r : sfbase::ChatR
   |> ignore
   sf::panel_list_node(v, fn() { keys.get() }, fn(b, key) {
     let item_now = signals::computed(fn(_) {
-      let items = gpus.get().items
+      let items = gpus.get().items.items
       for i in 0..<items.length() {
         if colab_gpu_key(items[i]) == key {
           return Some(items[i])
@@ -2126,7 +2126,7 @@ fn colab_gpus_sheet_node(v : view::View, src : sfbase::Source, r : sfbase::ChatR
       None
     }, loc="src/sfapp/sheets.pion@stillfail")
     let piece_now = signals::computed(fn(_) {
-      let items = gpus.get().items
+      let items = gpus.get().items.items
       for i in 0..<items.length() {
         if colab_gpu_key(items[i]) == key {
           return sf::card_piece_of(i, items.length())
@@ -2145,7 +2145,7 @@ fn colab_gpus_sheet_node(v : view::View, src : sfbase::Source, r : sfbase::ChatR
 }
 
 ///|
-fn colab_gpu_row_node(k : view::View, item : () -> Option[sfbase::ChatGpu], close : () -> Unit) -> Unit {
+fn colab_gpu_row_node(k : view::View, item : () -> Option[core_bus::TypedChatGpu], close : () -> Unit) -> Unit {
   let title = fn() {
     match item() {
       Some(g) => g.title
