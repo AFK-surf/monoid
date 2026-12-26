@@ -695,12 +695,22 @@ fn live_reopen_contended(
   plan : LivePlan,
   prewrite : Option[LivePrewrite],
   commit_stats : Option[LiveCommitStats],
+  allow_contended_retry : Bool = false,
 ) -> Result[Option[(Catalog, LiveView, Map[String, LiveHead], Bool, Option[LiveHead])], String] {
   let gen = head.gen
   let ws = head.workspace
   let cat = s3_step("catalog", open_catalog)?
   cat.loaded_limit = LIVE_LOADED_LIMIT
   cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+  if let Some(cs) = commit_stats { cs.cat = Some(cat) }
+  if allow_contended_retry {
+    if let Some(pw) = prewrite {
+      if catalog_stale_prewritten_count(cat, pw.leaves) >= CATALOG_STALE_PREWRITE_RETRY_MIN {
+        cat.release_caches()
+        return Ok(None)
+      }
+    }
+  }
   cat.seed_unchanged_leaves(plan.cat)
   cat.seed_packs(plan.cat)
   match prewrite {
@@ -710,7 +720,6 @@ fn live_reopen_contended(
     }
     None => ()
   }
-  if let Some(cs) = commit_stats { cs.cat = Some(cat) }
   let view = LiveView::new(level.client, ws, head.origin, cat)?
   // Reuse immutable native `LiveHead` objects from Phase 1B (never legacy v1 heads).
   let cached_heads : Map[String, LiveHead] = Map::new()

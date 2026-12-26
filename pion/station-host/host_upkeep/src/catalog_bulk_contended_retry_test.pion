@@ -1,0 +1,722 @@
+// Wave 8D tests: eliminate cold lock fallthrough on busy compact/delete_batch and
+// unlock bulk-stale (>= 3 mutated leaves) contended retries across live_publish,
+// seal_batch_taking, compact, and delete_batch with anti-starvation caps.
+import "crypto"
+import "sql_db"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn w8d_mutate_buckets(
+  cat : Catalog,
+  buckets : Array[String],
+  tag : String,
+  now_ms : Int64,
+) -> Array[(String, String)] {
+  let pairs : Array[(String, String)] = []
+  let marker_val = crypto::sha256_hex((tag + "-val").to_bytes())
+  for bp in buckets {
+    let k = "x:" + w7a_marker_in_bucket(bp, tag + "-" + bp)
+    live_ok(cat.set(k, Some(marker_val)))
+    pairs.push((k, marker_val))
+  }
+  live_ok(cat.commit([], now_ms))
+  pairs
+}
+
+fn w8d_assert_no_orphan_idx(
+  cat : Catalog,
+  objs : Map[String, Bytes],
+  pw_puts : Array[String],
+  label : String,
+) -> Unit {
+  let live_idx : Map[String, Bool] = Map::new()
+  for p in cat.pages.keys() { live_idx.set(cat.path(cat.pages[p]), true) }
+  for p in pw_puts {
+    if !live_idx.contains(p) {
+      debug_assert(!objs.contains(p), label + ": stale prewritten leaf leaked: " + p)
+    }
+  }
+}
+
+fn w8d_seed_aged_orphans(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+  buckets : Array[String],
+  tag : String,
+) -> Array[String] {
+  let z_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let paths : Array[String] = []
+  let mut idx = 0
+  for bp in buckets {
+    let mut path = ""
+    while true {
+      let h = crypto::sha256_hex((tag + "-" + bp + "-" + idx.to_string()).to_bytes())
+      idx += 1
+      let cand = z_cat.base + "/objects/cas/" + h + ".enc"
+      if catalog_route("z:" + cand).slice(0, 2) == bp {
+        path = cand
+        break
+      }
+    }
+    live_ok(ca_s3_put(z_cat.client, path, ("orphan-" + bp).to_bytes()))
+    live_ok(z_cat.set("z:" + path, Some((1000L).to_string())))
+    paths.push(path)
+  }
+  live_ok(z_cat.commit([], rig.now_ref[0]))
+  paths
+}
+
+fn w8d_seed_multi_bucket_delete(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+  buckets : Array[String],
+  tag : String,
+) -> (station_store::CloudReceipt, Array[station_store::CloudDeleteItem]) {
+  let (tr, small, ws_dir) = rig.add_archived("s_multi", 99L, 1000L, "rt-multi")
+  debug_assert(station_sys::write_file_mode(tr, ("{\"type\":\"user\",\"text\":\"" + tag + "\"}\n").to_bytes()), "tr")
+  debug_assert(station_sys::write_file_mode(small, ("small-" + tag).to_bytes()), "small")
+  let base_noise = sbu_noise(909L, 614400)
+  let mut idx = 0
+  for bp in buckets {
+    let mut candidate = bytes_concat([base_noise], base_noise.length())
+    while true {
+      candidate = bytes_concat([base_noise], base_noise.length())
+      candidate[0] = (idx & 0xFF).to_byte()
+      candidate[1] = ((idx >> 8) & 0xFF).to_byte()
+      idx += 1
+      if catalog_route("c:" + crypto::sha256_hex(candidate)).slice(0, 2) == bp { break }
+    }
+    debug_assert(station_sys::write_file_mode(ws_dir + "/uploads/mb-" + bp + ".bin", candidate), "write " + bp)
+  }
+  let (rs, _) = match rig.cloud().seal_batch_taking(rig.db, t, "ws", ["s_multi"]) {
+    Ok(v) => v
+    Err(e) => panic("seal s_multi failed: " + e)
+  }
+  debug_assert(rs.length() == 1, "sealed s_multi")
+  let r = rs[0]
+  cb_run(rig.db, "DELETE FROM cloud_archives WHERE conversation_key='s_multi'")
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    rig.db, t.id, "ws", CA_ORIGIN, "s_multi", r.archive_id, r.manifest_key,
+    r.manifest_sha256, "", "[]", rig.now_ref[0], target_scope=delete_target_scope(t),
+  )))
+  let queued = cs_queue(rig)
+  debug_assert(queued.length() == 1, "queued s_multi delete")
+  (r, queued)
+}
+
+test "wave8d: compact busy lock returns catalog_busy without cold fallthrough then succeeds warmly" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, old_pack, orphan_path, _) = dcu_seed_split_fixture(rig, true, true)
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let root_before = match live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).state {
+    Some(s) => s.root.unwrap_or("")
+    None => ""
+  }
+  let base_send = rig.bucket.send("kept")
+  let mut busy_s3_calls = 0
+  let mut measuring_busy = false
+  let mut locked_idx_puts = 0
+  let mut locked_leaf_gets = 0
+  let mut locked_bundle_gets = 0
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if measuring_busy { busy_s3_calls += 1 }
+    if !measuring_busy && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      let key = dcu_url_key("kept", url)
+      if method == "PUT" && w8b_is_idx_enc(key) { locked_idx_puts += 1 }
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != root_before { locked_leaf_gets += 1 }
+      if method == "GET" && key.contains("/objects/bundle/") { locked_bundle_gets += 1 }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let held = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    measuring_busy = true
+    let res = cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws")
+    measuring_busy = false
+    debug_assert(res == Err(catalog_busy), "busy compact must return catalog_busy")
+    debug_assert(busy_s3_calls == 0, "busy compact must do 0 S3 calls, got " + busy_s3_calls.to_string())
+    Ok(())
+  })
+  debug_assert(held.is_ok(), "held lock exited cleanly")
+  debug_assert(rig.bucket.objects.contains(old_pack) && rig.bucket.objects.contains(orphan_path), "nothing touched while busy")
+  // After releasing lock, compact warms unlocked and commits with 1 C1 PUT and 0 locked leaf/bundle GETs.
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(locked_idx_puts == 1, "expected 1 locked C1 PUT, got " + locked_idx_puts.to_string())
+  debug_assert(locked_leaf_gets == 0, "expected 0 locked leaf GETs, got " + locked_leaf_gets.to_string())
+  debug_assert(locked_bundle_gets == 0, "expected 0 locked bundle GETs, got " + locked_bundle_gets.to_string())
+  debug_assert(!rig.bucket.objects.contains(old_pack) && !rig.bucket.objects.contains(orphan_path), "compact retired pack and orphan")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave8d: delete_batch try_only busy lock returns catalog_busy with 0 S3 calls then succeeds warmly" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let r1 = ca_receipt(rig, "s1")
+  cb_run(rig.db, "DELETE FROM cloud_archives WHERE conversation_key='s1'")
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    rig.db, t.id, "ws", CA_ORIGIN, "s1", r1.archive_id, r1.manifest_key,
+    r1.manifest_sha256, "", "[]", rig.now_ref[0], target_scope=delete_target_scope(t),
+  )))
+  let queued = cs_queue(rig)
+  debug_assert(queued.length() == 1, "one queued delete")
+  let root_before = match live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)).state {
+    Some(s) => s.root.unwrap_or("")
+    None => ""
+  }
+  let base_send = rig.bucket.send("kept")
+  let mut busy_s3_calls = 0
+  let mut measuring_busy = false
+  let mut locked_idx_puts = 0
+  let mut locked_leaf_gets = 0
+  let mut locked_bundle_gets = 0
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    if measuring_busy { busy_s3_calls += 1 }
+    if !measuring_busy && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      let key = dcu_url_key("kept", url)
+      if method == "PUT" && w8b_is_idx_enc(key) { locked_idx_puts += 1 }
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != root_before { locked_leaf_gets += 1 }
+      if method == "GET" && key.contains("/objects/bundle/") { locked_bundle_gets += 1 }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+  let held = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+    measuring_busy = true
+    let failed : Map[Int64, String] = Map::new()
+    let res = cloud.delete_batch(rig.db, queued, failed, try_only=true)
+    measuring_busy = false
+    debug_assert(res == Err(catalog_busy), "busy try_only delete_batch must return catalog_busy")
+    debug_assert(busy_s3_calls == 0, "busy try_only delete_batch must do 0 S3 calls, got " + busy_s3_calls.to_string())
+    Ok(())
+  })
+  debug_assert(held.is_ok(), "held lock exited cleanly")
+  live_ok(cloud.delete_batch(rig.db, queued, Map::new(), try_only=true))
+  debug_assert(locked_idx_puts == 1, "expected 1 locked C1 PUT, got " + locked_idx_puts.to_string())
+  debug_assert(locked_leaf_gets == 0, "expected 0 locked leaf GETs, got " + locked_leaf_gets.to_string())
+  debug_assert(locked_bundle_gets == 0, "expected 0 locked bundle GETs, got " + locked_bundle_gets.to_string())
+  let verify = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(verify.get(r1.manifest_key)).is_none(), "s1 deleted after lock release")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave8d: live_publish bulk-stale (>=4 leaves) retries unlocked with 0 locked leaf/head GETs and 0 re-uploads" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w8d-live-bulk")
+  let (_, _) = w8b_seed_split_live_16(rig)
+  let log2 = "0000000003-0000000004-deadbeef.ndjson.zst"
+  debug_assert(station_sys::write_file_atomic(rig.root + "/replica/own/w1/" + GEN + "/log/" + log2, "log".to_bytes()), "log2")
+  let (new_files, _) = w8b_bucket_chunks(rig, "w8d-live", 1)
+  let big_files = rig.parts("w8d-big", 1, small=false)
+  for h in big_files.keys() { new_files.set(h, big_files[h]) }
+  let next_head = w8b_make_head(2L, new_files, [S3_BATCH, log2])
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_client = lpu_level(rig.target, base_send).client
+  let mut injected = false
+  let mut injected_root = ""
+  let mut r1_entered_lock = false
+  let mut in_round2 = false
+  let mut r1_locked_leaf_gets = 0
+  let mut r1_locked_head_gets = 0
+  let mut r1_locked_idx_puts = 0
+  let mut r2_log_puts = 0
+  let mut r2_cas_puts = 0
+  let mut r2_bundle_puts = 0
+  let mut r2_locked_idx_puts = 0
+  let mut r1_log_puts = 0
+  let mut r1_cas_puts = 0
+  let mut r1_bundle_puts = 0
+  let all_pw_puts : Array[String] = []
+  let mut markers : Array[(String, String)] = []
+  let mut last_cat : Option[Catalog] = None
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if r1_entered_lock && !in_round2 && catalog_write_locks_held() == 0 {
+      in_round2 = true
+    }
+    if catalog_write_locks_held() == 0 && method == "PUT" {
+      if key.contains("/objects/log/") { if in_round2 { r2_log_puts += 1 } else { r1_log_puts += 1 } }
+      if key.contains("/objects/cas/") { if in_round2 { r2_cas_puts += 1 } else { r1_cas_puts += 1 } }
+      if key.contains("/objects/bundle/") { if in_round2 { r2_bundle_puts += 1 } else { r1_bundle_puts += 1 } }
+      if w8b_is_idx_enc(key) {
+        all_pw_puts.push(key)
+        let resp = base_send(method, url, h, body)
+        if !injected {
+          injected = true
+          let other = lpu_open(plain_client)
+          markers = w8d_mutate_buckets(other, ["B0", "B1", "B2", "B3"], "w8d-live-race", 1700000000001L)
+          let fresh = lpu_open(plain_client)
+          injected_root = match fresh.state { Some(s) => s.root.unwrap_or(""); None => "" }
+        }
+        return resp
+      }
+    }
+    if injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !in_round2 {
+        r1_entered_lock = true
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != injected_root { r1_locked_leaf_gets += 1 }
+        if method == "GET" && key.contains("/objects/head/") { r1_locked_head_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r1_locked_idx_puts += 1 }
+      } else if method == "PUT" && w8b_is_idx_enc(key) {
+        r2_locked_idx_puts += 1
+      }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let open_cat = fn() -> Result[Catalog, String] {
+    let c = lpu_open(level.client)
+    last_cat = Some(c)
+    Ok(c)
+  }
+  let got = live_publish(level, rig.root, next_head, open_cat, fn(hashes) {
+    let found : Map[String, String] = Map::new()
+    for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+    Ok(found)
+  }, fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
+  debug_assert(got == Ok(0) && injected && in_round2, "bulk-stale live_publish retried and succeeded")
+  debug_assert(r1_log_puts >= 1 && r1_cas_puts >= 1 && r1_bundle_puts >= 1, "round 1 uploaded log+cas+bundle")
+  debug_assert(r1_locked_leaf_gets == 0, "round 1 locked leaf GETs must be 0, got " + r1_locked_leaf_gets.to_string())
+  debug_assert(r1_locked_head_gets == 0, "round 1 locked head GETs must be 0, got " + r1_locked_head_gets.to_string())
+  debug_assert(r1_locked_idx_puts == 0, "round 1 locked idx PUTs must be 0, got " + r1_locked_idx_puts.to_string())
+  debug_assert(r2_log_puts == 0 && r2_cas_puts == 0 && r2_bundle_puts == 0,
+    "round 2 must do 0 re-uploads, got log=" + r2_log_puts.to_string() + " cas=" + r2_cas_puts.to_string() + " bundle=" + r2_bundle_puts.to_string())
+  debug_assert(r2_locked_idx_puts == 1, "round 2 locked idx PUTs must be 1 (C1), got " + r2_locked_idx_puts.to_string())
+  let cat = match last_cat { Some(c) => c; None => panic("no cat") }
+  debug_assert(cat.last_stats.pw_hit == cat.last_stats.dirty_pages && cat.last_stats.pw_miss == 0,
+    "expected pw_hit==dirty_pages pw_miss==0, got " + cat.commit_detail())
+  lpu_verify_all(level.client, next_head)
+  let verify_cat = lpu_open(plain_client)
+  for pair in markers {
+    debug_assert(live_ok(verify_cat.get(pair.0)) == Some(pair.1), "concurrent marker preserved: " + pair.0)
+  }
+  w8d_assert_no_orphan_idx(verify_cat, rig.bucket.objects_in(rig.target.bucket), all_pw_puts, "live_publish")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+}
+
+test "wave8d: seal_batch_taking bulk-stale (>=4 leaves) retries unlocked with 0 locked leaf I/O and 0 re-uploads" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let (anchors, restores, _) = w7a_seed_multi_leaf(rig, t)
+  // Push s1 (thread 2) chat JSONL past 512 KiB so Round 1 uploads CAS + bundle + streamed chat.
+  let chunk_sb = StringBuilder::new()
+  for _ in 0..<2500 { chunk_sb.write_string("chat-line-") }
+  let long_text = chunk_sb.to_string()
+  debug_assert(
+    rig.db.tx(fn(d : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<26 {
+        let n = 3 + i
+        let _ = d.run(
+          "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (2, " +
+          n.to_string() + ", 'message', 'w8d-" + n.to_string() + "', 'person', 'lin@example.com', '" + long_text + "', " + n.to_string() + ")",
+          [],
+        )?
+      }
+      Ok(())
+    }).is_ok(),
+    "insert streamed chat rows",
+  )
+  let base_send = rig.bucket.send("kept")
+  let mut injected = false
+  let mut in_side = false
+  let mut injected_root = ""
+  let mut r1_entered_lock = false
+  let mut in_round2 = false
+  let mut r1_locked_leaf_gets = 0
+  let mut r1_locked_idx_puts = 0
+  let mut r1_cas_puts = 0
+  let mut r1_bundle_puts = 0
+  let mut r1_chat_puts = 0
+  let mut r2_cas_puts = 0
+  let mut r2_bundle_puts = 0
+  let mut r2_chat_puts = 0
+  let mut r2_locked_idx_puts = 0
+  let mut r2_locked_leaf_gets = 0
+  let all_pw_puts : Array[String] = []
+  let mut markers : Array[(String, String)] = []
+  let cloud = sbu_custom_cloud(rig, fn(method, url, headers, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !in_side && r1_entered_lock && !in_round2 && catalog_write_locks_held() == 0 {
+      in_round2 = true
+    }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if key.contains("/objects/cas/") { if in_round2 { r2_cas_puts += 1 } else { r1_cas_puts += 1 } }
+      if key.contains("/objects/bundle/") { if in_round2 { r2_bundle_puts += 1 } else { r1_bundle_puts += 1 } }
+      if key.contains("/objects/chat/") { if in_round2 { r2_chat_puts += 1 } else { r1_chat_puts += 1 } }
+      if w8b_is_idx_enc(key) {
+        all_pw_puts.push(key)
+        let resp = base_send(method, url, headers, body)
+        if !injected {
+          injected = true
+          in_side = true
+          let r = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let side = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+            markers = w8d_mutate_buckets(side, ["B0", "B1", "B2", "B3"], "w8d-seal-race", rig.now_ref[0])
+            let fresh = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+            injected_root = match fresh.state { Some(s) => s.root.unwrap_or(""); None => "" }
+            Ok(())
+          }, try_only=true, op="w8d_seal_mut")
+          in_side = false
+          debug_assert(r.is_ok(), "concurrent seal mutation ok")
+        }
+        return resp
+      }
+    }
+    if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !in_round2 {
+        r1_entered_lock = true
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != injected_root { r1_locked_leaf_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r1_locked_idx_puts += 1 }
+      } else {
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != injected_root { r2_locked_leaf_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r2_locked_idx_puts += 1 }
+      }
+    }
+    base_send(method, url, headers, body)
+  })
+  let (rs, took) = match cloud.seal_batch_taking(rig.db, t, "ws", anchors) {
+    Ok(v) => v
+    Err(e) => panic("wave8d seal bulk-stale failed: " + e)
+  }
+  debug_assert(injected && in_round2 && rs.length() == 12 && took == 12, "bulk-stale seal retried and sealed 12")
+  debug_assert(r1_cas_puts >= 1 && r1_bundle_puts >= 1 && r1_chat_puts >= 1, "round 1 uploaded cas+bundle+chat")
+  debug_assert(r1_locked_leaf_gets == 0, "round 1 locked leaf GETs must be 0, got " + r1_locked_leaf_gets.to_string())
+  debug_assert(r1_locked_idx_puts == 0, "round 1 locked idx PUTs must be 0, got " + r1_locked_idx_puts.to_string())
+  debug_assert(r2_cas_puts == 0 && r2_bundle_puts == 0 && r2_chat_puts == 0,
+    "round 2 must do 0 re-uploads, got cas=" + r2_cas_puts.to_string() + " bundle=" + r2_bundle_puts.to_string() + " chat=" + r2_chat_puts.to_string())
+  debug_assert(r2_locked_idx_puts == 1 && r2_locked_leaf_gets == 0,
+    "round 2 must adopt all prewritten leaves (1 C1 PUT, 0 leaf GETs), got puts=" + r2_locked_idx_puts.to_string() + " gets=" + r2_locked_leaf_gets.to_string())
+  let verify = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  for pair in markers {
+    debug_assert(live_ok(verify.get(pair.0)) == Some(pair.1), "concurrent seal marker preserved: " + pair.0)
+  }
+  w8d_assert_no_orphan_idx(verify, rig.bucket.objects, all_pw_puts, "seal_batch")
+  sbu_verify_restore(rig, restores[0].0, restores[0].1, 28)
+  sbu_verify_restore(rig, restores[11].0, restores[11].1, 2)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave8d: compact and delete_batch bulk-stale (>=4 leaves) retry unlocked and clean stale prewrites" (w : World) {
+  station_sys::set_world(w)
+  let race_buckets = ["B0", "B1", "B2", "B3", "B4"]
+  // Part A: compact with 5 aged sweep orphans + due dirty bundle.
+  let rig_c = CaRig::new()
+  let (t_c, _, _, _, old_pack, _, _) = dcu_seed_split_fixture(rig_c, true, false)
+  let orphans = w8d_seed_aged_orphans(rig_c, t_c, race_buckets, "w8d-cmp-orph")
+  cb_run(rig_c.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let base_c = rig_c.bucket.send("kept")
+  let mut c_inj = false
+  let mut c_side = false
+  let mut c_inj_root = ""
+  let mut c_r1_lock = false
+  let mut c_r2 = false
+  let mut c_r1_leaf_gets = 0
+  let mut c_r1_bundle_gets = 0
+  let mut c_r1_idx_puts = 0
+  let mut c_r2_leaf_gets = 0
+  let mut c_r2_bundle_gets = 0
+  let mut c_r2_idx_puts = 0
+  let c_pw_puts : Array[String] = []
+  let c_r1_bundles : Array[String] = []
+  let mut c_markers : Array[(String, String)] = []
+  let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !c_side && c_r1_lock && !c_r2 && catalog_write_locks_held() == 0 { c_r2 = true }
+    if !c_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if !c_r2 && key.contains("/objects/bundle/") { c_r1_bundles.push(key) }
+      if w8b_is_idx_enc(key) {
+        c_pw_puts.push(key)
+        let resp = base_c(method, url, headers, body)
+        if !c_inj {
+          c_inj = true
+          c_side = true
+          let r = with_catalog_write_lock(t_c, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+            let side = rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN)?
+            c_markers = w8d_mutate_buckets(side, race_buckets, "w8d-cmp-race", rig_c.now_ref[0])
+            let fresh = rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN)?
+            c_inj_root = match fresh.state { Some(s) => s.root.unwrap_or(""); None => "" }
+            Ok(())
+          }, try_only=true, op="w8d_cmp_mut")
+          c_side = false
+          debug_assert(r.is_ok(), "compact concurrent mutation ok")
+        }
+        return resp
+      }
+    }
+    if !c_side && c_inj && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !c_r2 {
+        c_r1_lock = true
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != c_inj_root { c_r1_leaf_gets += 1 }
+        if method == "GET" && key.contains("/objects/bundle/") { c_r1_bundle_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { c_r1_idx_puts += 1 }
+      } else {
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != c_inj_root { c_r2_leaf_gets += 1 }
+        if method == "GET" && key.contains("/objects/bundle/") { c_r2_bundle_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { c_r2_idx_puts += 1 }
+      }
+    }
+    base_c(method, url, headers, body)
+  }, fn() {})
+  live_ok(cloud_c.compact(rig_c.db, rig_c.now_ref[0], false, workspace="ws"))
+  debug_assert(c_inj && c_r2, "compact triggered bulk-stale retry")
+  debug_assert(c_r1_leaf_gets == 0 && c_r1_bundle_gets == 0 && c_r1_idx_puts == 0,
+    "compact round 1 must bail with 0 locked work, got leaf=" + c_r1_leaf_gets.to_string() + " bundle=" + c_r1_bundle_gets.to_string() + " put=" + c_r1_idx_puts.to_string())
+  debug_assert(c_r2_idx_puts == 1 && c_r2_leaf_gets == 0 && c_r2_bundle_gets == 0,
+    "compact round 2 must commit with 1 C1 PUT and 0 locked leaf/bundle GETs, got put=" + c_r2_idx_puts.to_string() + " leaf=" + c_r2_leaf_gets.to_string() + " bundle=" + c_r2_bundle_gets.to_string())
+  let verify_c = live_ok(rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN))
+  for pair in c_markers { debug_assert(live_ok(verify_c.get(pair.0)) == Some(pair.1), "compact marker preserved") }
+  for op in orphans { debug_assert(!rig_c.bucket.objects.contains(op), "aged orphan retired: " + op) }
+  debug_assert(!rig_c.bucket.objects.contains(old_pack), "old dirty pack retired")
+  debug_assert(c_r1_bundles.length() >= 1, "expected round 1 pre-packed bundle")
+  for b in c_r1_bundles { debug_assert(!rig_c.bucket.objects.contains(b), "round 1 stale pre-packed bundle deleted: " + b) }
+  w8d_assert_no_orphan_idx(verify_c, rig_c.bucket.objects, c_pw_puts, "compact")
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+
+  // Part B: delete_batch retiring 5 CAS buckets.
+  let rig_d = CaRig::new()
+  let (t_d, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_d, false, false)
+  let (r_multi, queued_d) = w8d_seed_multi_bucket_delete(rig_d, t_d, race_buckets, "w8d-del-mb")
+  let base_d = rig_d.bucket.send("kept")
+  let mut d_inj = false
+  let mut d_side = false
+  let mut d_inj_root = ""
+  let mut d_r1_lock = false
+  let mut d_r2 = false
+  let mut d_r1_leaf_gets = 0
+  let mut d_r1_idx_puts = 0
+  let mut d_r2_leaf_gets = 0
+  let mut d_r2_idx_puts = 0
+  let d_pw_puts : Array[String] = []
+  let mut d_markers : Array[(String, String)] = []
+  let cloud_d = esu_cloud_with_hooks(rig_d, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !d_side && d_r1_lock && !d_r2 && catalog_write_locks_held() == 0 { d_r2 = true }
+    if !d_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      d_pw_puts.push(key)
+      let resp = base_d(method, url, headers, body)
+      if !d_inj {
+        d_inj = true
+        d_side = true
+        let r = with_catalog_write_lock(t_d, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let side = rig_d.cloud().catalog(rig_d.db, t_d, "ws", CA_ORIGIN)?
+          d_markers = w8d_mutate_buckets(side, race_buckets, "w8d-del-race", rig_d.now_ref[0])
+          let fresh = rig_d.cloud().catalog(rig_d.db, t_d, "ws", CA_ORIGIN)?
+          d_inj_root = match fresh.state { Some(s) => s.root.unwrap_or(""); None => "" }
+          Ok(())
+        }, try_only=true, op="w8d_del_mut")
+        d_side = false
+        debug_assert(r.is_ok(), "delete concurrent mutation ok")
+      }
+      return resp
+    }
+    if !d_side && d_inj && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !d_r2 {
+        d_r1_lock = true
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != d_inj_root { d_r1_leaf_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { d_r1_idx_puts += 1 }
+      } else {
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != d_inj_root { d_r2_leaf_gets += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { d_r2_idx_puts += 1 }
+      }
+    }
+    base_d(method, url, headers, body)
+  }, fn() {})
+  live_ok(cloud_d.delete_batch(rig_d.db, queued_d, Map::new(), try_only=false))
+  debug_assert(d_inj && d_r2, "delete_batch triggered bulk-stale retry")
+  debug_assert(d_r1_leaf_gets == 0 && d_r1_idx_puts == 0,
+    "delete_batch round 1 must bail with 0 locked work, got leaf=" + d_r1_leaf_gets.to_string() + " put=" + d_r1_idx_puts.to_string())
+  debug_assert(d_r2_idx_puts == 1 && d_r2_leaf_gets == 0,
+    "delete_batch round 2 must commit with 1 C1 PUT and 0 locked leaf GETs, got put=" + d_r2_idx_puts.to_string() + " leaf=" + d_r2_leaf_gets.to_string())
+  let verify_d = live_ok(rig_d.cloud().catalog(rig_d.db, t_d, "ws", CA_ORIGIN))
+  debug_assert(live_ok(verify_d.get(r_multi.manifest_key)).is_none(), "s_multi deleted")
+  for pair in d_markers { debug_assert(live_ok(verify_d.get(pair.0)) == Some(pair.1), "delete marker preserved") }
+  w8d_assert_no_orphan_idx(verify_d, rig_d.bucket.objects, d_pw_puts, "delete_batch")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_d.db.close()
+  ca_cleanup(rig_d.root)
+}
+
+test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, compact, and delete_batch" (w : World) {
+  station_sys::set_world(w)
+  let cap_buckets = ["B0", "B1", "B2", "B3"]
+  // 1) live_publish hits LIVE_MAX_COMMIT_RETRIES then falls back and commits.
+  let rig_l = LpuRig::new("w8d-cap-live")
+  let (_, _) = w8b_seed_split_live_16(rig_l)
+  let (live_files, _) = w8b_bucket_chunks(rig_l, "w8d-cap-l", 1)
+  let live_head = w8b_make_head(2L, live_files, [S3_BATCH])
+  let base_l = rig_l.bucket.send(rig_l.target.bucket)
+  let plain_l = lpu_level(rig_l.target, base_l).client
+  let mut l_armed = true
+  let mut l_saw_pw = false
+  let mut l_muts = 0
+  let l_pw_puts : Array[String] = []
+  let level_l = lpu_level(rig_l.target, fn(method, url, h, body) {
+    let key = dcu_url_key(rig_l.target.bucket, url)
+    if catalog_write_locks_held() > 0 && l_saw_pw {
+      l_saw_pw = false
+      l_armed = true
+    }
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      l_pw_puts.push(key)
+      let resp = base_l(method, url, h, body)
+      if l_armed {
+        l_armed = false
+        l_saw_pw = true
+        l_muts += 1
+        let other = lpu_open(plain_l)
+        let _ = w8d_mutate_buckets(other, cap_buckets, "cap-l-" + l_muts.to_string(), 1700000000000L + l_muts.to_int64())
+      }
+      return resp
+    }
+    base_l(method, url, h, body)
+  })
+  debug_assert(live_ok(lpu_publish(level_l, rig_l, live_head)) == 0, "capped live_publish committed")
+  debug_assert(l_muts == LIVE_MAX_COMMIT_RETRIES + 1,
+    "expected live_publish cap rounds=" + (LIVE_MAX_COMMIT_RETRIES + 1).to_string() + ", got " + l_muts.to_string())
+  lpu_verify_all(level_l.client, live_head)
+  w8d_assert_no_orphan_idx(lpu_open(plain_l), rig_l.bucket.objects_in(rig_l.target.bucket), l_pw_puts, "cap live")
+
+  // 2) seal_batch_taking hits SEAL_MAX_COMMIT_RETRIES then falls back and commits.
+  let rig_s = CaRig::new()
+  let t_s = rig_s.cloud().targets(true)[0]
+  let (anchors_s, _, _) = w7a_seed_multi_leaf(rig_s, t_s)
+  let base_s = rig_s.bucket.send("kept")
+  let mut s_armed = true
+  let mut s_saw_pw = false
+  let mut s_side = false
+  let mut s_muts = 0
+  let s_pw_puts : Array[String] = []
+  let cloud_s = sbu_custom_cloud(rig_s, fn(method, url, h, body) {
+    let key = sbu_key_from_url("kept", url)
+    if !s_side && catalog_write_locks_held() > 0 && s_saw_pw {
+      s_saw_pw = false
+      s_armed = true
+    }
+    if !s_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      s_pw_puts.push(key)
+      let resp = base_s(method, url, h, body)
+      if s_armed {
+        s_armed = false
+        s_saw_pw = true
+        s_muts += 1
+        s_side = true
+        let r = with_catalog_write_lock(t_s, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let side = rig_s.cloud().catalog(rig_s.db, t_s, "ws", CA_ORIGIN)?
+          let _ = w8d_mutate_buckets(side, cap_buckets, "cap-s-" + s_muts.to_string(), rig_s.now_ref[0])
+          Ok(())
+        }, try_only=true, op="cap_s_mut")
+        s_side = false
+        debug_assert(r.is_ok(), "cap seal mut ok")
+      }
+      return resp
+    }
+    base_s(method, url, h, body)
+  })
+  let (rs_s, _) = match cloud_s.seal_batch_taking(rig_s.db, t_s, "ws", anchors_s) {
+    Ok(v) => v
+    Err(e) => panic("capped seal_batch failed: " + e)
+  }
+  debug_assert(rs_s.length() == 12 && s_muts == SEAL_MAX_COMMIT_RETRIES + 1,
+    "expected seal cap rounds=" + (SEAL_MAX_COMMIT_RETRIES + 1).to_string() + ", got " + s_muts.to_string())
+  w8d_assert_no_orphan_idx(live_ok(rig_s.cloud().catalog(rig_s.db, t_s, "ws", CA_ORIGIN)), rig_s.bucket.objects, s_pw_puts, "cap seal")
+  rig_s.db.close()
+  ca_cleanup(rig_s.root)
+
+  // 3) compact hits attempt == 2 cap then falls back and commits.
+  let rig_c = CaRig::new()
+  let (t_c, _, _, _, old_pack_c, _, _) = dcu_seed_split_fixture(rig_c, true, false)
+  let orphans_c = w8d_seed_aged_orphans(rig_c, t_c, cap_buckets, "cap-c-orph")
+  cb_run(rig_c.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let base_c = rig_c.bucket.send("kept")
+  let mut c_armed = true
+  let mut c_saw_pw = false
+  let mut c_side = false
+  let mut c_muts = 0
+  let c_pw_puts : Array[String] = []
+  let cloud_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if !c_side && catalog_write_locks_held() > 0 && c_saw_pw {
+      c_saw_pw = false
+      c_armed = true
+    }
+    if !c_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      c_pw_puts.push(key)
+      let resp = base_c(method, url, h, body)
+      if c_armed {
+        c_armed = false
+        c_saw_pw = true
+        c_muts += 1
+        c_side = true
+        let r = with_catalog_write_lock(t_c, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let side = rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN)?
+          let _ = w8d_mutate_buckets(side, cap_buckets, "cap-c-" + c_muts.to_string(), rig_c.now_ref[0])
+          Ok(())
+        }, try_only=true, op="cap_c_mut")
+        c_side = false
+        debug_assert(r.is_ok(), "cap compact mut ok")
+      }
+      return resp
+    }
+    base_c(method, url, h, body)
+  }, fn() {})
+  live_ok(cloud_c.compact(rig_c.db, rig_c.now_ref[0], false, workspace="ws"))
+  debug_assert(c_muts == 3, "expected compact cap rounds=3, got " + c_muts.to_string())
+  debug_assert(!rig_c.bucket.objects.contains(old_pack_c), "capped compact must retire old dirty pack")
+  for op in orphans_c { debug_assert(!rig_c.bucket.objects.contains(op), "capped compact must retire aged orphan: " + op) }
+  w8d_assert_no_orphan_idx(live_ok(rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN)), rig_c.bucket.objects, c_pw_puts, "cap compact")
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+
+  // 4) delete_batch hits attempt == 2 cap then falls back and commits.
+  let rig_d = CaRig::new()
+  let (t_d, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_d, false, false)
+  let (r_d, queued_d) = w8d_seed_multi_bucket_delete(rig_d, t_d, cap_buckets, "cap-d-mb")
+  let base_d = rig_d.bucket.send("kept")
+  let mut d_armed = true
+  let mut d_saw_pw = false
+  let mut d_side = false
+  let mut d_muts = 0
+  let d_pw_puts : Array[String] = []
+  let cloud_d = esu_cloud_with_hooks(rig_d, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if !d_side && catalog_write_locks_held() > 0 && d_saw_pw {
+      d_saw_pw = false
+      d_armed = true
+    }
+    if !d_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      d_pw_puts.push(key)
+      let resp = base_d(method, url, h, body)
+      if d_armed {
+        d_armed = false
+        d_saw_pw = true
+        d_muts += 1
+        d_side = true
+        let r = with_catalog_write_lock(t_d, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+          let side = rig_d.cloud().catalog(rig_d.db, t_d, "ws", CA_ORIGIN)?
+          let _ = w8d_mutate_buckets(side, cap_buckets, "cap-d-" + d_muts.to_string(), rig_d.now_ref[0])
+          Ok(())
+        }, try_only=true, op="cap_d_mut")
+        d_side = false
+        debug_assert(r.is_ok(), "cap delete mut ok")
+      }
+      return resp
+    }
+    base_d(method, url, h, body)
+  }, fn() {})
+  live_ok(cloud_d.delete_batch(rig_d.db, queued_d, Map::new(), try_only=false))
+  debug_assert(d_muts == 3, "expected delete_batch cap rounds=3, got " + d_muts.to_string())
+  let verify_d = live_ok(rig_d.cloud().catalog(rig_d.db, t_d, "ws", CA_ORIGIN))
+  debug_assert(live_ok(verify_d.get(r_d.manifest_key)).is_none(), "capped delete_batch deleted manifest")
+  w8d_assert_no_orphan_idx(verify_d, rig_d.bucket.objects, d_pw_puts, "cap delete")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_d.db.close()
+  ca_cleanup(rig_d.root)
+}
