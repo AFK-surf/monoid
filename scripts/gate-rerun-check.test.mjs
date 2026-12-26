@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { check, IDLE_S, JOINS, judge } from "./gate-rerun-check.mjs";
+import { check, IDLE_S, JOINS, judge, source } from "./gate-rerun-check.mjs";
 
 const T0 = Date.parse("2026-11-17T08:00:00Z");
 const at = (s) => new Date(T0 + s * 1000).toISOString();
@@ -396,4 +396,78 @@ test("the setting up's failure let through before is let through as before", asy
   const r = await run([{ run: { conclusion: "failure" }, jobs: [natives, gateFailed] }]);
   assert.equal(r.ok, true, r.said);
   assert.match(r.said, /check-mac: let through: only its setting up failed \(Run \.\/\.github\/actions\/natives\)/);
+});
+
+test("CRLF runner logs still match action download stalls without trailing carriage returns", async () => {
+  const crlfLog = PION_CAS_LOG.replace(/\r?\n/g, "\r\n");
+  const r = await run([{ run: { conclusion: "failure" }, jobs: [PION_CAS, gateFailed] }], { [PION_CAS.id]: crlfLog });
+  assert.equal(r.ok, true, r.said);
+  assert.match(r.said, /timed out while the runner got its action's download, none of it run/);
+
+  const failJob = job(41, "check-win", { took: 80, steps: [...setup, step("Build", "failure")] });
+  const failRes = await run([{ run: { conclusion: "failure" }, jobs: [failJob, gateFailed] }], {
+    41: "2026-11-17T08:01:00.0000000Z AssertionError: boom\r\n",
+  });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.said.includes("\r"), false, "diagnostic excerpt must not retain \\r");
+});
+
+test("malformed or clock-skewed step timestamps do not poison starved-setup duration sums", async () => {
+  const starvedJob = job(42, "check-linux", {
+    took: 295,
+    conclusion: "failure",
+    steps: [
+      { name: "Set up job", conclusion: "success", started_at: "not-a-timestamp", completed_at: at(5) },
+      { name: "Run actions/checkout@v5", conclusion: "success", started_at: at(10), completed_at: at(150) },
+      { name: "Run ./.github/actions/setup-linux", conclusion: "success", started_at: at(160), completed_at: at(155) },
+      { name: "Full check (ts)", conclusion: "failure", started_at: at(160), completed_at: at(200) },
+    ],
+  });
+  const r = await run([{ run: { conclusion: "failure" }, jobs: [starvedJob, gateFailed] }], {
+    42: "2026-11-17T08:02:00.0000000Z error: RPC failed; HTTP 504 curl 22 The requested URL returned error: 504\n",
+  });
+  assert.equal(r.ok, true, r.said);
+  assert.match(r.said, /setting up took 140 s/);
+});
+
+test("invalid GITHUB_RUN_ATTEMPT fails closed instead of silently bypassing the rerun gate", async () => {
+  for (const bad of ["invalid", "0", "-1", "2.5", "0x2"]) {
+    await assert.rejects(
+      () => check({ GITHUB_RUN_ATTEMPT: bad, GATE_RERUN_FIXTURE_DIR: "/nonexistent" }, { log() {} }),
+      /GITHUB_RUN_ATTEMPT/,
+      `expected rejection for GITHUB_RUN_ATTEMPT=${JSON.stringify(bad)}`,
+    );
+  }
+});
+
+test("GitHub API source retries transient 502 responses, cancels error bodies, and validates jobs payload", async () => {
+  let cancelled502 = false;
+  let calls = 0;
+  const fetcher = async (url) => {
+    calls++;
+    if (calls === 1) {
+      const body = new ReadableStream({
+        cancel() {
+          cancelled502 = true;
+        },
+      });
+      return new Response(body, { status: 502 });
+    }
+    if (String(url).endsWith("/attempts/1")) {
+      return Response.json({ conclusion: "failure" });
+    }
+    return Response.json({ total_count: 1, jobs: [passed("check")] });
+  };
+  const env = { GH_TOKEN: "tok", GITHUB_REPOSITORY: "AFK-surf/monoid", GITHUB_RUN_ID: "999" };
+  const src = source(env, { fetcher, sleep: async () => {} });
+  const got = await src.attempt(1);
+  assert.equal(cancelled502, true, "502 response body should be cancelled before retrying");
+  assert.equal(calls, 3);
+  assert.equal(got.jobs.length, 1);
+
+  const badSrc = source(env, {
+    fetcher: async (url) => (String(url).endsWith("/attempts/1") ? Response.json({ conclusion: "failure" }) : Response.json({ total_count: 1 })),
+    sleep: async () => {},
+  });
+  await assert.rejects(() => badSrc.attempt(1), /jobs/);
 });

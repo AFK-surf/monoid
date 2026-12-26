@@ -115,11 +115,15 @@ function ended(job, steps) {
   return { in: (at - t0) / 1000, idle: (end - at) / 1000 };
 }
 
-const seconds = (j) => (j.started_at && j.completed_at ? (Date.parse(j.completed_at) - Date.parse(j.started_at)) / 1000 : 0);
+const seconds = (j) => {
+  if (!j?.started_at || !j?.completed_at) return 0;
+  const delta = (Date.parse(j.completed_at) - Date.parse(j.started_at)) / 1000;
+  return Number.isFinite(delta) && delta > 0 ? delta : 0;
+};
 const BAD = new Set(["failure", "timed_out", "cancelled"]);
 
-/** Strips each log line's timestamp (`2026-11-17T09:20:19.1234567Z `), which GitHub writes before it. */
-const lines = (log) => log.replace(/^\d{4}-\d\d-\d\dT[0-9:.]+Z /gm, "");
+/** Normalizes CRLF and strips each log line's timestamp (`2026-11-17T09:20:19.1234567Z `), which GitHub writes before it. */
+const lines = (log) => log.replace(/\r\n?/g, "\n").replace(/^\d{4}-\d\d-\d\dT[0-9:.]+Z /gm, "");
 
 /**
  * Why a job of an attempt before is let through ({ ok: true, why }) or not ({ ok: false, why }).
@@ -200,8 +204,11 @@ export async function judge(job, run, log) {
   return { ok: false, why: `${names} failed, and its log says nothing of GitHub's or the network's` };
 }
 
+const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
+const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms)); // timer: retry backoff on transient GitHub API error
+
 /** Where the attempts are read from: GitHub's API, or a test's directory. */
-export function source(env = process.env) {
+export function source(env = process.env, opts = {}) {
   if (env.GATE_RERUN_FIXTURE_DIR) {
     const dir = env.GATE_RERUN_FIXTURE_DIR;
     return {
@@ -209,16 +216,34 @@ export function source(env = process.env) {
       log: async (id) => readFile(join(dir, "logs", `${id}.txt`), "utf8").catch(() => null),
     };
   }
-  const api = env.GITHUB_API_URL || "https://api.github.com";
+  const api = (env.GITHUB_API_URL || "https://api.github.com").replace(/\/+$/, "");
   const token = env.GH_TOKEN || env.GITHUB_TOKEN;
   const repo = env.GITHUB_REPOSITORY;
   const id = env.GITHUB_RUN_ID;
   if (!token || !repo || !id) throw new Error("GH_TOKEN, GITHUB_REPOSITORY and GITHUB_RUN_ID are needed");
+  const fetcher = opts.fetcher ?? fetch;
+  const sleep = opts.sleep ?? defaultSleep;
+  const maxAttempts = opts.maxAttempts ?? 4;
   const get = async (path, accept = "application/vnd.github+json") => {
-    // (timer: a timeout, the job's own 2 minutes being what it has)
-    const res = await fetch(`${api}${path}`, { headers: { authorization: `Bearer ${token}`, accept, "x-github-api-version": "2022-11-28" }, signal: AbortSignal.timeout(30_000) });
-    if (!res.ok) throw new Error(`GET ${path}: ${res.status}`);
-    return res;
+    let lastErr;
+    for (let tryNum = 1; tryNum <= maxAttempts; tryNum++) {
+      let res;
+      try {
+        // (timer: a timeout, the job's own 2 minutes being what it has)
+        res = await fetcher(`${api}${path}`, { headers: { authorization: `Bearer ${token}`, accept, "x-github-api-version": "2022-11-28" }, signal: AbortSignal.timeout(30_000) });
+      } catch (err) {
+        lastErr = err;
+        if (tryNum === maxAttempts) throw err;
+        await sleep(tryNum * 1000);
+        continue;
+      }
+      if (res.ok) return res;
+      await res.body?.cancel().catch(() => {});
+      lastErr = new Error(`GET ${path}: ${res.status}`);
+      if (tryNum === maxAttempts || !RETRY_STATUS.has(res.status)) throw lastErr;
+      await sleep(tryNum * 1000);
+    }
+    throw lastErr;
   };
   return {
     attempt: async (n) => {
@@ -226,8 +251,9 @@ export function source(env = process.env) {
       const jobs = [];
       for (let page = 1; ; page++) {
         const got = await (await get(`/repos/${repo}/actions/runs/${id}/attempts/${n}/jobs?per_page=100&page=${page}`)).json();
+        if (!Array.isArray(got?.jobs)) throw new Error(`GET attempts/${n}/jobs: missing jobs array`);
         jobs.push(...got.jobs);
-        if (got.jobs.length < 100 || jobs.length >= got.total_count) break;
+        if (got.jobs.length < 100 || (typeof got.total_count === "number" && jobs.length >= got.total_count)) break;
       }
       return { run, jobs };
     },
@@ -237,8 +263,15 @@ export function source(env = process.env) {
 
 /** Every attempt before this one judged; prints each job let through or not; whether all were. */
 export async function check(env = process.env, out = console) {
-  const attempt = Number(env.GITHUB_RUN_ATTEMPT || "1");
-  if (!(attempt > 1)) return true;
+  const rawAttempt = env.GITHUB_RUN_ATTEMPT ?? "1";
+  if (rawAttempt !== "" && !/^[1-9]\d*$/.test(rawAttempt)) {
+    throw new Error(`invalid GITHUB_RUN_ATTEMPT: ${rawAttempt}`);
+  }
+  const attempt = Number(rawAttempt || "1");
+  if (!Number.isSafeInteger(attempt) || attempt < 1) {
+    throw new Error(`invalid GITHUB_RUN_ATTEMPT: ${rawAttempt}`);
+  }
+  if (attempt === 1) return true;
   const from = source(env);
   const refused = [];
   for (let n = 1; n < attempt; n++) {
