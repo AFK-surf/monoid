@@ -932,7 +932,7 @@ pub fn ClientCore::new(
     board_lanes: Map::new(),
     board_going: Map::new(),
     push_pushing: false,
-    push_store: PushStore::{ gen: 0L, busy: false, turns: TurnQueue::new() },
+    push_store: PushStore::{ gen: 0L, language_gen: 0L, loaded: false, active: None, unconfirmed: None, busy: false, turns: TurnQueue::new() },
     push_languages: Map::new(),
     choose: ChooseState::new(),
     forms: FormsState::new(),

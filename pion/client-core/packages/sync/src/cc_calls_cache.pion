@@ -539,9 +539,16 @@ fn ClientCore::call_push_unregister(self : ClientCore, id : Int64) -> Option[pro
 }
 
 /// Device slots share one saved registration. Order changes to that key even when host jobs
-/// run on different threads. A read waits for preceding writes. Never hold a turn for the cloud.
+/// run on different threads. A read waits for preceding writes. Only retiring a different address
+/// waits for DELETE before letting the next registration or removal proceed.
 struct PushStore {
   mut gen : Int64
+  mut language_gen : Int64
+  // The address the cloud knows can differ from the bytes being written by the host.
+  mut loaded : Bool
+  mut active : Option[base_codec::Json]
+  // One preceding address whose removal failed. Try it again on explicit opt-out.
+  mut unconfirmed : Option[base_codec::Json]
   mut busy : Bool
   turns : TurnQueue[(() -> Unit) -> Unit]
 }
@@ -586,48 +593,108 @@ fn PushStore::take(self : PushStore, host : KeptHost, k : (Result[Option[Bytes],
   self.next()
 }
 
+/// A removal needs the address only, never the browser keys or the display options.
+fn push_address(reg : base_codec::Json) -> Option[base_codec::Json] {
+  let kind = present::cj_string(reg, "kind").unwrap_or("")
+  let key = if kind == "web" || present::cj_string(reg, "endpoint").is_some() { "endpoint" } else { "token" }
+  guard present::cj_string(reg, key) is Some(text) && text != "" else { return None }
+  let fields : Array[(String, base_codec::Json)] = []
+  if kind != "" { fields.push(("kind", base_codec::json_str(kind))) }
+  fields.push((key, base_codec::json_str(text)))
+  Some(base_codec::json_obj(fields))
+}
+
+fn same_push_address(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  let endpoint = present::cj_string(a, "endpoint")
+  if endpoint.is_some() { return endpoint == present::cj_string(b, "endpoint") }
+  let token = fn(reg : base_codec::Json) -> String {
+    let value = present::cj_string(reg, "token").unwrap_or("")
+    if present::cj_string(reg, "kind") == Some("apns") { ascii_lower(value) } else { value }
+  }
+  token(a) == token(b)
+}
+
+fn saved_push_address(got : Result[Option[Bytes], String]) -> Option[base_codec::Json] {
+  guard got is Ok(Some(b)) else { return None }
+  guard base_codec::json_parse(bytes_to_str(b)) is base_codec::JsonParseResult::Ok(kept) else { return None }
+  push_address(present::cj_at(kept, "registration"))
+}
+
+fn ClientCore::remove_push_address(self : ClientCore, address : Option[base_codec::Json], done : () -> Unit, replacing : Bool = false) -> Unit {
+  guard address is Some(gone) else { done(); return }
+  let subs : Array[String] = []
+  for a in self.auth_store.accounts { subs.push(a.sub) }
+  self.push_gone_k(done, self.slot_peers, subs, 0, gone, replacing)
+}
+
+/// A primary account can sign out while its replacement address is being saved or
+/// the old address is being removed. Follow the device that owns this same queue.
+fn ClientCore::push_device(self : ClientCore, slots : Option[SlotPeers]) -> ClientCore {
+  guard slots is Some(peers) && !(peers.answers_all)() else { return self }
+  for c in (peers.cores)() {
+    if c.answers_device() && physical_equal(c.push_store, self.push_store) { return c }
+  }
+  self
+}
+
+/// A replacement may finish saving after the user turned notifications off. Keep the
+/// previous address until the replacement can actually be sent or we unregister.
+fn ClientCore::replace_push_k(self : ClientCore, host : KeptHost, kept : base_codec::Json, gen : Int64, k : (Result[Unit, String]) -> Unit) -> Unit {
+  let store = self.push_store
+  let slots = self.slot_peers
+  store.turns.push(fn(done) {
+    let save = fn() -> Unit {
+      (host.set_k)(PUSH_KEY, base_codec::json_stringify(kept).to_bytes(), fn(r) {
+        if r is Err(_) || store.gen != gen { k(r); done(); return }
+        store.language_gen += 1L
+        let old = store.active
+        let next = push_address(present::cj_at(kept, "registration"))
+        let resume = fn() -> Unit {
+          if store.unconfirmed is Some(a) && next is Some(b) && same_push_address(a, b) { store.unconfirmed = None }
+          store.active = next
+          k(r)
+          done()
+        }
+        if old is Some(a) && next is Some(b) && !same_push_address(a, b) {
+          self.push_device(slots).remove_push_address(old, resume, replacing=true)
+        } else {
+          resume()
+        }
+      })
+    }
+    if store.loaded {
+      save()
+    } else {
+      (host.get_k)(PUSH_KEY, fn(got) {
+        if got is Err(e) { k(Err(e)); done(); return }
+        store.active = saved_push_address(got)
+        store.loaded = true
+        save()
+      })
+    }
+  })
+  store.next()
+}
+
 /// `handlers.pushUnregister` as `push.unregister` and `notify.set`'s `on: false` run it: `done` once all were asked.
 fn ClientCore::push_unregister_k(self : ClientCore, done : () -> Unit) -> Unit {
-  // (`attend.setPushing(false)`; a giving on its way writes nothing back after this)
   self.push_pushing = false
-  self.push_store.gen += 1L
-  let host = match self.asks.host {
-    Some(h) => h
-    None => {
-      done()
-      return
+  let store = self.push_store
+  store.gen += 1L
+  store.language_gen += 1L
+  guard self.asks.host is Some(host) else { done(); return }
+  store.take(host.kept, fn(got) {
+    let gone = match store.active {
+      Some(_) => store.active
+      None => saved_push_address(got)
     }
-  }
-  self.push_store.take(host.kept, fn(got : Result[Option[Bytes], String]) -> Unit {
-    let kept = match got {
-      Ok(Some(b)) =>
-      match base_codec::json_parse(bytes_to_str(b)) {
-        base_codec::JsonParseResult::Ok(j) => j
-        base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-      }
-      _ => base_codec::json_null()
-    }
-    let reg = match base_codec::json_get(kept, "registration") {
-      Some(base_codec::Json::Obj(fs)) => Some(fs)
-      _ => None
-    }
-    match (reg, self.cloud_op_exec) {
-      (Some(fs), Some(exec)) => {
-        let gone : Array[(String, base_codec::Json)] = []
-        for k in ["kind", "endpoint", "token"] {
-          match base_codec::json_obj_get(fs, k) {
-            Some(v) => gone.push((k, v))
-            None => ()
-          }
-        }
-        let subs : Array[String] = []
-        for a in self.auth_store.accounts {
-          subs.push(a.sub)
-        }
-        self.push_gone_k(done, exec, subs, 0, base_codec::json_obj(gone))
-      }
-      _ => done()
-    }
+    store.active = None
+    store.loaded = true
+    let earlier = store.unconfirmed
+    store.unconfirmed = None
+    self.remove_push_address(gone, fn() {
+      self.remove_push_address(earlier, done)
+    })
   })
 }
 
@@ -636,30 +703,31 @@ fn ClientCore::push_unregister_k(self : ClientCore, done : () -> Unit) -> Unit {
 fn ClientCore::push_gone_k(
   self : ClientCore,
   done : () -> Unit,
-  exec : (String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
+  slots : Option[SlotPeers],
   subs : Array[String],
   i : Int,
   gone : base_codec::Json,
+  replacing : Bool,
 ) -> Unit {
   if i >= subs.length() {
     done()
     return
   }
   let sub = subs[i]
+  let device = self.push_device(slots)
   let still = fn() -> Bool {
-    for a in self.auth_store.accounts {
-      if a.sub == sub {
-        return true
-      }
+    for a in device.auth_store.accounts {
+      if a.sub == sub { return true }
     }
     false
   }
-  if !still() {
-    self.push_gone_k(done, exec, subs, i + 1, gone)
-    return
-  }
-  exec(sub, "DELETE", "/v1/push", Some(gone), false, still, fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    self.push_gone_k(done, exec, subs, i + 1, gone)
+  let next = fn() { self.push_gone_k(done, slots, subs, i + 1, gone, replacing) }
+  guard still() && device.cloud_op_exec is Some(exec) else { next(); return }
+  exec(sub, "DELETE", "/v1/push", Some(gone), false, still, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    if replacing && r is Err(_) && self.push_device(slots).signed_in_here(sub) {
+      self.push_store.unconfirmed = Some(gone)
+    }
+    next()
   })
 }
 
@@ -728,7 +796,8 @@ fn ClientCore::call_push_register(self : ClientCore, id : Int64, params : base_c
   // A late reply must not put an old token back where the next language update will find it.
   self.push_store.gen += 1L
   let gen = self.push_store.gen
-  self.push_store.save(host.kept, kept, fn(saved : Result[Unit, String]) -> Unit {
+  let slots = self.slot_peers
+  self.replace_push_k(host.kept, kept, gen, fn(saved : Result[Unit, String]) -> Unit {
     if gen != self.push_store.gen {
       self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
       return
@@ -738,17 +807,18 @@ fn ClientCore::call_push_register(self : ClientCore, id : Int64, params : base_c
       self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
       return
     }
-    self.push_registered_k(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    let device = self.push_device(slots)
+    device.push_registered_k(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       // (`#registered`: given, the push says a notice while no page is in view)
       match r {
         Ok(_) => {
           if self.push_store.gen == gen {
-            self.push_pushing = true
+            device.push_pushing = true
           }
           self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
         }
         Err(e) => {
-          if self.push_store.gen == gen { self.push_pushing = false }
+          if self.push_store.gen == gen { device.push_pushing = false }
           self.reply_later(protocol::CoreEvent::Err(id, e))
         }
       }
@@ -841,8 +911,8 @@ fn ClientCore::push_language_k(self : ClientCore, sub : String) -> Unit {
     return
   }
   self.push_languages.set(sub, false)
-  let gen = self.push_store.gen
-  let current = fn() -> Bool { self.push_store.gen == gen && self.notify_on && self.signed_in_here(sub) }
+  let gen = self.push_store.language_gen
+  let current = fn() -> Bool { self.push_store.language_gen == gen && self.notify_on && self.signed_in_here(sub) }
   let done = fn() -> Unit {
     let again = self.push_languages.get(sub).unwrap_or(false)
     self.push_languages.remove(sub)
@@ -877,11 +947,19 @@ fn ClientCore::push_language_k(self : ClientCore, sub : String) -> Unit {
       }
       let still = fn() -> Bool { current() && self.lang == lang && self.push_languages.get(sub) == Some(false) }
       if !still() { done(); return }
-      exec(sub, "POST", "/v1/push", Some(change(ticket)), false, still, fn(reply : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-        // A restarted Directory can ask for one confirmation of the same choice on the same row.
+      // A restart can ask for confirmation. A delayed lookup can also have replaced the
+      // ticket. In either case only the same choice on the same row gets one more write.
+      let confirm = fn(reply : Result[base_codec::Json, protocol::CoreError]) -> Unit {
         guard still() && reply is Ok(next) && present::cj_string(next, "id") == Some(id) && present::cj_string(next, "lang") == Some(from) else { done(); return }
         guard present::cj_string(next, "ticket") is Some(fresh) && fresh != "" && fresh != ticket else { done(); return }
         exec(sub, "POST", "/v1/push", Some(change(fresh)), false, still, fn(_) { done() })
+      }
+      exec(sub, "POST", "/v1/push", Some(change(ticket)), false, still, fn(reply : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        if still() && reply is Err(e) && e.code == "push_ticket_changed" {
+          exec(sub, "POST", "/v1/push", Some(base_codec::json_obj(address)), false, still, confirm)
+        } else {
+          confirm(reply)
+        }
       })
     })
   })

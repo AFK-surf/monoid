@@ -779,7 +779,10 @@ export class DirectoryStations {
       if (pending.ticket !== change.ticket) {
         // Several requests may have lost their tickets. Their order of arrival cannot select
         // the language. Only the caller still waiting for its change can confirm it.
-        return pending.confirm ? { id: change.id, lang: change.from, ticket: pending.ticket } : null;
+        // A proxy can abandon a lookup that reaches us after the next lookup. The row
+        // and language still match. Let the active caller check once more without
+        // giving an old write the new ticket or displacing the pending choice.
+        return pending.confirm ? { id: change.id, lang: change.from, ticket: pending.ticket } : "ticket_changed" as const;
       }
       this.#languageTickets.delete(slot);
       this.#db.run("UPDATE push SET lang = ? WHERE id = ?", change.lang, change.id);

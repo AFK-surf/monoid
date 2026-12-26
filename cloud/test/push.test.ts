@@ -2282,6 +2282,23 @@ test("a language change only updates the current session's existing push registr
     assert.equal((await deliver()).lang, "en");
     assert.equal((await register(h, aliceTokens, "POST", update)).status, 204);
     assert.equal((await deliver()).lang, "ja");
+    // A lookup abandoned at a proxy reaches the Directory after the English lookup.
+    const english = await read();
+    const lateRead = await read();
+    assert.ok(english && lateRead && english.ticket !== lateRead.ticket);
+    const backToEnglish = { ...update, ticket: english.ticket, from: "ja", lang: "en" };
+    const conflict = await register(h, aliceTokens, "POST", backToEnglish);
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await conflict.json(), { error: "push_ticket_changed" });
+    assert.equal((await deliver()).lang, "ja");
+    const fresh = await read();
+    assert.equal(fresh?.id, first.id);
+    assert.equal(fresh.lang, "ja");
+    assert.equal((await register(h, aliceTokens, "POST", { ...backToEnglish, ticket: fresh.ticket })).status, 204);
+    assert.equal((await deliver()).lang, "en");
+    const reset = await read();
+    assert.ok(reset);
+    assert.equal((await register(h, aliceTokens, "POST", { ...update, ticket: reset.ticket })).status, 204);
     // With no outstanding ticket the Directory may ask for confirmation, but must not write.
     const lost = { ...update, from: "ja", lang: "en" };
     const again = await register(h, aliceTokens, "POST", lost);
@@ -2329,6 +2346,34 @@ test("a language change only updates the current session's existing push registr
     assert.equal((await register(h, aliceTokens, "POST", { ...update, id: next.id, ticket: unchanged?.ticket })).status, 204);
     assert.equal((await read())?.lang, "ja");
     assert.equal("noticeCode" in await deliver(), false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("turning push off during a phone token change leaves no target for the next notice", async () => {
+  const { h, sent } = await fcmHarness();
+  try {
+    const { station, aliceTokens } = await workspace(h);
+    const dir = await h.object("DIRECTORY", "primary");
+    const tokens = async () => (await dir.sqlRows("SELECT token FROM push")).map((row: { token: string }) => row.token);
+    const change = async (method: "POST" | "DELETE", token: string) => {
+      assert.equal((await register(h, aliceTokens, method, { kind: "fcm", token })).status, 204);
+    };
+    for (const submitted of [false, true]) {
+      await change("POST", "phone-A");
+      assert.deepEqual(await tokens(), ["phone-A"]);
+      await change("DELETE", "phone-A");
+      if (submitted) {
+        await change("POST", "phone-B");
+        assert.deepEqual(await tokens(), ["phone-B"]);
+        await change("DELETE", "phone-B");
+      }
+      assert.deepEqual(await tokens(), []);
+      assert.deepEqual(await (await notify(h, station, [notice(ALICE, { kind: "failed" })])).json(), { sent: 0 });
+      await h.settled();
+      assert.equal(sent().length, 0);
+    }
   } finally {
     await h.close();
   }

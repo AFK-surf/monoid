@@ -640,11 +640,15 @@ test "a late push registration reply cannot redirect a language change to the ol
   core.set_asks_host(ww_host(kept))
   let earlier : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
   let sent : Array[String] = []
-  core.set_cloud_op_executor(fn(_, _, _, body, _, _, answer) {
+  let removed : Array[String] = []
+  core.set_cloud_op_executor(fn(_, method, _, body, _, _, answer) {
     let b = body.unwrap_or(base_codec::json_null())
     let channel = j_str(b, "kind")
     let token = j_str(b, "token")
-    if channel == "fcm" && token == "old" {
+    if method == "DELETE" {
+      removed.push(token)
+      answer(Ok(base_codec::json_null()))
+    } else if channel == "fcm" && token == "old" {
       earlier.push(answer)
     } else if channel == "language" {
       sent.push(if base_codec::json_get(b, "id").is_none() { "lookup " + token } else { "update " + token })
@@ -666,6 +670,7 @@ test "a late push registration reply cannot redirect a language change to the ol
     #|{"id":4,"call":"push.register","params":{"kind":"fcm","token":"current"}}
   )
   ww_must(earlier.length() == 1 && core.push_pushing, "replacement accepted")
+  ww_must(removed == ["old"], "retire only the old address")
   earlier[0](Ok(base_codec::json_null()))
   let _ = ww_ok(ww_now(core,
     #|{"id":5,"call":"prefs.set","params":{"language":"ja"}}
@@ -733,4 +738,123 @@ test "a push language change confirms the same registration only once after a re
     #|{"id":4,"call":"prefs.set","params":{"language":"ja"}}
   ))
   ww_must(tickets.join(",") == "first,replacement", "confirm once with the new ticket")
+}
+
+test "turning push off during a token change retires both submitted addresses" {
+  for phase in ["saving", "submitted", "timeout"] {
+    let submitted = phase != "saving"
+    let rt = effect::Runtime::new()
+    let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+    let kept : Map[String, Bytes] = Map::new()
+    let host = ww_host(kept)
+    let disk = host.kept
+    let writes : Array[() -> Unit] = []
+    let replies : Array[() -> Unit] = []
+    let observed = KeptHost::{ ..disk, set_k: fn(key, bytes, k) {
+      if key == PUSH_KEY && bytes_to_str(bytes).contains("phone-B") {
+        writes.push(fn() { (disk.set_k)(key, bytes, k) })
+      } else {
+        (disk.set_k)(key, bytes, k)
+      }
+    } }
+    core.set_asks_host(AsksHost::{ ..host, kept: observed })
+    let requests : Array[String] = []
+    core.set_cloud_op_executor(fn(_, method, _, body, _, _, answer) {
+      let token = j_str(body.unwrap_or(base_codec::json_null()), "token")
+      requests.push(method + " " + token)
+      if phase == "timeout" && requests.length() == 2 {
+        answer(Err(protocol::CoreError::{ code: "gateway_timeout", message: "removal timed out" }))
+        return
+      }
+      let reply = fn() { answer(Ok(base_codec::json_null())) }
+      if token == "phone-B" && method == "POST" { replies.push(reply) } else { reply() }
+    })
+    ww_later(core,
+      #|{"id":1,"call":"push.register","params":{"kind":"fcm","token":"phone-A"}}
+    )
+    ww_later(core,
+      #|{"id":2,"call":"push.register","params":{"kind":"fcm","token":"phone-B"}}
+    )
+    ww_must(writes.length() == 1 && requests == ["POST phone-A"], "save the new address before retiring the old one")
+    if submitted { writes[0]() }
+    ww_must(replies.length() == (if submitted { 1 } else { 0 }), "replacement on the wire")
+    ww_later(core,
+      #|{"id":3,"call":"notify.set","params":{"on":false}}
+    )
+    if submitted { replies[0]() } else { writes[0]() }
+    ww_must(ok_value(frame_of(ops_frames(core), 3)).is_some(), "notifications turned off")
+    ww_later(core,
+      #|{"id":4,"call":"push.unregister","params":{}}
+    )
+    let expected = if submitted { ["POST phone-A", "DELETE phone-A", "POST phone-B", "DELETE phone-B"] } else { ["POST phone-A", "DELETE phone-A"] }
+    if phase == "timeout" { expected.push("DELETE phone-A") }
+    ww_must(requests == expected && !core.push_pushing && kept.get(PUSH_KEY).is_none(), requests.join(","))
+    writes.clear()
+    replies.clear()
+  }
+}
+
+test "a failed replacement keeps the push language change on the current phone" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let kept : Map[String, Bytes] = Map::new()
+  let host = ww_host(kept)
+  let disk = host.kept
+  let failing = KeptHost::{ ..disk, set_k: fn(key, bytes, k) {
+    if key == PUSH_KEY && bytes_to_str(bytes).contains("phone-B") { k(Err("storage full")) } else { (disk.set_k)(key, bytes, k) }
+  } }
+  core.set_asks_host(AsksHost::{ ..host, kept: failing })
+  let lookup : Array[() -> Unit] = []
+  let posts : Array[String] = []
+  core.set_cloud_op_executor(fn(_, method, _, body, _, _, answer) {
+    let b = body.unwrap_or(base_codec::json_null())
+    ww_must(method == "POST" && j_str(b, "token") == "phone-A", "only the original phone")
+    if j_str(b, "kind") == "language" && base_codec::json_get(b, "id").is_none() {
+      lookup.push(fn() { answer(Ok(base_codec::json_obj([("id", base_codec::json_str("one")), ("lang", base_codec::json_str("en")), ("ticket", base_codec::json_str("first"))]))) })
+    } else {
+      posts.push(j_str(b, "kind") + " " + j_str(b, "lang"))
+      answer(Ok(base_codec::json_null()))
+    }
+  })
+  let _ = ww_ok(ww_now(core,
+    #|{"id":1,"call":"prefs.set","params":{"language":"en"}}
+  ))
+  ww_later(core,
+    #|{"id":2,"call":"push.register","params":{"kind":"fcm","token":"phone-A"}}
+  )
+  let _ = ww_ok(ww_now(core,
+    #|{"id":3,"call":"prefs.set","params":{"language":"ja"}}
+  ))
+  ww_later(core,
+    #|{"id":4,"call":"push.register","params":{"kind":"fcm","token":"phone-B"}}
+  )
+  ww_must(lookup.length() == 1 && err_code(frame_of(ops_frames(core), 4)) == "storage_error", "new token did not save")
+  lookup[0]()
+  lookup.clear()
+  ww_must(posts == ["fcm en", "language ja"], posts.join(","))
+}
+
+test "only a replaced push ticket lets the active language choice check again" {
+  for code in ["push_ticket_changed", "push_changed"] {
+    let core = ww_web_push([])
+    let seen : Array[String] = []
+    core.set_cloud_op_executor(fn(_, _, _, body, _, may, answer) {
+      let b = body.unwrap_or(base_codec::json_null())
+      ww_must(may() && j_str(b, "kind") == "language" && seen.length() < 4, "no new registration or second retry")
+      if base_codec::json_get(b, "id").is_none() {
+        let ticket = if seen.is_empty() { "first" } else { "fresh" }
+        seen.push("read")
+        answer(Ok(base_codec::json_obj([("id", base_codec::json_str("one")), ("lang", base_codec::json_str("en")), ("ticket", base_codec::json_str(ticket))])))
+      } else {
+        ww_must(j_str(b, "id") == "one" && j_str(b, "from") == "en" && j_str(b, "lang") == "ja", "same row and choice")
+        seen.push(j_str(b, "ticket"))
+        answer(Err(protocol::CoreError::{ code, message: code }))
+      }
+    })
+    let _ = ww_ok(ww_now(core,
+      #|{"id":4,"call":"prefs.set","params":{"language":"ja"}}
+    ))
+    let expected = if code == "push_changed" { "read,first" } else { "read,first,read,fresh" }
+    ww_must(seen.join(",") == expected, seen.join(","))
+  }
 }

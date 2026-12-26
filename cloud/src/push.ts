@@ -84,16 +84,26 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     else if (kind === "fcm" && validToken(input.token)) address = input.token;
     else if (kind === "apns" && validApnsToken(input.token)) address = input.token.toLowerCase();
     else return reply({ error: "invalid_request" }, 400);
-    if (input.id === undefined && input.ticket === undefined && input.lang === undefined && input.from === undefined) {
-      return reply(await dir.pushLanguage(sub, sid, kind, address));
-    }
     const { id, ticket, from, lang } = input;
-    if (typeof id !== "string" || typeof ticket !== "string" || !ticket || typeof from !== "string" || !isLang(lang)) {
-      return reply({ error: "invalid_request" }, 400);
+    try {
+      if (id === undefined && ticket === undefined && lang === undefined && from === undefined) {
+        return reply(await dir.pushLanguage(sub, sid, kind, address));
+      }
+      if (typeof id !== "string" || typeof ticket !== "string" || !ticket || typeof from !== "string" || !isLang(lang)) {
+        return reply({ error: "invalid_request" }, 400);
+      }
+      const updated = await dir.pushLanguage(sub, sid, kind, address, { id, ticket, from, lang });
+      if (!updated) return reply({ error: "push_changed" }, 409);
+      if (updated === "ticket_changed") return reply({ error: "push_ticket_changed" }, 409);
+      return "ticket" in updated ? reply(updated) : new Response(null, { status: 204 });
+    } catch (error) {
+      // The previous Directory can still be serving requests while the Worker rolls out.
+      if (error instanceof Error && (error instanceof TypeError || error.name === "TypeError") &&
+          (error.message.includes('does not implement the method "pushLanguage"') || error.message.includes("pushLanguage is not a function"))) {
+        return reply({ error: "push_unavailable" }, 503);
+      }
+      throw error;
     }
-    const updated = await dir.pushLanguage(sub, sid, kind, address, { id, ticket, from, lang });
-    if (!updated) return reply({ error: "push_changed" }, 409);
-    return "ticket" in updated ? reply(updated) : new Response(null, { status: 204 });
   }
   if (input.kind === "liveactivity") {
     const reg = liveRegistration(input, clock.now());

@@ -1293,3 +1293,56 @@ test "a promoted account keeps its own change of push language" {
   sl_must(kept.get(sync::PUSH_KEY) == original, "no local push writes")
   sl_must(emitted("\"id\":34,\"ok\"") == 1 && emitted("\"id\":34,") == 1, "one preference reply")
 }
+
+test "a promoted account registers the new phone address after removing the old one" {
+  for early in [true, false] {
+    let h = Harness::new()
+    let a = sl_account("a")
+    let b = sl_account("b")
+    let dev = sl_session(h, a, [a, b])
+    wire_asks_host(dev.core, h.sh, false)
+    let peer = sl_open(h, dev, b.sub)
+    let kept : Map[String, Bytes] = Map::new()
+    let settle = fn(slot : RuntimeSession) -> Unit {
+      let _ = h.rt.run_ready()
+      rat_storage(h, kept)
+      let _ = drain_and_emit(slot)
+      rat_storage(h, kept)
+    }
+    let take = fn(slot : RuntimeSession) -> HeldCall {
+      settle(slot)
+      guard h.take_fetch(IT_ORIGIN + "/v1/push") is Some(call) else { panic("missing push") }
+      call
+    }
+    send(h, dev, "{\"id\":31,\"call\":\"notify.set\",\"params\":{\"on\":true}}")
+    settle(dev)
+    send(h, dev, "{\"id\":32,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"old\"}}")
+    for account in [a, b] {
+      let initial = take(dev)
+      sl_must(rcc_method(initial) == "POST" && call_header(initial, "authorization") == "Bearer " + account.access, "first registration")
+      h.reply(initial, 204, "")
+    }
+    settle(dev)
+    send(h, dev, "{\"id\":33,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"new\"}}")
+    let first = take(dev)
+    sl_must(rcc_method(first) == "DELETE" && call_header(first, "authorization") == "Bearer " + a.access, "first removal")
+    let leave = fn() -> Unit {
+      send(h, dev, "{\"id\":34,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + a.sub + "\"}}")
+      h.reply(so_logout(h), 204, "")
+      settle(peer)
+      sl_must(dev.stopped && is_primary_slot(peer) && peer.core.notify_on, "promotion")
+    }
+    if early { leave() }
+    h.reply(first, 204, "")
+    let pending = take(slot_dev(dev))
+    sl_must(rcc_method(pending) == "DELETE" && call_header(pending, "authorization") == "Bearer " + b.access, "second removal")
+    if !early { leave() }
+    h.reply(pending, 204, "")
+    let fresh = take(peer)
+    sl_must(rcc_method(fresh) == "POST" && call_header(fresh, "authorization") == "Bearer " + b.access &&
+      bytes_to_str(fresh.bytes.unwrap_or(Bytes::new(0))).contains("\"token\":\"new\""), "the remaining account registers the new address")
+    h.reply(fresh, 204, "")
+    settle(peer)
+    sl_must(h.fetches_of(IT_ORIGIN + "/v1/push") == 0 && emitted("\"id\":33,") == 1, "one answer and no more registrations")
+  }
+}
