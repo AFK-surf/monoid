@@ -131,7 +131,12 @@ export async function mailAdded(env: Env, lang: Lang, workspace: string, mail: A
   const sent = await Promise.allSettled(mail.to.map((m) => sendAdded(env, lang, m.email, m.joined, mail.inviter, mail.workspace)));
   const failed = mail.to.filter((_, i) => sent[i]!.status === "rejected").map((m) => m.email);
   for (const s of sent) if (s.status === "rejected") console.warn(`an added member's mail not sent: ${(s.reason as { code?: string })?.code ?? s.reason}`);
-  await env.DIRECTORY.getByName("primary").mailFailed(workspace, failed, mail.to.filter((_, i) => sent[i]!.status === "fulfilled").map((m) => m.email));
+  const ok = mail.to.filter((_, i) => sent[i]!.status === "fulfilled").map((m) => m.email);
+  try {
+    await onceMore(() => env.DIRECTORY.getByName("primary").mailFailed(workspace, failed, ok));
+  } catch (error) {
+    console.warn(`mailAdded: failed to record mail outcome for ${workspace}:`, error);
+  }
   return failed;
 }
 
@@ -481,7 +486,10 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       ? await primaryEvents(request, env, claims, socket.protocol)
       // On the account's object, which checks the session itself (and, on the test channel, that it is let in).
       : await onceMore(() => env.ACCOUNTS.getByName(claims.sub).fetch(new Request("https://account/events", { headers: eventHeaders })));
-    if (answer.status === 403) return noted(notBetaReply(env, request), { "stillfail.ws.reason": "not_beta" });
+    if (answer.status === 403) {
+      await answer.body?.cancel().catch(() => {});
+      return noted(notBetaReply(env, request), { "stillfail.ws.reason": "not_beta" });
+    }
     const reason = EVENTS_REFUSED[answer.status];
     return reason ? noted(answer, { "stillfail.ws.reason": reason }) : answer;
   }
@@ -878,7 +886,8 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   }
   // The workspace lock, coordinated via linear CAS on Directory (directory.ts, lock.ts).
   if (kind === "lock" && !target) {
-    const after = url.searchParams.has("after") ? Number(url.searchParams.get("after")) : -1;
+    const afterRaw = url.searchParams.get("after");
+    const after = afterRaw !== null && /^-?[0-9]+$/.test(afterRaw) ? Number(afterRaw) : -1;
     if (method === "GET") return directory(() => readDirectory(env, (d) => d.lock(sub, ws, Number.isSafeInteger(after) ? after : -1)));
     if (method === "POST") {
       // (any other write held to LOCK_BODY of the bytes it came as, as before `replaceMoved` made room)
@@ -930,7 +939,15 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (action && parts[4] === "ready" && parts.length === 5 && method === "POST") return directory(async () => {
       // (`noted`: its page told, whatever was pushed; none where the workspace is not in safe mode)
       const { notify, cooled, off } = await dir.readyLockRequest(sub, ws, action);
-      return { sent: notify ? await lockRequestPush(env, notify.devices, ws, notify.title, "cloud.notice.approveReady", notify.name, notify.tag) : 0, noted: off !== true, ...(cooled ? { cooled: true } : {}) };
+      let sent = 0;
+      if (notify) {
+        try {
+          sent = await lockRequestPush(env, notify.devices, ws, notify.title, "cloud.notice.approveReady", notify.name, notify.tag);
+        } catch (error) {
+          console.warn(`lock ready push: ${error}`);
+        }
+      }
+      return { sent, noted: off !== true, ...(cooled ? { cooled: true } : {}) };
     });
     if (action && parts.length === 4 && method === "DELETE") return directory(() => dir.dropLockRequest(sub, ws, action));
   }
@@ -984,6 +1001,7 @@ export async function blockAccount(env: Env, sub: string, on: boolean): Promise<
     return answer;
   }
   if (answer.status === 404 && (await dir.identityProfile(sub))) {
+    await answer.body?.cancel().catch(() => {});
     await dir.setBlocked(sub, on);
     return reply({ blocked: on });
   }
