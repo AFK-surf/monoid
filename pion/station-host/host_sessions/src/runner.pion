@@ -13,7 +13,8 @@ import "crypto"
 import "station_sys"
 
 struct RunnerInput {
-  // What its runner is to name the turn's prompt by, "" for nothing (written_marks.pion).
+  // What its runner is to name the turn's prompt by, "" for nothing; for a turn taken up, what was written into it
+  // before (`taken_first`, written_marks.pion).
   mark : String
   compact : Bool
   resume : String

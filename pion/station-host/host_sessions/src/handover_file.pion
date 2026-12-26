@@ -1136,7 +1136,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         Err(err) => log_err(err.message)
         _ => ()
       }
-      Some(WrittenMarks(key, turn, marks, noted)) => { let _ = written_marks_told(db, owner, key, turn, marks, log_err); let _ = noted.send(true) }
+      Some(WrittenMarks(key, turn, marks, noted)) => { let _ = written_marks_told(db, owner, key, turn, marks, log_err, noted=Some(noted)); noted.close() }
       Some(Written(key, turn)) => match owner.active.get(key) {
         Some(r) if r.turn == turn => {
           if r.direct_in_flight() {

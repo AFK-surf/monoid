@@ -76,7 +76,7 @@ test "MAR wire opens, ignores recoverable faults, handles late steer, retunes on
   }
   let link = MarLink::{p:BridgeProcess::new(io,false),parser:parse_mar::Session::new(None,None),profile:"p",cwd:"/test",
     revision:0L,last:0L,read:0L,lease:d::external_credential_lease("p"),settings:"",
-    background:fn() -> Bool { false }}
+    background:fn() -> Bool { false },mark:fn(_ : String) -> Unit { () }}
   let stop = host_runtime::CancelToken::new()
   for name in ["steer","compact","cancel","adopt","recover"] {
     let token = host_runtime::CancelToken::new()

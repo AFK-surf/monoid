@@ -95,10 +95,12 @@ struct CodexWaits {
   interrupts : Array[(String,String)]
   // Since when it is asked for a sign of life (`codex_probe`; -1: it is not).
   mut probe_at : Int64
+  // Names the next line written to its runner (written_marks.pion).
+  mut mark : (String) -> Unit
 }
 
 fn CodexWaits::new() -> CodexWaits {
-  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), stray_turns: Map::new(), unended: None, left: Map::new(), interrupts: [], probe_at: -1L }
+  CodexWaits::{ clock: CodexClock::{ last: -1L, at: 0L, woke: -1L }, strays: Map::new(), stray_turns: Map::new(), unended: None, left: Map::new(), interrupts: [], probe_at: -1L, mark: fn(_ : String) -> Unit { () } }
 }
 
 // One turn's waits, in its loop's time (`CodexClock`).

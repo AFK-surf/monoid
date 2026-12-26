@@ -136,7 +136,7 @@ fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : Str
   let line = inbound_timed_line(prompt, now)
   let text = if q.codex { match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line } } else { "" }
   if q.codex {
-    for b in q.written { if b.text == text { return false } }
+    for b in q.written { if codex_same_text(b.text, text) { return false } }
   }
   let seq = q.seq + 1
   if !self.input.send("seq:" + seq.to_string() + (if mark == "" { "" } else { " " + mark }) + "\n" + line) { return false }
@@ -178,7 +178,11 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       }
     }
     Rejected => {
-      if seq != q.seq || r.pending.is_none() { return Ok(false) }
+      // (taken up as written by the station before, then heard refused: it goes back as any refused one)
+      let rest : Array[WrittenInput] = []
+      if r.pending.is_none() && seq > q.read { for b in q.written { if b.seq != seq { rest.push(b) } } } else { rest.extend(q.written) }
+      if rest.length() < q.written.length() { q.written = rest }
+      else if seq != q.seq || r.pending.is_none() { return Ok(false) }
       r.pending = None
       r.steerable = false
       r.refresh_unread()

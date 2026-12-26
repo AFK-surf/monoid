@@ -47,8 +47,9 @@ fn vibe_init_pending_steers(p : AcpProcess, prompt : String) -> Map[String, Vibe
   pending
 }
 
-fn vibe_send_steer(p : AcpProcess, session : String, steer_text : String, pending : Map[String, VibePendingSteer], seq : Int = 0) -> Result[Unit, String] {
+fn vibe_send_steer(p : AcpProcess, session : String, steer_text : String, pending : Map[String, VibePendingSteer], seq : Int = 0, mark~ : String = "") -> Result[Unit, String] {
   let sid = acp_new_id("vibe")
+  if mark != "" { (p.warm.vibe_mark)(mark_known(mark, sid)) }
   acp_call(
     p.io,
     sid,
@@ -122,7 +123,37 @@ fn vibe_handle_steer_reply(p : AcpProcess, kept : KeptTranscript, run : AcpRun, 
         let _ = input.receipt(p.warm.vibe_sequences.get(id).unwrap_or(0), BatchReceipt::Rejected)
       }
     }
-    None => ()
+    // (one taken up from the station before, its answer come after all: refused, it is given again)
+    None => {
+      if asked_stop < 0L && vibe_waits_read(p, id) && (!matches_null(prop(frame, "error")) || !(prop(prop(frame, "result"), "accepted") is Bool(true))) {
+        let seq = p.warm.vibe_sequences.get(id).unwrap_or(0)
+        let _ = p.warm.vibe_sequences.remove(id)
+        let rest : Array[(String, Bool)] = []
+        for r in p.warm.vibe_pending_reads { if r.0 != id { rest.push(r) } }
+        p.warm.vibe_pending_reads = rest
+        if seq > 0 { let _ = input.receipt(seq, BatchReceipt::Rejected) }
+        drain_vibe_pending_reads(p, input)
+      }
+    }
   }
   Ok(())
+}
+
+fn vibe_waits_read(p : AcpProcess, id : String) -> Bool {
+  for r in p.warm.vibe_pending_reads { if r.0 == id { return true } }
+  false
+}
+
+// What the station before wrote into the turn (written_marks.pion), each waited on till Vibe says it read it. What the
+// turn began with is delivered as it is written, here as in any turn: Vibe says nothing of it. Whether `raw` was that,
+// and no steer.
+fn vibe_marks_taken(p : AcpProcess, input : RunnerInput, raw : String) -> Bool {
+  let taken = match taken_of(raw) { Some(t) => t; None => return false }
+  for t in taken {
+    if t.seq <= 0 { continue }
+    if !t.id.starts_with("vibe:") { let _ = input.receipt(t.seq, BatchReceipt::Through); continue }
+    p.warm.vibe_sequences.set(t.id, t.seq)
+    p.warm.vibe_pending_reads.push((t.id, false))
+  }
+  true
 }

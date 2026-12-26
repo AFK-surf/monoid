@@ -86,6 +86,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         agy_state_in(if dir == "" { None } else { Some(dir) },input.data,input.key).unwrap_or(AgyState::unwatched())
       } else { agy_state(spec,input.data,input.key)? }
       let p = AcpProcess::new(io,spec,input,state,profile_id=profile_id)
+      if spec.runtime is Vibe { p.warm.vibe_mark = fn(m : String) -> Unit { link.mark = m } }
       let borrowed = profile_id != "" && borrowed_profile(w, input.data, profile_id)
       if spec.runtime is Vibe && borrowed {
         p.warm.vibe_share = vibe_share
@@ -147,7 +148,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         credential_lease: None,
       })
     }
-    Mar => mar_agent(w, io, taken, runner, snap, first.input, profile_id, spec.cwd, stop)
+    Mar => mar_agent(w, io, taken, runner, snap, first.input, profile_id, spec.cwd, stop, mark=fn(m : String) -> Unit { link.mark = m })
     Cursor | Copilot | Pi => {
       let p = BridgeProcess::new(io,taken)
       if taken {

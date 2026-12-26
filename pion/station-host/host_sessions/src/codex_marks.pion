@@ -1,0 +1,44 @@
+import "base_codec"
+import "crypto"
+import "host_runtime"
+
+// What a Codex app-server was written, named to its runner by the request's id and its text (written_marks.pion): Codex
+// says it accepted a message by the first, and that it read it by the second alone. A station taking the app-server up
+// reads its output from where the turn began, so each echo comes again, those of what was read long ago too.
+
+// A text as a mark says it: never the words themselves.
+fn codex_text_name(text : String) -> String { "sha256:" + crypto::sha256_hex(text.to_bytes()) }
+
+// Whether `text` is what was expected, by itself or by its name.
+fn codex_same_text(expected : String, text : String) -> Bool { expected == text || (expected.starts_with("sha256:") && expected == codex_text_name(text)) }
+
+// The next request (`state.next_id`) named to the runner by `mark`, "" for one with nothing to give again.
+fn codex_mark(state : CodexState, mark : String, text : String) -> Unit {
+  if mark != "" { (state.waits.mark)(mark_known(mark, state.next_id.to_string(), text=codex_text_name(text))) }
+}
+
+// `raw` if it says what the station before wrote into `turn`: each waits for its echo, as one accepted here does. One
+// settled (`seq` -1) only takes its own echo, where a later one waits for the same words. Any other `raw` is a steer.
+fn codex_marks_taken(state : CodexState, turn : ThreadTurn, raw : String) -> Bool {
+  let taken = match taken_of(raw) { Some(t) => t; None => return false }
+  for i in 0..<taken.length() {
+    let t = taken[i]
+    let id = match parse_pos_int(t.id) { Some(n) => n; None => continue }
+    let mut echoed = t.seq > 0
+    for j in (i + 1)..<taken.length() { if taken[j].seq > 0 && taken[j].text == t.text { echoed = true } }
+    if echoed && t.text != "" && !state.pending.contains(id) { state.pending.set(id, Answer::Accepted(turn, t.text, if t.seq > 0 { t.seq } else { -1 })) }
+  }
+  true
+}
+
+// The turns followed on the runner `link` told what it took for them, before its output is read on. One not told (the
+// station stopping, its connection gone) is followed all the same.
+fn codex_marks_ask(w : World, account : AccountRunner, state : CodexState, run : CodexRun, link : RunnerSocket) -> Unit {
+  state.waits.mark = fn(m : String) -> Unit { link.mark = m }
+  if run.followed.length() == 0 { return }
+  let inputs : Array[RunnerInput] = []
+  for f in run.followed { inputs.push(f.0.input) }
+  if let Ok(told) = written_marks_ask(w, link, inputs, account.stop, account.leave) {
+    for i in 0..<told.length() { run.followed[i] = (CodexTurn::{ ..run.followed[i].0, input: told[i] }, run.followed[i].1) }
+  }
+}

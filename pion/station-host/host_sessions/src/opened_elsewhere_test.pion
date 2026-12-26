@@ -153,7 +153,7 @@ fn oe_mar(made_in : String, made_on : String, prompt : String, compact~ : Bool =
       let p = BridgeProcess::new(bs_io([], answer), false)
       p.session = turn.input.resume
       let link = MarLink::{ p, parser: parse_mar::Session::new(None, None), profile: "p", cwd: "/test", revision: 0L, last: 0L, read: 0L,
-        lease: station_drivers::external_credential_lease("p"), settings: "", background: fn() -> Bool { false } }
+        lease: station_drivers::external_credential_lease("p"), settings: "", background: fn() -> Bool { false }, mark: fn(_ : String) -> Unit { () } }
       let agent = WarmAgent::{
         idle: None, bg: None,
         turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit, String] { link.exchange(t, t.input.stop, fk) },

@@ -74,6 +74,7 @@ fn codex_follow(state : CodexState, run : CodexRun, t : CodexTurn, remote : Stri
   let now = now_ms()
   state.turns.set(input.key, ThreadTurn::{request:t,turn_id:remote,cancel_at:-1L,interrupt_sent:run.interrupts.get(input.turn) is Some(SentSwitch),thread_id:input.resume,restarting:false,fresh:false,started_ms:now,first_output_ms:-1L,last_event_ms:now,retry_count:0,last_retry_error:"",overload_retries:0,overload_first_ms:-1L,overload_notified:false,overload_aborted:false,overload_error:"",live:codex_live_new(),wait:CodexWait::new(given=state.waits.clock.at,unknown=true)})
   state.loaded.set(input.key, (input.resume, ""))
+  match taken_first(input) { Some(raw) => { let _ = codex_marks_taken(state, state.turns[input.key], raw) }; None => () }
   run.from.set(input.key, FROM_BEFORE)
   run.prompted.set(input.turn, true)
 }
@@ -142,6 +143,7 @@ fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : 
   let watch = CodexLink::{ lost: false, closed: false }
   let io = watch.over(link_io(w, link), link)
   let on_log = fn(msg : String) -> Unit { io_eprintln(w, msg) }
+  codex_marks_ask(w, account, state, run, link)
   let result = codex_actor_loop_on(io, account, state, first, run, on_log~, renewals=leaving)
   // (its connection lost as it was let go: its turns go on in it for the next process all the same)
   let lost = watch.lost && result.is_err() && !host_runtime::cancelled(account.leave)
@@ -471,7 +473,7 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     interrupted.push((turn, turn_stop, stopping, switching.get(key) == Some(turn), pending))
     let input = RunnerInput::{ mark: "", compact: false, data: owner.data, mid_turn_waits: Some(owner.retries.mid_waits), profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, ws: text_column(row, "ws"), share: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
     followed.push((CodexTurn::{ input: input, options: "", prompt: "", stop: turn_stop, service_tier: "" }, field(remote_ids, key)))
-    owner.active_put(key, Running::{ queue: steer_queue("codex"), progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
+    owner.active_put(key, Running::{ queue: SteerQueue::{ ..steer_queue("codex"), asking: true }, progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
     cmft_adopt_running_turn(w, db, owner, key, row, turn_id=turn)
     owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
   }

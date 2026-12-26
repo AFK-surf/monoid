@@ -380,7 +380,7 @@ test "batch steer hold: MAR consumption reports the matching sequence only" {
   let input = warm_input("01M9MM82A0MM7RNDKB8F4FM54C")
   let link = MarLink::{ p: BridgeProcess::new(cl_noop_io(), false), parser: parse_mar::Session::new(None, None), profile: "p", cwd: "/test",
     revision: 1L, last: 42L, read: 40L, lease: station_drivers::external_credential_lease("p"), settings: "",
-    background: fn() -> Bool { false } }
+    background: fn() -> Bool { false }, mark: fn(_ : String) -> Unit { () } }
   link.p.session = input.resume
   let batches : Map[Int64, Int] = Map::new()
   batches.set(41L, 3)
