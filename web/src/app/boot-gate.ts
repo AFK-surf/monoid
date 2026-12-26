@@ -86,7 +86,7 @@ export const stayedRoute = (): string | null => stayRoute;
 /** Whether the page was loaded again, come back to, or is at an entry the app numbered (page-history.ts): no link just
  *  opened. */
 export function isPageRevisit(historyState: unknown, navType: string | undefined): boolean {
-  return isNumbered(historyState) || (navType !== undefined && navType !== "navigate");
+  return isNumbered(historyState) || navType === "reload" || navType === "back_forward";
 }
 
 /** Whether the address is the browser extension's share popup (share.ts): it signs in its own way. */
@@ -179,31 +179,56 @@ export function linkStep(p: BootPorts): { where: Where; routeKey: string; deskto
 export const TAB_WORKSPACE_KEY = "stillfail.tabWorkspace";
 export const TAB_WORKSPACE_LINK_KEY = "stillfail.tabWorkspaceLink";
 
-export function forgetStaleTabWorkspace(session: KeptIn | null): void {
+const remove = (storage: KeptIn | null, key: string): void => {
   try {
-    const link = session?.getItem(TAB_WORKSPACE_LINK_KEY) ?? null;
-    if (link === null || session?.getItem(TAB_WORKSPACE_KEY) !== link) {
-      session?.removeItem(TAB_WORKSPACE_KEY);
-      session?.removeItem(TAB_WORKSPACE_LINK_KEY);
-    }
+    storage?.removeItem(key);
   } catch {
     // (storage refused: nothing kept to forget)
   }
+};
+
+export function forgetStaleTabWorkspace(session: KeptIn | null): void {
+  let link: string | null = null;
+  let current: string | null = null;
+  try {
+    link = session?.getItem(TAB_WORKSPACE_LINK_KEY) ?? null;
+    current = session?.getItem(TAB_WORKSPACE_KEY) ?? null;
+  } catch {
+    // (storage refused: nothing kept to forget)
+    return;
+  }
+  if (!link || current !== link) {
+    remove(session, TAB_WORKSPACE_KEY);
+    remove(session, TAB_WORKSPACE_LINK_KEY);
+  }
 }
+
+const safeProbe = (probe: () => boolean): boolean => {
+  try {
+    return probe() === true;
+  } catch {
+    return false;
+  }
+};
 
 /** Step 2 (see the file's head), at `where`: `offerUrl` the desktop app's address where it may be offered. */
 export async function webStep(p: BootPorts, where: Where, offerUrl: string | null): Promise<BootAction> {
   const hasGraphics = (checkWebgl2: () => boolean): boolean =>
-    hasSupportedGraphics(where.search, checkWebgl2, p.hasWebgpu ? () => p.hasWebgpu!() : undefined);
+    hasSupportedGraphics(where.search, () => safeProbe(checkWebgl2), p.hasWebgpu ? () => safeProbe(() => p.hasWebgpu!()) : undefined);
   const unsupported = (strict = false): BootAction | null =>
-    !p.hasWasmJspi()
+    !safeProbe(() => p.hasWasmJspi())
       ? { kind: "jspi-guide" }
       : !hasGraphics(() => (strict && p.hasWebgl2Strict ? p.hasWebgl2Strict() : p.hasWebgl2()))
         ? { kind: "gpu-guide" }
         : null;
   const app = (): BootAction => unsupported(false) ?? { kind: "boot-app" };
   if (p.webdriver || isSharePopup(where.pathname, where.search)) return app();
-  const auth = await p.probeAuth();
+  let auth: AuthProbeState = "unknown";
+  try {
+    auth = await p.probeAuth();
+  } catch {
+    auth = "unknown";
+  }
   if (auth !== "signed-out") return app();
   forgetStaleTabWorkspace(p.session);
   if (offerUrl !== null) return { kind: "offer-signed-out", offerUrl, routeKey: routeOf(where), where };
