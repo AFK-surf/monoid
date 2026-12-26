@@ -273,3 +273,8 @@ pub fn workspaces_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedWork
 pub fn preview_load_of(v : Option[codec::Json]) -> Option[core_bus::TypedPreviewLoadView] {
   match view_said("previewLoad", v) { Some(core_bus::TypedView::PreviewLoad(x)) => Some(x); _ => Option::None }
 }
+
+/// Stations that could be added to a workspace and any pairing under way (`joinable`). Sensitive: never in `last_said`.
+pub fn joinable_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedJoinableView] {
+  match view_said("joinable", v) { Some(core_bus::TypedView::Joinable(x)) => Some(x); _ => Option::None }
+}

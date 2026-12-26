@@ -103,3 +103,27 @@ test "preview_load_of reads native mark, last_said, explicit-null trace JSON, an
   if preview_load_of(Some(tt_codec("{\"percent\":0}"))) is Some(_) { panic("incomplete payload accepted") }
   if preview_load_of(Option::None) is Some(_) || preview_load_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "joinable_view_of decodes wire JSON (bus_supported==false path), binds settings reader, and never caches in last_said" {
+  let raw = "{\"offered\":true,\"loading\":false,\"items\":[{\"station\":\"ws2/st9\",\"id\":\"st9\",\"name\":\"mini\",\"workspace\":\"ws2\",\"workspaceName\":\"Home\",\"online\":true,\"line\":\"Home · Online\",\"needsLock\":true,\"lockedWorkspaces\":[{\"id\":\"ws3\",\"name\":\"Lab\",\"owner\":true}],\"rig\":false,\"canFull\":true}],\"pairing\":{\"stage\":\"waiting\",\"tasks\":false,\"code\":\"K7M-4X2\",\"install\":\"curl i\"}}"
+  let wire = tt_codec(raw)
+  guard joinable_view_of(Some(wire)) is Some(jv) else { panic("joinable wire not decoded") }
+  if !jv.offered || jv.items.items.length() != 1 || !jv.items.items[0].needs_lock || jv.pairing is None { panic("decoded joinable wrong") }
+  if (settings::joinable_view_read.v)(Some(wire)) != Some(jv) { panic("settings joinable reader mismatch") }
+  let empty = ordered_none()
+  let params = codec::Json::Object(empty)
+  for policy in [true, false] {
+    if !topic_policy_sensitive("joinable", params) || topic_policy_lasting_by("joinable", params, policy) || topic_policy_keep_by("joinable", params, true, policy) != 0 || topic_policy_show_kept_by("joinable", params, true, policy) { panic("joinable policy kept") }
+  }
+  let mark = codec::Json::String("joinable mark 1")
+  guard core_bus::view_read("joinable", raw) is Some(view) else { panic("joinable view_read") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  for x in [("profiles", 1), ("joinable", 0)] {
+    last_said_set([])
+    dl_marked(mark, view, fn() { read_topic_state(src, x.0, empty) |> ignore })
+    if last_said.v.length() != x.1 { panic(x.0 + ": kept in last_said " + last_said.v.length().to_string()) }
+  }
+  last_said_set([])
+  if joinable_view_of(Some(mark)) is Some(_) { panic("sensitive joinable leaked after release") }
+}
