@@ -13,18 +13,27 @@ export function markSelectAccount(): void {
 
 /** Whether this sign-in asks which account, the mark let go of. */
 export function takeSelectAccount(): boolean {
+  let marked = false;
   try {
-    const marked = sessionStorage.getItem(KEY) === "1";
-    sessionStorage.removeItem(KEY);
-    return marked;
+    marked = sessionStorage.getItem(KEY) === "1";
   } catch {
     return false;
   }
+  try {
+    sessionStorage.removeItem(KEY);
+  } catch { /* storage refused removal: keep the read result */ }
+  return marked;
 }
 
 /** Whether the core's sign-in address `url` asks which account (`auth.begin` with `prompt=select_account`). */
 export function asksSelectAccount(url: string): boolean {
-  try { return new URL(url, "https://sign-in.invalid").searchParams.get("prompt") === "select_account"; } catch { return false; }
+  try {
+    return new URL(url, "https://sign-in.invalid").searchParams
+      .getAll("prompt")
+      .some((value) => value.split(/\s+/).includes("select_account"));
+  } catch {
+    return false;
+  }
 }
 
 /** The sign-in page's address for signing in as another account from a page at `at` (a console's 切换账号), the

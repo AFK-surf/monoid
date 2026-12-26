@@ -31,7 +31,7 @@ function clearFrom(storage: Storage | null, list: Handed[]): void {
   try {
     const now = taken(storage.getItem(HANDED));
     if (now.length === 0) return;
-    const left = now.filter((a) => !list.some((k) => k.sub === a.sub && k.refresh === a.refresh));
+    const left = now.filter((a) => !list.some((k) => k.sub === a.sub && (k.refresh === a.refresh || a.accessExpires < k.accessExpires)));
     if (left.length === now.length) return;
     if (left.length === 0) storage.removeItem(HANDED);
     else storage.setItem(HANDED, JSON.stringify(left));
@@ -40,16 +40,45 @@ function clearFrom(storage: Storage | null, list: Handed[]): void {
   }
 }
 
+function isHanded(v: unknown): v is Handed {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const a = v as Record<string, unknown>;
+  return typeof a.sub === "string" && a.sub !== ""
+    && typeof a.email === "string"
+    && typeof a.access === "string"
+    && typeof a.refresh === "string"
+    && typeof a.accessExpires === "number" && Number.isFinite(a.accessExpires)
+    && (a.name === undefined || typeof a.name === "string")
+    && (a.picture === undefined || typeof a.picture === "string");
+}
+
+function clearSubFrom(storage: Storage | null, sub: string): void {
+  if (!storage) return;
+  try {
+    const now = taken(storage.getItem(HANDED));
+    if (now.length === 0) return;
+    const left = now.filter((a) => a.sub !== sub);
+    if (left.length === now.length) return;
+    if (left.length === 0) storage.removeItem(HANDED);
+    else storage.setItem(HANDED, JSON.stringify(left));
+  } catch {
+    // Ignore fallback cleanup errors once primary storage holds the newer record.
+  }
+}
+
 /** `account` left for the next core (one of the same person before it replaced). Returns false if storage refused access. */
 export function hand(account: Handed): boolean {
-  if (writeHanded(safeLocal(), account)) return true;
+  if (writeHanded(safeLocal(), account)) {
+    clearSubFrom(safeSession(), account.sub);
+    return true;
+  }
   return writeHanded(safeSession(), account);
 }
 
 function taken(raw: string | null): Handed[] {
   try {
     const list = raw ? JSON.parse(raw) as unknown : [];
-    return Array.isArray(list) ? list as Handed[] : [];
+    return Array.isArray(list) ? list.filter(isHanded) : [];
   } catch { return []; }
 }
 
@@ -75,8 +104,16 @@ export function handedOn(): Handed[] | null {
   }
   if (localList === null) return sessionList.length > 0 ? sessionList : null;
   if (sessionList.length === 0) return localList;
-  const seen = new Set(localList.map((a) => a.sub));
-  return [...localList, ...sessionList.filter((a) => !seen.has(a.sub))];
+  const merged = new Map<string, Handed>();
+  for (const a of localList) {
+    const prev = merged.get(a.sub);
+    if (!prev || a.accessExpires >= prev.accessExpires) merged.set(a.sub, a);
+  }
+  for (const a of sessionList) {
+    const prev = merged.get(a.sub);
+    if (!prev || a.accessExpires > prev.accessExpires) merged.set(a.sub, a);
+  }
+  return [...merged.values()];
 }
 
 /**
