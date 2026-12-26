@@ -1,6 +1,7 @@
 // `ClientCore`: its state and its construction.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "form"
 import "i18n"
@@ -52,6 +53,7 @@ struct SubchatsDeps {
   pth : Option[Int]
   psess : Array[String]
   children : Array[(String, String)]
+  shown : Map[String, (core_bus::TypedOpenedChat, base_codec::Json)]
 }
 
 struct WorkspaceLockSlot {

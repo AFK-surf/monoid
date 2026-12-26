@@ -93,13 +93,13 @@ fn opb_read(s : sqlite_shell::SqliteShell, core : ClientCore, parent : base_code
   let us = clock_monotonic_us() - t0
   let mut steps = 0L
   for i in from..<s.ran_steps.length() { steps += s.ran_steps[i] }
-  (us, s.ran.length() - from, steps, base_codec::json_stringify(base_codec::json_arr(items)))
+  (us, s.ran.length() - from, steps, pack_typed_rows(items))
 }
 
 /// The list made again whole by `core`, nothing it held of it kept.
 fn opb_cold(core : ClientCore, parent : base_codec::Json) -> String {
   core.opened_kept.clear()
-  base_codec::json_stringify(base_codec::json_arr(core.chat_opened(CO_ST, parent, "zh")))
+  pack_typed_rows(core.chat_opened(CO_ST, parent, "zh"))
 }
 
 fn opb_part(tag : String, r : (Int64, Int, Int64, String), same : Bool) -> String {
