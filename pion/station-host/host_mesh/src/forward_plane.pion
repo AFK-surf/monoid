@@ -117,6 +117,10 @@ struct Forwards {
   device_by_local : Map[Int,String]
   device_by_target : Map[String,Int]
   pending_device : Map[Int64,String]
+  // Coalesced concurrent open callers keyed by open target until probe/listen finishes.
+  opening_by_key : Map[String,Int64]
+  pending_open_key : Map[Int64,String]
+  pending_waiters : Map[Int64,Array[Reply]]
   // Accepted device-forward sockets currently awaiting off-actor process ownership gate (`tcp_handle -> local_port`).
   admitting : Map[Int64,Int]
 }
@@ -135,6 +139,9 @@ fn Forwards::new() -> Forwards {
     device_by_local:Map::new(),
     device_by_target:Map::new(),
     pending_device:Map::new(),
+    opening_by_key:Map::new(),
+    pending_open_key:Map::new(),
+    pending_waiters:Map::new(),
     admitting:Map::new(),
   }
 }
@@ -145,6 +152,31 @@ fn forward_device_target_key(session : String, workspace : String, station : Str
 
 fn forward_target_key(session : String, workspace : String, station : String, port : Int, job : String) -> String {
   session + "\u{00}" + workspace + "\u{00}" + station + "\u{00}" + port.to_string() + "\u{00}" + job
+}
+
+fn forward_open_key(session : String, workspace : String, station : String, port : Int, job : String, local_port : Int, controlled : Bool) -> String {
+  let c = if controlled { "1" } else { "0" }
+  "p\u{00}" + c + "\u{00}" + forward_target_key(session, workspace, station, port, job) + "\u{00}" + local_port.to_string()
+}
+
+fn forward_device_open_key(session : String, workspace : String, station : String, device : String, controlled : Bool) -> String {
+  let c = if controlled { "1" } else { "0" }
+  "d\u{00}" + c + "\u{00}" + forward_device_target_key(session, workspace, station, device)
+}
+
+fn already_forwarded_answer(f : Forward, dev : String) -> PeerAnswer {
+  let v = f.view()
+  match v {
+    Obj(fields) => {
+      if dev != "" {
+        base_codec::json_obj_set(fields, "device", base_codec::json_str(dev))
+        base_codec::json_obj_set(fields, "local_port", base_codec::json_int(f.local))
+      }
+      base_codec::json_obj_set(fields, "note", base_codec::json_str("already forwarded"))
+    }
+    _ => ()
+  }
+  PeerAnswer::of(v, None)
 }
 
 fn Forwards::insert_forward(self : Forwards, f : Forward) -> Unit {
@@ -170,9 +202,11 @@ fn Forwards::insert_forward(self : Forwards, f : Forward) -> Unit {
       }
     }
   }
-  let tk = forward_target_key(f.session, f.workspace, f.station, f.port, f.job)
-  if !self.by_target.contains(tk) {
-    self.by_target.set(tk, f.local)
+  if f.port != 0 {
+    let tk = forward_target_key(f.session, f.workspace, f.station, f.port, f.job)
+    if !self.by_target.contains(tk) {
+      self.by_target.set(tk, f.local)
+    }
   }
 }
 
@@ -198,9 +232,11 @@ fn Forwards::remove_forward(self : Forwards, local : Int) -> Option[Forward] {
       None => ()
     }
   }
-  let tk = forward_target_key(f.session, f.workspace, f.station, f.port, f.job)
-  if self.by_target.get(tk) == Some(local) {
-    let _ = self.by_target.remove(tk)
+  if f.port != 0 {
+    let tk = forward_target_key(f.session, f.workspace, f.station, f.port, f.job)
+    if self.by_target.get(tk) == Some(local) {
+      let _ = self.by_target.remove(tk)
+    }
   }
   match self.device_by_local.get(local) {
     Some(dev) => {
@@ -238,6 +274,15 @@ fn Forwards::track_pending(self : Forwards, f : Forward) -> Int64 {
 
 fn Forwards::untrack_pending(self : Forwards, pid : Int64) -> Unit {
   let _ = self.pending_device.remove(pid)
+  match self.pending_open_key.get(pid) {
+    Some(open_key) => {
+      let _ = self.pending_open_key.remove(pid)
+      if self.opening_by_key.get(open_key) == Some(pid) {
+        let _ = self.opening_by_key.remove(open_key)
+      }
+    }
+    None => ()
+  }
   match self.pending.get(pid) {
     Some(f) => {
       let _ = self.pending.remove(pid)
@@ -252,6 +297,61 @@ fn Forwards::untrack_pending(self : Forwards, pid : Int64) -> Unit {
       }
     }
     None => ()
+  }
+}
+
+fn Forwards::track_opening(self : Forwards, open_key : String, pid : Int64) -> Unit {
+  self.opening_by_key.set(open_key, pid)
+  self.pending_open_key.set(pid, open_key)
+}
+
+fn Forwards::join_opening(self : Forwards, open_key : String, to : Reply) -> Bool {
+  match self.opening_by_key.get(open_key) {
+    Some(pid) => match self.pending.get(pid) {
+      Some(pf) if !pf.cancelled => {
+        match self.pending_waiters.get(pid) {
+          Some(waiters) => waiters.push(to)
+          None => self.pending_waiters.set(pid, [to])
+        }
+        true
+      }
+      _ => false
+    }
+    None => false
+  }
+}
+
+fn Forwards::take_waiters(self : Forwards, pid : Int64) -> Array[Reply] {
+  match self.pending_waiters.get(pid) {
+    Some(waiters) => {
+      let _ = self.pending_waiters.remove(pid)
+      waiters
+    }
+    None => []
+  }
+}
+
+fn Forwards::existing_for(self : Forwards, f : Forward, dev : String) -> Option[Forward] {
+  if dev != "" {
+    let dtk = forward_device_target_key(f.session, f.workspace, f.station, dev)
+    match self.device_by_target.get(dtk) {
+      Some(local) => match self.by_local.get(local) {
+        Some(existing) if existing.controlled == f.controlled => Some(existing)
+        _ => None
+      }
+      None => None
+    }
+  } else if f.port != 0 {
+    let tk = forward_target_key(f.session, f.workspace, f.station, f.port, f.job)
+    match self.by_target.get(tk) {
+      Some(local) => match self.by_local.get(local) {
+        Some(existing) if existing.controlled == f.controlled => Some(existing)
+        _ => None
+      }
+      None => None
+    }
+  } else {
+    None
   }
 }
 
@@ -313,6 +413,19 @@ fn Forwards::finish_pending_listening(self : Forwards, pid : Int64, f : Forward,
   let dev = self.pending_device.get(pid).unwrap_or("")
   self.untrack_pending(pid)
   if f.cancelled { return false }
+  if dev != "" {
+    let dtk = forward_device_target_key(f.session, f.workspace, f.station, dev)
+    match self.device_by_target.get(dtk) {
+      Some(existing) if self.by_local.contains(existing) => return false
+      _ => ()
+    }
+  } else if f.port != 0 {
+    let tk = forward_target_key(f.session, f.workspace, f.station, f.port, f.job)
+    match self.by_target.get(tk) {
+      Some(existing) if self.by_local.contains(existing) => return false
+      _ => ()
+    }
+  }
   f.listener = handle
   f.local = local_port
   self.insert_forward(f)
@@ -453,25 +566,46 @@ fn Plane::forward(self : Plane, raw : String, to : Reply, now : Int64, secs : In
     match self.forwards.device_by_target.get(dtk) {
       Some(local) => match self.forwards.by_local.get(local) {
         Some(f) if f.controlled == controlled => {
-          let v = f.view()
-          match v { Obj(fields) => {
-            base_codec::json_obj_set(fields, "device", base_codec::json_str(device))
-            base_codec::json_obj_set(fields, "local_port", base_codec::json_int(f.local))
-            base_codec::json_obj_set(fields, "note", base_codec::json_str("already forwarded"))
-          }; _ => () }
-          to.tell(Ok(PeerAnswer::of(v, None)))
+          to.tell(Ok(already_forwarded_answer(f, device)))
           return
         }
         _ => ()
       }
       None => ()
     }
+    let open_key = forward_device_open_key(session, ws, id, device, controlled)
+    if self.forwards.join_opening(open_key, to) { return }
     let f = Forward::{session:session,workspace:ws,station:id,name:shown,port:0,job:"",local:0,listener:-1L,connections:0,served:0,quiet_since:now,failed:"",down_until:0L,cancelled:false,controlled:controlled}
     let pid = self.forwards.track_pending(f)
     self.forwards.pending_device.set(pid, device)
+    self.forwards.track_opening(open_key, pid)
     self.probe(ws, id, 0, fn(ok : Bool, why : String) -> Unit {
-      if !ok { self.forwards.untrack_pending(pid); to.tell(Err(why)); return }
-      if f.cancelled { self.forwards.untrack_pending(pid); to.tell(Err(f.cancelled_why())); return }
+      if !ok {
+        let waiters = self.forwards.take_waiters(pid)
+        self.forwards.untrack_pending(pid)
+        to.tell(Err(why))
+        for w in waiters { w.tell(Err(why)) }
+        return
+      }
+      if f.cancelled {
+        let waiters = self.forwards.take_waiters(pid)
+        self.forwards.untrack_pending(pid)
+        let msg = f.cancelled_why()
+        to.tell(Err(msg))
+        for w in waiters { w.tell(Err(msg)) }
+        return
+      }
+      match self.forwards.existing_for(f, device) {
+        Some(existing) => {
+          let waiters = self.forwards.take_waiters(pid)
+          self.forwards.untrack_pending(pid)
+          let ans = already_forwarded_answer(existing, device)
+          to.tell(Ok(ans))
+          for w in waiters { w.tell(Ok(ans)) }
+          return
+        }
+        None => ()
+      }
       self.inbox.listener_starting()
       self.fwd_issue(Listening(pid, f, to, "", 0), shell_op("tcp.listen", [("port", base_codec::json_int(0))], None))
     }, now, secs, name=sname, device=device, session=session, controlled=controlled)
@@ -501,9 +635,7 @@ fn Plane::forward(self : Plane, raw : String, to : Reply, now : Int64, secs : In
   match self.forwards.by_target.get(tk) {
     Some(local) => match self.forwards.by_local.get(local) {
       Some(f) if f.controlled==controlled => {
-        let v=f.view()
-        match v { Obj(fields) => base_codec::json_obj_set(fields,"note",base_codec::json_str("already forwarded")); _ => () }
-        to.tell(Ok(PeerAnswer::of(v,None)))
+        to.tell(Ok(already_forwarded_answer(f, "")))
         return
       }
       _ => ()
@@ -514,12 +646,39 @@ fn Plane::forward(self : Plane, raw : String, to : Reply, now : Int64, secs : In
     to.tell(Err("127.0.0.1:"+local_port.to_string()+" is taken here"))
     return
   }
+  let open_key = forward_open_key(session, ws, id, port, job, local_port, controlled)
+  if self.forwards.join_opening(open_key, to) { return }
   let f=Forward::{session:session,workspace:ws,station:id,name:name,port:port,job:job,local:0,listener:-1L,connections:0,served:0,quiet_since:now,failed:"",down_until:0L,cancelled:false,controlled:controlled}
   let pid=self.forwards.track_pending(f)
+  self.forwards.track_opening(open_key, pid)
   // That station takes it (a forward to that port) asked first, so what would fail every connection fails here.
   self.probe(ws,id,port,fn(ok : Bool, why : String) -> Unit {
-    if !ok { self.forwards.untrack_pending(pid); to.tell(Err(why)); return }
-    if f.cancelled { self.forwards.untrack_pending(pid); to.tell(Err(f.cancelled_why())); return }
+    if !ok {
+      let waiters = self.forwards.take_waiters(pid)
+      self.forwards.untrack_pending(pid)
+      to.tell(Err(why))
+      for w in waiters { w.tell(Err(why)) }
+      return
+    }
+    if f.cancelled {
+      let waiters = self.forwards.take_waiters(pid)
+      self.forwards.untrack_pending(pid)
+      let msg = f.cancelled_why()
+      to.tell(Err(msg))
+      for w in waiters { w.tell(Err(msg)) }
+      return
+    }
+    match self.forwards.existing_for(f, "") {
+      Some(existing) => {
+        let waiters = self.forwards.take_waiters(pid)
+        self.forwards.untrack_pending(pid)
+        let ans = already_forwarded_answer(existing, "")
+        to.tell(Ok(ans))
+        for w in waiters { w.tell(Ok(ans)) }
+        return
+      }
+      None => ()
+    }
     let wanted=if local_port != 0 { local_port } else if self.forwards.by_local.contains(port) { 0 } else { port }
     self.inbox.listener_starting()
     let note=if local_port == 0 && wanted==0 { "port "+port.to_string()+" is taken here, so it is at " } else { "" }
@@ -813,31 +972,64 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
   let handle=read_handle(value)
   match call {
     Listening(pid,f,to,note,explicit_local) => {
+      let dev = self.forwards.pending_device.get(pid).unwrap_or("")
       if d.error!="" || handle<0L {
         self.inbox.listener_started(0)
         if f.cancelled {
+          let waiters = self.forwards.take_waiters(pid)
           self.forwards.untrack_pending(pid)
           let msg = f.cancelled_why()
           to.tell(Err(msg))
+          for w in waiters { w.tell(Err(msg)) }
           return true
         }
+        match self.forwards.existing_for(f, dev) {
+          Some(existing) => {
+            let waiters = self.forwards.take_waiters(pid)
+            self.forwards.untrack_pending(pid)
+            let ans = already_forwarded_answer(existing, dev)
+            to.tell(Ok(ans))
+            for w in waiters { w.tell(Ok(ans)) }
+            return true
+          }
+          None => ()
+        }
         if explicit_local != 0 {
+          let waiters = self.forwards.take_waiters(pid)
           self.forwards.untrack_pending(pid)
-          to.tell(Err("127.0.0.1:"+explicit_local.to_string()+" is taken here"))
+          let msg = "127.0.0.1:"+explicit_local.to_string()+" is taken here"
+          to.tell(Err(msg))
+          for w in waiters { w.tell(Err(msg)) }
           return true
         }
         // The same port taken here (something listens on it already): any free one, said so.
         if note=="" { self.inbox.listener_starting(); self.fwd_issue(Listening(pid,f,to,"port "+f.port.to_string()+" is taken here, so it is at ",0),shell_op("tcp.listen",[("port",base_codec::json_int(0))],None)); return true }
+        let waiters = self.forwards.take_waiters(pid)
         self.forwards.untrack_pending(pid)
-        to.tell(Err("no port could be had on 127.0.0.1: "+d.error))
+        let msg = "no port could be had on 127.0.0.1: "+d.error
+        to.tell(Err(msg))
+        for w in waiters { w.tell(Err(msg)) }
         return true
       }
       let local_port = station_common::json_int_field(value,"port").unwrap_or(0)
+      let waiters = self.forwards.take_waiters(pid)
       if !self.forwards.finish_pending_listening(pid, f, handle, local_port) {
         self.inbox.listener_started(0)
         let _ = self.issue(shell_op("listen.close", id_arg(handle), None))
-        let msg = f.cancelled_why()
+        if !f.cancelled {
+          match self.forwards.existing_for(f, dev) {
+            Some(existing) => {
+              let ans = already_forwarded_answer(existing, dev)
+              to.tell(Ok(ans))
+              for w in waiters { w.tell(Ok(ans)) }
+              return true
+            }
+            None => ()
+          }
+        }
+        let msg = if f.cancelled { f.cancelled_why() } else { "already forwarded" }
         to.tell(Err(msg))
+        for w in waiters { w.tell(Err(msg)) }
         return true
       }
       self.inbox.listener_started(f.local)
@@ -851,6 +1043,10 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
       }
       if note!="" { match v { Obj(fields) => base_codec::json_obj_set(fields,"note",base_codec::json_str(note+f.local.to_string())); _ => () } }
       to.tell(Ok(PeerAnswer::of(v,None)))
+      if waiters.length() > 0 {
+        let wans = already_forwarded_answer(f, dev)
+        for w in waiters { w.tell(Ok(wans)) }
+      }
       self.fwd_issue(Accepting(f.local,handle),shell_op("tcp.accept",id_arg(handle),None))
     }
     Accepting(local,listener) => {

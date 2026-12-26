@@ -264,6 +264,7 @@ export class Forwards {
   private byJob = new Map<string, Set<Forward>>();
   private byDevice = new Map<string, Set<Forward>>();
   private byTarget = new Map<string, Set<Forward>>();
+  private opening = new Map<string, Promise<{ forward: Forward; note: string | undefined }>>();
   private unlistenJobs: () => void;
   private jobs: ForwardsOptions["jobs"];
   private closed = false;
@@ -350,6 +351,26 @@ export class Forwards {
     return route;
   }
 
+  private existingPort(session: string, id: string, port: number, local: number | undefined, job: string | null): Forward | undefined {
+    const targetSet = this.byTarget.get(this.targetKey(session, id, port, job));
+    if (targetSet === undefined) return undefined;
+    for (const f of targetSet) {
+      if (local === undefined || f.local === local) return f;
+    }
+    return undefined;
+  }
+
+  private existingDevice(session: string, id: string, deviceId: string): Forward | undefined {
+    const devSet = this.byDevice.get(deviceId);
+    const sessSet = this.bySession.get(session);
+    if (devSet === undefined || sessSet === undefined) return undefined;
+    const scan = devSet.size <= sessSet.size ? devSet : sessSet;
+    for (const f of scan) {
+      if (f.session === session && f.id === id && f.device?.id === deviceId) return f;
+    }
+    return undefined;
+  }
+
   /// Forwards port `port` of `station` (its name or id) to 127.0.0.1 here for `session`: at the same port when it is
   /// free here, else at `local` when given (an error when that one is taken), else any free one. That station is asked
   /// first whether it takes forwards to that port. `job`: one of the session's jobs it closes with. A forward the
@@ -365,45 +386,63 @@ export class Forwards {
     }
     const route = this.way();
     const { id, name } = this.resolve(station);
-    const targetSet = this.byTarget.get(this.targetKey(session, id, port, job ?? null));
-    let had: Forward | undefined;
-    if (targetSet !== undefined) {
-      for (const f of targetSet) {
-        if (local === undefined || f.local === local) {
-          had = f;
-          break;
-        }
-      }
-    }
+    const jobKey = job ?? null;
+    const had = this.existingPort(session, id, port, local, jobKey);
     if (had !== undefined) return { ...this.view(had), note: "already forwarded" };
-    // That station takes it (it is new enough, the port is not its own, it has this one in its workspace): asked once
-    // now, so what would fail every connection fails here.
-    await route.tunnel(id, port, true);
-    const f: Forward = { session, id, name, port, local: 0, job: job ?? null, server: null as unknown as Server, sockets: new Set(), served: 0, quietSince: this.fibers.now(), idle: null, down: null, failed: null, device: null };
-    const take = (socket: Socket) => this.connection(f, socket);
-    let note: string | undefined;
-    let server = await listenAt(local ?? port, take, this.byLocal.has(local ?? port));
-    if (server === null && local !== undefined) throw new Error(`127.0.0.1:${local} is taken here (something listens on it, at 127.0.0.1 or [::1]); give another local_port, or none`);
-    if (server === null) {
-      server = await listenAt(0, take, false);
-      if (server !== null && (server.address() as { port: number }).port === port) {
-        const retry = await listenAt(0, take, false);
-        server.close();
-        server = retry;
+    const openKey = `p\0${this.targetKey(session, id, port, jobKey)}\0${local ?? ""}`;
+    const inflight = this.opening.get(openKey);
+    if (inflight !== undefined) {
+      const { forward } = await inflight;
+      return { ...this.view(forward), note: "already forwarded" };
+    }
+    const task = (async (): Promise<{ forward: Forward; note: string | undefined }> => {
+      // That station takes it (it is new enough, the port is not its own, it has this one in its workspace): asked once
+      // now, so what would fail every connection fails here.
+      await route.tunnel(id, port, true);
+      const afterProbe = this.existingPort(session, id, port, local, jobKey);
+      if (afterProbe !== undefined) return { forward: afterProbe, note: "already forwarded" };
+      const f: Forward = { session, id, name, port, local: 0, job: jobKey, server: null as unknown as Server, sockets: new Set(), served: 0, quietSince: this.fibers.now(), idle: null, down: null, failed: null, device: null };
+      const take = (socket: Socket) => this.connection(f, socket);
+      let note: string | undefined;
+      let server = await listenAt(local ?? port, take, this.byLocal.has(local ?? port));
+      if (server === null) {
+        const raced = this.existingPort(session, id, port, local, jobKey);
+        if (raced !== undefined) return { forward: raced, note: "already forwarded" };
       }
-      if (server === null) throw new Error("no port could be had on 127.0.0.1");
+      if (server === null && local !== undefined) throw new Error(`127.0.0.1:${local} is taken here (something listens on it, at 127.0.0.1 or [::1]); give another local_port, or none`);
+      if (server === null) {
+        server = await listenAt(0, take, false);
+        if (server !== null && (server.address() as { port: number }).port === port) {
+          const retry = await listenAt(0, take, false);
+          server.close();
+          server = retry;
+        }
+        if (server === null) throw new Error("no port could be had on 127.0.0.1");
+      }
+      f.server = server;
+      f.local = (server.address() as { port: number }).port;
+      if (local === undefined && f.local !== port) note = `port ${port} is taken here, so it is at ${f.local}`;
+      if (this.closed || (job !== undefined && this.jobOver(job))) {
+        server.close();
+        throw new Error(this.closed ? "the station is stopping" : `job ${job} has ended`);
+      }
+      const winner = this.existingPort(session, id, port, local, jobKey);
+      if (winner !== undefined) {
+        server.close();
+        return { forward: winner, note: "already forwarded" };
+      }
+      this.addForward(f);
+      this.quiet(f);
+      log.info("mesh", "a port forwarded", { session, station: id, port, local: f.local });
+      return { forward: f, note };
+    })();
+    this.opening.set(openKey, task);
+    try {
+      const { forward, note } = await task;
+      return note === undefined ? this.view(forward) : { ...this.view(forward), note };
+    } finally {
+      if (this.opening.get(openKey) === task) this.opening.delete(openKey);
     }
-    f.server = server;
-    f.local = (server.address() as { port: number }).port;
-    if (local === undefined && f.local !== port) note = `port ${port} is taken here, so it is at ${f.local}`;
-    if (this.closed || (job !== undefined && this.jobOver(job))) {
-      server.close();
-      throw new Error(this.closed ? "the station is stopping" : `job ${job} has ended`);
-    }
-    this.addForward(f);
-    this.quiet(f);
-    log.info("mesh", "a port forwarded", { session, station: id, port, local: f.local });
-    return note === undefined ? this.view(f) : { ...this.view(f), note };
   }
 
   /// Device `device` attached to `station` (its id; this station's own too) forwarded to a free port of 127.0.0.1 here
@@ -412,37 +451,48 @@ export class Forwards {
   async openDevice(session: string, station: string, device: DeviceTarget, self: boolean): Promise<ForwardView & { note?: string }> {
     if (this.closed) throw new Error("the station is stopping");
     const { id, name } = self ? { id: station, name: "this station" } : this.resolve(station);
-    const devSet = this.byDevice.get(device.id);
-    const sessSet = this.bySession.get(session);
-    let had: Forward | undefined;
-    if (devSet !== undefined && sessSet !== undefined) {
-      const scan = devSet.size <= sessSet.size ? devSet : sessSet;
-      for (const f of scan) {
-        if (f.session === session && f.id === id && f.device?.id === device.id) {
-          had = f;
-          break;
-        }
-      }
-    }
+    const had = this.existingDevice(session, id, device.id);
     if (had !== undefined) return { ...this.view(had), note: "already forwarded" };
-    if (!self) {
-      const route = this.way();
-      if (route.tunnelDevice === undefined) throw new Error("this station cannot reach devices over the mesh");
-      await route.tunnelDevice(id, device.id, session, true);
+    const openKey = `d\0${session}\0${id}\0${device.id}`;
+    const inflight = this.opening.get(openKey);
+    if (inflight !== undefined) {
+      const { forward } = await inflight;
+      return { ...this.view(forward), note: "already forwarded" };
     }
-    const f: Forward = { session, id, name, port: 0, local: 0, job: null, server: null as unknown as Server, sockets: new Set(), served: 0, quietSince: this.fibers.now(), idle: null, down: null, failed: null, device };
-    const server = await listenAt(0, (socket) => this.connection(f, socket), false);
-    if (server === null) throw new Error("no port could be had on 127.0.0.1");
-    f.server = server;
-    f.local = (server.address() as { port: number }).port;
-    if (this.closed) {
-      server.close();
-      throw new Error("the station is stopping");
+    const task = (async (): Promise<{ forward: Forward; note: string | undefined }> => {
+      if (!self) {
+        const route = this.way();
+        if (route.tunnelDevice === undefined) throw new Error("this station cannot reach devices over the mesh");
+        await route.tunnelDevice(id, device.id, session, true);
+      }
+      const afterProbe = this.existingDevice(session, id, device.id);
+      if (afterProbe !== undefined) return { forward: afterProbe, note: "already forwarded" };
+      const f: Forward = { session, id, name, port: 0, local: 0, job: null, server: null as unknown as Server, sockets: new Set(), served: 0, quietSince: this.fibers.now(), idle: null, down: null, failed: null, device };
+      const server = await listenAt(0, (socket) => this.connection(f, socket), false);
+      if (server === null) throw new Error("no port could be had on 127.0.0.1");
+      f.server = server;
+      f.local = (server.address() as { port: number }).port;
+      if (this.closed) {
+        server.close();
+        throw new Error("the station is stopping");
+      }
+      const winner = this.existingDevice(session, id, device.id);
+      if (winner !== undefined) {
+        server.close();
+        return { forward: winner, note: "already forwarded" };
+      }
+      this.addForward(f);
+      this.quiet(f);
+      log.info("mesh", "a device forwarded", { session, station: id, device: device.id, local: f.local });
+      return { forward: f, note: undefined };
+    })();
+    this.opening.set(openKey, task);
+    try {
+      const { forward, note } = await task;
+      return note === undefined ? this.view(forward) : { ...this.view(forward), note };
+    } finally {
+      if (this.opening.get(openKey) === task) this.opening.delete(openKey);
     }
-    this.addForward(f);
-    this.quiet(f);
-    log.info("mesh", "a device forwarded", { session, station: id, device: device.id, local: f.local });
-    return this.view(f);
   }
 
   /// The local 127.0.0.1 port already forwarded for `session` to `deviceId`, or null if none is open.
