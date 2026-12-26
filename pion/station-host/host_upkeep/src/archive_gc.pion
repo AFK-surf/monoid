@@ -135,7 +135,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
         if let Some(sp) = warm.snap { sp.release_caches() }
         dcu_delete_paths_best_effort(self, db, t, first.ws, origin, warm.cat, warm.all_uploaded)
         if attempt < 2 { continue }
-        return Err(catalog_busy)
+        return Err(if warm.abort_err != "" { warm.abort_err } else { catalog_busy })
       }
       let stopping = fn() { self.is_stopping() }
       let adopted_uploads : Array[String] = []
@@ -298,7 +298,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           if let Some(sp) = warm.snap { sp.release_caches() }
           dcu_delete_paths_best_effort(self, db, t, pair.0, pair.1, warm.cat, warm.all_uploaded)
           if attempt < 3 { continue }
-          if force { failure = Some(catalog_busy) }
+          failure = Some(if warm.abort_err != "" { warm.abort_err } else { catalog_busy })
           break
         }
         let adopted_uploads : Array[String] = []
