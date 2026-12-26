@@ -84,12 +84,14 @@ enum WideTop {
 }
 
 ///|
-/// Register a wide fullscreen sub-page (`Scr`/`Term`/`Read`/`Play`) on the unified overlay stack via
+/// Register a wide fullscreen sub-page (`Scr`/`Term`/`Read`/`Play`/`Web`) on the unified overlay stack via
 /// `@sf.fullscreen_overlay_node` without binding Escape (so Escape inside Terminal or Screen stays
-/// theirs), wiring system Back (`takes_back`) separately to `close`.
-fn wide_page_overlay(n : view::View, close : () -> Unit) -> Unit {
+/// theirs), wiring system Back (`takes_back`) separately to `close`. The frame under it takes no key meanwhile: the
+/// app's own actions are the page's too (sfdesk's own_actions).
+fn wide_page_overlay(n : view::View, src : sfbase::Source, close : () -> Unit) -> Unit {
   sf::fullscreen_overlay_node(n, close, dismiss_on_escape=false, loc="src/sfapp/tape_shell.pion@stillfail") |> ignore
   n.takes_back(close) |> ignore
+  sfdesk::own_actions(n, src)
 }
 
 ///|
@@ -110,11 +112,11 @@ fn wide_page(v : view::View, src : sfbase::Source) -> Unit {
     match top {
       Some(Scr(at)) => {
         // (back as the page has it: in 全屏 out of it first, its own back key's; else closed, as the stack's)
-        wide_page_overlay(n, fn() { sfbase::close_page(.Screen(at)) |> ignore })
+        wide_page_overlay(n, src, fn() { sfbase::close_page(.Screen(at)) |> ignore })
         sfpages::screen_node(n, src, at, fn() { system_frame_at(n.window_w()) }, loc="src/sfapp/tape_shell.pion@stillfail")
       }
       Some(Term(at)) => {
-        wide_page_overlay(n, fn() { sfbase::close_page(.Terminal(at)) |> ignore })
+        wide_page_overlay(n, src, fn() { sfbase::close_page(.Terminal(at)) |> ignore })
         let back = fn() {
           let pages = sfbase::app.nav.pages()
           if pages.length() >= 2 { sfbase::back_label(pages[pages.length() - 2]) } else { sf::t("common.back") }
@@ -122,16 +124,15 @@ fn wide_page(v : view::View, src : sfbase::Source) -> Unit {
         sfpages::terminal_pane_node(n, src, at, back=back, on_back=fn() { sfbase::close_page(.Terminal(at)) |> ignore }, top=fn() { status_top_now(n.window_w()) }, width=fn() { n.window_w() }, on_resolved=fn(real_id, real_cwd) { terminal_named(at, real_id, real_cwd) }, on_switch_page=fn(next) { sfbase::app.nav.replace(next) })
       }
       Some(Read(at)) => {
-        wide_page_overlay(n, fn() { sfbase::close_page(.DriveRead(at)) |> ignore })
+        wide_page_overlay(n, src, fn() { sfbase::close_page(.DriveRead(at)) |> ignore })
         sfpages::reader_page_node(n, src, at)
       }
       Some(Play(at)) => {
-        wide_page_overlay(n, fn() { sfbase::close_page(.DrivePlay(at)) |> ignore })
+        wide_page_overlay(n, src, fn() { sfbase::close_page(.DrivePlay(at)) |> ignore })
         sfpages::play_page_node(n, src, at)
       }
       Some(Web(at)) => {
-        wide_page_overlay(n, fn() { sfbase::close_page(.WebPage(at)) |> ignore })
-        sfdesk::switcher_action(n, src)
+        wide_page_overlay(n, src, fn() { sfbase::close_page(.WebPage(at)) |> ignore })
         let back = fn() {
           let pages = sfbase::app.nav.pages()
           if pages.length() >= 2 { sfbase::back_label(pages[pages.length() - 2]) } else { sf::t("common.back") }

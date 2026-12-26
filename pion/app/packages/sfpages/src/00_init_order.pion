@@ -616,6 +616,10 @@ let bar_remove_mark : Double = 12.0
 ///|
 let board_edit_seq : signals::Ref[Int] = signals::ref_new(0)
 
+///|
+/// The board made in the window in place (board_takes_new), None while none is.
+let board_here : signals::Ref[Option[BoardOwn]] = signals::ref_new(Option::None)
+
 // origin: board_node.mbt:148:1:32:32
 let board_col_least : Double = 252.0
 
@@ -9550,18 +9554,7 @@ let screens_perf_was : collections::OrderedMap[String, (Int, Int)] = collections
 pub let search_field_taken : signals::Ref[(view::View) -> Bool] = signals::ref_new(fn(_) { false })
 
 // origin: search.mbt:32:1:23:23
-let search : Search = Search::{
-  before_open: fn() { },
-  open: false,
-  leaving: false,
-  from: 0.0,
-  summoned: false,
-  over: false,
-  offered: fn() { [] },
-  fly: 0,
-  said: signals::signal(0),
-  node: Option::None,
-}
+let search : signals::Ref[Search] = signals::ref_new(search_new())
 
 // origin: search.mbt:60:1:48:67
 let search_at_start : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
@@ -18533,53 +18526,7 @@ pub let finder_late_leave_ms : Double = 80.0
 pub let finder_late_fall : Double = 6.0
 
 // origin: switcher.mbt:105:1:23:23
-let finder : Finder = Finder::{
-  tab_counts: finder_tab_counts(),
-  tab_rooms: finder_tab_counts(),
-  tab_shown: signals::signal("", same=fn(a, b) { a == b }),
-  tab_counts_scope: finder_default_count_scope(),
-  recent_local: signals::signal(collections::ordered_map_new(), same=fn(_, _) { false }),
-  focus_field: fn() { },
-  focus_generation: 0,
-  page_limit: signals::signal(50, same=fn(a,b) { a == b }),
-  auto_count: 0,
-  kind: signals::signal("", same=fn(a, b) { a == b }),
-  chosen: signals::signal(0, same=fn(a, b) { a == b }),
-  chosen_by_key: false,
-  chosen_shown: false,
-  field: ui::Field::new(),
-  query: "",
-  kept: signals::signal(Option::None, same=fn(_, _) { false }),
-  kept_of: (-1, finder_default_key(), 50),
-  failed_of: finder_default_key(),
-  failed: signals::signal(false, same=fn(a, b) { a == b }),
-  asked: signals::signal("", same=fn(a, b) { a == b }),
-  listed: sf::LiveArray::new(),
-  listed_for: signals::signal("", same=fn(a, b) { a == b }),
-  // (by the one array: a command's line holds the function it runs)
-  lines: signals::signal_ref([]),
-  picks: signals::signal([]),
-  keyed: signals::signal(0, same=fn(a, b) { a == b }),
-  archived: signals::signal(true),
-  only_here: signals::signal(false),
-  station: signals::signal(""),
-  released: signals::signal(false),
-  late_count: signals::signal(0, same=fn(a, b) { a == b }),
-  apply_late: fn() { false },
-  late_generation: 0,
-  flush_batch: fn() { },
-  enter_ready: fn() { true },
-  asked_at: Option::None,
-  open_gen: signals::signal(0),
-  pending_reset: Option::None,
-  pointer_lock: false,
-  pointer: (0.0, 0.0),
-  several: false,
-  commands_on: false,
-  labels: [],
-  held: Option::None,
-  idle_order: [],
-}
+let finder : signals::Ref[Finder] = signals::ref_new(finder_new())
 
 // origin: switcher.mbt:127:1:41:58
 let finder_leave : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
@@ -19421,6 +19368,16 @@ let init_display_sharing : Unit = {
 
 let init_sched_shells : Unit = {
   sfbase::shell_kept_ref(sched, sched_state_new)
+}
+
+// (a search is its window's own that is the app whole: what is typed in one, what it finds and where it is open; and
+// so is the board in view there, which takes a new task: board_takes_new)
+let init_search_shells : Unit = {
+  sfbase::shell_kept_ref(finder, finder_new)
+  sfbase::shell_kept_ref(finder_leave, fn() { Option::None })
+  sfbase::shell_kept_ref(finder_src, fn() { Option::None })
+  sfbase::shell_kept_ref(search, search_new)
+  sfbase::shell_kept_ref(board_here, fn() { Option::None })
 }
 
 // origin: scheduling_page.pion

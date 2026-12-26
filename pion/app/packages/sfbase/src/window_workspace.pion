@@ -215,7 +215,7 @@ pub fn in_workspace_window(ws : String, f : () -> Unit) -> Bool {
   guard signals::untracked(fn() { workspace_shown_elsewhere(ws) }) is Some(wid) else { return false }
   // (that window to the front first: what `f` brings to the front then (a chat's window of its own, a page's) the last,
   // never taken back from it)
-  shell_window_front(wid)
+  shell_window_opens(wid)
   // (a window opened for it whose tree is not made yet: done there as it is, never in the shell in place)
   workspace_window_waits(wid, f)
   true
@@ -269,10 +269,17 @@ fn shell_window_front(sid : Int) -> Unit {
 }
 
 ///|
+/// Shell `sid`'s window to the front for what another window opens in it: what is over its pages put down first (Shell's
+/// `close_overlays`), never opened under its search unseen. One still opening has nothing over them.
+fn shell_window_opens(sid : Int) -> Unit {
+  shell_window_front(sid)
+  if shell_live(sid) { ui::as_window(sid, fn() { (shell.v.close_overlays)() }) }
+}
+
+///|
 /// The app's own actions (menu_own: 设置, a new chat, ⌘K, the shortcuts) in a tree with no page of them (`root`): a page
 /// alone's window, the first window's card while every workspace is in a window of its own. Done in the window they are
-/// for (own_actions_window, of workspace `ws` where it is said), brought to the front: what covers its page there comes
-/// with it, a dialog's question to be answered first.
+/// for (own_actions_window, of workspace `ws` where it is said), brought to the front (own_action_in).
 pub fn shell_actions(root : view::View, ws? : String) -> Unit {
   for action in menu_own() {
     menu_action(root, action, fn() {
@@ -296,6 +303,11 @@ fn own_actions_window(ws? : String) -> Int {
         Some(.Terminal(at)) => settings::workspace_of(at.station)
         Some(.DriveRead(at)) | Some(.DrivePlay(at)) => settings::workspace_of(at.station)
         Some(.Service(station, _)) | Some(.PreviewFile(station, _, _, _)) => settings::workspace_of(station)
+        // (a page of the open web is its chat's, whatever the window it was opened from shows since)
+        Some(.WebPage(at)) => match web_chat_of(at) {
+          Some(r) => settings::workspace_of(r.station)
+          None => shell_workspace_now()
+        }
         _ => shell_workspace_now()
       }
     }
@@ -304,12 +316,12 @@ fn own_actions_window(ws? : String) -> Int {
 }
 
 ///|
-/// The app's own action `action` done in window `wid`, the app whole, brought to the front for it. ⌘K asked where its
-/// search was left open stays open: its key again, in that window, closes it.
+/// The app's own action `action` done in window `wid`, the app whole, brought to the front for it: as its pages do it
+/// (Shell's `own`), whatever is over them there; one still opening as it comes.
 fn own_action_in(wid : Int, action : String) -> Unit {
   shell_window_front(wid)
-  ui::as_window(wid, fn() {
-    if action != "chat.switch" || !(shell.v.searching)() { settings::ask_action(action) }
+  workspace_window_waits(wid, fn() {
+    ui::as_window(wid, fn() { ui::after_frame(fn() { (shell.v.own)(action) }) })
   })
 }
 

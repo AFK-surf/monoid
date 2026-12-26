@@ -149,12 +149,20 @@ pub fn reset() -> Unit {
 ///|
 /// What the app's own doings ask of the pages (sfbase shell.mbt): home and what is over the pages put their sheets
 /// down too, an invitation's link shows its sheet, the screens live in their cards stop as the app goes behind; a file
-/// asked beside, in the side panel of the chat in view where the frame is the wide one (`wide`, this frame's).
+/// asked beside, in the side panel of the chat in view where the frame is the wide one (`wide`, this frame's). The
+/// app's own actions asked from another window are done here as by their keys, what is over the pages put down first.
 fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : () -> Double) -> sfbase::Shell {
   sfbase::Shell::{
     home: home,
     close_overlays: close_overlays,
-    searching: fn() { sfdesk::switcher_open() || sfpages::search_on() },
+    own: fn(action) {
+      // (what a dialog or a sheet asks is answered first: this window, come to the front, shows it)
+      guard !sf::presenting_modal() else { return }
+      // (⌘K asked where its search was left in view stays: its key again, in this window, closes it)
+      if action == "chat.switch" && (sfdesk::switcher_open() || (!wide && sfpages::search_in_view(sfbase::app.nav.top() != .Home))) { return }
+      close_overlays()
+      sfdesk::own_action(src, action, wide, fn() { })
+    },
     open_invite: open_invite,
     open_login: open_login,
     behind: fn(s) {

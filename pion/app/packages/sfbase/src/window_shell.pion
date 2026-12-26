@@ -7,7 +7,8 @@ import "ui"
 // A window's shell (WindowShell): what a window that is the app whole keeps of its own, apart from every other such
 // window of the run: the stack and the workspace in view (app's), the frame's shell, a workspace switch waiting, the
 // history, what the frame opens ahead, the wide frame, the
-// archive's list (sfdesk's). Right clicks instead follow the display, including a detached chat.
+// archive's list, ⌘K (sfdesk's), the search and what it finds (sfpages'), what its board has open. Right clicks instead
+// follow the display, including a detached chat.
 // The first window is shell 0; a window of its own (a page alone: window.pion) is the shell of the window it was opened
 // from, acting on that one's stack as it always did; a window opened as the app whole for a workspace (a workspace's own
 // window, window_shell_begin) is a shell of its own, its id the window's.

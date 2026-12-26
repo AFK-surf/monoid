@@ -533,7 +533,7 @@ fn lists_band_node(o : view::View, src : sfbase::Source, tips : sf::TipLayer, wo
         line.show(at_once=true, fn() { !sf::native_on() }, fn(k) {
           sf::icon_button_node(k, "search", fn() { sf::t("web-main.switcher.search") }, fn() {
             attention_set(false)
-            if !(sf::layout(k.window_w()) is sf::Layout::Small) || sf::native_able() { switcher_summoned() } else { sfpages::search_pressed() }
+            if wide_at(k.window_w()) { switcher_summoned() } else { sfpages::search_pressed() }
           }, tips=tips, size=sf::icon_button_side, icon_size=side_icon, radius=fn() { sf::comma_control_corner }, loc="src/sfdesk/side_node.pion@stillfail") |> ignore
         }, loc="src/sfdesk/side_node.pion@stillfail")
       }
