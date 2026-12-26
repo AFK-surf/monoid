@@ -15,13 +15,27 @@ export type NetworkCall = {
 };
 
 function ms(value: unknown) {
-  return typeof value === "number" && value > 0 ? Math.trunc(value) : undefined;
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  const trunc = Math.trunc(value);
+  return trunc > 0 ? trunc : undefined;
 }
 
 function release(reader: Reader | undefined) {
   if (!reader) return;
-  void reader.cancel().catch(() => {});
-  reader.releaseLock();
+  let cancelled: Promise<void>;
+  try {
+    cancelled = reader.cancel().catch(() => {});
+  } catch {
+    try { reader.releaseLock(); } catch {}
+    return;
+  }
+  try {
+    reader.releaseLock();
+  } catch {
+    void cancelled.finally(() => {
+      try { reader.releaseLock(); } catch {}
+    });
+  }
 }
 
 // A browser cannot withdraw just one read() from a reader. Keep that pull (and at
@@ -36,15 +50,21 @@ function stream(reader: Reader | undefined, controller: AbortController) {
   function pump() {
     if (closed) return;
     for (const [call, stall] of queue) {
+      if (!call.active()) {
+        queue.delete(call);
+        continue;
+      }
       if (failure) {
+        queue.delete(call);
         call.fail(failure.error);
       } else if (!reader) {
         queue.delete(call);
         call.answer('{"end":true}');
-      } else if (piece) {
+      } else if (piece !== undefined) {
         queue.delete(call);
-        call.answer("{}", piece);
+        const chunk = piece;
         piece = undefined;
+        call.answer("{}", chunk);
       } else {
         call.deadline(stall, "nothing more came");
         if (!pulling) {
@@ -53,14 +73,17 @@ function stream(reader: Reader | undefined, controller: AbortController) {
             if (closed) return;
             pulling = false;
             if (result.done) {
-              reader?.releaseLock();
+              const doneReader = reader;
               reader = undefined;
+              try { doneReader?.releaseLock(); } catch {}
             } else piece = result.value;
             pump();
           }, error => {
             if (closed) return;
-            reader?.releaseLock();
+            pulling = false;
+            const failedReader = reader;
             reader = undefined;
+            try { failedReader?.releaseLock(); } catch {}
             controller.abort();
             failure = { error };
             pump();
@@ -73,6 +96,10 @@ function stream(reader: Reader | undefined, controller: AbortController) {
 
   return {
     read(call: NetworkCall, stall: number | undefined) {
+      if (closed) {
+        call.fail(new Error("cancelled"));
+        return;
+      }
       queue.set(call, stall);
       call.dispose = () => {
         const first = queue.keys().next().value === call;
@@ -82,9 +109,15 @@ function stream(reader: Reader | undefined, controller: AbortController) {
       if (queue.size === 1) pump();
     },
     close() {
+      if (closed) return;
       closed = true;
-      for (const call of queue.keys()) call.fail(new Error("cancelled"));
-      release(reader);
+      piece = undefined;
+      const waiting = Array.from(queue.keys());
+      queue.clear();
+      for (const call of waiting) call.fail(new Error("cancelled"));
+      const activeReader = reader;
+      reader = undefined;
+      release(activeReader);
       controller.abort();
     },
   };
@@ -92,6 +125,7 @@ function stream(reader: Reader | undefined, controller: AbortController) {
 
 export function pionNetwork(frame: Frame, loadIroh?: LoadIroh) {
   const pending = new Map<bigint, NetworkCall>();
+  const resolvedCalls = new WeakSet<NetworkCall>();
   const streams = new Map<number, ReturnType<typeof stream>>();
   const sockets = new Map<number, Socket>();
   let next = 0;
@@ -113,18 +147,27 @@ export function pionNetwork(frame: Frame, loadIroh?: LoadIroh) {
         dispose() {},
         answer(text, bytes) {
           if (!call.active()) return;
-          const answer = frame(id, text, bytes);
-          if (finish()) resolve(answer);
+          let answer: Uint8Array;
+          try {
+            answer = frame(id, text, bytes);
+          } catch (error) {
+            call.fail(error);
+            return;
+          }
+          if (finish()) {
+            resolvedCalls.add(call);
+            resolve(answer);
+          }
         },
         fail(error) {
           if (!finish()) return;
           reject(error);
-          call.dispose();
+          try { call.dispose(); } catch {}
         },
         deadline(ms, reason) {
           clearTimeout(timer);
           timer = undefined;
-          if (ms === undefined) return;
+          if (!call.active() || ms === undefined) return;
           // Browser timers take a signed 32-bit delay. A longer wait must not expire immediately.
           const arm = (left: number) => {
             const delay = Math.min(left, 0x7fffffff);
@@ -145,13 +188,15 @@ export function pionNetwork(frame: Frame, loadIroh?: LoadIroh) {
     const controller = new AbortController();
     let reader: Reader | undefined;
     call.dispose = () => {
-      release(reader);
+      const activeReader = reader;
+      reader = undefined;
+      release(activeReader);
       controller.abort();
     };
     call.deadline(ms(args.timeoutMs), "no answer");
     const response = await fetch(url, { ...init, signal: controller.signal });
     if (controller.signal.aborted) {
-      await response.body?.cancel();
+      void response.body?.cancel().catch(() => {});
       return;
     }
     if (response.type === "opaqueredirect" || response.status === 0) {
@@ -165,6 +210,13 @@ export function pionNetwork(frame: Frame, loadIroh?: LoadIroh) {
     if (open) {
       const id = ++next;
       call.answer(JSON.stringify({ ...head, id }));
+      if (!resolvedCalls.has(call)) {
+        const activeReader = reader;
+        reader = undefined;
+        release(activeReader);
+        controller.abort();
+        return;
+      }
       streams.set(id, stream(reader, controller));
       return;
     }
@@ -176,8 +228,9 @@ export function pionNetwork(frame: Frame, loadIroh?: LoadIroh) {
       const part = await reader.read();
       if (controller.signal.aborted) return;
       if (part.done) {
-        reader.releaseLock();
+        const doneReader = reader;
         reader = undefined;
+        try { doneReader.releaseLock(); } catch {}
         break;
       }
       chunks.push(part.value);
@@ -210,6 +263,10 @@ export function pionNetwork(frame: Frame, loadIroh?: LoadIroh) {
           openSocket(args, call, socket => {
             const handle = ++next;
             call.answer(JSON.stringify({ id: handle }));
+            if (!resolvedCalls.has(call)) {
+              socket.close();
+              return;
+            }
             sockets.set(handle, socket);
           });
         });
@@ -229,7 +286,8 @@ export function pionNetwork(frame: Frame, loadIroh?: LoadIroh) {
         const init: RequestInit = {
           method, headers, redirect: redirect === "follow" || redirect === "error" ? redirect : "manual",
         };
-        if (body) init.body = body;
+        const upper = method.toUpperCase();
+        if (body && (body.byteLength > 0 || (upper !== "GET" && upper !== "HEAD"))) init.body = body;
         return run(id, call => {
           void send(call, op === "stream.open", url, init, args).catch(call.fail);
         });
@@ -270,12 +328,19 @@ export function pionNetwork(frame: Frame, loadIroh?: LoadIroh) {
       return true;
     },
     shutdown() {
-      iroh.shutdown();
-      for (const socket of sockets.values()) socket.close();
+      try { iroh.shutdown(); } catch {}
+      const openSockets = Array.from(sockets.values());
       sockets.clear();
-      for (const response of streams.values()) response.close();
+      for (const socket of openSockets) {
+        try { socket.close(); } catch {}
+      }
+      const openStreams = Array.from(streams.values());
       streams.clear();
-      for (const call of pending.values()) call.fail(new Error("cancelled"));
+      for (const response of openStreams) {
+        try { response.close(); } catch {}
+      }
+      const openCalls = Array.from(pending.values());
+      for (const call of openCalls) call.fail(new Error("cancelled"));
     },
   };
 }

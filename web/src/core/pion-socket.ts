@@ -42,15 +42,17 @@ export function openSocket(args: Record<string, unknown>, call: NetworkCall, ope
   }
 
   function deliver(read: NetworkCall) {
+    if (!read.active()) return;
     const item = queue.shift();
     if (item) {
       queuedBytes -= item.bytes;
       if (typeof item.data === "string") read.answer(JSON.stringify({ text: item.data }));
       else read.answer('{"binary":true}', item.data);
     } else if (terminal) {
-      if (terminal instanceof Error) read.fail(terminal);
-      else read.answer(terminal);
+      const result = terminal;
       terminal = end;
+      if (result instanceof Error) read.fail(result);
+      else read.answer(result);
     } else {
       waiting.add(read);
       read.dispose = () => { waiting.delete(read) };
@@ -61,9 +63,12 @@ export function openSocket(args: Record<string, unknown>, call: NetworkCall, ope
     if (terminal) return;
     terminal = result;
     ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null;
-    if (ws.readyState < WebSocket.CLOSING) ws.close();
-    for (const read of waiting) deliver(read);
+    try {
+      if (ws.readyState < WebSocket.CLOSING) ws.close();
+    } catch {}
+    const readers = Array.from(waiting);
     waiting.clear();
+    for (const read of readers) deliver(read);
   }
 
   const socket: Socket = {
@@ -105,20 +110,31 @@ export function openSocket(args: Record<string, unknown>, call: NetworkCall, ope
     }
     queue.push({ data, bytes });
     queuedBytes += bytes;
-    const read = waiting.values().next().value;
-    if (read) {
+    while (waiting.size) {
+      const read = waiting.values().next().value!;
       waiting.delete(read);
-      deliver(read);
+      if (read.active()) {
+        deliver(read);
+        break;
+      }
     }
   };
   ws.onclose = event => {
     if (terminal) return;
-    if (!live) call.fail(new Error(`websocket refused (${event.code})`));
-    else finish(event.code === 1005 ? end : JSON.stringify({ end: true, code: event.code, reason: event.reason }));
+    if (!live) {
+      finish(end);
+      call.fail(new Error(`websocket refused (${event.code})`));
+    } else {
+      finish(event.code === 1005 ? end : JSON.stringify({ end: true, code: event.code, reason: event.reason }));
+    }
   };
   ws.onerror = () => {
     if (terminal) return;
-    if (!live) call.fail(new Error("websocket refused"));
-    else finish(new Error("websocket error"));
+    if (!live) {
+      finish(end);
+      call.fail(new Error("websocket refused"));
+    } else {
+      finish(new Error("websocket error"));
+    }
   };
 }
