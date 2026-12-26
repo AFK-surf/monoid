@@ -7,10 +7,12 @@ import { acceptExtensionNavigation } from "../web/src/app/navigate.ts";
 const source = readFileSync(new URL("../apps/extension/background.js", import.meta.url), "utf8");
 const origin = "https://app.still.fail";
 const path = "/o/ws/st/chat?entry=12";
-type Tab = { id: number; windowId: number; lastAccessed: number; ready: boolean; discarded?: boolean; stalled?: boolean };
+type Tab = { id: number; windowId: number; lastAccessed: number; ready: boolean; url?: string; discarded?: boolean; stalled?: boolean };
 type Reply = (result: { ok: boolean }) => void;
 
-function extension(tabs: Tab[], options: { movedTo?: number; refuseFocus?: boolean; refuseActivate?: boolean } = {}) {
+function extension(tabs: Tab[], options: { origin?: string; movedTo?: number; refuseFocus?: boolean; refuseActivate?: boolean } = {}) {
+  const home = options.origin ?? origin;
+  const queried: Array<string | undefined> = [];
   const navigated: Array<[number, unknown]> = [];
   const opened: Array<{ url: string; windowId?: number; active: boolean }> = [];
   const activated: number[] = [];
@@ -30,7 +32,7 @@ function extension(tabs: Tab[], options: { movedTo?: number; refuseFocus?: boole
     contextMenus: { onClicked: noListener },
     runtime: { id: "test-extension", onInstalled: noListener, onMessageExternal: { addListener: (listener: typeof receive) => { receive = listener; } } },
     storage: {
-      sync: { get: async () => ({ origin }) },
+      sync: { get: async () => ({ origin: home }) },
       session: {
         get: async (defaults: Record<string, unknown>) => Object.fromEntries(
           Object.entries(defaults).map(([key, value]) => [key, structuredClone(session[key] ?? value)]),
@@ -40,7 +42,13 @@ function extension(tabs: Tab[], options: { movedTo?: number; refuseFocus?: boole
       },
     },
     tabs: {
-      query: async () => tabs,
+      query: async (query: { url?: string }) => {
+        queried.push(query.url);
+        if (typeof query.url === "string" && /^https?:\/\/[^/]*:[0-9]+\//.test(query.url)) {
+          throw new Error("Match pattern must not contain a port");
+        }
+        return tabs;
+      },
       update: async (id: number, update: { active: boolean; url?: string }) => {
         if (options.refuseActivate && !update.url) throw new Error("Tabs cannot be edited right now");
         if (update.active) activated.push(id);
@@ -81,19 +89,20 @@ function extension(tabs: Tab[], options: { movedTo?: number; refuseFocus?: boole
           return true;
         });
       });
-      const result = runInNewContext(`(${func})(...args)`, { window, location: { origin }, CustomEvent, args, Date });
+      const tabOrigin = tab.url ? new URL(tab.url).origin : home;
+      const result = runInNewContext(`(${func})(...args)`, { window, location: { origin: tabOrigin }, CustomEvent, args, Date });
       if (tab.stalled) resumed.resolve();
       return [{ result }];
     } },
   };
   runInNewContext(source, { chrome, URL, URLSearchParams, Date, setTimeout, clearTimeout });
   return {
-    navigated, opened, activated, popups, closed, focused,
+    queried, navigated, opened, activated, popups, closed, focused,
     showPopup: () => click({ url: "https://example.com" }),
     stalled: stalled.promise,
     resume: () => { resume.resolve(); return resumed.promise; },
     share: (windowId?: number) => new Promise<boolean>((resolve) => {
-      receive({ open: origin + path }, { url: origin + "/share", tab: { windowId } }, (reply) => resolve(reply.ok));
+      receive({ open: home + path }, { url: home + "/share", tab: { windowId } }, (reply) => resolve(reply.ok));
     }),
   };
 }
@@ -211,4 +220,29 @@ test("a ready web app only acknowledges a share it can open", () => {
   const refused = new CustomEvent("stillfail.share.open", { detail: path, cancelable: true });
   acceptExtensionNavigation(refused, true, () => false);
   assert.equal(refused.defaultPrevented, false);
+});
+
+test("sharing reuses a tab on a custom origin with a port without passing the port in the match pattern", async () => {
+  const dev = "http://127.0.0.1:8877";
+  const app = extension([
+    { id: 1, windowId: 8, lastAccessed: 4, ready: true, url: "http://127.0.0.1:3000/other" },
+    { id: 2, windowId: 9, lastAccessed: 2, ready: true, url: `${dev}/chats` },
+  ], { origin: dev });
+  assert.equal(await app.share(), true);
+  assert.deepEqual(app.queried, ["http://127.0.0.1/*"]);
+  assert.deepEqual(app.activated, [2]);
+  assert.deepEqual(app.navigated, [[2, path]]);
+  assert.deepEqual(app.opened, []);
+});
+
+test("sharing does not reload a discarded tab on another port of the same host", async () => {
+  const dev = "http://127.0.0.1:8877";
+  const app = extension([
+    { id: 1, windowId: 8, lastAccessed: 4, ready: false, discarded: true, url: "http://127.0.0.1:3000/other" },
+  ], { origin: dev });
+  assert.equal(await app.share(), true);
+  assert.deepEqual(app.queried, ["http://127.0.0.1/*"]);
+  assert.deepEqual(app.activated, []);
+  assert.deepEqual(app.navigated, []);
+  assert.deepEqual(app.opened.map(({ url, windowId, active }) => [url, windowId, active]), [[dev + path, 9, true]]);
 });

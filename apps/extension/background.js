@@ -131,7 +131,12 @@ async function openInApp(open, senderUrl, popup) {
   let from = null;
   try { from = typeof senderUrl === "string" ? new URL(senderUrl).origin : null; } catch {}
   if (from !== home || at.origin !== home) throw new Error(`not ${home}`);
-  const tabs = await chrome.tabs.query({ url: `${home}/*`, windowType: "normal" }).catch(() => []);
+  // Chrome match patterns forbid ports (as in options.js), so query by scheme and host and filter by exact origin.
+  const queried = await chrome.tabs.query({ url: `${at.protocol}//${at.hostname}/*`, windowType: "normal" }).catch(() => []);
+  const tabs = queried.filter((tab) => {
+    if (typeof tab.url !== "string") return true;
+    try { return new URL(tab.url).origin === home; } catch { return false; }
+  });
   tabs.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
   const discarded = tabs.find((tab) => tab.id !== undefined && tab.discarded);
   const searchEnd = Date.now() + TAB_SEARCH_MS;
