@@ -1,0 +1,129 @@
+import "collections"
+import "sf"
+import "sfapp"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "signals"
+import "ui"
+import "utf16"
+
+// The app's own browser asked in a workspace's own window: of the account that workspace is of and in that window,
+// whatever the first window shows.
+
+///|
+/// The desktop app at `fps`: ws1, acct-a's, in a window of its own (its id) with its chat open, the first window gone on
+/// to the next one, acct-b's; the device's prefs not said while `held`.
+fn wpw_desk(fps : Double, held : signals::Signal[Bool]) -> (ui::Tester, Int) {
+  sfapp::new_run()
+  wpt_last.v = Option::None
+  let base = sffixture::fixture("home-workspaces")
+  let src = sfbase::shell_answers(sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "prefs" && held.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+  })
+  sfbase::open_chat(wpt_chat)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1440.0, h=900.0, platform=0, windows_beside=true)
+  t.set_frame_period(1000.0 / fps)
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 1440.0, 900.0)
+  t.run_for(ui::move_most_ms)
+  wpt_check(sfbase::workspace_window_open("ws1"), "ws1 in a window of its own")
+  t.run_for(ui::move_most_ms)
+  let wid = sfbase::workspace_window_of("ws1").unwrap_or(0)
+  let first = sfbase::shell_workspace_now()
+  wpt_check(wid > 0 && first != "" && first != "ws1", "the first window at [" + first + "], ws1's window \{wid}")
+  // (said once that window is made: the made-up core's own word of whose each is comes with its first frame)
+  sfbase::accounts_subs_sync(["acct-a", "acct-b"])
+  sfbase::workspace_owner_set("ws1", "acct-a")
+  sfbase::workspace_owner_set(first, "acct-b")
+  t.run_for(ui::move_most_ms)
+  (t, wid)
+}
+
+///|
+/// Which stores the browser's views opened so far keep their pages' data in: their accounts.
+fn wpw_accounts(t : ui::Tester) -> Array[String] {
+  let ids = collections::arr_filter_map(t.views(), fn(v) {
+    let said = v.split(" ")
+    if v.starts_with("open ") && collections::arr_get(said, 2) == Some("5") { collections::arr_get(said, 1) } else { Option::None }
+  })
+  collections::arr_map(ids, fn(id) {
+    match utf16::parse_int(id) {
+      Ok(n) => collections::arr_get(t.browser_partition(n).unwrap_or("").split(":"), 1).unwrap_or("")
+      Err(_) => id
+    }
+  })
+}
+
+///|
+test "web page: a link opened in the app's browser in a workspace's own window is of that workspace's account and beside its chat there, whatever the first window shows; tapped before the device's prefs came, as they come (60/120 fps)" {
+  for fps in [60.0, 120.0] {
+    for late in [false, true] {
+      let at = "\{fps}fps, before the prefs \{late}"
+      let held = signals::signal(false)
+      let (t, wid) = wpw_desk(fps, held)
+      let pages = sfbase::app.nav.pages().copy()
+      if late {
+        held.set(true)
+        wpt_settle(t)
+      }
+      t.in_window(wid, fn() { sfbase::open_link_in_app(wpt_url) })
+      wpt_settle(t)
+      if late {
+        wpt_check(wpt_opened(t) == 0 && t.opened() == [], at + ": opened before the prefs came")
+        held.set(false)
+        wpt_settle(t)
+        wpt_settle(t)
+      }
+      let beside = signals::ref_new("")
+      t.in_window(wid, fn() { beside.v = sfbase::web_side_front(sfbase::web_side_key("acct-a", sfdesk::tabs_key(wpt_chat))) })
+      wpt_check(beside.v != "" && wpw_accounts(t) == ["acct-a"], at + ": beside its chat [" + beside.v + "], of [" + wpw_accounts(t).join(" ") + "]")
+      wpt_check(sfbase::app.nav.pages() == pages && t.opened() == [], at + ": the first window at " + sfbase::page_kind(sfbase::app.nav.top()) + ", given to the system [" + t.opened().join(" ") + "]")
+    }
+  }
+}
+
+///|
+test "web page: a link opened in the app's browser in a workspace's own window before the device's prefs came, that window closed meanwhile: opened nowhere (60 fps)" {
+  let held = signals::signal(false)
+  let (t, wid) = wpw_desk(60.0, held)
+  held.set(true)
+  wpt_settle(t)
+  t.in_window(wid, fn() { sfbase::open_link_in_app(wpt_url) })
+  wpt_settle(t)
+  t.close_window_beside(wid)
+  wpt_settle(t)
+  let pages = sfbase::app.nav.pages().copy()
+  held.set(false)
+  wpt_settle(t)
+  wpt_settle(t)
+  wpt_check(wpt_opened(t) == 0 && t.opened() == [] && sfbase::app.nav.pages() == pages, "\{wpt_opened(t)} opened, the first window at " + sfbase::page_kind(sfbase::app.nav.top()))
+}
+
+///|
+test "web page: 清除内置浏览器数据 in a workspace's own window clears that workspace's account's, never that of the first window's (60 fps)" {
+  let (t, wid) = wpw_desk(60.0, signals::signal(false))
+  let a = sfbase::web_partition("acct-a")
+  let b = sfbase::web_partition("acct-b")
+  wpt_check(a != "" && b != "", "each account's store named: [" + a + "] [" + b + "]")
+  t.in_window(wid, fn() { sfbase::open_setting("general") })
+  wpt_settle(t)
+  t.in_window(wid, fn() { t.click(.Button, label=sf::t("web-pages.general.webData.clear")) })
+  wpt_settle(t)
+  t.in_window(wid, fn() {
+    let keys = t.all(.Button, label=sf::t("web-pages.general.webData.clear"))
+    wpt_check(keys.length() >= 1 && t.query(.Button, label=sf::t("common.cancel")) is Some(_), "its ask open")
+    let k = keys[keys.length() - 1]
+    t.tap(k.rect.0 + k.rect.2 / 2.0, k.rect.1 + k.rect.3 / 2.0)
+  })
+  wpt_settle(t)
+  wpt_check(t.browser_drops() == [a], "dropped [" + t.browser_drops().join(" ") + "] of [" + a + "] [" + b + "]")
+}
