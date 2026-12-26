@@ -16,7 +16,6 @@ import { DurableObject } from "cloudflare:workers";
 import { clock, digest, readJson, reply } from "./auth";
 import { cleanName, fail } from "./directory/types";
 import type { Env } from "./env";
-import { cloudLogToTelemetry } from "./tracing";
 
 /** A slot's two characters: the short codes' alphabet (shared/lock-form.ts `shortCodeOf`), none taken for another. */
 const ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -51,14 +50,13 @@ type Kept = { id: string; sub: string; workspace: string; rig: boolean; made: nu
 /**
  * One run of the installer: its `key`, which only it has, its pairing and whose that is, which of the pairing's runs it is
  * (`run`, in the order they came here), and where it is (`k`: how many things it had said by then, as it counts them).
- * The log has its workspace, never the person, the machine or the code.
  */
 type Install = { key: string; pairing: string; sub: string; workspace: string; run: number; os: string; made: number; expires: number; k: number; said: number; step: InstallStep; reason?: InstallReason };
 /** What an app is told of a pairing's latest run. */
 export type InstallTold = { run: number; k: number; step: InstallStep; reason?: InstallReason };
 const over = (install: Install) => install.step === "failed" || install.step === "done";
 const toldOf = ({ run, k, step, reason }: Install): InstallTold => ({ run, k, step, ...(reason ? { reason } : {}) });
-/** The system as the log has it: one of these, never the machine's own words. */
+/** The system as it is kept: one of these, never the machine's own words. */
 const systemOf = (os: string) => (["macOS", "Linux", "Windows"].includes(os) ? os : "other");
 
 const nowSec = () => Math.floor(clock.now() / 1000);
@@ -100,14 +98,9 @@ export class Pairing extends DurableObject<Env> {
     else this.ctx.storage.kv.delete("installs");
   }
 
-  /** Test builds override it: a line of the cloud's log. */
-  protected log(fields: Record<string, string | number | undefined>): void {
-    this.ctx.waitUntil(cloudLogToTelemetry(this.env, "INFO", "install", "station install", fields));
-  }
-
-  /** `install` is there now: in the log, and to the app where no later run of the installer came. */
+  /** `install` is there now: told to the app where no later run of the installer came. Never logged: the privacy page
+   * people read says nothing of such a log. */
   async #tellInstall(install: Install, latest: boolean): Promise<void> {
-    this.log({ ws: install.workspace, pairing: install.pairing, run: install.run, os: install.os, step: install.step, reason: install.reason, sec: nowSec() - install.made });
     if (latest) await this.tell(install.sub, JSON.stringify({ type: "station_install", id: install.pairing, ...toldOf(install) }));
   }
 
@@ -270,7 +263,7 @@ export class Pairing extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    // The installs whose time is over: an app that still shows one lets go of it. The log is told nothing.
+    // The installs whose time is over: an app that still shows one lets go of it.
     const all = this.ctx.storage.kv.get<Install[]>("installs") ?? [];
     const left = all.filter((i) => i.expires > nowSec());
     if (left.length < all.length) this.#keepInstalls(left);
