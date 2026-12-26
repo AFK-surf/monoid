@@ -132,6 +132,49 @@ test "outbox selection follows the same failed send across a new reply" {
   need(key(ui, 120).length() == 0, "a removed selection must not target a different send")
 }
 
+test "filling a gap only selects the latest message after an explicit G" {
+  let chat = ChatTarget::{station: "team/maple", session: "layout", thread: 42L}
+  let part = test_json(
+    #|{"thread":{"id":42},"messages":[{"seq":37,"ts":"37","text":"Earlier"},{"seq":38,"ts":"38","text":"West gate."}],"newer":true}
+  )
+  let full = test_json(
+    #|{"thread":{"id":42},"messages":[{"seq":37,"ts":"37","text":"Earlier"},{"seq":38,"ts":"38","text":"West gate."},
+    #|  {"seq":39,"ts":"39","text":"At noon."},{"seq":40,"ts":"40","text":"North gate."}]}
+  )
+  for step in ["automatic", "G", "reselect", "error", "switch"] {
+    let ui = zh_new("reading")
+    let _ = ui.open_workspace("team")
+    let _ = ui.open_chat(chat)
+    let screen = cellbuf::ScreenBuf::new(72, 16)
+    let terminal = tuitest::Terminal::new(72, 16)
+    let _ = ui.topic("chat", chat_params(), part)
+    let _ = roundtrip(ui, screen, terminal)
+    let _ = key(ui, 27)
+    need(ui.selected_message == 1 && !ui.scroll.locked, "start on 38")
+    if step != "automatic" {
+      let latest = key(ui, 71)
+      need(latest.length() == 1 && latest[0] is Action::CallOp("chat.latest", _), "G requests the latest page")
+      if step == "reselect" {
+        let _ = key(ui, 57352)
+        let _ = key(ui, 57353)
+      } else if step == "error" {
+        let _ = ui.answer("chat.latest", chat_params(), Err(codec::Json::Null))
+      } else if step == "switch" {
+        let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "pickup", thread: 43L})
+        let _ = ui.open_chat(chat)
+        let _ = ui.topic("chat", chat_params(), part)
+        let _ = roundtrip(ui, screen, terminal)
+        let _ = key(ui, 27)
+      } else { let _ = ui.answer("chat.latest", chat_params(), Ok(codec::Json::Null)) }
+    }
+    let _ = ui.topic("chat", chat_params(), full)
+    let _ = roundtrip(ui, screen, terminal)
+    let _ = key(ui, 113)
+    let expected = if step == "G" { "40" } else { "38" }
+    need(ui.quote.length() == 1 && words(ui.quote[0], "ts") == expected, step + " expected " + expected + ", got " + ui.composer.quote)
+  }
+}
+
 test "returning to the latest chat page selects its last message" {
   let ui = zh_new("reading")
   let _ = ui.open_workspace("team")

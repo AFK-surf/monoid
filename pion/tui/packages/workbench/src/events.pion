@@ -143,7 +143,10 @@ fn Workbench::reader_key(self : Workbench, key : Int) -> Array[Action] {
     self.scroll.tail(self.transcript_size(), self.visible_height)
     self.selected_message = messages.length() - 1
     if flag(self.chat, "newer") {
-      if let Some(target) = self.target { return [call("chat.latest", target.params())] }
+      if let Some(target) = self.target {
+        self.latest_requested = true
+        return [call("chat.latest", target.params())]
+      }
     }
   } else if key == 57353 || key == 106 || key == 57352 || key == 107 {
     let delta = if key == 57353 || key == 106 { 1 } else { -1 }
@@ -252,6 +255,7 @@ fn Workbench::mouse(self : Workbench, button : Int, x : Int, y : Int, released :
       }
       HitTarget::Draft(row) => { self.open_draft(row); return [] }
       HitTarget::Message(index) => {
+        self.latest_requested = false
         self.selected_message = index
         self.chat_focus = false
         return self.open_message(index)

@@ -93,6 +93,7 @@ pub struct Workbench {
   mut selected_message : Int
   mut anchor_seq : Option[Int64]
   mut anchor_requested : Bool
+  mut latest_requested : Bool
   mut draft_cleared : Bool
   collapsed : Map[String, Bool]
   mut quote : Array[codec::Json]
@@ -137,6 +138,7 @@ pub fn Workbench::new(client_prefix : String) -> Workbench {
     arrivals: 0, visible_height: 0, selected_message: -1, anchor_seq: None, anchor_requested: false, draft_cleared: false, collapsed: Map::new(), quote: [], pending: [],
     send_id: 0, client_prefix, list_at: 0, sidebar_rows: [], board_col: 0, board_row: 0, menu_row: codec::Json::Null,
     selection: 0, card_picks: [], keymap_scroll: 0, command_result: codec::Json::Null, find_hits: [], find_index: -1, search_text: "",
+    latest_requested: false,
     completion_token: "", completion_remote: [], completion_extra: [], completion_skills: [], create: NewChatForm::new(), hits: [], mouse_drag: None, cols: 0,
   }
 }
@@ -210,6 +212,7 @@ fn Workbench::clear_chat(self : Workbench, actions : Array[Action], save_draft :
   self.transcript = []
   self.selected_message = -1
   self.anchor_seq = None
+  self.latest_requested = false
   self.seen_seq = 0L
   self.arrivals = 0
   self.history_dirty = true

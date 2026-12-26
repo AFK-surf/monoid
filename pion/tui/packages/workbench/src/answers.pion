@@ -119,6 +119,11 @@ fn Workbench::go_hit(self : Workbench, delta : Int) -> Array[Action] {
 pub fn Workbench::answer(self : Workbench, op : String, params : codec::Json, result : Result[codec::Json, codec::Json]) -> Array[Action] {
   match result {
     Err(error) => {
+      if op == "chat.latest" {
+        if let Some(target) = self.target {
+          if codec::json_eq(params, object(target.params())) { self.latest_requested = false }
+        }
+      }
       if op == "chat.send" {
         for row in self.pending {
           if row.id == words(params, "client") { row.failed = first(words(error, "message"), tui_words::tr("tui.ui.answers.sendFailed")); self.history_dirty = true }

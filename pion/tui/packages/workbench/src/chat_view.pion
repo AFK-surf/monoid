@@ -12,10 +12,8 @@ fn Workbench::selection_in(self : Workbench, value : codec::Json, rows : Array[c
   if i < 0 || number(field(self.chat, "thread"), "id") != number(field(value, "thread"), "id") { return -1 }
   let previous = list(self.chat, "messages")
   if i < previous.length() {
-    // G on a page with newer messages asks for the end, even if the old last message remains.
-    if i == previous.length() - 1 && !self.scroll.locked && flag(self.chat, "newer") && !flag(value, "newer") {
-      return rows.length() - 1
-    }
+    // Core can also fill a gap on its own. Only G asks to move to the end.
+    if self.latest_requested && !flag(value, "newer") { return rows.length() - 1 }
     let seq = number(previous[i], "seq")
     if seq <= 0L { return -1 }
     for j in 0..<rows.length() {
@@ -41,6 +39,7 @@ fn Workbench::update_chat(self : Workbench, value : codec::Json) -> Array[Action
   let target = self.target.unwrap_or(ChatTarget::{station: "", session: "", thread: 0L})
   let rows = list(value, "messages")
   self.selected_message = self.selection_in(value, rows)
+  if !flag(value, "newer") || self.selected_message < 0 { self.latest_requested = false }
   self.chat = value
   self.history_dirty = true
   self.viewer = first(words(field(value, "me"), "email"), self.viewer)
@@ -102,6 +101,7 @@ fn Workbench::update_chat(self : Workbench, value : codec::Json) -> Array[Action
 }
 
 fn Workbench::jump_to(self : Workbench, seq : Int64) -> Array[Action] {
+  self.latest_requested = false
   self.anchor_seq = Some(seq)
   self.anchor_requested = false
   self.request_anchor()
@@ -127,6 +127,7 @@ fn Workbench::show_anchor(self : Workbench) -> Unit {
     if message >= 0 && message < messages.length() && number(messages[message], "seq") == seq {
       self.anchor_seq = None
       self.chat_focus = false
+      self.latest_requested = false
       self.selected_message = message
       self.scroll.scroll(i - self.scroll.offset, self.transcript_size(), self.visible_height)
       return
@@ -353,6 +354,7 @@ fn Workbench::outbox_action(self : Workbench, retry : Bool) -> Array[Action] {
 }
 
 fn Workbench::scroll_chat(self : Workbench, delta : Int) -> Array[Action] {
+  self.latest_requested = false
   let was = self.scroll.offset
   self.scroll.scroll(delta, self.transcript_size(), self.visible_height)
   if delta < 0 && was == 0 && self.scroll.offset == 0 && flag(self.chat, "more") && words(self.chat, "older") != "reading" {
