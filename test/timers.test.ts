@@ -103,3 +103,124 @@ test("CLI --at : reads staged files from the git index", () => {
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("addedLines ignores +++ content inside hunks, handles CRLF, quoted paths, and context hunks", () => {
+  // An added line starting with `++ ` renders as `+++ ` inside a hunk and must not overwrite the file header.
+  const plusPlusDiff = [
+    "diff --git a/station/src/a.ts b/station/src/a.ts",
+    "--- a/station/src/a.ts",
+    "+++ b/station/src/a.ts",
+    "@@ -1,0 +2,2 @@",
+    "+++ count;",
+    "+const x = 1;",
+    "@@ -10,0 +13,1 @@",
+    "+setInterval(look, 5_000);",
+    "",
+  ].join("\n");
+  assert.deepEqual(
+    [...addedLines(plusPlusDiff)].map(([f, s]) => [f, [...s]]),
+    [["station/src/a.ts", [2, 3, 13]]],
+  );
+
+  // CRLF diffs must still skip deleted files (`+++ /dev/null`) and strip `\r` from paths.
+  const crlfDiff = [
+    "diff --git a/cloud/src/gone.ts b/cloud/src/gone.ts",
+    "--- a/cloud/src/gone.ts",
+    "+++ /dev/null",
+    "@@ -1 +0,0 @@",
+    "-old",
+    "diff --git a/station/src/b.ts b/station/src/b.ts",
+    "--- a/station/src/b.ts",
+    "+++ b/station/src/b.ts",
+    "@@ -0,0 +1,1 @@",
+    "+const ok = 1;",
+    "",
+  ].join("\r\n");
+  assert.deepEqual(
+    [...addedLines(crlfDiff)].map(([f, s]) => [f, [...s]]),
+    [["station/src/b.ts", [1]]],
+  );
+
+  // Context lines in non-`-U0` diffs must not be marked added, and git-quoted paths must be unquoted.
+  const contextAndQuoted = [
+    'diff --git "a/station/src/caf\\303\\251.ts" "b/station/src/caf\\303\\251.ts"',
+    '--- "a/station/src/caf\\303\\251.ts"',
+    '+++ "b/station/src/caf\\303\\251.ts"\t2026-12-26',
+    "@@ -1,3 +1,4 @@",
+    " const a = 1;",
+    "+const b = 2;",
+    " const c = 3;",
+    " const d = 4;",
+    "",
+  ].join("\n");
+  assert.deepEqual(
+    [...addedLines(contextAndQuoted)].map(([f, s]) => [f, [...s]]),
+    [["station/src/café.ts", [2]]],
+  );
+});
+
+test("untoldIn requires timer: inside a comment, not in type annotations, object keys, or strings", () => {
+  const deceptive = [
+    "const timer: ReturnType<typeof setTimeout> = setInterval(look, 5_000);",
+    "const box = { timer: setTimeout(look, 1_000) };",
+    'setInterval(() => log("timer: tick"), 5_000);',
+    "setTimeout(() => log(`// timer: fake`), 1_000);",
+  ];
+  for (const line of deceptive) {
+    assert.deepEqual(untold([line]), [`1:${line}`], line);
+  }
+  assert.deepEqual(untold(["setInterval(look, 5_000); /* timer: heartbeat */"]), []);
+  assert.deepEqual(untoldIn("setInterval(look, 5_000);\r\n", new Set([1])), ["1:setInterval(look, 5_000);"]);
+});
+
+test("untoldIn does not let an inner timer comment excuse an undocumented outer timer", () => {
+  const nestedUndocumentedOuter = [
+    "setInterval(() => {",
+    "  setTimeout(retry, 1_000); // timer: retry after failure",
+    "}, 5_000);",
+    "",
+  ].join("\n");
+  assert.deepEqual(untoldIn(nestedUndocumentedOuter, new Set([1, 2, 3])), ["1:setInterval(() => {"]);
+
+  const nestedBothDocumented = [
+    "setInterval(() => { // timer: heartbeat",
+    "  setTimeout(retry, 1_000); // timer: retry after failure",
+    "}, 5_000);",
+    "",
+  ].join("\n");
+  assert.deepEqual(untoldIn(nestedBothDocumented, new Set([1, 2, 3])), []);
+
+  const scheduleArgDocumented = [
+    "Effect.repeat(",
+    "  look,",
+    '  Schedule.spaced("1 minute"), // timer: heartbeat',
+    ");",
+    "",
+  ].join("\n");
+  assert.deepEqual(untoldIn(scheduleArgDocumented, new Set([1, 2, 3, 4])), []);
+});
+
+test("timersIn catches bracket member access and parenthesized timer callees", () => {
+  const variants = [
+    'globalThis["setInterval"](look, 5_000);',
+    'this.ctx.storage["setAlarm"](at);',
+    'Effect["sleep"](12);',
+    'Schedule["spaced"]("1 minute");',
+    'Stream["tick"]("5 seconds");',
+    'wall["every"](MINUTE, look);',
+    "(setTimeout)(look, 1_000);",
+    "(Effect.sleep)(12);",
+  ];
+  for (const line of variants) {
+    assert.deepEqual(untold([line]), [`1:${line}`], line);
+    assert.deepEqual(untold([`${line} // timer: a heartbeat`]), [], line);
+  }
+});
+
+test("CLI refuses missing --at revision or unknown flags with exit code 2", () => {
+  const script = fileURLToPath(new URL("../scripts/timers.ts", import.meta.url));
+  const missingRev = spawnSync(process.execPath, [script, "--at"], { input: "", encoding: "utf8" });
+  assert.equal(missingRev.status, 2);
+  const badFlag = spawnSync(process.execPath, [script, "--unknown"], { input: "", encoding: "utf8" });
+  assert.equal(badFlag.status, 2);
+});
