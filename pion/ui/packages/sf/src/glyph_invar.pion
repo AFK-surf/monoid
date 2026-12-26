@@ -10,6 +10,8 @@ import "paint"
 fn glyph_invar_of(name : String) -> Option[String] {
   Some(match name {
     "desktop" => "monitor"
+    "macos" => "apple-logo"
+    "windows" => "windows-logo"
     "window" => "house-window"
     "mini" => "mini-pc"
     "phone" => "smartphone"
