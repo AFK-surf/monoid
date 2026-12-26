@@ -1,13 +1,35 @@
+import { STILLFAIL } from "../../../client/i18n/brand.ts";
 import { CAP_ORG_ONEWAY, hasCap } from "../station-caps";
-import { ulid } from "ulid";
-import { b64url, digest, nowSeconds, pastedSecret } from "../auth";
+import { MAX_ULID, incrementBase32, ulid } from "ulid";
+import { b64url, clock, digest, nowSeconds, pastedSecret } from "../auth";
 import { publicOrigins } from "../compat";
 import { langOf, type Lang } from "../i18n.ts";
 import { showsOf, type Shows } from "../noticeText";
+import { appProduct, type MovedApp } from "../pushProduct.ts";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
 import { sendIfOpen } from "../ws-send";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushDevice, type PushRegistration, type Row } from "./types";
+import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushAppTarget, type PushDevice, type PushRegistration, type Row } from "./types";
+
+/** Uppercase Crockford Base32 ULID, used to advance past persisted future push IDs after clock rollbacks or restarts. */
+const ULID_UPPER = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+
+/** SQL predicates matching `pushProduct.ts` `appProduct()` so coexistence filtering runs before target caps. */
+const sqlIsMonoid = (a: string) =>
+  `((${a}.kind = 'fcm' AND (COALESCE(${a}.app, '') = 'monoid-build' OR (COALESCE(${a}.app, '') != 'stillfail' AND COALESCE(${a}.product, '') = 'monoid'))) OR (${a}.kind = 'apns' AND (COALESCE(${a}.app, '') GLOB 'build.monoid.*' OR (COALESCE(${a}.app, '') NOT GLOB 'fail.still.*' AND COALESCE(${a}.product, '') = 'monoid'))))`;
+
+const sqlIsStillfail = (a: string) =>
+  `((${a}.kind = 'fcm' AND (COALESCE(${a}.app, '') = 'stillfail' OR (COALESCE(${a}.app, '') != 'monoid-build' AND COALESCE(${a}.product, '') = 'stillfail'))) OR (${a}.kind = 'apns' AND (COALESCE(${a}.app, '') GLOB 'fail.still.*' OR (COALESCE(${a}.app, '') NOT GLOB 'build.monoid.*' AND COALESCE(${a}.product, '') = 'stillfail'))))`;
+
+const SQL_NOT_SUPERSEDED = `NOT (${sqlIsStillfail("p")} AND EXISTS (SELECT 1 FROM push pm WHERE pm.sub = p.sub AND pm.kind = p.kind AND ${sqlIsMonoid("pm")}))`;
+
+/** Next monotonic push registration ID strictly above `last` even across DO restarts and backward clock jumps. */
+function nextPushId(last: string | null, nowMs: number): string {
+  const fresh = ulid(nowMs);
+  if (!last || fresh > last) return fresh;
+  if (ULID_UPPER.test(last) && last < MAX_ULID) return incrementBase32(last);
+  return fresh;
+}
 
 /** A provisioning key's beginning, which only `/v1/provision/*` takes (api.ts). */
 export const PROVISION_KEY_PREFIX = "sfpk_";
@@ -23,6 +45,7 @@ const PROVISION_COLUMNS = "k.id, k.workspace, k.name, k.prefix, k.created_by, k.
 export class DirectoryStations {
   #db: DirectoryDb;
   #host: DirectoryHost;
+  #lastPushId: string | null = null;
 
   constructor(db: DirectoryDb, host: DirectoryHost) {
     this.#db = db;
@@ -635,18 +658,52 @@ export class DirectoryStations {
    */
   registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null): void {
     const [column, value] = device.kind === "web" ? ["endpoint", device.endpoint] : ["token", device.token];
-    const app = device.kind === "web" ? null : ((this.#db.one("SELECT app FROM push WHERE sub = ? AND token = ?", sub, device.token)?.app as string | null | undefined) ?? null);
-    this.#db.run(`DELETE FROM push WHERE sub = ? AND ${column} = ?`, sub, value);
+    const nowMs = clock.now();
+    const now = nowSeconds();
     const said = shows ? JSON.stringify(shows) : null;
-    if (device.kind === "web") {
-      this.#db.run("INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, shows, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, ?, ?, ?)", ulid(), sub, sid, device.endpoint, device.p256dh, device.auth, nowSeconds(), lang, said, product);
-    } else if (device.kind === "apns") {
-      this.#db.run("INSERT INTO push (id, sub, sid, kind, token, sandbox, created, lang, shows, app, product) VALUES (?, ?, ?, 'apns', ?, ?, ?, ?, ?, ?, ?)", ulid(), sub, sid, device.token, device.sandbox ? 1 : 0, nowSeconds(), lang, said, app, product);
-    } else {
-      this.#db.run("INSERT INTO push (id, sub, sid, kind, token, created, lang, shows, app, product) VALUES (?, ?, ?, 'fcm', ?, ?, ?, ?, ?, ?)", ulid(), sub, sid, device.token, nowSeconds(), lang, said, app, product);
-    }
-    // An account's oldest go past a few dozen devices.
-    this.#db.run("DELETE FROM push WHERE sub = ? AND id NOT IN (SELECT id FROM push WHERE sub = ? ORDER BY id DESC LIMIT ?)", sub, sub, LIMITS.pushPerUser);
+    let id = "";
+    this.#db.ctx.storage.transactionSync(() => {
+      // Seed strictly past surviving push rows, persisted sequence high-water mark, and in-memory state so restarts,
+      // clock rollbacks, unregisters, and rapid re-registrations never reuse a registration ID.
+      const maxId = (this.#db.one("SELECT MAX(id) AS id FROM push WHERE id <= ?", MAX_ULID)?.id as string | null | undefined) ?? null;
+      const seqId = (this.#db.one("SELECT last_id AS id FROM push_id_seq WHERE id = 1")?.id as string | null | undefined) ?? null;
+      let floor = this.#lastPushId;
+      for (const candidate of [maxId, seqId]) {
+        if (candidate && (!floor || candidate > floor)) floor = candidate;
+      }
+      id = nextPushId(floor, nowMs);
+      this.#db.run(
+        "INSERT INTO push_id_seq (id, last_id) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET last_id = CASE WHEN excluded.last_id > push_id_seq.last_id THEN excluded.last_id ELSE push_id_seq.last_id END",
+        id,
+      );
+      // Preserve a provider-confirmed app on the same platform and APNs environment even if re-registration arrived
+      // via another product domain (`product` changed): a push service confirms a token for its own app alone.
+      const app = device.kind === "web"
+        ? null
+        : device.kind === "apns"
+          ? ((this.#db.one(
+              "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'apns' AND sandbox = ?",
+              sub, device.token, device.sandbox ? 1 : 0,
+            )?.app as string | null | undefined) ?? null)
+          : ((this.#db.one(
+              "SELECT app FROM push WHERE sub = ? AND token = ? AND kind = 'fcm'",
+              sub, device.token,
+            )?.app as string | null | undefined) ?? null);
+      this.#db.run(`DELETE FROM push WHERE sub = ? AND ${column} = ?`, sub, value);
+      if (device.kind === "web") {
+        this.#db.run("INSERT INTO push (id, sub, sid, kind, endpoint, p256dh, auth, created, lang, shows, product) VALUES (?, ?, ?, 'web', ?, ?, ?, ?, ?, ?, ?)", id, sub, sid, device.endpoint, device.p256dh, device.auth, now, lang, said, product);
+      } else if (device.kind === "apns") {
+        this.#db.run("INSERT INTO push (id, sub, sid, kind, token, sandbox, created, lang, shows, app, product) VALUES (?, ?, ?, 'apns', ?, ?, ?, ?, ?, ?, ?)", id, sub, sid, device.token, device.sandbox ? 1 : 0, now, lang, said, app, product);
+      } else {
+        this.#db.run("INSERT INTO push (id, sub, sid, kind, token, created, lang, shows, app, product) VALUES (?, ?, ?, 'fcm', ?, ?, ?, ?, ?, ?)", id, sub, sid, device.token, now, lang, said, app, product);
+      }
+      // An account's oldest go past a few dozen devices; pin the newly inserted row as a belt-and-suspenders guard.
+      this.#db.run(
+        "DELETE FROM push WHERE sub = ? AND id != ? AND id NOT IN (SELECT id FROM push WHERE sub = ? AND id != ? ORDER BY id DESC LIMIT ?)",
+        sub, id, sub, id, Math.max(0, LIMITS.pushPerUser - 1),
+      );
+    });
+    if (!this.#lastPushId || id > this.#lastPushId) this.#lastPushId = id;
   }
 
   /** Takes a device's registration off an account (another account's is left alone). */
@@ -655,16 +712,25 @@ export class DirectoryStations {
     else this.#db.run("DELETE FROM push WHERE sub = ? AND token = ?", sub, device.token);
   }
 
-  /** The credential that took each of these tokens (push.ts), kept with their registrations. */
-  pushApps(took: { token: string; app: string }[]): void {
-    for (const { token, app } of took) this.#db.run("UPDATE push SET app = ? WHERE token = ?", app, token);
+  /** The credential that took each of these registrations (push.ts), conditioned on the send-time registration ID and channel/env. */
+  pushApps(took: { id: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[]): void {
+    for (const { id, token, app, kind, sandbox } of took) {
+      if (kind === "apns") {
+        this.#db.run("UPDATE push SET app = ? WHERE id = ? AND kind = 'apns' AND token = ? AND sandbox = ?", app, id, token, sandbox ? 1 : 0);
+      } else if (kind === "fcm") {
+        this.#db.run("UPDATE push SET app = ? WHERE id = ? AND kind = 'fcm' AND token = ?", app, id, token);
+      } else {
+        this.#db.run("UPDATE push SET app = ? WHERE id = ? AND token = ?", app, id, token);
+      }
+    }
   }
 
   /** Devices whose push service said they are gone: their registrations with every account. */
   dropPush(devices: PushDevice[]): void {
     for (const device of devices) {
       if (device.kind === "web") this.#db.run("DELETE FROM push WHERE endpoint = ?", device.endpoint);
-      else this.#db.run("DELETE FROM push WHERE token = ?", device.token);
+      else if (device.kind === "apns") this.#db.run("DELETE FROM push WHERE kind = 'apns' AND token = ? AND sandbox = ?", device.token, device.sandbox ? 1 : 0);
+      else this.#db.run("DELETE FROM push WHERE kind = 'fcm' AND token = ?", device.token);
     }
   }
 
@@ -673,7 +739,7 @@ export class DirectoryStations {
    * (lowercased) the registrations of the workspace's members signed in with it. When `includeManagers` is true, also
    * returns push registrations of workspace owners and admins. Null for a station not in it.
    */
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[] } | null {
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
     const memberships = this.#db.memberships(station);
     const workspace = wanted ?? memberships[0];
     if (!workspace || !memberships.includes(workspace)) return null;
@@ -683,18 +749,129 @@ export class DirectoryStations {
     for (const email of new Set(emails.map((e) => e.toLowerCase()))) {
       devices[email] = this.#db.rows(
         `SELECT ${PUSH_COLUMNS} FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
-         WHERE u.email_lower = ? ORDER BY p.id LIMIT ?`,
+         WHERE u.email_lower = ? ORDER BY p.id DESC LIMIT ?`,
         workspace, email, LIMITS.pushPerUser,
       ).map(registration);
     }
     const managers = includeManagers
       ? this.#db.rows(
           `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
-           WHERE m.role IN ('owner', 'admin') ORDER BY p.id LIMIT ?`,
+           WHERE m.role IN ('owner', 'admin') ORDER BY p.id DESC LIMIT ?`,
           workspace, 200,
         ).map(registration)
       : undefined;
-    return { workspace, devices, ...(includeManagers ? { managers } : {}) };
+    // Check cross-product coexistence against ALL registrations for each selected account that still has a still.fail
+    // mobile row in the capped result, so a Monoid row past the 32/200 cap still suppresses still.fail.
+    const checkSubs = new Set<string>();
+    for (const list of Object.values(devices)) {
+      for (const d of list) if (d.sub && appProduct(d) === STILLFAIL.id) checkSubs.add(d.sub);
+    }
+    for (const d of managers ?? []) {
+      if (d.sub && appProduct(d) === STILLFAIL.id) checkSubs.add(d.sub);
+    }
+    const moved: MovedApp[] = [];
+    const movedKeys = new Set<string>();
+    if (checkSubs.size > 0) {
+      const subs = [...checkSubs];
+      for (let i = 0; i < subs.length; i += 100) {
+        const batch = subs.slice(i, i + 100);
+        const placeholders = batch.map(() => "?").join(", ");
+        for (const r of this.#db.rows(
+          `SELECT DISTINCT sub, kind, app, product FROM push WHERE sub IN (${placeholders}) AND kind IN ('fcm', 'apns')`,
+          ...batch,
+        )) {
+          const kind = r.kind as "fcm" | "apns";
+          const sub = r.sub as string;
+          const key = `${kind} ${sub}`;
+          if (movedKeys.has(key)) continue;
+          const product = appProduct({
+            kind,
+            app: typeof r.app === "string" ? r.app : undefined,
+            product: typeof r.product === "string" ? r.product : undefined,
+          });
+          if (product === "monoid") {
+            movedKeys.add(key);
+            moved.push({ kind, sub });
+          }
+        }
+      }
+    }
+    // For normal notices, filter superseded still.fail rows BEFORE taking the newest 32/200 rows so an unmuted Monoid
+    // row displaced by a newer superseded still.fail row still enters the cap, while approvals/dismissals keep `devices`/`managers`.
+    const isSuperseded = (d: PushRegistration) => !!d.sub && appProduct(d) === STILLFAIL.id && movedKeys.has(`${d.kind} ${d.sub}`);
+    const normalDevices: Record<string, PushRegistration[]> = {};
+    if (movedKeys.size > 0) {
+      for (const [email, list] of Object.entries(devices)) {
+        if (!list.some(isSuperseded)) continue;
+        normalDevices[email] = this.#db.rows(
+          `SELECT ${PUSH_COLUMNS} FROM push p JOIN users u ON u.sub = p.sub JOIN members m ON m.sub = p.sub AND m.workspace = ?
+           WHERE u.email_lower = ? AND ${SQL_NOT_SUPERSEDED} ORDER BY p.id DESC LIMIT ?`,
+          workspace, email, LIMITS.pushPerUser,
+        ).map(registration);
+      }
+    }
+    const normalManagers = managers && movedKeys.size > 0 && managers.some(isSuperseded)
+      ? this.#db.rows(
+          `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ?
+           WHERE m.role IN ('owner', 'admin') AND ${SQL_NOT_SUPERSEDED} ORDER BY p.id DESC LIMIT ?`,
+          workspace, 200,
+        ).map(registration)
+      : undefined;
+    attachTokenPeers(this.#db, [
+      ...Object.values(devices),
+      ...(managers ? [managers] : []),
+      ...Object.values(normalDevices),
+      ...(normalManagers ? [normalManagers] : []),
+    ]);
+    return {
+      workspace,
+      devices,
+      ...(includeManagers ? { managers } : {}),
+      ...(moved.length ? { moved } : {}),
+      ...(Object.keys(normalDevices).length ? { normalDevices } : {}),
+      ...(normalManagers ? { normalManagers } : {}),
+    };
+  }
+}
+
+/**
+ * Records all existing registration IDs sharing each mobile device's `(token, kind, sandbox)` at target selection time,
+ * so receipt-time `pushApps` updates every matching account row without polluting rows re-registered mid-flight.
+ */
+export function attachTokenPeers(db: DirectoryDb, lists: PushRegistration[][]): void {
+  const mobile: Extract<PushRegistration, { kind: "fcm" | "apns" }>[] = [];
+  const tokenSet = new Set<string>();
+  for (const list of lists) {
+    for (const d of list) {
+      if (d.kind === "web") continue;
+      mobile.push(d);
+      tokenSet.add(d.token);
+    }
+  }
+  if (!tokenSet.size) return;
+  const byKey = new Map<string, PushAppTarget[]>();
+  const tokens = [...tokenSet];
+  for (let i = 0; i < tokens.length; i += 100) {
+    const batch = tokens.slice(i, i + 100);
+    const placeholders = batch.map(() => "?").join(", ");
+    for (const r of db.rows(
+      `SELECT id, kind, token, sandbox, app FROM push WHERE kind IN ('fcm', 'apns') AND token IN (${placeholders})`,
+      ...batch,
+    )) {
+      const kind = r.kind as "fcm" | "apns";
+      const key = kind === "apns" ? `apns ${r.sandbox === 1 ? 1 : 0} ${r.token as string}` : `fcm ${r.token as string}`;
+      let peers = byKey.get(key);
+      if (!peers) {
+        peers = [];
+        byKey.set(key, peers);
+      }
+      peers.push(typeof r.app === "string" ? { id: r.id as string, app: r.app } : { id: r.id as string });
+    }
+  }
+  for (const d of mobile) {
+    const key = d.kind === "apns" ? `apns ${d.sandbox ? 1 : 0} ${d.token}` : `fcm ${d.token}`;
+    const peers = byKey.get(key);
+    if (peers && peers.length > 1) d.sameToken = peers;
   }
 }
 

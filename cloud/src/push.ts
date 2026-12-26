@@ -274,7 +274,11 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
   for (const n of notices) {
     // (as `quieted` is asked below: never of a managers' notice nor of one opening the accounts, a bill's)
     if (n.audience === "managers" || n.kind === "billed") continue;
-    for (const email of n.to) for (const device of targets.devices[email.toLowerCase()] ?? []) if (device.sub && device.shows?.suppressWhenActive !== false) asking.add(device.sub);
+    for (const email of n.to) {
+      const key = email.toLowerCase();
+      const list = n.kind !== "approve" ? (targets.normalDevices?.[key] ?? targets.devices[key]) : targets.devices[key];
+      for (const device of list ?? []) if (device.sub && device.shows?.suppressWhenActive !== false) asking.add(device.sub);
+    }
   }
   // A desktop in front can silence an alert. It must not freeze the user's Live Activity.
   const activities = updateActivities(env, station, targets.workspace, notices, dismiss, now).catch(() => {
@@ -283,7 +287,15 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
   const presenceStarted = clock.now();
   const { map: presence, timedOut: presenceTimedOut } = asking.size ? await presenceOf(env, asking) : { map: new Map<string, ActivePresence[]>(), timedOut: false };
   const presenceMs = asking.size ? Math.max(0, clock.now() - presenceStarted) : 0;
-  const superseded = supersededBy([...Object.values(targets.devices).flat(), ...(targets.managers ?? [])]);
+  const superseded = supersededBy(
+    [
+      ...Object.values(targets.devices).flat(),
+      ...Object.values(targets.normalDevices ?? {}).flat(),
+      ...(targets.managers ?? []),
+      ...(targets.normalManagers ?? []),
+    ],
+    targets.moved,
+  );
   let skippedSuperseded = 0;
   let skippedMuted = 0;
   let skippedResting = 0;
@@ -341,14 +353,31 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
       const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
       const skip = skipOf(device);
       const prev = devices.get(key);
-      if (!prev || (prev.skip !== null && (skip === null || (prev.skip === "superseded" && skip !== "superseded")))) {
+      // Prefer eligible registrations over suppressed ones (and non-superseded over superseded); break ties by newest ID.
+      if (
+        !prev ||
+        (prev.skip !== null && (skip === null || (prev.skip === "superseded" && skip !== "superseded"))) ||
+        (prev.skip === skip && device.id > prev.device.id)
+      ) {
         devices.set(key, { device, skip });
       }
     };
     if (n.audience === "managers") {
-      for (const device of targets.managers ?? []) addDevice(device);
+      const list = n.kind !== "approve" ? (targets.normalManagers ?? targets.managers ?? []) : (targets.managers ?? []);
+      for (const device of list) addDevice(device);
+      if (n.kind !== "approve" && targets.normalManagers) {
+        for (const device of targets.managers ?? []) if (superseded(device)) addDevice(device);
+      }
     } else {
-      for (const email of n.to) for (const device of targets.devices[email.toLowerCase()] ?? []) addDevice(device);
+      for (const email of n.to) {
+        const key = email.toLowerCase();
+        const all = targets.devices[key] ?? [];
+        const filtered = n.kind !== "approve" ? targets.normalDevices?.[key] : undefined;
+        for (const device of filtered ?? all) addDevice(device);
+        if (filtered) {
+          for (const device of all) if (superseded(device)) addDevice(device);
+        }
+      }
     }
     for (const { device, skip } of devices.values()) {
       if (skip === "superseded") skippedSuperseded++;
@@ -360,15 +389,23 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     }
   }
   // A chat read elsewhere: taken off each phone it was pushed to, silently (FCM data, APNs background); never a
-  // browser's, whose pushes must each show something (`userVisibleOnly`).
+  // browser's, whose pushes must each show something (`userVisibleOnly`). Union both the raw and coexistence-filtered
+  // mobile target lists so backfilled Monoid devices also clear read notifications.
   for (const d of dismiss) {
     // A resumed turn updates the Live Activity only. A separate read clears alerts.
     if (d.resumed) continue;
     const groupTag = `${targets.workspace}/${station}/${d.session}`;
-    const seen = new Set<string>();
-    for (const email of d.to) for (const device of targets.devices[email.toLowerCase()] ?? []) {
-      if (device.kind === "web" || seen.has(device.token)) continue;
-      seen.add(device.token);
+    const clearDevices = new Map<string, PushRegistration>();
+    for (const email of d.to) {
+      const key = email.toLowerCase();
+      for (const device of [...(targets.devices[key] ?? []), ...(targets.normalDevices?.[key] ?? [])]) {
+        if (device.kind === "web") continue;
+        const deviceKey = `${device.kind} ${device.token}`;
+        const existing = clearDevices.get(deviceKey);
+        if (!existing || device.id > existing.id) clearDevices.set(deviceKey, device);
+      }
+    }
+    for (const device of clearDevices.values()) {
       sends.push({
         device,
         silent: true,
@@ -509,11 +546,25 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
       console.warn(`push: dropPush failed: ${errorText(error)}`);
     });
   }
-  // What took each app's token, where it is not the one kept: tried first next time.
-  const took = new Map<string, string>();
-  for (const r of results) if (r.app && r.device.kind !== "web" && r.device.app !== r.app) took.set(r.device.token, r.app);
+  // What took each app's registration, where it is not the one kept: tried first next time.
+  // Also update every peer row recorded at send time for the same (token, kind, sandbox).
+  const took = new Map<string, { id: string; token: string; app: string; kind: "fcm" | "apns"; sandbox?: boolean }>();
+  for (const r of results) {
+    if (!r.app || r.device.kind === "web") continue;
+    const peers = r.device.sameToken ?? [{ id: r.device.id, app: r.device.app }];
+    for (const peer of peers) {
+      if (peer.app === r.app) continue;
+      took.set(peer.id, {
+        id: peer.id,
+        token: r.device.token,
+        app: r.app,
+        kind: r.device.kind,
+        ...(r.device.kind === "apns" ? { sandbox: r.device.sandbox } : {}),
+      });
+    }
+  }
   if (took.size) {
-    await dir.pushApps([...took].map(([token, app]) => ({ token, app }))).catch((error) => {
+    await dir.pushApps([...took.values()]).catch((error) => {
       console.warn(`push: pushApps failed: ${errorText(error)}`);
     });
   }
