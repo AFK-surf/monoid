@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "id": "monoid.example.tool-crypto",
+  "version": "0.1.0",
+  "name": "Signatures and randomness",
+  "summary": "Checks pages of Ed25519 signatures and makes random bytes with the host's own cryptography.",
+  "abi": "monoid-plugin-v1",
+  "apiVersions": { "tools": "v1.0" },
+  "wasm": { "file": "plugin.wasm", "sha256": "9f83b7789be2d576d31efaac16f7f5800137bf92e3c8bacc0193b1ca91d11821", "profile": "core1+bulk+signext" },
+  "contributes": {
+    "tools": [
+      {
+        "name": "crypto_verify",
+        "description": "Check a page of messages, each signed by the same Ed25519 key.",
+        "inputSchema": {
+          "type": "object",
+          "required": ["publicKey", "items"],
+          "properties": {
+            "publicKey": { "type": "string", "description": "32 bytes, base64" },
+            "items": {
+              "type": "array",
+              "items": { "type": "object", "required": ["message", "signature"], "properties": { "message": { "type": "string" }, "signature": { "type": "string", "description": "64 bytes, base64" } } }
+            }
+          }
+        }
+      },
+      {
+        "name": "crypto_random",
+        "description": "Random bytes, base64.",
+        "inputSchema": { "type": "object", "required": ["bytes"], "properties": { "bytes": { "type": "integer" } } }
+      }
+    ]
+  },
+  "limits": { "maxMemoryPages": 128, "fuelPerCall": 100000000, "maxAsyncSteps": 1, "maxConcurrentOps": 1 }
+}

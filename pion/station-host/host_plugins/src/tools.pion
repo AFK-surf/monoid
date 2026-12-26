@@ -17,10 +17,12 @@
 // (a trap, or a clean run) goes through the `SyncBox` for the thread holding the workspace to write in
 // `local-state.json`, where three traps within a minute quarantine the plugin here.
 
+import "crypto"
 import "host_runtime"
 import "host_shim"
 import "plugin_proto" as proto
 import "plugin_registry" as reg
+import "station_sys"
 import "wasm_vm"
 
 /// Longest tool name: 64 less a runtime's `mcp__stillfail__`.
@@ -273,11 +275,12 @@ fn answered(code : String, msg : String) -> Ran {
   Ran::Answered(proto::InvokeResult::Err(code, msg))
 }
 
-// The `monoid` imports a module may name, each answering without effect: logs dropped, the clock, any other refused
-// (a status of 1). Network, KV and the rest are effects.
+// The `monoid` imports a module may name, each held to `import_allowed_in` its op's class, its bounds and its fuel
+// (`plugin_proto`'s): the clock, randomness and cryptography; logs dropped, any other refused (its own store is asked for
+// by effects here, so a read finds nothing). Network, KV and the rest are effects.
 fn linker(m : proto::Manifest, cls : proto::OpClass, now_ms : Int64) -> wasm_vm::HostLinker {
   let l = wasm_vm::HostLinker::new()
-  for h in proto::HOST_IMPORTS {
+  for h in proto::host_imports() {
     let ty = fn(s : String) -> Array[Int] {
       let out : Array[Int] = []
       for i in 0..<s.length() {
@@ -286,16 +289,66 @@ fn linker(m : proto::Manifest, cls : proto::OpClass, now_ms : Int64) -> wasm_vm:
       out
     }
     let name = h.name
+    let arity = h.params.length()
     let results = h.results
     let ok = proto::import_allowed_in(m, cls, name).is_ok()
     l.define_func_raw(proto::HOST_MODULE, name, ty(h.params), ty(results), fn(i) {
+      let args : Array[Int64] = []
+      for k in 0..<arity {
+        args.push(i.host_arg(k) & 0xffffffffL)
+      }
+      let bytes = proto::host_call_bytes(name, args)
+      let cost = proto::host_call_fuel(name, bytes)
+      let left = i.fuel_remaining()
+      if left < cost {
+        i.set_fuel(0L)
+        return wasm_vm::TRAP_OUT_OF_FUEL
+      }
+      i.set_fuel(left - cost)
       if results != "" {
-        i.host_set_result(0, if name == "now_ms" && ok { now_ms } else { 1L })
+        i.host_set_result(0, if name == "kv_get" {
+          0L
+        } else if !ok || !proto::host_call_fits(name, bytes) {
+          proto::HOST_CALL_REFUSED
+        } else if name == "now_ms" {
+          now_ms
+        } else {
+          host_call(i, name, args)
+        })
       }
       0
     })
   }
   l
+}
+
+// The status of a call that reads or writes the module's memory. An address outside it is refused, nothing written.
+fn host_call(i : wasm_vm::WasmInstance, name : String, a : Array[Int64]) -> Int64 {
+  let read = fn(at : Int64, n : Int64) { i.read_mem(at, n.to_int()) }
+  let wrote = fn(at : Int64, b : Bytes) { if i.write_mem(at, b) is Ok(_) { proto::HOST_CALL_OK } else { proto::HOST_CALL_REFUSED } }
+  match name {
+    "random_bytes" =>
+    match station_sys::random_bytes(a[1].to_int()) {
+      Ok(b) if b.length().to_int64() == a[1] => wrote(a[0], b)
+      _ => proto::HOST_CALL_REFUSED
+    }
+    "crypto_sha256" =>
+    match read(a[0], a[1]) {
+      Ok(b) => wrote(a[2], crypto::sha256(b))
+      Err(_) => proto::HOST_CALL_REFUSED
+    }
+    "crypto_hmac_sha256" =>
+    match (read(a[0], a[1]), read(a[2], a[3])) {
+      (Ok(k), Ok(b)) => wrote(a[4], crypto::hmac_sha256(k, b))
+      _ => proto::HOST_CALL_REFUSED
+    }
+    "crypto_ed25519_verify" =>
+    match (read(a[0], 32L), read(a[1], a[2]), read(a[3], 64L)) {
+      (Ok(k), Ok(b), Ok(s)) => if crypto::ed25519_verify_strict(k, b, s) is Ok(_) { proto::HOST_CALL_OK } else { proto::HOST_CALL_BAD_SIGNATURE }
+      _ => proto::HOST_CALL_REFUSED
+    }
+    _ => proto::HOST_CALL_REFUSED
+  }
 }
 
 // One run of plugin `id` under way: op `op` of class `cls` (a tool's call, a hook's event), its effects checked

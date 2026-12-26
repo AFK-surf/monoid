@@ -1,0 +1,47 @@
+import "plugin_proto" as proto
+
+fn ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn code_of(r : proto::InvokeResult) -> String {
+  match r {
+    proto::InvokeResult::Err(code, _) => code
+    proto::InvokeResult::Done(j) => proto::json_text(j)
+    _ => "pending"
+  }
+}
+
+fn args(text : String) -> proto::Json {
+  match proto::parse_json(text) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+}
+
+/// A host that finds a message good where it says so, and gives `n` zero bytes.
+fn host() -> Host {
+  Host::{
+    verify: fn(_k, m, _s) { Some(m.to_string() == "good") },
+    random: fn(n) { if n >= 0 && n <= 4 { Some(Bytes::new(n)) } else { None } },
+  }
+}
+
+let KEY : String = "\"publicKey\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\""
+
+test "crypto: a page says how many are good and which are not" {
+  let page = args("{" + KEY + ",\"items\":[{\"message\":\"good\",\"signature\":\"AA==\"},{\"message\":\"x\",\"signature\":\"AA==\"},{\"message\":\"good\",\"signature\":\"AA==\"}]}")
+  ck(code_of(answer(host(), "crypto_verify", page)) == "{\"good\":2,\"bad\":[1]}", code_of(answer(host(), "crypto_verify", page)))
+  ck(code_of(answer(host(), "crypto_verify", args("{" + KEY + ",\"items\":[{\"message\":\"good\",\"signature\":\"!\"}]}"))) == "bad_args", "a signature that is no base64")
+  ck(code_of(answer(host(), "crypto_verify", args("{\"publicKey\":\"AA==\",\"items\":[]}"))) == "bad_args", "a short key")
+}
+
+test "crypto: a host that judges nothing is said, never taken for a verdict" {
+  let none = Host::{ verify: fn(_k, _m, _s) { None }, random: fn(_n) { None } }
+  ck(code_of(answer(none, "crypto_verify", args("{" + KEY + ",\"items\":[{\"message\":\"good\",\"signature\":\"AA==\"}]}"))) == "no_verify", "verify")
+  ck(code_of(answer(none, "crypto_random", args("{\"bytes\":4}"))) == "no_random", "random")
+  ck(code_of(answer(host(), "crypto_random", args("{\"bytes\":3}"))) == "{\"random\":\"AAAA\"}", "random bytes")
+  ck(code_of(answer(host(), "rm", args("{}"))) == "unknown_tool", "unknown tool")
+}

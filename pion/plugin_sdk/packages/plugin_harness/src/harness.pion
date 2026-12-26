@@ -1014,7 +1014,7 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
 /// during an op, and only as `import_allowed_in` allows for that op's class, so a schedule hook
 /// never reads the clock, randomness or KV, even in a plugin whose tools may. Answers the
 /// import's result as text (`now_ms`: the clock; `random_bytes`: deterministic bytes as hex;
-/// `kv_get`: the value or `""`; others: `"0"`).
+/// `kv_get`: the value or `""`; `crypto_ed25519_verify`: `"1"`, refused; others: `"0"`).
 pub fn Harness::host_import(self : Harness, name : String, args : Array[String]) -> Result[String, proto::PolicyError] {
   if self.serving == proto::OpClass::Unknown {
     return Err(proto::policy_err("no_op", "host imports are served only during an op"))
@@ -1032,7 +1032,7 @@ pub fn Harness::host_import(self : Harness, name : String, args : Array[String])
   }
   if name == "random_bytes" {
     let n = arg(0).to_int().unwrap_or(-1)
-    if n < 0 || n > 1024 {
+    if n < 0 || !proto::host_call_fits(name, n.to_int64()) {
       return Err(proto::policy_err("random_len", "random_bytes takes 0..1024"))
     }
     let sb = StringBuilder::new()
@@ -1040,6 +1040,10 @@ pub fn Harness::host_import(self : Harness, name : String, args : Array[String])
       sb.write_string(((i * 37 + 11) & 0xFF).to_string(radix=16))
     }
     return Ok(sb.to_string())
+  }
+  // (this host has no cryptography: refused, never a signature said to be good)
+  if name == "crypto_ed25519_verify" {
+    return Ok("1")
   }
   if name == "kv_get" {
     return Ok(self.kv.get(arg(0)).unwrap_or(""))

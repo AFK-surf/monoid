@@ -43,7 +43,7 @@ fn hi(name : String, params : String, results : String, needs : String, pure : B
   HostImport::{ name, params, results, needs, pure }
 }
 
-/// The `monoid` host functions of `monoid-plugin-v1`. Network, timers, connect messages, schedule
+/// The first `monoid` host functions of `monoid-plugin-v1` (`host_imports` has them all). Network, timers, connect messages, schedule
 /// signals and UI go through effects, never imports.
 pub let HOST_IMPORTS : ImmArray[HostImport] = [
   hi("log", "iii", "", "", true),
@@ -55,6 +55,57 @@ pub let HOST_IMPORTS : ImmArray[HostImport] = [
   hi("kv_put", "iiii", "i", "kv", false),
   hi("kv_del", "ii", "i", "kv", false),
 ]
+
+/// Every `monoid` host function of `monoid-plugin-v1`. One added is added here and not to `HOST_IMPORTS`, which each guest
+/// carries as it starts: a row there moves every example module's hash.
+pub fn host_imports() -> Array[HostImport] {
+  let out : Array[HostImport] = []
+  for h in HOST_IMPORTS {
+    out.push(h)
+  }
+  out.push(hi("crypto_ed25519_verify", "iiii", "i", "", true))
+  out
+}
+
+/// Most bytes one `random_bytes` call gives.
+pub let MAX_RANDOM_BYTES : Int64 = 1024L
+/// Most bytes one `crypto_*` call reads (a key and its message together).
+pub let MAX_CRYPTO_BYTES : Int64 = 65536L
+
+/// The status of a `monoid` call that answers one: done (for `crypto_ed25519_verify`: the signature is the key's).
+pub let HOST_CALL_OK : Int64 = 0L
+/// Refused, or not had on this host: nothing was written, and a signature was not judged.
+pub let HOST_CALL_REFUSED : Int64 = 1L
+/// `crypto_ed25519_verify` alone: the signature is not the key's for that message.
+pub let HOST_CALL_BAD_SIGNATURE : Int64 = 2L
+
+/// The bytes call `name` with arguments `args` asks its host to read or make (its lengths, as unsigned i32s).
+pub fn host_call_bytes(name : String, args : Array[Int64]) -> Int64 {
+  let n = fn(i : Int) -> Int64 { if i < args.length() { args[i] & 0xffffffffL } else { 0L } }
+  if name == "random_bytes" || name == "crypto_sha256" {
+    n(1)
+  } else if name == "crypto_hmac_sha256" {
+    n(1) + n(3)
+  } else if name == "crypto_ed25519_verify" {
+    n(2)
+  } else {
+    0L
+  }
+}
+
+/// Whether call `name` asks for no more than a host does in one call; one that does is refused with nothing read.
+pub fn host_call_fits(name : String, bytes : Int64) -> Bool {
+  bytes <= (if name == "random_bytes" { MAX_RANDOM_BYTES } else { MAX_CRYPTO_BYTES })
+}
+
+/// The fuel a station takes for call `name` over `bytes` bytes, before it does it: what the host does natively costs
+/// the plugin what as long a run of its own code would, so a loop of host calls ends with the tank like any other.
+pub fn host_call_fuel(name : String, bytes : Int64) -> Int64 {
+  if !host_call_fits(name, bytes) || !(name == "random_bytes" || name.starts_with("crypto_")) {
+    return 256L
+  }
+  (if name == "crypto_ed25519_verify" { 200000L } else { 1280L }) + bytes * 8L
+}
 
 pub struct WasmImport {
   pub module : String
@@ -476,7 +527,7 @@ pub fn import_allowed_in(m : Manifest, cls : OpClass, name : String) -> Result[U
 }
 
 pub fn find_host_import(name : String) -> Option[HostImport] {
-  for h in HOST_IMPORTS {
+  for h in host_imports() {
     if h.name == name {
       return Some(h)
     }
