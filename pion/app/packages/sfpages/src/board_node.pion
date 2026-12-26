@@ -130,6 +130,19 @@ fn board_new(own : BoardOwn) -> Unit {
 }
 
 ///|
+/// The window's own new action (⌘N, 新对话: sfdesk's own_action) where the board is the page in view: a task written in
+/// its 待派发, the board seen first where the lists' search is over it (`covered`: laid out Small, it is their page).
+/// Whether the board took it.
+pub fn board_takes_new(src : sfbase::Source, covered : Bool) -> Bool {
+  guard sfbase::board_on_now(src) && sfbase::app.nav.top() is sfbase::Page::Home && board_here.v is Some(own) else { return false }
+  if covered {
+    search_close_immediate()
+  }
+  board_new(own)
+  true
+}
+
+///|
 /// The board's words for what Home's list has none for yet.
 fn board_words(key : String) -> String {
   match key {
@@ -479,11 +492,14 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
       Option::None => None
     }
   })
-  // The frame passes its new action here while Home is the board; the person's keymap still chooses its keys.
-  v.on_action("chat.new", fn(_) {
-    board_new(own)
-    true
-  }, can=fn() { sfbase::board_on_now(src) && sfbase::app.nav.top() is sfbase::Page::Home }) |> ignore
+  // (the window's new action writes here while this board is its page: board_takes_new)
+  board_here.v = Some(own)
+  v.owns(fn() {
+    if board_here.v is Some(here) && physical_equal(here, own) {
+      board_here.v = Option::None
+    }
+  })
+  |> ignore
   v.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").ground(.By(ground), loc="src/sfpages/board_node.pion@stillfail") |> ignore
   // (the workspace's stations read as long as the board shows, as its opening asked them (sfbase's board_opens): the
   // line to write a draft in, and its choice of a station, whole as it comes, whichever column shows)

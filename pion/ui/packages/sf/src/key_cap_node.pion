@@ -163,7 +163,17 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
     .Tile => {
       match width {
         Some(w) => v.width(.Is(Some(w)), loc="src/controls/key_cap_node.pion@ui") |> ignore
-        Option::None => v.grow(.Is(1.0), loc="src/controls/key_cap_node.pion@ui").shrink(.Is(1.0), loc="src/controls/key_cap_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/key_cap_node.pion@ui") |> ignore
+        Option::None => {
+          v.grow(.Is(1.0), loc="src/controls/key_cap_node.pion@ui").shrink(.Is(1.0), loc="src/controls/key_cap_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/key_cap_node.pion@ui") |> ignore
+          // (its words take the width it is given: how wide they are, for its share of the row)
+          if icon == "" {
+            v.basis(.By(fn() {
+              let set = ui::style_words(key_tile_words)
+              Some(node_words_w(cap, key_words_size(v, set, cap), weight=set.weight))
+            }), loc="src/controls/key_cap_node.pion@ui")
+            |> ignore
+          }
+        }
       }
       if height is Some(h) {
         v.height(.Is(Some(h)), loc="src/controls/key_cap_node.pion@ui") |> ignore
@@ -193,15 +203,7 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
       if icon != "" {
         icon_node(v, icon, key_mark_size, .By(ink), loc="src/controls/key_cap_node.pion@ui") |> ignore
       } else {
-        v.box(made_for=loc, fn(w) {
-          w
-          .words(.Is(cap), loc="src/controls/key_cap_node.pion@ui")
-          .words_look(.By(fn() { ui::style_words(key_tile_words) }), loc="src/controls/key_cap_node.pion@ui")
-          .ink(.By(ink), loc="src/controls/key_cap_node.pion@ui")
-          .allow_ellipsis(.Is(true), loc="src/controls/key_cap_node.pion@ui")
-          |> ignore
-        }, loc="src/controls/key_cap_node.pion@ui")
-        |> ignore
+        key_tile_words_node(v, fn() { cap }, ink=ink, loc=loc)
       }
     }
     KeyLook::Pill => {
@@ -211,11 +213,86 @@ fn key_cap_look(v : view::View, cap : String, icon : String, look : KeyLook, wid
       if icon != "" {
         icon_node(v, icon, key_mark_size, .By(fn() { ui::tree_theme().color(if locked() { .OnPrimary } else if held() { .Bg } else { .Fg }) }), loc="src/controls/key_cap_node.pion@ui") |> ignore
       } else {
-        words_node(v, fn() { cap }, fn() { if locked() { key_pill_locked_words } else if held() { key_pill_on_words } else { key_pill_words } }, loc="src/controls/key_cap_node.pion@ui") |> ignore
+        key_words_node(v, fn() { cap }, fn() { if locked() { key_pill_locked_words } else if held() { key_pill_on_words } else { key_pill_words } }, loc=loc) |> ignore
       }
     }
   }
 }
+
+///|
+/// How large the words `cap` of a key (key_words_node's), set as `set` says, are drawn in `v`: at the system's size of
+/// words, but no larger than a key's mark (key_mark_size) nor than the key is high (`h`), as neither grows with them.
+/// With `w` for them, `air` is left at their sides: by each of `among` (none: `cap`) where they are larger than `set`
+/// says, and where they are smaller, as `cap` is not whole in it even so, down to key_words_least.
+fn key_words_size(v : view::View, set : view::WordsLook, cap : String, among? : Array[String], w? : Double, air~ : Double = 0.0, h? : Double) -> Double {
+  let mut size = dmin(node_sp(v, set.size), key_mark_size)
+  if h is Some(most) {
+    size = dmin(size, most)
+  }
+  if w is Some(w) {
+    size = key_words_whole(among.unwrap_or([cap]), set.weight, size, w - 2.0 * air, set.size)
+    // (half a point more is drawn whole)
+    if node_words_w(cap, size, weight=set.weight) > w + 0.5 {
+      size = key_words_whole([cap], set.weight, size, w - 2.0 * air, key_words_least)
+    }
+  }
+  size
+}
+
+///|
+/// `size`, or the largest under it (no smaller than `least`) that has each of `words`, of `weight`, whole in `w`.
+fn key_words_whole(words : Array[String], weight : Int, size : Double, w : Double, least : Double) -> Double {
+  let mut size = size
+  // (a face's words narrow not quite as their size does: measured again as they would be drawn)
+  for _ in 0..<4 {
+    if size <= least { break }
+    let mut wide = 0.0
+    for s in words {
+      wide = dmax(wide, node_words_w(s, size, weight=weight))
+    }
+    if wide <= w { break }
+    size = dmax(least, size * w / wide)
+  }
+  size
+}
+
+///|
+/// The words `cap` of a key in `parent` (or of a tab over the keys: what stays as large as it is made at every size of
+/// words), of `style`, as large as the key has room for: `h` high, and whole in `w` where it is so wide and no wider,
+/// `air` left at their sides where they are not as large as `style` says; `among`: the words of the keys beside it that
+/// are as wide as it, larger than `style` says only together (key_words_size). The node.
+pub fn key_words_node(parent : view::View, cap : () -> String, style : () -> ui::TextStyle, among? : Array[String], w? : () -> Double, air~ : Double = 0.0, h? : Double, loc~ : String = "") -> view::View {
+  parent.box(made_for=loc, words_as_said=true, fn(held) {
+    styled_words(held, cap, fn() {
+      let style = style()
+      let set = ui::style_words(style)
+      let size = key_words_size(parent, set, cap(), among?=among, w?=match w { Some(w) => Some(w()), None => None }, air=air, h?=h)
+      style.then(ui::text_style(size=.Exact(size, if set.line < 0.0 { set.line } else { set.line * size / set.size })))
+    })
+    |> ignore
+  }, loc="src/controls/key_cap_node.pion@ui")
+}
+
+///|
+/// The words `cap` of a key `v` as wide as it is given (what it holds in its middle), a `Tile`'s: whole in it at every
+/// size of words, `among` and `air` key_words_node's. `ink`: theirs (none: the page's).
+pub fn key_tile_words_node(v : view::View, cap : () -> String, ink? : () -> Int64, among? : Array[String], air~ : Double = key_words_air, loc~ : String = "") -> Unit {
+  // (how wide the key comes out, told in the layout that lays it out, its words set by it in that one: its width is
+  // never by them)
+  let wide = signals::signal(1.0e9)
+  v.on_layout(fn(_, _, _, _) { wide.set(v.laid_size().0) }) |> ignore
+  let words = key_words_node(v, cap, fn() { key_tile_words }, among?=among, w=fn() { wide.get() }, air=air, loc=loc)
+  .allow_ellipsis(.Is(true), loc="src/controls/key_cap_node.pion@ui")
+  if ink is Some(ink) {
+    words.ink(.By(ink), loc="src/controls/key_cap_node.pion@ui") |> ignore
+  }
+}
+
+///|
+/// How far a `Tile`'s words that are not of their usual size stand in from its sides at the least, where no ground of its
+/// own is seen behind them; and the smallest a key's words go to.
+// moved to 00_init_order.pion: key_words_air
+// moved to 00_init_order.pion: key_words_least
 
 ///|
 /// A modifier's key `v` locked: a bar at its foot (key_lock_w by key_lock_h, key_lock_up over its edge, in its middle)

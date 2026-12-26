@@ -1,4 +1,5 @@
 import "signals"
+import "ui"
 import "view"
 
 // What the app's own doings (links opened, notifications, the system's say) ask of the pages drawn: what is
@@ -8,6 +9,12 @@ import "view"
 pub struct Shell {
   pub home : () -> Unit
   pub close_overlays : () -> Unit
+  /// The search over the pages (⌘K's, laid out Small the one over a chat) closed, and nothing else that is over them;
+  /// told `true`, the one in the lists' own page too.
+  pub search_put_by : (Bool) -> Unit
+  /// One of the app's own actions (menu_own) done here, asked from another window (own_action_in): asked before the
+  /// pages have said theirs (the window's first frame), done as they do (own_asked).
+  pub own : (String) -> Unit
   pub open_invite : (String) -> Unit
   pub open_login : (String, String) -> Unit
   pub behind : (Source) -> Unit
@@ -48,6 +55,8 @@ pub fn bare_shell() -> Shell {
   Shell::{
     home: nav_home,
     close_overlays: fn() { app.menu = false },
+    search_put_by: fn(_) { },
+    own: fn(action) { own_asked.v = action },
     open_invite: fn(_) { },
     open_login: fn(_, _) { },
     behind: fn(_) { },
@@ -334,10 +343,14 @@ pub fn open_detail(src : Source, r : ChatRef, tab : String) -> Unit {
 
 ///|
 /// Whether the layout has a side panel for the page in view (`beside_room` of the shell as it was last set:
-/// shell_set), told only as that changes: what offers to open a file there follows it (beside_offered), a node made
-/// once as well as an old view built each frame.
+/// shell_set), each window's own, told only as that changes: what offers to open a file there follows it
+/// (beside_offered), a node made once as well as an old view built each frame.
 // kept across runs: put back by pages.mbt's reset, as the shell is
 // moved to 00_init_order.pion: beside_room_now
+
+///|
+/// The app's own action asked of the window before its pages said their shell ("" none), the last where there were more.
+// moved to 00_init_order.pion: own_asked
 
 ///|
 /// The pages' shell `s` said (each frame they are drawn, or as the app begins again): beside_room_now told where
@@ -347,6 +360,12 @@ pub fn shell_set(s : Shell) -> Unit {
   let room = signals::untracked(s.beside_room)
   if room != beside_room_now.untracked() {
     beside_room_now.set(room)
+  }
+  // (what was asked before there was any, done as the frame that says this one ends)
+  let asked = own_asked.v
+  if asked != "" {
+    own_asked.v = ""
+    ui::after_frame(fn() { (shell.v.own)(asked) })
   }
 }
 

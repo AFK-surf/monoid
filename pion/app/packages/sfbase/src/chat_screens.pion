@@ -161,13 +161,20 @@ pub fn new_terminal_waits(terms : TopicState) -> Bool {
 }
 
 ///|
-/// The first of the chat's screens, its station's own display where it has one, else a chat-workspace terminal when
-/// terminals are offered (`can_terminal`: its keys, ⌘K, the menu bar: chat.screen): opened at once, whether the
-/// station answered in this run or not (the core asks it what is there before it shows any of it).
-pub fn chat_remote_first(r : ChatRef, screens : Array[ChatScreen], can_terminal : Bool) -> Unit {
-  match collections::arr_get(screens, 0) {
-    Some(s) => open_screen(r.station, s.id, Some(s.title))
-    Option::None => if can_terminal && (terminals_capable_fn.v)() { open_terminal(r.station, "new", "", r.session) }
+/// The first of what chat `r`, its view `v`, has there (chat_has_remote; its keys, ⌘K, the menu bar: chat.screen): of its
+/// screens, its station's own display where it has one, else a chat-workspace terminal, else its station's browser.
+/// Opened at once, whether the station answered in this run or not (the core asks it what is there before it shows any
+/// of it); a browser with no tab waits for it (open_remote_browser).
+pub fn chat_remote_first(src : Source, r : ChatRef, v : ChatView) -> Unit {
+  let at = chat_remote_ref(r, v)
+  match collections::arr_get(v.screens, 0) {
+    Some(s) => open_screen(at.station, s.id, Some(s.title))
+    None =>
+    if v.can_terminal() && (terminals_capable_fn.v)() {
+      open_terminal(at.station, "new", "", at.session)
+    } else if v.can_browser() {
+      open_remote_browser(src, at.station)
+    }
   }
 }
 

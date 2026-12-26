@@ -429,9 +429,12 @@ fn chat_window_reader(src : Source, r : ChatRef) -> Option[(Int, ChatView)] {
 }
 
 ///|
-/// Dock the chat in its workspace window, or in the first window if the workspace has none.
+/// Dock the chat in its workspace window, or in the first window if the workspace has none (what that one asks of
+/// another answered before: shell_asks_first).
 /// A notification can arrive through a shell that shows a different workspace.
 pub fn chat_window_take_back(src : Source, r : ChatRef) -> Bool {
+  let ws = settings::workspace_of(r.station)
+  if shell_asks_first(signals::untracked(fn() { workspace_window_of(ws) }).unwrap_or(0), ws=ws) { return false }
   let read = chat_view_handed(Some(src), r)
   guard window_hand_back(.Chat(r)) else { return false }
   in_shell(0, fn() {
@@ -443,8 +446,8 @@ pub fn chat_window_take_back(src : Source, r : ChatRef) -> Bool {
         chat_focus_handed_back(read, r, current_shell())
       })
     }
-    if !in_workspace_window(settings::workspace_of(r.station), show) {
-      first_window_back()
+    if !in_workspace_window(ws, show) {
+      shell_window_opens(0)
       show()
     }
   })

@@ -17,8 +17,8 @@ import "view"
 // choose, Enter or a press opens; Esc (in one kind's list: back to all of them) or a press outside closes it.
 
 ///|
-/// Whether ⌘K is open (what it shows and finds is sfpages' finder: switcher.mbt), a signal: what draws it built again as
-/// it opens or closes, wherever that was.
+/// Whether ⌘K is open in the window in place (what it shows and finds is sfpages' finder: switcher.mbt), a signal: what
+/// draws it built again as it opens or closes, wherever that was.
 // kept across runs: put back by switcher_reset (reset)
 // moved to 00_init_order.pion: switching
 
@@ -43,14 +43,28 @@ pub fn switcher_open() -> Bool {
 /// ⌘K pressed (the keymap's chat.switch): open, empty; open already, closed, the keyboard let go (`blur`).
 pub fn switcher_toggle(blur : () -> Unit) -> Unit {
   // (what it was, as the key is taken: not followed by what takes it)
-  let was = switching.untracked()
-  if was {
+  if switching.untracked() {
     blur()
-    view::transition(fn() { switching.set(false) })
-    switcher_closed()
+    switcher_close()
   } else {
     switcher_summoned()
   }
+}
+
+///|
+/// ⌘K closed where it is open.
+fn switcher_close() -> Unit {
+  guard switching.untracked() else { return }
+  view::transition(fn() { switching.set(false) })
+  switcher_closed()
+}
+
+///|
+/// The window's search put by, ⌘K's panel or the one over a page laid out Small: what opens now is to be seen, not
+/// under it (a link's page, a notice's, the app's own actions'). `lists`: the lists' own too, which a page opens over.
+pub fn switcher_put_by(lists? : Bool) -> Unit {
+  switcher_close()
+  if lists.unwrap_or(false) { sfpages::search_close_immediate() } else { sfpages::search_over_close() }
 }
 
 ///|
@@ -71,8 +85,7 @@ pub fn switcher_escape(blur : () -> Unit) -> Bool {
     return false
   }
   if !sfpages::finder_escape() {
-    view::transition(fn() { switching.set(false) })
-    switcher_closed()
+    switcher_close()
     blur()
   }
   true
@@ -105,11 +118,7 @@ pub fn switcher_open_with(words : String) -> Unit {
 /// it fades away over 100 ms, no longer taking input.
 pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
   let workspace = fn() { sfbase::workspace_in_view(src).0 }
-  let close = fn() {
-    if !switching.untracked() { return }
-    view::transition(fn() { switching.set(false) })
-    switcher_closed()
-  }
+  let close = switcher_close
   sfpages::search_before_open(close)
   let switcher_out = motion::trans(fade=0.0, spec=motion::tween(100.0, ease=.Out))
   sf::over_panel_node(v, fn() { switching.get() && workspace() is Some(_) }, close, within=fn() { sfpages::finder_escape() }, back_within=sfpages::finder_back, top_share=switcher_top_share, come=switcher_in, come_ms=motion::pop_ms, ground_ms=switcher_ground_ms, go=switcher_out, go_ms=100.0, fn(across, layer, look) {
@@ -127,7 +136,8 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
       |> ignore
       // (↑ ↓ choose a line with the cursor in its field)
       sfpages::finder_keys_node(p)
-      p.on_action("chat.switch", fn(_) { p.focus_let_go(); close(); true }) |> ignore
+      // (the app's own, its own key among them, done over it too: as it goes)
+      own_actions(p, src)
       // (what it holds as far in as its look says, past its own ground, edge and shadow: Look's `words`, its ground
       // first)
       let words_in = fn() { look().words }
@@ -167,7 +177,7 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
         l.alpha(.By(words_in), loc="src/sfdesk/switcher.pion@stillfail") |> ignore
         sfpages::finder_list_node(l, collections::opt_unwrap(combo.v), src, workspace, fn() {
           match workspace() {
-            Some(w) => switcher_offered(src, w, !(sf::layout(layer.window_w()) is sf::Layout::Small) || sf::native_able())
+            Some(w) => switcher_offered(src, w, wide_at(layer.window_w()))
             Option::None => []
           }
         }, fn() { sfpages::found_stacked(room() - 2.0 * switcher_edge) }, idle_chats=true, most=fn() {
@@ -284,8 +294,9 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
       let remote_ok = sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "remote")
       match view {
         Some(v) => {
-          if sfbase::chat_has_remote(v) && remote_ok {
-            offer(action_offered("chat.screen", "monitor", fn() { sfbase::chat_remote_first(sfbase::chat_remote_ref(r, v), v.screens, v.can_terminal()) }))
+          let can = fn(action : String) { sfbase::chat_can(r, v, action) }
+          if can("chat.screen") {
+            offer(action_offered("chat.screen", "monitor", fn() { sfbase::chat_remote_first(src, r, v) }))
           }
           if v.can_terminal() && sfpages::terminals_here() && (src.asks_terminals)() && remote_ok {
             all.push(sfpages::Offered::{
@@ -298,7 +309,10 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
               typed: true,
               version: "",
               station: "",
-              run: fn() { sfbase::chat_remote_first(sfbase::chat_remote_ref(r, v), [], true) },
+              run: fn() {
+                let at = sfbase::chat_remote_ref(r, v)
+                sfbase::open_terminal(at.station, "new", "", at.session)
+              },
             })
           }
           if v.can_browser() && remote_ok {
@@ -321,16 +335,16 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
           let moving = v.moving is Some(_) || sfbase::chat_move_asked(r.station, r.session)
           let open = !v.archived && !v.offline && !moving
           // (its station offline too: the core holds the archive till it is reached)
-          if !v.archived && !moving {
+          if can("chat.archive") && !moving {
             offer(action_offered("chat.archive", "archive", fn() { archive_asked(src, w, r, v, chat) }))
           }
-          if v.agents.length() > 0 {
+          if can("chat.history") {
             offer(action_offered("chat.history", "thread", fn() { history_toggle(src, r, v) }))
           }
-          if agents_working(v) && !moving {
+          if can("chat.stop") && !moving {
             offer(action_offered("chat.stop", "stop", fn() { stop_agents(src, r, v) }))
           }
-          if open {
+          if can("composer.file") {
             offer(action_offered("composer.file", "file", fn() { if !sfbase::chat_moving_refused(src, r) { sfpages::pick_files(sfbase::writing(src, r.station + ":" + r.session)) } }))
           }
           match v.thread {
@@ -365,7 +379,8 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
   if sfbase::update.source is Some(_) && !((match sfbase::update_now() { .Coming(_, _) | .Installing(_) => true, _ => false })) {
     offer(action_offered("update.check", "refresh", fn() { sfbase::update_from_menu(src) }))
   }
-  offer(action_offered("chat.new", "compose", fn() { new_chat() }))
+  // (as its key does it: a task's on the board)
+  offer(action_offered("chat.new", "compose", fn() { own_action(src, "chat.new", wide_frame, fn() { }) }))
   // (the wide frame's alone; not in the settings, whose list never folds: side_stays)
   if wide_frame && !side_stays() {
     offer(action_offered("sidebar.toggle", "sidebar", fn() { sidebar_toggle() }))

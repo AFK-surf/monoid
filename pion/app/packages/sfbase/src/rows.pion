@@ -644,6 +644,24 @@ pub fn open_listed(view : ChatsView) -> Unit {
 // moved to 00_init_order.pion: shown_days
 
 ///|
+// monoid-process-global: how many times shown_days changed, for what follows them (days_shown)
+let shown_told : signals::Signal[Int] = signals::signal(0)
+
+///|
+/// List `key`'s days as last shown (held_order). Followed.
+pub fn days_shown(key : String) -> Array[ChatDay] {
+  shown_told.get() |> ignore
+  collections::ordered_map_get_mapkey(shown_days, key).unwrap_or([])
+}
+
+///|
+fn days_show(key : String, days : Array[ChatDay]) -> Unit {
+  if collections::ordered_map_get_mapkey(shown_days, key) is Some(was) && physical_equal(was, days) { return }
+  shown_days.set(key, days)
+  shown_told.set(shown_told.untracked() + 1)
+}
+
+///|
 /// The days, by list, the order last shown was made from (held_order): while they are the same, so is it.
 // moved to 00_init_order.pion: held_from
 
@@ -769,7 +787,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
   }
   let here = if current { acted_here_rows(key, days) } else { [] }
   if !hold || shown.is_empty() || (hover && same_day_rows(shown, days)) {
-    shown_days.set(key, days)
+    days_show(key, days)
     held_from.set(key, days)
     return days
   }
@@ -1013,7 +1031,7 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool, hover~ : Boo
         ChatDay::{ ..head, day_breaks: breaks, items: o.1 }
       }
   })
-  shown_days.set(key, result)
+  days_show(key, result)
   held_from.set(key, days)
   result
 }

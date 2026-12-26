@@ -2119,10 +2119,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         chat_to_newest(src, r, jump, place, here.view)
         true
       })
+      |> ignore
+      sfbase::menu_lit(v, "chat.latest", fn() { chat_jumps(jump, here.view) })
       // ⌘G 对话目录, ⌥⇧↑ and ⌥⇧↓ the message a person said before and after the reader's (outline_entries_of's keys;
       // none in a replay of a run from before the outline, Source's `asks_outline`); ⌘G's beside the round button
       // while it shows, else beside the rail while that does; the steps along the outline while the rail holds it
-      .on_action("chat.outline", fn(_) {
+      v.on_action("chat.outline", fn(_) {
         (src.asks_outline)() &&
         outline_open_keys(src, r, chat_whole(src, r, signals::untracked(here.view)), stint=signals::untracked(here.stint), button?=jump.outline_at, rail?=jump.rail_at)
       })

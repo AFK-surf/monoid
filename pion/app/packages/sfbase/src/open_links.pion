@@ -737,8 +737,9 @@ pub fn open_workspace_security(src : Source, ws : String, outside? : Bool) -> Bo
 }
 
 ///|
-/// The workspace `ws` in view from now on (AppState.pickWorkspace): the prefs' `workspace`.
-pub fn pick_workspace(src : Source, ws : String) -> Unit {
+/// The workspace `ws` in view from now on (AppState.pickWorkspace): the prefs' `workspace`. `found`:
+/// window_workspace_to's.
+pub fn pick_workspace(src : Source, ws : String, found? : Bool) -> Unit {
   if ws == "" || ws == current_shell_workspace() {
     return
   }
@@ -747,7 +748,7 @@ pub fn pick_workspace(src : Source, ws : String) -> Unit {
     return
   }
   history_act(fn() {
-    if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }) && process_host.untracked() == current_shell() {
+    if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }, found?=found) && process_host.untracked() == current_shell() {
       link_workspace.v = ws
     }
   })

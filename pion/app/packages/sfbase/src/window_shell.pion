@@ -7,7 +7,8 @@ import "ui"
 // A window's shell (WindowShell): what a window that is the app whole keeps of its own, apart from every other such
 // window of the run: the stack and the workspace in view (app's), the frame's shell, a workspace switch waiting, the
 // history, what the frame opens ahead, the wide frame, the
-// archive's list (sfdesk's). Right clicks instead follow the display, including a detached chat.
+// archive's list, ⌘K (sfdesk's), the search and what it finds (sfpages'), what its board has open. Right clicks instead
+// follow the display, including a detached chat.
 // The first window is shell 0; a window of its own (a page alone: window.pion) is the shell of the window it was opened
 // from, acting on that one's stack as it always did; a window opened as the app whole for a workspace (a workspace's own
 // window, window_shell_begin) is a shell of its own, its id the window's.
@@ -629,8 +630,8 @@ pub fn window_shells_reset() -> Unit {
 
 ///|
 /// Whether the shell of window `wid` runs the process's own loops now (the prefs' language and switches, the station
-/// updates' restart, what the core is told the app shows, the menu bar): one shell at a time, the first window's till
-/// it closes. Followed.
+/// updates' restart, what the core is told the app shows, the menu bar with no window of the app's in front): one shell
+/// at a time, the first window's till it closes. Followed.
 pub fn process_host_is(wid : Int) -> Bool {
   process_host.get() == window_shell_of(wid)
 }
@@ -664,9 +665,16 @@ pub fn window_writes_workspace() -> Bool {
 /// (the core's `prefs.set`): where the app opens next. A pinned window's switch never moves where the first opens. One
 /// another window shows live (window_workspace.pion's one live view of each): that window to the front, nothing changed
 /// here; whether it is in view here now (false: what was to follow it is that window's: in_workspace_window).
-pub fn window_workspace_to(ws : String, write : (String) -> Unit) -> Bool {
+/// `found`: gone to by what the window's search found of it, which stays, back to it (the lists' own, which a page opens
+/// over).
+pub fn window_workspace_to(ws : String, write : (String) -> Unit, found? : Bool) -> Bool {
   if workspace_window_front(ws) {
     return false
+  }
+  // (a search is of the workspace it was opened in: closed first, the lists' own too, so that what is typed in it is
+  // asked of none of the other's stations)
+  if !found.unwrap_or(false) && ws != shell_workspace_now() {
+    ui::as_window(current_shell(), fn() { (shell.v.search_put_by)(true) })
   }
   app.picked.set(ws)
   if window_writes_workspace() {
