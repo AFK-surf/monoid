@@ -437,3 +437,101 @@ test("RelayBudget retains unconfirmed reservations past the 20s DIAL_MS boundary
   assert.equal(reopened.status, 101);
   reopened.webSocket!.close();
 });
+
+test("RelayBudget reconciles older reservation before pruning on restart so newer in-flight dial keeps alarm and enforces cap", async (t) => {
+  const h = await harness({ noGoogle: true });
+  t.after(async () => {
+    await h.close();
+  });
+  const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+  const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+  const relay = relays.get(relays.idFromName("primary"));
+  const budget = budgets.get(budgets.idFromName("primary"));
+
+  // Establish confirmed counters 2/2.
+  for (let i = 0; i < 2; i++) {
+    const r = await openRelay(h);
+    assert.equal(r.status, 101);
+    r.webSocket!.close();
+  }
+  await relay.disconnected(2);
+  await budget.poll();
+
+  // Grant A at t=39s and B at t=49s (both admitted and not yet forwarded to Relay).
+  await budget.advanceClock(39);
+  assert.equal(await budget.admit(), null);
+  await budget.advanceClock(10);
+  assert.equal(await budget.admit(), null);
+
+  // At t=50s the relay restarts; A connects on the new process and closes (1/1), while B stays in flight.
+  await budget.advanceClock(1);
+  await relay.stopProcess();
+  await relay.startIdle();
+  const aOnNew = await relay.fetch("http://relay/relay", { headers: upgrade });
+  assert.equal(aOnNew.status, 101);
+  aOnNew.webSocket!.accept();
+  aOnNew.webSocket!.close();
+  await relay.disconnected(1);
+
+  // At t=60s (A is 21s old, B is 11s old), poll reads 1/1.
+  // A's accept must reconcile against A (not B), so B remains dialing (alarm stays set and cap holds).
+  await budget.advanceClock(10);
+  await budget.poll();
+  assert.notEqual(await budget.alarmAt(), null, "poll after restart must keep alarm scheduled while newer dial B is in flight");
+
+  // With B still in flight, opening TEST_CONNECTIONS - 1 connections must fill capacity so the next dial is refused.
+  const sockets: NonNullable<Awaited<ReturnType<typeof h.fetch>>["webSocket"]>[] = [];
+  for (let i = 0; i < TEST_CONNECTIONS - 1; i++) {
+    const r = await openRelay(h);
+    assert.equal(r.status, 101);
+    sockets.push(r.webSocket!);
+  }
+  assert.equal((await h.fetch("/relay", { headers: upgrade })).status, 429, "in-flight B across restart must prevent exceeding cap");
+  for (const socket of sockets) socket.close();
+});
+
+test("RelayBudget reconciles older reservation before pruning on poll recovery after a failed scrape", async (t) => {
+  const h = await harness({ noGoogle: true });
+  t.after(async () => {
+    await h.close();
+  });
+  const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+  const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+  const relay = relays.get(relays.idFromName("primary"));
+  const budget = budgets.get(budgets.idFromName("primary"));
+
+  // Confirm TEST_CONNECTIONS - 2 open connections.
+  const sockets: NonNullable<Awaited<ReturnType<typeof h.fetch>>["webSocket"]>[] = [];
+  for (let i = 0; i < TEST_CONNECTIONS - 2; i++) {
+    const r = await openRelay(h);
+    assert.equal(r.status, 101);
+    sockets.push(r.webSocket!);
+  }
+  await budget.poll();
+
+  // Grant A at t=0s (connects on Relay -> accepts = TEST_CONNECTIONS - 1) without polling.
+  const aRes = await openRelay(h);
+  assert.equal(aRes.status, 101);
+  sockets.push(aRes.webSocket!);
+
+  // At t=25s scrape fails; grant B (held in flight on Relay -> accepts stays TEST_CONNECTIONS - 1).
+  await budget.advanceClock(25);
+  await relay.failReads(1);
+  await relay.hold();
+  const bPromise = h.fetch("/relay", { headers: upgrade });
+  await relay.arrived(1);
+
+  // At t=26s scrape recovers reading TEST_CONNECTIONS - 1.
+  // A (26s old) must consume the +1 accept delta before expiring so in-flight B blocks C at cap.
+  await budget.advanceClock(1);
+  const cPromise = h.fetch("/relay", { headers: upgrade });
+  await Promise.race([cPromise, relay.arrived(2)]);
+  await relay.release();
+
+  const [bRes, cRes] = await Promise.all([bPromise, cPromise]);
+  assert.equal(cRes.status, 429, "poll recovery after failed scrape must reconcile A before pruning so in-flight B blocks C");
+  assert.equal(bRes.status, 101);
+  bRes.webSocket!.accept();
+  sockets.push(bRes.webSocket!);
+  for (const socket of sockets) socket.close();
+});
