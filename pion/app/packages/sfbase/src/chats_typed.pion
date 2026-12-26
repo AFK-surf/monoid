@@ -119,19 +119,7 @@ pub fn chat_item_from_typed(t : core_bus::TypedChatItem) -> ChatItem {
     may_move: t.may_move.unwrap_or(false),
     deletable: t.deletable.unwrap_or(false),
     has_opened: t.has_opened.unwrap_or(false),
-    moving: match t.moving {
-      Some(m) => match m.progress {
-        Some(p) => {
-          if p.total > 0L && p.done <= p.total {
-            t.moving
-          } else {
-            Some(core_bus::TypedChatMoving::{ ..m, progress: Option::None })
-          }
-        }
-        Option::None => t.moving
-      }
-      Option::None => Option::None
-    },
+    moving: chat_moving_norm(t.moving),
     move_failed: match t.move_failed { Some(f) => Some((f.to, f.to_name, f.error, f.at.to_double())); Option::None => Option::None },
     slack_url: t.slack_url.unwrap_or(""),
     slack_app: t.slack_app.unwrap_or(""),

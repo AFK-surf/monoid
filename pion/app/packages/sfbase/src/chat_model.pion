@@ -465,7 +465,7 @@ pub fn chat_moving_of(m : Option[codec::Json]) -> Option[core_bus::TypedChatMovi
       let done = settings::number(p, "done")
       let total = settings::number(p, "total")
       let unit = settings::text(p, "unit")
-      if settings::field(p, "done") is Some(codec::Json::Number(_, _)) && (unit == "bytes" || unit == "files") && total > 0.0 && done >= 0.0 && done <= total {
+      if settings::field(p, "done") is Some(codec::Json::Number(_, _)) && (unit == "bytes" || unit == "files") && total > 0.0 && total <= 9007199254740991.0 && done >= 0.0 && done <= total && done == done.floor() && total == total.floor() {
         Some(core_bus::TypedMoveProgress::{ done: done.to_int64(), total: total.to_int64(), unit, text: settings::text(p, "text") })
       } else {
         Option::None

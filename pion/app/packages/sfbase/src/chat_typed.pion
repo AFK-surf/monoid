@@ -250,16 +250,35 @@ fn ct_opened(o : core_bus::TypedOpenedChat) -> OpenedChat {
 }
 
 ///|
-fn ct_moving(m : core_bus::TypedChatMoving) -> core_bus::TypedChatMoving {
-  match m.progress {
-    Some(p) => {
-      if (p.unit == "bytes" || p.unit == "files") && p.total > 0L && p.done >= 0L && p.done <= p.total {
+fn chat_moving_norm(m : Option[core_bus::TypedChatMoving]) -> Option[core_bus::TypedChatMoving] {
+  match m {
+    Option::None => Option::None
+    Some(x) => {
+      let prog_ok = match x.progress {
+        Option::None => true
+        Some(p) => (p.unit == "bytes" || p.unit == "files") && p.total > 0L && p.done >= 0L && p.done <= p.total
+      }
+      let cm = x.can_move is Some(false)
+      let cp = x.can_pause is Some(false)
+      let pa = x.paused is Some(false)
+      let st = x.stopping is Some(false)
+      let dt = x.detail is Some("")
+      if prog_ok && !cm && !cp && !pa && !st && !dt {
         m
       } else {
-        core_bus::TypedChatMoving::{ ..m, progress: Option::None }
+        Some(core_bus::TypedChatMoving::{
+          can_move: if cm { Option::None } else { x.can_move },
+          can_pause: if cp { Option::None } else { x.can_pause },
+          paused: if pa { Option::None } else { x.paused },
+          stopping: if st { Option::None } else { x.stopping },
+          to: x.to,
+          text: x.text,
+          held: x.held,
+          detail: if dt { Option::None } else { x.detail },
+          progress: if prog_ok { x.progress } else { Option::None },
+        })
       }
     }
-    Option::None => m
   }
 }
 
@@ -453,7 +472,7 @@ pub fn chat_view_from_head(snap : core_bus::TypedChatView, messages : Array[Mess
     older: snap.older.unwrap_or(""), older_failed: snap.older_failed.unwrap_or(""), letters: snap.letters.unwrap_or(0L).to_int(),
     at: ct_opt_d(snap.at), at_offset: snap.at_offset, unread_line: ct_opt_d(snap.unread_line), unread_above: snap.unread_above.unwrap_or(false),
     joins_until: ct_opt_d(snap.joins_until), offline: snap.offline, offline_note: snap.offline_note,
-    updating: snap.updating.unwrap_or(false), link_cause: snap.link.cause, moving: collections::opt_map(snap.moving, ct_moving),
+    updating: snap.updating.unwrap_or(false), link_cause: snap.link.cause, moving: chat_moving_norm(snap.moving),
     move_failed: match snap.move_failed { Some(mf) => Some((mf.to, mf.to_name, mf.error, mf.at.to_double())); Option::None => Option::None },
     switch_station: match was {
       Some((p, v)) => {

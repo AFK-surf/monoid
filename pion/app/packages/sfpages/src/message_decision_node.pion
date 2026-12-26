@@ -90,7 +90,7 @@ fn decision_is_multiple(m : sfbase::Message) -> Bool {
 
 ///|
 /// Indices of `opts` that were chosen in `m.decision` (supports both `chosenOptions` and single `chosen`).
-fn decision_chosen_indices(m : sfbase::Message, opts : Array[core_bus::TypedDecisionOption]) -> Array[Int] {
+fn decision_chosen_indices(m : sfbase::Message, opts : ImmArray[core_bus::TypedDecisionOption]) -> Array[Int] {
   match m.decision {
     Some(d) => {
       let out : Array[Int] = []
@@ -118,15 +118,18 @@ fn decision_chosen_indices(m : sfbase::Message, opts : Array[core_bus::TypedDeci
 }
 
 ///|
+let EMPTY_DECISION_CHOICES : ImmArray[core_bus::TypedDecisionOption] = ImmArray::new()
+
+///|
 /// The options post `m` gives: its card's, where it is a card of options, else its own.
-fn decision_choices(m : sfbase::Message) -> Array[core_bus::TypedDecisionOption] {
+fn decision_choices(m : sfbase::Message) -> ImmArray[core_bus::TypedDecisionOption] {
   let list = match m.card {
     Some(card) => if card.kind == "options" { card.options } else { Option::None }
     Option::None => m.options
   }
   match list {
-    Some(rs) => rs.to_array()
-    Option::None => []
+    Some(rs) => rs.items
+    Option::None => EMPTY_DECISION_CHOICES
   }
 }
 
@@ -412,8 +415,12 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
 
 ///|
 /// Map decision options into the `(label, detail, recommended)` tuples `options_card_node` renders.
-fn decision_option_tuples(opts : Array[core_bus::TypedDecisionOption]) -> Array[(String, String, Bool)] {
-  collections::arr_map(opts, fn(o) { (o.label, o.detail.unwrap_or(""), o.recommended.unwrap_or(false)) })
+fn decision_option_tuples(opts : ImmArray[core_bus::TypedDecisionOption]) -> Array[(String, String, Bool)] {
+  let out : Array[(String, String, Bool)] = Array::with_capacity(opts.length())
+  for o in opts {
+    out.push((o.label, o.detail.unwrap_or(""), o.recommended.unwrap_or(false)))
+  }
+  out
 }
 
 ///|
@@ -459,7 +466,9 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
   sf::style_node(v, fn() { options_room() }, loc="src/sfpages/message_decision_node.pion@stillfail")
   sf::options_card_node(v, fn() { decision_option_tuples(list()) }, fn() { !settled() && decision_shut(here) == "" && !here_moving(here) }, busy, chosen=chosen, wide=true, on_pick=fn(i) {
     let now = signals::untracked(m)
-    guard decision_thread(here) is Some(thread) && collections::arr_get(signals::untracked(list), i) is Some(o) else { return }
+    let opts = signals::untracked(list)
+    guard decision_thread(here) is Some(thread) && i >= 0 && i < opts.length() else { return }
+    let o = opts[i]
     decision_for_other(now, fn() {
       guard !here_moving_refused(here) else { return }
       // picked, felt as something done (a no as something refused: act)
@@ -547,7 +556,8 @@ fn decision_picks_node(v : view::View, src : sfbase::Source, here : MessageNodeH
   let on_toggle = fn(i : Int) {
     guard signals::untracked(enabled) else { return }
     let opts = signals::untracked(list)
-    guard collections::arr_get(opts, i) is Some(o) else { return }
+    guard i >= 0 && i < opts.length() else { return }
+    let o = opts[i]
     let cur = draft.get()
     let next : Array[String] = []
     let mut removed = false

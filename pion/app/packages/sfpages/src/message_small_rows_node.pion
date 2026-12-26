@@ -195,7 +195,7 @@ fn blocked_line_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
     let title = fn() {
       let i = b()
       match i.percent {
-        Some(p) => if i.state == "installing" { i.title + " " + p.to_int().to_string() + "%" } else { i.title }
+        Some(p) => if i.state == "installing" && p >= 0L && p <= 100L { i.title + " " + p.to_string() + "%" } else { i.title }
         Option::None => i.title
       }
     }
