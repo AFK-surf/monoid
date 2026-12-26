@@ -107,6 +107,12 @@ lockcheck() {
 EOF
 . "$T/bin/lockcheck.sh"
 
+cat > "$T/bin/umount" <<'EOF'
+#!/bin/sh
+echo "${ROLE:-x} umount $*" >> "$STATE/events"
+[ "${UMOUNT_BUSY:-0}" = 0 ]
+EOF
+
 # hdiutil: images attached are files in $STATE/images (path, device, mount point), devices taken by mkdir.
 cat > "$T/bin/hdiutil" <<'EOF'
 #!/bin/sh
@@ -272,14 +278,16 @@ PATH="$T/bin:$PATH" STATE="$T" bash "$T/scripts/mac-dmg.sh" --render-bg
 [ "$(cat "$T/events")" = swift ] || fail "render: expected just one Swift invocation"
 run cached CHECK_LOCK=1 SF_MAC_DMG_SKIP_PRE_VERIFY=1
 ok cached
+grep -q '^x umount /dev/disk7s1$' "$T/cached/state/events" || fail "cached: did not unmount the staging partition"
 [ "$(cat "$T/cached/out/Test.dmg")" = ulmo ] || fail "cached: wrong format"
 grep -Eq '^swift$|^x verify ' "$T/cached/state/events" && fail "cached: repeated render or verify"
 grep -q '^x codesign --verify' "$T/cached/state/events" || fail "cached: no signature check"
 unset SF_MAC_DMG_BG_CACHE_DIR
 
 # An eject failing after the unmount: the device detached again, never the mount point it no longer has.
-run flaky DETACH_FLAKY=1 CHECK_LOCK=1
+run flaky UMOUNT_BUSY=1 DETACH_FLAKY=1 CHECK_LOCK=1
 ok flaky
+[ "$(grep -c ' umount ' "$T/flaky/state/events")" = 1 ] || fail "flaky: expected one normal unmount attempt"
 grep -q "hdiutil detach /dev/disk7 failed (attempt 1/6): hdiutil: couldn't eject \"disk7\" - Resource busy" "$T/flaky/err" \
   || fail "flaky: hdiutil's own words not said: $(cat "$T/flaky/err")"
 grep -q 'No such file or directory' "$T/flaky/err" && fail "flaky: detached by a mount point gone: $(cat "$T/flaky/err")"
