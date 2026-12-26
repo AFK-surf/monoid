@@ -1,9 +1,9 @@
 import "collections"
+import "comma_ui"
 import "sf"
 import "ui"
 
-// A message whose menu is open (right clicked, or its ⋯ pressed) on 大屏: its row lit in the pointer's ground while the
-// menu shows, as a chat's row with its menu open is, and not once it is gone.
+// A message menu lights its target until it closes. A Comma text bubble has its own background.
 
 ///|
 /// The bands drawn in the pointer's ground across the row of the message saying `words` (its words' line inside it).
@@ -43,4 +43,80 @@ test "大屏: a message's ⋯ pressed is lit while its menu shows" {
   t.key_told(ui::key_escape, 0, t.time())
   t.run_for(ui::move_most_ms)
   if !(message_lit(t, words) == 0) { panic("assert_eq failed at message_menu_lit_wbtest.mbt:41: its menu gone") }
+}
+
+///|
+test "Comma: a right click lights only the sent bubble and opens its menu clear of the text" {
+  new_run()
+  let src = csm_source()
+  let t = ui::Tester::new(fn(c) { view(c, src()) }, tree=fn(root) { app_tree(src())(root) }, w=1140.0, h=1060.0, platform=0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/message_menu_lit_wbtest_test.pion:sent@stillfail")
+  csm_look_is(true)
+  t.run_for(ui::move_most_ms)
+  let words = "还有深色模式也看一下"
+  let (x, y, w, h) = words_rect(t, words)
+  let (cx, cy) = (x + w / 2.0, y + h / 2.0)
+  let (x2, y2, w2, h2) = words_rect(t, "这里的高度是怎么估的？")
+  let (px, py) = (x2 + w2 / 2.0, y2 + h2 / 2.0)
+  let p = sf::theme().p
+  // Find the bubble by its words. Only the one with an open menu gets a shadow, never an outline.
+  let pressed = comma_ui::colors().button_primary_border_hover
+  let bubble = fn(at_x : Double, at_y : Double, active : Bool) {
+    let tree = collections::opt_unwrap(ui::view_tree())
+    collections::arr_iter(tree.drawn()).find_first(fn(d) {
+      d.x <= at_x && at_x < d.x + d.w && d.y <= at_y && at_y < d.y + d.h && d.ring.0 == 0.0 && if active {
+        d.ground == pressed && d.shadow.0 > 0.0 && d.shadow.2 != 0L
+      } else {
+        d.ground == p.primary && d.shadow.0 == 0.0
+      }
+    })
+  }
+  guard bubble(cx, cy, false) is Some(before) else { panic("missing sent bubble at \{cx},\{cy}") }
+  let (bx, by, bw, bh) = (before.x, before.y, before.w, before.h)
+  t.right_click(cx, cy)
+  t.run_for(ui::move_most_ms)
+  let (mx, my, mw, _) = t.get(.Menu).rect
+  if my < by + bh + sf::floating_surface_gap - 1.0 || (mx + mw - bx - bw).abs() > 1.0 {
+    panic("menu at \{mx},\{my} width \{mw} must open below the bubble at \{bx},\{by} size \{bw} by \{bh}")
+  }
+  if message_lit(t, words) != 0 || bubble(cx, cy, true) is None || bubble(px, py, false) is None {
+    panic("only the active bubble should light up")
+  }
+  // A second right click transfers the menu to the preceding message, which has a quote above it.
+  t.right_click(px, py)
+  t.run_for(ui::move_most_ms)
+  guard bubble(px, py, true) is Some(previous) else { panic("missing highlight after the second click") }
+  let (qx, qy, qw, qh) = words_rect(t, "其余的行按估计的高度占位")
+  let check_reply = fn() {
+    let (left, top, width, height) = t.get(.Menu).rect
+    let overlaps = fn(x : Double, y : Double, w : Double, h : Double) {
+      left < x + w && left + width > x && top < y + h && top + height > y
+    }
+    if overlaps(qx, qy, qw, qh) { panic("menu covers the quote at \{qx},\{qy}") }
+    if overlaps(previous.x, previous.y, previous.w, previous.h) || overlaps(bx, by, bw, bh) {
+      panic("the menu must leave the reply and its neighbour clear")
+    }
+    if bubble(cx, cy, false) is None || bubble(px, py, true) is None { panic("only the reply should be lit") }
+  }
+  check_reply()
+  t.right_click(cx, cy)
+  t.run_for(ui::move_most_ms)
+  if bubble(cx, cy, true) is None || bubble(px, py, false) is None || (t.get(.Menu).rect.1 - my).abs() > 1.0 {
+    panic("a right click on the next bubble must move the highlight back")
+  }
+  t.key_told(ui::key_escape, 0, t.time())
+  t.run_for(ui::move_most_ms)
+  if bubble(px, py, false) is None || bubble(cx, cy, false) is None || t.query(.Menu) is Some(_) { panic("Escape must restore the bubble") }
+  t.right_click(qx + qw / 2.0, qy + qh / 2.0)
+  t.run_for(ui::move_most_ms)
+  check_reply()
+  t.right_click(px, py)
+  t.run_for(ui::move_most_ms)
+  t.right_click(cx, cy)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("复制消息")
+  t.run_for(ui::move_most_ms)
+  if t.clipboard() != words || bubble(cx, cy, false) is None || t.query(.Menu) is Some(_) {
+    panic("Copy must use the newly highlighted message and dismiss its menu")
+  }
+  sf::set_comma_look(false)
 }
