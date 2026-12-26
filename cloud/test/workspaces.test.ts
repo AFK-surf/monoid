@@ -5,9 +5,8 @@ import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test from "node:test";
 import { importJWK, jwtVerify } from "jose";
-import { DirectoryDb } from "../src/directory/db.ts";
 import { initSchema } from "../src/directory/schema.ts";
-import type { Env } from "../src/env.ts";
+import { directoryDb } from "./_directory-db.ts";
 import { harness } from "./harness.ts";
 
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
@@ -485,33 +484,6 @@ test("mutators return WorkspaceView matching GET /v1/workspaces/:id without chan
     await h.close();
   }
 });
-
-function directoryDb(sqlite: DatabaseSync) {
-  const sql = {
-    exec(query: string, ...args: SQLInputValue[]) {
-      if (/^\s*(SELECT|PRAGMA)\b/i.test(query)) {
-        const rows = sqlite.prepare(query).all(...args);
-        return { toArray: () => rows };
-      }
-      if (args.length === 0) sqlite.exec(query);
-      else sqlite.prepare(query).run(...args);
-      return { toArray: () => [] };
-    },
-  };
-  // (as the Durable Object's: all of it or none of it)
-  const transactionSync = <T>(run: () => T): T => {
-    sqlite.exec("SAVEPOINT tx");
-    try {
-      const out = run();
-      sqlite.exec("RELEASE tx");
-      return out;
-    } catch (error) {
-      sqlite.exec("ROLLBACK TO tx; RELEASE tx");
-      throw error;
-    }
-  };
-  return new DirectoryDb({ storage: { sql, transactionSync } } as unknown as DurableObjectState, {} as Env);
-}
 
 test("station and rig views seek one workspace and keep enrollment order across workspaces for admin", (t) => {
   const sqlite = new DatabaseSync(":memory:");

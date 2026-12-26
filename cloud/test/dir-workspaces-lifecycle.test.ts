@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { DirectoryDb, type DirectoryHost } from "../src/directory/db.ts";
+import type { Tokens } from "../src/auth.ts";
+import type { DirectoryHost } from "../src/directory/db.ts";
 import { initSchema } from "../src/directory/schema.ts";
 import { DirectoryWorkspaces } from "../src/directory/workspaces.ts";
 import type { Env } from "../src/env.ts";
+import type { LockEntry } from "../src/lock.ts";
+import { directoryDb } from "./_directory-db.ts";
+import { harness } from "./harness.ts";
+import { signer } from "./lock-signer.ts";
 
 const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
 
@@ -16,51 +21,13 @@ interface Spies {
   left: Array<{ station: string; home: string }>;
 }
 
-function makeHarness() {
+function makeUnitHarness() {
   const sqlite = new DatabaseSync(":memory:");
-  const sql = {
-    exec(query: string, ...args: SQLInputValue[]) {
-      const trimmed = query.trim();
-      if (!args.length && trimmed.includes(";")) {
-        sqlite.exec(query);
-        return { toArray: () => [], rowsWritten: 0 };
-      }
-      if (/^\s*(SELECT|PRAGMA|WITH)\b/i.test(trimmed) || /\bRETURNING\b/i.test(trimmed)) {
-        const rows = sqlite.prepare(query).all(...args).map((r) => ({ ...(r as Record<string, unknown>) }));
-        return { toArray: () => rows, rowsWritten: rows.length };
-      }
-      const info = sqlite.prepare(query).run(...args);
-      return { toArray: () => [], rowsWritten: Number(info.changes) };
-    },
-  };
-  let inTx = false;
-  const ctx = {
-    storage: {
-      sql,
-      transactionSync<T>(fn: () => T): T {
-        if (inTx) return fn();
-        inTx = true;
-        sqlite.exec("BEGIN");
-        try {
-          const out = fn();
-          sqlite.exec("COMMIT");
-          return out;
-        } catch (err) {
-          sqlite.exec("ROLLBACK");
-          throw err;
-        } finally {
-          inTx = false;
-        }
-      },
-    },
-  } as unknown as DurableObjectState;
-
   const env = {
     PUBLIC_ORIGIN: "https://cloud.example.test",
     RELAY_URL: "https://relay.example.test",
   } as unknown as Env;
-
-  const db = new DirectoryDb(ctx, env);
+  const db = directoryDb(sqlite, env);
   initSchema(db, migrations);
 
   const spies: Spies = { sendState: [], tell: [], adminChanged: [], betaTold: [], left: [] };
@@ -92,6 +59,7 @@ function makeHarness() {
     hubUrlFor: () => undefined,
     lockHead: () => null,
     locked: () => false,
+    lockMembers: () => null,
     lockRequestCount: () => 0,
     gardenRemoved: () => {},
     resetDevicesSeen: () => {},
@@ -105,8 +73,19 @@ function makeHarness() {
   return { sqlite, db, workspaces, spies, resetSpies };
 }
 
+function toldWorkspaceEvent(spies: Spies, recipient: string, workspace: string): boolean {
+  return spies.tell.some(
+    (call) =>
+      call.subs.includes(recipient) &&
+      call.events.some((event) => {
+        const e = event as { type?: string; id?: string };
+        return e.type === "workspace" && e.id === workspace;
+      }),
+  );
+}
+
 test("remove deletes workspace rows from revocations and lock_turned_off without touching other workspaces", () => {
-  const { sqlite, db, workspaces } = makeHarness();
+  const { sqlite, db, workspaces } = makeUnitHarness();
   try {
     db.run("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', 1000)");
     db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w1', 'One', 'u1', 1000), ('w2', 'Two', 'u1', 1000)");
@@ -126,7 +105,7 @@ test("remove deletes workspace rows from revocations and lock_turned_off without
 });
 
 test("createWorkspace calls betaTold only when the redeemed invite code grants beta", () => {
-  const { sqlite, db, workspaces, spies, resetSpies } = makeHarness();
+  const { sqlite, db, workspaces, spies, resetSpies } = makeUnitHarness();
   try {
     const future = Math.floor(Date.now() / 1000) + 86_400;
     db.run(
@@ -152,12 +131,14 @@ test("createWorkspace calls betaTold only when the redeemed invite code grants b
   }
 });
 
-test("setOwnPicture updates members without pushing state frames to workspace stations", () => {
-  const { sqlite, db, workspaces, spies, resetSpies } = makeHarness();
+test("setOwnPicture notifies other workspace members without pushing state frames to stations", () => {
+  const { sqlite, db, workspaces, spies, resetSpies } = makeUnitHarness();
   try {
-    db.run("INSERT INTO users (sub, email, email_lower, name, picture, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', 'https://example.test/p.png', 1000)");
+    db.run(
+      "INSERT INTO users (sub, email, email_lower, name, picture, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', 'https://example.test/p.png', 1000), ('u2', 'u2@example.test', 'u2@example.test', 'U2', '', 1000)",
+    );
     db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w1', 'One', 'u1', 1000)");
-    db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES ('w1', 'u1', 'owner', 1000)");
+    db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES ('w1', 'u1', 'owner', 1000), ('w1', 'u2', 'member', 1000)");
     db.run("INSERT INTO stations (id, last_seen, version) VALUES ('st1', 1000, '1.0.0')");
     db.run("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES ('w1', 'st1', 'Mac', 1000, 'u1')");
 
@@ -166,50 +147,141 @@ test("setOwnPicture updates members without pushing state frames to workspace st
     const res = workspaces.setOwnPicture("u1", icon);
     assert.equal(res.picture, icon);
     assert.deepEqual(spies.sendState, []);
-    assert.ok(spies.tell.length >= 1);
+    assert.ok(toldWorkspaceEvent(spies, "u2", "w1"), "another member receives the workspace event");
   } finally {
     sqlite.close();
   }
 });
 
-test("upsertUser skips station sendState when only picture changes and notifies stations when name changes", () => {
-  const { sqlite, db, workspaces, spies, resetSpies } = makeHarness();
+test("upsertUser notifies other members on picture-only updates without station sendState, and pushes sendState on name change", () => {
+  const { sqlite, db, workspaces, spies, resetSpies } = makeUnitHarness();
   try {
-    db.run("INSERT INTO users (sub, email, email_lower, name, picture, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', 'https://example.test/p1.png', 1000)");
+    db.run(
+      "INSERT INTO users (sub, email, email_lower, name, picture, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', 'https://example.test/p1.png', 1000), ('u2', 'u2@example.test', 'u2@example.test', 'U2', '', 1000)",
+    );
     db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w1', 'One', 'u1', 1000)");
-    db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES ('w1', 'u1', 'owner', 1000)");
+    db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES ('w1', 'u1', 'owner', 1000), ('w1', 'u2', 'member', 1000)");
     db.run("INSERT INTO stations (id, last_seen, version) VALUES ('st1', 1000, '1.0.0')");
     db.run("INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES ('w1', 'st1', 'Mac', 1000, 'u1')");
 
     resetSpies();
     workspaces.upsertUser({ sub: "u1", email: "u1@example.test", name: "U1", picture: "https://example.test/p2.png" });
     assert.deepEqual(spies.sendState, []);
-    assert.ok(spies.tell.length >= 1);
+    assert.ok(toldWorkspaceEvent(spies, "u2", "w1"), "another member receives the workspace event on picture update");
 
     resetSpies();
     workspaces.upsertUser({ sub: "u1", email: "u1@example.test", name: "U1 Renamed", picture: "https://example.test/p2.png" });
     assert.deepEqual(spies.sendState, ["st1"]);
+    assert.ok(toldWorkspaceEvent(spies, "u2", "w1"), "another member receives the workspace event on name change");
   } finally {
     sqlite.close();
   }
 });
 
-test("joinBySignIn updates an existing added row role even in an over-cap workspace while refusing new seats", async () => {
-  const { sqlite, db, workspaces } = makeHarness();
+test("unlocked selfhost login updates an existing added row role in place over quota while keeping new seats bounded", async () => {
+  const h = await harness({ oidc: true, oidcRoleClaim: "monoid_role", adminEmail: "owner@sso.example.test" });
   try {
-    db.run("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', 1000), ('u2', 'u2@example.test', 'u2@example.test', 'U2', 1000)");
-    db.run("INSERT INTO workspaces (id, name, created_by, created_at, sign_in_joins, max_members, max_stations) VALUES ('w1', 'Open', 'u1', 1000, 1, 2, 5)");
-    db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES ('w1', 'u1', 'owner', 1000), ('w1', 'u2', 'member', 1000)");
-    db.run("INSERT INTO added (workspace, email, role, added_by, added_at) VALUES ('w1', 'pending@example.test', 'member', 'u1', 1000)");
+    const signIn = async (sub: string, role?: unknown): Promise<Tokens> => {
+      const flow = await h.begin(sub);
+      if (role !== undefined) h.codes.get(flow.googleCode)!.claims = { monoid_role: role };
+      const done = await h.complete(flow);
+      const answer = await h.exchange(flow, done.code);
+      assert.equal(answer.status, 200);
+      return (await answer.json()) as Tokens;
+    };
 
-    // Workspace is over cap (3 seats vs cap 2), but updating an existing added email adds 0 seats.
-    await workspaces.joinBySignIn("pending@example.test", "admin");
-    assert.equal(db.one("SELECT role FROM added WHERE workspace = 'w1' AND email = 'pending@example.test'")?.role, "admin");
+    const owner = await signIn("owner", "owner");
+    const asOwner = h.as(owner);
+    const asAdmin = h.as(owner, "admin");
+    const ws = ((await (await asOwner("POST", "/v1/workspaces", { name: "OpenOverCap" })).json()) as { id: string }).id;
+    const dir = await h.object("DIRECTORY", "primary");
+    await dir.openToSignIn(ws, true);
 
-    // A brand-new email still requires a free seat and is skipped while over cap.
-    await workspaces.joinBySignIn("fresh@example.test", "member");
-    assert.equal(db.one("SELECT role FROM added WHERE workspace = 'w1' AND email = 'fresh@example.test'"), undefined);
+    // Add bob (signs in) and carol (remains pending in `added`), then lower max_members to 2 (3 seats > cap 2).
+    assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["bob@sso.example.test", "carol@sso.example.test"] })).status, 200);
+    await signIn("bob", "member");
+    assert.equal((await asAdmin("POST", `/v1/admin/workspaces/${ws}/limits`, { members: 2, stations: 5 })).status, 200);
+
+    const roleOf = async (tokens: Tokens) =>
+      ((await (await h.as(tokens)("GET", "/v1/me")).json()) as { workspaces: { id: string; role: string }[] }).workspaces.find((w) => w.id === ws)?.role;
+
+    // Carol already holds an `added` seat: first OIDC login updates her role in place to admin and joins as admin.
+    const carol = await signIn("carol", "admin");
+    assert.equal(await roleOf(carol), "admin", "post-login member role reflects the in-place OIDC update");
+
+    // Dave has no existing seat: over-cap workspace refuses joining a brand-new seat.
+    const dave = await signIn("dave", "member");
+    assert.equal(await roleOf(dave), undefined, "brand-new email does not exceed memberCap");
   } finally {
-    sqlite.close();
+    await h.close();
+  }
+});
+
+test("linear-locked selfhost login never overrides signed roles on first login or re-login while honoring signed in-place updates and seat limits", async () => {
+  const h = await harness({ oidc: true, oidcRoleClaim: "monoid_role", adminEmail: "owner@sso.example.test" });
+  try {
+    const signIn = async (sub: string, role?: unknown): Promise<Tokens> => {
+      const flow = await h.begin(sub);
+      if (role !== undefined) h.codes.get(flow.googleCode)!.claims = { monoid_role: role };
+      const done = await h.complete(flow);
+      const answer = await h.exchange(flow, done.code);
+      assert.equal(answer.status, 200);
+      return (await answer.json()) as Tokens;
+    };
+
+    const owner = await signIn("owner", "owner");
+    const asOwner = h.as(owner);
+    const asAdmin = h.as(owner, "admin");
+    const ws = ((await (await asOwner("POST", "/v1/workspaces", { name: "LockedOpen" })).json()) as { id: string }).id;
+    const dir = await h.object("DIRECTORY", "primary");
+    await dir.openToSignIn(ws, true);
+
+    assert.equal(
+      (await asOwner("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["bob@sso.example.test", "carol@sso.example.test", "erin@sso.example.test"] })).status,
+      200,
+    );
+    const bob = await signIn("bob", "member");
+    // Lower cap to 3 while 4 seats are held (owner, bob, added carol, added erin) -> over quota.
+    assert.equal((await asAdmin("POST", `/v1/admin/workspaces/${ws}/limits`, { members: 3, stations: 5 })).status, 200);
+
+    // Enable linear lock: sign bob=member, pending:carol=member, pending:erin=admin.
+    const lockOwner = signer(owner.subject);
+    let last: LockEntry | null = await lockOwner.genesis(ws, {});
+    assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    last = await lockOwner.entry(ws, last, "member", { sub: bob.subject, email: "bob@sso.example.test", role: "member" });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    last = await lockOwner.entry(ws, last, "member", { sub: "pending:carol@sso.example.test", email: "", role: "member" });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    last = await lockOwner.entry(ws, last, "member", { sub: "pending:erin@sso.example.test", email: "", role: "admin" });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+
+    const roleOf = async (tokens: Tokens) =>
+      ((await (await h.as(tokens)("GET", "/v1/me")).json()) as { workspaces: { id: string; role: string }[] }).workspaces.find((w) => w.id === ws)?.role;
+
+    // 1. First login for pending carol (signed member in lock) with OIDC admin claim must stay member.
+    const carol = await signIn("carol", "admin");
+    assert.equal(await roleOf(carol), "member", "first login does not override pending lock role");
+
+    // 2. First login for pending erin (signed admin in lock) with OIDC admin claim updates in place even over quota.
+    const erin = await signIn("erin", "admin");
+    assert.equal(await roleOf(erin), "admin", "signed pending role updates in place over quota");
+
+    // 3. Brand-new email frank stays refused while over quota.
+    const frankOverCap = await signIn("frank", "admin");
+    assert.equal(await roleOf(frankOverCap), undefined, "new seat stays bounded while over quota");
+
+    // 4. Once seat cap allows a new member, unsigned OIDC admin claim still joins as member under linear lock.
+    assert.equal((await asAdmin("POST", `/v1/admin/workspaces/${ws}/limits`, { members: 10, stations: 5 })).status, 200);
+    const frankJoined = await signIn("frank", "admin");
+    assert.equal(await roleOf(frankJoined), "member", "brand-new login under linear lock cannot elevate above signed lock role");
+
+    // 5. Re-login for existing member bob (signed member) with OIDC admin claim stays member until lock signs admin.
+    assert.equal(await roleOf(await signIn("bob", "admin")), "member", "re-login does not override signed member role");
+    last = await lockOwner.entry(ws, last, "member", { sub: bob.subject, email: "bob@sso.example.test", role: "admin" });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    assert.equal(await roleOf(await signIn("bob", "admin")), "admin", "re-login applies role once signed in linear lock");
+    assert.equal(await roleOf(await signIn("bob", "member")), "admin", "re-login does not diverge below signed lock role");
+  } finally {
+    await h.close();
   }
 });

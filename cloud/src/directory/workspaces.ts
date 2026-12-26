@@ -440,12 +440,16 @@ export class DirectoryWorkspaces {
       if (open.length > 0) this.#db.lowerEmails();
       for (const row of open) {
         const workspace = row.id as string;
-        if (!this.#canJoin(workspace, [address], this.#db.byEmail(address))) continue;
+        const accounts = this.#db.byEmail(address);
+        if (!this.#canJoin(workspace, [address], accounts)) continue;
+        const signed = this.#host.lockMembers(workspace);
         const members = this.#db.rows("SELECT m.sub, m.role FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, address);
         if (members.length > 0) {
           if (role === null) continue;
           for (const m of members) {
             if (m.role === role) continue;
+            // A linear lock on signs each member's role (directory/members.ts `setRole`): OIDC re-login never overrides it.
+            if (signed !== null && signed.get(m.sub as string) !== role) continue;
             const owners = this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", workspace)!.n as number;
             if (m.role === "owner" && owners <= 1) continue;
             this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, m.sub);
@@ -455,15 +459,27 @@ export class DirectoryWorkspaces {
           }
           continue;
         }
+        const pendingRole = signed === null
+          ? null
+          : (accounts.length === 1 && signed.has(accounts[0]!) ? signed.get(accounts[0]!) : signed.get(`pending:${address}`));
         const added = this.#db.one("SELECT role FROM added WHERE workspace = ? AND email = ?", workspace, address);
-        if (added && (role === null || added.role === role)) continue;
+        if (added) {
+          // Updating an existing `added` row adds zero seats, so keep the seat check separate from role updates;
+          // under a linear lock, only update to the role signed in the lock.
+          if (role === null || added.role === role) continue;
+          if (signed !== null && pendingRole !== role) continue;
+          this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
+          this.#db.run("UPDATE added SET role = ? WHERE workspace = ? AND email = ?", role, workspace, address);
+          changed.set(workspace, changed.get(workspace) ?? []);
+          continue;
+        }
         const invited = this.#db.one("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND email = ? AND expires_at > ?", workspace, address, nowSeconds())!.n as number;
         // (without a role of the provider's, an invitation of their own is theirs to accept, with its role)
         if (role === null && invited > 0) continue;
-        if (!added && this.seats(workspace, true) - invited >= this.memberCap(workspace)) continue;
+        if (this.seats(workspace, true) - invited >= this.memberCap(workspace)) continue;
         this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
-        this.#db.run(`INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT (workspace, email) DO UPDATE SET role = excluded.role`, workspace, address, role ?? "member", row.created_by, nowSeconds());
+        const nextRole: Role = signed === null ? (role ?? "member") : (role !== null && pendingRole === role ? role : "member");
+        this.#db.run("INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)", workspace, address, nextRole, row.created_by, nowSeconds());
         changed.set(workspace, changed.get(workspace) ?? []);
       }
     });
