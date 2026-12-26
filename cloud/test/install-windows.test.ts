@@ -651,9 +651,116 @@ test("what an update keeps in windows.json is ASCII with no byte order mark: the
   }
 });
 
+/** Whether the script has administrator rights: `$admin` in a test, as Windows alone can say. */
+const isAdmin = "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)";
+
+test("an update that has to restart a station it lacks the rights for stops nothing, puts the release back and says so", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const script = windowsInstallScript("https://app.monoid.build", "stable", "en");
+  const fn = (name: string) => script.match(new RegExp(`^function ${name}(?:\\(.*?)? \\{.*?^\\}$`, "ms"))![0].replace(isAdmin, "$admin");
+  const block = script.match(/^if \(-not \$handed\) \{\n.*?^ {4}exit 77\n {2}\}$/ms)?.[0];
+  assert.ok(block);
+  // Nothing of the station is touched before it is known.
+  assert.doesNotMatch(block, /Stop-|Unregister-|drain/);
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-lacks-"));
+  // `app`: the release in place afterwards; the station's own update put the new one there already, but for `fresh`.
+  const cases: { name: string; before?: string; fresh?: true; code: number; app: string }[] = [
+    { name: "without them", code: 77, app: "old" },
+    { name: "without them, nothing in place yet", fresh: true, code: 77, app: "old" },
+    { name: "without them, the new release what runs", before: "$ran = '0.1.2'", code: 77, app: "new" },
+    { name: "an administrator", before: "$admin = $true", code: 0, app: "new" },
+    { name: "a task without them", before: "$level = 'Limited'", code: 0, app: "new" },
+    { name: "Windows lets this user", before: "$refuse = $false", code: 0, app: "new" },
+    { name: "no task", before: "$haveTask = $false", code: 0, app: "new" },
+  ];
+  try {
+    await Promise.all(
+      cases.map(async ({ name, before, fresh, code, app }, i) => {
+        const data = join(dir, String(i));
+        const release = (at: string, version: string, build: string) => {
+          mkdirSync(join(data, at), { recursive: true });
+          writeFileSync(join(data, at, "VERSION"), version + "\n");
+          writeFileSync(join(data, at, "BUILD"), build + "\n");
+        };
+        release("given", "new", "2");
+        if (fresh) release("app", "old", "1");
+        else {
+          release("app", "new", "2");
+          release("app.old-1700000000", "old", "1");
+        }
+        const file = join(data, "lacks.ps1");
+        writeFileSync(
+          file,
+          "\ufeff" +
+            [
+              "$ErrorActionPreference = 'Stop'",
+              loadCmdlets,
+              `$data = '${q(data)}'; $app = Join-Path $data 'app'; $new = Join-Path $data 'given'; $version = Join-Path $app 'VERSION'; $task = 'monoid station'`,
+              "$handed = $false; $forceRestart = $true; $haveTask = $true; $prevTaskXml = '<Task/>'; $adminRun = $false; $swap = @{ done = $false; aside = $null }",
+              "$admin = $false; $level = 'Highest'; $refuse = $true; $ran = '0.1.1'",
+              before ?? "",
+              "function Get-ScheduledTask { param($TaskName, $ErrorAction) [pscustomobject]@{ Principal = [pscustomobject]@{ RunLevel = $level } } }",
+              "function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) if ($refuse) { throw 'Access is denied.' } }",
+              "function Said { [pscustomobject]@{ version = $ran } }",
+              "function Fail([string]$text) { throw $text }",
+              "function KeepApart([string]$named) { [Console]::Out.Write(\"kept $named $adminRun \") }",
+              fn("PutBack"), fn("LacksRights"), block, "}",
+              "[Console]::Out.Write('went on')",
+            ].join("\n"),
+        );
+        const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+        assert.deepEqual([ran.status, ran.stdout], code ? [code, "kept monoid station True "] : [0, "went on"], `${name}: ${ran.stderr}`);
+        if (code) assert.match(ran.stderr, /administrator/, name);
+        assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), app, name);
+        assert.equal(existsSync(join(data, "app.failed")), false, name);
+      }),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** What bin/stillfail.ps1's `uninstall` does first, up to its tasks gone. `$admin`: who runs it, which Windows alone can say. */
+function tasksTaken() {
+  const own = readFileSync(new URL("../../bin/stillfail.ps1", import.meta.url), "utf8").match(/^ {2}\$product = 'stillfail'.*?^ {2}foreach \(\$t in \$tasks\) .*?^ {2}\}/ms)?.[0].replace(isAdmin, "$admin");
+  assert.ok(own?.includes("$admin"));
+  return own;
+}
+
+test("uninstall without the administrator rights that the station has changes nothing, and says what to do", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "install-ps-rights-"));
+  try {
+    mkdirSync(join(home, ".stillfail"));
+    // (run as administrator, the station's task has the rights, Windows lets it be registered again)
+    const cases = [[false, true, false], [false, false, false], [false, true, true], [false, false, true], [true, true, false]];
+    for (const [admin, high, allowed] of cases) {
+      const file = join(home, "rights.ps1");
+      writeFileSync(
+        file,
+        "\ufeff" +
+          [
+            "$ErrorActionPreference = 'Stop'",
+            loadCmdlets,
+            `function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($TaskName -eq 'still.fail station') { [pscustomobject]@{ TaskName = $TaskName; Principal = [pscustomobject]@{ RunLevel = '${high ? "Highest" : "Limited"}' }; Actions = @() } } }`,
+            "function Export-ScheduledTask { param($TaskName, $ErrorAction) '<Task/>' }",
+            `function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) ${allowed ? "" : "throw 'Access is denied.'"} }`,
+            "function Stop-ScheduledTask { param($TaskName, $ErrorAction) [Console]::Out.Write(\"ended $TaskName, \") }",
+            "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) [Console]::Out.Write(\"taken $TaskName\") }",
+            `$env:USERPROFILE = '${q(home)}'; $full = Join-Path $env:USERPROFILE '.stillfail'; $admin = $${admin}`,
+            tasksTaken(),
+            "[Console]::Out.Write(', went on'); exit 0",
+          ].join("\n"),
+      );
+      const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+      assert.deepEqual([ran.status, ran.stdout], admin || allowed ? [0, "ended still.fail station, taken still.fail station, went on"] : [5, ""], ran.stderr);
+      if (!admin && !allowed) assert.match(ran.stderr, /nothing was changed\. This station was installed as administrator: open PowerShell as administrator, then run stillfail uninstall/);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("uninstall takes away the tasks a rename cut off left by the old name, none of another station", { skip: powershell ? false : "no PowerShell here" }, async () => {
-  const own = readFileSync(new URL("../../bin/stillfail.ps1", import.meta.url), "utf8").match(/^ {2}\$product = 'stillfail'.*?^ {2}foreach \(\$name in .*?^ {2}\}/ms)?.[0];
-  assert.ok(own);
+  const own = tasksTaken();
   const home = mkdtempSync(join(tmpdir(), "install-ps-olds-"));
   try {
     const all = ["still.fail station", "still.fail station rescue", "monoid station", "monoid station rescue", "monoid station update", "monoid station 2"];
@@ -669,18 +776,18 @@ test("uninstall takes away the tasks a rename cut off left by the old name, none
       "\ufeff" +
         [
           "$ErrorActionPreference = 'Stop'",
-          "function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($tasks.ContainsKey($TaskName)) { [pscustomobject]@{ Actions = @([pscustomobject]@{ Execute = 'w.exe'; Arguments = 'run --data \"' + $tasks[$TaskName] + '\"' }) } } }",
+          "function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($there.ContainsKey($TaskName)) { [pscustomobject]@{ TaskName = $TaskName; Actions = @([pscustomobject]@{ Execute = 'w.exe'; Arguments = 'run --data \"' + $there[$TaskName] + '\"' }) } } }",
           "function Stop-ScheduledTask { param($TaskName, $ErrorAction) }",
-          "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) $tasks.Remove($TaskName) }",
+          "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) $there.Remove($TaskName) }",
           ...cases.flatMap(([leaf, task, whose], i) => {
             mkdirSync(join(home, String(i), leaf), { recursive: true });
             if (task) writeFileSync(join(home, String(i), leaf, "windows.json"), JSON.stringify({ task }));
             return [
               "& {",
-              `$env:USERPROFILE = '${q(join(home, String(i)))}'; $full = Join-Path $env:USERPROFILE '${leaf}'; $tasks = @{}`,
-              ...all.map((name) => `$tasks['${name}'] = ${name.startsWith("still") ? `Join-Path $env:USERPROFILE '${whose}'` : name.endsWith("2") ? "'elsewhere'" : "$full"}`),
+              `$admin = $true; $env:USERPROFILE = '${q(join(home, String(i)))}'; $full = Join-Path $env:USERPROFILE '${leaf}'; $there = @{}`,
+              ...all.map((name) => `$there['${name}'] = ${name.startsWith("still") ? `Join-Path $env:USERPROFILE '${whose}'` : name.endsWith("2") ? "'elsewhere'" : "$full"}`),
               own,
-              "ConvertTo-Json -Compress @($tasks.Keys | Sort-Object)",
+              "ConvertTo-Json -Compress @($there.Keys | Sort-Object)",
               "}",
             ];
           }),
@@ -949,7 +1056,7 @@ function StandDown { if ($script:now -ge $script:newer) { throw 'stood down' } }
 $script:now = [datetime]"2026-01-01"; $script:newer = [datetime]::MaxValue
 function Get-Date { $script:now }
 function Start-Sleep($s) { $script:now = $script:now.AddSeconds($s); if ($script:then) { $script:all = $script:then } }
-# (each answer its own; the last one again)
+# (each answer its own; the last one again. A bare -1 is words to Windows PowerShell)
 function TurnsRun { $n = $script:turns[0]; if ($script:turns.Count -gt 1) { $script:turns = @($script:turns[1..($script:turns.Count - 1)]) }; $n }
 ${fn}
 ${held}
@@ -965,14 +1072,14 @@ $old = @($pion, (Runner 30 20 9), (Agent 40 30 9))
 $new = @($pion, (Runner 30 99 9), (Agent 40 30 9), (P 41 30 9 'conhost.exe' 'conhost'))
 '- old, busy'; Update 1, 2, 1, 0 $old
 '- old, never idle'; Update 1 $old @($pion)
-'- old, cannot be told'; Update -1 $old @($pion)
+'- old, cannot be told'; Update (-1) $old @($pion)
 '- old, idle'; Update 0 $old
 '- old, its runner over as it waits'; Update 1 $old @($pion) 'yes' @($pion)
 '- old, a model server s'; Update 1, 0 @($pion, (Runner 30 20 9 "$run/x/../model-runners/"))
 '- another station s'; Update 1 @($pion, (Runner 30 20 9 '/other/run/runners'), (Runner 31 20 9 "$run/runners-extra"), (Runner 32 20 9 "$run-b/runners"))
 '- new, a turn runs'; Update 1 $new
 '- new, idle'; Update 0 $new
-'- new, cannot be told'; Update -1 $new
+'- new, cannot be told'; Update (-1) $new
 '- new, nothing on its runner'; Update 1 @($pion, (Runner 30 99 9), (P 41 30 9 'conhost.exe' 'conhost'))
 '- new, started again'; Update 1 $new $new 'no'
 '- its parent gone, its pid taken since'; Update 1 @($pion, (Runner 31 20 2), (Agent 41 31 2))
@@ -1753,7 +1860,7 @@ if (${gate}) { throw 'no launcher' }
 
 test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, async () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
-  const fn = /^function RollbackRestart\(\[string\]\$why\)[\s\S]*?^\}$/m.exec(script)?.[0];
+  const fn = /^function PutBack\(\[string\]\$why\)[\s\S]*?^\}$[\s\S]*?^function RollbackRestart\(\[string\]\$why\)[\s\S]*?^\}$/m.exec(script)?.[0];
   assert.ok(fn);
   const root = mkdtempSync(join(tmpdir(), "win-rollback-"));
   try {
