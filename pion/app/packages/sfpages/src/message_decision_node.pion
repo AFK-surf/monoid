@@ -74,7 +74,7 @@ fn card_asks(m : sfbase::Message) -> Asks {
 /// Whether post `m` is settled: answered or let go, as the core says.
 fn decision_settled(m : sfbase::Message) -> Bool {
   match m.decision {
-    Some(d) => d.resolved || d.dismissed
+    Some(d) => d.resolved || d.dismissed.unwrap_or(false)
     Option::None => false
   }
 }
@@ -94,17 +94,20 @@ fn decision_chosen_indices(m : sfbase::Message, opts : Array[sfbase::Choice]) ->
   match m.decision {
     Some(d) => {
       let out : Array[Int] = []
-      if d.chosen_options.length() > 0 {
-        for let mut i = 0; i < opts.length(); i = i + 1 {
-          if d.chosen_options.contains(opts[i].label) {
-            out.push(i)
+      match d.chosen_options {
+        Some(xs) if xs.items.length() > 0 => {
+          for let mut i = 0; i < opts.length(); i = i + 1 {
+            if xs.items.contains(opts[i].label) {
+              out.push(i)
+            }
           }
         }
-      } else if d.chosen is Some(label) {
-        for let mut i = 0; i < opts.length(); i = i + 1 {
-          if opts[i].label == label {
-            out.push(i)
-            break
+        _ => if d.chosen is Some(label) {
+          for let mut i = 0; i < opts.length(); i = i + 1 {
+            if opts[i].label == label {
+              out.push(i)
+              break
+            }
           }
         }
       }
@@ -230,7 +233,7 @@ fn decision_plugin_off_node(v : view::View, src : sfbase::Source, here : Message
 fn decision_login_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, core : settings::Core, m : () -> sfbase::Message, locked : Bool) -> Unit {
   let open = fn() {
     match m().decision {
-      Some(d) => !d.resolved && !d.dismissed
+      Some(d) => !d.resolved && !d.dismissed.unwrap_or(false)
       Option::None => true
     }
   }

@@ -1320,7 +1320,7 @@ fn chat_body_answered(v : sfbase::ChatView, msgs : sfbase::ChatMessages, still :
       _ => msgs.get(k)
     }
     match m {
-      Some(m) if m.decision is Some(d) && d.resolved && !d.dismissed => m.by.agent
+      Some(m) if m.decision is Some(d) && d.resolved && !d.dismissed.unwrap_or(false) => m.by.agent
       _ => ""
     }
   })
