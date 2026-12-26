@@ -2,6 +2,7 @@
 // must not masquerade as a blank "New chat" (`titles_view::chat_untitled`).
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "sql"
@@ -13,9 +14,9 @@ fn cco_must(cond : Bool, msg : String) -> Unit {
   }
 }
 
-fn cco_ok(res : sql::SqlResult[base_codec::Json]) -> base_codec::Json {
+fn cco_ok(res : sql::SqlResult[core_bus::TypedChatView]) -> base_codec::Json {
   match res {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(v) => ct_json(v)
     sql::SqlResult::Err(e) => panic("sql error: " + e.to_string())
   }
 }

@@ -12,7 +12,7 @@ enum MadeOf {
   Str(String)
   Json(base_codec::Json)
   View(core_bus::TypedView)
-  ChatPage(base_codec::Json)
+  ChatPage(core_bus::TypedChatView)
   Pick(String, base_codec::Json)
   LongJobs(LongJobsInput, base_codec::Json, base_codec::Json)
 }
@@ -123,6 +123,11 @@ pub fn ClientCore::made_now(self : ClientCore, kind : String, key : String, of :
 /// avoiding full-page `json_stringify`).
 pub fn ClientCore::made_now_json(self : ClientCore, kind : String, key : String, of : base_codec::Json, now : Int64) -> Int64 {
   self.made.made(kind + "\u{1}" + key, MadeOf::Json(of), made_holds(now, true, self.utc_offset_min, self.lang), true, now)
+}
+
+/// Typed `core_bus::TypedView` counterpart of `made_now_json`.
+pub fn ClientCore::made_now_view(self : ClientCore, kind : String, key : String, of : core_bus::TypedView, now : Int64) -> Int64 {
+  self.made.made(kind + "\u{1}" + key, MadeOf::View(of), made_holds(now, true, self.utc_offset_min, self.lang), true, now)
 }
 
 /// The clock what `kind` makes for `key` of `of` is made for (`made_now`).

@@ -6,6 +6,7 @@ import "base_codec"
 import "host_connects"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_common"
 import "station_store"
@@ -481,11 +482,25 @@ fn remote_meta_settle(job : RemoteMetaLookupJob, got : Option[String], rpc_ok : 
           connect: job.connect,
           user: job.arg,
           email: email,
+          union_only: false,
         })) {
           wake()
         }
       }
-      _ => if rpc_ok { remote_email_note_miss(job.connect, job.arg, job.gen, now_ms) }
+      _ => {
+        if rpc_ok { remote_email_note_miss(job.connect, job.arg, job.gen, now_ms) }
+        host_upkeep::station_log_emit_ms(
+          now_ms,
+          host_upkeep::LogLevel::Info,
+          "identities",
+          "platform email lookup missed",
+          [
+            ("ws", base_codec::json_str(job.ws)),
+            ("connect", base_codec::json_str(job.connect)),
+            ("reason", base_codec::json_str(if rpc_ok { "no_email" } else { "lookup_error" })),
+          ],
+        )
+      }
     }
   }
   let is_user_name = job.op == "userName"

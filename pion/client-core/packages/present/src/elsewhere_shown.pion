@@ -5,6 +5,7 @@
 // messages sent close together (`followed`, `joined`, `joinsUntil`), nothing sent to Slack between them.
 
 import "base_codec"
+import "core_bus"
 import "views"
 
 /// How long after one of the viewer's messages their next stays close under it (`FOLLOWED_MS`).
@@ -24,7 +25,7 @@ pub struct ElsewhereAgent {
 /// (read only once a file is not its hearer's), who a mention may be (`bots`, `members`) and the viewer's language.
 pub struct ElsewhereContext {
   pub own : Option[String]
-  pub messages : Array[base_codec::Json]
+  pub messages : Array[core_bus::TypedChatMessage]
   pub more : Bool
   pub newer : Bool
   pub overview : base_codec::Json
@@ -133,12 +134,9 @@ fn es_pictures(session : base_codec::Json, threads : Array[base_codec::Json], co
   pictures
 }
 
-/// `u64`: a whole number from 0 to 2^53 - 1.
-fn es_u64(v : Option[base_codec::Json]) -> Option[Int64] {
-  match v {
-    Some(base_codec::Json::Num(n, _)) => if n == n.floor() && n >= 0.0 && n <= 9007199254740991.0 { Some(n.to_int64()) } else { None }
-    _ => None
-  }
+/// `i54`: a whole number from 0 to 2^53 - 1.
+fn es_i54(n : Int64) -> Option[Int64] {
+  if n >= 0L && n <= 9007199254740991L { Some(n) } else { None }
 }
 
 fn es_slack_id(user : String) -> String {
@@ -174,7 +172,7 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
   let mut first : Option[Int64] = None
   let mut last : Option[Int64] = None
   for m in cx.messages {
-    if es_u64(base_codec::json_get(m, "createdAt")) is Some(at) {
+    if es_i54(m.created_at) is Some(at) {
       first = match first { Some(f) => if at < f { Some(at) } else { Some(f) }; None => Some(at) }
       last = match last { Some(l) => if at > l { Some(at) } else { Some(l) }; None => Some(at) }
     }
@@ -246,16 +244,13 @@ pub fn sent_elsewhere(agents : Array[ElsewhereAgent], cx : ElsewhereContext) -> 
   let mut monotonic = true
   let mut prev_msg_at = -1.0 / 0.0
   for m in cx.messages {
-    let at = match base_codec::json_get(m, "createdAt") {
-      Some(base_codec::Json::Num(n, _)) => n
-      _ => break
-    }
+    let at = m.created_at.to_double()
     if at < prev_msg_at {
       monotonic = false
     }
     prev_msg_at = at
     msg_ats.push(at)
-    msg_seqs.push(match es_u64(base_codec::json_get(m, "seq")) { Some(q) => q; None => 0L })
+    msg_seqs.push(es_i54(m.seq).unwrap_or(0L))
   }
   let valid_len = msg_ats.length()
   let after_of = fn(at : Double) -> Int64 {
@@ -462,78 +457,34 @@ fn es_place_kind(surface : String, channel : String) -> String {
   }
 }
 
-fn es_set(v : base_codec::Json, k : String, x : base_codec::Json) -> base_codec::Json {
-  match v {
-    base_codec::Json::Obj(fields) => {
-      let out : Array[(String, base_codec::Json)] = []
-      let mut put = false
-      for f in fields {
-        if f.0 == k {
-          out.push((k, x))
-          put = true
-        } else {
-          out.push(f)
-        }
-      }
-      if !put {
-        out.push((k, x))
-      }
-      base_codec::json_obj(out)
-    }
-    _ => v
-  }
-}
-
 /// `endSeq`: a folded notice's last seq, else its seq.
-fn es_end_seq(m : base_codec::Json) -> Option[Int64] {
-  match es_u64(base_codec::json_get(hw_at(m, "notice"), "lastSeq")) {
-    Some(s) => Some(s)
-    None => es_u64(base_codec::json_get(m, "seq"))
+fn es_end_seq(m : core_bus::TypedChatMessage) -> Option[Int64] {
+  match m.notice {
+    Some(n) => match n.last_seq { Some(s) => es_i54(s); None => es_i54(m.seq) }
+    None => es_i54(m.seq)
   }
 }
 
 /// `drawn`'s part of a chat's page: what its agents said elsewhere put under the message each followed (the chat's own
 /// `elsewhere` keeps what came before its first), and which of the viewer's messages go close together with their next
 /// (`followed`, `joined`) and until when what is sent from here would (`joinsUntil`).
-pub fn chat_drawn(view : base_codec::Json) -> base_codec::Json {
-  let mut out = view
-  let keys : Array[String] = []
-  for a in hw_arr(view, "agents") {
-    match hw_str(hw_at(a, "session"), "key") {
-      Some(k) => keys.push(k)
-      None => ()
-    }
-  }
-  // (the view's own list, copied only where what was said elsewhere is put in it)
-  let elsewhere = hw_arr(view, "elsewhere")
-  let messages : Array[base_codec::Json] = if elsewhere.length() > 0 { hw_arr(view, "messages").copy() } else { hw_arr(view, "messages") }
+pub fn chat_drawn(view : core_bus::TypedChatView) -> core_bus::TypedChatView {
+  let elsewhere = view.elsewhere.items
+  let mut messages : Array[core_bus::TypedChatMessage] = if elsewhere.length() > 0 { view.messages.items.to_array() } else { [] }
+  let raw_messages = view.messages.items
+  let mut out_elsewhere = view.elsewhere
   if elsewhere.length() > 0 {
     let by_seq : Map[Int64, Int] = Map::new()
     for i in 0..<messages.length() {
-      match es_u64(base_codec::json_get(messages[i], "seq")) {
-        Some(q) => by_seq.set(q, i)
-        None => ()
-      }
-      match es_end_seq(messages[i]) {
-        Some(q) => by_seq.set(q, i)
-        None => ()
-      }
+      if es_i54(messages[i].seq) is Some(q) { by_seq.set(q, i) }
+      if es_end_seq(messages[i]) is Some(q) { by_seq.set(q, i) }
     }
-    let first : Array[base_codec::Json] = []
-    let after : Map[Int, Array[base_codec::Json]] = Map::new()
+    let first : Array[core_bus::TypedChatSentElsewhere] = []
+    let after : Map[Int, Array[core_bus::TypedChatSentElsewhere]] = Map::new()
     let order : Array[Int] = []
-    for item in elsewhere {
-      let by = hw_at(item, "by")
-      let s = match hw_str(by, "agent") {
-        Some(ag) => if keys.contains(ag) { es_set(item, "by", es_set(by, "here", base_codec::json_bool(true))) } else { item }
-        None => item
-      }
-      let seq = es_u64(base_codec::json_get(s, "after"))
-      if seq == Some(0L) {
-        first.push(s)
-        continue
-      }
-      match seq {
+    for s in elsewhere {
+      match es_i54(s.after) {
+        Some(0L) => first.push(s)
         Some(q) =>
         match by_seq.get(q) {
           Some(at) => {
@@ -552,57 +503,52 @@ pub fn chat_drawn(view : base_codec::Json) -> base_codec::Json {
     }
     for at in order {
       let items = after.get(at).unwrap_or([])
-      let had = hw_arr(messages[at], "elsewhere")
-      let all : Array[base_codec::Json] = had.copy()
-      for x in items {
-        all.push(x)
+      let all : Array[core_bus::TypedChatSentElsewhere] = match messages[at].elsewhere {
+        Some(had) => had.items.to_array()
+        None => []
       }
-      messages[at] = es_set(messages[at], "elsewhere", base_codec::json_arr(all))
+      for x in items { all.push(x) }
+      messages[at] = core_bus::TypedChatMessage::{ ..messages[at], elsewhere: Some(core_bus::Rows::of(all)) }
     }
-    out = es_set(out, "messages", base_codec::json_arr(messages))
-    out = es_set(out, "elsewhere", base_codec::json_arr(first))
+    out_elsewhere = core_bus::Rows::of(first)
   }
-  let newer = match base_codec::json_get(view, "newer") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-  let outbox : Array[base_codec::Json] = if newer { [] } else { hw_arr(view, "outbox") }
-  // (read only: the messages themselves where nothing waits to go)
-  let all : Array[base_codec::Json] = if outbox.length() == 0 { messages } else { messages.copy() }
-  for o in outbox {
-    all.push(o)
+  let msg_at = fn(i : Int) -> core_bus::TypedChatMessage {
+    if elsewhere.length() > 0 { messages[i] } else { raw_messages[i] }
+  }
+  let n_m = if elsewhere.length() > 0 { messages.length() } else { raw_messages.length() }
+  let outbox_imm = view.outbox.items
+  let n_o = if view.newer { 0 } else { outbox_imm.length() }
+  let total = n_m + n_o
+  let at_of = fn(i : Int) -> Option[Int64] {
+    if i < n_m { es_i54(msg_at(i).created_at) } else { es_i54(outbox_imm[i - n_m].created_at) }
+  }
+  let has_elsewhere = fn(i : Int) -> Bool {
+    if i < n_m { msg_at(i).elsewhere.is_some() } else { false }
   }
   let mine_at = fn(i : Int) -> Bool {
-    let m = all[i]
-    if i >= messages.length() {
-      hw_str(m, "state") != Some("failed")
-    } else {
-      match base_codec::json_get(m, "mine") { Some(base_codec::Json::Bool(true)) => true; _ => false }
-    }
+    if i >= n_m { outbox_imm[i - n_m].state != "failed" } else { msg_at(i).mine }
   }
-  if !newer && all.length() > 0 {
-    let li = all.length() - 1
-    if base_codec::json_get(all[li], "elsewhere").is_none() && mine_at(li) {
-      match es_u64(base_codec::json_get(all[li], "createdAt")) {
-        Some(at) => out = es_set(out, "joinsUntil", base_codec::json_int64(at + FOLLOWED_MS))
-        None => ()
-      }
+  let mut joins_until = view.joins_until
+  if !view.newer && total > 0 {
+    let li = total - 1
+    if !has_elsewhere(li) && mine_at(li) {
+      if at_of(li) is Some(at) { joins_until = Some(at + FOLLOWED_MS) }
     }
   }
   let followed : Array[Bool] = []
-  for _ in all {
-    followed.push(false)
-  }
+  for _ in 0..<total { followed.push(false) }
   let mut any = false
   let mut shown_at : Option[Int64] = None
-  let mut i = all.length() - 1
+  let mut i = total - 1
   while i >= 0 {
-    let at = es_u64(base_codec::json_get(all[i], "createdAt"))
-    match at {
+    match at_of(i) {
       Some(t) =>
       if !mine_at(i) {
         shown_at = None
       } else {
         match shown_at {
           Some(s) =>
-          if base_codec::json_get(all[i], "elsewhere").is_none() && s - t <= FOLLOWED_MS {
+          if !has_elsewhere(i) && s - t <= FOLLOWED_MS {
             followed[i] = true
             any = true
           } else {
@@ -616,24 +562,22 @@ pub fn chat_drawn(view : base_codec::Json) -> base_codec::Json {
     i -= 1
   }
   let card_joined : Array[Bool] = []
-  for _ in all {
-    card_joined.push(false)
-  }
+  for _ in 0..<total { card_joined.push(false) }
   let mut head_prose_seq : Option[Int64] = None
-  for k in 1..<messages.length() {
-    let cur = all[k]
+  for k in 1..<n_m {
+    let cur = msg_at(k)
     if !views::is_standalone_approval_card(cur) {
       head_prose_seq = None
       continue
     }
-    let author = hw_s(cur, "author")
-    let prev = all[k - 1]
+    let author = cur.author
+    let prev = msg_at(k - 1)
     let same_agent = author != "" &&
-    hw_s(prev, "authorKind") == "agent" &&
-    !hw_flag(prev, "system") &&
-    hw_s(prev, "author") == author &&
-    base_codec::json_get(prev, "notice").is_none() &&
-    base_codec::json_get(prev, "elsewhere").is_none()
+    prev.author_kind == "agent" &&
+    !prev.system &&
+    prev.author == author &&
+    prev.notice.is_none() &&
+    prev.elsewhere.is_none()
     if !same_agent {
       head_prose_seq = None
       continue
@@ -643,12 +587,12 @@ pub fn chat_drawn(view : base_codec::Json) -> base_codec::Json {
       head_prose_seq = None
       continue
     }
-    let prose_seq = if prev_is_card { head_prose_seq } else { es_u64(base_codec::json_get(prev, "seq")) }
-    let reordered = match (es_u64(base_codec::json_get(cur, "seq")), prose_seq) {
+    let prose_seq = if prev_is_card { head_prose_seq } else { es_i54(prev.seq) }
+    let reordered = match (es_i54(cur.seq), prose_seq) {
       (Some(sk), Some(hp)) => sk < hp
       _ => false
     }
-    let close_after = match (es_u64(base_codec::json_get(cur, "createdAt")), es_u64(base_codec::json_get(prev, "createdAt"))) {
+    let close_after = match (es_i54(cur.created_at), es_i54(prev.created_at)) {
       (Some(tk), Some(tp)) => tk >= tp && tk - tp <= FOLLOWED_MS
       _ => false
     }
@@ -660,29 +604,55 @@ pub fn chat_drawn(view : base_codec::Json) -> base_codec::Json {
       head_prose_seq = None
     }
   }
+  let mut out_messages = view.messages
+  let mut out_outbox = view.outbox
   if any {
-    let marked : Array[base_codec::Json] = []
-    for k in 0..<all.length() {
+    let ms : Array[core_bus::TypedChatMessage] = []
+    for k in 0..<n_m {
       let f = followed[k]
       let j = (k > 0 && followed[k - 1]) || card_joined[k]
-      let mut m = all[k]
-      if f {
-        m = es_set(m, "followed", base_codec::json_bool(true))
+      let m = msg_at(k)
+      if f || j {
+        ms.push(core_bus::TypedChatMessage::{
+          ..m,
+          followed: if f { Some(true) } else { m.followed },
+          joined: if j { Some(true) } else { m.joined },
+        })
+      } else {
+        ms.push(m)
       }
-      if j {
-        m = es_set(m, "joined", base_codec::json_bool(true))
+    }
+    out_messages = core_bus::Rows::of(ms)
+    if n_o > 0 {
+      let os : Array[core_bus::TypedOutgoing] = []
+      for k in 0..<n_o {
+        let idx = n_m + k
+        let f = followed[idx]
+        let j = (idx > 0 && followed[idx - 1]) || card_joined[idx]
+        let o = outbox_imm[k]
+        if f || j {
+          os.push(core_bus::TypedOutgoing::{
+            ..o,
+            followed: if f { Some(true) } else { o.followed },
+            joined: if j { Some(true) } else { o.joined },
+          })
+        } else {
+          os.push(o)
+        }
       }
-      marked.push(m)
+      out_outbox = core_bus::Rows::of(os)
     }
-    let ms : Array[base_codec::Json] = []
-    let os : Array[base_codec::Json] = []
-    for k in 0..<marked.length() {
-      if k < messages.length() { ms.push(marked[k]) } else { os.push(marked[k]) }
-    }
-    out = es_set(out, "messages", base_codec::json_arr(ms))
-    if outbox.length() > 0 {
-      out = es_set(out, "outbox", base_codec::json_arr(os))
-    }
+  } else if elsewhere.length() > 0 {
+    out_messages = core_bus::Rows::of(messages)
   }
-  out
+  if elsewhere.length() == 0 && !any && joins_until == view.joins_until {
+    return view
+  }
+  core_bus::TypedChatView::{
+    ..view,
+    messages: out_messages,
+    elsewhere: out_elsewhere,
+    outbox: out_outbox,
+    joins_until,
+  }
 }

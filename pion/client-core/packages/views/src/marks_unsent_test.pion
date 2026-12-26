@@ -307,7 +307,7 @@ test "archive metadata and numeric flags agree across chat rows, session details
     assert_eq(cab_ok(marks_kept_build_item(db, memo, "ws", station, rec, 1L, None, "en")).is_none(), archived)
     let (row, _) = cab_ok(project_chat_row_of_record(db, station, "k", "k", Some(1), raw, [], ViewerMarks::new(me), 1L, "en", false))
     assert_eq(row is None, archived)
-    let detail = cab_ok(project_chat_by_params(db, station, None, Some("k"), false, me, 1L, chat_meta=Some(raw)))
+    let detail = cab_ok(ct_view_res(project_chat_by_params(db, station, None, Some("k"), false, me, 1L, chat_meta=Some(raw))))
     assert_eq(base_codec::json_get(detail, "archived") is Some(base_codec::Json::Bool(true)), archived)
   }
 }

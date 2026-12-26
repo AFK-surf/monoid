@@ -1318,17 +1318,17 @@ test "review R9 chat subscribed before focus retains unread arrivals at the star
   let _ = core.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":9}}")
   sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"read\":1,\"last\":2}")
   sim.put_entry_row(station, 9, 2, "{\"thread\":9,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"before entering\",\"at\":5000}")
-  let view = base_codec::json_obj([("messages", base_codec::Json::Arr([
+  let view = st_view_of(base_codec::json_obj([("messages", base_codec::Json::Arr([
     base_codec::json_obj([("seq", base_codec::json_int(1)), ("createdAt", base_codec::json_int(1000))]),
     base_codec::json_obj([("seq", base_codec::json_int(2)), ("createdAt", base_codec::json_int(5000))]),
-  ]))])
+  ]))]))
   core.note_live_thread_entries(station, 9, [2])
-  let before = core.attend_chat_view(station, 9, None, view, known_read=1)
+  let before = st_view_json(core.attend_chat_view(station, 9, None, view, known_read=1))
   b6e1a_att_must(base_codec::json_stringify(before).contains("\"unreadLine\":2"), "before opening: " + base_codec::json_stringify(before))
   let _ = core.handle_wire("{\"id\":3,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":false,\"endSeq\":1,\"seen\":1}}}")
-  let after = core.attend_chat_view(station, 9, None, view, known_read=1)
+  let after = st_view_json(core.attend_chat_view(station, 9, None, view, known_read=1))
   b6e1a_att_must(base_codec::json_stringify(after).contains("\"unreadLine\":2"), "after opening: " + base_codec::json_stringify(after))
-  let next = core.attend_chat_view(station, 9, None, view, known_read=1)
+  let next = st_view_json(core.attend_chat_view(station, 9, None, view, known_read=1))
   b6e1a_att_must(base_codec::json_stringify(next).contains("\"unreadLine\":2"), "following projection: " + base_codec::json_stringify(next))
 }
 
@@ -1360,14 +1360,14 @@ test "review R16 a catch-up message received between the previous projection and
   rt.advance(10000)
   sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"read\":1,\"last\":2}")
   sim.put_entry_row(station, 9, 2, "{\"thread\":9,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"before entering\",\"at\":15000}")
-  let view = base_codec::json_obj([("messages", base_codec::Json::Arr([
+  let view = st_view_of(base_codec::json_obj([("messages", base_codec::Json::Arr([
     base_codec::json_obj([("seq", base_codec::json_int(1)), ("createdAt", base_codec::json_int(1000))]),
     base_codec::json_obj([("seq", base_codec::json_int(2)), ("createdAt", base_codec::json_int(15000))]),
-  ]))])
+  ]))]))
   let _ = core.handle_wire("{\"id\":3,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":false,\"endSeq\":1,\"seen\":1}}}")
-  let after = core.attend_chat_view(station, 9, None, view, known_read=1)
+  let after = st_view_json(core.attend_chat_view(station, 9, None, view, known_read=1))
   b6e1a_att_must(base_codec::json_stringify(after).contains("\"unreadLine\":2"), "after opening: " + base_codec::json_stringify(after))
-  let next = core.attend_chat_view(station, 9, None, view, known_read=1)
+  let next = st_view_json(core.attend_chat_view(station, 9, None, view, known_read=1))
   b6e1a_att_must(base_codec::json_stringify(next).contains("\"unreadLine\":2"), "following projection: " + base_codec::json_stringify(next))
 }
 
@@ -1400,13 +1400,13 @@ test "review R17 a live message received between the previous projection and ope
   sim.threads.set(station + ":9", "{\"id\":9,\"session\":\"k1\",\"sessions\":[{\"session\":\"k1\"}],\"read\":1,\"last\":2}")
   sim.put_entry_row(station, 9, 2, "{\"thread\":9,\"n\":2,\"kind\":\"message\",\"ts\":\"2\",\"authorKind\":\"agent\",\"author\":\"k1\",\"text\":\"before entering\",\"at\":15000}")
   core.note_live_thread_entries(station, 9, [2])
-  let view = base_codec::json_obj([("messages", base_codec::Json::Arr([
+  let view = st_view_of(base_codec::json_obj([("messages", base_codec::Json::Arr([
     base_codec::json_obj([("seq", base_codec::json_int(1)), ("createdAt", base_codec::json_int(1000))]),
     base_codec::json_obj([("seq", base_codec::json_int(2)), ("createdAt", base_codec::json_int(15000))]),
-  ]))])
+  ]))]))
   let _ = core.handle_wire("{\"id\":3,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + station + "\",\"thread\":9,\"end\":false,\"endSeq\":1,\"seen\":1}}}")
-  let after = core.attend_chat_view(station, 9, None, view, known_read=1)
+  let after = st_view_json(core.attend_chat_view(station, 9, None, view, known_read=1))
   b6e1a_att_must(base_codec::json_stringify(after).contains("\"unreadLine\":2"), "after opening: " + base_codec::json_stringify(after))
-  let next = core.attend_chat_view(station, 9, None, view, known_read=1)
+  let next = st_view_json(core.attend_chat_view(station, 9, None, view, known_read=1))
   b6e1a_att_must(base_codec::json_stringify(next).contains("\"unreadLine\":2"), "following projection: " + base_codec::json_stringify(next))
 }

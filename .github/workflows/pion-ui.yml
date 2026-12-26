@@ -17,11 +17,6 @@ on:
       - "cloud/src/password.ts"
       - "cloud/src/push.ts"
       - "cloud/src/directory/types.ts"
-      - "station/src/api/oldest.ts"
-      - "station/src/api/runtime-compat.ts"
-      - "station/src/api/routes/events.ts"
-      - "station/src/read/runtime-view.ts"
-      - "station/src/agents/runtime.ts"
       - "station/test/fixtures/vault-vectors.json"
       - "pion/station-host/host_sessions/src/runtime_compat.pion"
       - "pion/station-host/host_sessions/src/plugins_door.pion"
@@ -31,8 +26,19 @@ on:
       - "pion/station-host/host_sessions/src/switch_station.pion"
       - "pion/station-host/host_plugins/src/install.pion"
       - "pion/station-host/host_plugins/src/asks.pion"
-      - "station/src/mesh/ws-records-routes.ts"
-      - "station/src/move/routes.ts"
+      - "pion/station-host/host_sessions/src/scheduling_door.pion"
+      - "pion/station-host/host_mesh/src/hub_marks.pion"
+      - "pion/station-host/host_mesh/src/member.pion"
+      - "pion/station-host/host_mesh/src/member_builds.pion"
+      - "pion/station-host/host_sessions/src/member_events.pion"
+      - "pion/station-host/host_sessions/src/member_move.pion"
+      - "pion/station-host/host_sessions/src/member_session_preview.pion"
+      - "pion/station-host/host_sessions/src/members.pion"
+      - "pion/station-host/host_sessions/src/move_tool_plan.pion"
+      - "pion/station-host/host_sessions/src/presets_routes.pion"
+      - "pion/station-host/host_sessions/src/profiles_pace_job.pion"
+      - "pion/station-host/host_sessions/src/projects_batch.pion"
+      - "pion/station-host/host_sessions/src/projects_organize.pion"
       - "pion/station-host/host_mesh/src/ws_records_plane.pion"
       - "pion/station-host/host_vault/src/member_routes.pion"
       - "pion/station-main/packages/station_vault/src/routes.pion"
@@ -916,6 +922,7 @@ jobs:
             /pion/app/e2e/traces/agent-reply.trace
             /pion/app/e2e/traces/wide-send.trace
             !/pion/client-core/test/**
+            /pion/client-core/test/live-contract-*.mjs
             /pion/client-core/test/shell-contract-parity.test.mjs
             /pion/client-core/test/ci-sqlite.sh
             !/pion/app/ios/**
@@ -7696,7 +7703,7 @@ jobs:
   # The live contract gate (`pion/client-core/test/live-contract-cloud-station.test.mjs`): the native `core_runtime`
   # with the real Rust shell (main's prebuilt `libstillfail_shell.so` of `scripts/native.ts`) signing in, reading
   # `/v1/me`, refreshing, opening `/v1/events`, signing out and talking to a station against loopback servers that
-  # refuse what `cloud/src` and `station/src` refuse, read from those sources. Beside it, on one `core_gate` build, the core's
+  # refuse what `cloud/src` and the Pion station refuse, read from those sources. Beside it, on one `core_gate` build, the core's
   # gates: `view-work`, `pc-scale`, `perf`, `budgets`, the replay audit and the math drawing suite, and the allocation gate
   # after `pc-scale`. Main saves a separate CAS for the release, alloc, wasm32 and static library builds. Fall back to the
   # test CAS on the first run.
@@ -7731,7 +7738,7 @@ jobs:
         env:
           # pion/station/packages/sqlite_ffi: the station's SQLite bridge the core's real-SQLite tests link (`sqlite_shell`)
           # pion/rules: for the CAS key too, which hashes these as pion-client-core-test's does
-          # station/src/mesh/ws-records-routes.ts & pion/station-host/host_mesh/src/ws_records_plane.pion: a workspace's records' routes the contract pins, both stations'
+          # pion/station-host/host_{sessions,mesh,plugins,vault}, pion/station-main/packages/station_vault, pion/station/packages/{reader_serve,readops_core}: the station's routes the contract pins, the files it reads alone
           # pion/app/{packages,e2e/traces,e2e/tapes}: the app's sources and recordings `sfreplay-audit` replays and counts the core's topics against
           # (skip coverage-ledger.mjs's skipDir packages and non-.pion files; keep sfkept, sfreplay_flows, and manifest [targets] tests)
           # client/math & pion/ui/packages/sf_assets_data: the outlines and the UIs' glyph table `math-drawing.test.mjs` holds the core's drawings to
@@ -7745,6 +7752,8 @@ jobs:
             /pion/station/pion.lock
             /pion/station/pion.toml
             /pion/station/packages/sqlite_ffi
+            /pion/station/packages/reader_serve/src/proto.pion
+            /pion/station/packages/readops_core/src/changed.pion
             /pion/plugin_registry/pion.lock
             /pion/plugin_registry/pion.toml
             /pion/plugin_registry/packages/plugin_registry
@@ -7766,16 +7775,8 @@ jobs:
             /station/pnpm-lock.yaml
             /station/pnpm-workspace.yaml
             /station/tsconfig.json
-            /station/src/api
             /station/package.json
-            /station/src/*.ts
-            /station/src/projects/organize.ts
-            /station/src/agents/runtime.ts
-            /station/src/read/runtime-view.ts
-            /station/src/ops
-            /station/src/mesh/serve.ts
             /station/test/fixtures/vault-vectors.json
-            /station/test/support/ops
             /pion/station-host/host_sessions/pion.toml
             /pion/station-host/pion.lock
             /pion/station-host/pion.toml
@@ -7786,13 +7787,23 @@ jobs:
             /pion/station-host/host_sessions/src/member_reads.pion
             /pion/station-host/host_sessions/src/git_identities.pion
             /pion/station-host/host_sessions/src/switch_station.pion
+            /pion/station-host/host_sessions/src/member_events.pion
+            /pion/station-host/host_sessions/src/member_move.pion
+            /pion/station-host/host_sessions/src/member_session_preview.pion
+            /pion/station-host/host_sessions/src/members.pion
+            /pion/station-host/host_sessions/src/move_tool_plan.pion
+            /pion/station-host/host_sessions/src/presets_routes.pion
+            /pion/station-host/host_sessions/src/profiles_pace_job.pion
+            /pion/station-host/host_sessions/src/projects_batch.pion
+            /pion/station-host/host_sessions/src/projects_organize.pion
             /pion/station-host/host_plugins/pion.toml
             /pion/station-host/host_plugins/src/install.pion
             /pion/station-host/host_plugins/src/asks.pion
-            /station/src/mesh/ws-records-routes.ts
-            /station/src/move/routes.ts
             /pion/station-host/host_mesh/pion.lock
             /pion/station-host/host_mesh/pion.toml
+            /pion/station-host/host_mesh/src/hub_marks.pion
+            /pion/station-host/host_mesh/src/member.pion
+            /pion/station-host/host_mesh/src/member_builds.pion
             /pion/station-host/host_mesh/src/ws_records_plane.pion
             /pion/station-host/host_vault/src/member_routes.pion
             /pion/station-main/packages/station_vault/src/routes.pion

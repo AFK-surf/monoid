@@ -1,5 +1,6 @@
 // Pages with their own message source need only the title and author identities.
 import "base_codec"
+import "core_bus"
 import "present"
 import "sql"
 import "store"
@@ -31,12 +32,14 @@ fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, t
   let n = match effective {
     Some(n) => n
     // A move to a session with no thread has its own unchatted projection.
-    None => return self.page_chat_view(id, st, th)
+    None => return match self.page_chat_view(id, st, th) { Some(v) => Some(present::typed_to_json(v)); None => None }
   }
   if images && delivered_out is Some(out) && self.chat_pages.get(chat_page_key(target, n)) is Some(page) {
     page.messages.copy_delivered(out)
   }
-  if images && self.page_needs_delivery(target, n) { return self.page_chat_view(id, st, th) }
+  if images && self.page_needs_delivery(target, n) {
+    return match self.page_chat_view(id, st, th) { Some(v) => Some(present::typed_to_json(v)); None => None }
+  }
   let tracking = self.chat_page_reads.deps.reading.is_some()
   if tracking {
     self.page_overview_read(target, self.chat_overview(target), ["slackUsers", "connects", "features", "move"])
@@ -57,7 +60,7 @@ fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, t
     held.thread.push(read)
     let listed = if st == target && th == n && session.is_none() { active } else { None }
     if self.first_sends_for_chat(target, effective, session, listed~, held=Some(held)).length() > 0 {
-      return self.page_chat_view(id, st, th)
+      return match self.page_chat_view(id, st, th) { Some(v) => Some(present::typed_to_json(v)); None => None }
     }
   }
   if tracking && row is base_codec::Json::Obj(_) {
@@ -65,4 +68,55 @@ fn ClientCore::page_chat_head(self : ClientCore, id : Int64, station : String, t
     self.page_read_target(target, None, cj_string(row, "session"))
   }
   Some(present::chat_known_runtime_agents(head))
+}
+
+/// `row` (a chat's whole row or its peek) with its opener as the list's row says it (`views.ts` `#chatRow`'s
+/// `#opener`, `chat_list_openers`): where it is, its title and what it is to the chat in words, as its station's record
+/// writes it raw (no words; its station none where it is the same one) before the shape keeps only a whole one. A row
+/// no agent opened is as it is, nothing read.
+fn ClientCore::chat_row_opener(self : ClientCore, row : core_bus::TypedChatItem) -> core_bus::TypedChatItem {
+  if row.opener.is_none() { return row }
+  self.chat_list_openers([row], self.lang)[0]
+}
+
+fn brief_addresses(briefs : Array[views::StationBrief]) -> Array[String] {
+  let out : Array[String] = []
+  for b in briefs { out.push(b.address) }
+  out
+}
+
+/// A chat's whole row with where its Slack, Feishu or Comma thread opens (`#rowMenu`'s `#whereIn`), by its connect as
+/// its station's overview's part lists it.
+fn with_row_origin_links(row : core_bus::TypedChatItem, raw : base_codec::Json, part : base_codec::Json) -> core_bus::TypedChatItem {
+  let origin = present::cj_at(raw, "origin")
+  let mut shown = row
+  if present::cj_string(raw, "connect") is Some(key) && present::cj_is_obj(origin) && !present::cj_true(raw, "pending") {
+    for c in present::cj_arr(part, "connects") {
+      if present::cj_string(c, "id") != Some(key) { continue }
+      let kind = present::cj_string(c, "kind").unwrap_or("slack")
+      for link in present::chat_origin_links(if kind == "slack" { "slack" } else { kind + ":" + key }, origin, [c]) {
+        match link {
+          ("slackUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, slack_url: Some(s) }
+          ("slackApp", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, slack_app: Some(s) }
+          ("feishuUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, feishu_url: Some(s) }
+          ("commaUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, comma_url: Some(s) }
+          ("commaApp", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, comma_app: Some(s) }
+          _ => ()
+        }
+      }
+      break
+    }
+  }
+  shown
+}
+
+/// `Boolean(row.archived)` of a chat's row as its station said it (`sync.ts` `chatPeekShown`).
+fn peek_row_archived(row : base_codec::Json) -> Bool {
+  match base_codec::json_get(row, "archived") {
+    Some(base_codec::Json::Bool(b)) => b
+    Some(base_codec::Json::Num(n, _)) => n != 0.0
+    Some(base_codec::Json::Str(s)) => s.length() > 0
+    Some(base_codec::Json::Obj(_)) | Some(base_codec::Json::Arr(_)) => true
+    _ => false
+  }
 }

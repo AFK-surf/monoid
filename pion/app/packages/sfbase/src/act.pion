@@ -458,7 +458,11 @@ pub fn chat_moving(src : Source, r : ChatRef) -> Bool {
   let held = read_held_found(src)
   let moving = fn(topic : Option[TopicState]) {
     match topic {
-      Some(t) => settings::field(t.value, "moving") is Some(codec::Json::Object(_))
+      Some(t) =>
+      match t.value {
+        Some(v) if chat_typed_of(v) is Some(snap) => snap.moving.is_some()
+        _ => settings::field(t.value, "moving") is Some(codec::Json::Object(_))
+      }
       None => false
     }
   }

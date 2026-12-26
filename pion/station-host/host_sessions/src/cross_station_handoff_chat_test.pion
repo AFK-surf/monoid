@@ -591,6 +591,29 @@ test "cross_station_handoff_chat: another station's agent fetches a file of a ha
   match fetch("station-a", "1") { Ok(b) => if b != "picture" { panic("of its source: " + b) }; Err(e) => panic("of its source: " + e) }
   match fetch("station-b", "2") { Ok(b) => if b != "picture" { panic("of its station now: " + b) }; Err(e) => panic("of its station now: " + e) }
   if asked != ["station-a:session.file", "station-b:session.file", "station-a:session.handoff.file"] { panic("asked: " + asked.join(" ")) }
+  // Named as a Windows station names it, and of a chat that works in a folder of its own: asked of its source too.
+  let said = fn(named : String) -> Bool {
+    let req = base_codec::json_obj([("chat", base_codec::json_str(key)), ("path", base_codec::json_str(named)), ("binary", base_codec::json_bool(true)), ("elsewhere", base_codec::json_bool(true))])
+    match peer_file(db_b, dir_b, cloud("station-b"), "ws-1", req) { Ok(a) => values(prop(a.json(), "elsewhere")).length() == 1; Err(_) => false }
+  }
+  let tag = session_upload_tag(key)
+  for named in ["C:\\st\\workspace\\uploads\\pic.png", "/far/session-uploads/" + tag + "/pic.png", "C:\\st\\session-uploads\\" + tag + "\\pic.png"] {
+    if !said(named) { panic("not said where it is: " + named) }
+  }
+  for named in ["/far/session-uploads/" + session_upload_tag("chat:c-other") + "/pic.png", "/far/" + tag + "/pic.png", "/far/x-session-uploads/" + tag + "/pic.png", "C:\\st\\pic.png", "C:\\st\\uploads\\..", "/far/uploads/"] {
+    if said(named) { panic("said of what is no upload: " + named) }
+  }
+  let room_a = dir_a + "-folder"
+  let kept_a = dir_a + "/session-uploads/" + tag
+  if !station_sys::mkdir_p(room_a) || !station_sys::mkdir_p(kept_a) || !station_sys::write_file_mode(kept_a + "/out.png", "outside".to_bytes()) { panic("a folder of its own") }
+  let work_in = fn(room : String) -> Unit { if db_a.run("UPDATE sessions SET workspace=?1 WHERE key=?2", [base_codec::json_str(room), base_codec::json_str(key)]).is_err() { panic("its folder") } }
+  work_in(room_a)
+  let out = match station_sys::create_excl_open_under_nofollow(into, "out", mode=384) { Ok(h) => h; Err(_) => panic("into") }
+  let came = download_peer_attachment_with(out, "ws-1", "station-b", key, kept_a + "/out.png", 7L, ask)
+  let _ = station_sys::file_rw_close(out)
+  match came { Ok(_) => if station_sys::read_file_strict(into + "/out").unwrap_or(Bytes::new(0)).to_string() != "outside" { panic("of a folder of its own") }; Err(e) => panic("of a folder of its own: " + e) }
+  work_in(dir_a + "/sessions/chat/" + key + "/workspace")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(room_a)
   // A chat another workspace shares: where its station says the file is, is not asked, nor followed.
   let at = fn(stations : Array[String]) -> base_codec::Json {
     let xs : Array[base_codec::Json] = []

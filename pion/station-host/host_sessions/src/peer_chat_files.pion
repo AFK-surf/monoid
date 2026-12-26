@@ -45,7 +45,10 @@ fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : S
   let refusal = reject(path+" is not a file of that chat")
   let sep = peer_path_sep()
   let base = nodepath::basename(sep,path)
-  if base == "" || base == "." || base == ".." || base.contains("/") || base.contains("\\") || base.contains("\x00") { return Err(refusal) }
+  // (named as the station it was put on names files, which may be Windows: read by either separator)
+  let named = path.replace("\\","/")
+  let name = nodepath::basename("/",named)
+  if name == "" || name == "." || name == ".." || name.contains("\x00") { return Err(refusal) }
   let offset = station_common::json_strict_int64_field(request,"offset").unwrap_or(0L)
   let binary = prop(request,"binary") is Bool(true)
   let chunk_max = if binary { peer_file_binary_chunk(request) } else { PEER_FILE_LEGACY_CHUNK }
@@ -53,7 +56,7 @@ fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : S
     let skey = text_column(room,"key")
     let dir = text_column(room,"workspace")
     let parent = nodepath::dirname(sep,nodepath::join(sep,[path]))
-    for cand in session_upload_search_dirs(data,skey,dir) {
+    for cand in (if base == name { session_upload_search_dirs(data,skey,dir) } else { [] }) {
       let (named_up, actual) = cand
       if parent != nodepath::join(sep,[named_up]) && parent != nodepath::join(sep,[actual]) { continue }
       match station_sys::read_under_nofollow(actual,base,if offset < 0L { 0L } else { offset },chunk_max) {
@@ -78,10 +81,13 @@ fn peer_file_in(db : sql_db::Db, data : String, cloud : base_codec::Json, ws : S
   }
   // A chat handed here left its files where they were: said to an asker that knows it (`elsewhere`), which asks them
   // itself. Never asked from here: two stations' readers each waiting on the other's would hold both up.
-  if include_handed && prop(request,"elsewhere") is Bool(true) && nodepath::basename(sep,nodepath::dirname("/",path.replace("\\","/")))=="uploads" {
+  if include_handed && prop(request,"elsewhere") is Bool(true) {
+    let up = nodepath::dirname("/",named)
     let at : Array[base_codec::Json] = []
     for room in rooms {
       let skey = text_column(room,"key")
+      // (the two places `session_uploads_dir` gives)
+      if nodepath::basename("/",up) != "uploads" && !("/"+up).ends_with("/session-uploads/"+session_upload_tag(skey)) { continue }
       if let Some((from_ws,stations)) = handoff_file_source_candidates(data,skey,field(cloud,"station")) {
         if from_ws != ws { continue }
         for st in stations { at.push(base_codec::json_obj([("session",base_codec::json_str(skey)),("station",base_codec::json_str(st))])) }

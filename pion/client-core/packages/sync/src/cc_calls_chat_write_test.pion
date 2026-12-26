@@ -306,7 +306,7 @@ test "chat pages: older reads the page before the window, around the page about 
   cc_calls_chat_write_must(first2 == first1 - 5, "5 more shown: " + first2.to_string() + " from " + first1.to_string() + " base " + first0.to_string())
   let page = core.open_chat_page(station, 7, false)
   let shown = match views::project_chat_by_params(core.db, station, Some(7), None, false, "", 0L, page_entries=page.entries) {
-    sql::SqlResult::Ok(j) => base_codec::json_stringify(j)
+    sql::SqlResult::Ok(j) => base_codec::json_stringify(st_view_json(j))
     sql::SqlResult::Err(_) => ""
   }
   cc_calls_chat_write_must(shown.contains("\"m" + first2.to_string() + "\"") && shown.contains("\"m200\"") && !shown.contains("\"m" + (first2 - 1).to_string() + "\""), "the chat topic shows the window: " + first2.to_string())

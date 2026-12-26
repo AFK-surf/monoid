@@ -182,7 +182,7 @@ test "w116 SearchAgainCache + summary logs + 30m O(1) corpus log" (w : World) {
   let f1 = logs[0].1
   debug_assert(p0_log_str(f1, "source") == "admin_typing" && !p0_log_bool(f1, "again"), "r1 source/again")
   debug_assert(p0_log_str(f1, "kinds") == "chat,job,message", "r1 kinds: " + p0_log_str(f1, "kinds"))
-  debug_assert(p0_log_int(f1, "wordCount") == 1L && p0_log_str(f1, "minWordBytes") == "3+", "r1 word metrics")
+  debug_assert(p0_log_int(f1, "wordCount") == 1L && p0_log_str(f1, "minWordBytes") == "4+", "r1 word metrics")
   debug_assert(p0_log_str(f1, "cacheHit") == "none" && !p0_log_bool(f1, "preempted") && !p0_log_bool(f1, "truncated"), "r1 flags")
   debug_assert(p0_log_int(f1, "hits") == 3L, "r1 hits=3 (chat+msg+job)")
   let s1_json = base_codec::json_stringify(base_codec::json_obj(f1))
@@ -339,7 +339,10 @@ test "w116 SearchAgainCache + summary logs + 30m O(1) corpus log" (w : World) {
   debug_assert(min_word_bytes_bucket([]) == "0", "bucket 0")
   debug_assert(min_word_bytes_bucket(["ab", "c"]) == "1", "bucket 1")
   debug_assert(min_word_bytes_bucket(["ab", "cde"]) == "2", "bucket 2")
-  debug_assert(min_word_bytes_bucket(["abc", "中"]) == "3+", "bucket 3+")
+  debug_assert(min_word_bytes_bucket(["abc", "abcd"]) == "3", "bucket 3 ascii")
+  debug_assert(min_word_bytes_bucket(["中", "abcd"]) == "3", "bucket 3 single cjk")
+  debug_assert(min_word_bytes_bucket(["abcd", "efgh"]) == "4+", "bucket 4+ ascii")
+  debug_assert(min_word_bytes_bucket(["中文", "abcde"]) == "4+", "bucket 4+ double cjk")
 
   db.close()
   host_native::release_shell()

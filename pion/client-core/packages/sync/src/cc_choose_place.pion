@@ -16,6 +16,7 @@
 // included. (to go with the new chat's remaking: its chat addressed by its key, its station settled after it is sent)
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "present"
@@ -635,14 +636,17 @@ fn choose_carry_from_preview(preview : base_codec::Json, picked : base_codec::Js
   base_codec::json_obj(carry)
 }
 
-fn pending_made_json(v : base_codec::Json, moved : Bool, thread_station : String) -> base_codec::Json {
-  if moved { j_set_field(j_set_field(v, "threadMoved", base_codec::json_bool(true)), "threadStation", base_codec::json_str(thread_station)) } else { v }
+fn pending_made_view(v : core_bus::TypedChatView, moved : Bool, thread_station : String) -> core_bus::TypedChatView {
+  if moved { core_bus::TypedChatView::{ ..v, thread_moved: Some(true), thread_station: Some(thread_station) } } else { v }
 }
 
 fn pending_chat_with_moved(ev : Option[protocol::CoreEvent], moved : Bool, thread_station : String) -> Option[protocol::CoreEvent] {
   if !moved { return ev }
   match ev {
-    Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, pending_made_json(v, true, thread_station), extra))
+    Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(v))) =>
+    Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(pending_made_view(v, true, thread_station))))
+    Some(protocol::CoreEvent::Value(i, v, extra)) =>
+    Some(protocol::CoreEvent::Value(i, j_set_field(j_set_field(v, "threadMoved", base_codec::json_bool(true)), "threadStation", base_codec::json_str(thread_station)), extra))
     other => other
   }
 }

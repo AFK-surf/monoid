@@ -141,8 +141,6 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.device_pages.move_starts.clear()
   self.device_pages.notices_open.clear()
   self.device_pages.focus_chats.clear()
-  self.device_pages.chat_shaped.clear()
-  self.device_pages.chat_shaped_order.clear()
   self.device_pages.clear_list_touches()
   self.device_pages.cold_at = None
   self.device_pages.cold_turn += 1

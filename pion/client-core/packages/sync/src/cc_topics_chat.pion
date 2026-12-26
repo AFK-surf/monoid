@@ -318,23 +318,34 @@ fn ClientCore::answer_chat_topic_made(
   self.attention_asked = Map::new()
   // (timed by its parts as `views.ts` times it, `chat.make` whole: a chat's opening says them, `stillfail.ms.*`)
   let make_from = self.spent_begin()
-  let projection = ChatProjection::{ for_sub, raw_md_bus, page: None }
+  let projection = ChatProjection::{ for_sub, raw_md_bus, page: None, raw_jobs: Map::new(), thread_times: (None, None) }
   let made = self.answer_chat_view(id, topic, host, projection=projection, attend_session=attend_session, read_parent=read_parent, page_read=page_read)
   self.spent_end("chat.make", make_from)
   let asked = self.attention_asked
   self.attention_asked = Map::new()
   match made {
-    Some(protocol::CoreEvent::Value(i, v0, extra)) => {
-      // (its agents' attention of now where the page is made of something else: `views.ts` `agent` runs as it does)
+    Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(v0))) => {
       let tabs_from = self.spent_begin()
-      let tabbed = if page_read { present::chat_known_runtime_agents(v0) } else { self.with_chat_tabs(present::chat_known_runtime_agents(self.chat_attention_again(topic, v0, asked, host)), topic) }
+      let tabbed = if page_read {
+        present::chat_known_runtime_agents_typed(v0)
+      } else {
+        self.with_chat_tabs(present::chat_known_runtime_agents_typed(self.chat_attention_again(topic, v0, asked, host)), topic)
+      }
       self.spent_end("chat.tabs", tabs_from)
       let compact = topic.param("compact") is Some(base_codec::Json::Bool(true))
       let station = match topic.param("station") { Some(base_codec::Json::Str(s)) if s.length() > 0 => s; _ => self.station }
       let shape_from = self.spent_begin()
-      let shaped = self.chat_shown_out(if compact { views::compact_chat_json(tabbed) } else { tabbed }, station, host, topic=Some(topic), page=projection.page)
+      let shaped = self.chat_shown_out(
+        if compact { views::compact_chat_view(tabbed) } else { tabbed },
+        station,
+        host,
+        topic=Some(topic),
+        page=projection.page,
+        raw_jobs=if compact { Map::new() } else { projection.raw_jobs },
+        thread_times=projection.thread_times,
+      )
       self.spent_end("chat.shape", shape_from)
-      Some(protocol::CoreEvent::Value(i, shaped, extra))
+      Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(shaped)))
     }
     other => other
   }
@@ -361,7 +372,7 @@ fn ClientCore::answer_chat_view(
   id : Int64,
   topic : protocol::Topic,
   host : TopicHost,
-  projection : ChatProjection = ChatProjection::{ for_sub: true, raw_md_bus: false, page: None },
+  projection : ChatProjection = ChatProjection::{ for_sub: true, raw_md_bus: false, page: None, raw_jobs: Map::new(), thread_times: (None, None) },
   attend_session : Option[String] = None,
   read_parent : Option[ChatOpenReadParent] = None,
   page_read : Bool = false,
@@ -476,12 +487,22 @@ fn ClientCore::answer_chat_view(
   let shown_row : Array[base_codec::Json] = []
   let listed_rows : Array[views::ListedChatRead] = []
   let thread_read_cell : Array[Option[Int]] = []
+  let handoff_cell : Array[base_codec::Json] = []
   let project_from = self.spent_begin()
   let nested_from = self.md_in_parts_us
   // (what it is projected with: its notices' and its agents' reads, each timed as it is read, `chat.project.*`)
   let reads_from = self.spent_begin()
   let notices = self.notice_context(final_st, part, profile)
-  let reads = with_elsewhere(self.chat_reads(final_st, host, part, profile), self.elsewhere_reads(final_st, chat_ident(topic), host.lang, part))
+  let base_reads = with_elsewhere(self.chat_reads(final_st, host, part, profile), self.elsewhere_reads(final_st, chat_ident(topic), host.lang, part))
+  let reads = views::ChatReads::{
+    ..base_reads,
+    on_agent_jobs: fn(key : String, jobs : Array[base_codec::Json]) -> Unit {
+      projection.raw_jobs.set(key, jobs)
+    },
+    on_thread_times: fn(t_ca : Option[Int64], lm_ca : Option[Int64]) -> Unit {
+      projection.thread_times = (t_ca, lm_ca)
+    },
+  }
   let station_name = if online { "" } else { self.chat_station_name(final_st) }
   self.spent_end("chat.project.reads", reads_from)
   let (refused_held, refusal_freed) = self.chat_refusals(final_st, eff_th)
@@ -529,6 +550,7 @@ fn ClientCore::answer_chat_view(
     active_chat=Some(held.active),
     md_store_for=Some(fn(target_st : String) -> store::MdStore { self.md_store_for(target_st) }),
     raw_md_bus=projection.raw_md_bus,
+    out_handoff=Some(handoff_cell),
   )
   self.spent_end("chat.project", project_from)
   // (the Markdown it read itself, apart from what its parts read: each told once, `ms.chat.project_rest` without both)
@@ -540,7 +562,11 @@ fn ClientCore::answer_chat_view(
       // (a tail its view names past what it shows, mended: `cc_chat_gap.pion`)
       let row = if shown_row.length() > 0 { Some(shown_row[0]) } else { None }
       if projection.for_sub && eff_th is Some(th) {
-        self.chat_tail_mend(final_st, th, page, chat_view_frontier(th, j0, row), usable, held=Some(held))
+        let th_summary = match self.page_thread(final_st, th, held=Some(held)) {
+          Some((_, s)) => s
+          None => None
+        }
+        self.chat_tail_mend(final_st, th, page, chat_view_frontier(th, j0, row, thread_summary=th_summary), usable, held=Some(held))
         if usable && row is Some(r) { self.chat_card_mend(final_st, th, page, j0, r) }
       }
       // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
@@ -550,14 +576,11 @@ fn ClientCore::answer_chat_view(
         for m in f.queue { first_items.push(m) }
       }
       let with_first = if first_items.length() == 0 { j0 } else {
-        let items = match base_codec::json_get(j0, "outbox") {
-          Some(base_codec::Json::Arr(existing)) => existing.copy()
-          _ => []
-        }
+        let items = j0.outbox.items.to_array()
         for m in first_items {
           items.push(views::outgoing_shown(m, j_str(m, "clientKey", fallback=j_str(m, "id")), host.now_ms, host.utc_offset_min, host.lang, origin=self.cloud_origin))
         }
-        present::cj_with(j0, "outbox", base_codec::json_arr(items))
+        core_bus::TypedChatView::{ ..j0, outbox: core_bus::Rows::of(items) }
       }
       let draw_from = self.spent_begin()
       let drawn = present::chat_drawn(self.draw_files_and_links(with_first, final_st, page.draw, host.lang))
@@ -607,7 +630,7 @@ fn ClientCore::answer_chat_view(
       let row_agents = self.chat_row_agents(final_st, eff_th, final_sess, listed~, held=held.last_chat())
       self.spent_end("chat.agents", agents_from)
       let station_from = self.spent_begin()
-      let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part)
+      let station_styled = self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host, part, live_handoff=handoff_cell)
       if projection.for_sub { self.transcripts.chat_accounts.made(chat_ident(topic)) }
       self.spent_end("chat.station", station_from)
       let known_read = if thread_read_cell.length() > 0 { thread_read_cell[0].unwrap_or(0) } else { 0 }
@@ -623,14 +646,14 @@ fn ClientCore::answer_chat_view(
       if refusal_freed && eff_th is Some(th) { self.local_outbox.pump_thread(self.rt, final_st, th) }
       self.spent_end("chat.attend", attend_from)
       let shown = match page.older {
-        ChatOlder::Reading => j_set_field(final_view, "older", base_codec::json_str("reading"))
-        ChatOlder::Failed(why) => j_set_field(j_set_field(final_view, "older", base_codec::json_str("failed")), "olderFailed", base_codec::json_str(why))
+        ChatOlder::Reading => core_bus::TypedChatView::{ ..final_view, older: Some("reading") }
+        ChatOlder::Failed(why) => core_bus::TypedChatView::{ ..final_view, older: Some("failed"), older_failed: Some(why) }
         ChatOlder::Ready(_) => final_view
       }
       // The page still names the original station. Its thread is local to the destination.
-      let shown = if final_st != st { j_set_field(j_set_field(shown, "threadMoved", base_codec::json_bool(true)), "threadStation", base_codec::json_str(final_st)) } else { shown }
+      let shown = if final_st != st { core_bus::TypedChatView::{ ..shown, thread_moved: Some(true), thread_station: Some(final_st) } } else { shown }
       if projection.for_sub && eff_th is Some(th) { self.set_chat_answer_flags(page, final_st, row, shown, match held.last_thread() { Some(tr) => tr.rec; None => None }, compact); projection.page = Some((page, final_st, th)) }
-      return Some(protocol::CoreEvent::Value(id, shown, None))
+      return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Chat(shown)))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
@@ -847,6 +870,8 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost,
       self.spent_end("chat.project.people", from)
       out
     },
+    on_agent_jobs: fn(_key : String, _jobs : Array[base_codec::Json]) -> Unit {},
+    on_thread_times: fn(_t_ca : Option[Int64], _lm_ca : Option[Int64]) -> Unit {},
   }
 }
 
@@ -885,7 +910,8 @@ fn ClientCore::answer_pending_chat_topic(
       Some((made_key, th)) if th > 0 => {
         self.page_read_target(eff_st, Some(th), Some(made_key))
         return match self.answer_chat_view(id, made_topic(th), host, projection=projection, attend_session=Some(key)) {
-          Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, pending_made_json(views::chat_made_as(v, made_key), eff_st != st, eff_st), extra))
+          Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(v))) =>
+          Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(pending_made_view(views::chat_made_as(v, made_key), eff_st != st, eff_st))))
           other => other
         }
       }
@@ -896,7 +922,8 @@ fn ClientCore::answer_pending_chat_topic(
     Some((made_key, th)) => {
       self.page_read_target(eff_st, Some(th), Some(made_key))
       match self.answer_chat_view(id, made_topic(th), host, projection=projection, attend_session=Some(key)) {
-        Some(protocol::CoreEvent::Value(i, v, extra)) => Some(protocol::CoreEvent::Value(i, pending_made_json(views::chat_made_as(v, made_key), eff_st != st, eff_st), extra))
+        Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(v))) =>
+        Some(protocol::CoreEvent::View(i, core_bus::TypedView::Chat(pending_made_view(views::chat_made_as(v, made_key), eff_st != st, eff_st))))
         Some(protocol::CoreEvent::Err(i, e)) => Some(protocol::CoreEvent::Err(i, e))
         _ => pending_chat_with_moved(self.answer_made_pending_chat_fallback(id, eff_st, made_key, th, op, host), eff_st != st, eff_st)
       }
@@ -1449,51 +1476,5 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
       return Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
     }
     sql::SqlResult::Ok((Some(j), raw)) => return Some(protocol::CoreEvent::Value(id, self.chat_item_shown(j, raw, last_active_at=match base_codec::json_get(raw, "lastActiveAt") { Some(v) => Some(v); None => base_codec::json_get(raw, "lastActive") }), None))
-  }
-}
-
-/// `row` (a chat's whole row or its peek) with its opener as the list's row says it (`views.ts` `#chatRow`'s
-/// `#opener`, `chat_list_openers`): where it is, its title and what it is to the chat in words, as its station's record
-/// writes it raw (no words; its station none where it is the same one) before the shape keeps only a whole one. A row
-/// no agent opened is as it is, nothing read.
-fn ClientCore::chat_row_opener(self : ClientCore, row : core_bus::TypedChatItem) -> core_bus::TypedChatItem {
-  if row.opener.is_none() { return row }
-  self.chat_list_openers([row], self.lang)[0]
-}
-
-fn brief_addresses(briefs : Array[views::StationBrief]) -> Array[String] {
-  let out : Array[String] = []; for b in briefs { out.push(b.address) }; out
-}
-
-/// A chat's whole row with where its Slack, Feishu or Comma thread opens (`#rowMenu`'s `#whereIn`), by its connect as
-/// its station's overview's part lists it.
-fn with_row_origin_links(row : core_bus::TypedChatItem, raw : base_codec::Json, part : base_codec::Json) -> core_bus::TypedChatItem {
-  let origin = present::cj_at(raw, "origin")
-  let mut shown = row
-  if present::cj_string(raw, "connect") is Some(key) && present::cj_is_obj(origin) && !present::cj_true(raw, "pending") {
-    for c in present::cj_arr(part, "connects") {
-      if present::cj_string(c, "id") != Some(key) { continue }
-      let kind = present::cj_string(c, "kind").unwrap_or("slack")
-      for link in present::chat_origin_links(if kind == "slack" { "slack" } else { kind + ":" + key }, origin, [c]) {
-        match link {
-          ("slackUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, slack_url: Some(s) }
-          ("slackApp", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, slack_app: Some(s) }
-          ("feishuUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, feishu_url: Some(s) }
-          ("commaUrl", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, comma_url: Some(s) }
-          ("commaApp", base_codec::Json::Str(s)) => shown = core_bus::TypedChatItem::{ ..shown, comma_app: Some(s) }
-          _ => ()
-        }
-      }
-      break
-    }
-  }
-  shown
-}
-
-/// `Boolean(row.archived)` of a chat's row as its station said it (`sync.ts` `chatPeekShown`).
-fn peek_row_archived(row : base_codec::Json) -> Bool {
-  match base_codec::json_get(row, "archived") {
-    Some(base_codec::Json::Bool(b)) => b; Some(base_codec::Json::Num(n, _)) => n != 0.0; Some(base_codec::Json::Str(s)) => s.length() > 0
-    Some(base_codec::Json::Obj(_)) | Some(base_codec::Json::Arr(_)) => true; _ => false
   }
 }

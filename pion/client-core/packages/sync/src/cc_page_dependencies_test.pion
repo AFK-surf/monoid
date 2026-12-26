@@ -414,7 +414,7 @@ test "page dependencies: only multiple matches are ordered, by router position" 
     let ids : Array[Int64] = []
     for pair in core.refresh_dirty_pages(name) {
       match pair.1 {
-        protocol::CoreEvent::Value(id, _, _) => ids.push(id)
+        protocol::CoreEvent::Value(id, _, _) | protocol::CoreEvent::View(id, _) => ids.push(id)
         _ => panic("a forced page sends its value")
       }
     }
@@ -482,7 +482,7 @@ fn page_uploaded(name : String, take_back : Bool) -> Unit {
   let picture = name == "shot.png" && !take_back
   tch_must(!work.contains("sub/83") && !work.contains("sub/84"), "no unrelated reader")
   if picture {
-    let view = match core.page_chat_view(999L, st, 7) { Some(v) => v; None => panic("missing chat") }
+    let view = match core.page_chat_view(999L, st, 7) { Some(v) => st_view_json(v); None => panic("missing chat") }
     let outbox = match base_codec::json_get(view, "outbox") { Some(v) => v; None => panic("missing outbox") }
     tch_must(base_codec::json_stringify(outbox).contains("\"owner\":\"k1\""), "chat draws an owned picture")
     tch_must(work.get("sub/82") == Some(1), "completed upload refreshes its image reader")

@@ -72,7 +72,7 @@ fn nev_chat(entries : Array[(Int, String)], lang : String) -> Array[base_codec::
     json: "{\"title\":\"T\"}",
   })
   fake.entries.set(station + ":42", entries)
-  let view = match project_chat(
+  let view = match ct_view_res(project_chat(
     db,
     store::MdStore::new(db, station),
     station,
@@ -83,7 +83,7 @@ fn nev_chat(entries : Array[(Int, String)], lang : String) -> Array[base_codec::
     lang=lang,
     chat_meta=Some(base_codec::json_obj([("agents", base_codec::json_arr([]))])),
     notices=Some(NoticeContext::new(base_codec::json_obj([]), false, "still.fail")),
-  ) {
+  )) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }

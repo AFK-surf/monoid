@@ -7,6 +7,7 @@
 // `slack_said.pion`.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "session_state"
@@ -724,7 +725,7 @@ pub fn ClientCore::sent_elsewhere_of(
   shown : Array[views::ShownChatAgent],
   raws : Array[session_state::RawSession],
   own : Option[String],
-  messages : Array[base_codec::Json],
+  messages : Array[core_bus::TypedChatMessage],
   more : Bool,
   newer : Bool,
   lang : String,
@@ -733,8 +734,8 @@ pub fn ClientCore::sent_elsewhere_of(
   if !self.can_read_station(st) {
     return []
   }
-  let first = if messages.length() > 0 { cc_u64_at(base_codec::json_get(messages[0], "createdAt")) } else { None }
-  let last = if messages.length() > 0 { cc_u64_at(base_codec::json_get(messages[messages.length() - 1], "createdAt")) } else { None }
+  let first = if messages.length() > 0 && messages[0].created_at >= 0L { Some(messages[0].created_at.to_double()) } else { None }
+  let last = if messages.length() > 0 && messages[messages.length() - 1].created_at >= 0L { Some(messages[messages.length() - 1].created_at.to_double()) } else { None }
   let skip_said = (more || newer) && (first.is_none() || last.is_none())
   let min_at = if more { first } else { None }
   let max_at = if newer { last } else { None }
@@ -835,8 +836,8 @@ pub fn ClientCore::elsewhere_reads(
   ident : String,
   lang : String,
   overview : base_codec::Json,
-) -> (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json] {
-  fn(shown : Array[views::ShownChatAgent], raws : Array[session_state::RawSession], own : Option[String], messages : Array[base_codec::Json], more : Bool, newer : Bool) -> Array[base_codec::Json] {
+) -> (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[base_codec::Json] {
+  fn(shown : Array[views::ShownChatAgent], raws : Array[session_state::RawSession], own : Option[String], messages : Array[core_bus::TypedChatMessage], more : Bool, newer : Bool) -> Array[base_codec::Json] {
     let from = self.spent_begin()
     let out = self.sent_elsewhere_of(st, ident, shown, raws, own, messages, more, newer, lang, overview)
     self.spent_end("chat.project.elsewhere", from)
@@ -845,7 +846,7 @@ pub fn ClientCore::elsewhere_reads(
 }
 
 /// The `views` reads with what the chat's agents said elsewhere.
-pub fn with_elsewhere(r : views::ChatReads, f : (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json]) -> views::ChatReads {
+pub fn with_elsewhere(r : views::ChatReads, f : (Array[views::ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[base_codec::Json]) -> views::ChatReads {
   views::ChatReads::{ ..r, elsewhere: f }
 }
 

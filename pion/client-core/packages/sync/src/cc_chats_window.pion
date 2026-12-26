@@ -5,6 +5,7 @@
 // `setCc`, `compute`'s `cc`). Both are held in memory alone, the account's, a workspace's let go of with it.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -629,7 +630,7 @@ fn ClientCore::call_chat_cc(self : ClientCore, id : Int64, params : base_codec::
 /// A chat's `cc` (`compute`'s): its agents' Slack, Feishu, Comma and group threads as its thread's record names them,
 /// each where it is, its platform and whether it is ticked; left as the page made it where there are none. How many
 /// letters its record counts goes beside them (`views.ts` `compute`'s `letters`), absent when none.
-fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station : String, thread : Option[Int], lang : String, overview : base_codec::Json = base_codec::Json::Null, held : Option[ChatOpenHeld] = None, sub : Option[Int64] = None) -> base_codec::Json {
+fn ClientCore::with_chat_cc(self : ClientCore, view : core_bus::TypedChatView, station : String, thread : Option[Int], lang : String, overview : base_codec::Json = base_codec::Json::Null, held : Option[ChatOpenHeld] = None, sub : Option[Int64] = None) -> core_bus::TypedChatView {
   let th = match thread {
     Some(t) => t
     None => return view
@@ -645,10 +646,10 @@ fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station 
     Some((s, _)) => s
     None => return view
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedChatCcTo] = []
   for o in present::cj_arr(summary, "cc") {
     let to = match base_codec::json_get(o, "thread") {
-      Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n == n.floor() && n <= 2147483647.0 { n.to_int() } else { continue }
+      Some(base_codec::Json::Num(n, _)) => if n >= 0.0 && n == n.floor() && n <= 2147483647.0 { n.to_int64() } else { continue }
       _ => continue
     }
     let surface = cc_text(o, "surface")
@@ -657,29 +658,29 @@ fn ClientCore::with_chat_cc(self : ClientCore, view : base_codec::Json, station 
       Some(p) => p
       None => continue
     }
-    out.push(base_codec::json_obj([
-      ("thread", base_codec::json_int(to)),
-      ("place", base_codec::json_str(place)),
-      ("via", base_codec::json_str(present::place_kind(surface, channel))),
-      ("on", base_codec::json_bool(self.cc_on(station, th, to))),
-    ]))
+    out.push(core_bus::TypedChatCcTo::{
+      thread: to,
+      place,
+      via: present::place_kind(surface, channel),
+      on: self.cc_on(station, th, to.to_int()),
+    })
   }
-  let mut shown = if out.length() == 0 { view } else { present::cj_with(view, "cc", base_codec::json_arr(out)) }
-  let letters = j_int(summary, "letters")
-  if letters > 0 { shown = present::cj_with(shown, "letters", base_codec::json_int(letters)) }
+  let letters_n = j_int(summary, "letters")
+  let shown = core_bus::TypedChatView::{
+    ..view,
+    cc: if out.length() == 0 { view.cc } else { core_bus::Rows::of(out) },
+    letters: if letters_n > 0 { Some(letters_n.to_int64()) } else { view.letters },
+  }
   let surface = cc_text(summary, "surface")
   let connects = if surface.starts_with("feishu:") { present::cj_arr(overview, "connects") } else { chat_place_connects(view, overview) }
   with_chat_place(shown, surface, summary, connects, lang)
 }
 
-fn chat_place_connects(view : base_codec::Json, overview : base_codec::Json) -> Array[base_codec::Json] {
+fn chat_place_connects(view : core_bus::TypedChatView, overview : base_codec::Json) -> Array[base_codec::Json] {
   let connects = present::cj_arr(overview, "connects")
   let candidates : Array[base_codec::Json] = []
-  for agent in present::cj_arr(view, "agents") {
-    let key = match present::cj_string(present::cj_at(agent, "session"), "connect") {
-      Some(id) => Some(id)
-      None => present::cj_string(present::cj_at(agent, "connect"), "id")
-    }
+  for agent in view.agents.items {
+    let key = agent.session.connect
     for c in connects {
       if key.is_some() && key == present::cj_string(c, "id") { candidates.push(c); break }
     }
@@ -688,7 +689,7 @@ fn chat_place_connects(view : base_codec::Json, overview : base_codec::Json) -> 
 }
 
 /// The provider link of a session page without a still.fail thread, from the listed origin.
-fn with_agent_place(view : base_codec::Json, row : base_codec::Json, overview : base_codec::Json, lang : String) -> base_codec::Json {
+fn with_agent_place(view : core_bus::TypedChatView, row : base_codec::Json, overview : base_codec::Json, lang : String) -> core_bus::TypedChatView {
   let origin = present::cj_at(row, "origin")
   if !present::cj_is_obj(origin) { return view }
   let connects = chat_place_connects(view, overview)
@@ -698,17 +699,32 @@ fn with_agent_place(view : base_codec::Json, row : base_codec::Json, overview : 
   with_chat_place(view, surface, origin, connects, lang)
 }
 
-fn with_chat_place(view : base_codec::Json, surface : String, origin : base_codec::Json, connects : Array[base_codec::Json], lang : String) -> base_codec::Json {
-  let mut shown = view
+fn with_chat_place(view : core_bus::TypedChatView, surface : String, origin : base_codec::Json, connects : Array[base_codec::Json], lang : String) -> core_bus::TypedChatView {
   let channel = cc_text(origin, "channel")
+  let mut place = view.place
   match present::place_name(surface, channel, cc_text(origin, "channelName"), lang) {
-    Some(place) => shown = present::cj_with(shown, "place", base_codec::json_str(place))
+    Some(p) => place = Some(p)
     None => ()
   }
+  let mut slack_url = view.slack_url
+  let mut slack_app = view.slack_app
+  let mut feishu_url = view.feishu_url
+  let mut comma_url = view.comma_url
+  let mut comma_app = view.comma_app
   for link in present::chat_origin_links(surface, origin, connects) {
-    shown = present::cj_with(shown, link.0, link.1)
+    match link.1 {
+      base_codec::Json::Str(s) => match link.0 {
+        "slackUrl" => slack_url = Some(s)
+        "slackApp" => slack_app = Some(s)
+        "feishuUrl" => feishu_url = Some(s)
+        "commaUrl" => comma_url = Some(s)
+        "commaApp" => comma_app = Some(s)
+        _ => ()
+      }
+      _ => ()
+    }
   }
-  shown
+  core_bus::TypedChatView::{ ..view, place, slack_url, slack_app, feishu_url, comma_url, comma_app }
 }
 
 fn cc_text(o : base_codec::Json, k : String) -> String {
