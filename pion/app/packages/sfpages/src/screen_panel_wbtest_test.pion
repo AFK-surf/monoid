@@ -2260,11 +2260,11 @@ test "an address on a terminal's screen: 在远程浏览器中打开 is offered 
 }
 
 ///|
-test "what a menu's item, a row of 控制中心 or a phone's button copies off a terminal is said, a copy refused too; no folder to copy where the terminal says none" {
+test "what a menu's item, a row of 控制中心 or a phone's button copies off a terminal is said, a copy refused too, and that there is nothing on it to copy; no folder to copy where the terminal says none" {
   sf::set_words(sfbase::fill)
   let (screen, folder) = (tr("web-pages.terminal.copyScreen"), tr("web-pages.terminal.copyCwd"))
-  let made = fn(folder : String, phone : Bool) {
-    terminal_saying(signals::signal(switch_terminals(true)), switch_screens(true, true), [], shown="ready", folder=folder, phone=phone)
+  let made = fn(shown : String, folder : String, phone : Bool) {
+    terminal_saying(signals::signal(switch_terminals(true)), switch_screens(true, true), [], shown=shown, folder=folder, phone=phone)
   }
   // what is on the clipboard once `words` is pressed, and what is said of it
   let copied = fn(t : ui::Tester, words : String) {
@@ -2274,7 +2274,7 @@ test "what a menu's item, a row of 控制中心 or a phone's button copies off a
     (t.clipboard(), sfbase::toast_words())
   }
   let (done, path, refused) = (tr("common.copied"), tr("web-pages.drive.pathCopied"), tr("common.copyFailed"))
-  let t = made("~/code", false)
+  let t = made("ready", "~/code", false)
   terminal_center_up(t)
   if copied(t, folder) != ("~/code", path) { panic("its folder: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
   terminal_center_up(t)
@@ -2284,7 +2284,16 @@ test "what a menu's item, a row of 控制中心 or a phone's button copies off a
   t.run_for(ui::move_most_ms)
   if copied(t, screen).1 != refused { panic("refused, said: " + sfbase::toast_words()) }
   screen_done(t)
-  let t = made("", true)
+  // (nothing on it yet)
+  let t = made("", "", false)
+  let none = ("", tr("web-pages.terminal.copyNone"))
+  terminal_center_up(t)
+  if copied(t, screen) != none { panic("a blank screen, from 控制中心: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
+  t.right_click(640.0, 400.0)
+  t.run_for(ui::move_most_ms)
+  if copied(t, screen) != none { panic("a blank screen, from the menu: " + t.clipboard() + ", said: " + sfbase::toast_words()) }
+  screen_done(t)
+  let t = made("ready", "", true)
   terminal_center_up(t)
   if t.find(folder) is Some(_) || t.find(screen) is None { panic("no folder said: its screen alone to copy") }
   t.press("Escape")
@@ -2300,7 +2309,7 @@ test "what a menu's item, a row of 控制中心 or a phone's button copies off a
 }
 
 ///|
-test "terminal 控制中心's 字号 is a row as 适应 80 列 under it is, on a computer and a phone: its words begin where that one's do, its ＋ ends where that one's switch ends; what it is now stands between − and ＋, a press moves neither, so the next steps again, and what it is now goes back to 100%; with 80 columns fitted, a step is from what that made it, and lets go of it" {
+test "terminal 控制中心's 字号 is a row as 适应 80 列 under it is, on a computer and a phone: its words begin where that one's do, its ＋ ends where that one's switch ends; what it is now stands between − and ＋, a press moves neither, so the next steps again, and what it is now goes back to 100%; with 80 columns fitted it is never larger than chosen, a step is from what that made it, and lets go of it" {
   sf::set_words(sfbase::fill)
   let fit = tr("web-pages.terminal.fit80")
   for phone in [false, true] {
@@ -2331,9 +2340,13 @@ test "terminal 控制中心's 字号 is a row as 适应 80 列 under it is, on a
     t.get(.Button, label="100%", disabled=true) |> ignore
     step("−", 2, "80%")
     step("−", 2, "60%")
+    t.click(.Switch, label=fit)
+    t.run_for(ui::move_most_ms)
+    t.get(.Switch, label=fit, checked=.On) |> ignore
     t.get(.Button, label="−", disabled=true) |> ignore
     t.click(.Button, label="60%")
     t.run_for(ui::move_most_ms)
+    t.get(.Switch, label=fit, checked=.Off) |> ignore
     step("+", 10, "200%")
     t.get(.Button, label="+", disabled=true) |> ignore
     // (80 columns take all but the least of it on a phone, nothing on a computer this wide)

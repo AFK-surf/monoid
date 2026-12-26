@@ -830,16 +830,23 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       Option::None => ()
     }
   }
-  // (what a menu's item or a button copied is said; ⌘C is silent, as any program's; one refused says so whichever it was)
+  // (what a menu's item or a button copied is said, or that there was nothing to copy; ⌘C is silent, as any program's;
+  // one refused says so whichever it was)
   let copy = fn(words : String, said : Option[String]) {
-    if words != "" { sfbase::copy_out(words, said?=said) }
+    if words != "" {
+      sfbase::copy_out(words, said?=said)
+    } else if said is Some(_) {
+      sfbase::toast_later(sf::t("web-pages.terminal.copyNone"))
+    }
   }
-  let copy_selection = fn(said : Option[String]) {
-    if kept.v is Some(t) { copy(t.text(selection_only=true), said) }
+  let words_of = fn(selection_only : Bool) {
+    match kept.v {
+      Some(t) => t.text(selection_only=selection_only)
+      Option::None => ""
+    }
   }
-  let copy_screen = fn() {
-    if kept.v is Some(t) { copy(t.text(), Some(sf::t("common.copied"))) }
-  }
+  let copy_selection = fn(said : Option[String]) { copy(words_of(true), said) }
+  let copy_screen = fn() { copy(words_of(false), Some(sf::t("common.copied"))) }
   // Clipboard reading state (reactive Signal so async Web clipboard completion triggers v.reacts)
   let clip_reading : signals::Signal[Option[ui::ClipboardRead]] = signals::signal_ref(Option::None)
   let finish_paste = fn(words : String) {
