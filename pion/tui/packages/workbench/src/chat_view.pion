@@ -280,6 +280,11 @@ fn Workbench::open_message(self : Workbench, index : Int) -> Array[Action] {
   []
 }
 
+fn Workbench::restore_reply(self : Workbench, text : String, quotes : Array[codec::Json]) -> Unit {
+  self.composer.replace(text)
+  if self.quote.length() == 0 { self.set_quotes(quotes) }
+}
+
 fn Workbench::set_quotes(self : Workbench, quotes : Array[codec::Json]) -> Unit {
   self.quote = quotes
   let previews = []
@@ -320,7 +325,7 @@ fn Workbench::outbox_action(self : Workbench, retry : Bool) -> Array[Action] {
     if !handled && row.failed != "" {
       handled = true
       if retry { row.failed = ""; kept.push(row); result = self.send_action(row) }
-      else if self.composer.text() == "" { self.composer.replace(row.text); self.quote = row.quotes }
+      else if self.composer.text() == "" { self.restore_reply(row.text, row.quotes) }
     } else { kept.push(row) }
   }
   self.pending = kept

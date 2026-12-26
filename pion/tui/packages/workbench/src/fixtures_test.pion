@@ -290,6 +290,43 @@ test "reopening a quoted draft shows the quote and lets Escape remove it before 
   }
 }
 
+test "x restores a failed reply and respects a new quote picked before taking it back" {
+  for changed in [false, true] {
+    let ui = zh_new("reply")
+    let _ = ui.open_workspace("team")
+    let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+    let _ = ui.topic("chat", chat_params(), test_json(
+      #|{"thread":{"id":42},"messages":[
+      #|  {"seq":1,"ts":"1","by":{"name":"Kai"},"text":"North gate."},
+      #|  {"seq":2,"ts":"2","by":{"name":"Rin"},"text":"West gate."}]}
+    ))
+    let screen = cellbuf::ScreenBuf::new(72, 24)
+    let terminal = tuitest::Terminal::new(72, 24)
+    let _ = key(ui, 27)
+    let _ = key(ui, 113)
+    let _ = ui.handle(input::Event::Paste("Meet at noon.".to_bytes()))
+    let sent = draft_call(key(ui, 13), "chat.send")
+    need(words(list(sent, "quotes")[0], "text") == "West gate.", "quote the last message")
+    let _ = ui.answer("chat.send", sent, Err(test_json(
+      #|{"code":"chat_moving","message":"This chat is moving"}
+    )))
+    let _ = key(ui, 27)
+    if changed {
+      for k in [57352, 113, 9] { let _ = key(ui, k) }
+    }
+    need(key(ui, 120).length() == 0 && ui.pending.length() == 0, "take back the local send")
+    let _ = key(ui, 9)
+    let preview = if changed { "↪ Kai  North gate." } else { "↪ Rin  West gate." }
+    need(roundtrip(ui, screen, terminal).contains(preview), "show the active quote")
+    if !changed { let _ = key(ui, 27) }
+    let next = draft_call(key(ui, 13), "chat.send")
+    need(words(next, "text") == "Meet at noon.", "recover the reply")
+    let quotes = list(next, "quotes")
+    if changed { need(quotes.length() == 1 && words(quotes[0], "ts") == "1", "send the new quote") }
+    else { need(quotes.length() == 0, "Escape removes the recovered quote") }
+  }
+}
+
 test "switching workspaces saves the pasted draft for the chat being left" {
   let ui = zh_demo()
   let text = "one\ntwo\nthree\nfour\nfive\nsix 🌱"
