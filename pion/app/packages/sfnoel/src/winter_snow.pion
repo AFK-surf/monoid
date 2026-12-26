@@ -778,6 +778,15 @@ struct WsWorld {
   score : signals::Signal[WsScore]
   best : signals::Signal[Int64]
   mut keep_best : (Int64) -> Unit
+  // (how far the camera has drawn back from a ball too big for the room over its control: winter_snow_world.pion)
+  cam : signals::Signal[WsCam]
+  // (the untransformed world root, the app's content drawn smaller, last camera offset applied to app_view, fallback
+  // box, and active snow budget tier for world shader downscaling: winter_snow_world.pion)
+  mut world_view : Option[view::View]
+  mut app_view : Option[view::View]
+  mut cam_off : (Double, Double)
+  mut app_steady : Option[(Double, Double, Double, Double)]
+  budget_tier : signals::Signal[Int]
 }
 
 ///|
@@ -797,6 +806,12 @@ let ws_world : ui::WindowSlot[WsWorld] = ui::WindowSlot::new(fn() {
     score: signals::signal(ws_score_none, same=fn(a, b) { a == b }),
     best: signals::signal(0L, same=fn(a, b) { a == b }),
     keep_best: fn(_) { },
+    cam: signals::signal(ws_cam_whole, same=fn(a, b) { a == b }),
+    world_view: None,
+    app_view: None,
+    cam_off: (0.0, 0.0),
+    app_steady: None,
+    budget_tier: signals::signal(0, same=fn(a, b) { a == b }),
   }
 })
 
@@ -2100,7 +2115,11 @@ fn WsEngine::new(
     blocked,
     stroke_pending: false,
     stroke_allowed: true,
-    budget: WsBudget::for_platform(ui::platform(), ui::env("STILLFAIL_SNOW_LOW") == "1"),
+    budget: {
+      let b = WsBudget::for_platform(ui::platform(), ui::env("STILLFAIL_SNOW_LOW") == "1")
+      ws_world.untracked().budget_tier.set(b.tier)
+      b
+    },
     balls: WsBalls::new(ws_world.untracked().hold.id),
   })
 }
@@ -2255,49 +2274,83 @@ fn WsEngine::finish(self : WsEngine, tex : Int, blend : Int, alpha : Double, tr 
 /// `(ox, oy)` in the window). Keeps both full layout box `(bx, by, bw, bh)` and visible clipped rect `(sx, sy, sw, sh)`.
 fn ws_places(lane : String, ox : Double, oy : Double) -> Array[WsPlace] {
   let out : Array[WsPlace] = []
-  for s in ws_world.untracked().sites {
+  let world = ws_world.untracked()
+  // (while the camera draws the app smaller round the ball, invert app_view's placed scale/offset on each live
+  // seen_place() so controls keep tracking resizes, moves, and page switches without freezing)
+  let inv : Option[(Double, Double, Double, Double, Double)] = if lane == ws_lane_main {
+    match world.app_view {
+      Some(av) if av.alive() => {
+        let (ax_d, ay_d, aw_d, _) = av.rect()
+        let (aw_l, _) = av.laid_size()
+        let s_p = if aw_l > 0.0 { aw_d / aw_l } else { 1.0 }
+        if s_p < 0.9999 && s_p > 1.0e-5 {
+          match ws_app_untransformed_box(world) {
+            Some((ax, ay, _, _)) => Some((ax, ay, ax_d, ay_d, s_p))
+            None => None
+          }
+        } else {
+          None
+        }
+      }
+      _ => None
+    }
+  } else {
+    None
+  }
+  for s in world.sites {
     if s.gone || s.lane != lane || !s.view.alive() || !signals::untracked(s.shown) {
       continue
     }
-    match s.view.seen_place() {
+    let raw = match s.view.seen_place() {
       Some(sp) =>
       match sp.seen {
-        Some((sx0, sy0, sw0, sh0)) => {
-          let (lx, ly, lw, lh) = sp.box
-          let g = signals::untracked(s.ground)
-          let bx = lx + g.dx
-          let by = ly + g.dy
-          let bw = lw + g.dw
-          let bh = lh + g.dh
-          let full_w = (sw0 - lw).abs() < 1.0
-          let top_seen = sy0 <= ly + 0.5 && sw0 > 4.0
-          let (sx, sy, sw, sh) = if g.reshaped() && top_seen && full_w {
-            (bx, by, bw, bh)
-          } else if g.reshaped() {
-            (sx0 + g.dx, sy0 + g.dy, (sw0 + g.dw).max(0.0), (sh0 + g.dh).max(0.0))
-          } else {
-            (sx0, sy0, sw0, sh0)
-          }
-          if sw > 4.0 && sh > 4.0 && bw > 4.0 && bh > 4.0 {
-            out.push(WsPlace::{
-              view: s.view,
-              bx: bx - ox,
-              by: by - oy,
-              bw,
-              bh,
-              sx: sx - ox,
-              sy: sy - oy,
-              sw,
-              sh,
-              radius: signals::untracked(s.radius_by).min(bh * 0.5).min(bw * 0.5),
-              snow_from: bx - ox + (if signals::untracked(s.hat) { ws_hat_covers } else { 0.0 }),
-              top_seen,
-              crest: s.crest,
-              frost: s.frost,
-            })
-          }
+        Some(seen) =>
+        match inv {
+          Some((ax, ay, ax_d, ay_d, s_p)) =>
+          Some((
+            (ax + (sp.box.0 - ax_d) / s_p, ay + (sp.box.1 - ay_d) / s_p, sp.box.2 / s_p, sp.box.3 / s_p),
+            (ax + (seen.0 - ax_d) / s_p, ay + (seen.1 - ay_d) / s_p, seen.2 / s_p, seen.3 / s_p),
+          ))
+          None => Some((sp.box, seen))
         }
-        None => ()
+        None => None
+      }
+      None => None
+    }
+    match raw {
+      Some(((lx, ly, lw, lh), (sx0, sy0, sw0, sh0))) => {
+        let g = signals::untracked(s.ground)
+        let bx = lx + g.dx
+        let by = ly + g.dy
+        let bw = lw + g.dw
+        let bh = lh + g.dh
+        let full_w = (sw0 - lw).abs() < 1.0
+        let top_seen = sy0 <= ly + 0.5 && sw0 > 4.0
+        let (sx, sy, sw, sh) = if g.reshaped() && top_seen && full_w {
+          (bx, by, bw, bh)
+        } else if g.reshaped() {
+          (sx0 + g.dx, sy0 + g.dy, (sw0 + g.dw).max(0.0), (sh0 + g.dh).max(0.0))
+        } else {
+          (sx0, sy0, sw0, sh0)
+        }
+        if sw > 4.0 && sh > 4.0 && bw > 4.0 && bh > 4.0 {
+          out.push(WsPlace::{
+            view: s.view,
+            bx: bx - ox,
+            by: by - oy,
+            bw,
+            bh,
+            sx: sx - ox,
+            sy: sy - oy,
+            sw,
+            sh,
+            radius: signals::untracked(s.radius_by).min(bh * 0.5).min(bw * 0.5),
+            snow_from: bx - ox + (if signals::untracked(s.hat) { ws_hat_covers } else { 0.0 }),
+            top_seen,
+            crest: s.crest,
+            frost: s.frost,
+          })
+        }
       }
       None => ()
     }
@@ -2594,6 +2647,10 @@ fn WsEngine::step(self : WsEngine, now_ms : Double, dark : Bool) -> Unit {
   let dt = if self.last_ms < 0.0 { 0.0 } else { ws_clamp((now_ms - self.last_ms) / 1000.0, 0.0, 0.1) }
   if self.last_ms >= 0.0 {
     self.budget.observe(now_ms - self.last_ms, self.busy.untracked())
+    let w_b = ws_world.untracked()
+    if w_b.budget_tier.untracked() != self.budget.tier {
+      w_b.budget_tier.set(self.budget.tier)
+    }
   }
   if self.last_ms < 0.0 && self.flakes_on {
     // (snow already in the air as it starts: four seconds of it)
