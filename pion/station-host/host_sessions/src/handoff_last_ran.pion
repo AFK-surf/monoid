@@ -1,0 +1,41 @@
+// Which station a native chat's agent ran on last, for a chat moved without its files (cross_station_handoff_chat*.pion).
+// A chat handed over and handed back with no turn in between is where its first station left it: that one goes on in
+// its own runtime session, instead of a new one that reads the chat back.
+import "base_codec"
+import "sql_db"
+
+/// What `prepare` says it by. A station from before says none: not known, so a new session as before.
+let HANDOFF_LAST_RAN : String = "lastRan"
+
+/// The station the agent of `key` ran on last, as the station handing it over (`here`) knows it: itself, unless the chat
+/// was handed to it (`meta`, its in-record) and it neither began a turn here since nor has or had a runtime session here
+/// since; then what it was told ("": not known). A turn taken back leaves no row but the session it opened, which a
+/// person's clear lets go: what they cleared here is not to be gone on with where it was before either. A process kept
+/// warm alone says none (`Request::RuntimeId` is a running turn's). Read once the hand-over is under way: no turn begins
+/// from then on.
+fn handoff_last_ran(db : sql_db::Db, key : String, here : String, meta : Option[base_codec::Json]) -> String {
+  let m = match meta { Some(m) if field(m, "session") == key => m; _ => return here }
+  let since = handoff_json_i64(m, "receivedAt", 0L)
+  match db.first(
+    "SELECT runtime_session_id IS NOT NULL OR EXISTS(SELECT 1 FROM turns WHERE session_key=?1 AND started_at>=?2)" +
+    " OR EXISTS(SELECT 1 FROM runtime_sessions WHERE session_key=?1 AND at>=?2) AS ran FROM sessions WHERE key=?1",
+    [base_codec::json_str(key), sql_db::int64_to_json(since)],
+  ) {
+    Ok(Some(r)) => if int_column(r, "ran") != 0L { here } else { field(m, HANDOFF_LAST_RAN) }
+    _ => ""
+  }
+}
+
+/// `handoff_last_ran` off the sessions actor, on a connection of its own; a store that cannot be read says nothing.
+fn handoff_last_ran_ro(data : String, key : String, here : String, meta : Option[base_codec::Json]) -> String {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return "" }
+  let said = match db.set_query_only(true) { Ok(_) => handoff_last_ran(db, key, here, meta); Err(_) => "" }
+  db.close()
+  said
+}
+
+/// Whether a chat handed back goes on in the runtime session it had here (`prev`, its row as it left): its agent ran
+/// nowhere since, and it runs on the same runtime and account again.
+fn handoff_goes_on_here(prev : base_codec::Json, last_ran : String, here : String, runtime : String, profile : String) -> Bool {
+  here != "" && last_ran == here && field(prev, "runtime_session_id") != "" && field(prev, "runtime") == runtime && field(prev, "profile") == profile
+}
