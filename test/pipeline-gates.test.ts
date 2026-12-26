@@ -5,10 +5,10 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { gunzipSync } from "node:zlib";
 import { inputsByGit, inputsIn, inputsOf, tree } from "../scripts/native.ts";
 
@@ -1727,7 +1727,6 @@ test("natives: every job that may build pion-reader, station-pion, launcher or c
     ]],
     // (stable builds with the release's native.ts: the token reaches the builders once the release has this one)
     "stable.yml": [stable, ["station-natives-linux", "station-natives-mac"]],
-    "pion-station.yml": [pionStation, ["gate-natives"]],
   };
   // What builds none of them: Rust alone, or only fetches what a natives job published.
   const others = new Set([
@@ -2056,7 +2055,7 @@ test("station-host-macos-build slims sparse checkout, prefetches host tools, ski
   }
   for (const dropped of [
     "station/native",
-    "station/src/ops",
+    "station/side",
     "station/test/golden-corpus",
     "pion/app",
     "pion/client-core",
@@ -2884,7 +2883,7 @@ test("tui-linux isolates Zig global and local cache directories per parallel tar
   assert.notEqual(x64.local, arm64.local);
 });
 
-test("sparse checkouts include local actions and the modules their jobs run", t => {
+function createSparseChecker(t: TestContext) {
   const root = join(import.meta.dirname, "..");
   // A directory match alone misses later exclusions and re-inclusions. Ask Git for the effective set.
   const tmp = mkdtempSync(join(tmpdir(), "station-sparse-"));
@@ -2905,7 +2904,6 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
     return result;
   }
   const hashInputs = new Map<string, string[]>();
-  const missing = new Set<string>();
   // The checkout is fixed for this test. List each part once, then check it against every job's own rules.
   const checkout = tree(root);
   const byPart = new Map<string, ReturnType<typeof inputsByGit>>();
@@ -2918,6 +2916,34 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
     }
     return files;
   }
+  function checkHashes(
+    value: unknown,
+    filesInTree: Set<string>,
+    onMissing: (file: string) => void,
+    skip?: (file: string) => boolean,
+  ) {
+    for (const match of JSON.stringify(value).matchAll(/hashFiles\(([^()]*)\)/g)) {
+      const args = match[1]!;
+      let files = hashInputs.get(args);
+      if (!files) {
+        const patterns = [...args.matchAll(/'([^']+)'/g)].map(m => m[1]!);
+        const specs = patterns.map(p => p.startsWith("!") ? ":(exclude,glob)" + p.slice(1) : ":(glob)" + p);
+        files = execFileSync("git", ["ls-files", "-z", "--", ...specs], { cwd: root, encoding: "utf8" })
+          .split("\0").filter(Boolean);
+        hashInputs.set(args, files);
+      }
+      for (const file of files) {
+        if (skip?.(file)) continue;
+        if (!filesInTree.has(file)) onMissing(file);
+      }
+    }
+  }
+  return { root, allFiles, trackedFiles, selected, nativeInputs, checkHashes };
+}
+
+test("sparse checkouts include local actions and the modules their jobs run", t => {
+  const { root, allFiles, trackedFiles, selected, nativeInputs, checkHashes: checkHashInputs } = createSparseChecker(t);
+  const missing = new Set<string>();
   const runnerInputs = nativeInputs("runner");
   const launcherInputs = nativeInputs("launcher");
   const hostInputs = [...runnerInputs, ...launcherInputs, ...["mesh", "cli", "rescue"].flatMap(nativeInputs)];
@@ -3037,21 +3063,12 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
         }
       }
       function checkHashes(value: unknown, filesInTree: Set<string>) {
-        for (const match of JSON.stringify(value).matchAll(/hashFiles\(([^()]*)\)/g)) {
-          const args = match[1]!;
-          let files = hashInputs.get(args);
-          if (!files) {
-            const patterns = [...args.matchAll(/'([^']+)'/g)].map(m => m[1]!);
-            const specs = patterns.map(p => p.startsWith("!") ? ":(exclude,glob)" + p.slice(1) : ":(glob)" + p);
-            files = execFileSync("git", ["ls-files", "-z", "--", ...specs], { cwd: root, encoding: "utf8" })
-              .split("\0").filter(Boolean);
-            hashInputs.set(args, files);
-          }
-          for (const file of files) {
-            if (portableX64 && file.startsWith("pion/station-host/") && file.endsWith("_test.pion")) continue;
-            if (!filesInTree.has(file)) missing.add(job + " cache key needs " + file);
-          }
-        }
+        checkHashInputs(
+          value,
+          filesInTree,
+          file => missing.add(job + " cache key needs " + file),
+          file => portableX64 && file.startsWith("pion/station-host/") && file.endsWith("_test.pion"),
+        );
       }
       const sparseDirs = (paths: string) => paths.trim().split(/\s*\n\s*/)
         .filter(p => p && !p.startsWith("#")).map(p => p.replace(/^\/|\/$/g, ""));
@@ -3127,8 +3144,6 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               "station/package.json", "station/pnpm-lock.yaml", "station/pnpm-workspace.yaml", "station/test/setup-env.mjs",
               "scripts/native.ts", "pion/rules/js/rules.wasm"]) visit(file);
             if (job.startsWith("check-station")) {
-              // The setup hook imports store-template as a test loads station/src's store, outside the static import graph.
-              visit("station/test/store-template.ts");
               // The PR job can select any test. Follow file imports and check the recursive source scans separately:
               // a URL for the Pion root does not require every app and client file below it.
               const pending = allFiles.filter(f => /^station\/test\/.*\.test\.ts$/.test(f));
@@ -3144,7 +3159,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               for (const file of allFiles) {
                 if (/^pion\/station-host\/.*\.pion$/.test(file) && !file.endsWith("_test.pion")) visit(file);
               }
-              for (const file of ["station/test/", "station/src/", "station/assets/", "pion/station/packages/",
+              for (const file of ["station/test/", "station/assets/", "pion/station/packages/",
                 "pion/station-main/packages/", "pion/rules/packages/", "client/i18n/catalog/", "scripts/station-slice.sh",
                 ".github/workflows/pion-station-main.yml", "pion/app/scripts/check-hygiene.sh",
                 "pion/app/native/station_uninstall.h", "pion/app/native/station_uninstall_test.c"]) visit(file);
@@ -3213,7 +3228,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
               for (const file of required) visit(file);
               if (job !== "station-host-macos-build") {
                 // Pion reads these two files as text. It does not run their imports.
-                for (const file of ["station/test/golden-corpus.test.ts", "station/side/pion-scale-gate.test.ts"]) {
+                for (const file of ["station/test/golden-corpus-gates.test.ts", "station/side/pion-scale-gate.test.ts"]) {
                   assert.ok(selectedFiles.has(file), file);
                 }
               }
@@ -3252,7 +3267,7 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             }
           }
           if (workflow === ".github/workflows/pion-station.yml" &&
-              (job === "wait-shell" || job === "build-linux" || (job.startsWith("gate-") && job !== "gate-natives"))) {
+              (job === "wait-shell" || job === "build-linux" || job.startsWith("gate-"))) {
             assert.equal(cone, false, job);
             selectedFiles = selected(String(paths));
             for (const file of rootFiles) if (!selectedFiles.has(file)) missing.add(workflow + " / " + job + " needs " + file);
@@ -3301,11 +3316,10 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
             visit("pion/station-host/host_vault/tests/pion.lock");
           }
           if (job === "launcher-guards-and-harness") {
-            // Toolchain restore key, W10-0's two host fixtures and the Rust launcher's include_str!.
+            // Toolchain restore key, and W10-0's two host fixtures (one the launcher's black box reads too).
             visit("pion/station-host/pion.lock");
             visit("pion/station-host/host_main/src/main.pion");
             visit("pion/station-host/host_upkeep/tests/integration.mjs");
-            visit("station/src/ops/launcher.ts");
           }
           if (shard || job === "station-host-engines" || job === "station-host-rows-parity") {
             for (const [file] of hostInputs) visit(file);
@@ -3388,18 +3402,6 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
     }
   }
   assert.ok(!missing.size, [...missing].join("\n"));
-});
-
-test("both session gates restore the planned natives before tests and reject a skipped planned matrix", () => {
-  const matrix = jobBlock(pionStation, "gate-natives");
-  assert.match(matrix, /needs: \[pion-unit\]/);
-  assert.match(matrix, /with-timeout\.sh @\$\(\(JOB_END - 15\)\) node scripts\/native\.ts ensure --outbox/);
-  for (const job of ["gate-w8-sessions-1", "gate-w7-w8-sessions"]) {
-    const block = jobBlock(pionStation, job);
-    assert.match(jobIf(block), /needs\.gate-natives\.result == 'skipped' && needs\.pion-unit\.outputs\.gate_natives_matrix == '\{"include":\[\]\}'/);
-    assert.ok(block.indexOf("pion-station-gate-natives-other") < block.indexOf("native.ts run mesh"));
-  }
-  assert.match(jobBlock(pionStation, "pion-station-gate"), /"\$PLAN_GATE_NATIVES" = "true" \] && \[ "\$RES_GATE_NATIVES" != "success"/);
 });
 
 // --- natives-mac / publish-mac -----------------------------------------------------------------------------------------
@@ -3776,6 +3778,80 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-test"), /sfreplay_flows/);
   assert.match(jobBlock(pionUi, "pion-app-realsize"), /ci_run_replay_motion\.sh 2\/2/);
   assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-motion"), /sfreplay_flows/);
+});
+
+test("pion-ui-check: with no CAS of its own for the pin it takes pion-app-host-build's, and a run on main then saves its own", () => {
+  // A pin bump whose first run on main misses the save leaves pion-ui-cas-linux-x64-v10 empty while ui-motion's slot is
+  // full: plan's probe then says warm, no prewarm comes, and a job that knew its own slot alone built cold every run,
+  // too late to save each time. Of the other slots host-build's holds the most of what this job compiles (163 of the 179
+  // rows of its longest build; ui-motion's 44), and is saved by the same first run.
+  const steps = docs[".github/workflows/pion-ui.yml"]!.jobs!["pion-ui-check"]!.steps!;
+  const restore = steps.find((s) => s.id === "cas-cache")!;
+  const save = steps.find((s) => s.name?.startsWith("Save Pion CAS"))!;
+  const sha = "${{ steps.pin.outputs.pion_sha }}-";
+  const lock = "${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-";
+  const own = "pion-ui-cas-linux-x64-v10-";
+  const host = "pion-ui-cas-host-linux-x64-v2-";
+  assert.equal(restore.with!.key, `${own}${sha}${lock}\${{ steps.pin.outputs.src_hash }}`);
+  // (only the exact key makes cache-hit true, so a run that took host-build's still saves this job's own under that key)
+  assert.equal(save.with!.key, restore.with!.key);
+  assert.equal(save.with!.path, restore.with!.path);
+  const keys = String(restore.with!["restore-keys"]).trim().split("\n").map((k) => k.trim());
+  // host-build saves with --drop-ssa --drop-bin, so any slot of this job's own for the compiler, other lockfiles' too,
+  // goes before it: without ssa/ and bin/ the wasm32 builds start cold (~75 s). Its one key takes any lockfiles: one with
+  // these named would have to stand before `${own}${sha}` (test_cas_restore_takes_the_same_lockfiles_first).
+  assert.deepEqual(keys, [`${own}${sha}${lock}`, `${own}${sha}`, `${host}${sha}`]);
+  // Each slot is one some job of this workflow saves, at the same path: actions/cache keys a cache's version
+  // on its path, so another path would never match.
+  const saved = Object.values(docs[".github/workflows/pion-ui.yml"]!.jobs!).flatMap((j) => j.steps ?? [])
+    .filter((s) => s.uses === "actions/cache/save@v6");
+  for (const key of keys) {
+    assert.ok(key.includes(sha), `${key}: never another compiler's`);
+    const slot = key.slice(0, key.indexOf("${{"));
+    const writer = saved.filter((s) => String(s.with?.key).startsWith(`${slot}\${{`));
+    assert.ok(writer.length > 0 && writer.every((s) => s.with!.path === restore.with!.path), `${slot} is saved here`);
+  }
+});
+
+test("pion-ui-check: save-budget saves after another slot's restore or a prewarm, down to 15 s before the job's end", () => {
+  const step = docs[".github/workflows/pion-ui.yml"]!.jobs!["pion-ui-check"]!.steps!.find((s) => s.id === "save-budget")!;
+  const run = (c: { left: number; prewarmed?: boolean; built?: string }) => {
+    const dir = mkdtempSync(join(tmpdir(), "ui-check-budget-"));
+    try {
+      const cas = join(dir, ".cache/pion/cas");
+      for (const d of ["ssa", "bin", "obj", "sig", "ccver"]) mkdirSync(join(cas, d), { recursive: true });
+      const marker = join(dir, "pion-ui-cas-start");
+      writeFileSync(join(cas, "obj/restored"), "another job's row");
+      writeFileSync(marker, "");
+      if (c.built) writeFileSync(join(cas, c.built), "this run's row");
+      const at = (f: string, t: number) => utimesSync(join(dir, f), t, t);
+      at(".cache/pion/cas/obj/restored", 1000);
+      at("pion-ui-cas-start", 2000);
+      if (c.built) at(`.cache/pion/cas/${c.built}`, 3000);
+      writeFileSync(join(dir, "out"), "");
+      writeFileSync(join(dir, "pionc"), `#!/bin/sh\necho "$@" > "${dir}/packed"\n`, { mode: 0o755 });
+      const r = spawnSync("bash", ["-e", "-c", `date() { echo 1000000; }\n${step.run}`], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH!, HOME: dir, RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "out"), PIONC: join(dir, "pionc"),
+          JOB_START_EPOCH: "999800", JOB_END: String(1000000 + c.left), PION_CACHE_MAX_MB: "1024",
+          COLD_CAS_PREWARMED: String(c.prewarmed ?? false) },
+      });
+      assert.equal(r.status, 0, r.stderr);
+      return { out: readFileSync(join(dir, "out"), "utf8").trim().split("\n"), packed: existsSync(join(dir, "packed")) };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const saves = { out: ["ok=true"], packed: true };
+  const late = { out: ["skipped_budget=true", "ok=false"], packed: false };
+  // The restored rows are older than the marker; what this job built over them is what it saves for.
+  assert.deepEqual(run({ left: 24, built: "sig/new" }), saves);
+  assert.deepEqual(run({ left: 15, built: "ssa/new" }), saves);
+  assert.deepEqual(run({ left: 14, built: "sig/new" }), late);
+  assert.deepEqual(run({ left: 60 }), { out: ["ok=false"], packed: false });
+  // The prewarm's rows are not this slot's yet, whatever was built after them.
+  assert.deepEqual(run({ left: 24, prewarmed: true }), saves);
+  assert.deepEqual(run({ left: 14, prewarmed: true }), late);
 });
 
 test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, writes reach sidecars, preserves testbin/.syms, and skips warm runs", () => {
@@ -4994,7 +5070,7 @@ test("seeded sparse checkouts use portable cross-OS pack-seed cache with main pu
   try {
     execFileSync("git", ["-C", td, "init", "-q"], { env: gitEnv });
     const expectedIn = [
-      "station/src/a.ts",
+      "station/assets/a.mjs",
       "station/test/b.test.ts",
       "bin/stillfail",
       "cloud/src/c.ts",

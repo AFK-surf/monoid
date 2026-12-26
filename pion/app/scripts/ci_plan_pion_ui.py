@@ -234,8 +234,6 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
     ((".github/actions/ensure-sqlite-dev/",), ("fullstack",)),
     (("scripts/with-timeout.sh",), ("client_core_test",)),
-    # (dynamically invoked by station/src/updates/release.ts when applying deltas from a checkout)
-    (("scripts/delta.ts",), ("client_core_contract",)),
     # (the root's package.json and pnpm-lock.yaml)
     (("package.json", "pnpm-lock.yaml"), ("client_core_contract",)),
     # (the native shell the live contract and Windows real-SQLite WAL worker test link, `scripts/native.ts`'s `shell`
@@ -1088,7 +1086,7 @@ _MAIN_IGNORED_GITHUB_FILES = frozenset({
 })
 # Existing root `scripts/*` files visible in cone-mode sparse checkouts that no pion-ui.yml downstream group reads
 # (`scripts/git-history.sh` and `scripts/build-ui-pack-seed.sh` are only read by `plan`, which runs unconditionally;
-# `scripts/native.ts`, `scripts/with-timeout.sh`, and `scripts/delta.ts` are mapped explicitly above; any new/unknown
+# `scripts/native.ts` and `scripts/with-timeout.sh` are mapped explicitly above; any new/unknown
 # `scripts/*` fails open).
 _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/acquire-pipeline-natives.sh",
@@ -1108,6 +1106,7 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/ci_mq_native_artifact.py",
     "scripts/crash-symbols.ts",
     "scripts/delta-fast.c",
+    "scripts/delta.ts",
     "scripts/deployed-marker.py",
     "scripts/orphan-tests.ts",
     "scripts/pion-station-gaps.allow",
@@ -1190,8 +1189,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/station-slice.sh",
     "scripts/station-support-apart.ts",
     "scripts/station-windows-posix-guard.ts",
-    "scripts/station-words.allow",
-    "scripts/station-words.ts",
     "scripts/test-mq-cancel-stale.py",
     "scripts/test-sleeps.allow.json",
     "scripts/test-sleeps.ts",
@@ -1233,13 +1230,11 @@ _MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
 )
 
 # Cone-mode sparse-checkout sibling directories exposed by `pion-client-core-contract` that no pion-ui.yml job reads
-# (`station/src/` is here for the pushes that still change it, though no job checks it out; real consumers such as
-# `station/test/fixtures/vault-vectors.json`, `pion/station-host/...`, `web/public/avatars/`, and `cloud/src/` are
-# mapped in `plan_paths(..., main=True)` before `_is_main_ignored` is consulted).
+# (real consumers such as `station/test/fixtures/vault-vectors.json`, `pion/station-host/...`, `web/public/avatars/`,
+# and `cloud/src/` are mapped in `plan_paths(..., main=True)` before `_is_main_ignored` is consulted).
 _MAIN_IGNORED_PREFIXES: tuple[str, ...] = (
     "station/test/",
     "pion/station-host/",
-    "station/src/",
     "web/",
     "cloud/",
 )
@@ -1262,7 +1257,6 @@ _MAIN_IGNORED_EXACT = frozenset({
     "pion/station/TOOLCHAIN",
     "pion/station-main/hygiene-exceptions.json",
     "station/.gitignore",
-    "station/e2e-display.ts",
     "station/package.json",
     "station/pnpm-lock.yaml",
     "station/pnpm-workspace.yaml",
@@ -1919,6 +1913,40 @@ def _recently_warmed_on_main(group: str, raw_runs: list[dict], repo: str, run_id
     return None
 
 
+def _epoch(ts: object) -> float | None:
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _skip_may_owe_soft_refresh(group: str, skipped: dict, older: list[dict],
+                               paths_cache: dict[str, list[str] | None], deadline: float) -> bool:
+    """Whether `skipped`, a clean main run that skipped `group` and has no seed input of it changed since, may have
+    put off a soft refresh that no later run would see in its own diff. Reads git and the run listing alone.
+
+    A plan puts one off only while the last writer is younger than SOFT_CACHE_SEED_MAX_AGE_S. Where no run newer than
+    `r` is behind HEAD on a seed input, a change still unsaved was last written at `r` or before. If `r` ended that
+    long before `skipped` began, `skipped` would have run the group, so nothing is owed."""
+    if group not in MAIN_SOFT_CACHE_SEED_INPUTS:
+        return False
+    began = _epoch(skipped.get("created_at"))
+    for r in older:
+        if time.monotonic() >= deadline:
+            return True
+        # (updated_at even of a rerun: a later end only looks further back)
+        ended = _epoch(r.get("updated_at") or r.get("created_at"))
+        if began is not None and ended is not None and began - ended >= SOFT_CACHE_SEED_MAX_AGE_S:
+            return False
+        paths = _cache_paths_since(r, paths_cache)
+        if paths is None or group in _cache_seed_dirty(paths, MAIN_SOFT_CACHE_SEED_INPUTS):
+            return True
+    return False
+
+
 def _prior_main_cache_state(
     group: str,
     prior_cands: list[dict],
@@ -1927,17 +1955,18 @@ def _prior_main_cache_state(
     now_epoch: float,
     deadline: float,
 ) -> tuple[str, int, float, str | None] | None:
-    """For a cache-seeding `group` skipped in an unclean baseline, find the newest earlier completed
-    `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that passed the cache writers or
-    skipped the group in a clean plan.
+    """For a cache-seeding `group` skipped in an unclean baseline, or in a clean one that may owe a soft refresh,
+    find the newest earlier completed `push: main` run within `PRIOR_WARMED_CACHE_MAX_AGE_S` that passed the cache
+    writers or skipped the group in a clean plan owing no refresh.
 
     Returns:
       - `("clean", rid, age_s, None)` if no hard, foundational, or soft seed input changed since `rid`
       - `("soft_throttled", rid, age_s, path)` if only a soft seed input changed and `age_s < SOFT_CACHE_SEED_MAX_AGE_S`
-      - `("dirty", rid, age_s, path)` if a hard or foundational seed input changed, or a soft seed input exceeded its freshness window
+      - `("dirty", rid, age_s, path)` if a hard or foundational seed input changed, or a soft seed input changed since
+        `rid`, a run past the freshness window (not always the writer)
       - `None` if no matching prior run exists or verification fails/times out (caller fails open).
     """
-    for r in prior_cands[:CACHE_WARM_RUNS_LOOKED_AT]:
+    for i, r in enumerate(prior_cands[:CACHE_WARM_RUNS_LOOKED_AT]):
         if time.monotonic() >= deadline:
             return None
         age = _run_age_seconds(r, now_epoch)
@@ -1946,6 +1975,11 @@ def _prior_main_cache_state(
         if not _valid_cache_attempt(r):
             continue
         rid = r["id"]
+        if age >= SOFT_CACHE_SEED_MAX_AGE_S:
+            # (no newer run saved it, so whoever wrote it last is at least this old: due, without asking who)
+            stale = _cache_seed_dirty(_cache_paths_since(r, paths_cache) or [], MAIN_SOFT_CACHE_SEED_INPUTS)
+            if group in stale:
+                return ("dirty", rid, age, stale[group])
         try:
             jobs = jobs_of(rid)
         except Exception:
@@ -1964,8 +1998,10 @@ def _prior_main_cache_state(
             if group in at_once:
                 return ("dirty", rid, age, at_once[group])
         soft = _cache_seed_dirty(prior_paths, MAIN_SOFT_CACHE_SEED_INPUTS)
-        # A clean skip proves continuity, but only a writer starts a freshness window.
-        if not warmed and group in soft:
+        # A clean skip proves continuity unless it put a refresh off, and only a writer starts a freshness window.
+        if not warmed and (
+            group in soft or _skip_may_owe_soft_refresh(group, r, prior_cands[i + 1:], paths_cache, deadline)
+        ):
             continue
         if group in soft:
             if age >= SOFT_CACHE_SEED_MAX_AGE_S:
@@ -2075,10 +2111,15 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
             can_trace_skips = cache_attempt and _plan_job_passed(api_jobs)
             prior_cands: list[dict] | None = None
             prior_paths_cache: dict[str, list[str] | None] = {sha: paths}
+            soft_dirty = _cache_seed_dirty(paths, MAIN_SOFT_CACHE_SEED_INPUTS)
             for g in MAIN_CACHE_SEED_INPUTS:
-                if g in cache_seed_dirty or (plan_clean and _planned_skip(g, api_jobs)):
+                if g in cache_seed_dirty:
                     continue
                 if cache_attempt and _cache_group_warmed(g, api_jobs):
+                    continue
+                clean_skip = plan_clean and _planned_skip(g, api_jobs)
+                # (a soft input changed since the baseline is looked at below, back to the last writer)
+                if clean_skip and g in soft_dirty:
                     continue
                 if can_trace_skips and _planned_skip(g, api_jobs):
                     if prior_cands is None:
@@ -2089,6 +2130,10 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                             ]
                         except Exception:
                             prior_cands = []
+                    if clean_skip and not _skip_may_owe_soft_refresh(
+                        g, base, prior_cands, prior_paths_cache, deadline,
+                    ):
+                        continue
                     prior_state = _prior_main_cache_state(
                         g, prior_cands, jobs_of, prior_paths_cache, now, deadline,
                     )
@@ -2104,10 +2149,12 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                             continue
                         cache_seed_dirty[g] = f"after {ascii(dirty_path)} changed"
                         continue
+                    if clean_skip:
+                        cache_seed_dirty[g] = f"(baseline run {base['id']} may have put it off, no writer found)"
+                        continue
                 cache_seed_dirty[g] = f"(baseline run {base['id']} did not finish {g})"
             for g, p in _cache_seed_dirty(paths, MAIN_FOUNDATIONAL_CACHE_SEED_INPUTS).items():
                 cache_seed_dirty.setdefault(g, f"after {ascii(p)} changed")
-            soft_dirty = _cache_seed_dirty(paths, MAIN_SOFT_CACHE_SEED_INPUTS)
             for g, p in soft_dirty.items():
                 if g in cache_seed_dirty:
                     continue
@@ -2128,7 +2175,9 @@ def main_push(workflow_path: str, log, now_epoch: float | None = None) -> dict[s
                 try:
                     reused = _reuse_skips(
                         prior_chain, base, api_jobs, jobs_of, head, changed, sparse, deadline,
-                        mg_passed_for_tree=mg_passed_for_tree if mg_cands else None, mg_passed=mg_passed,
+                        mg_passed_for_tree=mg_passed_for_tree if mg_cands else None,
+                        # (an earlier pass shows the tests need no run, never that main's cache needs no refresh)
+                        mg_passed=mg_passed | set(cache_seed_dirty),
                     )
                     for k, passed_rid in reused.items():
                         out[k] = False
@@ -2243,15 +2292,8 @@ def _run_age_seconds(run: dict, now_epoch: float) -> float | None:
     ts = run.get("created_at")
     if run.get("run_attempt") == 1:
         ts = run.get("updated_at") or ts
-    if not isinstance(ts, str) or not ts:
-        return None
-    try:
-        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return max(0.0, now_epoch - dt.timestamp())
-    except ValueError:
-        return None
+    at = _epoch(ts)
+    return None if at is None else max(0.0, now_epoch - at)
 
 
 def _is_main_run(r: dict, repo: str, run_id: int, events: tuple[str, ...]) -> bool:
