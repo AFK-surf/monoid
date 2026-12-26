@@ -199,7 +199,7 @@ fn Plane::hub_finish_put(
         true
       }
     }
-    self.hub_sched_put_done(p.key)
+    self.hub_sched_put_done(id, p.key)
     match p.confirm {
       DirConfirm(map_key, signed, field) => {
         let new_v = match hub_dir_version(signed, field) { Some((_, v)) => v; None => 0L }
@@ -259,7 +259,7 @@ fn Plane::hub_finish_put(
     }
     _ => ()
   }
-  self.hub_sched_put_failed(p.key, code)
+  self.hub_sched_put_failed(id, p.key, code)
   if p.ex_id != 0L {
     match h.dir_exchanges.get(p.ex_id) {
       Some(ex) => {
