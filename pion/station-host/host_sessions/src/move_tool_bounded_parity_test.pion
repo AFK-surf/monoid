@@ -229,6 +229,11 @@ test "move-tool-bounded parity: group_reasons and move_tool_outcome_words sort b
   // Both prefix-colliding reasons must appear as separate `2 (e.g. ...)` entries (NOT merged into `4 (e.g. ...)`).
   debug_assert(words.contains("2 (e.g. chats c1, chats c2): ") && words.contains("2 (e.g. chats c3, chats c4): "), "prefix-colliding reasons stay separate: " + words)
 
+  // (what went and is not whole is said, to the agent and with its count)
+  let noted = base_codec::json_obj([("done", base_codec::json_arr([base_codec::json_str("chats c1")])), ("notes", base_codec::json_arr([move_note("chats", "c1", "left some")]))])
+  debug_assert(move_tool_outcome_words(noted, "moved to", "B").contains("Moved, but tell the person (1): chats c1: left some."), "a note is said: " + move_tool_outcome_words(noted, "moved to", "B"))
+  debug_assert(base_codec::json_stringify(prop(prop(move_tool_outcome(noted), "counts"), "notes")) == "1" && prop(move_tool_outcome(last), "notes") is Null, "notes only where there are any")
+
   // 3. Long item ID (200 chars) in refused example is truncated to <= 80 chars with ellipsis.
   let sb200 = StringBuilder::new()
   for _ in 0..<200 { sb200.write_string("z") }

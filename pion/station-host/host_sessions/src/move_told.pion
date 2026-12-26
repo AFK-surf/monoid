@@ -30,7 +30,7 @@ fn MoveHandle::peer_back(self : MoveHandle, data : String, plane : host_mesh::Pl
   let step = if told == "" { base_codec::json_null() } else { self.get(step_at(req.peer,told)) }
   if field(step,"state") == "running" { req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None))); return }
   if field(step,"state") == "ended" {
-    if field(step,"error") != "" { req.answer(Err(field(step,"error"))) } else { req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None))) }
+    if field(step,"error") != "" { req.answer(Err(field(step,"error"))) } else { req.answer(Ok(host_mesh::PeerAnswer::of(back_answer(field(step,"note")),None))) }
     return
   }
   if !self.take(req.workspace) { req.answer(Err(move_words(lang,"station.move.why.anotherRunning",[]))); return }
@@ -44,16 +44,24 @@ fn MoveHandle::peer_back(self : MoveHandle, data : String, plane : host_mesh::Pl
   else if told != "" { req.answer(Ok(host_mesh::PeerAnswer::of(under(told),None))) }
 }
 
+// What a `move.back` that went is answered with: `note`, what the people of the station asking should know of it (its
+// transcripts not all taken there); none is not said, and a station from before does not read it.
+fn back_answer(note : String) -> base_codec::Json {
+  let out : Array[(String,base_codec::Json)] = [("ok",base_codec::json_bool(true))]
+  if note != "" { out.push(("note",base_codec::json_str(note))) }
+  base_codec::json_obj(out)
+}
+
 // The end of another station's `move.back` (`r`): answered, or, a told step, kept (the last ENDED_MOST) and told.
-fn MoveHandle::back_ended(self : MoveHandle, w : World, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest, told : String, r : Result[Unit,String]) -> Unit {
+fn MoveHandle::back_ended(self : MoveHandle, w : World, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, req : host_mesh::PeerRequest, told : String, r : Result[Unit,String], note : String) -> Unit {
   if told == "" {
-    match r { Ok(_) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(true))]),None))); Err(e) => req.answer(Err(e)) }
+    match r { Ok(_) => req.answer(Ok(host_mesh::PeerAnswer::of(back_answer(note),None))); Err(e) => req.answer(Err(e)) }
     return
   }
   let ended : Array[(String,base_codec::Json)] = [("state",base_codec::json_str("ended"))]
   let tell : Array[(String,base_codec::Json)] = [("method",base_codec::json_str("move.told")),("workspace",base_codec::json_str(req.workspace)),("told",base_codec::json_str(told)),("ended",base_codec::json_bool(true))]
   match r {
-    Ok(_) => tell.push(("result",base_codec::json_obj([("ok",base_codec::json_bool(true))])))
+    Ok(_) => { if note != "" { ended.push(("note",base_codec::json_str(note))) }; tell.push(("result",back_answer(note))) }
     Err(e) => { ended.push(("error",base_codec::json_str(e))); tell.push(("error",base_codec::json_str(e))) }
   }
   let at = step_at(req.peer,told)

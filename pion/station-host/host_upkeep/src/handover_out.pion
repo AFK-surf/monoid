@@ -77,6 +77,8 @@ pub struct HandoverHooks {
 pub struct HandoverTold {
   pub stage : (String,Int64,Int64) -> Unit
   pub held : () -> Unit
+  // (once it went: what to tell people of its transcripts that did not come with it, `transcripts_left`)
+  pub left : (String) -> Unit
 }
 
 // What settling the hand-overs from here finds (`settle_outs`): one that went and is not shown there yet, its chat
@@ -443,10 +445,15 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     match note_out(w,o,"files",[("held",base_codec::json_bool(true))]) { Err(e) => return undo(e,true); Ok(_) => () }
     let carry = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,true,ask,ask_file,history=!o.no_history,told=told) { Ok(c) => c; Err(e) => return undo(e,true) }
     tell("place")
+    let mut left : Option[String] = None
     match ask(base_codec::json_obj([("method",base_codec::json_str("handover.place")),("carry",base_codec::json_str(carry)),("held",base_codec::json_bool(true))]),None) {
-      Ok(placed) => match base_codec::json_get(placed,"missing") {
-        Some(Num(n,_)) if n > 0.0 => return undo(why_in(o.lang,"filesMissing",[("n",n.to_int().to_string())]),true)
-        _ => ()
+      Ok(placed) => {
+        match base_codec::json_get(placed,"missing") {
+          Some(Num(n,_)) if n > 0.0 => return undo(why_in(o.lang,"filesMissing",[("n",n.to_int().to_string())]),true)
+          _ => ()
+        }
+        let from = name_in(w,o.data,o.ws)
+        left = transcripts_left(o.data,o.id,o.lang,if from == "" { (if o.here.length() > 12 { o.here.slice(0,12) } else { o.here }) } else { from },o.to_name,placed)
       }
       Err(e) => return undo(e,true)
     }
@@ -510,6 +517,13 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       Ok(())
     })
     match gone { Err(e) => return undo(e.message,true); Ok(_) => () }
+    match left {
+      Some(why) => {
+        io_eprintln(w,"handover: " + o.id + ": " + why)
+        match told { Some(t) => (t.left)(why); None => () }
+      }
+      None => ()
+    }
     let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body))
     if !usage { usage_again_for(w, o.data, o.to) }
     tell("show")

@@ -241,6 +241,10 @@ fn move_tool_outcome(last : base_codec::Json) -> base_codec::Json {
   for f in json_arr_or_empty(prop(last, "failures")) {
     failures.push(base_codec::json_obj([("item", outcome_need_obj(prop(f, "item"))), ("error", base_codec::json_str(outcome_short(field(f, "error"))))]))
   }
+  let notes : Array[base_codec::Json] = []
+  for n in json_arr_or_empty(prop(last, "notes")) {
+    notes.push(base_codec::json_obj([("item", outcome_need_obj(prop(n, "item"))), ("why", base_codec::json_str(outcome_short(field(n, "why"))))]))
+  }
   let returned = outcome_need_list(prop(last, "returned"))
   let lent = json_arr_or_empty(prop(last, "lent"))
   let failed_out = match prop(last, "failed") {
@@ -253,7 +257,7 @@ fn move_tool_outcome(last : base_codec::Json) -> base_codec::Json {
     }
     _ => base_codec::json_null()
   }
-  let counts = base_codec::json_obj([
+  let counts : Array[(String, base_codec::Json)] = [
     ("done", base_codec::json_int(done.length())),
     ("refused", base_codec::json_int(refused.length())),
     ("stopped", base_codec::json_int(stopped.length())),
@@ -261,8 +265,8 @@ fn move_tool_outcome(last : base_codec::Json) -> base_codec::Json {
     ("failures", base_codec::json_int(failures.length())),
     ("returned", base_codec::json_int(returned.length())),
     ("lent", base_codec::json_int(lent.length())),
-  ])
-  base_codec::json_obj([
+  ]
+  let out : Array[(String, base_codec::Json)] = [
     ("done", base_codec::json_arr(outcome_take_page(done))),
     ("refused", base_codec::json_arr(outcome_take_page(refused))),
     ("stopped", base_codec::json_arr(outcome_take_page(stopped))),
@@ -271,8 +275,14 @@ fn move_tool_outcome(last : base_codec::Json) -> base_codec::Json {
     ("returned", base_codec::json_arr(outcome_take_page(returned))),
     ("lent", base_codec::json_arr(outcome_take_page(lent))),
     ("failed", failed_out),
-    ("counts", counts),
-  ])
+  ]
+  // (said only where there are any)
+  if notes.length() > 0 {
+    counts.push(("notes", base_codec::json_int(notes.length())))
+    out.push(("notes", base_codec::json_arr(outcome_take_page(notes))))
+  }
+  out.push(("counts", base_codec::json_obj(counts)))
+  base_codec::json_obj(out)
 }
 
 let OUTCOME_WORDS_MOST : Int = 20
@@ -344,6 +354,12 @@ fn move_tool_outcome_words(last : base_codec::Json, how : String, station : Stri
       gs.push(counts.get(k).unwrap_or(0).to_string() + " (e.g. " + exs.get(k).unwrap_or([]).join(", ") + "): " + outcome_short(k))
     }
     parts.push("Not moved (" + refused.length().to_string() + "): " + gs.join("; ") + ".")
+  }
+  let notes = json_arr_or_empty(prop(last, "notes"))
+  if notes.length() > 0 {
+    let names : Array[String] = []
+    for n in notes { names.push(outcome_named(prop(n, "item")) + ": " + outcome_short(field(n, "why"))) }
+    parts.push("Moved, but tell the person (" + notes.length().to_string() + "): " + outcome_some(names, "; ") + ".")
   }
   let stopped = json_arr_or_empty(prop(last, "stopped"))
   if stopped.length() > 0 {

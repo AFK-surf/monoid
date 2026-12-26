@@ -298,6 +298,8 @@ test "a module with something moving opens by itself: what moves now over it, ea
     // pressed shut, and open again
     // (the station it goes to: no choice while it runs)
     move_scroll(t, -2000.0, x=w - 200.0)
+    let left = "1 项失败 · 1 项已停"
+    if !(!move_said(t, left)) { panic("what moves now alone while a turn runs: " + move_all_words(t)) }
     move_press(t, "迁到")
     if !(!move_said(t, "Cedar · 空闲 2.1 TB")) { panic("assertion failed at station_move_wbtest.mbt:281: \{dmath::format_double_shortest(w)}: no choice while a turn runs: " + move_all_words(t)) }
     move_scroll(t, 500.0, x=w - 200.0)
@@ -313,6 +315,10 @@ test "a module with something moving opens by itself: what moves now over it, ea
     for x in ["迁移", "迁回", "重试"] {
       if !(move_said(t, x)) { panic("assertion failed at station_move_wbtest.mbt:293: \{dmath::format_double_shortest(w)}: \{x} once the turn ended: " + move_all_words(t)) }
     }
+    // (in what moved's place how many it left, over the modules)
+    move_scroll(t, -2000.0, x=w - 200.0)
+    if !(move_said(t, left)) { panic("\{dmath::format_double_shortest(w)}: what the turn left: " + move_all_words(t)) }
+    if !(move_at(t, "迁到").1 < move_at(t, left).1 && move_at(t, left).1 < move_at(t, "账号").1) { panic("where it stands: " + move_all_words(t)) }
   }
 }
 

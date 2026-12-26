@@ -271,9 +271,47 @@ pub fn restore_filter_imported_data(
 
 // What a run's transcripts are named by: its id, a generic ACP runtime's the one this station gave it, none where the id
 // is not of that form (`run_named` reads the same for a deleted chat).
-fn restore_run_name(rt : String, id : String) -> String {
+pub fn run_transcript_name(rt : String, id : String) -> String {
   if rt != "acp" { return id }
   match locate::parse_acp_session_id(id) { Some(acp) => acp.local; None => "" }
+}
+
+/// Where run `id` of runtime `rt` may have its transcripts under `data_dir`, as `transcript_path_allowed` reads them:
+/// the one answer for a restore and a hand-over, so a runtime one brings back the other does too. A Claude Code run's are
+/// in the projects of `cwds`, the directories it may have run in there; an Antigravity one's also in profile `prof`'s home.
+pub fn Files::run_transcripts(self : Files, data_dir : String, rt : String, id : String, prof : String, cwds : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  let rid = run_transcript_name(rt, id)
+  // (a runtime said by another station or an old store: one not known here, `Claude` too, has no places)
+  if !locate::runtime_kind(rt) || !valid_single_filename(rid) { return out }
+  if rt == "mar" { return ["mar-id:" + rid] }
+  if rt == "claude" {
+    for cwd in cwds {
+      for src in [cwd, self.real_of(cwd)] {
+        match locate::claude_project(src) {
+          Some(proj) => {
+            for base in ["transcripts", "transcripts-old"] {
+              let dir = self.join([data_dir, base, "claude", proj])
+              for name in [rid + ".jsonl", rid + ".jsonl.zst", rid] { out.push(self.join([dir, name])) }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    return out
+  }
+  let dir = self.join([data_dir, "transcripts", rt])
+  for name in [rid + ".jsonl", rid + ".jsonl.zst"] { out.push(self.join([dir, name])) }
+  match rt {
+    // (one file a run, `Finder::transcript_in`: no directory, no other name)
+    "acp" => ()
+    "agy" => { for kept in self.agy_cli_kept_paths(data_dir, prof, rid) { out.push(kept) } }
+    "codex" => { out.push(self.join([dir, rid])); out.push("codex-id:" + rid) }
+    "grok" | "dsh" => out.push(rt + "-id:" + rid)
+    _ => { for name in [rid + ".json", rid] { out.push(self.join([dir, name])) } }
+  }
+  out
 }
 
 fn add_restore_tr_entry(
@@ -283,23 +321,12 @@ fn add_restore_tr_entry(
   skey : String,
   sws : String,
   rt : String,
-  rid : String,
+  id : String,
   prof : String,
   occupied : Map[String, Bool] = Map::new(),
 ) -> Unit {
-  if rt == "" || rid == "" || !valid_single_filename(rt) || !valid_single_filename(rid) {
-    return
-  }
-  // (one file a run, `Finder::transcript_in`: no directory, no other name)
-  if rt == "acp" {
-    let kept = files.join([data_dir, "transcripts", "acp", rid + ".jsonl"])
-    allowed_tr.push(kept)
-    allowed_tr.push(kept + ".zst")
-    return
-  }
-  if rt == "mar" { allowed_tr.push("mar-id:" + rid); return }
+  let ws_cands : Array[String] = []
   if rt == "claude" {
-    let ws_cands : Array[String] = []
     match files.session_room_dir_of(data_dir, skey) {
       Some(r) => if !map_has(occupied, files.key(r)) { ws_cands.push(files.join([r, "workspace"])) }
       None => ()
@@ -313,41 +340,8 @@ fn add_restore_tr_entry(
         None => ws_cands.push(sws)
       }
     }
-    for wi in 0..<ws_cands.length() {
-      let w = ws_cands[wi]
-      let srcs = [w, files.real_of(w)]
-      for pi in 0..<srcs.length() {
-        match locate::claude_project(srcs[pi]) {
-          Some(proj) => {
-            let bases = ["transcripts", "transcripts-old"]
-            for bi in 0..<bases.length() {
-              let dir_p = files.join([data_dir, bases[bi], "claude", proj])
-              allowed_tr.push(files.join([dir_p, rid + ".jsonl"]))
-              allowed_tr.push(files.join([dir_p, rid + ".jsonl.zst"]))
-              allowed_tr.push(files.join([dir_p, rid]))
-            }
-          }
-          None => ()
-        }
-      }
-    }
-    return
   }
-  let tr_dir = files.join([data_dir, "transcripts", rt])
-  allowed_tr.push(files.join([tr_dir, rid + ".jsonl"]))
-  allowed_tr.push(files.join([tr_dir, rid + ".jsonl.zst"]))
-  if rt == "agy" {
-    let kept = files.agy_cli_kept_paths(data_dir, prof, rid)
-    for ki in 0..<kept.length() { allowed_tr.push(kept[ki]) }
-  } else if rt == "codex" {
-    allowed_tr.push(files.join([tr_dir, rid]))
-    allowed_tr.push("codex-id:" + rid)
-  } else if rt == "grok" || rt == "dsh" {
-    allowed_tr.push(rt + "-id:" + rid)
-  } else {
-    allowed_tr.push(files.join([tr_dir, rid + ".json"]))
-    allowed_tr.push(files.join([tr_dir, rid]))
-  }
+  for path in files.run_transcripts(data_dir, rt, id, prof, ws_cands) { allowed_tr.push(path) }
 }
 
 pub fn collect_restore_tr_allowlist(
@@ -390,14 +384,14 @@ pub fn collect_restore_tr_allowlist(
   }
   let allowed_tr : Array[String] = []
   let add_entry = fn(skey : String, sws : String, rt : String, id : String, prof : String) -> Unit {
-    let rid = restore_run_name(rt, id)
+    let rid = run_transcript_name(rt, id)
     if rt == "" || rid == "" || !valid_single_filename(rt) || !valid_single_filename(rid) { return }
     if merging && imported_only {
       for name in [str_to_ascii_lower(id), str_to_ascii_lower(rid)] {
         if map_has(existing_rids, str_to_ascii_lower(rt) + "\0" + name) || map_has(existing_rids, "\0" + name) { return }
       }
     }
-    add_restore_tr_entry(files, data_dir, allowed_tr, skey, sws, rt, rid, prof, occupied=occupied)
+    add_restore_tr_entry(files, data_dir, allowed_tr, skey, sws, rt, id, prof, occupied=occupied)
   }
   let s_sql = if imported_only {
     "SELECT s.key, s.runtime, s.runtime_session_id, s.profile, s.workspace FROM sessions s JOIN temp.imported_sessions ises ON ises.key = s.key"

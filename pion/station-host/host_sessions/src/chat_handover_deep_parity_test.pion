@@ -330,6 +330,26 @@ test "parity(chat-handover-steps): MoveHandle peer_back told step states, heard_
     Ok(_) => panic("ended error step must return cached Err")
   }
 
+  // A chat that went back not whole is answered with what to know of it, asked again too; one whole, as before.
+  let noted = fn() -> String {
+    let notes : Array[base_codec::Json] = []
+    match take_reply() {
+      Ok(ans) => { debug_assert(prop(ans.json(), "ok") is Bool(true), "went back"); back_noted(notes, "c3", ans.json()) }
+      Err(e) => panic("went back: " + e)
+    }
+    base_codec::json_stringify(base_codec::json_arr(notes))
+  }
+  let said = "[{\"item\":{\"module\":\"chats\",\"id\":\"c3\"},\"why\":\"left some\"}]"
+  for note in ["left some", ""] {
+    h.back_ended(w, words, plane, host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"move.back\"}", plane), "", Ok(()), note)
+    let at_once = noted()
+    h.set(step_at("st-peer", "back:chats:c3"), base_codec::json_obj([("state", base_codec::json_str("ended")), ("note", base_codec::json_str(note))]))
+    h.peer_back("", plane, words, host_mesh::PeerRequest::local("w1", "st-peer", "{\"method\":\"move.back\",\"told\":\"back:chats:c3\"}", plane))
+    let again = noted()
+    let want = if note == "" { "[]" } else { said }
+    debug_assert(at_once == want && again == want, "note '" + note + "': " + at_once + " / " + again)
+  }
+
   // 4. heard_told delivers payload to waiting channel and answers {ok: true}.
   let ch : Channel[String] = Channel::new(4)
   h.waiting.with_lock(fn(wm) { wm.set(step_at("st-peer", "step-1"), ch) })

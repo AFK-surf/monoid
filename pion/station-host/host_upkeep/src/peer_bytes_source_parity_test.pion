@@ -144,6 +144,7 @@ test "peer-bytes-source parity: unheld send_files_inner skips truncated, rewritt
     told=Some(HandoverTold::{
       stage: fn(_stage : String, done : Int64, total : Int64) -> Unit { credited = done; measured = total },
       held: fn() -> Unit {},
+      left: fn(_why : String) -> Unit {},
     }),
   )
   match first_res {

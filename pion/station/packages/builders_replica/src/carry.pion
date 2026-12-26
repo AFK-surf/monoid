@@ -1654,6 +1654,8 @@ fn carry_place_body(
   let mut n_placed = 0
   let mut missing = 0
   let mut kept = 0
+  // (files that came and were given no place, by what they are of: said back, never dropped in silence)
+  let left : Map[String, Int] = Map::new()
   let root = files.resolve(data)
   let resolved_from = files.resolve(from)
   let real_from = files.real_of(resolved_from)
@@ -1683,6 +1685,7 @@ fn carry_place_body(
       let raw_dest = if projects { carried_to(files, given, was, data, room) } else { moved(files, given, was, data) }
       let path = files.resolve(raw_dest)
       if !files.carried_place(root, path) {
+        left.set("other", left.get("other").unwrap_or(0) + 1)
         return Ok(())
       }
       let safe_path = match files.safe_place(root, path) {
@@ -1692,7 +1695,11 @@ fn carry_place_body(
       let is_link = jval_has_key(f, "link")
       match validate_carry_dest(files, root, safe_path, session_room, allowed_transcripts, skip_unallowed_transcripts, is_link) {
         Ok(true) => ()
-        Ok(false) => return Ok(())
+        Ok(false) => {
+          let of = files.transcript_runtime(root, safe_path)
+          left.set(of, left.get(of).unwrap_or(0) + 1)
+          return Ok(())
+        }
         Err(e) => return Err(e)
       }
       let hash = text_or(jval_get(f, "hash"), "")
@@ -1848,11 +1855,22 @@ fn carry_place_body(
       Err(e) => return Err(e)
     }
   }
-  Ok(
-    jval_obj([
-      ("placed", jval_num(n_placed.to_double())),
-      ("missing", jval_num(missing.to_double())),
-      ("kept", jval_num(kept.to_double())),
-    ]),
-  )
+  let said : Array[(String, js_json::JValue)] = [
+    ("placed", jval_num(n_placed.to_double())),
+    ("missing", jval_num(missing.to_double())),
+    ("kept", jval_num(kept.to_double())),
+  ]
+  // (said where files may be left at all, none too: an answer without it is a station's that does not know)
+  if skip_unallowed_transcripts {
+    let mut n = 0
+    let of : Array[(String, js_json::JValue)] = []
+    for rt in left.keys() {
+      let one = left.get(rt).unwrap_or(0)
+      n = n + one
+      of.push((rt, jval_num(one.to_double())))
+    }
+    said.push(("left", jval_num(n.to_double())))
+    said.push(("leftOf", jval_obj(of)))
+  }
+  Ok(jval_obj(said))
 }

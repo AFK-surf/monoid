@@ -1,0 +1,335 @@
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "locate"
+import "sql_db"
+import "station_sys"
+
+let HTR_KEY : String = "chat:k1"
+let HTR_LOCAL : String = "00112233-4455-4677-8899-aabbccddee"
+
+// Where a runtime keeps run `id`'s transcript under its directory, as its driver does: a runtime not here has nobody
+// saying whether its transcripts go with a chat.
+fn htr_file(rt : String, id : String) -> Option[String] {
+  match rt {
+    "claude" => None
+    "codex" => Some("2026/12/25/rollout-2026-12-25T00-00-00-" + id + ".jsonl")
+    "grok" => Some("proj/" + id + "/chat_history.jsonl")
+    "dsh" => Some("proj/" + id + "/session.v1.jsonl")
+    "mar" => Some(id + "/segments/0000000000000148.jsonl")
+    "acp" => Some(id.split(":")[1] + ".jsonl")
+    "agy" | "cursor" | "devin" | "hermes" | "pi" | "copilot" | "kiro" | "fx" | "vibe" => Some(id + ".jsonl")
+    _ => panic("no layout said for the transcripts of runtime " + rt)
+  }
+}
+
+fn htr_id(rt : String, n : Int) -> String {
+  match rt {
+    "mar" => "01M9MM82A0MM7RNDKB8F4FM54C"
+    "acp" => "acp1:" + HTR_LOCAL + n.to_string() + ":cc:b64:MQ"
+    _ => HTR_LOCAL + n.to_string()
+  }
+}
+
+fn htr_path(data : String, rt : String, id : String) -> String {
+  let at = match htr_file(rt, id) {
+    Some(f) => f
+    // (its project is the workspace's real path)
+    None => locate::claude_project(station_sys::realpath(data + "/sessions/chat/k1/workspace").unwrap_or("")).unwrap_or("") + "/" + id + ".jsonl"
+  }
+  data + "/transcripts/" + rt + "/" + at
+}
+
+fn htr_write(path : String, text : String) -> Unit {
+  let parts = path.split("/")
+  hpt_check(station_sys::mkdir_p(path.slice(0, path.length() - parts[parts.length() - 1].length() - 1)), "directory of " + path)
+  hpt_check(station_sys::write_file_atomic(path, text.to_bytes()), "write " + path)
+}
+
+fn htr_read(path : String) -> String { match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "(none)" } }
+
+fn htr_run(db : sql_db::Db, sql : String, params : Array[String]) -> Unit {
+  let ps : Array[base_codec::Json] = []
+  for p in params { ps.push(base_codec::json_str(p)) }
+  match db.run(sql, ps) { Ok(_) => (); Err(e) => panic(sql + ": " + e.message) }
+}
+
+fn htr_db(data : String) -> sql_db::Db { match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) } }
+
+// The chat goes on in run `id` of `rt` at `data`, its transcript saying `text`.
+fn htr_goes_on(data : String, rt : String, id : String, text : String) -> Unit {
+  let db = htr_db(data)
+  htr_run(db, "INSERT OR IGNORE INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:k1',?1,'cc',1,?2)", [id, rt])
+  htr_run(db, "UPDATE sessions SET runtime=?2, runtime_session_id=?1 WHERE key='chat:k1'", [id, rt])
+  db.close()
+  htr_write(htr_path(data, rt, id), text)
+}
+
+// Two stations, `a` with a chat.
+fn htr_stations(tag : String) -> (String, String) {
+  let (a, b) = (hpt_tmpdir(tag + "-a"), hpt_tmpdir(tag + "-b"))
+  hpt_init_station(b).close()
+  let db = hpt_init_station(a)
+  let room = a + "/sessions/chat/k1/workspace"
+  htr_write(room + "/note.txt", "note")
+  htr_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('chat:k1','chat','chat:k1','claude','cc',?1,'tok',1000,1000)", [room])
+  htr_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1.1',1000,'chat:k1')", [])
+  htr_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'chat:k1','chat',1000)", [])
+  htr_run(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(1,1,'1.1','message','person','lin@example.com','hello','[]',1001)", [])
+  db.close()
+  (a, b)
+}
+
+// The chat handed from `from` to `to`, both this station's own code; `old`: the other is one from before it said what it
+// left. What people are told of its transcripts, "" for nothing. `between`: run once the first pass is placed. `fails`:
+// it does not come through, everything put there undone. `asks`: each step's ask, put to that station by its second.
+fn htr_move(w : World, from : String, to : String, id : String, old : Bool = false, between : () -> Unit = fn() -> Unit { () }, fails : Bool = false, asks : (base_codec::Json, () -> Result[base_codec::Json, String]) -> Result[base_codec::Json, String] = fn(_req, put) { put() }) -> String {
+  let ins = hpt_ins(to, "st-" + to)
+  let said : Array[String] = []
+  let hooks = HandoverHooks::{
+    hold: fn(_ : String) -> Bool { between(); true },
+    release: fn(_ : String) -> Unit { () },
+    release_stopped: fn(_ : String) -> Unit { () },
+    changed: fn(_ : Array[String]) -> Unit { () },
+  }
+  let out = HandOut::{
+    data: from, here: "st-" + from, home: "w1", id, to: "st-" + to, to_name: "beta", ws: "w1", keys: [HTR_KEY], lang: hpt_words(),
+    stopped_for: "", no_history: false,
+  }
+  let res = hand_over(w, out, hooks, fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] {
+    let ans = asks(req, fn() -> Result[base_codec::Json, String] { ins.answer_from(w, "st-" + from, "w1", base_codec::json_stringify(req), bytes, flushing=Some(hpt_noop_flush)) })?
+    if !old || jstr(req, "method") != "handover.place" { return Ok(ans) }
+    Ok(base_codec::json_obj([("placed", jget(ans, "placed")), ("missing", jget(ans, "missing")), ("kept", jget(ans, "kept"))]))
+  }, sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+    ins.answer_from(w, "st-" + from, "w1", base_codec::json_stringify(req), None, spool=hpt_spooled(to, f), flushing=Some(hpt_noop_flush))
+  }), told=Some(HandoverTold::{
+    stage: fn(_ : String, _ : Int64, _ : Int64) -> Unit { () },
+    held: fn() -> Unit { () },
+    left: fn(why : String) -> Unit { said.push(why) },
+  }))
+  ins.release_all_update_holds()
+  match res { Ok(_) => hpt_check(!fails, id + " came through"); Err(e) => hpt_check(fails, id + ": " + e) }
+  hpt_check(said.length() <= 1, "said once")
+  if said.length() == 0 { "" } else { said[0] }
+}
+
+// The transcript the chat's run is gone on from at `data`, as the station looks for it: "" for none, a new run then.
+fn htr_found(data : String, rt : String, id : String) -> String {
+  let finder = locate::Finder::new(builders_core::ShellClient::new(), "/")
+  let (paths, _) = finder.sources(data, [], [locate::Source::{ id, runtime: rt, profile: Some("cc") }], [data + "/sessions/chat/k1/workspace"], anywhere=true)
+  if paths.length() == 0 { "" } else { paths[0].0 }
+}
+
+test "a chat handed over brings the transcripts of every runtime it ran on" (w : World) {
+  host_shim::set_world(w)
+  let (a, b) = htr_stations("htr-every")
+  for i in 0..<locate::RUNTIMES.length() {
+    let rt = locate::RUNTIMES[i]
+    htr_goes_on(a, rt, htr_id(rt, 10 + i), "of " + rt)
+  }
+  hpt_check(htr_move(w, a, b, "h-every") == "", "nothing to tell")
+  hpt_check(fs_exists(w, b + "/sessions/chat/k1/workspace/note.txt"), "its room came")
+  for i in 0..<locate::RUNTIMES.length() {
+    let (rt, id) = (locate::RUNTIMES[i], htr_id(locate::RUNTIMES[i], 10 + i))
+    hpt_check(htr_read(htr_path(b, rt, id)) == "of " + rt, rt + "'s came as it was")
+    hpt_check(htr_found(b, rt, id) != "", rt + "'s is found there")
+    hpt_check(htr_read(htr_path(a, rt, id)) == "of " + rt, rt + "'s original stays")
+  }
+  hpt_cleanup(a)
+  hpt_cleanup(b)
+}
+
+test "a chat handed there and back keeps the transcripts both stations have" (w : World) {
+  host_shim::set_world(w)
+  let (a, b) = htr_stations("htr-round")
+  let rts = ["pi", "acp", "codex", "grok", "claude"]
+  for i in 0..<rts.length() {
+    htr_goes_on(a, rts[i], htr_id(rts[i], 10 + i), "first of " + rts[i])
+  }
+  let _ = htr_move(w, a, b, "h-there")
+  for i in 0..<rts.length() {
+    let (rt, first) = (rts[i], htr_id(rts[i], 10 + i))
+    // (one that station went on in; one it lost, as those before did, and began anew)
+    if i % 2 == 0 { hpt_check(station_sys::unlink(htr_path(b, rt, first)), "lost there") } else { htr_write(htr_path(b, rt, first), "first of " + rt + ", gone on") }
+    htr_goes_on(b, rt, htr_id(rt, 30 + i), "next of " + rt)
+  }
+  hpt_check(htr_move(w, b, a, "h-back") == "", "nothing to tell")
+  for i in 0..<rts.length() {
+    let (rt, first, next) = (rts[i], htr_id(rts[i], 10 + i), htr_id(rts[i], 30 + i))
+    hpt_check(htr_read(htr_path(a, rt, first)) == "first of " + rt + (if i % 2 == 0 { "" } else { ", gone on" }), rt + "'s first: " + htr_read(htr_path(a, rt, first)))
+    hpt_check(htr_read(htr_path(a, rt, next)) == "next of " + rt, rt + "'s next came back")
+    hpt_check(htr_found(a, rt, next) != "" && htr_found(a, rt, first) != "", rt + "'s are found")
+  }
+  let db = htr_db(a)
+  hpt_check(match db.first("SELECT runtime_session_id v FROM sessions WHERE key='chat:k1'", []) { Ok(Some(r)) => row_text(r, "v"); _ => "" } == htr_id("claude", 34), "it goes on in the run it went on in there")
+  db.close()
+  // (handed over again: what was lost there the first time comes)
+  hpt_check(htr_move(w, a, b, "h-again") == "", "nothing to tell")
+  for i in 0..<rts.length() {
+    let (rt, first) = (rts[i], htr_id(rts[i], 10 + i))
+    hpt_check(htr_read(htr_path(b, rt, first)) == htr_read(htr_path(a, rt, first)), rt + "'s first is there now")
+  }
+  hpt_cleanup(a)
+  hpt_cleanup(b)
+}
+
+test "a hand-over takes away a transcript only where the copy has that one in another form" (w : World) {
+  host_shim::set_world(w)
+  let (a, b) = htr_stations("htr-prune")
+  let (packed, wal, gone) = (htr_id("pi", 10), htr_id("agy", 11), htr_id("kiro", 12))
+  let cli = "/homes/cc/agy/.gemini/antigravity-cli"
+  htr_goes_on(a, "pi", packed, "first")
+  htr_goes_on(a, "agy", wal, "first")
+  htr_write(a + cli + "/conversations/" + wal + ".db", "db")
+  htr_write(a + cli + "/conversations/" + wal + ".db-wal", "wal")
+  htr_write(a + cli + "/brain/" + wal + "/plan.md", "plan")
+  htr_goes_on(a, "kiro", gone, "first")
+  // (one gone at the sender between its two passes is this hand-over's own to take away again)
+  let _ = htr_move(w, a, b, "h-there", between=fn() -> Unit { hpt_check(station_sys::unlink(htr_path(a, "kiro", gone)), "gone between") })
+  hpt_check(!fs_exists(w, htr_path(b, "kiro", gone)), "what the first pass put there and the last does not name")
+  // (packed there, its database written whole, its plan taken out)
+  hpt_check(station_sys::unlink(htr_path(b, "pi", packed)) && station_sys::unlink(b + cli + "/conversations/" + wal + ".db-wal") && station_sys::unlink(b + cli + "/brain/" + wal + "/plan.md"), "changed there")
+  htr_write(htr_path(b, "pi", packed) + ".zst", "packed")
+  htr_write(b + cli + "/conversations/" + wal + ".db", "db, whole")
+  let _ = htr_move(w, b, a, "h-back")
+  hpt_check(!fs_exists(w, htr_path(a, "pi", packed)) && htr_read(htr_path(a, "pi", packed) + ".zst") == "packed", "the packed one is the one read")
+  hpt_check(!fs_exists(w, a + cli + "/conversations/" + wal + ".db-wal") && htr_read(a + cli + "/conversations/" + wal + ".db") == "db, whole", "no old log is replayed into the new database")
+  hpt_check(htr_read(a + cli + "/brain/" + wal + "/plan.md") == "plan", "an original the copy says nothing of stays")
+  hpt_cleanup(a)
+  hpt_cleanup(b)
+}
+
+test "people are told of transcripts that did not come, and where nobody knows" (w : World) {
+  host_shim::set_world(w)
+  for old in [true, false] {
+    let (a, b) = htr_stations("htr-told")
+    htr_goes_on(a, "codex", htr_id("codex", 10), "first")
+    // (an older station takes this one too: nothing to say)
+    if old { hpt_check(htr_move(w, a, b, "h-codex", old=true) == "", "none it is known to leave"); let _ = htr_move(w, b, a, "h-codex-back") }
+    htr_goes_on(a, "kiro", htr_id("kiro", 11), "first")
+    if !old {
+      // (another chat there has that run)
+      let db = htr_db(b)
+      htr_run(db, "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:other',?1,'cc',1,'kiro')", [htr_id("kiro", 11)])
+      db.close()
+    }
+    htr_write(a + "/mesh/cloud.json", spp_cloud_json("st-a", "w1", "W", "https://example.com", name="alpha"))
+    let said = htr_move(w, a, b, "h-kiro", old=old)
+    let key = if old { "station.move.transcriptsUnknown" } else { "station.move.transcriptsLeft" }
+    hpt_check(said == hpt_words().tr(key, [("from", "alpha"), ("station", "beta"), ("n", "1")]) && said.contains("on alpha yet") && (old || said.contains("1 file of")), key + ": " + said)
+    hpt_check(fs_exists(w, htr_path(b, "kiro", htr_id("kiro", 11))) == old, "another chat's run is left alone")
+    hpt_cleanup(a)
+    hpt_cleanup(b)
+  }
+}
+
+test "a generic ACP run another chat here has by its first part is that chat's" (w : World) {
+  host_shim::set_world(w)
+  let (a, b) = htr_stations("htr-acp")
+  let id = htr_id("acp", 10)
+  let allowed = fn() -> Int {
+    let named = base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str(HTR_KEY)), ("runtime", base_codec::json_str("acp")), ("id", base_codec::json_str(id)), ("profile", base_codec::json_str("cc"))])])
+    match with_files(b, fn(files) { authorized_transcripts(files, b, [HTR_KEY], named, Map::new()) }) { Ok(xs) => xs.length(); Err(e) => panic(e) }
+  }
+  hpt_check(allowed() == 2, "its own: plain and packed")
+  let db = htr_db(b)
+  htr_run(db, "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:near',?1,'cc',1,'acp')", ["acp1:" + HTR_LOCAL + "11:cc:b64:MQ"])
+  hpt_check(allowed() == 2, "another run's is nothing to it")
+  htr_run(db, "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:other',?1,'cc',1,'acp')", ["acp1:" + HTR_LOCAL + "10:other:b64:Mg"])
+  hpt_check(allowed() == 0, "the same file is another chat's")
+  db.close()
+  hpt_cleanup(a)
+  hpt_cleanup(b)
+}
+
+// A move that fails once its prune is over, as its counts are asked.
+fn htr_counts_fail(req : base_codec::Json, put : () -> Result[base_codec::Json, String]) -> Result[base_codec::Json, String] {
+  if jstr(req, "method") == "handover.counts" { Err("no counts") } else { put() }
+}
+
+test "a hand-over undone after its prune leaves the transcripts there as they were" (w : World) {
+  host_shim::set_world(w)
+  let (a, b) = htr_stations("htr-undone")
+  let (packed, gone) = (htr_id("pi", 10), htr_id("kiro", 11))
+  htr_goes_on(a, "pi", packed, "of a")
+  htr_goes_on(a, "kiro", gone, "of a")
+  htr_write(htr_path(b, "pi", packed), "of b, the original")
+  let seen : Array[String] = []
+  let _ = htr_move(w, a, b, "h-undone", fails=true, asks=htr_counts_fail, between=fn() -> Unit {
+    seen.push(htr_read(htr_path(b, "pi", packed)) + "|" + htr_read(htr_path(b, "kiro", gone)))
+    // (packed at the sender between its two passes; its other one gone)
+    hpt_check(station_sys::unlink(htr_path(a, "pi", packed)) && station_sys::unlink(htr_path(a, "kiro", gone)), "changed between")
+    htr_write(htr_path(a, "pi", packed) + ".zst", "packed")
+  })
+  hpt_check(seen.join(",") == "of a|of a", "the first pass put them there: " + seen.join(","))
+  hpt_check(htr_read(htr_path(b, "pi", packed)) == "of b, the original", "its own is back: " + htr_read(htr_path(b, "pi", packed)))
+  hpt_check(!fs_exists(w, htr_path(b, "pi", packed) + ".zst") && !fs_exists(w, htr_path(b, "kiro", gone)), "nothing of the move's is left")
+  hpt_cleanup(a)
+  hpt_cleanup(b)
+}
+
+test "a prune that failed half way and is asked again loses nothing it set aside" (w : World) {
+  host_shim::set_world(w)
+  let (a, b) = htr_stations("htr-again")
+  let (one, two) = (htr_id("pi", 10), htr_id("kiro", 11))
+  for x in [("pi", one), ("kiro", two)] {
+    htr_goes_on(a, x.0, x.1, "of a")
+    hpt_check(station_sys::unlink(htr_path(a, x.0, x.1)), "packed there")
+    htr_write(htr_path(a, x.0, x.1) + ".zst", "packed")
+    htr_write(htr_path(b, x.0, x.1), x.0 + " of b")
+  }
+  let carry : Array[String] = []
+  let half : Array[String] = []
+  let _ = htr_move(w, a, b, "h-half", fails=true, asks=fn(req, put) {
+    if jstr(req, "method") == "handover.place" { carry.push(jstr(req, "carry")) }
+    if jstr(req, "method") == "handover.prune" {
+      // (the second it is to set aside is gone as it comes to it)
+      let named = base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str(HTR_KEY)), ("runtime", base_codec::json_str("pi")), ("id", base_codec::json_str(one)), ("profile", base_codec::json_str("cc"))]), base_codec::json_obj([("key", base_codec::json_str(HTR_KEY)), ("runtime", base_codec::json_str("kiro")), ("id", base_codec::json_str(two)), ("profile", base_codec::json_str("cc"))])])
+      let kept = htr_read(htr_path(b, "kiro", two))
+      hpt_check(station_sys::unlink(htr_path(b, "kiro", two)), "away for now")
+      let r = with_files(b, fn(files) { prune_carried_with_gather(w, files, b, "h-half", carry[carry.length() - 1], [HTR_KEY], named, fn(_f, _d, scratch, _ks) {
+        let lines : Array[String] = []
+        for p in [htr_path(b, "pi", one), htr_path(b, "kiro", two)] { lines.push(base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(p))]))) }
+        htr_write(scratch + "/half.list", lines.join("\n") + "\n")
+        htr_write(scratch + "/half.json", base_codec::json_stringify(base_codec::json_obj([("sessions", base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str(HTR_KEY)), ("at", base_codec::json_str(scratch + "/half.list"))])]))])))
+        Ok(base_codec::json_obj([("index", base_codec::json_str(scratch + "/half.json"))]))
+      }) })
+      htr_write(htr_path(b, "kiro", two), kept)
+      half.push((if r.is_err() { "failed" } else { "went" }) + " " + htr_read(htr_path(b, "pi", one)))
+    }
+    htr_counts_fail(req, put)
+  })
+  hpt_check(half.join(",") == "failed (none)", "half way: " + half.join(","))
+  for x in [("pi", one), ("kiro", two)] {
+    hpt_check(htr_read(htr_path(b, x.0, x.1)) == x.0 + " of b", x.0 + "'s is back: " + htr_read(htr_path(b, x.0, x.1)))
+    hpt_check(!fs_exists(w, htr_path(b, x.0, x.1) + ".zst"), "nothing of the move's is left")
+  }
+  hpt_cleanup(a)
+  hpt_cleanup(b)
+}
+
+test "a hand-over gives no place to a runtime not known, nor to another chat's run in other letters" (w : World) {
+  host_shim::set_world(w)
+  let (a, b) = htr_stations("htr-named")
+  let allowed = fn(rt : String, id : String) -> Array[String] {
+    let named = base_codec::json_arr([base_codec::json_obj([("key", base_codec::json_str(HTR_KEY)), ("runtime", base_codec::json_str(rt)), ("id", base_codec::json_str(id)), ("profile", base_codec::json_str("cc"))])])
+    match with_files(b, fn(files) { authorized_transcripts(files, b, [HTR_KEY], named, Map::new()) }) { Ok(xs) => xs; Err(e) => panic(e) }
+  }
+  let run = htr_id("kiro", 10)
+  hpt_check(allowed("kiro", run).length() > 0, "its own")
+  for x in [("evil", "x"), ("Claude", "-Users-lin-proj"), ("ACP", HTR_LOCAL + "10"), ("Codex", "2026"), ("Kiro", run), ("", run)] {
+    let got = allowed(x.0, x.1)
+    hpt_check(got.length() == 0, x.0 + " has no place: " + got.join(" "))
+  }
+  for says in ["INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:other',?1,'cc',1,'kiro')", "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES('chat:other','chat','chat:other','kiro','cc','/w','tok2',1,1,?1)"] {
+    let db = htr_db(b)
+    htr_run(db, says, [run])
+    db.close()
+    for id in [run, ascii_to_upper(run)] { hpt_check(allowed("kiro", id).length() == 0, id + " is another chat's") }
+    let db = htr_db(b)
+    htr_run(db, "DELETE FROM runtime_sessions WHERE id=?1", [run])
+    db.close()
+  }
+  hpt_cleanup(a)
+  hpt_cleanup(b)
+}

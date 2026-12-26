@@ -1,0 +1,99 @@
+// A vault brought back with the chats that need it: what the other station says of a chat that came back not whole is kept
+// with the move's end, though a chat after it did not come back.
+
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_replica"
+import "station_sys"
+
+let MBN_VAULT : String = "vault:alice@example.com@ws1"
+
+// The mesh of st-a: st-b gives chat c1 back with a note, and every other chat as `rest` says ("" is back, whole).
+fn mbn_mesh(s : Scope, dir : String, plane : host_mesh::PlaneInbox, rest : String) -> Unit {
+  spawn(s, fn() -> Unit {
+    let json = fn(raw : String) -> base_codec::Json { match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) } }
+    let ok = fn(raw : String) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(json(raw), None)) }
+    let back = fn(id : String) -> Unit {
+      let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      debug_assert(db.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(id)]).is_ok(), "back here")
+      db.close()
+    }
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
+        Some(host_mesh::PlaneMessage::Roster(_, to)) => to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
+        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => {
+          let (method, id) = (field(json(raw), "method"), field(json(raw), "id"))
+          if method != "move.back" { to.tell(ok("{\"ok\":true}")) }
+          else if id == "c1" { back(id); to.tell(ok("{\"ok\":true,\"note\":\"left some\"}")) }
+          else if rest == "" { back(id); to.tell(ok("{\"ok\":true}")) }
+          else { to.tell_refused(rest) }
+        }
+        _ => ()
+      }
+    }
+  })
+}
+
+fn mbn_station(tag : String) -> String {
+  let dir = hs_dir(tag)
+  hs_config(dir, false, false)
+  let db = hs_store(dir).db
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_grants (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));").is_ok(), "vault_grants")
+  for id in ["c1", "c2"] {
+    debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','a','/w',?1,1,1,'ws1')", [base_codec::json_str(id)]).is_ok(), "chat " + id)
+    debug_assert(db.run("INSERT INTO handed_over(session,station,at,ws,vault_owners) VALUES(?1,'st-b',500,'ws1','[\"alice@example.com\"]')", [base_codec::json_str(id)]).is_ok(), "handed " + id)
+  }
+  db.close()
+  dir
+}
+
+test "a vault brought back keeps what was said of a chat that came with it, though the next chat did not come" (w : World) {
+  station_sys::set_world(w)
+  let said = "[{\"item\":{\"module\":\"chats\",\"id\":\"c1\"},\"why\":\"left some\"}]"
+  for rest in ["no room there", ""] {
+    // (asked by itself: the move's turn)
+    let dir = mbn_station("move-back-notes")
+    scope(w, fn(s : Scope) -> Unit {
+      let plane = host_mesh::PlaneInbox::new()
+      mbn_mesh(s, dir, plane, rest)
+      let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+      let box = match made { Ok(b) => b; Err(e) => panic(e) }
+      let h = w7b_move_handle(dir)
+      let ended : Channel[String] = Channel::new(1)
+      spawn(s, fn() -> Unit { h.turn_loop(w, dir, plane, box) })
+      let _ = h.turns.send(MoveTurn::Back("st-b", "There", "ws1", "vault", MBN_VAULT, "alice@example.com", true, Some(ended), false, ""))
+      let last = match ended.recv() { Some(l) => match base_codec::json_parse(l) { Ok(j) => j; Err(e) => panic(e) }; None => panic("no end") }
+      h.turns.close()
+      plane.input.close()
+      debug_assert((prop(last, "failed") is Null) == (rest == ""), "how it ended: " + base_codec::json_stringify(last))
+      debug_assert(base_codec::json_stringify(prop(last, "notes")) == said, "the turn's notes: " + base_codec::json_stringify(last))
+    })
+    // (as a step of a move undone: the scheduler's vault module)
+    let dir = mbn_station("move-back-notes-sched")
+    scope(w, fn(s : Scope) -> Unit {
+      let plane = host_mesh::PlaneInbox::new()
+      mbn_mesh(s, dir, plane, rest)
+      let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+      let box = match made { Ok(b) => b; Err(e) => panic(e) }
+      let notes : Array[base_codec::Json] = []
+      let mods = w7b_move_handle(dir).build_scheduled_move_modules(
+        w, dir, host_upkeep::config_lang(w, dir), plane, box, "st-b", "There", "ws1", "st-a", "ws1", false, "vault", MBN_VAULT,
+        true, false, false, "", false, None, "", [], Map::new(), [], [], [], [], extra_notes=notes,
+      )
+      let mut back : Option[Result[Unit, String]] = None
+      for m in mods {
+        if m.id == "vault" {
+          back = Some((m.back_item)(station_replica::MoveItem::{ module_id: "vault", id: MBN_VAULT, label: MBN_VAULT, needs: [], cannot: None, again: false, size: None, leaves: None }, "st-b", None))
+        }
+      }
+      plane.input.close()
+      debug_assert(match back { Some(r) => r.is_ok() == (rest == ""); None => false }, "the step's end")
+      debug_assert(base_codec::json_stringify(base_codec::json_arr(notes)) == said, "the step's notes: " + base_codec::json_stringify(base_codec::json_arr(notes)))
+    })
+  }
+}
