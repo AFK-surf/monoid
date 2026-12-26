@@ -64,7 +64,7 @@ export class TestStore {
   }
 
   /// A message said in a thread, after what is there; `card`: the options card it asks with.
-  insertMessage(m: { thread: number; ts: string; authorKind: "person" | "agent"; author: string; text: string; card?: { options: unknown } }): void {
+  insertMessage(m: { thread: number; ts: string; authorKind: "person" | "agent"; author: string; text: string; card?: { type: "options"; options: unknown } }): void {
     this.#db.prepare(`INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, options, card, at)
       VALUES (?1, (SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = ?1), 'message', ?2, ?3, ?4, ?5, ?6, ?7, ?8)`)
       .run(m.thread, m.ts, m.authorKind, m.author, m.text, m.card ? JSON.stringify(m.card.options) : null, m.card ? JSON.stringify(m.card) : null, Date.now());

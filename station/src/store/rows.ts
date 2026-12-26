@@ -6,11 +6,11 @@ import type { ModelSpeed } from "../../../shared/model-speed.ts";
 import type { SandboxPlace } from "../agents/sandbox.ts";
 import { LEGACY_SAID_LATEST } from "./legacy-said-build.ts";
 import { CodedRefusal, code, type NoticeCode } from "../ops/notice-code.ts";
+import { STILLFAIL_SURFACE } from "../../test/support/store/surface.ts";
 
 export type Json = any;
 
-/// The page's own threads live on this surface, as the clients have read it since #4101.
-export const STILLFAIL_SURFACE = "chat";
+export { STILLFAIL_SURFACE };
 /// The connect the page's own threads' sessions are in (sessions/internal.ts INTERNAL_CONNECT).
 export const STILLFAIL_CONNECT = "chat";
 /// What stations wrote for both before the rename: a database is written over once as it opens (schema.ts
