@@ -23,7 +23,7 @@ import { extname, join } from "node:path";
 import type { Node } from "typescript";
 import { type Lang, lex } from "./lex.ts";
 
-export const SCOPE = /^(station\/test\/|test\/|e2e\/|pion\/(.+\/)?tests\/|pion\/.+_test\.pion$|client\/shell\/src\/tests\.rs$)/;
+export const SCOPE = /^(station\/test\/|cloud\/test\/|test\/|e2e\/|pion\/(.+\/)?tests\/|pion\/.+_test\.pion$|client\/shell\/src\/tests\.rs$)/;
 export const PION_UNIT = /^pion\/.+_test\.pion$/;
 const SOURCE = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
 const WAITS = new Set(["setTimeout", "setInterval", "usleep", "nanosleep", "waitFor", "until"]);
