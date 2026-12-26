@@ -60,6 +60,13 @@ fn stopped_opener_state(db : sql_db::Db, key : String, turn : String) -> (String
 // the chat says its opener was not told.
 let OPENER_COMPACT_FAILED : String = "compact_failed"
 
+// What the opener of a chat is told where a turn it was told had failed goes on after all (stop_lookback.pion): its record
+// says that the chat is at work.
+let OPENER_GOES_ON : String = "goes_on"
+
+// What an opener's record of a chat says of `state`.
+fn opened_state(state : String) -> String { if state == OPENER_GOES_ON { "running" } else { state } }
+
 // A compaction ends no turn, and what goes wrong in a chat an agent leads is pushed to no person (readops_chats
 // `said_notices`): one that failed is told its leader alone (`tell_opener_flow`), who may have started it (chat_configure's `context`).
 fn compact_failed_told(owner : TurnOwner, key : String, run : String, error : String) -> Unit {
@@ -99,6 +106,7 @@ fn opener_notice_text(title : String, link : String, state : String, words : Str
     "need_human" => if led { "asks you"+said+". It is yours to decide (session_send it your answer), or to take to your person in your own chat, with what you checked; no person was asked" } else { "needs a person"+said+". They are asked there; help if you can, or wait" }
     "failed" => "stopped with an error"+said
     "stopped" => "was stopped by a person"
+    "goes_on" => "goes on by itself: its station had restarted, which was the error you were told of. Nothing is asked of you"
     "compact_failed" => "goes on as it was, but its context could not be compacted"+said
     _ => "ended its turn all_done"+said
   }
@@ -166,7 +174,7 @@ fn deliver_local_opener(
   }
   // (its opener's row says whether a chat it leads is still at work: store.ts `setOpenedState` tells the opener)
   if note.state != OPENER_COMPACT_FAILED {
-    match db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2",[base_codec::json_str(note.state),base_codec::json_str(note.child)],note.child,true) {
+    match db.run_opened_view_child("UPDATE opened_chats SET state=?1 WHERE child_station='' AND child=?2",[base_codec::json_str(opened_state(note.state)),base_codec::json_str(note.child)],note.child,true) {
       Ok(n) if n > 0 => match on_rows { Some(tell) => tell([comma_session_row(note.parent)]); None => () }
       _ => ()
     }

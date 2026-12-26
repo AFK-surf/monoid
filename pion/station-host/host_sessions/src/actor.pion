@@ -521,7 +521,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       starting.to(SUB_START_MODELS)
       start_actor_model_servers(w,s,db,jobs,owner,data,assets,box)
-      let auto_resume_cut_off = handed.found || match launcher_handed_over { Some(flag) => flag.load() != 0; None => false }
+      // (a stop no update made hands over all the same: what it cut off goes on as after a crash, stop_resumes.pion)
+      let taken_over = match launcher_handed_over { Some(flag) => flag.load() != 0; None => false }
+      let last_stop = match station_stopped(db) { Ok(Some(st)) if !st.updated && !taken_over => Some(st); Ok(_) => None; Err(e) => { io_eprintln(w, "handover: how the station stopped not read: " + e.message); None } }
+      let auto_resume_cut_off = last_stop.is_none() && (handed.found || taken_over)
       seed_handed_tools_unheard(owner,handed)
       // (an afresh owed on the station before, owed here: done before anything starts in it)
       for k in handed.afresh_pending.keys() { owner.afresh_pending.set(k, true) }
@@ -529,6 +532,16 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       seed_cut_off_kept(db,owner,owner.wall_ms(w))
       // (a restart no update made: what it cut off taken up by itself unless the station is set not to, once: hub.ts `recover`)
       let crash_resume = !auto_resume_cut_off && resumes_after_crash(config_now(w,data))
+      let marks = runner_marks_left(data)
+      match last_stop {
+        // (not on Windows, whose runners mark nothing and whose way of ending them at a shutdown was not measured)
+        Some(st) if crash_resume && station_sys::os_name() != "win32" => {
+          let runs : Array[String] = []
+          for m in marks { runs.push(m.1) }
+          for b in stop_turns_back(db, st, runs, host_upkeep::config_lang(w, data), owner.wall_ms(w), fn(why : String) -> Unit { io_eprintln(w, "handover: " + why) }) { owner.failover.crash_resumes.back.set(b.0, (b.1, b.2)) }
+        }
+        _ => ()
+      }
       cmft_mcp_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_cmft_mcp)))
       cmft_mcp_call_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_cmft_mcp_call)))
       starting.to(SUB_START_TURNS)
@@ -553,7 +566,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       engine.owed.take_up(handed.owed_ends)
       settle_owed_ends(Some(w), engine, db, owner, owner.mono_ms(), slack_live~, lengths=Some(lengths))
       let turns_open = turns_left(db)
-      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen)
+      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen,by_stop=last_stop.is_some())
+      match stop_looked_back(db, marks) { Ok(_) => (); Err(e) => io_eprintln(w, "handover: the stop before not let go of: " + e.message) }
       take_up_changed_runs(owner,handed.changed_runs)
       starting.to(SUB_START_WAITS)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms(),owed=Some(engine.owed))
@@ -2309,6 +2323,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if written_marks_told(db,owner,key,turn,marks,clock_now_ms(w),fn(why : String) -> Unit { io_eprintln(w,why) },noted=Some(noted)) { remoting.notified = true }
                 noted.close()
               }
+              Some(FailedOn(key,turn,run)) => owner.failover.turn_ends.failed_on.set(key,(turn,run))
               Some(Written(key,turn)) => {
                 let at_ms = clock_now_ms(w)
                 match handle_turn_written(db,owner,key,turn,at_ms) {
@@ -2423,6 +2438,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           began
         }
         None => 0L
+      }
+      let began_ms = if stop_began_us > 0L { (clock_monotonic_us() - stop_began_us) / 1000L } else { 0L }
+      match handover_flag {
+        Some(f) => match station_stop_kept(db, owner.wall_ms(w) - began_ms, updated=f.load() != 0) { Ok(_) => (); Err(e) => io_eprintln(w, "the stop not kept for the next start: " + e.message) }
+        None => ()
       }
       let plugin_ms = sessions_stop_step_budget_ms(stop_began_us, clock_monotonic_us(), host_plugins::STOP_BUDGET_MS, 5000L, min_ms=250L)
       let chats = stop_plugin_chats(plugins)
@@ -2891,6 +2911,10 @@ fn actor_handle_ended_with(
       }
     }
     _ => ()
+  }
+  match error {
+    Some(e) => match agent_gone_kept(db, owner, key, turn, e, fail_kind, now_ms) { Ok(_) => (); Err(err) => match w_opt { Some(w) => io_eprintln(w, "how the agent of turn " + turn + " went not kept: " + err.message); None => () } }
+    None => ()
   }
   surface_asked(db, owner, key); cloud_notify_turn_ended(w_opt, db, data, owner, key, now_ms)
   arm_waiting_after_turn(db, owner, key, turn, now_mono_ms, w_opt=w_opt, now_wall_ms=now_ms)

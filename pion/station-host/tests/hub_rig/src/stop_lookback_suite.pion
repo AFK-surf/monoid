@@ -1,0 +1,74 @@
+import "base_codec"
+import "host_runtime"
+import "host_sessions"
+
+// A machine that goes down ends the agents and the station in any order (host_sessions stop_lookback.pion): a turn that
+// failed just before the stop goes on in the next process with those under way at it, a few at a time and each said, but
+// none that crashed. After an update nothing is looked back at, and what was under way goes on at once, unsaid.
+fn suite_stop_lookback(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    for updated in [false, true] {
+      let flag = fn(on : Bool) -> Option[AtomicInt] { Some(AtomicInt::new(if on { 1 } else { 0 })) }
+      let rig = HubTestRig::start(w, s, handover_flag=flag(updated))
+      let data = rig.data
+      let opens = fn(name : String) -> (String, FakeTurn) {
+        let (_, tid) = rig.open_chat(runtime="claude", title=name)
+        rig_assert(rig.send_message(tid, "begin " + name).status == 200, "send " + name)
+        let t = rig.wait_turn()
+        t.set_runtime_id("claude-" + name)
+        t.mark_written()
+        (tid, t)
+      }
+      let (gone_tid, gone) = opens("gone")
+      let (killed_tid, killed) = opens("killed")
+      let left : Array[(String, FakeTurn)] = []
+      for i in 0..<5 { let (tid, t) = opens("left " + i.to_string()); left.push((tid, t)) }
+      gone.fail_typed(host_sessions::TurnFailKind::Exited, "claude exited (code 143) during the turn")
+      killed.fail_typed(host_sessions::TurnFailKind::Exited, "claude exited (signal KILL) during the turn")
+      rig.wait_idle(gone.key)
+      rig.wait_idle(killed.key)
+      host_runtime::cancel(rig.shutdown)
+      host_sessions::wake()
+      for l in left { l.1.fail_typed(host_sessions::TurnFailKind::Exited, "claude exited (code 143) during the turn") }
+      rig.list_barrier()
+      rig.stop_keep_dir()
+
+      let next = HubTestRig::start_in_dir(w, s, data, initial_wall_ms=1700000010000L, initial_mono_ms=200000L, launcher_handed_over=updated, handover_flag=flag(false))
+      let notices = fn(tid : String, code : String) -> Int64 {
+        let db = next.db()
+        let n = wave3_i64(db, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE ?2", [base_codec::json_str(tid), base_codec::json_str("%\"station.notice." + code + "%")])
+        db.close()
+        n
+      }
+      let want = if updated { 5 } else { 6 }
+      let went : Array[FakeTurn] = []
+      let at_once = if updated { want } else { 4 }
+      for _ in 0..<at_once { went.push(next.wait_turn()) }
+      rig_assert(next.try_wait_turn(timeout_ms=80L).is_none(), "no more at once than " + at_once.to_string())
+      let mut i = 0
+      while i < want {
+        let t = went[i]
+        rig_assert(t.key != killed.key, "one that crashed stands")
+        rig_assert(t.prompt.contains("restarted while you were in the middle of a turn"), "goes on: " + t.prompt)
+        t.set_runtime_id("claude-again-" + i.to_string())
+        t.mark_written()
+        let _ = next.mcp_ok(t.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("checked"))]))
+        t.complete()
+        next.wait_idle(t.key)
+        if went.length() < want { went.push(next.wait_turn()) }
+        i += 1
+      }
+      rig_assert(next.try_wait_turn(timeout_ms=80L).is_none(), "each once")
+      let keys : Array[String] = []
+      for t in went { keys.push(t.key) }
+      rig_assert(keys.contains(gone.key) == !updated, "the one the stop ended goes on after a stop alone")
+      for l in left {
+        rig_assert(keys.contains(l.1.key), "one under way goes on")
+        rig_assert(notices(l.0, "resumedRestart") == (if updated { 0L } else { 1L }), "said after a stop alone")
+      }
+      rig_assert(notices(gone_tid, "resumedRestart") == (if updated { 0L } else { 1L }), "its chat reads that it goes on")
+      rig_assert(notices(killed_tid, "resumedRestart") == 0L && notices(killed_tid, "exited") == 1L, "the crash is told as one")
+      next.close()
+    }
+  })
+}

@@ -20,9 +20,12 @@ struct CrashResumes {
   opening : Map[String, Int64]
   // The turn cut off, until its chat is told that it goes on (`crash_resumed_said`).
   untold : Map[String, String]
+  // Those that had failed as a stop of the station ended them (stop_lookback.pion), and whether what said so says already
+  // that they go on.
+  back : Map[String, (String, Bool)]
 }
 
-fn CrashResumes::new() -> CrashResumes { CrashResumes::{ order: [], opening: Map::new(), untold: Map::new() } }
+fn CrashResumes::new() -> CrashResumes { CrashResumes::{ order: [], opening: Map::new(), untold: Map::new(), back: Map::new() } }
 
 // On where nothing is set: an update's restart goes on with them all the same.
 fn resumes_after_crash(cfg : base_codec::Json) -> Bool { !(prop(cfg, "resumeAfterCrash") is Bool(false)) }
@@ -115,13 +118,24 @@ fn crash_resumes_tick(s : Scope, owner : TurnOwner, go : (Scope, String, String,
   next
 }
 
+let CRASH_RESUMED : String = "station.notice.resumedRestart"
+
 // The chat told that the turn a crash cut off goes on, as it does: an agent that works on with nothing said looks like
-// one nobody asked. No push for it: nothing is asked of anyone.
+// one nobody asked. No push for it: nothing is asked of anyone. Who opened a chat was told that it failed, where it had.
 fn crash_resumed_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at : Int64) -> Unit {
   let untold = owner.failover.crash_resumes.untold
   if untold.get(key) != Some(turn) { return }
   let _ = untold.remove(key)
-  let code = "station.notice.resumedRestart"
+  let back = owner.failover.crash_resumes.back.get(key)
+  let _ = owner.failover.crash_resumes.back.remove(key)
+  match back {
+    Some((t, restated)) if t == turn => {
+      match owner.opener { Some(tell) => tell(turn, key, OPENER_GOES_ON, ""); None => () }
+      if restated { return }
+    }
+    _ => ()
+  }
+  let code = CRASH_RESUMED
   let said = failover_words_for(w_opt, owner.data).tr(code, [])
   let _ = turn_notice_at(db, key, turn, said, at, bind_retry=false, notice=Some(station_store::EntryNotice::coded(station_ops::notice_code(code))))
 }
