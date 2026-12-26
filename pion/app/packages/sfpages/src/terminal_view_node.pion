@@ -1810,7 +1810,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       let cols = if wide { keys.length() } else { narrow }
       tiles_node(ext, keys.length(), cols, key_tile_gap(), fn(row, i) {
         let (label, act) = keys[i]
-        // (a row's are all as wide: their words at one size, clear of their grounds' sides)
+        // (a row's are all as wide: their words grow with the system's as far as the longest among them stays clear of its
+        // ground's sides, at one size; one longer than its key as they are made is smaller by itself)
         let among : Array[String] = []
         for j in (i / cols * cols)..<(i / cols * cols + cols) {
           if j < keys.length() {

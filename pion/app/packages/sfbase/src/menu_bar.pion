@@ -104,8 +104,17 @@ pub fn menu_bar_follow(root : view::View, src : Source, wid : Int) -> Unit {
 fn menu_chosen(src : Source, action : String) -> Unit {
   let front = ui::menu_window_id()
   let wid = signals::untracked(fn() { menu_window_of(front) })
-  if wid != front { shell_window_front(wid) }
-  ui::as_window(wid, fn() { if action == "update.check" { update_from_menu(src) } else { settings::ask_action(action) } })
+  ui::as_window(wid, fn() {
+    if action == "update.check" {
+      if wid != front { shell_window_front(wid) }
+      update_from_menu(src)
+    } else if wid == front {
+      settings::ask_action(action)
+    } else if menu_own().contains(action) {
+      own_action_in(own_actions_window(), action)
+    }
+    // (a page's, its window gone since it was chosen: nobody's, never done to what another window shows)
+  })
 }
 
 ///|

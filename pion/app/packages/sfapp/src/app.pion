@@ -154,6 +154,7 @@ fn pages_shell(src : sfbase::Source, wide : Bool, window_width : Double, now : (
   sfbase::Shell::{
     home: home,
     close_overlays: close_overlays,
+    searching: fn() { sfdesk::switcher_open() || sfpages::search_on() },
     open_invite: open_invite,
     open_login: open_login,
     behind: fn(s) {
@@ -1319,9 +1320,9 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
   // the width before the height, and the shell below (opens_ahead_node, the pick of shell_is) is woken by the width;
   // read by the height alone this would run after them, and the chats they ask would find no height told yet.
   root.reacts(fn() { root.window().1 }, fn(h) { if h > 0.0 { sfbase::window_tall.v = h } })
-  // (the window's size from the menu bar, in every state: sfdesk's window_zoom.mbt; a workspace's own window's its own,
-  // apart from the first window's, as a page alone's)
-  sfdesk::zoom_actions(root, src, kept=first)
+  // (the window's size from the menu bar, in every state: sfdesk's window_zoom.mbt; a workspace's own window's the one the
+  // device keeps, the first's too, as its keys and 设置 change it there)
+  sfdesk::zoom_actions(root, src)
   if first {
     // (pictures by their address as the core gives them, said before any page of nodes is made: what one shows on its
     // first frame asks the core, not the library's stand-in; the old frame says it each build, the same)

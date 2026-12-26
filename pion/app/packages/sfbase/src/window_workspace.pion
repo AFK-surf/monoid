@@ -269,17 +269,48 @@ fn shell_window_front(sid : Int) -> Unit {
 }
 
 ///|
-/// The app's own actions (menu_own: 设置, a new chat, ⌘K, the shortcuts) in a window of a page alone (its tree's `root`),
-/// which has none of them: done in the window that is the app whole for it (the one it was opened from), brought to the
-/// front.
-pub fn shell_actions(root : view::View) -> Unit {
+/// The app's own actions (menu_own: 设置, a new chat, ⌘K, the shortcuts) in a tree with no page of them (`root`): a page
+/// alone's window, the first window's card while every workspace is in a window of its own. Done in the window they are
+/// for (own_actions_window, of workspace `ws` where it is said), brought to the front: what covers its page there comes
+/// with it, a dialog's question to be answered first.
+pub fn shell_actions(root : view::View, ws? : String) -> Unit {
   for action in menu_own() {
     menu_action(root, action, fn() {
-      let sid = current_shell()
-      shell_window_front(sid)
-      ui::as_window(sid, fn() { settings::ask_action(action) })
+      let wid = own_actions_window(ws?=ws)
+      // (never back to itself: the card about to go as its workspace comes back)
+      if wid != ui::current_window_id() { own_action_in(wid, action) }
     })
   }
+}
+
+///|
+/// The window the app's own actions are done in, asked in the window in place: the one that shows `ws`, else the
+/// workspace of its page alone (a chat's, a screen's), else its shell's; where no window does, its shell's.
+fn own_actions_window(ws? : String) -> Int {
+  signals::untracked(fn() {
+    let of_page = fn() {
+      match window_here_page(ui::current_window_id()) {
+        Some(.Chat(r)) => settings::workspace_of(r.station)
+        Some(.SideTab(f)) => settings::workspace_of(f.chat.station)
+        Some(.Screen(at)) => settings::workspace_of(at.station)
+        Some(.Terminal(at)) => settings::workspace_of(at.station)
+        Some(.DriveRead(at)) | Some(.DrivePlay(at)) => settings::workspace_of(at.station)
+        Some(.Service(station, _)) | Some(.PreviewFile(station, _, _, _)) => settings::workspace_of(station)
+        _ => shell_workspace_now()
+      }
+    }
+    workspace_shown_elsewhere(match ws { Some(ws) => ws, None => of_page() }).unwrap_or(current_shell())
+  })
+}
+
+///|
+/// The app's own action `action` done in window `wid`, the app whole, brought to the front for it. ⌘K asked where its
+/// search was left open stays open: its key again, in that window, closes it.
+fn own_action_in(wid : Int, action : String) -> Unit {
+  shell_window_front(wid)
+  ui::as_window(wid, fn() {
+    if action != "chat.switch" || !(shell.v.searching)() { settings::ask_action(action) }
+  })
 }
 
 ///|

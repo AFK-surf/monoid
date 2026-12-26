@@ -8,6 +8,8 @@ import "view"
 pub struct Shell {
   pub home : () -> Unit
   pub close_overlays : () -> Unit
+  /// Whether ⌘K's search is open.
+  pub searching : () -> Bool
   pub open_invite : (String) -> Unit
   pub open_login : (String, String) -> Unit
   pub behind : (Source) -> Unit
@@ -48,6 +50,7 @@ pub fn bare_shell() -> Shell {
   Shell::{
     home: nav_home,
     close_overlays: fn() { app.menu = false },
+    searching: fn() { false },
     open_invite: fn(_) { },
     open_login: fn(_, _) { },
     behind: fn(_) { },
