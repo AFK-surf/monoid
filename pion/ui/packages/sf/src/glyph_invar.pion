@@ -1,0 +1,108 @@
+import "invar_icons"
+import "paint"
+
+// A station's or a workspace's glyph (glyph:<name>) is Invar's drawing of the thing, as the rest of the app's icons are.
+// What is stored and offered keeps the name it always had. Invar has no drawing yet of the few glyph_invar_of leaves out:
+// those are the app's own lines (register_station_glyphs).
+
+///|
+/// Which of Invar's drawings glyph `name` is; None for one that is the app's own, and for a name no one knows.
+fn glyph_invar_of(name : String) -> Option[String] {
+  Some(match name {
+    "desktop" => "monitor"
+    "window" => "house-window"
+    "mini" => "mini-pc"
+    "phone" => "smartphone"
+    "branch" => "git-branch"
+    "merge" => "git-merge"
+    "chip" => "cpu"
+    "robot" => "bot"
+    "floppy" => "save"
+    "document" => "file-text"
+    "magnifier" => "search"
+    "bulb" => "light-bulb"
+    "chart" => "chart-bar"
+    "tower" => "skyscraper"
+    "camp" => "tent"
+    "lightning" => "zap"
+    "fire" => "flame"
+    "rain" => "cloud-rain"
+    "snow" => "snowflake"
+    "brush" => "paintbrush"
+    "book" => "book-open"
+    "tools" => "wrench-screwdriver"
+    "cherries" => "cherry"
+    "shell" => "seashell"
+    "palm" => "palm-tree"
+    "seedling" => "sprout"
+    "storm" => "cloud-thunderstorm"
+    "drop" => "droplet"
+    "chili" => "pepper"
+    "rice" => "rice-bowl"
+    "hotdog" => "hot-dog"
+    "soda" => "soda-can"
+    "hat" => "top-hat"
+    "shoe" => "sneaker"
+    "ring" => "diamond-ring"
+    "metro" => "subway"
+    "motorcycle" => "motorbike"
+    "shop" => "store"
+    "microphone" => "stage-mic"
+    "wand" => "sparkle-wand"
+    "diamond" => "gem"
+    "suit-spade" => "spade"
+    "suit-heart" => "heart"
+    "suit-diamond" => "diamond"
+    "suit-club" => "club"
+    "moon-crescent" => "moon-waxing-crescent"
+    "moon-half" => "moon-first-quarter"
+    "moon-gibbous" => "moon-waxing-gibbous"
+    "shape-triangle" => "triangle"
+    "shape-square" => "square"
+    "shape-pentagon" => "pentagon"
+    "shape-hexagon" => "hexagon"
+    "shape-octagon" => "octagon"
+    "laptop" | "terminal" | "code" | "bug" | "hammer" | "package" | "database"
+    | "layers" | "network" | "shield" | "lock" | "keyboard" | "mouse" | "gamepad" | "headphones" | "camera"
+    | "printer" | "tv" | "watch" | "tablet" | "wifi" | "battery" | "plug" | "folder" | "inbox" | "mail" | "calendar"
+    | "clock" | "bookmark" | "tag" | "flag" | "pin" | "link" | "wrench" | "screwdriver" | "ruler" | "pencil"
+    | "palette" | "scissors" | "paperclip" | "compass" | "map" | "globe" | "target" | "trophy" | "medal"
+    | "crown" | "gift" | "puzzle" | "calculator" | "cube" | "atom" | "dna" | "microscope" | "telescope"
+    | "satellite" | "antenna" | "home" | "lighthouse" | "rocket" | "cloud" | "moon" | "sun" | "wind" | "pine"
+    | "wave" | "mountain" | "volcano" | "planet" | "star" | "flask" | "penguin" | "whale" | "crab" | "octopus"
+    | "cat" | "fox" | "rabbit" | "snail" | "apple" | "orange" | "lemon" | "grapes" | "pear" | "mushroom" | "cactus"
+    | "coffee" | "teapot" | "key" | "magnet" | "ghost" | "fish" | "turtle" | "dog" | "panda" | "frog" | "owl"
+    | "bee" | "butterfly" | "bear" | "duck" | "dragon" | "dinosaur" | "bird" | "elephant" | "snake" | "spider"
+    | "sheep" | "pig" | "cow" | "horse" | "monkey" | "lion" | "wolf" | "deer" | "hedgehog" | "bat" | "shark"
+    | "dolphin" | "jellyfish" | "ladybug" | "ant" | "mouse-animal" | "chick" | "leaf" | "flower" | "tulip"
+    | "clover" | "tree" | "rainbow" | "tornado" | "comet" | "feather" | "paw" | "bone" | "egg" | "pizza" | "burger"
+    | "donut" | "cake" | "cupcake" | "cookie" | "bread" | "croissant" | "cheese" | "carrot" | "corn" | "avocado"
+    | "watermelon" | "strawberry" | "banana" | "peach" | "pineapple" | "ice-cream" | "candy" | "lollipop"
+    | "popcorn" | "noodles" | "sushi" | "taco" | "beer" | "wine" | "cocktail" | "milk" | "chair" | "sofa" | "bed"
+    | "lamp" | "door" | "bathtub" | "umbrella" | "backpack" | "glasses" | "shirt" | "balloon" | "candle"
+    | "books" | "newspaper" | "car" | "taxi" | "bus" | "truck" | "train" | "bike" | "scooter" | "plane"
+    | "helicopter" | "sailboat" | "ship" | "ufo" | "parachute" | "anchor" | "traffic-light" | "fuel" | "factory"
+    | "castle" | "bridge" | "island" | "torii" | "ferris-wheel" | "school" | "bank" | "barn" | "pyramid" | "guitar"
+    | "piano" | "drum" | "trumpet" | "music" | "film" | "ticket" | "joystick" | "kite" | "soccer" | "basketball"
+    | "tennis" | "bowling" | "yin-yang" | "peace" | "skull" | "alien" | "bomb" | "sword" | "crystal-ball"
+    | "sparkles" | "dice-1" | "dice-2" | "dice-3" | "dice-4" | "dice-6" | "chess-pawn" | "chess-knight"
+    | "chess-bishop" | "chess-queen" | "chess-king" | "moon-full" | "zodiac-aries" | "zodiac-taurus"
+    | "zodiac-gemini" | "zodiac-cancer" | "zodiac-leo" | "zodiac-virgo" | "zodiac-libra" | "zodiac-scorpio"
+    | "zodiac-sagittarius" | "zodiac-capricorn" | "zodiac-aquarius" | "zodiac-pisces" | "digit-0" | "digit-1"
+    | "digit-2" | "digit-3" | "digit-4" | "digit-5" | "digit-6" | "digit-7" | "digit-8" | "digit-9" => name
+    _ => return Option::None
+  })
+}
+
+///|
+/// Glyph `name` as Invar draws it, `size` across in `ink`; None where it is not Invar's.
+fn glyph_invar_drawn(name : String, size : Double, ink : Int64) -> Option[Array[paint::Shape]] {
+  guard glyph_invar_of(name) is Some(of) else { return Option::None }
+  Some(invar_shapes(of, false, size, ink, part=-1))
+}
+
+///|
+/// Whether there is a glyph `name`: Invar's, or the app's own.
+fn glyph_known(name : String) -> Bool {
+  glyph_invar_of(name) is Some(_) || glyph_paths(name) is Some(_)
+}
