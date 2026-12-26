@@ -35,6 +35,8 @@ pub let JOBS_SIDECAR_CANDIDATE_CAP : Int = 8192
 pub let JOBS_SIDECAR_DEFAULT_BATCH_ROWS : Int = 512
 pub let JOBS_SIDECAR_COLD_STAGE_MAX_ADDS : Int = 250000
 pub let JOBS_SIDECAR_COLD_STAGE_MAX_ROWS : Int = 8192
+pub let JOBS_SIDECAR_INCR_STAGE_MAX_ADDS : Int = 250000
+pub let JOBS_SIDECAR_INCR_STAGE_MAX_ROWS : Int = 4096
 
 pub struct JobsSidecarCandidates {
   pub rowids : Array[Int64] // strictly descending, deduplicated, all <= end_rowid
@@ -882,6 +884,21 @@ fn commit_jobs_batch_tx(
           }
         }
       }
+      let empty_postings = cur_meta.postings_count == 0L
+      let max_existing_chunk : Option[Int64] = if !empty_postings && cur_meta.has_last_rowid {
+        Some(if cur_meta.last_rowid >= 0L { cur_meta.last_rowid >> SIDECAR_CHUNK_SHIFT } else { -1L })
+      } else {
+        None
+      }
+      sort_by(posting_keys, fn(a : Int64, b : Int64) -> Int {
+        let ga = unpack_gram(a)
+        let gb = unpack_gram(b)
+        if ga < gb { -1 } else if ga > gb { 1 } else {
+          let ca = unpack_chunk(a)
+          let cb = unpack_chunk(b)
+          if ca < cb { -1 } else if ca > cb { 1 } else { 0 }
+        }
+      })
       let mut p_cnt = cur_meta.postings_count
       let mut p_xor = cur_meta.postings_xor
       let mut selects = 0
@@ -889,14 +906,22 @@ fn commit_jobs_batch_tx(
       let mut updates = 0
       let mut wi = 0
       let total_keys = posting_keys.length()
+      let ins_rows : Array[PostingWriteRow] = []
+      let upd_rows : Array[PostingWriteRow] = []
       while wi < total_keys {
-        let wend = if wi + 512 < total_keys { wi + 512 } else { total_keys }
+        let wend = if wi + SIDECAR_PREFETCH_WINDOW < total_keys { wi + SIDECAR_PREFETCH_WINDOW } else { total_keys }
         let existing : Map[Int64, Bytes] = Map::new()
-        if p_cnt > 0L {
-          selects = selects + prefetch_postings_window(tx, posting_keys, postings_batch, wi, wend, existing)?
+        if !empty_postings {
+          selects = selects + prefetch_postings_window(
+            tx,
+            posting_keys,
+            postings_batch,
+            wi,
+            wend,
+            existing,
+            max_existing_chunk=max_existing_chunk,
+          )?
         }
-        let ins_rows : Array[PostingWriteRow] = []
-        let upd_rows : Array[PostingWriteRow] = []
         for i in wi..<wend {
           let pk = posting_keys[i]
           let raw_adds = match postings_batch.get(pk) {
@@ -911,6 +936,9 @@ fn commit_jobs_batch_tx(
             None => {
               let (blob, new_crc) = posting_encode(gram, chunk, adds)
               ins_rows.push(PostingWriteRow::{ gram: gram.to_int64(), chunk, data: blob })
+              if ins_rows.length() >= 64 {
+                inserts = inserts + flush_posting_writes(tx, ins_rows, false)?
+              }
               p_cnt = p_cnt + 1L
               p_xor = p_xor ^ posting_row_hash64(gram, chunk, new_crc)
             }
@@ -923,6 +951,9 @@ fn commit_jobs_batch_tx(
                 Ok(None) => ()
                 Ok(Some((new_blob, _, _, new_crc))) => {
                   upd_rows.push(PostingWriteRow::{ gram: gram.to_int64(), chunk, data: new_blob })
+                  if upd_rows.length() >= 64 {
+                    updates = updates + flush_posting_writes(tx, upd_rows, true)?
+                  }
                   p_xor = p_xor ^ posting_row_hash64(gram, chunk, old_crc) ^ posting_row_hash64(gram, chunk, new_crc)
                 }
                 Err(r) => return Err(TxAbort::Rebuild(r))
@@ -930,13 +961,13 @@ fn commit_jobs_batch_tx(
             }
           }
         }
-        if ins_rows.length() > 0 {
-          inserts = inserts + flush_posting_writes(tx, ins_rows, false)?
-        }
-        if upd_rows.length() > 0 {
-          updates = updates + flush_posting_writes(tx, upd_rows, true)?
-        }
         wi = wend
+      }
+      if ins_rows.length() > 0 {
+        inserts = inserts + flush_posting_writes(tx, ins_rows, false)?
+      }
+      if upd_rows.length() > 0 {
+        updates = updates + flush_posting_writes(tx, upd_rows, true)?
       }
       let next_sv = match new_main_sv { Some(sv) => sv; None => cur_meta.main_schema_version }
       let next_meta = JobsSidecarMeta::{
@@ -1124,6 +1155,10 @@ pub fn JobsSidecarIndexBuilder::step(
   }
   if scanned.length() == 0 {
     if use_stage {
+      match self.stage {
+        Some(st) => if sv_to_refresh.is_some() { st.pending_main_sv = sv_to_refresh }
+        None => ()
+      }
       match self.flush_cold_stage(sidecar_db, true) {
         Ok(()) => return SidecarStepResult::Done(0, 0)
         Err(TxAbort::Rebuild(r)) => return SidecarStepResult::NeedsRebuild(r)
@@ -1208,7 +1243,7 @@ pub fn JobsSidecarIndexBuilder::step(
     }
   }
   let more = scanned.length() >= eff_batch
-  if !cur_meta.ready {
+  if !cur_meta.ready || use_stage || more {
     let st = match self.stage {
       Some(s) => s
       None => {
@@ -1245,7 +1280,12 @@ pub fn JobsSidecarIndexBuilder::step(
         Err(TxAbort::Err(e)) => return SidecarStepResult::Error(e)
       }
     }
-    if st.staged_adds >= JOBS_SIDECAR_COLD_STAGE_MAX_ADDS || st.staged_rows >= JOBS_SIDECAR_COLD_STAGE_MAX_ROWS {
+    let (max_adds, max_rows) = if cur_meta.ready {
+      (JOBS_SIDECAR_INCR_STAGE_MAX_ADDS, JOBS_SIDECAR_INCR_STAGE_MAX_ROWS)
+    } else {
+      (JOBS_SIDECAR_COLD_STAGE_MAX_ADDS, JOBS_SIDECAR_COLD_STAGE_MAX_ROWS)
+    }
+    if st.staged_adds >= max_adds || st.staged_rows >= max_rows {
       match self.flush_cold_stage(sidecar_db, false) {
         Ok(()) => ()
         Err(TxAbort::Rebuild(r)) => return SidecarStepResult::NeedsRebuild(r)

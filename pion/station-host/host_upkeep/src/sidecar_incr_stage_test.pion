@@ -1,0 +1,756 @@
+// Deterministic zero-sleep tests for Wave P4v PR1:
+// - jobs_sidecar cold build spanning multiple windows (>512 unique (gram, chunk)) does 0 posting SELECTs.
+// - jobs_sidecar monotonic new chunk skip (pure chunk 1 == 0 SELECTs; mixed chunk 0 tail + chunk 1 head merges cleanly).
+// - search_sidecar monotonic new chunk skip (pure chunk 1 == 0 SELECTs; mixed chunk 0 tail + chunk 1 head == 1 SELECT).
+// - Both sides ready==true multi-batch incremental staging (flush_count==1, reduced SELECTs, flush_staged keeps ready=1,
+//   Conflict("meta_cas_mismatch") and discard_stage leave base_meta intact, jobs 0-row tail refreshes sv_to_refresh).
+
+import "base_codec"
+import "builders_search"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn sis_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-sis-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn sis_cleanup(dir : String) -> Unit {
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn sis_init_main(path : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/w','tok',1,1,'mine')",
+      [],
+    ).is_ok(),
+    "insert session",
+  )
+  db
+}
+
+fn sis_insert_job_rowid(tx : sql_db::Db, rid : Int64, name : String, cmd : String) -> Unit {
+  let id = "j-" + rid.to_string()
+  let r = tx.run_args(
+    "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,token,state,started_at,log) VALUES(?1,?2,'s1',?3,?4,'/w',?5,'running',100,'')",
+    [
+      sql_db::SqlArg::I64(rid),
+      sql_db::SqlArg::Str(id),
+      sql_db::SqlArg::Str(name),
+      sql_db::SqlArg::Str(cmd),
+      sql_db::SqlArg::Str("t-" + id),
+    ],
+  )
+  debug_assert(r.is_ok(), "insert job rowid " + rid.to_string())
+}
+
+fn sis_insert_entry(tx : sql_db::Db, thread : Int64, n : Int64, text : String) -> Unit {
+  let r = tx.run_args(
+    "INSERT INTO entries(thread,n,kind,target,author_kind,author,text,attachments,at) VALUES(?1,?2,'message',NULL,'person','lin@example.com',?3,'[]',?4)",
+    [
+      sql_db::SqlArg::I64(thread),
+      sql_db::SqlArg::I64(n),
+      sql_db::SqlArg::Str(text),
+      sql_db::SqlArg::I64(1000L + thread * 100L + n),
+    ],
+  )
+  debug_assert(r.is_ok(), "insert entry")
+}
+
+fn sis_jobs_query(main_db : sql_db::Db, sc_db : sql_db::Db, query : String, end_rowid : Int64) -> Array[Int64] {
+  let out : Array[Int64] = []
+  builders_search::with_jobs_sidecar_candidates(
+    main_db,
+    sc_db,
+    builders_search::terms(query),
+    end_rowid,
+    builders_search::read_jobs_sidecar_epoch,
+    fn(lk : builders_search::JobsSidecarLookup) -> Unit {
+      match lk {
+        builders_search::JobsSidecarLookup::Candidates(c) => {
+          for r in c.rowids { out.push(r) }
+        }
+        builders_search::JobsSidecarLookup::Fallback(reason) => panic("jobs query fallback: " + reason)
+      }
+    },
+  )
+  out
+}
+
+fn sis_tok3(idx : Int) -> String {
+  let letters = [
+    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+    "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+  ]
+  let a = (idx / 676) % 26
+  let b = (idx / 26) % 26
+  let c = idx % 26
+  letters[a] + letters[b] + letters[c]
+}
+
+fn sis_tok_run(start : Int, count : Int) -> String {
+  let mut s = ""
+  for k in 0..<count {
+    if k > 0 { s = s + " " }
+    s = s + sis_tok3(start + k)
+  }
+  s
+}
+
+fn sis_search_has_block(main_db : sql_db::Db, sc_db : sql_db::Db, query : String, thread : Int64, block : Int64) -> Bool {
+  let mut found = false
+  builders_search::with_sidecar_candidates(
+    main_db,
+    sc_db,
+    builders_search::terms(query),
+    builders_search::read_sidecar_epoch,
+    fn(lk : builders_search::SidecarLookup) -> Unit {
+      match lk {
+        builders_search::SidecarLookup::Candidates(c) => {
+          match c.threads.get(thread) {
+            Some(builders_search::ThreadCandidate::AllBlocks) => panic("unexpected AllBlocks candidate for " + query)
+            Some(builders_search::ThreadCandidate::Blocks(bs)) => {
+              for b in bs {
+                if b == block { found = true }
+              }
+            }
+            None => ()
+          }
+        }
+        builders_search::SidecarLookup::Fallback(reason) => panic("search query fallback: " + reason)
+      }
+    },
+  )
+  found
+}
+
+fn sis_jobs_count_postings(sc_db : sql_db::Db) -> Int64 {
+  let mut cnt = 0L
+  debug_assert(
+    sc_db.each_row_args("SELECT COUNT(*) FROM postings", [], fn(cur : sql_db::RowCursor) -> Unit {
+      cnt = cur.raw_i64(0)
+    }).is_ok(),
+    "count postings",
+  )
+  cnt
+}
+
+fn sis_run_jobs_done(b : builders_search::JobsSidecarIndexBuilder, main_db : sql_db::Db, sc_db : sql_db::Db, batch : Int) -> Int {
+  let mut progresses = 0
+  for _ in 0..<200 {
+    match b.step(main_db, sc_db, batch, builders_search::read_jobs_sidecar_epoch) {
+      builders_search::SidecarStepResult::Progress(_, _) => progresses = progresses + 1
+      builders_search::SidecarStepResult::Done(_, _) => return progresses
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("jobs rebuild: " + r)
+      builders_search::SidecarStepResult::Conflict(r) => panic("jobs conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("jobs err: " + e)
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("jobs legacy")
+    }
+  }
+  panic("jobs step did not finish")
+}
+
+fn sis_run_search_done(b : builders_search::SidecarIndexBuilder, main_db : sql_db::Db, sc_db : sql_db::Db, batch : Int) -> Int {
+  let mut progresses = 0
+  for _ in 0..<200 {
+    match b.step(main_db, sc_db, batch, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Progress(_, _) => progresses = progresses + 1
+      builders_search::SidecarStepResult::Done(_, _) => return progresses
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("search rebuild: " + r)
+      builders_search::SidecarStepResult::Conflict(r) => panic("search conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("search err: " + e)
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("search legacy")
+    }
+  }
+  panic("search step did not finish")
+}
+
+test "p4v: jobs_sidecar cold build across multiple windows does 0 posting SELECTs" (w : World) {
+  station_sys::set_world(w)
+  let dir = sis_tmp("jobs-cold")
+  let main_path = dir + "/stillfail.db"
+  let sc_path = dir + "/jobs-v1-1.db"
+  let main_db = sis_init_main(main_path)
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(main_db).is_ok(), "epoch")
+  // Seed 300 jobs each with 20 distinct 3-letter base-26 tokens => >4,096 unique (gram, chunk) keys
+  // in a single cold flush (spans multiple SIDECAR_PREFETCH_WINDOW=4096 windows).
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<300 {
+        sis_insert_job_rowid(tx, (i + 1).to_int64(), "coldjob", sis_tok_run(i * 20, 20))
+      }
+      Ok(())
+    }).is_ok(),
+    "seed cold",
+  )
+  let sc_w = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::JobsSidecarIndexBuilder::new()
+  let _ = sis_run_jobs_done(b, main_db, sc_w, 64)
+  let p_cnt = sis_jobs_count_postings(sc_w)
+  debug_assert(p_cnt > 4096L, "expected >4096 unique postings, got " + p_cnt.to_string())
+  debug_assert(b.flush_count == 1, "expected 1 cold flush, got " + b.flush_count.to_string())
+  debug_assert(b.postings_select_count == 0, "cold build must issue 0 posting SELECTs, got " + b.postings_select_count.to_string())
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "cold integrity")
+  sc_w.close()
+  main_db.close()
+  sis_cleanup(dir)
+}
+
+test "p4v: jobs_sidecar cross-4096-window mixed INSERT and UPDATE non-64-multiple remainders" (w : World) {
+  station_sys::set_world(w)
+  let dir = sis_tmp("jobs-mixed-4096")
+  let main_path = dir + "/stillfail.db"
+  let sc_path = dir + "/jobs-v1-1.db"
+  let main_db = sis_init_main(main_path)
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(main_db).is_ok(), "epoch")
+  // Seed 250 jobs with 5,000 unique 3-letter tokens (idx 0..4999) in chunk 0.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<250 {
+        sis_insert_job_rowid(tx, (i + 1).to_int64(), "mix", sis_tok_run(i * 20, 20))
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 250 jobs",
+  )
+  let sc_w = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::JobsSidecarIndexBuilder::new()
+  let _ = sis_run_jobs_done(b, main_db, sc_w, 512)
+  let p_seed = sis_jobs_count_postings(sc_w)
+  debug_assert(p_seed > 4096L, "expected seed postings >4096, got " + p_seed.to_string())
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "seed integrity")
+
+  // Single incremental flush (215 rows < 512 batch):
+  // - 110 rows reuse 2,200 existing tokens (UPDATE, 2200 % 64 == 24)
+  // - 105 rows add 2,100 brand-new tokens (INSERT, 2100 % 64 == 52)
+  // Total unique (gram, chunk) keys in one flush > 4,096.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<110 {
+        sis_insert_job_rowid(tx, (251 + i).to_int64(), "mix", sis_tok_run(i * 20, 20))
+      }
+      for i in 0..<105 {
+        sis_insert_job_rowid(tx, (361 + i).to_int64(), "mix", sis_tok_run(6000 + i * 20, 20))
+      }
+      Ok(())
+    }).is_ok(),
+    "append mixed 215 jobs",
+  )
+  b.flush_count = 0
+  b.postings_select_count = 0
+  b.postings_insert_count = 0
+  b.postings_update_count = 0
+  let _ = sis_run_jobs_done(b, main_db, sc_w, 512)
+  let p_after = sis_jobs_count_postings(sc_w)
+  let inserted_rows = p_after - p_seed
+  debug_assert(b.flush_count == 1, "expected single flush, got " + b.flush_count.to_string())
+  // Note: `postings_insert_count` / `postings_update_count` count batched SQL statements (up to 64 rows each),
+  // and `postings_select_count` counts <=128-gram IN queries (at most 32 per 4,096-key window).
+  debug_assert(
+    inserted_rows >= 2100L && inserted_rows % 64L != 0L,
+    "expected non-64-multiple inserted rows >=2100, got " + inserted_rows.to_string(),
+  )
+  debug_assert(
+    b.postings_insert_count >= 33,
+    "expected >=33 batched INSERT statements (>=2100 rows / 64), got " + b.postings_insert_count.to_string(),
+  )
+  debug_assert(
+    b.postings_update_count >= 35,
+    "expected >=35 batched UPDATE statements (>=2200 rows / 64), got " + b.postings_update_count.to_string(),
+  )
+  debug_assert(
+    b.postings_select_count > 32,
+    "expected flush to cross 4096 prefetch window (>32 SELECTs), got " + b.postings_select_count.to_string(),
+  )
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "mixed 4096 integrity")
+  debug_assert(sis_jobs_query(main_db, sc_w, sis_tok3(0), 1000L) == [251L, 1L], "old updated first token")
+  debug_assert(sis_jobs_query(main_db, sc_w, sis_tok3(1100), 1000L) == [306L, 56L], "old updated mid token")
+  debug_assert(sis_jobs_query(main_db, sc_w, sis_tok3(2199), 1000L) == [360L, 110L], "old updated last token")
+  debug_assert(sis_jobs_query(main_db, sc_w, sis_tok3(6000), 1000L) == [361L], "new inserted first token")
+  debug_assert(sis_jobs_query(main_db, sc_w, sis_tok3(7050), 1000L) == [413L], "new inserted mid token")
+  debug_assert(sis_jobs_query(main_db, sc_w, sis_tok3(8099), 1000L) == [465L], "new inserted last token")
+
+  sc_w.close()
+  main_db.close()
+  sis_cleanup(dir)
+}
+
+test "p4v: search_sidecar attachment_changes tombstone revisions flush at SIDECAR_ATT_DELTA_CAP" (w : World) {
+  station_sys::set_world(w)
+  let dir = sis_tmp("search-att-tomb")
+  let main_path = dir + "/stillfail.db"
+  let sc_path = dir + "/v1-1.db"
+  let main_db = sis_init_main(main_path)
+  debug_assert(
+    main_db.exec(
+      "CREATE TABLE IF NOT EXISTS attachment_changes (rev INTEGER PRIMARY KEY AUTOINCREMENT, thread INTEGER NOT NULL, letter INTEGER NOT NULL, n INTEGER NOT NULL, UNIQUE(thread, letter, n));" +
+      "CREATE TRIGGER IF NOT EXISTS attachment_changes_entries AFTER UPDATE OF attachments ON entries WHEN OLD.attachments IS NOT NEW.attachments BEGIN INSERT INTO attachment_changes(thread, letter, n) VALUES(NEW.thread, 0, NEW.n) ON CONFLICT(thread, letter, n) DO UPDATE SET rev = excluded.rev; END;",
+    ).is_ok(),
+    "install attachment_changes trigger",
+  )
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(main_db).is_ok(), "epoch")
+  // Keep n=0 (head anchor) and n=641 (tail anchor); delete middle n=1..640 after attachment updates
+  // so search_sidecar_epoch does not bump and entries_batch/att_entries stay empty.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<642 {
+        sis_insert_entry(tx, 1L, i.to_int64(), "tombseed msg" + i.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 642 entries",
+  )
+  let sc_w = match builders_search::open_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::SidecarIndexBuilder::new()
+  let _ = sis_run_search_done(b, main_db, sc_w, 256)
+  let ep0 = builders_search::read_sidecar_epoch(main_db)
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "seed integrity")
+
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      let _ = tx.exec("UPDATE entries SET attachments = '[{\"name\":\"tomb.txt\"}]' WHERE thread = 1 AND n >= 1 AND n <= 640")?
+      let _ = tx.exec("DELETE FROM entries WHERE thread = 1 AND n >= 1 AND n <= 640")?
+      Ok(())
+    }).is_ok(),
+    "write 640 attachment tombstones",
+  )
+  debug_assert(builders_search::read_sidecar_epoch(main_db) == ep0, "middle delete must not bump epoch")
+
+  b.reset_metrics()
+  for step_i in 1..<4 {
+    match b.step(main_db, sc_w, 128, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Progress(0, 128) => ()
+      _ => panic("expected Progress(0, 128) on tombstone step " + step_i.to_string())
+    }
+    debug_assert(b.flush_count == 0, "must not flush before SIDECAR_ATT_DELTA_CAP")
+    debug_assert(b.has_staged(), "stage must remain active before cap")
+  }
+  // Step 4 hits staged_att_batch_rows == 512 == SIDECAR_ATT_DELTA_CAP and auto-flushes.
+  match b.step(main_db, sc_w, 128, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(0, 512) => ()
+    _ => panic("expected Progress(0, 512) auto-flush on step 4")
+  }
+  debug_assert(b.flush_count == 1, "expected 1 auto-flush at SIDECAR_ATT_DELTA_CAP, got " + b.flush_count.to_string())
+  debug_assert(!b.has_staged(), "stage must clear after auto-flush")
+  let mid_snap = match builders_search::read_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(mid_snap.ready && mid_snap.last_att_rev == 512L, "expected ready=true and last_att_rev=512, got " + mid_snap.last_att_rev.to_string())
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "mid tombstone integrity")
+  sc_w.close()
+
+  // Reopen fresh writer and builder to verify seamless resume to Done.
+  let sc_w2 = match builders_search::open_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b2 = builders_search::SidecarIndexBuilder::new()
+  let _ = sis_run_search_done(b2, main_db, sc_w2, 128)
+  let end_snap = match builders_search::read_sidecar_meta_snapshot(sc_w2) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(end_snap.ready && end_snap.last_att_rev == 640L, "expected final last_att_rev=640, got " + end_snap.last_att_rev.to_string())
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w2) is Ok(true), "final tombstone integrity")
+  sc_w2.close()
+  main_db.close()
+  sis_cleanup(dir)
+}
+
+test "p4v: jobs_sidecar monotonic chunk skip (pure chunk 1 == 0 SELECTs, mixed chunk 0+1 merges cleanly)" (w : World) {
+  station_sys::set_world(w)
+  let dir = sis_tmp("jobs-chunk-skip")
+  let main_path = dir + "/stillfail.db"
+  let sc_path = dir + "/jobs-v1-1.db"
+  let main_db = sis_init_main(main_path)
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(main_db).is_ok(), "epoch")
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      sis_insert_job_rowid(tx, 10L, "c0first", "sharedtok onlychunk0")
+      sis_insert_job_rowid(tx, 4093L, "c0near", "sharedtok tailnear")
+      Ok(())
+    }).is_ok(),
+    "seed chunk 0",
+  )
+  let sc_w = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::JobsSidecarIndexBuilder::new()
+  let _ = sis_run_jobs_done(b, main_db, sc_w, 64)
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "seed integrity")
+
+  // Pure chunk 1 (rowid >= 4096): 0 SELECTs, searchable, intact.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      sis_insert_job_rowid(tx, 4096L, "c1head", "sharedtok purechunk1a")
+      sis_insert_job_rowid(tx, 4100L, "c1body", "sharedtok purechunk1b")
+      Ok(())
+    }).is_ok(),
+    "append pure chunk 1",
+  )
+  b.postings_select_count = 0
+  let _ = sis_run_jobs_done(b, main_db, sc_w, 64)
+  debug_assert(b.postings_select_count == 0, "pure chunk 1 must issue 0 SELECTs, got " + b.postings_select_count.to_string())
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "pure chunk 1 integrity")
+  let got_pure = sis_jobs_query(main_db, sc_w, "sharedtok", 5000L)
+  debug_assert(got_pure == [4100L, 4096L, 4093L, 10L], "pure chunk 1 query parity")
+
+  // Mixed batch spanning chunk 0 tail (4094, 4095) and chunk 1 head (4096, 4097) on a fresh DB.
+  let main_path2 = dir + "/stillfail2.db"
+  let sc_path2 = dir + "/jobs-v1-2.db"
+  let main_db2 = sis_init_main(main_path2)
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(main_db2).is_ok(), "epoch2")
+  debug_assert(
+    main_db2.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      sis_insert_job_rowid(tx, 10L, "m0a", "mixgram zero1")
+      sis_insert_job_rowid(tx, 4093L, "m0b", "mixgram zero2")
+      Ok(())
+    }).is_ok(),
+    "seed mixed chunk 0",
+  )
+  let sc_w2 = match builders_search::open_jobs_sidecar_writer(sc_path2, main_path2) { Ok(d) => d; Err(e) => panic(e) }
+  let b2 = builders_search::JobsSidecarIndexBuilder::new()
+  let _ = sis_run_jobs_done(b2, main_db2, sc_w2, 64)
+  debug_assert(
+    main_db2.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      sis_insert_job_rowid(tx, 4094L, "m0tail1", "mixgram c0t1")
+      sis_insert_job_rowid(tx, 4095L, "m0tail2", "mixgram c0t2")
+      sis_insert_job_rowid(tx, 4096L, "m1head1", "mixgram c1h1")
+      sis_insert_job_rowid(tx, 4097L, "m1head2", "mixgram c1h2")
+      Ok(())
+    }).is_ok(),
+    "append mixed batch",
+  )
+  b2.postings_select_count = 0
+  let _ = sis_run_jobs_done(b2, main_db2, sc_w2, 64)
+  debug_assert(b2.postings_select_count == 1, "mixed batch fetches only chunk 0 (1 SELECT), got " + b2.postings_select_count.to_string())
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w2) is Ok(true), "mixed integrity")
+  let got_mix = sis_jobs_query(main_db2, sc_w2, "mixgram", 5000L)
+  debug_assert(got_mix == [4097L, 4096L, 4095L, 4094L, 4093L, 10L], "mixed batch query parity")
+  debug_assert(sis_jobs_query(main_db2, sc_w2, "c1h2", 5000L) == [4097L], "mixed chunk 1 unique query")
+
+  sc_w2.close()
+  main_db2.close()
+  sc_w.close()
+  main_db.close()
+  sis_cleanup(dir)
+}
+
+test "p4v: search_sidecar monotonic chunk skip (pure chunk 1 == 0 SELECTs, mixed chunk 0+1 == 1 SELECT)" (w : World) {
+  station_sys::set_world(w)
+  let dir = sis_tmp("search-chunk-skip")
+  let main_path = dir + "/stillfail.db"
+  let sc_path = dir + "/v1-1.db"
+  let main_db = sis_init_main(main_path)
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(main_db).is_ok(), "epoch")
+  // Seed 4,095 distinct blocks (bid 1..4095, next_bid == 4096 -> chunk 0 completely full).
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for blk in 0..<4095 {
+        sis_insert_entry(tx, 1L, blk.to_int64() * 64L, "scshared blk" + blk.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 4095 blocks",
+  )
+  let sc_w = match builders_search::open_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::SidecarIndexBuilder::new()
+  let _ = sis_run_search_done(b, main_db, sc_w, 4096)
+  let snap0 = match builders_search::read_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(snap0.ready, "seed ready")
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "seed integrity")
+
+  // Pure chunk 1 (bid 4096, 4097): 0 posting SELECTs!
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      sis_insert_entry(tx, 1L, 4095L * 64L, "scshared purechunk1a")
+      sis_insert_entry(tx, 1L, 4096L * 64L, "scshared purechunk1b")
+      Ok(())
+    }).is_ok(),
+    "append pure chunk 1 blocks",
+  )
+  b.reset_metrics()
+  let _ = sis_run_search_done(b, main_db, sc_w, 256)
+  debug_assert(b.postings_select_count == 0, "pure chunk 1 search must do 0 SELECTs, got " + b.postings_select_count.to_string())
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "pure chunk 1 integrity")
+  debug_assert(sis_search_has_block(main_db, sc_w, "purechunk1a", 1L, 4095L), "chunk 1 block 4095 found")
+  debug_assert(sis_search_has_block(main_db, sc_w, "purechunk1b", 1L, 4096L), "chunk 1 block 4096 found")
+
+  // Mixed batch spanning chunk 0 tail (bid=4095) and chunk 1 head (bid=4096) on fresh DB.
+  let main_path2 = dir + "/stillfail2.db"
+  let sc_path2 = dir + "/v1-2.db"
+  let main_db2 = sis_init_main(main_path2)
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(main_db2).is_ok(), "epoch2")
+  debug_assert(
+    main_db2.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for blk in 0..<4094 {
+        sis_insert_entry(tx, 1L, blk.to_int64() * 64L, "mxshared mblk" + blk.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 4094 blocks",
+  )
+  let sc_w2 = match builders_search::open_sidecar_writer(sc_path2, main_path2) { Ok(d) => d; Err(e) => panic(e) }
+  let b2 = builders_search::SidecarIndexBuilder::new()
+  let _ = sis_run_search_done(b2, main_db2, sc_w2, 4096)
+  debug_assert(
+    main_db2.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      sis_insert_entry(tx, 1L, 4094L * 64L, "mxshared mxtail0")
+      sis_insert_entry(tx, 1L, 4095L * 64L, "mxshared mxhead1")
+      Ok(())
+    }).is_ok(),
+    "append mixed search batch",
+  )
+  b2.reset_metrics()
+  let _ = sis_run_search_done(b2, main_db2, sc_w2, 256)
+  debug_assert(b2.postings_select_count == 1, "mixed search batch must fetch only chunk 0 (1 SELECT), got " + b2.postings_select_count.to_string())
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w2) is Ok(true), "mixed search integrity")
+  debug_assert(sis_search_has_block(main_db2, sc_w2, "mxtail0", 1L, 4094L), "mixed chunk 0 tail found")
+  debug_assert(sis_search_has_block(main_db2, sc_w2, "mxhead1", 1L, 4095L), "mixed chunk 1 head found")
+
+  sc_w2.close()
+  main_db2.close()
+  sc_w.close()
+  main_db.close()
+  sis_cleanup(dir)
+}
+
+test "p4v: jobs_sidecar ready==true multi-batch staging, flush_staged, Conflict, discard_stage, and 0-row tail sv refresh" (w : World) {
+  station_sys::set_world(w)
+  let dir = sis_tmp("jobs-incr-stage")
+  let main_path = dir + "/stillfail.db"
+  let sc_path = dir + "/jobs-v1-1.db"
+  let main_db = sis_init_main(main_path)
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(main_db).is_ok(), "epoch")
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<21 {
+        sis_insert_job_rowid(tx, i.to_int64(), "seed-" + i.to_string(), "commonword sharedarg seedtok" + i.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 20 jobs",
+  )
+  let sc_w = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::JobsSidecarIndexBuilder::new()
+  let _ = sis_run_jobs_done(b, main_db, sc_w, 64)
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "seed ok")
+
+  // 1. Multi-batch catchup: 63 new rows at batch=16 => 3x Progress + 1x Done, flush_count == 1.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 21..<84 {
+        sis_insert_job_rowid(tx, i.to_int64(), "inc-" + i.to_string(), "commonword sharedarg inctok" + i.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "append 63 jobs",
+  )
+  b.flush_count = 0
+  b.postings_select_count = 0
+  let progs = sis_run_jobs_done(b, main_db, sc_w, 16)
+  debug_assert(progs == 3, "expected 3 Progress steps, got " + progs.to_string())
+  debug_assert(b.flush_count == 1, "expected 1 flush for 63 rows, got " + b.flush_count.to_string())
+  // 63 rows with distinct `inctok{i}` tokens exceed one 128-gram IN-bucket (2 SELECTs in 1 flush vs >=4 across 4 flushes).
+  debug_assert(b.postings_select_count > 0 && b.postings_select_count <= 2, "expected <=2 batched SELECTs for 63 rows, got " + b.postings_select_count.to_string())
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "multi-batch integrity")
+  debug_assert(sis_jobs_query(main_db, sc_w, "commonword", 1000L).length() == 83, "all 83 rows indexed")
+  debug_assert(sis_jobs_query(main_db, sc_w, "inctok83", 1000L) == [83L], "last row indexed")
+
+  // 2. Mid-incremental-staging flush_staged keeps ready == true and advances watermark.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 84..<116 {
+        sis_insert_job_rowid(tx, i.to_int64(), "fl-" + i.to_string(), "commonword flushstage" + i.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "append 32 jobs for flush_staged",
+  )
+  match b.step(main_db, sc_w, 16, builders_search::read_jobs_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(16, _) => ()
+    _ => panic("expected Progress(16)")
+  }
+  debug_assert(b.has_staged(), "stage active")
+  debug_assert(b.flush_staged(sc_w).is_ok(), "flush_staged ok")
+  debug_assert(!b.has_staged(), "stage cleared after flush_staged")
+  let mid_snap = match builders_search::read_jobs_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(mid_snap.ready && mid_snap.last_rowid == 99L, "flush_staged kept ready=1 and advanced to 99")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "mid integrity")
+  let _ = sis_run_jobs_done(b, main_db, sc_w, 16)
+  debug_assert(sis_jobs_query(main_db, sc_w, "flushstage115", 1000L) == [115L], "tail resumed after flush_staged")
+
+  // 3. discard_stage leaves disk at base_meta and intact.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 116..<148 {
+        sis_insert_job_rowid(tx, i.to_int64(), "ds-" + i.to_string(), "commonword discardtok" + i.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "append 32 jobs for discard",
+  )
+  let base_snap = match builders_search::read_jobs_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
+  match b.step(main_db, sc_w, 16, builders_search::read_jobs_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(16, _) => ()
+    _ => panic("expected Progress(16) before discard")
+  }
+  debug_assert(b.has_staged(), "stage active before discard")
+  b.discard_stage()
+  debug_assert(!b.has_staged(), "stage cleared by discard")
+  let after_ds = match builders_search::read_jobs_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(after_ds.last_rowid == base_snap.last_rowid && after_ds.meta_crc == base_snap.meta_crc, "discard left disk at base_meta")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "after discard integrity")
+
+  // 4. External advance during incremental staging triggers Conflict("meta_cas_mismatch").
+  match b.step(main_db, sc_w, 16, builders_search::read_jobs_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(16, _) => ()
+    _ => panic("expected Progress(16) for conflict")
+  }
+  let sc_ext = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b_ext = builders_search::JobsSidecarIndexBuilder::new()
+  let _ = sis_run_jobs_done(b_ext, main_db, sc_ext, 64)
+  sc_ext.close()
+  match b.flush_staged(sc_w) {
+    Err("meta_cas_mismatch") => ()
+    Err(e) => panic("expected meta_cas_mismatch, got " + e)
+    Ok(()) => panic("expected Conflict error")
+  }
+  debug_assert(!b.has_staged(), "stage cleared on conflict")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "after conflict integrity")
+
+  // 5. 0-row tail step accompanied by unrelated DDL refreshes main_schema_version.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 148..<164 {
+        sis_insert_job_rowid(tx, i.to_int64(), "sv-" + i.to_string(), "commonword svtail" + i.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "append exact 16 jobs",
+  )
+  match b.step(main_db, sc_w, 16, builders_search::read_jobs_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(16, _) => ()
+    _ => panic("expected Progress(16) for exact batch")
+  }
+  debug_assert(b.has_staged(), "staged waiting for 0-row tail")
+  debug_assert(main_db.exec("CREATE TABLE p4v_unrelated_ddl (x INTEGER)").is_ok(), "unrelated DDL")
+  let new_sv = match main_db.schema_version_i64() { Ok(v) => v.to_string(); Err(e) => panic(e.message) }
+  match b.step(main_db, sc_w, 16, builders_search::read_jobs_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(0, 0) => ()
+    _ => panic("expected Done(0, 0) on 0-row tail")
+  }
+  let sv_snap = match builders_search::read_jobs_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(sv_snap.ready && sv_snap.last_rowid == 163L && sv_snap.main_schema_version == new_sv, "0-row tail persisted sv_to_refresh")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "sv tail integrity")
+
+  sc_w.close()
+  main_db.close()
+  sis_cleanup(dir)
+}
+
+test "p4v: search_sidecar ready==true multi-batch staging, flush_staged, Conflict, and discard_stage" (w : World) {
+  station_sys::set_world(w)
+  let dir = sis_tmp("search-incr-stage")
+  let main_path = dir + "/stillfail.db"
+  let sc_path = dir + "/v1-1.db"
+  let main_db = sis_init_main(main_path)
+  debug_assert(builders_search::ensure_sidecar_epoch_installed(main_db).is_ok(), "epoch")
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<20 {
+        sis_insert_entry(tx, 1L, i.to_int64(), "commonword sharedarg seedmsg" + i.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "seed 20 entries",
+  )
+  let sc_w = match builders_search::open_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::SidecarIndexBuilder::new()
+  let _ = sis_run_search_done(b, main_db, sc_w, 64)
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "seed ok")
+
+  // 1. Multi-batch catchup: 63 new entries at batch=16 => 3x Progress + 1x Done, flush_count == 1.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 20..<83 {
+        sis_insert_entry(tx, 1L, i.to_int64(), "commonword sharedarg incmsg" + i.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "append 63 entries",
+  )
+  b.reset_metrics()
+  let progs = sis_run_search_done(b, main_db, sc_w, 16)
+  debug_assert(progs == 3, "expected 3 Progress steps, got " + progs.to_string())
+  debug_assert(b.flush_count == 1, "expected 1 flush for 63 entries, got " + b.flush_count.to_string())
+  debug_assert(b.postings_select_count == 1, "expected 1 batched SELECT for 63 entries, got " + b.postings_select_count.to_string())
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "multi-batch integrity")
+  debug_assert(sis_search_has_block(main_db, sc_w, "incmsg82", 1L, 1L), "last entry block indexed")
+
+  // 2. Mid-incremental-staging flush_staged keeps ready == true and resumes cleanly.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 83..<115 {
+        sis_insert_entry(tx, 1L, i.to_int64(), "commonword sflush" + i.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "append 32 entries",
+  )
+  match b.step(main_db, sc_w, 16, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(16, 0) => ()
+    _ => panic("expected Progress(16, 0)")
+  }
+  debug_assert(b.has_staged(), "search stage active")
+  match b.flush_staged(sc_w) {
+    builders_search::SidecarStepResult::Progress(_, _) => ()
+    _ => panic("expected Progress from flush_staged")
+  }
+  debug_assert(!b.has_staged(), "search stage cleared after flush_staged")
+  let mid_snap = match builders_search::read_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(mid_snap.ready && mid_snap.last_rowid == 99L, "search flush_staged kept ready=1 and advanced to 99")
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "search mid integrity")
+  let _ = sis_run_search_done(b, main_db, sc_w, 16)
+  debug_assert(sis_search_has_block(main_db, sc_w, "sflush114", 1L, 1L), "resumed entry indexed")
+
+  // 3. discard_stage leaves disk at base_meta and intact.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 115..<147 {
+        sis_insert_entry(tx, 1L, i.to_int64(), "commonword sdiscard" + i.to_string())
+      }
+      Ok(())
+    }).is_ok(),
+    "append 32 entries for discard",
+  )
+  let base_snap = match builders_search::read_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
+  match b.step(main_db, sc_w, 16, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(16, 0) => ()
+    _ => panic("expected Progress(16, 0) before discard")
+  }
+  b.discard_stage()
+  debug_assert(!b.has_staged(), "search stage cleared by discard")
+  let after_ds = match builders_search::read_sidecar_meta_snapshot(sc_w) { Ok(m) => m; Err(e) => panic(e) }
+  debug_assert(after_ds.last_rowid == base_snap.last_rowid && after_ds.meta_crc == base_snap.meta_crc, "discard kept base_meta")
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "after discard integrity")
+
+  // 4. External advance during incremental staging triggers Conflict("meta_cas_mismatch").
+  match b.step(main_db, sc_w, 16, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(16, 0) => ()
+    _ => panic("expected Progress(16, 0) for conflict")
+  }
+  let sc_ext = match builders_search::open_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b_ext = builders_search::SidecarIndexBuilder::new()
+  let _ = sis_run_search_done(b_ext, main_db, sc_ext, 64)
+  sc_ext.close()
+  match b.flush_staged(sc_w) {
+    builders_search::SidecarStepResult::Conflict("meta_cas_mismatch") => ()
+    _ => panic("expected Conflict(meta_cas_mismatch)")
+  }
+  debug_assert(!b.has_staged(), "search stage cleared on conflict")
+  debug_assert(builders_search::verify_sidecar_integrity(sc_w) is Ok(true), "after conflict integrity")
+
+  sc_w.close()
+  main_db.close()
+  sis_cleanup(dir)
+}

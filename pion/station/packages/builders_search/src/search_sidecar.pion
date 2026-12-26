@@ -98,6 +98,14 @@ pub let SIDECAR_COLD_STAGE_MAX_GRAMS : Int = 1500000
 
 pub let SIDECAR_COLD_STAGE_MAX_BLOCKS : Int = 65536
 
+pub let SIDECAR_INCR_STAGE_MAX_ENTRIES : Int = 4096
+
+pub let SIDECAR_INCR_STAGE_MAX_GRAMS : Int = 250000
+
+pub let SIDECAR_INCR_STAGE_MAX_BLOCKS : Int = 8192
+
+pub let SIDECAR_INCR_STAGE_MAX_EST_BYTES : Int = 32 * 1024 * 1024
+
 pub let SIDECAR_BUSY_WAIT_MS : Int = 250
 
 pub let SIDECAR_WRITER_CACHE_KIB : Int = 8192
@@ -2540,14 +2548,17 @@ pub fn SidecarIndexBuilder::step(
   }
   let pre_meta = match self.ensure_initialized(main_db, sidecar_db, read_epoch, expected_main_file_id, clock_us) {
     Ok(m) => m
-    Err(r) => return r
+    Err(r) => {
+      self.stage = None
+      return r
+    }
   }
 
   // Read one consistent snapshot batch from `main_db`, validating legacy, schema_version, snapshot-local
   // `read_epoch`, file identity, `first_rowid` lower bound, and `last_rowid` anchor BEFORE scanning `entries`.
   let mut active_stage : Option[SidecarColdStage] = match self.stage {
     Some(st) => {
-      if !pre_meta.ready && st.conn_token == sidecar_db.conn_token() && meta_cas_equal(st.base_meta, pre_meta) {
+      if st.conn_token == sidecar_db.conn_token() && meta_cas_equal(st.base_meta, pre_meta) {
         Some(st)
       } else {
         self.stage = None
@@ -2708,9 +2719,11 @@ pub fn SidecarIndexBuilder::step(
   let batch_entries_n = entries_batch.length()
   let batch_att_n = att_batch.length()
 
-  // For unpublished builds (`ready == 0`), immediately extract and deduplicate 3-grams per
-  // block into `SidecarColdStage` (reusing `BlockAccum`), dropping raw `ScannedEntry` strings right away.
-  if !pre_meta.ready {
+  // Stage unpublished builds (`ready == 0`) and multi-batch incremental catch-ups (`ready == 1`),
+  // immediately extracting and deduplicating 3-grams per block into `SidecarColdStage` (reusing
+  // `BlockAccum`) and dropping raw `ScannedEntry` strings right away. Single-batch incremental
+  // wakes (`pre_meta.ready && active_stage.is_none() && reached_end`) stay on the zero-stage fast path.
+  if !pre_meta.ready || active_stage.is_some() || !reached_end {
     let st = match active_stage {
       Some(s) => s
       None => {
@@ -2804,15 +2817,31 @@ pub fn SidecarIndexBuilder::step(
     if staged_rows > self.stage_peak_rows { self.stage_peak_rows = staged_rows }
     if st.staged_unique_grams > self.stage_peak_postings { self.stage_peak_postings = st.staged_unique_grams }
     if staged_bytes > self.stage_peak_bytes { self.stage_peak_bytes = staged_bytes }
-    let should_flush = reached_end ||
-    st.staged_unique_grams >= SIDECAR_COLD_STAGE_MAX_GRAMS ||
-    st.all_blocks.length() >= SIDECAR_COLD_STAGE_MAX_BLOCKS ||
-    staged_bytes >= SIDECAR_COLD_STAGE_MAX_EST_BYTES
+    let should_flush = if pre_meta.ready {
+      reached_end ||
+      st.staged_entries >= SIDECAR_INCR_STAGE_MAX_ENTRIES ||
+      st.staged_att_batch_rows >= SIDECAR_ATT_DELTA_CAP ||
+      st.staged_unique_grams >= SIDECAR_INCR_STAGE_MAX_GRAMS ||
+      st.all_blocks.length() >= SIDECAR_INCR_STAGE_MAX_BLOCKS ||
+      staged_bytes >= SIDECAR_INCR_STAGE_MAX_EST_BYTES
+    } else {
+      reached_end ||
+      st.staged_att_batch_rows >= SIDECAR_COLD_STAGE_MAX_BLOCKS ||
+      st.staged_unique_grams >= SIDECAR_COLD_STAGE_MAX_GRAMS ||
+      st.all_blocks.length() >= SIDECAR_COLD_STAGE_MAX_BLOCKS ||
+      staged_bytes >= SIDECAR_COLD_STAGE_MAX_EST_BYTES
+    }
     if !should_flush {
       return SidecarStepResult::Progress(batch_entries_n, batch_att_n)
     }
     self.stage = None
     if st.staged_entries == 0 && st.staged_att_batch_rows == 0 {
+      if pre_meta.ready {
+        match st.pending_main_schema_version {
+          Some(new_sv) => return self.refresh_main_schema_version_tx(sidecar_db, pre_meta, new_sv)
+          None => return SidecarStepResult::Done(0, 0)
+        }
+      }
       return self.mark_ready_empty(sidecar_db, pre_meta, st.pending_main_schema_version)
     }
     return self.flush_cold_stage_tx(sidecar_db, st, reached_end)
@@ -3001,14 +3030,19 @@ fn prefetch_postings_window(
   win_start : Int,
   win_end : Int,
   existing_map : Map[Int64, Bytes],
+  max_existing_chunk~ : Option[Int64] = None,
 ) -> Result[Int, TxAbort] {
   let chunk_groups : Map[Int64, Array[Int]] = Map::new()
   let chunk_order : Array[Int64] = []
   for i in win_start..<win_end {
     let pk = posting_keys[i]
     if postings_batch.get(pk).is_none() { continue }
-    let gram = unpack_gram(pk)
     let chunk = unpack_chunk(pk)
+    match max_existing_chunk {
+      Some(mc) if chunk > mc => continue
+      _ => ()
+    }
+    let gram = unpack_gram(pk)
     match chunk_groups.get(chunk) {
       Some(gs) => gs.push(gram)
       None => {
@@ -3207,6 +3241,11 @@ fn commit_sidecar_state_tx(
     }
   })
   let empty_postings = cur_meta.postings_count == 0L
+  let max_existing_chunk : Option[Int64] = if !empty_postings && cur_meta.next_bid > 1L {
+    Some((cur_meta.next_bid - 1L) >> SIDECAR_CHUNK_SHIFT)
+  } else {
+    None
+  }
   let existing_map : Map[Int64, Bytes] = Map::new()
   let pending_inserts : Array[PostingWriteRow] = []
   let pending_updates : Array[PostingWriteRow] = []
@@ -3216,7 +3255,15 @@ fn commit_sidecar_state_tx(
       existing_map.clear()
       let next_end = i + SIDECAR_PREFETCH_WINDOW
       win_end = if next_end < posting_keys.length() { next_end } else { posting_keys.length() }
-      let s = prefetch_postings_window(tx, posting_keys, postings_batch, i, win_end, existing_map)?
+      let s = prefetch_postings_window(
+        tx,
+        posting_keys,
+        postings_batch,
+        i,
+        win_end,
+        existing_map,
+        max_existing_chunk=max_existing_chunk,
+      )?
       tx_selects = tx_selects + s
     }
     let pk = posting_keys[i]
