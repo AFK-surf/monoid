@@ -54,24 +54,37 @@ export function parseLine(kind: RuntimeKind, line: string): Json | undefined {
 /// A session's requests waiting for their answers, by the id each was sent with.
 export class Waiting {
   private waits = new Map<string, { answered: (answer: Json) => void; failed: (error: Error) => void }>();
+  private readonly after: (ms: number, f: () => void) => () => void;
+
+  constructor(after: (ms: number, f: () => void) => () => void = (ms, f) => wall.after(ms, f)) {
+    this.after = after;
+  }
 
   /// The answer to the request `id` (to be sent once this is asked): one `refused` makes an error of rejects, and so
   /// does no answer within `ms` (saying `late`, where there is a likely why).
   wait(id: string, refused: (answer: Json) => Error | null, late?: string, ms = ANSWER_MS): Promise<Json> {
+    if (this.waits.has(id)) this.fail(id, new Error(`request ${id} was replaced`));
     return new Promise((resolve, reject) => {
-      const cancel = wall.after(ms, () => this.fail(id, new Error(late ?? `no answer to ${id} in ${ms / 1000} s`)));
-      this.waits.set(id, {
-        answered: (answer) => {
+      const entry = {
+        answered: (answer: Json) => {
           cancel();
-          const error = refused(answer);
-          if (error === null) resolve(answer);
-          else reject(error);
+          try {
+            const error = refused(answer);
+            if (error === null) resolve(answer);
+            else reject(error);
+          } catch (error) {
+            reject(error);
+          }
         },
-        failed: (error) => {
+        failed: (error: Error) => {
           cancel();
           reject(error);
         },
+      };
+      const cancel = this.after(ms, () => {
+        if (this.waits.get(id) === entry) this.fail(id, new Error(late ?? `no answer to ${id} in ${ms / 1000} s`));
       });
+      this.waits.set(id, entry);
     });
   }
 
@@ -289,7 +302,7 @@ export abstract class OwnProcessSession<T extends TurnState = TurnState> impleme
   protected liveState: Json;
   protected readonly events: Events;
   /// Requests of ours waiting for their answers.
-  protected readonly waiting = new Waiting();
+  protected readonly waiting: Waiting;
   /// The address of the station's tools it was given (one taken up from another station: as it was given then).
   toolsUrl: string | null = null;
   /// Its running turn was asked to stop (`abort`), until that turn ends: kept here, as what the program says of the turn
@@ -300,6 +313,7 @@ export abstract class OwnProcessSession<T extends TurnState = TurnState> impleme
 
   constructor(driver: OwnProcessDriver<any>, sessionId: string, turn: T, events: Events, liveState: Json = null) {
     this.driver = driver;
+    this.waiting = new Waiting(driver.fibers ? (ms, f) => driver.fibers.after(ms, f) : wall.after);
     this.sessionId = sessionId;
     this.turn = turn;
     this.events = events;
@@ -538,10 +552,12 @@ export abstract class OwnProcessSession<T extends TurnState = TurnState> impleme
   /// Stops hearing it, for a snapshot: the turn stands as its last handled line left it, and the lines after are the
   /// next station's. Where it stood then, as the program said it (null: it was not read there).
   protected handOver(): { turn: Json; live: Json } | null {
-    this.proc.freeze();
+    const proc = this.proc as HostedProcess | undefined;
+    proc?.freeze();
     this.turn.closed = true;
     this.#stopOver();
-    return this.proc.frozenState();
+    this.waiting.failAll(new Error(`${this.kind} process was handed over`));
+    return proc?.frozenState() ?? null;
   }
 
   id() {
@@ -563,14 +579,15 @@ export abstract class OwnProcessSession<T extends TurnState = TurnState> impleme
     this.turn.closed = true;
     this.#stopOver();
     this.waiting.failAll(new Error(`${this.kind} session is closed`));
-    await this.proc.kill(5000);
+    await (this.proc as HostedProcess | undefined)?.kill(5000);
     await this.settled();
   }
 
   detach() {
     this.turn.closed = true;
     this.#stopOver();
+    this.waiting.failAll(new Error(`${this.kind} session is detached`));
     this.driver.forget(this);
-    this.proc.detach();
+    (this.proc as HostedProcess | undefined)?.detach();
   }
 }

@@ -317,7 +317,13 @@ export class DshSession extends OwnProcessSession<Turn> {
   /// A request whose answer is waited for: an error answer rejects.
   request(id: string, op: string, params: Json, late?: string): Promise<Json> {
     const answer = this.waiting.wait(id, (m) => (typeof m?.error !== "string" ? null : m.lacks === "tools" ? new NoTools(`dsh ${op}: ${m.error}`) : new Error(`dsh ${op}: ${m.error}`)), late);
-    this.proc.write(JSON.stringify({ id, op, ...params }));
+    try {
+      this.proc.write(JSON.stringify({ id, op, ...params }));
+    } catch (error) {
+      answer.catch(() => {});
+      this.waiting.fail(id, error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    }
     return answer;
   }
 

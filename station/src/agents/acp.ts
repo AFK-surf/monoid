@@ -348,7 +348,13 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   /// A request whose answer is waited for: an error answer rejects.
   request(id: string, method: string, params: Json, timeoutMs?: number): Promise<Json> {
     const answer = this.waiting.wait(id, (m) => (m?.error !== undefined ? this.kind === "acp" ? new AcpRpcError(this.kind, method, m.error) : new Error(`${this.kind} ${method}: ${errorText(m.error)}`) : null), undefined, timeoutMs);
-    this.proc.write(rpc(id, method, params));
+    try {
+      this.proc.write(rpc(id, method, params));
+    } catch (error) {
+      answer.catch(() => {});
+      this.waiting.fail(id, error instanceof Error ? error : new Error(String(error)));
+      throw error;
+    }
     return answer;
   }
 
