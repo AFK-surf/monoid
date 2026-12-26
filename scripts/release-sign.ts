@@ -40,21 +40,96 @@ import { type Build, type ReleaseIncludedRef, type ReleaseSignatureEntry, type R
 import { storedZip } from "./delta.ts";
 import { writeReleaseIncluded } from "./release-included.ts";
 
-const args = process.argv.slice(2);
-const flag = (name: string) => {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
-};
-const BOOL_FLAGS = new Set(["--unsigned-ok", "--raw-archive"]);
-const positional = args.filter((a, i) => !a.startsWith("--") && !(i > 0 && args[i - 1]!.startsWith("--") && !BOOL_FLAGS.has(args[i - 1]!)));
-const fail = (why: string): never => {
+const USAGE = "usage: release-sign.ts station OUT --build N --commit SHA [--node VERSION] [--included-dir DIR] [--repo DIR] [--unsigned-ok] PLATFORM=ARCHIVE[,NODE_DIST]… | rescue OUT --build N --commit SHA [--unsigned-ok] PLATFORM=FILE[,BUCKET_PATH]… | tui OUT --build N --commit SHA [PLATFORM=FILE | --meta PLATFORM=BUCKET_PATH,SHA256,SIZE]… | file FILE --kind KIND --build N [--name NAME] [--min-os VER] [--expires UNIX] [--raw RAW | --raw-archive] [--unsigned-ok] | keygen PRIVATE_FILE | keygen-pq PRIVATE_FILE";
+
+function fail(why: string): never {
   console.error(`release-sign: ${why}`);
   process.exit(1);
-};
-const usage = (): never => {
-  console.error("usage: release-sign.ts station OUT --build N --commit SHA [--node VERSION] PLATFORM=ARCHIVE[,NODE_DIST]… | rescue OUT --build N --commit SHA PLATFORM=FILE[,BUCKET_PATH]… | tui OUT --build N --commit SHA [PLATFORM=FILE | --meta PLATFORM=BUCKET_PATH,SHA256,SIZE]… | file FILE --kind KIND --build N [--name NAME] [--min-os VER] [--expires UNIX] [--raw RAW | --raw-archive] | keygen PRIVATE_FILE | keygen-pq PRIVATE_FILE");
+}
+function usage(why?: string): never {
+  if (why) console.error(`release-sign: ${why}`);
+  console.error(USAGE);
   process.exit(2);
+}
+
+export function parsePositiveInt(raw: string | undefined): number | null {
+  if (!raw || !/^[1-9][0-9]*$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+type Subcommand = "station" | "rescue" | "tui" | "file" | "keygen" | "keygen-pq";
+type FlagSpec = { value: ReadonlySet<string>; repeat: ReadonlySet<string>; bool: ReadonlySet<string> };
+
+const SUBCOMMANDS: Record<Subcommand, FlagSpec> = {
+  station: {
+    value: new Set(["--build", "--commit", "--node", "--included-dir", "--repo"]),
+    repeat: new Set(),
+    bool: new Set(["--unsigned-ok"]),
+  },
+  rescue: {
+    value: new Set(["--build", "--commit"]),
+    repeat: new Set(),
+    bool: new Set(["--unsigned-ok"]),
+  },
+  tui: {
+    value: new Set(["--build", "--commit"]),
+    repeat: new Set(["--meta"]),
+    bool: new Set(),
+  },
+  file: {
+    value: new Set(["--kind", "--build", "--name", "--min-os", "--expires", "--raw"]),
+    repeat: new Set(),
+    bool: new Set(["--unsigned-ok", "--raw-archive"]),
+  },
+  keygen: { value: new Set(), repeat: new Set(), bool: new Set() },
+  "keygen-pq": { value: new Set(), repeat: new Set(), bool: new Set() },
 };
+
+export type ParsedCli = {
+  command: Subcommand;
+  positional: string[];
+  values: Map<string, string>;
+  repeated: Map<string, string[]>;
+  bools: Set<string>;
+};
+
+export function parseCli(argv: string[]): { ok: true; value: ParsedCli } | { ok: false; error: string } {
+  const [rawCmd, ...rest] = argv;
+  if (!rawCmd || !Object.hasOwn(SUBCOMMANDS, rawCmd)) {
+    return { ok: false, error: rawCmd ? `unknown command: ${rawCmd}` : "missing command" };
+  }
+  const command = rawCmd as Subcommand;
+  const spec = SUBCOMMANDS[command];
+  const positional: string[] = [];
+  const values = new Map<string, string>();
+  const repeated = new Map<string, string[]>();
+  const bools = new Set<string>();
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i]!;
+    if (arg.startsWith("-")) {
+      if (spec.bool.has(arg)) {
+        bools.add(arg);
+      } else if (spec.repeat.has(arg)) {
+        const val = rest[++i];
+        if (!val || val.startsWith("--")) return { ok: false, error: `missing value for ${arg}` };
+        const list = repeated.get(arg) ?? [];
+        list.push(val);
+        repeated.set(arg, list);
+      } else if (spec.value.has(arg)) {
+        if (values.has(arg)) return { ok: false, error: `duplicate flag: ${arg}` };
+        const val = rest[++i];
+        if (val === undefined || val === "" || val.startsWith("--")) return { ok: false, error: `missing value for ${arg}` };
+        values.set(arg, val);
+      } else {
+        return { ok: false, error: `unknown flag for ${command}: ${arg}` };
+      }
+    } else {
+      positional.push(arg);
+    }
+  }
+  return { ok: true, value: { command, positional, values, repeated, bools } };
+}
 
 /// The sha256 of a stream's bytes, and how many there were.
 function hashOf(stream: NodeJS.ReadableStream): Promise<{ sha256: string; size: number }> {
@@ -73,20 +148,32 @@ function hashOf(stream: NodeJS.ReadableStream): Promise<{ sha256: string; size: 
 const hashFile = (path: string) => hashOf(createReadStream(path));
 
 /// The sha256 and size of an archive's raw form (scripts/delta.ts rawOf), the .tar.gz's tar hashed as it is gunzipped.
-async function hashRaw(path: string): Promise<{ sha256: string; size: number }> {
+export async function hashRaw(path: string): Promise<{ sha256: string; size: number }> {
   if (path.endsWith(".zip")) {
     const raw = storedZip(readFileSync(path));
     return { sha256: createHash("sha256").update(raw).digest("hex"), size: raw.length };
   }
-  if (!/\.(tar\.gz|tgz)$/.test(path)) fail(`${path}: not a .tar.gz nor a .zip, whose raw form is known`);
-  return hashOf(createReadStream(path).pipe(createGunzip()));
+  if (!/\.(tar\.gz|tgz)$/.test(path)) throw new Error(`${path}: not a .tar.gz nor a .zip, whose raw form is known`);
+  const src = createReadStream(path);
+  const gunzip = createGunzip();
+  src.on("error", (err) => gunzip.destroy(err));
+  gunzip.on("error", () => src.destroy());
+  src.pipe(gunzip);
+  return hashOf(gunzip);
 }
 
 /// The sha256 of what `program args` writes (a file out of an archive).
-async function hashOut(program: string, list: string[]): Promise<string> {
+export async function hashOut(program: string, list: string[]): Promise<string> {
   const child = spawn(program, list, { stdio: ["ignore", "pipe", "inherit"] });
-  const [hashed, code] = await Promise.all([hashOf(child.stdout), new Promise<number | null>((r) => child.on("close", r))]);
-  if (code !== 0 || hashed.size === 0) fail(`${program} ${list.join(" ")} did not give the file (${code})`);
+  const exit = new Promise<number | null>((resolve, reject) => {
+    child.on("error", (err) => {
+      child.stdout.destroy(err);
+      reject(err);
+    });
+    child.on("close", resolve);
+  });
+  const [hashed, code] = await Promise.all([hashOf(child.stdout), exit]);
+  if (code !== 0 || hashed.size === 0) throw new Error(`${program} ${list.join(" ")} did not give the file (${code})`);
   return hashed.sha256;
 }
 
@@ -195,171 +282,195 @@ function signed(words: object, k: SigningKeys) {
 }
 
 /// The key, or none (and the warning) when that is allowed here.
-function keyOrNone() {
+function keyOrNone(unsignedOk: boolean) {
   const k = signingKeys();
   if (k) return k;
   if (process.env.CI) fail("RELEASE_SIGNING_KEY is not set: CI does not publish unsigned releases (scripts/release-sign.ts)");
-  if (!args.includes("--unsigned-ok")) fail("RELEASE_SIGNING_KEY is not set (--unsigned-ok: an unsigned release for a dev cloud)");
+  if (!unsignedOk) fail("RELEASE_SIGNING_KEY is not set (--unsigned-ok: an unsigned release for a dev cloud)");
   console.error("release-sign: warning: RELEASE_SIGNING_KEY is not set: the release is not signed, and no station updates to it");
   return null;
 }
 
-const build = () => {
-  const n = Number(flag("--build"));
-  return Number.isSafeInteger(n) && n > 0 ? n : usage();
-};
+async function runCli(argv: string[]): Promise<void> {
+  const parsed = parseCli(argv);
+  if (!parsed.ok) usage(parsed.error);
+  const { command, positional, values, repeated, bools } = parsed.value;
+  const flag = (name: string) => values.get(name);
+  const unsignedOk = bools.has("--unsigned-ok");
+  const build = () => parsePositiveInt(flag("--build")) ?? usage(`invalid --build: ${flag("--build") ?? "(missing)"}`);
 
-switch (positional[0]) {
-  case "station": {
-    const out = positional[1] ?? usage();
-    const n = build();
-    const commit = flag("--commit") ?? usage();
-    const given = positional.slice(2).map((g) => /^([a-z0-9-]+)=([^,]+)(?:,(.+))?$/.exec(g) ?? usage());
-    const withNode = given.some(([, , , dist]) => dist !== undefined);
-    // (the version of the Node the release runs on: only a release that carries one says it)
-    const node = withNode ? (flag("--node") ?? usage()) : "";
-    const version = `0.1.${n}`;
-    const builds: Record<string, Required<Build>> = {};
-    // (every platform's read side by side, kept in the order given)
-    const hashed = await Promise.all(given.map(([, , archive, dist]) =>
-      Promise.all([hashFile(archive!), hashRaw(archive!), dist === undefined ? NO_NODE : nodeBinarySha(dist, node)])));
-    given.forEach(([, platform, archive], i) => {
-      const [file, raw, nodeSha256] = hashed[i]!;
-      if (file.size !== statSync(archive!).size) fail(`${archive} changed while it was read`);
-      builds[platform!] = { ...file, nodeSha256, rawSha256: raw.sha256, rawSize: raw.size };
-    });
-    if (Object.keys(builds).length === 0) usage();
-    const includedDir = flag("--included-dir");
-    let included: ReleaseIncludedRef | undefined;
-    if (includedDir) {
-      const repo = flag("--repo") ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
-      const written = writeReleaseIncluded(repo, includedDir, { rev: commit, build: n });
-      included = { file: written.file, sha256: written.sha256, size: written.size };
+  switch (command) {
+    case "station": {
+      const out = positional[0] ?? usage();
+      const n = build();
+      const commit = flag("--commit") ?? usage();
+      const given = positional.slice(1).map((g) => /^([a-z0-9-]+)=([^,]+)(?:,(.+))?$/.exec(g) ?? usage());
+      if (given.length === 0) usage();
+      const seenPlatforms = new Set<string>();
+      for (const [, platform] of given) {
+        if (seenPlatforms.has(platform!)) fail(`duplicate station platform: ${platform}`);
+        seenPlatforms.add(platform!);
+      }
+      const withNode = given.some(([, , , dist]) => dist !== undefined);
+      // (the version of the Node the release runs on: only a release that carries one says it)
+      const node = withNode ? (flag("--node") ?? usage()) : "";
+      const version = `0.1.${n}`;
+      const builds: Record<string, Required<Build>> = {};
+      // (every platform's read side by side, kept in the order given)
+      const hashed = await Promise.all(given.map(([, , archive, dist]) =>
+        Promise.all([hashFile(archive!), hashRaw(archive!), dist === undefined ? NO_NODE : nodeBinarySha(dist, node)])));
+      given.forEach(([, platform, archive], i) => {
+        const [file, raw, nodeSha256] = hashed[i]!;
+        if (file.size !== statSync(archive!).size) fail(`${archive} changed while it was read`);
+        builds[platform!] = { ...file, nodeSha256, rawSha256: raw.sha256, rawSize: raw.size };
+      });
+      const includedDir = flag("--included-dir");
+      let included: ReleaseIncludedRef | undefined;
+      if (includedDir) {
+        const repo = flag("--repo") ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
+        const written = writeReleaseIncluded(repo, includedDir, { rev: commit, build: n });
+        included = { file: written.file, sha256: written.sha256, size: written.size };
+      }
+      const k = keyOrNone(unsignedOk);
+      const words = { kind: "stillfail-station-release", version, build: n, commit, node, builds, ...(included ? { included } : {}) };
+      const feed = { version, build: n, commit, ...(k ? signed(words, k) : {}) };
+      writeFileSync(out, `${JSON.stringify(feed)}\n`);
+      console.error(`release-sign: ${out}: ${version}${k ? `, signed by ${describeSignedBy(k)}` : ", NOT signed"} (${Object.keys(builds).join(", ")})${included ? ` + ${included.file}` : ""}`);
+      break;
     }
-    const k = keyOrNone();
-    const words = { kind: "stillfail-station-release", version, build: n, commit, node, builds, ...(included ? { included } : {}) };
-    const feed = { version, build: n, commit, ...(k ? signed(words, k) : {}) };
-    writeFileSync(out, `${JSON.stringify(feed)}\n`);
-    console.error(`release-sign: ${out}: ${version}${k ? `, signed by ${describeSignedBy(k)}` : ", NOT signed"} (${Object.keys(builds).join(", ")})${included ? ` + ${included.file}` : ""}`);
-    break;
-  }
-  case "rescue": {
-    const out = positional[1] ?? usage();
-    const n = build();
-    const commit = flag("--commit") ?? usage();
-    const given = positional.slice(2).map((g) => /^([a-z0-9-]+)=([^,]+)(?:,(.+))?$/.exec(g) ?? usage());
-    if (given.length === 0) usage();
-    const version = `0.1.${n}`;
-    const builds: Record<string, RescueBuild> = {};
-    const hashed = await Promise.all(given.map(([, , file]) => hashFile(file!)));
-    given.forEach(([, platform, file, bucketPath], i) => {
-      const h = hashed[i]!;
-      if (h.size !== statSync(file!).size) fail(`${file} changed while it was read`);
-      const ext = platform!.startsWith("win32-") ? ".exe" : "";
-      const bucket = bucketPath ?? `rescue/stillfail-rescue-${version}-${platform}${ext}`;
-      builds[platform!] = { file: bucket, sha256: h.sha256, size: h.size };
-    });
-    const k = keyOrNone();
-    const words = { kind: "stillfail-rescue-release" as const, version, build: n, commit, builds };
-    const feed = { version, build: n, commit, ...(k ? signed(words, k) : {}) };
-    if (k) verifyRescueFeed(feed, trustedMapFor(k));
-    writeFileSync(out, `${JSON.stringify(feed)}\n`);
-    console.error(`release-sign: ${out}: rescue ${version}${k ? `, signed by ${describeSignedBy(k)}` : ", NOT signed"} (${Object.keys(builds).join(", ")})`);
-    break;
-  }
-  case "tui": {
-    const out = positional[1] ?? usage();
-    const n = build();
-    const commit = flag("--commit") ?? usage();
-    const version = `0.1.${n}`;
-    const builds: Record<string, TuiBuild> = {};
-    const platformOf = (name: string) => {
-      const platform = TUI_PLATFORMS.find((p) => name === p);
-      if (!platform) return fail(`unsupported TUI platform: ${name}`);
-      if (Object.hasOwn(builds, platform)) fail(`duplicate TUI platform: ${platform}`);
-      return platform;
-    };
-    for (const arg of positional.slice(2)) {
-      const [, name, path] = /^([^=]+)=(.+)$/.exec(arg) ?? usage();
-      const platform = platformOf(name!);
-      const hash = await hashFile(path!);
-      if (hash.size !== statSync(path!).size) fail(`${path} changed while it was read`);
-      builds[platform] = { file: `tui/${basename(path!)}`, ...hash };
+    case "rescue": {
+      const out = positional[0] ?? usage();
+      const n = build();
+      const commit = flag("--commit") ?? usage();
+      const given = positional.slice(1).map((g) => /^([a-z0-9-]+)=([^,]+)(?:,(.+))?$/.exec(g) ?? usage());
+      if (given.length === 0) usage();
+      const seenPlatforms = new Set<string>();
+      for (const [, platform] of given) {
+        if (seenPlatforms.has(platform!)) fail(`duplicate rescue platform: ${platform}`);
+        seenPlatforms.add(platform!);
+      }
+      const version = `0.1.${n}`;
+      const builds: Record<string, RescueBuild> = {};
+      const hashed = await Promise.all(given.map(([, , file]) => hashFile(file!)));
+      given.forEach(([, platform, file, bucketPath], i) => {
+        const h = hashed[i]!;
+        if (h.size !== statSync(file!).size) fail(`${file} changed while it was read`);
+        const ext = platform!.startsWith("win32-") ? ".exe" : "";
+        const bucket = bucketPath ?? `rescue/stillfail-rescue-${version}-${platform}${ext}`;
+        builds[platform!] = { file: bucket, sha256: h.sha256, size: h.size };
+      });
+      const k = keyOrNone(unsignedOk);
+      const words = { kind: "stillfail-rescue-release" as const, version, build: n, commit, builds };
+      const feed = { version, build: n, commit, ...(k ? signed(words, k) : {}) };
+      if (k) verifyRescueFeed(feed, trustedMapFor(k));
+      writeFileSync(out, `${JSON.stringify(feed)}\n`);
+      console.error(`release-sign: ${out}: rescue ${version}${k ? `, signed by ${describeSignedBy(k)}` : ", NOT signed"} (${Object.keys(builds).join(", ")})`);
+      break;
     }
-    for (const [i, arg] of args.entries()) {
-      if (arg !== "--meta") continue;
-      const [, name, file, sha256, size] = /^([^=]+)=([^,]+),([0-9a-f]{64}),([1-9][0-9]*)$/.exec(args[i + 1] ?? "") ?? usage();
-      builds[platformOf(name!)] = { file: file!, sha256: sha256!, size: Number(size) };
+    case "tui": {
+      const out = positional[0] ?? usage();
+      const n = build();
+      const commit = flag("--commit") ?? usage();
+      const version = `0.1.${n}`;
+      const builds: Record<string, TuiBuild> = {};
+      const platformOf = (name: string) => {
+        const platform = TUI_PLATFORMS.find((p) => name === p);
+        if (!platform) return fail(`unsupported TUI platform: ${name}`);
+        if (Object.hasOwn(builds, platform)) fail(`duplicate TUI platform: ${platform}`);
+        return platform;
+      };
+      for (const arg of positional.slice(1)) {
+        const [, name, path] = /^([^=]+)=(.+)$/.exec(arg) ?? usage();
+        const platform = platformOf(name!);
+        const hash = await hashFile(path!);
+        if (hash.size !== statSync(path!).size) fail(`${path} changed while it was read`);
+        builds[platform] = { file: `tui/${basename(path!)}`, ...hash };
+      }
+      for (const rawMeta of repeated.get("--meta") ?? []) {
+        const [, name, file, sha256, size] = /^([^=]+)=([^,]+),([0-9a-f]{64}),([1-9][0-9]*)$/.exec(rawMeta) ?? usage();
+        builds[platformOf(name!)] = { file: file!, sha256: sha256!, size: Number(size) };
+      }
+      let words;
+      try {
+        words = tuiReleaseWords({ kind: "monoid-tui-release", version, build: n, commit, builds });
+      } catch (error) {
+        fail(String(error));
+      }
+      const k = signingKeys() ?? fail("RELEASE_SIGNING_KEY is required for Monoid TUI releases");
+      const feed = { version, build: n, commit, ...signed(words!, k) };
+      verifyTuiFeed(feed, trustedMapFor(k));
+      writeFileSync(out, `${JSON.stringify(feed)}\n`);
+      console.error(`release-sign: ${out}: Monoid TUI ${version}, signed by ${describeSignedBy(k)}`);
+      break;
     }
-    let words;
-    try {
-      words = tuiReleaseWords({ kind: "monoid-tui-release", version, build: n, commit, builds });
-    } catch (error) {
-      fail(String(error));
+    case "file": {
+      if (positional.length !== 1) usage("file takes exactly one FILE argument");
+      const file = positional[0]!;
+      const kind = flag("--kind") ?? usage();
+      const n = build();
+      const name = flag("--name") ?? basename(file);
+      if (!name || name === "." || name === ".." || /[\\/\0:]/.test(name)) fail(`invalid --name: ${name}`);
+      const minOs = flag("--min-os");
+      if (minOs !== undefined && !/^[0-9]+(\.[0-9]+){0,3}$/.test(minOs)) fail(`invalid --min-os: ${minOs}`);
+      const expiresRaw = flag("--expires");
+      let expires: number | undefined;
+      if (expiresRaw !== undefined) {
+        const parsedExpires = parsePositiveInt(expiresRaw);
+        if (parsedExpires === null) fail(`invalid --expires: ${expiresRaw}`);
+        expires = parsedExpires;
+      }
+      const k = keyOrNone(unsignedOk);
+      if (!k) break;
+      const rawFile = flag("--raw");
+      const rawArchive = bools.has("--raw-archive");
+      if (rawFile !== undefined && rawArchive) fail("pass either --raw or --raw-archive, not both");
+      const [{ sha256, size }, raw] = await Promise.all([
+        hashFile(file),
+        rawFile !== undefined ? hashFile(rawFile) : rawArchive ? hashRaw(file) : null,
+      ]);
+      if (size !== statSync(file).size) fail(`${file} changed while it was read`);
+      if (rawFile !== undefined && raw && raw.size !== statSync(rawFile).size) fail(`${rawFile} changed while it was read`);
+      const words = {
+        kind,
+        version: `0.1.${n}`,
+        build: n,
+        file: name,
+        sha256,
+        size,
+        ...(minOs !== undefined ? { min_os: minOs } : {}),
+        ...(expires !== undefined ? { expires } : {}),
+        ...(raw ? { raw } : {}),
+      };
+      writeFileSync(`${file}.sig`, `${JSON.stringify(signed(words, k))}\n`);
+      console.error(`release-sign: ${file}.sig: signed by ${describeSignedBy(k)}`);
+      break;
     }
-    const k = signingKeys() ?? fail("RELEASE_SIGNING_KEY is required for Monoid TUI releases");
-    const feed = { version, build: n, commit, ...signed(words!, k) };
-    verifyTuiFeed(feed, trustedMapFor(k));
-    writeFileSync(out, `${JSON.stringify(feed)}\n`);
-    console.error(`release-sign: ${out}: Monoid TUI ${version}, signed by ${describeSignedBy(k)}`);
-    break;
-  }
-  case "file": {
-    const file = positional[1] ?? usage();
-    const kind = flag("--kind") ?? usage();
-    const n = build();
-    const name = flag("--name") ?? basename(file);
-    if (!name || name === "." || name === ".." || /[\\/\0:]/.test(name)) fail(`invalid --name: ${name}`);
-    const minOs = flag("--min-os");
-    if (minOs !== undefined && !/^[0-9]+(\.[0-9]+){0,3}$/.test(minOs)) fail(`invalid --min-os: ${minOs}`);
-    const expiresRaw = flag("--expires");
-    let expires: number | undefined;
-    if (expiresRaw !== undefined) {
-      const parsed = Number(expiresRaw);
-      if (!Number.isSafeInteger(parsed) || parsed <= 0) fail(`invalid --expires: ${expiresRaw}`);
-      expires = parsed;
+    case "keygen": {
+      if (positional.length !== 1) usage("keygen takes exactly one PRIVATE_FILE argument");
+      const out = positional[0]!;
+      const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+      writeFileSync(out, privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600, flag: "wx" });
+      const raw = Buffer.from(publicKey.export({ format: "jwk" }).x as string, "base64url").toString("base64");
+      console.log(`${raw}  (id ${keyId(raw)})`);
+      break;
     }
-    const k = keyOrNone();
-    if (!k) break;
-    const rawFile = flag("--raw");
-    const rawArchive = args.includes("--raw-archive");
-    if (rawFile !== undefined && rawArchive) fail("pass either --raw or --raw-archive, not both");
-    const [{ sha256, size }, raw] = await Promise.all([
-      hashFile(file),
-      rawFile !== undefined ? hashFile(rawFile) : rawArchive ? hashRaw(file) : null,
-    ]);
-    const words = {
-      kind,
-      version: `0.1.${n}`,
-      build: n,
-      file: name,
-      sha256,
-      size,
-      ...(minOs !== undefined ? { min_os: minOs } : {}),
-      ...(expires !== undefined ? { expires } : {}),
-      ...(raw ? { raw } : {}),
-    };
-    writeFileSync(`${file}.sig`, `${JSON.stringify(signed(words, k))}\n`);
-    console.error(`release-sign: ${file}.sig: signed by ${describeSignedBy(k)}`);
-    break;
+    case "keygen-pq": {
+      if (positional.length !== 1) usage("keygen-pq takes exactly one PRIVATE_FILE argument");
+      const out = positional[0]!;
+      const { privateKey, publicKey } = generateKeyPairSync("ml-dsa-87");
+      writeFileSync(out, privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600, flag: "wx" });
+      const raw = exportMldsa87RawBase64(publicKey);
+      const entry = `ml-dsa-87:${raw}`;
+      console.log(`${entry}  (id ${keyId(entry)})`);
+      break;
+    }
   }
-  case "keygen": {
-    const out = positional[1] ?? usage();
-    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-    writeFileSync(out, privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600, flag: "wx" });
-    const raw = Buffer.from(publicKey.export({ format: "jwk" }).x as string, "base64url").toString("base64");
-    console.log(`${raw}  (id ${keyId(raw)})`);
-    break;
+}
+
+if (import.meta.main) {
+  try {
+    await runCli(process.argv.slice(2));
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
   }
-  case "keygen-pq": {
-    const out = positional[1] ?? usage();
-    const { privateKey, publicKey } = generateKeyPairSync("ml-dsa-87");
-    writeFileSync(out, privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600, flag: "wx" });
-    const raw = exportMldsa87RawBase64(publicKey);
-    const entry = `ml-dsa-87:${raw}`;
-    console.log(`${entry}  (id ${keyId(entry)})`);
-    break;
-  }
-  default:
-    usage();
 }
