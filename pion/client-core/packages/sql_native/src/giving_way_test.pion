@@ -15,7 +15,7 @@ fn gw_open(r : Rig) -> sql::Sql {
   gw_waits(0, 0L)
   gw_waits(1, 0L)
   shell_native::register_waiting_hook(Some(tell_waiting))
-  tell_waiting(gw_word(0))
+  tell_waiting(shell_native::WaitingWord::{ at: gw_word(0) })
   let db = ok(sql::Sql::open(r.sh, "acct"))
   let _ = ok(db.exec("CREATE TABLE t (n INTEGER)"))
   let _ = ok(db.run("INSERT INTO t WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000) SELECT x FROM c"))
@@ -26,7 +26,7 @@ fn gw_done(r : Rig, db : sql::Sql) -> Unit {
   gw_waits(0, 0L)
   gw_waits(1, 0L)
   db.close()
-  tell_waiting(ptr_null())
+  tell_waiting(shell_native::WaitingWord::{ at: ptr_null() })
   r.done()
 }
 

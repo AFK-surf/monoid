@@ -1387,8 +1387,8 @@ fn open_wal_bytes(id : Int) -> Int64 {
   }
 }
 
-fn tell_waiting(word : Ptr) -> Unit {
-  sqlite_ffi::set_waiting(word)
+fn tell_waiting(word : shell_native::WaitingWord) -> Unit {
+  sqlite_ffi::set_waiting(word.at)
 }
 
 /// Every statement of a native shell opened from now (`shell_native::open`) answered here: the waiting word the host

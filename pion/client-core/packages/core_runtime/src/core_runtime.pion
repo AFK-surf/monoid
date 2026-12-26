@@ -58,7 +58,7 @@ fn bytes_to_str(b : Bytes) -> String {
   b.to_string()
 }
 
-fn ptr_to_string(p : Ptr, n : Int64) -> String {
+unsafe fn ptr_to_string(p : Ptr, n : Int64) -> String {
   if ptr_is_null(p) || n <= 0.to_int64() {
     return ""
   }
@@ -449,7 +449,7 @@ pub extern "C" fn pion_core_runtime_send(
 }
 
 /// `pion_core_runtime_send`'s message handled: what it asked, for the turn's holder (held.pion).
-fn send_now(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Option[base_codec::Json] {
+unsafe fn send_now(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Option[base_codec::Json] {
   let sess = match current_session() {
     Some(s) => s
     None => {

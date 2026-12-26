@@ -627,7 +627,7 @@ fn bind_param(st : sqlite_ffi::Stmt, i : Int, p : base_codec::Json) -> Int {
 }
 
 /// A column as sql_native reads it into JSON.
-fn column_json(st : sqlite_ffi::Stmt, i : Int, col_len : Ptr) -> base_codec::Json {
+unsafe fn column_json(st : sqlite_ffi::Stmt, i : Int, col_len : Ptr) -> base_codec::Json {
   let t = st.column_type(i)
   if t == sqlite_ffi::COL_INTEGER {
     base_codec::json_int64(st.column_int64(i))
@@ -674,7 +674,7 @@ fn column_names(st : sqlite_ffi::Stmt) -> Array[String] {
   cols
 }
 
-fn run_rows(
+unsafe fn run_rows(
   conn : Conn,
   col_len : Ptr,
   sql : String,

@@ -21,7 +21,7 @@ fn lft_started(w : World, dir : String, account : String) -> Unit {
     k.account = ""
     k.since = 0L
     k.told_at = 0L
-    k.out = []
+    k.out = ImmArray::new()
   })
   faults_allowed(w, dir, true)
   faults_account(w, dir, account)
@@ -223,7 +223,7 @@ test "a sign in to monoid.link that cannot reach it comes through the runtime's 
   lft_started(w, dir, "sub-lin")
   let events : Channel[link_runtime::LinkConnEvent] = Channel::new(64)
   let host = link_ui::LinkPluginHost::{
-    ..make_embedded_host(),
+    ..make_worker_host(),
     monoid_account_sub: fn() { "sub-lin" },
   }
   scope(w, fn(s : Scope) -> Unit {

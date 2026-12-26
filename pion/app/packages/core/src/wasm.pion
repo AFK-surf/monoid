@@ -34,7 +34,7 @@ extern "C" fn web_core_auth_redirect() -> Ptr = "mb_core_web_auth_redirect"
 
 extern "C" fn web_core_auth_return_to() -> Ptr = "mb_core_web_auth_return_to"
 
-fn take_web_c_str(p : Ptr) -> String {
+unsafe fn take_web_c_str(p : Ptr) -> String {
   let s = cstr_to_str(p)
   ptr_free(p)
   s

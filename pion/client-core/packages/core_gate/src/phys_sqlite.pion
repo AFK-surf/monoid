@@ -154,7 +154,7 @@ fn PhysSql::prepare_cached(self : PhysSql, sql : String) -> Result[Ptr, String] 
   Ok(st)
 }
 
-fn phys_bind_param(st : Ptr, i : Int, p : base_codec::Json) -> Int {
+unsafe fn phys_bind_param(st : Ptr, i : Int, p : base_codec::Json) -> Int {
   match p {
     base_codec::Json::Null => phys_sql_bind_null(st, i)
     base_codec::Json::Bool(b) => phys_sql_bind_int64(st, i, if b { 1L } else { 0L })

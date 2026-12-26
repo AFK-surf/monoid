@@ -114,7 +114,7 @@ def main() -> int:
             '  if x != 2 { panic("math broke") }\n'
             "}\n\n"
             'test "case_early_exit" {\n'
-            "  c_exit0()\n"
+            "  unsafe { c_exit0() }\n"
             "}\n\n"
             'test "case_panic" {\n'
             '  panic("fail: expected_exact_needle_42")\n'

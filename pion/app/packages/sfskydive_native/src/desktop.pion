@@ -143,7 +143,7 @@ fn step_state_wire(st : skydive_client::SkydiveStepState) -> String {
   }
 }
 
-fn read_owned_str(p : Ptr, len : Int64, wipe : Bool) -> String {
+unsafe fn read_owned_str(p : Ptr, len : Int64, wipe : Bool) -> String {
   if ptr_is_null(p) || len <= 0L {
     if !ptr_is_null(p) {
       if wipe { pion_skydive_wipe_free(p, len) } else { pion_skydive_free(p) }
@@ -241,15 +241,39 @@ fn cleanup_temp_auth_for(helper_id : Int) -> Unit {
   remove_temp_auth_files(paths)
 }
 
-fn with_tracker(f : (skydive_client::SkydiveOverlayTracker) -> Unit) -> Unit {
-  sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
-    let tr = match st.tracker {
-      Some(t) => t
-      None => skydive_client::SkydiveOverlayTracker::new()
+/// The slots' tracker, made where there is none yet. It is used under the slots' lock alone.
+fn tracker_of(st : SkydiveSlots) -> skydive_client::SkydiveOverlayTracker {
+  match st.tracker {
+    Some(t) => t
+    None => {
+      let tr = skydive_client::SkydiveOverlayTracker::new()
+      st.tracker = Some(tr)
+      tr
     }
-    f(tr)
-    st.tracker = Some(tr)
-  })
+  }
+}
+
+/// What the overlay shows, taken out from under the slots' lock: its lists are copies that never change.
+struct SkydiveShown {
+  session_gen : Int
+  level : Double
+  annotations_count : Int
+  speech : String
+  steps : ImmArray[(String, String)]
+  step_copies : ImmArray[String]
+  draft : String
+  drafts : ImmArray[String]
+  draft_nonce : Int
+  confirm : (String, String, Int, Int)
+}
+
+/// What a message's delivery changed of the overlay, taken out from under the slots' lock as `SkydiveShown` is.
+struct SkydiveDelivered {
+  steps : ImmArray[(String, String)]
+  step_copies : ImmArray[String]
+  draft : String
+  drafts : ImmArray[String]
+  draft_nonce : Int
 }
 
 fn lease_auth_set_line(l : SkydiveLease) -> String {
@@ -663,7 +687,7 @@ fn ensure_helper(
     let evicted = if staged_temp_auth != "" {
       st.temp_auth.stage(hid, staged_temp_auth).to_imm()
     } else {
-      [].to_imm()
+      ImmArray::new()
     }
     st.snapshot_fence.on_helper_spawn()
     let tr = match st.tracker {
@@ -854,7 +878,7 @@ fn open_capsule_now() -> Unit {
         last_error: if s.last_error == skydive_capsule_open_err_msg { "" } else { s.last_error },
       }
     })
-    with_tracker(fn(tr) { tr.reset(open=true) })
+    sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { tracker_of(st).reset(open=true) })
     start_voice_session_now()
   } else {
     settings::skydive_update_state(fn(s) {
@@ -1017,11 +1041,9 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
         last_error: last_err,
       }
       let now_ms = settings::skydive_now_ms()
-      let mut decision = SkydiveSnapshotDecision::{
-        accepted: false,
-        overlay: None,
-        refresh_lease: false,
-      }
+      let mut accepted = false
+      let mut refresh_lease = false
+      let mut shown : Option[SkydiveShown] = None
       let mut eff_mic = mic_on
       let mut eff_paused = paused
       sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
@@ -1029,12 +1051,9 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
           Some(l) => profile_lease_matches(l.station, l.profile_id, l.access_token, cur_snap.auth_profile_station, cur_snap.auth_profile_id)
           None => false
         }
-        let tr = match st.tracker {
-          Some(t) => t
-          None => skydive_client::SkydiveOverlayTracker::new()
-        }
-        decision = evaluate_helper_snapshot(ev_helper_id, st.active_helper_id, cur_snap.auth_source, has_lease, snap, tr, st.snapshot_fence)
-        st.tracker = Some(tr)
+        let decision = evaluate_helper_snapshot(ev_helper_id, st.active_helper_id, cur_snap.auth_source, has_lease, snap, tracker_of(st), st.snapshot_fence)
+        accepted = decision.accepted
+        refresh_lease = decision.refresh_lease
         if decision.accepted {
           match decision.overlay {
             Some(ov) => {
@@ -1042,24 +1061,36 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
               let paused_reset = phase == "idle" || phase == "error"
               eff_mic = st.pending_mic.reconcile(ov.mic_on, mic_reset, now_ms)
               eff_paused = st.pending_paused.reconcile(ov.paused, paused_reset, now_ms)
+              let steps : Array[(String, String)] = []
+              for step in ov.steps {
+                steps.push((if step.text != "" { step.text } else { step.said }, step_state_wire(step.state)))
+              }
+              shown = Some(SkydiveShown::{
+                session_gen: ov.session_gen,
+                level: ov.level,
+                annotations_count: ov.annotations_count,
+                speech: ov.speech,
+                steps: steps.to_imm(),
+                step_copies: ov.step_copies.to_imm(),
+                draft: ov.draft,
+                drafts: ov.drafts.to_imm(),
+                draft_nonce: ov.draft_nonce,
+                confirm: match ov.confirm {
+                  Some(c) => (c.id, c.action, c.remaining_ms, c.total_ms)
+                  None => ("", "", 0, 0)
+                },
+              })
             }
             None => ()
           }
         }
       })
-      if !decision.accepted {
+      if !accepted {
         return
       }
-      match decision.overlay {
+      match shown {
         Some(ov) => {
-          let steps : Array[(String, String)] = []
-          for st in ov.steps {
-            steps.push((if st.text != "" { st.text } else { st.said }, step_state_wire(st.state)))
-          }
-          let (cid, cact, crem, ctot) = match ov.confirm {
-            Some(c) => (c.id, c.action, c.remaining_ms, c.total_ms)
-            None => ("", "", 0, 0)
-          }
+          let (cid, cact, crem, ctot) = ov.confirm
           let eff_level = if eff_mic { ov.level } else { 0.0 }
           settings::skydive_update_state(fn(s) {
             settings::SkydiveUiState::{
@@ -1076,10 +1107,10 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
               annotations_count: ov.annotations_count,
               speech: ov.speech,
               agent_message: ov.speech,
-              steps: steps,
-              step_copies: ov.step_copies.copy(),
+              steps: ov.steps.to_array(),
+              step_copies: ov.step_copies.to_array(),
               draft: ov.draft,
-              drafts: ov.drafts.copy(),
+              drafts: ov.drafts.to_array(),
               draft_nonce: ov.draft_nonce,
               confirm_id: cid,
               confirm_action: cact,
@@ -1100,7 +1131,7 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
           }
         })
       }
-      if decision.refresh_lease {
+      if refresh_lease {
         maybe_refresh_profile_lease(true)
       }
     }
@@ -1113,36 +1144,37 @@ fn handle_helper_line(line : String, ev_helper_id : Int) -> Unit {
       let id = settings::text(Some(v), "submission_id")
       let status = settings::text(Some(v), "status")
       let err = settings::text(Some(v), "error")
-      let mut changed = false
-      let mut drafts : Array[String] = []
-      let mut draft = ""
-      let mut draft_nonce = 0
-      let mut step_copies : Array[String] = []
-      let mut steps : Array[(String, String)] = []
-      with_tracker(fn(tr) {
-        if tr.delivery(s_gen, id, status, err) {
-          changed = true
-          drafts = tr.drafts.copy()
-          draft = tr.draft
-          draft_nonce = tr.draft_nonce
-          step_copies = tr.step_copies.copy()
-          for st in tr.steps {
-            steps.push((if st.text != "" { st.text } else { st.said }, step_state_wire(st.state)))
-          }
+      let told = sd_slots.with_lock(fn(st : SkydiveSlots) -> Option[SkydiveDelivered] {
+        let tr = tracker_of(st)
+        if !tr.delivery(s_gen, id, status, err) {
+          return None
         }
+        let steps : Array[(String, String)] = []
+        for step in tr.steps {
+          steps.push((if step.text != "" { step.text } else { step.said }, step_state_wire(step.state)))
+        }
+        Some(SkydiveDelivered::{
+          steps: steps.to_imm(),
+          step_copies: tr.step_copies.to_imm(),
+          draft: tr.draft,
+          drafts: tr.drafts.to_imm(),
+          draft_nonce: tr.draft_nonce,
+        })
       })
-      if changed {
+      match told {
+        Some(d) =>
         settings::skydive_update_state(fn(s) {
           settings::SkydiveUiState::{
             ..s,
-            draft: draft,
-            drafts: drafts,
-            draft_nonce: draft_nonce,
-            step_copies: step_copies,
-            steps: steps,
+            draft: d.draft,
+            drafts: d.drafts.to_array(),
+            draft_nonce: d.draft_nonce,
+            step_copies: d.step_copies.to_array(),
+            steps: d.steps.to_array(),
             last_error: err,
           }
         })
+        None => ()
       }
     }
     _ => ()
@@ -1180,7 +1212,10 @@ fn handle_ev_post(raw : String, _bytes : Option[Bytes]) -> Unit {
     }
     "write_failed" => {
       let id = settings::text(Some(v), "id")
-      with_tracker(fn(tr) { let _ = tr.delivery(tr.gen, id, "failed", "", local=true) })
+      sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit {
+        let tr = tracker_of(st)
+        let _ = tr.delivery(tr.gen, id, "failed", "", local=true)
+      })
       settings::skydive_update_state(fn(s) {
         settings::SkydiveUiState::{ ..s, last_error: "Failed to send command to SkydiveHost" }
       })
@@ -1261,7 +1296,7 @@ fn handle_hotkey_post(raw : String, _bytes : Option[Bytes]) -> Unit {
 /// Install the native desktop Skydive bridge (macOS / Windows).
 /// Must be called before `stillfail::run_app()`.
 pub fn install(w : World) -> Unit {
-  let _ = pion_skydive_worker_entry
+  let _ = unsafe { c_fn_ptr(pion_skydive_worker_entry) }
   sd_slots.with_lock(fn(st : SkydiveSlots) -> Unit { st.world = Some(w) })
   let avail = helper_path_now() != ""
   settings::skydive_update_state(fn(s) {

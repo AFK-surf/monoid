@@ -14,7 +14,7 @@ extern "C" fn pion_stillfail_host_attach() -> Unit
 
 fn main() -> Unit {
   // (as `stillfail_host`'s: `core_runtime`'s initializers and driver exports linked in)
-  let _ = core_runtime::pion_core_runtime_on_wake
+  let _ = unsafe { c_fn_ptr(core_runtime::pion_core_runtime_on_wake) }
   host::install()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()

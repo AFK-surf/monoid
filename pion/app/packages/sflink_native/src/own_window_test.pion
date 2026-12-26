@@ -133,13 +133,18 @@ test "opened and closed 20 times, monoid.link is one runtime, and each message s
   })
   let launch = match taken { Some(l) => l, None => panic("the window asks for a runtime") }
   scope(w, fn(s : Scope) -> Unit {
-    let (_real, handle) = link_runtime::start_link_plugin_runtime(w, s, launch.host, launch.root_home_dir, "http://127.0.0.1:9", "", default_server_url="http://127.0.0.1:9")
+    let (_real, handle) = link_runtime::start_link_plugin_runtime(w, s, make_worker_host(owner=launch.owner), launch.root_home_dir, "http://127.0.0.1:9", "", default_server_url="http://127.0.0.1:9")
     let (back, worker) = own_back()
+    match sl_ui_worker.v {
+      Some((_, old_w, _)) => old_w.close()
+      None => ()
+    }
+    sl_ui_worker.v = Some((launch.gen, worker, launch.ui_ctx))
     sl_state.with_lock(fn(st : SflinkState) -> Unit {
       let (next, ok) = st.coord.commit_started(launch.gen)
       st.coord = next
       own_must(ok, "the runtime is taken")
-      st.live = Some(SflinkLive::{ gen: launch.gen, worker, handle, stop_ch: Channel::new(1) })
+      st.live = Some(SflinkLive::{ gen: launch.gen, ctrl_ch: Channel::new(0), pump_queued: AtomicInt::new(0) })
     })
     handle_ready_post("{\"gen\":\{launch.gen}}", None)
     t.run_for(ui::move_most_ms)
