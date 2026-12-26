@@ -768,13 +768,8 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     let origin = sfbase::cloud_origin()
     sfbase::copy_then(if origin != "" { origin + path } else { path }, fn() { sfbase::toast_later(sf::t("web-pages.remote.linkCopied")) })
   }
-  // (offered till the station says this person may have no tab of its browser)
-  let browser_none = fn() {
-    let sr = screens_topic.get()
-    sfbase::cap_settled(sr) && !(settings::flag(sr.value, "browser") && settings::flag(sr.value, "control"))
-  }
   let open_url_in_station_browser = fn(url : String) {
-    if sfbase::station_new_tab(src, at.station, signals::untracked(fn() { screens_topic.get() }), url=url) is Some(screen) {
+    if sfbase::station_new_tab(src, at.station, screens_topic.untracked(), url=url) is Some(screen) {
       sfbase::open_screen(at.station, screen, Option::None)
     }
   }
@@ -1510,7 +1505,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
       let found_url = terminal_url_at(kept.v, mrow, mcol, has_sel)
       let menu_items : Array[Option[sf::MenuItem]] = []
       match found_url {
-        Some(u) => if !signals::untracked(browser_none) {
+        Some(u) => if sfbase::new_tab_offered(screens_topic.untracked()) {
           menu_items.push(Some(sf::menu_item_of(sf::t("web-pages.remote.openInRemoteBrowser"), fn() {
             open_url_in_station_browser(u)
           }, icon="web"),))
@@ -1626,7 +1621,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
         sf::soft_keyboard() &&
         (modes_sig.get() & hostapi::term_mode_has_selection) != 0 &&
         terminal_url_at(kept.v, -1, -1, true) is Some(_) &&
-        !browser_none()
+        sfbase::new_tab_offered(screens_topic.get())
       }, fn(ob) {
         float_pill(ob, fn() { sf::t("web-pages.remote.openInRemoteBrowser") }, fn() {
           match terminal_url_at(kept.v, -1, -1, true) {
