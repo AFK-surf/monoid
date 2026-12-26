@@ -377,11 +377,11 @@ arrive() {
 }
 # Where this install is ($1: installing, waiting, failed for $2, done), for that app to show. Said in the background and
 # never waited for: the install takes as long, and ends the same, with a cloud that does not answer. (HUP: the last word
-# goes on where the terminal closes as this ends.)
+# goes on where the terminal closes as this ends. The subshell is waited for, so curl is begun, ignoring it, before that.)
 tell_app() {
   [ -n "$install_key" ] || return 0
   install_said=$((install_said + 1))
-  ( trap '' HUP; exec curl -sS -m 5 -o /dev/null -H 'content-type: application/json' -d "{\\"slot\\":\\"$install_slot\\",\\"install\\":\\"$install_key\\",\\"k\\":$install_said,\\"step\\":\\"$1\\"\${2:+,\\"reason\\":\\"$2\\"}}" "$origin/v1/pair/install" ) </dev/null >/dev/null 2>&1 &
+  ( trap '' HUP; curl -sS -m 5 -o /dev/null -H 'content-type: application/json' -d "{\\"slot\\":\\"$install_slot\\",\\"install\\":\\"$install_key\\",\\"k\\":$install_said,\\"step\\":\\"$1\\"\${2:+,\\"reason\\":\\"$2\\"}}" "$origin/v1/pair/install" </dev/null >/dev/null 2>&1 & )
 }
 # (first in every EXIT trap below, with the code this ends with)
 tell_end() { if [ "$1" = 0 ]; then tell_app done; else tell_app failed "$fail_why"; fi; }

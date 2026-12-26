@@ -6,6 +6,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { installScript } from "../src/install.ts";
 import { machine, running } from "./_install-helpers.ts";
@@ -371,6 +372,19 @@ test("an installer that fails tells the app why, where a person can do something
     assert.equal(await fails("K7M4X2"), "K7 1 failed unwritable");
     chmodSync(join(t.data, "run"), 0o755);
   }
+});
+
+test("what an installer tells the app as it ends is on its way before its terminal closes", async (at) => {
+  const cloud = await hearing(at);
+  const tell = /^tell_app\(\) \{$[\s\S]*?^\}$/m.exec(installScript(cloud.url, "stable", "en"))![0];
+  const ends = `set -eu\norigin=${cloud.url} install_key=1 install_slot=K7 install_said=0\n${tell}\ntell_app failed unwritable\n`;
+  // (each holds descriptor 3, as all it begins does: that closed, its word was heard, or never will be)
+  await Promise.all(Array.from({ length: 20 }, () => new Promise((over) => {
+    const one = spawn("/usr/bin/python3", ["-c", TERMINAL, "sh", "-c", ends], { stdio: ["ignore", "ignore", "inherit", "pipe"] });
+    (one.stdio[3] as Readable).resume();
+    one.on("close", over);
+  })));
+  assert.deepEqual(cloud.steps(1), Array(20).fill("K7 1 failed unwritable"));
 });
 
 test("an installer that gave up on another says so to the app", async (at) => {
