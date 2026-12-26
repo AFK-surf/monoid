@@ -1384,6 +1384,12 @@ fn activity_face() -> ui::Style {
   style_kept("activity_face", fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter").then(sf::outset(ring_room)) })
 }
 
+// The same out in the margin (message_avatar_out): the ring reaches into no room of the line's at its start alone, so the
+// words, 8 after it, begin where the messages' words do.
+fn activity_face_out() -> ui::Style {
+  style_kept("activity_face_out", fn() { ui::css("w=S6 h=S6 align=ACenter justify=JCenter").then(sf::outset_start(ring_room)) })
+}
+
 // origin: chat_rows.mbt:121:1:32:32
 fn ring_waiting() -> ui::Style {
   css_kept("w=S6 h=S6 radius=Full border=B1_5 border_color=Line")

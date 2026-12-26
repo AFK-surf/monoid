@@ -462,6 +462,28 @@ test "what may be done follows what happened on its line where there is the room
 }
 
 ///|
+test "in a wide list an agent's words begin where the messages' do, as it stands and at work; in a narrow one, after its picture" {
+  let first = fn(t : ui::Tester) {
+    let mut x = 1.0e9
+    for said in t.words() {
+      if said.1 < x { x = said.1 }
+    }
+    x
+  }
+  let m = nt_msg(words="连不上模型服务", failed=true, state="retry", then="连上后自动重试", retry=true, note="换一个账号也可以")
+  let view = work_view([work_agent_json()])
+  for w in [760.0, 390.0] {
+    let platform = if w < 700.0 { 2 } else { 0 }
+    let from = row_side(w) + (if w < 700.0 { ui::Space::S6.px() - 2.0 * ring_room + ui::Space::S2.px() } else { 0.0 })
+    let stands = first(nt_new(w, nt_src(), fn() { m }, platform=platform))
+    let t = work_new(w, work_src(signals::signal(Option::None), []), fn() { view }, platform=platform)
+    t.run_for(ui::move_most_ms)
+    let works = first(t)
+    if (stands - from).abs() > 0.5 || (works - from).abs() > 0.5 { panic("at \{w}: from \{stands} as it stands and \{works} at work, not \{from}") }
+  }
+}
+
+///|
 test "a row gives way to a quiet line as its agent goes on, and its ways on with it" {
   let stands = signals::signal(true)
   let calls : Array[(String, codec::Json)] = []

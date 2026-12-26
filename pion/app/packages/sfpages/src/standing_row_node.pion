@@ -178,12 +178,12 @@ fn standing_title_look(ring : StandingRing) -> ui::TextStyle {
 ///|
 /// The mark of row `s` in `v`, in its ring (StandingRing) as an agent at work wears its picture (working_said_node), as
 /// tall as the row's first line stands.
-fn standing_face_node(v : view::View, s : () -> Standing) -> Unit {
+fn standing_face_node(v : view::View, here : MessageNodeHere, s : () -> Standing) -> Unit {
   let loc = "src/sfpages/standing_row_node.pion@stillfail"
   v.box(fn(at) {
     at.height(.Is(Some(ring_side)), loc=loc).shrink(.Is(0.0), loc=loc).lies_along(.Is(.Middle), loc=loc) |> ignore
     at.box(fn(face) {
-      sf::style_node(face, fn() { activity_face() }, loc=loc)
+      sf::style_node(face, fn() { if message_inline(here) { activity_face() } else { activity_face_out() } }, loc=loc)
       face.pick(fn() { s().face is .Agent(_, _) }, fn(of, agent) {
         if agent {
           let who = fn() { match s().face { .Agent(maker, runtime) => (maker, runtime), .Mark(_) => ("", "") } }
@@ -290,7 +290,7 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
   v.box(fn(row) {
     sf::style_node(row, fn() { if message_inline(here) { standing_row_narrow() } else { standing_row() } }, loc=loc)
     sfbase::toast_keeps_off(row, chat=Some((here.station, here.session)))
-    standing_face_node(row, s)
+    standing_face_node(row, here, s)
     row.box(fn(col) {
       sf::style_node(col, fn() { standing_words() }, loc=loc)
       col.box(fn(head) {
