@@ -204,6 +204,11 @@ pub fn SqliteShell::new(
   s
 }
 
+/// Set the test's waiting word without reading the statement meter.
+pub fn SqliteShell::set_waiting(self : SqliteShell, on : Bool) -> Unit {
+  if self.holder.length() > 0 { ptr_write_i64(self.waiting, 0L, if on { 1L } else { 0L }) }
+}
+
 /// Every database closed and forgotten.
 pub fn SqliteShell::dispose(self : SqliteShell) -> Unit {
   for id in self.conns.keys() {
@@ -382,7 +387,7 @@ pub fn SqliteShell::answer(self : SqliteShell, op : String, args : base_codec::J
       None => ()
     }
     match base_codec::json_get(args, "waiting") {
-      Some(base_codec::Json::Bool(b)) => ptr_write_i64(self.waiting, 0L, if b { 1L } else { 0L })
+      Some(base_codec::Json::Bool(b)) => self.set_waiting(b)
       _ => ()
     }
     let take = match base_codec::json_get(args, "take") { Some(base_codec::Json::Bool(b)) => b; _ => false }

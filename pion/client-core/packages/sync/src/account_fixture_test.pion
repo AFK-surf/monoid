@@ -17,10 +17,10 @@ fn check_empty_account() -> Unit {
       sql::SqlResult::Err(e) => panic(e.message)
     }
   }
-  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
+  s.set_waiting(true)
   seed_empty_account(s, "copy")
   dk_must(sqlite_ffi::waiting_now(), "the caller still controls yielding")
-  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
+  s.set_waiting(false)
   dk_must(s.ran.length() == 0 && s.ran_steps.length() == 0, "seeding recorded statements on the caller")
   match sql::total(s.sh) {
     sql::SqlResult::Ok(t) => dk_must(t.0 == 0L, "seeding counted calls on the caller")

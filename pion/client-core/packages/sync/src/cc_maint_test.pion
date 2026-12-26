@@ -452,7 +452,7 @@ fn mt_small_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell) -> ClientC
 }
 
 fn mt_waiting(s : sqlite_shell::SqliteShell, on : Bool) -> Unit {
-  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(on))]))
+  s.set_waiting(on)
 }
 
 fn mt_kept(db : sql::Sql, name : String) -> (Int, Int) {
