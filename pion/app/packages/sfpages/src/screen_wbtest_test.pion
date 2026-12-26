@@ -20,13 +20,16 @@ import "view"
 // the clipboard goes both ways and files picked go onto its machine.
 
 ///|
-/// The fake core's side of a view: what was asked, what the call says next.
+/// The fake core's side of a view: what was asked, what the call says next. A call named in `holds` that `answer` says
+/// nothing of is answered by hand: `held`, as they were asked.
 struct ScreenRig {
   t : ui::Tester
   calls : Array[(String, codec::Json, Option[Bytes])]
   views : Array[((codec::Json, Option[Bytes]) -> Unit, (Result[codec::Json, codec::Json]) -> Unit)]
   cancelled : Array[Int]
   answer : signals::Ref[(String, codec::Json) -> Option[Result[codec::Json, codec::Json]]]
+  holds : signals::Ref[Array[String]]
+  held : Array[(Result[codec::Json, codec::Json]) -> Unit]
   quality : signals::Signal[String]
   bitrate : signals::Signal[Int]
   chroma444 : signals::Signal[Bool]
@@ -110,10 +113,13 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
   let fps_ = signals::signal(0)
   let key_map_ = signals::signal(key_map)
   let keep_ctrl_ = signals::signal(keep_ctrl)
+  let holds : signals::Ref[Array[String]] = signals::ref_new([])
+  let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let ask = fn(name : String, params : codec::Json, bytes : Option[Bytes], done : (Result[codec::Json, codec::Json]) -> Unit, fallback : () -> Unit) {
     calls.push((name, params, bytes))
     match (answer.v)(name, params) {
       Some(r) => done(r)
+      None if holds.v.contains(name) => held.push(done)
       None =>
       if name.starts_with("screen.") || name == "drive.upload.part" {
         done(Ok(codec::Json::Null))
@@ -313,6 +319,8 @@ fn screen_rig(w? : Double, h? : Double, dark? : Bool, touch? : String, platform?
     views: views,
     cancelled: cancelled,
     answer: answer,
+    holds: holds,
+    held: held,
     quality: quality_,
     bitrate: bitrate_,
     chroma444: chroma444_,
@@ -4695,7 +4703,7 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     d.enrolled.set(Some(true))
     d.pose_asked.set(1)
     d.half_open = true
-    d.said = "relaunched"
+    d.said.push(("screen.relaunch", "relaunched"))
     d.acted.set("old action")
     d.failed.set("old failure")
     d.buttons_held.set("home", true)
@@ -4721,7 +4729,7 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     if !(d.enrolled.untracked() is Option::None) { panic(case_ + ": enrolled reset") }
     if !(d.pose_asked.untracked() == -1 && !d.half_open) { panic(case_ + ": pose reset") }
     if !(d.buttons_held.is_empty()) { panic(case_ + ": buttons_held cleared") }
-    if d.said != "" || d.acted.untracked() != "" || d.failed.untracked() != "" { panic(case_ + ": transient messages cleared") }
+    if !d.said.is_empty() || d.acted.untracked() != "" || d.failed.untracked() != "" { panic(case_ + ": transient messages cleared") }
     // User-chosen panel/tab state and existing lines preserved
     if !(d.tab.untracked() == 1 && d.shown.untracked() && d.lines.untracked().length() == 1 && d.lines.untracked()[0] == old_line) { panic(case_ + ": user choices and lines kept") }
     // Next log ask starts from after=0
@@ -4757,7 +4765,7 @@ test "a simulator back after it stopped has its settings read again where they w
   let late : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let kept_call = s.src.call
   let slow : sfbase::Source = sfbase::Source::{ ..s.src, call: fn(name, params, done) { if name == "screen.relaunch" { late.push(done) } else { kept_call(name, params, done) } } }
-  debug_relaunch(ScreenSess::{ ..s, src: slow }, d, "com.example.app", "App")
+  debug_relaunch(ScreenSess::{ ..s, src: slow }, d, "com.example.app", "App", .ToolKey)
   let told = d.told.untracked()
   r.state("away", others=[], message=away_sim_why)
   r.answer.v = fn(name, _) { if name == "screen.settings" { Some(Ok(light)) } else { Option::None } }
@@ -4765,7 +4773,7 @@ test "a simulator back after it stopped has its settings read again where they w
   if asked() != 2 { panic("settings shown are read again as it is back: \{asked()}") }
   if settings::text(d.settings.untracked(), "appearance") != "light" { panic("the settings it has now") }
   late[0](Ok(codec::Json::Null))
-  if d.said != "" || d.told.untracked() != told { panic("an answer from before it stopped is not said") }
+  if !d.said.is_empty() || d.told.untracked() != told { panic("an answer from before it stopped is not said") }
   r.live()
   // still starting, its read refused: read again as they show next
   r.state("away", others=[], message=away_sim_why)

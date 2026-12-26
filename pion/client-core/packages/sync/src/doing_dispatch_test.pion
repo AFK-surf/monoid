@@ -516,6 +516,15 @@ test "DoingTracker never keeps a Telegram bot token, and the allow list drops it
   }
 }
 
+test "what is done with one of a device's apps keeps which on its doing row, never the words sent it" {
+  for call in ["screen.push", "screen.relaunch", "screen.uninstall"] {
+    let kept = base_codec::json_stringify(doing_public_params(call, ddt_obj("{\"station\":\"ws1/st1\",\"screen\":\"sim-1\",\"app\":\"app.demo\",\"text\":\"drop-text\"}")))
+    ch_must(kept.contains("\"app\":\"app.demo\"") && kept.contains("\"screen\":\"sim-1\"") && !kept.contains("drop-text"), call + " keeps its app alone: " + kept)
+  }
+  let other = base_codec::json_stringify(doing_public_params("screen.openUrl", ddt_obj("{\"screen\":\"sim-1\",\"app\":\"app.demo\"}")))
+  ch_must(!other.contains("app.demo"), "no other call keeps it: " + other)
+}
+
 test "a person's ask to wake a serverless station keeps which on its doing row" {
   let kept = base_codec::json_stringify(doing_public_params("client.wake", ddt_obj("{\"retry\":true,\"asleep\":\"ws1/st1\",\"away\":0}")))
   ch_must(kept.contains("\"asleep\":\"ws1/st1\""), "client.wake keeps its asleep station: " + kept)

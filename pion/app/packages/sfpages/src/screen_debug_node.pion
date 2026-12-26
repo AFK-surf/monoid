@@ -236,29 +236,23 @@ fn debug_device_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Boo
 fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool) -> Unit {
   let d = u.logs
   debug_settings_once(s, d)
-  // (a recording's movie, once it has ended, downloaded: debug_record_saved's)
-  t.reacts(fn() { d.to_save.get() }, fn(save) {
-    match save {
-      Some((root, path)) => {
-        d.to_save.set(Option::None)
-        sfbase::download_start_drive(s.src, s.station, root, path, "recording.mp4", 0.0, 0.0)
-      }
-      None => ()
-    }
-  })
+  // (its 重启 App there for a restart asked at it to turn: DebugLogs::restart_is_at)
+  d.app_rows.set(d.app_rows.untracked() + 1)
+  t.owns(fn() { d.app_rows.set(d.app_rows.untracked() - 1) }) |> ignore
+  let (turns, waits) = debug_restarting(s, d, .AppRow)
   sf::panel_group_node(t, fn() { "" }, fn(g) {
     g.pick(fn() { d.last_app.get() }, fn(k, last) {
       sf::style_node(k, fn() { debug_rows_box() }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       match last {
         Some((id, name)) => {
-          sf::panel_row_node(k, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn() { debug_relaunch(s, d, id, name) }, icon=fn() {
+          sf::panel_row_node(k, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn() { debug_relaunch(s, d, id, name, .AppRow) }, icon=fn() {
             "refresh"
-          }, note=fn() { name }, busy=debug_doing(s, ["screen.relaunch"]), loc="src/sfpages/screen_debug_node.pion@stillfail")
+          }, note=fn() { name }, busy=turns, disabled=waits, loc="src/sfpages/screen_debug_node.pion@stillfail")
           sf::panel_row_opens_node(k, fn() { sf::t("web-pages.screen.debug.relaunchOther", args=[("name", name)]) }, fn(from) {
-            debug_apps_open(s, u, from)
+            debug_apps_open(s, u, from, by=.AppRow)
           }, icon=fn() { "refresh" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
         }
-        None => sf::panel_row_opens_node(k, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(from) { debug_apps_open(s, u, from) }, icon=fn() { "refresh" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
+        None => sf::panel_row_opens_node(k, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(from) { debug_apps_open(s, u, from, by=.AppRow) }, icon=fn() { "refresh" }, loc="src/sfpages/screen_debug_node.pion@stillfail")
       }
     }, loc="src/sfpages/screen_debug_node.pion@stillfail")
     g.show(fn() { s.said.get() |> ignore; settings::text(s.state, "install") != "" }, fn(i) {

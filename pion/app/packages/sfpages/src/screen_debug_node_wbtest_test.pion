@@ -204,11 +204,7 @@ test "the keys that ask a device's station for something (截图, 重启 App), u
       // (the place meant, not another of them)
       if side != "beside it" && (y < h / 4.0) != (side == "over it") { panic("\{tag}: its key at \{y} of \{h}") }
       // (its own ground, lit by a hand on it: held there no longer than a press)
-      let lit = fn() {
-        let (bx, by, bw, bh) = r.t.get(.Button, label=label).rect
-        // (sunk a little under a press)
-        collections::arr_any(r.t.drawn_rects(), fn(g) { (g.4 & 0xFFL) > 0L && (g.0 + g.2 / 2.0 - bx - bw / 2.0).abs() < 1.0 && (g.1 + g.3 / 2.0 - by - bh / 2.0).abs() < 1.0 && (g.2 / bw - 1.0).abs() < 0.2 && (g.3 / bh - 1.0).abs() < 0.2 })
-      }
+      let lit = fn() { rs_lit(r, label) }
       let at = places()
       let held = fn(still : Bool) {
         if platform == 0 { r.t.move_to(x, y) }
@@ -265,6 +261,300 @@ test "截图 answered: the picture on this device's clipboard, and said so; none
     r.t.run_for(ui::move_most_ms)
     let copied = match r.t.clipboard_png() { Some(png) => Some(png.length()), None => Option::None }
     if sfbase::app.toast.untracked().n != before + 1 || sfbase::toast_words() != said || copied != bytes { panic("\{said}: asked \{r.told("screen.screenshot").length()} times, said \{sfbase::app.toast.untracked().n - before} times, last \{sfbase::toast_words()}, copied \{copied.unwrap_or(-1)}") }
+    screen_done(r.t)
+  }
+}
+
+///|
+/// The page of a device with two apps on it, Demo and Other, in a window `w` by `h` of `platform`'s: what is asked of
+/// the device is under way, as the core says it, till rs_answer.
+fn rs_rig(w : Double, h : Double, platform : Int, in_tab? : Bool) -> (ScreenRig, signals::Signal[Option[codec::Json]]) {
+  aw_words()
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let r = screen_rig(w=w, h=h, platform=platform, in_tab?=in_tab, doing=doing)
+  simulator_live(r)
+  r.holds.v = ["screen.relaunch", "screen.push", "screen.uninstall", "screen.screenshot", "screen.recordStart", "screen.recordStop"]
+  r.answer.v = fn(name, params) {
+    // (what the core says of one: where it is, and which app it is of)
+    if r.holds.v.contains(name) { doing.set(aw_doing(name, settings::obj(collections::arr_map(if settings::has(Some(params), "app") { ["station", "screen", "app"] } else { ["station", "screen"] }, fn(k) { (k, settings::str(settings::text(Some(params), k))) })))) }
+    if name != "screen.apps" { return Option::None }
+    Some(Ok(settings::obj([("apps", codec::Json::Array(collections::arr_map(["Demo", "Other"], fn(a) { settings::obj([("id", settings::str("app." + a)), ("name", settings::str(a))]) })))])))
+  }
+  r.t.run_for(ui::move_most_ms)
+  (r, doing)
+}
+
+///|
+/// What was asked of `r` last answered, nothing under way from then on.
+fn rs_answer(r : ScreenRig, doing : signals::Signal[Option[codec::Json]], answer : Result[codec::Json, codec::Json]) -> Unit {
+  doing.set(Option::None)
+  (r.held[r.held.length() - 1])(answer)
+  logs_rest(r)
+}
+
+///|
+/// App, 日志 and 设备 of `r` beside the device (App chosen), or put away.
+fn rs_pane(r : ScreenRig, shown : Bool) -> Unit {
+  let d = r.ui().logs
+  d.shown_set = true
+  d.shown.set(shown)
+  d.tab.set(0)
+  logs_rest(r)
+}
+
+///|
+/// The middle of `at` pressed in the window of `r`, all at rest after.
+fn rs_tap(r : ScreenRig, at : (Double, Double, Double, Double)) -> Unit {
+  r.t.tap(at.0 + at.2 / 2.0, at.1 + at.3 / 2.0)
+  logs_rest(r)
+}
+
+///|
+/// Whether the ground of the key `label` of `r` is lit (sunk a little under a press).
+fn rs_lit(r : ScreenRig, label : String) -> Bool {
+  let (x, y, w, h) = r.t.get(.Button, label=label).rect
+  collections::arr_any(r.t.drawn_rects(), fn(g) { (g.4 & 0xFFL) > 0L && (g.0 + g.2 / 2.0 - x - w / 2.0).abs() < 1.0 && (g.1 + g.3 / 2.0 - y - h / 2.0).abs() < 1.0 && (g.2 / w - 1.0).abs() < 0.2 && (g.3 / h - 1.0).abs() < 0.2 })
+}
+
+///|
+/// Said where a ring turns in the window of `r` but one alone, in `at`.
+fn rs_one_ring(r : ScreenRig, at : (Double, Double, Double, Double), tag : String) -> Unit {
+  let rings = occ_rings(r.t)
+  if rings.length() != 1 || !(aw_shows(r.t, at).1 is Some(_)) { panic("\{tag}: turning at " + collections::arr_map(rings, fn(p) { "\{p.0},\{p.1}" }).join(" ") + ", not alone in \{at.0},\{at.1} \{at.2}x\{at.3}") }
+}
+
+///|
+/// What the tools of `r` said of what was done since the `toasts`th toast: how many toasts, the last one's words, and
+/// what stands at the pane's foot.
+fn rs_said(r : ScreenRig, toasts : Int) -> (Int, String, String) {
+  let n = sfbase::app.toast.untracked().n - toasts
+  (n, if n > 0 { sfbase::toast_words() } else { "" }, r.ui().logs.acted.untracked())
+}
+
+///|
+test "重启 App asked in the list of the device's apps, opened at the tools' key or at App's rows: its row alone turns, the other app and the key held; the list shut, what opened it turns, and what came of it is said once" {
+  // (each: the window, whose, whether the page is a chat's side tab, whether App's rows open the list)
+  for how in [("the key over it", 1280.0, 800.0, 0, false, false), ("the key in the pill", 480.0, 800.0, 0, false, false), ("the key under it", 390.0, 844.0, 2, false, false), ("the key under it, beside a chat", 1024.0, 768.0, 2, true, false), ("App's rows, by mouse", 1280.0, 800.0, 0, false, true), ("App's rows, by touch", 1280.0, 600.0, 2, false, true)] {
+    let (where_, w, h, platform, in_tab, by_row) = how
+    let (r, doing) = rs_rig(w, h, platform, in_tab=in_tab)
+    let name = tr("web-pages.screen.debug.relaunch")
+    rs_pane(r, by_row)
+    let keys = r.t.all(.Button, label=name)
+    let key = keys[0].rect
+    let clear = aw_clear(r.t, key)
+    let mut opens = (if by_row { keys[keys.length() - 1] } else { keys[0] }).rect
+    if by_row && opens.0 < w - debug_pane_w { panic("\{where_}: not it, one at \{opens.0} of \{w}") }
+    // (App's second time by its other row, which opens the list for another app than the last)
+    for round in (if by_row { [("Other", "Demo"), ("Demo", "Other")] } else { [("Other", "Demo")] }) {
+      let (app, other) = round
+      let tag = "\{where_}, \{app}"
+      let asked = r.told("screen.relaunch").length()
+      rs_tap(r, opens)
+      if !occ_rings(r.t).is_empty() { panic("\{tag}: none asked, something turns") }
+      let (at, _, _) = occ_row(r.t, other)
+      let was = aw_clear(r.t, at)
+      rs_tap(r, occ_row(r.t, app).0)
+      rs_one_ring(r, occ_row(r.t, app).0, tag + ", asked in the list")
+      // (App's own rows lie under a list opened from them)
+      if !occ_row(r.t, other).1 || !by_row && aw_clear(r.t, at) * 10L > was * 6L { panic("\{tag}: \{other}: held \{occ_row(r.t, other).1}, its icon \{aw_clear(r.t, at)} clear, was \{was}") }
+      // (what stands beside the list, no sheet over it)
+      if w > 390.0 && aw_clear(r.t, key) * 10L > clear * 6L { panic("\{tag}: the key's icon \{aw_clear(r.t, key)} clear, was \{clear}") }
+      rs_tap(r, at)
+      if r.told("screen.relaunch").length() != asked + 1 { panic("\{tag}: another app started again meanwhile") }
+      shut(r)
+      let turns = if by_row { name + " " + app } else { name }
+      rs_one_ring(r, r.t.get(.Button, label=turns).rect, tag + ", the list shut")
+      let toasts = sfbase::app.toast.untracked().n
+      rs_answer(r, doing, Ok(codec::Json::Null))
+      let words = sf::t("web-pages.screen.debug.relaunched", args=[("name", app)])
+      if rs_said(r, toasts) != (if by_row { (0, "", words) } else { (1, words, "") }) { panic("\{tag}: answered, said \{rs_said(r, toasts).0} toasts: \{rs_said(r, toasts).1}; at the foot: \{rs_said(r, toasts).2}") }
+      if !occ_rings(r.t).is_empty() || r.t.get(.Button, label=turns).disabled || aw_clear(r.t, key) != clear { panic("\{tag}: answered, not as it was") }
+      if by_row { opens = r.t.get(.Button, label=sf::t("web-pages.screen.debug.relaunchOther", args=[("name", app)])).rect }
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "重启 App pressed at the key over the device or at App's row beside it: that one turns and the other is held, faint and pressed by nothing; App put away, the key turns, and the row again as it is back" {
+  let (r, doing) = rs_rig(1280.0, 800.0, 0)
+  r.ui().logs.last_app.set(Some(("app.Demo", "Demo")))
+  rs_pane(r, true)
+  let key = tr("web-pages.screen.debug.relaunch")
+  let row = key + " Demo"
+  let middle = fn(label : String) {
+    let (x, y, w, h) = r.t.get(.Button, label=label).rect
+    (x + w / 2.0, y + h / 2.0)
+  }
+  let clear = fn(label : String) { aw_clear(r.t, r.t.get(.Button, label=label).rect) }
+  for c in [(key, row), (row, key)] {
+    let (pressed, other) = c
+    let (asked, was, places) = (r.told("screen.relaunch").length(), (clear(pressed), clear(other)), aw_places(r.t, []))
+    let (x, y) = middle(pressed)
+    r.t.tap(x, y)
+    logs_rest(r)
+    rs_one_ring(r, r.t.get(.Button, label=pressed).rect, pressed + " pressed")
+    if !r.t.get(.Button, label=other).disabled || clear(other) * 10L > was.1 * 6L { panic("\{pressed} pressed, \{other}: held \{r.t.get(.Button, label=other).disabled}, its icon \{clear(other)} clear, was \{was.1}") }
+    if aw_places(r.t, []) != places { panic("\{pressed} pressed: \{aw_moved(places, aw_places(r.t, []))}") }
+    // (held, no press of it goes to the device under it either)
+    let sent = r.inputs().length()
+    let (ox, oy) = middle(other)
+    r.t.tap(ox, oy)
+    logs_rest(r)
+    if r.told("screen.relaunch").length() != asked + 1 || r.inputs().length() != sent { panic("\{pressed} pressed, then \{other}: asked \{r.told("screen.relaunch").length() - asked} times, or its device pressed") }
+    if rs_lit(r, other) { panic("\{pressed} pressed, \{other} held: lit by a hand on it") }
+    // (a list of the apps for another thing, opened and shut meanwhile: nothing of the restart's)
+    debug_apps_open(r.sess(), r.ui(), .Unanchored, uninstall=true)
+    logs_rest(r)
+    if occ_row(r.t, "Other").1 { panic(pressed + " pressed, an app to be taken off: held") }
+    shut(r)
+    rs_one_ring(r, r.t.get(.Button, label=pressed).rect, pressed + " pressed, a list shut")
+    rs_pane(r, false)
+    rs_one_ring(r, r.t.get(.Button, label=key).rect, pressed + " pressed, App put away")
+    rs_pane(r, true)
+    rs_one_ring(r, r.t.get(.Button, label=pressed).rect, pressed + " pressed, App back")
+    rs_answer(r, doing, Ok(codec::Json::Null))
+    if !occ_rings(r.t).is_empty() || (clear(pressed), clear(other)) != was || r.t.get(.Button, label=other).disabled { panic("\{pressed} answered: not as it was") }
+  }
+  rs_pane(r, false)
+  screen_done(r.t)
+  // one not asked at either (in another window, or on this page before it was left): at the key, or, by a device whose
+  // tools have none, at App's row
+  for how in [(0, key), (2, row)] {
+    let (platform, turns) = how
+    let (r, doing) = rs_rig(1280.0, 600.0, platform)
+    r.ui().logs.last_app.set(Some(("app.Demo", "Demo")))
+    rs_pane(r, true)
+    doing.set(aw_doing("screen.relaunch", settings::obj([("station", settings::str("ws-1/st-1")), ("screen", settings::str("browser:tab-1")), ("app", settings::str("app.Demo"))])))
+    logs_rest(r)
+    rs_one_ring(r, r.t.get(.Button, label=turns).rect, "not asked here, platform \{platform}")
+    doing.set(Option::None)
+    rs_pane(r, false)
+    screen_done(r.t)
+  }
+}
+
+///|
+test "what a list of the device's apps asks (a notification, an app taken off, one started again): answered while it is there, said in it alone; shut meanwhile, still under way as it is opened again, and what came of it said by the tools" {
+  for call in ["screen.push", "screen.uninstall", "screen.relaunch"] {
+    let (r, doing) = rs_rig(1280.0, 800.0, 0)
+    let open = fn() {
+      debug_apps_open(r.sess(), r.ui(), .Unanchored, push?=if call == "screen.push" { Some("到点了") } else { Option::None }, uninstall=call == "screen.uninstall")
+      logs_rest(r)
+    }
+    let toasts = sfbase::app.toast.untracked().n
+    let key = r.t.get(.Button, label=tr("web-pages.screen.debug.relaunch")).rect
+    open()
+    r.t.tap_text("Other")
+    logs_rest(r)
+    rs_one_ring(r, occ_row(r.t, "Other").0, call)
+    rs_answer(r, doing, Ok(codec::Json::Null))
+    let words = sf::t(if call == "screen.push" { "web-pages.screen.debug.pushed" } else if call == "screen.uninstall" { "web-pages.screen.debug.uninstalled" } else { "web-pages.screen.debug.relaunched" }, args=[("name", "Other")])
+    if r.t.find(words) is Option::None || rs_said(r, toasts) != (0, "", "") { panic("\{call} answered: in the list \{r.t.find(words) is Some(_)}, elsewhere too \{rs_said(r, toasts).0} times") }
+    shut(r)
+    open()
+    r.t.tap_text("Other")
+    logs_rest(r)
+    shut(r)
+    open()
+    // (one started again turns by now at the key that opened the list it was asked in)
+    rs_one_ring(r, if call == "screen.relaunch" { key } else { occ_row(r.t, "Other").0 }, call + ", its list opened again")
+    if !occ_row(r.t, "Demo").1 || !occ_row(r.t, "Other").1 { panic(call + ", its list opened again: one to be pressed") }
+    shut(r)
+    rs_answer(r, doing, Err(settings::obj([("message", settings::str("它没有回应"))])))
+    if !occ_rings(r.t).is_empty() || rs_said(r, toasts) != (1, "它没有回应", "") { panic("\{call} answered, its list shut: said \{rs_said(r, toasts).0} times: \{rs_said(r, toasts).1}") }
+    open()
+    if occ_row(r.t, "Demo").1 || occ_row(r.t, "Other").1 { panic(call + " answered, its list opened again: one held") }
+    // (answered once the device itself has started again: nothing of it now)
+    rs_tap(r, occ_row(r.t, "Demo").0)
+    shut(r)
+    r.ui().logs.reset_device()
+    rs_answer(r, doing, Ok(codec::Json::Null))
+    if rs_said(r, toasts).0 != 1 { panic("\{call} answered after its device started again: said \{rs_said(r, toasts).1}") }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "截图 and 重启 App answered in one go: both said, in one toast or at the foot of what is beside the device, and one answered long after alone; what is told while the page is away is not said as it is back" {
+  aw_words()
+  let (no, again) = ("它没有回应", sf::t("web-pages.screen.debug.relaunched", args=[("name", "Demo")]))
+  for beside in [false, true] {
+    let (r, doing) = rs_rig(1280.0, 800.0, 0)
+    rs_pane(r, beside)
+    let toasts = sfbase::app.toast.untracked().n
+    let (s, d) = (r.sess(), r.ui().logs)
+    let refused : Result[codec::Json, codec::Json] = Err(settings::obj([("message", settings::str(no))]))
+    // (each: how long after what was before, whether a picture is asked for too and refused first, what the restart
+    // comes to, all that is said then)
+    for step in [(0.0, true, Ok(codec::Json::Null), no + "\n" + again), (0.0, false, refused, no + "\n" + no), (sf::toast_ms, false, Ok(codec::Json::Null), again)] {
+      let (after, shot, answer, words) = step
+      r.t.run_for(after)
+      if shot { debug_shot(s, d) }
+      debug_relaunch(s, d, "app.Demo", "Demo", .ToolKey)
+      if shot { (r.held[r.held.length() - 2])(refused) }
+      rs_answer(r, doing, answer)
+      let (n, toast, foot) = rs_said(r, toasts)
+      if (if beside { n == 0 && foot == words } else { toast == words && foot == "" && r.t.find(again) is Some(_) == words.contains(again) }) { continue }
+      panic("beside it \{beside}, a picture asked for \{shot}: \{n} toasts: \{toast}; at the foot: \{foot}; not \{words}")
+    }
+    rs_pane(r, false)
+    screen_done(r.t)
+  }
+  let r = screen_rig(keep_screen=true)
+  simulator_live(r)
+  let toasts = sfbase::app.toast.untracked().n
+  let d = r.ui().logs
+  sfbase::app.nav.pop() |> ignore
+  nav_rested(r.t)
+  d.tell("screen.relaunch", "走之前的")
+  nav_rested(r.t)
+  sfbase::app.nav.push(.Screen({ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false }))
+  nav_rested(r.t)
+  simulator_live(r)
+  d.tell("screen.screenshot", "回来之后的")
+  logs_rest(r)
+  if rs_said(r, toasts) != (1, "回来之后的", "") { panic("back: \{rs_said(r, toasts).0} toasts: \{rs_said(r, toasts).1}") }
+  screen_done(r.t)
+}
+
+///|
+test "录屏 at its key among the tools, over the device and by it: at work till its station answers, what came of it said once, by a toast or at the foot of what is beside the device, and its movie downloaded whether App is there or not" {
+  for how in [("over it", 1280.0, 800.0, 0, false), ("over it, App beside it", 1280.0, 800.0, 0, true), ("by it", 1280.0, 600.0, 2, false), ("by it, App beside it", 1280.0, 600.0, 2, true)] {
+    let (tag, w, h, platform, beside) = how
+    let (r, doing) = rs_rig(w, h, platform)
+    rs_pane(r, beside)
+    let (start, stop) = ("web-pages.screen.debug.recordStart", "web-pages.screen.debug.recordStop")
+    let at = r.t.get(.Button, label=tr(start)).rect
+    let no : Result[codec::Json, codec::Json] = Err(settings::obj([("message", settings::str("录不了"))]))
+    let movie : Result[codec::Json, codec::Json] = Ok(settings::obj([("root", settings::str("shots")), ("path", settings::str("a/b.mp4"))]))
+    // (each: the key pressed, what is asked, the answer, what is said of it, the key after)
+    for step in [(start, "screen.recordStart", no, "录不了", start), (start, "screen.recordStart", Ok(codec::Json::Null), "", stop), (stop, "screen.recordStop", no, "录不了", start), (start, "screen.recordStart", Ok(codec::Json::Null), "", stop), (stop, "screen.recordStop", movie, tr("web-pages.screen.debug.recordSaved"), start)] {
+      let (key, call, answer, words, after) = step
+      let (asked, toasts) = (r.told(call).length(), sfbase::app.toast.untracked().n)
+      if r.t.get(.Button, label=tr(key)).rect != at { panic("\{tag}, \{call}: its key is not where it was") }
+      for _ in 0..<2 {
+        // (pressed again at work: nothing)
+        r.t.tap(at.0 + at.2 / 2.0, at.1 + at.3 / 2.0)
+        logs_rest(r)
+        rs_one_ring(r, at, "\{tag}, \{call}")
+        if r.told(call).length() != asked + 1 || rs_said(r, toasts).0 != 0 { panic("\{tag}, \{call}: asked \{r.told(call).length() - asked} times, said \{rs_said(r, toasts).0}") }
+      }
+      rs_answer(r, doing, answer)
+      if !occ_rings(r.t).is_empty() || r.t.get(.Button, label=tr(after)).disabled { panic("\{tag}, \{call} answered: at work still") }
+      if rs_said(r, toasts) != (if words == "" { (0, "", "") } else if beside { (0, "", words) } else { (1, words, "") }) { panic("\{tag}, \{call} answered: \{rs_said(r, toasts).0} toasts: \{rs_said(r, toasts).1}; at the foot: \{rs_said(r, toasts).2}") }
+    }
+    let saved = r.told("download.start")
+    if saved.length() != 1 || (settings::text(Some(saved[0]), "root"), settings::text(Some(saved[0]), "path")) != ("shots", "a/b.mp4") { panic("\{tag}: its movie downloaded \{saved.length()} times") }
+    // (one ended as the device itself starts again: its movie all the same, nothing said there)
+    rs_tap(r, at)
+    rs_answer(r, doing, Ok(codec::Json::Null))
+    let toasts = sfbase::app.toast.untracked().n
+    rs_tap(r, at)
+    r.ui().logs.reset_device()
+    rs_answer(r, doing, movie)
+    if rs_said(r, toasts) != (0, "", "") || r.told("download.start").length() != 2 { panic("\{tag}, its device started again: \{rs_said(r, toasts).0} toasts, \{rs_said(r, toasts).2} at the foot, \{r.told("download.start").length() - 1} movies") }
+    rs_pane(r, false)
     screen_done(r.t)
   }
 }
@@ -369,7 +659,7 @@ test "the apps to start again: what came of a press opens its room under them, o
   }
   let r = screen_rig()
   simulator_live(r)
-  let d : DebugApps = DebugApps::{ apps: signals::signal(Option::None), said: signals::signal(""), going: false, push: Option::None, uninstall: false }
+  let d : DebugApps = DebugApps::{ apps: signals::signal(Option::None), said: signals::signal(""), going: false, push: Option::None, uninstall: false, by: RestartFrom::ToolKey }
   let (s, u) = (r.sess(), r.ui())
   sf::panel_nodes(title, fn(v, _) { debug_apps_node(v, s, u, d) }, from=.Unanchored)
   logs_rest(r)

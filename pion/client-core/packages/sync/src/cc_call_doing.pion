@@ -189,7 +189,8 @@ pub fn ClientCore::begin_call_doing(self : ClientCore, id : Int64, name : String
 /// Non-sensitive locator keys kept on the `doing` topic for UI matching (`core_doing` / `core_failed`).
 /// Credentials, recovery phrases (`words`), tokens, secrets, and free-text fields are excluded by default;
 /// `option` and `title` are allowed only for the specific calls whose UI matches or displays them, as are a restore's
-/// copy (`origin`, `gen`) and the process an end is of (`pid`, a number said as its words).
+/// copy (`origin`, `gen`), the process an end is of (`pid`, a number said as its words) and the app of a device one is
+/// started again, sent a notification or taken off by (`app`).
 fn is_doing_public_param(call : String, k : String) -> Bool {
   match k {
     "account" | "appId" | "ask" | "base" | "box" | "connect" | "device" | "email" | "form" | "grant" |
@@ -201,6 +202,7 @@ fn is_doing_public_param(call : String, k : String) -> Bool {
     "title" => call == "chat.rename"
     "origin" | "gen" => call == "copies.restore"
     "pid" => call == "process.end"
+    "app" => call == "screen.push" || call == "screen.relaunch" || call == "screen.uninstall"
     "asleep" => call == "client.wake"
     _ => false
   }
