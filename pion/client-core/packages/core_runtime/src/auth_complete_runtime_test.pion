@@ -337,3 +337,47 @@ test "R2-G2 runtime: auth.cancel serializes deletion of persisted PKCE login sta
   }
   ac_must(deleted, "auth.cancel must delete persisted login state once in-flight set finishes")
 }
+
+test "a returning account gets push on the same phone without registering the other account again" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let b = sl_account("b")
+  let dev = sl_session(h, a, [a, b])
+  wire_asks_host(dev.core, h.sh, false)
+  let peer = sl_open(h, dev, b.sub)
+  let kept : Map[String, Bytes] = Map::new()
+  let url = IT_ORIGIN + "/v1/push"
+  let settle = fn(s : RuntimeSession) -> Unit {
+    let _ = h.rt.run_ready()
+    rat_storage(h, kept)
+    let _ = drain_and_emit(s)
+    rat_storage(h, kept)
+  }
+  let registration = fn(access : String) -> Unit {
+    guard h.take_fetch(url) is Some(c) else { panic("missing phone registration") }
+    let body = rh_json(bytes_to_str(c.bytes.unwrap_or(Bytes::new(0))))
+    ac_must(rcc_method(c) == "POST" && call_header(c, "authorization") == "Bearer " + access &&
+      opt_str_param(body, "kind") == Some("fcm") && opt_str_param(body, "token") == Some("phone"), "register the phone for the right session")
+    h.reply(c, 204, "")
+  }
+  send(h, dev, "{\"id\":31,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"phone\"}}")
+  for account in [a, b] {
+    settle(dev)
+    registration(account.access)
+  }
+  settle(dev)
+  ac_must(emitted("\"id\":31,\"ok\"") == 1 && h.fetches_of(url) == 0, "both accounts registered")
+  send(h, dev, "{\"id\":32,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-a\"}}")
+  h.reply(so_logout(h), 200, "{\"revoked\":true,\"scope\":\"session\"}")
+  settle(peer)
+  ac_must(dev.stopped && is_primary_slot(peer) && session_now(peer, a.sub).is_none() && h.fetches_of(url) == 0, "B stays signed in")
+  // The phone has no new address to report. Signing in again must replace A's revoked registration.
+  ac_complete(h, peer, 33, "return", "{\"subject\":\"u-a\",\"email\":\"a@example.com\",\"name\":\"a\",\"access_token\":\"acc-a2\",\"refresh_token\":\"ref-a2\",\"expires_at\":1900000000}")
+  settle(peer)
+  rls_answer_as(h, IT_ORIGIN + "/v1/me", "acc-a2", 200, sl_me(a, []))
+  settle(peer)
+  ac_must(emitted("\"id\":33,\"ok\"") == 1 && session_now(peer, b.sub) == Some(b.session), "A returned beside B")
+  registration("acc-a2")
+  settle(peer)
+  ac_must(h.fetches_of(url) == 0, "no duplicate registration")
+}

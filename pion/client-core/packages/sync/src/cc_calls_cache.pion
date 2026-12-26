@@ -759,19 +759,23 @@ fn ClientCore::push_console(self : ClientCore, sub : String) -> Bool {
 }
 
 /// `accountsChanged`'s last step: someone signed in here, so their devices hear pushes too (`pushRegistered`, given
-/// only to the accounts its kept `with` does not name), by the core that answers the device.
-pub fn ClientCore::push_accounts_changed(self : ClientCore) -> Unit {
-  if !self.answers_device() {
+/// to accounts without a current registration), by the core that answers the device.
+pub fn ClientCore::push_accounts_changed(self : ClientCore, signed_in? : String) -> Unit {
+  if !self.answers_device() || !self.notify_on {
     return
   }
-  self.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
+  self.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () }, signed_in?=signed_in)
 }
 
 /// `cloudSync.pushRegistered`: this device's push registration as kept given to the accounts signed in here that do
 /// not have it yet (a console's none), each `POST /v1/push` one after another; all of them again where what it shows
 /// of notices or its language changed since it was given (`lang`, `shows`); what each took kept (`with`), the last
 /// refusal said after.
-fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::push_registered_k(
+  self : ClientCore,
+  k : (Result[Unit, protocol::CoreError]) -> Unit,
+  signed_in? : String,
+) -> Unit {
   let (host, exec) = match (self.asks.host, self.cloud_op_exec) {
     (Some(h), Some(e)) => (h, e)
     _ => {
@@ -807,11 +811,12 @@ fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::
       }
     }
     let with : Array[String] = []
+    // The saved list can still name a returning account. Signing out removed its old session's registration.
     match base_codec::json_get(raw, "with") {
       Some(base_codec::Json::Arr(xs)) => {
         for x in xs {
           match x {
-            base_codec::Json::Str(s) => if subs.contains(s) && !with.contains(s) { with.push(s) }
+            base_codec::Json::Str(s) => if signed_in != Some(s) && subs.contains(s) && !with.contains(s) { with.push(s) }
             _ => ()
           }
         }
