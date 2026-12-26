@@ -240,6 +240,8 @@ fn share_in_frame(c : ui::Ctx, src : sfbase::Source) -> Unit {
         share_in.files.set(files)
         share_in.raised.set(false)
         share_in.searching.set(false)
+        share_in.query.set("")
+        share_in.find.set("")
         share_in.choosing.set(false)
         share_in.opening.set(Option::None)
         // (what the host could not bring, named: the rest sent, or shared again)
