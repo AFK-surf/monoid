@@ -7424,10 +7424,12 @@ jobs:
                 test_args+=(--write-reach "$reach_out")
               elif [ -n "$queue_at" ] && [ "$queue_at" = "$QUEUE_SHA" ]; then
                 # (`--no-run`, not `--affected-from`: that compiles and links nothing of a package with no test to run,
-                # and the CAS saved here would lack what the next commits build on)
+                # and the CAS saved here would lack what the next commits build on. `--write-reach` writes to a
+                # discarded temp path so pionc does not take `cstub_bypass = no_run && !want_reach` and skip caching
+                # C stubs and `.reach` sidecars; `$reach_out` keeps the queue's verified snapshot.)
                 echo "The merge queue passed these tests: building them for the CAS, running none"
                 cp "$queue_in" "$reach_out"
-                test_args+=(--no-run)
+                test_args+=(--no-run --write-reach "$RUNNER_TEMP/no-run-reach.json")
                 : > "$RUNNER_TEMP/cas-affected-used"
               else
                 if [ -s "$reach_in" ]; then
@@ -7455,6 +7457,7 @@ jobs:
           PID_CORE=$!
           RC=0
           wait "$PID_CORE" || RC=$?
+          rm -f "$RUNNER_TEMP/no-run-reach.json"
           T1="$(date +%s)"
           RC_FMT=0
           wait_bg fmt-bg "pion/client-core fmt check" || RC_FMT=$?
