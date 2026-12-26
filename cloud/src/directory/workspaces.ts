@@ -355,11 +355,12 @@ export class DirectoryWorkspaces {
     if (!old || old.email !== identity.email || old.name !== nextName || old.picture !== nextPicture) this.#host.adminChanged("users");
     if (!old || (old.email === identity.email && old.name === nextName && old.picture === nextPicture)) return;
     // Members lists show them; invitations they sent show their name; a new email has other invitations.
+    const identityChanged = old.email !== identity.email || old.name !== nextName;
     for (const row of this.#db.rows("SELECT workspace, role FROM members WHERE sub = ?", identity.sub)) {
       const ws = row.workspace as string;
       if (old.email !== identity.email) this.#host.forgetMailRetry(ws, old.email as string);
-      const ownerChanged = row.role === "owner" && (old.email !== identity.email || old.name !== nextName);
-      this.changed(ws, false, [], null, "all", ownerChanged && this.#db.peerWorkspaces(ws).length > 0);
+      const ownerChanged = row.role === "owner" && identityChanged;
+      this.changed(ws, false, [], null, identityChanged ? "all" : "none", ownerChanged && this.#db.peerWorkspaces(ws).length > 0);
       if (ownerChanged) this.notifyStationPeers(ws);
     }
     const invited = this.#db.rows("SELECT i.email FROM invitations i WHERE i.created_by = ? AND i.expires_at > ?", identity.sub, nowSeconds()).flatMap((r) => this.#db.byEmail(r.email as string));
@@ -375,7 +376,7 @@ export class DirectoryWorkspaces {
   setOwnPicture(sub: string, picture: unknown): { picture: string } {
     const own = picture === null ? null : cleanPicture(picture, publicOrigins(this.#db.env)) ?? fail(400, "invalid_icon");
     this.#db.run("UPDATE users SET own_picture = ? WHERE sub = ?", own, sub);
-    for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) this.changed(row.workspace as string, false);
+    for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) this.changed(row.workspace as string, false, [], null, "none");
     this.#host.tell([sub], LIST);
     return { picture: own ?? (this.#db.one("SELECT picture FROM users WHERE sub = ?", sub)?.picture as string | undefined) ?? "" };
   }
@@ -459,8 +460,7 @@ export class DirectoryWorkspaces {
         const invited = this.#db.one("SELECT COUNT(*) AS n FROM invitations WHERE workspace = ? AND email = ? AND expires_at > ?", workspace, address, nowSeconds())!.n as number;
         // (without a role of the provider's, an invitation of their own is theirs to accept, with its role)
         if (role === null && invited > 0) continue;
-        const replaces = added ? 1 : invited;
-        if (this.seats(workspace, true) - replaces >= this.memberCap(workspace)) continue;
+        if (!added && this.seats(workspace, true) - invited >= this.memberCap(workspace)) continue;
         this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
         this.#db.run(`INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)
           ON CONFLICT (workspace, email) DO UPDATE SET role = excluded.role`, workspace, address, role ?? "member", row.created_by, nowSeconds());
@@ -566,8 +566,10 @@ export class DirectoryWorkspaces {
       if (redeem) {
         this.#db.run("UPDATE invite_codes SET used_by = ?, used_at = ?, workspace = ? WHERE code = ?", sub, now, id, redeem);
         // A code made with the test channel lets its account in too.
-        this.#db.run("UPDATE users SET beta = 1 WHERE sub = ? AND (SELECT beta FROM invite_codes WHERE code = ?) = 1", sub, redeem);
-        this.#host.betaTold(sub);
+        if (this.#db.one("SELECT beta FROM invite_codes WHERE code = ?", redeem)?.beta === 1) {
+          this.#db.run("UPDATE users SET beta = 1 WHERE sub = ?", sub);
+          this.#host.betaTold(sub);
+        }
         this.#db.run("UPDATE users SET admitted = 'code' WHERE sub = ? AND (admitted IS NULL OR admitted IN ('invitation', 'free'))", sub);
       } else if (!standard) {
         // In a workspace, but not from before codes (#standard).
@@ -823,7 +825,7 @@ export class DirectoryWorkspaces {
           this.#host.enqueueHubKickTx(id, sub, at);
         }
       }
-      for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "stations_taken_out", "enrollments", "lock_entries", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "workspace_garden", "garden_grants", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
+      for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "stations_taken_out", "enrollments", "revocations", "lock_entries", "lock_turned_off", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "workspace_garden", "garden_grants", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
       if (org) this.#db.enterprise.onWorkspaceDeletedTx(org, id, old!.name as string, actor);
     });
