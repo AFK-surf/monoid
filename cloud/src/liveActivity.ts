@@ -153,12 +153,15 @@ function combinedPhase(agents: Record<string, AgentState>): Phase {
 function mergeRow(row: Selection, previous: Selection, old: Snapshot, reg: LiveRegistration): void {
   const incoming = phoneSnapshot(row);
   const lastPhone = previous.phone;
-  if (previous.at > reg.revision || (lastPhone !== undefined && samePhoneSnapshot(incoming, lastPhone))) {
+  if (lastPhone !== undefined && samePhoneSnapshot(incoming, lastPhone)) {
     Object.assign(row, previous);
-    row.phone = incoming;
     return;
   }
   if (!lastPhone) {
+    if (previous.at > reg.revision) {
+      Object.assign(row, previous);
+      return;
+    }
     if (row.since > 0 && row.since < previous.since && previous.at > old.revision) {
       Object.assign(row, previous);
     } else if (previous.phase === row.phase) {
@@ -173,10 +176,29 @@ function mergeRow(row: Selection, previous: Selection, old: Snapshot, reg: LiveR
     return;
   }
   if (row.agents && previous.agents) {
+    const runningEntries = Object.entries(row.agents).filter(([, agent]) => agent.phase === "running");
+    const soleRunningTag = row.phase === "running" && runningEntries.length === 1 ? runningEntries[0]![0] : undefined;
+    const nextPhoneAgents: Record<string, Phase> = {};
+    let accepted = false;
     for (const [tag, agent] of Object.entries(row.agents)) {
       const oldAgent = previous.agents[tag];
-      if (!oldAgent) continue;
-      if (oldAgent.at > reg.revision || agent.phase === lastPhone.agents?.[tag] || oldAgent.phase === agent.phase) {
+      const prevReported = lastPhone.agents?.[tag];
+      if (!oldAgent) {
+        nextPhoneAgents[tag] = agent.phase;
+        accepted = true;
+        continue;
+      }
+      if (oldAgent.at > reg.revision) {
+        Object.assign(agent, oldAgent);
+        if (prevReported !== undefined) nextPhoneAgents[tag] = prevReported;
+        continue;
+      }
+      nextPhoneAgents[tag] = agent.phase;
+      accepted = true;
+      const soleRestart = tag === soleRunningTag && oldAgent.phase === "done" && row.since > oldAgent.at;
+      if (soleRestart) {
+        agent.at = Math.min(row.since, reg.revision);
+      } else if (agent.phase === prevReported || oldAgent.phase === agent.phase) {
         Object.assign(agent, oldAgent);
       }
     }
@@ -184,19 +206,20 @@ function mergeRow(row: Selection, previous: Selection, old: Snapshot, reg: LiveR
     row.phase = mergedPhase;
     if (mergedPhase === previous.phase) {
       row.at = previous.at;
-      if (incoming.phase !== mergedPhase) row.since = previous.since;
-    } else if (incoming.phase !== mergedPhase) {
-      row.since = reg.revision;
+      if (incoming.phase !== mergedPhase || !accepted) row.since = previous.since;
+    } else {
+      row.at = Math.max(previous.at, reg.revision);
+      if (incoming.phase !== mergedPhase) row.since = reg.revision;
     }
-    row.phone = incoming;
+    row.phone = accepted ? { phase: incoming.phase, since: incoming.since, agents: nextPhoneAgents } : lastPhone;
     return;
   }
   const unsyncedStation = previous.phase !== lastPhone.phase || previous.since !== lastPhone.since;
-  if (row.since > 0 && row.since < previous.since && unsyncedStation) {
+  if (previous.at > reg.revision || (row.since > 0 && row.since < previous.since && unsyncedStation)) {
     Object.assign(row, previous);
-  } else if (previous.phase === row.phase) {
-    row.at = previous.at;
+    return;
   }
+  if (previous.phase === row.phase) row.at = previous.at;
   row.phone = incoming;
 }
 
