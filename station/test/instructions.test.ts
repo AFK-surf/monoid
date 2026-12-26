@@ -1,6 +1,6 @@
 // The agent's instructions and the migration notes (src/agents/instructions.ts, migrations.ts: their source).
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -511,9 +511,9 @@ test("sessionInstructions Comma memory overlay matches Pion station_drivers byte
   const { createHash } = await import("node:crypto");
   const hostMem = "HOST_RULE\n\n<station-memory station=\"gt1\" path=\"/mem/skills/machines/gt1.md\">\nSTATION_FACT\n</station-memory>";
   const cases: readonly [string, ts.CommaMemory | null, number, string][] = [
-    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 8371, "f4c457e3ec6f27bb560ae3105e1efc3ae672b29cb7a22cccccebb0e47a35ec15"],
-    ["comma-empty", { mode: "comma", content: "" }, 8321, "08852a6cad781f336ffea0b45266b9870eb2fb6cbdd6d4449492b5a389eba69c"],
-    ["normal", null, 9698, "ee73053667bfc57f42450957cc138cb928514ab1953d6c0d7b3a4be51a822193"],
+    ["comma-nonempty", { mode: "comma", content: "Comma Router fact" }, 8623, "7b6ab935b88a7e78112bdca7c502f21cf87360598b5bf26b0ba440d02243c6ae"],
+    ["comma-empty", { mode: "comma", content: "" }, 8573, "7e5be09a526cc854baeca065b27becaf9b1e911e776d69f172770eba5918d036"],
+    ["normal", null, 9950, "0d46f66437eab158fc8574955ccd1d0680060584d509d48917e6abf6cc35ced5"],
   ];
   for (const [label, cm, expectedBytes, expectedSha] of cases) {
     const out = ts.sessionInstructions("/ws/3", null, "/repos", "/mem/MEMORY.md", hostMem, "Site note.", "gt1", true, true, "alice@example.com", cm);
@@ -560,4 +560,27 @@ test("agent instructions only offer tags when enabled", () => {
       assert.doesNotMatch(text, /project_manage|stillfail-projects|silently classify/);
     }
   }
+});
+
+test("normal, Comma, and isolated instructions carry conditional station_tool guidance and stillfail-chats skill body documents it without changing front matter", () => {
+  const oldPhrase = "call station_tool with no name to list those it reaches";
+  const normal = ts.sessionInstructions("/ws", null, "/repos", "/mem/MEMORY.md", "");
+  const comma = ts.sessionInstructions("/ws", null, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com", { mode: "comma", content: "Router note" });
+  const isolated = ts.isolatedSessionInstructions("/ws", "/repos", "gt1", "linux");
+  for (const [label, text] of [["normal", normal], ["comma", comma], ["isolated", isolated]] as const) {
+    assert.ok(text.includes(ts.STATION_TOOL_LINE), `${label} must include conditional STATION_TOOL_LINE`);
+    assert.ok(!text.includes(oldPhrase), `${label} must not include old unconditional no-name phrasing`);
+  }
+
+  const skillPath = join(import.meta.dirname, "../assets/skills/stillfail-chats.md");
+  const raw = readFileSync(skillPath, "utf8");
+  const expectedFrontMatter = [
+    "---",
+    "name: stillfail-chats",
+    'description: "Work across chats and services: read another chat by its link, write to another chat\'s agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archiving another chat, and how usage is attributed (session_usage). Read it before using any of these."',
+    "---",
+  ].join("\n");
+  assert.ok(raw.startsWith(`${expectedFrontMatter}\n`), "stillfail-chats.md YAML front matter must remain unchanged");
+  const body = raw.slice(expectedFrontMatter.length);
+  assert.ok(body.includes('station_tool({"name":"session_send"})'), "stillfail-chats.md body must show read-only station_tool inspection example");
 });
