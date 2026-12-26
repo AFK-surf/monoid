@@ -300,7 +300,7 @@ function ListPage({ account, list }: { account: Account; list: List }) {
         )}
       </div>
       {detail && (list === "users"
-        ? <UserDetail key={id} account={account} id={id} close={`${PATH.users}${search}`} search={search} />
+        ? <UserDetail key={id} account={account} id={id} close={`${PATH.users}${search}`} />
         : list === "feedback"
           ? <FeedbackDetail key={id} account={account} id={id} close={`${PATH.feedback}${search}`} />
           : <Suspense fallback={<aside className={css.detail}><WaitLine /></aside>}>
@@ -444,14 +444,14 @@ function AuditRow({ row }: { row: Row }) {
 
 // ── an item's page, beside its list ─────────────────────────────────────
 
-function UserDetail({ account, id, close, search }: { account: Account; id: string; close: string; search: string }) {
+function UserDetail({ account, id, close }: { account: Account; id: string; close: string }) {
   const { value: u, error } = useKept<UserPage>({ topic: "adminItem", account: account.sub, list: "users", id });
-  if (!u) return error ? <aside className={css.detail}><Failed error={error} /></aside> : <UserShown account={account} id={id} close={close} search={search} u={SAMPLE_USER} bones />;
-  return <UserShown account={account} id={id} close={close} search={search} u={u} />;
+  if (!u) return error ? <aside className={css.detail}><Failed error={error} /></aside> : <UserShown account={account} id={id} close={close} u={SAMPLE_USER} bones />;
+  return <UserShown account={account} id={id} close={close} u={u} />;
 }
 
 /** A user's pane (`u`): how they came in, when, their workspaces; what they may do, and blocking them. */
-function UserShown({ account, id, close, search, u, bones = false }: { account: Account; id: string; close: string; search: string; u: UserPage; bones?: boolean }) {
+function UserShown({ account, id, close, u, bones = false }: { account: Account; id: string; close: string; u: UserPage; bones?: boolean }) {
   const toast = useToast();
   const [, navigate] = useLocation();
   const email = id.startsWith(PENDING) ? id.slice(PENDING.length) : null;
@@ -486,7 +486,7 @@ function UserShown({ account, id, close, search, u, bones = false }: { account: 
       <div className={css.group}>Workspace {u.workspaces.length}</div>
       {u.workspaces.length === 0 && <div className={css.line} data-quiet>{t("web-pages.admin.user.noWorkspace")}</div>}
       {u.workspaces.map((w) => (
-        <Link key={w.id} className={css.line} to={`${PATH.workspaces}/${encodeURIComponent(w.id)}${search}`}>
+        <Link key={w.id} className={css.line} to={`${PATH.workspaces}/${encodeURIComponent(w.id)}`}>
           <span className={css.grow}>{w.name}</span><span className={css.lineAside}>{w.line}</span><ChevronRight {...ICON} />
         </Link>
       ))}

@@ -60,7 +60,11 @@ test("the console and workspace pane show organization controls only with an ent
       load(id) {
         if (id.endsWith("/admin/store.ts")) return `
           export const afterWrite = async () => {};
-          export const useView = ({ topic, id, list }) => topic === "adminItem" ? { value: {
+          export const useView = ({ topic, id, list }) => topic === "adminItem" && list === "users" ? { value: {
+            id, title: "Lin", email: "lin@example.com", person: { name: "Lin", email: "lin@example.com", picture: "" },
+            admin: false, admission: "Code", code: null, mayCreate: false, mayCreateHint: "", mayCreateFixed: false,
+            beta: false, blocked: false, workspaces: [{ id: "free", name: "Design", line: "Owner · 1 person" }],
+          } } : topic === "adminItem" ? { value: {
             id, title: "Design", people: "1", members: [], invitations: [],
             org: id === "owned" ? { id: "o", name: "Studio" } : undefined,
             stations: [{ id: "s", name: "Lab", state: "offline" }]
@@ -101,7 +105,7 @@ test("the console and workspace pane show organization controls only with an ent
   const page = await browser.newPage({ locale: "zh-CN" });
   await page.route("**/*", (route) => {
     const path = new URL(route.request().url()).pathname;
-    return route.fulfill({ path: join(out, path.startsWith("/workspaces/") ? "index.html" : path) });
+    return route.fulfill({ path: join(out, path.startsWith("/workspaces/") || path.startsWith("/users/") ? "index.html" : path) });
   });
   const words = catalog("zh");
   for (const local of [false, true]) {
@@ -153,5 +157,18 @@ test("the console and workspace pane show organization controls only with an ent
     await page.locator('nav a[href="/workspaces"]').click();
     assert.equal(await page.locator('nav a[href="/workspaces"][aria-current="page"]').count(), 1);
     assert.equal(await page.locator('main a[href="/workspaces/u1"]').count(), 0);
+  });
+  await t.test("opening a workspace from a user detail pane drops user list query parameters", async () => {
+    await page.goto("https://admin.example.com/users/u1?q=lin%40example.com&filter=creators&sort=workspaces");
+    const wsLink = page.locator("aside a", { hasText: "Design" });
+    assert.equal(await wsLink.getAttribute("href"), "/workspaces/free");
+    assert.equal(
+      await page.locator(`aside a[aria-label="${String(words["common.close"])}"]`).getAttribute("href"),
+      "/users?q=lin%40example.com&filter=creators&sort=workspaces",
+    );
+    await wsLink.click();
+    await page.waitForURL("https://admin.example.com/workspaces/free");
+    assert.equal(page.url(), "https://admin.example.com/workspaces/free");
+    assert.equal(await page.getByRole("searchbox").inputValue(), "");
   });
 });
