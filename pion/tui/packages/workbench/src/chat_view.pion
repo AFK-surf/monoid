@@ -5,13 +5,45 @@ import "richtext"
 import "tui_words"
 import "widgets"
 
+// The activity slot follows the messages. Each outbox entry has a slot after it.
+// When the window moves, never let a different item inherit the reader's next action.
+fn Workbench::selection_in(self : Workbench, value : codec::Json, rows : Array[codec::Json]) -> Int {
+  let i = self.selected_message
+  if i < 0 || number(field(self.chat, "thread"), "id") != number(field(value, "thread"), "id") { return -1 }
+  let previous = list(self.chat, "messages")
+  if i < previous.length() {
+    // G on a page with newer messages asks for the end, even if the old last message remains.
+    if i == previous.length() - 1 && !self.scroll.locked && flag(self.chat, "newer") && !flag(value, "newer") {
+      return rows.length() - 1
+    }
+    let seq = number(previous[i], "seq")
+    if seq <= 0L { return -1 }
+    for j in 0..<rows.length() {
+      if number(rows[j], "seq") == seq { return j }
+    }
+    return -1
+  }
+  if i == previous.length() { return rows.length() }
+  let old = list(self.chat, "outbox")
+  let index = i - previous.length() - 1
+  if index >= old.length() { return -1 }
+  let id = words(old[index], "id")
+  if id == "" { return -1 }
+  let outbox = list(value, "outbox")
+  for j in 0..<outbox.length() {
+    if words(outbox[j], "id") == id { return rows.length() + 1 + j }
+  }
+  -1
+}
+
 fn Workbench::update_chat(self : Workbench, value : codec::Json) -> Array[Action] {
   let actions = []
   let target = self.target.unwrap_or(ChatTarget::{station: "", session: "", thread: 0L})
+  let rows = list(value, "messages")
+  self.selected_message = self.selection_in(value, rows)
   self.chat = value
   self.history_dirty = true
   self.viewer = first(words(field(value, "me"), "email"), self.viewer)
-  let rows = list(value, "messages")
   let mut latest = self.seen_seq
   for message in rows {
     let seq = number(message, "seq")

@@ -57,6 +57,102 @@ fn roundtrip(ui : Workbench, screen : cellbuf::ScreenBuf, terminal : tuitest::Te
   terminal.snapshot()
 }
 
+test "loading older messages keeps the message selected for quoting" {
+  let ui = zh_new("reading")
+  let _ = ui.open_workspace("team")
+  let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+  let screen = cellbuf::ScreenBuf::new(72, 16)
+  let terminal = tuitest::Terminal::new(72, 16)
+  for first in [2, 1] {
+    let messages = []
+    for seq in first..<52 {
+      messages.push(object([
+        ("seq", int(seq.to_int64())), ("ts", str(seq.to_string())), ("author", str("Rin")),
+        ("text", str("Pickup " + seq.to_string() + ".")),
+      ]))
+    }
+    let _ = ui.topic("chat", chat_params(), object([
+      ("title", str("Pickup schedule")), ("thread", object([("id", int(42L))])),
+      ("messages", codec::Json::Array(messages)), ("more", bool(first == 2)),
+    ]))
+    let _ = roundtrip(ui, screen, terminal)
+    if first == 2 {
+      while ui.scroll.offset > 0 {
+        let was = ui.scroll.offset
+        need(key(ui, 57354).length() == 0, "reach the top before requesting older messages")
+        let _ = roundtrip(ui, screen, terminal)
+        need(ui.scroll.offset < was, "Page Up moves toward the first message")
+      }
+      need(ui.handle(input::Event::Mouse(0, 3, 5, false)).length() == 0, "click the message text")
+      let _ = ui.handle(input::Event::Mouse(0, 3, 5, true))
+      let selected = roundtrip(ui, screen, terminal)
+      need(selected.contains("Pickup 2.") && screen.cell(3, 5).style.bg == ui.theme.selection_bg, "select Pickup 2")
+      let older = key(ui, 57354)
+      need(older.length() == 1, "request one older page")
+      match older[0] {
+        Action::CallOp(op, params) => need(op == "chat.older" && number(params, "thread") == 42L, "request older messages here")
+        _ => panic("expected chat.older")
+      }
+    }
+  }
+  need(terminal.snapshot().contains("Pickup 1."), "the older message arrived")
+  let _ = key(ui, 113)
+  need(ui.quote.length() == 1 && words(ui.quote[0], "ts") == "2", "expected Pickup 2, got " + ui.composer.quote)
+}
+
+test "outbox selection follows the same failed send across a new reply" {
+  let ui = zh_new("outbox")
+  let _ = ui.open_workspace("team")
+  let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+  let screen = cellbuf::ScreenBuf::new(72, 24)
+  let terminal = tuitest::Terminal::new(72, 24)
+  let outbox = test_json(
+    #|[{"id":"first","text":"Check the gate","state":"failed"},{"id":"second","text":"Bring the key","state":"failed"}]
+  )
+  let update = fn(count : Int, entries : codec::Json) {
+    let rows = []
+    for i in 1..<(count + 1) { rows.push(object([("seq", int(i.to_int64())), ("text", str("Reply " + i.to_string()))])) }
+    let _ = ui.topic("chat", chat_params(), object([
+      ("thread", object([("id", int(42L))])), ("messages", codec::Json::Array(rows)), ("outbox", entries),
+    ]))
+    let _ = roundtrip(ui, screen, terminal)
+  }
+  update(1, outbox)
+  for k in [27, 106, 106, 106] { let _ = key(ui, k) }
+  update(2, outbox)
+  let discard = key(ui, 120)
+  need(discard.length() == 1, "one discard request")
+  match discard[0] {
+    Action::CallOp("chat.discard", params) => need(words(params, "id") == "second", "keep the selected send")
+    _ => panic("expected a discard request")
+  }
+  update(2, test_json(
+    #|[{"id":"first","text":"Check the gate","state":"failed"}]
+  ))
+  need(key(ui, 120).length() == 0, "a removed selection must not target a different send")
+}
+
+test "returning to the latest chat page selects its last message" {
+  let ui = zh_new("reading")
+  let _ = ui.open_workspace("team")
+  let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+  let screen = cellbuf::ScreenBuf::new(72, 16)
+  let terminal = tuitest::Terminal::new(72, 16)
+  let _ = ui.topic("chat", chat_params(), test_json(
+    #|{"thread":{"id":42},"messages":[{"seq":1,"ts":"1","text":"One"},{"seq":2,"ts":"2","text":"Two"}],"newer":true}
+  ))
+  let _ = roundtrip(ui, screen, terminal)
+  let _ = key(ui, 27)
+  let latest = key(ui, 71)
+  need(latest.length() == 1 && latest[0] is Action::CallOp("chat.latest", _), "G requests the latest page")
+  let _ = ui.topic("chat", chat_params(), test_json(
+    #|{"thread":{"id":42},"messages":[{"seq":2,"ts":"2","text":"Two"},{"seq":3,"ts":"3","text":"Three"}]}
+  ))
+  let _ = roundtrip(ui, screen, terminal)
+  let _ = key(ui, 113)
+  need(ui.quote.length() == 1 && words(ui.quote[0], "ts") == "3", "select the latest message")
+}
+
 test "chat workbench layouts and all cards roundtrip at 160, 100 and 72 columns" {
   for size in [(160, 48), (100, 32), (72, 24)] {
     let (cols, rows) = size
