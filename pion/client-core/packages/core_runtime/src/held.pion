@@ -193,12 +193,12 @@ fn held_begin(sess : RuntimeSession) -> Unit {
   t.begin()
   h.asked_from = t.calls
   h.asked_us_from = t.us
-  h.cpu_us_from = pion_core_thread_cpu_us()
-  h.turn_from = (sess.core.attend_shown(), if t.mark == "" { -1L } else { pion_core_thread_csw() })
-  h.faults_from = if t.mark == "" { -1L } else { pion_core_thread_faults() }
-  h.sched_wait_us_from = if t.mark == "" { -1L } else { pion_core_thread_sched_wait_us() }
-  h.process_from = if t.mark == "" { (-1L, -1L) } else { (pion_core_process_cpu_us(), pion_core_asleep_us()) }
-  if t.mark != "" { pion_core_turn_begin() }
+  h.cpu_us_from = unsafe { pion_core_thread_cpu_us() }
+  h.turn_from = (sess.core.attend_shown(), if t.mark == "" { -1L } else { unsafe { pion_core_thread_csw() } })
+  h.faults_from = if t.mark == "" { -1L } else { unsafe { pion_core_thread_faults() } }
+  h.sched_wait_us_from = if t.mark == "" { -1L } else { unsafe { pion_core_thread_sched_wait_us() } }
+  h.process_from = if t.mark == "" { (-1L, -1L) } else { (unsafe { pion_core_process_cpu_us() }, unsafe { pion_core_asleep_us() }) }
+  if t.mark != "" { unsafe { pion_core_turn_begin() } }
 }
 
 /// What the turn that just ended was seen stopped in, as JSON (Android's alone, `core_turn_watch.h`): when it was
@@ -207,10 +207,10 @@ fn held_begin(sess : RuntimeSession) -> Unit {
 /// page fault) and what the kernel says it waited in (`wchan`), its innermost frames (`pc`); then the two threads that
 /// ran most over `win` ms (`top`). Empty where nothing was seen.
 fn turn_seen() -> String {
-  let buf = ptr_alloc(HELD_SEEN_MAX)
+  let buf = unsafe { ptr_alloc(HELD_SEEN_MAX) }
   if ptr_is_null(buf) { return "" }
-  let said = ptr_to_string(buf, pion_core_turn_seen(buf, HELD_SEEN_MAX))
-  ptr_free(buf)
+  let said = unsafe { ptr_to_string(buf, pion_core_turn_seen(buf, HELD_SEEN_MAX)) }
+  unsafe { ptr_free(buf) }
   said
 }
 
@@ -377,7 +377,7 @@ fn fg_detail(cpu_from : Int64, cpu_now : Int64, sql_us : Int64, sql_n : Int64, s
 /// a wake): counted when it held the core `HELD_MS` or more, its holder named and the statements of the most steps in it
 /// asked of the shell then. A new foreground maximum also asks at 16 ms.
 fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int64, wake : Bool = false) -> Unit {
-  pion_core_turn_end()
+  unsafe { pion_core_turn_end() }
   let h = sess.held
   let cpu_from = h.cpu_us_from
   h.cpu_us_from = -1L
@@ -389,7 +389,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   h.sched_wait_us_from = -1L
   let (process_from, asleep_from) = h.process_from
   h.process_from = (-1L, -1L)
-  let held_us = pion_core_mono_us() - t0_us
+  let held_us = unsafe { pion_core_mono_us() } - t0_us
   let ms = held_us / 1000L
   // (a turn begun with reporting off is not counted, though it turned it on)
   if h.unreported || sess.core.client_reporting() == Some(false) {
@@ -397,15 +397,15 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
     return
   }
   // The native SQL meter consumes the peak commit. Share one snapshot when both spans need it.
-  let cpu_end = if ms >= HELD_MS { Some(pion_core_thread_cpu_us()) } else { None }
-  let csw_end = if ms >= HELD_MS && csw_from >= 0L { pion_core_thread_csw() } else { -1L }
-  let faults_end = if ms >= HELD_MS && faults_from >= 0L { pion_core_thread_faults() } else { -1L }
-  let sched_wait_end = if ms >= HELD_MS && sched_wait_from >= 0L { pion_core_thread_sched_wait_us() } else { -1L }
+  let cpu_end = if ms >= HELD_MS { Some(unsafe { pion_core_thread_cpu_us() }) } else { None }
+  let csw_end = if ms >= HELD_MS && csw_from >= 0L { unsafe { pion_core_thread_csw() } } else { -1L }
+  let faults_end = if ms >= HELD_MS && faults_from >= 0L { unsafe { pion_core_thread_faults() } } else { -1L }
+  let sched_wait_end = if ms >= HELD_MS && sched_wait_from >= 0L { unsafe { pion_core_thread_sched_wait_us() } } else { -1L }
   let process = (
-    if ms >= HELD_MS && process_from >= 0L { sched_wait_delta(process_from, pion_core_process_cpu_us()) } else { None },
-    if ms >= HELD_MS && asleep_from >= 0L { asleep_delta(asleep_from, pion_core_asleep_us()) } else { None },
+    if ms >= HELD_MS && process_from >= 0L { sched_wait_delta(process_from, unsafe { pion_core_process_cpu_us() }) } else { None },
+    if ms >= HELD_MS && asleep_from >= 0L { asleep_delta(asleep_from, unsafe { pion_core_asleep_us() }) } else { None },
   )
-  let nice_end = if ms >= HELD_MS { nice_known(pion_core_thread_nice()) } else { None }
+  let nice_end = if ms >= HELD_MS { nice_known(unsafe { pion_core_thread_nice() }) } else { None }
   let seen = if ms >= HELD_MS && ms > h.worst_ms { turn_seen() } else { "" }
   let snapshot = if ms >= HELD_MS && ms > h.worst_ms { Some(sql::turn_top(sess.sh, ms)) } else { None }
   if !wake {
@@ -413,7 +413,7 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
       Some(r) => {
         let detail = if held_us >= FG_OVER_US && fg_new_max(h, r, held_us) {
           Some(fn() -> base_codec::Json {
-            let cpu = match cpu_end { Some(c) => c; None => pion_core_thread_cpu_us() }
+            let cpu = match cpu_end { Some(c) => c; None => unsafe { pion_core_thread_cpu_us() } }
             let t = sql::statements(sess.sh)
             let report = match snapshot { Some(j) => j; None => sql::turn_top(sess.sh, ms) }
             fg_detail(cpu_from, cpu, t.us - h.asked_us_from, t.calls - h.asked_from, slot_dev(sess).telemetry.steps.turn_top(held_us, 3), report)

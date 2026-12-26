@@ -36,9 +36,7 @@ fn ida_said(res : link_ui::MonoidIdentityTokenResult) -> String {
 
 /// How many wait for an answer, and the last one's number.
 fn ida_waiting() -> (Int, Int) {
-  let mut said = (0, 0)
-  sl_state.with_lock(fn(st : SflinkState) -> Unit { said = (st.auth_book.entries.to_array().length(), st.auth_book.next_req_id - 1) })
-  said
+  (sl_auth_book.entries.to_array().length(), sl_auth_book.next_req_id - 1)
 }
 
 fn ida_frame() -> sfbase::MonoidLinkFrame {
@@ -164,7 +162,7 @@ test "monoid.link: a browser visit never starts the runtime, switching accounts 
   sfapp::new_run()
   let dir = "/tmp/sflink-identity-" + clock_now_ms(w).to_string()
   let c_dir = dir + "\u{0}"
-  pion_sflink_set_data_dir(str_data_ptr(c_dir))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr(c_dir)) }
   sl_fixture_snap.v = None
   install(w)
   // (the launch the page asks for is taken here, as phone_page_test.pion takes it)
@@ -212,7 +210,7 @@ test "monoid.link: a browser visit never starts the runtime, switching accounts 
   let mut pending : Option[SflinkPendingLaunch] = None
   sl_state.with_lock(fn(st : SflinkState) -> Unit { pending = st.pending })
   guard pending is Some(launch) else { panic("previous chats ask for a runtime") }
-  let old = launch.host
+  let old = make_embedded_host(owner=launch.owner)
   ida_must((old.monoid_account_sub)() == "sub-lin", "owned by Lin")
   rows.set(ida_json("[" + own + ",{\"sub\":\"sub-ming\",\"email\":\"ming@example.com\",\"name\":\"Ming\",\"picture\":\"\"}]"))
   t.run_for(ui::move_most_ms)
@@ -228,7 +226,7 @@ test "monoid.link: a browser visit never starts the runtime, switching accounts 
   t.dispose()
   sflink_account_changed("", "", "")
   ida_clean(w, dir_lin)
-  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr("\u{0}")) }
   let _ = fs::remove_dir(w, dir)
   sfbase::account_principal_sig.set(principal)
   sfbase::monoid_link_clear_hooks()

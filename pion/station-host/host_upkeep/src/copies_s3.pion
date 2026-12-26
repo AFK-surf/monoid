@@ -422,7 +422,7 @@ fn left_there(real : String, target : station_replica::NormalizedS3Target, all :
 /// target goes with its keys, so their Live copies there go first, deleted from here or not, once their archives there are
 /// gone (copies.ts `clearLeft`). When to look again (-1: no need).
 fn S3Backup::clear_left(self : S3Backup, w : World, data : String, real : String, stop : host_runtime::CancelToken, config : station_replica::NormalizedBackupConfig,
-  targets : Map[String,S3Keeping], active : Map[String,Bool], now : Bool, pace : station_replica::Pace) -> Int64 {
+  targets : Map[String,S3Keeping], active : Map[String,Bool], now : Bool, pace : UploadPace) -> Int64 {
   let mut again = -1L
   let mut cleared = false
   let left = left_targets(data, config.s3)
@@ -474,7 +474,7 @@ fn S3Backup::stale_state(self : S3Backup, w : World, targets : Map[String,S3Keep
 /// is deleted here, its Live copy there is let go whole (`retire_stale_live`), as no newer one takes its place (copies.ts
 /// `#retireStale`). Whether it is gone. Cut short by the stop, it is found again as it stands there by the next process.
 fn S3Backup::retire_stale(self : S3Backup, w : World, data : String, real : String, stop : host_runtime::CancelToken, ws : String, owner : String,
-  target : station_replica::NormalizedS3Target, state : S3Keeping, wanted : Int64, mbps : Double, pace : station_replica::Pace, store : CloudStoreStop) -> Bool {
+  target : station_replica::NormalizedS3Target, state : S3Keeping, wanted : Int64, mbps : Double, pace : UploadPace, store : CloudStoreStop) -> Bool {
   let gone = fn() -> Result[Unit,String] {
     if !cas_enter(target.id) { return Err("CAS publication in progress") }
     let made = fn() -> Result[Unit,String] {
@@ -521,7 +521,7 @@ struct S3Reach {
 }
 
 fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::CancelToken, target : station_replica::NormalizedS3Target,
-  mbps : Double, pace : station_replica::Pace, store : () -> Option[CloudStoreStop],
+  mbps : Double, pace : UploadPace, store : () -> Option[CloudStoreStop],
   send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,
   // `backup.uploadMbps` as it stands now (none: `mbps` as the sync began).
   live_mbps~ : Option[() -> Double] = None) -> S3Reach {
@@ -555,7 +555,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
 // writer ended by the stop. Not noted, the next sync finds the request still there and none left to retire.
 fn s3_retired_old_gens(real : String, ws : String, target_id : String, at : Int64, store : Option[CloudStoreStop]) -> Unit {
   let db = match sql_db::Db::attach(real + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return }
-  let told = match store { Some(s) => db.stop_on(gc_stop_word_at(s.word)); None => true }
+  let told = match store { Some(s) => unsafe { db.stop_on(gc_stop_word_at(s.word)) }; None => true }
   if told { let _ = station_store::clear_retire_old_gens(db, ws, target_id, at) }
   db.close()
 }
@@ -569,7 +569,7 @@ fn s3_sync_abort(w : World, store : Option[CloudStoreStop], method : String, url
 fn S3Backup::sync(
   self : S3Backup, w : Option[World], real : String, exports : host_runtime::BoundedChan[ExportAsk], stop : host_runtime::CancelToken,
   head : station_replica::Head, target : station_replica::NormalizedS3Target, state : S3Keeping,
-  slot : String, mbps : Double, pace : station_replica::Pace,
+  slot : String, mbps : Double, pace : UploadPace,
   stamp : String = "", refresh : (Int64) -> Unit = fn(_) { () },
   live_mbps~ : Option[() -> Double] = None,
   send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,

@@ -23,8 +23,7 @@ test "garden_chat_files: a chat's files go to its Garden chat after its words, a
   write(up("2-fetched.txt"), "fetched")
   write(up("3-refused.txt"), "refused")
   write(up("4-letter.txt"), "letter")
-  // (a beta station's own settings: never given)
-  write(data + "/config.json", "{\"updateChannel\":\"beta\"}")
+  write(data + "/config.json", "secret")
   // An archived chat's workspace is packed, its uploads with it.
   let old_file = data + "/sessions/chat/c-old/workspace/uploads/6-old.txt"
   let old = data + "/sessions/chat/c-old"
@@ -68,7 +67,7 @@ test "garden_chat_files: a chat's files go to its Garden chat after its words, a
   let server_stop = host_runtime::CancelToken::new()
   let sync_stop = host_runtime::CancelToken::new()
   let garden = fn(token : String) -> station_cloud::CloudGarden {
-    station_cloud::CloudGarden::{ origin: "http://127.0.0.1:" + port.to_string(), tenant_slug: "acme", handle: "bot", token }
+    station_cloud::CloudGarden::{ origin: "http://127.0.0.1:" + port.to_string(), tenant_slug: "acme", handle: "bot", token, files: true }
   }
   // What Garden was told of each file: the bytes put, else why there are none.
   let told = fn() -> String {

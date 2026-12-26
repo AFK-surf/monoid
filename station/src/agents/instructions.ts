@@ -16,6 +16,9 @@ import { type GardenPromptInfo, gardenPromptLine } from "../garden/index.ts";
 /// What points an agent at moving a station's things, said only where moving is on (move/station.ts `on`).
 export const MOVE_LINE = " To move chats, or a whole station, to another station, skill stillfail-move.";
 
+/// Conditional guidance for discovering undeclared tools via `station_tool` (shared by normal and isolated instructions).
+export const STATION_TOOL_LINE = "- A station or MCP tool you expect but do not see in your tool list may only be undeclared: check station_tool if available—use its listed names, or call it without a name if it lists none. Pass only name to inspect a tool; adding arguments runs it.";
+
 /// Tag guidance follows the chat’s automatic tagging preference.
 export const TAGS_BLOCK = `\n- Tags (0–3) are optional: once the chat's topic is clear, you may silently tag it with chat_configure (prefer existing workspace tags; when unsure leave tags empty instead of inventing ad-hoc tags).`;
 
@@ -58,7 +61,7 @@ This machine:
 - Shared repository cache: ${repos_dir}: canonical clones; never edit them directly. To edit or build, create a CoW worktree with \`stillfail -C ${repos_dir}/<repo> worktree add --detach <workspace>/<name> origin/main\`.
 - A repository's AGENTS.md (or CLAUDE.md) files are its rules: read them before you change code there.
 - This workspace's project and machine skills can be read here (skill_read, or search with kinds=["skill"]). They are read-only in this session: ask the workspace owner if a memory or skill update is needed.
-- A station or MCP tool you expect but do not see in your tool list may only be undeclared: call station_tool with no name to list those it reaches, then call one through it.
+${STATION_TOOL_LINE}
 - End every turn with chat_state: kind all_done with done (what you finished), or waiting with for and seconds when work you started will bring you back. It only records how the turn ended and reaches nobody.`;
 }
 
@@ -296,6 +299,7 @@ Answering:
 - Before fixing a bug, look whether someone already opened or merged a fix (pull requests by its issue, its words and its files; the files' recent commits).
 - Prefer the login tool for CLI logins (skill stillfail-login) and the vault for credentials (skill stillfail-vault) instead of asking people to run commands or paste secrets.
 - For visible results show them (skills stillfail-show, stillfail-viz). For other chats, agents, Slack or Feishu APIs, read skill stillfail-chats. To move chats, or a whole station, to another station, skill stillfail-move. To lead other chats or subagents toward one goal, skill stillfail-leading. When you do not have a skill that your instructions or a tool's description names, read it with skill_read by its name.
+${STATION_TOOL_LINE}
 
 End every turn with one state, given as kind on your last chat_post or with chat_state:
 - all_done with done: only when nothing people asked for in the chat is left (no next step of yours, no unmerged branch, no open question): what was finished and the evidence (a commit, a release, the answer given). A step of a longer goal done is not all_done.

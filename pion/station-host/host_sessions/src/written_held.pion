@@ -228,11 +228,11 @@ fn written_held_ended(db : sql_db::Db, owner : TurnOwner, key : String, id : Str
 
 // The same, and the turn that waited for it gone on with (`go`), unless a person stopped it meanwhile
 // (`stop_put_off_resume`) or it is the next station's (`settle_login_holds_for_handover`).
-fn written_held_over(db : sql_db::Db, owner : TurnOwner, key : String, id : String, over : Bool, found : Map[String, Bool], go : (String, Int64) -> Unit, log_err : (String) -> Unit) -> Bool {
+fn written_held_over(s : Scope, db : sql_db::Db, owner : TurnOwner, key : String, id : String, over : Bool, found : Map[String, Bool], go : (Scope, String, Int64) -> Unit, log_err : (String) -> Unit) -> Bool {
   if !written_held_ended(db, owner, key, id, over, found, log_err) { return false }
   if owner.failover.unbound_resumes.get(key) is Some((turn, tid)) {
     // (every file read as the station starts is over at about once)
-    put_off_resume_begun(owner, key, turn, tid, fn(_ : String, t : String, th : Int64) -> Unit { go(t, th) })
+    put_off_resume_begun(s, owner, key, turn, tid, fn(s : Scope, _ : String, t : String, th : Int64) -> Unit { go(s, t, th) })
   }
   true
 }

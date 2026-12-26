@@ -147,11 +147,11 @@ fn thread_route_try_enter(key : String, item : PendingInboundItem) -> Bool {
 }
 
 fn thread_route_finish(key : String) -> Array[PendingInboundItem] {
-  let mut drained : Array[PendingInboundItem] = []
+  let drained : Array[PendingInboundItem] = []
   THREAD_ROUTE_GATES.with_lock(fn(m : Map[String, Array[PendingInboundItem]]) -> Unit {
     match m.get(key) {
       Some(q) => {
-        drained = q
+        for item in q { drained.push(item) }
         let _ = m.remove(key)
       }
       None => ()

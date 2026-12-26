@@ -44,10 +44,18 @@ pub fn ensure_plugin_identity_schema(db : sql_db::Db) -> Result[Unit, sql_db::Sq
 }
 
 struct OpenIdentities {
-  plugins : Array[String]
-  trusted : Array[String]
+  plugins : ImmArray[String]
+  trusted : ImmArray[String]
   // (the members its lock names that may write, by their emails)
-  members : Array[String]
+  members : ImmArray[String]
+}
+
+fn open_identities_same(a : Option[OpenIdentities], b : Option[OpenIdentities]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => x.plugins == y.plugins && x.trusted == y.trusted && x.members == y.members
+    (None, None) => true
+    _ => false
+  }
 }
 
 let OPEN_IDENTITIES : Mutex[Map[String, OpenIdentities]] = Mutex::new(Map::new())
@@ -61,16 +69,10 @@ pub fn open_plugin_identities(ws : String, plugins : Array[String], members : Ar
     emails.push(email_of(e))
   }
   emails.sort()
-  let next = if (plugins.length() == 0 && trusted.length() == 0) || emails.length() == 0 { None } else { Some(OpenIdentities::{ plugins: plugins.copy(), trusted: trusted.copy(), members: emails }) }
-  let said = fn(o : Option[OpenIdentities]) -> String {
-    match o {
-      Some(o) => o.plugins.join("\n") + "\u{0}" + o.trusted.join("\n") + "\u{0}" + o.members.join("\n")
-      None => ""
-    }
-  }
+  let next = if (plugins.length() == 0 && trusted.length() == 0) || emails.length() == 0 { None } else { Some(OpenIdentities::{ plugins: plugins.to_imm(), trusted: trusted.to_imm(), members: emails.to_imm() }) }
   // (read and written under the lock, never handed out of it: `with_lock`)
   OPEN_IDENTITIES.with_lock(fn(m : Map[String, OpenIdentities]) -> Bool {
-    let changed = said(next) != said(m.get(ws))
+    let changed = !open_identities_same(next, m.get(ws))
     match next {
       Some(o) => m.set(ws, o)
       None => {

@@ -289,6 +289,8 @@ test "overview_shown_with_typed matches overview_shown and station_page_view for
     // Unknown runtime "nova" is omitted from typed & shown processes, while duplicate key keeps first ("codex"), and processesText counts all 3.
     sop_must(made.processes.length() == 2 && cj_arr(made.shown, "processes").length() == 2, lang + ": unknown process filtered")
     sop_must(made.processes.items[0].runtime == "claude" && made.processes.items[1].runtime == "codex", lang + ": process runtimes kept in order")
+    let p0 = made.processes.items[0]
+    sop_must(p0.pgid == 10L && p0.started_at == 1795442300000L && p0.label == "Work" && p0.rss_mb == Some(1024.5), lang + ": a process's own values")
     sop_must(made.processes_text == cj_string(made.shown, "processesText").unwrap_or("") && made.processes_text.contains("3") && made.processes_text.contains("GB"), lang + ": processesText matches shown and sums GB")
     let ov = core_bus::station_overview_of(
       made.shown, profiles=station_profiles_of_profiles(made.profiles), machine_logins=made.machine_logins,
@@ -333,7 +335,7 @@ test "overview_shown_with_typed matches overview_shown and station_page_view for
   guard em.permissions is Some(ep) && ep.note is None && ep.screen == Some("") && !ep.can_request else { panic("edge permissions") }
   guard em.elevation is Some(ee) && !ee.on && ee.busy && ee.failed is None && !ee.can_change else { panic("edge elevation busy overrides want/failed") }
   guard em.screen_service is Some(es) && !es.on && !es.busy && es.failed is None && es.can_change else { panic("edge screenService ignores notStarted") }
-  sop_must(em.processes.length() == 3 && em.processes.items[0].rss_mb == Some(0.0) && em.processes.items[1].rss_mb is None && em.processes.items[2].rss_mb is None, "edge process rssMb normalized")
+  sop_must(em.processes.length() == 3 && em.processes.items[0].rss_mb is Some(z) && 1.0 / z > 0.0 && em.processes.items[1].rss_mb is None && em.processes.items[2].rss_mb is None, "edge process rssMb normalized")
   // Malformed optional blocks drop cleanly while malformed processes reject whole overview.
   let stripped = cj_with(cj_with(cj_with(base_raw, "permissions", sop_parse("{\"grants\":\"bad\"}")), "elevation", sop_parse("{\"on\":\"yes\"}")), "screenService", base_codec::Json::Null)
   let sm = overview_shown_with_typed(stripped, c, "ws1/st1")

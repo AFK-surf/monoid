@@ -16,5 +16,5 @@ test "thread priority: the sessions thread keeps its CPU priority before it runs
     Ok(s) => s
     Err(_) => panic("read nice.pion")
   }
-  debug_assert(nice.contains("\npub fn keep_thread_priority() -> Bool { keep_priority_above(agent_nice(), fn() -> Int { sts_thread_keep_priority() }) }\n"), "it asks the system, by STILLFAIL_AGENT_NICE")
+  debug_assert(nice.contains("\npub fn keep_thread_priority() -> Bool { keep_priority_above(agent_nice(), fn() -> Int { unsafe { sts_thread_keep_priority() } }) }\n"), "it asks the system, by STILLFAIL_AGENT_NICE")
 }

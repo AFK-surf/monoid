@@ -74,7 +74,7 @@ fn rn_clear(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
 
 // Whether the station tries s1 again by itself.
 fn rn_own_try(owner : TurnOwner) -> Bool {
-  owner.waiting.contains("s1") || net_redeliver_held(owner, "s1") || borrow_retry_delay_ms(owner, 0L) >= 0L
+  owner.waiting.contains("s1") || borrow_retry_delay_ms(owner, 0L) >= 0L
 }
 
 // How often the station tried s1 again by itself, its model not reached or full, its allowance not there (`tries`: as if
@@ -262,7 +262,7 @@ test "retry now: a press that gives what is held and begins no turn leaves the s
       let said = rn_press(w, s, engine, db, owner, rn_notice(db))
       // (a turn that waits for its allowance is pressed as one that ended: told why at once)
       debug_assert(said == (if how == "store" && why == "allowance" { "500 disk full" } else { "" }) && bpr_launched(told).length() == 0 && !owner.active.contains("s1"), at + ": none begun: " + said)
-      debug_assert(owner.waiting["s1"].due_mono_ms == 30000L && !net_redeliver_held(owner, "s1") && borrow_retry_delay_ms(owner, 0L) == -1L, at + ": one try of its own to come")
+      debug_assert(owner.waiting["s1"].due_mono_ms == 30000L && borrow_retry_delay_ms(owner, 0L) == -1L, at + ": one try of its own to come")
       if how == "store" { rn_store_mended(db) }
       br_ready(owner)
       clock.advance(30000L)
@@ -651,19 +651,19 @@ test "retry now: the station's own try is to come again where no turn begins as 
         rn_waits(db, owner, "network: " + rn_unreached())
         owner.failover.turn_ends.starts.set("s1", KeptStart::{ turn: "t-s1", kind: "nudge", prompt: "say how the job went" })
       } else { rn_hold(w, s, engine, db, owner, why) }
-      let due = fn() -> Unit {
+      let due = fn(s : Scope) -> Unit {
         clock.advance(30000L)
         fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
       }
       if how == "store" { rn_store_full(db) }
       for time in ["once", "twice"] {
         if how == "store" { br_ready(owner) }
-        due()
+        due(s)
         debug_assert(bpr_launched(told).length() == 0 && !owner.active.contains("s1") && rn_own_try(owner), at + ", " + time + ": to come again")
       }
       if how == "store" { rn_store_mended(db) }
       br_ready(owner)
-      due()
+      due(s)
       if how == "login" && why == "allowance" {
         // (its place is let go of as what it holds is given: its login is asked for once more, and it starts as that comes)
         br_ready(owner)
@@ -737,7 +737,7 @@ test "retry now: what a turn given up on may have read is given by the press too
       debug_assert(owner.notices.push(db, "s1", "the late job ended", owner.wall_ms(w)) is Ok(true), how + ": told")
       let started : Array[String] = []
       let deliver = fn(why : String) -> Unit {
-        debug_assert(pt_deliver(db, owner, "s1", [], started, owner.wall_ms(w)).is_ok() && started.length() == 1, how + ": " + why + ": " + started.join("|"))
+        debug_assert(pt_deliver(w, db, owner, "s1", [], started, owner.wall_ms(w)).is_ok() && started.length() == 1, how + ": " + why + ": " + started.join("|"))
       }
       deliver("the notice starts a turn")
       debug_assert(started[0].contains("the late job ended") && !started[0].contains("add this too"), how + ": alone: " + started[0])

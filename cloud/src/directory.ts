@@ -982,6 +982,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#garden.connect(sub, workspace, granted);
   }
 
+  gardenFiles(sub: string, workspace: string, files: unknown) {
+    return this.#garden.setFiles(sub, workspace, files);
+  }
+
   gardenDisconnect(sub: string, workspace: string) {
     return this.#garden.disconnect(sub, workspace);
   }

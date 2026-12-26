@@ -300,7 +300,13 @@ fn mcp_finish_sync_tool_call(
   }
 }
 
-fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", traces : Option[host_mesh::Traces] = None, mcp_trace_done : Option[host_http::TraceObserver] = None, runs : Option[VaultRuns] = None, on_configured : Option[(String, ConfigureEffect) -> Unit] = None, submit_settings : Option[(String,base_codec::Json,String,SettingsDestination) -> Option[host_http::Reply]] = None, mcp_scope : String = "", allow_cmft_wait : Bool = true, updates : Option[host_upkeep::UpdatesDoor] = None) -> Option[host_http::Reply] {
+// Whether `session` folds its MCP `tools/list` behind `station_tool` under `AGY_TOOL_BUDGET`: non-agy runtimes never
+// fold; agy sessions default to `true` (fail-safe) until `initialize` reports a lazy-MCP-capable version (`>= 1.5.26`).
+fn TurnOwner::agy_fold_tools_for(self : TurnOwner, session : String, runtime : String) -> Bool {
+  if runtime != "agy" { false } else { self.retries.mid_waits.agy_fold_tools_for(session) }
+}
+
+fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", traces : Option[host_mesh::Traces] = None, mcp_trace_done : Option[host_http::TraceObserver] = None, runs : Option[VaultRuns] = None, on_configured : Option[(Scope, String, ConfigureEffect) -> Unit] = None, submit_settings : Option[(Scope,String,base_codec::Json,String,SettingsDestination) -> Option[host_http::Reply]] = None, mcp_scope : String = "", allow_cmft_wait : Bool = true, updates : Option[host_upkeep::UpdatesDoor] = None) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = mcp_error(401,"unknown session token")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -323,6 +329,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
   // (an external user's chat: none of a member's tools, nor any server's or plugin's beside the station's own)
   let external = is_external_plugin_session(db,session)
   let no_plugins = isolated || external || cmft_plugins_refused(db,session)
+  let fold_tools = owner.agy_fold_tools_for(session, runtime)
   let params = req.params.unwrap_or(base_codec::json_obj([]))
   if allow_cmft_wait && (req.method == "tools/list" || req.method == "tools/call") && mcp_scope != "core" && mcp_scope != "plugins" && session.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) {
     let now_mono = owner.mono_ms()
@@ -380,7 +387,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
       } else if mcp_scope == "core" {
         // (the station's own tools alone, within its runtime's budget: a process from before that listed plugins here
         // still calls them here)
-        listed_tools(mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, false), runtime)
+        listed_tools(mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, false), runtime, fold_tools=Some(fold_tools))
       } else {
         let cmft_tools = owner.cmft.tools(session)
         cmft_listed_empty(owner, session, owner.cmft.note_listed(session, ""))
@@ -392,13 +399,13 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
               let (_, _, _, decl) = it__
               visible.push(station_tools::make_tool_decl(field(decl, "name"), field(decl, "description"), prop(decl, "inputSchema")))
             }
-            if m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done, plugins_too=!no_plugins, shadowed=owner.cmft.shadowed_servers(session), hide_managed=owner.cmft.hides_global_managed(session), session=session) { return None }
+            if m.list_later(waits, workspace.unwrap_or(home_workspace(w,owner.data).unwrap_or("")), runtime, visible, id, done, plugins_too=!no_plugins, shadowed=owner.cmft.shadowed_servers(session), hide_managed=owner.cmft.hides_global_managed(session), session=session, fold_tools=Some(fold_tools)) { return None }
           }
           _ => ()
         }
         // (a session's own servers' tools within its runtime's budget as the station's are, never past it: mcp.ts
         // `listed` merges them before it fits)
-        listed_tools(mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, true), runtime)
+        listed_tools(mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, true), runtime, fold_tools=Some(fold_tools))
       }
     }
     "tools/call" => match ToolCall::from_json_value(params) {
@@ -447,9 +454,9 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             // (with no name, what it reaches: on `/mcp/core` the station's own that `tools/list` left undeclared, its
             // complement; on `/mcp` every one, as mcp.ts lists them)
             let text = if mcp_scope == "core" {
-              undeclared_lines(mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, false), runtime)
+              undeclared_lines(mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, false), runtime, fold_tools=Some(fold_tools))
             } else {
-              undeclared_lines(mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, true), "")
+              undeclared_lines(mcp_merged_decls(owner, session, isolated, external, upkeep, vault, plane, devices, connects, passwords, remoting, true), "", fold_tools=Some(false))
             }
             return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(text, false) }.to_json()))
           }
@@ -622,7 +629,7 @@ fn with_takes(r : host_http::Reply, takes : Option[String]) -> host_http::Reply 
   match takes { Some(said) => reply(r.status, host_http::refusal_said(r.body, said)); None => r }
 }
 
-fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, session : String, token : String, workspace : Option[String], isolated : Bool, id : base_codec::Json, call_name : String, coerced : base_codec::Json, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", runs : Option[VaultRuns] = None, on_configured : Option[(String, ConfigureEffect) -> Unit] = None, submit_settings : Option[(String,base_codec::Json,String,SettingsDestination) -> Option[host_http::Reply]] = None, updates : Option[host_upkeep::UpdatesDoor] = None) -> Option[host_http::Reply] {
+fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, session : String, token : String, workspace : Option[String], isolated : Bool, id : base_codec::Json, call_name : String, coerced : base_codec::Json, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], done : host_http::Pending, passwords : Option[host_passwords::PasswordsService] = None, app : String = "", runs : Option[VaultRuns] = None, on_configured : Option[(Scope, String, ConfigureEffect) -> Unit] = None, submit_settings : Option[(Scope,String,base_codec::Json,String,SettingsDestination) -> Option[host_http::Reply]] = None, updates : Option[host_upkeep::UpdatesDoor] = None) -> Option[host_http::Reply] {
   let req_stop = mcp_request_stop(owner.stop, done)
   let coerced = if call_name == "chat_create" { with_preset_station(coerced, fn(name) { find_preset_by_name_or_id(w, owner.data, name, ws=workspace) }) } else { coerced }
   let ctx = station_tools::CallContext::{session:session,unbound_reason:if !session_member(w,owner.data,workspace) { Some(station_tools::UNBOUND_REFUSAL) } else { None },host_isolated:isolated}
@@ -924,10 +931,10 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
       "chat_configure" => {
         if let Some(submit) = submit_settings {
           if let Some((key,c)) = tool_model_change(w,db,owner,remoting.cloud_state(),workspace,session,coerced) {
-            return submit_model_rpc(submit,key,c,session,done,base_codec::json_stringify(id))
+            return submit_model_rpc(workers,submit,key,c,session,done,base_codec::json_stringify(id))
           }
         }
-        let result = configure(w,db,owner,remoting,workspace,session,coerced,on_configured=on_configured)
+        let result = configure(w,db,owner,remoting,workspace,session,coerced,on_configured=on_configured,s_opt=Some(workers))
         match result {
           Ok(j) => text_result(base_codec::json_stringify(j),false)
           Err(e) => text_result(e.message,true)

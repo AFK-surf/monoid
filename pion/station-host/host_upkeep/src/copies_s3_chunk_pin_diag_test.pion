@@ -41,11 +41,11 @@ fn w9a_spawn_pin_mock(
           let kind = jstr(req, "type")
           if kind == "pinChunks" {
             let pin_scope = jstr(req, "scope")
-            let hashes = json_strings(jget(req, "hashes"))
-            active_pins.with_lock(fn(m) { m.set(pin_scope, hashes) })
-            events.with_lock(fn(ev) { ev.push("pin:" + hashes.length().to_string()) })
+            let hashes_len = json_strings(jget(req, "hashes")).length()
+            active_pins.with_lock(fn(m) { m.set(pin_scope, json_strings(jget(req, "hashes"))) })
+            events.with_lock(fn(ev) { ev.push("pin:" + hashes_len.to_string()) })
             match cancel_on_pin { Some(tok) => host_runtime::cancel(tok); None => () }
-            let _ = ask.reply.send(Ok("{\"pinned\":" + hashes.length().to_string() + "}"))
+            let _ = ask.reply.send(Ok("{\"pinned\":" + hashes_len.to_string() + "}"))
           } else if kind == "unpinChunks" {
             let pin_scope = jstr(req, "scope")
             let released = active_pins.with_lock(fn(m) {
@@ -144,7 +144,7 @@ test "S3Backup::sync pins inline and manifest chunks and always unpins on ok, er
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exports1, src_map, Map::new(), events1, active1)
     let h1 = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(tf_inline) }
-    s3.sync(Some(w), rig.root, exports1, host_runtime::CancelToken::new(), h1, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exports1, host_runtime::CancelToken::new(), h1, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
     w9a_barrier(exports1)
     debug_assert(state.done == head_said(h1), "inline head synced")
     debug_assert(events1.with_lock(fn(e) { e.length() == 2 && e[0] == "pin:1" && e[1] == "unpin:true" }), "inline pin/unpin balanced")
@@ -159,7 +159,7 @@ test "S3Backup::sync pins inline and manifest chunks and always unpins on ok, er
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exports2, src_map, Map::new(), events2, active2)
     let h2 = station_replica::Head::{ ..test_head(2L, [b0], Map::new()), transcript_files: None, transcript_manifest: Some(root_hash) }
-    s3.sync(Some(w), rig.root, exports2, host_runtime::CancelToken::new(), h2, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exports2, host_runtime::CancelToken::new(), h2, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
     w9a_barrier(exports2)
     debug_assert(state.done == head_said(h2), "manifest head synced")
     debug_assert(events2.with_lock(fn(e) { e.length() == 2 && e[0] == "pin:1" && e[1] == "unpin:true" }), "manifest pin/unpin balanced")
@@ -177,7 +177,7 @@ test "S3Backup::sync pins inline and manifest chunks and always unpins on ok, er
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exports3, src_map, Map::new(), events3, active3)
     let h3 = station_replica::Head::{ ..test_head(3L, [b0], Map::new()), transcript_files: Some(tf_inline) }
-    s3.sync(Some(w), rig.root, exports3, host_runtime::CancelToken::new(), h3, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(err_send), on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exports3, host_runtime::CancelToken::new(), h3, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(err_send), on_log=Some(fn(l) { logs.push(l) }))
     w9a_barrier(exports3)
     debug_assert(events3.with_lock(fn(e) { e.length() == 2 && e[0] == "pin:1" && e[1] == "unpin:true" }), "error path pin/unpin balanced")
     debug_assert(active3.with_lock(fn(m) { m.length() == 0 }), "no leaked pin after error")
@@ -192,7 +192,7 @@ test "S3Backup::sync pins inline and manifest chunks and always unpins on ok, er
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exports4, src_map, Map::new(), events4, active4, cancel_on_pin=Some(stop4))
     let h4 = station_replica::Head::{ ..test_head(4L, [b0], Map::new()), transcript_files: Some(tf_inline) }
-    s3.sync(Some(w), rig.root, exports4, stop4, h4, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exports4, stop4, h4, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
     w9a_barrier(exports4)
     debug_assert(events4.with_lock(fn(e) { e.length() == 2 && e[0] == "pin:1" && e[1] == "unpin:true" }), "cancel path pin/unpin balanced")
     debug_assert(active4.with_lock(fn(m) { m.length() == 0 }), "no leaked pin after cancel")
@@ -244,7 +244,7 @@ test "S3Backup::sync full queue cancel returns promptly and flushes pending unpi
       let _ = release_reply.recv()
       let _ = pin_ask.reply.send(Ok("{\"pinned\":1}"))
     })
-    s3.sync(Some(w), rig.root, exports, stop, h, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=rig.stamp(), send=Some(rig.bucket.send(rig.target.bucket)))
+    s3.sync(Some(w), rig.root, exports, stop, h, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=rig.stamp(), send=Some(rig.bucket.send(rig.target.bucket)))
     let elapsed_ms = (clock_monotonic_us() - started_us) / 1000L
     debug_assert(elapsed_ms < 2000L, "cancel returned promptly instead of waiting 30s: " + elapsed_ms.to_string() + "ms")
     scope1 = got_scope.recv().unwrap_or("")
@@ -326,7 +326,7 @@ test "Missing local transcript chunk emits non-PII branch diagnostics, stepped/r
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exp_a, Map::new(), miss_map, ev_a, act_a)
     let h = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(tf) }
-    s3.sync(Some(w), rig.root, exp_a, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), now_mono_ms=fn() { fake_mono_ms }, on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exp_a, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send), now_mono_ms=fn() { fake_mono_ms }, on_log=Some(fn(l) { logs.push(l) }))
     w9a_barrier(exp_a)
     exp_a.close()
   })
@@ -350,7 +350,7 @@ test "Missing local transcript chunk emits non-PII branch diagnostics, stepped/r
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exp_a2, Map::new(), miss_map, Mutex::new([]), Mutex::new(Map::new()))
     let h = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(tf) }
-    s3.sync(Some(w), rig.root, exp_a2, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), now_mono_ms=fn() { fake_mono_ms }, on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exp_a2, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send), now_mono_ms=fn() { fake_mono_ms }, on_log=Some(fn(l) { logs.push(l) }))
     exp_a2.close()
   })
   for l in logs {
@@ -363,7 +363,7 @@ test "Missing local transcript chunk emits non-PII branch diagnostics, stepped/r
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exp_a3, Map::new(), miss_map, Mutex::new([]), Mutex::new(Map::new()))
     let h = station_replica::Head::{ ..test_head(1L, [b0], Map::new()), transcript_files: Some(tf) }
-    s3.sync(Some(w), rig.root, exp_a3, host_runtime::CancelToken::new(), h, target, state_a3, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), now_mono_ms=fn() { fake_mono_ms }, on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exp_a3, host_runtime::CancelToken::new(), h, target, state_a3, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send), now_mono_ms=fn() { fake_mono_ms }, on_log=Some(fn(l) { logs.push(l) }))
     exp_a3.close()
   })
   let mut saw_suppressed = false
@@ -383,7 +383,7 @@ test "Missing local transcript chunk emits non-PII branch diagnostics, stepped/r
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exp_b, src_bad, Map::new(), Mutex::new([]), Mutex::new(Map::new()))
     let h = station_replica::Head::{ ..test_head(2L, [b0], Map::new()), transcript_files: Some(tf) }
-    s3.sync(Some(w), rig.root, exp_b, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exp_b, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
     exp_b.close()
   })
   let mut saw_reload_err = false
@@ -405,7 +405,7 @@ test "Missing local transcript chunk emits non-PII branch diagnostics, stepped/r
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exp_c, src_good, Map::new(), Mutex::new([]), Mutex::new(Map::new()))
     let h = station_replica::Head::{ ..test_head(3L, [b0], Map::new()), transcript_files: Some(tf_wrong) }
-    s3.sync(Some(w), rig.root, exp_c, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exp_c, host_runtime::CancelToken::new(), h, target, state, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send), on_log=Some(fn(l) { logs.push(l) }))
     exp_c.close()
   })
   let mut saw_size = false
@@ -437,7 +437,7 @@ test "Missing local transcript chunk emits non-PII branch diagnostics, stepped/r
   let exp_s : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(4)
   scope(w, fn(s) -> Unit {
     w9a_spawn_pin_mock(s, exp_s, src_good, Map::new(), ev_s, act_s)
-    s3.sync(Some(w), rig.root, exp_s, host_runtime::CancelToken::new(), h_s1, target, state_s, slot, 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send_yield), on_yield=fn() { yielded_s = true }, step_ms=0L, step_staged=16777216L, on_log=Some(fn(l) { logs.push(l) }))
+    s3.sync(Some(w), rig.root, exp_s, host_runtime::CancelToken::new(), h_s1, target, state_s, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_yield), on_yield=fn() { yielded_s = true }, step_ms=0L, step_staged=16777216L, on_log=Some(fn(l) { logs.push(l) }))
     w9a_barrier(exp_s)
     exp_s.close()
   })

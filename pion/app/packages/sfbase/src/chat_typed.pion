@@ -345,15 +345,15 @@ fn ct_card(c : core_bus::TypedMessageCard) -> Card {
       }
     }),
     signin: collections::opt_map(c.signin_ask, fn(a) { SignInAsk::{ id: a.id, site: a.site, origin: a.origin.unwrap_or(""), farview: a.farview.unwrap_or(true), reason: a.reason, screen: a.screen, status: a.status.unwrap_or(""), why: a.why.unwrap_or(""), said: a.said.unwrap_or(""), keep: a.keep.unwrap_or(true), save: a.save.unwrap_or(""), kept: a.kept.unwrap_or("") } }),
-    phone: collections::opt_map(c.phone_ask, fn(a) { PhoneAsk::{ request: a.request, reason: a.reason, status: a.status.unwrap_or(""), scope_: a.grant_scope.unwrap_or(""), why: a.why.unwrap_or(""), link: a.link.unwrap_or(""), lasts: a.lasts.unwrap_or("") } }),
-    rig: collections::opt_map(c.rig_ask, fn(a) { RigAsk::{ request: a.request, rig: a.rig, name: a.name, reason: a.reason, timeout_kind: a.timeout_kind, timeout_seconds: a.timeout_seconds.to_int(), session: a.session, chat: a.chat, title: a.title, by: a.by, status: a.status.unwrap_or(""), why: a.why.unwrap_or(""), delivered: a.delivered.unwrap_or(false), granted_kind: a.granted_kind.unwrap_or(""), granted_seconds: a.granted_seconds.unwrap_or(0L).to_int(), device: a.device.unwrap_or(""), device_name: a.device_name.unwrap_or(""), station: a.station.unwrap_or("") } }),
+    phone: c.phone_ask,
+    rig: c.rig_ask,
     password: collections::opt_map(c.password_ask, fn(a) {
       let (mid, mname, mnf, mef) = match a.matched_item { Some(mi) => (mi.id, mi.name, match mi.notice_fields { Some(x) => x.to_array(); _ => [] }, match mi.env_fields { Some(x) => x.to_array(); _ => [] }); _ => ("", "", [], []) }
       PasswordAsk::{ request: a.request, query: a.query.unwrap_or(""), uri: a.uri.unwrap_or(""), kind: a.kind.unwrap_or(""), reason: a.reason, mode: a.mode, hosts: a.hosts.to_array(), how_text: a.how_text.unwrap_or(""), command: a.command.unwrap_or(""), timeout_kind: a.timeout_kind.unwrap_or(""), timeout_seconds: a.timeout_seconds.unwrap_or(0L).to_int(), status: a.status.unwrap_or(""), scope_: a.grant_scope.unwrap_or(""), approved_timeout_kind: a.approved_timeout_kind.unwrap_or(""), approved_timeout_seconds: a.approved_timeout_seconds.unwrap_or(0L).to_int(), provider: a.provider.unwrap_or(""), matched_name: a.matched_name.unwrap_or(""), answer: a.answer.unwrap_or(""), matched_item_id: mid, matched_item_name: mname, matched_notice_fields: mnf, matched_env_fields: mef }
     }),
-    plugin: collections::opt_map(c.plugin_ask, fn(a) { PluginAsk::{ request: a.request, ws: a.ws, kind: a.kind, plugin_id: a.plugin_id, version: a.version, name: a.name, wasm_size: a.wasm_size.to_int(), status: a.status.unwrap_or("") } }),
-    enroll: collections::opt_map(c.enroll_ask, fn(a) { EnrollAsk::{ request: a.request, ws: a.ws, name: a.name, mode: a.mode, reason: a.reason, person: a.person.unwrap_or(""), status: a.status.unwrap_or(""), by: a.by.unwrap_or("") } }),
-    folder_organize: collections::opt_map(c.folder_organize_ask, fn(a) { FolderOrganizeAsk::{ request: a.request, ws: a.ws, reason: a.reason, person: a.person.unwrap_or(""), create_count: a.create_count.to_int(), update_count: a.update_count.to_int(), delete_count: a.delete_count.to_int(), move_count: a.move_count.to_int(), creates: a.creates.to_array(), updates: a.updates.to_array(), deletes: a.deletes.to_array(), moves: a.moves.to_array(), status: a.status.unwrap_or(""), by: a.by.unwrap_or(""), created: a.created.unwrap_or(0L).to_int(), updated: a.updated.unwrap_or(0L).to_int(), deleted: a.deleted.unwrap_or(0L).to_int(), applied: a.applied.unwrap_or(0L).to_int(), skipped: a.skipped.unwrap_or(0L).to_int(), failed: a.failed.unwrap_or(0L).to_int() } }),
+    plugin: c.plugin_ask,
+    enroll: c.enroll_ask,
+    folder_organize: c.folder_organize_ask,
   }
 }
 

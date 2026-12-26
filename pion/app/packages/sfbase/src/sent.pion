@@ -118,6 +118,8 @@ pub struct LocalSent {
 pub fn sent_here_told(rk : String, flies? : Bool) -> Unit {
   let flies = match flies { Some(v) => v, None => true }
 
+  // A card answer has no composer to request the end on its behalf.
+  if !flies { navigate(rk, ChatDestination::Latest) |> ignore }
   sent_here_flew.set(rk, flies)
   sent_here_n.set(rk, signals::untracked(fn() { sent_here_n.get(rk) }).unwrap_or(0) + 1)
 }

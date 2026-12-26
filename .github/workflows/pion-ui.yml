@@ -2259,6 +2259,7 @@ jobs:
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
@@ -2522,6 +2523,7 @@ jobs:
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
@@ -2588,7 +2590,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
 
       - name: Install web build tools (cache miss only)
         run: |
@@ -2599,13 +2601,13 @@ jobs:
             D="$RUNNER_TEMP/web-tools"
             mkdir -p "$D"
             curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
-              https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz
-            echo "7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4  $D/binaryen.tar.gz" | sha256sum -c -
-            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_125/bin/wasm-opt
+              https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz
+            echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  $D/binaryen.tar.gz" | sha256sum -c -
+            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt
             curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
             echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
             tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
-            install -m 755 "$D/binaryen-version_125/bin/wasm-opt" "$T/wasm-opt"
+            install -m 755 "$D/binaryen-version_134.a/bin/wasm-opt" "$T/wasm-opt"
             install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
             rm -rf "$D"
           fi
@@ -2622,7 +2624,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
 
       - name: Configure git auth & build pinned pionc (cache miss only)
         env:
@@ -2973,6 +2975,7 @@ jobs:
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
@@ -3215,6 +3218,7 @@ jobs:
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
           INPUT_REF: ${{ github.sha }}
           INPUT_TOKEN: ${{ github.token }}
           SEED_DIR: .git-pack-seed
@@ -3811,6 +3815,7 @@ jobs:
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
@@ -4081,6 +4086,7 @@ jobs:
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
@@ -4344,6 +4350,7 @@ jobs:
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
@@ -4615,6 +4622,7 @@ jobs:
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
@@ -4871,6 +4879,7 @@ jobs:
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
@@ -5051,8 +5060,8 @@ jobs:
           fi
 
   pion-app-host-build:
-    needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) }}
+    needs: [plan, pion-ui-cold-cas]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -5112,6 +5121,7 @@ jobs:
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion
@@ -5183,6 +5193,7 @@ jobs:
 
       - name: Restore Pion CAS
         id: cas-cache
+        if: needs.pion-ui-cold-cas.result != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
@@ -5193,6 +5204,21 @@ jobs:
             pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Download prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: pion-ui-cold-cas
+          path: ${{ runner.temp }}/cold-cas
+
+      - name: Unpack prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        run: |
+          rm -rf "$HOME/.cache/pion/cas"
+          mkdir -p "$HOME/.cache/pion"
+          tar --zstd -xf "$RUNNER_TEMP/cold-cas/pion-ui-cold-cas.tar.zst" -C "$HOME/.cache/pion"
+          rm -rf "$RUNNER_TEMP/cold-cas"
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
@@ -5537,6 +5563,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         env:
           CAS_HIT: ${{ steps.cas-cache.outputs.cache-hit }}
+          COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
@@ -5545,7 +5572,7 @@ jobs:
             echo "ok=true" >> "$GITHUB_OUTPUT"
             if [ "$CAS_HIT" = true ]; then
               echo "cas_ok=false" >> "$GITHUB_OUTPUT"
-            elif [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            elif [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
               -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
               echo "Skipping the CAS save: no row compiled since the restore"
               echo "cas_ok=false" >> "$GITHUB_OUTPUT"
@@ -5745,6 +5772,7 @@ jobs:
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
           INPUT_REF: ${{ github.sha }}
           INPUT_TOKEN: ${{ github.token }}
           SEED_DIR: .git-pack-seed
@@ -6289,6 +6317,7 @@ jobs:
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
           INPUT_REF: ${{ github.sha }}
           INPUT_TOKEN: ${{ github.token }}
           SEED_DIR: .git-pack-seed
@@ -7812,6 +7841,7 @@ jobs:
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sf_smoke/src/core_bridge_test.pion

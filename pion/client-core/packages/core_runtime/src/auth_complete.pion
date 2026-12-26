@@ -142,7 +142,7 @@ fn finish_verified_auth_complete_k(
               }
               Some(sync::HostStorageRead::Absent) => {
                 let dbs = sess.dir.to_bytes()
-                let r = pion_core_accounts_remove_atomic(bytes_data_ptr(dbs), dbs.length().to_int64())
+                let r = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(dbs), dbs.length().to_int64()) }
                 let _ = dbs.length()
                 r
               }
@@ -413,7 +413,7 @@ fn complete_auth_with_flow(sess : RuntimeSession, id : Int64, params : base_code
               fk(effect::Exit::Succeeded(()))
               return
             }
-            let session_id = sync::generate_ulid(pion_core_wall_now_ms(), sess.sh.random(16))
+            let session_id = sync::generate_ulid(unsafe { pion_core_wall_now_ms() }, sess.sh.random(16))
             let eff_name = if tok.name.length() > 0 { tok.name } else { tok.email }
             let new_stored = views::StoredAccount::{
               sub: tok.subject,
@@ -519,7 +519,7 @@ fn handle_auth_password_call(sess : RuntimeSession, id : Int64, params : base_co
             refresh: tok.refresh_token,
             access_expires: tok.expires_at,
           }
-          let session_id = sync::generate_ulid(pion_core_wall_now_ms(), sess.sh.random(16))
+          let session_id = sync::generate_ulid(unsafe { pion_core_wall_now_ms() }, sess.sh.random(16))
           finish_verified_auth_complete_k(
             sess,
             id,

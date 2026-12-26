@@ -495,7 +495,7 @@ test "monoid.link phone page: leaving the page and coming back is still the one 
   sfapp::new_run()
   let dir = "/tmp/sflink-reopen-" + clock_now_ms(w).to_string()
   let c_dir = dir + "\u{0}"
-  pion_sflink_set_data_dir(str_data_ptr(c_dir))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr(c_dir)) }
   sl_fixture_snap.v = None
   install(w)
   // (the launch the page asks for is taken here: a test's globals are this thread's alone, so the app's own worker
@@ -519,12 +519,17 @@ test "monoid.link phone page: leaving the page and coming back is still the one 
     None => panic("opening the page asks for a runtime")
   }
   scope(w, fn(s : Scope) -> Unit {
-    let (worker, handle) = link_runtime::start_link_plugin_runtime(w, s, launch.host, launch.root_home_dir, "http://127.0.0.1:9", "", default_server_url="http://127.0.0.1:9")
+    let (worker, handle) = link_runtime::start_link_plugin_runtime(w, s, make_worker_host(owner=launch.owner), launch.root_home_dir, "http://127.0.0.1:9", "", default_server_url="http://127.0.0.1:9")
+    match sl_ui_worker.v {
+      Some((_, old_w, _)) => old_w.close()
+      None => ()
+    }
+    sl_ui_worker.v = Some((launch.gen, worker, launch.ui_ctx))
     sl_state.with_lock(fn(st : SflinkState) -> Unit {
       let (next, ok) = st.coord.commit_started(launch.gen)
       st.coord = next
       spp_must(ok, "the runtime is taken")
-      st.live = Some(SflinkLive::{ gen: launch.gen, worker, handle, stop_ch: Channel::new(1) })
+      st.live = Some(SflinkLive::{ gen: launch.gen, ctrl_ch: Channel::new(0), pump_queued: AtomicInt::new(0) })
     })
     handle_ready_post("{\"gen\":\{launch.gen}}", None)
     t.run_for(ui::move_most_ms)
@@ -548,7 +553,7 @@ test "monoid.link phone page: leaving the page and coming back is still the one 
   spp_must(spp_runtime() == (0, asked0 + 1, stopped0 + 1), "the app going, it is stopped once")
   sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = false })
   ida_clean(w, kept)
-  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr("\u{0}")) }
   let _ = fs::remove_dir(w, dir)
   spp_done()
 }

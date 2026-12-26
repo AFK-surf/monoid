@@ -11,14 +11,15 @@
 //   (agents/agy.ts AGY_TOOL_BUDGET: one pool holds both, and `agy` drops the largest tool beyond it).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, test } from "node:test";
-import { AGY_TOOL_BUDGET, AgyDriver } from "../src/agents/agy.ts";
+import { AgyDriver, geminiDir } from "../src/agents/agy.ts";
 import type { RuntimeEvent } from "../src/agents/runtime.ts";
-import { CORE, INDIRECT, McpEndpoint } from "../src/tools/mcp.ts";
+import { listingFor } from "../src/sessions/agents.ts";
+import { CORE, HIDDEN, INDIRECT, McpEndpoint } from "../src/tools/mcp.ts";
 import { stationTools } from "../test/station-tools.ts";
 
 function findAgy(): string | null {
@@ -85,7 +86,13 @@ test(
     const pageFile = makeRepo(ws);
     const termPageFile = makeRepo(termWs);
 
-    const mcp = new McpEndpoint(() => "s", stationTools(), undefined, () => ({ budget: AGY_TOOL_BUDGET }));
+    let foldToolsForSession = (_s: string) => true;
+    const mcp = new McpEndpoint(
+      (tok) => (tok === "tok" ? "side-agy-real" : undefined),
+      stationTools(),
+      undefined,
+      (s) => listingFor("agy", false, foldToolsForSession(s)),
+    );
     const mainReqs: any[] = [];
     const termReqs: any[] = [];
     const server = http.createServer(async (req, res) => {
@@ -136,8 +143,12 @@ test(
       env: { GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${port}` },
     };
     const driver = new AgyDriver({ data: join(root, "data"), command: agyBin! });
+    foldToolsForSession = (s) => driver.foldToolsFor(s);
     const events: RuntimeEvent[] = [];
     const termEvents: RuntimeEvent[] = [];
+    let mainSessionFoldTools = true;
+    let mainSessionEagerFallback = false;
+    let mainSessionLazyMcp = false;
     const waitTurn = async (ev: RuntimeEvent[]) => {
       const deadline = Date.now() + 30_000;
       while (!ev.some((e) => e.type === "turnEnded")) {
@@ -179,6 +190,9 @@ test(
 
         await session.prompt("Read cc-only/web/src/page.tsx");
         await waitTurn(events);
+        mainSessionFoldTools = session.foldTools;
+        mainSessionEagerFallback = session.eagerFallback;
+        mainSessionLazyMcp = session.lazyMcp;
       } finally {
         await termSession.dispose();
         await session.dispose();
@@ -203,13 +217,30 @@ test(
     assert.match(secondContents, /cc-only\/\.claude\/CLAUDE\.md[\s\S]*ROOT_DOTCLAUDE_FALCON/);
     assert.match(secondContents, /cc-only\/web\/CLAUDE\.md[\s\S]*WEB_CLAUDE_SWIFT/);
 
-    // Every tool the endpoint listed reached the model, chat_post first of all, beside the skills.
+    // Tool listing & MCP state verification:
+    // - On agy >= 1.5.26 (lazy MCP), tools are unfolded (no station_tool), state dir mcp/stillfail/ holds one .json
+    //   schema file per visible tool including session_send.json, and no eager fallback occurred.
+    // - On older agy (< 1.5.26), folded tools stay declared beside the skills without dropping chat_post.
     const declared = new Set<string>((mainReqs[0].tools ?? []).flatMap((t: any) => t.functionDeclarations ?? []).map((f: any) => f.name));
     const listed: any = await mcp.handle("POST", "Bearer tok", JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }));
     const names: string[] = listed.body.result.tools.map((t: any) => t.name);
-    for (const name of [...CORE, "search", INDIRECT]) assert.ok(names.includes(name), `${name} is not listed`);
-    const dropped = names.filter((name) => !declared.has(`mcp_stillfail_${name}`));
-    assert.deepEqual(dropped, [], `real agy dropped ${dropped.join(", ")}; it declared ${[...declared].join(", ")}`);
+    assert.equal(mainSessionEagerFallback, false, "no eager MCP fallback in startup log");
+    if (mainSessionLazyMcp) {
+      const visibleCount = stationTools().filter((t) => !HIDDEN.includes(t.name)).length;
+      assert.equal(mainSessionFoldTools, false, "agy >= 1.5.26 runs unfolded");
+      assert.equal(names.length, visibleCount, "unfolded listing matches all visible tools");
+      assert.equal(names.includes(INDIRECT), false, "unfolded listing omits station_tool");
+      assert.ok(names.includes("session_send"), "unfolded listing includes session_send");
+      const mcpStillfailDir = join(geminiDir(sharedProfile.home), "antigravity-cli", "mcp", "stillfail");
+      assert.equal(existsSync(mcpStillfailDir), true, `missing lazy MCP schema dir ${mcpStillfailDir}`);
+      const schemaFiles = readdirSync(mcpStillfailDir).filter((f) => f.endsWith(".json"));
+      assert.equal(schemaFiles.length, names.length, `mcp/stillfail/ file count (${schemaFiles.length}) must equal visible tools (${names.length})`);
+      assert.equal(existsSync(join(mcpStillfailDir, "session_send.json")), true, "session_send.json must exist in mcp/stillfail/");
+    } else {
+      for (const name of [...CORE, "search", INDIRECT]) assert.ok(names.includes(name), `${name} is not listed`);
+      const dropped = names.filter((name) => !declared.has(`mcp_stillfail_${name}`));
+      assert.deepEqual(dropped, [], `real agy dropped ${dropped.join(", ")}; it declared ${[...declared].join(", ")}`);
+    }
     assert.match(sys, /project-skill-00/);
     assert.match(sys, /additional workspace skills? (?:was|were) omitted from \.agent\/skills[\s\S]*search with kinds=\[\\"skill\\"\]/);
   },

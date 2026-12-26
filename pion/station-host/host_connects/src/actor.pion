@@ -62,8 +62,7 @@ pub fn ConnectsHandle::register_channel(
   bot_token : String,
   base_url : String,
 ) -> Unit {
-  let link = ChannelRecord::new(id, kind, enabled, bot_token, base_url)
-  self.links.with_lock(fn(m) { m.set(id, link) })
+  self.links.with_lock(fn(m) { m.set(id, ChannelRecord::new(id, kind, enabled, bot_token, base_url)) })
 }
 
 pub fn ConnectsHandle::register_group_status(self : ConnectsHandle, cfg : LiveConnectConfig) -> Unit {
@@ -162,7 +161,7 @@ pub fn with_connects_with_sink(
   let simulators = SimulatorScreens::new(views,simulator_debug,simulator_types)
   let users = UserBrowserScreens::load(data_dir,chrome_binary(w,chrome_browser_setting(data_dir)).is_some())
   let open_terminals = AtomicInt::new(0)
-  let screen_service = if hc_is_windows() == 1 && app != "" { Some(ScreenService::new()) } else { None }
+  let screen_service = if (unsafe { hc_is_windows() }) == 1 && app != "" { Some(ScreenService::new()) } else { None }
   desktop_seen_begin(data_dir, app)
   scope(w, fn(s : Scope) -> Unit {
     let pump_cmds = hub_cmds

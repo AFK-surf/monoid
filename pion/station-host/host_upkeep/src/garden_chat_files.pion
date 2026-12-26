@@ -201,21 +201,9 @@ fn gc_pass_fileless(station_db : sql_db::Db, cur : GcThreadCursorRow) -> GcThrea
   at
 }
 
-/// Whether this station gives Garden chats' files and asks it for replies to suggest: on the beta channel alone, until
-/// people are asked first. A channel that cannot be read is stable.
-pub fn garden_hands_out(w : World, data : String, app : String) -> Bool {
-  let config = match host_native::optional_station_text(host_native::StationFile::Config, host_mesh::config_path(w, data)) {
-    Ok(Some(t)) => match base_codec::json_parse(t) { Ok(Obj(_)) => t; _ => return false }
-    Ok(None) => ""
-    Err(_) => return false
-  }
-  let app_channel = if app == "" { "" } else { match fs_read(w, app + "/CHANNEL") { Ok(t) => t; Err(_) => "" } }
-  host_mesh::station_channel_of(config, app_channel) == "beta"
-}
-
-/// Says the release's directory, whose CHANNEL says what this station gives Garden; none is given before.
-pub fn GardenChatSync::released_in(self : GardenChatSync, app : String) -> Unit {
-  self.state.with_lock(fn(st) { st.app = app })
+/// Whether the workspace gives its chats' files as it stands now, not as this round began.
+fn gc_gives_files(self : GardenChatSync, target_key : String) -> Bool {
+  self.state.with_lock(fn(st) { match st.bindings.get(target_key) { Some(b) => b.garden.files; None => false } })
 }
 
 /// Gives the thread's Garden chat the files its synced rows say, one a round, so no chat's words wait behind another's
@@ -237,8 +225,8 @@ fn gc_sync_files(
     progress.drop_thread(b.target_key, thread_id)
     return GcSyncStep::Settled
   }
-  // (neither sent nor said missing, and the marks stay: they go once this station gives files)
-  if !garden_hands_out(w, self.data, self.state.with_lock(fn(st) { st.app })) { return GcSyncStep::Settled }
+  // (neither sent nor said missing, and the marks stay: they go once the workspace gives them)
+  if !gc_gives_files(self, b.target_key) { return GcSyncStep::Settled }
   let files = progress.of(b.target_key, thread_id, cur.garden_chat_id)
   if files.held { return GcSyncStep::Settled }
   // A chat moved to another workspace, or gone to its cloud archive, settles its words too: none of its files go.

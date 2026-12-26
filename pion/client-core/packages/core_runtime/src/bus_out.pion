@@ -71,13 +71,13 @@ fn bus_send(bus : Int, frame : core_bus::CoreBusFrame, payload : Option[Bytes]) 
   let mark = marker.to_bytes()
   match payload {
     Some(pb) => {
-      let _ = mb_core_emit(bytes_data_ptr(mark), mark.length().to_int64(), bytes_data_ptr(pb), pb.length().to_int64())
+      let _ = unsafe { mb_core_emit(bytes_data_ptr(mark), mark.length().to_int64(), bytes_data_ptr(pb), pb.length().to_int64()) }
       let _ = pb.length()
     }
     // (no payload: none of the bytes beside is read at a length of 0, so the marker's own stand for them, with no empty
     // buffer made for each frame)
     None => {
-      let _ = mb_core_emit(bytes_data_ptr(mark), mark.length().to_int64(), bytes_data_ptr(mark), 0.to_int64())
+      let _ = unsafe { mb_core_emit(bytes_data_ptr(mark), mark.length().to_int64(), bytes_data_ptr(mark), 0.to_int64()) }
     }
   }
   let _ = mark.length()

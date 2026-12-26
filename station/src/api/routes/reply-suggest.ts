@@ -1,12 +1,13 @@
 // Whether a person is offered reply suggestions in chats, carried by their devices across workspaces as progress.ts is.
 // GET /reply-suggest gives the asker's own (`replySuggest`, null before any); PUT /reply-suggest `{replySuggest}` keeps
 // the newer of what is kept and what their device brings and answers it. A change is told to that person's devices alone
-// (`replySuggest`, `{workspace}`).
+// (`replySuggest`, `{workspace}`). `told` says they chose it having read what is sent for suggestions: on without it is
+// not on.
 import { type Answer, type Request, error, genericError, json } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 
-export type ReplySuggestPref = { enabled: boolean; rev: number; at: number };
+export type ReplySuggestPref = { enabled: boolean; rev: number; at: number; told?: true };
 export type ReplySuggestKept = { replySuggestPrefs(ws: string, sub: string): string | null; putReplySuggestPrefs(ws: string, sub: string, json: string): void };
 
 const BODY_MOST = 4096;
@@ -22,14 +23,15 @@ function replySuggestOf(raw: unknown): ReplySuggestPref | string {
   const rev = safeCount(r.rev, 1);
   const at = safeCount(r.at, 0);
   if (rev === null || at === null) return "replySuggest: rev and at are whole numbers";
-  return { enabled: r.enabled, rev, at };
+  return { enabled: r.enabled, rev, at, ...(r.told === true ? { told: true as const } : {}) };
 }
 
 function newerReplySuggest(a: ReplySuggestPref, b: ReplySuggestPref): ReplySuggestPref {
   if (a.rev !== b.rev) return a.rev > b.rev ? a : b;
   if (a.at !== b.at) return a.at > b.at ? a : b;
   if (a.enabled !== b.enabled) return !a.enabled ? a : b;
-  return a;
+  // (one choice, a station from before `told` having kept it without)
+  return b.told ? b : a;
 }
 
 export function routes({ kept, told }: { kept: ReplySuggestKept; told?: (ws: string, sub: string) => void }): Route[] {
@@ -74,7 +76,7 @@ export function routes({ kept, told }: { kept: ReplySuggestKept; told?: (ws: str
         const { workspace: ws, sub } = r.viewer;
         const was = read(ws, sub);
         const now = was === null ? given : newerReplySuggest(was, given);
-        if (was === null || was.enabled !== now.enabled || was.rev !== now.rev || was.at !== now.at) {
+        if (was === null || was.enabled !== now.enabled || was.rev !== now.rev || was.at !== now.at || was.told !== now.told) {
           kept.putReplySuggestPrefs(ws, sub, JSON.stringify(now));
           told?.(ws, sub);
         }

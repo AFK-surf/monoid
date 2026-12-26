@@ -355,7 +355,10 @@ fn peer_configure(w : World, s : Scope, engine : SessionEngine, r : Remoting, ow
     picker,
     on_lead,
     w_opt=Some(w),
-    on_configured=Some(fn(key : String, eff : ConfigureEffect) -> Unit { after_session_configured(w, s, engine, r.db, owner, key, eff) }),
+    s_opt=Some(s),
+    on_configured=Some(fn(s_opt : Option[Scope], key : String, eff : ConfigureEffect) -> Unit {
+      if let Some(s) = s_opt { after_session_configured(w, s, engine, r.db, owner, key, eff) }
+    }),
   )
 }
 
@@ -370,7 +373,8 @@ fn peer_configure_at(
   picker : Picker,
   on_lead : (String,String,Option[LeadWas]) -> Unit,
   w_opt~ : Option[World] = None,
-  on_configured~ : Option[(String, ConfigureEffect) -> Unit] = None,
+  s_opt~ : Option[Scope] = None,
+  on_configured~ : Option[(Option[Scope], String, ConfigureEffect) -> Unit] = None,
 ) -> Result[base_codec::Json,sql_db::SqlError] {
   match prop(ask,"leadMirror") {
     Obj(_) => {
@@ -547,8 +551,8 @@ fn peer_configure_at(
   }
   if eff.updated {
     match on_configured {
-      Some(f) => f(key, eff)
-      None => after_session_configured_with(w_opt,db_conn,owner,key,eff,now)
+      Some(f) => f(s_opt, key, eff)
+      None => after_session_configured_with(w_opt,db_conn,owner,key,eff,now,s_opt=s_opt)
     }
   } else if change is Obj(_) || lead_changed {
     told_session(owner,key)

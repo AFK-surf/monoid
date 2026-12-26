@@ -118,9 +118,10 @@ fn Running::has_unread_in(self : Running, thread_id : Int64) -> Bool {
   self.unread && thread_id > 0L && self.unread_threads.contains(thread_id)
 }
 
+// Its callbacks are given the actor's own scope as they run, None once the actor stops.
 struct TarInflight {
-  mut reply : Option[(Result[String, String]) -> Unit]
-  on_shell_done : (host_shim::ShellDone, Option[(Result[String, String]) -> Unit]) -> Unit
+  mut reply : Option[(Option[Scope], Result[String, String]) -> Unit]
+  on_shell_done : (Option[Scope], host_shim::ShellDone, Option[(Option[Scope], Result[String, String]) -> Unit]) -> Unit
 }
 
 // A runner left running: when it is ended unless its session goes on first, its session ("" where not known) and what
@@ -141,6 +142,9 @@ struct TurnOwner {
   // The station's mover handle (used by confirmed `station_move all: true` cards to start a real whole-station move).
   moves : Option[MoveHandle]
   rooms : RoomUses
+  // The cascade deletes under way, by op. The actor alone starts, steps, commits and drains one, so they are no part of
+  // `rooms`, which pool jobs hold.
+  cascades : Map[Int64,CascadeDeleteState]
   mut inbox_changed : Bool
   assets : String
   site_instructions : String
@@ -212,7 +216,7 @@ struct TurnOwner {
   group_bridge : host_connects::GroupBridge
   owner_active : OwnerActivity
   tar_waiters : Map[Int64, TarInflight]
-  tar_lock_waiters : Map[Int64, (Result[station_sys::FlockHandle, String]) -> Unit]
+  tar_lock_waiters : Map[Int64, (Option[Scope], Result[station_sys::FlockHandle, String]) -> Unit]
   mut next_tar_id : Int64
   stop : host_runtime::CancelToken
   // Where a chat changed in place is told, for this station's copies (copies_told.pion).
@@ -440,7 +444,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
   owner.borrow.sync_local_active(owner)
   match spec.runtime {
     Dsh | Cursor | Copilot | Pi => {
-      spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_bridge", fn() -> Unit {
+      spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "turn_bridge", fn(s : Scope) -> Unit {
         match run_bridge_runtime(w,move spec,prompt,stop,input) {
           Ok(_) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,None,TurnFailKind::Other)) }
           Err((kind,err)) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,Some(err),kind)) }
@@ -450,7 +454,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
     }
     _ => ()
   }
-  spawn(s,fn() -> Unit { host_upkeep::sessions_thread("turn_child", fn() -> Unit {
+  spawn(s,fn() -> Unit { host_upkeep::sessions_thread(s, "turn_child", fn(s : Scope) -> Unit {
     match run_child_typed(w,move spec,prompt,stop,input,profile_id~) {
       Ok(_) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,None,TurnFailKind::Other)) }
       Err((kind,err)) => { steer.stop(); let _ = tell_in_order(box, key, turn, Request::Ended(key,turn,Some(err),kind)) }
@@ -690,7 +694,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
         let assets = owner.assets
         let wait_key = key
         let wait_turn = turn
-        spawn(s, fn() -> Unit { host_upkeep::sessions_thread("runner_binary", fn() -> Unit {
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "runner_binary", fn(s : Scope) -> Unit {
           let bin = match wait_runner_binary_state(w, assets) {
             RunnerSourceState::RunnerFound(b) if b != "" => Some(b)
             _ => None

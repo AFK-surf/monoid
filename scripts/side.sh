@@ -134,7 +134,7 @@ for part in $parts; do
       d=$(mktemp -d) || exit 1
       trap 'rm -rf "$d"' EXIT
       n=pion/client-core/packages/core_abi/native &&
-        cc -O1 -Wall -Wextra -Werror -I pion/client-core/packages/core_abi/native -I "$n" -o "$d/core_abi_test" "$n/core_abi_test.c" "$n/core_pion.c" -lpthread &&
+        cc -O1 -Wall -Wextra -Werror -I pion/client-core/packages/core_abi/native -I "$n" -o "$d/core_abi_test" pion/client-core/packages/core_abi/native/core_abi_test.c "$n/core_pion.c" -lpthread &&
         "$d/core_abi_test" &&
         cc -O1 -Wall -Wextra -Werror -I "$n" -o "$d/core_queue_order_test" "$n/core_queue_order_test.c" -lpthread &&
         "$d/core_queue_order_test" &&

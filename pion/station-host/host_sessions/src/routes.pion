@@ -203,6 +203,9 @@ pub enum Request {
   WorkspaceBack(String)
   // Station left joined workspace `ws` (hub.ts `leftWorkspace`): suspend its live actors and timers without scanning history.
   WorkspaceLeft(String)
+  // Workspace `ws` is connected to another Monoid Garden workspace now, or to none, or its Garden says otherwise of
+  // suggestions (member_suggest.pion).
+  GardenMoved(String)
   // The station is in a workspace again, or in none now (unbound.pion).
   WorkspaceBinding(Bool)
   // Background `workspace_activity` backfill finished: retry any workspaces waiting on it.

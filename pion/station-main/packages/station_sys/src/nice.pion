@@ -12,7 +12,7 @@ extern "C" fn sts_thread_keep_priority() -> Int
 
 /// On macOS, the calling thread's CPU priority no longer falls as it uses the CPU; the threads and programs it starts
 /// are as any other. False where the system refused.
-pub fn keep_thread_priority() -> Bool { keep_priority_above(agent_nice(), fn() -> Int { sts_thread_keep_priority() }) }
+pub fn keep_thread_priority() -> Bool { keep_priority_above(agent_nice(), fn() -> Int { unsafe { sts_thread_keep_priority() } }) }
 
 // `by`: how much lower what the agents start runs. At 0 somebody asked for it level with the station, whose thread is left
 // as it is then. `keep` asks the system, 1 where it did.
