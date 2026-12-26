@@ -716,6 +716,8 @@ export class WasmSql implements Sql {
   }
 
   /// Record a transaction-boundary statement (`BEGIN IMMEDIATE`, `COMMIT`, `ROLLBACK`) outside `#begin`/`#end`.
+  /// On Web, `onSqlCounted` folds `endStep` `COMMIT`/`ROLLBACK` into `sql.total` (`stillfail.sql.sqlite_ms`), while
+  /// `stillfail.sql.ms` and `stillfail.sql.calls` count only shell-asked statements (`Shell::tally_asks`).
   #recordTx(print: Print, t0: number, t1: number, preempted: boolean, steps: number): void {
     onSqlCounted(t1 - t0, true);
     const capi = this.#capi;
@@ -736,8 +738,7 @@ export class WasmSql implements Sql {
 
   /// Run a transaction-boundary statement in `endStep` without going through `#exec` (no `strictSteps` preemption).
   #execTx(sql: string): void {
-    const { print, entry } = this.#keep(sql, false);
-    if (entry) this.entryGeneration++;
+    const { print } = this.#keep(sql, false);
     const capi = this.#capi;
     if (capi && this.#misses < 0) this.#misses = capi.cacheMisses(this.#db.pointer!);
     const t0 = performance.now();
@@ -763,8 +764,7 @@ export class WasmSql implements Sql {
     // A step whose budget is spent as it begins runs no BEGIN and is out at once, as on every host: spent is no steps
     // left or its time already out (`ms: 0`); giving way never is here, the worker seeing no message wait (`Armed`).
     if (budget.steps === 0 || (budget.ms !== undefined && budget.ms <= 0)) return { preempted: { by: budget.steps === 0 ? "steps" : "ms", steps: 0, ms: 0, fp: "" } };
-    const { print, entry } = this.#keep("BEGIN IMMEDIATE", false);
-    if (entry) this.entryGeneration++;
+    const { print } = this.#keep("BEGIN IMMEDIATE", false);
     const capi = this.#capi;
     if (this.#misses < 0) this.#misses = capi.cacheMisses(this.#db.pointer!);
     const armed = new Armed(budget);
@@ -779,11 +779,11 @@ export class WasmSql implements Sql {
       failed = true;
       error = e;
     }
-    this.#disarm();
     const t1 = performance.now();
     const preempted = failed && armed.by !== null;
     this.#recordTx(print, t0, t1, preempted, armed.steps);
     if (failed) {
+      this.#disarm();
       this.#rollbackIfOpen();
       // (its own budget stopping the BEGIN is the step out of it)
       if (preempted) return { preempted: { by: armed.by!, steps: armed.steps, ms: Math.floor(t1 - t0), fp: "" } };
