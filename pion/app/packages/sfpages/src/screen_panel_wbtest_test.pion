@@ -2010,6 +2010,64 @@ test "切换远程会话 of a station that has said nothing yet: its menu waits 
 }
 
 ///|
+test "切换远程会话 of a station that has said one of its lists and not the other: what that one has is there at one press, not held up by the other; 新建终端 stands in its place, quiet until its terminals are told" {
+  let terms = signals::signal(switch_nothing("terminals", false))
+  let r = switch_saying(terms, signals::signal(said_last(switch_screens(true, true))))
+  let now = switch_offers(r, 1000.0)
+  if now != "Willow 的屏幕, 浏览器, 新建" { panic("its screens alone: " + now) }
+  let pick = fn(words : String) {
+    r.t.tap_text(tr(words))
+    r.t.run_for(ui::move_most_ms)
+    to_sheet_rest(r.t)
+  }
+  pick("web-pages.remote.newSession")
+  pick("web-pages.terminal.new")
+  if !(sfbase::app.nav.top() is .Screen(at) && at.screen == "browser:u_mail") { panic("no terminal before its station lets one be made") }
+  terms.set(switch_terminals(true))
+  pick("web-pages.terminal.new")
+  if !(sfbase::app.nav.top() is .Terminal(at) && at.terminal == "new") { panic("told, a new terminal opens, in the menu opened before") }
+  screen_done(r.t)
+  let r = switch_saying(signals::signal(said_last(switch_terminals(true))), signals::signal(switch_nothing("screens", false)))
+  let now = switch_offers(r, 1000.0)
+  if now != "station, 新建终端" { panic("its terminals alone: " + now) }
+  r.t.tap_text("station")
+  r.t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is .Terminal(at) && at.terminal == "term-1") { panic("its terminal opens") }
+  screen_done(r.t)
+}
+
+///|
+test "切换远程会话 waiting for somewhere to go: the first of its station's lists with somewhere opens its menu, the other in it too where it is told a moment after; one refused, empty or with only what is shown is waited past" {
+  let with_list = fn(v : codec::Json, name : String, keep : (codec::Json) -> Bool) {
+    guard v is codec::Json::Object(m) else { panic("what its station says of its " + name) }
+    m.set(name, codec::Json::Array(collections::arr_filter(settings::items(Some(v), name), keep)))
+    v
+  }
+  for x in [
+    ("its screens", switch_nothing("terminals", false), switch_nothing("screens", false), Option::None, Some(switch_screens(true, true)), "Willow 的屏幕, 浏览器, 新建"),
+    ("its terminals", switch_nothing("terminals", false), switch_nothing("screens", false), Some(switch_terminals(true)), Option::None, "station, 新建终端"),
+    ("one a moment after the other", switch_nothing("terminals", false), switch_nothing("screens", false), Some(switch_terminals(true)), Some(switch_screens(true, true)), "Willow 的屏幕, station, 浏览器, 新建"),
+    ("its terminals refused", switch_nothing("terminals", true), switch_nothing("screens", false), Option::None, Some(switch_screens(true, true)), "Willow 的屏幕, 浏览器, 新建浏览器"),
+    ("no terminal, none to be made", with_list(switch_terminals(false), "terminals", fn(_) { false }), switch_nothing("screens", false), Option::None, Some(switch_screens(true, true)), "Willow 的屏幕, 浏览器, 新建浏览器"),
+    ("the tab shown alone", switch_nothing("terminals", false), with_list(switch_screens(false, true), "screens", fn(sc) { settings::text(Some(sc), "kind") == "browser" }), Some(switch_terminals(true)), Option::None, "station, 浏览器, 新建终端"),
+  ] {
+    let (what, terms_first, screens_first, terms_then, screens_then, offers) = x
+    let terms = signals::signal(terms_first)
+    let screens = signals::signal(screens_first)
+    let r = switch_saying(terms, screens)
+    let now = switch_offers(r, 1000.0)
+    if now != "none" || sfbase::toast_words() != "" { panic(what + ", nowhere to go yet: " + now + ", said: " + sfbase::toast_words()) }
+    match terms_then { Some(v) => terms.set(v); Option::None => () }
+    r.t.run_for(sf::open_hold_ms / 2.0)
+    match screens_then { Some(v) => screens.set(v); Option::None => () }
+    r.t.run_for(ui::move_most_ms)
+    let now = switch_shown(r)
+    if now != offers { panic(what + ": " + now) }
+    screen_done(r.t)
+  }
+}
+
+///|
 /// Terminal term-1 of a station that says `terminals` and `screens` in a Mac's window, its 控制中心 (a dialog there) open:
 /// what the station is asked in `calls`.
 fn terminal_center(terminals : codec::Json, screens : codec::Json, calls : Array[(String, codec::Json)]) -> ui::Tester {

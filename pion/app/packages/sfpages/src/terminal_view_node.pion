@@ -955,16 +955,14 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   let open_center_now = fn(from : sf::Anchor) {
     // (opened before its station's first answer: no row may come above those already under the hand. A terminal or
     // screen it did not know is left out this once, there as it opens again; what may be done here (新建终端, 只看,
-    // 结束会话) stands in its place from the start, quiet until the answer lets it, and stays so where it does not.
-    // 新建终端 by what the station said, in this run or last, never by the person's role alone, which the core tells of
-    // one that refused them too)
+    // 结束会话) stands in its place from the start, quiet until the answer lets it, and stays so where it does not)
     let at_open = screens_topic.untracked()
     let screens_known = settings::flag(at_open.value, "known")
     let tab_at_open = sfbase::new_tab_offered(at_open)
     let terms_at_open = listed.untracked()
     let terms_known = settings::flag(terms_at_open.value, "known")
     let may_waits = terms_at_open.value is None
-    let term_waits = may_waits || (signals::untracked(may) && !sfbase::cap_settled(terms_at_open))
+    let term_waits = sfbase::new_terminal_waits(terms_at_open)
     sf::panel_nodes(sf::t("web-pages.screen.panel"), fn(p, done) {
       let terms = fn() { if terms_known { settings::items(listed.get().value, "terminals") } else { [] } }
       let scs = fn() { if screens_known { settings::items(screens_topic.get().value, "screens") } else { [] } }
