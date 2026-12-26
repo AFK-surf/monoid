@@ -228,10 +228,9 @@ export const onTestChannel = new WeakSet<Request>();
 /** What a request's account's object said of its token, asked once a request (index.ts asks first on the test channel). */
 const said = new WeakMap<Request, Promise<Live>>();
 /**
- * The locks' routes (the workspace's lock, the person's own, the devices that came): kept here only for the stations
- * and devices from before the stations carried them (the root AGENTS.md, The cloud is the account system), and counted
- * apart from the account system's requests a minute (account.ts `charge`), which they are not to use up. They go with
- * what they serve.
+ * The locks' routes (the workspace's lock, the person's own, the devices that came): each device reads a lock again
+ * after every change to it, so they are counted on a minute of their own (account.ts `charge`, 360), not to use up the
+ * account system's requests, nor the next change to a lock.
  */
 const LOCK_ROUTE = /^\/v1\/(me\/personal-lock|workspaces\/[^/]+\/(lock(\/.*)?|devices))$/;
 /**
