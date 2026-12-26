@@ -336,7 +336,7 @@ fn open_schema_db_detail(
         ("table", "kept_sends"), ("index", "kept_sends_at"), ("index", "kept_sends_thread"),
         ("table", "kept_writes"), ("index", "kept_writes_at"),
         ("table", "session_read_back"), ("table", "session_stations"),
-        ("table", "station_home_ws"), ("table", "turn_sync_seq"),
+        ("table", "station_home_ws"), ("table", "copy_deletions"), ("table", "turn_sync_seq"),
         ("table", "turn_sync_seq_meta"),
         ("index", "turn_sync_seq_thread"), ("index", "turn_sync_seq_session"),
         ("index", "turn_sync_seq_hist"),
@@ -464,6 +464,9 @@ fn open_schema_db_detail(
       }
       if !existing.contains("station_home_ws") {
         let _ = db.exec(station_store::STATION_HOME_WS_DDL)
+      }
+      if !existing.contains("copy_deletions") {
+        let _ = db.exec(station_store::COPY_DELETIONS_DDL)
       }
       // (live non-empty session workspaces for process argument lookup (`#16705`, core_ddl): on a v13 store from before it)
       if !existing.contains("sessions_live_workspace") {

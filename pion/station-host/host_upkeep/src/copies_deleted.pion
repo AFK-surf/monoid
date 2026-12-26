@@ -1,0 +1,548 @@
+// The chats a station deleted, taken out of the copy of it kept here (`replica.drop` with `deleted`): for a copy that
+// station no longer brings up to date (its backup never set or turned off since, or another keeper picked), which its
+// own passes never reach again. What was asked is kept beside the copy, `<ws>/<origin>/deleted.json`: it says what
+// any other old copy handed here must lose too, goes with the copy, and is told to the next station the copy is handed
+// to and to one restoring it (`replica.deleted`).
+//
+// One thread writes the copies anew, one at a time. A copy is folded and written beside, by `--builder replica-prune`
+// in a process of its own that only reads it (builders_replica's `prune.pion`), then put here: its new batches first,
+// each read back, then the head in one rename, and only then what no head names any more is let go. A copy is whole at
+// every step. Whatever another writer (`copies_serve.pion`, a handover) did meanwhile, the gate's count says, and the copy
+// is begun again. `due` stays on disk till all of it is done, so a stop anywhere is taken up as the station starts.
+
+import "base_codec"
+import "crypto"
+import "host_mesh"
+import "host_runtime"
+import "proc"
+import "station_ops"
+import "station_replica"
+import "station_sys"
+
+let PRUNE_MS : Int64 = 600000L
+// How often one asking is begun again where the copy is being written to, before its asker is told to come back.
+let PRUNE_TRIES : Int = 4
+// How many files are let go under one hold of the writers' gate, which every copy's writers take.
+let UNNAMED_AT_ONCE : Int = 64
+// How long the gate is left between two holds: one taken again at once is had by none of those waiting for it.
+let UNNAMED_PAUSE_MS : Int64 = 2L
+// How long after the last write what no head names is taken for something still being sent.
+let ARRIVING_MS : Int64 = 86400000L
+// How long before a copy waiting for that alone is read again.
+let ARRIVING_LOOK_MS : Int64 = 3600000L
+// The disk a writing anew takes for a while (its rows lie unpacked), against the bytes of its batches: up to 7.3 times
+// measured on copies of 40 to 270 MB, about once for one of many small batches.
+let PRUNE_ROOM : Int64 = 8L
+
+// ── the writers' gate, as a writing anew uses it (`copies_handover.pion`) ──
+
+fn kept_write_noted(st : Map[String, (Int, Int64, Int64)], key : String) -> Unit {
+  let (active, last_at, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
+  st.set("w:" + key, (active, last_at, seq + 1L))
+}
+
+// A write begun only where nothing was written since `seq` was read, nor is now. When another station last wrote stays as
+// it was: this one is no sign of more to come.
+fn kept_write_begin_from(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, seq : Int64) -> Bool {
+  gate.with_lock(fn(st) {
+    let (active, last_at, cur) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
+    if active > 0 || cur != seq { return false }
+    st.set("w:" + key, (1, last_at, cur + 1L))
+    true
+  })
+}
+
+fn kept_write_end_quiet(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String) -> Unit {
+  gate.with_lock(fn(st) {
+    let (active, last_at, seq) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
+    st.set("w:" + key, (if active <= 1 { 0 } else { active - 1 }, last_at, seq + 1L))
+  })
+}
+
+// `f` under the gate, where the one write begun from `seq` is still the only one; `COPY_CHANGED` else.
+fn kept_write_alone(gate : Mutex[Map[String, (Int, Int64, Int64)]], key : String, seq : Int64, f : () -> Result[Unit, String]) -> Result[Unit, String] {
+  gate.with_lock(fn(st) -> Result[Unit, String] {
+    let (active, _, cur) = st.get("w:" + key).unwrap_or((0, -1L, 0L))
+    if active != 1 || cur != seq + 1L { return Err(COPY_CHANGED) }
+    f()
+  })
+}
+
+let COPY_CHANGED : String = "the copy is being written to: try again in a minute"
+let DISK_LOW_PRUNE : String = "disk is low: the copy is not written anew yet"
+let COPY_ARRIVING : String = "a newer copy is still being sent here"
+
+// ── writing a copy anew ──
+
+// What `replica-prune` made of one generation.
+struct Pruned {
+  gen : String
+  out : String
+  base : String
+  batches : Array[String]
+  files : Array[String]
+}
+
+fn pruned_of(gen : String, out : String, j : base_codec::Json) -> Option[Pruned] {
+  if !jtrue(j, "had") { return None }
+  Some(Pruned::{ gen: gen, out: out, base: jstr(j, "base"), batches: json_strings(jget(j, "batches")), files: json_strings(jget(j, "files")) })
+}
+
+fn made_here(path : String, most : Int) -> Result[Bytes, String] {
+  match station_sys::read_file_strict_capped(path, most.to_int64()) { Ok(b) => Ok(b); Err(_) => Err("unreadable: " + path) }
+}
+
+// What was made of a generation put beside what is there, each piece checked as made and read back as kept.
+fn pruned_put(root : String, ws : String, origin : String, p : Pruned) -> Result[Unit, String] {
+  for hash in p.files { kept_put_file(root, ws, origin, hash, made_here(p.out + "/files/" + hash, KEPT_MOST)?)? }
+  for name in p.batches {
+    let bytes = made_here(p.out + "/log/" + name, KEPT_MOST)?
+    let sha = crypto::sha256_hex(bytes)
+    if !station_replica::is_batch(name) || !sha.starts_with(name.split("-")[2].slice(0, 8)) { return Err("a batch made anew is not what its name says") }
+    kept_put(root, ws, origin, p.gen, "batch", name, bytes)?
+    match kept_read(root, ws, origin, p.gen, name)? {
+      Some(b) if crypto::sha256_hex(b) == sha => ()
+      _ => return Err("a batch made anew does not read back")
+    }
+  }
+  Ok(())
+}
+
+// The head made of a generation, all it names found here: read before the gate is taken, as only another writer, whom the
+// gate's count tells of, takes anything away.
+fn pruned_head(root : String, ws : String, origin : String, p : Pruned) -> Result[Bytes, String] {
+  let bytes = made_here(p.out + "/head.json", HEAD_MOST)?
+  let head = match parse_head(bytes) {
+    Some(h) if h.gen == p.gen && h.origin == origin && h.workspace == ws && station_replica::same_batches(h.batches, p.batches) => h
+    _ => return Err("the head made anew is not of this copy")
+  }
+  let base = ws + "/" + origin
+  for b in head.batches { if !is_file_under(root, base + "/" + p.gen + "/log/" + b) { return Err("batch " + b + " is not here yet") } }
+  let _ = manifest_of(root, base, head)?
+  Ok(bytes)
+}
+
+// That head in the place of the one it was made from: the one step that changes what the copy is.
+fn pruned_switch(root : String, ws : String, origin : String, p : Pruned, head : Bytes) -> Result[Unit, String] {
+  if p.base == "" || kept_head_digest(root, ws, origin, p.gen)? != p.base { return Err(COPY_CHANGED) }
+  whole_sys(root, ws + "/" + origin + "/" + p.gen + "/head.json", head)
+}
+
+// What the heads of a copy name, by path.
+fn named_of(root : String, ws : String, origin : String) -> Result[Map[String, Bool], String] {
+  let base = ws + "/" + origin
+  let out : Map[String, Bool] = Map::new()
+  for gen in names_strict(root, base)? {
+    if !station_replica::is_gen(gen) { continue }
+    if let Some(h) = strict_head(root, ws, origin, gen)? { for b in h.batches { out.set(base + "/" + gen + "/log/" + b, true) } }
+  }
+  for f in kept_files_named(root, ws, origin, "")?.keys() { out.set(base + "/files/" + f, true) }
+  Ok(out)
+}
+
+// Every batch no head names, and, where a head is there to say what is needed, every file none does, that may go now:
+// what the heads just replaced named (`was`), and the rest once nothing of it was written for `ARRIVING_MS`. Files and
+// batches are sent before the head that names them, so till then it is taken for something still being sent (second:
+// whether any is); a stop between a head and the letting go leaves it to that too.
+fn unnamed_of(root : String, ws : String, origin : String, now : Int64, was : Map[String, Bool]) -> Result[(Array[String], Bool), String] {
+  let base = ws + "/" + origin
+  let written = fn(path : String) -> Int64 { stat(root + "/" + path).mtime }
+  let mut heads = 0
+  let out : Array[String] = []
+  let rest : Array[String] = []
+  let unnamed = fn(at : String) -> Unit { (if was.contains(at) { out } else { rest }).push(at) }
+  for gen in names_strict(root, base)? {
+    if !station_replica::is_gen(gen) { continue }
+    let named : Map[String, Bool] = Map::new()
+    let head = strict_head(root, ws, origin, gen)?
+    if let Some(h) = head { heads += 1; for b in h.batches { named.set(b, true) } }
+    for b in names_strict(root, base + "/" + gen + "/log")? {
+      if station_replica::is_batch(b) && !named.contains(b) { unnamed(base + "/" + gen + "/log/" + b) }
+    }
+  }
+  if heads > 0 {
+    let live = kept_files_named(root, ws, origin, "")?
+    for f in names_strict(root, base + "/files")? { if station_replica::is_hash(f) && !live.contains(f) { unnamed(base + "/files/" + f) } }
+  }
+  let mut last = 0L
+  for at in rest { let t = written(at); if t > last { last = t } }
+  if rest.length() > 0 && now - last < ARRIVING_MS { return Ok((out, true)) }
+  for at in rest { out.push(at) }
+  Ok((out, false))
+}
+
+// Those let go, a few under each hold of the gate (`alone`), left to others in between (`wait`: false as the station
+// stops); an error where one is still there.
+fn unnamed_dropped(root : String, gone : Array[String], alone : (() -> Result[Unit, String]) -> Result[Unit, String], wait : (Int64) -> Bool) -> Result[Unit, String] {
+  let mut at = 0
+  while at < gone.length() {
+    if at > 0 && !wait(UNNAMED_PAUSE_MS) { return Err("station stopping") }
+    let end = if gone.length() - at < UNNAMED_AT_ONCE { gone.length() } else { at + UNNAMED_AT_ONCE }
+    alone(fn() -> Result[Unit, String] {
+      for i in at..<end { gone_under(root, gone[i]) }
+      for i in at..<end { if is_file_under(root, gone[i]) { return Err("cannot remove " + gone[i]) } }
+      Ok(())
+    })?
+    at = end
+  }
+  Ok(())
+}
+
+// `origin`'s copy without the chats of its list, or why not yet; whether one was still in it, or anything no head named.
+// `make` folds one generation's directory into an empty one, told the list's file (`prune_made`); `room`: whether the disk
+// takes so many bytes more; `on_had`: told as soon as one was, whatever comes of the rest.
+fn prune_kept(
+  gate : Mutex[Map[String, (Int, Int64, Int64)]],
+  data : String,
+  root : String,
+  ws : String,
+  origin : String,
+  make : (String, String, String) -> Result[base_codec::Json, String],
+  now_ms : () -> Int64,
+  wait : (Int64) -> Bool,
+  accept_others~ : Bool = true,
+  room~ : (Int64) -> Bool = fn(_ : Int64) { true },
+  on_had~ : () -> Unit = fn() { () },
+) -> Result[Bool, String] {
+  let key = ws + "\n" + origin
+  let work = data + "/replica/prune-" + random_hex(6)
+  let mut had = false
+  let mut tries = 0
+  while true {
+    tries += 1
+    let done = match kept_write_snapshot_wait(gate, key, origin, now_ms(), accept_others) {
+      (Some(seq), _) => {
+        let r = prune_once(gate, root, work, ws, origin, seq, make, now_ms(), wait, room, fn() { had = true; on_had() })
+        let _ = remove_tree_under_root(data, work)
+        r
+      }
+      // (what a station is still sending is named by no head yet)
+      (None, ms) => if tries < PRUNE_TRIES && !wait(ms) { Err("station stopping") } else { Err(COPY_CHANGED) }
+    }
+    match done {
+      Err(why) if why == COPY_CHANGED && tries < PRUNE_TRIES => ()
+      Err(why) => return Err(why)
+      Ok(_) => return Ok(had)
+    }
+  }
+  Ok(had)
+}
+
+fn prune_once(
+  gate : Mutex[Map[String, (Int, Int64, Int64)]],
+  root : String,
+  work : String,
+  ws : String,
+  origin : String,
+  seq : Int64,
+  make : (String, String, String) -> Result[base_codec::Json, String],
+  now : Int64,
+  wait : (Int64) -> Bool,
+  room : (Int64) -> Bool,
+  on_had : () -> Unit,
+) -> Result[Unit, String] {
+  let list = deleted_kept(root, ws, origin)?
+  if list.sessions.length() == 0 { return Ok(()) }
+  let base = ws + "/" + origin
+  let asked = work + "/deleted.json"
+  if !station_sys::mkdir_p(work) || !station_sys::write_file_atomic(asked, base_codec::json_stringify(deleted_pairs_json(list.sessions)).to_bytes()) { return Err("cannot write " + work) }
+  let made : Array[Pruned] = []
+  for gen in names_strict(root, base)? {
+    if !station_replica::is_gen(gen) || strict_head(root, ws, origin, gen)?.is_none() { continue }
+    let mut bytes = 0L
+    for b in names_strict(root, base + "/" + gen + "/log")? { bytes += station_sys::entry_info(root + "/" + base + "/" + gen + "/log/" + b).size }
+    if !room(bytes * PRUNE_ROOM) { return Err(DISK_LOW_PRUNE) }
+    let out = work + "/" + gen
+    if !station_sys::mkdir_p(out) { return Err("cannot write " + work) }
+    match pruned_of(gen, out, make(root + "/" + base + "/" + gen, out, asked)?) { Some(p) => made.push(p); None => () }
+  }
+  let was = if made.length() > 0 { named_of(root, ws, origin)? } else { Map::new() }
+  let key = ws + "\n" + origin
+  if !kept_write_begin_from(gate, key, seq) { return Err(COPY_CHANGED) }
+  let put = fn() -> Result[Unit, String] {
+    for p in made { pruned_put(root, ws, origin, p)? }
+    let alone = fn(f : () -> Result[Unit, String]) -> Result[Unit, String] { kept_write_alone(gate, key, seq, f) }
+    for p in made {
+      let head = pruned_head(root, ws, origin, p)?
+      alone(fn() -> Result[Unit, String] { pruned_switch(root, ws, origin, p, head) })?
+      on_had()
+    }
+    let (gone, arriving) = unnamed_of(root, ws, origin, now, was)?
+    if gone.length() > 0 { on_had() }
+    unnamed_dropped(root, gone, alone, wait)?
+    if arriving { return Err(COPY_ARRIVING) }
+    alone(fn() -> Result[Unit, String] {
+      list.due = false
+      deleted_write(root, ws, origin, list)
+    })
+  }
+  let done = put()
+  kept_write_end_quiet(gate, key)
+  done
+}
+
+// `make`, by the program that carries the builders.
+fn prune_made(w : World, data : String, stop : host_runtime::CancelToken, dir : String, out : String, deleted : String) -> Result[base_codec::Json, String] {
+  let argv = [chat_program(w), "--builder", "replica-prune", "--dir", dir, "--out", out, "--deleted", deleted, "--sep", "/", "--shell-dir", data + "/shell"]
+  match builder_said(w, argv, stop, PRUNE_MS, fn() -> Int64 { clock_monotonic_us() / 1000L }) {
+    Ok(line) => match base_codec::json_parse(line) {
+      Ok(j) => match base_codec::json_get(j, "pruned") {
+        Some(p) => Ok(p)
+        None => Err(if jstr(j, "error") != "" { jstr(j, "error") } else { "the copy's rewriting said nothing of it" })
+      }
+      Err(_) => Err("the copy's rewriting ended saying nothing")
+    }
+    Err(Called) => Err("station stopping")
+    Err(Late) => Err("the copy's rewriting took too long")
+    Err(Broke(e)) => Err(e)
+  }
+}
+
+// Whether a disk takes `bytes` more for a while and keeps half its low mark: a copy written anew frees what it took out,
+// so one below that mark is no reason not to.
+fn prune_fits(free : Int64, total : Int64, bytes : Int64) -> Bool { free - bytes >= station_ops::disk_low(total) / 2L }
+
+fn prune_room(data : String, bytes : Int64) -> Bool {
+  match disk_space(data) { Some((free, total)) => prune_fits(free, total, bytes); None => true }
+}
+
+// What a writing anew goes by: a copy's list and heads. What is sent before its head is no part of it.
+fn prune_sees(root : String, ws : String, origin : String) -> Result[String, String] {
+  let base = ws + "/" + origin
+  let out = [deleted_kept(root, ws, origin)?.sessions.length().to_string()]
+  for gen in names_strict(root, base)? {
+    if !station_replica::is_gen(gen) { continue }
+    match read_under(root, base + "/" + gen + "/head.json", DELETED_MOST)? { Some(b) => out.push(gen + " " + crypto::sha256_hex(b)); None => () }
+  }
+  Ok(out.join("\n"))
+}
+
+// ── the thread ──
+
+struct PruneAsks {
+  // The copies to look at (`ws\norigin`), in the order asked, and the requests each answers.
+  mut order : Array[String]
+  asks : Map[String, Array[host_mesh::PeerRequest]]
+  // Stations a copy is not handed to for now (`ws\norigin\nstation`: until when), and what is to be said of that.
+  shut : Map[String, Int64]
+  // The stations asked again and again while they have a copy to write anew: since when, the last time, how often.
+  slow : Map[String, (Int64, Int64, Int)]
+  mut notes : Array[String]
+  mut closed : Bool
+}
+
+pub struct CopyPrunes {
+  waiting : Mutex[PruneAsks]
+  wake : Channel[Bool]
+  woken : AtomicInt
+}
+
+pub fn CopyPrunes::new() -> CopyPrunes {
+  CopyPrunes::{ waiting: Mutex::new(PruneAsks::{ order: [], asks: Map::new(), shut: Map::new(), slow: Map::new(), notes: [], closed: false }), wake: Channel::new(1), woken: AtomicInt::new(0) }
+}
+
+// A copy looked at soon: `req` answered once its chats are gone from it.
+fn CopyPrunes::ask(self : CopyPrunes, ws : String, origin : String, req~ : Option[host_mesh::PeerRequest] = None) -> Unit {
+  let key = ws + "\n" + origin
+  let taken = self.waiting.with_lock(fn(q) {
+    if q.closed { return false }
+    let asks = q.asks.get(key).unwrap_or([])
+    if !q.asks.contains(key) { q.order.push(key) }
+    match req { Some(r) => asks.push(r); None => () }
+    q.asks.set(key, asks)
+    true
+  })
+  if !taken {
+    match req { Some(r) => r.answer(Err("station stopping")); None => () }
+    return
+  }
+  if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
+}
+
+// The next copy to look at, the requests it answers put in `asks`.
+fn CopyPrunes::next(self : CopyPrunes, asks : Array[host_mesh::PeerRequest]) -> Option[String] {
+  self.waiting.with_lock(fn(q) {
+    if q.order.length() == 0 { return None }
+    let key = q.order[0]
+    let left : Array[String] = []
+    for i in 1..<q.order.length() { left.push(q.order[i]) }
+    q.order = left
+    for r in q.asks.get(key).unwrap_or([]) { asks.push(r) }
+    let _ = q.asks.remove(key)
+    Some(key)
+  })
+}
+
+pub fn CopyPrunes::close(self : CopyPrunes) -> Unit {
+  self.waiting.with_lock(fn(q) { q.closed = true })
+  self.wake.close()
+}
+
+// A copy not written anew yet: how often that failed, when it is tried again, what it went by (`prune_sees`) and why.
+struct PruneLater {
+  tries : Int
+  at : Int64
+  was : Result[String, String]
+  why : String
+}
+
+// Why a copy last failed, where it is asked for again before its time with nothing of it changed since: whoever asks,
+// and however often, it is not read over and over.
+fn prune_put_off(last : Option[PruneLater], now : Int64, sees : Result[String, String]) -> Option[String] {
+  match last { Some(l) if now < l.at && l.was == sees => Some(l.why); _ => None }
+}
+
+// The next try of a copy that failed `why`: later each time, or once more of a newer one may be whole.
+fn prune_later(last : Option[PruneLater], now : Int64, sees : Result[String, String], why : String) -> PruneLater {
+  if why == COPY_ARRIVING { return PruneLater::{ tries: 0, at: now + ARRIVING_LOOK_MS, was: sees, why: why } }
+  let tries = match last { Some(l) => l.tries; None => 0 }
+  let ms = RETRY_MS * (1L << (if tries > 7 { 7 } else { tries }))
+  PruneLater::{ tries: tries + 1, at: now + (if ms > RETRY_MOST_MS { RETRY_MOST_MS } else { ms }), was: sees, why: why }
+}
+
+// Every copy a stop left due, asked again as the station starts; what its rewriting had made goes.
+fn CopyPrunes::take_up(self : CopyPrunes, data : String, root : String) -> Unit {
+  for name in station_sys::read_dir(data + "/replica").unwrap_or([]) {
+    if name.starts_with("prune-") { let _ = remove_tree_under_root(data, data + "/replica/" + name) }
+  }
+  for ws in station_sys::read_dir(root).unwrap_or([]) {
+    if !station_replica::is_workspace(ws) { continue }
+    for origin in names_under(root, ws) {
+      if !station_replica::is_station(origin) { continue }
+      match deleted_kept(root, ws, origin) { Ok(list) if !list.due => (); _ => self.ask(ws, origin) }
+    }
+  }
+}
+
+fn CopiesHandle::prune_copies(self : CopiesHandle, w : World, data : String, root : String) -> Unit {
+  self.prunes.take_up(data, root)
+  let again : Map[String, PruneLater] = Map::new()
+  while self.stop.load() == 0 {
+    let now = clock_now_ms(w)
+    for note in self.prunes.said() { io_eprintln(w, note) }
+    let mut at = -1L
+    for key in again.keys() {
+      let due = again[key].at
+      if due <= now { let parts = key.split("\n"); self.prunes.ask(parts[0], parts[1]) } else { at = earliest(at, due) }
+    }
+    let asks : Array[host_mesh::PeerRequest] = []
+    let key = match self.prunes.next(asks) {
+      Some(x) => x
+      None => {
+        let got = if at < 0L { match self.prunes.wake.recv() { Some(b) => Ok(Some(b)); None => Ok(None) } } else { self.prunes.wake.recv_timeout(at - now) }
+        match got { Ok(None) => break; Ok(Some(_)) => self.prunes.woken.store(0); Err(_) => () }
+        continue
+      }
+    }
+    let parts = key.split("\n")
+    let mut had_one = false
+    let sees = fn() -> Result[String, String] { prune_sees(root, parts[0], parts[1]) }
+    let put_off = prune_put_off(again.get(key), now, sees())
+    let done = if let Some(why) = put_off { Err(why) } else { prune_kept(self.writes, data, root, parts[0], parts[1],
+      fn(dir : String, out : String, deleted : String) -> Result[base_codec::Json, String] { prune_made(w, data, self.stop_token, dir, out, deleted) },
+      fn() -> Int64 { clock_now_ms(w) },
+      fn(ms : Int64) -> Bool { sleep_unless_stopped(self.stop, ms.to_int()); self.stop.load() == 0 },
+      accept_others=accepts_others(data),
+      room=fn(bytes : Int64) -> Bool { prune_room(data, bytes) },
+      on_had=fn() -> Unit { had_one = true }) }
+    if had_one {
+      self.chats.forget()
+      // (what the station it is of, or one handing it here, knew of this copy is no longer so: looked at again)
+      self.heard("", "", self.disk_low.load() == 0)
+    }
+    match done {
+      Ok(_) => { let _ = again.remove(key) }
+      Err(_) if put_off is Some(_) => ()
+      Err(why) => {
+        if why == COPY_ARRIVING { io_eprintln(w, "copies: more of the copy of " + parts[1] + " is still being sent here: deleted chats are looked for in it once it is whole") } else if self.stop.load() == 0 { io_eprintln(w, "copies: deleted chats still in the copy of " + parts[1] + " kept here: " + why) }
+        again.set(key, prune_later(again.get(key), clock_now_ms(w), sees(), why))
+      }
+    }
+    for q in asks {
+      match done {
+        Ok(had) => q.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("had", base_codec::json_bool(had))]), None)))
+        Err(why) => q.answer(Err(why))
+      }
+    }
+    host_runtime::trim_thread_if_due()
+  }
+  let left : Array[host_mesh::PeerRequest] = []
+  while self.prunes.next(left).is_some() { () }
+  for q in left { q.answer(Err("station stopping")) }
+}
+
+// ── what is asked and said between stations ──
+
+// `replica.drop` with `deleted`, from the station the copy is of alone (`replica_refusal`): on the list first, then
+// answered once the copy is written anew. A station keeping no copy of it, or one written anew without them already, has
+// nothing to delete.
+fn CopiesHandle::drop_deleted(self : CopiesHandle, root : String, ws : String, origin : String, req : host_mesh::PeerRequest, request : base_codec::Json) -> Unit {
+  let asked = fn() -> Result[Bool, String] {
+    for other in ["gen", "batches", "files"] { if base_codec::json_get(request, other).is_some() { return Err("deleted chats go by themselves") } }
+    match deleted_asked(self.writes, root, ws, origin, deleted_chats_of(jget(request, "deleted"))?)? {
+      Some(0) => Ok(deleted_kept(root, ws, origin)?.due)
+      Some(_) => Ok(true)
+      None => Ok(false)
+    }
+  }
+  match asked() {
+    Ok(true) => self.prunes.ask(ws, origin, req=Some(req))
+    Ok(false) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("had", base_codec::json_bool(false))]), None)))
+    Err(why) => req.answer(Err(why))
+  }
+}
+
+// `replica.deleted`: the list kept with a copy here and whether it is `due`, any station of the workspace may ask, one
+// handing the copy here or restoring it does; what it knows itself (`add`) is put on it first.
+fn CopiesHandle::deleted_said(self : CopiesHandle, root : String, ws : String, origin : String, request : base_codec::Json) -> Result[(Bytes, Bool), String] {
+  if let Some(add) = base_codec::json_get(request, "add") { let _ = deleted_asked(self.writes, root, ws, origin, deleted_chats_of(add)?)? }
+  let list = deleted_kept(root, ws, origin)?
+  if list.due { self.prunes.ask(ws, origin) }
+  Ok((base_codec::json_stringify(deleted_json(list.sessions)).to_bytes(), list.due))
+}
+
+// What a station keeps on its list of `origin`'s copy and whether it is due, told `mine` first. None from one from
+// before such lists. What `origin` did not sign is none of it (`known`: those looked at before).
+fn deleted_there(ask : (base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed], ws : String, origin : String, mine : Array[DeletedChat], known~ : Array[DeletedChat] = []) -> Result[Option[DeletedChats], Failed] {
+  let mut last = DeletedChats::{ due: false, sessions: [] }
+  for part in said_in_parts(mine) {
+    let more = [("acceptEncoding", base_codec::json_str("zstd"))]
+    if part.length() > 0 { more.push(("add", deleted_json(part))) }
+    match ask(req("replica.deleted", ws, origin, more), None) {
+      Ok(a) => match decode_replica_list_answer(a) {
+        Some(items) => match deleted_chats_of(base_codec::json_arr(items)) {
+          Ok(list) => last = DeletedChats::{ due: jtrue(a.json(), "due"), sessions: list }
+          Err(why) => return Err(Failed::{ refused: true, why: why, unreached: false })
+        }
+        None => return Err(Failed::{ refused: true, why: "its list of deleted chats does not read", unreached: false })
+      }
+      Err(f) if f.refused && f.why.contains("no such replica request") => return Ok(None)
+      Err(f) => return Err(f)
+    }
+  }
+  Ok(Some(DeletedChats::{ due: last.due, sessions: deletions_signed_by(origin, ws, last.sessions, if mine.length() > 0 { mine } else { known }).0 }))
+}
+
+// The chats of `origin` its keepers say were deleted, for a restore of it: a copy may be from before its station was
+// told. The station it comes from must say; another only where it answers.
+fn CopiesHandle::deleted_anywhere(self : CopiesHandle, data : String, ws : String, origin : String, from : String, here : String, ask : (String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]) -> Result[Array[DeletedChat], (String, String)] {
+  let out = match deleted_kept(kept_root(real_data(data)), ws, origin) {
+    Ok(l) => l.sessions
+    Err(e) => if from == here { return Err(("error", e)) } else { [] }
+  }
+  let known : Map[String, Bool] = Map::new()
+  for d in out { known.set(d.named(), true) }
+  let peers = self.overview_state.state.with_lock(fn(st) {
+    let all : Array[String] = []
+    match st.workspaces.get(ws) { Some(s) => { for i in 0..<s.peers.length() { if s.peers[i].online { all.push(s.peers[i].station) } } }; None => () }
+    all
+  })
+  if station_replica::is_station(from) && from != here && !peers.contains(from) { peers.push(from) }
+  for peer in peers {
+    match deleted_there(fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask(peer, r, b) }, ws, origin, [], known=out) {
+      Ok(list) => if let Some(l) = list { for d in l.sessions { if !known.contains(d.named()) { known.set(d.named(), true); out.push(d) } } }
+      Err(f) => if peer == from { return Err((if f.unreached { "offline" } else { "error" }, f.why)) }
+    }
+  }
+  Ok(out)
+}

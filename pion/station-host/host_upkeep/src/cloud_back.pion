@@ -189,8 +189,15 @@ fn cloud_home_ws(w : World, data : String) -> Option[String] {
 /// The backup settings as they stand in config.json, whose each target is told by the home workspace where it is not
 /// written down yet.
 pub fn backup_config(w : World, data : String) -> station_replica::NormalizedBackupConfig {
-  station_replica::read_backup_config(read_json(w, data + "/config.json").unwrap_or(base_codec::json_null()),
-    home=cloud_home_ws(w, data).unwrap_or(""))
+  backup_config_read(w, data).unwrap_or(station_replica::read_backup_config(base_codec::json_null()))
+}
+
+/// The same, or None where a config.json that is there cannot be read or parsed: that says nothing of what was set.
+fn backup_config_read(w : World, data : String) -> Option[station_replica::NormalizedBackupConfig] {
+  match read_json(w, data + "/config.json") {
+    Ok(raw) => Some(station_replica::read_backup_config(raw, home=cloud_home_ws(w, data).unwrap_or("")))
+    Err(_) => None
+  }
 }
 
 /// store.ts `cloudEvict`'s (and `cloudChatBack`'s, `cloudTranscriptsBack`'s) changes: its chats `quiet`, said as they

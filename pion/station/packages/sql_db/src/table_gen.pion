@@ -2123,7 +2123,8 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "workspace_activity" | "workspace_activity_meta" | "workspace_activity_replaced" | "workspace_settings" => true
     "workspace_up_batch" | "workspace_up_meta" | "workspace_up_session_replaced" | "workspace_up_sessions" => true
     "_project_index_meta" | "attachment_changes" | "auth_kv" | "bindings" | "board_drafts" | "cap_admitted" => true
-    "cmft_short_lived" | "connect_route_intents" | "connect_threads" | "cut_off_let_be" | "decision_checks" => true
+    "cmft_short_lived" | "connect_route_intents" | "connect_threads" | "copy_deletions" | "cut_off_let_be" => true
+    "decision_checks" => true
     "deferred_files" | "device_builds" | "device_builds_since" | "devices" | "dismissed" | "downloaded_files" => true
     "enroll_requests" | "entry_proposals" | "evicted_attachments" | "folder_migrations" => true
     "folder_organize_proposals" | "handed_over" | "handover_in" => true
