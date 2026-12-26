@@ -150,3 +150,27 @@ test "drive kept trim: a kind that could not be read is held as nothing, and ano
   kt_keep(kept, "e", 100)
   dl_must(kt_trims(asked) == 4, "held again after: " + kt_trims(asked).to_string())
 }
+
+test "drive kept trim: adding a part under another kind trims the row's kept kind" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let db = kt_db(rt, "kept-trim-row-kind", asked)
+  let kept = DriveKept::new(Some(db), KeptSim::new(rt).drive_kept(rt).host, fn() -> Int64 { rt.now() })
+  kt_outside(db, "old", FILES_MAX - 100L)
+  let done1 = [false]
+  kept.keep_k("vid", "file", 1L, 400L, "video/mp4", 0L, Bytes::new(100), fn() -> Unit { done1[0] = true })
+  dl_must(done1[0] && kt_ids(db) == "old,vid" && kt_trims(asked) == 1, "at bound under file: " + kt_ids(db))
+  let done2 = [false]
+  kept.keep_k("vid", "played", 1L, 400L, "video/mp4", 100L, Bytes::new(100), fn() -> Unit { done2[0] = true })
+  dl_must(
+    done2[0] && !kt_ids(db).contains("old") && kt_ids(db).contains("vid"),
+    "part kept under played trims the existing file kind: " + kt_ids(db),
+  )
+  dl_must(kt_trims(asked) == 2, "trimmed existing file kind once: " + kt_trims(asked).to_string())
+  let done3 = [false]
+  kept.keep_k("vid", "played", 1L, 400L, "video/mp4", 200L, Bytes::new(100), fn() -> Unit { done3[0] = true })
+  dl_must(done3[0] && kt_trims(asked) == 3, "summed file kind once after eviction: " + kt_trims(asked).to_string())
+  let done4 = [false]
+  kept.keep_k("vid", "played", 1L, 400L, "video/mp4", 300L, Bytes::new(100), fn() -> Unit { done4[0] = true })
+  dl_must(done4[0] && kt_trims(asked) == 3, "held file kind without querying played: " + kt_trims(asked).to_string())
+}

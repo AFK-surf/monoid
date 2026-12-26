@@ -687,7 +687,7 @@ pub fn DriveKept::keep_k(
           if self.kept_complete && offset == 0L && bytes.length().to_int64() >= size {
             self.shrink_run(db, KEPT_COMPLETE_KEPT, [kj_str(id), kj_int(mtime), kj_int(size)])
           }
-          self.trim_k(db, kind, id, k)
+          self.trim_k(db, of, id, k)
         }
       }
     })
