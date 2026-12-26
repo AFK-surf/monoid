@@ -349,6 +349,17 @@ test("existing targets' cache keys remain byte-for-byte identical to those at th
   if (!source.includes('"vendor/iroh-mainline-address-lookup"')) {
     source = source.replace('"client/Cargo.lock", "vendor/libadb", ...VENDORED]', '"client/Cargo.lock", "vendor/libadb", "vendor/iroh-mainline-address-lookup", ...VENDORED]');
   }
+  // Give only the stations' SQLite its own flags (a page cache for each connection) on an older base. Readers embed the shell key.
+  if (!source.includes("const STATION_SQLITE = ")) {
+    const flags = '{ LIBSQLITE3_FLAGS: "-USQLITE_ENABLE_MEMORY_MANAGEMENT" }';
+    for (const [was, now] of [
+      ["recipe: (t) => ({ cargo: shellStation(t) }),", `recipe: (t) => ({ cargo: shellStation(t), c: ${flags} }),`],
+      ["cargo: shellAppleStation(t), min: APPLE_MIN[t], c: appleCOldest(t) }),", `cargo: shellAppleStation(t), min: APPLE_MIN[t], c: { ...appleCOldest(t), ...${flags} } }),`],
+    ] as const) {
+      assert.equal(source.split(was).length, 2, `the merge base's recipe: ${was}`);
+      source = source.replace(was, now);
+    }
+  }
   const baseScript = keying(tmp, "native-base.ts", source);
   // (the reader serves the usage summary pion/rules' usage_summary computes: where the merge base does not key it by that
   // package, its key is the base's inputs with that package added, every other input and its recipe the base's)
