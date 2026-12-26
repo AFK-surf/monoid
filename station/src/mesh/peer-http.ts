@@ -124,14 +124,17 @@ export function peerNamed(cloud: Cloud, given: string, workspace?: string | null
 
 /// Until `res` can take more, or is gone.
 function drained(res: ServerResponse): Promise<void> {
+  if (res.destroyed || res.writableEnded) return Promise.resolve();
   return new Promise((resolve) => {
     const done = () => {
       res.off("drain", done);
       res.off("close", done);
+      res.off("error", done);
       resolve();
     };
     res.on("drain", done);
     res.on("close", done);
+    res.on("error", done);
   });
 }
 
@@ -155,22 +158,54 @@ function rest(reader: Reader): Readable {
 /// asking still gets its whole answer.
 async function upload(req: IncomingMessage, body: boolean, stream: Stream): Promise<void> {
   try {
-    if (body) {
+    if (body && !req.readableEnded) {
+      if (req.destroyed) return;
       await new Promise<void>((resolve, reject) => {
+        let done = false;
+        let ended = false;
+        let writing: Promise<void> = Promise.resolve();
+        const cleanup = () => {
+          req.off("data", take);
+          req.off("end", onEnd);
+          req.off("error", onError);
+          req.off("close", onClose);
+        };
+        const fail = (error: unknown) => {
+          if (done) return;
+          done = true;
+          cleanup();
+          req.resume();
+          reject(error);
+        };
+        const finishIfReady = () => {
+          if (done || !ended) return;
+          done = true;
+          cleanup();
+          resolve();
+        };
         const take = (chunk: Buffer) => {
+          if (done) return;
           req.pause();
-          stream.write(chunk).then(
-            () => req.resume(),
-            (error) => {
-              req.off("data", take);
-              req.resume();
-              reject(error);
+          writing = writing.then(() => stream.write(chunk)).then(
+            () => {
+              if (!done) req.resume();
             },
+            (error) => fail(error),
           );
         };
+        const onEnd = () => {
+          ended = true;
+          void writing.then(finishIfReady, (error) => fail(error));
+        };
+        const onError = (error: unknown) => fail(error);
+        const onClose = () => {
+          if (req.complete || req.readableEnded) onEnd();
+          else fail(new Error("request aborted"));
+        };
         req.on("data", take);
-        req.on("end", resolve);
-        req.on("error", reject);
+        req.on("end", onEnd);
+        req.on("error", onError);
+        req.on("close", onClose);
       });
     }
     await stream.finish();
@@ -195,6 +230,7 @@ export class PeerHttp implements PeerRoute {
   /// The relays each station is not reached through, held by the endpoint itself (peer-relays.ts, the station
   /// transport's too); null where it holds none (a connection through a relay turned off closed instead).
   private relaysHeld: PeerRelays | null;
+  private closed = false;
 
   constructor(endpoint: Endpoint, cloud: Cloud, addr?: (id: string, workspace?: string | null) => Addr, connectMs = CONNECT_MS, meshScope?: (id: string, workspace: string | null) => string | undefined) {
     this.endpoint = endpoint;
@@ -227,7 +263,11 @@ export class PeerHttp implements PeerRoute {
 
   /// Its connections end (the mesh stops).
   close() {
+    if (this.closed) return;
+    this.closed = true;
     this.stopSweeping();
+    this.askedIn.clear();
+    this.sockets.close();
     for (const made of this.connections.values()) made.then((c) => c.close(0, "station stopping"), () => {});
     this.connections.clear();
   }
@@ -239,9 +279,11 @@ export class PeerHttp implements PeerRoute {
   /// A connection to station `id` (`given`: as the URL named it) speaking this protocol. A station from before it is told
   /// by the station transport's protocol, offered after this one: it takes that one instead.
   private async connect(id: string, given: string, workspace: string): Promise<Connection> {
+    if (this.closed) throw new HttpRefusal(503, "station stopping", true);
     let giveUp = () => {};
     const givenUp = new Promise<void>((resolve) => (giveUp = resolve));
     await this.relaysHeld?.hold(id);
+    if (this.closed) throw new HttpRefusal(503, "station stopping", true);
     let at = this.addr(id, workspace);
     // (held by the endpoint: the dial says none, which would set them over)
     if (this.holds()) {
@@ -259,6 +301,10 @@ export class PeerHttp implements PeerRoute {
       connecting.then((late) => late.close(0, "too late"), () => {});
       throw new HttpRefusal(504, `station ${given} did not answer within ${Math.round(this.connectMs / 1000)} s: it is offline, or cannot be reached from here`, true);
     }
+    if (this.closed) {
+      conn.close(0, "station stopping");
+      throw new HttpRefusal(503, "station stopping", true);
+    }
     if (!conn.alpn().equals(PEER_HTTP_ALPN)) {
       conn.close(0, "web requests unsupported");
       throw new HttpRefusal(502, `station ${given} is from before web requests between stations: it needs an update`);
@@ -269,12 +315,16 @@ export class PeerHttp implements PeerRoute {
   /// A new stream to station `id` (asked in `workspace`): on the connection kept, or a new one when that one is gone, or
   /// goes through a relay the workspace's ways turned off since; `head` written on it, its first line.
   private async stream(id: string, given: string, workspace: string, head: object): Promise<Stream> {
+    if (this.closed) throw new HttpRefusal(503, "station stopping", true);
     const gate: RigWait = { until: null };
     const refused = (error: Error) => { throw new HttpRefusal(503, error.message); };
     await this.cloud.rigFirst?.(workspace, id, gate)?.catch(refused);
+    if (this.closed) throw new HttpRefusal(503, "station stopping", true);
     await this.relaysHeld?.hold(id);
+    if (this.closed) throw new HttpRefusal(503, "station stopping", true);
     this.askedIn.set(id, workspace);
     for (let attempt = 0; ; attempt++) {
+      if (this.closed) throw new HttpRefusal(503, "station stopping", true);
       let made = this.connections.get(id);
       if (made === undefined) {
         const connecting = this.connect(id, given, workspace);
@@ -283,6 +333,11 @@ export class PeerHttp implements PeerRoute {
         connecting.catch(() => this.forget(id, connecting));
       }
       const conn = await made;
+      if (this.closed) {
+        this.forget(id, made);
+        conn.close(0, "station stopping");
+        throw new HttpRefusal(503, "station stopping", true);
+      }
       let s: Stream;
       if (attempt === 0 && !this.holds() && !conn.isClosed() && goesThrough(conn, this.addr(id, workspace).disabledRelays)) {
         this.forget(id, made);
@@ -302,7 +357,9 @@ export class PeerHttp implements PeerRoute {
         // (a grant ended while it was dialed: nothing written, its stream let go, a new one once the rig was told)
         const ended = this.cloud.rigFirst?.(workspace, id, gate);
         if (ended == null) {
+          if (this.closed) throw new HttpRefusal(503, "station stopping", true);
           await writeLine(s, head);
+          if (this.closed) throw new HttpRefusal(503, "station stopping", true);
           return s;
         }
         void s.reset(0).catch(() => {});
@@ -355,34 +412,55 @@ export class PeerHttp implements PeerRoute {
 
   /// A request to the door's /peer: passed on to the service there, its answer back as it comes, both ways at once.
   async request(req: IncomingMessage, res: ServerResponse, target: PeerTarget): Promise<void> {
+    if (res.destroyed) return;
     let stream: Stream | null = null;
+    let onClose: (() => void) | null = null;
     try {
       const peer = peerNamed(this.cloud, target.station);
       const length = req.headers["content-length"];
       const body = length !== undefined ? length !== "0" : req.headers["transfer-encoding"] !== undefined;
       const s = (stream = await this.stream(peer.id, target.station, peer.workspace, { workspace: peer.workspace, port: target.port, method: req.method ?? "GET", path: target.path, headers: passed(req.rawHeaders), body }));
+      if (res.destroyed) {
+        void s.reset(0).catch(() => {});
+        return;
+      }
       // The caller gone before the whole answer: so is the request there.
-      res.on("close", () => {
+      onClose = () => {
         if (!res.writableFinished) void s.reset(0).catch(() => {});
-      });
+      };
+      res.on("close", onClose);
       void upload(req, body, s);
       const reader = new Reader(s, MAX_HEAD);
       const head = await reader.line();
+      if (res.destroyed) {
+        void s.reset(0).catch(() => {});
+        return;
+      }
       if (head === null || !Number.isInteger(head.status)) throw new HttpRefusal(502, `station ${target.station} ended the request without an answer`);
       res.writeHead(head.status, this.answerHeaders(head.headers, target));
       // An event stream's head goes now, not with its first event.
       res.flushHeaders();
+      if (res.destroyed) {
+        void s.reset(0).catch(() => {});
+        return;
+      }
       if (reader.carry.length > 0 && !res.write(reader.carry)) await drained(res);
       for (let more = await s.read(); more !== null; more = await s.read()) {
-        if (res.destroyed) return;
+        if (res.destroyed) {
+          void s.reset(0).catch(() => {});
+          return;
+        }
         if (!res.write(more)) await drained(res);
       }
-      res.end();
+      if (!res.destroyed) res.end();
     } catch (error) {
       if (stream !== null) void stream.reset(0).catch(() => {});
+      if (res.destroyed) return;
       if (res.headersSent) res.destroy();
       else if (error instanceof HttpRefusal) plain(res, error.status, error.message);
       else plain(res, 502, `station ${target.station}: ${(error as Error).message}`);
+    } finally {
+      if (onClose !== null) res.off("close", onClose);
     }
   }
 
@@ -400,6 +478,7 @@ export class PeerHttp implements PeerRoute {
   /// A WebSocket to the door's /peer: opened on the service there first, then taken here with the sub-protocol the
   /// service chose, its messages passed both ways.
   async upgrade(req: IncomingMessage, socket: Duplex, head: Buffer, target: PeerTarget): Promise<void> {
+    if (socket.destroyed) return;
     let stream: Stream | null = null;
     socket.on("error", () => {});
     try {
@@ -415,11 +494,21 @@ export class PeerHttp implements PeerRoute {
         throw new HttpRefusal(status, said.length > 0 ? said.subarray(0, MAX_REFUSAL).toString() : `station ${target.station} ended the request without an answer`);
       }
       if (socket.destroyed) throw new Error("the caller went");
+      let handed = false;
+      const resetUnclaimed = () => {
+        this.chosen.delete(req);
+        if (!handed) void s.reset(0).catch(() => {});
+      };
+      socket.once("close", resetUnclaimed);
       this.chosen.set(req, pairs(answer.headers).find(([k]) => k === "sec-websocket-protocol")?.[1] ?? null);
       this.sockets.handleUpgrade(req, socket, head, (ws) => {
+        handed = true;
+        socket.off("close", resetUnclaimed);
+        this.chosen.delete(req);
         void pumpSocket(new ServiceSocket(ws), new FrameReader(s, reader.carry), s).catch((error) => log.info("mesh", "a WebSocket to another station ended", { error: (error as Error).message }));
       });
     } catch (error) {
+      this.chosen.delete(req);
       if (stream !== null) void stream.reset(0).catch(() => {});
       if (error instanceof HttpRefusal) refuseUpgrade(socket, error.status, error.message);
       else refuseUpgrade(socket, 502, `station ${target.station}: ${(error as Error).message}`);
@@ -589,7 +678,12 @@ async function answer(cloud: Cloud, peer: string, stream: Stream, local: HereLoc
     } catch (error) {
       return refuse(error instanceof SocketRefused ? error.status : 502, (error as Error).message);
     }
-    await writeLine(stream, { status: 101, headers: service.protocol === null ? [] : [["sec-websocket-protocol", service.protocol]] });
+    try {
+      await writeLine(stream, { status: 101, headers: service.protocol === null ? [] : [["sec-websocket-protocol", service.protocol]] });
+    } catch (error) {
+      service.ws.terminate();
+      throw error;
+    }
     await pumpSocket(service, new FrameReader(stream, reader.carry), stream);
     return;
   }
@@ -597,7 +691,11 @@ async function answer(cloud: Cloud, peer: string, stream: Stream, local: HereLoc
   // The asker gone (its program went): the service's answer is let go.
   const letGo = () => void got.body.destroy();
   stream.stopped().then(letGo, letGo);
-  await writeLine(stream, { status: got.status, headers: got.headers });
-  for await (const chunk of got.body) await stream.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-  await ended(stream);
+  try {
+    await writeLine(stream, { status: got.status, headers: got.headers });
+    for await (const chunk of got.body) await stream.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    await ended(stream);
+  } finally {
+    got.body.destroy();
+  }
 }
