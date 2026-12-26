@@ -4,6 +4,7 @@ import { collate } from "../../../client/collate.ts";
 import type { PionMemory } from "./pion-host.ts";
 
 const decode = new TextDecoder("utf-8", { fatal: true });
+const logDecode = new TextDecoder("utf-8");
 const encode = new TextEncoder();
 
 export function pionCapabilities(mem: PionMemory) {
@@ -11,7 +12,12 @@ export function pionCapabilities(mem: PionMemory) {
     pion_core_log_open: (_ptr: bigint, _len: bigint) => 0,
     pion_core_log_close() {},
     pion_core_log_warn(ptr: bigint, len: bigint) {
-      if (ptr && len > 0n) console.warn("[pion-core] " + decode.decode(mem.view(ptr, len)));
+      if (!ptr || len <= 0n) return;
+      try {
+        console.warn("[pion-core] " + logDecode.decode(mem.view(ptr, len)));
+      } catch {
+        // Diagnostic warning logs must never trap a live core.
+      }
     },
     pion_core_thread_cpu_us: () => -1n,
     pion_core_open_sample: () => 0n,
@@ -43,9 +49,9 @@ export function pionCapabilities(mem: PionMemory) {
     // browse_collation.pion expects a rank per input, including equal ranks for ties.
     pion_core_collate_names(ptr: bigint, len: bigint, out: bigint) {
       if (!ptr || !len) return mem.answer(undefined, out);
-      const text = decode.decode(mem.view(ptr, len));
+      const bytes = mem.view(ptr, len);
       let ask;
-      try { ask = JSON.parse(text) } catch { return mem.answer(undefined, out) }
+      try { ask = JSON.parse(decode.decode(bytes)) } catch { return mem.answer(undefined, out) }
       const names: unknown = ask?.names;
       if (!Array.isArray(names) || !names.every(name => typeof name === "string")) {
         return mem.answer(undefined, out);
@@ -55,8 +61,13 @@ export function pionCapabilities(mem: PionMemory) {
     // The collation answer shares the allocator and release contract of core_secure.h.
     pion_core_secure_free(ptr: bigint, len: bigint) {
       if (!ptr) return;
-      mem.view(ptr, len).fill(0);
-      mem.free(ptr);
+      try {
+        if (len > 0n) mem.view(ptr, len).fill(0);
+      } catch {
+        // Always release the allocation even if wiping fails on an invalid length.
+      } finally {
+        mem.free(ptr);
+      }
     },
   };
 }
