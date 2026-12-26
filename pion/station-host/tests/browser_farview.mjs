@@ -112,6 +112,9 @@ async function startLaunched() {
     });
     ended = once(worker, "exit");
     const channel = worker.stdio[5];
+    // (one that takes no more words is never told to stop: `ended` then says how it ended, instead of waiting for ever)
+    const launched = worker;
+    channel.on("error", () => launched.kill("SIGKILL"));
     const lines = createInterface({ input: channel })[Symbol.asyncIterator]();
     const next = async key => {
       for (;;) {
@@ -138,7 +141,7 @@ async function startLaunched() {
 }
 
 async function stop() {
-  if (worker?.exitCode === null) {
+  if (worker?.exitCode === null && worker.signalCode === null) {
     // (under a launcher a signal is the launcher's, and a station ends only as it is told)
     if (worker.stdio[5]) worker.stdio[5].write(JSON.stringify({ op: "stop" }) + "\n");
     else worker.kill("SIGTERM");
@@ -189,6 +192,12 @@ async function gone(path) {
 }
 
 const leftBehind = new Set();
+// What the system says of a process: "" for none, "Z..." for one ended that its parent has not reaped.
+const processState = pid => runFile("ps", ["-o", "stat=", "-p", String(pid)]).then(
+  ({ stdout }) => stdout.trim(),
+  error => { if (error.code === 1 && !error.stdout && !error.stderr) return ""; throw error; },
+);
+let failed = false;
 try {
   let origin = await start();
   const { key, token: a } = await session(origin, "Farview A");
@@ -344,13 +353,9 @@ try {
   const archiveInherited = await fetch(origin + "/admin-api/sessions/" + encodeURIComponent(oldChat.key) + "/archive", { method: "POST" });
   assert.equal(archiveInherited.status, 200, await archiveInherited.text());
   await gone(inheritedFolder);
-  // The PID can still name a zombie until this parent reaps its child.
   for (const pid of leftBehind) {
-    const processState = await runFile("ps", ["-o", "stat=", "-p", String(pid)]).then(
-      ({ stdout }) => stdout.trim(),
-      error => { if (error.code === 1 && !error.stdout && !error.stderr) return ""; throw error; },
-    );
-    assert.ok(processState === "" || processState.startsWith("Z"), `inherited Farview ${pid} is still running (${processState})`);
+    const state = await processState(pid);
+    assert.ok(state === "" || state.startsWith("Z"), `inherited Farview ${pid} is still running (${state})`);
     leftBehind.delete(pid);
   }
   process.kill(unrelated, 0);
@@ -377,13 +382,19 @@ try {
   assert.equal(reinstalled.status, 200, await reinstalled.text());
   await call(origin, b, { action: "status" });
   assert.equal(JSON.parse(await readFile(kept, "utf8")).pid, oldHost.pid);
-  process.kill(oldHost.pid, 0);
-
+  const oldState = await processState(oldHost.pid);
+  assert.ok(oldState !== "" && !oldState.startsWith("Z"), `the replaced Farview ${oldHost.pid} is not running (${oldState})`);
+} catch (error) {
+  failed = true;
+  throw error;
 } finally {
   server.close();
-  await stop();
-  for (const pid of leftBehind) {
-    try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+  // Every step runs whatever the one before did, and none hides what the test itself failed for.
+  const kill = pid => { try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; } };
+  const errors = [];
+  for (const step of [stop, ...[...leftBehind].map(pid => () => kill(pid)), () => rm(data, { force: true, recursive: true })]) {
+    try { await step(); } catch (error) { errors.push(error); }
   }
-  await rm(data, { force: true, recursive: true });
+  for (const error of errors) console.error("cleaning up:", error);
+  if (!failed && errors.length > 0) throw errors[0];
 }

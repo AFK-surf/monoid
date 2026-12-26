@@ -66,13 +66,23 @@ function createControlPlane(handle) {
 }
 
 // The grants of `ws` as `rig/grants.json` keeps them, which the next process of the rig reads: by request, until when
-// each holds (unix seconds), an idle one counted from when it was last used. One revoked is none.
+// each holds (unix seconds), an idle one counted from when it was last used. One revoked is none, its revocation kept
+// until the grant itself would have ended.
 async function keptUntil(rigDir, ws) {
   const kept = JSON.parse(await readFile(join(rigDir, "rig/grants.json"), "utf8"));
-  const revoked = kept.scopedRevoked?.[ws] ?? {};
-  return Object.fromEntries(Object.entries(kept.scopedGrants?.[ws] ?? {}).filter(([request]) => !(request in revoked)).map(([request, { signed, usedAt }]) => {
+  const nowS = Math.floor(Date.now() / 1000);
+  const revoked = Object.fromEntries(Object.entries(kept.scopedRevoked?.[ws] ?? {}).filter(([request, until]) => {
+    assert.ok(Number.isSafeInteger(until), `revocation of ${request} until ${until}`);
+    return until > nowS;
+  }));
+  return Object.fromEntries(Object.entries(kept.scopedGrants?.[ws] ?? {}).filter(([request]) => !Object.hasOwn(revoked, request)).map(([request, { signed, usedAt }]) => {
     const { exp, timeout } = signed.body;
-    return [request, timeout.kind === "idle" ? Math.min(exp, Math.floor(usedAt / 1000) + timeout.seconds) : exp];
+    assert.ok(Number.isSafeInteger(exp), `grant ${request} until ${exp}`);
+    assert.ok(Number.isSafeInteger(usedAt), `grant ${request} last used at ${usedAt}`);
+    if (timeout.kind === "fixed") return [request, exp];
+    assert.equal(timeout.kind, "idle", `grant ${request}'s timeout`);
+    assert.ok(Number.isSafeInteger(timeout.seconds), `grant ${request} idle for ${timeout.seconds} s`);
+    return [request, Math.min(exp, Math.floor(usedAt / 1000) + timeout.seconds)];
   }));
 }
 
