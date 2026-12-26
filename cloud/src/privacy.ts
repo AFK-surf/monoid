@@ -22,7 +22,7 @@ export function privacyPage(request: Request): Response | null {
   const asked = PATH.exec(url.pathname);
   if (!asked) return null;
   // (the page's other spellings go to it, as the static Workers send them)
-  if (asked[2]) return new Response(null, { status: 307, headers: { ...HEADERS, location: asked[1]! } });
+  if (asked[2]) return new Response(null, { status: 307, headers: { ...HEADERS, location: asked[1]! + url.search } });
   const page = asked[1] === "/privacy" ? zh : en;
   const text = productOf(url.origin) === STILLFAIL ? page : monoidLegal(page);
   return new Response(request.method === "HEAD" ? null : text, { headers: { ...HEADERS, "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" } });

@@ -24,6 +24,7 @@ test("the privacy policy is the API's own on the app's host and the site's, in b
       for (const other of [`${path}.html`, `${path}/`]) {
         const moved = await h.fetch(other, { redirect: "manual" });
         assert.deepEqual([moved.status, moved.headers.get("location")], [307, path], other);
+        assert.equal((await h.fetch(`${other}?from=app`, { redirect: "manual" })).headers.get("location"), `${path}?from=app`);
       }
       const head = await h.fetch(path, { method: "HEAD" });
       assert.deepEqual([head.status, await head.text()], [200, ""]);

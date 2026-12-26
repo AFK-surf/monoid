@@ -3,6 +3,7 @@
 
 /** Who runs monoid, as its legal pages say it where still.fail's say their operator (web/public's `data-operator`):
  *  cloud/deploy.py CLOUDS' `operator`, the same words. */
+// non-ui: a legal page's words, put in the page of its own language
 export const MONOID_OPERATOR = { zh: "在美国特拉华州注册成立的公司 AFK AI, Inc.", en: "AFK AI, Inc., a Delaware corporation" };
 
 /** A legal page of still.fail's (web/public) as monoid has it: who runs it (`data-operator`), monoid's name where

@@ -193,7 +193,7 @@ decide() {
   # with what the lockfiles pin)
   if has '^(cloud/(src/(preview|previewSocket|i18n|here)\.ts|build-static\.ts|wrangler\.preview\.jsonc|package\.json|pnpm-lock\.yaml)$|web/src/annotate/|client/i18n/(brand\.ts|catalog/[^/]+/(common|cloud)\.json)$|package\.json$|pnpm-lock\.yaml$)'; then static+=(preview); fi
   # (the official site, website/, with the legal pages it serves from web/public)
-  if has '^website/' || has '^(web/public/((en/)?(terms|privacy|trademark|support)\.html|legal\.css|favicon-beta\.svg|favicon-beta-32\.png|apple-touch-icon-beta\.png)$|cloud/wrangler\.site-beta\.jsonc$)'; then static+=(site-beta); fi
+  if has '^website/' || has '^(shared/legal\.ts$|web/public/((en/)?(terms|privacy|trademark|support)\.html|legal\.css|favicon-beta\.svg|favicon-beta-32\.png|apple-touch-icon-beta\.png)$|cloud/wrangler\.site-beta\.jsonc$)'; then static+=(site-beta); fi
   if has '^cloud/(status/|wrangler\.status\.jsonc$)'; then static+=(status); fi
   # (whether the web app goes out: only then do the static jobs need the app's page (app-web) and the browser's iroh)
   web_beta=false

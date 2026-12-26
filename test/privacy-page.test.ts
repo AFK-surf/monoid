@@ -25,6 +25,17 @@ test("a sentence reworded for the newest version alone is refused in each langua
   assert.equal(privacyIssues(both, with2(3, "0.1.200 起，删除聊天时不通知。日志保留 30 天。", "From 0.1.200, a deleted chat tells no one. Logs stay 30 days."), 100).length, 4);
 });
 
+test("a stable release past a version frees no sentence that still holds, only one about the versions before", () => {
+  const was = with2(1, "0.1.200 之前的版本会上传。0.1.200 起，不再上传。", "Versions before 0.1.200 upload. From 0.1.200, nothing is uploaded.");
+  for (const [zh, en] of [["不再上传图片。", "No picture is uploaded."], ["", ""]] as const) assert.equal(privacyIssues(was, with2(2, "0.1.200 之前的版本会上传。" + zh, "Versions before 0.1.200 upload. " + en), 300).length, 2);
+  assert.deepEqual(privacyIssues(was, with2(2, "0.1.200 起，不再上传。", "From 0.1.200, nothing is uploaded."), 200), []);
+});
+
+test("a version said elsewhere in the same paragraph excuses no other sentence of it", () => {
+  const zh = "删除聊天时，马上通知。日志保留 30 天。0.1.200 起，记录安装。", en = "A deleted chat goes at once. Logs stay 30 days. From 0.1.200, installs are kept.";
+  assert.equal(privacyIssues(base, with2(2, zh, en), 100).length, 2);
+});
+
 test("a new paragraph or sentence passes; a sentence taken out, or a change with the trailer, is held to its reason", () => {
   assert.deepEqual(privacyIssues(base, with2(2, "删除聊天时，下次备份才删。日志保留 30 天。云端记录安装。", "A deleted chat goes at the next backup. Logs stay 30 days. The cloud keeps installs."), 100), []);
   const out = with2(2, "删除聊天时，下次备份才删。", "A deleted chat goes at the next backup.");
