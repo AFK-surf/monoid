@@ -352,6 +352,7 @@ fn ClientCore::forget_chat_held(self : ClientCore, station : String, thread : In
   }
   let th = thread.to_int()
   self.md_ahead_cancel_chat(station, th)
+  self.abort_publish_preview_for(Some(station), Some(th))
   self.md_stores.clear_station(station)
   let tk = station + "\u{1}" + th.to_string()
   self.chat_page_reads.wholes.remove(tk)
@@ -419,6 +420,7 @@ fn ClientCore::clear_all_held(self : ClientCore) -> Unit {
   self.transcripts.probing.clear()
   self.transcripts.unbroken.clear()
   self.md_ahead_reset()
+  self.abort_publish_preview_for(None, None)
   match self.md_ahead.upgrade {
     Some(scan) => {
       scan.station = ""

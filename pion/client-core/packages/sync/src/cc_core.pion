@@ -1262,10 +1262,9 @@ fn ClientCore::arm_pending_made_hook(self : ClientCore) -> Unit {
     let archives = self.archives_moved()
     if self.defer_overlay_push {
       self.record_deferred_overlay(st, th_opt)
-      self.push_subs_where(fn(t) {
-        archives(t) ||
-        ((t.name == "search" || t.name == "chatSearch") && self.search_matches_station(t, st))
-      })
+      // `search` and `chatSearch` are emitted by `chat_tally_refresh` in the frame drain
+      // so foreground `defer_secondary_refreshes` can defer them to the next wake without double-evaluating.
+      self.push_subs_where(fn(t) { archives(t) })
       return
     }
     self.push_subs_where(fn(t : protocol::Topic) -> Bool {
