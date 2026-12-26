@@ -89,10 +89,12 @@ test("rows parity: an app chat, a Slack thread, a chat moved to another account 
       const held = `env-${s.kind}-held`;
       // Node says a thread's status at most every two seconds, so a turn shorter than that is told by one of them alone:
       // this one is held until Slack was told of it, and the next event waits until Slack was told it ended.
-      const told = (status: string) => slack.calls("agents.sessions.setStatus").filter(({ params }) => params.thread_ts === "1800000000.000100" && params.status === status).length;
-      const [working, ended] = [told("processing"), told("active")];
+      const told = (status: string) => slack.calls("agents.sessions.setStatus").filter(({ params }) => params.channel_id === "C1" && params.thread_ts === "1800000000.000100" && params.status === status).length;
+      const working = told("processing");
       slack.send({ type: "events_api", envelope_id: held, payload: { team_id: "T1", event: { type: "app_mention", channel: "C1", user: "U1", text: "<@UBOT> do: hs held", ts: "1800000000.000300", thread_ts: "1800000000.000100" } } });
       await until(`${s.kind}: the Slack agent holding its turn`, () => existsSync(join(s.out, "started-hs")) && told("processing") > working, s.tail, 60_000, s.exited);
+      // (counted once this turn was said to be under way: the turn before is said to have ended by then)
+      const ended = told("active");
       const after = lastEntry(s, { key, thread });
       const stop = `env-${s.kind}-stop`;
       slack.send({ type: "events_api", envelope_id: stop, payload: { team_id: "T1", event: { type: "app_mention", channel: "C1", user: "U1", text: "<@UBOT> -STOP", ts: "1800000000.000400", thread_ts: "1800000000.000100" } } });

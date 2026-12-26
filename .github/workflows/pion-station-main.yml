@@ -4270,9 +4270,16 @@ jobs:
               return "$rc"
             fi
           }
-          trap 'stop_bg acq-other; stop_bg pnpm-bg' EXIT
+          trap 'stop_bg acq-other; stop_bg pnpm-bg; stop_bg last-node' EXIT
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
-          bash scripts/last-node-release.sh "$RUNNER_TEMP/last-node" > "$RUNNER_TEMP/last-node.path" 2> "$RUNNER_TEMP/last-node.log" & p_old=$!
+          rm -f "$RUNNER_TEMP/last-node.path" "$RUNNER_TEMP/last-node.log" "$RUNNER_TEMP/last-node.status" "$RUNNER_TEMP/last-node.status.tmp" "$RUNNER_TEMP/last-node.pid"
+          nohup setsid env -u GITHUB_ENV bash -c '
+            rc=0
+            bash scripts/last-node-release.sh "$1/last-node" > "$1/last-node.path" 2> "$1/last-node.log" || rc=$?
+            printf "%s\n" "$rc" > "$1/last-node.status.tmp"
+            mv "$1/last-node.status.tmp" "$1/last-node.status"
+          ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
+          echo "$!" > "$RUNNER_TEMP/last-node.pid"
           host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
           chmod +x "$host_bin"
           at "host ready"
@@ -4280,7 +4287,7 @@ jobs:
           at "natives ready"
           wait_bg pnpm-bg "station pnpm install" "$((JOB_END - 25))" "$RUNNER_TEMP/pnpm.log" || exit $?
           at "packages installed"
-          wait "$p_old" || { cat "$RUNNER_TEMP/last-node.log"; exit 1; }
+          wait_bg last-node "last release on Node" "$((JOB_END - 25))" "$RUNNER_TEMP/last-node.log" || exit $?
           at "last release on Node ready"
           STILLFAIL_LAST_NODE_RELEASE="$(cat "$RUNNER_TEMP/last-node.path")"
           export STILLFAIL_LAST_NODE_RELEASE
@@ -4310,7 +4317,7 @@ jobs:
       - name: Stop background rows-parity natives and pnpm if skipped
         if: always() && (steps.start-natives.outcome == 'success' || steps.start-pnpm.outcome == 'success') && steps.rows-parity.outcome != 'success'
         run: |
-          for prefix in acq-other pnpm-bg; do
+          for prefix in acq-other pnpm-bg last-node; do
             if [ -f "$RUNNER_TEMP/$prefix.pid" ] && [ ! -s "$RUNNER_TEMP/$prefix.status" ]; then
               spid="$(cat "$RUNNER_TEMP/$prefix.pid")"
               [[ "$spid" =~ ^[0-9]+$ ]] && [ "$spid" -gt 1 ] && kill -- "-$spid" 2>/dev/null || true

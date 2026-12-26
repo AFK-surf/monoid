@@ -440,9 +440,17 @@ export class Twins {
   /// started without (a test's stall, meant for another process of the station's).
   static layOut(app: string, kind: Engine, without: string[] = []) {
     mkdirSync(join(app, "station"), { recursive: true });
-    if (!existsSync(join(app, "station", "stillfail-runner"))) {
-      linkOrStage(kind === "old" ? oldPart("station", "stillfail-runner") : runner, join(app, "station", "stillfail-runner"), "runner");
-    }
+    // (each program put in place as an update puts one, renamed over the one running: written into, it is busy)
+    const put = (name: string, make: (at: string) => void) => {
+      const next = join(app, "station", `${name}.next`);
+      rmSync(next, { force: true });
+      make(next);
+      renameSync(next, join(app, "station", name));
+      // (a rename between two links of one file does nothing and leaves both)
+      rmSync(next, { force: true });
+    };
+    // (each release's own: an upgrade's next turn runs under the new one, what runs goes on under the one before)
+    put("stillfail-runner", (at) => linkOrStage(kind === "old" ? oldPart("station", "stillfail-runner") : runner, at, "runner"));
     writeFileSync(join(app, "BUILD"), "9700\n");
     // (Node's reader given to Node alone, as main.js runs: the launcher takes STILLFAIL_PION_READER for a mesh front's
     // program, and these stations bind their mesh each of their own)
@@ -456,13 +464,6 @@ await import(${JSON.stringify(pathToFileURL(oldPart("station", "main.js")).href)
 `);
       installEngine(app, nodeEngine);
     } else {
-      // (put in place as an update puts a program, renamed over the one running: written into, it is busy)
-      const put = (name: string, make: (at: string) => void) => {
-        const next = join(app, "station", `${name}.next`);
-        rmSync(next, { force: true });
-        make(next);
-        renameSync(next, join(app, "station", name));
-      };
       if (without.length === 0) put("stillfail-station-pion", (at) => linkOrStage(stationBinary!, at, "pion"));
       else {
         put("stillfail-station-pion-host", (at) => linkOrStage(stationBinary!, at, "pion"));

@@ -458,18 +458,6 @@
         "read session app turns[].kind: differs": {
           "why": "as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
           "rows": 4
-        },
-        "sessions.told_notes [app]: differs": {
-          "why": "the notes on how agents work written since the last release on Node (0.1.17960), which stays the judge: tier 3, no change mends it",
-          "rows": 1
-        },
-        "sessions.told_notes [slack]: differs": {
-          "why": "the notes on how agents work written since the last release on Node (0.1.17960), which stays the judge: tier 3, no change mends it",
-          "rows": 1
-        },
-        "sessions.told_notes [moved]: differs": {
-          "why": "the notes on how agents work written since the last release on Node (0.1.17960), which stays the judge: tier 3, no change mends it",
-          "rows": 1
         }
       },
       "derivedExplained": {
@@ -536,10 +524,6 @@
         "read session app turns[].kind: differs": {
           "why": "as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
           "rows": 2
-        },
-        "sessions.told_notes [app]: differs": {
-          "why": "the notes on how agents work written since the last release on Node (0.1.17960), which stays the judge: tier 3, no change mends it",
-          "rows": 1
         }
       },
       "derivedExplained": {},
@@ -581,10 +565,6 @@
           "why": "the same JSON, keys in another order (Node runtime first, Pion model first); every reader parses it (rows.ts:727/783, readops_core messages.pion:268, builders_search search_docs.pion:563); tier 3, no change mends it",
           "rows": 2
         },
-        "prompt app: differs": {
-          "why": "a session begun on the last release on Node is told once, as this host takes it up, the notes on how agents work written since the last release on Node (0.1.17960), which stays the judge: tier 3, no change mends it",
-          "rows": 1
-        },
         "read chats [].agents[].lastTurn.kind: differs": {
           "why": "as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
           "rows": 1
@@ -596,10 +576,6 @@
         "read session app turns[].kind: differs": {
           "why": "as turns.about_*/kind: a turn's about and kind as the reader says them (tier 3, no change mends it)",
           "rows": 3
-        },
-        "sessions.told_notes [app]: differs": {
-          "why": "the notes on how agents work written since the last release on Node (0.1.17960), which stays the judge: tier 3, no change mends it",
-          "rows": 1
         },
         "turns.kind [app]: differs": {
           "why": "a person's message's turn: Node kind 'input', Pion 'message' (pending_turns.pion:812). Node reads it only to give a turn of no person its starter (usage.ts:207, builders_usage readops.pion:291), and Pion writes the person (pending_turns.pion:809-810); Node's actor branches on kind only for turns it starts (a turn taken over brings its kind in the hand-over, actor_run_lifecycle.pion:2340-2344); Pion's host never reads 'input' or 'message' (failover_recheck.pion:275, silent_progress.pion:72); tier 3, no change mends it",

@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { chromeHandoverBefore, chromeHandoverAfter, closeFixtureChrome } from "../chrome_handover_fixture.mjs";
-import { Station, Twins, addon, alive, children, closers, commandOf, controlPlane, events, fakeClaude, fresh, httpGet, line, mcp, meshNative, readJson, script, settled, skip, skipOld, stationBinary, turn, until, withTimeout, type Made } from "./cross-engine-harness.ts";
+import { Station, Twins, addon, alive, children, closers, commandOf, controlPlane, events, fakeClaude, fresh, httpGet, line, mcp, meshNative, readJson, runner, script, settled, skip, skipOld, stationBinary, turn, until, withTimeout, type Made } from "./cross-engine-harness.ts";
 
 test("a mesh bind reported during a failed dial supplies the next dial's port", async () => {
   const s = new Station({ kind: "pion", app: "", data: "", out: "", id: "station", bin: "" });
@@ -71,6 +71,9 @@ test("a handover by the launcher: the last release on Node → Pion → Pion →
       const seenServing = s.memberDoorServing();
       const lastId = stream.ids().at(-1)!;
       Twins.layOut(s.app, "pion");
+      // (the runner is the release's too, and nothing of the laying out is left beside it)
+      assert.ok(readFileSync(join(s.app, "station", "stillfail-runner")).equals(readFileSync(runner)), `${hop}: the release's own runner`);
+      assert.deepEqual(readdirSync(join(s.app, "station")).filter((name) => name.endsWith(".next")), [], hop);
       s.child.kill("SIGUSR2");
       at = `${hop}: handover`;
       const next = await until(`${hop}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);

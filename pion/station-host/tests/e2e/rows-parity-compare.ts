@@ -621,6 +621,52 @@ function normalizePrompt(raw: string, namer: Namer, where: string): string[] {
   return out;
 }
 
+/// The notes on how agents work this host has and the judge, a release, never gets: the last one the judge has
+/// (`judge`), and those written since, numbered in order.
+export type LaterNotes = { judge: number; since: [number, string][] };
+
+/// `LaterNotes` as migrations.pion (station_drivers) says them. A later note this cannot read is refused, never left out.
+export function laterNotes(source: string, judge: number): LaterNotes {
+  const since = [...source.matchAll(/^    \((\d+),(.*)$/gm)].filter((m) => Number(m[1]) > judge).map((m): [number, string] => {
+    const text = /^ ("(?:[^"\\]|\\.)*")\),$/.exec(m[2]!)?.[1];
+    if (text === undefined) throw new Error(`note ${m[1]} of migrations.pion is written as laterNotes does not read it`);
+    return [Number(m[1]), JSON.parse(text) as string];
+  });
+  if (since.length === 0 && !source.includes(`\n    (${judge},`)) throw new Error("migrations.pion holds no notes laterNotes reads");
+  return { judge, since };
+}
+
+/// This host's rows as the judge's would say how far each session was told: a session here is at the latest note, one
+/// begun under the judge and given nothing since (`waiting`) still at the judge's latest. One behind that stays behind.
+export function asJudgeTold(rows: Dump, notes: LaterNotes, waiting: Set<string>): Dump {
+  const sessions = rows.sessions;
+  if (sessions === undefined) return rows;
+  const ahead = (notes.since.at(-1)?.[0] ?? notes.judge) - notes.judge;
+  const told = (r: Record<string, unknown>) => (r.told_notes === null || waiting.has(String(r.key)) ? r.told_notes : Number(r.told_notes) - ahead);
+  return { ...rows, sessions: { ...sessions, rows: sessions.rows.map((r) => ({ ...r, told_notes: told(r) })) } };
+}
+
+/// This host's prompts to a session, without the later notes where they are told: once, word for word, before the
+/// messages of a prompt (`instructions`: the file they name). Said any other way or again they stay, and differ.
+/// `due`: whether they were to be told, the session begun under the judge and given something since; told or not
+/// against that is a difference too.
+export function withoutLaterNotes(role: string, prompts: string[], notes: LaterNotes, instructions: string, due: boolean): { prompts: string[]; diffs: Diff[] } {
+  const block = notes.since.length === 0 ? null : `[still.fail changed how you work since this session began]
+${notes.since.map(([, text]) => `- ${text}`).join("\n")}
+Today's whole instructions, tool parameters included, are in ${instructions}: read them when you need the details (your tool list may not show the new parameters; pass them anyway).
+
+`;
+  let told = false;
+  const out = prompts.map((p) => {
+    const at = /^\[Delivered at [^\n]*\]\n/.exec(p)?.[0].length ?? 0;
+    if (told || block === null || !p.startsWith(block, at)) return p;
+    told = true;
+    return p.slice(0, at) + p.slice(at + block.length);
+  });
+  const said = (is: boolean) => (is ? "told the later notes" : "not told the later notes");
+  return { prompts: out, diffs: told === (due && block !== null) ? [] : [{ key: `prompt ${role}: later notes`, node: said(!told), pion: said(told) }] };
+}
+
 /// What a session's agent was given, prompt by prompt (`role`: which chat of the test it is): aligned in order by
 /// normalized line overlap (so an extra turn such as a title prompt never shifts later prompts out of alignment),
 /// paired only above a similarity threshold (`> 0.25`); unpaired prompts are reported as `only in node`/`only in pion`,

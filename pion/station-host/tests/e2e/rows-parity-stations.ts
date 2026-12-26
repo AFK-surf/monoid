@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { FakeSlack, bot } from "../../../../station/test/slack-fake.ts";
 import { Station, Twins, alive, mcp, script, settled, until, type Engine, type Made } from "./cross-engine-harness.ts";
-import { Ids, Namer, checkDerived, checkKept, compare, compareCalls, comparePrompts, compareReads, counted, dump, normalize, promptsIn, tableOf, type Derived, type Diff, type Kept, type Run } from "./rows-parity-compare.ts";
+import { Ids, Namer, asJudgeTold, checkDerived, checkKept, compare, compareCalls, comparePrompts, compareReads, counted, dump, normalize, laterNotes, promptsIn, tableOf, withoutLaterNotes, type Derived, type Diff, type Kept, type Run } from "./rows-parity-compare.ts";
 
 const KEPT = new URL("./rows-parity-baseline.json", import.meta.url);
 export const KEPT_NAME = "pion/station-host/tests/e2e/rows-parity-baseline.json";
@@ -179,6 +179,9 @@ const made = (name: string): boolean => (tables ??= new Set(execFileSync("git",
   { cwd: fileURLToPath(new URL("../../../../", import.meta.url)), encoding: "utf8", maxBuffer: 1 << 26 },
 ).split("\n").map((line) => /[A-Za-z0-9_]*$/.exec(line)![0]))).has(name);
 
+/// The last note on how agents work the release on Node (0.1.17960) has, and those this host has since.
+const NOTES = laterNotes(readFileSync(new URL("../../../station-main/packages/station_drivers/src/migrations.pion", import.meta.url), "utf8"), 226);
+
 const cell = (s: string) => (s.length > 160 ? s.slice(0, 157) + "…" : s).replaceAll("|", "\\|").replaceAll("\n", " ");
 
 /// The judge and the subject, what each event did on each, and how they compare.
@@ -195,6 +198,8 @@ export class Pair {
   private readonly credIats = new Map<Station, number[]>();
   /// The test's chats on each station: a name for each, its session's key there.
   readonly roles = new Map<Station, Map<string, string>>();
+  /// The subject's sessions begun on the release on Node: how many prompts each had when first handed over.
+  private readonly begunOld = new Map<string, number | null>();
   /// Each difference, by the event after which it came first (for the report: what is held is what differs at the end).
   private readonly seen: { event: string; diff: Diff }[] = [];
   private readonly keys = new Set<string>();
@@ -274,6 +279,7 @@ export class Pair {
 
   role(s: Station, name: string, key: string) {
     this.roles.set(s, (this.roles.get(s) ?? new Map()).set(name, key));
+    if (s === this.subject && this.engine.get(s) === "old") this.begunOld.set(key, null);
   }
 
   /// A line said at once (stderr, past the test runner's buffering): where a run cut off by its job's limit stopped.
@@ -340,6 +346,7 @@ export class Pair {
     const slack = this.slacks.get(s);
     const sockets = slack?.sockets.length ?? 0;
     this.told(`hand-over of ${s === this.judge ? "the judge" : "the subject"} to ${to}: begins`);
+    if (s === this.subject) for (const [key, given] of this.begunOld) this.begunOld.set(key, given ?? promptsOf(s, key).length);
     Twins.layOut(s.app, to);
     s.child.kill("SIGUSR2");
     await until(`${s.kind} → ${to}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
@@ -370,7 +377,10 @@ export class Pair {
     const run = (s: Station): Run => ({ dirs: [[s.data, "<data>"], [s.app, "<app>"], [s.out, "<out>"], [s.bin, "<bin>"]], addrs: addrs(s), marks: this.marks.get(s)!, credIats: this.credIats.get(s) });
     const namers = { node: new Namer(run(node)), pion: new Namer(run(pion)) };
     const db = (s: Station) => this.snapshots.get(s) ?? join(s.data, "stillfail.db");
-    const dumps = { node: normalize(dump(db(node)), run(node), namers.node), pion: normalize(dump(db(pion)), run(pion), namers.pion) };
+    const subjectRows = dump(db(pion));
+    // (those given nothing since the hand-over: the later notes are told with the next thing said)
+    const waiting = new Set([...this.begunOld].filter(([key, given]) => given === null || promptsOf(pion, key).length === given).map(([key]) => key));
+    const dumps = { node: normalize(dump(db(node)), run(node), namers.node), pion: normalize(asJudgeTold(subjectRows, NOTES, waiting), run(pion), namers.pion) };
     // (each station's chats of the test by their session keys as normalized: a row of one is said with its name)
     const chats = (s: Station, namer: Namer) => new Map([...(this.roles.get(s) ?? new Map<string, string>())].map(([role, key]) => [namer.text(key, "sessions.key"), role]));
     // (one map of ids for the database, the calls, the prompts and the reads: an id is one id wherever it comes)
@@ -379,7 +389,10 @@ export class Pair {
     const calls = (s: Station) => this.slacks.get(s)!.seen.slice(0, this.slackCut.get(s));
     if (this.slacks.size > 0) out.push(...compareCalls("slack", calls(node), calls(pion), namers, ids));
     for (const role of this.roles.get(node)?.keys() ?? []) {
-      out.push(...comparePrompts(role, promptsOf(node, this.roles.get(node)!.get(role)!), promptsOf(pion, this.roles.get(pion)?.get(role) ?? ""), namers, ids));
+      const key = this.roles.get(pion)?.get(role) ?? "";
+      const workspace = subjectRows.sessions?.rows.find((r) => r.key === key)?.workspace;
+      const later = withoutLaterNotes(role, promptsOf(pion, key), NOTES, `${String(workspace)}/.stillfail-instructions.md`, this.begunOld.has(key) && !waiting.has(key));
+      out.push(...later.diffs, ...comparePrompts(role, promptsOf(node, this.roles.get(node)!.get(role)!), later.prompts, namers, ids));
     }
     if (this.reads.size === 2) out.push(...compareReads(this.reads.get(node)!, this.reads.get(pion)!, namers, ids));
     return out;

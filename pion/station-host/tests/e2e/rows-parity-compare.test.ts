@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fakeClaude, type Station } from "./cross-engine-harness.ts";
-import { Ids, Namer, checkDerived, checkKept, compare, compareCalls, comparePrompts, compareReads, counted, dump, dumpSnapshot, normalize, promptsIn, timesGiven, type Dump } from "./rows-parity-compare.ts";
+import { Ids, Namer, asJudgeTold, checkDerived, checkKept, compare, compareCalls, comparePrompts, compareReads, counted, dump, dumpSnapshot, laterNotes, normalize, promptsIn, timesGiven, withoutLaterNotes, type Dump } from "./rows-parity-compare.ts";
 import { endedAfter, turnClosed } from "./rows-parity-stations.ts";
 
 /// A database as a station's would be after a chat was made in `dir` at `t0`: its own random key and token.
@@ -280,6 +280,46 @@ test("prompts align by order and line similarity: an extra title prompt never ma
   const bad = checkKept(counted(diffs), kept, "side-by-side");
   assert.equal(bad.length, 1, "baseline holding only the title turn never hides heldMsg corruption: " + bad.join("; "));
   assert.match(bad[0]!, /prompt slack: differs/);
+});
+
+/// Three notes as migrations.pion writes them, the judge's last the first of them.
+const NOTES = laterNotes('  [\n    (7, "old"),\n    (8, "say \\"hi\\""),\n    (9, "second"),\n  ]\n', 7);
+
+test("the later notes told to a session taken over are left out of its prompt, and nothing else of it is", () => {
+  assert.deepEqual(NOTES.since, [[8, 'say "hi"'], [9, "second"]]);
+  assert.throws(() => laterNotes('    (7, "old"),\n    (8, words()),\n', 7), /as laterNotes does not read it/);
+  const at = "/d/w/.stillfail-instructions.md";
+  const block = `[still.fail changed how you work since this session began]\n- say "hi"\n- second\nToday's whole instructions, tool parameters included, are in ${at}: read them when you need the details (your tool list may not show the new parameters; pass them anyway).\n\n`;
+  const prompt = (body: string, notes = "") => `[Delivered at 2027-01-15T08:00:01.000Z (UTC)]\n${notes}<message via="web">\n${body}\n</message>`;
+  const marks: [string, number][] = [["said", Date.parse("2027-01-15T08:00:00Z")]];
+  const against = (node: string[], pion: string[], due = true) => {
+    const later = withoutLaterNotes("app", pion, NOTES, at, due);
+    return [...later.diffs, ...comparePrompts("app", node, later.prompts, { node: new Namer({ dirs: [], marks }), pion: new Namer({ dirs: [], marks }) })].map((d) => d.key);
+  };
+  const said = [prompt("first"), prompt("original")];
+  assert.deepEqual(against(said, [prompt("first"), prompt("original", block)]), []);
+  // The person's words in the very prompt that tells the notes.
+  assert.deepEqual(against(said, [prompt("first"), prompt("wrong", block)]), ["prompt app: differs"]);
+  // The notes said otherwise: other words, one left out, another file, not before the messages.
+  for (const notes of [block.replace("second", "secnd"), block.replace("- second\n", ""), block.replace("/d/w/", "/d/x/")]) {
+    assert.ok(against(said, [prompt("first"), prompt("original", notes)]).includes("prompt app: later notes"), notes);
+  }
+  assert.ok(against(said, [prompt("first"), prompt(`${block}original`)]).includes("prompt app: later notes"));
+  // Told again, not told, told where none were due.
+  assert.notDeepEqual(against(said, [prompt("first", block), prompt("original", block)]), []);
+  assert.deepEqual(against(said, said), ["prompt app: later notes"]);
+  assert.deepEqual(against(said, [prompt("first"), prompt("original", block)], false), ["prompt app: later notes"]);
+});
+
+test("a session is held to the latest note of its own host, or the judge's where it was given nothing since", () => {
+  const rows = (told: number | null): Dump => ({ sessions: { columns: ["key", "told_notes"], pk: ["key"], rows: [{ key: "chat:a", told_notes: told }] } }) as unknown as Dump;
+  const told = (n: number | null, waiting: string[] = []) => asJudgeTold(rows(n), NOTES, new Set(waiting)).sessions!.rows[0]!.told_notes;
+  assert.equal(told(9), 7);
+  assert.notEqual(told(7), 7, "never told the later ones");
+  assert.notEqual(told(8), 7);
+  assert.equal(told(null), null);
+  assert.equal(told(7, ["chat:a"]), 7);
+  assert.notEqual(told(9, ["chat:a"]), 7);
 });
 
 test("unmapped 64-hex digests and out-of-window ISO dates in user text are not erased", () => {
