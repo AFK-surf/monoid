@@ -218,6 +218,10 @@ fn run_main(w : World) -> Int {
   let cli_args = normalize_cli_args(raw_cli_args)
   match find_main_subcommand(cli_args) {
     Some("run") => {
+      // First: only the threads started after it keep their CPU priority (macOS; station_sys nice.pion).
+      if !station_sys::keep_threads_priority() {
+        host_upkeep::station_log_warn(w, "station", "the station's threads share the CPU with its agents'")
+      }
       // Four glibc arenas: with two, the threads that start together wait for each other's lock; eight peak up to
       // 96 MB higher under load. mmap and trim thresholds at 128 KiB, glibc's own default, kept: never raised to a
       // freed block's size, so an arena's freed pages can go back to the kernel.

@@ -45,6 +45,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <libproc.h>
+#include <mach/mach.h>
+#include <spawn.h>
+extern char **environ;
+#endif
 
 // Minimal stubs for `libstillfail_shell.a` symbols referenced by `station_host.c`.
 typedef void (*sf_complete)(
@@ -1374,7 +1380,59 @@ static void *noop_thread(void *arg) {
     return arg;
 }
 
-int main(void) {
+#ifdef __APPLE__
+// Whether the calling thread's priority falls as it uses the CPU (a timeshare thread).
+static int priority_falls(void) {
+    thread_extended_policy_data_t policy;
+    mach_msg_type_number_t count = THREAD_EXTENDED_POLICY_COUNT;
+    boolean_t by_default = FALSE;
+    assert(thread_policy_get(pthread_mach_thread_np(pthread_self()), THREAD_EXTENDED_POLICY, (thread_policy_t)&policy,
+                             &count, &by_default) == KERN_SUCCESS);
+    return policy.timeshare != 0;
+}
+
+static void *priority_falls_thread(void *falls) {
+    *(int *)falls = priority_falls();
+    return NULL;
+}
+
+static int priority_falls_on_a_new_thread(void) {
+    int falls = -1;
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, priority_falls_thread, &falls) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+    return falls;
+}
+
+// (last: this process's threads stay so)
+static void test_threads_keep_priority(void) {
+    assert(priority_falls() == 1);
+    assert(priority_falls_on_a_new_thread() == 1);
+    for (int time = 0; time < 2; time++) {
+        assert(sts_threads_keep_priority() == 1);
+        assert(priority_falls() == 0);
+        assert(priority_falls_on_a_new_thread() == 0);
+    }
+    // A program it starts is as any other: this one, saying so by its exit code.
+    char self[PROC_PIDPATHINFO_MAXSIZE];
+    assert(proc_pidpath(getpid(), self, sizeof(self)) > 0);
+    char *argv[] = {self, "--priority-falls", NULL};
+    pid_t pid;
+    int status = -1;
+    assert(posix_spawn(&pid, self, NULL, NULL, argv, environ) == 0);
+    assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    printf("  [PASS] macOS threads keep their CPU priority, a started program's do not\n");
+}
+#endif
+
+int main(int argc, char **argv) {
+#ifdef __APPLE__
+    if (argc == 2 && strcmp(argv[1], "--priority-falls") == 0) return priority_falls() ? 0 : 1;
+#else
+    (void)argc;
+    (void)argv;
+#endif
     setvbuf(stdout, NULL, _IONBF, 0);
     // Run fork-based closed-stdio test BEFORE spawning any threads (TSan-safe).
     test_proc_closed_stdio_stderr();
@@ -1708,6 +1766,12 @@ int main(void) {
 
         printf("  [PASS] Windows batch cmdline quoting blocks BatBadBut & %%VAR%% expansion\n");
     }
+
+#ifdef __APPLE__
+    test_threads_keep_priority();
+#else
+    assert(sts_threads_keep_priority() == 1);
+#endif
 
     printf("station_sys_test: ALL PASSED (fds=%d->%d, threads=%d->%d)\n",
            fd_before, fd_after, th_before, th_after);
