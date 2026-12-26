@@ -1315,6 +1315,7 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
       local_change_head: "",
       local_change_tries: 0,
       local_change_streak: 0,
+      step_yields: 0,
       retained_logs: Map::new(),
     }
     let s3_bk = S3Backup::{

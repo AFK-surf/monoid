@@ -10,8 +10,74 @@ let S3_STOPPED : String = "S3 backup cancelled"
 
 let live_stale : String = "The backup changed during export. Export it again."
 
+let LIVE_STEP_YIELDED : String = "Live publication yielded for newer head"
+
 fn is_local_copy_change(e : String) -> Bool {
-  e == "The local copy changed before it could be sent" || e == "Attachment changed before packing"
+  e == "The local copy changed before it could be sent" || e == "Attachment changed before packing" ||
+  e == "Missing local transcript chunk"
+}
+
+let LIVE_RETAINED_LOGS_MAX : Int = 512
+
+fn live_retained_logs_load(
+  retained : Map[String, LiveStagedLog], gen : String,
+  batches : Array[String], carry_logs : Map[String, LiveStagedLog],
+) -> Unit {
+  let prefix = gen + "\n"
+  let keep : Map[String, Bool] = Map::new()
+  for b in batches { keep.set(b, true) }
+  let drop : Array[String] = []
+  for k in retained.keys() {
+    if !k.starts_with(prefix) {
+      drop.push(k)
+      continue
+    }
+    let batch = k.slice(prefix.length(), k.length())
+    if !keep.contains(batch) {
+      drop.push(k)
+    } else if !carry_logs.contains(batch) {
+      carry_logs.set(batch, retained[k])
+    }
+  }
+  for k in drop { let _ = retained.remove(k) }
+}
+
+fn live_retained_logs_sync(
+  retained : Map[String, LiveStagedLog], gen : String,
+  batches : Array[String], carry_logs : Map[String, LiveStagedLog],
+) -> Bool {
+  let prefix = gen + "\n"
+  let keep : Map[String, Bool] = Map::new()
+  for b in batches { keep.set(b, true) }
+  retained.clear()
+  let mut complete = true
+  for batch in carry_logs.keys() {
+    if !keep.contains(batch) { continue }
+    if retained.length() >= LIVE_RETAINED_LOGS_MAX {
+      complete = false
+      break
+    }
+    retained.set(prefix + batch, carry_logs[batch])
+  }
+  complete
+}
+
+fn s3_pending_has_newer_head(
+  raw : String, ws : String, target : station_replica::NormalizedS3Target,
+  slot : String, said : String,
+) -> Bool {
+  if raw == "" || raw == "urgent" { return false }
+  let doc = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => return false }
+  let h = match station_replica::as_head(jget(jget(doc, "heads"), ws)) {
+    Some(h) if h.workspace == ws && head_said(h) != said => h
+    _ => return false
+  }
+  let stamps = jget(doc, "stamps")
+  let binding = jstr(stamps, "scope\n" + slot)
+  if binding != "" && binding != delete_target_scope(target) { return false }
+  let retiring = jtrue(stamps, "retire\n" + slot)
+  if !publishable_head(h) && !retiring { return false }
+  jstr(stamps, slot) != ""
 }
 
 fn live_stamp(db : sql_db::Db, ws : String, target : station_replica::NormalizedS3Target, owner : String,
@@ -156,6 +222,9 @@ fn live_sync(
   published : (Int64) -> Unit, refresh : (Int64) -> Unit,
   prior : Option[LiveReceipt], remember : (LiveReceipt) -> Unit, store : CloudStoreStop,
   retained_logs : Option[Map[String,LiveStagedLog]] = None,
+  has_newer_head : () -> Bool = fn() { false },
+  step_ms : Int64 = LIVE_STEP_MS,
+  step_staged : Int64 = LIVE_STEP_STAGED,
 ) -> Result[Int,S3Failure] {
   let db = match s3_step("store",fn() { sql_db::Db::attach(real+"/stillfail.db",wait_ms=5000) }) { Ok(d) => d; Err(e) => return Err(s3_failed(e.message)) }
   // (the sessions actor writes this store: a wait for it, a statement and a transaction here end with the stop)
@@ -170,7 +239,7 @@ fn live_sync(
     s3_step("export",fn() { export_sources(exports,fn() -> Bool { host_runtime::cancelled(level.stop) },hashes) })
   },published,refresh,prior,remember,log_warn=fn(why) { io_eprintln(w,why) },settled=fn(f) {
     match store.held(f) { Some(r) => r; None => Err(S3_STOPPED) }
-  },retained_logs=retained_logs)
+  },retained_logs=retained_logs,has_newer_head=has_newer_head,step_ms=step_ms,step_staged=step_staged)
   db.close()
   result
 }
@@ -182,6 +251,9 @@ fn live_sync_with(
   prior : Option[LiveReceipt], remember : (LiveReceipt) -> Unit, log_warn : (String) -> Unit = fn(_) {},
   settled : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() },
   retained_logs : Option[Map[String,LiveStagedLog]] = None,
+  has_newer_head : () -> Bool = fn() { false },
+  step_ms : Int64 = LIVE_STEP_MS,
+  step_staged : Int64 = LIVE_STEP_STAGED,
 ) -> Result[Int,S3Failure] {
   let ws = head.workspace
   let target = level.client.target
@@ -228,7 +300,7 @@ fn live_sync_with(
           Err(_) if host_runtime::cancelled(level.stop) => ()
           Err(e) => log_warn("copies: former Live backup cleanup deferred: "+e)
         }
-      },settled=settled,retained_logs=retained_logs)?
+      },settled=settled,step_ms=step_ms,step_staged=step_staged,retained_logs=retained_logs,has_newer_head=has_newer_head)?
     if watermark > 0L && !head.partial && missing == 0 {
       match s3_step("store",fn() { station_store::clear_retire_old_gens(db,ws,target.id,watermark) }) { Ok(_) => wake_manual_compaction(); Err(e) => return Err(e.message) }
     }
@@ -236,6 +308,7 @@ fn live_sync_with(
   }()
   match result {
     Ok(n) => Ok(n)
+    Err(e) if e == LIVE_STEP_YIELDED => Err(S3Failure::{why:e,reason:"stepped"})
     Err(e) if is_local_copy_change(e) => {
       refresh(-1L)
       Err(S3Failure::{why:e,reason:"refresh"})
