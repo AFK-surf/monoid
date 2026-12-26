@@ -83,13 +83,14 @@ test "the policy: every write a person waits on under way, the puts shown at onc
     "auth.deleteAccount", "pick.save", "adb.pair", "profile.flow.submit", "adb.decide", "adb.revoke", "adb.personalConfirm",
     "adb.personalForget", "adb.personalJoin", "adb.personalOpen", "adb.personalRemove", "adb.personalRestart", "lock.pair",
     "lock.forgetOwn", "lock.pendingDismiss", "slack.createAppUrl", "vault.dismissJoin", "vault.revealPendingRecovery",
+    "vault.open", "folders.organizePlan", "remote.organizePlan", "screen.screenshot",
   ]
   for n in track {
     ch_must(ddt_policy(n, "{}") == "track", n + " under way: " + ddt_policy(n, "{}"))
   }
   let silent = [
     "password.state", "password.lock", "password.signinFill", "lock.state", "lock.pairCode", "lockPrompt.deny", "vault.state",
-    "vault.open", "vault.lock", "adb.personalCode", "adb.personalCancel", "connect.hubAdmin", "chat.send", "session.warm", "widget.setState", "login.drop", "signin.fill",
+    "vault.lock", "adb.personalCode", "adb.personalCancel", "connect.hubAdmin", "chat.send", "session.warm", "widget.setState", "login.drop", "signin.fill",
     "chat.open", "settings.get", "plugin.module", "fonts.fetch", "pick.set", "client.wake",
   ]
   for n in silent {
@@ -114,7 +115,7 @@ test "dispatch: every call its policy tracks begins a row however it is answered
     "vault.deleteItem", "profiles.reorder", "rig.add", "rig.setMode", "gitIdentity.setMine", "workspaceSettings.set",
     "lock.pair", "lock.forgetOwn", "lock.pendingDismiss", "adb.decide", "adb.revoke", "adb.personalConfirm", "adb.personalForget",
     "adb.personalJoin", "adb.personalOpen", "adb.personalRemove", "adb.personalRestart", "vault.dismissJoin",
-    "vault.revealPendingRecovery", "slack.createAppUrl",
+    "vault.revealPendingRecovery", "slack.createAppUrl", "vault.open", "remote.organizePlan", "screen.screenshot",
   ]
   let mut id = 100
   for n in tracked {
@@ -139,7 +140,7 @@ test "dispatch: every call its policy tracks begins a row however it is answered
   for e in core.doing.entries_snapshot() {
     ch_must(e.failed.is_none(), e.call + " failed kept past FAILED_SHOWN_MS")
   }
-  let silent = ["password.state", "lock.state", "vault.state", "vault.open", "settings.get", "plugin.module", "chat.open"]
+  let silent = ["password.state", "lock.state", "vault.state", "settings.get", "plugin.module", "chat.open"]
   for n in silent {
     id += 1
     let before = core.doing.next_id

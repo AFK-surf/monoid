@@ -12,7 +12,8 @@ fn ph_said(state : String, mark : String) -> Option[codec::Json] {
 ///|
 test "a try asked for with one before it: what was said with that one stands till the new one is said or the asking is over; nothing asked, or no try before, what is said now, whatever it is" {
   let (said, asking) = (signals::signal(ph_said("code", "a")), signals::signal(false))
-  let held = pair_held(fn() { said.get() }, fn() { asking.get() })
+  let whose = signals::signal("ours")
+  let held = pair_held(fn() { whose.get() }, fn() { said.get() }, fn() { asking.get() })
   let holds = fn(state : String, mark : String, when : String) {
     let (s, m) = signals::untracked(fn() { (text(field(held(), "pair"), "state"), text(held(), "mark")) })
     if (s, m) != (state, mark) { panic("\{when}: \{s} \{m}, not \{state} \{mark}") }
@@ -39,6 +40,17 @@ test "a try asked for with one before it: what was said with that one stands til
   holds("finding", "e", "asked again, more said of the device")
   said.set(ph_said("finding", "h"))
   holds("finding", "h", "the new try begun")
+  // (another's asked for too, nothing said of its try yet: its own word, never what was said of the one before)
+  signals::batch(fn() {
+    whose.set("another's")
+    said.set(ph_said("", "x"))
+  })
+  holds("", "x", "another's shown, asked for too")
+  signals::batch(fn() {
+    whose.set("ours")
+    said.set(ph_said("finding", "h"))
+  })
+  holds("finding", "h", "ours again")
   said.set(ph_said("", "i"))
   asking.set(false)
   holds("", "i", "refused")

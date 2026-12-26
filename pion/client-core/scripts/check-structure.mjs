@@ -203,9 +203,10 @@
 //
 // 26. Every call the app's shipped sources (rule 6's) wait for by its name on `doing` is one the core puts there: not
 //    `Silent` in `call_doing_written`, or in `call_doing_asked` (rule 10's tables). A name is read of the list handed
-//    to `is_doing(`, `failed_of(`, `refused_of(`, `core_doing(` or `core_failed(`, written there or in a `let` it
-//    names, and of `.asker(`'s second argument; one a helper is handed as its parameter is not followed. A ring bound
-//    to a call never put there never turns, and the page's own tests pass all the same: they say its row themselves.
+//    to `is_doing(`, `failed_of(`, `refused_of(`, `core_doing(`, `core_failed(` or `debug_doing(`, written there or in
+//    a `let` it names, and of `.asker(`'s second argument; one another helper is handed as its parameter is not
+//    followed. A ring bound to a call never put there never turns, and the page's own tests pass all the same: they say
+//    its row themselves.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -233,7 +234,7 @@ const WRITE_KINDS = ["put", "overlay", "carried", "outbox", "server"];
 const DOING_POLICIES = ["TrackInFlight", "OptimisticFailOnly", "Silent"];
 // Rule 26: what of the app reads `doing` by calls' names (its second argument), and the fewest names it reads now
 // (fewer: they were not read, as a reader's name moved).
-const DOING_READERS = /(?<!\bfn )\b(?:is_doing|failed_of|refused_of|core_doing|core_failed)\(|\.asker\(/g;
+const DOING_READERS = /(?<!\bfn )\b(?:is_doing|failed_of|refused_of|core_doing|core_failed|debug_doing)\(|\.asker\(/g;
 const DOING_READ_LEAST = 150;
 
 const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc(?:_json)?\s*\(/g;
@@ -3894,7 +3895,7 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     const waited = (src, least = 0, other = "") => checkDoingWaited(["sfpages/src/a.pion", "sfpages/src/b.pion"], (rel) => (rel.endsWith("a.pion") ? src : other), good, least);
     for (const n of ["s.go", "a.put", "r.get"]) assert(waited(`fn a() { settings::is_doing(core, ["${n}"], on()) }`, 1).length === 0, "rule 26: a call tracked, one shown at once and one asked pass");
     for (const n of ["c.send", "z.z"]) {
-      for (const reads of [`settings::is_doing(core, ["s.go", "${n}"], on())`, `failed_of(core, ["${n}"], [])`, `refused_of(core, ["${n}"], [])`, `sfbase::core_doing(src, [if yes { "s.go" } else { "${n}" }], on)`, `core_failed(src, ["${n}"], on)`, `core.asker(by, "${n}", fn() { on })`]) {
+      for (const reads of [`settings::is_doing(core, ["s.go", "${n}"], on())`, `failed_of(core, ["${n}"], [])`, `refused_of(core, ["${n}"], [])`, `sfbase::core_doing(src, [if yes { "s.go" } else { "${n}" }], on)`, `core_failed(src, ["${n}"], on)`, `debug_doing(s, ["${n}"])`, `core.asker(by, "${n}", fn() { on })`]) {
         assert(waited(`fn a() {\n  ${reads}\n}`).length === 1, `rule 26: ${n} waited for by ${reads} fails`);
       }
       assert(waited(`fn a() {\n  let calls = ["${n}"]\n  let busy = fn() { is_doing(core, calls, on) }\n}`).length === 1, "rule 26: a list its let names fails");

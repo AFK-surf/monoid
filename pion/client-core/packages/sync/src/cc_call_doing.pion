@@ -113,7 +113,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "telegram.createConnect" | "telegram.pair" | "telegram.setToken" | "telegram.verify" | "terminal.end" |
     "tools.setAccess" | "vault.acceptTofu" | "vault.addDevice" | "vault.addMember" | "vault.approve" |
     "vault.ask" | "vault.cancelJoin" | "vault.confirmRecovery" | "vault.create" | "vault.delete" |
-    "vault.amendGrant" | "vault.deleteItem" | "vault.deny" | "vault.migrate" | "vault.oauthBegin" | "vault.oauthComplete" |
+    "vault.amendGrant" | "vault.deleteItem" | "vault.deny" | "vault.migrate" | "vault.oauthBegin" | "vault.oauthComplete" | "vault.open" |
     "vault.putItem" | "vault.recover" | "vault.rejectTofu" | "vault.removeMember" | "vault.requestJoin" | "vault.reset" | "vault.revertReset" | "vault.revokeGrant" |
     "vault.setLasts" | "vault.setMembers" | "vault.setup" | "weixin.cancelRegistration" | "weixin.createConnect" |
     "weixin.register" | "weixin.verify" | "workspace.addMembers" | "workspace.addServerless" | "workspace.connectGarden" | "workspace.connectL4es" |
@@ -130,7 +130,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
     "auth.identityToken" | "linkRoom.ask" |
     "newChat.place" | "password.lock" | "password.signinFill" | "proposal.resolve" | "session.warm" |
-    "signin.fill" | "station.pairEnd" | "station.upload" | "vault.open" | "widget.setState" => Some(CallDoingPolicy::Silent)
+    "signin.fill" | "station.pairEnd" | "station.upload" | "widget.setState" => Some(CallDoingPolicy::Silent)
     _ => None
   }
 }
@@ -140,6 +140,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
 fn call_doing_asked(name : String, params : base_codec::Json) -> Bool {
   match name {
     "station.measure" | "chat.latest" | "machineLogin.open" | "notify.set" | "auth.signOut" | "projects.organizePlan" | "folders.organizePlan" |
+    "remote.organizePlan" | "screen.screenshot" |
     "adb.personalForget" | "lock.forgetOwn" | "lock.pendingDismiss" | "slack.createAppUrl" | "vault.dismissJoin" |
     "vault.revealPendingRecovery" => true
     "client.wake" => j_bool(params, "retry")

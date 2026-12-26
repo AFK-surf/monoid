@@ -254,7 +254,7 @@ fn press_kept_node(b : view::View, disabled : () -> Bool, busy : () -> Bool) -> 
 ///|
 /// Whether a control that may be at work (`busy`; None: never) is at rest: a hand on it lights it and its press sinks it
 /// then alone, as only then does it do anything.
-fn at_rest(busy : Option[() -> Bool]) -> () -> Bool {
+pub fn at_rest(busy : Option[() -> Bool]) -> () -> Bool {
   match busy {
     Some(b) => fn() { !b() }
     None => fn() { true }

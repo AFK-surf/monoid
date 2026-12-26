@@ -168,7 +168,7 @@ fn pair_steps_node(col : view::View, core : settings::Core, ws : () -> String, i
   // (what a step that is no try's says is read of it as it is now)
   let me_now = fn() { settings::field((core.topic)("lock", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws()))]; collections::ordered_map_from_array(pairs) })).get().value, "me") }
   // (this device made their only trusted one lets go of the try as well, and is offered beside how that try ended)
-  let me = settings::pair_held(me_now, fn() { asking() || alone() })
+  let me = settings::pair_held(ws, me_now, fn() { asking() || alone() })
   let pair = fn() { settings::field(me(), "pair") }
   let state = fn() { settings::text(pair(), "state") }
   // (who lets a newcomer in, by name: the workspace's owners and admins as its view says them)

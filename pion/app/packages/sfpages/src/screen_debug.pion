@@ -210,7 +210,7 @@ fn debug_row_node(parent : view::View, pg : ScreenPage, column : Bool) -> Unit {
     }, loc="src/sfpages/screen_debug.pion@stillfail")
     bar.show(at_once=true, fn() { settings::flag(s.state_now(), "debug") }, fn(k) {
       k.row(.Is(!column), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-      screen_round_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }) |> ignore
+      screen_round_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
       let going = fn() { debug_going(d) }
       screen_round_node(k, pg, fn() { if going() { "stop" } else { "play" } }, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn(_) { debug_record_pressed(s, d, signals::untracked(going)) }, lit=going)
       |> ignore
@@ -364,14 +364,8 @@ fn debug_volume_slider_node(k : view::View, s : ScreenSess) -> Unit {
 fn debug_said_by(v : view::View, pg : ScreenPage) -> Unit {
   let d = pg.u.logs
   v.reacts(fn() { d.told.get() }, fn(_) {
-    let said = if d.shot_said {
-      d.shot_said = false
-      sf::t("web-pages.screen.debug.shotCopied")
-    } else {
-      let w = d.relaunch_said
-      d.relaunch_said = ""
-      w
-    }
+    let said = d.said
+    d.said = ""
     if said == "" {
       return
     }
@@ -416,11 +410,12 @@ fn sim_device_shadow(u : ScreenUi) -> (Double, Double, Int64) {
 
 ///|
 /// A 32×32 round icon button inside a 36pt liquid glass pill (wide simulator top bar or narrow mouse bottom pill).
-fn sim_pill_icon_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, danger? : Bool) -> view::View {
+/// `busy`: as screen_round_node's.
+fn sim_pill_icon_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, danger? : Bool, busy? : () -> Bool) -> view::View {
   let lit = match lit { Some(x) => x, None => fn() { false } }
   let danger = match danger { Some(x) => x, None => false }
 
-  sf::action_box_node(parent, label, on=lit, press, fn(v) {
+  sf::action_box_node(parent, label, on?=if busy is Some(_) { Option::None } else { Some(lit) }, busy?=busy, press, fn(v) {
     sf::style_node(v, fn() { sim_pill_btn() }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
     v.ground(.By(fn() {
       if !lit() {
@@ -432,9 +427,10 @@ fn sim_pill_icon_node(parent : view::View, pg : ScreenPage, icon : () -> String,
       }
     }), loc="src/sfpages/screen_debug.pion@stillfail")
     |> ignore
-    sf::bar_pill_key_press_node(v)
-    sf::icon_node(v, "", round_bar_icon, .By(fn() { if danger && lit() { sf::theme().p.red } else { ui::tree_theme().color(.Fg) } }), name_now=icon, loc="src/sfpages/screen_debug.pion@stillfail")
-    |> ignore
+    sf::bar_pill_key_press_node(v, on=sf::at_rest(busy))
+    let ink = fn() { if danger && lit() { sf::theme().p.red } else { ui::tree_theme().color(.Fg) } }
+    let mark = sf::icon_node(v, "", round_bar_icon, .By(ink), name_now=icon, loc="src/sfpages/screen_debug.pion@stillfail")
+    if busy is Some(b) { sf::icon_at_work_node(v, mark, round_bar_icon, ink, b, loc="src/sfpages/screen_debug.pion@stillfail") }
     sf::tip_node(pg.tips, v, label) |> ignore
   }, loc="src/sfpages/screen_debug.pion@stillfail")
 }
@@ -500,7 +496,7 @@ fn sim_bar_tools_node(parent : view::View, pg : ScreenPage) -> Unit {
       }, loc="src/sfpages/screen_debug.pion@stillfail")
       pill.show(at_once=true, fn() { settings::flag(s.state_now(), "debug") }, fn(k) {
         k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-        sim_pill_icon_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }) |> ignore
+        sim_pill_icon_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
         let going = fn() { debug_going(d) }
         sim_pill_icon_node(k, pg, fn() { if going() { "stop" } else { "play" } }, fn() { sf::t(if going() { "web-pages.screen.debug.recordStop" } else { "web-pages.screen.debug.recordStart" }) }, fn(_) { debug_record_pressed(s, d, signals::untracked(going)) }, lit=going, danger=true)
         |> ignore
@@ -509,7 +505,7 @@ fn sim_bar_tools_node(parent : view::View, pg : ScreenPage) -> Unit {
             Some((id, name)) => debug_relaunch(s, d, id, name)
             Option::None => debug_apps_open(s, u, .Node(b))
           }
-        })
+        }, busy=debug_doing(s, ["screen.relaunch"]))
         |> ignore
       }, loc="src/sfpages/screen_debug.pion@stillfail")
     }, loc="src/sfpages/screen_debug.pion@stillfail")
@@ -592,13 +588,13 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
         pill.show(at_once=true, fn() { s.driving_now() && settings::flag(s.state_now(), "debug") }, fn(sep) { sim_pill_sep_node(sep) }, loc="src/sfpages/screen_debug.pion@stillfail")
         pill.show(at_once=true, fn() { settings::flag(s.state_now(), "debug") }, fn(k) {
           k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-          sim_pill_icon_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }) |> ignore
+          sim_pill_icon_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
           sim_pill_icon_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) {
             match d.last_app.untracked() {
               Some((id, name)) => debug_relaunch(s, d, id, name)
               Option::None => debug_apps_open(s, u, .Node(b))
             }
-          })
+          }, busy=debug_doing(s, ["screen.relaunch"]))
           |> ignore
           sim_pill_icon_node(k, pg, fn() { "file-text" }, fn() { sf::t("web-pages.screen.debug.logs") }, fn(b) {
             debug_logs_open(s, u, .Node(b))
@@ -616,13 +612,13 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
   }, loc="src/sfpages/screen_debug.pion@stillfail")
   bar.show(at_once=true, fn() { settings::flag(s.state_now(), "debug") }, fn(k) {
     k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
-    screen_round_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }) |> ignore
+    screen_round_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
     screen_round_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) {
       match d.last_app.untracked() {
         Some((id, name)) => debug_relaunch(s, d, id, name)
         Option::None => debug_apps_open(s, u, .Node(b))
       }
-    })
+    }, busy=debug_doing(s, ["screen.relaunch"]))
     |> ignore
     screen_round_node(k, pg, fn() { "file-text" }, fn() { sf::t("web-pages.screen.debug.logs") }, fn(b) {
       debug_logs_open(s, u, .Node(b))
@@ -850,7 +846,7 @@ fn debug_relaunch(s : ScreenSess, d : DebugLogs, id : String, name : String) -> 
     if my_gen != d.device_gen {
       return
     }
-    d.relaunch_said = match r {
+    d.said = match r {
       Ok(_) => sf::t("web-pages.screen.debug.relaunched", args=[("name", name)])
       Err(e) => settings::text(Some(e), "message")
     }
@@ -859,7 +855,8 @@ fn debug_relaunch(s : ScreenSess, d : DebugLogs, id : String, name : String) -> 
 }
 
 ///|
-/// The device's picture in its own pixels, onto this device's clipboard (what a person shows an agent or a colleague).
+/// The device's picture in its own pixels, onto this device's clipboard (what a person shows an agent or a colleague):
+/// said once it is there, else why it is not.
 fn debug_shot(s : ScreenSess, d : DebugLogs) -> Unit {
   if !s.is_active_principal() {
     return
@@ -869,18 +866,18 @@ fn debug_shot(s : ScreenSess, d : DebugLogs) -> Unit {
     if !s.is_active_principal() {
       return
     }
-    match r {
+    d.said = match r {
       Ok(v) =>
       match codec::from_base64_exact(settings::text(Some(v), "png")) {
-        Some(png) => {
+        Some(png) if png.length() > 0 => {
           ui::clipboard_set_png(png, label=sf::product())
-          d.shot_said = true
-          d.told.set(d.told.untracked() + 1)
+          sf::t("web-pages.screen.debug.shotCopied")
         }
-        Option::None => ()
+        _ => sf::t("common.copyFailed")
       }
-      Err(_) => ()
+      Err(e) => settings::text(Some(e), "message")
     }
+    d.told.set(d.told.untracked() + 1)
   })
 }
 
@@ -931,14 +928,13 @@ struct DebugLogs {
   tab : signals::Signal[Int]
   settings : signals::Signal[Option[codec::Json]]
   mut settings_asked : Bool
-  mut shot_said : Bool
   told : signals::Signal[Int]
   beside : signals::Signal[Bool]
   by_device : signals::Signal[Bool]
   shown : signals::Signal[Bool]
   mut shown_set : Bool
   last_app : signals::Signal[Option[(String, String)]]
-  mut relaunch_said : String
+  mut said : String
   mut half_open : Bool
   pose_asked : signals::Signal[Int]
   acted : signals::Signal[String]
@@ -994,8 +990,7 @@ fn DebugLogs::reset_device(self : DebugLogs) -> Unit {
   self.failed.set("")
   self.settings.set(Option::None)
   self.settings_asked = false
-  self.shot_said = false
-  self.relaunch_said = ""
+  self.said = ""
   self.half_open = false
   self.pose_asked.set(-1)
   self.acted.set("")
@@ -1046,10 +1041,9 @@ fn debug_logs_new() -> DebugLogs {
     by_device: signals::signal(false, same=fn(a, b) { a == b }),
     shown: signals::signal(false, same=fn(a, b) { a == b }),
     shown_set: false,
-    shot_said: false,
     told: signals::signal(0),
     last_app: signals::signal(Option::None, same=fn(a, b) { a == b }),
-    relaunch_said: "",
+    said: "",
     half_open: false,
     pose_asked: signals::signal(-1, same=fn(a, b) { a == b }),
     acted: signals::signal("", same=fn(a, b) { a == b }),
@@ -1366,10 +1360,19 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
   // (the app pressed, its row turning while what was asked of it is on its way)
   let pressed = signals::signal("")
   let doing = debug_doing(s, ["screen.push", "screen.uninstall", "screen.relaunch"])
+  let none = fn() { d.apps.get().unwrap_or([]).is_empty() }
   sf::panel_group_node(v, fn() { "" }, fn(g) {
-    g.show(at_once=true, fn() { d.apps.get() is Option::None }, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-pages.screen.debug.appsLoading") }, loc="src/sfpages/screen_debug.pion@stillfail") }, loc="src/sfpages/screen_debug.pion@stillfail")
-    g.show(at_once=true, fn() { (match d.apps.get() { Some(xs) => (xs.length() == 0), _ => false }) && d.said.get() == "" }, fn(n) {
-      sf::panel_note_node(n, fn() { sf::t("web-pages.screen.debug.appsNone") }, loc="src/sfpages/screen_debug.pion@stillfail")
+    // (none to press: being read, none on it, or why not, each where the one before it was)
+    g.show(at_once=true, none, fn(n) {
+      sf::panel_note_node(n, fn() {
+        if d.apps.get() is Option::None {
+          sf::t("web-pages.screen.debug.appsLoading")
+        } else if d.said.get() == "" {
+          sf::t("web-pages.screen.debug.appsNone")
+        } else {
+          d.said.get()
+        }
+      }, loc="src/sfpages/screen_debug.pion@stillfail")
     }, loc="src/sfpages/screen_debug.pion@stillfail")
     g.each(at_once=true, fn() { collections::arr_map(d.apps.get().unwrap_or([]), fn(a) { (settings::text(Some(a), "id"), settings::text(Some(a), "name"), settings::flag(Some(a), "running")) }) }, fn(a) { a.0 }, fn(row, a) {
       sf::panel_row_node(row, fn() { a.get().1 }, fn() {
@@ -1410,6 +1413,7 @@ fn debug_apps_node(v : view::View, s : ScreenSess, u : ScreenUi, d : DebugApps) 
         all.length() > 0 && settings::text(Some(all[all.length() - 1]), "id") == a.get().0 && d.said.get() == ""
       }, busy=fn() { doing() && pressed.get() == a.get().0 }, loc="src/sfpages/screen_debug.pion@stillfail")
     }, loc="src/sfpages/screen_debug.pion@stillfail")
-    g.show(at_once=true, fn() { d.said.get() != "" }, fn(n) { sf::panel_note_node(n, fn() { d.said.get() }, loc="src/sfpages/screen_debug.pion@stillfail") }, loc="src/sfpages/screen_debug.pion@stillfail")
+    // (its room opened under them: a panel as tall as what it holds never jumps by it)
+    sf::reveal_part_node(g, fn() { d.said.get() != "" && !none() }, fn(n) { sf::panel_note_node(n, fn() { d.said.get() }, loc="src/sfpages/screen_debug.pion@stillfail") }, loc="src/sfpages/screen_debug.pion@stillfail")
   }, loc="src/sfpages/screen_debug.pion@stillfail")
 }

@@ -179,6 +179,97 @@ test "a choice of 设备's, what was chosen on its way as the core says it: a ri
 }
 
 ///|
+test "the keys that ask a device's station for something (截图, 重启 App), under its picture, beside it, in the bar over it and in the pill under it: a spinner where the icon was till it answers, every key where it was on every frame; at work pressed by nothing, its device neither, and not lit by a hand on it" {
+  let shot = ("screen.screenshot", "web-pages.screen.device.shot")
+  let again = ("screen.relaunch", "web-pages.screen.debug.relaunch")
+  for how in [("under it", 390.0, 844.0, 2, [shot, again]), ("beside it", 1280.0, 600.0, 2, [shot]), ("over it", 1280.0, 800.0, 0, [shot, again]), ("in the pill", 480.0, 800.0, 0, [shot, again])] {
+    let (side, w, h, platform, keys) = how
+    let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let r = screen_rig(w=w, h=h, platform=platform, doing=doing)
+    simulator_live(r)
+    r.ui().logs.last_app.set(Some(("fail.still.demo", "Demo")))
+    // (each asked is on its way from then on)
+    r.answer.v = fn(name, params) {
+      if !collections::arr_any(keys, fn(k) { k.0 == name }) { return Option::None }
+      doing.set(aw_doing(name, settings::obj(collections::arr_map(["station", "screen"], fn(k) { (k, settings::str(settings::text(Some(params), k))) }))))
+      Some(Ok(codec::Json::Null))
+    }
+    r.t.run_for(ui::move_most_ms)
+    for key in keys {
+      let (call, word) = key
+      let (tag, label) = ("\{side}, \{call}", tr(word))
+      if r.labelled(label) is Option::None { panic("\{tag}: no key; there are " + collections::arr_map(r.t.all(.Button), fn(b) { b.label }).join("|")) }
+      let places = fn() { aw_places(r.t, []) }
+      let (x, y) = collections::opt_unwrap(r.labelled(label))
+      // (the place meant, not another of them)
+      if side != "beside it" && (y < h / 4.0) != (side == "over it") { panic("\{tag}: its key at \{y} of \{h}") }
+      // (its own ground, lit by a hand on it: held there no longer than a press)
+      let lit = fn() {
+        let (bx, by, bw, bh) = r.t.get(.Button, label=label).rect
+        // (sunk a little under a press)
+        collections::arr_any(r.t.drawn_rects(), fn(g) { (g.4 & 0xFFL) > 0L && (g.0 + g.2 / 2.0 - bx - bw / 2.0).abs() < 1.0 && (g.1 + g.3 / 2.0 - by - bh / 2.0).abs() < 1.0 && (g.2 / bw - 1.0).abs() < 0.2 && (g.3 / bh - 1.0).abs() < 0.2 })
+      }
+      let at = places()
+      let held = fn(still : Bool) {
+        if platform == 0 { r.t.move_to(x, y) }
+        r.t.press_at(x, y)
+        let end = r.t.time() + ui::long_press_ms / 2.0
+        while r.t.time() < end {
+          r.t.frame()
+          if still && places() != at { panic("\{tag}: at work, held: \{aw_moved(at, places())}") }
+        }
+        lit()
+      }
+      if r.t.get(.Button, label=label).pressed is Some(_) { panic("\{tag}: read out as one turned on and off") }
+      guard aw_key_shows(r.t, label) is (Some(icon), Option::None) else { panic("\{tag}: at rest, not its icon alone") }
+      if !held(false) { panic("\{tag}: at rest, a hand on it: not lit") }
+      r.t.release(x, y)
+      // (what a press does to the pill it is in, over)
+      r.t.run_for(ui::move_most_ms)
+      if places() != at { panic("\{tag} asked: \{aw_moved(at, places())}") }
+      guard aw_key_shows(r.t, label) is (Option::None, Some(turning)) else { panic("\{tag}: at work, not a spinner alone") }
+      aw_there(icon, turning, "\{tag} at work")
+      if !r.t.get(.Button, label=label).disabled || lit() { panic("\{tag}: at work, not said so, or lit still") }
+      let sent = r.inputs().length()
+      if held(true) { panic("\{tag}: at work, lit by a hand on it") }
+      r.t.release(x, y)
+      r.t.run_for(ui::move_most_ms)
+      if r.told(call).length() != 1 || r.inputs().length() != sent { panic("\{tag}: at work, pressed again: asked \{r.told(call).length()} times, or its device pressed") }
+      let under_way = doing.untracked()
+      for on in [false, true, false] {
+        doing.set(if on { under_way } else { Option::None })
+        aw_still(r.t, at, places, "\{tag} \{if on { "under way again" } else { "answered" }}")
+        let shows = aw_key_shows(r.t, label)
+        if (shows.0 is Some(_), shows.1 is Some(_), r.t.get(.Button, label=label).disabled) != (!on, on, on) { panic("\{tag}: \{if on { "under way again" } else { "answered" }}, not as it was then") }
+      }
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "截图 answered: the picture on this device's clipboard, and said so; none that can be read, or a no, said too" {
+  aw_words()
+  let cases : Array[(Result[codec::Json, codec::Json], String, Option[Int])] = [
+    (Err(settings::obj([("message", settings::str("它现在没有画面"))])), "它现在没有画面", Option::None),
+    (Ok(codec::Json::Null), tr("common.copyFailed"), Option::None),
+    (Ok(settings::obj([("png", settings::str("iVBORw0KGgo="))])), tr("web-pages.screen.debug.shotCopied"), Some(8)),
+  ]
+  for c in cases {
+    let (answer, said, bytes) = c
+    let r = screen_rig()
+    simulator_live(r)
+    r.answer.v = fn(name, _) { if name == "screen.screenshot" { Some(answer) } else { Option::None } }
+    let before = sfbase::app.toast.untracked().n
+    r.tap_label(tr("web-pages.screen.device.shot"))
+    r.t.run_for(ui::move_most_ms)
+    let copied = match r.t.clipboard_png() { Some(png) => Some(png.length()), None => Option::None }
+    if sfbase::app.toast.untracked().n != before + 1 || sfbase::toast_words() != said || copied != bytes { panic("\{said}: asked \{r.told("screen.screenshot").length()} times, said \{sfbase::app.toast.untracked().n - before} times, last \{sfbase::toast_words()}, copied \{copied.unwrap_or(-1)}") }
+    screen_done(r.t)
+  }
+}
+
+///|
 test "复制日志: 已复制 for diag_said_ms from each press, a press while it shows starting it again" {
   let r = screen_rig()
   simulator_live(r)
@@ -237,6 +328,63 @@ test "复制日志 at the head of the pane beside the device, then 已复制: on
   d.tab.set(0)
   r.t.resize(390.0, 844.0)
   r.t.run_for(sf::toast_ms)
+  screen_done(r.t)
+}
+
+///|
+test "the apps to start again: what came of a press opens its room under them, on a phone's sheet and in a window's panel, never in one frame; none to press, why not said where it said they were being read" {
+  aw_words()
+  let title = tr("web-pages.screen.debug.relaunch")
+  let tall = fn(r : ScreenRig) {
+    match collections::arr_search_by(r.t.semantics(), fn(s) { !s.hidden && "\{(s.role).to_string()}" == "Dialog" && s.label == title }) {
+      Some(i) => r.t.semantics()[i].rect.3
+      None => panic("no list of apps")
+    }
+  }
+  for how in [("a phone", 390.0, 844.0, 2), ("a window", 1280.0, 800.0, 0)] {
+    let (on, w, h, platform) = how
+    let r = screen_rig(w=w, h=h, platform=platform)
+    simulator_live(r)
+    r.answer.v = fn(name, _) {
+      if name != "screen.apps" { return Option::None }
+      Some(Ok(settings::obj([("apps", codec::Json::Array([settings::obj([("id", settings::str("fail.still.demo")), ("name", settings::str("Demo"))])]))])))
+    }
+    r.tap_label(title)
+    logs_rest(r)
+    let talls = [tall(r)]
+    r.t.tap_text("Demo")
+    let end = r.t.time() + ui::move_most_ms
+    while r.t.time() < end {
+      r.t.frame()
+      talls.push(tall(r))
+    }
+    let whole = talls[talls.length() - 1] - talls[0]
+    if r.told("screen.relaunch").length() != 1 || r.t.find(sf::t("web-pages.screen.debug.relaunched", args=[("name", "Demo")])) is Option::None || whole < 10.0 { panic("\{on}: not said under it, \{whole} taller") }
+    let mut before = talls[0]
+    for now in talls {
+      if (now - before).abs() > whole / 2.0 { panic("\{on}: \{now - before} of \{whole} in one frame") }
+      before = now
+    }
+    screen_done(r.t)
+  }
+  let r = screen_rig()
+  simulator_live(r)
+  let d : DebugApps = DebugApps::{ apps: signals::signal(Option::None), said: signals::signal(""), going: false, push: Option::None, uninstall: false }
+  let (s, u) = (r.sess(), r.ui())
+  sf::panel_nodes(title, fn(v, _) { debug_apps_node(v, s, u, d) }, from=.Unanchored)
+  logs_rest(r)
+  let at = (tall(r), collections::opt_unwrap(r.t.rect_of(tr("web-pages.screen.debug.appsLoading"))).1)
+  for why in ["", "它现在没有画面"] {
+    d.said.set(why)
+    d.apps.set(Some([]))
+    let words = if why == "" { tr("web-pages.screen.debug.appsNone") } else { why }
+    let end = r.t.time() + ui::move_most_ms
+    while r.t.time() < end {
+      r.t.frame()
+      let now = (tall(r), match r.t.rect_of(words) { Some(b) => b.1, None => -1.0 })
+      if now != at { panic("\{words}: the panel \{now.0} tall, it at \{now.1}; was \{at.0}, at \{at.1}") }
+    }
+  }
   screen_done(r.t)
 }
 

@@ -4695,8 +4695,7 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     d.enrolled.set(Some(true))
     d.pose_asked.set(1)
     d.half_open = true
-    d.shot_said = true
-    d.relaunch_said = "relaunched"
+    d.said = "relaunched"
     d.acted.set("old action")
     d.failed.set("old failure")
     d.buttons_held.set("home", true)
@@ -4722,7 +4721,7 @@ test "a simulator back after it stopped resets per-boot DebugLogs state, recordi
     if !(d.enrolled.untracked() is Option::None) { panic(case_ + ": enrolled reset") }
     if !(d.pose_asked.untracked() == -1 && !d.half_open) { panic(case_ + ": pose reset") }
     if !(d.buttons_held.is_empty()) { panic(case_ + ": buttons_held cleared") }
-    if d.shot_said || d.relaunch_said != "" || d.acted.untracked() != "" || d.failed.untracked() != "" { panic(case_ + ": transient messages cleared") }
+    if d.said != "" || d.acted.untracked() != "" || d.failed.untracked() != "" { panic(case_ + ": transient messages cleared") }
     // User-chosen panel/tab state and existing lines preserved
     if !(d.tab.untracked() == 1 && d.shown.untracked() && d.lines.untracked().length() == 1 && d.lines.untracked()[0] == old_line) { panic(case_ + ": user choices and lines kept") }
     // Next log ask starts from after=0
@@ -4766,7 +4765,7 @@ test "a simulator back after it stopped has its settings read again where they w
   if asked() != 2 { panic("settings shown are read again as it is back: \{asked()}") }
   if settings::text(d.settings.untracked(), "appearance") != "light" { panic("the settings it has now") }
   late[0](Ok(codec::Json::Null))
-  if d.relaunch_said != "" || d.told.untracked() != told { panic("an answer from before it stopped is not said") }
+  if d.said != "" || d.told.untracked() != told { panic("an answer from before it stopped is not said") }
   r.live()
   // still starting, its read refused: read again as they show next
   r.state("away", others=[], message=away_sim_why)
