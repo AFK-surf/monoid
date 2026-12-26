@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "dmath"
 import "settings"
 import "sf"
 import "sfbase"
@@ -242,6 +243,36 @@ test "automatic assignment: synchronous composer.take failure clears starting an
   if collections::arr_iter(seen).any(fn(s) { s.starts_with("newChat.create") }) {
     panic("must not create orphan chat when take fails: " + seen.join(" | "))
   }
+}
+
+///|
+test "automatic assignment: what a failed send says goes up with the composer that comes up under it, the room between them never closing and opening again" {
+  let (t, _) = placing_core([], fn(name, _, done) {
+    if name != "composer.take" { return false }
+    done(Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("io")), ("message", codec::Json::String("disk error"))]))))
+    true
+  })
+  let (_, y) = bar_places_at()
+  t.tap(bar_action_x, y)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("做任何事")
+  t.type_text("把发布说明写一下")
+  t.draw()
+  tap_send(t)
+  // (the room from the toast's words to the capsule's, as drawn, at its least so far)
+  let mut least = dmath::inf()
+  let mut frames = 0
+  let until = t.time() + ui::move_most_ms
+  while t.time() < until {
+    t.frame()
+    let foot_of = fn(words : String) { collections::arr_iter(t.words()).find_first(fn(w) { w.0.contains(words) }) }
+    guard (foot_of("发送失败"), foot_of("自动")) is (Some(said), Some(place)) else { continue }
+    let room = place.2 - said.2 - said.4
+    frames += 1
+    if room < least { least = room }
+    if room > least + 1.0 { panic("the room between them went to \{least}, then back to \{room}, at \{t.time()}") }
+  }
+  if frames < 2 { panic("the toast and the capsule not seen together") }
 }
 
 ///|
