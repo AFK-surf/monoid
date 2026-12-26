@@ -261,3 +261,63 @@ test("setWay, setRelays, and ways.put keep and clear quarantined official relays
     await h.close();
   }
 });
+
+test("custom relay later promoted to official (or quarantined official) is not duplicated in ways and cannot bypass 409 last_relay", async (t) => {
+  const h = await harness();
+  t.after(async () => {
+    await h.close();
+  });
+  const admin = (path: string, body: unknown) =>
+    h.fetch(path, { method: "POST", headers: { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const alice = h.as(await h.login("alice"));
+  const w1 = ((await (await alice("POST", "/v1/workspaces", { name: "PromotedOnly" })).json()) as any).id as string;
+  const w2 = ((await (await alice("POST", "/v1/workspaces", { name: "PromotedPlusCustom" })).json()) as any).id as string;
+
+  const promoted = "https://sg.relay.example";
+  const otherCustom = "https://other.custom.example";
+
+  // 1. Managers add `promoted` as a custom workspace relay before it is an official cloud relay.
+  assert.equal((await alice("PUT", `/v1/workspaces/${w1}/relays`, { relays: [promoted] })).status, 200);
+  assert.equal((await alice("PUT", `/v1/workspaces/${w2}/relays`, { relays: [promoted, otherCustom] })).status, 200);
+
+  // 2. Operator later promotes `promoted` to an official cloud relay.
+  assert.equal((await admin("/v1/admin/relays/put", { url: promoted, name: "Singapore" })).status, 200);
+
+  // 3. GET /v1/workspaces/:id must emit `promoted` once as official (no duplicate own: true row).
+  const view1 = (await (await alice("GET", `/v1/workspaces/${w1}`)).json()) as any;
+  const promotedWays1 = view1.ways.filter((way: any) => way.id === promoted);
+  assert.deepEqual(promotedWays1, [{ id: promoted, kind: "relay", name: "Singapore", on: true }]);
+
+  // 4. Turning off `ours` on w1 (whose only saved custom relay was promoted) must fail 409 last_relay.
+  const disableOurs1 = await alice("PUT", `/v1/workspaces/${w1}/ways`, { way: "ours", on: false });
+  assert.equal(disableOurs1.status, 409, "promoted custom relay must not bypass 409 last_relay when turning off ours");
+  assert.deepEqual(await disableOurs1.json(), { error: "last_relay" });
+
+  // 5. Quarantining the promoted official relay must not re-expose it as an active custom relay or bypass 409 last_relay.
+  const dir = await h.object("DIRECTORY", "primary");
+  await dir.relaySetQuarantined([{ url: promoted, quarantined_at: h.now() }]);
+  const view1Quarantined = (await (await alice("GET", `/v1/workspaces/${w1}`)).json()) as any;
+  assert.deepEqual(view1Quarantined.ways.filter((way: any) => way.id === promoted), []);
+
+  const disableOursQuarantined = await alice("PUT", `/v1/workspaces/${w1}/ways`, { way: "ours", on: false });
+  assert.equal(disableOursQuarantined.status, 409, "quarantined promoted relay must not bypass 409 last_relay");
+  assert.deepEqual(await disableOursQuarantined.json(), { error: "last_relay" });
+
+  // 6. Unquarantine and verify w2 (which still has `otherCustom`) deduplicates `promoted`, allows turning off `ours`,
+  //    and refuses turning off `otherCustom` as the last remaining relay.
+  await dir.relaySetQuarantined([{ url: promoted, quarantined_at: null }]);
+  const view2 = (await (await alice("GET", `/v1/workspaces/${w2}`)).json()) as any;
+  assert.deepEqual(
+    view2.ways.filter((way: any) => way.id === promoted),
+    [{ id: promoted, kind: "relay", name: "Singapore", on: true }],
+  );
+  const disableOurs2 = await alice("PUT", `/v1/workspaces/${w2}/ways`, { way: "ours", on: false });
+  assert.equal(disableOurs2.status, 200);
+  const body2 = (await disableOurs2.json()) as any;
+  assert.equal(body2.ways.find((way: any) => way.id === promoted)?.on, false);
+  assert.equal(body2.ways.find((way: any) => way.id === otherCustom)?.on, true);
+
+  const disableLastCustom = await alice("PUT", `/v1/workspaces/${w2}/ways`, { way: otherCustom, on: false });
+  assert.equal(disableLastCustom.status, 409);
+  assert.deepEqual(await disableLastCustom.json(), { error: "last_relay" });
+});
