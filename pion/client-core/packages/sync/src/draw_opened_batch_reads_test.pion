@@ -530,7 +530,7 @@ fn dob_view(files : Int, base : Int = 0) -> base_codec::Json {
 }
 
 fn dob_files(core : ClientCore, view : base_codec::Json) -> String {
-  let got = core.draw_files_kept(view, CO_ST, DrawReads::new(), fn(_p : Option[String], a : Option[String]) -> Option[String] { a })
+  let got = core.draw_files_kept(st_view_of(view), CO_ST, DrawReads::new(), fn(_p : Option[String], a : Option[String]) -> Option[String] { a })
   let out : Array[String] = []
   for k in got.keys() {
     if got.get(k) == Some(true) { out.push(k) }

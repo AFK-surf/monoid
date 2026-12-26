@@ -1,0 +1,176 @@
+// Test-only constructors for typed chat views in `present` unit tests.
+
+import "base_codec"
+import "core_bus"
+import "json"
+
+fn pct_json[T : json::WriteJson](v : T) -> base_codec::Json {
+  match base_codec::json_parse(core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("pct_json: " + e.to_string())
+  }
+}
+
+fn pct_empty_view() -> core_bus::TypedChatView {
+  core_bus::TypedChatView::{
+    archived: false,
+    pinned: None,
+    muted: None,
+    me: core_bus::TypedChatMe::{ id: None, email: None },
+    thread: None,
+    title: "",
+    place: None,
+    slack_url: None,
+    slack_app: None,
+    feishu_url: None,
+    comma_url: None,
+    comma_app: None,
+    cc: core_bus::Rows::of([]),
+    people: core_bus::Rows::of([]),
+    agents: core_bus::Rows::of([]),
+    messages: core_bus::Rows::of([]),
+    inline_previews: None,
+    elsewhere: core_bus::Rows::of([]),
+    more: false,
+    first_entry: None,
+    older: None,
+    older_failed: None,
+    last_entry: None,
+    letters: None,
+    newer: false,
+    at: None,
+    at_offset: None,
+    unread_line: None,
+    unread_above: None,
+    outbox: core_bus::Rows::of([]),
+    joins_until: None,
+    link: core_bus::TypedLink::{ state: "online", message: None, retrying: None, old: None, cause: None },
+    offline: false,
+    offline_note: None,
+    updating: None,
+    watch: None,
+    pending: false,
+    key: None,
+    failed: None,
+    connection: None,
+    station_update: None,
+    screens: core_bus::Rows::of([]),
+    can_browser: None,
+    can_terminal: None,
+    decision: None,
+    asks: core_bus::Rows::of([]),
+    state_text: None,
+    state_lead: None,
+    state_rest: None,
+    ask_clear: None,
+    state_ask: None,
+    moving: None,
+    move_failed: None,
+    switch_station: None,
+    handoff_stage: None,
+    cache_cold: None,
+    archivable: None,
+    xshare: None,
+    publish: None,
+    opener: None,
+    openers: core_bus::Rows::of([]),
+    opened: core_bus::Rows::of([]),
+    opened_text: None,
+    tabs: None,
+    project: None,
+    project_locked: None,
+    tags: None,
+    projects: None,
+    projects_writable: None,
+    thread_moved: None,
+    thread_station: None,
+    pin_folder: None,
+    pin_folder_at: None,
+    folders: None,
+    opened_summary: None,
+    refills_at: None,
+  }
+}
+
+fn pct_thread(id : Int64) -> core_bus::TypedThreadShown {
+  core_bus::TypedThreadShown::{ id, surface: "web", creator: None, unread: 0L, last_message: None, time: None }
+}
+
+fn pct_msg(seq : Int64, created_at : Int64, mine : Bool) -> core_bus::TypedChatMessage {
+  core_bus::TypedChatMessage::{
+    outgoing: None,
+    seq,
+    thread: 0L,
+    ts: "",
+    author_kind: "person",
+    author: "",
+    text: "",
+    md: None,
+    words: None,
+    attachments: core_bus::Rows::of([]),
+    quotes: core_bus::Rows::of([]),
+    ending: None,
+    created_at,
+    mine,
+    system: false,
+    profile: None,
+    runtime: None,
+    install: None,
+    chats: None,
+    notice: None,
+    reportable: None,
+    blocked: None,
+    by: core_bus::TypedMessageBy::{ name: "", agent: None, maker: None, runtime: None, picture: None, from: None },
+    waiting: false,
+    followed: None,
+    joined: None,
+    said: None,
+    time: None,
+    options: None,
+    card: None,
+    decision: None,
+    asked: None,
+    elsewhere: None,
+    placed: None,
+    way: None,
+    proposal: None,
+  }
+}
+
+fn pct_outbox(id : String, created_at : Int64, state : String) -> core_bus::TypedOutgoing {
+  core_bus::TypedOutgoing::{
+    uploads: None,
+    id,
+    text: "",
+    words: None,
+    attachments: core_bus::Rows::of([]),
+    quotes: core_bus::Rows::of([]),
+    created_at,
+    state,
+    error: None,
+    final_failed: None,
+    seq: None,
+    time: None,
+    followed: None,
+    joined: None,
+    waits: None,
+    held: None,
+    unsure: None,
+    progress: None,
+  }
+}
+
+fn pct_elsewhere(key : String, after : Int64, by : core_bus::TypedMessageBy) -> core_bus::TypedChatSentElsewhere {
+  core_bus::TypedChatSentElsewhere::{
+    key,
+    after,
+    created_at: 0L,
+    text: "",
+    place: None,
+    failed: false,
+    received: None,
+    attachments: core_bus::Rows::of([]),
+    by,
+    time: None,
+  }
+}

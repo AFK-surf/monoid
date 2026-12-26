@@ -348,14 +348,7 @@ fn handle_native_chat_handoff_prepared(
             match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
           }
         } else if outcome.reason == "pre_turn_exhausted" {
-          owner.failover.handoff_failed_at.set(outcome.key, now_ms)
-          owner.failover.handoff_skip_preturn.set(outcome.key, "skip")
-          if !retain {
-            match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) {
-              Err(e) => io_eprintln(w, e)
-              _ => ()
-            }
-          }
+          handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, err, outcome.fail_kind, ImmArray::from_array([]), outcome.thread_a, retain, now_ms)
         } else if outcome.reason == "manual" {
           told_rows(owner, [comma_session_row(outcome.key)])
         }

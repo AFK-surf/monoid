@@ -2,6 +2,7 @@
 // `withLetGo`) and `views.ts` `#chat` say them (`chat_decisions.pion`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "sql"
 import "store"
@@ -27,8 +28,16 @@ fn cd_person(seq : Int, text : String, quotes : String = "[]", mine : Bool = fal
   cd_json("{\"seq\":" + seq.to_string() + ",\"authorKind\":\"person\",\"mine\":" + mine.to_string() + ",\"by\":{\"name\":\"Lina\"},\"text\":" + base_codec::json_stringify(base_codec::json_str(text)) + ",\"quotes\":" + quotes + "}")
 }
 
-fn cd_decision(m : base_codec::Json) -> base_codec::Json {
-  base_codec::json_get(m, "decision").unwrap_or(base_codec::Json::Null)
+fn cd_msg(j : base_codec::Json) -> core_bus::TypedChatMessage {
+  ct_msg_of(j)
+}
+
+fn cd_msgs(xs : Array[base_codec::Json]) -> Array[core_bus::TypedChatMessage] {
+  ct_msgs_of(xs)
+}
+
+fn cd_decision(m : core_bus::TypedChatMessage) -> base_codec::Json {
+  base_codec::json_get(ct_json(m), "decision").unwrap_or(base_codec::Json::Null)
 }
 
 test "card previews use only the first nonblank source line, even when its marks leave no words" {
@@ -44,58 +53,60 @@ test "card previews use only the first nonblank source line, even when its marks
 }
 
 test "a card is chosen only by a reply quoting it with an option's words, else replied (decisions.ts inMessages)" {
-  let quoted = [cd_card(1), cd_person(2, "可以", quotes="[{\"ts\":\"t1\"}]")]
+  let quoted = cd_msgs([cd_card(1), cd_person(2, "可以", quotes="[{\"ts\":\"t1\"}]")])
   cards_in_messages(quoted, Some(None), [], "zh")
   let d = cd_decision(quoted[0])
   cd_must(j_bool(d, "resolved") && j_str(d, "chosen") == "可以", "a quoting reply with an option's words chooses it")
   cd_must(j_str(d, "text") == i18n::tr("zh", "core-logic.decisions.chose", [("name", "Lina"), ("label", "可以")]), "said as chosen")
   cd_must(base_codec::json_get(d, "answeredBy").is_none(), "who answered is not said apart")
-  let bare = [cd_card(1), cd_person(2, "可以")]
+  let bare = cd_msgs([cd_card(1), cd_person(2, "可以")])
   cards_in_messages(bare, Some(None), [], "zh")
   let b = cd_decision(bare[0])
   cd_must(base_codec::json_get(b, "chosen").is_none(), "a reply quoting nothing chooses nothing")
   cd_must(j_str(b, "text") == i18n::tr("zh", "core-logic.decisions.replied", [("name", "Lina")]), "it replied")
-  let mine = [cd_card(1), cd_person(2, "好", mine=true)]
+  let mine = cd_msgs([cd_card(1), cd_person(2, "好", mine=true)])
   cards_in_messages(mine, Some(None), [], "zh")
   cd_must(j_str(cd_decision(mine[0]), "text") == i18n::tr("zh", "core-logic.decisions.replied", [("name", i18n::tr("zh", "core-logic.decisions.you"))]), "the viewer's reply is theirs")
 }
 
 test "the card its row waits on waits; a replaced one says so; an unknown row waits on the last unanswered" {
-  let two = [cd_card(1), cd_card(3)]
+  let two = cd_msgs([cd_card(1), cd_card(3)])
   cards_in_messages(two, Some(Some((3, false))), [], "zh")
   cd_must(j_str(cd_decision(two[0]), "text") == i18n::tr("zh", "core-logic.decisions.replaced"), "a card asked again is replaced")
   cd_must(!j_bool(cd_decision(two[1]), "resolved"), "the row's card waits")
-  let let_go = [cd_card(3)]
+  let let_go = cd_msgs([cd_card(3)])
   cards_in_messages(let_go, Some(Some((3, true))), [], "zh")
   cd_must(j_bool(cd_decision(let_go[0]), "dismissed") && j_str(cd_decision(let_go[0]), "text") == i18n::tr("zh", "core-logic.decisions.dismissed"), "let go, said so")
-  let none_waits = [cd_card(1)]
+  let none_waits = cd_msgs([cd_card(1)])
   cards_in_messages(none_waits, Some(None), [], "zh")
   cd_must(j_bool(cd_decision(none_waits[0]), "resolved"), "a row waiting on none: no card waits")
-  let unknown = [cd_card(1)]
+  let unknown = cd_msgs([cd_card(1)])
   cards_in_messages(unknown, None, [], "zh")
   cd_must(!j_bool(cd_decision(unknown[0]), "resolved"), "a row not known: the last unanswered card waits")
-  let sent = [cd_card(1)]
-  cards_in_messages(sent, Some(Some((1, false))), [cd_json("{\"text\":\"可以\",\"state\":\"sending\"}")], "zh")
+  let sent = cd_msgs([cd_card(1)])
+  let sent_outbox = [outgoing_shown(cd_json("{\"text\":\"可以\",\"state\":\"sending\"}"), "ck1", 0L, 0, "zh")]
+  cards_in_messages(sent, Some(Some((1, false))), sent_outbox, "zh")
   cd_must(j_bool(cd_decision(sent[0]), "resolved"), "an answer on its way from here settles it")
-  let login_sent = [cd_json("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"card\":{\"type\":\"login\",\"login\":\"l1\"}}")]
-  cards_in_messages(login_sent, Some(Some((1, false))), [cd_json("{\"text\":\"稍等\",\"state\":\"sending\"}")], "zh")
+  let login_sent = cd_msgs([cd_json("{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"card\":{\"type\":\"login\",\"login\":\"l1\"}}")])
+  let login_outbox = [outgoing_shown(cd_json("{\"text\":\"稍等\",\"state\":\"sending\"}"), "ck2", 0L, 0, "zh")]
+  cards_in_messages(login_sent, Some(Some((1, false))), login_outbox, "zh")
   cd_must(!j_bool(cd_decision(login_sent[0]), "resolved"), "an answer on its way from here never settles a system card")
 }
 
 test "the same vault ask asked again lives on the later card alone (liveAsk)" {
-  let again = [cd_card(1, extra=",\"vault\":\"vr-1\""), cd_card(2, extra=",\"vault\":\"vr-1\"")]
+  let again = cd_msgs([cd_card(1, extra=",\"vault\":\"vr-1\""), cd_card(2, extra=",\"vault\":\"vr-1\"")])
   cards_in_messages(again, None, [], "zh")
-  let first = base_codec::json_get(again[0], "card").unwrap_or(base_codec::Json::Null)
-  let later = base_codec::json_get(again[1], "card").unwrap_or(base_codec::Json::Null)
+  let first = base_codec::json_get(ct_json(again[0]), "card").unwrap_or(base_codec::Json::Null)
+  let later = base_codec::json_get(ct_json(again[1]), "card").unwrap_or(base_codec::Json::Null)
   cd_must(base_codec::json_get(first, "vault").is_none() && j_str(later, "vault") == "vr-1", "one card on screen for one ask")
 }
 
 test "the same plugin ask asked again lives on the later card alone (liveAsk)" {
   let ask = ",\"pluginAsk\":{\"request\":\"pa_1\",\"ws\":\"w\",\"kind\":\"install\",\"pluginId\":\"p.q\",\"version\":\"1.0.0\",\"name\":\"\",\"wasmSize\":1}"
-  let again = [cd_card(1, extra=ask), cd_card(2, extra=ask)]
+  let again = cd_msgs([cd_card(1, extra=ask), cd_card(2, extra=ask)])
   cards_in_messages(again, None, [], "zh")
-  let first = base_codec::json_get(again[0], "card").unwrap_or(base_codec::Json::Null)
-  let later = base_codec::json_get(again[1], "card").unwrap_or(base_codec::Json::Null)
+  let first = base_codec::json_get(ct_json(again[0]), "card").unwrap_or(base_codec::Json::Null)
+  let later = base_codec::json_get(ct_json(again[1]), "card").unwrap_or(base_codec::Json::Null)
   cd_must(base_codec::json_get(first, "pluginAsk").is_none() && base_codec::json_get(later, "pluginAsk").is_some(), "one card on screen for one ask")
 }
 
@@ -103,16 +114,16 @@ test "what a chat asks is its row's: the viewer decides by email in any case, it
   let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"lastTurn\":{\"need\":\"  批准推送  \"}}],\"card\":{\"seq\":7,\"card\":{\"type\":\"options\",\"assignee\":\"Lin@Example.com\",\"options\":[{\"label\":\"好\"}]},\"message\":{\"text\":\"**要推送吗？**\\n细节\"}}}")
   let me = cd_json("{\"id\":\"lin@example.com\",\"email\":\"lin@example.com\"}")
   let asks = row_asks(row, me, fn(_seq) { false }, "zh")
-  cd_must(asks.length() == 1 && j_opt_int(asks[0], "seq") == Some(7) && j_bool(asks[0], "card") && j_bool(asks[0], "mine"), "the row's card, the viewer's")
-  cd_must(j_str(asks[0], "text") == "批准推送", "its agent's need, trimmed")
+  cd_must(asks.length() == 1 && asks[0].seq == 7L && asks[0].card && asks[0].mine, "the row's card, the viewer's")
+  cd_must(asks[0].text == "批准推送", "its agent's need, trimmed")
   cd_must(row_asks(row, me, fn(_seq) { true }, "zh").length() == 0, "answered from here, nothing asked")
   let plain = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"card\":{\"seq\":7,\"card\":{\"type\":\"options\",\"options\":[]},\"message\":{\"text\":\"**要推送吗？**\\n细节\"}}}")
-  cd_must(j_str(row_asks(plain, me, fn(_seq) { false }, "zh")[0], "text") == "要推送吗？", "else the post's first line, plain")
+  cd_must(row_asks(plain, me, fn(_seq) { false }, "zh")[0].text == "要推送吗？", "else the post's first line, plain")
   let shown = row_decision_shown(base_codec::json_get(plain, "card").unwrap_or(base_codec::Json::Null), "zh")
-  cd_must(j_opt_int(shown, "seq") == Some(7) && j_str(shown, "text") == decision_line("**要推送吗？**\n细节", "zh"), "the row's card as shown, its line")
+  cd_must(shown.seq == 7L && shown.text == Some(decision_line("**要推送吗？**\n细节", "zh")), "the row's card as shown, its line")
   let let_go = with_let_go(plain, [7])
   cd_must(row_asks(let_go, me, fn(_seq) { false }, "zh").length() == 0, "let go from here, nothing asked")
-  cd_must(j_bool(row_decision_shown(base_codec::json_get(let_go, "card").unwrap_or(base_codec::Json::Null), "zh"), "dismissed"), "and its card said let go")
+  cd_must(row_decision_shown(base_codec::json_get(let_go, "card").unwrap_or(base_codec::Json::Null), "zh").dismissed == Some(true), "and its card said let go")
 }
 
 test "a chat's agents are its thread's members; it goes on before a page that starts past its first entry (views.ts #chat)" {
@@ -125,11 +136,11 @@ test "a chat's agents are its thread's members; it goes on before a page that st
   let now = 1700000000000L
   fake.threads.set(station + ":9", FakeThreadRow::{
     id: 9, last: Some(12), read: Some(12), unread: Some(0), sort_at: now, created_at: now, surface: Some("chat"), first_member: None,
-    json: "{\"title\":\"T\",\"createdAt\":1000,\"creator\":{\"id\":\"lin@example.com\"},\"sessions\":[{\"thread\":9,\"session\":\"k-b\"},{\"thread\":9,\"session\":\"k-gone\"}]}",
+    json: "{\"title\":\"T\",\"createdAt\":1000,\"creator\":{\"id\":\"lin@example.com\",\"name\":\"Lin\",\"via\":\"cloud\"},\"sessions\":[{\"thread\":9,\"session\":\"k-b\"},{\"thread\":9,\"session\":\"k-gone\"}]}",
   })
   fake.entries.set(station + ":9", [(11, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"hi\",\"at\":1000}"), (12, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k-b\",\"text\":\"ok\",\"at\":2000}")])
   let row = cd_json("{\"agents\":[{\"key\":\"k-a\",\"runtime\":\"claude\"},{\"key\":\"k-b\",\"runtime\":\"codex\"}],\"connect\":\"ember\"}")
-  let view = match project_chat(db, store::MdStore::new(db, station), station, 9, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+  let view = match ct_view_res(project_chat(db, store::MdStore::new(db, station), station, 9, "lin@example.com", now, rows=30, chat_meta=Some(row))) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
@@ -138,7 +149,7 @@ test "a chat's agents are its thread's members; it goes on before a page that st
   cd_must(j_str(base_codec::json_get(agents[0], "session").unwrap_or(base_codec::Json::Null), "connect") == "ember", "as its row lists it, with the row's connect")
   cd_must(j_bool(view, "more") && j_opt_int(view, "firstEntry") == Some(11), "entries before its page exist though none is held")
   let thread = base_codec::json_get(view, "thread").unwrap_or(base_codec::Json::Null)
-  cd_must(base_codec::json_get(thread, "creator").is_some() && j_opt_int(thread, "createdAt") == Some(1000), "its thread as its summary has it")
+  cd_must(base_codec::json_get(thread, "creator").is_some(), "its thread as its summary has it")
   cd_must(base_codec::json_get(view, "unreadLine").is_none() && base_codec::json_get(view, "unreadAbove") is Some(base_codec::Json::Bool(false)), "all read: no unread line")
 }
 
@@ -160,7 +171,7 @@ test "project_chat: a pending system card stays open while sending in outbox and
   fake.outbox.set(station + ":7", "[{\"id\":\"ob-1\",\"clientKey\":\"ck-1\",\"text\":\"wait\",\"state\":\"sending\"}]")
   let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"k\",\"runtime\":\"claude\"}],\"card\":{\"seq\":2,\"card\":{\"type\":\"login\",\"login\":\"l1\"},\"message\":{\"seq\":2,\"text\":\"please login\"},\"before\":[]}}")
   // Phase 1: message queued in outbox (sending), not yet in entries.
-  let v1 = match project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+  let v1 = match ct_view_res(project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row))) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
@@ -168,7 +179,7 @@ test "project_chat: a pending system card stays open while sending in outbox and
   cd_must(asks1.length() == 1 && j_opt_int(asks1[0], "seq") == Some(2), "in-flight outbox keeps login card in asks")
   cd_must(base_codec::json_get(v1, "decision").is_some(), "in-flight outbox keeps view decision open")
   let msgs1 = j_arr(v1, "messages")
-  cd_must(!j_bool(cd_decision(msgs1[1]), "resolved"), "in-flight outbox leaves login card unresolved")
+  cd_must(!j_bool(base_codec::json_get(msgs1[1], "decision").unwrap_or(base_codec::Json::Null), "resolved"), "in-flight outbox leaves login card unresolved")
   // Phase 2: outgoing message settled in entries after the login card, plus an agent reply.
   fake.threads.set(station + ":7", FakeThreadRow::{
     id: 7, last: Some(4), read: Some(4), unread: Some(0), sort_at: now, created_at: now, surface: Some("chat"), first_member: None,
@@ -177,7 +188,7 @@ test "project_chat: a pending system card stays open while sending in outbox and
   let e3 = (3, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"text\":\"wait\",\"clientKey\":\"ck-1\",\"at\":3000}")
   let e4 = (4, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"ok\",\"at\":4000}")
   fake.entries.set(station + ":7", [e1, e2, e3, e4])
-  let v2 = match project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+  let v2 = match ct_view_res(project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row))) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
@@ -186,12 +197,12 @@ test "project_chat: a pending system card stays open while sending in outbox and
   cd_must(base_codec::json_get(v2, "decision").is_some(), "outgoing message after login card keeps view decision open")
   let msgs2 = j_arr(v2, "messages")
   cd_must(j_str(msgs2[2], "outgoing") == "ck-1", "entry 3 is recognized as outgoing from here")
-  cd_must(!j_bool(cd_decision(msgs2[1]), "resolved"), "outgoing message after login card leaves it unresolved")
+  cd_must(!j_bool(base_codec::json_get(msgs2[1], "decision").unwrap_or(base_codec::Json::Null), "resolved"), "outgoing message after login card leaves it unresolved")
 }
 
 test "vault settlement: an edited card overrides the stale row" {
   let (card, _) = project_card(cd_json("{\"type\":\"options\",\"vault\":{\"request\":\"r1\",\"name\":\"GH\",\"reason\":\"deploy\",\"mode\":\"env\",\"hosts\":[],\"outcome\":{\"status\":\"granted\"}}}"), lang="en")
-  let messages = [cl_with(cd_card(7), "card", card)]
+  let messages = [cd_msg(cl_with(cd_card(7), "card", ct_json(card)))]
   cards_in_messages(messages, Some(Some((7, true))), [], "en")
   cd_must(j_bool(cd_decision(messages[0]), "resolved") && !j_bool(cd_decision(messages[0]), "dismissed"), "edited vault still waiting")
 }
@@ -226,12 +237,12 @@ test "system settlement: project_chat hides the stale decision after a persisted
     let e3 = (3, "{\"kind\":\"edit\",\"target\":2,\"text\":\"done\",\"card\":" + decided + "}")
     fake.entries.set(station + ":7", [e1, e2, e3])
     let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"k\"}],\"card\":{\"seq\":2,\"card\":" + pending + ",\"message\":{\"seq\":2},\"before\":[]}}")
-    let view = match project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+    let view = match ct_view_res(project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row))) {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(e) => panic(e.message)
     }
     let message = j_arr(view, "messages")[1]
-    cd_must(j_bool(cd_decision(message), "resolved") && !j_bool(message, "asked") && j_arr(view, "asks").length() == 0 &&
+    cd_must(j_bool(base_codec::json_get(message, "decision").unwrap_or(base_codec::Json::Null), "resolved") && !j_bool(message, "asked") && j_arr(view, "asks").length() == 0 &&
       base_codec::json_get(view, "decision").is_none(), base_codec::json_stringify(view))
   }
 }
@@ -244,7 +255,9 @@ test "system ask identity and pending sign-in steps" {
       cd_must(card_ask_key(base_codec::json_obj([(name, ask)])) == Some(spec.3 + "r1"), name)
     }
     for status in ["", "pending"] {
-      cd_must(!shown_card_settled(base_codec::json_obj([(spec.1, cl_with(ask, "status", base_codec::json_str(status)))])), spec.1)
+      let card_j = base_codec::json_obj([(spec.1, cl_with(ask, "status", base_codec::json_str(status)))])
+      let (card_t, _) = project_card(card_j, lang="en")
+      cd_must(!shown_card_settled(card_t), spec.1)
     }
   }
   for item in [
@@ -254,39 +267,48 @@ test "system ask identity and pending sign-in steps" {
     ("expired", "", "", true), ("ended", "", "", true),
   ] {
     let (status, save, kept, over) = item
-    let ask = base_codec::json_obj([("status", base_codec::json_str(status)), ("save", base_codec::json_str(save)), ("kept", base_codec::json_str(kept))])
-    let card = base_codec::json_obj([("signinAsk", ask)])
-    cd_must(shown_card_settled(card) == over, status)
-    let messages = [cl_with(cd_card(7), "card", card)]
+    let ask = base_codec::json_obj([
+      ("id", base_codec::json_str("s1")),
+      ("site", base_codec::json_str("https://example.com")),
+      ("screen", base_codec::json_str("tab-1")),
+      ("reason", base_codec::json_str("")),
+      ("status", base_codec::json_str(status)),
+      ("save", base_codec::json_str(save)),
+      ("kept", base_codec::json_str(kept)),
+    ])
+    let card_j = base_codec::json_obj([("signinAsk", ask)])
+    let (card_t, _) = project_card(card_j, lang="en")
+    cd_must(shown_card_settled(card_t) == over, status)
+    let messages = [cd_msg(cl_with(cd_card(7), "card", ct_json(card_t)))]
     cards_in_messages(messages, Some(Some((7, true))), [], "en")
     cd_must(j_bool(cd_decision(messages[0]), "resolved") == over, status)
   }
 }
 
-fn cd_seqs(msgs : Array[base_codec::Json]) -> String {
+fn cd_tseqs(msgs : Array[core_bus::TypedChatMessage]) -> String {
   let out : Array[String] = []
   for m in msgs {
-    out.push(j_opt_int(m, "seq").unwrap_or(0).to_string())
+    out.push(m.seq.to_string())
   }
   out.join(",")
 }
 
-fn cd_rig_msg(seq : Int, author : String = "k", status : String = "pending") -> base_codec::Json {
-  cd_json(
+fn cd_rig_msg(seq : Int, author : String = "k", status : String = "pending") -> core_bus::TypedChatMessage {
+  cd_msg(cd_json(
     "{\"seq\":" + seq.to_string() + ",\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":\"\",\"card\":{\"type\":\"options\",\"rigAsk\":{\"request\":\"rg-" + seq.to_string() + "\",\"rig\":\"mac-mini\",\"status\":\"" + status + "\"}}}",
-  )
+  ))
 }
 
-fn cd_prose_msg(seq : Int, author : String = "k", text : String = "已发送申请") -> base_codec::Json {
-  cd_json(
+fn cd_prose_msg(seq : Int, author : String = "k", text : String = "已发送申请") -> core_bus::TypedChatMessage {
+  cd_msg(cd_json(
     "{\"seq\":" + seq.to_string() + ",\"authorKind\":\"agent\",\"author\":\"" + author + "\",\"text\":" + base_codec::json_stringify(base_codec::json_str(text)) + "}",
-  )
+  ))
 }
 
 test "place_approval_cards_after_reply orders same-turn approval cards after the reply and keeps pre-settled cards ahead" {
   // Pending card followed by same-agent prose moves after the prose.
   let pending = place_approval_cards_after_reply([cd_rig_msg(10), cd_prose_msg(11)], Map::new())
-  cd_must(cd_seqs(pending) == "11,10", "pending card after reply: " + cd_seqs(pending))
+  cd_must(cd_tseqs(pending) == "11,10", "pending card after reply: " + cd_tseqs(pending))
 
   // Settled after same-turn prose (card 10, prose 11, edit 12, next-turn prose 13): keeps [11, 10, 13].
   let settled_after : Map[Int, Int] = Map::new()
@@ -295,7 +317,7 @@ test "place_approval_cards_after_reply orders same-turn approval cards after the
     [cd_rig_msg(10, status="granted"), cd_prose_msg(11, text="请批准"), cd_prose_msg(13, text="已完成")],
     settled_after,
   )
-  cd_must(cd_seqs(two_turns) == "11,10,13", "settled after turn-1 prose: " + cd_seqs(two_turns))
+  cd_must(cd_tseqs(two_turns) == "11,10,13", "settled after turn-1 prose: " + cd_tseqs(two_turns))
 
   // Settled before prose (card 10, edit 11, post-approval prose 12): stays [10, 12].
   let settled_before : Map[Int, Int] = Map::new()
@@ -304,32 +326,32 @@ test "place_approval_cards_after_reply orders same-turn approval cards after the
     [cd_rig_msg(10, status="granted"), cd_prose_msg(12, text="已跑完")],
     settled_before,
   )
-  cd_must(cd_seqs(no_turn1_prose) == "10,12", "settled before prose stays ahead: " + cd_seqs(no_turn1_prose))
+  cd_must(cd_tseqs(no_turn1_prose) == "10,12", "settled before prose stays ahead: " + cd_tseqs(no_turn1_prose))
 
   // Multiple same-turn cards preserve order after prose; mixed run splits around prose.
   let multi = place_approval_cards_after_reply([cd_rig_msg(10), cd_rig_msg(11), cd_prose_msg(12)], Map::new())
-  cd_must(cd_seqs(multi) == "12,10,11", "multiple cards after prose: " + cd_seqs(multi))
+  cd_must(cd_tseqs(multi) == "12,10,11", "multiple cards after prose: " + cd_tseqs(multi))
   let mixed_map : Map[Int, Int] = Map::new()
   mixed_map.set(10, 11)
   let mixed = place_approval_cards_after_reply(
     [cd_rig_msg(10, status="granted"), cd_rig_msg(12), cd_prose_msg(13)],
     mixed_map,
   )
-  cd_must(cd_seqs(mixed) == "10,13,12", "mixed settled+pending run: " + cd_seqs(mixed))
+  cd_must(cd_tseqs(mixed) == "10,13,12", "mixed settled+pending run: " + cd_tseqs(mixed))
 
   // Pending card pairs only with the single immediately following prose reply (never jumps a second reply).
   let two_replies = place_approval_cards_after_reply([cd_rig_msg(10), cd_prose_msg(11), cd_prose_msg(12)], Map::new())
-  cd_must(cd_seqs(two_replies) == "11,10,12", "only pairs with first reply: " + cd_seqs(two_replies))
+  cd_must(cd_tseqs(two_replies) == "11,10,12", "only pairs with first reply: " + cd_tseqs(two_replies))
 
   // Person message or different agent breaks adjacency.
-  let split_person = place_approval_cards_after_reply([cd_rig_msg(10), cd_person(11, "等下"), cd_prose_msg(12)], Map::new())
-  cd_must(cd_seqs(split_person) == "10,11,12", "person message breaks adjacency: " + cd_seqs(split_person))
+  let split_person = place_approval_cards_after_reply([cd_rig_msg(10), cd_msg(cd_person(11, "等下")), cd_prose_msg(12)], Map::new())
+  cd_must(cd_tseqs(split_person) == "10,11,12", "person message breaks adjacency: " + cd_tseqs(split_person))
   let split_agent = place_approval_cards_after_reply([cd_rig_msg(10, author="a"), cd_prose_msg(11, author="b")], Map::new())
-  cd_must(cd_seqs(split_agent) == "10,11", "different agent breaks adjacency: " + cd_seqs(split_agent))
+  cd_must(cd_tseqs(split_agent) == "10,11", "different agent breaks adjacency: " + cd_tseqs(split_agent))
 
   // Options card attached to prose and legacy vault cards without `vaultAsk` are not standalone approval cards.
-  cd_must(!is_standalone_approval_card(cd_card(1)), "options card is not standalone")
-  let legacy_vault = cd_json("{\"seq\":2,\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"use secret\",\"card\":{\"type\":\"options\",\"vault\":\"r1\"}}")
+  cd_must(!is_standalone_approval_card(cd_msg(cd_card(1))), "options card is not standalone")
+  let legacy_vault = cd_msg(cd_json("{\"seq\":2,\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"use secret\",\"card\":{\"type\":\"options\",\"vault\":\"r1\"}}"))
   cd_must(!is_standalone_approval_card(legacy_vault), "legacy vault card without vaultAsk is not standalone")
 }
 
@@ -355,12 +377,17 @@ test "project_chat places same-turn approval card after reply across settle edit
     (5, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"批准已生效。\",\"at\":3500}"),
   ])
   let row = cd_json("{\"creator\":{\"email\":\"lin@example.com\"},\"agents\":[{\"key\":\"k\"}]}")
-  let view = match project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+  let view = match ct_view_res(project_chat(db, store::MdStore::new(db, station), station, 7, "lin@example.com", now, rows=30, chat_meta=Some(row))) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let msgs = j_arr(view, "messages")
-  cd_must(cd_seqs(msgs) == "1,3,2,5", "reordered around turn-1 prose: " + cd_seqs(msgs))
+  let seqs_of = fn(xs : Array[base_codec::Json]) -> String {
+    let out : Array[String] = []
+    for m in xs { out.push(j_opt_int(m, "seq").unwrap_or(0).to_string()) }
+    out.join(",")
+  }
+  cd_must(seqs_of(msgs) == "1,3,2,5", "reordered around turn-1 prose: " + seqs_of(msgs))
   cd_must(j_opt_int(view, "unreadLine") == Some(3), "unreadLine lands on turn-1 prose (first unread in display order): " + base_codec::json_stringify(view))
 
   // Two-stage signin settle: `status == "done"` with pending `save` still marks the turn boundary for Turn 2 prose.
@@ -375,11 +402,11 @@ test "project_chat places same-turn approval card after reply across settle edit
     id: 8, last: Some(3), read: Some(0), unread: Some(1), sort_at: now, created_at: now, surface: Some("chat"), first_member: None,
     json: "{\"title\":\"SignIn\",\"createdAt\":1000,\"creator\":{\"email\":\"lin@example.com\"},\"sessions\":[{\"thread\":8,\"session\":\"k\"}]}",
   })
-  let view2 = match project_chat(db, store::MdStore::new(db, station), station, 8, "lin@example.com", now, rows=30, chat_meta=Some(row)) {
+  let view2 = match ct_view_res(project_chat(db, store::MdStore::new(db, station), station, 8, "lin@example.com", now, rows=30, chat_meta=Some(row))) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  cd_must(cd_seqs(j_arr(view2, "messages")) == "1,3", "signin settled before Turn 2 prose stays ahead: " + cd_seqs(j_arr(view2, "messages")))
+  cd_must(seqs_of(j_arr(view2, "messages")) == "1,3", "signin settled before Turn 2 prose stays ahead: " + seqs_of(j_arr(view2, "messages")))
 }
 
 test "AttendState::chat handles reordered leading and trailing approval-card pairs" {

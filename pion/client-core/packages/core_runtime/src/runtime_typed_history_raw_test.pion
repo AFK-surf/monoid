@@ -24,7 +24,6 @@ test "runtime history raw SQLite subscription emits TypedMd verbatim on Native a
     let _ = drain_and_emit(sess)
   }
   ask(49)
-  rtch_must(sess.router_typed.views.length() == 0, "direct CoreEvent::View stays out of router_typed")
   let mut typed_view : Option[core_bus::TypedHistoryView] = None
   for frame in rtc_frames() {
     if frame.kind is core_bus::CoreFrameKind::Typed(49L, core_bus::TypedView::History(sent)) {
@@ -71,7 +70,6 @@ test "runtime history raw SQLite subscription emits TypedMd verbatim on Native a
   pf_send("{\"id\":1000000001,\"unsubscribe\":true}")
   core.set_cloud_origin("https://example.com")
   ask(50)
-  rtch_must(sess.router_typed.views.length() == 0, "direct local history stays out of router_typed")
   let mut local_view : Option[core_bus::TypedHistoryView] = None
   for frame in rtc_frames() {
     if frame.kind is core_bus::CoreFrameKind::Typed(50L, core_bus::TypedView::History(sent)) {

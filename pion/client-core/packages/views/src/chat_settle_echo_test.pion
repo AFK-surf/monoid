@@ -96,7 +96,7 @@ test "settle_outbox: files are matched by their names alone, words by their trim
 }
 
 fn echo_view(fake : ViewsFakeDb, db : sql::Sql, memo : Option[ChatMessages]) -> base_codec::Json {
-  match project_chat(db, store::MdStore::new(db, "ws/st-1"), "ws/st-1", 42, "alice@example.com", 1700000000000L, rows=30, message_memo=memo) {
+  match ct_view_res(project_chat(db, store::MdStore::new(db, "ws/st-1"), "ws/st-1", 42, "alice@example.com", 1700000000000L, rows=30, message_memo=memo)) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
@@ -198,10 +198,10 @@ test "project_chat: an entry a draw settled whose write was lost settles its own
   let memo = ChatMessages::new()
   memo.remember(6, "ck-b")
   let settled : Array[String] = []
-  let view = match project_chat(db, store::MdStore::new(db, "ws/st-1"), "ws/st-1", 42, "alice@example.com", 1700000000000L, rows=30, message_memo=Some(memo), settle=Some(fn(_s : String, _t : Int, r : SettledOutbox) -> sql::SqlResult[Unit] {
+  let view = match ct_view_res(project_chat(db, store::MdStore::new(db, "ws/st-1"), "ws/st-1", 42, "alice@example.com", 1700000000000L, rows=30, message_memo=Some(memo), settle=Some(fn(_s : String, _t : Int, r : SettledOutbox) -> sql::SqlResult[Unit] {
     settled.push(echo_arrived(r))
     sql::SqlResult::Ok(())
-  })) {
+  }))) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }

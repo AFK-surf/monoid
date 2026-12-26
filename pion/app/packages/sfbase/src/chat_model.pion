@@ -1862,7 +1862,7 @@ struct Opening {
   asks : Array[OpeningAsk]
   posts : Array[PostOpening]
   /// Where the chat came typed (chat_opening_typed): the message each of `posts` was read of, in their order.
-  typed : Array[core_bus::TypedChatMsg]
+  typed : Array[core_bus::TypedChatMessage]
 }
 
 ///|
@@ -1901,7 +1901,8 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
       at = i
     }
   }
-  let s = Some(v)
+  let head = chat_head_value(Some(v)).unwrap_or(v)
+  let s = Some(head)
   let ask_st = chat_station_of_json(station, s)
   let before = match before {
     Some(o) if chat_station_of_json(station, Some(o.raw)) == ask_st => Some(o)
@@ -1913,7 +1914,7 @@ fn chat_opening(station : String, session : String, v : codec::Json) -> Opening 
   // (a chat handed typed: its posts read of what the core read of them, none read into JSON but those whose words may
   // link a station's card)
   match chat_typed_of(v) {
-    Some(snap) => return opening_kept(at, chat_opening_typed(station, session, v, snap, before, faces))
+    Some(snap) => return opening_kept(at, chat_opening_typed(station, session, head, snap, before, faces))
     Option::None => ()
   }
   let was = match before {
@@ -2033,11 +2034,11 @@ fn chat_opening_typed(station : String, session : String, v : codec::Json, snap 
     Some(o) => (o.typed, o.posts)
     Option::None => ([], [])
   }
-  let msgs = snap.messages
+  let msgs = snap.messages.items
   let shift = msgs.length() - was.length()
   let asks : Array[OpeningAsk] = []
   let posts : Array[PostOpening] = Array::with_capacity(msgs.length())
-  let typed : Array[core_bus::TypedChatMsg] = Array::with_capacity(msgs.length())
+  let typed : Array[core_bus::TypedChatMessage] = Array::with_capacity(msgs.length())
   for i in 0..<msgs.length() {
     let m = msgs[i]
     opening_looks.v += 1
@@ -2062,18 +2063,32 @@ fn chat_opening_typed(station : String, session : String, v : codec::Json, snap 
 }
 
 ///|
-/// post_opening of message `m` handed typed: of what the core read of it (its face, its login's card), read whole
-/// (post_opening of its JSON) only where its words may link a station's card.
-fn post_opening_typed(station : String, m : core_bus::TypedChatMsg) -> PostOpening {
-  if m.opening_links_maybe {
+/// `post_opening` of message `m` handed typed: reads its face and login card directly, decoding JSON only when its
+/// markdown/words may hold a station link.
+fn post_opening_typed(station : String, m : core_bus::TypedChatMessage) -> PostOpening {
+  let service = m.author_kind == "station" || m.author_kind == "ember" || m.author_kind == "stillfail"
+  let md_link = match m.md {
+    Some(md) if m.text != "" && md.raw != "[]" && (md.raw.contains("\"to\"") || md.raw.contains("\\u")) =>
+    match core_bus::md_raw_facts(md.raw, true) {
+      Some((_, linked)) => linked
+      Option::None => true
+    }
+    _ => false
+  }
+  let words_link = m.notice.is_none() && !service && (match m.words {
+    Some(w) => w.raw.contains("\"to\"") || w.raw.contains("\\u")
+    Option::None => false
+  })
+  if md_link || words_link {
     return post_opening(station, chat_typed_json(m))
   }
   let asks : Array[OpeningAsk] = []
-  match m.opening_login {
+  match core_bus::chat_msg_opening_login(m) {
     Some((st, id)) => asks.push(.LoginAsk(card_login_station(station, st), id))
     Option::None => ()
   }
-  PostOpening::{ raw: codec::Json::Null, face: m.opening_face, asks }
+  let face = if m.author_kind == "agent" || service { Option::None } else { Some(m.by.picture.unwrap_or("")) }
+  PostOpening::{ raw: codec::Json::Null, face, asks }
 }
 
 ///|

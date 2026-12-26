@@ -75,7 +75,7 @@ fn ems_agents(db : sql::Sql, n : Int) -> Array[views::ShownChatAgent] {
       ))
       let _ = ems_ok(db.run_typed("INSERT INTO thread_member (station, session, thread) VALUES (?, ?, ?)", params=[sql::SqlParam::Text(EMS_ST), sql::SqlParam::Text(key), sql::SqlParam::Int(t)]))
     }
-    shown.push(views::shown_chat_agent(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str(key))]))])))
+    shown.push(views::shown_chat_agent_typed(st_agent_of(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str(key))]))]))))
   }
   shown
 }
@@ -108,7 +108,7 @@ test "a chat's agents' details are read together: the same agents heard, stateme
   let ran_of = fn(n : Int, own : Option[String]) -> (Int, String, String) {
     let all_shown : Array[views::ShownChatAgent] = []
     for i in 0..<n {
-      all_shown.push(views::shown_chat_agent(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("a" + i.to_string()))]))])))
+      all_shown.push(views::shown_chat_agent_typed(st_agent_of(base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("a" + i.to_string()))]))]))))
     }
     let ident = "chat-" + n.to_string() + (if own.is_some() { "-own" } else { "" })
     // (read twice: the first asks the station for those with no detail kept, refused here)

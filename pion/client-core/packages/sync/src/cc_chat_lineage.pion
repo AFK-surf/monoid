@@ -123,7 +123,7 @@ fn ClientCore::chat_list_openers(self : ClientCore, rows : Array[core_bus::Typed
   rows
 }
 
-fn ClientCore::with_chat_lineage(self : ClientCore, value : base_codec::Json, station : String, row : base_codec::Json, lang : String, draw : Option[DrawReads]) -> base_codec::Json {
+fn ClientCore::with_chat_lineage(self : ClientCore, value : core_bus::TypedChatView, station : String, row : base_codec::Json, lang : String, draw : Option[DrawReads]) -> core_bus::TypedChatView {
   let prior = match draw { Some(d) => d.lineage; None => NamedFacts::new() }
   let reads = NamedFacts::new()
   match draw { Some(d) => d.lineage = reads; None => () }
@@ -135,7 +135,8 @@ fn ClientCore::with_chat_lineage(self : ClientCore, value : base_codec::Json, st
   let led = present::cj_true(opener, "led")
   let first = self.lineage_find(first_station, first_session, led, prior, reads)
   let direct = shown_opener(opener, first_station, first_session, first, lang)
-  let result = present::cj_with(value, "opener", direct)
+  let direct_typed : Option[core_bus::TypedChatOpener] = present::typed_from_json(direct)
+  let result = core_bus::TypedChatView::{ ..value, opener: direct_typed }
   if !led { return result }
 
   let visited : Map[String, Bool] = Map::new()
@@ -147,7 +148,7 @@ fn ClientCore::with_chat_lineage(self : ClientCore, value : base_codec::Json, st
   }
   let mut at = station
   let mut next = opener
-  let chain : Array[base_codec::Json] = []
+  let chain : Array[core_bus::TypedChatOpener] = []
   for i in 0..<8 {
     if !present::cj_true(next, "led") { break }
     let (parent_station, session) = match lineage_target(at, next) {
@@ -168,11 +169,12 @@ fn ClientCore::with_chat_lineage(self : ClientCore, value : base_codec::Json, st
     visited.set(key, true)
     if id != "" { visited.set(prefix + id, true) }
     if name != "" { visited.set(prefix + name, true) }
-    chain.push(if i == 0 { direct } else { shown_opener(next, parent_station, session, hit, lang) })
+    let entry : Option[core_bus::TypedChatOpener] = if i == 0 { direct_typed } else { present::typed_from_json(shown_opener(next, parent_station, session, hit, lang)) }
+    if let Some(op) = entry { chain.push(op) }
     at = parent_station
     next = present::cj_at(parent, "opener")
   }
-  let reversed : Array[base_codec::Json] = []
+  let reversed : Array[core_bus::TypedChatOpener] = []
   for i in 0..<chain.length() { reversed.push(chain[chain.length() - 1 - i]) }
-  present::cj_with(result, "openers", base_codec::json_arr(reversed))
+  core_bus::TypedChatView::{ ..result, openers: core_bus::Rows::of(reversed) }
 }

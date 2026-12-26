@@ -86,9 +86,9 @@ let core_bus_gen : signals::Ref[Int] = signals::ref_new(0)
 /// starts (`bus_on`).
 let typed_views_on : signals::Ref[Bool] = signals::ref_new(false)
 
-/// The typed views that came on the bus, each with the value made of what it said beside its rows (`typed_of`):
-/// newest last; those of a value a subscription holds kept, the others let go of past `typed_kept_most`.
-let typed_heads : Array[(codec::Json, core_bus::TypedView, Option[ChatSizes])] = []
+/// The typed views that came on the bus: newest last; those of a value a subscription holds kept, the others let go of
+/// past `typed_kept_most`.
+let typed_heads : Array[(codec::Json, core_bus::TypedView)] = []
 
 /// How many values stand for a struct (view_mark).
 let view_marks : signals::Ref[Int] = signals::ref_new(0)

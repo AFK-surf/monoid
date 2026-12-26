@@ -36,7 +36,7 @@ fn head_same(actual : base_codec::Json, expected : base_codec::Json, name : Stri
 
 fn head_compare(c : ClientCore, st : String, th : Int) -> base_codec::Json {
   let head = match c.page_chat_head(91L, st, th, true) { Some(h) => h; None => panic("head") }
-  let full = match c.page_chat_view(92L, st, th) { Some(v) => v; None => panic("view") }
+  let full = match c.page_chat_view(92L, st, th) { Some(v) => st_view_json(v); None => panic("view") }
   head_same(present::cj_at(head, "title"), present::cj_at(full, "title"), "title")
   let actual = present::cj_arr(head, "agents")
   let expected = present::cj_arr(full, "agents")
@@ -92,8 +92,9 @@ test "chat page head: empty outbox after a card reply, outputs match a full chat
     let actual = page_test_said(c.evaluate_view_topic(12L, topic))
     c.chat_page_reads.clear()
     if name == "chatLetters" {
-      let value = present::chat_letters_value(title, summary, agents, entries, letters, whole, people, c.page_md(CO_ST, 7), c.lang, c.cloud_origin)
-      head_same(actual, c.page_shaped(topic, "ChatLettersView", value), name)
+      let title_s = match title { base_codec::Json::Str(s) => s; _ => "" }
+      let value = present::chat_letters_value(title_s, summary, agents, entries, letters, whole, people, c.page_md(CO_ST, 7), c.lang, c.cloud_origin)
+      head_same(actual, cst_parse(core_bus::view_text(core_bus::TypedView::ChatLetters(value)).1), name)
     } else {
       let images = name == "imageNear"
       let kept = match c.page_things_read(CO_ST, 7, summary, 4, images=images) { Some(k) => k; None => panic(name) }
@@ -147,7 +148,7 @@ test "chat page head: moved and archived targets, pending image uses full delive
   mt_run(c.db, "INSERT INTO outbox(station,thread,json) VALUES (?,7,?)", params=[base_codec::json_str(CO_ST), base_codec::json_str(item)])
   let head = match c.page_chat_head(40L, CO_ST, 7, true) { Some(v) => v; None => panic("delivery") }
   em_must(present::cj_arr(head, "outbox").length() == 1, "pending file")
-  let full = match c.page_chat_view(41L, CO_ST, 7) { Some(v) => v; None => panic("full") }
+  let full = match c.page_chat_view(41L, CO_ST, 7) { Some(v) => st_view_json(v); None => panic("full") }
   head_same(head, full, "delivery")
   c.stop()
   s.dispose()

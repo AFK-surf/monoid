@@ -25,7 +25,7 @@ struct RuntimeSub {
   // the refusal last said of it (its code and words), so one that did not change is not said again
   mut last_err : Option[String]
   mut unseen_change : Bool
-  mut unseen_focus_val : Option[base_codec::Json]
+  mut unseen_focus_val : Option[core_bus::TypedChatView]
   mut kept_token : Option[String]
   // the `authGen` / `vaultGen` its `last_val` went under (`store.ts` `Entry.authGen` / `vaultGen`), so a `from` of
   // it held under others is not taken (`#firstFrom`)
@@ -34,13 +34,14 @@ struct RuntimeSub {
   // what it was asked with (`have`, `from`) while its first value has not gone yet (it went `Waiting`), taken as
   // that value goes (`store.ts` `#have` / `#from` till `#first`); let go of by a refusal, a boundary or a switch
   mut asked : Option[(Option[String], Option[Int64])]
-  // where a `chat`'s values go typed (`bus_out.pion` `typed_sub`): each message by its seq and what it was sent as
-  mut chat_memo : core_bus::ChatMemo
-  mut last_typed_chat : Option[core_bus::TypedChatView]
   // what went last of a topic made as a struct (`core_bus::is_view_topic`)
   mut last_view : Option[core_bus::TypedView]
   // last typed view materialized into `last_val` for off-bus `wire_delta_view` topics
   mut wire_from : Option[core_bus::TypedView]
+  // cached wire JSON per unchanged message for off-bus `chat` subscriptions (`chat_wire_json`)
+  mut chat_wire_msgs : Array[(core_bus::TypedChatMessage, base_codec::Json)]
+  // cached wire head fields for off-bus `chat` subscriptions (`chat_wire_json`, keyed by `typed_chat_head_same`)
+  mut chat_wire_head : Option[(core_bus::TypedChatView, Array[(String, base_codec::Json)])]
 }
 
 struct DesiredMeshStation {
@@ -86,11 +87,6 @@ struct RuntimeSession {
   station_online : Map[String, Bool]
   deferred_subs : Array[(Int64, protocol::CoreRequest)]
   runtime_subs : protocol::Subscriptions[RuntimeSub]
-  /// What this session's chats were read typed as lately, whichever chat (`core_bus::ChatEmitCache`, `emit_typed`): a
-  /// chat opened again reads none of it again. Let go of as the account mounted changes and as the session stops.
-  chat_emit_cache : core_bus::ChatEmitCache
-  /// What went typed of its router's subscriptions (`bus_out.pion` `install_bus_sinks`).
-  router_typed : RouterTyped
   md_stores : Map[String, store::MdStore]
   mesh_transports : Map[String, sync::MeshStationTransport]
   sign_out_routes : Map[Int64, SignOutRoutes]
@@ -570,9 +566,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.stopped = true
   sess.core.auth.set_auth_epoch_bumper(None)
   sess.device_writes.on_conn_seq_floor_done = None
-  sess.chat_emit_cache.clear()
   clear_chat_stamps(sess)
-  sess.router_typed.forget(None)
   wal_hidden_let_go(sess)
   sess.core.clear_call_wire_gens()
   sess.startup_trace = None
@@ -678,8 +672,6 @@ fn new_runtime_session(
     station_online: Map::new(),
     deferred_subs: [],
     runtime_subs: protocol::Subscriptions::new(),
-    chat_emit_cache: core_bus::ChatEmitCache::new(),
-    router_typed: RouterTyped::new(),
     md_stores: Map::new(),
     mesh_transports: Map::new(),
     asleep_calls: Map::new(),
@@ -766,7 +758,6 @@ fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
 /// leaves the signed-out database in its place says them again as a mount does.
 fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
   // (nothing another account's chats were read as kept past it)
-  sess.chat_emit_cache.clear()
   clear_chat_stamps(sess)
   emit_refresh_for(sess, sync::RefreshCause::AccountSwitch)
   emit_topic_refresh(sess, "prefs")

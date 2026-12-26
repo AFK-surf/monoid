@@ -6,7 +6,7 @@ import "station_common"
 import "station_sys"
 import "host_upkeep"
 
-extern "C" fn hc_runner_start_win(argv : Ptr, argc : Int, cwd : Ptr, buf : Ptr, cap : Int, process : Ptr, pid : Ptr) -> Int
+extern "C" fn hc_runner_start_win(argv : Ptr, argc : Int, cwd : Ptr, buf : Ptr, cap : Int, process : Ptr, since : Ptr) -> Int
 extern "C" fn hc_runner_finish_win(process : Int64, keep : Int) -> Unit
 extern "C" fn hc_runner_connect(path : Ptr, runner_pid : Int) -> Int
 extern "C" fn hc_runner_write(fd : Int, data : Ptr, len : Int) -> Int
@@ -321,31 +321,50 @@ fn attach_term_runner(socket_path : String, runner_pid : Int) -> Result[Int, Str
   Err("cannot attach to stillfail-runner")
 }
 
-fn spawn_term_runner_windows(argv : Array[String], cwd : String) -> Result[(Int, Int, Int), String] {
+fn spawn_term_runner_windows(argv : Array[String], cwd : String, runners_dir : String, id : String) -> Result[(Int, Int, Int), String] {
   let args = ptr_alloc(argv.length().to_int64() * 8L)
   for i in 0..<argv.length() { ptr_write_ptr(args, i.to_int64() * 8L, argv[i].as_cstr()) }
   let cap = 1048576
   let buf = ptr_alloc(cap.to_int64())
-  let ids = ptr_alloc(12L)
-  ptr_write_i64(ids, 0L, 0L)
-  ptr_write_i32(ids, 8L, 0)
-  let n = hc_runner_start_win(args, argv.length(), cwd.as_cstr(), buf, cap, ids, ptr_offset(ids, 8L))
+  let started = ptr_alloc(16L)
+  ptr_write_i64(started, 0L, 0L)
+  ptr_write_i64(started, 8L, 0L)
+  let n = hc_runner_start_win(args, argv.length(), cwd.as_cstr(), buf, cap, started, ptr_offset(started, 8L))
   let _ = argv.length()
   ptr_free(args)
-  let ready = if n > 0 { parse_term_runner_ready(bytes_from_ptr(buf, n).to_string()) } else { None }
+  let said = if n > 0 { bytes_from_ptr(buf, n).to_string() } else { "" }
   ptr_free(buf)
-  let process = ptr_read_i64(ids, 0L)
-  let pid = ptr_read_i32(ids, 8L)
-  ptr_free(ids)
-  let result = match ready {
-    Some((socket_path, runner, pgid)) if runner == pid => match attach_term_runner(socket_path, runner) {
-      Ok(fd) => Ok((fd, runner, pgid))
-      Err(e) => Err(e)
-    }
-    _ => Err("stillfail-runner did not become ready")
+  let process = ptr_read_i64(started, 0L)
+  let since = ptr_read_i64(started, 8L)
+  ptr_free(started)
+  term_runner_taken(said, attach_term_runner, fn(taken : Bool) -> Result[Unit, String] {
+    hc_runner_finish_win(process, if taken { 1 } else { 0 })
+    if taken || process == 0L { Ok(()) } else { host_upkeep::end_left_starter(runners_dir, id, since) }
+  })
+}
+
+// The terminal of a runner that said `said` as it got ready ("": nothing), attached to. The runner is the process that
+// line names: it has left the one started here by then (runner_win.c `win_apart`). `over` lets go of the start, told
+// whether its terminal is taken; where it is not, all it started is ended.
+fn term_runner_taken(said : String, attach : (String, Int) -> Result[Int, String], over : (Bool) -> Result[Unit, String]) -> Result[(Int, Int, Int), String] {
+  let result = match parse_term_runner_ready(said) {
+    Some((socket_path, runner, pgid)) => match attach(socket_path, runner) { Ok(fd) => Ok((fd, runner, pgid)); Err(e) => Err(e) }
+    None => Err("stillfail-runner did not become ready")
   }
-  hc_runner_finish_win(process, if result.is_ok() { 1 } else { 0 })
-  result
+  match (over(result.is_ok()), result) {
+    (Err(left), Err(e)) => Err(e + " (" + left + ")")
+    (_, r) => r
+  }
+}
+
+test "a terminal is the runner's that its ready line names, and one not taken is ended" {
+  let line = "{\"id\":\"term-1\",\"runner\":4321,\"pid\":99,\"pgid\":99,\"socket\":\"p\",\"ready\":true}"
+  let told : Array[Bool] = []
+  let over = fn(taken : Bool) -> Result[Unit, String] { told.push(taken); if taken { Ok(()) } else { Err("left") } }
+  debug_assert(term_runner_taken(line, fn(s : String, pid : Int) -> Result[Int, String] { if s == "p" && pid == 4321 { Ok(7) } else { Err("another") } }, over) == Ok((7, 4321, 99)), "attached to the runner named")
+  debug_assert(term_runner_taken(line, fn(_ : String, _ : Int) -> Result[Int, String] { Err("cannot") }, over) == Err("cannot (left)"), "not attached")
+  debug_assert(term_runner_taken("", fn(_ : String, _ : Int) -> Result[Int, String] { Ok(7) }, over).is_err(), "never ready")
+  debug_assert(told == [true, false, false], "ended wherever it was not taken")
 }
 
 fn spawn_term_runner(
@@ -382,7 +401,7 @@ fn spawn_term_runner_inner(
   argv : Array[String],
   still : () -> Bool,
 ) -> Result[(Int, Int, Int), String] {
-  if hc_is_windows() == 1 { return spawn_term_runner_windows(argv, cwd) }
+  if hc_is_windows() == 1 { return spawn_term_runner_windows(argv, cwd, runners_dir, id) }
   let argv = station_sys::niced(argv)
   // Strip station-internal env vars (1:1 with `station/src/terminals/module.ts:28-41`
   // & `station/src/ops/agent-env.ts:98-100`) so user shells cannot inherit the mesh front.

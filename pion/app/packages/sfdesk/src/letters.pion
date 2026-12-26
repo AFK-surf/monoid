@@ -58,13 +58,20 @@ enum LettersState {
 
 ///|
 fn letters_state(v : Option[codec::Json]) -> LettersState {
-  let count = sfbase::letters_count_of(v)
-  if !(v is Some(codec::Json::Object(_))) || (count == 0 && !settings::flag(v, "whole")) {
-    .LettersWaiting
-  } else if count == 0 {
-    .LettersNone
-  } else {
-    .LettersShown
+  match v {
+    Some(head) if sfbase::letters_typed_of(head) is Some(snap) => {
+      let count = snap.chats.length()
+      if count == 0 && !snap.whole { .LettersWaiting }
+      else if count == 0 { .LettersNone }
+      else { .LettersShown }
+    }
+    Some(codec::Json::Object(_)) => {
+      let count = sfbase::letters_count_of(v)
+      if count == 0 && !settings::flag(v, "whole") { .LettersWaiting }
+      else if count == 0 { .LettersNone }
+      else { .LettersShown }
+    }
+    _ => .LettersWaiting
   }
 }
 

@@ -7,7 +7,9 @@ import "station_sys"
 // the station started, and may still be waiting for the disk), one whose file is missing or was cut short, one whose
 // socket's file is gone. Each is found by what it was started with (native/runner_proc.c), ended with its agent, and its
 // files removed only once it is over: a socket removed under a runner that lives leaves its chat refused for good.
-// Windows' runner is the very process the station started, on a named pipe: nothing here is for it.
+// Windows' runner is on a named pipe, its file is there before it leaves the process the station started, and until then it
+// ends with that one: a start given up is ended by the file (`end_left_starter`), and of the rest only an agent whose
+// runner ended without it is for it (`end_orphan_agent`).
 
 extern "C" fn hu_runner_count(dir : Ptr, id : Ptr) -> Int
 extern "C" fn hu_runner_is(pid : Int, dir : Ptr, id : Ptr) -> Int
@@ -15,6 +17,10 @@ extern "C" fn hu_runner_held(pid : Int) -> Int
 extern "C" fn hu_group_over(pgid : Int, wait_ms : Int) -> Int
 extern "C" fn hu_proc_start(pid : Int) -> UInt64
 extern "C" fn hu_runner_end(dir : Ptr, id : Ptr, launcher : Int, since : UInt64, wait_ms : Int) -> Int
+
+extern "C" fn hu_runner_pid_taken(pid : Int) -> Int
+extern "C" fn hu_runner_stop(pid : Int, started : Int64, wait_ms : Int) -> Int
+extern "C" fn hu_orphan_end(pid : Int, runner : Int, started : Int64, wait_ms : Int) -> Int
 
 let RUNNER_END_WAIT_MS : Int = 3000
 
@@ -92,16 +98,74 @@ fn runner_left_files(dir : String, id : String) -> Bool {
   match derived_short_socket(dir, id) { Some((_, sock)) => station_sys::lstat_raw(sock).is_some(); None => false }
 }
 
+/// Windows: ends the agent, and all it started, that the runner `id` of `dir` left as it ended without it. A release from
+/// before started its runners so that they ended with the station and their agents did not, so its update leaves some:
+/// nobody reads such an agent, and it works on in the same files beside the next one. One is ended only where its
+/// `.json`, its parent and the time it began all say that it is this runner's. Ok(true): one was ended. Err: it cannot be
+/// told, or is not over yet, so none of its id may start. Asks nothing where the runner lives, or elsewhere. Never on
+/// the sessions actor.
+pub fn end_orphan_agent(dir : String, id : String) -> Result[Bool, String] {
+  if station_sys::os_name() != "win32" { return Ok(false) }
+  let (runner, agent, started_at) = match named_agent(dir, id) { Some(v) => v; None => return Ok(false) }
+  match hu_orphan_end(agent, runner, started_at, RUNNER_END_WAIT_MS) {
+    0 => Ok(false)
+    1 => Ok(true)
+    -1 => Err("process " + agent.to_string() + " may be the agent that runner " + id + " left running, and that cannot be told: it was not ended")
+    _ => Err("the agent " + agent.to_string() + " that runner " + id + " left running was ended and has not exited yet")
+  }
+}
+
+/// Whether a process has the pid of the agent that the `.json` of runner `id` names (`end_orphan_agent` tells whose it
+/// is). Looks at that one process alone.
+pub fn may_have_orphan(dir : String, id : String) -> Bool {
+  match named_agent(dir, id) {
+    Some((_, agent, _)) => !station_sys::proc_kill_is_esrch(station_sys::proc_kill(agent, station_sys::SIG_PROBE, false))
+    None => false
+  }
+}
+
+// The runner and the agent that the `.json` of runner `id` names, and when it says they began.
+fn named_agent(dir : String, id : String) -> Option[(Int, Int, Int64)] {
+  let text = match station_sys::read_file_strict(dir + "/" + id + ".json") { Ok(b) => b.to_string(); Err(_) => return None }
+  let doc = match base_codec::json_parse(text) { Ok(Obj(fs)) => base_codec::json_obj(fs); _ => return None }
+  let agent = match base_codec::json_get(doc, "pid") { Some(Num(n, _)) if n > 1.0 && n.to_int().to_double() == n => n.to_int(); _ => return None }
+  match runner_identity(doc) { Some((pid, at)) if pid > 1 && at > 0L => Some((pid, agent, at)); _ => None }
+}
+
+/// Whether runners `a` and `b` may be one agent's: of one id, or one is the other's with the time of its start after it (a
+/// Codex app-server's, started beside a file that was left).
+pub fn same_agent_runner(a : String, b : String) -> Bool {
+  let base = fn(id : String) -> String {
+    let parts = id.split(".")
+    let last = parts[parts.length() - 1]
+    let started = parts.length() > 1 && (match last.to_int64() { Some(n) => n > 0L && n.to_string() == last; None => false })
+    if started { id.slice(0, id.length() - last.length() - 1) } else { id }
+  }
+  base(a) == base(b)
+}
+
+// `runner_start_clear` on Windows: the agents that this id's runners left, ended. Its other files are the new one's.
+fn end_orphans_of(dir : String, id : String) -> Result[Unit, String] {
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    if !name.ends_with(".json") { continue }
+    let other = name.slice(0, name.length() - 5)
+    if same_agent_runner(other, id) { let _ = end_orphan_agent(dir, other)? }
+  }
+  Ok(())
+}
+
 /// Ends the runner `id` of `dir` that `child` started and that did not get ready, with its agent, and removes its files
 /// once it is over. One of the same id from before is let be, and the files are its own. Err: not seen to be over; the
 /// files are kept and none of its id is started meanwhile.
 pub fn end_unready_runner(w : World, child : proc::Child, dir : String, id : String) -> Result[Unit, String] {
-  if station_sys::os_name() == "win32" {
-    let _ = proc::child_kill_tree(w, child)
-    return Ok(())
-  }
   // (`child` is not waited for yet: its pid is its own, over or not)
   let pid = proc::child_pid(child)
+  if station_sys::os_name() == "win32" {
+    let since = hu_proc_start(pid)
+    let _ = proc::child_kill_tree(w, child)
+    let _ = proc::child_wait(w, child)
+    return end_left_starter(dir, id, since.to_int64())
+  }
   let launcher = Some((pid, hu_proc_start(pid)))
   let ended = end_runner_processes(dir, id, launcher~)
   // (what the runner was to be started by: a scope's systemd-run, still at it)
@@ -114,6 +178,24 @@ pub fn end_unready_runner(w : World, child : proc::Child, dir : String, id : Str
     Some(_) => Ok(())
     None => Err("cannot tell whether runner " + id + " still runs")
   }
+}
+
+/// Windows: ends the runner `id` of `dir`, with its agent, that a process which began at `since` (ms) started and that left
+/// it before it was over, and removes its files. It leaves only once its `.json` is there (runner_win.c `rr_ready`), so
+/// with none there, or one from before that process, none did. Asked once that process is over. Err: it cannot be told, or
+/// is not over yet; the files are kept, and its id stays its own (a new runner of it is refused).
+pub fn end_left_starter(dir : String, id : String, since : Int64) -> Result[Unit, String] {
+  let (runner, _, started_at) = match named_agent(dir, id) { Some(v) => v; None => return Ok(()) }
+  if since <= 0L { return Err("cannot tell whether runner " + id + " is from this start: it was not ended") }
+  if started_at < since { return Ok(()) }
+  match hu_runner_stop(runner, started_at, RUNNER_END_WAIT_MS) {
+    0 | 1 => ()
+    -2 => return Err("runner " + id + " was ended and has not exited yet")
+    _ => return Err("runner " + id + " did not get ready and could not be ended")
+  }
+  let _ = end_orphan_agent(dir, id)?
+  remove_runner_files(dir, id)
+  Ok(())
 }
 
 /// Makes sure that no runner `id` of `dir` runs where its `.json` names none (there is none, or it was cut short): one
@@ -133,9 +215,9 @@ pub fn runner_json_cut(text : String) -> Bool {
 
 /// What stands in the way of a new runner `id` of `dir`, and that no station can reach, ended before one is started: one
 /// its `.json` does not name, or names by a pid that is another process's now (`end_unnamed_runner`), or names with its socket's file gone (`end_lost_runner`). Any other
-/// that lives is the new one's to refuse.
+/// that lives is the new one's to refuse. (Windows: `end_orphan_agent`.)
 pub fn runner_start_clear(dir : String, id : String) -> Result[Unit, String] {
-  if station_sys::os_name() == "win32" { return Ok(()) }
+  if station_sys::os_name() == "win32" { return end_orphans_of(dir, id) }
   let text = match station_sys::read_file_strict(dir + "/" + id + ".json") {
     Err(NotFound) => return end_unnamed_runner(dir, id)
     Err(_) => return Ok(())
@@ -170,9 +252,13 @@ pub fn runner_connected(pid : Int) -> Option[Bool] { match hu_runner_held(pid) {
 /// reaped yet does not run. (Windows has no such group: true.)
 pub fn runner_group_over(pgid : Int, wait_ms : Int) -> Bool { hu_group_over(pgid, wait_ms) == 1 }
 
+/// Windows: whether a process that is no runner has `pid` now and nobody may open it, a system service's as a rule, so
+/// that when it began cannot be read. Elsewhere false: there the start of any process can be.
+pub fn runner_pid_taken(pid : Int) -> Bool { hu_runner_pid_taken(pid) == 1 }
+
 /// Whether the runner `id` of `dir` that ran as `pid` is over: no process has that pid, or another one does.
 pub fn runner_pid_over(dir : String, id : String, pid : Int) -> Bool {
-  station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) ||
+  station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) || runner_pid_taken(pid) ||
   (station_sys::os_name() != "win32" && is_runner_process(dir, id, pid) == Some(false))
 }
 

@@ -39,6 +39,7 @@ struct OpenedKeptEntry {
   dirty_targets : Map[String, Bool]
   mut items : Array[base_codec::Json]
   mut items_json : base_codec::Json
+  mut typed_rows : Option[(base_codec::Json, core_bus::Rows[core_bus::TypedOpenedChat])]
 }
 
 let OPENED_PARSED_MAX : Int = 2048
@@ -1250,6 +1251,7 @@ fn ClientCore::chat_opened_cached(
       dirty_targets: Map::new(),
       items: next_items,
       items_json: next_json,
+      typed_rows: None,
     }
     self.opened_kept.put(key, entry)
     self.queue_opened_pack(entry, parent_id, lang, brand_name)
@@ -1454,42 +1456,4 @@ pub fn ClientCore::chat_opened_entries(
     entries.push((present::opened_item(o, at, session, f, if places { place_of(at) } else { None }, lang), at, row_of, thread_of, idx, titled))
   }
   entries
-}
-
-/// A chat topic's value with its `opened` (and `openedText` where it opened any) put in place of the empty one its
-/// view leaves.
-pub fn ClientCore::with_opened(
-  self : ClientCore,
-  value : base_codec::Json,
-  station : String,
-  thread : Option[Int],
-  session : Option[String],
-  lang : String,
-  draw : Option[DrawReads] = None,
-  listed : Option[views::ListedChatRead] = None,
-  held : Option[views::ThreadChatRead] = None,
-  summary : Bool = false,
-  for_sub : Bool = false,
-) -> base_codec::Json {
-  let (row, active) = match views::projected_listed_chat(listed, self.db, station, thread) {
-    Some((_, doc)) => (doc, true)
-    // (its active row as the page's projection read it by its thread, where nothing wrote `chat` since)
-    None if held is Some(h) && thread is Some(th) && views::thread_chat_holds(self.db, h, station, th) => (h.row, true)
-    None => match self.chat_opened_record(station, thread, session) {
-      Some(r) => (parse_lineage_json(r.json), r.archived == 0)
-      None => (base_codec::Json::Null, false)
-    }
-  }
-  let lineage = if active { row } else { self.archived_lineage(station, thread, row) }
-  let related = self.with_chat_lineage(value, station, lineage, lang, draw)
-  if summary {
-    let result = self.with_opened_summary(related, station, row, lang, draw)
-    if for_sub && active { self.schedule_chat_opened_check(station, row) }
-    return result
-  }
-  let (opened, opened_json) = self.chat_opened_cached(station, row, lang, draw=draw)
-  if for_sub && active { self.schedule_chat_opened_check(station, row) }
-  if opened.length() == 0 { return related }
-  let text = i18n::tr(lang, "core-views.opened", args=[("n", opened.length().to_string())])
-  present::cj_with(present::cj_with(related, "opened", opened_json), "openedText", base_codec::json_str(text))
 }

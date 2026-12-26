@@ -1,0 +1,95 @@
+// A person's message on the P2P link, to a station that keeps its answer (`send_kept`): written once however often it
+// comes, so it never waits long on a way gone slow. It is asked on a standby within `mesh::late_most_ms`; where there is
+// none by then another way is looked for, and it is asked there once that is open (`wait_standby_k` looks again). What it
+// was asked on is said on its request's span (docs/perf-telemetry.md), a relay by the number this run gave it alone,
+// never its name or address.
+
+import "base_codec"
+import "effect"
+import "mesh"
+
+struct MessageWays {
+  /// The numbers given to relays (`ClientReports.relay_numbers`).
+  numbers : Map[String, Int]
+  /// The other way it had as it was first asked: `ready`, `missed` (one whose last ping was missed) or `none`.
+  mut standby : String
+  /// Another way was looked for on its behalf.
+  mut explored : Bool
+  mut first : Option[Int]
+  mut again : Option[Int]
+  mut answered : Option[Int]
+}
+
+/// What is said of a message with `headers`: on its request's span where that is reported.
+fn MeshStationTransport::message_ways(self : MeshStationTransport, headers : Array[(String, String)]) -> MessageWays {
+  let numbers = match self.trace_reports { Some(r) => r.relay_numbers; None => Map::new() }
+  let ways = MessageWays::{ numbers, standby: "", explored: false, first: None, again: None, answered: None }
+  match (self.trace_reports, header_said(headers, "traceparent")) {
+    (Some(r), Some(parent)) if r.enabled && parent.length() == 55 && r.span_paths.contains(parent.slice(36, 52)) =>
+    r.span_ways.set(parent.slice(36, 52), ways)
+    _ => ()
+  }
+  ways
+}
+
+/// The relay `link` goes through, by its number from 1; 0 for a way through none, None where that is not known yet.
+fn MessageWays::relay_of(self : MessageWays, link : mesh::Link) -> Option[Int] {
+  match link.speed_key() {
+    // (`speed_key` leaves the LAN out: its speed is never measured)
+    None => if link.pin == Some("lan") { Some(0) } else { None }
+    Some(key) =>
+    if client_path_category(key) != "relay" {
+      Some(0)
+    } else {
+      match self.numbers.get(key) {
+        Some(n) => Some(n)
+        None => {
+          let n = self.numbers.length() + 1
+          self.numbers.set(key, n)
+          Some(n)
+        }
+      }
+    }
+  }
+}
+
+fn MessageWays::asked_on(self : MessageWays, m : mesh::Mesh, link : mesh::Link) -> Unit {
+  if self.standby != "" {
+    if self.again.is_none() { self.again = self.relay_of(link) }
+    return
+  }
+  self.standby = match m.late_standby(link) {
+    Some(l) => if l.missed == 0 { "ready" } else { "missed" }
+    None => "none"
+  }
+  self.first = self.relay_of(link)
+}
+
+fn MessageWays::answered_on(self : MessageWays, link : mesh::Link) -> Unit {
+  self.answered = self.relay_of(link)
+}
+
+/// The standby looked for as the message waits: the mesh's, or another way looked for once it waited
+/// `mesh::late_most_ms` with none.
+fn MessageWays::standby_of(self : MessageWays, m : mesh::Mesh, rt : effect::Runtime) -> (mesh::Link) -> Option[mesh::Link] {
+  let since = rt.now()
+  fn(link : mesh::Link) -> Option[mesh::Link] {
+    let standby = m.late_standby(link)
+    if standby.is_none() && rt.now() - since >= mesh::late_most_ms.to_int64() && m.late_explore(link) {
+      self.explored = true
+    }
+    standby
+  }
+}
+
+fn MessageWays::put_on(self : MessageWays, span : ClientSpan) -> Unit {
+  if self.standby == "" { return }
+  span.put("stillfail.standby", base_codec::json_str(self.standby))
+  if self.explored { span.put("stillfail.explored", base_codec::json_bool(true)) }
+  for x in [("first", self.first), ("again", self.again), ("answered", self.answered)] {
+    match x.1 {
+      Some(n) => span.put("stillfail.relay." + x.0, base_codec::json_int(n))
+      None => ()
+    }
+  }
+}

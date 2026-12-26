@@ -623,7 +623,7 @@ if part ts; then
   if touches '^client/i18n/catalog/.*/station\.refused\.json$|^pion/client-core/(packages/i18n/src/catalog_gen|test/refusal-matcher-fragments\.test\.mjs$)|^scripts/gen-pion-i18n\.mjs$'; then
     step --inline "a station refusal's words are taken by no other matcher" node --test pion/client-core/test/refusal-matcher-fragments.test.mjs
   fi
-  if touches '^station/src/api/routes/changed\.ts$|^pion/client-core/(packages/sync/src/sync_scheduler\.pion|test/parity-b6c1-sync\.test\.mjs)$'; then
+  if touches '^pion/station/packages/(reader_serve/src/proto|readops_core/src/changed)\.pion$|^pion/client-core/(packages/sync/src/sync_scheduler\.pion|test/parity-b6c1-sync\.test\.mjs)$'; then
     step --inline "what the core asks of a station's changed rows" node --test pion/client-core/test/parity-b6c1-sync.test.mjs
   fi
   if touches '^pion/app/scripts/(bench-android\.sh|test_bench_android\.py)$'; then
@@ -673,9 +673,9 @@ if part ts; then
     step "L4ES images: shell syntax, the relay's start script and units" sh -c 'bash -n scripts/l4es-image.sh station/l4es/mk-image.sh cloud/l4es/mk-relay.sh cloud/l4es/mk-entry.sh && python3 cloud/l4es/test_relay.py'
   fi
   # Guarded monoid.link Worker deploy and PITR drill scripts, strict config allowlists, and real wrangler --dry-run tests.
-  if touches '^(cloud/(monoid-link/|wrangler.*\.jsonc$|deploy\.py$)|\.github/workflows/(deploy-link|pitr-drill-link|release-link-cli)\.yml$)'; then
+  if touches '^(cloud/(monoid-link/|wrangler.*\.jsonc$|deploy\.py$)|\.github/workflows/(deploy-link|deploy-link-web|pitr-drill-link|release-link-cli)\.yml$)'; then
     prep cloud deps cloud
-    step "monoid.link Worker deploy & PITR drill guards" after cloud sh -c 'python3 -m unittest cloud/monoid-link/deploy_test.py && python3 -m unittest cloud/monoid-link/pitr_drill_test.py && python3 -m unittest cloud/monoid-link/bundle_crypto_test.py && python3 -m unittest cloud/monoid-link/cli_release_test.py'
+    step "monoid.link Worker deploy & PITR drill guards" after cloud sh -c 'python3 -m unittest cloud/monoid-link/deploy_test.py && python3 -m unittest cloud/monoid-link/web_deploy_test.py && python3 -m unittest cloud/monoid-link/pitr_drill_test.py && python3 -m unittest cloud/monoid-link/bundle_crypto_test.py && python3 -m unittest cloud/monoid-link/cli_release_test.py'
   fi
   if touches '^scripts/(deployed-marker|test_deployed_marker)\.py$|^\.github/workflows/(pipeline|beta-station|stable)\.yml$'; then
     step "CI: release deployment markers" python3 scripts/test_deployed_marker.py
@@ -1095,6 +1095,10 @@ if part ts; then
   # Every route the members' read lane answers is in its equivalence run (host_connects/tests read_lane_routes_gen.pion).
   if touches '^pion/station-host/(host_sessions/src/|tests/e2e/(read_lane_routes|pion_routes|pion_cond|route_scan_common)\.py$|host_connects/tests/src/read_lane_routes_gen\.pion$)|^pion/station/packages/reader_serve/'; then
     step --inline "station-host: the read lane's routes generated anew" python3 pion/station-host/tests/e2e/read_lane_routes.py --check
+  fi
+  # Every member route the Node station had is the Pion station's too (the routes' own list: member-routes-by-node.json).
+  if touches '^pion/station-host/(host_[a-z_]+/src/|tests/e2e/((member_routes_check|pion_routes|pion_cond|route_scan_common)\.py|member-routes-by-node\.json)$)|^pion/station/packages/reader_serve/'; then
+    step --inline "station-host: every member route the Node station had" python3 pion/station-host/tests/e2e/member_routes_check.py
   fi
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts

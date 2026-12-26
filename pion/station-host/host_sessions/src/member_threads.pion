@@ -36,7 +36,7 @@ fn ensure_conversation_chat_in_db(db : sql_db::Db, key : String, email : String,
         let id_j = sql_db::int64_to_json(id)
         let origin_j = sql_db::int64_to_json(origin_id)
         if default_hidden != 0L {
-          let _ = t.run("UPDATE threads SET default_hidden = 1 WHERE id = ?1",[id_j])?
+          let _ = t.run_outflow_thread("UPDATE threads SET default_hidden = 1 WHERE id = ?1",[id_j],id)?
         }
         let _ = t.run("INSERT OR IGNORE INTO hidden_chats (viewer, thread) SELECT viewer, ?1 FROM hidden_chats WHERE thread = ?2",[id_j,origin_j])?
         let _ = t.run("INSERT OR IGNORE INTO shown_chats (viewer, thread) SELECT viewer, ?1 FROM shown_chats WHERE thread = ?2",[id_j,origin_j])?

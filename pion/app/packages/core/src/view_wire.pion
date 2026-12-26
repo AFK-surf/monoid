@@ -42,7 +42,7 @@ fn view_wire(text : String) -> Option[codec::Json] {
   match codec::parse_json(text.slice(0, from) + "0" + rest) {
     Ok(codec::Json::Object(m)) => {
       m.set("value", mark)
-      typed_came(mark, view, Option::None)
+      typed_came(mark, view)
       Some(codec::Json::Object(m))
     }
     _ => Option::None

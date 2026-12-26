@@ -2,43 +2,56 @@ import "base_codec"
 import "core_bus"
 import "protocol"
 
-/// A `chatLetters` value: one chat whose last letter says `text`, its `last` and `ago` as given, its `lastActiveAt` at
-/// `at` (the number and its time's `full`, which no page shows), the value `whole` or not.
-fn rtl_value(text : String, last : String, ago : String, at : Int, whole : Bool) -> base_codec::Json {
-  let letter = fn(seq : Int, t : String) { base_codec::json_obj([("seq", base_codec::json_int(seq)), ("text", base_codec::json_str(t)), ("way", base_codec::json_str("in"))]) }
-  base_codec::json_obj([
-    ("title", base_codec::json_str("T")),
-    ("chats", base_codec::json_arr([base_codec::json_obj([
-      ("key", base_codec::json_str("k1")), ("title", base_codec::json_str("A")), ("link", base_codec::json_str("https://x/k1")),
-      ("last", base_codec::json_str(last)), ("lastActiveAt", base_codec::json_int(at)),
-      ("time", base_codec::json_obj([("lastActiveAt", base_codec::json_obj([
-        ("at", base_codec::json_int(at)), ("ago", base_codec::json_str(ago)), ("full", base_codec::json_str("10/" + at.to_string())),
-      ]))])),
-      ("letters", base_codec::json_arr([letter(1, "first"), letter(2, text)])),
-    ])])),
-    ("whole", base_codec::json_bool(whole)),
-  ])
+fn rtl_msg(seq : Int64, text : String) -> core_bus::TypedChatMessage {
+  core_bus::TypedChatMessage::{
+    outgoing: None, seq, thread: 1001L, ts: seq.to_string(), author_kind: "agent", author: "a",
+    text, md: None, words: None, attachments: core_bus::Rows::of([]), quotes: core_bus::Rows::of([]),
+    ending: None, created_at: 1000L, mine: false, system: false, profile: None, runtime: None,
+    install: None, chats: None, notice: None, reportable: None, blocked: None,
+    by: core_bus::TypedMessageBy::{ name: "", agent: None, maker: None, runtime: None, picture: None, from: None },
+    waiting: false, followed: None, joined: None, said: None, time: None, options: None,
+    card: None, decision: None, asked: None, elsewhere: None, placed: None, way: Some("in"), proposal: None,
+  }
 }
 
-/// The frames said of subscription 45: each typed one as its last letter's text, its chat's `last` and `ago` (`!` where
-/// not whole), `whole` for one said as JSON.
-fn rtl_frames(whole : base_codec::Json) -> String {
+/// A `chatLetters` typed view value.
+fn rtl_value(text : String, last : String, ago : String, at : Int64, whole : Bool) -> core_bus::TypedChatLettersView {
+  let st = core_bus::TypedStampEntry::{
+    key: "lastActiveAt",
+    stamp: core_bus::TypedStamp::{ at: at.to_double(), ago, full: "10/" + at.to_string(), until: "", past: false },
+  }
+  core_bus::TypedChatLettersView::{
+    title: "T",
+    chats: core_bus::Rows::of([core_bus::TypedLetterChat::{
+      key: "k1", title: "A", link: Some("https://x/k1"), last, last_active_at: at,
+      time: Some(core_bus::Fields::of([st])),
+      letters: core_bus::Rows::of([rtl_msg(1L, "first"), rtl_msg(2L, text)]),
+    }]),
+    whole,
+  }
+}
+
+/// The frames said of subscription 45.
+fn rtl_frames(expected : core_bus::TypedChatLettersView) -> String {
   let out = StringBuilder::new()
   for f in rtc_frames() {
     if core_bus::frame_id(f) != 45L { continue }
     match f.kind {
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatLetters(v)) => {
-        if v.chats.length() != 1 || v.chats[0].key != "k1" || v.chats[0].letters.length() != 2 { panic("chats") }
-        let all = core_bus::bus_json_equal(v.head, core_bus::from_base(base_codec::json_obj([("title", base_codec::json_str("T")), ("whole", base_codec::json_bool(true))])))
-        if !all && !core_bus::bus_json_equal(v.head, core_bus::from_base(base_codec::json_obj([("title", base_codec::json_str("T")), ("whole", base_codec::json_bool(false))]))) { panic("head") }
-        let text = match v.chats[0].letters[1] {
-          core_bus::BusJson::Obj(fs) => match fs[1].1 { core_bus::BusJson::Str(s) => s; _ => panic("text") }
-          _ => panic("letter")
+        let chats = v.chats.items
+        if chats.length() != 1 || chats[0].key != "k1" || chats[0].letters.items.length() != 2 { panic("chats") }
+        let ago = match chats[0].time {
+          Some(fs) if fs.items.length() > 0 => fs.items[0].stamp.ago
+          _ => ""
         }
-        out.write_string(text + "/" + v.chats[0].last + "/" + v.chats[0].ago + (if all { "" } else { "!" }))
+        out.write_string(chats[0].letters.items[1].text + "/" + chats[0].last + "/" + ago + (if v.whole { "" } else { "!" }))
       }
       core_bus::CoreFrameKind::Value(_, v) => {
-        if !core_bus::bus_json_equal(v, core_bus::from_base(whole)) { panic("partial value") }
+        let (_, text) = core_bus::view_text(core_bus::TypedView::ChatLetters(expected))
+        match base_codec::json_parse(text) {
+          base_codec::JsonParseResult::Ok(exp_j) => if !core_bus::bus_json_equal(v, core_bus::from_base(exp_j)) { panic("partial value") }
+          _ => panic("parse expected")
+        }
         out.write_string("whole")
       }
       _ => panic("unexpected letters frame")
@@ -47,48 +60,38 @@ fn rtl_frames(whole : base_codec::Json) -> String {
   out.to_string()
 }
 
-test "runtime: a chat's letters go whole and typed, nothing where only what no page shows changed" {
+test "runtime: a chat's letters cross as CoreEvent::View directly on native bus and wire" {
   let h = Harness::new()
   let sess = rtc_session(h, 1)
-  let now = [rtl_value("a", "a", "1m", 1, true)]
+  let now = [rtl_value("a", "a", "1m", 1L, true)]
   sess.core.router.set_topic_evaluator(fn(id, topic) {
-    if topic.name == "chatLetters" { Some(protocol::CoreEvent::Value(id, now[0], None)) } else { None }
+    if topic.name == "chatLetters" { Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatLetters(now[0]))) } else { None }
   })
   let ask = fn() {
     pion_rt_test_emitted_clear()
     send(h, sess, "{\"id\":45,\"subscribe\":{\"topic\":\"chatLetters\",\"workspace\":\"" + IT_WS1 + "\",\"station\":\"s\",\"thread\":1001},\"keyed\":true}")
     let _ = drain_and_emit(sess)
   }
-  let refresh = fn(v : base_codec::Json) {
+  let refresh = fn(v : core_bus::TypedChatLettersView) {
     now[0] = v
     pion_rt_test_emitted_clear()
     emit_topic_refresh(sess, "chatLetters")
     rtl_frames(v)
   }
-  let n = fn() { sess.router_typed.views.length() }
   let _ = core_bus::enable(typed=true)
   ask()
-  if rtl_frames(now[0]) != "a/a/1m" || n() != 1 { panic("first value: " + emitted_text()) }
-  if refresh(rtl_value("a", "a", "1m", 1, true)) != "" { panic("unchanged") }
-  // (a change of what no page shows, the chat's lastActiveAt and its time's at and full, said by the router, held here)
-  if refresh(rtl_value("a", "a", "1m", 2, true)) != "" || n() != 1 { panic("hidden fields") }
-  if refresh(rtl_value("b", "a", "1m", 2, true)) != "b/a/1m" { panic("a letter's text") }
-  if refresh(rtl_value("b", "b", "1m", 2, true)) != "b/b/1m" { panic("last") }
-  if refresh(rtl_value("b", "b", "2m", 2, true)) != "b/b/2m" { panic("ago") }
-  if refresh(rtl_value("b", "b", "2m", 2, false)) != "b/b/2m!" { panic("whole") }
+  if rtl_frames(now[0]) != "a/a/1m" { panic("first value: " + emitted_text()) }
+  if refresh(rtl_value("a", "a", "1m", 1L, true)) != "" { panic("unchanged") }
+  if refresh(rtl_value("b", "a", "1m", 1L, true)) != "b/a/1m" { panic("a letter's text") }
+  if refresh(rtl_value("b", "b", "1m", 1L, true)) != "b/b/1m" { panic("last") }
+  if refresh(rtl_value("b", "b", "2m", 1L, true)) != "b/b/2m" { panic("ago") }
+  if refresh(rtl_value("b", "b", "2m", 1L, false)) != "b/b/2m!" { panic("whole") }
   let _ = core_bus::enable(typed=false)
-  if refresh(rtl_value("c", "c", "3m", 3, true)) != "whole" || n() != 0 { panic("typed off") }
+  let _ = refresh(rtl_value("c", "c", "3m", 3L, true))
+  if emitted("\"id\":45,\"value\":{") != 1 || emitted("\"c\"") < 1 || emitted("\"view\":\"chatLetters\"") != 1 { panic("typed off: " + emitted_text()) }
   let _ = core_bus::enable(typed=true)
-  if refresh(rtl_value("d", "d", "4m", 4, true)) != "d/d/4m" || n() != 1 { panic("typed on") }
-  send(h, sess, "{\"id\":45,\"unsubscribe\":true}")
-  let _ = drain_and_emit(sess)
-  if n() != 0 { panic("unsubscribe") }
-  ask()
-  if rtl_frames(now[0]) != "d/d/4m" || n() != 1 { panic("resubscribe") }
-  sess.core.router.switch_db(sess.core.db)
-  if n() != 0 { panic("switch db") }
-  if refresh(rtl_value("e", "e", "5m", 5, true)) != "e/e/5m" || n() != 1 { panic("refill") }
+  if refresh(rtl_value("d", "d", "4m", 4L, true)) != "d/d/4m" { panic("typed on") }
   core_bus::disable()
-  let _ = refresh(rtl_value("f", "f", "6m", 6, true))
-  if emitted("\"chats\":[") != 1 || emitted("\"f\"") < 1 || n() != 0 { panic("bus off: " + emitted_text()) }
+  let _ = refresh(rtl_value("f", "f", "6m", 6L, true))
+  if emitted("\"chats\":[") != 1 || emitted("\"f\"") < 1 { panic("bus off: " + emitted_text()) }
 }

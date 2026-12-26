@@ -13,12 +13,14 @@ test "project_card, quick_options, resolve_card_options, and cards_in_messages h
       ]),
     ),
   ])
-  let (shown, opts_opt) = project_card(raw_card, lang="en")
+  let (shown_t, opts_opt) = project_card(raw_card, lang="en")
+  let shown = ct_json(shown_t)
   if !j_bool(shown, "multiple") {
     panic("expected multiple: true on projected card")
   }
-  let opts = opts_opt.unwrap_or([])
-  if opts.length() != 3 || j_str(opts[0], "label") != "Alpha" || j_str(opts[1], "label") != "Beta" || j_str(opts[2], "label") != "Gamma" {
+  let empty_opts : Array[core_bus::TypedDecisionOption] = []
+  let opts = match opts_opt { Some(r) => r.items; None => empty_opts.take_imm() }
+  if opts.length() != 3 || opts[0].label != "Alpha" || opts[1].label != "Beta" || opts[2].label != "Gamma" {
     panic("multi-select must preserve original option order")
   }
   if quick_options(raw_card).is_some() {
@@ -54,7 +56,7 @@ test "project_card, quick_options, resolve_card_options, and cards_in_messages h
   }
 
   // cards_in_messages: 2+ options with "- " prefix
-  let msgs = [
+  let msgs = ct_msgs_of([
     base_codec::json_obj([
       ("seq", base_codec::json_int(1)),
       ("ts", base_codec::json_str("t1")),
@@ -69,9 +71,9 @@ test "project_card, quick_options, resolve_card_options, and cards_in_messages h
       ("text", base_codec::json_str("- Gamma\n- Alpha")),
       ("quotes", base_codec::json_arr([base_codec::json_obj([("ts", base_codec::json_str("t1"))])])),
     ]),
-  ]
+  ])
   cards_in_messages(msgs, Some(None), [], "en")
-  let dec = base_codec::json_get(msgs[0], "decision").unwrap_or(base_codec::Json::Null)
+  let dec = base_codec::json_get(ct_json(msgs[0]), "decision").unwrap_or(base_codec::Json::Null)
   if j_opt_str(dec, "chosen").is_some() {
     panic("2+ chosen options should not set singular chosen")
   }
@@ -84,7 +86,7 @@ test "project_card, quick_options, resolve_card_options, and cards_in_messages h
   }
 
   // cards_in_messages: single choice on multi-select card
-  let msgs_one = [
+  let msgs_one = ct_msgs_of([
     base_codec::json_obj([
       ("seq", base_codec::json_int(1)),
       ("ts", base_codec::json_str("t1")),
@@ -99,9 +101,9 @@ test "project_card, quick_options, resolve_card_options, and cards_in_messages h
       ("text", base_codec::json_str("Beta")),
       ("quotes", base_codec::json_arr([base_codec::json_obj([("ts", base_codec::json_str("t1"))])])),
     ]),
-  ]
+  ])
   cards_in_messages(msgs_one, Some(None), [], "en")
-  let dec1 = base_codec::json_get(msgs_one[0], "decision").unwrap_or(base_codec::Json::Null)
+  let dec1 = base_codec::json_get(ct_json(msgs_one[0]), "decision").unwrap_or(base_codec::Json::Null)
   if j_str(dec1, "chosen") != "Beta" || j_arr(dec1, "chosenOptions").length() != 1 {
     panic("expected singular chosen + chosenOptions for 1-item multi-select answer")
   }

@@ -11,7 +11,7 @@ fn summary_chat(c : ClientCore, summary : Bool) -> base_codec::Json {
   let params = [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)), ("compact", base_codec::json_bool(true))]
   if summary { params.push(("openedSummary", base_codec::json_bool(true))) }
   match c.answer_chat_topic(1L, protocol::Topic::{ name: "chat", params }, c.own_topic_host()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(ev) => st_ev_json(ev)
     _ => panic("missing chat")
   }
 }
@@ -60,7 +60,7 @@ test "opened summary: compact and full subscriptions, live changes and placed re
   om_must(b6a_json(placed).contains("Station A") && b6a_json(placed).contains("agents"), "marks and agents")
   om_must(b6a_json(summary_list(c, q="子会话")).contains("Station A"), "placed search")
   let draw = DrawReads::new()
-  let _ = c.with_opened_summary(base_codec::json_obj([]), CO_ST, co_parent("parent-0", 7, raw), c.lang, Some(draw))
+  let _ = c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, co_parent("parent-0", 7, raw), c.lang, Some(draw))
   let names : Map[String, Bool] = Map::new()
   names.set("sub-2", true)
   om_must(draw.summary_touched(CO_ST + "\u{1}", names, false), "led dependency")
@@ -157,7 +157,7 @@ test "opened summary: column decisions agree with full records" {
     if row.3 || row.1 == done { om_must(tone == "", "empty tone " + doc) }
     if row.1 == queued { om_must(tone == "run", "queued " + doc) }
     if row.1.starts_with(aborted) && row.1.contains("'need'") { om_must(tone == "need", "aborted lead " + doc) }
-    let view = c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, None)
+    let view = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, None))
     om_must(j_str(base_codec::json_get(view, "openedSummary").unwrap_or(base_codec::Json::Null), "tone") == opened_item_tone(item), "full tone " + doc + " view=" + b6a_json(view) + " item=" + b6a_json(item))
   }
   sh.dispose()
@@ -173,7 +173,7 @@ test "opened summary: page reuse follows aliases, access, moves and direct write
   om_run(c.db, "UPDATE chat SET station='ws/b' WHERE id='sub-4'")
   let parent = co_parent("parent-0", 7, [b6a_q("{'session':'alias','led':true}")])
   let read = fn(row : base_codec::Json) -> String {
-    let v = c.with_opened_summary(base_codec::json_obj([]), CO_ST, row, c.lang, Some(d))
+    let v = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, row, c.lang, Some(d)))
     j_str(base_codec::json_get(v, "openedSummary").unwrap_or(base_codec::Json::Null), "tone")
   }
   om_must(read(parent) == "run", "cold")
@@ -265,7 +265,7 @@ test "opened summary: switching chats reuses a split summary through both entry 
   }
   c.forget_chat_pages(chat_page_key(CO_ST, 7))
   let direct = sh.ran.length()
-  let got = c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, Some(DrawReads::new()))
+  let got = st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, Some(DrawReads::new())))
   om_must(summary_bytes(got) == first && sh.ran.length() == direct, "new draw reuses summary")
   sh.dispose()
 }
@@ -282,7 +282,7 @@ fn summary_child(id : String, session : String, state : String, archived : Bool)
 }
 
 fn summary_read(c : ClientCore, parent : base_codec::Json) -> String {
-  summary_bytes(c.with_opened_summary(base_codec::json_obj([]), CO_ST, parent, c.lang, Some(DrawReads::new())))
+  summary_bytes(st_view_json(c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, parent, c.lang, Some(DrawReads::new()))))
 }
 
 test "opened summary: SSE patches single targets including changed aliases" {
