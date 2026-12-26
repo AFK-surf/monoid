@@ -38,8 +38,8 @@ const run: Run = runOn(execFile);
 
 /// Apple Silicon's GPU from `ioreg -rc AGXAccelerator -d1`, including its device utilization where reported.
 export function appleGpu(ioreg: string): Gpu | null {
-  const name = /"model" = "([^"]+)"/.exec(ioreg)?.[1];
-  const cores = /"gpu-core-count" = (\d+)/.exec(ioreg)?.[1];
+  const name = /"model"\s*=\s*"([^"]+)"/.exec(ioreg)?.[1];
+  const cores = /"gpu-core-count"\s*=\s*(\d+)/.exec(ioreg)?.[1];
   const busy = /"Device Utilization %"\s*=\s*(\d+)/.exec(ioreg)?.[1];
   if (name === undefined && cores === undefined && busy === undefined) return null;
   const percent = busy === undefined ? null : Number(busy);
@@ -72,7 +72,7 @@ export function windowsAmdGpus(json: string): Gpu[] {
       if (typeof controller !== "object" || controller === null) return [];
       const c = controller as Record<string, unknown>;
       if (typeof c.Name !== "string" || c.Name.trim() === "") return [];
-      const id = typeof c.PNPDeviceID === "string" ? /(?:^|&)DEV_([0-9a-f]{4})(?:&|$)/i.exec(c.PNPDeviceID)?.[1] : undefined;
+      const id = typeof c.PNPDeviceID === "string" ? /(?:^|&)DEV_([0-9a-f]{4})(?:[&\\]|$)/i.exec(c.PNPDeviceID)?.[1] : undefined;
       return amdIntegrated(id) ? [] : [{ name: c.Name.trim() }];
     });
   } catch {
@@ -128,8 +128,22 @@ export class Gpus {
     this.run = options.run ?? run;
     this.os = options.os ?? platform.os;
     this.arch = options.arch ?? process.arch;
-    this.now = options.now ?? wall.now;
+    this.now = options.now ?? (() => wall.mono());
     this.linuxRead = options.linux ?? (() => linuxGpus(this.run));
+  }
+
+  private stale(entry: { at: number } | null, keepMs: number): boolean {
+    if (entry === null) return true;
+    const elapsed = this.now() - entry.at;
+    return elapsed < 0 || elapsed >= keepMs;
+  }
+
+  private invoke<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
+    try {
+      return Promise.resolve(fn()).catch(() => fallback);
+    } catch {
+      return Promise.resolve(fallback);
+    }
   }
 
   /// The GPUs as last read, none asked or waited for: what `read` answers once its commands have answered at least
@@ -154,46 +168,48 @@ export class Gpus {
   /// new one comes the last is given (the first is waited for, GPU_WAIT_MS at most).
   async read(): Promise<Gpu[] | null> {
     const gpus: Gpu[] = [];
-    if (this.os === "macos" && this.arch === "x64" && this.macDisplaysAsking === null && (this.macDisplays === null || this.now() - this.macDisplays.at >= MAC_DISPLAYS_KEEP_MS)) {
+    if (this.os === "macos" && this.arch === "x64" && this.macDisplaysAsking === null && this.stale(this.macDisplays, MAC_DISPLAYS_KEEP_MS)) {
       const at = this.now();
-      this.macDisplaysAsking = this.run("system_profiler", ["SPDisplaysDataType", "-json"], GPU_WAIT_MS).catch(() => null).then((out) => {
+      this.macDisplaysAsking = this.invoke(() => this.run("system_profiler", ["SPDisplaysDataType", "-json"], GPU_WAIT_MS), null).then((out) => {
         const cards = typeof out === "string" ? macDiscreteGpus(out) : [];
         this.macDisplays = { at, cards };
         return cards;
       }).finally(() => (this.macDisplaysAsking = null));
     }
-    if (this.os === "linux" && this.linuxAsking === null && (this.linux === null || this.now() - this.linux.at >= NVIDIA_KEEP_MS)) {
+    if (this.os === "linux" && this.linuxAsking === null && this.stale(this.linux, NVIDIA_KEEP_MS)) {
       const at = this.now();
-      this.linuxAsking = this.linuxRead().catch(() => []).then((cards) => {
+      this.linuxAsking = this.invoke(() => this.linuxRead(), []).then((cards) => {
         this.linux = { at, cards };
         return cards;
       }).finally(() => (this.linuxAsking = null));
     }
-    if (this.os === "windows" && this.windowsAsking === null && (this.windows === null || this.now() - this.windows.at >= NVIDIA_KEEP_MS)) {
+    if (this.os === "windows" && this.windowsAsking === null && this.stale(this.windows, NVIDIA_KEEP_MS)) {
       const at = this.now();
-      this.windowsAsking = this.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_AMD], GPU_WAIT_MS).catch(() => null).then((out) => {
+      this.windowsAsking = this.invoke(() => this.run("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_AMD], GPU_WAIT_MS), null).then((out) => {
         const found = typeof out === "string" ? windowsAmdGpus(out) : [];
         this.windows = { at, gpus: found };
         return found;
       }).finally(() => (this.windowsAsking = null));
     }
     if (this.os === "macos" && this.arch === "arm64") {
-      if (this.appleAsking === null && (this.apple === null || this.now() - this.apple.at >= NVIDIA_KEEP_MS)) {
+      if (this.appleAsking === null && this.stale(this.apple, NVIDIA_KEEP_MS)) {
         const at = this.now();
-        this.appleAsking = this.run("ioreg", ["-rc", "AGXAccelerator", "-d1"], GPU_WAIT_MS).catch(() => null).then((out) => {
+        this.appleAsking = this.invoke(() => this.run("ioreg", ["-rc", "AGXAccelerator", "-d1"], GPU_WAIT_MS), null).then((out) => {
           const gpu = typeof out === "string" ? appleGpu(out) : null;
           this.apple = { at, gpu };
           return gpu;
         }).finally(() => (this.appleAsking = null));
       }
-      const apple = this.apple?.gpu ?? (this.appleAsking ? await this.appleAsking : null);
+      const apple = this.apple !== null ? this.apple.gpu : (this.appleAsking ? await this.appleAsking : null);
       if (apple !== null) gpus.push(apple);
     }
     if (!this.absent) {
-      if (this.asking === null && (this.nvidia === null || this.now() - this.nvidia.at >= NVIDIA_KEEP_MS)) {
+      if (this.asking === null && this.stale(this.nvidia, NVIDIA_KEEP_MS)) {
         const at = this.now();
-        this.asking = this.run("nvidia-smi", ["--query-gpu=name,memory.total,memory.used,utilization.gpu", "--format=csv,noheader,nounits"], GPU_WAIT_MS)
-          .catch(() => null)
+        this.asking = this.invoke(
+          () => this.run("nvidia-smi", ["--query-gpu=name,memory.total,memory.used,utilization.gpu", "--format=csv,noheader,nounits"], GPU_WAIT_MS),
+          null,
+        )
           .then((out) => {
             if (out === undefined) this.absent = true;
             const found = typeof out === "string" ? nvidiaGpus(out) : [];
