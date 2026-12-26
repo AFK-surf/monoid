@@ -3850,8 +3850,12 @@ fn take_in_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, stati
       sfbase::toast_later(no_files_reason(src, r))
     }
   }
-  // (taking but while it `waits` (a new chat held with no station yet): what is given meanwhile waits for it, taken in
-  // as it stops waiting; its station another, taken on, what comes then going up to the one it is on)
+  // (taking but while it `waits` (a new chat held with no station yet) or is parked off the active stack: what is given
+  // meanwhile goes to the newest active duplicate or waits until one wakes)
+  let active = match v.lent(sfbase::covered_park_lent) {
+    Some(p) => p.on_active_stack
+    Option::None => fn() { true }
+  }
   let off : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
   let let_go = fn() {
     match off.v {
@@ -3862,13 +3866,24 @@ fn take_in_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, stati
       Option::None => ()
     }
   }
-  v.reacts(fn() { !waits() }, fn(on) {
+  let sync_taker = fn(on : Bool) {
     if !on {
       let_go()
     } else if off.v is Option::None {
-      off.v = Some(sfbase::draft_taker(w.key, take))
+      off.v = Some(sfbase::draft_taker(w.key, take, active=active))
+    } else {
+      sfbase::draft_wake(w.key)
     }
-  })
+  }
+  v.reacts(fn() { active() && !waits() }, sync_taker)
+  v.on_rest(fn() {
+    // Releasing on rest avoids leaving a parked subtree registered ahead of a live duplicate.
+    if !signals::untracked(active) {
+      let_go()
+    }
+  }, wake=fn() {
+    sync_taker(signals::untracked(fn() { active() && !waits() }))
+  }) |> ignore
   v.owns(let_go) |> ignore
 }
 

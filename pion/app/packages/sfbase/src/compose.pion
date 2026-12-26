@@ -146,6 +146,21 @@ fn writing_picture_drop(id : String) -> Unit {
 }
 
 ///|
+fn writing_drop_local(id : String) -> Unit {
+  let picture = collections::ordered_map_get_mapkey(writing_pictures, id)
+  writing_went.remove(id)
+  writing_stations.remove(id)
+  writing_seeds.remove(id)
+  writing_sizes.remove(id)
+  writing_unseen.remove(id)
+  writing_picture_drop(id)
+  match picture {
+    Some(p) => sent_picture_let_go(p)
+    Option::None => ()
+  }
+}
+
+///|
 // moved to 00_init_order.pion: writing_went
 
 ///|
@@ -637,6 +652,8 @@ fn writing_act(src : Source, w : Writing, what : String, params : collections::O
           w.state.on_non_text_settled = Option::None
           let said = settings::text(Some(e), "message")
           settle_err = Some(if said != "" { said } else { sf::t("web-main.outside.changed") })
+        } else if what == "add" {
+          settle_err = Some(dv_error(e))
         }
       }
     }
@@ -862,6 +879,10 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
         }
       }))
     }
+  }, done=fn(r) {
+    if r is Err(_) {
+      writing_drop_local(id)
+    }
   }, bytes=bytes, moves=true)
 }
 
@@ -908,7 +929,11 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
     Option::None => ()
   }
   shown_waiting(src, w, station, shown)
-  writing_act(src, w, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(pairs) }), show=fn(w) { w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)])) }, moves=true)
+  writing_act(src, w, "add", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("files", codec::Json::Array([codec::Json::Object(one)]))]; collections::ordered_map_from_array(pairs) }), show=fn(w) { w.state.files.set(collections::arr_concat(w.state.files.get(), [codec::Json::Object(shown)])) }, done=fn(r) {
+    if r is Err(_) {
+      writing_drop_local(id)
+    }
+  }, moves=true)
 }
 
 ///|

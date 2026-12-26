@@ -593,7 +593,7 @@ let suggested_most : Int = 64
 let given_waiting : collections::OrderedMap[String, Array[Given]] = collections::ordered_map_new()
 
 // origin: compose_given.mbt:30:1:46:65
-let given_takers : collections::OrderedMap[String, () -> Unit] = collections::ordered_map_new()
+let given_takers : collections::OrderedMap[String, Array[(() -> Unit, () -> Bool)]] = collections::ordered_map_new()
 
 // origin: compose_recall.mbt:10:5:42:61
 pub let writing_recalled : collections::OrderedSet[String] = collections::ordered_set_from_array([])
