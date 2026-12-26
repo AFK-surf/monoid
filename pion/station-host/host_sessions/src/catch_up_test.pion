@@ -109,10 +109,10 @@ test "catch up: only the waits that are over stay behind the steps, and a pass a
     debug_assert(r.owner.failover.tools.retry_due.is_empty() && !r.owner.tiers.holds("c4") && !r.owner.failover.cap_redeliver_pending, "done as ever")
     cu_is(cu_begun(r), "c3,c4", "one step, not all that waits")
     debug_assert(c.on && r.owner.waiting.contains("c6"), "the wait that is over stays behind")
-    // a start to be made again
-    net_redeliver_at(r.owner, "c5", "claude", now)
+    // what was held for its account's limit
+    r.owner.retries.set_team_hold("c5", Some(now))
     fire_due_waiting(w, s, r.engine, r.db, r.owner, r.owner.mono_ms())
-    debug_assert(!net_redeliver_held(r.owner, "c5") && r.owner.waiting.contains("c6"), "made again")
+    debug_assert(team_hold_left(r.owner, "c5", now) is None && r.owner.waiting.contains("c6"), "held no more")
     cu_is(cu_begun(r), "c5", "it alone")
     while c.delay(r.owner.mono_ms()) >= 0L { debug_assert(cu_step(w, s, r).is_ok(), "the end of them") }
     fire_due_waiting(w, s, r.engine, r.db, r.owner, r.owner.mono_ms())
