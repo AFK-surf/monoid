@@ -41,12 +41,13 @@ export function socketScript(link: string): string {
       this.binaryType = "blob";
       this.onopen = this.onmessage = this.onerror = this.onclose = null;
       this._sending = Promise.resolve();
+      this._closed = null;
       const asked = protocols === undefined ? [] : [].concat(protocols).map(String);
       this._link = link(to.pathname + to.search, asked, {
         open: (protocol) => {
           if (this.readyState !== 0) return;
           this.readyState = 1;
-          this.protocol = protocol;
+          this.protocol = protocol || "";
           this._fire(new Event("open"));
         },
         message: (data) => {
@@ -62,17 +63,20 @@ export function socketScript(link: string): string {
         close: (code, reason, failed) => {
           if (this.readyState === 3) return;
           this.readyState = 3;
+          this._closed = { code, reason, failed: !!failed };
           live.delete(this);
           if (failed) this._fire(new Event("error"));
           this._fire(new CloseEvent("close", { code, reason, wasClean: !failed }));
         },
       });
-      live.add(this);
+      if (this.readyState !== 3) live.add(this);
     }
     _fire(event) {
       const handler = this["on" + event.type];
-      if (typeof handler === "function") handler.call(this, event);
-      this.dispatchEvent(event);
+      if (typeof handler === "function") {
+        try { handler.call(this, event); } catch (err) { if (typeof reportError === "function") { try { reportError(err); } catch {} } }
+      }
+      try { this.dispatchEvent(event); } catch (err) { if (typeof reportError === "function") { try { reportError(err); } catch {} } }
     }
     send(data) {
       if (this.readyState === 0) throw new DOMException(${browserWords("cloud.preview.socket.notOpen")}, "InvalidStateError");
@@ -120,6 +124,10 @@ export function socketScript(link: string): string {
         let socket;
         try { socket = new PreviewSocket(data.url, data.protocols); } catch { return port.postMessage({ id: data.open, close: true, code: 1006, reason: "", failed: true }); }
         socket.binaryType = "arraybuffer";
+        if (socket.readyState === 3) {
+          const closed = socket._closed;
+          return port.postMessage({ id: data.open, close: true, code: closed?.code ?? 1006, reason: closed?.reason ?? "", failed: closed ? closed.failed : true });
+        }
         open.set(data.open, socket);
         socket.onopen = () => port.postMessage({ id: data.open, opened: true, protocol: socket.protocol });
         socket.onmessage = (event) => port.postMessage({ id: data.open, message: event.data });
@@ -127,11 +135,18 @@ export function socketScript(link: string): string {
           open.delete(data.open);
           port.postMessage({ id: data.open, close: true, code: event.code, reason: event.reason, failed: !event.wasClean });
         };
+        if (socket.readyState === 1) port.postMessage({ id: data.open, opened: true, protocol: socket.protocol });
       } else if ("send" in data) {
         open.get(data.id)?.send(data.send);
       } else if (data.close) {
         open.get(data.id)?.close(data.close[0], data.close[1]);
       }
+    };
+    return () => {
+      port.onmessage = null;
+      for (const socket of [...open.values()]) socket.close(1001, "");
+      open.clear();
+      try { port.close?.(); } catch {}
     };
   };
   const withShim = (code) => {
@@ -148,14 +163,34 @@ export function socketScript(link: string): string {
         const read = new XMLHttpRequest();
         read.open("GET", href, false);
         read.send();
+        if (read.status && (read.status < 200 || read.status >= 300)) return new Native(url, options);
         code = read.responseText;
       } catch {
         return new Native(url, options);
       }
-      const worker = new Native(URL.createObjectURL(new Blob([withShim(code)], { type: "text/javascript" })), options);
+      const shimUrl = URL.createObjectURL(new Blob([withShim(code)], { type: "text/javascript" }));
+      let worker;
+      try {
+        worker = new Native(shimUrl, options);
+      } catch (err) {
+        try { URL.revokeObjectURL(shimUrl); } catch {}
+        throw err;
+      }
       const { port1, port2 } = new MessageChannel();
-      relay(port1);
-      (shared ? worker.port : worker).postMessage({ stillfailSockets: port2 }, [port2]);
+      const closeAll = relay(port1);
+      if (!shared && typeof worker.terminate === "function") {
+        const origTerminate = worker.terminate.bind(worker);
+        worker.terminate = () => {
+          closeAll();
+          return origTerminate();
+        };
+      }
+      try {
+        (shared ? worker.port : worker).postMessage({ stillfailSockets: port2 }, [port2]);
+      } catch (err) {
+        closeAll();
+        throw err;
+      }
       return worker;
     };
     Wrapped.prototype = Native.prototype;
@@ -185,6 +220,7 @@ const WORKER_SOCKET = `(() => {
   const take = (event) => {
     if (!(event.data && event.data.stillfailSockets instanceof MessagePort)) return;
     event.stopImmediatePropagation();
+    if (relay) return;
     relay = event.data.stillfailSockets;
     relay.onmessage = ({ data }) => sockets.get(data.id)?._on(data);
     for (const message of queued.splice(0)) relay.postMessage(message);
@@ -208,6 +244,8 @@ const WORKER_SOCKET = `(() => {
       // A blob: worker's own location has no host: the page's origin is its.
       const here = new URL(location.origin);
       const to = new URL(url, location.protocol === "blob:" ? here : location.href);
+      if (to.protocol === "http:" || to.protocol === "https:") to.protocol = to.protocol === "http:" ? "ws:" : "wss:";
+      if (to.protocol !== "ws:" && to.protocol !== "wss:") throw new DOMException(${browserWords("cloud.preview.socket.notWebSocket", { url: "url" })}, "SyntaxError");
       if (to.host !== here.host) return new Native(url, protocols);
       this.url = to.href;
       this.readyState = 0;
@@ -237,8 +275,10 @@ const WORKER_SOCKET = `(() => {
     }
     _fire(event) {
       const handler = this["on" + event.type];
-      if (typeof handler === "function") handler.call(this, event);
-      this.dispatchEvent(event);
+      if (typeof handler === "function") {
+        try { handler.call(this, event); } catch (err) { if (typeof reportError === "function") { try { reportError(err); } catch {} } }
+      }
+      try { this.dispatchEvent(event); } catch (err) { if (typeof reportError === "function") { try { reportError(err); } catch {} } }
     }
     send(data) {
       if (this.readyState === 0) throw new DOMException(${browserWords("cloud.preview.socket.notOpen")}, "InvalidStateError");
@@ -270,17 +310,42 @@ const WORKER_SOCKET = `(() => {
 export const SOCKET_TAG_JS = `
 const SOCKET_TAG = new TextEncoder().encode('<script src="/_stillfail/socket.js"></script>');
 function socketTagAt(bytes, whole) {
-  const text = String.fromCharCode(...bytes.subarray(0, 4096)).toLowerCase();
-  // All there is to wait for: the doctype, or the very start, will do.
+  const len = Math.min(bytes.length, 4096);
+  let text = "";
+  for (let i = 0; i < len; i++) text += String.fromCharCode(bytes[i]);
+  text = text.toLowerCase();
+  // All there is to wait for: the doctype, or the very start (after any UTF-8 BOM), will do.
   const last = whole || bytes.length >= 4096;
-  for (const tag of last ? [/<head[\\s>]/, /<html[\\s>]/, /<!doctype[\\s>]/] : [/<head[\\s>]/, /<html[\\s>]/]) {
-    const at = text.search(tag);
-    if (at >= 0) {
-      const end = text.indexOf(">", at);
-      if (end >= 0) return end + 1;
+  const bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  let htmlEnd = -1;
+  let doctypeEnd = -1;
+  let i = bom;
+  while (i < text.length) {
+    const lt = text.indexOf("<", i);
+    if (lt < 0) break;
+    if (text.startsWith("<!--", lt)) {
+      const close = text.indexOf("-->", lt + 4);
+      if (close < 0) return last ? (htmlEnd >= 0 ? htmlEnd : doctypeEnd >= 0 ? doctypeEnd : bom) : -1;
+      i = close + 3;
+      continue;
     }
+    let quote = "";
+    let gt = -1;
+    for (let j = lt + 1; j < text.length; j++) {
+      const ch = text[j];
+      if (quote) { if (ch === quote) quote = ""; }
+      else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === ">") { gt = j; break; }
+    }
+    if (gt < 0) return last ? (htmlEnd >= 0 ? htmlEnd : doctypeEnd >= 0 ? doctypeEnd : bom) : -1;
+    const slice = text.slice(lt, gt + 1);
+    if (/^<head[\\s/>]/.test(slice)) return gt + 1;
+    if (/^<html[\\s/>]/.test(slice)) { if (htmlEnd < 0) htmlEnd = gt + 1; }
+    else if (/^<!doctype[\\s>]/.test(slice)) { if (doctypeEnd < 0) doctypeEnd = gt + 1; }
+    else if (/^<(?:body|script)[\\s/>]/.test(slice)) return htmlEnd >= 0 ? htmlEnd : doctypeEnd >= 0 ? doctypeEnd : lt;
+    i = gt + 1;
   }
-  return last ? 0 : -1;
+  return last ? (htmlEnd >= 0 ? htmlEnd : doctypeEnd >= 0 ? doctypeEnd : bom) : -1;
 }
 function withSocketTag(body) {
   let head = new Uint8Array(0);
@@ -289,9 +354,11 @@ function withSocketTag(body) {
     const at = socketTagAt(head, whole);
     if (at < 0) return;
     placed = true;
-    out.enqueue(head.subarray(0, at));
+    const buf = head;
+    head = new Uint8Array(0);
+    if (at > 0) out.enqueue(buf.subarray(0, at));
     out.enqueue(SOCKET_TAG);
-    out.enqueue(head.subarray(at));
+    if (at < buf.length) out.enqueue(buf.subarray(at));
   };
   return body.pipeThrough(new TransformStream({
     transform(chunk, out) {
