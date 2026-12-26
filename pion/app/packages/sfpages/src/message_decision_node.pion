@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "paint"
 import "settings"
@@ -1149,16 +1150,13 @@ fn chat_archived_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 ///|
 /// The still.fail team's reply on a bug report sent from this chat, as an inline card at the foot of its list
 /// (in a message_row_frame_node, matching chat_cache_cold_node): heading + latest reply, 查看 and × dismiss.
-fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, to : Option[sfbase::ChatRef], report : () -> Option[codec::Json]) -> Unit {
+fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, to : Option[sfbase::ChatRef], report : () -> Option[core_bus::TypedChatFeedbackReport]) -> Unit {
   let meta_line = fn(b : view::View) { ui::sp_at(b.words_scale(), sf::theme().t.meta_line) }
   let head = fn(b : view::View) { sf::dmax(meta_line(b), 28.0) }
   let said = fn() {
-    let h = collections::opt_map(report(), fn(f) { settings::text(Some(f), "heading") }).unwrap_or("")
-    let l = collections::opt_map(report(), fn(f) { settings::text(Some(f), "latest") }).unwrap_or("")
-    if l == "" {
-      h
-    } else {
-      sf::t("web-main.feedback.line", args=[("heading", h), ("latest", l)])
+    match report() {
+      Some(f) => if f.latest == "" { f.heading } else { sf::t("web-main.feedback.line", args=[("heading", f.heading), ("latest", f.latest)]) }
+      Option::None => ""
     }
   }
   v.box(fn(card) {
@@ -1209,20 +1207,19 @@ fn chat_feedback_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
         |> ignore
         sf::link_node(acts, fn() { sf::t("web-main.feedback.open") }, fn() {
           match (to, signals::untracked(report)) {
-            (Some(r), Some(f)) => open_feedback(src, r, settings::text(Some(f), "id"))
+            (Some(r), Some(f)) => open_feedback(src, r, f.id)
             _ => ()
           }
         }, style=fn() { feedback_open_words }, ink=fn() { sf::theme().p.text }, loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
         sf::icon_button_node(acts, "close", fn() { sf::t("web-main.feedback.dismiss") }, fn() {
           guard signals::untracked(report) is Some(f) else { return }
-          let id = settings::text(Some(f), "id")
           let latest_id = report_latest_id(f)
           guard latest_id != "" else { return }
-          feedback_dismissed.put(id, latest_id)
+          feedback_dismissed.put(f.id, latest_id)
           (src.call)(
             "feedback.dismiss",
-            codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(settings::text(Some(f), "workspace"))), ("id", codec::Json::String(id)), ("reply", codec::Json::String(latest_id))])),
+            codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String(f.workspace)), ("id", codec::Json::String(f.id)), ("reply", codec::Json::String(latest_id))])),
             sfbase::answer_unread,
           )
         }, tips=here.tips, size=28.0, icon_size=16.0, loc="src/sfpages/message_decision_node.pion@stillfail")

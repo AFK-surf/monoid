@@ -65,6 +65,7 @@ pub enum TypedView {
   ChatGpus(TypedChatGpusView)
   PreviewLoad(TypedPreviewLoadView)
   Joinable(TypedJoinableView)
+  ChatFeedback(TypedChatFeedbackView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -576,6 +577,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::ChatGpus(x), TypedView::ChatGpus(y)) => x == y
     (TypedView::PreviewLoad(x), TypedView::PreviewLoad(y)) => x == y
     (TypedView::Joinable(x), TypedView::Joinable(y)) => x == y
+    (TypedView::ChatFeedback(x), TypedView::ChatFeedback(y)) => x == y
     _ => false
   }
 }

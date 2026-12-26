@@ -29,6 +29,13 @@ pub fn topic_value_held(src : Source, name : String, params : collections::Order
 }
 
 ///|
+/// Chat `r`'s `chatFeedback` view held across re-asks as its struct.
+pub fn chat_feedback_held(src : Source, r : ChatRef) -> signals::Computed[Option[core_bus::TypedChatFeedbackView]] {
+  let raw = topic_value_held(src, "chatFeedback", chat_params(r))
+  signals::computed(fn(_) { chat_feedback_of(raw.get()) })
+}
+
+///|
 /// Chat `r`'s head (`chat_head_raw`, without `messages`): what it last was while the `chat` topic is asked again
 /// (no value, no error), read as it changes.
 pub fn chat_head_raw_held(src : Source, r : ChatRef) -> signals::Computed[Option[core_bus::TypedChatView]] {
