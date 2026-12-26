@@ -410,6 +410,7 @@ fn select_profile_with_config(
     if group != "" { scopes.set(id, group) }
     let unsupported = owner.failover.is_model_unsupported(acc_key, eff_model_str, health.check, now_ms)
     if !allow_unhealthy_fallback {
+      if host_down { pass(id, "host unreachable"); continue }
       if unsupported { pass(id, "refused the model before"); continue }
       // (one whose circuit is open is left to `pick_among`, where a policy in force reads why it is not taken)
       let circuit = account_circuit(owner, id, acc_key, health.quota, now_ms, group=group, model=eff_model)
@@ -1284,7 +1285,6 @@ fn session_refills_at_with_config(
   let same : Array[station_drivers::Profile] = []
   let across : Array[station_drivers::Profile] = []
   let caps : Map[String, Int] = Map::new()
-  let down : Map[String, Bool] = Map::new()
   let accounts : Map[String, String] = Map::new()
   let rts_map : Map[String, Array[String]] = Map::new()
   let scopes : Map[String, String] = Map::new()
@@ -1322,8 +1322,7 @@ fn session_refills_at_with_config(
       let limit = match limits.get(of) { Some(c) => Some(c); None => eff_cap }
       let used = loads.get(of).unwrap_or(active.get(id).unwrap_or(0) + remote)
       totals.set(id, used)
-      let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry))
-      if host_down { down.set(id, true) }
+      if host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry)) { continue }
       let account = snap.resolve_account_key(prof_raw)
       accounts.set(id, account)
       match limit { Some(c) => caps.set(id, c); None => () }
@@ -1341,7 +1340,7 @@ fn session_refills_at_with_config(
       let mut agy_ok = false
       let eff_model = match model { Some(m) if m != "" => Some(m); _ => prof_raw.model }
       if has_agy {
-        let health = snap.health_at(id, owner, now_ms, host_unreachable=host_down, account_key=account)
+        let health = snap.health_at(id, owner, now_ms, host_unreachable=false, account_key=account)
         let group = spent_scope(true, health.quota, eff_model)
         if group != "" { scopes.set(id, group); ran.set(id, eff_model.unwrap_or("")) }
         let agy_prof = snap.live_catalog(station_drivers::Profile::{ ..prof_raw, runtime: Some(station_drivers::RuntimeKind::Agy) })
@@ -1381,7 +1380,7 @@ fn session_refills_at_with_config(
     health_fn: fn(id : String) -> station_drivers::ProfileHealth {
       // (a group's mark is weighed by the windows of the model the chat would run there, the account's own where it names none)
       let runs = match ran.get(id) { Some(m) => optional(m); None => model }
-      snap.health_at(id, owner, now_ms, host_unreachable=down.get(id).unwrap_or(false), account_key=accounts.get(id).unwrap_or(""), group=scopes.get(id).unwrap_or(""), model=runs)
+      snap.health_at(id, owner, now_ms, host_unreachable=false, account_key=accounts.get(id).unwrap_or(""), group=scopes.get(id).unwrap_or(""), model=runs)
     },
     load_fn: fn(id : String) -> Int { totals.get(id).unwrap_or(0) },
     local_active_fn: fn(id : String) -> Int { active.get(id).unwrap_or(0) },
