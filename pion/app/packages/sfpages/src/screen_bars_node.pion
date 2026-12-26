@@ -1044,8 +1044,9 @@ fn rail_said_node(p : view::View, pg : ScreenPage, said : (() -> Unit, () -> Boo
 /// Upright, under the frame while driving it in `f`: capsules floating as 按键's tray over them does, the same height
 /// typing or not (the picture over it stays where it is as the keyboard's row comes and goes). Not typing: what is put in
 /// in one (键盘, 粘贴 where the station takes the clipboard, 按键 — not a simulator's — and, driving directly, 触控板), and
-/// with the trackpad the mouse's, 左键 and 右键, in another at its other end, each by its thumb (directly, a tap clicks and
-/// a press held clicks right: the one capsule in the middle). Typing: one across it, what a phone's keyboard has not
+/// with the trackpad the mouse's, 左键 and 右键, in another at its other end, each by its thumb (directly on a desktop or
+/// browser, a tap clicks and a press held clicks right; on a simulator or Android device, a press held holds primary: the
+/// one capsule in the middle). Typing: one across it, what a phone's keyboard has not
 /// (Esc, Tab, ⌘ ⌃ ⌥ ⇧, the arrows) between 按键 and the keyboard put away.
 fn foot_node(f : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
