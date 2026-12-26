@@ -235,18 +235,7 @@ export class DirectoryMembers {
     // taken here, the cloud's role would part from the one the stations take; the invitation is left as it is.
     if (existing && raises) this.#noRaiseLocked(workspace);
     if (row!.email === null && !raises) return this.#host.view(sub, workspace);
-    this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run("DELETE FROM invitations WHERE id = ?", row!.id);
-      // Accepting never lowers a role someone already has.
-      this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
-      if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, role, nowSeconds());
-      else if (raises) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, sub);
-    });
-    const ownerJoined = role === "owner";
-    const kept = this.#host.changed(workspace, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(workspace).length > 0);
-    if (ownerJoined) this.#host.notifyStationPeers(workspace);
-    if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
-    return this.#host.view(sub, workspace, kept);
+    return this.#commitInvitation(row!.id as string, workspace, sub, role, Boolean(existing), raises);
   }
 
   /** Invitations waiting for this email: what someone sees right after signing in. */
@@ -257,7 +246,7 @@ export class DirectoryMembers {
   }
 
   /** Accepts an invitation addressed to this account's email, by id (no link needed). */
-  acceptById(sub: string, email: string, id: string): WorkspaceView {
+  async acceptById(sub: string, email: string, id: string): Promise<WorkspaceView> {
     const row = this.#db.one("SELECT id, workspace, role, email FROM invitations WHERE id = ? AND expires_at > ?", id, nowSeconds());
     if (!row) fail(404, "invitation_not_found");
     if ((row!.email as string | null) !== email.toLowerCase()) fail(403, "invitation_for_other_email");
@@ -271,17 +260,29 @@ export class DirectoryMembers {
     if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
     // (as with the invitation's link: a higher role in a locked workspace is the lock's to give first)
     if (existing && raises) this.#noRaiseLocked(workspace);
+    return this.#commitInvitation(id, workspace, sub, role, Boolean(existing), raises);
+  }
+
+  async #commitInvitation(id: string, workspace: string, sub: string, role: Role, existing: boolean, raises: boolean): Promise<WorkspaceView> {
+    const promoted = existing && raises;
+    const at = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM invitations WHERE id = ?", id);
+      // Accepting never lowers a role someone already has.
       this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
-      if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, role, nowSeconds());
-      // As with the invitation's link, accepting grants its role without lowering one already held.
-      else if (raises) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, sub);
+      if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, role, at);
+      else if (raises) {
+        this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, sub);
+        this.#host.enqueueHubKickTx(workspace, sub, at);
+      }
     });
-    const ownerJoined = role === "owner";
+    // Credentials issued before a promotion still name the old role: revoke them like `setRole` so clients refresh.
+    if (promoted) this.#host.revoke(workspace, "sub", sub, { kick: false, at });
+    const ownerJoined = raises && role === "owner";
     const kept = this.#host.changed(workspace, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(workspace).length > 0);
     if (ownerJoined) this.#host.notifyStationPeers(workspace);
     if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
+    if (promoted) await this.#host.delivered();
     return this.#host.view(sub, workspace, kept);
   }
 
