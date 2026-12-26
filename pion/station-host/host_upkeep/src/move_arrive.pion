@@ -251,7 +251,10 @@ fn evaluate_chat_deps(
   }
   let (_, needed, _) = chat_group_accounts(profiles, known, known_updates, here, live)
   needed.sort()
-  let prev_acct_id = if jstr(prev_wf, "module") == "accounts" { jstr(prev_wf, "id") } else { "" }
+  let prev_mod = jstr(prev_wf, "module")
+  let prev_id = jstr(prev_wf, "id")
+  let prev_label = jstr(prev_wf, "label")
+  let prev_acct_id = if prev_mod == "accounts" { prev_id } else { "" }
   for pid in needed {
     match profile_in(profiles, pid) {
       Some(p) if profile_usable_in_ws(p, ws, home) => ()
@@ -261,11 +264,14 @@ fn evaluate_chat_deps(
         // Preserve an existing `own:<pid>@<origin>` wire ID instead of degrading to `machine:<pid>`.
         let aid = if raw_aid.starts_with("machine:") && own_profile_id(prev_acct_id) == pid { prev_acct_id } else { raw_aid }
         let rt = match profile_in(profiles, pid) { Some(p) => jstr(p, "runtime"); None => "" }
+        let same_acct = prev_mod == "accounts" && prev_acct_id == aid
+        // Keep the sender's display label and `at` when still waiting on the same account without local metadata.
         let label = match acct_opt {
           Some(a) if jstr(a, "name") != "" => account_wait_label(jstr(a, "name"), rt)
-          _ => account_wait_label(pid, rt)
+          _ => if same_acct && prev_label != "" { prev_label } else { account_wait_label(pid, rt) }
         }
-        return ChatDeps::Missing(waits_for_json("accounts", aid, label, prev_at))
+        let acct_at = if same_acct { prev_at } else { "" }
+        return ChatDeps::Missing(waits_for_json("accounts", aid, label, acct_at))
       }
     }
   }
@@ -276,7 +282,11 @@ fn evaluate_chat_deps(
   if connect_ids.length() > 0 && here == "" { return ChatDeps::Unknown }
   match chat_missing_non_routed_connect_ids(data, here, home, ws, connect_ids) {
     Some((cid, clabel, cholder)) => {
-      return ChatDeps::Missing(waits_for_json("connects", cid, clabel, if cholder != "" { cholder } else { prev_at }))
+      let (bare, _) = connect_known_pair(cid, here)
+      let same_conn = prev_mod == "connects" && connect_ids_match(prev_id, cid, here)
+      let keep_label = if same_conn && prev_label != "" && (clabel == "" || clabel == bare) { prev_label } else { clabel }
+      let keep_at = if cholder != "" { cholder } else if same_conn { prev_at } else { "" }
+      return ChatDeps::Missing(waits_for_json("connects", cid, keep_label, keep_at))
     }
     None => ()
   }
@@ -426,7 +436,7 @@ fn profile_usable_in_ws(p : base_codec::Json, ws : String, home : String) -> Boo
 // Reconciles stopped.log against locally available accounts, non-routed connects, plugin connects, and active
 // chat dependencies (scheduler.ts `settleStopped`): recovers from lost `move.arrived` notifications and self-heals
 // stale stopped entries while failing closed on DB errors and pruning empty (removed/handed-away) rows silently.
-pub fn take_arrived_ready(data : String, home : String, here~ : String = "") -> Result[Array[String],String] {
+pub fn take_arrived_ready(data : String, home : String, here~ : String = "", ws~ : String = "") -> Result[Array[String],String] {
   let _ = ARRIVED_LOCK.lock()
   let profiles = config_profiles_snapshot(data)
   let log = load_stopped(data)
@@ -443,18 +453,19 @@ pub fn take_arrived_ready(data : String, home : String, here~ : String = "") -> 
         Some((chat_id,s)) => {
           let wf = jget(s,"waitsFor")
           let wf_mod = jstr(wf,"module")
-          let ws = jstr(s,"ws")
+          let row_ws = jstr(s,"ws")
+          if ws != "" && row_ws != ws { continue }
           if wf_mod != "accounts" && wf_mod != "connects" { continue }
           db_state = open_stopped_db(db_path, db_state)
           match db_state {
             StoppedDb::Opened(db) => {
-              match evaluate_chat_deps(data, db, profiles, known, known_updates, here, home, ws, chat_id, wf) {
+              match evaluate_chat_deps(data, db, profiles, known, known_updates, here, home, row_ws, chat_id, wf) {
                 ChatDeps::Ready => {
                   going.push(chat_id)
                   drop_keys.push(k)
                 }
                 ChatDeps::Missing(nw) => {
-                  if waits_for_changed(wf, nw) { updated.push((k, stopped_entry_json(chat_id, ws, nw))) }
+                  if waits_for_changed(wf, nw) { updated.push((k, stopped_entry_json(chat_id, row_ws, nw))) }
                 }
                 ChatDeps::Empty => {
                   drop_keys.push(k)
@@ -465,13 +476,13 @@ pub fn take_arrived_ready(data : String, home : String, here~ : String = "") -> 
             StoppedDb::Failed => ()
             StoppedDb::NoDb => {
               if wf_mod == "accounts" {
-                if account_waits_ready_no_db(profiles, ws, home, jstr(wf, "id")) {
+                if account_waits_ready_no_db(profiles, row_ws, home, jstr(wf, "id")) {
                   going.push(chat_id)
                   drop_keys.push(k)
                 }
               } else if wf_mod == "connects" {
                 let (bare, origin) = connect_known_pair(jstr(wf, "id"), here)
-                if connect_usable_here(data, here, home, ws, bare, origin) {
+                if connect_usable_here(data, here, home, row_ws, bare, origin) {
                   going.push(chat_id)
                   drop_keys.push(k)
                 }

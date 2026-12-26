@@ -267,7 +267,7 @@ test "Astra P1/P2 fixes: thread_sessions/bindings, plugin/stillfail, multi-accou
   mcb_check(station_sys::write_file_atomic(dir + "/config.json", cfg_m1.to_bytes()), "cfg m1")
   mcb_check(take_arrived_ready(dir, "ws1", here="st-src") == Ok([]), "group-a must stay stopped while p-miss2 is missing")
   let g_left = arrived_stopped(dir)
-  mcb_check(g_left.length() == 1 && jstr(jget(g_left[0].1, "waitsFor"), "id").contains("p-miss2"), "group-a must retarget waitsFor to p-miss2")
+  mcb_check(g_left.length() == 1 && jstr(jget(g_left[0].1, "waitsFor"), "id").contains("p-miss2") && jstr(jget(g_left[0].1, "waitsFor"), "at") == "", "group-a must retarget waitsFor to p-miss2 without stale at")
   let cfg_m2 = "{\"profiles\":[{\"id\":\"p-ok\",\"name\":\"OK\",\"runtime\":\"claude\"},{\"id\":\"p-miss1\",\"name\":\"M1\",\"runtime\":\"claude\"},{\"id\":\"p-miss2\",\"name\":\"M2\",\"runtime\":\"claude\"}],\"connects\":[]}"
   mcb_check(station_sys::write_file_atomic(dir + "/config.json", cfg_m2.to_bytes()), "cfg m2")
   mcb_check(take_arrived(dir, "ws1", "accounts", "own:p-miss2@st-src", here="st-src", home="ws1") == Ok(["chat:group-a"]), "own:p-miss2@st-src must release retargeted wait immediately")
@@ -399,5 +399,47 @@ test "Astra R2 fixes: bindings, unconfirmed outgoing/coming hold, strict group q
   mcb_check(rc_res.length() == 2 && rc_res.contains("chat:local-ok") && rc_res.contains("chat:hub-canon"), "canonical bare key must win over stale qualified alias in same ws, and ws2 must be ignored; got: " + rc_res.join(","))
   mcb_check(arrived_stopped(rc_dir).length() == 2, "chat:missing-tg and chat:miss-canon must remain stopped")
   let _ = remove_tree_under_root(station_sys::tmpdir(), rc_dir)
+
+  // 7) Preserve sender waitsFor.label and waitsFor.at when local metadata is absent, and drop stale `at` on retarget.
+  let lbl_dir = mcb_tmpdir("preserve-label")
+  mcb_seed_db(lbl_dir, [
+    ("chat:lbl-acct", "", "max", "ws1"),
+    ("chat:lbl-conn", "tg-unclaimed@st-alpha", "p-ok", "ws1"),
+  ])
+  mcb_check(station_sys::write_file_atomic(lbl_dir + "/config.json", "{\"profiles\":[{\"id\":\"p-ok\",\"name\":\"OK\",\"runtime\":\"claude\"}],\"connects\":[]}".to_bytes()), "lbl cfg")
+  let wf_acct = base_codec::json_obj([
+    ("module", base_codec::json_str("accounts")),
+    ("id", base_codec::json_str("own:max@st-alpha")),
+    ("label", base_codec::json_str("Claude Max")),
+    ("at", base_codec::json_str("st-alpha")),
+  ])
+  let wf_conn = base_codec::json_obj([
+    ("module", base_codec::json_str("connects")),
+    ("id", base_codec::json_str("tg-unclaimed@st-alpha")),
+    ("label", base_codec::json_str("Work Telegram")),
+    ("at", base_codec::json_str("st-alpha")),
+  ])
+  mcb_check(note_arrived_stopped(lbl_dir, ["chat:lbl-acct"], "ws1", wf_acct).is_ok(), "note lbl-acct")
+  mcb_check(note_arrived_stopped(lbl_dir, ["chat:lbl-conn"], "ws1", wf_conn).is_ok(), "note lbl-conn")
+  mcb_check(take_arrived_ready(lbl_dir, "ws1", here="st-beta") == Ok([]), "lbl chats remain stopped")
+  for pair in arrived_stopped(lbl_dir) {
+    let wf = jget(pair.1, "waitsFor")
+    if pair.0 == "chat:lbl-acct" {
+      mcb_check(jstr(wf, "id") == "own:max@st-alpha" && jstr(wf, "label") == "Claude Max" && jstr(wf, "at") == "st-alpha", "account waitsFor label/at must be preserved: " + base_codec::json_stringify(wf))
+    } else if pair.0 == "chat:lbl-conn" {
+      mcb_check(jstr(wf, "id") == "tg-unclaimed@st-alpha" && jstr(wf, "label") == "Work Telegram" && jstr(wf, "at") == "st-alpha", "connect waitsFor label/at must be preserved: " + base_codec::json_stringify(wf))
+    }
+  }
+  // Workspace-scoped take_arrived_ready only releases matching workspace chats.
+  let ws_dir = mcb_tmpdir("ready-ws-scope")
+  mcb_check(station_sys::write_file_atomic(ws_dir + "/config.json", "{\"profiles\":[{\"id\":\"p-ok\",\"name\":\"OK\",\"runtime\":\"claude\"}]}".to_bytes()), "ws cfg")
+  let w_ok = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str("own:p-ok@st-a")), ("label", base_codec::json_str("OK"))])
+  mcb_check(note_arrived_stopped(ws_dir, ["chat:ws1-ok"], "ws1", w_ok).is_ok(), "note ws1-ok")
+  mcb_check(note_arrived_stopped(ws_dir, ["chat:ws2-ok"], "ws2", w_ok).is_ok(), "note ws2-ok")
+  mcb_check(take_arrived_ready(ws_dir, "ws1", here="st-a", ws="ws1") == Ok(["chat:ws1-ok"]), "ws-scoped ready must return only ws1")
+  let ws_left = arrived_stopped(ws_dir)
+  mcb_check(ws_left.length() == 1 && ws_left[0].0 == "chat:ws2-ok", "ws2 chat must remain stopped during ws1 back")
+  let _ = remove_tree_under_root(station_sys::tmpdir(), ws_dir)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), lbl_dir)
   let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
 }
