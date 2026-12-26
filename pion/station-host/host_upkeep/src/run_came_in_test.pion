@@ -57,7 +57,7 @@ test "a copy of another station's is taken back with no account for the runs onl
   debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
   // (`old`: its run's row is from before runtimes were kept with it; `unsaid`: no row of its run at all; `to-…`: of a chat
   // that changed runtime since and was not talked to on the new one. Each says a directory of its own)
-  for name in ["claude", "claude-old", "claude-to-kiro", "claude-to-kiro-unsaid", "claude-unsaid", "kiro", "kiro-old", "kiro-to-claude-unsaid", "kiro-unsaid"] {
+  for name in ["claude", "claude-old", "claude-to-kiro", "claude-to-kiro-unsaid", "claude-unsaid", "kiro", "kiro-moved", "kiro-old", "kiro-to-claude-unsaid", "kiro-unsaid"] {
     let (key, id) = (base_codec::json_str("chat:" + name), base_codec::json_str("run-" + name))
     let runtime = if name.starts_with("kiro") { base_codec::json_str("kiro") } else { base_codec::json_str("claude") }
     debug_assert(db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, runtime_session_id, cwd) VALUES (?1, 'chat', 'thread', ?2, 'p', ?3, ?1, 1, 1, NULL, ?4, '/project')", [key, runtime, base_codec::json_str(src + "/sessions/chat/" + name + "/workspace"), id]).is_ok(), "session")
@@ -72,17 +72,23 @@ test "a copy of another station's is taken back with no account for the runs onl
   let gen_dir = d6_export_all(src)
   let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let got = [ri_taken_back(base, gen_dir, Some(other), 1), ri_taken_back(base, gen_dir, Some(D6_ORIGIN), 2), ri_taken_back(base, gen_dir, None, 3)]
-  // (a chat that is here, in the very run the copy names, no record of it here)
+  // (chats that are here, in the very run the copy names, no record of it here: each on the account it has here, but one
+  // that changed runtime since, whose account is another runtime's: on none, as the copy's is another station's)
   let here = ri_taken_back(base, gen_dir, Some(other), 4, held=fn(db) {
-    debug_assert(db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, runtime_session_id) VALUES ('chat:kiro', 'chat', 'thread', 'kiro', 'p', '/w', 'here', 1, 1, NULL, 'run-kiro')", []).is_ok(), "here")
+    // (`claude-to-kiro`, `kiro-moved`, `kiro-old`: on the other runtime now; `claude-old` was there and came back)
+    for c in [("claude", "claude", ""), ("claude-old", "claude", "claude"), ("claude-to-kiro", "kiro", "claude"), ("kiro", "kiro", ""), ("kiro-moved", "claude", "kiro"), ("kiro-old", "claude", "kiro")] {
+      let (name, runtime, first) = c
+      let before = if first == "" { base_codec::json_null() } else { base_codec::json_str(first) }
+      debug_assert(db.run("INSERT INTO sessions (key, connect, scope, runtime, original_runtime, profile, workspace, token, created_at, last_active_at, ws, runtime_session_id) VALUES (?1, 'chat', 'thread', ?2, ?3, 'p-here', '/w', ?1, 1, 1, NULL, ?4)", [base_codec::json_str("chat:" + name), base_codec::json_str(runtime), before, base_codec::json_str("run-" + name)]).is_ok(), "here")
+    }
   }, merge=true)
   d6_cleanup(base)
-  let its_own = "claude:claude=p,claude-old:none=p,claude-to-kiro:claude=p,kiro:kiro=p,kiro-old:none=p"
-  let theirs = ",kiro-old:kiro=none,kiro-to-claude-unsaid:kiro=none,kiro-unsaid:kiro=none"
+  let its_own = "claude:claude=p,claude-old:none=p,claude-to-kiro:claude=p,kiro:kiro=p,kiro-moved:kiro=p,kiro-old:none=p"
+  let theirs = ",kiro-moved:kiro=none,kiro-old:kiro=none,kiro-to-claude-unsaid:kiro=none,kiro-unsaid:kiro=none"
   debug_assert(got[0] == "claude:claude=p,claude-old:claude=p,claude-to-kiro:claude=p,kiro:kiro=none" + theirs, "another station's copy: " + got[0])
   debug_assert(got[1] == its_own, "its own copy: " + got[1])
   debug_assert(got[2] == its_own, "a copy staged before `here` was said: " + got[2])
-  debug_assert(here == "claude:claude=p,claude-old:claude=p,claude-to-kiro:claude=p,kiro:kiro=p" + theirs, "one of them here already: " + here)
+  debug_assert(here == "claude:claude=p-here,claude-old:none=p-here,claude-to-kiro:claude=none,kiro:kiro=p-here,kiro-moved:kiro=none,kiro-old:kiro=none,kiro-to-claude-unsaid:kiro=none,kiro-unsaid:kiro=none", "some of them here already: " + here)
 }
 
 fn rc_row(runtime : String, profile : String) -> Map[String, base_codec::Json] {
