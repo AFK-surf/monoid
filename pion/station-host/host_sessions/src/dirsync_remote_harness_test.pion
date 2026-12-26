@@ -816,7 +816,9 @@ fn DsHarness::peer_to_b(
 fn DsHarness::wait_task_done(self : DsHarness, session : String, key : String) -> base_codec::Json {
   let mut last_st = ""
   let mut last_json = ""
-  for _ in 0..<200 {
+  let mut job = ""
+  let mut idle = 0
+  while idle < 200 {
     self.drain()
     match self.tool_a("station_task", session, base_codec::json_obj([
       ("station", base_codec::json_str("station-B")),
@@ -826,6 +828,7 @@ fn DsHarness::wait_task_done(self : DsHarness, session : String, key : String) -
       Ok(v) => {
         let job_obj = base_codec::json_get(v, "job").unwrap_or(v)
         let st = match base_codec::json_get(job_obj, "state") { Some(Str(s)) => s; _ => "" }
+        job = match base_codec::json_get(job_obj, "id") { Some(Str(x)) => x; _ => "" }
         last_st = st
         last_json = base_codec::json_stringify(v)
         if st == "exited" || st == "failed" || st == "stopped" {
@@ -858,7 +861,17 @@ fn DsHarness::wait_task_done(self : DsHarness, session : String, key : String) -
       Err(e) => panic("wait_task_done get error: " + e)
     }
     self.clock[0] = self.clock[0] + 100L
-    let _ = self.pump_shell_events(25L)
+    // (its command under way is waited for by its end, however slow the machine: no count of looks at it)
+    let mut under_way = false
+    for id in self.b.remoting.procs.keys() {
+      if let Some(p) = self.b.remoting.procs.get(id) { if p.id == job { under_way = true } }
+    }
+    if under_way {
+      if !self.pump_shell_events(30_000L) { break }
+    } else {
+      idle = idle + 1
+      let _ = self.pump_shell_events(25L)
+    }
   }
   let rows = self.b.db.all("SELECT id,state,queued FROM jobs", []).unwrap_or([])
   let mut summary = ""

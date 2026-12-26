@@ -1,0 +1,431 @@
+// What a directory's sync refuses and follows on real disks with real Git, over `DsHarness`' two stations:
+// - a listing's refusals (none there, a file, too deep, a directory that cannot be read) and a FIFO passed over
+// - a file or link changed between its listing and its packing: the start refused, no job made
+// - links changed, replaced and removed in the mirror, and never written through where the mirror has one in a directory's place
+// - submodules: already at their commit, moved on, one that cannot be fetched (the task runs without it), one replaced by files
+// - blobs another mirror of the session has are taken from there, never another session's
+
+import "base_codec"
+import "builders_core"
+import "effect"
+import "host_native"
+import "host_shim"
+import "sessions_core"
+import "sessions_remote"
+import "station_sys"
+
+fn dc_str(s : String) -> base_codec::Json { base_codec::json_str(s) }
+
+fn dc_get(j : base_codec::Json, path : Array[String]) -> base_codec::Json {
+  let mut v = j
+  for p in path { v = base_codec::json_get(v, p).unwrap_or(base_codec::json_null()) }
+  v
+}
+
+fn dc_int(j : base_codec::Json) -> Int {
+  match j { Num(n, _) => n.to_int(); _ => -1 }
+}
+
+fn dc_run(client : builders_core::ShellClient, command : String, args : Array[String]) -> String {
+  let a : Array[base_codec::Json] = []
+  for x in args { a.push(dc_str(x)) }
+  match client.shell_call_wait("proc.run", base_codec::json_obj([
+    ("command", dc_str(command)), ("args", base_codec::json_arr(a)), ("timeoutMs", base_codec::json_num(30000.0)),
+  ]), None) {
+    Ok((Some(Str(out)), _)) => out
+    Ok((j, _)) => panic(command + " " + args.join(" ") + ": " + base_codec::json_stringify(j.unwrap_or(base_codec::json_null())))
+    Err(e) => panic(command + " " + args.join(" ") + ": " + e.message)
+  }
+}
+
+fn dc_git(client : builders_core::ShellClient, dir : String, args : Array[String]) -> String {
+  let a = ["-C", dir, "-c", "core.fsync=none", "-c", "user.name=lin", "-c", "user.email=lin@example.com"]
+  for x in args { a.push(x) }
+  dc_run(client, "git", a)
+}
+
+fn dc_commit(client : builders_core::ShellClient, repo : String, text : String) -> String {
+  if !ds_dir_exists(repo) {
+    let _ = station_sys::mkdir_p(repo)
+    let _ = dc_git(client, repo, ["init", "-q"])
+  }
+  ds_write(repo + "/lib.txt", text)
+  let _ = dc_git(client, repo, ["add", "-A"])
+  let _ = dc_git(client, repo, ["commit", "-q", "-m", "lib"])
+  dc_git(client, repo, ["rev-parse", "HEAD"]).trim()
+}
+
+fn dc_link(client : builders_core::ShellClient, repo : String, path : String, id : String) -> Unit {
+  let _ = dc_git(client, repo, ["update-index", "--add", "--cacheinfo", "160000," + id + "," + path])
+  let _ = dc_git(client, repo, ["commit", "-q", "-m", "link"])
+}
+
+/// A directory's listing as `task.start` asks it, or its refusal's words.
+fn dc_listed(client : builders_core::ShellClient, root : String, dir : String) -> Result[sessions_remote::DirsyncListing, String] {
+  let out : Array[Result[sessions_remote::DirsyncListing, String]] = []
+  (sessions_remote::real_dirsync_port().list_local_k)(w7_ds_shell_host(root, client), dir, fn(ex) {
+    out.push(match ex {
+      effect::Exit::Succeeded(l) => Ok(l)
+      effect::Exit::Failed(c) => Err(sessions_core::error_message(c))
+      effect::Exit::Interrupted => Err("interrupted")
+    })
+  })
+  ds_must(out.length() == 1, "listed at once")
+  out[0]
+}
+
+fn dc_refused(client : builders_core::ShellClient, root : String, dir : String) -> String {
+  match dc_listed(client, root, dir) { Err(e) => e; Ok(_) => panic("listed: " + dir) }
+}
+
+fn dc_start(h : DsHarness, key : String) -> Result[base_codec::Json, String] {
+  ds_task(h, [("key", dc_str(key)), ("action", dc_str("start"))])
+}
+
+fn dc_prepare(h : DsHarness, key : String, dir : String, command : String) -> Unit {
+  match ds_task(h, [("key", dc_str(key)), ("action", dc_str("prepare")), ("command", dc_str(command)), ("dir", dc_str(dir))]) {
+    Ok(_) => ()
+    Err(e) => panic("prepare " + key + ": " + e)
+  }
+}
+
+/// Prepares, syncs, runs and ends a task in `dir`: what its sync said, and its log.
+fn dc_task(h : DsHarness, key : String, dir : String, command : String) -> (base_codec::Json, String) {
+  dc_prepare(h, key, dir, command)
+  let started = match dc_start(h, key) { Ok(v) => v; Err(e) => panic("start " + key + ": " + e) }
+  let done = h.wait_task_done("s1", key)
+  ds_must(dc_int(dc_get(done, ["job", "exitCode"])) == 0, key + " ended: " + base_codec::json_stringify(done))
+  let log = match ds_task(h, [("key", dc_str(key)), ("action", dc_str("log"))]) {
+    Ok(v) => match dc_get(v, ["log"]) { Str(s) => s; _ => panic(key + " log: " + base_codec::json_stringify(v)) }
+    Err(e) => panic("log " + key + ": " + e)
+  }
+  (dc_get(started, ["sync"]), log)
+}
+
+/// How a start whose sync finds a conflict is refused.
+fn dc_conflict(h : DsHarness, key : String, dir : String) -> String {
+  dc_prepare(h, key, dir, "true")
+  match dc_start(h, key) { Err(e) => e; Ok(v) => panic("started: " + base_codec::json_stringify(v)) }
+}
+
+fn dc_opened(w : World, tag : String) -> (builders_core::ShellClient, DsHarness, String) {
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/sf-dc-" + tag + "-" + host_shim::pid().to_string()
+  ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
+  ds_must(host_native::acquire_shell(tmp), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let h = DsHarness::open(tag)
+  let home = h.root + "/home"
+  h.a.register_session("s1", home, h.clock[0])
+  (client, h, home)
+}
+
+fn dc_closed(h : DsHarness, tag : String) -> Unit {
+  h.close()
+  host_native::release_shell()
+  ds_rm_rf(station_sys::tmpdir() + "/sf-dc-" + tag + "-" + host_shim::pid().to_string())
+}
+
+test "dirsync listing: refuses no directory, a file and one too deep, and passes over a FIFO" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("listing")
+  ds_must(host_native::acquire_shell(root), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let none = dc_refused(client, root, root + "/none")
+  ds_must(none.contains("ENOENT"), "no directory: " + none)
+  ds_write(root + "/file", "x")
+  ds_must(dc_refused(client, root, root + "/file") == root + "/file is not a directory", "a file")
+
+  // The deepest directory whose files are taken, then one deeper.
+  let mut deep = root + "/deep"
+  for _ in 0..<63 { deep = deep + "/d" }
+  ds_write(deep + "/f", "f")
+  match dc_listed(client, root, root + "/deep") {
+    Ok(l) => ds_must(l.files.length() == 1, "64 directories are taken")
+    Err(e) => panic("64 directories: " + e)
+  }
+  ds_write(deep + "/d/f", "f")
+  let too_deep = dc_refused(client, root, root + "/deep")
+  ds_must(too_deep == root + "/deep is deeper than 64 directories", "too deep: " + too_deep)
+
+  // One that cannot be read is no empty one: its files would be taken for removed.
+  let closed = root + "/closed"
+  ds_write(closed + "/in/f", "f")
+  let _ = dc_run(client, "chmod", ["000", closed + "/in"])
+  let unread = dc_refused(client, root, closed)
+  let _ = dc_run(client, "chmod", ["755", closed + "/in"])
+  ds_must(unread == closed + "/in could not be read", "a directory that cannot be read: " + unread)
+
+  let plain = root + "/plain"
+  ds_write(plain + "/a/up.txt", "up\n")
+  ds_write(plain + "/real/r", "r\n")
+  ds_write(plain + "/empty", "")
+  ds_must(station_sys::symlink("real", plain + "/to-dir"), "link to a directory")
+  ds_must(station_sys::symlink("../../etc", plain + "/a/out"), "link leading out")
+  let _ = dc_run(client, "mkfifo", [plain + "/pipe"])
+  match dc_listed(client, root, plain) {
+    Ok(l) => {
+      let paths : Array[String] = []
+      for f in l.files { paths.push(f.path) }
+      ds_must(paths.join(",") == "a/up.txt,empty,real/r,to-dir", "files: " + paths.join(","))
+      ds_must(l.skipped.length() == 2, "two passed over")
+      ds_must(w7_ds_has_skip(l.skipped, "pipe", "not a regular file"), "the FIFO passed over")
+      ds_must(w7_ds_has_skip(l.skipped, "a/out", "symbolic link leading out of the directory"), "the link passed over")
+    }
+    Err(e) => panic("plain: " + e)
+  }
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
+
+test "dirsync listing: a repository's submodules by the commit checked out and the URL they are fetched from, none of their files" (w : World) {
+  host_shim::set_world(w)
+  let root = ds_tmp("gitlinks")
+  ds_must(host_native::acquire_shell(root), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let up = root + "/up"
+  let first = dc_commit(client, up, "one\n")
+  let second = dc_commit(client, up, "two\n")
+  let repo = root + "/super"
+  ds_write(repo + "/a.txt", "a\n")
+  ds_write(repo + "/.gitmodules", "[submodule \"libs/up\"]\n\tpath = libs/up\n\turl = " + up + "\n[submodule \"libs/rel\"]\n\tpath = libs/rel\n\turl = ../rel.git\n[submodule \"libs/none\"]\n\tpath = libs/none\n")
+  let _ = dc_git(client, repo, ["init", "-q"])
+  let _ = dc_git(client, repo, ["remote", "add", "origin", "https://example.invalid/acme/super.git"])
+  let _ = dc_git(client, repo, ["add", "-A"])
+  let _ = dc_git(client, repo, ["commit", "-q", "-m", "first"])
+  for name in ["up", "rel", "none"] { dc_link(client, repo, "libs/" + name, first) }
+  let _ = dc_git(client, root, ["clone", "-q", up, repo + "/libs/up"])
+  let said = fn(l : sessions_remote::DirsyncListing) -> String {
+    let out : Array[String] = []
+    for s in l.submodules { out.push(s.0 + " " + s.1 + " " + s.2) }
+    out.join(",")
+  }
+  let paths = fn(l : sessions_remote::DirsyncListing) -> String {
+    let out : Array[String] = []
+    for f in l.files { out.push(f.path) }
+    out.join(",")
+  }
+  let all = match dc_listed(client, root, repo) { Ok(l) => l; Err(e) => panic("super: " + e) }
+  ds_must(said(all) == "libs/rel " + first + " https://example.invalid/acme/rel.git,libs/up " + second + " " + up, "its submodules: " + said(all))
+  ds_must(all.skipped.length() == 1 && w7_ds_has_skip(all.skipped, "libs/none", "submodule with no URL in .gitmodules"), "the one with no URL passed over")
+  ds_must(paths(all) == ".gitmodules,a.txt", "none of their files: " + paths(all))
+
+  ds_write(repo + "/libs/x/f", "f\n")
+  let _ = dc_git(client, repo, ["add", "libs/x"])
+  let _ = dc_git(client, repo, ["commit", "-q", "-m", "x"])
+  let part = match dc_listed(client, root, repo + "/libs") { Ok(l) => l; Err(e) => panic("libs: " + e) }
+  ds_must(said(part) == "rel " + first + " https://example.invalid/acme/rel.git,up " + second + " " + up && paths(part) == "x/f", "of a folder, by its own paths: " + said(part) + "; " + paths(part))
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
+
+test "dirsync: a file or link changed after its listing refuses the start and makes no job" (w : World) {
+  let (_client, h, home) = dc_opened(w, "changing")
+  let size = 3 * 512 * 1024 + 1
+  for what in ["bytes", "size", "gone", "grown", "written", "linked", "relinked"] {
+    let dir = home + "/" + what
+    let path = dir + "/f.bin"
+    ds_write(dir + "/a", "a\n")
+    match what {
+      "written" => ds_write(path, "")
+      "relinked" => ds_must(station_sys::symlink("a", path), "link")
+      _ => ds_write_bytes(path, ds_incompressible_bytes(size))
+    }
+    dc_prepare(h, what, dir, "true")
+    h.faults.hold.push("sync.base")
+    let out : Array[Result[base_codec::Json, String]] = []
+    h.a.remoting.tool("station_task", "s1", base_codec::json_obj([
+      ("station", dc_str("station-B")), ("key", dc_str(what)), ("action", dc_str("start")),
+    ]), fn(r) { out.push(r) })
+    for _ in 0..<200 {
+      h.drain()
+      if h.faults.held.length() > 0 { break }
+      let _ = h.pump_shell_events(10L)
+    }
+    ds_must(h.faults.held.length() == 1 && out.length() == 0, what + ": listed, its sync held")
+    match what {
+      "bytes" => ds_write_bytes(path, ds_incompressible_bytes_seeded(size, 7L))
+      "size" => ds_write(path, "short")
+      "gone" => ds_must(station_sys::unlink(path), "unlink")
+      "grown" => {
+        let longer = Bytes::new(size + 4)
+        let first = ds_incompressible_bytes(size)
+        for i in 0..<size { longer[i] = first[i] }
+        ds_write_bytes(path, longer)
+      }
+      "written" => ds_write(path, "now")
+      _ => {
+        ds_must(station_sys::unlink(path), "unlink")
+        ds_must(station_sys::symlink(if what == "linked" { "/etc/hosts" } else { "b" }, path), "link again")
+      }
+    }
+    h.faults.hold.clear()
+    let _ = h.release_held()
+    for _ in 0..<200 {
+      h.drain()
+      if out.length() > 0 { break }
+      let _ = h.pump_shell_events(10L)
+    }
+    ds_must(out.length() == 1, what + ": answered once")
+    match out[0] {
+      Err(e) => ds_must(e.contains("f.bin changed while syncing; start again"), what + ": " + e)
+      Ok(v) => panic(what + " started: " + base_codec::json_stringify(v))
+    }
+    ds_must(h.b.db.all("SELECT id FROM jobs", []).unwrap_or([]).length() == 0, what + ": no job made")
+  }
+  dc_closed(h, "changing")
+}
+
+test "dirsync: a mirror's links follow the directory's and are never written through" (w : World) {
+  let (_client, h, home) = dc_opened(w, "links")
+  let work = ds_room_of(h.b, "s1") + "/work"
+  let dir = home + "/relinked"
+  let m = work + "/relinked"
+  ds_write(dir + "/a", "a\n")
+  ds_write(dir + "/b", "b\n")
+  ds_must(station_sys::symlink("a", dir + "/l"), "link")
+  let _ = dc_task(h, "l1", dir, "true")
+  ds_must(station_sys::readlink(m + "/l") == Some("a"), "the link is made")
+  ds_must(station_sys::unlink(dir + "/l") && station_sys::symlink("b", dir + "/l"), "relink")
+  let _ = dc_task(h, "l2", dir, "true")
+  ds_must(station_sys::readlink(m + "/l") == Some("b"), "the link leads where it does now")
+  ds_must(ds_read(m + "/a") == Some("a\n") && ds_read(m + "/b") == Some("b\n"), "what it named and names is untouched")
+  ds_must(station_sys::unlink(dir + "/l") && station_sys::symlink("a", dir + "/l2"), "replace the link")
+  ds_write(dir + "/l", "now a file\n")
+  let _ = dc_task(h, "l3", dir, "true")
+  ds_must(station_sys::readlink(m + "/l").is_none() && ds_read(m + "/l") == Some("now a file\n"), "a file in the link's place")
+  ds_must(ds_read(m + "/b") == Some("b\n") && station_sys::readlink(m + "/l2") == Some("a"), "not written through the link")
+  ds_must(station_sys::unlink(dir + "/l2"), "remove the link")
+  let (gone, _) = dc_task(h, "l4", dir, "true")
+  ds_must(dc_int(dc_get(gone, ["removed"])) == 1, "one removed: " + base_codec::json_stringify(gone))
+  ds_must(!ds_dir_exists(m + "/l2") && ds_read(m + "/a") == Some("a\n"), "the link alone removed")
+
+  // The mirror's directory made a link leading out of it: nothing is added, changed or removed through it.
+  let esc = home + "/escaping"
+  let outside = h.root + "/outside"
+  ds_write(esc + "/escape/pwn.txt", "one\n")
+  ds_write(esc + "/fresh.txt", "fresh\n")
+  let _ = dc_task(h, "e1", esc, "true")
+  ds_write(outside + "/pwn.txt", "outside\n")
+  ds_rm_rf(work + "/escaping/escape")
+  ds_must(station_sys::symlink(outside, work + "/escaping/escape", is_dir=true), "the mirror's link")
+  ds_write(esc + "/escape/new.txt", "new\n")
+  let added = dc_conflict(h, "e2", esc)
+  ds_must(added.contains("sync conflict at escape/new.txt: an existing remote path would be overwritten"), "added: " + added)
+  ds_must(!ds_dir_exists(outside + "/new.txt"), "nothing added through the link")
+  ds_must(station_sys::unlink(esc + "/escape/new.txt"), "unlink new.txt")
+  ds_write(esc + "/escape/pwn.txt", "two\n")
+  let changed = dc_conflict(h, "e3", esc)
+  ds_must(changed.contains("sync conflict at escape/pwn.txt"), "changed: " + changed)
+  ds_must(ds_read(outside + "/pwn.txt") == Some("outside\n"), "nothing changed through the link")
+  ds_rm_rf(esc + "/escape")
+  let removed = dc_conflict(h, "e4", esc)
+  ds_must(removed.contains("sync conflict at escape/pwn.txt: the remote file changed before removal"), "removed: " + removed)
+  ds_must(ds_read(outside + "/pwn.txt") == Some("outside\n"), "nothing removed through the link")
+  dc_closed(h, "links")
+}
+
+test "dirsync: submodules kept, moved on, not fetched and replaced by files" (w : World) {
+  let (client, h, home) = dc_opened(w, "submodules")
+  let up = h.root + "/up"
+  let v1 = dc_commit(client, up, "lib one\n")
+  let c1 = dc_commit(client, h.b.data + "/repos/acme/cached", "cached one\n")
+  let repo = home + "/super"
+  let m = ds_room_of(h.b, "s1") + "/work/super"
+  let cached = "[submodule \"libs/cached\"]\n\tpath = libs/cached\n\turl = https://example.invalid/acme/cached.git\n"
+  ds_write(repo + "/a.txt", "a\n")
+  ds_write(repo + "/.gitmodules", cached + "[submodule \"libs/up\"]\n\tpath = libs/up\n\turl = " + up + "\n")
+  let _ = dc_git(client, repo, ["init", "-q"])
+  let _ = dc_git(client, repo, ["add", "-A"])
+  let _ = dc_git(client, repo, ["commit", "-q", "-m", "first"])
+  dc_link(client, repo, "libs/up", v1)
+  dc_link(client, repo, "libs/cached", c1)
+
+  // Fetched from its URL, or from this station's own clone where it has the commit.
+  let (sync, first) = dc_task(h, "s1", repo, "cat libs/up/lib.txt libs/cached/lib.txt && echo built > libs/up/out && echo more >> a.txt")
+  let kept = ds_read_json(ds_outgoing_path(h.a, "s1", "s1"))
+  let told = base_codec::json_stringify(dc_get(kept, ["brought", "changed", "files"]))
+  ds_must(told == "[\"a.txt\"]", "of what it changed a synced file is told, what it built in a submodule not: " + told + base_codec::json_stringify(dc_get(kept, ["brought"])))
+  ds_must(dc_int(dc_get(sync, ["submodules"])) == 2, "two submodules: " + base_codec::json_stringify(sync))
+  ds_must(first.contains("still.fail: submodule libs/up checked out at " + v1) && first.contains("still.fail: submodule libs/cached checked out at " + c1), "checked out: " + first)
+  ds_must(first.contains("lib one\ncached one"), "their files are there: " + first)
+  let (_, again) = dc_task(h, "s2", repo, "echo ran")
+  ds_must(!again.contains("submodule") && again.contains("ran"), "at their commits already, nothing done: " + again)
+
+  let v2 = dc_commit(client, up, "lib two\n")
+  dc_link(client, repo, "libs/up", v2)
+  let (_, moved) = dc_task(h, "s3", repo, "cat libs/up/lib.txt")
+  ds_must(moved.contains("still.fail: submodule libs/up checked out at " + v2) && moved.contains("lib two"), "moved on: " + moved)
+  ds_must(!moved.contains("libs/cached"), "the other left alone: " + moved)
+  ds_must(ds_read(m + "/libs/up/out") == Some("built\n"), "what the task built there is kept")
+
+  let v3 = "3333333333333333333333333333333333333333"
+  dc_link(client, repo, "libs/up", v3)
+  // (one more after it, which is still checked out)
+  ds_write(repo + "/.gitmodules", cached + "[submodule \"libs/up\"]\n\tpath = libs/up\n\turl = " + up + "\n[submodule \"libs/zed\"]\n\tpath = libs/zed\n\turl = " + up + "\n")
+  let _ = dc_git(client, repo, ["add", ".gitmodules"])
+  dc_link(client, repo, "libs/zed", v1)
+  let (_, lost) = dc_task(h, "s4", repo, "echo ran")
+  ds_must(lost.contains("still.fail: submodule libs/zed checked out at " + v1), "the one after it: " + lost)
+  ds_must(lost.contains("still.fail: submodule libs/up could not be fetched at " + v3 + " from " + up + "; the task runs without it"), "not fetched: " + lost)
+  // (git's own last words may come after the task's)
+  ds_must(("\n" + lost + "\n").contains("\nran\n"), "the task runs without it: " + lost)
+
+  let _ = dc_git(client, repo, ["rm", "-q", "--cached", "libs/up", "libs/zed"])
+  ds_write(repo + "/.gitmodules", cached)
+  ds_write(repo + "/libs/up/lib.txt", "vendored\n")
+  let _ = dc_git(client, repo, ["add", "-A", ".gitmodules", "libs/up"])
+  let _ = dc_git(client, repo, ["commit", "-q", "-m", "vendored"])
+  let (_, vendored) = dc_task(h, "s5", repo, "cat libs/up/lib.txt")
+  ds_must(vendored.contains("vendored"), "its files in its place: " + vendored)
+  ds_must(!ds_dir_exists(m + "/libs/up/.git") && !ds_dir_exists(m + "/libs/up/out"), "nothing of the submodule is left")
+  dc_closed(h, "submodules")
+}
+
+test "dirsync: blobs another mirror of the session has are reused, never another session's" (w : World) {
+  let (_client, h, home) = dc_opened(w, "reuse")
+  let one = ds_incompressible_bytes_seeded(128 * 1024, 11L)
+  let two = ds_incompressible_bytes_seeded(64 * 1024, 12L)
+  for name in ["proj-a", "proj-b"] {
+    ds_write_bytes(home + "/" + name + "/assets/one.bin", one)
+    ds_write_bytes(home + "/" + name + "/assets/two.bin", two)
+    ds_write(home + "/" + name + "/only.txt", name + "\n")
+  }
+  let asked = fn() -> Int {
+    let mut n = 0
+    for x in h.faults.methods_seen { if x.ends_with(":sync.have") { n += 1 } }
+    n
+  }
+  let (first, _) = dc_task(h, "a", home + "/proj-a", "true")
+  ds_must(asked() == 0 && dc_int(dc_get(first, ["sent", "files"])) == 3, "no mirror to take from: " + base_codec::json_stringify(first))
+  let (second, _) = dc_task(h, "b", home + "/proj-b", "true")
+  ds_must(asked() >= 1, "the other mirror asked")
+  ds_must(dc_int(dc_get(second, ["reused", "files"])) == 2 && dc_int(dc_get(second, ["reused", "bytes"])) == one.length() + two.length(), "reused: " + base_codec::json_stringify(second))
+  ds_must(dc_int(dc_get(second, ["sent", "files"])) == 1, "one sent: " + base_codec::json_stringify(second))
+  let m = ds_room_of(h.b, "s1") + "/work/proj-b"
+  match (station_sys::read_file_strict(m + "/assets/one.bin"), station_sys::read_file_strict(m + "/assets/two.bin")) {
+    (Ok(x), Ok(y)) => ds_must(ds_bytes_eq(x, one) && ds_bytes_eq(y, two), "the bytes are the directory's")
+    _ => panic("read the reused files")
+  }
+  ds_must(ds_read(m + "/only.txt") == Some("proj-b\n"), "its own file")
+
+  // A file moved within the directory is found by its bytes, never sent again.
+  ds_must(station_sys::rename(home + "/proj-b/assets/one.bin", home + "/proj-b/moved.bin"), "rename")
+  let (moved, _) = dc_task(h, "b2", home + "/proj-b", "true")
+  ds_must(dc_int(dc_get(moved, ["sent", "files"])) == 0 && dc_int(dc_get(moved, ["removed"])) == 1, "none sent: " + base_codec::json_stringify(moved))
+  ds_must(!ds_dir_exists(m + "/assets/one.bin") && (match station_sys::read_file_strict(m + "/moved.bin") { Ok(x) => ds_bytes_eq(x, one); Err(_) => false }), "moved there too")
+
+  // The same station's other session is told of no mirror, and is given none of its blobs by their names.
+  let ask = fn(method : String, more : Array[(String, base_codec::Json)]) -> base_codec::Json {
+    let fs = [("workspace", dc_str("ws1")), ("session", dc_str("s2")), ("key", dc_str("c")), ("method", dc_str(method))]
+    for kv in more { fs.push(kv) }
+    match ds_raw_b(h, base_codec::json_obj(fs), None) { Ok(v) => v; Err(e) => panic(method + ": " + e) }
+  }
+  let _ = ask("task.prepare", [("spec", base_codec::json_obj([("command", dc_str("true")), ("dir", dc_str(home + "/proj-c"))]))])
+  let begun = ask("sync.begin", [])
+  ds_must(base_codec::json_get(begun, "blobReuseDonors").is_none(), "no mirror told: " + base_codec::json_stringify(begun))
+  let blob = fn(b : Bytes) -> base_codec::Json { base_codec::json_arr([dc_str(git_blob_sha1(b)), base_codec::json_int(b.length())]) }
+  let have = ask("sync.have", [("id", dc_get(begun, ["id"])), ("blobs", base_codec::json_arr([blob(one), blob(two)]))])
+  ds_must(base_codec::json_stringify(dc_get(have, ["have"])) == "[]" && dc_int(dc_get(have, ["cow"])) == 0 && dc_int(dc_get(have, ["copy"])) == 0, "none given: " + base_codec::json_stringify(have))
+  dc_closed(h, "reuse")
+}
