@@ -237,8 +237,9 @@ fn connect_run(world : World, data : String, door : host_vault::VaultDoor, provi
     let re = reader_ended
     let wire = host_plugins::system_wire(
       wake,
+      fn(_u) { "" },
       fn(_h, _ms) { Ok([PUBLIC_IP]) },
-      fn(_ip, _port, sni, ms) { host_native::sock_tls_dial("127.0.0.1", port, sni, ca_pem, wake, ms) },
+      fn(_ip, _port, sni, _proxy, ms) { host_native::sock_tls_dial("127.0.0.1", port, sni, ca_pem, wake, ms) },
       secret,
       host_plugins::wall_clock,
       fn(conn, h, first) {
@@ -249,7 +250,7 @@ fn connect_run(world : World, data : String, door : host_vault::VaultDoor, provi
         })
       },
     )
-    let env = host_plugins::CallEnv::{ secret: fn(_p, k, h) { secret(k, h) }, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("unused") }, send: fn(_a, _ms) { Err("unused") } }, stop: hard, now_ms: now, clock: host_plugins::wall_clock }
+    let env = host_plugins::CallEnv::{ secret: fn(_p, k, h) { secret(k, h) }, net: host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Err("unused") }, send: fn(_a, _ms) { Err("unused") } }, stop: hard, now_ms: now, clock: host_plugins::wall_clock }
     let pc = posted
     let d = host_plugins::ConnectDriver::new(tools, WS, ECHO, m, m.wasm.sha256, wasm, wire, env, fn(msg) { let _ = pc.send(msg.author + " " + msg.channel + " " + msg.text) })
     d.run(inbox, stop, drained)

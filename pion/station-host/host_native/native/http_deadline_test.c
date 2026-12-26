@@ -29,6 +29,7 @@
 #define hn_http_stream_open_via td_http_stream_open_via
 #define hn_http_stream_read td_http_stream_read
 #define hn_http_stream_close td_http_stream_close
+#define host_env_proxy td_env_proxy
 
 #include "net.h"
 

@@ -18,6 +18,16 @@ extern "C" fn host_lookup_all_timeout(host : Ptr, out : Ptr, cap : Int, ms : Int
 extern "C" fn host_shell_run(op : Ptr, json : Ptr, bytes : Ptr, bytes_len : Int, has_bytes : Int, wake : Int, ms : Int, json_len : Ptr, bytes_out : Ptr, bytes_out_len : Ptr, err : Ptr) -> Ptr
 
 extern "C" fn host_env_ca_pem(out_len : Ptr) -> Ptr
+extern "C" fn host_env_proxy(url : Ptr) -> Ptr
+
+/// The proxy the environment names for `url` (`HTTPS_PROXY` and the like, but for a host `NO_PROXY` names), "" for none.
+pub fn env_proxy(url : String) -> String {
+  let p = host_env_proxy(url.as_cstr())
+  if ptr_is_null(p) { return "" }
+  let text = cstr_in(p, 4096)
+  ptr_free(p)
+  text
+}
 
 pub fn env_ca_pem() -> Result[Option[String], String] {
   let length = ptr_alloc(4L)
@@ -58,14 +68,16 @@ pub fn sock_dial(host : String, port : Int, wake : Int, ms : Int) -> Result[Int6
   handle(host_sock_dial(host.as_cstr(), port, wake, ms), "cannot connect to " + host)
 }
 
-/// A TLS connection to `host`:`port` checked for `name` against Mozilla's roots and `ca_pem` ("" for none).
-pub fn sock_tls_dial(host : String, port : Int, name : String, ca_pem : String, wake : Int, ms : Int) -> Result[Int64, String] {
+/// A TLS connection to `host`:`port` checked for `name` against Mozilla's roots and `ca_pem` ("" for none), through the
+/// HTTP proxy at the URL `proxy` where not "" (which resolves `host` itself).
+pub fn sock_tls_dial(host : String, port : Int, name : String, ca_pem : String, wake : Int, ms : Int, proxy~ : String = "") -> Result[Int64, String] {
   let fs : Array[(String, base_codec::Json)] = [
     ("host", base_codec::json_str(host)),
     ("port", base_codec::json_int(port)),
     ("sni", base_codec::json_str(name)),
   ]
   if ca_pem != "" { fs.push(("caPem", base_codec::json_str(ca_pem))) }
+  if proxy != "" { fs.push(("proxy", base_codec::json_str(proxy))) }
   if ms > 0 { fs.push(("timeoutMs", base_codec::json_int(ms))) }
   let (text, _) = shell_run("tls.connect", base_codec::json_stringify(base_codec::json_obj(fs)), None, wake, ms)?
   match base_codec::json_parse(text) {

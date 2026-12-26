@@ -7,7 +7,9 @@
 // before each hop is sent. The shell keeps its connections (HTTP/2 or HTTP/1.1 keep-alive) by the checked addresses and
 // the name together, whichever plugin asks: one is shared only by requests that were each let through to those very
 // addresses. `identity` alone, at most `MAX_HTTP_BODY` of answer, within `HTTP_DEADLINE_MS` and the call's own deadline,
-// and ended as the station stops. There is no exception for loopback: tests point `resolve` and `send` elsewhere, and
+// and ended as the station stops. Where the station goes out through a proxy (`Net::via`), so does the request, by the
+// name: the proxy resolves it (this machine may resolve nothing), an address the URL itself says is still checked, and
+// TLS through its tunnel is still verified for the name. There is no exception for loopback: tests point `resolve` and `send` elsewhere, and
 // hold the clock every deadline is read from.
 // A body the plugin spelled in base64 (`bodyEncoding: "base64"`, an upload's bytes) is decoded here, once
 // `check_effect` held its bytes to `MAX_HTTP_BODY`, and the bytes are what goes and what `content-length` counts.
@@ -23,11 +25,13 @@ let DNS_MS : Int = 3000
 let NAMES_KEPT_MS : Int64 = 60000L
 let NAMES_MOST : Int = 256
 
-/// One request the host sends: `ips` the checked addresses of the URL's host, in the order to try them. TLS is verified for the URL's host.
+/// One request the host sends: `ips` the checked addresses of the URL's host, in the order to try them (none
+/// where it goes through `proxy`, "" for none). TLS is verified for the URL's host.
 pub struct HttpAsk {
   pub method : String
   pub url : String
   pub ips : Array[String]
+  pub proxy : String
   pub headers : Array[proto::Header]
   pub body : Option[Bytes]
 }
@@ -40,9 +44,11 @@ pub struct HttpAnswer {
   pub close : () -> Unit
 }
 
-/// How a host reaches the network: `resolve(host, ms)` its addresses, `send(ask, ms)` a request over TLS to its checked
+/// How a host reaches the network: `via(url)` the proxy a request to it goes through ("" for none), `resolve(host, ms)`
+/// its addresses, `send(ask, ms)` a request over TLS to its checked
 /// addresses, up to its answer's head (a redirect as it came). Each ends within `ms`.
 pub struct Net {
+  pub via : (String) -> String
   pub resolve : (String, Int) -> Result[Array[String], String]
   pub send : (HttpAsk, Int) -> Result[HttpAnswer, String]
 }
@@ -89,13 +95,14 @@ fn env_ca() -> Result[String, String] {
   Ok(host_native::env_ca_pem()?.unwrap_or(""))
 }
 
-/// The station's own: the system's resolver and the shell's kept connections, each step ended at once by `wake`. With
+/// The station's own, out by `via` (the station's proxy setting): the system's resolver and the shell's kept connections, each step ended at once by `wake`. With
 /// no wake (`subscribe` failed) there is none: a request the station's stop could not end is never made.
-pub fn system_net(wake : Int) -> Result[Net, String] {
+pub fn system_net(wake : Int, via : (String) -> String) -> Result[Net, String] {
   if wake < 0 {
     return Err("the station cannot end this call's requests as it stops")
   }
   Ok(Net::{
+    via,
     resolve: fn(host, ms) {
       match NAMES.with_lock(fn(n) { n.get(host, mono_ms()) }) {
         Some(ips) => Ok(ips.to_array())
@@ -135,7 +142,13 @@ pub fn shell_send(ask : HttpAsk, ca_pem : String, wake : Int, ms : Int) -> Resul
   for ip in ask.ips {
     ips.push(proto::js(ip))
   }
-  let fields = [("method", proto::js(ask.method)), ("url", proto::js(ask.url)), ("redirect", proto::js("manual")), ("headers", proto::Json::Arr(hs)), ("addrs", proto::Json::Arr(ips))]
+  let fields = [("method", proto::js(ask.method)), ("url", proto::js(ask.url)), ("redirect", proto::js("manual")), ("headers", proto::Json::Arr(hs))]
+  if ask.proxy != "" {
+    fields.push(("proxy", proto::js(ask.proxy)))
+    fields.push(("proxyKept", proto::Json::Bool(true)))
+  } else {
+    fields.push(("addrs", proto::Json::Arr(ips)))
+  }
   if ca_pem != "" {
     fields.push(("caPem", proto::js(ca_pem)))
   }
@@ -230,8 +243,10 @@ pub fn fetch(
   let mut hops = 0
   let mut held : Option[Secret] = None
   while true {
+    let proxy = (net.via)(url_of(u))
     let ips = match u.ip {
       Some(_) => [u.host]
+      None if proxy != "" => []
       None => {
         let ms = left(deadline, stop, clock)?
         match (net.resolve)(u.host, if ms < DNS_MS { ms } else { DNS_MS }) {
@@ -240,7 +255,7 @@ pub fn fetch(
         }
       }
     }
-    if ips.length() == 0 {
+    if ips.length() == 0 && proxy == "" {
       return Err(proto::policy_err("dns", "no address for " + u.host))
     }
     for ip in ips {
@@ -266,7 +281,7 @@ pub fn fetch(
       hs.push(proto::Header::{ name: plan.header, value: plan.prefix + s.value })
       ready = s.active
     }
-    let (status, rh, rb) = exchange(net, ips, u, method, hs, body, ready, deadline, stop, clock)?
+    let (status, rh, rb) = exchange(net, ips, proxy, u, method, hs, body, ready, deadline, stop, clock)?
     if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
       let mut loc = ""
       for h in rh {
@@ -290,13 +305,13 @@ pub fn fetch(
   Err(proto::policy_err("unreachable", ""))
 }
 
-// The URL a request asks, from its checked parts alone.
+// The URL a request asks (a WebSocket's, as `via` is asked of it), from its checked parts alone.
 fn url_of(u : proto::ParsedUrl) -> String {
   "https://" + (if u.host.contains(":") { "[" + u.host + "]" } else { u.host }) + (if u.port != 443 { ":" + u.port.to_string() } else { "" }) + u.path + (if u.query != "" { "?" + u.query } else { "" })
 }
 
 // `ready`: whether the secret the request carries is still in force, asked right before it is handed to be sent.
-fn exchange(net : Net, ips : Array[String], u : proto::ParsedUrl, method : String, hs : Array[proto::Header], body : String, ready : () -> Bool, deadline : Int64, stop : host_runtime::CancelToken, clock : () -> Int64) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
+fn exchange(net : Net, ips : Array[String], proxy : String, u : proto::ParsedUrl, method : String, hs : Array[proto::Header], body : String, ready : () -> Bool, deadline : Int64, stop : host_runtime::CancelToken, clock : () -> Int64) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
   let headers = [proto::Header::{ name: "user-agent", value: "monoid-plugin" }, proto::Header::{ name: "accept-encoding", value: "identity" }]
   for h in hs {
     headers.push(h)
@@ -306,7 +321,7 @@ fn exchange(net : Net, ips : Array[String], u : proto::ParsedUrl, method : Strin
   if !ready() {
     return Err(proto::policy_err("secret_unavailable", "the secret's use ended"))
   }
-  let a = match (net.send)(HttpAsk::{ method, url: url_of(u), ips, headers, body: given }, ms) {
+  let a = match (net.send)(HttpAsk::{ method, url: url_of(u), ips, proxy, headers, body: given }, ms) {
     Ok(a) => a
     Err(e) => {
       // (one the stop or the deadline ended is said as that)
