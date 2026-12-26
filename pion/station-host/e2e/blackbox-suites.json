@@ -7120,13 +7120,13 @@
       "status": "ported_new",
       "test_names": [
         "blackbox HTTP: GET /search?kinds=chat tracks chat create, rename, delete & strict workspace scope",
-        "blackbox HTTP: chat search pages agree with the Node station's documents through scope changes and unusual identities"
+        "blackbox HTTP: chat search pages hold the chats of each asker's workspaces through scope changes and unusual identities"
       ],
       "node_cases": {
         "blackbox HTTP: GET /search?kinds=chat tracks chat create, rename, delete & strict workspace scope": [
           "a search remains available during handover and prepares its scope in the background"
         ],
-        "blackbox HTTP: chat search pages agree with the Node station's documents through scope changes and unusual identities": [
+        "blackbox HTTP: chat search pages hold the chats of each asker's workspaces through scope changes and unusual identities": [
           "scope pages merge shared, public and default chats in the original tie order",
           "prepared search agrees with the original documents through scope changes and unusual identities",
           "an older connection's replacements are repaired during preparation (recursive triggers ${recursive})",
