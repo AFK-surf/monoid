@@ -183,6 +183,11 @@ export function parseProbe(said: string): { word: string | null; path: string; a
   return path === null ? null : { word, path, at, files };
 }
 
+function errorLine(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  return (text.split("\n")[0] ?? "").slice(0, 200);
+}
+
 /// Whether agents' processes are moved here, and how; null with why not.
 export async function probeScope(io: ScopeProbeIo): Promise<{ scope: AgentScope | null; why: string }> {
   const no = (why: string) => ({ scope: null, why });
@@ -201,7 +206,7 @@ export async function probeScope(io: ScopeProbeIo): Promise<{ scope: AgentScope 
     try {
       said = await probeIn(argv);
     } catch (error) {
-      return no(`no user scope: ${((error as Error).message.split("\n")[0] ?? "").slice(0, 200)}`);
+      return no(`no user scope: ${errorLine(error)}`);
     }
   }
   const probe = parseProbe(said);
@@ -254,7 +259,7 @@ export async function probeScope(io: ScopeProbeIo): Promise<{ scope: AgentScope 
     if (stationPids === null) return no("the station's pids.max does not read");
     if (stationPids !== Infinity) {
       const shown = (await io.run(systemctl, ["--user", "show", "-p", "DefaultTasksMax", "--value"])).trim();
-      const defaultMax = shown === "infinity" ? Infinity : Number(shown);
+      const defaultMax = shown === "infinity" ? Infinity : /^\d+$/.test(shown) ? Number(shown) : NaN;
       if (defaultMax !== stationPids) return no(`the station's pids.max ${stationPids} is not the user manager's DefaultTasksMax ${shown.slice(0, 20)}`);
       if (writesTasksMax(await io.run(systemctl, ["--user", "cat", unit]))) return no(`${unit} sets TasksMax=`);
     }
@@ -273,7 +278,7 @@ export async function probeScope(io: ScopeProbeIo): Promise<{ scope: AgentScope 
       }
     }
   } catch (error) {
-    return no(`the cgroups do not read: ${((error as Error).message.split("\n")[0] ?? "").slice(0, 200)}`);
+    return no(`the cgroups do not read: ${errorLine(error)}`);
   }
   return { scope: { argv }, why: "" };
 }
@@ -326,6 +331,7 @@ export class AgentScopes {
   #scope: AgentScope | null = null;
   #probing: Promise<AgentScope | null> | null = null;
   #probedAt: number | null = null;
+  #epoch = 0;
 
   constructor(io: () => ScopeProbeIo, now: () => number = wall.now) {
     this.#io = io;
@@ -337,9 +343,11 @@ export class AgentScopes {
   configure(o: { enabled: () => boolean; io?: () => ScopeProbeIo }): void {
     this.#enabled = o.enabled;
     if (o.io !== undefined) {
+      this.#epoch++;
       this.#io = o.io;
       this.#scope = null;
       this.#probedAt = null;
+      this.#probing = null;
     }
   }
 
@@ -352,11 +360,17 @@ export class AgentScopes {
     }
   }
 
+  #probeDue(): boolean {
+    if (this.#probedAt === null) return true;
+    const elapsed = this.#now() - this.#probedAt;
+    return elapsed < 0 || elapsed >= PROBE_AGAIN_MS;
+  }
+
   /// The scope a start goes in now; null to start it as before. Never waits: one not probed yet (or due again) is
   /// probed meanwhile, and this start goes as before.
   now(): AgentScope | null {
     if (!this.#on()) return null;
-    if (this.#probedAt === null || (this.#scope === null && this.#now() - this.#probedAt >= PROBE_AGAIN_MS)) void this.probe();
+    if (this.#probedAt === null || (this.#scope === null && this.#probeDue())) void this.probe();
     return this.#scope;
   }
 
@@ -364,30 +378,47 @@ export class AgentScopes {
   probe(): Promise<AgentScope | null> {
     if (this.#probing !== null) return this.#probing;
     if (!this.#on()) return Promise.resolve(null);
-    if (this.#probedAt !== null && this.#now() - this.#probedAt < PROBE_AGAIN_MS) return Promise.resolve(this.#scope);
+    if (!this.#probeDue()) return Promise.resolve(this.#scope);
+    let io: ScopeProbeIo;
+    try {
+      io = this.#io();
+    } catch (error) {
+      log.warn("agents", "agents' processes start in the station's cgroup", { why: String(error).slice(0, 200) });
+      return Promise.resolve(null);
+    }
+    const epoch = this.#epoch;
     this.#probedAt = this.#now();
-    const io = this.#io();
     const probing = probeScope(io).then(
       ({ scope, why }) => {
-        if (scope !== null) log.info("agents", "agents' processes start in cgroup scopes", { slice: AGENTS_SLICE });
-        else log.info("agents", "agents' processes start in the station's cgroup", { why });
+        if (epoch === this.#epoch) {
+          if (scope !== null) log.info("agents", "agents' processes start in cgroup scopes", { slice: AGENTS_SLICE });
+          else log.info("agents", "agents' processes start in the station's cgroup", { why });
+        }
         return scope;
       },
       (error) => {
-        log.warn("agents", "agents' processes start in the station's cgroup", { why: String(error).slice(0, 200) });
+        if (epoch === this.#epoch) {
+          log.warn("agents", "agents' processes start in the station's cgroup", { why: String(error).slice(0, 200) });
+        }
         return null;
       },
     ).then((scope) => {
+      if (epoch !== this.#epoch) return null;
       this.#scope = scope;
       this.#probedAt = this.#now();
-      this.#probing = null;
+      if (this.#probing === probing) this.#probing = null;
       return scope;
     });
     this.#probing = probing;
     // (once the scope is there: no start waits for a weight)
-    void probing.then(async (scope) => {
-      if (scope !== null) log.info("agents", "the background's CPU weight", { backgroundCpuWeight: await setBackgroundWeight(io, scope.argv) });
-    });
+    void probing
+      .then(async (scope) => {
+        if (scope === null || epoch !== this.#epoch || !this.#on()) return;
+        log.info("agents", "the background's CPU weight", { backgroundCpuWeight: await setBackgroundWeight(io, scope.argv) });
+      })
+      .catch((error) => {
+        log.warn("agents", "the background's CPU weight not set", { why: String(error).slice(0, 200) });
+      });
     return probing;
   }
 
@@ -395,7 +426,9 @@ export class AgentScopes {
   /// PROBE_AGAIN_MS after the last).
   fellBack(what: string, why: string): void {
     log.warn("agents", "a start in a cgroup scope failed before it ran; started as before", { what, why: why.slice(0, 200) });
+    this.#epoch++;
     this.#scope = null;
+    this.#probing = null;
   }
 
   /// `command` started as it is now: in a scope (its marker in `markerDir`, named for `name`) or as before.
@@ -412,10 +445,14 @@ export const liveScopeIo = (): ScopeProbeIo => ({
   env: process.env,
   find: async (name) => (await platform.findCommandSoon(name, process.env))?.onPath ?? null,
   run: (program, args) => new Promise((resolve, reject) => {
-    execFile(program, args, { timeout: SCOPE_PROBE_MS, encoding: "utf8", env: process.env }, (error, stdout, stderr) => {
-      if (error !== null) reject(new Error(stderr.trim() || error.message));
-      else resolve(stdout);
-    });
+    try {
+      execFile(program, args, { timeout: SCOPE_PROBE_MS, killSignal: "SIGKILL", maxBuffer: 1 << 20, encoding: "utf8", env: process.env }, (error, stdout, stderr) => {
+        if (error !== null) reject(new Error(stderr.trim() || error.message));
+        else resolve(stdout);
+      });
+    } catch (error) {
+      reject(error);
+    }
   }),
   read: async (path) => {
     try {
