@@ -1023,6 +1023,36 @@ test "scheduler rejects sandbox targets for chats and empty accounts on turn rou
   sched_must(path_str(route_fallback, "decision.selected.accountId") == "a" && path_str(route_fallback, "decision.why") == "null", form::json_stringify(route_fallback))
 }
 
+test "scheduler rejects accounts that do not serve the requested model or speed" {
+  let world = "{\"targets\":[{\"id\":\"here\",\"runtimes\":[\"claude\",\"codex\",\"gemini\"]}],\"accounts\":[{\"id\":\"no-opus\",\"hostStationId\":\"here\",\"runtime\":\"claude\",\"disabledModels\":[\"claude-opus-5-5\"]},{\"id\":\"sonnet-only\",\"hostStationId\":\"here\",\"runtime\":\"claude\",\"models\":[\"claude-sonnet-4-6\"]},{\"id\":\"claude-ok\",\"hostStationId\":\"here\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\",\"claude-opus-5-5[1m]\"]},{\"id\":\"codex-plain\",\"hostStationId\":\"here\",\"runtime\":\"codex\",\"ultrafastModels\":[\"other\"]},{\"id\":\"codex-ultra\",\"hostStationId\":\"here\",\"runtime\":\"codex\",\"ultrafastModels\":[\"gpt-5\"]},{\"id\":\"gem\",\"hostStationId\":\"here\",\"runtime\":\"gemini\"}]}"
+  let run = fn(fault : String, req : String, action : String, tid : String, aid : String) -> form::Json {
+    let input = "{\"policy\":{\"version\":1,\"defaultScheduler\":\"example.router\",\"onSchedulerFault\":\"" + fault + "\"},\"world\":" + world + ",\"request\":" + req + "}"
+    decide_json_with_hooks(parse(input), plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided(action, tid, aid, "test") })))
+  }
+  for bad in [
+    ("{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}", "place", "here", "no-opus"),
+    ("{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5[1m]\"}", "place", "here", "no-opus"),
+    ("{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}", "place", "here", "sonnet-only"),
+    ("{\"kind\":\"turn_account_route\",\"stationId\":\"here\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\"}", "stay", "", "no-opus"),
+    ("{\"kind\":\"chat_placement\",\"runtime\":\"codex\",\"model\":\"gpt-5\",\"speed\":\"ultrafast\"}", "place", "here", "codex-plain"),
+    ("{\"kind\":\"chat_placement\",\"speed\":\"ultrafast\"}", "place", "here", "claude-ok"),
+    ("{\"kind\":\"turn_account_route\",\"stationId\":\"here\",\"runtime\":\"codex\",\"model\":\"gpt-5\",\"speed\":\"ultrafast\"}", "stay", "", "codex-plain"),
+    ("{\"kind\":\"chat_placement\",\"runtime\":\"gemini\",\"speed\":\"fast\"}", "place", "here", "gem"),
+    ("{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"speed\":\"bogus\"}", "place", "here", "claude-ok"),
+  ] {
+    let out = run("reject", bad.0, bad.1, bad.2, bad.3)
+    sched_must(path_str(out, "decision.why") == "scheduler_fault", bad.3 + ": " + form::json_stringify(out))
+  }
+  let fb = run("fallback", "{\"kind\":\"chat_placement\",\"runtime\":\"codex\",\"model\":\"gpt-5\",\"speed\":\"ultrafast\"}", "place", "here", "codex-plain")
+  sched_must(path_str(fb, "decision.selected.accountId") == "codex-ultra" && path_str(fb, "decision.why") == "null", form::json_stringify(fb))
+  let ok_model = run("reject", "{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"model\":\"claude-opus-5-5[1m]\"}", "place", "here", "claude-ok")
+  sched_must(path_str(ok_model, "decision.selected.accountId") == "claude-ok" && path_str(ok_model, "decision.why") == "test", form::json_stringify(ok_model))
+  let ok_ultra = run("reject", "{\"kind\":\"turn_account_route\",\"stationId\":\"here\",\"runtime\":\"codex\",\"model\":\"gpt-5\",\"speed\":\"ultrafast\"}", "stay", "", "codex-ultra")
+  sched_must(path_str(ok_ultra, "decision.selected.accountId") == "codex-ultra" && path_str(ok_ultra, "decision.why") == "test", form::json_stringify(ok_ultra))
+  let ok_station_only = run("reject", "{\"kind\":\"chat_placement\",\"runtime\":\"codex\",\"model\":\"gpt-5\",\"speed\":\"ultrafast\"}", "place", "here", "")
+  sched_must(path_str(ok_station_only, "decision.selected.targetId") == "here" && path_str(ok_station_only, "decision.why") == "test", form::json_stringify(ok_station_only))
+}
+
 test "scheduler fallback keeps the matched rule and its station-only mode" {
   let input = parse("{\"policy\":{\"version\":1,\"rules\":[{\"id\":\"entry\",\"scheduler\":\"example.router\",\"stationOnly\":true}]},\"world\":{\"targets\":[{\"id\":\"a\"}]},\"request\":{\"kind\":\"chat_placement\"}}")
   for verdict in [DecideVerdict::Pass, DecideVerdict::MissingPlugin, DecideVerdict::Fault("trap", "test")] {

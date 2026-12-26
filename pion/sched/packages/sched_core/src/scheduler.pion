@@ -84,11 +84,17 @@ pub fn DecideAsk::accepts(self : DecideAsk, action : String, tid : String, aid :
   }
   if target < 0 || aid == "" { return target >= 0 }
   let excluded = jstrs(self.request, "excludedProfiles")
+  let model = jstr(self.request, "model", "")
+  let speed = jstr(self.request, "speed", "")
   let mut account = false
   for i, a in self.accounts {
     if jstr(a, "id", "") == aid {
       if runtime != "" && jstr(a, "runtime", "") != runtime { return false }
       if has_str(excluded, aid) || has_str(excluded, jstr(a, "profileId", aid)) { return false }
+      if model != "" || speed != "" {
+        let acc = account_of(a)
+        if (model != "" && model_refused(acc, model)) || speed_refused(acc, speed, model).0 != "" { return false }
+      }
       if account || !self.account_allowed(target, i) { return false }
       account = true
     }
