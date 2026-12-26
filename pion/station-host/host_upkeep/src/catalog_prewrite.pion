@@ -6,6 +6,7 @@ import "station_replica"
 
 let LIVE_LOADED_LIMIT : Int = 256
 let CATALOG_WARM_OPENED_LIMIT : Int = 64
+let CATALOG_STALE_PREWRITE_RETRY_MIN : Int = 3
 
 struct PrewrittenLeaf {
   base_page_id : Option[String]
@@ -13,6 +14,30 @@ struct PrewrittenLeaf {
   children : Array[(String, String)]
   paths : Array[String]
   uploaded_at_ms : Int64
+}
+
+fn catalog_prewrite_prefix_shadowed(cat : Catalog, prefix : String) -> Bool {
+  if prefix == "" { return cat.pages.length() > 0 }
+  if cat.pages.length() == 0 || cat.pages.contains("") || cat.page_parents.contains(prefix) { return true }
+  for i in 1..<prefix.length() {
+    let anc = prefix.slice(0, i)
+    if cat.pages.contains(anc) || !cat.page_parents.contains(anc) { return true }
+  }
+  false
+}
+
+fn catalog_stale_prewritten_count(cat : Catalog, prewritten : Map[String, PrewrittenLeaf]) -> Int {
+  let mut stale = 0
+  for p in prewritten.keys() {
+    let base_id = prewritten[p].base_page_id
+    let cur_id = cat.pages.get(p)
+    if base_id != cur_id {
+      stale += 1
+    } else if cur_id.is_none() && base_id.is_none() && catalog_prewrite_prefix_shadowed(cat, p) {
+      stale += 1
+    }
+  }
+  stale
 }
 
 fn catalog_rows_digest(rows : Map[String, String]) -> String {
