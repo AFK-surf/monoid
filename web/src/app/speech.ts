@@ -20,7 +20,7 @@ type Recognition = {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
-  onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onresult: ((e: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0?: { transcript?: string } }> }) => void) | null;
   onerror: ((e: { error: string }) => void) | null;
   onend: (() => void) | null;
   onstart: (() => void) | null;
@@ -30,13 +30,54 @@ type Recognition = {
 };
 
 const recognitionOf = (): (new () => Recognition) | null => {
-  const g = globalThis as { SpeechRecognition?: new () => Recognition; webkitSpeechRecognition?: new () => Recognition };
-  return g.SpeechRecognition ?? g.webkitSpeechRecognition ?? null;
+  const g = globalThis as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown };
+  try {
+    if (typeof g.SpeechRecognition === "function") return g.SpeechRecognition as new () => Recognition;
+  } catch {
+    // (blocked by environment policy)
+  }
+  try {
+    if (typeof g.webkitSpeechRecognition === "function") return g.webkitSpeechRecognition as new () => Recognition;
+  } catch {
+    // (blocked by environment policy)
+  }
+  return null;
+};
+
+const mediaDevicesOf = (): MediaDevices | undefined => {
+  try {
+    return typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const stopTracks = (stream: MediaStream | null): void => {
+  if (!stream) return;
+  let tracks: MediaStreamTrack[];
+  try {
+    tracks = stream.getTracks();
+  } catch {
+    return;
+  }
+  for (const t of tracks) {
+    try {
+      t.stop();
+    } catch {
+      // (already stopped)
+    }
+  }
+};
+
+const isDeniedError = (e: unknown): boolean => {
+  if (typeof e !== "object" || e === null) return false;
+  const name = (e as { name?: unknown }).name;
+  return name === "NotAllowedError" || name === "SecurityError";
 };
 
 /// How loud a piece's RMS (of full scale) is shown, as speech_pcm.h's `sf_speech_level_of`.
 export function levelOf(rms: number): number {
-  if (rms <= 0) return 0;
+  if (!(rms > 0)) return 0;
   const l = (20 * Math.log10(rms) + 50) / 40;
   return Math.max(0, Math.min(1, l));
 }
@@ -44,7 +85,7 @@ export function levelOf(rms: number): number {
 /// The RMS of a piece of s16le samples (of full scale).
 export function rmsOf(pcm: Uint8Array): number {
   const d = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
-  const n = pcm.byteLength / 2;
+  const n = Math.floor(pcm.byteLength / 2);
   let sum = 0;
   for (let i = 0; i < n; i++) {
     const s = d.getInt16(i * 2, true) / 32768;
@@ -53,7 +94,15 @@ export function rmsOf(pcm: Uint8Array): number {
   return n > 0 ? Math.sqrt(sum / n) : 0;
 }
 
-type Open = { gen: number; stream: MediaStream | null; ctx: AudioContext | null; rec: Recognition | null; committing: boolean; ended: boolean };
+type Open = {
+  gen: number;
+  stream: MediaStream | null;
+  ctx: AudioContext | null;
+  rec: Recognition | null;
+  cleanups: (() => void)[];
+  committing: boolean;
+  ended: boolean;
+};
 
 /// The page's voice input: one at a time, each start a generation of its own, what an older one says after it is
 /// let go of dropped.
@@ -72,9 +121,15 @@ export class SpeechInput {
 
   /// `speech.capabilities`.
   capabilities(): string {
-    const md = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+    const md = mediaDevicesOf();
+    let pcm = false;
+    try {
+      pcm = typeof md?.getUserMedia === "function";
+    } catch {
+      pcm = false;
+    }
     // (the web's core runs no plugin on this device: `device` false)
-    return JSON.stringify({ native: recognitionOf() !== null, pcm: typeof md?.getUserMedia === "function", device: false });
+    return JSON.stringify({ native: recognitionOf() !== null, pcm, device: false });
   }
 
   /// `speech.start` / `speech.stop`, by name; whether it was one of them.
@@ -82,7 +137,8 @@ export class SpeechInput {
     if (name !== "speech.start" && name !== "speech.stop") return false;
     let a: Record<string, unknown> = {};
     try {
-      a = JSON.parse(arg) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(arg);
+      if (parsed !== null && typeof parsed === "object") a = parsed as Record<string, unknown>;
     } catch {
       // (said wrong: as nothing said)
     }
@@ -93,7 +149,7 @@ export class SpeechInput {
 
   #start(mode: "native" | "pcm", locale: string): void {
     this.#letGo();
-    const open: Open = { gen: ++this.#gen, stream: null, ctx: null, rec: null, committing: false, ended: false };
+    const open: Open = { gen: ++this.#gen, stream: null, ctx: null, rec: null, cleanups: [], committing: false, ended: false };
     this.#open = open;
     if (mode === "native") this.#native(open, locale);
     else this.#pcm(open);
@@ -111,19 +167,28 @@ export class SpeechInput {
   }
 
   #pcm(open: Open): void {
-    const md = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined;
+    const md = mediaDevicesOf();
     if (!md?.getUserMedia) return this.#end(open, { event: "error", code: "unavailable", message: "" });
     const chunker = new PcmChunker((pcm) => {
       if (this.#mine(open)) this.#say({ event: "pcm", rms: levelOf(rmsOf(pcm)), ms: (pcm.byteLength / 2 / SPEECH_RATE) * 1000 }, pcm);
     }, SPEECH_PIECE);
-    void md
-      .getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+    let request: Promise<MediaStream>;
+    try {
+      request = md.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e: unknown) {
+      this.#end(open, { event: "error", code: isDeniedError(e) ? "denied" : "unavailable", message: "" });
+      return;
+    }
+    void Promise.resolve(request)
       .then(async (stream) => {
+        if (!this.#mine(open)) return stopTracks(stream);
         open.stream = stream;
-        if (!this.#mine(open)) return stream.getTracks().forEach((t) => t.stop());
         const ctx = new AudioContext();
         open.ctx = ctx;
         const source = ctx.createMediaStreamSource(stream);
+        open.cleanups.push(() => {
+          (source as { disconnect?: () => void }).disconnect?.();
+        });
         const take = (samples: Float32Array) => {
           if (this.#mine(open)) chunker.push(resample(samples, ctx.sampleRate, SPEECH_RATE));
         };
@@ -138,11 +203,19 @@ export class SpeechInput {
           if (!this.#mine(open)) return;
           const node = new AudioWorkletNode(ctx, "sf-mic", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
           node.port.onmessage = (e: MessageEvent) => take(e.data as Float32Array);
+          open.cleanups.push(() => {
+            node.port.onmessage = null;
+            (node as { disconnect?: () => void }).disconnect?.();
+          });
           source.connect(node).connect(ctx.destination);
         } catch {
           if (!this.#mine(open)) return;
           const node = ctx.createScriptProcessor(1024, 1, 1);
           node.onaudioprocess = (e) => take(e.inputBuffer.getChannelData(0).slice());
+          open.cleanups.push(() => {
+            node.onaudioprocess = null;
+            (node as { disconnect?: () => void }).disconnect?.();
+          });
           source.connect(node).connect(ctx.destination);
         }
         // (a context made outside a gesture's turn may begin suspended, hearing nothing till resumed)
@@ -150,8 +223,7 @@ export class SpeechInput {
         if (this.#mine(open)) this.#say({ event: "started" });
       })
       .catch((e: unknown) => {
-        const denied = e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "SecurityError");
-        this.#end(open, { event: "error", code: denied ? "denied" : "unavailable", message: "" });
+        this.#end(open, { event: "error", code: isDeniedError(e) ? "denied" : "unavailable", message: "" });
       });
   }
 
@@ -179,9 +251,10 @@ export class SpeechInput {
       let done = "";
       let guess = "";
       for (let i = 0; i < e.results.length; i++) {
-        const r = e.results[i]!;
-        if (r.isFinal) done += r[0].transcript;
-        else guess += r[0].transcript;
+        const r = e.results[i];
+        const transcript = r?.[0]?.transcript ?? "";
+        if (r?.isFinal) done += transcript;
+        else guess += transcript;
       }
       // A final clears the whole preview in speech_heard. If only a prefix settled, let ended
       // take the complete preview, just as it does when all the words are still a guess.
@@ -226,13 +299,15 @@ export class SpeechInput {
     const open = this.#open;
     this.#open = null;
     if (open === null) return;
-    open.stream?.getTracks().forEach((t) => {
+    for (const cleanup of open.cleanups) {
       try {
-        t.stop();
+        cleanup();
       } catch {
-        // (already stopped)
+        // (already disconnected)
       }
-    });
+    }
+    open.cleanups.length = 0;
+    stopTracks(open.stream);
     try {
       void open.ctx?.close()?.catch(() => undefined);
     } catch {
