@@ -438,10 +438,21 @@ pub fn HandIns::check_begin_repeat(self : HandIns, w : World, peer : String, wor
   }
 }
 
+fn validate_stopped_for(lang : Words, request : base_codec::Json) -> Result[base_codec::Json, String] {
+  let sf = normalize_stopped_for(request)
+  if sf is Obj(_) {
+    let m = jstr(sf, "module")
+    if m != "accounts" && m != "connects" {
+      return Err(why_in(lang, "badRequest", [("detail", "unsupported stoppedFor module")]))
+    }
+  }
+  Ok(sf)
+}
+
 fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_codec::Json, id : String, console_only~ : Bool = false) -> Result[base_codec::Json,String] {
   self.check_begin_repeat(w,req.peer,req.workspace,request)?
   let (platform_kinds, described_identities) = self.admitted_platform_connects(w,req.workspace,request)
-  let stopped_for = normalize_stopped_for(request)
+  let stopped_for = validate_stopped_for(self.lang, request)?
   let keys = strs(jget(request,"keys"))
   if keys.length() == 0 { return Err(why_in(self.lang,"badRequest",[("detail","no chat named")])) }
   for k in keys { if k == "" || k.to_bytes().length() > 400 { return Err(why_in(self.lang,"badRequest",[("detail","not a chat's key")])) } }
@@ -476,8 +487,8 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   let missing = resolved.missing
   let console_rebound = resolved.console_rebound
   let console_rt_fields = resolved.console_rt_fields
-  // (one arriving stopped, waiting for what it needs, comes without it: handover.ts `stoppedFor`)
-  if missing.length() > 0 && stopped_for is Null { return Err(why_in(self.lang,"accountsMissing",[("names",missing.join(", "))])) }
+  // (only `stoppedFor.module == "accounts"` admits missing local accounts; a connect wait must never bypass `accountsMissing`)
+  if missing.length() > 0 && jstr(stopped_for, "module") != "accounts" { return Err(why_in(self.lang,"accountsMissing",[("names",missing.join(", "))])) }
   let runtime_sessions : Array[base_codec::Json] = []
   match jget(request,"runtimeSessions") {
     Arr(xs) => { for rs in xs { if keys.contains(jstr(rs,"key")) && jstr(rs,"runtime") != "" && jstr(rs,"id") != "" { runtime_sessions.push(rs) } } }

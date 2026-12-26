@@ -405,8 +405,9 @@ pub fn MoveHandle::start(w : World, s : Scope, loose : Scope, data : String, pla
           }
           req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(open_fields),None)))
         } else if method == "move.arrived" {
-          // (what came here told: the chats that arrived stopped waiting for it go on, move_arrive.pion)
-          match arrived_here(data,box,req) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
+          // (what came here told: the chats that arrived stopped waiting for it go on once all deps are here, move_arrive.pion)
+          let (here, home) = here_of(plane)
+          match arrived_here(data,box,req,here=here,home=home) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method == "move.accounts" || method == "move.uses" || method == "move.setting.values" || method == "move.chats.live" {
           match peer_accounts(w,data,plane,req,method,h.logins,h.share) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method == "move.back" {
@@ -432,7 +433,7 @@ pub fn MoveHandle::start(w : World, s : Scope, loose : Scope, data : String, pla
           let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => base_codec::json_null() }
           match h.claims_answer(w,data,plane,box,req,method,request) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method.starts_with("connect.") {
-          match connect_answer(w,data,plane,box,req,method,console_only=effective_console_only(h.share,data)) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
+          match connect_answer(w,data,plane,box,req,method,console_only=effective_console_only(h.share,data),on_settle=Some(fn() -> Unit { h.note("settle","") })) { Ok(v) => req.answer(Ok(host_mesh::PeerAnswer::of(v,None))); Err(e) => req.answer(Err(e)) }
         } else if method == "session.message" {
           let (_,home) = here_of(plane)
           deliver_peer_letter_in_move(w,data,home,req,box,plane,forwards)
@@ -1087,9 +1088,9 @@ fn MoveHandle::settle_all(self : MoveHandle, w : World, data : String, plane : h
   // (and the logins lent for nothing more: taken back where nothing there runs on them)
   self.lent_looked(w,data,base.in_turn(),"",only,"",order=order)
   if self.shutting_down() { return }
-  // (recover chats waiting in stopped.log whose needed account is now locally available)
-  let (_,home) = here_of(plane)
-  settle_arrived(data,home,box)
+  // (recover chats waiting in stopped.log whose needed accounts and non-routed connects are now locally available)
+  let (here,home) = here_of(plane)
+  settle_arrived(data,home,box,here=here)
   // (wake background sizes thread non-blockingly to catch up stale entries and prune handed-over lines at rest)
   self.wake_sizes()
 }
@@ -1321,7 +1322,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
             if mod_name == "chats" && ask_history { bfields.push(("askHistory",base_codec::json_bool(true))) }
             if mod_name == "chats" && (history == "with" || history == "without") { bfields.push(("history",base_codec::json_str(history))) }
             if mod_name == "chats" {
-              match host_upkeep::back_chat_stopped_for(data,here,ws,from,key) {
+              match host_upkeep::back_chat_stopped_for(data,here,ws,from,key,home=home) {
                 Some(sf) => bfields.push(("stoppedFor",sf))
                 None => ()
               }
@@ -1460,9 +1461,9 @@ fn MoveHandle::back_account_with_cleanup(
     host_upkeep::mapped_clear(w, data, ws, src)?
   }
   let rel = release_stopped_for(box)
-  let arrived = host_upkeep::take_arrived(data, ws, "accounts", account_id)?
+  let arrived = host_upkeep::take_arrived(data, ws, "accounts", account_id, here=here, home=home)?
   for ck in arrived { rel(ck) }
-  let ready = host_upkeep::take_arrived_ready(data, home)?
+  let ready = host_upkeep::take_arrived_ready(data, home, here=here)?
   for ck in ready { rel(ck) }
   self.state.with_lock(fn(m) { let _ = m.remove(pkey) })
   Ok(resumed_named(arrived, ready))
