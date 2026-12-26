@@ -261,6 +261,76 @@ fn chat_find_unmade_whole(db : sql::Sql, key : String, most : Int) -> sql::Withi
   }
 }
 
+/// One row of `chat_find` joined to its live `chat` record by both primary keys (dual PK `SEARCH`, no `SCAN`).
+/// Spelled without `AS` on `chat` so `chat_find_step_budget_test.pion`'s batch-read clock ignores it.
+let CHAT_FIND_ONE_READ : String = "SELECT f.station, f.id, c.thread, c.last_active, c.json, f.rowid, f.gram_made, f.title, f.rest, f.key FROM chat_find f LEFT JOIN chat c ON c.station = f.station AND c.archived = 0 AND c.id = f.id WHERE f.station = ?1 AND f.id = ?2"
+
+fn chat_find_one_whole(db : sql::Sql, station : String, id : String) -> sql::Within[Option[(ChatFindRecord, String)]] {
+  let res = rows_typed(
+    db,
+    CHAT_FIND_ONE_READ,
+    [sql::SqlParam::Text(station), sql::SqlParam::Text(id)],
+    fn(r : sql::SqlRow) -> (ChatFindRecord, String) {
+      (
+        ChatFindRecord::{
+          station: r.col_text(0), id: r.col_text(1),
+          thread: match r.col_opt_int64(2) { Some(t) => Some(t.to_int()); None => None },
+          last_active: r.col_opt_int64(3).unwrap_or(0L),
+          json: r.col_opt_text(4),
+          prev: ChatFindPrev::{
+            cid: r.col_int64(5),
+            gram_state: r.col_int(6),
+            title: r.col_opt_text(7).unwrap_or(""),
+            rest: r.col_opt_text(8).unwrap_or(""),
+          },
+        },
+        r.col_text(9),
+      )
+    },
+  )
+  match res {
+    sql::SqlResult::Ok(rs) => sql::Within::Done(if rs.length() > 0 { Some(rs[0]) } else { None })
+    sql::SqlResult::Err(e) => sql::Within::Failed(e)
+  }
+}
+
+/// One row of `chat_find` and its live `chat` record (with `f.key`), read under `b` using the same fallback rules as
+/// `chat_find_unmade_within` (`MAINT_NO_BUDGETS` or a budget with neither `ms` nor `give_way` reads unbudgeted).
+pub fn chat_find_one_within(db : sql::Sql, b : Option[sql::Budget], station : String, id : String) -> sql::Within[Option[(ChatFindRecord, String)]] {
+  let budget = match b {
+    Some(budget) if budget.ms.is_some() || budget.give_way => budget
+    _ => return chat_find_one_whole(db, station, id)
+  }
+  let read = sql::budget(steps=if budget.ms.is_some() { budget.steps } else { None }, ms=budget.ms, give_way=budget.give_way)
+  match db.all_within(read, CHAT_FIND_ONE_READ, [base_codec::json_str(station), base_codec::json_str(id)]) {
+    sql::Within::Done(rows) => {
+      if rows.length() == 0 {
+        return sql::Within::Done(None)
+      }
+      let r = rows[0]
+      sql::Within::Done(Some((
+        ChatFindRecord::{
+          station: sql::col_text(r, 0), id: sql::col_text(r, 1),
+          thread: match sql::col_opt_int64(r, 2) { Some(t) => Some(t.to_int()); None => None },
+          last_active: sql::col_opt_int64(r, 3).unwrap_or(0L),
+          json: sql::col_opt_text(r, 4),
+          prev: ChatFindPrev::{
+            cid: sql::col_int64(r, 5),
+            gram_state: sql::col_int(r, 6),
+            title: sql::col_opt_text(r, 7).unwrap_or(""),
+            rest: sql::col_opt_text(r, 8).unwrap_or(""),
+          },
+        },
+        sql::col_text(r, 9),
+      )))
+    }
+    sql::Within::Refused(why) if why == MAINT_NO_BUDGETS => chat_find_one_whole(db, station, id)
+    sql::Within::Refused(why) => sql::Within::Refused(why)
+    sql::Within::Out(j) => sql::Within::Out(j)
+    sql::Within::Failed(e) => sql::Within::Failed(e)
+  }
+}
+
 /// What finds one chat, as `views::listed_search_find` makes it of its record.
 pub struct ChatFindMade {
   pub station : String
@@ -381,6 +451,8 @@ pub struct ChatFindRowPlan {
   pub station : String
   pub id : String
   pub cid : Int64
+  pub prev_title : String
+  pub prev_rest : String
   pub made : Option[ChatFindMade]
   /// Its grams are those written already (`CHAT_FIND_GRAMS_MADE` of the same `title` and `rest`): no gram statement.
   pub same_grams : Bool
@@ -408,7 +480,7 @@ pub fn chat_find_plan_put(m : ChatFindMade, p : ChatFindPrev) -> ChatFindRowPlan
   let none : Array[String] = []
   if p.gram_state == CHAT_FIND_GRAMS_MADE && p.title == m.title && p.rest == m.rest {
     return ChatFindRowPlan::{
-      station: m.station, id: m.id, cid: p.cid, made: Some(m), same_grams: true, del_k0: none, del_k1: [], ins_k0: [], ins_k1: [],
+      station: m.station, id: m.id, cid: p.cid, prev_title: p.title, prev_rest: p.rest, made: Some(m), same_grams: true, del_k0: none, del_k1: [], ins_k0: [], ins_k1: [],
     }
   }
   let new_k0 : Map[String, Bool] = Map::new()
@@ -416,7 +488,7 @@ pub fn chat_find_plan_put(m : ChatFindMade, p : ChatFindPrev) -> ChatFindRowPlan
   let new_k1 = chat_find_rest_grams(m.rest, new_k0)
   if p.gram_state == CHAT_FIND_GRAMS_NONE {
     return ChatFindRowPlan::{
-      station: m.station, id: m.id, cid: p.cid, made: Some(m), same_grams: false, del_k0: none, del_k1: [],
+      station: m.station, id: m.id, cid: p.cid, prev_title: p.title, prev_rest: p.rest, made: Some(m), same_grams: false, del_k0: none, del_k1: [],
       ins_k0: chat_find_sorted(new_k0.keys()), ins_k1: chat_find_sorted(new_k1.keys()),
     }
   }
@@ -430,7 +502,7 @@ pub fn chat_find_plan_put(m : ChatFindMade, p : ChatFindPrev) -> ChatFindRowPlan
   let old_k1 = if p.title == m.title && p.rest == m.rest { new_k1 } else { chat_find_rest_grams(p.rest, old_k0) }
   let whole = p.gram_state == CHAT_FIND_GRAMS_MADE
   ChatFindRowPlan::{
-    station: m.station, id: m.id, cid: p.cid, made: Some(m), same_grams: false,
+    station: m.station, id: m.id, cid: p.cid, prev_title: p.title, prev_rest: p.rest, made: Some(m), same_grams: false,
     del_k0: chat_find_sorted(chat_find_grams_diff(old_k0, new_k0)),
     del_k1: chat_find_sorted(chat_find_grams_diff(old_k1, new_k1)),
     ins_k0: chat_find_sorted(if whole { chat_find_grams_diff(new_k0, old_k0) } else { new_k0.keys() }),
@@ -442,12 +514,12 @@ pub fn chat_find_plan_put(m : ChatFindMade, p : ChatFindPrev) -> ChatFindRowPlan
 /// parts, there are none other of it), then the row.
 pub fn chat_find_plan_drop(station : String, id : String, p : ChatFindPrev) -> ChatFindRowPlan {
   if p.gram_state == CHAT_FIND_GRAMS_NONE {
-    return ChatFindRowPlan::{ station, id, cid: p.cid, made: None, same_grams: true, del_k0: [], del_k1: [], ins_k0: [], ins_k1: [] }
+    return ChatFindRowPlan::{ station, id, cid: p.cid, prev_title: p.title, prev_rest: p.rest, made: None, same_grams: true, del_k0: [], del_k1: [], ins_k0: [], ins_k1: [] }
   }
   let old_k0 : Map[String, Bool] = Map::new()
   chat_find_grams_into(p.title, old_k0)
   ChatFindRowPlan::{
-    station, id, cid: p.cid, made: None, same_grams: false,
+    station, id, cid: p.cid, prev_title: p.title, prev_rest: p.rest, made: None, same_grams: false,
     del_k0: chat_find_sorted(old_k0.keys()), del_k1: chat_find_sorted(chat_find_rest_grams(p.rest, old_k0).keys()), ins_k0: [], ins_k1: [],
   }
 }

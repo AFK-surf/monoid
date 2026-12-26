@@ -219,7 +219,7 @@ test "chat.find: a quick read and plan within CHAT_FIND_GRAM_CHUNK are written i
   sb_done(clock, s)
 }
 
-test "chat.find: background step defers a multi-row batch over CHAT_FIND_GRAM_CHUNK and bounds each planned step" {
+test "chat.find: background step commits a bounded prefix of a multi-row batch over CHAT_FIND_GRAM_CHUNK" {
   let clock = sb_clock()
   let (rt, s) = sb_shell(clock)
   let whole = ck_whole(rt, s, "acct-sb-chunked-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) })
@@ -229,18 +229,22 @@ test "chat.find: background step defers a multi-row batch over CHAT_FIND_GRAM_CH
   let size = sb_size()
   let run = sb_run()
   let first = sb_step(core, s, size, run, sb_budget())
-  sb_must(first is store::MaintStepped::More(true), "deferred without Out when spent < ms / 2")
-  sb_must(run.reads == 1 && run.read_and_wrote == 0, "first step read and planned without opening a write transaction")
-  sb_must(sb_planned(core) == (40, 0) && sb_left_keyed(core) == 40, "all 40 rows deferred to find_planned")
-  let plans = match core.station_searches.find_planned {
-    Some(p) => p.plans
+  sb_must(first is store::MaintStepped::More(true), "continues without Out when spent < ms / 2")
+  sb_must(run.reads == 1 && run.read_and_wrote == 1, "first step read, planned, and committed its first slice")
+  let (plans, first_at) = match core.station_searches.find_planned {
+    Some(p) => (p.plans, p.at)
     None => panic("chat_find_step_budget_test: expected find_planned")
   }
+  sb_must(plans.length() == 40 && first_at > 0 && first_at < 40, "first slice committed: " + first_at.to_string())
+  sb_must(sb_left_keyed(core) == 40 - first_at, "unmade count matches remaining planned rows")
   let mut total_grams = 0
   for p in plans { total_grams += p.grams() }
   sb_must(total_grams > CHAT_FIND_GRAM_CHUNK, "fixture exceeds CHAT_FIND_GRAM_CHUNK: " + total_grams.to_string())
-  let mut write_steps = 0
-  let mut prev_at = 0
+  let mut first_grams = 0
+  for i in 0..<first_at { first_grams += plans[i].grams() }
+  sb_must(first_grams > 0 && first_grams <= CHAT_FIND_GRAM_CHUNK, "first slice exceeds gram chunk: " + first_grams.to_string())
+  let mut write_steps = 1
+  let mut prev_at = first_at
   while run.steps < 100 {
     let stepped = sb_step(core, s, size, run, sb_budget())
     let next_at = match core.station_searches.find_planned {
@@ -255,7 +259,7 @@ test "chat.find: background step defers a multi-row batch over CHAT_FIND_GRAM_CH
     if stepped is store::MaintStepped::More(false) { break }
   }
   sb_must(write_steps > 2, "batch split across multiple write steps: " + write_steps.to_string())
-  sb_must(run.reads == 1 && run.read_and_wrote == 0 && run.stuck == 0, "never re-read or stuck")
+  sb_must(run.reads == 1 && run.read_and_wrote == 1 && run.stuck == 0, "never re-read or stuck")
   sb_must(core.station_searches.find_planned.is_none() && !core.chat_find_left(), "finished cleanly")
   sb_must(ck_check(core.db, "chunked-bg") == 0, "no row in parts or orphan gram")
   sb_must(cb_grams(core.db) == whole, "grams as made whole")
@@ -280,8 +284,9 @@ test "chat.find: planned step splits around a single oversized row without dropp
   let size = sb_size()
   let run = sb_run()
   let first = sb_step(core, s, size, run, sb_budget())
-  sb_must(first is store::MaintStepped::More(true), "mixed batch deferred")
-  sb_must(run.reads == 1 && run.read_and_wrote == 0 && sb_planned(core) == (3, 0), "all 3 rows kept in find_planned")
+  sb_must(first is store::MaintStepped::More(true), "mixed batch continues")
+  sb_must(run.reads == 1 && run.read_and_wrote == 1 && sb_planned(core) == (3, 1), "first small row committed in step 1")
+  sb_must(sb_left_keyed(core) == 2, "oversized and trailing rows remain")
   let mut saw_chunk = false
   while run.steps < 100 {
     let stepped = sb_step(core, s, size, run, sb_budget())
@@ -289,7 +294,7 @@ test "chat.find: planned step splits around a single oversized row without dropp
     if stepped is store::MaintStepped::More(false) { break }
   }
   sb_must(saw_chunk, "oversized row routed to chunked writer")
-  sb_must(run.reads == 1 && run.read_and_wrote == 0 && run.stuck == 0, "never re-read or stuck")
+  sb_must(run.reads == 1 && run.read_and_wrote == 1 && run.stuck == 0, "never re-read or stuck")
   sb_must(core.station_searches.find_planned.is_none() && core.station_searches.find_chunk_run.is_none(), "runs cleared")
   sb_must(sb_left_keyed(core) == 0 && !core.chat_find_left(), "trailing row written")
   sb_must(ck_check(core.db, "mixed") == 0, "no row in parts or orphan gram")
@@ -510,6 +515,171 @@ test "chat.find: a row taken from those kept to be written in parts, refused, le
   let _ = sb_finish(core, s)
   sb_must(ck_check(core.db, "refused") == 0, "no row in parts")
   sb_must(cb_grams(core.db) == ck_whole(rt, s, "acct-sb-refused-whole", fn(c : ClientCore) { ck_fill(c, 0, 40) }), "grams as made whole")
+  core.stop()
+  sb_done(clock, s)
+}
+
+fn sb_seed_read_thread(core : ClientCore, station : String, thread : Int) -> Unit {
+  match core.db.run(
+    "INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, surface, first_member, json) VALUES (?, ?, 1, 5, 5, 0, 100, 100, 'chat', 's-other', '{}')",
+    params=[base_codec::json_str(station), base_codec::json_int(thread)],
+  ) {
+    sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: thread seed: " + e.message)
+    _ => ()
+  }
+}
+
+fn sb_sub_value(core : ClientCore, id : Int64) -> String {
+  dp_s(match core.router.active_sub_value(id) {
+    Some(v) => v
+    None => match core.router.active_sub_view(id) {
+      Some(v) => protocol::view_as_json(v)
+      None => base_codec::Json::Null
+    }
+  })
+}
+
+test "chat.find: active search converges monotonically under continuous zero-row chat writes" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let core = cfp_core(rt, s, "acct-sb-starve-multi", 0)
+  core.set_maint_web(false)
+  sif_fill(core, 56)
+  sb_seed_read_thread(core, CFN_A, 999)
+  clock.read_ms = 5L
+  let _ = sif_sub(core, 83, "search", "needle")
+  let state = core.station_searches
+  sb_must(state.find_owed && core.maint_has("chat.find"), "search owes a refresh")
+  core.maint_begin()
+  let mut turns = 0
+  let mut made_stmts = 0
+  let mut prev_left = sb_left_keyed(core)
+  sb_must(prev_left == 56, "all 56 rows start unmade: " + prev_left.to_string())
+  while state.find_owed && turns < 64 {
+    let gen0 = core.db.table_generation("chat")
+    let (_, cleared) = match set_read_counted(sql::Burst::in_step(core.db), CFN_A, 999, 5, false) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: set_read_counted: " + e.message)
+    }
+    sb_must(cleared.changed == 0 && cleared.legacy == 0 && cleared.gen_after == gen0 + 2L, "zero-row write bumps chat gen by 2")
+    let from = s.ran.length()
+    clock.now += 10L
+    let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
+    for i in from..<s.ran.length() {
+      if s.ran[i].starts_with("UPDATE chat_find SET key = ?, last_active = ?") {
+        made_stmts += 1
+      }
+    }
+    let left = sb_left_keyed(core)
+    sb_must(left < prev_left, "turn " + turns.to_string() + " made no progress: " + left.to_string() + " vs " + prev_left.to_string())
+    prev_left = left
+    turns += 1
+  }
+  sb_must(turns < 64 && prev_left == 0, "converged in finite turns: " + turns.to_string())
+  sb_must(!state.find_owed && !core.chat_find_reading() && !core.chat_find_left(), "owed and reading cleared")
+  sb_must(made_stmts == 56, "each row made exactly once: " + made_stmts.to_string())
+  let got = sb_sub_value(core, 83L)
+  let baseline = dp_s(sif_sub(core, 84, "search", "needle"))
+  sb_must(got.contains("needle") && got == baseline, "search subscription refreshed with needle hits")
+  sb_must(ck_check(core.db, "starve-multi") == 0, "no row in parts or orphan gram")
+  core.stop()
+  sb_done(clock, s)
+}
+
+test "chat.find: single 513-gram row finishes across unrelated zero-row chat writes" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let title = ck_letters(0x4E00, 257)
+  let query = ck_letters(0x4E00, 2)
+  let doc = "{\"id\":\"c-0\",\"title\":\"" + title + "\",\"agents\":[{\"key\":\"c-0\",\"runtime\":\"claude\"}],\"lastActiveAt\":1000}"
+  let seed = fn(c : ClientCore) {
+    cfn_put(c, CFN_A, 0, 1000, None, doc=Some(doc))
+  }
+  let whole = ck_whole(rt, s, "acct-sb-starve-chunk-whole", fn(c : ClientCore) {
+    cfn_put(c, CFN_A, 0, 1000, None, doc=Some(doc))
+  })
+  let core = cfp_core(rt, s, "acct-sb-starve-chunk", 0)
+  core.set_maint_web(false)
+  seed(core)
+  sb_seed_read_thread(core, CFN_A, 999)
+  clock.read_ms = 5L
+  let _ = sif_sub(core, 83, "search", query)
+  let state = core.station_searches
+  sb_must(state.find_owed && core.maint_has("chat.find"), "search owes a refresh")
+  core.maint_begin()
+  let mut turns = 0
+  while turns < 4 {
+    if turns > 0 {
+      let gen0 = core.db.table_generation("chat")
+      let n = match store::clear_thread_chat_unread(sql::Burst::in_step(core.db), CFN_A, 999, 5) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: clear_thread_chat_unread: " + e.message)
+      }
+      sb_must(n == 0 && core.db.table_generation("chat") == gen0 + 2L, "zero-row clear bumps chat gen by 2")
+    }
+    clock.now += 10L
+    let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
+    turns += 1
+    if turns == 1 {
+      let at = match state.find_chunk_run {
+        Some(run) => run.at
+        None => panic("chat_find_step_budget_test: expected find_chunk_run after turn 1")
+      }
+      sb_must(at == CHAT_FIND_GRAM_CHUNK, "turn 1 wrote first 512 grams: " + at.to_string())
+      sb_must(ck_check(core.db, "starve-chunk-mid") == 1, "one row in parts")
+    }
+    if !state.find_owed && !core.chat_find_left() { break }
+  }
+  sb_must(turns <= 4 && state.find_chunk_run.is_none(), "finished within 4 turns: " + turns.to_string())
+  sb_must(!state.find_owed && !core.chat_find_reading() && !core.chat_find_left(), "owed and reading cleared")
+  sb_must(sb_sub_value(core, 83L).contains("c-0"), "search subscription refreshed with c-0")
+  sb_must(ck_check(core.db, "starve-chunk") == 0, "no row in parts or orphan gram")
+  sb_must(cb_grams(core.db) == whole, "grams as made whole")
+  core.stop()
+  sb_done(clock, s)
+}
+
+test "chat.find: unrelated title edit between chunks keeps find_owed armed until rebuilt" {
+  let clock = sb_clock()
+  let (rt, s) = sb_shell(clock)
+  let big_title = ck_letters(0x4E00, 257)
+  let big_query = ck_letters(0x4E00, 2)
+  let core = cfp_core(rt, s, "acct-sb-chunk-more-after", 0)
+  core.set_maint_web(false)
+  let doc1 = "{\"id\":\"c-1\",\"title\":\"alphaold\",\"agents\":[{\"key\":\"c-1\",\"runtime\":\"claude\"}],\"lastActiveAt\":900}"
+  cfn_put(core, CFN_A, 1, 900, None, doc=Some(doc1))
+  let _ = cf_made(core)
+  sb_must(!core.chat_find_left(), "c-1 initially built")
+  // Subscribe to the future title while c-1 is clean so c-0's chunk run starts fresh at at=0.
+  let _ = sif_sub(core, 84, "search", "betanewtitle")
+  let doc0 = "{\"id\":\"c-0\",\"title\":\"" + big_title + "\",\"agents\":[{\"key\":\"c-0\",\"runtime\":\"claude\"}],\"lastActiveAt\":1000}"
+  cfn_put(core, CFN_A, 0, 1000, None, doc=Some(doc0))
+  clock.read_ms = 5L
+  let _ = sif_sub(core, 83, "search", big_query)
+  let state = core.station_searches
+  sb_must(state.find_owed && core.maint_has("chat.find"), "owed armed")
+  core.maint_begin()
+  // Turn 1: writes 512/513 of c-0 (c-1 is clean, so run.more_after starts false).
+  clock.now += 10L
+  let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
+  match state.find_chunk_run {
+    Some(run) => sb_must(run.at == CHAT_FIND_GRAM_CHUNK && !run.more_after, "turn 1 leaves 512/513 with more_after=false")
+    None => panic("chat_find_step_budget_test: expected find_chunk_run after turn 1")
+  }
+  // Real title edit on c-1 between chunks moves chat_table_gen and dirties c-1.
+  mt_run(core.db, "UPDATE chat SET json=json_set(json,'$.title','betanewtitle') WHERE id='c-1'")
+  // Turn 2: revalidates c-0, sets more_after=true, finishes c-0, and MUST keep find_owed true.
+  clock.now += 10L
+  let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
+  sb_must(state.find_chunk_run.is_none(), "c-0 chunk finished")
+  sb_must(state.find_owed && core.chat_find_left() && core.maint_has("chat.find"), "find_owed stays armed for edited c-1")
+  // Turn 3: builds c-1 and clears find_owed.
+  clock.now += 10L
+  let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
+  sb_must(!state.find_owed && !core.chat_find_reading() && !core.chat_find_left(), "both chats built and owed cleared")
+  sb_must(sb_sub_value(core, 83L).contains("c-0"), "c-0 searchable")
+  sb_must(sb_sub_value(core, 84L).contains("c-1"), "edited c-1 searchable")
+  sb_must(ck_check(core.db, "chunk-more-after") == 0, "no row in parts or orphan gram")
   core.stop()
   sb_done(clock, s)
 }

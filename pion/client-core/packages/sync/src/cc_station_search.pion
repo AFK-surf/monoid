@@ -704,6 +704,36 @@ fn ClientCore::chat_find_cut(self : ClientCore, left : Int) -> Unit {
   s.find_out_shrank = true
 }
 
+/// Whether an in-progress single-row chunk run still matches the database after an unrelated `chat` generation bump.
+/// Checks `rowid`, `key == ""`, `gram_made == _PARTS`, the 8 content fields against `listed_search_find`, and `prev`
+/// `title`/`rest` against what `chat_find_apply_chunk_by` leaves before vs after passing `dels`.
+fn ClientCore::chat_find_chunk_still_valid(self : ClientCore, b : Option[sql::Budget], run : ChatFindChunkRun) -> sql::Within[Bool] {
+  match store::chat_find_one_within(self.db, b, run.plan.station, run.plan.id) {
+    sql::Within::Done(None) => sql::Within::Done(false)
+    sql::Within::Out(j) => sql::Within::Out(j)
+    sql::Within::Refused(why) => sql::Within::Refused(why)
+    sql::Within::Failed(e) => sql::Within::Failed(e)
+    sql::Within::Done(Some((rec, row_key))) => {
+      if rec.prev.cid != run.plan.cid || row_key != "" || rec.prev.gram_state != store::CHAT_FIND_GRAMS_PARTS {
+        return sql::Within::Done(false)
+      }
+      let dels = run.plan.del_k0.length() + run.plan.del_k1.length()
+      match (run.plan.made, rec.json) {
+        (Some(m), Some(json)) => {
+          let live = views::listed_search_find(rec.station, rec.id, rec.thread, rec.last_active, views::parse_chat_find_doc(json), self.lang)
+          let same_made = live.thread == m.thread && live.last_active == m.last_active && live.flags == m.flags &&
+          live.session == m.session && live.agents == m.agents && live.shared == m.shared && live.title == m.title && live.rest == m.rest
+          let want_title = if run.at > dels { m.title } else { run.plan.prev_title }
+          let want_rest = if run.at > dels { m.rest } else { run.plan.prev_rest }
+          sql::Within::Done(same_made && rec.prev.title == want_title && rec.prev.rest == want_rest)
+        }
+        (None, None) => sql::Within::Done(rec.prev.title == run.plan.prev_title && rec.prev.rest == run.plan.prev_rest)
+        _ => sql::Within::Done(false)
+      }
+    }
+  }
+}
+
 /// One part of the row written in parts (`run`) under `b`; once its last part is written, noted as made (or dropped)
 /// and the part back to `CHAT_FIND_GRAM_CHUNK` for the next row.
 fn ClientCore::chat_find_chunk_step(self : ClientCore, b : Option[sql::Budget], run : ChatFindChunkRun, inline~ : Bool = false) -> store::MaintStepped {

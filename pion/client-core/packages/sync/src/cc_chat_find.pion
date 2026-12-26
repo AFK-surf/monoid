@@ -49,14 +49,15 @@ let CHAT_FIND_PLAN_MS_WEB : Int64 = 6L
 let CHAT_FIND_PLAN_MS : Int64 = 15L
 
 /// A row written a part a step (`store::chat_find_apply_plan_chunk`), its plan made once: under `chat`'s generation
-/// `gen` and key `key` (either moved, the plan is let go of and the row read again), `at` grams of it written, and
-/// whether rows were left after it as its step read them.
+/// `gen` and key `key` (key moved, the plan is let go of; `gen` moved with `at > 0`, the row is rechecked by primary
+/// key before continuing so unrelated writes never starve it), `at` grams of it written, and whether rows were left
+/// after it as its step read them.
 struct ChatFindChunkRun {
-  gen : Int64
+  mut gen : Int64
   key : String
   plan : store::ChatFindRowPlan
   mut at : Int
-  more_after : Bool
+  mut more_after : Bool
 }
 
 /// At most this many searches are kept at once (one a question asked: a few a menu or ⌘K shown).
@@ -312,10 +313,12 @@ pub fn ClientCore::maint_chat_find(self : ClientCore) -> Unit {
 ///
 /// The rows are read and their plans worked out before the step's transaction begins, so its budget is spent on writes
 /// alone. A single row whose writes do not fit it is written a part a step (`ChatFindChunkRun`): its part halved as a
-/// step runs out, the row in parts never found meanwhile, and what is left of it read of the database again where
-/// `chat` was written or the app stopped between. A budget of time is the whole step's: what reading and planning spent
-/// is the writes' no more, and past half of it (or past `CHAT_FIND_GRAM_CHUNK` grams, inline or not) they wait for the
-/// next steps (`ChatFindPlannedRun`), never read twice.
+/// step runs out, the row in parts never found meanwhile, rechecked by primary key when `chat`'s generation moves past
+/// `at > 0` so unrelated writes never restart it, and read again if it changed or the app stopped between. A budget of
+/// time is the whole step's: what reading and planning spent is the writes' no more, and past half of it (or past
+/// `CHAT_FIND_GRAM_CHUNK` grams inline) they wait for the next steps (`ChatFindPlannedRun`), never read twice; in a
+/// background step with a time budget, an over-chunk batch saves `ChatFindPlannedRun` and writes its first
+/// `<= find_gram_chunk` slice right away so continuous unrelated writes still make monotonic progress.
 fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], n : Int, inline~ : Bool = false) -> store::MaintStepped {
   let t0 = self.rt.now()
   let s = self.station_searches
@@ -341,6 +344,44 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   match s.find_chunk_run {
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
       return self.chat_find_chunk_step(b, run, inline=inline)
+    } else if run.key == key && run.at > 0 {
+      match self.chat_find_chunk_still_valid(b, run) {
+        sql::Within::Done(true) => {
+          run.gen = s.chat_table_gen.gen
+          // The write that moved `gen` may have dirtied another row, so keep `find_owed` armed when this row ends.
+          run.more_after = true
+          s.find_planned = None
+          let wb = match b {
+            Some(bb) => match bb.ms {
+              Some(ms) => {
+                let spent = self.rt.now() - t0
+                if spent >= ms {
+                  return store::MaintStepped::Out
+                }
+                Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
+              }
+              None => b
+            }
+            None => None
+          }
+          return self.chat_find_chunk_step(wb, run, inline=inline)
+        }
+        sql::Within::Done(false) => {
+          s.find_chunk_run = None
+          s.find_planned = None
+        }
+        sql::Within::Out(_) => return store::MaintStepped::Out
+        sql::Within::Refused(why) => {
+          s.find_chunk_run = None
+          s.find_planned = None
+          return store::MaintStepped::Refused(why)
+        }
+        sql::Within::Failed(e) => {
+          s.find_chunk_run = None
+          s.find_planned = None
+          return store::maint_failed(e)
+        }
+      }
     } else {
       s.find_chunk_run = None
     }
@@ -371,15 +412,15 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   }
   let (plans, cut) = self.chat_find_plans(records, cap)
   let more = cut || records.length() >= n
+  let mut grams = 0
+  for plan in plans { grams += plan.grams() }
   // (reading and planning spent half the step's time or more: written from the next step on, never in this one)
   let wb = match (b, step_ms) {
     (Some(bb), Some(ms)) => {
       let spent = self.rt.now() - t0
-      // Activity-only updates change no grams. Defer heavy batches before opening a write transaction,
-      // both inline and during background maintenance steps.
-      let mut grams = 0
-      for plan in plans { grams += plan.grams() }
-      if spent >= ms / 2L || grams > CHAT_FIND_GRAM_CHUNK {
+      // Keep inline subscription calls from opening a write transaction on heavy batches; background steps with time
+      // left still commit one `<= find_gram_chunk` slice below so unrelated writes cannot starve them.
+      if spent >= ms / 2L || (inline && grams > CHAT_FIND_GRAM_CHUNK) {
         return self.chat_find_held_over(key, plans, more, spent >= ms)
       }
       Some(sql::budget(steps=bb.steps, ms=Some(ms - spent), give_way=bb.give_way))
@@ -390,6 +431,11 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     let run = ChatFindChunkRun::{ gen: s.chat_table_gen.gen, key, plan: plans[0], at: 0, more_after: more }
     s.find_chunk_run = Some(run)
     return self.chat_find_chunk_step(wb, run, inline=inline)
+  }
+  if !inline && step_ms.is_some() && plans.length() > 1 && grams > s.find_gram_chunk {
+    let run = ChatFindPlannedRun::{ gen: s.chat_table_gen.gen, key, plans, at: 0, more_after: more }
+    s.find_planned = Some(run)
+    return self.chat_find_planned_step(wb, run, n, inline=inline)
   }
   let made_all : Array[store::ChatFindMade] = []
   let gone_all : Array[(String, String)] = []
