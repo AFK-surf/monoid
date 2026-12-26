@@ -1886,3 +1886,6 @@ pub let doing_read : signals::Ref[(Option[codec::Json]) -> ImmArray[core_bus::Ty
 pub let keeping_read : signals::Ref[(Option[codec::Json]) -> ImmArray[core_bus::TypedKeeping]] = signals::ref_new(fn(_) { ImmArray::new() })
 
 pub let pending_logins_read : signals::Ref[(Option[codec::Json]) -> Option[ImmArray[core_bus::TypedPendingLogin]]] = signals::ref_new(fn(_) { Option::None })
+
+/// Every account's workspaces (`workspaces`), read so too.
+pub let workspaces_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedWorkspacesView]] = signals::ref_new(fn(_) { Option::None })

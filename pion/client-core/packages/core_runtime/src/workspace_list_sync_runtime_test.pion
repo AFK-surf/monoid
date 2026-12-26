@@ -10,6 +10,7 @@
 //   403 `not_beta` on secondary slot settles `slots_settled`.
 
 import "base_codec"
+import "core_bus"
 import "store"
 import "sync"
 
@@ -169,12 +170,12 @@ test "runtime workspace sync: 429 real Retry-After=15s gates exact 15000ms, init
   h.reply(f_init, 503, "{\"error\":\"unavailable\"}")
   let _ = drain_and_emit(sess)
   let err_snap = match sess.core.own_workspaces_value() {
-    Some(v) => base_codec::json_stringify(v)
+    Some(v) => core_bus::view_text(core_bus::TypedView::Workspaces(v)).1
     None => ""
   }
   wlsr_must(
-    emitted_text().contains("[0,\"error\"],\"set\":") && err_snap.contains("\"error\":{"),
-    "initial /v1/me 503 surfaces error on workspaces entry (delta + snapshot): " + emitted_text() + " | " + err_snap,
+    emitted_text().contains("\"error\":{") && err_snap.contains("\"error\":{"),
+    "initial /v1/me 503 surfaces error on workspaces entry (wire + snapshot): " + emitted_text() + " | " + err_snap,
   )
   let _ = h.rt.advance(2000)
   let _ = h.rt.run_ready()
@@ -187,11 +188,11 @@ test "runtime workspace sync: 429 real Retry-After=15s gates exact 15000ms, init
   answer_workspace(h, IT_WS1, [])
   let _ = drain_and_emit(sess)
   let ok_snap = match sess.core.own_workspaces_value() {
-    Some(v) => base_codec::json_stringify(v)
+    Some(v) => core_bus::view_text(core_bus::TypedView::Workspaces(v)).1
     None => ""
   }
   wlsr_must(
-    emitted_text().contains("[0,\"loaded\"],\"set\":true") && ok_snap.contains("\"loaded\":true") && !ok_snap.contains("\"error\":"),
+    emitted_text().contains("\"loaded\":true") && ok_snap.contains("\"loaded\":true") && !ok_snap.contains("\"error\":"),
     "recovered /v1/me clears error on workspaces entry: " + emitted_text() + " | " + ok_snap,
   )
 
@@ -335,8 +336,8 @@ test "runtime workspace sync: multi-account same-email invitation fan-out, faile
   pion_rt_test_emitted_clear()
   h.reply(b_fresh_me, 200, wlsr_me_with_inv(c.sub, [], [], email="same@example.com"))
   let _ = drain_and_emit(sess)
-  let p_val = match sess.core.own_workspaces_value() { Some(v) => base_codec::json_stringify(v); None => "" }
-  let c_val = match cs_slot.core.own_workspaces_value() { Some(v) => base_codec::json_stringify(v); None => "" }
+  let p_val = match sess.core.own_workspaces_value() { Some(v) => core_bus::view_text(core_bus::TypedView::Workspaces(v)).1; None => "" }
+  let c_val = match cs_slot.core.own_workspaces_value() { Some(v) => core_bus::view_text(core_bus::TypedView::Workspaces(v)).1; None => "" }
   wlsr_must(
     !p_val.contains(shared_inv) && !c_val.contains(shared_inv) && p_val.contains(SL_WC) && !c_val.contains(SL_WC),
     "final state: zero stale invitations on both A and B, and SL_WC joined ONLY on A: A=" + p_val + " | B=" + c_val,
@@ -369,8 +370,8 @@ test "runtime workspace sync: multi-account same-email invitation fan-out, faile
   let b_rem_fresh = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(r) => r; None => panic("expected exact one follow-up /v1/me on B after remote accept") }
   h.reply(b_rem_fresh, 200, wlsr_me_with_inv(c.sub, [], [], email="same@example.com"))
   let _ = h.rt.run_ready()
-  let p_rem_val = match sess.core.own_workspaces_value() { Some(v) => base_codec::json_stringify(v); None => "" }
-  let c_rem_val = match cs_slot.core.own_workspaces_value() { Some(v) => base_codec::json_stringify(v); None => "" }
+  let p_rem_val = match sess.core.own_workspaces_value() { Some(v) => core_bus::view_text(core_bus::TypedView::Workspaces(v)).1; None => "" }
+  let c_rem_val = match cs_slot.core.own_workspaces_value() { Some(v) => core_bus::view_text(core_bus::TypedView::Workspaces(v)).1; None => "" }
   wlsr_must(
     !p_rem_val.contains(remote_inv) && !c_rem_val.contains(remote_inv) && p_rem_val.contains(SL_WC) && !c_rem_val.contains(SL_WC),
     "remote accept with delayed B ends with zero remote_inv and only A joined SL_WC",

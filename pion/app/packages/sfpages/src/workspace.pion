@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "settings"
 import "sf"
@@ -505,28 +506,27 @@ fn ws_pin_node(parent : view::View, src : sfbase::Source, id : String, switching
 
 ///|
 /// The invitations waiting for any account signed in, each with the account it is for (the rail's workspace marks them too).
-pub fn invitations_waiting(src : sfbase::Source) -> Array[(Option[codec::Json], codec::Json)] {
-  let out : Array[(Option[codec::Json], codec::Json)] = []
-  match src.topic("workspaces", collections::ordered_map_new()).get().value {
-    Some(codec::Json::Array(a)) =>
-    { for e in a {
-      for i in settings::items(Some(e), "invitations") {
-        out.push((settings::field(Some(e), "account"), i))
+pub fn invitations_waiting(src : sfbase::Source) -> Array[(core_bus::TypedWorkspaceAccountInfo, core_bus::TypedWorkspaceInvitation)] {
+  let out : Array[(core_bus::TypedWorkspaceAccountInfo, core_bus::TypedWorkspaceInvitation)] = []
+  match sfbase::workspaces_view_of(src.topic("workspaces", collections::ordered_map_new()).get().value) {
+    Some(wv) =>
+    { for e in wv.accounts.items {
+      for i in e.invitations.items {
+        out.push((e.account, i))
       }
     } }
-    _ => ()
+    None => ()
   }
   out
 }
 
 ///|
 /// Who invited the viewer where (an invitation's line).
-pub fn invited_you(inv : codec::Json) -> String {
-  let iv = Some(inv)
-  sf::t("android-misc.invite.invitedYou", args=[("inviter", match settings::text(iv, "inviter") {
+pub fn invited_you(inv : core_bus::TypedWorkspaceInvitation) -> String {
+  sf::t("android-misc.invite.invitedYou", args=[("inviter", match inv.inviter {
     "" => sf::t("android-misc.invite.someone")
     w => w
-  }), ("name", settings::text(iv, "name"))])
+  }), ("name", inv.name)])
 }
 
 ///|
@@ -548,30 +548,30 @@ fn ws_invitations_node(b : view::View, src : sfbase::Source, close : () -> Unit)
   b.show(fn() { pending().length() > 0 }, fn(l) { sfbase::workspace_label_node(l, fn() { sf::t("android-misc.invite.label") }, loc="src/sfpages/workspace.pion@stillfail") }, loc="src/sfpages/workspace.pion@stillfail")
   // (each in a box of no padding of its own: what comes and goes down a column closes its way to none of what it
   // holds, its padding not)
-  b.each(pending, fn(p) { settings::text(p.0, "sub") + ":" + settings::text(Some(p.1), "id") }, fn(row, p) {
-    let sub = settings::text(p.untracked().0, "sub")
-    let id = settings::text(Some(p.untracked().1), "id")
+  b.each(pending, fn(p) { p.0.sub + ":" + p.1.id }, fn(row, p) {
+    let sub = p.untracked().0.sub
+    let id = p.untracked().1.id
     let row_key = sub + ":" + id
     let answer = fn(join : Bool) {
       if new_ws.responding.get() == "" {
         let (account, inv) = p.get()
-        answer_invitation(src, account, id, join, settings::text(Some(inv), "name"), if join { close } else { fn() { } })
+        answer_invitation(src, Some(account), id, join, inv.name, if join { close } else { fn() { } })
       }
     }
-    sfbase::invitation_line_node(row, fn() { invited_you(p.get().1) }, fn() { settings::text(p.get().0, "email") }, fn() { answer(true) }, fn() { answer(false) }, joining=fn() { new_ws.responding.get() == "+" + row_key }, ignoring=fn() { new_ws.responding.get() == "-" + row_key }, loc="src/sfpages/workspace.pion@stillfail")
+    sfbase::invitation_line_node(row, fn() { invited_you(p.get().1) }, fn() { p.get().0.email }, fn() { answer(true) }, fn() { answer(false) }, joining=fn() { new_ws.responding.get() == "+" + row_key }, ignoring=fn() { new_ws.responding.get() == "-" + row_key }, loc="src/sfpages/workspace.pion@stillfail")
   }, loc="src/sfpages/workspace.pion@stillfail")
 }
 
 ///|
 /// An invitation joined (its workspace the one in view, what showed it closed as that is done: `joined`) or ignored, said and
 /// felt so once done; why not, said so and felt as refused.
-pub fn answer_invitation(src : sfbase::Source, account : Option[codec::Json], id : String, join : Bool, name : String, joined : () -> Unit, failed : () -> Unit = fn() { }) -> Unit {
+pub fn answer_invitation(src : sfbase::Source, account : Option[core_bus::TypedWorkspaceAccountInfo], id : String, join : Bool, name : String, joined : () -> Unit, failed : () -> Unit = fn() { }) -> Unit {
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
     failed()
     return
   }
-  let sub = settings::text(account, "sub")
+  let sub = match account { Some(a) => a.sub; None => "" }
   new_ws.responding.set((if join { "+" } else { "-" }) + sub + ":" + id)
   let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(sub)), ("id", codec::Json::String(id))]))
   (src.call)(if join { "invitation.accept" } else { "invitation.decline" }, params, fn(r) {

@@ -307,7 +307,7 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
     } else if open_new && !workspace_is_revoked(t.workspace) {
       // Another account may still own the chat. The ordinary link route would replace the current stack.
       let ws = signals::untracked(fn() { src.topic("workspaces", collections::ordered_map_new()).get().snapshot() })
-      if ws.error is None && ws.value is Some(codec::Json::Array(accounts)) && !accounts.is_empty() && !workspaces_of(ws.value).1 {
+      if ws.error is None && workspaces_view_of(ws.value) is Some(wv) && wv.accounts.length() > 0 && !workspaces_of(ws.value).1 {
         // A cached tap skips link.parse. Ask only when it first has to wait, never on a workspace update.
         notice_wait_for(t, at, claimed)
         flush_keep()

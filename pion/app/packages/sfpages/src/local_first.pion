@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -314,21 +315,20 @@ pub fn local_sign_in_tip(src : sfbase::Source) -> String {
 
 /// The account just signed in from here beside this device's own chats that has no workspace and none waiting for it:
 /// one of its own is made at once, as the landing makes it where there are no chats here (landing_node.pion).
-pub fn local_new_account(src : sfbase::Source) -> Option[codec::Json] {
+pub fn local_new_account(src : sfbase::Source) -> Option[core_bus::TypedWorkspaceAccountInfo] {
   if !landing.signed_in_here.get() { return Option::None }
-  let entries = match src.topic("workspaces", collections::ordered_map_new()).get().value { Some(codec::Json::Array(xs)) => xs; _ => return Option::None }
+  let wv = match sfbase::workspaces_view_of(src.topic("workspaces", collections::ordered_map_new()).get().value) { Some(x) => x; None => return Option::None }
   let mut own = false
-  let mut made : Option[codec::Json] = Option::None
-  for e in entries {
-    let account = settings::field(Some(e), "account")
-    if settings::text(account, "sub") == "local" { own = true; continue }
-    if !settings::flag(Some(e), "loaded") { return Option::None }
-    if settings::items(Some(e), "workspaces").length() == 0 && settings::items(Some(e), "invitations").length() == 0 { made = account }
+  let mut made : Option[core_bus::TypedWorkspaceAccountInfo] = Option::None
+  for e in wv.accounts.items {
+    if e.account.sub == "local" { own = true; continue }
+    if !e.loaded { return Option::None }
+    if e.workspaces.length() == 0 && e.invitations.length() == 0 { made = Some(e.account) }
   }
   if own { made } else { Option::None }
 }
 
-pub fn local_new_account_made(src : sfbase::Source, account : Option[codec::Json]) -> Unit {
+pub fn local_new_account_made(src : sfbase::Source, account : Option[core_bus::TypedWorkspaceAccountInfo]) -> Unit {
   guard account is Some(_) && !src.read_only else { return }
   landing.signed_in_here.set(false)
   create_workspace(src, account, "")

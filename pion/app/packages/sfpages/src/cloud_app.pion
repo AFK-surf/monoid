@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -95,17 +96,20 @@ pub fn landing_error_words(e : codec::Json) -> String {
 ///|
 /// Makes a workspace of the first account's own (named after it), with `code` when one was asked for: picked once
 /// made; else why not, and whether a code is wanted.
-fn create_workspace(src : sfbase::Source, account : Option[codec::Json], code : String) -> Unit {
+fn create_workspace(src : sfbase::Source, account : Option[core_bus::TypedWorkspaceAccountInfo], code : String) -> Unit {
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  let sub = settings::text(account, "sub")
-  let name = match settings::text(account, "name") {
+  let (sub, name, email) = match account {
+    Some(a) => (a.sub, a.name, a.email)
+    None => ("", "", "")
+  }
+  let name = match name {
     "" =>
-    match utf16::find(settings::text(account, "email"), "@") {
-      Some(i) => utf16::exact_view(settings::text(account, "email"), end=i)
-      None => settings::text(account, "email")
+    match utf16::find(email, "@") {
+      Some(i) => utf16::exact_view(email, end=i)
+      None => email
     }
     n => n
   }
@@ -137,12 +141,12 @@ fn create_workspace(src : sfbase::Source, account : Option[codec::Json], code : 
 
 ///|
 /// An invitation accepted as `account` (Landing's join): the workspace joined is the one in view, at Home's top.
-fn accept_invitation(src : sfbase::Source, account : Option[codec::Json], id : String) -> Unit {
+fn accept_invitation(src : sfbase::Source, account : Option[core_bus::TypedWorkspaceAccountInfo], id : String) -> Unit {
   if src.read_only {
     sfbase::toast_later(sfbase::read_only_words)
     return
   }
-  let sub = settings::text(account, "sub")
+  let sub = match account { Some(a) => a.sub; None => "" }
   landing.accepting.set(sub + ":" + id)
   landing.accept_error.set("")
   (src.call)("invitation.accept", codec::Json::Object(collections::ordered_map_from_array([("account", codec::Json::String(sub)), ("id", codec::Json::String(id))])), fn(r) {

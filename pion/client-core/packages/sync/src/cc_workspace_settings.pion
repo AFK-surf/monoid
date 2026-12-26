@@ -64,27 +64,27 @@ pub fn ClientCore::workspace_feature(self : ClientCore, ws : String, id : String
 
 /// The `workspaces` topic's value with what each workspace's managers turned on or off for everyone in it (`features`,
 /// `{id: on}`, only where they said any).
-fn ClientCore::ws_features_list(self : ClientCore, value : base_codec::Json) -> base_codec::Json {
-  let entries : Array[base_codec::Json] = []
-  for entry in present::cj_arr_of(value) {
-    let wss : Array[base_codec::Json] = []
+fn ClientCore::ws_features_list(self : ClientCore, value : core_bus::TypedWorkspacesView) -> core_bus::TypedWorkspacesView {
+  let entries : Array[core_bus::TypedWorkspaceAccount] = []
+  for entry in value.accounts.items {
+    let wss : Array[core_bus::TypedWorkspaceSummary] = []
     let mut any = false
-    for w in present::cj_arr(entry, "workspaces") {
-      let said = match self.ws_settings_held(present::cj_text(w, "id").unwrap_or("")) {
-        Some(h) => views::workspace_features_json(h.settings)
+    for w in entry.workspaces.items {
+      let said = match self.ws_settings_held(w.id) {
+        Some(h) => views::workspace_features_flags(h.settings)
         None => None
       }
       match said {
         Some(fs) => {
           any = true
-          wss.push(present::cj_with(w, "features", fs))
+          wss.push(core_bus::TypedWorkspaceSummary::{ ..w, features: Some(fs) })
         }
         None => wss.push(w)
       }
     }
-    entries.push(if any { present::cj_with(entry, "workspaces", base_codec::json_arr(wss)) } else { entry })
+    entries.push(if any { core_bus::TypedWorkspaceAccount::{ ..entry, workspaces: core_bus::Rows::of(wss) } } else { entry })
   }
-  base_codec::json_arr(entries)
+  core_bus::TypedWorkspacesView::{ accounts: core_bus::Rows::of(entries) }
 }
 
 fn ClientCore::ws_settings_write(self : ClientCore, ws : String, held : views::WorkspaceSettingsHeld) -> Unit {
