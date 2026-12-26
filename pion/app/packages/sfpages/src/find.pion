@@ -180,8 +180,14 @@ pub fn find_open(key : String) -> Unit {
       // (what was typed before, kept by the bar as it went: forgotten as it opens again)
       finding.field.set("")
       finding.chat.set(key)
+      // A bar still fading out cannot take focus until the view brings it back.
+      let search = finding.search
+      signals::after_flush(fn() {
+        if finding.chat.untracked() == key && finding.search == search { finding.field.focus() }
+      })
+    } else {
+      finding.field.focus()
     }
-    finding.field.focus()
   })
 }
 
