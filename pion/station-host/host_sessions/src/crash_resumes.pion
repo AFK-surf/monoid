@@ -96,7 +96,8 @@ fn crash_resume_heard(owner : TurnOwner, key : String) -> Unit { let _ = owner.f
 // As many begun (`go`) as may be at once. When the next is looked at though nothing was heard (-1: none waits).
 fn crash_resumes_tick(owner : TurnOwner, go : (String, String, Int64) -> Unit) -> Int64 {
   let c = owner.failover.crash_resumes
-  if c.order.length() == 0 { c.opening.clear(); return -1L }
+  // (those being opened hold their places still: the next may come up, once its process is over, while none waits)
+  if c.order.length() == 0 { return -1L }
   if owner.leaving() { return -1L }
   let now = owner.mono_ms()
   for key in c.opening.keys() {
