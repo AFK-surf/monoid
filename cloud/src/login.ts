@@ -836,7 +836,6 @@ export class LoginAttempt extends DurableObject<Env> {
   private async choosePage(lang: Lang, id: string, attempt: Attempt, browser: string, email = "", error?: string, oidcFailed = false): Promise<Response> {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
-    const reloadHref = attempt.device ? `/v1/auth/device/${id}` : action;
     const sources = await this.resolveSources(oidcFailed);
     this.trackOidcOrigin(attempt, sources.oidcOrigin);
     const oidcNotice = sources.oidcUnavailable ? this.providerUnavailable(lang) : undefined;
@@ -854,7 +853,7 @@ export class LoginAttempt extends DurableObject<Env> {
       const oauthButtons = [
         ...(afkConfigured(this.#env) ? [`<button class="oauth" name="via" value="afk">${afkMark}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}</button>`] : []),
         ...(hasProvider
-          ? [sources.oidcUnavailable ? `<a class="button oauth" href="${reloadHref}">${this.continueWith(lang)}</a>` : `<button class="oauth" name="via" value="google">${this.continueWith(lang)}</button>`]
+          ? [sources.oidcUnavailable ? `<a class="button oauth" href="${action}">${this.continueWith(lang)}</a>` : `<button class="oauth" name="via" value="google">${this.continueWith(lang)}</button>`]
           : []),
         ...(hasApple ? [`<button class="oauth" name="via" value="apple">${APPLE_MARK}${tr(lang, "cloud.login.apple.continue")}</button>`] : []),
       ];
@@ -888,7 +887,7 @@ export class LoginAttempt extends DurableObject<Env> {
     const buttons = [
       ...(afkConfigured(this.#env) ? [`<button name="via" value="afk">${afkMark}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}</button>`] : []),
       ...(hasProvider
-        ? [sources.oidcUnavailable ? `<a class="button secondary" href="${reloadHref}">${this.continueWith(lang)}</a>` : `<button class="secondary" name="via" value="google">${this.continueWith(lang)}</button>`]
+        ? [sources.oidcUnavailable ? `<a class="button secondary" href="${action}">${this.continueWith(lang)}</a>` : `<button class="secondary" name="via" value="google">${this.continueWith(lang)}</button>`]
         : []),
       ...(hasApple ? [`<button class="secondary" name="via" value="apple">${APPLE_MARK}${tr(lang, "cloud.login.apple.continue")}</button>`] : []),
     ];
@@ -1018,7 +1017,8 @@ export class LoginAttempt extends DurableObject<Env> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(new URL(request.url).origin, async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
       const lang = attempt?.lang ?? requestLang(request);
-      const ended = (title = "cloud.login.ended.title") => endedPage(lang, title, attempt && !attempt.device ? againFrom(this.#env, attempt.redirect) : undefined, cookie(this.#env.PUBLIC_ORIGIN, id, "", 0), attempt ? this.identityClientOf(attempt) : null);
+      const pendingCallback = Boolean(attempt && attempt.expires > nowSeconds() && attempt.phase === "started");
+      const ended = (title = "cloud.login.ended.title") => endedPage(lang, title, attempt && !attempt.device ? againFrom(this.#env, attempt.redirect) : undefined, pendingCallback ? undefined : cookie(this.#env.PUBLIC_ORIGIN, id, "", 0), attempt ? this.identityClientOf(attempt) : null);
       if (!attempt || attempt.expires <= nowSeconds() || !(attempt.phase === "choosing" || attempt.phase === "code" || (attempt.phase === "waiting" && attempt.device)) || !(afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env))) return ended();
       const browser = cookieOf(request, this.#env.PUBLIC_ORIGIN, id);
       if (request.method === "GET") {

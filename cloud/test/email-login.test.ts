@@ -471,6 +471,17 @@ test("an OIDC discovery outage keeps the sign-in chooser usable, avoids duplicat
   assert.equal(goOidc.status, 302);
   const authUrl = new URL(goOidc.headers.get("location")!);
   assert.equal(authUrl.origin, AUTH_ORIGIN);
+  let pendingCookie = goOidc.headers.get("set-cookie")!.split(";")[0]!;
+
+  // Opening an old retry link in another tab while redirected to the IdP must not clear the pending callback cookie.
+  const staleRetryGet = await withMail.fetch(action2, {
+    headers: { cookie: pendingCookie, "cf-connecting-ip": "10.10.0.3", "accept-language": "en" },
+  });
+  assert.equal(staleRetryGet.status, 200);
+  const staleSetCookie = staleRetryGet.headers.get("set-cookie");
+  assert.equal(staleSetCookie, null, "stale retry GET during pending callback must preserve login cookie");
+  if (staleSetCookie && /Max-Age=0/i.test(staleSetCookie)) pendingCookie = "";
+
   const oidcCode = randomSecret();
   withMail.codes.set(oidcCode, {
     sub: "chooser-user",
@@ -479,7 +490,7 @@ test("an OIDC discovery outage keeps the sign-in chooser usable, avoids duplicat
   });
   const cb = await withMail.fetch("/v1/auth/google/callback?" + new URLSearchParams({ state: authUrl.searchParams.get("state")!, code: oidcCode }), {
     redirect: "manual",
-    headers: { cookie: goOidc.headers.get("set-cookie")!.split(";")[0]! },
+    headers: { ...(pendingCookie ? { cookie: pendingCookie } : {}) },
   });
   assert.equal(cb.status, 302);
   const cbBack = new URL(cb.headers.get("location")!);
@@ -593,4 +604,93 @@ test("an OIDC discovery outage keeps the sign-in chooser usable, avoids duplicat
   });
   assert.equal(polled.status, 200);
   assert.equal(((await polled.json()) as Tokens).email, "deviceuser@sso.example.test");
+});
+
+test("device login chooser retry after returning from email code reopens the chooser with recovered CSP and completes token exchange", async (t) => {
+  const AUTH_ORIGIN = "https://auth.sso.example.test";
+  let oidcStatus: number | "wrong-issuer" = 503;
+  const h = await harness({
+    oidc: true,
+    mail: true,
+    oidcAuthorizeOrigin: AUTH_ORIGIN,
+    oidcDiscovery: () => oidcStatus,
+  });
+  t.after(() => h.close());
+
+  const id = randomSecret();
+  const verifier = randomSecret();
+  const started = await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json", "cf-connecting-ip": "10.10.0.4" },
+    body: JSON.stringify({ id, code_challenge: await digest(verifier), name: "dev-chooser" }),
+  });
+  assert.equal(started.status, 200);
+  const devPath = new URL(((await started.json()) as { verification_uri: string }).verification_uri).pathname;
+  const opened = await h.fetch(devPath, { headers: { "cf-connecting-ip": "10.10.0.4", "accept-language": "en" } });
+  assert.equal(opened.status, 200);
+  const openedHtml = await opened.text();
+  const action = /action="(\/v1\/auth\/login\/[A-Za-z0-9_-]+)"/.exec(openedHtml)![1]!;
+  const cookie = opened.headers.get("set-cookie")!.split(";")[0]!;
+  const csrf = cookie.split("=")[1]!;
+  const post = (fields: Record<string, string>) =>
+    h.fetch(action, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: h.origin, cookie, "cf-connecting-ip": "10.10.0.4", "accept-language": "en" },
+      body: new URLSearchParams({ csrf, ...fields }).toString(),
+    });
+
+  // Enter email code page then go back (moving the device attempt from `waiting` to `choosing`).
+  assert.equal((await post({ via: "email", email: "dev-back@example.test" })).status, 200);
+  const afterBack = await post({ via: "back" });
+  assert.equal(afterBack.status, 200);
+  const afterBackHtml = await afterBack.text();
+  const retryHref = /<a class="button secondary" href="([^"]+)">/.exec(afterBackHtml)?.[1];
+  assert.ok(retryHref, "degraded device chooser after back must render a retry link");
+
+  // Discovery recovers: follow the actual retry link rendered on the page.
+  oidcStatus = 200;
+  const retried = await h.fetch(retryHref!, {
+    headers: { cookie, "cf-connecting-ip": "10.10.0.4", "accept-language": "en" },
+  });
+  assert.equal(retried.status, 200);
+  assert.match(retried.headers.get("content-security-policy")!, /form-action [^;]*https:\/\/auth\.sso\.example\.test/);
+  const retriedHtml = await retried.text();
+  assert.match(retriedHtml, /value="google"/, "following device chooser retry link after back must reopen chooser, not ended page");
+
+  const goOidc = await post({ via: "google" });
+  assert.equal(goOidc.status, 302);
+  const authUrl = new URL(goOidc.headers.get("location")!);
+  assert.equal(authUrl.origin, AUTH_ORIGIN);
+  let pendingCookie = goOidc.headers.get("set-cookie")!.split(";")[0]!;
+
+  // A stale retry GET on the device chooser after redirect must also preserve the pending callback cookie.
+  const staleRetry = await h.fetch(retryHref!, {
+    headers: { cookie: pendingCookie, "cf-connecting-ip": "10.10.0.4", "accept-language": "en" },
+  });
+  assert.equal(staleRetry.status, 200);
+  const staleSetCookie = staleRetry.headers.get("set-cookie");
+  assert.equal(staleSetCookie, null, "stale device retry GET during pending callback must preserve login cookie");
+  if (staleSetCookie && /Max-Age=0/i.test(staleSetCookie)) pendingCookie = "";
+
+  const oidcCode = randomSecret();
+  h.codes.set(oidcCode, {
+    sub: "device-retry-user",
+    nonce: authUrl.searchParams.get("nonce")!,
+    challenge: authUrl.searchParams.get("code_challenge")!,
+  });
+  const cb = await h.fetch("/v1/auth/google/callback?" + new URLSearchParams({ state: authUrl.searchParams.get("state")!, code: oidcCode }), {
+    redirect: "manual",
+    headers: { ...(pendingCookie ? { cookie: pendingCookie } : {}) },
+  });
+  assert.equal(cb.status, 302);
+  assert.equal(new URL(cb.headers.get("location")!).pathname, "/v1/auth/device/complete");
+
+  const tokens = await h.fetch("/v1/auth/device/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, code_verifier: verifier }),
+  });
+  assert.equal(tokens.status, 200);
+  assert.equal(((await tokens.json()) as Tokens).email, "deviceretryuser@sso.example.test");
 });
