@@ -5060,8 +5060,8 @@ jobs:
           fi
 
   pion-app-host-build:
-    needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) }}
+    needs: [plan, pion-ui-cold-cas]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.host == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     env:
@@ -5193,6 +5193,7 @@ jobs:
 
       - name: Restore Pion CAS
         id: cas-cache
+        if: needs.pion-ui-cold-cas.result != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
@@ -5203,6 +5204,21 @@ jobs:
             pion-ui-cas-host-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Download prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: pion-ui-cold-cas
+          path: ${{ runner.temp }}/cold-cas
+
+      - name: Unpack prewarmed cold Pion CAS
+        if: needs.pion-ui-cold-cas.result == 'success'
+        run: |
+          rm -rf "$HOME/.cache/pion/cas"
+          mkdir -p "$HOME/.cache/pion"
+          tar --zstd -xf "$RUNNER_TEMP/cold-cas/pion-ui-cold-cas.tar.zst" -C "$HOME/.cache/pion"
+          rm -rf "$RUNNER_TEMP/cold-cas"
 
       # (saves only when obj/, sig/ or ccver/ got a row after this: a warm run rewrites index.tsv, pins and *.osha alone)
       - name: Mark the restored Pion CAS
@@ -5547,6 +5563,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
         env:
           CAS_HIT: ${{ steps.cas-cache.outputs.cache-hit }}
+          COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
           left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 25 ]; then
@@ -5555,7 +5572,7 @@ jobs:
             echo "ok=true" >> "$GITHUB_OUTPUT"
             if [ "$CAS_HIT" = true ]; then
               echo "cas_ok=false" >> "$GITHUB_OUTPUT"
-            elif [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
+            elif [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find "$HOME/.cache/pion/cas/obj" "$HOME/.cache/pion/cas/sig" "$HOME/.cache/pion/cas/ccver" -type f \
               -newer "$RUNNER_TEMP/pion-ui-cas-start" ! -name '*.osha' -print -quit 2>/dev/null)" ]; then
               echo "Skipping the CAS save: no row compiled since the restore"
               echo "cas_ok=false" >> "$GITHUB_OUTPUT"
