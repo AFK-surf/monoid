@@ -936,7 +936,7 @@ class PlanPionUiTest(unittest.TestCase):
             "plan", "pion-ui-cold-cas", "pion-app-sfpages", "pion-app-web-build", "pion-app-pages-test",
             "pion-app-sfapp-smoke", "pion-rules-sched", "pion-app-ui-motion", "pion-app-pages-motion",
             "pion-app-realsize", "pion-app-fullstack", "pion-app-replay-flows",
-            "pion-client-core-contract",
+            "pion-client-core-cold-cas", "pion-client-core-contract",
         }
         hosted_linux = {
             "pion-ui-check", "pion-app-host-build", "pion-client-core-test", "pion-ui-gate",
@@ -2201,7 +2201,7 @@ class WorkflowTableTest(unittest.TestCase):
     def test_group_runs_are_the_workflows_jobs_matrices_and_gated_steps(self) -> None:
         want: dict[str, dict[str, tuple[str, ...]]] = {k: {} for k in ALL_KEYS}
         for name, block in self.blocks.items():
-            if name in ("pion-ui-gate", "pion-ui-cold-cas"):
+            if name in ("pion-ui-gate", "pion-ui-cold-cas", "pion-client-core-cold-cas"):
                 continue
             gates = _plan_gates(re.search(r"^    if: (.+)$", block, re.M).group(1))
             if name == "plan":
@@ -3043,6 +3043,10 @@ class WorkflowConditionsTest(unittest.TestCase):
                 continue
             cond = re.search(r"^    if: (.+)$", block, re.M).group(1)
             self.assertTrue(cond.startswith("${{ !cancelled() && "), name)
+            if name == "pion-client-core-cold-cas":
+                # (conditional merge_group cold-pin prewarm skips on warm pins and non-merge_group events)
+                self.assertIn("github.event_name == 'merge_group' && needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true' && needs.plan.outputs.cold_client_core_pin == 'true'", cond)
+                continue
             self.assertIn(guard, cond, name)
             if name == "pion-ui-cold-cas":
                 # (conditional cold-pin prewarm skips on warm runs, schedule, or plan failure/skip so ui_suites fall back directly)
@@ -6090,6 +6094,58 @@ class PlanLaneGatesTest(unittest.TestCase):
                         text=True, capture_output=True, check=True,
                     )
                     self.assertEqual("--used-since 123" in p.stdout, want_used, p.stdout)
+
+    def test_client_core_cold_cas_prewarm_and_probe_classification(self) -> None:
+        blocks = _job_blocks(self.workflow)
+        plan = blocks["plan"]
+        self.assertIn("cold_client_core_pin: ${{ steps.cold-core-pin.outputs.cold_client_core_pin }}", plan)
+        emit_block = plan.split("emit_all()", 1)[1].split("validate_plan()", 1)[0]
+        self.assertNotIn("cold_client_core_pin", emit_block)
+        validate_block = plan.split("validate_plan()", 1)[1].split('if [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]', 1)[0]
+        self.assertNotIn("cold_client_core_pin", validate_block)
+        m_classify = re.search(
+            r"- name: Classify cold client-core pin\n[\s\S]*?run: \|\n((?:          [^\n]*\n)+)",
+            plan,
+        )
+        self.assertIsNotNone(m_classify)
+        script = m_classify.group(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            for event, enabled, matched, want in (
+                ("merge_group", "true", "", "true"),
+                ("merge_group", "true", "pion-ui-cas-client-core-linux-x64-v2-abc-def", "false"),
+                ("merge_group", "false", "", "false"),
+                ("pull_request", "true", "", "false"),
+                ("push", "true", "", "false"),
+                ("schedule", "true", "", "false"),
+            ):
+                out_file = os.path.join(tmp, f"out-{event}-{enabled}-{bool(matched)}")
+                with open(out_file, "w", encoding="utf-8"):
+                    pass
+                subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", script],
+                    env={
+                        "PATH": os.environ["PATH"],
+                        "GITHUB_OUTPUT": out_file,
+                        "GITHUB_EVENT_NAME": event,
+                        "CLIENT_CORE_TEST": enabled,
+                        "MATCHED_KEY": matched,
+                        "PION_SHA": "0" * 40,
+                    },
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                with open(out_file, encoding="utf-8") as fh:
+                    self.assertEqual(fh.read().strip(), f"cold_client_core_pin={want}", (event, enabled, matched))
+
+        cold = blocks["pion-client-core-cold-cas"]
+        self.assertIn('--no-run --write-reach "$RUNNER_TEMP/no-run-reach.json"', cold)
+        self.assertIn('rm -f "$RUNNER_TEMP/no-run-reach.json"', cold)
+        self.assertIn('cache pack-ci --drop-ssa --used-since "$JOB_START_EPOCH"', cold)
+        self.assertNotIn("--drop-testbin", cold)
+        self.assertNotIn("--drop-bin", cold)
+        self.assertNotIn("uses: actions/cache/save@", cold)
+        self.assertEqual(checkouts(self.workflow)["pion-client-core-cold-cas"], checkouts(self.workflow)["pion-client-core-test"])
 
 
 _SHARD_RESULT = "TEST_CI_PLAN_PION_UI_SHARD"

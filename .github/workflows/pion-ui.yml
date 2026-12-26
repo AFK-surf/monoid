@@ -150,6 +150,7 @@ jobs:
       client_core_test_queue_sha: ${{ steps.plan.outputs.client_core_test_queue_sha }}
       main_planned: ${{ steps.plan.outputs.main_planned }}
       cold_ui_pin: ${{ steps.cold-pin.outputs.cold_ui_pin }}
+      cold_client_core_pin: ${{ steps.cold-core-pin.outputs.cold_client_core_pin }}
       py_java: ${{ steps.py-java.outputs.py_java }}
       py_plan: ${{ steps.py-plan.outputs.py_plan }}
       py_sharded: ${{ steps.py-sharded.outputs.py_sharded }}
@@ -721,7 +722,7 @@ jobs:
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
-        if: steps.plan.outputs.ui_suites == 'true' && github.event_name != 'schedule'
+        if: (steps.plan.outputs.ui_suites == 'true' || (steps.plan.outputs.client_core_test == 'true' && github.event_name == 'merge_group')) && github.event_name != 'schedule'
         run: |
           sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
           test "${#sha}" -eq 40
@@ -751,6 +752,32 @@ jobs:
           else
             echo "cold_ui_pin=false" >> "$GITHUB_OUTPUT"
             echo "UI CAS probe: warm or skipped (ui_suites=${UI_SUITES:-false}, event=${GITHUB_EVENT_NAME:-unknown}, matched=${MATCHED_KEY:-none}); skipping pion-ui-cold-cas"
+          fi
+
+      - name: Probe whether client-core CAS is warm for the pinned toolchain (merge_group)
+        id: core-cas-probe
+        if: steps.plan.outputs.client_core_test == 'true' && github.event_name == 'merge_group'
+        uses: actions/cache/restore@v6
+        with:
+          lookup-only: true
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-probe
+          restore-keys: |
+            pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Classify cold client-core pin
+        id: cold-core-pin
+        env:
+          CLIENT_CORE_TEST: ${{ steps.plan.outputs.client_core_test }}
+          MATCHED_KEY: ${{ steps.core-cas-probe.outputs.cache-matched-key }}
+          PION_SHA: ${{ steps.pin.outputs.pion_sha }}
+        run: |
+          if [ "${CLIENT_CORE_TEST:-}" = "true" ] && [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] && [ -z "${MATCHED_KEY:-}" ]; then
+            echo "cold_client_core_pin=true" >> "$GITHUB_OUTPUT"
+            echo "client-core CAS probe: cold pin (no warm client-core CAS for pion_sha=${PION_SHA:-unknown}); enabling pion-client-core-cold-cas prewarm"
+          else
+            echo "cold_client_core_pin=false" >> "$GITHUB_OUTPUT"
+            echo "client-core CAS probe: warm or skipped (client_core_test=${CLIENT_CORE_TEST:-false}, event=${GITHUB_EVENT_NAME:-unknown}, matched=${MATCHED_KEY:-none}); skipping pion-client-core-cold-cas"
           fi
 
       - name: Compute UI Git object-pack seed bucket key (main / schedule)
@@ -6799,9 +6826,254 @@ jobs:
   # run beside the client core. `core_gate`'s gates (`perf`, `budgets`, `view-work`, `pc-scale`), the allocation gate and
   # the math drawing suite run in pion-client-core-contract, which builds `core_gate` once beside the live contract.
   # `pion/rules` and `pion/sched` (amd64 and arm64) are tested in pion-rules-sched, which this group turns on too.
-  pion-client-core-test:
+  pion-client-core-cold-cas:
     needs: [plan]
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) }}
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true' && needs.plan.outputs.cold_client_core_pin == 'true' }}
+    runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
+    timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "1024"
+    steps:
+      - name: Record job start time
+        run: |
+          now="$(date +%s)"
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
+
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+
+      - name: Restore Git object-pack seed
+        id: pack-seed
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: .git-pack-seed
+          enableCrossOsArchive: true
+          key: pion-ui-pack-seed-v1-restore-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pion-ui-pack-seed-v1-
+      - name: Seeded sparse checkout
+        id: checkout
+        shell: bash
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          INPUT_SPARSE_CHECKOUT: &pion-ui-pion-client-core-cold-cas-checkout |
+            /*
+            !/*/*
+            /.node-version
+            /pion/client-core/**
+            /pion/station/packages/sqlite_ffi/**
+            /pion/plugin_registry/packages/plugin_registry/**
+            /pion/base/**
+            /pion/rules/**
+            /pion/plugin_sdk/packages/plugin_proto/**
+            /pion/app/packages/core/pion.toml
+            /pion/app/packages/core/src/**/*.pion
+            !/pion/app/packages/core/src/**/*_test.pion
+            /pion/app/packages/gallery/pion.toml
+            /pion/app/packages/gallery/src/**/*.pion
+            !/pion/app/packages/gallery/src/**/*_test.pion
+            /pion/app/packages/settings/pion.toml
+            /pion/app/packages/settings/src/**/*.pion
+            !/pion/app/packages/settings/src/**/*_test.pion
+            /pion/app/packages/sfapp/pion.toml
+            /pion/app/packages/sfapp/src/**/*.pion
+            !/pion/app/packages/sfapp/src/**/*_test.pion
+            /pion/app/packages/sfbase/pion.toml
+            /pion/app/packages/sfbase/src/**/*.pion
+            !/pion/app/packages/sfbase/src/**/*_test.pion
+            /pion/app/packages/sfcore/pion.toml
+            /pion/app/packages/sfcore/src/**/*.pion
+            !/pion/app/packages/sfcore/src/**/*_test.pion
+            /pion/app/packages/sfdesk/pion.toml
+            /pion/app/packages/sfdesk/src/**/*.pion
+            !/pion/app/packages/sfdesk/src/**/*_test.pion
+            /pion/app/packages/sfnoel/pion.toml
+            /pion/app/packages/sfnoel/src/**/*.pion
+            !/pion/app/packages/sfnoel/src/**/*_test.pion
+            /pion/app/packages/sfpages/pion.toml
+            /pion/app/packages/sfpages/src/**/*.pion
+            !/pion/app/packages/sfpages/src/**/*_test.pion
+            /pion/app/packages/stillfail/pion.toml
+            /pion/app/packages/stillfail/src/**/*.pion
+            !/pion/app/packages/stillfail/src/**/*_test.pion
+            /pion/app/scripts/**
+            /shared/**
+            /pion/ui/packages/sf_assets_data/**
+            /scripts/with-timeout.sh
+            /scripts/*
+            !/scripts/*/*
+            /client/*
+            !/client/*/*
+            /client/i18n/**
+            /client/math/**
+            /pion/station/pion.toml
+            /pion/station/pion.lock
+            /pion/station/TOOLCHAIN
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/pion.lock
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/pion.lock
+            /pion/ui/pion.toml
+            /pion/ui/pion.lock
+            /pion/app/pion.toml
+            /pion/app/pion.lock
+            /pion/app/TOOLCHAIN
+            /pion/app/TOOLCHAIN_SEED
+            /pion/app/variants.json
+            /.github/*
+            !/.github/*/*
+            /.github/actions/linux-linker/**
+            /.github/actions/node/**
+          INPUT_REF: ${{ github.sha }}
+          INPUT_TOKEN: ${{ github.token }}
+          SEED_DIR: .git-pack-seed
+        run: *checkout-seeded-run
+      - if: steps.checkout.outcome != 'success'
+        shell: bash
+        run: rm -rf .git .git-pack-seed
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout-cone-mode: false
+          sparse-checkout: *pion-ui-pion-client-core-cold-cas-checkout
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+
+      - name: Key the apps' SQLite
+        id: sqlite-key
+        run: echo "key=pion-ui-core-sqlite-linux-x64-v1-$(bash pion/client-core/test/ci-sqlite.sh key)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the apps' SQLite
+        uses: actions/cache/restore@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-core-sqlite
+          key: ${{ steps.sqlite-key.outputs.key }}
+
+      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
+        id: pin
+        run: |
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}
+
+      - uses: ./.github/actions/linux-linker
+
+      - name: Configure git auth & build pinned pionc (cache miss only)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+          fi
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+
+      - name: Restore Pion git checkouts
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion/git
+          key: pion-client-core-git-v2-${{ hashFiles('pion/client-core/**/pion.lock', 'pion/base/**/pion.lock', 'pion/rules/**/pion.lock') }}
+          restore-keys: |
+            pion-client-core-git-v2-
+
+      - name: Prewarm client-core CAS
+        run: |
+          set -euo pipefail
+          test_root="$RUNNER_TEMP/client-core-tests"
+          mkdir -p "$test_root/pion"
+          trap 'rm -rf "$test_root" "$RUNNER_TEMP/no-run-reach.json"' EXIT
+          cp -a pion/{base,client-core,rules,plugin_registry,plugin_sdk} "$test_root/pion/"
+          mkdir -p "$test_root/pion/station/packages"
+          cp -a pion/station/packages/sqlite_ffi "$test_root/pion/station/packages/"
+          awk '
+            { print }
+            /^members = \[$/ { print "  \"packages/core_runtime\","; members++ }
+            END { if (members != 1) exit 1 }
+          ' pion/client-core/pion.toml > "$test_root/pion/client-core/pion.toml"
+          awk 'BEGIN { RS = ""; ORS = "\n\n" } !seen[$0]++' pion/client-core/pion.lock \
+            pion/client-core/packages/core_runtime/pion.lock > "$test_root/pion/client-core/pion.lock"
+          sqlite_dir="$HOME/.cache/pion-core-sqlite"
+          sqlite_env=()
+          if [ -s "$sqlite_dir/libsqlite3.so.0" ]; then
+            sqlite_env=("LD_LIBRARY_PATH=$sqlite_dir")
+          else
+            echo "::warning title=client-core cold CAS prewarm on the runner's SQLite::the apps' is in no cache yet: main's next plan saves it"
+          fi
+          T0="$(date +%s)"
+          (
+            cd "$test_root"
+            # (`--write-reach` writes to a discarded temp path so pionc does not take
+            # `cstub_bypass = no_run && !want_reach` and skip caching C stubs and `.reach` sidecars.)
+            env "${sqlite_env[@]}" GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
+              python3 -B "$GITHUB_WORKSPACE/pion/app/scripts/ci_core_tests.py" \
+              --release --no-run --write-reach "$RUNNER_TEMP/no-run-reach.json" --jobs "$(nproc)" pion/client-core
+          )
+          rm -f "$RUNNER_TEMP/no-run-reach.json"
+          echo "Prewarm client-core CAS: $(( $(date +%s) - T0 ))s"
+
+      - name: Pack and archive prewarmed cold client-core CAS
+        run: |
+          set -euo pipefail
+          rm -rf "$HOME/.cache/pion/cas/ssa_tmp" "$HOME/.cache/pion/cas/ws_stage" 2>/dev/null || true
+          "$PIONC" cache pack-ci --drop-ssa --used-since "$JOB_START_EPOCH" \
+            --max-mb "$PION_CACHE_MAX_MB" --git-dir "$RUNNER_TEMP/pion-pack-ci-no-git"
+          tar --zstd -cf "$RUNNER_TEMP/pion-client-core-cold-cas.tar.zst" -C "$HOME/.cache/pion" cas
+          ls -lh "$RUNNER_TEMP/pion-client-core-cold-cas.tar.zst"
+
+      - name: Upload prewarmed cold client-core CAS
+        uses: actions/upload-artifact@v7
+        with:
+          name: pion-client-core-cold-cas
+          path: ${{ runner.temp }}/pion-client-core-cold-cas.tar.zst
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-client-core-cold-cas took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  pion-client-core-test:
+    needs: [plan, pion-client-core-cold-cas]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true')) && (needs.pion-client-core-cold-cas.result == 'success' || needs.pion-client-core-cold-cas.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     # (main takes the snapshot that this job left in the merge queue)
@@ -7192,6 +7464,7 @@ jobs:
 
       - name: Restore Pion CAS
         id: cas-cache
+        if: needs.pion-client-core-cold-cas.result != 'success'
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/cas
@@ -7200,6 +7473,21 @@ jobs:
             pion-ui-cas-client-core-linux-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-client-core-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-client-core-cas-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Download prewarmed cold client-core CAS
+        if: needs.pion-client-core-cold-cas.result == 'success'
+        uses: actions/download-artifact@v8
+        with:
+          name: pion-client-core-cold-cas
+          path: ${{ runner.temp }}/cold-core-cas
+
+      - name: Unpack prewarmed cold client-core CAS
+        if: needs.pion-client-core-cold-cas.result == 'success'
+        run: |
+          rm -rf "$HOME/.cache/pion/cas"
+          mkdir -p "$HOME/.cache/pion"
+          tar --zstd -xf "$RUNNER_TEMP/cold-core-cas/pion-client-core-cold-cas.tar.zst" -C "$HOME/.cache/pion"
+          rm -rf "$RUNNER_TEMP/cold-core-cas"
 
       # (the tests take main's snapshot only where its commit is nearer than the queue's: one of queue-reach.commits
       # but its last. The queue's of this very commit, or of a pull request's base, has none nearer, so main's goes
@@ -7237,7 +7525,7 @@ jobs:
       # The marker is a dotfile in the CAS: saved and restored with it, and pionc's sweep and the save's trim never
       # remove dotfiles.
       - name: Keep a cut round's finished test objects from the orphan sweep
-        if: steps.cas-cache.outputs.cache-hit != 'true'
+        if: steps.cas-cache.outputs.cache-hit != 'true' && needs.pion-client-core-cold-cas.result != 'success'
         env:
           MATCHED: ${{ steps.cas-cache.outputs.cache-matched-key }}
         run: |
@@ -8424,6 +8712,7 @@ jobs:
       - pion-app-host-build
       - pion-app-host-windows
       - pion-app-host-windows-arm64
+      - pion-client-core-cold-cas
       - pion-client-core-test
       - pion-rules-sched
       - pion-client-core-contract
@@ -8451,6 +8740,7 @@ jobs:
           RES_HOST_BUILD: ${{ needs.pion-app-host-build.result }}
           RES_HOST_WIN: ${{ needs.pion-app-host-windows.result }}
           RES_HOST_WIN_ARM64: ${{ needs.pion-app-host-windows-arm64.result }}
+          RES_CORE_COLD_CAS: ${{ needs.pion-client-core-cold-cas.result }}
           RES_CORE_TEST: ${{ needs.pion-client-core-test.result }}
           RES_RULES_SCHED: ${{ needs.pion-rules-sched.result }}
           RES_CORE_CONTRACT: ${{ needs.pion-client-core-contract.result }}
@@ -8473,6 +8763,7 @@ jobs:
             "pion-app-host-build:$RES_HOST_BUILD" \
             "pion-app-host-windows:$RES_HOST_WIN" \
             "pion-app-host-windows-arm64:$RES_HOST_WIN_ARM64" \
+            "pion-client-core-cold-cas:$RES_CORE_COLD_CAS" \
             "pion-client-core-test:$RES_CORE_TEST" \
             "pion-rules-sched:$RES_RULES_SCHED" \
             "pion-client-core-contract:$RES_CORE_CONTRACT"; do
