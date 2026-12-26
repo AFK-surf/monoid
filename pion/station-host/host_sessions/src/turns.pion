@@ -1335,8 +1335,9 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
   }
 }
 
-fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, at : Int64, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "") -> Result[Unit,sql_db::SqlError] {
-  let wrote : Array[(Int64, Int64)] = []
+// The station's words in the thread of `turn`: where they were written (its thread, seq and ts), none where it has none.
+fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, at : Int64, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "") -> Result[Option[(Int64, Int64, String)],sql_db::SqlError] {
+  let wrote : Array[(Int64, Int64, String)] = []
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
     let tid = match row_id(row,"thread") {
@@ -1347,14 +1348,14 @@ fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, a
     if bind_retry {
       let _ = t.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)],key)?
     }
-    wrote.push((tid, n))
+    wrote.push((tid, n, ts))
     Ok(())
   })?
   match (owner, wrote.length() > 0) {
     (Some(o), true) => cloud_notify_station_warning(w_opt, db, data, o, wrote[0].0, wrote[0].1, text, at, notice=notice)
     _ => ()
   }
-  Ok(())
+  Ok(if wrote.length() > 0 { Some(wrote[0]) } else { None })
 }
 
 // The station's words in the thread of `key` people spoke in last (`session_notice_thread`; actor.ts `postNotice`'s
@@ -1374,6 +1375,6 @@ fn session_notice_at(db : sql_db::Db, key : String, text : String, at : Int64, n
   Ok(())
 }
 
-fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, hooks : Option[ActorHooks] = None, owner : Option[TurnOwner] = None, data : String = "") -> Result[Unit,sql_db::SqlError] {
+fn turn_notice(w : World, db : sql_db::Db, key : String, turn : String, text : String, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, hooks : Option[ActorHooks] = None, owner : Option[TurnOwner] = None, data : String = "") -> Result[Option[(Int64, Int64, String)],sql_db::SqlError] {
   turn_notice_at(db, key, turn, text, hooks_wall_ms(w, hooks), bind_retry=bind_retry, notice=notice, owner=owner, w_opt=Some(w), data=data)
 }
