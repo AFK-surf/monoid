@@ -120,7 +120,7 @@ fn wb_broken(w : World, tag : String, c : WbCase, then : (Scope, WbAt) -> String
       // (its thread waits for the message to be read, as one that wrote it does)
       let inbox = owner.active[WS_KEY].input
       let turn = bgw_turn(owner, WS_KEY, "t", "first words")
-      debug_assert(inbox.send("seq:1\n"))
+      debug_assert(inbox.send(wm_waits(1)))
       match warm_start(w, sc, owner, wb_row(), bin, spec, false, WarmTurn::{ ..turn, input: RunnerInput::{ ..turn.input, inbox } }) { Ok(_) => (); Err(e) => panic(e) }
     }
     debug_assert(owner.active.contains(WS_KEY) && owner.warm.contains(WS_KEY) && s.running() == 1, "its turn is under way on it")
