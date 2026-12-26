@@ -1,14 +1,91 @@
 // Deferred post-commit deletion of retired catalog objects outside `with_catalog_write_lock`.
-// Keyed by `(fence_key, pin_hash)` (one entry per fence) so steady-state commits skip redundant
+// Keyed by `(fence_key, pin_hash)` with hard capacity limits so steady-state commits skip redundant
 // in-lock DELETE RTTs for `self.previous` only when the exact prior root's unlocked delete succeeded.
 import "station_replica"
 
-struct CatalogConfirmedDeleted {
-  pin_hash : String
-  keys : Map[String, Bool]
+let CATALOG_CONFIRMED_MAX_FENCES : Int = 64
+let CATALOG_CONFIRMED_MAX_BATCH_KEYS : Int = 4096
+let CATALOG_CONFIRMED_MAX_TOTAL_KEYS : Int = 16384
+
+struct CatalogDeferredDelete {
+  state : station_replica::FenceState
+  keys : Array[String]
+  seq : Int64
 }
 
-let CATALOG_CONFIRMED_DELETED : Mutex[Map[String, CatalogConfirmedDeleted]] = Mutex::new(Map::new())
+struct CatalogConfirmedDeleted {
+  pin_hash : String
+  keys : ImmArray[String]
+  key_count : Int
+  seq : Int64
+}
+
+struct CatalogConfirmedCache {
+  entries : Map[String, CatalogConfirmedDeleted]
+  mut order : Array[String]
+  mut total_keys : Int
+  mut next_seq : Int64
+}
+
+let CATALOG_CONFIRMED_DELETED : Mutex[CatalogConfirmedCache] = Mutex::new(CatalogConfirmedCache::{
+  entries: Map::new(),
+  order: [],
+  total_keys: 0,
+  next_seq: 0L,
+})
+
+fn catalog_confirmed_without(order : Array[String], fk : String) -> Array[String] {
+  let out : Array[String] = []
+  for item in order {
+    if item != fk { out.push(item) }
+  }
+  out
+}
+
+fn catalog_confirmed_drop_key(c : CatalogConfirmedCache, fk : String) -> Unit {
+  if let Some(prev) = c.entries.get(fk) {
+    c.total_keys -= prev.key_count
+    if c.total_keys < 0 { c.total_keys = 0 }
+    let _ = c.entries.remove(fk)
+    c.order = catalog_confirmed_without(c.order, fk)
+  }
+}
+
+fn catalog_confirmed_evict_oldest(c : CatalogConfirmedCache) -> Unit {
+  if c.order.length() == 0 { return }
+  let oldest = c.order[0]
+  let rest : Array[String] = []
+  for i in 1..<c.order.length() { rest.push(c.order[i]) }
+  c.order = rest
+  if let Some(prev) = c.entries.get(oldest) {
+    c.total_keys -= prev.key_count
+    if c.total_keys < 0 { c.total_keys = 0 }
+    let _ = c.entries.remove(oldest)
+  }
+}
+
+fn catalog_alloc_confirm_seq() -> Int64 {
+  CATALOG_CONFIRMED_DELETED.with_lock(fn(c) {
+    c.next_seq += 1L
+    c.next_seq
+  })
+}
+
+fn catalog_deferred_pack(state : station_replica::FenceState, keys : Array[String]) -> CatalogDeferredDelete {
+  CatalogDeferredDelete::{ state: state, keys: keys, seq: catalog_alloc_confirm_seq() }
+}
+
+fn catalog_imm_sorted_contains(sorted : ImmArray[String], target : String) -> Bool {
+  let mut lo = 0
+  let mut hi = sorted.length()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let v = sorted[mid]
+    if v == target { return true }
+    if v < target { lo = mid + 1 } else { hi = mid }
+  }
+  false
+}
 
 fn catalog_note_confirmed_deleted(
   t : station_replica::NormalizedS3Target,
@@ -16,6 +93,7 @@ fn catalog_note_confirmed_deleted(
   origin : String,
   pin_hash : String,
   keys : Array[String],
+  seq : Int64 = 0L,
 ) -> Unit {
   if pin_hash == "" { return }
   let fk = catalog_fence_key(t, ws, origin)
@@ -23,8 +101,37 @@ fn catalog_note_confirmed_deleted(
   for k in keys {
     if k != "" { set.set(k, true) }
   }
-  CATALOG_CONFIRMED_DELETED.with_lock(fn(m) {
-    m.set(fk, CatalogConfirmedDeleted::{ pin_hash: pin_hash, keys: set })
+  let count = set.length()
+  if count == 0 || count > CATALOG_CONFIRMED_MAX_BATCH_KEYS {
+    CATALOG_CONFIRMED_DELETED.with_lock(fn(c) {
+      match c.entries.get(fk) {
+        Some(cur) if seq > 0L && cur.seq > seq => ()
+        _ => catalog_confirmed_drop_key(c, fk)
+      }
+    })
+    return
+  }
+  let sorted = set.keys()
+  sorted.sort()
+  let keys_imm = sorted.to_imm()
+  CATALOG_CONFIRMED_DELETED.with_lock(fn(c) {
+    match c.entries.get(fk) {
+      Some(cur) if seq > 0L && cur.seq > seq => return
+      _ => ()
+    }
+    catalog_confirmed_drop_key(c, fk)
+    while c.order.length() > 0 && (c.order.length() >= CATALOG_CONFIRMED_MAX_FENCES || c.total_keys + count > CATALOG_CONFIRMED_MAX_TOTAL_KEYS) {
+      catalog_confirmed_evict_oldest(c)
+    }
+    let eff_seq = if seq > 0L {
+      seq
+    } else {
+      c.next_seq += 1L
+      c.next_seq
+    }
+    c.entries.set(fk, CatalogConfirmedDeleted::{ pin_hash: pin_hash, keys: keys_imm, key_count: count, seq: eff_seq })
+    c.order.push(fk)
+    c.total_keys += count
   })
 }
 
@@ -37,19 +144,23 @@ fn catalog_unconfirmed_previous(
 ) -> Array[String] {
   if previous.length() == 0 || pin_hash == "" { return previous }
   let fk = catalog_fence_key(t, ws, origin)
-  let out = CATALOG_CONFIRMED_DELETED.with_lock(fn(m) {
-    match m.get(fk) {
-      Some(entry) if entry.pin_hash == pin_hash => {
-        let left : Array[String] = []
-        for k in previous {
-          if !entry.keys.contains(k) { left.push(k) }
-        }
-        left
-      }
-      _ => previous
+  // Hold the global cache lock only for the map lookup; `ImmArray[String]` is Send and immutable.
+  let entry_keys : Option[ImmArray[String]] = CATALOG_CONFIRMED_DELETED.with_lock(fn(c) {
+    match c.entries.get(fk) {
+      Some(e) if e.pin_hash == pin_hash => Some(e.keys)
+      _ => None
     }
   })
-  out
+  match entry_keys {
+    None => previous
+    Some(sorted) => {
+      let left : Array[String] = []
+      for k in previous {
+        if !catalog_imm_sorted_contains(sorted, k) { left.push(k) }
+      }
+      left
+    }
+  }
 }
 
 /// Runs post-commit `delete_retired` after `with_catalog_write_lock` has been released.
@@ -57,21 +168,21 @@ fn catalog_unconfirmed_previous(
 fn Catalog::flush_deferred_delete(self : Catalog) -> Result[Unit, String] {
   match self.deferred_delete {
     None => Ok(())
-    Some((state, keys)) => {
+    Some(dd) => {
       self.deferred_delete = None
-      if keys.length() == 0 {
-        catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, state.pin.hash, [])
+      if dd.keys.length() == 0 {
+        catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, dd.state.pin.hash, [], seq=dd.seq)
         return Ok(())
       }
       let t0 = clock_monotonic_us() / 1000L
-      let res = self.delete_retired(state, keys)
-      self.last_stats.delete_ms = self.last_stats.delete_ms + (clock_monotonic_us() / 1000L - t0)
+      let res = self.delete_retired(dd.state, dd.keys)
+      self.last_stats.flush_delete_ms = self.last_stats.flush_delete_ms + (clock_monotonic_us() / 1000L - t0)
       if res.is_ok() {
         let obj_keys : Array[String] = []
-        for k in keys {
+        for k in dd.keys {
           if self.valid_object(k) { obj_keys.push(k) }
         }
-        catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, state.pin.hash, obj_keys)
+        catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, dd.state.pin.hash, obj_keys, seq=dd.seq)
       }
       res
     }

@@ -60,3 +60,12 @@ fn live_cs_finish_logs(cs : Option[LiveCommitStats], t0 : Int64, sweep_ms : Int6
     s.logs_ms += if total > sw { total - sw } else { 0L }
   }
 }
+
+fn live_cs_settle_exit(cs : Option[LiveCommitStats], seg_kind : Int, t_enter : Int64, t_seg : Int64, sweep_ms : Int64) -> Unit {
+  if seg_kind == 3 {
+    live_cs_finish_logs(cs, t_seg, sweep_ms)
+  } else if seg_kind >= 0 {
+    let _ = live_cs_lap(cs, seg_kind, t_seg)
+  }
+  if let Some(s) = cs { s.pre_head_ms = clock_monotonic_us() / 1000L - t_enter }
+}

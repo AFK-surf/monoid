@@ -54,7 +54,7 @@ struct Catalog {
   mut opened_replay_slot : String
   mut frame : String
   mut plain : Bytes
-  mut deferred_delete : Option[(station_replica::FenceState, Array[String])]
+  mut deferred_delete : Option[CatalogDeferredDelete]
   last_stats : CatalogCommitStats
 }
 
@@ -695,8 +695,13 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   for k in self.allocated.keys() { if !self.live_object(k) { return Err(catalog_bad) } }
   self.closed = true
   let t_del_prev0 = clock_monotonic_us() / 1000L
-  self.delete_retired(state, catalog_unconfirmed_previous(self.client.target, self.ws, self.origin, state.pin.hash, self.previous))?
+  let del_prev_res = self.delete_retired(state, catalog_unconfirmed_previous(self.client.target, self.ws, self.origin, state.pin.hash, self.previous))
   let del_prev_ms = clock_monotonic_us() / 1000L - t_del_prev0
+  if del_prev_res.is_err() {
+    self.last_stats.delete_ms = del_prev_ms
+    self.last_stats.commit_ms = clock_monotonic_us() / 1000L - t_commit0
+  }
+  del_prev_res?
   let mut root = state.root
   if self.root_dirty || self.dirty.length() > 0 || self.retired.length() > 0 {
     let t_pages0 = clock_monotonic_us() / 1000L
@@ -760,7 +765,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
   })?
   if published.length() == 0 { return Err(catalog_bad) }
   if defer_delete {
-    self.deferred_delete = Some((published[0], self.retired.keys()))
+    self.deferred_delete = Some(catalog_deferred_pack(published[0], self.retired.keys()))
     self.last_stats.delete_ms = del_prev_ms
   } else {
     let t_del0 = clock_monotonic_us() / 1000L
