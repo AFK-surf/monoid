@@ -187,8 +187,9 @@ exec "$REAL_GIT" "$@"
             self.assertNotEqual(result.returncode, 0)
 
     def test_worker_converts_drive_letter_before_setting_path(self) -> None:
-        with patch.object(cache.subprocess, "Popen") as spawn:
+        with patch.object(cache.subprocess, "Popen") as spawn, patch.object(cache, "created", return_value=5):
             spawn.return_value.pid = 47
+            spawn.return_value._handle = 9
             cache.start(self.root, "bash")
             command = spawn.call_args.args[0]
         (self.root / ".github").mkdir()
@@ -212,20 +213,53 @@ exec "$REAL_GIT" "$@"
 
     def test_join_requires_success_even_after_process_exit(self) -> None:
         api = Mock()
-        (self.root / "invar.pid").write_text("47")
+        with patch.object(cache, "created", return_value=5):
+            cache.note_pid(self.root, "invar", Mock(pid=47, _handle=9))
         (self.root / "invar.log").write_text("worker log")
-        with patch.dict(sys.modules, {"_winapi": api}), redirect_stdout(io.StringIO()):
+        flushed = ""
+
+        class Out(io.StringIO):
+            def flush(self) -> None:
+                nonlocal flushed
+                flushed = self.getvalue()
+
+        waited_with = []
+        api.WaitForSingleObject.side_effect = lambda *_: waited_with.append(flushed)
+        with patch.dict(sys.modules, {"_winapi": api}), patch.object(cache, "created", return_value=5) as created, \
+                redirect_stdout(Out()) as out:
             with self.assertRaises(SystemExit):
                 cache.join(self.root)
+            # A job cut in the wait has said what it waits for.
+            self.assertEqual(waited_with, ["Waiting for Invar checkout or SDK preparation: process 47, "
+                                           "success marker not there yet\n"])
+            self.assertNotIn("another one now", out.getvalue())
             api.WaitForSingleObject.assert_called_once_with(api.OpenProcess.return_value, api.INFINITE)
             api.CloseHandle.assert_called_once_with(api.OpenProcess.return_value)
-            gone = OSError()
-            gone.winerror = 87
-            api.OpenProcess.side_effect = gone
-            with self.assertRaises(SystemExit):
+
+            def exited(told: int) -> None:
+                out.seek(0)
+                out.truncate()
+                (self.root / "invar.ok").unlink(missing_ok=True)
+                with self.assertRaises(SystemExit):
+                    cache.join(self.root)
+                (self.root / "invar.ok").touch()
                 cache.join(self.root)
-            (self.root / "invar.ok").touch()
-            cache.join(self.root)
+                api.WaitForSingleObject.assert_called_once()
+                self.assertEqual(out.getvalue().count("has exited, and process 47 is another one now\n"), told)
+                self.assertEqual(out.getvalue().count("success marker there\n"), 1)
+
+            # The worker exited, and its ID is another process's now: that one is not waited for.
+            created.return_value = 6
+            exited(2)
+            self.assertEqual(api.CloseHandle.call_count, 3)
+            created.return_value = 5
+            for code, told in ((87, 0), (5, 2)):
+                api.OpenProcess.side_effect = OSError()
+                api.OpenProcess.side_effect.winerror = code
+                exited(told)
+            api.OpenProcess.side_effect.winerror = 6
+            with self.assertRaises(OSError):
+                cache.join(self.root)
 
     def test_keys_and_publication(self) -> None:
         with patch.object(cache, "INVAR", self.invar):
@@ -373,15 +407,17 @@ exec "$REAL_GIT" "$@"
             self.assertFalse((bad_root / "win-invar").exists())
 
     def test_unpack_start_and_join(self) -> None:
-        with patch.object(cache.subprocess, "Popen") as spawn:
+        with patch.object(cache.subprocess, "Popen") as spawn, patch.object(cache, "created", return_value=5):
             spawn.return_value.pid = 73
+            spawn.return_value._handle = 9
             cache.unpack_start(self.root, "invar")
             args = spawn.call_args.args[0]
             self.assertEqual(args[-2:], ["unpack-worker", "invar"])
-        self.assertEqual((self.root / "invar.unpack.pid").read_text(encoding="ascii"), "73")
+        self.assertEqual((self.root / "invar.unpack.pid").read_text(encoding="ascii"), "73 5")
         api = Mock()
         (self.root / "invar.unpack.log").write_text("unpack log", encoding="utf-8")
-        with patch.dict(sys.modules, {"_winapi": api}), redirect_stdout(io.StringIO()):
+        with patch.dict(sys.modules, {"_winapi": api}), patch.object(cache, "created", return_value=5), \
+                redirect_stdout(io.StringIO()):
             with self.assertRaises(SystemExit):
                 cache.unpack_join(self.root, "invar")
             (self.root / "invar.unpack.ok").touch()
