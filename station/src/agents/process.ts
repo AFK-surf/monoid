@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { keyPart } from "./sandbox-name.ts";
 import { groupAlive, pidAlive } from "../ops/group.ts";
 import { log } from "../ops/log.ts";
-import { Lines, RunnerConnection, listeningSoon, liveRunner, runnerOf, runnersDir, type Exit, type RunnerInfo } from "./runner.ts";
+import { Lines, MAX_RUNNER_FRAME_BYTES, RunnerConnection, listeningSoon, liveRunner, runnerOf, runnersDir, type Exit, type RunnerInfo } from "./runner.ts";
 import { wall } from "../ops/fibers.ts";
 import type { RuntimeKind } from "./runtime.ts";
 
@@ -132,10 +132,16 @@ export function ackedOffset(
     let done = false;
     // (what is said after the place is taken from the output's size, read off the station's thread, is not looked at)
     let ending = false;
+    let quiet: (() => void) | null = null;
+    const cancelQuiet = () => {
+      const stop = quiet;
+      quiet = null;
+      stop?.();
+    };
     const finish = (at: number, keep: number | null = null) => {
       if (done) return;
       done = true;
-      quiet();
+      cancelQuiet();
       socket.destroy();
       resolve({ at, keep });
     };
@@ -143,30 +149,47 @@ export function ackedOffset(
     const atEnd = () => {
       if (done || ending) return;
       ending = true;
-      quiet();
+      cancelQuiet();
       void size().then((end) => finish(end));
     };
     socket.on("error", atEnd);
     socket.on("end", atEnd);
+    socket.on("close", atEnd);
     socket.on("connect", () => {
       if (!wanted()) return finish(0);
       socket.write(JSON.stringify({ op: "attach" }) + "\n");
     });
     socket.on("data", (chunk) => {
-      if (ending) return;
+      if (done || ending) return;
       carry += chunk.toString("utf8");
       for (let i = carry.indexOf("\n"); i >= 0; i = carry.indexOf("\n")) {
-        const message = JSON.parse(carry.slice(0, i));
+        const raw = carry.slice(0, i);
         carry = carry.slice(i + 1);
-        if (message.op === "attached" && Number.isSafeInteger(message.out)) return finish(message.out, Number.isSafeInteger(message.keep) ? Math.min(message.keep, message.out) : null);
-        if (message.op === "out" && message.stream === "out") return finish(message.at);
+        if (Buffer.byteLength(raw) > MAX_RUNNER_FRAME_BYTES) return atEnd();
+        let message: unknown;
+        try {
+          message = JSON.parse(raw);
+        } catch {
+          return atEnd();
+        }
+        if (message === null || typeof message !== "object" || Array.isArray(message)) return atEnd();
+        const frame = message as Record<string, unknown>;
+        if (frame.op === "attached" && typeof frame.out === "number" && Number.isSafeInteger(frame.out) && frame.out >= 0) {
+          const keep = typeof frame.keep === "number" && Number.isSafeInteger(frame.keep) && frame.keep >= 0 ? Math.min(frame.keep, frame.out) : null;
+          return finish(frame.out, keep);
+        }
+        if (frame.op === "out" && frame.stream === "out" && typeof frame.at === "number" && Number.isSafeInteger(frame.at) && frame.at >= 0) {
+          return finish(frame.at);
+        }
         // The exit comes after all output: nothing of stdout was left to send.
-        if (message.op === "exit") return atEnd();
+        if (frame.op === "exit") return atEnd();
       }
+      if (Buffer.byteLength(carry) > MAX_RUNNER_FRAME_BYTES) return atEnd();
     });
     // Nothing of stdout comes: all of it was acknowledged. What it had then is the place; output written just after
     // that look would come in the moment after, and says its own place.
-    let quiet = time.after(400, () => {
+    quiet = time.after(400, () => {
+      quiet = null;
       void size().then((end) => {
         if (!done && !ending) quiet = time.after(150, () => finish(end));
       });

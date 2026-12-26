@@ -63,6 +63,8 @@ export class CommandMissing extends Error {
 
 /// How long a runner has to say it is ready (`startRunner`).
 const RUNNER_READY_MS = 30_000;
+/// Maximum byte length of a single runner ready/wire JSON frame (matches Pion `runner_socket.pion` 1 MiB cap).
+export const MAX_RUNNER_FRAME_BYTES = 1 << 20;
 
 /// Starts `program` under a runner, its environment `env` (the agent's whole environment), in `cwd`.
 /// `pty`: the program on a pseudo-terminal of that size (a person's terminal, terminals/), not on pipes.
@@ -125,6 +127,7 @@ function runnerStarted(command: string, given: string[], env: NodeJS.ProcessEnv,
       detached: true,
     });
     let out = "";
+    let outBytes = 0;
     let err = "";
     let settled = false;
     let exited = false;
@@ -149,16 +152,34 @@ function runnerStarted(command: string, given: string[], env: NodeJS.ProcessEnv,
       endedUnready.add(error);
       reject(error);
     }));
-    child.stdout?.on("data", (b) => (out += b));
+    child.stdout?.on("data", (b: Buffer | string) => {
+      if (settled) return;
+      outBytes += typeof b === "string" ? Buffer.byteLength(b) : b.length;
+      if (outBytes > MAX_RUNNER_FRAME_BYTES) {
+        settle(() => {
+          try { child.kill("SIGKILL"); } catch {}
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          reject(new Error("oversized runner ready frame"));
+        });
+        return;
+      }
+      out += b;
+    });
     child.stderr?.on("data", (b) => (err += b));
     // The ready line comes before the runner lets go of its stdout; a runner that fails says why and exits non-zero.
     // A ready line read wins over an exit heard first.
     const failed = () => {
       if (!ended) return;
-      const line = out.split("\n").find((l) => l.startsWith("{"));
-      if (line) {
-        const ready = JSON.parse(line);
-        if (ready.ready) return settle(() => resolve(ready as RunnerInfo));
+      for (const raw of out.split("\n")) {
+        const line = raw.trim();
+        if (!line.startsWith("{")) continue;
+        try {
+          const ready = JSON.parse(line);
+          if (ready !== null && typeof ready === "object" && !Array.isArray(ready) && (ready as { ready?: unknown }).ready) {
+            return settle(() => resolve(ready as RunnerInfo));
+          }
+        } catch {}
       }
       if (exited || !exits) settle(() => {
         const error = new Error(`the runner did not start: ${err.trim() || out.trim()}`);
@@ -518,12 +539,46 @@ export class RunnerConnection {
       if (this.left) return;
       this.carry += chunk.toString("utf8");
       for (let i = this.carry.indexOf("\n"); i >= 0; i = this.carry.indexOf("\n")) {
-        const message = JSON.parse(this.carry.slice(0, i));
+        const raw = this.carry.slice(0, i);
         this.carry = this.carry.slice(i + 1);
-        if (message.op === "out") this.data(message.stream, message.at, Buffer.from(message.data, "base64"), line);
-        else if (message.op === "exit") this.queue = this.queue.then(() => this.exit({ code: message.code, signal: message.signal }));
+        if (Buffer.byteLength(raw) > MAX_RUNNER_FRAME_BYTES) return this.failWire("oversized runner frame");
+        let message: unknown;
+        try {
+          message = JSON.parse(raw);
+        } catch {
+          return this.failWire("malformed JSON frame");
+        }
+        if (message === null || typeof message !== "object" || Array.isArray(message)) {
+          return this.failWire("non-object runner frame");
+        }
+        const frame = message as Record<string, unknown>;
+        if (frame.op === "out") {
+          if (
+            (frame.stream !== "out" && frame.stream !== "err") ||
+            typeof frame.at !== "number" ||
+            !Number.isSafeInteger(frame.at) ||
+            frame.at < 0 ||
+            typeof frame.data !== "string"
+          ) {
+            return this.failWire("invalid runner output frame");
+          }
+          this.data(frame.stream, frame.at, Buffer.from(frame.data, "base64"), line);
+        } else if (frame.op === "exit") {
+          const code = typeof frame.code === "number" ? frame.code : null;
+          const signal = typeof frame.signal === "string" ? frame.signal : null;
+          this.queue = this.queue.then(() => this.exit({ code, signal }));
+        }
       }
+      if (Buffer.byteLength(this.carry) > MAX_RUNNER_FRAME_BYTES) return this.failWire("oversized runner frame");
     });
+  }
+
+  private failWire(why: string) {
+    if (this.left) return;
+    this.left = true;
+    this.carry = "";
+    log.warn("agents::runner", "runner socket sent an invalid frame; closing", { id: this.info.id, why });
+    this.socket.destroy();
   }
 
   private data(stream: "out" | "err", at: number, bytes: Buffer, line: (s: "out" | "err", t: string, from: number, to: number) => void | Promise<void>) {
@@ -534,9 +589,13 @@ export class RunnerConnection {
       this.at[stream] += whole.length + 1;
       const end = this.at[stream];
       this.queue = this.queue.then(async () => {
-        await line(stream, text, start, end);
-        this.acked[stream] = end;
-        this.send({ op: "ack", out: this.acked.out, err: this.acked.err, ...(this.keep !== null ? { keep: this.keep } : {}) });
+        try {
+          await line(stream, text, start, end);
+          this.acked[stream] = end;
+          this.send({ op: "ack", out: this.acked.out, err: this.acked.err, ...(this.keep !== null ? { keep: this.keep } : {}) });
+        } catch (error) {
+          log.warn("agents::runner", "runner line handler failed", { id: this.info.id, stream, error: (error as Error)?.message ?? String(error) });
+        }
       });
     }
   }
