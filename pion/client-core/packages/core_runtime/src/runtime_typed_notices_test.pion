@@ -174,3 +174,12 @@ fn rtn_chat_gpus(title : String) -> core_bus::TypedView {
 test "runtime: chatGpus cross the bus as the struct they were made as, said again only as they change" {
   rtn_whole_topic("chatGpus", rtn_chat_gpus, sub_fields="\"station\":\"" + IT_WS1 + "/s\",\"session\":\"s1\"", text_hits=2)
 }
+
+fn rtn_preview_load(path : String) -> core_bus::TypedView {
+  let row = core_bus::TypedPreviewResource::{ id: 1, method: "GET", path, since: 1795176343624L, status: Some(200), ended: None, error: None }
+  core_bus::TypedView::PreviewLoad(core_bus::TypedPreviewLoadView::{ percent: 50, total: 2, finished: 1, failed: 0, resources: core_bus::Rows::of([row]) })
+}
+
+test "runtime: previewLoad crosses the bus as the struct it was made as, said again only as it changes" {
+  rtn_whole_topic("previewLoad", rtn_preview_load, sub_fields="\"station\":\"" + IT_WS1 + "/s\",\"port\":3000", text_hits=1)
+}

@@ -300,3 +300,16 @@ test "chatGpus as sent are ChatGpusView: empty, single, multi" {
   sent(core_bus::TypedChatGpusView::{ items: core_bus::Rows::of([g1]), capsule_title: "RTX PRO 6000", info_title: "NVIDIA RTX PRO 6000 Blackwell", info_end: "1h · 12.35 CU/h" }, "single", false)
   sent(core_bus::TypedChatGpusView::{ items: core_bus::Rows::of([g1, g2]), capsule_title: "2", info_title: "Colab GPU", info_end: "2 GPUs · 16.59 CU/h" }, "multi", true)
 }
+
+test "previewLoad as sent are TypedPreviewLoadView: empty, in-flight, ended ok, ended error" {
+  let sent = fn(v : core_bus::TypedPreviewLoadView, what : String, full : Bool) {
+    ans_is("PreviewLoadView", "previewLoad", core_bus::TypedView::PreviewLoad(v), what, full=full)
+  }
+  let ok = core_bus::TypedPreviewResource::{ id: 1, method: "GET", path: "/", since: 1795176343624L, status: Some(200), ended: Some(1795176343632L), error: None }
+  let inflight = core_bus::TypedPreviewResource::{ id: 2, method: "GET", path: "/style.css", since: 1795176343658L, status: None, ended: None, error: None }
+  let failed = core_bus::TypedPreviewResource::{ id: 3, method: "GET", path: "/err.js", since: 1795176343691L, status: None, ended: Some(1795176343700L), error: Some("cancelled") }
+  sent(core_bus::TypedPreviewLoadView::{ percent: 0, total: 0, finished: 0, failed: 0, resources: core_bus::Rows::of([]) }, "empty", false)
+  sent(core_bus::TypedPreviewLoadView::{ percent: 50, total: 2, finished: 1, failed: 0, resources: core_bus::Rows::of([ok, inflight]) }, "in-flight", false)
+  sent(core_bus::TypedPreviewLoadView::{ percent: 100, total: 1, finished: 1, failed: 0, resources: core_bus::Rows::of([ok]) }, "ended ok", false)
+  sent(core_bus::TypedPreviewLoadView::{ percent: 100, total: 3, finished: 3, failed: 1, resources: core_bus::Rows::of([ok, inflight, failed]) }, "ended error", true)
+}
