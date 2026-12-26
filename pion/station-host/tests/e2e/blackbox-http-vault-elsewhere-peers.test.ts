@@ -5,49 +5,18 @@
 // blackbox-http-vault-elsewhere.test.ts, blackbox-http-vault-elsewhere-back.test.ts,
 // blackbox-http-vault-elsewhere-isolation.test.ts.
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadAddon, type Connection } from "../../../../station/test/support/mesh/endpoint.ts";
 import { makeGrantKeysAndSigner } from "./member-door.ts";
-import { Cloud } from "../../../../station/src/cloud/state.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN, peerCall, servePeer } from "../../../../station/src/mesh/peer.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip, cloudJson } from "./fault-replica-retire-harness.ts";
+import { playStation } from "./peer-station.ts";
 import { chatOn, profile, TOKEN } from "./vault-elsewhere-stations.ts";
 
 setupRetireHarness();
 
-/// A station of w1 the test plays on loopback iroh (secrets.ts' peer side): it answers what cedar asks it with `answer`
-/// and asks cedar (`ask`) as that station.
-async function fakeStation(name: string, answer: (request: any) => unknown) {
-  const ep = await loadAddon([process.env.STILLFAIL_MESH_NATIVE!]).bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [PEER_BYTES_ALPN, PEER_ALPN], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
-  const sock = ep.sockets().find((x: string) => x.startsWith("127.0.0.1:"))!;
-  const peers: { id: string; name: string; ips: string[] }[] = [];
-  const cloud: any = Object.assign(Object.create(Cloud.prototype), {
-    state: { workspace: "w1", workspace_name: "团队", name, station: ep.id(), peers, revocations: [], joined: [] },
-    lock: null,
-    peersCurrent: true,
-    relays: () => [],
-  });
-  const conns: Connection[] = [];
-  void (async () => {
-    for (;;) {
-      const conn = await ep.accept();
-      if (!conn) return;
-      conns.push(conn);
-      // (a station is described as it is named: station_list, and where secret_use's `station` is)
-      void servePeer(conn, cloud, { handle: async (_ws: string, _peer: string, req: any) => (req.method === "describe" ? { protocol: 1, version: "0.1.99", tasks: false, peerPool: true } : answer(req)) } as any).catch(() => {});
-    }
-  })();
-  const call = peerCall(ep, cloud, (id) => ({ id, ips: peers.find((p) => p.id === id)?.ips ?? [] }));
-  const ask = (station: string, request: Record<string, unknown>) => call(station, "w1", { workspace: "w1", ...request }) as Promise<any>;
-  const close = async () => {
-    call.close?.();
-    for (const c of conns) c.close(0, "");
-    await ep.close();
-  };
-  return { id: ep.id() as string, name, ips: [sock], peers, ask, close };
-}
+/// A station of w1 the test plays (secrets.ts' peer side): it answers what cedar asks it with `answer` and asks cedar
+/// (`ask`) as that station, described as it is named (station_list, and where secret_use's `station` is).
+const fakeStation = (name: string, answer: (request: any) => unknown) => playStation({ name, workspace: "w1", answer });
 
 // secrets.ts `heard` and `#runOn` against stations the test plays: elm, the station a timed grant's commands run on
 // (one from before timed grants at first), and rogue, another station of the workspace. Only the station a command
