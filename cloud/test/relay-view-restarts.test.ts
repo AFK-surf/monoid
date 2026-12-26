@@ -4,7 +4,7 @@ import test from "node:test";
 import { harness } from "./harness.ts";
 import { dirtyRelays, initRelayRollup, rebuildRelayRollup, rolledToday, rolledView, rollUp, samplesGone } from "../src/relay-load-rollup.ts";
 import { grew, openOf, readAt, relayLoadView, relayMinute, relayRestarted, type Sample } from "../src/relay-load-view.ts";
-import { relayLoad, type Load } from "../src/relay-metrics.ts";
+import { ALL_COUNTER_BITS, relayLoad, type Load } from "../src/relay-metrics.ts";
 
 const DAY = 86_400;
 const load = (l: Partial<Load>): Load => ({ sent: 0, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 0, disconnects: 0, ...l });
@@ -116,14 +116,14 @@ test("relayMinute treats a frames counter drop as a relay restart across all cou
   });
 
   const before = load({
-    accepts: 10, disconnects: 5, sent: 1_000, recv: 1_000, frames: 500, packets: 10, dropped: 1,
+    accepts: 10, disconnects: 5, sent: 1_000, recv: 1_000, frames: 500, packets: 10, dropped: 1, present: ALL_COUNTER_BITS,
     send_queue_closed: 2, send_flush_failed: 1,
     tokens: { valid: 10, missing: 1, invalid: 1, denied: 0 },
     closed: closed(1), sizes: sizes(2), drops: drops(1),
   });
-  // Only `frames` decreased (500 -> 100); every other core and optional counter rose past its pre-restart value.
+  // Only `frames` decreased (500 -> 100) on complete samples with explicit `present`; every other counter rose.
   const after = load({
-    accepts: 12, disconnects: 6, sent: 2_000, recv: 2_000, frames: 100, packets: 20, dropped: 2,
+    accepts: 12, disconnects: 6, sent: 2_000, recv: 2_000, frames: 100, packets: 20, dropped: 2, present: ALL_COUNTER_BITS,
     send_queue_closed: 3, send_flush_failed: 2,
     tokens: { valid: 12, missing: 2, invalid: 2, denied: 1 },
     closed: closed(3), sizes: sizes(5), drops: drops(2),
@@ -346,7 +346,7 @@ test("partial scrapes omitting a single metric do not falsely trigger a relay re
 
   // 1. Omitting got_ping drops the composite `frames` sum while bytes advance 1,000,000 -> 1,006,000.
   const fullA = relayLoad(fullScrape());
-  assert.equal(fullA.present, undefined);
+  assert.equal(fullA.present, ALL_COUNTER_BITS);
   const missingPing = relayLoad(fullScrape({
     bytes_sent: 1_006_000,
     bytes_recv: 503_000,
@@ -452,6 +452,73 @@ test("partial scrapes omitting a single metric do not falsely trigger a relay re
     accepts: 202,
     disconnects: 191,
   }));
+  assert.equal(realRestart.present, ALL_COUNTER_BITS);
   assert.equal(relayRestarted(fullA, realRestart), true);
   assert.equal(relayMinute({ at: t0, load: fullA }, { at: t1, load: realRestart })!.sent, 1_006_000);
+});
+
+test("upgrade rebuild over pre-existing legacy partial samples never triggers a false restart on read-first or append-first paths", () => {
+  const day = 1_800_000_000 - (1_800_000_000 % DAY);
+  const t0 = day + 60;
+  const t1 = day + 120;
+  const t2 = day + 180;
+  const t3 = day + 240;
+  const url = "https://legacy-partial.relay.example";
+
+  // Pre-upgrade samples stored without `present`: sample 1 omitted got_ping (`frames` dips 10_200 -> 9_755),
+  // sample 2 omitted `accepts` (zero-filled to 0 while bytes keep climbing 1_006_000 -> 1_012_000).
+  const legacyFull: Load = load({
+    sent: 1_000_000, recv: 500_000, frames: 10_200, packets: 5_000, dropped: 10, accepts: 200, disconnects: 190,
+  });
+  const legacyMissingPing: Load = load({
+    sent: 1_006_000, recv: 503_000, frames: 9_755, packets: 5_030, dropped: 10, accepts: 202, disconnects: 191,
+  });
+  const legacyZeroAccepts: Load = load({
+    sent: 1_012_000, recv: 506_000, frames: 10_300, packets: 5_060, dropped: 10, accepts: 0, disconnects: 192,
+  });
+  assert.equal(legacyFull.present, undefined);
+  assert.equal(relayRestarted(legacyFull, legacyMissingPing), false);
+  assert.equal(relayRestarted(legacyMissingPing, legacyZeroAccepts), false);
+
+  const legacySamples: Sample[] = [
+    { at: t0, load: legacyFull },
+    { at: t1, load: legacyMissingPing },
+    { at: t2, load: legacyZeroAccepts },
+  ];
+
+  // 1. Read-first path after upgrade: daily bytes stay 12_000 (not 1_006_000+) and peak sent rate stays 100 B/s.
+  const readSql = makePreUpgradeDb([[url, legacySamples]]);
+  initRelayRollup(readSql);
+  const expectedRead = relayLoadView(url, legacySamples, t2);
+  assert.equal(expectedRead.today.bytes, 12_000);
+  assert.equal(expectedRead.now?.sent, 100);
+  assert.deepEqual(rolledView(readSql, url, t2), expectedRead);
+  assert.deepEqual(rolledToday(readSql, url, t2), { bytes: 12_000, frames: 545 });
+
+  // 2. Append-first path after upgrade: appending a new complete sample rebuilds without false reset.
+  const appendSql = makePreUpgradeDb([[url, legacySamples]]);
+  initRelayRollup(appendSql);
+  const newComplete = relayLoad(fullScrape({
+    bytes_sent: 1_018_000,
+    bytes_recv: 509_000,
+    send_packets_sent: 5_090,
+    send_packets_recv: 4_060,
+    got_ping: 515,
+    sent_pong: 515,
+    accepts: 208,
+    disconnects: 193,
+  }));
+  assert.equal(newComplete.present, ALL_COUNTER_BITS);
+  const nextSample: Sample = { at: t3, load: newComplete };
+  const dirty = dirtyRelays(appendSql);
+  appendSql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", url, nextSample.at, JSON.stringify(nextSample.load));
+  samplesGone(appendSql, new Map(), url, dirty);
+  rollUp(appendSql, url, nextSample.at, nextSample.load, t2, 0, dirty.has(url));
+
+  const allSamples = [...legacySamples, nextSample];
+  const expectedAppend = relayLoadView(url, allSamples, t3);
+  assert.equal(expectedAppend.today.bytes, 18_000);
+  assert.equal(expectedAppend.now?.sent, 100);
+  assert.deepEqual(rolledView(appendSql, url, t3), expectedAppend);
+  assert.deepEqual(rolledToday(appendSql, url, t3), expectedAppend.today);
 });

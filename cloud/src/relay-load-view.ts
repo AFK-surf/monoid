@@ -51,24 +51,44 @@ const COUNTER_MASK: Record<RelayCounter, number> = {
 
 /** Whether `key` has comparable readings in both scrapes (for `frames`, the same non-empty subset of its six parts). */
 function counterComparable(a: Load, b: Load, key: RelayCounter): boolean {
-  const ma = a.present ?? ALL_COUNTER_BITS;
-  const mb = b.present ?? ALL_COUNTER_BITS;
+  if (a.present === undefined || b.present === undefined) {
+    // Legacy samples stored without `present` have unknown completeness: check explicit masks on whichever side has one.
+    const bit = COUNTER_MASK[key];
+    if (a.present !== undefined && (a.present & bit) === 0) return false;
+    if (b.present !== undefined && (b.present & bit) === 0) return false;
+    return true;
+  }
   if (key === "frames") {
-    const fa = ma & FRAMES_BITS;
-    return fa !== 0 && fa === (mb & FRAMES_BITS);
+    const fa = a.present & FRAMES_BITS;
+    return fa !== 0 && fa === (b.present & FRAMES_BITS);
   }
   const bit = COUNTER_MASK[key];
-  return (ma & bit) !== 0 && (mb & bit) !== 0;
+  return (a.present & bit) !== 0 && (b.present & bit) !== 0;
+}
+
+/** Whether a drop in `key` from `a` to `b` proves a relay restart (not a partial scrape or legacy zero-fill). */
+function counterProvesRestart(a: Load, b: Load, key: RelayCounter): boolean {
+  if (!counterComparable(a, b, key) || b[key] >= a[key]) return false;
+  if (a.present !== undefined && b.present !== undefined) return true;
+  // Legacy samples lack `present`: composite `frames` dips (e.g. missing got_ping) and zero-filled drops are unverifiable.
+  if (key === "frames") return false;
+  return b.present !== undefined || b[key] > 0;
 }
 
 /** What a counter grew by from a to b: all of b when it went down (the relay restarted and counts from zero). */
 export const grew = (a: number | undefined, b: number | undefined) => (a === undefined || b === undefined ? 0 : b >= a ? b - a : b);
-/** Whether the relay process restarted between `a` and `b` (any comparable monotonic relay counter went down). */
+/** Whether the relay process restarted between `a` and `b` (any verifiable monotonic relay counter went down). */
 export const relayRestarted = (a: Load, b: Load): boolean =>
-  RELAY_COUNTERS.some((key) => counterComparable(a, b, key) && b[key] < a[key]);
+  RELAY_COUNTERS.some((key) => counterProvesRestart(a, b, key));
 /** What one relay counter grew by from `a` to `b`, counting from zero whenever the relay restarted. */
-export const relayGrew = (a: Load, b: Load, key: RelayCounter, restarted = relayRestarted(a, b)): number =>
-  restarted ? b[key] : counterComparable(a, b, key) ? grew(a[key], b[key]) : 0;
+export const relayGrew = (a: Load, b: Load, key: RelayCounter, restarted = relayRestarted(a, b)): number => {
+  if (restarted) {
+    if (b.present !== undefined && (b.present & COUNTER_MASK[key]) === 0) return 0;
+    return b[key];
+  }
+  if (!counterComparable(a, b, key)) return 0;
+  return b[key] >= a[key] ? b[key] - a[key] : 0;
+};
 export const openOf = (load: Load) => Math.max(0, load.accepts - load.disconnects);
 
 /** What a bucket of a range holds of the pairs of samples ending in it (relay-load-rollup.ts keeps these as they come). */

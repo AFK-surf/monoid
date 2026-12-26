@@ -177,8 +177,8 @@ export function relayLoad(text: string): Load {
     dropped: core("send_packets_dropped"),
     accepts: core("accepts"),
     disconnects: core("disconnects"),
+    present,
   };
-  if (present !== ALL_COUNTER_BITS) load.present = present;
   readSendCounters(text, load);
   // (an iroh-relay from before them says none of these lines: no `tokens` then)
   if (/^relayserver_access_token_valid_total /m.test(text)) {
