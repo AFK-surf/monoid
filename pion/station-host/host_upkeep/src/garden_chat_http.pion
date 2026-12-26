@@ -342,3 +342,28 @@ fn garden_suggested(body : String) -> Result[Array[String], GardenApiErr] {
   }
   Ok(out)
 }
+
+let GARDEN_SUGGESTS_TIMEOUT_MS : Int = 10000
+
+/// `GET <origin>/api/v1/prompts/settings`, which any member of the Garden workspace may read: whether its owner turned
+/// suggestions on. None where it cannot be told.
+pub fn garden_suggests_on(w : World, origin : String, token : String, stop : host_runtime::CancelToken) -> Option[Bool] {
+  match garden_http_do(w, origin + "/api/v1/prompts/settings", "GET", token, "", "", Bytes::new(0), stop, timeout_ms=GARDEN_SUGGESTS_TIMEOUT_MS) {
+    Ok(resp) => garden_suggests_of(resp.status, resp.body)
+    Err(_) => None
+  }
+}
+
+// `null` where they are off; a Garden from before them has no such page.
+fn garden_suggests_of(status : Int, body : String) -> Option[Bool] {
+  if status == 404 { return Some(false) }
+  if status != 200 { return None }
+  match gc_parse_json(body) {
+    Some(base_codec::Json::Null) => Some(false)
+    Some(j) => match base_codec::json_get(j, "model") {
+      Some(base_codec::Json::Str(m)) if m != "" => Some(true)
+      _ => None
+    }
+    None => None
+  }
+}

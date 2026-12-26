@@ -1015,6 +1015,10 @@ fn fix_ui_config_into(w : collections::OrderedMap[String, codec::Json], mode : S
   if !c.is_empty() {
     w.set("ui_config", codec::Json::Object(c))
   }
+  if mode.starts_with("home-garden-ask") && settings::text(Some(codec::Json::Object(w)), "id") == "ws1" {
+    w.set("role", codec::Json::String(if mode == "home-garden-ask-member" { "member" } else { "owner" }))
+    w.set("garden", settings::fixture_garden(mode))
+  }
   match settings::fixture_ws_features(settings::text(Some(codec::Json::Object(w)), "id")) {
     Some(on) => w.set("features", on)
     Option::None => if fix_plugins_on(mode) { w.set("features", codec::Json::Object(collections::ordered_map_from_array([("plugins", codec::Json::True)]))) }

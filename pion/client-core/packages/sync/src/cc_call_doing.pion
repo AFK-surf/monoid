@@ -115,7 +115,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "vault.setLasts" | "vault.setMembers" | "vault.setup" | "weixin.cancelRegistration" | "weixin.createConnect" |
     "weixin.register" | "weixin.verify" | "workspace.addMembers" | "workspace.addServerless" | "workspace.connectGarden" | "workspace.connectL4es" |
     "workspace.create" | "org.createProvisionKey" | "workspace.createProvisionKey" | "workspace.delete" | "workspace.deleteGarden" | "workspace.deleteL4es" | "workspace.deleteServerless" |
-    "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishGarden" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" |
+    "workspace.enroll" | "workspace.feedbackReply" | "workspace.finishGarden" | "workspace.finishL4es" | "workspace.invite" | "workspace.removeAdded" | "workspace.setGardenFiles" |
     "workspace.removeMember" | "workspace.removeStation" | "workspace.renameStation" | "workspace.revokeInvitation" | "workspace.revokeOperatorProvision" | "workspace.revokeProvisionKey" | "workspace.setRelays" |
     "workspace.setRole" | "workspace.setWay" | "workspaceSettings.set" => Some(CallDoingPolicy::TrackInFlight)
     "archiving.save" | "autoChats.save" | "connect.put" | "context.setAfresh" |

@@ -745,6 +745,9 @@ let lane_count_look : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, w
 // origin: changelog.mbt:13:1:48:48
 let monoid_hint_gone : signals::Signal[Bool] = signals::signal(false)
 
+// monoid-process-global: a Garden question put away in one window is gone from every window (garden_ask_node.pion), by its key
+let garden_asks_gone : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+
 // origin: changelog_node.mbt:17:1:28:28
 let changelog_page : Int = 30
 

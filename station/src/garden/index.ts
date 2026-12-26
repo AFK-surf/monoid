@@ -59,7 +59,7 @@ export function parseCloudGarden(raw: unknown): CloudGarden | null {
   if (origin === null || !validGardenLabel(obj.tenant_slug) || !validGardenLabel(obj.handle) || !validGardenToken(obj.token)) {
     return null;
   }
-  return { origin, tenant_slug: obj.tenant_slug, handle: obj.handle, token: obj.token };
+  return { origin, tenant_slug: obj.tenant_slug, handle: obj.handle, token: obj.token, ...(obj.files === true ? { files: true as const } : {}) };
 }
 
 /** Directory holding per-workspace Garden gitconfig include files (`<data>/garden`). */

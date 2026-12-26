@@ -1227,6 +1227,16 @@ let words_keys : String =
 "web-main.folders.view_switch\u{1e}" +
 "web-main.folders.view_time\u{1e}" +
 "web-main.folders.view_top\u{1e}" +
+"web-main.gardenAsk.close\u{1e}" +
+"web-main.gardenAsk.files.body\u{1e}" +
+"web-main.gardenAsk.files.no\u{1e}" +
+"web-main.gardenAsk.files.title\u{1e}" +
+"web-main.gardenAsk.files.yes\u{1e}" +
+"web-main.gardenAsk.suggest.body\u{1e}" +
+"web-main.gardenAsk.suggest.no\u{1e}" +
+"web-main.gardenAsk.suggest.scope\u{1e}" +
+"web-main.gardenAsk.suggest.title\u{1e}" +
+"web-main.gardenAsk.suggest.yes\u{1e}" +
 "web-main.handoff.offer\u{1e}" +
 "web-main.handoff.open\u{1e}" +
 "web-main.handoff.opened\u{1e}" +
@@ -4654,6 +4664,10 @@ let words_keys : String =
 "web-pages.settings.garden.connected\u{1e}" +
 "web-pages.settings.garden.connectedNote\u{1e}" +
 "web-pages.settings.garden.copyCode\u{1e}" +
+"web-pages.settings.garden.files.off\u{1e}" +
+"web-pages.settings.garden.files.offNote\u{1e}" +
+"web-pages.settings.garden.files.on\u{1e}" +
+"web-pages.settings.garden.files.title\u{1e}" +
 "web-pages.settings.garden.finish\u{1e}" +
 "web-pages.settings.garden.handle\u{1e}" +
 "web-pages.settings.garden.lead\u{1e}" +
@@ -4669,6 +4683,8 @@ let words_keys : String =
 "web-pages.settings.garden.removed\u{1e}" +
 "web-pages.settings.garden.removedManualRevoke\u{1e}" +
 "web-pages.settings.garden.replySuggest.description\u{1e}" +
+"web-pages.settings.garden.replySuggest.gardenOff\u{1e}" +
+"web-pages.settings.garden.replySuggest.offNote\u{1e}" +
 "web-pages.settings.garden.replySuggest.title\u{1e}" +
 "web-pages.settings.garden.safeModeNotice\u{1e}" +
 "web-pages.settings.garden.slowDown\u{1e}" +
@@ -6938,6 +6954,16 @@ let zh_packed : String =
 "切换文件夹或时间视图\u{1e}" +
 "时间\u{1e}" +
 "已固定\u{1e}" +
+"关闭\u{1e}" +
+"能在 Garden 看到某个聊天的人，也能打开里面的附件。以前的附件会一起补传。\u{1e}" +
+"不上传\u{1e}" +
+"要把聊天附件也存到 Garden 吗？\u{1e}" +
+"开始上传\u{1e}" +
+"轮到你说话时，会给出几条你可能想发的话。为此，当前聊天的标题和最近几条消息，会和工作区里全员可见的近期消息一起，经 Garden 和 OpenRouter（第三方服务）发给 AI 模型。只用不留存数据的服务商。\u{1e}" +
+"先不用\u{1e}" +
+"对你的所有工作区生效。\u{1e}" +
+"要打开回复建议吗？\u{1e}" +
+"打开建议\u{1e}" +
 "此链接也可以在桌面应用中打开\u{1e}" +
 "在桌面应用中打开\u{1e}" +
 "已交给桌面应用打开\u{1e}" +
@@ -10365,6 +10391,10 @@ let zh_packed : String =
 "已连接 Monoid Garden\u{1e}" +
 "完整 Station 会将已有对话和新消息同步到此 Garden，供有读取权限的成员查看。MCP 和 Git/LFS 使用该 Agent 的当前权限。若此前手动配置过同名 MCP，可将其移除。\u{1e}" +
 "复制核对码\u{1e}" +
+"不上传\u{1e}" +
+"关掉后不再上传，已上传的仍留在 Garden。\u{1e}" +
+"存到 Garden\u{1e}" +
+"聊天附件\u{1e}" +
 "我已批准，完成连接\u{1e}" +
 "Agent 身份\u{1e}" +
 "完整 Station 会将已有对话和新消息同步到 Garden，供有读取权限的成员查看。MCP 和 Git/LFS 使用所选 Agent 的当前权限；连接时可一并申请仓库与文件权限。\u{1e}" +
@@ -10379,7 +10409,9 @@ let zh_packed : String =
 "断开后将停止后续对话同步，并撤销工作区 Station 的 Garden MCP 与 Git/LFS 访问权限；已同步至该 Garden 租户的对话仍会保留在 Garden 中。\u{1e}" +
 "已断开 Monoid Garden\u{1e}" +
 "本地已断开，可前往 Garden 令牌页手动吊销凭据。\u{1e}" +
-"只对你生效，跨设备同步\u{1e}" +
+"只对你生效，在你所有工作区和设备上都一样。\u{1e}" +
+"需要 Garden 工作区的所有者先开启提示词推荐。\u{1e}" +
+"关掉后，全员可见的消息仍可能随其他成员的请求发送。\u{1e}" +
 "回复建议\u{1e}" +
 "当前工作区已开启安全模式，写入 Garden 的数据将托管于 Garden 服务端。\u{1e}" +
 "检查过于频繁，请等待几秒后再点下方按钮重试。\u{1e}" +
@@ -12649,6 +12681,16 @@ let zh_tw_packed : String =
 "切換資料夾或時間檢視\u{1e}" +
 "時間\u{1e}" +
 "已釘選\u{1e}" +
+"關閉\u{1e}" +
+"能在 Garden 看到某個聊天的人，也能開啟裡面的附件。以前的附件會一起補傳。\u{1e}" +
+"不上傳\u{1e}" +
+"要把聊天附件也存到 Garden 嗎？\u{1e}" +
+"開始上傳\u{1e}" +
+"輪到你說話時，會給出幾則你可能想傳的話。為此，目前聊天的標題和最近幾則訊息，會和工作區裡所有成員都看得到的近期訊息一起，經 Garden 和 OpenRouter（第三方服務）傳給 AI 模型。只使用不留存資料的服務商。\u{1e}" +
+"先不用\u{1e}" +
+"對你的所有工作區生效。\u{1e}" +
+"要開啟回覆建議嗎？\u{1e}" +
+"開啟建議\u{1e}" +
 "此連結也可以在桌面應用程式中開啟\u{1e}" +
 "在桌面應用程式中開啟\u{1e}" +
 "已交給桌面應用程式開啟\u{1e}" +
@@ -16076,6 +16118,10 @@ let zh_tw_packed : String =
 "已連線 Monoid Garden\u{1e}" +
 "完整 Station 會將既有對話與新訊息同步至此 Garden，供有讀取權限的成員檢視。MCP 與 Git/LFS 使用該 Agent 的目前權限。若先前手動新增過同名 MCP，可將其移除。\u{1e}" +
 "複製核對碼\u{1e}" +
+"不上傳\u{1e}" +
+"關閉後不再上傳，已上傳的仍留在 Garden。\u{1e}" +
+"存到 Garden\u{1e}" +
+"聊天附件\u{1e}" +
 "我已核准，完成連線\u{1e}" +
 "Agent 身分\u{1e}" +
 "完整 Station 會將既有對話與新訊息同步到 Garden，供有讀取權限的成員檢視。MCP 與 Git/LFS 使用所選 Agent 的目前權限；連線時可一併申請倉庫與檔案權限。\u{1e}" +
@@ -16090,7 +16136,9 @@ let zh_tw_packed : String =
 "中斷後將停止後續對話同步，並撤銷工作區 Station 的 Garden MCP 與 Git/LFS 存取權限；已同步至該 Garden 租戶的對話仍會保留在 Garden 中。\u{1e}" +
 "已中斷 Monoid Garden\u{1e}" +
 "本機已中斷，可前往 Garden 權杖頁手動撤銷憑證。\u{1e}" +
-"只對你生效，跨裝置同步\u{1e}" +
+"只對你生效，在你的所有工作區和裝置上都一樣。\u{1e}" +
+"需要 Garden 工作區的擁有者先開啟提示詞推薦。\u{1e}" +
+"關閉後，所有成員都看得到的訊息仍可能隨其他成員的請求傳送。\u{1e}" +
 "回覆建議\u{1e}" +
 "目前工作區已開啟安全模式，寫入 Garden 的資料將託管於 Garden 伺服器端。\u{1e}" +
 "檢查過於頻繁，請等待幾秒後再點下方按鈕重試。\u{1e}" +
@@ -18360,6 +18408,16 @@ let en_packed : String =
 "Switch between folders and time\u{1e}" +
 "Time\u{1e}" +
 "Pinned\u{1e}" +
+"Close\u{1e}" +
+"Anyone who can see a chat in Garden can also open its attachments. Earlier attachments are uploaded too.\u{1e}" +
+"Don’t upload\u{1e}" +
+"Keep chat attachments in Garden too?\u{1e}" +
+"Start uploading\u{1e}" +
+"When it’s your turn, you’ll see a few things you might want to say. For this, the chat’s title and its last few messages are sent to an AI model through Garden and OpenRouter (a third-party service), together with recent messages that everyone in the workspace can see. Only providers that don’t retain data are used.\u{1e}" +
+"Not now\u{1e}" +
+"This applies to all your workspaces.\u{1e}" +
+"Turn on reply suggestions?\u{1e}" +
+"Turn on\u{1e}" +
 "This link can also open in the desktop app\u{1e}" +
 "Open in Desktop App\u{1e}" +
 "Handed to the desktop app\u{1e}" +
@@ -21787,6 +21845,10 @@ let en_packed : String =
 "Connected to Monoid Garden\u{1e}" +
 "Full stations sync existing chats and new messages to this Garden for members with read access. MCP and Git/LFS use this agent's current permissions. If you added a Garden MCP manually before, you can remove it.\u{1e}" +
 "Copy verification code\u{1e}" +
+"Not uploaded\u{1e}" +
+"When off, nothing more is uploaded. What’s already uploaded stays in Garden.\u{1e}" +
+"Kept in Garden\u{1e}" +
+"Chat attachments\u{1e}" +
 "I have approved, finish connecting\u{1e}" +
 "Agent identity\u{1e}" +
 "Full stations sync existing chats and new messages to Garden for members with read access. MCP and Git/LFS use the selected agent's current permissions; you can also request repository and file access when connecting.\u{1e}" +
@@ -21801,7 +21863,9 @@ let en_packed : String =
 "Disconnecting stops syncing future chats and revokes Garden MCP and Git/LFS access on this workspace's stations. Chats already synced to that Garden tenant remain there.\u{1e}" +
 "Disconnected from Monoid Garden\u{1e}" +
 "Disconnected locally. You can revoke the token manually on Garden's token page.\u{1e}" +
-"Only affects you and syncs across devices\u{1e}" +
+"Only affects you, and is the same in all your workspaces and devices.\u{1e}" +
+"An owner of the Garden workspace needs to turn on prompt suggestions first.\u{1e}" +
+"When off, messages everyone can see may still be sent with other members’ requests.\u{1e}" +
 "Reply suggestions\u{1e}" +
 "Safe mode is enabled for this workspace; data written to Garden is hosted on the Garden server.\u{1e}" +
 "Checked too soon. Wait a few seconds, then click below to try again.\u{1e}" +
@@ -24071,6 +24135,16 @@ let ja_packed : String =
 "フォルダ表示と時間表示を切り替え\u{1e}" +
 "時間\u{1e}" +
 "ピン留め済み\u{1e}" +
+"閉じる\u{1e}" +
+"Garden でチャットを見られる人は、その添付ファイルも開けます。以前の添付ファイルもまとめてアップロードされます。\u{1e}" +
+"アップロードしない\u{1e}" +
+"チャットの添付ファイルも Garden に保存しますか？\u{1e}" +
+"アップロードを開始\u{1e}" +
+"あなたの番になると、送りたくなりそうな言葉をいくつか提案します。そのために、現在のチャットのタイトルと直近の数件のメッセージが、ワークスペースの全員が見られる最近のメッセージと一緒に、Garden と OpenRouter（第三者のサービス）を経由して AI モデルに送られます。データを保持しない事業者だけを使います。\u{1e}" +
+"今はしない\u{1e}" +
+"あなたのすべてのワークスペースに適用されます。\u{1e}" +
+"返信の提案をオンにしますか？\u{1e}" +
+"オンにする\u{1e}" +
 "このリンクはデスクトップアプリでも開けます\u{1e}" +
 "デスクトップアプリで開く\u{1e}" +
 "デスクトップアプリに渡しました\u{1e}" +
@@ -27498,6 +27572,10 @@ let ja_packed : String =
 "Monoid Garden に接続しました\u{1e}" +
 "フル Station は既存の会話と新しいメッセージを、閲覧権限を持つメンバー向けにこの Garden へ同期します。MCP と Git/LFS はこのエージェントの現在の権限を使用します。同名の MCP を手動追加していた場合は削除できます。\u{1e}" +
 "確認コードをコピー\u{1e}" +
+"アップロードしない\u{1e}" +
+"オフにすると以後はアップロードされません。アップロード済みのものは Garden に残ります。\u{1e}" +
+"Garden に保存\u{1e}" +
+"チャットの添付ファイル\u{1e}" +
 "承認済み・接続を完了\u{1e}" +
 "Agent ID\u{1e}" +
 "フル Station は既存の会話と新しいメッセージを、閲覧権限を持つメンバー向けに Garden へ同期します。MCP と Git/LFS は選択したエージェントの現在の権限を使用します。接続時にリポジトリとファイルの権限も申請できます。\u{1e}" +
@@ -27512,7 +27590,9 @@ let ja_packed : String =
 "解除すると、今後の会話の同期が停止し、ワークスペースの Station の Garden MCP と Git/LFS へのアクセス権が取り消されます。すでにその Garden テナントに同期された会話はそのまま残ります。\u{1e}" +
 "Monoid Garden の接続を解除しました\u{1e}" +
 "ローカル接続を解除しました。必要に応じて Garden のトークン画面から手動で失効させてください。\u{1e}" +
-"自分だけに反映され、デバイス間で同期されます\u{1e}" +
+"自分だけに反映され、すべてのワークスペースとデバイスで共通です。\u{1e}" +
+"先に Garden ワークスペースのオーナーがプロンプトの提案をオンにする必要があります。\u{1e}" +
+"オフにしても、全員が見られるメッセージは、ほかのメンバーのリクエストと一緒に送られることがあります。\u{1e}" +
 "返信の提案\u{1e}" +
 "このワークスペースはセーフモードが有効です。Garden に書き込まれたデータは Garden サーバー側で保管されます。\u{1e}" +
 "確認が早すぎます。数秒待ってから下のボタンをもう一度押してください。\u{1e}" +
@@ -29782,6 +29862,16 @@ let ko_packed : String =
 "폴더 보기와 시간 보기 전환\u{1e}" +
 "시간\u{1e}" +
 "고정됨\u{1e}" +
+"닫기\u{1e}" +
+"Garden에서 채팅을 볼 수 있는 사람은 그 안의 첨부 파일도 열 수 있습니다. 이전 첨부 파일도 함께 업로드됩니다.\u{1e}" +
+"업로드 안 함\u{1e}" +
+"채팅 첨부 파일도 Garden에 저장할까요?\u{1e}" +
+"업로드 시작\u{1e}" +
+"내가 말할 차례가 되면 보내고 싶을 만한 말을 몇 가지 보여 줍니다. 이를 위해 현재 채팅의 제목과 최근 메시지 몇 개가 워크스페이스의 모든 사람이 볼 수 있는 최근 메시지와 함께 Garden과 OpenRouter(제3자 서비스)를 거쳐 AI 모델로 전송됩니다. 데이터를 보관하지 않는 제공업체만 사용합니다.\u{1e}" +
+"나중에\u{1e}" +
+"내 모든 워크스페이스에 적용됩니다.\u{1e}" +
+"답장 제안을 켤까요?\u{1e}" +
+"제안 켜기\u{1e}" +
 "이 링크는 데스크톱 앱에서도 열 수 있습니다\u{1e}" +
 "데스크톱 앱에서 열기\u{1e}" +
 "데스크톱 앱으로 넘겼습니다\u{1e}" +
@@ -33209,6 +33299,10 @@ let ko_packed : String =
 "Monoid Garden에 연결됨\u{1e}" +
 "전체 Station은 기존 대화와 새 메시지를 읽기 권한이 있는 멤버가 볼 수 있도록 이 Garden에 동기화합니다. MCP와 Git/LFS는 이 에이전트의 현재 권한을 사용합니다. 이전에 같은 이름의 MCP를 수동으로 추가했다면 제거해도 됩니다.\u{1e}" +
 "확인 코드 복사\u{1e}" +
+"업로드 안 함\u{1e}" +
+"끄면 더 이상 업로드하지 않으며, 이미 업로드된 파일은 Garden에 남습니다.\u{1e}" +
+"Garden에 저장\u{1e}" +
+"채팅 첨부 파일\u{1e}" +
 "승인 완료, 연결 마무리\u{1e}" +
 "Agent 식별자\u{1e}" +
 "전체 Station은 기존 대화와 새 메시지를 읽기 권한이 있는 멤버가 볼 수 있도록 Garden에 동기화합니다. MCP와 Git/LFS는 선택한 에이전트의 현재 권한을 사용하며, 연결 시 저장소 및 파일 권한도 함께 요청할 수 있습니다.\u{1e}" +
@@ -33223,7 +33317,9 @@ let ko_packed : String =
 "연결을 해제하면 이후 대화 동기화가 중지되고 워크스페이스 Station의 Garden MCP 및 Git/LFS 접근 권한이 철회됩니다. 이미 해당 Garden 테넌트에 동기화된 대화는 그대로 유지됩니다.\u{1e}" +
 "Monoid Garden 연결이 해제됨\u{1e}" +
 "로컬 연결이 해제되었습니다. Garden 토큰 페이지에서 직접 자격 증명을 폐기할 수 있습니다.\u{1e}" +
-"나에게만 적용되며 기기 간 동기화됩니다\u{1e}" +
+"나에게만 적용되며 내 모든 워크스페이스와 기기에서 동일합니다.\u{1e}" +
+"먼저 Garden 워크스페이스 소유자가 프롬프트 제안을 켜야 합니다.\u{1e}" +
+"꺼도 모든 사람이 볼 수 있는 메시지는 다른 멤버의 요청과 함께 전송될 수 있습니다.\u{1e}" +
 "답장 제안\u{1e}" +
 "이 워크스페이스는 안전 모드가 켜져 있으며, Garden에 기록되는 데이터는 Garden 서버에 보관됩니다.\u{1e}" +
 "확인이 너무 빠릅니다. 몇 초 기다린 뒤 아래 버튼을 다시 눌러 주세요.\u{1e}" +

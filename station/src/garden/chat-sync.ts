@@ -238,8 +238,13 @@ export class GardenChatSync {
       const prev = this.#bindings.get(ws);
       if (prev !== undefined && prev.targetKey === targetKey) {
         const tokenChanged = prev.garden.token !== g.token;
+        if (g.files === true && prev.garden.files !== true) {
+          prev.needsTargetUpsert = true;
+          prev.resetBackfillOnUpsert = true;
+          resumedOrAdded = true;
+        }
         prev.garden = g;
-        // Every chat is read again: each names its page. Pages not known for now leave the ones named.
+        // Every chat is read again, for its files as its workspace gives them (above) or to name its page. Pages not known for now leave the ones named.
         if (base !== "" && prev.pageBase !== base) {
           prev.pageBase = base;
           prev.needsTargetUpsert = true;
@@ -884,6 +889,8 @@ export class GardenChatSync {
       b.files.delete(threadId);
       return "settled";
     }
+    // (neither sent nor said missing, and the marks stay: they go once the workspace gives them)
+    if (b.garden.files !== true) return "settled";
     let progress = b.files.get(threadId);
     if (progress === undefined || progress.chatId !== cursor.garden_chat_id) {
       progress = { chatId: cursor.garden_chat_id, told: new Set(), held: false };
