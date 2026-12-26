@@ -52,10 +52,12 @@ fn generic_acp_digest(spec : station_drivers::DriverLaunchSpec, profile_id : Str
   names.sort()
   let env : Array[base_codec::Json] = []
   for k in names { env.push(station_common::json_str_arr([k,vals[k]])) }
-  let bytes = base_codec::json_stringify(base_codec::json_arr([
+  let items : Array[base_codec::Json] = [
     base_codec::json_str(profile_id),base_codec::json_str(spec.program),station_common::json_str_arr(spec.args.to_array()),
     base_codec::json_arr(env),base_codec::json_str(spec.cwd),
-  ])).to_bytes()
+  ]
+  if generic_runtime_plugin(spec) is Some(pid) { items.push(base_codec::json_str(pid)) }
+  let bytes = base_codec::json_stringify(base_codec::json_arr(items)).to_bytes()
   crypto::sha256_hex(bytes)
 }
 
