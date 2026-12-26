@@ -121,6 +121,27 @@ test "a page's body is read as sent; one in any coding is not read; a redirect a
   debug_assert(body_text(page_answered([], all)).starts_with("<err"), "closed before an answer")
 }
 
+test "link_fetch skips interim 1xx responses before reading final page" {
+  let all = BodyLimit::{ most: 1024, until_head: false }
+  let coalesced = page_answered([
+    "HTTP/1.1 103 Early Hints\r\nLink: </app.css>; rel=preload; as=style\r\n\r\n" +
+    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 16\r\n\r\n<title>T</title>trailing",
+  ], all)
+  debug_assert(body_text(coalesced) == "<title>T</title>", "coalesced 103 + 200 body: " + body_text(coalesced))
+  match coalesced {
+    Ok(Some(f)) => debug_assert(f.status == 200 && f.header("content-type") == Some("text/html"), "coalesced 103 + 200 status/head")
+    _ => debug_assert(false, "coalesced 103 + 200 fetched")
+  }
+  let split = page_answered([
+    "HTTP/1.1 103 Early Hints\r\nLink: </a.js>; rel=preload\r\n",
+    "\r\nHTTP/1.1 100 Continue\r\n\r\n",
+    "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+  ], all)
+  debug_assert(body_text(split) == "hello", "split 103 + 100 + 200 chunked body: " + body_text(split))
+  debug_assert(body_text(page_answered(["HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n"], all)) == "<none>", "101 is not skipped")
+  debug_assert(body_text(page_answered(["HTTP/1.1 103 Early Hints\r\n\r\n"], all)).starts_with("<err"), "EOF after 103 errors")
+}
+
 fn hex4(n : Int) -> String {
   let digits = "0123456789abcdef"
   if n == 0 { return "0" }
