@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "motion"
 import "sf"
@@ -14,12 +15,12 @@ import "view"
 
 ///|
 /// A runtime a message waits on.
-fn small_rows_install(state : String, action? : String, note? : String, percent? : Double, detail? : String) -> sfbase::Install {
+fn small_rows_install(state : String, action? : String, note? : String, percent? : Double, detail? : String) -> core_bus::TypedRuntimeInstall {
   let action = match action { Some(v) => v, None => "安装" }
   let note = match note { Some(v) => v, None => "" }
   let detail = match detail { Some(v) => v, None => "" }
-
-  sfbase::Install::{ runtime: "codex", state: state, title: "Willow 上没有 codex", note: note, action: action, percent: percent, detail: detail }
+  let opt = fn(v : String) { if v == "" { Option::None } else { Some(v) } }
+  core_bus::TypedRuntimeInstall::{ runtime: "codex", state: state, title: "Willow 上没有 codex", note: opt(note), action: opt(action), percent: collections::opt_map(percent, fn(p) { p.to_int64() }), detail: opt(detail) }
 }
 
 ///|

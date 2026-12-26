@@ -189,7 +189,7 @@ test "chat_move_watch releases subscription without toasting when chatRow become
 ///|
 test "chat_move_watch reads legacy moves and only reports measured progress" {
   let legacy = collections::opt_unwrap(chat_moving_of(Some(op_json("{\"text\":\"Moving\",\"to\":\"Cedar\"}"))))
-  if legacy.text != "Moving" || legacy.progress is Some(_) || legacy.detail != "" { panic("legacy move lost") }
+  if legacy.text != "Moving" || legacy.progress is Some(_) || legacy.detail.unwrap_or("") != "" { panic("legacy move lost") }
   for p in [
     "{\"unit\":\"bytes\",\"total\":4}",
     "{\"unit\":\"bytes\",\"done\":0,\"total\":0}",
