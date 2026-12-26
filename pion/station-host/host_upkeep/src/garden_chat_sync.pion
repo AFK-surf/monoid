@@ -27,6 +27,8 @@ struct GcTargetPause {
 }
 
 struct GcShared {
+  // The release's directory (`GardenChatSync::released_in`), "" until it is said.
+  mut app : String
   mut home_ws : String
   mut next_gen : Int64
   bindings : Map[String, GcBinding]
@@ -112,6 +114,7 @@ pub fn GardenChatSync::start_with_debounce(
   let sync = GardenChatSync::{
     data: data,
     state: Mutex::new(GcShared::{
+      app: "",
       home_ws: "",
       next_gen: 0L,
       bindings: Map::new(),

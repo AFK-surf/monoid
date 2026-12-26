@@ -23,7 +23,8 @@ test "garden_chat_files: a chat's files go to its Garden chat after its words, a
   write(up("2-fetched.txt"), "fetched")
   write(up("3-refused.txt"), "refused")
   write(up("4-letter.txt"), "letter")
-  write(data + "/config.json", "secret")
+  // (a beta station's own settings: never given)
+  write(data + "/config.json", "{\"updateChannel\":\"beta\"}")
   // An archived chat's workspace is packed, its uploads with it.
   let old_file = data + "/sessions/chat/c-old/workspace/uploads/6-old.txt"
   let old = data + "/sessions/chat/c-old"
