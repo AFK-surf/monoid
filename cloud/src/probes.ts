@@ -73,8 +73,16 @@ export type CnProbeSummary = {
 
 type Fetch = (input: string, init?: RequestInit) => Promise<Response>;
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 const positiveInt = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
-const measurementId = (v: unknown): string | null => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+const nonNegInt = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined);
+const nonNegNum = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+const measurementId = (v: unknown): string | null => {
+  if (typeof v !== "string") return null;
+  const trimmed = v.trim();
+  if (trimmed === "" || trimmed === "." || trimmed === ".." || trimmed.length > 128 || /[/?#\\\s]/.test(trimmed)) return null;
+  return trimmed;
+};
 
 async function readJson(response: Response | null): Promise<unknown> {
   if (!response) return null;
@@ -98,8 +106,11 @@ async function readJson(response: Response | null): Promise<unknown> {
 export async function probeRelays(relays: string[], fetch: Fetch, wait: (ms: number) => Promise<void>): Promise<Map<string, ProbeLine[]>> {
   const found = new Map<string, ProbeLine[]>();
   const ids = new Map<string, { id: string; protocol: "HTTP" | "HTTPS" }>();
+  const seen = new Set<string>();
   let first: string | null = null;
   for (const relay of relays) {
+    if (seen.has(relay)) continue;
+    seen.add(relay);
     const at = endpointOf(relay);
     if (at === null) continue;
     const { target, port } = at;
@@ -123,10 +134,11 @@ export async function probeRelays(relays: string[], fetch: Fetch, wait: (ms: num
   if (ids.size === 0) return found;
   await wait(SETTLE_MS);
   for (const [relay, { id, protocol }] of ids) {
-    const response: Response | null = await fetch(`${GLOBALPING}/${id}`).catch(() => null);
+    const response: Response | null = await fetch(`${GLOBALPING}/${encodeURIComponent(id)}`).catch(() => null);
     const value = (await readJson(response)) as { results?: unknown } | null;
     if (!Array.isArray(value?.results)) continue;
-    found.set(relay, value.results.flatMap((r) => lineOf(r, protocol)));
+    const lines = value.results.flatMap((r) => lineOf(r, protocol));
+    if (lines.length > 0) found.set(relay, lines);
   }
   return found;
 }
@@ -174,7 +186,10 @@ export type HttpProbeLine = {
 export async function probeRelaysHttp(relays: string[], fetch: Fetch, wait: (ms: number) => Promise<void>): Promise<Map<string, HttpProbeLine[]>> {
   const found = new Map<string, HttpProbeLine[]>();
   const ids = new Map<string, { id: string; probesCount?: number }>();
+  const seen = new Set<string>();
   for (const relay of relays) {
+    if (seen.has(relay)) continue;
+    seen.add(relay);
     const at = endpointOf(relay);
     if (at === null) continue;
     const { target, port } = at;
@@ -197,7 +212,7 @@ export async function probeRelaysHttp(relays: string[], fetch: Fetch, wait: (ms:
   if (ids.size === 0) return found;
   await wait(HTTP_SETTLE_MS);
   for (const [relay, { id, probesCount }] of ids) {
-    const response: Response | null = await fetch(`${GLOBALPING}/${id}`).catch(() => null);
+    const response: Response | null = await fetch(`${GLOBALPING}/${encodeURIComponent(id)}`).catch(() => null);
     const value = (await readJson(response)) as { status?: unknown; probesCount?: unknown; results?: unknown } | null;
     if (!Array.isArray(value?.results)) continue;
     const lines = value.results.flatMap((r) => httpLineOf(r));
@@ -224,12 +239,11 @@ export function endpointOf(relay: string): { target: string; port: number } | nu
 }
 
 const text = (v: unknown) => (typeof v === "string" ? v.slice(0, 80) : "");
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const probeOf = (probe: Record<string, unknown>) => ({
   probe_country: text(probe.country),
   probe_region: text(probe.state),
   probe_city: text(probe.city),
-  probe_asn: num(probe.asn) ?? 0,
+  probe_asn: nonNegInt(probe.asn) ?? 0,
   probe_network: text(probe.network),
 });
 
@@ -253,8 +267,10 @@ export function classifyProbeError(
     s.includes("unexpected eof") ||
     s.includes("epipe")
   ) {
-    if (timings?.protocol === "HTTPS" && timings.tcp_ms !== undefined && timings.tls_ms === undefined) return "tls_reset";
-    if (timings?.tcp_ms === undefined) return "tcp_reset";
+    const hasTcp = nonNegNum(timings?.tcp_ms) !== undefined;
+    const hasTls = nonNegNum(timings?.tls_ms) !== undefined;
+    if (timings?.protocol === "HTTPS" && hasTcp && !hasTls) return "tls_reset";
+    if (!hasTcp) return "tcp_reset";
     return "other";
   }
   if (
@@ -319,28 +335,21 @@ export function summarizeCnProbe(lines: readonly ProbeLine[]): CnProbeSummary | 
 }
 
 function lineOf(result: unknown, protocol: "HTTP" | "HTTPS"): ProbeLine[] {
-  if (!result || typeof result !== "object") return [];
+  if (!isPlainObject(result)) return [];
   const { probe, result: got } = result as {
-    probe?: Record<string, unknown>;
-    result?: {
-      status?: unknown;
-      statusCode?: unknown;
-      failureSource?: unknown;
-      rawOutput?: unknown;
-      timings?: Record<string, unknown> | null;
-    };
+    probe?: unknown;
+    result?: unknown;
   };
-  if (!probe || typeof probe !== "object" || !got || typeof got !== "object") return [];
+  if (!isPlainObject(probe) || !isPlainObject(got)) return [];
   const status = text(got.status);
   const line: ProbeLine = { ...probeOf(probe), status };
   const source = text(got.failureSource);
   if (source !== "") line.failure_source = source;
-  const rawCode = num(got.statusCode);
-  const code = rawCode !== undefined && Number.isInteger(rawCode) && rawCode > 0 ? rawCode : undefined;
+  const code = positiveInt(got.statusCode);
   if (code !== undefined) line.status_code = code;
 
-  const timings = got.timings ?? undefined;
-  if (timings && typeof timings === "object") {
+  const timings = got.timings;
+  if (isPlainObject(timings)) {
     for (const [key, from] of [
       ["total_ms", "total"],
       ["dns_ms", "dns"],
@@ -348,7 +357,7 @@ function lineOf(result: unknown, protocol: "HTTP" | "HTTPS"): ProbeLine[] {
       ["tls_ms", "tls"],
       ["first_byte_ms", "firstByte"],
     ] as const) {
-      const v = num(timings[from]);
+      const v = nonNegNum(timings[from]);
       if (v !== undefined) line[key] = v;
     }
   }
@@ -366,15 +375,16 @@ function lineOf(result: unknown, protocol: "HTTP" | "HTTPS"): ProbeLine[] {
 }
 
 function httpLineOf(result: unknown): HttpProbeLine[] {
-  if (!result || typeof result !== "object") return [];
-  const { probe, result: got } = result as { probe?: Record<string, unknown>; result?: { status?: unknown; statusCode?: unknown; failureSource?: unknown; timings?: Record<string, unknown> | null } };
-  if (!probe || typeof probe !== "object" || !got || typeof got !== "object") return [];
+  if (!isPlainObject(result)) return [];
+  const { probe, result: got } = result as { probe?: unknown; result?: unknown };
+  if (!isPlainObject(probe) || !isPlainObject(got)) return [];
   const line: HttpProbeLine = { ...probeOf(probe), status: text(got.status) };
   const source = text(got.failureSource);
   if (source !== "") line.failure_source = source;
-  const code = num(got.statusCode);
-  if (code !== undefined && Number.isInteger(code) && code > 0) line.status_code = code;
-  const total = num(got.timings?.total);
+  const code = positiveInt(got.statusCode);
+  if (code !== undefined) line.status_code = code;
+  const timings = got.timings;
+  const total = isPlainObject(timings) ? nonNegNum(timings.total) : undefined;
   if (total !== undefined) line.rtt_ms = total;
   return [line];
 }
