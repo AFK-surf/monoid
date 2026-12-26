@@ -1391,7 +1391,14 @@ struct ConnectPostSent {
 
 // Sends `out`, the post or its words alone, from here or through the station that runs its connect.
 fn ConnectPostSent::send(self : ConnectPostSent, w : World, out : ConnectPostJob, staged_files : Array[String], forwards : Option[PeerForwards]) -> Unit {
-  let out = login_linked(w, out)
+  // (the page of a login on another station is asked of it first, as it is now)
+  match (login_page_ask(w, out), out.plane) {
+    (Some((station, request)), Some(plane)) => peer_work_ask(w, WorkLoginCard(self, out, staged_files.to_imm()), out.stop, plane, station, out.want_ws, request, None, forwards, until=gather_now() + LOGIN_PAGE_WAIT_MS)
+    _ => self.send_shown(w, login_shown(w, out), staged_files, forwards)
+  }
+}
+
+fn ConnectPostSent::send_shown(self : ConnectPostSent, w : World, out : ConnectPostJob, staged_files : Array[String], forwards : Option[PeerForwards]) -> Unit {
   match connect_post_open(out, staged_files) {
     Some(step) => PostedChat(self).go_on(w, step, forwards)
     None => self.posted(w, post_to_own_connect(w, out, staged_files), forwards)

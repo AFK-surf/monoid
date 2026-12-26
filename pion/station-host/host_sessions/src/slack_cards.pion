@@ -149,8 +149,8 @@ fn slack_question_blocks(text : String, card : base_codec::Json, words : host_up
     blocks.push(slack_context(slack_escape(words.tr("station.slack.replyHint", []) + hint)))
   } else if ctype == "login" {
     // Node station/src/slack/cards.ts:79-94 (`loginBlocks`), supporting both device-code (`paste: false`) and code-paste cards.
-    // Beyond it: a page that may not be shown here leaves the login's still.fail link, which only members open, and a card
-    // with no page has no field: nothing says its login takes a code.
+    // Beyond it: with no page to open here there is no field either (the login's still.fail link is in the post's words).
+    for b in slack_markdown_of(said) { blocks.push(b) }
     let (has_page, p_url, p_domain, p_code, p_paste) = match base_codec::json_get(card, "page") {
       Some(p) if p is Obj(_) => {
         let paste = match base_codec::json_get(p, "paste") { Some(Bool(false)) => false; _ => true }
@@ -159,8 +159,6 @@ fn slack_question_blocks(text : String, card : base_codec::Json, words : host_up
       _ => (false, "", "", "", true)
     }
     let open = shown && has_page && p_url != "" && p_url.length() <= SLACK_URL_CHARS
-    let asked = if open { text } else { login_linked_words(text, sfield(card, "link")) }
-    for b in slack_markdown_of(if asked.trim() == "" { [] } else { [asked] }) { blocks.push(b) }
     let open_btn = if open {
       let btn_fs : Array[(String, base_codec::Json)] = [
         ("type", sj("button")),
@@ -187,7 +185,7 @@ fn slack_question_blocks(text : String, card : base_codec::Json, words : host_up
         }
         None => ()
       }
-    } else if has_page {
+    } else if open {
       match open_btn { Some(btn) => blocks.push(btn); None => () }
       blocks.push(base_codec::json_obj([
         ("type", sj("input")),

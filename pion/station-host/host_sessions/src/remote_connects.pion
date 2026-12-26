@@ -1757,7 +1757,11 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       return
     }
     if kind == "loginCode" {
-      req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(false))]),None)))
+      handle_slack_login_code(self.db, self, home, req.workspace, local, connect_base_surface("slack", relay_described_team(desc)), channel, thread, field(item, "ts"), field(item, "code"), fn(taken : Result[Unit, String]) -> Unit {
+        match taken { Ok(_) => (); Err(e) => hub_login_refused_told(w, owner, self.plane, req.workspace, connect, channel, thread, e) }
+        // (answered either way: a code is given once, never again by the Hub's mailbox)
+        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(taken.is_ok()))]),None)))
+      })
       return
     }
     if kind == "capAction" {

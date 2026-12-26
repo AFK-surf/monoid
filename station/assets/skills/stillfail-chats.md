@@ -34,8 +34,8 @@ description: "Work across chats and services: read another chat by its link, wri
 - A Feishu user you want to message directly (even if they have never chatted with the bot): chat_post with `to="ou_…"` (open_id) or `to="alice@example.com"` (resolved via `contact/v3/users/batch_get_id`). When the Feishu connect has `directThreads` on, the new DM thread joins your session; when `directThreads` is off (flat DM window), the message is recorded as a cross-session note without interrupting or taking over their DM, and if they reply their own DM session sees your message with a link back to your chat and replies via `session_send`.
 - People who tell you to stop following a thread (stop watching, 别跟了): say in a sentence that you leave it and a mention brings you back, then chat_leave it. Mentioned there again, read what was said meanwhile with chat_history.
 - Slack and Feishu show options and text cards. Post a login as its login card everywhere, on whichever station it runs:
-  Slack shows its page, code field or device code, and where a card cannot show them the station adds the login's
-  still.fail link to the post, so leave the link out of your words.
+  Slack shows its page with a code field or device code where it can, and the station adds the login's still.fail link
+  to every such post, so leave the link out of your words.
 
 ## Cards
 - People always have the chat's input box and can answer freely: a card is for answers you can name (options) or a value they must write (text), never filler options or a question nobody needs.
