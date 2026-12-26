@@ -299,6 +299,29 @@ test "sign-out and account changes clear the chat without saving the old draft" 
   }
 }
 
+test "a chat menu in one workspace does not filter projects in another" {
+  let ui = zh_demo()
+  let screen = cellbuf::ScreenBuf::new(100, 24)
+  ui.render(screen)
+  let _ = lead(ui, 98)
+  ui.render(screen)
+  let _ = key(ui, 109)
+  need(ui.overlay is Overlay::Menu && words(ui.menu_row, "project") != "", "open a chat menu with a project")
+  let _ = key(ui, 27)
+  let _ = key(ui, 50, mods=2)
+  need(ui.workspace == "sandbox" && ui.filter is Filter::All, "Alt+2 switches to all chats in Sandbox")
+
+  // Press f through Mine, Watching, Unread and Archived, then group by project.
+  for _ in 0..<4 { let _ = key(ui, 102) }
+  let requests : Array[codec::Json] = []
+  for action in key(ui, 102) {
+    if let Action::Subscribe("chats", params) = action { requests.push(params) }
+  }
+  need(ui.filter is Filter::Project && requests.length() == 1, "subscribe to the project list")
+  let expected = object([("scope", str("sandbox")), ("groupBy", str("arc"))])
+  need(codec::json_eq(requests[0], expected), "expected all Sandbox projects, got " + requests[0].stringify())
+}
+
 test "workspace selection ignores stale chat topics and changes subscriptions" {
   let ui = zh_demo()
   let actions = key(ui, 50, mods=2)

@@ -281,6 +281,7 @@ pub fn Workbench::open_workspace(self : Workbench, workspace : String) -> Array[
   if workspace == "" || self.workspace == workspace { return [] }
   let actions = []
   self.leave_workspace(actions)
+  self.menu_row = codec::Json::Null
   self.workspace = workspace
   self.mode = Mode::Ready
   actions.push(call("prefs.set", [("workspace", str(workspace))]))
