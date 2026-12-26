@@ -294,12 +294,20 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             let swept = catalog_sweep_seq(t, pair.0, pair.1) != sweep_seq0
             let sweep = !force && sweep_due(db,cat,now)?
             let pending = cat.root_rows.contains("v:pending")
-            let compact_due = cat.compaction_due(now,force)?
+            let due_dirty = cat.due_dirty_keys(now,force)?
+            let compact_due = due_dirty.length() > 0
             if !sweep && !pending && !compact_due { return Ok(()) }
+            let mut has_unwarmed_dirty = false
+            for k in due_dirty {
+              if !warm.warmed_due_dirty.contains(k) {
+                has_unwarmed_dirty = true
+                break
+              }
+            }
             let unwarmed_work = !pending && (
               warm.snap.is_none() ||
               (sweep && warm.prelisted.is_none()) ||
-              (compact_due && !warm.did_compact_due)
+              has_unwarmed_dirty
             )
             if attempt < 3 && cmp_contended && unwarmed_work {
               cat.release_caches()
@@ -367,13 +375,24 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
   Ok(())
 }
 
-fn Catalog::compaction_due(self : Catalog,now : Int64,force : Bool) -> Result[Bool,String] {
+fn catalog_dirty_row_due(row_val : String,now : Int64,force : Bool) -> Result[Bool,String] {
+  let fields = row_val.split(" ")
+  if fields.length() != 6 { return Err(catalog_bad) }
+  let at = base_codec::parse_int64_str(fields[0]).unwrap_or(-1L)
+  if at < 0L { return Err(catalog_bad) }
+  Ok(force || fields[1] == "1" || now - at >= 72000000L)
+}
+
+fn Catalog::due_dirty_keys(self : Catalog,now : Int64,force : Bool) -> Result[Array[String],String] {
+  let due : Array[String] = []
   for row in self.entries("d:")? {
-    let parts = row.1.split(" ")
-    if parts.length()!=6 { return Err(catalog_bad) }
-    if force || parts[1]=="1" || now-base_codec::parse_int64_str(parts[0]).unwrap_or(-1L)>=72000000L { return Ok(true) }
+    if catalog_dirty_row_due(row.1,now,force)? { due.push(row.0) }
   }
-  Ok(false)
+  Ok(due)
+}
+
+fn Catalog::compaction_due(self : Catalog,now : Int64,force : Bool) -> Result[Bool,String] {
+  Ok(self.due_dirty_keys(now,force)?.length() > 0)
 }
 
 let archive_prewrite_skip : String = "__archive_prewrite_skip__"
