@@ -1386,9 +1386,9 @@ test("a report outside the latest 500 can be changed back after its detail refre
     status: "new", fixed_in: null, told_at: null, created_at: number, updated_at: number, replies: [],
   });
   const feedback = Array.from({ length: 500 }, (_, i) => row(501 - i));
-  const item = { ...row(1), logs: "original logs", has_logs: true };
+  const item = { ...row(1), station: { id: "01J00000000000000000000002", name: "Desk" }, fixed_in: 18700, logs: "original logs", has_logs: true };
   const topic = { topic: "adminItem", account: "op", list: "feedback", id: "FB-1" };
-  const read = () => store.viewOf<{ id: string; status: string; logs: string }>(topic).value!;
+  const read = () => store.viewOf<{ id: string; status: string; logs: string; text: string }>(topic).value!;
   const list = to("/v1/admin/feedback"), one = to("/v1/admin/feedback/FB-1");
   const path = `/v1/admin/feedback/${item.id}/status`;
   const normal = (c: Call) => {
@@ -1404,21 +1404,30 @@ test("a report outside the latest 500 can be changed back after its detail refre
 
   const held = holding();
   answer = (c) => one(c) ? held.answer(c) : normal(c);
-  const write = api.admin.feedbackStatus("op", read().id, "fixed");
+  // The station received the fix for 18701. Another operator then changed the status to Triaged.
+  // That read starts before we mark the report Fixed but finishes after the write.
+  const reading = store.read("op", "feedback/FB-1");
+  const late = await held.take(one);
+  await api.admin.feedbackStatus("op", read().id, "fixed");
+  const newer = { ...item, status: "triaged", fixed_in: 18701, told_at: 598, updated_at: 599 };
+  late(json({ item: newer }));
+  await reading;
   const release = await held.take(one);
-  await write;
   release(json({ error: "http_503" }, 503));
   await store.settledForTests();
   assert.equal(calls.filter(list).length, 2);
   const saved = read();
 
   // The menu only sends a change when it differs from the status shown.
-  answer = (c) => one(c) ? json({ item: { ...item, updated_at: 600 } }) : normal(c);
+  answer = (c) => one(c) ? json({ item: { ...newer, status: "new", updated_at: 600 } }) : normal(c);
   if (saved.status !== "new") await api.admin.feedbackStatus("op", saved.id, "new");
   await store.settledForTests();
   assert.deepEqual(calls.filter((c) => c.method === "POST").map((c) => [new URL(c.url).pathname, c.body]),
     [[path, { status: "fixed" }], [path, { status: "new" }]]);
-  assert.deepEqual([saved.status, saved.logs, read().status], ["fixed", item.logs, "new"]);
+  assert.equal(saved.status, "fixed");
+  assert.deepEqual([saved.logs, read().status], [item.logs, "new"]);
+  const { t: word } = await import("../web/ui/src/words.ts");
+  assert.ok(saved.text.includes(`0.1.18701 · ${word("core-views.admin.feedback.told")}`), saved.text);
 });
 
 test("a report keeps its logs and shows the status from the list if the detail refresh fails", async (t) => {
@@ -1567,6 +1576,16 @@ test("a report uses the later read for changes in the same second, even when it 
   await (await read(list))(json({ feedback: [] }));
   await (await read("feedback/F1"))(item("new"));
   check("new");
+
+  // Recording delivery leaves updated_at unchanged. Only the earlier read saw it.
+  const pending = await read(detail);
+  const fixed = { ...report, station: { id: "01J00000000000000000000002", name: "Desk" }, status: "fixed", fixed_in: 18701, told_at: null };
+  await (await read("feedback/F1"))(json({ item: fixed }));
+  await pending(json({ item: { ...fixed, told_at: 102 } }));
+  const { t: word } = await import("../web/ui/src/words.ts");
+  const text = () => store.viewOf<{ text: string }>(topic).value!.text;
+  const version = `0.1.18701 · ${word("core-views.admin.feedback.told")}`;
+  assert.ok(text().includes(version), text());
 });
 
 test("a write answers once a read begun after it is done, not the one under way as it was told", async () => {

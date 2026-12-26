@@ -260,11 +260,27 @@ function syncReportStatus(source: Entry, write?: Pick<AdminFeedback, "id" | "sta
   function consider(row: AdminFeedback | undefined) {
     if (!row?.id || typeof row.status !== "string" || !Number.isFinite(row.updated_at)) return;
     const last = latest.get(row.id);
-    if (last && read <= last.written) return;
-    if (last && last.fields.updated_at !== undefined && (row.updated_at < last.fields.updated_at ||
-        (row.updated_at === last.fields.updated_at && read < last.read))) return;
     const { status, updated_at, fixed_in = null, told_at = null } = row;
-    latest.set(row.id, { fields: { status, updated_at, fixed_in, told_at }, read, written: last?.written ?? 0 });
+    if (!last) {
+      latest.set(row.id, { fields: { status, updated_at, fixed_in, told_at }, read, written: 0 });
+      return;
+    }
+
+    // Only the status follows the order of edits. A read already in flight can
+    // still be the first to tell us about a release or its delivery.
+    const fields = last.fields;
+    if (read > last.written && (fields.updated_at === undefined || updated_at > fields.updated_at ||
+        (updated_at === fields.updated_at && read >= last.read))) {
+      fields.status = status;
+      fields.updated_at = updated_at;
+      last.read = read;
+    }
+    if (fixed_in !== null && (fields.fixed_in == null || fixed_in > fields.fixed_in)) {
+      fields.fixed_in = fixed_in;
+      fields.told_at = told_at;
+    } else if (fixed_in === fields.fixed_in && told_at !== null) {
+      fields.told_at = told_at;
+    }
   }
 
   if (write) {
