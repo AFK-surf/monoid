@@ -250,15 +250,18 @@ test "modelCache memo: bypasses choose_rows, hits warm and unrelated updates, in
   mcm_must(v_d7_next == mcm_fresh_view(core, OPS_WS, "d7"), "d7 after 1h matches fresh")
 
   // In-place single-station pace update (`pace_take_said`) invalidates immediately without DB flush.
-  let misses_p = core.model_cache_memo.misses
+  // Materialize `h1` first so `pace_materialize`'s own bump cannot mask `pace_take_said`'s bump.
   let st1 = pow_address(1)
   let h1 = core.pace_held(st1)
+  pace_materialize(h1)
+  let _ = mcm_view(core, OPS_WS, "h24")
+  let misses_p = core.model_cache_memo.misses
   let ver0 = h1.cache_ver
   let taken = pace_take_said(h1, false, mcm_pace(10, "gpt-5-codex"), "", None)
-  mcm_must(taken is Some((_, true)) && h1.cache_ver > ver0, "pace_take_said bumped cache_ver")
+  mcm_must(taken is Some((_, true)) && h1.cache_ver == ver0 + 1L, "pace_take_said bumped cache_ver")
   let v_pace = mcm_view(core, OPS_WS, "h24")
   mcm_must(core.model_cache_memo.misses == misses_p + 1L, "in-place pace update missed")
-  mcm_must(v_pace == mcm_fresh_view(core, OPS_WS, "h24"), "in-place pace update matches fresh")
+  mcm_must(v_pace != v_cold && v_pace == mcm_fresh_view(core, OPS_WS, "h24"), "in-place pace update matches fresh")
 
   // Station offline / online toggle invalidates.
   let misses_l = core.model_cache_memo.misses
@@ -319,4 +322,241 @@ test "modelCache memo: bypasses choose_rows, hits warm and unrelated updates, in
   core.db = orig_db
   other.stop()
   core.stop()
+}
+
+fn mcm_first_key(v : core_bus::TypedModelCacheView) -> String {
+  if v.rows.length() == 0 { "empty" } else { v.rows.items[0].key }
+}
+
+test "modelCache stations: non-string version matches choose_online" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (core, _) = pow_open_on(rt, s, 2, 1)
+  mcm_store_pace(core, pow_address(1), 2, "gemini-3-pro")
+  mcm_store_pace(core, pow_address(2), 1, "claude-opus-4")
+  let _ = core.db.flush_soon()
+  for version in ["null", "\"0.1.20000\"", "42", "true", "{}", "[]"] {
+    let doc = "{\"id\":\"" + OPS_WS + "\",\"rev\":2,\"name\":\"WS\",\"role\":\"owner\",\"members\":[],\"stations\":[{\"id\":\"st1\",\"version\":" + version + "},{\"id\":\"st2\"}]}"
+    let parsed = match base_codec::json_parse(doc) {
+      base_codec::JsonParseResult::Ok(j) => j
+      _ => panic("modelCache memo: parse fixture failed")
+    }
+    let ws = match parse_cloud_workspace_strict(parsed, OPS_WS) {
+      Ok(w) => w
+      Err(e) => panic("modelCache memo: strict parse failed for " + version + ": " + e)
+    }
+    mcm_must(store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws.raw), confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "upsert workspace")
+    for ws_scope in [OPS_WS, ""] {
+      let old = mcm_choose_online_addrs(core, ws_scope)
+      let got = core.model_cache_stations(ws_scope)
+      mcm_same_strs(got, old, "version=" + version + " scope=" + ws_scope)
+      if version == "null" || version == "\"0.1.20000\"" {
+        mcm_must(got.length() == 2, "string/null version kept for " + version)
+      } else {
+        mcm_must(got.length() == 1 && got[0] == pow_address(2), "non-string version dropped for " + version)
+      }
+      mcm_must(mcm_view(core, ws_scope, "h24") == mcm_fresh_view(core, ws_scope, "h24"), "view matches fresh for " + version)
+    }
+  }
+  core.stop()
+}
+
+test "modelCache memo: preload reentrancy and SQL error do not store stale results" {
+  for mode in ["held", "persist", "replace", "change_db", "invalidate", "sql_err"] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (c, _) = pow_open_on(rt, s, 2, 1)
+    let a = pow_address(1)
+    mcm_store_pace(c, a, 1, "claude-opus-4")
+    let _ = c.db.flush_soon()
+    let snap = c.pace_preload_cache(OPS_WS, [a])
+    mcm_must(snap.contains(a), "preload seed " + mode)
+    let held = match c.pace_held_now(a) { Some(h) => h; None => panic("modelCache memo: no held") }
+    let mut did = false
+    let db2 = sqlite_shell::SqliteShell::new(rt)
+    let (other, _) = pow_open_on(rt, db2, 2, 1)
+    mcm_store_pace(other, a, 10, "gemini-3-pro")
+    let _ = other.db.flush_soon()
+    let orig = c.db
+    if mode == "sql_err" {
+      s.refuse.set("sql.all", "read failed")
+    }
+    let first = orig.with_read_trace(fn(q : String) -> Unit {
+      if mode != "sql_err" && !did && q == store::PROFILE_PACE_PARTS_FOR {
+        did = true
+        if mode == "held" || mode == "persist" {
+          let taken = pace_take_said(held, false, mcm_pace(10, "gemini-3-pro"), "", None)
+          mcm_must(taken is Some((_, true)), "pace update")
+          if mode == "persist" {
+            c.write_profile_pace_now(a, held)
+            let _ = c.db.flush_soon()
+          }
+        } else if mode == "change_db" {
+          c.db = other.db
+          c.profile_pace.clear()
+        } else if mode == "invalidate" {
+          c.db.invalidate_caches()
+        } else {
+          mcm_store_pace(c, a, 10, "gemini-3-pro")
+          c.profile_pace.remove(a)
+        }
+      }
+    }, fn() { mcm_view(c, OPS_WS, "h24") })
+    if mode == "sql_err" {
+      s.refuse.remove("sql.all")
+      let misses_after = c.model_cache_memo.misses
+      let next = mcm_view(c, OPS_WS, "h24")
+      mcm_must(c.model_cache_memo.misses == misses_after + 1L, "sql_err did not store")
+      mcm_must(mcm_first_key(next) == "claude/claude-opus-4", "sql_err recovered fresh")
+    } else {
+      mcm_must(did, "trace hit for " + mode)
+      let misses_after = c.model_cache_memo.misses
+      let next = mcm_view(c, OPS_WS, "h24")
+      mcm_must(c.model_cache_memo.misses == misses_after + 1L, "reentrant " + mode + " did not store")
+      let after = mcm_view(c, OPS_WS, "h24")
+      if mode == "invalidate" {
+        mcm_must(mcm_first_key(first) == "claude/claude-opus-4" && mcm_first_key(next) == "claude/claude-opus-4", "invalidate value")
+      } else {
+        mcm_must(mcm_first_key(next) == "claude/gemini-3-pro", "reentrant " + mode + " next refreshed")
+        mcm_must(mcm_first_key(after) == "claude/gemini-3-pro", "reentrant " + mode + " cached fresh")
+      }
+    }
+    c.db = orig
+    other.stop()
+    c.stop()
+  }
+
+  // Normal packed, split, duplicate-id, and aggregate empty-scope cold loads still store and hit with 0 SQL.
+  for apart in [true, false] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (c, _) = pow_open_on(rt, s, 1, PPB_PER)
+    mcm_seed_workspace(c, OPS_WS, ["st1", "st1"], Some(1000L))
+    pov_old_write(c, 1, ppb_pace(1, PPB_PER), "e1", apart=apart)
+    let _ = c.db.flush_soon()
+    if !apart {
+      let _ = pov_cold(c)
+      let _ = pov_settle(rt, c, s)
+    }
+    let _ = pov_cold(c)
+    let h = c.pace_held(pow_address(1))
+    let ver0 = h.cache_ver
+    let v1 = mcm_view(c, OPS_WS, "h24")
+    mcm_must(v1.rows.length() > 0 && h.cache_ver == ver0 + 1L, "normal preload bumped once (apart=" + apart.to_string() + ")")
+    let from = s.ran.length()
+    let hits0 = c.model_cache_memo.hits
+    let v2 = mcm_view(c, OPS_WS, "h24")
+    mcm_must(s.ran.length() == from && c.model_cache_memo.hits == hits0 + 1L && v2 == v1, "normal preload hit warm (apart=" + apart.to_string() + ")")
+    // Aggregate empty scope also materializes cleanly on first call and hits warm on second call.
+    let a1 = mcm_view(c, "", "h24")
+    let from_agg = s.ran.length()
+    let hits_agg = c.model_cache_memo.hits
+    let a2 = mcm_view(c, "", "h24")
+    mcm_must(s.ran.length() == from_agg && c.model_cache_memo.hits == hits_agg + 1L && a2 == a1, "aggregate scope hit warm")
+    c.stop()
+  }
+}
+
+test "modelCache memo: live clock crossing bucket boundary during preload" {
+  for item in [("h6", 900000L, -23), ("h24", 3600000L, -23), ("d7", 86400000L, -144), ("h24", 0L, -24), ("h6", 0L, -24)] {
+    let (span, center, expires) = item
+    let at = [center - 1L]
+    let rt = effect::Runtime::live(fn() -> Int64 { at[0] })
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (c, _) = pow_open_on(rt, s, 1, 1)
+    let a = pow_address(1)
+    let name = "claude-opus-4"
+    let e = base_codec::json_arr([ppb_cache(expires, name, 1)])
+    let old = mcm_pace(1, name)
+    let doc = present::cj_with(old, if span == "h6" { "cacheQuarters" } else { "cacheHours" }, e)
+    pov_old_write(c, 1, doc, "e0", apart=false)
+    let _ = c.db.flush_soon()
+    let before = present::model_caches([a], fn(_st : String) { doc }, center - 1L, span, c.lang)
+    let after = present::model_caches([a], fn(_st : String) { doc }, center, span, c.lang)
+    mcm_must(before.rows.length() == 1 && after.rows.length() == 0, "fixture expired")
+    let actual = c.db.with_read_trace(fn(q : String) -> Unit {
+      if q == store::PROFILE_PACE_PARTS_FOR { at[0] = center }
+    }, fn() { mcm_view(c, OPS_WS, span) })
+    mcm_must(rt.now() == center, "clock advanced")
+    let again = mcm_view(c, OPS_WS, span)
+    mcm_must(actual.rows.length() == 0 && actual == after && again == after, "crossing " + span + " at " + center.to_string())
+    c.stop()
+  }
+}
+
+test "modelCache memo: cache_ver bumps invalidate memo independently" {
+  // 1) `pace_materialize` bump invalidates cached view.
+  {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (c, _) = pow_open_on(rt, s, 1, 1)
+    let a = pow_address(1)
+    mcm_store_pace(c, a, 1, "claude-opus-4")
+    let _ = c.db.flush_soon()
+    let _ = c.pace_preload_cache(OPS_WS, [a])
+    let h = c.pace_held(a)
+    mcm_must(h.pending.is_some(), "pending before materialize")
+    let _ = mcm_view(c, OPS_WS, "h24")
+    let v0 = h.cache_ver
+    let misses0 = c.model_cache_memo.misses
+    pace_materialize(h)
+    mcm_must(h.pending.is_none() && h.cache_ver == v0 + 1L, "pace_materialize bumped cache_ver")
+    let _ = mcm_view(c, OPS_WS, "h24")
+    mcm_must(c.model_cache_memo.misses == misses0 + 1L, "pace_materialize invalidated memo")
+    // 2) `pace_take_said` bump on an already-materialized held invalidates memo and updates content.
+    let before = mcm_view(c, OPS_WS, "h24")
+    let v1 = h.cache_ver
+    let misses1 = c.model_cache_memo.misses
+    let taken = pace_take_said(h, false, mcm_pace(10, "gemini-3-pro"), "", None)
+    mcm_must(taken is Some((_, true)) && h.cache_ver == v1 + 1L, "pace_take_said bumped cache_ver")
+    let after = mcm_view(c, OPS_WS, "h24")
+    mcm_must(c.model_cache_memo.misses == misses1 + 1L && mcm_first_key(before) == "claude/claude-opus-4" && mcm_first_key(after) == "claude/gemini-3-pro", "pace_take_said invalidated memo with new content")
+    c.stop()
+  }
+
+  // 3) `pace_preload_cache` (split cache part) bump invalidates pre-stored memo entry.
+  {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (c, _) = pow_open_on(rt, s, 1, PPB_PER)
+    let a = pow_address(1)
+    pov_old_write(c, 1, ppb_pace(1, PPB_PER), "e1", apart=true)
+    let _ = c.db.flush_soon()
+    let _ = pov_cold(c)
+    let h = c.pace_held(a)
+    let (bh, bq) = model_cache_buckets(c.rt.now(), "h24")
+    let key = model_cache_memo_key(OPS_WS, "h24")
+    let empty = core_bus::TypedModelCacheView::{ rows: core_bus::Rows::of([]), hidden: 0 }
+    c.model_cache_memo_store(key, c.lang, bh, bq, [a], empty)
+    let v0 = h.cache_ver
+    let _ = c.pace_preload_cache(OPS_WS, [a])
+    mcm_must(h.cache_text.is_some() && h.cache_ver == v0 + 1L, "pace_preload_cache bumped cache_ver")
+    mcm_must(c.model_cache_memo_lookup(key, c.lang, bh, bq, [a]).is_none(), "pace_preload_cache invalidated memo")
+    c.stop()
+  }
+
+  // 4) `pace_packed_caches` (packed row with inline cache) bump invalidates pre-stored memo entry.
+  {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (c, _) = pow_open_on(rt, s, 1, PPB_PER)
+    let a = pow_address(1)
+    pov_old_write(c, 1, ppb_pace(1, PPB_PER), "e1", apart=false)
+    let _ = c.db.flush_soon()
+    let _ = pov_cold(c)
+    let _ = pov_settle(rt, c, s)
+    let _ = pov_cold(c)
+    let h = c.pace_held(a)
+    let raw = match h.raw { Some(r) => r; None => panic("modelCache memo: expected packed raw") }
+    mcm_must(raw.is_packed() && h.cache_text.is_none(), "packed fixture ready")
+    let (bh, bq) = model_cache_buckets(c.rt.now(), "h24")
+    let key = model_cache_memo_key(OPS_WS, "h24")
+    let empty = core_bus::TypedModelCacheView::{ rows: core_bus::Rows::of([]), hidden: 0 }
+    c.model_cache_memo_store(key, c.lang, bh, bq, [a], empty)
+    let v0 = h.cache_ver
+    c.pace_packed_caches([a])
+    mcm_must(h.cache_text.is_some() && h.cache_ver == v0 + 1L, "pace_packed_caches bumped cache_ver")
+    mcm_must(c.model_cache_memo_lookup(key, c.lang, bh, bq, [a]).is_none(), "pace_packed_caches invalidated memo")
+    c.stop()
+  }
 }

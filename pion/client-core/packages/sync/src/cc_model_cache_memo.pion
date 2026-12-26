@@ -92,6 +92,53 @@ fn ModelCacheMemo::db_current(self : ModelCacheMemo, db : sql::Sql) -> Bool {
   }
 }
 
+fn ModelCacheMemo::prepare(self : ModelCacheMemo, db : sql::Sql) -> Bool {
+  match self.db_ref {
+    Some(prev) if physical_equal(prev, db) => ()
+    _ => self.clear()
+  }
+  match self.guard_.settle(db) {
+    store::DbSettle::Unusable => {
+      self.clear()
+      false
+    }
+    store::DbSettle::Reset => {
+      self.entries.clear()
+      self.order.clear()
+      self.db_ref = Some(db)
+      true
+    }
+    store::DbSettle::Kept => true
+  }
+}
+
+fn pace_own_ver_ok(own : Option[Map[String, (PaceHeld, Int64)]], st : String, h : PaceHeld) -> Bool {
+  match own {
+    None => true
+    Some(m) => match m.get(st) {
+      Some((pre, ver)) => physical_equal(pre, h) && h.cache_ver == ver
+      None => true
+    }
+  }
+}
+
+fn pace_own_ver_bump(own : Option[Map[String, (PaceHeld, Int64)]], st : String, h : PaceHeld) -> Unit {
+  match own {
+    None => ()
+    Some(m) => match m.get(st) {
+      Some((pre, ver)) if physical_equal(pre, h) && h.cache_ver == ver => m.set(st, (pre, ver + 1L))
+      _ => ()
+    }
+  }
+}
+
+fn pace_own_ver_bump_from(own : Map[String, (PaceHeld, Int64)], st : String, h : PaceHeld, pre_ver : Int64) -> Unit {
+  match own.get(st) {
+    Some((pre, ver)) if physical_equal(pre, h) && ver == pre_ver => own.set(st, (pre, pre_ver + 1L))
+    _ => ()
+  }
+}
+
 fn model_cache_memo_key(scope_ws : String, span : String) -> String {
   scope_ws + "\u{0}" + span
 }
@@ -128,7 +175,7 @@ fn ClientCore::model_cache_stations(self : ClientCore, scope_ws : String) -> Arr
       let listed = present::cj_arr(view, "stations")
       for i in 0..<listed.length() {
         let s = listed[i]
-        let id = match cj_string(s, "id") {
+        let id = match present::station_entry_listable_id(s) {
           Some(x) => x
           None => continue
         }
@@ -217,24 +264,8 @@ fn ClientCore::model_cache_memo_lookup(self : ClientCore, key : String, lang : S
   Some(entry.view)
 }
 
-fn ClientCore::model_cache_memo_store(self : ClientCore, key : String, lang : String, h : Double, q : Double, stations : Array[String], view : core_bus::TypedModelCacheView) -> Unit {
+fn ClientCore::model_cache_memo_insert(self : ClientCore, key : String, lang : String, h : Double, q : Double, stations : Array[String], view : core_bus::TypedModelCacheView) -> Unit {
   let memo = self.model_cache_memo
-  match memo.db_ref {
-    Some(prev) if physical_equal(prev, self.db) => ()
-    _ => memo.clear()
-  }
-  match memo.guard_.settle(self.db) {
-    store::DbSettle::Unusable => {
-      memo.clear()
-      return
-    }
-    store::DbSettle::Reset => {
-      memo.entries.clear()
-      memo.order.clear()
-      memo.db_ref = Some(self.db)
-    }
-    store::DbSettle::Kept => ()
-  }
   let sigs : Array[ModelCacheStationSig] = []
   for st in stations {
     sigs.push(self.model_cache_station_sig(st))
@@ -254,18 +285,86 @@ fn ClientCore::model_cache_memo_store(self : ClientCore, key : String, lang : St
   memo.entries.set(key, ModelCacheEntry::{ lang, hour_bucket: h, quarter_bucket: q, stations: sigs, view })
 }
 
+fn ClientCore::model_cache_memo_store(self : ClientCore, key : String, lang : String, h : Double, q : Double, stations : Array[String], view : core_bus::TypedModelCacheView) -> Unit {
+  if !self.model_cache_memo.prepare(self.db) {
+    return
+  }
+  self.model_cache_memo_insert(key, lang, h, q, stations, view)
+}
+
+fn ClientCore::model_cache_pre_sigs_match(self : ClientCore, pre_sigs : Array[ModelCacheStationSig], own_vers : Map[String, (PaceHeld, Int64)]) -> Bool {
+  for sig in pre_sigs {
+    if sig.read_open != self.station_read_open(sig.station) { return false }
+    if sig.fenced != self.observations_fenced(sig.station) { return false }
+    let gen = self.station_gen(sig.station)
+    if sig.gen != gen { return false }
+    match sig.held {
+      Some(pre_h) => {
+        let cur = match self.profile_pace.get(sig.station) {
+          Some(h) if h.gen == gen => Some(h)
+          _ => None
+        }
+        match (cur, own_vers.get(sig.station)) {
+          (Some(cur_h), Some((_, exp_ver))) => if !physical_equal(pre_h, cur_h) || cur_h.cache_ver != exp_ver { return false }
+          _ => return false
+        }
+      }
+      None => ()
+    }
+  }
+  true
+}
+
 fn ClientCore::model_cache_view(self : ClientCore, scope_ws : String, span : String) -> core_bus::TypedModelCacheView {
   let stations = self.model_cache_stations(scope_ws)
-  let now_ms = self.rt.now()
   let lang = self.lang
-  let (h, q) = model_cache_buckets(now_ms, span)
+  let (h0, q0) = model_cache_buckets(self.rt.now(), span)
   let key = model_cache_memo_key(scope_ws, span)
-  match self.model_cache_memo_lookup(key, lang, h, q, stations) {
+  match self.model_cache_memo_lookup(key, lang, h0, q0, stations) {
     Some(view) => return view
     None => ()
   }
-  let raw = self.pace_preload_cache(scope_ws, stations)
-  let rows = present::model_caches(stations, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, now_ms, span, lang, raw=Some(raw))
-  self.model_cache_memo_store(key, lang, h, q, stations, rows)
+  let db = self.db
+  if !self.model_cache_memo.prepare(db) {
+    let raw = self.pace_preload_cache(scope_ws, stations)
+    let now_ms = self.rt.now()
+    return present::model_caches(stations, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, now_ms, span, lang, raw=Some(raw))
+  }
+  let pre_sigs : Array[ModelCacheStationSig] = []
+  let own_vers : Map[String, (PaceHeld, Int64)] = Map::new()
+  for st in stations {
+    let sig = self.model_cache_station_sig(st)
+    match sig.held {
+      Some(held) => own_vers.set(st, (held, sig.cache_ver))
+      None => ()
+    }
+    pre_sigs.push(sig)
+  }
+  let read_ok = [true]
+  let raw = self.pace_preload_cache(scope_ws, stations, own_vers=Some(own_vers), read_ok=Some(read_ok))
+  // Sample the clock after preload completes so bucket and rendered window agree on live clocks.
+  let now_ms = self.rt.now()
+  let (h, q) = model_cache_buckets(now_ms, span)
+  let rows = present::model_caches(stations, fn(st : String) -> base_codec::Json {
+    if !self.station_read_open(st) {
+      return base_codec::Json::Null
+    }
+    let held = self.pace_held(st)
+    let had_pending = held.pending.is_some()
+    let pre_ver = held.cache_ver
+    let out = pace_for_read(held, read_ok=Some(read_ok))
+    if had_pending && held.cache_ver == pre_ver + 1L {
+      pace_own_ver_bump_from(own_vers, st, held, pre_ver)
+    }
+    out
+  }, now_ms, span, lang, raw=Some(raw))
+  if !physical_equal(db, self.db) || !self.model_cache_memo.guard_.is_current(db) {
+    self.model_cache_memo.clear()
+    return rows
+  }
+  if !read_ok[0] || !self.model_cache_pre_sigs_match(pre_sigs, own_vers) {
+    return rows
+  }
+  self.model_cache_memo_insert(key, lang, h, q, stations, rows)
   rows
 }
