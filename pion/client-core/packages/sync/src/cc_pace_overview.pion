@@ -100,7 +100,10 @@ fn ClientCore::pace_packed_caches(self : ClientCore, stations : Array[String]) -
   for st in packed {
     match (self.pace_held_now(st), rows.get(st)) {
       (Some(h), Some(row)) => match present::pace_raw(row.body) {
-        Some(raw) if raw.split % 2 == 0 => h.cache_text = Some(present::pace_cache_text(raw))
+        Some(raw) if raw.split % 2 == 0 => {
+          h.cache_text = Some(present::pace_cache_text(raw))
+          h.cache_ver += 1L
+        }
         _ => ()
       }
       _ => ()

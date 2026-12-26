@@ -45,6 +45,7 @@ struct PaceHeld {
   /// moved since (`body_dirty`: a write of its etag and rev alone would leave the kept body behind).
   mut disk : Option[PaceDisk]
   mut body_dirty : Bool
+  mut cache_ver : Int64
   gen : Int
 }
 
@@ -134,6 +135,7 @@ fn pace_held_of(value : base_codec::Json, gen : Int, etag : String = "", rev : S
     has_legacy: false,
     disk: None,
     body_dirty: true,
+    cache_ver: 0L,
     gen,
   }
 }
@@ -412,6 +414,7 @@ fn pace_held_kept(kept : PaceKept, gen : Int) -> PaceHeld {
     has_legacy: kept.has_legacy,
     disk: kept.disk,
     body_dirty: false,
+    cache_ver: 0L,
     gen,
   }
 }
@@ -948,6 +951,7 @@ fn pace_take_said(held : PaceHeld, has_prev : Bool, said : base_codec::Json, rev
         held.body_dirty = true
         held.raw = None
         held.cache_text = None
+        held.cache_ver += 1L
         held.value = if said_compact { base_codec::Json::Null } else { value }
         held.lazy = said_compact
         // A cold compact row can be valid yet unsorted. A full merge establishes order.
@@ -1155,6 +1159,7 @@ fn pace_materialize(h : PaceHeld) -> Unit {
   h.pending = None
   h.raw = None
   h.cache_text = None
+  h.cache_ver += 1L
   let kept = pace_read_document(db, st, row, head_gen=Some(read_gen)).unwrap_or(pace_kept_none())
   h.disk = kept.disk
   h.body_dirty = false
@@ -1217,6 +1222,7 @@ fn ClientCore::pace_preload_cache(self : ClientCore, ws : String, stations : Arr
           }
         }
         h.cache_text = Some(text)
+        h.cache_ver += 1L
         out.set(st, text)
       }
       None => rest.push(st)
