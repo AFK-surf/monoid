@@ -532,7 +532,7 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.station_update == b.station_update &&
   a.me == b.me &&
   physical_equal(a.tabs, b.tabs) &&
-  physical_equal(a.cc, b.cc) &&
+  (physical_equal(a.cc.items, b.cc.items) || a.cc == b.cc) &&
   physical_equal(a.screens, b.screens) &&
   physical_equal(a.opener, b.opener) &&
   physical_equal(a.openers, b.openers) &&
