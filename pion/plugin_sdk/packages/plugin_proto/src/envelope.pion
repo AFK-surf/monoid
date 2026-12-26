@@ -49,6 +49,15 @@ pub let OP_CHAT_STOP : Int = 0x0803
 pub let OP_CHAT_WS_FRAME : Int = 0x0804
 pub let OP_CHAT_TIMER : Int = 0x0805
 pub let OP_CHAT_ASK : Int = 0x0806
+pub let OP_RUNTIME_OPEN : Int = 0x0901
+pub let OP_RUNTIME_TURN_START : Int = 0x0902
+pub let OP_RUNTIME_STEER : Int = 0x0903
+pub let OP_RUNTIME_CANCEL : Int = 0x0904
+pub let OP_RUNTIME_COMPACT : Int = 0x0905
+pub let OP_RUNTIME_CLOSE : Int = 0x0906
+pub let OP_RUNTIME_CHUNK_RAW : Int = 0x0907
+pub let OP_RUNTIME_CHUNK_BATCH : Int = 0x0908
+pub let OP_RUNTIME_TIMER : Int = 0x090A
 
 pub let MAX_EFFECTS_PER_STEP : Int = 64
 pub let MAX_RESULT_BYTES : Int = 1048576
@@ -63,6 +72,7 @@ pub enum OpClass {
   Cred
   Stt
   Chat
+  Runtime
   Unknown
 }
 
@@ -87,6 +97,8 @@ pub fn op_class(op : Int) -> OpClass {
     OpClass::Stt
   } else if hi == 8 && op >= OP_CHAT_BIND && op <= OP_CHAT_ASK {
     OpClass::Chat
+  } else if hi == 9 && op >= OP_RUNTIME_OPEN && op <= OP_RUNTIME_TIMER && op != 0x0909 {
+    OpClass::Runtime
   } else {
     OpClass::Unknown
   }
@@ -103,6 +115,7 @@ pub fn op_class_name(c : OpClass) -> String {
     OpClass::Cred => "cred"
     OpClass::Stt => "stt"
     OpClass::Chat => "chat"
+    OpClass::Runtime => "runtime"
     OpClass::Unknown => "unknown"
   }
 }
@@ -140,6 +153,8 @@ pub enum Effect {
   UiEmbed(String, String, String, String) // embed_kind ("service"|"file"), station, target (jobName|path), root (""|root)
   UiSignin(Int64, String, String) // id, secret key, action ("status"|"begin"|"out")
   EmitTranscript(Int64, Int64, String, Bool) // id, segment, text, final
+  RuntimeIoWrite(Int64, String) // id, raw frame written to external runtime transport
+  RuntimeEmit(Int64, Json) // id, normalized monoid-runtime-v1 event object
 }
 
 pub enum InvokeResult {
@@ -182,6 +197,8 @@ pub fn effect_id(e : Effect) -> Int64 {
     Effect::UiEmbed(_, _, _, _) => 0L
     Effect::UiSignin(id, _, _) => id
     Effect::EmitTranscript(id, _, _, _) => id
+    Effect::RuntimeIoWrite(id, _) => id
+    Effect::RuntimeEmit(id, _) => id
   }
 }
 
@@ -209,6 +226,8 @@ pub fn effect_kind(e : Effect) -> String {
     Effect::UiEmbed(_, _, _, _) => "ui_embed"
     Effect::UiSignin(_, _, _) => "ui_signin"
     Effect::EmitTranscript(_, _, _, _) => "emit_transcript"
+    Effect::RuntimeIoWrite(_, _) => "runtime_io_write"
+    Effect::RuntimeEmit(_, _) => "runtime_emit"
   }
 }
 
@@ -234,6 +253,7 @@ pub fn effect_awaits(e : Effect) -> Bool {
 pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
   match e {
     Effect::EmitTranscript(_, _, _, _) => return c == OpClass::Stt
+    Effect::RuntimeIoWrite(_, _) | Effect::RuntimeEmit(_, _) => return c == OpClass::Runtime
     Effect::ChatKvGet(_, _) | Effect::ChatKvPut(_, _, _) | Effect::ChatKvDel(_, _) | Effect::ChatWake(_, _) | Effect::ChatShow(_, _) => return c == OpClass::Tool || c == OpClass::Chat
     _ => ()
   }
@@ -258,6 +278,12 @@ pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
       Effect::WsConnect(_, _, _) => true
       Effect::WsSend(_, _, _, _, _) => true
       Effect::WsClose(_, _) => true
+      Effect::SetTimer(_, _) => true
+      _ => false
+    }
+    OpClass::Runtime =>
+    match e {
+      Effect::HttpRequest(_, _, _, _, _, _, _) => true
       Effect::SetTimer(_, _) => true
       _ => false
     }
@@ -381,6 +407,8 @@ pub fn effect_json(e : Effect) -> Json {
     Effect::UiSignin(_, key, action) => obj([("id", ji(id)), ("kind", kind), ("key", js(key)), ("action", js(action))])
     Effect::EmitTranscript(_, segment, text, fin) =>
     obj([("id", ji(id)), ("kind", kind), ("segment", ji(segment)), ("text", js(text)), ("final", Json::Bool(fin))])
+    Effect::RuntimeIoWrite(_, data) => obj([("id", ji(id)), ("kind", kind), ("data", js(data))])
+    Effect::RuntimeEmit(_, ev) => obj([("id", ji(id)), ("kind", kind), ("event", ev)])
   }
 }
 
@@ -499,6 +527,16 @@ pub fn effect_of_json(j : Json) -> Result[Effect, String] {
       _ => return Err("effect field `final` must be a boolean")
     }
     return Ok(Effect::EmitTranscript(id, need_i(j, "segment")?, need_s(j, "text")?, fin))
+  }
+  if kind == "runtime_io_write" {
+    return Ok(Effect::RuntimeIoWrite(id, need_s(j, "data")?))
+  }
+  if kind == "runtime_emit" {
+    let ev = match jget(j, "event") {
+      Some(Json::Obj(fs)) => Json::Obj(fs)
+      _ => return Err("effect field `event` must be an object")
+    }
+    return Ok(Effect::RuntimeEmit(id, ev))
   }
   if kind == "ui_rpc" {
     return Ok(Effect::UiStationRpc(id, need_s(j, "op")?, jget(j, "payload").unwrap_or(Json::Null)))

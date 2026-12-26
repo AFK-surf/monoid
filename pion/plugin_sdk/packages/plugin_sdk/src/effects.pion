@@ -100,6 +100,21 @@ pub fn Effects::emit_transcript(self : Effects, segment : Int64, text : String, 
   id
 }
 
+/// Raw frame text to write to the external runtime transport (`stdio`).
+pub fn Effects::runtime_io_write(self : Effects, data : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::RuntimeIoWrite(id, data))
+  id
+}
+
+/// Normalized `monoid-runtime-v1` event emitted by a `provider.runtime` adapter. `turn.ended` names the `turnId` of the
+/// `turn_start` it ends: the session takes no other turn until then.
+pub fn Effects::runtime_emit(self : Effects, event : proto::Json) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::RuntimeEmit(id, event))
+  id
+}
+
 pub fn Effects::ws_close(self : Effects, conn : Int64) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::WsClose(id, conn))

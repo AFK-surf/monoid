@@ -119,6 +119,7 @@ pub fn effective_manifest(m : Manifest, granted : Array[String]) -> Manifest {
       hook_events: if has("hooks.events") { c.hook_events } else { [] },
       provider: if has("provider") { c.provider } else { None },
       stt: if has("provider") { c.stt } else { None },
+      runtime: if has("provider") { c.runtime } else { None },
       chat: if has("chat") { c.chat } else { None },
     },
     capabilities: Capabilities::{

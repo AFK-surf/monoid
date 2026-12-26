@@ -82,7 +82,7 @@ policy core, the guest SDK, the deterministic test host, the `monoid-plugin` CLI
   `sched_model_router.wasm` to `pion/sched/packages/sched_plugin/testdata/`. Copy `tool_linear_demo.wasm`, `tool_crypto_demo.wasm`,
   `chat_store_demo.wasm`, `chat_relay_demo.wasm`,
   `kv_counter.wasm`, `hook_audit.wasm`, `connect_echo_demo.wasm`, `provider_cred_demo.wasm`,
-  `provider_stt_stream_demo.wasm` and `provider_stt_batch_demo.wasm` to `pion/station-host/host_plugins/testdata/`.
+  `provider_stt_stream_demo.wasm`, `provider_stt_batch_demo.wasm` and `runtime_acp_demo.wasm` to `pion/station-host/host_plugins/testdata/`.
   Run `scripts/check-app-fixture.py <out> --write` for the app and client core. Keep each example test's manifest
   in sync with its example, with a zero hash.
 - A scheduler with `decide` must declare `apiVersions.sched` at least `v2.1`. Protocol 2 alone means `v2.0`.
