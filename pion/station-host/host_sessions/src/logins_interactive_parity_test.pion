@@ -455,7 +455,7 @@ test "parity(logins): cross-station peer login notices, slack_page matrix, and l
   // Real production `strip_login_card_page` + `is_local_login_card` + `slack_login_card_display` -> `slack_question_blocks`:
   // (a) caller-supplied `page` is stripped before DB persistence (`entries.card` never stores `page`);
   // (b) display copy has `page` + device code for both omitted and explicit local `station: here_id`;
-  // (c) `shown=false` hides the open button; (d) remote-station card and cross-workspace card return None.
+  // (c) `shown=false` hides the open button; (d) a card of a station that said no page and a cross-workspace card return None.
   let spoofed_card = base_codec::json_obj([
     ("type", base_codec::json_str("login")),
     ("login", base_codec::json_str(id)),

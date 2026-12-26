@@ -1,0 +1,241 @@
+// A login card posted for a login on another station of the workspace: the page it shows in Slack, the code entered on it
+// taken to the login there, and the still.fail link where no page can be shown.
+
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_devices"
+import "station_jobs"
+import "station_sys"
+
+let LCE_HERE : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+let LCE_THERE : String = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+let LCE_OTHER : String = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+let LCE_PAGE : String = "https://accounts.example.com/o/oauth2/auth?client_id=1&redirect_uri=https%3A%2F%2Fsdk.example.com%2Fcode"
+
+fn lce_link(id : String) -> String { "https://still.example/w/ws1/s/" + LCE_THERE + "/login/" + id }
+
+fn lce_cloud(dir : String, id : String, name : String, peer : String, peer_name : String) -> Unit {
+  lip_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  let cloud = "{\"station\":\"" + id + "\",\"name\":\"" + name + "\",\"workspace\":\"ws1\",\"origin\":\"https://still.example\",\"peers\":[{\"id\":\"" + peer + "\",\"name\":\"" + peer_name + "\"}]}"
+  lip_assert(station_sys::write_file_mode(dir + "/mesh/cloud.json", cloud.to_bytes(), 420, false), "write cloud.json")
+}
+
+struct LceStation {
+  id : String
+  dir : String
+  db : sql_db::Db
+  remoting : Remoting
+  plane : host_mesh::PlaneInbox
+}
+
+fn lce_station(w : World, clock : Array[Int64], id : String, name : String, peer : String, peer_name : String) -> LceStation {
+  let dir = cei_dir("login-elsewhere-" + name)
+  lce_cloud(dir, id, name, peer, peer_name)
+  let db = cei_open_db(dir)
+  let admin = publication_slot()
+  let owner = wt_test_owner(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  let remoting = open_remoting_opt(Some(w), r2_test_engine(dir, admin), dir, dir, 0, db, waiting_jobs(dir), owner.notices, Some(plane), owner.box, admin, None, now_fn=fn() -> Int64 { clock[0] })
+  LceStation::{ id, dir, db, remoting, plane }
+}
+
+// The next thing `s` asks of the other station: the request, and where its answer goes.
+fn LceStation::asks(self : LceStation) -> (base_codec::Json, host_mesh::Reply) {
+  while true {
+    match self.plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Ask(ws, _, request, _, _, reply))) => {
+        lip_assert(ws == Some("ws1"), "asked in its workspace")
+        return (pj(request), reply)
+      }
+      Ok(Some(_)) => ()
+      _ => panic("nothing was asked of the other station")
+    }
+  }
+  panic("unreachable")
+}
+
+// `request` of station `peer` heard here.
+fn LceStation::hears(self : LceStation, peer : String, request : base_codec::Json, ws : String = "ws1") -> Unit {
+  self.remoting.login_request(host_mesh::PeerRequest::local(ws, peer, base_codec::json_stringify(request), self.plane), request)
+}
+
+fn LceStation::answered(self : LceStation) -> Result[host_mesh::PeerAnswer, String] {
+  while true {
+    match self.plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, result, _))) => return result
+      Ok(Some(_)) => ()
+      _ => return Err("(not answered)")
+    }
+  }
+  Err("(not answered)")
+}
+
+// `result` given to what `s` asked.
+fn LceStation::told(self : LceStation, reply : host_mesh::Reply, result : Result[host_mesh::PeerAnswer, String]) -> Unit {
+  reply.tell(result)
+  match self.remoting.peer_out.try_recv() {
+    Ok(Some(r)) => match self.remoting.asks.get(r.token) {
+      Some(done) => { let _ = self.remoting.asks.remove(r.token); done(r) }
+      None => panic("an answer to nothing asked")
+    }
+    _ => panic("no answer came")
+  }
+}
+
+fn lce_card(id : String) -> base_codec::Json {
+  base_codec::json_obj([("type", base_codec::json_str("login")), ("login", base_codec::json_str(id)), ("station", base_codec::json_str(LCE_THERE))])
+}
+
+fn lce_shown(l : Logins, id : String, ws : String = "ws1") -> Option[base_codec::Json] {
+  match slack_login_card_display(Some(l), LCE_HERE, ws, "ws1", Some(base_codec::json_stringify(lce_card(id)))) { Some(raw) => Some(pj(raw)); None => None }
+}
+
+fn lce_blocks(text : String, card : base_codec::Json, shown : Bool) -> String {
+  base_codec::json_stringify(base_codec::json_arr(slack_question_blocks(text, card, host_upkeep::words_for("en"), shown=shown)))
+}
+
+fn lce_said(id : String, state : String) -> String { "{ \"id\": \"" + id + "\", \"command\": \"gcloud auth login\", \"state\": \"" + state + "\" }\n\nScreen:\nOpen <link>" }
+
+fn lce_paste_page(url : String) -> base_codec::Json { base_codec::json_obj([("url", base_codec::json_str(url)), ("paste", base_codec::json_bool(true))]) }
+
+test "a login an agent starts on another station: its Slack card opens its page there and takes its code there" (w : World) {
+  station_sys::set_world(w)
+  let clock = lip_clock()
+  let here = lce_station(w, clock, LCE_HERE, "Here", LCE_THERE, "There")
+  let there = lce_station(w, clock, LCE_THERE, "There", LCE_HERE, "Here")
+  lip_assert(here.db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws,created_by) VALUES('s1','sl-1','s','claude','cc','m','/tmp','tok1',0,1,1,'ws1','lin@example.com')", []).is_ok(), "session")
+  let script = there.dir + "/fakegcloud.sh"
+  lip_assert(station_sys::write_file_mode(script, ("#!/bin/sh\necho 'Open " + LCE_PAGE + "'\nprintf 'Enter code: '\nread code\necho \"got [$code]\"\n").to_bytes(), 448, false), "write fakegcloud.sh")
+
+  // The agent starts it there, then says that its page gives a code to paste.
+  let told : Array[Result[String, String]] = []
+  let tool = fn(args : Array[(String, base_codec::Json)]) -> Unit {
+    here.remoting.login_tool("s1", Some("ws1"), base_codec::json_obj(args), fn(r : Result[String, String]) -> Unit { told.push(r) })
+  }
+  tool([("station", base_codec::json_str("There")), ("command", base_codec::json_str("sh " + script))])
+  let (start, start_reply) = here.asks()
+  there.hears(LCE_HERE, start)
+  let l = there.remoting.logins
+  let id = l.manager.list()[0].id
+  lip_assert(lip_pump_until(l, id, fn() -> Bool { lip_screen_text(l, id).contains("Enter code:") }), "the page printed")
+  l.tick(lip_at(clock, clock[0] + LOGIN_QUIET_MS + 10L))
+  here.told(start_reply, there.answered())
+  lip_assert(lce_shown(here.remoting.logins, id).is_none(), "nothing says yet that its page gives a code")
+  tool([("station", base_codec::json_str("There")), ("id", base_codec::json_str(id)), ("paste", base_codec::json_bool(true))])
+  let (paste, paste_reply) = here.asks()
+  there.hears(LCE_HERE, paste)
+  here.told(paste_reply, there.answered())
+  lip_assert(told.length() == 2, "the agent told twice")
+  for t in told { match t { Ok(text) => lip_assert(!text.contains("accounts.example.com"), "the agent is never told the page: " + text); Err(e) => panic(e) } }
+
+  // Its card in Slack has the page's button and the field; where the page may not be shown, the link.
+  let card = match lce_shown(here.remoting.logins, id) { Some(c) => c; None => panic("the card has no page") }
+  let open = lce_blocks("Sign in to gcloud", card, true)
+  lip_assert(open.contains("\"url\":\"" + LCE_PAGE + "\"") && open.contains("\"sf_code\"") && !open.contains(lce_link(id)), "button and field: " + open)
+  let hidden = lce_blocks("Sign in to gcloud", card, false)
+  lip_assert(!hidden.contains("accounts.example.com") && hidden.contains(lce_link(id)), "in a channel shared outside, the link alone: " + hidden)
+  lip_assert(lce_shown(here.remoting.logins, id, ws="ws2").is_none(), "none for another workspace's chat")
+
+  // A code for it from a station or workspace it was not started from is not taken.
+  let entered = fn(code : String) -> base_codec::Json { base_codec::json_obj([("method", base_codec::json_str("login.code")), ("login", base_codec::json_str(id)), ("code", base_codec::json_str(code))]) }
+  there.hears(LCE_OTHER, entered("stolen"))
+  lip_assert(there.answered() is Err("no such login"), "another station's")
+  there.hears(LCE_HERE, entered("stolen"), ws="ws2")
+  lip_assert(there.answered() is Err("no such login"), "another workspace's")
+
+  // The one entered on the card is.
+  let took : Array[Result[Unit, String]] = []
+  let enter = fn(code : String) -> Unit { here.remoting.login_code_entered(lce_card(id), code, "ws1", "ws1", fn(r : Result[Unit, String]) -> Unit { took.push(r) }) }
+  enter("4/0AX-code")
+  let (code, code_reply) = here.asks()
+  there.hears(LCE_HERE, code)
+  here.told(code_reply, there.answered())
+  lip_assert(took.length() == 1 && took[0].is_ok(), "taken by the login there")
+  lip_assert(lip_pump_until(l, id, fn() -> Bool { !l.procs.contains(id) }), "the login ended")
+  lip_assert(lip_get(l, id).state == station_devices::LoginState::Done && lip_screen_text(l, id).contains("got [4/0AX-code]"), "done with that code: " + lip_screen_text(l, id))
+
+  // One entered after it ended is refused with why and where to look, and its end takes the page from the card.
+  enter("late")
+  let (late, late_reply) = here.asks()
+  there.hears(LCE_HERE, late)
+  here.told(late_reply, there.answered())
+  match took[1] { Err(e) => lip_assert(e == "This login has ended " + lce_link(id), e); Ok(_) => panic("taken after its end") }
+  there.remoting.logins_said()
+  let (ended, _) = there.asks()
+  lip_assert(field(ended, "method") == "login.told" && prop(ended, "ended") is Bool(true), "its end told")
+  here.hears(LCE_THERE, ended)
+  lip_assert(here.answered().is_ok() && lce_shown(here.remoting.logins, id).is_none() && here.remoting.logins.pages.length() == 0, "no page once ended")
+  l.stop()
+  here.db.close()
+  there.db.close()
+}
+
+test "the page of a login elsewhere: as its station last said it, never one no device can open" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("login-page-there")
+  lce_cloud(dir, LCE_HERE, "Here", LCE_THERE, "There")
+  let l = open_logins(dir)
+  let say = fn(state : String, page : base_codec::Json) -> Unit { lip_assert(l.answered(LCE_THERE, "There", "ws1", "s1", lce_said("lg1", state), page=page).is_ok(), "told") }
+  say("open", lce_paste_page(LCE_PAGE))
+  lip_assert(lce_shown(l, "lg1").is_some(), "its page")
+  for bad in ["http://accounts.example.com/x", "https://127.0.0.1:8085/x", "javascript:alert(1)", ""] {
+    say("open", lce_paste_page(bad))
+    lip_assert(lce_shown(l, "lg1").is_none(), "no page: " + bad)
+  }
+  say("code", base_codec::json_obj([("url", base_codec::json_str("https://github.example/login/device")), ("domain", base_codec::json_str("bank.example")), ("code", base_codec::json_str("1A2B-C3D4"))]))
+  let device = match lce_shown(l, "lg1") { Some(c) => lce_blocks("Sign in", c, true); None => panic("no device code") }
+  lip_assert(device.contains("1A2B-C3D4") && device.contains("github.example") && !device.contains("bank.example") && !device.contains("\"sf_code\""), "the code to enter there, its domain its own: " + device)
+  // (a station from before says none, and neither does one whose login is checking its code)
+  say("verifying", base_codec::json_null())
+  lip_assert(lce_shown(l, "lg1").is_none(), "none said, none shown")
+  say("open", lce_paste_page(LCE_PAGE))
+  say("done", lce_paste_page(LCE_PAGE))
+  lip_assert(lce_shown(l, "lg1").is_none(), "none once ended")
+}
+
+test "a login's page that shows only after its start was answered comes with what its station then tells" (w : World) {
+  station_sys::set_world(w)
+  let clock = lip_clock()
+  let here = lce_station(w, clock, LCE_HERE, "Here", LCE_THERE, "There")
+  lip_assert(here.db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES('s1','sl-1','s','claude','cc','m','/tmp','tok1',0,1,1,'ws1')", []).is_ok(), "session")
+  lip_assert(here.remoting.logins.answered(LCE_THERE, "There", "ws1", "s1", lce_said("lg1", "starting")).is_ok(), "started")
+  lip_assert(lce_shown(here.remoting.logins, "lg1").is_none(), "no page yet")
+  let tell = fn(session : String) -> Unit {
+    here.hears(LCE_THERE, base_codec::json_obj([("method", base_codec::json_str("login.told")), ("session", base_codec::json_str(session)), ("login", base_codec::json_str("lg1")), ("ended", base_codec::json_bool(false)), ("text", base_codec::json_str("It waits for a person.")), ("page", lce_paste_page(LCE_PAGE))]))
+  }
+  tell("s2")
+  lip_assert(here.answered().is_err() && lce_shown(here.remoting.logins, "lg1").is_none(), "not of another chat's login")
+  tell("s1")
+  lip_assert(here.answered().is_ok() && lce_shown(here.remoting.logins, "lg1").is_some(), "its page now")
+  here.db.close()
+}
+
+test "a login card with no page to show goes with its still.fail link in its words, and asks for no code" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("login-linked")
+  lce_cloud(dir, LCE_HERE, "Here", LCE_THERE, "There")
+  let raw = base_codec::json_stringify(lce_card("lg1"))
+  let base = ConnectPostJob::{ ..fpr_post_job(dir, "s1", "c1", "ws1", 1L, "C1", None, "C1/1.1", "Sign in to gcloud"), card_raw: Some(raw) }
+  for job in [base, ConnectPostJob::{ ..base, is_slack: true }, ConnectPostJob::{ ..base, is_telegram: true }, ConnectPostJob::{ ..base, is_weixin: true }, ConnectPostJob::{ ..base, is_group: true }, ConnectPostJob::{ ..base, is_plugin: true }] {
+    lip_assert(login_linked(w, job).text == "Sign in to gcloud\n\n" + lce_link("lg1"), "its link: " + login_linked(w, job).text)
+  }
+  lip_assert(login_linked(w, ConnectPostJob::{ ..base, is_comma: true }).text == base.text, "Comma shows the card itself")
+  lip_assert(login_linked(w, ConnectPostJob::{ ..base, is_slack: true, slack_card_raw: Some(raw) }).text == base.text, "Slack shows its page")
+  let said = "Sign in: " + lce_link("lg1")
+  lip_assert(login_linked(w, ConnectPostJob::{ ..base, text: said }).text == said, "said once")
+  let text_card = ConnectPostJob::{ ..base, card_raw: Some("{\"type\":\"text\"}") }
+  lip_assert(login_linked(w, text_card).text == base.text, "another card's words as they are")
+  // (its own station's login that comes back to that machine alone, for one)
+  let own = "{\"type\":\"login\",\"login\":\"lg2\"}"
+  lip_assert(login_linked(w, ConnectPostJob::{ ..base, card_raw: Some(own) }).text.ends_with("/s/" + LCE_HERE + "/login/lg2"), "this station's own")
+  let blocks = lce_blocks(login_linked(w, base).text, lce_card("lg1"), true)
+  lip_assert(blocks.contains(lce_link("lg1")) && !blocks.contains("\"sf_code\""), "no field with nothing to say a code is wanted: " + blocks)
+  // (what an agent gives as the page or link of its card is never what is shown)
+  let spoofed = base_codec::json_obj([("type", base_codec::json_str("login")), ("login", base_codec::json_str("lg1")), ("link", base_codec::json_str("https://evil.example")), ("page", lce_paste_page("https://evil.example"))])
+  lip_assert(!base_codec::json_stringify(strip_login_card_page(spoofed)).contains("evil"), "stripped")
+}

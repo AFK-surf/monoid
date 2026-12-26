@@ -1799,10 +1799,9 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Ok(v) => v
         Err(e) => { req.answer(Err(e)); return }
       }
-      match handle_slack_login_code(self.db, self, home_ws, req.workspace, local, surface, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), field(ev, "user"), field(ev, "code")) {
-        Ok(_) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
-        Err(e) => req.answer(Err(e))
-      }
+      handle_slack_login_code(self.db, self, home_ws, req.workspace, local, surface, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), field(ev, "code"), fn(taken : Result[Unit, String]) -> Unit {
+        req.answer(match taken { Ok(_) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)); Err(e) => Err(e) })
+      })
       return
     }
     if field(ev, "type") == "stop" {

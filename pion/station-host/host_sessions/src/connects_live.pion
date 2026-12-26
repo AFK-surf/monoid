@@ -1391,6 +1391,7 @@ struct ConnectPostSent {
 
 // Sends `out`, the post or its words alone, from here or through the station that runs its connect.
 fn ConnectPostSent::send(self : ConnectPostSent, w : World, out : ConnectPostJob, staged_files : Array[String], forwards : Option[PeerForwards]) -> Unit {
+  let out = login_linked(w, out)
   match connect_post_open(out, staged_files) {
     Some(step) => PostedChat(self).go_on(w, step, forwards)
     None => self.posted(w, post_to_own_connect(w, out, staged_files), forwards)

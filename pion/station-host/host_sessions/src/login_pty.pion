@@ -162,15 +162,15 @@ fn login_i18n(data : String, key : String, vars : Array[(String, String)]) -> St
   host_upkeep::words_for(if lang != "" { lang } else { "en" }).tr(key, vars)
 }
 
-// Strips any caller-supplied `page` field from a login card before persistence or rendering so
+// Strips any caller-supplied `page` or `link` field from a login card before persistence or rendering so
 // callers cannot inject spoofed login URLs or device codes into `entries.card` or Slack blocks.
 fn strip_login_card_page(card : base_codec::Json) -> base_codec::Json {
-  if field(card, "type") != "login" || base_codec::json_get(card, "page").is_none() { return card }
+  if field(card, "type") != "login" || (base_codec::json_get(card, "page").is_none() && base_codec::json_get(card, "link").is_none()) { return card }
   match card {
     Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []
       for kv in fs {
-        if kv.0 != "page" { out.push(kv) }
+        if kv.0 != "page" && kv.0 != "link" { out.push(kv) }
       }
       base_codec::json_obj(out)
     }
@@ -178,8 +178,10 @@ fn strip_login_card_page(card : base_codec::Json) -> base_codec::Json {
   }
 }
 
-// Builds a display-only Slack login card copy with `page` attached via `station_devices::slack_page`
-// ONLY for local-station, same-workspace logins (`station/src/sessions/conversations.ts:421`).
+// A login card as Slack shows it: a display-only copy with the login's `page` (`station_devices::slack_page` of one
+// here, or what the station it runs on said of one an agent here started there, `Logins::page_there`), of the same
+// workspace alone, and its still.fail `link` for a channel the page may not be shown in. None where no page is known:
+// the card goes with its link in its words (`login_linked`).
 // The original `card_raw` persisted to SQLite `entries.card` is NEVER mutated.
 fn slack_login_card_display(
   logins : Option[Logins],
@@ -194,26 +196,21 @@ fn slack_login_card_display(
   if field(card, "type") != "login" { return None }
   if base_codec::json_get(card, "page").is_some() { return None }
   let card_station = field(card, "station").trim()
-  if card_station != "" && card_station != own_station { return None }
   let lid = field(card, "login").trim()
   if lid == "" { return None }
-  let inws = station_devices::InWorkspace::{ workspace: want_ws, home: want_ws == "" || want_ws == home_ws }
-  let view = match lg.manager.get_for(lid, Some(inws)) { Some(v) => v; None => return None }
-  let sp = match station_devices::slack_page(view) { Some(p) => p; None => return None }
-  let p_fields : Array[(String, base_codec::Json)] = [
-    ("url", base_codec::json_str(sp.url)),
-    ("domain", base_codec::json_str(sp.domain)),
-    ("paste", base_codec::json_bool(sp.paste)),
-  ]
-  match sp.code {
-    Some(c) if c != "" => p_fields.push(("code", base_codec::json_str(c)))
-    _ => ()
+  let known = if card_station != "" && card_station != own_station {
+    lg.page_there(card_station, lid, want_ws)
+  } else {
+    let inws = station_devices::InWorkspace::{ workspace: want_ws, home: want_ws == "" || want_ws == home_ws }
+    match lg.manager.get_for(lid, Some(inws)) { Some(view) => station_devices::slack_page(view); None => None }
   }
+  let page = match known { Some(p) => p; None => return None }
   match card {
     Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []
-      for kv in fs { out.push(kv) }
-      out.push(("page", base_codec::json_obj(p_fields)))
+      for kv in fs { if kv.0 != "link" { out.push(kv) } }
+      out.push(("page", page.to_json()))
+      match lg.link(optional(want_ws), lid, station=card_station) { Some(l) => out.push(("link", base_codec::json_str(l))); None => () }
       Some(base_codec::json_stringify(base_codec::json_obj(out)))
     }
     _ => None
@@ -223,6 +220,29 @@ fn slack_login_card_display(
 fn is_local_login_card(card : base_codec::Json, own_station : String) -> Bool {
   let st = sfield(card, "station")
   sfield(card, "type") == "login" && sfield(card, "login") != "" && (st == "" || st == own_station)
+}
+
+// The words of a post with the still.fail link its login opens by, on a line of its own, unless they hold it already.
+fn login_linked_words(text : String, link : String) -> String {
+  if link == "" || text.contains(link) { return text }
+  if text.trim() == "" { link } else { text + "\n\n" + link }
+}
+
+// A post to a connect as it goes out: a login card with no page to show (a login that comes back to its own machine, one
+// whose station said none, a platform that shows none) says the login's still.fail link in its words, so whoever is
+// asked always has a way to open it. The post kept in the store is as its agent wrote it. Comma shows the card itself.
+fn login_linked(w : World, job : ConnectPostJob) -> ConnectPostJob {
+  if job.slack_card_raw.is_some() || job.is_comma { return job }
+  let card = match job.card_raw {
+    Some(raw) => match base_codec::json_parse(raw) { Ok(c) => c; Err(_) => return job }
+    None => return job
+  }
+  if field(card, "type") != "login" { return job }
+  let cloud = cloud_json_for(Some(w), job.data).unwrap_or(base_codec::json_null())
+  match login_link(cloud, optional(job.want_ws), field(card, "station").trim(), field(card, "login").trim()) {
+    Some(link) => ConnectPostJob::{ ..job, text: login_linked_words(job.text, link) }
+    None => job
+  }
 }
 
 fn login_flush_and_say(remoting : Remoting, login_id : String) -> Result[Unit, String] {
