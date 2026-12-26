@@ -88,7 +88,8 @@ fn run_plugin_chat(w : World, tools : host_plugins::PluginTools, x : host_plugin
   let side = host_plugins::ChatSide::new(tools.chat_seat(b.session), b.lang, fn(text) {
     if box.send(Request::PluginChatSaid(PluginChatWord::Wake(b.session, b.plugin, text))) { wake() }
   }, fn(view) {
-    if tools.bound.show(b, view) && box.send(Request::PluginChatSaid(PluginChatWord::ViewShown(b))) { wake() }
+    // (no room to tell it now: the next thing shown tells it)
+    if tools.bound.show(b, view) { if box.send(Request::PluginChatSaid(PluginChatWord::ViewShown(b))) { wake() } else { tools.bound.shown(b) } }
   }, fn() { tools.bound.reason(b.session, b.plugin) })
   scope(w, fn(ls : Scope) -> Unit {
     let sink = run.inbox
