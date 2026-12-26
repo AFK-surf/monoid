@@ -53,7 +53,7 @@ test("a timed out child has ended before the worker returns", unix, async t => {
 test("each native download, compiler and executable must succeed", unix, async t => {
   const { logs, run } = fixture(t);
   const native = checks.filter(([, script]) => script.startsWith("cc=gcc"));
-  assert.equal(native.length, 5);
+  assert.equal(native.length, 6);
   for (const [name, script] of native) {
     for (const fail of ["none", "compile", "run", ...(name === "Agent tree" ? ["pion_ioerr.h", "proc_win.c"] : [])]) {
       logs.length = 0;
@@ -71,6 +71,14 @@ gcc() {
   }
 });
 
+test("ui-windows checks out every directory its checks compile from", () => {
+  const yaml = readFileSync(join(import.meta.dirname, "../.github/workflows/pipeline.yml"), "utf8");
+  const paths = yaml.match(/&pipeline-ui-windows-paths \|\n((?: {12}\S+\n)+)/)![1]!.trim().split(/\s+/);
+  const sources = checks.flatMap(([, script]) => script.match(/\bpion\/[\w./-]+\.(?:c|mjs)\b/g) ?? []);
+  assert.ok(sources.some(s => s.endsWith(".c")) && sources.some(s => s.endsWith(".mjs")));
+  assert.deepEqual(sources.filter(s => !paths.some(p => s.startsWith(p + "/"))), []);
+});
+
 test("ARM64 waits for the station's tests and propagates any failure before the launcher step", unix, t => {
   const { root } = fixture(t);
   const yaml = readFileSync(join(import.meta.dirname, "../.github/workflows/pipeline.yml"), "utf8");
@@ -84,12 +92,4 @@ exit ${program}`], { env: { ...process.env, RUNNER_TEMP: root }, encoding: "utf8
     assert.equal(r.status, failed ? 1 : program, r.stderr);
     assert.equal(r.stdout, "lifecycle\nturns\nterminal scripts/native.ts file mesh win32-arm64\nmodel_server\n");
   }
-});
-
-test("the C tests are in what the Windows job checks out", () => {
-  const paths = readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8")
-    .match(/&pipeline-ui-windows-paths \|\n((?: +\S+\n)+)/)![1]!.trim().split(/\s+/);
-  const files = checks.flatMap(([, script]) => script.match(/pion\/station-host\/\S+\.c\b/g) ?? []);
-  assert.ok(files.length > 3);
-  for (const file of files) assert.ok(paths.some(dir => file.startsWith(dir + "/")), `${file} is not checked out`);
 });

@@ -162,6 +162,7 @@ planTest("the station host's Windows tests alone run them on Windows, releasing 
     "pion/station-host/host_runtime/native/tree_win_test.c",
     "pion/station-host/host_main/native/identity_win_test.c",
     "pion/station-host/host_native/native/net_wake_win_test.c",
+    "pion/station-host/host_sessions/native/runner_socket_win_test.c",
   ]) {
     checkPlan(f, {}, (p) => {
       assert.equal(p.station_windows_test, "true", f);
