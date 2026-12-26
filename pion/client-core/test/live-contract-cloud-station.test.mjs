@@ -941,6 +941,14 @@ class Loopback {
     if (this.expired.has(token)) return this.#json(res, 401, { error: "token_expired" });
     // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
     if (this.cloudDown) return this.#json(res, 503, { error: "unavailable" });
+    if (method === "DELETE" && p === "/v1/push") {
+      const body = this.#readJson(req, raw);
+      if (body.retire?.token !== "phone-test") return this.#refuse(res, "unexpected old address", 400, "invalid_request");
+      if (body.id === undefined) return this.#json(res, 200, { id: "one" });
+      if (body.id !== "one") return this.#refuse(res, "unexpected registration", 400, "invalid_request");
+      res.writeHead(204);
+      return res.end();
+    }
     if (method === "POST" && p === "/v1/push") {
       const body = this.#readJson(req, raw);
       if (body.kind === "language" && !body.id) return this.#json(res, 200, { id: "one", ticket: "first", lang: "en" });
@@ -1633,6 +1641,17 @@ test("live contract: changing the push language confirms the same device after a
     const lookup = { kind: "language", channel: "fcm", token };
     const change = { ...lookup, id: "one", from: "en", lang: "ja" };
     assert.deepEqual(changes, [lookup, { ...change, ticket: "first" }, { ...change, ticket: "again" }]);
+    state.step = "replace the phone address";
+    assert.equal((await core.call(5, "push.register", { kind: "fcm", token: "next-phone" })).ok, null);
+    const rotation = cloud.seen.filter((e) => e.path === "/v1/push").slice(requests.length);
+    assert.deepEqual(rotation.map((e) => e.method), ["DELETE", "DELETE", "POST"]);
+    assert.ok(rotation.every((e) => bearerOf(e) === bearerOf(requests[0])));
+    const retire = { kind: "fcm", token };
+    const [read, remove, next] = rotation.map((e) => JSON.parse(e.raw));
+    assert.deepEqual(read, { retire });
+    assert.deepEqual(remove, { retire, id: "one" });
+    assert.equal(next.token, "next-phone");
+    assert.equal(next.lang, "ja");
     assert.deepEqual(cloud.broken, []);
   } finally {
     state.ended = true;

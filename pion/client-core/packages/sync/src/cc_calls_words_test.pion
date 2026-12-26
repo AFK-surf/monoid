@@ -633,6 +633,18 @@ test "changing back while a push registration is in flight keeps the last langua
   ww_must(languages.length() == 3, "the last selection has settled")
 }
 
+// Answer a replacement's read and verify that its removal carries the id we returned.
+fn ww_push_request(body : Option[base_codec::Json], answer : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Option[base_codec::Json] {
+  guard body is Some(b) && base_codec::json_get(b, "retire") is Some(old) else { return body }
+  let id = "registration-" + j_str(old, "token")
+  if base_codec::json_get(b, "id").is_none() {
+    answer(Ok(base_codec::json_obj([("id", base_codec::json_str(id))])))
+    return None
+  }
+  ww_must(j_str(b, "id") == id, "remove the registration we looked up")
+  Some(old)
+}
+
 test "a late push registration reply cannot redirect a language change to the old device" {
   let rt = effect::Runtime::new()
   let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
@@ -642,7 +654,7 @@ test "a late push registration reply cannot redirect a language change to the ol
   let sent : Array[String] = []
   let removed : Array[String] = []
   core.set_cloud_op_executor(fn(_, method, _, body, _, _, answer) {
-    let b = body.unwrap_or(base_codec::json_null())
+    guard ww_push_request(body, answer) is Some(b) else { return }
     let channel = j_str(b, "kind")
     let token = j_str(b, "token")
     if method == "DELETE" {
@@ -760,7 +772,8 @@ test "turning push off during a token change retires both submitted addresses" {
     core.set_asks_host(AsksHost::{ ..host, kept: observed })
     let requests : Array[String] = []
     core.set_cloud_op_executor(fn(_, method, _, body, _, _, answer) {
-      let token = j_str(body.unwrap_or(base_codec::json_null()), "token")
+      guard ww_push_request(body, answer) is Some(b) else { return }
+      let token = j_str(b, "token")
       requests.push(method + " " + token)
       if phase == "timeout" && requests.length() == 2 {
         answer(Err(protocol::CoreError::{ code: "gateway_timeout", message: "removal timed out" }))
@@ -857,4 +870,72 @@ test "only a replaced push ticket lets the active language choice check again" {
     let expected = if code == "push_changed" { "read,first" } else { "read,first,read,fresh" }
     ww_must(seen.join(",") == expected, seen.join(","))
   }
+}
+
+test "a later storage error does not cancel a saved push replacement" {
+  for token in ["B", "C"] {
+    let rt = effect::Runtime::new()
+    let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+    let saved : Map[String, Bytes] = Map::new()
+    let host = ww_host(saved)
+    let disk = host.kept
+    let fail : Array[Bool] = []
+    let store = KeptHost::{ ..disk, set_k: fn(key, bytes, k) {
+      if key == PUSH_KEY && !fail.is_empty() {
+        fail.clear()
+        k(Err("storage full"))
+      } else { (disk.set_k)(key, bytes, k) }
+    } }
+    core.set_asks_host(AsksHost::{ ..host, kept: store })
+    let pending : Array[() -> Unit] = []
+    let log : Array[String] = []
+    core.set_cloud_op_executor(fn(_, method, _, body, _, _, answer) {
+      guard ww_push_request(body, answer) is Some(b) else { return }
+      log.push(method + " " + j_str(b, "token"))
+      let finish = fn() { answer(Ok(base_codec::json_null())) }
+      if method == "DELETE" { pending.push(finish) } else { finish() }
+    })
+    let register = fn(id : String, phone : String) -> Unit {
+      ww_later(core, "{\"id\":" + id + ",\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"" + phone + "\"}}")
+    }
+    register("1", "A")
+    register("2", "B")
+    ww_must(log == ["POST A", "DELETE A"] && pending.length() == 1, "waiting for the first removal")
+    fail.push(true)
+    register("3", token)
+    pending[0]()
+    pending.clear()
+    let frames = ops_frames(core)
+    ww_must(ok_value(frame_of(frames, 2)).is_some() && err_code(frame_of(frames, 3)) == "storage_error", "each write gets its own result")
+    guard saved.get(PUSH_KEY) is Some(record) else { panic("missing address") }
+    ww_must(bytes_to_str(record).contains("\"token\":\"B\"") && log == ["POST A", "DELETE A", "POST B"] && core.push_pushing, log.join(","))
+  }
+}
+
+test "turning push back on with the old address cancels a pending retry" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let kept : Map[String, Bytes] = Map::new()
+  core.set_asks_host(ww_host(kept))
+  let held : Array[() -> Unit] = []
+  let requests : Array[String] = []
+  core.set_cloud_op_executor(fn(_, method, _, body, _, _, answer) {
+    guard ww_push_request(body, answer) is Some(b) else { return }
+    let token = j_str(b, "token")
+    requests.push(method + " " + token)
+    if method == "POST" { answer(Ok(base_codec::json_null())) }
+    else if token == "A" { answer(Err(protocol::CoreError::{ code: "gateway_timeout", message: "removal timed out" })) }
+    else { held.push(fn() { answer(Ok(base_codec::json_null())) }) }
+  })
+  ww_later(core, "{\"id\":1,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"A\"}}")
+  ww_later(core, "{\"id\":2,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"B\"}}")
+  ww_later(core, "{\"id\":3,\"call\":\"notify.set\",\"params\":{\"on\":false}}")
+  ww_must(held.length() == 1, "removing B")
+  let _ = ww_ok(ww_now(core, "{\"id\":4,\"call\":\"notify.set\",\"params\":{\"on\":true}}"))
+  ww_later(core, "{\"id\":5,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"A\"}}")
+  held[0]()
+  held.clear()
+  let frames = ops_frames(core)
+  ww_must(ok_value(frame_of(frames, 3)).is_some() && ok_value(frame_of(frames, 5)).is_some(), "both calls finished")
+  ww_must(requests == ["POST A", "DELETE A", "POST B", "DELETE B", "POST A"] && core.push_pushing, requests.join(","))
 }

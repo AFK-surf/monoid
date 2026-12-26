@@ -2378,3 +2378,40 @@ test("turning push off during a phone token change leaves no target for the next
     await h.close();
   }
 });
+
+test("a late removal after changing phone addresses cannot unregister the same address used again", async () => {
+  const { h, sent } = await fcmHarness();
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    const a = { kind: "fcm", token: "phone-A" };
+    const b = { kind: "fcm", token: "phone-B" };
+    const read = async (retire: typeof a) => {
+      const response = await register(h, aliceTokens, "DELETE", { retire });
+      assert.equal(response.status, 200);
+      return await response.json() as { id: string } | null;
+    };
+    const post = async (address: typeof a) => {
+      assert.equal((await register(h, aliceTokens, "POST", address)).status, 204);
+      const row = await read(address);
+      assert.ok(row?.id);
+      return row.id;
+    };
+    const remove = async (retire: typeof a, id: string) => {
+      assert.equal((await register(h, aliceTokens, "DELETE", { retire, id })).status, 204);
+    };
+    const first = await post(a);
+    assert.equal(await (await register(h, bobTokens, "DELETE", { retire: a })).json(), null);
+    const replacement = await post(b);
+    await remove(b, replacement);
+    assert.equal(await read(b), null);
+    const current = await post(a);
+    assert.notEqual(first, current);
+    await remove(a, first);
+    assert.deepEqual(await read(a), { id: current });
+    assert.deepEqual(await (await notify(h, station, [notice(ALICE, { kind: "failed" })])).json(), { sent: 1 });
+    await h.settled();
+    assert.deepEqual(sent().map((message) => message.token), [a.token]);
+  } finally {
+    await h.close();
+  }
+});

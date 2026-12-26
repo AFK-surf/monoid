@@ -672,6 +672,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#stations.pushLanguage(sub, sid, kind, address, change);
   }
 
+  retirePush(sub: string, sid: string, kind: PushDevice["kind"], address: string, id?: string) {
+    return this.#stations.retirePush(sub, sid, kind, address, id);
+  }
+
   unregisterPush(sub: string, device: { endpoint: string } | { token: string }): void {
     this.#stations.unregisterPush(sub, device);
   }

@@ -6,7 +6,11 @@
 // signs out under an `authGen` past both; an account signed in or out beside the others leaving them as they were.
 
 import "base_codec"
+import "effect"
 import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
 import "sync"
 import "views"
 
@@ -1324,7 +1328,15 @@ test "a promoted account registers the new phone address after removing the old 
     }
     settle(dev)
     send(h, dev, "{\"id\":33,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"new\"}}")
-    let first = take(dev)
+    let removal = fn(slot : RuntimeSession) -> HeldCall {
+      let read = take(slot)
+      sl_must(rcc_method(read) == "DELETE" && bytes_to_str(read.bytes.unwrap_or(Bytes::new(0))).contains("\"retire\""), "read the old registration")
+      h.reply(read, 200, "{\"id\":\"previous\"}")
+      let remove = take(slot)
+      sl_must(bytes_to_str(remove.bytes.unwrap_or(Bytes::new(0))).contains("\"id\":\"previous\""), "remove that registration")
+      remove
+    }
+    let first = removal(dev)
     sl_must(rcc_method(first) == "DELETE" && call_header(first, "authorization") == "Bearer " + a.access, "first removal")
     let leave = fn() -> Unit {
       send(h, dev, "{\"id\":34,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + a.sub + "\"}}")
@@ -1334,7 +1346,7 @@ test "a promoted account registers the new phone address after removing the old 
     }
     if leave_at == 1 { leave() }
     h.reply(first, 204, "")
-    let pending = take(slot_dev(dev))
+    let pending = removal(slot_dev(dev))
     sl_must(rcc_method(pending) == "DELETE" && call_header(pending, "authorization") == "Bearer " + b.access, "second removal")
     if leave_at == 2 { leave() }
     h.reply(pending, 204, "")
@@ -1394,4 +1406,96 @@ test "turning notifications off cancels a registration waiting for a refresh" {
   h.reply(take("DELETE", "fresh"), 204, "")
   settle()
   sl_must(emitted("\"id\":33,\"ok\"") == 1 && emitted("\"id\":32,") == 1 && h.fetches_of(push) == 0, "both removals finished")
+}
+
+test "the remaining account turns push off during a saved address change or a retry" {
+  for saving in [true, false] {
+    // Use SQLite here. Reading the signed-out account after its database closes must fail.
+    let rt = effect::Runtime::new()
+    let sqlite = sqlite_shell::SqliteShell::new(rt)
+    let h = Harness::new(rt=rt, sql_shell=Some(sqlite.sh))
+    let a = sl_account("a")
+    let b = sl_account("b")
+    sqlite.seed_empty_account(encode_account_db_name(a.sub))
+    match store::open_account_db(h.sh, encode_account_db_name(a.sub)) {
+      sql::SqlResult::Ok(handle) => handle.db.close()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    let dev = sl_session(h, a, [a, b])
+    wire_asks_host(dev.core, h.sh, false)
+    let peer = sl_open(h, dev, b.sub)
+    let kept : Map[String, Bytes] = Map::new()
+    let url = IT_ORIGIN + "/v1/push"
+    let settle = fn() -> Unit {
+      let _ = h.rt.run_ready()
+      rat_storage(h, kept)
+      let _ = drain_and_emit(slot_dev(dev))
+      rat_storage(h, kept)
+    }
+    let take = fn(account : AccountInfo, method : String, token : String) -> HeldCall {
+      settle()
+      guard h.take_fetch(url) is Some(call) else { panic("missing " + method + " " + token) }
+      let raw = bytes_to_str(call.bytes.unwrap_or(Bytes::new(0)))
+      sl_must(call_header(call, "authorization") == "Bearer " + account.access && rcc_method(call) == method &&
+        raw.contains("\"token\":\"" + token + "\""), raw)
+      call
+    }
+    let retire = fn(account : AccountInfo) -> HeldCall {
+      let read = take(account, "DELETE", "A")
+      let id = "row-" + account.sub
+      h.reply(read, 200, "{\"id\":\"" + id + "\"}")
+      let remove = take(account, "DELETE", "A")
+      sl_must(bytes_to_str(remove.bytes.unwrap_or(Bytes::new(0))).contains("\"id\":\"" + id + "\""), "only the old row")
+      remove
+    }
+    send(h, dev, "{\"id\":31,\"call\":\"notify.set\",\"params\":{\"on\":true}}")
+    settle()
+    send(h, dev, "{\"id\":32,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"A\"}}")
+    for account in [a, b] { h.reply(take(account, "POST", "A"), 204, "") }
+    settle()
+    send(h, dev, "{\"id\":33,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"B\"}}")
+    let hold = fn() -> HeldCall {
+      if saving {
+        for call in h.held {
+          if !call.taken && call.op == "storage.set" && opt_str_param(call.args, "key") == Some(sync::PUSH_KEY) {
+            call.taken = true
+            return call
+          }
+        }
+        panic("missing write of B")
+      }
+      h.reply(retire(a), 204, "")
+      h.reply(retire(b), 504, "{\"error\":\"gateway_timeout\"}")
+      for account in [a, b] { h.reply(take(account, "POST", "B"), 204, "") }
+      settle()
+      send(h, dev, "{\"id\":34,\"call\":\"notify.set\",\"params\":{\"on\":false}}")
+      h.reply(take(a, "DELETE", "B"), 204, "")
+      take(b, "DELETE", "B")
+    }
+    let pending = hold()
+    if saving { send(h, dev, "{\"id\":34,\"call\":\"notify.set\",\"params\":{\"on\":false}}") }
+    settle()
+    send(h, dev, "{\"id\":35,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + a.sub + "\"}}")
+    h.reply(so_logout(h), 200, "{\"revoked\":true,\"scope\":\"session\"}")
+    settle()
+    sl_must(dev.db.is_closed() && !peer.db.is_closed(), "only the remaining account has an open database")
+    sl_must(dev.stopped && is_primary_slot(peer) && !peer.core.notify_on && emitted("\"id\":34,") == 0, "still closing after promotion")
+    if saving {
+      kept.set(sync::PUSH_KEY, pending.bytes.unwrap_or(Bytes::new(0)))
+      h.sh.answer(pending.id, base_codec::json_obj([]))
+      h.reply(take(b, "DELETE", "A"), 204, "")
+    } else {
+      h.reply(pending, 204, "")
+      h.reply(retire(b), 204, "")
+    }
+    settle()
+    let replies = fhp_emitted_for(34L)
+    sl_must(replies.length() == 1 && kept.get(sync::PUSH_KEY).is_none(), "one reply and no saved address")
+    guard base_codec::json_get(replies[0], "ok") is Some(off) else { panic(base_codec::json_stringify(replies[0])) }
+    sl_must(base_codec::json_get(off, "on") is Some(base_codec::Json::Bool(false)) &&
+      base_codec::json_get(off, "push") is Some(base_codec::Json::Bool(false)), "push is off on the remaining account")
+    send(h, peer, "{\"id\":36,\"call\":\"push.unregister\",\"params\":{}}")
+    settle()
+    sl_must(emitted("\"id\":36,\"ok\"") == 1 && h.fetches_of(url) == 0, "nothing left to unregister")
+  }
 }

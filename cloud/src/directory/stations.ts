@@ -796,6 +796,18 @@ export class DirectoryStations {
     return { id: row.id as string, lang: row.lang as string, ticket };
   }
 
+  /** A replacement removes only the row it observed, even when the address comes back. */
+  retirePush(sub: string, sid: string, kind: PushDevice["kind"], address: string, id?: string) {
+    const column = kind === "web" ? "endpoint" : "token";
+    const where = `sub = ? AND sid = ? AND kind = ? AND ${column} = ?`;
+    if (id === undefined) {
+      const row = this.#db.one(`SELECT id FROM push WHERE ${where}`, sub, sid, kind, address);
+      return row ? { id: row.id as string } : null;
+    }
+    this.#db.run(`DELETE FROM push WHERE ${where} AND id = ?`, sub, sid, kind, address, id);
+    return null;
+  }
+
   /** Takes a device's registration off an account (another account's is left alone). */
   unregisterPush(sub: string, device: { endpoint: string } | { token: string }): void {
     if ("endpoint" in device) this.#db.run("DELETE FROM push WHERE sub = ? AND endpoint = ?", sub, device.endpoint);

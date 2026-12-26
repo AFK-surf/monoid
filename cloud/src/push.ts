@@ -60,6 +60,22 @@ const validApnsToken = (value: unknown): value is string => typeof value === "st
 /** Browsers give base64url keys, some with padding. */
 const unpadded = (value: unknown) => (typeof value === "string" ? value.replace(/=+$/, "") : value);
 
+function pushAddress(kind: unknown, device: unknown): { kind: PushDevice["kind"]; address: string } | null {
+  if (!device || typeof device !== "object") return null;
+  if (kind === "web" && "endpoint" in device && validEndpoint(device.endpoint)) return { kind, address: device.endpoint };
+  if ("token" in device) {
+    if (kind === "fcm" && validToken(device.token)) return { kind, address: device.token };
+    if (kind === "apns" && validApnsToken(device.token)) return { kind, address: device.token.toLowerCase() };
+  }
+  return null;
+}
+
+// The previous Directory can still be serving requests while the Worker rolls out.
+function missingPushMethod(error: unknown, name: "retirePush" | "pushLanguage"): boolean {
+  return error instanceof Error && (error instanceof TypeError || error.name === "TypeError") &&
+    (error.message.includes('does not implement the method "' + name + '"') || error.message.includes(name + " is not a function"));
+}
+
 /** POST /v1/push and DELETE /v1/push, for a signed-in account's session. */
 export async function registration(request: Request, env: Env, sub: string, sid: string): Promise<Response> {
   let input: Record<string, unknown>;
@@ -70,6 +86,22 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     return reply({ error: "invalid_request" }, 400);
   }
   const dir = env.DIRECTORY.getByName("primary");
+  if (request.method === "DELETE" && input.retire !== undefined) {
+    // Keep the address inside retire. An older Worker must never take a conditional
+    // removal for an unconditional request to unregister the current address.
+    const old = input.retire as Record<string, unknown> | null;
+    const target = pushAddress(old?.kind, old);
+    const id = input.id;
+    if (!target || (id !== undefined && (typeof id !== "string" || !id))) return reply({ error: "invalid_request" }, 400);
+    const { kind, address } = target;
+    try {
+      const row = await dir.retirePush(sub, sid, kind, address, id);
+      return id === undefined ? reply(row) : new Response(null, { status: 204 });
+    } catch (error) {
+      if (missingPushMethod(error, "retirePush")) return reply({ error: "push_unavailable" }, 503);
+      throw error;
+    }
+  }
   if (request.method === "DELETE") {
     if (validEndpoint(input.endpoint)) await dir.unregisterPush(sub, { endpoint: input.endpoint });
     else if (input.kind !== "fcm" && validApnsToken(input.token)) await dir.unregisterPush(sub, { token: input.token.toLowerCase() });
@@ -78,12 +110,9 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     return new Response(null, { status: 204 });
   }
   if (input.kind === "language") {
-    const kind = input.channel;
-    let address: string;
-    if (kind === "web" && validEndpoint(input.endpoint)) address = input.endpoint;
-    else if (kind === "fcm" && validToken(input.token)) address = input.token;
-    else if (kind === "apns" && validApnsToken(input.token)) address = input.token.toLowerCase();
-    else return reply({ error: "invalid_request" }, 400);
+    const target = pushAddress(input.channel, input);
+    if (!target) return reply({ error: "invalid_request" }, 400);
+    const { kind, address } = target;
     const { id, ticket, from, lang } = input;
     try {
       if (id === undefined && ticket === undefined && lang === undefined && from === undefined) {
@@ -97,11 +126,7 @@ export async function registration(request: Request, env: Env, sub: string, sid:
       if (updated === "ticket_changed") return reply({ error: "push_ticket_changed" }, 409);
       return "ticket" in updated ? reply(updated) : new Response(null, { status: 204 });
     } catch (error) {
-      // The previous Directory can still be serving requests while the Worker rolls out.
-      if (error instanceof Error && (error instanceof TypeError || error.name === "TypeError") &&
-          (error.message.includes('does not implement the method "pushLanguage"') || error.message.includes("pushLanguage is not a function"))) {
-        return reply({ error: "push_unavailable" }, 503);
-      }
+      if (missingPushMethod(error, "pushLanguage")) return reply({ error: "push_unavailable" }, 503);
       throw error;
     }
   }
