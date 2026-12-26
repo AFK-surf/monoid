@@ -149,6 +149,19 @@ function errorStatus(code: string): number | undefined {
   return extra && Object.hasOwn(extra, code) ? extra[code] : undefined;
 }
 
+/**
+ * Best-effort revocation of retired L4ES tokens after an account or workspace deletion commits.
+ * The minute cron (`index.ts` `scheduled`) retries any tokens left in `l4es_retired`, so a transient failure here
+ * must not skip Account erasure, fail a committed deletion with 500, or drop its audit entry.
+ */
+export async function revokeRetiredBestEffort(env: Env): Promise<void> {
+  try {
+    await revokeRetired(env);
+  } catch (error) {
+    console.error("revokeRetired: failed after delete", error);
+  }
+}
+
 export async function directory<T>(run: () => Promise<T> | T, status = 200): Promise<Response> {
   try {
     const value = await run();
@@ -722,9 +735,9 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   if (path === "/v1/me" && method === "DELETE") {
     return directory(async () => {
       const { appleTokens } = await dir.deleteAccount(sub);
-      // (the workspaces it was alone in went with it, and their L4ES tokens to give back)
-      await revokeRetired(env);
       await env.ACCOUNTS.getByName(sub).erase();
+      // (the workspaces it was alone in went with it, and their L4ES tokens to give back; the minute cron retries)
+      await revokeRetiredBestEffort(env);
       for (const sealed of appleTokens) {
         const token = await unsealAppleToken(env, sealed);
         if (!token) continue;
@@ -767,7 +780,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "PATCH") return directory(async () => dir.updateWorkspace(sub, ws, { name: input.name, emoji: input.emoji, icon: await icon() }));
     if (method === "DELETE") return directory(async () => {
       await dir.deleteWorkspace(sub, ws);
-      await revokeRetired(env);
+      await revokeRetiredBestEffort(env);
     });
   }
   // The workspace's L4ES compute (l4es.ts): its binding, connected by OAuth and disconnected, and its serverless stations.
@@ -1449,7 +1462,7 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   const remove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);
   if (remove && method === "POST") return audited(env, by, "workspace.delete", `workspace:${remove[1]!}`, "", () => directory(async () => {
     await dir.adminDeleteWorkspace(remove[1]!, actor.sub);
-    await revokeRetired(env);
+    await revokeRetiredBestEffort(env);
   }));
   // Enables or disables Monoid Hub for a workspace (allowlist): { enabled: boolean, transport_mode?: "hybrid" | "hub_only" | null }.
   const wsHub = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/hub$/.exec(path);
