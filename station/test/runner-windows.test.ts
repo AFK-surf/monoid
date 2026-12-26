@@ -29,7 +29,7 @@ const node = (script: string): [string, string[]] => [process.execPath, ["-e", s
 const powershell = (command: string) => {
   for (const shell of ["pwsh.exe", "powershell.exe"]) {
     try {
-      return execFileSync(shell, ["-NoProfile", "-Command", command], { encoding: "utf8" }).trim();
+      return execFileSync(shell, ["-NoProfile", "-Command", command], { encoding: "utf8", timeout: 15_000 }).trim();
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT" && shell === "pwsh.exe") continue;
       throw error;
@@ -80,7 +80,7 @@ class Runners {
   private runs(info: RunnerInfo, binary: string): boolean {
     const kept = findRunner(this.data, info.id);
     if (kept?.runner !== info.runner || kept.startedAt !== info.startedAt || kept.socket !== info.socket) return false;
-    const all: { pid: number; command: string }[] = JSON.parse(execFileSync(runnerBinary(), ["--ps"], { encoding: "utf8", maxBuffer: 1 << 24 }));
+    const all: { pid: number; command: string }[] = JSON.parse(execFileSync(runnerBinary(), ["--ps"], { encoding: "utf8", maxBuffer: 1 << 24, timeout: 15_000 }));
     const path = all.find((one) => one.pid === info.runner)?.command;
     return path !== undefined && existsSync(path) && realpathSync.native(path).toLowerCase() === realpathSync.native(binary).toLowerCase();
   }
