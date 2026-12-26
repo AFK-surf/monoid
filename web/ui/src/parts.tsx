@@ -305,11 +305,43 @@ export function Menu({ label = t("web-main.menu.more"), items, trigger }: { labe
 export function CopyCommand({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const toast = useToast();
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+      clearTimeout(timer.current);
+    };
+  }, []);
+  const copy = () => {
+    const write = typeof navigator !== "undefined" ? navigator.clipboard?.writeText : undefined;
+    if (typeof write !== "function") {
+      toast(t("web-main.copyFailed", { error: "Clipboard unavailable" }));
+      return;
+    }
+    let pending: Promise<void>;
+    try {
+      pending = write.call(navigator.clipboard, text);
+    } catch (e: unknown) {
+      toast(t("web-main.copyFailed", { error: failure(e) }));
+      return;
+    }
+    void Promise.resolve(pending).then(() => {
+      if (!alive.current) return;
+      setCopied(true);
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => {
+        if (alive.current) setCopied(false);
+      }, 1600);
+    }, (e: unknown) => {
+      if (alive.current) toast(t("web-main.copyFailed", { error: failure(e) }));
+    });
+  };
   return (
     <div className={partsCss.command}>
       <code>{text}</code>
-      <IconButton label={copied ? t("common.copied") : t("common.copy")} icon={copied ? Check : Copy}
-        onClick={() => void navigator.clipboard.writeText(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1600); }, (e: unknown) => toast(t("web-main.copyFailed", { error: failure(e) })))} />
+      <IconButton label={copied ? t("common.copied") : t("common.copy")} icon={copied ? Check : Copy} onClick={copy} />
     </div>
   );
 }
@@ -325,8 +357,15 @@ export function CopyCommand({ text }: { text: string }) {
  * here first, so the styles and it go by the same width from the column's first frame.
  */
 function keptWidth(variable: string, min: number, max: number, key = variable): number | null {
-  const saved = Number(localStorage.getItem(`stillfail.width.${key}`));
-  if (!saved) return null;
+  let raw: string | null = null;
+  try {
+    raw = typeof localStorage === "undefined" ? null : localStorage.getItem(`stillfail.width.${key}`);
+  } catch {
+    return null;
+  }
+  if (raw === null || raw.trim() === "") return null;
+  const saved = Number(raw);
+  if (!Number.isFinite(saved) || saved <= 0) return null;
   const px = Math.min(max, Math.max(min, saved));
   // Only when it differs: set, even the same, the page's every element is styled anew (the variable is on the root
   // and inherited).
@@ -346,10 +385,10 @@ function setKeptWidth(variable: string, px: number | null, key = variable): void
   const storage = `stillfail.width.${key}`;
   if (px === null) {
     document.documentElement.style.removeProperty(variable);
-    localStorage.removeItem(storage);
+    try { if (typeof localStorage !== "undefined") localStorage.removeItem(storage); } catch { /* ignore storage errors */ }
   } else {
     document.documentElement.style.setProperty(variable, `${px}px`);
-    localStorage.setItem(storage, String(px));
+    try { if (typeof localStorage !== "undefined") localStorage.setItem(storage, String(px)); } catch { /* ignore storage errors */ }
   }
 }
 
@@ -361,6 +400,8 @@ export function ResizeHandle({ variable, edge, min, max, label, press }: {
   const set = (px: number | null) => setKeptWidth(variable, px);
   // Each time its column comes (a chat's side panel opening).
   useEffect(() => { keptWidth(variable, min, max); }, [variable, min, max]);
+  const stopDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => { stopDrag.current?.(); }, []);
   const tip = usePointerTip();
   const [dragging, setDragging] = useState(false);
   const words = press ? `${label} · ${press.label}` : label;
@@ -371,27 +412,53 @@ export function ResizeHandle({ variable, edge, min, max, label, press }: {
         onDblClick={() => { if (!press) set(null); }}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
+          const parent = e.currentTarget.parentElement;
+          if (!parent) return;
+          stopDrag.current?.();
           tip.hide();
-          const column = e.currentTarget.parentElement!.getBoundingClientRect();
+          const column = parent.getBoundingClientRect();
           const handle = e.currentTarget;
+          const pointerId = e.pointerId;
           const from = e.clientX;
           let moved = false;
-          handle.setPointerCapture(e.pointerId);
+          let done = false;
+          try { handle.setPointerCapture?.(pointerId); } catch { /* ignore synthetic pointer capture errors */ }
           const move = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
             if (!moved && Math.abs(ev.clientX - from) < 3) return;
             if (!moved) { moved = true; setDragging(true); document.body.dataset.resizing = "true"; }
             const width = edge === "right" ? ev.clientX - column.left : column.right - ev.clientX;
             set(Math.round(Math.min(max, Math.max(min, width))));
           };
-          const up = () => {
+          const finish = (completed: boolean) => {
+            if (done) return;
+            done = true;
+            if (stopDrag.current === abort) stopDrag.current = null;
             handle.removeEventListener("pointermove", move);
-            handle.removeEventListener("pointerup", up);
+            handle.removeEventListener("pointerup", onUp);
+            handle.removeEventListener("pointercancel", onCancel);
+            handle.removeEventListener("lostpointercapture", onCancel);
+            try {
+              if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture?.(pointerId);
+            } catch { /* ignore pointer release errors */ }
             delete document.body.dataset.resizing;
             setDragging(false);
-            if (!moved) press?.run();
+            if (completed && !moved) press?.run();
           };
+          const onUp = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
+            finish(true);
+          };
+          const onCancel = (ev: PointerEvent) => {
+            if (ev.pointerId !== pointerId) return;
+            finish(false);
+          };
+          const abort = () => finish(false);
+          stopDrag.current = abort;
           handle.addEventListener("pointermove", move);
-          handle.addEventListener("pointerup", up);
+          handle.addEventListener("pointerup", onUp);
+          handle.addEventListener("pointercancel", onCancel);
+          handle.addEventListener("lostpointercapture", onCancel);
           e.preventDefault();
         }} />
       {!dragging && tip.draw(words, edge === "right" ? "right" : "left")}
@@ -406,17 +473,22 @@ export function ResizeHandle({ variable, edge, min, max, label, press }: {
 function usePointerTip(): { on: { onPointerEnter(e: ReactPointerEvent<HTMLElement>): void; onPointerMove(e: ReactPointerEvent<HTMLElement>): void; onPointerLeave(): void }; hide(): void; draw(words: ReactNode, side: "left" | "right"): ReactNode } {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const latest = useRef<{ x: number; y: number } | null>(null);
   useEffect(() => () => clearTimeout(timer.current), []);
-  const hide = () => { clearTimeout(timer.current); setAt(null); };
+  const hide = () => { clearTimeout(timer.current); latest.current = null; setAt(null); };
   return {
     on: {
       onPointerEnter: (e) => {
         if (e.pointerType !== "mouse" || e.buttons !== 0) return;
-        const where = { x: e.clientX, y: e.clientY };
+        latest.current = { x: e.clientX, y: e.clientY };
         clearTimeout(timer.current);
-        timer.current = setTimeout(() => setAt(where), 300);
+        timer.current = setTimeout(() => { if (latest.current) setAt(latest.current); }, 300);
       },
-      onPointerMove: (e) => { if (at) setAt({ x: e.clientX, y: e.clientY }); },
+      onPointerMove: (e) => {
+        const where = { x: e.clientX, y: e.clientY };
+        latest.current = where;
+        if (at) setAt(where);
+      },
       onPointerLeave: hide,
     },
     hide,

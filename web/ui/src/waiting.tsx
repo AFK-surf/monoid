@@ -84,15 +84,25 @@ function Bones({ children, still = false, fill = false }: { children: ReactNode;
     const b = box.current, o = body.current;
     if (within || !b || !o) return;
     // measured again as what it holds is laid out anew: its width, its words changed, the fonts come
+    let disposed = false;
     let frame = 0;
-    const measure = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(() => setBones(bonesOf(b, o))); };
+    const measure = () => {
+      if (disposed) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => { if (!disposed) setBones(bonesOf(b, o)); });
+    };
     setBones(bonesOf(b, o));
-    const sizes = new ResizeObserver(measure);
-    sizes.observe(b);
-    const changes = new MutationObserver(measure);
-    changes.observe(o, { subtree: true, childList: true, characterData: true });
-    void document.fonts?.ready.then(measure);
-    return () => { cancelAnimationFrame(frame); sizes.disconnect(); changes.disconnect(); };
+    const sizes = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    sizes?.observe(b);
+    const changes = typeof MutationObserver !== "undefined" ? new MutationObserver(measure) : null;
+    changes?.observe(o, { subtree: true, childList: true, characterData: true });
+    void document.fonts?.ready.then(measure, () => {});
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      sizes?.disconnect();
+      changes?.disconnect();
+    };
   }, [within]);
   // (in bones already, as they are: one breath)
   if (within) return <>{children}</>;
