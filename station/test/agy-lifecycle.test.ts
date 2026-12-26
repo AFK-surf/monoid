@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, describe, test } from "node:test";
-import { AGY_SKILL_BUDGET, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agyMcpStateFailed, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyMcpStateFailed, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyIsConsumerToken, agyRunnerIsProxied, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AgyUnreached, agyUnreached, agyUnopenedLines, AGY_STOP_COMMAND, AGY_STOP_HOOK, AGY_TERMINAL_NOTICE_GRACE_MS, agyExperimentsFailed, agyLogFile, agyMcpStateFailed, agySupportsLazyMcp, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyMcpStateFailed, AgyNoCatalog, AgyNoExperiments, SESSIONS, AGY_BRING_TRIES, agyAccountFile, agyBringIn, agyIsConsumerToken, agyRunnerIsProxied, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
 import { isUnixSocketListening, mcpSocket } from "../src/tools/http.ts";
 import { AGY_POST_INVOCATION_COMMAND, AGY_REPO_RULES_COMMAND, REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
 import { ACP_STALL_MS, splitMcpServers } from "../src/agents/acp.ts";
@@ -2160,6 +2160,56 @@ test("agyMcpStateFailed detects eager MCP fallback logs and open() retries subsc
   assert.ok(degraded !== undefined);
   assert.equal(readFileSync(stuck.dump + ".mcpstate", "utf8"), String(AGY_CATALOG_RETRY_MS.length + 1));
   await degraded.dispose();
+});
+
+test("agy >= 1.5.26 unfolds MCP tools by default and forces folded reopen at most once on eager fallback", async () => {
+  assert.equal(agySupportsLazyMcp("1.5.25"), false);
+  assert.equal(agySupportsLazyMcp("1.5.26"), true);
+  assert.equal(agySupportsLazyMcp("1.6.3"), true);
+
+  const subSetup = (env: Record<string, string>) => {
+    const s = setup(env);
+    const profile = { ...s.options.profile, access: { kind: "subscription" as const } };
+    mkdirSync(dirname(agyToken(profile.home)), { recursive: true });
+    writeFileSync(agyToken(profile.home), JSON.stringify({ token: { access_token: "ya29.company" }, auth_method: "gcp", project_id: "acme-proj" }));
+    return { ...s, options: { ...s.options, profile } };
+  };
+
+  // 1. agy 1.6.3 healthy -> foldToolsFor(key) === false.
+  const lazy = subSetup({ FAKE_AGY_VERSION: "1.6.3" });
+  const driverLazy = new AgyDriver({ data });
+  drivers.push(driverLazy);
+  assert.equal(driverLazy.foldToolsFor(lazy.options.key), true, "unknown key fails safe to folded");
+  const sLazy = await driverLazy.open({ ...lazy.options, model: "gemini-3.1-pro" }, (e) => lazy.events.push(e));
+  assert.equal(sLazy.agentVersion, "1.6.3");
+  assert.equal(sLazy.lazyMcp, true);
+  assert.equal(sLazy.foldTools, false);
+  assert.equal(driverLazy.foldToolsFor(lazy.options.key), false);
+  await sLazy.dispose();
+
+  // 2. agy 1.6.3 with persistent eager fallback -> forces fold_tools=true and reopens at most 1 time (2 starts total).
+  const fb = subSetup({ FAKE_AGY_VERSION: "1.6.3", FAKE_AGY_MCP_STATE_FAILED: "100" });
+  const timeFb = testClock();
+  const driverFb = new AgyDriver({ data, clock: timeFb.clock });
+  drivers.push(driverFb);
+  let fbErr: unknown = null;
+  const openingFb = driverFb.open({ ...fb.options, model: "gemini-3.1-pro" }, (e) => fb.events.push(e)).then(
+    (s) => s,
+    (e) => {
+      fbErr = e;
+      return undefined;
+    },
+  );
+  await Promise.race([timeFb.begun(1), openingFb]);
+  assert.equal(fbErr, null, String(fbErr));
+  await timeFb.adjust(AGY_CATALOG_RETRY_MS[0]!);
+  const sFb = await openingFb;
+  assert.equal(fbErr, null, String(fbErr));
+  assert.ok(sFb !== undefined);
+  assert.equal(sFb.foldTools, true, "reopened in folded mode");
+  assert.equal(driverFb.foldToolsFor(fb.options.key), true);
+  assert.equal(readFileSync(fb.dump + ".mcpstate", "utf8"), "2", "reopened at most once (2 total attempts)");
+  await sFb.dispose();
 });
 
 test("agy handover preserves elapsed silence budget, fatal notice hang ends in 15s as auth, and expired-lease stall classifies as auth", async () => {

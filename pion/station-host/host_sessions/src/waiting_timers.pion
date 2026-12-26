@@ -62,10 +62,34 @@ struct MidTurnWait {
 // with `slide_mid_turn_wait_input(input)` without touching `TurnOwner` or any process-global map.
 struct MidTurnWaits {
   inner : Mutex[Map[String, MidTurnWait]]
+  // Per-owner Antigravity CLI `fold_tools` registry keyed by session `key` (absent -> true, fail-safe).
+  // Written synchronously by the ACP runner thread before `session/new`/`session/load` and on adopt so `/mcp`
+  // reads the decided mode without racing the async actor mailbox.
+  agy_fold_tools : Mutex[Map[String, Bool]]
 }
 
 fn MidTurnWaits::new() -> MidTurnWaits {
-  MidTurnWaits::{ inner: Mutex::new(Map::new()) }
+  MidTurnWaits::{ inner: Mutex::new(Map::new()), agy_fold_tools: Mutex::new(Map::new()) }
+}
+
+fn MidTurnWaits::set_agy_fold_tools(self : MidTurnWaits, key : String, fold : Bool) -> Unit {
+  if key == "" { return }
+  self.agy_fold_tools.with_lock(fn(m : Map[String, Bool]) -> Unit {
+    m.set(key, fold)
+  })
+}
+
+fn MidTurnWaits::agy_fold_tools_for(self : MidTurnWaits, key : String) -> Bool {
+  self.agy_fold_tools.with_lock(fn(m : Map[String, Bool]) -> Bool {
+    m.get(key).unwrap_or(true)
+  })
+}
+
+fn set_agy_fold_tools_input(input : RunnerInput, fold : Bool) -> Unit {
+  match input.mid_turn_waits {
+    Some(mw) => mw.set_agy_fold_tools(input.key, fold)
+    None => ()
+  }
 }
 
 fn MidTurnWaits::is_empty(self : MidTurnWaits) -> Bool {
