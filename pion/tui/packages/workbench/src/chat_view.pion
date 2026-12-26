@@ -161,7 +161,8 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
         if detail != "" { self.push_wrapped("   " + detail, muted, i, width) }
       }
     } else if message_kind != "" { self.push_line(if message_kind == "login" { "↗  " + tui_words::tr("tui.ui.chat.loginCardHint") } else { "!  " + tui_words::tr("tui.ui.chat.inputCardHint") }, widgets::style(theme.warning_amber, -1, 0), i) }
-    self.push_line("", text_ink, i)
+    // At the bottom of a one-line view, show the reply itself, not its separator.
+    if self.visible_height != 1 || i + 1 < messages.length() { self.push_line("", text_ink, i) }
   }
   self.message_starts.push(self.transcript.length())
   let outbox = list(self.chat, "outbox")
@@ -199,11 +200,23 @@ fn Workbench::draw_chat(self : Workbench, screen : cellbuf::ScreenBuf, area : ce
   widgets::label(screen, header, 1, first(title, tui_words::tr("tui.ui.chat.loading")), widgets::style(theme.text, theme.background, 1))
   let compose_rows = if inline { widgets::clamp(content.h / 3, 1, 5) } else { widgets::clamp(content.h / 5, 1, 5) }
   let (messages, box) = content.split_v(content.h - compose_rows)
+  let resized = self.visible_height != messages.h || self.history_width != messages.w
+  let keep = resized && !self.chat_focus && self.scroll.locked && self.selection_visible()
+  if (self.visible_height == 1) != (messages.h == 1) { self.history_dirty = true }
   self.visible_height = messages.h
   self.rebuild_transcript(messages.w)
   self.rebuild_tail(messages.w)
   self.scroll.update(self.transcript_size(), messages.h, self.arrivals)
   self.arrivals = 0
+  // A manual scroll away from the selection keeps its own position.
+  if keep && messages.h > 0 {
+    let (start, end) = self.selection_rows(list(self.chat, "messages").length())
+    if start < end {
+      let bottom = end - messages.h
+      self.scroll.offset = if bottom > start { widgets::clamp(self.scroll.offset, start, bottom) }
+      else { widgets::clamp(self.scroll.offset, bottom, start) }
+    }
+  }
   self.show_anchor()
   let (start, stop) = if inline && self.chat_focus {
     let stop = self.transcript_size()
@@ -324,22 +337,33 @@ fn Workbench::outbox_action(self : Workbench, retry : Bool) -> Array[Action] {
   result
 }
 
+fn Workbench::selection_visible(self : Workbench) -> Bool {
+  if self.selected_message < 0 { return false }
+  let (start, end) = self.scroll.visible(self.transcript_size(), self.visible_height)
+  for i in start..<end {
+    if self.transcript_at(i).message == self.selected_message { return true }
+  }
+  false
+}
+
+fn Workbench::selection_rows(self : Workbench, count : Int) -> (Int, Int) {
+  let i = self.selected_message
+  // Activity is selected before the outbox but drawn after it, in the live tail.
+  if i == count { return (self.transcript.length(), self.transcript_size()) }
+  let slot = if i < count { i } else { i - 1 }
+  if slot < 0 || slot + 1 >= self.message_starts.length() { return (0, 0) }
+  (self.message_starts[slot], self.message_starts[slot + 1])
+}
+
 fn Workbench::scroll_to_selection(self : Workbench, count : Int, delta : Int) -> Array[Action] {
   if self.visible_height <= 0 || self.history_width <= 0 { return self.scroll_chat(delta) }
   self.rebuild_transcript(self.history_width)
   self.rebuild_tail(self.history_width)
-  let i = self.selected_message
-  // Activity is selected before the outbox but drawn after it, in the live tail.
-  let (start, end) = if i == count {
-    (self.transcript.length(), self.transcript_size())
-  } else {
-    let slot = if i < count { i } else { i - 1 }
-    (self.message_starts[slot], self.message_starts[slot + 1])
-  }
+  let (start, end) = self.selection_rows(count)
   if start == end { return self.scroll_chat(delta) }
   let bottom = end - self.visible_height
-  // Never leave just the blank separator in a one-line view.
-  let top = if self.visible_height == 1 { start }
+  // Down to the final reply resumes follow. A held item needs its text, not just its status.
+  let top = if self.visible_height == 1 && self.selected_message >= count { start }
   else if delta > 0 && end == self.transcript_size() && bottom > 0 { bottom }
   else if bottom >= start {
     if self.scroll.offset >= start && self.scroll.offset <= bottom { self.scroll.offset } else { start }
