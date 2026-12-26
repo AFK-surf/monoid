@@ -199,6 +199,9 @@ planTest("the web beta includes changes to the static build, the packer and its 
   // (the console's Worker: its own, which the API's deploy does not carry)
   checkPlan("cloud/src/admin-web.ts", {}, (flags) => assert.equal(flags.parts, "admin"));
   checkPlan("cloud/src/admin-web.ts", {}, (flags) => assert.equal(flags.api, "false"));
+  // (the privacy policy goes out with the API: cloud/src/privacy.ts)
+  for (const f of ["web/public/privacy.html", "web/public/en/privacy.html", "website/legal.mjs"]) checkPlan(f, {}, (flags) => assert.equal(flags.api, "true", f));
+  checkPlan("web/public/terms.html", {}, (flags) => assert.equal(flags.api, "false"));
 });
 
 planTest("web_beta says whether the web app goes out: only then do the static jobs wait for app-web and the browser's iroh", (checkPlan) => {
