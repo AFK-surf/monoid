@@ -217,7 +217,16 @@ async function page(request: Request, env: Omit<WebEnv, "ASSETS">, assets: (requ
   }
   const product = productOf(url.origin);
   const icon = BETA_ICONS[url.pathname];
-  const file = await files(icon ? new Request(new URL(icon, request.url), request) : request);
+  let assetRequest = icon ? new Request(new URL(icon, request.url), request) : request;
+  if (url.pathname === "/site.webmanifest" && (request.method === "GET" || head)) {
+    const ifNoneMatch = assetRequest.headers.get("if-none-match");
+    if (ifNoneMatch !== null && ifNoneMatch.trim() !== "*") {
+      const headers = new Headers(assetRequest.headers);
+      headers.delete("if-none-match");
+      assetRequest = new Request(assetRequest, { headers });
+    }
+  }
+  const file = await files(assetRequest);
   if (url.pathname === "/site.webmanifest" && file.ok) {
     const headers = new Headers(file.headers);
     headers.delete("content-length");
@@ -231,6 +240,7 @@ async function page(request: Request, env: Omit<WebEnv, "ASSETS">, assets: (requ
   }
   const answer = unkept(new Response(file.body, file));
   answer.headers.set("x-robots-tag", NOINDEX);
+  if (url.pathname === "/site.webmanifest") answer.headers.delete("etag");
   if (!isHtml(answer.headers)) return answer;
   answer.headers.delete("etag");
   if (head) {

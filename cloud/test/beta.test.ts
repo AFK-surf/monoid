@@ -344,15 +344,21 @@ test("the test channel rewrites chunk-split titles without entity double-escapin
     'still.fail · still.fail',
     '.example</title><meta property="og:title" content="still.fail &amp; team"></head><body></body></html>',
   ];
+  const plainChunks = [
+    '<!doctype html><html><head><title>still.',
+    'fail - app.',
+    'still.fail / still.fail',
+    '.example</title></head><body></body></html>',
+  ];
   const MANIFEST = '{"name":"still.fail","short_name":"still.fail","start_url":"./"}';
   const enc = new TextEncoder();
-  const makeChunkedHtml = () => {
+  const makeChunkedHtml = (parts: string[]) => {
     let i = 0;
     return new ReadableStream({
       async pull(controller) {
-        if (i < chunks.length) {
+        if (i < parts.length) {
           await Promise.resolve();
-          controller.enqueue(enc.encode(chunks[i++]));
+          controller.enqueue(enc.encode(parts[i++]));
         } else {
           controller.close();
         }
@@ -362,8 +368,13 @@ test("the test channel rewrites chunk-split titles without entity double-escapin
   const assets = (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/web/index.html") {
-      return new MFResponse(request.method === "HEAD" ? null : makeChunkedHtml(), {
+      return new MFResponse(request.method === "HEAD" ? null : makeChunkedHtml(chunks), {
         headers: { "content-type": "text/html; charset=utf-8", etag: '"stable-index-v1"' },
+      });
+    }
+    if (path === "/web/plain-chunked") {
+      return new MFResponse(request.method === "HEAD" ? null : makeChunkedHtml(plainChunks), {
+        headers: { "content-type": "text/html; charset=utf-8", etag: '"stable-plain-v1"' },
       });
     }
     if (path === "/web/web.html") {
@@ -372,6 +383,10 @@ test("the test channel rewrites chunk-split titles without entity double-escapin
       });
     }
     if (path === "/web/site.webmanifest") {
+      const inm = request.headers.get("if-none-match");
+      if (inm !== null && (inm.trim() === "*" || inm.includes('"stable-manifest-v1"'))) {
+        return new MFResponse(null, { status: 304, headers: { etag: '"stable-manifest-v1"' } });
+      }
       return new MFResponse(request.method === "HEAD" ? null : MANIFEST, {
         headers: { "content-type": "application/manifest+json", etag: '"stable-manifest-v1"' },
       });
@@ -389,6 +404,15 @@ test("the test channel rewrites chunk-split titles without entity double-escapin
       `<!doctype html><html><head><meta name="stillfail-beta" content="${h.origin}"><title>youdid.wtf &amp; app.still.fail · still.fail.example</title><meta property="og:title" content="youdid.wtf &amp; team"></head><body></body></html>`,
     );
     assert.equal(betaPage.headers.get("etag"), null);
+
+    // Cross-chunk <title> without HTML entities proves chunk-boundary reassembly independently of entity decoding.
+    const betaPlainChunked = await h.fetchBeta("/plain-chunked");
+    assert.equal(betaPlainChunked.status, 200);
+    assert.equal(betaPlainChunked.headers.get("etag"), null);
+    assert.equal(
+      await betaPlainChunked.text(),
+      `<!doctype html><html><head><meta name="stillfail-beta" content="${h.origin}"><title>youdid.wtf - app.still.fail / still.fail.example</title></head><body></body></html>`,
+    );
 
     const betaMixed = await h.fetchBeta("/login");
     assert.equal(betaMixed.status, 200);
@@ -412,6 +436,29 @@ test("the test channel rewrites chunk-split titles without entity double-escapin
     assert.equal(betaManifest.headers.get("etag"), null);
     assert.equal(betaManifest.headers.get("x-robots-tag"), "noindex, nofollow");
     assert.equal(await betaManifest.text(), '{"name":"youdid.wtf","short_name":"youdid.wtf","start_url":"./"}');
+
+    const betaManifestRevalGet = await h.fetchBeta("/site.webmanifest", { headers: { "if-none-match": '"stable-manifest-v1"' } });
+    assert.equal(betaManifestRevalGet.status, 200);
+    assert.equal(betaManifestRevalGet.headers.get("etag"), null);
+    assert.equal(betaManifestRevalGet.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(await betaManifestRevalGet.text(), '{"name":"youdid.wtf","short_name":"youdid.wtf","start_url":"./"}');
+
+    const betaManifestRevalHead = await h.fetchBeta("/site.webmanifest", { method: "HEAD", headers: { "if-none-match": '"stable-manifest-v1"' } });
+    assert.equal(betaManifestRevalHead.status, 200);
+    assert.equal(betaManifestRevalHead.headers.get("etag"), null);
+    assert.equal(betaManifestRevalHead.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(await betaManifestRevalHead.text(), "");
+
+    const betaManifestWildcard = await h.fetchBeta("/site.webmanifest", { headers: { "if-none-match": "*" } });
+    assert.equal(betaManifestWildcard.status, 304);
+    assert.equal(betaManifestWildcard.headers.get("etag"), null);
+    assert.equal(betaManifestWildcard.headers.get("x-robots-tag"), "noindex, nofollow");
+    assert.equal(await betaManifestWildcard.text(), "");
+
+    const stableManifest304 = await h.fetch("/site.webmanifest", { headers: { "if-none-match": '"stable-manifest-v1"' } });
+    assert.equal(stableManifest304.status, 304);
+    assert.equal(stableManifest304.headers.get("etag"), '"stable-manifest-v1"');
+    assert.equal(await stableManifest304.text(), "");
 
     const betaRobotsHead = await h.fetchBeta("/robots.txt", { method: "HEAD" });
     assert.equal(betaRobotsHead.status, 200);

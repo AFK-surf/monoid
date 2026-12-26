@@ -594,11 +594,16 @@ test("mixed-case HTML Content-Type keeps no-store, rewritten beta responses drop
   const robotsGet = await serveWeb(new Request(`${env.BETA_ORIGIN}/robots.txt`), env, files);
   assert.equal(await robotsGet.text(), "User-agent: *\nDisallow: /\n");
 
-  // Beta /site.webmanifest drops stale stable ETag on GET and HEAD, and HEAD cancels body and returns empty.
-  let manifestCancelled = false;
+  // Beta /site.webmanifest drops stale stable ETag on GET and HEAD, strips concrete If-None-Match so stale clients
+  // receive a fresh 200 without ETag while preserving If-None-Match: *, and HEAD cancels body and returns empty.
+  let manifestCancelled = 0;
   const manifestAssets = (request: Request): Response => {
+    const inm = request.headers.get("if-none-match");
+    if (inm !== null && (inm.trim() === "*" || inm.includes('"manifest-v1"'))) {
+      return new Response(null, { status: 304, headers: { etag: '"manifest-v1"' } });
+    }
     if (request.method === "HEAD") {
-      return new Response(makeCancelledStream(manifest, () => { manifestCancelled = true; }), {
+      return new Response(makeCancelledStream(manifest, () => { manifestCancelled++; }), {
         headers: { "content-type": "application/manifest+json", "content-length": String(manifest.length), etag: '"manifest-v1"' },
       });
     }
@@ -619,11 +624,55 @@ test("mixed-case HTML Content-Type keeps no-store, rewritten beta responses drop
   assert.equal(betaManifestHead.headers.get("content-length"), null);
   assert.equal(betaManifestHead.headers.get("x-robots-tag"), "noindex, nofollow");
   assert.equal(await betaManifestHead.text(), "");
-  assert.equal(manifestCancelled, true);
+  assert.equal(manifestCancelled, 1);
+
+  const betaManifestRevalGet = await serveWeb(
+    new Request(`${env.BETA_ORIGIN}/site.webmanifest`, { headers: { "if-none-match": '"manifest-v1"' } }),
+    env,
+    manifestAssets,
+  );
+  assert.equal(betaManifestRevalGet.status, 200);
+  assert.equal(betaManifestRevalGet.headers.get("etag"), null);
+  assert.equal(betaManifestRevalGet.headers.get("content-length"), null);
+  assert.equal(betaManifestRevalGet.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(await betaManifestRevalGet.text(), '{"name":"youdid.wtf","short_name":"youdid.wtf","start_url":"./"}');
+
+  const betaManifestRevalHead = await serveWeb(
+    new Request(`${env.BETA_ORIGIN}/site.webmanifest`, { method: "HEAD", headers: { "if-none-match": '"manifest-v1"' } }),
+    env,
+    manifestAssets,
+  );
+  assert.equal(betaManifestRevalHead.status, 200);
+  assert.equal(betaManifestRevalHead.headers.get("etag"), null);
+  assert.equal(betaManifestRevalHead.headers.get("content-length"), null);
+  assert.equal(betaManifestRevalHead.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(await betaManifestRevalHead.text(), "");
+  assert.equal(manifestCancelled, 2);
+
+  const betaManifestWildcard = await serveWeb(
+    new Request(`${env.BETA_ORIGIN}/site.webmanifest`, { headers: { "if-none-match": "*" } }),
+    env,
+    manifestAssets,
+  );
+  assert.equal(betaManifestWildcard.status, 304);
+  assert.equal(betaManifestWildcard.headers.get("etag"), null);
+  assert.equal(betaManifestWildcard.headers.get("x-robots-tag"), "noindex, nofollow");
+  assert.equal(await betaManifestWildcard.text(), "");
 
   const stableManifest = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/site.webmanifest`), env, manifestAssets);
   assert.equal(stableManifest.headers.get("etag"), '"manifest-v1"');
   assert.equal(await stableManifest.text(), manifest);
+
+  for (const method of ["GET", "HEAD"] as const) {
+    const stableManifest304 = await serveWeb(
+      new Request(`${env.PUBLIC_ORIGIN}/site.webmanifest`, { method, headers: { "if-none-match": '"manifest-v1"' } }),
+      env,
+      manifestAssets,
+    );
+    assert.equal(stableManifest304.status, 304, method);
+    assert.equal(stableManifest304.headers.get("etag"), '"manifest-v1"', method);
+    assert.equal(await stableManifest304.text(), "", method);
+  }
 
   // Beta HEAD and 304 HTML skip HTMLRewriter, drop stale ETag/content-length, and return no body.
   let htmlCancelled = false;
