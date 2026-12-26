@@ -624,7 +624,7 @@ fn live_commit_pass(
         // Fail-closed: invalidate uploaded paths from carry and retained_logs BEFORE issuing DELETE,
         // so a partial delete or lost response can never leave deleted objects cached for reuse.
         carry.drop_paths(stager.uploaded_paths)
-        if let Some(rl) = retained_logs { live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+        if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
         match cat.state {
           Some(s) => cat.delete_retired(s, stager.uploaded_paths)?
           None => if cat.sink.kind == station_replica::ReplicaSinkKind::ByoS3 {

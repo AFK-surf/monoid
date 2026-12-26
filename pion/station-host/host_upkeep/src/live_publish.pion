@@ -535,6 +535,7 @@ fn live_publish(
   prior : Option[LiveReceipt], stamp : String, remember : (LiveReceipt) -> Unit, complete : () -> Unit = fn() {},
   settled~ : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() }, step_ms : Int64 = LIVE_STEP_MS,
   step_staged : Int64 = LIVE_STEP_STAGED, retained_logs : Option[Map[String,LiveStagedLog]] = None,
+  has_newer_head : () -> Bool = fn() { false },
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -624,17 +625,22 @@ fn live_publish(
       Planned(plan) => {
         // Phase 1B (cont.): unlocked log upload first (if incomplete, step without touching h:<gen> or write lock),
         // then file reads, compression, encryption, and immutable S3 PUTs (+ pacing).
+        let mut retained_complete = true
         let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged) {
           Ok(s) => {
-            if let Some(rl) = retained_logs { live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+            retained_complete = match retained_logs {
+              Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
+              None => carry.logs.length() == 0
+            }
             s
           }
           Err(e) => {
-            if let Some(rl) = retained_logs { live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+            if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
             return Err(e)
           }
         }
         if stager.logs_left {
+          if retained_complete && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
           retries = 0
           pass -= 1
           None
@@ -657,7 +663,7 @@ fn live_publish(
           let ok_outcome = match outcome {
             Ok(o) => o
             Err(e) => {
-              if let Some(rl) = retained_logs { live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+              if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               return Err(e)
             }
           }
@@ -670,12 +676,16 @@ fn live_publish(
             }
             Stepped => {
               retries = 0
-              if let Some(rl) = retained_logs { live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+              let retained_complete = match retained_logs {
+                Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
+                None => carry.logs.length() == 0
+              }
+              if retained_complete && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
               None
             }
             Retry(clear_proven) => {
               if clear_proven { proven.clear() }
-              if let Some(rl) = retained_logs { live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+              if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               retries += 1
               if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
               pass -= 1
@@ -698,6 +708,7 @@ fn live_publish(
       if !done.wire_partial && missing == 0 { complete() }
       return Ok(missing)
     }
+    if has_newer_head() { return Err(LIVE_STEP_YIELDED) }
   }
   Err("Incomplete S3 publication")
 }
@@ -710,46 +721,6 @@ struct LivePass {
   partial : Bool
   single : Bool
   wire_partial : Bool
-}
-
-let LIVE_RETAINED_LOGS_MAX : Int = 512
-
-fn live_retained_logs_load(
-  retained : Map[String, LiveStagedLog], gen : String,
-  batches : Array[String], carry_logs : Map[String, LiveStagedLog],
-) -> Unit {
-  let prefix = gen + "\n"
-  let keep : Map[String, Bool] = Map::new()
-  for b in batches { keep.set(b, true) }
-  let drop : Array[String] = []
-  for k in retained.keys() {
-    if !k.starts_with(prefix) {
-      drop.push(k)
-      continue
-    }
-    let batch = k.slice(prefix.length(), k.length())
-    if !keep.contains(batch) {
-      drop.push(k)
-    } else if !carry_logs.contains(batch) {
-      carry_logs.set(batch, retained[k])
-    }
-  }
-  for k in drop { let _ = retained.remove(k) }
-}
-
-fn live_retained_logs_sync(
-  retained : Map[String, LiveStagedLog], gen : String,
-  batches : Array[String], carry_logs : Map[String, LiveStagedLog],
-) -> Unit {
-  let prefix = gen + "\n"
-  let keep : Map[String, Bool] = Map::new()
-  for b in batches { keep.set(b, true) }
-  retained.clear()
-  for batch in carry_logs.keys() {
-    if !keep.contains(batch) { continue }
-    if retained.length() >= LIVE_RETAINED_LOGS_MAX { break }
-    retained.set(prefix + batch, carry_logs[batch])
-  }
 }
 
 fn live_plan_logs(head : station_replica::Head, heads : Map[String, LiveHead],
