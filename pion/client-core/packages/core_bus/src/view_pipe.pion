@@ -22,7 +22,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "vaultItems" || name == "vaultUses" ||
-  name == "drive" || name == "handover" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
+  name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
   name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces"
 }
 
@@ -72,6 +72,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::VaultUses(v) => ("vaultUses", json::to_string(v))
     TypedView::Drive(v) => ("drive", json::to_string(v))
     TypedView::Handover(v) => ("handover", json::to_string(v))
+    TypedView::Memberships(v) => ("memberships", strip_null_fields(json::to_string(v)))
     TypedView::ChatThings(v) => ("chatThings", json::to_string(v))
     TypedView::ChatOutline(v) => ("chatOutline", strip_null_fields(json::to_string(v)))
     TypedView::Chats(v) => ("chats", chats_view_to_json(v))
@@ -132,6 +133,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "vaultUses" => read_as(text, fn(v : TypedVaultUsesView) -> TypedView { TypedView::VaultUses(v) }, unread)
     "drive" => read_as(text, fn(v : TypedDriveView) -> TypedView { TypedView::Drive(v) }, unread)
     "handover" => read_as(text, fn(v : TypedHandoverView) -> TypedView { TypedView::Handover(v) }, unread)
+    "memberships" => read_as(text, fn(v : TypedMembershipsView) -> TypedView { TypedView::Memberships(v) }, unread)
     "chatThings" => read_as(text, fn(v : TypedChatThingsView) -> TypedView { TypedView::ChatThings(v) }, unread)
     "chatOutline" => read_as(text, fn(v : TypedChatOutlineView) -> TypedView { TypedView::ChatOutline(v) }, unread)
     "chats" => read_as(text, fn(v : TypedChatsView) -> TypedView { TypedView::Chats(v) }, unread)

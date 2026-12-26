@@ -254,3 +254,30 @@ test "a chat's outline as sent is ChatOutlineView: empty, plain, with elsewhere,
   if !ext.others || ext.count != 2 || !ext.whole { panic("ext outline") }
   sent(ext, "with elsewhere", true)
 }
+
+test "a station's memberships as sent are MembershipsView: non-manager, workspace not read, cloud, rig, old cloud, old station, station-only" {
+  let sent = fn(v : core_bus::TypedMembershipsView, what : String, full : Bool) {
+    ans_is("MembershipsView", "memberships", core_bus::TypedView::Memberships(v), what, full=full)
+  }
+  let places = [views::MembershipPlace::{ id: "ws1", name: "Studio", role: Some("owner"), emoji: Some("🌿"), icon: Some("glyph:star") }]
+  let ws_doc = cst_parse("{\"name\":\"Studio\",\"stations\":[{\"id\":\"st1\"}],\"members\":[{\"role\":\"owner\",\"name\":\"Lin\",\"email\":\"lin@example.com\"}],\"station_memberships\":[{\"id\":\"st1\",\"workspaces\":[{\"workspace\":\"ws1\",\"workspace_name\":\"Studio\",\"home\":true,\"here\":true,\"owners\":[{\"name\":\"Lin\",\"email\":\"lin@example.com\"}]},{\"workspace\":\"\",\"workspace_name\":\"Peer\",\"home\":false,\"here\":false,\"mode\":\"tasks\",\"owners\":[{\"name\":\"Bo\",\"email\":\"bo@example.com\"}]}]}]}")
+  let held = cst_parse("{\"canJoin\":true,\"workspaces\":[{\"workspace\":\"ws1\",\"workspaceName\":\"Studio\",\"name\":\"Mac\",\"home\":true,\"mode\":\"full\"},{\"workspace\":\"ws2\",\"workspaceName\":\"Lab\",\"name\":\"mini\",\"home\":false,\"mode\":\"tasks\"}]}")
+  let env = fn(ws : Option[base_codec::Json], h : Option[base_codec::Json], err : Option[String]) {
+    views::MembershipsEnv::{ places, workspace: fn(_) { ws }, kept_memberships: fn(_) { None }, held: h, error: err, lang: "en" }
+  }
+  sent(views::project_memberships(env(Some(cst_parse("{\"stations\":[]}")), None, None), "ws1/st1"), "non-manager", false)
+  sent(views::project_memberships(env(None, None, None), "ws1/st1"), "workspace not read", false)
+  let cloud = views::project_memberships(env(Some(ws_doc), Some(held), None), "ws1/st1")
+  if !cloud.manages || !cloud.can_join || cloud.workspaces.items.length() != 2 || cloud.station_workspaces is None { panic("cloud memberships") }
+  sent(cloud, "cloud", true)
+  let rig_doc = cst_parse("{\"name\":\"Studio\",\"stations\":[],\"rigs\":[{\"id\":\"r1\"}]}")
+  let rig = views::project_memberships(env(Some(rig_doc), None, None), "ws1/r1")
+  if rig.unavailable is None || rig.can_join || rig.station_workspaces is Some(_) { panic("rig old cloud") }
+  sent(rig, "rig old cloud", false)
+  let old_cloud_doc = cst_parse("{\"name\":\"Studio\",\"stations\":[{\"id\":\"st1\"}]}")
+  sent(views::project_memberships(env(Some(old_cloud_doc), None, Some("offline")), "ws1/st1"), "old cloud error", false)
+  sent(views::project_memberships(env(Some(old_cloud_doc), Some(cst_parse("{\"old\":true}")), None), "ws1/st1"), "old station", false)
+  let st_only = views::project_memberships(env(Some(old_cloud_doc), Some(held), None), "ws1/st1")
+  if st_only.unavailable is None || st_only.workspaces.items.length() != 2 || st_only.station_workspaces is None { panic("station-only") }
+  sent(st_only, "station-only", false)
+}

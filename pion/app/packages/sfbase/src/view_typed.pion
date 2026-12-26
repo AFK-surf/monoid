@@ -83,6 +83,11 @@ pub fn handover_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHandov
   match view_said("handover", v) { Some(core_bus::TypedView::Handover(x)) => Some(x); _ => Option::None }
 }
 
+/// The workspaces a station is in (`memberships`), none while not answered. Sensitive: never in `last_said`.
+pub fn memberships_of(v : Option[codec::Json]) -> Option[core_bus::TypedMembershipsView] {
+  match view_said("memberships", v) { Some(core_bus::TypedView::Memberships(x)) => Some(x); _ => Option::None }
+}
+
 /// What a station offers for a preset (`presets`): its folders and the clones under way, none while not answered.
 pub fn presets_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedPresetsView] {
   match view_said("presets", v) { Some(core_bus::TypedView::Presets(x)) => Some(x); _ => Option::None }

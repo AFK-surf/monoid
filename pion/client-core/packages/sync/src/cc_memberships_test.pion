@@ -132,7 +132,7 @@ test "memberships: a cloud from before station_memberships says so, takes no own
   let row = "{\"workspace\":\"" + OPS_WS + "\",\"name\":\"W\",\"emoji\":\"🌲\",\"stationName\":\"Box\",\"home\":true,\"here\":true,\"mode\":\"full\",\"line\":\"主 workspace\"}"
   mb_must(
     got ==
-    "{\"manages\":true,\"loading\":false,\"canJoin\":true,\"unavailable\":\"当前云端版本暂不支持查看完整的所属 workspace 与 owner 信息\",\"workspaces\":[" +
+    "{\"manages\":true,\"loading\":false,\"unavailable\":\"当前云端版本暂不支持查看完整的所属 workspace 与 owner 信息\",\"canJoin\":true,\"workspaces\":[" +
     row +
     "],\"stationWorkspaces\":[" +
     row +
@@ -142,7 +142,7 @@ test "memberships: a cloud from before station_memberships says so, takes no own
   let rig = mb_value(core, 3, OPS_WS + "/" + MB_RIG)
   mb_must(
     rig ==
-    "{\"manages\":true,\"loading\":false,\"canJoin\":false,\"unavailable\":\"当前云端版本暂不支持查看完整的所属 workspace 与 owner 信息\",\"workspaces\":[]}",
+    "{\"manages\":true,\"loading\":false,\"unavailable\":\"当前云端版本暂不支持查看完整的所属 workspace 与 owner 信息\",\"canJoin\":false,\"workspaces\":[]}",
     "a rig's never made up: " + rig,
   )
   // a station from before several workspaces
