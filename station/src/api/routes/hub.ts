@@ -112,8 +112,8 @@ export async function uploadPath(dir: string, name: string): Promise<{ safe: str
 
 /// files.rs `save_upload`: a request's body kept in `dir` under its name, made safe and unique.
 async function saveUpload(body: Buffer, dir: string, name: string, lang: Request["lang"]): Promise<Attachment> {
-  const { safe, path } = await uploadPath(dir, name);
   if (body.length > MAX_UPLOAD) throw saidRefusal(lang, 413, "station.files.tooLarge");
+  const { safe, path } = await uploadPath(dir, name);
   await writeFile(path, body, { flag: "wx" });
   await known(dir, createHash("sha256").update(body).digest("hex"), path);
   return { name: safe, path, size: body.length };
@@ -162,9 +162,22 @@ async function kept(dir: string, sha256: string, size: number): Promise<string |
   return e.path;
 }
 
-/// Uploads in parts that are whole, by their id: a part asked again after its file was put together gets the file.
+/// Uploads in parts that are whole, by directory and id: a part asked again after its file was put together gets the file.
 const assembled = new Map<string, { at: number; file: Attachment }>();
 const ASSEMBLED_KEEP_MS = 3600_000;
+const ASSEMBLED_KEEP = 1000;
+const EMPTY_SHA256 = createHash("sha256").update(Buffer.alloc(0)).digest("hex");
+
+const partKey = (dir: string, id: string) => `${clean(dir)}\0${id}`;
+
+function recordAssembled(key: string, at: number, file: Attachment): void {
+  assembled.delete(key);
+  assembled.set(key, { at, file });
+  for (const old of assembled.keys()) {
+    if (assembled.size <= ASSEMBLED_KEEP) break;
+    assembled.delete(old);
+  }
+}
 
 /// POST /uploads/parts?id=&name=&size=&offset=: a part of a file at `offset`, added to what came of it before (kept as
 /// `.part-<id>` in the uploads). The answer is how much of it is here (`have`), and the file once it is whole. A part
@@ -174,12 +187,13 @@ const ASSEMBLED_KEEP_MS = 3600_000;
 export function savePart(body: Buffer, dir: string, q: PartAsked, lang: Request["lang"]): Promise<{ have: number; file?: Attachment }> {
   // One upload's parts in turn (a part asked again while the first try still writes reads what that one wrote); those
   // of other uploads alongside.
-  const before = partTurns.get(q.id) ?? Promise.resolve();
+  const key = partKey(dir, q.id);
+  const before = partTurns.get(key) ?? Promise.resolve();
   const turn = before.then(() => savePartNow(body, dir, q, lang));
   const held: Promise<void> = turn.then(() => {}, () => {});
-  partTurns.set(q.id, held);
+  partTurns.set(key, held);
   void held.then(() => {
-    if (partTurns.get(q.id) === held) partTurns.delete(q.id);
+    if (partTurns.get(key) === held) partTurns.delete(key);
   });
   return turn;
 }
@@ -196,7 +210,8 @@ async function savePartNow(body: Buffer, dir: string, q: PartAsked, lang: Reques
   if (q.size > MAX_PARTS_UPLOAD) throw saidRefusal(lang, 413, "station.files.tooLargeParts");
   if (body.length > MAX_PART || q.offset + body.length > q.size) throw new Refused(413, "upload part too large");
   if (q.sha256 !== undefined && !/^[0-9a-f]{64}$/.test(q.sha256)) throw new Refused(400, "invalid sha256");
-  const done = assembled.get(q.id);
+  const key = partKey(dir, q.id);
+  const done = assembled.get(key);
   if (done !== undefined) return { have: q.size, file: done.file };
   await mkdir(dir, { recursive: true });
   const part = join(dir, `${PART_PREFIX}${q.id}`);
@@ -206,14 +221,19 @@ async function savePartNow(body: Buffer, dir: string, q: PartAsked, lang: Reques
     if (from !== null) {
       const { safe, path } = await uploadPath(dir, q.name);
       // A copy of its own (a clone where the disk makes one): the chat it goes to may change it, the other not.
-      await cloneFile(from, path);
-      await known(dir, q.sha256, path);
-      const file = { name: safe, path, size: q.size };
-      assembled.set(q.id, { at: now, file });
-      return { have: q.size, file };
+      try {
+        await cloneFile(from, path);
+        await known(dir, q.sha256, path);
+        const file = { name: safe, path, size: q.size };
+        recordAssembled(key, now, file);
+        return { have: q.size, file };
+      } catch {
+        contents.get(clean(dir))?.delete(q.sha256);
+      }
     }
   }
   if (have > q.size) {
+    naming.delete(key);
     await rm(part, { force: true });
     throw new Refused(400, "invalid upload size");
   }
@@ -230,24 +250,35 @@ async function savePartNow(body: Buffer, dir: string, q: PartAsked, lang: Reques
   if (q.offset <= have && q.offset + body.length > have) {
     const added = body.subarray(have - q.offset);
     if (have === 0) {
-      naming.set(q.id, createHash("sha256"));
+      naming.set(key, createHash("sha256"));
       for (const old of naming.keys()) {
         if (naming.size <= NAMING_KEEP) break;
         naming.delete(old);
       }
     }
-    await appendFile(part, added);
-    naming.get(q.id)?.update(added);
+    try {
+      await appendFile(part, added);
+    } catch (e) {
+      naming.delete(key);
+      throw e;
+    }
+    naming.get(key)?.update(added);
   }
   const got = (await statOf(part))?.size ?? 0;
   if (got < q.size) return { have: got };
   const { safe, path } = await uploadPath(dir, q.name);
-  await rename(part, path);
-  const named = naming.get(q.id);
-  naming.delete(q.id);
-  if (named) await known(dir, named.digest("hex"), path);
+  if (q.size === 0 && have === 0 && body.length === 0) {
+    await writeFile(path, Buffer.alloc(0), { flag: "wx" });
+    naming.delete(key);
+    await known(dir, EMPTY_SHA256, path);
+  } else {
+    await rename(part, path);
+    const named = naming.get(key);
+    naming.delete(key);
+    if (named) await known(dir, named.digest("hex"), path);
+  }
   const file = { name: safe, path, size: q.size };
-  assembled.set(q.id, { at: now, file });
+  recordAssembled(key, now, file);
   return { have: q.size, file };
 }
 
@@ -300,8 +331,20 @@ export const routes = (tools: Tools): Route[] => {
   const foundMachineSession = async (r: Request, runtime: MachineSession["runtime"], id: string): Promise<MachineSession | null> => {
     const a = await read(r, "machineSession", { ...agyMachineRoot(r.viewer), lang: r.lang, runtime, id, found: true });
     if (a.status === 404) return null;
-    const said = JSON.parse(String(a.body));
-    if (a.status !== 200) throw new Refused(a.status, said.error ?? "machine session not read", { errorCode: validCode(said.errorCode) ? said.errorCode : undefined });
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(String(a.body));
+    } catch {
+      parsed = null;
+    }
+    const said = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+    if (a.status !== 200) {
+      const msg = typeof said?.error === "string" && said.error !== "" ? said.error : "machine session not read";
+      throw new Refused(a.status, msg, { errorCode: validCode(said?.errorCode as any) ? (said!.errorCode as any) : undefined });
+    }
+    if (said?.session === null || typeof said?.session !== "object" || Array.isArray(said?.session)) {
+      throw new Refused(500, "machine session not read");
+    }
     return said.session as MachineSession;
   };
   /// Answered with the hub, its refusals as `{error}`; 503 while there is none (a station starting). The agents' side as it
