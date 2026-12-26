@@ -82,6 +82,12 @@ if ($Lock -like 'rig:*') { $Rig = $Lock; $Lock = '' }
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $forceRestart = [bool]($env:STILLFAIL_FORCE_RESTART -and $env:STILLFAIL_FORCE_RESTART -ne '0')
+# The modules of the cmdlets below, by name and before the first of them: a cmdlet of a module not loaded yet is looked
+# for by Windows PowerShell through every module of the machine, 10 s to 40 s where it keeps no list of them. One that
+# is not here or does not load is left to that.
+'Microsoft.PowerShell.Management', 'Microsoft.PowerShell.Utility', 'CimCmdlets', 'ScheduledTasks' | ForEach-Object { try { Import-Module $_ -ErrorAction SilentlyContinue } catch {} }
+# The first Get-Command finds by that name, nothing for none: a name it does not find, Get-Command looks for in every module.
+function FindProgram([string]$name) { foreach ($found in $ExecutionContext.InvokeCommand.GetCommands($name, 'Alias, Function, Application, ExternalScript', $false)) { return $found } }
 Remove-Item -LiteralPath 'Env:STILLFAIL_FORCE_RESTART' -ErrorAction SilentlyContinue
 $origin = '__ORIGIN__'
 # The product its cloud is (client/i18n/brand.ts): another product's station has a data directory, a command and a task
@@ -95,7 +101,7 @@ function Say([string]$text) { Write-Host $text }
 function Fail([string]$text) { [Console]::Error.WriteLine($text); exit 1 }
 function Test-GitBash {
   if ($env:CLAUDE_CODE_GIT_BASH_PATH -and (Test-Path -LiteralPath $env:CLAUDE_CODE_GIT_BASH_PATH -PathType Leaf)) { return $true }
-  $gitCmd = Get-Command git.exe -ErrorAction SilentlyContinue
+  $gitCmd = FindProgram git.exe
   if ($gitCmd) {
     $gitSh = Join-Path (Split-Path (Split-Path $gitCmd.Source -Parent) -Parent) 'bin\\sh.exe'
     if (Test-Path -LiteralPath $gitSh -PathType Leaf) { return $true }
@@ -694,7 +700,7 @@ $channel = if ($env:STILLFAIL_CHANNEL) { $env:STILLFAIL_CHANNEL } else { '__CHAN
 # Remind before downloading when run by a person (not a silent self-update or handoff) so they can install Git in parallel.
 if (-not $env:STILLFAIL_INSTALLER_HANDED -and -not $env:STILLFAIL_RELEASE_SHA256 -and -not (Test-GitBash)) {
   Say (__SAY(cloud.install.win.noGit))
-  if (Get-Command winget -ErrorAction SilentlyContinue) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
+  if (FindProgram winget) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
   Say ''
 }
 # (Said once: not again by the release's own installer, handed the download below.)
@@ -806,7 +812,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
     if (Test-Path $part) { Remove-Item -Recurse -Force $part }
     New-Item -ItemType Directory -Force $part | Out-Null
     # The node.exe that node on PATH runs, when it is this version: what is on PATH can be a version manager's shim.
-    $own = Get-Command node.exe -ErrorAction SilentlyContinue
+    $own = FindProgram node.exe
     $ownExe = if ($own) { try { & $own.Source -e "if (process.version === 'v$nodeVersion' && process.arch === '$nodeArch') console.log(process.execPath)" 2>$null } catch { $null } }
     # With the signed hash of node.exe (STILLFAIL_NODE_SHA256), the machine's own only when it is that very one.
     $signedNode = $env:STILLFAIL_NODE_SHA256
@@ -1474,11 +1480,11 @@ if (-not (Test-GitBash)) {
   Say ''
   Say (__SAY(cloud.install.win.noGit))
   # (winget there: the one line that installs it, said, never run unasked)
-  if (Get-Command winget -ErrorAction SilentlyContinue) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
+  if (FindProgram winget) { Say ('  ' + __SAY(cloud.install.win.noGitWinget)) }
 }
 $missing = @()
-if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { $missing += 'Claude Code' }
-if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { $missing += 'Codex' }
+if (-not (FindProgram claude)) { $missing += 'Claude Code' }
+if (-not (FindProgram codex)) { $missing += 'Codex' }
 if ($missing.Count -gt 0) {
   $list = ' ' + ($missing -join ', ')
   Say ''
