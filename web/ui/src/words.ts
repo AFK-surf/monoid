@@ -8,7 +8,8 @@ export const LANGS = ["zh", "zh-TW", "en", "ja", "ko"] as const;
 export type Lang = (typeof LANGS)[number];
 export type Words = Record<string, string | { one?: string; other: string }>;
 
-const CATALOG: Record<Lang, Words> = { zh: {}, "zh-TW": {}, en: {}, ja: {}, ko: {} };
+const emptyWords = (): Words => Object.create(null) as Words;
+const CATALOG: Record<Lang, Words> = { zh: emptyWords(), "zh-TW": emptyWords(), en: emptyWords(), ja: emptyWords(), ko: emptyWords() };
 
 export function isLang(v: unknown): v is Lang {
   return typeof v === "string" && (LANGS as readonly string[]).includes(v);
@@ -17,8 +18,9 @@ export function isLang(v: unknown): v is Lang {
 /** Words to say things with, each language's, added to those already given. */
 export function addWords(words: Partial<Record<Lang, Words>>): void {
   for (const l of LANGS) {
+    if (!Object.hasOwn(words, l)) continue;
     const part = words[l];
-    if (part) Object.assign(CATALOG[l], part);
+    if (part && typeof part === "object" && !Array.isArray(part)) Object.assign(CATALOG[l], part);
   }
 }
 
@@ -67,16 +69,26 @@ export function setSaid(fn: (text: string) => string): void {
   said = fn;
 }
 
+const wordOf = (bucket: Words, key: string): Words[string] | undefined =>
+  Object.hasOwn(bucket, key) ? bucket[key] : undefined;
+
 /** The words for `key` in a language, with `args` put in for `{name}`; `n` chooses between `one` and `other`. */
 export function tr(language: Lang, key: string, args?: Args): string {
-  const fallback = language === "ja" || language === "ko" ? (CATALOG.en[key] ?? CATALOG.zh[key]) : CATALOG.zh[key];
-  const found = CATALOG[language][key] ?? fallback;
+  const bucket = isLang(language) ? CATALOG[language] : undefined;
+  const fallback = language === "ja" || language === "ko"
+    ? (wordOf(CATALOG.en, key) ?? wordOf(CATALOG.zh, key))
+    : wordOf(CATALOG.zh, key);
+  const found = (bucket ? wordOf(bucket, key) : undefined) ?? fallback;
   let text: string;
-  if (found === undefined) text = key;
-  else if (typeof found === "string") text = said(found);
-  else text = said((args && Number(args.n) === 1 ? found.one : undefined) ?? found.other);
+  if (typeof found === "string") text = said(found);
+  else if (found !== undefined && typeof found === "object" && found !== null && typeof found.other === "string") {
+    const one = args && Object.hasOwn(args, "n") && Number(args.n) === 1 && typeof found.one === "string" ? found.one : undefined;
+    text = said(one ?? found.other);
+  } else text = key;
   if (!args) return text;
-  return text.replace(/\{(\w+)\}/g, (all, name: string) => (name in args ? String(args[name]) : all));
+  return text.replace(/\{(\w+)\}/g, (all, name: string) =>
+    Object.hasOwn(args, name) && args[name] !== undefined ? String(args[name]) : all,
+  );
 }
 
 /** The words for `key` in the language now. */
