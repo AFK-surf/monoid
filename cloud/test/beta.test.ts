@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Response as MFResponse } from "miniflare";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { convertV4MiniflareOptions, Miniflare, Response as MFResponse } from "miniflare";
 import { betaOrigin } from "../src/compat.ts";
 import { installScript, releaseType } from "../src/install.ts";
 import { harness } from "./harness.ts";
@@ -337,44 +339,14 @@ test("without BETA_ORIGIN there is no test channel", () => {
   assert.equal(betaOrigin({ BETA_ORIGIN: "https://beta.still.fail" }), "https://beta.still.fail");
 });
 
-test("the test channel rewrites chunk-split titles without entity double-escaping, handles mixed-case Content-Type, and strips stale ETag", async () => {
-  const chunks = [
-    '<!doctype html><html><head><title>still.',
-    'fail &amp; app.',
-    'still.fail · still.fail',
-    '.example</title><meta property="og:title" content="still.fail &amp; team"></head><body></body></html>',
-  ];
-  const plainChunks = [
-    '<!doctype html><html><head><title>still.',
-    'fail - app.',
-    'still.fail / still.fail',
-    '.example</title></head><body></body></html>',
-  ];
+test("the test channel rewrites titles without entity double-escaping, handles mixed-case Content-Type, and strips stale ETag", async () => {
+  const INDEX_HTML = '<!doctype html><html><head><title>still.fail &amp; app.still.fail · still.fail.example</title><meta property="og:title" content="still.fail &amp; team"></head><body></body></html>';
   const MANIFEST = '{"name":"still.fail","short_name":"still.fail","start_url":"./"}';
-  const enc = new TextEncoder();
-  const makeChunkedHtml = (parts: string[]) => {
-    let i = 0;
-    return new ReadableStream({
-      async pull(controller) {
-        if (i < parts.length) {
-          await Promise.resolve();
-          controller.enqueue(enc.encode(parts[i++]));
-        } else {
-          controller.close();
-        }
-      },
-    });
-  };
   const assets = (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/web/index.html") {
-      return new MFResponse(request.method === "HEAD" ? null : makeChunkedHtml(chunks), {
+      return new MFResponse(request.method === "HEAD" ? null : INDEX_HTML, {
         headers: { "content-type": "text/html; charset=utf-8", etag: '"stable-index-v1"' },
-      });
-    }
-    if (path === "/web/plain-chunked") {
-      return new MFResponse(request.method === "HEAD" ? null : makeChunkedHtml(plainChunks), {
-        headers: { "content-type": "text/html; charset=utf-8", etag: '"stable-plain-v1"' },
       });
     }
     if (path === "/web/web.html") {
@@ -404,15 +376,6 @@ test("the test channel rewrites chunk-split titles without entity double-escapin
       `<!doctype html><html><head><meta name="stillfail-beta" content="${h.origin}"><title>youdid.wtf &amp; app.still.fail · still.fail.example</title><meta property="og:title" content="youdid.wtf &amp; team"></head><body></body></html>`,
     );
     assert.equal(betaPage.headers.get("etag"), null);
-
-    // Cross-chunk <title> without HTML entities proves chunk-boundary reassembly independently of entity decoding.
-    const betaPlainChunked = await h.fetchBeta("/plain-chunked");
-    assert.equal(betaPlainChunked.status, 200);
-    assert.equal(betaPlainChunked.headers.get("etag"), null);
-    assert.equal(
-      await betaPlainChunked.text(),
-      `<!doctype html><html><head><meta name="stillfail-beta" content="${h.origin}"><title>youdid.wtf - app.still.fail / still.fail.example</title></head><body></body></html>`,
-    );
 
     const betaMixed = await h.fetchBeta("/login");
     assert.equal(betaMixed.status, 200);
@@ -472,5 +435,97 @@ test("the test channel rewrites chunk-split titles without entity double-escapin
     assert.equal(await stablePage.text(), '<!doctype html><html><head><title>still.fail &amp; team</title></head><body></body></html>');
   } finally {
     await h.close();
+  }
+});
+
+test("serveWeb reassembles workerd HTMLRewriter <title> text split across ReadableStream chunks", async () => {
+  const workerSource = `
+    import { serveWeb } from "./src/web.ts";
+    const enc = new TextEncoder();
+    const CHUNKS: Record<string, string[]> = {
+      "/plain": [
+        "<!doctype html><html><head><title>still.",
+        "fail - app.",
+        "still.fail / still.fail",
+        ".example</title></head><body></body></html>",
+      ],
+      "/entities": [
+        "<!doctype html><html><head><title>still.",
+        "fail &amp; app.",
+        "still.fail · still.fail",
+        '.example</title><meta property="og:title" content="still.fail &amp; team"></head><body></body></html>',
+      ],
+    };
+    const chunked = (parts: string[]) => {
+      let i = 0;
+      return new ReadableStream({
+        pull(controller) {
+          if (i < parts.length) controller.enqueue(enc.encode(parts[i++]));
+          else controller.close();
+        },
+      });
+    };
+    export default {
+      async fetch(request: Request) {
+        const url = new URL(request.url);
+        const parts = CHUNKS[url.pathname];
+        if (!parts) return new Response("Not found", { status: 404 });
+        if (url.searchParams.get("probe") === "1") {
+          let seen = 0;
+          const probed = new HTMLRewriter()
+            .on("title", { text: (t) => { if (t.text.length > 0) seen++; } })
+            .transform(new Response(chunked(parts), { headers: { "content-type": "text/html; charset=utf-8" } }));
+          await probed.text();
+          return Response.json({ seen });
+        }
+        return serveWeb(
+          request,
+          { PUBLIC_ORIGIN: "https://app.still.fail", BETA_ORIGIN: "https://beta.still.fail" },
+          () => new Response(chunked(parts), {
+            headers: { "content-type": "text/html; charset=utf-8", etag: '"stable-v1"' },
+          }),
+        );
+      },
+    };
+  `;
+  const script = (await build({
+    stdin: { contents: workerSource, resolveDir: fileURLToPath(new URL("..", import.meta.url)), loader: "ts" },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    external: ["node:*"],
+    conditions: ["workerd", "worker", "browser"],
+  })).outputFiles[0].text;
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    modules: true,
+    script,
+    compatibilityDate: "2026-09-08",
+    compatibilityFlags: ["nodejs_compat"],
+  }));
+  try {
+    const plainProbe = (await (await mf.dispatchFetch("https://beta.still.fail/plain?probe=1")).json()) as { seen: number };
+    assert.ok(plainProbe.seen >= 4, `expected HTMLRewriter to receive >= 4 title chunks, got ${plainProbe.seen}`);
+
+    const plain = await mf.dispatchFetch("https://beta.still.fail/plain");
+    assert.equal(plain.status, 200);
+    assert.equal(plain.headers.get("etag"), null);
+    assert.equal(
+      await plain.text(),
+      '<!doctype html><html><head><meta name="stillfail-beta" content="https://app.still.fail"><title>youdid.wtf - app.still.fail / still.fail.example</title></head><body></body></html>',
+    );
+
+    const entitiesProbe = (await (await mf.dispatchFetch("https://beta.still.fail/entities?probe=1")).json()) as { seen: number };
+    assert.ok(entitiesProbe.seen >= 4, `expected HTMLRewriter to receive >= 4 entity title chunks, got ${entitiesProbe.seen}`);
+
+    const entities = await mf.dispatchFetch("https://beta.still.fail/entities");
+    assert.equal(entities.status, 200);
+    assert.equal(entities.headers.get("etag"), null);
+    assert.equal(
+      await entities.text(),
+      '<!doctype html><html><head><meta name="stillfail-beta" content="https://app.still.fail"><title>youdid.wtf &amp; app.still.fail · still.fail.example</title><meta property="og:title" content="youdid.wtf &amp; team"></head><body></body></html>',
+    );
+  } finally {
+    await mf.dispose();
   }
 });
