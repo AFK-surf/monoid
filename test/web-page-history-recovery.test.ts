@@ -657,3 +657,67 @@ test("branch push after a throwing in-app forward marks the truncated entry miss
   assert.equal(app2.now, "/o/ws/st/b");
   assert.equal(tab2.here(), "/o/ws/st/b");
 });
+
+test("branching from B while browser is still parked at D computes step delta against pre-branch missing C before pruning", () => {
+  const tab = new FaultyTab("/");
+  const app = new AppHistory(tab);
+  app.start("/o/ws/st/a");
+  app.open("/o/ws/st/b");
+  tab.failPush = 1;
+  app.open("/o/ws/st/c");
+  app.open("/o/ws/st/d");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/d"]);
+  assert.deepEqual(tab.entries.map((e) => (e.state as { sf: number }).sf), [0, 1, 3]);
+
+  // Back to missing C fails replaceState; back to B throws go (browser stays parked at D).
+  tab.failReplace = 1;
+  app.appBack();
+  tab.failGo = 1;
+  app.appBack();
+  assert.equal(app.now, "/o/ws/st/b");
+  assert.equal(tab.here(), "/o/ws/st/d");
+
+  // Restore all APIs and open F from B: must step go(-1) from D to B (NOT go(-2) to A) and push F.
+  app.open("/o/ws/st/f");
+  tab.land();
+  assert.deepEqual(app.went, [], "branching from B must not emit unexpected popstate relocation");
+  assert.equal(app.now, "/o/ws/st/f");
+  assert.equal(tab.here(), "/o/ws/st/f");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/f"]);
+  assert.deepEqual(tab.entries.map((e) => (e.state as { sf: number }).sf), [0, 1, 2]);
+});
+
+test("forwarding to missing tip D while browser is parked at B navigates to predecessor C before pushing D", () => {
+  const tab = new FaultyTab("/");
+  const app = new AppHistory(tab);
+  app.start("/o/ws/st/a");
+  app.open("/o/ws/st/b");
+  app.open("/o/ws/st/c");
+  app.appBack();
+  tab.land();
+  tab.failGo = 1;
+  app.appForward();
+  app.open("/o/ws/st/d");
+  app.appBack();
+  tab.land();
+  app.appBack();
+  tab.land();
+  assert.equal(app.now, "/o/ws/st/b");
+  assert.equal(tab.here(), "/o/ws/st/b");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c"]);
+
+  // Forward B -> C throws once more (browser stays at B while Pion advances to C).
+  tab.failGo = 1;
+  app.appForward();
+  assert.equal(app.now, "/o/ws/st/c");
+  assert.equal(tab.here(), "/o/ws/st/b");
+
+  // Restore APIs and forward C -> missing tip D: must navigate B -> C first, then push D.
+  app.appForward();
+  tab.land();
+  assert.deepEqual(app.went, []);
+  assert.equal(app.now, "/o/ws/st/d");
+  assert.equal(tab.here(), "/o/ws/st/d");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c", "/o/ws/st/d"]);
+  assert.deepEqual(tab.entries.map((e) => (e.state as { sf: number }).sf), [0, 1, 2, 3]);
+});

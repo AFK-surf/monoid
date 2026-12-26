@@ -148,12 +148,12 @@ export class PageHistory {
 
   #pushAt(next: number, path: string): void {
     const oldAt = this.#at;
-    if (this.#backedTip >= next) this.#backedTip = next - 1;
     try {
       this.#port.push({ sf: next }, path);
-      // Pushing from `oldAt` truncates any browser entries after `oldAt`, so skipped app entries before `next` lose their slots.
+      // Only update the slot map once pushState succeeds: old-branch entries >= next are truncated,
+      // and any skipped entries between oldAt and next now have no browser slot.
+      this.#clearMissingFrom(next);
       for (let k = oldAt + 1; k < next; k += 1) this.#missing.add(k);
-      this.#missing.delete(next);
       this.#at = next;
       this.#backedTip = next;
     } catch {
@@ -162,8 +162,19 @@ export class PageHistory {
   }
 
   #tryPushMissingTip(target: number, path: string): void {
-    if (this.#at !== this.#backedTip || target <= this.#backedTip) return;
-    this.#pushAt(target, path);
+    if (target <= this.#backedTip) return;
+    const pred = this.#prevBackedBefore(target);
+    if (pred === null) return;
+    if (this.#at === pred) {
+      this.#pushAt(target, path);
+      return;
+    }
+    const browserBy = this.#browserSteps(this.#at, pred);
+    if (browserBy === 0) {
+      this.#pushAt(target, path);
+      return;
+    }
+    this.#startGo(pred, browserBy, null, { push: { at: target, path } });
   }
 
   #swapSlot(target: number, path: string): void {
@@ -264,13 +275,12 @@ export class PageHistory {
     }
     if (op.kind === "push") {
       const next = op.target;
-      this.#clearMissingFrom(next);
-      if (this.#backedTip >= next) this.#backedTip = next - 1;
       if (this.#at < next && !this.#missing.has(this.#at)) {
         this.#pushAt(next, op.path);
         return;
       }
-      // Browser is parked at or ahead of `next` (or on a missing slot): step back to a valid predecessor so `pushState` truncates stale forward entries.
+      // Browser is parked at or ahead of `next` (or on a missing slot): compute step delta against the
+      // pre-branch slot map before pruning old `#missing` entries, and only prune once `pushState` settles.
       const pred = this.#prevBackedBefore(next);
       if (pred === null) {
         this.#missing.add(next);
