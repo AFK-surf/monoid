@@ -41,14 +41,14 @@ fn ta_chat() -> TaChat {
   TaChat::{ fake, db, md: store::MdStore::new(db, TA_ST), memo: ChatMessages::new() }
 }
 
-/// The chat with `agents` known of it, and `joined` in it, one after another (those agents, where it says none); `ever`,
-/// who ever joined it, as its station says once one of them was deleted for good (`everJoined`).
+/// The chat with `agents` known of it, and `joined` in it, one after another (those agents, where it says none); `kept`,
+/// the numbers they go by, as its station says them once one of them was deleted for good (`agentNumbers`).
 fn TaChat::shown(
   self : TaChat,
   agents : Array[String],
   said : Array[(Int, base_codec::Json)],
   joined : Array[String] = [],
-  ever : String = "",
+  kept : String = "",
 ) -> core_bus::TypedChatView {
   let row = "{\"id\":\"c\",\"thread\":42,\"agents\":[" + agents.join(",") + "]}"
   let meta = parse_json_or_null(row)
@@ -61,7 +61,7 @@ fn TaChat::shown(
   let members : Array[base_codec::Json] = []
   for key in keys { members.push(base_codec::json_obj([("session", base_codec::json_str(key))])) }
   let thread : Array[(String, base_codec::Json)] = [("title", base_codec::json_str("T")), ("sessions", base_codec::json_arr(members))]
-  if ever != "" { thread.push(("everJoined", parse_json_or_null(ever))) }
+  if kept != "" { thread.push(("agentNumbers", parse_json_or_null(kept))) }
   self.fake.threads.set(TA_ST + ":42", FakeThreadRow::{
     id: 42,
     last: Some(said.length()),
@@ -154,26 +154,26 @@ test "an agent keeps its number as another of its chat is deleted for good" {
   let all = chat.shown([ta_agent("one"), ta_agent("gone"), ta_agent("two")], said)
   ta_is(ta_names(all), "one=GPT-6.3 Astra · high #1/1, gone=GPT-6.3 Astra · high #2/2, two=GPT-6.3 Astra · high #3/3", "the three of them")
   ta_is(ta_heads(all), heads, "what each said")
-  let ever = "[\"one\",\"gone\",\"two\"]"
-  let left = chat.shown([ta_agent("one"), ta_agent("two")], said, ever~)
+  let kept = "{\"one\":1,\"gone\":2,\"two\":3}"
+  let left = chat.shown([ta_agent("one"), ta_agent("two")], said, kept~)
   ta_is(ta_names(left), "one=GPT-6.3 Astra · high #1/1, two=GPT-6.3 Astra · high #3/3", "one deleted")
   ta_is(ta_heads(left), heads, "and what it said is still its own")
   // (one that joins after comes after them all, and one that comes back is who it was)
-  let more = chat.shown([ta_agent("one"), ta_agent("two"), ta_agent("new")], said, ever~)
+  let more = chat.shown([ta_agent("one"), ta_agent("two"), ta_agent("new")], said, kept~)
   ta_is(ta_names(more), "one=GPT-6.3 Astra · high #1/1, two=GPT-6.3 Astra · high #3/3, new=GPT-6.3 Astra · high #4/4", "one more")
-  let back = chat.shown([ta_agent("one"), ta_agent("two"), ta_agent("gone")], said, ever~)
+  let back = chat.shown([ta_agent("one"), ta_agent("two"), ta_agent("gone")], said, kept~)
   ta_is(ta_names(back), "one=GPT-6.3 Astra · high #1/1, two=GPT-6.3 Astra · high #3/3, gone=GPT-6.3 Astra · high #2/2", "back")
   // (alone, its own number is not shown, but in what others said it is told from them)
-  let alone = chat.shown([ta_agent("two")], said, ever~)
+  let alone = chat.shown([ta_agent("two")], said, kept~)
   ta_is(ta_names(alone) + "; " + ta_heads(alone), "two=GPT-6.3 Astra · high; GPT-6.3 Astra · high #1, GPT-6.3 Astra · high #2, GPT-6.3 Astra · high", "the last one")
 }
 
-test "an agent keeps its number where its chat names no more of those deleted than their number" {
+test "an agent keeps its number where its chat numbers some of those deleted no more" {
   let chat = ta_chat()
   let said = [ta_said(1, "one"), ta_said(2, "forgotten"), ta_said(3, "gone"), ta_said(4, "two")]
-  let view = chat.shown([ta_agent("one"), ta_agent("two"), ta_agent("new")], said, ever="[2,\"one\",97,\"gone\",\"two\"]")
-  ta_is(ta_names(view), "one=GPT-6.3 Astra · high #3/3, two=GPT-6.3 Astra · high #102/102, new=GPT-6.3 Astra · high #103/103", "each after as many as were before it")
-  ta_is(ta_heads(view), "GPT-6.3 Astra · high #3, GPT-6.3 Astra · high, GPT-6.3 Astra · high #101, GPT-6.3 Astra · high #102", "one it names no more goes by no number, nor by another's")
+  let view = chat.shown([ta_agent("one"), ta_agent("two"), ta_agent("new")], said, kept="{\"two\":102,\"one\":3,\"gone\":101}")
+  ta_is(ta_names(view), "one=GPT-6.3 Astra · high #3/3, two=GPT-6.3 Astra · high #102/102, new=GPT-6.3 Astra · high #103/103", "each its own, whatever order they are said in")
+  ta_is(ta_heads(view), "GPT-6.3 Astra · high #3, GPT-6.3 Astra · high, GPT-6.3 Astra · high #101, GPT-6.3 Astra · high #102", "one it numbers no more goes by none, nor by another's")
 }
 
 test "an agent nothing is known of keeps its place and is told by it" {
@@ -196,10 +196,10 @@ test "a page that draws a chat's messages itself names its agents as the chat do
     ([ta_agent("one"), ta_agent("two", model="claude-opus-5-6")], [], ""),
     ([ta_agent("one"), ta_agent("two", effort="low"), ta_agent("three", model="claude-opus-5-6")], [], ""),
     ([ta_agent("one"), ta_agent("two")], ["gone", "one", "two"], ""),
-    ([ta_agent("one"), ta_agent("two")], [], "[4,\"one\",\"gone\",\"two\"]"),
+    ([ta_agent("one"), ta_agent("two")], [], "{\"one\":5,\"gone\":6,\"two\":7}"),
   ] {
-    let (agents, joined, ever) = of
-    let page = chat.shown(agents, [ta_said(1, "one")], joined=joined, ever=ever)
+    let (agents, joined, kept) = of
+    let page = chat.shown(agents, [ta_said(1, "one")], joined=joined, kept=kept)
     let names : Array[String] = []
     for a in page.agents.items { names.push(a.session.key + "=" + a.session.agent_text) }
     let head = match project_chat_head(chat.db, TA_ST, 42, "en", ChatReads::none()) { Some(h) => h.0; None => panic("no head") }

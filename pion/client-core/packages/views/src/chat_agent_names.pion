@@ -16,13 +16,13 @@ pub struct AgentNames {
   priv agents : Array[(String, Int, String)]
 }
 
-/// `joined`: the chat's sessions in the order they joined it, each with its number (`thread_agent_numbers`; one not among
-/// them comes after them); `running`: the session and the model (`agent_model_said`) of each agent known here.
+/// `joined`: the number of each session that ever joined the chat (`thread_agent_numbers`; one not among them comes after
+/// the last); `running`: the session and the model (`agent_model_said`) of each agent known here.
 pub fn AgentNames::of(joined : Array[(String, Int)], running : Array[(String, String)]) -> Option[AgentNames] {
   if joined.length() < 2 && running.length() < 2 { return None }
   let agents : Array[(String, Int, String)] = []
   let mut last = 0
-  for j in joined { agents.push((j.0, j.1, "")); last = j.1 }
+  for j in joined { agents.push((j.0, j.1, "")); if j.1 > last { last = j.1 } }
   for a in running {
     let mut at = -1
     for i in 0..<agents.length() { if agents[i].0 == a.0 { at = i } }

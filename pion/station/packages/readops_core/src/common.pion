@@ -694,7 +694,7 @@ pub fn thread_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
     None => ()
   }
   put_project_rev(out, col(r, "project_rev"))
-  put_ever_joined(out, col(r, "ever_joined"))
+  put_agent_numbers(out, col(r, "agent_numbers"))
   base_codec::json_obj(out)
 }
 
@@ -706,12 +706,12 @@ pub fn put_project_rev(out : Array[(String, base_codec::Json)], v : Option[base_
   }
 }
 
-/// `everJoined`: who ever joined it, in that order, those deleted for good too (station_store's `ever_joined.pion`), said
-/// only where one was: a reader numbers its agents by this, then by those of its `sessions` it does not name.
-pub fn put_ever_joined(out : Array[(String, base_codec::Json)], v : Option[base_codec::Json]) -> Unit {
+/// `agentNumbers`: the number each of its agents goes by, those deleted for good too (station_store's
+/// `agent_numbers.pion`), where it keeps them: whoever else is in its `sessions` comes after the last, as they joined.
+pub fn put_agent_numbers(out : Array[(String, base_codec::Json)], v : Option[base_codec::Json]) -> Unit {
   match v {
     Some(base_codec::Json::Str(s)) => match base_codec::json_parse(s) {
-      Ok(base_codec::Json::Arr(keys)) => if keys.length() > 0 { out.push(("everJoined", base_codec::json_arr(keys))) }
+      Ok(base_codec::Json::Obj(of)) => if of.length() > 0 { out.push(("agentNumbers", base_codec::json_obj(of))) }
       _ => ()
     }
     _ => ()
