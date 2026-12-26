@@ -265,9 +265,8 @@ test "retry now: a press that gives what is held and begins no turn leaves the s
       rn_hold(w, s, engine, db, owner, why)
       if how == "store" { br_ready(owner); rn_store_full(db) }
       let said = rn_press(w, s, engine, db, owner, rn_notice(db))
-      // (a turn that waits for its allowance is pressed as one that ended: told why at once)
-      debug_assert(said == (if how == "store" && why == "allowance" { "500 disk full" } else { "" }) && bpr_launched(told).length() == 0 && !owner.active.contains("s1"), at + ": none begun: " + said)
-      debug_assert(owner.waiting["s1"].due_mono_ms == 30000L && borrow_retry_delay_ms(owner, 0L) == -1L, at + ": one try of its own to come")
+      debug_assert(said == "" && bpr_launched(told).length() == 0 && !owner.active.contains("s1"), at + ": taken, none begun: " + said)
+      debug_assert(owner.waiting["s1"].due_mono_ms == 30000L && borrow_retry_delay_ms(owner, 0L) == -1L && rn_place(owner), at + ": one try of its own to come, its place kept for it")
       if how == "store" { rn_store_mended(db) }
       br_ready(owner)
       clock.advance(30000L)
@@ -285,7 +284,7 @@ test "retry now: a press that gives what is held and begins no turn leaves the s
     rn_store_mended(db)
     br_ready(owner)
     let again = rn_press(w, s, engine, db, owner, rn_notice(db))
-    debug_assert(first == "500 disk full" && again == "" && !rn_own_try(owner), "pressed again before that try: " + first + ", " + again)
+    debug_assert(first == "" && again == "" && !rn_own_try(owner), "pressed again before that try: " + first + ", " + again)
     br_received(w, db, owner, told)
   })
 }
@@ -541,6 +540,10 @@ test "retry now: a message held as its turn was left for a person is given by th
       let early = rn_press(w, s, engine, db, owner, bpr_body(1L))
       debug_assert(early == (if declared == "" { "409 session has pending messages" } else { "409 turn is not retryable" }) && !owner.waiting.contains("s1"), declared + ": on its way: " + early)
       fail_input(owner, "s1", match pending_newest_for(db, owner, "s1") { Ok(Some(n)) => n; _ => panic("nothing waits") })
+      jno_must_run(db, "ALTER TABLE deliveries RENAME TO deliveries_away", [])
+      let unread = rn_press(w, s, engine, db, owner, bpr_body(1L))
+      jno_must_run(db, "ALTER TABLE deliveries_away RENAME TO deliveries", [])
+      debug_assert(unread.starts_with("500 ") && owner.failed_input.contains("s1"), declared + ": what waits cannot be read, held as it was: " + unread)
       br_ready(owner)
       rn_store_full(db)
       let none = rn_press(w, s, engine, db, owner, bpr_body(1L))
@@ -732,8 +735,9 @@ test "retry now: told that it waits for room on its account, a chat goes on by i
 
 test "retry now: what a turn given up on may have read is given by the press too, once" (w : World) {
   // (the last turn, a notice's own: its start failed, to be tried again by itself ("waits") or not ("left"), or it was
-  // given the notice and lost its model ("read"; "read-now": pressed before what is held was looked at again)
-  for how in ["waits", "left", "read", "read-now"] {
+  // given the notice and lost its model ("read"; "read-now": pressed before what is held was looked at again). "refused": the
+  // press is refused, so that stays held as it was: a notice come since goes alone)
+  for how in ["waits", "left", "refused", "read", "read-now"] {
     bpr_run(w, "now-said-" + how, ["s1"], fn(s, engine, db, owner, told) {
       hs_say(db, 2, "add this too")
       let said : Array[String] = []
@@ -750,11 +754,21 @@ test "retry now: what a turn given up on may have read is given by the press too
       owner.active.set("s1", Running::{ ..r2_make_run(BPR_PROFILE, "n1", [BPR_PROFILE]), prompt: user_line("its task"), opening: true, pending: owner.active["s1"].pending })
       let taken = how == "read" || how == "read-now"
       if taken { uw_written(db, owner, "s1", "n1", false, owner.wall_ms(w)) }
-      let (why, kind) = if how == "left" { ("codex could not start", TurnFailKind::Model) } else { (rn_unreached(), TurnFailKind::Other) }
+      let ended = how == "left" || how == "refused"
+      let (why, kind) = if ended { ("codex could not start", TurnFailKind::Model) } else { (rn_unreached(), TurnFailKind::Other) }
       let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", "n1", Some(why), owner.data, owner.wall_ms(w), owner.mono_ms(), fail_kind=kind)
       if how != "read-now" { deliver("nothing more by itself yet") }
-      debug_assert(is_retrying_wait(ma_row(db, "SELECT * FROM turns WHERE id='n1'")) == (how != "left") && held_unanswered(owner, "s1") == (how == "read"), how + ": what holds it")
+      debug_assert(is_retrying_wait(ma_row(db, "SELECT * FROM turns WHERE id='n1'")) == !ended && held_unanswered(owner, "s1") == (how == "read"), how + ": what holds it")
       br_ready(owner)
+      if how == "refused" {
+        rn_store_full(db)
+        let refused = rn_press(w, s, engine, db, owner, rn_notice(db))
+        rn_store_mended(db)
+        debug_assert(refused == "500 disk full" && owner.notices.push(db, "s1", "one more job ended", owner.wall_ms(w)) is Ok(true), how + ": " + refused)
+        debug_assert(pt_deliver(w, db, owner, "s1", [], started, owner.wall_ms(w)).is_ok() && started.length() == 2, how + ": the notice starts one: " + started.join("|"))
+        debug_assert(started[1].contains("one more job ended") && !started[1].contains("add this too"), how + ": alone: " + started[1])
+        return
+      }
       let pressed = rn_press(w, s, engine, db, owner, rn_notice(db))
       debug_assert(pressed == "", how + ": refused: " + pressed)
       let sent = bpr_launched(told)

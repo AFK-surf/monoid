@@ -104,15 +104,18 @@ pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db
 
 // ── Messages put aside ──
 //
-// `deliveries.delivered_at` says when a message was given, and NULL that it waits to be. One put aside (-1) does neither: a
+// `deliveries.delivered_at` says when a message was given, and NULL that it waits to be. One put aside does neither: a
 // person gave up the wait it was held for (取消), so nobody gives it, counts it as waiting or goes by it, an older station
-// neither, till what they say next or their 重试 puts it back (host_sessions retry_now.pion).
+// neither, till what they say next puts back all that is aside, or their 重试 what that one 取消 put there (host_sessions
+// retry_now.pion). Its time is below zero: less the end of the turn whose wait they gave up, which goes with it.
 
-pub let PUT_ASIDE_SQL : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=-1 WHERE session=?1 AND delivered_at IS NULL"
+pub let PUT_ASIDE_SQL : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?2 WHERE session=?1 AND delivered_at IS NULL"
 
-pub let ASIDE_SQL : String = "SELECT rowid AS id FROM deliveries WHERE session=?1 AND delivered_at<0"
+pub let ASIDE_SQL : String = "SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at<0 LIMIT 1"
 
 pub let PUT_BACK_SQL : String = "UPDATE deliveries SET delivered_at=NULL WHERE session=?1 AND delivered_at<0"
+
+pub let PUT_BACK_OF_SQL : String = "UPDATE deliveries SET delivered_at=NULL WHERE session=?1 AND delivered_at=?2"
 
 /// All a session takes along to another station: what waits, and what was put aside, which a person may ask for there too.
 /// (Whoever picks a thread of it says `+thread`, or SQLite walks all the session was ever given there.)
@@ -122,26 +125,24 @@ pub let NOT_GIVEN_SQL : String = "SELECT * FROM deliveries INDEXED BY deliveries
 /// What was put aside went along (`?2`: when), so it is not asked for here again.
 pub let ASIDE_GONE_SQL : String = "UPDATE deliveries SET delivered_at=?2 WHERE session=?1 AND delivered_at<0"
 
-/// Puts aside what was said to `session` and waits. Its letters wait on.
-pub fn put_aside_in_tx(t : sql_db::Db, session : String) -> Result[Unit, sql_db::SqlError] {
-  let _ = t.run(pending_read_sql(t, PUT_ASIDE_SQL)?, [base_codec::json_str(session)])?
+fn aside_since(ended : Int64) -> base_codec::Json { sql_db::int64_to_json(if ended > 1L { 0L - ended } else { -1L }) }
+
+/// Puts aside what was said to `session` and waits, by the wait of its turn that ended at `ended`. Its letters wait on.
+pub fn put_aside_in_tx(t : sql_db::Db, session : String, ended : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run(pending_read_sql(t, PUT_ASIDE_SQL)?, [base_codec::json_str(session), aside_since(ended)])?
   Ok(())
 }
 
-/// What was put aside for `session` waits again. Answers its rows, for `put_aside_again`.
-pub fn put_back(db : sql_db::Db, session : String) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+/// What was put aside for `session` waits again: all of it, or (`ended`) by the wait of that turn alone. Whether any was.
+pub fn put_back(db : sql_db::Db, session : String, ended~ : Option[Int64] = None) -> Result[Bool, sql_db::SqlError] {
   let whose = [base_codec::json_str(session)]
-  let rows : Array[base_codec::Json] = []
-  for r in db.all(ASIDE_SQL, whose)? { rows.push(sql_db::row_val(r, "id")) }
-  if rows.length() > 0 { let _ = db.run(PUT_BACK_SQL, whose)? }
-  Ok(rows)
-}
-
-/// Puts `rows` (`put_back`) aside again, but any given since.
-pub fn put_aside_again(t : sql_db::Db, rows : Array[base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
-  if rows.length() == 0 { return Ok(()) }
-  let _ = t.run("UPDATE deliveries SET delivered_at=-1 WHERE rowid IN (SELECT value FROM json_each(?1)) AND delivered_at IS NULL", [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(rows)))])?
-  Ok(())
+  // (read first: most chats have none, and nothing is written for them)
+  if db.first(ASIDE_SQL, whose)?.is_none() { return Ok(false) }
+  let back = match ended {
+    None => db.run(PUT_BACK_SQL, whose)?
+    Some(at) => db.run(PUT_BACK_OF_SQL, [whose[0], aside_since(at)])?
+  }
+  Ok(back > 0)
 }
 
 /// A bound on what `pending_handed_db` takes: what came no later than the message `(at, thread, n)` (a thread's

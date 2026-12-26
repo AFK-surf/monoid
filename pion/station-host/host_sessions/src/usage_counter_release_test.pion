@@ -92,10 +92,18 @@ test "usage counter: positions let go after a pass are read again, and what is c
 
 fn ucr_flush(counter : UsageCounter, key : String) -> Unit {
   let gen = counter.changed_seq(key)
+  ucr_until(counter, "flush " + key, fn() -> Bool {
+    debug_assert(counter.failed_at(key) < gen, "flush " + key)
+    counter.flushed_at(key) >= gen
+  })
+}
+
+// The counter's thread goes on till `done`, its shell calls answered.
+fn ucr_until(counter : UsageCounter, what : String, done : () -> Bool) -> Unit {
   let deadline = host_shim::now_ms() + 5000L
-  while counter.flushed_at(key) < gen {
+  while !done() {
     let left = deadline - host_shim::now_ms()
-    debug_assert(left > 0L && !counter.is_dead() && counter.failed_at(key) < gen, "flush " + key)
+    debug_assert(left > 0L && !counter.is_dead(), what)
     match host_shim::wait(left) {
       Some(host_shim::HostEvent::ShellDone(d)) if d.id == usage_shell_id => {
         let _ = counter.done.send(UsageCompletion::{ error: d.error, json: d.json, bytes: match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None } })
@@ -151,4 +159,40 @@ test "usage counter: a sweep after idle saves usage with a fresh reader" (w : Wo
 
 test "usage counter: close interrupts a long idle wait" (w : World) {
   ucr_serve(w, false)
+}
+
+test "usage counter: a count asked for what waits alone holds no running turn to it, one after a pass over new calls does" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("hourly-asked")
+  debug_assert(host_native::acquire_shell(dir), "acquire shell")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "init schema")
+  let _ = hc_make_cfg_json(dir)
+  let hourly = HourlyCalls::new()
+  let counter = UsageCounter::new(hourly=Some(hourly))
+  let stop = host_runtime::CancelToken::new()
+  let exited : Channel[Bool] = Channel::new(1)
+  let calls = fn() -> Int { let mut n = 0; let by = hourly.snapshot().by_account; for k in by.keys() { n += by[k] }; n }
+  scope(w, fn(s : Scope) -> Unit {
+    // (a process's first pass, over every chat, with the count at its end: one pass, both asked before it begins)
+    let _ = hourly.enable_and_request(clock_now_ms(w))
+    let _ = counter.changed_seq("")
+    spawn(s, fn() -> Unit { counter.serve(w, dir, 1L, stop); let _ = exited.send(true) })
+    ucr_until(counter, "first", fn() -> Bool { hourly.snapshot().ready })
+    debug_assert(hourly.take_made() && !hourly.take_made(), "the first count")
+    hc_insert_usage(db, "u1", clock_now_ms(w), "s1", "p1", "claude", 3, 0)
+    hourly.request_refresh()
+    ucr_until(counter, "asked", fn() -> Bool { calls() == 3 })
+    debug_assert(!hourly.take_made(), "counted for who asked alone")
+    hc_insert_usage(db, "u2", clock_now_ms(w), "s1", "p1", "claude", 4, 0)
+    let _ = counter.changed_seq("s1")
+    ucr_until(counter, "made", fn() -> Bool { calls() == 7 })
+    debug_assert(hourly.take_made(), "counted after a pass over new calls")
+    host_runtime::cancel(stop)
+    counter.wake.close()
+    debug_assert(exited.recv_timeout(2000L) == Ok(Some(true)), "over")
+  })
+  db.close()
+  host_native::release_shell()
+  uc_rm_rf(dir)
 }

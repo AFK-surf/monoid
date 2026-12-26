@@ -599,7 +599,7 @@ fn pending_batches_read(
   let mut back = false
   for b in found.0 {
     // (not written: their words go alone)
-    if b.person.is_some() && station_store::put_back(db, text_column(b.session, "key")).unwrap_or([]).length() > 0 { back = true }
+    if b.person.is_some() && station_store::put_back(db, text_column(b.session, "key")).unwrap_or(false) { back = true }
   }
   if back { inbox_batches(db, notices, None, active, bots, data, people, held) } else { Ok(found) }
 }
@@ -1029,7 +1029,7 @@ fn deliver_pending_with(
       _ => ()
     }
     // (what 取消 left waits for a person: retry_now.pion)
-    if key != pressed && hold_left(db, owner, key, newest) is Err(_) { continue }
+    if key != pressed && hold_left(db, owner, key, newest) is Err(_) { look_failed(owner); continue }
     hydrate_restored_retry_wait(db, owner, key, newest)
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(s, row) => { held("files"); continue }; _ => () }
@@ -1119,7 +1119,7 @@ fn deliver_pending_with(
     let (notes_text, next_told) = if running.is_some() { ("", None) } else {
       match prepare_turn_notes_and_instructions(db, owner, row, isolated, home_ws_res) {
         Ok(pair) => pair
-        Err(_) => continue
+        Err(_) => { look_failed(owner); continue }
       }
     }
     let notes_prefix = if notes_text == "" { "" } else { notes_text + "\n\n" }
@@ -1299,7 +1299,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let now = owner.wall_ms(w).to_double()
       // (an afresh not rotated yet: rotated first; while it cannot be, nothing starts in the old context)
       match ensure_pending_afresh(Some(w), db, owner, row, key, now.to_int64()) {
-        Err(err) => { io_eprintln(w, err); return Ok(false) }
+        Err(err) => { io_eprintln(w, err); look_failed(owner); return Ok(false) }
         Ok(_) => ()
       }
       // Job notices and messages share this idle entry. Steers and control turns start elsewhere.
@@ -1394,7 +1394,12 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     step~,
     pressed~,
   ) }) }
-  if only_keys.is_some() { return give(s, None) }
-  owner.inbox_changed = false
-  owner.failover.catch_up.within_scope(s, fn() -> Int64 { owner.mono_ms() }, give)
+  // (one for some chats alone, or a step of a station's start, settles nothing left before it)
+  if only_keys.is_none() && !owner.failover.catch_up.on { owner.failover.look_again.cut = false }
+  let given = if only_keys.is_some() { give(s, None) } else {
+    owner.inbox_changed = false
+    owner.failover.catch_up.within_scope(s, fn() -> Int64 { owner.mono_ms() }, give)
+  }
+  look_over(owner, given is Err(_))
+  given
 }

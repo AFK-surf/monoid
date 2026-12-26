@@ -1,0 +1,102 @@
+import "base_codec"
+import "sql_db"
+
+// A look at the inbox the store cut short, or that left a message there for it, is made again (look_again.pion).
+
+// `ms` later s1's place and login are there, and the actor comes back for what is due.
+fn la_later(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, ms : Int64) -> Unit {
+  clock.advance(ms)
+  br_ready(owner)
+  fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+}
+
+test "look again: one the store cut short is made again, each time later and a minute apart at most, till one goes through" (w : World) {
+  bpr_run(w, "look-again", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    jno_must_run(db, "UPDATE threads SET title='Named'", [])
+    let _ = rn_said(db, owner)
+    for round in ["at first", "after one went through"] {
+      let owed = fn() -> Int64 { waiting_delay_ms(owner, clock.now_mono()) }
+      rn_store_full(db)
+      br_ready(owner)
+      debug_assert(deliver_pending(w, s, engine, db, owner) is Err(_), round + ": cut short")
+      for wait in [1000L, 2000L, 4000L, 8000L, 16000L, 32000L, 60000L, 60000L] {
+        debug_assert(owed() == wait, round + ": again in " + owed().to_string() + ", not " + wait.to_string())
+        // (one made before that for another reason, cut short too, puts it off no further)
+        clock.advance(wait - 1L)
+        br_ready(owner)
+        debug_assert(deliver_pending(w, s, engine, db, owner) is Err(_) && owed() == 1L, round + ": put off to " + owed().to_string())
+        la_later(w, s, engine, db, owner, clock, 1L)
+      }
+      rn_store_mended(db)
+      debug_assert(bpr_launched(told).length() == 0, round + ": nothing went")
+      la_later(w, s, engine, db, owner, clock, 60000L)
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == 1 && sent[0].contains("hi") && owed() == -1L, round + ": it goes, and none is owed: " + sent.join("|"))
+      ln_over(w, s, engine, db, owner, clock, true, "all_done")
+      // (its account's place given back, and the message there once more)
+      owner.release_slot("s1")
+      jno_must_run(db, "UPDATE deliveries SET delivered_at=NULL WHERE session='s1'", [])
+    }
+  })
+}
+
+test "look again: one that leaves a chat's message for a write or a read that failed gives the others theirs, and is made again" (w : World) {
+  // (s1's "context" to be rotated first, or its "notes" to be told with it; "read": how its last turn ended, as every chat's)
+  for how in ["context", "notes", "read"] {
+    bpr_run(w, "look-left-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      jno_must_run(db, "UPDATE threads SET title='Named'", [])
+      jno_must_run(db, "UPDATE sessions SET profile_pinned=1", [])
+      rn_other_account(db, owner)
+      jno_must_run(db, "UPDATE sessions SET profile='alt' WHERE key='s2'", [])
+      let _ = rn_said(db, owner)
+      jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(2,1,'s2')", [])
+      let room = text_column(ma_row(db, "SELECT workspace FROM sessions WHERE key='s1'"), "workspace")
+      match how {
+        "context" => {
+          jno_must_run(db, "UPDATE sessions SET runtime_session_id='r-s1' WHERE key='s1'", [])
+          owner.afresh_pending.set("s1", true)
+          af_fail_rotation(db)
+        }
+        "notes" => jno_must_run(db, "UPDATE sessions SET told_notes=0,workspace='' WHERE key='s1'", [])
+        _ => jno_must_run(db, "ALTER TABLE turns RENAME TO turns_away", [])
+      }
+      let owed = fn() -> Int64 { waiting_delay_ms(owner, clock.now_mono()) }
+      br_ready(owner)
+      let _ = deliver_pending(w, s, engine, db, owner)
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == (if how == "read" { 0 } else { 1 }) && !sent.join("|").contains("s1:"), how + ": went: " + sent.join("|"))
+      // (a look for another chat alone settles nothing of it)
+      debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some(["s2"])).is_ok() && owed() == LOOK_AGAIN_FIRST_MS, how + ": again in " + owed().to_string())
+      match how {
+        "context" => jno_must_run(db, "DROP TRIGGER af_no_rotate", [])
+        "notes" => jno_must_run(db, "UPDATE sessions SET workspace=?1 WHERE key='s1'", [base_codec::json_str(room)])
+        _ => jno_must_run(db, "ALTER TABLE turns_away RENAME TO turns", [])
+      }
+      la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
+      let went = bpr_launched(told)
+      debug_assert(went.length() == (if how == "read" { 2 } else { 1 }) && went.join("|").contains("s1:") && owed() == -1L, how + ": went as it was made again: " + went.join("|"))
+      for key in ["s1", "s2"] { owner.active[key].input.release(w) }
+    })
+  }
+}
+
+test "look again: what a step of a station's start left is owed still after the next" (w : World) {
+  cu_run(w, "left", 4, fn(s, r) {
+    for i in 1..=4 { cu_waits(r, i, 1, "hi") }
+    let room = text_column(ma_row(r.db, "SELECT workspace FROM sessions WHERE key='c1'"), "workspace")
+    jno_must_run(r.db, "UPDATE sessions SET told_notes=0,workspace='' WHERE key='c1'", [])
+    r.owner.failover.catch_up.begin(r.owner.mono_ms())
+    debug_assert(cu_step(w, s, r).is_ok(), "the first step")
+    cu_is(cu_begun(r), "c2,c3", "the first step")
+    debug_assert(cu_step(w, s, r).is_ok() && !r.owner.failover.catch_up.on, "the last step")
+    cu_is(cu_begun(r), "c4", "the last step")
+    jno_must_run(r.db, "UPDATE sessions SET workspace=?1 WHERE key='c1'", [base_codec::json_str(room)])
+    r.clock.advance(LOOK_AGAIN_FIRST_MS)
+    fire_due_waiting(w, s, r.engine, r.db, r.owner, r.owner.mono_ms())
+    cu_is(cu_begun(r), "c1", "made again")
+  })
+}

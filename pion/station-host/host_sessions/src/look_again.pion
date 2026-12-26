@@ -1,0 +1,47 @@
+// A look at the inbox (`deliver_pending`) the store cut short, or that left a message there for a write or a read that failed.
+// What asked for it (room on an account, a login come, a wait that is over) is used up as it is made, and nothing else may
+// come for what it left, of that chat or of those after it. So it is made again, whole, till one went through.
+
+// timer: backoff.
+let LOOK_AGAIN_FIRST_MS : Int64 = 1000L
+let LOOK_AGAIN_MOST_MS : Int64 = 60000L
+
+struct LookAgain {
+  // When it is made again (monotonic; -1: none is owed).
+  mut due_mono_ms : Int64
+  mut tries : Int
+  // Whether something was left so since the last whole look began.
+  mut cut : Bool
+}
+
+fn LookAgain::new() -> LookAgain { LookAgain::{ due_mono_ms: -1L, tries: 0, cut: false } }
+
+// How long until then: -1 with none owed.
+fn LookAgain::delay(self : LookAgain, now_mono_ms : Int64) -> Int64 {
+  if self.due_mono_ms < 0L { -1L } else if self.due_mono_ms > now_mono_ms { self.due_mono_ms - now_mono_ms } else { 0L }
+}
+
+// Whether that is now: who asks makes it.
+fn LookAgain::take_due(self : LookAgain, now_mono_ms : Int64) -> Bool {
+  if self.delay(now_mono_ms) != 0L { return false }
+  self.due_mono_ms = -1L
+  true
+}
+
+// A look is over: `failed`, cut short by the store. None is owed any more where nothing was left so.
+fn look_over(owner : TurnOwner, failed : Bool) -> Unit {
+  let again = owner.failover.look_again
+  if failed { look_failed(owner) } else if !again.cut { again.due_mono_ms = -1L; again.tries = 0 }
+}
+
+// The look under way leaves a message waiting there though nothing else keeps it.
+fn look_failed(owner : TurnOwner) -> Unit {
+  let again = owner.failover.look_again
+  again.cut = true
+  // (one owed already comes no later for this)
+  if again.due_mono_ms >= 0L { return }
+  let mut wait = LOOK_AGAIN_FIRST_MS
+  for _ in 0..<again.tries { if wait < LOOK_AGAIN_MOST_MS { wait = wait * 2L } }
+  again.tries += 1
+  again.due_mono_ms = owner.mono_ms() + (if wait < LOOK_AGAIN_MOST_MS { wait } else { LOOK_AGAIN_MOST_MS })
+}

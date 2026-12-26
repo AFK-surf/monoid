@@ -16,11 +16,12 @@ import "station_store"
 //   turn began. Not marked, it would go before its time, by itself after 取消, or keep 重试 from being offered or taken.
 // - What 取消 left is a person's to give. What was said is put aside in the store with it (`stop_wait_in_db`), out of the
 //   inbox: nothing that goes by what waits (a notice's turn, what an agent may post, the chat's state, the station it goes
-//   to) takes it for that. All that is aside waits again with the next thing a person says (`pending_batches_read`), or by
-//   their 重试 on the notice of a turn 取消 ended, written before anything is let go of or asked for it (`left_asked`):
-//   where no turn begins at once it goes by itself from then on, by the next process too. One refused puts it aside again
-//   (`left_refused`). What else waited, a letter or a notice, is held in the inbox while the chat stands by that turn and
-//   nothing came since (`hold_left`), whatever let go of its mark or brought the chat here.
+//   to) takes it for that. All that is aside waits again with the next thing a person says (`pending_batches_read`). Their
+//   重试 on the notice of a turn 取消 ended brings back what that one 取消 put aside, no other's. It is refused before
+//   anything of it is written, or taken for good (`left_asked`): where no turn begins at once what it brought back goes by
+//   itself from then on, by the next process too, and one more press gives it again (`was_asked`). What else waited, a letter
+//   or a notice, is held in the inbox while the chat stands by that turn and nothing came since (`hold_left`), whatever let
+//   go of its mark or brought the chat here.
 // - A press makes that try itself, or another turn in its stead (`own_try_over`); anything else that ends it lets go of all
 //   the chat waits for (`wait_let_go`), what is held left to who asks. Where no turn begins (a press, a change of its
 //   settings or account, that try itself as it comes due: its login gone, its account full, the store not written) that is
@@ -64,7 +65,7 @@ fn held_as_wait_ends(db : sql_db::Db, owner : TurnOwner, key : String) -> (Bool,
 fn give_held_now(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Result[RetryFailedOutcome, RetryFailedErr]] {
   // (it goes to another station, or a process may act on what it holds yet: the station's own try waits for that too)
   if begins_held(owner, key) || moving_here(owner, key) { return Some(Err(RetryFailedErr::RetryBusy(409, "session is busy"))) }
-  if !has_pending_delivery(db, key, notices=Some(owner.notices)) { return None }
+  if has_pending_delivery_checked(db, key, notices=Some(owner.notices)) is Ok(false) { return None }
   // (what a turn given up on may have read is given again too: held_said.pion)
   let (held, said) = (owner.failed_input.get(key), owner.failover.held_said.get(key))
   let _ = owner.failover.held_said.remove(key)
@@ -73,13 +74,21 @@ fn give_held_now(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   match deliver_pending(w, s, e, db, owner, only_keys=Some([key]), pressed=key) {
     Ok(_) => Some(Ok(RetryFailedOutcome::ViaDeliverPending))
     Err(err) => {
-      // (with no try of the station's to give it: held as it was, for the next press, which asks for a place anew)
-      if !owner.active.contains(key) && own_try_since(db, key) is Ok(None) {
-        owner.release_slot(key)
-        match held { Some(newest) => fail_input(owner, key, newest); None => () }
-        match said { Some(words) => owner.failover.held_said.set(key, words); None => () }
+      if owner.active.contains(key) { return Some(Err(RetryFailedErr::RetryTransient(500, err))) }
+      let by_itself = !(own_try_since(db, key) is Ok(None))
+      // (with no try of the station's to come, whatever gives it asks for a place anew)
+      if !by_itself { owner.release_slot(key) }
+      match held {
+        // (refused: held as it was)
+        Some(newest) if !by_itself => {
+          fail_input(owner, key, newest)
+          match said { Some(words) => owner.failover.held_said.set(key, words); None => () }
+          Some(Err(RetryFailedErr::RetryTransient(500, err)))
+        }
+        // (taken: it is for that try, or 取消 left it and it is asked for in the store. Held no more, it is given as the store
+        // takes its turn, look_again.pion)
+        _ => { io_eprintln(w, err); Some(Ok(RetryFailedOutcome::Waiting)) }
       }
-      Some(Err(RetryFailedErr::RetryTransient(500, err)))
     }
   }
 }
@@ -107,14 +116,17 @@ fn wait_let_go(owner : TurnOwner, key : String) -> Unit {
   owner.inbox_changed = true
 }
 
-// That `key` waits ended in the store. What is `held` for it is put aside there, so no mark here holds it any more.
+// That `key` waits ended in the store. What is `held` for it is put aside there, so no mark here holds it any more. A move of
+// it that is not settled yet is called off: the station it goes to was told that it waits, and would go on with it.
 fn wait_stopped(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool) -> Result[Bool, sql_db::SqlError] {
   let stopped = stop_wait_in_db(db, key, held~)?
-  if stopped && held {
+  if !stopped { return Ok(false) }
+  cancel_in_flight_handoff(owner, key)
+  if held {
     clear_failed_input(owner, key)
     let _ = owner.failover.held_said.remove(key)
   }
-  Ok(stopped)
+  Ok(true)
 }
 
 // Whether `last` waits for the station's own try, or for its allowance to try it then.
@@ -134,20 +146,16 @@ fn left_since(db : sql_db::Db, key : String) -> Result[Option[Int64], sql_db::Sq
   match standing_turn(db, key)? { Some(last) if was_left(last) => Ok(Some(int_column(last, "ended_at"))); _ => Ok(None) }
 }
 
-// A person asks for what `turn` left so (`was_left`): it is a failed turn like any other from here on, and what was put aside
-// waits again, answered for `left_refused`.
-fn left_asked(db : sql_db::Db, key : String, turn : base_codec::Json) -> Result[Array[base_codec::Json], sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[Array[base_codec::Json], sql_db::SqlError] {
-    let _ = t.run_outflow_session("UPDATE turns SET detail='other: stopped' WHERE id=?1 AND outcome='failed' AND detail='other: stopped while waiting'", [turn], key)?
-    station_store::put_back(t, key)
-  })
-}
+// Whether a person asked for what `last` left so (`left_asked`), and no turn began since.
+fn was_asked(last : Map[String, base_codec::Json]) -> Bool { text_column(last, "outcome") == "failed" && text_column(last, "detail") == "other: stopped" }
 
-// They were refused: `turn` and what waited again for it as they were.
-fn left_refused(db : sql_db::Db, key : String, turn : base_codec::Json, back : Array[base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
+// A person asks for what `last` left so (`was_left`): it is a failed turn like any other from here on, and what was put
+// aside with it waits again.
+fn left_asked(db : sql_db::Db, key : String, last : Map[String, base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = t.run_outflow_session("UPDATE turns SET detail='other: stopped while waiting' WHERE id=?1 AND outcome='failed' AND detail='other: stopped'", [turn], key)?
-    station_store::put_aside_again(t, back)
+    let _ = t.run_outflow_session("UPDATE turns SET detail='other: stopped' WHERE id=?1 AND outcome='failed' AND detail='other: stopped while waiting'", [sql_db::row_val(last, "id")], key)?
+    let _ = station_store::put_back(t, key, ended=Some(int_column(last, "ended_at")))?
+    Ok(())
   })
 }
 
@@ -186,11 +194,8 @@ fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   let due = owner.mono_ms() + secs * 1000L
   // (not read now: read again as that try is due)
   if own_try_since(db, key) is Ok(None) {
-    // (queued at its full account, as its chat was told: its place there, or what its inbox has to give takes it as looked at)
-    if is_any_cap_paused_in_db(db, key) {
-      restore_cap_waits(db, owner, Map::new(), due, only=Some(key))
-      if !owner.failover.cap_queue.is_queued(key) { owner.inbox_changed = true }
-    }
+    // (queued at its full account, as its chat was told: its place there)
+    if is_any_cap_paused_in_db(db, key) { restore_cap_waits(db, owner, Map::new(), due, only=Some(key)) }
     return
   }
   match standing_turn(db, key) {

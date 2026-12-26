@@ -224,10 +224,13 @@ fn letters_for(t : sql_db::Db, state : station_store::HandoverImportState, rows 
       if tm.remote_id != remote { continue }
       let mut here = n
       for p in tm.ls { let (a,b) = p; if a == n { here = b } }
-      // (what it put in, kept for its drop to take out)
-      if t.run("INSERT OR IGNORE INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[sql_db::int64_to_json(tm.local_id),sql_db::int64_to_json(here),sql_db::row_val(r,"session")])? > 0 {
-        made.push([("thread",sql_db::int64_to_json(tm.local_id)),("n",sql_db::int64_to_json(here)),("session",sql_db::row_val(r,"session"))])
-      }
+      // (what it put in, kept for its drop to take out; one left here as the chat went waits again)
+      let whose = [("thread",sql_db::int64_to_json(tm.local_id)),("n",sql_db::int64_to_json(here)),("session",sql_db::row_val(r,"session"))]
+      if t.run("INSERT OR IGNORE INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[whose[0].1,whose[1].1,whose[2].1])? > 0 { made.push(whose); continue }
+      let copy : Map[String,base_codec::Json] = Map::new()
+      for kv in whose { copy.set(kv.0,kv.1) }
+      copy.set("delivered_at",base_codec::json_null())
+      station_store::take_row_back(t,state,"letter_deliveries",["thread","n","session"],copy)?
     }
   }
   Ok(made)

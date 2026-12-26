@@ -23,8 +23,6 @@ struct HourlyCallsSnapshot {
   as_of_ms : Int64
   by_account : Map[String, Int]
   rev : Int64
-  // The `rev` an account's calls last rose at, or began to be known.
-  rose : Int64
 }
 
 struct UsageWakeFlag {
@@ -58,7 +56,9 @@ struct HourlyCallsInner {
   mut as_of_ms : Int64
   mut by_account : Map[String, Int]
   mut rev : Int64
-  mut rose : Int64
+  // Whether running turns are still to be held to the count: a pass over new calls changed it, or was to. One made for what
+  // waits alone (`hourly_look_due`) finds none, but calls that left the hour.
+  mut made : Bool
   mut refresh_needed : Bool
   mut last_ask_ms : Int64
 }
@@ -77,7 +77,7 @@ fn HourlyCalls::new() -> HourlyCalls {
       as_of_ms: 0L,
       by_account: Map::new(),
       rev: 0L,
-      rose: 0L,
+      made: true,
       refresh_needed: false,
       last_ask_ms: 0L,
     }),
@@ -93,26 +93,19 @@ fn hourly_maps_equal(a : Map[String, Int], b : Map[String, Int]) -> Bool {
   true
 }
 
-fn hourly_calls_rose(before : Map[String, Int], after : Map[String, Int]) -> Bool {
-  for k in after.keys() {
-    if after[k] > before.get(k).unwrap_or(0) { return true }
-  }
-  false
-}
-
 fn HourlyCalls::is_enabled(self : HourlyCalls) -> Bool {
   self.state.with_lock(fn(st) { st.enabled })
 }
 
 fn HourlyCalls::snapshot(self : HourlyCalls) -> HourlyCallsSnapshot {
-  let (enabled, ready, error, as_of_ms, rev, rose, entries) = self.state.with_lock(fn(st) {
+  let (enabled, ready, error, as_of_ms, rev, entries) = self.state.with_lock(fn(st) {
     let es : Array[(String, Int)] = []
     for k in st.by_account.keys() { es.push((k, st.by_account[k])) }
-    (st.enabled, st.ready, st.error, st.as_of_ms, st.rev, st.rose, es.to_imm())
+    (st.enabled, st.ready, st.error, st.as_of_ms, st.rev, es.to_imm())
   })
   let by_account : Map[String, Int] = Map::new()
   for pair in entries { by_account.set(pair.0, pair.1) }
-  HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev, rose }
+  HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev }
 }
 
 fn HourlyCalls::take_refresh_needed(self : HourlyCalls) -> Bool {
@@ -134,7 +127,7 @@ fn HourlyCalls::request_refresh(self : HourlyCalls, enable~ : Bool = false) -> U
 // Enables background counting on first sight of `maxCallsPerHour` and requests a refresh when not yet ready.
 // Retries failed refreshes after a 5s cooldown to prevent wake/refresh spin loops.
 fn HourlyCalls::enable_and_request(self : HourlyCalls, now_ms : Int64) -> HourlyCallsSnapshot {
-  let (enabled, ready, error, as_of_ms, rev, rose, entries, ask) = self.state.with_lock(fn(st) {
+  let (enabled, ready, error, as_of_ms, rev, entries, ask) = self.state.with_lock(fn(st) {
     let mut ask = false
     if !st.enabled {
       st.enabled = true
@@ -148,34 +141,38 @@ fn HourlyCalls::enable_and_request(self : HourlyCalls, now_ms : Int64) -> Hourly
     }
     let es : Array[(String, Int)] = []
     for k in st.by_account.keys() { es.push((k, st.by_account[k])) }
-    (st.enabled, st.ready, st.error, st.as_of_ms, st.rev, st.rose, es.to_imm(), ask)
+    (st.enabled, st.ready, st.error, st.as_of_ms, st.rev, es.to_imm(), ask)
   })
   if ask { self.wake.tell() }
   let by_account : Map[String, Int] = Map::new()
   for pair in entries { by_account.set(pair.0, pair.1) }
-  HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev, rose }
+  HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev }
 }
 
-fn HourlyCalls::set_ready(self : HourlyCalls, as_of_ms : Int64, by_account : Map[String, Int]) -> Bool {
+// `asked`: counted for who asked alone, over no new calls.
+fn HourlyCalls::set_ready(self : HourlyCalls, as_of_ms : Int64, by_account : Map[String, Int], asked~ : Bool = false) -> Bool {
   let changed = self.state.with_lock(fn(st) {
     let next : Map[String, Int] = Map::new()
     for k in by_account.keys() { next.set(k, by_account[k]) }
     let changed = !st.ready || st.error != "" || !hourly_maps_equal(st.by_account, next)
-    let rose = !st.ready || hourly_calls_rose(st.by_account, next)
     st.as_of_ms = as_of_ms
     st.ready = true
     st.error = ""
     st.by_account.clear()
     for k in next.keys() { st.by_account.set(k, next[k]) }
-    if changed { st.rev = st.rev + 1L }
-    if rose { st.rose = st.rev }
+    if changed { st.rev = st.rev + 1L; if !asked { st.made = true } }
     changed
   })
   if changed { wake() }
   changed
 }
 
-fn HourlyCalls::set_error(self : HourlyCalls, as_of_ms : Int64, err : String) -> Bool {
+// Whether running turns are to be held to the count now (`made`), once for each.
+fn HourlyCalls::take_made(self : HourlyCalls) -> Bool {
+  self.state.with_lock(fn(st) { let made = st.made; st.made = false; made })
+}
+
+fn HourlyCalls::set_error(self : HourlyCalls, as_of_ms : Int64, err : String, asked~ : Bool = false) -> Bool {
   let changed = self.state.with_lock(fn(st) {
     let changed = st.ready || st.error != err
     st.as_of_ms = as_of_ms
@@ -183,6 +180,7 @@ fn HourlyCalls::set_error(self : HourlyCalls, as_of_ms : Int64, err : String) ->
     st.error = err
     st.by_account = Map::new()
     if changed { st.rev = st.rev + 1L }
+    if !asked { st.made = true }
     changed
   })
   if changed { wake() }
@@ -317,14 +315,14 @@ fn compute_hourly_calls(db : sql_db::Db, cfg : base_codec::Json, data : String, 
   Ok(out)
 }
 
-fn refresh_hourly_calls_into(hc : HourlyCalls, db : sql_db::Db, data : String, now_ms : Int64) -> Bool {
+fn refresh_hourly_calls_into(hc : HourlyCalls, db : sql_db::Db, data : String, now_ms : Int64, asked~ : Bool = false) -> Bool {
   let cfg = match failover_disk_json(None, data + "/config.json") {
     Ok(j) => j
-    Err(e) => return hc.set_error(now_ms, "hourly call counter: cannot read config.json: " + e)
+    Err(e) => return hc.set_error(now_ms, "hourly call counter: cannot read config.json: " + e, asked~)
   }
   match compute_hourly_calls(db, cfg, data, now_ms) {
-    Ok(counts) => hc.set_ready(now_ms, counts)
-    Err(e) => hc.set_error(now_ms, e)
+    Ok(counts) => hc.set_ready(now_ms, counts, asked~)
+    Err(e) => hc.set_error(now_ms, e, asked~)
   }
 }
 
@@ -437,8 +435,7 @@ fn rate_cap_pause_and_notice(
     } else {
       told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
     }
-    // (left in line untold, its `turn` "": the next look asks again, and tells it then)
-    Err(_) => queue.queued.set(key, CapPausedInfo::{ ..info, turn: "" })
+    Err(_) => { let _ = queue.remove(key); look_failed(owner) }
   }
 }
 
@@ -467,8 +464,7 @@ fn rate_cap_pause_after_stop(
 // Verifies the session's stored profile and active turn still match before stopping mid-turn.
 fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Unit {
   let hsnap = owner.failover.hourly_calls.snapshot()
-  let seen = owner.failover.hourly_calls_seen_rev
-  if !hsnap.enabled || hsnap.rev == seen { return }
+  if !hsnap.enabled || hsnap.rev == owner.failover.hourly_calls_seen_rev { return }
   owner.failover.hourly_calls_seen_rev = hsnap.rev
   if !hsnap.ready {
     if hsnap.error != "" { io_eprintln(w, "RATE_CAP_PROTECTION_UNAVAILABLE: " + hsnap.error) }
@@ -479,8 +475,8 @@ fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now
   let raw = match prop(cfg, "profiles") { Arr(xs) => xs; _ => [] }
   let positions = Some(first_profile_positions(raw))
   let snap = ProfileStatusSnapshot::load(db)
-  // (where calls only left the hour none was made: a turn a person let begin past the limit is not stopped before its first)
-  if hsnap.rose > seen && owner.active.length() > 0 {
+  // (not where none was made since: a turn a person let begin past the limit would be stopped before its first)
+  if owner.failover.hourly_calls.take_made() && owner.active.length() > 0 {
     let keys = owner.active.keys()
     for key in keys {
       let run = match owner.active.get(key) { Some(r) => r; None => continue }

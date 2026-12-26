@@ -559,6 +559,8 @@ fn stop_remote_connect_sessions(
           match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
           let _ = owner.afresh_pending.remove(key)
           wait_let_go(owner, key)
+          // (as `wait_stopped` does)
+          if stopped_wait { cancel_in_flight_handoff(owner, key) }
           if !keep_failed_retry { clear_failed_input(owner, key) }
           let _ = owner.nudging.remove(key)
           owner.failover.tools.reset_restarts(key)

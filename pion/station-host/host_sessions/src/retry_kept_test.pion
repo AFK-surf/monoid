@@ -177,27 +177,56 @@ test "retry kept: what a person asked for again is given by the next process, wh
   }
 }
 
-test "retry kept: a press on what was left for a person that the store does not take is said, and changes nothing, for the next process neither" (w : World) {
-  for by in rk_leavers() { for next in [false, true] {
-    bpr_run(w, "kept-unpressed-" + by + "-" + next.to_string(), ["s1"], fn(s, engine, db, base, told) {
+test "retry kept: a press on what was left for a person is taken though the store takes no turn yet, and gives it once as that does; one the store does not take is said" (w : World) {
+  // ("pressed": none taken as it is pressed; "asked": nor as the place and the login it asked for come; "again": as
+  // "pressed", and pressed once more, which gives it at once; "beside": as "pressed", an agent's letter that waited too held
+  // here with it. Then given here, or by the "next" process)
+  for by in rk_leavers() { for when in ["pressed", "asked", "again", "beside"] { for next in [false, true] {
+    bpr_run(w, "kept-untaken-" + by + "-" + when, ["s1"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let before = br_clock_owner(base, clock)
-      let at = by + (if next { ", the next process" } else { "" })
+      let at = by + ", " + when + (if next { ", the next process" } else { "" })
       rk_leave(w, s, engine, db, before, by)
-      br_ready(before)
-      rn_store_full(db)
+      if when == "beside" {
+        // (come before that wait was over)
+        jno_must_run(db, "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,1,'l1','agent','a','the report is in',1,'{}')", [])
+        jno_must_run(db, "INSERT INTO letter_deliveries(thread,n,session) VALUES(1,1,'s1')", [])
+        debug_assert(deliver_pending(w, s, engine, db, before).is_ok() && before.failed_input.contains("s1") && bpr_launched(told).length() == 0, at + ": held")
+      }
+      if when != "asked" { br_ready(before); rn_store_full(db) }
       let said = rn_press(w, s, engine, db, before, rn_notice(db))
+      if when == "asked" {
+        rn_store_full(db)
+        br_ready(before)
+        debug_assert(deliver_pending(w, s, engine, db, before) is Err(_), at + ": not taken as they come")
+        before.inbox_changed = false
+      }
       rn_store_mended(db)
-      debug_assert(!rn_place(before), at + ": the place it was given let go of")
-      let owner = if next { rk_next(base, clock) } else { before }
-      if next { owner.failover.catch_up.begin(owner.mono_ms()) }
-      br_ready(owner)
-      debug_assert(said == "500 disk full" && deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && rn_left(db, owner), at + ": left still: " + said)
-      let again = rn_press(w, s, engine, db, owner, rn_notice(db))
-      debug_assert(again == "", at + ": pressed again: " + again)
-      br_received(w, db, owner, told)
+      debug_assert(said == "" && bpr_launched(told).length() == 0 && ln_aside(db) == 0L, at + ": asked for, none begun: " + said)
+      if when == "again" {
+        let owner = if next { rk_next(base, clock) } else { before }
+        br_ready(owner)
+        let again = rn_press(w, s, engine, db, owner, rn_notice(db))
+        debug_assert(again == "", at + ": " + again)
+        br_received(w, db, owner, told)
+        return
+      }
+      if next {
+        let owner = rk_next(base, clock)
+        owner.failover.catch_up.begin(owner.mono_ms())
+        br_ready(owner)
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": looked at")
+        br_received(w, db, owner, told)
+        return
+      }
+      // (nobody tells the actor anything more: it looks at once as it was pressed, else as it comes back by itself)
+      debug_assert(when == "asked" || !rn_place(before), at + ": its place let go of")
+      if when == "pressed" { debug_assert(lg_round(w, s, engine, db, before), at + ": looked at anew") } else { lg_again(w, s, engine, db, before, clock, at) }
+      lg_lent(w, s, engine, db, before)
+      br_received(w, db, before, told)
+      debug_assert(!before.borrow.slot_ready.contains("s1") && waiting_delay_ms(before, clock.now_mono()) == -1L, at + ": no place left over, nobody comes back")
     })
-  } }
+  } } }
   // (the store does not take that a person asked for it, written before anything else: said, and nothing is asked for it.
   // "at once": pressed again before the next look at the inbox)
   for by in rk_leavers() { for at_once in [false, true] {

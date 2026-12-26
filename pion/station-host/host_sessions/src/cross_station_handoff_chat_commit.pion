@@ -13,7 +13,7 @@ let HANDOFF_CHAT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveri
 let HANDOFF_CHAT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
 
 /// What waits for its agent as the move commits, the newest first: the export pages carried all that waited before it.
-let HANDOFF_PENDING_MESSAGES : String = "SELECT * FROM (" + station_store::NOT_GIVEN_SQL + ") WHERE +thread=?2 ORDER BY n DESC LIMIT 500"
+let HANDOFF_PENDING_MESSAGES : String = "SELECT thread, n, session, delivered_at FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n DESC LIMIT 500"
 let HANDOFF_PENDING_LETTERS : String = "SELECT thread, n, session, delivered_at FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND thread=?2 AND delivered_at IS NULL ORDER BY n DESC LIMIT 500"
 
 /// The most rows of a table, and bytes of all of them, that one activation carries. It is one peer request, 1 MiB whole

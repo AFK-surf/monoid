@@ -236,8 +236,10 @@ fn CapQueue::enqueue_and_notice(
   })
   match res {
     Ok(_) => Ok(true)
-    // (left in line untold, its `turn` "": the next look asks again, and tells it then)
-    Err(e) => { self.queued.set(key, CapPausedInfo::{ ..info, turn: "" }); Err(e.message) }
+    Err(e) => {
+      let _ = self.remove(key)
+      Err(e.message)
+    }
   }
 }
 
@@ -656,14 +658,16 @@ fn cap_pause(
       profile_id: prof_id, profile_name: prof_name, active: used, cap: limit, protection: protected, newest: if offered { "" } else { cap_latest_person_msg(db, key) },
       turn: "cap:" + key + ":" + now_ms.to_string(), offered, choice: None, switch_wanted: None,
     }
-    if queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info, mirror=mirror_external) is Ok(true) {
-      if mirror_external {
+    match queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info, mirror=mirror_external) {
+      Ok(true) => if mirror_external {
         // (its notice's thread is told as the station's words are: `say_station_said`)
         told_rows(owner, [comma_session_row(key)])
       } else {
         // Not mirrored to external platforms, so `say_station_said` will not emit the thread row.
         told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
       }
+      Ok(false) => ()
+      Err(_) => look_failed(owner)
     }
   }
 }

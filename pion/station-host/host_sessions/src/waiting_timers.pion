@@ -438,7 +438,7 @@ fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Bool = false) -> Resul
   if !held { return ends(db) }
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     if !ends(t)? { return Ok(false) }
-    station_store::put_aside_in_tx(t, key)?
+    station_store::put_aside_in_tx(t, key, match standing_turn(t, key)? { Some(last) => int_column(last, "ended_at"); None => 0L })?
     // (nor is it given back as its process ends)
     written_steers_let_go(t, key)?
     Ok(true)
@@ -630,6 +630,9 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
     // (and what waits for its account's calls in the hour to be fewer: hourly_calls.pion)
     let hourly = hourly_look_delay_ms(owner, now_mono_ms)
     if hourly >= 0L && (best < 0L || hourly < best) { best = hourly }
+    // (and a look at the inbox the store cut short: look_again.pion)
+    let again = owner.failover.look_again.delay(now_mono_ms)
+    if again >= 0L && (best < 0L || again < best) { best = again }
     for key in owner.waiting.keys() {
       if begins_held(owner, key) || moving_here(owner,key) { continue }
       let left = owner.waiting[key].due_mono_ms - now_mono_ms
@@ -748,6 +751,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let mut freed = cmft_turns_tick(w, db, owner, now_mono_ms)
   if tiers_expired(w, owner, now_mono_ms) { freed = true }
   if hourly_look_due(db, owner, now_mono_ms) { freed = true }
+  if owner.failover.look_again.take_due(now_mono_ms) { freed = true }
   if owner.failover.cap_redeliver_pending {
     owner.failover.cap_redeliver_pending = false
     freed = true
