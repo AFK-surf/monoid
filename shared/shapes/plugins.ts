@@ -82,6 +82,19 @@ export const PLUGIN_SHAPES: Record<string, Shape> = {
     ["permissionsTotal", "u32", { doc: "How many grants it has in all." }],
     ["quarantine", opt("PluginQuarantine")],
   ], { doc: "One plugin installed on a station (the `plugin` topic)." }),
+  PluginChat: struct([
+    ["station", "String", { doc: "The station (its id) the chat is on, where the plugin runs for it." }],
+    ["session", "String", { doc: "The chat's session there." }],
+    ["plugin", "String", { doc: "The plugin's id." }],
+    ["state", "String", { doc: "starting | running | stopped." }],
+    ["why", "String", { said: true, doc: "Why it is stopped, as the station says it (cut to 1 KB); empty otherwise." }],
+    ["mine", "bool", { doc: "This person connected it: they alone are told its `view`, and ask it things (`plugin.chat.ask`)." }],
+    ["view", "String", { default: true, said: true, doc: "What the plugin shows this person of the chat, JSON text in its own words; empty where it shows nothing." }],
+    ["cut", "bool", { default: true, doc: "Its `view` is left out for its size: the topic asked for this `session` alone says it." }],
+  ], { doc: "A chat a plugin is connected to." }),
+  PluginChatsView: struct([
+    ["items", vec("PluginChat")],
+  ], { doc: "The chats a workspace's plugins are connected to, of every station this person reaches (the `pluginChats` topic)." }),
   SttSegment: struct([
     ["segment", "u32", { doc: "Its place in the session, from 0, as the provider numbers what it hears." }],
     ["text", "String", { said: true, doc: "Its latest words (16 KB at most): a partial guess the next of its segment replaces, or its final." }],

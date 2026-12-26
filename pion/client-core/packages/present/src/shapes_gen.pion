@@ -424,6 +424,8 @@ let SH_TABLE : ImmArray[String] = [
   "Picked S0 2:?1 0:@RuntimeKind 2:?1 2:?2 2:?2 2:?1 2:?7 2:?1 2:?*1", "model", "runtime", "effort", "fast", "tui", "speed", "context", "profile", "profiles",
   "Place S0 0:1 0:1 2:?1 2:?1 2:?1", "name", "surface", "session", "url", "app",
   "PluginAsk S0 0:1 0:1 0:1 0:1 0:1 0:1 0:7 2:?1", "request", "ws", "kind", "pluginId", "version", "name", "wasmSize", "status",
+  "PluginChat S0 0:1 0:1 0:1 0:1 0:1 0:2 1:1 1:2", "station", "session", "plugin", "state", "why", "mine", "view", "cut",
+  "PluginChatsView S0 0:*@PluginChat", "items",
   "PluginMainPage S0 0:1 0:1 2:?1", "id", "title", "icon",
   "PluginPermission S0 0:1 0:*1 0:1 2:?2", "key", "params", "tier", "truncated",
   "PluginQuarantine S0 0:1 0:7 0:4", "reason", "trapCount", "atMs",

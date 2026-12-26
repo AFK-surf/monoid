@@ -207,6 +207,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "rig.update" => return self.call_rig(id, call_name, params)
     "rig.checkUpdates" => return self.call_rig(id, call_name, params)
     "plugin.setEnabled" | "plugin.uninstall" | "plugin.resignHead" | "plugin.clearQuarantine" | "plugin.inspectAsk" | "plugin.approveInstall" | "plugin.rejectInstall" | "plugin.module" => return self.call_plugin(id, call_name, params)
+    "plugin.chat.bind" | "plugin.chat.unbind" | "plugin.chat.again" | "plugin.chat.ask" => return self.call_plugin_chat(id, call_name, params)
     "plugin.stt.start" | "plugin.stt.audio" | "plugin.stt.end" => return self.call_plugin_stt(id, call_name, params)
     "plugin.stt.device.start" | "plugin.stt.device.audio" | "plugin.stt.device.end" | "plugin.stt.device.secretStatus" | "plugin.stt.device.setSecret" | "plugin.stt.device.clearSecret" => return self.call_plugin_stt_device(id, call_name, params)
     "plugin.view.http" | "plugin.view.signin.status" | "plugin.view.signin.begin" | "plugin.view.signin.wait" | "plugin.view.signin.cancel" | "plugin.view.signin.out" => return self.call_plugin_view_net(id, call_name, params)

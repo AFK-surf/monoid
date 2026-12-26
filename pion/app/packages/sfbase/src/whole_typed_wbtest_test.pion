@@ -33,6 +33,11 @@ test "monoid.link's rooms told as a struct are read as their JSON is" {
   if rooms.length() != 1 || rooms[0].waiting.items.length() != 1 || rooms[0].at != 1796000000000L || rooms[0].session != "" { panic("a room") }
 }
 
+test "the chats plugins are connected to told as a struct are read as their JSON is" {
+  let chats = wtw_read("pluginChats", "{\"items\":[{\"station\":\"st1\",\"session\":\"s1\",\"plugin\":\"dev.example.a\",\"state\":\"stopped\",\"why\":\"w\",\"mine\":true}]}", plugin_chats_of)
+  if chats.length() != 1 || chats[0].state != "stopped" || chats[0].why != "w" || !chats[0].mine || chats[0].session != "s1" { panic("a chat") }
+}
+
 test "tags told as a struct are read via topic, read_held_found, view_mark, and last_said SWR" {
   let text = "{\"items\":[{\"name\":\"ui\",\"chatCount\":5},{\"name\":\"ops\",\"chatCount\":2}],\"total\":2,\"nextCursor\":\"s:1:2\"}"
   guard wtw_read("tags", text, tags_view_of) is Some(t) else { panic("none") }

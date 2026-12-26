@@ -355,6 +355,14 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
       Some(c) => c.woke(id, self.m, key)
       None => failed(id, "no_chat", "no chat is bound here")
     }
+    proto::Effect::ChatShow(id, view) =>
+    match self.chat {
+      Some(c) => {
+        (c.show)(proto::json_text(view))
+        proto::AsyncResult::Ack(id)
+      }
+      None => failed(id, "no_chat", "no chat is bound here")
+    }
     _ => failed(proto::effect_id(e), "effect_forbidden", "not a connect's effect")
   }
 }
@@ -583,6 +591,7 @@ fn ConnectDriver::take(self : ConnectDriver, it : InboxItem) -> Unit {
     InboxItem::Tool(c) => {
       let _ = c.reply.send(ChatSaid::Done(self.chat_tool(c)))
     }
+    InboxItem::Ask(q) => self.chat_answer(q)
     InboxItem::Dropped(conn, _) => self.dropped(conn)
     InboxItem::Post(channel, text, card, reply) => {
       let _ = reply.send(self.post(channel, text, card))
@@ -629,6 +638,7 @@ pub fn ConnectDriver::run(self : ConnectDriver, inbox : ConnectInbox, stop : hos
           InboxItem::Tool(c) => {
             let _ = c.reply.send(ChatSaid::Done(chat_not_running()))
           }
+          InboxItem::Ask(q) => chat_ask_refused(q)
           _ => ()
         }
         continue

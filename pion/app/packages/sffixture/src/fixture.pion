@@ -1805,6 +1805,7 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : collections::Ord
     // the workspace's own plugins on its station (plugins_fixture.pion)
     "plugins" => fixture_plugins_topic(f.mode, params)
     "plugin" => fixture_plugin_topic(f.mode, params)
+    "pluginChats" => fixture_plugin_chats_topic(f.mode, params)
     "passwords" => {
       // (chat-signin-bitwarden…: a site's sign-in card with the plugin on and connected here)
       let signin_bitwarden = f.mode.starts_with("chat-signin-bitwarden")

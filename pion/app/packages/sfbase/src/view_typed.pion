@@ -206,6 +206,11 @@ fn link_rooms_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedLinkRoom] {
   match view_said("linkRooms", v) { Some(core_bus::TypedView::LinkRooms(x)) => x.items.items; _ => ImmArray::new() }
 }
 
+/// The chats a workspace's plugins are connected to.
+pub fn plugin_chats_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedPluginChat] {
+  match view_said("pluginChats", v) { Some(core_bus::TypedView::PluginChats(x)) => x.items.items; _ => ImmArray::new() }
+}
+
 /// What the topic says of the workspace in view, followed as it changes. Read only where the plugin's page is.
 pub fn link_rooms_shown(src : Source) -> ImmArray[core_bus::TypedLinkRoom] {
   match workspace_in_view(src).0 {

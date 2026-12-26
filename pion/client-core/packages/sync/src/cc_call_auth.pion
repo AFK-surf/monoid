@@ -253,6 +253,10 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
   if name == "plugin.setEnabled" || name == "plugin.uninstall" || name == "plugin.resignHead" || name == "plugin.clearQuarantine" || name == "plugin.approveInstall" || name == "plugin.rejectInstall" || name == "plugin.stt.start" || name == "plugin.stt.audio" || name == "plugin.stt.end" || name == "plugin.stt.device.start" || name == "plugin.stt.device.audio" || name == "plugin.stt.device.end" {
     return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
   }
+  // (what a chat's plugin is asked may do anything of its own: `cc_plugin_chats.pion`)
+  if name == "plugin.chat.bind" || name == "plugin.chat.unbind" || name == "plugin.chat.again" || name == "plugin.chat.ask" {
+    return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
+  }
   // (this person's keys of a plugin on this device: held to the workspace it names, the status a read)
   if name == "plugin.stt.device.setSecret" || name == "plugin.stt.device.clearSecret" {
     return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))

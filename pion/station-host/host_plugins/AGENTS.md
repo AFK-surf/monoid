@@ -86,7 +86,7 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - A tool, hook, connect, provider or schedule plugin runs only at an API version this station speaks (`api_gate.pion`, asked of
   the effective manifest before a module is read): one of another is refused for that surface alone, never a trap (a
   connect of another is not listed to run, so this station never claims it from one that runs it), and `GET /plugins`
-  says why (`apiIssues`, each point the manifest names that this build does not know too); an agent's package none of
+  says why (`apiIssues`, with each point this build does not know); an agent's package none of
   whose surfaces runs here is not asked, before its module is audited. The experimental points (`connect`,
   `chat`, `provider.*`) run only with `STILLFAIL_PLUGIN_ALPHA=1` (`station_alpha_enabled`, off by default), else are refused
   as `api_alpha_disabled` alike. Each op beginning a surface's work tells the plugin `hostApi` and `capabilities`.
@@ -123,11 +123,9 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
 - `plugin_install` stays off (`STILLFAIL_PLUGIN_INSTALL_TOOL=1` turns it on) while the apps draw its card only behind
   the experimental `plugins` feature: an agent offered it where nobody turned that on would wait on a card nobody sees.
 - A connect plugin runs on a driver of its own (`connect_driver.pion`): each op in a fresh instance as a tool's call
-  runs, the plugin told its sockets (`wsConns`) and its timers kept by the host, so it holds no state of its own between
-  ops. It dials out only (`ws_link.pion`: the request's checks, a WebSocket's head and frames), never listens; a socket
+  runs, the host telling it its sockets (`wsConns`) and keeping its timers, so it holds no state between ops. It dials out only (`ws_link.pion`: the request's checks, a WebSocket's head and frames), never listens; a socket
   is read on a thread of its own that holds nothing but its handle and writes only its pongs. A driver waits on its
-  inbox until its earliest deadline, never on a timer looking for work, and redials only as the host starts it again
-  after a backoff. What a plugin posts is named by the host (`connect_author`, `connect_thread`), never by the plugin.
+  inbox until its earliest deadline, never a timer, and redials only as the host starts it again after a backoff. What a plugin posts is named by the host (`connect_author`, `connect_thread`), never by the plugin.
   A connect has no session behind it, so no lease or person's item backs its secret: it is a `credentials` provider's of
   the workspace, else the vault item its owner opened to the workspace (host_sessions `connect_secret`), and with neither
   the socket is refused and dialed again at the longest backoff. One granted otherwise since is started anew, never
@@ -137,8 +135,8 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   the station the chat is on: its sockets, timers, sealed store and faults are that chat's alone (three faults stop that
   chat, never the plugin), and one run of a binding ends before another begins. Its tools are listed for and called from
   bound chats alone, on the chat's driver with the calling session's secrets. It wakes the agent by a key of its
-  manifest's sentences: never let its words into a wake. A binding ends with its chat (archived, deleted, handed over),
-  its store after the plugin's last op. A socket's reader waits where the inbox is full: nothing it read is dropped.
+  manifest's sentences: never its words. What it shows (`ChatShow`, in memory) and answers a member's ask with go to
+  that member alone. A binding ends with its chat (archived, deleted, handed over), its store after its last op. A socket's reader waits where the inbox is full: nothing it read is dropped.
 - A provider plugin (`providers.pion`) is asked or run only as granted (`provider`). A `credentials` provider is told who
   asks (`plugin`) beside the key and host, or any plugin declaring the same key would be given the secret; its own
   requests' secrets never come from a provider; what it gives is never logged, kept or told an agent, nor are its

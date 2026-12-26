@@ -138,6 +138,8 @@ pub struct ClientCore {
   plugins : PluginsStore
   // what each station said of this person's monoid.link chats (`linkRooms`, cc_link_rooms.pion)
   link_rooms : LinkRoomsStore
+  // what each station said of the chats plugins are connected to (`pluginChats`, cc_plugin_chats.pion)
+  plugin_chats : PluginChatsStore
   /// the third-party password manager (`cc_passwords.pion`)
   passwords : PasswordsState
   // what each station said of its logins and their terminals (`machineLogins`, cc_machine_logins.pion)
@@ -766,6 +768,7 @@ pub fn ClientCore::new(
     rigs_devices: RigsDevicesStore::new(),
     plugins: PluginsStore::new(),
     link_rooms: LinkRoomsStore::new(),
+    plugin_chats: PluginChatsStore::new(),
     passwords: passwords_state_new(),
     machine_logins: MachineLoginsStore::new(),
     cap_revs: CapRevs::new(),

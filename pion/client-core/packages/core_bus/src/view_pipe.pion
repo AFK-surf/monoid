@@ -21,7 +21,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "doing" || name == "downloads" || name == "connectFlow" ||
   name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
   name == "notices" || name == "archive" ||
-  name == "changelog" || name == "linkRooms" || name == "vaultItems" || name == "vaultUses" ||
+  name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "vaultItems" || name == "vaultUses" ||
   name == "drive" || name == "handover" || name == "chatThings" || name == "jobLog" || name == "stationPart" ||
   name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces"
 }
@@ -68,6 +68,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Archive(v) => ("archive", json::to_string(v))
     TypedView::Changelog(v) => ("changelog", json::to_string(v))
     TypedView::LinkRooms(v) => ("linkRooms", json::to_string(v))
+    TypedView::PluginChats(v) => ("pluginChats", json::to_string(v))
     TypedView::VaultItems(v) => ("vaultItems", json::to_string(v))
     TypedView::VaultUses(v) => ("vaultUses", json::to_string(v))
     TypedView::Drive(v) => ("drive", json::to_string(v))
@@ -127,6 +128,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "tags" => read_as(text, fn(v : TypedTagsView) -> TypedView { TypedView::Tags(v) }, unread)
     "changelog" => read_as(text, fn(v : TypedChangelogView) -> TypedView { TypedView::Changelog(v) }, unread)
     "linkRooms" => read_as(text, fn(v : TypedLinkRoomsView) -> TypedView { TypedView::LinkRooms(v) }, unread)
+    "pluginChats" => read_as(text, fn(v : TypedPluginChatsView) -> TypedView { TypedView::PluginChats(v) }, unread)
     "vaultItems" => read_as(text, fn(v : TypedVaultItemsView) -> TypedView { TypedView::VaultItems(v) }, unread)
     "vaultUses" => read_as(text, fn(v : TypedVaultUsesView) -> TypedView { TypedView::VaultUses(v) }, unread)
     "drive" => read_as(text, fn(v : TypedDriveView) -> TypedView { TypedView::Drive(v) }, unread)

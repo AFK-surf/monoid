@@ -42,7 +42,7 @@ fn workspace_view_topics() -> Array[String] {
     "workspace", "stations", "station", "stationPart", "chats", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
     "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "chatRow", "chatWatch", "chatGpus", "rigs", "devices",
     "machineLogins", "machineLogin", "chatFeedback", "screenCard", "terminalCard", "preset", "otherPresets", "shareIn", "connects",
-    "connect", "connectCandidates", "profile", "profileDetail", "profileModels", "profilePlaces", "joinable", "resources", "stationMove", "agentRates", "hub", "plugins", "plugin", "linkRooms", "usageRecap",
+    "connect", "connectCandidates", "profile", "profileDetail", "profileModels", "profilePlaces", "joinable", "resources", "stationMove", "agentRates", "hub", "plugins", "plugin", "linkRooms", "pluginChats", "usageRecap",
   ]
 }
 
@@ -178,7 +178,7 @@ pub fn topics_for_confirmed_key(key : String) -> Array[String] {
       "profiles", "profilesOverview", "modelCache", "stationUpdates", "fleet", "usage", "usageRecap", "usageWorkload", "agentRates", "stationRates", "settings",
       "projects", "project", "tags", "station", "stationPart", "overview", "agentCard", "live", "history", "session", "sessions",
       "chatSubchats", "shareIn", "connects", "driveBrowse", "connect", "connectCandidates", "profile",
-      "profileDetail", "profileModels", "profilePlaces", "linkRooms",
+      "profileDetail", "profileModels", "profilePlaces", "linkRooms", "pluginChats",
     ]
   } else if key.starts_with("chat:") {
     // Pages follow their own resolved confirmation key (cc_gates).

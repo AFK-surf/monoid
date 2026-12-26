@@ -1,0 +1,117 @@
+// The `pluginChats` topic and the `plugin.chat.*` calls through the wire (`handle_wire`) against a station made up here:
+// when it is read, what is said of what it answers, what a value may cost, and what each call asks of the station.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
+
+let PCT_ST : String = LW_WS + "/" + LW_ST
+
+fn pct_open(rt : effect::Runtime, name : String, st : LwStation) -> ClientCore {
+  let core = pgt_open_core(rt, name, "member", st)
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str("{\"id\":\"" + LW_WS + "\",\"stations\":[{\"id\":\"" + LW_ST + "\"}]}"), base_codec::json_int64(1L)])
+  core
+}
+
+fn pct_show(core : ClientCore, id : Int) -> Unit {
+  let _ = core.handle_wire("{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"pluginChats\",\"workspace\":\"" + LW_WS + "\"}}")
+}
+
+/// The topic's value now, as text.
+fn pct_now(core : ClientCore, session~ : String = "") -> String {
+  let params = [("workspace", base_codec::json_str(LW_WS))]
+  if session != "" { params.push(("session", base_codec::json_str(session))) }
+  match core.evaluate_plugin_chats_topic(9L, protocol::Topic::{ name: "pluginChats", params }) {
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+    Some(protocol::CoreEvent::Waiting(_)) => "waits"
+    Some(protocol::CoreEvent::Err(_, e)) => e.code
+    _ => "?"
+  }
+}
+
+fn pct_chat(session : String, state : String, more~ : String = "") -> String {
+  "{\"session\":\"" + session + "\",\"plugin\":\"p.q\",\"state\":\"" + state + "\",\"why\":\"\",\"mine\":true" + more + "}"
+}
+
+fn pct_chats(rows : Array[String]) -> String { "{\"chats\":[" + rows.join(",") + "]}" }
+
+test "plugins' chats: read as they are shown and as the station tells they stand otherwise, held while its link is away" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = pct_open(rt, "pct-shown", st)
+  let asks = fn() -> Int { let _ = rt.run_ready(); rg_held(st, "GET /plugins/chats") }
+  let told = fn() -> Unit { core.station_memory_told(PCT_ST, "plugin_chats", base_codec::json_obj([])) }
+  told()
+  rg_must(asks() == 0, "nothing shows them: not read")
+  pct_show(core, 1)
+  rg_must(asks() == 1, "read as shown")
+  // (told twice while the read is out: read once more after it, not beside it)
+  told()
+  told()
+  rg_must(asks() == 1, "one read at a time")
+  let _ = rg_answer(st, "GET /plugins/chats", 200, pct_chats([pct_chat("a", "starting"), "{\"session\":\"x\"}", pct_chat("b", "running", more=",\"view\":{\"unread\":2}")]))
+  let one = "{\"station\":\"" + LW_ST + "\",\"session\":\"a\",\"plugin\":\"p.q\",\"state\":\"starting\",\"why\":\"\",\"mine\":true,\"view\":\"\",\"cut\":false}"
+  let two = "{\"station\":\"" + LW_ST + "\",\"session\":\"b\",\"plugin\":\"p.q\",\"state\":\"running\",\"why\":\"\",\"mine\":true,\"view\":\"{\\\"unread\\\":2}\",\"cut\":false}"
+  rg_must(pct_now(core) == "{\"items\":[" + one + "," + two + "]}", pct_now(core))
+  rg_must(pct_now(core, session="b") == "{\"items\":[" + two + "]}", "one chat's alone: " + pct_now(core, session="b"))
+  rg_must(asks() == 1, "and read again for what was told")
+  let _ = rg_answer(st, "GET /plugins/chats", 500, "{}")
+  rg_must(pct_now(core).contains("unread"), "a failure takes nothing back")
+  core.plugin_chats_moved(PCT_ST)
+  rg_must(asks() == 1, "read as its stream opens")
+  let _ = rg_answer(st, "GET /plugins/chats", 404, "{}")
+  rg_must(pct_now(core) == "{\"items\":[]}", "a station from before has none")
+  let _ = core.auth.bump_workspace(LW_WS)
+  core.plugin_chats.held.set(PCT_ST, PluginChatsHeld::{ chats: plugin_chats_of(PCT_ST, rg_json(pct_chats([pct_chat("a", "running")]))), gen: 0 })
+  rg_must(!pct_now(core).contains("p.q"), "said under another authorization")
+  core.stop()
+}
+
+test "plugins' chats: a view past what a value may cost is left out and said to be, whole for its chat alone" {
+  let mut many = "vvv"
+  for _ in 0..<12 { many = many + many }
+  let long = "\"" + many + "\""
+  let said = plugin_chats_of(PCT_ST, rg_json(pct_chats([pct_chat("a", "running", more=",\"view\":" + long), pct_chat("b", "running", more=",\"view\":" + long), pct_chat("c", "running", more=",\"view\":1")])))
+  let v = plugin_chats_view(said, "").items.items
+  rg_must(!v[0].cut && v[0].view == long && v[1].cut && v[1].view == "" && !v[2].cut && v[2].view == "1", "the second's left out")
+  let b = plugin_chats_view(said, "b").items.items
+  rg_must(b.length() == 1 && !b[0].cut && b[0].view == long, "whole alone")
+}
+
+test "plugin.chat.*: each asks its station's own door, answers what the plugin said, and a refusal in this person's words" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let core = pct_open(rt, "pct-calls", st)
+  let call = fn(name : String, more : String) -> String {
+    let id = 40
+    let first = match core.handle_wire("{\"id\":" + id.to_string() + ",\"call\":\"" + name + "\",\"params\":{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST + "\",\"session\":\"k\",\"id\":\"p.q\"" + more + "}}") {
+      Some((txt, _)) => txt
+      None => ""
+    }
+    let _ = rt.run_ready()
+    first
+  }
+  let frames = fn() -> String {
+    let _ = rt.run_ready()
+    let mut out = ""
+    for f in lw_frames(core) { out = out + rg_s(f) }
+    out
+  }
+  for x in [("plugin.chat.bind", ",\"input\":{\"room\":\"a\"}", "POST /plugins/chats"), ("plugin.chat.ask", ",\"name\":\"forget\",\"args\":{\"n\":1}", "POST /plugins/chats/ask"), ("plugin.chat.again", "", "POST /plugins/chats/again"), ("plugin.chat.unbind", "", "POST /plugins/chats/unbind")] {
+    let (name, more, door) = x
+    let _ = frames()
+    let first = call(name, more)
+    rg_must(rg_held(st, door) == 1, name + " asks " + door + ": " + first)
+    let _ = rg_answer(st, door, 200, "{\"ok\":true,\"data\":{\"said\":\"" + name + "\"}}")
+    let out = frames()
+    rg_must(out.contains("\"data\":{\"said\":\"" + name + "\"}"), name + " answers: " + out)
+  }
+  let _ = call("plugin.chat.ask", ",\"name\":\"forget\"")
+  let _ = rg_answer(st, "POST /plugins/chats/ask", 409, "{\"error\":\"not running\",\"code\":\"stopped\"}")
+  let out = frames()
+  rg_must(out.contains("\"stopped\"") && !out.contains("not running"), "refused: " + out)
+  rg_must(call("plugin.chat.ask", "").contains("name") && rg_held(st, "POST /plugins/chats/ask") == 0, "an ask names what it asks")
+  core.stop()
+}

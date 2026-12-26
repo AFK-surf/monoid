@@ -90,6 +90,7 @@ fn plugin_grant_words(key : String) -> String {
     "secret.inject" => sf::t("web-pages.plugins.ws.perm.secretInject")
     "secret.signin" => sf::t("web-pages.plugins.ws.perm.secretSignin")
     "secret.raw" => sf::t("web-pages.plugins.ws.perm.secretRaw")
+    "chat" => sf::t("web-pages.plugins.ws.perm.chat")
     "connect" => sf::t("web-pages.plugins.ws.perm.connect")
     "connect.identity_claim" => sf::t("web-pages.plugins.ws.perm.connectClaim")
     "ui.view" => sf::t("web-pages.plugins.ws.perm.uiView")
@@ -462,6 +463,10 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
         if settings::field(pv(), "stt") is Some(_) {
           out.push("speech")
         }
+        // (the chats it is connected to here: plugin_workspace_chats.pion)
+        if plugin_chats_here(core, ws(), station, id).length() > 0 {
+          out.push("chats")
+        }
         out.push("grants")
         if can_write() {
           out.push("uninstall")
@@ -561,6 +566,7 @@ pub fn workspace_plugin_node(v : view::View, core : settings::Core, here : () ->
         }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       }, loc="src/sfpages/plugin_workspace.pion@stillfail")
       "speech" => plugin_workspace_speech_node(b, core, here, station, id, pv)
+      "chats" => plugin_workspace_chats_node(b, core, here, station, id)
       "grants" => {
         let grants = fn() { settings::items(pv(), "permissions") }
         sf::section_node(b, fn() { sf::t("web-pages.plugins.ws.grants") }, note=fn() {

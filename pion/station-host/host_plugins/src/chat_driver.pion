@@ -8,6 +8,8 @@
 // - What traps here is this chat's to answer for: three within a minute stop this chat until its member starts it
 //   again or the plugin changes, every other chat bound to the plugin running on (a connect's traps count for the whole
 //   plugin). A plugin quarantined for what its other surfaces did runs in no chat either.
+// - The app of the member who bound it asks the plugin things in the plugin's own words (`OP_CHAT_ASK`), run in between
+//   as a tool is, and is shown how the chat stands as the plugin says it (`ChatShow`): neither reaches the chat's agent.
 // - It is started again after a backoff where its start failed, a socket did not open or its last one ended by itself.
 //   A start that dials nothing, or sockets it closed itself, are as it wants them.
 
@@ -23,6 +25,8 @@ pub struct ChatSide {
   lang : String
   /// Hands the chat's agent a sentence of the manifest's.
   say : (String) -> Unit
+  /// Shows its member's app how it stands (JSON text).
+  show : (String) -> Unit
   /// Why it is stopped, as it stops: `pause` (it may start again) or `end`.
   reason : () -> String
   traps : Array[Int64]
@@ -34,8 +38,8 @@ pub struct ChatSide {
   mut asks : Option[(String, String, String) -> Result[Secret, proto::PolicyError]]
 }
 
-pub fn ChatSide::new(seat : ChatSeat, lang : String, say : (String) -> Unit, reason : () -> String) -> ChatSide {
-  ChatSide::{ seat, lang, say, reason, traps: [], faulted: "", lost: false, asks: None }
+pub fn ChatSide::new(seat : ChatSeat, lang : String, say : (String) -> Unit, show : (String) -> Unit, reason : () -> String) -> ChatSide {
+  ChatSide::{ seat, lang, say, show, reason, traps: [], faulted: "", lost: false, asks: None }
 }
 
 /// What a call in a chat whose plugin does not run now is told.
@@ -58,7 +62,7 @@ fn ChatSide::ran(self : ChatSide, ran : Ran, now : Int64) -> Ran {
         self.traps.push(at)
       }
       if near.length() >= reg::QUARANTINE_TRAPS {
-        self.faulted = why
+        self.faulted = "the plugin failed " + near.length().to_string() + " times in a row in this chat: " + why
       }
     }
     Ran::Answered(_) => self.traps.clear()
@@ -183,6 +187,34 @@ fn ConnectDriver::chat_tool(self : ConnectDriver, call : ChatCall) -> ToolAnswer
   match out {
     Ok(j) => said(proto::json_text(j), false)
     Err(e) => said(e, true)
+  }
+}
+
+// Answers a chat's app (`{"code", "error"}`, or `{"ok": true, "data"}`).
+fn chat_ask_said(q : ChatQuestion, status : Int, fields : Array[(String, proto::Json)]) -> Unit {
+  q.reply.answer(status, "application/json", proto::json_text(proto::obj(fields)))
+}
+
+fn chat_ask_refused(q : ChatQuestion) -> Unit {
+  chat_ask_said(q, 409, [("error", proto::js("the plugin is not running in this chat now")), ("code", proto::js("stopped"))])
+}
+
+/// What the app of the chat's member asked, run as an op of the chat's own.
+fn ConnectDriver::chat_answer(self : ConnectDriver, q : ChatQuestion) -> Unit {
+  let c = match self.chat {
+    Some(c) if self.started && !self.quarantined => c
+    _ => return chat_ask_refused(q)
+  }
+  if !proto::chat_shows(self.m) {
+    return chat_ask_said(q, 409, [("error", proto::js("this plugin answers no app")), ("code", proto::js("old"))])
+  }
+  let args = match proto::parse_json_limited(q.args, proto::JSON_MAX_NODES) {
+    Ok(j) => j
+    Err(e) => return chat_ask_said(q, 400, [("error", proto::js(e)), ("code", proto::js("bad_args"))])
+  }
+  match self.chat_op(c, proto::OP_CHAT_ASK, proto::obj([("name", proto::js(q.name)), ("args", args), ("locale", proto::js(q.lang))])) {
+    Ok(data) => chat_ask_said(q, 200, [("ok", proto::Json::Bool(true)), ("data", data)])
+    Err(e) => chat_ask_said(q, 409, [("error", proto::js(e)), ("code", proto::js("refused"))])
   }
 }
 

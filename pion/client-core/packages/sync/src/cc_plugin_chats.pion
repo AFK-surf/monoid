@@ -1,0 +1,298 @@
+// The chats a workspace's plugins are connected to: the `pluginChats { workspace, session? }` topic, as the station of
+// each keeps it (`GET /plugins/chats`), and the `plugin.chat.*` calls that connect one, let it go, start it again and ask
+// its plugin something in the plugin's own words.
+// Held in memory only, and read as `linkRooms` is (cc_link_rooms.pion): as the topic is shown, as a station's stream opens
+// while it is, and as the station tells that its chats stand otherwise (`plugin_chats`, which says nothing itself). A
+// station from before has none (404). What a plugin shows of a chat (`view`) its station tells the person who connected it
+// alone; it is kept as text, no word of it read here.
+
+import "base_codec"
+import "core_bus"
+import "i18n"
+import "plugin_proto" as proto
+import "present"
+import "protocol"
+
+/// What the views of a value cost at most, as JSON: past it a chat is said with its view left out (`cut`), and asked for
+/// alone it has it.
+let PLUGIN_CHATS_VIEWS_COST : Int = 24000
+
+/// The chats of one station at most.
+let PLUGIN_CHATS_MOST : Int = 256
+
+struct PluginChatsHeld {
+  chats : Array[core_bus::TypedPluginChat]
+  gen : Int
+}
+
+/// What the stations said, by address.
+struct PluginChatsStore {
+  held : Map[String, PluginChatsHeld]
+  /// Those whose word is the latest there is: read on their link, nothing told since.
+  fresh : Map[String, Bool]
+  /// The reads under way, each by its number, and those asked while one was (one after it).
+  reading : Map[String, Int64]
+  again : Map[String, Bool]
+  mut reads : Int64
+}
+
+fn PluginChatsStore::new() -> PluginChatsStore {
+  PluginChatsStore::{ held: Map::new(), fresh: Map::new(), reading: Map::new(), again: Map::new(), reads: 0L }
+}
+
+fn PluginChatsStore::clear(self : PluginChatsStore) -> Unit {
+  self.held.clear()
+  self.fresh.clear()
+  self.reading.clear()
+  self.again.clear()
+}
+
+/// A station's link let go of: what it said shows on, and is read again on the next.
+fn PluginChatsStore::let_go_link(self : PluginChatsStore, st : String) -> Unit {
+  self.fresh.remove(st)
+  self.reading.remove(st)
+  self.again.remove(st)
+}
+
+fn PluginChatsStore::drop_station(self : PluginChatsStore, st : String) -> Unit {
+  self.held.remove(st)
+  self.let_go_link(st)
+}
+
+/// The answer of station `st` read.
+fn plugin_chats_of(st : String, answer : base_codec::Json) -> Array[core_bus::TypedPluginChat] {
+  let out : Array[core_bus::TypedPluginChat] = []
+  let station = match rd_parts(st) {
+    Some((_, id)) => id
+    None => return out
+  }
+  match base_codec::json_get(answer, "chats") {
+    Some(base_codec::Json::Arr(rows)) => {
+      for row in rows {
+        let session = present::cj_text(row, "session").unwrap_or("")
+        let plugin = present::cj_text(row, "plugin").unwrap_or("")
+        if session == "" || session.length() > 256 || !proto::is_valid_plugin_id(plugin) || out.length() >= PLUGIN_CHATS_MOST {
+          continue
+        }
+        let state = match present::cj_text(row, "state") {
+          Some(s) if s == "running" || s == "starting" => s
+          _ => "stopped"
+        }
+        let view = match base_codec::json_get(row, "view") {
+          None | Some(base_codec::Json::Null) => ""
+          Some(v) => base_codec::json_stringify(v)
+        }
+        let mine = base_codec::json_get(row, "mine") is Some(base_codec::Json::Bool(true))
+        // (longer than a plugin may show: no station's of this protocol)
+        let fits = view.length() <= proto::MAX_CHAT_VIEW
+        out.push(core_bus::TypedPluginChat::{ station, session, plugin, state, why: plugins_cut(present::cj_text(row, "why").unwrap_or(""), 1024), mine, view: if fits { view } else { "" }, cut: !fits })
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The topic's value of what the stations said, one chat's alone where `session` names it. A chat's view past what a
+/// value may cost is left out and said to be.
+fn plugin_chats_view(said : Array[core_bus::TypedPluginChat], session : String) -> core_bus::TypedPluginChatsView {
+  let items : Array[core_bus::TypedPluginChat] = []
+  let mut left = PLUGIN_CHATS_VIEWS_COST
+  for c in said {
+    if session != "" {
+      if c.session == session { items.push(c) }
+      continue
+    }
+    let cost = if c.view == "" { 0 } else { protocol::json_length(base_codec::json_str(c.view)) }
+    if cost > left {
+      items.push(core_bus::TypedPluginChat::{ ..c, view: "", cut: true })
+    } else {
+      left -= cost
+      items.push(c)
+    }
+  }
+  core_bus::TypedPluginChatsView::{ items: core_bus::Rows::of(items) }
+}
+
+fn is_plugin_chats_topic(t : protocol::Topic, ws : String) -> Bool {
+  t.name == "pluginChats" && topic_text(t, "workspace") == ws
+}
+
+/// A station's chats read: one read at a time, one asked meanwhile after it. `name` is what its link goes by: asked by
+/// that, held by its whole address.
+fn ClientCore::read_plugin_chats(self : ClientCore, name : String) -> Unit {
+  let store = self.plugin_chats
+  let st = self.membership.canonicalize(name, fallback_ws=self.workspace)
+  if store.reading.get(st).is_some() {
+    store.again.set(st, true)
+    return
+  }
+  let ws = match rd_parts(st) {
+    Some((w, _)) => w
+    None => return
+  }
+  store.reads += 1L
+  let read = store.reads
+  // (the account, the station or its link let go of meanwhile: the read is nobody's)
+  let stands = fn() -> Bool { store.reading.get(st) == Some(read) }
+  let landed = fn() -> Unit {
+    if !stands() {
+      return
+    }
+    store.reading.remove(st)
+    if store.again.contains(st) {
+      store.again.remove(st)
+      self.plugin_chats_moved(name)
+    }
+  }
+  store.reading.set(st, read)
+  let sent = self.station_get_k(name, "/plugins/chats", "plugin chats", fn(got : StationGot) -> Unit {
+    match got {
+      StationGot::Answered(status, answer) =>
+      if stands() {
+        if (status >= 200 && status < 300) || status == 404 {
+          store.fresh.set(st, true)
+          self.hold_plugin_chats(st, ws, if status == 404 { [] } else { plugin_chats_of(st, answer) })
+        } else if status == 401 || status == 403 {
+          self.hold_plugin_chats(st, ws, [])
+        }
+      }
+      StationGot::NotAnswered(_) => ()
+    }
+    landed()
+  }, on_drop=landed)
+  if !sent {
+    store.reading.remove(st)
+    store.again.remove(st)
+  }
+}
+
+fn ClientCore::hold_plugin_chats(self : ClientCore, st : String, ws : String, chats : Array[core_bus::TypedPluginChat]) -> Unit {
+  let gen = self.auth.workspace_auth_gen(ws)
+  let same = match self.plugin_chats.held.get(st) {
+    Some(was) => was.gen == gen && was.chats == chats
+    None => chats.length() == 0
+  }
+  self.plugin_chats.held.set(st, PluginChatsHeld::{ chats, gen })
+  if !same {
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { is_plugin_chats_topic(t, ws) })
+  }
+}
+
+/// The topic shown: each station of the workspace that is reached and has not said it all is read (those linked, not
+/// those listed: a link may be up before the workspace's list names its station).
+fn ClientCore::plugin_chats_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  let ws = topic_text(topic, "workspace")
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    return
+  }
+  let gen = self.auth.workspace_auth_gen(ws)
+  let linked = self.local_outbox.station_transports.keys()
+  linked.push(self.station)
+  for name in linked {
+    let st = self.membership.canonicalize(name, fallback_ws=self.workspace)
+    if !(rd_parts(st) is Some((of, _)) && of == ws) || !self.can_read_station_key(st, "chats:" + st) {
+      continue
+    }
+    let said = self.plugin_chats.fresh.contains(st) && self.plugin_chats.held.get(st) is Some(h) && h.gen == gen
+    if !said && self.plugin_chats.reading.get(st).is_none() && self.station_transport_of(name).is_some() {
+      self.read_plugin_chats(name)
+    }
+  }
+}
+
+/// What a station said may be old: its stream opened, or it told that its chats stand otherwise. Read where it shows,
+/// else as something shows it.
+fn ClientCore::plugin_chats_moved(self : ClientCore, name : String) -> Unit {
+  let st = self.membership.canonicalize(name, fallback_ws=self.workspace)
+  self.plugin_chats.fresh.remove(st)
+  let ws = match rd_parts(st) {
+    Some((w, _)) => w
+    None => return
+  }
+  for t in self.all_active_topics() {
+    if is_plugin_chats_topic(t, ws) {
+      self.read_plugin_chats(name)
+      return
+    }
+  }
+}
+
+/// The `pluginChats` topic: what every station of the workspace said in its authorization now.
+fn ClientCore::evaluate_plugin_chats_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws = topic_text(topic, "workspace")
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || ws.length() == 0 || !self.can_read_workspace(ws) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let gen = self.auth.workspace_auth_gen(ws)
+  let said : Array[core_bus::TypedPluginChat] = []
+  for b in self.confirmed_station_briefs(ws) {
+    match self.plugin_chats.held.get(b.address) {
+      Some(h) if h.gen == gen => { for c in h.chats { said.push(c) } }
+      _ => ()
+    }
+  }
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::PluginChats(plugin_chats_view(said, topic_text(topic, "session")))))
+}
+
+/// `plugin.chat.bind { input }`, `plugin.chat.unbind`, `plugin.chat.again` and `plugin.chat.ask { name, args }`, each of a
+/// chat (`station`, `session`) and a plugin (`id`): what the plugin answered (`data`) for one connected or asked. The
+/// station tells what stands after it (`plugin_chats`).
+fn ClientCore::call_plugin_chat(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let refused = fn(e : protocol::CoreError) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Err(id, e)) }
+  let text = fn(field : String) -> String {
+    match base_codec::json_get(params, field) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+  }
+  let ws = text("workspace")
+  if ws == "" { return refused(self.rig_missing("workspace")) }
+  let station = text("station")
+  if station == "" || station.index_of("/") >= 0 { return refused(self.rig_missing("station")) }
+  let session = text("session")
+  if session == "" { return refused(self.rig_missing("session")) }
+  let plugin = text("id")
+  if !proto::is_valid_plugin_id(plugin) { return refused(self.rig_missing("id")) }
+  let given = fn(field : String) -> base_codec::Json { base_codec::json_get(params, field).unwrap_or(base_codec::json_null()) }
+  let fields = [("session", base_codec::json_str(session)), ("plugin", base_codec::json_str(plugin))]
+  let path = match name {
+    "plugin.chat.bind" => {
+      fields.push(("input", given("input")))
+      "/plugins/chats"
+    }
+    "plugin.chat.unbind" => "/plugins/chats/unbind"
+    "plugin.chat.again" => "/plugins/chats/again"
+    _ => {
+      let ask = text("name")
+      if ask == "" || ask.length() > 64 { return refused(self.rig_missing("name")) }
+      fields.push(("name", base_codec::json_str(ask)))
+      fields.push(("args", given("args")))
+      "/plugins/chats/ask"
+    }
+  }
+  let f = self.plugin_fence(ws)
+  match self.plugin_fence_err(f) {
+    Some(e) => return refused(e)
+    None => ()
+  }
+  self.rig_call_k(ws + "/" + station, "POST", path, base_codec::json_obj(fields), "plugin-chat", fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+    match r {
+      Ok(said) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("data", base_codec::json_get(said, "data").unwrap_or(base_codec::json_null()))]), None))
+      Err((e, _)) => {
+        // (what the station says in its own words, said in this person's; a plugin's refusal is its own to word)
+        let message = match e.code {
+          "stopped" => i18n::tr(self.lang, "core-misc.plugin.chat.stopped")
+          "busy" => i18n::tr(self.lang, "core-misc.plugin.chat.busy")
+          "none" => i18n::tr(self.lang, "core-misc.plugin.chat.none")
+          _ => e.message
+        }
+        self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ ..e, message }))
+      }
+    }
+  }, may=fn() -> Option[protocol::CoreError] { self.plugin_fence_err(f) })
+  None
+}

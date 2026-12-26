@@ -48,6 +48,7 @@ pub let OP_CHAT_START : Int = 0x0802
 pub let OP_CHAT_STOP : Int = 0x0803
 pub let OP_CHAT_WS_FRAME : Int = 0x0804
 pub let OP_CHAT_TIMER : Int = 0x0805
+pub let OP_CHAT_ASK : Int = 0x0806
 
 pub let MAX_EFFECTS_PER_STEP : Int = 64
 pub let MAX_RESULT_BYTES : Int = 1048576
@@ -84,7 +85,7 @@ pub fn op_class(op : Int) -> OpClass {
     OpClass::Cred
   } else if hi == 7 && op >= OP_STT_START && op <= OP_STT_TIMER {
     OpClass::Stt
-  } else if hi == 8 && op >= OP_CHAT_BIND && op <= OP_CHAT_TIMER {
+  } else if hi == 8 && op >= OP_CHAT_BIND && op <= OP_CHAT_ASK {
     OpClass::Chat
   } else {
     OpClass::Unknown
@@ -129,6 +130,7 @@ pub enum Effect {
   ChatKvPut(Int64, String, String)
   ChatKvDel(Int64, String)
   ChatWake(Int64, String) // id, key: which of the manifest's own sentences the chat's agent is woken with, never words of the plugin's
+  ChatShow(Int64, Json) // id, view: how the chat stands, for the app of the member who bound it; the latest replaces the one before
   EmitConnectMessage(Int64, String, String, String) // id, external_uid, thread, text
   EmitSchedSignal(Int64, String, String, String, Int64) // id, target, key, val, ttl_ms
   UiSetTree(Json)
@@ -170,6 +172,7 @@ pub fn effect_id(e : Effect) -> Int64 {
     Effect::ChatKvPut(id, _, _) => id
     Effect::ChatKvDel(id, _) => id
     Effect::ChatWake(id, _) => id
+    Effect::ChatShow(id, _) => id
     Effect::EmitConnectMessage(id, _, _, _) => id
     Effect::EmitSchedSignal(id, _, _, _, _) => id
     Effect::UiSetTree(_) => 0L
@@ -196,6 +199,7 @@ pub fn effect_kind(e : Effect) -> String {
     Effect::ChatKvPut(_, _, _) => "chat_kv_put"
     Effect::ChatKvDel(_, _) => "chat_kv_del"
     Effect::ChatWake(_, _) => "chat_wake"
+    Effect::ChatShow(_, _) => "chat_show"
     Effect::EmitConnectMessage(_, _, _, _) => "connect_message"
     Effect::EmitSchedSignal(_, _, _, _, _) => "sched_signal"
     Effect::UiSetTree(_) => "ui_tree"
@@ -225,12 +229,12 @@ pub fn effect_awaits(e : Effect) -> Bool {
 /// only touch their own UI and their station half; a speech-to-text session reaches out (HTTP, its
 /// own sockets, timers) and says what it heard, never touching KV, chats, schedules or UI; the
 /// rest may do I/O within the manifest. What a view's API adds beside this is `effect_allowed_for`'s. A transcript is a speech-to-text session's alone, a
-/// chat's own store and its wake a tool's, which a chat calls (what comes in while one runs is news too), or a chat's
+/// chat's own store, its wake and what its member's app is shown a tool's, which a chat calls (what comes in while one runs is news too), or a chat's
 /// own surface's.
 pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
   match e {
     Effect::EmitTranscript(_, _, _, _) => return c == OpClass::Stt
-    Effect::ChatKvGet(_, _) | Effect::ChatKvPut(_, _, _) | Effect::ChatKvDel(_, _) | Effect::ChatWake(_, _) => return c == OpClass::Tool || c == OpClass::Chat
+    Effect::ChatKvGet(_, _) | Effect::ChatKvPut(_, _, _) | Effect::ChatKvDel(_, _) | Effect::ChatWake(_, _) | Effect::ChatShow(_, _) => return c == OpClass::Tool || c == OpClass::Chat
     _ => ()
   }
   match c {
@@ -363,6 +367,7 @@ pub fn effect_json(e : Effect) -> Json {
     obj([("id", ji(id)), ("kind", kind), ("externalUid", js(uid)), ("thread", js(thread)), ("text", js(text))])
     Effect::EmitSchedSignal(_, target, key, value, ttl) =>
     obj([("id", ji(id)), ("kind", kind), ("target", js(target)), ("key", js(key)), ("value", js(value)), ("ttlMs", ji(ttl))])
+    Effect::ChatShow(_, view) => obj([("id", ji(id)), ("kind", kind), ("view", view)])
     Effect::UiSetTree(t) => obj([("kind", kind), ("tree", t)])
     Effect::UiPatchState(p) => obj([("kind", kind), ("patch", p)])
     Effect::UiDraftFollowup(t) => obj([("kind", kind), ("text", js(t))])
@@ -475,6 +480,12 @@ pub fn effect_of_json(j : Json) -> Result[Effect, String] {
   }
   if kind == "chat_wake" {
     return Ok(Effect::ChatWake(id, need_s(j, "key")?))
+  }
+  if kind == "chat_show" {
+    return match jget(j, "view") {
+      Some(view) => Ok(Effect::ChatShow(id, view))
+      None => Err("effect field `view` is missing")
+    }
   }
   if kind == "connect_message" {
     return Ok(Effect::EmitConnectMessage(id, need_s(j, "externalUid")?, need_s(j, "thread")?, need_s(j, "text")?))

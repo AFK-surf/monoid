@@ -564,6 +564,9 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
   if name == "plugin" {
     return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
   }
+  if name == "pluginChats" {
+    return Some([("workspace", req_s.0, req_s.1), ("session", ParamKind::PStr, ParamHow::HSkip)])
+  }
   if name == "sttSession" {
     return Some([("workspace", req_s.0, req_s.1), ("station", req_s.0, req_s.1), ("id", req_s.0, req_s.1)])
   }
@@ -728,6 +731,7 @@ pub fn is_sensitive_topic(t : Topic) -> Bool {
   n == "linkRooms" ||
   n == "plugins" ||
   n == "plugin" ||
+  n == "pluginChats" ||
   n == "sttSession" ||
   n == "vaultItems" ||
   n == "vaultUses" ||

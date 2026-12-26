@@ -274,6 +274,14 @@ const SAID = [
     '(None, Some(sha)) if plugin_proto::is_sha256_hex(sha) => PaAsk(host_plugins::Local::Module(false, sha, offset, bare))',
     '(Str(id), Null) if host_plugins::is_ask_id(id) => PaAsk(host_plugins::Local::InstallAsk(text, id, expected, bare))',
   ]],
+  // (the chats of a member's own that plugins are connected to: cc_plugin_chats.pion)
+  ["pion/station-host/host_sessions/src/plugin_chats.pion", read("pion/station-host/host_sessions/src/plugin_chats.pion"), [
+    '("GET", "/plugins/chats") => "list"',
+    '("POST", "/plugins/chats") => "bind"',
+    '("POST", "/plugins/chats/unbind") => "unbind"',
+    '("POST", "/plugins/chats/again") => "again"',
+    '("POST", "/plugins/chats/ask") => "ask"',
+  ]],
   ["pion/station-host/host_plugins/src/install.pion", read("pion/station-host/host_plugins/src/install.pion"), [
     '("stillfail-total", total.to_string())',
     '("askClosed", base_codec::json_bool(done.closed))',

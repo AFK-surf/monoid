@@ -187,6 +187,7 @@ fn ClientCore::drop_station_memory(self : ClientCore, stations : Array[String], 
   self.plugins.drop_stations(stations)
   for st in stations {
     self.link_rooms.drop_station(self.membership.canonicalize(st, fallback_ws=self.workspace))
+    self.plugin_chats.drop_station(self.membership.canonicalize(st, fallback_ws=self.workspace))
   }
   self.machine_logins.drop_stations(stations)
   let owns_st_key = fn(k : String, sep : String) -> Bool {

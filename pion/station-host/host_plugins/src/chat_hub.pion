@@ -61,6 +61,9 @@ struct BoundChat {
   mut faulted : String
   // (the sentences its plugin's manifest wakes its agent with, in its member's language)
   wakes : Array[String]
+  // (what its plugin shows its member's app, as JSON text, "" none yet; whether the app is about to be told of it)
+  mut view : String
+  mut telling : Bool
 }
 
 /// A driver to start: for which binding, and the ask it begins with, where it is being bound.
@@ -75,18 +78,22 @@ pub struct ChatStanding {
   pub b : ChatBinding
   pub state : String
   pub why : String
+  /// What its plugin shows the app of the member who bound it (JSON text; "": nothing yet).
+  pub view : String
 }
 
 pub struct ChatHub {
   held : Mutex[Map[String, BoundChat]]
   // (the turn of each session that only a plugin's sentence woke)
   turns : Mutex[Map[String, String]]
+  // (the workspaces whose chats stand otherwise since their members were told)
+  moved : Mutex[Map[String, Bool]]
   serial : AtomicInt
   closed : AtomicInt
 }
 
 pub fn ChatHub::new() -> ChatHub {
-  ChatHub::{ held: Mutex::new(Map::new()), turns: Mutex::new(Map::new()), serial: AtomicInt::new(1), closed: AtomicInt::new(0) }
+  ChatHub::{ held: Mutex::new(Map::new()), turns: Mutex::new(Map::new()), moved: Mutex::new(Map::new()), serial: AtomicInt::new(1), closed: AtomicInt::new(0) }
 }
 
 // Woken as what runs in which chat may have changed: a binding, a run's end, or anything that changes which connects
@@ -107,7 +114,7 @@ fn bound_key(session : String, plugin : String) -> String {
 }
 
 fn bound_chat(b : ChatBinding, ask : Option[ChatAsk], kept : Bool) -> BoundChat {
-  BoundChat::{ b, ask, kept, run: None, ending: false, chat_gone: false, why: "", faulted: "", wakes: [] }
+  BoundChat::{ b, ask, kept, run: None, ending: false, chat_gone: false, why: "", faulted: "", wakes: [], view: "", telling: false }
 }
 
 /// The bindings the station's rows name, as it starts.
@@ -118,6 +125,65 @@ pub fn ChatHub::load(self : ChatHub, all : Array[ChatBinding]) -> Unit {
     }
   })
   chats_changed()
+}
+
+fn ChatHub::moves(self : ChatHub, ws : String) -> Unit {
+  self.moved.with_lock(fn(m) { m.set(ws, true) })
+}
+
+/// The workspaces whose chats stand otherwise since this was last asked.
+pub fn ChatHub::take_moved(self : ChatHub) -> Array[String] {
+  let out : Array[String] = []
+  self.moved.with_lock(fn(m) {
+    for ws in m.keys() {
+      out.push(ws)
+    }
+    for ws in out {
+      let _ = m.remove(ws)
+    }
+  })
+  out
+}
+
+/// The plugin of `b` shows its member's app `view`. True: the app is to be told (`shown` says once it is), as it is
+/// not already about to be.
+pub fn ChatHub::show(self : ChatHub, b : ChatBinding, view : String) -> Bool {
+  self.held.with_lock(fn(held) {
+    match held.get(bound_key(b.session, b.plugin)) {
+      Some(x) if x.view != view => {
+        x.view = view
+        let tell = !x.telling
+        x.telling = true
+        tell
+      }
+      _ => false
+    }
+  })
+}
+
+/// The app of `b`'s member is told now: what is shown from here on is news again.
+pub fn ChatHub::shown(self : ChatHub, b : ChatBinding) -> Unit {
+  self.held.with_lock(fn(held) {
+    match held.get(bound_key(b.session, b.plugin)) {
+      Some(x) => x.telling = false
+      None => ()
+    }
+  })
+}
+
+/// The member who bound `session` to `plugin` asks something of it, answered on `q.reply` later; or why it is not now
+/// (status, code, words).
+pub fn ChatHub::question(self : ChatHub, session : String, plugin : String, q : ChatQuestion) -> Result[Unit, (Int, String, String)] {
+  let run = self.held.with_lock(fn(held) {
+    match held.get(bound_key(session, plugin)) {
+      Some(x) if x.kept && !x.ending => x.run
+      _ => None
+    }
+  })
+  match run {
+    Some(r) => if r.inbox.ask(q) { Ok(()) } else if r.inbox.closed.load() != 0 { Err((409, "stopped", "the plugin is not running in this chat now")) } else { Err((503, "busy", "the plugin is busy in this chat; try again shortly")) }
+    None => Err((409, "stopped", "the plugin is not running in this chat now"))
+  }
 }
 
 /// A member's ask to bind a chat of theirs, answered on `ask.reply` later; or why it is refused now (status, code, words).
@@ -144,15 +210,20 @@ pub fn ChatHub::ask(self : ChatHub, b : ChatBinding, ask : ChatAsk) -> Result[Un
 
 /// The row of a binding its plugin took is kept. False: it is ending already.
 pub fn ChatHub::keep(self : ChatHub, session : String, plugin : String) -> Bool {
-  self.held.with_lock(fn(held) {
+  let ok = self.held.with_lock(fn(held) {
     match held.get(bound_key(session, plugin)) {
       Some(x) if !x.ending => {
         x.kept = true
+        self.moves(x.b.ws)
         true
       }
       _ => false
     }
   })
+  if ok {
+    chats_changed()
+  }
+  ok
 }
 
 /// Whether `session` is bound to plugin `plugin` of `ws` (one being bound is not yet).
@@ -194,7 +265,7 @@ pub fn ChatHub::standing(self : ChatHub, ws : String) -> Array[ChatStanding] {
             Some(r) => if r.up.load() == 1 { "running" } else { "starting" }
             None => "stopped"
           }
-          out.push(ChatStanding::{ b: x.b, state, why: if state == "stopped" { x.why } else { "" } })
+          out.push(ChatStanding::{ b: x.b, state, why: if state == "stopped" { x.why } else { "" }, view: x.view })
         }
         _ => ()
       }
@@ -243,10 +314,14 @@ pub fn ChatHub::settle(self : ChatHub, runs : (String, String) -> Result[String,
             (Ok(sha), None) => if (x.kept || x.ask.is_some()) && x.faulted != sha {
               let run = ChatRun::{ serial: self.serial.fetch_add(1), sha, inbox: ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1), up: AtomicInt::new(0) }
               x.run = Some(run)
+              self.moves(ws)
               start.push(ChatStart::{ b: x.b, run, ask: x.ask })
               x.ask = None
             }
             (Err(why), run) => {
+              if x.why != why {
+                self.moves(ws)
+              }
               x.why = why
               match (run, x.ask) {
                 (Some(r), _) => stop.push(r)
@@ -325,6 +400,7 @@ fn PluginTools::chat_over(self : PluginTools, session : String, plugin : Option[
         Some(x) if x.b.session == session && (plugin.is_none() || plugin == Some(x.b.plugin)) => {
           any = true
           x.ending = true
+          self.bound.moves(x.b.ws)
           x.chat_gone = x.chat_gone || gone
           match x.ask {
             Some(a) => asked.push(a)
@@ -352,6 +428,9 @@ fn PluginTools::chat_over(self : PluginTools, session : String, plugin : Option[
   for a in asked {
     chat_refused(a, 409, "over", "the chat is not open here any more")
   }
+  if any {
+    chats_changed()
+  }
   any
 }
 
@@ -364,6 +443,7 @@ pub fn PluginTools::chat_ended(self : PluginTools, b : ChatBinding, run : ChatRu
     match held.get(k) {
       Some(x) if x.run is Some(r) && r.serial == run.serial => {
         x.run = None
+        self.bound.moves(b.ws)
         if faulted != "" {
           x.faulted = run.sha
           x.why = faulted
@@ -447,6 +527,7 @@ fn ChatHub::call(self : ChatHub, ws : String, id : String, chat : Option[ChatSea
 /// The plugin of `b` was loaded for `run`, `m` its effective manifest: from here on it is running, not starting.
 pub fn ChatHub::loaded(self : ChatHub, b : ChatBinding, run : ChatRun, m : proto::Manifest) -> Unit {
   run.up.store(1)
+  self.moves(b.ws)
   self.held.with_lock(fn(held) {
     match (held.get(bound_key(b.session, b.plugin)), m.contributes.chat) {
       (Some(x), Some(c)) => {
@@ -458,6 +539,7 @@ pub fn ChatHub::loaded(self : ChatHub, b : ChatBinding, run : ChatRun, m : proto
       _ => ()
     }
   })
+  chats_changed()
 }
 
 /// Whether plugin `plugin` may wake `session`'s agent with `text`: bound to it now, and a sentence of its manifest.

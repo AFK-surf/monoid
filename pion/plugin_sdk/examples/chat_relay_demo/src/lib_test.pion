@@ -10,7 +10,7 @@ let MANIFEST : String =
 #|  "name": "A relay room in a chat",
 #|  "summary": "Joins a member's own chat to a room of a relay: its agent is woken, reads and answers.",
 #|  "abi": "monoid-plugin-v1",
-#|  "apiVersions": { "chat": "v1alpha1", "tools": "v1.1" },
+#|  "apiVersions": { "chat": "v1alpha2", "tools": "v1.1" },
 #|  "wasm": { "file": "plugin.wasm", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "profile": "core1+bulk+signext" },
 #|  "contributes": {
 #|    "chat": {
@@ -91,4 +91,21 @@ test "chat_relay: a chat not bound has no socket, and one whose binding failed k
   let h = relay_harness()
   ck(relay_tool(h, "relay_send", "x").error_code() == "not_connected", "no room here")
   ck(h.chat_bind(proto::obj([]), "en").error_code() == "no_room" && h.chat_kv("chat-1").length() == 0 && h.conns.length() == 0, "unbound")
+}
+
+test "chat_relay: its member's app is shown how the chat stands and may let go of what waits" {
+  let h = relay_harness()
+  let last = fn() -> String { proto::json_text(h.chat_views[h.chat_views.length() - 1]) }
+  let _ = h.chat_bind(room_a(), "en")
+  ck(last() == "{\"room\":\"a\",\"joined\":true,\"unread\":0}", "in the room: " + last())
+  let conn = h.conns[0].id
+  let _ = h.chat_frame(conn, "{\"type\":\"message\",\"from\":\"lin\",\"text\":\"one\"}", false)
+  let _ = h.chat_frame(conn, "{\"type\":\"message\",\"from\":\"lin\",\"text\":\"two\"}", false)
+  ck(last() == "{\"room\":\"a\",\"joined\":true,\"unread\":2}", "what waits: " + last())
+  let _ = h.chat_start("en")
+  ck(last() == "{\"room\":\"a\",\"joined\":true,\"unread\":2}", "said again as it starts")
+  ck(h.chat_ask("forget", proto::Json::Null, "en").is_done() && last() == "{\"room\":\"a\",\"joined\":true,\"unread\":0}", "asked by the app")
+  ck(proto::json_text(relay_tool(h, "relay_read", "").data()) == "{\"messages\":[]}", "let go of")
+  ck(h.chat_ask("else", proto::Json::Null, "en").error_code() == "unknown_ask", "nothing else is asked")
+  ck(h.violations.length() == 0, "nothing refused")
 }

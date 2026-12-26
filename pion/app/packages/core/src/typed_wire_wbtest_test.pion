@@ -49,6 +49,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::JobLog(_)) => "jobLog;" + head.stringify()
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
     Some(core_bus::TypedView::LinkRooms(_)) => "linkRooms;" + head.stringify()
+    Some(core_bus::TypedView::PluginChats(_)) => "pluginChats;" + head.stringify()
     Some(core_bus::TypedView::Handover(_)) => "handover;" + head.stringify()
     Some(core_bus::TypedView::Workspaces(_)) => "workspaces;" + head.stringify()
     Some(core_bus::TypedView::Drive(_)) => "drive;" + head.stringify()
@@ -299,6 +300,7 @@ fn tw_whole(topic : String, text : String) -> Unit {
 
 test "the changelog, monoid.link's rooms, a vault's items, an item's uses, a drive's folder and a chat's things are found by their value, which says nothing of them" {
   tw_whole("changelog", "{\"build\":12,\"tabs\":[{\"part\":\"android\",\"label\":\"A\",\"days\":[]}]}")
+  tw_whole("pluginChats", "{\"items\":[{\"station\":\"s\",\"session\":\"k\",\"plugin\":\"p.q\",\"state\":\"running\",\"why\":\"\",\"mine\":true}]}")
   tw_whole("linkRooms", "{\"items\":[{\"channel\":\"c\",\"waiting\":[\"w\"],\"done\":[],\"open\":[],\"at\":1,\"upTo\":1}]}")
   tw_whole("vaultItems", tw_items_text("A"))
   tw_whole("vaultUses", "{\"uses\":[{\"at\":{\"full\":\"now\"},\"session\":\"s\",\"mode\":\"env\",\"howText\":\"\"}]}")

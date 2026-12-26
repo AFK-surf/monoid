@@ -21,6 +21,10 @@ enum PluginChatWord {
   Bound(host_plugins::ChatBinding, String, host_mesh::MemberAsk)
   /// Its session's agent is to be woken by plugin `.1` with this sentence.
   Wake(String, String, String)
+  /// Its plugin shows its member's app something new of it.
+  ViewShown(host_plugins::ChatBinding)
+  /// How the plugins stand in a workspace's chats changed.
+  ChatsMoved(String)
 }
 
 /// Runs the chats' plugins until the station stops (`stop_plugin_chats`).
@@ -42,6 +46,7 @@ fn serve_plugin_chats(w : World, tools : host_plugins::PluginTools, box : host_r
           None => Err("")
         }
       })
+      for ws in tools.bound.take_moved() { if box.send(Request::PluginChatSaid(PluginChatWord::ChatsMoved(ws))) { wake() } }
       for one in start {
         let x = one
         spawn(s, fn() -> Unit { host_upkeep::sessions_thread("plugin_chat", fn() -> Unit { run_plugin_chat(w, tools, x, box, vault) }) })
@@ -82,6 +87,8 @@ fn run_plugin_chat(w : World, tools : host_plugins::PluginTools, x : host_plugin
   let wake_fd = host_runtime::subscribe(run.hard)
   let side = host_plugins::ChatSide::new(tools.chat_seat(b.session), b.lang, fn(text) {
     if box.send(Request::PluginChatSaid(PluginChatWord::Wake(b.session, b.plugin, text))) { wake() }
+  }, fn(view) {
+    if tools.bound.show(b, view) && box.send(Request::PluginChatSaid(PluginChatWord::ViewShown(b))) { wake() }
   }, fn() { tools.bound.reason(b.session, b.plugin) })
   scope(w, fn(ls : Scope) -> Unit {
     let sink = run.inbox
@@ -117,7 +124,7 @@ fn run_plugin_chat(w : World, tools : host_plugins::PluginTools, x : host_plugin
     run.inbox.close()
   })
   if wake_fd >= 0 { host_runtime::unsubscribe(w, run.hard, wake_fd) }
-  if side.faulted != "" { io_eprintln(w, "plugins: " + b.plugin + " stopped in one chat after it failed there: " + side.faulted) }
+  if side.faulted != "" { io_eprintln(w, "plugins: " + b.plugin + " stopped in one chat: " + side.faulted) }
   tools.chat_ended(b, run, side.faulted)
 }
 

@@ -18,6 +18,7 @@ pub enum TypedView {
   JobLog(TypedJobLogView)
   VaultUses(TypedVaultUsesView)
   LinkRooms(TypedLinkRoomsView)
+  PluginChats(TypedPluginChatsView)
   VaultItems(TypedVaultItemsView)
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
@@ -522,6 +523,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::JobLog(x), TypedView::JobLog(y)) => typed_job_log_same(x, y)
     (TypedView::VaultUses(x), TypedView::VaultUses(y)) => x == y
     (TypedView::LinkRooms(x), TypedView::LinkRooms(y)) => x == y
+    (TypedView::PluginChats(x), TypedView::PluginChats(y)) => x == y
     (TypedView::VaultItems(x), TypedView::VaultItems(y)) => x == y
     (TypedView::Drive(x), TypedView::Drive(y)) => x == y
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y

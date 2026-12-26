@@ -37,6 +37,12 @@ fn rtn_link_rooms(channel : String) -> core_bus::TypedView {
   }]) })
 }
 
+fn rtn_plugin_chats(session : String) -> core_bus::TypedView {
+  core_bus::TypedView::PluginChats(core_bus::TypedPluginChatsView::{ items: core_bus::Rows::of([core_bus::TypedPluginChat::{
+    station: "s", session, plugin: "p.q", state: "running", why: "", mine: true, view: "{}", cut: false,
+  }]) })
+}
+
 fn rtn_vault_items(name : String) -> core_bus::TypedView {
   core_bus::TypedView::VaultItems(core_bus::TypedVaultItemsView::{ open: true, items: core_bus::Rows::of([core_bus::TypedVaultItem::{
     id: "i", name: Some(name), kind: "token", about: "", listed: true, mine: false, env: "", lasts: "", modes: core_bus::Rows::of([]), hosts: core_bus::Rows::of([]), kind_text: "",
@@ -125,6 +131,10 @@ test "runtime: the changelog crosses the bus as the struct it was made as, said 
 
 test "runtime: monoid.link's rooms cross the bus as the struct they were made as, said again only as they change" {
   rtn_whole_topic("linkRooms", rtn_link_rooms, named=",\"limit\":1")
+}
+
+test "runtime: the chats plugins are connected to cross the bus as the struct they were made as, said again only as they change" {
+  rtn_whole_topic("pluginChats", rtn_plugin_chats)
 }
 
 test "runtime: a vault's items and an item's uses cross the bus as the struct they were made as, said again only as they change" {

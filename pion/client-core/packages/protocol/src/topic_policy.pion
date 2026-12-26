@@ -48,7 +48,7 @@ fn policy_base_of(name : String) -> PolicyBase {
   if name == "accounts" || name == "machineLogins" || name == "machineLogin" || name == "machineLoginScreen" ||
   name == "loginSessions" || name == "handover" || name == "rigs" || name == "devices" ||
   name == "slackTokens" || name == "lock" || name == "joinable" || name == "memberships" ||
-  name == "lockDraft" || name == "lockPrompts" || name == "vaults" || name == "passwords" || name == "linkRooms" || name == "plugins" || name == "plugin" ||
+  name == "lockDraft" || name == "lockPrompts" || name == "vaults" || name == "passwords" || name == "linkRooms" || name == "plugins" || name == "plugin" || name == "pluginChats" ||
   name == "sttSession" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" {
     return pb("sensitive")
   }
