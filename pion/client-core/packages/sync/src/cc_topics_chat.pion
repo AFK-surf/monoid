@@ -196,6 +196,15 @@ pub fn ClientCore::answer_chats_topic(
   }
   let began = match work { Some(w) => (w.now)(); None => 0L }
   let filter = chats_filter_of(topic, unread_only)
+  // A list can open before chats.window warms its workspace. Read the inbox with the station and folder settings.
+  if !self.inbox_memo.shown.contains(ws_scope) && self.progress_who(ws_scope).is_some() {
+    let keys = ["stationOs", store::INBOX_FORMER_PREF]
+    if filter.group_by_project && !filter.unclassified {
+      keys.push(FOLDER_ORDER_PREF)
+      keys.push("choice:projectsInfo")
+    }
+    let _ = store::preload_workspace_prefs(self.db, ws_scope, keys)
+  }
   let reachable = self.confirmed_station_briefs(ws_scope, is_online=host.is_online, lang=Some(host.lang))
   if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
     self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="chats:")
@@ -220,7 +229,8 @@ pub fn ClientCore::answer_chats_topic(
   let move_parts = base_codec::json_obj(moves)
   match work { Some(w) => w.rows_from_here(); None => () }
   let paging = self.chats_paging_of(ws_scope, filter, topic, mine_only)
-  let lists = ChatsAsk::{ ws: ws_scope, briefs, host, marks, mine_only, watching_only, hidden_mode, unread_only, moves, move_parts, work }
+  let fails_gone = self.current_fails_gone_by_station(ws_scope)
+  let lists = ChatsAsk::{ ws: ws_scope, briefs, host, marks, fails_gone, mine_only, watching_only, hidden_mode, unread_only, moves, move_parts, work }
   self.chat_list_laps(work)
   let made = self.chats_project_arc(lists, topic, filter, changed_keys, header_only, working, paging, window~)
   self.chat_list_lapped(work)

@@ -2,6 +2,7 @@
 import "base_codec"
 import "effect"
 import "present"
+import "store"
 
 fn lf_core(rt : effect::Runtime) -> ClientCore {
   let (core, _) = pcs_open(rt, 1)
@@ -119,6 +120,19 @@ test "listed failure: deferred failure refresh and no chat refresh for an ordina
   core.push_topic_changes("chats")
   core.push_topic_changes("chatRow")
   let _ = lf_update(core, before, true)
+}
+
+test "listed failure: a cold grouped list reads the inbox and folder preferences together" {
+  let (core, shell) = pa_core(effect::Runtime::new(), false)
+  let cold = shell.ran.length()
+  let _ = core.answer_chats_topic(1L, clw_topic(), core.own_topic_host())
+  let prefs = fn(start : Int) -> Int {
+    sbs_count(shell, start, store::sql_pref_get()) + sbs_count(shell, start, store::sql_pref_pair()) + sbs_count(shell, start, store::sql_pref_many())
+  }
+  gp_must(core.rows_memo.rows_made > 0 && prefs(cold) == 1, "cold preference reads: " + prefs(cold).to_string())
+  let warm = shell.ran.length()
+  let _ = core.answer_chats_topic(2L, clw_topic(), core.own_topic_host())
+  gp_must(prefs(warm) == 0 && sbs_count(shell, warm, store::INBOX_ITEM_MADE) == 0, "read the inbox again")
 }
 
 test "listed failure: warm lookups share sorted station keys without another SQLite read" {

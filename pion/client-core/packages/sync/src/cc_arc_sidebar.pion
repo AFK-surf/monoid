@@ -22,6 +22,8 @@ struct ChatsAsk {
   briefs : Array[views::StationBrief]
   host : TopicHost
   marks : views::ViewerMarks
+  /// Pins, folders and the flat list share the viewer's dismissals for this request.
+  fails_gone : Map[String, Array[String]]
   mine_only : Bool
   watching_only : Bool
   hidden_mode : Int
@@ -95,7 +97,7 @@ fn ClientCore::chats_project(
       match a.work { Some(w) => w.rows_to_here(); None => () }
       decorated
     }),
-    fails_gone_by_station=self.current_fails_gone_by_station(a.ws),
+    fails_gone_by_station=a.fails_gone,
     paging~,
     folder_order=if filter.group_by_project && filter.project.is_some() { self.chats_folder_order_of(a.ws) } else { "" },
     arc_pins~,
