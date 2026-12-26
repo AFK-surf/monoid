@@ -106,10 +106,23 @@ async function tool(name, args) {
     }).then((r) => r.json());
   await call(1, "initialize", { protocolVersion: "2025-06-18" });
   const answer = await call(2, "tools/call", { name, arguments: args });
-  const said = answer.result?.content?.[0]?.text ?? JSON.stringify(answer.error ?? answer);
+  let said = answer.result?.content?.[0]?.text ?? JSON.stringify(answer.error ?? answer);
   note("tools", { tool: name, args: JSON.stringify(args).slice(0, 2000), answer: said.slice(0, 2000) });
+  const n = /^Moved to the background as #(\d+),/.exec(said)?.[1];
+  if (n !== undefined) {
+    // (what came is read now, as the real one does once a call is answered; what is done next needs the answer itself)
+    const told = new Promise((done) => moved.set(n, done));
+    requesting();
+    said = await told;
+    note("tools", { tool: name, moved: n, answer: said.slice(0, 2000) });
+  }
   return said;
 }
+
+// The calls the station moved to the background, as a message came while they went on (host_sessions
+// message_first.pion), by the number it gave each: its answer comes in a later message of the station's.
+const moved = new Map();
+const MOVED = /^#(\d+) \([\w-]+\), moved to the background before, (?:ended|failed):\n([^]*?)\n<\/message>/gm;
 
 /// A line of $FAKE_DUMP.<what>: when, by which process and in which session.
 function note(what, fields) {
@@ -195,11 +208,11 @@ async function turn(first) {
 }
 
 // What the station tells a chat of a request its agent made, by the request's id: the vault's `r_…` (host_vault
-// told.pion), a rig's or a device's `rq_…` (station_rig rigs_requests.pion), and how a remote task went (pion/station's
-// sessions_remote remote_source.pion).
+// told.pion), a rig's or a device's `rq_…` (station_rig rigs_requests.pion), how a remote task went (pion/station's
+// sessions_remote remote_source.pion), and what a call moved to the background answered (`MOVED`).
 const GRANTED = /Granted: 「[^」]*」, grant (rq?_[\w-]+)/;
 const DENIED = /\(rq?_[\w-]+\) was (refused|let go)/;
-const NOTICE = /Your (?:request|grant) rq?_[\w-]+ (?:for|of) |Remote task \S+ on /;
+const NOTICE = /Your (?:request|grant) rq?_[\w-]+ (?:for|of) |Remote task \S+ on |^#\d+ \([\w-]+\), moved to the background before, /m;
 
 // One message of a turn: what it posted.
 async function handle(text) {
@@ -333,8 +346,9 @@ async function handle(text) {
     record("assistant", [{ type: "text", text: started }]);
     said = await post(to, { text: words ?? name, kind: "all_done", done: "started the service that was asked for" });
   } else if (NOTICE.test(text)) {
-    // A rig or device grant, refusal or end, or how a remote task went: ended here with chat_state, since still.fail's
-    // fake answers it with no MCP call, which the station takes for its tools lost and restarts it mid-session.
+    // A rig or device grant, refusal or end, how a remote task went, or a moved call's answer (taken as it came): ended
+    // here with chat_state, since still.fail's fake answers it with no MCP call, which the station takes for its tools
+    // lost and restarts it mid-session.
     said = await tool("chat_state", { kind: "all_done", done: "noted the station notice" });
   } else {
     // steps: a command and what it printed, an edit, then the answer
@@ -404,6 +418,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const text = msg?.type === "user" ? (msg.message?.content ?? []).map((c) => c.text ?? "").join("") : "";
   if (msg?.type === "user") {
     note("turns", { resumed: args.includes("--resume"), cwd: process.cwd(), text: text.slice(0, 8000) });
+    for (const [, n, answer] of text.matchAll(MOVED)) moved.get(n)?.(answer);
     if (busy || (theirs && ours(text))) return void steered.push(text);
     if (ours(text)) return void begin(text);
     theirs = child !== null;
