@@ -388,8 +388,8 @@ pub struct ClientCore {
   mut push_pushing : Bool
   /// Only the latest device registration may send, retry or save its list of accounts.
   mut push_gen : Int64
-  /// The language and notification options being applied, including while the device store is reading.
-  mut push_target : Option[(String, String)]
+  /// The device's current intent, including a removal whose local subscription is already gone.
+  mut push_target : Option[PushIntent]
   /// A POST may have changed the cloud since the last saved registration.
   mut push_dirty : Bool
   /// A device registration is still awaiting its first result, possibly with newer settings.

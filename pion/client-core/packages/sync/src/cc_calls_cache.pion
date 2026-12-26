@@ -527,6 +527,11 @@ fn ClientCore::call_drive_kept_clear(self : ClientCore, id : Int64) -> Option[pr
   None
 }
 
+enum PushIntent {
+  Register(String, String)
+  Remove(Option[base_codec::Json], Option[protocol::CoreEvent])
+}
+
 /// Keep the last revision separately, even after removing the subscription. Reserve it before sending
 /// so a restart or a clock adjustment cannot put a new choice behind an outstanding POST or DELETE.
 fn ClientCore::push_revision_k(
@@ -544,6 +549,10 @@ fn ClientCore::push_revision_k(
     }
     let now = (host.now_ms)()
     let last = if saved > self.push_revision { saved } else { self.push_revision }
+    if last >= 9007199254740991L || now > 9007199254740991L {
+      k(0L, Err(i18n::tr(self.lang, "core-misc.host.failed")))
+      return
+    }
     let next = if now > last { now } else { last + 1L }
     self.push_revision = next
     if got is Err(e) { k(next, Err(e)); return }
@@ -573,11 +582,40 @@ fn ClientCore::push_account_k(
       done(effect::Exit::Succeeded(()))
     })
   })
-  exec(sub, method, "/v1/push", Some(body), false, fn() -> Bool { !answered[0] && self.rt.now() < until && may() }, fn(res) {
+  let gen = self.push_gen
+  let current = fn() -> Bool { !answered[0] && self.rt.now() < until && may() }
+  let finish = fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     if answered[0] { return }
     answered[0] = true
     timer.interrupt()
     k(res)
+  }
+  let conflict = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Bool {
+    match r {
+      Ok(j) => present::cj_string(j, "error") == Some("push_revision_conflict")
+      _ => false
+    }
+  }
+  let send = fn(answer : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    let wire = j_set_field(body, "revision", base_codec::json_int64(self.push_revision))
+    exec(sub, method, "/v1/push", Some(wire), false, current, answer)
+  }
+  // A restored or cleared device can start behind the server. Reserve a higher revision and
+  // try once more, under the original deadline and only for the still-current choice.
+  send(fn(res) {
+    if !conflict(res) { finish(res); return }
+    let refused = Err(protocol::CoreError::{ code: "push_revision_conflict", message: i18n::tr(self.lang, "core-misc.cloud.invalid_status") })
+    guard current() && res is Ok(data) && self.asks.host is Some(host) &&
+    json_non_neg_int64(present::cj_at(data, "revision")) is Some(floor) && floor >= self.push_revision else {
+      finish(refused)
+      return
+    }
+    self.push_revision = floor
+    self.push_revision_k(host, gen, fn(_, saved) {
+      if !current() { finish(refused); return }
+      if saved is Err(e) { finish(Err(protocol::CoreError::{ code: "storage_error", message: e })); return }
+      send(fn(retry) { if conflict(retry) { finish(refused) } else { finish(retry) } })
+    })
   })
 }
 
@@ -590,95 +628,134 @@ fn ClientCore::push_answer(self : ClientCore, result : Result[Unit, protocol::Co
   }
 }
 
-/// `push.unregister` (`handlers.pushUnregister`): the registration the host keeps read and let go, then said gone to
-/// still.fail cloud as each account signed in here (`DELETE /v1/push` with its `kind`, `endpoint` or `token`), whatever each
-/// answers; answered once all were asked.
+/// Forget the local subscription immediately. Keep the address in the device's current
+/// intent until the accounts have confirmed removal, including across a primary sign-out.
 fn ClientCore::call_push_unregister(self : ClientCore, id : Int64) -> Option[protocol::CoreEvent] {
-  if self.asks.host.is_none() {
-    return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-  }
-  self.push_unregister_k(fn() -> Unit { self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None)) })
+  let answer = protocol::CoreEvent::Ok(id, base_codec::json_null(), None)
+  if self.asks.host.is_none() { return Some(answer) }
+  self.push_unregister_k(Some(answer))
   None
 }
 
-/// `handlers.pushUnregister` as `push.unregister` and `notify.set`'s `on: false` run it: `done` once all were asked.
-fn ClientCore::push_unregister_k(self : ClientCore, done : () -> Unit) -> Unit {
-  // (`attend.setPushing(false)`; a giving on its way writes nothing back after this)
+fn ClientCore::push_end_removal(self : ClientCore, confirmed : Bool, refusal : Option[protocol::CoreError] = None) -> Unit {
+  guard self.push_target is Some(PushIntent::Remove(address, answer)) else { return }
+  self.push_target = if confirmed { None } else { Some(PushIntent::Remove(address, None)) }
+  if answer is Some(event) {
+    if refusal is Some(e) && event is protocol::CoreEvent::Ok(id, _, _) {
+      self.reply_later(protocol::CoreEvent::Err(id, e))
+    } else {
+      self.reply_later(event)
+    }
+  }
+}
+
+fn ClientCore::push_unregister_k(
+  self : ClientCore,
+  answer : Option[protocol::CoreEvent],
+  resume~ : Option[base_codec::Json] = None,
+) -> Unit {
+  let prior = match self.push_target {
+    Some(PushIntent::Remove(address, _)) => address
+    _ => resume
+  }
+  self.push_end_removal(true)
   self.push_pushing = false
   self.push_gen += 1L
-  self.push_target = None
+  self.push_target = Some(PushIntent::Remove(prior, answer))
   self.push_dirty = false
   self.push_writing = false
   self.push_starting = false
   self.push_answer(Ok(()))
   let gen = self.push_gen
-  let host = match self.asks.host {
-    Some(h) => h
-    None => {
-      done()
-      return
-    }
-  }
-  (host.kept.get_k)(PUSH_KEY, fn(got : Result[Option[Bytes], String]) -> Unit {
-    if self.push_gen != gen { done(); return }
-    let kept = match got {
-      Ok(Some(b)) =>
-      match base_codec::json_parse(bytes_to_str(b)) {
-        base_codec::JsonParseResult::Ok(j) => j
-        base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-      }
-      _ => base_codec::json_null()
-    }
-    guard base_codec::json_get(kept, "registration") is Some(base_codec::Json::Obj(fs)) else {
-      (host.kept.delete_k)(PUSH_KEY, fn(_) { done() })
-      return
-    }
-    // Still try to remove the device if its revision could not be saved.
+  guard self.asks.host is Some(host) else { self.push_end_removal(false); return }
+  let remove = fn(address : base_codec::Json) -> Unit {
+    self.push_target = Some(PushIntent::Remove(Some(address), answer))
     self.push_revision_k(host, gen, fn(revision, _) {
-      if gen != self.push_gen { done(); return }
+      if gen != self.push_gen { return }
+      if revision == 0L {
+        self.push_end_removal(false, Some(protocol::CoreError::{ code: "storage_error", message: i18n::tr(self.lang, "core-misc.host.failed") }))
+        return
+      }
       (host.kept.delete_k)(PUSH_KEY, fn(_) {
-        let gone : Array[(String, base_codec::Json)] = []
-        for key in ["kind", "endpoint", "token"] {
-          if base_codec::json_obj_get(fs, key) is Some(v) { gone.push((key, v)) }
-        }
+        if self.push_gen != gen { return }
         let subs : Array[String] = []
         for a in self.auth_store.accounts { subs.push(a.sub) }
-        gone.push(("revision", base_codec::json_int64(revision)))
-        self.push_gone_k(done, subs, 0, base_codec::json_obj(gone))
+        self.push_gone_k(gen, subs, 0, address, true)
       })
     })
+  }
+  if resume is Some(address) { remove(address); return }
+  (host.kept.get_k)(PUSH_KEY, fn(got : Result[Option[Bytes], String]) -> Unit {
+    if self.push_gen != gen { return }
+    guard got is Ok(Some(b)) && base_codec::json_parse(bytes_to_str(b)) is base_codec::JsonParseResult::Ok(kept) &&
+    base_codec::json_get(kept, "registration") is Some(base_codec::Json::Obj(fs)) else {
+      // A retry may find that the local address is gone. Prefer a newly saved
+      // subscription over the address from a previous unsuccessful removal.
+      if prior is Some(address) { remove(address); return }
+      match got {
+        Ok(None) => self.push_end_removal(true)
+        _ => self.push_end_removal(false, Some(protocol::CoreError::{ code: "storage_error", message: i18n::tr(self.lang, "core-misc.host.failed") }))
+      }
+      return
+    }
+    let gone : Array[(String, base_codec::Json)] = []
+    for key in ["kind", "endpoint", "token"] {
+      if base_codec::json_obj_get(fs, key) is Some(v) { gone.push((key, v)) }
+    }
+    remove(base_codec::json_obj(gone))
   })
 }
 
-/// One account told the registration is gone, then the next (`for (const account of core.accounts.list())`), each only
-/// while it is still signed in here.
 fn ClientCore::push_gone_k(
   self : ClientCore,
-  done : () -> Unit,
+  gen : Int64,
   subs : Array[String],
   i : Int,
   gone : base_codec::Json,
+  confirmed : Bool,
+  refusal : Option[protocol::CoreError] = None,
 ) -> Unit {
+  if self.push_gen != gen { return }
   if i >= subs.length() {
-    done()
+    self.push_end_removal(confirmed, refusal)
     return
   }
   let sub = subs[i]
   let still = fn() -> Bool {
+    if gen != self.push_gen { return false }
     for a in self.auth_store.accounts {
-      if a.sub == sub {
-        return true
-      }
+      if a.sub == sub { return true }
     }
     false
   }
   if !still() {
-    self.push_gone_k(done, subs, i + 1, gone)
+    self.push_gone_k(gen, subs, i + 1, gone, confirmed, refusal)
     return
   }
-  self.push_account_k(sub, "DELETE", gone, still, fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    self.push_gone_k(done, subs, i + 1, gone)
+  self.push_account_k(sub, "DELETE", gone, still, fn(r) {
+    // Preserve the best-effort network behavior, but a refused revision must
+    // never count as a confirmed removal, even when a later account succeeds.
+    let failed = match r {
+      Err(e) if e.code == "push_revision_conflict" || e.code == "storage_error" => Some(e)
+      _ => refusal
+    }
+    self.push_gone_k(gen, subs, i + 1, gone, confirmed && r.is_ok(), failed)
   })
+}
+
+fn push_valid(params : base_codec::Json) -> Bool {
+  let text = fn(v : Option[base_codec::Json]) -> Bool {
+    match v {
+      Some(base_codec::Json::Str(s)) => s.length() > 0
+      _ => false
+    }
+  }
+  let keys = base_codec::json_get(params, "keys").unwrap_or(base_codec::json_null())
+  match base_codec::json_get(params, "kind") {
+    Some(base_codec::Json::Str("web")) => text(base_codec::json_get(params, "endpoint")) && text(base_codec::json_get(keys, "p256dh")) && text(base_codec::json_get(keys, "auth"))
+    Some(base_codec::Json::Str("fcm")) | Some(base_codec::Json::Str("apns")) => text(base_codec::json_get(params, "token"))
+    _ => false
+  }
 }
 
 /// `push.register {kind, endpoint?, keys?, token?}` (`core/calls.ts` `push.register`, `attention.ts`
@@ -717,19 +794,7 @@ fn ClientCore::call_push_register(self : ClientCore, id : Int64, params : base_c
     })
     return None
   }
-  let text = fn(v : Option[base_codec::Json]) -> Bool {
-    match v {
-      Some(base_codec::Json::Str(s)) => s.length() > 0
-      _ => false
-    }
-  }
-  let keys = base_codec::json_get(params, "keys").unwrap_or(base_codec::json_null())
-  let ok = match base_codec::json_get(params, "kind") {
-    Some(base_codec::Json::Str("web")) => text(base_codec::json_get(params, "endpoint")) && text(base_codec::json_get(keys, "p256dh")) && text(base_codec::json_get(keys, "auth"))
-    Some(base_codec::Json::Str("fcm")) | Some(base_codec::Json::Str("apns")) => text(base_codec::json_get(params, "token"))
-    _ => false
-  }
-  if !ok {
+  if !push_valid(params) {
     return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: i18n::tr(self.lang, "core-misc.params.push_registration") }))
   }
   if !self.notify_on {
@@ -815,7 +880,13 @@ pub fn ClientCore::push_accounts_changed(self : ClientCore) -> Unit {
 /// Its old callback must not overwrite the new primary's record, even if it arrives after the handoff.
 pub fn ClientCore::push_promoted_to_primary(self : ClientCore, old : ClientCore) -> Unit {
   if old.push_revision > self.push_revision { self.push_revision = old.push_revision }
-  if old.push_target.is_none() { return }
+  guard old.push_target is Some(target) else { return }
+  if target is PushIntent::Remove(address, _) {
+    old.push_gen += 1L
+    old.push_end_removal(true)
+    self.push_unregister_k(None, resume=address)
+    return
+  }
   old.push_answer(Err(old.auth_stale_err()))
   old.push_gen += 1L
   old.push_target = None
@@ -828,7 +899,7 @@ pub fn ClientCore::push_promoted_to_primary(self : ClientCore, old : ClientCore)
 /// A second change may arrive while a read or POST is outstanding. Start the new choice immediately.
 fn ClientCore::push_settings_changed(self : ClientCore) -> Unit {
   if !self.notify_on || !self.answers_device() { return }
-  if self.push_target == Some((self.lang, base_codec::json_stringify(self.push_shows()))) { return }
+  if self.push_target is Some(PushIntent::Register(lang, shows)) && lang == self.lang && shows == base_codec::json_stringify(self.push_shows()) { return }
   self.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
 }
 
@@ -844,10 +915,11 @@ fn ClientCore::push_registered_k(
   guard self.asks.host is Some(host) else { done(Ok(())); return }
   // A settings change must not read the old device before push.register has even saved its
   // subscription. The write callback reads the current language, previews and signed-in accounts.
-  if device.is_none() && self.push_writing { done(Ok(())); return }
+  if device.is_none() && (self.push_writing || self.push_target is Some(PushIntent::Remove(_, _))) { done(Ok(())); return }
+  self.push_end_removal(true)
   self.push_gen += 1L
   let gen = self.push_gen
-  self.push_target = Some((self.lang, base_codec::json_stringify(self.push_shows())))
+  self.push_target = Some(PushIntent::Register(self.lang, base_codec::json_stringify(self.push_shows())))
   let k = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
     if self.push_gen == gen {
       self.push_target = None
@@ -862,11 +934,11 @@ fn ClientCore::push_registered_k(
   if device is Some(params) {
     self.push_writing = true
     self.push_starting = true
-    let kept = base_codec::json_obj([("registration", params), ("with", base_codec::json_arr([])), ("lang", base_codec::json_null())])
+    let kept = base_codec::json_obj([("registration", j_without_keys(params, ["revision"])), ("with", base_codec::json_arr([])), ("lang", base_codec::json_null())])
     (host.kept.set_k)(PUSH_KEY, base_codec::json_stringify(kept).to_bytes(), fn(saved : Result[Unit, String]) -> Unit {
       if gen != self.push_gen { k(Ok(())); return }
       self.push_writing = false
-      self.push_target = Some((self.lang, base_codec::json_stringify(self.push_shows())))
+      self.push_target = Some(PushIntent::Register(self.lang, base_codec::json_stringify(self.push_shows())))
       match saved {
         Err(e) => k(Err(protocol::CoreError::{ code: "storage_error", message: e }))
         Ok(_) => self.push_read_k(host, gen, k)
@@ -878,7 +950,11 @@ fn ClientCore::push_registered_k(
 }
 
 fn ClientCore::push_read_k(self : ClientCore, host : AsksHost, gen : Int64, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  guard self.push_gen == gen && self.cloud_op_exec.is_some() else { k(Ok(())); return }
+  if self.push_gen != gen { k(Ok(())); return }
+  if self.cloud_op_exec.is_none() {
+    if self.push_starting { k(Err(self.auth_stale_err())) } else { k(Ok(())) }
+    return
+  }
   (host.kept.get_k)(PUSH_KEY, fn(got : Result[Option[Bytes], String]) -> Unit {
     if self.push_gen != gen {
       k(Ok(()))
@@ -897,9 +973,15 @@ fn ClientCore::push_read_k(self : ClientCore, host : AsksHost, gen : Int64, k : 
       _ => base_codec::json_null()
     }
     let registration = match (raw, base_codec::json_get(raw, "registration")) {
-      (base_codec::Json::Obj(_), Some(r)) => r
+      (base_codec::Json::Obj(_), Some(r)) if push_valid(r) => r
       _ => {
-        k(Ok(()))
+        // A refresh before the first subscription has nothing to send. A successful
+        // registration write must, however, have left a readable subscription.
+        if self.push_starting {
+          k(Err(protocol::CoreError::{ code: "storage_error", message: i18n::tr(self.lang, "core-misc.host.failed") }))
+        } else {
+          k(Ok(()))
+        }
         return
       }
     }
@@ -939,7 +1021,7 @@ fn ClientCore::push_read_k(self : ClientCore, host : AsksHost, gen : Int64, k : 
       }
     }
     if left.is_empty() { k(Ok(())); return }
-    self.push_revision_k(host, gen, fn(revision, saved) {
+    self.push_revision_k(host, gen, fn(_, saved) {
       if gen != self.push_gen { k(Ok(())); return }
       if saved is Err(e) { k(Err(protocol::CoreError::{ code: "storage_error", message: e })); return }
       let reg = match registration {
@@ -959,7 +1041,6 @@ fn ClientCore::push_read_k(self : ClientCore, host : AsksHost, gen : Int64, k : 
             }
             _ => ()
           }
-          out.push(("revision", base_codec::json_int64(revision)))
           base_codec::json_obj(out)
         }
         other => other

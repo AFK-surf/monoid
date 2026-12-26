@@ -848,7 +848,7 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
   // (the device's push registration is the device's: let go of and given again by the core that answers the device,
   // once for every account, `push_registered_k`)
   if off && self.asks.host.is_some() && self.answers_device() {
-    self.push_unregister_k(fn() -> Unit { self.reply_later(self.notify_set_answer(id)) })
+    self.push_unregister_k(Some(self.notify_set_answer(id)))
     return None
   }
   let mut shows_moved = rest_given

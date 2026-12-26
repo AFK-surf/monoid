@@ -13,7 +13,7 @@
 // Sockets held here are those of before (`sub:<account>`, `station:<id>`), and, with DIRECTORY_SOCKETS "primary",
 // those opened while the cloud is rolled back to them (`sockets`): told as they were, beside the objects.
 import { DurableObject } from "cloudflare:workers";
-import { nowSeconds, type EmailProof, type Identity } from "./auth";
+import { digest, nowSeconds, type EmailProof, type Identity } from "./auth";
 import type { Part } from "./changelog";
 import { normalizeClassicPrefs, serializeClassicPrefs, type ClassicAdoptionStats } from "./classic";
 import type { Env } from "./env";
@@ -664,12 +664,18 @@ export class CoreDirectory extends DurableObject<Env> {
     dropActivity(this.#db, token);
   }
 
-  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null, update?: PushUpdate): void {
-    this.#stations.registerPush(sub, sid, device, lang, shows, product, update);
+  // Earlier Workers do not pass an update. Look up the same key so those requests cannot
+  // bypass a newer client's choice during a rolling deployment.
+  async #legacyPush(device: { endpoint: string } | { token: string }): Promise<PushUpdate> {
+    return { key: await digest("endpoint" in device ? "endpoint:" + device.endpoint : "token:" + device.token) };
   }
 
-  unregisterPush(sub: string, device: { endpoint: string } | { token: string }, update?: PushUpdate): void {
-    this.#stations.unregisterPush(sub, device, update);
+  async registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null, update?: PushUpdate) {
+    return this.#stations.registerPush(sub, sid, device, lang, shows, product, update ?? await this.#legacyPush(device));
+  }
+
+  async unregisterPush(sub: string, device: { endpoint: string } | { token: string }, update?: PushUpdate) {
+    return this.#stations.unregisterPush(sub, device, update ?? await this.#legacyPush(device));
   }
 
   pushApps(took: { id: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[]): void {

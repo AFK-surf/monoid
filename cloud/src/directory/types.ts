@@ -112,7 +112,8 @@ export const fail = (status: number, code: string): never => {
 export type Row = Record<string, SqlStorageValue>;
 
 /** A device change ordered by the registering client. Only its address digest survives a deletion. */
-export type PushUpdate = { key: string; revision: number };
+export type PushUpdate = { key: string; revision?: number };
+export type PushRefusal = { error: "forbidden" } | { error: "push_revision_conflict"; revision: number };
 
 /** A device to push to, as registered (POST /v1/push). */
 export type PushDevice =

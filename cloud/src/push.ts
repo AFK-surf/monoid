@@ -8,6 +8,7 @@
 import { HEALTHY_SAMPLE_RATE, pushSampling } from "./push-sampling.ts";
 import { clock, digest, readJson, readText, reply } from "./auth";
 import type { PushDevice, PushRegistration } from "./directory";
+import type { PushRefusal } from "./directory/types";
 import type { Env } from "./env";
 import { APNS_MAX_BYTES, apnsActivity, apnsAlertJson, apnsKeys, apnsPushAny } from "./apns";
 import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
@@ -79,6 +80,9 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     if (!await dir.registerActivity(sub, sid, reg)) return reply({ error: "forbidden" }, 403);
     return new Response(null, { status: 204 });
   }
+  const result = (refusal: PushRefusal | null) => refusal
+    ? reply(refusal, refusal.error === "forbidden" ? 403 : 409)
+    : new Response(null, { status: 204 });
   const revision = input.revision;
   if (revision !== undefined && (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision <= 0)) {
     return reply({ error: "invalid_request" }, 400);
@@ -93,8 +97,7 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     else if (input.kind !== "fcm" && validApnsToken(input.token)) device = { token: input.token.toLowerCase() };
     else if (validToken(input.token)) device = { token: input.token };
     else return reply({ error: "invalid_request" }, 400);
-    await dir.unregisterPush(sub, device, await update(device));
-    return new Response(null, { status: 204 });
+    return result(await dir.unregisterPush(sub, device, await update(device)));
   }
   let device: PushDevice;
   if (input.kind === "web") {
@@ -119,8 +122,7 @@ export async function registration(request: Request, env: Env, sub: string, sid:
   const lang = typeof input.lang === "string" && input.lang ? langOf(input.lang) : requestLang(request);
   // What it shows of notices (its kinds, whether what was said), as its settings say: none said, all in full.
   // Which product's app it is: the one whose origin it asked on (a guest's: guests.ts `asOrigin`).
-  await dir.registerPush(sub, sid, device, lang, showsOf(input), productOf(env.PUBLIC_ORIGIN).id, await update(device));
-  return new Response(null, { status: 204 });
+  return result(await dir.registerPush(sub, sid, device, lang, showsOf(input), productOf(env.PUBLIC_ORIGIN).id, await update(device)));
 }
 
 interface Notice {

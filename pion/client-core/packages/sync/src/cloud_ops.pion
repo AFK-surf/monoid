@@ -414,7 +414,17 @@ pub fn cloud_op_k(
     auth,
     fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
       match r {
-        Ok(reply) => k(cloud_answer_of(reply, lang, origin))
+        Ok(reply) => {
+          // Only the ordinary push writer can reconcile a rejected revision. Preserve its
+          // counter here instead of reducing this particular response to an error code.
+          if path == "/v1/push" && reply.status == 409 && body is Some(sent) &&
+          j_str(sent, "kind") != "liveactivity" &&
+          j_str(reply.body, "error") == "push_revision_conflict" {
+            k(Ok(reply.body))
+          } else {
+            k(cloud_answer_of(reply, lang, origin))
+          }
+        }
         Err(e) => k(Err(e))
       }
     },

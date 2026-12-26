@@ -2269,7 +2269,7 @@ for (const change of ["hide previews", "unregister"]) {
       } else {
         await post(rev + 2, false);
       }
-      await post(rev + 1, true);
+      assert.equal((await register(h, aliceTokens, "POST", { ...device, revision: rev + 1, preview: true })).status, 409);
       if (change === "unregister") {
         assert.deepEqual(await send(), { sent: 0 });
       } else {
@@ -2277,9 +2277,71 @@ for (const change of ["hide previews", "unregister"]) {
         assert.ok(!(await decrypt(services.to(endpoint)[0]!.body, ua)).includes("Private details"));
       }
       await post(rev + 3, true);
-      assert.equal((await register(h, aliceTokens, "DELETE", { endpoint, revision: rev + 2 })).status, 204);
+      assert.equal((await register(h, aliceTokens, "DELETE", { endpoint, revision: rev + 2 })).status, 409);
       assert.deepEqual(await send(), { sent: 1 });
       assert.ok((await decrypt(services.to(endpoint).at(-1)!.body, ua)).includes("Private details"));
+    } finally {
+      await h.close();
+    }
+  });
+}
+
+test("a stale push registration or removal returns the current revision", async () => {
+  const h = await harness();
+  try {
+    const alice = await h.login("alice");
+    const device = { kind: "fcm", token: "phone" };
+    const post = (revision: number) => register(h, alice, "POST", { ...device, revision, preview: false });
+    assert.equal((await post(100)).status, 204);
+    const stale = [await post(1), await post(100), await register(h, alice, "DELETE", { ...device, revision: 2 })];
+    assert.deepEqual(stale.map(r => r.status), [409, 409, 409]);
+    for (const response of stale) {
+      assert.deepEqual(await response.json(), { error: "push_revision_conflict", revision: 100 });
+    }
+    assert.equal((await register(h, alice, "DELETE", { ...device, revision: 101 })).status, 204);
+    assert.equal((await post(102)).status, 204);
+  } finally {
+    await h.close();
+  }
+});
+
+test("an unversioned request cannot undo a numbered removal or re-registration", async () => {
+  const h = await harness();
+  try {
+    const alice = await h.login("alice");
+    const dir = await h.object("DIRECTORY", "primary");
+    const device = { kind: "fcm", token: "phone" };
+    const count = async () => (await dir.sqlRows("SELECT token FROM push WHERE sub = ?", alice.subject)).length;
+    assert.equal((await register(h, alice, "POST", device)).status, 204);
+    assert.equal((await register(h, alice, "DELETE", { ...device, revision: 1 })).status, 204);
+    const latePost = [(await register(h, alice, "POST", device)).status, await count()];
+    assert.equal((await register(h, alice, "POST", { ...device, revision: 2 })).status, 204);
+    const lateDelete = [(await register(h, alice, "DELETE", device)).status, await count()];
+    assert.equal((await register(h, alice, "POST", { ...device, token: "other" })).status, 204);
+    assert.equal((await register(h, alice, "DELETE", { ...device, token: "other" })).status, 204);
+    assert.deepEqual({ latePost, lateDelete }, { latePost: [409, 0], lateDelete: [409, 1] });
+  } finally {
+    await h.close();
+  }
+});
+
+for (const method of ["POST", "DELETE"] as const) {
+  test(`a delayed ${method} for push after account deletion cannot leave any records`, async () => {
+    const h = await harness();
+    try {
+      const alice = await h.login("alice");
+      const dir = await h.object("DIRECTORY", "primary");
+      const device = { kind: "fcm", token: "phone" } as const;
+      const sub = alice.subject;
+      assert.equal((await register(h, alice, "POST", { ...device, revision: 10 })).status, 204);
+      const [{ sid }] = await dir.sqlRows("SELECT sid FROM push WHERE sub = ?", sub);
+      // The API has identified the account. Deletion finishes before the body reaches the directory.
+      assert.equal((await h.as(alice)("DELETE", "/v1/me")).status, 200);
+      const update = { key: "test-device", revision: 11 };
+      if (method === "POST") await dir.registerPush(sub, sid, device, "en", null, null, update);
+      else await dir.unregisterPush(sub, device, update);
+      const count = async (table: string) => (await dir.sqlRows(`SELECT sub FROM ${table} WHERE sub = ?`, sub)).length;
+      assert.deepEqual([await count("users"), await count("push"), await count("push_updates")], [0, 0, 0]);
     } finally {
       await h.close();
     }
