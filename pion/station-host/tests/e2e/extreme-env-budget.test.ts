@@ -74,15 +74,15 @@ test("extreme: one cold corpus, bounded overflow reads and mixed job search afte
       const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
       try {
         const now = Date.now();
-        db.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES ('s1','ember','thread','claude','cc',?,'t1',?,?)").run(tree, now, now);
-        const thread = db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES ('ember','CHAT',?,?,?)");
+        db.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES ('s1','chat','thread','claude','cc',?,'t1',?,?)").run(tree, now, now);
+        const thread = db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES ('chat','CHAT',?,?,?)");
         const entry = db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES (?,1,'message','person','p',?,?)");
         const text = "x".repeat(32768);
         db.exec("BEGIN IMMEDIATE");
         for (let i = 0; i < (overflow ? 576 : 160); i++) {
           const id = thread.run("seed-" + i, i === 0 ? "unique-target" : "ordinary", now - i).lastInsertRowid;
           entry.run(id, i === 0 ? "findthis" : text, now - i);
-          if (i === 0) db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES (?,'s1','ember',?)").run(id, now);
+          if (i === 0) db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES (?,'s1','chat',?)").run(id, now);
         }
         db.exec(`
           INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,ended_at,log)

@@ -29,7 +29,7 @@ function pageText(wire: Buffer): string {
 export function publishedHeads(objects: ReadonlyMap<string, Buffer>, target: S3Target, ws: string, origin: string): { base: string; heads: Map<string, string> } | null {
   const key = parseEncryptionKey(target.encryptionKey);
   const tag = (s: string) => createHmac("sha256", key).update(s).digest("hex").slice(0, 32);
-  const base = `${target.prefix}/archive/${tag(`ws:${ws}`)}/${tag(`origin:${origin}`)}`;
+  const base = `${target.prefix === "" ? "" : `${target.prefix}/`}archive/${tag(`ws:${ws}`)}/${tag(`origin:${origin}`)}`;
   const fence = objects.get(`${base}/fence.enc`);
   if (fence === undefined) return null;
   const scope = sha256(`${target.bucket}\n${base}`);

@@ -35,16 +35,24 @@ async function packed(ask: Record<string, unknown>): Promise<void> {
   const child = spawn(reader, ["--builder", "packed", "--shell-dir", tmpdir()], { stdio: ["pipe", "pipe", "pipe"] });
   let err = "";
   child.stderr.on("data", (d) => (err += d));
-  const said: any[] = [];
-  createInterface({ input: child.stdout }).on("line", (line) => said.push(JSON.parse(line)));
+  const said: string[] = [];
+  createInterface({ input: child.stdout }).on("line", (line) => said.push(line));
   const ended = new Promise<number | null>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", resolve);
   });
   child.stdin.end(`${JSON.stringify({ ...ask, id: 1 })}\n`);
   const code = await ended;
-  const answer = said.find((m) => m?.id === 1);
-  assert.ok(answer !== undefined && answer.error === undefined, `${ask.op}: ${JSON.stringify(said)} (exit ${code}) ${err}`);
+  const why = `${ask.op}: ${JSON.stringify(said)} (exit ${code}) ${err}`;
+  const answers = said.map((line) => {
+    try {
+      return JSON.parse(line);
+    } catch {
+      return assert.fail(`the reader said what is no JSON: ${why}`);
+    }
+  });
+  const answer = answers.find((m) => m?.id === 1);
+  assert.ok(answer !== undefined && answer.error === undefined, why);
 }
 
 /// The room's workspace put away. The caller holds the room's lock.
