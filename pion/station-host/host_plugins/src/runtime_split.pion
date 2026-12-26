@@ -272,7 +272,7 @@ fn runtime_refusal_code(rk : Reckoning, entry : reg::InstalledPlugin) -> (String
 
 fn resolve_runtime_entry(rk : Reckoning, plugin_id : String) -> Result[(reg::InstalledPlugin, proto::Manifest), (String, String)] {
   let mut found : Option[reg::InstalledPlugin] = None
-  for e in rk.entries() {
+  for e in rk.registry.entries {
     if e.id == plugin_id {
       found = Some(e)
       break
