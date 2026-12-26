@@ -262,6 +262,7 @@ pub struct ClientCore {
   /// Workspaces whose legacy pace rows of stations in `profile_pace` are swept this run (`false` while due).
   pace_legacy_swept : Map[String, Bool]
   profiles_overview : present::ProfilesOverviewMemo
+  model_cache_memo : ModelCacheMemo
   mut profiles_yield_now : Option[() -> Bool]
   mut profiles_yielded : Bool
   profiles_resume : ProfilesResume
@@ -850,6 +851,7 @@ pub fn ClientCore::new(
     pace_ov_due: Map::new(),
     pace_legacy_swept: Map::new(),
     profiles_overview: present::ProfilesOverviewMemo::new(),
+    model_cache_memo: ModelCacheMemo::new(),
     profiles_yield_now: None, profiles_yielded: false, profiles_resume: ProfilesResume::new(),
     profile_rows_memo: Map::new(),
     profiles_overview_rows_memo: Map::new(),
