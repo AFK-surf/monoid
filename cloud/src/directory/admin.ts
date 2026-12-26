@@ -432,11 +432,24 @@ export class DirectoryAdmin {
     const wanted = emailsOf(emails);
     this.#db.lowerEmails();
     const promoted: string[] = [];
+    const promoteSubs: string[] = [];
     const rest: string[] = [];
     for (const email of wanted) {
       const members = this.#db.rows("SELECT m.sub, m.role FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, email);
       if (members.length === 0) rest.push(email);
-      else if (members.some((m) => m.role !== "owner")) promoted.push(email);
+      else {
+        const toPromote = members.filter((m) => m.role !== "owner").map((m) => m.sub as string);
+        if (toPromote.length > 0) {
+          promoted.push(email);
+          promoteSubs.push(...toPromote);
+        }
+      }
+    }
+    if (promoteSubs.length > 0) {
+      // A linear lock on signs each member's role (directory/members.ts `setRole`): validate every account being
+      // promoted before any DB write or revocation so mixed batches fail atomically with 409 lock_role_required.
+      const signed = this.#host.lockMembers(workspace);
+      if (signed !== null && promoteSubs.some((sub) => signed.get(sub) !== "owner")) fail(409, "lock_role_required");
     }
     const subs: string[] = [];
     let addedResult: { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] } = { joined: [], joinedSubs: [], added: [], already: [] };
@@ -444,12 +457,10 @@ export class DirectoryAdmin {
       // Check member cap and insert new owners first so a 429 rolls back before any promotion or revoke runs;
       // promoted and rest are strictly disjoint (existing members vs non-members).
       if (rest.length > 0) addedResult = this.#host.addEmailsTx(by, workspace, "owner", rest);
-      for (const email of promoted) {
-        for (const m of this.#db.rows("SELECT m.sub FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ? AND m.role != 'owner'", workspace, email)) {
-          this.#db.run("UPDATE members SET role = 'owner' WHERE workspace = ? AND sub = ?", workspace, m.sub);
-          this.#host.revoke(workspace, "sub", m.sub as string);
-          subs.push(m.sub as string);
-        }
+      for (const sub of promoteSubs) {
+        this.#db.run("UPDATE members SET role = 'owner' WHERE workspace = ? AND sub = ?", workspace, sub);
+        this.#host.revoke(workspace, "sub", sub);
+        subs.push(sub);
       }
     });
     const { joined, joinedSubs, added, already } = addedResult;

@@ -3,7 +3,9 @@
 // put in and an email added taken back, and every change of theirs in its 操作记录 (GET /v1/admin/audit).
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { LockEntry } from "../src/lock.ts";
 import { harness } from "./harness.ts";
+import { signer } from "./lock-signer.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
@@ -256,6 +258,8 @@ test("adminAddOwners retries failed owner notifications on re-add without mailin
     await h.login("carol");
     await h.login("dave");
     const team = ((await (await alice("POST", "/v1/workspaces", { name: "Team" })).json()) as { id: string }).id;
+    const dir = await h.object("DIRECTORY", "primary");
+    const waitingRetries = async () => ((await dir.moveExport()).added_mail_retries as { workspace: string; email: string }[]).filter((r) => r.workspace === team).map((r) => r.email).sort();
 
     // First owner add fails mail for bob; member add fails mail for carol and succeeds for dave.
     const first = (await (await admin("POST", `/v1/admin/workspaces/${team}/owners`, { emails: ["bob@example.test"] })).json()) as { joined: string[]; unmailed: string[] };
@@ -265,6 +269,10 @@ test("adminAddOwners retries failed owner notifications on re-add without mailin
     const addedMembers = (await (await alice("POST", `/v1/workspaces/${team}/members`, { role: "member", emails: ["carol@example.test", "dave@example.test"] })).json()) as { unmailed: string[] };
     assert.deepEqual(addedMembers.unmailed, ["carol@example.test"]);
     assert.equal(h.mails.filter((m) => m.to === "dave@example.test").length, 1);
+    assert.deepEqual(await waitingRetries(), ["bob@example.test", "carol@example.test"]);
+
+    // Expire dave's daily slot so promoting dave proves non-resend without relying on the same-day rate limit.
+    await dir.ageAddedMail(team, "dave@example.test", 86400);
 
     // Mail recovers: re-calling /owners retries bob (already owner) and carol (promoted) without remailing alice or dave.
     refuse = false;
@@ -276,12 +284,101 @@ test("adminAddOwners retries failed owner notifications on re-add without mailin
     assert.equal(h.mails.filter((m) => m.to === "carol@example.test").length, 1);
     assert.equal(h.mails.filter((m) => m.to === "alice@example.test").length, 0);
     assert.equal(h.mails.filter((m) => m.to === "dave@example.test").length, 1);
+    assert.deepEqual(await waitingRetries(), [], "successful retry clears added_mail_retries directly");
 
-    // Retries were cleared on success: calling again sends nothing more.
+    // Expire bob and carol's daily slots too so a follow-up call proves cleared retries do not resend past 24 hours.
+    await dir.ageAddedMail(team, "bob@example.test", 86400);
+    await dir.ageAddedMail(team, "carol@example.test", 86400);
     const third = (await (await admin("POST", `/v1/admin/workspaces/${team}/owners`, { emails: ["bob@example.test", "carol@example.test"] })).json()) as { unmailed: string[] };
     assert.deepEqual(third.unmailed, []);
     assert.equal(h.mails.filter((m) => m.to === "bob@example.test").length, 1);
     assert.equal(h.mails.filter((m) => m.to === "carol@example.test").length, 1);
+    assert.deepEqual(await waitingRetries(), []);
+  } finally {
+    await h.close();
+  }
+});
+
+test("adminAddOwners enforces linear lock roles atomically across mixed batches", async () => {
+  const h = await harness({ mail: true });
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const admin = h.as(aliceTokens, "admin");
+    const bobTokens = await h.login("bob");
+    const carolTokens = await h.login("carol");
+    const daveTokens = await h.login("dave");
+    const frankTokens = await h.login("frank");
+    const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Locked" })).json()) as { id: string }).id;
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["bob@example.test", "carol@example.test", "frank@example.test"] })).status, 200);
+    h.mails.length = 0;
+
+    // Enable linear lock: sign bob as owner, carol as member, and omit frank from the lock.
+    const owner = signer(aliceTokens.subject);
+    let last: LockEntry | null = await owner.genesis(ws, {});
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    last = await owner.entry(ws, last, "member", { sub: bobTokens.subject, email: "bob@example.test", role: "owner" });
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    last = await owner.entry(ws, last, "member", { sub: carolTokens.subject, email: "carol@example.test", role: "member" });
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+
+    const dir = await h.object("DIRECTORY", "primary");
+    const snapshot = async () => {
+      const exp = await dir.moveExport();
+      return {
+        members: (exp.members as { workspace: string; sub: string; role: string }[]).filter((m) => m.workspace === ws),
+        added: (exp.added as { workspace: string; email: string; role: string }[]).filter((a) => a.workspace === ws),
+        revocations: (exp.revocations as { workspace: string; kind: string; id: string }[]).filter((r) => r.workspace === ws),
+      };
+    };
+
+    // Mixed batch (non-member dave, unregistered erin, lock-owner bob, lock-member carol) fails atomically with 409.
+    const refused = await admin("POST", `/v1/admin/workspaces/${ws}/owners`, {
+      emails: ["dave@example.test", "erin@example.test", "bob@example.test", "carol@example.test"],
+    });
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), { error: "lock_role_required" });
+    const afterRefusal = await snapshot();
+    assert.equal(afterRefusal.members.find((m) => m.sub === bobTokens.subject)?.role, "member", "bob not promoted");
+    assert.equal(afterRefusal.members.find((m) => m.sub === carolTokens.subject)?.role, "member", "carol not promoted");
+    assert.equal(afterRefusal.members.find((m) => m.sub === daveTokens.subject), undefined, "dave not joined");
+    assert.deepEqual(afterRefusal.added, [], "erin not inserted into added");
+    assert.deepEqual(afterRefusal.revocations, [], "no revocations written on refusal");
+    assert.equal(h.mails.length, 0, "no mails sent on refusal");
+
+    // Member absent from the linear lock also fails atomically with 409.
+    const refusedAbsent = await admin("POST", `/v1/admin/workspaces/${ws}/owners`, {
+      emails: ["dave@example.test", "frank@example.test"],
+    });
+    assert.equal(refusedAbsent.status, 409);
+    assert.deepEqual(await refusedAbsent.json(), { error: "lock_role_required" });
+    const afterAbsent = await snapshot();
+    assert.equal(afterAbsent.members.find((m) => m.sub === frankTokens.subject)?.role, "member");
+    assert.equal(afterAbsent.members.find((m) => m.sub === daveTokens.subject), undefined);
+    assert.deepEqual(afterAbsent.revocations, []);
+
+    // Once carol is signed as owner in the linear lock, the same mixed batch succeeds.
+    last = await owner.entry(ws, last, "member", { sub: carolTokens.subject, email: "carol@example.test", role: "owner" });
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    const ok = await admin("POST", `/v1/admin/workspaces/${ws}/owners`, {
+      emails: ["dave@example.test", "erin@example.test", "bob@example.test", "carol@example.test"],
+    });
+    assert.equal(ok.status, 200);
+    const body = (await ok.json()) as { joined: string[]; added: string[]; already: string[]; unmailed: string[] };
+    assert.deepEqual(body.joined.sort(), ["bob@example.test", "carol@example.test", "dave@example.test"]);
+    assert.deepEqual(body.added, ["erin@example.test"]);
+    assert.deepEqual(body.already, []);
+    assert.deepEqual(body.unmailed, []);
+
+    const afterSuccess = await snapshot();
+    assert.equal(afterSuccess.members.find((m) => m.sub === bobTokens.subject)?.role, "owner");
+    assert.equal(afterSuccess.members.find((m) => m.sub === carolTokens.subject)?.role, "owner");
+    assert.equal(afterSuccess.members.find((m) => m.sub === daveTokens.subject)?.role, "owner");
+    assert.deepEqual(afterSuccess.added.map((a) => [a.email, a.role]), [["erin@example.test", "owner"]]);
+    assert.deepEqual(
+      afterSuccess.revocations.filter((r) => r.kind === "sub").map((r) => r.id).sort(),
+      [bobTokens.subject, carolTokens.subject].sort(),
+    );
   } finally {
     await h.close();
   }
