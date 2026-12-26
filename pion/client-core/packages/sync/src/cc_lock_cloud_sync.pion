@@ -21,6 +21,7 @@ pub fn ClientCore::on_cloud_event(self : ClientCore, sub : String, ev : CloudEve
       self.personal_lock_notified(sub, head)
     }
     CloudEvent::Other("station_pairing", j) => self.station_pair_told(sub, j)
+    CloudEvent::Other("station_install", j) => self.station_install_told(sub, j)
     CloudEvent::Other("classic", j) => self.absorb_cloud_classic(sub, j)
     CloudEvent::Other("experimental", j) => self.absorb_cloud_experimental(sub, j)
     // (the team's replies on a workspace's bug reports changed: `sync/cloud.ts` `feedbackChanged`)

@@ -876,6 +876,12 @@ fn fx_with_pairing(fields : Array[(String, codec::Json)]) -> codec::Json {
     if stage == "failed" { out.push(("error", str("「studio」没能加入。原因显示在那台机器的终端里；处理后换一个新的配对码再试"))) }
     if fx.station_pair_case == "wrong" { out.push(("wrong", codec::Json::True)) }
     if fx.station_pair_case == "unsigned" { out.push(("unsigned", codec::Json::True)) }
+    // (`install:<step>` and why: what its installer last said)
+    let said = fx.station_pair_case.split(":")
+    if said[0] == "install" {
+      out.push(("installStep", str(said[1])))
+      if said.length() > 2 { out.push(("installWhy", str(said[2]))) }
+    }
     fields.push(("pairing", obj(out)))
   }
   obj(fields)
@@ -883,7 +889,8 @@ fn fx_with_pairing(fields : Array[(String, codec::Json)]) -> codec::Json {
 
 ///|
 /// The code a station is being added by gone on to `stage` (waiting, arrived, asking, joining, joined, over, failed; ""
-/// none), as `case` has it (wrong: the last machine had another; unsigned: this device signs for none; windows). Joined,
+/// none), as `case` has it (wrong: the last machine had another; unsigned: this device signs for none; windows;
+/// `install:<step>[:<why>]`: how its installer gets on). Joined,
 /// the machine is the workspace's third station.
 pub fn fixture_station_pair(stage : String, case? : String) -> Unit {
   fx.station_pair = stage
@@ -1496,7 +1503,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-stations-add" => up("add", "", 0)
     "settings-stations-add-ways" => up("add-ways", "", 0)
     // (添加 station as the code goes on: a machine installing, asking, joined; the code over, or another typed)
-    "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" => {
+    "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-add-install-early-failed" | "settings-stations-add-install-coming" | "settings-stations-add-install-waiting" | "settings-stations-add-install-failed" | "settings-stations-add-install-done" | "settings-stations-add-install-quiet" => {
       fx.station_pair_first = m.slice(22, m.length())
       up("add", "", 0)
     }
@@ -2108,7 +2115,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-backup-station" | "settings-backup-station-off" | "settings-backup-station-off-s3" | "settings-backup-station-declined" | "settings-backup-station-declined-two" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
     "station:ws1/st1"
-    "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-l4es-bound" | "settings-first-station-l4es-starting" | "settings-first-station-l4es-failed" | "settings-first-station-hub" =>
+    "settings-stations-add" | "settings-stations-add-ways" | "settings-stations-add-arrived" | "settings-stations-add-asking" | "settings-stations-add-joined" | "settings-stations-add-linux" | "settings-stations-add-over" | "settings-stations-add-wrong" | "settings-stations-add-install-early-failed" | "settings-stations-add-install-coming" | "settings-stations-add-install-waiting" | "settings-stations-add-install-failed" | "settings-stations-add-install-done" | "settings-stations-add-install-quiet" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" | "settings-first-station-l4es-bound" | "settings-first-station-l4es-starting" | "settings-first-station-l4es-failed" | "settings-first-station-hub" =>
     "stations"
     "settings-adb" | "settings-adb-off" | "settings-adb-unpaired" | "settings-adb-pairing" | "settings-adb-connected" | "settings-adb-failed" =>
     "adb:ws1/st1"
@@ -5407,6 +5414,12 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
           fixture_station_pair("asking", case="linux")
         }
         "" => fixture_station_pair("waiting")
+        "install-early-failed" => fixture_station_pair("arrived", case="install:failed:network")
+        "install-coming" => fixture_station_pair("joined", case="install:installing")
+        "install-waiting" => fixture_station_pair("joined", case="install:waiting")
+        "install-failed" => fixture_station_pair("joined", case="install:failed:unwritable")
+        "install-done" => fixture_station_pair("joined", case="install:done")
+        "install-quiet" => fixture_station_pair("joined", case="install:over")
         stage => fixture_station_pair(stage)
       }
       Some(Ok(obj([("code", str("K7M-4X2"))])))

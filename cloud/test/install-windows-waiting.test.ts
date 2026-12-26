@@ -77,8 +77,12 @@ if ($env:TEST_FULL) {
 exit $LASTEXITCODE
 `;
 
-/** A machine with no station yet. An ask waits for its answer (`answers`) where the test gave none beforehand. */
-async function twoAt(context: TestContext) {
+/**
+ * A machine with no station yet. An ask waits for its answer (`answers`) where the test gave none beforehand. Its cloud
+ * takes how an installer gets on by the key it gives each `arrived` (`1`, `2` … as hex), never answering that where
+ * `silent`; one `old` gives none.
+ */
+async function twoAt(context: TestContext, cloud: "new" | "old" | "silent" = "old") {
   const zip = readFileSync(join(release(), "release.zip"));
   const dir = mkdtempSync(join(tmpdir(), "install-waiting-"));
   const data = join(dir, "data");
@@ -86,7 +90,25 @@ async function twoAt(context: TestContext) {
   const asked: string[] = [];
   const open = new Map<string, (text: string) => void>();
   const heard = new Map<string, () => void>();
+  const told: { slot: string; install: string; k: number; step: string; reason?: string }[] = [];
+  let arrived = 0;
+  let look = () => {};
+  const steps = (run: number) => told.filter((t) => Number(t.install) === run).sort((a, b) => a.k - b.k).map((t) => [t.slot, t.k, t.step, ...(t.reason ? [t.reason] : [])].join(" "));
   const server = createServer((req, res) => {
+    if (req.url === "/v1/pair/arrived" && cloud !== "old") {
+      req.resume();
+      return void res.end(JSON.stringify({ ok: true, install: `${++arrived}`.padStart(32, "0") }));
+    }
+    if (req.url === "/v1/pair/install") {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => {
+        told.push(JSON.parse(body));
+        look();
+        if (cloud !== "silent") res.end('{"ok":true}');
+      });
+      return;
+    }
     const what = decodeURIComponent(req.url!.slice(1));
     if (what.startsWith("releases/")) return void res.end(zip);
     if (what.startsWith("v1/")) return void res.end("{}");
@@ -143,7 +165,12 @@ async function twoAt(context: TestContext) {
     };
   };
   return {
-    data, at, asked,
+    data, at, asked, told,
+    /** What run `run` said of how it gets on, once it said `count` things. */
+    said: (run: number, count: number) => new Promise<string[]>((resolve) => {
+      look = () => { if (steps(run).length >= count) resolve(steps(run)); };
+      look();
+    }),
     /** What an ask is answered from now on, one open already at once. */
     answers: (what: string, text: string) => { answers.set(what, text); open.get(what)?.(text); open.delete(what); },
     /** One whole station: the release in place, joined, started, nothing of an installer's left. */
@@ -255,4 +282,47 @@ test("a run directory a Windows installer cannot write in is said before the cod
   execFileSync("icacls", [run, "/remove:d", me]);
   assert.match(only.out(), /can't make or clear the install lock in /);
   assert.deepEqual(t.asked, []);
+});
+
+test("a Windows installer tells the app that it waits for another, goes on, and is done", { skip }, async (context) => {
+  const t = await twoAt(context, "new");
+  t.answers("enroll", "0");
+  t.answers("sleep?second", "end");
+  const second = t.at("second", "K7M4X2");
+  await second.asks(`start?${second.pid}`);
+  const first = t.at("first", "H3M4X3");
+  await first.says(WAITS);
+  assert.deepEqual(await t.said(2, 1), ["H3 1 waiting"]);
+  t.answers("start", "");
+  t.answers(`start?${second.pid}`, "");
+  assert.equal(await second.end, 0, second.out());
+  t.answers("sleep?first", "");
+  assert.equal(await first.end, 0, first.out());
+  assert.deepEqual(await t.said(1, 1), ["K7 1 done"]);
+  assert.deepEqual(await t.said(2, 3), ["H3 1 waiting", "H3 2 installing", "H3 3 done"]);
+  t.whole();
+});
+
+test("a Windows installer that fails tells the app, its last word sent before it ends", { skip }, async (context) => {
+  const t = await twoAt(context, "new");
+  t.answers("enroll", "0");
+  t.answers("start", "");
+  t.answers("sleep", "");
+  const full = t.at("full", "K7M4X2", { TEST_FULL: "1" });
+  assert.equal(await full.end, 1, full.out());
+  assert.deepEqual(await t.said(1, 1), ["K7 1 failed unwritable"]);
+});
+
+test("a cloud that never answers how a Windows install gets on leaves it whole, and one from before is told nothing", { skip }, async (context) => {
+  for (const [cloud, said] of [["silent", ["K7 1 done"]], ["old", []]] as const) {
+    const t = await twoAt(context, cloud);
+    t.answers("enroll", "0");
+    t.answers("start", "");
+    t.answers("sleep", "end");
+    const only = t.at("only", "K7M4X2");
+    assert.equal(await only.end, 0, only.out());
+    assert.deepEqual(await t.said(1, said.length), said);
+    assert.equal(t.told.length, said.length);
+    t.whole();
+  }
 });

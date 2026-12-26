@@ -116,7 +116,7 @@ test "FB-246 CC: local signer checks and replay_displaced_lock_acts refuse unjoi
     secret: "123456", stage: StationPairStage::Asking, id: "p1", slot: "", install: "",
     install_windows: "", install_docker: "", host: "", os: "", about: "", user: "",
     heard: 0, reading: false, tries: 0, wrong: false, machine: None, name: "Box",
-    to_sign: false, error: "", holders: Map::new(),
+    to_sign: false, error: "", install_id: "", installing: None, install_reading: false, holders: Map::new(),
   }
 
   fb246_cc_must(match w.core.check_lock_signer(st0, shared_key, "u-alice", now_s) { Err(e) => e.code == "lock_no_signer"; Ok(_) => false }, "check_lock_signer must reject B")

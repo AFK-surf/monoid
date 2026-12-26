@@ -511,8 +511,9 @@ const SEVERITY = { INFO: 9, WARN: 13, ERROR: 17 } as const;
 
 /**
  * A line of still.fail cloud's own (`stillfail-cloud` in Cloud Logging, its fields `log.<name>` as a station's lines'
- * are): a call it failed (5xx, or a throw), a scheduled task that failed, a push service refusing. Only what is about
- * the Worker (a route with its ids as `:id`, a status, an error's text), never a person's token, device or address.
+ * are): a call it failed (5xx, or a throw), a scheduled task that failed, a push service refusing, how a station's
+ * install gets on (`src/pairing.ts`: its workspace's id with it). Else only what is about the Worker (a route with its ids
+ * as `:id`, a status, an error's text); never a person's token, device or address.
  * Dropped if that fails, as spans are: it never throws.
  */
 export async function cloudLogToTelemetry(env: Env, level: keyof typeof SEVERITY, target: string, message: string, fields: Record<string, string | number | boolean | undefined> = {}): Promise<void> {

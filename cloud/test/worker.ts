@@ -215,6 +215,18 @@ export class Pairing extends ProductionPairing {
   getAlarm() {
     return this.ctx.storage.getAlarm();
   }
+  #logged: Record<string, string | number | undefined>[] = [];
+  /** What it put in the log so far. */
+  logged() {
+    return this.#logged;
+  }
+  protected override log(fields: Record<string, string | number | undefined>): void {
+    this.#logged.push(fields);
+  }
+  /** Its deadline come: the clock is the test's to move. */
+  rings() {
+    return this.alarm();
+  }
   protected override async scheduleAlarm(atMs: number): Promise<void> {
     const gate = this.#alarmGate;
     if (gate) {

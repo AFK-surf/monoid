@@ -105,7 +105,31 @@ __PRODUCTS__
 $cloudName = $productName
 if (-not $Token -and $env:STILLFAIL_TOKEN) { $Token = $env:STILLFAIL_TOKEN }
 function Say([string]$text) { Write-Host $text }
-function Fail([string]$text) { [Console]::Error.WriteLine($text); exit 1 }
+function Fail([string]$text) { [Console]::Error.WriteLine($text); EndApp; exit 1 }
+# How this install gets on, for the app that shows the code, as install.sh's tell_app says it: by the key the cloud gave
+# (Arrive, below), in the background. Its last word alone is waited for, 3 s at most: ended, this process sends nothing.
+$tells = @{ key = ''; slot = ''; said = 0; why = 'other'; end = 'failed'; http = $null }
+function TellApp([string]$step, [string]$reason) {
+  if (-not $tells.key) { return }
+  try {
+    if (-not $tells.http) {
+      Add-Type -AssemblyName System.Net.Http
+      $tells.http = New-Object System.Net.Http.HttpClient
+      $tells.http.Timeout = [TimeSpan]::FromSeconds(5)
+    }
+    $tells.said++
+    $what = @{ slot = $tells.slot; install = $tells.key; k = $tells.said; step = $step }
+    if ($reason) { $what.reason = $reason }
+    $body = New-Object System.Net.Http.StringContent(($what | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, 'application/json')
+    $tells.last = $tells.http.PostAsync("$origin/v1/pair/install", $body)
+  } catch {}
+}
+function EndApp {
+  if (-not $tells.key) { return }
+  if ($tells.end -eq 'done') { TellApp 'done' } else { TellApp 'failed' $tells.why }
+  $tells.key = ''
+  try { $null = $tells.last.Wait(3000) } catch {}
+}
 function Test-GitBash {
   if ($env:CLAUDE_CODE_GIT_BASH_PATH -and (Test-Path -LiteralPath $env:CLAUDE_CODE_GIT_BASH_PATH -PathType Leaf)) { return $true }
   $gitCmd = FindProgram git.exe
@@ -628,17 +652,23 @@ if (-not $Token -and $asks) {
   [Console]::Error.WriteLine(__SAY(cloud.install.updateNoToken))
   exit 2
 }
-# The app that shows the code is told the machine is here before the download, as install.sh does.
-while (IsCode $Token) {
+# The app that shows the code is told the machine is here, as install.sh's arrive does: whether the code is one it knows.
+function Arrive([string]$code) {
+  $tells.key = ''
+  if (-not (IsCode $code)) { return $true }
   $heard = 0
   try {
-    $slot = ($Token -replace '[ -]', '').Substring(0, 2).ToUpperInvariant()
-    $here = @{ slot = $slot; host = [string]$env:COMPUTERNAME; os = 'Windows' } | ConvertTo-Json -Compress
-    Invoke-RestMethod -UseBasicParsing -TimeoutSec 10 -Method Post -ContentType 'application/json' -Body $here "$origin/v1/pair/arrived" | Out-Null
+    $tells.slot = ($code -replace '[ -]', '').Substring(0, 2).ToUpperInvariant()
+    $here = @{ slot = $tells.slot; host = [string]$env:COMPUTERNAME; os = 'Windows'; says = $true } | ConvertTo-Json -Compress
+    $answer = Invoke-RestMethod -UseBasicParsing -TimeoutSec 10 -Method Post -ContentType 'application/json' -Body $here "$origin/v1/pair/arrived"
+    $tells.said = 0
+    $tells.key = [string]$answer.install
   } catch {
     try { $heard = [int]$_.Exception.Response.StatusCode } catch {}
   }
-  if ($heard -ne 400 -and $heard -ne 404) { break }
+  return ($heard -ne 400 -and $heard -ne 404)
+}
+while (-not (Arrive $Token)) {
   [Console]::Error.WriteLine(__SAY(cloud.install.code.wrong))
   $Token = AskCode
   if (-not $Token) { exit 3 }
@@ -725,6 +755,7 @@ if (-not $env:STILLFAIL_INSTALLER_HANDED -and -not $env:STILLFAIL_RELEASE_SHA256
 if ($channel -eq 'beta') { $release = "beta/stillfail-station-$platform.zip"; if (-not $env:STILLFAIL_INSTALLER_HANDED) { Say (__SAY(cloud.install.downloadBeta)) } }
 else { $channel = 'stable'; $release = "stillfail-station-$platform.zip"; if (-not $env:STILLFAIL_INSTALLER_HANDED) { Say (__SAY(cloud.install.download)) } }
 Step 'download'
+$tells.why = 'network'
 $zip = Join-Path $tmp 'stillfail.zip'
 # Handed a release already downloaded (by the installer of the release before, below, or by the station, which made it
 # from a delta: station/src/updates/release.ts): taken, its directory removed. What a station made is the zip with every
@@ -762,6 +793,7 @@ if ($env:STILLFAIL_ARCHIVE -and $env:STILLFAIL_ARCHIVE -match '[\\\\/]stillfail-
 }
 # A station updating itself says what the release must hash to, as its signed words say (station/src/updates/signed.ts):
 # anything else is not installed.
+$tells.why = 'other'
 if ($env:STILLFAIL_RELEASE_SHA256 -and (Get-FileHash -Algorithm SHA256 $zip).Hash -ne $env:STILLFAIL_RELEASE_SHA256) { Fail (__SAY(cloud.install.release.mismatch)) }
 $new = Join-Path $tmp 'stillfail'
 # The release checked so is installed by its own installer (bin\\install.<lang>.ps1 in it, scripts/installers.ts): what
@@ -827,7 +859,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
       try {
         Download "$origin/releases/node/$nodeFile" (Join-Path $tmp $nodeFile)
         if (-not $signedNode) { $want = ((Download "$origin/releases/node/$nodeFile.sha256").Content -split '\\s+')[0] }
-      } catch { Fail (__SAY(cloud.install.node.failed, version=$nodeVersion; origin=$origin)) }
+      } catch { $tells.why = 'network'; Fail (__SAY(cloud.install.node.failed, version=$nodeVersion; origin=$origin)) }
       if (-not $signedNode) {
         $got = (Get-FileHash -Algorithm SHA256 (Join-Path $tmp $nodeFile)).Hash
         if (-not $want -or $want -ne $got) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
@@ -865,6 +897,7 @@ function JoinStation([string]$release) {
     $again = AskCode
     if (-not $again) { return $code }
     $asked = $again
+    $null = Arrive $asked
   }
 }
 # Joined before the lock below is asked for, by the new release's command, as install.sh does: a person may take their
@@ -915,17 +948,19 @@ while (-not $installLock) {
       try { $holder = [int](Get-Content -LiteralPath $lockPidPath -Raw -ErrorAction Stop).Trim() } catch {}
       if (-not $lockTold -and $holder -and (Get-Process -Id $holder -ErrorAction SilentlyContinue)) {
         $lockTold = $true
+        TellApp 'waiting'
         Say (__SAY(cloud.install.waiting, pid=$holder))
       }
-      if ((Get-Date) -ge $lockDeadline) { Fail (__SAY(cloud.install.busyHere, product=$product)) }
+      if ((Get-Date) -ge $lockDeadline) { $tells.why = 'busy'; Fail (__SAY(cloud.install.busyHere, product=$product)) }
     } else {
       # (one being let go of answers so for a moment too, its directory on its way out: three looks in a row are no such thing)
       $lockFailures++
-      if ($lockFailures -ge 3) { Fail (__SAY(cloud.install.lockFailed, product=$product; dir=$run; why=$lockWhy.Message)) }
+      if ($lockFailures -ge 3) { $tells.why = 'unwritable'; Fail (__SAY(cloud.install.lockFailed, product=$product; dir=$run; why=$lockWhy.Message)) }
     }
     Start-Sleep 1
   }
 }
+if ($lockTold) { TellApp 'installing' }
 StandDown
 
 # This release's Node, for the next one that runs on it: put there under the lock alone, so none takes away what another
@@ -1221,6 +1256,7 @@ if (-not $anew -and -not $forceRestart -and $station -and (StartedReady $said) -
   if (-not $otherIn) { Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue }
   $short = (Get-Content $version -Raw).Trim().Substring(0, 7)
   Say (__SAY(cloud.install.upToDate, version=$short))
+  $tells.end = 'done'
   exit 0
 }
 
@@ -1729,11 +1765,13 @@ if ($missing.Count -gt 0) {
   Say ('  ' + __SAY(cloud.install.win.agents.codex))
   Say (__SAY(cloud.install.agents.signIn))
 }
+$tells.end = 'done'
 } finally {
   if ($installLock) {
     try { $installLock.Dispose() } catch {}
     Remove-Item -LiteralPath $lockDir -Recurse -Force -ErrorAction SilentlyContinue
   }
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  EndApp
 }
 `;

@@ -1,0 +1,122 @@
+// How a station's installer gets on, for the pairing it came by (`cc_station_pair.pion`): the cloud passes on what the
+// installer says of itself (`cloud/src/pairing.ts` `Install`), before the machine joined and after, when the mailbox is
+// given back already. It is a hint and nothing more: no word of it moves the pairing's stage, lets a machine in or ends
+// anything, and a station that is up has it said no more, whatever its installer last said.
+//
+// It is heard until the station is up, the installer is done or the pairing's time is over. A cloud, an installer or an
+// app from before says or hears none of it, and the pairing goes on as it did.
+
+import "base_codec"
+import "present"
+import "protocol"
+
+/// Where the latest run of a pairing's installer is, by the cloud's own count of the runs (`run`) and the run's of what
+/// it said (`k`).
+struct StationInstall {
+  run : Int
+  k : Int
+  /// installing | waiting (for another installer there) | failed | done | over (no more is heard of it)
+  step : String
+  /// network | unwritable | busy | other, of one that failed.
+  reason : String
+}
+
+fn station_install_known(step : String) -> Bool {
+  match step {
+    "installing" | "waiting" | "failed" | "done" => true
+    _ => false
+  }
+}
+
+/// `/v1/events`' `station_install`.
+fn ClientCore::station_install_told(self : ClientCore, sub : String, ev : base_codec::Json) -> Unit {
+  for p in self.station_pairs() {
+    if p.install_id.length() > 0 && p.sub == sub && p.install_id == j_str(ev, "id") && self.station_pair_stands(p) {
+      if j_str(ev, "step") == "over" {
+        self.station_install_over(p)
+      } else {
+        self.station_install_take(p, ev)
+      }
+    }
+  }
+}
+
+/// What was said is where it is now, unless a later word of it, or of a later run, was taken already.
+fn ClientCore::station_install_take(self : ClientCore, p : StationPairing, v : base_codec::Json) -> Unit {
+  let (run, k, step) = (j_int(v, "run"), j_int(v, "k"), j_str(v, "step"))
+  let older = match p.installing {
+    Some(was) => run < was.run || (run == was.run && k <= was.k)
+    None => false
+  }
+  if older || !station_install_known(step) {
+    return
+  }
+  p.installing = Some(StationInstall::{ run, k, step, reason: if step == "failed" { j_str(v, "reason") } else { "" } })
+  if step == "done" { p.install_id = "" }
+  self.station_pair_touch(p)
+}
+
+/// Nothing more is heard of it: one that was at work may have stopped.
+fn ClientCore::station_install_over(self : ClientCore, p : StationPairing) -> Unit {
+  p.install_id = ""
+  match p.installing {
+    Some(was) if was.step == "installing" || was.step == "waiting" => {
+      p.installing = Some(StationInstall::{ run: was.run, k: was.k, step: "over", reason: "" })
+      self.station_pair_touch(p)
+    }
+    _ => ()
+  }
+}
+
+/// `/v1/events` opened again: where it is now is read.
+fn ClientCore::station_install_read(self : ClientCore, p : StationPairing) -> Unit {
+  let id = p.install_id
+  if id.length() == 0 || p.install_reading {
+    return
+  }
+  p.install_reading = true
+  self.station_pair_cloud_k(p.ws, "GET", station_mailbox_path(p, id) + "/install", None, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    p.install_reading = false
+    if p.install_id != id || !self.station_pair_stands(p) {
+      return
+    }
+    match r {
+      Ok(v) => self.station_install_take(p, v)
+      // (its time was over meanwhile; or none came yet, or a cloud from before, where nothing was heard to end)
+      Err(e) => if e.code == "install_not_found" && p.installing is Some(_) { self.station_install_over(p) }
+    }
+  })
+}
+
+/// Whether the machine that joined is up, as the lists of stations have it.
+fn ClientCore::station_install_up(self : ClientCore, p : StationPairing, station : String) -> Bool {
+  if !p.tasks {
+    return self.station_link_of(p.ws + "/" + station).0 == "online"
+  }
+  for r in present::cj_arr(self.rigs_devices_value(p.ws, true), "rigs") {
+    if j_str(r, "id") == station { return present::cj_true(r, "reached") }
+  }
+  false
+}
+
+/// The pairing's `installStep` and `installWhy`, while the machine installs or its station is not up yet. A station
+/// once seen up has none of them again.
+fn ClientCore::station_install_fields(self : ClientCore, p : StationPairing) -> Array[(String, base_codec::Json)] {
+  let at = match (p.installing, p.stage) {
+    (Some(at), StationPairStage::Arrived) => at
+    (Some(at), StationPairStage::Joined) => {
+      match p.machine {
+        Some(m) if self.station_install_up(p, m.station) => {
+          p.installing = None
+          p.install_id = ""
+          return []
+        }
+        _ => at
+      }
+    }
+    _ => return []
+  }
+  let out = [("installStep", base_codec::json_str(at.step))]
+  if at.reason.length() > 0 { out.push(("installWhy", base_codec::json_str(at.reason))) }
+  out
+}
