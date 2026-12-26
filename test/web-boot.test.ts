@@ -1533,6 +1533,27 @@ test("one ready channel never shows 100% even without Wasm size metadata", async
   assert.equal(page.value(), "100");
 });
 
+test("prepareMain resumes waiting during the first-frame fade after the worker stops", async (t) => {
+  const page = await bootOverlay(t);
+  page.bootWaits();
+  const markOut = page.bootMarkOut();
+  const host = { present() {} };
+  let ready = true;
+  page.bootGoesWithFirstFrame(host, undefined, { isReady: () => ready, onReady: () => () => {} });
+  host.present();
+  page.frames.shift()!();
+  assert.equal(page.root.classList.contains("gone"), true);
+
+  ready = false;
+  page.mark.dispatchEvent(new Event("transitionend"));
+  await markOut;
+  page.bootWaits({ showProgress: false });
+  page.tick(15_000);
+  assert.equal(document.getElementById("boot"), page.root);
+  assert.ok(page.root.querySelector(".again"));
+  assert.equal(page.root.classList.contains("gone"), false);
+});
+
 test("bootMarkOut fades progress and the first-frame watchdog does not show it again", async (t) => {
   const page = await bootOverlay(t);
   page.bootWaits();

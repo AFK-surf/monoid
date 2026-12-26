@@ -261,6 +261,7 @@ export function bootWaits(opts?: { showProgress?: boolean }): void {
   waiting = 0;
   clearProgressShowTimer();
   clearFadeRemove();
+  boot()?.classList?.remove?.("gone");
   terminalFailed = false;
   guideShown = false;
   guidePending = false;
@@ -490,7 +491,6 @@ function groundOff(readyGate?: ReadyGate, onRemoved?: () => void): void {
       return;
     }
     if (readyGate && !readyGate.isReady()) {
-      b.classList.remove("gone");
       bootWaits({ showProgress: false });
       return;
     }
