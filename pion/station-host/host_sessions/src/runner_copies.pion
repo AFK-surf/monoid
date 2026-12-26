@@ -550,12 +550,15 @@ fn RunnerCopies::copy_with_dll(self : RunnerCopies, _source : String, src_bytes 
       if !rc_is_file(copy) { return None }
     }
   }
+  // (one whose DLL is gone while its program is in use cannot be made anew: the DLL alone is put back)
+  let beside = rc_join(home, RUNNER_DLL_NAME)
+  if !rc_is_file(beside) && !station_sys::write_file_atomic(beside, dll_bytes) { return None }
   Some(copy)
 }
 
 /// Best-effort removal of old unused `stillfail-runner-*` copies in `self.dir`, serialized with `copy_of`
 /// and never deleting any copy already delivered in `self.copies`.
-pub fn RunnerCopies::prune(self : RunnerCopies) -> Unit {
+pub fn RunnerCopies::prune(self : RunnerCopies, remove~ : (String) -> Bool = station_sys::unlink) -> Unit {
   let _ = self.prune_lock.lock()
   let active : Array[String] = []
   self.copies.with_lock(fn(cm) {
@@ -579,11 +582,12 @@ pub fn RunnerCopies::prune(self : RunnerCopies) -> Unit {
     }
     if in_use { continue }
     if name.contains(".exe") {
-      let _ = station_sys::unlink(full)
+      let _ = remove(full)
     } else {
       let inner = rc_join(full, "stillfail-runner.exe")
-      let _ = station_sys::unlink(inner)
-      let _ = station_sys::unlink(rc_join(full, RUNNER_DLL_NAME))
+      // (Windows keeps a program in use, but not always the DLL beside it: without it no runner of this copy starts)
+      if !remove(inner) && rc_is_file(inner) { continue }
+      let _ = remove(rc_join(full, RUNNER_DLL_NAME))
       let _ = station_sys::rmdir(full)
     }
   }
