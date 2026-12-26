@@ -82,7 +82,12 @@ async function headerRulesOf(env: StaticEnv): Promise<HeaderRule[]> {
 /** The site's answer to `request` from its files, as Cloudflare's assets would give it. */
 export async function serveFiles(request: Request, env: StaticEnv): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") return new Response("Method not allowed", { status: 405 });
-  const path = decodeURIComponent(new URL(request.url).pathname);
+  let path: string;
+  try {
+    path = decodeURIComponent(new URL(request.url).pathname);
+  } catch {
+    return new Response(request.method === "HEAD" ? null : "Bad request", { status: 400 });
+  }
   const tried = path.endsWith("/") ? [`${path}index.html`] : /\.\w+$/.test(path) ? [path] : env.HANDLING.html === "none" ? [path] : [path, `${path}.html`, `${path}/index.html`];
   let found: Response | null = null, at = path, status = 200;
   for (const candidate of tried) {
