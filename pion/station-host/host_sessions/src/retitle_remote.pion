@@ -29,12 +29,19 @@ fn Remoting::retitle_remote(self : Remoting, owner : TurnOwner, workspace : Opti
   ])
   let rid = base_codec::json_stringify(id)
   let db = self.db
+  // (a stop answers it at once, peer_tool_calls.pion; what that station answers after still writes the mirror here, but
+  // is told no more)
+  let calls = self.peer_calls
+  if calls.closing { return Some(text_result(base_codec::json_stringify(peer_restarts(station, false, acts=true)),false)) }
+  let n = calls.begin(fn() -> Unit { answer(rid,Ok(base_codec::json_stringify(peer_restarts(station, true, acts=true))),done) })
   let reply = self.pending(fn(answered : Result[host_mesh::PeerAnswer,String]) -> Unit {
-    let a = match answered { Ok(a) => a; Err(e) => return answer(rid,Err("rename request to station " + station + " failed: " + e),done) }
+    let told = calls.end(n)
+    let say = fn(r : Result[String,String]) -> Unit { if told { answer(rid,r,done) } }
+    let a = match answered { Ok(a) => a; Err(e) => return say(Err("rename request to station " + station + " failed: " + e)) }
     // (a station from before reads no title and answers what the chat runs)
     let target = field(a.json(),"target").trim()
-    if !(prop(a.json(),"retitled") is Bool(true)) || target == "" { return answer(rid,Err("station " + station + " is not updated yet: its chats cannot be renamed from here"),done) }
-    let said = match text_from_peer(a) { Ok(t) => t; Err(e) => return answer(rid,Err(e),done) }
+    if !(prop(a.json(),"retitled") is Bool(true)) || target == "" { return say(Err("station " + station + " is not updated yet: its chats cannot be renamed from here")) }
+    let said = match text_from_peer(a) { Ok(t) => t; Err(e) => return say(Err(e)) }
     let named = match prop(a.json(),"title") { Str(t) if t != "" => t; _ => title }
     // (only while this chat leads it still, so an answer come late never names one another took up; one opened here and
     // handed over since keeps its row as opened here: store.ts `setOpenedTitle`)
@@ -42,11 +49,12 @@ fn Remoting::retitle_remote(self : Remoting, owner : TurnOwner, workspace : Opti
       Ok(n) => { if n > 0 {
         match owner.told { Some(f) => f([chat_mark_event(caller)]); None => () }
         told_session(owner,caller)
-      } answer(rid,Ok(said),done) }
-      Err(e) => answer(rid,Err(e.message),done)
+      } say(Ok(said)) }
+      Err(e) => say(Err(e.message))
     }
   })
   if plane.try_enqueue_ask_to(Some(ws),station,ask,None,reply) { return None }
   let _ = self.asks.remove(reply.token)
+  let _ = calls.end(n)
   Some(text_result("rename request to station " + station + " failed: the station is busy; ask again shortly",true))
 }

@@ -944,7 +944,13 @@ fn Remoting::forward(self : Remoting, session : String, workspace : Option[Strin
     Ok(Some(job)) => fields.push(("job", base_codec::json_str(job)))
     Ok(None) => ()
   }
+  // (a stop answers it at once, peer_tool_calls.pion: what that station answers after is dropped)
+  let calls = self.peer_calls
+  let restarted = fn(sent : Bool) -> Unit { done(Ok(base_codec::json_stringify(peer_restarts(field(args, "station").trim(), sent, acts=true)))) }
+  if calls.closing { restarted(false); return }
+  let n = calls.begin(fn() -> Unit { restarted(true) })
   let _ = plane.try_forward_to(base_codec::json_obj(fields),self.pending(fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
+    if !calls.end(n) { return }
     match r {
       Err(e) => done(Err(e))
       Ok(a) => done(Ok(match a.json() { Str(text) => text; v => base_codec::json_stringify(v) }))

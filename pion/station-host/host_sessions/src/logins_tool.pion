@@ -129,14 +129,22 @@ fn Remoting::login_tool(self : Remoting, session : String, workspace : Option[St
     // (work asked of that station by name: one asleep is woken for it, station_mesh `hub_ask_wakes`)
     ("wake",base_codec::json_bool(true)),
   ])
+  // (a stop answers it at once, peer_tool_calls.pion; a login that station gives after is still kept as this chat's, so
+  // the same call takes it up, but told no more)
+  let calls = self.peer_calls
+  let restarted = fn(sent : Bool) -> Unit { done(Ok(base_codec::json_stringify(peer_restarts(station, sent, acts=true)))) }
+  if calls.closing { restarted(false); return }
+  let n = calls.begin(fn() -> Unit { restarted(true) })
   self.ask(if ws != "" { Some(ws) } else { None },peer,request,None,fn(r : Result[host_mesh::PeerAnswer,String]) -> Unit {
-    match r {
+    let told = calls.end(n)
+    let said = match r {
       Ok(a) => match base_codec::json_get(a.json(),"text") {
-        Some(Str(t)) => done(self.logins.answered(peer,station,ws,session,t))
-        _ => done(Err(station + " gave no answer"))
+        Some(Str(t)) => self.logins.answered(peer,station,ws,session,t)
+        _ => Err(station + " gave no answer")
       }
-      Err(e) => done(Err(if e.contains("unknown method") || e.contains("no such method") { station + " runs a still.fail that cannot be logged in from another station yet: update it, or log in on it from a chat of its own" } else { e }))
+      Err(e) => Err(if e.contains("unknown method") || e.contains("no such method") { station + " runs a still.fail that cannot be logged in from another station yet: update it, or log in on it from a chat of its own" } else { e })
     }
+    if told { done(said) }
   })
 }
 

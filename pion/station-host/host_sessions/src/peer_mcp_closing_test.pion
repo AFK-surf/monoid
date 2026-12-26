@@ -1,0 +1,231 @@
+import "base_codec"
+import "host_devices"
+import "host_http"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+// station_list, peer_forward, a login on another station and a chat's title there wait for another station: as the
+// agents' doors close (peer_tool_calls.pion) each is answered at once as a tool's own answer, never an error, what
+// that station answers after is told nobody, and none is sent after. The mesh here holds what it is asked.
+
+fn pmc_open(w : World, tag : String) -> (DsStation, String) {
+  host_shim::set_world(w)
+  let root = ds_tmp("pmc-" + tag)
+  ds_must(host_native::acquire_shell(root), "acquire shell")
+  let st = ds_open_station("station-A", root + "/a", [host_shim::wall_ms()], 0L, 1L, world=Some(w))
+  while st.plane.input.try_recv() is Ok(Some(_)) {}
+  (st, root)
+}
+
+fn pmc_close(st : DsStation, root : String) -> Unit {
+  while st.plane.input.try_recv() is Ok(Some(_)) {}
+  st.close()
+  host_native::release_shell()
+  ds_rm_rf(root)
+}
+
+// What the station asked of the mesh since, each reply held.
+fn pmc_asked(st : DsStation) -> Array[(String, host_mesh::Reply)] {
+  let out : Array[(String, host_mesh::Reply)] = []
+  while true {
+    match st.plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::List(_, name, reply))) => out.push(("list " + name, reply))
+      Ok(Some(host_mesh::PlaneMessage::Forward(_, reply))) => out.push(("forward", reply))
+      Ok(Some(host_mesh::PlaneMessage::Ask(_, peer, req, _, _, reply))) => {
+        let method = match base_codec::json_parse(req) { Ok(j) => field(j, "method"); Err(_) => "" }
+        out.push((peer + " " + method, reply))
+      }
+      Ok(Some(_)) => ()
+      _ => break
+    }
+  }
+  out
+}
+
+fn pmc_restarting(v : base_codec::Json, what : String) -> base_codec::Json {
+  ds_must(prop(v, "restarting") is Bool(true), what + ": " + base_codec::json_stringify(v))
+  v
+}
+
+fn pmc_text(out : Array[Result[String, String]], what : String) -> base_codec::Json {
+  ds_must(out.length() == 1, what + ": answered " + out.length().to_string() + " times")
+  match out[0] {
+    Ok(t) => match base_codec::json_parse(t) { Ok(v) => pmc_restarting(v, what); Err(_) => panic(what + ": " + t) }
+    Err(e) => panic(what + " answered as an error: " + e)
+  }
+}
+
+fn pmc_json(out : Array[Result[base_codec::Json, String]], what : String) -> base_codec::Json {
+  ds_must(out.length() == 1, what + ": answered " + out.length().to_string() + " times")
+  match out[0] { Ok(v) => pmc_restarting(v, what); Err(e) => panic(what + " answered as an error: " + e) }
+}
+
+fn pmc_late(st : DsStation, held : Array[(String, host_mesh::Reply)], said : base_codec::Json) -> Unit {
+  for h in held { h.1.tell(Ok(host_mesh::PeerAnswer::of(said, None))) }
+  let _ = DsHarness::pump_replies(st)
+}
+
+test "peer mcp closing: station_list, of all and of one, is answered at once and read-only; a late list is dropped" (w : World) {
+  let (st, root) = pmc_open(w, "list")
+  let r = st.remoting
+  let all : Array[Result[base_codec::Json, String]] = []
+  let one : Array[Result[base_codec::Json, String]] = []
+  r.list_stations(Some("ws1"), "", fn(x) { all.push(x) })
+  r.list_stations(Some("ws1"), "station-B", fn(x) { one.push(x) })
+  let held = pmc_asked(st)
+  ds_must(held.length() == 2 && all.length() == 0 && one.length() == 0, "both wait for the mesh")
+  r.peer_calls.close()
+  let a = pmc_json(all, "the whole list")
+  ds_must(prop(a, "sent") is Bool(true) && field(a, "station") == "" && field(a, "message").contains("read-only"), base_codec::json_stringify(a))
+  let o = pmc_json(one, "one station")
+  ds_must(prop(o, "sent") is Bool(true) && field(o, "station") == "station-B" && field(o, "message").contains("before station-B answered"), base_codec::json_stringify(o))
+  // what station_list then does with it asks no task-only station
+  ds_must(!has_rig_row(a) && !has_rig_row(o) && access_rows(o).length() == 1 && field(access_rows(o)[0], "id") == "", "no station row")
+  // the mesh answers after all: told nobody, and the one named asks nothing more
+  pmc_late(st, [held[1]], base_codec::json_obj([("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("station-B")), ("name", base_codec::json_str("station-B"))])]))]))
+  pmc_late(st, [held[0]], base_codec::json_obj([("stations", base_codec::json_arr([]))]))
+  ds_must(all.length() == 1 && one.length() == 1, "answered once each")
+  for h in pmc_asked(st) { ds_must(!h.0.starts_with("list"), "nothing more listed: " + h.0) }
+  // asked once the doors close: not sent
+  let late : Array[Result[base_codec::Json, String]] = []
+  r.list_stations(Some("ws1"), "station-B", fn(x) { late.push(x) })
+  let l = pmc_json(late, "a late list")
+  ds_must(prop(l, "sent") is Bool(false) && field(l, "message").contains("was not sent") && pmc_asked(st).length() == 0, base_codec::json_stringify(l))
+  pmc_close(st, root)
+}
+
+test "peer mcp closing: station_list waiting for a task-only station on a pool is answered once as the doors close" (w : World) {
+  station_sys::set_world(w)
+  let root = rsd_tmp("pmc-rig")
+  let db_path = root + "/stillfail.db"
+  ucp_open(db_path).close()
+  let listed = "{\"stations\":[{\"id\":\"rig-1\",\"name\":\"build-box\",\"mode\":\"tasks\",\"owner\":\"u1\",\"owner_email\":\"lin@example.com\"}]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let stop = host_runtime::CancelToken::new()
+    let svc = match host_devices::DevicesService::start(w, s, host_devices::DevicesConfig::{ db_path: db_path, home_workspace: "ws-w1", self_pid: 0 }, stop) { Ok(v) => v; Err(e) => panic(e) }
+    let plane = host_mesh::PlaneInbox::new()
+    let calls = PeerToolCalls::new()
+    let ch : Channel[host_http::Reply] = Channel::new(4)
+    let chat_stop = host_runtime::CancelToken::new()
+    let job = RigAccessJob::{ stop: host_runtime::CancelToken::any(chat_stop, calls.cut), cut: calls.cut, named: "", svc: svc.clone(), plane, ws: "ws-w1", session: "sess-a", listed, rid: "7", done: host_http::Pending::waiting(ch).once() }
+    spawn(s, fn() -> Unit { job.run() })
+    // it asks the rig and waits; the doors close meanwhile
+    let held = match plane.input.recv() {
+      Some(host_mesh::PlaneMessage::Ask(_, peer, request, _, _, reply)) => { ds_must(peer == "rig-1" && request.contains("rig.describe"), request); reply }
+      _ => panic("the rig was not asked")
+    }
+    calls.close()
+    let said = match ch.recv() { Some(r) => tac_parse_payload(r.body, "station_list on a pool"); None => panic("not answered") }
+    ds_must(prop(said, "restarting") is Bool(true) && prop(said, "sent") is Bool(true) && field(said, "message").contains("read-only"), base_codec::json_stringify(said))
+    ds_must(!host_runtime::cancelled(chat_stop), "the chat's own stop is not touched")
+    held.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+    // one the pool takes up only after the doors closed asks nothing
+    let ch2 : Channel[host_http::Reply] = Channel::new(4)
+    RigAccessJob::{ stop: host_runtime::CancelToken::any(chat_stop, calls.cut), cut: calls.cut, named: "build-box", svc: svc.clone(), plane, ws: "ws-w1", session: "sess-a", listed, rid: "8", done: host_http::Pending::waiting(ch2) }.run()
+    let again = match ch2.try_recv() { Ok(Some(r)) => tac_parse_payload(r.body, "a late pool job"); _ => panic("not answered at once") }
+    ds_must(field(again, "station") == "build-box" && prop(again, "restarting") is Bool(true), base_codec::json_stringify(again))
+    ds_must(!(plane.input.try_recv() is Ok(Some(_))) && !(ch.try_recv() is Ok(Some(_))), "nothing more asked, and answered once")
+    svc.stop()
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "peer mcp closing: peer_forward is answered at once, may have been done; a late answer is dropped" (w : World) {
+  let (st, root) = pmc_open(w, "forward")
+  let r = st.remoting
+  let args = base_codec::json_obj([("station", base_codec::json_str("station-B")), ("port", base_codec::json_int(8080))])
+  let out : Array[Result[String, String]] = []
+  r.forward("s1", Some("ws1"), args, fn(x) { out.push(x) })
+  let held = pmc_asked(st)
+  ds_must(held.length() == 1 && held[0].0 == "forward" && out.length() == 0, "it waits")
+  r.peer_calls.close()
+  let v = pmc_text(out, "a forward")
+  ds_must(prop(v, "sent") is Bool(true) && field(v, "station") == "station-B" && field(v, "message").contains("may already have been done there"), base_codec::json_stringify(v))
+  pmc_late(st, held, base_codec::json_str("forwarded"))
+  ds_must(out.length() == 1, "answered once")
+  let late : Array[Result[String, String]] = []
+  r.forward("s1", Some("ws1"), args, fn(x) { late.push(x) })
+  let l = pmc_text(late, "a late forward")
+  ds_must(prop(l, "sent") is Bool(false) && field(l, "message").contains("was not sent to station-B") && pmc_asked(st).length() == 0, base_codec::json_stringify(l))
+  // what is wrong with it is said as ever
+  let bad : Array[Result[String, String]] = []
+  r.forward("s1", Some("ws1"), base_codec::json_obj([("station", base_codec::json_str("station-B")), ("port", base_codec::json_int(0))]), fn(x) { bad.push(x) })
+  ds_must(bad.length() == 1 && bad[0] is Err(_), "a bad port")
+  pmc_close(st, root)
+}
+
+test "peer mcp closing: a login on another station is answered at once; one of this station's own is not" (w : World) {
+  let (st, root) = pmc_open(w, "login")
+  let r = st.remoting
+  ds_write(st.data + "/mesh/cloud.json", "{\"station\":\"station-A\",\"workspace\":\"ws1\",\"peers\":[{\"id\":\"station-B\",\"name\":\"station-B\"}]}")
+  let args = base_codec::json_obj([("station", base_codec::json_str("station-B")), ("command", base_codec::json_str("gh auth login"))])
+  let out : Array[Result[String, String]] = []
+  r.login_tool("s1", Some("ws1"), args, fn(x) { out.push(x) })
+  let held = pmc_asked(st)
+  ds_must(held.length() == 1 && held[0].0 == "station-B login.call" && out.length() == 0, "it waits")
+  r.peer_calls.close()
+  let v = pmc_text(out, "a login there")
+  ds_must(prop(v, "sent") is Bool(true) && field(v, "station") == "station-B" && field(v, "message").contains("may already have been done there"), base_codec::json_stringify(v))
+  pmc_late(st, held, base_codec::json_obj([("text", base_codec::json_str("{\"id\":\"x\"}"))]))
+  ds_must(out.length() == 1, "answered once")
+  let late : Array[Result[String, String]] = []
+  r.login_tool("s1", Some("ws1"), args, fn(x) { late.push(x) })
+  let l = pmc_text(late, "a late login there")
+  ds_must(prop(l, "sent") is Bool(false) && field(l, "message").contains("was not sent") && pmc_asked(st).length() == 0, base_codec::json_stringify(l))
+  // a station named wrong, and a login here, are said as ever
+  let wrong : Array[Result[String, String]] = []
+  r.login_tool("s1", Some("ws1"), base_codec::json_obj([("station", base_codec::json_str("nobody"))]), fn(x) { wrong.push(x) })
+  ds_must(wrong.length() == 1 && (match wrong[0] { Err(e) => e.contains("no station nobody"); _ => false }), "a station named wrong")
+  let here : Array[Result[String, String]] = []
+  r.login_tool("s1", Some("ws1"), base_codec::json_obj([]), fn(x) { here.push(x) })
+  ds_must(here.length() == 1 && (match here[0] { Err(e) => e.contains("command:"); _ => false }), "a login here")
+  pmc_close(st, root)
+}
+
+test "peer mcp closing: a chat's title on another station is answered once as the doors close" (w : World) {
+  let (st, root) = pmc_open(w, "retitle")
+  let r = st.remoting
+  let args = base_codec::json_obj([("chat", base_codec::json_str("/o/ws1/station-B/child")), ("title", base_codec::json_str("New title"))])
+  let ch : Channel[host_http::Reply] = Channel::new(4)
+  ds_must(r.retitle_remote(wt_test_owner(st.data), Some("ws1"), "parent", base_codec::json_int(5), args, host_http::Pending::waiting(ch)) is None, "asked")
+  let held = pmc_asked(st)
+  ds_must(held.length() == 1 && held[0].0 == "station-B session.configure" && !(ch.try_recv() is Ok(Some(_))), "it waits")
+  r.peer_calls.close()
+  let body = match ch.try_recv() { Ok(Some(a)) => a.body; _ => panic("not answered") }
+  let v = pmc_restarting(tac_parse_payload(body, "a title there"), "a title there")
+  ds_must(body.contains("\"id\":5") && prop(v, "sent") is Bool(true) && field(v, "station") == "station-B" && field(v, "message").contains("may already have been done there"), body)
+  pmc_late(st, held, base_codec::json_obj([("retitled", base_codec::json_bool(true)), ("target", base_codec::json_str("child")), ("title", base_codec::json_str("New title")), ("text", base_codec::json_str("renamed"))]))
+  ds_must(!(ch.try_recv() is Ok(Some(_))), "answered once")
+  let late = match r.retitle_remote(wt_test_owner(st.data), Some("ws1"), "parent", base_codec::json_int(6), args, host_http::Pending::waiting(ch)) { Some(v) => v; None => panic("a late title was sent") }
+  let l = pmc_restarting(tac_parse_payload(base_codec::json_stringify(base_codec::json_obj([("result", late)])), "a late title"), "a late title")
+  ds_must(prop(l, "sent") is Bool(false) && pmc_asked(st).length() == 0 && !(ch.try_recv() is Ok(Some(_))), base_codec::json_stringify(l))
+  pmc_close(st, root)
+}
+
+test "peer mcp closing: what a closing door says of station_list, peer_forward and a login" {
+  let door = fn(params : String) -> Option[base_codec::Json] {
+    match closing_door_answer("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":" + params + "}") {
+      Some(t) => Some(tac_parse_payload(t, params))
+      None => None
+    }
+  }
+  let unsent = fn(params : String, station : String) -> Unit {
+    match door(params) {
+      Some(v) => ds_must(prop(v, "restarting") is Bool(true) && prop(v, "sent") is Bool(false) && field(v, "station") == station && field(v, "message").contains("was not sent"), params + ": " + base_codec::json_stringify(v))
+      None => panic(params + ": refused")
+    }
+  }
+  unsent("{\"name\":\"station_list\",\"arguments\":{}}", "")
+  unsent("{\"name\":\"station_list\",\"arguments\":{\"station\":\"station-B\"}}", "station-B")
+  unsent("{\"name\":\"peer_forward\",\"arguments\":{\"station\":\"station-B\",\"port\":8080}}", "station-B")
+  unsent("{\"name\":\"login\",\"arguments\":{\"station\":\"station-B\",\"command\":\"gh auth login\"}}", "station-B")
+  unsent("{\"name\":\"station_tool\",\"arguments\":{\"name\":\"station_list\",\"arguments\":{}}}", "")
+  // a login here, and chat_configure (here or there, which the door cannot tell): refused as before
+  ds_must(door("{\"name\":\"login\",\"arguments\":{\"command\":\"gh auth login\"}}") is None, "a login here")
+  ds_must(door("{\"name\":\"login\",\"arguments\":{\"station\":\"  \"}}") is None, "a login of no station")
+  ds_must(door("{\"name\":\"chat_configure\",\"arguments\":{\"chat\":\"/o/ws1/station-B/child\",\"title\":\"t\"}}") is None, "chat_configure")
+}

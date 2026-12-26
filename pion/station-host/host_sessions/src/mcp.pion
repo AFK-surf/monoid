@@ -869,7 +869,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           // (a task-only station says what this chat may do there: asked off this thread)
           match (r,devices,plane) {
             (Ok(v),Some(svc),Some(p)) if has_rig_row(v) => {
-              let job=RigAccessJob::{stop:stop,svc:svc.clone(),plane:p,ws:rig_ws,session:session,listed:base_codec::json_stringify(v),rid:rid,done:done}
+              let job=RigAccessJob::{stop:host_runtime::CancelToken::any(stop,remoting.peer_calls.cut),cut:remoting.peer_calls.cut,named:field(coerced,"station").trim(),svc:svc.clone(),plane:p,ws:rig_ws,session:session,listed:base_codec::json_stringify(v),rid:rid,done:done}
               if connect_pool.submit(Job::RigAccess(job)) { return }
               say_rig_access(v,base_codec::json_null())
             }
