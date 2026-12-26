@@ -76,6 +76,7 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
   for (const secret of ["MACOS_DEVELOPER_ID_KEYCHAIN_B64_1", "MACOS_DEVELOPER_ID_KEYCHAIN_B64_2", "KEYCHAIN_PASSWORD_AFK", "RELEASE_SIGNING_KEY"]) {
     assert.match(sign, new RegExp(`${secret}: \\$\\{\\{ secrets\\.${secret} \\}\\}`), `signing step has ${secret}`);
   }
+  assert.match(sign, /STILLFAIL_DELTAS_OUT: \$\{\{ runner\.temp \}\}\/deltas-mac/);
   assert.equal(/CLOUDFLARE/.test(sign), false, "no Cloudflare token reaches signing");
 
   // Parallel tail put+hand: signing above stays token-free; here each brand's subshell clears the other bucket's token
@@ -111,6 +112,8 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
     failMonoidHand?: boolean;
     emptyMonoidHand?: boolean;
     syncBarrier?: boolean;
+    deltas?: "ok" | "upload-fail" | "missing-file" | "wrong-build";
+    syncDeltasBarrier?: boolean;
   }) => {
     const d = mkdtempSync(join(tmpdir(), "desktop-hand-test-"));
     t.after(() => rmSync(d, { recursive: true, force: true }));
@@ -123,9 +126,29 @@ test("desktop signs still.fail's and monoid's beta Mac apps on one macos-26 Mac 
     mkdirSync(join(runnerTemp, "release", "mac", "beta"), { recursive: true });
     mkdirSync(join(runnerTemp, "monoid", "mac", "beta"), { recursive: true });
     mkdirSync(scripts, { recursive: true });
-    writeFileSync(join(runnerTemp, "release", "mac", "beta", "latest.json"), '{"v":1}\n');
+    const origFeed = { versionCode: 42, file: "desktop/stillfail-beta-0.1.42-arm64-mac.zip", sha256: "a".repeat(64), size: 100 };
+    writeFileSync(join(runnerTemp, "release", "mac", "beta", "latest.json"), `${JSON.stringify(origFeed)}\n`);
     if (opts.withMonoidFeed !== false) {
       writeFileSync(join(runnerTemp, "monoid", "mac", "beta", "latest.json"), '{"v":1}\n');
+    }
+    const deltaRel = "desktop/stillfail-beta-0.1.42-arm64-mac.zip.from-41.delta";
+    const amendedFeed = {
+      ...origFeed,
+      ...(opts.deltas === "wrong-build" ? { versionCode: 41 } : {}),
+      raw: { sha256: "b".repeat(64), size: 200 },
+      deltas: [{ from: 41, file: deltaRel, sha256: "c".repeat(64), size: 10 }],
+    };
+    if (opts.deltas) {
+      mkdirSync(join(runnerTemp, "deltas-mac", "mac", "beta"), { recursive: true });
+      writeFileSync(join(runnerTemp, "deltas-mac", "mac", "beta", "latest.json"), `${JSON.stringify(amendedFeed)}\n`);
+      if (opts.deltas !== "missing-file") {
+        mkdirSync(join(runnerTemp, "deltas-mac", "desktop"), { recursive: true });
+        writeFileSync(join(runnerTemp, "deltas-mac", deltaRel), "delta-bytes");
+      }
+    }
+    const deltasReady = join(d, "deltas.fifo");
+    if (opts.syncDeltasBarrier) {
+      spawnSync("mkfifo", [sfReady, deltasReady]);
     }
     writeFileSync(ghOut, "");
     if (opts.syncBarrier) {
@@ -136,7 +159,7 @@ set -eu
 mode="$1"
 dir="$2"
 brand=sf
-case "$dir" in */monoid) brand=monoid ;; esac
+case "$dir" in */monoid) brand=monoid ;; */deltas-mac) brand=deltas ;; esac
 echo "$brand $mode cf=\${CLOUDFLARE_API_TOKEN:-EMPTY} monoid_var=\${MONOID_CLOUDFLARE_API_TOKEN:-UNSET} cache=\${STILLFAIL_RELEASE_CACHE_KEY:-NONE}" >> "$CALLS_LOG"
 if [ "$mode" = "--files" ] && [ "\${SYNC_BARRIER:-0}" = "1" ]; then
   exec 3<>"$SF_FIFO"
@@ -144,10 +167,25 @@ if [ "$mode" = "--files" ] && [ "\${SYNC_BARRIER:-0}" = "1" ]; then
   if [ "$brand" = "sf" ]; then
     printf 'go\\n' >&3
     IFS= read -r _ <&4
-  else
+  elif [ "$brand" = "monoid" ]; then
     printf 'go\\n' >&4
     IFS= read -r _ <&3
   fi
+fi
+if [ "$mode" = "--files" ] && [ "\${SYNC_DELTAS_BARRIER:-0}" = "1" ]; then
+  exec 3<>"$SF_FIFO"
+  exec 5<>"$DELTAS_FIFO"
+  if [ "$brand" = "sf" ]; then
+    printf 'go\\n' >&3
+    IFS= read -r _ <&5
+  elif [ "$brand" = "deltas" ]; then
+    printf 'go\\n' >&5
+    IFS= read -r _ <&3
+  fi
+fi
+if [ "$brand" = "deltas" ] && [ "$mode" = "--files" ]; then
+  if [ "\${FAIL_DELTA_FILES:-0}" = "1" ]; then exit 6; fi
+  find "$dir" -type f -name '*.delta' -delete
 fi
 if [ "$brand" = "sf" ] && [ "$mode" = "--files" ] && [ "\${FAIL_SF_FILES:-0}" = "1" ]; then exit 7; fi
 if [ "$brand" = "monoid" ] && [ "$mode" = "--files" ] && [ "\${FAIL_MONOID_FILES:-0}" = "1" ]; then exit 8; fi
@@ -182,6 +220,9 @@ fi
         SF_FIFO: sfReady,
         MONOID_FIFO: monoidReady,
         SYNC_BARRIER: opts.syncBarrier ? "1" : "0",
+        SYNC_DELTAS_BARRIER: opts.syncDeltasBarrier ? "1" : "0",
+        DELTAS_FIFO: deltasReady,
+        FAIL_DELTA_FILES: opts.deltas === "upload-fail" ? "1" : "0",
         FAIL_SF_FILES: opts.failSfFiles ? "1" : "0",
         FAIL_MONOID_FILES: opts.failMonoidFiles ? "1" : "0",
         FAIL_MONOID_HAND: opts.failMonoidHand ? "1" : "0",
@@ -195,6 +236,8 @@ fi
       output: readFileSync(ghOut, "utf8"),
       calls: existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : [],
       monoidDirExists: existsSync(join(runnerTemp, "monoid")),
+      deltasDirExists: existsSync(join(runnerTemp, "deltas-mac")),
+      sfFeed: JSON.parse(readFileSync(join(runnerTemp, "release", "mac", "beta", "latest.json"), "utf8")),
     };
   };
 
@@ -232,6 +275,33 @@ fi
   assert.equal(monoidOff.status, 0, monoidOff.stdout + monoidOff.stderr);
   assert.equal(monoidOff.output, "key=handoff/sf-key\n");
   assert.equal(monoidOff.calls.some((l) => l.startsWith("monoid ")), false);
+
+  const deltasOk = runHand({ monoidCi: "off", runnerEnv: "self-hosted", deltas: "ok", syncDeltasBarrier: true });
+  assert.equal(deltasOk.status, 0, deltasOk.stdout + deltasOk.stderr);
+  assert.equal(deltasOk.deltasDirExists, false);
+  assert.ok(deltasOk.calls.includes("deltas --files cf=sf-tok monoid_var=UNSET cache=NONE"));
+  assert.equal(deltasOk.sfFeed.deltas?.length, 1);
+  assert.equal(deltasOk.sfFeed.raw?.size, 200);
+
+  const deltasUploadFail = runHand({ monoidCi: "off", deltas: "upload-fail" });
+  assert.equal(deltasUploadFail.status, 0, deltasUploadFail.stdout + deltasUploadFail.stderr);
+  assert.equal(deltasUploadFail.deltasDirExists, false);
+  assert.equal(deltasUploadFail.sfFeed.deltas, undefined);
+  assert.equal(deltasUploadFail.sfFeed.raw, undefined);
+  assert.match(deltasUploadFail.stdout, /::warning::still\.fail's beta Mac deltas were not all uploaded/);
+
+  const deltasMissing = runHand({ monoidCi: "off", deltas: "missing-file" });
+  assert.equal(deltasMissing.status, 0, deltasMissing.stdout + deltasMissing.stderr);
+  assert.equal(deltasMissing.deltasDirExists, false);
+  assert.equal(deltasMissing.calls.some((l) => l.startsWith("deltas ")), false);
+  assert.equal(deltasMissing.sfFeed.deltas, undefined);
+  assert.match(deltasMissing.stdout, /::warning::still\.fail's beta Mac deltas were incomplete/);
+
+  const deltasWrongBuild = runHand({ monoidCi: "off", deltas: "wrong-build" });
+  assert.equal(deltasWrongBuild.status, 0, deltasWrongBuild.stdout + deltasWrongBuild.stderr);
+  assert.equal(deltasWrongBuild.deltasDirExists, false);
+  assert.equal(deltasWrongBuild.calls.some((l) => l.startsWith("deltas ")), false);
+  assert.equal(deltasWrongBuild.sfFeed.deltas, undefined);
 
   // monoid-desktop-put takes desktop's monoid_hand and runs deltas on ubuntu-24.04.
   assert.match(monoidDesktopPut, /runs-on: ubuntu-24\.04/);
@@ -658,4 +728,140 @@ fi
   });
   assert.notEqual(badSha.status, 0, "malformed expected digest must fail");
   assert.equal(existsSync(join(dstBadSha, "bundle.zip")), false, "malformed digest must not extract");
+});
+
+test("release-desktop-both.sh overlaps delta prefetch during notary wait, computes after still.fail finishes, and falls back on error or timeout", { timeout: 90_000 }, async (t) => {
+  const source = fileURLToPath(new URL("..", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "release-desktop-both-deltas-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of [".github", "scripts", "bin"]) mkdirSync(join(dir, name));
+  for (const name of [".github/release-desktop.sh", ".github/release-desktop-both.sh"]) copyFileSync(join(source, name), join(dir, name));
+  mkdirSync(join(dir, "pion/app/scripts"), { recursive: true });
+  writeFileSync(join(dir, "pion/app/scripts/mac-dmg.sh"), `set -eu
+[ "$1" = --render-bg ] && [ "$2" = "$SF_MAC_DMG_BG_CACHE_DIR" ] || exit 2
+mkdir -p "$2"
+echo ready > "$2/background"
+`);
+  for (const name of ["swift", "tiffutil"]) writeFileSync(join(dir, "bin", name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  writeFileSync(join(dir, "bin/python3"), "#!/bin/sh\nexit 97\n", { mode: 0o755 });
+  writeFileSync(join(dir, "bin/pnpm"), "#!/bin/sh\nexit 42\n", { mode: 0o755 });
+  writeFileSync(join(dir, "bin/git"), "#!/bin/sh\nprintf '7232\\n'\n", { mode: 0o755 });
+  writeFileSync(join(dir, "bin/node"), `#!/bin/sh
+set -eu
+[ "$1" = "scripts/release-deltas.ts" ] || exit 90
+shift
+echo "cf=\${CLOUDFLARE_API_TOKEN:-EMPTY} monoid=\${MONOID_CLOUDFLARE_API_TOKEN:-EMPTY} fast=\${STILLFAIL_DELTA_FAST_BIN:-UNSET} args=$*" >> "$NODE_CALLS"
+if [ "$1" = "--prefetch" ]; then
+  pf_dir="$2"
+  mkdir -p "$pf_dir/mac/beta"
+  echo "/fake/delta-fast" > "$pf_dir/delta-fast-bin"
+  echo '{"versionCode":7231}' > "$pf_dir/mac/beta/latest.json"
+  echo prefetched > "$PREFETCH_MARK"
+  [ "\${FAIL_PREFETCH:-0}" != "1" ] || { echo "prefetch failed" >&2; exit 1; }
+  exit 0
+fi
+# Phase 2 must start strictly after still.fail wrote its zip and exited.
+[ -f "$1/desktop/stillfail-beta-0.1.7232-arm64-mac.zip" ] || { echo "started before still.fail finished" >&2; exit 91; }
+if [ "\${HANG_DELTAS:-0}" = "1" ]; then
+  sleep 600 & echo $! > "$DELTA_HUNG_PID"
+  wait
+fi
+[ "\${FAIL_COMPUTE:-0}" != "1" ] || { echo "compute failed" >&2; exit 1; }
+into=""
+while [ "$#" -gt 0 ]; do
+  [ "$1" = "--into" ] && { shift; into="$1"; }
+  shift
+done
+mkdir -p "$into/mac/beta" "$into/desktop"
+echo "delta-data" > "$into/desktop/stillfail-beta-0.1.7232-arm64-mac.zip.from-7231.delta"
+echo '{"versionCode":7232,"raw":{"sha256":"a","size":1},"deltas":[{"from":7231}]}' > "$into/mac/beta/latest.json"
+`, { mode: 0o755 });
+  writeFileSync(join(dir, "scripts/release.sh"), `#!/bin/sh
+set -eu
+echo "notarytool: submitted sub-1 for stillfail.dmg"
+i=0
+while [ ! -f "$PREFETCH_MARK" ] && [ "$i" -lt 100 ]; do
+  sleep 0.05 2>/dev/null || sleep 1
+  i=$((i + 1))
+done
+[ -f "$PREFETCH_MARK" ] || [ "\${FAIL_STILLFAIL:-0}" = "1" ] || { echo "prefetch did not run during notary wait" >&2; exit 92; }
+[ "\${FAIL_STILLFAIL:-0}" != "1" ] || { echo "stillfail invalid" >&2; exit 5; }
+mkdir -p "$RELEASE_DIR/desktop" "$RELEASE_DIR/mac/beta"
+printf "zip" > "$RELEASE_DIR/desktop/stillfail-beta-0.1.7232-arm64-mac.zip"
+printf "dmg" > "$RELEASE_DIR/desktop/stillfail-beta-0.1.7232-arm64-mac.dmg"
+printf '{"versionCode":7232}' > "$RELEASE_DIR/mac/beta/latest.json"
+printf "legacy" > "$RELEASE_DIR/desktop/stillfail-beta-mac.yml"
+`);
+
+  let n = 0;
+  const runCase = (extra: Record<string, string>) => {
+    const at = join(dir, `case-${++n}`);
+    const temp = join(at, "temp");
+    mkdirSync(temp, { recursive: true });
+    const nodeCalls = join(at, "node.calls");
+    const prefetchMark = join(at, "prefetch.done");
+    const hungPidFile = join(at, "hung.pid");
+    const deltasOut = join(temp, "deltas-mac");
+    const env: Record<string, string> = {
+      ...process.env as Record<string, string>,
+      PATH: `${join(dir, "bin")}:${process.env.PATH}`,
+      RUNNER_TEMP: temp,
+      MAC_SIGN_IDENTITY: "Developer ID Application: test",
+      STILLFAIL_SIGNING_KEYCHAIN: join(at, "k"),
+      STILLFAIL_NOTARY_PROFILE: "notary",
+      STILLFAIL_BUILD: "7232",
+      STILLFAIL_DELTAS_OUT: deltasOut,
+      STILLFAIL_DELTAS_RELEASES: "https://example.invalid/releases",
+      CLOUDFLARE_API_TOKEN: "should-be-cleared",
+      MONOID_CLOUDFLARE_API_TOKEN: "should-be-cleared",
+      MONOID_CI: "off",
+      NODE_CALLS: nodeCalls,
+      PREFETCH_MARK: prefetchMark,
+      DELTA_HUNG_PID: hungPidFile,
+      SF_DELTAS_GRACE_S: "1",
+      ...extra,
+    };
+    for (const name of ["STILLFAIL_DELTA_FAST_BIN", "JOB_END", "STILLFAIL_SKIP_DMG", "SF_MAC_DMG_BG_CACHE_DIR"]) if (!(name in extra)) delete env[name];
+    return new Promise<{ status: number; stdout: string; stderr: string; temp: string; deltasOut: string; nodeCalls: string; hungPidFile: string }>((resolve) => {
+      execFile("sh", [".github/release-desktop-both.sh", join(temp, "release"), join(temp, "monoid")],
+        { cwd: dir, encoding: "utf8", env, timeout: 20_000 },
+        (err, stdout, stderr) => {
+          const status = err && typeof (err as { code?: unknown }).code === "number" ? (err as { code: number }).code : err ? 1 : 0;
+          resolve({ status, stdout, stderr, temp, deltasOut, nodeCalls: existsSync(nodeCalls) ? readFileSync(nodeCalls, "utf8") : "", hungPidFile });
+        });
+    });
+  };
+
+  const [ok, pfFail, compFail, hung, sfFail] = await Promise.all([
+    runCase({}),
+    runCase({ FAIL_PREFETCH: "1" }),
+    runCase({ FAIL_COMPUTE: "1" }),
+    runCase({ HANG_DELTAS: "1" }),
+    runCase({ FAIL_STILLFAIL: "1" }),
+  ]);
+
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.match(ok.stdout, /::group::still\.fail's beta Mac deltas/);
+  assert.equal(existsSync(join(ok.deltasOut, "mac/beta/latest.json")), true);
+  assert.match(ok.nodeCalls, /cf=EMPTY monoid=EMPTY fast=UNSET args=--prefetch .* --build 7232/);
+  assert.match(ok.nodeCalls, /cf=EMPTY monoid=EMPTY fast=\/fake\/delta-fast args=.* --jobs 2 --require-complete --deadline /);
+  assert.equal(existsSync(join(ok.temp, "stillfail-deltas-go.fifo")), false);
+
+  assert.equal(pfFail.status, 0, pfFail.stdout + pfFail.stderr);
+  assert.equal(existsSync(pfFail.deltasOut), false);
+  assert.match(pfFail.stdout, /::warning::still\.fail's beta Mac deltas were not completed/);
+
+  assert.equal(compFail.status, 0, compFail.stdout + compFail.stderr);
+  assert.equal(existsSync(compFail.deltasOut), false);
+  assert.match(compFail.stdout, /::warning::still\.fail's beta Mac deltas were not completed/);
+
+  assert.equal(hung.status, 0, hung.stdout + hung.stderr);
+  assert.equal(existsSync(hung.deltasOut), false);
+  assert.match(hung.stdout, /::warning::still\.fail's beta Mac deltas were stopped/);
+  const hungPid = Number(readFileSync(hung.hungPidFile, "utf8"));
+  assert.throws(() => process.kill(hungPid, 0), "timed-out delta child must be killed");
+
+  assert.notEqual(sfFail.status, 0);
+  assert.equal(existsSync(sfFail.deltasOut), false);
+  assert.equal(existsSync(join(sfFail.temp, "stillfail-deltas-go.fifo")), false);
 });
