@@ -86,7 +86,7 @@ test "plugin hooks: a chat made by chat_create is put as chat.created once its r
   cc_install_audit(dir)
   let tools = host_plugins::PluginTools::new(dir, host_plugins::SyncBox::new())
   let now = 1700000000000L
-  let env = host_plugins::CallEnv::{ secret: host_plugins::no_secret, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("no network here") }, dial: fn(_a, _b, _c, _d, _e) { Err("no network here") } }, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } }
+  let env = host_plugins::CallEnv::{ secret: host_plugins::no_secret, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("no network here") }, send: fn(_a, _ms) { Err("no network here") } }, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } }
   let ran = tools.hook(ws, reg::SafeModePolicy::Open, e, fn() { title }, env)
   hk_ck(ran.length() == 1 && ran[0].id == CC_AUDIT && ran[0].outcome == "done", "the hook ran: " + (if ran.length() > 0 { ran[0].outcome } else { "none" }))
   let kv = match station_sys::read_file_strict(dir + "/workspaces/" + CC_WS + "/plugin-kv/" + reg::sha256_text(CC_AUDIT) + ".json") {

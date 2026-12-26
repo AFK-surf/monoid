@@ -1,4 +1,4 @@
-//! HTTP/TLS/EntryResolver, WebSocket, local TCP/Unix/named-pipe sockets, listeners, and ADB socket operations.
+//! HTTP/TLS/WayResolver, WebSocket, local TCP/Unix/named-pipe sockets, listeners, and ADB socket operations.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -297,12 +297,24 @@ const HTTP_POOL_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// The most pools kept for extra certificates (`Inner::ca_pools`).
 const CA_POOLS_MOST: usize = 16;
 
+/// The most pools kept for ways there (`Inner::entries`): a plugin's names resolve to addresses of their own choosing.
+pub(crate) const WAY_POOLS_MOST: usize = 64;
+
+/// Where a request's connections go whatever its URL's name resolves to, its TLS and Host the URL's own.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum Way {
+    /// A cloud entry (`entry`), its host resolved as it is dialed.
+    Entry(String, u16),
+    /// The addresses alone that the caller resolved and checked (`addrs`, in order), the port the URL's own.
+    Addrs(Vec<std::net::IpAddr>),
+}
+
 /// What the requests of one pool in `Inner::ca_pools` have in common: the SHA-256 of their certificates' text, their
-/// cloud entry, whether they follow redirects and whether they are cleartext.
+/// way there, whether they follow redirects and whether they are cleartext.
 #[derive(PartialEq)]
 pub(crate) struct CaPool {
     pem: [u8; 32],
-    entry: Option<(String, u16)>,
+    way: Option<Way>,
     follow: bool,
     plain: bool,
 }
@@ -342,10 +354,10 @@ fn http_builder_with_idle(tls: &rustls::ClientConfig, follow: bool, idle_timeout
         .redirect(if follow { reqwest::redirect::Policy::limited(10) } else { reqwest::redirect::Policy::none() })
 }
 
-/// The client of requests to a cloud entry (`EntryResolver`), or to an address its caller checked (a plugin's request):
+/// The client of requests to a cloud entry, or to addresses their caller checked (a plugin's request):
 /// never through a proxy the environment names (`HTTPS_PROXY`), which would dial an address of its own choosing.
-pub(crate) fn entry_http_client(tls: &rustls::ClientConfig, follow: bool, host: String, port: u16) -> Result<reqwest::Client, String> {
-    http_builder(tls, follow).no_proxy().dns_resolver(Arc::new(EntryResolver { host, port })).build().map_err(http_error)
+pub(crate) fn entry_http_client(tls: &rustls::ClientConfig, follow: bool, way: Way) -> Result<reqwest::Client, String> {
+    http_builder(tls, follow).no_proxy().dns_resolver(Arc::new(WayResolver(way))).build().map_err(http_error)
 }
 
 fn custom_http_client(
@@ -353,7 +365,7 @@ fn custom_http_client(
     follow: bool,
     proxy: Option<&str>,
     ca_pem: Option<&str>,
-    entry: Option<(String, u16)>,
+    way: Option<Way>,
     local_addr: Option<std::net::IpAddr>,
     dns_server: Option<std::net::IpAddr>,
 ) -> Result<reqwest::Client, String> {
@@ -365,7 +377,7 @@ fn custom_http_client(
         }
         None => default_tls,
     };
-    if local_addr.is_some() && entry.is_some() {
+    if local_addr.is_some() && way.is_some() {
         return Err("localAddr cannot be combined with cloud entry resolver".into());
     }
     let mut builder = http_builder(tls, follow);
@@ -385,8 +397,8 @@ fn custom_http_client(
             None => builder.no_proxy(),
         };
     }
-    if let Some((host, port)) = entry {
-        builder = builder.dns_resolver(Arc::new(EntryResolver { host, port }));
+    if let Some(way) = way {
+        builder = builder.dns_resolver(Arc::new(WayResolver(way)));
     }
     builder.build().map_err(http_error)
 }
@@ -564,18 +576,19 @@ impl reqwest::dns::Resolve for BoundDnsResolver {
     }
 }
 
-/// Every name resolved to a cloud entry (its host and port): the TCP goes there, while TLS (its server name, the
-/// certificate checked) and HTTP's Host stay the URL's own, as station/src/cloud/transport.ts dials one.
-struct EntryResolver {
-    host: String,
-    port: u16,
-}
+/// Every name resolved to its `Way`: the TCP goes there, while TLS (its server name, the certificate checked) and
+/// HTTP's Host stay the URL's own, as station/src/cloud/transport.ts dials a cloud entry.
+struct WayResolver(Way);
 
-impl reqwest::dns::Resolve for EntryResolver {
+impl reqwest::dns::Resolve for WayResolver {
     fn resolve(&self, _name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let (host, port) = (self.host.clone(), self.port);
+        let way = self.0.clone();
         Box::pin(async move {
-            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port)).await?.collect();
+            let addrs: Vec<std::net::SocketAddr> = match way {
+                Way::Entry(host, port) => tokio::net::lookup_host((host.as_str(), port)).await?.collect(),
+                // (port 0: the URL's own)
+                Way::Addrs(ips) => ips.into_iter().map(|ip| (ip, 0).into()).collect(),
+            };
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
     }
@@ -618,6 +631,18 @@ fn entry_of(a: &Value) -> Result<Option<(String, u16)>, String> {
     let host = e.get("host").and_then(Value::as_str).filter(|h| !h.is_empty()).ok_or("an entry has a host")?;
     let port = e.get("port").and_then(Value::as_u64).filter(|p| (1..=65535).contains(p)).ok_or("an entry has a port")?;
     Ok(Some((host.to_string(), port as u16)))
+}
+
+/// The way a request goes: `addrs`, `entry`, or neither. An address that is none is refused, never resolved as a name.
+fn way_of(a: &Value) -> Result<Option<Way>, String> {
+    let entry = entry_of(a)?.map(|(host, port)| Way::Entry(host, port));
+    let Some(given) = a.get("addrs").filter(|v| !v.is_null()) else { return Ok(entry) };
+    if entry.is_some() || a.get("proxy").and_then(Value::as_str).is_some_and(|p| !p.is_empty()) {
+        return Err("addrs go with no entry and no proxy".into());
+    }
+    let ips = given.as_array().filter(|v| !v.is_empty()).ok_or("addrs is a list of addresses")?;
+    let ips = ips.iter().map(|v| v.as_str().and_then(|s| s.parse().ok()).ok_or("addrs is a list of addresses")).collect::<Result<_, _>>()?;
+    Ok(Some(Way::Addrs(ips)))
 }
 
 fn race_of(a: &Value) -> bool {
@@ -1526,35 +1551,25 @@ impl Inner {
             Some(s) => Some(s.parse::<std::net::IpAddr>().map_err(|_| format!("invalid dnsServer: {s}"))?),
             None => None,
         };
-        let entry = entry_of(a)?;
+        let way = way_of(a)?;
         let url_str = str_of(a, "url")?;
         let is_plain_http = url_str
             .as_bytes()
             .get(..7)
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"http://"));
         let client = if proxy.is_none() && ca_pem.is_none() && local_addr.is_none() {
-            match entry {
+            match way {
                 None if is_plain_http && follow => self.http_plain_follow.lock().unwrap().clone(),
                 None if is_plain_http => self.http_plain.lock().unwrap().clone(),
                 None if follow => self.http_follow.lock().unwrap().clone(),
                 None => self.http.lock().unwrap().clone(),
-                Some((host, port)) => {
-                    let mut entries = self.entries.lock().unwrap();
-                    match entries.get(&(host.clone(), port, follow)) {
-                        Some(c) => c.clone(),
-                        None => {
-                            let c = entry_http_client(&self.tls, follow, host.clone(), port)?;
-                            entries.insert((host, port, follow), c.clone());
-                            c
-                        }
-                    }
-                }
+                Some(way) => self.way_client(way, follow)?,
             }
         } else if let (Some(pem), None, None) = (ca_pem, proxy, local_addr) {
-            self.ca_client(pem, entry, follow, is_plain_http)?
+            self.ca_client(pem, way, follow, is_plain_http)?
         } else {
             // (a proxy may give each connection its own way out, and a bound address may go: neither is kept)
-            custom_http_client(&self.tls, follow, proxy, ca_pem, entry, local_addr, dns_server)?
+            custom_http_client(&self.tls, follow, proxy, ca_pem, way, local_addr, dns_server)?
         };
         if let Some(local_ip) = local_addr {
             let parsed = reqwest::Url::parse(url_str).map_err(err)?;
@@ -1579,10 +1594,26 @@ impl Inner {
         Ok(builder)
     }
 
+    /// The kept client whose connections go by `way`.
+    fn way_client(&self, way: Way, follow: bool) -> Result<reqwest::Client, String> {
+        let mut pools = self.entries.lock().unwrap();
+        if let Some(i) = pools.iter().position(|(w, f, _)| *f == follow && *w == way) {
+            pools[i..].rotate_left(1);
+            return Ok(pools[pools.len() - 1].2.clone());
+        }
+        let client = entry_http_client(&self.tls, follow, way.clone())?;
+        // (requests on the one let go keep it until they end)
+        if pools.len() >= WAY_POOLS_MOST {
+            pools.remove(0);
+        }
+        pools.push((way, follow, client.clone()));
+        Ok(client)
+    }
+
     /// The kept client that also trusts `pem`: made once, as reading a system's whole certificate list and a new
     /// connection for each request took longer than most requests.
-    fn ca_client(&self, pem: &str, entry: Option<(String, u16)>, follow: bool, plain: bool) -> Result<reqwest::Client, String> {
-        let key = CaPool { pem: Sha256::digest(pem.as_bytes()).into(), entry, follow, plain };
+    fn ca_client(&self, pem: &str, way: Option<Way>, follow: bool, plain: bool) -> Result<reqwest::Client, String> {
+        let key = CaPool { pem: Sha256::digest(pem.as_bytes()).into(), way, follow, plain };
         let mut pools = self.ca_pools.lock().unwrap();
         if let Some(i) = pools.iter().position(|(k, _)| *k == key) {
             pools[i..].rotate_left(1);
@@ -1590,8 +1621,8 @@ impl Inner {
         }
         let idle = if plain { HTTP_PLAIN_POOL_IDLE_TIMEOUT } else { HTTP_POOL_IDLE_TIMEOUT };
         let mut builder = http_builder_with_idle(&tls::tls_config_with_ca(Some(pem), None), follow, idle).no_proxy();
-        if let Some((host, port)) = &key.entry {
-            builder = builder.dns_resolver(Arc::new(EntryResolver { host: host.clone(), port: *port }));
+        if let Some(way) = &key.way {
+            builder = builder.dns_resolver(Arc::new(WayResolver(way.clone())));
         }
         let client = builder.build().map_err(http_error)?;
         // (a changed certificate file leaves its old text's pools behind)
