@@ -236,3 +236,77 @@ test "chat folders: personal reorder, folder_one, and folder topic read JSON whi
   core.db.close()
   s.dispose()
 }
+
+test "chat folders: personal organize reads JSON pinFolder while folder columns are not ready" {
+  let rt = effect::Runtime::new()
+  let s = cfd_account(rt, 4)
+  // Align out1 (ord=3) with in2 (ord=4) and out2 (ord=5) at FC_NOW - 2 so limit=2 exercises the tie-break query too.
+  let raw_db = cfd_ok(sql::Sql::open(s.sh, "acct-open-kept"))
+  let _ = cfd_ok(
+    raw_db.run(
+      "UPDATE chat SET json = json_set(json, '$.lastActiveAt', ?), last_active = ?, made = -made WHERE id = 'out1'",
+      params=[base_codec::json_int64(FC_NOW - 2L), base_codec::json_int64(FC_NOW - 2L)],
+    ),
+  )
+  raw_db.close()
+  cfd_older_app(s, [("out1", Some("f1")), ("in2", None)])
+
+  let core = cfd_open(s, rt)
+  let _ = cfd_ok(
+    core.db.run(
+      sql_station_overview_upsert(),
+      params=[base_codec::json_str(DL_ST), base_codec::json_str("{\"features\":[\"folders\"]}")],
+    ),
+  )
+  gp_must(!core.db.indexes_later.contains("chat_pin_folder"), "index present while columns are stale")
+  gp_must(!store::folder_columns_ready(core.db), "folder columns not yet ready")
+  gp_must(core.folders_enabled(DL_ST), "folders capability enabled")
+
+  let ids_of = fn(rows : Array[(String, String, String)]) -> String {
+    let out : Array[String] = []
+    for r in rows { out.push(r.1) }
+    out.join(",")
+  }
+  let threads_of = fn(chats : Array[base_codec::Json]) -> String {
+    let out : Array[String] = []
+    for c in chats {
+      if base_codec::json_get(c, "thread") is Some(base_codec::Json::Num(n, _)) {
+        out.push(n.to_int().to_string())
+      }
+    }
+    out.join(",")
+  }
+
+  // 1. Primary personal organize scan excludes out1 (filed in JSON, stale pin_folder IS NULL) and includes in2 (unfiled in JSON, stale pin_folder='f1').
+  let primary = ids_of(cfd_ok(store::query_chat_organize_rows(core.db, [DL_ST], false, 80, personal=true)))
+  gp_must(primary == "out0,in2,out2,out3", "primary before backfill: " + primary)
+
+  // 2. Boundary timestamp tie scan (limit=2 at FC_NOW - 2) also filters on JSON pinFolder so out1 (ord=3) cannot displace in2 (ord=4).
+  let from_tie = s.ran.length()
+  let tied = ids_of(cfd_ok(store::query_chat_organize_rows(core.db, [DL_ST], false, 2, personal=true)))
+  gp_must(s.ran.length() - from_tie == 2, "tie query ran before backfill: " + (s.ran.length() - from_tie).to_string())
+  gp_must(tied == "out0,in2", "tie before backfill: " + tied)
+
+  // 3. folders.organizePlan candidate feed (organize_chats personal=true) excludes out1 (thread 6) and includes in2 (thread 3).
+  let plan_threads = threads_of(core.organize_chats(OPS_WS, false, personal=true))
+  gp_must(plan_threads == "5,3,7,8", "organize_chats before backfill: " + plan_threads)
+
+  // 4. After chat.folders finishes, columns are ready, reads switch back to c.pin_folder, and results still match.
+  core.maint_only(store::CHAT_FOLDERS_TASK)
+  let _ = core.maint_run()
+  gp_must(store::folder_columns_ready(core.db) && cfd_wrong(core.db) == 0, "backfill completed")
+  let from_after = s.ran.length()
+  let after = ids_of(cfd_ok(store::query_chat_organize_rows(core.db, [DL_ST], false, 80, personal=true)))
+  gp_must(after == "out0,in2,out2,out3", "primary after backfill: " + after)
+  gp_must(
+    s.ran.length() - from_after == 1 && s.ran[from_after].contains("c.pin_folder IS NULL"),
+    "after backfill uses c.pin_folder: " + s.ran[from_after],
+  )
+  let tied_after = ids_of(cfd_ok(store::query_chat_organize_rows(core.db, [DL_ST], false, 2, personal=true)))
+  gp_must(tied_after == "out0,in2", "tie after backfill: " + tied_after)
+  let plan_after = threads_of(core.organize_chats(OPS_WS, false, personal=true))
+  gp_must(plan_after == "5,3,7,8", "organize_chats after backfill: " + plan_after)
+
+  core.db.close()
+  s.dispose()
+}

@@ -1112,10 +1112,10 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
         None => ()
       }
     }
-  } else if stmt_id == queries.q_sql_chat_unsorted || stmt_id == queries.q_sql_chat_unsorted_empty_true || stmt_id == queries.q_sql_chat_unlocked || stmt_id == queries.q_sql_chat_organize_personal {
+  } else if stmt_id == queries.q_sql_chat_unsorted || stmt_id == queries.q_sql_chat_unsorted_empty_true || stmt_id == queries.q_sql_chat_unlocked || stmt_id == queries.q_sql_chat_organize_personal || stmt_id == queries.q_sql_chat_organize_personal_json {
     let set = p_str(p, 0)
     let include = stmt_id == queries.q_sql_chat_unlocked
-    let personal = stmt_id == queries.q_sql_chat_organize_personal
+    let personal = stmt_id == queries.q_sql_chat_organize_personal || stmt_id == queries.q_sql_chat_organize_personal_json
     let limit = p_int(p, 1)
     let place : Map[String, Int] = Map::new()
     let parts = set.split("\u{1}")
@@ -1168,7 +1168,7 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     }
   } else if stmt.starts_with("SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, c.json FROM chat AS c INDEXED BY chat_recent WHERE c.archived = 0 AND c.pinned_at") && stmt.contains("c.last_active = ?") {
     let set = p_str(p, 0)
-    let personal = stmt.contains("c.pin_folder IS NULL")
+    let personal = stmt.contains("c.pin_folder IS NULL") || stmt.contains("'$.pinFolder'")
     let pinned = stmt.contains("c.pinned_at = ?2")
     let want_pin : Option[Int64] = if pinned { Some(p_int64(p, 1)) } else { None }
     let want_la = if pinned { p_int64(p, 2) } else { p_int64(p, 1) }
@@ -8026,6 +8026,7 @@ struct SimAnswerQueries {
   q_sql_chat_unsorted_empty_true : Int
   q_sql_chat_unlocked : Int
   q_sql_chat_organize_personal : Int
+  q_sql_chat_organize_personal_json : Int
   q_sql_folder_listed : Int
   q_sql_folder_archived : Int
   q_sql_chat_window_payloads : Int
@@ -8349,6 +8350,7 @@ fn sim_answer_queries() -> SimAnswerQueries {
       q_sql_chat_unsorted_empty_true: add(store::sql_chat_unsorted(empty=true)),
       q_sql_chat_unlocked: add(store::sql_chat_unlocked()),
       q_sql_chat_organize_personal: add(store::sql_chat_organize_personal()),
+      q_sql_chat_organize_personal_json: add(store::sql_chat_organize_personal(from_json=true)),
       q_sql_folder_listed: add(store::sql_folder_listed()),
       q_sql_folder_archived: add(store::sql_folder_archived()),
       q_sql_chat_window_payloads: add(store::sql_chat_window_payloads()),

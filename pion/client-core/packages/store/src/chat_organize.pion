@@ -12,10 +12,11 @@ pub fn sql_chat_unsorted(empty~ : Bool = false) -> String {
 }
 
 /// Read personal-folder organize candidates across all stations along `chat_recent`, carrying `c.json`.
-pub fn sql_chat_organize_personal() -> String {
+pub fn sql_chat_organize_personal(from_json~ : Bool = false) -> String {
+  let pin_folder = if from_json { chat_column_of("pin_folder", "c.json") } else { "c.pin_folder" }
   "SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord, c.json FROM chat AS c INDEXED BY chat_recent " +
   "WHERE c.archived = 0 AND c.pinned_at IS NULL AND coalesce(c.hidden, 0) = 0 AND coalesce(c.led, 0) = 0 " +
-  "AND c.thread IS NOT NULL AND c.pin_folder IS NULL AND instr(?1, char(1) || c.station || char(1)) > 0 " +
+  "AND c.thread IS NOT NULL AND " + pin_folder + " IS NULL AND instr(?1, char(1) || c.station || char(1)) > 0 " +
   "ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"
 }
 
@@ -28,10 +29,11 @@ pub fn sql_chat_unlocked() -> String {
   "ORDER BY c.pinned_at DESC, c.last_active DESC LIMIT ?2"
 }
 
-pub fn sql_chat_organize_tie(personal : Bool, pinned : Bool) -> String {
+pub fn sql_chat_organize_tie(personal : Bool, pinned : Bool, from_json~ : Bool = false) -> String {
   let pin_cond = if pinned { "c.pinned_at = ?2 AND c.last_active = ?3" } else { "c.pinned_at IS NULL AND c.last_active = ?2" }
   let extra = if personal {
-    "AND c.pin_folder IS NULL"
+    let pin_folder = if from_json { chat_column_of("pin_folder", "c.json") } else { "c.pin_folder" }
+    "AND " + pin_folder + " IS NULL"
   } else {
     "AND (coalesce(c.project, '') = '' OR json_type(c.json, '$.projectLocked') IS NOT 'true')"
   }
@@ -71,7 +73,8 @@ pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include
   }
   let set = in_order(uniq)
   if personal || include_classified {
-    let stmt = if personal { sql_chat_organize_personal() } else { sql_chat_unlocked() }
+    let from_json = personal && (db.indexes_later.contains("chat_pin_folder") || !folder_columns_ready(db))
+    let stmt = if personal { sql_chat_organize_personal(from_json~) } else { sql_chat_unlocked() }
     let probe = if limit >= 2147483647 { 2147483647 } else { limit + 1 }
     let rows : Array[ChatWindowRow] = []
     let by_key : Map[String, String] = Map::new()
@@ -94,11 +97,11 @@ pub fn query_chat_organize_rows(db : sql::Sql, stations : Array[String], include
         let tie_cap = organize_tie_cap(limit)
         let (tie_stmt, tie_params) = match edge.pinned_at {
           Some(p) => (
-            sql_chat_organize_tie(personal, true),
+            sql_chat_organize_tie(personal, true, from_json~),
             [sql::SqlParam::Text(set), sql::SqlParam::Int64(p), sql::SqlParam::Int64(edge.last_active), sql::SqlParam::Int(tie_cap)],
           )
           None => (
-            sql_chat_organize_tie(personal, false),
+            sql_chat_organize_tie(personal, false, from_json~),
             [sql::SqlParam::Text(set), sql::SqlParam::Int64(edge.last_active), sql::SqlParam::Int(tie_cap)],
           )
         }
