@@ -317,3 +317,22 @@ test "runtime: chatWatch orders pending cards by request time without disclosing
     ("requestKind", base_codec::json_str("")), ("requestAt", base_codec::json_int(0)),
   ], previous=before)
 }
+
+test "runtime: chatWatch announces a new turn while both agents keep running" {
+  let h = Harness::new()
+  let (sess, _, station) = rgn_session(h)
+  h.canned.set("SELECT 1 FROM list WHERE station = ? AND list = 'chats'", [base_codec::json_arr([base_codec::json_int(1)])])
+  let set_turn = fn(order : Int) {
+    watch_set_row(h, station, "[{\"key\":\"k1\",\"process\":\"running\"},{\"key\":\"k2\",\"process\":\"running\",\"turnOrder\":" + order.to_string() + "}]")
+  }
+  set_turn(2)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":81,\"subscribe\":" + watch_topic(station) + "}")
+  watch_expect_fields(81L, [("agentTurns", base_codec::json_obj([("k2", base_codec::json_int(2))]))])
+  let first = emitted_view(81L)
+  pion_rt_test_emitted_clear()
+  set_turn(4)
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["k1"]))
+  rgn_settle(h, sess)
+  watch_expect_fields(81L, [("agentTurns", base_codec::json_obj([("k2", base_codec::json_int(4))]))], previous=first)
+}

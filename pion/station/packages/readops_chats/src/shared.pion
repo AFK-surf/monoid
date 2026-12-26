@@ -1437,12 +1437,17 @@ pub fn shared_rows(
       threads.push(t)
     }
   }
-  let stats = match of {
+  let (stats, base_orders, latest_turn_orders) = match of {
     None => {
-      match session_activity_all(db) {
+      let s = match session_activity_all(db) {
         Ok(s) => s
         Err(e) => return Err(e)
       }
+      let (bo, lo) = match session_turn_orders(db, None) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      (s, bo, lo)
     }
     Some(_) => {
       let thread_sessions_keys : Array[String] = []
@@ -1457,10 +1462,15 @@ pub fn shared_rows(
         None => shown.keys()
       }
       let stat_keys = unique_keys([base_keys, thread_sessions_keys])
-      match session_activity(db, stat_keys) {
+      let s = match session_activity(db, stat_keys) {
         Ok(s) => s
         Err(e) => return Err(e)
       }
+      let (bo, lo) = match session_turn_orders(db, Some(stat_keys)) {
+        Ok(v) => v
+        Err(e) => return Err(e)
+      }
+      (s, bo, lo)
     }
   }
   let waiting_jobs : Map[String, Bool] = Map::new()
@@ -1541,6 +1551,17 @@ pub fn shared_rows(
       ("pending", pending_v),
       ("lastTurn", last_turn_v),
     ]
+    match compute_agent_turn_order(
+      process,
+      known.active_turns.get(key),
+      readops_core::num(pending_v),
+      last_turn_v,
+      base_orders.get(key).unwrap_or(0L),
+      latest_turn_orders.get(key),
+    ) {
+      Some(ord) => v.push(("turnOrder", sql_db::int64_to_json(ord)))
+      None => ()
+    }
     if start_left_failed(process, last_turn_v) {
       v.push(("startFailed", base_codec::json_bool(true)))
     }

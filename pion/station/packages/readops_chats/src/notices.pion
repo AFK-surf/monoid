@@ -833,6 +833,7 @@ pub fn notice(
   mentioned : Array[String] = [],
   only_mentioned : Bool = false,
   notice_code : Option[base_codec::Json] = None,
+  turn_order~ : Option[Int64] = None,
 ) -> Result[Option[base_codec::Json], readops_core::ReadError] {
   let t = match readops_core::one(db, "SELECT * FROM threads WHERE id = ?", [thread]) {
     Ok(Some(r)) => r
@@ -977,6 +978,10 @@ pub fn notice(
     None => ()
   }
   fields.push(("at", base_codec::json_num(known.now)))
+  match turn_order {
+    Some(ord) if ord > 0L => fields.push(("turnOrder", sql_db::int64_to_json(ord)))
+    _ => ()
+  }
   Ok(Some(base_codec::json_obj(fields)))
 }
 
@@ -1078,7 +1083,7 @@ pub fn turn_notices(
   let key = readops_core::js_text(readops_core::json_val_or_null(args, "key"))
   let since = readops_core::num(readops_core::json_val_or_null(args, "since"))
   let ended = readops_core::json_val_or_null(args, "ended")
-  let turn = match last_turn_of(db, key) {
+  let turn = match last_turn_ordered_of(db, key) {
     Ok(t) => t
     Err(e) => return Err(e)
   }
@@ -1175,6 +1180,7 @@ pub fn turn_notices(
     } else {
       None
     }
+    let t_order = turn_notice_order(db, key, turn)?
     match notice(
       db,
       known,
@@ -1187,6 +1193,7 @@ pub fn turn_notices(
       text,
       None,
       only=only,
+      turn_order=t_order,
     ) {
       Ok(Some(n)) => out.push(n)
       Ok(None) => ()
@@ -1362,9 +1369,10 @@ pub fn said_notices(
   }
   match wrong {
     Some((n, what, pushed)) => {
+      let w_order = warn_entry_order(db, readops_core::js_text(session), id, n)?
       match starter_of(known, t) {
         Ok(Some(starter)) => {
-          match notice(db, known, untitled, id, n, session, "failed", "", what, None, only=Some(starter), notice_code=pushed) {
+          match notice(db, known, untitled, id, n, session, "failed", "", what, None, only=Some(starter), notice_code=pushed, turn_order=w_order) {
             Ok(Some(x)) => out.push(x)
             Ok(None) => ()
             Err(e) => return Err(e)

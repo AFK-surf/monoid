@@ -812,7 +812,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             _ => None
           }
-          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed && rate_stopped.is_none(),lengths=Some(lengths)) { Err(e) => io_eprintln(w,e); _ => () }
+          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed && rate_stopped.is_none(),lengths=Some(lengths),owner=Some(owner)) { Err(e) => io_eprintln(w,e); _ => () }
           match rate_stopped {
             Some((p, used, lim)) => rate_cap_pause_after_stop(w,db,owner,key,run.thread_id,p,used,lim,owner.wall_ms(w),turn=turn)
             None => ()

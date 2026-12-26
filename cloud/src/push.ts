@@ -10,7 +10,7 @@ import { clock, readJson, readText, reply } from "./auth";
 import type { PushDevice, PushRegistration } from "./directory";
 import type { Env } from "./env";
 import { APNS_MAX_BYTES, apnsActivity, apnsAlertJson, apnsKeys, apnsPushAny } from "./apns";
-import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
+import { activityTag, liveRegistration, type LiveChange, type LivePush } from "./liveActivity";
 import { fcmPushAny, serviceAccounts } from "./fcm";
 import { langOf, requestLang, type Lang } from "./i18n.ts";
 import { productOf } from "../../client/i18n/brand.ts";
@@ -78,12 +78,16 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     return new Response(null, { status: 204 });
   }
   if (input.kind === "liveactivity") {
-    const reg = liveRegistration(input, clock.now());
+    const now = clock.now();
+    const reg = liveRegistration(input, now);
     if (!reg) return reply({ error: "invalid_request" }, 400);
-    if (!apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE).some((k) => k.topic === reg.app)) {
+    const keys = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);
+    if (!keys.some((k) => k.topic === reg.app)) {
       return reply({ error: "push_not_configured" }, 503);
     }
-    if (!await dir.registerActivity(sub, sid, reg)) return reply({ error: "forbidden" }, 403);
+    const pushes = await dir.registerActivity(sub, sid, reg, now);
+    if (!pushes) return reply({ error: "forbidden" }, 403);
+    await sendActivityPushes(keys, dir, pushes);
     return new Response(null, { status: 204 });
   }
   let device: PushDevice;
@@ -130,6 +134,8 @@ interface Notice {
   at: number;
   /** The message it is about (its number in the chat), which a notification opens the chat at; older stations give none. */
   seq?: number;
+  /** Optional per-session monotonic turn order for Live Activity ordering; older stations omit it. */
+  turnOrder?: number;
 }
 
 /**
@@ -163,10 +169,11 @@ function notice(value: unknown): Notice | null {
   if (typeof n.text !== "string" || (n.title !== undefined && typeof n.title !== "string") || (n.by !== undefined && n.by !== null && typeof n.by !== "string")) return null;
   const at = typeof n.at === "number" && Number.isFinite(n.at) ? Math.floor(n.at) : clock.now();
   const seq = typeof n.seq === "number" && Number.isSafeInteger(n.seq) && n.seq >= 0 ? n.seq : undefined;
+  const turnOrder = typeof n.turnOrder === "number" && Number.isSafeInteger(n.turnOrder) && n.turnOrder > 0 ? n.turnOrder : undefined;
   const requestKind = n.requestKind === "approval" || n.requestKind === "reply" ? n.requestKind : undefined;
   // (a code not of the shape a push carries is none: the notice goes on with its text, as one from before codes did)
   const noticeCode = n.kind === "block" || n.kind === "failed" ? pushNoticeCode(n.noticeCode) : undefined;
-  return { to, ...(audience ? { audience } : {}), requestKind, kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, ...(noticeCode === undefined ? {} : { noticeCode }), at, seq };
+  return { to, ...(audience ? { audience } : {}), requestKind, kind: n.kind, session: n.session, title: (n.title as string | undefined) ?? "", by: (n.by as string | null | undefined) || undefined, text: n.text, ...(noticeCode === undefined ? {} : { noticeCode }), at, seq, ...(turnOrder === undefined ? {} : { turnOrder }) };
 }
 
 /** A chat read, archived or put aside on one device: its notifications taken off the others (`dismiss`). */
@@ -175,6 +182,7 @@ interface Dismiss {
   to: string[];
   session: string;
   at: number;
+  turnOrder?: number;
 }
 
 function dismissal(value: unknown): Dismiss | null {
@@ -183,7 +191,28 @@ function dismissal(value: unknown): Dismiss | null {
   const to = Array.isArray(d.to) ? d.to.filter((e): e is string => typeof e === "string" && e.includes("@") && e.length <= 320).slice(0, MAX_TO) : [];
   if (!to.length || typeof d.session !== "string" || !d.session || d.session.length > 512) return null;
   const at = typeof d.at === "number" && Number.isFinite(d.at) ? Math.floor(d.at) : clock.now();
-  return { to, session: d.session, at, resumed: d.resumed === true };
+  const turnOrder = typeof d.turnOrder === "number" && Number.isSafeInteger(d.turnOrder) && d.turnOrder > 0 ? d.turnOrder : undefined;
+  return { to, session: d.session, at, resumed: d.resumed === true, ...(turnOrder === undefined ? {} : { turnOrder }) };
+}
+
+/** A silent Live Activity phase update that sends no alert notification or alert dismissal (`activities`). */
+interface ActivityUpdate {
+  to: string[];
+  session: string;
+  phase: "done" | "failed" | "running";
+  at: number;
+  turnOrder?: number;
+}
+
+function activityUpdate(value: unknown): ActivityUpdate | null {
+  if (!value || typeof value !== "object") return null;
+  const a = value as Record<string, unknown>;
+  const to = Array.isArray(a.to) ? a.to.filter((e): e is string => typeof e === "string" && e.includes("@") && e.length <= 320).slice(0, MAX_TO) : [];
+  if (!to.length || typeof a.session !== "string" || !a.session || a.session.length > 512) return null;
+  if (a.phase !== "done" && a.phase !== "failed" && a.phase !== "running") return null;
+  const at = typeof a.at === "number" && Number.isFinite(a.at) ? Math.floor(a.at) : clock.now();
+  const turnOrder = typeof a.turnOrder === "number" && Number.isSafeInteger(a.turnOrder) && a.turnOrder > 0 ? a.turnOrder : undefined;
+  return { to, session: a.session, phase: a.phase, at, ...(turnOrder === undefined ? {} : { turnOrder }) };
 }
 
 /**
@@ -245,13 +274,15 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
   if (!station) return reply({ error: "invalid_signature" }, 401);
   let notices: Notice[];
   let dismiss: Dismiss[] = [];
+  let activityUpdates: ActivityUpdate[] = [];
   let workspace: string | null = null;
   try {
-    const value = JSON.parse(body) as { notices?: unknown; workspace?: unknown; dismiss?: unknown };
+    const value = JSON.parse(body) as { notices?: unknown; workspace?: unknown; dismiss?: unknown; activities?: unknown };
     if (!Array.isArray(value.notices)) throw new Error("shape");
     notices = value.notices.slice(0, MAX_NOTICES).map(notice).filter((n): n is Notice => n !== null);
     // (apart from `notices`, so a cloud or Comma from before reads none of it as a notice to show)
     if (Array.isArray(value.dismiss)) dismiss = value.dismiss.slice(0, MAX_DISMISS).map(dismissal).filter((d): d is Dismiss => d !== null);
+    if (Array.isArray(value.activities)) activityUpdates = value.activities.slice(0, MAX_DISMISS).map(activityUpdate).filter((a): a is ActivityUpdate => a !== null);
     // The workspace whose chats they are (a station in several says; its home if it says none).
     if (value.workspace !== undefined && value.workspace !== null) {
       if (typeof value.workspace !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(value.workspace)) throw new Error("shape");
@@ -281,7 +312,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     }
   }
   // A desktop in front can silence an alert. It must not freeze the user's Live Activity.
-  const activities = updateActivities(env, station, targets.workspace, notices, dismiss, now).catch(() => {
+  const activities = updateActivities(env, station, targets.workspace, notices, dismiss, activityUpdates, now).catch(() => {
     console.warn("ActivityKit delivery failed");
   });
   const presenceStarted = clock.now();
@@ -457,7 +488,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
   return noted(reply({ sent: stats.sent }), { ...noteAttrs, ...trace?.notes });
 }
 
-async function updateActivities(env: Env, station: string, workspace: string, notices: Notice[], dismiss: Dismiss[], now: number): Promise<void> {
+async function updateActivities(env: Env, station: string, workspace: string, notices: Notice[], dismiss: Dismiss[], activities: ActivityUpdate[], now: number): Promise<void> {
   const keys = apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE);
   if (!keys.length) return;
   const changes: LiveChange[] = [];
@@ -466,15 +497,49 @@ async function updateActivities(env: Env, station: string, workspace: string, no
     const phase = n.kind === "approve" ? "approval"
       : n.kind === "wait" || n.kind === "block" ? n.requestKind ?? "attention"
       : n.kind === "done" || n.kind === "failed" ? n.kind : null;
-    if (phase) changes.push({ phase, tag: await activityTag(workspace, station, n.session), to: n.to, at: n.at });
+    if (phase) {
+      changes.push({
+        phase,
+        tag: await activityTag(workspace, station, n.session),
+        to: n.to,
+        at: n.at,
+        ...(n.turnOrder === undefined ? {} : { order: n.turnOrder }),
+      });
+    }
   }
   for (const d of dismiss) {
     // Seeing a request on another device doesn't mean it was answered. A new turn does.
-    if (d.resumed) changes.push({ phase: "running", tag: await activityTag(workspace, station, d.session), to: d.to, at: d.at });
+    if (d.resumed) {
+      changes.push({
+        phase: "running",
+        tag: await activityTag(workspace, station, d.session),
+        to: d.to,
+        at: d.at,
+        ...(d.turnOrder === undefined ? {} : { order: d.turnOrder }),
+      });
+    }
+  }
+  for (const a of activities) {
+    changes.push({
+      phase: a.phase,
+      tag: await activityTag(workspace, station, a.session),
+      to: a.to,
+      at: a.at,
+      ...(a.turnOrder === undefined ? {} : { order: a.turnOrder }),
+    });
   }
   if (!changes.length) return;
   const dir = env.DIRECTORY.getByName("primary");
   const updates = await dir.advanceActivities(station, workspace, changes, now);
+  await sendActivityPushes(keys, dir, updates);
+}
+
+async function sendActivityPushes(
+  keys: ReturnType<typeof apnsKeys>,
+  dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
+  updates: LivePush[],
+): Promise<void> {
+  if (!updates.length) return;
   await Promise.all(updates.map(async (push) => {
     const key = keys.find((k) => k.topic === push.app);
     if (!key) return;

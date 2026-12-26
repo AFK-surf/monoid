@@ -77,6 +77,8 @@ fn activity_reading(item : Option[codec::Json], watch : TopicState) -> Option[co
     let phase = activity_phase(v)
     row.push(("phase", settings::str(phase)))
     if settings::field(v, "agents") is Some(agents) { row.push(("agents", agents)) }
+    if settings::field(v, "agentTurns") is Some(orders) { row.push(("agentTurns", orders)) }
+    if settings::field(v, "turn") is Some(order) { row.push(("turn", order)) }
     row.push(("station", settings::str(settings::text(v, "station"))))
     row.push(("session", settings::str(settings::text(v, "session"))))
     let clock = if phase == "running" { "since" } else { "requestAt" }

@@ -2,6 +2,20 @@ import "base_codec"
 import "readops_chats"
 import "sql_db"
 
+fn post_cloud_notify_batches_json_with(
+  batches : Array[(Option[String], String)],
+  send_batch : (Option[String], Array[base_codec::Json], Array[base_codec::Json], base_codec::Json, (Array[base_codec::Json]) -> Unit) -> Result[Unit, String],
+  told~ : (String, String, Int64) -> Unit = fn(_ : String, _ : String, _ : Int64) { () },
+) -> Result[Int, String] {
+  post_cloud_notify_batches_json_with_activities(
+    batches,
+    fn(ws_opt : Option[String], notices : Array[base_codec::Json], dismiss : Array[base_codec::Json], _activities : Array[base_codec::Json], enrollment : base_codec::Json, on_sent : (Array[base_codec::Json]) -> Unit) -> Result[Unit, String] {
+      send_batch(ws_opt, notices, dismiss, enrollment, on_sent)
+    },
+    told=told,
+  )
+}
+
 fn test_cloud_notice(session : String, seq : Int, recipient_count : Int) -> base_codec::Json {
   let tos : Array[base_codec::Json] = []
   for i in 0..<recipient_count {

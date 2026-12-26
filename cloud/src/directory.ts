@@ -649,10 +649,11 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#stations.revokeSessions(sub, sids);
   }
 
-  async registerActivity(sub: string, sid: string, registration: LiveRegistration): Promise<boolean> {
-    if (!saveActivity(this.#db, sub, sid, registration)) return false;
+  async registerActivity(sub: string, sid: string, registration: LiveRegistration, now: number = registration.revision): Promise<LivePush[] | null> {
+    const pushes = saveActivity(this.#db, sub, sid, registration, now);
+    if (!pushes) return null;
     await this.#sockets.activityExpiry(registration.expires);
-    return true;
+    return pushes;
   }
 
   advanceActivities(station: string, workspace: string, changes: LiveChange[], now: number): LivePush[] {

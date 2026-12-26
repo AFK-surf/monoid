@@ -330,7 +330,18 @@ private final class ChatActivityHost {
             let digest = item.tag(workspace: selection.workspace)
             var entry: [String: Any] = ["id": row.id, "number": row.number, "phase": row.phase.rawValue,
                                         "since": row.since, "tag": digest]
-            if let agents = item.agents { entry["agents"] = agents.mapValues { $0.rawValue } }
+            if let agents = item.agents, !agents.isEmpty {
+                entry["agents"] = agents.mapValues { $0.rawValue }
+                if let orders = item.agentOrders, !orders.isEmpty {
+                    let sortedTags = agents.keys.sorted()
+                    entry["turns"] = sortedTags.map { tag -> Any in
+                        if let order = orders[tag] { return order }
+                        return NSNull()
+                    }
+                }
+            } else if let turn = item.turn {
+                entry["turn"] = turn
+            }
             return entry
         }
         let body: [String: Any] = ["kind": "liveactivity", "token": pushToken, "sandbox": sandbox,

@@ -197,6 +197,7 @@ fn add_archive_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     ("wait_watch", "INTEGER"),
     ("state_seq", "INTEGER"),
     ("progress_seq", "INTEGER"),
+    ("turn_order", "INTEGER"),
   ]
   for i in 0..<turn_cols.length() {
     let (col, kind) = turn_cols[i]
@@ -1047,6 +1048,7 @@ pub fn rename_own_chats(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
 fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   match db.exec(core_schema_ddl()) { Ok(_) => (), Err(e) => return Err(e) }
   match add_archive_columns(db) { Ok(_) => (), Err(e) => return Err(e) }
+  ensure_turn_order_schema(db)?
   match add_runtime_session_runtime(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_letter_column(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_client_columns_and_merged(db) { Ok(_) => (), Err(e) => return Err(e) }
