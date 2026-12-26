@@ -207,7 +207,12 @@ export async function webStep(p: BootPorts, where: Where, offerUrl: string | nul
   if (auth !== "signed-out") return app();
   forgetStaleTabWorkspace(p.session);
   if (offerUrl !== null) return { kind: "offer-signed-out", offerUrl, routeKey: routeOf(where), where };
-  return unsupported(true) ?? { kind: "login", loginUrl: signInFrom(where) };
+  // Another workspace invitation can change just the fragment while the offer stays on screen.
+  // Keep the query the gate cleaned, even if the browser refused to replace the address.
+  const back = where.pathname === "/invite" && p.where.pathname === "/invite"
+    ? { ...where, hash: p.where.hash }
+    : where;
+  return unsupported(true) ?? { kind: "login", loginUrl: signInFrom(back) };
 }
 
 /** What the page does as it loads (see the file's head). */
