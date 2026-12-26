@@ -2,7 +2,7 @@
 // process-group termination of git and its child helpers, clean `Clones.close()` cancellation and temp cleanup,
 // `start()`/`drop()`/`close()` races, and `Hub` teardown (`shutdown`, `handOver`, `abandonHandover`).
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, type Dirent, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { pidAlive } from "../src/ops/group.ts";
 import { platform } from "../src/platform/index.ts";
 import { Clones, type GitRun, runGit } from "../src/sessions/clones.ts";
+import { RepoIndex } from "../src/sessions/presets.ts";
 import { Rig, settle } from "./hub-fakes.ts";
 
 type FakeRun = {
@@ -161,13 +162,93 @@ test("Clones.close() and Clones.drop() during placement skip publishing into rep
   }
 });
 
+test("Clones suppresses late RepoIndex walk callbacks after close() while keeping callbacks while open", async (t) => {
+  // (a) Background RepoIndex walk resolves AFTER Clones.close(): must not fire changed().
+  {
+    const { root, repos } = makeReposDir();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const indexRoot = join(root, "index-root");
+    mkdirSync(indexRoot, { recursive: true });
+
+    let releaseWalk!: (entries: Dirent[]) => void;
+    const walkGate = new Promise<Dirent[]>((resolve) => {
+      releaseWalk = resolve;
+    });
+    const index = new RepoIndex({
+      roots: () => [indexRoot],
+      file: () => join(root, "repo-index.json"),
+      now: () => 1000,
+      list: () => walkGate,
+    });
+    const git = fakeGit();
+    let told = 0;
+    const clones = new Clones({ reposDir: () => repos, now: () => 1000, index, run: git.run });
+
+    const started = await clones.start("ws", "acme/app", "a@x.com", () => void told++);
+    assert.equal(started.state, "cloning");
+    assert.equal(told, 1);
+    await settle();
+
+    await clones.close();
+    assert.equal(told, 1);
+
+    releaseWalk([]);
+    await index.walk();
+    await settle();
+    assert.equal(told, 1, "late RepoIndex walk after close() must not invoke changed()");
+  }
+
+  // (b) Background RepoIndex walk resolves BEFORE Clones.close(): normal changed() callback must still fire.
+  {
+    const { root, repos } = makeReposDir();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const indexRoot = join(root, "index-root");
+    mkdirSync(indexRoot, { recursive: true });
+
+    let releaseWalk!: (entries: Dirent[]) => void;
+    const walkGate = new Promise<Dirent[]>((resolve) => {
+      releaseWalk = resolve;
+    });
+    const index = new RepoIndex({
+      roots: () => [indexRoot],
+      file: () => join(root, "repo-index.json"),
+      now: () => 1000,
+      list: () => walkGate,
+    });
+    const git = fakeGit();
+    let told = 0;
+    const clones = new Clones({ reposDir: () => repos, now: () => 1000, index, run: git.run });
+
+    const started = await clones.start("ws", "acme/app", "a@x.com", () => void told++);
+    assert.equal(started.state, "cloning");
+    assert.equal(told, 1);
+    await settle();
+
+    releaseWalk([]);
+    await index.walk();
+    await settle();
+    assert.equal(told, 2, "RepoIndex walk completing while Clones is open must still invoke changed()");
+
+    await clones.close();
+    assert.equal(told, 2);
+  }
+});
+
 test("Hub.shutdown(), Hub.handOver(), and Hub.abandonHandover() stop active preset clones", async () => {
   for (const mode of ["shutdown", "handOver", "abandonHandover"] as const) {
     const rig = new Rig();
     try {
       const hub = rig.hub;
+      const indexRoot = join(hub.config().dataDir, "index-root");
+      mkdirSync(indexRoot, { recursive: true });
+      const repoIndex = new RepoIndex({
+        roots: () => [indexRoot],
+        file: () => join(hub.config().dataDir, "repo-index.json"),
+        now: () => hub.now(),
+      });
+      await repoIndex.walk();
       const git = fakeGit({ endOnKill: false });
-      const clones = new Clones({ reposDir: () => hub.reposDir(), now: () => hub.now(), index: null, run: git.run });
+      const clones = new Clones({ reposDir: () => hub.reposDir(), now: () => hub.now(), index: repoIndex, run: git.run });
       (hub as { clones: Clones }).clones = clones;
 
       let told = 0;

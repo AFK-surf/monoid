@@ -233,7 +233,7 @@ export class Clones {
       const config = await readFile(join(dir, name, ".git", "config"), "utf8").catch(() => "");
       if (config !== "" && originIn(config) === repo) return join(dir, name);
     }
-    const found = this.index ? await this.index.repos(changed).catch(() => []) : [];
+    const found = this.index ? await this.index.repos(() => { if (!this.#closed) changed(); }).catch(() => []) : [];
     return found.find((c) => c.repo === repo)?.path ?? null;
   }
 
