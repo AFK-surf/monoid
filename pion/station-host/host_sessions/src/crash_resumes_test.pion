@@ -191,6 +191,53 @@ test "crash resumes: those that waited for what their process still held go on a
   })
 }
 
+test "crash resumes: those that come up one after another go on a few at a time too" (w : World) {
+  crs_run(w, "one-by-one", 30, fn(s, r) {
+    for i in 1..<31 { let key = "c-" + i.to_string(); written_hold(r.owner, key, "r-" + key, None) }
+    r.adopt()
+    let _ = r.tick(w, s)
+    // (looked at before the next comes up: often none waits then, which is no word of those being opened)
+    let comes_up = fn(i : Int) -> Unit {
+      let key = "c-" + i.to_string()
+      crs_must(written_held_over(r.db, r.owner, key, "r-" + key, true, Map::new(), fn(turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, r.engine, r.db, r.owner, key, turn, tid) }, fn(why : String) -> Unit { panic(why) }), key + " waits no longer")
+      let _ = r.tick(w, s)
+      let _ = r.tick(w, s)
+    }
+    let begun = fn(n : Int, what : String) -> Unit { crs_must(r.owner.active.length() == n, what + ": " + r.owner.active.length().to_string()) }
+    for i in 1..<21 {
+      comes_up(i)
+      begun(if i < CRASH_RESUMES_AT_ONCE { i } else { CRASH_RESUMES_AT_ONCE }, "no more than a few at once")
+    }
+    r.opened("c-1")
+    active_progress_live(r.db, r.owner, "c-1", fn() -> String { "" }, "{\"event\":{\"kind\":\"phase\",\"phase\":\"requesting\"}}", r.clock.now_wall())
+    let _ = r.tick(w, s)
+    begun(5, "one at work, the next begun")
+    r.owner.active_drop("c-2")
+    let _ = r.tick(w, s)
+    begun(5, "one failed, the next begun")
+    // (each time those begun are too long about it)
+    for n in [9, 13, 17, 19] {
+      r.clock.advance(CRASH_RESUME_OPENS_MS)
+      let _ = r.tick(w, s)
+      begun(n, "too long about it, the next begun")
+    }
+    crs_must(r.owner.failover.crash_resumes.order.length() == 0, "none waits")
+    // (those begun last over while none waited: no place is theirs)
+    for key in r.owner.active.keys() { r.owner.active_drop(key) }
+    for i in 21..<31 {
+      comes_up(i)
+      begun(if i < 24 { i - 20 } else { 4 }, "as many as before for those that come up later")
+    }
+    for n in [8, 10] {
+      r.clock.advance(CRASH_RESUME_OPENS_MS)
+      let _ = r.tick(w, s)
+      begun(n, "and the rest after them")
+    }
+    let started = bpr_launched(r.told)
+    crs_must(started.length() == 30, "each once: " + started.length().to_string())
+  })
+}
+
 test "crash resumes: those whose room was held as the station started go on a few at a time too, and are told" (w : World) {
   crs_run(w, "room", 6, fn(s, r) {
     let keys = ["c-1", "c-2", "c-3", "c-4", "c-5", "c-6"]
