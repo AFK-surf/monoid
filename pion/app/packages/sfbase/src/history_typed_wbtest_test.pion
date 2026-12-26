@@ -1,9 +1,8 @@
 import "codec"
 import "core_bus"
 
-// An agent's history read typed (`history_typed.pion`) as its JSON reads: each item's key, work, turn, entries and
-// body's kind the same, none of them converted to JSON till asked for (`HistoryItem::json`), and `history_view_of`
-// reads real `view_mark()` string heads.
+// An agent's history read typed (`history_typed.pion`) directly from `view_mark` heads and cached JSON fixtures,
+// agreeing on every field without converting items to JSON or bumping `chat_typed_decoded`.
 
 ///|
 fn ht_sample_view() -> core_bus::TypedHistoryView {
@@ -68,7 +67,7 @@ fn ht_sample_view() -> core_bus::TypedHistoryView {
 }
 
 ///|
-test "history_view_of and history_items_of read typed view_mark heads lazily and agree with JSON" {
+test "history_view_of reads typed view_mark heads and JSON fallback identically" {
   let snap = ht_sample_view()
   let text = core_bus::view_text(core_bus::TypedView::History(snap)).1
   let head = codec::Json::String("view 7")
@@ -77,30 +76,131 @@ test "history_view_of and history_items_of read typed view_mark heads lazily and
   let decoded0 = chat_typed_decoded.v
   guard history_view_of(Some(head)) is Some(hvt) else { panic("typed view_mark head not read") }
   guard history_view_of(Some(tt_codec(text))) is Some(hvj) else { panic("json head not read") }
-  if hvt.usage_line != "5 in" || hvt.usage_line != hvj.usage_line || hvt.edge != "start" || !hvt.loaded || !hvt.more || hvt.live.length() != 1 || hvt.phase != hvj.phase || hvt.usage != hvj.usage { panic("head fields mismatch") }
-  let typed = hvt.items
-  let plain = hvj.items
+  if hvt != hvj || hvt != snap { panic("typed and json heads differ") }
+  let typed = hvt.items.to_array()
+  let plain = hvj.items.to_array()
   if typed.length() != 3 || plain.length() != 3 { panic("items") }
   for i in 0..<typed.length() {
-    let a = typed[i]
-    let b = plain[i]
-    if !(a is HistoryItem::Typed(_)) || !(b is HistoryItem::Json(_)) { panic("how read") }
-    if a.key() != b.key() || a.work() != b.work() || a.has_turn() != b.has_turn() || a.turn_time() != b.turn_time() ||
-    a.entries() != b.entries() || a.body_kind() != b.body_kind() { panic("item " + i.to_string()) }
+    if typed[i] != plain[i] { panic("item " + i.to_string()) }
+  }
+  if history_item_entries(typed[0]) != Some((3, 7)) || history_item_turn_time(typed[0]) != "10:01" || history_item_turn_time(typed[1]) != "" || history_item_turn_time(typed[2]) != "" {
+    panic("item helpers")
   }
   if chat_typed_decoded.v != decoded0 { panic("read into JSON: " + (chat_typed_decoded.v - decoded0).to_string()) }
+  guard history_view_of(Some(head)) is Some(hv2) else { panic("typed view_mark head read again") }
+  let again = hv2.items.to_array()
   for i in 0..<typed.length() {
-    let before = chat_typed_decoded.v
-    let x = typed[i].json()
-    if chat_typed_decoded.v - before != 1 { panic("one item read alone") }
-    let y = plain[i].json()
-    if chat_typed_decoded.v - before != 1 || x.stringify() != y.stringify() { panic("item json " + i.to_string()) }
+    if !physical_equal(again[i], typed[i]) { panic("same item ref " + i.to_string()) }
   }
-  let again = history_items_of(Some(head))
-  for i in 0..<typed.length() {
-    if !(again[i] == typed[i]) || !again[i].same_ref(typed[i]) || again[i] == plain[i] || again[i].same_ref(plain[i]) { panic("same item " + i.to_string()) }
-  }
-  if !plain[0].same_ref(plain[0]) || !(plain[0] == plain[0]) { panic("same JSON") }
   chats_typed_lookup.v = was
-  if history_items_of(Some(head)).length() != 0 || history_items_of(Option::None).length() != 0 { panic("no items") }
+  if history_view_of(Some(head)) is Some(_) || history_view_of(Option::None) is Some(_) { panic("no items") }
+}
+
+///|
+fn ht_obj_with_items(base : codec::Json, items : Array[codec::Json], edge? : codec::Json, phase? : codec::Json) -> codec::Json {
+  guard base is codec::Json::Object(m) else { panic("expected object") }
+  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let it = collections::ordered_map_iter_lazy(m)
+  while true {
+    match (it.next)() {
+      Some((k, v)) => out.set(k, v)
+      None => break
+    }
+  }
+  out.set("items", codec::Json::Array(items))
+  if edge is Some(e) { out.set("edge", e) }
+  if phase is Some(p) { out.set("phase", p) }
+  codec::Json::Object(out)
+}
+
+///|
+test "history_view_step reuses unchanged TypedHistoryItem pointers across JSON append, edit, prepend, and head deltas" {
+  let snap = ht_sample_view()
+  let v0 = tt_codec(core_bus::view_text(core_bus::TypedView::History(snap)).1)
+  guard v0 is codec::Json::Object(m0) && collections::ordered_map_get_mapkey(m0, "items") is Some(codec::Json::Array(arr0)) else { panic("base items") }
+  guard history_view_step(v0, Option::None) is Some((_, hv0)) else { panic("step 0") }
+  let it0 = hv0.items.items
+  if it0.length() != 3 { panic("step 0 len") }
+
+  // 1) Exact same JSON head pointer returns prev untouched.
+  guard history_view_step(v0, Some((v0, hv0))) is Some((_, hv_same)) && physical_equal(hv_same, hv0) else { panic("same head") }
+
+  // 2) Append one item: first 3 items keep exact pointer identity.
+  let extra = tt_codec(core_bus::view_text(core_bus::TypedView::History(core_bus::TypedHistoryView::{
+    ..snap,
+    items: core_bus::Rows::of([
+      core_bus::TypedHistoryItem::{
+        key: "k4", entries: core_bus::Rows::of([11L, 11L]),
+        body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ text: "appended", md: core_bus::TypedMd::{ raw: "null" }, line: "appended", subagent: false }),
+        turn: Option::None, work: Option::None,
+      },
+    ]),
+  })).1)
+  guard extra is codec::Json::Object(me) && collections::ordered_map_get_mapkey(me, "items") is Some(codec::Json::Array(arre)) else { panic("extra") }
+  let v1 = ht_obj_with_items(v0, [arr0[0], arr0[1], arr0[2], arre[0]])
+  guard history_view_step(v1, Some((v0, hv0))) is Some((_, hv1)) else { panic("append") }
+  let it1 = hv1.items.items
+  if it1.length() != 4 || it1[3].key != "k4" { panic("append len/key") }
+  for i in 0..<3 {
+    if !physical_equal(it1[i], it0[i]) { panic("append reused " + i.to_string()) }
+  }
+
+  // 3) Edit tail item: first 3 items keep exact pointer identity.
+  let edited = tt_codec(core_bus::view_text(core_bus::TypedView::History(core_bus::TypedHistoryView::{
+    ..snap,
+    items: core_bus::Rows::of([
+      core_bus::TypedHistoryItem::{
+        key: "k4", entries: core_bus::Rows::of([11L, 12L]),
+        body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ text: "edited", md: core_bus::TypedMd::{ raw: "null" }, line: "edited", subagent: false }),
+        turn: Option::None, work: Option::None,
+      },
+    ]),
+  })).1)
+  guard edited is codec::Json::Object(md) && collections::ordered_map_get_mapkey(md, "items") is Some(codec::Json::Array(arrd)) else { panic("edited") }
+  let v2 = ht_obj_with_items(v1, [arr0[0], arr0[1], arr0[2], arrd[0]])
+  guard history_view_step(v2, Some((v1, hv1))) is Some((_, hv2)) else { panic("edit tail") }
+  let it2 = hv2.items.items
+  if it2.length() != 4 || it2[3].entries.items[1] != 12L { panic("edit tail val") }
+  for i in 0..<3 {
+    if !physical_equal(it2[i], it1[i]) { panic("edit reused " + i.to_string()) }
+  }
+
+  // 4) Prepend two older items: trailing 4 items align by `i - (new_len - old_len)` and keep exact pointers.
+  let older = tt_codec(core_bus::view_text(core_bus::TypedView::History(core_bus::TypedHistoryView::{
+    ..snap,
+    items: core_bus::Rows::of([
+      core_bus::TypedHistoryItem::{
+        key: "o1", entries: core_bus::Rows::of([1L, 1L]),
+        body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ text: "old1", md: core_bus::TypedMd::{ raw: "null" }, line: "old1", subagent: false }),
+        turn: Option::None, work: Option::None,
+      },
+      core_bus::TypedHistoryItem::{
+        key: "o2", entries: core_bus::Rows::of([2L, 2L]),
+        body: core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{ text: "old2", md: core_bus::TypedMd::{ raw: "null" }, line: "old2", subagent: false }),
+        turn: Option::None, work: Option::None,
+      },
+    ]),
+  })).1)
+  guard older is codec::Json::Object(mo) && collections::ordered_map_get_mapkey(mo, "items") is Some(codec::Json::Array(arro)) else { panic("older") }
+  let v3 = ht_obj_with_items(v2, [arro[0], arro[1], arr0[0], arr0[1], arr0[2], arrd[0]])
+  guard history_view_step(v3, Some((v2, hv2))) is Some((_, hv3)) else { panic("prepend") }
+  let it3 = hv3.items.items
+  if it3.length() != 6 || it3[0].key != "o1" || it3[1].key != "o2" { panic("prepend keys") }
+  for i in 0..<4 {
+    if !physical_equal(it3[i + 2], it2[i]) { panic("prepend reused " + i.to_string()) }
+  }
+
+  // 5) Header-only update (0 changed items) reuses the exact `items` Rows pointer.
+  let v4 = ht_obj_with_items(v3, [arro[0], arro[1], arr0[0], arr0[1], arr0[2], arrd[0]], edge=codec::Json::String("middle"))
+  guard history_view_step(v4, Some((v3, hv3))) is Some((_, hv4)) else { panic("head delta") }
+  if hv4.edge != "middle" || !physical_equal(hv4.items, hv3.items) { panic("head delta items reused") }
+
+  // 6) New outer Object with identical item & head pointers returns the exact `TypedHistoryView` pointer.
+  let v5 = ht_obj_with_items(v4, [arro[0], arro[1], arr0[0], arr0[1], arr0[2], arrd[0]])
+  guard history_view_step(v5, Some((v4, hv4))) is Some((_, hv5)) && physical_equal(hv5, hv4) else { panic("0-delta same view") }
+
+  // 7) Invalid I54 on header still fails closed even when 0 items changed.
+  let bad_phase = tt_codec("{\"phase\":\"x\",\"text\":\"y\",\"since\":9007199254740999}")
+  let v6 = ht_obj_with_items(v5, [arro[0], arro[1], arr0[0], arr0[1], arr0[2], arrd[0]], phase=bad_phase)
+  if history_view_step(v6, Some((v5, hv5))) is Some(_) { panic("invalid I54 must fail closed") }
 }

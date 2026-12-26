@@ -145,11 +145,6 @@ pub fn agent_env_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentEnvFo
   match view_said("agentEnvForm", v) { Some(core_bus::TypedView::AgentEnvForm(x)) => Some(x); _ => Option::None }
 }
 
-/// What a call is asked with, a part of it a struct, as JSON (`part_of` the other way).
-pub fn part_json[T : json::WriteJson](v : T) -> codec::Json {
-  match codec::parse_json(json::to_string(v)) { Ok(j) => j; Err(_) => codec::Json::Null }
-}
-
 /// A part of a value still told as JSON (a form's, a call's answer) as the struct a view says it as.
 pub fn part_of[T : json::FromJson](v : Option[codec::Json]) -> Option[T] {
   guard v is Some(j) else { return Option::None }

@@ -116,7 +116,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
     for r in all {
       let k = match r {
         .Edge => "edge"
-        StepsRow::Item(i, _) => "i/" + i.key()
+        StepsRow::Item(i, _) => "i/" + i.key
         .Live(_, _) => {
           live = live + 1
           "live/" + live.to_string()
@@ -244,13 +244,13 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   // pages before first (below); one 只看收发 leaves out, all of it shown again first
   v.reacts(fn() { (steps_own.focus.get(fk), rows.get().0.length()) }, fn(now) {
     guard now.0 is Some(e) else { return }
-    let loaded = sfbase::history_items_of(signals::untracked(fn() { src.topic("history", params).get().value }))
+    let loaded = signals::untracked(fn() { sfbase::history_items_from(src, params) })
     match steps_holding(loaded, e) {
       Some(at) => {
-        if steps_own.only_io.untracked() && loaded[at].work() {
+        if steps_own.only_io.untracked() && loaded[at].work.unwrap_or(false) {
           steps_own.only_io.set(false)
         }
-        let ik = loaded[at].key()
+        let ik = loaded[at].key
         steps_own.focus.remove(fk, loc="src/sfpages/history_steps_node.mbt:211:9-211:35@stillfail")
         steps_own.went.put(lkey, true)
         steps_own.marked.set((lkey, ik))
@@ -263,7 +263,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       match collections::arr_get(loaded, 0) {
         // (the pages before asked below, as near its top)
         // (the pages before asked below, as near its top)
-        Some(i) if (match sfbase::history_view_of(signals::untracked(fn() { src.topic("history", params).get().value })) { Some(hv) => hv.more; Option::None => false }) && e < collections::opt_map(i.entries(), fn(x) { x.0 }).unwrap_or(0) => ()
+        Some(i) if (match signals::untracked(fn() { sfbase::history_view_from(src, params) }) { Some(hv) => hv.more.unwrap_or(false); Option::None => false }) && e < collections::opt_map(sfbase::history_item_entries(i), fn(x) { x.0 }).unwrap_or(0) => ()
         // not there: where it opens
         // not there: where it opens
         _ => steps_own.focus.remove(fk, loc="src/sfpages/history_steps_node.mbt:225:16-225:42@stillfail")
@@ -387,8 +387,8 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
   }
   let entry_before = fn() {
     guard steps_own.focus.get(fk) is Option::Some(e) else { return false }
-    match collections::arr_get(sfbase::history_items_of(src.topic("history", params).get().value), 0) {
-      Some(i) => e < collections::opt_map(i.entries(), fn(x) { x.0 }).unwrap_or(0)
+    match collections::arr_get(sfbase::history_items_from(src, params), 0) {
+      Some(i) => e < collections::opt_map(sfbase::history_item_entries(i), fn(x) { x.0 }).unwrap_or(0)
       Option::None => true
     }
   }
@@ -406,7 +406,7 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       let make_row = fn(p : view::View, row : StepsRow) {
         let row_style = match row {
           .Edge => steps_row_first()
-          StepsRow::Item(item, _) if item.has_turn() && item.turn_time() == "" =>
+          StepsRow::Item(item, _) if item.turn.is_some() && sfbase::history_item_turn_time(item) == "" =>
           steps_row_turn()
           _ => steps_row()
         }
@@ -425,8 +425,8 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
               }
             }, loc="src/sfpages/history_steps_node.mbt:286:15-296:17@stillfail")
             StepsRow::Item(item, rail) => {
-              let ik = item.key()
-              history_row_node(r, src, station, key, Some(item.json()), rail, tips, marked=fn() { lit.get() == ik }, on_link=on_link)
+              let ik = item.key
+              history_row_node(r, src, station, key, item, rail, tips, marked=fn() { lit.get() == ik }, on_link=on_link)
             }
             .Live(l, rail) =>
             steps_main_node(r, fn(m) {
@@ -441,13 +441,17 @@ fn steps_list_node(v : view::View, src : sfbase::Source, station : String, key :
       // A new turn starts with a caption above the event. Count the first line of a received message too.
       let estimate = fn(k : String) {
         guard collections::ordered_map_get_mapkey(rows.untracked().1, k) is Some(StepsRow::Item(item, _)) else { return None }
-        let (kind, messages) = item.body_kind()
+        let (is_group, has_msgs) = match item.body {
+          core_bus::TypedHistoryBody::Group(_) => (true, false)
+          core_bus::TypedHistoryBody::Received(rec) => (false, rec.messages.items.length() > 0)
+          _ => (false, false)
+        }
         let event = 10.0 + 20.0 // Row padding and icon, the height of a folded group.
-        if item.turn_time() == "" {
-          return if kind == "group" { Some(event) } else { None }
+        if sfbase::history_item_turn_time(item) == "" {
+          return if is_group { Some(event) } else { None }
         }
         let title = event + 12.0 + 14.0 + 8.0 // Top padding, caption and gap at the default size.
-        if kind == "received" && messages {
+        if has_msgs {
           Some(title + 6.0 + words_line)
         } else {
           Some(title)
@@ -655,15 +659,20 @@ pub fn steps_sample_node(v : view::View, station : String, key : String, tips : 
   let lines = [("group", 16), ("text", 24), ("group", 12), ("group", 20), ("text", 9), ("group", 18)]
   for i, line in lines {
     let (kind, n) = line
-    let words = codec::Json::String(sf::sample_words(n))
-    let content : codec::Json = if kind == "group" { codec::Json::Object(collections::ordered_map_from_array([("summary", words)])) } else { codec::Json::Object(collections::ordered_map_from_array([("text", words), ("line", words)])) }
-    let item : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("key", codec::Json::String("sample" + i.to_string())), ("body", codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String(kind)), ("content", content)])))])
-    if i == 0 {
-      item.set("turn", codec::Json::Object(collections::ordered_map_from_array([("time", codec::Json::String(sf::sample_words(4)))])))
+    let words = sf::sample_words(n)
+    let body = if kind == "group" {
+      core_bus::TypedHistoryBody::Group(core_bus::TypedHistoryGroup::{
+        summary: words, title: "", failures: 0L, pending: 0L, rows: core_bus::Rows::of([]),
+      })
+    } else {
+      core_bus::TypedHistoryBody::Text(core_bus::TypedHistoryText::{
+        text: words, md: core_bus::TypedMd::{ raw: "null" }, line: words, subagent: false,
+      })
     }
-    let item = codec::Json::Object(item)
+    let turn = if i == 0 { Some(core_bus::TypedHistoryTurn::{ time: Some(sf::sample_words(4)) }) } else { Option::None }
+    let item = core_bus::TypedHistoryItem::{ key: "sample" + i.to_string(), entries: core_bus::Rows::of([]), body, turn, work: Option::None }
     steps_box_node(v, if i == 0 { steps_row_first() } else { steps_row() }, fn(r) {
-      history_row_node(r, sfbase::sample_source, station, key, Some(item), i + 1 < lines.length(), tips, on_link=on_link)
+      history_row_node(r, sfbase::sample_source, station, key, item, i + 1 < lines.length(), tips, on_link=on_link)
     })
   }
 }
@@ -674,26 +683,18 @@ fn turn_time_node(b : view::View, time : () -> String) -> Unit {
 }
 
 ///|
-fn turn_time_of(item : Option[codec::Json]) -> String {
-  match settings::field(item, "turn") {
-    turn if (match turn { Some(codec::Json::Object(_)) => true, _ => false }) => settings::text(turn, "time")
-    _ => ""
-  }
-}
-
-///|
 /// An item in `v`: the time of the turn it begins (when shown), then its events; on the accent's faint ground while
 /// `marked` says (an entry gone to).
-fn history_row_node(v : view::View, src : sfbase::Source, station : String, key : String, item : Option[codec::Json], rail : Bool, tips : sf::TipLayer, marked? : () -> Bool, on_link? : (String) -> Unit) -> Unit {
+fn history_row_node(v : view::View, src : sfbase::Source, station : String, key : String, item : core_bus::TypedHistoryItem, rail : Bool, tips : sf::TipLayer, marked? : () -> Bool, on_link? : (String) -> Unit) -> Unit {
   let marked = match marked { Some(x) => x, None => fn() { false } }
   let on_link = match on_link { Some(x) => x, None => fn(_) { } }
 
-  let ik = steps_item_key(station, key, settings::text(item, "key"))
+  let ik = steps_item_key(station, key, item.key)
   v.box(fn(b) {
     sf::style_node(b, fn() { h_item() }, loc="src/sfpages/history_steps_node.mbt:622:5-622:39@stillfail")
     // (gone to: on the accent's faint ground a moment, hItem[data-focus])
     b.ground(.By(fn() { if marked() { ui::tree_theme().color(.A(.Accent, .O10)) } else { 0L } }), loc="src/sfpages/history_steps_node.mbt:624:5-624:94@stillfail") |> ignore
-    let time = turn_time_of(item)
+    let time = sfbase::history_item_turn_time(item)
     if time != "" {
       turn_time_node(b, fn() { time })
     }
@@ -893,16 +894,29 @@ fn ev_node(v : view::View, icon : String, state : String, tone : String, rail? :
 
 ///|
 /// What an item is in `v`.
-fn item_node(v : view::View, src : sfbase::Source, station : String, key : String, ik : String, item : Option[codec::Json], rail : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
+fn md_tree(md : Option[core_bus::TypedMd]) -> Option[codec::Json] {
+  guard md is Some(m) && m.raw != "" && m.raw != "null" else { return Option::None }
+  match codec::parse_json(m.raw) {
+    Ok(j) => Some(j)
+    Err(_) => Option::None
+  }
+}
+
+///|
+fn md_is_array(md : Option[core_bus::TypedMd]) -> Bool {
+  guard md is Some(m) else { return false }
+  m.raw.trim().starts_with("[")
+}
+
+///|
+fn item_node(v : view::View, src : sfbase::Source, station : String, key : String, ik : String, item : core_bus::TypedHistoryItem, rail : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(x) => x, None => fn(_) { } }
 
-  let body = settings::field(item, "body")
-  let content = settings::field(body, "content")
-  match settings::text(body, "kind") {
-    "received" => {
-      let note = settings::text(content, "note")
-      let tasks = settings::items(content, "tasks")
-      let messages = settings::items(content, "messages")
+  match item.body {
+    core_bus::TypedHistoryBody::Received(rec) => {
+      let note = rec.note.unwrap_or("")
+      let tasks = rec.tasks.items
+      let messages = rec.messages.items
       let n = (if note != "" { 1 } else { 0 }) + tasks.length() + messages.length()
       let mut at = 0
       let next = fn() {
@@ -924,19 +938,19 @@ fn item_node(v : view::View, src : sfbase::Source, station : String, key : Strin
       }
       for k, task in tasks {
         let more = next()
-        task_node(v, ik + "/task/" + k.to_string(), Some(task), more, !more && rail, on_link=on_link)
+        task_node(v, ik + "/task/" + k.to_string(), task, more, !more && rail, on_link=on_link)
       }
       for k, m in messages {
         let more = next()
-        received_node(v, src, station, ik + "/message/" + k.to_string(), Some(m), more, !more && rail, tips, on_link=on_link)
+        received_node(v, src, station, ik + "/message/" + k.to_string(), m, more, !more && rail, tips, on_link=on_link)
       }
     }
     // the agent's own words reach no one (only what it posts does): a grey line, opened in a faint card below
     // the agent's own words reach no one (only what it posts does): a grey line, opened in a faint card below
-    "text" => {
-      let words = settings::text(content, "text")
-      let line = settings::text(content, "line")
-      let sub = settings::flag(content, "subagent")
+    core_bus::TypedHistoryBody::Text(tx) => {
+      let words = tx.text
+      let line = tx.line
+      let sub = tx.subagent
       let single = words == line && !words.contains("\n")
       let text_label = if sub { sf::t("web-main.history.subagent") } else { "" }
       if sub {
@@ -949,21 +963,21 @@ fn item_node(v : view::View, src : sfbase::Source, station : String, key : Strin
             steps_words(tag, fn() { sub_label }, h_tag_words)
           }, loc="src/sfpages/history_steps_node.mbt:948:13-952:15@stillfail")
           |> ignore
-        }, line, fn(w) { card_md_or_clip_node(w, text_label, words, settings::field(content, "md"), small=true, on_link=on_link) })
+        }, line, fn(w) { card_md_or_clip_node(w, text_label, words, Some(tx.md), small=true, on_link=on_link) })
       } else if single && single_line_px(words) <= 220.0 {
         ev_node(v, "said", "", "", rail_last=rail, row=true, fn(b) {
           steps_box_node(b, h_one(), fn(o) { steps_words(o, fn() { line }, h_one_words) })
         })
       } else {
-        one_line_ev_node(v, "said", "", ik + "/text", rail, single=single, fn(_) { }, line, fn(w) { card_md_or_clip_node(w, text_label, words, settings::field(content, "md"), small=true, on_link=on_link) })
+        one_line_ev_node(v, "said", "", ik + "/text", rail, single=single, fn(_) { }, line, fn(w) { card_md_or_clip_node(w, text_label, words, Some(tx.md), small=true, on_link=on_link) })
       }
     }
-    "post" => {
-      let ends = settings::text(content, "ends")
-      let failed = settings::flag(content, "failed")
-      let unsent = settings::flag(content, "unsent")
-      let words = settings::text(content, "text")
-      let md = settings::field(content, "md")
+    core_bus::TypedHistoryBody::Post(po) => {
+      let ends = po.ends.unwrap_or("")
+      let failed = po.failed
+      let unsent = po.unsent
+      let words = po.text
+      let md = md_tree(Some(po.md))
       let pkey = ik + "/post"
       let gaps = md_preview_gaps(md, post_lines)
       message_fold_stack_node(v, fn() { pkey }, "send", fn() {
@@ -976,9 +990,9 @@ fn item_node(v : view::View, src : sfbase::Source, station : String, key : Strin
         }
       }, failed=fn() { failed }, rail_next=fn() { ends != "" || rail }, extra_gap=fn() { gaps }, body_pad=24.0, wrap_label=true, post_lines, md_line, fn(l) {
         steps_label_words(l, fn() { sf::t("web-main.history.sentTo") }, h_label_words)
-        match settings::field(content, "place") {
-          p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => place_node(l, station, p)
-          _ =>
+        match po.place {
+          Some(p) => place_node(l, station, p)
+          Option::None =>
           steps_box_node(l, h_place(), fn(pl) {
             steps_box_node(pl, h_place_mark(), fn(d) {
               sf::drawable_node(d, "slack", 12.0, loc="src/sfpages/history_steps_node.mbt:1013:19-1013:54@stillfail") |> ignore
@@ -986,7 +1000,7 @@ fn item_node(v : view::View, src : sfbase::Source, station : String, key : Strin
             steps_words(pl, fn() { "Slack" }, h_place_words)
           })
         }
-        if settings::flag(content, "block") && ends == "" {
+        if po.block && ends == "" {
           sf::badge_node(l, fn() { "Block" }, tone=.Blue, loc="src/sfpages/history_steps_node.mbt:1019:13-1019:59@stillfail") |> ignore
         }
         if failed {
@@ -1010,9 +1024,8 @@ fn item_node(v : view::View, src : sfbase::Source, station : String, key : Strin
         ended_node(v, ik + "/ended", ends, sf::t(if ends == "human" { "web-main.history.ends.human" } else { "web-main.history.ends.done" }), rail)
       }
     }
-    "mark" => mark_node(v, src, ik + "/mark", content, rail)
-    "group" => group_node(v, src, station, key, ik, content, rail, tips, on_link=on_link)
-    _ => ()
+    core_bus::TypedHistoryBody::Mark(mk) => mark_node(v, src, ik + "/mark", mk, rail)
+    core_bus::TypedHistoryBody::Group(g) => group_node(v, src, station, key, ik, g, rail, tips, on_link=on_link)
   }
 }
 
@@ -1286,9 +1299,10 @@ fn may_clip_block(words : String) -> Bool {
 ///|
 /// Renders Markdown (with plain-words test fallback) inside an expanded card, clipping blocks longer than 14 lines and
 /// offering `复制` / `全屏查看` in the card's top bar and a bottom `查看完整内容` strip whenever actually clipped.
-fn card_md_or_clip_node(v : view::View, title : String, words : String, md : Option[codec::Json], small? : Bool, on_link? : (String) -> Unit) -> Unit {
+fn card_md_or_clip_node(v : view::View, title : String, words : String, md_raw : Option[core_bus::TypedMd], small? : Bool, on_link? : (String) -> Unit) -> Unit {
   let small = match small { Some(x) => x, None => true }
   let on_link = match on_link { Some(x) => x, None => fn(_) { } }
+  let md = md_tree(md_raw)
 
   let render_full = fn(rb : view::View) { render_md_or_words(rb, words, md, small=false, on_link=on_link) }
   let render_source : Option[(view::View) -> Unit] = Some(fn(rb) { tool_code_block_node(rb, words, "md") })
@@ -1667,32 +1681,30 @@ fn history_person_node(v : view::View, src : sfbase::Source, value : () -> Strin
 
 ///|
 /// A message to the agent in `v`.
-fn received_node(v : view::View, src : sfbase::Source, station : String, key : String, m : Option[codec::Json], rail : Bool, rail_last : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
+fn received_node(v : view::View, src : sfbase::Source, station : String, key : String, m : core_bus::TypedHistoryMessage, rail : Bool, rail_last : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(x) => x, None => fn(_) { } }
 
-  let notice = settings::text(m, "notice")
+  let notice = m.notice.unwrap_or("")
   let job = notice == "job"
-  let words = settings::text(m, "text")
-  let md = settings::field(m, "md")
-  let has_md = md is Some(codec::Json::Array(_))
+  let words = m.text
+  let has_md = md_is_array(m.md)
   let make_label = fn(l : view::View) {
     steps_label_words(l, fn() {
       sf::t(if job { "web-main.history.jobMessage.before" } else { "web-main.history.message.before" })
     }, h_label_words)
-    let from = settings::field(m, "from")
-    let user = settings::text(from, "slackUser")
+    let user = m.from.slack_user.unwrap_or("")
     if user != "" {
-      slack_name_node(l, src, station, user, settings::text(from, "name"), settings::flag(from, "bound"), tips)
+      slack_name_node(l, src, station, user, m.from.name, m.from.bound, tips)
     } else {
-      steps_label_words(l, fn() { if notice == "stillfail" { sf::product() } else { settings::text(from, "name") } }, h_strong)
+      steps_label_words(l, fn() { if notice == "stillfail" { sf::product() } else { m.from.name } }, h_strong)
     }
     steps_label_words(l, fn() {
       sf::t(if job { "web-main.history.jobMessage.after" } else { "web-main.history.message.after" })
     }, h_label_words)
-    match settings::field(m, "place") {
-      p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => // (the dot going on with its place, never left at a line's end)
+    match m.place {
+      Some(p) => // (the dot going on with its place, never left at a line's end)
       label_place_node(l, fn(dp) { place_node(dp, station, p) })
-      _ => ()
+      Option::None => ()
     }
   }
   if !has_md && !job && short_plain_words(words) {
@@ -1710,6 +1722,7 @@ fn received_node(v : view::View, src : sfbase::Source, station : String, key : S
     })
     return
   }
+  let md = if has_md { md_tree(m.md) } else { Option::None }
   let gaps = if has_md { md_preview_gaps(md, words_lines) } else { 0.0 }
   message_fold_stack_node(v, fn() { key }, "received", fn() { "" }, rail_next=fn() { rail || rail_last }, extra_gap=fn() { gaps }, words_lines, if has_md { md_line } else { words_line }, make_label, fn(ev, body_ref, inside) {
     ev.box(fn(bb) {
@@ -1732,15 +1745,15 @@ fn received_node(v : view::View, src : sfbase::Source, station : String, key : S
 ///|
 /// A place as its platform's mark and its name in `v` (the library's place_node): a Slack thread opens in Slack, a
 /// still.fail chat its page.
-fn place_node(v : view::View, station : String, place : Option[codec::Json]) -> Unit {
-  let link = settings::text(place, "url") != "" || settings::text(place, "session") != ""
-  place_live_node(v, station, fn() { place }, link)
+fn place_node(v : view::View, station : String, place : core_bus::TypedPlace) -> Unit {
+  let link = place.url.unwrap_or("") != "" || place.session.unwrap_or("") != ""
+  place_live_node(v, station, fn() { Some(place) }, link)
 }
 
 ///|
-fn place_live_node(v : view::View, station : String, place : () -> Option[codec::Json], link : Bool) -> Unit {
-  let surface_sig = signals::computed(fn(_) { settings::text(place(), "surface") }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:1766:21-1766:100@stillfail")
-  let name_sig = signals::computed(fn(_) { settings::text(place(), "name") }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:1767:18-1767:94@stillfail")
+fn place_live_node(v : view::View, station : String, place : () -> Option[core_bus::TypedPlace], link : Bool) -> Unit {
+  let surface_sig = signals::computed(fn(_) { match place() { Some(p) => p.surface; None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:1766:21-1766:100@stillfail")
+  let name_sig = signals::computed(fn(_) { match place() { Some(p) => p.name; None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:1767:18-1767:94@stillfail")
   let words = if link { h_place_link_words } else { h_place_words }
   v.box(fn(p) {
     sf::style_node(p, fn() {
@@ -1753,15 +1766,15 @@ fn place_live_node(v : view::View, station : String, place : () -> Option[codec:
     p.shrink(.Is(1.0), loc="src/sfpages/history_steps_node.mbt:1777:5-1777:22@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/history_steps_node.mbt:1777:5-1777:47@stillfail") |> ignore
     if link {
       sf::presses_node(p, fn() {
-        let pl = signals::untracked(place)
-        let url = settings::text(pl, "url")
-        let app_url = settings::text(pl, "app")
-        let session = settings::text(pl, "session")
+        guard signals::untracked(place) is Some(pl) else { return }
+        let url = pl.url.unwrap_or("")
+        let app_url = pl.app.unwrap_or("")
+        let session = pl.session.unwrap_or("")
         if url != "" || app_url != "" {
           sfbase::open_slack(app_url, url) |> ignore
         } else if session != "" {
           sfbase::history_push()
-          sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: station, session: session, title: settings::text(pl, "name"), station_name: "" }))
+          sfbase::app.nav.push(sfbase::Page::Chat(sfbase::ChatRef::{ station: station, session: session, title: pl.name, station_name: "" }))
         }
       })
     }
@@ -1808,15 +1821,15 @@ fn slack_name_node(v : view::View, src : sfbase::Source, station : String, user 
 
 ///|
 /// Work the agent started in the background, ended in `v`.
-fn task_node(v : view::View, key : String, task : Option[codec::Json], rail : Bool, rail_last : Bool, on_link? : (String) -> Unit, cut? : Bool) -> Unit {
+fn task_node(v : view::View, key : String, task : core_bus::TypedHistoryTask, rail : Bool, rail_last : Bool, on_link? : (String) -> Unit, cut? : Bool) -> Unit {
   let on_link = match on_link { Some(x) => x, None => fn(_) { } }
 
-  let failed = settings::flag(task, "failed")
-  let answer = settings::text(task, "result")
-  let title = settings::text(task, "text")
+  let failed = task.failed
+  let answer = task.result.unwrap_or("")
+  let title = task.text
   let first_title = sfbase::first_line(title)
   let has = answer != ""
-  let agent = settings::flag(task, "agent")
+  let agent = task.agent
   let task_label = signals::untracked(fn() { sf::t(if agent { "web-main.history.subagent" } else { "web-main.history.tool.job" }) })
   let icon = if failed { "exclamation-triangle" } else if agent { "agent" } else { "command" }
   let tone = if failed { "failed-task" } else { "" }
@@ -1862,7 +1875,7 @@ fn task_node(v : view::View, key : String, task : Option[codec::Json], rail : Bo
       }
       if agent {
         steps_box_node(pb, h_one_card(), fn(w) {
-          card_md_or_clip_node(w, task_label, answer, settings::field(task, "md"), small=true, on_link=on_link)
+          card_md_or_clip_node(w, task_label, answer, task.md, small=true, on_link=on_link)
         })
       } else {
         steps_box_node(pb, tool_box(), fn(bx) {
@@ -1881,11 +1894,12 @@ fn timed_line_node(r : view::View, title : () -> String, time : () -> String, st
 }
 
 ///|
-fn wait_time(wait : Option[codec::Json], end : Double, running : Bool) -> String {
-  let ran = sf::dmax(0.0, end - settings::number(wait, "since"))
-  match sfbase::opt_number(wait, "seconds") {
-    Some(sec) if sec > 0.0 || (!running && sec == 0.0) => {
-      let limit = sec * sfbase::second_ms
+fn wait_time(wait : Option[core_bus::TypedHistoryWait], end : Double, running : Bool) -> String {
+  let since = match wait { Some(w) => w.since.to_double(); None => 0.0 }
+  let ran = sf::dmax(0.0, end - since)
+  match wait {
+    Some(w) if w.seconds is Some(sec) && (sec > 0L || (!running && sec == 0L)) => {
+      let limit = sec.to_double() * sfbase::second_ms
       let actual = sfbase::elapsed(sf::dmin(ran, limit))
       if running { actual + " / " + sfbase::elapsed(limit) } else { actual }
     }
@@ -1895,15 +1909,15 @@ fn wait_time(wait : Option[codec::Json], end : Double, running : Bool) -> String
 
 ///|
 /// Reused rows read the key and the mark again after each reassignment.
-fn wait_node(v : view::View, src : sfbase::Source, key : () -> String, mark : () -> Option[codec::Json], rail : () -> Bool, running : Bool) -> Unit {
-  let wait = fn() { settings::field(mark(), "wait") }
+fn wait_node(v : view::View, src : sfbase::Source, key : () -> String, mark : () -> Option[core_bus::TypedHistoryMark], rail : () -> Bool, running : Bool) -> Unit {
+  let wait = fn() { match mark() { Some(m) => m.wait; None => Option::None } }
   let title = fn() {
-    let what = sfbase::first_line(settings::text(wait(), "what"))
+    let what = sfbase::first_line(match wait() { Some(w) => w.what.unwrap_or(""); None => "" })
     if what == "" { sf::t("web-main.activity.waiting") } else { what }
   }
   let raw = fn() {
-    let words = settings::text(mark(), "text")
-    if words == "" { settings::text(wait(), "what") } else { words }
+    let words = match mark() { Some(m) => m.text; None => "" }
+    if words == "" { match wait() { Some(w) => w.what.unwrap_or(""); None => "" } } else { words }
   }
   let open = fn() { steps_opened_contains_fn(key) }
   event_reveal_stack_node(v, open, rail_next=rail, fn(ev, progress) {
@@ -1930,13 +1944,17 @@ fn wait_node(v : view::View, src : sfbase::Source, key : () -> String, mark : ()
         }) |> ignore
       }
       if !running {
-        line(b, fn() { wait_time(wait(), settings::number(wait(), "until"), false) }, false)
+        line(b, fn() {
+          let w = wait()
+          let until = match w { Some(x) => x.until.unwrap_or(0L).to_double(); None => 0.0 }
+          wait_time(w, until, false)
+        }, false)
         return
       }
       let w = signals::untracked(wait)
-      let since = settings::number(w, "since")
-      let most = match sfbase::opt_number(w, "seconds") {
-        Some(sec) if sec > 0.0 => Some(sec * sfbase::second_ms)
+      let since = match w { Some(x) => x.since.to_double(); None => 0.0 }
+      let most = match w {
+        Some(x) if x.seconds is Some(sec) && sec > 0L => Some(sec.to_double() * sfbase::second_ms)
         _ => None
       }
       let tick = steps_seconds(b, src, since, till?=most, minute_past_hour=most is Option::None)
@@ -1988,12 +2006,10 @@ fn wait_node(v : view::View, src : sfbase::Source, key : () -> String, mark : ()
 }
 
 ///|
-fn mark_node(v : view::View, src : sfbase::Source, key : String, mark : Option[codec::Json], rail : Bool) -> Unit {
-  let wait = settings::field(mark, "wait")
-  if sfbase::opt_number(wait, "since") is Some(_) {
-    wait_node(v, src, fn() { key }, fn() { mark }, fn() { rail }, sfbase::opt_number(wait, "until") is None)
-  } else {
-    ended_node(v, key, settings::text(mark, "ends"), settings::text(mark, "text"), rail)
+fn mark_node(v : view::View, src : sfbase::Source, key : String, mark : core_bus::TypedHistoryMark, rail : Bool) -> Unit {
+  match mark.wait {
+    Some(w) => wait_node(v, src, fn() { key }, fn() { Some(mark) }, fn() { rail }, w.until is None)
+    Option::None => ended_node(v, key, mark.ends.unwrap_or(""), mark.text, rail)
   }
 }
 
@@ -2126,18 +2142,18 @@ fn ended_node(v : view::View, key : String, ends : String, words : String, rail 
 ///|
 /// The icon a group of calls and thoughts in the history leads with: what its calls do, by its title or its first
 /// call's kind (`step_label`); `think` for a group of thoughts alone.
-fn group_icon(g : Option[codec::Json]) -> String {
-  let rows = settings::items(g, "rows")
-  let mut first_opt : Option[codec::Json] = Option::None
+fn group_icon(g : core_bus::TypedHistoryGroup) -> String {
+  let rows = g.rows.items
+  let mut first_name : Option[String] = Option::None
   for let mut i = 0; i < rows.length(); i = i + 1 {
-    if settings::text(Some(rows[i]), "kind") == "step" {
-      first_opt = Some(rows[i])
+    if rows[i] is core_bus::TypedHistoryRow::Step(st) {
+      first_name = Some(st.name)
       break
     }
   }
-  guard first_opt is Some(first) else { return "think" }
-  let title = settings::text(g, "title")
-  let label = step_kind(settings::text(settings::field(Some(first), "content"), "name"))
+  guard first_name is Some(name) else { return "think" }
+  let title = g.title
+  let label = step_kind(name)
   let says = fn(prefixes : Array[String], labels : Array[String]) {
     if labels.contains(label) {
       return true
@@ -2171,23 +2187,23 @@ fn group_icon(g : Option[codec::Json]) -> String {
 ///|
 /// A group of calls and thoughts in `v`: its line, all of it opening the group (its title its tip, in
 /// `tips`); opened, a line each beside the group's side line.
-fn group_node(v : view::View, src : sfbase::Source, station : String, key : String, ik : String, g : Option[codec::Json], rail : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
+fn group_node(v : view::View, src : sfbase::Source, station : String, key : String, ik : String, g : core_bus::TypedHistoryGroup, rail : Bool, tips : sf::TipLayer, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(x) => x, None => fn(_) { } }
 
   let gk = ik + "/group"
   let open = fn() { steps_own.opened.contains(gk) }
-  let failures = settings::number(g, "failures").to_int()
-  let pending = settings::number(g, "pending").to_int()
-  let rows = settings::items(g, "rows")
+  let failures = g.failures.to_int()
+  let pending = g.pending.to_int()
+  let rows = g.rows.items
   let mut calls = false
   for let mut i = 0; i < rows.length(); i = i + 1 {
-    if settings::text(Some(rows[i]), "kind") == "step" {
+    if rows[i] is core_bus::TypedHistoryRow::Step(_) {
       calls = true
       break
     }
   }
   event_reveal_stack_node(v, open, rail_next=fn() { rail }, fn(gv, progress) {
-    steps_press_box(gv, fn() { steps_flip(gk) }, label=fn() { settings::text(g, "summary") }, folds=true, open=open, fn(h) {
+    steps_press_box(gv, fn() { steps_flip(gk) }, label=fn() { g.summary }, folds=true, open=open, fn(h) {
       sf::style_node(h, fn() { h_group_head() }, loc="src/sfpages/history_steps_node.mbt:2250:9-2250:49@stillfail")
       let hot = fn() { sf::lit_node(h) }
       sf::hover_ground_node(h, lit=Some(fn() { sf::lit_in_node(h) }))
@@ -2201,7 +2217,7 @@ fn group_node(v : view::View, src : sfbase::Source, station : String, key : Stri
       steps_box_node(h, h_grow_clip(), fn(w) {
         w.box(fn(r) {
           r
-          .words_runs(.By(fn() { [text::span(settings::text(g, "summary"), mono=false)] }), loc="src/sfpages/history_steps_node.mbt:2262:13-2263:83@stillfail")
+          .words_runs(.By(fn() { [text::span(g.summary, mono=false)] }), loc="src/sfpages/history_steps_node.mbt:2262:13-2263:83@stillfail")
           .words_look(.By(fn() { ui::style_words(h_group_words) }), loc="src/sfpages/history_steps_node.mbt:2262:13-2264:69@stillfail")
           .ink(.By(fn() { ui::style_ink(if hot() { h_group_hot } else { h_group_words }) }), loc="src/sfpages/history_steps_node.mbt:2262:13-2265:94@stillfail")
           .cuts(.Is(true), loc="src/sfpages/history_steps_node.mbt:2262:13-2266:28@stillfail")
@@ -2222,12 +2238,12 @@ fn group_node(v : view::View, src : sfbase::Source, station : String, key : Stri
     })
     |> ignore
   }, fn(s) {
-    group_rows_node(s, src, station, key, gk, rows, calls, on_link=on_link)
+    group_rows_node(s, src, station, key, gk, rows.to_array(), calls, on_link=on_link)
   })
 }
 
 ///|
-fn group_rows_node(s : view::View, src : sfbase::Source, station : String, key : String, gk : String, rows : Array[codec::Json], calls : Bool, on_link? : (String) -> Unit) -> Unit {
+fn group_rows_node(s : view::View, src : sfbase::Source, station : String, key : String, gk : String, rows : Array[core_bus::TypedHistoryRow], calls : Bool, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(v) => v, None => fn(_) { } }
 
   let single_thought = !calls && rows.length() == 1
@@ -2242,12 +2258,12 @@ fn group_rows_node(s : view::View, src : sfbase::Source, station : String, key :
 /// What a reused group's row shows of its group's rows (`gk`, `rows` as they are now), a row each by its place in the
 /// group: a step added makes its own row, a step changed makes its own again (the core's deltas keep the rest as they
 /// were), none of the others.
-fn group_rows_each_node(s : view::View, src : sfbase::Source, station : String, key : String, gk : () -> String, rows : () -> Array[codec::Json], on_link? : (String) -> Unit) -> Unit {
+fn group_rows_each_node(s : view::View, src : sfbase::Source, station : String, key : String, gk : () -> String, rows : () -> Array[core_bus::TypedHistoryRow], on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(v) => v, None => fn(_) { } }
 
   let calls_sig = signals::computed(fn(_) {
     for r in rows() {
-      if settings::text(Some(r), "kind") == "step" {
+      if r is core_bus::TypedHistoryRow::Step(_) {
         return true
       }
     }
@@ -2267,11 +2283,11 @@ fn group_rows_each_node(s : view::View, src : sfbase::Source, station : String, 
 }
 
 ///|
-/// A row of a group as group_rows_each_node shows it: its group's key, its JSON (the same as the core's delta left it),
-/// whether the group is a single thought alone.
+/// A row of a group as group_rows_each_node shows it: its group's key, its typed row (the same as the core's delta left
+/// it), whether the group is a single thought alone.
 struct GroupRowPicked {
   gk : String
-  row : Option[codec::Json]
+  row : Option[core_bus::TypedHistoryRow]
   single_thought : Bool
 }
 
@@ -2281,7 +2297,7 @@ impl Eq for GroupRowPicked {
     a.gk == b.gk &&
     a.single_thought == b.single_thought &&
     (match (a.row, b.row) {
-      (Some(x), Some(y)) => physical_equal(x, y)
+      (Some(x), Some(y)) => physical_equal(x, y) || x == y
       (None, None) => true
       _ => false
     })
@@ -2291,68 +2307,67 @@ impl Eq for GroupRowPicked {
 ///|
 /// A row `row` of a group (`rk` its key) in `list`: a thought (opened in a faint card below its line where there is more
 /// of it, or right in a faint card when the group holds one thought alone), else a step.
-fn group_row_node(list : view::View, src : sfbase::Source, station : String, key : String, rk : String, row : codec::Json, single_thought : Bool, on_link? : (String) -> Unit) -> Unit {
+fn group_row_node(list : view::View, src : sfbase::Source, station : String, key : String, rk : String, row : core_bus::TypedHistoryRow, single_thought : Bool, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(v) => v, None => fn(_) { } }
 
-  let rv = Some(row)
-  let content = settings::field(rv, "content")
-  if settings::text(rv, "kind") == "thought" {
-    let thought_words = settings::text(content, "text")
-    if single_thought {
-      whole_node(list, src, station, key, rk, content, fn(body) {
-        steps_box_node(body, h_step_card(), fn(t) {
-          card_md_or_clip_node(t, sf::t("web-main.history.thinking"), thought_words, settings::field(content, "md"), small=true, on_link=on_link)
+  match row {
+    core_bus::TypedHistoryRow::Thought(th) => {
+      let thought_words = th.text
+      if single_thought {
+        whole_node(list, src, station, key, rk, th.brief, th.entries, fn(body) {
+          steps_box_node(body, h_step_card(), fn(t) {
+            card_md_or_clip_node(t, sf::t("web-main.history.thinking"), thought_words, Some(th.md), small=true, on_link=on_link)
+          })
         })
-      })
-    } else {
-      let first = settings::text(content, "first")
-      let multi = settings::flag(content, "brief") || thought_words != first || thought_words.contains("\n")
-      let make_flat_thought = fn(host : view::View) {
-        steps_box_node(host, h_step(), fn(s) {
-          steps_box_node(s, h_step_summary(), fn(sum) {
+      } else {
+        let first = th.first
+        let multi = th.brief || thought_words != first || thought_words.contains("\n")
+        let make_flat_thought = fn(host : view::View) {
+          steps_box_node(host, h_step(), fn(s) {
+            steps_box_node(s, h_step_summary(), fn(sum) {
+              steps_words(sum, fn() { sf::t("web-main.history.thinking") }, h_step_name)
+              steps_box_node(sum, h_grow_clip(), fn(c) {
+                steps_words(c, fn() { first }, h_step_hint_line)
+              }, in_row=true)
+            })
+          })
+        }
+        let make_open_thought = fn(host : view::View) {
+          opened_node(host, src, station, key, rk, th.brief, th.entries, fn(sum) {
             steps_words(sum, fn() { sf::t("web-main.history.thinking") }, h_step_name)
             steps_box_node(sum, h_grow_clip(), fn(c) {
               steps_words(c, fn() { first }, h_step_hint_line)
             }, in_row=true)
+          }, fn(body) {
+            steps_box_node(body, h_step_card(), fn(t) {
+              card_md_or_clip_node(t, sf::t("web-main.history.thinking"), thought_words, Some(th.md), small=true, on_link=on_link)
+            })
           })
-        })
-      }
-      let make_open_thought = fn(host : view::View) {
-        opened_node(host, src, station, key, rk, content, fn(sum) {
-          steps_words(sum, fn() { sf::t("web-main.history.thinking") }, h_step_name)
-          steps_box_node(sum, h_grow_clip(), fn(c) {
-            steps_words(c, fn() { first }, h_step_hint_line)
-          }, in_row=true)
-        }, fn(body) {
-          steps_box_node(body, h_step_card(), fn(t) {
-            card_md_or_clip_node(t, sf::t("web-main.history.thinking"), thought_words, settings::field(content, "md"), small=true, on_link=on_link)
-          })
-        })
-      }
-      if multi {
-        make_open_thought(list)
-      } else if single_line_px(first) <= 130.0 {
-        make_flat_thought(list)
-      } else {
-        let thinking_label = sf::t("web-main.history.thinking")
-        list.by_room(fn(lp, room) {
-          lp.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:2430:11-2430:36@stillfail") |> ignore
-          let fits = room_fits_one_line(lp, room, thinking_label, 12.0, 8.0, first, 12.0, 4.0)
-          lp.pick(at_once=true, fits, fn(p, is_short) {
-            p.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:2433:13-2433:37@stillfail") |> ignore
-            if is_short {
-              make_flat_thought(p)
-            } else {
-              make_open_thought(p)
-            }
-          }, loc="src/sfpages/history_steps_node.mbt:2432:11-2439:13@stillfail")
-        }, loc="src/sfpages/history_steps_node.mbt:2429:9-2440:11@stillfail")
-        .fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:2429:9-2441:32@stillfail")
-        |> ignore
+        }
+        if multi {
+          make_open_thought(list)
+        } else if single_line_px(first) <= 130.0 {
+          make_flat_thought(list)
+        } else {
+          let thinking_label = sf::t("web-main.history.thinking")
+          list.by_room(fn(lp, room) {
+            lp.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:2430:11-2430:36@stillfail") |> ignore
+            let fits = room_fits_one_line(lp, room, thinking_label, 12.0, 8.0, first, 12.0, 4.0)
+            lp.pick(at_once=true, fits, fn(p, is_short) {
+              p.fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:2433:13-2433:37@stillfail") |> ignore
+              if is_short {
+                make_flat_thought(p)
+              } else {
+                make_open_thought(p)
+              }
+            }, loc="src/sfpages/history_steps_node.mbt:2432:11-2439:13@stillfail")
+          }, loc="src/sfpages/history_steps_node.mbt:2429:9-2440:11@stillfail")
+          .fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:2429:9-2441:32@stillfail")
+          |> ignore
+        }
       }
     }
-  } else {
-    step_node(list, src, station, key, rk, content, on_link=on_link)
+    core_bus::TypedHistoryRow::Step(st) => step_node(list, src, station, key, rk, st, on_link=on_link)
   }
 }
 
@@ -2365,10 +2380,15 @@ fn steps_item_key(station : String, key : String, item : String) -> String {
 ///|
 /// A group's rows can move when calls are combined or a preceding thought is removed.
 /// Keep the disclosure on its transcript entry through those changes.
-fn group_row_key(group : String, row : codec::Json, index : Int) -> String {
-  match collections::arr_get(settings::items(settings::field(Some(row), "content"), "entries"), 0) {
-    Some(codec::Json::Number(n, _)) => group + "/e" + n.to_int64().to_string()
-    _ => group + "/" + index.to_string()
+fn group_row_key(group : String, row : core_bus::TypedHistoryRow, index : Int) -> String {
+  let entries = match row {
+    core_bus::TypedHistoryRow::Thought(th) => th.entries.items
+    core_bus::TypedHistoryRow::Step(st) => st.entries.items
+  }
+  if entries.length() > 0 {
+    group + "/e" + entries[0].to_string()
+  } else {
+    group + "/" + index.to_string()
   }
 }
 
@@ -2395,50 +2415,41 @@ fn steps_row_shape(row : Option[StepsRow], station : String, key : String, ignor
   match row {
     Some(.Live(_, _)) => return Some(66)
     Some(StepsRow::Item(it, _)) => {
-      let ik = it.key()
+      let ik = it.key
       if ik == "" || (!ignore_opened && steps_opened_under(steps_item_key(station, key, ik))) {
         return Option::None
       }
-      let turn_kind = if !it.has_turn() { 0 } else if it.turn_time() != "" { 2 } else { 1 }
-      // (a group's shape is its kind alone: one that came typed never read into JSON for it)
-      if it.body_kind().0 == "group" { return Some(turn_kind) }
-      let body = settings::field(Some(it.json()), "body")
-      let content = settings::field(body, "content")
-      let base = match settings::text(body, "kind") {
-        "text" => {
-          let words = settings::text(content, "text")
-          let line = settings::text(content, "line")
-          let sub = settings::flag(content, "subagent")
-          if !sub && words == line && !words.contains("\n") && single_line_px(words) <= 220.0 {
-            4
-          } else {
-            return Option::None
-          }
+      let turn_kind = if it.turn is None { 0 } else if sfbase::history_item_turn_time(it) != "" { 2 } else { 1 }
+      let base = match it.body {
+        core_bus::TypedHistoryBody::Group(_) => return Some(turn_kind)
+        core_bus::TypedHistoryBody::Text(tx) =>
+        if !tx.subagent && tx.text == tx.line && !tx.text.contains("\n") && single_line_px(tx.text) <= 220.0 {
+          4
+        } else {
+          return Option::None
         }
-        "received" => {
-          let note = settings::text(content, "note")
-          let tasks = settings::items(content, "tasks")
-          let messages = settings::items(content, "messages")
+        core_bus::TypedHistoryBody::Received(rec) => {
+          let note = rec.note.unwrap_or("")
+          let tasks = rec.tasks.items
+          let messages = rec.messages.items
           if note == "" && tasks.length() == 1 && messages.is_empty() {
-            let task = Some(tasks[0])
-            let answer = settings::text(task, "result")
-            let title = settings::text(task, "text")
+            let task = tasks[0]
+            let answer = task.result.unwrap_or("")
+            let title = task.text
             if answer == "" && !title.contains("\n") && single_line_px(title) <= 290.0 {
-              if settings::flag(task, "agent") { 5 } else { 6 }
+              if task.agent { 5 } else { 6 }
             } else {
               return Option::None
             }
           } else if note == "" && tasks.is_empty() && messages.length() == 1 {
-            let m = Some(messages[0])
-            let from = settings::field(m, "from")
-            let words = settings::text(m, "text")
-            if settings::text(from, "slackUser") == "" && settings::text(m, "notice") != "job" {
-              let place = settings::field(m, "place")
-              let place_kind = match place {
-                Some(codec::Json::Object(_)) => if settings::text(place, "url") != "" || settings::text(place, "session") != "" { 2 } else { 1 }
-                _ => 0
+            let m = messages[0]
+            let words = m.text
+            if m.from.slack_user.unwrap_or("") == "" && m.notice.unwrap_or("") != "job" {
+              let place_kind = match m.place {
+                Some(pl) => if pl.url.unwrap_or("") != "" || pl.session.unwrap_or("") != "" { 2 } else { 1 }
+                Option::None => 0
               }
-              let msg_kind = if settings::field(m, "md") is Some(codec::Json::Array(_)) {
+              let msg_kind = if md_is_array(m.md) {
                 2
               } else if short_plain_words(words) {
                 0
@@ -2454,34 +2465,22 @@ fn steps_row_shape(row : Option[StepsRow], station : String, key : String, ignor
             return Option::None
           }
         }
-        "post" => {
-          let ends = settings::text(content, "ends")
-          let failed = settings::flag(content, "failed")
-          let block = settings::flag(content, "block")
-          let place = settings::field(content, "place")
-          if ends == "" && !failed && !settings::flag(content, "unsent") && !block && place is Some(codec::Json::Object(_)) {
-            if settings::text(place, "url") != "" || settings::text(place, "session") != "" { 19 } else { 20 }
-          } else {
-            return Option::None
+        core_bus::TypedHistoryBody::Post(po) =>
+        if po.ends.unwrap_or("") == "" && !po.failed && !po.unsent && !po.block {
+          match po.place {
+            Some(pl) => if pl.url.unwrap_or("") != "" || pl.session.unwrap_or("") != "" { 19 } else { 20 }
+            Option::None => return Option::None
           }
+        } else {
+          return Option::None
         }
-        "mark" => {
-          let wait = settings::field(content, "wait")
+        core_bus::TypedHistoryBody::Mark(mk) =>
+        match mk.wait {
           // Park a live wait offscreen. Its clock belongs to this row only.
-          if sfbase::opt_number(wait, "since") is Some(_) && sfbase::opt_number(wait, "until") is None {
-            return Some(31 * 3 + turn_kind)
-          }
-          let words = settings::text(content, "text")
-          if sfbase::opt_number(wait, "since") is Some(_) &&
-          settings::field(wait, "until") is Some(codec::Json::Number(_, _)) &&
-          !words.contains("\n") &&
-          single_line_px(words) <= 220.0 {
-            21
-          } else {
-            return Option::None
-          }
+          Some(w) if w.until is None => return Some(31 * 3 + turn_kind)
+          Some(_) if !mk.text.contains("\n") && single_line_px(mk.text) <= 220.0 => 21
+          _ => return Option::None
         }
-        _ => return Option::None
       }
       Some(base * 3 + turn_kind)
     }
@@ -2599,14 +2598,12 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
           return
         }
         let turn_kind = shape % 3
-        // (its JSON read once for each item it is given)
-        let item_json = signals::computed(fn(_) {
-          match picked.get().row {
-            Some(StepsRow::Item(item, _)) => Some(item.json())
-            _ => None
-          }
-        }, same=fn(a, b) { physical_equal(a, b) })
-        let item_fn = fn() { item_json.get() }
+        let item_sig = signals::computed(fn(_) {
+          match picked.get().row { Some(StepsRow::Item(item, _)) => Some(item); _ => None }
+        }, same=fn(a, b) {
+          match (a, b) { (Some(x), Some(y)) => physical_equal(x, y) || x == y; (None, None) => true; _ => false }
+        })
+        let item_fn = fn() { item_sig.get() }
         let has_rail_sig = signals::computed(fn(_) {
           match picked.get().row {
             Some(StepsRow::Item(_, rail)) => rail
@@ -2632,16 +2629,18 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
           sf::style_node(b, fn() { h_item() }, loc="src/sfpages/history_steps_node.mbt:2736:13-2736:47@stillfail")
           b.ground(.By(fn() { if marked() { ui::tree_theme().color(.A(.Accent, .O10)) } else { 0L } }), loc="src/sfpages/history_steps_node.mbt:2737:13-2737:102@stillfail") |> ignore
           if turn_kind == 2 {
-            let said_sig = signals::computed(fn(_) { turn_time_of(item_fn()) }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2739:30-2742:16@stillfail")
+            let said_sig = signals::computed(fn(_) { match item_fn() { Some(it) => sfbase::history_item_turn_time(it); None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2739:30-2742:16@stillfail")
             turn_time_node(b, fn() { said_sig.get() })
           }
-          let content = fn() { settings::field(settings::field(item_fn(), "body"), "content") }
           match base {
             0 => {
+              let group_of = fn() {
+                match item_fn() { Some(it) => match it.body { core_bus::TypedHistoryBody::Group(g) => Some(g); _ => Option::None }; Option::None => Option::None }
+              }
               let gk = fn() { disclosure_key() + "/group" }
               let open_sig = signals::computed(fn(_) { steps_opened_contains_fn(gk) }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2762:34-2762:117@stillfail")
               let open = fn() { open_sig.get() }
-              let summary_sig = signals::computed(fn(_) { settings::text(content(), "summary") }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2764:37-2764:118@stillfail")
+              let summary_sig = signals::computed(fn(_) { match group_of() { Some(g) => g.summary; None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2764:37-2764:118@stillfail")
               let summary = fn() { summary_sig.get() }
               b.box(fn(gv) {
                 sf::style_node(gv, fn() { h_group() }, loc="src/sfpages/history_steps_node.mbt:2767:21-2767:57@stillfail")
@@ -2654,7 +2653,7 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
                   sf::style_node(h, fn() { h_group_head() }, loc="src/sfpages/history_steps_node.mbt:2774:23-2774:63@stillfail")
                   let hot = fn() { sf::lit_node(h) }
                   sf::hover_ground_node(h, lit=Some(fn() { sf::lit_in_node(h) }))
-                  let icon_sig = signals::computed(fn(_) { group_icon(content()) }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2777:38-2777:114@stillfail")
+                  let icon_sig = signals::computed(fn(_) { match group_of() { Some(g) => group_icon(g); None => "think" } }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2777:38-2777:114@stillfail")
                   let icon_fn = fn() { icon_sig.get() }
                   h.box(fn(i) {
                     sf::style_node(i, fn() { h_icon() }, loc="src/sfpages/history_steps_node.mbt:2780:25-2780:59@stillfail")
@@ -2668,14 +2667,14 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
                   .basis(.Is(Some(0.0)), loc="src/sfpages/history_steps_node.mbt:2791:23-2794:44@stillfail")
                   |> ignore
                   // (its counts shown and gone as its failures and pending come and go, the row kept)
-                  h.show(at_once=true, fn() { settings::number(content(), "failures").to_int() > 0 }, fn(x) {
+                  h.show(at_once=true, fn() { match group_of() { Some(g) => g.failures > 0L; None => false } }, fn(x) {
                     steps_words(x, fn() {
-                      sf::t("web-main.history.failures", args=[("n", settings::number(content(), "failures").to_int().to_string())])
+                      sf::t("web-main.history.failures", args=[("n", (match group_of() { Some(g) => g.failures.to_int(); None => 0 }).to_string())])
                     }, h_failure_count)
                   }, loc="src/sfpages/history_steps_node.mbt:2797:23-2802:25@stillfail")
-                  h.show(at_once=true, fn() { settings::number(content(), "pending").to_int() > 0 }, fn(x) {
+                  h.show(at_once=true, fn() { match group_of() { Some(g) => g.pending > 0L; None => false } }, fn(x) {
                     steps_words(x, fn() {
-                      sf::t("web-main.history.pending", args=[("n", settings::number(content(), "pending").to_int().to_string())])
+                      sf::t("web-main.history.pending", args=[("n", (match group_of() { Some(g) => g.pending.to_int(); None => 0 }).to_string())])
                     }, h_pending_count)
                   }, loc="src/sfpages/history_steps_node.mbt:2803:23-2808:25@stillfail")
                   steps_fold_mark_node(h, fn() { reveal.progress() })
@@ -2695,24 +2694,28 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
                 }), loc="src/sfpages/history_steps_node.mbt:2824:21-2830:24@stillfail")
                 |> ignore
                 steps_reveal_node(gv, open, reveal, fn(s) {
-                  group_rows_each_node(s, src, station, key, gk, fn() { settings::items(content(), "rows") }, on_link=on_link)
+                  group_rows_each_node(s, src, station, key, gk, fn() { match group_of() { Some(g) => g.rows.to_array(); None => [] } }, on_link=on_link)
                 })
               }, loc="src/sfpages/history_steps_node.mbt:2766:19-2844:21@stillfail")
               .fills_across(.Is(true), loc="src/sfpages/history_steps_node.mbt:2766:19-2845:42@stillfail")
               |> ignore
             }
             4 => {
-              let line_sig = signals::computed(fn(_) { settings::text(content(), "line") }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2849:34-2849:112@stillfail")
+              let line_sig = signals::computed(fn(_) {
+                match item_fn() { Some(it) => match it.body { core_bus::TypedHistoryBody::Text(tx) => tx.line; _ => "" }; Option::None => "" }
+              }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2849:34-2849:112@stillfail")
               ev_live_node(b, "said", fn() { "" }, rail_last=has_rail, fixed_h=20.0, direct_body=true, fn(e) {
                 steps_box_node(e, h_one_grow(), fn(o) { steps_words(o, fn() { line_sig.get() }, h_one_words) }, in_row=true)
               })
             }
             5 | 6 => {
               let agent = base == 5
-              let task = fn() { collections::arr_get(settings::items(content(), "tasks"), 0) }
-              let failed_sig = signals::computed(fn(_) { settings::flag(task(), "failed") }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2857:36-2857:113@stillfail")
+              let task = fn() {
+                match item_fn() { Some(it) => match it.body { core_bus::TypedHistoryBody::Received(rec) if rec.tasks.items.length() > 0 => Some(rec.tasks.items[0]); _ => Option::None }; Option::None => Option::None }
+              }
+              let failed_sig = signals::computed(fn(_) { match task() { Some(t) => t.failed; None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2857:36-2857:113@stillfail")
               let failed = fn() { failed_sig.get() }
-              let task_words_sig = signals::computed(fn(_) { settings::text(task(), "text") }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2859:40-2859:115@stillfail")
+              let task_words_sig = signals::computed(fn(_) { match task() { Some(t) => t.text; None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2859:40-2859:115@stillfail")
               b.by_room(fn(vp, room) {
                 // Keep short tasks in the pool. Build the disclosure only if this pane cuts the title.
                 vp.pick(at_once=true, fn() {
@@ -2721,7 +2724,9 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
                 }, fn(host, cut) {
                   host.fills_across(.Is(true)) |> ignore
                   if cut is Some(_) {
-                    task_node(host, signals::untracked(disclosure_key) + "/task/0", signals::untracked(task), false, signals::untracked(has_rail), cut=true)
+                    if signals::untracked(task) is Some(tk) {
+                      task_node(host, signals::untracked(disclosure_key) + "/task/0", tk, false, signals::untracked(has_rail), cut=true)
+                    }
                   } else {
                     ev_live_node(host, if agent { "agent" } else { "command" }, fn() { if failed() { "failed-task" } else { "" } }, rail_last=has_rail, fixed_h=20.0, direct_body=true, fn(e) {
                       steps_box_node(e, h_one_grow(), fn(o) {
@@ -2735,16 +2740,16 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
             7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => {
               let place_kind = (base - 7) / 3
               let msg_kind = (base - 7) % 3
-              let msg = fn() { collections::arr_get(settings::items(content(), "messages"), 0) }
+              let msg = fn() {
+                match item_fn() { Some(it) => match it.body { core_bus::TypedHistoryBody::Received(rec) if rec.messages.items.length() > 0 => Some(rec.messages.items[0]); _ => Option::None }; Option::None => Option::None }
+              }
               let from_name_sig = signals::computed(fn(_) {
-                let m0 = msg()
-                if settings::text(m0, "notice") == "stillfail" {
-                  sf::product()
-                } else {
-                  settings::text(settings::field(m0, "from"), "name")
+                match msg() {
+                  Some(m0) => if m0.notice.unwrap_or("") == "stillfail" { sf::product() } else { m0.from.name }
+                  Option::None => ""
                 }
               }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2887:39-2897:20@stillfail")
-              let words_sig = signals::computed(fn(_) { settings::text(msg(), "text") }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2898:35-2898:109@stillfail")
+              let words_sig = signals::computed(fn(_) { match msg() { Some(m) => m.text; None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2898:35-2898:109@stillfail")
               let words = fn() { words_sig.get() }
               let make_label = fn(l : view::View) {
                 steps_label_words(l, fn() { sf::t("web-main.history.message.before") }, h_label_words)
@@ -2752,7 +2757,7 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
                 steps_label_words(l, fn() { sf::t("web-main.history.message.after") }, h_label_words)
                 if place_kind > 0 {
                   label_place_node(l, fn(dp) {
-                    place_live_node(dp, station, fn() { settings::field(msg(), "place") }, place_kind == 2)
+                    place_live_node(dp, station, fn() { match msg() { Some(m) => m.place; None => Option::None } }, place_kind == 2)
                   })
                 }
               }
@@ -2772,7 +2777,7 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
               } else {
                 let fk = fn() { disclosure_key() + "/message/0" }
                 let md_sig = if msg_kind == 2 {
-                  Some(signals::computed(fn(_) { settings::field(msg(), "md") }, same=json_opt_same, loc="src/sfpages/history_steps_node.mbt:2931:28-2931:95@stillfail"))
+                  Some(signals::computed(fn(_) { match msg() { Some(m) => md_tree(m.md); None => Option::None } }, same=json_opt_same, loc="src/sfpages/history_steps_node.mbt:2931:28-2931:95@stillfail"))
                 } else {
                   None
                 }
@@ -2800,12 +2805,15 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
             }
             19 | 20 => {
               let link = base == 19
-              let post_words_sig = signals::computed(fn(_) { settings::text(content(), "text") }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2971:40-2971:118@stillfail")
-              let post_md_sig = signals::computed(fn(_) { settings::field(content(), "md") }, same=json_opt_same, loc="src/sfpages/history_steps_node.mbt:2972:37-2972:108@stillfail")
+              let post_of = fn() {
+                match item_fn() { Some(it) => match it.body { core_bus::TypedHistoryBody::Post(po) => Some(po); _ => Option::None }; Option::None => Option::None }
+              }
+              let post_words_sig = signals::computed(fn(_) { match post_of() { Some(po) => po.text; None => "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/history_steps_node.mbt:2971:40-2971:118@stillfail")
+              let post_md_sig = signals::computed(fn(_) { match post_of() { Some(po) => md_tree(Some(po.md)); None => Option::None } }, same=json_opt_same, loc="src/sfpages/history_steps_node.mbt:2972:37-2972:108@stillfail")
               let fk = fn() { disclosure_key() + "/post" }
               message_fold_stack_node(b, fk, "send", fn() { "accent" }, rail_next=has_rail, extra_gap=fn() { md_preview_gaps(post_md_sig.get(), post_lines) }, body_pad=24.0, wrap_label=true, post_lines, md_line, fn(l) {
                 steps_label_words(l, fn() { sf::t("web-main.history.sentTo") }, h_label_words)
-                place_live_node(l, station, fn() { settings::field(content(), "place") }, link)
+                place_live_node(l, station, fn() { match post_of() { Some(po) => po.place; None => Option::None } }, link)
               }, fn(ev, body_ref, inside) {
                 ev.box(fn(pb) {
                   sf::style_node(pb, fn() { h_post_body() }, loc="src/sfpages/history_steps_node.mbt:2991:25-2991:65@stillfail")
@@ -2821,7 +2829,9 @@ fn steps_reused_row_node(slot : view::View, src : sfbase::Source, station : Stri
               })
             }
             21 => {
-              wait_node(b, src, fn() { disclosure_key() + "/mark" }, content, has_rail, false)
+              wait_node(b, src, fn() { disclosure_key() + "/mark" }, fn() {
+                match item_fn() { Some(it) => match it.body { core_bus::TypedHistoryBody::Mark(mk) => Some(mk); _ => Option::None }; Option::None => Option::None }
+              }, has_rail, false)
             }
             _ => ()
           }
@@ -2939,18 +2949,18 @@ fn step_call_summary(call : String) -> (String, String) {
 
 ///|
 /// Whether expanding `step` reveals details beyond what its summary row (`said`, `hint`, `meta`) already displays.
-fn step_has_detail(step : Option[codec::Json]) -> Bool {
-  if settings::flag(step, "brief") || settings::flag(step, "failed") {
+fn step_has_detail(step : core_bus::TypedHistoryStep) -> Bool {
+  if step.brief || step.failed {
     return true
   }
-  let res = settings::text(step, "result").trim()
-  let name = settings::text(step, "name")
-  let call = settings::text(step, "call").trim()
+  let res = step.result.unwrap_or("").trim()
+  let name = step.name
+  let call = step.call.trim()
   match name {
     "Read" | "NotebookRead" | "read_file" | "read" | "view_image" | "read_image" =>
     return res != ""
     "ToolSearch" | "search_tool" =>
-    if settings::text(step, "said") != "" && call.contains("\"select:") && (res == "" || res.contains("\"tool_reference\"")) {
+    if step.said.unwrap_or("") != "" && call.contains("\"select:") && (res == "" || res.contains("\"tool_reference\"")) {
       return false
     }
     _ =>
@@ -3033,22 +3043,22 @@ fn step_hint_short(hint : String, said : String) -> String {
 
 ///|
 /// A call in `v`: its line; opened (where it holds more than its summary line), what it asked for and what came back.
-fn step_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, step : Option[codec::Json], on_link? : (String) -> Unit) -> Unit {
+fn step_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, step : core_bus::TypedHistoryStep, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(x) => x, None => fn(_) { } }
 
-  let failed = settings::flag(step, "failed")
-  let raw_said = settings::text(step, "said")
-  let raw_hint = settings::text(step, "hint")
+  let failed = step.failed
+  let raw_said = step.said.unwrap_or("")
+  let raw_hint = step.hint
   let (fallback_said, fallback_hint) = if raw_said == "" || raw_hint == "" {
-    step_call_summary(settings::text(step, "call"))
+    step_call_summary(step.call)
   } else {
     ("", "")
   }
   let step_said = if raw_said != "" { raw_said } else { fallback_said }
   let step_hint = if raw_hint != "" { raw_hint } else { fallback_hint }
   let render_summary = fn(sum : view::View) {
-    let label = fn() { step_label(settings::text(step, "name")) }
-    let show_secondary_hint = match step_kind(settings::text(step, "name")) {
+    let label = fn() { step_label(step.name) }
+    let show_secondary_hint = match step_kind(step.name) {
       "web-main.history.tool.read" | "web-main.history.tool.edit" | "web-main.history.tool.write" | "web-main.history.tool.search" => true
       _ => false
     }
@@ -3080,7 +3090,7 @@ fn step_node(v : view::View, src : sfbase::Source, station : String, key : Strin
         }
       }
     }, in_row=true)
-    let meta = settings::text(step, "meta")
+    let meta = step.meta
     if meta != "" {
       sf::words_node(sum, fn() { meta }, fn() { if failed { h_step_meta_red } else { h_step_meta } }, loc="src/sfpages/history_steps_node.mbt:3222:7-3222:102@stillfail").shrink(.Is(0.0), loc="src/sfpages/history_steps_node.mbt:3222:7-3222:118@stillfail") |> ignore
     }
@@ -3091,7 +3101,7 @@ fn step_node(v : view::View, src : sfbase::Source, station : String, key : Strin
   }
   let (ask, tk) = tool_ask_of(rk, step)
   let before_open = Some(fn(open_now : () -> Unit) {
-    if settings::flag(step, "brief") ||
+    if step.brief ||
     signals::untracked(fn() { steps_own.tools.contains(tk) }) ||
     src.read_only ||
     !(src.switches_ahead)() {
@@ -3102,12 +3112,12 @@ fn step_node(v : view::View, src : sfbase::Source, station : String, key : Strin
     sfbase::press_wait(fn() { steps_own.tools.contains(tk) || steps_own.tool_err.contains(tk) }, open_now, most=sf::open_hold_ms)
     |> ignore
   })
-  opened_node(v, src, station, key, rk, step, render_summary, fn(body) { tool_body_node(body, src, station, key, rk, step, on_link=on_link) }, before_open=before_open, on_close=fn() { steps_own.tool_err.remove(tk, loc="src/sfpages/history_steps_node.mbt:3256:21-3256:50@stillfail") })
+  opened_node(v, src, station, key, rk, step.brief, step.entries, render_summary, fn(body) { tool_body_node(body, src, station, key, rk, step, on_link=on_link) }, before_open=before_open, on_close=fn() { steps_own.tool_err.remove(tk, loc="src/sfpages/history_steps_node.mbt:3256:21-3256:50@stillfail") })
 }
 
 ///|
 /// A line of a group that opens to what is behind it in `v`; in brief, read whole as it is opened.
-fn opened_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, content : Option[codec::Json], summary : (view::View) -> Unit, body : (view::View) -> Unit, before_open? : Option[(() -> Unit) -> Unit], on_close? : () -> Unit) -> Unit {
+fn opened_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, brief : Bool, entries : core_bus::Rows[Int64], summary : (view::View) -> Unit, body : (view::View) -> Unit, before_open? : Option[(() -> Unit) -> Unit], on_close? : () -> Unit) -> Unit {
   let before_open = match before_open { Some(x) => x, None => Option::None }
   let on_close = match on_close { Some(x) => x, None => fn() { } }
 
@@ -3132,24 +3142,19 @@ fn opened_node(v : view::View, src : sfbase::Source, station : String, key : Str
       steps_chevron_node(line, 12.0, .By(fn() { if sf::lit_in_node(line) { sf::theme().p.blue } else { sf::theme().p.muted } }), fn() { reveal.progress() })
     })
     |> ignore
-    steps_reveal_node(s, open, reveal, fn(o) { whole_node(o, src, station, key, rk, content, body) })
+    steps_reveal_node(s, open, reveal, fn(o) { whole_node(o, src, station, key, rk, brief, entries, body) })
   })
 }
 
 ///|
 /// What a step or thought holds as it shows in `v`: in brief, read whole now (`history.detail`), a line saying
 /// so till it comes (or why it did not, with a retry action).
-fn whole_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, content : Option[codec::Json], body : (view::View) -> Unit) -> Unit {
-  if !settings::flag(content, "brief") {
+fn whole_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, brief : Bool, entries : core_bus::Rows[Int64], body : (view::View) -> Unit) -> Unit {
+  if !brief {
     body(v)
     return
   }
-  let entries = collections::arr_map(settings::items(content, "entries"), fn(e) {
-    match e {
-      codec::Json::Number(n, _) => n
-      _ => 0.0
-    }
-  })
+  let entries = entries.items
   // (asked once as it first shows, and again when cleared by retry or close+reopen)
   v.reacts(fn() { steps_own.detail.contains(rk) }, fn(has) {
     guard !has else { return }
@@ -3158,11 +3163,12 @@ fn whole_node(v : view::View, src : sfbase::Source, station : String, key : Stri
       return
     }
     steps_own.detail.put(rk, (-1.0, ""))
-    let mut lo = entries[0]
-    let mut hi = entries[0]
+    let mut lo = entries[0].to_double()
+    let mut hi = entries[0].to_double()
     for e in entries {
-      lo = sf::dmin(lo, e)
-      hi = sf::dmax(hi, e)
+      let ed = e.to_double()
+      lo = sf::dmin(lo, ed)
+      hi = sf::dmax(hi, ed)
     }
     (src.call)(
       "history.detail",
@@ -3217,11 +3223,16 @@ fn steps_retry_btn_node(parent : view::View, on_retry : () -> Unit) -> Unit {
 
 ///|
 /// Builds the `history.tool` request object and cache key for `step`.
-fn tool_ask_of(rk : String, step : Option[codec::Json]) -> (collections::OrderedMap[String, codec::Json], String) {
-  let ask : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("name", codec::Json::String(settings::text(step, "name"))), ("call", codec::Json::String(settings::text(step, "call"))), ("failed", (if settings::flag(step, "failed") { codec::Json::True } else { codec::Json::False })), ("said", (if (settings::text(step, "said") != "") { codec::Json::True } else { codec::Json::False }))])
-  match settings::field(step, "result") {
-    Some(codec::Json::String(r)) => ask.set("result", codec::Json::String(r))
-    _ => ()
+fn tool_ask_of(rk : String, step : core_bus::TypedHistoryStep) -> (collections::OrderedMap[String, codec::Json], String) {
+  let ask : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("name", codec::Json::String(step.name)),
+    ("call", codec::Json::String(step.call)),
+    ("failed", if step.failed { codec::Json::True } else { codec::Json::False }),
+    ("said", if step.said.unwrap_or("") != "" { codec::Json::True } else { codec::Json::False }),
+  ])
+  match step.result {
+    Some(r) => ask.set("result", codec::Json::String(r))
+    Option::None => ()
   }
   let tk = rk + "\u{1}" + codec::Json::Object(ask).stringify()
   (ask, tk)
@@ -3287,7 +3298,7 @@ fn tool_parts_copy_text(parts : Array[codec::Json]) -> String {
 ///|
 /// A call opened in `v`: what it asked for, then what came back, as the core reads them (`history.tool`),
 /// asked once as it is first shown (or pre-fetched before opening by `step_node`).
-fn tool_body_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, step : Option[codec::Json], on_link? : (String) -> Unit) -> Unit {
+fn tool_body_node(v : view::View, src : sfbase::Source, station : String, key : String, rk : String, step : core_bus::TypedHistoryStep, on_link? : (String) -> Unit) -> Unit {
   let on_link = match on_link { Some(v2) => v2, None => fn(_) { } }
 
   let (ask, tk) = tool_ask_of(rk, step)
@@ -3329,17 +3340,17 @@ fn tool_body_node(v : view::View, src : sfbase::Source, station : String, key : 
     let parts = signals::untracked(fn() { steps_own.tools.get(tk) })
     let raw_calls = settings::items(parts, "call")
     let raw_results = settings::items(parts, "result")
-    let raw_said = settings::text(step, "said")
-    let raw_hint = settings::text(step, "hint")
+    let raw_said = step.said.unwrap_or("")
+    let raw_hint = step.hint
     let (fb_said, fb_hint) = if raw_said == "" || raw_hint == "" {
-      step_call_summary(settings::text(step, "call"))
+      step_call_summary(step.call)
     } else {
       ("", "")
     }
     let step_said = if raw_said != "" { raw_said } else { fb_said }
     let step_hint = if raw_hint != "" { raw_hint } else { fb_hint }
-    let step_meta = settings::text(step, "meta")
-    let failed = settings::flag(step, "failed")
+    let step_meta = step.meta
+    let failed = step.failed
     let mut has_real_call = false
     for p in raw_calls {
       if settings::text(Some(p), "kind") != "none" {
@@ -3946,39 +3957,45 @@ fn jump_to_dispatch_target(src : sfbase::Source, station : String, key : String,
     }
   }
   guard station != "" && key != "" else { return }
-  let h = signals::untracked(fn() {
-    src.topic("history", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value
+  let items = signals::untracked(fn() {
+    sfbase::history_items_from(src, collections::ordered_map_from_array([("station", codec::Json::String(station)), ("key", codec::Json::String(key))]))
   })
-  for it in sfbase::history_items_of(h) {
-    let ik = steps_item_key(station, key, it.key())
-    let body = settings::field(Some(it.json()), "body")
-    let kind = settings::text(body, "kind")
-    let content = settings::field(body, "content")
-    if kind == "group" {
-      let gk = ik + "/group"
-      for j, r in settings::items(content, "rows") {
-        let rk = group_row_key(gk, r, j)
-        if rk != current_rk && !current_rk.starts_with(rk + "/") && r.stringify().contains(t) {
-          steps_own.opened.put(gk, true)
-          steps_own.opened.put(rk, true)
-          match it.entries() {
-            Some((e0, _)) => history_focus(station, key, e0)
-            Option::None => ()
+  for it in items {
+    let ik = steps_item_key(station, key, it.key)
+    match it.body {
+      core_bus::TypedHistoryBody::Group(g) => {
+        let gk = ik + "/group"
+        for j, r in g.rows.items {
+          let rk = group_row_key(gk, r, j)
+          let matched = match r {
+            core_bus::TypedHistoryRow::Thought(th) => th.text.contains(t) || th.first.contains(t) || th.md.raw.contains(t)
+            core_bus::TypedHistoryRow::Step(st) => st.name.contains(t) || st.hint.contains(t) || st.meta.contains(t) || st.call.contains(t) || st.said.unwrap_or("").contains(t) || st.result.unwrap_or("").contains(t)
           }
-          return
+          if rk != current_rk && !current_rk.starts_with(rk + "/") && matched {
+            steps_own.opened.put(gk, true)
+            steps_own.opened.put(rk, true)
+            match sfbase::history_item_entries(it) {
+              Some((e0, _)) => history_focus(station, key, e0)
+              Option::None => ()
+            }
+            return
+          }
         }
       }
-    } else if kind == "received" {
-      for k, task in settings::items(content, "tasks") {
-        if task.stringify().contains(t) {
-          steps_own.opened.put(ik + "/task/" + k.to_string(), true)
-          match it.entries() {
-            Some((e0, _)) => history_focus(station, key, e0)
-            Option::None => ()
+      core_bus::TypedHistoryBody::Received(rec) => {
+        for k, task in rec.tasks.items {
+          let matched = task.text.contains(t) || task.result.unwrap_or("").contains(t) || task.line.unwrap_or("").contains(t) || (match task.md { Some(m) => m.raw.contains(t); None => false })
+          if matched {
+            steps_own.opened.put(ik + "/task/" + k.to_string(), true)
+            match sfbase::history_item_entries(it) {
+              Some((e0, _)) => history_focus(station, key, e0)
+              Option::None => ()
+            }
+            return
           }
-          return
         }
       }
+      _ => ()
     }
   }
 }
@@ -4693,19 +4710,19 @@ pub fn history_focus(station : String, key : String, entry : Int) -> Unit {
 /// items in the order of their entries, each its own run of them (its first and last), so one past the ends is answered at once and one within them by halving
 /// (items without entries skipped over), then the run of items holding it walked back to its first; only an entry
 /// within the ends that halving does not find (a gap, items out of order) is looked for by the walk itself.
-fn steps_holding(loaded : Array[sfbase::HistoryItem], e : Int) -> Option[Int] {
+fn steps_holding(loaded : Array[core_bus::TypedHistoryItem], e : Int) -> Option[Int] {
   let n = loaded.length()
-  let holds = fn(j : Int) { collections::opt_map(loaded[j].entries(), fn(x) { x.0 <= e && e <= x.1 }).unwrap_or(false) }
+  let holds = fn(j : Int) { collections::opt_map(sfbase::history_item_entries(loaded[j]), fn(x) { x.0 <= e && e <= x.1 }).unwrap_or(false) }
   // the nearest item with entries from `j` toward `step`, within lo..=hi
   let near = fn(j : Int, step : Int, lo : Int, hi : Int) {
     let mut k = j
-    while k >= lo && k <= hi && loaded[k].entries() is None { k += step }
+    while k >= lo && k <= hi && sfbase::history_item_entries(loaded[k]) is None { k += step }
     if k >= lo && k <= hi { k } else { -1 }
   }
   let first = near(0, 1, 0, n - 1)
   if first < 0 { return None }
   let last = near(n - 1, -1, 0, n - 1)
-  match (loaded[first].entries(), loaded[last].entries()) {
+  match (sfbase::history_item_entries(loaded[first]), sfbase::history_item_entries(loaded[last])) {
     (Some(f), Some(l)) if e < f.0 || e > l.1 => return None
     _ => ()
   }
@@ -4717,7 +4734,7 @@ fn steps_holding(loaded : Array[sfbase::HistoryItem], e : Int) -> Option[Int] {
     let mut at = near(mid, 1, mid, hi)
     if at < 0 { at = near(mid, -1, lo, mid) }
     if at < 0 { break }
-    match loaded[at].entries() {
+    match sfbase::history_item_entries(loaded[at]) {
       Some(x) if e < x.0 => hi = at - 1
       Some(x) if e > x.1 => lo = at + 1
       Some(_) => found = at
@@ -4727,7 +4744,7 @@ fn steps_holding(loaded : Array[sfbase::HistoryItem], e : Int) -> Option[Int] {
   if found >= 0 {
     // (back over the items that hold it too, or have no entries, to the first that holds it)
     let mut k = found - 1
-    while k >= 0 && (loaded[k].entries() is None || holds(k)) {
+    while k >= 0 && (sfbase::history_item_entries(loaded[k]) is None || holds(k)) {
       if holds(k) { found = k }
       k -= 1
     }
@@ -4744,7 +4761,7 @@ fn steps_holding(loaded : Array[sfbase::HistoryItem], e : Int) -> Option[Int] {
 /// past it), the thinking and reply streaming in, the turn's state with the model.
 enum StepsRow {
   Edge
-  Item(sfbase::HistoryItem, Bool)
+  Item(core_bus::TypedHistoryItem, Bool)
   Live(String, Bool)
   Phase(core_bus::TypedHistoryPhase)
 }
@@ -4755,7 +4772,7 @@ impl Eq for StepsRow {
   fn equal(a : StepsRow, b : StepsRow) -> Bool {
     match (a, b) {
       (Edge, Edge) => true
-      (StepsRow::Item(j, x), StepsRow::Item(k, y)) => x == y && j == k
+      (StepsRow::Item(j, x), StepsRow::Item(k, y)) => x == y && (physical_equal(j, k) || j == k)
       (Live(j, x), Live(k, y)) => x == y && j == k
       (Phase(j), Phase(k)) => j == k
       _ => false
@@ -4795,20 +4812,20 @@ fn steps_head_of(src : sfbase::Source, params : collections::OrderedMap[String, 
       Some(prev) if st.value is None && st.error is None => return prev
       _ => ()
     }
-    let hv = sfbase::history_view_of(st.value)
+    let hv = sfbase::history_view_from(src, params)
     let empty = match hv { Some(x) => x.empty; Option::None => false }
     let waiting = match hv { Some(x) => empty && !x.loaded; Option::None => true }
     let (all, rows) = if waiting || empty { ([], []) } else { steps_rows_of_topic(src, params, lkey) }
     StepsHead::{
       waiting: waiting,
-      failed: match hv { Some(x) => x.failed; Option::None => "" },
+      failed: match hv { Some(x) => x.failed.unwrap_or(""); Option::None => "" },
       empty: empty,
       edge: match hv { Some(x) => x.edge; Option::None => "" },
-      more: match hv { Some(x) => x.more; Option::None => false },
-      older: match hv { Some(x) => x.older; Option::None => "" },
+      more: match hv { Some(x) => x.more.unwrap_or(false); Option::None => false },
+      older: match hv { Some(x) => x.older.unwrap_or(""); Option::None => "" },
       rows: rows.length(),
       first: match collections::arr_get(all, 0) {
-        Option::Some(i) => i.key()
+        Option::Some(i) => i.key
         Option::None => ""
       },
     }
@@ -4817,7 +4834,7 @@ fn steps_head_of(src : sfbase::Source, params : collections::OrderedMap[String, 
 
 ///|
 /// Agent `key`'s history's rows (steps_rows).
-fn steps_rows_of_topic(src : sfbase::Source, params : collections::OrderedMap[String, codec::Json], lkey : String) -> (Array[sfbase::HistoryItem], Array[StepsRow]) {
+fn steps_rows_of_topic(src : sfbase::Source, params : collections::OrderedMap[String, codec::Json], lkey : String) -> (Array[core_bus::TypedHistoryItem], Array[StepsRow]) {
   steps_rows.read(src, lkey, fn(was) {
     let st = src.topic("history", params).get()
     // (as steps_head_of's: what it read last till the core's first answer to it asked again)
@@ -4825,18 +4842,17 @@ fn steps_rows_of_topic(src : sfbase::Source, params : collections::OrderedMap[St
       Some(prev) if st.value is None && st.error is None => return prev
       _ => ()
     }
-    let h = st.value
-    steps_rows_of(h, sfbase::history_items_of(h), steps_own.only_io.get())
+    steps_rows_of(sfbase::history_view_from(src, params), steps_own.only_io.get())
   }, same=fn(a, b) { a.1 == b.1 })
 }
 
 ///|
-/// A row the same as before: the same of it, its item the same JSON (the core's deltas keep what they do not touch),
+/// A row the same as before: the same of it, its item the same value (the core's deltas keep what they do not touch),
 /// its rail running on as it did.
 fn steps_row_same(a : Option[StepsRow], b : Option[StepsRow]) -> Bool {
   match (a, b) {
     (None, None) | (Some(Edge), Some(Edge)) => true
-    (Some(StepsRow::Item(x, r)), Some(StepsRow::Item(y, s))) => x.same_ref(y) && r == s
+    (Some(StepsRow::Item(x, r)), Some(StepsRow::Item(y, s))) => r == s && (physical_equal(x, y) || x == y)
     (Some(Live(x, r)), Some(Live(y, s))) => x == y && r == s
     (Some(Phase(x)), Some(Phase(y))) => x == y
     _ => false
@@ -4844,12 +4860,12 @@ fn steps_row_same(a : Option[StepsRow], b : Option[StepsRow]) -> Bool {
 }
 
 ///|
-/// An agent's history's rows (`h`, its items `loaded`), 只看收发 (`io`) or not: the items shown, and the rows (the edge's,
+/// An agent's history's rows (`hv`), 只看收发 (`io`) or not: the items shown, and the rows (the edge's,
 /// each item's, what is in flight, the phase it is in).
-fn steps_rows_of(h : Option[codec::Json], loaded : Array[sfbase::HistoryItem], io : Bool) -> (Array[sfbase::HistoryItem], Array[StepsRow]) {
-  let hv = sfbase::history_view_of(h)
-  let all = collections::arr_filter(loaded, fn(i) { !io || !i.work() })
-  let live = match (io, hv) { (false, Some(x)) => x.live; _ => [] }
+fn steps_rows_of(hv : Option[core_bus::TypedHistoryView], io : Bool) -> (Array[core_bus::TypedHistoryItem], Array[StepsRow]) {
+  let loaded = match hv { Some(x) => x.items.to_array(); Option::None => [] }
+  let all = collections::arr_filter(loaded, fn(i) { !io || !i.work.unwrap_or(false) })
+  let live = match (io, hv) { (false, Some(x)) => x.live.to_array(); _ => [] }
   let phase = match hv { Some(x) => x.phase; Option::None => Option::None }
   let going = live.length() > 0 || phase.is_some()
   let rows : Array[StepsRow] = [.Edge]
@@ -4857,7 +4873,7 @@ fn steps_rows_of(h : Option[codec::Json], loaded : Array[sfbase::HistoryItem], i
     // the turn's rail runs on from an item to the next unless the next begins a turn of its own; from the last, to what
     // is in flight
     let rail = match collections::arr_get(all, i + 1) {
-      Some(next) => !next.has_turn()
+      Some(next) => next.turn is None
       Option::None => going
     }
     rows.push(StepsRow::Item(item, rail))
@@ -5596,15 +5612,15 @@ pub fn history_details_open(src : sfbase::Source, asks : Array[(String, collecti
 /// What agent `key`'s history on `station` says it used, in a line (its `usageLine`): what reads it is told only as the
 /// line changes, not as the rest of the history does (what streams in as the agent works: history_steps_node).
 pub fn history_usage_line(src : sfbase::Source, station : String, key : String) -> String {
-  let (name, params) = history_ask(station, key)
-  steps_usage_line.read(src, station + "\u{1}" + key, fn(_) { match sfbase::history_view_of(src.topic(name, params).get().value) { Some(hv) => hv.usage_line; Option::None => "" } }, same=fn(a, b) { a == b })
+  let (_, params) = history_ask(station, key)
+  steps_usage_line.read(src, station + "\u{1}" + key, fn(_) { match sfbase::history_view_from(src, params) { Some(hv) => hv.usage_line.unwrap_or(""); Option::None => "" } }, same=fn(a, b) { a == b })
 }
 
 ///|
 /// What agent `key`'s history on `station` says it used, each figure (its `usage`): told only as they change.
 pub fn history_usage(src : sfbase::Source, station : String, key : String) -> Array[core_bus::TypedUsageLine] {
-  let (name, params) = history_ask(station, key)
-  let usage = steps_usage.read(src, station + "\u{1}" + key, fn(_) { match sfbase::history_view_of(src.topic(name, params).get().value) { Some(hv) => match hv.usage { Some(u) => Some(u.items); Option::None => Option::None }; Option::None => Option::None } }, same=fn(a, b) {
+  let (_, params) = history_ask(station, key)
+  let usage = steps_usage.read(src, station + "\u{1}" + key, fn(_) { match sfbase::history_view_from(src, params) { Some(hv) => match hv.usage { Some(u) => Some(u.items); Option::None => Option::None }; Option::None => Option::None } }, same=fn(a, b) {
     match (a, b) {
       (Some(x), Some(y)) => physical_equal(x, y) || x == y
       (None, None) => true
