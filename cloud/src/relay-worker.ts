@@ -32,8 +32,9 @@ export interface RelayEnv {
 
 /** What `RELAY_ACCESS` says, anything else taken as `off`. */
 export function relayAccess(env: Pick<RelayEnv, "RELAY_ACCESS" | "RELAY_TOKEN_KEYS">): { RELAY_ACCESS: string; RELAY_TOKEN_KEYS: string } {
-  const keys = (env.RELAY_TOKEN_KEYS ?? "").split(",").map((k) => k.trim()).filter((k) => /^[A-Za-z0-9_-]{43}$/.test(k));
-  const access = env.RELAY_ACCESS === "observe" || env.RELAY_ACCESS === "enforce" ? env.RELAY_ACCESS : "off";
+  const keys = [...new Set((env.RELAY_TOKEN_KEYS ?? "").split(",").map((k) => k.trim()).filter((k) => /^[A-Za-z0-9_-]{43}$/.test(k)))];
+  const raw = env.RELAY_ACCESS?.trim();
+  const access = raw === "observe" || raw === "enforce" ? raw : "off";
   return access === "off" || keys.length === 0 ? { RELAY_ACCESS: "off", RELAY_TOKEN_KEYS: "" } : { RELAY_ACCESS: access, RELAY_TOKEN_KEYS: keys.join(",") };
 }
 
@@ -45,8 +46,9 @@ export function relayAccess(env: Pick<RelayEnv, "RELAY_ACCESS" | "RELAY_TOKEN_KE
  * the relay process, nor anything else that is not a relay token.
  */
 export function relayTokenOf(request: Request, url: URL): string | null {
-  const bearer = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
-  for (const candidate of [bearer, url.searchParams.get("token")]) if (candidate && isRelayToken(candidate)) return candidate;
+  const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization")?.trim() ?? "")?.[1];
+  const query = url.searchParams.get("token")?.trim();
+  for (const candidate of [bearer, query]) if (candidate && isRelayToken(candidate)) return candidate;
   return null;
 }
 
@@ -91,8 +93,13 @@ export default {
     const path = url.pathname;
     if (!publicOrigins(env).includes(url.origin)) return reply({ error: "invalid_origin" }, 421);
     // Readable from any page (as iroh-relay's own /ping is): a browser times it to pick the nearest relay.
-    if (path === "/ping" && request.method === "GET") return reply({ service: "stillfail-relay", relay: "iroh-relay-1.1.0" }, 200, { "access-control-allow-origin": "*" });
-    if (path === "/generate_204" && request.method === "GET") {
+    if (path === "/ping" && (request.method === "GET" || request.method === "HEAD")) {
+      if (request.method === "HEAD") {
+        return new Response(null, { status: 200, headers: { "content-type": "application/json", "access-control-allow-origin": "*" } });
+      }
+      return reply({ service: "stillfail-relay", relay: "iroh-relay-1.1.0" }, 200, { "access-control-allow-origin": "*" });
+    }
+    if (path === "/generate_204" && (request.method === "GET" || request.method === "HEAD")) {
       const challenge = request.headers.get("x-iroh-challenge");
       return new Response(null, { status: 204, headers: challenge && CHALLENGE.test(challenge) ? { "x-iroh-response": `response ${challenge}` } : {} });
     }
@@ -114,7 +121,18 @@ export default {
       try {
         // Fixed routing and a fresh URL keep cookies and query values from the relay process and its logs.
         const response = await env.RELAY.getByName("primary").fetch(new Request("http://relay/relay", { headers, signal: AbortSignal.timeout(15_000) }));
-        if (!response.webSocket || response.status !== 101) return reply({ error: "relay_unavailable" }, 502);
+        if (!response.webSocket || response.status !== 101) {
+          await response.body?.cancel().catch(() => {});
+          if (response.webSocket) {
+            try {
+              response.webSocket.accept();
+              response.webSocket.close(1011, "relay_unavailable");
+            } catch {
+              // Already closed or unaccepted.
+            }
+          }
+          return reply({ error: "relay_unavailable" }, 502);
+        }
         const selected = response.headers.get("sec-websocket-protocol");
         return new Response(null, { status: 101, webSocket: response.webSocket, headers: selected ? { "sec-websocket-protocol": selected } : undefined });
       } catch {
