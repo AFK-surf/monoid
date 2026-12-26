@@ -10,8 +10,8 @@ import "store"
 import "views"
 import "wire"
 
-/// The chat (7) as its station says it: who is in it, and who ever joined it where it says so.
-fn ej_said(core : ClientCore, agents : Array[String], ever : Array[String] = []) -> Unit {
+/// The chat (7) as its station says it: who is in it, and who ever joined it where it says so (`everJoined`).
+fn ej_said(core : ClientCore, agents : Array[String], ever : String = "") -> Unit {
   let sessions : Array[base_codec::Json] = []
   for key in agents { sessions.push(base_codec::json_obj([("session", base_codec::json_str(key))])) }
   let thread : Array[(String, base_codec::Json)] = [
@@ -20,13 +20,13 @@ fn ej_said(core : ClientCore, agents : Array[String], ever : Array[String] = [])
     ("last", base_codec::json_int(5)),
     ("sessions", base_codec::json_arr(sessions)),
   ]
-  if ever.length() > 0 {
-    let all : Array[base_codec::Json] = []
-    for key in ever { all.push(base_codec::json_str(key)) }
-    thread.push(("everJoined", base_codec::json_arr(all)))
-  }
+  if ever != "" { thread.push(("everJoined", ej_json(ever))) }
   let put = sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_thread_in_burst(b, TS_ST, base_codec::json_obj(thread), Some(1)) })
   ts_must(put is sql::SqlResult::Ok(_), "the chat said")
+}
+
+fn ej_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(e) => panic(e) }
 }
 
 fn ej_deleted(core : ClientCore, key : String) -> Unit {
@@ -34,14 +34,16 @@ fn ej_deleted(core : ClientCore, key : String) -> Unit {
   ts_must(told is sql::SqlResult::Ok(_), key + " deleted")
 }
 
-/// Who is in the chat as it is kept here, and all it numbers its agents by.
+/// Who is in the chat as it is kept here, and all who ever joined it, each with the number it goes by.
 fn ej_is(core : ClientCore, want : String, why : String) -> Unit {
   let got = match store::get_thread(core.db, TS_ST, 7) {
     sql::SqlResult::Ok(Some(rec)) => {
-      let thread = match base_codec::json_parse(rec.json) { base_codec::JsonParseResult::Ok(j) => j; base_codec::JsonParseResult::Err(e) => panic(e) }
+      let thread = ej_json(rec.json)
       let agents : Array[String] = []
       for s in present::cj_arr(thread, "sessions") { agents.push(j_opt_str(s, "session").unwrap_or("?")) }
-      agents.join(" ") + " of " + views::thread_ever_joined(thread).join(" ")
+      let numbers : Array[String] = []
+      for a in views::thread_agent_numbers(thread) { numbers.push(a.0 + "#" + a.1.to_string()) }
+      agents.join(" ") + " of " + numbers.join(" ")
     }
     sql::SqlResult::Ok(None) => "no chat"
     sql::SqlResult::Err(e) => panic(e.message)
@@ -54,19 +56,19 @@ test "a chat keeps who ever joined it as its agents are deleted for good, one af
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = ts_core(rt, s, "acct-ever-joined")
   ej_said(core, ["one", "two", "three", "four"])
-  ej_is(core, "one two three four of one two three four", "all of them")
+  ej_is(core, "one two three four of one#1 two#2 three#3 four#4", "all of them")
   ej_deleted(core, "two")
-  ej_is(core, "one three four of one two three four", "one in the middle")
+  ej_is(core, "one three four of one#1 two#2 three#3 four#4", "one in the middle")
   ej_deleted(core, "one")
-  ej_is(core, "three four of one two three four", "the first")
-  // (its station says the same, and whoever joined since comes after)
-  ej_said(core, ["three", "four", "five"], ever=["one", "two", "three", "four"])
-  ej_is(core, "three four five of one two three four five", "one more")
+  ej_is(core, "three four of one#1 two#2 three#3 four#4", "the first")
+  // (its station says the same, here of a chat that had more before them, and whoever joined since comes after)
+  ej_said(core, ["three", "four", "five"], ever="[7,\"two\",\"three\",\"four\"]")
+  ej_is(core, "three four five of two#8 three#9 four#10 five#11", "one more")
   ej_deleted(core, "five")
-  ej_is(core, "three four of one two three four five", "the last to join")
+  ej_is(core, "three four of two#8 three#9 four#10 five#11", "the last to join")
   // (one of no chat here changes nothing)
   ej_deleted(core, "other")
-  ej_is(core, "three four of one two three four five", "another chat's")
+  ej_is(core, "three four of two#8 three#9 four#10 five#11", "another chat's")
   ej_deleted(core, "three")
   ej_deleted(core, "four")
   ej_is(core, "no chat", "nobody is left in it")

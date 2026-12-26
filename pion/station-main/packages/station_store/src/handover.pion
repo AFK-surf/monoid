@@ -1087,6 +1087,7 @@ fn import_thread_row(
   let existing_idx = find_mapped_thread_idx(next, remote_id)
   if existing_idx >= 0 {
     let _ = catchup_mapped_thread_classification(db, next, existing_idx, r)?
+    take_ever_joined_in_tx(db, next.threads[existing_idx].local_id, r)?
     return Ok(0)
   }
   let mut surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
@@ -1218,6 +1219,7 @@ fn import_thread_row(
   match use_existing {
     Some(local_id) => {
       let _ = merge_existing_thread_classification(db, next, local_id, r)?
+      take_ever_joined_in_tx(db, local_id, r)?
       next.threads.push(
         HandoverThreadMap::{
           remote_id: remote_id,

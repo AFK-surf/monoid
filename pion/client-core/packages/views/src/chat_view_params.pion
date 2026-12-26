@@ -212,17 +212,30 @@ fn thread_member_keys(thread : base_codec::Json) -> Array[String] {
   out
 }
 
-/// All who ever joined a thread, in that order, those deleted for good too (`everJoined`, said once one was): what its
-/// agents are numbered by (chat_agent_names.pion).
-pub fn thread_ever_joined(thread : base_codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  for k in j_arr(thread, "everJoined") {
-    match k {
-      base_codec::Json::Str(s) => out.push(s)
+/// All who ever joined a thread, in that order: as its station says them (`everJoined`, once one was deleted for good: a
+/// number is how many it names no more), then whoever joined since.
+pub fn thread_ever_joined(thread : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let named : Array[String] = []
+  for p in j_arr(thread, "everJoined") {
+    out.push(p)
+    match p { base_codec::Json::Str(key) => named.push(key); _ => () }
+  }
+  for key in thread_member_keys(thread) { if !named.contains(key) { out.push(base_codec::json_str(key)) } }
+  out
+}
+
+/// The number each of those goes by there (chat_agent_names.pion): its place among them.
+pub fn thread_agent_numbers(thread : base_codec::Json) -> Array[(String, Int)] {
+  let out : Array[(String, Int)] = []
+  let mut n = 0
+  for p in thread_ever_joined(thread) {
+    match p {
+      base_codec::Json::Str(key) => { n = n + 1; out.push((key, n)) }
+      base_codec::Json::Num(more, _) => n = n + more.to_int()
       _ => ()
     }
   }
-  for k in thread_member_keys(thread) { if !out.contains(k) { out.push(k) } }
   out
 }
 

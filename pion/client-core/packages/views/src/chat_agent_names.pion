@@ -16,20 +16,22 @@ pub struct AgentNames {
   priv agents : Array[(String, Int, String)]
 }
 
-/// `joined`: the chat's sessions in the order they joined it (one not among them comes after them); `running`: the
-/// session and the model (`agent_model_said`) of each agent known here.
-pub fn AgentNames::of(joined : Array[String], running : Array[(String, String)]) -> Option[AgentNames] {
+/// `joined`: the chat's sessions in the order they joined it, each with its number (`thread_agent_numbers`; one not among
+/// them comes after them); `running`: the session and the model (`agent_model_said`) of each agent known here.
+pub fn AgentNames::of(joined : Array[(String, Int)], running : Array[(String, String)]) -> Option[AgentNames] {
   if joined.length() < 2 && running.length() < 2 { return None }
   let agents : Array[(String, Int, String)] = []
-  let at = fn(key : String) -> Int {
-    for i in 0..<agents.length() { if agents[i].0 == key { return i } }
-    agents.push((key, agents.length() + 1, ""))
-    agents.length() - 1
-  }
-  for key in joined { at(key) |> ignore }
+  let mut last = 0
+  for j in joined { agents.push((j.0, j.1, "")); last = j.1 }
   for a in running {
-    let i = at(a.0)
-    agents[i] = (a.0, agents[i].1, a.1)
+    let mut at = -1
+    for i in 0..<agents.length() { if agents[i].0 == a.0 { at = i } }
+    if at < 0 {
+      last = last + 1
+      agents.push((a.0, last, a.1))
+    } else {
+      agents[at] = (a.0, agents[at].1, a.1)
+    }
   }
   if agents.length() < 2 { None } else { Some(AgentNames::{ agents }) }
 }
@@ -62,7 +64,7 @@ pub fn agent_model_said(name : Option[String], lang : String) -> String {
 }
 
 /// A chat's agents, each called what tells it from the others (`joined`: `AgentNames::of`'s), and those names.
-pub fn agents_told_apart(agents : Array[ShownChatAgent], joined : Array[String], lang : String) -> Option[AgentNames] {
+pub fn agents_told_apart(agents : Array[ShownChatAgent], joined : Array[(String, Int)], lang : String) -> Option[AgentNames] {
   let running : Array[(String, String)] = []
   for a in agents { running.push((a.key(), agent_model_said(a.as_typed().session.model_name, lang))) }
   let names = AgentNames::of(joined, running)

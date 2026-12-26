@@ -1,5 +1,5 @@
-// Who ever joined a chat is kept as one of its agents is deleted for good (station_store's ever_joined.pion), and said to
-// apps with the chat (`everJoined`), so the others go by the numbers they had.
+// Who ever joined a chat is kept as one of its agents is deleted for good (station_store's ever_joined.pion), goes with
+// the chat to another station and is said to apps with it (`everJoined`), so the others go by the numbers they had.
 
 import "base_codec"
 import "builders_core"
@@ -8,6 +8,7 @@ import "readops_core"
 import "readops_views"
 import "sql_db"
 import "station_store"
+import "station_sys"
 
 // Chat 7, `keys` in it since one after another.
 fn ej_chat(keys : Array[String]) -> station_store::Store {
@@ -32,7 +33,7 @@ fn ej_deletes(st : station_store::Store, key : String, rollback~ : Bool = false)
 fn ej_said(st : station_store::Store) -> String {
   let keys = fn(chat : base_codec::Json) -> String {
     match base_codec::json_get(chat, "everJoined") {
-      Some(Arr(xs)) => { let out : Array[String] = []; for x in xs { match x { Str(s) => out.push(s); _ => out.push("?") } }; out.join(" ") }
+      Some(Arr(xs)) => { let out : Array[String] = []; for x in xs { match x { Str(s) => out.push(s); _ => out.push(base_codec::json_stringify(x)) } }; out.join(" ") }
       _ => "none"
     }
   }
@@ -83,4 +84,82 @@ test "ever joined: nothing is kept for a chat with nobody left, one given up on 
   debug_assert(old.db.exec("ALTER TABLE threads DROP COLUMN ever_joined").is_ok(), "a store from before")
   ej_deletes(old, "b")
   debug_assert(dm_count(old.db, "SELECT COUNT(*) AS n FROM thread_sessions", []) == 1L, "deleted all the same")
+}
+
+test "ever joined: of more than a hundred deleted, the first are only counted" {
+  let st = ej_chat(["a"])
+  for i in 1..<104 {
+    dm_insert_session(st.db, "k" + i.to_string())
+    ej_joins(st, "k" + i.to_string(), (20 + i).to_int64())
+    ej_deletes(st, "k" + i.to_string())
+  }
+  let named : Array[String] = []
+  for i in 4..<104 { named.push("k" + i.to_string()) }
+  // (the one deleted last was still in it, and is one more)
+  ej_is(st, "a 2 k3 " + named.join(" "), "a chat of one, with others for a while")
+  dm_insert_session(st.db, "b")
+  ej_joins(st, "b", 200L)
+  dm_insert_session(st.db, "c")
+  ej_joins(st, "c", 201L)
+  ej_deletes(st, "b")
+  ej_is(st, "a 3 " + named.join(" ") + " b c", "nobody in it is let go of")
+}
+
+// The chat goes from `from` to `to` with `live` in it, as a move gives its rows; what gives it up again there.
+fn ej_moves(from : station_store::Store, to : station_store::Store, live : Array[String]) -> station_store::HandoverImportState {
+  let mut state = station_store::HandoverImportState::new("st-b", "/b", "/a", "coming:w", here_station=Some("st-a"))
+  for of in [("sessions", live), ("threads", ["7"]), ("thread_sessions", ["7"])] {
+    for k in of.1 {
+      let id = if of.0 == "sessions" { base_codec::json_str(k) } else { base_codec::json_int(7) }
+      let rows = match station_store::chat_page(from.db, of.0, id, keys=live) { Ok(r) => r; Err(e) => panic(e.message) }
+      state = match station_store::import_rows_tx(to.db, state, of.0, rows) { Ok(r) => r.1; Err(e) => panic(e.message) }
+    }
+  }
+  state
+}
+
+fn ej_kept_is(db : sql_db::Db, want : String, why : String) -> Unit {
+  let got = text_column(ma_row(db, "SELECT COALESCE(ever_joined,'none') AS v FROM threads"), "v")
+  debug_assert(got == want, why + ": " + got + ", not " + want)
+}
+
+test "ever joined: a chat that moves takes it along, over the copy a station kept of it too" {
+  let there = ej_chat(["a", "b", "c", "d"])
+  ej_deletes(there, "b")
+  // (this station had it when `a` was alone in it)
+  let here = ej_chat(["a"])
+  let all = "[\"a\",\"b\",\"c\",\"d\"]"
+  let undo = ej_moves(there, here, ["a", "c", "d"])
+  ej_kept_is(here.db, all, "come back here")
+  // (what is given again as it moves is taken the same way, and given up on it is its number here too)
+  dm_insert_session(there.db, "e")
+  ej_joins(there, "e", 50L)
+  ej_deletes(there, "d")
+  let row = match station_store::chat_page(there.db, "threads", base_codec::json_int(7)) { Ok(r) => r; Err(e) => panic(e.message) }
+  let undo = match station_store::import_rows_tx(here.db, undo, "threads", row) { Ok(r) => r.1; Err(e) => panic(e.message) }
+  let more = "[\"a\",\"b\",\"c\",\"d\",\"e\"]"
+  ej_kept_is(here.db, more, "one more deleted as it moved")
+  debug_assert(here.db.tx_err(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, undo) }, fn(e : sql_db::SqlError) -> sql_db::SqlError { e }).is_ok(), "given up on")
+  ej_kept_is(here.db, more, "the move given up on")
+  // (one with somebody in it here whom the other station does not name stays as it is here)
+  let mixed = ej_chat(["a", "x"])
+  let _ = ej_moves(there, mixed, ["a", "c", "e"])
+  ej_kept_is(mixed.db, "none", "with another in it")
+}
+
+test "ever joined: a chat handed to another station takes it along, and back" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("ever-joined")
+  let b = lr_station("ever-joined", "station-b")
+  dm_insert_session(a.db, "chat:second")
+  lr_run(a, "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT id,'chat:second','chat',1200 FROM threads WHERE home=?1")
+  ej_deletes(station_store::Store::{ db: a.db, path: a.dir + "/stillfail.db", schema_version: 13, tracker: station_store::TimedTracker::new(), efforts_index: false }, "chat:second")
+  let both = "[\"" + LR_KEY + "\",\"chat:second\"]"
+  ej_kept_is(a.db, both, "one deleted")
+  lr_move(w, a, b, 10000L)
+  ej_kept_is(b.db, both, "handed over")
+  lr_move(w, b, a, 20000L)
+  ej_kept_is(a.db, both, "and back")
+  a.db.close()
+  b.db.close()
 }
