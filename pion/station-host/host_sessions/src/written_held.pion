@@ -4,6 +4,7 @@ import "host_shim"
 import "host_upkeep"
 import "sql_db"
 import "station_drivers"
+import "station_store"
 import "station_sys"
 
 // The messages a process holds unread whose turn is over here while the process itself is not seen to be (the connection
@@ -32,8 +33,6 @@ struct HeldRunner {
   mut away : Bool
   // Its session file, read once it is over, to say what of its messages it had (written_ids.pion).
   look : Option[WrittenLook]
-  // The turn cut off, and its thread, that is gone on with then (adopt_turn.pion `auto_resume_turn_with`).
-  mut resume : Option[(String, Int64)]
 }
 
 fn HeldRunner::later(self : HeldRunner, now : Int64) -> Unit {
@@ -106,7 +105,7 @@ fn written_holder_over(owner : TurnOwner, key : String, id : String) -> Bool {
 }
 
 fn written_hold(owner : TurnOwner, key : String, id : String, who : Option[(Int, Int64)], away~ : Bool = false, look~ : Option[WrittenLook] = None) -> Unit {
-  owner.failover.held_runners.set(key, HeldRunner::{ id, who, at: host_shim::wall_ms(), due: owner.mono_ms(), wait: HELD_FIRST_MS, asked: false, away, look, resume: None })
+  owner.failover.held_runners.set(key, HeldRunner::{ id, who, at: host_shim::wall_ms(), due: owner.mono_ms(), wait: HELD_FIRST_MS, asked: false, away, look })
 }
 
 // The runner of `key`'s slot `stamp` noted with its turn as not seen to be over (`SteerQueue::lost`). Busy with that turn,
@@ -176,9 +175,10 @@ fn written_unhold(owner : TurnOwner, key : String) -> Unit {
 }
 
 // Whether messages held for `key` still wait for the runner to be over: none was let go of (a person's stop), and its
-// session is here, archived or not.
+// session is here, archived or not. Or the turn cut off does, to go on (adopt_turn.pion `auto_resume_turn_with`).
 fn written_held_waits(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   if !owner.failover.held_runners.contains(key) { return false }
+  if owner.failover.unbound_resumes.contains(key) { return true }
   let now = match owner.active.get(key) { Some(run) => run.turn; None => "" }
   if written_ids_kept(db).unwrap_or(false) && !(db.first("SELECT 1 FROM written_ids WHERE session=?1 AND turn<>?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(now)]) is Ok(None)) { return true }
   if !written_steers_kept(db).unwrap_or(true) { return false }
@@ -213,12 +213,28 @@ fn written_held_ended(db : sql_db::Db, owner : TurnOwner, key : String, id : Str
   let h = match owner.failover.held_runners.get(key) { Some(h) if h.id == id => h; _ => return false }
   if over {
     match written_given(db, owner, key, found~) {
-      Ok(_) => { owner.left_drop(id); return true }
+      Ok(_) => {
+        owner.left_drop(id)
+        // (what waits again, or no longer does, by its file)
+        if h.look.is_some() { match station_store::count_pending_in_tx(db, key) { Ok(n) => told_session_pending(owner, key, n); Err(_) => () } }
+        return true
+      }
       Err(e) => log_err("messages held not given back: " + e.message)
     }
   }
   h.later(owner.mono_ms())
   false
+}
+
+// The same, and the turn that waited for it gone on with (`go`), unless a person stopped it meanwhile
+// (`stop_put_off_resume`) or it is the next station's (`settle_login_holds_for_handover`).
+fn written_held_over(db : sql_db::Db, owner : TurnOwner, key : String, id : String, over : Bool, found : Map[String, Bool], go : (String, Int64) -> Unit, log_err : (String) -> Unit) -> Bool {
+  if !written_held_ended(db, owner, key, id, over, found, log_err) { return false }
+  if owner.failover.unbound_resumes.get(key) is Some((turn, tid)) {
+    let _ = owner.failover.unbound_resumes.remove(key)
+    go(turn, tid)
+  }
+  true
 }
 
 // The messages held for `key` given again: those of every turn but the one under way. Held till the store took all of
@@ -233,7 +249,8 @@ fn written_given(db : sql_db::Db, owner : TurnOwner, key : String, found~ : Map[
     }
     _ => false
   }
-  written_ids_settle(db, key, now, found, host_shim::wall_ms())?
+  let looked = match owner.failover.held_runners.get(key) { Some(h) => match h.look { Some(l) => l.turn; None => "" }; None => "" }
+  written_ids_settle(db, key, now, looked, found, host_shim::wall_ms())?
   if written_steers_kept(db)? {
     for r in db.all("SELECT DISTINCT turn FROM written_steers WHERE session=?1 AND turn<>?2", [base_codec::json_str(key), base_codec::json_str(now)])? { written_steers_back(db, key, text_column(r, "turn"))? }
   }

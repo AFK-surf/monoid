@@ -350,8 +350,8 @@ fn auto_resume_turn_with(
 ) -> Unit {
   // (a turn begun since, and kept until its account is there, is what goes on)
   if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.held(key) { return }
-  // (once its process is over, with what that held: written_held.pion, `HeldRunner::resume`)
-  if owner.failover.held_runners.get(key) is Some(h) { if tid > 0L { h.resume = Some((turn, tid)) }; return }
+  // (once its process is over, with what that held: written_held.pion `written_held_over`)
+  if owner.failover.held_runners.contains(key) { owner.failover.unbound_resumes.set(key, (turn, tid)); return }
   let srow = match db.first(
     "SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)",
     [base_codec::json_str(key)],

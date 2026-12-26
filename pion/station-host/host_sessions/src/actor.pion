@@ -2218,9 +2218,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(HeldEnded(key,id,over,found)) => {
                 let said : Map[String, Bool] = Map::new()
                 for f in found { said.set(f.0, f.1) }
-                let resume = match owner.failover.held_runners.get(key) { Some(h) => h.resume; None => None }
-                if written_held_ended(db,owner,key,id,over,said,fn(e : String) -> Unit { io_eprintln(w,e) }) {
-                  match resume { Some((turn,tid)) => launch_auto_resume_turn(w,s,engine,db,owner,key,turn,tid); None => () }
+                if written_held_over(db,owner,key,id,over,said,fn(turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w,s,engine,db,owner,key,turn,tid) },fn(e : String) -> Unit { io_eprintln(w,e) }) {
                   match deliver_pending(w,s,engine,db,owner,only_keys=Some([key])) { Err(e) => io_eprintln(w,e); _ => () }
                 }
               }

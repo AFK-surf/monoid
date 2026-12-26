@@ -14,15 +14,13 @@ let WRITTEN_IDS_DDL : String = "CREATE TABLE IF NOT EXISTS written_ids (session 
 fn written_ids_kept(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] { db.has_schema("table", "written_ids") }
 
 // The name `p` is written to `key`'s Claude Code under in `turn`, "" where it has none: nothing in it, or not kept.
-// `first`: the turn begins with it.
-fn written_id_for(db : sql_db::Db, key : String, turn : String, p : PendingInput, at : Int64, first~ : Bool = false) -> String {
+fn written_id_for(db : sql_db::Db, key : String, turn : String, p : PendingInput, at : Int64) -> String {
   let refs = written_refs(p)
   if refs.length() == 0 { return "" }
   let uuid = fresh_id()
   if uuid == "" { return "" }
   let kept = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     if !written_ids_kept(t)? { t.exec(WRITTEN_IDS_DDL)? }
-    if first { let _ = t.run("DELETE FROM written_ids WHERE session=?1 AND turn<>?2", [base_codec::json_str(key), base_codec::json_str(turn)])? }
     for r in refs {
       let _ = t.run(
         "INSERT INTO written_ids(session,turn,uuid,sid,at,kind,thread,n) SELECT ?1,?2,?3,COALESCE((SELECT runtime_session_id FROM sessions WHERE key=?1),''),?4,?5,?6,?7",
@@ -41,13 +39,21 @@ fn line_named(line : String, mark : String) -> String {
   if uuid == "" { line } else { "{\"uuid\":" + base_codec::json_stringify(base_codec::json_str(uuid)) + "," + line.slice(1, line.length()) }
 }
 
+// `turn` of `key` begins, with a message or none, on whatever runtime: the names of those before it go, or they would keep
+// a message it is given again from being judged by its own.
+fn written_ids_begin(db : sql_db::Db, key : String, turn : String) -> Result[Unit, sql_db::SqlError] {
+  if written_ids_kept(db)? { let _ = db.run("DELETE FROM written_ids WHERE session=?1 AND turn<>?2", [base_codec::json_str(key), base_codec::json_str(turn)])? }
+  Ok(())
+}
+
 fn written_ids_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {
   if written_ids_kept(t)? { let _ = t.run("DELETE FROM written_ids WHERE session=?1", [base_codec::json_str(key)])? }
   Ok(())
 }
 
-// Where a session file is looked for, and the names looked for in it, each with when it was written.
+// Where a session file is looked for, and the names of `turn` looked for in it, each with when it was written.
 struct WrittenLook {
+  turn : String
   home : String
   sid : String
   cwd : String
@@ -72,7 +78,7 @@ let LOOK_CHUNK : Int64 = 1048576L
 
 // What the file says of each name: whether it is there (true), or surely never was (false). One it does not settle is left
 // out. Read from its end, in chunks, never whole in memory. Only the last chunk's lines are parsed: what came after a
-// write stands behind it.
+// write stands behind it, all of it only where they begin before the write.
 fn WrittenLook::run(self : WrittenLook, chunk~ : Int64 = LOOK_CHUNK) -> Map[String, Bool] {
   let out : Map[String, Bool] = Map::new()
   if self.names.length() == 0 { return out }
@@ -97,8 +103,9 @@ fn WrittenLook::run(self : WrittenLook, chunk~ : Int64 = LOOK_CHUNK) -> Map[Stri
     end = from
   }
   if written_file_size(path) != Some(size) { return out }
-  let (at_once, since) = tail_says(tail)
-  if at_once { for name in self.names { if !out.contains(name.0) && since < name.1 { out.set(name.0, false) } } }
+  let (at_once, from, since) = tail_says(tail)
+  let whole = size <= chunk
+  if at_once { for name in self.names { if !out.contains(name.0) && since < name.1 && (whole || (from > 0L && from < name.1)) { out.set(name.0, false) } } }
   out
 }
 
@@ -112,10 +119,11 @@ fn written_file_size(path : String) -> Option[Int64] {
   }
 }
 
-// What a file's last lines say: whether the Claude Code that wrote them writes a message as it takes it, and when it last
-// answered, or took a queued message under no name, which may be any (0: neither in these).
-fn tail_says(tail : String) -> (Bool, Int64) {
+// What a file's last lines say: whether the Claude Code that wrote them writes a message as it takes it, when the first
+// message among them came (0: none), and when it last answered, or took a queued message under no name, which may be any (0: neither in these).
+fn tail_says(tail : String) -> (Bool, Int64, Int64) {
   let mut version = ""
+  let mut from = 0L
   let mut since = 0L
   for line in tail.split("\n") {
     let entry = match base_codec::json_parse(line) { Ok(e) => e; Err(_) => continue }
@@ -124,17 +132,21 @@ fn tail_says(tail : String) -> (Bool, Int64) {
     let what = prop(entry, "attachment")
     // (what its own background tasks tell it is queued under none either)
     let unnamed = field(what, "type") == "queued_command" && field(what, "source_uuid") == "" && field(what, "commandMode") != "task-notification"
-    if (field(entry, "type") == "assistant" || unnamed) && js_json::js_parse_iso(field(entry, "timestamp")) is Some(ms) && ms.to_int64() > since { since = ms.to_int64() }
+    let said = field(entry, "type") == "assistant"
+    if !said && !unnamed && field(entry, "type") != "user" { continue }
+    let at = match js_json::js_parse_iso(field(entry, "timestamp")) { Some(ms) => ms.to_int64(); None => continue }
+    if from == 0L { from = at }
+    if (said || unnamed) && at > since { since = at }
   }
-  (writes_at_once(version), since)
+  (writes_at_once(version), from, since)
 }
 
 // As the station starts: each turn cut off whose writes were named is held till its process is over and its file was read
 // (written_held.pion). Before `written_steers_left`, which gives nothing of a session held so. Not one a person's stop
-// ended (`stopped`), nor one followed here.
+// ended (`stopped`), nor one followed here, nor of a chat that is another station's now.
 fn written_ids_left(w : World, db : sql_db::Db, owner : TurnOwner, stopped : Map[String, String], log_err : (String) -> Unit) -> Unit {
   if !written_ids_kept(db).unwrap_or(false) { return }
-  let rows = match db.all("SELECT DISTINCT w.session, w.turn FROM written_ids w JOIN turns t ON t.id=w.turn AND t.session_key=w.session JOIN sessions s ON s.key=w.session WHERE s.runtime='claude' AND (t.ended_at IS NULL OR t.detail='other: cut off by restart') AND w.turn=(SELECT u.id FROM turns u WHERE u.session_key=w.session ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1)", []) {
+  let rows = match db.all("SELECT DISTINCT w.session, w.turn FROM written_ids w JOIN turns t ON t.id=w.turn AND t.session_key=w.session JOIN sessions s ON s.key=w.session WHERE s.runtime='claude' AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND (t.ended_at IS NULL OR t.detail='other: cut off by restart') AND w.turn=(SELECT u.id FROM turns u WHERE u.session_key=w.session ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1)", []) {
     Ok(rows) => rows
     Err(e) => { log_err("names of messages written not looked at: " + e.message); return }
   }
@@ -163,16 +175,16 @@ fn written_look(w : World, db : sql_db::Db, owner : TurnOwner, key : String, tur
   }
   if names.length() == 0 { return None }
   let (home, _) = login_of(w, owner.data, ran_on(db, key, sid, text_column(row, "profile")))
-  if home == "" { None } else { Some(WrittenLook::{ home, sid, cwd: text_column(row, "cwd"), names: ImmArray::from_array(names) }) }
+  if home == "" { None } else { Some(WrittenLook::{ turn, home, sid, cwd: text_column(row, "cwd"), names: ImmArray::from_array(names) }) }
 }
 
-// What the file said taken into the store, in one transaction, before what `key`'s process held is given again: what it
+// What the file said of `looked`'s messages (""; it was not read) taken into the store, in one transaction, before what `key`'s process held is given again: what it
 // had is delivered, what it never had waits again. The names go.
-fn written_ids_settle(db : sql_db::Db, key : String, now : String, found : Map[String, Bool], at : Int64) -> Result[Unit, sql_db::SqlError] {
+fn written_ids_settle(db : sql_db::Db, key : String, now : String, looked : String, found : Map[String, Bool], at : Int64) -> Result[Unit, sql_db::SqlError] {
   if !written_ids_kept(db)? { return Ok(()) }
   let whose = [base_codec::json_str(key), base_codec::json_str(now)]
-  let rows = db.all("SELECT uuid,at,kind,thread,n FROM written_ids WHERE session=?1 AND turn<>?2", whose)?
-  if rows.length() == 0 { return Ok(()) }
+  let rows = if looked == "" || looked == now { [] } else { db.all("SELECT uuid,at,kind,thread,n FROM written_ids WHERE session=?1 AND turn=?2", [whose[0], base_codec::json_str(looked)])? }
+  if rows.length() == 0 && db.first("SELECT 1 FROM written_ids WHERE session=?1 AND turn<>?2 LIMIT 1", whose)?.is_none() { return Ok(()) }
   // (one written twice under two names is had if either is, and never had only if neither ever was)
   let had : Map[String, Bool] = Map::new()
   let unsure : Map[String, Bool] = Map::new()
@@ -199,11 +211,12 @@ fn written_ids_settle(db : sql_db::Db, key : String, now : String, found : Map[S
 }
 
 // Whether the store itself shows the message `r` is not to be given again: the agent said something in its thread since it
-// was written, or a person changed it.
+// was written (of a letter, wrote one: the answer to it stands in its sender's chat), or a person changed it.
 fn written_answered(t : sql_db::Db, key : String, kind : Int, r : Map[String, base_codec::Json]) -> Result[Bool, sql_db::SqlError] {
   let (thread, n) = (sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"))
   // (what came since a write as the station went is among a thread's last)
   let last = "SELECT 1 FROM (SELECT n,author_kind,author,at,target FROM entries WHERE thread=?1 ORDER BY n DESC LIMIT 256) WHERE "
   if t.first(last + "author_kind='agent' AND author=?2 AND at>=?3 LIMIT 1", [thread, base_codec::json_str(key), sql_db::row_val(r, "at")])?.is_some() { return Ok(true) }
+  if kind == 1 && t.first("SELECT 1 FROM (SELECT author_kind,author,at FROM letters ORDER BY rowid DESC LIMIT 256) WHERE author_kind='agent' AND author=?1 AND at>=?2 LIMIT 1", [base_codec::json_str(key), sql_db::row_val(r, "at")])?.is_some() { return Ok(true) }
   Ok(kind == 0 && t.first(last + "target=CAST(?2 AS INTEGER) LIMIT 1", [thread, n])?.is_some())
 }

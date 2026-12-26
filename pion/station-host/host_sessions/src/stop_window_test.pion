@@ -504,16 +504,19 @@ test "stop window: words that may not have arrived are said so by whatever goes 
   }
 }
 
-// A turn the last restart cut off, whose resume waits here for its room, its login, a loan, a place on its account or
-// its workspace.
+// A turn the last restart cut off, whose resume waits here for its room, its login, a loan, a place on its account, its
+// workspace or the end of the process it had (written_held.pion).
 fn sw_resume_waits(rig : StopWindowRig, how : String, key : String, unread : Bool) -> Unit {
   let (owner, turn) = (rig.owner, "t-" + key)
   owner.active_drop(key)
   debug_assert(leave_to_next(rig.db, key, turn, unread).is_ok(), "left by the last stop")
   if how == "room" { debug_assert(owner.rooms.start(key, true), "in use") }
+  if how == "held" { written_hold(owner, key, "r-" + key, None) }
   adopt_cut_off_turns_with(rig.engine, rig.db, owner, Map::new(), true, 2000L,
     fn(key : String, turn : String, tid : Int64) -> Unit {
       match how {
+        "held" => auto_resume_turn_with(None, rig.db, owner, key, turn, tid, fn(_row : Map[String, base_codec::Json]) -> Bool { false },
+          fn(_row : Map[String, base_codec::Json], _words : String, _pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { panic("not begun") }, 2000L)
         "login" => auto_resume_turn_with(None, rig.db, owner, key, turn, tid, fn(_row : Map[String, base_codec::Json]) -> Bool { true },
           fn(_row : Map[String, base_codec::Json], _words : String, _pending : Option[PendingInput]) -> Result[ResumeTurnOutcome, (Int, String)] { panic("not begun") }, 2000L)
         "loan" => owner.retries.borrow_queue_set(BorrowQueueKind::AutoResume, key, BorrowRetry::{ key, host: "h", cache: "c", turn, tid, due_mono_ms: 9000L, scheduled_at: 0L })
@@ -530,7 +533,7 @@ fn sw_resume_waits(rig : StopWindowRig, how : String, key : String, unread : Boo
 
 test "stop window: a restart's resume still waiting as the station stops is the next process's, its chat told nothing" (w : World) {
   station_sys::set_world(w)
-  let ways = ["room", "login", "loan", "place", "workspace"]
+  let ways = ["room", "login", "loan", "place", "workspace", "held"]
   let keys : Array[String] = []
   for how in ways { keys.push(how); keys.push(how + "-unread") }
   let rig = sw_rig("stop-window-waits", keys)
@@ -569,7 +572,7 @@ test "stop window: a restart's resume that waited is left to a person behind a n
   rig.close()
 }
 
-// Chats whose restart's resume waits for its room or its workspace, each stopped by a person the two ways there are: the
+// Chats whose restart's resume waits for its room, its workspace or its process, each stopped by a person the two ways there are: the
 // chat's own stop, and its thread's as the hub gives it.
 fn sw_put_off_stopped(w : World, rig : StopWindowRig, keys : Array[String]) -> Unit {
   let jobs = waiting_jobs(rig.dir)
@@ -577,7 +580,7 @@ fn sw_put_off_stopped(w : World, rig : StopWindowRig, keys : Array[String]) -> U
     let key = keys[i]
     rig.owner.active_drop(key)
     debug_assert(end_cut_off_in_db(rig.db, key, "t-" + key, 1500L, bind_notice=false) is Ok(true) && rig.db.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "cut off")
-    sw_resume_waits(rig, if key.starts_with("room") { "room" } else { "workspace" }, key, false)
+    sw_resume_waits(rig, key.split("-")[0], key, false)
     if key.ends_with("-thread") {
       let inbox = station_store::HubInboxScope::{ hub_id: "ws://hub.example/v1/hub/ws", station_id: "st", workspace_id: "W1", seq: (i + 1).to_int64(), msg_id: "stop-" + key }
       debug_assert(stop_remote_connect_sessions(rig.db, rig.owner, jobs, "chat", "CHAT", (i + 1).to_string(), "W1", 2500L, fn(_k : String) -> Result[Unit, (Int, String)] { Ok(()) }, hub_inbox_key=Some(inbox)) is Ok(()), key + ": thread stopped")
@@ -590,7 +593,7 @@ fn sw_put_off_stopped(w : World, rig : StopWindowRig, keys : Array[String]) -> U
 
 test "stop window: a restart's resume a person stopped as it waited is not the next process's" (w : World) {
   station_sys::set_world(w)
-  let keys = ["room", "room-thread", "workspace", "workspace-thread"]
+  let keys = ["room", "room-thread", "workspace", "workspace-thread", "held", "held-thread"]
   let rig = sw_rig("stop-window-stopped-waits", keys)
   sw_put_off_stopped(w, rig, keys)
   host_runtime::cancel(rig.leaving)
@@ -602,14 +605,18 @@ test "stop window: a restart's resume a person stopped as it waited is not the n
   rig.close()
 }
 
-test "stop window: a restart's resume a person stopped as it waited does not begin once its room or workspace is there" (w : World) {
+test "stop window: a restart's resume a person stopped as it waited does not begin once its room or workspace is there, or its process over" (w : World) {
   station_sys::set_world(w)
-  let keys = ["room", "room-thread", "workspace", "workspace-thread"]
+  let keys = ["room", "room-thread", "workspace", "workspace-thread", "held", "held-thread"]
   let rig = sw_rig("stop-window-stopped-lifted", keys)
   let (owner, jobs) = (rig.owner, waiting_jobs(rig.dir))
   sw_put_off_stopped(w, rig, keys)
   let bad : Array[String] = []
   scope(w, fn(s : Scope) -> Unit {
+    // (its process over, its end asked before the stop)
+    for key in ["held", "held-thread"] {
+      let _ = written_held_over(rig.db, owner, key, "r-" + key, true, Map::new(), fn(_turn : String, _tid : Int64) -> Unit { bad.push(key + " began") }, fn(why : String) -> Unit { panic(why) })
+    }
     // (in no workspace yet: a room's resume that began would wait for that next)
     for key in ["room", "room-thread"] {
       handle_release(w, s, rig.engine, rig.db, jobs, owner, key, false, None, None, None)
