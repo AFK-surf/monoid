@@ -445,7 +445,14 @@ export class ServiceStatus extends DurableObject<Env> {
     for (const { id, found } of checks) {
       const ok = found === "up" ? 1 : 0;
       const failed = found === "down" ? 1 : 0;
-      this.ctx.storage.sql.exec("INSERT INTO last (service, at, found, fails) VALUES (?, ?, ?, ?) ON CONFLICT (service) DO UPDATE SET at = excluded.at, found = excluded.found, fails = CASE WHEN excluded.fails = 0 THEN 0 ELSE last.fails + 1 END", id, now, found, failed);
+      this.ctx.storage.sql.exec(
+        "INSERT INTO last (service, at, found, fails) VALUES (?, ?, ?, ?) ON CONFLICT (service) DO UPDATE SET at = excluded.at, found = CASE WHEN excluded.found = 'down' AND last.found = 'degraded' AND last.fails + 1 < ? THEN 'degraded' ELSE excluded.found END, fails = CASE WHEN excluded.fails = 0 THEN 0 ELSE last.fails + 1 END",
+        id,
+        now,
+        found,
+        failed,
+        DOWN_AFTER,
+      );
       this.ctx.storage.sql.exec("INSERT INTO days (service, day, ok, total) VALUES (?, ?, ?, 1) ON CONFLICT (service, day) DO UPDATE SET ok = ok + excluded.ok, total = total + 1", id, today, ok);
     }
     this.ctx.storage.sql.exec("DELETE FROM days WHERE day <= ?", today - DAYS);

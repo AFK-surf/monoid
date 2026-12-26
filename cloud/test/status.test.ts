@@ -349,7 +349,8 @@ test("status checks survive RelayLoad errors, isolate degraded from consecutive 
     await cron();
     assert.deepEqual(states(await status()), { site: "up", share: "up", api: "up", releases: "up", [own]: "up", 北京: "up" });
 
-    // 2. A degraded check must stay degraded but must not count toward DOWN_AFTER consecutive down checks.
+    // 2. A degraded check must stay degraded on the first failure, flip to down on the 2nd consecutive failure,
+    //    and return to up only on an actual up sample.
     const statusNs = (await h.mf.getDurableObjectNamespace("SERVICE_STATUS", "api")) as unknown as {
       idFromName(name: string): unknown;
       get(id: unknown): {
@@ -364,9 +365,18 @@ test("status checks survive RelayLoad errors, isolate degraded from consecutive 
     assert.equal(degradedView.state, "degraded");
     assert.equal(degradedView.days.at(-1), 0);
     await statusDo.record([{ id: relayId, found: "down" }]);
-    assert.equal((await statusDo.view([relayId]))[0]!.state, "up");
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "degraded");
+    // A subsequent degraded check resets the consecutive failure count without claiming up.
+    await statusDo.record([{ id: relayId, found: "degraded" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "degraded");
+    await statusDo.record([{ id: relayId, found: "down" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "degraded");
     await statusDo.record([{ id: relayId, found: "down" }]);
     assert.equal((await statusDo.view([relayId]))[0]!.state, "down");
+    await statusDo.record([{ id: relayId, found: "degraded" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "degraded");
+    await statusDo.record([{ id: relayId, found: "up" }]);
+    assert.equal((await statusDo.view([relayId]))[0]!.state, "up");
 
     // 3. Future-dated rows (e.g., clock stepped backward) must never expand days past DAYS (30).
     assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 2 * 86_400 }) })).status, 200);
