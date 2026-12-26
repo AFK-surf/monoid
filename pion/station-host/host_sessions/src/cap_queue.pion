@@ -466,6 +466,16 @@ fn cap_check_and_enqueue(
   admitted
 }
 
+// Re-check the live catalog on every spill, including for old and handed-off threads.
+// Never narrow the saved bind to today's set of accounts serving the model.
+fn cap_workspace_model(db : sql_db::Db, row : Map[String, base_codec::Json], key : String) -> Bool {
+  if text_column(row, "model") == "" || !(key.starts_with("plugin:") || text_column(row, "connect").starts_with("plugin:")) { return false }
+  match db.first("SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND t.surface LIKE 'plugin:%' AND t.thread_ts=?2 LIMIT 1", [base_codec::json_str(key), base_codec::json_str(station_store::WORKSPACE_THREAD)]) {
+    Ok(None) => false
+    _ => true
+  }
+}
+
 fn cap_decide(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -527,7 +537,7 @@ fn cap_decide(
           let returning_chat = cap_has_context(db, row, key, prof_id)
           if !pinned && !returning_chat {
             let listed = parse_session_profiles(row)
-            match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key), speed=text_column(row, "speed")) {
+            match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, serving_first=cap_workspace_model(db, row, key), exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key), speed=text_column(row, "speed")) {
               Ok(next_p) if next_p.id != prof_id => {
                 match cap_account_state(w_opt, snap_h, owner, cfg, next_p.id, key) {
                   Some((np, _, nc, nact, _, _, _)) if !station_drivers::is_session_capped(np, nc, nact) => {
@@ -631,7 +641,7 @@ fn cap_decide(
   }
   if !pinned && !returning {
     let listed = parse_session_profiles(row)
-    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key), speed=text_column(row, "speed")) {
+    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, serving_first=cap_workspace_model(db, row, key), exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key), speed=text_column(row, "speed")) {
       Ok(next_p) if next_p.id != prof_id => {
         match cap_account_state(w_opt, snap, owner, cfg, next_p.id, key) {
           Some((np, _, nc, nact, _, _, _)) if !station_drivers::is_session_capped(np, nc, nact) => {

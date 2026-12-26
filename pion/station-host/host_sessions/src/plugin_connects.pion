@@ -23,6 +23,7 @@ import "host_runtime"
 import "host_upkeep"
 import "host_vault"
 import "plugin_proto" as proto
+import "station_store"
 
 // A connect running here: what its driver is told through, and the tokens that end it (`stop` drains it, `hard` ends
 // whatever socket step it is in).
@@ -55,12 +56,12 @@ fn plugin_connect_key(ws : String, id : String, sha : String) -> String {
 }
 
 /// The message an external user wrote, as the sessions actor takes a connect's.
-pub fn plugin_inbound_event(msg : host_plugins::ConnectMessage) -> host_connects::ConnectInboundEvent {
+pub fn plugin_inbound_event(msg : host_plugins::ConnectMessage, trusted~ : Bool = false) -> host_connects::ConnectInboundEvent {
   host_connects::ConnectInboundEvent::{
     kind: "plugin", connect_id: "plugin:" + msg.plugin, workspace: msg.ws, surface: "plugin:" + msg.plugin, channel: msg.channel,
-    thread_ts: msg.channel, message_ts: msg.ts, author: msg.author, text: msg.text, attachments: None, is_mention: true,
-    // (Claude Code alone runs an external user's chat with no shell or file tool: station_drivers `no_local_tools`)
-    bind_runtime: "claude", bind_profile: "", explicit_runtime: "claude", explicit_model: "", ack: None, files_json: "", quoted: "",
+    thread_ts: if trusted { station_store::WORKSPACE_THREAD } else { msg.channel }, message_ts: msg.ts, author: msg.author, text: msg.text, attachments: None, is_mention: true,
+    // Keep the existing Claude binding for external and claimed messages.
+    bind_runtime: if trusted { "" } else { "claude" }, bind_profile: "", explicit_runtime: if trusted { "" } else { "claude" }, explicit_model: "", ack: None, files_json: "", quoted: "",
     from_bot: false,
     open_thread_id: "",
     message_position: "",
@@ -363,7 +364,8 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
       spawn(ls, fn() -> Unit { host_plugins::read_link(inbox, conn, h, wake, first) })
     })
     let d = host_plugins::ConnectDriver::new(tools, ws, id, m, sha, wasm, wire, env, fn(msg) {
-      let _ = inbound.send(plugin_inbound_event(msg))
+      let trusted = m.contributes.connect is Some(cc) && cc.identity_mode == "workspace"
+      let _ = inbound.send(plugin_inbound_event(msg, trusted~))
     })
     d.said = fn(words) { io_eprintln(w, "plugins: " + words) }
     let ended : Channel[String] = Channel::new(1)
