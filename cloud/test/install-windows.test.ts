@@ -368,12 +368,12 @@ test("the installer a Windows release carries is the cloud's, its cloud the one 
   assert.match(script, /if \(\$signedNode -and \(Get-FileHash -Algorithm SHA256 \(Join-Path \$part 'node\.exe'\)\)\.Hash -ne \$signedNode\) \{ Fail/);
 });
 
-test("a running Windows station joins one more workspace before anything of it is stopped or replaced", () => {
+test("a Windows machine joins before the install lock is asked for and before anything of it is stopped or replaced", () => {
   const script = windowsInstallScript("https://ember.test");
-  const early = script.indexOf("$enrollCode = JoinStation $new");
+  assert.equal(script.match(/\$enrollCode = JoinStation/g)?.length, 1, "joined once");
+  const early = script.indexOf("  $enrollCode = JoinStation $new\n  if ($enrollCode -ne 0) { exit $enrollCode }\n");
   assert.ok(early > 0);
-  assert.match(script, /if \(\$kept -and \$null -eq \$kept\.removed_at\) \{\n    \$enrollCode = JoinStation \$new\n    if \(\$enrollCode -ne 0\) \{ exit \$enrollCode \}\n    \$joining = \$false/);
-  for (const later of ["if (Ask 'handover')", "if (Ask 'drain')", "Stop-ScheduledTask -TaskName $task", "try { Swap }", "$enrollCode = JoinStation $app"]) assert.ok(script.indexOf(later) > early, later);
+  for (const later of ["$lockDir = Join-Path $run 'install.lock'", "if (Ask 'handover')", "if (Ask 'drain')", "Stop-ScheduledTask -TaskName $task", "try { Swap }"]) assert.ok(script.indexOf(later) > early, later);
   // What the station's command says is shown, never taken for the function's answer.
   assert.match(script, /enroll \$origin \$asked --stay --data \$data @pin \| Out-Host\n    \$code = \$LASTEXITCODE/);
 });
@@ -1134,12 +1134,12 @@ test("an update waits for turns only on runners that end with their station, ten
     const script = windowsInstallScript("https://ember.test", "stable", "en");
     const fn = script.match(/^function OneWay\(.*?^function AgentRunners \{.*?^\}/ms)?.[0];
     const held = script.match(/^function TurnsHeld \{.*$/m)?.[0];
-    const wait = script.match(/^if \(\$station -and -not \$joining[^\n]*\(TurnsHeld\)\) \{.*?^\}\n.*?^\$runnersBefore = [^\n]*\n[^\n]*/ms)?.[0];
+    const wait = script.match(/^if \(\$station -and -not \$anew[^\n]*\(TurnsHeld\)\) \{.*?^\}\n.*?^\$runnersBefore = [^\n]*\n[^\n]*/ms)?.[0];
     const said = script.match(/^\$runnersNow = .*?^if \(\$handed -eq 'yes'\)[^\n]*/ms)?.[0];
     assert.ok(fn && held && wait && said);
     const file = join(dir, "kept.ps1");
     writeFileSync(file, `\ufeff
-$cloudName = 'monoid'; $run = '/home/lin/.monoid/run'; $station = [pscustomobject]@{ ProcessId = 7 }; $joining = $false
+$cloudName = 'monoid'; $run = '/home/lin/.monoid/run'; $station = [pscustomobject]@{ ProcessId = 7 }; $anew = $false
 function P($id, $parent, $at, $name, $line) { [pscustomobject]@{ ProcessId = $id; ParentProcessId = $parent; CreationDate = [datetime]"2026-01-01" + [timespan]::FromSeconds($at); Name = $name; CommandLine = $line } }
 function Runner($id, $parent, $at, $dir = "$run/runners") { P $id $parent $at 'stillfail-runner-1a.exe' "runner.exe --dir $($dir.Replace('/home', '\\home')) --id claude-$id -- claude --dir $run/runners" }
 function Agent($id, $parent, $at) { P $id $parent $at 'claude.exe' 'claude' }
@@ -1715,13 +1715,13 @@ test("the Windows installer keeps no program of the other machine: Node, the up-
   assert.match(script, /\$wantMachine = if \(\$arch -eq 'ARM64'\) \{ 0xAA64 \} else \{ 0x8664 \}/);
   // A kept node.exe of the other machine (an x64 station's on ARM64, same version) is fetched again, not copied beside ARM64's mesh.node
   assert.match(script, /if \(-not \(Test-Path \(Join-Path \$nodeDir 'node\.exe'\)\) -or \(PeMachine \(Join-Path \$nodeDir 'node\.exe'\)\) -ne \$wantMachine\) \{/);
-  assert.match(script, /if \(Test-Path \$nodeDir\) \{ Remove-Item -Recurse -Force \$nodeDir \}\n\s*MoveNew \$part \$nodeDir/);
+  assert.match(script, /if \(Test-Path \$nodeDir\) \{ Remove-Item -Recurse -Force \$nodeDir \}\n\s*try \{ MoveNew \$part \$nodeDir \} catch/);
   // The machine's own node.exe on PATH only when it is this machine's build
   assert.match(script, /process\.arch === '\$nodeArch'/);
   assert.match(script, /if \(\$ownExe -and \(Test-Path -LiteralPath \$ownExe\) -and \(PeMachine \$ownExe\) -eq \$wantMachine -and/);
   assert.match(script, /if \(\(PeMachine \(Join-Path \$part 'node\.exe'\)\) -ne \$wantMachine -or/);
   // "Up to date" only when the installed launcher is this machine's too
-  assert.match(script, /-eq \(Get-Content \(Join-Path \$new 'VERSION'\) -Raw\)\.Trim\(\)\) -and \(PeMachine \(Join-Path \$app 'mesh\\target\\release\\stillfail-station\.exe'\)\) -eq \$wantMachine\) \{/);
+  assert.match(script, /-eq \(Get-Content \(Join-Path \$new 'VERSION'\) -Raw\)\.Trim\(\)\) -and \(PeMachine \(Join-Path \$app 'mesh\\target\\release\\stillfail-station\.exe'\)\) -eq \$wantMachine\)\) \{/);
   // PeMachine is defined before its first use
   assert.ok(script.indexOf("function PeMachine") < script.indexOf("PeMachine (Join-Path"));
 });
@@ -1904,7 +1904,7 @@ test("Windows RollbackRestart, handoff, and upToDate gates reject self-heal star
   const handoff = "(StartedReady $now) -and $now.startedAt -ne $started -and $now.pid -and (Get-Process -Id $now.pid -ErrorAction SilentlyContinue)";
   for (const script of scripts) {
     assert.ok(script.includes("function StartedReady($s) { [bool]($s -and ($s.startedAt -as [int64]) -gt 0) }"));
-    assert.ok(script.includes("if (-not $joining -and -not $forceRestart -and $station -and (StartedReady $said) -and $haveTask"));
+    assert.ok(script.includes("if (-not $anew -and -not $forceRestart -and $station -and (StartedReady $said) -and $haveTask"));
     assert.ok(script.includes("$handoffWaitSec = if ($env:STILLFAIL_HANDOFF_WAIT_SEC) { [int]$env:STILLFAIL_HANDOFF_WAIT_SEC } else { 180 }"));
     assert.ok(script.includes("$deadline = (Get-Date).AddSeconds($handoffWaitSec)"));
     assert.ok(script.includes(`if (${handoff})`));
@@ -1934,11 +1934,11 @@ if (-not (${handoff})) { throw 'recovery rejected' }
 
 test("the Windows installer hands over only to a launcher that becomes the release's own; one from before is restarted", { skip: !powershell && "no PowerShell" }, async () => {
   for (const script of [windowsInstallScript("https://ember.test", "stable", "en"), bundledWindowsInstallScript("en")]) {
-    const gate = /^if \((-not \$joining [^\n]*\$said\.handoff[^\n]*)\) \{$/m.exec(script)?.[1];
+    const gate = /^if \((-not \$anew [^\n]*\$said\.handoff[^\n]*)\) \{$/m.exec(script)?.[1];
     assert.ok(gate);
     const result = await runSharedPs(powershell!, { command: `
 $ErrorActionPreference = 'Stop'
-$joining = $false
+$anew = $false
 $station = 1
 $sameTask = $true
 $said = '{"startedAt":1700000000000,"handoff":1,"drain":1,"channel":1}' | ConvertFrom-Json

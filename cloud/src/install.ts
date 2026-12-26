@@ -2,7 +2,8 @@
 // machine that is to be a station. It gets the release for the machine (scripts/release.sh put it in the releases
 // bucket, served at /releases/<file>), puts it in ~/.stillfail/app (the data around it stays), links `stillfail` into
 // ~/.local/bin, joins the workspace the token is for (a station already in one
-// stays in it and joins this one beside it, `enroll --stay`), and runs the station as
+// stays in it and joins this one beside it, `enroll --stay`), before it takes run/install.lock: who holds that lock is
+// never waiting for a person, and an install that waits for it says so. It runs the station as
 // a service of the user (launchd), started at login and again if it stops. Claude Code and Codex are the machine's own:
 // it says how to get them when they are missing.
 // On Linux the service is a systemd user service (lingering, so it runs with no one logged in); with no user systemd
@@ -428,6 +429,7 @@ writable() {
   [ -d "$w_dir" ] && [ -w "$w_dir" ] || unwritable="$w_dir"
 }
 writable "$data"
+writable "$data/run"
 writable "$HOME/.local/bin"
 if use_launchd; then writable "$(dirname "$plist")"; elif user_systemd; then writable "$unit_dir"; fi
 if [ -n "$unwritable" ]; then
@@ -902,7 +904,8 @@ node_dir=""
 if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
   node_version=$(cat "$tmp/stillfail/NODE_VERSION")
   node_dir="$cur/node/v$node_version"
-  if [ ! -x "$node_dir/bin/node" ]; then
+  take_node() {
+    [ ! -x "$node_dir/bin/node" ] || return 0
     # This install's own (the station's update and one asked for can run at once), not one of the v* the next one prunes.
     part="$cur/node/.part-v$node_version.$$"
     rm -rf "$part"
@@ -942,7 +945,8 @@ if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
     "$part/bin/node" -v >/dev/null 2>&1 || { rm -rf "$part"; echo "${say("cloud.install.node.broken", { version: "${node_version}" })}" >&2; exit 1; }
     # Another install may have put the same one there meanwhile: the first one stays.
     if [ -x "$node_dir/bin/node" ]; then rm -rf "$part"; else rm -rf "$node_dir" && mv "$part" "$node_dir"; fi
-  fi
+  }
+  take_node
   ln -s "$node_dir" "$tmp/stillfail/node"
 fi
 # Legacy station runtime Nodes (v[0-9]*) no release runs on any more; preserve station-owned node-v* and global.
@@ -1077,10 +1081,85 @@ else
   service_file=""
 fi
 
+# Joins the workspace the token or the code is for, by the station's own command ($1).
+join_station() {
+  echo "${say("cloud.install.join")}"
+  # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
+  if [ -n "$token_file" ]; then
+    set -- "$1" --token-file "$token_file"
+  else
+    set -- "$1" "$token"
+  fi
+  # What the app shows of this machine as it asks to be let in, said by the station under the code's proof (enroll_pair.pion).
+  if is_code "$token"; then
+    case "$os" in
+      Darwin)
+        STILLFAIL_HERE_OS="macOS $(sw_vers -productVersion 2>/dev/null || true)"
+        here_chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
+        here_mem=$(sysctl -n hw.memsize 2>/dev/null || true) here_mem=$((\${here_mem:-0} / 1073741824))
+        ;;
+      *)
+        STILLFAIL_HERE_OS=$(sed -n 's/^PRETTY_NAME="\\{0,1\\}\\([^"]*\\)"\\{0,1\\}$/\\1/p' /etc/os-release 2>/dev/null | head -1 || true)
+        here_chip=$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo 2>/dev/null | head -1 || true)
+        # (the kernel keeps some of it: rounded up)
+        here_mem=$(sed -n 's/^MemTotal: *\\([0-9]*\\).*/\\1/p' /proc/meminfo 2>/dev/null || true) here_mem=$(((\${here_mem:-0} + 1048575) / 1048576))
+        ;;
+    esac
+    [ "$here_mem" -gt 0 ] && STILLFAIL_HERE_ABOUT="\${here_chip:+$here_chip, }$here_mem GB" || STILLFAIL_HERE_ABOUT=$here_chip
+    STILLFAIL_HERE_USER=$(id -un 2>/dev/null || true)
+    export STILLFAIL_HERE_OS STILLFAIL_HERE_ABOUT STILLFAIL_HERE_USER
+  fi
+  # (a code the app did not know, 3: it said so; another one may be given)
+  while :; do
+    enrolled=0
+    cli="$1"
+    shift
+    STILLFAIL_LANG="\${STILLFAIL_LANG:-__LANG__}" STILLFAIL_DATA="$data" "$cli" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"} || enrolled=$?
+    [ "$enrolled" = 0 ] && return 0
+    { [ "$enrolled" = 3 ] && is_code "$token" && ask_code; } || { [ "$enrolled" = 3 ] && return 3; return 1; }
+    set -- "$cli" "$token"
+  done
+}
+# Joined before the lock below is asked for, by the new release's command: a person may take their time (another code to
+# type, a yes in the app), and an install that waits for one holds up no other, nor the station here, which runs on.
+# Refused or given up, nothing here was touched; joined, the rest is an update as any other, and reads what is here anew
+# once it has the lock.
+station_json="$cur/run/station.json"
+said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/null | head -1; }
+joined_over=""
+joined_at=""
+if [ -n "$token" ] || [ -n "$token_file" ]; then
+  joined_at=$(app_now)
+  # Taken out of its workspace (or in none), it enrolls anew: the station that ran before that is started again for it.
+  if [ ! -f "$cur/mesh/cloud.json" ] || grep -q '"removed_at": *[0-9"]' "$cur/mesh/cloud.json"; then
+    joined_over="$(said pid):$(said startedAt)"
+  fi
+  # (from the data where the temporary directory's mount runs no programs, noexec: a directory of this process's own,
+  # those of installers that were cut off taken away)
+  new="$tmp/stillfail"
+  printf '#!/bin/sh\\n' > "$tmp/can-run"
+  chmod 755 "$tmp/can-run"
+  if ! "$tmp/can-run" 2>/dev/null; then
+    mkdir -p "$data"
+    for left in "$data"/joining.*; do
+      [ -d "$left" ] && ! kill -0 "\${left##*.}" 2>/dev/null && rm -rf "$left"
+    done
+    new="$data/joining.$$"
+    trap 'rm -rf "$tmp" "$data/joining.$$"' EXIT
+    rm -rf "$new"
+    cp -R "$tmp/stillfail" "$new"
+  fi
+  # (a code that is over, 3, is said on: a container's entrypoint does not try it again)
+  join_station "$new/bin/stillfail" || exit $?
+  [ "$new" = "$tmp/stillfail" ] || rm -rf "$new"
+fi
+
 # One install at a time: two at once (the station updating itself as CI's \`stillfail update\` ran, both to a release
 # that could not start, 2026-11-04) each put aside the app the other had just put in, and the one whose handover failed
 # put back the release that could not start. Never steal the lock while its holder PID is still alive (a legitimate
 # drain can take up to 630 s); only reclaim dead holders or an abandoned lock directory with no pid after 30 s.
+# Whoever holds it is at work, never waiting for a person (joined above). A wait is said at once, and a directory that
+# cannot be made at all (a full disk, another user's) is an error, not a wait: nobody would ever let go of it.
 lock_dir="$cur/run/install.lock"
 mkdir -p "$cur/run"
 lock_boot_id() {
@@ -1097,13 +1176,34 @@ lock_mtime() {
   stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true
 }
 cur_boot=$(lock_boot_id)
+# (another user's process is there too, though it may not be signalled)
+lock_alive() { kill -0 "$1" 2>/dev/null || ps -p "$1" >/dev/null 2>&1; }
+lock_failed() {
+  echo "${say("cloud.install.lockFailed", { product: "\${product}", dir: "\${cur}/run", why: "\${lock_why}" })}" >&2
+}
+# (a lock nobody holds, taken away; tried again where another installer is at the same)
+reclaim_lock() {
+  lock_why=$(rm -rf "$lock_dir" 2>&1) && return 0
+  no_rm=$((no_rm + 1))
+  [ "$no_rm" -lt 3 ] || { lock_failed; return 1; }
+}
 acquire_install_lock() {
   waited=0
-  until mkdir "$lock_dir" 2>/dev/null; do
+  no_rm=0
+  told_wait=""
+  no_lock=0
+  until lock_why=$(mkdir "$lock_dir" 2>&1); do
+    # Not there though it could not be made: let go of just now, or not to be made at all, which three in a row are.
+    if [ ! -e "$lock_dir" ] && [ ! -L "$lock_dir" ]; then
+      no_lock=$((no_lock + 1))
+      [ "$no_lock" -lt 3 ] || { lock_failed; return 1; }
+      continue
+    fi
+    no_lock=0
     holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
     if [ -n "$holder" ]; then
       stale=""
-      if ! kill -0 "$holder" 2>/dev/null; then
+      if ! lock_alive "$holder"; then
         stale=1
       elif [ -f "$lock_dir/meta" ]; then
         h_boot=$(sed -n '1p' "$lock_dir/meta" 2>/dev/null || true)
@@ -1120,15 +1220,19 @@ acquire_install_lock() {
       if [ -n "$stale" ]; then
         next_h=$(cat "$lock_dir/next_pid" 2>/dev/null || true)
         cur_h=$(cat "$lock_dir/pid" 2>/dev/null || true)
-        if [ -n "$next_h" ] && [ "$next_h" != "$holder" ] && { [ -z "\${h_boot:-}" ] || [ -z "$cur_boot" ] || [ "$h_boot" = "$cur_boot" ]; } && kill -0 "$next_h" 2>/dev/null; then
+        if [ -n "$next_h" ] && [ "$next_h" != "$holder" ] && { [ -z "\${h_boot:-}" ] || [ -z "$cur_boot" ] || [ "$h_boot" = "$cur_boot" ]; } && lock_alive "$next_h"; then
           stale=""
         elif [ -n "$cur_h" ] && [ "$cur_h" != "$holder" ]; then
           stale=""
         fi
       fi
       if [ -n "$stale" ]; then
-        rm -rf "$lock_dir"
+        reclaim_lock || return 1
         continue
+      fi
+      if [ -z "$told_wait" ]; then
+        told_wait=yes
+        echo "${say("cloud.install.waiting", { pid: "\${holder}" })}" >&2
       fi
       if [ "$waited" -ge 900 ]; then
         echo "${say("cloud.install.busy", { product: "\${product}", pid: "\${holder}" })}" >&2
@@ -1138,8 +1242,12 @@ acquire_install_lock() {
       lmt=$(lock_mtime "$lock_dir")
       now_s=$(date +%s 2>/dev/null || true)
       if [ -n "$lmt" ] && [ -n "$now_s" ] && [ $((now_s - lmt)) -ge 30 ]; then
-        rm -rf "$lock_dir"
+        reclaim_lock || return 1
         continue
+      fi
+      if [ "$waited" -ge 900 ]; then
+        echo "${say("cloud.install.busyHere", { product: "\${product}" })}" >&2
+        return 1
       fi
     fi
     sleep 1
@@ -1152,6 +1260,8 @@ acquire_install_lock() {
 acquire_install_lock "$$" || exit 1
 trap 'rm -rf "$tmp"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
 stand_down
+# (one that went first took away the Nodes its own release does not run on)
+[ -z "$node_dir" ] || take_node
 
 # Verify a PID actually belongs to this station's data/app directory (using kernel NUL-delimited argv on Linux
 # or exact boundary matching on macOS) before sending any lifecycle signal (USR1, USR2, TERM, KILL).
@@ -1245,8 +1355,6 @@ is_our_station_pid() {
 }
 
 # Read running station state AFTER acquiring install.lock so a queued installer never acts on a stale pre-lock PID.
-station_json="$cur/run/station.json"
-said() { sed -n "s/.*\\"$1\\": *\\([0-9]*\\).*/\\1/p" "$station_json" 2>/dev/null | head -1; }
 # A positive integer startedAt means a child station is serving (0 is the launcher's idle self-heal receipt).
 started_ready() { case "$1" in *[!0-9]*|"") return 1 ;; *[1-9]*) return 0 ;; *) return 1 ;; esac; }
 pid=""
@@ -1256,6 +1364,9 @@ if [ -f "$station_json" ]; then
   if [ -n "$pid" ] && ! is_our_station_pid "$pid"; then
     pid=""
   fi
+  # The one that ran before this machine enrolled anew: stopped and started, never handed over nor left as it is.
+  # (Another one meanwhile, an install that went first: it started with the workspace.)
+  if [ -n "$pid" ] && [ "$joined_over" = "$pid:$(said startedAt)" ]; then pid=""; fi
 fi
 # The service's definition, less its PATH and the name it is shown by: what makes a service "changed".
 without_path() { sed -e 's#<key>PATH</key><string>[^<]*</string>##' -e '/^Environment=PATH=/d' -e '/^Description=/d' "$1"; }
@@ -1608,80 +1719,21 @@ RUNIT
   fi
 }
 
-# Joins the workspace the token or the code is for, by the station's own command ($1).
-join_station() {
-  echo "${say("cloud.install.join")}"
-  # (its data named: called as \`stillfail\`, the command takes ~/.stillfail, not another product's ~/.monoid)
-  if [ -n "$token_file" ]; then
-    set -- "$1" --token-file "$token_file"
-  else
-    set -- "$1" "$token"
-  fi
-  # What the app shows of this machine as it asks to be let in, said by the station under the code's proof (enroll_pair.pion).
-  if is_code "$token"; then
-    case "$os" in
-      Darwin)
-        STILLFAIL_HERE_OS="macOS $(sw_vers -productVersion 2>/dev/null || true)"
-        here_chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)
-        here_mem=$(sysctl -n hw.memsize 2>/dev/null || true) here_mem=$((\${here_mem:-0} / 1073741824))
-        ;;
-      *)
-        STILLFAIL_HERE_OS=$(sed -n 's/^PRETTY_NAME="\\{0,1\\}\\([^"]*\\)"\\{0,1\\}$/\\1/p' /etc/os-release 2>/dev/null | head -1 || true)
-        here_chip=$(sed -n 's/^model name[^:]*: *//p' /proc/cpuinfo 2>/dev/null | head -1 || true)
-        # (the kernel keeps some of it: rounded up)
-        here_mem=$(sed -n 's/^MemTotal: *\\([0-9]*\\).*/\\1/p' /proc/meminfo 2>/dev/null || true) here_mem=$(((\${here_mem:-0} + 1048575) / 1048576))
-        ;;
-    esac
-    [ "$here_mem" -gt 0 ] && STILLFAIL_HERE_ABOUT="\${here_chip:+$here_chip, }$here_mem GB" || STILLFAIL_HERE_ABOUT=$here_chip
-    STILLFAIL_HERE_USER=$(id -un 2>/dev/null || true)
-    export STILLFAIL_HERE_OS STILLFAIL_HERE_ABOUT STILLFAIL_HERE_USER
-  fi
-  # (a code the app did not know, 3: it said so; another one may be given)
-  while :; do
-    enrolled=0
-    cli="$1"
-    shift
-    STILLFAIL_LANG="\${STILLFAIL_LANG:-__LANG__}" STILLFAIL_DATA="$data" "$cli" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"} || enrolled=$?
-    [ "$enrolled" = 0 ] && return 0
-    { [ "$enrolled" = 3 ] && is_code "$token" && ask_code; } || { [ "$enrolled" = 3 ] && return 3; return 1; }
-    set -- "$cli" "$token"
-  done
-}
-# One in a workspace already joins this one before anything of it is touched, by the new release's command: a person may
-# take their time to say yes in the app, and what it runs goes on meanwhile. Refused, it is left as it was; joined, the
-# rest is an update as any other. (Taken out of its workspace, it enrolls anew: stopped for it, below.)
-joining=""
-{ [ -z "$token" ] && [ -z "$token_file" ]; } || joining=yes
-if [ -n "$joining" ]; then
-  if [ -f "$cur/mesh/cloud.json" ] && ! grep -q '"removed_at": *[0-9"]' "$cur/mesh/cloud.json"; then
-    # (from beside the one installed where the temporary directory's mount runs no programs, noexec)
-    new="$tmp/stillfail"
-    printf '#!/bin/sh\\n' > "$tmp/can-run"
-    chmod 755 "$tmp/can-run"
-    if ! "$tmp/can-run" 2>/dev/null; then
-      new="$app.new"
-      rm -rf "$new"
-      cp -R "$tmp/stillfail" "$new"
-    fi
-    # (a code that is over, 3, is said on: a container's entrypoint does not try it again)
-    join_station "$new/bin/stillfail" || exit $?
-    joining=""
-  else
-    pid=""
-  fi
-fi
-
 write_service_template_rev() {
   mkdir -p "$data/run" || return 0
   printf '${SERVICE_TEMPLATE_REV}\\n' > "$data/run/service-template-rev.tmp" && mv -f "$data/run/service-template-rev.tmp" "$data/run/service-template-rev" || rm -f "$data/run/service-template-rev.tmp"
 }
 
+# Another installer put its release in while this one's person was asked: that one stays where it runs, joined by this one
+# too. By what happened, never by which is the newer (as stand_down): what this one downloaded may be hours old.
+other_in=""
+[ -z "$joined_at" ] || [ "$(app_now)" = "$joined_at" ] || other_in=yes
 # Already on this release, and running as its service would: nothing to do (unless locally replaced).
-if [ -n "$pid" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service && [ -z "$force_restart" ]; then
+if [ -n "$pid" ] && started_ready "$(said startedAt)" && [ ! -f "$app/OVERRIDE" ] && [ -f "$app/VERSION" ] && { [ -n "$other_in" ] || { cmp -s "$tmp/stillfail/VERSION" "$app/VERSION" && same_service; }; } && [ -z "$force_restart" ]; then
   name_station
   ensure_rescue
   write_service_template_rev
-  cp "$tmp/stillfail/CHANNEL" "$app/CHANNEL" 2>/dev/null || true
+  [ -n "$other_in" ] || cp "$tmp/stillfail/CHANNEL" "$app/CHANNEL" 2>/dev/null || true
   echo "${say("cloud.install.upToDate", { version: '$(cut -c1-7 "$app/VERSION")' })}"
   exit 0
 fi
@@ -2031,11 +2083,6 @@ mkdir -p "$HOME/.local/bin" || rollback_restart "failed to create bin directory"
 ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "failed to link command"
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
-
-if [ -n "$joining" ] && ! join_station "$app/bin/stillfail"; then
-  rollback_restart "enroll failed"
-  exit 1
-fi
 
 # Wait for the new launcher+station to publish a fresh \`startedAt\` receipt (written only after Node/station takes over)
 # with a live PID. Returns 0 on verified takeover, 1 on premature crash/timeout.
