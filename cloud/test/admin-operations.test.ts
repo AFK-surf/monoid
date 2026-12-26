@@ -2,7 +2,15 @@
 // a token for a way into a relay and one taken back, the probes kept, a workspace's rigs, its limits given back, owners
 // put in and an email added taken back, and every change of theirs in its 操作记录 (GET /v1/admin/audit).
 import assert from "node:assert/strict";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test from "node:test";
+import { DirectoryAdmin } from "../src/directory/admin.ts";
+import { DirectoryDb, type DirectoryHost } from "../src/directory/db.ts";
+import { DirectoryMembers } from "../src/directory/members.ts";
+import { initSchema } from "../src/directory/schema.ts";
+import { DirectoryError, fail } from "../src/directory/types.ts";
+import { NO_ENTERPRISE } from "../src/enterprise.ts";
+import type { Env } from "../src/env.ts";
 import type { LockEntry } from "../src/lock.ts";
 import { harness } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
@@ -381,5 +389,119 @@ test("adminAddOwners enforces linear lock roles atomically across mixed batches"
     );
   } finally {
     await h.close();
+  }
+});
+
+test("adminAddOwners enforces enterprise checkMemberRoleChange atomically across mixed batches", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const sql = {
+      exec(query: string, ...args: SQLInputValue[]) {
+        if (/^\s*(SELECT|PRAGMA)\b/i.test(query)) return { toArray: () => sqlite.prepare(query).all(...args) };
+        if (args.length === 0) sqlite.exec(query);
+        else sqlite.prepare(query).run(...args);
+        return { toArray: () => [] };
+      },
+    };
+    const transactionSync = <T>(run: () => T): T => {
+      sqlite.exec("SAVEPOINT tx");
+      try {
+        const out = run();
+        sqlite.exec("RELEASE tx");
+        return out;
+      } catch (error) {
+        sqlite.exec("ROLLBACK TO tx; RELEASE tx");
+        throw error;
+      }
+    };
+    const db = new DirectoryDb({ storage: { sql, transactionSync } } as unknown as DurableObjectState, {} as Env);
+    initSchema(db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });
+    sqlite.exec(`INSERT INTO users (sub, email, name, created_at, email_lower) VALUES
+      ('sub_owner', 'alice@example.test', 'Alice', 1, 'alice@example.test'),
+      ('sub_ok', 'bob@example.test', 'Bob', 1, 'bob@example.test'),
+      ('sub_restricted', 'Älice-guest@example.test', 'Älice', 1, NULL),
+      ('sub_outside', 'dave@example.test', 'Dave', 1, 'dave@example.test');
+      INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('ws', 'Enterprise', 'sub_owner', 1);
+      INSERT INTO members (workspace, sub, role, added_at) VALUES
+        ('ws', 'sub_owner', 'owner', 1),
+        ('ws', 'sub_ok', 'member', 2),
+        ('ws', 'sub_restricted', 'member', 3);`);
+
+    const checked: [string, string, string][] = [];
+    db.enterprise = {
+      ...NO_ENTERPRISE,
+      checkMemberRoleChange(workspace, sub, role) {
+        checked.push([workspace, sub, role]);
+        if (sub === "sub_restricted") fail(403, "guest_role_forbidden");
+      },
+    };
+
+    const revoked: [string, string, string][] = [];
+    const changed: string[] = [];
+    const told: string[][] = [];
+    const mailed: string[][] = [];
+    const host = {
+      memberCap: () => 20,
+      seats: (workspace: string) =>
+        (db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ?", workspace)!.n as number)
+        + (db.one("SELECT COUNT(*) AS n FROM added WHERE workspace = ?", workspace)!.n as number),
+      lockMembers: () => null,
+      addEmailsTx: (by: string, workspace: string, role: "owner", wanted: string[]) => members.addEmailsTx(by, workspace, role, wanted),
+      revoke: (workspace: string, kind: string, id: string) => { revoked.push([workspace, kind, id]); },
+      changed: (workspace: string) => { changed.push(workspace); return null; },
+      notifyStationPeers() {},
+      tell: (subs: string[]) => { told.push([...subs]); },
+      wakePersonLocks() {},
+      toMail: (_by: string, _workspace: string, joined: string[], added: string[], already: string[]) => {
+        mailed.push([...joined, ...added, ...already]);
+        return { workspace: "Enterprise", by: "", to: [] };
+      },
+    } as unknown as DirectoryHost;
+    const members = new DirectoryMembers(db, host);
+    const admin = new DirectoryAdmin(db, host, () => undefined);
+
+    const memberRoles = () =>
+      (sqlite.prepare("SELECT sub, role FROM members WHERE workspace = 'ws' ORDER BY sub").all() as { sub: string; role: string }[])
+        .map((r) => [r.sub, r.role]);
+    const addedRows = () =>
+      (sqlite.prepare("SELECT email, role FROM added WHERE workspace = 'ws' ORDER BY email").all() as { email: string; role: string }[])
+        .map((r) => [r.email, r.role]);
+
+    // Mixed batch with non-member dave, unregistered erin, promotable bob, and restricted Unicode member Älice-guest fails atomically.
+    assert.throws(
+      () => admin.adminAddOwners("sub_owner", "ws", ["dave@example.test", "erin@example.test", "bob@example.test", "Älice-guest@example.test"]),
+      (error: unknown) => error instanceof DirectoryError && error.status === 403 && error.code === "guest_role_forbidden",
+    );
+    assert.deepEqual(checked, [
+      ["ws", "sub_ok", "owner"],
+      ["ws", "sub_restricted", "owner"],
+    ]);
+    assert.deepEqual(memberRoles(), [
+      ["sub_ok", "member"],
+      ["sub_owner", "owner"],
+      ["sub_restricted", "member"],
+    ], "no member role changed or new member joined on refusal");
+    assert.deepEqual(addedRows(), [], "no added row written on refusal");
+    assert.deepEqual(revoked, [], "no credentials revoked on refusal");
+    assert.deepEqual([changed, told, mailed], [[], [], []], "no notifications or mail triggered on refusal");
+
+    // Without the restricted member, the mixed batch passes enterprise role validation and commits cleanly.
+    checked.length = 0;
+    const ok = admin.adminAddOwners("sub_owner", "ws", ["dave@example.test", "erin@example.test", "bob@example.test"]);
+    assert.deepEqual(checked, [["ws", "sub_ok", "owner"]]);
+    assert.deepEqual(ok.joined.sort(), ["bob@example.test", "dave@example.test"]);
+    assert.deepEqual(ok.added, ["erin@example.test"]);
+    assert.deepEqual(memberRoles(), [
+      ["sub_ok", "owner"],
+      ["sub_outside", "owner"],
+      ["sub_owner", "owner"],
+      ["sub_restricted", "member"],
+    ]);
+    assert.deepEqual(addedRows(), [["erin@example.test", "owner"]]);
+    assert.deepEqual(revoked, [["ws", "sub", "sub_ok"]]);
+    assert.deepEqual(told, [["sub_ok"]]);
+  } finally {
+    await Promise.resolve();
+    sqlite.close();
   }
 });

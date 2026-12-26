@@ -446,12 +446,12 @@ export class DirectoryAdmin {
       }
     }
     if (promoteSubs.length > 0) {
-      // A linear lock on signs each member's role (directory/members.ts `setRole`): validate every account being
-      // promoted before any DB write or revocation so mixed batches fail atomically with 409 lock_role_required.
+      // Check enterprise role rules (directory/members.ts `setRole`) and any active linear lock for every account
+      // being promoted before modifying member, added, or revocation rows so mixed batches fail atomically.
+      for (const sub of promoteSubs) this.#db.enterprise.checkMemberRoleChange(workspace, sub, "owner");
       const signed = this.#host.lockMembers(workspace);
       if (signed !== null && promoteSubs.some((sub) => signed.get(sub) !== "owner")) fail(409, "lock_role_required");
     }
-    const subs: string[] = [];
     let addedResult: { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] } = { joined: [], joinedSubs: [], added: [], already: [] };
     this.#db.ctx.storage.transactionSync(() => {
       // Check member cap and insert new owners first so a 429 rolls back before any promotion or revoke runs;
@@ -460,16 +460,15 @@ export class DirectoryAdmin {
       for (const sub of promoteSubs) {
         this.#db.run("UPDATE members SET role = 'owner' WHERE workspace = ? AND sub = ?", workspace, sub);
         this.#host.revoke(workspace, "sub", sub);
-        subs.push(sub);
       }
     });
     const { joined, joinedSubs, added, already } = addedResult;
-    if (subs.length > 0 || rest.length > 0) {
-      const ownerChanged = subs.length > 0 || joinedSubs.length > 0;
+    if (promoteSubs.length > 0 || rest.length > 0) {
+      const ownerChanged = promoteSubs.length > 0 || joinedSubs.length > 0;
       const also = rest.length > 0 ? joined.flatMap((e) => this.#db.byEmail(e)) : [];
       this.#host.changed(workspace, rest.length > 0, also, null, "all", ownerChanged && this.#db.peerWorkspaces(workspace).length > 0);
       if (ownerChanged) this.#host.notifyStationPeers(workspace);
-      if (subs.length > 0) this.#host.tell(subs, LIST);
+      if (promoteSubs.length > 0) this.#host.tell(promoteSubs, LIST);
       if (joinedSubs.length > 0) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), joinedSubs);
     }
     const owners = wanted.filter((e) => !promoted.includes(e) && !rest.includes(e));
