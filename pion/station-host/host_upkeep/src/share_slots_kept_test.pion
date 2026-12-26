@@ -173,3 +173,80 @@ test "a host started again is told what is held once no claim is under way, and 
   debug_assert(!s.slots.borrowed_held.contains("s3"), "and named in no later renewal")
   let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
 }
+
+test "host_last_seen: silent update, retained on down, persisted across restart, ignored when stale" (w : World) {
+  station_sys::set_world(w)
+  let t0 = 1700000000000L
+  let root = wqu_tmp_dir("host-last-seen")
+  let (s0, h0) = ss_make_sharing()
+  let s = Sharing::{ ..s0, data: root }
+  debug_assert(host_last_seen_in(h0.slots_snapshot(), "st-host").is_none(), "unseen host has None")
+  debug_assert(host_last_seen_in(h0.slots_snapshot(), "").is_none(), "empty host has None")
+  let bad_view : Map[String, String] = Map::new()
+  bad_view.set("host_last_seen:neg", "-1")
+  bad_view.set("host_last_seen:bad", "abc")
+  debug_assert(host_last_seen_in(bad_view, "neg").is_none() && host_last_seen_in(bad_view, "bad").is_none(), "invalid values parse as None")
+
+  // Reaching a host records host_last_seen silently without marking SLOTS_CHANGED.
+  s.note_host_reachability_seq("st-host", false, 0L, now_ms=t0)
+  debug_assert(host_last_seen_in(h0.slots_snapshot(), "st-host") == Some(t0), "first reply records t0")
+  debug_assert(!h0.take_slots_changed(), "recording host_last_seen does not set SLOTS_CHANGED")
+  s.note_host_reachability_seq("st-host", false, 0L, now_ms=t0 + 5000L)
+  debug_assert(host_last_seen_in(h0.slots_snapshot(), "st-host") == Some(t0 + 5000L), "later reply updates timestamp")
+  debug_assert(!h0.take_slots_changed(), "updating host_last_seen still does not set SLOTS_CHANGED")
+
+  // Going unreachable flips unreachable:st-host (sets SLOTS_CHANGED) and retains host_last_seen.
+  s.note_host_reachability_seq("st-host", true, s.slots.host_reach_seq, now_ms=t0 + 10000L)
+  let down_view = h0.slots_snapshot()
+  debug_assert(host_unreachable_in(down_view, "st-host"), "host marked unreachable")
+  debug_assert(h0.take_slots_changed(), "unreachable transition sets SLOTS_CHANGED")
+  debug_assert(host_last_seen_in(down_view, "st-host") == Some(t0 + 5000L), "host_last_seen retained when host goes down")
+
+  // Persist with only hostLastSeen populated (empty slots and local) and restore within SLOT_LEASE_MS.
+  debug_assert(s.save_slots(None, t0 + 15000L).is_ok(), "save_slots writes hostLastSeen")
+  let (s1, h1) = ss_make_sharing()
+  let next = Sharing::{ ..s1, data: root }
+  next.load_slots(t0 + 20000L)
+  debug_assert(next.slots.host_last_seen_ms.get("st-host") == Some(t0 + 5000L), "restored into SlotBook")
+  debug_assert(host_last_seen_in(h1.slots_snapshot(), "st-host") == Some(t0 + 5000L), "restored into slots_view")
+  debug_assert(!h1.take_slots_changed(), "load_slots does not mark SLOTS_CHANGED")
+
+  // Older than SLOT_LEASE_MS: whole file ignored.
+  let (s2, h2) = ss_make_sharing()
+  let stale = Sharing::{ ..s2, data: root }
+  stale.load_slots(t0 + 15000L + SLOT_LEASE_MS)
+  debug_assert(stale.slots.host_last_seen_ms.get("st-host").is_none(), "stale file skipped for SlotBook")
+  debug_assert(host_last_seen_in(h2.slots_snapshot(), "st-host").is_none(), "stale file skipped for slots_view")
+
+  // Future timestamp in hostLastSeen is ignored on load.
+  let future_json = "{\"at\":" + (t0 + 15000L).to_string() + ",\"slots\":[],\"local\":{},\"hostLastSeen\":{\"st-fut\":" + (t0 + 999999L).to_string() + ",\"st-neg\":-5,\"st-ok\":" + (t0 + 1000L).to_string() + "}}\n"
+  debug_assert(station_sys::write_file_atomic(slots_kept_path(root), future_json.to_bytes()), "write mixed hostLastSeen")
+  let (s3, h3) = ss_make_sharing()
+  let filtered = Sharing::{ ..s3, data: root }
+  filtered.load_slots(t0 + 20000L)
+  let fv = h3.slots_snapshot()
+  debug_assert(host_last_seen_in(fv, "st-fut").is_none() && host_last_seen_in(fv, "st-neg").is_none(), "future and negative entries dropped")
+  debug_assert(host_last_seen_in(fv, "st-ok") == Some(t0 + 1000L), "valid entry kept")
+
+  // handle_heard records host_last_seen using sh_now(w).
+  let (s4, h4) = ss_make_sharing()
+  let heard = Sharing::{ ..s4, data: root }
+  let req = base_codec::json_obj([("method", base_codec::json_str("share.get"))])
+  heard.ask("st-peer", Some("w1"), req, Get("sh-h", "st-peer", 0))
+  let ans_reply = match heard.plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Ask(_, _, _, _, _, r))) => r
+    _ => panic("expected Ask on plane")
+  }
+  ans_reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), None)))
+  let peer_reply = match heard.answers.try_recv() {
+    Ok(Some(r)) => r
+    _ => panic("expected PeerReply")
+  }
+  let before = clock_now_ms(w)
+  heard.handle_heard(Some(w), peer_reply)
+  let after = clock_now_ms(w)
+  debug_assert(match host_last_seen_in(h4.slots_snapshot(), "st-peer") { Some(ts) => ts >= before && ts <= after; None => false }, "handle_heard records sh_now(w)")
+  debug_assert(!h4.take_slots_changed(), "handle_heard host_last_seen does not set SLOTS_CHANGED")
+
+  let _ = wqu_run_sync("/bin/rm", ["-rf", root], "/tmp", Some(["PATH=/usr/bin:/bin"]))
+}

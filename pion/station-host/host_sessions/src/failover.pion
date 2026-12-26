@@ -321,6 +321,7 @@ fn select_profile_with_config(
   let active = collect_active_profile_counts(owner, exclude_key~)
   let caps : Map[String, Int] = Map::new()
   let down : Map[String, Bool] = Map::new()
+  let host_last_seen : Map[String, Int64] = Map::new()
   let accounts : Map[String, String] = Map::new()
   let eff_models : Map[String, String] = Map::new()
   let scopes : Map[String, String] = Map::new()
@@ -382,8 +383,13 @@ fn select_profile_with_config(
       (None, None) => None
     }
     if !uncapped && admit.is_none() && station_drivers::is_session_capped(prof_raw, eff_cap, active.get(id).unwrap_or(0) + remote) { pass(id, "at its session cap"); continue }
-    let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host_of(entry))
+    let borrowed_host = borrowed_host_of(entry)
+    let host_down = host_upkeep::host_unreachable_in(slots, borrowed_host)
     if host_down { down.set(id, true) }
+    match host_upkeep::host_last_seen_in(slots, borrowed_host) {
+      Some(ms) => host_last_seen.set(id, ms)
+      None => ()
+    }
     let acc_key = snap.resolve_account_key(prof_raw)
     match (hourly_cap, hourly_snap) {
       (Some(limit), Some(hs)) => {
@@ -531,7 +537,7 @@ fn select_profile_with_config(
       if supported.length() > 0 { ultrafast_map.set(p.id, supported) }
     }
   }
-  pick_among(db, owner.data, cfg, of, raw, chosen, runtime, model, strict || serving_first, signals, down, accounts, loads, positions~, new_chat=new_chat && !allow_unhealthy_fallback, uncapped=uncapped, admit=admit, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms), ultrafast=ultrafast_map, speed=route_speed, circuits~)
+  pick_among(db, owner.data, cfg, of, raw, chosen, runtime, model, strict || serving_first, signals, down, accounts, loads, positions~, new_chat=new_chat && !allow_unhealthy_fallback, uncapped=uncapped, admit=admit, host_last_seen~, soft=sched_actor_soft(owner.failover.sched_signals, of, now_ms), ultrafast=ultrafast_map, speed=route_speed, circuits~)
 }
 
 // The pick among `candidates` (their entries in `raw`, config.json's profiles) for a session of workspace `ws`:
@@ -544,7 +550,7 @@ fn select_profile_with_config(
 // sessions taken as none. `admit`: a new chat's, whose placement's rule says first which of them it may run on.
 // `circuits`: the candidates' circuits (none given: closed). One that is open is never picked: a policy reads it, so a
 // rule spills over on `circuit_open`, and is told why it was refused.
-fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool], accounts : Map[String, String], loads : () -> Map[String, Int], positions~ : Option[Map[String, Int]] = None, new_chat~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, soft~ : Array[host_plugins::SoftTaint] = [], speed~ : String = "", ultrafast~ : Map[String, Array[String]] = Map::new(), circuits~ : Map[String, AccountCircuit] = Map::new()) -> Result[station_drivers::Profile, String] {
+fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : String, raw : Array[base_codec::Json], candidates : Array[station_drivers::Profile], runtime : String, model : Option[String], strict : Bool, signals : station_drivers::PoolSignals, down : Map[String, Bool], accounts : Map[String, String], loads : () -> Map[String, Int], positions~ : Option[Map[String, Int]] = None, new_chat~ : Bool = false, uncapped~ : Bool = false, admit~ : Option[SessionAdmit] = None, host_last_seen~ : Map[String, Int64] = Map::new(), soft~ : Array[host_plugins::SoftTaint] = [], speed~ : String = "", ultrafast~ : Map[String, Array[String]] = Map::new(), circuits~ : Map[String, AccountCircuit] = Map::new()) -> Result[station_drivers::Profile, String] {
   let open = fn(id : String) -> Bool { match circuits.get(id) { Some(c) => c.open(); None => false } }
   let routed = match sched_route_policy(db, ws) {
     Ok(Some(r)) => r
@@ -568,7 +574,7 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
     if !unsaid && (admit.is_some() || !station_drivers::is_session_capped(p, (signals.max_sessions_fn)(p.id), sessions(p.id))) { known.push(p) }
   }
   let (here, _) = sched_here(data)
-  match admit { Some(a) => known = a.admitted(here, raw, known, runtime, model, strict, judged, down, ultrafast~, circuits~)?; None => () }
+  match admit { Some(a) => known = a.admitted(here, raw, known, runtime, model, strict, judged, down, host_last_seen~, ultrafast~, circuits~)?; None => () }
   let fit : Array[station_drivers::Profile] = []
   for p in known { if !open(p.id) { fit.push(p) } }
   let picked = station_drivers::pick_profile(fit, model, judged, strict, new_chat~)
@@ -578,7 +584,7 @@ fn pick_among(db : sql_db::Db, data : String, cfg : base_codec::Json, ws : Strin
   let ids : Array[String] = []
   for p in known { ids.push(p.id) }
   if !routed.of_accounts(request, signals.now_ms) && !sched_candidates_marked(raw, known) && !sched_soft_names(soft, here, ids) { return picked }
-  sched_pick_account(routed.policy, request, cfg, here, raw, first, known, runtime, model, strict, judged, down, signals.now_ms, soft~, ultrafast~, circuits~)
+  sched_pick_account(routed.policy, request, cfg, here, raw, first, known, runtime, model, strict, judged, down, signals.now_ms, host_last_seen~, soft~, ultrafast~, circuits~)
 }
 
 fn speed_allows_runtime(runtime : String, speed : String, require_ultrafast : Bool) -> Bool {

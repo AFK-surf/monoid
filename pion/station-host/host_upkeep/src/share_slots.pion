@@ -85,6 +85,7 @@ pub struct SlotBook {
   renew_hosts : Map[String, Int64]
   mut host_reach_seq : Int64
   host_last_reached : Map[String, Int64]
+  host_last_seen_ms : Map[String, Int64]
   ask_reach_seq : Map[Int64, (String, Int64)]
   // The Team accounts' limits (share_team_limits.pion).
   mut team : TeamLimits
@@ -108,6 +109,7 @@ fn SlotBook::new() -> SlotBook {
     renew_hosts: Map::new(),
     host_reach_seq: 0L,
     host_last_reached: Map::new(),
+    host_last_seen_ms: Map::new(),
     ask_reach_seq: Map::new(),
     team: TeamLimits::new(),
   }
@@ -246,6 +248,18 @@ pub fn remote_cap_in(view : Map[String, String], p : base_codec::Json) -> Option
 
 /// Whether `host` ("": none) is unreachable as a snapshot of the view says it.
 pub fn host_unreachable_in(view : Map[String, String], host : String) -> Bool { host != "" && view.get("unreachable:" + host) == Some("1") }
+
+/// When `host` ("": none) last answered a share RPC as a snapshot of the view says it (`None`: never seen or invalid).
+pub fn host_last_seen_in(view : Map[String, String], host : String) -> Option[Int64] {
+  if host == "" { return None }
+  match view.get("host_last_seen:" + host) {
+    Some(raw) => match sql_db::parse_int64_strict(raw) {
+      Some(ms) if ms >= 0L => Some(ms)
+      _ => None
+    }
+    None => None
+  }
+}
 
 fn Sharing::wake_sessions(self : Sharing) -> Unit {
   match self.sessions {
@@ -813,8 +827,9 @@ fn Sharing::settle_slot_claim(self : Sharing, now : Int64, p : PendingSlotClaim,
 }
 
 fn Sharing::slot_claim_answered(self : Sharing, w : Option[World], tok : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, refused~ : Bool = false) -> Unit {
+  let now_ms = sh_now(w)
   match self.slots.pending_claims.get(tok) {
-    Some(x) => { let _ = self.note_host_reply_seq(x.host, result, unreached, refused, x.started_seq) }
+    Some(x) => { let _ = self.note_host_reply_seq(x.host, result, unreached, refused, x.started_seq, now_ms~) }
     None => ()
   }
   match result {

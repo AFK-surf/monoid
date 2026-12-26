@@ -300,3 +300,112 @@ test "a session's account is picked by the policy in force: never across egress 
   let health = prop(account, "health")
   sched_must(sched_num(prop(health, "globalActiveSessions")) == 3.0 && prop(health, "hostReachable") is Bool(false) && prop(health, "quotaUnavailable") is Bool(false) && prop(health, "paceWeight") is Num(_, _), "its health: " + base_codec::json_stringify(health))
 }
+
+test "host_disconnect_grace: borrowed profile stays eligible within hostDisconnectGraceMs via select_profile_with_config" (w : World) {
+  station_sys::set_world(w)
+  let db = sched_db()
+  let dir = sched_scratch("wire-host-grace")
+  sched_must(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"station\":\"station-a\",\"workspace\":\"w1\"}".to_bytes(), 384), "cloud.json")
+  let cfg = wire_cfg(
+    wire_profile("acct-borrowed", "subscription", ",\"egressGroup\":\"\",\"share\":{\"id\":\"sh-grace\",\"borrowed\":true,\"host\":\"peer-a\",\"workspaces\":[\"w1\"]}"),
+    "",
+  )
+  sched_must(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  let enforce = sched_kept("{\"version\":1,\"mode\":\"enforce\",\"accountResilience\":{\"hostDisconnectGraceMs\":600000},\"pools\":[],\"rules\":[]}")
+  sched_must(sched_policy_merge(db, "w1", enforce) is Ok((_, true)), "policy merged")
+  let now = clock_now_ms(w)
+  uhf_put_status(db, "acct-borrowed", now, "opus", 5, now + 3_600_000L)
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    let fail_now = AtomicInt::new(0)
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            reply.tell(Ok(host_mesh::PeerAnswer::of(sched_j("{\"current\":true,\"station\":\"station-a\",\"home\":\"w1\",\"workspaces\":[{\"workspace\":\"w1\",\"stations\":[\"station-a\",\"peer-a\"]}]}"), None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+            let body = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+            if fail_now.load() != 0 {
+              reply.tell_unreached("peer request timed out")
+            } else {
+              let ans = if field(body, "method") == "share.slotClaim" { base_codec::json_obj([("ok", base_codec::json_bool(true))]) } else { base_codec::json_obj([]) }
+              reply.tell(Ok(host_mesh::PeerAnswer::of(ans, None)))
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+    let ok_ch : Channel[Result[String, String]] = Channel::new(1)
+    sched_must(share.send(host_upkeep::ShareMsg::SlotClaim("acct-borrowed", "probe-ok", "w1", false, ok_ch, "")), "send ok probe")
+    sched_must(ok_ch.recv_timeout(10000L) is Ok(Some(Ok(_))), "ok probe replied")
+    let seen_ms = match host_upkeep::host_last_seen_in(share.slots_snapshot(), "peer-a") {
+      Some(ts) => ts
+      None => panic("ShareHandle must record host_last_seen for peer-a")
+    }
+    fail_now.store(1)
+    let down_ch : Channel[Result[String, String]] = Channel::new(1)
+    sched_must(share.send(host_upkeep::ShareMsg::SlotClaim("acct-borrowed", "probe-down", "w1", false, down_ch, "")), "send down probe")
+    sched_must(down_ch.recv_timeout(10000L) is Ok(Some(_)), "down probe replied")
+    sched_must(share.is_host_unreachable("peer-a"), "peer-a marked unreachable")
+    let owner = uhf_owner(dir, Some(share))
+    let pick_ok = select_profile_with_config(Some(w), db, owner, cfg, Some("w1"), seen_ms + 1000L, "claude", None, Some("w1"), [], [], false, allow_unhealthy_fallback=true)
+    match pick_ok {
+      Ok(p) => sched_must(p.id == "acct-borrowed", "picked borrowed profile within grace: " + p.id)
+      Err(e) => panic("expected borrowed profile allowed within hostDisconnectGraceMs, got: " + e)
+    }
+    // Past hostDisconnectGraceMs (600000 ms), select_profile_with_config rejects with HOST_UNREACHABLE and accurate guidance.
+    match select_profile_with_config(Some(w), db, owner, cfg, Some("w1"), seen_ms + 600001L, "claude", None, Some("w1"), [], [], false, allow_unhealthy_fallback=true) {
+      Ok(p) => panic("expected HOST_UNREACHABLE after grace expired, got: " + p.id)
+      Err(e) => sched_must(e.contains("HOST_UNREACHABLE") && e.contains("reconnect the host station, choose a local account, or try again later"), "expired grace error: " + e)
+    }
+    // Verify sched_route_account, sched_pick_account, and SessionAdmit::admitted directly.
+    let raw = values(prop(cfg, "profiles"))
+    let candidates = wire_candidates(cfg, dir, ["acct-borrowed"])
+    let first = first_profile_positions(raw)
+    let sigs = wire_signals(db, Map::new())
+    let without_seen = sched_route_account(raw[0], candidates[0], "station-a", "claude", None, sigs, true)
+    sched_must(base_codec::json_get(prop(without_seen, "health"), "hostLastSeenMs").is_none(), "omits hostLastSeenMs when unseen")
+    let with_seen = sched_route_account(raw[0], candidates[0], "station-a", "claude", None, sigs, true, host_last_seen_ms=Some(seen_ms))
+    sched_must(sched_num(prop(prop(with_seen, "health"), "hostLastSeenMs")) == seen_ms.to_double(), "emits hostLastSeenMs when known")
+
+    let policy_form = station_rules_bridge::base_to_form(enforce.policy())
+    let req = sched_route_request("station-a", "claude", None)
+    let down : Map[String, Bool] = Map::new()
+    down.set("acct-borrowed", true)
+    let seen_map : Map[String, Int64] = Map::new()
+    seen_map.set("acct-borrowed", seen_ms)
+    let admit_req = sched_j("{\"kind\":\"chat_placement\",\"explicitStation\":\"station-a\",\"runtime\":\"claude\",\"topK\":50}")
+    let admit = SessionAdmit::{ policy: policy_form, request: admit_req, station: sched_route_station(cfg, "station-a"), soft: [] }
+
+    // Within grace: both sched_pick_account and SessionAdmit::admitted allow.
+    sched_must(match sched_pick_account(policy_form, req, cfg, "station-a", raw, first, candidates, "claude", None, false, sigs, down, seen_ms + 600000L, host_last_seen=seen_map) { Ok(p) => p.id == "acct-borrowed"; Err(_) => false }, "sched_pick_account allows at exact grace boundary")
+    sched_must(match admit.admitted("station-a", raw, candidates, "claude", None, false, station_drivers::PoolSignals::{ ..sigs, now_ms: seen_ms + 600000L }, down, host_last_seen=seen_map) { Ok(ps) => ps.length() == 1 && ps[0].id == "acct-borrowed"; Err(_) => false }, "SessionAdmit::admitted allows at exact grace boundary")
+
+    // Past grace: both refuse with HOST_UNREACHABLE.
+    match sched_pick_account(policy_form, req, cfg, "station-a", raw, first, candidates, "claude", None, false, sigs, down, seen_ms + 600001L, host_last_seen=seen_map) {
+      Ok(_) => panic("sched_pick_account must refuse after grace")
+      Err(e) => sched_must(e.contains("HOST_UNREACHABLE") && e.contains("reconnect the host station, choose a local account, or try again later"), "sched_pick_account expired error: " + e)
+    }
+    match admit.admitted("station-a", raw, candidates, "claude", None, false, station_drivers::PoolSignals::{ ..sigs, now_ms: seen_ms + 600001L }, down, host_last_seen=seen_map) {
+      Ok(_) => panic("SessionAdmit::admitted must refuse after grace")
+      Err(e) => sched_must(e.contains("HOST_UNREACHABLE"), "SessionAdmit::admitted expired error: " + e)
+    }
+
+    // Never seen (no host_last_seen entry): both refuse with HOST_UNREACHABLE.
+    match sched_pick_account(policy_form, req, cfg, "station-a", raw, first, candidates, "claude", None, false, sigs, down, seen_ms + 1000L) {
+      Ok(_) => panic("sched_pick_account must refuse unseen host")
+      Err(e) => sched_must(e.contains("HOST_UNREACHABLE") && e.contains("reconnect the host station, choose a local account, or try again later"), "sched_pick_account unseen error: " + e)
+    }
+    match admit.admitted("station-a", raw, candidates, "claude", None, false, station_drivers::PoolSignals::{ ..sigs, now_ms: seen_ms + 1000L }, down) {
+      Ok(_) => panic("SessionAdmit::admitted must refuse unseen host")
+      Err(e) => sched_must(e.contains("HOST_UNREACHABLE"), "SessionAdmit::admitted unseen error: " + e)
+    }
+    share.stop()
+    plane.input.close()
+  })
+  db.close()
+}
