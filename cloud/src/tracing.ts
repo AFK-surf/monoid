@@ -226,17 +226,31 @@ async function toGoogle(env: Env, kind: "traces" | "logs", value: { resourceSpan
     }
   }
   try {
-    const token = await accessToken(account, SCOPE);
-    if (!token) return false;
-    const response = await fetch(`${TELEMETRY}/${kind}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(value),
-    });
-    if (response.status === 401) dropToken(account, SCOPE);
-    if (!response.ok) console.warn(`telemetry ${kind}: ${response.status} ${(await response.text().catch(() => "")).slice(0, 200)}`);
-    else await response.body?.cancel().catch(() => {});
-    return response.ok;
+    const body = JSON.stringify(value);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const tokenPromise = accessToken(account, SCOPE);
+      const token = await tokenPromise;
+      if (!token) return false;
+      const response = await fetch(`${TELEMETRY}/${kind}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body,
+      });
+      if (response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return true;
+      }
+      if (response.status === 401) {
+        dropToken(account, SCOPE, tokenPromise);
+        if (attempt === 0) {
+          await response.body?.cancel().catch(() => {});
+          continue;
+        }
+      }
+      console.warn(`telemetry ${kind}: ${response.status} ${(await response.text().catch(() => "")).slice(0, 200)}`);
+      return false;
+    }
+    return false;
   } catch (error) {
     console.warn(`telemetry ${kind}: ${errorMessage(error)}`);
     return false;
