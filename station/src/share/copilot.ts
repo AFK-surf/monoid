@@ -33,9 +33,14 @@ export class CopilotLeases {
         headers: { authorization: `Bearer ${login}`, accept: "application/json", "user-agent": "still.fail" },
         redirect: "manual", signal: AbortSignal.timeout(15_000),
       });
-      if (!response.ok) throw new Error(`GitHub refused the Copilot credential exchange (HTTP ${response.status})`);
-      const body = await response.json();
-      return readCopilotLease({ token: body.token, expiresAt: body.expires_at * 1000, api: body.endpoints?.api }, now);
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`GitHub refused the Copilot credential exchange (HTTP ${response.status})`);
+      }
+      const raw = await response.json().catch(() => null);
+      const body = raw !== null && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, any> : null;
+      const expiresAt = typeof body?.expires_at === "number" ? body.expires_at * 1000 : NaN;
+      return readCopilotLease({ token: body?.token, expiresAt, api: body?.endpoints?.api }, now);
     })();
     this.current.set(id, { identity, lease });
     try { return await lease; } catch (error) {

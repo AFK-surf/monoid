@@ -36,51 +36,119 @@ export function copilotDoor(
       // Retain at most one small request for a single retry after an explicit upstream 401.
       // Large and chunked uploads stay streaming. Their next SDK attempt uses the renewed credential.
       const size = req.headers["content-length"];
-      const replay = req.method === "GET" ? Buffer.alloc(0)
-        : size !== undefined && Number(size) <= 1024 * 1024 ? await buffer(req) : undefined;
+      const contentLength = size !== undefined ? Number(size) : NaN;
+      let replay: Buffer | undefined;
+      if (req.method === "GET") {
+        replay = Buffer.alloc(0);
+      } else if (Number.isInteger(contentLength) && contentLength >= 0 && contentLength <= 1024 * 1024) {
+        try {
+          replay = await buffer(req);
+        } catch {
+          if (!res.destroyed && !res.headersSent) res.writeHead(400).end();
+          return;
+        }
+      }
       const send = async (rejected?: string): Promise<void> => {
         const lease = await borrow(profile, rejected).catch(() => null);
-        if (res.destroyed) return;
+        if (res.destroyed || res.writableEnded) return;
         if (!lease || sessionToken(key, profile) !== secret) {
-          res.writeHead(503).end("Copilot sharing unavailable. Check the host station and its sign-in.");
+          if (!res.headersSent) res.writeHead(503).end("Copilot sharing unavailable. Check the host station and its sign-in.");
           return;
         }
         const headers: IncomingHttpHeaders = { ...req.headers, authorization: `Bearer ${lease.token}` };
         for (const name of ["host", "cookie", "connection", "transfer-encoding", "proxy-authorization", "upgrade", "forwarded"]) delete headers[name];
         // A kept body is sent whole: its length is the one sent, whatever the SDK said.
         if (replay !== undefined) headers["content-length"] = String(replay.length);
-        const upstream = connect(lease.api, { method: req.method, path: route[3], headers, agent: proxyAgent() ?? undefined });
-        const abort = () => upstream.destroy();
-        res.once("close", abort);
-        upstream.once("close", () => res.off("close", abort));
-        // Only the request answering now writes the reply: one given up on for a retry is silent.
-        let current = true;
-        upstream.on("error", () => {
-          if (!current) return;
-          if (!res.headersSent) res.writeHead(502).end("Copilot API unavailable");
-          else res.destroy();
-        });
-        upstream.once("response", async (answer) => {
-          const status = answer.statusCode ?? 502;
-          if (status === 401) {
-            if (!rejected && replay !== undefined) {
-              current = false;
-              res.off("close", abort);
-              upstream.destroy();
-              await send(lease.token).catch(() => res.destroy());
-              return;
+        let upstream: ReturnType<typeof connect>;
+        try {
+          upstream = connect(lease.api, { method: req.method, path: route[3], headers, agent: proxyAgent() ?? undefined });
+        } catch {
+          if (!res.destroyed && !res.headersSent) res.writeHead(502).end("Copilot API unavailable");
+          return;
+        }
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          // Only the request answering now writes the reply: one given up on for a retry is silent.
+          let current = true;
+          let gotResponse = false;
+          const onReqError = () => {
+            if (current) upstream.destroy();
+          };
+          const abort = () => {
+            if (!res.writableEnded) upstream.destroy();
+          };
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            res.off("close", abort);
+            req.off("error", onReqError);
+            resolve();
+          };
+          res.once("close", abort);
+          if (replay === undefined) req.once("error", onReqError);
+          upstream.once("close", () => {
+            res.off("close", abort);
+            req.off("error", onReqError);
+            if (current && !gotResponse) finish();
+          });
+          upstream.on("error", () => {
+            if (!current) return;
+            if (!res.destroyed) {
+              if (!res.headersSent) res.writeHead(502).end("Copilot API unavailable");
+              else res.destroy();
             }
-            // Discard the refused lease even when the upload cannot be replayed.
-            void borrow(profile, lease.token).catch(() => {});
-          }
-          if (status >= 300 && status < 400) { answer.resume(); res.writeHead(502).end(); return; }
-          const headers = { ...answer.headers };
-          for (const name of ["set-cookie", "connection", "transfer-encoding", "upgrade"]) delete headers[name];
-          res.writeHead(status, headers);
-          await pipeline(answer, res).catch(() => res.destroy());
+            if (!gotResponse) finish();
+          });
+          upstream.once("response", (answer) => {
+            gotResponse = true;
+            void (async () => {
+              const status = answer.statusCode ?? 502;
+              if (status === 401) {
+                if (!rejected && replay !== undefined) {
+                  current = false;
+                  res.off("close", abort);
+                  req.off("error", onReqError);
+                  answer.resume();
+                  upstream.destroy();
+                  if (!res.destroyed && !res.writableEnded) {
+                    await send(lease.token).catch(() => {
+                      if (!res.destroyed) res.destroy();
+                    });
+                  }
+                  finish();
+                  return;
+                }
+                // Discard the refused lease even when the upload cannot be replayed.
+                void borrow(profile, lease.token).catch(() => {});
+              }
+              if (res.destroyed || res.writableEnded || res.headersSent) {
+                answer.resume();
+                upstream.destroy();
+                finish();
+                return;
+              }
+              if (status >= 300 && status < 400) {
+                answer.resume();
+                res.writeHead(502).end();
+                finish();
+                return;
+              }
+              const replyHeaders = { ...answer.headers };
+              for (const name of ["set-cookie", "connection", "transfer-encoding", "upgrade"]) delete replyHeaders[name];
+              res.writeHead(status, replyHeaders);
+              await pipeline(answer, res).catch(() => {
+                if (!res.destroyed) res.destroy();
+              });
+              finish();
+            })().catch(() => {
+              answer.resume();
+              if (!res.destroyed) res.destroy();
+              finish();
+            });
+          });
+          if (replay !== undefined) upstream.end(replay);
+          else req.pipe(upstream);
         });
-        if (replay !== undefined) upstream.end(replay);
-        else req.pipe(upstream);
       };
       await send();
     },
