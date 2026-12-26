@@ -529,13 +529,36 @@ pub struct RunSides {
 }
 
 ///|
-/// A shortcut at the end of a harness failure notice (NoticeSoftware).
+/// How the agent a notice is of stands where it left it (NoticeStanding): waiting to try again (`retry`), for the station
+/// that lends its account (`host`), for its quota (`refill`), for a slot on its account (`slot`) or for its account's
+/// calls of the hour to drop (`calls`), each gone on from by itself, `at` when, where that is known, or `goes` in words;
+/// or `stopped`, till a person has it go on (`at`: when what stopped it is over).
+
+#derive(Eq)
+pub struct NoticeStanding {
+  pub session : String
+  pub state : String
+  pub at : Option[Double]
+  pub goes : String
+}
+
+///|
+/// Whether the agent goes on by itself from where it stands.
+pub fn NoticeStanding::goes_on(self : NoticeStanding) -> Bool {
+  self.state != "stopped"
+}
+
+///|
+/// What a failure about a runtime's software offers (NoticeSoftware): `kind`'s `action`, or, while one runs, what it does
+/// (`title`) and how much of it is done.
 
 #derive(Eq)
 pub struct NoticeSoftware {
   pub runtime : String
   pub kind : String
   pub action : String
+  pub title : String
+  pub percent : Option[Double]
 }
 
 ///|
@@ -584,15 +607,18 @@ pub struct Message {
   pub notice_retry_session : String
   pub notice_again_session : String
   pub notice_continue_session : String
+  pub notice_compact_session : String
   pub notice_reassign_session : String
   pub notice_detail : String
-  pub notice_icon : String
   pub notice_count : Int
   pub notice_last_seq : Double
   pub notice_opened_chat : Bool
-  pub notice_short : String
   pub notice_lines : Array[String]
   pub notice_sides : Option[RunSides]
+  pub notice_note : String
+  pub notice_said : String
+  pub notice_said_md : Option[codec::Json]
+  pub notice_standing : Option[NoticeStanding]
   pub chats : Array[LinkedChat]
   pub proposal : Option[MessageProposal]
 }
@@ -908,16 +934,22 @@ pub fn message_of(m : codec::Json) -> Message {
     },
     notice_profile_action: settings::text(settings::field(s, "notice"), "profileAction"),
     notice_software: match settings::field(settings::field(s, "notice"), "software") {
-      sw if (match sw { Some(codec::Json::Object(_)) => true, _ => false }) => Some(NoticeSoftware::{ runtime: settings::text(sw, "runtime"), kind: settings::text(sw, "kind"), action: settings::text(sw, "action") })
+      sw if (match sw { Some(codec::Json::Object(_)) => true, _ => false }) => Some(NoticeSoftware::{
+        runtime: settings::text(sw, "runtime"),
+        kind: settings::text(sw, "kind"),
+        action: settings::text(sw, "action"),
+        title: settings::text(sw, "title"),
+        percent: opt_number(sw, "percent"),
+      })
       _ => Option::None
     },
     notice_md: settings::field(settings::field(s, "notice"), "md"),
     notice_retry_session: settings::text(settings::field(s, "notice"), "retrySession"),
     notice_again_session: settings::text(settings::field(s, "notice"), "againSession"),
     notice_continue_session: settings::text(settings::field(s, "notice"), "continueSession"),
+    notice_compact_session: settings::text(settings::field(s, "notice"), "compactSession"),
     notice_reassign_session: settings::text(settings::field(s, "notice"), "reassignSession"),
     notice_detail: settings::text(settings::field(s, "notice"), "detail"),
-    notice_icon: settings::text(settings::field(s, "notice"), "icon"),
     notice_count: match opt_number(settings::field(s, "notice"), "count") {
       Some(n) if n >= 2.0 => n.to_int()
       _ => 1
@@ -927,7 +959,6 @@ pub fn message_of(m : codec::Json) -> Message {
       Option::None => settings::number(s, "seq")
     },
     notice_opened_chat: settings::flag(settings::field(s, "notice"), "openedChat"),
-    notice_short: settings::text(settings::field(s, "notice"), "short"),
     notice_lines: collections::arr_filter_map(settings::items(settings::field(s, "notice"), "lines"), fn(l) {
       match l {
         codec::Json::String(l) => Some(l)
@@ -943,6 +974,18 @@ pub fn message_of(m : codec::Json) -> Message {
         was_runtime: settings::text(d, "wasRuntime"),
         now_maker: settings::text(d, "nowMaker"),
         now_runtime: settings::text(d, "nowRuntime"),
+      })
+      _ => Option::None
+    },
+    notice_note: settings::text(settings::field(s, "notice"), "note"),
+    notice_said: settings::text(settings::field(s, "notice"), "said"),
+    notice_said_md: settings::field(settings::field(s, "notice"), "saidMd"),
+    notice_standing: match settings::field(settings::field(s, "notice"), "standing") {
+      st if (match st { Some(codec::Json::Object(_)) => true, _ => false }) => Some(NoticeStanding::{
+        session: settings::text(st, "session"),
+        state: settings::text(st, "state"),
+        at: opt_number(st, "at"),
+        goes: settings::text(st, "then"),
       })
       _ => Option::None
     },
@@ -1030,6 +1073,14 @@ pub struct Agent {
   pub last_turn : String
   pub about : Option[Double]
   pub station_auto : Option[Bool]
+  pub held : Bool
+}
+
+///|
+/// Whether a turn that ended by `detail` was put off by its station for its account: at its cap of sessions, or of calls
+/// in the hour.
+fn cap_paused(detail : String) -> Bool {
+  detail == "other: session_cap" || detail == "other: rate_cap" || detail == "other: rate_cap_unavailable"
 }
 
 ///|
@@ -1056,13 +1107,14 @@ pub fn agent_of(a : codec::Json) -> Agent {
     status: status,
     status_text: settings::text(session, "statusText"),
     status_lead: settings::text(session, "statusLead"),
-    cap_queued: status == "queued" && settings::text(last_turn, "detail") == "other: session_cap",
+    cap_queued: status == "queued" && cap_paused(settings::text(last_turn, "detail")),
     since: opt_number(s, "since"),
     wait: agent_wait_of(s),
     started: settings::flag(s, "started"),
     last_turn: settings::text(last_turn, "id"),
     about: opt_number(settings::field(last_turn, "about"), "seq"),
     station_auto: station_auto,
+    held: settings::flag(s, "held"),
   }
 }
 
@@ -1359,8 +1411,6 @@ pub struct ChatView {
   pub move_failed : Option[(String, String, String, Double)]
   pub switch_station : Option[ChatSwitchStation]
   pub handoff_stage : Option[ChatHandoffStage]
-  /// When the quota it is stuck on is given again.
-  pub refills_at : Option[Double]
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
   pub state_ask : Option[Double]
@@ -1533,7 +1583,6 @@ fn chat_view_of(v : codec::Json, messages : Array[Message], was : Option[(codec:
     },
     switch_station: chat_switch_station_of(settings::field(s, "switchStation")),
     handoff_stage: chat_handoff_stage_of(settings::field(s, "handoffStage")),
-    refills_at: opt_number(s, "refillsAt"),
     cache_cold: match settings::field(s, "cacheCold") {
       cold if (match cold { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::text(cold, "session"), settings::text(cold, "status"), settings::text(cold, "detail"), settings::flag(cold, "afresh")))
       _ => Option::None

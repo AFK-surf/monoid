@@ -167,10 +167,9 @@ pub fn first_window(tall : Double) -> Int {
 }
 
 ///|
-/// The least height a row the core counts in a chat's window has, in points: a station's notice joined to the one before
-/// it (38 on 小屏's 390×844 with a finger's rows and on a wide 1280×800 with a mouse's; one alone 54 and 62; a message
-/// of a person's or an agent's joined to the one before 55 and 57, with its author's name 71 and 81), measured in the
-/// Tester. Rows the core does not count (a day's line, what an agent is at) only add to what is laid out above.
+/// The least height a row the core counts in a chat's window has, in points: a fact still.fail says, a line of its own
+/// after another (34 on 小屏's 390×844 with a finger's rows and on a wide 1280×800 with a mouse's; a message of a person's
+/// or an agent's joined to the one before 55 and 57, with its author's name 71 and 81), measured in the Tester. Rows the core does not count (a day's line, what an agent is at) only add to what is laid out above.
 /// chat_window_wbtest.mbt holds it.
 // moved to 00_init_order.pion: chat_row_least
 
@@ -191,7 +190,7 @@ pub fn chat_first_window(tall : Double) -> Int {
 ///|
 /// How many of a chat's messages more its page asks for (`chat.older`'s `rows`) once the reader has moved it off its
 /// end and less than a screen of it is laid out above what shows, or while what it lays out does not fill its window,
-/// the core having more (chat_list.mbt chat_short_above): at least 760 points at chat_row_least, what a fling at its
+/// the core having more (chat_list.mbt chat_short_above): at least 680 points at chat_row_least, what a fling at its
 /// fastest goes in the frames the core's answer takes, a frame on a Mac (chat_window_wbtest.mbt measures it).
 // moved to 00_init_order.pion: chat_grow_rows
 

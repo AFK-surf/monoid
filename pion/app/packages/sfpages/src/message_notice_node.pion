@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "comma_ui"
 import "motion"
 import "settings"
 import "sf"
@@ -11,74 +10,46 @@ import "ui"
 import "utf16"
 import "view"
 
-// What still.fail itself says in a chat (message.mbt's system_notice, notice_copy, notice_action, report_action, their
-// styles the same), as nodes of the window's tree, made once: a pill across the chat, its words on one line (a failure
-// in red); pressed, all of them, what failed said of it and its time under it. Each read through what it is given, as
-// that changes; whether it is open, and when its 复制 was pressed, kept by the message (`opened`, `copied`: the
-// caller's, by its ts), not on the nodes.
-// Its 取消 makes its way along the row as a retry begins or ends (the framework's, along_row), the pill moved aside by
-// as much. What lights the row across the list as the notice is gone to is hung on it by its page (`over`).
+// What still.fail itself says in a chat, as nodes of the window's tree, made once. One that still stands (sfbase's
+// notice_stands) is its agent's row (message_standing_node). Any other is a fact of the chat's, gone by: a quiet line in
+// the middle of the chat with no ground of its own, whole however long it is; pressed, when it was and what stands
+// behind it under it (what changed, a line each; what failed, as it was said; 复制, 上报). Many in a row fold into the
+// newest and how many more there are. Each is read through what it is given, as that changes; whether it is open, and
+// when its 复制 was pressed, is kept by the message (`opened`, `copied`: the caller's, by its ts), not on the nodes.
 
 ///|
-/// What still.fail said (system_notice's) in its row's room (message_row_frame_node: `key`, its list's Entry::id; `side`,
-/// `top`; `over`), as `m` says it as it changes: its pill across the chat, its words on one line, a failure's in red;
-/// pressed, open (`opened`, by its ts: all its words, what failed said of it with 复制, its time under it) or closed again.
-/// One about a profile, what to do of it at its end (· 重新登录, · 设置代理), else what went wrong, leads to the profile's
-/// page; one saying the station lacks the chat's runtime ends in · 安装; a failure the station takes reports of in
-/// · 上报 (asked first); one whose agent waits to retry, 取消 after the pill. One whose turn waits for its account's
-/// quota, or whose chat can go on at another station, is a card with the ways on instead (chat_stuck_node).
-// the chat's page as nodes: held by its tests, not used by the app yet
-// mbt-attr: #warnings("-unused_value")
-
-fn notice_is_actionable(m : sfbase::Message) -> Bool {
-  guard m.system && !m.notice_words.contains("](") else { return false }
-  if m.install is Some(i) && i.action != "" { return true }
-  if m.notice_software is Some(sw) && sw.action != "" { return true }
-  if notice_after(m) is Some(_) { return true }
-  m.profile != "" && m.notice_profile_action != ""
-}
-
-fn notice_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], hidden_retry_ts? : () -> String) -> MessageRowNode {
+/// What still.fail said, in its row's room (message_row_frame_node: `key`, its list's Entry::id; `side`, `top`), as `m`
+/// says it as it changes: its agent's row while it stands, else a fact. A picture of the chat offers nothing: each a
+/// fact, what an agent wrote last under it.
+fn notice_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> MessageRowNode {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
   message_row_frame_node(v, key, side, top, fn(r) {
-    let pill = fn(p : view::View) { notice_body_node(p, src, here, m, opened, copied, fn() { (here.width)() - 2.0 * side() }) }
     if here.picture is Some(_) {
-      pill(r)
+      notice_fact_node(r, src, here, m, opened, copied)
+      r.show(fn() { m().notice_said != "" }, fn(w) { standing_said_node(w, here, m) }, loc=loc)
       return
     }
-    r.pick(fn() {
-      let now = m()
-      if chat_stuck_notice(now, (here.view)()) {
-        1
-      } else if notice_is_actionable(now) {
-        2
-      } else {
-        0
-      }
-    }, fn(p, mode) {
-      if mode == 1 {
-        chat_stuck_node(p, src, here, fn() { Some(m()) }, fn() {
-          match (here.view)().switch_station {
-            Some(sw) if sfbase::notice_carries_switch(m(), sw) => Some(sw)
+    r.pick(fn() { sfbase::notice_stands(m()) }, fn(p, stands) {
+      if stands {
+        message_standing_node(p, src, here, fn() { Some(m()) }, fn() {
+          let now = (here.view)()
+          match now.switch_station {
+            Some(sw) if !now.archived && !now.offline && now.moving is Option::None && sfbase::notice_carries_switch(m(), sw) => Some(sw)
             _ => Option::None
           }
-        }, opened, copied, width=fn() { (here.width)() - 2.0 * side() })
-      } else if mode == 2 {
-        notice_card_node(p, src, here, m, opened, copied, fn() { (here.width)() - 2.0 * side() }, hidden_retry_ts?=hidden_retry_ts)
+        }, opened, copied)
       } else {
-        pill(p)
+        sf::style_node(p, fn() { notice_facts() }, loc=loc)
+        notice_fact_node(p, src, here, m, opened, copied)
       }
-    }, loc="src/sfpages/message_notice_node.pion@stillfail")
+    }, loc=loc)
   })
 }
 
 ///|
-/// Consecutive collapsible system notices (`Entry::NoticeGroup`) in their row's room: collapsed by default into one
-/// compact summary pill (`{n} 条系统提醒` with a chevron); pressed, expands to show the visible page of notices in
-/// the group using `notice_body_node` so each keeps its own styling, marks, detail and time.
+/// Notices of facts that follow each other (`Entry::NoticeGroup`), in their row's room (notice_run_node).
 fn notice_group_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, key : () -> String, side : () -> Double, top : () -> Double, g : () -> sfbase::NoticeGroupInfo, loader : () -> Option[NoticeGroupLoader], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> MessageRowNode {
-  message_row_frame_node(v, key, side, top, fn(r) {
-    notice_group_body_node(r, src, here, g, loader, opened, copied, fn() { (here.width)() - 2.0 * side() })
-  })
+  message_row_frame_node(v, key, side, top, fn(r) { notice_run_node(r, src, here, g, loader, opened, copied) })
 }
 
 ///|
@@ -87,1137 +58,340 @@ fn notice_group_said_node(v : view::View, src : sfbase::Source, here : MessageNo
 let notice_group_page : Int = 20
 
 ///|
-/// A consecutive-notice group's summary pill and its expandable list of individual notices.
-fn notice_group_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, g : () -> sfbase::NoticeGroupInfo, loader : () -> Option[NoticeGroupLoader], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width : () -> Double) -> Unit {
-  let group_key = fn() { "ng:" + g().first_ts }
-  let open = fn() { opened.get(group_key()).unwrap_or(false) }
+/// The most facts in a row shown whole; more fold into the newest.
+let notice_run_whole : Int = 3
+
+///|
+/// Facts in a row, a line each: up to notice_run_whole all of them; more, the newest on one line with how many others
+/// there are, pressed, all of them under it, notice_group_page at a time (`notice_group_windows`: which, by the run),
+/// the one gone to lit (`notice_group_sought`).
+fn notice_run_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, g : () -> sfbase::NoticeGroupInfo, loader : () -> Option[NoticeGroupLoader], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  let run_key = fn() { "ng:" + g().first_ts }
+  let open = fn() { opened.get(run_key()).unwrap_or(false) }
+  // (from, up to, and whether that is its end as it grows)
   let window = fn() -> (Int, Int, Bool) {
     let n = g().count
-    match notice_group_windows.get(group_key()) {
+    match notice_group_windows.get(run_key()) {
       Some((lo, hi)) if lo >= 0 => {
         let s = if lo > n { n } else { lo }
         if hi < 0 || hi >= n {
           (s, n, true)
         } else {
-          let e = if hi < s { s } else { hi }
-          (s, e, false)
+          (s, if hi < s { s } else { hi }, false)
         }
       }
-      _ => {
-        let s = if n > notice_group_page { n - notice_group_page } else { 0 }
-        (s, n, true)
+      _ => (if n > notice_group_page { n - notice_group_page } else { 0 }, n, true)
+    }
+  }
+  let range = fn(lo : Int, hi : Int) -> Array[sfbase::Message] {
+    let info = g()
+    if info.items.length() > 0 {
+      if lo > 0 || hi < info.items.length() { collections::array_slice_clamp(info.items, lo, hi) } else { info.items }
+    } else {
+      match loader() {
+        Some(l) => (l.load_range)(lo, hi)
+        Option::None => []
       }
     }
   }
-  let failed = fn() { false }
-  let ink = fn() -> ui::Color { if sf::comma_look() { .Muted } else { .Fg } }
-  let label = fn() { sf::t("common.notices.folded", args=[("n", g().total.to_string())]) }
+  let lines = fn(at : view::View) {
+    let older = fn() { window().0 }
+    let newer = fn() {
+      let (_, hi, at_end) = window()
+      if at_end { 0 } else { g().count - hi }
+    }
+    at.show(fn() { older() > 0 }, fn(more) {
+      sf::link_node(more, fn() { sf::t("common.notices.older", args=[("n", older().to_string())]) }, fn() {
+        let (lo, hi, at_end) = signals::untracked(window)
+        notice_group_windows.put(signals::untracked(run_key), (if lo > notice_group_page { lo - notice_group_page } else { 0 }, if at_end { -1 } else { hi }))
+      }, style=fn() { notice_more }, loc=loc)
+      |> ignore
+    }, loc=loc)
+    at.each(fn() {
+      let (lo, hi, _) = window()
+      range(lo, hi)
+    }, fn(one) { one.ts }, fn(slot, one) {
+      notice_fact_node(slot, src, here, fn() { one.get() }, opened, copied, sought=fn() {
+        let s = notice_group_sought.get(run_key()).unwrap_or("")
+        s != "" && s == one.get().ts
+      })
+    }, loc=loc)
+    at.show(fn() { newer() > 0 }, fn(more) {
+      sf::link_node(more, fn() { sf::t("common.notices.newer", args=[("n", newer().to_string())]) }, fn() {
+        let (lo, hi, _) = signals::untracked(window)
+        let n = signals::untracked(fn() { g().count })
+        notice_group_windows.put(signals::untracked(run_key), (lo, if hi + notice_group_page < n { hi + notice_group_page } else { -1 }))
+      }, style=fn() { notice_more }, loc=loc)
+      |> ignore
+    }, loc=loc)
+  }
   v.box(fn(across) {
-    sf::style_node(across, fn() { notice_across() }, loc="src/sfpages/message_notice_node.pion@stillfail")
-    across.box(fn(beside) {
-      sf::style_node(beside, fn() { notice_with_action() }, loc="src/sfpages/message_notice_node.pion@stillfail")
-      beside.fits(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-      sf::notice_pill_node(beside, label, open, failed, fn() { 1 }, fn() {
-        let gk = signals::untracked(group_key)
-        let next = !opened.get(gk).unwrap_or(false)
+    sf::style_node(across, fn() { notice_facts() }, loc=loc)
+    across.pick(fn() { g().count > notice_run_whole }, fn(b, folds) {
+      sf::style_node(b, fn() { notice_across() }, loc=loc)
+      if !folds {
+        lines(b)
+        return
+      }
+      let newest = signals::computed(fn(_) {
+        let n = g().count
+        let last = range(n - 1, n)
+        if last.length() > 0 { last[last.length() - 1] } else { chat_body_none }
+      }, same=fn(a, b) { a == b }, loc=loc)
+      let more = fn() { sf::t("common.notices.more", args=[("n", (g().count - 1).to_string())]) }
+      sf::action_box_node(b, fn() { notice_label(newest.get()) + " " + more() }, fn(_) {
+        let k = signals::untracked(run_key)
+        let next = !opened.get(k).unwrap_or(false)
         if !next {
-          notice_group_windows.put(gk, (-1, -1))
-          notice_group_sought.put(gk, "")
+          notice_group_windows.put(k, (-1, -1))
+          notice_group_sought.put(k, "")
         }
-        view::transition(fn() {
-          across.resizes(loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-          opened.put(gk, next)
-        })
-      }, fn(room) {
-        sf::style_node(room, fn() { notice_group_head() }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
-        sf::words_node(room, label, fn() { notice_words.then(ui::text_style(color=ink())) }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-        let turned = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
-        // (turned as it is pressed; as its row is taken for another group's (chat_body_shape), at once, as made for it)
-        room.reacts(at_start=false, open, fn(o) {
-          if view::answering_now() {
-            turned.put(if o { 1.0 } else { 0.0 })
-          } else {
-            turned.go_ms(room, if o { 1.0 } else { 0.0 }, sf::dur_ms, loc="src/sfpages/message_notice_node.pion@stillfail")
-          }
-        })
-        pb_invar_icon_node(room, "chevron-down", notice_group_chevron, .By(fn() { sf::theme().p.muted }))
-        .turn(.By(fn() { turned.shown(room) * 3.141592653589793 }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/message_notice_node.pion@stillfail")
+        opened.put(k, next)
+      }, fn(line) {
+        line.max_width(.Is(Option::None), within=true, loc=loc) |> ignore
+        let ink = fn() -> ui::Color { if sf::lit_node(line) { .Muted } else { .Subtle } }
+        line.pick(open, fn(p, on) {
+          sf::style_node(p, fn() { notice_line_folded() }, loc=loc)
+          p.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+          if !on { notice_words_node(p, src, here, fn() { newest.get() }, ink, whole=false) }
+          // (what the press does, a step stronger than the facts it folds)
+          p.box(fn(k) {
+            sf::style_node(k, fn() { notice_line() }, in_row=true, loc=loc)
+            k.shrink(.Is(0.0), loc=loc) |> ignore
+            sf::words_node(k, fn() { if on { sf::t("web-main.fold") } else { more() } }, fn() { notice_words_one.then(ui::text_style(color=.Muted)) }, loc=loc) |> ignore
+            notice_chevron_node(k, if on { "chevron-up" } else { "chevron-down" })
+          }, loc=loc)
+          |> ignore
+        }, loc=loc)
+      }, expanded=open, loc=loc)
       |> ignore
-    }, loc="src/sfpages/message_notice_node.pion@stillfail")
-    |> ignore
-    across.pick(open, leave=msg_part_leave_ms, fn(list, on) {
-      if on {
-        sf::style_node(list, fn() { notice_group_list() }, loc="src/sfpages/message_notice_node.pion@stillfail")
-        let hidden = fn() { window().0 }
-        list.show(fn() { hidden() > 0 }, fn(more) {
-          let more_label = fn() { sf::t("common.notices.older", args=[("n", hidden().to_string())]) }
-          sf::notice_pill_node(more, more_label, fn() { false }, fn() { false }, fn() { 1 }, fn() {
-            let gk = signals::untracked(group_key)
-            let (lo, hi, at_tail) = signals::untracked(window)
-            let next_lo = if lo > notice_group_page { lo - notice_group_page } else { 0 }
-            notice_group_windows.put(gk, (next_lo, if at_tail { -1 } else { hi }))
-          }, fn(room) {
-            sf::words_node(room, more_label, fn() { notice_words.then(ui::text_style(color=.Muted)) }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-          }, loc="src/sfpages/message_notice_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/message_notice_node.pion@stillfail")
-        let visible = fn() {
-          let info = g()
-          let (lo, hi, _) = window()
-          if info.items.length() > 0 {
-            if lo > 0 || hi < info.items.length() {
-              collections::array_slice_clamp(info.items, lo, hi)
-            } else {
-              info.items
-            }
-          } else {
-            match loader() {
-              Some(l) => (l.load_range)(lo, hi)
-              Option::None => []
-            }
-          }
-        }
-        list.each(visible, fn(item) { item.ts }, fn(slot, item) {
-          let is_sought = fn() {
-            let s = notice_group_sought.get(group_key()).unwrap_or("")
-            s != "" && s == item.get().ts
-          }
-          notice_body_node(slot, src, here, fn() { item.get() }, opened, copied, width, sought=is_sought)
-        }, loc="src/sfpages/message_notice_node.pion@stillfail")
-        let newer_hidden = fn() {
-          let (_, hi, at_tail) = window()
-          if at_tail {
-            0
-          } else {
-            let n = g().count
-            if n > hi { n - hi } else { 0 }
-          }
-        }
-        list.show(fn() { newer_hidden() > 0 }, fn(more) {
-          let more_label = fn() { sf::t("common.notices.newer", args=[("n", newer_hidden().to_string())]) }
-          sf::notice_pill_node(more, more_label, fn() { false }, fn() { false }, fn() { 1 }, fn() {
-            let gk = signals::untracked(group_key)
-            let (lo, hi, _) = signals::untracked(window)
-            let n = signals::untracked(fn() { g().count })
-            let next_hi = if hi + notice_group_page < n { hi + notice_group_page } else { -1 }
-            notice_group_windows.put(gk, (lo, next_hi))
-          }, fn(room) {
-            sf::words_node(room, more_label, fn() { notice_words.then(ui::text_style(color=.Muted)) }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-          }, loc="src/sfpages/message_notice_node.pion@stillfail")
-          |> ignore
-        }, loc="src/sfpages/message_notice_node.pion@stillfail")
-      }
-    }, loc="src/sfpages/message_notice_node.pion@stillfail")
-  }, loc="src/sfpages/message_notice_node.pion@stillfail")
-  |> ignore
-}
-
-///|
-/// A notice's pill and its time under it (system_notice's notice_across) in `v`: notice_said_node's.
-fn notice_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width : () -> Double, sought? : () -> Bool) -> Unit {
-  let open = fn() { opened.get(m().ts).unwrap_or(false) }
-  let box = v.box(fn(across) {
-    sf::style_node(across, fn() { notice_across() }, loc="src/sfpages/message_notice_node.pion@stillfail")
-    across.box(fn(beside) {
-      sf::style_node(beside, fn() { notice_with_action() }, loc="src/sfpages/message_notice_node.pion@stillfail")
-      beside.fits(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-      notice_pill_node(beside, src, here, m, open, opened, copied, across, width)
-    }, loc="src/sfpages/message_notice_node.pion@stillfail")
-    |> ignore
-    // (its time under it while it is open: one against nothing said to leave, as a show said so would not (it holds
-    // its place unfaded, then lets it go at once): coming, its place opens from the pill's foot as that is drawn on its
-    // way and it is seen once that holds it whole, never cut, never over the pill still opening; going, it fades where
-    // it is, its place closing after (msg_part_leave_ms; the coordinator of the migration, 2026-11-14))
-    across.pick(open, leave=msg_part_leave_ms, fn(t, on) { if on { message_time_node(t, here.tips, fn() { m().time }) } }, loc="src/sfpages/message_notice_node.pion@stillfail")
-  }, loc="src/sfpages/message_notice_node.pion@stillfail")
-  match sought {
-    Some(is_sought) =>
-    box.sought(fn() { if is_sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
-    Option::None => ()
-  }
-}
-
-///|
-/// How a notice's words are drawn now (system_notice's): a chat's run changed, open, a line each (`Lines`), else to
-/// another runtime or model each side after its mark (`Sides`), else on one line or what changed (`Short`); about a
-/// profile, its link at its end (`Linked`); else its Markdown (`Md`). Linked and Md are the same words open or closed,
-/// broken anew (open: all of them; closed: on one line, cut short), one node for both, so that opening never puts one
-/// copy for another (a pick under a page's list draws those smaller and grows them back).
-
-#derive(Eq)
-enum NoticeWords {
-  Lines
-  Sides
-  Short
-  Linked
-  Md
-}
-
-///|
-/// How notice `m`'s words are drawn, `open` or not (NoticeWords).
-fn notice_words_of(m : sfbase::Message, open : Bool) -> NoticeWords {
-  if m.notice_short != "" || m.notice_lines.length() > 0 {
-    if open && m.notice_lines.length() > 0 {
-      .Lines
-    } else if m.notice_sides is Some(_) {
-      .Sides
-    } else {
-      .Short
-    }
-  } else if m.profile != "" && m.notice_link >= 0 && m.notice_link <= utf16::len(m.notice_words) {
-    NoticeWords::Linked
-  } else {
-    NoticeWords::Md
-  }
-}
-
-///|
-/// What a notice's pill ends in (system_notice's): · 安装 where the station lacks the chat's runtime, else its 取消, 重试,
-/// 继续, 重试 with 换账号 or 重新分配账号 while offered (notice_after), else what to do of the profile it is about (· 重新登录, · 设置代理:
-/// its page), else · 上报 where the failure is reportable, else nothing.
-
-#derive(Eq)
-enum NoticeEnd {
-  Install
-  Software
-  Act(NoticeAction, Double, Double, sf::NoticeEndLayout)
-  ProfileAction
-  Report
-  NoEnd
-}
-
-///|
-/// A notice pill's words' and links' ink in Comma's look (comma_ui::notice_pill_ink: neutral secondary text so
-/// historical failures do not shout in red prose; the pill retains comma_ui's subtle outline).
-fn notice_comma_ink(failed : Bool) -> Option[Int64] {
-  if sf::comma_look() { Some(comma_ui::notice_pill_ink(false)) } else { Option::None }
-}
-
-///|
-/// Strip a trailing "reply to retry" clause from card titles when the card itself displays a Retry button.
-fn notice_strip_reply_to_retry(s : String) -> String {
-  for suffix in [
-    "，回复即可重试", // non-ui: input matcher for station retry-hint suffixes
-    "，回覆即可重試", // non-ui: input matcher for station retry-hint suffixes
-    "; reply to retry",
-    "。返信すると再試行します", // non-ui: input matcher for station retry-hint suffixes
-    ". 답장하면 다시 시도합니다", // non-ui: input matcher for station retry-hint suffixes
-  ] {
-    if s.ends_with(suffix) {
-      return utf16::substr(s, start=0, end=utf16::len(s) - utf16::len(suffix)).trim()
-    }
-  }
-  s
-}
-
-///|
-/// Strip a redundant leading hourglass emoji when the card renders its own Invar clock icon; returns the cleaned text
-/// and how many UTF-16 code units were removed (to preserve `notice_link` offsets).
-fn notice_strip_hourglass(words : String) -> (String, Int) {
-  if words.starts_with("⏳ ") {
-    let n = utf16::len("⏳ ")
-    (utf16::clamped_view(words, start=n), n)
-  } else {
-    (words, 0)
-  }
-}
-
-///|
-/// Clean human-readable `notice_lines` for card display: strips leading hourglasses, drops lines that merely duplicate
-/// the title, and strips a redundant leading cap-queue prefix sentence when the title already states it.
-fn notice_clean_lines(title : String, lines : Array[String]) -> Array[String] {
-  let (clean_title, _) = notice_strip_hourglass(title)
-  let out : Array[String] = []
-  // non-ui: input matcher for deduplicating localized queued prefix
-  let queued = clean_title.starts_with("排队中") || clean_title.starts_with("排隊中") || clean_title.starts_with("Queued") || clean_title.starts_with("待機中") || clean_title.starts_with("대기 중")
-  for raw in lines {
-    let (stripped, _) = notice_strip_hourglass(raw)
-    let mut line = stripped
-    if queued {
-      // non-ui: input matcher for deduplicating localized queued prefix
-      for prefix in ["排队中：", "排队中:", "排队中，", "排队中,", "排隊中：", "排隊中:", "排隊中，", "排隊中,", "Queued:", "Queued.", "Queued,", "待機中：", "待機中:", "대기 중:"] {
-        if line.starts_with(prefix) {
-          line = line.slice(prefix.length(), line.length()).trim()
-          break
-        }
-      }
-    }
-    if line == "" || line == clean_title {
-      continue
-    }
-    out.push(line)
-  }
-  out
-}
-
-///|
-/// Split a notice's words at its first blank line so multi-paragraph forwarded text shows only its lead paragraph on
-/// the card face and folds the rest behind `详情`. Linked profile notices stay intact so `notice_link` stays valid.
-fn notice_split_words(m : sfbase::Message) -> (String, String) {
-  let (clean, _) = notice_strip_hourglass(m.notice_words)
-  if m.profile != "" && m.notice_link >= 0 && m.notice_link <= utf16::len(m.notice_words) {
-    return (clean, "")
-  }
-  let (at, sep_len) = match utf16::find(clean, "\n\n") {
-    Some(i) => (i, 2)
-    Option::None =>
-    match utf16::find(clean, "\r\n\r\n") {
-      Some(i) => (i, 4)
-      Option::None => (-1, 0)
-    }
-  }
-  if at < 0 {
-    return (clean, "")
-  }
-  let head = utf16::substr(clean, start=0, end=at).trim()
-  let rest = utf16::substr(clean, start=at + sep_len, end=utf16::len(clean)).trim()
-  if head != "" && rest != "" { (head, rest) } else { (clean, "") }
-}
-
-///|
-/// Whether a quota/limit card's `notice_detail` is a short human-readable reset note safe to display inline instead
-/// of folding behind `详情`.
-fn notice_inline_quota_note(m : sfbase::Message) -> Bool {
-  let d = m.notice_detail.trim()
-  m.notice_icon == "quota" &&
-  d != "" &&
-  !d.starts_with("{") &&
-  !d.contains("\n") &&
-  utf16::len(d) <= 160 &&
-  !d.contains("Error:") &&
-  !d.contains("req_") &&
-  !d.contains("\"error\"")
-}
-
-///|
-/// Which Invar icon and semantic tint lead an actionable notice card's title row. Chosen strictly from structured
-/// metadata (`notice_software`, `install`, core-emitted `notice_icon`, profile action, retry/failed flags), never by
-/// searching localized message text.
-fn notice_card_lead_of(m : sfbase::Message) -> (String, Int) {
-  match m.notice_software {
-    Some(sw) if sw.kind == "settings" => ("settings", 2)
-    Some(sw) if sw.action != "" => ("download", 2)
-    _ =>
-    if m.install is Some(i) && i.action != "" {
-      ("download", 2)
-    } else {
-      match m.notice_icon {
-        "server" => ("server", 1)
-        "clock" => ("clock", 1)
-        "quota" => ("quota", 1)
-        "key" => ("key", 2)
-        "alert" => ("exclamation-triangle", 3)
-        "settings" => ("settings", 2)
-        "download" => ("download", 2)
-        _ =>
-        if m.profile != "" && m.notice_profile_action != "" {
-          ("key", 2)
-        } else if m.notice_retry_session != "" {
-          ("clock", 1)
-        } else if m.notice_failed {
-          ("exclamation-triangle", 3)
-        } else {
-          ("info", 2)
-        }
-      }
-    }
-  }
-}
-
-///|
-/// A calm, lightweight inline surface for live/actionable chat notices (retry waits, borrow outages, failed turns,
-/// account cap queues, runtime installs, software shortcuts, and profile actions). Historical `reportable`-only notices
-/// stay compact pills. Uses one left-aligned text column beside the leading icon gutter, inline `×n` count, a separate
-/// `已等待 …` line so the title never squeezes into orphan breaks, folded monospace `detail` + timestamp + Copy,
-/// neutral `.Ink` primary buttons, and centered alignment on the chat column axis.
-fn notice_card_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], width : () -> Double, hidden_retry_ts? : () -> String) -> Unit {
-  let loc = "src/sfpages/message_notice_node.pion@stillfail"
-  let row = chat_row_view(v, here)
-  let th_st = v.memo(fn() {
-    match (here.view)().thread_station {
-      Some(s) if s != "" => s
-      _ => here.station
-    }
-  })
-  let comma = sf::comma_look_now()
-  let pad = signals::untracked(sf::notice_card_inset)
-  let quiet_tone : sf::Tone = if comma { .Plain } else { .Ghost }
-  let wait_since = fn() -> Option[Double] {
-    let now = m()
-    if !now.system || !now.notice_failed || now.notice_retry_session == "" {
-      return Option::None
-    }
-    let hidden_ts = match hidden_retry_ts { Some(read) => read(), None => "" }
-    if hidden_ts == "" || now.ts != hidden_ts {
-      return Option::None
-    }
-    retry_notice_wait_since(now, (here.view)(), hidden_ts)
-  }
-  let offer : signals::Computed[NoticeEnd] = signals::computed(fn(_) {
-    let now = m()
-    match now.install {
-      Some(i) if i.action != "" => Install
-      _ =>
-      match now.notice_software {
-        Some(sw) if sw.action != "" => Software
-        _ =>
-        if notice_after(now) is Some(action) {
-          Act(action, now.thread, now.notice_last_seq, sf::NoticeEndLayout::Inline)
-        } else if now.profile != "" && now.notice_profile_action != "" {
-          ProfileAction
-        } else if now.reportable {
-          Report
-        } else {
-          NoEnd
-        }
-      }
-    }
-  }, same=fn(a, b) { a == b }, loc=loc)
-  let end = fn() { offer.get() }
-  let is_retry_btn = fn() {
-    match end() {
-      Act(action, _, _, _) => action.call == "session.retry" && action.label == sf::t("common.retry")
-      _ => false
-    }
-  }
-  let has_second = fn() {
-    match end() {
-      Act(action, _, _, _) => action.second_call != ""
-      _ => false
-    }
-  }
-  let cleaned_lines = signals::computed(fn(_) {
-    let now = m()
-    notice_clean_lines(now.notice_words, now.notice_lines)
-  }, same=fn(a, b) { a == b }, loc=loc)
-  let has_lines = fn() { cleaned_lines.get().length() > 0 }
-  let parts = signals::computed(fn(_) { notice_split_words(m()) }, same=fn(a, b) { a == b }, loc=loc)
-  let head_words = fn() {
-    let h = parts.get().0
-    if is_retry_btn() { notice_strip_reply_to_retry(h) } else { h }
-  }
-  let body_rest = fn() { parts.get().1 }
-  let has_body_rest = fn() { body_rest() != "" }
-  let has_md_rest = fn() {
-    has_body_rest() &&
-    (match m().notice_md {
-      Some(codec::Json::Array(bs)) => bs.length() > 1
-      _ => false
-    })
-  }
-  let has_long_head = fn() {
-    let now = m()
-    !(now.profile != "" && now.notice_link >= 0 && now.notice_link <= utf16::len(now.notice_words)) && utf16::len(head_words()) > 160
-  }
-  let has_raw_detail = fn() { m().notice_detail != "" && !notice_inline_quota_note(m()) }
-  let has_fold = fn() { has_body_rest() || has_raw_detail() || has_long_head() }
-  let ts = fn() { m().ts }
-  let detail_open = fn() { opened.get(ts()).unwrap_or(false) }
-  let card_cap = fn() {
-    let w = width()
-    if w > 520.0 { 520.0 } else if w > 0.0 { w } else { 0.0 }
-  }
-  let measure_inline = fn() -> (Bool, Bool, Bool) {
-    v.words_redone() |> ignore
-    if has_second() || has_lines() || end() == NoEnd {
-      return (false, false, false)
-    }
-    let now = m()
-    let th = ui::tree_theme()
-    let sz = sf::node_sp(v, th.text_size(.Ui).0)
-    let count_w = if now.notice_count > 1 { sf::node_words_w(" ×\{now.notice_count}", sz, weight=400) } else { 0.0 }
-    let btn_label = match end() {
-      Install => now.install.unwrap_or(mine_installed).action
-      Software => now.notice_software.unwrap_or(no_notice_software).action
-      Act(action, _, _, _) => action.label
-      ProfileAction => now.notice_profile_action
-      Report => sf::t("common.report.action")
-      NoEnd => ""
-    }
-    let btn_w = sf::node_words_w(btn_label, sz, weight=if sf::theme().touch { 600 } else { 500 }) + ui::Space::S2_5.px() * 2.0
-    let text_need = sf::node_words_w(head_words(), sz, weight=500) + count_w
-    let room = card_cap() - pad * 2.0 - 14.0 - ui::Space::S2.px() - ui::Space::S3.px() - btn_w
-    let single_line = text_need <= room
-    if room < 130.0 || (!comma && !single_line) || text_need > room * 1.9 {
-      return (false, false, false)
-    }
-    // On desktop/tablet (`card_cap >= 480`), hug compact single-line cards without a fold toggle so they do not stretch into hollow 520pt bars or jump width on expand.
-    let hug = card_cap() >= 480.0 && !has_fold() && single_line
-    (true, hug, single_line)
-  }
-  let inline_btn = fn() { measure_inline().0 }
-  let hug_card = fn() { measure_inline().1 }
-  let inline_single_line = fn() { measure_inline().2 }
-  let title_look = ui::text_style(size=.Ui, leading=.L5, color=.Fg)
-  let meta_style = ui::text_style(size=.Meta, leading=.L4_75, color=.Muted, tabular=true, wrap=true)
-  let text_col_in = 14.0 + ui::Space::S2.px()
-  let details_in_foot = fn() -> Bool {
-    v.words_redone() |> ignore
-    if inline_btn() || !has_fold() || end() == NoEnd {
-      return false
-    }
-    let th = ui::tree_theme()
-    let meta_sz = sf::node_sp(v, th.text_size(.Meta).0)
-    let ui_sz = sf::node_sp(v, th.text_size(.Ui).0)
-    let btn_wt = if sf::theme().touch { 600 } else { 500 }
-    let detail_w = text_col_in + sf::node_words_w(sf::t("web-main.history.details"), meta_sz, weight=400) + ui::Space::S0_5.px() + 12.0 + ui::Space::S2.px()
-    let one_btn = fn(label : String) { sf::node_words_w(label, ui_sz, weight=btn_wt) + ui::Space::S2_5.px() * 2.0 }
-    let now = m()
-    let btns_w = match end() {
-      Install => one_btn(now.install.unwrap_or(mine_installed).action)
-      Software => one_btn(now.notice_software.unwrap_or(no_notice_software).action)
-      Act(action, _, _, _) =>
-      if action.second_call != "" {
-        one_btn(action.second_label) + ui::Space::S1_5.px() + one_btn(action.label)
-      } else {
-        one_btn(action.label)
-      }
-      ProfileAction => one_btn(now.notice_profile_action)
-      Report => one_btn(sf::t("common.report.action"))
-      NoEnd => 0.0
-    }
-    detail_w + btns_w <= card_cap() - pad * 2.0
-  }
-  let make_btn = fn(label : () -> String, press : () -> Unit, tone : sf::Tone, busy : () -> Bool, disabled : () -> Bool) -> (view::View) -> Unit {
-    fn(at) {
-      if comma {
-        sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, compact=true, wrap=true, loc=loc) |> ignore
-      } else {
-        sf::button_node(at, label, press, tone=tone, busy=busy, disabled=disabled, compact=true, card_words=tone == sf::Tone::Ink, wrap=true, corner=signals::untracked(sf::compact_button_height) / 2.0, loc=loc) |> ignore
-      }
-    }
-  }
-  let render_fold_body = fn(d : view::View) {
-    sf::fold_part_node(d, detail_open, fn(f) {
-      f.gap(.Is(ui::Space::S1.px()), loc=loc).padding(.Is((text_col_in, ui::Space::S1.px(), 0.0, 0.0)), loc=loc) |> ignore
-      f.show(has_body_rest, fn(rb) {
-        let th = ui::tree_theme()
-        let meta_sz = th.text_size(.Meta).0
-        rb.pick(has_md_rest, fn(mb, use_md) {
-          if use_md {
-            sf::markdown_node(mb, fn() { m().notice_words }, tree=fn() { m().notice_md }, piece=Some(sf::MdPiece::{ from: 1, upto: 1 << 30, rows: Option::None, table: false, last: true, kind: 0 }), size=fn() { meta_sz }, line=fn() { th.leading(.L4_75).unwrap_or(19.0) / meta_sz }, ink=fn() { sf::theme().p.muted }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, loc=loc) |> ignore
-          } else {
-            sf::markdown_node(mb, body_rest, tree=fn() { Option::None }, size=fn() { meta_sz }, line=fn() { th.leading(.L4_75).unwrap_or(19.0) / meta_sz }, ink=fn() { sf::theme().p.muted }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, loc=loc) |> ignore
-          }
+      b.box(fn(under) {
+        under.fills_across(.Is(true), loc=loc) |> ignore
+        sf::fold_part_node(under, open, fn(f) {
+          sf::style_node(f, fn() { notice_folded() }, loc=loc)
+          lines(f)
         }, loc=loc)
-      }, loc=loc)
-      f.show(has_raw_detail, fn(db) {
-        db.box(fn(w) {
-          w
-          .words_runs(.By(fn() { [text::span(m().notice_detail, mono=true)] }), loc=loc)
-          .words_look(.By(fn() { ui::style_words(notice_detail.then(ui::text_style(color=.Muted))) }), loc=loc)
-          .ink(.By(fn() { ui::style_ink(notice_detail.then(ui::text_style(color=.Muted))) }), loc=loc)
-          |> ignore
-        }, loc=loc)
-        |> ignore
-      }, loc=loc)
-      f.box(fn(meta) {
-        sf::style_node(meta, fn() { ui::css("row w=Full align=ACenter gap=S2 pt=S0_5") }, loc=loc)
-        meta.show(fn() { m().time is Some(_) }, fn(t) {
-          sf::words_node(t, fn() {
-            match m().time {
-              Some(s) => if sfbase::absolute_times.get() { s.full } else { s.ago }
-              Option::None => ""
-            }
-          }, fn() { ui::text_style(size=.Caption, color=.Muted) }, loc=loc) |> ignore
-        }, loc=loc)
-        notice_copy_node(meta, m, copied)
       }, loc=loc)
       |> ignore
     }, loc=loc)
-  }
-  let render_actions = fn(at : view::View, which : NoticeEnd, stacked : Bool) {
-    let draw = fn(parent : view::View, primary : (view::View) -> Unit, quiet : Array[(view::View) -> Unit]) {
-      if stacked {
-        parent.box(fn(tray) {
-          sf::style_node(tray, fn() { ui::css("row justify=JEnd align=ACenter gap=S1_5") }, loc=loc)
-          tray.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
-          tray
-          .wraps(.By(fn() { Some(sf::ask_foot_lines()) }), loc=loc)
-          |> ignore
-          for q in quiet {
-            q(tray)
-          }
-          primary(tray)
-        }, loc=loc)
-        |> ignore
-      } else {
-        primary(parent)
-      }
-    }
-    match which {
-      Install => {
-        let i = fn() { m().install.unwrap_or(mine_installed) }
-        let busy = fn() { install_busy(src, th_st(), i()) }
-        let disabled = fn() { src.read_only || (row.offline)() || (row.moving)() }
-        let primary = make_btn(fn() { i().action }, fn() {
-          guard !here_moving_refused(here) && !signals::untracked(busy) && !signals::untracked(disabled) else { return }
-          install_runtime(src, signals::untracked(th_st), signals::untracked(i))
-        }, .Ink, busy, disabled)
-        draw(at, primary, [])
-      }
-      Software => {
-        let sw = fn() { m().notice_software.unwrap_or(no_notice_software) }
-        let is_settings = fn() { sw().kind == "settings" }
-        let busy = fn() { !is_settings() && software_notice_busy(src, (row.offline)(), th_st(), sw()) }
-        let disabled = fn() { src.read_only || (!is_settings() && ((row.offline)() || (row.moving)())) }
-        let primary = make_btn(fn() { sw().action }, fn() {
-          if !signals::untracked(is_settings) {
-            guard !here_moving_refused(here) && !signals::untracked(busy) && !signals::untracked(disabled) else { return }
-          }
-          software_notice_act(src, (row.offline)(), signals::untracked(th_st), signals::untracked(sw))
-        }, .Ink, busy, disabled)
-        draw(at, primary, [])
-      }
-      Act(action, thread, seq, _) => {
-        let session = action.session
-        let has_two = action.second_call != ""
-        let key_of = fn(call : String, sess : String) { "notice/" + here.station + "/" + sess + "/" + call }
-        let btn_busy = fn(call : String, sess : String) {
-          sfbase::doing(key_of(call, sess)) || sfbase::core_doing(src, [call], [("station", th_st()), ("key", sess)])
-        }
-        let any_busy = fn() {
-          btn_busy(action.call, session) || (has_two && btn_busy(action.second_call, action.second_session))
-        }
-        let base_disabled = fn() { src.read_only || (row.offline)() || (row.moving)() }
-        let run = fn(label : String, call : String, sess : String) {
-          if signals::untracked(end) == which && !here_moving_refused(here) && !signals::untracked(any_busy) && !signals::untracked(base_disabled) {
-            sfbase::act(src, label, key_of(call, sess), call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(signals::untracked(th_st))), ("key", codec::Json::String(sess)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
-          }
-        }
-        let primary_busy = fn() { btn_busy(action.call, session) }
-        let primary_disabled = fn() { base_disabled() || (any_busy() && !primary_busy()) }
-        let primary_tone : sf::Tone = if !has_two && action.call == "session.cancelRetry" { quiet_tone } else { .Ink }
-        let primary = make_btn(fn() { action.label }, fn() { run(action.label, action.call, action.session) }, primary_tone, primary_busy, primary_disabled)
-        let quiet : Array[(view::View) -> Unit] = if has_two {
-          let sec_busy = fn() { btn_busy(action.second_call, action.second_session) }
-          let sec_disabled = fn() { base_disabled() || (any_busy() && !sec_busy()) }
-          [make_btn(fn() { action.second_label }, fn() { run(action.second_label, action.second_call, action.second_session) }, quiet_tone, sec_busy, sec_disabled)]
-        } else {
-          []
-        }
-        draw(at, primary, quiet)
-      }
-      ProfileAction => {
-        let primary = make_btn(fn() { m().notice_profile_action }, fn() {
-          guard !here_moving_refused(here) else { return }
-          sfbase::open_page(.Setting(settings::Route::Profile(signals::untracked(th_st), signals::untracked(m).profile)))
-        }, .Ink, fn() { false }, fn() { false })
-        draw(at, primary, [])
-      }
-      Report => {
-        let action = fn() { sf::t("common.report.action") }
-        let on = fn() {
-          let now = m()
-          [("station", th_st()), ("thread", now.thread.to_int().to_string()), ("seq", now.notice_last_seq.to_int().to_string())]
-        }
-        let busy = fn() { sfbase::core_doing(src, ["chat.report"], on()) }
-        let disabled = fn() { (row.moving)() }
-        let primary = make_btn(action, fn() {
-          guard !here_moving_refused(here) && !signals::untracked(busy) && !signals::untracked(disabled) else { return }
-          let now = signals::untracked(m)
-          let said = signals::untracked(action)
-          sf::confirm(sf::t("common.report.title"), sf::t("common.report.lead") + "\n\n" + sf::t("common.report.sends"), said, fn() {
-            guard !here_moving_refused(here) else { return }
-            sfbase::act(src, said, "", "chat.report", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(signals::untracked(th_st))), ("thread", codec::Json::Number(now.thread, Option::None)), ("seq", codec::Json::Number(now.notice_last_seq, Option::None))])), ok=fn(v) {
-              ui::haptic(.Confirm)
-              let number = match settings::field(Some(v), "number") {
-                Some(codec::Json::Number(n, _)) => n.to_int().to_string()
-                _ => "?"
-              }
-              sfbase::toast_later(sf::t(if settings::flag(Some(v), "duplicate") { "common.report.again" } else { "common.report.done" }, args=[("number", number)]))
-            })
-          })
-        }, quiet_tone, busy, disabled)
-        draw(at, primary, [])
-      }
-      NoEnd => ()
-    }
-  }
-  v.fills_across(.Is(true), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc).padding(.Is((0.0, 4.0, 0.0, 4.0)), loc=loc) |> ignore
-  v.pick(fn() { end() is Act(_, _, _, _) }, fn(wrap, is_act) {
-    wrap.fills_across(.Is(true), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc) |> ignore
-    wrap.box(fn(card) {
-      if is_act {
-        sfbase::toast_keeps_off(card, chat=Some((here.station, here.session)))
-      }
-      card
-      .width(.By(fn() { if hug_card() { Option::None } else { Some(card_cap()) } }), loc=loc)
-      .max_width(.By(fn() { Some(card_cap()) }), loc=loc)
-      .shrink(.Is(1.0), loc=loc)
-      .min_width(.Is(Some(0.0)), loc=loc)
-      .padding(.Is((pad, pad, pad, pad)), loc=loc)
-      |> ignore
-      sf::notice_card_surface(card)
-      card.box(fn(outer) {
-        outer
-        .row(.Is(true), loc=loc)
-        .gap(.By(fn() { if inline_btn() { ui::Space::S3.px() } else { ui::Space::S2.px() } }), loc=loc)
-        .lines_up(.By(fn() { Some(if inline_btn() && inline_single_line() && !has_fold() && wait_since() is None && !notice_inline_quota_note(m()) { .Middle } else { .Start }) }), loc=loc)
-        |> ignore
-        outer.fills_across(.By(fn() { !hug_card() }), loc=loc) |> ignore
-        outer.box(fn(lead_and_col) {
-          lead_and_col
-          .row(.Is(true), loc=loc)
-          .gap(.Is(ui::Space::S2.px()), loc=loc)
-          .lines_up(.Is(Some(.Start)), loc=loc)
-          .shrink(.Is(1.0), loc=loc)
-          .min_width(.Is(Some(0.0)), loc=loc)
-          |> ignore
-          lead_and_col.grow(.By(fn() { if hug_card() { 0.0 } else { 1.0 } }), loc=loc) |> ignore
-          lead_and_col.box(fn(l) {
-            l
-            .row(.Is(true), loc=loc)
-            .shrink(.Is(0.0), loc=loc)
-            .lines_up(.Is(Some(.Middle)), loc=loc)
-            .height(.By(fn() {
-              let lead_h = sf::node_sp(l, ui::tree_theme().leading(.L5).unwrap_or(20.0))
-              if inline_btn() && inline_single_line() && has_fold() {
-                let btn_h = sf::compact_button_height()
-                Some(if btn_h > lead_h { btn_h } else { lead_h })
-              } else {
-                Some(lead_h)
-              }
-            }), loc=loc)
-            |> ignore
-            l.pick(fn() { notice_card_lead_of(m()) }, fn(slot, spec) {
-              let (name, tone) = spec
-              let tint = fn() {
-                if tone == 1 {
-                  sf::theme().p.warn_ink
-                } else if tone == 3 {
-                  sf::theme().p.red
-                } else {
-                  sf::theme().p.muted
-                }
-              }
-              pb_invar_icon_node(slot, name, 14.0, .By(tint)) |> ignore
-            }, loc=loc)
-          }, loc=loc)
-          |> ignore
-          lead_and_col.box(fn(col) {
-            col.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc).gap(.Is(ui::Space::S0_5.px()), loc=loc) |> ignore
-            col.grow(.By(fn() { if hug_card() { 0.0 } else { 1.0 } }), loc=loc) |> ignore
-            // Title row: preserves profile links and Markdown, keeps `×n` inline on the same baseline.
-            col.box(fn(title_row) {
-              title_row
-              .row(.Is(true), loc=loc)
-              .lines_up(.By(fn() { Some(if inline_btn() && inline_single_line() && has_fold() { .Middle } else { .Start }) }), loc=loc)
-              .min_height(.By(fn() {
-                if inline_btn() && inline_single_line() && has_fold() {
-                  let lead_h = sf::node_sp(title_row, ui::tree_theme().leading(.L5).unwrap_or(20.0))
-                  let btn_h = sf::compact_button_height()
-                  Some(if btn_h > lead_h { btn_h } else { lead_h })
-                } else {
-                  Option::None
-                }
-              }), loc=loc)
-              .fills_across(.By(fn() { !hug_card() }), loc=loc)
-              .min_width(.Is(Some(0.0)), loc=loc)
-              |> ignore
-              title_row.pick(fn() {
-                let now = m()
-                let head = head_words()
-                if now.profile != "" && now.notice_link >= 0 && now.notice_link <= utf16::len(now.notice_words) {
-                  1
-                } else if head.contains("`") || head.contains("**") || head.contains("http") {
-                  2
-                } else {
-                  0
-                }
-              }, fn(slot, kind) {
-                slot.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
-                if kind == 1 {
-                  let runs = fn() {
-                    let now = m()
-                    let (clean, dropped) = notice_strip_hourglass(now.notice_words)
-                    let link_at = if now.notice_link >= dropped { now.notice_link - dropped } else { 0 }
-                    let list = [
-                      text::span(utf16::clamped_view(clean, end=link_at), weight=500, color=sf::theme().p.text),
-                      text::span(utf16::clamped_view(clean, start=link_at), weight=500, underline=true, link="profile"),
-                    ]
-                    if now.notice_count > 1 {
-                      list.push(text::span(" ×\{now.notice_count}", weight=400, color=sf::theme().p.muted, tabular=Some(true)))
-                    }
-                    list
-                  }
-                  slot.box(fn(w) {
-                    w
-                    .words_runs(.By(runs), loc=loc)
-                    .words_look(.By(fn() { ui::style_words(title_look) }), loc=loc)
-                    .runs_look(.By(fn() { view::RunsLook::{ ..view::runs_plain, link: sf::theme().p.text } }), loc=loc)
-                    .ink(.By(fn() { ui::style_ink(title_look) }), loc=loc)
-                    |> ignore
-                    ui::runs_links(w, runs, fn(_) {
-                      sfbase::open_page(.Setting(settings::Route::Profile(signals::untracked(th_st), signals::untracked(m).profile)))
-                    })
-                    |> ignore
-                  }, loc=loc)
-                  |> ignore
-                } else if kind == 2 {
-                  let th = ui::tree_theme()
-                  let sz = th.text_size(.Ui).0
-                  slot.row(.Is(true), loc=loc).lines_up(.Is(Some(.Start)), loc=loc).gap(.Is(ui::Space::S1.px()), loc=loc) |> ignore
-                  slot.box(fn(md_box) {
-                    md_box.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
-                    md_box.pick(has_md_rest, fn(mb, use_md) {
-                      if use_md {
-                        sf::markdown_node(mb, fn() { m().notice_words }, tree=fn() { m().notice_md }, piece=Some(sf::MdPiece::{ from: 0, upto: 1, rows: Option::None, table: false, last: false, kind: 0 }), size=fn() { sz }, line=fn() { th.leading(.L5).unwrap_or(20.0) / sz }, ink=fn() { sf::theme().p.text }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc=loc)
-                        |> ignore
-                      } else {
-                        sf::markdown_node(mb, head_words, tree=fn() { if has_body_rest() || (is_retry_btn() && head_words() != parts.get().0) { Option::None } else { m().notice_md } }, size=fn() { sz }, line=fn() { th.leading(.L5).unwrap_or(20.0) / sz }, one_line_by=fn() { has_long_head() && !detail_open() && !has_body_rest() }, ink=fn() { sf::theme().p.text }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc=loc)
-                        |> ignore
-                      }
-                    }, loc=loc)
-                  }, loc=loc)
-                  |> ignore
-                  slot.show(fn() { m().notice_count > 1 }, along_row=true, fn(c) {
-                    c.shrink(.Is(0.0), loc=loc) |> ignore
-                    sf::words_node(c, fn() { "×\{m().notice_count}" }, fn() { title_look.then(ui::text_style(color=.Muted, tabular=true)) }, loc=loc) |> ignore
-                  }, loc=loc)
-                } else {
-                  slot.box(fn(w) {
-                    w
-                    .words_runs(.By(fn() {
-                      let now = m()
-                      let list = [text::span(head_words(), weight=500, color=sf::theme().p.text)]
-                      if now.notice_count > 1 {
-                        list.push(text::span(" ×\{now.notice_count}", weight=400, color=sf::theme().p.muted, tabular=Some(true)))
-                      }
-                      list
-                    }), loc=loc)
-                    .words_look(.By(fn() {
-                      ui::style_words(if has_long_head() && !detail_open() { title_look.then(ui::text_style(max_lines=4)) } else { title_look })
-                    }), loc=loc)
-                    .allow_ellipsis(.By(fn() { has_long_head() && !detail_open() }), loc=loc)
-                    .ink(.By(fn() { ui::style_ink(title_look) }), loc=loc)
-                    |> ignore
-                  }, loc=loc)
-                  |> ignore
-                }
-              }, loc=loc)
-            }, loc=loc)
-            |> ignore
-            // Elapsed wait line (own row so the title keeps full width and never splits words awkwardly).
-            col.pick(wait_since, fn(w, since_opt) {
-              match since_opt {
-                Some(since) => {
-                  let tick = steps_seconds(w, src, since, minute_past_hour=true)
-                  sf::words_node(w, fn() {
-                    tick() |> ignore
-                    let clock = working_clock_words(since, Option::None, (src.now)())
-                    sf::t("core-logic.history.waited", args=[("waited", clock)])
-                  }, fn() { meta_style }, loc=loc)
-                  |> ignore
-                }
-                Option::None => ()
-              }
-            }, loc=loc)
-            // Deduplicated human-readable lines (for example account cap queue instructions).
-            col.show(has_lines, fn(ls) {
-              ls.each(fn() { collections::arr_mapi(cleaned_lines.get(), fn(i, l) { (i, l) }) }, fn(item) { item.0 }, fn(b, item) {
-                sf::words_node(b, fn() { item.get().1 }, fn() { meta_style }, loc=loc) |> ignore
-              }, loc=loc)
-            }, loc=loc)
-            // Short quota reset notes stay visible directly; raw failure detail is folded behind `详情` with timestamp + Copy.
-            col.show(fn() { notice_inline_quota_note(m()) }, fn(n) {
-              sf::words_node(n, fn() { m().notice_detail }, fn() { meta_style }, loc=loc) |> ignore
-            }, loc=loc)
-            col.show(fn() { has_fold() && (inline_btn() || !details_in_foot()) }, fn(d) {
-              notice_detail_toggle_node(d, detail_open, fn() {
-                let k = signals::untracked(ts)
-                opened.put(k, !opened.get(k).unwrap_or(false))
-              }, loc=loc)
-            }, loc=loc)
-          }, loc=loc)
-          |> ignore
-        }, loc=loc)
-        |> ignore
-        outer.show(inline_btn, along_row=true, fn(b) {
-          b.shrink(.Is(0.0), loc=loc) |> ignore
-          b.pick(end, fn(slot, which) { render_actions(slot, which, false) }, loc=loc)
-        }, loc=loc)
-      }, loc=loc)
-      |> ignore
-      card.show(has_fold, fn(d) {
-        d.fills_across(.Is(true), loc=loc) |> ignore
-        render_fold_body(d)
-      }, loc=loc)
-      card.show(fn() { !inline_btn() && end() != NoEnd }, fn(foot) {
-        foot.fills_across(.Is(true), loc=loc).row(.Is(true), loc=loc).lines_up(.Is(Some(.End)), loc=loc).justify(.Between).padding(.Is((0.0, ui::Space::S2.px(), 0.0, 0.0)), loc=loc) |> ignore
-        foot.show(details_in_foot, along_row=true, fn(dl) {
-          dl.row(.Is(true), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc).height(.By(fn() { Some(sf::compact_button_height()) }), loc=loc).shrink(.Is(0.0), loc=loc).padding(.Is((text_col_in, 0.0, 0.0, 0.0)), loc=loc) |> ignore
-          notice_detail_toggle_node(dl, detail_open, fn() {
-            let k = signals::untracked(ts)
-            opened.put(k, !opened.get(k).unwrap_or(false))
-          }, loc=loc)
-        }, loc=loc)
-        foot.box(fn(spacer) {
-          spacer.grow(.By(fn() { if details_in_foot() { 0.0 } else { 1.0 } }), loc=loc) |> ignore
-        }, loc=loc)
-        |> ignore
-        foot.show(fn() { end() != NoEnd }, along_row=true, fn(b) {
-          b.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc).padding(.By(fn() { (if details_in_foot() { ui::Space::S2.px() } else { text_col_in }, 0.0, 0.0, 0.0) }), loc=loc) |> ignore
-          b.pick(end, fn(slot, which) { render_actions(slot, which, true) }, loc=loc)
-        }, loc=loc)
-      }, loc=loc)
-    }, loc=loc)
-    |> ignore
   }, loc=loc)
   |> ignore
 }
 
 ///|
-/// When `chat_body_keyed` hid agent `a`'s working row for this exact notice (`hidden_retry_ts`), return the wait start
-/// timestamp so the notice pill renders the live elapsed clock from the same single decision.
-fn retry_notice_wait_since(m : sfbase::Message, v : sfbase::ChatView, hidden_retry_ts : String) -> Option[Double] {
-  if hidden_retry_ts == "" || m.ts != hidden_retry_ts || !m.system || !m.notice_failed || m.notice_retry_session == "" {
-    return Option::None
+/// A fact of the chat's in `v`: its line in the middle, `⌄` after it where something stands behind it; pressed, when it
+/// was and what stands behind it under it. `sought`: whether it is the one gone to, lit then.
+fn notice_fact_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], sought? : () -> Bool) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  let open = fn() { opened.get(m().ts).unwrap_or(false) }
+  let behind = fn() {
+    let now = m()
+    now.reportable || now.notice_lines.length() > 0 || notice_detail_said(now) != ""
   }
-  for a in v.agents {
-    if a.key == m.notice_retry_session && sfbase::at_work(a) {
-      match a.wait {
-        Some((since, Option::None, _)) => return Some(since)
-        _ => ()
-      }
+  let fact = v.box(fn(across) {
+    sf::style_node(across, fn() { notice_across() }, loc=loc)
+    if here.picture is Some(_) {
+      across.box(fn(line) {
+        sf::style_node(line, fn() { notice_line() }, loc=loc)
+        line.max_width(.Is(Option::None), within=true, loc=loc) |> ignore
+        notice_words_node(line, src, here, m, fn() { .Subtle }, whole=true)
+      }, loc=loc)
+      |> ignore
+      return
     }
+    sf::action_box_node(across, fn() { notice_label(m()) }, fn(_) {
+      let k = signals::untracked(m).ts
+      opened.put(k, !opened.get(k).unwrap_or(false))
+    }, fn(line) {
+      sf::style_node(line, fn() { notice_line() }, loc=loc)
+      line.max_width(.Is(Option::None), within=true, loc=loc) |> ignore
+      // (the arrow's room is the line's own, kept at its end: the words are laid in the rest, however long they are)
+      line.padding(.By(fn() { (0.0, 0.0, if behind() { notice_chevron_room } else { 0.0 }, 0.0) }), loc=loc) |> ignore
+      notice_words_node(line, src, here, m, fn() { if open() || sf::lit_in_node(line) { .Muted } else { .Subtle } }, whole=true)
+      line.show(behind, along_row=true, fn(c) {
+        c.margin(.Is((0.0, 0.0, -notice_chevron_room, 0.0)), loc=loc) |> ignore
+        notice_chevron_node(c, "chevron-down", turned=open)
+      }, loc=loc)
+    }, expanded=open, loc=loc)
+    |> ignore
+    across.box(fn(under) {
+      under.fills_across(.Is(true), loc=loc) |> ignore
+      sf::fold_part_node(under, open, fn(f) { notice_behind_node(f, src, here, m, copied, fact=true) }, loc=loc)
+    }, loc=loc)
+    |> ignore
+  }, loc=loc)
+  match sought {
+    Some(is_sought) =>
+    fact.sought(fn() { if is_sought() { Some(fn(w, h) { Some((0.0, 0.0, w, h)) }) } else { Option::None } }) |> ignore
+    Option::None => ()
   }
-  Option::None
 }
 
 ///|
-/// A notice's pill (system_notice's `pill`) in `v`: round on the neutral ground (a failure's, the danger's), rounded less
-/// open; pressed, open or closed; its words, what it ends in, and open, what failed said of it.
-fn notice_pill_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, open : () -> Bool, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], across : view::View, width : () -> Double) -> Unit {
-  let row = chat_row_view(v, here)
-  let failed = fn() { m().notice_failed }
-  // (Comma's pill's words tertiary, as comma_ui::notice_pill_ink says them)
-  let ink = fn() -> ui::Color { if notice_comma_ink(false) is Some(_) { .Subtle } else { .Fg } }
-  let offer : signals::Computed[NoticeEnd] = signals::computed(fn(_) {
-    let now = m()
-    match now.install {
-      Some(i) if i.action != "" => Install
-      _ =>
-      match now.notice_software {
-        Some(sw) if sw.action != "" => Software
-        _ =>
-        if notice_after(now) is Some(action) {
-          let layout = if action.second_call != "" {
-            let short = if now.notice_short != "" { now.notice_short } else { now.notice_words }
-            sf::notice_end_layout(v, width(), short, now.notice_count, action.label, action.second_label)
-          } else {
-            sf::NoticeEndLayout::Inline
-          }
-          Act(action, now.thread, now.notice_last_seq, layout)
-        } else if now.profile != "" && now.notice_profile_action != "" {
-          ProfileAction
-        } else if now.reportable {
-          Report
-        } else {
-          NoEnd
-        }
-      }
+/// The small arrow after a fact's words, on the first line of them: something stands behind them (`turned`: shown now).
+fn notice_chevron_node(v : view::View, icon : String, turned? : () -> Bool) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  sf::first_line_node(v, notice_size, leading=notice_leading, fn(c) {
+    c.padding(.Is((notice_chevron_room - notice_chevron, 0.0, 0.0, 0.0)), loc=loc) |> ignore
+    let arrow = pb_invar_icon_node(c, icon, notice_chevron, .By(fn() { sf::theme().p.subtle }))
+    match turned {
+      Some(on) => notice_turned_node(c, arrow, on, 3.141592653589793)
+      Option::None => ()
     }
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/message_notice_node.pion@stillfail")
-  let end = fn() { offer.get() }
-  let below = fn() {
-    match end() {
-      Act(_, _, _, layout) => layout != .Inline
-      _ => false
-    }
-  }
-  sf::notice_pill_node(v, fn() { notice_label(m()) }, open, failed, fn() { m().notice_count }, // (opened or closed by the person's press: its pill goes from the shape it had to the one it comes to, across and
-    // down, its corners with it, on its list's way, @view.transition)
-    fn() {
-      let ts = signals::untracked(m).ts
-      // (its size said to change for the press before anything of it is laid out anew: its words broken anew are no
-      // structure, so without it the list would take where all was drawn only once the words were laid out open, and
-      // the pill would widen at once)
-      view::transition(fn() {
-        across.resizes(loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-        opened.put(ts, !opened.get(ts).unwrap_or(false))
-      })
-    }, fn(room) { room.pick(fn() { notice_words_of(m(), open()) }, fn(w, how) { notice_words_node(w, src, here, m, ink, open, how) }, loc="src/sfpages/message_notice_node.pion@stillfail") }, md_led=fn() { notice_words_of(m(), false) is NoticeWords::Md }, end_below=below, end=fn(line, strut) {
-      line.pick(end, fn(e, which) {
-        let th_st = fn() {
-          match (here.view)().thread_station {
-            Some(s) if s != "" => s
-            _ => here.station
-          }
-        }
-        match which {
-          Install => {
-            let i = fn() { m().install.unwrap_or(mine_installed) }
-            notice_action_node(e, fn() { i().action }, ink, fn() { install_busy(src, th_st(), i()) }, strut=strut, fn() {
-              install_runtime(src, signals::untracked(th_st), signals::untracked(i))
-            })
-          }
-          Software => {
-            let sw = fn() { m().notice_software.unwrap_or(no_notice_software) }
-            notice_action_node(e, fn() { sw().action }, ink, fn() { software_notice_busy(src, (row.offline)(), th_st(), sw()) }, strut=strut, fn() { software_notice_act(src, (row.offline)(), signals::untracked(th_st), signals::untracked(sw)) })
-          }
-          Act(action, thread, seq, layout) => {
-            sfbase::toast_keeps_off(e, chat=Some((here.station, here.session)))
-            let session = action.session
-            let has_second = action.second_call != ""
-            let key = "notice/" + here.station + "/" + session
-            let calls = if has_second { [action.call, action.second_call] } else { [action.call] }
-            let busy = fn() {
-              let st = th_st()
-              src.read_only || (row.offline)() || (row.moving)() || sfbase::doing(key) || sfbase::core_doing(src, calls, [("station", st), ("key", session)]) || (has_second && action.second_session != session && sfbase::core_doing(src, [action.second_call], [("station", st), ("key", action.second_session)]))
-            }
-            let button = fn(label : String, call : String, sess : String, dot : Bool) {
-              sf::notice_end_action_node(e, fn() { label }, failed, busy, strut=strut, dot=dot, wrap=layout == .Stacked, feedback=has_second, fn() {
-                // A press begun before a fold or a change of offer cannot act on the next turn.
-                if signals::untracked(end) == which && !here_moving_refused(here) && !signals::untracked(busy) {
-                  sfbase::act(src, label, key, call, codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(signals::untracked(th_st))), ("key", codec::Json::String(sess)), ("thread", codec::Json::Number(thread, Option::None)), ("seq", codec::Json::Number(seq, Option::None))])))
-                }
-              }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-            }
-            if has_second {
-              if layout == .Stacked {
-                e.lines_up(.Is(Some(.Middle)), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-              } else {
-                e.row(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-              }
-            }
-            button(action.label, action.call, action.session, layout == .Inline)
-            if has_second {
-              button(action.second_label, action.second_call, action.second_session, layout != .Stacked)
-            }
-          }
-          ProfileAction =>
-          notice_action_node(e, fn() { m().notice_profile_action }, ink, fn() { false }, strut=strut, fn() {
-            sfbase::open_page(.Setting(settings::Route::Profile(signals::untracked(th_st), signals::untracked(m).profile)))
-          })
-          Report => notice_report_node(e, src, here, m, ink, strut=strut)
-          NoEnd => ()
-        }
-      }, loc="src/sfpages/message_notice_node.pion@stillfail")
-    }, detailed=fn() { m().notice_detail != "" }, detail=fn(d) {
-      d.box(fn(w) {
-        w
-        .words_runs(.By(fn() { [text::span(m().notice_detail, mono=true)] }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .words_look(.By(fn() { ui::style_words(notice_detail.then(ui::text_style(color=ink()))) }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .ink(.By(fn() { ui::style_ink(notice_detail.then(ui::text_style(color=ink()))) }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/message_notice_node.pion@stillfail")
-      |> ignore
-      notice_copy_node(d, m, copied)
-    }, loc="src/sfpages/message_notice_node.pion@stillfail")
+  }, loc=loc)
   |> ignore
 }
 
 ///|
-/// What a notice's pill is read out as: its words, and how many it folds where it folds several (×n).
+/// `arrow` in `v` turned by `by` (radians) while `on`, eased there as it is pressed; at once where its row is taken for
+/// another notice's.
+fn notice_turned_node(v : view::View, arrow : view::View, on : () -> Bool, by : Double) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  let turned = motion::NodeWay::new(if signals::untracked(on) { 1.0 } else { 0.0 })
+  v.reacts(at_start=false, on, fn(o) {
+    if view::answering_now() {
+      turned.put(if o { 1.0 } else { 0.0 })
+    } else {
+      turned.go_ms(v, if o { 1.0 } else { 0.0 }, sf::dur_ms, loc=loc)
+    }
+  })
+  arrow.turn(.By(fn() { turned.shown(v) * by }), loc=loc) |> ignore
+}
+
+///|
+/// What a notice is read out as: its words, and how many it folds where it folds several (×n).
 fn notice_label(m : sfbase::Message) -> String {
-  if m.notice_count > 1 {
-    "\{m.notice_words} ×\{m.notice_count}"
+  if m.notice_count > 1 { m.notice_words + " ×" + m.notice_count.to_string() } else { m.notice_words }
+}
+
+///|
+/// What failed of notice `m`, as it was said, where it is not what the notice already says of itself ("" none).
+fn notice_detail_said(m : sfbase::Message) -> String {
+  let raw = match m.install {
+    Some(i) if i.detail != "" => i.detail
+    _ => m.notice_detail
+  }
+  if raw == m.notice_words || raw == m.notice_note { "" } else { raw }
+}
+
+///|
+/// How a fact's words are drawn: a run's change by its two sides, each after its mark (`Sides`); words alone (`Words`);
+/// words that lead to a profile's page at their end (`Linked`); else their Markdown (`Md`: a chat's link, code).
+
+#derive(Eq)
+enum NoticeWords {
+  Sides
+  Words
+  Linked
+  Md
+}
+
+///|
+fn notice_words_of(m : sfbase::Message) -> NoticeWords {
+  if m.notice_sides is Some(_) {
+    .Sides
+  } else if notice_linked(m) {
+    .Linked
+  } else if !notice_marked_up(m.notice_words) {
+    .Words
   } else {
-    m.notice_words
+    .Md
   }
 }
 
 ///|
-/// A notice's words (system_notice's, by NoticeWords) in `v`, in `ink`, at the notice's size and leading.
-fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, ink : () -> ui::Color, open : () -> Bool, how : NoticeWords) -> Unit {
-  let style = fn(open : Bool) { (if open { notice_words_open } else { notice_words }).then(ui::text_style(color=ink())) }
-  match how {
-    .Lines =>
-    v.each(fn() { collections::arr_mapi(m().notice_lines, fn(i, l) { (i, l) }) }, fn(l) { l.0 }, fn(b, l) {
-      sf::words_node(b, fn() { l.get().1 }, fn() { style(true) }, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-    }, loc="src/sfpages/message_notice_node.pion@stillfail")
-    .Sides => {
-      // (where the line has not the room for both, what it ran on left out and what it runs on now led by 换成:
-      // View::fits, View::drops; set directly on the pick's structure_box `v` so the pill's closed `fits` row
-      // sees the nested `fits` row directly and never counts the `drops(-1)` lead in its wide intrinsic width)
-      sf::style_node(v, fn() { notice_sides() }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
-      v.fits(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/message_notice_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-      let sides = fn() { m().notice_sides.unwrap_or(no_sides) }
-      let st = fn() { style(false) }
-      v.box(fn(lead) {
-        sf::style_node(lead, fn() { notice_sides_part() }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
-        lead.drops(.Is(-1), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-        sf::words_node(lead, fn() { sides().to }, st, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/message_notice_node.pion@stillfail")
-      |> ignore
-      v.box(fn(was) {
-        sf::style_node(was, fn() { notice_sides_part() }, in_row=true, loc="src/sfpages/message_notice_node.pion@stillfail")
-        was.drops(.Is(1), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-        notice_side_node(was, fn() { (sides().was_maker, sides().was_runtime) }, fn() { sides().was }, st, cuts=false)
-        sf::words_node(was, fn() { "→" }, st, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-      }, loc="src/sfpages/message_notice_node.pion@stillfail")
-      |> ignore
-      notice_side_node(v, fn() { (sides().now_maker, sides().now_runtime) }, fn() { sides().now }, st, cuts=true)
-    }
-    .Short => {
-      // (set directly on the pick's structure_box `v` so the pill's `fits` row sees `FitOneOf` directly and shrinks tightly with trailing actions)
-      v.row(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail").one_of(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/message_notice_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-      v.box(fn(w) {
-        w
-        .words(.By(fn() { m().notice_words }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .words_look(.By(fn() { ui::style_words(style(false)) }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .ink(.By(fn() { ui::style_ink(style(false)) }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .shrink(.Is(0.0), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .drops(.Is(1), loc="src/sfpages/message_notice_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/message_notice_node.pion@stillfail")
-      |> ignore
-      v.box(fn(w) {
-        w
-        .words(.By(fn() { if m().notice_short != "" { m().notice_short } else { m().notice_words } }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .words_look(.By(fn() { ui::style_words(style(false)) }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .ink(.By(fn() { ui::style_ink(style(false)) }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .shrink(.Is(1.0), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .min_width(.Is(Some(0.0)), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .cuts(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .allow_ellipsis(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .fit_whole(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/message_notice_node.pion@stillfail")
-      |> ignore
-    }
-    NoticeWords::Linked => {
-      let runs = fn() {
-        let now = m()
-        [
-          text::span(utf16::clamped_view(now.notice_words, end=now.notice_link)),
-          text::span(utf16::clamped_view(now.notice_words, start=now.notice_link), underline=true, link="profile"),
-        ]
-      }
-      v.box(fn(w) {
-        w
-        .words_runs(.By(runs), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .words_look(.By(fn() { ui::style_words(style(open())) }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .runs_look(.By(fn() {
-          let failed = m().notice_failed
-          view::RunsLook::{ ..view::runs_plain, link: notice_comma_ink(failed).unwrap_or(sf::theme().p.text) }
-        }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .ink(.By(fn() { ui::style_ink(style(open())) }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        .allow_ellipsis(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.pion@stillfail")
-        |> ignore
-        ui::runs_links(w, runs, fn(_) {
-          let th_st_now = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
-          sfbase::open_page(.Setting(settings::Route::Profile(th_st_now, signals::untracked(m).profile)))
-        })
-        |> ignore
-      }, loc="src/sfpages/message_notice_node.pion@stillfail")
-      |> ignore
-    }
-    NoticeWords::Md => {
-      // (its words as Markdown, as the core read them (a chat it opened: a link to it), of the notice's size open or
-      // closed; closed, their first block on one line; each link's card over it as the pointer rests there, as an
-      // agent's words have theirs: a chat's its row and where it is)
-      let th = ui::tree_theme()
-      let meta = th.text_size(notice_size).0
-      sf::markdown_node(v, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { meta }, line=fn() { th.leading(notice_leading).unwrap_or(0.0) / meta }, one_line_by=fn() { !open() }, ink=fn() {
-        notice_comma_ink(m().notice_failed).unwrap_or(0L)
-      }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc="src/sfpages/message_notice_node.pion@stillfail")
-      |> ignore
-    }
+/// Whether notice `m`'s words lead to its profile's page from `notice_link` on.
+fn notice_linked(m : sfbase::Message) -> Bool {
+  m.profile != "" && m.notice_link >= 0 && m.notice_link <= utf16::len(m.notice_words)
+}
+
+///|
+/// Whether `words` hold what Markdown would draw otherwise than as they stand (a mark too many only loses the middle).
+fn notice_marked_up(words : String) -> Bool {
+  for mark in ["`", "*", "_", "[", "<", "~", "\n", "://"] {
+    if words.contains(mark) { return true }
   }
+  false
+}
+
+///|
+/// A fact's words (NoticeWords) in row `v`, in `ink`: `whole`, as many lines as they take, about the middle; else one
+/// line, cut short.
+fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, ink : () -> ui::Color, whole~ : Bool) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  let style = fn() { (if whole { notice_words } else { notice_words_one }).then(ui::text_style(color=ink())) }
+  v.pick(fn() { notice_words_of(m()) }, fn(r, how) {
+    r.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+    match how {
+      .Sides => {
+        // (both sides on one line; where it has not the room, what it ran on left out and what it runs on now led by 换成:
+        // View::fits, View::drops. Both runs whole stand behind it: notice_behind_node)
+        let sides = fn() { m().notice_sides.unwrap_or(no_sides) }
+        let one = fn() { notice_words_one.then(ui::text_style(color=ink())) }
+        sf::style_node(r, fn() { notice_sides() }, loc=loc)
+        r.fits(.Is(true), loc=loc) |> ignore
+        r.box(fn(lead) {
+          sf::style_node(lead, fn() { notice_sides_part() }, in_row=true, loc=loc)
+          lead.shrink(.Is(0.0), loc=loc).drops(.Is(-1), loc=loc) |> ignore
+          sf::words_node(lead, fn() { sides().to }, one, loc=loc) |> ignore
+        }, loc=loc)
+        |> ignore
+        r.box(fn(was) {
+          sf::style_node(was, fn() { notice_sides_part() }, in_row=true, loc=loc)
+          was.shrink(.Is(0.0), loc=loc).drops(.Is(1), loc=loc) |> ignore
+          notice_side_node(was, fn() { (sides().was_maker, sides().was_runtime) }, fn() { sides().was }, one, keeps=false, cuts=false)
+          sf::words_node(was, fn() { "→" }, one, loc=loc) |> ignore
+        }, loc=loc)
+        |> ignore
+        notice_side_node(r, fn() { (sides().now_maker, sides().now_runtime) }, fn() { sides().now }, style, keeps=true, cuts=!whole)
+      }
+      .Words =>
+      r.box(fn(w) {
+        w
+        .words(.By(fn() { notice_label(m()) }), loc=loc)
+        .words_look(.By(fn() { ui::style_words(style()) }), loc=loc)
+        .ink(.By(fn() { ui::style_ink(style()) }), loc=loc)
+        .words_centered(.Is(whole), loc=loc)
+        |> ignore
+        notice_gives_way(w, cut=!whole)
+      }, loc=loc)
+      |> ignore
+      .Linked => {
+        let runs = fn() {
+          let now = m()
+          let said = [
+            text::span(utf16::clamped_view(now.notice_words, end=now.notice_link)),
+            text::span(utf16::clamped_view(now.notice_words, start=now.notice_link), underline=true, link="profile"),
+          ]
+          if now.notice_count > 1 { said.push(text::span(" ×" + now.notice_count.to_string())) }
+          said
+        }
+        r.box(fn(w) {
+          w
+          .words_runs(.By(runs), loc=loc)
+          .words_look(.By(fn() { ui::style_words(style()) }), loc=loc)
+          .runs_look(.By(fn() { view::RunsLook::{ ..view::runs_plain, link: ui::style_ink(style()) } }), loc=loc)
+          .ink(.By(fn() { ui::style_ink(style()) }), loc=loc)
+          .words_centered(.Is(whole), loc=loc)
+          |> ignore
+          notice_gives_way(w, cut=!whole)
+          ui::runs_links(w, runs, fn(_) {
+            let station = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
+            sfbase::open_page(.Setting(settings::Route::Profile(station, signals::untracked(m).profile)))
+          })
+          |> ignore
+        }, loc=loc)
+        |> ignore
+      }
+      .Md => {
+        // (each link's card over it as the pointer rests there, as an agent's words have theirs)
+        let size = ui::tree_theme().text_size(notice_size).0
+        sf::markdown_node(r, fn() { m().notice_words }, tree=fn() { m().notice_md }, size=fn() { size }, line=fn() { ui::tree_theme().leading(notice_leading).unwrap_or(0.0) / size }, one_line=!whole, ink=fn() { ui::style_ink(style()) }, on_link=fn(h) { sfbase::open_link(h, chat=sfbase::chat_ref(here.station, here.session)) }, link_cards=(here.tips, message_link_card(src, here.station, fn() { "" }, m)), chat_title=fn(h) { chat_title_of(m())(h) }, chat_agents=fn(h) { linked_agents_of(m())(h) }, station_mark=fn(st) { sfbase::station_mark_for(src, st) }, loc=loc)
+        |> ignore
+      }
+    }
+  }, loc=loc)
 }
 
 ///|
@@ -1226,63 +400,110 @@ fn notice_words_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
 // moved to 00_init_order.pion: no_sides
 
 ///|
-/// A side of a run's change (notice_words_node's `Sides`) in `v`: the mark of who made its model (`mark`: its maker,
-/// its runtime), then its words in `style`, cut short where the line has not the room where it `cuts`.
-fn notice_side_node(v : view::View, mark : () -> (String, String), words : () -> String, style : () -> ui::TextStyle, cuts~ : Bool) -> Unit {
+/// A side of a run's change (notice_words_node's `Sides`) in row `v`: the mark of who made its model (`mark`: its maker,
+/// its runtime) on their first line, then its words in `style`. `keeps`: the side the row leaves the other out for; where
+/// the row has not the room for it alone, cut short where it `cuts`, else on more lines.
+fn notice_side_node(v : view::View, mark : () -> (String, String), words : () -> String, style : () -> ui::TextStyle, keeps~ : Bool, cuts~ : Bool) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let size = ui::tree_theme().text_size(notice_size).0
-  v.pick(mark, fn(b, now) {
-    // (the tree is made again as the look changes: the look it is made in is the one it shows)
-    if sf::comma_look_now() {
-      b.alpha(.Is(0.65), loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-    }
-    sf::maker_mark_node(b, now.0, now.1, size, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
-  }, loc="src/sfpages/message_notice_node.pion@stillfail")
+  sf::first_line_node(v, notice_size, leading=notice_leading, fn(l) {
+    l.pick(mark, fn(b, now) {
+      // (the tree is made again as the look changes: the look it is made in is the one it shows)
+      if sf::comma_look_now() {
+        b.alpha(.Is(0.65), loc=loc) |> ignore
+      }
+      sf::maker_mark_node(b, now.0, now.1, size, loc=loc) |> ignore
+    }, loc=loc)
+  }, loc=loc)
+  |> ignore
   v.box(fn(w) {
     w
-    .words(.By(words), loc="src/sfpages/message_notice_node.pion@stillfail")
-    .words_look(.By(fn() { ui::style_words(style()) }), loc="src/sfpages/message_notice_node.pion@stillfail")
-    .ink(.By(fn() { ui::style_ink(style()) }), loc="src/sfpages/message_notice_node.pion@stillfail")
-    .allow_ellipsis(.Is(true), loc="src/sfpages/message_notice_node.pion@stillfail")
-    .cuts(.Is(cuts), loc="src/sfpages/message_notice_node.pion@stillfail")
-    // (the side that cuts kept whole first: the one beside it given up where both have not the room, as the old
-    // view's notice kept it (message.mbt's `keep`), never this one cut to its least)
-    .fit_whole(.Is(cuts), loc="src/sfpages/message_notice_node.pion@stillfail")
+    .words(.By(words), loc=loc)
+    .words_look(.By(fn() { ui::style_words(style()) }), loc=loc)
+    .ink(.By(fn() { ui::style_ink(style()) }), loc=loc)
+    .fit_whole(.Is(keeps), loc=loc)
     |> ignore
-  }, loc="src/sfpages/message_notice_node.pion@stillfail")
+    notice_gives_way(w, cut=cuts)
+  }, loc=loc)
   |> ignore
 }
 
 ///|
-/// A word at a notice's end that acts on it (notice_action's) in `v`: " · " at 60%, then `action`, underlined, in `ink`;
-/// not offered while it is under way (`busy`: fainter).
-fn notice_action_node(v : view::View, action : () -> String, ink : () -> ui::Color, busy : () -> Bool, strut? : () -> Double, dot~ : Bool = true, run : () -> Unit) -> Unit {
-  let strut = match strut { Some(x) => x, None => fn() { 0.0 } }
-
-  sf::notice_end_action_node(v, action, fn() { ink() == .Danger }, busy, run, strut=strut, dot=dot, loc="src/sfpages/message_notice_node.pion@stillfail") |> ignore
+/// Words `w` of a fact where their row has not the room for them: cut short on their one line (`cut`), else on more
+/// lines. (Said one or the other: View::cuts said false is View::shrink said 0, the words then past what is beside them.)
+fn notice_gives_way(w : view::View, cut~ : Bool) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  w.min_width(.Is(Some(0.0)), loc=loc) |> ignore
+  if cut {
+    w.allow_ellipsis(.Is(true), loc=loc).cuts(.Is(true), loc=loc) |> ignore
+  } else {
+    w.shrink(.Is(1.0), loc=loc) |> ignore
+  }
 }
 
 ///|
-/// A failure sent to the still.fail team (report_action's) in `v`: · 上报, asked first, saying what goes; what it was
-/// filed as said once sent; not offered while it goes.
-fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, ink : () -> ui::Color, strut? : () -> Double) -> Unit {
-  let row = chat_row_view(v, here)
-  let strut = match strut { Some(x) => x, None => fn() { 0.0 } }
+/// What stands behind notice `m` in `v`: a fact's time (an agent's row says its own), what changed, a line each, what
+/// failed, as it was said, then 复制 of that and, where the station takes reports of it, 上报.
+fn notice_behind_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, copied : sf::LiveMap[String, Double], fact~ : Bool) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
+  sf::style_node(v, fn() { if fact { notice_behind_fact() } else { notice_behind() } }, loc=loc)
+  if fact { v.box(fn(t) { message_time_node(t, here.tips, fn() { m().time }) }, loc=loc) |> ignore }
+  v.each(fn() { collections::arr_mapi(m().notice_lines, fn(i, l) { (i, l) }) }, fn(l) { l.0 }, fn(b, l) {
+    b.box(fn(w) {
+      w
+      .words(.By(fn() { l.get().1 }), loc=loc)
+      .words_look(.By(fn() { ui::style_words(notice_detail) }), loc=loc)
+      .ink(.By(fn() { ui::style_ink(notice_detail) }), loc=loc)
+      .words_centered(.Is(fact), loc=loc)
+      |> ignore
+    }, loc=loc)
+    |> ignore
+  }, loc=loc)
+  let failed = fn() { notice_detail_said(m()) }
+  v.show(fn() { failed() != "" }, fn(x) {
+    x.box(fn(w) {
+      w
+      .words_runs(.By(fn() { [text::span(failed(), mono=true)] }), loc=loc)
+      .words_look(.By(fn() { ui::style_words(notice_detail) }), loc=loc)
+      .ink(.By(fn() { ui::style_ink(notice_detail) }), loc=loc)
+      |> ignore
+    }, loc=loc)
+    |> ignore
+  }, loc=loc)
+  v.show(fn() { failed() != "" || m().reportable }, fn(acts) {
+    sf::style_node(acts, fn() { notice_behind_acts() }, loc=loc)
+    acts.show(fn() { failed() != "" }, along_row=true, fn(c) { notice_copy_node(c, m, copied) }, loc=loc)
+    acts.show(fn() { m().reportable }, along_row=true, fn(c) { notice_report_node(c, src, here, m) }, loc=loc)
+  }, loc=loc)
+}
 
+///|
+/// A failure sent to the still.fail team, in `v`: 上报, asked first, saying what goes; what it was filed as said once
+/// sent; a ring in its place while it goes. In `style` (by default as 复制 beside it).
+fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, style? : () -> ui::TextStyle) -> Unit {
+  let row = chat_row_view(v, here)
   let action = fn() { sf::t("common.report.action") }
-  let on = fn() {
-    let now = m()
-    let th_st = match (here.view)().thread_station { Some(s) if s != "" => s; _ => here.station }
-    [("station", th_st), ("thread", now.thread.to_int().to_string()), ("seq", now.notice_last_seq.to_int().to_string())]
+  let at_station = fn() {
+    match (here.view)().thread_station {
+      Some(s) if s != "" => s
+      _ => here.station
+    }
   }
-  notice_action_node(v, action, fn() { .Muted }, fn() { (row.moving)() || sfbase::core_doing(src, ["chat.report"], on()) }, strut=strut, dot=false, fn() {
+  let busy = fn() {
+    let now = m()
+    sfbase::core_doing(src, ["chat.report"], [("station", at_station()), ("thread", now.thread.to_int().to_string()), ("seq", now.notice_last_seq.to_int().to_string())])
+  }
+  sf::link_node(v, action, fn() {
     guard !here_moving_refused(here) else { return }
     let now = signals::untracked(m)
     let said = signals::untracked(action)
     sf::confirm(sf::t("common.report.title"), sf::t("common.report.lead") + "\n\n" + sf::t("common.report.sends"), said, fn() {
       guard !here_moving_refused(here) else { return }
-      let th_st = match signals::untracked(here.view).thread_station { Some(s) if s != "" => s; _ => here.station }
-      let report_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(th_st)), ("thread", codec::Json::Number(now.thread, Option::None)), ("seq", codec::Json::Number(now.notice_last_seq, Option::None))])
-      sfbase::act(src, said, "", "chat.report", codec::Json::Object(report_p), ok=fn(v) {
+      sfbase::act(src, said, "", "chat.report", settings::obj([
+        ("station", settings::str(signals::untracked(at_station))),
+        ("thread", codec::Json::Number(now.thread, Option::None)),
+        ("seq", codec::Json::Number(now.notice_last_seq, Option::None)),
+      ]), ok=fn(v) {
         ui::haptic(.Confirm)
         let number = match settings::field(Some(v), "number") {
           Some(codec::Json::Number(n, _)) => n.to_int().to_string()
@@ -1291,38 +512,28 @@ fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
         sfbase::toast_later(sf::t(if settings::flag(Some(v), "duplicate") { "common.report.again" } else { "common.report.done" }, args=[("number", number)]))
       })
     })
-  })
+  }, style=style.unwrap_or(fn() { notice_detail }), on=fn() { !src.read_only && !(row.moving)() }, busy=busy, loc="src/sfpages/message_notice_node.pion@stillfail")
+  |> ignore
 }
 
 ///|
-/// Quiet disclosure toggle for raw failure details: rotates its chevron between `chevron-right` and `chevron-down`.
-fn notice_detail_toggle_node(v : view::View, open : () -> Bool, press : () -> Unit, loc~ : String = "src/sfpages/message_notice_node.pion@stillfail") -> Unit {
+/// 详情 in `v`, its arrow turned down while what stands behind it shows (`open`).
+fn notice_detail_toggle_node(v : view::View, open : () -> Bool, press : () -> Unit) -> Unit {
+  let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let label = fn() { sf::t("web-main.history.details") }
-  let style = ui::text_style(size=.Meta, leading=.L4_75, color=.Muted)
-  v.box(fn(toggle) {
-    sf::style_node(toggle, fn() { ui::css("row align=ACenter gap=S0_5") }, in_row=true, loc=loc)
-    sf::presses_node(toggle, press)
-    toggle.says(.By(fn() { Some(view::said(.Button, label=label(), expanded=open())) }), loc=loc) |> ignore
+  sf::action_box_node(v, label, fn(_) { press() }, fn(toggle) {
+    sf::style_node(toggle, fn() { notice_toggle() }, in_row=true, loc=loc)
     toggle.box(fn(w) {
       w
-      .words_runs(.By(fn() { [text::span(label(), underline=sf::lit_node(toggle))] }), loc=loc)
-      .words_look(.By(fn() { ui::style_words(style) }), loc=loc)
-      .ink(.By(fn() { ui::style_ink(style) }), loc=loc)
+      .words_runs(.By(fn() { [text::span(label(), underline=sf::lit_in_node(toggle))] }), loc=loc)
+      .words_look(.By(fn() { ui::style_words(standing_act_quiet) }), loc=loc)
+      .ink(.By(fn() { ui::style_ink(standing_act_quiet) }), loc=loc)
       |> ignore
     }, loc=loc)
     |> ignore
-    let turned = motion::NodeWay::new(if signals::untracked(open) { 1.0 } else { 0.0 })
-    toggle.reacts(at_start=false, open, fn(o) {
-      if view::answering_now() {
-        turned.put(if o { 1.0 } else { 0.0 })
-      } else {
-        turned.go_ms(toggle, if o { 1.0 } else { 0.0 }, sf::dur_ms, loc=loc)
-      }
-    })
-    pb_invar_icon_node(toggle, "chevron-right", 12.0, .By(fn() { sf::theme().p.muted }))
-    .turn(.By(fn() { turned.shown(toggle) * 1.5707963267948966 }), loc=loc)
-    |> ignore
-  }, loc=loc)
+    let arrow = pb_invar_icon_node(toggle, "chevron-right", notice_chevron, .By(fn() { sf::theme().p.muted }))
+    notice_turned_node(toggle, arrow, open, 1.5707963267948966)
+  }, expanded=open, loc=loc)
   |> ignore
 }
 
@@ -1356,7 +567,7 @@ fn notice_copy_node(v : view::View, m : () -> sfbase::Message, copied : sf::Live
   let words = fn() { sf::t(if said.get() { "common.copied" } else { "common.copy" }) }
   sf::link_node(v, words, fn() {
     let now = signals::untracked(m)
-    sfbase::copy_then(if now.notice_detail != "" { now.notice_detail } else { now.notice_words }, fn() {
+    sfbase::copy_then(notice_detail_said(now), fn() {
       let at = v.cause_at()
       copied.put(now.ts, at)
       if signals::untracked(m).ts == now.ts {

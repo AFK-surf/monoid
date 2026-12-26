@@ -9,6 +9,7 @@ import { watchMessage, watchRequest, type MeshRelayEvents } from "../mesh-relay-
 import { personalHead, type PersonalEntry } from "../personal-lock";
 import { allRelayUrls, MAX_RELAYS, parseRelays, relays, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, Role, StationEvent } from "../types";
+import { isSocketOpen, sendIfOpen } from "../ws-send";
 import { DirectoryOutbox, type Target } from "./outbox";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type OutboxKind, type PersonLockAsk } from "./types";
@@ -147,11 +148,7 @@ export class DirectorySockets {
       this.deliver("account", sub, { frames });
       for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) {
         for (const frame of frames) {
-          try {
-            ws.send(frame);
-          } catch {
-            // Closing already; its device reconnects and refetches.
-          }
+          if (!sendIfOpen(ws, frame)) break;
         }
       }
     }
@@ -166,11 +163,7 @@ export class DirectorySockets {
     for (const sub of new Set(subs)) {
       for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) {
         for (const frame of frames) {
-          try {
-            ws.send(frame);
-          } catch {
-            // Closing already; its device reconnects and refetches.
-          }
+          if (!sendIfOpen(ws, frame)) break;
         }
       }
       this.#deliverEphemeral("account", sub, frames);
@@ -438,12 +431,7 @@ export class DirectorySockets {
     for (const ws of this.#db.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as Attachment;
       const frame = "station" in attachment ? frames[1] : frames[0];
-      if (frame === null || ws.readyState !== WebSocket.OPEN) continue;
-      try {
-        ws.send(frame);
-      } catch {
-        // Closing already; it reads what it needs as it connects again.
-      }
+      if (frame !== null) sendIfOpen(ws, frame);
     }
     for (const r of this.#db.rows("SELECT kind, key, gen FROM live")) {
       const frame = r.kind === "station" ? frames[1] : frames[0];
@@ -458,10 +446,7 @@ export class DirectorySockets {
     const frame = JSON.stringify(event);
     for (const ws of this.#db.ctx.getWebSockets()) {
       const attachment = ws.deserializeAttachment() as Attachment;
-      if (!("station" in attachment) || attachment.dropped || ws.readyState !== WebSocket.OPEN) continue;
-      try {
-        ws.send(frame);
-      } catch {}
+      if ("station" in attachment) sendIfOpen(ws, frame);
     }
     for (const r of this.#db.rows("SELECT key FROM live WHERE kind = 'station'")) this.deliver("station", r.key as string, { frames: [frame] });
   }
@@ -474,11 +459,7 @@ export class DirectorySockets {
       this.deliver("station", station, { frames });
       for (const ws of this.presence(station)) {
         for (const frame of frames) {
-          try {
-            ws.send(frame);
-          } catch {
-            // Closing already; station syncs on reconnect.
-          }
+          if (!sendIfOpen(ws, frame)) break;
         }
       }
     }
@@ -532,11 +513,7 @@ export class DirectorySockets {
   /** Sends `event` only to primary-mode `/v1/events` sockets held directly on Directory for `sub`. */
   sendPrimaryAccount(sub: string, event: AccountEvent): void {
     const frame = serializeAccountEvent(event);
-    for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) {
-      try {
-        ws.send(frame);
-      } catch {}
-    }
+    for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) sendIfOpen(ws, frame);
   }
 
   /** The models' catalog the cron made (models.ts `checkModels`): told to every connected station when it changed. */
@@ -604,18 +581,32 @@ export class DirectorySockets {
     if (frame === null) return Response.json({ error: "station_removed" }, { status: 404 });
     this.#db.ctx.acceptWebSocket(pair[1], [`station:${station}`]);
     pair[1].serializeAttachment({ station, caps: header(request, "caps") ?? "", at: Date.now() } satisfies Attachment);
-    pair[1].send(frame);
+    if (!sendIfOpen(pair[1], frame)) {
+      if (isSocketOpen(pair[1])) this.drop(pair[1], 1011, "initial_send_failed");
+      return Response.json({ error: "initial_send_failed" }, { status: 503 });
+    }
     // Its relay token (grants.ts), given again as it connects again.
-    const relayToken = await relayTokenFrame(this.#db.env, station);
-    if (pair[1].readyState === WebSocket.OPEN) pair[1].send(relayToken);
+    let relayToken: string;
+    try {
+      relayToken = await relayTokenFrame(this.#db.env, station);
+    } catch (error) {
+      if (isSocketOpen(pair[1])) this.drop(pair[1], 1011, "relay_token_failed");
+      throw error;
+    }
+    if (!isSocketOpen(pair[1])) return Response.json({ error: "station_disconnected" }, { status: 503 });
+    if (!sendIfOpen(pair[1], relayToken)) {
+      if (isSocketOpen(pair[1])) this.drop(pair[1], 1011, "initial_send_failed");
+      return Response.json({ error: "initial_send_failed" }, { status: 503 });
+    }
     await this.#member(pair[1], station, this.frame(station));
+    if (!isSocketOpen(pair[1])) return Response.json({ error: "station_disconnected" }, { status: 503 });
     await this.#earlier(Date.now() + SILENT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
   /** The open presence sockets of a station (at most one, but a replaced one may linger). */
   presence(station: string): WebSocket[] {
-    return this.#db.ctx.getWebSockets(`station:${station}`).filter((ws) => ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as { dropped?: boolean }).dropped);
+    return this.#db.ctx.getWebSockets(`station:${station}`).filter(isSocketOpen);
   }
 
   /** Closes a socket from this side; its close event then changes nothing. */
@@ -656,12 +647,7 @@ export class DirectorySockets {
         this.drop(ws, CLOSE.replaced, "station capabilities changed");
         continue;
       }
-      try {
-        ws.send(frame);
-        kept.push(ws);
-      } catch {
-        // Closing already; station syncs on reconnect.
-      }
+      if (sendIfOpen(ws, frame)) kept.push(ws);
     }
     for (const ws of kept) void this.#member(ws, station, frame);
   }
@@ -669,8 +655,9 @@ export class DirectorySockets {
   /** A station's membership token (membership.ts `giveMembership`) for state frame `frame`, its state as it is now, as
    * station.ts `#member` does on its object. */
   async #member(ws: WebSocket, station: string, frame: string | null): Promise<void> {
+    if (!isSocketOpen(ws)) return;
     const attachment = ws.deserializeAttachment() as Attachment;
-    if (!("station" in attachment) || attachment.station !== station || attachment.dropped || ws.readyState !== WebSocket.OPEN) return;
+    if (!("station" in attachment) || attachment.station !== station) return;
     await giveMembership(this.#db.env, ws, frame, Date.now());
   }
 
@@ -759,12 +746,7 @@ export class DirectorySockets {
     if (typeof message !== "string" || !("station" in attachment)) return;
     await this.said(attachment.station, message, (frame) => {
       const latest = ws.deserializeAttachment() as Attachment | null;
-      if (ws.readyState !== WebSocket.OPEN || !latest || !("station" in latest) || latest.dropped) return;
-      try {
-        ws.send(frame);
-      } catch {
-        // Closing already; station retries or syncs on reconnect.
-      }
+      if (latest && "station" in latest) sendIfOpen(ws, frame);
     });
   }
 
@@ -800,13 +782,7 @@ export class DirectorySockets {
         parsed: body,
         authorize: (sender, ws, rig, sub) => this.#host.rigRevokeAuthorize(sender, ws, rig, sub),
         onStored: (rig, pushFrame) => {
-          for (const ws of this.presence(rig)) {
-            try {
-              ws.send(pushFrame);
-            } catch {
-              // Closing already; rig syncs on reconnect.
-            }
-          }
+          for (const ws of this.presence(rig)) sendIfOpen(ws, pushFrame);
         },
       });
       send(ack);
@@ -941,8 +917,9 @@ export class DirectorySockets {
   sweep(now: number): boolean {
     let connected = false;
     for (const ws of this.#db.ctx.getWebSockets()) {
+      if (!isSocketOpen(ws)) continue;
       const attachment = ws.deserializeAttachment() as Attachment;
-      if (!("station" in attachment) || attachment.dropped || ws.readyState !== WebSocket.OPEN) continue;
+      if (!("station" in attachment)) continue;
       const answered = this.#db.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? 0;
       if (now - Math.max(attachment.at, answered) > SILENT_MS) {
         this.drop(ws, CLOSE.silent, "silent");

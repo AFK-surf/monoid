@@ -99,13 +99,13 @@ fn rows_reset() -> Unit {
 
 ///|
 /// Its line (activityLine): its picture where the messages' pictures are, out in the margin before the words
-/// (message_avatar_out), the picture and what it does 8 apart, full capsule; fills the row so shrinking words during a
-/// click never drop the press.
+/// (message_avatar_out), the picture's ring and what it does 8 apart, so that this begins where the messages' words do
+/// (activity_face_out), full capsule; fills the row so shrinking words during a click never drop the press.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: activity_line
 
 ///|
-/// Narrow: its picture at the row's start, as the messages' are there (inlineHeads).
+/// Narrow: its picture at the row's start, as the messages' are there (inlineHeads), what it does 8 after the picture.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: activity_line_narrow
 

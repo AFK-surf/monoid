@@ -132,10 +132,10 @@ test "a turn's notice offers trying again, going on or another account while its
   nc_must(c4 == Some("k") && rt4 == None, "blocked with cancelRefill: 继续 only (no auto-retry)")
   let (_, _, _, r1, _) = nc_mark_of(nc_agent(nc_turn("failed", "limit: weekly")))
   nc_must(r1 == Some("k"), "limit: 重新分配账号")
-  let (a3, _, _, _, _) = nc_mark_of(nc_agent(nc_turn("completed", "")))
-  nc_must(a3 == Some("k"), "completed without a state: 重试")
-  let (a4, _, _, _, _) = nc_mark_of(nc_agent(nc_turn("aborted", "other: cut off by restart")))
-  nc_must(a4 == Some("k"), "cut off by a restart: 重试")
+  let (a3, _, c3u, _, _) = nc_mark_of(nc_agent(nc_turn("completed", "")))
+  nc_must(a3 == None && c3u == Some("k"), "completed without a state: 继续, nothing failed to try again")
+  let (a4, _, c4r, _, _) = nc_mark_of(nc_agent(nc_turn("aborted", "other: cut off by restart")))
+  nc_must(a4 == None && c4r == Some("k"), "cut off by a restart: 继续")
   let (a5, _, _, _, _) = nc_mark_of(nc_agent(nc_turn("aborted", "other: stopped")))
   nc_must(a5 == None, "stopped by hand: nothing")
   // overloaded and waiting to retry: 取消
@@ -149,6 +149,156 @@ test "a turn's notice offers trying again, going on or another account while its
   let elsewhere = "{\"outcome\":\"failed\",\"detail\":\"network: x\",\"endedAt\":11,\"about\":{\"thread\":7,\"seq\":2,\"ts\":\"t2\"}}"
   let (a7, _, _, _, _) = nc_mark_of(nc_agent(elsewhere))
   nc_must(a7 == None, "another thread: nothing")
+}
+
+/// What the notice at seq 2 (`code`, a coded one's key and arguments) says of where the agent of `turn` stands.
+fn nc_standing_of(code : String, turn : String, more : String = "", overview : String = "{}") -> (base_codec::Json, base_codec::Json) {
+  let ents = [nc_msg(1, "hi", 1000), nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + code)]
+  let n = nc_notice(nc_messages(nc_chat(ents, nc_agent(turn, more~), overview))[1])
+  (n, nc_get(n, "standing"))
+}
+
+fn nc_code(key : String, args : String = "", failed : Bool = true) -> String {
+  "{\"key\":\"" + key + "\"" + (if args == "" { "" } else { ",\"args\":" + args }) + (if failed { ",\"failed\":true" } else { "" }) + "}"
+}
+
+/// A failed turn whose session waits to go on by itself, `seconds` after it ended.
+fn nc_waiting(detail : String, seconds : Int) -> String {
+  "{\"kind\":\"input\",\"outcome\":\"failed\",\"detail\":\"" + detail + "\",\"declared\":\"waiting\",\"about\":{\"thread\":42,\"seq\":2,\"ts\":\"t2\"},\"startedAt\":10,\"endedAt\":1000,\"waitSeconds\":" + seconds.to_string() + "}"
+}
+
+test "the notice a turn names says how its agent stands: when it goes on by itself, or that it stopped" {
+  let cap = "{\"profile\":\"Work\",\"active\":8,\"cap\":8}"
+  let host = "{\"host\":\"office-mac-01\"}"
+  // (its code, its turn, how it stands, when that ends, what it does then)
+  for case in [
+    (nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30), "retry", Some(31000), "稍后自动重试"),
+    (nc_code("station.notice.overloaded"), nc_waiting("overloaded: 529", 600), "retry", Some(601000), "稍后自动重试"),
+    (nc_code("station.notice.borrowHostOfflineRetrying", args=host), nc_waiting("borrow_not_lent: offline", 120), "host", None, "连上就接着做"),
+    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), "slot", None, "有空位就开始"),
+    (nc_code("station.notice.rateLimit"), nc_turn("failed", "rate_limit: 429"), "refill", None, "恢复后接着做"),
+    (nc_code("station.notice.accountRateCapPaused", args=cap, failed=false), nc_turn("failed", "other: rate_cap"), "calls", None, "降下来就接着做"),
+    (nc_code("station.notice.failed"), nc_turn("failed", "other: boom"), "stopped", None, ""),
+    (nc_code("station.notice.networkRetrying"), nc_turn("failed", "network: gave up"), "stopped", None, ""),
+    (nc_code("station.notice.limitShownAccount"), nc_turn("failed", "limit: weekly"), "stopped", None, ""),
+    (nc_code("station.notice.noResult"), nc_turn("completed", ""), "stopped", None, ""),
+    (nc_code("station.notice.cutOffRestart"), nc_turn("aborted", "other: cut off by restart"), "stopped", None, ""),
+  ] {
+    let (code, turn, state, at, then) = case
+    let (n, st) = nc_standing_of(code, turn)
+    nc_must(j_str(st, "session") == "k" && j_str(st, "state") == state && j_opt_int(st, "at") == at && j_str(st, "then") == then, state + " of " + code + ": " + base_codec::json_stringify(n))
+    nc_must(base_codec::json_get(n, "then").is_none(), "what it does then is its standing's alone")
+  }
+  // One that stands nowhere says what happened alone: at work again, given a message since, retried and stopped by hand.
+  for case in [
+    (nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30), ",\"process\":\"running\""),
+    (nc_code("station.notice.failed"), nc_turn("failed", "other: boom"), ",\"pending\":1"),
+    (nc_code("station.notice.networkRetrying"), nc_turn("aborted", "network: canceled"), ""),
+    (nc_code("station.notice.auth"), "{\"outcome\":\"completed\",\"declared\":\"all_done\",\"endedAt\":11,\"about\":{\"thread\":42,\"seq\":2,\"ts\":\"t2\"}}", ""),
+  ] {
+    let (code, turn, more) = case
+    let (n, st) = nc_standing_of(code, turn, more~)
+    nc_must(st is base_codec::Json::Null && base_codec::json_get(n, "then").is_none() && !j_str(n, "words").contains("重试"), "only what happened: " + base_codec::json_stringify(n))
+    for mk in ["retrySession", "againSession", "continueSession", "compactSession", "reassignSession"] { nc_must(base_codec::json_get(n, mk).is_none(), "nothing offered: " + mk) }
+  }
+}
+
+test "what waits for its station's own retry may be tried at once only where the station takes it, a lender waited for never" {
+  let host = "{\"host\":\"office-mac-01\"}"
+  let takes = "{\"features\":[\"authActions\",\"retryWaiting\"]}"
+  let held = ",\"process\":\"cold\",\"startFailed\":true,\"pending\":1"
+  for case in [
+    (nc_code("station.notice.networkRetrying"), "network: reset", "", "retry"),
+    (nc_code("station.notice.silentRetrying"), "network: silent", "", "retry"),
+    (nc_code("station.notice.overloaded"), "overloaded: 529", "", "retry"),
+    (nc_code("station.notice.networkRetrying"), "network: reset", held, "retry"),
+    (nc_code("station.notice.borrowHostOfflineRetrying", args=host), "borrow_not_lent: offline", "", "host"),
+  ] {
+    let (code, detail, more, state) = case
+    for told in [(takes, state == "retry"), ("{\"features\":[\"authActions\"]}", false), ("{}", false), ("null", false)] {
+      let (overview, now) = told
+      let (n, st) = nc_standing_of(code, nc_waiting(detail, 30), more~, overview~)
+      let again = j_opt_str(n, "againSession")
+      nc_must(j_str(st, "state") == state && j_str(n, "retrySession") == "k" && again == (if now { Some("k") } else { None }), detail + " of " + overview + ": " + base_codec::json_stringify(n))
+    }
+  }
+  // (what it waited for is over, whatever the station takes)
+  let (busy, _) = nc_standing_of(nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30), more=",\"process\":\"running\"", overview=takes)
+  nc_must(j_opt_str(busy, "againSession").is_none() && j_opt_str(busy, "retrySession").is_none(), "at work: nothing to try")
+}
+
+test "a wait a person stopped promises nothing more, whatever it waited for" {
+  let host = "{\"host\":\"office-mac-01\"}"
+  for code in [
+    nc_code("station.notice.overloaded"),
+    nc_code("station.notice.networkRetrying"),
+    nc_code("station.notice.silentRetrying"),
+    nc_code("station.notice.borrowNotLentRetrying"),
+    nc_code("station.notice.borrowHostOfflineRetrying", args=host),
+    nc_code("station.notice.borrowHostNotLentRetrying", args=host),
+  ] {
+    // (a message it still holds may be tried again; with none held it stands nowhere)
+    let (held, stopped) = nc_standing_of(code, nc_turn("failed", "other: stopped while waiting"))
+    nc_must(j_str(stopped, "state") == "stopped" && j_str(held, "againSession") == "k" && j_opt_str(held, "retrySession").is_none(), "tried again by hand: " + base_codec::json_stringify(held))
+    let (none, nowhere) = nc_standing_of(code, nc_turn("aborted", "other: stopped while waiting"))
+    nc_must(nowhere is base_codec::Json::Null && j_opt_str(none, "againSession").is_none(), "nothing left to do: " + base_codec::json_stringify(none))
+    for n in [held, none] {
+      let said = base_codec::json_stringify(n)
+      nc_must(!said.contains("自动") && !said.contains("接着") && !said.contains("稍后"), "no word of what comes: " + said)
+    }
+  }
+}
+
+test "a notice tells the person what to do wherever its agent stopped, and history tells nobody to do anything" {
+  // (nothing to press: a message has it go on)
+  let (none, _) = nc_standing_of(nc_code("station.notice.overloaded"), nc_turn("failed", "overloaded: 529"))
+  nc_must(j_str(none, "note") == "再发一条消息就会接着做", "a stop that offers nothing: " + base_codec::json_stringify(none))
+  let (again, _) = nc_standing_of(nc_code("station.notice.failed"), nc_turn("failed", "other: boom"))
+  nc_must(j_str(again, "againSession") == "k" && base_codec::json_get(again, "note").is_none(), "one with a button says no more")
+  let (why, _) = nc_standing_of(nc_code("station.notice.failedWhy", args="{\"why\":\"pipe closed\"}"), nc_turn("failed", "other: pipe closed"))
+  nc_must(j_str(why, "words") == "这轮出错了" && j_str(why, "note") == "pipe closed" && j_str(why, "detail") == "pipe closed", "its reason beside it, and kept to be read")
+  let (context, _) = nc_standing_of(nc_code("station.notice.context"), nc_turn("failed", "context: too long"), overview="{\"continueFailed\":true}")
+  nc_must(j_str(context, "continueSession") == "k" && j_str(context, "note") == "先压缩上下文，再继续", "what to do first")
+  // (a context its station makes shorter by hand: that is what is offered, and going on once the station said it is done)
+  let compacts = ",\"runtimeSessionId\":\"r\",\"contextActions\":[\"compact\",\"clear\"]"
+  let long = nc_code("station.notice.context")
+  let (shorter, _) = nc_standing_of(long, nc_turn("failed", "context: too long"), more=compacts, overview="{\"continueFailed\":true}")
+  nc_must(j_str(shorter, "compactSession") == "k" && j_opt_str(shorter, "continueSession").is_none() && j_str(shorter, "note") == "先压缩上下文，再继续", "made shorter first: " + base_codec::json_stringify(shorter))
+  let said = fn(more : Array[(Int, String)]) -> base_codec::Json {
+    let ents = [nc_msg(1, "hi", 1000), nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + long)]
+    for e in more { ents.push(e) }
+    nc_notice(nc_messages(nc_chat(ents, nc_agent(nc_turn("failed", "context: too long"), more=compacts), "{\"continueFailed\":true}"))[1])
+  }
+  let done = said([nc_msg(3, "已压缩上下文", 3000, extra=",\"noticeCode\":" + nc_code("station.notice.compacted", failed=false))])
+  nc_must(j_str(done, "continueSession") == "k" && j_opt_str(done, "compactSession").is_none() && base_codec::json_get(done, "note").is_none(), "then going on: " + base_codec::json_stringify(done))
+  let not_done = said([nc_msg(3, "⚠️ 无法压缩上下文：暂无上下文", 3000, extra=",\"noticeCode\":" + nc_code("station.notice.compactFailed", args="{\"why\":{\"key\":\"station.context.empty\"}}"))])
+  nc_must(j_str(not_done, "compactSession") == "k", "one that failed is offered again: " + base_codec::json_stringify(not_done))
+  // (another account asked for and none taken: the notice it was asked at stands as it did, the answer says what else)
+  let coded = fn(n : Int, key : String) -> (Int, String) { nc_msg(n, "⚠️ text", n * 1000, extra=",\"noticeCode\":" + nc_code(key)) }
+  for answer in [("station.notice.reassignNone", "没有别的账号能接手", "可以换个模型，或者加个账号"), ("station.notice.reassignPinned", "这个对话固定用这个账号，没有换", "想换的话，把账号改成「自动分配」")] {
+    let ms = nc_messages(nc_chat([nc_msg(1, "hi", 1000), coded(2, "station.notice.limitShownAccount"), coded(3, answer.0)], nc_agent(nc_turn("failed", "limit: spent")), "{}"))
+    nc_must(j_str(nc_notice(ms[1]), "reassignSession") == "k", "still to be asked again: " + base_codec::json_stringify(ms[1]))
+    nc_must(j_str(nc_notice(ms[2]), "words") == answer.1 && j_str(nc_notice(ms[2]), "note") == answer.2, "the answer: " + base_codec::json_stringify(ms[2]))
+  }
+  // The same ones once the chat went on.
+  let reply = (3, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"ts\":\"t3\",\"text\":\"再试\",\"at\":3000}")
+  for code in [nc_code("station.notice.overloaded"), nc_code("station.notice.failedWhy", args="{\"why\":\"pipe closed\"}"), nc_code("station.notice.context"), nc_code("station.notice.auth"), nc_code("station.notice.rateLimit"), nc_code("station.notice.reassignNone"), nc_code("station.notice.reassignPinned")] {
+    let past = nc_notice(nc_messages(nc_chat([nc_msg(1, "hi", 1000), nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + code), reply], "[]", "{}"))[1])
+    for field in ["note", "then", "standing"] {
+      nc_must(base_codec::json_get(past, field).is_none(), "history says no " + field + ": " + base_codec::json_stringify(past))
+    }
+  }
+}
+
+test "what an agent wrote as it stopped stands apart from still.fail's words, read as Markdown" {
+  let head = "⚠️ 本轮未产出结果即停止，它最后说的是：\n\n"
+  let text = head + "> 都改好了，**还差**测试\n> 明天再跑"
+  let code = "{\"key\":\"station.notice.noResultSaid\",\"failed\":true,\"restAt\":" + utf16_len(head).to_string() + "}"
+  let ms = nc_messages(nc_chat([nc_msg(1, "hi", 1000), nc_msg(2, text, 2000, extra=",\"noticeCode\":" + code)], nc_agent(nc_turn("completed", "")), "{}"))
+  let n = nc_notice(ms[1])
+  nc_must(j_str(n, "words") == "这轮没有发消息，停下时写到这里" && j_str(n, "said") == "都改好了，**还差**测试\n明天再跑", "its own words whole, the quote's marks out: " + base_codec::json_stringify(n))
+  nc_must(base_codec::json_eq(nc_get(n, "saidMd"), parse_md_ast(j_str(n, "said"))), "read as its messages are")
+  nc_must(j_str(n, "continueSession") == "k", "and it can go on")
 }
 
 test "only the current queued turn's coded account choice offers both retry and switching" {
@@ -167,7 +317,8 @@ test "only the current queued turn's coded account choice offers both retry and 
       nc_must(j_bool(view, "offline") == !online && ms.length() == 3, "queue notices stay separate across a reconnect")
       let n = nc_notice(ms[1])
       nc_must(j_str(n, "againSession") == "k" && j_str(n, "reassignSession") == "k", "both actions on the bound notice")
-      nc_must(j_str(n, "short").contains("8/8") && base_codec::json_stringify(nc_get(n, "lines")).contains("补充消息会一起排队"), "pill and expanded offer")
+      nc_must(j_str(n, "words") == "账号「Work」同时跑的任务满了，先排队" && j_str(n, "note").contains("最多同时跑 8 个"), "what it waits for, and what switching costs")
+      nc_must(j_str(nc_get(n, "standing"), "state") == "slot" && j_str(nc_get(n, "standing"), "then") == "有空位就开始", "waiting its turn")
       nc_must(base_codec::json_get(ms[1], "noticeCode").is_none() && !j_bool(ms[1], "reportable"), "no code or report")
       for i in [0, 2] {
         let other = nc_notice(ms[i])
@@ -210,7 +361,7 @@ test "a failure the station takes reports of is reportable, one clearly another'
   nc_must(!j_bool(auth[1], "reportable"), "auth: no 上报")
 }
 
-test "still.fail's notices are its own, said as a line, its profile named, an account cap said short" {
+test "still.fail's notices are its own, said as a line, its profile named, an account cap said in the chat's words" {
   let ents = [
     nc_msg(1, "⚠️ 账号认证失败：重新登录", 1000, extra=",\"profile\":\"p1\""),
     nc_msg(2, "⏳ 排队中：账号「a@example.com」已达并发上限（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置调整上限", 2000),
@@ -218,12 +369,11 @@ test "still.fail's notices are its own, said as a line, its profile named, an ac
   let ms = nc_messages(nc_chat(ents, "[]", "{\"feedback\":true,\"profiles\":[{\"id\":\"p1\",\"name\":\"Gemini-Pro\"}]}"))
   nc_must(j_opt_str(nc_get(ms[0], "by"), "name") == Some("still.fail"), "said by still.fail")
   let n0 = nc_notice(ms[0])
-  nc_must(j_str(n0, "words") == "「Gemini-Pro」认证失败" && j_str(n0, "profileAction") == "重新登录" && j_bool(n0, "failed"), "a profile's sign-in")
+  nc_must(j_str(n0, "words") == "账号「Gemini-Pro」的登录失效了" && j_str(n0, "profileAction") == "重新登录" && j_bool(n0, "failed"), "a profile's sign-in")
   nc_must(j_opt_str(ms[0], "profile") == Some("p1") && !j_bool(ms[0], "reportable"), "its profile, never reported")
   nc_must(base_codec::json_get(n0, "md").is_some(), "its words read as Markdown")
   let n1 = nc_notice(ms[1])
-  nc_must(j_str(n1, "words") == "⏳ 排队中 · 「a@example.com」并发已满（8/8）" && j_str(n1, "short") == "⏳ 排队中 · 并发已满（8/8）", "the cap said short")
-  nc_must(j_arr(n1, "lines").length() == 1, "and whole once opened")
+  nc_must(j_str(n1, "words") == "账号「a@example.com」同时跑的任务满了，先排队" && base_codec::json_get(n1, "note").is_none(), "the cap, no turn naming it: what happened alone")
 }
 
 test "the same failure said again and again folds into one: count, the last's seq, time, detail and offer" {
@@ -234,7 +384,7 @@ test "the same failure said again and again folds into one: count, the last's se
     nc_msg(4, "⚠️ 与模型服务的连接中断，回复即可重试", 4000),
     nc_msg(5, "⚠️ 本轮出错：boom", 5000),
   ]
-  let turn = "{\"outcome\":\"failed\",\"detail\":\"network: x\",\"endedAt\":11,\"about\":{\"thread\":42,\"seq\":3,\"ts\":\"t3\"}}"
+  let turn = "{\"outcome\":\"failed\",\"detail\":\"network: x\",\"endedAt\":11,\"about\":{\"thread\":42,\"seq\":4,\"ts\":\"t4\"}}"
   let ms = nc_messages(nc_chat(ents, nc_agent(turn), "{\"feedback\":true}"))
   nc_must(ms.length() == 3, "three said in the same words fold into one")
   let f = ms[1]
@@ -243,7 +393,7 @@ test "the same failure said again and again folds into one: count, the last's se
   nc_must(j_opt_int(n, "count") == Some(3) && j_opt_int(n, "lastSeq") == Some(4), "how many, and the last's seq")
   nc_must(j_opt_int64(f, "createdAt") == Some(4000L), "the last's time")
   nc_must(j_opt_str(n, "detail") == Some("second"), "the last failure's own words")
-  nc_must(j_opt_str(n, "againSession") == Some("k"), "what may be done of the one the turn names")
+  nc_must(j_opt_str(n, "againSession") == Some("k"), "what may be done of the last, which the turn names")
   nc_must(j_bool(ms[2], "reportable") && j_opt_int(nc_notice(ms[2]), "count") == None, "another failure stays apart")
 }
 
@@ -257,60 +407,73 @@ test "a runtime not installed is said under the message that waits for it, with 
   nc_must(j_str(blocked, "state") == "missing" && j_str(blocked, "action") == "安装" && j_str(blocked, "runtime") == "codex", "installing it")
   let member = nc_messages(nc_chat(ents, "[]", ov, manages=false))
   let b2 = nc_get(member[0], "blocked")
-  nc_must(j_opt_str(b2, "action") == None && j_str(b2, "note") == "需由 workspace 的 owner 或管理员安装", "only managers install")
-  let sw_ov = "{\"feedback\":true,\"updates\":[{\"id\":\"codex\",\"state\":\"failed\",\"message\":\"npm ERR\",\"repairable\":true}]}"
-  let sw = nc_messages(nc_chat([nc_msg(1, "⚠️ Codex 更新失败：网络错误", 1000)], "[]", sw_ov, manages=true))
-  let n = nc_notice(sw[0])
+  nc_must(j_opt_str(b2, "action") == None && j_str(b2, "note") == "让 workspace 的 owner 或管理员来装", "only managers install")
+  let updated = fn(message : String) {
+    let ov = "{\"feedback\":true,\"updates\":[{\"id\":\"codex\",\"state\":\"failed\",\"message\":\"" + message + "\",\"updatable\":true}]}"
+    nc_messages(nc_chat([nc_msg(1, "⚠️ Codex 更新失败：网络错误", 1000)], "[]", ov, manages=true))[0]
+  }
+  let sw = updated("网络错误")
+  let n = nc_notice(sw)
   let s = nc_get(n, "software")
-  nc_must(j_str(s, "kind") == "repair" && j_str(s, "action") == "重试" && j_opt_str(n, "detail") == Some("npm ERR"), "repair it again, what failed said")
-  nc_must(j_bool(sw[0], "reportable"), "a failed update is still reported")
+  nc_must(j_str(s, "kind") == "update" && j_str(s, "action") == "重试" && j_str(s, "title") == "Codex 没更新成功", "it failed, to be done again: " + base_codec::json_stringify(n))
+  nc_must(j_str(n, "note") == "网络错误" && j_opt_str(n, "detail") == None, "why, said once: " + base_codec::json_stringify(n))
+  nc_must(j_bool(sw, "reportable"), "a failed update is still reported")
+  // (tried since, and failed on something else)
+  let since = nc_notice(updated("npm ERR"))
+  nc_must(j_opt_str(since, "detail") == Some("npm ERR") && j_opt_str(since, "note") == None, "what failed last alone: " + base_codec::json_stringify(since))
 }
 
-test "Codex harness notices trim settings prose and resolve current software actions" {
-  let short = "无法启动 agent：Codex 缺少执行组件，无法使用工具"
+test "Codex harness notices are said in the chat's words and resolve current software actions" {
+  let missing = "无法启动 agent：Codex 缺少执行组件，无法使用工具"
   for text in [
-    short + "。请在这台 station 的软件设置中检查并修复 Codex 安装。",
-    short.replace("：", ": ") + "。请在这台 station 的软件设置中检查并修复 Codex 安装",
-    short,
+    missing + "。请在这台 station 的软件设置中检查并修复 Codex 安装。",
+    missing.replace("：", ": ") + "。请在这台 station 的软件设置中检查并修复 Codex 安装",
+    missing,
   ] {
     let notice = notice_of("⚠️ " + text, false)
-    nc_must(j_bool(notice, "failed") && j_str(notice, "words") == short, "trim the search for settings: " + text)
-    match software_notice_target(j_str(notice, "words")) {
-      Some(target) => nc_must(target.runtime == "codex" && target.prefer_repair && target.words == short, "the trimmed line leads to Codex repair")
+    nc_must(j_bool(notice, "failed") && j_str(notice, "words") == "Codex 缺少执行组件，agent 没能启动", "no search for settings: " + text)
+    match software_notice_target(notice_station_words("⚠️ " + text)) {
+      Some(target) => nc_must(target.runtime == "codex" && target.prefer_repair, "it leads to Codex repair")
       None => panic("missing repair target")
     }
   }
   let cases = [
-    ("Couldn't start the agent: Codex is missing a component its tools need. Check and repair its installation in this station's software settings.", "Couldn't start the agent: Codex is missing a component its tools need", None),
-    ("Codex 更新后仍不支持此模型，请在 station 的软件设置中检查 Codex\n\n```\nmodel requires newer\n```", "Codex 更新后仍不支持此模型", Some("model requires newer")),
-    ("Codex 更新失败：无法确认更新后的 Codex 版本，请在 station 的软件设置中检查", "Codex 更新失败：无法确认更新后的 Codex 版本", None),
-    ("Couldn't update Codex: No newer Codex version is available. Check this station's software settings", "Couldn't update Codex: No newer Codex version is available", None),
+    ("Couldn't start the agent: Codex is missing a component its tools need. Check and repair its installation in this station's software settings.", "Codex was missing a component, so the agent couldn't start", None, None),
+    ("Codex 更新后仍不支持此模型，请在 station 的软件设置中检查 Codex\n\n```\nmodel requires newer\n```", "Codex 更新后还是用不了这个模型", None, Some("model requires newer")),
+    ("Codex 更新失败：无法确认更新后的 Codex 版本，请在 station 的软件设置中检查", "Codex 没更新成功", Some("无法确认更新后的 Codex 版本"), None),
+    ("Couldn't update Codex: No newer Codex version is available. Check this station's software settings", "Couldn't update Codex", Some("No newer Codex version is available"), None),
   ]
   for item in cases {
     let notice = notice_of("⚠️ " + item.0, false)
-    nc_must(j_bool(notice, "failed") && j_str(notice, "words") == item.1 && j_opt_str(notice, "detail") == item.2, "trim software settings without changing the failure: " + item.0)
+    nc_must(j_bool(notice, "failed") && j_str(notice, "words") == item.1 && j_opt_str(notice, "note") == item.2 && j_opt_str(notice, "detail") == item.3, "what happened, and why: " + item.0 + ": " + base_codec::json_stringify(notice))
   }
   match software_notice_target("Codex 更新失败：下载超时") {
-    Some(target) => nc_must(target.runtime == "codex" && !target.prefer_repair && target.words == "Codex 更新失败：下载超时", "a download failure leads to update")
+    Some(target) => nc_must(target.runtime == "codex" && !target.prefer_repair && target.words == "Codex 没更新成功" && target.note == "下载超时", "a download failure leads to update")
     None => panic("missing update target")
   }
   nc_must(software_notice_target("此 Profile 使用的 Codex 与软件设置中的安装不同，无法在此更新").is_none(), "an unrelated installation does not get an update action")
+  // (its station's word of it, whether it is to be repaired, whether the viewer manages it; what it offers, or, while one
+  // runs, what it does and how much of it is done; and why it failed)
   let variants = [
-    ("{\"repairable\":true}", true, true, "repair", "用 npm 修复", None),
-    ("{\"repairable\":true}", true, false, "settings", "软件设置", None),
-    ("{\"repairable\":true,\"state\":\"updating\"}", true, true, "updating", "正在修复…", None),
-    ("{\"repairable\":true,\"state\":\"updating\",\"percent\":60}", true, true, "updating", "正在修复 60%", None),
-    ("{\"updatable\":true,\"state\":\"updating\",\"percent\":45}", false, true, "updating", "正在更新 45%", None),
-    ("{\"repairable\":true,\"state\":\"failed\",\"message\":\"ETIMEDOUT\"}", true, true, "repair", "重试", Some("ETIMEDOUT")),
-    ("{\"updatable\":true,\"newer\":true}", false, true, "update", "更新", None),
-    ("{}", true, true, "settings", "软件设置", None),
+    ("{\"repairable\":true}", true, true, "repair", "用 npm 修复", "", None, None),
+    ("{\"repairable\":true}", true, false, "settings", "软件设置", "", None, None),
+    ("{\"repairable\":true,\"state\":\"updating\"}", true, true, "updating", "", "正在修复 Codex", None, None),
+    ("{\"repairable\":true,\"state\":\"updating\",\"percent\":60}", true, true, "updating", "", "正在修复 Codex", Some(60), None),
+    ("{\"updatable\":true,\"state\":\"updating\",\"percent\":45}", false, true, "updating", "", "正在更新 Codex", Some(45), None),
+    ("{\"updatable\":true,\"state\":\"updating\",\"percent\":0}", false, false, "updating", "", "正在更新 Codex", Some(0), None),
+    ("{\"repairable\":true,\"state\":\"failed\",\"message\":\"ETIMEDOUT\"}", true, true, "repair", "重试", "Codex 没修好", None, Some("ETIMEDOUT")),
+    ("{\"updatable\":true,\"state\":\"failed\",\"message\":\"ETIMEDOUT\"}", false, true, "update", "重试", "Codex 没更新成功", None, Some("ETIMEDOUT")),
+    ("{\"updatable\":true,\"state\":\"failed\",\"message\":\"ETIMEDOUT\"}", false, false, "settings", "软件设置", "", None, Some("ETIMEDOUT")),
+    ("{\"updatable\":true,\"newer\":true}", false, true, "update", "更新", "", None, None),
+    ("{}", true, true, "settings", "软件设置", "", None, None),
   ]
   for variant in variants {
-    let (fields, prefer_repair, manages, kind, action, detail) = variant
+    let (fields, prefer_repair, manages, kind, action, title, percent, detail) = variant
     let update = nv_set(nv_set(parse_json_or_null(fields), "id", base_codec::json_str("codex")), "installed", base_codec::json_bool(true))
     let (shown_t, why) = software_notice_view("codex", prefer_repair, [update], manages, "zh")
     let shown = ct_json(shown_t)
     nc_must(j_str(shown, "runtime") == "codex" && j_str(shown, "kind") == kind && j_str(shown, "action") == action && why == detail, "software shortcut: " + fields)
+    nc_must(j_str(shown, "title") == title && j_opt_int(shown, "percent") == percent, "what goes on: " + base_codec::json_stringify(shown))
   }
   let (unread_t, _) = software_notice_view("codex", true, [], true, "zh")
   let unread = ct_json(unread_t)
@@ -342,13 +505,13 @@ test "a turn paused at its account's cap is queued, its session kept in the stat
 
 test "a runtime install notice shows the update state and only the action allowed" {
   let variants = [
-    ("", true, "{\"runtime\":\"dsh\",\"state\":\"missing\",\"title\":\"此 station 尚未安装 DeepSeek Harness\",\"action\":\"安装\"}"),
-    ("", false, "{\"runtime\":\"dsh\",\"state\":\"missing\",\"title\":\"此 station 尚未安装 DeepSeek Harness\",\"note\":\"需由 workspace 的 owner 或管理员安装\"}"),
-    (",\"updatable\":false,\"note\":\"未找到 npm\"", true, "{\"runtime\":\"dsh\",\"state\":\"missing\",\"title\":\"此 station 尚未安装 DeepSeek Harness\",\"note\":\"未找到 npm\"}"),
+    ("", true, "{\"runtime\":\"dsh\",\"state\":\"missing\",\"title\":\"这台 station 还没装 DeepSeek Harness\",\"action\":\"安装\"}"),
+    ("", false, "{\"runtime\":\"dsh\",\"state\":\"missing\",\"title\":\"这台 station 还没装 DeepSeek Harness\",\"note\":\"让 workspace 的 owner 或管理员来装\"}"),
+    (",\"updatable\":false,\"note\":\"未找到 npm\"", true, "{\"runtime\":\"dsh\",\"state\":\"missing\",\"title\":\"这台 station 还没装 DeepSeek Harness\",\"note\":\"未找到 npm\"}"),
     (",\"state\":\"updating\",\"percent\":42", true, "{\"runtime\":\"dsh\",\"state\":\"installing\",\"title\":\"正在安装 DeepSeek Harness\",\"percent\":42}"),
     (",\"state\":\"updating\",\"percent\":42,\"progress\":\"正在下载 0.2.0：21/50 MB\"", true, "{\"runtime\":\"dsh\",\"state\":\"installing\",\"title\":\"正在安装 DeepSeek Harness\",\"note\":\"正在下载 0.2.0：21/50 MB\",\"percent\":42}"),
     (",\"state\":\"updating\",\"progress\":\"正在安装\"", true, "{\"runtime\":\"dsh\",\"state\":\"installing\",\"title\":\"正在安装 DeepSeek Harness\"}"),
-    (",\"state\":\"failed\",\"message\":\"EACCES\"", true, "{\"runtime\":\"dsh\",\"state\":\"failed\",\"title\":\"无法安装 DeepSeek Harness\",\"detail\":\"EACCES\",\"action\":\"重试\"}"),
+    (",\"state\":\"failed\",\"message\":\"EACCES\"", true, "{\"runtime\":\"dsh\",\"state\":\"failed\",\"title\":\"DeepSeek Harness 没装上\",\"detail\":\"EACCES\",\"action\":\"重试\"}"),
     (",\"installed\":true,\"version\":\"0.2.0\"", true, "{\"runtime\":\"dsh\",\"state\":\"installed\",\"title\":\"已安装 DeepSeek Harness\"}"),
   ]
   for variant in variants {
@@ -375,7 +538,7 @@ test "a runtime install notice shows the update state and only the action allowe
 }
 
 test "runtime install notices fold only under the viewer's waiting message" {
-  let install = "{\"runtime\":\"dsh\",\"state\":\"missing\",\"title\":\"此 station 尚未安装 DeepSeek Harness\",\"action\":\"安装\"}"
+  let install = "{\"runtime\":\"dsh\",\"state\":\"missing\",\"title\":\"这台 station 还没装 DeepSeek Harness\",\"action\":\"安装\"}"
   let said = fn(seq : Int, fields : String) -> core_bus::TypedChatMessage {
     ct_msg_of(parse_json_or_null("{\"seq\":" + seq.to_string() + fields + "}"))
   }
@@ -566,30 +729,44 @@ test "a chat shows its card's agent queued while the reply leaves the outbox" {
   nc_must(status(nc_chat([card, answer], later, "{}")) == status(before), "the new turn's station status takes over")
 }
 
-test "equal notices keep their actions and stop at an elsewhere message or a changed profile" {
-  let problem = fn(seq : Int, words : String, action : String) -> base_codec::Json {
-    let n = base_codec::json_int(seq)
-    let fields = [("failed", base_codec::json_bool(true)), ("words", base_codec::json_str(words))]
-    if action != "" { fields.push((action, base_codec::json_str("k"))) }
-    base_codec::json_obj([("seq", n), ("system", base_codec::json_bool(true)), ("createdAt", n), ("notice", base_codec::json_obj(fields))])
+/// A failure said in `words`, and where the agent `waits` (none: nobody's) waits to try again.
+fn nc_problem(seq : Int, words : String, waits : String = "") -> base_codec::Json {
+  let n = base_codec::json_int(seq)
+  let fields = [("failed", base_codec::json_bool(true)), ("words", base_codec::json_str(words))]
+  if waits != "" {
+    fields.push(("retrySession", base_codec::json_str(waits)))
+    fields.push(("standing", base_codec::json_obj([("session", base_codec::json_str(waits)), ("state", base_codec::json_str("retry"))])))
   }
+  base_codec::json_obj([("seq", n), ("system", base_codec::json_bool(true)), ("createdAt", n), ("notice", base_codec::json_obj(fields))])
+}
+
+test "equal notices fold up to the one an agent stands at, and stop at an elsewhere message or a changed profile" {
   let words = "与模型服务的连接中断"
-  let input = [problem(1, words, ""), problem(2, words, "retrySession"), problem(3, words, ""), problem(4, words, "againSession"), problem(5, words, "")]
+  let input = [nc_problem(1, words), nc_problem(2, words), nc_problem(3, words), nc_problem(4, words), nc_problem(5, words, waits="k")]
   let one = fold_notices(ct_msgs_of(input))
   nc_must(one.length() == 1 && one[0].seq == 1L, "equal notices fold onto the first")
   let n = nc_notice(ct_json(one[0]))
   nc_must(j_opt_int(n, "count") == Some(5) && j_opt_int(n, "lastSeq") == Some(5) &&
-    j_str(n, "retrySession") == "k" && j_str(n, "againSession") == "k", "the fold preserves both actions and the last sequence")
+    j_str(n, "retrySession") == "k" && j_str(nc_get(n, "standing"), "session") == "k", "the fold keeps where the last one stands, what it offers and its sequence")
   let separated = fold_notices(ct_msgs_of(input), after=[2L])
   nc_must(separated.length() == 2 && separated[1].seq == 3L &&
     j_opt_int(nc_notice(ct_json(separated[0])), "count") == Some(2) && j_opt_int(nc_notice(ct_json(separated[1])), "count") == Some(3), "an elsewhere post separates the two runs")
+  // Two agents wait each at its own, and what is said after one of them is another's.
+  let two = fold_notices(ct_msgs_of([nc_problem(1, words), nc_problem(2, words, waits="a"), nc_problem(3, words), nc_problem(4, words, waits="b"), nc_problem(5, words)]))
+  let shown : Array[String] = []
+  for m in two {
+    let of = nc_notice(ct_json(m))
+    shown.push(m.seq.to_string() + "x" + j_opt_int(of, "count").unwrap_or(1).to_string() + " " + j_str(of, "retrySession") + " " + j_str(nc_get(of, "standing"), "session"))
+  }
+  nc_must(shown.join(", ") == "1x2 a a, 3x2 b b, 5x1  ", "each agent's own stays its own: " + shown.join(", "))
   let profile = base_codec::json_str("p")
   let profiles = fold_notices(ct_msgs_of([input[0], nv_set(input[1], "profile", profile), nv_set(input[2], "profile", profile)]))
   nc_must(profiles.length() == 2 && j_opt_int(nc_notice(ct_json(profiles[1])), "count") == Some(2), "a different profile starts a distinct run")
-  let short = nv_set(input[2], "notice", nv_set(nc_notice(input[2]), "short", base_codec::json_str("换成 Codex")))
+  let with = fn(m : base_codec::Json, field : String, said : String) -> base_codec::Json { nv_set(m, "notice", nv_set(nc_notice(m), field, base_codec::json_str(said))) }
   let with_install = nv_set(input[1], "install", base_codec::json_obj([]))
-  nc_must(fold_notices(ct_msgs_of([input[0], with_install, short])).length() == 3, "an install or run change stays on its own")
-  nc_must(fold_notices(ct_msgs_of([input[0], problem(2, "额度已用完", "")])).length() == 2, "different errors stay apart")
+  nc_must(fold_notices(ct_msgs_of([input[0], with_install, with(input[2], "said", "都改好了")])).length() == 3, "an install or an agent's words stay on their own")
+  nc_must(fold_notices(ct_msgs_of([input[0], nc_problem(2, "额度已用完")])).length() == 2, "different errors stay apart")
+  nc_must(fold_notices(ct_msgs_of([with(input[0], "note", "pipe closed"), with(input[2], "note", "exit 137")])).length() == 2, "and the same one for another reason")
   let limit_msgs = [
     nc_msg(1, "⚠️ 额度已用完", 1),
     nc_msg(2, "⚠️ 额度已用完", 2),
@@ -599,7 +776,36 @@ test "equal notices keep their actions and stop at an elsewhere message or a cha
   let folded_limits = fold_notices(ct_msgs_of(marked_limits))
   nc_must(folded_limits.length() == 1, "two identical limit notices fold into one")
   let fln = nc_notice(ct_json(folded_limits[0]))
-  nc_must(j_opt_int(fln, "count") == Some(2) && j_opt_int(fln, "lastSeq") == Some(2) && j_opt_str(fln, "icon") == Some("quota"), "folded limit notices keep trailing icon=quota: " + base_codec::json_stringify(fln))
+  nc_must(j_opt_int(fln, "count") == Some(2) && j_opt_int(fln, "lastSeq") == Some(2) && j_str(nc_get(fln, "standing"), "state") == "stopped" && j_str(fln, "reassignSession") == "k", "folded limit notices stand where the last one does: " + base_codec::json_stringify(fln))
+}
+
+test "failures one after another are one only for one reason, however long it is" {
+  let failed = fn(n : Int, why : String, coded : Bool) -> (Int, String) {
+    let code = if coded { ",\"noticeCode\":" + nc_code("station.notice.failedWhy", args="{\"why\":\"" + why + "\"}") } else { "" }
+    nc_msg(n, "⚠️ 本轮出错：" + why, n * 1000, extra=code)
+  }
+  let sized = fn(step : String, most : Int) -> String {
+    let mut out = step
+    while out.length() < most { out = out + "x" }
+    out
+  }
+  for coded in [true, false] {
+    // (one of 97 is too long to stand beside what happened: it is read with it alone)
+    for most in [40, 96, 97, 300] {
+      let (build, publish) = (sized("build: ", most), sized("publish: ", most))
+      let two = nc_messages(nc_chat([failed(1, build, coded), failed(2, publish, coded)], "[]", "{}"))
+      let read = fn(i : Int) -> String { base_codec::json_stringify(nc_notice(two[i])) }
+      nc_must(two.length() == 2 && read(0).contains(build) && read(1).contains(publish), "two reasons of " + most.to_string() + " stay two, each to be read: " + two.length().to_string())
+      let again = nc_messages(nc_chat([failed(1, build, coded), failed(2, build, coded)], "[]", "{}"))
+      nc_must(again.length() == 1 && j_opt_int(nc_notice(again[0]), "count") == Some(2), "one said twice is one: " + most.to_string())
+    }
+  }
+  // The same failure's own words differ each time by what was asked: one still, the last's to be read.
+  let busy = fn(n : Int) -> (Int, String) {
+    nc_msg(n, "⚠️ 模型满载，自动重试，与额度无关\n\n```\n529 overloaded, request " + n.to_string() + "\n```", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice.overloaded"))
+  }
+  let run = nc_messages(nc_chat([busy(1), busy(2), busy(3)], "[]", "{}"))
+  nc_must(run.length() == 1 && j_opt_int(nc_notice(run[0]), "count") == Some(3) && j_str(nc_notice(run[0]), "detail").contains("request 3"), "a run of one: " + base_codec::json_stringify(nc_notice(run[0])))
 }
 
 test "is_chat_link, parse_md_ast, and drawn_words validate cloud hosts on /o/ links" {
@@ -648,15 +854,14 @@ test "agent_wait omits seconds for indeterminate failed waits and keeps real dea
 test "borrow retry: valid borrow noticeCode exposes reassignSession and renders host across 5 locales" {
   let offline_code = "{\"key\":\"station.notice.borrowHostOfflineRetrying\",\"args\":{\"host\":\"office-mac-01\"},\"failed\":true}"
   let not_lent_code = "{\"key\":\"station.notice.borrowHostNotLentRetrying\",\"args\":{\"host\":\"office-mac-01\"},\"failed\":true}"
-  for pair in [(offline_code, "server"), (not_lent_code, "clock")] {
-    let (code_s, want_icon) = pair
+  for code_s in [offline_code, not_lent_code] {
     let entries = [nc_msg(1, "hi", 1), nc_msg(2, "⚠️ office-mac-01 离线了，连上自动继续", 2, extra=",\"noticeCode\":" + code_s)]
     let turn = nc_turn("failed", "borrow_not_lent: offline").replace("\"endedAt\"", "\"declared\":\"waiting\",\"endedAt\"")
     let messages = nc_messages(nc_chat(entries, nc_agent(turn), "{\"feedback\":true}"))
     let n = nc_notice(messages[1])
     nc_must(j_opt_str(n, "retrySession") == Some("k"), "keeps retrySession")
     nc_must(j_opt_str(n, "reassignSession") == Some("k"), "new borrow noticeCode exposes reassignSession: " + base_codec::json_stringify(n))
-    nc_must(j_opt_str(n, "icon") == Some(want_icon), "borrow notice icon mismatch: got " + base_codec::json_stringify(n))
+    nc_must(j_str(nc_get(n, "standing"), "state") == "host", "it waits for its lender: " + base_codec::json_stringify(n))
     nc_must(!j_bool(messages[1], "reportable"), "do not report loan failures")
     nc_must(j_str(n, "words").contains("office-mac-01") && !j_str(n, "words").contains("{host}"), "renders host name: " + j_str(n, "words"))
   }
@@ -666,17 +871,7 @@ test "borrow retry: valid borrow noticeCode exposes reassignSession and renders 
   let legacy_msgs = nc_messages(nc_chat(legacy_entries, nc_agent(legacy_turn), "{\"feedback\":true}"))
   let legacy_n = nc_notice(legacy_msgs[1])
   nc_must(j_opt_str(legacy_n, "retrySession") == Some("k"), "legacy coded keeps retrySession")
-  nc_must(j_opt_str(legacy_n, "icon") == Some("clock"), "legacy borrowNotLentRetrying icon stays clock: " + base_codec::json_stringify(legacy_n))
   nc_must(j_opt_str(legacy_n, "reassignSession") is None, "legacy #16215 borrowNotLentRetrying stays cancel-only: " + base_codec::json_stringify(legacy_n))
-  for dpair in [("blocked: firewall", "alert"), ("denied: 403", "alert"), ("context: too long", "alert"), ("rate_limit: 429", "quota"), ("limit: weekly", "quota")] {
-    let (det, want) = dpair
-    let entries = [nc_msg(1, "hi", 1), nc_msg(2, "⚠️ failed", 2)]
-    let messages = nc_messages(nc_chat(entries, nc_agent(nc_turn("failed", det)), "{\"feedback\":true,\"continueFailed\":true}"))
-    nc_must(j_opt_str(nc_notice(messages[1]), "icon") == Some(want), det + " icon must be " + want + ", got " + base_codec::json_stringify(nc_notice(messages[1])))
-  }
-  let cap_code = "{\"key\":\"station.notice.accountCapChoice\",\"args\":{\"profile\":\"Work\",\"active\":8,\"cap\":8}}"
-  let cap_msgs = nc_messages(nc_chat([nc_msg(1, "hi", 1), nc_msg(2, "⏳ queued", 2, extra=",\"noticeCode\":" + cap_code)], nc_agent(nc_turn("failed", "other: session_cap")), "{\"feedback\":true}"))
-  nc_must(j_opt_str(nc_notice(cap_msgs[1]), "icon") == Some("clock"), "accountCapChoice icon must be clock: " + base_codec::json_stringify(nc_notice(cap_msgs[1])))
   for raw_code in [offline_code, not_lent_code] {
     let code = match base_codec::json_parse(raw_code) {
       base_codec::JsonParseResult::Ok(j) => j
@@ -719,308 +914,425 @@ test "indeterminate retry wait keeps first failure timestamp across retries" {
   nc_must(nv_int(anchored, "since") == Some(1700000000000L), "matched notice createdAt anchors non-epoch about.ts: " + base_codec::json_stringify(anchored))
 }
 
-test "demote_superseded_notices demotes auth failures after a newer reply while keeping details" {
-  let auth_notice = fn(seq : Int, prof : String) -> base_codec::Json {
-    base_codec::json_obj([
-      ("seq", base_codec::json_int(seq)),
-      ("system", base_codec::json_bool(true)),
-      ("profile", base_codec::json_str(prof)),
-      ("notice", base_codec::json_obj([
-        ("failed", base_codec::json_bool(true)),
-        ("words", base_codec::json_str("「lin@example.com」认证失败")),
-        ("detail", base_codec::json_str("Auth failed: invalid_grant")),
-        ("linkAt", base_codec::json_int(1)),
-        ("icon", base_codec::json_str("key")),
-        ("profileAction", base_codec::json_str("重新登录")),
-      ])),
-    ])
-  }
-  let reply = base_codec::json_obj([
-    ("seq", base_codec::json_int(2)),
-    ("system", base_codec::json_bool(false)),
-    ("text", base_codec::json_str("继续检查")),
-  ])
-  let msgs = ct_msgs_of([auth_notice(1, "p-lin"), reply, auth_notice(3, "p-lin")])
-  demote_superseded_notices(msgs, has_newer=false)
-  let old_n = nc_notice(ct_json(msgs[0]))
-  nc_must(j_opt_str(old_n, "profileAction") is None, "older auth notice before reply must drop profileAction")
-  nc_must(j_str(old_n, "words") == "「lin@example.com」认证失败", "older auth notice preserves words")
-  nc_must(j_str(old_n, "detail") == "Auth failed: invalid_grant", "older auth notice preserves detail")
-  nc_must(msgs[0].profile == Some("p-lin"), "older auth notice preserves profile")
-  nc_must(j_opt_int(old_n, "linkAt") == Some(1), "older auth notice preserves linkAt")
-  nc_must(j_opt_str(old_n, "icon") == Some("key"), "older auth notice preserves icon")
-  nc_must(j_opt_str(nc_notice(ct_json(msgs[2])), "profileAction") == Some("重新登录"), "latest auth notice keeps profileAction")
+/// An agent of the chat as its row lists it, `fields` beside its key.
+fn nc_session(key : String, fields : String) -> session_state::RawSession {
+  session_state::raw_session(parse_json_or_null("{\"key\":\"" + key + "\"" + fields + "}"))
 }
 
-test "demote_superseded_notices keeps only the latest consecutive profileAction for the same profile" {
-  let auth = fn(seq : Int, prof : String) -> base_codec::Json {
-    base_codec::json_obj([
-      ("seq", base_codec::json_int(seq)),
-      ("system", base_codec::json_bool(true)),
-      ("profile", base_codec::json_str(prof)),
-      ("notice", base_codec::json_obj([
-        ("failed", base_codec::json_bool(true)),
-        ("words", base_codec::json_str("「lin@example.com」认证失败")),
-        ("profileAction", base_codec::json_str("重新登录")),
-      ])),
-    ])
-  }
-  let msgs = ct_msgs_of([auth(1, "p-lin"), auth(2, "p-lin"), auth(3, "p-other")])
-  demote_superseded_notices(msgs, has_newer=false)
-  nc_must(j_opt_str(nc_notice(ct_json(msgs[0])), "profileAction") is None, "earlier same-profile notice demotes")
-  nc_must(j_opt_str(nc_notice(ct_json(msgs[1])), "profileAction") == Some("重新登录"), "latest p-lin notice keeps action")
-  nc_must(j_opt_str(nc_notice(ct_json(msgs[2])), "profileAction") == Some("重新登录"), "distinct p-other notice keeps action")
+/// A failure notice about the profile `profile`, offering to sign it in again.
+fn nc_auth(seq : Int, profile : String, detail : String = "") -> base_codec::Json {
+  let fields = [
+    ("failed", base_codec::json_bool(true)),
+    ("words", base_codec::json_str("账号「lin@example.com」的登录失效了")),
+    ("note", base_codec::json_str("重新登录后，再发一条消息就会接着做")),
+    ("profileAction", base_codec::json_str("重新登录")),
+    ("linkAt", base_codec::json_int(1)),
+  ]
+  if detail != "" { fields.push(("detail", base_codec::json_str(detail))) }
+  base_codec::json_obj([
+    ("seq", base_codec::json_int(seq)),
+    ("ts", base_codec::json_str("t" + seq.to_string())),
+    ("createdAt", base_codec::json_int(seq * 1000)),
+    ("system", base_codec::json_bool(true)),
+    ("profile", base_codec::json_str(profile)),
+    ("notice", base_codec::json_obj(fields)),
+  ])
 }
 
-test "demote_superseded_notices demotes all static actions on historical pages (has_newer=true)" {
-  let auth = base_codec::json_obj([
-    ("seq", base_codec::json_int(1)),
+/// A runtime the station does not have, offering to install it.
+fn nc_missing(seq : Int, runtime : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("seq", base_codec::json_int(seq)),
+    ("createdAt", base_codec::json_int(seq * 1000)),
     ("system", base_codec::json_bool(true)),
-    ("profile", base_codec::json_str("p-lin")),
-    ("notice", base_codec::json_obj([
-      ("failed", base_codec::json_bool(true)),
-      ("words", base_codec::json_str("auth failed")),
-      ("profileAction", base_codec::json_str("Sign in again")),
-    ])),
+    ("install", base_codec::json_obj([("runtime", base_codec::json_str(runtime)), ("action", base_codec::json_str("安装"))])),
+    ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("没装 " + runtime))])),
   ])
-  let inst = base_codec::json_obj([
-    ("seq", base_codec::json_int(2)),
-    ("system", base_codec::json_bool(true)),
-    ("install", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("action", base_codec::json_str("Install"))])),
-    ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("missing codex"))])),
-  ])
-  let sw = base_codec::json_obj([
-    ("seq", base_codec::json_int(3)),
+}
+
+/// A runtime's software to update.
+fn nc_old(seq : Int, runtime : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("seq", base_codec::json_int(seq)),
+    ("createdAt", base_codec::json_int(seq * 1000)),
     ("system", base_codec::json_bool(true)),
     ("notice", base_codec::json_obj([
       ("failed", base_codec::json_bool(true)),
-      ("words", base_codec::json_str("codex old")),
-      ("software", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("action", base_codec::json_str("Update"))])),
+      ("words", base_codec::json_str("旧 " + runtime)),
+      ("software", base_codec::json_obj([("runtime", base_codec::json_str(runtime)), ("action", base_codec::json_str("更新"))])),
     ])),
   ])
-  let msgs = ct_msgs_of([auth, inst, sw])
-  demote_superseded_notices(msgs, has_newer=true)
-  nc_must(j_opt_str(nc_notice(ct_json(msgs[0])), "profileAction") is None, "profileAction demoted when has_newer=true")
-  nc_must(msgs[1].install.is_none(), "install demoted when has_newer=true")
-  nc_must(base_codec::json_get(nc_notice(ct_json(msgs[2])), "software").is_none(), "software demoted when has_newer=true")
 }
 
-test "demote_superseded_notices keeps trailing static actions and deduplicates repeated install/software" {
-  let inst = fn(seq : Int) -> base_codec::Json {
-    base_codec::json_obj([
-      ("seq", base_codec::json_int(seq)),
-      ("system", base_codec::json_bool(true)),
-      ("install", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("action", base_codec::json_str("Install"))])),
-      ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("missing"))])),
-    ])
-  }
-  let sw = fn(seq : Int, rt : String) -> base_codec::Json {
-    base_codec::json_obj([
-      ("seq", base_codec::json_int(seq)),
-      ("system", base_codec::json_bool(true)),
-      ("notice", base_codec::json_obj([
-        ("failed", base_codec::json_bool(true)),
-        ("words", base_codec::json_str("old " + rt)),
-        ("software", base_codec::json_obj([("runtime", base_codec::json_str(rt)), ("action", base_codec::json_str("Update"))])),
-      ])),
-    ])
-  }
-  let msgs = ct_msgs_of([inst(1), inst(2), sw(3, "codex"), sw(4, "codex"), sw(5, "claude")])
-  demote_superseded_notices(msgs, has_newer=false)
-  nc_must(msgs[0].install.is_none(), "earlier install demotes")
-  nc_must(msgs[1].install is Some(_), "latest install stays")
-  nc_must(base_codec::json_get(nc_notice(ct_json(msgs[2])), "software").is_none(), "earlier codex software demotes")
-  nc_must(base_codec::json_get(nc_notice(ct_json(msgs[3])), "software") is Some(_), "latest codex software stays")
-  nc_must(base_codec::json_get(nc_notice(ct_json(msgs[4])), "software") is Some(_), "latest claude software stays")
-  // silentRetrying maps to clock icon
-  let sr = match base_codec::json_parse("{\"key\":\"station.notice.silentRetrying\",\"failed\":true}") {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(e) => panic(e)
-  }
-  let sr_msgs = nc_messages(nc_chat([nc_msg(1, "hi", 1), nc_msg(2, "⚠️ silent", 2, extra=",\"noticeCode\":" + base_codec::json_stringify(sr))], nc_agent(nc_turn("failed", "network: silent").replace("\"endedAt\"", "\"declared\":\"waiting\",\"endedAt\"")), "{\"feedback\":true}"))
-  nc_must(j_opt_str(nc_notice(sr_msgs[1]), "icon") == Some("clock"), "silentRetrying icon must be clock")
+fn nc_reply(seq : Int) -> base_codec::Json {
+  base_codec::json_obj([("seq", base_codec::json_int(seq)), ("createdAt", base_codec::json_int(seq * 1000)), ("system", base_codec::json_bool(false)), ("text", base_codec::json_str("继续检查"))])
 }
 
-test "fold_notices before demote_superseded_notices preserves trailing profileAction and demotes after reply" {
-  let auth = fn(seq : Int, prof : String, detail : String) -> base_codec::Json {
-    base_codec::json_obj([
-      ("seq", base_codec::json_int(seq)),
-      ("system", base_codec::json_bool(true)),
-      ("profile", base_codec::json_str(prof)),
-      ("notice", base_codec::json_obj([
-        ("failed", base_codec::json_bool(true)),
-        ("words", base_codec::json_str("「lin@example.com」认证失败")),
-        ("detail", base_codec::json_str(detail)),
-        ("profileAction", base_codec::json_str("重新登录")),
-      ])),
-    ])
-  }
-  // Trailing pair folds to count==2 and keeps profileAction.
-  let tail = fold_notices(ct_msgs_of([auth(1, "p-lin", "old err"), auth(2, "p-lin", "new err")]))
-  demote_superseded_notices(tail, has_newer=false)
-  nc_must(tail.length() == 1, "consecutive identical auth notices fold")
-  nc_must(j_opt_int(nc_notice(ct_json(tail[0])), "count") == Some(2), "folded count is 2")
-  nc_must(j_opt_str(nc_notice(ct_json(tail[0])), "profileAction") == Some("重新登录"), "folded trailing auth keeps profileAction")
-  nc_must(j_opt_str(nc_notice(ct_json(tail[0])), "detail") == Some("new err"), "folded trailing auth keeps latest detail")
-
-  // Followed by a non-system reply, the count==2 folded notice demotes cleanly while keeping detail.
-  let reply = base_codec::json_obj([
-    ("seq", base_codec::json_int(3)),
-    ("system", base_codec::json_bool(false)),
-    ("text", base_codec::json_str("已重新连接")),
-  ])
-  let past = fold_notices(ct_msgs_of([auth(1, "p-lin", "old err"), auth(2, "p-lin", "new err"), reply]))
-  demote_superseded_notices(past, has_newer=false)
-  nc_must(past.length() == 2, "folded pair + reply")
-  nc_must(j_opt_int(nc_notice(ct_json(past[0])), "count") == Some(2), "superseded fold keeps count 2")
-  nc_must(j_opt_str(nc_notice(ct_json(past[0])), "profileAction") is None, "superseded fold drops profileAction")
-  nc_must(j_opt_str(nc_notice(ct_json(past[0])), "detail") == Some("new err"), "superseded fold preserves detail")
-
-  // Install-only message without a `notice` object does not gain `"notice": null` when demoted.
-  let inst_only = base_codec::json_obj([
-    ("seq", base_codec::json_int(4)),
-    ("system", base_codec::json_bool(true)),
-    ("install", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("action", base_codec::json_str("Install"))])),
-  ])
-  let with_inst = ct_msgs_of([inst_only])
-  demote_superseded_notices(with_inst, has_newer=true)
-  nc_must(with_inst[0].install.is_none(), "install-only demotes")
-  nc_must(with_inst[0].notice.is_none(), "install-only does not write null notice")
-
-  // Empty-profile profileAction deduplicates under __none__.
-  let empty_pair = ct_msgs_of([auth(5, "", "e1"), auth(6, "", "e2")])
-  demote_superseded_notices(empty_pair, has_newer=false)
-  nc_must(j_opt_str(nc_notice(ct_json(empty_pair[0])), "profileAction") is None, "earlier empty-profile action demotes")
-  nc_must(j_opt_str(nc_notice(ct_json(empty_pair[1])), "profileAction") == Some("重新登录"), "latest empty-profile action stays")
+/// `msgs` as a page of thread 42 settles them, its agents standing as `agents` say.
+fn nc_settled(msgs : Array[base_codec::Json], agents : Array[session_state::RawSession] = [], has_newer : Bool = false) -> Array[core_bus::TypedChatMessage] {
+  let ms = ct_msgs_of(msgs)
+  let left = mark_turn_notices(ms, agents, 42, false)
+  settle_notices(ms, "zh", "", has_newer~, went_on_at=went_on_at(agents), left~)
+  ms
 }
 
-test "active failed turn protects profileAction across another agent reply and bystander reply, then demotes once recovered or superseded" {
-  let auth = fn(seq : Int, prof : String) -> base_codec::Json {
-    base_codec::json_obj([
-      ("seq", base_codec::json_int(seq)),
-      ("ts", base_codec::json_str("t" + seq.to_string())),
-      ("system", base_codec::json_bool(true)),
-      ("profile", base_codec::json_str(prof)),
-      ("notice", base_codec::json_obj([
-        ("failed", base_codec::json_bool(true)),
-        ("words", base_codec::json_str("「lin@example.com」认证失败")),
-        ("profileAction", base_codec::json_str("重新登录")),
-      ])),
-    ])
+/// What a settled notice still offers: signing in, installing, updating, its note.
+fn nc_offers(m : core_bus::TypedChatMessage) -> (Bool, Bool, Bool, Bool) {
+  match m.notice {
+    Some(n) => (n.profile_action.is_some(), m.install.is_some(), n.software.is_some(), n.note.is_some())
+    None => panic("a notice")
   }
-  let reply = fn(seq : Int, who : String) -> base_codec::Json {
-    base_codec::json_obj([
-      ("seq", base_codec::json_int(seq)),
-      ("system", base_codec::json_bool(false)),
-      ("author", base_codec::json_str(who)),
-      ("text", base_codec::json_str("我先继续看另一部分")),
-    ])
+}
+
+let NC_OVER : (Bool, Bool, Bool, Bool) = (false, false, false, false)
+
+test "a notice no turn names offers what it does until the chat goes on, then says what happened alone" {
+  let msgs = nc_settled([nc_auth(1, "p-lin", detail="invalid_grant"), nc_reply(2), nc_auth(3, "p-lin")])
+  nc_must(nc_offers(msgs[0]) == NC_OVER, "said before a reply: nothing to do any more")
+  let old = nc_notice(ct_json(msgs[0]))
+  nc_must(j_str(old, "words") == "账号「lin@example.com」的登录失效了" && j_str(old, "detail") == "invalid_grant" && j_opt_int(old, "linkAt") == Some(1) && msgs[0].profile == Some("p-lin"), "what happened stays whole")
+  nc_must(nc_offers(msgs[2]) == (true, false, false, true), "the latest still offers it, and says what comes after")
+  // Each kept by the last notice of its profile or runtime alone.
+  let run = nc_settled([nc_auth(1, "p-lin"), nc_auth(2, "p-lin"), nc_auth(3, "p-other")])
+  nc_must(nc_offers(run[0]) == NC_OVER && nc_offers(run[1]).0 && nc_offers(run[2]).0, "one offer a profile")
+  let nameless = nc_settled([nc_auth(5, ""), nc_auth(6, "")])
+  nc_must(!nc_offers(nameless[0]).0 && nc_offers(nameless[1]).0, "one of those naming none")
+  let software = nc_settled([nc_missing(1, "codex"), nc_missing(2, "codex"), nc_old(3, "codex"), nc_old(4, "codex"), nc_old(5, "claude"), nc_missing(6, "dsh")])
+  let left : Array[Bool] = []
+  for m in software { left.push(nc_offers(m).1 || nc_offers(m).2) }
+  nc_must(left == [false, true, false, true, true, true], "one offer a runtime, installing apart from updating")
+}
+
+test "what no agent stands at is done with as the chat goes on, whatever was said of it" {
+  let page = [nc_auth(1, "p-lin"), nc_missing(2, "codex"), nc_old(3, "codex")]
+  let turn = fn(outcome : String, began : Int, ended : Int) -> Array[session_state::RawSession] {
+    [nc_session("k", ",\"lastTurn\":{\"kind\":\"input\",\"outcome\":\"" + outcome + "\",\"declared\":\"all_done\",\"startedAt\":" + began.to_string() + ",\"endedAt\":" + ended.to_string() + "}")]
   }
-  let agent_failed = fn(key : String, about_seq : Int, about_ts : String, status : String) -> session_state::RawSession {
-    let raw = match base_codec::json_parse(
-      "{\"key\":\"" + key + "\",\"process\":\"" + (if status == "running" { "running" } else { "exited" }) + "\",\"lastTurn\":{\"kind\":\"input\",\"outcome\":\"failed\",\"detail\":\"auth: invalid_grant\",\"about\":{\"thread\":42,\"seq\":" + about_seq.to_string() + ",\"ts\":\"" + about_ts + "\"},\"startedAt\":10,\"endedAt\":11}}",
-    ) {
-      base_codec::JsonParseResult::Ok(j) => j
-      base_codec::JsonParseResult::Err(e) => panic(e)
+  // (a page that is not the last, an agent at work, one that began a turn since, one whose turn ended well since)
+  for over in [(true, [], "read back"), (false, [nc_session("k", ",\"process\":\"running\"")], "at work"), (false, turn("failed", 3500, 3600), "begun since"), (false, turn("completed", 500, 3500), "completed since, no word said")] {
+    for m in nc_settled(page, agents=over.1, has_newer=over.0) { nc_must(nc_offers(m) == NC_OVER, over.2 + ": " + base_codec::json_stringify(ct_json(m))) }
+  }
+  // (nobody has gone on: a turn from before, one of a failure, a message no agent took yet)
+  for still in [(turn("completed", 500, 900), "completed before"), (turn("failed", 500, 3500), "failed as they were said"), ([nc_session("k", ",\"pending\":1")], "queued")] {
+    let m = nc_settled(page, agents=still.0)
+    nc_must(nc_offers(m[0]) == (true, false, false, true) && nc_offers(m[1]).1 && nc_offers(m[2]).2, still.1)
+  }
+}
+
+test "folded notices keep the last one's offer and reason until the chat goes on" {
+  let settled = fn(msgs : Array[base_codec::Json]) -> Array[core_bus::TypedChatMessage] {
+    let ms = fold_notices(ct_msgs_of(msgs))
+    settle_notices(ms, "zh", "")
+    ms
+  }
+  let tail = settled([nc_auth(1, "p-lin", detail="old err"), nc_auth(2, "p-lin", detail="new err")])
+  nc_must(tail.length() == 1 && j_opt_int(nc_notice(ct_json(tail[0])), "count") == Some(2), "the same said twice is one")
+  nc_must(nc_offers(tail[0]).0 && j_str(nc_notice(ct_json(tail[0])), "detail") == "new err", "its last reason and offer")
+  let past = settled([nc_auth(1, "p-lin", detail="old err"), nc_auth(2, "p-lin", detail="new err"), nc_reply(3)])
+  nc_must(past.length() == 2 && j_opt_int(nc_notice(ct_json(past[0])), "count") == Some(2), "still one, and still twice")
+  nc_must(nc_offers(past[0]) == NC_OVER && j_str(nc_notice(ct_json(past[0])), "detail") == "new err", "its reason alone once answered")
+}
+
+test "the notice an agent still stands at keeps its offer whatever is said after it, until that agent goes on" {
+  let of = fn(turn : String, seq : Int) -> String {
+    let at = seq.to_string()
+    turn.replace("\"seq\":2,\"ts\":\"t2\"", "\"seq\":" + at + ",\"ts\":\"t" + at + "\"")
+  }
+  let failed = fn(seq : Int, more : String) -> session_state::RawSession {
+    nc_session("agent-a", more + ",\"lastTurn\":" + of(nc_turn("failed", "auth: invalid_grant"), seq))
+  }
+  // Another agent, or a person, says something after it.
+  let beside = nc_settled([nc_auth(1, "p-a"), nc_reply(2)], agents=[failed(1, "")])
+  nc_must(nc_offers(beside[0]) == (true, false, false, true), "still to be signed in")
+  let working = nc_session("agent-b", ",\"lastTurn\":{\"kind\":\"input\",\"startedAt\":20,\"endedAt\":null}")
+  let busy = nc_settled([nc_auth(1, "p-a"), nc_missing(2, "codex")], agents=[failed(1, ""), working])
+  nc_must(nc_offers(busy[0]).0 && !nc_offers(busy[1]).1, "another at work ends what nobody stands at alone")
+  let repeated = nc_settled([nc_auth(1, "p-a"), nc_auth(2, "p-a"), nc_reply(3)], agents=[failed(2, "")])
+  nc_must(!nc_offers(repeated[0]).0 && nc_offers(repeated[1]).0, "and an older one of the same profile")
+  // Given a message since, it is tried again: what its own turn named is done with, another's is not.
+  let given = nc_settled([nc_auth(1, "p-a"), nc_auth(2, "p-b")], agents=[failed(1, ",\"pending\":1")])
+  nc_must(nc_offers(given[0]) == NC_OVER && nc_offers(given[1]).0, "a message given to it")
+  // It went on, or failed again later.
+  let ok = nc_session("agent-a", ",\"lastTurn\":" + of(nc_turn("completed", "").replace("\"outcome\"", "\"declared\":\"all_done\",\"outcome\""), 1))
+  nc_must(nc_offers(nc_settled([nc_auth(1, "p-a"), nc_reply(2)], agents=[ok])[0]) == NC_OVER, "done with")
+  let later = nc_settled([nc_auth(1, "p-a"), nc_reply(2), nc_auth(4, "p-a")], agents=[failed(4, "")])
+  nc_must(!nc_offers(later[0]).0 && nc_offers(later[2]).0, "the later failure takes its place")
+}
+
+test "a chat went on as an agent of it last began a turn or was done with one, never while one waits its turn" {
+  let at = fn(fields : String) -> Int64 { went_on_at([nc_session("k", fields)]) }
+  nc_must(at(",\"process\":\"running\"") == NOTICE_PAST_ALL, "running: past every notice")
+  nc_must(at(",\"lastTurn\":" + nc_turn("completed", "")) == 11L, "completed: as it ended")
+  for waits in [
+    ",\"lastTurn\":" + nc_turn("failed", "other: boom"),
+    ",\"pending\":1,\"lastTurn\":" + nc_turn("failed", "other: boom"),
+    ",\"lastTurn\":" + nc_turn("failed", "other: session_cap"),
+    ",\"lastTurn\":" + nc_turn("failed", "rate_limit: 429"),
+    ",\"lastTurn\":" + nc_waiting("network: reset", 30),
+  ] {
+    nc_must(at(waits) == 10L, "not since that turn began: " + waits)
+  }
+  nc_must(at("") == 0L && at(",\"pending\":1") == 0L && went_on_at([]) == 0L, "no turn yet")
+  let two = went_on_at([nc_session("a", ",\"lastTurn\":" + nc_turn("completed", "")), nc_session("b", ",\"lastTurn\":" + nc_turn("failed", "other: boom").replace("\"startedAt\":10", "\"startedAt\":40"))])
+  nc_must(two == 40L, "the latest of theirs")
+}
+
+test "a start held till it can go through waits to try again, never stopped" {
+  let host = "{\"host\":\"office-mac-01\"}"
+  for case in [
+    (nc_code("station.notice.networkRetrying"), "network: reset", "retry"),
+    (nc_code("station.notice.openTimedOutRetrying"), "network: timeout", "retry"),
+    (nc_code("station.notice.overloaded"), "overloaded: busy", "retry"),
+    (nc_code("station.notice.borrowHostOfflineRetrying", args=host), "borrow_not_lent: offline", "host"),
+  ] {
+    let (code, detail, state) = case
+    let (n, st) = nc_standing_of(code, nc_waiting(detail, 30), more=",\"process\":\"cold\",\"startFailed\":true,\"pending\":1")
+    nc_must(j_str(st, "state") == state && j_str(n, "retrySession") == "k" && base_codec::json_get(n, "againSession").is_none(), detail + ": " + base_codec::json_stringify(n))
+  }
+}
+
+/// A turn of the agent `key` waiting to try again after the notice at `seq`.
+fn nc_waits_at(key : String, seq : Int) -> String {
+  let at = seq.to_string()
+  "{\"key\":\"" + key + "\",\"lastTurn\":" + nc_waiting("network: reset", 30).replace("\"seq\":2,\"ts\":\"t2\"", "\"seq\":" + at + ",\"ts\":\"t" + at + "\"") + "}"
+}
+
+test "two agents' notices in the same words stay each its own, whoever's failed after" {
+  let same = ",\"noticeCode\":" + nc_code("station.notice.networkRetrying")
+  let shown = fn(agents : String) -> Array[base_codec::Json] {
+    nc_messages(nc_chat([nc_msg(1, "⚠️ Network", 1000, extra=same), nc_msg(2, "⚠️ Network", 2000, extra=same)], "[" + agents + "]", "{}"))
+  }
+  let both = shown(nc_waits_at("one", 1) + "," + nc_waits_at("two", 2))
+  nc_must(both.length() == 2, "each waits at its own")
+  nc_must(j_str(nc_notice(both[0]), "retrySession") == "one" && j_str(nc_notice(both[1]), "retrySession") == "two", "and is stopped by its own")
+  let first = shown(nc_waits_at("one", 1) + ",{\"key\":\"two\",\"process\":\"running\"}")
+  nc_must(first.length() == 2 && j_str(nc_notice(first[0]), "retrySession") == "one" && base_codec::json_get(nc_notice(first[1]), "standing").is_none(), "one said after it is only history")
+  // (said again by the same agent, it is one: what it waits at is the last)
+  let again = shown(nc_waits_at("one", 2))
+  nc_must(again.length() == 1 && j_opt_int(nc_notice(again[0]), "count") == Some(2) && j_str(nc_notice(again[0]), "retrySession") == "one", "the same agent's twice")
+}
+
+test "a context is made shorter by its own agent's compaction alone" {
+  let agent = fn(key : String, more : String) -> String {
+    "{\"key\":\"" + key + "\",\"runtimeSessionId\":\"r-" + key + "\",\"contextActions\":[\"compact\"]" + more + "}"
+  }
+  let failed = ",\"lastTurn\":" + nc_turn("failed", "context: too long")
+  let shown = fn(agents : Array[String]) -> base_codec::Json {
+    let entries = [
+      nc_msg(1, "hi", 1000),
+      nc_msg(2, "⚠️ context", 2000, extra=",\"noticeCode\":" + nc_code("station.notice.context")),
+      nc_msg(3, "compacted", 3000, extra=",\"noticeCode\":" + nc_code("station.notice.compacted", failed=false)),
+    ]
+    nc_notice(nc_messages(nc_chat(entries, "[" + agents.join(",") + "]", "{\"continueFailed\":true}"))[1])
+  }
+  // (what its station says of whose context it was: nothing, where the chat has one agent it is that one's)
+  let alone = shown([agent("one", failed)])
+  nc_must(j_str(alone, "continueSession") == "one" && base_codec::json_get(alone, "compactSession").is_none(), "its own: " + base_codec::json_stringify(alone))
+  let others = shown([agent("one", failed), agent("two", ",\"compactionTimes\":[2900]")])
+  nc_must(j_str(others, "compactSession") == "one" && base_codec::json_get(others, "continueSession").is_none(), "another's: " + base_codec::json_stringify(others))
+  let own = shown([agent("one", failed + ",\"compactionTimes\":[5,2900]"), agent("two", "")])
+  nc_must(j_str(own, "continueSession") == "one" && base_codec::json_get(own, "compactSession").is_none(), "its own among two: " + base_codec::json_stringify(own))
+  let before = shown([agent("one", failed + ",\"compactionTimes\":[5]"), agent("two", "")])
+  nc_must(j_str(before, "compactSession") == "one", "one from before it failed: " + base_codec::json_stringify(before))
+}
+
+/// What its station says of a chat a move stopped, at `n`.
+fn nc_stopped(n : Int) -> (Int, String) {
+  nc_msg(n, "⚠️ stopped", n * 1000, extra=",\"noticeCode\":" + nc_code("station.move.stoppedChat", args="{\"here\":\"Willow\",\"item\":\"Team\",\"there\":\"Maple\"}"))
+}
+
+test "a chat a move stopped keeps saying where to bring it till an agent of it goes on" {
+  let person = fn(seq : Int) -> (Int, String) {
+    let at = seq.to_string()
+    (seq, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"ts\":\"t" + at + "\",\"text\":\"go\",\"at\":" + at + "000,\"waiting\":true}")
+  }
+  let stopped = nc_stopped(2)
+  let shown = fn(entries : Array[(Int, String)], agent : String) -> base_codec::Json {
+    nc_notice(nc_messages(nc_chat(entries, "[{\"key\":\"k\"" + agent + "}]", "{}"))[1])
+  }
+  let held = ",\"pending\":1,\"process\":\"cold\""
+  for more in [[person(1), stopped], [person(1), stopped, person(3), person(4)]] {
+    let n = shown(more, held + ",\"lastTurn\":null")
+    nc_must(j_str(n, "note").contains("Maple") && j_str(nc_get(n, "standing"), "state") == "stopped" && j_str(nc_get(n, "standing"), "session") == "k", "held till a person moves on: " + base_codec::json_stringify(n))
+  }
+  // Its agent took it, or nothing is held of it: it is only what happened.
+  for past in [",\"process\":\"running\",\"pending\":1", held + ",\"lastTurn\":{\"kind\":\"input\",\"outcome\":\"completed\",\"declared\":\"all_done\",\"startedAt\":2500,\"endedAt\":2600}", ",\"process\":\"cold\""] {
+    let n = shown([person(1), stopped, person(3)], past)
+    nc_must(base_codec::json_get(n, "standing").is_none() && base_codec::json_get(n, "note").is_none(), "gone on" + past + ": " + base_codec::json_stringify(n))
+  }
+}
+
+/// What each notice of a chat of `agents` says of where one stands: its seq, how, whose, and whether it says where to go on.
+fn nc_stands(entries : Array[(Int, String)], agents : Array[String], overview : String) -> String {
+  let out : Array[String] = []
+  for m in nc_messages(nc_chat(entries, "[" + agents.join(",") + "]", overview)) {
+    let n = nc_notice(m)
+    if j_str(n, "words") == "" { continue }
+    let st = nc_get(n, "standing")
+    let how = if j_str(st, "session") == "" { "nobody" } else { j_str(st, "state") + " " + j_str(st, "session") }
+    out.push(j_opt_int(m, "seq").unwrap_or(0).to_string() + " " + how + (if j_str(n, "note").contains("Maple") { " Maple" } else { "" }))
+  }
+  out.join(", ")
+}
+
+test "of several agents, the one a move stopped is the one whose account went" {
+  let here = "{\"profiles\":[{\"id\":\"p-work\",\"name\":\"Work\"}]}"
+  let reply = fn(n : Int) -> (Int, String) {
+    let at = n.to_string()
+    (n, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"two\",\"ts\":\"t" + at + "\",\"text\":\"done\",\"at\":" + at + "000}")
+  }
+  let of = fn(key : String, account : String, more : String) -> String {
+    "{\"key\":\"" + key + "\",\"process\":\"cold\",\"profile\":\"" + account + "\"" + more + "}"
+  }
+  let at_cap = ",\"pending\":1,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"other: session_cap\",\"about\":{\"thread\":42,\"seq\":1,\"ts\":\"t1\"},\"startedAt\":100,\"endedAt\":100}"
+  let cap = nc_msg(1, "queued", 1000, extra=",\"noticeCode\":" + nc_code("station.notice.accountCapPaused", args="{\"profile\":\"Work\",\"active\":8,\"cap\":8}", failed=false))
+  let went = of("one", "p-team", ",\"pending\":1")
+  let working = "{\"key\":\"two\",\"process\":\"running\",\"profile\":\"p-work\"}"
+  for agents in [[went, working], [working, went]] {
+    let said = nc_stands([nc_stopped(1), reply(2)], agents, here)
+    nc_must(said == "1 stopped one Maple", "held while another answers: " + said)
+  }
+  // One it went on with, another that waits for a slot of its own: nobody waits for what moved.
+  let gone_on = "{\"key\":\"one\",\"process\":\"running\",\"profile\":\"p-team\"}"
+  let queued = of("two", "p-work", at_cap)
+  for agents in [[gone_on, queued], [queued, gone_on]] {
+    let said = nc_stands([cap, nc_stopped(2), reply(3)], agents, here)
+    nc_must(said == "1 slot two, 2 nobody", "a queue of its own is not the move's: " + said)
+  }
+  // Both held, each at its own; and nothing guessed before their station said its accounts.
+  let both = [went, of("two", "p-other", ",\"pending\":2")]
+  let each = nc_stands([nc_stopped(1), reply(2), nc_stopped(3)], both, here)
+  nc_must(each == "1 stopped two Maple, 3 stopped one Maple", "each of two at its own: " + each)
+  let unknown = nc_stands([nc_stopped(1)], both, "null")
+  nc_must(unknown == "1 nobody Maple", "its accounts not known yet, it says still what to do: " + unknown)
+}
+
+test "a chat a move stopped waits for nothing it waited for before" {
+  let before = [
+    (nc_code("station.notice.accountCapPaused", args="{\"profile\":\"Work\",\"active\":8,\"cap\":8}", failed=false), nc_turn("failed", "other: session_cap"), "slot"),
+    (nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30), "retry"),
+    (nc_code("station.notice.failed"), nc_turn("failed", "other: it did not start"), "stopped"),
+  ]
+  for case in before {
+    let (code, turn, how) = case
+    let waits = nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + code)
+    let agent = fn(more : String) -> Array[String] { ["{\"key\":\"k\",\"process\":\"cold\",\"lastTurn\":" + turn + more + "}"] }
+    let alone = nc_stands([waits], agent(""), "{}")
+    nc_must(alone == "2 " + how + " k", "before: " + alone)
+    let start = if how == "stopped" { ",\"startFailed\":true" } else { "" }
+    let held = nc_stands([waits, nc_stopped(3)], agent(",\"pending\":1" + start), "{}")
+    nc_must(held == "2 nobody, 3 stopped k Maple", "held of " + how + ": " + held)
+  }
+}
+
+/// What a person says in the chat at `n`, its agent yet to take it.
+fn nc_said(n : Int) -> (Int, String) {
+  let at = n.to_string()
+  (n, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"ts\":\"t" + at + "\",\"text\":\"go\",\"at\":" + at + "000,\"waiting\":true}")
+}
+
+/// How the chat's page shows its agent `key`: how it stands, its badge, whether it is held back, what it waits for and what
+/// is said of it.
+fn nc_agent_shown(view : base_codec::Json, key : String) -> String {
+  for a in j_arr(view, "agents") {
+    let session = nc_get(a, "session")
+    if j_str(session, "key") != key { continue }
+    let waits = (if j_bool(a, "held") { " held" } else { "" }) + (if base_codec::json_get(a, "wait").is_some() { " waits" } else { "" })
+    return j_str(a, "status") + " " + j_str(a, "badge") + waits + ": " + j_str(session, "statusText") + " " + j_str(session, "statusLead")
+  }
+  "none"
+}
+
+test "what a notice says comes by itself is what its agent waits for on the page, and what stopped is at work on nothing" {
+  let cap = "{\"profile\":\"Work\",\"active\":8,\"cap\":8}"
+  let said = ",\"pending\":1"
+  let calls = fn(key : String) -> String { nc_code("station.notice.accountRateCap" + key, args=if key == "Unavailable" { "{\"profile\":\"Work\",\"why\":\"no count yet\"}" } else { cap }, failed=false) }
+  let at_calls = nc_turn("failed", "other: rate_cap")
+  // (its code, its turn, what was said to it since, how it stands, what it does then, what may be pressed, its agent)
+  for case in [
+    (nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30), "", "retry", "稍后自动重试", "retry", "running run waits"),
+    (nc_code("station.notice.borrowNotLentRetrying"), nc_waiting("borrow_not_lent: offline", 120), "", "host", "连上就接着做", "retry", "running run waits"),
+    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), "", "slot", "有空位就开始", "again", "queued run"),
+    (nc_code("station.notice.accountCapPaused", args=cap, failed=false), nc_turn("failed", "other: session_cap"), said, "slot", "有空位就开始", "again", "queued run"),
+    // (put off before it began: its station takes it up as the calls drop, whether something was said to it or not)
+    (calls("Paused"), at_calls, "", "calls", "降下来就接着做", "again", "queued run"),
+    (calls("Paused"), at_calls, said, "calls", "降下来就接着做", "", "queued run"),
+    (calls("Unavailable"), nc_turn("failed", "other: rate_cap_unavailable"), "", "calls", "查到就接着做", "again", "queued run"),
+    // (stopped under way: only what is said to it since is taken up, never the turn that stopped)
+    (calls("Stopped"), at_calls, "", "stopped", "", "again", "failed failed"),
+    (calls("Stopped"), at_calls, said, "calls", "降下来就接着做", "", "queued run"),
+    (nc_code("station.notice.failed"), nc_turn("failed", "other: boom"), "", "stopped", "", "again", "failed failed"),
+    (nc_code("station.notice.failed"), nc_turn("failed", "other: boom"), said, "", "", "", "queued run"),
+    (nc_code("station.notice.cutOffRestart"), nc_turn("aborted", "other: cut off by restart"), "", "stopped", "", "continue", "aborted "),
+    (nc_code("station.notice.noResult"), nc_turn("completed", ""), "", "stopped", "", "continue", "unexpected failed"),
+  ] {
+    let (code, turn, more, state, then, act, agent) = case
+    let view = nc_chat([nc_msg(1, "hi", 1000), nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + code)], nc_agent(turn, more~), "{}")
+    let n = nc_notice(nc_messages(view)[1])
+    let st = nc_get(n, "standing")
+    let mut offered = ""
+    for mk in ["retry", "again", "continue", "compact", "reassign"] { if base_codec::json_get(n, mk + "Session").is_some() { offered = offered + mk } }
+    let shown = nc_agent_shown(view, "k")
+    nc_must(j_str(st, "state") == state && j_str(st, "then") == then && offered == act, state + " of " + code + more + ": " + base_codec::json_stringify(n))
+    nc_must(shown.starts_with(agent + ": "), state + " of " + code + more + ", its agent: " + shown)
+    if state == "slot" || state == "calls" { nc_must(shown == "queued run: 排队中 ", "said to queue: " + shown) }
+  }
+}
+
+test "an agent a move holds back is at work on nothing, however much is said to it" {
+  let words = "对话暂停了，在等「Team」"
+  let notice = fn(code : String) -> (Int, String) { nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + code) }
+  let agent = fn(key : String, more : String) -> String { "{\"key\":\"" + key + "\",\"process\":\"cold\",\"profile\":\"p-team\",\"pending\":2" + more + "}" }
+  // (what it was at before: nothing yet, or waiting for what would have set it going by itself)
+  for before in [
+    (nc_code("station.notice.failed"), "null"),
+    (nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30).replace("\"waitSeconds\"", "\"waitFor\":\"连接恢复\",\"waitSeconds\"")),
+    (nc_code("station.notice.borrowHostOfflineRetrying", args="{\"host\":\"office-mac-01\"}"), nc_waiting("borrow_not_lent: offline", 120)),
+    (nc_code("station.notice.accountCapPaused", args="{\"profile\":\"Work\",\"active\":8,\"cap\":8}", failed=false), nc_turn("failed", "other: session_cap")),
+    (nc_code("station.notice.accountRateCapPaused", args="{\"profile\":\"Work\",\"active\":8,\"cap\":8}", failed=false), nc_turn("failed", "other: rate_cap")),
+  ] {
+    let (code, turn) = before
+    for entries in [[nc_said(1), notice(code), nc_stopped(3)], [nc_said(1), notice(code), nc_stopped(3), nc_said(4)]] {
+      let view = nc_chat(entries, "[" + agent("k", ",\"lastTurn\":" + turn) + "]", "{}")
+      let shown = nc_agent_shown(view, "k")
+      nc_must(shown == "failed failed held: " + words + " ", turn + ", " + entries.length().to_string() + " said: " + shown)
+      let ms = nc_messages(view)
+      nc_must(j_bool(ms[0], "waiting") && (entries.length() == 3 || j_bool(ms[ms.length() - 1], "waiting")), "what was said is kept for it")
     }
-    session_state::raw_session(raw)
   }
-  // 1) Multi-agent: agent B replies after agent A's active failed auth notice -> A keeps profileAction.
-  let msgs1 = ct_msgs_of([auth(1, "p-a"), reply(2, "agent-b")])
-  let active1 : Map[Int64, Bool] = Map::new()
-  mark_turn_notices(msgs1, [agent_failed("agent-a", 1, "t1", "failed")], 42, false, active_failed=active1)
-  nc_must(active1.contains(1L), "active failed turn records about_seq")
-  demote_superseded_notices(msgs1, has_newer=false, protected_seqs=active1)
-  nc_must(j_opt_str(nc_notice(ct_json(msgs1[0])), "profileAction") == Some("重新登录"), "B reply must not demote A active auth notice")
-
-  // 2) Bystander reply while resumed turn still fails/waits on older notice -> still protected; older duplicate of same profile still demotes.
-  let msgs2 = ct_msgs_of([auth(1, "p-a"), auth(2, "p-a"), reply(3, "bystander@example.com")])
-  let active2 : Map[Int64, Bool] = Map::new()
-  mark_turn_notices(msgs2, [agent_failed("agent-a", 2, "t2", "failed")], 42, false, active_failed=active2)
-  demote_superseded_notices(msgs2, has_newer=false, protected_seqs=active2)
-  nc_must(j_opt_str(nc_notice(ct_json(msgs2[0])), "profileAction") is None, "older duplicate before protected auth notice still demotes")
-  nc_must(j_opt_str(nc_notice(ct_json(msgs2[1])), "profileAction") == Some("重新登录"), "protected resumed auth notice stays active")
-
-  // 3) Once agent A recovers (completed turn) or hits a newer failure on seq 4, old auth notice demotes.
-  let agent_ok = match base_codec::json_parse(
-    "{\"key\":\"agent-a\",\"process\":\"exited\",\"lastTurn\":{\"kind\":\"input\",\"outcome\":\"completed\",\"about\":{\"thread\":42,\"seq\":1,\"ts\":\"t1\"},\"startedAt\":10,\"endedAt\":12}}",
-  ) {
-    base_codec::JsonParseResult::Ok(j) => session_state::raw_session(j)
-    base_codec::JsonParseResult::Err(e) => panic(e)
+  // Another agent of the chat goes on with its own, and one that keeps a watch keeps it.
+  let here = "{\"profiles\":[{\"id\":\"p-work\",\"name\":\"Work\"}]}"
+  let held = agent("one", ",\"lastTurn\":null")
+  for other in [
+    ("{\"key\":\"two\",\"process\":\"running\",\"profile\":\"p-work\"}", "running run: 进行中 "),
+    ("{\"key\":\"two\",\"process\":\"cold\",\"profile\":\"p-work\",\"pending\":1}", "queued run: 排队中 "),
+  ] {
+    let view = nc_chat([nc_stopped(1), nc_said(2)], "[" + held + "," + other.0 + "]", here)
+    nc_must(nc_agent_shown(view, "one") == "failed failed held: " + words + " " && nc_agent_shown(view, "two") == other.1, "beside another: " + nc_agent_shown(view, "one") + " | " + nc_agent_shown(view, "two"))
   }
-  let msgs3 = ct_msgs_of([auth(1, "p-a"), reply(2, "agent-a")])
-  let active3 : Map[Int64, Bool] = Map::new()
-  mark_turn_notices(msgs3, [agent_ok], 42, false, active_failed=active3)
-  nc_must(!active3.contains(1L), "completed turn does not protect old auth notice")
-  demote_superseded_notices(msgs3, has_newer=false, protected_seqs=active3)
-  nc_must(j_opt_str(nc_notice(ct_json(msgs3[0])), "profileAction") is None, "recovered agent auth notice demotes")
-
-  let msgs4 = ct_msgs_of([auth(1, "p-a"), reply(2, "agent-a"), auth(4, "p-a")])
-  let active4 : Map[Int64, Bool] = Map::new()
-  mark_turn_notices(msgs4, [agent_failed("agent-a", 4, "t4", "failed")], 42, false, active_failed=active4)
-  demote_superseded_notices(msgs4, has_newer=false, protected_seqs=active4)
-  nc_must(j_opt_str(nc_notice(ct_json(msgs4[0])), "profileAction") is None, "old auth notice demotes when newer failure takes over")
-  nc_must(j_opt_str(nc_notice(ct_json(msgs4[2])), "profileAction") == Some("重新登录"), "newer active auth notice stays")
+  let watch = agent("k", ",\"watch\":{\"names\":[\"CI\"]},\"lastTurn\":" + nc_waiting("", 30).replace("\"failed\"", "\"completed\""))
+  let watching = nc_agent_shown(nc_chat([nc_stopped(3), nc_said(4)], "[" + watch + "]", "{}"), "k")
+  nc_must(watching.starts_with("idle") && watching.contains(" held") && watching.ends_with(" watch"), "its watch goes on: " + watching)
+  // Moved on, it is at work as any other.
+  let back = nc_agent_shown(nc_chat([nc_stopped(3), nc_said(4)], "[{\"key\":\"k\",\"process\":\"running\",\"profile\":\"p-team\"}]", "{}"), "k")
+  nc_must(back == "running run: 进行中 ", "gone on: " + back)
 }
 
-test "demote_superseded_notices deduplicates install actions per runtime" {
-  let inst = fn(seq : Int, rt : String) -> base_codec::Json {
-    base_codec::json_obj([
-      ("seq", base_codec::json_int(seq)),
-      ("system", base_codec::json_bool(true)),
-      ("install", base_codec::json_obj([("runtime", base_codec::json_str(rt)), ("action", base_codec::json_str("Install"))])),
-      ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("missing " + rt))])),
-    ])
-  }
-  let msgs = ct_msgs_of([inst(1, "codex"), inst(2, "codex"), inst(3, "claude")])
-  demote_superseded_notices(msgs, has_newer=false)
-  nc_must(msgs[0].install.is_none(), "earlier codex install demotes")
-  nc_must(msgs[1].install is Some(_), "latest codex install stays even when claude install follows")
-  nc_must(msgs[2].install is Some(_), "latest claude install stays")
+test "an answer to an agent a move holds back sets it going no more than anything else said to it" {
+  let card = (1, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"ts\":\"t1\",\"text\":\"继续吗？\",\"at\":100,\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"继续\",\"value\":\"yes\"}]}}")
+  let outgoing = "[{\"id\":\"a1\",\"clientKey\":\"a1\",\"text\":\"继续\",\"state\":\"sending\",\"createdAt\":4000,\"quotes\":[{\"role\":\"agent\",\"ts\":\"t1\"}]}]"
+  let agent = fn(pending : Int) -> String { "[{\"key\":\"k\",\"process\":\"cold\",\"pending\":" + pending.to_string() + ",\"lastTurn\":{\"outcome\":\"completed\",\"declared\":\"need_decision\",\"startedAt\":50,\"endedAt\":100}}]" }
+  let shown = fn(pending : Int) -> String { nc_agent_shown(nc_chat([card, nc_said(2), nc_stopped(3)], agent(pending), "{}", outgoing=outgoing), "k") }
+  nc_must(shown(1).starts_with("failed failed held:"), "held: " + shown(1))
+  nc_must(shown(0).starts_with("queued") && !shown(0).contains(" held"), "nothing of it held: " + shown(0))
 }
 
-test "settle_retrying_notices keeps waiting wording and rewrites cancelled or historical retries to factual copy" {
-  let net_code = "{\"key\":\"station.notice.networkRetrying\",\"failed\":true}"
-  let silent_code = "{\"key\":\"station.notice.silentRetrying\",\"failed\":true}"
-  // Active waiting retry via project_chat keeps "正在自动重试".
-  let waiting_msgs = nc_messages(nc_chat(
-    [nc_msg(1, "hi", 1), nc_msg(2, "⚠️ 连接中断", 2, extra=",\"noticeCode\":" + net_code)],
-    nc_agent(nc_turn("failed", "network: reset").replace("\"endedAt\"", "\"declared\":\"waiting\",\"endedAt\"")),
-    "{}",
-  ))
-  nc_must(j_str(nc_notice(waiting_msgs[1]), "retrySession") == "k", "active network retry has retrySession")
-  nc_must(j_str(nc_notice(waiting_msgs[1]), "words").contains("正在自动重试"), "active network retry keeps retrying copy: " + j_str(nc_notice(waiting_msgs[1]), "words"))
-
-  // Cancelled / historical retries via project_chat rewrite to factual copy.
-  let past_msgs = nc_messages(nc_chat(
-    [
-      nc_msg(1, "hi", 1),
-      nc_msg(2, "⚠️ 连接中断", 2, extra=",\"noticeCode\":" + net_code),
-      nc_msg(3, "⚠️ 无响应", 3, extra=",\"noticeCode\":" + silent_code),
-    ],
-    "[]",
-    "{}",
-  ))
-  nc_must(j_str(nc_notice(past_msgs[1]), "words") == "与模型服务的连接中断", "historical networkRetrying rewrites to factual zh: " + j_str(nc_notice(past_msgs[1]), "words"))
-  nc_must(j_str(nc_notice(past_msgs[2]), "words") == "助手长时间无响应", "historical silentRetrying rewrites to factual zh: " + j_str(nc_notice(past_msgs[2]), "words"))
-
-  // English rewrite via settle_retrying_notices directly.
-  let en_msgs = ct_msgs_of([
-    base_codec::json_obj([
-      ("seq", base_codec::json_int(2)),
-      ("system", base_codec::json_bool(true)),
-      ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("Connection lost; retrying automatically"))])),
-    ]),
-    base_codec::json_obj([
-      ("seq", base_codec::json_int(3)),
-      ("system", base_codec::json_bool(true)),
-      ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("No response from the agent; retrying automatically"))])),
-    ]),
-  ])
-  let codes : Map[Int64, String] = Map::new()
-  codes.set(2L, "station.notice.networkRetrying")
-  codes.set(3L, "station.notice.silentRetrying")
-  settle_retrying_notices(en_msgs, codes, "en")
-  nc_must(j_str(nc_notice(ct_json(en_msgs[0])), "words") == "Connection lost", "en networkRetrying settles to factual Connection lost")
-  nc_must(j_str(nc_notice(ct_json(en_msgs[1])), "words") == "No response from the agent", "en silentRetrying settles to factual No response from the agent")
+test "a retry a person stopped says what happened, never what would have come" {
+  let agents = "[{\"key\":\"one\",\"process\":\"cold\"}]"
+  let ms = nc_messages(nc_chat([
+    nc_msg(1, "⚠️ 与模型服务的连接中断，恢复后自动继续", 1000, extra=",\"noticeCode\":" + nc_code("station.notice.networkRetrying")),
+    nc_msg(2, "已取消重试", 2000, extra=",\"noticeCode\":" + nc_code("station.notice.retryCanceled", failed=false)),
+  ], agents, "{}"))
+  let words = j_str(nc_notice(ms[0]), "words")
+  nc_must(!words.contains("自动") && !words.contains("恢复") && !words.contains("重试"), words)
 }

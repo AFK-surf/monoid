@@ -179,32 +179,32 @@ fn count_inline_words(tone : CountTone) -> ui::TextStyle {
 ///|
 /// The amber's and the blue's: a dot, a mark (12 high, as the red's) and a count in a line, each as the red's are.
 fn count_dot_warn() -> ui::Style {
-  style_kept(449, fn() { ui::style(w=.S2, h=.S2, radius=.Full, bg=.Warn) })
+  style_kept(12, fn() { ui::style(w=.S2, h=.S2, radius=.Full, bg=.Warn) })
 }
 
 ///|
 fn count_dot_blue() -> ui::Style {
-  style_kept(450, fn() { ui::style(w=.S2, h=.S2, radius=.Full, bg=mark_blue) })
+  style_kept(13, fn() { ui::style(w=.S2, h=.S2, radius=.Full, bg=mark_blue) })
 }
 
 ///|
 fn count_mark_warn() -> ui::Style {
-  css_kept(451, "row h=S3 min_w=S3 px=S0_5 radius=Full bg=Warn align=ACenter justify=JCenter")
+  css_kept(14, "row h=S3 min_w=S3 px=S0_5 radius=Full bg=Warn align=ACenter justify=JCenter")
 }
 
 ///|
 fn count_mark_blue() -> ui::Style {
-  style_kept(452, fn() { ui::css("row h=S3 min_w=S3 px=S0_5 radius=Full align=ACenter justify=JCenter").then(ui::style(bg=count_blue_deep)) })
+  style_kept(15, fn() { ui::css("row h=S3 min_w=S3 px=S0_5 radius=Full align=ACenter justify=JCenter").then(ui::style(bg=count_blue_deep)) })
 }
 
 ///|
 fn count_inline_warn() -> ui::Style {
-  style_kept(453, fn() { ui::css("px=S1_5 radius=Full").then(ui::style(bg=.A(.Warn, .Exact(0.16)))) })
+  style_kept(16, fn() { ui::css("px=S1_5 radius=Full").then(ui::style(bg=.A(.Warn, .Exact(0.16)))) })
 }
 
 ///|
 fn count_inline_blue() -> ui::Style {
-  style_kept(454, fn() { ui::css("px=S1_5 radius=Full").then(ui::style(bg=.A(mark_blue, .Exact(0.14)))) })
+  style_kept(17, fn() { ui::css("px=S1_5 radius=Full").then(ui::style(bg=.A(mark_blue, .Exact(0.14)))) })
 }
 
 ///|

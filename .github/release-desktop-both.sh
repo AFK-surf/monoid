@@ -28,6 +28,16 @@ fi
 monoid=
 dmg_gate=
 station_tar_dir=
+deltas_pid=
+deltas_out=${STILLFAIL_DELTAS_OUT:-}
+deltas_log=$tmp/stillfail-deltas.log
+deltas_ended=$tmp/stillfail-deltas.status
+prefetch_dir=
+deltas_work=
+prefetch_gate=
+sf_ok=$tmp/stillfail-desktop.ok
+prefetch_stop=$tmp/stillfail-deltas.stop
+sf_status_file=$tmp/stillfail-desktop.status
 if [ "${MONOID_CI:-}" = on ]; then
   # Pre-verify the shared station.tar read-only once before forking so neither brand unpacks and verifies it twice.
   case "${MAC_SIGN_IDENTITY:-}" in
@@ -56,8 +66,98 @@ if [ "${MONOID_CI:-}" = on ]; then
   ) &
   monoid=$!
 fi
+if [ -n "$deltas_out" ]; then
+  rm -rf "$deltas_out" "$deltas_log" "$deltas_ended" "$sf_ok" "$prefetch_stop" "$sf_status_file"
+  prefetch_dir=$(mktemp -d "$tmp/deltas-prefetch.XXXXXX") || prefetch_dir=
+  deltas_work=$(mktemp -d "$tmp/deltas-work.XXXXXX") || deltas_work=
+  prefetch_gate=$tmp/stillfail-deltas-go.fifo
+  rm -f "$prefetch_gate"
+  if [ -n "$prefetch_dir" ] && [ -n "$deltas_work" ] && mkfifo "$prefetch_gate"; then
+    exec 9<>"$prefetch_gate"
+    (
+      [ -z "$dmg_gate" ] || exec 8>&-
+      (
+        exec 9>&-
+        unset CLOUDFLARE_API_TOKEN MONOID_CLOUDFLARE_API_TOKEN
+        export TMPDIR="$deltas_work"
+        IFS= read -r gate_cmd < "$prefetch_gate" || gate_cmd=stop
+        [ "$gate_cmd" = prefetch ] && [ ! -f "$prefetch_stop" ] || exit 1
+        set -- --prefetch "$prefetch_dir" \
+          --releases "${STILLFAIL_DELTAS_RELEASES:-https://app.still.fail/releases}" \
+          --bases "${STILLFAIL_DELTAS_BASES:-10}" \
+          --deadline "${SF_DELTAS_PREFETCH_S:-60}"
+        [ -z "${STILLFAIL_BUILD:-}" ] || set -- "$@" --build "$STILLFAIL_BUILD"
+        nice -n 15 node scripts/release-deltas.ts "$@" || exit $?
+        # Compute only after still.fail's own zip/DMG finish, never competing with ditto/hdiutil/codesign.
+        while [ ! -f "$sf_ok" ] && [ ! -f "$prefetch_stop" ]; do
+          sleep 0.2 2>/dev/null || sleep 1
+        done
+        [ -f "$sf_ok" ] && [ ! -f "$prefetch_stop" ] || exit 1
+        dl=${SF_DELTAS_DEADLINE_S:-60}
+        if [ -n "${JOB_END:-}" ]; then
+          left=$((JOB_END - 75 - $(date +%s)))
+          if [ "$left" -le 0 ]; then
+            echo "deltas: no job budget left before handoff (${left}s)"
+            exit 1
+          fi
+          [ "$left" -ge "$dl" ] || dl=$left
+        fi
+        fast_bin=
+        [ ! -f "$prefetch_dir/delta-fast-bin" ] || fast_bin=$(cat "$prefetch_dir/delta-fast-bin")
+        [ -z "$fast_bin" ] || export STILLFAIL_DELTA_FAST_BIN="$fast_bin"
+        exec nice -n 15 node scripts/release-deltas.ts "$out" \
+          --releases "$prefetch_dir" \
+          --into "$deltas_out" \
+          --bases "${STILLFAIL_DELTAS_BASES:-10}" \
+          --jobs "${SF_DELTAS_JOBS:-2}" \
+          --require-complete \
+          --deadline "$dl"
+      ) > "$deltas_log" 2>&1
+      echo "$?" > "$deltas_ended"
+    ) &
+    deltas_pid=$!
+  else
+    echo "::warning::still.fail's beta Mac delta prefetch could not start: left for put-mac"
+    rm -f "$prefetch_gate"
+    [ -z "$prefetch_dir" ] || rm -rf "$prefetch_dir"
+    [ -z "$deltas_work" ] || rm -rf "$deltas_work"
+    prefetch_dir=
+    deltas_work=
+    prefetch_gate=
+  fi
+fi
 status=0
-if [ -n "$dmg_gate" ]; then
+if [ -n "$deltas_pid" ]; then
+  (
+    [ -z "$dmg_gate" ] || exec 8>&-
+    exec 9>&-
+    unset SF_MAC_DMG_WAIT_FIFO
+    [ -z "$dmg_gate" ] || export SF_MAC_DMG_NOTIFY_FIFO="$dmg_gate"
+    sh .github/release-desktop.sh --out "$out"
+    echo "$?" > "$sf_status_file"
+  ) | {
+    notified=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      printf '%s\n' "$line"
+      if [ "$notified" -eq 0 ]; then
+        case "$line" in
+          *"notarytool: submitted "*)
+            notified=1
+            printf 'prefetch\n' >&9 || true
+            ;;
+        esac
+      fi
+    done
+  }
+  status=$(cat "$sf_status_file" 2>/dev/null || echo 1)
+  if [ "$status" = 0 ]; then
+    touch "$sf_ok"
+    printf 'prefetch\n' >&9 || true
+  else
+    touch "$prefetch_stop"
+    printf 'stop\n' >&9 || true
+  fi
+elif [ -n "$dmg_gate" ]; then
   (
     exec 8>&-
     unset SF_MAC_DMG_WAIT_FIFO
@@ -143,5 +243,37 @@ if [ -n "$monoid" ]; then
   fi
   rm -f "$ended" "$dmg_gate"
   [ -z "$station_tar_dir" ] || rm -rf "$station_tar_dir"
+fi
+if [ -n "$deltas_pid" ]; then
+  if [ "$status" != 0 ]; then
+    stop_tree "$deltas_pid"
+    rm -rf "$deltas_out"
+  else
+    d_until=$(($(date +%s) + ${SF_DELTAS_GRACE_S:-25}))
+    if [ -n "${JOB_END:-}" ]; then
+      d_cap=$((JOB_END - 75))
+      [ "$d_cap" -ge "$d_until" ] || d_until=$d_cap
+    fi
+    while [ ! -s "$deltas_ended" ] && [ "$(date +%s)" -lt "$d_until" ]; do sleep 1; done
+    if [ ! -s "$deltas_ended" ]; then
+      stop_tree "$deltas_pid"
+      [ -f "$deltas_log" ] && cat "$deltas_log"
+      echo "::warning::still.fail's beta Mac deltas were stopped after $(($(date +%s) - began)) s, not done: left for put-mac"
+      rm -rf "$deltas_out"
+    else
+      wait "$deltas_pid" 2>/dev/null || true
+      if [ "$(cat "$deltas_ended")" = 0 ] && [ -s "$deltas_out/mac/beta/latest.json" ]; then
+        echo "::group::still.fail's beta Mac deltas"; [ -f "$deltas_log" ] && cat "$deltas_log"; echo "::endgroup::"
+      else
+        [ -f "$deltas_log" ] && cat "$deltas_log"
+        echo "::warning::still.fail's beta Mac deltas were not completed (exit $(cat "$deltas_ended")): left for put-mac"
+        rm -rf "$deltas_out"
+      fi
+    fi
+  fi
+  exec 9>&-
+  rm -f "$deltas_ended" "$prefetch_gate" "$sf_ok" "$prefetch_stop" "$sf_status_file" "$deltas_log"
+  [ -z "$prefetch_dir" ] || rm -rf "$prefetch_dir"
+  [ -z "$deltas_work" ] || rm -rf "$deltas_work"
 fi
 exit "$status"

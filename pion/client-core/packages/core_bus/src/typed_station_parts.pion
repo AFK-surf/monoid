@@ -484,9 +484,6 @@ pub fn software_version_read(text : String) -> TypedSoftwareVersion { software_v
 pub fn copy_s3_target_read(text : String) -> TypedCopyS3Target { tsp_copy_s3_of(bp_parse(text)) }
 pub fn copy_offer_read(text : String) -> TypedCopyOffer { tsp_copy_offer_of(bp_parse(text)) }
 pub fn copy_backup_read(text : String) -> Option[TypedCopyBackup] { tsp_copy_backup_of(Some(bp_parse(text)), None, None) }
-pub fn profiles_read(text : String) -> ImmArray[TypedProfile] { profiles_of(bp_parse(text)).items }
-pub fn pending_logins_read(text : String) -> ImmArray[TypedPendingLogin] { pending_logins_of(bp_parse(text)).items }
-pub fn machine_logins_read(text : String) -> ImmArray[TypedMachineLogin] { machine_logins_of(bp_parse(text)).items }
 
 /// The view of part `part` as JSON text, its name the part's: one empty list may be two parts' value.
 fn station_part_text(part : TypedStationPart) -> (String, String) {

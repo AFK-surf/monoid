@@ -146,7 +146,6 @@ struct ChatBodyList {
   seqs : ChatSeqs
   slices : (String) -> Int
   taken : () -> Int
-  hidden_retry_ts : () -> String
   rest_unwatched : () -> Unit
 }
 
@@ -158,9 +157,8 @@ fn ChatBodyList::has(self : ChatBodyList, k : String) -> Bool {
 
 ///|
 /// The list of rows chat_body_rows made, as `made` gives them as they change (each read of a row reads all of them).
-fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit, hidden_retry_ts? : () -> String) -> ChatBodyList {
+fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit) -> ChatBodyList {
   let rest = match rest { Some(v) => v, None => fn() { } }
-  let hidden_retry_ts = match hidden_retry_ts { Some(v) => v, None => fn() { "" } }
 
   let (keys_index, clear_index) = chat_keys_index_cache()
   let seqs = ChatSeqs::new(fn() { made() |> ignore }, fn(k) {
@@ -194,7 +192,6 @@ fn ChatBodyList::of_made(made : () -> ChatBodyRows, rest? : () -> Unit, hidden_r
       made() |> ignore
       0
     },
-    hidden_retry_ts: hidden_retry_ts,
     rest_unwatched: fn() {
       seqs.clear()
       clear_index()
@@ -299,9 +296,8 @@ fn chat_said_slices_raw(j : codec::Json) -> Int {
 /// was sent from here the core has not taken over yet (`still`, its row before it followed where it goes close under
 /// it), each by the key it was sent as where a row of the core's took it over (`kept`'s sent_as), then where it stands
 /// and its agents at work, then the agents what is on its way set at work (`answered`: answered_at's).
-fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still : Array[sfbase::LocalSent], answered : Array[sfbase::Agent], turns : ChatTurnsOut, switch_carried : (sfbase::ChatSwitchStation) -> Bool, trailing? : Option[sfbase::Message]) -> (ChatBodyParts, ChatBodyParts, String) {
+fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still : Array[sfbase::LocalSent], answered : Array[sfbase::Agent], turns : ChatTurnsOut, switch_carried : (sfbase::ChatSwitchStation) -> Bool, trailing? : Option[sfbase::Message]) -> (ChatBodyParts, ChatBodyParts) {
   let trailing = match trailing { Some(x) => x, None => Option::None }
-  let mut hidden_retry_ts = ""
   let over : ChatBodyParts = ChatBodyParts::{ keys: [], rows: collections::ordered_map_new() }
   let under : ChatBodyParts = ChatBodyParts::{ keys: [], rows: collections::ordered_map_new() }
   // (the list's first row has no room over it: the first over the messages, or under them where nothing is over them)
@@ -371,10 +367,7 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
     }
     for a in chat_working_kept(v, turns) {
       match trailing {
-        Some(m) if sfbase::retry_notice_hides_working(m, a) => {
-          hidden_retry_ts = m.ts
-          continue
-        }
+        Some(m) if sfbase::standing_said(m, a) => continue
         _ => put_tail(sfbase::Entry::Working(a))
       }
     }
@@ -394,7 +387,7 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
     }
     if !v.archived && !v.offline && v.moving is Option::None {
       match v.switch_station {
-        // (said by the notice of the turn that is stuck, where it is there: no card of its own)
+        // (said by the notice of the turn that is stuck, where it is there: no row of its own)
         Some(sw) if !switch_carried(sw) => put_tail(sfbase::Entry::SwitchStation(sw))
         _ => ()
       }
@@ -409,7 +402,7 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
   for a in answered {
     put(under, sfbase::Entry::Working(a), lone())
   }
-  (over, under, hidden_retry_ts)
+  (over, under)
 }
 
 ///|
@@ -668,17 +661,19 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     let v = head()
     let (still, _) = taken.get()
     let msg_keys = msgs.keys()
-    let has_indeterminate_wait = !v.newer && v.outbox.is_empty() && still.is_empty() && !msg_keys.is_empty() && collections::arr_iter(v.agents).any(fn(a) { sfbase::at_work(a) && a.wait is Some((_, Option::None, _)) })
-    let trailing = if has_indeterminate_wait {
+    // (the last message, which may say already how an agent stands (standing_said): read only while one waits or is
+    // queued, so no word written into it makes the ends again)
+    let stands = !v.newer && v.outbox.is_empty() && still.is_empty() && !msg_keys.is_empty() && collections::arr_iter(v.agents).any(fn(a) { sfbase::at_work(a) && (a.wait is Some(_) || a.status == "queued") })
+    let trailing = if stands {
       msgs.get(msg_keys[msg_keys.length() - 1])
     } else {
       Option::None
     }
     chat_body_ends(kept, v, msg_keys.is_empty(), still, chat_body_answered(v, msgs, still, card), turns, fn(sw) {
-      sfbase::switch_carried(sw, msg_keys.length(), fn(i) { msgs.get(msg_keys[i]) })
+      sfbase::switch_carried(sw, msg_keys.length(), fn(i) { match msgs.said(msg_keys[i]) { Some(s) => s.notice_stands_of, Option::None => "" } })
     }, trailing=trailing)
   }, same=fn(a, b) {
-    if a.2 != b.2 || a.0.keys != b.0.keys || a.1.keys != b.1.keys {
+    if a.0.keys != b.0.keys || a.1.keys != b.1.keys {
       return false
     }
     for k in a.0.keys {
@@ -699,7 +694,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
   let chunks : signals::Ref[Array[ChatKeyChunk]] = signals::ref_new([])
   let prior : signals::Ref[Option[ChatAssembly]] = signals::ref_new(None)
   let groups = signals::computed(fn(was : Option[(Array[String], collections::OrderedMap[String, Array[String]], Int, Int)]) {
-    let (over, under, _) = ends.get()
+    let (over, under) = ends.get()
     let order = msgs.keys()
     let (next_chunks, left, right) = chat_key_chunks(chunks.v, order, keys_of)
     chunks.v = next_chunks
@@ -964,7 +959,6 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     groups_ver: fn() { group_map_only.get().1 },
     keys_index: keys_index,
     taken: fn() { taken.get().1 },
-    hidden_retry_ts: fn() { ends.get().2 },
     row_meta: fn(k) {
       let (gm, _, _) = group_map_only.get()
       if gm.get(k) is Some(mks) && mks.length() >= 2 {
@@ -986,7 +980,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         if k.starts_with("s:") { return Some(chat_row_meta_of_sent()) }
         return Some(said)
       }
-      let (over, under, _) = ends.get()
+      let (over, under) = ends.get()
       if over.rows.get(k) is Some(r) { return Some(chat_row_meta_of_entry(r.entry)) }
       if under.rows.get(k) is Some(r) { return Some(chat_row_meta_of_entry(r.entry)) }
       keys.get() |> ignore
@@ -1078,7 +1072,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
         match collections::ordered_map_get_mapkey(msg_owner, k) {
           Some(mk) => collections::ordered_map_get_mapkey(parts_of(mk).get().rows, k)
           Option::None => {
-            let (over, under, _) = ends.get()
+            let (over, under) = ends.get()
             match collections::ordered_map_get_mapkey(over.rows, k) {
               Option::Some(r) => Some(r)
               Option::None => {
@@ -1304,83 +1298,41 @@ fn chat_body_key_said(kept : ChatBodyKept, seq : Double, ts : String) -> String 
 }
 
 ///|
-/// The agents of chat head `v` what is on its way from here sets at work (sfbase's answered_at, by key: its outbox and
-/// `still`, the chat's messages `msgs` looked through from the newest back for the cards they quote and for the last that
-/// is no system line, `card`'s answer in its place): at work from the frame it is sent, after the agents at work.
+/// sfbase's answered_by of chat head `v` and its messages `msgs` by key: looked through from the newest back for the
+/// cards what is on its way from here (`still`) quotes and for the last that is no system line, `card`'s answer in its
+/// place.
 fn chat_body_answered(v : sfbase::ChatView, msgs : sfbase::ChatMessages, still : Array[sfbase::LocalSent], card : () -> Option[(String, sfbase::Message)]) -> Array[sfbase::Agent] {
-  let outs : Array[sfbase::Outgoing] = collections::arr_filter(v.outbox, fn(o) { o.state != "failed" })
-  for l in still {
-    if l.row.state != "failed" {
-      outs.push(l.row)
-    }
-  }
-  guard !outs.is_empty() else { return [] }
-  let over = card()
-  let message = fn(k : String, m : sfbase::Message) {
-    match over {
-      Some((ck, c)) if ck == k => c
-      _ => m
-    }
-  }
-  let agent_by_key : collections::OrderedMap[String, sfbase::Agent] = collections::ordered_map_new()
-  for a in v.agents {
-    if !collections::ordered_map_contains_mapkey(agent_by_key, a.key) {
-      agent_by_key.set(a.key, a)
-    }
-  }
-  let out : Array[sfbase::Agent] = []
-  let out_seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  let take = fn(by : String) {
-    match collections::ordered_map_get_mapkey(agent_by_key, by) {
-      Some(a) => {
-        let at_work = a.status == "running" || a.status == "queued"
-        let shown = at_work && !v.newer
-        if !at_work && !shown && !collections::ordered_map_contains_mapkey(out_seen, a.key) {
-          out_seen.set(a.key, true)
-          out.push(sfbase::Agent::{ ..a, status: "queued", started: true })
-        }
-      }
-      None => ()
-    }
-  }
+  guard collections::arr_iter(still).any(fn(l) { l.row.state != "failed" }) else { return [] }
   let keys = msgs.keys()
-  // (the last that is no system line, read whole only where it has a card whose decision says who answers)
-  let last : Option[sfbase::Message] = {
+  let newest = fn(fits : (sfbase::ChatSaid) -> Bool) -> Option[(String, sfbase::ChatSaid)] {
     let mut i = keys.length() - 1
-    let mut found : Option[sfbase::Message] = Option::None
     while i >= 0 {
       match msgs.said(keys[i]) {
-        Option::Some(s) if !s.system => {
-          if s.has_card && s.by_agent != "" {
-            found = collections::opt_map(msgs.get(keys[i]), fn(m) { message(keys[i], m) })
-          }
-          break
-        }
+        Option::Some(s) if fits(s) => return Some((keys[i], s))
         _ => ()
       }
       i = i - 1
     }
-    found
+    Option::None
   }
-  for o in outs {
-    for q in o.quotes {
-      guard q.role == "agent" && q.ts != "" else { continue }
-      match msgs.last_key_by_ts(keys, q.ts) {
-        Some(k) =>
-        match msgs.said(k) {
-          Option::Some(m) if m.has_card => take(m.by_agent)
-          _ => ()
-        }
-        Option::None => ()
-      }
+  sfbase::answered_by(v.agents, still, fn(ts) {
+    guard msgs.last_key_by_ts(keys, ts) is Some(k) && msgs.said(k) is Some(m) && m.has_card else { return "" }
+    match newest(fn(s) { s.has_card && s.by_agent == m.by_agent }) {
+      Some((latest, _)) if latest == k => m.by_agent
+      _ => ""
     }
-    match last {
-      Some(m) if m.card is Some(_) && m.by.agent != "" && (m.decision is Some(d) && d.resolved && !d.dismissed) =>
-      take(m.by.agent)
-      _ => ()
+  }, fn() {
+    // (read whole only where it has a card, whose decision says who answers)
+    guard newest(fn(s) { !s.system }) is Some((k, s)) && s.has_card && s.by_agent != "" else { return "" }
+    let m = match card() {
+      Some((ck, c)) if ck == k => Some(c)
+      _ => msgs.get(k)
     }
-  }
-  out
+    match m {
+      Some(m) if m.decision is Some(d) && d.resolved && !d.dismissed => m.by.agent
+      _ => ""
+    }
+  })
 }
 
 ///|

@@ -121,26 +121,30 @@ test "a code not valid whole is not used: the station's text is read" {
   ncc_must(!i18n::code_valid(ncc_parse(five)), "five codes deep is not")
 }
 
-test "a failure's notice: its nested reason said first, what failed said under it, never its words in the station's language" {
+test "a failure's notice: what happened, why beside it, what failed said under it, never its words in the station's language" {
   let text = "⚠️ This turn failed: boom\n\n```\nboom: stack\n```"
   let code = "{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"boom\"},\"failed\":true}"
   let n = ncc_notice(ncc_chat([ncc_msg(1, text, code=code)], "zh")[0])
   ncc_must(j_bool(n, "failed"), "failed")
-  ncc_same(j_str(n, "words"), "本轮出错：boom", "the frame in the reader's language, the runtime's words as they came") // non-ui: the catalog's zh words, expected
+  ncc_same(j_str(n, "words"), "这轮出错了", "what happened, in the reader's language") // non-ui: the catalog's zh words, expected
+  ncc_same(j_str(n, "note"), "boom", "why, the runtime's words as they came")
   ncc_same(j_str(n, "detail"), "boom: stack", "what failed said under it")
-  // (a Said's code nested as `why`: said first, in the reader's language)
+  // (a reason that is all there is stays under it as well: its note goes once the chat goes on)
+  let bare = ncc_notice(ncc_chat([ncc_msg(1, "⚠️ This turn failed: boom", code=code)], "zh")[0])
+  ncc_must(j_str(bare, "note") == "boom" && j_str(bare, "detail") == "boom", "why, kept: " + base_codec::json_stringify(bare))
+  // (one longer than two lines is read with what failed alone)
+  let raw = "npm ERR! code ETIMEDOUT npm ERR! network request to https://registry.npmjs.org/ failed, reason: connect ETIMEDOUT"
+  let long = ncc_notice(ncc_chat([ncc_msg(1, "⚠️ This turn failed: " + raw, code="{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"" + raw + "\"},\"failed\":true}")], "zh")[0])
+  ncc_must(base_codec::json_get(long, "note").is_none() && j_str(long, "detail") == raw, "a long reason beside what happened: " + base_codec::json_stringify(long))
+  // (a Said's code nested as `why`, one with words of its own in `notice-codes.json`: Codex's to repair)
   let start = "{\"key\":\"station.notice.cannotStartWhy\",\"args\":{\"why\":{\"key\":\"station.updates.codexMissingHostChat\"}},\"failed\":true}"
   let s = ncc_notice(ncc_chat([ncc_msg(1, "⚠️ Couldn't start the agent: …", code=start)], "zh")[0])
-  // (Codex's to repair: the pill's own words of its reason, `notice-codes.json`)
-  ncc_same(j_str(s, "words"), "无法启动 agent：Codex 缺少执行组件，无法使用工具", "a nested reason's pill") // non-ui: the catalog's zh words, expected
-  // (only a start failure takes its reason's pill: a compact's with the same reason keeps its own words, no software)
+  ncc_same(j_str(s, "words"), "Codex 缺少执行组件，agent 没能启动", "a nested reason's own words") // non-ui: the catalog's zh words, expected
+  // (only a start failure takes its reason's words: a compact's with the same reason keeps its own, no software)
   let compact = "{\"key\":\"station.notice.compactFailed\",\"args\":{\"why\":{\"key\":\"station.updates.codexMissingHostChat\"}},\"failed\":true}"
   let c = ncc_notice(ncc_chat([ncc_msg(1, "⚠️ 无法压缩上下文：…", code=compact)], "en")[0])
-  ncc_same(
-    j_str(c, "words"),
-    "Couldn't compact the context: Codex is missing a component its tools need. Check and repair its installation in this station's software settings.",
-    "a compact's own words",
-  )
+  ncc_same(j_str(c, "words"), "Couldn't compact the context", "a compact's own words")
+  ncc_same(j_str(c, "note"), "Codex is missing a component its tools need. Check and repair its installation in this station's software settings", "why, beside them")
   ncc_must(base_codec::json_get(c, "software").is_none(), "a compact's failure is not Codex's to repair: " + base_codec::json_stringify(c))
   match notice_code_says(ncc_parse(compact), false) {
     Some(says) => ncc_must(says.software.is_none(), "no software of a compact's failure")
@@ -148,14 +152,98 @@ test "a failure's notice: its nested reason said first, what failed said under i
   }
 }
 
+test "what happened to an agent's context, or to its Codex, says no more than that: nothing of what comes next" {
+  for c in [
+    ("station.notice.afresh", "已换新上下文"), ("station.notice.afreshCold", "缓存过期了，已自动换新上下文"), // non-ui: the catalog's zh words, expected
+    ("station.notice.afreshCompactions", "上下文压缩了多次，已自动换新"), ("station.notice.afreshContinuing", "已换新上下文，任务接着做"), // non-ui: the catalog's zh words, expected
+    ("station.notice.afreshRefused", "Codex 拒绝了原来的上下文，已自动换新"), ("station.notice.afreshWaiting", "已换新上下文，等待和后台任务都保留了"), // non-ui: the catalog's zh words, expected
+    ("station.notice.cleared", "已清空上下文"), ("station.notice.codexUpdating", "Codex 版本太旧，已开始更新"), // non-ui: the catalog's zh words, expected
+  ] {
+    let n = ncc_notice(ncc_chat([ncc_msg(1, i18n::tr("en", c.0), code="{\"key\":\"" + c.0 + "\"}")], "zh")[0])
+    ncc_same(j_str(n, "words"), c.1, c.0)
+    for more in ["note", "then", "detail"] { ncc_must(base_codec::json_get(n, more).is_none(), c.0 + " says " + more) }
+  }
+}
+
+test "a notice from before codes that went on to promise or ask something is read as the code it would have now" {
+  for before in NC_BEFORE_CODES {
+    let (key, fails) = before
+    for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+      let mut said = i18n::tr(lang, key)
+      let args : Array[(String, base_codec::Json)] = []
+      for a in [("model", "Opus 5"), ("runtime", "Codex"), ("profile", "Work")] {
+        if said.contains("{" + a.0 + "}") {
+          said = said.replace("{" + a.0 + "}", a.1)
+          args.push((a.0, base_codec::json_str(a.1)))
+        }
+      }
+      let code = [("key", base_codec::json_str(key))]
+      if fails { code.push(("failed", base_codec::json_bool(true))) }
+      if args.length() > 0 { code.push(("args", base_codec::json_obj(args))) }
+      let mut text = if fails { "⚠️ " + said } else { said }
+      if key == "station.notice.noResultSaid" {
+        code.push(("restAt", base_codec::json_int(utf16_len(text + "\n\n"))))
+        text = text + "\n\n> All **done**\n>\n> - but the tests"
+      }
+      for reader in ["zh", "en"] {
+        let old = notice_shown(text, None, false, None, reader, "")
+        ncc_same(base_codec::json_stringify(old), base_codec::json_stringify(notice_shown(text, Some(base_codec::json_obj(code)), false, None, reader, "")), key + " in " + lang + " to " + reader)
+      }
+    }
+  }
+  // (read back, it is what happened alone)
+  let quota = ncc_msg(1, "⚠️ 额度已用完，恢复后自动继续") // non-ui: a station's words from before codes, given
+  let past = ncc_notice(ncc_chat([quota, ncc_msg(2, "Stopped the current task")], "zh")[0])
+  ncc_must(j_str(past, "words") == "额度用完了" && base_codec::json_get(past, "note").is_none(), "what happened: " + base_codec::json_stringify(past)) // non-ui: the catalog's zh words, expected
+  // (any other words are the station's as they are, as are a failure's said as none)
+  for text in ["⚠️ This turn failed; reply to retry it", "⚠️ 's limit is spent, not your quota; resumes on refill", "Agent exited; reply to resume"] {
+    ncc_same(j_str(notice_shown(text, None, false, None, "zh", ""), "words"), text.replace("⚠️ ", ""), "words of its own")
+  }
+}
+
 test "the words a notice quotes after its own (restAt) come from its text as they are" {
   let text = "Ada said on still.fail:\n\ncan you look at #42?"
   let code = "{\"key\":\"station.cc.said\",\"args\":{\"who\":\"Ada\"},\"restAt\":25}"
   let n = ncc_notice(ncc_chat([ncc_msg(1, text, code=code)], "zh")[0])
-  ncc_same(j_str(n, "words"), "Ada 在 still.fail 说：\n\ncan you look at #42?", "its own words in Chinese, the quote as it was") // non-ui: the catalog's zh words, expected
+  ncc_same(j_str(n, "words"), "Ada 在 still.fail 说：", "its own words in Chinese") // non-ui: the catalog's zh words, expected
+  ncc_same(j_str(n, "said"), "can you look at #42?", "the quote under them as it was")
   // (a restAt past the text is not used)
   let past = "{\"key\":\"station.cc.said\",\"args\":{\"who\":\"Ada\"},\"restAt\":999}"
   ncc_same(ncc_words(ncc_chat([ncc_msg(1, text, code=past)], "zh")[0]), "Ada 在 still.fail 说：", "a restAt past the end") // non-ui: the catalog's zh words, expected
+}
+
+test "a notice is a line or two of its own: what it quotes under them stands apart, a long cause is read with what failed" {
+  let raw = "Error: API Error: 529 overloaded_error: the service is over capacity (request req_1), try again in a while; see the status page"
+  let shown = fn(text : String) -> (String, String, String) {
+    let n = notice_of(text, false)
+    (j_str(n, "words"), j_str(n, "said"), j_str(n, "detail"))
+  }
+  // (a station from before codes: an agent's words it quoted, its marks out)
+  let head = "The agent did not reply in the chat; this is what it wrote last:"
+  for mark in ["⚠️ ", ""] {
+    let (words, said, detail) = shown(mark + head + "\n\n> All **done**\n>\n> - but the tests")
+    ncc_must(words == head && said == "All **done**\n\n- but the tests" && detail == "", mark + "quoted: " + words + " | " + said + " | " + detail)
+  }
+  // (more of a failure's own words under it, and a failure's cause too long to be the notice: what failed)
+  ncc_must(shown("⚠️ The turn failed\n\nboom at 1") == ("The turn failed", "", "boom at 1"), "a failure's second paragraph")
+  ncc_must(shown("Moved here\n\nboom at 1") == ("Moved here", "boom at 1", ""), "a fact's second paragraph")
+  ncc_must(shown("⚠️ This turn failed: " + raw) == ("This turn failed", "", raw), "a long cause")
+  ncc_must(shown("⚠️ This turn failed: " + raw + "\n\n```\nat 1\n```") == ("This turn failed", "", raw + "\n\nat 1"), "a long cause, and more of it")
+  ncc_must(shown("⚠️ This turn failed: boom") == ("This turn failed: boom", "", ""), "a short one stays where it was said")
+  ncc_must(shown("This went on: " + raw) == ("This went on: " + raw, "", ""), "of a failure alone")
+  // (what a line or two says after it, what to do of it as often as not, is its note, and is kept once that goes)
+  let moved = "This station stopped as the chat was being handed over to st1"
+  let next = "it goes on here, nothing of it went. Hand it over again once this station is up"
+  let old = notice_of("⚠️ " + moved + ": " + next, false)
+  ncc_must(j_str(old, "words") == moved && j_str(old, "note") == next && j_str(old, "detail") == next, "what to do of it: " + base_codec::json_stringify(old))
+  // (a code whose own words hold it, said by a new station)
+  let told = "{\"key\":\"station.cc.failed\",\"args\":{\"place\":\"#dev\",\"error\":\"" + raw + "\"},\"failed\":true}"
+  let coded = ncc_notice(ncc_chat([ncc_msg(1, "⚠️ …", code=told)], "en")[0])
+  ncc_must(!j_str(coded, "words").contains("529") && j_str(coded, "detail") == raw && base_codec::json_get(coded, "note").is_none(), "a coded one: " + base_codec::json_stringify(coded))
+  // (one whose words after it are the station's own: what to do is never put away, however long)
+  let denied = "{\"key\":\"station.session.cwdDeniedMac\",\"args\":{\"cwd\":\"/Users/ada/notes\",\"program\":\"node\"},\"failed\":true}"
+  let own = ncc_notice(ncc_chat([ncc_msg(1, "⚠️ …", code=denied)], "en")[0])
+  ncc_must(!j_str(own, "words").contains("System Settings") && j_str(own, "note").contains("System Settings") && j_str(own, "detail") == j_str(own, "note"), "the station's own: " + base_codec::json_stringify(own))
 }
 
 test "an edit's words carry their own code; words an edit changed with none are read as text" {

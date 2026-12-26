@@ -5,6 +5,7 @@
 // do, and its trouble with a safe next step.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "views"
 
@@ -146,14 +147,18 @@ fn pp_detail(v : base_codec::Json, fallback : String) -> String {
   }
 }
 
-fn pp_issue(title : String, detail : String, next : String, action : String, label : String) -> base_codec::Json {
+fn pp_issue_json(issue : core_bus::TypedProfileTrouble) -> base_codec::Json {
   base_codec::json_obj([
-    ("title", base_codec::json_str(title)),
-    ("detail", base_codec::json_str(detail)),
-    ("next", base_codec::json_str(next)),
-    ("action", base_codec::json_str(action)),
-    ("label", base_codec::json_str(label)),
+    ("title", base_codec::json_str(issue.title)),
+    ("detail", base_codec::json_str(issue.detail)),
+    ("next", base_codec::json_str(issue.next)),
+    ("action", base_codec::json_str(issue.action)),
+    ("label", base_codec::json_str(issue.label)),
   ])
+}
+
+fn pp_issue(title : String, detail : String, next : String, action : String, label : String) -> core_bus::TypedProfileTrouble {
+  core_bus::TypedProfileTrouble::{ title, detail, next, action, label }
 }
 
 /// The name of the provider a profile is on, as `SOURCES` says it ("" where it names none known).
@@ -167,32 +172,30 @@ fn pp_served_name(p : base_codec::Json) -> String {
   }
 }
 
-/// `profileTrouble`: a provider's or a check's state, with a safe next step; none where all is well.
-/// `may_set`: whether the viewer may change its station's settings, so may be told to set a proxy there.
-pub fn profile_trouble(p : base_codec::Json, lang : String, may_set~ : Bool = false) -> base_codec::Json {
+fn pp_trouble_typed(p : base_codec::Json, lang : String, may_set~ : Bool = false) -> Option[core_bus::TypedProfileTrouble] {
   let check = cj_at(p, "check")
   let quota = cj_at(p, "quota")
   let tr = fn(k : String) -> String { i18n::tr(lang, k) }
   if cj_string(quota, "state") == Some("blocked") {
-    return pp_issue(
+    return Some(pp_issue(
       tr("core-views.present.trouble.blocked"),
       pp_detail(quota, tr("core-views.present.trouble.blocked_detail")),
       tr("core-views.present.trouble.blocked_next"),
       "quota",
       tr("core-views.present.trouble.quota_again"),
-    )
+    ))
   }
   // A model server its station starts itself (Portato) that did not start: why, and a check to start it again.
   let serving = cj_at(p, "serving")
   if cj_string(serving, "state") == Some("failed") {
     let title = tr("core-views.present.profile.serving.failed")
-    return pp_issue(
+    return Some(pp_issue(
       title,
       pp_detail(base_codec::json_obj([("detail", cj_at(serving, "error"))]), title),
       i18n::tr(lang, "core-views.present.trouble.serving_next", [("name", pp_served_name(p))]),
       "check",
       tr("core-views.present.trouble.check_label"),
-    )
+    ))
   }
   let state = cj_string(check, "state")
   if state == Some("login") || state == Some("failed") {
@@ -200,43 +203,52 @@ pub fn profile_trouble(p : base_codec::Json, lang : String, may_set~ : Bool = fa
     let why = pp_detail(check, title)
     let machine = cj_true(p, "machine")
     if machine && state == Some("login") {
-      return pp_issue(title, why, tr("core-views.present.trouble.command_next"), "command", tr("core-views.present.trouble.command_label"))
+      return Some(pp_issue(title, why, tr("core-views.present.trouble.command_next"), "command", tr("core-views.present.trouble.command_label")))
     }
     let access = cj_at(p, "access")
     let kind = cj_string(access, "kind")
     let signs_in = kind == Some("subscription") || kind == Some("service") || cj_true(access, "login")
     if signs_in && !machine && state == Some("login") {
-      return pp_issue(title, why, tr("core-views.present.trouble.login_next"), "login", tr("core-views.present.trouble.login_label"))
+      return Some(pp_issue(title, why, tr("core-views.present.trouble.login_next"), "login", tr("core-views.present.trouble.login_label")))
     }
     if kind == Some("anthropic-api") || kind == Some("opencode-go") || kind == Some("api-provider") {
-      return pp_issue(title, why, tr("core-views.present.trouble.key_next"), "key", tr("core-views.present.trouble.key_label"))
+      return Some(pp_issue(title, why, tr("core-views.present.trouble.key_next"), "key", tr("core-views.present.trouble.key_label")))
     }
     if kind == Some("env") {
-      return pp_issue(title, why, tr("core-views.present.trouble.env_next"), "env", tr("core-views.present.trouble.env_label"))
+      return Some(pp_issue(title, why, tr("core-views.present.trouble.env_next"), "env", tr("core-views.present.trouble.env_label")))
     }
-    return pp_issue(title, why, tr("core-views.present.trouble.check_next"), "check", tr("core-views.present.trouble.check_label"))
+    return Some(pp_issue(title, why, tr("core-views.present.trouble.check_next"), "check", tr("core-views.present.trouble.check_label")))
   }
   if cj_string(quota, "state") == Some("unavailable") {
     // Its provider not reached at all, asked from this station (a lent one's allowance is what its host said): the
     // setting to look at is all there is to say, by the name the station's settings give it.
     if may_set && cj_true(quota, "unreachable") && cj_string(cj_at(p, "share"), "role") != Some("user") {
-      return pp_issue(
+      return Some(pp_issue(
         tr("core-views.present.trouble.unavailable"),
         i18n::tr(lang, "core-views.present.trouble.unreachable_proxy", [("setting", tr("web-pages.stations.agentEnv"))]),
         "",
         "quota",
         tr("core-views.present.trouble.quota_again"),
-      )
+      ))
     }
-    return pp_issue(
+    return Some(pp_issue(
       tr("core-views.present.trouble.unavailable"),
       pp_detail(quota, tr("core-views.present.trouble.unavailable_detail")),
       tr("core-views.present.trouble.unavailable_next"),
       "quota",
       tr("core-views.present.trouble.quota_again"),
-    )
+    ))
   }
-  base_codec::Json::Null
+  None
+}
+
+/// `profileTrouble`: a provider's or a check's state, with a safe next step; none where all is well.
+/// `may_set`: whether the viewer may change its station's settings, so may be told to set a proxy there.
+pub fn profile_trouble(p : base_codec::Json, lang : String, may_set~ : Bool = false) -> base_codec::Json {
+  match pp_trouble_typed(p, lang, may_set~) {
+    Some(issue) => pp_issue_json(issue)
+    None => base_codec::Json::Null
+  }
 }
 
 /// `strs`: the strings of a list.
@@ -323,35 +335,35 @@ fn pp_access_label(kind : String, lang : String) -> String {
 }
 
 /// `series`: models by series, newest first, those of no known series last as 其他.
-pub fn present_series(models : Array[String], lang : String) -> base_codec::Json {
+fn present_series_typed(models : Array[String], lang : String) -> core_bus::Rows[core_bus::TypedModelSeries] {
   let sorted = sort_model_order(models, lang)
   let names : Array[String] = []
   let lists : Array[Array[String]] = []
-  for i in 0..<sorted.length() {
-    let m = sorted[i]
+  for m in sorted {
     let fam = match model_family(m, lang) {
       Some(f) => f
       None => i18n::tr(lang, "core-views.present.models_other")
     }
     let mut found = -1
     for j in 0..<names.length() {
-      if found < 0 && names[j] == fam {
-        found = j
-      }
+      if found < 0 && names[j] == fam { found = j }
     }
-    if found >= 0 {
-      lists[found].push(m)
-    } else {
-      names.push(fam)
-      lists.push([m])
-    }
+    if found >= 0 { lists[found].push(m) } else { names.push(fam); lists.push([m]) }
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedModelSeries] = Array::with_capacity(names.length())
   for i in 0..<names.length() {
-    out.push(base_codec::json_obj([("name", base_codec::json_str(names[i])), ("models", ch_str_arr(lists[i]))]))
+    out.push(core_bus::TypedModelSeries::{ name: names[i], models: core_bus::Rows::of(lists[i]) })
   }
+  core_bus::Rows::of(out)
+}
+
+fn pp_series_json(rs : core_bus::Rows[core_bus::TypedModelSeries]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = Array::with_capacity(rs.items.length())
+  for s in rs.items { out.push(base_codec::json_obj([("name", base_codec::json_str(s.name)), ("models", ch_str_arr(s.models.items.to_array()))])) }
   base_codec::json_arr(out)
 }
+
+pub fn present_series(models : Array[String], lang : String) -> base_codec::Json { pp_series_json(present_series_typed(models, lang)) }
 
 /// Whether the bytes of `s` at `i` begin a white space JavaScript's `\s` takes, and how many bytes it is.
 fn pp_space_at(s : String, i : Int) -> Int {
@@ -439,14 +451,14 @@ pub fn exact_model_key(model : String) -> String { views::js_lower(views::js_tri
 
 /// `may_set`: `profile_trouble`'s.
 pub fn present_profile(p : base_codec::Json, lang : String, may_set~ : Bool = false) -> base_codec::Json {
-  present_profile_core(p, lang, true, false, may_set~)
+  present_profile_overlay(p, lang, true, false, may_set~).0
 }
 
 /// Shape-fit profile decoration: preserves every field that can affect `SH_Profile` conformance
 /// (including `decisionModels` for decision-only providers) while skipping expensive model-catalog
 /// formatting (`makers`, `names`, `series`, `checkLine`) whose outputs are always well-typed.
 pub fn present_profile_for_fit(p : base_codec::Json, lang : String) -> base_codec::Json {
-  present_profile_core(p, lang, false, true)
+  present_profile_overlay(p, lang, false, true).0
 }
 
 /// Update the first slot of a key, or append it in discovery order.
@@ -460,9 +472,416 @@ fn pp_index_set(fields : Array[(String, base_codec::Json)], index : Map[String, 
   }
 }
 
+struct ProfileEval {
+  check_text : String
+  check_tone : String
+  trouble : Option[core_bus::TypedProfileTrouble]
+  group : String
+  group_title : String
+  can_add_model : Bool
+  decision_only : Bool
+  decision_models_raw : base_codec::Json
+  decision_models : core_bus::Rows[String]
+  decision_text : Option[String]
+  uses : core_bus::Rows[String]
+  plan_text : String
+  uses_text : String
+  provider_name : Option[String]
+  provider_name_set : Bool
+  provider_mark : Option[String]
+  provider_mark_set : Bool
+  models : Option[ProfileModelsOut]
+  added : core_bus::Rows[String]
+  models_reading : Bool
+  kind_text : String
+  sign_in_provider : String
+  sign_in_kind : String
+  check_line : String
+  reauth_at : Option[Int64]
+}
+
+fn pp_opt_i64(o : base_codec::Json, key : String) -> Option[Int64] {
+  match po_finite_num(o, key) { Some(d) => Some(d.to_int64()); None => None }
+}
+
+fn pp_i64(o : base_codec::Json, key : String) -> Int64 { pp_opt_i64(o, key).unwrap_or(0L) }
+
+fn pp_rows_str(v : base_codec::Json) -> core_bus::Rows[String] { core_bus::Rows::of(pp_strs(v)) }
+
+fn pp_opt_rows_str(o : base_codec::Json, key : String) -> Option[core_bus::Rows[String]] {
+  match cj_get(o, key) {
+    Some(a) if a is base_codec::Json::Arr(_) => Some(pp_rows_str(a))
+    _ => None
+  }
+}
+
+fn pp_opt_str_entries(v : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedStrEntry]] {
+  guard v is base_codec::Json::Obj(fs) else { return None }
+  let out : Array[core_bus::TypedStrEntry] = Array::with_capacity(fs.length())
+  for f in fs { if f.1 is base_codec::Json::Str(s) { out.push(core_bus::TypedStrEntry::{ key: f.0, value: s }) } }
+  Some(core_bus::Fields::of(out))
+}
+
+fn pp_opt_str_map_entries(v : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedStrMapEntry]] {
+  guard v is base_codec::Json::Obj(fs) else { return None }
+  let out : Array[core_bus::TypedStrMapEntry] = Array::with_capacity(fs.length())
+  for f in fs { if pp_opt_str_entries(f.1) is Some(entries) { out.push(core_bus::TypedStrMapEntry::{ key: f.0, entries }) } }
+  Some(core_bus::Fields::of(out))
+}
+
+fn pp_opt_str_list_map_entries(v : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedStrListMapEntry]] {
+  guard v is base_codec::Json::Obj(fs) else { return None }
+  let out : Array[core_bus::TypedStrListMapEntry] = Array::with_capacity(fs.length())
+  for f in fs {
+    if f.1 is base_codec::Json::Obj(inner) {
+      let xs : Array[core_bus::TypedStrListEntry] = Array::with_capacity(inner.length())
+      for g in inner { if g.1 is base_codec::Json::Arr(_) { xs.push(core_bus::TypedStrListEntry::{ key: g.0, values: pp_rows_str(g.1) }) } }
+      out.push(core_bus::TypedStrListMapEntry::{ key: f.0, entries: core_bus::Fields::of(xs) })
+    }
+  }
+  Some(core_bus::Fields::of(out))
+}
+
+fn pp_env_vars(v : base_codec::Json) -> core_bus::Rows[core_bus::TypedEnvVar] {
+  let rows = cj_arr_of(v)
+  let out : Array[core_bus::TypedEnvVar] = Array::with_capacity(rows.length())
+  for row in rows {
+    out.push(core_bus::TypedEnvVar::{ key: cj_string(row, "key").unwrap_or(""), secret: cj_true(row, "secret"), value: cj_string(row, "value").unwrap_or("") })
+  }
+  core_bus::Rows::of(out)
+}
+
+fn pp_opt_stamps(v : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedStampEntry]] {
+  guard v is base_codec::Json::Obj(fs) else { return None }
+  let out : Array[core_bus::TypedStampEntry] = Array::with_capacity(fs.length())
+  for f in fs {
+    if f.1 is base_codec::Json::Obj(_) {
+      let at = match po_finite_num(f.1, "at") { Some(d) => if d == 0.0 { 0.0 } else { d }; None => 0.0 }
+      out.push(core_bus::TypedStampEntry::{
+        key: f.0,
+        stamp: core_bus::TypedStamp::{ at, ago: cj_string(f.1, "ago").unwrap_or(""), full: cj_string(f.1, "full").unwrap_or(""), until: cj_string(f.1, "until").unwrap_or(""), past: cj_true(f.1, "past") },
+      })
+    }
+  }
+  Some(core_bus::Fields::of(out))
+}
+
+fn pp_access(v : base_codec::Json) -> Option[core_bus::TypedAccess] {
+  if !cj_is_obj(v) { return None }
+  Some(core_bus::TypedAccess::{ kind: cj_string(v, "kind").unwrap_or(""), key: cj_string(v, "key").unwrap_or(""), provider: cj_string(v, "provider"), service: cj_string(v, "service"), endpoint: cj_string(v, "endpoint"), protocol: cj_string(v, "protocol"), login: cj_true(v, "login") })
+}
+
+fn pp_acp(v : base_codec::Json) -> Option[core_bus::TypedAcpSpec] {
+  if !cj_is_obj(v) { return None }
+  Some(core_bus::TypedAcpSpec::{ command: cj_string(v, "command").unwrap_or(""), args: pp_rows_str(cj_at(v, "args")), builtin: cj_string(v, "builtin") })
+}
+
+fn pp_login_job(v : base_codec::Json, known : Array[String]) -> Option[core_bus::TypedLoginJob] {
+  if !cj_is_obj(v) { return None }
+  Some(core_bus::TypedLoginJob::{ profile: cj_string(v, "profile").unwrap_or(""), runtime: known_runtime(known, cj_string(v, "runtime")), service: cj_string(v, "service"), provider: cj_string(v, "provider"), state: cj_string(v, "state").unwrap_or(""), url: cj_string(v, "url"), user_code: cj_string(v, "userCode"), error: cj_string(v, "error"), started_at: pp_i64(v, "startedAt"), expires_at: pp_i64(v, "expiresAt"), browser: cj_bool(v, "browser"), screen: cj_string(v, "screen") })
+}
+
+fn pp_check_of(v : base_codec::Json) -> Option[core_bus::TypedProfileCheck] {
+  guard cj_is_obj(v) else { return None }
+  let d = cj_at(v, "decision")
+  let decision = if cj_is_obj(d) { Some(core_bus::TypedDecisionCapability::{ state: cj_string(d, "state").unwrap_or(""), detail: cj_string(d, "detail").unwrap_or(""), model: cj_string(d, "model"), provider: cj_string(d, "provider") }) } else { None }
+  Some(core_bus::TypedProfileCheck::{
+    decision, plan: cj_string(v, "plan"), acp_model_names: pp_opt_str_entries(cj_at(v, "acpModelNames")),
+    model_efforts: pp_opt_str_list_map_entries(cj_at(v, "modelEfforts")), model_effort_defaults: pp_opt_str_map_entries(cj_at(v, "modelEffortDefaults")),
+    model_effort_errors: pp_opt_str_entries(cj_at(v, "modelEffortErrors")), state: cj_string(v, "state").unwrap_or(""), reason: cj_string(v, "reason"),
+    detail: cj_string(v, "detail").unwrap_or(""), models: pp_opt_rows_str(v, "models"), reauth_at: pp_opt_i64(v, "reauthAt"),
+    checked_at: pp_i64(v, "checkedAt"), time: pp_opt_stamps(cj_at(v, "time")),
+  })
+}
+
+fn pp_share(v : base_codec::Json) -> Option[core_bus::TypedProfileShare] {
+  guard cj_is_obj(v) else { return None }
+  let sel = cj_at(v, "selector")
+  let selector = if cj_is_obj(sel) {
+    let exprs = match cj_get(sel, "matchExpressions") {
+      Some(base_codec::Json::Arr(rows)) => {
+        let out : Array[core_bus::TypedShareSelectorExpression] = Array::with_capacity(rows.length())
+        for row in rows { out.push(core_bus::TypedShareSelectorExpression::{ key: cj_string(row, "key").unwrap_or(""), operator: cj_string(row, "operator").unwrap_or(""), values: pp_opt_rows_str(row, "values") }) }
+        Some(core_bus::Rows::of(out))
+      }
+      _ => None
+    }
+    Some(core_bus::TypedShareSelector::{ match_labels: pp_opt_str_entries(cj_at(sel, "matchLabels")), match_expressions: exprs, egress_group: cj_string(sel, "egressGroup") })
+  } else { None }
+  Some(core_bus::TypedProfileShare::{
+    id: cj_string(v, "id").unwrap_or(""), role: cj_string(v, "role").unwrap_or(""), host: cj_string(v, "host").unwrap_or(""),
+    origin: cj_string(v, "origin"), pool_name: cj_string(v, "poolName"), pool_settings: cj_bool(v, "poolSettings"),
+    pool_context_max: pp_opt_i64(v, "poolContextMax"), pool_session_max: pp_opt_i64(v, "poolSessionMax"),
+    allow: pp_opt_rows_str(v, "allow"), allow_auto: cj_bool(v, "allowAuto"), selector,
+    reachable: cj_bool(v, "reachable"), pausable: cj_bool(v, "pausable"), host_off: cj_bool(v, "hostOff"), users: pp_rows_str(cj_at(v, "users")),
+  })
+}
+
+fn pp_eval(o : base_codec::Json, runtime : Option[String], name : String, access : base_codec::Json, quota : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool, catalogs : Option[ProfileCatalogs], listed_only : Bool, may_set~ : Bool = false) -> ProfileEval {
+  let check = cj_at(o, "check")
+  let disabled_profile = cj_false(o, "enabled")
+  let blocked = cj_string(quota, "state") == Some("blocked")
+  let (check_text, check_tone) = if profile_host_disabled(o) {
+    (profile_host_disabled_text(o, "", lang), "amber")
+  } else if disabled_profile {
+    (i18n::tr(lang, "core-views.present.profile.disabled"), "neutral")
+  } else if blocked {
+    (i18n::tr(lang, "core-views.present.profile.blocked"), "red")
+  } else {
+    match pp_serving_text(cj_at(o, "serving"), lang) {
+      Some(serving) => serving
+      None => pp_check_text(check, lang)
+    }
+  }
+  let trouble = if disabled_profile { None } else { pp_trouble_typed(o, lang, may_set~) }
+  let (group, group_title) = if !listed_only {
+    let g = profile_group(o)
+    (g, profile_group_title(g, lang))
+  } else { ("", "") }
+  let kind = cj_string(access, "kind")
+  let mut decision_only = false
+  let mut can_add_model = false
+  let mut decision_models_raw = base_codec::json_arr([])
+  let mut decision_models : core_bus::Rows[String] = core_bus::Rows::of([])
+  let mut decision_text : Option[String] = None
+  if include_models || fit_only {
+    let src = match cj_string(access, "provider") { Some(pid) => fm_find(pid); None => None }
+    decision_only = match src {
+      Some(s) => s.decision.is_some() && s.chat.is_none() && s.responses.is_none() && s.anthropic.is_none()
+      None => false
+    }
+    can_add_model = (kind == Some("api-provider") && !decision_only) || kind == Some("env")
+    if decision_only {
+      let f = cj_at(check, "decision")
+      let raw_ms = if cj_string(f, "state") == Some("ready") {
+        match cj_get(f, "models") { Some(base_codec::Json::Null) | None => base_codec::json_arr([]); Some(x) => x }
+      } else { base_codec::json_arr([]) }
+      decision_models_raw = raw_ms
+      decision_models = pp_rows_str(raw_ms)
+      decision_text = if !fit_only {
+        let n = cj_arr_of(raw_ms).length()
+        let reason = cj_string(f, "reason").unwrap_or("")
+        Some(match pp_decision_reason(reason, n, lang) {
+          Some(w) => w
+          None => match cj_text(f, "detail") { Some(d) => d; None => i18n::tr(lang, "core-views.present.profile.decision_pending") }
+        })
+      } else { Some("") }
+    }
+  }
+  let service_id : Option[String] = if kind == Some("service") {
+    match cj_string(o, "service") { Some(s) => Some(s); None => cj_string(access, "service") }
+  } else { None }
+  let (uses_list, provider) = if listed_only && service_id == Some("colab") { ([], None) } else { pp_uses(o) }
+  let plan_text = profile_plan_text(o, lang)
+  let plain = (kind == Some("subscription") || kind == Some("env")) && !ch_has(uses_list, "decision")
+  let uses_text = if service_id == Some("colab") {
+    i18n::tr(lang, "core-views.present.uses.colab")
+  } else if plain { "" } else { fm_uses_text(uses_list, lang) }
+  let mut provider_name = cj_string(o, "providerName")
+  let mut provider_name_set = false
+  let mut provider_mark = cj_string(o, "providerMark")
+  let mut provider_mark_set = false
+  if service_id == Some("colab") {
+    provider_name = Some("Google Colab")
+    provider_name_set = !listed_only
+    provider_mark = Some("colab")
+    provider_mark_set = true
+  } else {
+    match provider {
+      Some((pname, mark)) => {
+        provider_name = Some(pname)
+        provider_name_set = !listed_only
+        provider_mark = match mark {
+          Some(m) => Some(m)
+          None => match cj_string(check, "icon") {
+            Some(ic) if ic.starts_with("data:image/") => Some(ic)
+            _ => None
+          }
+        }
+        provider_mark_set = true
+      }
+      None => ()
+    }
+  }
+  let mut models : Option[ProfileModelsOut] = None
+  let mut added : core_bus::Rows[String] = core_bus::Rows::of([])
+  let mut models_reading = false
+  if include_models {
+    let allowlist = cj_string(o, "modelPolicy") == Some("allowlist")
+    let key_of = if allowlist { exact_model_key } else { model_key }
+    let found_list = pp_strs(cj_at(check, "models"))
+    let found : Map[String, Bool] = Map::new()
+    for m in found_list { found.set(key_of(m), true) }
+    let added_arr : Array[String] = []
+    for m in pp_strs(cj_at(o, "named")) {
+      if !found.contains(key_of(m)) { added_arr.push(m) }
+    }
+    models = Some(pp_models_typed(o, lang, allowlist, key_of, catalogs))
+    added = core_bus::Rows::of(added_arr)
+    models_reading = !cj_is_obj(check) && !decision_only && kind != Some("service")
+  }
+  let kind_text = pp_kind_text_str(o, runtime, kind, lang, provider_name)
+  let (sign_in_provider, sign_in_kind) = if !listed_only {
+    let sign_in_access = if kind == Some("opencode-go") {
+      "opencode-go"
+    } else if cj_string(access, "provider") == Some("kimi-code") {
+      "kimi-code"
+    } else if cj_string(access, "provider") == Some("kimi-code-global") {
+      "kimi-code-global"
+    } else { "" }
+    fm_sign_in_of(runtime.unwrap_or(""), sign_in_access, service_id.unwrap_or(""), plan=cj_string(access, "plan").unwrap_or(""))
+  } else { ("", "") }
+  let check_line = if include_models {
+    let detail_of = cj_string(check, "detail").unwrap_or("")
+    let check_plan = if cj_string(check, "state") == Some("ok") { known_plan(cj_get(check, "plan")) } else { None }
+    let plan_part = if kind == Some("subscription") { check_plan.unwrap_or("") } else { "" }
+    let detail = pp_without_part(pp_without_part(pp_without_works(detail_of), name), plan_part)
+    if disabled_profile { "" }
+    else if cj_is_obj(check) {
+      let ultra = runtime == Some("claude") && match check_plan { Some(x) => mn_lower(x) == "ultra"; None => false }
+      pp_without_part(detail, if ultra { "max" } else { "" })
+    } else { i18n::tr(lang, "core-views.present.profile.never_checked") }
+  } else { "" }
+  let reauth_ok = !disabled_profile && cj_string(check, "state") == Some("ok")
+  let reauth_at = match cj_num(check, "reauthAt") {
+    Some(at) if reauth_ok && at > 0.0 => Some(at.to_int64())
+    _ => None
+  }
+  ProfileEval::{
+    check_text, check_tone, trouble, group, group_title, can_add_model, decision_only,
+    decision_models_raw, decision_models, decision_text, uses: core_bus::Rows::of(uses_list),
+    plan_text, uses_text, provider_name, provider_name_set, provider_mark, provider_mark_set,
+    models, added, models_reading, kind_text, sign_in_provider, sign_in_kind, check_line, reauth_at,
+  }
+}
+
+fn pp_build_typed(
+  o : base_codec::Json,
+  id : String,
+  name : String,
+  runtime : Option[String],
+  access : base_codec::Json,
+  ev : ProfileEval,
+  check_timed : base_codec::Json,
+  quota_timed : base_codec::Json,
+  team_limit_timed : base_codec::Json,
+  reauth_shown : Bool,
+  c : PresentClock,
+) -> core_bus::TypedProfile {
+  let (reauth_text, reauth_short) = match ev.reauth_at {
+    Some(at) if reauth_shown => (Some(reauth_text(at.to_double(), c)), Some(reauth_short(at.to_double(), c)))
+    _ => (None, None)
+  }
+  let (makers, names, series, models_text, available, disabled_models) = match ev.models {
+    Some(m) => (m.makers, m.names, m.series, m.text, m.available, m.disabled_models)
+    None => (core_bus::Fields::of([]), core_bus::Fields::of([]), core_bus::Rows::of([]), "", core_bus::Rows::of([]), core_bus::Rows::of([]))
+  }
+  let team_limit = if cj_is_obj(team_limit_timed) {
+    Some(core_bus::TypedTeamLimit::{ next_try_at: pp_i64(team_limit_timed, "nextTryAt"), time: pp_opt_stamps(cj_at(team_limit_timed, "time")) })
+  } else { None }
+  let known = runtime_words()
+  let runtimes_kept : Array[String] = []
+  for r in pp_strs(cj_at(o, "runtimes")) {
+    if known.contains(r) { runtimes_kept.push(r) }
+  }
+  core_bus::TypedProfile::{
+    labels: pp_opt_str_entries(cj_at(o, "labels")), id, name, email: cj_string(o, "email"), account: cj_string(o, "account"),
+    runtime: known_runtime(known, runtime), service: cj_string(o, "service"), runtimes: core_bus::Rows::of(runtimes_kept), access: pp_access(access),
+    acp: pp_acp(cj_at(o, "acp")), home: cj_string(o, "home").unwrap_or(""), home_exists: cj_true(o, "homeExists"),
+    model: cj_string(o, "model"), models: pp_rows_str(cj_at(o, "models")), named: pp_rows_str(cj_at(o, "named")),
+    disabled_models, models_saving: pp_opt_rows_str(o, "modelsSaving"), env: pp_env_vars(cj_at(o, "env")),
+    used_by: pp_rows_str(cj_at(o, "usedBy")), login_command: cj_string(o, "loginCommand").unwrap_or(""),
+    machine: cj_true(o, "machine"), background_on_message: cj_bool(o, "backgroundOnMessage"),
+    claude_artifacts: cj_bool(o, "claudeArtifacts"), max_concurrent_sessions: pp_opt_i64(o, "maxConcurrentSessions"),
+    context_default: pp_opt_i64(o, "contextDefault"), new_account_protection: cj_bool(o, "newAccountProtection"),
+    priority: pp_opt_i64(o, "priority"), direct_quota: cj_bool(o, "directQuota"), enabled: cj_bool(o, "enabled"),
+    fast: cj_bool(o, "fast"), check: pp_check_of(check_timed), login: pp_login_job(cj_at(o, "login"), known),
+    quota: core_bus::tp_quota_of(if cj_is_obj(quota_timed) { Some(quota_timed) } else { None }),
+    team_limit, check_text: ev.check_text, check_tone: ev.check_tone,
+    trouble: ev.trouble, group: ev.group, group_title: ev.group_title, makers, names, series, models_text,
+    available, added: ev.added, models_reading: ev.models_reading, uses: ev.uses, uses_text: ev.uses_text,
+    provider_name: ev.provider_name, provider_mark: ev.provider_mark, can_add_model: ev.can_add_model,
+    decision_only: ev.decision_only, decision_models: ev.decision_models, decision_text: ev.decision_text,
+    share: pp_share(cj_at(o, "share")), shareable: cj_bool(o, "shareable"), workspaces: pp_rows_str(cj_at(o, "workspaces")),
+    withheld: pp_rows_str(cj_at(o, "withheld")), serves: cj_bool(o, "serves"), kind_text: ev.kind_text,
+    plan_text: ev.plan_text, sign_in_provider: ev.sign_in_provider, sign_in_kind: ev.sign_in_kind,
+    check_line: ev.check_line, reauth_at: ev.reauth_at, reauth_text, reauth_short,
+  }
+}
+
+fn pp_put_eval_json(
+  fields : Array[(String, base_codec::Json)],
+  index : Map[String, Int],
+  put : (String, base_codec::Json) -> Unit,
+  ev : ProfileEval,
+  include_models : Bool,
+  fit_only : Bool,
+  listed_only : Bool,
+) -> Unit {
+  put("checkText", base_codec::json_str(ev.check_text))
+  put("checkTone", base_codec::json_str(ev.check_tone))
+  put("trouble", match ev.trouble { Some(t) => pp_issue_json(t); None => base_codec::Json::Null })
+  if !listed_only {
+    put("group", base_codec::json_str(ev.group))
+    put("groupTitle", base_codec::json_str(ev.group_title))
+  }
+  if include_models || fit_only {
+    put("canAddModel", base_codec::json_bool(ev.can_add_model))
+    if ev.decision_only {
+      put("decisionOnly", base_codec::json_bool(true))
+      put("decisionModels", ev.decision_models_raw)
+      put("decisionText", base_codec::json_str(ev.decision_text.unwrap_or("")))
+    }
+  }
+  if !listed_only { put("uses", ch_str_arr(ev.uses.items.to_array())) }
+  put("planText", base_codec::json_str(ev.plan_text))
+  put("usesText", base_codec::json_str(ev.uses_text))
+  if ev.provider_name_set { put("providerName", cj_opt_str(ev.provider_name)) }
+  if ev.provider_mark_set { put("providerMark", cj_opt_str(ev.provider_mark)) }
+  if fit_only {
+    put("makers", base_codec::json_obj([]))
+    put("names", base_codec::json_obj([]))
+    put("series", base_codec::json_arr([]))
+    put("modelsText", base_codec::json_str(""))
+    put("available", base_codec::json_arr([]))
+    put("disabledModels", base_codec::json_arr([]))
+    put("added", base_codec::json_arr([]))
+    put("modelsReading", base_codec::json_bool(false))
+    put("checkLine", base_codec::json_str(""))
+  } else if ev.models is Some(m) {
+    pp_put_models_json(m, put)
+    put("added", ch_str_arr(ev.added.items.to_array()))
+    put("modelsReading", base_codec::json_bool(ev.models_reading))
+  }
+  put("kindText", base_codec::json_str(ev.kind_text))
+  if !listed_only {
+    put("signInProvider", base_codec::json_str(ev.sign_in_provider))
+    put("signInKind", base_codec::json_str(ev.sign_in_kind))
+  }
+  if include_models { put("checkLine", base_codec::json_str(ev.check_line)) }
+  match ev.reauth_at {
+    Some(at) => put("reauthAt", base_codec::json_int64(at))
+    None if listed_only => { let _ = index.remove("reauthAt") }
+    None => if index.contains("reauthAt") {
+      let mut kept = 0
+      for i in 0..<fields.length() {
+        if fields[i].0 != "reauthAt" {
+          if kept != i { fields[kept] = fields[i] }
+          kept += 1
+        }
+      }
+      while fields.length() > kept { let _ = fields.pop() }
+    }
+  }
+}
+
 /// The list only needs the account fields. The detail page also needs the model catalog.
-fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool = false, catalogs : Option[ProfileCatalogs] = None, listed_only : Bool = false, may_set~ : Bool = false) -> base_codec::Json {
-  let fields = match p { base_codec::Json::Obj(fs) => fs.copy(); _ => return p }
+/// When `clock` is provided, also time `check`/`quota`/`teamLimit`/`reauthAt` and build `TypedProfile` in the same pass.
+fn present_profile_overlay(p : base_codec::Json, lang : String, include_models : Bool, fit_only : Bool = false, catalogs : Option[ProfileCatalogs] = None, listed_only : Bool = false, clock : Option[PresentClock] = None, may_set~ : Bool = false) -> (base_codec::Json, Option[core_bus::TypedProfile]) {
+  let fields = match p {
+    base_codec::Json::Obj(fs) => fs.copy()
+    _ => return (p, match clock { Some(c) => Some(present_profile_typed(p, c, catalogs~, may_set~)); None => None })
+  }
   let index : Map[String, Int] = Map::new()
   for i in 0..<fields.length() {
     if !index.contains(fields[i].0) { index.set(fields[i].0, i) }
@@ -478,238 +897,83 @@ fn present_profile_core(p : base_codec::Json, lang : String, include_models : Bo
     }
   }
   let o = base_codec::json_obj(fields)
-  let at = fn(k : String) -> base_codec::Json {
-    match index.get(k) { Some(i) => fields[i].1; None => base_codec::Json::Null }
-  }
-  let string = fn(k : String) -> Option[String] {
-    match at(k) { base_codec::Json::Str(v) => Some(v); _ => None }
-  }
-  if string("id").is_none() {
-    put("id", base_codec::json_str(""))
-  }
-  if string("name").is_none() {
-    put("name", base_codec::json_str(profile_name_of(o)))
-  }
-  if string("runtime") == Some("") {
-    put("runtime", base_codec::Json::Null)
-  }
-  if cj_is_obj(at("quota")) {
-    put("quota", legacy_codex_quota(o, lang))
-  }
+  let at = fn(k : String) -> base_codec::Json { match index.get(k) { Some(i) => fields[i].1; None => base_codec::Json::Null } }
+  let string = fn(k : String) -> Option[String] { match at(k) { base_codec::Json::Str(v) => Some(v); _ => None } }
+  let id = match string("id") { Some(v) => v; None => { put("id", base_codec::json_str("")); "" } }
+  let name = match string("name") { Some(v) => v; None => { let n = profile_name_of(o); put("name", base_codec::json_str(n)); n } }
+  let runtime = match string("runtime") { Some("") => { put("runtime", base_codec::Json::Null); None }; other => other }
+  let quota_in = at("quota")
+  let quota_norm = if cj_is_obj(quota_in) { let q = legacy_codex_quota(o, lang); put("quota", q); q } else { quota_in }
   let access0 = at("access")
-  if cj_string(access0, "kind") == Some("env") && cj_string(access0, "provider").is_some() {
-    put("access", cj_with(access0, "kind", base_codec::json_str("api-provider")))
+  let access = if cj_string(access0, "kind") == Some("env") && cj_string(access0, "provider").is_some() {
+    let a = cj_with(access0, "kind", base_codec::json_str("api-provider"))
+    put("access", a)
+    a
+  } else { access0 }
+  let ev = pp_eval(o, runtime, name, access, quota_norm, lang, include_models, fit_only, catalogs, listed_only, may_set~)
+  pp_put_eval_json(fields, index, put, ev, include_models, fit_only, listed_only)
+  match clock {
+    Some(c) => {
+      let check_raw = at("check")
+      let check_timed = if cj_is_obj(check_raw) { let t = present_times(check_raw, c); put("check", t); t } else { check_raw }
+      let quota_timed = if cj_is_obj(quota_norm) { let t = present_times(quota_norm, c); put("quota", t); t } else { quota_norm }
+      let tl_raw = at("teamLimit")
+      let tl_timed = if cj_is_obj(tl_raw) { let t = present_times(tl_raw, c); put("teamLimit", t); t } else { tl_raw }
+      let reauth_shown = ev.reauth_at is Some(_) && !index.contains("state") && c.now > 0L
+      let typed_p = pp_build_typed(o, id, name, runtime, access, ev, check_timed, quota_timed, tl_timed, reauth_shown, c)
+      match (typed_p.reauth_text, typed_p.reauth_short) {
+        (Some(t), Some(s)) => { put("reauthText", base_codec::json_str(t)); put("reauthShort", base_codec::json_str(s)) }
+        _ => ()
+      }
+      (o, Some(typed_p))
+    }
+    None => (if listed_only { base_codec::json_obj([("listed", profile_listed_row_fast(o, lang, index=Some(index)))]) } else { o }, None)
   }
-  let access = at("access")
-  let check = at("check")
-  let disabled_profile = at("enabled") is base_codec::Json::Bool(false)
-  let blocked = cj_string(at("quota"), "state") == Some("blocked")
-  let (text, tone) = if profile_host_disabled(o) {
-    (profile_host_disabled_text(o, "", lang), "amber")
-  } else if disabled_profile {
-    (i18n::tr(lang, "core-views.present.profile.disabled"), "neutral")
-  } else if blocked {
-    (i18n::tr(lang, "core-views.present.profile.blocked"), "red")
+}
+
+/// Build a `TypedProfile` directly from a raw overview profile without constructing an overlay JSON object
+/// or walking unrelated overview fields in `present_times`.
+fn present_profile_typed(p : base_codec::Json, c : PresentClock, catalogs : Option[ProfileCatalogs] = None, may_set~ : Bool = false) -> core_bus::TypedProfile {
+  let id = cj_string(p, "id").unwrap_or("")
+  let name = match cj_string(p, "name") { Some(n) => n; None => profile_name_of(p) }
+  let raw_rt = cj_string(p, "runtime")
+  let runtime = match raw_rt { Some("") => None; other => other }
+  let quota_in = cj_at(p, "quota")
+  let quota_norm = if cj_is_obj(quota_in) { legacy_codex_quota(p, c.lang) } else { quota_in }
+  let access0 = cj_at(p, "access")
+  let access_fixed = cj_string(access0, "kind") == Some("env") && cj_string(access0, "provider").is_some()
+  let access = if access_fixed { cj_with(access0, "kind", base_codec::json_str("api-provider")) } else { access0 }
+  let rt_fixed = raw_rt == Some("")
+  let q_fixed = !physical_equal(quota_norm, quota_in)
+  let o = if !rt_fixed && !q_fixed && !access_fixed && cj_string(p, "id").is_some() && cj_string(p, "name").is_some() {
+    p
   } else {
-    match pp_serving_text(at("serving"), lang) {
-      Some(serving) => serving
-      None => pp_check_text(check, lang)
-    }
+    let mut x = cj_with(cj_with(p, "id", base_codec::json_str(id)), "name", base_codec::json_str(name))
+    if rt_fixed { x = cj_with(x, "runtime", base_codec::Json::Null) }
+    if q_fixed { x = cj_with(x, "quota", quota_norm) }
+    if access_fixed { x = cj_with(x, "access", access) }
+    x
   }
-  put("checkText", base_codec::json_str(text))
-  put("checkTone", base_codec::json_str(tone))
-  put("trouble", if disabled_profile { base_codec::Json::Null } else { profile_trouble(o, lang, may_set~) })
-  if !listed_only {
-    let group = profile_group(o)
-    put("group", base_codec::json_str(group))
-    put("groupTitle", base_codec::json_str(profile_group_title(group, lang)))
-  }
-  let kind = cj_string(access, "kind")
-  let mut decision_only = false
-  if include_models || fit_only {
-    let src = match cj_string(access, "provider") {
-      Some(pid) => fm_find(pid)
-      None => None
-    }
-    decision_only = match src {
-      Some(s) => s.decision.is_some() && s.chat.is_none() && s.responses.is_none() && s.anthropic.is_none()
-      None => false
-    }
-    put("canAddModel", base_codec::json_bool((kind == Some("api-provider") && !decision_only) || kind == Some("env")))
-    if decision_only {
-      let f = cj_at(check, "decision")
-      let models = if cj_string(f, "state") == Some("ready") {
-        match cj_get(f, "models") {
-          Some(base_codec::Json::Null) | None => base_codec::json_arr([])
-          Some(x) => x
-        }
-      } else {
-        base_codec::json_arr([])
-      }
-      put("decisionOnly", base_codec::json_bool(true))
-      put("decisionModels", models)
-      if !fit_only {
-        let n = cj_arr_of(models).length()
-        let reason = match cj_string(f, "reason") {
-          Some(r) => r
-          None => ""
-        }
-        let words = match pp_decision_reason(reason, n, lang) {
-          Some(w) => w
-          None =>
-          match cj_text(f, "detail") {
-            Some(d) => d
-            None => i18n::tr(lang, "core-views.present.profile.decision_pending")
-          }
-        }
-        put("decisionText", base_codec::json_str(words))
-      } else {
-        put("decisionText", base_codec::json_str(""))
-      }
-    }
-  }
-  let service_id : Option[String] = if kind == Some("service") {
-    match string("service") {
-      Some(s) => Some(s)
-      None => cj_string(access, "service")
-    }
-  } else {
-    None
-  }
-  let (uses_list, provider) = if listed_only && service_id == Some("colab") { ([], None) } else { pp_uses(o) }
-  if !listed_only { put("uses", ch_str_arr(uses_list)) }
-  put("planText", base_codec::json_str(profile_plan_text(o, lang)))
-  let plain = (kind == Some("subscription") || kind == Some("env")) && !ch_has(uses_list, "decision")
-  let uses_text = if service_id == Some("colab") {
-    i18n::tr(lang, "core-views.present.uses.colab")
-  } else if plain {
-    ""
-  } else {
-    fm_uses_text(uses_list, lang)
-  }
-  put("usesText", base_codec::json_str(uses_text))
-  let mut provider_name = at("providerName")
-  if service_id == Some("colab") {
-    provider_name = base_codec::json_str("Google Colab")
-    if !listed_only { put("providerName", provider_name) }
-    put("providerMark", base_codec::json_str("colab"))
-  } else {
-    match provider {
-      Some((name, mark)) => {
-        provider_name = base_codec::json_str(name)
-        if !listed_only { put("providerName", provider_name) }
-        let eff_mark = match mark {
-          Some(m) => Some(m)
-          None => match cj_string(check, "icon") {
-            Some(ic) if ic.starts_with("data:image/") => Some(ic)
-            _ => None
-          }
-        }
-        put("providerMark", cj_opt_str(eff_mark))
-      }
-      None => ()
-    }
-  }
-  if fit_only {
-    put("makers", base_codec::json_obj([]))
-    put("names", base_codec::json_obj([]))
-    put("series", base_codec::json_arr([]))
-    put("modelsText", base_codec::json_str(""))
-    put("available", base_codec::json_arr([]))
-    put("disabledModels", base_codec::json_arr([]))
-    put("added", base_codec::json_arr([]))
-    put("modelsReading", base_codec::json_bool(false))
-    put("checkLine", base_codec::json_str(""))
-  } else if include_models {
-    let allowlist = cj_string(o, "modelPolicy") == Some("allowlist")
-    let key_of = if allowlist { exact_model_key } else { model_key }
-    let found_list = pp_strs(cj_at(check, "models"))
-    let found : Map[String, Bool] = Map::new()
-    for i in 0..<found_list.length() {
-      found.set(key_of(found_list[i]), true)
-    }
-    let added : Array[String] = []
-    let named = pp_strs(cj_at(o, "named"))
-    for i in 0..<named.length() {
-      if !found.contains(key_of(named[i])) {
-        added.push(named[i])
-      }
-    }
-    pp_models(o, lang, allowlist, key_of, catalogs, put)
-    put("added", ch_str_arr(added))
-    put("modelsReading", base_codec::json_bool(!cj_is_obj(check) && !decision_only && kind != Some("service")))
-  }
-  put("kindText", pp_kind_text(o, kind, lang, provider_name))
-  if !listed_only {
-    let sign_in_access = if kind == Some("opencode-go") {
-      "opencode-go"
-    } else if cj_string(access, "provider") == Some("kimi-code") {
-      "kimi-code"
-    } else if cj_string(access, "provider") == Some("kimi-code-global") {
-      "kimi-code-global"
-    } else {
-      ""
-    }
-    let runtime = match cj_string(o, "runtime") {
-      Some(r) => r
-      None => ""
-    }
-    let (sign_provider, sign_kind) = fm_sign_in_of(runtime, sign_in_access, match service_id { Some(s) => s; None => "" }, plan=cj_string(access, "plan").unwrap_or(""))
-    put("signInProvider", base_codec::json_str(sign_provider))
-    put("signInKind", base_codec::json_str(sign_kind))
-  }
-  if include_models {
-    let detail_of = match cj_string(check, "detail") {
-      Some(d) => d
-      None => ""
-    }
-    let named_as = match cj_string(o, "name") {
-      Some(n) => n
-      None => ""
-    }
-    let check_plan = if cj_string(check, "state") == Some("ok") { known_plan(cj_get(check, "plan")) } else { None }
-    let plan_part = if kind == Some("subscription") { match check_plan { Some(x) => x; None => "" } } else { "" }
-    let detail = pp_without_part(pp_without_part(pp_without_works(detail_of), named_as), plan_part)
-    let check_line = if disabled_profile {
-      ""
-    } else if cj_is_obj(check) {
-      let ultra = cj_string(o, "runtime") == Some("claude") && match check_plan { Some(x) => mn_lower(x) == "ultra"; None => false }
-      pp_without_part(detail, if ultra { "max" } else { "" })
-    } else {
-      i18n::tr(lang, "core-views.present.profile.never_checked")
-    }
-    put("checkLine", base_codec::json_str(check_line))
-  }
-  let reauth_ok = !disabled_profile && cj_string(check, "state") == Some("ok")
-  match cj_num(check, "reauthAt") {
-    Some(at) if reauth_ok && at > 0.0 => put("reauthAt", base_codec::json_int64(at.to_int64()))
-    _ if listed_only => { let _ = index.remove("reauthAt") }
-    _ => if index.contains("reauthAt") {
-      let mut kept = 0
-      for i in 0..<fields.length() {
-        if fields[i].0 != "reauthAt" {
-          if kept != i { fields[kept] = fields[i] }
-          kept += 1
-        }
-      }
-      while fields.length() > kept { let _ = fields.pop() }
-    }
-  }
-  if listed_only { base_codec::json_obj([("listed", profile_listed_row_fast(o, lang, index=Some(index)))]) } else { o }
+  let ev = pp_eval(o, runtime, name, access, quota_norm, c.lang, true, false, catalogs, false, may_set~)
+  let check_raw = cj_at(o, "check")
+  let check_timed = if cj_is_obj(check_raw) { present_times(check_raw, c) } else { check_raw }
+  let quota_timed = if cj_is_obj(quota_norm) { present_times(quota_norm, c) } else { quota_norm }
+  let tl_raw = cj_at(o, "teamLimit")
+  let tl_timed = if cj_is_obj(tl_raw) { present_times(tl_raw, c) } else { tl_raw }
+  let reauth_shown = ev.reauth_at is Some(_) && cj_get(o, "state").is_none() && c.now > 0L
+  pp_build_typed(o, id, name, runtime, access, ev, check_timed, quota_timed, tl_timed, reauth_shown, c)
 }
 
 /// `kindText`: what it is, in a word: the machine's own login, its provider, else its kind of account.
-fn pp_kind_text(o : base_codec::Json, kind : Option[String], lang : String, provider_name : base_codec::Json) -> base_codec::Json {
-  if cj_true(o, "machine") {
-    return base_codec::json_str(i18n::tr(lang, "core-views.present.profile.machine"))
-  }
-  if cj_string(o, "runtime") == Some("acp") {
-    if qoder_profile_edition(o) is Some(edition) { return base_codec::json_str(runtime_label(edition)) }
-    return base_codec::json_str(i18n::tr(lang, "core-views.flow.acp"))
+fn pp_kind_text_str(o : base_codec::Json, runtime : Option[String], kind : Option[String], lang : String, provider_name : Option[String]) -> String {
+  if cj_true(o, "machine") { return i18n::tr(lang, "core-views.present.profile.machine") }
+  if runtime == Some("acp") {
+    if qoder_profile_edition(o) is Some(edition) { return runtime_label(edition) }
+    return i18n::tr(lang, "core-views.flow.acp")
   }
   match provider_name {
-    base_codec::Json::Null => base_codec::json_str(pp_access_label(match kind { Some(k) => k; None => "" }, lang))
-    x => x
+    Some(n) => n
+    None => pp_access_label(kind.unwrap_or(""), lang)
   }
 }
 

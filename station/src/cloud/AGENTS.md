@@ -34,7 +34,7 @@
 ## Lock tests
 
 - Moved-workspace tests: `station/test/lock-moved-model.test.ts`, `station/test/lock-left-out.test.ts`, `station/test/lock-moved-joined.test.ts`, `station/test/lock-moved-pin.test.ts`, `station/test/device-builds.test.ts`, `station/test/lock-heads.test.ts`, `station/test/lock-root-out.test.ts`.
-- World simulation (`station/test/lock-world-sim.ts`, run by `station/test/lock-world-1.test.ts` to `-3`): passes when failures match `KNOWN_SEEDS` and `KNOWN_TOLD` exactly. Remove any entry that now passes so those tables only shrink.
+- World simulation (`station/test/lock-world-stations.ts`, run by `station/test/lock-world-1.test.ts` to `-3`): passes when failures match `KNOWN_SEEDS` and `KNOWN_TOLD` exactly. Remove any entry that now passes so those tables only shrink.
 - Fork-choice model runners (`station/test/lock-fork-choice.test.ts`, `station/test/lock-roster.test.ts`, `station/test/lock-roster4.test.ts`) assert model soundness. Use `LOCK_FORK_*`, `LOCK_ROSTER_*`, and `LOCK_ROSTER4_*` for full counts.
 
 ## Cloud TCP entries

@@ -992,6 +992,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#compute.managedMade(workspace, id, externalId);
   }
 
+  recoverSandbox(workspace: string, id: string, station: string, externalId: number) {
+    return this.#compute.recoverSandbox(workspace, id, station, externalId);
+  }
+
   managedFailed(workspace: string, id: string, leftAtProvider: boolean) {
     return this.#compute.managedFailed(workspace, id, leftAtProvider);
   }

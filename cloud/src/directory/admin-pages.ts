@@ -286,7 +286,7 @@ function userWhere(filter: string, now: number, admins: string): { users: Query 
  * the same second and made then after its id, then those of the same second made before, then those seen before, each
  * a range of the index read in its order.
  */
-export function usersBySeen(where: Query, since: number, before: number | null, at: [number, number, string] | null, limit: number): Query[] {
+export function usersBySeen(where: Query, since: number, before: number | null, at: [number, number, string] | [number, number] | null, limit: number): Query[] {
   // (seen after `since`, the one lower bound of the index's range: 0, or a week ago for those active; and before
   // `before`, its one upper bound, for those dormant: a month ago)
   const read = (seek: string, args: SqlStorageValue[]): Query => [`SELECT 0 AS p, u.sub AS t, u.sub, u.email, u.created_at AS created, u.last_seen AS seen FROM users u INDEXED BY users_by_seen
@@ -295,7 +295,7 @@ export function usersBySeen(where: Query, since: number, before: number | null, 
   // (a cursor at or past the upper bound: from the bound on; one within it, its ranges all within it)
   if (before !== null && at[0] >= before) return [read(" AND u.last_seen < ?", [before])];
   return [
-    read(" AND u.last_seen = ? AND u.created_at = ? AND u.sub > ?", [at[0], at[1], at[2]]),
+    ...(at.length === 3 ? [read(" AND u.last_seen = ? AND u.created_at = ? AND u.sub > ?", [at[0], at[1], at[2]])] : []),
     read(" AND u.last_seen = ? AND u.created_at < ?", [at[0], at[1]]),
     read(" AND u.last_seen < ?", [at[0]]),
   ];
@@ -523,9 +523,12 @@ export class DirectoryAdminPages {
     const made = (r: Row): Key => [-(r.created as number), r.p as number, r.t as number | string];
     let after: [number, number, number | string] | null = from === null ? null : [-(from[sort === "seen" ? 1 : 0] as number), from[sort === "seen" ? 2 : 1] as number, from[sort === "seen" ? 3 : 2] as number | string];
     if (sort === "seen") {
+      if (from !== null && (from[0] as number) > 0) return [];
       const seen = from === null || (from[0] as number) < 0;
       if (seen && where.users) {
-        const at: [number, number, string] | null = from === null ? null : [-(from[0] as number), -(from[1] as number), from[3] as string];
+        const at: [number, number, string] | [number, number] | null = from === null ? null
+          : from[2] === 0 ? [-(from[0] as number), -(from[1] as number), from[3] as string]
+          : [-(from[0] as number), -(from[1] as number)];
         // (active: seen this week, said as the range's lower bound, not as a condition besides)
         // (and dormant: seen before a month ago, its upper bound; never seen, it is among those after)
         const [active, dormant] = [filter === "active", filter === "dormant"];
@@ -552,6 +555,7 @@ export class DirectoryAdminPages {
    * its id). Bare ones have no machine seen; stale ones were seen before a week ago, said as the range's upper bound.
    */
   #workspacesActive(filter: string, from: Key | null, limit: number, now: number, admins: string, older: string): { row: Row; key: Key }[] {
+    if (from !== null && (from[0] as number) > 0) return [];
     const out: { row: Row; key: Key }[] = [];
     const seen = from === null || (from[0] as number) < 0;
     const stale = filter === "stale";
@@ -649,7 +653,11 @@ export class DirectoryAdminPages {
     const from = keyOfCursor(ask.cursor, CODES.shapes.created!);
     let at: Key | null = null;
     if (from !== null) {
-      const code = this.#db.one("SELECT code FROM invite_codes WHERE rowid = ?", from[1]!)?.code;
+      const code = this.#db.one(
+        "SELECT code FROM invite_codes WHERE rowid = ? AND (CASE WHEN created_at > 0 THEN created_at ELSE 0 END) = ?",
+        from[1]!,
+        -(from[0] as number),
+      )?.code;
       at = typeof code === "string" ? [from[0]!, code] : [from[0]!];
     }
     const filter = CODES.filters.includes(ask.filter ?? "") ? ask.filter! : "all";
@@ -699,7 +707,8 @@ export class DirectoryAdminPages {
    */
   adminUser(id: string): { user: AdminUser; workspaces: AdminWorkspace[]; codes: InviteCodeView[] } | { pending: AdminPending } {
     if (id.startsWith("email:")) {
-      const r = this.#db.one("SELECT email, beta, may_create, added_at FROM pending WHERE email = ?", id.slice("email:".length));
+      const email = id.slice("email:".length).trim().toLowerCase();
+      const r = email ? this.#db.one("SELECT email, beta, may_create, added_at FROM pending WHERE email = ?", email) : undefined;
       if (!r || r.email === "") fail(404, "user_not_found");
       return { pending: { email: r!.email as string, beta: Boolean(r!.beta), may_create: Boolean(r!.may_create), added_at: r!.added_at as number } };
     }
@@ -729,7 +738,7 @@ export class DirectoryAdminPages {
     workspaceLatestSeen(this.#db);
     const u = this.#db.one(`SELECT COUNT(*) AS total, COALESCE(SUM(f_active), 0) AS active, COALESCE(SUM(f_new), 0) AS made, COALESCE(SUM(f_stuck), 0) AS stuck,
       MIN(CASE WHEN f_active THEN seen END) AS active_from, MIN(CASE WHEN f_new THEN created END) AS new_from,
-      MIN(CASE WHEN created > ${now - 12 * 7 * DAY} AND created <= ${now} THEN created + ((${now} - created) / ${7 * DAY} + 1) * ${7 * DAY} END) AS weeks_turn,
+      MIN(CASE WHEN created > ${now - 12 * 7 * DAY} AND created <= ${now} THEN created + ((${now} - created) / ${7 * DAY} + 1) * ${7 * DAY} WHEN created > ${now} THEN created END) AS weeks_turn,
       ${ends.map((end, i) => `COALESCE(SUM(created > 0 AND created > ${end - 7 * DAY} AND created <= ${end}), 0) AS w${i}`).join(", ")}
       FROM (${userRows(now, false)}) WHERE p = 0`, this.#admins())!;
     const { newest, older } = this.#versions();

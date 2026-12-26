@@ -207,12 +207,18 @@ fn stories(tips : sf::TipLayer, layer? : () -> Option[view::View]) -> Array[Stor
     file: "link_node.mbt",
     api: [("link_node.mbt", "link_node")],
     play: Option::None,
-    about: "文字链接，可带图标或箭头。",
+    about: "文字链接，可带图标或箭头。按下的事在办时，字的位置换成转圈，占的地方不变。",
     cases: [("文字、图标、箭头", fn(card) {
       side_by_side(card, fn(r) {
         sf::link_node(r, fn() { "查看详情" }, fn() { }, loc="src/sfstorybook/stories.mbt:306:15-306:59@stillfail") |> ignore
         sf::link_node(r, fn() { "打开网页" }, fn() { }, icon="external", loc="src/sfstorybook/stories.mbt:307:15-307:76@stillfail") |> ignore
         sf::link_node(r, fn() { "全部设置" }, fn() { }, chevron=true, loc="src/sfstorybook/stories.mbt:308:15-308:73@stillfail") |> ignore
+      })
+    }), ("在办（按「停止重试」开始，按「好了」结束）", fn(card) {
+      let busy = kept(false)
+      side_by_side(card, fn(r) {
+        sf::link_node(r, fn() { "停止重试" }, fn() { busy.set(true) }, busy=fn() { busy.get() }, loc="src/sfstorybook/stories.pion@stillfail") |> ignore
+        sf::link_node(r, fn() { "好了" }, fn() { busy.set(false) }, loc="src/sfstorybook/stories.pion@stillfail") |> ignore
       })
     })],
   }, Story::{

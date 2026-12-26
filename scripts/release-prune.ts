@@ -114,6 +114,7 @@ const installer = (key: string) => {
  * installers its deltas are from, by group. */
 const appFeeds = (feeds: Record<string, string>) => {
   const current = new Map<string, string>();
+  const deltaCurrent = new Map<string, string>();
   const pinned = new Map<string, Set<string>>();
   const offered = new Set<string>();
   const bases = new Map<string, Set<string>>();
@@ -135,13 +136,20 @@ const appFeeds = (feeds: Record<string, string>) => {
     if (!feed.endsWith(".json")) continue;
     let f: any;
     try { f = JSON.parse(text); } catch { continue; }
-    if (!Number.isSafeInteger(f?.versionCode) || typeof f.file !== "string" || !Array.isArray(f.deltas)) continue;
+    if (!Number.isSafeInteger(f?.versionCode) || typeof f.file !== "string") continue;
+    // Only JSON offers deltas. YML can already name the next installer.
+    const target = installer(f.file);
+    if (target) {
+      const prev = deltaCurrent.get(target.group);
+      if (!prev || older(prev, target.version)) deltaCurrent.set(target.group, target.version);
+    }
+    if (!Array.isArray(f.deltas)) continue;
     for (const d of f.deltas) {
       const base = Number.isSafeInteger(d?.from) ? installer(baseFile(f.file, f.versionCode, d.from)) : null;
       if (base) bases.set(base.group, (bases.get(base.group) ?? new Set()).add(base.version));
     }
   }
-  return { current, pinned, offered, bases };
+  return { current, deltaCurrent, pinned, offered, bases };
 };
 
 /** The installers of `keys` newer than the version their feed names (a release being put, or never to be a feed). */
@@ -242,7 +250,7 @@ export function doomedOf(
   putAt: ReadonlyMap<string, number> = new Map(),
   webDeltaBases?: ReadonlySet<string> | null,
 ): string[] {
-  const { current, pinned, offered, bases } = appFeeds(feeds);
+  const { current, deltaCurrent, pinned, offered, bases } = appFeeds(feeds);
   // The station's feeds: by channel, the build each names, the archives (by sha256) it names as its own or as a base
   // of its deltas, and its deltas.
   const station = new Map<string, { build: number; named: Set<string>; deltas: Set<string> }>();
@@ -350,12 +358,13 @@ export function doomedOf(
       return !stationIncluded.has(key);
     }
     const file = installer(key);
-    const named = file && current.get(file.group);
-    if (!file || !named || !older(file.version, named)) {
-      // (a delta to the build its feed names that the feed does not offer: made by a run before this one's)
-      return !!file && !!named && file.extra.endsWith(".delta") && file.version === named && !offered.has(key);
+    if (!file) return false;
+    if (file.extra.endsWith(".delta")) {
+      const target = deltaCurrent.get(file.group);
+      return !!target && !older(target, file.version) && !offered.has(key);
     }
-    if (file.extra.endsWith(".delta")) return !offered.has(key);
+    const named = current.get(file.group);
+    if (!named || !older(file.version, named)) return false;
     if (pinned.get(file.group)?.has(file.version)) return false;
     if (file.extra === ".blockmap" || file.extra === ".sig") {
       if (!file.beta) return false;

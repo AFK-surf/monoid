@@ -190,7 +190,7 @@ fn chat_body_rows(kept : ChatBodyKept, v : sfbase::ChatView, all : Array[sfbase:
   // (an agent whose card what is on its way from here answers: at work from the frame it is sent, under the key its
   // line will have once the core says so (Entry::id), its line coming with the answer, after the agents' lines the
   // core says: sfbase's answered_at, as row_keys has it)
-  for a in sfbase::answered_at(v, list) {
+  for a in sfbase::answered_at(v, still) {
     list.push(.Working(a))
     at_keys.push("act:" + a.key)
   }
@@ -1206,20 +1206,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       }
     }
   }
-  let whole_hidden_retry_ts = fn() -> String {
-    let v = (here.view)()
-    if v.newer || !v.outbox.is_empty() || v.messages.is_empty() {
-      return ""
-    }
-    let trailing = v.messages[v.messages.length() - 1]
-    for a in v.agents {
-      if sfbase::at_work(a) && sfbase::retry_notice_hides_working(trailing, a) {
-        return trailing.ts
-      }
-    }
-    ""
-  }
-  let whole = ChatBodyList::of_made(fn() { rows.get() }, rest=fn() { if !rows.watched() { rows.dispose() } }, hidden_retry_ts=whole_hidden_retry_ts)
+  let whole = ChatBodyList::of_made(fn() { rows.get() }, rest=fn() { if !rows.watched() { rows.dispose() } })
   // (the list as the core's rows and what is on its way make it, before what is held out of it: below)
   let listed_seqs = fn() -> ChatSeqs {
     match by_key() {
@@ -1242,12 +1229,6 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       match by_key() {
         Some(l) => (l.taken)()
         Option::None => (whole.taken)()
-      }
-    },
-    hidden_retry_ts: fn() {
-      match by_key() {
-        Some(l) => (l.hidden_retry_ts)()
-        Option::None => (whole.hidden_retry_ts)()
       }
     },
     keys: fn() {
@@ -1588,7 +1569,6 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
       (rest_body.v)()
     },
     taken: listed.taken,
-    hidden_retry_ts: listed.hidden_retry_ts,
     keys: fn() { keys.get() },
     keys_index: staged.index,
     row_meta: meta,
@@ -2512,14 +2492,16 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
         picked_of_by(p, key)
         // (across the column's middle as it is drawn, on the page's way to another width: as a message of one's own
         // goes with the right edge (by - 2·across past where it is laid out) and the words at the left with the left
-        // (no more than the column's own across), its pill goes half of the one, its middle with the drawn middle,
-        // never stepping where the column is laid out anew (sfbase's column_laid))
+        // (no more than the column's own across), a fact goes half of the one, its middle with the drawn middle,
+        // never stepping where the column is laid out anew (sfbase's column_laid); its agent's row stands at the left
+        // with the words)
         p.offset_snapped(.By(fn() {
+          if sfbase::notice_stands(m()) { return (0.0, 0.0) }
           let c = sfbase::column_laid(chat, p)
           (c.by / 2.0 - c.across, 0.0)
         }), loc="src/sfpages/chat_body_node.pion@stillfail")
         |> ignore
-        notice_said_node(p, src, here, key, side, top, m, keeps.opened, keeps.copied, hidden_retry_ts=rows.hidden_retry_ts) |> ignore
+        notice_said_node(p, src, here, key, side, top, m, keeps.opened, keeps.copied) |> ignore
       }
       KNoticeGroup => {
         picked_of_by(p, key)
@@ -2618,7 +2600,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
             _ => None
           }
         }
-        frame(fn(b) { chat_stuck_node(b, src, here, fn() { None }, sw_of, keeps.opened, keeps.copied, width=fn() { (here.width)() - 2.0 * side() }) })
+        frame(fn(b) { message_standing_node(b, src, here, fn() { None }, sw_of, keeps.opened, keeps.copied) })
       }
       KArchived => frame(fn(b) { chat_archived_node(b, src, here) })
       KAway => frame(fn(b) { chat_away_node(b, src, here) })

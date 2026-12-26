@@ -42,9 +42,9 @@ fn StrippedSaid::strip(self : StrippedSaid, topic : String, part : String, v : c
   } else {
     match part {
       "archiving" => collections::opt_map(core_bus::archiving_of(base), fn(a) { core_bus::TypedView::StationPart(core_bus::TypedStationPart::Archiving(a)) })
-      "profiles" => Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Profiles(core_bus::profiles_of(base))))
-      "machineLogins" => Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(base))))
-      "logins" => Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(base))))
+      "profiles" => core_bus::view_read("stationPart profiles", text)
+      "machineLogins" => core_bus::view_read("stationPart machineLogins", text)
+      "logins" => core_bus::view_read("stationPart logins", text)
       "updates" => Some(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Updates(core_bus::software_versions_of(base))))
       "copies" => collections::opt_map(core_bus::copies_of(base), fn(c) { core_bus::TypedView::StationPart(core_bus::TypedStationPart::Copies(c)) })
       _ => Option::None

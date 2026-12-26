@@ -498,100 +498,6 @@ let list_none_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Muted)
 // origin: chat_notice_pill_node.mbt:112:1:35:35
 let empty_words : ui::TextStyle = ui::text_style(size=.Meta, color=.Muted, center=true)
 
-// origin: chat_notice_pill_node.mbt:253:1:39:39
-let notice_pill_size : ui::TextSize = .Meta
-
-// origin: chat_notice_pill_node.mbt:257:1:41:41
-let notice_pill_leading : ui::Leading = .L7
-
-// origin: chat_notice_pill_node.mbt:276:1:31:31
-fn notice_pill() -> ui::Style {
-  style_kept(10, fn() {
-    if comma_look_set.untracked() {
-      ui::css("max_w=Full px=S1_5 py=S0_5 radius=Md")
-    } else {
-      ui::css("max_w=Full px=S3_5 py=S1_5 radius=Xl4 bg=Hover")
-    }
-  })
-}
-
-// origin: chat_notice_pill_node.mbt:280:1:36:36
-fn notice_pill_open() -> ui::Style {
-  style_kept(11, fn() {
-    if comma_look_set.untracked() {
-      ui::css("max_w=Full px=S3 py=S1_5 radius=Md bg=Hover")
-    } else {
-      notice_pill().then(ui::css("radius=Xl1_5"))
-    }
-  })
-}
-
-// origin: chat_notice_pill_node.mbt:284:1:38:38
-fn notice_pill_failed() -> ui::Style {
-  style_kept(12, fn() { notice_pill() })
-}
-
-// origin: chat_notice_pill_node.mbt:288:1:43:43
-fn notice_pill_failed_open() -> ui::Style {
-  style_kept(13, fn() { notice_pill_open() })
-}
-
-// origin: chat_notice_pill_node.mbt:294:1:36:36
-fn notice_pill_line() -> ui::Style {
-  css_kept(14, "row align=AEnd")
-}
-
-// origin: chat_notice_pill_node.mbt:300:1:41:41
-fn notice_pill_line_open() -> ui::Style {
-  css_kept(15, "row align=AStart justify=JCenter")
-}
-
-// origin: chat_notice_pill_node.mbt:304:1:42:42
-fn notice_pill_words_room() -> ui::Style {
-  css_kept(16, "clip")
-}
-
-// origin: chat_notice_pill_node.mbt:309:1:42:42
-fn notice_pill_count_room() -> ui::Style {
-  css_kept(17, "pl=S1_5 justify=JEnd")
-}
-
-// origin: chat_notice_pill_node.mbt:314:1:47:47
-let notice_pill_count_words : ui::TextStyle = ui::text_style(size=notice_pill_size, leading=notice_pill_leading, weight=ui::Weight::Medium, wrap=false)
-
-// origin: chat_notice_pill_node.mbt:324:1:43:43
-fn notice_pill_detail_room() -> ui::Style {
-  css_kept(18, "w=Full pt=S1_5 gap=S1_5")
-}
-
-// origin: chat_notice_pill_node.mbt:328:1:35:35
-fn notice_pill_end() -> ui::Style {
-  css_kept(19, "row align=AEnd")
-}
-
-// origin: chat_notice_pill_node.mbt:333:1:40:40
-fn notice_pill_dot_room() -> ui::Style {
-  css_kept(20, "px=S1_5")
-}
-
-// origin: chat_notice_pill_node.mbt:337:1:39:39
-let notice_pill_dot : ui::TextStyle = ui::text_style(size=.Meta, leading=.L7, color=.A(.Fg, .O60), wrap=false)
-
-// origin: chat_notice_pill_node.mbt:341:1:46:46
-let notice_pill_dot_failed : ui::TextStyle = notice_pill_dot.then(ui::text_style(color=.A(ui::Color::Danger, .O60)))
-
-// origin: chat_notice_pill_node.mbt:356:1:39:39
-let notice_pill_act : ui::TextStyle = ui::text_style(size=.Meta, leading=.L7, color=.Fg, wrap=false)
-
-// origin: chat_notice_pill_node.mbt:360:1:44:44
-let notice_pill_act_busy : ui::TextStyle = notice_pill_act.then(ui::text_style(color=.A(.Fg, .O50)))
-
-// origin: chat_notice_pill_node.mbt:364:1:46:46
-let notice_pill_act_failed : ui::TextStyle = notice_pill_act.then(ui::text_style(color=ui::Color::Danger))
-
-// origin: chat_notice_pill_node.mbt:368:1:51:51
-let notice_pill_act_failed_busy : ui::TextStyle = notice_pill_act.then(ui::text_style(color=.A(ui::Color::Danger, .O50)))
-
 // origin: chat_notice_pill_node.mbt:425:1:35:35
 let color_swatch_chosen : Int64 = 0xFFFFFF29L
 
@@ -3566,7 +3472,7 @@ let panel_row_icon_w : Double = ui::Space::px(.S5)
 
 /// A panel's row's cut note's room (panel_row_node's `note_cut`): what its label leaves, its words at its end.
 fn panel_row_note_room() -> ui::Style {
-  css_kept(456, "row w=Grow(1.0) min_w=S0 justify=JEnd align=AFirstLine")
+  css_kept(19, "row w=Grow(1.0) min_w=S0 justify=JEnd align=AFirstLine")
 }
 
 /// A panel's row's cut note's words: quiet, on one line, cut short where they have not the room.
@@ -8389,7 +8295,7 @@ fn count_chip_row() -> ui::Style {
 }
 
 fn count_chip_row_hug() -> ui::Style {
-  style_kept(458, fn() { ui::css("row min_h=S8 px=S2_5 gap=S2 align=ACenter").then(ui::style(radius=look_radius(side_row_radius))) })
+  style_kept(20, fn() { ui::css("row min_h=S8 px=S2_5 gap=S2 align=ACenter").then(ui::style(radius=look_radius(side_row_radius))) })
 }
 
 // origin: tokens.mbt:2317:5:36:36
@@ -8676,7 +8582,7 @@ fn sheet_title_row() -> ui::Style {
 /// band (`sheet_grab_h`), 5pt under the grabber, its title and its end on one middle at least a 32pt button tall,
 /// 4pt over what it holds; 51pt from the sheet's top to its foot where the grabber's band and `sheet_title_row` take 73pt.
 fn sheet_title_row_compact() -> ui::Style {
-  style_kept(455, fn() { ui::style(row=true, w=.Full, align=.ACenter, gap=.S2, min_h=.Fixed(32.0), mt=room(-10.0), pb=.S1, px=room(sheet_panel_sides)) })
+  style_kept(18, fn() { ui::style(row=true, w=.Full, align=.ACenter, gap=.S2, min_h=.Fixed(32.0), mt=room(-10.0), pb=.S1, px=room(sheet_panel_sides)) })
 }
 
 ///|
@@ -9001,12 +8907,12 @@ let waiting_failed_edge : Double = 2.0
 
 // origin: waiting_tile_node.mbt:93:1:37:37
 fn waiting_tile_veil() -> ui::Style {
-  css_kept(447, "bg=Veil align=ACenter justify=JCenter")
+  css_kept(10, "bg=Veil align=ACenter justify=JCenter")
 }
 
 // origin: way.mbt:19:1:28:28
 fn way_part() -> ui::Style {
-  css_kept(448, "row align=ACenter")
+  css_kept(11, "row align=ACenter")
 }
 
 // origin: way.mbt:24:1:32:32

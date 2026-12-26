@@ -6658,6 +6658,7 @@ jobs:
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           MONOID_CI: ${{ vars.MONOID_CI }}
+          STILLFAIL_DELTAS_OUT: ${{ runner.temp }}/deltas-mac
         run: python3 .github/mac_signing.py run -- sh .github/release-desktop-both.sh "$RUNNER_TEMP/release" "$RUNNER_TEMP/monoid"
       - name: Sign and verify the beta Mac app without publishing
         if: github.ref != 'refs/heads/main'
@@ -6686,15 +6687,56 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           set -eu
-          rm -f "$RUNNER_TEMP/hand.out" "$RUNNER_TEMP/sf-put.log" "$RUNNER_TEMP/monoid-hand.out" "$RUNNER_TEMP/monoid-hand.key" "$RUNNER_TEMP/monoid-put.log"
+          rm -f "$RUNNER_TEMP/hand.out" "$RUNNER_TEMP/sf-put.log" "$RUNNER_TEMP/sf-deltas-put.log" "$RUNNER_TEMP/monoid-hand.out" "$RUNNER_TEMP/monoid-hand.key" "$RUNNER_TEMP/monoid-put.log"
           (
             unset MONOID_CLOUDFLARE_API_TOKEN
             build=$STILLFAIL_BUILD
+            deltas_dir="$RUNNER_TEMP/deltas-mac"
+            deltas_feed="$deltas_dir/mac/beta/latest.json"
+            deltas_pid=""
+            if [ -f "$deltas_feed" ] && node -e '
+              const fs = require("fs"), path = require("path");
+              const [dir, feedPath, origPath] = process.argv.slice(1);
+              let f, orig;
+              try {
+                f = JSON.parse(fs.readFileSync(feedPath, "utf8"));
+                orig = JSON.parse(fs.readFileSync(origPath, "utf8"));
+              } catch { process.exit(1); }
+              const safe = (p) => typeof p === "string" && p.endsWith(".delta") && !p.startsWith("/") && !p.split("/").some((s) => !s || s === "." || s === "..");
+              const ok = f.versionCode === orig.versionCode && f.file === orig.file &&
+                f.sha256 === orig.sha256 && f.size === orig.size &&
+                Array.isArray(f.deltas) && f.deltas.length > 0 &&
+                f.raw && typeof f.raw.sha256 === "string" && Number.isSafeInteger(f.raw.size) &&
+                f.deltas.every((d) => safe(d?.file) && typeof d.sha256 === "string" && Number.isSafeInteger(d.size) && fs.existsSync(path.join(dir, d.file)));
+              process.exit(ok ? 0 : 1);
+            ' "$deltas_dir" "$deltas_feed" "$RUNNER_TEMP/release/mac/beta/latest.json"; then
+              sh scripts/release-put.sh --files "$deltas_dir" > "$RUNNER_TEMP/sf-deltas-put.log" 2>&1 &
+              deltas_pid=$!
+            elif [ -d "$deltas_dir" ]; then
+              echo "::warning::still.fail's beta Mac deltas were incomplete: leaving original feed for put-mac"
+              rm -rf "$deltas_dir"
+            fi
+            sf_files_rc=0
             if [ "$RUNNER_ENVIRONMENT" = "self-hosted" ]; then
               export STILLFAIL_RELEASE_CACHE_KEY="desktop/stillfail-beta-0.1.$build-arm64-mac.zip"
               export STILLFAIL_RELEASE_CACHE_SOURCE="$GITHUB_WORKSPACE/pion/app/out/mac/stillfail-beta-$build-arm64-mac.zip"
             fi
-            sh scripts/release-put.sh --files "$RUNNER_TEMP/release"
+            sh scripts/release-put.sh --files "$RUNNER_TEMP/release" || sf_files_rc=$?
+            if [ -n "$deltas_pid" ]; then
+              deltas_rc=0
+              wait "$deltas_pid" || deltas_rc=$?
+              echo "--- still.fail deltas put ---"
+              [ -f "$RUNNER_TEMP/sf-deltas-put.log" ] && cat "$RUNNER_TEMP/sf-deltas-put.log"
+              if [ "$deltas_rc" -eq 0 ] && [ -z "$(find "$deltas_dir" -type f -name '*.delta' -print -quit)" ]; then
+                cp "$deltas_feed" "$RUNNER_TEMP/release/mac/beta/latest.json"
+              else
+                echo "::warning::still.fail's beta Mac deltas were not all uploaded (exit $deltas_rc): leaving original feed for put-mac"
+              fi
+              rm -rf "$deltas_dir"
+            fi
+            if [ "$sf_files_rc" -ne 0 ]; then
+              exit "$sf_files_rc"
+            fi
             sh scripts/release-put.sh --hand "$RUNNER_TEMP/release" > "$RUNNER_TEMP/hand.out"
           ) > "$RUNNER_TEMP/sf-put.log" 2>&1 &
           sf_pid=$!
@@ -7948,6 +7990,10 @@ jobs:
         run: |
           set -eu
           rm -rf "$RUNNER_TEMP/deltas"
+          if [ "${PART:-}" = mac ] && [ -f "$RUNNER_TEMP/release/mac/beta/latest.json" ] && node -e 'try { const f = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(Array.isArray(f.deltas) && f.deltas.length > 0 && f.raw && typeof f.raw.sha256 === "string" && Number.isSafeInteger(f.raw.size) && f.deltas.every((d) => typeof d?.file === "string" && d.file.endsWith(".delta") && typeof d?.sha256 === "string" && Number.isSafeInteger(d?.size)) ? 0 : 1); } catch { process.exit(1); }' "$RUNNER_TEMP/release/mac/beta/latest.json"; then
+            echo "deltas: already built and uploaded by desktop"
+            exit 0
+          fi
           node scripts/release-deltas.ts "$RUNNER_TEMP/release" --into "$RUNNER_TEMP/deltas" --deadline 150
       - id: put-deltas
         name: Put its deltas (files, then amend feed; failures leave original feed intact)

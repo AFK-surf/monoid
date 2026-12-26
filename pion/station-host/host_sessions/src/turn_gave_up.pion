@@ -8,6 +8,9 @@ import "station_store"
 struct TurnEnds {
   // The words said in the chat of a turn given up, by session, until its opener is told them as the turn's end.
   gave_up : Map[String, (String, String)]
+  // The last turn, by session, whose runtime said mid-turn that its model is at capacity, and where that was written: the
+  // entry's thread, seq and ts (overload_retry.pion).
+  overload_said : Map[String, (String, (Int64, Int64, String))]
   // The turns that ended waiting on a person as before, by session, whose own wait still runs (kept_ask.pion).
   kept_waits : Map[String, String]
   profiles : ProfilesSeen
@@ -22,7 +25,7 @@ struct TurnEnds {
 }
 
 fn TurnEnds::new() -> TurnEnds {
-  TurnEnds::{ gave_up: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new() }
+  TurnEnds::{ gave_up: Map::new(), overload_said: Map::new(), kept_waits: Map::new(), profiles: ProfilesSeen::new(), limit_checks: Map::new(), stop_kept: Map::new(), opens: Map::new(), starts: Map::new(), changed_runs: Map::new(), held_posts: Map::new() }
 }
 
 // Session `key` where it still goes on here: not archived, nor handed over or on its way.

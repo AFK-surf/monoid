@@ -5,7 +5,7 @@ import "ui"
 import "view"
 
 // A button at work and one that cannot be pressed (button_node, way_in_button_node, icon_button_node, a heading's
-// action_node), words pressed in a line (text_action_node, words_at_work_node), a choice on its way
+// action_node), words pressed in a line (text_action_node, link_node, words_at_work_node), a choice on its way
 // (capsule_chooser_node) and a way of telling asked for (way_tile_node): what each shows, and that nothing moves for it.
 
 ///|
@@ -335,9 +335,9 @@ test "a way-in button at work: a spinner where its words were, the pill as it wa
 }
 
 ///|
-test "words pressed in a line, at work (an action's, a link's, a small panel's button): a spinner as big as they are where they were, the line and what is after them where they were; no press taken till they are back" {
+test "words pressed in a line, at work (an action's, a link's, one with its arrow, a small panel's button): a spinner as big as they are where they were, the line and what is after them where they were; no press taken till they are back" {
   for fs in [1.0, 1.3, 2.0] {
-    for kind in ["action", "link", "panel"] {
+    for kind in ["action", "link", "panel", "way", "opens"] {
       let busy = signals::signal(false, same=fn(a, b) { a == b })
       let pressed = signals::ref_new(0)
       let line : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
@@ -351,6 +351,8 @@ test "words pressed in a line, at work (an action's, a link's, a small panel's b
           match kind {
             "action" => text_action_node(row, words, press, style=look, busy=at_work, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
             "link" => tap_text_node(row, words, press, busy=at_work, loc="src/controls/button_work_wbtest_test.pion@ui")
+            "way" => link_node(row, words, press, busy=at_work, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
+            "opens" => link_opens_node(row, words, fn(_ : view::View) { press() }, chevron=true, busy=at_work, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
             _ => panel_button_node(row, words, press, busy=at_work, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
           }
           words_node(row, fn() { "Stop" }, look, loc="src/controls/button_work_wbtest_test.pion@ui") |> ignore
@@ -358,23 +360,28 @@ test "words pressed in a line, at work (an action's, a link's, a small panel's b
       })
       let tag = "\{kind}, words at \{bw_n(fs)}"
       let size = match kind {
-        "action" => theme().t.meta
+        "action" | "way" | "opens" => theme().t.meta
         "link" => 15.0
         _ => signals::untracked(fn() { ui::style_words(panel_button_words).size })
       }
       let role = if kind == "link" { view::Role::Link } else { view::Role::Button }
-      let words = collections::opt_unwrap(t.rect_of("Change"))
+      // (what gives way: the words, the arrow after them with them)
+      let words = if kind == "opens" { t.get(role, label="Change").rect } else { collections::opt_unwrap(t.rect_of("Change")) }
+      let strokes = fn() { collections::arr_filter(t.drawn_shapes(), fn(l) { (l.5 & 0xFFL) > 0L }).length() }
+      let arrow = strokes()
+      if (kind == "opens") != (arrow > 0) { panic("\{tag}: \{arrow} strokes of an arrow") }
       let places = fn() { (collections::opt_unwrap(line.v).rect(), t.get(role, label="Change").rect, t.rect_of("Stop")) }
       let at = places()
       let steady = fn() { if places() != at { panic("\{tag}: the line, what is pressed or what is after it moved") } }
       busy.set(true)
       bw_frames(t, 300.0, steady)
       bw_in_place(t, words, words, ui::sp_at(fs, size), tag)
+      if strokes() > 0 { panic("\{tag}: at work, its arrow still shows") }
       if !t.get(role, label="Change").disabled { panic("\{tag}: at work, said to be pressed") }
       t.click(role, label="Change")
       busy.set(false)
       bw_frames(t, 300.0, steady)
-      if !(bw_shown(t, words) is (true, None)) { panic("\{tag}: its words not back") }
+      if !(bw_shown(t, words) is (true, None)) || strokes() != arrow { panic("\{tag}: its words not back") }
       t.click(role, label="Change")
       t.draw()
       if pressed.v != 1 { panic("\{tag}: pressed \{pressed.v} times, once at rest") }

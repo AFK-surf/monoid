@@ -49,6 +49,9 @@ test "$failed" = 0
   ["Runner's pid", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/runner_proc_win_test.exe" pion/station-host/host_upkeep/native/runner_proc_win_test.c
 "$RUNNER_TEMP/runner_proc_win_test.exe"`],
+  ["Private writes", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/share_files_win_test.exe" pion/station-host/host_upkeep/native/share_files_win_test.c -lws2_32
+"$RUNNER_TEMP/share_files_win_test.exe"`],
   ["Reader", String.raw`out=$("$(node scripts/native.ts file pion-reader win32-x64)" --version)
 echo "$out"
 echo "$out" | grep -q 'modes:'

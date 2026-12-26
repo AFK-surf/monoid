@@ -224,8 +224,8 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
           !(row.moving)()
         }
         let visible = fn() {
-          let ml = if message_inline(here) { 0.0 } else { -sf::message_avatar_reach }
-          let start = ml + ui::Space::S6.px() - 2.0 * ring_room + ui::Space::S2.px()
+          // (its picture out in the margin, its words begin where the messages' do: activity_face_out)
+          let start = if message_inline(here) { ui::Space::S6.px() - 2.0 * ring_room + ui::Space::S2.px() } else { 0.0 }
           let stop = if stop_visible() {
             ui::Space::S6.px() + ui::Space::S1.px()
           } else {
@@ -241,7 +241,7 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
           // shows beside it, the rest whole)
           line.cuts(.Is(true), loc="src/sfpages/message_working_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
           line.box(fn(face) {
-            sf::style_node(face, fn() { activity_face() }, loc="src/sfpages/message_working_node.pion@stillfail")
+            sf::style_node(face, fn() { if message_inline(here) { activity_face() } else { activity_face_out() } }, loc="src/sfpages/message_working_node.pion@stillfail")
             // (away, its picture and its ring with it drawn nowhere, its room kept: one binding for all of it, bound once a
             // message's picture first flies from it, at that cause; there in full till then)
             let faded = signals::ref_new(false)

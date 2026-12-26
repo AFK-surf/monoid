@@ -1,15 +1,23 @@
-// still.fail's notices on a chat's page, 1:1 with `client/core-ts/src/views/views.ts`: each as `shownMessage` and
-// `#shown` make it (`noticeOf`, a runtime not installed said with installing it, a failure about a runtime's software
-// with repairing or updating it, `reportable` where the station takes bug reports), a notice under the viewer's
-// message that waits for a runtime (`blockedUnder`), the one a failed or paused turn names offering to try again or go
-// on (`retrySession`, `againSession`, `continueSession`, `reassignSession`), the same failure said again and again
-// folded into one (`foldNotices`) and the notice's words read as Markdown (`drawn`).
+// still.fail's notices on a chat's page: each as its station's code or text says it (a runtime not installed said with
+// installing it, a failure about a runtime's software with repairing or updating it, `reportable` where the station takes
+// bug reports), a notice under the viewer's message that waits for a runtime (`blocked_under`), the one a failed or
+// paused turn names saying how its agent stands there (`standing`) and offering to try again or go on (`retry_session`,
+// `again_session`, `continue_session`, `compact_session`, `reassign_session`), the same failure said again and again
+// folded into one (`fold_notices`), what no longer holds let go of (`settle_notices`) and the words read as Markdown
+// (`notice_md`).
+//
+// A notice says two kinds of thing. What happened (`words`, `detail`, `lines`, `said`) is true for as long as the chat is
+// read. What comes of it (`standing`, `note` and every offer) holds only while its agent still stands there, or, of one
+// no turn names, until the chat goes on: a notice that is only history never says what will happen or what to do.
 
 import "base_codec"
 import "core_bus"
 import "i18n"
 import "session_state"
 import "store"
+
+/// Past every notice a chat has: when its agents went on, while one runs a turn (`went_on_at`).
+let NOTICE_PAST_ALL : Int64 = 9223372036854775807L
 
 /// What a chat's notices are said with beyond its entries: its station's overview (`feedback`, `continueFailed`,
 /// `updates`, `profiles`), whether the viewer manages its workspace (an owner or an admin), the product's name, and
@@ -26,6 +34,11 @@ pub struct NoticeContext {
 pub fn NoticeContext::new(overview : base_codec::Json, manages : Bool, brand : String, origin : String = "", profile_name : Option[(String) -> Option[String]] = None, run_change : Option[(base_codec::Json, String) -> Array[(String, base_codec::Json)]] = None) -> NoticeContext {
   let name = match profile_name { Some(read) => read; None => fn(id : String) -> Option[String] { notice_profile_name(overview, id) } }
   NoticeContext::{ overview, manages, brand, origin, profile_name: name, run_change }
+}
+
+/// Whether the station has no account `id` any more, which only one that said its accounts tells.
+fn NoticeContext::account_gone(self : NoticeContext, id : String) -> Bool {
+  id != "" && j_is_obj(Some(self.overview)) && (self.profile_name)(id).is_none()
 }
 
 /// None read of the station: still.fail's name, nothing offered.
@@ -173,8 +186,9 @@ pub fn install_view(runtime : String, updates : Array[base_codec::Json], manages
   })
 }
 
-/// The shortcut at the end of a failure about a runtime's software (`softwareNoticeView`): repairing it, updating
-/// it, how that goes while it runs, or the station's software settings; and what failed where an update failed.
+/// What a failure about a runtime's software offers (`softwareNoticeView`): repairing it, updating it, or the station's
+/// software settings; while one runs, how that goes (`title`, `percent`); where one failed, that it did (`title`), the
+/// same again, and what failed.
 pub fn software_notice_view(
   runtime : String,
   prefer_repair : Bool,
@@ -187,29 +201,32 @@ pub fn software_notice_view(
     match v { Some(u) => j_bool(u, k); None => false }
   }
   let state = match v { Some(u) => j_opt_str(u, "state"); None => None }
+  let name = match v {
+    Some(u) => j_opt_str(u, "name").unwrap_or(runtime_label(runtime))
+    None => runtime_label(runtime)
+  }
   let said = fn(kind : String, action : String) -> core_bus::TypedNoticeSoftware {
-    core_bus::TypedNoticeSoftware::{ runtime, kind, action }
+    core_bus::TypedNoticeSoftware::{ runtime, kind, action, title: None, percent: None }
   }
   if state == Some("updating") {
-    let repairing = prefer_repair || has("repairable")
-    let percent = match v { Some(u) => nv_int(u, "percent"); None => None }
-    let action = match percent {
-      Some(p) => {
-        let args = [("percent", p.to_string())]
-        if repairing { i18n::tr(lang, "core-views.notice.repairingPercent", args) }
-        else { i18n::tr(lang, "core-views.notice.updatingPercent", args) }
-      }
-      None => if repairing { i18n::tr(lang, "core-views.notice.repairing") } else { i18n::tr(lang, "core-views.notice.updating") }
+    let title = if prefer_repair || has("repairable") {
+      i18n::tr(lang, "core-views.notice.repairing", [("name", name)])
+    } else {
+      i18n::tr(lang, "core-views.notice.updating", [("name", name)])
     }
-    return (said("updating", action), None)
+    let percent = match v { Some(u) => nv_int(u, "percent"); None => None }
+    return (core_bus::TypedNoticeSoftware::{ ..said("updating", ""), title: Some(title), percent }, None)
   }
   if state == Some("failed") {
     let detail = match v {
       Some(u) => match j_opt_str(u, "message") { Some(m) if m != "" => Some(m); _ => None }
       None => None
     }
-    if manages && has("repairable") { return (said("repair", i18n::tr(lang, "core-views.install.retry")), detail) }
-    if manages && has("updatable") { return (said("update", i18n::tr(lang, "core-views.install.retry")), detail) }
+    let again = fn(kind : String, title : String) -> core_bus::TypedNoticeSoftware {
+      core_bus::TypedNoticeSoftware::{ ..said(kind, i18n::tr(lang, "core-views.install.retry")), title: Some(title) }
+    }
+    if manages && has("repairable") { return (again("repair", i18n::tr(lang, "core-views.notice.repairFailed", [("name", name)])), detail) }
+    if manages && has("updatable") { return (again("update", i18n::tr(lang, "core-views.notice.updateFailed", [("name", name)])), detail) }
     return (said("settings", i18n::tr(lang, "core-views.notice.softwareSettings")), detail)
   }
   if manages && has("repairable") { return (said("repair", i18n::tr(lang, "core-views.notice.repairNpm")), None) }
@@ -251,22 +268,26 @@ fn notice_typed_of(j : base_codec::Json) -> core_bus::TypedNoticeShown {
   core_bus::TypedNoticeShown::{
     failed: j_bool(j, "failed"),
     words: j_str(j, "words"),
-    retry_session: tv_str(j, "retrySession"),
-    reassign_session: tv_str(j, "reassignSession"),
-    again_session: tv_str(j, "againSession"),
-    continue_session: tv_str(j, "continueSession"),
+    note: tv_str(j, "note"),
+    then: tv_str(j, "then"),
+    said: tv_str(j, "said"),
+    said_md: None,
+    standing: None,
+    retry_session: None,
+    reassign_session: None,
+    again_session: None,
+    continue_session: None,
+    compact_session: None,
     link_at: tv_i64(j, "linkAt"),
     profile_action: tv_str(j, "profileAction"),
     software: None,
     detail: tv_str(j, "detail"),
-    short: tv_str(j, "short"),
     lines: tv_rows_str(base_codec::json_get(j, "lines")),
     md: None,
     sides: tv_run_sides(base_codec::json_get(j, "sides")),
-    count: tv_i64(j, "count"),
-    last_seq: tv_i64(j, "lastSeq"),
+    count: None,
+    last_seq: None,
     opened_chat: tv_bool(j, "openedChat"),
-    icon: tv_str(j, "icon"),
   }
 }
 
@@ -309,33 +330,25 @@ pub fn notice_fields_of(
   }
   let target = match coded {
     Some(c) => c.software
-    None => if notice.failed && profile.is_none() { software_notice_target(notice.words) } else { None }
+    None => if notice.failed && profile.is_none() { software_notice_target(notice_station_words(text)) } else { None }
   }
   match target {
     Some(t) => {
       let (sw, sw_detail) = software_notice_view(t.runtime, t.prefer_repair, updates, ctx.manages, lang)
-      let detail = match notice.detail {
-        Some(d) => Some(d)
-        None => match sw_detail { Some(d) if d != "" => Some(d); _ => None }
+      notice = core_bus::TypedNoticeShown::{ ..notice, software: Some(sw) }
+      // (what failed last, where the notice does not say it itself: then why it had failed before holds no more)
+      match sw_detail {
+        Some(d) if !text.contains(d) => notice = core_bus::TypedNoticeShown::{ ..notice, note: None, detail: Some(d) }
+        _ => ()
       }
-      notice = core_bus::TypedNoticeShown::{ ..notice, software: Some(sw), detail }
     }
     None => ()
-  }
-  match (coded, code) {
-    (Some(_), Some(c)) => match j_str(c, "key") {
-      "station.notice.borrowHostOfflineRetrying" => notice = core_bus::TypedNoticeShown::{ ..notice, icon: Some("server") }
-      "station.notice.borrowHostNotLentRetrying" | "station.notice.borrowNotLentRetrying" | "station.notice.silentRetrying" | "station.notice.accountCapPaused" | "station.notice.accountCapProtectionPaused" | "station.notice.accountCapChoice" | "station.notice.accountCapProtectionChoice" | "station.notice.accountRateCapPaused" | "station.notice.accountRateCapUnavailable" =>
-      notice = core_bus::TypedNoticeShown::{ ..notice, icon: Some("clock") }
-      _ => ()
-    }
-    _ => ()
   }
   let reportable = if j_bool(ctx.overview, "feedback") &&
   text.starts_with("⚠️") &&
   !(match coded {
     Some(c) => c.external
-    None => is_external_failure(notice.words, profile_action=notice.profile_action)
+    None => is_external_failure(notice_station_words(text), profile_action=notice.profile_action)
   }) {
     Some(true)
   } else {
@@ -346,104 +359,64 @@ pub fn notice_fields_of(
 
 // ── the page's notices together ──
 
-/// Demote static notice actions (`notice.profileAction`, `install` with `action != ""`, `notice.software` with
-/// `action != ""`) that are superseded.
-pub fn demote_superseded_notices(messages : Array[core_bus::TypedChatMessage], has_newer~ : Bool = false, protected_seqs~ : Map[Int64, Bool] = Map::new()) -> Unit {
-  let mut saw_non_system = has_newer
-  let seen_installs : Map[String, Bool] = Map::new()
-  let seen_profiles : Map[String, Bool] = Map::new()
-  let seen_software : Map[String, Bool] = Map::new()
-  let mut i = messages.length() - 1
-  while i >= 0 {
+/// What each notice says beside what happened, kept only while it still holds. One its agent stands at (`standing`) keeps
+/// all of it, and is never left with nothing to do: where it goes on by itself in no way and offers nothing, it says to
+/// send a message. Any other keeps what it offers (`profile_action`, installing, `software`) and, a failure, its `note`
+/// until the chat goes on: something said after it, a page that is not the last (`has_newer`), a turn begun since
+/// (`went_on_at`), its own agent standing at it no more (`left`), or a newer notice offering the same (of one profile, one
+/// runtime) or saying more itself.
+pub fn settle_notices(
+  messages : Array[core_bus::TypedChatMessage],
+  lang : String,
+  origin : String,
+  has_newer~ : Bool = false,
+  went_on_at~ : Int64 = 0L,
+  left~ : Array[Int64] = [],
+) -> Unit {
+  let mut said_since = has_newer
+  let mut newer_row = false
+  let offered : Map[String, Bool] = Map::new()
+  let mut i = messages.length()
+  while i > 0 {
+    i -= 1
     let m = messages[i]
     if !m.system {
-      saw_non_system = true
-      i -= 1
+      said_since = true
       continue
     }
-    let seq = m.seq
-    let last_seq = match m.notice { Some(n) => n.last_seq.unwrap_or(seq); None => seq }
-    let mut protected = false
-    if seq >= 0L && protected_seqs.length() > 0 {
-      for ps in protected_seqs.keys() {
-        if ps >= seq && ps <= last_seq {
-          protected = true
-          break
-        }
+    let was = match m.notice { Some(n) => n; None => continue }
+    let stands = was.standing.is_some()
+    let over = said_since || (m.created_at > 0L && went_on_at > m.created_at) || left.contains(was.last_seq.unwrap_or(m.seq))
+    // (each thing offered by what it is of: a newer notice offering the same is the one to press)
+    let still = fn(key : String) -> Bool {
+      if !stands && (over || offered.contains(key)) { return false }
+      offered.set(key, true)
+      true
+    }
+    let profile_action = if was.profile_action.unwrap_or("") != "" && still("profile " + m.profile.unwrap_or("")) { was.profile_action } else { None }
+    let install = match m.install { Some(iv) if still("install " + iv.runtime) => Some(iv); _ => None }
+    let software = match was.software { Some(sw) if still("software " + sw.runtime) => Some(sw); _ => None }
+    let mut notice = core_bus::TypedNoticeShown::{ ..was, then: None, profile_action, software }
+    let offers = install.is_some() || notice_offers(notice)
+    if stands {
+      if (match notice.standing { Some(st) => st.state == "stopped"; None => false }) && !offers && notice.note.unwrap_or("") == "" {
+        notice = core_bus::TypedNoticeShown::{ ..notice, note: Some(i18n::tr_branded(lang, "core-views.notice.goOnNote", origin)) }
       }
+    } else if over || (newer_row && !offers) || !notice.failed {
+      notice = core_bus::TypedNoticeShown::{ ..notice, note: None }
     }
-    let mut next_notice = m.notice
-    let mut next_install = m.install
-    let mut changed = false
-    if let Some(n) = next_notice {
-      if n.profile_action.unwrap_or("") != "" {
-        let prof = m.profile.unwrap_or("")
-        let key = if prof != "" { prof } else { "__none__" }
-        if !protected && (saw_non_system || seen_profiles.contains(key)) {
-          next_notice = Some(core_bus::TypedNoticeShown::{ ..n, profile_action: None })
-          changed = true
-        } else {
-          seen_profiles.set(key, true)
-        }
-      }
-    }
-    if let Some(iv) = next_install {
-      if iv.action.unwrap_or("") != "" {
-        let key = if iv.runtime != "" { iv.runtime } else { "__none__" }
-        if !protected && (saw_non_system || seen_installs.contains(key)) {
-          next_install = None
-          changed = true
-        } else {
-          seen_installs.set(key, true)
-        }
-      }
-    }
-    if let Some(n) = next_notice {
-      if let Some(sw) = n.software {
-        if sw.action != "" {
-          let key = if sw.runtime != "" { sw.runtime } else { sw.kind }
-          if !protected && (saw_non_system || seen_software.contains(key)) {
-            next_notice = Some(core_bus::TypedNoticeShown::{ ..n, software: None })
-            changed = true
-          } else {
-            seen_software.set(key, true)
-          }
-        }
-      }
-    }
-    if changed {
-      messages[i] = core_bus::TypedChatMessage::{ ..m, notice: next_notice, install: next_install }
-    }
-    i -= 1
+    newer_row = newer_row || stands || offers || notice.note.unwrap_or("") != ""
+    messages[i] = core_bus::TypedChatMessage::{ ..m, notice: Some(notice), install }
   }
 }
 
-/// Rewrite `networkRetrying` / `silentRetrying` notices whose retry turn is no longer active (`retrySession == ""`)
-/// to factual past-tense wording.
-pub fn settle_retrying_notices(
-  messages : Array[core_bus::TypedChatMessage],
-  retrying_codes : Map[Int64, String],
-  lang : String,
-) -> Unit {
-  if retrying_codes.length() == 0 {
-    return
+/// Whether a notice offers anything to press of its own.
+fn notice_offers(n : core_bus::TypedNoticeShown) -> Bool {
+  if n.software.is_some() { return true }
+  for offer in [n.profile_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session] {
+    if offer.unwrap_or("") != "" { return true }
   }
-  for i in 0..<messages.length() {
-    let m = messages[i]
-    if !m.system { continue }
-    let key = match retrying_codes.get(m.seq) { Some(k) => k; None => continue }
-    let notice = match m.notice { Some(n) => n; None => continue }
-    if notice.retry_session.unwrap_or("") != "" { continue }
-    let settled_key = if key == "station.notice.silentRetrying" {
-      "core-logic.notice.silentNoResponse"
-    } else {
-      "core-logic.notice.networkDisconnected"
-    }
-    messages[i] = core_bus::TypedChatMessage::{
-      ..m,
-      notice: Some(core_bus::TypedNoticeShown::{ ..notice, words: i18n::tr(lang, settled_key, []) }),
-    }
-  }
+  false
 }
 
 /// Notices that a runtime is not installed said under the viewer's message that waits for it (the last such before
@@ -487,9 +460,78 @@ fn is_borrow_retry_code(code : base_codec::Json) -> Bool {
   j_bool(code, "failed") && i18n::code_valid(code)
 }
 
-/// The notice a turn names, while its agent still stands where it left it, offering to cancel a retry at capacity,
-/// try it again, go on or move it to another account; a failure clearly another's never offering 上报 (`chat`'s loop
-/// over its agents). `agents` are the chat's sessions as its row lists them.
+/// How an agent stands where its last turn left it, by what that turn says: waiting to try again (`retry`), for the station
+/// that lends its account (`host`), for its quota (`refill`), for a slot on its account (`slot`) or for its account's calls
+/// of the hour to drop (`calls`), each gone on from by itself, or `stopped`, till a person has it go on. "" where it stands
+/// nowhere: at work, a message given to it since, or its turn done.
+fn standing_state(raw : session_state::RawSession, outcome : String, detail : String, status : String) -> String {
+  if outcome == "completed" {
+    return if status == "unexpected" { "stopped" } else { "" }
+  }
+  if outcome == "aborted" {
+    return if status == "aborted" && detail == "other: cut off by restart" { "stopped" } else { "" }
+  }
+  if session_state::is_session_waiting(raw) {
+    return if detail.starts_with("borrow_not_lent:") { "host" } else { "retry" }
+  }
+  if status != "failed" && status != "queued" {
+    return ""
+  }
+  match detail {
+    "other: session_cap" => "slot"
+    "other: rate_cap" | "other: rate_cap_unavailable" => "calls"
+    // (a message given to it since is tried at once, whatever it waited for)
+    _ if status != "failed" => ""
+    _ => if detail.starts_with("rate_limit:") { "refill" } else { "stopped" }
+  }
+}
+
+/// When the chat's agents last went on (`settle_notices`' `went_on_at`): past any notice while one runs a turn, else the
+/// latest a turn of theirs began, or was completed. One waiting its turn, its quota or another try has not: what was said
+/// before still holds.
+pub fn went_on_at(agents : Array[session_state::RawSession]) -> Int64 {
+  let mut at = 0L
+  for raw in agents {
+    if session_state::session_status(raw) == "running" && !session_state::is_session_waiting(raw) {
+      return NOTICE_PAST_ALL
+    }
+    let turn = base_codec::json_get(raw.as_json(), "lastTurn").unwrap_or(base_codec::Json::Null)
+    let moved = if j_str(turn, "outcome") == "completed" { [nv_int(turn, "startedAt"), nv_int(turn, "endedAt")] } else { [nv_int(turn, "startedAt")] }
+    for t in moved {
+      match t { Some(ms) if ms > at => at = ms; _ => () }
+    }
+  }
+  at
+}
+
+/// When an agent waiting to try again does (`retry`): its turn's end and how long it said it waits.
+fn retry_at(turn : base_codec::Json) -> Option[Int64] {
+  match (nv_int(turn, "endedAt"), nv_int(turn, "waitSeconds")) {
+    (Some(ended), Some(seconds)) if ended > 0L => Some(ended + seconds * 1000L)
+    _ => None
+  }
+}
+
+/// `n` offering `mark` of session `key`.
+fn notice_marked(n : core_bus::TypedNoticeShown, mark : String, key : String) -> core_bus::TypedNoticeShown {
+  match mark {
+    "retrySession" => core_bus::TypedNoticeShown::{ ..n, retry_session: Some(key) }
+    "againSession" => core_bus::TypedNoticeShown::{ ..n, again_session: Some(key) }
+    "continueSession" => core_bus::TypedNoticeShown::{ ..n, continue_session: Some(key) }
+    "compactSession" => core_bus::TypedNoticeShown::{ ..n, compact_session: Some(key) }
+    "reassignSession" => core_bus::TypedNoticeShown::{ ..n, reassign_session: Some(key) }
+    _ => n
+  }
+}
+
+/// The notice a turn names, while its agent still stands where it left it: how it stands there (`TypedNoticeStanding`), and
+/// what it offers: to cancel a retry, to try it again, go on, compact its context or move it to another account; a failure
+/// clearly another's never offering 上报. `agents` are the chat's sessions as its row lists them; `retries_waiting`: their
+/// station takes a try of one that waits for its own (`store::station_retries_waiting`); `cut_short`: the seqs of the
+/// notices of a turn stopped under way at its account's calls of the hour; `compacted_at`: the seq it last said a context
+/// was compacted at; `held`: those a move holds back (`mark_stopped_chat`), which nothing they waited for before goes on
+/// by itself. As its notice says, so its page shows it (`agents_out`). The seqs of the notices a turn names that its agent
+/// stands at no more, for `settle_notices` (`left`).
 pub fn mark_turn_notices(
   messages : Array[core_bus::TypedChatMessage],
   agents : Array[session_state::RawSession],
@@ -498,9 +540,14 @@ pub fn mark_turn_notices(
   cancel_refill~ : Bool = false,
   cap_choices : Array[Int64] = [],
   borrow_choices : Array[Int64] = [],
+  cut_short : Array[Int64] = [],
+  retries_waiting~ : Bool = false,
+  compacted_at : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
-  active_failed~ : Map[Int64, Bool] = Map::new(),
-) -> Unit {
+  held : Array[Int] = [],
+  lang~ : String = "zh",
+) -> Array[Int64] {
+  let left : Array[Int64] = []
   for ai in 0..<agents.length() {
     let raw = agents[ai]
     let session = raw.as_json()
@@ -512,141 +559,182 @@ pub fn mark_turn_notices(
     if outcome != "failed" && outcome != "completed" && outcome != "aborted" { continue }
     if nv_int(about, "thread") != Some(thread.to_int64()) { continue }
     let status = session_state::session_status(raw)
+    let state = if held.contains(ai) { "" } else { standing_state(raw, outcome, detail, status) }
+    if state == "" && outcome == "completed" { continue }
+    let (about_seq, about_ts) = match (nv_int(about, "seq"), j_opt_str(about, "ts")) {
+      (Some(s), Some(t)) => (s, t)
+      _ => continue
+    }
+    // (a turn cut short is not taken up again as the calls drop: only what is said to it since is)
+    let state = if state == "calls" && status == "failed" && cut_short.contains(about_seq) { "stopped" } else { state }
+    let mut at = -1
+    for i in 0..<messages.length() {
+      let m = messages[i]
+      if m.system && m.seq == about_seq && m.ts == about_ts {
+        at = i
+        break
+      }
+    }
+    if at < 0 { continue }
+    let cur = messages[at]
+    let mut notice = match cur.notice { Some(n) => n; None => continue }
     let failed = outcome == "failed"
     let any_of = fn(reasons : Array[String]) -> Bool {
       for r in reasons { if detail.starts_with(r + ":") { return true } }
       false
     }
-    let capped = failed && status == "queued" && detail == "other: session_cap"
-    let borrow_wait = failed && detail.starts_with("borrow_not_lent:") && session_state::is_session_waiting(raw)
-    let mark : Option[String] = if failed && (detail.starts_with("overloaded:") || detail.starts_with("network:") || detail.starts_with("borrow_not_lent:")) && session_state::is_session_waiting(raw) {
-      Some("retrySession")
-    } else if failed && status == "failed" && any_of(NOTICE_AGAIN) {
-      Some("againSession")
-    } else if capped {
-      Some("againSession")
-    } else if continue_failed && failed && status == "failed" && any_of(NOTICE_CONTINUE) {
-      Some("continueSession")
-    } else if failed && status == "failed" && detail.starts_with("limit:") {
-      Some("reassignSession")
-    } else if outcome == "completed" && status == "unexpected" {
-      Some("againSession")
-    } else if outcome == "aborted" && status == "aborted" && detail == "other: cut off by restart" {
-      Some("againSession")
-    } else {
-      None
-    }
-    let stop_refill = cancel_refill && failed && status == "failed" && detail.starts_with("rate_limit:")
     let mut non_reportable = failed && detail == "other: session_cap"
     if failed {
       for p in NOTICE_NON_REPORTABLE {
         if detail.starts_with(p) { non_reportable = true }
       }
     }
-    let may_protect = failed && (status == "failed" || status == "queued" || session_state::is_session_waiting(raw))
-    if mark.is_none() && !stop_refill && !non_reportable && !may_protect { continue }
-    let about_seq = nv_int(about, "seq")
-    let about_ts = j_opt_str(about, "ts")
-    let mut at = -1
-    if about_seq.is_some() && about_ts.is_some() {
-      for i in 0..<messages.length() {
-        let m = messages[i]
-        if m.system && Some(m.seq) == about_seq && Some(m.ts) == about_ts {
-          at = i
-          break
-        }
-      }
-    }
-    if at >= 0 && may_protect {
-      if let Some(seq) = about_seq { active_failed.set(seq, true) }
-    }
-    if mark.is_none() && !stop_refill && !non_reportable { continue }
-    if at < 0 { continue }
-    let cur = messages[at]
-    let mut notice = match cur.notice { Some(n) => n; None => continue }
-    if mark.is_some() || stop_refill {
-      if let Some(mk) = mark {
-        notice = match mk {
-          "retrySession" => core_bus::TypedNoticeShown::{ ..notice, retry_session: Some(key) }
-          "againSession" => core_bus::TypedNoticeShown::{ ..notice, again_session: Some(key) }
-          "continueSession" => core_bus::TypedNoticeShown::{ ..notice, continue_session: Some(key) }
-          "reassignSession" => core_bus::TypedNoticeShown::{ ..notice, reassign_session: Some(key) }
-          _ => notice
-        }
-        let offer = capped && cap_choices.contains(about_seq.unwrap_or(-1L))
-        let borrow_offer = borrow_wait && borrow_choices.contains(about_seq.unwrap_or(-1L))
-        if offer || borrow_offer {
-          notice = core_bus::TypedNoticeShown::{ ..notice, reassign_session: Some(key) }
-        }
-        let cur_icon = notice.icon.unwrap_or("")
-        let next_icon = if stop_refill || detail.starts_with("rate_limit:") || detail.starts_with("limit:") {
-          "quota"
-        } else if borrow_wait {
-          if cur_icon == "server" { "server" } else { "clock" }
-        } else if capped || mk == "retrySession" {
-          "clock"
-        } else if detail.starts_with("blocked:") || detail.starts_with("denied:") || detail.starts_with("context:") {
-          "alert"
-        } else if detail.starts_with("auth:") {
-          "key"
+    if state == "" {
+      left.push(about_seq)
+    } else {
+      let compacted = failed && any_of(["context"]) && context_compacted_since(session, nv_int(turn, "endedAt"), agents.length() == 1 && compacted_at > about_seq)
+      let marks : Array[String] = match state {
+        "retry" => if !any_of(["overloaded", "network"]) {
+          []
+        } else if retries_waiting {
+          ["againSession", "retrySession"]
         } else {
-          cur_icon
+          ["retrySession"]
         }
-        if next_icon != "" && next_icon != cur_icon {
-          notice = core_bus::TypedNoticeShown::{ ..notice, icon: Some(next_icon) }
+        // (it is tried as the station that lends its account is back: no sooner by a press)
+        "host" => if borrow_choices.contains(about_seq) { ["retrySession", "reassignSession"] } else { ["retrySession"] }
+        "slot" => if cap_choices.contains(about_seq) { ["againSession", "reassignSession"] } else { ["againSession"] }
+        _ => if !failed {
+          // (what it was doing is not done: it goes on from there, nothing is done again)
+          ["continueSession"]
+        } else if status != "failed" {
+          []
+        } else if any_of(NOTICE_AGAIN) {
+          ["againSession"]
+        } else if detail.starts_with("limit:") {
+          ["reassignSession"]
+        } else if any_of(["context"]) && !compacted && context_compacts(session) {
+          // (it fits no better tried again: made shorter first, then gone on from)
+          ["compactSession"]
+        } else {
+          let out : Array[String] = []
+          if continue_failed && any_of(NOTICE_CONTINUE) { out.push("continueSession") }
+          if cancel_refill && state == "refill" { out.push("retrySession") }
+          out
         }
-        // Anchor indeterminate retry elapsed clocks to the first matched notice's timestamp.
-        if mk == "retrySession" && ai < agents_out.length() && cur.created_at > 0L {
-          let ta = agents_out[ai].as_typed()
-          if let Some(w) = ta.wait {
-            if w.seconds.is_none() && cur.created_at < w.since {
-              agents_out[ai] = shown_chat_agent_typed(core_bus::TypedChatAgent::{
-                ..ta,
-                wait: Some(core_bus::TypedAgentWait::{ ..w, since: cur.created_at }),
-              })
-            }
+      }
+      for mk in marks { notice = notice_marked(notice, mk, key) }
+      notice = core_bus::TypedNoticeShown::{
+        ..notice,
+        // (what it said to do first is done)
+        note: if compacted { None } else { notice.note },
+        standing: Some(core_bus::TypedNoticeStanding::{
+          session: key,
+          state,
+          at: if state == "retry" { retry_at(turn) } else { None },
+          then: if state != "stopped" { notice.then } else { None },
+        }),
+      }
+      // (a turn put off before it began waits in its account's queue, with nothing said to it too: `session_status` knows
+      // it of the sessions' cap alone)
+      if state == "calls" && status == "failed" && ai < agents_out.length() {
+        agents_out[ai] = agents_out[ai].stands("queued", status_words("queued", lang).0, lang)
+      }
+      // Anchor indeterminate retry elapsed clocks to the first matched notice's timestamp so periodic retries do not reset
+      // the clock back to zero each time a new turn ends and rebinds to the same notice.
+      if (state == "retry" || state == "host") && marks.contains("retrySession") && ai < agents_out.length() && cur.created_at > 0L {
+        let ta = agents_out[ai].as_typed()
+        match ta.wait {
+          Some(w) if w.seconds.is_none() && cur.created_at < w.since => {
+            agents_out[ai] = shown_chat_agent_typed(core_bus::TypedChatAgent::{
+              ..ta,
+              wait: Some(core_bus::TypedAgentWait::{ ..w, since: cur.created_at }),
+            })
           }
+          _ => ()
         }
       }
-      if stop_refill {
-        notice = core_bus::TypedNoticeShown::{ ..notice, retry_session: Some(key), icon: Some("quota") }
-      }
     }
-    messages[at] = core_bus::TypedChatMessage::{
-      ..cur,
-      notice: Some(notice),
-      reportable: if non_reportable { None } else { cur.reportable },
-    }
+    messages[at] = core_bus::TypedChatMessage::{ ..cur, notice: Some(notice), reportable: if non_reportable { None } else { cur.reportable } }
   }
+  left
 }
 
-/// A failure notice that may fold with the same said next to it: one line, no install, not said short.
+/// What a move stopped of the chat (`stops`: the seqs its station said so at): what is said to an agent whose account went
+/// to another station is held till a person moves on, however much is said to it meanwhile, so it stands at what the
+/// station says of it, whatever its last turn left it at. The notice names no agent: of several it is one whose account
+/// its station has no more, never one that waits for something of its own. The last said first, each of an agent of its
+/// own; which they are, by their place in `agents`. As its notice says, so its page shows it (`agents_out`): at work on
+/// nothing, waiting for nothing that comes by itself, and set going by no answer (`held`, `answer_sets_going`).
+pub fn mark_stopped_chat(messages : Array[core_bus::TypedChatMessage], agents : Array[session_state::RawSession], stops : Array[Int64], ctx : NoticeContext, lang : String, agents_out : Array[ShownChatAgent] = []) -> Array[Int] {
+  let held : Array[Int] = []
+  let mut i = if stops.length() > 0 { messages.length() } else { 0 }
+  while i > 0 {
+    i -= 1
+    let m = messages[i]
+    if !stops.contains(m.seq) { continue }
+    let notice = match m.notice { Some(n) => n; None => continue }
+    for ai in 0..<agents.length() {
+      let raw = agents[ai]
+      let waits = nv_int(raw.as_json(), "pending").unwrap_or(0L) > 0L && went_on_at([raw]) <= m.created_at
+      if !waits || held.contains(ai) || (agents.length() > 1 && !ctx.account_gone(j_str(raw.as_json(), "profile"))) { continue }
+      held.push(ai)
+      if ai < agents_out.length() {
+        let was = agents_out[ai]
+        // (one whose own watch goes on shows it still)
+        let shown = if ["running", "queued"].contains(was.status()) { was.stands("failed", notice.words, lang) } else { was }
+        agents_out[ai] = shown_chat_agent_typed(core_bus::TypedChatAgent::{ ..shown.as_typed(), held: Some(true) })
+      }
+      let standing = core_bus::TypedNoticeStanding::{ session: raw.key(), state: "stopped", at: None, then: None }
+      messages[i] = core_bus::TypedChatMessage::{ ..m, notice: Some(core_bus::TypedNoticeShown::{ ..notice, standing: Some(standing) }) }
+      break
+    }
+  }
+  held
+}
+
+/// A failure notice that may fold with the same said next to it: one line, no install, quoting nobody.
 fn foldable(m : core_bus::TypedChatMessage) -> Bool {
   if !m.system || m.install.is_some() { return false }
   match m.notice {
-    Some(n) => n.failed && n.short.is_none() && n.lines.is_none()
+    Some(n) => n.failed && n.said.is_none() && n.lines.is_none()
     None => false
   }
 }
 
-/// Whether a message is a non-failure system notice that should not place `unreadLine`.
+/// Whether a message is a non-failure system notice that should not place `unreadLine`: one its agent waits its turn at
+/// (an account at its cap or its calls of the hour, whatever it offers meanwhile), or one that asks nothing of anybody.
 pub fn is_non_unread_notice(m : core_bus::TypedChatMessage) -> Bool {
   if !m.system || m.asked == Some(true) { return false }
   let notice = match m.notice { Some(n) => n; None => return false }
   if notice.failed { return false }
-  if notice.short.unwrap_or("") != "" { return true }
+  match notice.standing { Some(st) if st.state == "slot" || st.state == "calls" => return true; _ => () }
   if notice.opened_chat == Some(true) { return false }
   if m.install is Some(iv) && iv.action.unwrap_or("") != "" { return false }
   if notice.software is Some(sw) && sw.action != "" { return false }
-  if notice.retry_session.unwrap_or("") != "" ||
-  notice.again_session.unwrap_or("") != "" ||
-  notice.continue_session.unwrap_or("") != "" ||
-  notice.reassign_session.unwrap_or("") != "" { return false }
-  if m.profile.unwrap_or("") != "" && notice.profile_action.unwrap_or("") != "" { return false }
-  true
+  let asks = core_bus::TypedNoticeShown::{ ..notice, software: None, profile_action: if m.profile.unwrap_or("") != "" { notice.profile_action } else { None } }
+  !notice_offers(asks)
 }
 
-/// still.fail's failures said in the same words one after another, folded into one.
+/// Whether two failures are the same: in the same words, for the same reason. One too long to stand beside what happened
+/// is read in `detail` alone, where the same failure may still differ (the id of what was asked), so there the station's
+/// own line says whether it is the same.
+fn same_failure(a : core_bus::TypedChatMessage, b : core_bus::TypedChatMessage) -> Bool {
+  match (a.notice, b.notice) {
+    (Some(p), Some(n)) => {
+      let note = p.note.unwrap_or("")
+      p.words == n.words && note == n.note.unwrap_or("") &&
+      (note != "" || p.detail.unwrap_or("") == n.detail.unwrap_or("") || notice_station_words(a.text) == notice_station_words(b.text))
+    }
+    _ => false
+  }
+}
+
+/// still.fail's failures said in the same words, for the same reason, one after another, folded into one: the first's
+/// `seq` and `ts`, how many (`count`), the last's `seq` (`last_seq`, what is acted on and read up to), its time, what its
+/// agent stands at and what may be done of it, and the last failure's own words (`detail`). One an agent stands at is the
+/// last of its run: what comes after it is another's, and what is pressed on it is its own.
+/// `after`: the seqs something sent elsewhere follows; a run is not folded across one.
 pub fn fold_notices(messages : Array[core_bus::TypedChatMessage], after : Array[Int64] = []) -> Array[core_bus::TypedChatMessage] {
   let out : Array[core_bus::TypedChatMessage] = []
   let mut i = 0
@@ -654,60 +742,34 @@ pub fn fold_notices(messages : Array[core_bus::TypedChatMessage], after : Array[
     let first = messages[i]
     let mut j = i + 1
     if foldable(first) {
-      let words = match first.notice { Some(n) => n.words; None => "" }
       let profile = first.profile.unwrap_or("")
-      while j < messages.length() &&
-      foldable(messages[j]) &&
-      (match messages[j].notice { Some(n) => n.words; None => "" }) == words &&
-      messages[j].profile.unwrap_or("") == profile &&
-      !after.contains(messages[j - 1].seq) {
+      while j < messages.length() && foldable(messages[j]) && !after.contains(messages[j - 1].seq) && messages[j].profile.unwrap_or("") == profile {
+        let ended = match messages[j - 1].notice { Some(p) => p.standing.is_some(); None => true }
+        if ended || !same_failure(first, messages[j]) { break }
         j += 1
       }
     }
-    if j - i < 2 {
-      out.push(first)
-      i = j
-      continue
-    }
     let last = messages[j - 1]
-    let base_n = match first.notice { Some(n) => n; None => { out.push(first); i = j; continue } }
-    let mut detail : Option[String] = None
-    let mut icon : Option[String] = None
-    let mut retry_s : Option[String] = None
-    let mut again_s : Option[String] = None
-    let mut cont_s : Option[String] = None
-    let mut reas_s : Option[String] = None
-    let mut k = j - 1
-    while k >= i {
-      if let Some(n) = messages[k].notice {
-        if detail.is_none() && n.detail.unwrap_or("") != "" { detail = n.detail }
-        if icon.is_none() && n.icon.unwrap_or("") != "" { icon = n.icon }
-        if retry_s.is_none() && n.retry_session.is_some() { retry_s = n.retry_session }
-        if again_s.is_none() && n.again_session.is_some() { again_s = n.again_session }
-        if cont_s.is_none() && n.continue_session.is_some() { cont_s = n.continue_session }
-        if reas_s.is_none() && n.reassign_session.is_some() { reas_s = n.reassign_session }
+    let shown = match last.notice {
+      Some(n) if j - i > 1 => n
+      _ => {
+        out.push(first)
+        i = j
+        continue
       }
-      k -= 1
     }
+    let mut detail : Option[String] = None
     let mut reportable = false
     let mut asked = false
     for r in i..<j {
-      reportable = reportable || messages[r].reportable == Some(true)
-      asked = asked || messages[r].asked == Some(true)
+      let m = messages[r]
+      if m.notice is Some(n) && n.detail.unwrap_or("") != "" { detail = n.detail }
+      reportable = reportable || m.reportable == Some(true)
+      asked = asked || m.asked == Some(true)
     }
     out.push(core_bus::TypedChatMessage::{
       ..first,
-      notice: Some(core_bus::TypedNoticeShown::{
-        ..base_n,
-        count: Some((j - i).to_int64()),
-        last_seq: Some(last.seq),
-        detail,
-        icon,
-        retry_session: retry_s,
-        again_session: again_s,
-        continue_session: cont_s,
-        reassign_session: reas_s,
-      }),
+      notice: Some(core_bus::TypedNoticeShown::{ ..shown, count: Some((j - i).to_int64()), last_seq: Some(last.seq), detail }),
       created_at: if last.created_at > 0L { last.created_at } else { first.created_at },
       time: if last.time.is_some() { last.time } else { first.time },
       reportable: if reportable { Some(true) } else { first.reportable },
@@ -718,19 +780,27 @@ pub fn fold_notices(messages : Array[core_bus::TypedChatMessage], after : Array[
   out
 }
 
-/// Each notice's words read as Markdown, as its pill draws them (`drawn`: `notice.md`), kept as an agent's are.
+/// Each notice's words read as Markdown (`md`), and an agent's it quotes (`said_md`), kept as an agent's are.
 pub fn notice_md(messages : Array[core_bus::TypedChatMessage], md_store : store::MdStore, thread : Int, now_ms : Int64, origin~ : String = "") -> Array[core_bus::TypedChatMessage] {
+  // (their words' rows read in one statement: a coded notice's words are not those the opening read ahead)
   let words : Array[String] = []
   for m in messages {
-    if let Some(n) = m.notice { words.push(n.words) }
+    if let Some(n) = m.notice {
+      words.push(n.words)
+      if let Some(said) = n.said { words.push(said) }
+    }
   }
   md_preload_texts(md_store, words)
+  let read = fn(text : String) -> Option[core_bus::TypedMd] {
+    let (raw, _) = md_raw_for_origin(md_store, text, thread, now_ms, origin)
+    Some(core_bus::TypedMd::{ raw })
+  }
   let out : Array[core_bus::TypedChatMessage] = []
   for m in messages {
     match m.notice {
       Some(n) => {
-        let (raw, _) = md_raw_for_origin(md_store, n.words, thread, now_ms, origin)
-        out.push(core_bus::TypedChatMessage::{ ..m, notice: Some(core_bus::TypedNoticeShown::{ ..n, md: Some(core_bus::TypedMd::{ raw }) }) })
+        let said_md = match n.said { Some(said) if said != "" => read(said); _ => None }
+        out.push(core_bus::TypedChatMessage::{ ..m, notice: Some(core_bus::TypedNoticeShown::{ ..n, md: read(n.words), said_md }) })
       }
       None => out.push(m)
     }

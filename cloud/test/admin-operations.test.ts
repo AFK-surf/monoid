@@ -2,8 +2,18 @@
 // a token for a way into a relay and one taken back, the probes kept, a workspace's rigs, its limits given back, owners
 // put in and an email added taken back, and every change of theirs in its 操作记录 (GET /v1/admin/audit).
 import assert from "node:assert/strict";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test from "node:test";
+import { DirectoryAdmin } from "../src/directory/admin.ts";
+import { DirectoryDb, type DirectoryHost } from "../src/directory/db.ts";
+import { DirectoryMembers } from "../src/directory/members.ts";
+import { initSchema } from "../src/directory/schema.ts";
+import { DirectoryError, fail } from "../src/directory/types.ts";
+import { NO_ENTERPRISE } from "../src/enterprise.ts";
+import type { Env } from "../src/env.ts";
+import type { LockEntry } from "../src/lock.ts";
 import { harness } from "./harness.ts";
+import { signer } from "./lock-signer.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
@@ -210,5 +220,288 @@ test("every change of the operators is noted, by whom, of what as it was called;
     assert.equal((await bob("GET", "/v1/admin/audit")).status, 404, "the console's alone");
   } finally {
     await h.close();
+  }
+});
+
+test("adminAddOwners promotes existing members whose emails have non-ASCII uppercase characters", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const admin = h.as(aliceTokens, "admin");
+    const home = ((await (await alice("POST", "/v1/workspaces", { name: "Unicode" })).json()) as { id: string }).id;
+    const dir = await h.object("DIRECTORY", "primary");
+
+    // One member with email_lower already populated and one legacy/imported row with email_lower NULL.
+    await dir.sqlRun("INSERT INTO users (sub, email, name, picture, created_at, email_lower) VALUES ('sub_umlaut', 'Älice@example.test', 'Älice', '', ?, NULL)", h.now() - 60);
+    await dir.sqlRun("INSERT INTO users (sub, email, name, picture, created_at, email_lower) VALUES ('sub_turkish', 'Ömer@example.test', 'Ömer', '', ?, 'ömer@example.test')", h.now() - 60);
+    await dir.sqlRun("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, 'sub_umlaut', 'member', ?)", home, h.now() - 30);
+    await dir.sqlRun("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, 'sub_turkish', 'admin', ?)", home, h.now() - 30);
+
+    const put = (await (await admin("POST", `/v1/admin/workspaces/${home}/owners`, { emails: ["Älice@example.test", "ömer@example.test"] })).json()) as { joined: string[]; added: string[]; already: string[] };
+    assert.deepEqual(put.joined.sort(), ["älice@example.test", "ömer@example.test"]);
+    assert.deepEqual(put.added, []);
+    assert.deepEqual(put.already, []);
+
+    const ws = (((await (await admin("GET", "/v1/admin/workspaces")).json()) as { workspaces: { id: string; members: { sub: string; role: string }[] }[] }).workspaces).find((w) => w.id === home)!;
+    assert.equal(ws.members.find((m) => m.sub === "sub_umlaut")?.role, "owner");
+    assert.equal(ws.members.find((m) => m.sub === "sub_turkish")?.role, "owner");
+
+    // Calling again recognizes them as existing owners without re-promoting.
+    const again = (await (await admin("POST", `/v1/admin/workspaces/${home}/owners`, { emails: ["Älice@example.test"] })).json()) as { joined: string[]; added: string[]; already: string[] };
+    assert.deepEqual([again.joined, again.added, again.already], [[], [], ["älice@example.test"]]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("adminAddOwners retries failed owner notifications on re-add without mailing unaffected owners", async () => {
+  let refuse = true;
+  const h = await harness({ mail: (m) => (m.to === "bob@example.test" || m.to === "carol@example.test") && refuse ? "E_RATE_LIMIT_EXCEEDED" : true });
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const admin = h.as(aliceTokens, "admin");
+    await h.login("bob");
+    await h.login("carol");
+    await h.login("dave");
+    const team = ((await (await alice("POST", "/v1/workspaces", { name: "Team" })).json()) as { id: string }).id;
+    const dir = await h.object("DIRECTORY", "primary");
+    const waitingRetries = async () => ((await dir.moveExport()).added_mail_retries as { workspace: string; email: string }[]).filter((r) => r.workspace === team).map((r) => r.email).sort();
+
+    // First owner add fails mail for bob; member add fails mail for carol and succeeds for dave.
+    const first = (await (await admin("POST", `/v1/admin/workspaces/${team}/owners`, { emails: ["bob@example.test"] })).json()) as { joined: string[]; unmailed: string[] };
+    assert.deepEqual([first.joined, first.unmailed], [["bob@example.test"], ["bob@example.test"]]);
+    assert.equal(h.mails.filter((m) => m.to === "bob@example.test").length, 0);
+
+    const addedMembers = (await (await alice("POST", `/v1/workspaces/${team}/members`, { role: "member", emails: ["carol@example.test", "dave@example.test"] })).json()) as { unmailed: string[] };
+    assert.deepEqual(addedMembers.unmailed, ["carol@example.test"]);
+    assert.equal(h.mails.filter((m) => m.to === "dave@example.test").length, 1);
+    assert.deepEqual(await waitingRetries(), ["bob@example.test", "carol@example.test"]);
+
+    // Expire dave's daily slot so promoting dave proves non-resend without relying on the same-day rate limit.
+    await dir.ageAddedMail(team, "dave@example.test", 86400);
+
+    // Mail recovers: re-calling /owners retries bob (already owner) and carol (promoted) without remailing alice or dave.
+    refuse = false;
+    const retry = (await (await admin("POST", `/v1/admin/workspaces/${team}/owners`, { emails: ["bob@example.test", "alice@example.test", "carol@example.test", "dave@example.test"] })).json()) as { joined: string[]; already: string[]; unmailed: string[] };
+    assert.deepEqual(retry.joined.sort(), ["carol@example.test", "dave@example.test"]);
+    assert.deepEqual(retry.already.sort(), ["alice@example.test", "bob@example.test"]);
+    assert.deepEqual(retry.unmailed, []);
+    assert.equal(h.mails.filter((m) => m.to === "bob@example.test").length, 1);
+    assert.equal(h.mails.filter((m) => m.to === "carol@example.test").length, 1);
+    assert.equal(h.mails.filter((m) => m.to === "alice@example.test").length, 0);
+    assert.equal(h.mails.filter((m) => m.to === "dave@example.test").length, 1);
+    assert.deepEqual(await waitingRetries(), [], "successful retry clears added_mail_retries directly");
+
+    // Expire bob and carol's daily slots too so a follow-up call proves cleared retries do not resend past 24 hours.
+    await dir.ageAddedMail(team, "bob@example.test", 86400);
+    await dir.ageAddedMail(team, "carol@example.test", 86400);
+    const third = (await (await admin("POST", `/v1/admin/workspaces/${team}/owners`, { emails: ["bob@example.test", "carol@example.test"] })).json()) as { unmailed: string[] };
+    assert.deepEqual(third.unmailed, []);
+    assert.equal(h.mails.filter((m) => m.to === "bob@example.test").length, 1);
+    assert.equal(h.mails.filter((m) => m.to === "carol@example.test").length, 1);
+    assert.deepEqual(await waitingRetries(), []);
+  } finally {
+    await h.close();
+  }
+});
+
+test("adminAddOwners enforces linear lock roles atomically across mixed batches", async () => {
+  const h = await harness({ mail: true });
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    const admin = h.as(aliceTokens, "admin");
+    const bobTokens = await h.login("bob");
+    const carolTokens = await h.login("carol");
+    const daveTokens = await h.login("dave");
+    const frankTokens = await h.login("frank");
+    const ws = ((await (await alice("POST", "/v1/workspaces", { name: "Locked" })).json()) as { id: string }).id;
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["bob@example.test", "carol@example.test", "frank@example.test"] })).status, 200);
+    h.mails.length = 0;
+
+    // Enable linear lock: sign bob as owner, carol as member, and omit frank from the lock.
+    const owner = signer(aliceTokens.subject);
+    let last: LockEntry | null = await owner.genesis(ws, {});
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    last = await owner.entry(ws, last, "member", { sub: bobTokens.subject, email: "bob@example.test", role: "owner" });
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    last = await owner.entry(ws, last, "member", { sub: carolTokens.subject, email: "carol@example.test", role: "member" });
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+
+    const dir = await h.object("DIRECTORY", "primary");
+    const snapshot = async () => {
+      const exp = await dir.moveExport();
+      return {
+        members: (exp.members as { workspace: string; sub: string; role: string }[]).filter((m) => m.workspace === ws),
+        added: (exp.added as { workspace: string; email: string; role: string }[]).filter((a) => a.workspace === ws),
+        revocations: (exp.revocations as { workspace: string; kind: string; id: string }[]).filter((r) => r.workspace === ws),
+      };
+    };
+
+    // Mixed batch (non-member dave, unregistered erin, lock-owner bob, lock-member carol) fails atomically with 409.
+    const refused = await admin("POST", `/v1/admin/workspaces/${ws}/owners`, {
+      emails: ["dave@example.test", "erin@example.test", "bob@example.test", "carol@example.test"],
+    });
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), { error: "lock_role_required" });
+    const afterRefusal = await snapshot();
+    assert.equal(afterRefusal.members.find((m) => m.sub === bobTokens.subject)?.role, "member", "bob not promoted");
+    assert.equal(afterRefusal.members.find((m) => m.sub === carolTokens.subject)?.role, "member", "carol not promoted");
+    assert.equal(afterRefusal.members.find((m) => m.sub === daveTokens.subject), undefined, "dave not joined");
+    assert.deepEqual(afterRefusal.added, [], "erin not inserted into added");
+    assert.deepEqual(afterRefusal.revocations, [], "no revocations written on refusal");
+    assert.equal(h.mails.length, 0, "no mails sent on refusal");
+
+    // Member absent from the linear lock also fails atomically with 409.
+    const refusedAbsent = await admin("POST", `/v1/admin/workspaces/${ws}/owners`, {
+      emails: ["dave@example.test", "frank@example.test"],
+    });
+    assert.equal(refusedAbsent.status, 409);
+    assert.deepEqual(await refusedAbsent.json(), { error: "lock_role_required" });
+    const afterAbsent = await snapshot();
+    assert.equal(afterAbsent.members.find((m) => m.sub === frankTokens.subject)?.role, "member");
+    assert.equal(afterAbsent.members.find((m) => m.sub === daveTokens.subject), undefined);
+    assert.deepEqual(afterAbsent.revocations, []);
+
+    // Once carol is signed as owner in the linear lock, the same mixed batch succeeds.
+    last = await owner.entry(ws, last, "member", { sub: carolTokens.subject, email: "carol@example.test", role: "owner" });
+    assert.equal((await alice("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    const ok = await admin("POST", `/v1/admin/workspaces/${ws}/owners`, {
+      emails: ["dave@example.test", "erin@example.test", "bob@example.test", "carol@example.test"],
+    });
+    assert.equal(ok.status, 200);
+    const body = (await ok.json()) as { joined: string[]; added: string[]; already: string[]; unmailed: string[] };
+    assert.deepEqual(body.joined.sort(), ["bob@example.test", "carol@example.test", "dave@example.test"]);
+    assert.deepEqual(body.added, ["erin@example.test"]);
+    assert.deepEqual(body.already, []);
+    assert.deepEqual(body.unmailed, []);
+
+    const afterSuccess = await snapshot();
+    assert.equal(afterSuccess.members.find((m) => m.sub === bobTokens.subject)?.role, "owner");
+    assert.equal(afterSuccess.members.find((m) => m.sub === carolTokens.subject)?.role, "owner");
+    assert.equal(afterSuccess.members.find((m) => m.sub === daveTokens.subject)?.role, "owner");
+    assert.deepEqual(afterSuccess.added.map((a) => [a.email, a.role]), [["erin@example.test", "owner"]]);
+    assert.deepEqual(
+      afterSuccess.revocations.filter((r) => r.kind === "sub").map((r) => r.id).sort(),
+      [bobTokens.subject, carolTokens.subject].sort(),
+    );
+  } finally {
+    await h.close();
+  }
+});
+
+test("adminAddOwners enforces enterprise checkMemberRoleChange atomically across mixed batches", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const sql = {
+      exec(query: string, ...args: SQLInputValue[]) {
+        if (/^\s*(SELECT|PRAGMA)\b/i.test(query)) return { toArray: () => sqlite.prepare(query).all(...args) };
+        if (args.length === 0) sqlite.exec(query);
+        else sqlite.prepare(query).run(...args);
+        return { toArray: () => [] };
+      },
+    };
+    const transactionSync = <T>(run: () => T): T => {
+      sqlite.exec("SAVEPOINT tx");
+      try {
+        const out = run();
+        sqlite.exec("RELEASE tx");
+        return out;
+      } catch (error) {
+        sqlite.exec("ROLLBACK TO tx; RELEASE tx");
+        throw error;
+      }
+    };
+    const db = new DirectoryDb({ storage: { sql, transactionSync } } as unknown as DurableObjectState, {} as Env);
+    initSchema(db, { freePlan() {}, stationMembers() {}, stationCapFloor() {} });
+    sqlite.exec(`INSERT INTO users (sub, email, name, created_at, email_lower) VALUES
+      ('sub_owner', 'alice@example.test', 'Alice', 1, 'alice@example.test'),
+      ('sub_ok', 'bob@example.test', 'Bob', 1, 'bob@example.test'),
+      ('sub_restricted', 'Älice-guest@example.test', 'Älice', 1, NULL),
+      ('sub_outside', 'dave@example.test', 'Dave', 1, 'dave@example.test');
+      INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('ws', 'Enterprise', 'sub_owner', 1);
+      INSERT INTO members (workspace, sub, role, added_at) VALUES
+        ('ws', 'sub_owner', 'owner', 1),
+        ('ws', 'sub_ok', 'member', 2),
+        ('ws', 'sub_restricted', 'member', 3);`);
+
+    const checked: [string, string, string][] = [];
+    db.enterprise = {
+      ...NO_ENTERPRISE,
+      checkMemberRoleChange(workspace, sub, role) {
+        checked.push([workspace, sub, role]);
+        if (sub === "sub_restricted") fail(403, "guest_role_forbidden");
+      },
+    };
+
+    const revoked: [string, string, string][] = [];
+    const changed: string[] = [];
+    const told: string[][] = [];
+    const mailed: string[][] = [];
+    const host = {
+      memberCap: () => 20,
+      seats: (workspace: string) =>
+        (db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ?", workspace)!.n as number)
+        + (db.one("SELECT COUNT(*) AS n FROM added WHERE workspace = ?", workspace)!.n as number),
+      lockMembers: () => null,
+      addEmailsTx: (by: string, workspace: string, role: "owner", wanted: string[]) => members.addEmailsTx(by, workspace, role, wanted),
+      revoke: (workspace: string, kind: string, id: string) => { revoked.push([workspace, kind, id]); },
+      changed: (workspace: string) => { changed.push(workspace); return null; },
+      notifyStationPeers() {},
+      tell: (subs: string[]) => { told.push([...subs]); },
+      wakePersonLocks() {},
+      toMail: (_by: string, _workspace: string, joined: string[], added: string[], already: string[]) => {
+        mailed.push([...joined, ...added, ...already]);
+        return { workspace: "Enterprise", by: "", to: [] };
+      },
+    } as unknown as DirectoryHost;
+    const members = new DirectoryMembers(db, host);
+    const admin = new DirectoryAdmin(db, host, () => undefined);
+
+    const memberRoles = () =>
+      (sqlite.prepare("SELECT sub, role FROM members WHERE workspace = 'ws' ORDER BY sub").all() as { sub: string; role: string }[])
+        .map((r) => [r.sub, r.role]);
+    const addedRows = () =>
+      (sqlite.prepare("SELECT email, role FROM added WHERE workspace = 'ws' ORDER BY email").all() as { email: string; role: string }[])
+        .map((r) => [r.email, r.role]);
+
+    // Mixed batch with non-member dave, unregistered erin, promotable bob, and restricted Unicode member Älice-guest fails atomically.
+    assert.throws(
+      () => admin.adminAddOwners("sub_owner", "ws", ["dave@example.test", "erin@example.test", "bob@example.test", "Älice-guest@example.test"]),
+      (error: unknown) => error instanceof DirectoryError && error.status === 403 && error.code === "guest_role_forbidden",
+    );
+    assert.deepEqual(checked, [
+      ["ws", "sub_ok", "owner"],
+      ["ws", "sub_restricted", "owner"],
+    ]);
+    assert.deepEqual(memberRoles(), [
+      ["sub_ok", "member"],
+      ["sub_owner", "owner"],
+      ["sub_restricted", "member"],
+    ], "no member role changed or new member joined on refusal");
+    assert.deepEqual(addedRows(), [], "no added row written on refusal");
+    assert.deepEqual(revoked, [], "no credentials revoked on refusal");
+    assert.deepEqual([changed, told, mailed], [[], [], []], "no notifications or mail triggered on refusal");
+
+    // Without the restricted member, the mixed batch passes enterprise role validation and commits cleanly.
+    checked.length = 0;
+    const ok = admin.adminAddOwners("sub_owner", "ws", ["dave@example.test", "erin@example.test", "bob@example.test"]);
+    assert.deepEqual(checked, [["ws", "sub_ok", "owner"]]);
+    assert.deepEqual(ok.joined.sort(), ["bob@example.test", "dave@example.test"]);
+    assert.deepEqual(ok.added, ["erin@example.test"]);
+    assert.deepEqual(memberRoles(), [
+      ["sub_ok", "owner"],
+      ["sub_outside", "owner"],
+      ["sub_owner", "owner"],
+      ["sub_restricted", "member"],
+    ]);
+    assert.deepEqual(addedRows(), [["erin@example.test", "owner"]]);
+    assert.deepEqual(revoked, [["ws", "sub", "sub_ok"]]);
+    assert.deepEqual(told, [["sub_ok"]]);
+  } finally {
+    await Promise.resolve();
+    sqlite.close();
   }
 });

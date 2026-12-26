@@ -342,10 +342,30 @@ test("transcript cache cost honors catalog writes, long writes, and AGY fast inp
   } finally { learn({}); }
 });
 
-test("the Pion station makes the statistic of the same statements (scripts/gen-usage-cache-pion.ts)", async () => {
+/// What usage_cache_sql.pion declares, by type.
+const DECLARED: Record<string, string> = {
+  String: `SCHEMA DROP_OLD DIRTY_UPGRADE DIRTY_ADD_SINCE DIRTY_ADD_REV SCOPE_READ PREV_AT_READ PREV_READ CALLS_READ
+    SESSION_DROP SESSION_PUT SESSION_DONE DIRTY_READ DIRTY_ALL_READ DIRTY_PLAN_READ KEPT_RANGE_READ CALL_IN_RANGE
+    FILL_READ_SAME FILL_READ_ON STEP_OWED OLD_QUARTERS HOURS_READ QUARTERS_READ RAW_READ`,
+  Int64: "BACK_MS KEEP_MS FROM KEPT_PCT TURN_SLACK TTL_SHORT_MS TTL_LONG_MS",
+  Int: "STEP_SESSIONS",
+  "ImmArray[String]": "TURN_RUNTIMES",
+};
+
+test("the statistic is made of the Pion station's statements and numbers (usage_cache_sql.pion)", async () => {
   const { readFileSync } = await import("node:fs");
-  const { PION_FILE, pionSource } = await import("../../scripts/gen-usage-cache-pion.ts");
-  assert.equal(readFileSync(PION_FILE, "utf8"), pionSource(), "run node scripts/gen-usage-cache-pion.ts");
+  const uc: Record<string, unknown> = await import("../src/store/usage-cache.ts");
+  const pion = readFileSync(new URL("../../pion/station/packages/builders_usage/src/usage_cache_sql.pion", import.meta.url), "utf8");
+  const rows = [...pion.matchAll(/^pub let USAGE_CACHE_(\w+) : (\S+) = (.*)$/gm)];
+  // Every declaration there, one by one: none gone, none twice, none of another type, none this does not read.
+  const declared = Object.entries(DECLARED).flatMap(([type, names]) => names.split(/\s+/).map((name) => `USAGE_CACHE_${name} : ${type}`));
+  assert.deepEqual(rows.map(([, name, type]) => `USAGE_CACHE_${name} : ${type}`).sort(), declared.sort());
+  assert.equal([...pion.matchAll(/^\s*(?:pub\s+)?let\b/gm)].length, declared.length, "a declaration written another way");
+  for (const [, name, type, value] of rows) {
+    const here = uc[`USAGE_CACHE_${name}`] ?? uc[`CACHE_${name}`] ?? uc[name!];
+    const there = JSON.parse(type === "Int64" ? value!.replace(/L$/, "") : value!.replaceAll("\\u{0}", "\\u0000")) as unknown;
+    assert.deepEqual(typeof here === "string" ? here.trim() : Array.isArray(here) ? [...here] : here, there, name);
+  }
 });
 
 test("a call of another model between two ends their pair; one model however spelled (model-key.ts key) pairs", () => {

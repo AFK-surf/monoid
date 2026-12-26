@@ -191,3 +191,255 @@ test("moveImport resets cached relay, lock and presence state and arms Directory
     await into.close();
   }
 });
+
+test("move/import rejects null, array, and non-object payloads with 400 without wiping Directory", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const alice = h.as(aliceTokens);
+    assert.equal((await alice("POST", "/v1/workspaces", { name: "Kept" })).status, 200);
+    await h.setMoving(true);
+
+    const headers = { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" };
+    const before = await (await h.fetch("/v1/admin/move/export", { method: "POST", headers })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, unknown>;
+    };
+    assert.equal(before.directory.users.length, 1);
+    assert.equal(before.directory.workspaces.length, 1);
+
+    const invalidPayloads: unknown[] = [
+      { directory: { users: [] }, accounts: null },
+      { directory: { users: [] }, accounts: [] },
+      { directory: { users: [] }, accounts: { [aliceTokens.subject]: null } },
+      { directory: { users: [] }, accounts: { [aliceTokens.subject]: [] } },
+      { directory: { users: [] }, accounts: { "": {} } },
+      { directory: null, accounts: {} },
+      { directory: [], accounts: {} },
+      { directory: { users: "not-an-array" }, accounts: {} },
+      { directory: { users: [null] }, accounts: {} },
+      { directory: { users: [[]] }, accounts: {} },
+      null,
+      [],
+    ];
+    for (const payload of invalidPayloads) {
+      const response = await h.fetch("/v1/admin/move/import", {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      assert.equal(response.status, 400, JSON.stringify(payload));
+      assert.deepEqual(await response.json(), { error: "invalid_request" });
+    }
+
+    const after = await (await h.fetch("/v1/admin/move/export", { method: "POST", headers })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, unknown>;
+    };
+    assert.deepEqual(after.directory.users, before.directory.users, "Directory users must survive malformed move/import");
+    assert.deepEqual(after.directory.workspaces, before.directory.workspaces, "Directory workspaces must survive malformed move/import");
+    assert.deepEqual(after.accounts, before.accounts, "Account data must survive malformed move/import");
+  } finally {
+    await h.close();
+  }
+});
+
+test("move/import rejects malformed account.sessions on a second account with 400 leaving Directory and first account untouched", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const alice = h.as(aliceTokens);
+    assert.equal((await alice("POST", "/v1/workspaces", { name: "Kept" })).status, 200);
+    await h.setMoving(true);
+
+    const headers = { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" };
+    const before = await (await h.fetch("/v1/admin/move/export", { method: "POST", headers })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, Record<string, unknown>>;
+    };
+    assert.equal(before.directory.users.length, 2);
+    assert.equal(before.directory.workspaces.length, 1);
+
+    const validModifiedFirst = {
+      ...before.accounts[aliceTokens.subject],
+      beta: true,
+    };
+    const badSecondAccounts: unknown[] = [
+      { account: { sub: bobTokens.subject, sessions: [null] } },
+      { account: { sub: bobTokens.subject, sessions: [{}] } },
+      { account: { sub: bobTokens.subject, sessions: [{ expires: 123 }] } },
+      { account: { sub: bobTokens.subject, sessions: [{ idle: 456 }] } },
+      { account: { sub: bobTokens.subject, sessions: [{ expires: "123", idle: 456 }] } },
+      { account: { sub: bobTokens.subject, sessions: [{ expires: 123, idle: "456" }] } },
+      { account: { sub: bobTokens.subject, sessions: [[]] } },
+      { account: { sub: bobTokens.subject, sessions: null } },
+      { account: { sub: bobTokens.subject, sessions: {} } },
+      { account: null },
+      { account: [] },
+    ];
+    for (const badSecond of badSecondAccounts) {
+      const response = await h.fetch("/v1/admin/move/import", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          directory: { workspaces: [] },
+          accounts: {
+            [aliceTokens.subject]: validModifiedFirst,
+            [bobTokens.subject]: badSecond,
+          },
+        }),
+      });
+      assert.equal(response.status, 400, JSON.stringify(badSecond));
+      assert.deepEqual(await response.json(), { error: "invalid_request" });
+    }
+
+    const after = await (await h.fetch("/v1/admin/move/export", { method: "POST", headers })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, Record<string, unknown>>;
+    };
+    assert.deepEqual(after.directory.users, before.directory.users, "Directory users must survive malformed second account");
+    assert.deepEqual(after.directory.workspaces, before.directory.workspaces, "Directory workspaces must survive malformed second account");
+    assert.deepEqual(after.accounts[aliceTokens.subject], before.accounts[aliceTokens.subject], "First account must stay untouched");
+    assert.deepEqual(after.accounts[bobTokens.subject], before.accounts[bobTokens.subject], "Second account must stay untouched");
+  } finally {
+    await h.close();
+  }
+});
+
+test("move/import rejects a real export whose present account omits sessions with 400 and no writes", async () => {
+  const from = await harness();
+  const into = await harness({ signingKey: from.signingKey });
+  try {
+    const aliceTokens = await from.login("alice");
+    const alice = from.as(aliceTokens);
+    assert.equal((await alice("POST", "/v1/workspaces", { name: "FromWs" })).status, 200);
+    await from.setMoving(true);
+
+    const fromHeaders = { authorization: `Bearer ${from.adminToken}`, "content-type": "application/json" };
+    const exported = await (await from.fetch("/v1/admin/move/export", { method: "POST", headers: fromHeaders })).json() as {
+      directory: Record<string, Record<string, unknown>[]>;
+      accounts: Record<string, Record<string, unknown>>;
+    };
+    const rawAccount = exported.accounts[aliceTokens.subject]!.account as Record<string, unknown>;
+    assert.ok(Array.isArray(rawAccount.sessions));
+    const { sessions: _dropped, ...accountWithoutSessions } = rawAccount;
+    const broken = {
+      ...exported,
+      accounts: {
+        ...exported.accounts,
+        [aliceTokens.subject]: {
+          ...exported.accounts[aliceTokens.subject],
+          account: accountWithoutSessions,
+        },
+      },
+    };
+
+    const destTokens = await into.login("bob");
+    assert.equal((await into.as(destTokens)("POST", "/v1/workspaces", { name: "DestKept" })).status, 200);
+    await into.setMoving(true);
+    const intoHeaders = { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" };
+    const before = await (await into.fetch("/v1/admin/move/export", { method: "POST", headers: intoHeaders })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, unknown>;
+    };
+
+    const res = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: intoHeaders,
+      body: JSON.stringify(broken),
+    });
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), { error: "invalid_request" });
+
+    const after = await (await into.fetch("/v1/admin/move/export", { method: "POST", headers: intoHeaders })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, unknown>;
+    };
+    assert.deepEqual(after.directory.users, before.directory.users, "Directory users must survive account without sessions");
+    assert.deepEqual(after.directory.workspaces, before.directory.workspaces, "Directory workspaces must survive account without sessions");
+    assert.deepEqual(after.accounts, before.accounts, "Destination accounts must survive account without sessions");
+  } finally {
+    await from.close();
+    await into.close();
+  }
+});
+
+test("move/import rejects a real export whose present account.sub mismatches its key with 400 and no writes", async () => {
+  const from = await harness();
+  const into = await harness({ signingKey: from.signingKey });
+  try {
+    const aliceTokens = await from.login("alice");
+    const alice = from.as(aliceTokens);
+    assert.equal((await alice("POST", "/v1/workspaces", { name: "FromWs" })).status, 200);
+    await from.setMoving(true);
+
+    const fromHeaders = { authorization: `Bearer ${from.adminToken}`, "content-type": "application/json" };
+    const exported = await (await from.fetch("/v1/admin/move/export", { method: "POST", headers: fromHeaders })).json() as {
+      directory: Record<string, Record<string, unknown>[]>;
+      accounts: Record<string, Record<string, unknown>>;
+    };
+    const rawAccount = exported.accounts[aliceTokens.subject]!.account as Record<string, unknown>;
+    const broken = {
+      ...exported,
+      accounts: {
+        ...exported.accounts,
+        [aliceTokens.subject]: {
+          ...exported.accounts[aliceTokens.subject],
+          account: { ...rawAccount, sub: "different-sub" },
+        },
+      },
+    };
+
+    const destTokens = await into.login("bob");
+    assert.equal((await into.as(destTokens)("POST", "/v1/workspaces", { name: "DestKept" })).status, 200);
+    await into.setMoving(true);
+    const intoHeaders = { authorization: `Bearer ${into.adminToken}`, "content-type": "application/json" };
+    const before = await (await into.fetch("/v1/admin/move/export", { method: "POST", headers: intoHeaders })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, unknown>;
+    };
+
+    const res = await into.fetch("/v1/admin/move/import", {
+      method: "POST",
+      headers: intoHeaders,
+      body: JSON.stringify(broken),
+    });
+    assert.equal(res.status, 400);
+    assert.deepEqual(await res.json(), { error: "invalid_request" });
+
+    const after = await (await into.fetch("/v1/admin/move/export", { method: "POST", headers: intoHeaders })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, unknown>;
+    };
+    assert.deepEqual(after.directory.users, before.directory.users, "Directory users must survive mismatched account.sub");
+    assert.deepEqual(after.directory.workspaces, before.directory.workspaces, "Directory workspaces must survive mismatched account.sub");
+    assert.deepEqual(after.accounts, before.accounts, "Destination accounts must survive mismatched account.sub");
+
+    // Still allow a real export with empty sessions: [] and with account omitted.
+    const emptySessions = {
+      ...exported,
+      accounts: {
+        ...exported.accounts,
+        [aliceTokens.subject]: {
+          ...exported.accounts[aliceTokens.subject],
+          account: { ...rawAccount, sessions: [] },
+        },
+      },
+    };
+    assert.equal((await into.fetch("/v1/admin/move/import", { method: "POST", headers: intoHeaders, body: JSON.stringify(emptySessions) })).status, 200);
+
+    const { account: _omitted, ...withoutAccount } = exported.accounts[aliceTokens.subject]!;
+    const omittedAccount = {
+      ...exported,
+      accounts: {
+        ...exported.accounts,
+        [aliceTokens.subject]: withoutAccount,
+      },
+    };
+    assert.equal((await into.fetch("/v1/admin/move/import", { method: "POST", headers: intoHeaders, body: JSON.stringify(omittedAccount) })).status, 200);
+  } finally {
+    await from.close();
+    await into.close();
+  }
+});

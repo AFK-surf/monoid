@@ -27,7 +27,7 @@ on:
       - "station/test/rules-walk.ts"
       - "station/test/lock-*.ts"
       - "station/test/vault-oracle.ts"
-      - "station/test/support/lock/moved-log.ts"
+      - "station/test/support/lock/**"
       - "station/test/support/secret-run/seal.ts"
       - "station/test/support/vault/crypto.ts"
       - "station/package.json"
@@ -66,7 +66,7 @@ on:
       - "station/test/rules-walk.ts"
       - "station/test/lock-*.ts"
       - "station/test/vault-oracle.ts"
-      - "station/test/support/lock/moved-log.ts"
+      - "station/test/support/lock/**"
       - "station/test/support/secret-run/seal.ts"
       - "station/test/support/vault/crypto.ts"
       - "station/package.json"
@@ -109,7 +109,7 @@ jobs:
           git ls-files --error-unmatch pion/rules/js/rules.wasm pion/rules/js/pion_wasm_rt.mjs
           bash pion/rules/build.sh
           git diff --exit-code HEAD -- pion/rules/js
-      # The fork models load the station's lock and presence code.
+      # The models load packages of the station's.
       - uses: ./.github/actions/setup
         with:
           pnpm-cache-scope: station

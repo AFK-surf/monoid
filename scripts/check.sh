@@ -1038,14 +1038,18 @@ if part ts; then
   if touches '^station/(src|test/support/mesh)/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
     step --inline "the mesh's base imports nothing of the station's business" node scripts/mesh-base.ts
   fi
-  # What tests outside station/ take of the TypeScript station stands without station/src, and they take it from there
+  # What tests outside station/ take of the TypeScript station stands without station/src, they take it from there, and
+  # nothing outside station/ reaches station/src by what it imports
   # (scripts/station-support-apart.ts). Here, not in station/test: check-station leaves those tests out of its checkout,
   # and a change to them alone does not run it.
-  if [ $full = 1 ] && touches '\.[cm]?[jt]s$'; then
+  if [ $full = 1 ] && touches '\.([cm]?[jt]s|[jt]sx)$'; then
     step --inline "the station's test support stands apart from station/src" index node scripts/station-support-apart.ts
   fi
   if [ $tests_ran = 0 ] && touches '^scripts/(station-support-apart|check-listeners)\.ts$|^test/station-support-apart\.test\.ts$'; then
     step --inline "station support guard test" node --test test/station-support-apart.test.ts
+  fi
+  if [ $tests_ran = 0 ] && touches '^station/test/support/mesh/(door|wire)\.ts$|^test/mesh-door\.test\.ts$'; then
+    step --inline "test servers' door test" node --test test/mesh-door.test.ts
   fi
   if touches '^pion/station-main/|^pion/station/|^scripts/pion-station-hygiene\.mjs$'; then
     case "$mode" in

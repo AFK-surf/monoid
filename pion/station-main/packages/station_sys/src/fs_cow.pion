@@ -98,7 +98,7 @@ pub fn clone_file(src : String, dst : String, excl : Bool) -> Result[Bool, Int] 
   let hex = match random_hex(8) { Ok(v) => v; Err(_) => return Err(-1) }
   let tmp = parent_prefix(dst) + ".sf-clone." + hex
   let cloned = clone_new(w, src, tmp, false)?
-  match checked(fs::rename(w, tmp, dst)) {
+  match checked(replace_waiting(w, tmp, dst)) {
     Ok(_) => Ok(cloned)
     Err(c) => { let _ = fs::remove_file(w, tmp); Err(c) }
   }

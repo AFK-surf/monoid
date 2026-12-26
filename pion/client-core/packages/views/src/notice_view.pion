@@ -1,7 +1,7 @@
-// still.fail's own notices in a chat as the clients draw them, 1:1 with `client/core-ts/src/notice.ts` (`noticeOf`,
-// `softwareNoticeTarget`, `isExternalFailure`, the account cap's and an additional budget's notices said short). The
-// station's words are matched here as it says them in each language and as it said them before, so their literals are
-// matchers on input, and the words said in their place are `notice.ts`'s own literals where it has no catalog key.
+// still.fail's own notices in a chat read from the station's text alone, as every entry from before codes is
+// (`notice_code_view.pion` reads the rest): a profile's, a runtime's software's, an account's cap and an additional
+// budget. The station's words are matched here as it says them in each language and as it said them before, so their
+// literals are matchers on input; what is said in their place is the catalog's, in the language they were said in.
 
 import "base_codec"
 import "i18n"
@@ -82,14 +82,14 @@ fn nv_trim(s : String) -> String {
   g_nv_trim.replace_all(s, "")
 }
 
-// ── a profile's notices (`PROFILE_ACTIONS`) ──
+// ── a profile's notices ──
 
-/// What a notice about a profile says to do as the station words it now and before, and as a pill says it.
+/// What a notice about a profile says to do, as the station words it now and before, in the language it says it in: to
+/// sign in again, or (`refused`) to set a proxy.
 struct ProfileAction {
   said : Array[String]
-  // which of them: 0 sign in again (zh), 1 (en), 2 a proxy (zh), 3 (en)
-  kind : Int
-  action : String
+  lang : String
+  refused : Bool
 }
 
 let PROFILE_ACTIONS : Array[ProfileAction] = [
@@ -99,13 +99,13 @@ let PROFILE_ACTIONS : Array[ProfileAction] = [
       "账号认证失败：重新登录", // non-ui: the station's words as it says them, matched on input
       "账号认证失败", // non-ui: the station's words as it says them, matched on input
     ],
-    kind: 0,
-    action: "重新登录", // non-ui: notice.ts PROFILE_ACTIONS says this action as a literal
+    lang: "zh",
+    refused: false,
   },
   ProfileAction::{
     said: ["Sign-in failed: sign in again in the profile", "Sign-in failed: sign in again", "Sign-in failed"],
-    kind: 1,
-    action: "Sign in again",
+    lang: "en",
+    refused: false,
   },
   ProfileAction::{
     said: [
@@ -113,8 +113,8 @@ let PROFILE_ACTIONS : Array[ProfileAction] = [
       "模型服务不支持此 station 所在地区：设置代理", // non-ui: the station's words as it says them, matched on input
       "模型服务不支持此 station 所在地区", // non-ui: the station's words as it says them, matched on input
     ],
-    kind: 2,
-    action: "设置代理", // non-ui: notice.ts PROFILE_ACTIONS says this action as a literal
+    lang: "zh",
+    refused: true,
   },
   ProfileAction::{
     said: [
@@ -122,135 +122,136 @@ let PROFILE_ACTIONS : Array[ProfileAction] = [
       "The provider doesn't serve this station's region: set a proxy",
       "The provider doesn't serve this station's region",
     ],
-    kind: 3,
-    action: "Set proxy",
+    lang: "en",
+    refused: true,
   },
 ]
 
-/// What went wrong as the pill says it, its profile named where it is known (`PROFILE_ACTIONS[].words`).
-fn profile_action_words(kind : Int, name : Option[String]) -> String {
-  match kind {
-    0 => match name {
-      Some(n) =>
-      nv_fill(
-        "「{1}」认证失败", // non-ui: notice.ts PROFILE_ACTIONS says these words as a literal
-        n,
-        "",
-      )
-      None => "账号认证失败" // non-ui: notice.ts PROFILE_ACTIONS says these words as a literal
-    }
-    1 => match name {
-      Some(n) => n + " sign-in failed"
-      None => "Sign-in failed"
-    }
-    2 => "模型服务不支持此 station 所在地区" // non-ui: notice.ts PROFILE_ACTIONS says these words as a literal
-    _ => "The provider doesn't serve this station's region"
+/// A profile's notice as a chat says it: what happened (its profile named where it is known), what to do after, and the
+/// action itself.
+fn profile_action_said(a : ProfileAction, name : Option[String]) -> (String, String, String) {
+  if a.refused {
+    return (
+      i18n::tr(a.lang, "core-views.notice.regionRefused"),
+      i18n::tr(a.lang, "core-views.notice.regionRefusedNote"),
+      i18n::tr(a.lang, "core-views.notice.setProxy"),
+    )
   }
+  let words = match name {
+    Some(n) if n != "" => i18n::tr(a.lang, "core-views.notice.authNamed", [("name", n)])
+    _ => i18n::tr(a.lang, "core-views.notice.authFailed")
+  }
+  (words, i18n::tr(a.lang, "core-views.notice.authNote"), i18n::tr(a.lang, "core-views.notice.signInAgain"))
 }
 
-// ── a runtime's installation or version (`SOFTWARE_NOTICES`, `softwareNoticeTarget`) ──
+// ── a runtime's installation or version (`software_notice_target`) ──
 
+/// A failure about a runtime's software, as the station words it now and before: whether repairing it comes before
+/// updating it, and what a chat says of it.
 struct SoftwareNotice {
   re : regex::Regex
   prefer_repair : Bool
-  // its words: fixed, or (`why`) what failed said after them, its advice taken off
-  words : String
-  why : Int
+  lang : String
+  says : SoftwareSaid
+}
+
+enum SoftwareSaid {
+  MissingTools
+  StillOld
+  VersionUnknown
+  NoNewVersion
+  // (what failed is said after it)
+  UpdateFailed
 }
 
 let SOFTWARE_NOTICES : Array[SoftwareNotice] = [
   SoftwareNotice::{
     re: nv_js("^无法启动 agent[:：]\\s*Codex 缺少执行组件，无法使用工具(?:。请在这台 station 的软件设置中检查并修复 Codex 安装)?$"), // non-ui: the station's words, matched on input
     prefer_repair: true,
-    words: "无法启动 agent：Codex 缺少执行组件，无法使用工具", // non-ui: notice.ts SOFTWARE_NOTICES says these words as a literal
-    why: 0,
+    lang: "zh",
+    says: SoftwareSaid::MissingTools,
   },
   SoftwareNotice::{
     re: nv_js(
       "^Couldn't start the agent:\\s*Codex is missing a component its tools need(?:\\.\\s*Check and repair its installation in this station's software settings)?\\.?$",
     ),
     prefer_repair: true,
-    words: "Couldn't start the agent: Codex is missing a component its tools need",
-    why: 0,
+    lang: "en",
+    says: SoftwareSaid::MissingTools,
   },
   SoftwareNotice::{
     re: nv_js("^Codex 更新后仍不支持此模型(?:，请在 station 的软件设置中检查 Codex)?$"), // non-ui: the station's words, matched on input
     prefer_repair: false,
-    words: "Codex 更新后仍不支持此模型", // non-ui: notice.ts SOFTWARE_NOTICES says these words as a literal
-    why: 0,
+    lang: "zh",
+    says: SoftwareSaid::StillOld,
   },
   SoftwareNotice::{
     re: nv_js("^Codex still doesn't support this model after the update(?:\\.\\s*Check Codex in this station's software settings)?\\.?$"),
     prefer_repair: false,
-    words: "Codex still doesn't support this model after the update",
-    why: 0,
+    lang: "en",
+    says: SoftwareSaid::StillOld,
   },
   SoftwareNotice::{
     re: nv_js("^无法确认更新后的 Codex 版本(?:，请在 station 的软件设置中检查)?$"), // non-ui: the station's words, matched on input
     prefer_repair: false,
-    words: "无法确认更新后的 Codex 版本", // non-ui: notice.ts SOFTWARE_NOTICES says these words as a literal
-    why: 0,
+    lang: "zh",
+    says: SoftwareSaid::VersionUnknown,
   },
   SoftwareNotice::{
     re: nv_js("^Couldn't verify the updated Codex version(?:\\.\\s*Check this station's software settings)?\\.?$"),
     prefer_repair: false,
-    words: "Couldn't verify the updated Codex version",
-    why: 0,
+    lang: "en",
+    says: SoftwareSaid::VersionUnknown,
   },
   SoftwareNotice::{
     re: nv_js("^没有可用的更新版本(?:，请在 station 的软件设置中检查 Codex)?$"), // non-ui: the station's words, matched on input
     prefer_repair: false,
-    words: "没有可用的更新版本", // non-ui: notice.ts SOFTWARE_NOTICES says these words as a literal
-    why: 0,
+    lang: "zh",
+    says: SoftwareSaid::NoNewVersion,
   },
   SoftwareNotice::{
     re: nv_js("^No newer Codex version is available(?:\\.\\s*Check this station's software settings)?\\.?$"),
     prefer_repair: false,
-    words: "No newer Codex version is available",
-    why: 0,
+    lang: "en",
+    says: SoftwareSaid::NoNewVersion,
   },
   SoftwareNotice::{
     re: nv_js("^Codex 更新失败(?:[:：]\\s*(.+))?$"), // non-ui: the station's words, matched on input
     prefer_repair: false,
-    words: "",
-    why: 1,
+    lang: "zh",
+    says: SoftwareSaid::UpdateFailed,
   },
-  SoftwareNotice::{ re: nv_js("^Couldn't update Codex(?::\\s*(.+))?$"), prefer_repair: false, words: "", why: 2 },
+  SoftwareNotice::{ re: nv_js("^Couldn't update Codex(?::\\s*(.+))?$"), prefer_repair: false, lang: "en", says: SoftwareSaid::UpdateFailed },
 ]
 
-let g_nv_why_zh : regex::Regex = nv_js("，请在 station 的软件设置中检查(?: Codex)?$") // non-ui: the station's advice, matched on input
+/// The station's advice after why an update failed, in either language.
+let g_nv_why_advice : regex::Regex = nv_js("(?:，请在 station 的软件设置中检查(?: Codex)?|\\.\\s*Check(?: Codex in)? this station's software settings\\.?|\\.)$") // non-ui: the station's advice, matched on input
 
-let g_nv_why_en : regex::Regex = nv_js("\\.\\s*Check(?: Codex in)? this station's software settings\\.?$")
-
-let g_nv_end_dot : regex::Regex = nv_re("\\.$")
-
-/// A failure notice about a runtime's installation or version (the station's words now and before): the runtime,
-/// whether repairing it is preferred to updating it, and the pill's words (`softwareNoticeTarget`).
+/// A failure about a runtime's installation or version: the runtime, whether repairing it is preferred to updating it,
+/// and what a chat says of it (`words`, and `note`: why its update failed).
 pub struct SoftwareTarget {
   runtime : String
   prefer_repair : Bool
   words : String
+  note : String
 }
 
+/// What a failure's words, as the station says them now or said them before, say of a runtime's software; none where they
+/// are about something else.
 pub fn software_notice_target(words : String) -> Option[SoftwareTarget] {
-  for i in 0..<SOFTWARE_NOTICES.length() {
-    let e = SOFTWARE_NOTICES[i]
-    match nv_groups(e.re, words, if e.why > 0 { 1 } else { 0 }) {
+  for e in SOFTWARE_NOTICES {
+    let why = match e.says { UpdateFailed => 1; _ => 0 }
+    match nv_groups(e.re, words, why) {
       Some(m) => {
-        let said = if e.why == 1 {
-          let why = nv_trim(g_nv_why_zh.replace(m[1], ""))
-          if why != "" {
-            "Codex 更新失败：" + why // non-ui: notice.ts SOFTWARE_NOTICES says these words as a literal
-          } else {
-            "Codex 更新失败" // non-ui: notice.ts SOFTWARE_NOTICES says these words as a literal
-          }
-        } else if e.why == 2 {
-          let why = nv_trim(g_nv_end_dot.replace(g_nv_why_en.replace(m[1], ""), ""))
-          if why != "" { "Couldn't update Codex: " + why } else { "Couldn't update Codex" }
-        } else {
-          e.words
+        let said = match e.says {
+          MissingTools => i18n::tr(e.lang, "core-views.notice.codexMissingTools")
+          StillOld => i18n::tr(e.lang, "core-views.notice.codexStillOld")
+          VersionUnknown => i18n::tr(e.lang, "core-views.notice.codexVersionUnknown")
+          NoNewVersion => i18n::tr(e.lang, "core-views.notice.codexNoNewVersion")
+          UpdateFailed => i18n::tr(e.lang, "core-views.notice.codexUpdateFailed")
         }
-        return Some(SoftwareTarget::{ runtime: "codex", prefer_repair: e.prefer_repair, words: said })
+        let note = if why == 1 { nv_trim(g_nv_why_advice.replace(m[1], "")) } else { "" }
+        return Some(SoftwareTarget::{ runtime: "codex", prefer_repair: e.prefer_repair, words: said, note })
       }
       None => ()
     }
@@ -510,103 +511,44 @@ pub fn is_external_failure(words : String, profile_action : Option[String] = Non
   false
 }
 
-// ── notices said short: an additional budget begun, an account at its cap ──
+// ── an additional budget begun, an account at its cap ──
 
-/// What a compact notice says: in its pill, shorter where there is no room, and whole once opened.
-struct Compact {
+/// What a chat says of a notice read from its text: what happened, and what else there is to know.
+struct TextNotice {
   words : String
-  short : String
-  lines : Array[String]
+  note : String
 }
 
-/// An additional budget begun, as the station says it in each language (`OVERAGE_NOTICES`): its kind is its index.
-let OVERAGE_NOTICES : Array[regex::Regex] = [
-  nv_js("^账号「(.+)」已开始使用积分，当前剩余 (.+)$"), // non-ui: the station's words, matched on input
-  nv_js("^账号「(.+)」已开始使用积分（不限额）$"), // non-ui: the station's words, matched on input
-  nv_js("^帳號「(.+)」已開始使用點數，目前剩餘 (.+)$"), // non-ui: the station's words, matched on input
-  nv_js("^帳號「(.+)」已開始使用點數（不限額）$"), // non-ui: the station's words, matched on input
-  nv_js("^Account “(.+)” is now using credits \\((.+) remaining\\)$"),
-  nv_js("^Account “(.+)” is now using credits \\(unlimited\\)$"),
-  nv_js("^アカウント「(.+)」でクレジットの使用を開始しました（残り (.+)）$"), // non-ui: the station's words, matched on input
-  nv_js("^アカウント「(.+)」でクレジットの使用を開始しました（無制限）$"), // non-ui: the station's words, matched on input
-  nv_js("^계정 \"(.+)\"에서 크레딧 사용을 시작했습니다 \\(잔액 (.+)\\)$"), // non-ui: the station's words, matched on input
-  nv_js("^계정 \"(.+)\"에서 크레딧 사용을 시작했습니다 \\(무제한\\)$"), // non-ui: the station's words, matched on input
+/// An additional budget begun, as the station says it, in which language, and whether it has no end.
+struct Overage {
+  re : regex::Regex
+  lang : String
+  unlimited : Bool
+}
+
+let OVERAGE_NOTICES : Array[Overage] = [
+  Overage::{ lang: "zh", unlimited: false, re: nv_js("^账号「(.+)」已开始使用积分，当前剩余 (.+)$") }, // non-ui: the station's words, matched on input
+  Overage::{ lang: "zh", unlimited: true, re: nv_js("^账号「(.+)」已开始使用积分（不限额）$") }, // non-ui: the station's words, matched on input
+  Overage::{ lang: "zh-TW", unlimited: false, re: nv_js("^帳號「(.+)」已開始使用點數，目前剩餘 (.+)$") }, // non-ui: the station's words, matched on input
+  Overage::{ lang: "zh-TW", unlimited: true, re: nv_js("^帳號「(.+)」已開始使用點數（不限額）$") }, // non-ui: the station's words, matched on input
+  Overage::{ lang: "en", unlimited: false, re: nv_js("^Account “(.+)” is now using credits \\((.+) remaining\\)$") },
+  Overage::{ lang: "en", unlimited: true, re: nv_js("^Account “(.+)” is now using credits \\(unlimited\\)$") },
+  Overage::{ lang: "ja", unlimited: false, re: nv_js("^アカウント「(.+)」でクレジットの使用を開始しました（残り (.+)）$") }, // non-ui: the station's words, matched on input
+  Overage::{ lang: "ja", unlimited: true, re: nv_js("^アカウント「(.+)」でクレジットの使用を開始しました（無制限）$") }, // non-ui: the station's words, matched on input
+  Overage::{ lang: "ko", unlimited: false, re: nv_js("^계정 \"(.+)\"에서 크레딧 사용을 시작했습니다 \\(잔액 (.+)\\)$") }, // non-ui: the station's words, matched on input
+  Overage::{ lang: "ko", unlimited: true, re: nv_js("^계정 \"(.+)\"에서 크레딧 사용을 시작했습니다 \\(무제한\\)$") }, // non-ui: the station's words, matched on input
 ]
 
-let g_nv_credits_end : regex::Regex = nv_js("\\s+credits$")
-
-/// `t` with `{1}` and `{2}` put as `a` and `b`, in one pass (what is put is never read again).
-fn nv_fill(t : String, a : String, b : String) -> String {
-  let sb = StringBuilder::new()
-  let mut rest = t
-  while true {
-    let at = rest.index_of("{")
-    if at < 0 {
-      break
-    }
-    let tail = rest.slice(at, rest.length())
-    if tail.starts_with("{1}") || tail.starts_with("{2}") {
-      sb.write_string(rest.slice(0, at))
-      sb.write_string(if tail.starts_with("{1}") { a } else { b })
-      rest = rest.slice(at + 3, rest.length())
-    } else {
-      sb.write_string(rest.slice(0, at + 1))
-      rest = rest.slice(at + 1, rest.length())
-    }
-  }
-  sb.write_string(rest)
-  sb.to_string()
-}
-
-/// The words an additional budget's notice is said in, by its kind, `{1}` its account and `{2}` what is left
-/// (`OVERAGE_NOTICES[].words`, `.short`).
-fn overage_said(kind : Int) -> (String, String) {
-  match kind {
-    0 => (
-      "「{1}」已开始使用积分 · 剩余 {2}", // non-ui: notice.ts says these words as a literal
-      "已开始使用积分 · 剩余 {2}", // non-ui: notice.ts says these words as a literal
-    )
-    1 => (
-      "「{1}」已开始使用积分（不限额）", // non-ui: notice.ts says these words as a literal
-      "已开始使用积分（不限额）", // non-ui: notice.ts says these words as a literal
-    )
-    2 => (
-      "「{1}」已開始使用點數 · 剩餘 {2}", // non-ui: notice.ts says these words as a literal
-      "已開始使用點數 · 剩餘 {2}", // non-ui: notice.ts says these words as a literal
-    )
-    3 => (
-      "「{1}」已開始使用點數（不限額）", // non-ui: notice.ts says these words as a literal
-      "已開始使用點數（不限額）", // non-ui: notice.ts says these words as a literal
-    )
-    4 => ("“{1}” · using credits ({2} left)", "Using credits ({2} left)")
-    5 => ("“{1}” · using credits (unlimited)", "Using credits (unlimited)")
-    6 => (
-      "「{1}」クレジット使用開始 · 残り {2}", // non-ui: notice.ts says these words as a literal
-      "クレジット使用開始 · 残り {2}", // non-ui: notice.ts says these words as a literal
-    )
-    7 => (
-      "「{1}」クレジット使用開始（無制限）", // non-ui: notice.ts says these words as a literal
-      "クレジット使用開始（無制限）", // non-ui: notice.ts says these words as a literal
-    )
-    8 => (
-      "\"{1}\" 크레딧 사용 시작 · 잔액 {2}", // non-ui: notice.ts says these words as a literal
-      "크레딧 사용 시작 · 잔액 {2}", // non-ui: notice.ts says these words as a literal
-    )
-    _ => (
-      "\"{1}\" 크레딧 사용 시작 (무제한)", // non-ui: notice.ts says these words as a literal
-      "크레딧 사용 시작 (무제한)", // non-ui: notice.ts says these words as a literal
-    )
-  }
-}
-
-fn overage_notice_of(words : String) -> Option[Compact] {
-  for i in 0..<OVERAGE_NOTICES.length() {
-    match nv_groups(OVERAGE_NOTICES[i], words, 2) {
+fn overage_notice_of(words : String) -> Option[TextNotice] {
+  for e in OVERAGE_NOTICES {
+    match nv_groups(e.re, words, 2) {
       Some(m) => {
-        // (what is left said in English without its unit: `credits` taken off)
-        let left = if i == 4 { g_nv_credits_end.replace(m[2], "") } else { m[2] }
-        let (w, s) = overage_said(i)
-        return Some(Compact::{ words: nv_fill(w, m[1], left), short: nv_fill(s, m[1], left), lines: [words] })
+        let said = if e.unlimited {
+          i18n::tr(e.lang, "core-views.notice.overageUnlimited", [("profile", m[1])])
+        } else {
+          i18n::tr(e.lang, "core-views.notice.overage", [("profile", m[1]), ("credits", m[2])])
+        }
+        return Some(TextNotice::{ words: said, note: "" })
       }
       None => ()
     }
@@ -675,27 +617,16 @@ let ACCOUNT_CAP_NOTICES : Array[AccountCap] = [
   },
 ]
 
-/// An account cap's notice said short, in the language the station said it in (`accountCapNoticeOf`).
-fn account_cap_notice_of(words : String) -> Option[Compact] {
-  for i in 0..<ACCOUNT_CAP_NOTICES.length() {
-    let e = ACCOUNT_CAP_NOTICES[i]
+/// An account at its cap, in the language the station said it in.
+fn account_cap_notice_of(words : String) -> Option[TextNotice] {
+  for e in ACCOUNT_CAP_NOTICES {
     match nv_groups(e.re, words, 3) {
       Some(m) => {
-        let args = [("profile", m[1]), ("active", m[2]), ("cap", m[3])]
-        let (w, s, f) = if e.protection {
-          (
-            i18n::tr(e.lang, "core-views.notice.accountCapProtection", args),
-            i18n::tr(e.lang, "core-views.notice.accountCapProtectionShort", args),
-            i18n::tr(e.lang, "station.notice.accountCapProtectionPaused", args),
-          )
-        } else {
-          (
-            i18n::tr(e.lang, "core-views.notice.accountCap", args),
-            i18n::tr(e.lang, "core-views.notice.accountCapShort", args),
-            i18n::tr(e.lang, "station.notice.accountCapPaused", args),
-          )
-        }
-        return Some(Compact::{ words: w, short: s, lines: [f] })
+        let cap = [("cap", m[3])]
+        return Some(TextNotice::{
+          words: i18n::tr(e.lang, "core-views.notice.accountCap", [("profile", m[1])]),
+          note: if e.protection { i18n::tr(e.lang, "core-views.notice.accountCapProtectionNote", cap) } else { i18n::tr(e.lang, "core-views.notice.accountCapNote", cap) },
+        })
       }
       None => ()
     }
@@ -703,7 +634,7 @@ fn account_cap_notice_of(words : String) -> Option[Compact] {
   None
 }
 
-// ── a notice as a chat shows it (`noticeOf`) ──
+// ── a notice as a chat shows it ──
 
 let g_nv_mark : regex::Regex = nv_js("^⚠️\\s*")
 
@@ -733,16 +664,14 @@ fn is_opened_chat_notice(words : String) -> Bool {
   false
 }
 
-/// still.fail's notice as a chat shows it: a line of the UI, not prose (`noticeOf`). A failure (`⚠️`, left out of
-/// `words`), no closing `。`; one about a profile (`profiled`) saying what to do (`profileAction`, its profile named
-/// where known), or linking to it after its `：` (`linkAt`, in UTF-16 units); a failure's own words under it apart
-/// (`detail`); an additional budget's or an account cap's said short (`short`, `lines`).
-pub fn notice_of(text : String, profiled : Bool, profile_name : Option[String] = None) -> base_codec::Json {
+/// A station's notice taken apart: whether it says a failure (`⚠️`, left out), its words with no closing `。`, and what
+/// failed said under them ("" none).
+fn nv_parts(text : String) -> (Bool, String, String) {
   let (failed, all) = match g_nv_mark.find(text) {
     Some(m) => (true, text.slice(m.end, text.length()))
     None => (false, text)
   }
-  let (before, detail) = match g_nv_block.captures(all) {
+  match g_nv_block.captures(all) {
     Some(c) => {
       let at = match c.get(0) {
         Some(m) => m.start
@@ -752,87 +681,148 @@ pub fn notice_of(text : String, profiled : Bool, profile_name : Option[String] =
         Some(m) => m.as_str()
         None => ""
       }
-      (all.slice(0, at), Some(inner))
+      (failed, g_nv_end_stop.replace(all.slice(0, at), ""), nv_trim(inner))
     }
-    None => (all, None)
+    None => (failed, g_nv_end_stop.replace(all, ""), "")
   }
-  let words = g_nv_end_stop.replace(before, "")
-  let mut shown_words = words
-  let out : Array[(String, base_codec::Json)] = [("failed", base_codec::json_bool(failed)), ("words", base_codec::json_str(words))]
-  let compact = if failed {
+}
+
+/// A failure's words, and what follows their `：` (what failed as it was said, or what to do of it) where the two run
+/// longer than a line or two (NC_RAW_NOTE_MOST): beside the notice (`note`, `detail`), never the notice itself. Else the
+/// words whole, and "".
+fn nv_failure_apart(words : String) -> (String, String) {
+  if mh_units(words) <= NC_RAW_NOTE_MOST {
+    return (words, "")
+  }
+  let wide = words.index_of("：") // non-ui: where a failure's cause begins, matched on input
+  let plain = words.index_of(": ")
+  let (at, after) = if wide >= 0 && (plain < 0 || wide < plain) { (wide, wide + 3) } else { (plain, plain + 2) }
+  if at <= 0 {
+    return (words, "")
+  }
+  let cause = nv_trim(words.slice(after, words.length()))
+  if cause == "" { (words, "") } else { (words.slice(0, at), cause) }
+}
+
+/// What failed, said in two places of a notice (`above`, then `below`), as one, once where it is the same.
+fn nv_both(above : String, below : String) -> String {
+  if above == "" || below.contains(above) {
+    below
+  } else if below == "" {
+    above
+  } else {
+    above + "\n\n" + below
+  }
+}
+
+/// What stands under a notice's words after a blank line, as a station from before codes wrote it: the words, what is
+/// under them, and whether that is an agent's words it quotes (its marks out).
+fn nv_under(words : String) -> (String, String, Bool) {
+  let (at, after) = match words.index_of("\n\n") {
+    i if i >= 0 => (i, i + 2)
+    _ => return (words, "", false)
+  }
+  let under = nv_trim(words.slice(after, words.length()))
+  let quoted = under.starts_with(">")
+  (nv_trim(words.slice(0, at)), if quoted { nv_trim(g_nc_quoted.replace_all(under, "")) } else { under }, quoted)
+}
+
+/// The station's own words of a notice, what they are matched by (`software_notice_target`, `is_external_failure`).
+pub fn notice_station_words(text : String) -> String {
+  nv_parts(text).1
+}
+
+/// still.fail's notice as a chat shows it, read from its text alone: a line of the UI, not prose. One about a profile
+/// (`profiled`) says what to do of it (`profileAction`, its profile named where known) or links to it after its `：`
+/// (`linkAt`, in UTF-16 units); a failure's own words stand apart (`detail`), and what else there is to know or do
+/// (`note`), and what it quotes under its own words (`said`).
+pub fn notice_of(text : String, profiled : Bool, profile_name : Option[String] = None) -> base_codec::Json {
+  let (failed, station_words, block) = nv_parts(text)
+  let mut words = station_words
+  let mut detail = block
+  let mut quote = ""
+  let mut note = ""
+  let mut action = ""
+  let mut link_at = -1
+  let said = if failed {
     None
   } else {
-    match overage_notice_of(words) {
-      Some(c) => Some(c)
-      None => account_cap_notice_of(words)
+    match overage_notice_of(station_words) {
+      Some(n) => Some(n)
+      None => account_cap_notice_of(station_words)
     }
   }
-  let known : Option[ProfileAction] = if profiled && compact.is_none() {
-    let mut found : Option[ProfileAction] = None
-    for i in 0..<PROFILE_ACTIONS.length() {
-      if PROFILE_ACTIONS[i].said.contains(words) {
-        found = Some(PROFILE_ACTIONS[i])
-        break
-      }
-    }
-    found
-  } else {
-    None
-  }
-  match compact {
-    Some(c) => {
-      shown_words = c.words
-      out[1] = ("words", base_codec::json_str(c.words))
-      out.push(("short", base_codec::json_str(c.short)))
-      let lines : Array[base_codec::Json] = []
-      for i in 0..<c.lines.length() {
-        lines.push(base_codec::json_str(c.lines[i]))
-      }
-      out.push(("lines", base_codec::json_arr(lines)))
+  match said {
+    Some(n) => {
+      words = n.words
+      note = n.note
     }
     None =>
-    match known {
-      Some(a) => {
-        let name = match profile_name {
-          Some(n) => if n != "" { Some(n) } else { None }
-          None => None
+    if profiled {
+      let mut known : Option[ProfileAction] = None
+      for a in PROFILE_ACTIONS {
+        if a.said.contains(station_words) {
+          known = Some(a)
+          break
         }
-        shown_words = profile_action_words(a.kind, name)
-        out[1] = ("words", base_codec::json_str(shown_words))
-        out.push(("profileAction", base_codec::json_str(a.action)))
       }
-      None =>
-      if profiled {
-        let zh = words.index_of("：") // non-ui: where a profile's link begins, matched on input
-        if zh >= 0 {
-          out.push(("linkAt", base_codec::json_int(utf16_len(words.slice(0, zh)) + 1)))
-        } else {
+      match known {
+        Some(a) => {
+          let (what, after, does) = profile_action_said(a, profile_name)
+          words = what
+          note = after
+          action = does
+        }
+        None => {
+          let zh = words.index_of("：") // non-ui: where a profile's link begins, matched on input
           let en = words.index_of(": ")
-          if en >= 0 {
-            out.push(("linkAt", base_codec::json_int(utf16_len(words.slice(0, en)) + 2)))
+          if zh >= 0 {
+            link_at = utf16_len(words.slice(0, zh)) + 1
+          } else if en >= 0 {
+            link_at = utf16_len(words.slice(0, en)) + 2
           }
         }
-      } else if failed {
-        match software_notice_target(words) {
-          Some(sw) => {
-            shown_words = sw.words
-            out[1] = ("words", base_codec::json_str(sw.words))
+      }
+    } else {
+      match (if failed { software_notice_target(station_words) } else { None }) {
+        Some(sw) => {
+          words = sw.words
+          note = sw.note
+        }
+        None => {
+          let (own, under, quoted) = nv_under(station_words)
+          let (what, cause) = if failed { nv_failure_apart(own) } else { (own, "") }
+          words = what
+          if mh_units(cause) <= NC_RAW_NOTE_MOST {
+            note = cause
           }
-          None => ()
+          if quoted || !failed {
+            quote = under
+          } else {
+            detail = nv_both(under, detail)
+          }
+          detail = nv_both(cause, detail)
         }
       }
     }
   }
-  match detail {
-    Some(d) => {
-      let t = nv_trim(d)
-      if t != "" {
-        out.push(("detail", base_codec::json_str(t)))
-      }
-    }
-    None => ()
+  let out : Array[(String, base_codec::Json)] = [("failed", base_codec::json_bool(failed)), ("words", base_codec::json_str(words))]
+  if note != "" {
+    out.push(("note", base_codec::json_str(note)))
   }
-  if !failed && is_opened_chat_notice(shown_words) {
+  if quote != "" {
+    out.push(("said", base_codec::json_str(quote)))
+  }
+  if action != "" {
+    out.push(("profileAction", base_codec::json_str(action)))
+  }
+  if link_at >= 0 {
+    out.push(("linkAt", base_codec::json_int(link_at)))
+  }
+  if detail != "" {
+    out.push(("detail", base_codec::json_str(detail)))
+  }
+  if !failed && is_opened_chat_notice(words) {
     out.push(("openedChat", base_codec::json_bool(true)))
   }
   base_codec::json_obj(out)

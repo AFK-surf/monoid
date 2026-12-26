@@ -22,12 +22,15 @@ fn spf_part(core : ClientCore, part : String) -> String {
 fn spf_expected(core : ClientCore, part : String, now : Int64) -> String {
   let st = ch_st("st1")
   let clock = present::PresentClock::{ ..core.station_clock(), now }
-  let shown = if part == "profiles" || part == "machineLogins" {
-    present::decorate_overview(core.overview_profiled(st).unwrap_or(base_codec::Json::Null), clock, Some(st))
+  let res = if part == "profiles" || part == "machineLogins" {
+    present::readable_station_part_view(core.overview_profiled(st).unwrap_or(base_codec::Json::Null), part, clock)
+  } else if part == "logins" {
+    present::readable_station_part_view(core.station_overview_read(st).unwrap_or(base_codec::Json::Null), part, clock)
   } else {
-    present::overview_shown(core.station_overview_read(st).unwrap_or(base_codec::Json::Null), clock, st)
+    let shown = present::overview_shown(core.station_overview_read(st).unwrap_or(base_codec::Json::Null), clock, st)
+    present::station_part_from_shown_view(shown, part, clock, conform=true)
   }
-  match present::station_part_from_shown_view(shown, part, clock, conform=true) {
+  match res {
     Some(sp) => core_bus::view_text(core_bus::TypedView::StationPart(sp)).1
     None => "null"
   }
@@ -69,9 +72,10 @@ test "station part fast: missing, empty, null and duplicate runtime keys use the
   for p in [duplicate, subscription, dk_parse("{\"runtime\":\"\",\"machine\":true}")] {
     let o = present::cj_with(raw,"profiles",base_codec::json_arr([p]))
     for v in [o, present::cj_without(o,"machineLogins"), present::cj_with(o,"machineLogins",base_codec::Json::Null), present::cj_with(o,"machineLogins",base_codec::json_arr([]))] {
-      let want = match present::station_part_from_shown_view(present::decorate_overview(v, c, None), "machineLogins", c, conform=true) {
-        Some(sp) => core_bus::view_text(core_bus::TypedView::StationPart(sp)).1
-        None => "null"
+      let want_json = present::station_part_from_shown(present::decorate_overview(v, c, None), "machineLogins", c)
+      let want = match core_bus::view_read("stationPart machineLogins", base_codec::json_stringify(want_json)) {
+        Some(core_bus::TypedView::StationPart(sp)) => core_bus::view_text(core_bus::TypedView::StationPart(sp)).1
+        _ => "null"
       }
       let got = match present::readable_station_part_view(v, "machineLogins", c) {
         Some(sp) => core_bus::view_text(core_bus::TypedView::StationPart(sp)).1
@@ -183,6 +187,13 @@ test "station part fast: absent and negative fits cannot bypass whole validation
   for part in ["updates","machineLogins"] {
     ch_must(spf_part(core,part) == "null", "unreadable " + part)
   }
+  ch_overview(core,"st1","{\"profiles\":[{\"id\":\"p1\",\"name\":\"One\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}}]}")
+  let _ = core.keep_missing_overview_fits(CH_WS)
+  core.invalidate_overview_cache("")
+  let bad_station = ch_topic(core, 3, "{\"topic\":\"station\",\"scope\":\"" + CH_WS + "\",\"station\":\"" + ch_st("st1") + "\"}")
+  ch_must(present::cj_arr(bad_station, "profileGroups").length() == 0, "incompatible overview must not leak profileGroups")
+  ch_must(base_codec::json_stringify(present::cj_at(bad_station, "profileStates")) == "{}", "incompatible overview must not leak profileStates")
+  ch_must(present::cj_none(present::cj_at(bad_station, "overview")), "incompatible overview must omit overview")
   core.db.close()
 }
 

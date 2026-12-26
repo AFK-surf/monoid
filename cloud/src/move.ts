@@ -16,6 +16,36 @@ import { retryRead, unavailable } from "./releases";
 
 type Moved = { directory: Record<string, Record<string, unknown>[]>; accounts: Record<string, Record<string, unknown>> };
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidSession(value: unknown): boolean {
+  return isPlainObject(value)
+    && typeof value.expires === "number" && Number.isFinite(value.expires)
+    && typeof value.idle === "number" && Number.isFinite(value.idle);
+}
+
+function isValidAccount(sub: string, kept: Record<string, unknown>): boolean {
+  if (!Object.hasOwn(kept, "account") || kept.account === undefined) return true;
+  if (!isPlainObject(kept.account) || kept.account.sub !== sub) return false;
+  return Array.isArray(kept.account.sessions) && kept.account.sessions.every(isValidSession);
+}
+
+function parseMoved(raw: unknown): Moved | null {
+  if (!isPlainObject(raw) || !isPlainObject(raw.directory) || !isPlainObject(raw.accounts)) return null;
+  for (const rows of Object.values(raw.directory)) {
+    if (!Array.isArray(rows) || !rows.every(isPlainObject)) return null;
+  }
+  for (const [sub, kept] of Object.entries(raw.accounts)) {
+    if (sub.length === 0 || !isPlainObject(kept) || !isValidAccount(sub, kept)) return null;
+  }
+  return {
+    directory: raw.directory as Moved["directory"],
+    accounts: raw.accounts as Moved["accounts"],
+  };
+}
+
 /** Whether this is MOVING's way in, the only one answered while MOVING. */
 export const isMoveCall = (path: string) => path.startsWith("/v1/admin/move/");
 
@@ -43,13 +73,8 @@ export async function moveApi(request: Request, env: Env, path: string): Promise
   if (path === "/v1/admin/move/import" && request.method === "POST") {
     // Only while MOVING: a cloud in use is never written over.
     if (!env.MOVING) return reply({ error: "not_moving" }, 409);
-    let moved: Moved;
-    try {
-      moved = (await request.json()) as Moved;
-      if (typeof moved?.directory !== "object" || typeof moved?.accounts !== "object") throw new Error("shape");
-    } catch {
-      return reply({ error: "invalid_request" }, 400);
-    }
+    const moved = parseMoved(await request.json().catch(() => null));
+    if (!moved) return reply({ error: "invalid_request" }, 400);
     const tables = await directory.moveImport(moved.directory as never);
     for (const [sub, kept] of Object.entries(moved.accounts)) await env.ACCOUNTS.getByName(sub).moveImport(kept);
     return reply({ tables, accounts: Object.keys(moved.accounts).length });

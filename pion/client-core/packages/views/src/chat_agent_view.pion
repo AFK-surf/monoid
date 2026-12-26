@@ -374,6 +374,35 @@ pub fn compaction_metrics(session : base_codec::Json, now : Double) -> Compactio
   CompactionMetrics::{ total, recent, avg_minutes, level }
 }
 
+/// Whether something can be done to session `raw`'s context by hand now: between its turns, once it has one.
+fn context_between(raw : base_codec::Json) -> Bool {
+  tv_str(raw, "runtimeSessionId").is_some() && tv_str(raw, "process") != Some("running") && tv_bool(raw, "running") != Some(true)
+}
+
+/// Whether its station does `a` to session `raw`'s context by hand (`contextActions`): one from before does nothing.
+fn context_action(raw : base_codec::Json, a : String) -> Bool {
+  for x in j_arr(raw, "contextActions") {
+    if x is base_codec::Json::Str(s) && s == a { return true }
+  }
+  false
+}
+
+/// Whether session `raw`'s context can be compacted by hand now.
+fn context_compacts(raw : base_codec::Json) -> Bool {
+  context_between(raw) && context_action(raw, "compact")
+}
+
+/// Whether session `raw`'s own context was compacted since `at` (`compactionTimes`). A station from before keeps no times:
+/// then `told`, what its chat says of it.
+fn context_compacted_since(raw : base_codec::Json, at : Option[Int64], told : Bool) -> Bool {
+  if at is Some(ms) {
+    for x in j_arr(raw, "compactionTimes") {
+      if x is base_codec::Json::Num(t, _) && t >= ms.to_double() { return true }
+    }
+  }
+  told
+}
+
 /// A session as the clients show it (`Session`).
 pub struct ShownSession {
   priv typed : core_bus::TypedSession
@@ -399,8 +428,7 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
   let mark = session_state::badge_of_status(session_state::shown_status(session))
   let effort = tv_str(raw, "effort")
   let process = tv_str(raw, "process")
-  let actions = j_arr(raw, "contextActions")
-  let between = tv_str(raw, "runtimeSessionId").is_some() && process != Some("running") && tv_bool(raw, "running") != Some(true)
+  let between = context_between(raw)
   let last_turn = base_codec::json_get(raw, "lastTurn").unwrap_or(base_codec::Json::Null)
   let waiting_open = tv_str(raw, "runtimeSessionId").is_some() &&
   last_turn is base_codec::Json::Obj(_) &&
@@ -409,12 +437,6 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     _ => false
   }) &&
   tv_str(last_turn, "declared") == Some("waiting")
-  let has_action = fn(a : String) -> Bool {
-    for x in actions {
-      if x is base_codec::Json::Str(s) && s == a { return true }
-    }
-    false
-  }
   let display = (env.model_display)(raw)
   let model_name = match m {
     Some(id) => Some(match display { Some(d) => d.name; None => model_display_name(id) })
@@ -469,9 +491,9 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     runtime_text: runtime_label(runtime),
     process_text: match process { Some(p) => Some(process_words(p, lang)); None => None },
     efforts: core_bus::Rows::of(reasoning_fallback(runtime)),
-    can_compact: Some(between && has_action("compact")),
-    can_clear: Some((between || waiting_open) && has_action("clear")),
-    can_afresh: if has_action("afresh") && tv_str(raw, "runtimeSessionId").is_some() { Some(true) } else { None },
+    can_compact: Some(context_compacts(raw)),
+    can_clear: Some((between || waiting_open) && context_action(raw, "clear")),
+    can_afresh: if context_action(raw, "afresh") && tv_str(raw, "runtimeSessionId").is_some() { Some(true) } else { None },
     compactions: if compactions > 0 { Some(compactions.to_int64()) } else { None },
     time: tv_stamp_map(base_codec::json_get(raw, "time")),
     chat: tv_i64(raw, "chat"),
@@ -615,6 +637,27 @@ pub fn ShownChatAgent::at_work(self : ShownChatAgent) -> Bool {
   }
 }
 
+/// The agent as the notice it stands at says (`mark_stopped_chat`, `mark_turn_notices`), where its session alone does not
+/// tell it: `status`, said in `words`, with no wait of its own.
+fn ShownChatAgent::stands(self : ShownChatAgent, status : String, words : String, lang : String) -> ShownChatAgent {
+  let mark = session_state::badge_of_status(status)
+  ShownChatAgent::{ typed: core_bus::TypedChatAgent::{
+    ..self.typed,
+    session: core_bus::TypedSession::{
+      ..self.typed.session,
+      status_text: words,
+      status_lead: None,
+      status_rest: None,
+      tone: status_words(status, lang).1,
+      mark,
+      badge_text: match mark { Some(b) => Some(badge_words(b, lang)); None => None },
+    },
+    status,
+    badge: mark,
+    wait: None,
+  } }
+}
+
 pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String], env : ChatReads, lang : String = "zh", jobs : Option[Array[base_codec::Json]] = None, compact_jobs : Bool = false) -> ShownChatAgent {
   let session = session_shown(raw, connect, env, lang=lang).as_typed()
   let status = session_state::shown_status(raw)
@@ -676,6 +719,7 @@ pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String
     jobs: if compact_jobs { core_bus::Rows::of([]) } else { tv_jobs(raw_jobs_arr) },
     has_jobs: if compact_jobs { Some(has_any_job) } else { None },
     station_auto: tv_bool(raw_json, "stationAuto"),
+    held: None,
   } }
 }
 

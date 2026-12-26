@@ -186,6 +186,8 @@ pub struct ChatSaid {
   /// The last seq its notice folds (its notice's `lastSeq`, else `seq`).
   pub notice_last_seq : Double
   pub notice_failed : Bool
+  /// The agent how which stands its notice says (notice_stands_of's), "" none.
+  pub notice_stands_of : String
 }
 
 ///|
@@ -213,6 +215,7 @@ pub fn chat_said_of_json(j : codec::Json) -> ChatSaid {
     },
     notice_last_seq: opt_number(notice, "lastSeq").unwrap_or(seq),
     notice_failed: settings::flag(notice, "failed"),
+    notice_stands_of: settings::text(settings::field(notice, "standing"), "session"),
   }
 }
 
@@ -246,6 +249,10 @@ pub fn chat_said_of_typed(m : core_bus::TypedChatMessage) -> ChatSaid {
       Option::None => seq
     },
     notice_failed: match m.notice { Some(n) => n.failed; Option::None => false },
+    notice_stands_of: match m.notice {
+      Some(n) => match n.standing { Some(st) => st.session; Option::None => "" }
+      Option::None => ""
+    },
   }
 }
 
@@ -268,6 +275,7 @@ pub fn chat_said_of_message(m : Message) -> ChatSaid {
     notice_count: m.notice_count,
     notice_last_seq: m.notice_last_seq,
     notice_failed: false,
+    notice_stands_of: notice_stands_of(m),
   }
 }
 

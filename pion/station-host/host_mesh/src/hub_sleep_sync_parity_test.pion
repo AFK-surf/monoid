@@ -391,3 +391,224 @@ test "hub memory: only this connection's sync can open its workspace" (w : World
   p.hub_peer_frame(answer(next), 2040L, 1000L)
   hp_must(p.inbox.hub_carries_ws(ws) && p.hub.heads.get(ws) == Some(11L) && !p.hub.memory_sync.contains(ws), "matching sync applied")
 }
+
+test "hub mirror: stale state.put.ok, late cas_mismatch, and non-CAS errors never regress or wipe newer state" (w : World) {
+  station_sys::set_world(w)
+  let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+  let id_a = hss_hex_id(61)
+  let id_b = hss_hex_id(62)
+  let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
+  let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-stale-put-a", "resident", false, true)
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.sync.ok")),
+    ("workspace", base_codec::json_str(ws)),
+    ("items", base_codec::json_arr([])),
+    ("headSeq", base_codec::json_int(0)),
+  ]), 1000L, 1000L)
+
+  let mem_key = ws + "\nmemory\nMEMORY.md"
+  let del_key = ws + "\nmemory\nGONE.md"
+  let h_old = hss_hex_id(71)
+  let h_v5 = hss_hex_id(72)
+  let h_v8 = hss_hex_id(73)
+  let h_v9 = hss_hex_id(74)
+  let h_v12 = hss_hex_id(75)
+  let make_mem = fn(h : String, by : String, b64 : String) -> base_codec::Json {
+    base_codec::json_obj([
+      ("rec", base_codec::json_obj([("hash", base_codec::json_str(h)), ("at", base_codec::json_int(1)), ("by", base_codec::json_str(by)), ("size", base_codec::json_int(3))])),
+      ("content", base_codec::json_str(b64)),
+    ])
+  }
+  let make_put = fn(path : String, h : String, b64 : String) -> base_codec::Json {
+    let rec = base_codec::json_obj([("hash", base_codec::json_str(h)), ("at", base_codec::json_int(1)), ("by", base_codec::json_str("a")), ("size", base_codec::json_int(3))])
+    base_codec::json_obj([
+      ("method", base_codec::json_str("memory.put")),
+      ("files", base_codec::json_obj([(path, rec)])),
+      ("blobs", base_codec::json_obj([(h, base_codec::json_str(b64))])),
+    ])
+  }
+  let get_memory = fn() -> String {
+    let rq = ReplyQueue::new(4)
+    hp_must(a.hub_ask(Some(ws), station_mesh::HUB_PEER, base_codec::json_obj([("method", base_codec::json_str("memory.get"))]), None, Reply::{ queue: rq, token: 99L, wake: 0L }, 2000L, 1000L), "memory.get")
+    match hp_reply_pop(rq) {
+      Some(r) => match r.result { Ok(pa) => pa.result; Err(e) => panic("memory.get failed: " + e) }
+      None => panic("missing memory.get reply")
+    }
+  }
+  let expect_ok = fn(rq : ReplyQueue, label : String) -> Unit {
+    match hp_reply_pop(rq) {
+      Some(r) => match r.result {
+        Ok(pa) => hp_must(!r.unreached && pa.result.contains("\"taken\":true"), label + ": unexpected ok body: " + pa.result)
+        Err(e) => panic(label + ": expected ok reply, got err: " + e)
+      }
+      None => panic(label + ": missing reply")
+    }
+    hp_must(a.hub.puts.length() == 0 && a.hub.memory_puts.length() == 0, label + ": pending put slots leaked")
+  }
+  let expect_err = fn(rq : ReplyQueue, want : String, want_unreached : Bool, label : String) -> Unit {
+    match hp_reply_pop(rq) {
+      Some(r) => match r.result {
+        Err(e) => hp_must(e == want && r.unreached == want_unreached, label + ": got err=" + e + " unreached=" + r.unreached.to_string())
+        Ok(pa) => panic(label + ": expected err reply, got ok: " + pa.result)
+      }
+      None => panic(label + ": missing reply")
+    }
+    hp_must(a.hub.puts.length() == 0 && a.hub.memory_puts.length() == 0, label + ": pending put slots leaked")
+  }
+
+  // 1) Stale state.put.ok (seq=3) after newer state.event (seq=5) must NOT overwrite memory_state.
+  let rq1 = ReplyQueue::new(4)
+  hp_must(a.hub_ask(Some(ws), station_mesh::HUB_PEER, make_put("MEMORY.md", h_old, "b2xk"), None, Reply::{ queue: rq1, token: 1L, wake: 0L }, 2000L, 1000L), "put1")
+  let f1 = hp_drain_outbox(a)
+  hp_must(f1.length() == 1 && hub_text(f1[0], "type") == "state.put", "put1 emitted")
+  let pid1 = hub_text(f1[0], "id")
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.event")),
+    ("workspace", base_codec::json_str(ws)),
+    ("kind", base_codec::json_str("memory")),
+    ("key", base_codec::json_str("MEMORY.md")),
+    ("seq", base_codec::json_int(5)),
+    ("from", base_codec::json_str(id_b)),
+    ("value", make_mem(h_v5, "b", "djU=")),
+  ]), 2005L, 1000L)
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.put.ok")),
+    ("id", base_codec::json_str(pid1)),
+    ("seq", base_codec::json_int(3)),
+  ]), 2006L, 1000L)
+  expect_ok(rq1, "put1 stale ok")
+  hp_must(a.hub.state.get(mem_key) == Some(5L), "stale state.put.ok kept seq=5")
+  let body1 = get_memory()
+  hp_must(body1.contains(h_v5) && !body1.contains(h_old), "stale state.put.ok must not overwrite newer memory_state: " + body1)
+
+  // Stale state.put.ok (seq=3) after newer deletion event (seq=6, deleted=true) must NOT resurrect GONE.md.
+  let rq_del = ReplyQueue::new(4)
+  hp_must(a.hub_ask(Some(ws), station_mesh::HUB_PEER, make_put("GONE.md", h_old, "b2xk"), None, Reply::{ queue: rq_del, token: 2L, wake: 0L }, 2010L, 1000L), "put del")
+  let f_del = hp_drain_outbox(a)
+  let pid_del = hub_text(f_del[0], "id")
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.event")),
+    ("workspace", base_codec::json_str(ws)),
+    ("kind", base_codec::json_str("memory")),
+    ("key", base_codec::json_str("GONE.md")),
+    ("seq", base_codec::json_int(6)),
+    ("from", base_codec::json_str(id_b)),
+    ("deleted", base_codec::json_bool(true)),
+  ]), 2011L, 1000L)
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.put.ok")),
+    ("id", base_codec::json_str(pid_del)),
+    ("seq", base_codec::json_int(3)),
+  ]), 2012L, 1000L)
+  expect_ok(rq_del, "put del stale ok")
+  hp_must(a.hub.state.get(del_key) == Some(6L) && !a.hub.memory_state.contains(del_key), "stale state.put.ok must not resurrect deleted key")
+
+  // 2) Late cas_mismatch (currentSeq <= was) must NOT regress h.state or overwrite/delete h.memory_state.
+  let rq2 = ReplyQueue::new(4)
+  hp_must(a.hub_ask(Some(ws), station_mesh::HUB_PEER, make_put("MEMORY.md", h_old, "b2xk"), None, Reply::{ queue: rq2, token: 3L, wake: 0L }, 2020L, 1000L), "put2")
+  let pid2 = hub_text(hp_drain_outbox(a)[0], "id")
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.event")),
+    ("workspace", base_codec::json_str(ws)),
+    ("kind", base_codec::json_str("memory")),
+    ("key", base_codec::json_str("MEMORY.md")),
+    ("seq", base_codec::json_int(8)),
+    ("from", base_codec::json_str(id_b)),
+    ("value", make_mem(h_v8, "b", "djg=")),
+  ]), 2021L, 1000L)
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.put.err")),
+    ("id", base_codec::json_str(pid2)),
+    ("code", base_codec::json_str("cas_mismatch")),
+    ("error", base_codec::json_str("conflict")),
+    ("currentSeq", base_codec::json_int(6)),
+    ("currentValue", make_mem(h_old, "a", "b2xk")),
+  ]), 2022L, 1000L)
+  expect_err(rq2, "cas_mismatch: conflict", false, "put2 late cas_mismatch")
+  hp_must(a.hub.state.get(mem_key) == Some(8L), "late cas_mismatch must not regress seq 8 -> 6")
+  let body2 = get_memory()
+  hp_must(body2.contains(h_v8) && !body2.contains(h_old), "late cas_mismatch must not overwrite newer memory_state: " + body2)
+
+  // Late cas_mismatch with currentValue=null and currentSeq < was must NOT delete newer memory_state.
+  let rq3 = ReplyQueue::new(4)
+  hp_must(a.hub_ask(Some(ws), station_mesh::HUB_PEER, make_put("MEMORY.md", h_old, "b2xk"), None, Reply::{ queue: rq3, token: 4L, wake: 0L }, 2030L, 1000L), "put3")
+  let pid3 = hub_text(hp_drain_outbox(a)[0], "id")
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.put.err")),
+    ("id", base_codec::json_str(pid3)),
+    ("code", base_codec::json_str("cas_mismatch")),
+    ("error", base_codec::json_str("conflict")),
+    ("currentSeq", base_codec::json_int(7)),
+    ("currentValue", base_codec::json_null()),
+  ]), 2031L, 1000L)
+  expect_err(rq3, "cas_mismatch: conflict", false, "put3 late cas_mismatch null")
+  hp_must(a.hub.state.get(mem_key) == Some(8L) && a.hub.memory_state.contains(mem_key), "late cas_mismatch null must not delete seq=8 memory_state")
+
+  // Strictly newer cas_mismatch (currentSeq=9 > 8) MUST still advance h.state and h.memory_state.
+  let rq3b = ReplyQueue::new(4)
+  hp_must(a.hub_ask(Some(ws), station_mesh::HUB_PEER, make_put("MEMORY.md", h_old, "b2xk"), None, Reply::{ queue: rq3b, token: 5L, wake: 0L }, 2035L, 1000L), "put3b")
+  let pid3b = hub_text(hp_drain_outbox(a)[0], "id")
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.put.err")),
+    ("id", base_codec::json_str(pid3b)),
+    ("code", base_codec::json_str("cas_mismatch")),
+    ("error", base_codec::json_str("conflict")),
+    ("currentSeq", base_codec::json_int(9)),
+    ("currentValue", make_mem(h_v9, "b", "djk=")),
+  ]), 2036L, 1000L)
+  expect_err(rq3b, "cas_mismatch: conflict", false, "put3b newer cas_mismatch")
+  hp_must(a.hub.state.get(mem_key) == Some(9L), "newer cas_mismatch advances seq to 9")
+  hp_must(get_memory().contains(h_v9), "newer cas_mismatch updates memory_state to v9")
+
+  // 3) Non-CAS error (busy), timeout, and disconnect must NOT remove confirmed h.state.
+  let rq4 = ReplyQueue::new(4)
+  hp_must(a.hub_ask(Some(ws), station_mesh::HUB_PEER, make_put("MEMORY.md", h_old, "b2xk"), None, Reply::{ queue: rq4, token: 6L, wake: 0L }, 2040L, 1000L), "put4")
+  let pid4 = hub_text(hp_drain_outbox(a)[0], "id")
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.event")),
+    ("workspace", base_codec::json_str(ws)),
+    ("kind", base_codec::json_str("memory")),
+    ("key", base_codec::json_str("MEMORY.md")),
+    ("seq", base_codec::json_int(12)),
+    ("from", base_codec::json_str(id_b)),
+    ("value", make_mem(h_v12, "b", "djEy")),
+  ]), 2041L, 1000L)
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.put.err")),
+    ("id", base_codec::json_str(pid4)),
+    ("code", base_codec::json_str("busy")),
+    ("error", base_codec::json_str("overloaded")),
+  ]), 2042L, 1000L)
+  expect_err(rq4, "overloaded", false, "put4 busy")
+  hp_must(a.hub.state.get(mem_key) == Some(12L), "non-CAS busy error must preserve confirmed seq=12")
+
+  // Next memory.put must still send expectedSeq=12; when it times out, seq=12 must stay intact and pending slots must clear.
+  let rq5 = ReplyQueue::new(4)
+  hp_must(a.hub_ask(Some(ws), station_mesh::HUB_PEER, make_put("MEMORY.md", h_old, "b2xk"), None, Reply::{ queue: rq5, token: 7L, wake: 0L }, 2050L, 1000L), "put5")
+  let f5 = hp_drain_outbox(a)
+  hp_must(f5.length() == 1 && hub_number(f5[0], "expectedSeq") == 12L, "next put used preserved expectedSeq=12")
+  hp_must(a.hub.puts.length() == 1 && a.hub.memory_puts.length() == 1, "put5 tracked while in flight")
+  a.hub_answers_tick(2050L + HUB_REQUEST_MS, 1032L)
+  expect_err(rq5, "the hub did not answer state.put in time", true, "put5 timeout")
+  hp_must(a.hub.state.get(mem_key) == Some(12L), "timeout must preserve confirmed seq=12")
+  a.hub_peer_frame(base_codec::json_obj([
+    ("type", base_codec::json_str("state.event")),
+    ("workspace", base_codec::json_str(ws)),
+    ("kind", base_codec::json_str("memory")),
+    ("key", base_codec::json_str("MEMORY.md")),
+    ("seq", base_codec::json_int(4)),
+    ("from", base_codec::json_str(id_b)),
+    ("value", make_mem(h_old, "b", "b2xk")),
+  ]), 35000L, 1035L)
+  let body3 = get_memory()
+  hp_must(body3.contains(h_v12) && !body3.contains(h_old), "older state.event(seq=4) stays rejected after timeout: " + body3)
+
+  // Disconnect while a put is in flight must also preserve confirmed h.state and clear pending slots.
+  let rq6 = ReplyQueue::new(4)
+  hp_must(a.hub_ask(Some(ws), station_mesh::HUB_PEER, make_put("MEMORY.md", h_old, "b2xk"), None, Reply::{ queue: rq6, token: 8L, wake: 0L }, 35010L, 1035L), "put6")
+  let _ = hp_drain_outbox(a)
+  hp_must(a.hub.puts.length() == 1 && a.hub.memory_puts.length() == 1, "put6 tracked while in flight")
+  a.hub_disconnect(35020L, 1035L, "socket closed")
+  expect_err(rq6, "the hub connection closed (socket closed)", true, "put6 disconnect")
+  hp_must(a.hub.state.get(mem_key) == Some(12L), "disconnect must preserve confirmed seq=12")
+}

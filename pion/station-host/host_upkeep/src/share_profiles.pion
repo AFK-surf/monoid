@@ -1,5 +1,6 @@
 import "station_jobs"
 import "host_native"
+import "host_runtime"
 import "base_codec"
 import "crypto"
 import "js_json"
@@ -299,7 +300,12 @@ fn read_json(w : World, path : String) -> Result[base_codec::Json,String] {
 }
 
 pub fn write_private(path : String, text : String) -> Result[Unit,String] {
-  if upkeep_write_private(path.as_cstr(),text.as_cstr(),text.to_bytes().length()) == 1 { Ok(()) } else { Err("cannot write " + path) }
+  let rc = upkeep_write_private(path.as_cstr(),text.as_cstr(),text.to_bytes().length())
+  if rc == 1 { return Ok(()) }
+  let why = "cannot write " + path + (if rc < 0 { " (Windows error " + (0 - rc).to_string() + ")" } else { "" })
+  // (not every caller says why it failed)
+  if rc < 0 { host_runtime::log_out(why + "\n") }
+  Err(why)
 }
 
 fn read_json_disk(path : String) -> Option[base_codec::Json] {

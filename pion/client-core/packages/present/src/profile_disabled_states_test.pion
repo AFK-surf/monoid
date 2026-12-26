@@ -73,14 +73,20 @@ fn pds_states(p : base_codec::Json, host : Option[base_codec::Json] = None) -> P
   pds_must(base_codec::json_stringify(cj_at(row, "state")) == base_codec::json_stringify(state), "the kept row says as the list: " + base_codec::json_stringify(cj_at(row, "state")) + " / " + base_codec::json_stringify(state))
   pds_must(cj_true(row, "look") == look, "the kept row needs a look as the list")
   // (the station's own page)
+  let c = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
   let shown = base_codec::json_obj([("profiles", base_codec::json_arr([p]))])
-  let (groups, states) = station_profile_summary(shown, pds_info(mini), [pds_info(office), pds_info(mini)], "zh")
+  let (groups, states) = station_profile_summary(present_profiles_typed(shown, c), pds_info(mini), [pds_info(office), pds_info(mini)], "zh")
   let mut counted = 0
-  let gs = match groups { base_codec::Json::Arr(xs) => xs; _ => [] }
-  for g in gs {
-    counted += match cj_get(g, "attention") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
+  for g in groups.items { counted += g.attention.to_int() }
+  let mut page = base_codec::Json::Null
+  for e in states.items {
+    if e.id == "p1" {
+      let mut fs = [("text", base_codec::json_str(e.state.text)), ("tone", base_codec::json_str(e.state.tone))]
+      match e.state.kind { Some(k) => fs.push(("kind", base_codec::json_str(k))); None => () }
+      page = base_codec::json_obj(fs)
+    }
   }
-  PdsSaid::{ list: state, list_look: look, page: cj_at(states, "p1"), page_look: counted > 0 }
+  PdsSaid::{ list: state, list_look: look, page, page_look: counted > 0 }
 }
 
 /// Where the list has only the copy, both say the same.
@@ -182,10 +188,17 @@ test "profile_disabled: refused by its provider on a station offline says it is 
   pds_must(items.length() == 1, "one row")
   let state = cj_at(items[0], "state")
   pds_must(cj_string(state, "tone") == Some("red") && cj_string(state, "kind").is_none(), "offline, no kind: " + base_codec::json_stringify(state))
+  let c = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
   let shown = base_codec::json_obj([("profiles", base_codec::json_arr([p]))])
-  let (_, states) = station_profile_summary(shown, pds_info(mini), [pds_info(office), pds_info(mini)], "zh")
-  let page = cj_at(states, "p1")
-  pds_must(cj_is_obj(page) && cj_string(page, "kind").is_none(), "the station's page: offline, no kind: " + base_codec::json_stringify(page))
+  let (_, states) = station_profile_summary(present_profiles_typed(shown, c), pds_info(mini), [pds_info(office), pds_info(mini)], "zh")
+  let mut found = false
+  for e in states.items {
+    if e.id == "p1" {
+      found = true
+      pds_must(e.state.kind is None, "the station's page: offline, no kind")
+    }
+  }
+  pds_must(found, "the station's page: offline state present")
 }
 
 /// The one row of the account `stations` list (every member of it), its kept row made the same: its state, usable.

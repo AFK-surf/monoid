@@ -72,6 +72,12 @@ pub fn answered_agents_for_new_outbox(
   out
 }
 
+/// Whether an answer to one of its cards sets `agent` going: none at work already, nor one its station holds back whatever
+/// is said to it (`held`).
+pub fn answer_sets_going(agent : core_bus::TypedChatAgent) -> Bool {
+  agent.status != "running" && agent.status != "queued" && agent.held != Some(true)
+}
+
 /// `outbox_raw`: each of `outbox` as its outbox keeps it, so words sent before the last card are not taken as its
 /// answer (`outbox_answers`).
 fn chat_agents_answered(agents : Array[ShownChatAgent], raw_agents : Array[session_state::RawSession], messages : Array[core_bus::TypedChatMessage], outbox : Array[core_bus::TypedOutgoing],
@@ -99,11 +105,10 @@ fn chat_agents_answered(agents : Array[ShownChatAgent], raw_agents : Array[sessi
   }
   for i in 0..<agents.length() {
     let agent = agents[i]
-    let status = agent.status()
     match waiting.get(agent.key()) {
-      Some(since) if status != "running" && status != "queued" => {
+      Some(since) if answer_sets_going(agent.as_typed()) => {
         let raw = raw_agents[i].as_json()
-        let refused = status == "failed" && j_bool(raw, "startFailed") && j_opt_int64(raw, "pending").unwrap_or(0L) > 0L
+        let refused = agent.status() == "failed" && j_bool(raw, "startFailed") && j_opt_int64(raw, "pending").unwrap_or(0L) > 0L
         let began = j_opt_int64(base_codec::json_get(raw, "lastTurn").unwrap_or(base_codec::Json::Null), "startedAt")
         if !(since != on_its_way && refused) && began.unwrap_or(-1L) < since {
           agents[i] = shown_chat_agent_typed(core_bus::TypedChatAgent::{ ..agent.as_typed(), status: "queued" })

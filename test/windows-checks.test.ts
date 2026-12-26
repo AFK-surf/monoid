@@ -53,7 +53,7 @@ test("a timed out child has ended before the worker returns", unix, async t => {
 test("each native download, compiler and executable must succeed", unix, async t => {
   const { logs, run } = fixture(t);
   const native = checks.filter(([, script]) => script.startsWith("cc=gcc"));
-  assert.equal(native.length, 7);
+  assert.equal(native.length, 8);
   for (const [name, script] of native) {
     for (const fail of ["none", "compile", "run", ...(name === "Agent tree" ? ["pion_ioerr.h", "proc_win.c"] : [])]) {
       logs.length = 0;

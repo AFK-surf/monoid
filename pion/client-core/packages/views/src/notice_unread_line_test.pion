@@ -1,5 +1,5 @@
-// Tests that non-failure queued/compact (`short`) and foldable system notices do not place `unreadLine`,
-// while failure notices, actionable non-short notices, and normal messages still do.
+// Tests that a notice an agent waits its turn at (`standing`: `slot`, `calls`) and one that asks nothing of anybody do not
+// place `unreadLine`, while failure notices, others with something to press, and normal messages still do.
 
 import "base_codec"
 import "sql"
@@ -19,15 +19,22 @@ fn nul_must(cond : Bool, msg : String) -> Unit {
 }
 
 test "is_non_unread_notice classifies queued, overage, foldable, failure, and actionable notices" {
-  // Queued/account-cap compact notice (even carrying retry/reassign actions) is never a new message.
+  // One an agent waits its turn at, whatever it offers meanwhile, is never a new message.
+  for state in ["slot", "calls"] {
+    nul_must(
+      is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"账号「cc」同时跑的任务满了，先排队\",\"standing\":{\"session\":\"s1\",\"state\":\"" + state + "\"},\"againSession\":\"s1\",\"reassignSession\":\"s1\"}}"))),
+      "waiting its turn: " + state,
+    )
+  }
+  // One a stopped agent stands at is.
   nul_must(
-    is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"⏳ 排队中 · 「cc」并发已满（1/1）\",\"short\":\"⏳ 排队中 · 并发已满（1/1）\",\"retrySession\":\"s1\",\"reassignSession\":\"s1\"}}"))),
-    "queued short notice with actions",
+    !is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"station 重启了，这轮没做完\",\"standing\":{\"session\":\"s1\",\"state\":\"stopped\"},\"continueSession\":\"s1\"}}"))),
+    "stopped, to go on",
   )
-  // Overage credits compact notice is never a new message.
+  // Credits begun on is never a new message.
   nul_must(
-    is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"使用额外额度\",\"short\":\"额外额度\"}}"))),
-    "overage short notice",
+    is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"「cc」开始用积分了，还剩 $5\"}}"))),
+    "credits begun on",
   )
   // Plain foldable informational system notice is never a new message.
   nul_must(
@@ -39,13 +46,13 @@ test "is_non_unread_notice classifies queued, overage, foldable, failure, and ac
     !is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":true,\"words\":\"与模型服务的连接中断\"}}"))),
     "failure notice keeps unread",
   )
-  // Opened-chat, asked, install/software/profile/retry actions without `short` keep unread.
+  // Opened-chat, asked, and install/software/profile/retry actions keep unread.
   nul_must(!is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"openedChat\":true,\"words\":\"Opened a chat\"}}"))), "openedChat")
   nul_must(!is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"asked\":true,\"notice\":{\"failed\":false,\"words\":\"x\"}}"))), "asked")
   nul_must(!is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"install\":{\"action\":\"install\"},\"notice\":{\"failed\":false,\"words\":\"x\"}}"))), "install action")
   nul_must(!is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"software\":{\"action\":\"update\"},\"words\":\"x\"}}"))), "software action")
   nul_must(!is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"profile\":\"p1\",\"notice\":{\"failed\":false,\"profileAction\":\"auth\",\"words\":\"x\"}}"))), "profileAction")
-  nul_must(!is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"retrySession\":\"s1\",\"words\":\"x\"}}"))), "retry without short")
+  nul_must(!is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":true,\"notice\":{\"failed\":false,\"retrySession\":\"s1\",\"words\":\"x\"}}"))), "something to retry")
   // Regular person/agent messages always count.
   nul_must(!is_non_unread_notice(ct_msg_of(nul_parse("{\"seq\":2,\"system\":false,\"mine\":false}"))), "non-system message")
 }
@@ -101,7 +108,7 @@ test "AttendState::chat skips queued notices for unreadLine while still reading 
   let page = nul_parse(
     "{\"thread\":{\"id\":7,\"read\":1},\"more\":false,\"messages\":[" +
     "{\"seq\":1,\"createdAt\":100,\"mine\":true}," +
-    "{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"⏳ 排队中 · 「cc」并发已满（1/1）\",\"short\":\"⏳ 排队中 · 并发已满（1/1）\"}}" +
+    "{\"seq\":2,\"createdAt\":200,\"mine\":false,\"system\":true,\"notice\":{\"failed\":false,\"words\":\"账号「cc」同时跑的任务满了，先排队\",\"standing\":{\"session\":\"s1\",\"state\":\"slot\"}}}" +
     "]}",
   )
   let (dues, out) = a.chat("st1", Some("s1"), page, 1000L)

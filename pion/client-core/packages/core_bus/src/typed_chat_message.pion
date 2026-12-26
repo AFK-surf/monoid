@@ -111,6 +111,16 @@ pub struct TypedNoticeSoftware {
   pub runtime : String
   pub kind : String
   pub action : String
+  pub title : Option[String]
+  pub percent : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedNoticeStanding {
+  pub session : String
+  pub state : String
+  pub at : Option[Int64]
+  pub then : Option[String]
 }
 
 #derive(Eq, Json)
@@ -130,22 +140,27 @@ pub struct TypedRunSides {
 pub struct TypedNoticeShown {
   pub failed : Bool
   pub words : String
+  pub note : Option[String]
+  /// The core's own while it makes a page, never sent: what its agent does next by itself, said in `standing` alone.
+  pub then : Option[String]
+  pub said : Option[String]
+  pub said_md : Option[TypedMd]
+  pub standing : Option[TypedNoticeStanding]
   pub retry_session : Option[String]
   pub reassign_session : Option[String]
   pub again_session : Option[String]
   pub continue_session : Option[String]
+  pub compact_session : Option[String]
   pub link_at : Option[Int64]
   pub profile_action : Option[String]
   pub software : Option[TypedNoticeSoftware]
   pub detail : Option[String]
-  pub short : Option[String]
   pub lines : Option[Rows[String]]
   pub md : Option[TypedMd]
   pub sides : Option[TypedRunSides]
   pub count : Option[Int64]
   pub last_seq : Option[Int64]
   pub opened_chat : Option[Bool]
-  pub icon : Option[String]
 }
 
 #derive(Eq, Json)
@@ -456,20 +471,23 @@ pub struct TypedChatMessage {
   pub proposal : Option[TypedMessageProposal]
 }
 
-/// Whether `m` may fold into a run of notices (sfbase `notice_group_foldable_raw`).
-pub fn chat_msg_notice_foldable(m : TypedChatMessage) -> Bool {
-  if !m.system || m.asked == Some(true) { return false }
-  if m.install is Some(ins) && ins.action.unwrap_or("") != "" { return false }
-  match m.notice {
-    Some(n) => {
-      if n.opened_chat == Some(true) { return false }
-      if n.software is Some(sw) && sw.action != "" { return false }
-      if n.retry_session.unwrap_or("") != "" || n.again_session.unwrap_or("") != "" ||
-      n.continue_session.unwrap_or("") != "" || n.reassign_session.unwrap_or("") != "" { return false }
-      m.profile.unwrap_or("") == "" || n.profile_action.unwrap_or("") == ""
-    }
-    None => true
+/// Whether notice `m` still stands (sfbase `notice_stands`): it says how its agent stands now, what goes on from here, or
+/// offers what to do about it. Any other is a fact alone.
+fn chat_msg_notice_stands(m : TypedChatMessage) -> Bool {
+  if m.install.is_some() { return true }
+  guard m.notice is Some(n) else { return false }
+  if n.standing.is_some() || n.software.is_some() { return true }
+  let said = [n.note, n.said, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session]
+  for v in said {
+    if v.unwrap_or("") != "" { return true }
   }
+  m.profile.unwrap_or("") != "" && n.profile_action.unwrap_or("") != ""
+}
+
+/// Whether `m` may fold into a run of notices (sfbase `notice_group_foldable_raw`): a fact alone, but one that says a chat
+/// was opened, and what a person asked.
+pub fn chat_msg_notice_foldable(m : TypedChatMessage) -> Bool {
+  m.system && m.asked != Some(true) && !(m.notice is Some(n) && n.opened_chat == Some(true)) && !chat_msg_notice_stands(m)
 }
 
 /// Whether `m.card` renders inline in place of `m.text` (excluding `pluginAsk`).
@@ -517,6 +535,8 @@ fn validate_chat_message(m : TypedChatMessage) -> Result[Unit, String] {
   }
   if m.notice is Some(n) {
     if n.link_at is Some(la) { hj_i54(la, "notice.linkAt")? }
+    if n.standing is Some(st) && st.at is Some(at) { hj_i54(at, "notice.standing.at")? }
+    if n.software is Some(sw) && sw.percent is Some(p) { hj_i54(p, "notice.software.percent")? }
     if n.last_seq is Some(ls) { hj_i54(ls, "notice.lastSeq")? }
   }
   if m.card is Some(c) && c.rig_ask is Some(ra) && ra.until is Some(u) {

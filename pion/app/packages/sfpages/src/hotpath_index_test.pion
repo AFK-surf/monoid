@@ -55,9 +55,12 @@ test "F84 chat_body_answered: duplicate ts last wins, card override on last, mul
   let r = sfbase::ChatRef::{ station: "ws/st", session: "s1", title: "t", station_name: "st" }
   let v = collections::opt_unwrap(sfbase::view_of_chat(src, r).0)
 
-  let got = chat_body_answered(v, msgs, [], fn() { Some(("last-card", answered_override)) })
+  // (what is on its way from here and the core has not; of what it has, its outbox's, the core says itself)
+  let still = collections::arr_map(v.outbox, fn(o) { sfbase::LocalSent::{ row: o, before: collections::ordered_map_new(), newest: 1000.0 } })
+  let got = chat_body_answered(v, msgs, still, fn() { Some(("last-card", answered_override)) })
   if !(got.length() == 2) { panic("expected 2 agents (a2, a3), got \{got.length()}") }
   if !(got[0].key == "a2" && got[1].key == "a3") { panic("expected [a2, a3]") }
+  if !(chat_body_answered(v, msgs, [], fn() { Option::None }) == []) { panic("the core's own outbox read here") }
 }
 
 ///|

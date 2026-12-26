@@ -378,17 +378,17 @@ pub fn present_software(u : base_codec::Json, lang : String) -> base_codec::Json
   ])
 }
 
-/// `loginsOffered`: a station's own logins, each with whether it is offered as a profile and its plan in words.
-pub fn logins_offered(logins : Array[base_codec::Json], profiles : Array[base_codec::Json]) -> Array[base_codec::Json] {
-  logins_offered_inner(logins, profiles, false)
+struct LoginOfferMeta {
+  offered : Bool
+  plan_text : String
+  keyed : Bool
 }
 
-fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_codec::Json], raw : Bool) -> Array[base_codec::Json] {
+fn lo_flags(logins : Array[base_codec::Json], profiles : Array[base_codec::Json], raw : Bool) -> Array[LoginOfferMeta] {
   let subscriptions : Array[(base_codec::Json, String)] = []
   let taken : Array[base_codec::Json] = []
-  for i in 0..<profiles.length() {
-    let p = profiles[i]
-    // present_profile_core normalizes the first runtime, including when a key occurs twice.
+  for p in profiles {
+    // present_profile_overlay normalizes the first runtime, including when a key occurs twice.
     let runtime = match cj_get(p, "runtime") {
       Some(base_codec::Json::Str(r)) if raw && r == "" => Some(base_codec::Json::Null)
       other => other
@@ -400,10 +400,7 @@ fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_
       }
     }
     if cj_true(p, "machine") {
-      match runtime {
-        Some(r) => taken.push(r)
-        None => ()
-      }
+      match runtime { Some(r) => taken.push(r); None => () }
     } else {
       // (one run as the terminal's own command line over ACP says so by its id alone: `machine-cursor`)
       match cj_string(p, "id") {
@@ -412,34 +409,22 @@ fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_
       }
     }
   }
-  let out : Array[base_codec::Json] = []
-  for i in 0..<logins.length() {
-    let l = logins[i]
+  let out : Array[LoginOfferMeta] = Array::with_capacity(logins.length())
+  for l in logins {
     let plan = known_plan(cj_get(l, "plan"))
     let email = cj_string(l, "email")
     let runtime = cj_get(l, "runtime")
     let mut is_taken = false
     match runtime {
-      Some(r) => {
-        for j in 0..<taken.length() {
-          if cj_eq(r, taken[j]) {
-            is_taken = true
-          }
-        }
-      }
+      Some(r) => { for t in taken { if cj_eq(r, t) { is_taken = true } } }
       None => ()
     }
     let mut bound = false
     match email {
       Some(e) => {
-        for j in 0..<subscriptions.length() {
-          let same_runtime = match runtime {
-            Some(r) => cj_eq(r, subscriptions[j].0)
-            None => false
-          }
-          if same_runtime && mn_lower(e.trim()) == subscriptions[j].1 {
-            bound = true
-          }
+        for sub in subscriptions {
+          let same_rt = match runtime { Some(r) => cj_eq(r, sub.0); None => false }
+          if same_rt && mn_lower(e.trim()) == sub.1 { bound = true }
         }
       }
       None => ()
@@ -447,21 +432,70 @@ fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_
     // (Claude Code's and Codex's logins say their plan where they are one; the others' say none)
     let planned = match cj_string(l, "runtime") { Some("claude") | Some("codex") | None => plan.is_some(); _ => true }
     let offered = cj_true(l, "loggedIn") && planned && !is_taken && !bound
-    let plan_text = match plan {
-      Some(x) => plan_name(x, cj_string(l, "runtime"))
-      None => ""
-    }
-    if cj_is_obj(l) {
-      // (what its terminal runs on first, host_upkeep terminal_keys.pion; one from before says none: a sign-in)
-      let kinds = cj_arr(l, "kinds")
-      let keyed = kinds.length() > 0 && cj_eq(kinds[0], base_codec::json_str("env"))
-      let said = cj_with(cj_with(l, "offered", base_codec::json_bool(offered)), "planText", base_codec::json_str(plan_text))
-      out.push(if keyed { cj_with(said, "keyed", base_codec::json_bool(true)) } else { said })
-    } else {
-      out.push(l)
-    }
+    let plan_text = match plan { Some(x) => plan_name(x, cj_string(l, "runtime")); None => "" }
+    // (what its terminal runs on first, host_upkeep terminal_keys.pion; one from before says none: a sign-in)
+    let kinds = cj_arr(l, "kinds")
+    let keyed = kinds.length() > 0 && cj_eq(kinds[0], base_codec::json_str("env"))
+    out.push(LoginOfferMeta::{ offered, plan_text, keyed })
   }
   out
+}
+
+/// Build JSON overlay (and, when `clock` is set, timed `TypedMachineLogin` rows) in one pass.
+fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_codec::Json], clock : Option[PresentClock]) -> (Array[base_codec::Json], core_bus::Rows[core_bus::TypedMachineLogin]) {
+  let flags = lo_flags(logins, profiles, clock is Some(_))
+  let known = if clock is Some(_) { runtime_words() } else { [] }
+  let js : Array[base_codec::Json] = Array::with_capacity(logins.length())
+  let out : Array[core_bus::TypedMachineLogin] = if clock is Some(_) { Array::with_capacity(logins.length()) } else { [] }
+  for i in 0..<logins.length() {
+    let l = logins[i]
+    let m = flags[i]
+    let q_timed = match clock {
+      Some(c) => { let q = cj_at(l, "quota"); if cj_is_obj(q) { present_times(q, c) } else { q } }
+      None => base_codec::Json::Null
+    }
+    if cj_is_obj(l) {
+      let mut said = cj_with(cj_with(l, "offered", base_codec::json_bool(m.offered)), "planText", base_codec::json_str(m.plan_text))
+      if m.keyed { said = cj_with(said, "keyed", base_codec::json_bool(true)) }
+      if clock is Some(_) && cj_is_obj(q_timed) { said = cj_with(said, "quota", q_timed) }
+      js.push(said)
+    } else { js.push(l) }
+    if clock is Some(_) {
+      match known_runtime(known, cj_string(l, "runtime")) {
+        Some(rt) => {
+          let quota = if cj_is_obj(q_timed) {
+            match core_bus::tp_quota_of(Some(q_timed)) {
+              Some(q) => Some(core_bus::profile_quota_of_quota(q))
+              None => None
+            }
+          } else { None }
+          out.push(core_bus::TypedMachineLogin::{
+            runtime: rt,
+            installed: cj_bool(l, "installed"),
+            logged_in: cj_bool(l, "loggedIn"),
+            keyed: if m.keyed { Some(true) } else { cj_bool(l, "keyed") },
+            email: cj_string(l, "email"),
+            plan_text: m.plan_text,
+            usable: cj_true(l, "usable"),
+            quota,
+            offered: m.offered,
+          })
+        }
+        None => ()
+      }
+    }
+  }
+  (js, core_bus::Rows::of(out))
+}
+
+/// `loginsOffered`: a station's own logins, each with whether it is offered as a profile and its plan in words.
+pub fn logins_offered(logins : Array[base_codec::Json], profiles : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  logins_offered_inner(logins, profiles, None).0
+}
+
+/// Build `TypedMachineLogin` rows directly from raw overview `machineLogins` and `profiles`.
+pub fn logins_offered_typed(logins : Array[base_codec::Json], profiles : Array[base_codec::Json], c : PresentClock) -> core_bus::Rows[core_bus::TypedMachineLogin] {
+  logins_offered_inner(logins, profiles, Some(c)).1
 }
 
 /// Overview checks only the types of these two computed fields. Replace even malformed inputs as logins_offered does.
