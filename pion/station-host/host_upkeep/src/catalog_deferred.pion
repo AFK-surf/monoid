@@ -11,7 +11,57 @@ struct CatalogDeferredDelete {
   state : station_replica::FenceState
   keys : Array[String]
   seq : Int64
-  clear_pending : () -> Result[Unit, String]
+  clear_pending : () -> Result[Bool, String]
+}
+
+// Guards local SQLite upkeep transitions (`sync_pending`, `save_catalog_pin`, `clear_deferred_pending_if_pin`)
+// so an unlocked deferred-delete clear cannot erase a concurrent writer's reservation even when a lost
+// remote fence PUT response leaves `cloud_fence_pins.hash` unchanged.
+// Lock order: `with_catalog_write_lock` -> `CATALOG_PENDING_EPOCH` -> SQLite `db.tx` (never held across network I/O).
+let CATALOG_PENDING_EPOCH : Mutex[Map[String, Int64]] = Mutex::new(Map::new())
+
+fn catalog_pending_epoch(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Int64 {
+  let fk = catalog_fence_key(t, ws, origin)
+  CATALOG_PENDING_EPOCH.with_lock(fn(m) { m.get(fk).unwrap_or(0L) })
+}
+
+fn clear_deferred_pending_if_pin_tx(
+  db : sql_db::Db,
+  target : station_replica::NormalizedS3Target,
+  target_scope : String,
+  ws : String,
+  origin : String,
+  expected_pin_hash : String,
+  base_pending : CatalogPending,
+) -> Result[Bool, String] {
+  let mut cleared = false
+  let res = catalog_sql(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let args = [base_codec::json_str(target_scope), base_codec::json_str(ws), base_codec::json_str(origin), base_codec::json_str(expected_pin_hash)]
+    if t.first("SELECT 1 FROM cloud_fence_pins WHERE target_scope=?1 AND ws=?2 AND origin=?3 AND hash=?4", args)?.is_some() {
+      update_pending(t, target, ws, origin, base_pending)?
+      cleared = true
+    }
+    Ok(())
+  }))
+  match res { Ok(()) => Ok(cleared); Err(e) => Err(e) }
+}
+
+fn clear_deferred_pending_if_pin(
+  db : sql_db::Db,
+  target : station_replica::NormalizedS3Target,
+  ws : String,
+  origin : String,
+  expected_pin_hash : String,
+  expected_epoch : Int64,
+  base_pending : CatalogPending,
+) -> Result[Bool, String] {
+  if expected_pin_hash == "" { return Ok(false) }
+  let fk = catalog_fence_key(target, ws, origin)
+  let target_scope = delete_target_scope(target)
+  CATALOG_PENDING_EPOCH.with_lock(fn(m) {
+    if m.get(fk).unwrap_or(0L) != expected_epoch { return Ok(false) }
+    clear_deferred_pending_if_pin_tx(db, target, target_scope, ws, origin, expected_pin_hash, base_pending)
+  })
 }
 
 struct CatalogConfirmedDeleted {
@@ -178,14 +228,17 @@ fn Catalog::pending_work(self : Catalog) -> CatalogPending {
 fn Catalog::arm_deferred_delete(self : Catalog, state : station_replica::FenceState, keys : Array[String],
   base_pending : CatalogPending) -> Unit {
   let hash = state.pin.hash
+  let epoch = catalog_pending_epoch(self.client.target, self.ws, self.origin)
   let clr = self.clear_deferred
-  let clear_fn : () -> Result[Unit, String] = if keys.length() > 0 { fn() { clr(hash, base_pending) } } else { fn() { Ok(()) } }
+  let clear_fn : () -> Result[Bool, String] = if keys.length() > 0 { fn() { clr(hash, epoch, base_pending) } } else { fn() { Ok(true) } }
+  self.deferred_superseded = false
   self.deferred_delete = Some(CatalogDeferredDelete::{ state: state, keys: keys, seq: catalog_alloc_confirm_seq(), clear_pending: clear_fn })
 }
 
 /// Runs post-commit `delete_retired` after `with_catalog_write_lock` has been released.
 /// Failure is safe because the retired paths remain persisted in the new root's `"-"` rows.
 fn Catalog::flush_deferred_delete(self : Catalog) -> Result[Unit, String] {
+  self.deferred_superseded = false
   match self.deferred_delete {
     None => Ok(())
     Some(dd) => {
@@ -199,12 +252,16 @@ fn Catalog::flush_deferred_delete(self : Catalog) -> Result[Unit, String] {
       let res = self.delete_retired(dd.state, dd.keys)
       self.last_stats.flush_delete_ms = self.last_stats.flush_delete_ms + (clock_monotonic_us() / 1000L - t0)
       if res.is_ok() {
-        (dd.clear_pending)()?
-        let obj_keys : Array[String] = []
-        for k in dd.keys {
-          if self.valid_object(k) { obj_keys.push(k) }
+        let cleared = (dd.clear_pending)()?
+        if cleared {
+          let obj_keys : Array[String] = []
+          for k in dd.keys {
+            if self.valid_object(k) { obj_keys.push(k) }
+          }
+          catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, dd.state.pin.hash, obj_keys, seq=dd.seq)
+        } else {
+          self.deferred_superseded = true
         }
-        catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, dd.state.pin.hash, obj_keys, seq=dd.seq)
       }
       res
     }

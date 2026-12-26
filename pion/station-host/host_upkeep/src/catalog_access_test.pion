@@ -8,7 +8,7 @@ import "station_replica"
 import "station_store"
 
 fn empty_catalog_replay(_ : station_replica::NormalizedS3Target, _ : String, _ : String) -> CatalogReplay {
-  CatalogReplay::{sync:fn(_,_,_){ Ok(()) },stage:fn(_){ () },clear_deferred:fn(_,_){ Ok(()) }, observe:fn(_) { Ok(()) }, submit:fn() { Ok(()) } }
+  CatalogReplay::{sync:fn(_,_,_){ Ok(()) },stage:fn(_){ () },clear_deferred:fn(_,_,_){ Ok(true) }, observe:fn(_) { Ok(()) }, submit:fn() { Ok(()) } }
 }
 
 test "backup removal: a stale replay cannot advance a pin or remove a new session" (w : World) {

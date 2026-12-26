@@ -467,7 +467,9 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             Err(e) => failure = Some(e)
             Ok(()) => if swept_ok {
               if let Some(c) = locked_cat {
-                if let Err(e) = record_sweep(db, c, now) { failure = Some(e) }
+                if !c.deferred_superseded {
+                  if let Err(e) = record_sweep(db, c, now) { failure = Some(e) }
+                }
               }
             }
           }

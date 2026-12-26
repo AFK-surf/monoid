@@ -285,7 +285,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     access: None,
     sync_pending: fn(_, _, _) { Ok(()) },
     stage_pending: fn(_) { () },
-    clear_deferred: fn(_, _) { Ok(()) },
+    clear_deferred: fn(_, _, _) { Ok(true) },
     read: self.read,
     round_leaves: self.round_leaves,
     owner: self.owner,
@@ -321,6 +321,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     frame: "",
     plain: Bytes::new(0),
     deferred_delete: None,
+    deferred_superseded: false,
     last_stats: CatalogCommitStats::new(),
   }
   snap.seed_packs(self)
