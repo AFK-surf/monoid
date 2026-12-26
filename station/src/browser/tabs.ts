@@ -219,8 +219,19 @@ export class Tabs {
 
   /// Starts watching: the tabs there now come as created.
   async start() {
-    this.#unlisten = this.#p.cdp.on((e) => this.#heard(e));
-    await this.#p.cdp.send("Target.setDiscoverTargets", { discover: true });
+    if (this.#closed) return;
+    const unlisten = this.#p.cdp.on((e) => this.#heard(e));
+    this.#unlisten = unlisten;
+    try {
+      await this.#p.cdp.send("Target.setDiscoverTargets", { discover: true });
+    } catch (e) {
+      if (this.#unlisten === unlisten) {
+        this.#unlisten = () => {};
+        unlisten();
+      }
+      throw e;
+    }
+    if (this.#closed) return;
     this.#ready = true;
     // Those of tabs closed while no station process watched are forgotten.
     this.#p.owners?.keep(new Set(this.#tabs.keys()));
@@ -243,8 +254,11 @@ export class Tabs {
   arrived(targetId: string, ms = ARRIVE_MS): Promise<void> {
     if (this.#closed || this.#tabs.has(targetId) || this.#liveTargets.has(targetId)) return Promise.resolve();
     return new Promise((resolve) => {
-      const stop = (this.#p.later ?? wall.after)(ms, () => done());
+      let settled = false;
+      let stop = () => {};
       const done = () => {
+        if (settled) return;
+        settled = true;
         stop();
         const left = (this.#awaited.get(targetId) ?? []).filter((w) => w !== done);
         if (left.length > 0) this.#awaited.set(targetId, left);
@@ -252,6 +266,8 @@ export class Tabs {
         resolve();
       };
       this.#awaited.set(targetId, [...(this.#awaited.get(targetId) ?? []), done]);
+      stop = (this.#p.later ?? wall.after)(ms, () => done());
+      if (settled) stop();
     });
   }
 
@@ -349,11 +365,16 @@ export class Tabs {
     }
     const cdp = await this.#p.connect();
     try {
+      this.#assertNotIsolated(targetId);
+      if (this.#closed || (!this.#tabs.has(targetId) && !this.#liveTargets.has(targetId))) {
+        throw new ScreenRefused(404, "station.screen.notFound");
+      }
       const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
       await cdp.send("Page.navigate", { url }, sessionId);
     } finally {
       cdp.close();
     }
+    if (this.#closed) return;
     this.#titlesLater();
     this.#p.activity();
   }
@@ -366,11 +387,16 @@ export class Tabs {
     }
     const cdp = await this.#p.connect();
     try {
+      this.#assertNotIsolated(targetId);
+      if (this.#closed || (!this.#tabs.has(targetId) && !this.#liveTargets.has(targetId))) {
+        throw new ScreenRefused(404, "station.screen.notFound");
+      }
       const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
       await cdp.send("Page.reload", {}, sessionId);
     } finally {
       cdp.close();
     }
+    if (this.#closed) return;
     this.#titlesLater();
     this.#p.activity();
   }
@@ -384,6 +410,10 @@ export class Tabs {
     }
     const cdp = await this.#p.connect();
     try {
+      this.#assertNotIsolated(targetId);
+      if (this.#closed || (!this.#tabs.has(targetId) && !this.#liveTargets.has(targetId))) {
+        throw new ScreenRefused(404, "station.screen.notFound");
+      }
       const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
       const history = (await cdp.send("Page.getNavigationHistory", {}, sessionId)) as { currentIndex?: unknown; entries?: unknown };
       const entries = Array.isArray(history.entries) ? (history.entries as { id?: unknown }[]) : [];
@@ -394,6 +424,7 @@ export class Tabs {
     } finally {
       cdp.close();
     }
+    if (this.#closed) return;
     this.#titlesLater();
     this.#p.activity();
   }
@@ -503,12 +534,21 @@ export class Tabs {
     if (this.#closed) return;
     this.#closed = true;
     this.#unlisten();
+    this.#unlisten = () => {};
     for (const stop of this.#rereads.splice(0)) stop();
+    for (const wake of [...this.#cdpCloseWaiters]) wake();
+    this.#cdpCloseWaiters.clear();
     for (const active of [...this.#views]) active.view.close();
+    this.#views.clear();
     for (const { remove } of this.#tabs.values()) remove();
     this.#tabs.clear();
     this.#liveTargets.clear();
+    this.#contexts.clear();
+    this.#inheritedWorkspaces.clear();
+    this.#fitOwners.clear();
+    this.#isolatedContexts.clear();
     for (const waiters of [...this.#awaited.values()]) for (const done of waiters) done();
+    this.#awaited.clear();
   }
 
   open(tab: Tab, options: ViewOptions): Promise<ScreenView> {
@@ -533,12 +573,18 @@ export class Tabs {
     if (this.#closed) throw new Error("This tab is closed.");
     this.#assertNotIsolated(targetId);
     const cdp = await this.#p.connect();
+    let view: TabView | null = null;
+    let active: ActiveView | null = null;
+    let returned = false;
+    let viewEnded = false;
     try {
+      if (this.#closed) throw new Error("This tab is closed.");
+      this.#assertNotIsolated(targetId);
       const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+      if (this.#closed) throw new Error("This tab is closed.");
       this.#assertNotIsolated(targetId);
       const children = new Set<(screenId: string) => void>();
-      let active: ActiveView | null = null;
-      const view: TabView = new TabView({
+      view = new TabView({
         cdp, session: sessionId, targetId, now: () => this.#p.now(),
         helper: this.#helper,
         fitSlot: {
@@ -558,10 +604,11 @@ export class Tabs {
         sized: (size) => hooks.sized(size),
         used: () => hooks.used?.(),
         ended: () => {
+          viewEnded = true;
           if (active) this.#views.delete(active);
           children.clear();
-          hooks.ended?.();
-          this.#p.activity();
+          if (returned) hooks.ended?.();
+          if (!this.#closed) this.#p.activity();
         },
       });
       view.watchChild = (heard: (screenId: string) => void) => {
@@ -572,9 +619,14 @@ export class Tabs {
       this.#views.add(active);
       this.#p.activity();
       await view.start(options);
+      this.#assertNotIsolated(targetId);
+      if (this.#closed || viewEnded) throw new Error("This tab is closed.");
+      returned = true;
       return view;
     } catch (e) {
-      cdp.close();
+      if (active) this.#views.delete(active);
+      if (view) view.close();
+      else cdp.close();
       throw e;
     }
   }
@@ -664,6 +716,7 @@ export class Tabs {
   /// The titles read again a little later (and again after that), once a tab came or changed.
   #titlesLater() {
     for (const stop of this.#rereads.splice(0)) stop();
+    if (this.#closed) return;
     const later = this.#p.later ?? wall.after;
     this.#rereads = TITLES_AFTER_MS.map((ms) => later(ms, () => void this.#titles()));
   }
@@ -671,6 +724,7 @@ export class Tabs {
   async #titles() {
     if (this.#closed) return;
     const { targetInfos } = await this.#p.cdp.send("Target.getTargets").catch(() => ({ targetInfos: [] }));
+    if (this.#closed) return;
     const infos: TargetSnapshot[] = Array.isArray(targetInfos) ? targetInfos : [];
     this.#p.userTabs?.refreshTitles(infos);
     for (const info of infos) {
@@ -707,22 +761,36 @@ export class Tabs {
   /// A tab's size before a view says it: its viewport (what its frames show, not its window with the toolbar),
   /// read on a connection of its own (the browser's own attaches to no tab); its window's when that cannot be read.
   async measureTarget(targetId: string, sized: (size: { width: number; height: number }) => void, currentWidth: () => number) {
+    const tracked = () => this.#tabs.has(targetId) || this.#liveTargets.has(targetId);
+    let seen = tracked();
+    const alive = () => {
+      if (this.#closed) return false;
+      if (tracked()) {
+        seen = true;
+        return true;
+      }
+      return !seen;
+    };
+    if (!alive()) return;
     let cdp: Cdp | null = null;
     try {
       cdp = await this.#p.connect();
+      if (!alive()) return;
       const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
+      if (!alive()) return;
       const viewport = viewportOf(await cdp.send("Page.getLayoutMetrics", {}, sessionId));
       if (viewport !== null) {
-        if (currentWidth() === 0) sized(viewport);
+        if (alive() && currentWidth() === 0) sized(viewport);
         return;
       }
     } catch {
     } finally {
       cdp?.close();
     }
+    if (!alive()) return;
     try {
       const { bounds } = await this.#p.cdp.send("Browser.getWindowForTarget", { targetId });
-      if (currentWidth() === 0 && bounds?.width > 0) sized({ width: bounds.width, height: bounds.height });
+      if (alive() && currentWidth() === 0 && bounds?.width > 0) sized({ width: bounds.width, height: bounds.height });
     } catch {}
   }
 }
