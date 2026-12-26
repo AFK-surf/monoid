@@ -1260,7 +1260,7 @@ test "jobs.prune waits for foreground quiet before the first scan and after each
   mt_queue_prune(core)
   core.maint_only("jobs.prune")
   core.maint_begin()
-  let wait = fn(since : Int64) {
+  let wait = fn(since : Int64, want_delete : Bool) {
     let q = Some(maint_quiet_of(since, false, false))
     let start = s.ran.length()
     let before = mt_closed_jobs(core)
@@ -1269,16 +1269,25 @@ test "jobs.prune waits for foreground quiet before the first scan and after each
     mt_must(core.maint_turn(since + store::MAINT_IDLE_MS - 1L, q, false) == Some(1L), "last millisecond")
     mt_must(mt_closed_jobs(core) == before && psf_asked(s, start, "SELECT", "FROM job NOT INDEXED") == 0, "no early delete or scan")
     let _ = core.maint_turn(since + store::MAINT_IDLE_MS, q, false)
-    mt_must(mt_closed_jobs(core) < before && psf_asked(s, start, "SELECT", "FROM job NOT INDEXED") > 0, "prune at the deadline")
+    if want_delete {
+      mt_must(mt_closed_jobs(core) < before, "delete at the deadline")
+    } else {
+      mt_must(mt_closed_jobs(core) == before && psf_asked(s, start, "SELECT", "FROM job NOT INDEXED") == 1, "one scan at the deadline")
+    }
   }
-  wait(rt.now())
+  // Phase 1 (edge scan), Phase 2 (range scan), Phase 3 (delete) each wait for foreground quiet after a new request.
+  wait(rt.now(), false)
+  let request1 = rt.now() + store::MAINT_IDLE_MS
+  wait(request1, false)
+  let request2 = request1 + store::MAINT_IDLE_MS
+  wait(request2, true)
   mt_must(core.maint_has("jobs.prune") && mt_closed_jobs(core) > store::CLOSED_JOBS_KEPT, "more than one step")
-  let request = rt.now() + store::MAINT_IDLE_MS
-  wait(request)
-  let q = Some(maint_quiet_of(request, false, false))
+  let request3 = request2 + store::MAINT_IDLE_MS
+  let q = Some(maint_quiet_of(request3, false, false))
+  mt_must(core.maint_turn(request3, q, false) == Some(store::MAINT_IDLE_MS), "restarted wait after delete")
   for _ in 0..<50 {
     if !core.maint_has("jobs.prune") { break }
-    let _ = core.maint_turn(request + store::MAINT_IDLE_MS, q, false)
+    let _ = core.maint_turn(request3 + store::MAINT_IDLE_MS, q, false)
   }
   mt_must(!core.maint_has("jobs.prune") && mt_closed_jobs(core) == store::CLOSED_JOBS_KEPT, "retention limit")
   s.dispose()
@@ -1293,8 +1302,114 @@ test "jobs.prune runs immediately while hidden or without foreground tracking" {
     core.maint_only("jobs.prune")
     core.maint_begin()
     let before = mt_closed_jobs(core)
+    let start = s.ran.length()
     let _ = if hidden { core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), true, false)), false) } else { mt_turn(core) }
-    mt_must(core.maint_last_step_name() == "jobs.prune" && mt_closed_jobs(core) < before, "first turn prunes")
+    mt_must(core.maint_last_step_name() == "jobs.prune" && psf_asked(s, start, "SELECT", "FROM job NOT INDEXED") == 1, "first turn scans immediately")
+    for _ in 0..<2 {
+      let _ = if hidden { core.maint_turn(rt.now(), Some(maint_quiet_of(rt.now(), true, false)), false) } else { mt_turn(core) }
+    }
+    mt_must(mt_closed_jobs(core) < before, "reaches delete in three single-SQL turns")
+    s.dispose()
+  }
+}
+
+test "jobs.prune physical paging finishes past long open=1 runs without starving room.trim or backing off" {
+  for tail_open in [true, false] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let edge_sql = "SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIMIT 1 OFFSET ?"
+    let range_sql = "SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?"
+    let edge_page_sql = "SELECT rowid, open FROM job NOT INDEXED WHERE rowid <= ? ORDER BY rowid DESC LIMIT ?"
+    let range_page_sql = "SELECT rowid, open, CASE WHEN open = 0 THEN station ELSE '' END, CASE WHEN open = 0 THEN id ELSE '' END FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? ORDER BY rowid LIMIT ?"
+    let ops : Array[String] = []
+    let sqls : Array[String] = []
+    let has_budgets : Array[Bool] = []
+    let preempted_edge_page = [false]
+    let saw_edge_page = [false]
+    let saw_range_page = [false]
+    let wrapped = shell::Shell::stood_in(
+      rt,
+      fn(_, _, _, _) {},
+      fn(op : String, args : base_codec::Json) -> shell::AskResult {
+        ops.push(op)
+        let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+        sqls.push(q)
+        let has_budget = base_codec::json_get(args, "budget").is_some()
+        has_budgets.push(has_budget)
+        if op == "sql.all" && has_budget {
+          if tail_open && q == edge_sql {
+            return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"edge\"}" })
+          }
+          if tail_open && q == edge_page_sql && !preempted_edge_page[0] {
+            // Simulate one Out after entering fallback so halving scan_page (4096 -> 2048) is exercised without backoff.
+            preempted_edge_page[0] = true
+            return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"edge_page\"}" })
+          }
+          if !tail_open && q == range_sql {
+            return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"steps\",\"steps\":1,\"ms\":0,\"fp\":\"range\"}" })
+          }
+          if q == edge_page_sql { saw_edge_page[0] = true }
+          if q == range_page_sql { saw_range_page[0] = true }
+        }
+        s.sh.ask(op, args)
+      },
+      fn(n : Int) -> Bytes { Bytes::new(n) },
+    )
+    seed_empty_account(s, MT_ACCT)
+    let h = match store::open_account_db(wrapped, MT_ACCT) {
+      sql::SqlResult::Ok(h) => h
+      sql::SqlResult::Err(e) => panic("maint: open wrapped: " + e.message)
+    }
+    let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+    let _ = core.set_db_account_sub("u-alice")
+    // Insert a long contiguous open=1 run: either trailing (forces Phase 1b) or between head/tail closed rows (forces Phase 2b).
+    let (head_c, mid_o, tail_c, tail_o) = if tail_open { (260, 0, 0, 4500) } else { (60, 4500, 200, 0) }
+    mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'h' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)", params=[base_codec::json_int(head_c)])
+    if mid_o > 0 {
+      mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'm' || i, 1, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)", params=[base_codec::json_int(mid_o)])
+    }
+    if tail_c > 0 {
+      mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 't' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)", params=[base_codec::json_int(tail_c)])
+    }
+    if tail_o > 0 {
+      mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'o' || i, 1, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < ? - 1) SELECT i FROM r)", params=[base_codec::json_int(tail_o)])
+    }
+    core.maint.pending = []
+    core.maint_prune()
+    core.maint_add_trim(1L)
+    core.maint_begin()
+    let mut saw_trim = false
+    for _ in 0..<80 {
+      if !core.maint_has("jobs.prune") && !core.maint_has("room.trim") { break }
+      let from = ops.length()
+      let ret = mt_turn(core)
+      mt_must(ret == Some(0L), "no stuck backoff during fallback paging")
+      let stepped = core.maint_last_step_name()
+      if stepped == "jobs.prune" {
+        let mut budgeted = 0
+        for i in from..<ops.length() {
+          if has_budgets[i] && (ops[i] == "sql.begin" || ops[i] == "sql.run" || ops[i] == "sql.all") {
+            budgeted += 1
+          }
+        }
+        mt_must(budgeted <= 1, "at most one budgeted job SQL per turn, got " + budgeted.to_string())
+        for p in core.maint.pending {
+          if p.name == "jobs.prune" {
+            mt_must(p.stuck_outs == 0 && p.not_before == 0L, "fallback paging never increments stuck_outs")
+          }
+        }
+      }
+      if stepped == "room.trim" { saw_trim = true }
+    }
+    mt_must(!core.maint_has("jobs.prune"), "jobs.prune completed")
+    mt_must(!core.maint_has("room.trim") && saw_trim, "room.trim scheduled and completed after jobs.prune")
+    mt_must(mt_closed_jobs(core) == store::CLOSED_JOBS_KEPT, "exact 200 closed kept, got " + mt_closed_jobs(core).to_string())
+    mt_must(sql::col_int(mt_rows(core.db, "SELECT count(*) FROM job WHERE open = 1")[0], 0) == 4500, "all open=1 rows preserved")
+    if tail_open {
+      mt_must(saw_edge_page[0] && preempted_edge_page[0], "tail_open exercised Phase 1b paging and halving")
+    } else {
+      mt_must(saw_range_page[0], "head_open exercised Phase 2b paging")
+    }
     s.dispose()
   }
 }
