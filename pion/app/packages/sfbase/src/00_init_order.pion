@@ -1056,7 +1056,7 @@ let chat_row_opened : signals::Signal[Int] = signals::signal(0)
 pub let drive_scope : String = "drive"
 
 // origin: jump.mbt:7:5:40:59
-pub let go_tos : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+pub let go_tos : collections::OrderedMap[String, ChatDestination] = collections::ordered_map_new()
 
 // origin: jump.mbt:13:5:46:46
 pub let go_tos_said : signals::Signal[Int] = signals::signal(0)
