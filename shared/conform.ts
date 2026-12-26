@@ -30,7 +30,6 @@ class Unknown extends Wrong {}
 /// after it, in a microtask.
 const unknown = new Map<string, string[]>();
 const unknownTold = new Set<(tys: string[]) => void>();
-let unknownEpoch = 0;
 
 export function unknownWords(ty: string): readonly string[] {
   return unknown.get(ty) ?? [];
@@ -43,22 +42,18 @@ export function onUnknownWords(f: (tys: string[]) => void): () => void {
 }
 
 const tellUnknown = (tys: string[]) => {
-  for (const f of [...unknownTold]) f(tys);
+  for (const f of unknownTold) f(tys);
 };
 
 function unknownWord(ty: string, word: string): void {
   const had = unknown.get(ty) ?? [];
   if (had.includes(word)) return;
   unknown.set(ty, [...had, word]);
-  const epoch = unknownEpoch;
-  queueMicrotask(() => {
-    if (epoch === unknownEpoch) tellUnknown([ty]);
-  });
+  queueMicrotask(() => tellUnknown([ty]));
 }
 
 /// Forgets the words met (tests).
 export function forgetUnknownWords(): void {
-  unknownEpoch++;
   const tys = [...unknown.keys()];
   unknown.clear();
   if (tys.length > 0) tellUnknown(tys);
@@ -264,7 +259,7 @@ export function conformerOf(hooks: ConformHooks): {
         return v;
       case "f64":
       case "f32":
-        if (typeof v !== "number" || !Number.isFinite(v)) throw new Wrong(path, `invalid type: ${unexpected(v)}, expected ${ty}`);
+        if (typeof v !== "number") throw new Wrong(path, `invalid type: ${unexpected(v)}, expected ${ty}`);
         return v;
     }
     const bounds = intBounds(ty);
@@ -292,7 +287,7 @@ export function conformerOf(hooks: ConformHooks): {
       const tag = Object.hasOwn(obj, shape.tag) ? obj[shape.tag] : undefined;
       if (tag === undefined) throw new Wrong(path, `missing field \`${shape.tag}\``);
       if (typeof tag !== "string" || !Object.hasOwn(shape.variants, tag)) throw new Wrong(path, `unknown variant \`${String(tag)}\`, ${oneOf(Object.keys(shape.variants))}`);
-      if (!Object.hasOwn(obj, shape.content) || obj[shape.content] === undefined) throw new Wrong(path, `missing field \`${shape.content}\``);
+      if (!Object.hasOwn(obj, shape.content)) throw new Wrong(path, `missing field \`${shape.content}\``);
       return { [shape.tag]: tag, [shape.content]: walk(obj[shape.content], shape.variants[tag]!, at(path, shape.content), onDrop) };
     }
     const out: Record<string, unknown> = {};
@@ -302,7 +297,6 @@ export function conformerOf(hooks: ConformHooks): {
     for (const key of Object.keys(obj).sort()) {
       const f = fields.get(key);
       if (!f) continue;
-      if (obj[key] === undefined && f.ty !== "Value") continue;
       read.set(key, walk(obj[key], f.ty, at(path, key), onDrop));
     }
     for (const f of shape.fields) {
