@@ -468,7 +468,7 @@ fn sr_run_reachability_tests(root : String) -> Result[Unit, String] {
   let cp_get_req = sr_pop_reply(s_ack.plane)?
   s_ack.ask(host_st, Some("w1"), req, Status(host_st, st_ch))
   let st_req = sr_pop_reply(s_ack.plane)?
-  s_ack.ask(host_cp, Some("w1"), req, CopilotLeaseAsked("sh-cp", host_cp, 0, cp_ch))
+  s_ack.ask(host_cp, Some("w1"), req, CopilotLeaseAsked("sh-cp", host_cp, 0, 0L, cp_ch))
   let cp_req = sr_pop_reply(s_ack.plane)?
   st_req.tell_refused("denied")
   s_ack.handle_heard(None, sr_pop_heard(s_ack)?)
