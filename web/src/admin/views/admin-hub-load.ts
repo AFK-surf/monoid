@@ -34,10 +34,13 @@ export function hubLoad(value: unknown, range: unknown, now: number, offsetMin: 
     chart("streamsAndErrors", [["streams_opened", "opened"], ["errors", "errors"]], (n) => t("core-views.admin.hub.load.perMinute", { n })),
   ];
 
+  const sampleCount = Math.max(0, ...charts.flatMap((c) => c.series.map((s) => s.values.length)));
+  const valueAt = get(value, "at");
+
   return {
     range: shown,
     ranges: RANGES.map((id) => ({ id, label: t(`core-views.admin.relay.range.${id}`) })),
-    empty: get(value, "at") == null,
+    empty: typeof valueAt !== "number" || !Number.isFinite(valueAt),
     numbers: [
       { label: word("podsOnline"), value: `${num(current, "pods_online")} / ${num(current, "pods_total")}` },
       { label: word("stations"), value: String(num(current, "active_stations")) },
@@ -48,16 +51,21 @@ export function hubLoad(value: unknown, range: unknown, now: number, offsetMin: 
       { label: word("errorsToday"), value: `${rst} / ${overflows}`, ...(rst || overflows ? { tone: "amber" as const } : {}) },
     ],
     charts,
-    ticks: ticks(num(series, "start"), num(series, "step"), charts[0]!.series[0]!.values.length, shown, offsetMin),
+    ticks: ticks(num(series, "start"), num(series, "step"), sampleCount, shown, offsetMin),
     pods: pods.map((pod) => {
       const online = get(pod, "online") === true;
       const connected = get(pod, "nats_connected") === true;
+      const podAtRaw = get(pod, "at");
+      const podAt = typeof podAtRaw === "number" && Number.isFinite(podAtRaw) && podAtRaw > 0 ? podAtRaw : null;
+      const recent = podAt !== null && podAt >= now - 300;
       return {
         id: String(get(pod, "id") ?? ""),
-        state: online ? "online" as const : num(pod, "at") >= now - 300 ? "error" as const : "offline" as const,
-        status: word(online ? "online" : num(pod, "at") >= now - 300 ? "unhealthy" : "offline"),
+        state: online ? "online" as const : recent ? "error" as const : "offline" as const,
+        status: word(online ? "online" : recent ? "unhealthy" : "offline"),
         nats: word(connected ? "natsConnected" : "natsDisconnected"),
-        seen: t("core-views.admin.relay.seen", { when: format.relativeTimeIn(t, num(pod, "at") * 1000, now * 1000, offsetMin) }),
+        seen: podAt !== null
+          ? t("core-views.admin.relay.seen", { when: format.relativeTimeIn(t, podAt * 1000, now * 1000, offsetMin) })
+          : t("core-views.admin.relay.never"),
         numbers: [
           { label: word("stations"), value: num(pod, "active_stations") },
           { label: word("clients"), value: num(pod, "active_clients") },

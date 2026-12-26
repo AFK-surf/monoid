@@ -47,7 +47,10 @@ export function sources(view: Topic): Topic[] {
 }
 
 const strOf = (v: J, key: string): string => (typeof get(v, key) === "string" ? v[key] : "");
-const num = (v: J, key: string): number | null => (typeof get(v, key) === "number" && v[key] > 0 ? v[key] : null);
+const num = (v: J, key: string): number | null => {
+  const value = get(v, key);
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+};
 const items = (v: J, key: string): J[] => arr(get(v, key));
 const isObj = (v: J) => v !== null && typeof v === "object" && !Array.isArray(v);
 const orNull = (v: J) => (v === undefined ? null : v);
@@ -164,7 +167,7 @@ const channelLabel = (channel: string) => (channel === "beta" ? t("core-views.ad
 
 function areaLabel(area: string): string {
   const fixed: Record<string, string> = { station: "Station", web: "Web", android: "Android", slack: "Slack", cloud: branded("still.fail cloud", PRODUCT) };
-  if (area in fixed) return fixed[area]!;
+  if (Object.hasOwn(fixed, area)) return fixed[area]!;
   return area === "desktop" ? t("core-views.admin.area.desktop") : t("core-views.admin.area.unsure");
 }
 
@@ -602,7 +605,7 @@ export function list(name: string, value: J, query: string, filter: string | nul
   const f = kind.filters.find((x) => x[0] === tab) ?? kind.filters[0]!;
   const s = (kind.sorts.find((x) => x[0] === sort) ?? kind.sorts[0]!)[0];
   const shown = matched.filter((v) => f[2](v)).sort((a, b) => order(name, s, a, b));
-  const max = Math.max(limit ?? LIMIT, 1);
+  const max = typeof limit === "number" && Number.isFinite(limit) ? Math.max(Math.trunc(limit), 1) : LIMIT;
   return {
     total: all.length,
     found: shown.length,
@@ -842,7 +845,8 @@ export function feedback(id: string, value: J, logsLoading = false): J {
   const fact = (label: string, v: string | null) => {
     if (v !== null && v !== "") text += `${label}: ${v}\n`;
   };
-  const fixedIn = typeof get(f, "fixed_in") === "number" ? f.fixed_in : null;
+  const fixedRaw = get(f, "fixed_in");
+  const fixedIn = typeof fixedRaw === "number" && Number.isInteger(fixedRaw) && fixedRaw >= 0 ? fixedRaw : null;
   const told = get(f, "told_at") !== undefined && f.told_at !== null;
   const state = fixedIn !== null && status === "fixed" ? `${feedbackStatus(status)[0]} · 0.1.${fixedIn}${told ? ` · ${t("core-views.admin.feedback.told")}` : ""}` : feedbackStatus(status)[0];
   fact(t("core-views.admin.feedback.fact.status"), state);
