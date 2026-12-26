@@ -378,7 +378,7 @@ const R22_UNTYPED_MOST = 83;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
-const R22_CB_JSON_FN_MOST = 56;
+const R22_CB_JSON_FN_MOST = 49;
 const R22_CB_PUB_BRIDGE_MOST = 1;
 const R22_TV_DECODE_MOST = 10;
 const R22_APP_ROUNDTRIP_MOST = 1;

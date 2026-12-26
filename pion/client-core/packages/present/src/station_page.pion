@@ -215,6 +215,11 @@ pub fn station_page_view(
         updates=made.updates,
         copies=made.copies,
         connects=made.connects,
+        processes=made.processes,
+        processes_text=made.processes_text,
+        permissions=made.permissions,
+        elevation=made.elevation,
+        screen_service=made.screen_service,
       )
     }
     (None, _) => None
