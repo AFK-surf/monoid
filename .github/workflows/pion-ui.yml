@@ -5972,6 +5972,8 @@ jobs:
 
       - name: Build Windows x64 stillfail_host (clang, x86_64-pc-windows-msvc), check symbols and link
         id: build
+        env:
+          COLD_PIN_SAVE: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'fork-pr-') && !github.event.pull_request.draft) && 'true' || 'false' }}
         run: |
           set -euo pipefail
           T0="$(date +%s)"
@@ -5987,9 +5989,10 @@ jobs:
           test -x "$LLVM/clang.exe"
           export PATH="$LLVM:$PATH"
           clang --version | head -n 1
-          # Reserve 28 s only on cold main/dispatch builds (no complete same-pin/same-lock hex src_hash CAS restored,
-          # including partial <run_id>-<attempt> restores) so a cut build keeps accumulating warmed CAS; on PRs or
-          # complete same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
+          # Reserve 28 s (22 s before 174 s) on cold main/dispatch/schedule or ready same-repo non-fork PR builds
+          # (no complete same-pin/same-lock hex src_hash CAS restored, including cross-pin or partial <run_id>-<attempt>
+          # restores) so a cut build keeps accumulating warmed CAS; on other branches or complete same-pin/same-lock
+          # warm restores, keep 170 s so slow VMs finish link.
           CAS_MATCHED='${{ steps.cas-cache.outputs.cache-matched-key }}'
           CAS_BASE="pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-"
           CAS_WARM=false
@@ -5999,8 +6002,9 @@ jobs:
               case "$cas_suffix" in ''|*[!0-9a-f]*) ;; *) CAS_WARM=true ;; esac
               ;;
           esac
+          echo "cas_warm=$CAS_WARM" >> "$GITHUB_OUTPUT"
           DEADLINE=170
-          if [ "${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}" = "true" ] && [ "$CAS_WARM" != "true" ]; then
+          if { [ "${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}" = "true" ] || [ "${COLD_PIN_SAVE:-}" = "true" ]; } && [ "$CAS_WARM" != "true" ]; then
             DEADLINE=152
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
@@ -6053,7 +6057,7 @@ jobs:
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'fork-pr-') && !github.event.pull_request.draft && steps.build.outputs.cas_warm != 'true')) && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ "${{ steps.build.outcome }}" != "success" ]; then
             taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
@@ -6095,7 +6099,7 @@ jobs:
             else
               save_key="${base_key}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             fi
-            echo "CAS save eligible (${left}s left; key=${save_key}; uploads on main/workflow_dispatch)"
+            echo "CAS save eligible (${left}s left; key=${save_key}; uploads on main/workflow_dispatch/schedule or cold same-repo PR)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
             echo "key=$save_key" >> "$GITHUB_OUTPUT"
           else
@@ -6104,7 +6108,7 @@ jobs:
           fi
 
       - name: Save host-build CAS (main / workflow_dispatch)
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'fork-pr-') && !github.event.pull_request.draft && steps.build.outputs.cas_warm != 'true')) && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
@@ -6458,6 +6462,7 @@ jobs:
         id: build
         env:
           WIN_GH_TOKEN: ${{ github.token }}
+          COLD_PIN_SAVE: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'fork-pr-') && !github.event.pull_request.draft) && 'true' || 'false' }}
         run: |
           set -euo pipefail
           T0="$(date +%s)"
@@ -6604,9 +6609,10 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 STILLFAIL_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          # Reserve 28 s only on cold main/dispatch builds (no complete same-pin/same-lock hex src_hash CAS restored,
-          # including partial <run_id>-<attempt> restores) so a cut build keeps accumulating warmed CAS; on PRs or
-          # complete same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
+          # Reserve 28 s (22 s before 174 s) on cold main/dispatch/schedule or ready same-repo non-fork PR builds
+          # (no complete same-pin/same-lock hex src_hash CAS restored, including cross-pin or partial <run_id>-<attempt>
+          # restores) so a cut build keeps accumulating warmed CAS; on other branches or complete same-pin/same-lock
+          # warm restores, keep 170 s so slow VMs finish link.
           CAS_MATCHED='${{ steps.cas-cache.outputs.cache-matched-key }}'
           CAS_BASE="pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-"
           CAS_WARM=false
@@ -6616,8 +6622,9 @@ jobs:
               case "$cas_suffix" in ''|*[!0-9a-f]*) ;; *) CAS_WARM=true ;; esac
               ;;
           esac
+          echo "cas_warm=$CAS_WARM" >> "$GITHUB_OUTPUT"
           DEADLINE=170
-          if [ "${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}" = "true" ] && [ "$CAS_WARM" != "true" ]; then
+          if { [ "${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}" = "true" ] || [ "${COLD_PIN_SAVE:-}" = "true" ]; } && [ "$CAS_WARM" != "true" ]; then
             DEADLINE=152
           fi
           echo "CAS deadline: ${DEADLINE}s (warm=${CAS_WARM}, matched=${CAS_MATCHED:-none})"
@@ -6677,7 +6684,7 @@ jobs:
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'fork-pr-') && !github.event.pull_request.draft && steps.build.outputs.cas_warm != 'true')) && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
           if [ "${{ steps.build.outcome }}" != "success" ]; then
             taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM aarch64-pc-windows-msvc-clang.exe //IM aarch64-pc-windows-msvc-clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
@@ -6719,7 +6726,7 @@ jobs:
             else
               save_key="${base_key}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             fi
-            echo "CAS save eligible (${left}s left; key=${save_key}; uploads on main/workflow_dispatch)"
+            echo "CAS save eligible (${left}s left; key=${save_key}; uploads on main/workflow_dispatch/schedule or cold same-repo PR)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
             echo "key=$save_key" >> "$GITHUB_OUTPUT"
           else
@@ -6728,7 +6735,7 @@ jobs:
           fi
 
       - name: Save host-build CAS (main / workflow_dispatch)
-        if: always() && !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && !startsWith(github.head_ref, 'fork-pr-') && !github.event.pull_request.draft && steps.build.outputs.cas_warm != 'true')) && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
