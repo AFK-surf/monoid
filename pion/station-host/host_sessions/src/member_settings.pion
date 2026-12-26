@@ -421,7 +421,7 @@ fn context_view(cfg : base_codec::Json) -> base_codec::Json {
     ("afreshWhenCold",base_codec::json_bool(prop(cfg,"afreshWhenCold") is Bool(true))),
     ("afreshAbove",match prop(cfg,"afreshAbove") { Num(n,r) if n >= 0.0 && n == n && n - n == 0.0 => base_codec::Json::Num(n,r); _ => base_codec::json_int(1) }),
     ("agyColdAfterHour",base_codec::json_bool(prop(cfg,"agyColdAfterHour") is Bool(true))),
-    ("resumeAfterCrash",base_codec::json_bool(prop(cfg,"resumeAfterCrash") is Bool(true))),
+    ("resumeAfterCrash",base_codec::json_bool(resumes_after_crash(cfg))),
     ("afreshAfterCompactions",base_codec::json_int(afresh_after_compactions_of(prop(cfg,"afreshAfterCompactions")))),
   ])
 }
@@ -445,7 +445,7 @@ fn context_settings(w : World, owner : TurnOwner, ask : SettingsAsk) -> host_htt
     match on { Some(Bool(true)) => base_codec::json_obj_set(fields,"afreshWhenCold",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"afreshWhenCold"); None => () }
     match above { Some(Num(n,r)) => if n == 1.0 { fields_drop(fields,"afreshAbove") } else { base_codec::json_obj_set(fields,"afreshAbove",base_codec::Json::Num(n,r)) }; _ => () }
     match agy { Some(Bool(true)) => base_codec::json_obj_set(fields,"agyColdAfterHour",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"agyColdAfterHour"); None => () }
-    match resume { Some(Bool(true)) => base_codec::json_obj_set(fields,"resumeAfterCrash",base_codec::json_bool(true)); Some(_) => fields_drop(fields,"resumeAfterCrash"); None => () }
+    match resume { Some(Bool(false)) => base_codec::json_obj_set(fields,"resumeAfterCrash",base_codec::json_bool(false)); Some(_) => fields_drop(fields,"resumeAfterCrash"); None => () }
     match after_compactions { Some(Num(n,_)) => if n == DEFAULT_AFRESH_AFTER_COMPACTIONS.to_double() { fields_drop(fields,"afreshAfterCompactions") } else { base_codec::json_obj_set(fields,"afreshAfterCompactions",base_codec::json_int(n.to_int())) }; _ => () }
   }) { Err(e) => return said(400,e); Ok(_) => () }
   overview_changed(owner)

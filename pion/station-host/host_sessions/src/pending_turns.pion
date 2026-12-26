@@ -1009,8 +1009,8 @@ fn deliver_pending_with(
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(row) => { held("files"); continue }; _ => () }
     match on_stopped { Some(say) if batch.person.is_some() && owner.rooms.held(key) => say(key, batch.human_at); _ => () }
-    if owner.rooms.held(key) || has_suspended_turn(owner, key) { held("paused") } else if owner.failover.handoff_prepared.contains(key) { held("handoff") }
-    if owner.rooms.held(key) || owner.tiers.holds(key) || has_suspended_turn(owner, key) || owner.failover.handoff_prepared.contains(key) || !on_cmft_ready(key) { continue }
+    if owner.rooms.held(key) || has_suspended_turn(owner, key) || crash_resume_waits(owner, key) { held("paused") } else if owner.failover.handoff_prepared.contains(key) { held("handoff") }
+    if owner.rooms.held(key) || owner.tiers.holds(key) || has_suspended_turn(owner, key) || crash_resume_waits(owner, key) || owner.failover.handoff_prepared.contains(key) || !on_cmft_ready(key) { continue }
     let running = owner.active.get(key)
     if running.is_some() { held("busy") }
     // (as the station stops no turn begins: what waits is the next process's to begin on, stop_window.pion)
