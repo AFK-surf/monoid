@@ -296,7 +296,7 @@ async function installing(h: Harness) {
 test("an app hears how the install gets on, after the machine joined too, and reads it where it was away", async () => {
   const h = await harness();
   try {
-    const { alice, bob, arrive, say, path, heard, pairing, made, ws } = await installing(h);
+    const { alice, bob, arrive, say, path, heard } = await installing(h);
     const { install } = await arrive();
     assert.match(install!, /^[0-9a-f]{32}$/);
     assert.deepEqual(await heard(), [{ run: 1, k: 0, step: "installing" }]);
@@ -312,12 +312,24 @@ test("an app hears how the install gets on, after the machine joined too, and re
     assert.equal(await say(install, 4, "done"), 200);
     assert.deepEqual(await heard(), [{ run: 1, k: 3, step: "failed", reason: "busy" }]);
     assert.deepEqual(await (await alice("GET", `${path}/install`)).json(), { run: 1, k: 3, step: "failed", reason: "busy" });
-    // Every step is in the log by its workspace, and nothing that says who, which machine or what code.
-    assert.deepEqual(await pairing.logged(), [
-      { ws, pairing: made.id, run: 1, os: "macOS", step: "installing", reason: undefined, sec: 0 },
-      { ws, pairing: made.id, run: 1, os: "macOS", step: "waiting", reason: undefined, sec: 0 },
-      { ws, pairing: made.id, run: 1, os: "macOS", step: "failed", reason: "busy", sec: 0 },
-    ]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("nothing of an install goes to the cloud's log, while the app hears every step", async () => {
+  const sent: string[] = [];
+  const h = await harness({ telemetry: async (request) => (sent.push(`${new URL(request.url).pathname} ${await request.text()}`), Response.json({})) });
+  try {
+    const { arrive, say, heard } = await installing(h);
+    const { install } = await arrive();
+    assert.equal(await say(install, 1, "waiting"), 200);
+    assert.equal(await say(install, 2, "failed", { reason: "network" }), 200);
+    const again = (await arrive()).install;
+    assert.equal(await say(again, 1, "done"), 200);
+    assert.deepEqual((await heard()).map((told) => told.step), ["installing", "waiting", "failed", "installing", "done"]);
+    await h.settled();
+    assert.deepEqual(sent, []);
   } finally {
     await h.close();
   }
@@ -326,7 +338,7 @@ test("an app hears how the install gets on, after the machine joined too, and re
 test("of a pairing's installs the last to come is shown, by the cloud's own order", async () => {
   const h = await harness();
   try {
-    const { alice, arrive, say, path, heard, pairing } = await installing(h);
+    const { alice, arrive, say, path, heard } = await installing(h);
     const first = (await arrive()).install;
     const second = (await arrive()).install;
     assert.notEqual(first, second);
@@ -335,7 +347,6 @@ test("of a pairing's installs the last to come is shown, by the cloud's own orde
     assert.equal(await say(first, 900, "failed", { reason: "network" }), 200);
     assert.deepEqual(await heard(), [{ run: 2, k: 1, step: "waiting" }]);
     assert.deepEqual(await (await alice("GET", `${path}/install`)).json(), { run: 2, k: 1, step: "waiting" });
-    assert.deepEqual((await pairing.logged()).map((l: any) => [l.run, l.step]), [[1, "installing"], [2, "installing"], [2, "waiting"], [1, "failed"]]);
   } finally {
     await h.close();
   }
