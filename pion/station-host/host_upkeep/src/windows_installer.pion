@@ -115,19 +115,26 @@ fn register_windows_installer(
   }
   task = task + " update"
   let hidden = nodepath::join(sep, [run_dir, "stillfail-run-w.exe"])
+  let hidden_new = nodepath::join(sep, [run_dir, "stillfail-run-w.new.exe"])
   let ps1 = nodepath::join(sep, [run_dir, "update.ps1"])
   let install_ps1 = nodepath::join(sep, [run_dir, "install.ps1"])
   let _ = fs_remove(w, nodepath::join(sep, [run_dir, "update.err"]))
   let exe_bytes = match station_sys::read_file_strict(nodepath::join(sep, [app, "mesh", "target", "release", "stillfail-station-w.exe"])) { Ok(b) => b; Err(_) => return false }
   let script_bytes = match station_sys::read_file_strict(script) { Ok(b) => b; Err(_) => return false }
-  if !station_sys::write_file_atomic(hidden, exe_bytes) || !station_sys::write_file_atomic(install_ps1, script_bytes) || !station_sys::write_file_atomic(ps1, windows_update_script(run_dir, given, task).to_bytes()) {
+  if !station_sys::write_file_atomic(hidden_new, exe_bytes) || !station_sys::write_file_atomic(install_ps1, script_bytes) || !station_sys::write_file_atomic(ps1, windows_update_script(run_dir, given, task).to_bytes()) {
     return false
   }
   let level = if admin { "Highest" } else { "Limited" }
+  // The update before this one says how it ended a moment before its task does: until then its program cannot be
+  // replaced, and it still has its own task to take away. (The task scheduler learns of that end later again, so this
+  // one is queued behind it: ignored, it would never start and nothing would say so.)
   let register = "$ErrorActionPreference = 'Stop'\r\n" +
+  "$hidden = " + ps_quote(hidden) + "\r\n" +
+  "Get-Process -Name 'stillfail-run-w' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $hidden } | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue\r\n" +
+  "Move-Item -LiteralPath " + ps_quote(hidden_new) + " -Destination $hidden -Force\r\n" +
   "$ps = (Get-Process -Id $PID).Path\r\n" +
-  "$action = New-ScheduledTaskAction -Execute " + ps_quote(hidden) + " -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + " + ps_quote(ps1) + " + '\"') -WorkingDirectory " + ps_quote(run_dir) + "\r\n" +
-  "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 7) -MultipleInstances IgnoreNew\r\n" +
+  "$action = New-ScheduledTaskAction -Execute $hidden -Argument ('--run \"' + $ps + '\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"' + " + ps_quote(ps1) + " + '\"') -WorkingDirectory " + ps_quote(run_dir) + "\r\n" +
+  "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 7) -MultipleInstances Queue\r\n" +
   "$principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel " + level + "\r\n" +
   "Register-ScheduledTask -TaskName " + ps_quote(task) + " -Action $action -Settings $settings -Principal $principal -Force | Out-Null\r\n" +
   "Start-ScheduledTask -TaskName " + ps_quote(task)

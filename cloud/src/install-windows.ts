@@ -1279,6 +1279,21 @@ function CleanupOld {
   Get-ChildItem -LiteralPath (Join-Path $data 'node') -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -cmatch '^v[0-9]' -and (-not $keepNode -or $_.Name -ne $keepNode) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# The release before back in its place, the new one gone.
+function PutBack([string]$why) {
+  if (-not $swap.aside -or -not (Test-Path -LiteralPath $swap.aside)) { return }
+  $failed = $app + '.failed'
+  Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction SilentlyContinue
+  try {
+    Move-Item -LiteralPath $app -Destination $failed
+    Move-Item -LiteralPath $swap.aside -Destination $app
+    Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction SilentlyContinue
+  } catch {
+    if (-not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $failed)) { Move-Item -LiteralPath $failed -Destination $app -ErrorAction SilentlyContinue }
+    Fail ($why + '; rollback could not restore previous release at ' + $swap.aside + ': ' + $_.Exception.Message)
+  }
+}
+
 function RollbackRestart([string]$why) {
   if (($swap.aside -and (Test-Path -LiteralPath $swap.aside)) -or $stoppedPrev) {
     if ($haveTask -or $registeredNewTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
@@ -1286,18 +1301,7 @@ function RollbackRestart([string]$why) {
     if (-not $hadPrevTask -and $registeredNewTask) {
       Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
     }
-    if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) {
-      $failed = $app + '.failed'
-      Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction SilentlyContinue
-      try {
-        Move-Item -LiteralPath $app -Destination $failed
-        Move-Item -LiteralPath $swap.aside -Destination $app
-        Remove-Item -LiteralPath $failed -Recurse -Force -ErrorAction SilentlyContinue
-      } catch {
-        if (-not (Test-Path -LiteralPath $app) -and (Test-Path -LiteralPath $failed)) { Move-Item -LiteralPath $failed -Destination $app -ErrorAction SilentlyContinue }
-        Fail ($why + '; rollback could not restore previous release at ' + $swap.aside + ': ' + $_.Exception.Message)
-      }
-    }
+    PutBack $why
     $restartErr = $null
     $restarted = $false
     if ($prevTaskXml) {
@@ -1336,7 +1340,43 @@ function RollbackRestart([string]$why) {
   Fail $why
 }
 
+# Whether this script may not end the station nor register its task again: the station runs with administrator rights
+# (its task's level) and this script without. Asked of Windows by registering the task as it is: a person who is no
+# administrator may do that for a task of their own, whose level then gives it nothing.
+function LacksRights {
+  if (-not $haveTask -or ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return $false }
+  if ([string](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue).Principal.RunLevel -ne 'Highest') { return $false }
+  try { Register-ScheduledTask -TaskName $task -Xml $prevTaskXml -Force -ErrorAction Stop | Out-Null; return $false } catch { return $true }
+}
+
 if (-not $handed) {
+  if (-not $swap.done -and $forceRestart -and (Test-Path -LiteralPath $version)) {
+    $newVer = (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()
+    if ((Get-Content $version -Raw).Trim() -eq $newVer) {
+      # Native station-apply already swapped the new release into $app and left the previous release in
+      # app.old-<unix>[-<hex>] before exiting 76; match that pattern and exclude $newVer so yyyyMMddHHmmss
+      # backups from install.ps1 never outrank 10-digit Unix timestamps lexicographically.
+      $existingOld = Get-ChildItem -LiteralPath $data -Directory -Filter 'app.old-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^app\\.old-\\d{10}(-[0-9a-f]+)?$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'VERSION')) -and ((Get-Content (Join-Path $_.FullName 'VERSION') -Raw).Trim() -ne $newVer) } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+      if ($existingOld) {
+        $swap.aside = $existingOld.FullName
+        $swap.done = $true
+      }
+    }
+  }
+  # Seen before anything is stopped: half of it done leaves the station with no task watching it. 77 says to the station
+  # that nothing changed and that windows.json now has it run its updates with those rights, as this one was not run
+  # (a windows.json written with a byte order mark reads as none there), so it runs this one again at once
+  # (updates_station.pion); a station from before does so at its next try. A new release already in place goes back, or
+  # the station would take itself for it; not where that one is what runs.
+  if (LacksRights) {
+    $runs = [string](Said).version
+    $build = try { [IO.File]::ReadAllText((Join-Path $app 'BUILD')).Trim() } catch { '' }
+    if (-not $build -or $runs -ne "0.1.$build") { PutBack (__SAY(cloud.install.win.needsAdmin)) }
+    $adminRun = $true
+    KeepApart $task
+    [Console]::Error.WriteLine(__SAY(cloud.install.win.needsAdmin))
+    exit 77
+  }
   # Restarted once no turn runs (at most 10 minutes; it takes no new ones meanwhile), where the launcher drains.
   if ($station -and $said.drain -eq 1 -and -not $env:STILLFAIL_NO_DRAIN) {
     Remove-Item (Join-Path $run 'drained') -ErrorAction SilentlyContinue
@@ -1364,19 +1404,6 @@ if (-not $handed) {
     if ($left.Count -gt 0) {
       $pids = ($left | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
       [Console]::Error.WriteLine(__SAY(cloud.install.win.stillRunning, product=$product; pids=$pids))
-    }
-  }
-  if (-not $swap.done -and $forceRestart -and (Test-Path -LiteralPath $version)) {
-    $newVer = (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()
-    if ((Get-Content $version -Raw).Trim() -eq $newVer) {
-      # Native station-apply already swapped the new release into $app and left the previous release in
-      # app.old-<unix>[-<hex>] before exiting 76; match that pattern and exclude $newVer so yyyyMMddHHmmss
-      # backups from install.ps1 never outrank 10-digit Unix timestamps lexicographically.
-      $existingOld = Get-ChildItem -LiteralPath $data -Directory -Filter 'app.old-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^app\\.old-\\d{10}(-[0-9a-f]+)?$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'VERSION')) -and ((Get-Content (Join-Path $_.FullName 'VERSION') -Raw).Trim() -ne $newVer) } | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-      if ($existingOld) {
-        $swap.aside = $existingOld.FullName
-        $swap.done = $true
-      }
     }
   }
   if (-not $swap.done) {
