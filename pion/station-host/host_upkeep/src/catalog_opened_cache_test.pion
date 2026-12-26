@@ -392,13 +392,17 @@ test "hotfix6: dcu_warm_compact expands opened_limit for 6 dirty packs and avoid
   let rig = CaRig::new()
   let t = rig.cloud().targets(true)[0]
   let writer = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
-  let locs : Array[String] = []
+  let keep_hashes : Array[String] = []
+  let keep_bytes_list : Array[Bytes] = []
   let tail_ranges : Map[String, String] = Map::new()
+  let old_bundle_paths : Map[String, Bool] = Map::new()
   for i in 0..<6 {
-    let (keep_h, keep_it) = coc_item(("hf6-dcu-keep-" + i.to_string()).to_bytes())
-    let (_, dead_it) = coc_item(("hf6-dcu-dead-" + i.to_string()).to_bytes())
+    let keep_bytes = ("hf6-dcu-keep-" + i.to_string()).to_bytes()
+    let (keep_h, keep_it) = coc_item(keep_bytes)
+    let (dead_h, dead_it) = coc_item(("hf6-dcu-dead-" + i.to_string()).to_bytes())
     live_ok(writer.pack([keep_it, dead_it]))
     live_ok(writer.set("c:" + keep_h, Some("b:s:" + keep_h)))
+    live_ok(writer.set("b:s:" + dead_h, None))
     let loc = live_ok(writer.get("b:s:" + keep_h)).unwrap_or("")
     let parts = loc.split(" ")
     debug_assert(parts.length() == 4, "valid dirty bundle locator " + i.to_string())
@@ -406,63 +410,191 @@ test "hotfix6: dcu_warm_compact expands opened_limit for 6 dirty packs and avoid
     let size = base_codec::parse_int64_str(parts[2]).unwrap_or(0L)
     let toc = base_codec::parse_int64_str(parts[3]).unwrap_or(0L)
     tail_ranges.set(path, "bytes=" + (size - toc).to_string() + "-" + (size - 1L).to_string())
+    old_bundle_paths.set(path, true)
     live_ok(writer.set("d:" + parts[1], Some(rig.now_ref[0].to_string() + " 1 " + loc)))
-    locs.push(loc)
+    keep_hashes.push(keep_h)
+    keep_bytes_list.push(keep_bytes)
   }
   live_ok(writer.commit([], rig.now_ref[0]))
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=" + rig.now_ref[0].to_string())
 
   let base_send = rig.bucket.send("kept")
-  let mut failed_prepack_puts = 0
-  let cloud_warm = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+  let mut failed_unlocked_prepack_puts = 0
+  let mut locked_tail_toc_gets = 0
+  let locked_frame_paths : Map[String, Bool] = Map::new()
+  let cloud_compact = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if method == "PUT" && key.contains("/objects/bundle/") {
-      failed_prepack_puts += 1
+    let locked = catalog_is_write_locked(t, "ws", CA_ORIGIN)
+    if !locked && method == "PUT" && key.contains("/objects/bundle/") {
+      failed_unlocked_prepack_puts += 1
       return Err("simulated prepack PUT failure")
     }
-    base_send(method, url, headers, body)
-  }, fn() {})
-  let warm = live_ok(dcu_warm_compact(cloud_warm, rig.db, t, "ws", CA_ORIGIN, rig.now_ref[0], false, Map::new(), allow_yield=false))
-  debug_assert(failed_prepack_puts >= 6, "expected >= 6 failed prepack PUTs, got " + failed_prepack_puts.to_string())
-  debug_assert(warm.staged.length() == 0, "expected no StagedCompact after PUT failures")
-  let wc = match warm.cat { Some(c) => c; None => panic("expected warm.cat") }
-  let sp = match warm.snap { Some(c) => c; None => panic("expected warm.snap") }
-  debug_assert(wc.opened.length() == 6,
-    "dcu_warm_compact must retain all 6 dirty pack directories in warm.cat, got " + wc.opened.length().to_string())
-  debug_assert(sp.opened.length() == 6,
-    "dcu_warm_compact must retain all 6 dirty pack directories in warm.snap, got " + sp.opened.length().to_string())
-  for loc in locs {
-    debug_assert(wc.opened.contains(loc) && sp.opened.contains(loc), "missing warmed locator in wc/sp: " + loc)
-  }
-
-  let mut tail_toc_gets = 0
-  let mut frame_range_gets = 0
-  let cloud_locked = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
-    if coc_is_range_get(method, headers) {
-      let key = dcu_url_key("kept", url)
-      match tail_ranges.get(key) {
-        Some(tail_hdr) => {
-          let got_hdr = headers.get("range").unwrap_or(headers.get("Range").unwrap_or(""))
-          if got_hdr == tail_hdr { tail_toc_gets += 1 } else { frame_range_gets += 1 }
-        }
-        None => ()
-      }
+    if locked && coc_is_range_get(method, headers) && old_bundle_paths.contains(key) {
+      let got_hdr = headers.get("range").unwrap_or(headers.get("Range").unwrap_or(""))
+      if got_hdr == tail_ranges[key] { locked_tail_toc_gets += 1 }
+      else { locked_frame_paths.set(key, true) }
     }
     base_send(method, url, headers, body)
   }, fn() {})
-  let locked_cat = live_ok(cloud_locked.catalog(rig.db, t, "ws", CA_ORIGIN))
-  locked_cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
-  locked_cat.seed_packs(wc)
-  for loc in locs {
-    debug_assert(locked_cat.opened.contains(loc), "seeded locked_cat must contain " + loc)
+  live_ok(cloud_compact.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(failed_unlocked_prepack_puts >= 6,
+    "expected >= 6 failed unlocked prepack PUTs, got " + failed_unlocked_prepack_puts.to_string())
+  debug_assert(locked_tail_toc_gets == 0,
+    "locked compact_bundles must issue 0 tail TOC Range GETs for warmed packs, got " + locked_tail_toc_gets.to_string())
+  debug_assert(locked_frame_paths.length() == 6,
+    "expected surviving frame Range GETs across all 6 distinct dirty packs, got " + locked_frame_paths.length().to_string())
+  let verify_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(verify_cat.entries("d:")).length() == 0, "all 6 dirty d: rows cleared")
+  for i in 0..<6 {
+    let got = live_ok(verify_cat.read_small("b:s:" + keep_hashes[i]))
+    debug_assert(got == keep_bytes_list[i], "surviving item bytes mismatch for " + i.to_string())
   }
-  live_ok(locked_cat.compact_bundles(rig.now_ref[0], false))
-  debug_assert(tail_toc_gets == 0,
-    "locked compact_bundles must issue 0 tail TOC Range GETs for warmed packs, got " + tail_toc_gets.to_string())
-  debug_assert(frame_range_gets >= 6,
-    "expected surviving frame Range GETs across all 6 packs, got " + frame_range_gets.to_string())
-  wc.release_caches()
-  sp.release_caches()
-  locked_cat.release_caches()
+  verify_cat.release_caches()
   rig.db.close()
   ca_cleanup(rig.root)
+}
+
+test "hotfix6: 2048 full inventory plan still reserves and prioritizes 55 released packs with 0 locked GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("hf6-2048-prio")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain_level = lpu_level(rig.target, base_send)
+  let writer = lpu_open(plain_level.client)
+  let total_bundles = 70
+  let keep_bundles = 15
+  let h1_files : Map[String, Int64] = Map::new()
+  let h1_meta : Map[String, station_replica::FileMeta] = Map::new()
+  let keep_files : Map[String, Int64] = Map::new()
+  let rel_locs : Array[String] = []
+  let rel_paths : Array[String] = []
+  for i in 0..<total_bundles {
+    let rel_bytes = ("hf6-p1-release-32b-" + hf4_pad8_hex(i)).to_bytes()
+    let (rel_hash, rel_item) = coc_item(rel_bytes)
+    let items : Array[station_replica::BundleItem] = [rel_item]
+    h1_files.set(rel_hash, rel_bytes.length().to_int64())
+    h1_meta.set(rel_hash, live_raw_meta(rel_hash, rel_bytes.length().to_int64()))
+    if i < keep_bundles {
+      let keep_bytes = ("hf6-p1-keep-" + hf4_pad8_hex(i)).to_bytes()
+      let (keep_hash, keep_item) = coc_item(keep_bytes)
+      items.push(keep_item)
+      keep_files.set(keep_hash, keep_bytes.length().to_int64())
+      h1_files.set(keep_hash, keep_bytes.length().to_int64())
+      h1_meta.set(keep_hash, live_raw_meta(keep_hash, keep_bytes.length().to_int64()))
+    }
+    live_ok(writer.pack(items))
+    live_ok(writer.set("c:" + rel_hash, Some("b:s:" + rel_hash)))
+    live_ok(writer.set("f:" + rel_hash, Some("1")))
+    if i < keep_bundles {
+      let keep_bytes = ("hf6-p1-keep-" + hf4_pad8_hex(i)).to_bytes()
+      let keep_hash = crypto::sha256_hex(keep_bytes)
+      live_ok(writer.set("c:" + keep_hash, Some("b:s:" + keep_hash)))
+      live_ok(writer.set("f:" + keep_hash, Some("1")))
+    }
+    let loc = live_ok(writer.get("b:s:" + rel_hash)).unwrap_or("")
+    rel_locs.push(loc)
+    rel_paths.push(writer.base + "/objects/bundle/" + loc.split(" ")[0] + ".enc")
+  }
+  let view1 = live_ok(LiveView::new(plain_level.client, "w1", ORIGIN, writer))
+  let h1 = station_replica::Head::{
+    ..w8b_make_head(1L, h1_files, [S3_BATCH]),
+    transcript_files: Some(Map::new()),
+  }
+  let h1_logs = live_ok(view1.publish_logs(plain_level, rig.root, h1, Map::new(), None, false))
+  live_ok(view1.publish(Map::new(), h1, h1_meta, false, logs=h1_logs))
+
+  let new_bytes = "hf6-p1-new-file".to_bytes()
+  let new_hash = crypto::sha256_hex(new_bytes)
+  let new_path = rig.root + "/" + new_hash
+  debug_assert(station_sys::write_file_atomic(new_path, new_bytes), "write p1 new file")
+  rig.paths.set(new_hash, new_path)
+  let h2_files = keep_files.copy()
+  h2_files.set(new_hash, new_bytes.length().to_int64())
+  let h2 = w8b_make_head(2L, h2_files, [S3_BATCH])
+
+  let mut locked_bundle_range_gets = 0
+  let mut locked_bundle_gets = 0
+  let mut locked_bundle_delay_ms = 0L
+  let mut filled_plan = false
+  let mut observed_cat : Option[Catalog] = None
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if key.contains("/objects/bundle/") && method == "GET" && catalog_write_locks_held() > 0 {
+      locked_bundle_gets += 1
+      locked_bundle_delay_ms += 350L
+      if coc_is_range_get(method, h) { locked_bundle_range_gets += 1 }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let open_cat = fn() -> Result[Catalog, String] {
+    let c = lpu_open(level.client)
+    observed_cat = Some(c)
+    Ok(c)
+  }
+  // Fill `plan.cat.opened` to 2048 (15 kept + 2033 synthetic inventory packs) right before `live_prewrite_pass`.
+  let got = live_publish(level, rig.root, h2, open_cat, fn(hashes) {
+    if !filled_plan {
+      filled_plan = true
+      let pc = match observed_cat { Some(c) => c; None => panic("no plan cat") }
+      debug_assert(pc.opened.length() == keep_bundles, "expected 15 kept packs warmed in plan.cat, got " + pc.opened.length().to_string())
+      let _ = coc_fill_synthetic(pc, 40000, CATALOG_WARM_OPENED_MAX - pc.opened.length())
+      pc.opened_limit = CATALOG_WARM_OPENED_MAX
+      debug_assert(pc.opened.length() == CATALOG_WARM_OPENED_MAX, "plan.cat filled to 2048")
+    }
+    let found : Map[String, String] = Map::new()
+    for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+    Ok(found)
+  }, fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
+  debug_assert(got == Ok(0) && filled_plan, "2048-full live_publish succeeded")
+  debug_assert(locked_bundle_range_gets == 0 && locked_bundle_gets == 0 && locked_bundle_delay_ms == 0L,
+    "2048-full plan must keep 0 locked bundle GETs, got range_gets=" +
+    locked_bundle_range_gets.to_string() + " gets=" + locked_bundle_gets.to_string() +
+    " delay_ms=" + locked_bundle_delay_ms.to_string())
+
+  // Contended double-seed: full 2048 `plan_full` followed by `seed_packs(sp, prioritize=true)` with blocked packs.
+  let plan_full = lpu_open(plain_level.client)
+  plan_full.opened_limit = CATALOG_WARM_OPENED_MAX
+  let _ = coc_fill_synthetic(plan_full, 50000, CATALOG_WARM_OPENED_MAX)
+  let sp = lpu_open(plain_level.client)
+  sp.opened_limit = CATALOG_WARM_OPENED_LIMIT
+  let _ = live_ok(sp.open_pack(rel_locs[0]))
+  let sp_live_locs : Array[String] = [rel_locs[0]]
+  for i in 1..<(total_bundles - 1) {
+    let (loc, pack) = coc_synthetic_pack(sp, 60000 + i)
+    sp.opened.set(loc, pack)
+    sp_live_locs.push(loc)
+  }
+  let (retired_loc, retired_pack) = coc_synthetic_pack(sp, 69999)
+  sp.opened.set(retired_loc, retired_pack)
+  let blocked_loc = rel_locs[total_bundles - 1]
+  let blocked_path = rel_paths[total_bundles - 1]
+  let (_, blocked_pack) = coc_synthetic_pack(sp, 69998)
+  sp.opened.set(blocked_loc, CatalogPack::{ ..blocked_pack, path: blocked_path })
+  let mut reopen_gets = 0
+  let reopen_level = lpu_level(rig.target, fn(method, url, h, body) {
+    if coc_is_range_get(method, h) && url.contains("/objects/bundle/") { reopen_gets += 1 }
+    base_send(method, url, h, body)
+  })
+  let reopen = lpu_open(reopen_level.client)
+  reopen.opened_limit = CATALOG_WARM_OPENED_LIMIT
+  debug_assert(reopen.previous.contains(blocked_path), "empty bundle must already be in reopen.previous")
+  reopen.retired.set(retired_pack.path, true)
+  reopen.seed_packs(plan_full)
+  debug_assert(reopen.opened.length() == CATALOG_WARM_OPENED_MAX, "reopen filled to 2048 from plan_full")
+  reopen.seed_packs(sp, prioritize=true)
+  debug_assert(reopen.opened.length() == CATALOG_WARM_OPENED_MAX, "prioritized double-seed stays bounded at 2048")
+  debug_assert(!reopen.opened.contains(blocked_loc), "previous-blocked pack must remain filtered")
+  debug_assert(!reopen.opened.contains(retired_loc), "retired-blocked pack must remain filtered")
+  for loc in sp_live_locs {
+    debug_assert(reopen.opened.contains(loc), "prioritized live pack missing: " + loc)
+  }
+  reopen_gets = 0
+  let _ = live_ok(reopen.open_pack(rel_locs[0]))
+  debug_assert(reopen_gets == 0, "prioritized pack re-open must hit 0 Range GETs, got " + reopen_gets.to_string())
+  reopen_gets = 0
+  let _ = live_ok((reopen.opened[rel_locs[0]].range)(0, 16))
+  debug_assert(reopen_gets == 1, "rebound range reader must read through reopen.sink, got " + reopen_gets.to_string())
+  lpu_verify_all(plain_level.client, h2)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
 }

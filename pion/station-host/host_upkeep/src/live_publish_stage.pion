@@ -614,7 +614,7 @@ fn live_commit_pass(
     } else {
       match prewrite {
         Some(pw) => match pw.snap {
-          Some(sp) => { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp) }
+          Some(sp) => { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }
           None => ()
         }
         None => ()

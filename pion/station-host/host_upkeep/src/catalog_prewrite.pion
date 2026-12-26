@@ -107,19 +107,55 @@ fn Catalog::ensure_warm_opened_capacity(self : Catalog, extra : Int, force : Boo
   if self.opened_limit < floor { self.opened_limit = floor }
 }
 
+/// Reserves warm cache slots for `keep`, raising `self.opened_limit` up to `CATALOG_WARM_OPENED_MAX`
+/// and evicting only non-`keep` entries when the cache would otherwise overflow.
+fn Catalog::reserve_warm_opened_for(self : Catalog, keep : Map[String, Bool], force : Bool = false) -> Unit {
+  if !force && !self.snapshot && self.opened_limit < CATALOG_WARM_OPENED_LIMIT { return }
+  let mut missing = 0
+  for locator in keep.keys() {
+    if !self.opened.contains(locator) { missing += 1 }
+  }
+  if missing == 0 { return }
+  self.ensure_warm_opened_capacity(missing, force=force)
+  if self.opened.length() + missing > self.opened_limit {
+    let need_evict = self.opened.length() + missing - self.opened_limit
+    let drop : Array[String] = []
+    for locator in self.opened.keys() {
+      if drop.length() >= need_evict { break }
+      if !keep.contains(locator) { drop.push(locator) }
+    }
+    for locator in drop { let _ = self.opened.remove(locator) }
+  }
+}
+
 /// Seeds immutable opened bundle directories from `other` into `self.opened`, rebuilding
 /// each pack's range reader over `self.sink` so `mark_pack` hits zero S3 GETs under lock.
-fn Catalog::seed_packs(self : Catalog, other : Catalog) -> Unit {
+/// When `prioritize` is true, evicts only entries absent from `other.opened` if `self` is full.
+fn Catalog::seed_packs(self : Catalog, other : Catalog, prioritize : Bool = false) -> Unit {
   if other.opened.length() == 0 { return }
-  self.ensure_warm_opened_capacity(other.opened.length(), force=true)
   let blocked : Map[String, Bool] = Map::new()
   for p in self.previous { blocked.set(p, true) }
   for p in self.retired.keys() { blocked.set(p, true) }
+  let incoming : Array[String] = []
   for locator in other.opened.keys() {
-    if self.opened.length() >= self.opened_limit { break }
     if self.opened.contains(locator) { continue }
     let pack = other.opened[locator]
     if blocked.contains(pack.path) { continue }
+    incoming.push(locator)
+  }
+  self.ensure_warm_opened_capacity(incoming.length(), force=true)
+  if prioritize && self.opened.length() + incoming.length() > self.opened_limit {
+    let need_evict = self.opened.length() + incoming.length() - self.opened_limit
+    let drop : Array[String] = []
+    for locator in self.opened.keys() {
+      if drop.length() >= need_evict { break }
+      if !other.opened.contains(locator) { drop.push(locator) }
+    }
+    for locator in drop { let _ = self.opened.remove(locator) }
+  }
+  for locator in incoming {
+    if self.opened.length() >= self.opened_limit { break }
+    let pack = other.opened[locator]
     let size = pack.dir.descriptor.size.to_int64()
     let range = catalog_pack_range(self.sink, pack.path, size)
     self.opened.set(locator, CatalogPack::{ path: pack.path, dir: pack.dir, range: range })
