@@ -10,7 +10,7 @@
 // `op: "pair" | "grant"` is an ask, answered with a status and `{message}` (and `code` where the app goes by which
 // failure it was: GRANT_REFUSED). Tunnels are streams the station opens on the
 // offer's connection: `{"tunnel": "connect" | "pair"}`, the phone's `{ok: true}` (or `{error}`), then bytes both ways.
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -123,6 +123,7 @@ export class Share {
   readonly server: net.Server;
   private sockets = new Map<net.Socket, AbortController>();
   private closing = false;
+  private closedPromise: Promise<void> | null = null;
   private waiters: (() => void)[] = [];
 
   constructor(server: net.Server, owner: Viewer, info: Share["info"], conn: Connection, lang: Lang, offer: number) {
@@ -160,12 +161,14 @@ export class Share {
 
   /// Closing a listener alone waits for its clients forever. End its tunnels before waiting for it to close.
   close(): Promise<void> {
+    if (this.closedPromise !== null) return this.closedPromise;
     this.closing = true;
     const closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
     for (const [socket, stop] of this.sockets) {
       stop.abort();
       socket.destroy();
     }
+    this.closedPromise = closed;
     return closed;
   }
 
@@ -235,6 +238,7 @@ export class Shares {
   readonly options: SharesOptions;
   readonly limits: { quick: number | null; long: number | null };
   private stopping = false;
+  private closePromise: Promise<void> | null = null;
   private stopWaiters: (() => void)[] = [];
   /// The listeners of phones no longer offered, still closing: `close` waits for them too.
   private closing = new Set<Promise<void>>();
@@ -265,13 +269,17 @@ export class Shares {
 
   /// The station stopping or handing over: listeners closed, offers ended without telling adb (the next station takes
   /// the phones on at the same ports as their offers come again).
-  async close() {
+  close(): Promise<void> {
+    if (this.closePromise !== null) return this.closePromise;
     this.stopping = true;
     for (const f of this.stopWaiters.splice(0)) f();
-    await Effect.runPromise(Scope.close(this.scope, Exit.void));
-    const shares = [...this.byKey.values()];
-    this.byKey.clear();
-    await Promise.all([...shares.map((s) => s.close()), ...this.closing]);
+    this.closePromise = (async () => {
+      await Effect.runPromise(Scope.close(this.scope, Exit.void));
+      const shares = [...this.byKey.values()];
+      this.byKey.clear();
+      await Promise.all([...shares.map((s) => s.close()), ...this.closing]);
+    })();
+    return this.closePromise;
   }
 
   /// `share` closed as its phone is no longer offered, `close` waiting for it.
@@ -406,7 +414,17 @@ async function offer(shares: Shares, conn: Connection, viewer: Viewer, device: s
       log.info("adb", "phone offered for adb", { email: viewer.email, port: share.port });
     }
   }
-  await writeLine(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } });
+  try {
+    await writeLine(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } });
+  } catch (error) {
+    if (!shares.isStopping && share.streams === 0 && share.offer === number && shares.byKey.get(device) === share) {
+      shares.byKey.delete(device);
+      shares.retire(share);
+      shares.gone.set(viewer.email.toLowerCase(), { at: wall.now(), ended: "stream" });
+      shares.options.stated?.(viewer.email, null);
+    }
+    throw error;
+  }
   log.info("adb", "adb offer", { offer: number, ...about(conn), main: conn.remoteId() === ask.phone, adbd: info.adbd, pair: info.pair, connect: info.connect });
   // adbd's port changing (Wireless debugging turned off and on) is said by phones from 2026-10-26 on.
   const moved = before !== undefined && before.connect !== null && info.connect !== null && before.connect !== info.connect;
@@ -428,35 +446,38 @@ async function offer(shares: Shares, conn: Connection, viewer: Viewer, device: s
   });
   const silence = silent(shares, conn);
   const ends = Promise.race([
-    stream.stopped().then(() => "stopped" as const),
-    conn.closed().then(() => "closed" as const),
+    stream.stopped().then(() => "stopped" as const, () => "stopped" as const),
+    conn.closed().then(() => "closed" as const, () => "closed" as const),
     silence.silent,
     removed,
     shares.stopped(),
   ]);
-  let ended: string;
+  let ended = "stream";
   let seen = -1;
-  for (;;) {
-    if (share.version !== seen) {
-      seen = share.version;
-      try {
-        await writeLine(stream, share.line());
-      } catch {
-        ended = "stream";
+  try {
+    for (;;) {
+      if (share.version !== seen) {
+        seen = share.version;
+        try {
+          await writeLine(stream, share.line());
+        } catch {
+          ended = "stream";
+          break;
+        }
+        // Changed again while it was written: said at once.
+        if (share.version !== seen) continue;
+      }
+      const next = await Promise.race([share.changed(), ends]);
+      if (next !== "changed") {
+        ended = next;
         break;
       }
-      // Changed again while it was written: said at once.
-      if (share.version !== seen) continue;
     }
-    const next = await Promise.race([share.changed(), ends]);
-    if (next !== "changed") {
-      ended = next;
-      break;
-    }
+  } finally {
+    unlisten();
+    silence.stop();
+    share.streams--;
   }
-  unlisten();
-  silence.stop();
-  share.streams--;
   if (ended === "stopping") return;
   // Only the latest offer takes the phone away (one that came on another link has it now), and only if no other comes
   // a moment after.
@@ -485,18 +506,27 @@ function listen(shares: Shares, share: Share) {
     const ids = shares.options.granted?.(share.owner.email) ?? [];
     if (ids.length > 0 && shares.options.servers) {
       // Granted to chats: only their adb servers are let in (another chat's agent, knowing the port, is not).
-      void shares.options.servers.owner(socket, ids).then((id) => {
-        if (signal.aborted) return;
-        if (id === null) {
-          log.info("adb", "a connection to a granted phone's port from no grant's adb server turned away", { port: share.port });
-          return void socket.destroy();
-        }
-        const activity = new AdbActivity(share.info.package, (force) => shares.options.used?.(id, force));
-        tunnel(conn, "connect", socket, signal, activity).catch((error) => {
-          log.info("adb", "adb tunnel ended", { error: (error as Error).message, offer: share.offer, ...about(conn) });
-          share.refuse(refusal(error), error instanceof Unpaired);
-        });
-      });
+      void shares.options.servers.owner(socket, ids).then(
+        (id) => {
+          if (signal.aborted) return;
+          if (id === null) {
+            log.info("adb", "a connection to a granted phone's port from no grant's adb server turned away", { port: share.port });
+            return void socket.destroy();
+          }
+          const activity = new AdbActivity(share.info.package, (force) => shares.options.used?.(id, force));
+          tunnel(conn, "connect", socket, signal, activity).catch((error) => {
+            log.info("adb", "adb tunnel ended", { error: (error as Error).message, offer: share.offer, ...about(conn) });
+            share.refuse(refusal(error), error instanceof Unpaired);
+          });
+        },
+        (error) => {
+          log.info("adb", "could not identify the adb connection's owner", {
+            port: share.port,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          socket.destroy();
+        },
+      );
       return;
     }
     tunnel(conn, "connect", socket, signal).catch((error) => {
@@ -572,62 +602,133 @@ function refusal(error: unknown): string {
 /// the bytes both ways until either side ends. `signal` ends it at once (the pairing done).
 export async function tunnel(conn: Connection, kind: string, socket: net.Socket, signal?: AbortSignal, activity?: AdbActivity): Promise<void> {
   socket.on("error", () => {});
-  let stream: Stream | null = null;
-  const abort = () => {
+  if (signal?.aborted) {
     socket.destroy();
-    void stream?.reset(0).catch(() => {});
+    return;
+  }
+  const ABORTED = Symbol("aborted");
+  let resolveTeardown: (() => void) | null = null;
+  const tornDown = new Promise<typeof ABORTED>((resolve) => {
+    resolveTeardown = () => resolve(ABORTED);
+  });
+  let stream: Stream | null = null;
+  let streamReset = false;
+  const resetStream = (s: Stream | null) => {
+    if (s === null || streamReset) return;
+    streamReset = true;
+    void s.reset(0).catch(() => {});
   };
-  signal?.addEventListener("abort", abort, { once: true });
+  const teardown = () => {
+    socket.destroy();
+    resetStream(stream);
+    resolveTeardown?.();
+  };
+  const raceTeardown = <T>(p: Promise<T>): Promise<T | typeof ABORTED> => {
+    p.catch(() => {});
+    return Promise.race([p, tornDown]);
+  };
+  signal?.addEventListener("abort", teardown, { once: true });
   try {
-    stream = await wall.within(TUNNEL_OPEN, conn.openBi(), "the phone did not take the tunnel");
-    if (signal?.aborted) return abort();
-    await writeLine(stream, { tunnel: kind });
+    let openAbandoned = false;
+    let openedStream: Stream | null = null;
+    const opened = conn.openBi();
+    void opened.then(
+      (s) => {
+        openedStream = s;
+        if (openAbandoned) resetStream(s);
+      },
+      () => {},
+    );
+    let got: Stream | typeof ABORTED;
+    try {
+      got = await wall.within(TUNNEL_OPEN, raceTeardown(opened), "the phone did not take the tunnel");
+    } catch (error) {
+      openAbandoned = true;
+      resetStream(openedStream);
+      throw error;
+    }
+    if (got === ABORTED || signal?.aborted) {
+      openAbandoned = true;
+      resetStream(got === ABORTED ? openedStream : got);
+      teardown();
+      return;
+    }
+    stream = got;
+    const wrote = await raceTeardown(writeLine(stream, { tunnel: kind }));
+    if (wrote === ABORTED || signal?.aborted) return teardown();
     const reader = new Reader(stream);
-    const answer = await wall.within(TUNNEL_OPEN, reader.line(), "the phone did not answer");
+    const answer = await wall.within(TUNNEL_OPEN, raceTeardown(reader.line()), "the phone did not answer");
+    if (answer === ABORTED || signal?.aborted) return teardown();
     if (answer === null) throw new Error("the phone closed the tunnel");
+    if (typeof answer !== "object" || Array.isArray(answer)) throw new Error("invalid tunnel answer");
     if (typeof answer.error === "string") throw answer.unpaired === true ? new Unpaired(answer.error) : new Refused(answer.error);
     const s = stream;
+    let firstError: unknown = null;
+    let hasFirstError = false;
+    const failWith = (error: unknown) => {
+      if (!hasFirstError) {
+        hasFirstError = true;
+        firstError = error;
+      }
+      teardown();
+    };
     const up = (async () => {
       try {
         for await (const chunk of socket) {
           activity?.take(chunk as Buffer);
-          await s.write(chunk as Buffer);
+          const sent = await raceTeardown(s.write(chunk as Buffer));
+          if (sent === ABORTED) return;
         }
-      } finally {
         await s.finish().catch(() => {});
+      } catch (error) {
+        failWith(error);
+        throw error;
       }
     })();
     const down = (async () => {
-      if (reader.carry.length > 0) await toSocket(socket, reader.carry);
-      for (let more = await s.read(); more; more = await s.read()) await toSocket(socket, more);
-      socket.end();
+      try {
+        if (reader.carry.length > 0) await toSocket(socket, reader.carry);
+        for (;;) {
+          const more = await raceTeardown(s.read());
+          if (more === ABORTED) return;
+          if (!more) break;
+          await toSocket(socket, more);
+        }
+        socket.end();
+      } catch (error) {
+        failWith(error);
+        throw error;
+      }
     })();
-    const [a, b] = await Promise.allSettled([up, down]);
-    for (const r of [a, b]) if (r.status === "rejected") throw r.reason;
+    await Promise.allSettled([up, down]);
+    if (signal?.aborted) return;
+    if (hasFirstError) throw firstError;
   } catch (error) {
     // Why is known (to its offer) before adb hears the socket end: its stream's reset is not waited for.
-    socket.destroy();
-    void stream?.reset(0).catch(() => {});
+    teardown();
     throw error;
   } finally {
-    signal?.removeEventListener("abort", abort);
+    signal?.removeEventListener("abort", teardown);
   }
 }
 
 /// Written to the socket, waiting while it is full (or failing once it is gone).
 function toSocket(socket: net.Socket, bytes: Buffer): Promise<void> {
-  if (socket.destroyed) return Promise.reject(new Error("the adb connection closed"));
+  if (socket.destroyed || !socket.writable) return Promise.reject(new Error("the adb connection closed"));
   if (socket.write(bytes)) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const done = (error?: Error) => {
       socket.off("drain", drained);
       socket.off("close", closed);
+      socket.off("error", failed);
       error ? reject(error) : resolve();
     };
     const drained = () => done();
     const closed = () => done(new Error("the adb connection closed"));
+    const failed = (error: Error) => done(error);
     socket.once("drain", drained);
     socket.once("close", closed);
+    socket.once("error", failed);
   });
 }
 
@@ -920,27 +1021,44 @@ export async function run(adb: string, args: string[], timeout: number | null): 
   // A .cmd (a shim) runs through its script or cmd: Node starts none by itself.
   const r = await platform.runnableSoon(adb, args, process.env);
   return new Promise((resolve, reject) => {
-    const child = spawn(r.file, r.args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, windowsVerbatimArguments: r.windowsVerbatimArguments });
+    let child: ChildProcess;
+    try {
+      child = spawn(r.file, r.args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, windowsVerbatimArguments: r.windowsVerbatimArguments });
+    } catch (error) {
+      reject(error);
+      return;
+    }
     const out: Buffer[] = [];
     const err: Buffer[] = [];
-    const timer =
+    let settled = false;
+    let timer = () => {};
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      timer();
+      fn();
+    };
+    timer =
       timeout === null
         ? () => {}
         : wall.after(timeout, () => {
-            child.kill("SIGKILL");
-            reject(new Error("adb did not answer in time"));
+            try {
+              child.kill("SIGKILL");
+            } catch {}
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            child.unref();
+            finish(() => reject(new Error("adb did not answer in time")));
           });
-    child.on("error", (error) => {
-      timer();
-      reject(error);
+    child.once("error", (error) => {
+      finish(() => reject(error));
     });
-    child.on("close", () => {
-      timer();
-      resolve((Buffer.concat(out).toString() + Buffer.concat(err).toString()).trim());
+    child.once("close", () => {
+      finish(() => resolve((Buffer.concat(out).toString() + Buffer.concat(err).toString()).trim()));
     });
     // (after its error is heard: one not started (ENFILE, EMFILE) has no streams, and its error told to none ends the station)
-    child.stdout?.on("data", (b) => out.push(b));
-    child.stderr?.on("data", (b) => err.push(b));
+    child.stdout?.on("data", (b: Buffer) => out.push(b));
+    child.stderr?.on("data", (b: Buffer) => err.push(b));
   });
 }
 
