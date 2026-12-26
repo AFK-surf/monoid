@@ -1420,6 +1420,40 @@ test "chat_body empty chunk has no foldable boundary" {
 }
 
 ///|
+/// Message `seq` of a chat, with `more` of its own.
+fn keyed_said(seq : Int, more : Array[(String, codec::Json)]) -> codec::Json {
+  let of : Array[(String, codec::Json)] = [("seq", nt_num(seq.to_double())), ("thread", nt_num(7.0)), ("ts", settings::str("t" + seq.to_string()))]
+  for field in more { of.push(field) }
+  settings::obj(of)
+}
+
+///|
+/// The notice at `seq`, how the agent `session` stands said by it.
+fn keyed_stands(seq : Int, session : String, state : String) -> codec::Json {
+  keyed_said(seq, [
+    ("authorKind", settings::str("ember")),
+    ("system", codec::Json::True),
+    ("text", settings::str("Willow 离线了")),
+    ("notice", settings::obj([("failed", codec::Json::True), ("words", settings::str("Willow 离线了")), ("standing", settings::obj([("session", settings::str(session)), ("state", settings::str(state))]))])),
+  ])
+}
+
+///|
+/// The rows by key of a chat of `agents` and `messages`, with `more` of its own, their messages come as JSON or typed.
+fn keyed_rows(agents : Array[codec::Json], messages : Array[codec::Json], more~ : Array[(String, codec::Json)] = [], typed~ : Bool = false) -> Array[String] {
+  let of : Array[(String, codec::Json)] = [("title", settings::str("T")), ("agents", codec::Json::Array(agents)), ("messages", codec::Json::Array(messages)), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)]
+  for field in more { of.push(field) }
+  let chat = settings::obj(of)
+  let head = sfbase::ChatView::{ ..sfbase::chat_view_made(chat), messages: [] }
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let msgs = if typed { typed_messages_of(chat) } else { sfbase::chat_messages_of(keyed_of(chat)) }
+  let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, msgs, sending=fn() { [] })
+  let rows = (body.keys)().copy()
+  (body.rest_unwatched)()
+  rows
+}
+
+///|
 test "an agent whose standing the chat's last notice says has no working row beside it; it is back once something follows, and another's stays" {
   sfbase::reset()
   reset()
@@ -1428,33 +1462,39 @@ test "an agent whose standing the chat's last notice says has no working row bes
     if waits { of.push(("wait", settings::obj([("since", nt_num(1000.0)), ("seconds", codec::Json::Null), ("text", settings::str("等待：Willow 重连"))]))) }
     settings::obj(of)
   }
-  let said = fn(seq : Int, more : Array[(String, codec::Json)]) {
-    let of : Array[(String, codec::Json)] = [("seq", nt_num(seq.to_double())), ("thread", nt_num(7.0)), ("ts", settings::str("t" + seq.to_string()))]
-    for field in more { of.push(field) }
-    settings::obj(of)
-  }
-  let stands = fn(seq : Int, state : String) {
-    said(seq, [
-      ("authorKind", settings::str("ember")),
-      ("system", codec::Json::True),
-      ("text", settings::str("Willow 离线了")),
-      ("notice", settings::obj([("failed", codec::Json::True), ("words", settings::str("Willow 离线了")), ("standing", settings::obj([("session", settings::str("s-c1")), ("state", settings::str(state))]))])),
-    ])
-  }
-  let person = said(3, [("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("收到"))])
+  let person = keyed_said(3, [("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("收到"))])
   let working = fn(agents : Array[codec::Json], messages : Array[codec::Json]) {
-    let chat = settings::obj([("title", settings::str("T")), ("agents", codec::Json::Array(agents)), ("messages", codec::Json::Array(messages)), ("more", codec::Json::False), ("newer", codec::Json::False), ("outbox", codec::Json::Array([])), ("offline", codec::Json::False)])
-    let head = sfbase::ChatView::{ ..sfbase::chat_view_made(chat), messages: [] }
-    let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
-    let body = chat_body_keyed(kept, signals::computed(fn(_) { 0 }), fn() { head }, sfbase::chat_messages_of(keyed_of(chat)), sending=fn() { [] })
-    let rows = collections::arr_filter((body.keys)(), fn(k) { k.starts_with("act:") }).join(" ")
-    (body.rest_unwatched)()
-    rows
+    collections::arr_filter(keyed_rows(agents, messages), fn(k) { k.starts_with("act:") }).join(" ")
   }
   for one in [("host", agent("s-c1", "running", true)), ("retry", agent("s-c1", "running", true)), ("slot", agent("s-c1", "queued", false))] {
     let (state, a) = one
-    if working([a], [stands(2, state)]) != "" { panic(state + ": its working row beside the row that says how it stands") }
-    if working([a], [stands(2, state), person]) != "act:s-c1" { panic(state + ": no working row once something follows") }
-    if working([a, agent("s-c2", "running", false)], [stands(2, state)]) != "act:s-c2" { panic(state + ": another's working row") }
+    let stands = keyed_stands(2, "s-c1", state)
+    if working([a], [stands]) != "" { panic(state + ": its working row beside the row that says how it stands") }
+    if working([a], [stands, person]) != "act:s-c1" { panic(state + ": no working row once something follows") }
+    if working([a, agent("s-c2", "running", false)], [stands]) != "act:s-c2" { panic(state + ": another's working row") }
+  }
+}
+
+///|
+test "the way to another station is offered once: by the notice its agent stands at, however much was said after it, else at the chat's end" {
+  sfbase::reset()
+  reset()
+  let offer = [("switchStation", settings::obj([("session", settings::str("s-c1")), ("reason", settings::str("limit")), ("at", nt_num(9.0)), ("targets", codec::Json::Array([settings::obj([("id", settings::str("st2")), ("name", settings::str("Maple"))])]))]))]
+  for typed in [false, true] {
+    let offered = fn(first : codec::Json, since : Int) -> (Bool, Bool) {
+      let messages = [first]
+      for i in 0..<since {
+        // (what its station says meanwhile folds into one row: a page of it leaves the first notice on the screen)
+        messages.push(keyed_said(3 + i, [("authorKind", settings::str("ember")), ("system", codec::Json::True), ("text", settings::str("已记录")), ("notice", settings::obj([("failed", codec::Json::False), ("words", settings::str("已记录 " + i.to_string()))]))]))
+      }
+      let rows = keyed_rows([], messages, more=offer, typed=typed)
+      (rows.contains("m:t2"), rows.contains("switch_station"))
+    }
+    for since in [0, 1, 19, 20, 60] {
+      let at = since.to_string() + " after it, typed " + typed.to_string()
+      if offered(keyed_stands(2, "s-c1", "refill"), since) != (true, false) { panic("offered at the chat's end too, " + at) }
+      if offered(keyed_stands(2, "s-c2", "refill"), since) != (true, true) { panic("another agent's notice takes it, " + at) }
+      if !offered(keyed_said(2, [("authorKind", settings::str("agent")), ("text", settings::str("好"))]), since).1 { panic("offered nowhere, " + at) }
+    }
   }
 }

@@ -36,6 +36,11 @@ pub fn NoticeContext::new(overview : base_codec::Json, manages : Bool, brand : S
   NoticeContext::{ overview, manages, brand, origin, profile_name: name, run_change }
 }
 
+/// Whether the station has no account `id` any more, which only one that said its accounts tells.
+fn NoticeContext::account_gone(self : NoticeContext, id : String) -> Bool {
+  id != "" && j_is_obj(Some(self.overview)) && (self.profile_name)(id).is_none()
+}
+
 /// None read of the station: still.fail's name, nothing offered.
 pub fn NoticeContext::none(brand : String = "") -> NoticeContext {
   let b = if brand != "" { brand } else { i18n::product_of("").name }
@@ -522,8 +527,9 @@ fn notice_marked(n : core_bus::TypedNoticeShown, mark : String, key : String) ->
 /// The notice a turn names, while its agent still stands where it left it: how it stands there (`TypedNoticeStanding`), and
 /// what it offers: to cancel a retry, to try it again, go on, compact its context or move it to another account; a failure
 /// clearly another's never offering 上报. `agents` are the chat's sessions as its row lists them; `compacted_at`: the seq
-/// its station last said a context was compacted at. The seqs of the notices a turn names that its agent stands at no
-/// more, for `settle_notices` (`left`).
+/// its station last said a context was compacted at; `held`: those a move holds back (`mark_stopped_chat`), which nothing
+/// they waited for before goes on by itself. The seqs of the notices a turn names that its agent stands at no more, for
+/// `settle_notices` (`left`).
 pub fn mark_turn_notices(
   messages : Array[core_bus::TypedChatMessage],
   agents : Array[session_state::RawSession],
@@ -534,6 +540,7 @@ pub fn mark_turn_notices(
   borrow_choices : Array[Int64] = [],
   compacted_at : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
+  held : Array[Int] = [],
 ) -> Array[Int64] {
   let left : Array[Int64] = []
   for ai in 0..<agents.length() {
@@ -547,7 +554,7 @@ pub fn mark_turn_notices(
     if outcome != "failed" && outcome != "completed" && outcome != "aborted" { continue }
     if nv_int(about, "thread") != Some(thread.to_int64()) { continue }
     let status = session_state::session_status(raw)
-    let state = standing_state(raw, outcome, detail, status)
+    let state = if held.contains(ai) { "" } else { standing_state(raw, outcome, detail, status) }
     if state == "" && outcome == "completed" { continue }
     let (about_seq, about_ts) = match (nv_int(about, "seq"), j_opt_str(about, "ts")) {
       (Some(s), Some(t)) => (s, t)
@@ -634,23 +641,30 @@ pub fn mark_turn_notices(
   left
 }
 
-/// A chat a move stopped (`at`: the seq its station last said so at): the message given to its agent is held till a person
-/// moves on, however much is said to it meanwhile, so its agent stands at what the station says of it.
-pub fn mark_stopped_chat(messages : Array[core_bus::TypedChatMessage], agents : Array[session_state::RawSession], at : Int64) -> Unit {
-  if at <= 0L { return }
-  for i in 0..<messages.length() {
+/// What a move stopped of the chat (`stops`: the seqs its station said so at): what is said to an agent whose account went
+/// to another station is held till a person moves on, however much is said to it meanwhile, so it stands at what the
+/// station says of it, whatever its last turn left it at. The notice names no agent: of several it is one whose account
+/// its station has no more, never one that waits for something of its own. The last said first, each of an agent of its
+/// own; which they are, by their place in `agents`.
+pub fn mark_stopped_chat(messages : Array[core_bus::TypedChatMessage], agents : Array[session_state::RawSession], stops : Array[Int64], ctx : NoticeContext) -> Array[Int] {
+  let held : Array[Int] = []
+  let mut i = if stops.length() > 0 { messages.length() } else { 0 }
+  while i > 0 {
+    i -= 1
     let m = messages[i]
-    if m.seq != at { continue }
-    let notice = match m.notice { Some(n) => n; None => return }
-    for raw in agents {
-      if nv_int(raw.as_json(), "pending").unwrap_or(0L) > 0L && session_state::session_status(raw) == "queued" && went_on_at([raw]) <= m.created_at {
-        let standing = core_bus::TypedNoticeStanding::{ session: raw.key(), state: "stopped", at: None, then: None }
-        messages[i] = core_bus::TypedChatMessage::{ ..m, notice: Some(core_bus::TypedNoticeShown::{ ..notice, standing: Some(standing) }) }
-        return
-      }
+    if !stops.contains(m.seq) { continue }
+    let notice = match m.notice { Some(n) => n; None => continue }
+    for ai in 0..<agents.length() {
+      let raw = agents[ai]
+      let waits = nv_int(raw.as_json(), "pending").unwrap_or(0L) > 0L && went_on_at([raw]) <= m.created_at
+      if !waits || held.contains(ai) || (agents.length() > 1 && !ctx.account_gone(j_str(raw.as_json(), "profile"))) { continue }
+      held.push(ai)
+      let standing = core_bus::TypedNoticeStanding::{ session: raw.key(), state: "stopped", at: None, then: None }
+      messages[i] = core_bus::TypedChatMessage::{ ..m, notice: Some(core_bus::TypedNoticeShown::{ ..notice, standing: Some(standing) }) }
+      break
     }
-    return
   }
+  held
 }
 
 /// A failure notice that may fold with the same said next to it: one line, no install, quoting nobody.
@@ -676,6 +690,20 @@ pub fn is_non_unread_notice(m : core_bus::TypedChatMessage) -> Bool {
   !notice_offers(asks)
 }
 
+/// Whether two failures are the same: in the same words, for the same reason. One too long to stand beside what happened
+/// is read in `detail` alone, where the same failure may still differ (the id of what was asked), so there the station's
+/// own line says whether it is the same.
+fn same_failure(a : core_bus::TypedChatMessage, b : core_bus::TypedChatMessage) -> Bool {
+  match (a.notice, b.notice) {
+    (Some(p), Some(n)) => {
+      let note = p.note.unwrap_or("")
+      p.words == n.words && note == n.note.unwrap_or("") &&
+      (note != "" || p.detail.unwrap_or("") == n.detail.unwrap_or("") || notice_station_words(a.text) == notice_station_words(b.text))
+    }
+    _ => false
+  }
+}
+
 /// still.fail's failures said in the same words, for the same reason, one after another, folded into one: the first's
 /// `seq` and `ts`, how many (`count`), the last's `seq` (`last_seq`, what is acted on and read up to), its time, what its
 /// agent stands at and what may be done of it, and the last failure's own words (`detail`). One an agent stands at is the
@@ -687,19 +715,13 @@ pub fn fold_notices(messages : Array[core_bus::TypedChatMessage], after : Array[
   while i < messages.length() {
     let first = messages[i]
     let mut j = i + 1
-    match first.notice {
-      Some(said) if foldable(first) => {
-        let profile = first.profile.unwrap_or("")
-        while j < messages.length() && foldable(messages[j]) && !after.contains(messages[j - 1].seq) && messages[j].profile.unwrap_or("") == profile {
-          let goes_on = match (messages[j - 1].notice, messages[j].notice) {
-            (Some(p), Some(n)) => p.standing.is_none() && n.words == said.words && n.note.unwrap_or("") == said.note.unwrap_or("")
-            _ => false
-          }
-          if !goes_on { break }
-          j += 1
-        }
+    if foldable(first) {
+      let profile = first.profile.unwrap_or("")
+      while j < messages.length() && foldable(messages[j]) && !after.contains(messages[j - 1].seq) && messages[j].profile.unwrap_or("") == profile {
+        let ended = match messages[j - 1].notice { Some(p) => p.standing.is_some(); None => true }
+        if ended || !same_failure(first, messages[j]) { break }
+        j += 1
       }
-      _ => ()
     }
     let last = messages[j - 1]
     let shown = match last.notice {

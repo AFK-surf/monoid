@@ -755,6 +755,35 @@ test "equal notices fold up to the one an agent stands at, and stop at an elsewh
   nc_must(j_opt_int(fln, "count") == Some(2) && j_opt_int(fln, "lastSeq") == Some(2) && j_str(nc_get(fln, "standing"), "state") == "stopped" && j_str(fln, "reassignSession") == "k", "folded limit notices stand where the last one does: " + base_codec::json_stringify(fln))
 }
 
+test "failures one after another are one only for one reason, however long it is" {
+  let failed = fn(n : Int, why : String, coded : Bool) -> (Int, String) {
+    let code = if coded { ",\"noticeCode\":" + nc_code("station.notice.failedWhy", args="{\"why\":\"" + why + "\"}") } else { "" }
+    nc_msg(n, "⚠️ 本轮出错：" + why, n * 1000, extra=code)
+  }
+  let sized = fn(step : String, most : Int) -> String {
+    let mut out = step
+    while out.length() < most { out = out + "x" }
+    out
+  }
+  for coded in [true, false] {
+    // (one of 97 is too long to stand beside what happened: it is read with it alone)
+    for most in [40, 96, 97, 300] {
+      let (build, publish) = (sized("build: ", most), sized("publish: ", most))
+      let two = nc_messages(nc_chat([failed(1, build, coded), failed(2, publish, coded)], "[]", "{}"))
+      let read = fn(i : Int) -> String { base_codec::json_stringify(nc_notice(two[i])) }
+      nc_must(two.length() == 2 && read(0).contains(build) && read(1).contains(publish), "two reasons of " + most.to_string() + " stay two, each to be read: " + two.length().to_string())
+      let again = nc_messages(nc_chat([failed(1, build, coded), failed(2, build, coded)], "[]", "{}"))
+      nc_must(again.length() == 1 && j_opt_int(nc_notice(again[0]), "count") == Some(2), "one said twice is one: " + most.to_string())
+    }
+  }
+  // The same failure's own words differ each time by what was asked: one still, the last's to be read.
+  let busy = fn(n : Int) -> (Int, String) {
+    nc_msg(n, "⚠️ 模型满载，自动重试，与额度无关\n\n```\n529 overloaded, request " + n.to_string() + "\n```", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice.overloaded"))
+  }
+  let run = nc_messages(nc_chat([busy(1), busy(2), busy(3)], "[]", "{}"))
+  nc_must(run.length() == 1 && j_opt_int(nc_notice(run[0]), "count") == Some(3) && j_str(nc_notice(run[0]), "detail").contains("request 3"), "a run of one: " + base_codec::json_stringify(nc_notice(run[0])))
+}
+
 test "is_chat_link, parse_md_ast, and drawn_words validate cloud hosts on /o/ links" {
   let cloud_link = "HTTPS://APP.YOUDID.WTF/o/w/s/k"
   let bad_link = "https://app.stillfail/o/w/s/k"
@@ -1083,13 +1112,17 @@ test "a context is made shorter by its own agent's compaction alone" {
   nc_must(j_str(before, "compactSession") == "one", "one from before it failed: " + base_codec::json_stringify(before))
 }
 
+/// What its station says of a chat a move stopped, at `n`.
+fn nc_stopped(n : Int) -> (Int, String) {
+  nc_msg(n, "⚠️ stopped", n * 1000, extra=",\"noticeCode\":" + nc_code("station.move.stoppedChat", args="{\"here\":\"Willow\",\"item\":\"Team\",\"there\":\"Maple\"}"))
+}
+
 test "a chat a move stopped keeps saying where to bring it till an agent of it goes on" {
   let person = fn(seq : Int) -> (Int, String) {
     let at = seq.to_string()
     (seq, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"ts\":\"t" + at + "\",\"text\":\"go\",\"at\":" + at + "000,\"waiting\":true}")
   }
-  let code = nc_code("station.move.stoppedChat", args="{\"here\":\"Willow\",\"item\":\"Team\",\"there\":\"Maple\"}")
-  let stopped = nc_msg(2, "⚠️ stopped", 2000, extra=",\"noticeCode\":" + code)
+  let stopped = nc_stopped(2)
   let shown = fn(entries : Array[(Int, String)], agent : String) -> base_codec::Json {
     nc_notice(nc_messages(nc_chat(entries, "[{\"key\":\"k\"" + agent + "}]", "{}"))[1])
   }
@@ -1102,6 +1135,69 @@ test "a chat a move stopped keeps saying where to bring it till an agent of it g
   for past in [",\"process\":\"running\",\"pending\":1", held + ",\"lastTurn\":{\"kind\":\"input\",\"outcome\":\"completed\",\"declared\":\"all_done\",\"startedAt\":2500,\"endedAt\":2600}", ",\"process\":\"cold\""] {
     let n = shown([person(1), stopped, person(3)], past)
     nc_must(base_codec::json_get(n, "standing").is_none() && base_codec::json_get(n, "note").is_none(), "gone on" + past + ": " + base_codec::json_stringify(n))
+  }
+}
+
+/// What each notice of a chat of `agents` says of where one stands: its seq, how, whose, and whether it says where to go on.
+fn nc_stands(entries : Array[(Int, String)], agents : Array[String], overview : String) -> String {
+  let out : Array[String] = []
+  for m in nc_messages(nc_chat(entries, "[" + agents.join(",") + "]", overview)) {
+    let n = nc_notice(m)
+    if j_str(n, "words") == "" { continue }
+    let st = nc_get(n, "standing")
+    let how = if j_str(st, "session") == "" { "nobody" } else { j_str(st, "state") + " " + j_str(st, "session") }
+    out.push(j_opt_int(m, "seq").unwrap_or(0).to_string() + " " + how + (if j_str(n, "note").contains("Maple") { " Maple" } else { "" }))
+  }
+  out.join(", ")
+}
+
+test "of several agents, the one a move stopped is the one whose account went" {
+  let here = "{\"profiles\":[{\"id\":\"p-work\",\"name\":\"Work\"}]}"
+  let reply = fn(n : Int) -> (Int, String) {
+    let at = n.to_string()
+    (n, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"two\",\"ts\":\"t" + at + "\",\"text\":\"done\",\"at\":" + at + "000}")
+  }
+  let of = fn(key : String, account : String, more : String) -> String {
+    "{\"key\":\"" + key + "\",\"process\":\"cold\",\"profile\":\"" + account + "\"" + more + "}"
+  }
+  let at_cap = ",\"pending\":1,\"lastTurn\":{\"outcome\":\"failed\",\"detail\":\"other: session_cap\",\"about\":{\"thread\":42,\"seq\":1,\"ts\":\"t1\"},\"startedAt\":100,\"endedAt\":100}"
+  let cap = nc_msg(1, "queued", 1000, extra=",\"noticeCode\":" + nc_code("station.notice.accountCapPaused", args="{\"profile\":\"Work\",\"active\":8,\"cap\":8}", failed=false))
+  let went = of("one", "p-team", ",\"pending\":1")
+  let working = "{\"key\":\"two\",\"process\":\"running\",\"profile\":\"p-work\"}"
+  for agents in [[went, working], [working, went]] {
+    let said = nc_stands([nc_stopped(1), reply(2)], agents, here)
+    nc_must(said == "1 stopped one Maple", "held while another answers: " + said)
+  }
+  // One it went on with, another that waits for a slot of its own: nobody waits for what moved.
+  let gone_on = "{\"key\":\"one\",\"process\":\"running\",\"profile\":\"p-team\"}"
+  let queued = of("two", "p-work", at_cap)
+  for agents in [[gone_on, queued], [queued, gone_on]] {
+    let said = nc_stands([cap, nc_stopped(2), reply(3)], agents, here)
+    nc_must(said == "1 slot two, 2 nobody", "a queue of its own is not the move's: " + said)
+  }
+  // Both held, each at its own; and nothing guessed before their station said its accounts.
+  let both = [went, of("two", "p-other", ",\"pending\":2")]
+  let each = nc_stands([nc_stopped(1), reply(2), nc_stopped(3)], both, here)
+  nc_must(each == "1 stopped two Maple, 3 stopped one Maple", "each of two at its own: " + each)
+  let unknown = nc_stands([nc_stopped(1)], both, "null")
+  nc_must(unknown == "1 nobody Maple", "its accounts not known yet, it says still what to do: " + unknown)
+}
+
+test "a chat a move stopped waits for nothing it waited for before" {
+  let before = [
+    (nc_code("station.notice.accountCapPaused", args="{\"profile\":\"Work\",\"active\":8,\"cap\":8}", failed=false), nc_turn("failed", "other: session_cap"), "slot"),
+    (nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30), "retry"),
+    (nc_code("station.notice.failed"), nc_turn("failed", "other: it did not start"), "stopped"),
+  ]
+  for case in before {
+    let (code, turn, how) = case
+    let waits = nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + code)
+    let agent = fn(more : String) -> Array[String] { ["{\"key\":\"k\",\"process\":\"cold\",\"lastTurn\":" + turn + more + "}"] }
+    let alone = nc_stands([waits], agent(""), "{}")
+    nc_must(alone == "2 " + how + " k", "before: " + alone)
+    let start = if how == "stopped" { ",\"startFailed\":true" } else { "" }
+    let held = nc_stands([waits, nc_stopped(3)], agent(",\"pending\":1" + start), "{}")
+    nc_must(held == "2 nobody, 3 stopped k Maple", "held of " + how + ": " + held)
   }
 }
 

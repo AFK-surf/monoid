@@ -670,7 +670,7 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
       Option::None
     }
     chat_body_ends(kept, v, msg_keys.is_empty(), still, chat_body_answered(v, msgs, still, card), turns, fn(sw) {
-      sfbase::switch_carried(sw, msg_keys.length(), fn(i) { msgs.get(msg_keys[i]) })
+      sfbase::switch_carried(sw, msg_keys.length(), fn(i) { match msgs.said(msg_keys[i]) { Some(s) => s.notice_stands_of, Option::None => "" } })
     }, trailing=trailing)
   }, same=fn(a, b) {
     if a.0.keys != b.0.keys || a.1.keys != b.1.keys {

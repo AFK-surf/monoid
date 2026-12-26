@@ -605,27 +605,29 @@ fn chat_entry_message(out : Array[Entry], m : Message, unread : Option[Double]) 
 }
 
 ///|
-/// How far back from a chat's end the notice that says why its agent is stuck is looked for (switch_carried).
-fn switch_carried_within() -> Int { 20 }
+/// The session whose standing notice `m` says (its NoticeStanding's), "" none.
+pub fn notice_stands_of(m : Message) -> String {
+  match m.notice_standing { Some(st) => st.session, Option::None => "" }
+}
 
 ///|
 /// Whether notice `m` is the one that says how the agent `sw` would move stands: the switch to another station is one of
 /// the ways on it offers.
 pub fn notice_carries_switch(m : Message, sw : ChatSwitchStation) -> Bool {
-  m.system && sw.session != "" && (match m.notice_standing { Some(st) => st.session == sw.session, Option::None => false })
+  m.system && sw.session != "" && notice_stands_of(m) == sw.session
 }
 
 ///|
-/// Whether one of a chat's latest messages (`count` of them, the `i`th by `at`) carries the switch `sw`: no card of its
-/// own at the chat's end then.
-pub fn switch_carried(sw : ChatSwitchStation, count : Int, at : (Int) -> Option[Message]) -> Bool {
-  let mut i = count - 1
-  while i >= 0 && i >= count - switch_carried_within() {
-    match at(i) {
-      Some(m) if notice_carries_switch(m, sw) => return true
-      _ => ()
-    }
+/// Whether one of a chat's messages carries the switch `sw` (notice_carries_switch), however far back: no row of its own
+/// at the chat's end then, or one press would be offered twice. Of the `count` messages, `stands` gives the session whose
+/// standing the `i`th says, "" none.
+pub fn switch_carried(sw : ChatSwitchStation, count : Int, stands : (Int) -> String) -> Bool {
+  let mut i = if sw.session == "" { 0 } else { count }
+  while i > 0 {
     i -= 1
+    if stands(i) == sw.session {
+      return true
+    }
   }
   false
 }
@@ -634,7 +636,7 @@ pub fn switch_carried(sw : ChatSwitchStation, count : Int, at : (Int) -> Option[
 /// Whether the chat's last message already says how agent `a` stands (a notice's NoticeStanding): the row that would say
 /// it is at work stays away till something newer comes.
 pub fn standing_said(m : Message, a : Agent) -> Bool {
-  m.system && (match m.notice_standing { Some(st) => st.session == a.key, Option::None => false })
+  m.system && a.key != "" && notice_stands_of(m) == a.key
 }
 
 ///|
@@ -680,7 +682,7 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
   }
   if !v.newer && !v.archived && !v.offline && v.moving is Option::None {
     match v.switch_station {
-      Some(sw) if !switch_carried(sw, v.messages.length(), fn(i) { Some(v.messages[i]) }) => out.push(Entry::SwitchStation(sw))
+      Some(sw) if !switch_carried(sw, v.messages.length(), fn(i) { notice_stands_of(v.messages[i]) }) => out.push(Entry::SwitchStation(sw))
       _ => ()
     }
   }

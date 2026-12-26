@@ -943,7 +943,7 @@ pub fn project_chat(
   let cap_choices : Array[Int64] = []
   let borrow_choices : Array[Int64] = []
   let mut compacted_at = 0L
-  let mut stopped_at = 0L
+  let stops : Array[Int64] = []
 
   for i in 0..<raw_entries.length() {
     let (n, raw) = raw_entries[i]
@@ -1189,7 +1189,7 @@ pub fn project_chat(
           } else {
             match j_str(c, "key") {
               "station.notice.compacted" => compacted_at = n.to_int64()
-              "station.move.stoppedChat" | "station.move.stoppedChatHere" => stopped_at = n.to_int64()
+              "station.move.stoppedChat" | "station.move.stoppedChatHere" => stops.push(n.to_int64())
               _ => ()
             }
           }
@@ -1324,8 +1324,8 @@ pub fn project_chat(
   }
   if has_any_card { cards_in_messages(messages, pending, sending, lang, pending_system=row_system, sending_raw~) }
   let under = if has_any_install { blocked_under(messages) } else { messages }
-  let left = mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(notice_ctx.overview, "cancelRefill"), cap_choices=cap_choices, borrow_choices=borrow_choices, compacted_at=compacted_at, agents_out=chat_agents_out)
-  mark_stopped_chat(under, chat_agents_raw, stopped_at)
+  let held = mark_stopped_chat(under, chat_agents_raw, stops, notice_ctx)
+  let left = mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(notice_ctx.overview, "cancelRefill"), cap_choices=cap_choices, borrow_choices=borrow_choices, compacted_at=compacted_at, agents_out=chat_agents_out, held~)
   let own_thread = match thread_rec {
     Some(_) => Some(j_str(thread_json, "channel") + "/" + j_str(thread_json, "threadTs"))
     None => Some("/")
