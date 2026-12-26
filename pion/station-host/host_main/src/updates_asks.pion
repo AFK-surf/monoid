@@ -248,7 +248,7 @@ fn Updates::repair_codex(self : Updates, w : World, s : Scope, words : host_upke
 /// next look; none where nothing was.
 fn take_ask(w : World, path : String) -> Option[Result[String, String]] {
   if station_sys::lstat_raw(path).is_none() { return None }
-  let claim = path + "." + getpid().to_string()
+  let claim = path + "." + unsafe { getpid() }.to_string()
   if !fs_rename(w, path, claim) { return None }
   let asked = fs_read(w, claim)
   let _ = fs_remove(w, claim)

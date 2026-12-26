@@ -164,7 +164,7 @@ fn test_chrome_signin_cdp_e2e(w : World, base : String) -> Result[Unit, String] 
   "  threading.Thread(target=handle, args=(c,), daemon=True).start()\n"
 
   if fs_write(w, fake_chrome, py).is_err() { return Err("write fake_chrome.py failed") }
-  let _ = chmod(fake_chrome.as_cstr(), 493)
+  let _ = unsafe { chmod(fake_chrome.as_cstr(), 493) }
   let cfg = base_codec::json_stringify(base_codec::json_obj([
     ("browser", base_codec::json_obj([
       ("engine", base_codec::json_str("chrome")),

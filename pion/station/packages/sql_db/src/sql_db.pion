@@ -1566,10 +1566,10 @@ pub unsafe fn stop_word_id(word : Ptr) -> Int64 {
 
 /// Recovers the stop word (`stop_word`) from `stop_word_id`.
 pub fn stop_word_from_id(id : Int64) -> Ptr {
-  let cell = ptr_alloc(8L)
-  ptr_write_i64(cell, 0L, id)
-  let word = ptr_read_ptr(cell, 0L)
-  ptr_free(cell)
+  let cell = unsafe { ptr_alloc(8L) }
+  unsafe { ptr_write_i64(cell, 0L, id) }
+  let word = unsafe { ptr_read_ptr(cell, 0L) }
+  unsafe { ptr_free(cell) }
   word
 }
 
@@ -1601,7 +1601,7 @@ pub fn Db::stop_off(self : Db) -> Bool {
 
 /// Whether the word this connection was stopped on was said: a statement is not begun then (`exec`, `prepared`).
 fn Db::stop_said(self : Db) -> Bool {
-  match self.stop_word { Some(w) => stop_word_said(w); None => false }
+  match self.stop_word { Some(w) => unsafe { stop_word_said(w) }; None => false }
 }
 
 /// The connection's handle in `sqlite_ffi`'s table: which connection this is, for counting what ran on whose.
@@ -2592,7 +2592,7 @@ pub fn Db::each_row_args_while(self : Db, sql : String, params : Array[SqlArg], 
       let _ = self.meter_done(kept, ms0, rc)
       let err = self.stmt_error(rc)
       self.iter_depth = self.iter_depth - 1
-      sqlite_ffi::free_ptr(len_buf)
+      unsafe { sqlite_ffi::free_ptr(len_buf) }
       reset_stmt(kept.stmt)
       self.flush_shared_writes_with(false, err_code=err.code)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
@@ -2600,7 +2600,7 @@ pub fn Db::each_row_args_while(self : Db, sql : String, params : Array[SqlArg], 
     }
   }
   self.iter_depth = self.iter_depth - 1
-  sqlite_ffi::free_ptr(len_buf)
+  unsafe { sqlite_ffi::free_ptr(len_buf) }
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
   self.flush_shared_writes()
@@ -3107,7 +3107,7 @@ fn Db::all_timed(
       if ncols < 0 { ncols = refresh_kept_names(kept) }
       let row : Map[String, base_codec::Json] = Map::new()
       for i in 0..<ncols {
-        row.set(kept.names[i], read_column_value(kept.stmt, i, len_buf))
+        row.set(kept.names[i], unsafe { read_column_value(kept.stmt, i, len_buf) })
       }
       rows.push(row)
     } else if rc == sqlite_ffi::SQLITE_DONE {
@@ -3115,7 +3115,7 @@ fn Db::all_timed(
     } else {
       let _ = self.meter_done(kept, ms0, rc)
       let err = self.stmt_error(rc)
-      sqlite_ffi::free_ptr(len_buf)
+      unsafe { sqlite_ffi::free_ptr(len_buf) }
       reset_stmt(kept.stmt)
       if !kept.reads_only && self.opened_view_returning_sessions is Some(_) {
         self.note_opened_view_returning_failed()
@@ -3134,7 +3134,7 @@ fn Db::all_timed(
       return Err(err)
     }
   }
-  sqlite_ffi::free_ptr(len_buf)
+  unsafe { sqlite_ffi::free_ptr(len_buf) }
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
   match self.opened_view_returning_sessions {
@@ -3199,7 +3199,7 @@ pub fn RowCursor::col_type(self : RowCursor, index : Int) -> Int {
 /// Reads a BLOB column directly into `Bytes` reusing the cursor's length buffer (no JSON array boxing).
 pub fn RowCursor::blob(self : RowCursor, index : Int) -> Bytes {
   if self.stmt.column_type(index) == sqlite_ffi::COL_BLOB {
-    self.stmt.column_blob_with(index, self.len_buf)
+    unsafe { self.stmt.column_blob_with(index, self.len_buf) }
   } else {
     Bytes::new(0)
   }
@@ -3210,12 +3210,12 @@ pub fn RowCursor::i64(self : RowCursor, index : Int, fallback : Int64) -> Int64 
 }
 
 pub fn RowCursor::str(self : RowCursor, index : Int) -> String {
-  if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT { decode_utf8_lossy_bytes(self.stmt.column_text_bytes_with(index, self.len_buf)) } else { "" }
+  if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT { decode_utf8_lossy_bytes(unsafe { self.stmt.column_text_bytes_with(index, self.len_buf) }) } else { "" }
 }
 
 pub fn RowCursor::opt_str(self : RowCursor, index : Int) -> Option[String] {
   if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT {
-    Some(decode_utf8_lossy_bytes(self.stmt.column_text_bytes_with(index, self.len_buf)))
+    Some(decode_utf8_lossy_bytes(unsafe { self.stmt.column_text_bytes_with(index, self.len_buf) }))
   } else {
     None
   }
@@ -3263,7 +3263,7 @@ pub fn RowCursor::write_json_nonempty_or_null(self : RowCursor, sb : StringBuild
   if ty == sqlite_ffi::COL_NULL {
     sb.write_string("null")
   } else if ty == sqlite_ffi::COL_TEXT {
-    let s = decode_utf8_lossy_bytes(self.stmt.column_text_bytes_with(index, self.len_buf))
+    let s = decode_utf8_lossy_bytes(unsafe { self.stmt.column_text_bytes_with(index, self.len_buf) })
     if s.length() == 0 {
       sb.write_string("null")
     } else {
@@ -3275,7 +3275,7 @@ pub fn RowCursor::write_json_nonempty_or_null(self : RowCursor, sb : StringBuild
 }
 
 pub fn RowCursor::json(self : RowCursor, index : Int) -> base_codec::Json {
-  read_column_value(self.stmt, index, self.len_buf)
+  unsafe { read_column_value(self.stmt, index, self.len_buf) }
 }
 
 /// Write column `index` directly as JSON matching `stringify_json(cur.json(index))` byte-for-byte
@@ -3285,7 +3285,7 @@ pub fn RowCursor::write_json(self : RowCursor, sb : StringBuilder, index : Int) 
   if ty == sqlite_ffi::COL_INTEGER {
     write_i64(sb, self.stmt.column_int64(index))
   } else if ty == sqlite_ffi::COL_TEXT {
-    write_json_string(sb, decode_utf8_lossy_bytes(self.stmt.column_text_bytes_with(index, self.len_buf)))
+    write_json_string(sb, decode_utf8_lossy_bytes(unsafe { self.stmt.column_text_bytes_with(index, self.len_buf) }))
   } else if ty == sqlite_ffi::COL_NULL {
     sb.write_string("null")
   } else if ty == sqlite_ffi::COL_FLOAT {
@@ -3305,7 +3305,7 @@ pub fn RowCursor::write_json(self : RowCursor, sb : StringBuilder, index : Int) 
       sb.write_string(sqlite_ffi::format_js_double(d))
     }
   } else if ty == sqlite_ffi::COL_BLOB {
-    let b = self.stmt.column_blob_with(index, self.len_buf)
+    let b = unsafe { self.stmt.column_blob_with(index, self.len_buf) }
     sb.write_byte(91 as Byte)
     for j in 0..<b.length() {
       if j > 0 {
@@ -3353,7 +3353,7 @@ pub fn Db::all_rows(
       if ncols < 0 { ncols = refresh_kept_names(kept) }
       let row : Array[base_codec::Json] = []
       for i in 0..<ncols {
-        row.push(read_column_value(kept.stmt, i, len_buf))
+        row.push(unsafe { read_column_value(kept.stmt, i, len_buf) })
       }
       rows.push(row)
     } else if rc == sqlite_ffi::SQLITE_DONE {
@@ -3361,14 +3361,14 @@ pub fn Db::all_rows(
     } else {
       let _ = self.meter_done(kept, ms0, rc)
       let err = self.stmt_error(rc)
-      sqlite_ffi::free_ptr(len_buf)
+      unsafe { sqlite_ffi::free_ptr(len_buf) }
       reset_stmt(kept.stmt)
       self.flush_shared_writes_with(false, err_code=err.code)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
   }
-  sqlite_ffi::free_ptr(len_buf)
+  unsafe { sqlite_ffi::free_ptr(len_buf) }
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
   self.flush_shared_writes()
@@ -3415,7 +3415,7 @@ pub fn Db::all_ordered(
       let row : Array[(String, base_codec::Json)] = []
       for i in 0..<ncols {
         let name = kept.names[i]
-        let v = read_column_value(kept.stmt, i, len_buf)
+        let v = unsafe { read_column_value(kept.stmt, i, len_buf) }
         let mut updated = false
         for j in 0..<row.length() {
           if row[j].0 == name {
@@ -3434,14 +3434,14 @@ pub fn Db::all_ordered(
     } else {
       let _ = self.meter_done(kept, ms0, rc)
       let err = self.stmt_error(rc)
-      sqlite_ffi::free_ptr(len_buf)
+      unsafe { sqlite_ffi::free_ptr(len_buf) }
       reset_stmt(kept.stmt)
       self.flush_shared_writes_with(false, err_code=err.code)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
   }
-  sqlite_ffi::free_ptr(len_buf)
+  unsafe { sqlite_ffi::free_ptr(len_buf) }
   let obs_vm = self.meter_done(kept, ms0, sqlite_ffi::SQLITE_DONE)
   reset_stmt(kept.stmt)
   self.flush_shared_writes()

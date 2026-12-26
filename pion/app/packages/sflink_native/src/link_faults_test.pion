@@ -155,7 +155,7 @@ test "alike ones are counted as one, and those past the most and of a full chann
 test "an identity that did not come is kept as a fault of the connection is, by a fixed word and never the core's own" (w : World) {
   let dir = lft_dir(w, "login")
   let dir_c = dir + "\u{0}"
-  pion_sflink_set_data_dir(str_data_ptr(dir_c))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr(dir_c)) }
   let kept = dir + "/monoid-link"
   lft_started(w, kept, "")
   let answer : signals::Ref[Result[codec::Json, codec::Json]] = signals::ref_new(Ok(codec::Json::Null))
@@ -213,7 +213,7 @@ test "an identity that did not come is kept as a fault of the connection is, by 
   }
   sflink_account_changed("", "", "")
   sl_ui_src.v = None
-  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr("\u{0}")) }
   let _ = fs::remove_dir(w, dir)
 }
 

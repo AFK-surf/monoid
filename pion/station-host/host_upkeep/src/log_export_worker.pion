@@ -107,10 +107,10 @@ pub fn LogExportHandle::set_logs_enabled(self : LogExportHandle, enabled : Bool)
 /// Reads `config.json` and publishes `logs_enabled` strictly under `upkeep_config_lock()`,
 /// totally ordered with in-process `update_config_now` writes and all other background refreshes.
 fn LogExportHandle::refresh_enabled_locked(self : LogExportHandle) -> Bool {
-  upkeep_config_lock()
+  unsafe { upkeep_config_lock() }
   let enabled = config_logs_enabled(self.data)
   self.set_logs_enabled(enabled)
-  upkeep_config_unlock()
+  unsafe { upkeep_config_unlock() }
   enabled
 }
 
@@ -239,10 +239,10 @@ fn post_cloud_logs_http_cancel(
     let wake = host_runtime::subscribe(stop)
     if wake < 0 { return Err("cannot watch log export cancellation") }
     let payload = payload_str.to_bytes()
-    let out = ptr_alloc(12L)
+    let out = unsafe { ptr_alloc(12L) }
     let err_cap = 512
-    let err_buf = ptr_alloc(err_cap.to_int64())
-    let raw = hn_http_full_err(
+    let err_buf = unsafe { ptr_alloc(err_cap.to_int64()) }
+    let raw = unsafe { hn_http_full_err(
       "POST".as_cstr(),
       url.as_cstr(),
       headers.as_cstr(),
@@ -256,18 +256,18 @@ fn post_cloud_logs_http_cancel(
       ptr_offset(out, 8L),
       err_buf,
       err_cap,
-    )
+    ) }
     let _ = payload.length()
     host_runtime::unsubscribe(w, stop, wake)
-    let why = if ptr_is_null(raw) { gc_read_cstr(err_buf, err_cap).trim() } else { "" }
-    ptr_free(err_buf)
+    let why = if ptr_is_null(raw) { unsafe { gc_read_cstr(err_buf, err_cap) }.trim() } else { "" }
+    unsafe { ptr_free(err_buf) }
     if ptr_is_null(raw) {
-      ptr_free(out)
+      unsafe { ptr_free(out) }
       return Err(if host_runtime::cancelled(stop) { "shutdown budget exceeded" } else { cloud_unreachable(why) })
     }
-    let status = ptr_read_i32(out, 0L)
-    ptr_free(out)
-    ptr_free(raw)
+    let status = unsafe { ptr_read_i32(out, 0L) }
+    unsafe { ptr_free(out) }
+    unsafe { ptr_free(raw) }
     Ok(status)
   })
 }
@@ -443,9 +443,9 @@ pub fn new_log_export_handle(
   runtime : String,
   role : String,
 ) -> LogExportHandle {
-  upkeep_config_lock()
+  unsafe { upkeep_config_lock() }
   let initial_enabled = if config_logs_enabled(data) { 1 } else { 0 }
-  upkeep_config_unlock()
+  unsafe { upkeep_config_unlock() }
   LogExportHandle::{
     data,
     version,

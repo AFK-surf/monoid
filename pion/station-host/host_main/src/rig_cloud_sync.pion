@@ -15,15 +15,15 @@ fn read_optional_snapshot(w : World, path : String) -> Option[String] {
 fn is_launcher_pid(pid : Int) -> Bool {
   if pid <= 0 { return false }
   let cap = 512
-  let buf = ptr_alloc(cap.to_int64())
-  let n = host_proc_exe_basename(pid, buf, cap)
+  let buf = unsafe { ptr_alloc(cap.to_int64()) }
+  let n = unsafe { host_proc_exe_basename(pid, buf, cap) }
   let ok = if n > 0 {
-    let base = bytes_from_ptr(buf, n).to_string()
+    let base = unsafe { bytes_from_ptr(buf, n) }.to_string()
     is_launcher_exe_basename(base)
   } else {
     false
   }
-  ptr_free(buf)
+  unsafe { ptr_free(buf) }
   ok
 }
 

@@ -40,7 +40,7 @@ fn wol_live(
   let (dir, db, _, _, line) = wo_steered(w, "live-" + runtime, runtime)
   let text = wo_text(line)
   let s = Stuck::{ bin: bin, data: dir, runners: station_drivers::runners_dir(dir, "/"), id: id, gate: dir + "/gate" }
-  debug_assert(station_sys::mkdir_p(s.runners) && mkfifo(s.gate.as_cstr(), 384) == 0)
+  debug_assert(station_sys::mkdir_p(s.runners) && unsafe { mkfifo(s.gate.as_cstr(), 384) } == 0)
   let link = wl_start_on(w, s, id, does(s, text))
   let pid = link.pid
   old(link, steer_mark(line), text)
@@ -142,7 +142,7 @@ test "written marks others live: the same words said twice reach Codex once each
     let (dir, db, before, run, first) = wo_steered(w, "live-twice", "codex")
     let text = wo_text(first)
     let s = Stuck::{ bin: bin, data: dir, runners: station_drivers::runners_dir(dir, "/"), id: station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "cc1"), gate: dir + "/gate" }
-    debug_assert(station_sys::mkdir_p(s.runners) && mkfifo(s.gate.as_cstr(), 384) == 0)
+    debug_assert(station_sys::mkdir_p(s.runners) && unsafe { mkfifo(s.gate.as_cstr(), 384) } == 0)
     let says = fn(id : Int) -> String {
       let echo = wo_codex_echo("go on").split("\"userMessage\",").join("\"userMessage\",\"clientId\":\"station:" + id.to_string() + "\",")
       "{\"id\":" + id.to_string() + ",\"result\":{}}\n" + echo + "\n"

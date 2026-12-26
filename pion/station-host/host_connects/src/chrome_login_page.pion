@@ -75,7 +75,7 @@ fn LoginPageLife::notify_url(self : LoginPageLife, url : String) -> Unit {
   self.last_url.set(url)
   self.last_url.unlock()
   let wake = self.url_wake.load()
-  if wake != 0 { sth_push_sys(wake.to_int64(),ptr_null(),0L) }
+  if wake != 0 { unsafe { sth_push_sys(wake.to_int64(),ptr_null(),0L) } }
 }
 
 pub fn LoginPageLife::mark_closed(self : LoginPageLife, save_home : String) -> Unit {
@@ -95,7 +95,7 @@ pub fn LoginPageLife::closed_home(self : LoginPageLife) -> Option[String] {
 
 fn LoginPageLife::notify_pool_browser(self : LoginPageLife) -> Unit {
   let wake = self.url_wake.load()
-  if wake != 0 { sth_push_sys(wake.to_int64(),ptr_null(),0L) }
+  if wake != 0 { unsafe { sth_push_sys(wake.to_int64(),ptr_null(),0L) } }
 }
 
 pub fn LoginPageLife::pool_browser(self : LoginPageLife) -> Option[PoolBrowserHandle] {
@@ -236,7 +236,7 @@ fn LoginPageLife::tell(self : LoginPageLife) -> Unit {
   let _ = self.poke.try_send(true)
   let _ = self.poke_of.try_send(true)
   let wake = self.gone_wake.load()
-  if wake != 0 { sth_push_sys(wake.to_int64(),ptr_null(),0L) }
+  if wake != 0 { unsafe { sth_push_sys(wake.to_int64(),ptr_null(),0L) } }
 }
 
 /// `what` (the sessions actor's own code) waits for its account's Chrome's end: its end then wakes `event`.

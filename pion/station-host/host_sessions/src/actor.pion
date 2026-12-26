@@ -192,7 +192,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let db = match engine.app.gen().resources.db { Some(db) => db; None => { engine.close(); signal_ready(false); return Err("sessions database closed") } }
   // Interrupt startup SQLite write-lock waits within 2 ms if SIGTERM arrives before the actor enters its main loop;
   // disarmed before `scope(w, fn(s) ...)` (`settle_owed_ends` / normal run / handover).
-  if let Some(id) = startup_db_stop { let _ = db.stop_on(sql_db::stop_word_from_id(id)) }
+  if let Some(id) = startup_db_stop { let _ = unsafe { db.stop_on(sql_db::stop_word_from_id(id)) } }
   if host_runtime::cancelled(stop) {
     let _ = db.stop_off()
     signal_ready(false)
@@ -1476,7 +1476,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               actor_read_done(owner.data, db, read_mark)
             }
             if mesh_turn_needs_rewake(members_drained, remoting.members_in.len()) {
-              sth_push_sys(MESH_WAKE, ptr_null(), 0L)
+              unsafe { sth_push_sys(MESH_WAKE, ptr_null(), 0L) }
             }
           }
           Some(Sys(id, bytes)) if id != 1L && remoting.on_sys(id,bytes) => ()

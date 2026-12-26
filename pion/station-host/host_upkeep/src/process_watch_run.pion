@@ -538,12 +538,12 @@ fn answer(waiting : Array[host_http::Pending], watch : ProcessWatch) -> Unit {
 }
 
 fn net_bytes() -> Option[(Double, Double)] {
-  let rx = ptr_alloc(8L)
-  let tx = ptr_alloc(8L)
-  let ok = upkeep_net_bytes(rx, tx) == 0
-  let got = if ok { Some((ptr_read_f64(rx, 0L), ptr_read_f64(tx, 0L))) } else { None }
-  ptr_free(rx)
-  ptr_free(tx)
+  let rx = unsafe { ptr_alloc(8L) }
+  let tx = unsafe { ptr_alloc(8L) }
+  let ok = unsafe { upkeep_net_bytes(rx, tx) } == 0
+  let got = if ok { Some((unsafe { ptr_read_f64(rx, 0L) }, unsafe { ptr_read_f64(tx, 0L) })) } else { None }
+  unsafe { ptr_free(rx) }
+  unsafe { ptr_free(tx) }
   got
 }
 
@@ -763,19 +763,19 @@ fn read_live_runners(w : World, data : String) -> Array[(Int, Int, String)] {
 }
 
 fn read_mem_free_total() -> (Option[Int64], Int64) {
-  let a = ptr_alloc(8L)
-  let t = ptr_alloc(8L)
-  let p = ptr_alloc(8L)
-  let some = ptr_alloc(8L)
-  let anon = ptr_alloc(8L)
-  upkeep_read_memory("/proc/meminfo".as_cstr(), "".as_cstr(), a, t, p, some, anon)
-  let avail_kb = ptr_read_i64(a, 0L)
-  let total_kb = ptr_read_i64(t, 0L)
-  ptr_free(anon)
-  ptr_free(some)
-  ptr_free(p)
-  ptr_free(t)
-  ptr_free(a)
+  let a = unsafe { ptr_alloc(8L) }
+  let t = unsafe { ptr_alloc(8L) }
+  let p = unsafe { ptr_alloc(8L) }
+  let some = unsafe { ptr_alloc(8L) }
+  let anon = unsafe { ptr_alloc(8L) }
+  unsafe { upkeep_read_memory("/proc/meminfo".as_cstr(), "".as_cstr(), a, t, p, some, anon) }
+  let avail_kb = unsafe { ptr_read_i64(a, 0L) }
+  let total_kb = unsafe { ptr_read_i64(t, 0L) }
+  unsafe { ptr_free(anon) }
+  unsafe { ptr_free(some) }
+  unsafe { ptr_free(p) }
+  unsafe { ptr_free(t) }
+  unsafe { ptr_free(a) }
   let free_b = if avail_kb >= 0L { Some(avail_kb * 1024L) } else { None }
   let total_b = if total_kb > 0L { total_kb * 1024L } else { 0L }
   (free_b, total_b)
@@ -946,11 +946,11 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
   let r = match opened { Ok(x) => x; Err(_) => return }
   let cap = 8192
-  let buf = ptr_alloc(cap.to_int64())
+  let buf = unsafe { ptr_alloc(cap.to_int64()) }
   let mut quick = 0
   let mut started_once = false
   while !host_runtime::cancelled(token) {
-    let fd = upkeep_kmsg_open()
+    let fd = unsafe { upkeep_kmsg_open() }
     if fd < 0 {
       if !started_once { break }
       quick = quick + 1
@@ -961,7 +961,7 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
     }
     started_once = true
     if !r.add(w, fd, fd, net::EV_READ) {
-      upkeep_kmsg_close(fd)
+      unsafe { upkeep_kmsg_close(fd) }
       break
     }
     let mut records = 0
@@ -974,12 +974,12 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
           Cancelled => { stop = true; break }
           Source(_, _) => {
             while !host_runtime::cancelled(token) {
-              let n = upkeep_kmsg_read(fd, buf, cap)
+              let n = unsafe { upkeep_kmsg_read(fd, buf, cap) }
               if n == 0 { break }
               if n == -2 || n == -3 { continue }
               if n < 0 { failed = true; stop = true; break }
               let raw = Bytes::new(n)
-              for i in 0..<n { raw[i] = ptr_read_u8(buf, i.to_int64()) as Byte }
+              for i in 0..<n { raw[i] = unsafe { ptr_read_u8(buf, i.to_int64()) } as Byte }
               let line = raw.to_string()
               if kmsg_is_fresh_record(line, heard_to) {
                 records = records + 1
@@ -999,14 +999,14 @@ fn run_kmsg_follower(w : World, h : ProcessWatchHandle, token : host_runtime::Ca
       if stop { break }
     }
     r.remove(w, fd)
-    upkeep_kmsg_close(fd)
+    unsafe { upkeep_kmsg_close(fd) }
     if !failed || host_runtime::cancelled(token) { break }
     quick = kmsg_next_quick(quick, records)
     if quick > 5 { break }
     // timer: a retry after a transient /dev/kmsg failure, with exponential backoff
     let _ = r.wait(w, 1000 << quick)
   }
-  ptr_free(buf)
+  unsafe { ptr_free(buf) }
   r.close(w)
 }
 
@@ -1085,7 +1085,7 @@ fn seen_of(
   let mut arg_owners : Option[Map[String, String]] = None
   let mut args : Map[Int, String] = Map::new()
   // (this process, and its launcher where its parent is one: a shell's or launchd's all under it is not the station's)
-  let station = [getpid()]
+  let station = [unsafe { getpid() }]
   let ppid = station_sys::proc_ppid()
   for p in table { if p.pid == ppid && ppid > 1 && program_of(p.command).starts_with("stillfail") { station.push(ppid) } }
   let runners_of = fn(found : Map[String, String]) -> Array[RunnerSeen] {

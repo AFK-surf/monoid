@@ -207,7 +207,7 @@ fn wm_live(w : World, tag : String, marked~ : Bool, first~ : Bool) -> Option[(St
   let (dir, db, _, old) = ws_written(w, tag, told=false)
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, WS_KEY)
   let s = Stuck::{ bin: bin, data: dir, runners: station_drivers::runners_dir(dir, "/"), id: id, gate: dir + "/gate" }
-  debug_assert(station_sys::mkdir_p(s.runners) && mkfifo(s.gate.as_cstr(), 384) == 0)
+  debug_assert(station_sys::mkdir_p(s.runners) && unsafe { mkfifo(s.gate.as_cstr(), 384) } == 0)
   let result = "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\",\"session_id\":\"22222222-2222-4222-8222-222222222222\"}\n"
   let link = wl_start(w, s, "old", true, id, answers=(if first { "{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"role\":\"assistant\",\"content\":[]}}\n" } else { CARRIED_READ }) + result)
   let pid = link.pid

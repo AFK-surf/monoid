@@ -369,7 +369,7 @@ fn ConnectsHandle::android_screen_link(self : ConnectsHandle, w : World, s : Sco
       let first = capture.first_picture()?
       screen_reply(link,w,datagrams)?
       let opened_at = clock_monotonic_us()
-      let view = if options.peek { None } else { Some(views.join(id,reader,control,taken,hc_wall_ms())) }
+      let view = if options.peek { None } else { Some(views.join(id,reader,control,taken,unsafe { hc_wall_ms() })) }
       let writer_failed = AtomicInt::new(0)
       let result = run_screen_stream(w,link,views,view,capture,first,options,if options.peek { 500 } else { 16 },words,ScreenLinkStats::new(paths),writer_failed=Some(writer_failed))
       // The client's link outranks what the capture or its device did: its writer failed, it closed, or the station stops.

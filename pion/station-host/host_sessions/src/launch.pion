@@ -966,10 +966,10 @@ extern "C" fn host_self_exe_path(out : Ptr, cap : Int) -> Int
 /// Returns the resolved path of the currently executing `stillfail-station-pion` binary.
 pub fn host_self_executable() -> Option[String] {
   let cap = 4096
-  let buf = ptr_alloc(cap.to_int64())
-  let n = host_self_exe_path(buf, cap)
-  let out = if n > 0 { Some(bytes_from_ptr(buf, n).to_string()) } else { None }
-  ptr_free(buf)
+  let buf = unsafe { ptr_alloc(cap.to_int64()) }
+  let n = unsafe { host_self_exe_path(buf, cap) }
+  let out = if n > 0 { Some(unsafe { bytes_from_ptr(buf, n) }.to_string()) } else { None }
+  unsafe { ptr_free(buf) }
   out
 }
 

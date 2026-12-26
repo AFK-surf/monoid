@@ -78,10 +78,10 @@ unsafe fn gc_stop_word_addr(word : Ptr) -> Int64 {
 }
 
 fn gc_stop_word_at(addr : Int64) -> Ptr {
-  let cell = ptr_alloc(8L)
-  ptr_write_i64(cell, 0L, addr)
-  let word = ptr_read_ptr(cell, 0L)
-  ptr_free(cell)
+  let cell = unsafe { ptr_alloc(8L) }
+  unsafe { ptr_write_i64(cell, 0L, addr) }
+  let word = unsafe { ptr_read_ptr(cell, 0L) }
+  unsafe { ptr_free(cell) }
   word
 }
 
@@ -128,7 +128,7 @@ pub fn GardenChatSync::start_with_debounce(
     wake: Channel::new(1),
     stop: child_stop,
     stopped: AtomicInt::new(0),
-    stop_word: gc_stop_word_addr(sql_db::stop_word()),
+    stop_word: unsafe { gc_stop_word_addr(sql_db::stop_word()) },
     debounce_ms: if debounce_ms < 0L { 0L } else { debounce_ms },
     memory: memory,
   }
@@ -148,7 +148,7 @@ pub fn GardenChatSync::start(
 
 pub fn GardenChatSync::stop(self : GardenChatSync) -> Unit {
   if self.stopped.fetch_add(1) != 0 { return }
-  sql_db::stop_word_say(gc_stop_word_at(self.stop_word))
+  unsafe { sql_db::stop_word_say(gc_stop_word_at(self.stop_word)) }
   host_runtime::cancel(self.stop)
   let _ = self.wake.try_send(1)
   self.wake.close()

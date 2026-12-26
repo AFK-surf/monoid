@@ -55,7 +55,7 @@ extern "C" fn host_swap_used() -> Int64
 extern "C" fn host_uptime_sec() -> Int64
 
 fn machine_info() -> (Int, Int64, Int64, Int64, Int64) {
-  (station_sys::available_parallelism(), host_mem_total(), host_mem_used(), host_swap_used(), host_uptime_sec())
+  (station_sys::available_parallelism(), unsafe { host_mem_total() }, unsafe { host_mem_used() }, unsafe { host_swap_used() }, unsafe { host_uptime_sec() })
 }
 
 fn admin_round2(x : Double) -> Double {
@@ -271,7 +271,7 @@ fn register_host_routes(w : World, s : Scope, stop : host_runtime::CancelToken, 
         ("totalmem", base_codec::json_int64(mem_total)),
         ("usedmem", base_codec::json_int64(mem_used)),
         ("station", base_codec::json_obj([
-          ("pid", base_codec::json_int(getpid())),
+          ("pid", base_codec::json_int(unsafe { getpid() })),
           ("rssBytes", base_codec::json_int64(rss)),
         ])),
       ])

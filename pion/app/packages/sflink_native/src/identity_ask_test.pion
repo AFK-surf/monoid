@@ -162,7 +162,7 @@ test "monoid.link: a browser visit never starts the runtime, switching accounts 
   sfapp::new_run()
   let dir = "/tmp/sflink-identity-" + clock_now_ms(w).to_string()
   let c_dir = dir + "\u{0}"
-  pion_sflink_set_data_dir(str_data_ptr(c_dir))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr(c_dir)) }
   sl_fixture_snap.v = None
   install(w)
   // (the launch the page asks for is taken here, as phone_page_test.pion takes it)
@@ -226,7 +226,7 @@ test "monoid.link: a browser visit never starts the runtime, switching accounts 
   t.dispose()
   sflink_account_changed("", "", "")
   ida_clean(w, dir_lin)
-  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr("\u{0}")) }
   let _ = fs::remove_dir(w, dir)
   sfbase::account_principal_sig.set(principal)
   sfbase::monoid_link_clear_hooks()

@@ -597,7 +597,7 @@ fn WaitPool::run_worker(
       Ok(v) => v
       Err(_) => {
         search_conn.close()
-        pion_rt_trim_thread()
+        unsafe { pion_rt_trim_thread() }
         if lazy_exit {
           let should_exit = lazy.with_lock(fn(st) {
             // Re-check queue depth under lock so a job arriving right at timeout is never stranded.
@@ -781,7 +781,7 @@ fn WaitPool::run_worker(
     lazy.with_lock(fn(st) { st.in_flight = st.in_flight - 1 })
     let _ = held.fetch_add(-1)
     if take_wake_flag(wake_on_free) { wake() }
-    pion_rt_trim_thread()
+    unsafe { pion_rt_trim_thread() }
   }
   search_conn.close()
 }

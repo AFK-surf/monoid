@@ -20,7 +20,7 @@ fn main() -> Unit {
   sfapp_assets_native::register_all()
   // (the account databases on the app's own SQLite, never asked of the shell: before the core opens any)
   sql_native::install()
-  pion_stillfail_host_attach()
+  unsafe { pion_stillfail_host_attach() }
   stillfail::set_core_kind("pion")
   ui::enable_drive()
   // (nothing a model says goes in a trace: sfbase's suggests_on)

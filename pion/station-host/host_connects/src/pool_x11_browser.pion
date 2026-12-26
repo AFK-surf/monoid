@@ -107,7 +107,7 @@ fn x11_pool_find_on_path(w : World, tool : String) -> Bool {
   for dir in path_env.split(":") {
     if dir == "" { continue }
     let full = dir + "/" + tool
-    if hc_is_executable(full.as_cstr()) == 1 { return true }
+    if (unsafe { hc_is_executable(full.as_cstr()) }) == 1 { return true }
   }
   false
 }
@@ -120,21 +120,21 @@ fn should_use_x11_pool_browser(w : World, home : String, binary : String) -> Boo
   should_use_x11_pool_browser_with(
     station_sys::os_name(),
     fn(k : String) -> Option[String] { env_get(w, k) },
-    hc_uid(),
-    hc_gid(),
+    unsafe { hc_uid() },
+    unsafe { hc_gid() },
     binary,
-    fn(p : String) -> Bool { hc_is_executable(p.as_cstr()) == 1 },
+    fn(p : String) -> Bool { unsafe { hc_is_executable(p.as_cstr()) } == 1 },
     fn() -> Bool {
       let stop = host_runtime::CancelToken::new()
       linux_run_group_command(w, stop, ["sudo", "-n", "true"], Map::new(), 3000, 1024).is_ok()
     },
     fn(tool : String) -> Bool { x11_pool_find_on_path(w, tool) },
     fn(p : String) -> Bool {
-      let sz_p = ptr_alloc(8L)
-      let mt_p = ptr_alloc(8L)
-      let rc = hc_path_stat(p.as_cstr(), 1, sz_p, mt_p)
-      ptr_free(sz_p)
-      ptr_free(mt_p)
+      let sz_p = unsafe { ptr_alloc(8L) }
+      let mt_p = unsafe { ptr_alloc(8L) }
+      let rc = unsafe { hc_path_stat(p.as_cstr(), 1, sz_p, mt_p) }
+      unsafe { ptr_free(sz_p) }
+      unsafe { ptr_free(mt_p) }
       rc == 2
     },
     passkey_count,
@@ -782,23 +782,23 @@ fn x11_pool_release_display(num : Int) -> Unit {
 fn x11_pool_stop_child(w : World, child : Option[station_sys::ChildProcess], graceful_ms : Int64, close_stdin_first : Bool = false) -> Unit {
   let c = match child { Some(p) => p; None => return }
   let pid = c.pid
-  if host_proc_is_live(pid) == 1 && close_stdin_first {
+  if (unsafe { host_proc_is_live(pid) }) == 1 && close_stdin_first {
     // Signal `pool-netns --watch-stdin` via stdin EOF so root helper gracefully SIGTERMs Chromium (5s) then SIGKILLs.
     let _ = c.close_stdin()
     let until = clock_monotonic_us() + (graceful_ms + 1000L) * 1000L
     // timer: waiting for pool-netns --watch-stdin graceful Chromium shutdown.
-    while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w, 25) }
+    while (unsafe { host_proc_is_live(pid) }) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w, 25) }
   }
-  if host_proc_is_live(pid) == 1 {
+  if (unsafe { host_proc_is_live(pid) }) == 1 {
     let _ = c.kill(15, false)
     let until = clock_monotonic_us() + graceful_ms * 1000L
     // timer: waiting for graceful child exit (e.g. Chromium cookies/profile flush).
-    while host_proc_is_live(pid) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w, 25) }
-    if host_proc_is_live(pid) == 1 {
+    while (unsafe { host_proc_is_live(pid) }) == 1 && clock_monotonic_us() < until { let _ = sleep_ms(w, 25) }
+    if (unsafe { host_proc_is_live(pid) }) == 1 {
       let _ = c.kill(9, true)
       let killed = clock_monotonic_us() + 2000000L
       // timer: waiting for OS reaping after SIGKILL.
-      while host_proc_is_live(pid) == 1 && clock_monotonic_us() < killed { let _ = sleep_ms(w, 25) }
+      while (unsafe { host_proc_is_live(pid) }) == 1 && clock_monotonic_us() < killed { let _ = sleep_ms(w, 25) }
     }
   }
   let _ = c.close()
@@ -1752,8 +1752,8 @@ fn run_pool_x11_in(
   }
 
   let helper = resolve_pool_netns_helper(fn(k : String) -> Option[String] { env_get(w, k) })
-  let uid = hc_uid()
-  let gid = hc_gid()
+  let uid = unsafe { hc_uid() }
+  let gid = unsafe { hc_gid() }
   let host_home = env_get(w, "HOME").unwrap_or("")
   let host_lang = env_get(w, "LANG").unwrap_or("en_US.UTF-8")
   let use_upstream_proxy = ask.egress_proxy_url.is_some()
@@ -2150,7 +2150,7 @@ fn run_pool_x11_in(
     clip_due = 0L
   }
 
-  while browser.reason() == "" && !host_runtime::cancelled(ask.life.stop) && host_proc_is_live(chromium_child.pid) == 1 {
+  while browser.reason() == "" && !host_runtime::cancelled(ask.life.stop) && (unsafe { host_proc_is_live(chromium_child.pid) }) == 1 {
     // Bounded command drain + move coalescing: never `continue` past frame delivery below.
     let cmds = x11_pool_drain_commands(browser.commands, 32)
     for cmd in cmds {
@@ -2486,7 +2486,7 @@ fn run_pool_x11_in(
   if let Some(r) = reactor { r.close(w) }
   cap_wake.stop()
   cap_wake.release(w)
-  browser.end(if host_runtime::cancelled(ask.life.stop) { "cancelled" } else if host_proc_is_live(chromium_child.pid) != 1 { "tab_closed" } else { "error" })
+  browser.end(if host_runtime::cancelled(ask.life.stop) { "cancelled" } else if (unsafe { host_proc_is_live(chromium_child.pid) }) != 1 { "tab_closed" } else { "error" })
   if let Some(cur) = viewer { cur.end(browser.reason()) }
   x11_pool_stop_child(w, Some(chromium_child), 5000L, close_stdin_first=true)
   x11_pool_stop_child(w, openbox, 1500L)

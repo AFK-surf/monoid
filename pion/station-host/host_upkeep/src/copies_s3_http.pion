@@ -185,7 +185,7 @@ fn s3_send_with_timeout(
   let raw_headers = lines.to_string()
   let wake = host_runtime::subscribe(stop)
   if wake < 0 { return Err("cannot watch S3 request cancellation") }
-  let out = ptr_alloc(12L)
+  let out = unsafe { ptr_alloc(12L) }
   let most = if limit > 0 {
     limit
   } else if method == "GET" && url.contains("list-type=2") {
@@ -195,20 +195,20 @@ fn s3_send_with_timeout(
   } else {
     PLACE_MOST
   }
-  let raw = hn_http_full(method.as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(body), body.length(), wake, timeout_ms, most, out, ptr_offset(out, 4L), ptr_offset(out, 8L))
+  let raw = unsafe { hn_http_full(method.as_cstr(), url.as_cstr(), raw_headers.as_cstr(), bytes_data_ptr(body), body.length(), wake, timeout_ms, most, out, ptr_offset(out, 4L), ptr_offset(out, 8L)) }
   let _ = body.length()
   host_runtime::unsubscribe(w, stop, wake)
   if ptr_is_null(raw) {
-    ptr_free(out)
+    unsafe { ptr_free(out) }
     return Err(if host_runtime::cancelled(stop) { "S3 request cancelled" } else { "S3 request failed" })
   }
-  let status = ptr_read_i32(out, 0L)
-  let head_len = ptr_read_i32(out, 4L)
-  let body_len = ptr_read_i32(out, 8L)
-  let head_text = if head_len > 0 { bytes_from_ptr(raw, head_len).to_string() } else { "" }
-  let bytes = if body_len > 0 { bytes_from_ptr(ptr_offset(raw, head_len.to_int64()), body_len) } else { Bytes::new(0) }
-  ptr_free(out)
-  ptr_free(raw)
+  let status = unsafe { ptr_read_i32(out, 0L) }
+  let head_len = unsafe { ptr_read_i32(out, 4L) }
+  let body_len = unsafe { ptr_read_i32(out, 8L) }
+  let head_text = if head_len > 0 { unsafe { bytes_from_ptr(raw, head_len) }.to_string() } else { "" }
+  let bytes = if body_len > 0 { unsafe { bytes_from_ptr(ptr_offset(raw, head_len.to_int64()), body_len) } } else { Bytes::new(0) }
+  unsafe { ptr_free(out) }
+  unsafe { ptr_free(raw) }
   Ok(station_replica::S3HttpResponse::{ status: status, headers: parse_s3_headers(head_text)?, body: bytes })
 }
 

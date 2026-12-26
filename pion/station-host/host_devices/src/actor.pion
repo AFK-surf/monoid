@@ -159,7 +159,7 @@ pub fn DevicesService::share_phone(
   let reply : Channel[Result[SharePhoneResult, String]] = Channel::new(1)
   let cmd = DeviceCommand::SharePhone(conn_fd, phone_key, owner_email, owner_name, workspace, transport_host, transport_port, reply)
   if !self.mailbox.send(cmd) {
-    let _ = close(conn_fd)
+    let _ = unsafe { close(conn_fd) }
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))
@@ -553,7 +553,7 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::FinishDisplayOpen(_, _, _, _, res, _, _, reply) => {
       match res {
         Ok(p) => {
-          if p.drain_handle != 0L { hd_sock_drain_stop(p.drain_handle) }
+          if p.drain_handle != 0L { unsafe { hd_sock_drain_stop(p.drain_handle) } }
           host_runtime::cancel(p.child_stop)
         }
         Err(_) => ()

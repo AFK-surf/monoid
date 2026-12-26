@@ -221,7 +221,7 @@ fn run_presence_stdin_writer(
       })
     }
     if should_close {
-      pt_proc_close_stdin(h)
+      unsafe { pt_proc_close_stdin(h) }
       break
     }
     match chunk_opt {
@@ -237,14 +237,14 @@ fn run_presence_stdin_writer(
           }
         })
         if !ok {
-          pt_proc_close_stdin(h)
+          unsafe { pt_proc_close_stdin(h) }
           break
         }
       }
       // (nothing to write: woken by the next write, its end, a stop or the child's exit, never on a clock)
       None => {
         if stdin_stop.load() != 0 {
-          pt_proc_close_stdin(h)
+          unsafe { pt_proc_close_stdin(h) }
           break
         }
         let _ = stdin_wake.wait()
@@ -289,8 +289,8 @@ fn run_presence_proc_worker(
       return
     }
   }
-  let pid = pt_proc_pid(h)
-  let stdin_fd = mesh_stdin_writer_of(pid)
+  let pid = unsafe { pt_proc_pid(h) }
+  let stdin_fd = unsafe { mesh_stdin_writer_of(pid) }
   let _ = started.send(Ok(pid))
   let stdin_stop = AtomicInt::new(0)
   // (the writer's thread, so a write under way can be called off on Windows, and whether it has left)
@@ -298,7 +298,7 @@ fn run_presence_proc_worker(
   let writer_done = AtomicInt::new(0)
   scope(w, fn(inner : Scope) -> Unit {
     spawn(inner, fn() -> Unit {
-      writer_thread.store(mesh_io_thread_self())
+      writer_thread.store(unsafe { mesh_io_thread_self() })
       run_presence_stdin_writer(h, stdin_fd, stdin_mu, stdin_wake, stdin_stop)
       writer_done.store(1)
     })
@@ -379,7 +379,7 @@ fn run_presence_proc_worker(
         Ok(None) => {
           kill_mu.unlock()
           if stdout_eof && stderr_eof {
-            let _ = usleep(15000)
+            let _ = unsafe { usleep(15000) }
           }
         }
         Err(_) => {
@@ -400,14 +400,14 @@ fn run_presence_proc_worker(
     stdin_stop.store(1)
     stdin_wake.notify()
     while writer_done.load() == 0 {
-      mesh_io_cancel(writer_thread.load())
+      unsafe { mesh_io_cancel(writer_thread.load()) }
       // timer: a cancelled write's leaving, looked at again (a writer that had not yet begun its write)
-      let _ = usleep(5000)
+      let _ = unsafe { usleep(5000) }
     }
   })
-  mesh_io_thread_close(writer_thread.load())
+  unsafe { mesh_io_thread_close(writer_thread.load()) }
   // Only close the proc handle AFTER `scope(inner)` has joined `run_presence_stdin_writer`.
-  pt_proc_close(h)
+  unsafe { pt_proc_close(h) }
 }
 
 fn proc_out_status(p : KeptPresenceProc) -> (Bool, Option[Int]) {

@@ -81,7 +81,7 @@ test "sealed browser renewal is readable by the vault member and consumed only w
   debug_assert(actor.keep_sealed_browser_renewal(use,200L,fresh,st,201000L).is_ok() && renewal_row(db,"w1","i1") is Ok(None),"a removed signer cannot write back")
   reads.stop()
   db.close()
-  let _ = test_unlink(path.as_cstr())
-  let _ = test_unlink((path+"-wal").as_cstr())
-  let _ = test_unlink((path+"-shm").as_cstr())
+  let _ = unsafe { test_unlink(path.as_cstr()) }
+  let _ = unsafe { test_unlink((path+"-wal").as_cstr()) }
+  let _ = unsafe { test_unlink((path+"-shm").as_cstr()) }
 }

@@ -189,7 +189,7 @@ fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Top
   // (read ahead of its page, as its row is pressed: one no page took has no `ui.chat_open` of the same `open_id`)
   if ahead { (span.own_fn)("ahead", mesh::SpanValue::Flag(true)) }
   // (how long it waited on the core thread before it was taken: the app asked it that much before `began`)
-  let waited = mb_core_taken_wait_ms()
+  let waited = unsafe { mb_core_taken_wait_ms() }
   (span.own_fn)("queued_ms", mesh::SpanValue::Int(waited))
   // (and which step of the core's thread held it longest meanwhile, by the program's name for it: `core_steps.pion`)
   match sess.telemetry.steps.longest_before(waited) {

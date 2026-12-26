@@ -100,7 +100,7 @@ fn test_slack_real_runner_mcp_e2e(w : World, _base : String) -> Result[Unit, Str
     None => return Err("station/test/fake/claude not found from cwd " + station_sys::getcwd().unwrap_or("."))
   }
   // Short data dir so runner Unix sockets stay <= 104 bytes on macOS.
-  let data = station_sys::tmpdir() + "/se-" + getpid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000")
+  let data = station_sys::tmpdir() + "/se-" + unsafe { getpid() }.to_string() + "-" + station_sys::random_hex(4).unwrap_or("0000")
   if !station_sys::mkdir_p(data + "/homes/cc") || !station_sys::mkdir_p(data + "/mesh") {
     return Err("mkdir " + data)
   }
@@ -159,9 +159,9 @@ fn test_slack_real_runner_mcp_e2e(w : World, _base : String) -> Result[Unit, Str
   let active_ev = st_mu.with_lock(fn(st) { st.active_ev })
 
   let old_path = env_get(w, "PATH").unwrap_or("")
-  let _ = setenv("PATH".as_cstr(), (fake_dir + ":" + old_path).as_cstr(), 1)
-  let _ = setenv("STILLFAIL_RUNNER".as_cstr(), runner.as_cstr(), 1)
-  let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + http_port.to_string()).as_cstr(), 1)
+  let _ = unsafe { setenv("PATH".as_cstr(), (fake_dir + ":" + old_path).as_cstr(), 1) }
+  let _ = unsafe { setenv("STILLFAIL_RUNNER".as_cstr(), runner.as_cstr(), 1) }
+  let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + http_port.to_string()).as_cstr(), 1) }
 
   let stop = host_runtime::CancelToken::new()
   let mut err_opt : Option[String] = None
@@ -520,8 +520,8 @@ fn test_slack_real_runner_mcp_e2e(w : World, _base : String) -> Result[Unit, Str
     host_runtime::cancel(stop)
   })
   cleanup_test_runners(w, data)
-  let _ = setenv("PATH".as_cstr(), old_path.as_cstr(), 1)
-  let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
+  let _ = unsafe { setenv("PATH".as_cstr(), old_path.as_cstr(), 1) }
+  let _ = unsafe { unsetenv("STILLFAIL_SLACK_API".as_cstr()) }
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), data)
   match err_opt { Some(e) => Err(e); None => Ok(()) }
 }

@@ -109,7 +109,7 @@ fn CoreSteps::note(self : CoreSteps, kind : String, name : String, from : Int64)
   self.kinds[i] = kind
   self.names[i] = name
   self.starts[i] = from
-  self.ends[i] = pion_core_mono_us()
+  self.ends[i] = unsafe { pion_core_mono_us() }
   self.turn_note(kind, name, from, self.ends[i])
   self.next = (i + 1) % CORE_STEPS_KEPT
   if self.count < CORE_STEPS_KEPT {

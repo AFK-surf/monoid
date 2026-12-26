@@ -79,19 +79,19 @@ let sl_kept : link_ui::PageKept = link_ui::PageKept::new()
 let sl_fixture_snap : signals::Ref[Option[(Bool) -> link_ui::UiSnapshot]] = signals::ref_new(Option::None)
 
 fn read_c_dir() -> String {
-  let len_buf = ptr_alloc(8L)
-  ptr_write_i64(len_buf, 0L, 0L)
-  let p = pion_sflink_get_data_dir(len_buf)
-  let n = ptr_read_i64(len_buf, 0L)
-  ptr_free(len_buf)
+  let len_buf = unsafe { ptr_alloc(8L) }
+  unsafe { ptr_write_i64(len_buf, 0L, 0L) }
+  let p = unsafe { pion_sflink_get_data_dir(len_buf) }
+  let n = unsafe { ptr_read_i64(len_buf, 0L) }
+  unsafe { ptr_free(len_buf) }
   if ptr_is_null(p) || n <= 0L {
     if !ptr_is_null(p) {
-      pion_sflink_free(p)
+      unsafe { pion_sflink_free(p) }
     }
     return ""
   }
-  let s = bytes_from_ptr(p, n.to_int()).to_string()
-  pion_sflink_free(p)
+  let s = unsafe { bytes_from_ptr(p, n.to_int()) }.to_string()
+  unsafe { pion_sflink_free(p) }
   s
 }
 
@@ -102,12 +102,12 @@ fn sflink_data_dir() -> String {
 }
 
 fn post_ui_json(channel : String, body : String) -> Unit {
-  pion_sflink_post_ev(
+  unsafe { pion_sflink_post_ev(
     str_data_ptr(channel),
     channel.length().to_int64(),
     str_data_ptr(body),
     body.length().to_int64(),
-  )
+  ) }
 }
 
 fn finish_auth_cb(req_id : Int, expected_sub : String, res : link_ui::MonoidIdentityTokenResult) -> Unit {
@@ -736,7 +736,7 @@ fn ensure_started() -> Int {
     next_worker.close()
   }
   if need_spawn {
-    if pion_sflink_spawn_worker() == 0 {
+    if (unsafe { pion_sflink_spawn_worker() }) == 0 {
       sl_state.with_lock(fn(st : SflinkState) -> Unit {
         st.worker_running = false
         st.pending = None

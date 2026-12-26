@@ -599,7 +599,7 @@ fn McpServers::prune_ended_in_thread(self : McpServers, w : World, db : sql_db::
 
 fn random_hex(n : Int) -> String {
   let b = Bytes::new(n)
-  let _ = hn_random(bytes_data_ptr(b), n.to_int64())
+  let _ = unsafe { hn_random(bytes_data_ptr(b), n.to_int64()) }
   base_codec::hex_encode(b)
 }
 

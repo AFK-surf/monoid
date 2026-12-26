@@ -1443,7 +1443,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
     Read(ws, op, args, reply, wake) => {
       if ws.trim() == "" {
         let _ = reply.send(Err("which workspace is not known"))
-        if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+        if wake != 0L { unsafe { sth_push_sys(wake, ptr_null(), 0L) } }
         return
       }
       let db = if self.stop.said() { Err("station stopping") } else { match self.reads { Some(d) => Ok(d); None => match keeper_reads_attach(self.data, stop=Some(self.stop)) { Ok(d) => { self.reads = Some(d); self.read_cache.clear(); Ok(d) }; Err(e) => Err(e) } } }
@@ -1454,7 +1454,7 @@ fn IndexKeeper::take(self : IndexKeeper, m : host_connects::CommaIndexAsk) -> Un
       }
       // (what was read as the station stops may be cut short: never answered as read)
       let _ = reply.send(if self.stop.said() { Err("station stopping") } else { read })
-      if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+      if wake != 0L { unsafe { sth_push_sys(wake, ptr_null(), 0L) } }
     }
     Active(by) => {
       // (a read here moved on: the workspaces' other stations told within a second, the Task index built anew as after

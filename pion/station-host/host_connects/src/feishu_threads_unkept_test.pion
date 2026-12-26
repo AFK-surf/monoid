@@ -32,7 +32,7 @@ test "each step of an inbound Feishu message that is not kept is said, naming ne
   station_sys::set_world(w)
   let data = make_temp_dir("feishu_unkept")
   let path = data + "/feishu-threads.json"
-  let write = fn(text : String) { debug_assert(hc_write_raw(path.as_cstr(), text.as_cstr(), text.length()) == 0, "seed") }
+  let write = fn(text : String) { debug_assert(unsafe { hc_write_raw(path.as_cstr(), text.as_cstr(), text.length()) } == 0, "seed") }
 
   write("{corrupt oc_secret")
   let topic = fn(id : String) -> String { feishu_inbound_thread_ts(data, id, "oc_1", "om_1", "omt_1", "om_root", false, true, false, false, true, false) }

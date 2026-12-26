@@ -84,7 +84,7 @@ test "group threads store persists v2 state, ignores v1, and merges multi-connec
   let path = dir + "/group-threads.json"
   let lock = Mutex::new(0)
   let legacy = "{\"g1\":{\"since\":10}}"
-  let _ = hc_write_raw(path.as_cstr(), legacy.as_cstr(), legacy.length())
+  let _ = unsafe { hc_write_raw(path.as_cstr(), legacy.as_cstr(), legacy.length()) }
   let st0 = GroupThreadsStore::load(path, Some(lock))
   debug_assert(st0.spaces_keys("g1").length() == 0, "v1 ignored")
 
@@ -195,10 +195,10 @@ test "group upload_file_nofollow rejects leaf symlinks, parent-dir symlinks, and
   let out_f = outside + "/secret.txt"
   let sym_dir = root + "/symdir"
   let content = "secret"
-  let _ = hc_write_raw(real_f.as_cstr(), content.as_cstr(), content.length())
-  let _ = hc_write_raw(out_f.as_cstr(), content.as_cstr(), content.length())
-  debug_assert(hc_symlink(real_f.as_cstr(), link_f.as_cstr()) == 0, "create leaf symlink")
-  debug_assert(hc_symlink(outside.as_cstr(), sym_dir.as_cstr()) == 0, "create parent dir symlink")
+  let _ = unsafe { hc_write_raw(real_f.as_cstr(), content.as_cstr(), content.length()) }
+  let _ = unsafe { hc_write_raw(out_f.as_cstr(), content.as_cstr(), content.length()) }
+  debug_assert(unsafe { hc_symlink(real_f.as_cstr(), link_f.as_cstr()) } == 0, "create leaf symlink")
+  debug_assert(unsafe { hc_symlink(outside.as_cstr(), sym_dir.as_cstr()) } == 0, "create parent dir symlink")
   let link = GroupLink::new(GroupShellTransport::new(), Bytes::new(32), "a", [], [])
   let not_cancelled = AtomicInt::new(0)
   let far_deadline = clock_monotonic_us() / 1000L + 60000L
@@ -221,15 +221,15 @@ test "group open_pinned_uploads_dir atomically pins real dir and rejects symlink
   match open_pinned_uploads_dir(root_ok) {
     Ok((rfd, ufd)) => {
       debug_assert(rfd >= 0 && ufd >= 0, "opened root_fd and pinned uploads_fd")
-      let _ = hc_fs_close_root(ufd)
-      let _ = hc_fs_close_root(rfd)
+      let _ = unsafe { hc_fs_close_root(ufd) }
+      let _ = unsafe { hc_fs_close_root(rfd) }
     }
     Err(e) => debug_assert(false, "expected ok uploads dir, got: " + e)
   }
   let root_bad = make_temp_dir("group_uploads_bad")
   let outside = make_temp_dir("group_uploads_out")
   let sym_up = root_bad + "/uploads"
-  debug_assert(hc_symlink(outside.as_cstr(), sym_up.as_cstr()) == 0, "create symlinked uploads")
+  debug_assert(unsafe { hc_symlink(outside.as_cstr(), sym_up.as_cstr()) } == 0, "create symlinked uploads")
   debug_assert(open_pinned_uploads_dir(root_bad).is_err(), "symlinked uploads rejected atomically by O_NOFOLLOW")
 }
 
@@ -345,7 +345,7 @@ test "group secret store enforces entry cap, total byte cap, single-entry cap, c
 
 test "strict live connect lookups distinguish torn config.json writes from removed connects" (w : World) {
   station_sys::set_world(w)
-  let dir = station_sys::tmpdir() + "/stillfail-hc-torn-cfg-" + getpid().to_string() + "-" + clock_monotonic_us().to_string()
+  let dir = station_sys::tmpdir() + "/stillfail-hc-torn-cfg-" + unsafe { getpid() }.to_string() + "-" + clock_monotonic_us().to_string()
   debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mkdir tmp/mesh")
   debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", "{\"workspace\":\"ws-home\",\"removed_at\":null}".to_bytes()), "write cloud.json")
 

@@ -45,10 +45,10 @@ fn main(w : World) -> Unit {
   // (the account databases on the app's own SQLite, never asked of the shell: before the core opens any; where the host
   // installed it already, as Android's does, nothing more)
   sql_native::install()
-  pion_stillfail_host_attach()
+  unsafe { pion_stillfail_host_attach() }
   sfskydive_native::install(w)
   sflink_native::install(w)
-  sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_async_player(fn() { pion_sfnoel_spawn_recap_worker() != 0 }))
+  sfnoel::recap_register_3d_player(sfnoel_threep::recap_threep_async_player(fn() { unsafe { pion_sfnoel_spawn_recap_worker() } != 0 }))
   stillfail::set_core_kind("pion")
   stillfail::run_app()
   sflink_native::shutdown()

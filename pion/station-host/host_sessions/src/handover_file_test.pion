@@ -323,13 +323,13 @@ test "handover-claim parity: preserves claimed file before settle and on read er
     debug_assert(station_sys::mkdir_p(run2), "run2 dir")
     let ho2 = run2 + "/handover.json"
     debug_assert(station_sys::write_file_mode(ho2, "{\"sessions\":[]}".to_bytes(), 384, false), "write ho2")
-    debug_assert(chmod(ho2.as_cstr(), 0) == 0, "chmod 000")
+    debug_assert(unsafe { chmod(ho2.as_cstr(), 0) } == 0, "chmod 000")
     let (claimed2, said2) = claim_handover_file(run2)
     debug_assert(said2.is_some() && !claimed2.has_snapshot, "read error reported and not adopted")
     let remaining2 = station_sys::read_dir(run2).unwrap_or([])
     debug_assert(remaining2.length() >= 1, "handover file must survive on non-ENOENT read error")
     for name in remaining2 {
-      let _ = chmod((run2 + "/" + name).as_cstr(), 384)
+      let _ = unsafe { chmod((run2 + "/" + name).as_cstr(), 384) }
     }
     let _ = (station_jobs::sys_fs().remove_dir_all)(d2)
   }

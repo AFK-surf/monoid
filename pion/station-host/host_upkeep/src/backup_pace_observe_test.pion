@@ -51,7 +51,7 @@ test "upload_mbps_live: the rate config.json was last written or read with, kept
   debug_assert(station_sys::write_file_atomic(data + "/config.json", "{\"backup\":{\"uploadMbps\":4}}".to_bytes()), "by hand")
   refresh_upload_mbps(w, data)
   debug_assert(upload_mbps_live(data, 3.0) == 4.0, "read again")
-  let _ = upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000)
+  let _ = unsafe { upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000) }
 }
 
 test "pace_slow_word: a minute at the floor is said once, in numbers alone" {

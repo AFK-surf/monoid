@@ -435,7 +435,7 @@ fn warm_session(w : World, stamp : String, link : RunnerSocket, stop : host_runt
         return (WarmSessionResult::Done(Err("cannot watch background tasks")), false, exited)
       }
       if link.pid > 0 {
-        let efd = host_agent_exit_handle(link.pid)
+        let efd = unsafe { host_agent_exit_handle(link.pid) }
         if efd < 0 || !wait.add(w,efd,4,net::EV_READ) {
           if efd >= 0 { tcp_close(w,efd) }
           wait.close(w)

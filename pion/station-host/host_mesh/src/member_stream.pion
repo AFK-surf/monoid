@@ -361,7 +361,7 @@ fn Plane::stream_cut(self : Plane, token : Int64, st : MemberStream) -> Unit {
 // reading the first event baseline, before the plane has registered a stream.
 fn Plane::agent_promoted(self : Plane, token : Int64) -> Unit {
   if let Some((queue, wake)) = self.members.sink {
-    if queue.put(MemberNote::AgentPromoted(token)) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+    if queue.put(MemberNote::AgentPromoted(token)) && wake != 0L { unsafe { sth_push_sys(wake, ptr_null(), 0L) } }
   }
 }
 
@@ -421,7 +421,7 @@ fn Plane::member_ready(self : Plane, token : Int64) -> Unit {
   match self.members.sink {
     Some((queue, wake)) => {
       let note = MemberNote::Ready(token)
-      if queue.put(note) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+      if queue.put(note) && wake != 0L { unsafe { sth_push_sys(wake, ptr_null(), 0L) } }
     }
     None => ()
   }
@@ -445,7 +445,7 @@ fn Plane::stream_gone(self : Plane, token : Int64) -> Unit {
   match self.members.sink {
     Some((queue, wake)) => {
       let note = MemberNote::Gone(token)
-      if queue.put(note) && wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+      if queue.put(note) && wake != 0L { unsafe { sth_push_sys(wake, ptr_null(), 0L) } }
     }
     None => ()
   }
@@ -680,6 +680,6 @@ pub fn open_duplex_socketpair() -> Result[(Int, Int), String] {
 pub fn open_screen_duplex_socketpair() -> Result[(Int, Int), String] {
   let (a, b) = host_runtime::socketpair()?
   // Best-effort: keep the socketpair working if the OS clamps or rejects the larger buffer.
-  let _ = mesh_set_buf_pair(a, b, SCREEN_DUPLEX_BUF_BYTES)
+  let _ = unsafe { mesh_set_buf_pair(a, b, SCREEN_DUPLEX_BUF_BYTES) }
   Ok((a, b))
 }

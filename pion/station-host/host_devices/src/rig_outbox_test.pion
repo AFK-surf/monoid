@@ -685,7 +685,7 @@ test "R5 P1-2: corrupt grants.json reload failure refuses delivery confirmation 
   let tmp_dir = station_sys::tmpdir() + "/r5_p1_2_" + os_self_pid().to_string()
   let rig_dir = tmp_dir + "/rig"
   let grants_path = rig_dir + "/grants.json"
-  debug_assert(hd_mkdir_p(rig_dir.as_cstr()) == 0, "mkdir tmp rig dir")
+  debug_assert(unsafe { hd_mkdir_p(rig_dir.as_cstr()) } == 0, "mkdir tmp rig dir")
   let _ = host_native::remove_file_strict(grants_path)
   let cfg = DevicesConfig::{ db_path: tmp_dir + "/stillfail.db", home_workspace: "ws-mixed", self_pid: 1 }
 

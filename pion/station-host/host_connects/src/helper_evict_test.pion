@@ -230,7 +230,7 @@ test "helper_evict: F_GETLK tri-state, O_NOFOLLOW symlink refusal, and non-evict
   let child = spawn_flock_child(w, lock)
   debug_assert(helper_lock_state(lock) is LockBusy, "active flock reports LockBusy")
   let link = base + "/lock.link"
-  debug_assert(hc_helper_symlink(lock.as_cstr(), link.as_cstr()) == 0, "create lock symlink")
+  debug_assert(unsafe { hc_helper_symlink(lock.as_cstr(), link.as_cstr()) } == 0, "create lock symlink")
   let _ = lock.length()
   let _ = link.length()
   debug_assert(helper_lock_state(link) is LockUnknown, "symlink to active lock must report LockUnknown")
@@ -249,9 +249,9 @@ test "helper_evict: F_GETLK tri-state, O_NOFOLLOW symlink refusal, and non-evict
   // Replace helper.lock with symlink to a real locked file -> LockUnknown blocks unlink & launch.
   let real_other = base + "/other.lock"
   let child2 = spawn_flock_child(w, real_other)
-  let _ = hc_path_unlink(lock.as_cstr())
+  let _ = unsafe { hc_path_unlink(lock.as_cstr()) }
   let _ = lock.length()
-  debug_assert(hc_helper_symlink(real_other.as_cstr(), lock.as_cstr()) == 0, "replace helper.lock with symlink")
+  debug_assert(unsafe { hc_helper_symlink(real_other.as_cstr(), lock.as_cstr()) } == 0, "replace helper.lock with symlink")
   let _ = real_other.length()
   let _ = lock.length()
   let r_sym = helper.ensure_with_launcher(w, host_runtime::CancelToken::new(), force=true, launcher=launcher)
@@ -259,7 +259,7 @@ test "helper_evict: F_GETLK tri-state, O_NOFOLLOW symlink refusal, and non-evict
   debug_assert(launches.load() == 0 && stat_nofollow(sock).is_ok(), "symlink lock keeps socket and skips launch")
 
   // Stop both children -> original lock is LockFree.
-  let _ = hc_path_unlink(lock.as_cstr())
+  let _ = unsafe { hc_path_unlink(lock.as_cstr()) }
   let _ = lock.length()
   stop_flock_child(w, child)
   stop_flock_child(w, child2)
@@ -483,10 +483,10 @@ test "helper_evict: ensure evicts real orphan stillfail-helper and waits for loc
 
   // 1) Real orphan eviction via ensure_with_launcher (symlink to /bin/sleep inheriting flock).
   let fake_bin = helper_dir + "/" + HELPER_APP + "/Contents/MacOS/stillfail-helper"
-  let _ = hc_path_unlink(fake_bin.as_cstr())
+  let _ = unsafe { hc_path_unlink(fake_bin.as_cstr()) }
   let _ = fake_bin.length()
   let sleep_src = "/bin/sleep"
-  debug_assert(hc_helper_symlink(sleep_src.as_cstr(), fake_bin.as_cstr()) == 0, "symlink stillfail-helper -> /bin/sleep")
+  debug_assert(unsafe { hc_helper_symlink(sleep_src.as_cstr(), fake_bin.as_cstr()) } == 0, "symlink stillfail-helper -> /bin/sleep")
   let _ = sleep_src.length()
   let _ = fake_bin.length()
 

@@ -42,7 +42,7 @@ fn LoginChild::write_stdin(self : LoginChild, text : String) -> Bool {
     Pty(h, _) => {
       let b = text.to_bytes()
       if b.length() == 0 { return true }
-      hs_login_pty_write(h, bytes_data_ptr(b), b.length()) != 0
+      unsafe { hs_login_pty_write(h, bytes_data_ptr(b), b.length()) } != 0
     }
     Pipe(c) => c.write_stdin(text.replace("\r", "\n").to_bytes())
   }
@@ -50,7 +50,7 @@ fn LoginChild::write_stdin(self : LoginChild, text : String) -> Bool {
 
 fn LoginChild::ack_output(self : LoginChild, n : Int) -> Unit {
   match self {
-    Pty(h, _) => hs_login_pty_ack_output(h, n)
+    Pty(h, _) => unsafe { hs_login_pty_ack_output(h, n) }
     Pipe(_) => ()
   }
 }
@@ -58,7 +58,7 @@ fn LoginChild::ack_output(self : LoginChild, n : Int) -> Unit {
 fn LoginChild::echo(self : LoginChild) -> Option[Bool] {
   match self {
     Pty(h, _) => {
-      let r = hs_login_pty_echo(h)
+      let r = unsafe { hs_login_pty_echo(h) }
       if r == 1 { Some(true) } else if r == 0 { Some(false) } else { None }
     }
     Pipe(_) => None
@@ -67,21 +67,21 @@ fn LoginChild::echo(self : LoginChild) -> Option[Bool] {
 
 fn LoginChild::secret_helper_active(self : LoginChild) -> Bool {
   match self {
-    Pty(h, _) => hs_login_pty_secret_helper(h) != 0
+    Pty(h, _) => unsafe { hs_login_pty_secret_helper(h) } != 0
     Pipe(_) => false
   }
 }
 
 fn LoginChild::kill(self : LoginChild, sig : Int, group : Bool) -> Int {
   match self {
-    Pty(h, _) => hs_login_pty_kill(h, sig)
+    Pty(h, _) => unsafe { hs_login_pty_kill(h, sig) }
     Pipe(c) => c.kill(sig, group)
   }
 }
 
 fn LoginChild::close(self : LoginChild) -> Bool {
   match self {
-    Pty(h, _) => { hs_login_pty_close(h); true }
+    Pty(h, _) => { unsafe { hs_login_pty_close(h) }; true }
     Pipe(c) => c.close()
   }
 }
@@ -96,7 +96,7 @@ fn spawn_login_child(
   let args_b = station_sys::encode_nul_list(args)
   let env_b = station_sys::encode_nul_list(env)
   let err_buf = Bytes::new(256)
-  let h = hs_login_pty_spawn(
+  let h = unsafe { hs_login_pty_spawn(
     event,
     program.as_cstr(),
     if args_b.length() > 0 { bytes_data_ptr(args_b) } else { ptr_null() },
@@ -108,9 +108,9 @@ fn spawn_login_child(
     40,
     bytes_data_ptr(err_buf),
     err_buf.length(),
-  )
+  ) }
   if h != 0L {
-    return Ok(LoginChild::Pty(h, hs_login_pty_pid(h)))
+    return Ok(LoginChild::Pty(h, unsafe { hs_login_pty_pid(h) }))
   }
   let mut err_len = 0
   while err_len < err_buf.length() && err_buf[err_len].to_int() != 0 { err_len += 1 }

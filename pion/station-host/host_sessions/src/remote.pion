@@ -515,7 +515,7 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
     }
   }
   if mesh_turn_needs_rewake(requests_drained, self.peer_in.len()) {
-    sth_push_sys(MESH_WAKE, ptr_null(), 0L)
+    unsafe { sth_push_sys(MESH_WAKE, ptr_null(), 0L) }
   }
   if self.outflow_reads.length() > 0 {
     let data = self.data

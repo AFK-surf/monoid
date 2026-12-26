@@ -192,7 +192,7 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
               came: MemberCame::now("local"),
             }
             if queue.put(MemberNote::Asked(ask)) {
-              if wake != 0L { sth_push_sys(wake, ptr_null(), 0L) }
+              if wake != 0L { unsafe { sth_push_sys(wake, ptr_null(), 0L) } }
             } else {
               let _ = p.members.tool_asks.remove(token)
               let _ = reply.send((503, "{\"error\":\"the station is stopping\"}"))

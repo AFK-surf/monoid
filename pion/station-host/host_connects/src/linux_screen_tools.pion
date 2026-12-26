@@ -49,13 +49,13 @@ fn linux_tool_arch() -> Option[String] {
 fn linux_executable(name : String, env : Map[String, String]) -> Option[String] {
   if name == "" { return None }
   if name.starts_with("/") || name.contains("/") {
-    return if hc_is_executable(name.as_cstr()) != 0 { Some(name) } else { None }
+    return if (unsafe { hc_is_executable(name.as_cstr()) }) != 0 { Some(name) } else { None }
   }
   let path_val = env.get("PATH").unwrap_or("")
   for dir in path_val.split(":") {
     if dir == "" { continue }
     let full = dir + "/" + name
-    if hc_is_executable(full.as_cstr()) != 0 { return Some(full) }
+    if (unsafe { hc_is_executable(full.as_cstr()) }) != 0 { return Some(full) }
   }
   None
 }
@@ -242,10 +242,10 @@ fn linux_run_group_command(
     if waited.is_none() { waited = Some(match proc::child_wait(w, child) { Ok(st) => Ok(st); Err(e) => Err(e.to_string()) }) }
     // Ensure every descendant in the process group has exited (ESRCH) before returning to stage cleanup.
     let pg_deadline = clock_monotonic_us() + 500000L
-    if hc_pgrp_gone(child.pid) == 0 {
+    if (unsafe { hc_pgrp_gone(child.pid) }) == 0 {
       let pg_wait : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, host_runtime::CancelToken::new())
       if let Ok(r) = pg_wait {
-        while hc_pgrp_gone(child.pid) == 0 && clock_monotonic_us() < pg_deadline {
+        while (unsafe { hc_pgrp_gone(child.pid) }) == 0 && clock_monotonic_us() < pg_deadline {
           // timer: brief wait for kernel exit_group teardown of SIGKILL'd process-group descendants.
           let _ = r.wait(w, 2)
         }

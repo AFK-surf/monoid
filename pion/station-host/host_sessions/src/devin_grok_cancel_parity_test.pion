@@ -17,9 +17,9 @@ import "station_jobs"
 import "station_sys"
 
 fn dgc_attach_runner(socket : String, pid : Int) -> (Int, Int, AgentIo) {
-  let fd = host_runner_connect(socket.as_cstr(), pid)
+  let fd = unsafe { host_runner_connect(socket.as_cstr(), pid) }
   debug_assert(fd >= 0, "connect stillfail-runner")
-  let eh = host_runner_exit_handle(fd)
+  let eh = unsafe { host_runner_exit_handle(fd) }
   rl_send(fd, RunnerCommand::{ op: "attach", signal: None, group: None }.to_json() + "\n")
   let parts = pieces::Pieces::new()
   let q : Array[String] = []
@@ -33,15 +33,15 @@ fn dgc_attach_runner(socket : String, pid : Int) -> (Int, Int, AgentIo) {
     },
     read: fn() -> Result[AgentOutput, String] {
       if q.length() == 0 {
-        let buf = ptr_alloc(65536L)
-        let n = host_runner_read_timeout(fd, buf, 65536L, 20L)
+        let buf = unsafe { ptr_alloc(65536L) }
+        let n = unsafe { host_runner_read_timeout(fd, buf, 65536L, 20L) }
         if n > 0L {
           let chunk = Bytes::new(n.to_int())
-          for i in 0..<n.to_int() { chunk[i] = ptr_read_u8(buf, i.to_int64()) as Byte }
-          ptr_free(buf)
+          for i in 0..<n.to_int() { chunk[i] = unsafe { ptr_read_u8(buf, i.to_int64()) } as Byte }
+          unsafe { ptr_free(buf) }
           for line in parts.lines(chunk) { q.push(line.to_string()) }
         } else {
-          ptr_free(buf)
+          unsafe { ptr_free(buf) }
           if n == 0L || n == -2L { return Ok(Closed) }
           return Ok(Idle)
         }
@@ -78,14 +78,14 @@ fn dgc_attach_runner(socket : String, pid : Int) -> (Int, Int, AgentIo) {
 fn dgc_leave_runner(fd : Int, eh : Int) -> Unit {
   rl_send(fd, RunnerCommand::{ op: "leave", signal: None, group: None }.to_json() + "\n")
   rl_drain_leave_eof(fd, host_shim::now_ms() + 5000L)
-  let _ = close(fd)
-  if eh >= 0 { let _ = close(eh) }
+  let _ = unsafe { close(fd) }
+  if eh >= 0 { let _ = unsafe { close(eh) } }
 }
 
 fn dgc_close_runner(fd : Int, eh : Int, pid : Int) -> Unit {
   rl_send(fd, RunnerCommand::{ op: "signal", signal: Some("KILL"), group: Some(true) }.to_json() + "\n" + RunnerCommand::{ op: "done", signal: None, group: None }.to_json() + "\n")
-  host_runner_wait_exit(eh)
-  let _ = close(fd)
+  unsafe { host_runner_wait_exit(eh) }
+  let _ = unsafe { close(fd) }
   debug_assert(wait_pid_exited(pid, 3000L).is_ok(), "stillfail-runner pid exited")
 }
 

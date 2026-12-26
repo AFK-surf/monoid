@@ -842,7 +842,7 @@ fn HandIns::show(self : HandIns, w : World, id : String, meta : base_codec::Json
   // (shown kept first; only then what only a drop would undo let go: a chat shown here is never dropped, and a stop
   // between the two leaves it shown, its undo let go at its next show or start)
   self.keep_shown_now(w,id)
-  let _ = upkeep_rm_rf_one_fs(handover_dir(self.data).as_cstr(),(handover_dir(self.data) + "/in/" + id).as_cstr(),-1,30000)
+  let _ = unsafe { upkeep_rm_rf_one_fs(handover_dir(self.data).as_cstr(),(handover_dir(self.data) + "/in/" + id).as_cstr(),-1,30000) }
   (self.shown)(keys)
   Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
 }

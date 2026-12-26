@@ -427,7 +427,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
     None => panic("expected WarmClosed on sessions mailbox")
   }
   debug_assert(!owner.warm.contains("s-open"), "actor WarmClosed removed stuck warm runner from owner.warm")
-  let _ = host_reap_nohang(late_pid)
+  let _ = unsafe { host_reap_nohang(late_pid) }
   let _ = late_child.close()
   debug_assert(wait_pid_exited(late_pid, 3000L).is_ok(), "production actor WarmClosed dispatch killed real late OS process")
   debug_assert(!owner.left.contains(warm_open.id), "disposed late runner removed from owner.left")

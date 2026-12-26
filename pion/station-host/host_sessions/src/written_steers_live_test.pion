@@ -52,7 +52,7 @@ fn wl_held(w : World, tag : String, then : (Stuck, TurnOwner, sql_db::Db, Runner
   ws_hand_over(dir, db, first)
   let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, WS_KEY)
   let s = Stuck::{ bin: bin, data: dir, runners: station_drivers::runners_dir(dir, "/"), id: id, gate: dir + "/gate" }
-  debug_assert(station_sys::mkdir_p(s.runners) && mkfifo(s.gate.as_cstr(), 384) == 0)
+  debug_assert(station_sys::mkdir_p(s.runners) && unsafe { mkfifo(s.gate.as_cstr(), 384) } == 0)
   let link = wl_start(w, s, "old", true, id)
   wl_write(w, link, "unread words")
   // (left, and seen to be: till the runner let go of it, a station is connected to it still)

@@ -321,7 +321,7 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
       host_sessions::wake()
     }
     let slack_port = match w15_start_sub_fake_slack(w, s, st_mu, stop) { Ok(p) => p; Err(e) => { err_opt = Some(e); cleanup(); return } }
-    let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + slack_port.to_string()).as_cstr(), 1)
+    let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + slack_port.to_string()).as_cstr(), 1) }
 
     let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
     let admin_box = match admin_res { Ok(b) => b; Err(e) => { err_opt = Some(e); cleanup(); return } }
@@ -418,7 +418,7 @@ fn test_wave15_slack_subscription_reconcile_e2e(w : World, base : String) -> Res
     if let Err(e) = result { err_opt = Some(e); cleanup() }
   })
   release_boxes()
-  let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
+  let _ = unsafe { unsetenv("STILLFAIL_SLACK_API".as_cstr()) }
   match err_opt { Some(e) => Err(e); None => Ok(()) }
 }
 
@@ -462,7 +462,7 @@ fn test_wave15_slack_socket_mode_e2e(w : World, base : String) -> Result[Unit, S
 
   scope(w, fn(s : Scope) -> Unit {
     let slack_port = match w15_start_sub_fake_slack(w, s, st_mu, stop) { Ok(p) => p; Err(e) => { err_opt = Some(e); return } }
-    let _ = setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + slack_port.to_string()).as_cstr(), 1)
+    let _ = unsafe { setenv("STILLFAIL_SLACK_API".as_cstr(), ("http://127.0.0.1:" + slack_port.to_string()).as_cstr(), 1) }
     let cfg = "{\"connects\":[{\"id\":\"ds-w15\",\"kind\":\"slack\",\"createdBy\":{\"id\":\"owner@example.com\"},\"slack\":{\"appToken\":\"xapp-1-e2e\",\"botToken\":\"xoxb-e2e\",\"appId\":\"A1\",\"team\":{\"id\":\"T1\",\"name\":\"Acme\"}}}]}"
     let _ = station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes())
 
@@ -674,7 +674,7 @@ fn test_wave15_slack_socket_mode_e2e(w : World, base : String) -> Result[Unit, S
       ctl.close()
     })
     host_runtime::cancel(stop)
-    let _ = unsetenv("STILLFAIL_SLACK_API".as_cstr())
+    let _ = unsafe { unsetenv("STILLFAIL_SLACK_API".as_cstr()) }
   })
   match err_opt { Some(e) => Err(e); None => Ok(()) }
 }

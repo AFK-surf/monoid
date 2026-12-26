@@ -24,8 +24,8 @@ pub struct SimulatorRecording {
 }
 
 fn SimulatorRecording::remove_file(self : SimulatorRecording) -> Unit {
-  let _ = hc_path_unlink((self.folder+"/"+self.name).as_cstr())
-  let _ = hc_path_rmdir(self.folder.as_cstr())
+  let _ = unsafe { hc_path_unlink((self.folder+"/"+self.name).as_cstr()) }
+  let _ = unsafe { hc_path_rmdir(self.folder.as_cstr()) }
 }
 
 pub fn SimulatorDebug::drop_recordings(self : SimulatorDebug) -> Unit {

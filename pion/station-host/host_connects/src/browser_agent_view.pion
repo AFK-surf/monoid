@@ -206,12 +206,12 @@ fn chrome_agent_page_info(link : ChromeAgentLink, wake : Int) -> Result[(String,
 }
 
 fn open_chrome_agent(w : World, source : BrowserViewOpen, stop : host_runtime::CancelToken) -> Result[(ChromeAgentLink, String, String), String] {
-  let conn = hc_ws_connect(source.ws.as_cstr(), 5000)
+  let conn = unsafe { hc_ws_connect(source.ws.as_cstr(), 5000) }
   let _ = source.ws.length()
   if conn == 0L { return Err("the browser's DevTools did not answer") }
   let wake = host_runtime::subscribe(stop)
   if wake < 0 {
-    hc_ws_close(conn)
+    unsafe { hc_ws_close(conn) }
     return Err("the browser is stopping")
   }
   let opened : Result[(ChromeAgentLink, String, String), String] = (fn() -> Result[(ChromeAgentLink, String, String), String] {
@@ -231,7 +231,7 @@ fn open_chrome_agent(w : World, source : BrowserViewOpen, stop : host_runtime::C
     Ok((link, title, url))
   })()
   host_runtime::unsubscribe(w, stop, wake)
-  if opened.is_err() { hc_ws_close(conn) }
+  if opened.is_err() { unsafe { hc_ws_close(conn) } }
   opened
 }
 
@@ -327,7 +327,7 @@ pub fn BrowserAgentSession::close(self : BrowserAgentSession) -> Unit {
   host_runtime::cancel(self.abort_token)
   if self.closed.fetch_add(1) != 0 { return }
   if let Some(link) = self.farview { host_native::sock_close(link.sock) }
-  if let Some(link) = self.chrome { hc_ws_close(link.conn) }
+  if let Some(link) = self.chrome { unsafe { hc_ws_close(link.conn) } }
 }
 
 pub fn BrowserAgentSession::picture(self : BrowserAgentSession, w : World) -> Result[DesktopPicture, String] {

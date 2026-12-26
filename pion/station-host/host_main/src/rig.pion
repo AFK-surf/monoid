@@ -408,7 +408,7 @@ fn serve_rig(
   scope(w, fn(owners : Scope) -> Unit {
     start_stuck_part(w, owners, loose)
     let mut read_indexes_bg : Option[host_sessions::ReadIndexBuilder] = None
-    let dev_cfg = host_devices::DevicesConfig::{ db_path: data + "/stillfail.db", home_workspace: home_ws, self_pid: getpid() }
+    let dev_cfg = host_devices::DevicesConfig::{ db_path: data + "/stillfail.db", home_workspace: home_ws, self_pid: unsafe { getpid() } }
     match host_devices::DevicesService::start(w, owners, dev_cfg, host_runtime::CancelToken::new()) {
       Err(e) => { host_upkeep::station_log_error(w, "devices", "devices service failed", [("error", base_codec::json_str(e))]); failed.store(1) }
       Ok(devices) => {
@@ -540,7 +540,7 @@ fn serve_rig(
               control.starting(w, "doors")
               host_sessions::set_legacy_edits_handover_ready(true)
               bg.release_handover()
-              host_upkeep::station_log_info(w, "rig", "station ready", [("pid", base_codec::json_int(getpid()))])
+              host_upkeep::station_log_info(w, "rig", "station ready", [("pid", base_codec::json_int(unsafe { getpid() }))])
               match supervise(w, data, dir, ver, mcp, api, control, signals, watch, token, boxes[1], plane=Some(plane)) {
                 Err(e) => { host_upkeep::station_log_error(w, "rig", "rig supervise failed", [("error", base_codec::json_str(e))]); failed.store(1) }
                 Ok(_) => ()

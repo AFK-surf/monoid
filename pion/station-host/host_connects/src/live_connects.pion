@@ -29,31 +29,31 @@ pub struct ConnectInboundEvent {
 }
 
 fn ws_read_once(handle : Int64, cancel_fd : Int, timeout_ms : Int) -> (Int, Bytes) {
-  let op_ptr = ptr_alloc(4L)
-  let len_ptr = ptr_alloc(4L)
-  ptr_write_i32(op_ptr, 0L, -3)
-  ptr_write_i32(len_ptr, 0L, 0)
-  let raw = hc_ws_read_frame(handle, cancel_fd, timeout_ms, op_ptr, len_ptr)
-  let op = ptr_read_i32(op_ptr, 0L)
-  let n = ptr_read_i32(len_ptr, 0L)
-  ptr_free(op_ptr)
-  ptr_free(len_ptr)
+  let op_ptr = unsafe { ptr_alloc(4L) }
+  let len_ptr = unsafe { ptr_alloc(4L) }
+  unsafe { ptr_write_i32(op_ptr, 0L, -3) }
+  unsafe { ptr_write_i32(len_ptr, 0L, 0) }
+  let raw = unsafe { hc_ws_read_frame(handle, cancel_fd, timeout_ms, op_ptr, len_ptr) }
+  let op = unsafe { ptr_read_i32(op_ptr, 0L) }
+  let n = unsafe { ptr_read_i32(len_ptr, 0L) }
+  unsafe { ptr_free(op_ptr) }
+  unsafe { ptr_free(len_ptr) }
   if ptr_is_null(raw) {
     return (op, Bytes::new(0))
   }
-  let out = if n > 0 { bytes_from_ptr(raw, n) } else { Bytes::new(0) }
-  ptr_free(raw)
+  let out = if n > 0 { unsafe { bytes_from_ptr(raw, n) } } else { Bytes::new(0) }
+  unsafe { ptr_free(raw) }
   (op, out)
 }
 
 fn ws_write_bytes_cancel(handle : Int64, opcode : Int, data : Bytes, cancel_fd : Int, timeout_ms : Int) -> Bool {
   let s = data.to_string()
-  hc_ws_write_frame_ex(handle, opcode, s.as_cstr(), data.length(), cancel_fd, timeout_ms) == 0
+  unsafe { hc_ws_write_frame_ex(handle, opcode, s.as_cstr(), data.length(), cancel_fd, timeout_ms) } == 0
 }
 
 fn ws_write_bytes(handle : Int64, opcode : Int, data : Bytes) -> Bool {
   let s = data.to_string()
-  hc_ws_write_frame(handle, opcode, s.as_cstr(), data.length()) == 0
+  unsafe { hc_ws_write_frame(handle, opcode, s.as_cstr(), data.length()) } == 0
 }
 
 fn sleep_cancellable(w : World, stop : host_runtime::CancelToken, ms : Int64) -> Unit {
@@ -171,7 +171,7 @@ fn run_slack_worker(w : World, s : Scope, data : String, cfg : LiveConnectConfig
       pool.close()
     })
     if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }
-    hc_ws_close(ws)
+    unsafe { hc_ws_close(ws) }
     if !host_runtime::cancelled(stop) {
       let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
       let _ = on_change.try_send(true)

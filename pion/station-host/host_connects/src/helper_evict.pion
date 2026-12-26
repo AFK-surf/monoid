@@ -176,7 +176,7 @@ fn DesktopHelper::ensure_with_attempt(
 }
 
 fn helper_lock_state(lock_path : String) -> HelperLockState {
-  let rc = hc_helper_lock_state(lock_path.as_cstr())
+  let rc = unsafe { hc_helper_lock_state(lock_path.as_cstr()) }
   let _ = lock_path.length()
   if rc == 0 {
     LockFree
@@ -318,7 +318,7 @@ fn helper_evict_orphan(
     helper_process_matches(exe, cmd, helper_dir, real_dir)
   }
   helper_evict_orphan_with(
-    host_proc_self_pid(),
+    unsafe { host_proc_self_pid() },
     fn() -> HelperLockState { helper_lock_state(lock_path) },
     fn() -> Bool { host_runtime::cancelled(stop) },
     fn() -> Option[String] {
@@ -328,7 +328,7 @@ fn helper_evict_orphan(
       }
     },
     is_owned,
-    fn(pid : Int) -> Bool { host_proc_is_live(pid) == 1 },
+    fn(pid : Int) -> Bool { unsafe { host_proc_is_live(pid) } == 1 },
     fn(pid : Int) -> Unit {
       host_upkeep::station_log_warn(
         w,

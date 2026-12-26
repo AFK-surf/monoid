@@ -116,7 +116,7 @@ test "opened and closed 20 times, monoid.link is one runtime, and each message s
   sfapp::new_run()
   let dir = "/tmp/sflink-window-" + clock_now_ms(w).to_string()
   let c_dir = dir + "\u{0}"
-  pion_sflink_set_data_dir(str_data_ptr(c_dir))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr(c_dir)) }
   sl_fixture_snap.v = None
   install(w)
   // (the launch the page asks for is taken here, as phone_page_test.pion takes it)
@@ -188,7 +188,7 @@ test "opened and closed 20 times, monoid.link is one runtime, and each message s
   sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = false })
   own_done(t)
   ida_clean(w, kept)
-  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr("\u{0}")) }
   let _ = fs::remove_dir(w, dir)
 }
 
@@ -229,7 +229,7 @@ test "when the person reopens monoid.link after a restart it is at the chat it w
   sfapp_assets_native::register_all()
   let dir = "/tmp/sflink-window-chat-" + clock_now_ms(w).to_string()
   let c_dir = dir + "\u{0}"
-  pion_sflink_set_data_dir(str_data_ptr(c_dir))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr(c_dir)) }
   let home = sflink_data_dir()
   // (a run of the app of its own: nothing in memory from the one before)
   let run = fn(act : (ui::Tester, Int) -> Unit) -> Unit {
@@ -284,7 +284,7 @@ test "when the person reopens monoid.link after a restart it is at the chat it w
   sfbase::monoid_link_shutdown()
   own_must(fs::read_file(w, window_chat_path(home)) is Err(_), "gone with the switch")
   run(fn(t, wid) { own_must(t.window_title(wid=wid) == first.v, "nothing kept: \{t.window_title(wid=wid)}") })
-  pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
+  unsafe { pion_sflink_set_data_dir(str_data_ptr("\u{0}")) }
   let _ = fs::remove_dir(w, home)
   let _ = fs::remove_dir(w, dir)
 }

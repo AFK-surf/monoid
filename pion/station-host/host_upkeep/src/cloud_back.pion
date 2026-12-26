@@ -350,9 +350,9 @@ fn worker_archive(
       Some(s3_pace(Some(w), stop, upload_pace(), fn() { upload_mbps_live(data, mbps) }, fn() -> Array[station_replica::RttSample] { upload_rtts() }))
     },
     config_held: fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
-      upkeep_config_lock()
+      unsafe { upkeep_config_lock() }
       let r = f()
-      upkeep_config_unlock()
+      unsafe { upkeep_config_unlock() }
       r
     },
     // Serialized on this thread + tracks any active restore in CLOUD_RESTORING.
@@ -900,7 +900,7 @@ fn cloud_blob_back(src : CloudSource, a : station_replica::CloudAttachment, rang
     if !closed { return Err("cannot write " + dir + "/" + a.name) }
     if whole.finalize_hex() != a.sha256 { return Err("a file in the cloud archive is not the one sent") }
     // (on the disk before it is named: a power cut never leaves an empty file taken for brought back)
-    if upkeep_sync((dir + "/" + part).as_cstr()) != 0 { return Err("cannot sync " + dir + "/" + a.name) }
+    if (unsafe { upkeep_sync((dir + "/" + part).as_cstr()) }) != 0 { return Err("cannot sync " + dir + "/" + a.name) }
     src.check_read()?
     if !station_sys::rename(dir + "/" + part, dir + "/" + a.name) { return Err("cannot put " + dir + "/" + a.name + " in place") }
     Ok(())
@@ -982,7 +982,7 @@ fn cloud_file_back(src : CloudSource, real_data : String, t : station_replica::C
     return Err(err)
   }
   // (on the disk before it is named: a power cut never leaves an empty file taken for brought back)
-  if upkeep_sync((real_data + "/" + part_rel).as_cstr()) != 0 {
+  if (unsafe { upkeep_sync((real_data + "/" + part_rel).as_cstr()) }) != 0 {
     let _ = station_sys::unlink_under_nofollow(real_data, part_rel)
     return Err("cannot sync " + path)
   }

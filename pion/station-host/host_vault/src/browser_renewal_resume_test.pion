@@ -63,9 +63,9 @@ test "encrypted browser grant resumes while active in held without mutating uses
 
   reads.stop()
   db.close()
-  let _ = test_unlink(path.as_cstr())
-  let _ = test_unlink((path + "-wal").as_cstr())
-  let _ = test_unlink((path + "-shm").as_cstr())
+  let _ = unsafe { test_unlink(path.as_cstr()) }
+  let _ = unsafe { test_unlink((path + "-wal").as_cstr()) }
+  let _ = unsafe { test_unlink((path + "-shm").as_cstr()) }
 }
 
 test "encrypted browser renewal extends via idle timeout, deduplicates members, seals once, and removes expired lease from held" {
@@ -132,7 +132,7 @@ test "encrypted browser renewal extends via idle timeout, deduplicates members, 
 
   reads.stop()
   db.close()
-  let _ = test_unlink(path.as_cstr())
-  let _ = test_unlink((path + "-wal").as_cstr())
-  let _ = test_unlink((path + "-shm").as_cstr())
+  let _ = unsafe { test_unlink(path.as_cstr()) }
+  let _ = unsafe { test_unlink((path + "-wal").as_cstr()) }
+  let _ = unsafe { test_unlink((path + "-shm").as_cstr()) }
 }

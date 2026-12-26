@@ -115,7 +115,7 @@ fn production_pressure_ports(
     pause: production_pause(w, token, warn),
     close_pause: production_close_pause(w, warn),
     save_paused: fn(pids : Array[Int]) -> Unit { save_paused_commands(paused_file, pids) },
-    self_pid: getpid(),
+    self_pid: unsafe { getpid() },
     warn: warn,
   }
 }

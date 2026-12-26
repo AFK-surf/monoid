@@ -18,10 +18,10 @@ extern "C" fn host_proc_said(pid : Int, what : Int, buf : Ptr, cap : Int) -> Int
 // What the system says of process `pid`: its environment (`what` 0) or its directory (1).
 fn proc_said(pid : Int, what : Int) -> Option[String] {
   let cap = 1048576
-  let p = ptr_alloc(cap.to_int64())
-  let n = host_proc_said(pid, what, p, cap)
-  let out = if n < 0 { None } else { Some(bytes_from_ptr(p, n).to_string()) }
-  ptr_free(p)
+  let p = unsafe { ptr_alloc(cap.to_int64()) }
+  let n = unsafe { host_proc_said(pid, what, p, cap) }
+  let out = if n < 0 { None } else { Some(unsafe { bytes_from_ptr(p, n) }.to_string()) }
+  unsafe { ptr_free(p) }
   out
 }
 

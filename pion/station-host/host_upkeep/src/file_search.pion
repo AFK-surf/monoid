@@ -133,12 +133,12 @@ struct WalkQueueItem {
 // a copy of the content: the same answer as `contains_all_words` on `ascii_lower` of the three put together.
 fn file_search_matches_entry_and_bytes(lower_name : String, bytes : Bytes, words : Array[String]) -> Bool {
   let blen = bytes.length()
-  let bptr = bytes_data_ptr(bytes)
+  let bptr = unsafe { bytes_data_ptr(bytes) }
   for w in words {
     if w == "" { continue }
     if lower_name.contains(w) { continue }
     let wlen = w.length()
-    if blen >= wlen && upkeep_ascii_folded_contains(bptr, blen.to_int64(), w.as_cstr(), wlen.to_int64()) != 0 {
+    if blen >= wlen && (unsafe { upkeep_ascii_folded_contains(bptr, blen.to_int64(), w.as_cstr(), wlen.to_int64()) }) != 0 {
       continue
     }
     if !w.contains("\n") { return false }
@@ -154,7 +154,7 @@ fn file_search_matches_entry_and_bytes(lower_name : String, bytes : Bytes, words
       }
       if blen >= slen {
         let suffix = w.slice(k + 1, wlen)
-        if upkeep_ascii_folded_contains(bptr, slen.to_int64(), suffix.as_cstr(), slen.to_int64()) != 0 {
+        if (unsafe { upkeep_ascii_folded_contains(bptr, slen.to_int64(), suffix.as_cstr(), slen.to_int64()) }) != 0 {
           boundary_ok = true
           break
         }

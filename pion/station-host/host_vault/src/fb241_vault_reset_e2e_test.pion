@@ -496,9 +496,9 @@ test "FB-241 R2 P0-5: shared workspace vault browser renewal seals ONLY to (devi
   debug_assert(sealed.length() == 1 && field(sealed[0], "device") == bob_dev, "P0-5: shared vault renewal MUST seal ONLY to Bob's approved key, NOT Alice's unapproved reset device")
   actor.reads.stop()
   db.close()
-  let _ = test_unlink(path.as_cstr())
-  let _ = test_unlink((path + "-wal").as_cstr())
-  let _ = test_unlink((path + "-shm").as_cstr())
+  let _ = unsafe { test_unlink(path.as_cstr()) }
+  let _ = unsafe { test_unlink((path + "-wal").as_cstr()) }
+  let _ = unsafe { test_unlink((path + "-shm").as_cstr()) }
 }
 
 fn e2e_forms_to_base(xs : Array[form::Json]) -> base_codec::Json {
