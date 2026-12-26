@@ -3062,7 +3062,7 @@ fn splash_of_tree(v : view::View, label : () -> Option[String], now : () -> Bool
         body.box(fn(w) {
           w
           .words(.By(fn() { label().unwrap_or("") }), loc="src/sfapp/app.pion@stillfail")
-          .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/sfapp/app.pion@stillfail")
+          .words_look(.By(fn() { view::WordsLook::{ size: sf::theme().t.meta, weight: 400, line: 18.0, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None } }), loc="src/sfapp/app.pion@stillfail")
           .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfapp/app.pion@stillfail")
           .words_centered(.Is(true), loc="src/sfapp/app.pion@stillfail")
           |> ignore

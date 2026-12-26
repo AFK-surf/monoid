@@ -655,7 +655,7 @@ fn reader_chunk_node(row : view::View, r : Reading, book : Book, k : Int, ems : 
           let s = style()
           let size = s.size.to_double()
           // (a line as a share of the words as drawn, the system's size of words applied first: the old view's line_em)
-          view::WordsLook::{ size: size, weight: 400, line: -s.line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+          view::WordsLook::{ size: size, weight: 400, line: -s.line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
         }), loc="src/controls/reader_node.pion@ui")
         .ink(.By(fn() { paper().ink }), loc="src/controls/reader_node.pion@ui")
         |> ignore

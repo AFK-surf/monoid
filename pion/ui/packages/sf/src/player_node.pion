@@ -821,7 +821,7 @@ fn said_words_node(n : view::View, words : () -> String, size : ui::TextSize, in
     .words(.By(words), loc="src/controls/player_node.pion@ui")
     .words_look(.By(fn() {
       let (px, line) = ui::tree_theme().text_size(size)
-      view::WordsLook::{ size: px, weight: weight, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+      view::WordsLook::{ size: px, weight: weight, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
     }), loc="src/controls/player_node.pion@ui")
     .ink(.By(ink), loc="src/controls/player_node.pion@ui")
     |> ignore
@@ -862,7 +862,7 @@ fn player_wait_node(parent : view::View, pn : PlayerNode, size : ui::TextSize, i
         Option::None
       } else {
         let (px, h) = ui::tree_theme().text_size(size)
-        let look : view::WordsLook = view::WordsLook::{ size: px, weight: 400, line: h, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        let look : view::WordsLook = view::WordsLook::{ size: px, weight: 400, line: h, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
         let most = collections::arr_fold(player_rate_widest, 0.0, fn(w, r) {
           dmax(w, view::words_measure(what() + " · " + r, look, 1.0e9, 1.0).0)
         })
@@ -956,7 +956,7 @@ fn middle_node(parent : view::View, pn : PlayerNode, name : String, pill : () ->
       .words(.Is(name), loc="src/controls/player_node.pion@ui")
       .words_look(.By(fn() {
         let (px, line) = ui::tree_theme().text_size(ui::TextSize::Title)
-        view::WordsLook::{ size: px, weight: 600, line: line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: px, weight: 600, line: line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/controls/player_node.pion@ui")
       .words_centered(.Is(true), loc="src/controls/player_node.pion@ui")
       .ink(.By(fn() { ink().text }), loc="src/controls/player_node.pion@ui")
@@ -1087,7 +1087,7 @@ fn night_card_node(parent : view::View, ink : () -> MediaInk, title : () -> Stri
         .words(.By(title), loc="src/controls/player_node.pion@ui")
         .words_look(.By(fn() {
           let (px, line) = ui::tree_theme().text_size(.Ui)
-          view::WordsLook::{ size: px, weight: 600, line: ui::tree_theme().leading(.L5).unwrap_or(line), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+          view::WordsLook::{ size: px, weight: 600, line: ui::tree_theme().leading(.L5).unwrap_or(line), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
         }), loc="src/controls/player_node.pion@ui")
         .words_centered(.Is(true), loc="src/controls/player_node.pion@ui")
         .ink(.By(fn() { ink().text }), loc="src/controls/player_node.pion@ui")
@@ -1099,7 +1099,7 @@ fn night_card_node(parent : view::View, ink : () -> MediaInk, title : () -> Stri
         .words(.By(note), loc="src/controls/player_node.pion@ui")
         .words_look(.By(fn() {
           let (px, line) = ui::tree_theme().text_size(.Caption)
-          view::WordsLook::{ size: px, weight: 400, line: ui::tree_theme().leading(.L4_75).unwrap_or(line), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+          view::WordsLook::{ size: px, weight: 400, line: ui::tree_theme().leading(.L4_75).unwrap_or(line), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
         }), loc="src/controls/player_node.pion@ui")
         .words_centered(.Is(true), loc="src/controls/player_node.pion@ui")
         .ink(.By(fn() { ink().muted }), loc="src/controls/player_node.pion@ui")
@@ -1167,7 +1167,7 @@ fn night_button_node(parent : view::View, label : () -> String, press : () -> Un
       w
       .words(.By(label), loc="src/controls/player_node.pion@ui")
       .words_look(.By(fn() {
-        view::WordsLook::{ size: theme().t.ui, weight: if theme().touch { 600 } else { 500 }, line: theme().t.ui_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: theme().t.ui, weight: if theme().touch { 600 } else { 500 }, line: theme().t.ui_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/controls/player_node.pion@ui")
       .ink(.By(fn() {
         match (ghost, night()) {
@@ -1344,7 +1344,7 @@ fn speed_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, label 
       .words_look(.By(fn() {
         if comma { return comma_player_words(500) }
         let (px, line) = ui::tree_theme().text_size(.Meta)
-        view::WordsLook::{ size: px, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: px, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/controls/player_node.pion@ui")
       |> ignore
     }, loc="src/controls/player_node.pion@ui")
@@ -1622,7 +1622,7 @@ fn timeline_node(parent : view::View, pn : PlayerNode, h : Double, ink : () -> M
                 }), loc="src/controls/player_node.pion@ui")
                 .words_look(.By(fn() {
                   let (px, line) = ui::tree_theme().text_size(.Caption)
-                  view::WordsLook::{ size: px, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+                  view::WordsLook::{ size: px, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
                 }), loc="src/controls/player_node.pion@ui")
                 |> ignore
               }, loc="src/controls/player_node.pion@ui")
@@ -1659,7 +1659,7 @@ fn where_node(parent : view::View, pn : PlayerNode, ink : () -> MediaInk, size :
         Some(l) => th.leading(l).unwrap_or(own)
         Option::None => own
       }
-      view::WordsLook::{ size: px, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+      view::WordsLook::{ size: px, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
     }), loc="src/controls/player_node.pion@ui")
     |> ignore
   }, loc="src/controls/player_node.pion@ui")
@@ -2647,7 +2647,7 @@ fn phone_player_node(parent : view::View, pn : PlayerNode, file : ViewerFile, ti
                     .words(.By(fn() { title }), loc="src/controls/player_node.pion@ui")
                     .words_look(.By(fn() {
                       let (px, line) = ui::tree_theme().text_size(.Ui)
-                      view::WordsLook::{ size: px, weight: if comma { 500 } else { 600 }, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+                      view::WordsLook::{ size: px, weight: if comma { 500 } else { 600 }, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
                     }), loc="src/controls/player_node.pion@ui")
                     .cuts(.Is(true), loc="src/controls/player_node.pion@ui")
                     .allow_ellipsis(.Is(true), loc="src/controls/player_node.pion@ui")

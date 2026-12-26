@@ -346,7 +346,7 @@ pub let bar_place_label_look : view::WordsLook = view::WordsLook::{
   wrap: false,
   tracking: view::letters_own,
   balance: false,
-  max_lines: 1, diagonal_fractions: false, tabular: Option::None
+  max_lines: 1, diagonal_fractions: false, pretty: false, tabular: Option::None
 }
 
 // origin: button_node.mbt:331:1:41:41
@@ -641,7 +641,7 @@ let code_display_look : view::WordsLook = view::WordsLook::{
   wrap: false,
   tracking: view::Spacing::Ems(0.15),
   balance: false,
-  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+  max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
 }
 
 // origin: confirm_node.mbt:360:1:34:34
@@ -1631,7 +1631,7 @@ let init_ink_node : Unit = {
 
 // origin: inline_marks.mbt:8:1:42:42
 // origin-probes: mbt_div_probe=8:54,8:75,8:96
-let service_chip_ground : text::Ground = text::Ground::{ room: 8.0 / 15.0, height: 24.0 / 15.0, corner: 12.0 / 15.0, after: 0.0 }
+let service_chip_ground : text::Ground = text::ground(room=8.0 / 15.0, height=24.0 / 15.0, corner=12.0 / 15.0, after=0.0)
 
 // origin: inline_marks.mbt:46:1:35:35
 let pill_mark_baseline : Double = 0.44 + ui::ink_middle("", 1.0)
@@ -1909,7 +1909,7 @@ let file_chip_share : Double = 0.13
 
 // origin: markdown.mbt:315:1:39:39
 // origin-probes: mbt_div_probe=315:51,315:72,315:92
-let file_chip_ground : text::Ground = text::Ground::{ room: 6.0 / 13.2, height: 20.0 / 13.2, corner: 6.0 / 13.2, after: 0.0 }
+let file_chip_ground : text::Ground = text::ground(room=6.0 / 13.2, height=20.0 / 13.2, corner=6.0 / 13.2, after=0.0)
 
 // origin: markdown.mbt:467:1:32:32
 let image_row_least : Double = 120.0
@@ -7688,7 +7688,7 @@ pub let top_bar_title_look : view::WordsLook = view::WordsLook::{
   wrap: false,
   tracking: .ScaledPoints(-0.4),
   balance: false,
-  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+  max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
 }
 
 pub let top_bar_title_desktop_look : view::WordsLook = view::WordsLook::{
@@ -7698,7 +7698,7 @@ pub let top_bar_title_desktop_look : view::WordsLook = view::WordsLook::{
   wrap: false,
   tracking: .ScaledPoints(-0.2),
   balance: false,
-  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+  max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
 }
 
 // origin: tokens.mbt:3172:5:55:55
@@ -7709,7 +7709,7 @@ pub let home_workspace_title_look : view::WordsLook = view::WordsLook::{
   wrap: false,
   tracking: .ScaledPoints(-0.4),
   balance: false,
-  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+  max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
 }
 
 // origin: tokens_data.mbt:4:1:35:35

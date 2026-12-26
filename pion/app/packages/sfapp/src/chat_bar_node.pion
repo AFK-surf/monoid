@@ -396,7 +396,7 @@ fn chat_bar_of(b : view::View, src : sfbase::Source, r : sfbase::ChatRef, stint 
               .words(.By(title_now), loc="src/sfapp/chat_bar_node.pion@stillfail")
               .words_look(.By(fn() {
                 let th = sf::theme()
-                view::WordsLook::{ size: th.t.title, weight: 600, line: chat_title_line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+                view::WordsLook::{ size: th.t.title, weight: 600, line: chat_title_line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
               }), loc="src/sfapp/chat_bar_node.pion@stillfail")
               .ink(.By(fn() { sf::theme().p.text }), loc="src/sfapp/chat_bar_node.pion@stillfail")
               |> ignore
@@ -499,7 +499,7 @@ fn bar_middle_node(row : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
           }), loc="src/sfapp/chat_bar_node.pion@stillfail")
           .words_look(.By(fn() {
             let th = sf::theme()
-            view::WordsLook::{ size: th.t.title, weight: 600, line: chat_title_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+            view::WordsLook::{ size: th.t.title, weight: 600, line: chat_title_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
           }), loc="src/sfapp/chat_bar_node.pion@stillfail")
           .ink(.By(fn() { sf::theme().p.text }), loc="src/sfapp/chat_bar_node.pion@stillfail")
           .fit_whole(.By(fn() { !expanded() }), loc="src/sfapp/chat_bar_node.pion@stillfail")

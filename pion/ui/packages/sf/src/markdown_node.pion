@@ -1183,7 +1183,7 @@ fn md_words_node(p : view::View, md : MdNode, xs : () -> Array[MdInline], size :
       Some(f) => !f()
       Option::None => wrap
     }
-    view::WordsLook::{ size: size, weight: if weight > 0 { weight } else { 400 }, line: line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+    view::WordsLook::{ size: size, weight: if weight > 0 { weight } else { 400 }, line: line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
   }
   let set = fn(w : view::View) {
     // (what a find marks of them, as what it found and where it is change: found_marks, the one it is at counted
@@ -1737,7 +1737,7 @@ pub fn code_block_node(p : view::View, code : () -> String, lang : () -> String,
         wrap: wrap,
         tracking: view::letters_own,
         balance: false,
-        max_lines: 0, diagonal_fractions: false, tabular: Option::None
+        max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
       }
     }
     // (each of its lines a line of its own, scrolled across or wrapped: code_block's `breaks`; how they are set, inked
@@ -1955,7 +1955,7 @@ fn md_copy_words(copied : Bool) -> String {
 /// Words of `size` on one line, in 400, on lines `line` high (0: the theme's line for that size as they are drawn, the
 /// system's size of words applied first, as old text's with none said: style_words' share of their size).
 fn md_plain_look(size : Double, line : Double) -> view::WordsLook {
-  view::WordsLook::{ size: size, weight: 400, line: if line > 0.0 { line } else { -ui::tree_theme().text_line }, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+  view::WordsLook::{ size: size, weight: 400, line: if line > 0.0 { line } else { -ui::tree_theme().text_line }, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
 }
 
 ///|
@@ -2316,7 +2316,7 @@ pub fn command_tabs_node(
             wrap: false,
             tracking: view::letters_own,
             balance: false,
-            max_lines: 0, diagonal_fractions: false, tabular: Option::None
+            max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
           }
         }), loc=l)
         .ink(.By(fn() { theme().p.subtle }), loc=l)
@@ -2336,7 +2336,7 @@ pub fn command_tabs_node(
             wrap: true,
             tracking: view::letters_own,
             balance: false,
-            max_lines: 0, diagonal_fractions: false, tabular: Option::None
+            max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
           }
         }), loc=l)
         .ink(.By(fn() { theme().p.text }), loc=l)
@@ -2520,7 +2520,7 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
       if runs.is_empty() {
         return
       }
-      let look = view::WordsLook::{ size, weight: if weight > 0 { weight } else { 400 }, line: md_line(md, size), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+      let look = view::WordsLook::{ size, weight: if weight > 0 { weight } else { 400 }, line: md_line(md, size), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       let cs = typography.code_scale
       let tc = typography.text_cjk
       let cc = typography.code_cjk
@@ -2550,7 +2550,7 @@ pub fn md_piece_prewarm_specs(text : String, tree : Option[codec::Json], max_w~ 
         tracking: view::letters_own,
         balance: false,
         max_lines: 0,
-        diagonal_fractions: false,
+        diagonal_fractions: false, pretty: false,
         tabular: Option::None,
       }
       let rl = match typography.code_cjk {

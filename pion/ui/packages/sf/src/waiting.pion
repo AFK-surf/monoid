@@ -444,7 +444,7 @@ pub fn wait_line_node(parent : view::View, words : () -> String, loc~ : String =
       .words(.By(words), loc="src/controls/waiting.pion@ui")
       .words_look(.By(fn() {
         let (size, _) = ui::tree_theme().text_size(.Ui)
-        view::WordsLook::{ size: size, weight: 400, line: wait_words_line(), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: size, weight: 400, line: wait_words_line(), wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/controls/waiting.pion@ui")
       .ink(.By(fn() { if long.get() { theme().p.muted } else { alpha(theme().p.muted, 0.0) } }), loc="src/controls/waiting.pion@ui")
       |> ignore
@@ -589,7 +589,7 @@ fn wait_pill_node(parent : view::View, words : () -> String, loc~ : String = "")
       .words_look(.By(fn() {
         let th = ui::tree_theme()
         let (size, _) = th.text_size(.Meta)
-        view::WordsLook::{ size: size, weight: 400, line: 18.0, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: size, weight: 400, line: 18.0, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/controls/waiting.pion@ui")
       .ink(.By(fn() { theme().p.red }), loc="src/controls/waiting.pion@ui")
       .words_centered(.Is(true), loc="src/controls/waiting.pion@ui")

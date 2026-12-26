@@ -1,5 +1,6 @@
 import "desktop_tokens"
 import "desktop_ui"
+import "invar_icons"
 import "signals"
 import "ui"
 import "view"
@@ -25,7 +26,7 @@ pub fn pane_icon_node(parent : view::View, name : () -> String, size : Double, t
     let far = match open {
       PaneOpen::Far(far) => far
       PaneOpen::Now(now) => {
-        let way = desktop_tokens::icon_state_on(i, now, "panel-right", reach=size)
+        let way = desktop_tokens::icon_state_on(i, now, invar_icons::panel_right(), reach=size)
         fn() { if ui::reduced_motion() { if now() { 1.0 } else { 0.0 } } else { way.shown(i) } }
       }
     }
@@ -53,7 +54,7 @@ pub fn pane_icon_node(parent : view::View, name : () -> String, size : Double, t
     i.reacts(between, fn(on) {
       guard on && !made.v else { return }
       made.v = true
-      desktop_ui::AnimatedGlyph(i, name="panel-right", size~, ink_by=tint, progress=far, style=desktop_tokens::IconStyle::Invar)
+      desktop_ui::AnimatedGlyph(i, name=invar_icons::panel_right(), size~, ink_by=tint, progress=far, style=desktop_tokens::IconStyle::Invar)
       .over(.Is(true), loc="src/controls/pane_icon_node.pion@ui")
       .alpha(.By(fn() { if between() { 1.0 } else { 0.0 } }), loc="src/controls/pane_icon_node.pion@ui")
       |> ignore

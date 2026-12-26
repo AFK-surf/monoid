@@ -460,7 +460,7 @@ fn bar_tool_corner() -> view::Live[Double] {
 fn bar_words(size : ui::TextSize, line : ui::Leading, weight : Int) -> view::WordsLook {
   let th = ui::tree_theme()
   let (px, own) = th.text_size(size)
-  view::WordsLook::{ size: px, weight: weight, line: th.leading(line).unwrap_or(own), wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+  view::WordsLook::{ size: px, weight: weight, line: th.leading(line).unwrap_or(own), wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
 }
 
 ///|
@@ -641,7 +641,7 @@ pub fn viewer_coming_node(parent : view::View, got : () -> Option[(Double, Optio
       }), loc="src/controls/viewer_bar_node.pion@ui")
       .words_look(.By(fn() {
         let (size, line) = ui::tree_theme().text_size(.Meta)
-        view::WordsLook::{ size: size, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: size, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/controls/viewer_bar_node.pion@ui")
       .ink(.By(fn() { ink().muted }), loc="src/controls/viewer_bar_node.pion@ui")
       |> ignore

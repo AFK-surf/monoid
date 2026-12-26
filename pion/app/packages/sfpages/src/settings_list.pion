@@ -1315,7 +1315,7 @@ fn space_mark_node(parent : view::View, side : Double, emoji : () -> String, ico
     l.box(fn(w) {
       w
       .words(.By(fn() { sf::initial(name()) }), loc="src/sfpages/settings_list.pion@stillfail")
-      .words_look(.Is(view::WordsLook::{ size: side / 2.0, weight: 600, line: side / 2.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/sfpages/settings_list.pion@stillfail")
+      .words_look(.Is(view::WordsLook::{ size: side / 2.0, weight: 600, line: side / 2.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }), loc="src/sfpages/settings_list.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_list.pion@stillfail")
       .words_optical_ink(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
       |> ignore

@@ -437,10 +437,14 @@ test "wide: Google Vertex AI way shows and pasting multi-line service account JS
   let sent = collections::arr_filter(calls2, fn(m) { m.name == "profile.flow.edit" && settings::field(settings::field(Some(m.params), "input"), "key") is Some(_) })
   if !(sent.length() > 0) { panic("assertion failed at desk_profile_wbtest.mbt:368: pasting multi-line JSON sent profile.flow.edit") }
   let got = settings::text(settings::field(Some(sent[sent.length() - 1].params), "input"), "key")
-  if !(got == sa) { panic("assert_eq failed at desk_profile_wbtest.mbt:370: multi-line JSON reached profile.flow.edit verbatim") }
+  // (a field of one line holds a space for each line break pasted; one inside a JSON string is written \n, never a break,
+  // so the key says the same)
+  if got.contains("\n") { panic("a line break in a field of one line") }
   let parsed = match codec::parse_json(got) { Ok(v) => v, Err(_) => halt::saying("pasted key did not parse as JSON", loc="src/sfapp/desk_profile_wbtest.mbt:371:98-371:146@stillfail") }
   if !(settings::text(Some(parsed), "type") == "service_account") { panic("assert_eq failed at desk_profile_wbtest.mbt:372") }
   if !(settings::text(Some(parsed), "project_id") == "demo-proj") { panic("assert_eq failed at desk_profile_wbtest.mbt:373") }
+  if !(settings::text(Some(parsed), "client_email") == "bot@demo-proj.iam.gserviceaccount.com") { panic("the account pasted is another") }
+  if !(settings::text(Some(parsed), "private_key") == "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n") { panic("the private key pasted is another") }
 }
 
 ///|

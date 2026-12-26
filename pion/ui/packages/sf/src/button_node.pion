@@ -359,7 +359,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
     let words_size = signals::untracked(theme).t.ui
     let words_look = {
       let th = signals::untracked(theme)
-      view::WordsLook::{ size: words_size, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+      view::WordsLook::{ size: words_size, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: wrap, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
     }
     // (a spinner in the middle of `room`'s height, as far in as `shown` says: faded and grown from `about`, gone as the
     // tick comes)

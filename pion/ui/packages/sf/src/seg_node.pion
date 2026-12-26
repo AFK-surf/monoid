@@ -88,7 +88,7 @@ fn comma_segmented_node(parent : view::View, labels : () -> Array[String], chose
               .words(.By(fn() { collections::arr_get(labels(), idx).unwrap_or("") }), loc="src/controls/seg_node.pion@ui")
               .words_look(.By(fn() {
                 let sz = text_size()
-                view::WordsLook::{ size: sz, weight: 500, line: ui::tree_theme().text_line * sz, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+                view::WordsLook::{ size: sz, weight: 500, line: ui::tree_theme().text_line * sz, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
               }), loc="src/controls/seg_node.pion@ui")
               .ink(.By(fn() {
                 let p = theme().p
@@ -239,7 +239,7 @@ pub fn seg_node(parent : view::View, labels : () -> Array[String], chosen : () -
               .words(.By(words), loc="src/controls/seg_node.pion@ui")
               .words_look(.By(fn() {
                 let size = theme().t.ui
-                view::WordsLook::{ size: size, weight: 500, line: ui::tree_theme().text_line * size, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+                view::WordsLook::{ size: size, weight: 500, line: ui::tree_theme().text_line * size, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
               }), loc="src/controls/seg_node.pion@ui")
               .ink(.By(ink), loc="src/controls/seg_node.pion@ui")
               |> ignore
@@ -379,7 +379,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
             } else {
               (node_sp_of(w, node_sp(w, size) * k), node_sp_of(w, node_sp(w, line) * k))
             }
-            view::WordsLook::{ size: size, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+            view::WordsLook::{ size: size, weight: 400, line: line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
           }), loc="src/controls/seg_node.pion@ui")
           .ink(.By(fn() {
             let lit = dclamp(1.0 - (thumb.dd.value(w) - idx_f).abs(), 0.0, 1.0)

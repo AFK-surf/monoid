@@ -187,7 +187,7 @@ pub fn bar_menu_node(parent : view::View, keys : () -> Array[String], icon : (St
           .words(.By(fn() { name(key) }), loc="src/controls/bar_menu_node.pion@ui")
           .words_look(.By(fn() {
             let t = theme().t
-            view::WordsLook::{ size: t.ui, weight: 400, line: t.ui_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+            view::WordsLook::{ size: t.ui, weight: 400, line: t.ui_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
           }), loc="src/controls/bar_menu_node.pion@ui")
           .ink(.By(ink), loc="src/controls/bar_menu_node.pion@ui")
           |> ignore

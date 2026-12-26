@@ -44,7 +44,7 @@ fn reveal_pair(on : signals::Signal[Bool], node : Bool) -> ui::Tester {
           // (as the old one's words are set: the meta's size and its own line)
           let (size, line) = signals::untracked(fn() { ui::tree_theme().text_size(.Meta) })
           h
-          .words(.Is(reveal_words), look=view::WordsLook::{ size: size, weight: 400, line: line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }, loc="src/controls/reveal_node_wbtest.mbt:43:11-44:140@ui")
+          .words(.Is(reveal_words), look=view::WordsLook::{ size: size, weight: 400, line: line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }, loc="src/controls/reveal_node_wbtest.mbt:43:11-44:140@ui")
           .ink(.By(fn() { ui::tree_theme().color(.Muted) }), loc="src/controls/reveal_node_wbtest.mbt:43:11-45:59@ui")
           .words_centered(.Is(true), loc="src/controls/reveal_node_wbtest.mbt:43:11-46:36@ui")
           |> ignore
@@ -97,7 +97,7 @@ fn node_room(on : signals::Signal[Bool], width : signals::Signal[Double], words 
       room_at.v = Some(motion::reveal_node(b, fn() { on.get() }, fn(h) {
         let (size, line) = signals::untracked(fn() { ui::tree_theme().text_size(.Meta) })
         h.box(fn(w) {
-          w.words(.By(fn() { words.get() }), look=view::WordsLook::{ size: size, weight: 400, line: line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }, loc="src/controls/reveal_node_wbtest.mbt:107:13-107:151@ui").words_centered(.Is(true), loc="src/controls/reveal_node_wbtest.mbt:107:13-107:176@ui") |> ignore
+          w.words(.By(fn() { words.get() }), look=view::WordsLook::{ size: size, weight: 400, line: line, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }, loc="src/controls/reveal_node_wbtest.mbt:107:13-107:151@ui").words_centered(.Is(true), loc="src/controls/reveal_node_wbtest.mbt:107:13-107:176@ui") |> ignore
         }, loc="src/controls/reveal_node_wbtest.mbt:106:11-108:13@ui")
         |> ignore
         h.box(fn(k) {

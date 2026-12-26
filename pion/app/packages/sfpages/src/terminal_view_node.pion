@@ -1590,7 +1590,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
                 wrap: false,
                 tracking: view::letters_own,
                 balance: false,
-                max_lines: 0, diagonal_fractions: false, tabular: Option::None
+                max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
               }
             }), loc="src/sfpages/terminal_view_node.pion@stillfail")
             .ink(.By(fn() { sf::theme().p.text }), loc="src/sfpages/terminal_view_node.pion@stillfail")
@@ -1710,7 +1710,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
                   wrap: true,
                   tracking: view::letters_own,
                   balance: false,
-                  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+                  max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
                 }
               }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_centered(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
@@ -1737,7 +1737,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
                   wrap: said_why,
                   tracking: view::letters_own,
                   balance: false,
-                  max_lines: if said_why { 4 } else { 1 }, diagonal_fractions: false, tabular: Option::None
+                  max_lines: if said_why { 4 } else { 1 }, diagonal_fractions: false, pretty: false, tabular: Option::None
                 }
               }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .words_centered(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail")
@@ -1789,7 +1789,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
                   wrap: false,
                   tracking: view::letters_own,
                   balance: false,
-                  max_lines: 0, diagonal_fractions: false, tabular: Option::None
+                  max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
                 }
               }), loc="src/sfpages/terminal_view_node.pion@stillfail")
               .ink(.By(fn() { if sf::theme().dark { 0x16171AFFL } else { sf::theme().p.on_primary } }), loc="src/sfpages/terminal_view_node.pion@stillfail")
