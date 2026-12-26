@@ -324,8 +324,11 @@ export class UseIndex {
   readonly #previousGone: Promise<void> | null;
   readonly #priority: SharedArrayBuffer | undefined;
   readonly #binary: string | undefined;
+  readonly #terminating = new Set<Promise<void>>();
   #worker: MbUseReader | null = null;
+  #previousReady: boolean;
   #closed = false;
+  #closing: Promise<void> | null = null;
   #stopped!: () => void;
   readonly #whenStopped = new Promise<void>((resolve) => { this.#stopped = resolve; });
   #next = 0;
@@ -336,6 +339,7 @@ export class UseIndex {
     this.#db = db;
     this.#after = options.after ?? wall.after;
     this.#previousGone = options.previousGone ?? null;
+    this.#previousReady = this.#previousGone === null;
     this.#priority = options.priority;
     this.#binary = options.binary;
     initializeUseIndex(db);
@@ -343,8 +347,13 @@ export class UseIndex {
     this.#path = db.location();
     if (this.#path !== null) {
       if (this.#previousGone === null) this.#start();
-      else void this.#previousGone.then(() => { if (!this.#closed) this.#start(); }).catch((error) => {
-        log.error("vault", "the use reader could not start", { error: (error as Error).message });
+      else void this.#previousGone.then(() => {
+        this.#previousReady = true;
+        if (!this.#closed) this.#start();
+      }).catch((error) => {
+        if (!this.#closed) {
+          log.error("vault", "the use reader could not start", { error: error instanceof Error ? error.message : String(error) });
+        }
       });
     }
   }
@@ -401,6 +410,15 @@ export class UseIndex {
     return worker !== null && this.#waiting.size === 0 && worker.idle();
   }
 
+  #retireWorker(worker: MbUseReader): Promise<void> {
+    let done!: Promise<void>;
+    done = worker.terminate().then(() => undefined, () => undefined).finally(() => {
+      this.#terminating.delete(done);
+    });
+    this.#terminating.add(done);
+    return done;
+  }
+
   #letGo(): void {
     this.#idle?.();
     this.#idle = null;
@@ -408,7 +426,7 @@ export class UseIndex {
     if (worker === null) return;
     this.#known = worker.settled;
     this.#worker = null;
-    void worker.terminate();
+    void this.#retireWorker(worker);
   }
 
   /// Nothing asked of the reader and its background done: it goes after IDLE_MS unless asked again. Kept from
@@ -454,7 +472,7 @@ export class UseIndex {
   }
 
   async #ask(q: UseRead | PendingPrepare): Promise<UseAnswer> {
-    if (this.#previousGone !== null) await Promise.race([this.#previousGone, this.#whenStopped]);
+    if (this.#previousGone !== null && !this.#previousReady) await Promise.race([this.#previousGone, this.#whenStopped]);
     if (this.#closed) throw new Error("station stopping");
     return new Promise((resolve, reject) => {
       try {
@@ -470,11 +488,18 @@ export class UseIndex {
     });
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    if (this.#closing !== null) return this.#closing;
     this.#closed = true;
     this.#idle?.();
     this.#idle = null;
     this.#stopped();
-    if (this.#worker !== null) await this.#worker.terminate();
+    const worker = this.#worker;
+    this.#worker = null;
+    for (const waiting of this.#waiting.values()) waiting.reject(new Error("station stopping"));
+    this.#waiting.clear();
+    if (worker !== null) void this.#retireWorker(worker);
+    this.#closing = Promise.all([...this.#terminating]).then(() => undefined);
+    return this.#closing;
   }
 }

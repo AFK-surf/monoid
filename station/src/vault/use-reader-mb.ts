@@ -24,6 +24,8 @@ export class MbUseReader extends EventEmitter {
   #reboxComplete = false;
   #reboxTurn = true;
   #scheduled = false;
+  #cancelScheduled: (() => void) | null = null;
+  #probing = 0;
   #foregroundWaiting = false;
   #stepping = false;
   #exited = false;
@@ -44,9 +46,13 @@ export class MbUseReader extends EventEmitter {
       readerTelemetry.recordCall(this.#process.engine, this.#process.mode, wall.now() - entry.at, reply.error === undefined);
       entry.resolve(reply);
     });
-    this.#process.on("error", (error) => this.emit("error", error));
+    this.#process.on("error", (error) => {
+      if (this.listenerCount("error") > 0) this.emit("error", error);
+      else log.warn("vault", "the use reader failed", { error: error.message });
+    });
     this.#process.on("exit", (code) => {
       this.#exited = true;
+      this.#clearScheduled();
       const now = wall.now();
       for (const entry of this.#replies.splice(0)) {
         if (!this.#terminated) readerTelemetry.recordCall(this.#process.engine, this.#process.mode, now - entry.at, false);
@@ -55,6 +61,12 @@ export class MbUseReader extends EventEmitter {
       this.emit("exit", code);
     });
     this.#schedule();
+  }
+
+  #clearScheduled(): void {
+    this.#cancelScheduled?.();
+    this.#cancelScheduled = null;
+    this.#scheduled = false;
   }
 
   #ask(op: string, q?: UseRead | PendingPrepare): Promise<Reply> {
@@ -66,6 +78,7 @@ export class MbUseReader extends EventEmitter {
   /// A ready answer is a read: no permit, no pause.
   async #answerIfReady(q: UseRead | PendingPrepare): Promise<"answered" | "unready" | "busy"> {
     const reply = await this.#ask("ready", q);
+    if (this.#exited) return "answered";
     if (reply.busy) return "busy";
     if (reply.error !== undefined) { this.emit("message", { id: q.id, error: reply.error } satisfies UseAnswer); return "answered"; }
     if (reply.answered === undefined) return "unready";
@@ -81,7 +94,7 @@ export class MbUseReader extends EventEmitter {
   /// Nothing asked of it, nothing of the background left, and no step under way (so no permit held): it may be let go.
   /// Told as `idle` once a step leaves it so.
   idle(): boolean {
-    return !this.#exited && !this.#scheduled && !this.#stepping && this.#replies.length === 0 && !this.#more();
+    return !this.#exited && !this.#scheduled && !this.#stepping && this.#probing === 0 && this.#replies.length === 0 && !this.#more();
   }
   #pause(): number { return this.#waiting.length > 1 ? REQUEST_BACKFILL_PAUSE_MS : BACKFILL_PAUSE_MS; }
 
@@ -89,12 +102,17 @@ export class MbUseReader extends EventEmitter {
     if (this.#scheduled || this.#exited) return;
     this.#scheduled = true;
     const run = () => {
+      this.#cancelScheduled = null;
+      if (this.#exited) { this.#scheduled = false; return; }
       this.#stepping = true;
       void this.#step().catch((error) => log.error("vault", "the use reader stopped", { error: (error as Error).message }))
         .finally(() => { this.#stepping = false; if (this.idle()) this.emit("idle"); });
     };
-    if (delay > 0) wall.after(delay, run);
-    else setImmediate(run);
+    if (delay > 0) this.#cancelScheduled = wall.after(delay, run);
+    else {
+      const id = setImmediate(run);
+      this.#cancelScheduled = () => clearImmediate(id);
+    }
   }
 
   async #step(): Promise<void> {
@@ -103,6 +121,7 @@ export class MbUseReader extends EventEmitter {
     const q = this.#waiting.shift();
     if (q) {
       const answer = await this.#answerIfReady(q);
+      if (this.#exited) return;
       if (answer === "answered") {
         if (this.#more()) this.#schedule(this.#waiting.length ? REQUEST_BACKFILL_PAUSE_MS : BACKFILL_PAUSE_MS);
         return;
@@ -126,6 +145,7 @@ export class MbUseReader extends EventEmitter {
     try {
       if (q) {
         const reply = await this.#ask("prepare", q);
+        if (this.#exited) return;
         if (reply.busy) { this.#waiting.push(q); this.#schedule(this.#pause()); return; }
         if (reply.error !== undefined) this.emit("message", { id: q.id, error: reply.error } satisfies UseAnswer);
         else if (!reply.complete) this.#waiting.push(q); // (other workspaces get a turn between this one's batches)
@@ -133,6 +153,7 @@ export class MbUseReader extends EventEmitter {
         else this.emit("message", { id: q.id, bodies: reply.bodies ?? [] } satisfies UseAnswer);
       } else if (!this.#reboxComplete && (this.#backgroundComplete || this.#reboxTurn)) {
         const reply = await this.#ask("rebox");
+        if (this.#exited) return;
         if (reply.busy) { this.#schedule(this.#pause()); return; }
         if (reply.error !== undefined) {
           log.error("vault", "the recovery index backfill stopped", { error: reply.error });
@@ -140,6 +161,7 @@ export class MbUseReader extends EventEmitter {
         } else { this.#reboxComplete = reply.done === true; this.#reboxTurn = false; }
       } else if (!this.#backgroundComplete) {
         const reply = await this.#ask("uses");
+        if (this.#exited) return;
         if (reply.busy) { this.#schedule(this.#pause()); return; }
         if (reply.error !== undefined) {
           // (a broken old request must not keep another workspace's prepared page from being read)
@@ -148,16 +170,26 @@ export class MbUseReader extends EventEmitter {
         } else { this.#backgroundComplete = reply.done === true; this.#reboxTurn = true; }
       }
     } finally { giveBackfill(this.#priority, this.threadId); }
-    if (this.#more()) this.#schedule(this.#waiting.length ? REQUEST_BACKFILL_PAUSE_MS : BACKFILL_PAUSE_MS);
+    if (!this.#exited && this.#more()) this.#schedule(this.#waiting.length ? REQUEST_BACKFILL_PAUSE_MS : BACKFILL_PAUSE_MS);
   }
 
   postMessage(q: UseRead | PendingPrepare) {
+    if (this.#exited) return;
     this.#foregroundWaiting = false;
+    this.#probing += 1;
     // (a ready read is served without disturbing the background's pacing)
-    void this.#answerIfReady(q).then((answer) => {
-      if (answer === "answered") return;
-      this.#waiting.push(q);
-      this.#schedule();
+    void this.#ask("ready", q).then((reply) => {
+      if (this.#exited) { this.#probing -= 1; return; }
+      if (reply.busy || (reply.error === undefined && reply.answered === undefined)) {
+        this.#waiting.push(q);
+        this.#schedule();
+        this.#probing -= 1;
+        return;
+      }
+      this.#probing -= 1;
+      if (reply.error !== undefined) this.emit("message", { id: q.id, error: reply.error } satisfies UseAnswer);
+      else this.emit("message", reply.answered);
+      if (this.idle()) this.emit("idle");
     });
   }
 
@@ -165,6 +197,7 @@ export class MbUseReader extends EventEmitter {
 
   terminate(): Promise<number> {
     this.#terminated = true;
+    this.#clearScheduled();
     return this.#process.terminate();
   }
 }
