@@ -106,8 +106,17 @@ export function hasSupportedGraphics(
   checkWebgl2: () => boolean,
   checkWebgpu?: () => boolean,
 ): boolean {
-  if (checkWebgl2()) return true;
-  return wantsWebgpu(search) && checkWebgpu?.() === true;
+  try {
+    if (checkWebgl2()) return true;
+  } catch {
+    // WebGL 2 probe threw: fall through to explicit WebGPU check if requested.
+  }
+  if (!wantsWebgpu(search)) return false;
+  try {
+    return checkWebgpu?.() === true;
+  } catch {
+    return false;
+  }
 }
 
 /** Whether this browser can draw the app with either WebGL 2 or WebGPU. */
@@ -124,7 +133,11 @@ export function hasWasmJspi(
     ? (WebAssembly as { Suspending?: unknown; promising?: unknown })
     : null,
 ): boolean {
-  return typeof wasm?.Suspending === "function" && typeof wasm?.promising === "function";
+  try {
+    return typeof wasm?.Suspending === "function" && typeof wasm?.promising === "function";
+  } catch {
+    return false;
+  }
 }
 
 /** The browser as far as its steps differ: Chromium's ones by the scheme their settings pages are on. */
@@ -142,7 +155,7 @@ export function browserOf(ua: string, brave = false): Browser {
   if (!phone && /Edg\//.test(ua)) return { kind: "chromium", name: "Edge", scheme: "edge" };
   if (!phone && /OPR\//.test(ua)) return { kind: "chromium", name: "Opera", scheme: "opera" };
   if (!phone && /Chrome\//.test(ua)) return brave ? { kind: "chromium", name: "Brave", scheme: "brave" } : { kind: "chromium", name: "Chrome", scheme: "chrome" };
-  if (/Safari\//.test(ua) && !/Chrome\/|CriOS\/|EdgiOS\//.test(ua)) return { kind: "safari" };
+  if (/Safari\//.test(ua) && !/Chrome\/|CriOS\/|EdgiOS\/|OPiOS\/|OPR\/|EdgA\/|Edg\//.test(ua)) return { kind: "safari" };
   return { kind: "other" };
 }
 
@@ -185,17 +198,73 @@ export function chineseFor(navigatorLanguage: string, kept: string | null): bool
 /** Han and kana: no space between two of them (Hangul is spaced as words are). */
 const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
+function firstCodePoint(s: string): string {
+  const cp = s.codePointAt(0);
+  return cp === undefined ? "" : String.fromCodePoint(cp);
+}
+
+function lastCodePoint(s: string): string {
+  if (s.length === 0) return "";
+  const last = s.charCodeAt(s.length - 1);
+  if (s.length >= 2 && last >= 0xdc00 && last <= 0xdfff) {
+    const prev = s.charCodeAt(s.length - 2);
+    if (prev >= 0xd800 && prev <= 0xdbff) return s.slice(s.length - 2);
+  }
+  return s.slice(s.length - 1);
+}
+
+function ownString(map: Record<string, string> | undefined, key: string): string | undefined {
+  if (!map || !Object.hasOwn(map, key)) return undefined;
+  const v = map[key];
+  return typeof v === "string" ? v : undefined;
+}
+
 /** The catalog's text for `key` in `lang` (English's where it has none), its `{names}` filled from `args`. The space the
  *  text puts between a name and CJK words goes where what is put in is CJK too: "Chrome 现在", "这个浏览器现在". */
 export function bootText(lang: Lang, key: string, args: Record<string, string> = {}): string {
-  const text = WORDS[lang][key] ?? WORDS.en[key] ?? key;
-  return text.replace(/( ?)\{(\w+)\}( ?)/g, (whole: string, before: string, name: string, after: string, at: number) => {
-    const value = args[name];
-    if (value === undefined) return whole;
-    const lead = before !== "" && UNSPACED.test(text[at - 1] ?? "") && UNSPACED.test(value[0] ?? "") ? "" : before;
-    const trail = after !== "" && UNSPACED.test(value.at(-1) ?? "") && UNSPACED.test(text[at + whole.length] ?? "") ? "" : after;
-    return lead + value + trail;
-  });
+  const dict = Object.hasOwn(WORDS, lang) ? WORDS[lang] : undefined;
+  const text = ownString(dict, key) ?? ownString(WORDS.en, key) ?? key;
+  const parts: { kind: "lit" | "arg"; text: string }[] = [];
+  let at = 0;
+  for (const m of text.matchAll(/\{(\w+)\}/g)) {
+    const start = m.index;
+    if (start > at) parts.push({ kind: "lit", text: text.slice(at, start) });
+    const value = ownString(args, m[1]!);
+    if (value !== undefined) parts.push({ kind: "arg", text: value });
+    else parts.push({ kind: "lit", text: m[0] });
+    at = start + m[0].length;
+  }
+  if (at < text.length) parts.push({ kind: "lit", text: text.slice(at) });
+
+  let out = "";
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    if (part.kind === "arg") {
+      out += part.text;
+      continue;
+    }
+    let chunk = part.text;
+    const prev = i > 0 ? parts[i - 1]! : null;
+    const next = i + 1 < parts.length ? parts[i + 1]! : null;
+    if (chunk === " " && prev?.kind === "arg" && next?.kind === "arg") {
+      if (UNSPACED.test(lastCodePoint(prev.text)) && UNSPACED.test(firstCodePoint(next.text))) {
+        continue;
+      }
+    } else {
+      if (prev?.kind === "arg" && chunk.startsWith(" ") && chunk.length > 1) {
+        if (UNSPACED.test(lastCodePoint(prev.text)) && UNSPACED.test(firstCodePoint(chunk.slice(1)))) {
+          chunk = chunk.slice(1);
+        }
+      }
+      if (next?.kind === "arg" && chunk.endsWith(" ") && chunk.length > 1) {
+        if (UNSPACED.test(lastCodePoint(chunk.slice(0, -1))) && UNSPACED.test(firstCodePoint(next.text))) {
+          chunk = chunk.slice(0, -1);
+        }
+      }
+    }
+    out += chunk;
+  }
+  return out;
 }
 
 /** A part of a step's words: plain, or the name of a setting or a button (drawn stronger). */
