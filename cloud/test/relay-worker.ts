@@ -54,11 +54,21 @@ export default {
 declare const TEST_NOW_MS: number | null;
 if (TEST_NOW_MS !== null) clock.now = () => TEST_NOW_MS;
 
+let nextBudgetInstance = 0;
+
 export class RelayBudget extends ProductionRelayBudget {
+  readonly #instanceId = ++nextBudgetInstance;
   constructor(ctx: DurableObjectState, env: ConstructorParameters<typeof ProductionRelayBudget>[1]) {
     super(ctx, isolatedRelayEnv(env as unknown as Record<string, unknown>) as unknown as ConstructorParameters<typeof ProductionRelayBudget>[1]);
   }
   protected override connections = TEST_CONNECTIONS;
+  instanceId(): number {
+    return this.#instanceId;
+  }
+  /** Forces workerd to evict this DO instance while keeping committed SQLite/KV storage and alarms intact. */
+  evict(): void {
+    this.ctx.abort("test-evict");
+  }
   exhaustBudget(kind: "bytes" | "frames" = "bytes") {
     // The budget is counted in memory and written now and then: exhausting it means both.
     const q = this.load();

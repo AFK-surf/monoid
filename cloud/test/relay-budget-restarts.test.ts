@@ -303,3 +303,137 @@ test("scrape failure at full confirmed load refuses new admissions without doubl
 
   for (const socket of sockets) socket.close();
 });
+
+async function recreateBudget(budgets: any, prior: any) {
+  const beforeId = await prior.instanceId();
+  await prior.evict().catch(() => {});
+  const fresh = budgets.get(budgets.idFromName("primary"));
+  const afterId = await fresh.instanceId();
+  assert.ok(afterId > beforeId, `expected fresh RelayBudget DO instance (${afterId} > ${beforeId})`);
+  return fresh;
+}
+
+test("RelayBudget preserves unconfirmed reservations and retry alarm across DO eviction/recreation", async (t) => {
+  const h = await harness({ noGoogle: true });
+  t.after(async () => {
+    await h.close();
+  });
+  const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+  const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+  const relay = relays.get(relays.idFromName("primary"));
+  let budget = budgets.get(budgets.idFromName("primary"));
+
+  // 1. First admission leaves q.seen at 0/0; recreate the DO instance (preserving storage), then fail the 60s poll.
+  const first = await openRelay(h);
+  assert.equal(first.status, 101);
+  const closed = new Promise<number>((resolve) => first.webSocket!.addEventListener("close", (e) => resolve(e.code), { once: true }));
+  assert.notEqual(await budget.alarmAt(), null);
+
+  budget = await recreateBudget(budgets, budget);
+  await budget.advanceClock(60);
+  await relay.failReads(1);
+  await budget.poll();
+  assert.notEqual(await budget.alarmAt(), null, "failed 60s poll after DO recreation must keep monitoring alarm scheduled");
+
+  // Confirm next successful poll after crossing daily cap destroys the relay.
+  await budget.advanceClock(60);
+  await relay.carried(LIMITS.bytesPerDay);
+  await budget.poll();
+  assert.equal(await relay.destroyCount(), 1);
+  assert.equal(await closed, 1012);
+});
+
+test("RelayBudget enforces capacity for pending dials across DO eviction/recreation", async (t) => {
+  const h = await harness({ noGoogle: true });
+  t.after(async () => {
+    await h.close();
+  });
+  const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+  const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+  const relay = relays.get(relays.idFromName("primary"));
+  let budget = budgets.get(budgets.idFromName("primary"));
+
+  // Fill to TEST_CONNECTIONS - 1 and confirm via poll.
+  const sockets: NonNullable<Awaited<ReturnType<typeof h.fetch>>["webSocket"]>[] = [];
+  for (let i = 0; i < TEST_CONNECTIONS - 1; i++) {
+    const response = await openRelay(h);
+    assert.equal(response.status, 101);
+    sockets.push(response.webSocket!);
+  }
+  await budget.poll();
+
+  // Hold the TEST_CONNECTIONS-th dial in flight, then recreate the RelayBudget DO instance before it reaches Relay.
+  await relay.hold();
+  const inFlight = h.fetch("/relay", { headers: upgrade });
+  await relay.arrived(1);
+
+  budget = await recreateBudget(budgets, budget);
+
+  // While the pending dial is still in flight, a fresh DO instance must refuse TEST_CONNECTIONS + 1.
+  const overflowPromise = h.fetch("/relay", { headers: upgrade });
+  await Promise.race([overflowPromise, relay.arrived(2)]);
+  await relay.release();
+
+  const [heldRes, overflow] = await Promise.all([inFlight, overflowPromise]);
+  assert.equal(overflow.status, 429, "recreated RelayBudget DO must not admit past cap while a dial is pending");
+  assert.equal(heldRes.status, 101);
+  heldRes.webSocket!.accept();
+  sockets.push(heldRes.webSocket!);
+  for (const socket of sockets) socket.close();
+});
+
+test("RelayBudget retains unconfirmed reservations past the 20s DIAL_MS boundary when scrapes fail, clearing only on confirmed sample or stop", async (t) => {
+  const h = await harness({ noGoogle: true });
+  t.after(async () => {
+    await h.close();
+  });
+  const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+  const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+  const relay = relays.get(relays.idFromName("primary"));
+  let budget = budgets.get(budgets.idFromName("primary"));
+
+  // Confirm TEST_CONNECTIONS - 1 open connections via poll.
+  const sockets: NonNullable<Awaited<ReturnType<typeof h.fetch>>["webSocket"]>[] = [];
+  for (let i = 0; i < TEST_CONNECTIONS - 1; i++) {
+    const response = await openRelay(h);
+    assert.equal(response.status, 101);
+    sockets.push(response.webSocket!);
+  }
+  await budget.poll();
+
+  // Admit the TEST_CONNECTIONS-th connection (succeeds on Relay) without any subsequent successful poll.
+  const last = await openRelay(h);
+  assert.equal(last.status, 101);
+  sockets.push(last.webSocket!);
+
+  // Advance >= 20s (past DIAL_MS) and fail scrapes without DO recreation first, then across DO recreation too.
+  await budget.advanceClock(25);
+  await relay.failReads(2);
+  assert.equal((await h.fetch("/relay", { headers: upgrade })).status, 429, "failed scrape at >=20s must not drop unconfirmed reservation and admit past cap");
+  await budget.poll();
+  assert.notEqual(await budget.alarmAt(), null, "failed alarm at >=20s must stay scheduled while reservation is unconfirmed");
+
+  // Recreate DO while still past DIAL_MS and fail scrape again: reservation must still hold.
+  budget = await recreateBudget(budgets, budget);
+  await relay.failReads(1);
+  assert.equal((await h.fetch("/relay", { headers: upgrade })).status, 429, "recreated DO with failed scrape at >=20s must retain unconfirmed reservation");
+
+  // Once a confirmed sample succeeds after closing a socket, the slot is released cleanly.
+  sockets.pop()!.close();
+  await relay.disconnected(1);
+  await budget.poll();
+  const replacement = await openRelay(h);
+  assert.equal(replacement.status, 101);
+  sockets.push(replacement.webSocket!);
+  assert.equal((await h.fetch("/relay", { headers: upgrade })).status, 429);
+
+  // Explicit stop clears expired reservations past DIAL_MS and restores full capacity.
+  for (const socket of sockets) socket.close();
+  await relay.stopProcess();
+  await budget.advanceClock(25);
+  await budget.poll();
+  assert.equal(await budget.alarmAt(), null);
+  const reopened = await openRelay(h);
+  assert.equal(reopened.status, 101);
+  reopened.webSocket!.close();
+});

@@ -11,6 +11,8 @@ export type Refusal = { open: number; dialing: number; connects: number; bytes: 
 /** Today's traffic as the budget counts it, and the limits it holds it to (standing). */
 export type BudgetStanding = { bytes: number; frames: number; limitBytes: number; limitFrames: number; exhausted: boolean };
 
+export type PendingDial = { at: number; accepts: number };
+
 export type Quota = {
   minute: number;
   connects: number;
@@ -25,6 +27,8 @@ export type Quota = {
   seen?: Counters;
   /** How the day's traffic was counted (COUNTING); a count from before it is not believed. */
   counting?: number;
+  /** Connections admitted since the last confirmed sample (`accepts` = relay's accept count when admitted). */
+  pending?: PendingDial[];
 };
 
 /** 5: only bytes sent are counted (what Containers charge for, 2026-11-20). A running process's new count is below the
@@ -59,17 +63,17 @@ export class RelayBudget extends DurableObject<Env> {
   protected quota: Quota | undefined;
   /** Connections open at once at most (LIMITS.connections; the tests' fewer, not to open thousands). */
   protected connections = LIMITS.connections;
-  /** Connections admitted in the last DIAL_MS, with the relay's accept count then: those not yet accepted still count. */
-  private pending: { at: number; accepts: number }[] = [];
-  /** Whether an admission occurred since the last definitive scrape with zero pending dials. */
-  private unconfirmed = false;
 
   /** Keep only still-reachable pending dials (< DIAL_MS), anchored to the next process's zero accept count. */
-  private reanchorPending(): void {
+  private reanchorPending(q: Quota): void {
     const now = clock.now();
-    this.pending = this.pending
+    q.pending = (q.pending ?? [])
       .filter((p) => now - p.at < DIAL_MS)
       .map((p) => ({ at: p.at, accepts: 0 }));
+  }
+
+  private dialingCount(pending: PendingDial[], accepts: number): number {
+    return pending.length ? Math.min(pending.length, Math.max(0, pending.length - (accepts - pending[0]!.accepts))) : 0;
   }
 
   protected load(): Quota {
@@ -77,7 +81,7 @@ export class RelayBudget extends DurableObject<Env> {
     const minute = Math.floor(now / 60),
       day = Math.floor(now / 86400);
     const kept = (this.quota ??= this.ctx.storage.kv.get<Quota>("quota"));
-    const q = (this.quota = kept?.counting === COUNTING ? kept : { minute, connects: 0, day, bytes: 0, at: now, frames: 0, counting: COUNTING });
+    const q = (this.quota = kept?.counting === COUNTING ? kept : { minute, connects: 0, day, bytes: 0, at: now, frames: 0, counting: COUNTING, pending: [] });
     if (q.minute !== minute) {
       q.minute = minute;
       q.connects = 0;
@@ -88,6 +92,7 @@ export class RelayBudget extends DurableObject<Env> {
       q.frames = 0;
     }
     q.frames ??= 0;
+    q.pending ??= [];
     q.at = now;
     return q;
   }
@@ -139,7 +144,7 @@ export class RelayBudget extends DurableObject<Env> {
           counters.frames < q.seen.frames ||
           counters.accepts < q.seen.accepts ||
           counters.disconnects < q.seen.disconnects);
-      if (restarted) this.reanchorPending();
+      if (restarted) this.reanchorPending(q);
       const seen = !q.seen ? counters : restarted ? ZERO_COUNTERS : q.seen;
       q.bytes += counters.bytes - seen.bytes;
       q.frames = (q.frames ?? 0) + counters.frames - seen.frames;
@@ -147,8 +152,7 @@ export class RelayBudget extends DurableObject<Env> {
     } else if (result.status === "stopped") {
       // A stopped container has no live process; retain only still-reachable pending dials (< DIAL_MS)
       // anchored to zero so in-flight dials cannot overshoot capacity when the container restarts.
-      this.reanchorPending();
-      this.unconfirmed = this.pending.length > 0;
+      this.reanchorPending(q);
       q.seen = { ...ZERO_COUNTERS };
     }
     return result;
@@ -161,20 +165,23 @@ export class RelayBudget extends DurableObject<Env> {
     const read = await this.read();
     const q = this.load();
     const now = clock.now();
-    this.pending = this.pending.filter((p) => now - p.at < DIAL_MS);
+    // Prune expired pending dials only on a confirmed sample or explicit stop. When a scrape fails,
+    // retain all reservations granted since the last confirmed sample so capacity cannot be exceeded past DIAL_MS.
+    if (read.status !== "error") {
+      q.pending = (q.pending ?? []).filter((p) => now - p.at < DIAL_MS);
+    }
+    const pending = (q.pending ??= []);
     const known = read.status === "ok" ? read.counters : read.status === "error" ? (q.seen ?? ZERO_COUNTERS) : ZERO_COUNTERS;
     const accepts = known.accepts;
     const open = Math.max(0, known.accepts - known.disconnects);
-    const dialing = this.pending.length ? Math.min(this.pending.length, Math.max(0, this.pending.length - (accepts - this.pending[0].accepts))) : 0;
+    const dialing = this.dialingCount(pending, accepts);
     if (read.status === "ok" && dialing === 0) {
-      this.pending = [];
-      this.unconfirmed = false;
+      q.pending = [];
     }
     const admitted = open + dialing < this.connections && q.connects < LIMITS.connectsPerMinute && !this.exhausted(q);
     if (admitted) {
       q.connects++;
-      this.pending.push({ at: now, accepts });
-      this.unconfirmed = true;
+      q.pending.push({ at: now, accepts });
     }
     this.ctx.storage.kv.put("quota", q);
     if (admitted && (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
@@ -184,34 +191,34 @@ export class RelayBudget extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     const read = await this.read();
     const q = this.load();
-    this.ctx.storage.kv.put("quota", q);
     if (this.exhausted(q)) {
       // Dropping every connection keeps reconnects from spending past the budget; admit() refuses them until tomorrow.
-      this.pending = [];
-      this.unconfirmed = false;
+      q.pending = [];
+      this.ctx.storage.kv.put("quota", q);
       await this.env.RELAY.getByName("primary").destroy();
       const after = this.load();
       after.seen = { ...ZERO_COUNTERS };
+      after.pending = [];
       this.ctx.storage.kv.put("quota", after);
       return;
     }
     if (read.status === "ok") {
       const now = clock.now();
-      this.pending = this.pending.filter((p) => now - p.at < DIAL_MS);
-      const dialing = this.pending.length ? Math.min(this.pending.length, Math.max(0, this.pending.length - (read.counters.accepts - this.pending[0].accepts))) : 0;
-      if (dialing === 0) {
-        this.pending = [];
-        this.unconfirmed = false;
-      }
+      q.pending = (q.pending ?? []).filter((p) => now - p.at < DIAL_MS);
+      const dialing = this.dialingCount(q.pending, read.counters.accepts);
+      if (dialing === 0) q.pending = [];
+      this.ctx.storage.kv.put("quota", q);
       if (read.counters.accepts > read.counters.disconnects || dialing > 0) {
         await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: sample relay container counters while connections are open
       }
     } else if (read.status === "stopped") {
-      if (this.pending.length > 0) {
+      this.ctx.storage.kv.put("quota", q);
+      if ((q.pending?.length ?? 0) > 0) {
         await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: verify whether in-flight dials woke the stopped container
       }
     } else if (read.status === "error") {
-      if ((q.seen && q.seen.accepts > q.seen.disconnects) || this.pending.length > 0 || this.unconfirmed) {
+      this.ctx.storage.kv.put("quota", q);
+      if ((q.seen && q.seen.accepts > q.seen.disconnects) || (q.pending?.length ?? 0) > 0) {
         await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: retry relay counter sample after transient scrape failure
       }
     }
