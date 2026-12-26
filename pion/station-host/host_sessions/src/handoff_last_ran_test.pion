@@ -1,0 +1,213 @@
+// A chat moved without its files and moved back: it goes on in the runtime session it had, if its agent ran nowhere since.
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+struct LrStation {
+  id : String
+  dir : String
+  db : sql_db::Db
+  owner : TurnOwner
+}
+
+let LR_KEY : String = "chat:c-back"
+
+fn lr_station(tag : String, id : String) -> LrStation {
+  let dir = csh_chat_dir("lr-" + tag + "-" + id)
+  csh_write_config(dir, true)
+  let db = csh_chat_db(dir)
+  csh_chat_seed_profile_ok(db)
+  let _ = db.exec("CREATE TABLE IF NOT EXISTS letter_deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, PRIMARY KEY (thread, n, session)); CREATE INDEX IF NOT EXISTS letter_deliveries_pending ON letter_deliveries (session) WHERE delivered_at IS NULL;")
+  LrStation::{ id, dir, db, owner: csh_chat_owner(dir) }
+}
+
+/// Station `station-a` with the chat, its agent's session `rt-a` and its afresh setting off.
+fn lr_first(tag : String) -> LrStation {
+  let a = lr_station(tag, "station-a")
+  let _ = csh_chat_seed_native(a.db, a.dir, LR_KEY, "ws-1", 3)
+  lr_run(a, "UPDATE sessions SET runtime_session_id='rt-a', afresh=0 WHERE key=?1")
+  a
+}
+
+fn lr_run(s : LrStation, sql : String) -> Unit {
+  match s.db.run(sql, [base_codec::json_str(LR_KEY)]) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+fn lr_one(s : LrStation, sql : String) -> String {
+  match s.db.first(sql, [base_codec::json_str(LR_KEY)]) { Ok(Some(r)) => text_column(r, "v"); Ok(None) => "none"; Err(e) => panic(e.message) }
+}
+
+/// The chat's runtime session, its afresh setting and whether a moved note waits for its agent.
+fn lr_state(s : LrStation) -> String {
+  lr_one(s, "SELECT COALESCE(runtime_session_id,'-') || ' ' || COALESCE(afresh,'-') || ' ' || EXISTS(SELECT 1 FROM moved_notes WHERE session=key AND told_at IS NULL) AS v FROM sessions WHERE key=?1")
+}
+
+fn lr_turn(s : LrStation, at : Int) -> Unit {
+  lr_run(s, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('turn-" + at.to_string() + "',?1,'message'," + at.to_string() + ")")
+}
+
+/// Stages the chat of `from` on `to`; `old` is a sender from before it said where the agent ran last.
+fn lr_stage(w : World, from : LrStation, to : LrStation, now : Int64, old~ : Bool = false) -> NativeChatHandoffOutcome {
+  let tid = match from.db.first("SELECT id FROM threads WHERE home=?1", [base_codec::json_str(LR_KEY)]) { Ok(Some(r)) => int_column(r, "id"); _ => panic("no thread") }
+  let cloud = base_codec::json_obj([("station", base_codec::json_str(to.id)), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
+  let made = csh_chat_make_job(from.dir, from.db, LR_KEY, tid, [(to.id, to.id)], now)
+  let job = NativeChatHandoffJob::{ ..made, here: from.id, here_name: from.id, reason: "manual", explicit_to: to.id }
+  let out = execute_native_chat_handoff_with(job, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let m = field(req, "method")
+    if m == CONNECT_DESCRIBE_METHOD {
+      return Ok(base_codec::json_obj([
+        ("sessionHandoff", base_codec::json_bool(true)), ("sessionChatHandoff", base_codec::json_bool(true)), (HANDOFF_CHAT_LETTERS_FLAG, base_codec::json_bool(true)),
+        ("scheduling", base_codec::json_obj([("accountSummary", base_codec::json_arr([
+          base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("usable", base_codec::json_bool(true))]),
+        ]))])),
+      ]))
+    }
+    if m == HANDOFF_CHAT_PREPARE {
+      let req = if old { with_key(req, HANDOFF_LAST_RAN, base_codec::json_null()) } else { req }
+      return handoff_handle_chat_prepare(Some(w), to.db, to.owner, to.dir, cloud, to.id, to.id, from.id, "ws-1", req, now)
+    }
+    if m == HANDOFF_CHAT_ROWS { return handoff_handle_chat_rows(to.db, to.owner, to.dir, from.id, "ws-1", req, now) }
+    Err("unexpected " + m)
+  })
+  debug_assert(out.ok, "staged on " + to.id + ": " + out.error)
+  out
+}
+
+/// Moves the chat from `from` to `to`, all the way.
+fn lr_move(w : World, from : LrStation, to : LrStation, now : Int64, old~ : Bool = false) -> Unit {
+  let out = lr_stage(w, from, to, now, old~)
+  let (de, dd) = match handoff_chat_commit_source_db(from.db, from.dir, out.handoff_id, LR_KEY, to.id, out.thread_a, out.thread_b, out.exported_max_n, now) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str(HANDOFF_CHAT_ACTIVATE)), ("workspace", base_codec::json_str("ws-1")),
+    ("handoffId", base_codec::json_str(out.handoff_id)), ("session", base_codec::json_str(LR_KEY)),
+    ("deltaEntries", base_codec::json_arr(de)), ("deltaDeliveries", base_codec::json_arr(dd)),
+  ])
+  match handoff_handle_chat_activate(Some(w), to.db, to.owner, to.dir, from.id, "ws-1", req) { Ok(_) => (); Err(e) => panic(e) }
+  match handoff_chat_finalize_source_db(from.db, LR_KEY, "ws-1", now) { Ok(_) => (); Err(e) => panic(e) }
+}
+
+test "handoff_last_ran: a chat moved and moved back with no turn between goes on in its own runtime session" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("back")
+  let b = lr_station("back", "station-b")
+  lr_turn(a, 1500)
+  lr_move(w, a, b, 10000L)
+  debug_assert(lr_state(b) == "- 1 1", "on B it starts anew, told of the move: " + lr_state(b))
+  lr_move(w, b, a, 20000L)
+  debug_assert(lr_state(a) == "rt-a 0 0", "back on A as it left: " + lr_state(a))
+  // (and again: what A was told once must not be taken for what it says of itself)
+  lr_move(w, a, b, 30000L)
+  lr_move(w, b, a, 40000L)
+  debug_assert(lr_state(a) == "rt-a 0 0", "back on A a second time: " + lr_state(a))
+  a.db.close()
+  b.db.close()
+}
+
+test "handoff_last_ran: a turn on another station, or its runtime session there, makes the chat start anew as it comes back" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("ran")
+  let b = lr_station("ran", "station-b")
+  lr_move(w, a, b, 10000L)
+  lr_turn(b, 10000)
+  lr_move(w, b, a, 20000L)
+  debug_assert(lr_state(a) == "- 1 1", "a turn ran on B: " + lr_state(a))
+  a.db.close()
+  b.db.close()
+  let a = lr_first("rsid")
+  let b = lr_station("rsid", "station-b")
+  lr_move(w, a, b, 10000L)
+  lr_run(b, "UPDATE sessions SET runtime_session_id='rt-b' WHERE key=?1")
+  lr_move(w, b, a, 20000L)
+  debug_assert(lr_state(a) == "- 1 1", "its agent has a session on B: " + lr_state(a))
+  a.db.close()
+  b.db.close()
+}
+
+test "handoff_last_ran: a context cleared on another station, its turn taken back, is not gone on with as the chat comes back" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("clear")
+  let b = lr_station("clear", "station-b")
+  lr_move(w, a, b, 10000L)
+  // (a turn there opened its session and was taken back, its row with it; then a person cleared the context)
+  debug_assert(station_store::ran_in(b.db, LR_KEY, "rt-b", Some("prof-1"), 15000L).is_ok(), "opened on B")
+  lr_run(b, "UPDATE sessions SET runtime_session_id='rt-b' WHERE key=?1")
+  debug_assert(clear_context_in_tx(b.db, LR_KEY, "rt-b", "station.notice.cleared", "Cleared", 16000L, read_back=false) is Ok(true), "cleared on B")
+  debug_assert(lr_state(b) == "- 1 1", "no session on B: " + lr_state(b))
+  lr_move(w, b, a, 20000L)
+  debug_assert(lr_state(a) == "- 1 1", "nothing of before the clear: " + lr_state(a))
+  a.db.close()
+  b.db.close()
+}
+
+test "handoff_last_ran: a chat goes on after two stations it ran on neither of, and not after one of them ran it" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("three")
+  let b = lr_station("three", "station-b")
+  let c = lr_station("three", "station-c")
+  lr_move(w, a, b, 10000L)
+  lr_move(w, b, c, 20000L)
+  lr_move(w, c, a, 30000L)
+  debug_assert(lr_state(a) == "rt-a 0 0", "A to B to C to A: " + lr_state(a))
+  lr_move(w, a, b, 40000L)
+  lr_turn(b, 45000)
+  lr_move(w, b, c, 50000L)
+  lr_move(w, c, a, 60000L)
+  debug_assert(lr_state(a) == "- 1 1", "B ran it before C: " + lr_state(a))
+  a.db.close()
+  b.db.close()
+  c.db.close()
+}
+
+test "handoff_last_ran: a chat back on another account, runtime or from a station from before starts anew" (w : World) {
+  station_sys::set_world(w)
+  for what in ["profile='prof-0'", "runtime='codex'", ""] {
+    let a = lr_first("other")
+    let b = lr_station("other", "station-b")
+    lr_move(w, a, b, 10000L)
+    if what != "" { lr_run(a, "UPDATE sessions SET " + what + " WHERE key=?1") }
+    lr_move(w, b, a, 20000L, old=what == "")
+    debug_assert(lr_state(a) == "- 1 1", "back with " + what + ": " + lr_state(a))
+    a.db.close()
+    b.db.close()
+  }
+}
+
+test "handoff_last_ran: a way back called off leaves the runtime session of the chat for the next one" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("abort")
+  let b = lr_station("abort", "station-b")
+  lr_move(w, a, b, 10000L)
+  // (from a station from before, so staging takes the session away)
+  let out = lr_stage(w, b, a, 20000L, old=true)
+  debug_assert(lr_state(a) == "- 1 0", "staged to start anew: " + lr_state(a))
+  let req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(out.handoff_id)), ("session", base_codec::json_str(LR_KEY))])
+  debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req).is_ok(), "called off")
+  debug_assert(lr_state(a) == "rt-a 0 0", "kept as it was: " + lr_state(a))
+  lr_move(w, b, a, 30000L)
+  debug_assert(lr_state(a) == "rt-a 0 0", "back for good: " + lr_state(a))
+  a.db.close()
+  b.db.close()
+}
+
+test "handoff_last_ran: a message nobody was told waits for the agent again as the chat comes back" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("told")
+  let b = lr_station("told", "station-b")
+  lr_run(a, "INSERT INTO deliveries(thread,n,session,delivered_at) SELECT id,2,?1,1500 FROM threads WHERE home=?1")
+  lr_run(a, "INSERT INTO deliveries(thread,n,session,delivered_at) SELECT id,3,?1,NULL FROM threads WHERE home=?1")
+  lr_run(a, "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) SELECT id,1,'l-1','agent','x','letter',1500,'{\"way\":\"in\"}' FROM threads WHERE home=?1")
+  lr_run(a, "INSERT INTO letter_deliveries(thread,n,session,delivered_at) SELECT id,1,?1,NULL FROM threads WHERE home=?1")
+  let pending = "SELECT (SELECT COALESCE(group_concat(n),'') FROM deliveries WHERE session=?1 AND delivered_at IS NULL) || '/' || (SELECT COALESCE(group_concat(n),'') FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL) AS v"
+  lr_move(w, a, b, 10000L)
+  debug_assert(lr_one(a, pending) == "/", "nothing waits where it left: " + lr_one(a, pending))
+  debug_assert(lr_one(b, pending) == "3/1", "both wait on B: " + lr_one(b, pending))
+  lr_move(w, b, a, 20000L)
+  debug_assert(lr_one(a, pending) == "3/1", "both wait on A again: " + lr_one(a, pending))
+  debug_assert(lr_state(a) == "rt-a 0 0", "in its own session: " + lr_state(a))
+  a.db.close()
+  b.db.close()
+}

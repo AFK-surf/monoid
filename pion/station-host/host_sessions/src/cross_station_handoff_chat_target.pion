@@ -10,6 +10,10 @@ import "station_sys"
 
 let HANDOFF_HAS_MESSAGE : String = "SELECT 1 FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL LIMIT 1"
 let HANDOFF_HAS_LETTER : String = "SELECT 1 FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL LIMIT 1"
+// What the chat still has to be told, as the station handing it over says it: of a chat handed back, the row kept here
+// was marked told as the chat left, and nobody was told it since.
+let HANDOFF_PUT_MESSAGE : String = "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,n,session) DO UPDATE SET delivered_at=NULL WHERE excluded.delivered_at IS NULL"
+let HANDOFF_PUT_LETTER : String = "INSERT INTO letter_deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4) ON CONFLICT(thread,n,session) DO UPDATE SET delivered_at=NULL WHERE excluded.delivered_at IS NULL"
 let HANDOFF_DELETE_MESSAGES : String = "DELETE FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL"
 let HANDOFF_DELETE_LETTERS : String = "DELETE FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE session=?1 AND delivered_at IS NULL"
 
@@ -153,11 +157,11 @@ fn handoff_chat_insert_row_in_tx(
     )
     "pins" => t.run("INSERT OR REPLACE INTO pins(viewer,session,at,folder) VALUES(?1,?2,?3,?4)", [g("viewer"), sk_j, g("at"), sql_db::pin_folder(g("folder")).unwrap_or(base_codec::json_null())])
     "deliveries" => t.run(
-      "INSERT OR IGNORE INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
+      HANDOFF_PUT_MESSAGE,
       [tid_j, g("n"), sk_j, g("delivered_at")],
     )
     "letter_deliveries" => t.run(
-      "INSERT OR IGNORE INTO letter_deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)",
+      HANDOFF_PUT_LETTER,
       [tid_j, g("n"), sk_j, g("delivered_at")],
     )
     _ => return Err("unsupported handoff table " + table)
@@ -225,7 +229,7 @@ fn handoff_handle_chat_prepare(
   // Conflict check + bounce-back (`handed:<ws>`) detection.
   let mut was_handed = false
   let mut prev_session = base_codec::json_null()
-  match db.first("SELECT ws, runtime, profile, profile_pinned, fast, tui, came_from, archived_at, began_on, title, model, effort, speed, context FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
+  match db.first("SELECT ws, runtime, profile, profile_pinned, fast, tui, came_from, archived_at, began_on, title, model, effort, speed, context, runtime_session_id, afresh FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]) {
     Ok(Some(existing)) => {
       let ex_ws = text_column(existing, "ws")
       if ex_ws == "handed:" + ws {
@@ -245,6 +249,8 @@ fn handoff_handle_chat_prepare(
           ("effort", sql_db::row_val(existing, "effort")),
           ("speed", sql_db::row_val(existing, "speed")),
           ("context", sql_db::row_val(existing, "context")),
+          ("runtime_session_id", sql_db::row_val(existing, "runtime_session_id")),
+          ("afresh", sql_db::row_val(existing, "afresh")),
         ])
       } else if ex_ws == "coming:" + ws {
         match handoff_read_json(handoff_in_path(data, session_key)) {
@@ -316,10 +322,15 @@ fn handoff_handle_chat_prepare(
     let r = field(request, "reason")
     if r == "manual" || r == "model_change" || r == "pre_turn_exhausted" { r } else { "rate_limit" }
   }
-  let note = format_cross_station_handoff_note(
-    origin_name, origin_link, if here_name != "" { here_name } else { here }, reason,
-    anchor_name, anchor_path, chain, origin_msg_count, origin_path~,
-  )
+  // (handed back with no turn run elsewhere: its own runtime session goes on, with nothing to read back)
+  let last_ran = field(request, HANDOFF_LAST_RAN)
+  let goes_on = was_handed && handoff_goes_on_here(prev_session, last_ran, here, admit_rt, admit_prof.id)
+  let note = if goes_on { "" } else {
+    format_cross_station_handoff_note(
+      origin_name, origin_link, if here_name != "" { here_name } else { here }, reason,
+      anchor_name, anchor_path, chain, origin_msg_count, origin_path~,
+    )
+  }
   let coming_ws = "coming:" + ws
   let mut tid_out = 0L
   let write_res = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
@@ -333,13 +344,14 @@ fn handoff_handle_chat_prepare(
         Err(e) => return Err(e.message)
       }
       match t.run_opened_view_session(
-        "UPDATE sessions SET ws=?1, runtime_session_id=NULL, afresh=1, came_from=?2, began_on=COALESCE(began_on,?3), archived_at=NULL, last_active_at=?4, title=COALESCE(?5,title), speed=?6 WHERE key=?7",
+        "UPDATE sessions SET ws=?1, runtime_session_id=CASE WHEN ?8 THEN runtime_session_id END, afresh=CASE WHEN ?8 THEN afresh ELSE 1 END, came_from=?2, began_on=COALESCE(began_on,?3), archived_at=NULL, last_active_at=?4, title=COALESCE(?5,title), speed=?6 WHERE key=?7",
         [
           base_codec::json_str(coming_ws),
           base_codec::json_str(peer), base_codec::json_str(began_on), sql_db::int64_to_json(now_ms),
           if title != "" { base_codec::json_str(title) } else { base_codec::json_null() },
           if speed != "" { base_codec::json_str(speed) } else { base_codec::json_null() },
           base_codec::json_str(session_key),
+          base_codec::json_int(if goes_on { 1 } else { 0 }),
         ],
         session_key,
         true,
@@ -452,6 +464,7 @@ fn handoff_handle_chat_prepare(
     ])),
     ("chain", base_codec::json_arr(chain)),
     ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
+    (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
   ])
   refused_keep(owner, session_key, refused, now_ms)
   let in_meta = if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta }
@@ -844,6 +857,13 @@ fn handoff_chat_cleanup_prepared(
         session_key,
         true,
       )
+      // (the session it had here, taken away as it was staged: a record from before does not say it)
+      if base_codec::json_get(prev, "runtime_session_id").is_some() {
+        let _ = t.run(
+          "UPDATE sessions SET runtime_session_id=?1, afresh=?2 WHERE key=?3",
+          [handoff_json_opt_val(prev, "runtime_session_id"), handoff_json_opt_val(prev, "afresh"), k],
+        )
+      }
       let _ = t.run("DELETE FROM moved_notes WHERE session=?1", [k])
       let _ = t.run(HANDOFF_DELETE_MESSAGES, [k])
       let _ = t.run(HANDOFF_DELETE_LETTERS, [k])

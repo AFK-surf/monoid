@@ -879,6 +879,7 @@ fn execute_native_chat_handoff_with(
   let sess_j = match base_codec::json_parse(job.session_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let thread_j = match base_codec::json_parse(job.thread_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
   let out_path = handoff_out_path(job.data, job.key)
+  let last_ran = handoff_last_ran_ro(job.data, job.key, job.here, prev_meta)
   let mut last_err = "all candidate stations refused native chat handoff"
   let mut last_to = ""
   let mut last_to_name = ""
@@ -967,6 +968,7 @@ fn execute_native_chat_handoff_with(
       ("workspaceAnchor", anchor),
       ("chain", base_codec::json_arr(trimmed_chain)),
       ("originMessageCount", sql_db::int64_to_json(job.origin_message_count)),
+      (HANDOFF_LAST_RAN, base_codec::json_str(last_ran)),
       ("session", sess_j),
       ("thread", thread_j),
       ("reason", base_codec::json_str(if job.exact_model { "model_change" } else { job.reason })),
