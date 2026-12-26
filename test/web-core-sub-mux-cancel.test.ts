@@ -119,10 +119,10 @@ test("WorkerSubMux strips outbound `from` for call IDs and for keeping subscript
   const mux = new WorkerSubMux();
   mux.connect(1);
 
-  const base = mux.inbound(1, { id: 10, subscribe: { topic: "chats", workspace: "ws-1" }, keyed: true })[0]!.id as number;
+  const base = mux.inbound(1, { id: 10, subscribe: { topic: "chats", scope: "ws-1" }, keyed: true })[0]!.id as number;
   const derived = mux.inbound(1, {
     id: 11,
-    subscribe: { topic: "chats", workspace: "ws-1", unread: true },
+    subscribe: { topic: "chats", scope: "ws-1" },
     keyed: true,
     from: 10,
   })[0]!.id as number;
@@ -141,16 +141,28 @@ test("WorkerSubMux strips outbound `from` for call IDs and for keeping subscript
     msg: { id: 11, delta: [], from: 10 },
   });
 
-  // Once the tab opens a new subscription under local ID 10, `from: base` refers to the old topic and must be stripped.
-  const replaced = mux.inbound(1, { id: 10, subscribe: { topic: "chats", workspace: "ws-2" }, keyed: true })[0]!.id as number;
+  // Once the tab opens a new subscription under local ID 10, `from: base` refers to the old keeping subscription and must be stripped.
+  const replaced = mux.inbound(1, { id: 10, subscribe: { topic: "chats", scope: "ws-1" }, keyed: true })[0]!.id as number;
   assert.notEqual(replaced, base);
+  assert.notEqual(replaced, derived);
   assert.deepEqual(mux.outbound({ id: derived, delta: [], from: base }), {
     client: 1,
     msg: { id: 11, delta: [] },
   });
-  // `from: replaced` points to the live subscription and still rewrites to 10.
-  assert.deepEqual(mux.outbound({ id: derived, delta: [], from: replaced }), {
+
+  // A fresh derived subscription using `from: 10` targets `replaced` on inbound and rewrites `from: replaced` back to 10 on outbound.
+  const freshDerivedFrames = mux.inbound(1, {
+    id: 13,
+    subscribe: { topic: "chats", scope: "ws-1" },
+    keyed: true,
+    from: 10,
+  });
+  assert.equal(freshDerivedFrames.length, 1);
+  assert.equal(freshDerivedFrames[0]!.from, replaced);
+  const freshDerived = freshDerivedFrames[0]!.id as number;
+  assert.equal(new Set([base, derived, replaced, freshDerived]).size, 4);
+  assert.deepEqual(mux.outbound({ id: freshDerived, delta: [], from: replaced }), {
     client: 1,
-    msg: { id: 11, delta: [], from: 10 },
+    msg: { id: 13, delta: [], from: 10 },
   });
 });
