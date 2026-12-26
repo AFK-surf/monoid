@@ -14,22 +14,27 @@ import { operator, probe, useStoreVersion } from "./store.ts";
 export function useAdminAccount(): { account: Account | null | undefined; error: Error | null; retry(): void } {
   const list = useAccounts();
   useStoreVersion();
-  const [error, setError] = useState<Error | null>(null);
   const [round, setRound] = useState(0);
+  const [failed, setFailed] = useState<{ list: readonly Account[] | undefined; round: number; error: Error | null }>({ list, round: 0, error: null });
+  const error = failed.list === list && failed.round === round ? failed.error : null;
   useEffect(() => {
     let current = true;
-    setError(null);
-    for (const { sub } of list ?? []) probe(sub).catch((e: unknown) => { if (current) setError(e instanceof Error ? e : new Error(String(e))); });
+    setFailed({ list, round, error: null });
+    for (const { sub } of list ?? []) {
+      probe(sub).catch((e: unknown) => {
+        if (current) setFailed({ list, round, error: e instanceof Error ? e : new Error(String(e)) });
+      });
+    }
     return () => { current = false; };
   }, [list, round]);
-  const retry = () => { setError(null); setRound((n) => n + 1); };
+  const retry = () => { setRound((n) => n + 1); };
   return { ...chosen(list, operator, error), retry };
 }
 
 /** Which account the console shows (`account`: undefined while not known, null where none is the operator), from the
  * signed-in `list`, what each answered (`known`) and what asking last failed with (`error`). */
 export function chosen(list: readonly Account[] | undefined, known: (sub: string) => "yes" | "no" | undefined, error: Error | null): { account: Account | null | undefined; error: Error | null } {
-  if (!list) return { account: undefined, error: null };
+  if (!list || list.length === 0) return { account: undefined, error: null };
   const found = list.find((a) => known(a.sub) === "yes");
   if (found) return { account: found, error: null };
   if (list.length > 0 && list.every((a) => known(a.sub) === "no")) return { account: null, error: null };

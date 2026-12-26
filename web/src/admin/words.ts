@@ -2,7 +2,7 @@
 // language's a file of its own with what that language lacks said as the catalog falls back (Japanese and Korean to
 // English, then Chinese; the others to Chinese), so a page loads one: the language it is in. Given to the pages' one
 // table (@stillfail/ui/i18n.ts), shared by the pages and their views.
-import { addWords, type Lang } from "@stillfail/ui/i18n.ts";
+import { addWords, isLang, type Lang } from "@stillfail/ui/i18n.ts";
 
 const LOAD: Record<Lang, () => Promise<{ default: Record<string, string | { one?: string; other: string }> }>> = {
   zh: () => import("virtual:admin-words/zh"),
@@ -14,20 +14,29 @@ const LOAD: Record<Lang, () => Promise<{ default: Record<string, string | { one?
 
 const loaded = new Map<Lang, Promise<void>>();
 const had = new Set<Lang>();
+const resolveLang = (lang: Lang): Lang => (isLang(lang) ? lang : "zh");
 
 /** Whether `lang`'s words are here. */
-export const hasWords = (lang: Lang): boolean => had.has(lang);
+export const hasWords = (lang: Lang): boolean => had.has(resolveLang(lang));
 
 /** `lang`'s words, loaded once (a failed load asked again next time). */
 export function loadWords(lang: Lang): Promise<void> {
-  let pending = loaded.get(lang);
+  const key = resolveLang(lang);
+  let pending = loaded.get(key);
   if (!pending) {
-    pending = LOAD[lang]().then(({ default: words }) => {
-      addWords({ [lang]: words });
-      had.add(lang);
+    const run = Promise.resolve()
+      .then(() => LOAD[key]())
+      .then((mod) => {
+        const words = mod?.default;
+        if (!words || typeof words !== "object" || Array.isArray(words)) throw new Error("invalid_words");
+        addWords({ [key]: words });
+        had.add(key);
+      });
+    pending = run.catch((error: unknown) => {
+      if (loaded.get(key) === pending) loaded.delete(key);
+      throw error;
     });
-    pending.catch(() => loaded.delete(lang));
-    loaded.set(lang, pending);
+    loaded.set(key, pending);
   }
   return pending;
 }
