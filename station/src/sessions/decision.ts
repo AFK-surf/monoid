@@ -158,14 +158,14 @@ export function parse(config: DecisionConfig, question: ChoiceQuestion, raw: Jso
 }
 
 /// Asks the model; never reflects what the provider answered (it may hold credentials or the conversation).
-export async function decide(config: DecisionConfig, question: ChoiceQuestion, state: Json, timeoutMs = 12_000): Promise<ChoiceResult> {
+export async function decide(config: DecisionConfig, question: ChoiceQuestion, state: Json, timeoutMs = 12_000, signal?: AbortSignal): Promise<ChoiceResult> {
   validate(config);
-  return parse(config, question, await post(config, request(config, question, state), timeoutMs));
+  return parse(config, question, await post(config, request(config, question, state), timeoutMs, signal));
 }
 
 /// Several questions of the same evidence: Jev's in one request, a chat model's one request each (side by side). Each
 /// answer by its question's name; one that does not come or does not read is left out, the others kept (none: it fails).
-export async function decideMany(config: DecisionConfig, questions: Questions, state: Json, timeoutMs = 12_000): Promise<Record<string, ChoiceResult>> {
+export async function decideMany(config: DecisionConfig, questions: Questions, state: Json, timeoutMs = 12_000, signal?: AbortSignal): Promise<Record<string, ChoiceResult>> {
   validate(config);
   if (questions.length === 0) return {};
   const out: Record<string, ChoiceResult> = {};
@@ -180,10 +180,10 @@ export async function decideMany(config: DecisionConfig, questions: Questions, s
   };
   if (config.provider === "jev") {
     const body = { model: config.model, state: JSON.stringify(state), questions: Object.fromEntries(questions.map(([name, q]) => [name, jevQuestion(q)])) };
-    const raw = await post(config, body, timeoutMs);
+    const raw = await post(config, body, timeoutMs, signal);
     for (const [name, q] of questions) keep(name, () => parse(config, q, raw, name));
   } else {
-    const results = await Promise.allSettled(questions.map(([, q]) => decide(config, q, state, timeoutMs)));
+    const results = await Promise.allSettled(questions.map(([, q]) => decide(config, q, state, timeoutMs, signal)));
     questions.forEach(([name], i) => {
       const r = results[i]!;
       keep(name, () => {
@@ -197,19 +197,24 @@ export async function decideMany(config: DecisionConfig, questions: Questions, s
 }
 
 /// One request to the provider, its JSON answer read within bounds.
-async function post(config: DecisionConfig, request: Json, timeoutMs: number): Promise<Json> {
+async function post(config: DecisionConfig, request: Json, timeoutMs: number, signal?: AbortSignal): Promise<Json> {
   const body = JSON.stringify(request);
   if (Buffer.byteLength(body) > 96_000) throw new Error("decision context too large; no evidence was silently truncated");
+  if (signal?.aborted) throw new Error("decision request failed or timed out");
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (config.apiKey !== "") headers.authorization = `Bearer ${config.apiKey}`;
   if (config.sessionHeader) headers["x-opencode-session"] = randomUUID();
+  const requestSignal = signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs);
   let response: Response;
   try {
-    response = await profileFetch(config.endpoint, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    response = await profileFetch(config.endpoint, { method: "POST", headers, body, redirect: "manual", signal: requestSignal });
   } catch {
     throw new Error("decision request failed or timed out");
   }
-  if (!response.ok) throw new Error(`decision provider HTTP ${response.status}`);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`decision provider HTTP ${response.status}`);
+  }
   const chunks: Buffer[] = [];
   let size = 0;
   try {
@@ -317,11 +322,12 @@ function readLately(path: string): string | null {
 /// A profile's files `connection` reads, read now (off the thread) and watched from then on.
 export async function profileFilesRead(profile: Profile): Promise<void> {
   if (!profile.runtimes.includes("codex")) return;
+  const fresh = !watched.has(profile.home);
   watchHome(profile.home);
   await Promise.all(WATCHED_FILES.map((file) => {
     const path = join(profile.home, file);
     const known = files.get(path);
-    return known?.known ? known.reading ?? Promise.resolve() : readAgain(path);
+    return !fresh && known?.known ? known.reading ?? Promise.resolve() : readAgain(path);
   }));
 }
 
@@ -452,6 +458,8 @@ export async function discover(profile: Profile, check: { state: string; models?
       if (response.ok) {
         const body: Json = await response.json();
         if (Array.isArray(body?.data)) for (const m of body.data) if (typeof m?.id === "string" && allowed(m.id)) models.push(m.id);
+      } else {
+        await response.body?.cancel().catch(() => {});
       }
     } catch {}
   }
@@ -460,18 +468,25 @@ export async function discover(profile: Profile, check: { state: string; models?
   const verified: string[] = [];
   const until = clock.currentTimeMillisUnsafe() + 25_000;
   const evidence = { user: "What is 2 + 2?", proposedPost: "4", done: "Answered the arithmetic question" };
+  const stop = new AbortController();
   const probe = (async () => {
     for (const model of models.slice(0, DECISION_TRIED)) {
-      if (clock.currentTimeMillisUnsafe() >= until) return;
+      const remaining = until - clock.currentTimeMillisUnsafe();
+      if (stop.signal.aborted || remaining <= 0) return;
       const config = transport(c, model);
       try {
-        const result = await decide(config, completionQuestion(), evidence);
+        const result = await decide(config, completionQuestion(), evidence, Math.min(12_000, Math.max(1, Math.trunc(remaining))), stop.signal);
+        if (stop.signal.aborted || clock.currentTimeMillisUnsafe() >= until) return;
         if (acceptsCompletion(result, config.threshold)) verified.push(config.model);
       } catch {}
     }
   })();
   // Bound discovery work.
-  await within(clock, 25_000, probe, () => new Error("discovery bounded")).catch(() => undefined);
+  try {
+    await within(clock, 25_000, probe, () => new Error("discovery bounded")).catch(() => undefined);
+  } finally {
+    stop.abort();
+  }
   if (verified.length > 0) {
     return { ...capability, state: "ready", detail: `已识别 ${verified.length} 个决策模型`, reason: "found", model: verified[0]!, provider: c.provider, models: [...verified] };
   }

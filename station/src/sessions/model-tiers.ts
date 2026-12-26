@@ -44,18 +44,21 @@ export type TierChoice = { tier: Tier; decided: true; probabilities: Record<stri
 /// transport; none: no such model is usable now) within TIER_DECISION_MS by `clock`.
 export async function chooseTier(
   text: string,
-  ask: ((questions: Questions, state: unknown) => Promise<Record<string, ChoiceResult>>) | undefined,
+  ask: ((questions: Questions, state: unknown, signal?: AbortSignal) => Promise<Record<string, ChoiceResult>>) | undefined,
   clock: Clock.Clock,
 ): Promise<TierChoice> {
   if (ask === undefined) return { tier: "medium", decided: false, why: "no decision model" };
+  const stop = new AbortController();
   try {
-    const answers = await within(clock, TIER_DECISION_MS, ask([[TIER_QUESTION, tierQuestion()]], tierEvidence(text)), () => new Error("timed out"));
+    const answers = await within(clock, TIER_DECISION_MS, ask([[TIER_QUESTION, tierQuestion()]], tierEvidence(text), stop.signal), () => new Error("timed out"));
     const answer = answers[TIER_QUESTION];
     const tier = answer?.selected;
     if (tier !== "low" && tier !== "medium" && tier !== "high") return { tier: "medium", decided: false, why: "no tier answered" };
     return { tier, decided: true, probabilities: answer!.probabilities };
   } catch (error) {
     return { tier: "medium", decided: false, why: (error as Error).message };
+  } finally {
+    stop.abort();
   }
 }
 
@@ -87,4 +90,4 @@ export function firstDecisionModel(profiles: readonly Profile[], capabilityOf: (
 
 /// `ask` for `chooseTier` over a decision model's transport, its requests bounded by TIER_DECISION_MS too.
 export const askOf = (config: DecisionConfig | undefined) =>
-  config === undefined ? undefined : (questions: Questions, state: unknown) => decideMany(config, questions, state, TIER_DECISION_MS);
+  config === undefined ? undefined : (questions: Questions, state: unknown, signal?: AbortSignal) => decideMany(config, questions, state, TIER_DECISION_MS, signal);

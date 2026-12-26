@@ -40,7 +40,7 @@ export type NewChoice = { tier?: TierChoice; hidden: boolean; listed?: { decided
 export async function chooseNew(
   text: string,
   want: { tier: boolean; visibility: DefaultVisibility },
-  ask: ((questions: Questions, state: unknown) => Promise<Record<string, ChoiceResult>>) | undefined,
+  ask: ((questions: Questions, state: unknown, signal?: AbortSignal) => Promise<Record<string, ChoiceResult>>) | undefined,
   clock: Clock.Clock,
 ): Promise<NewChoice> {
   const questions: Questions = [];
@@ -53,11 +53,14 @@ export async function chooseNew(
   });
   if (questions.length === 0) return failed("not asked");
   if (ask === undefined) return failed("no decision model");
+  const stop = new AbortController();
   let answers: Record<string, ChoiceResult>;
   try {
-    answers = await within(clock, TIER_DECISION_MS, ask(questions, tierEvidence(text)), () => new Error("timed out"));
+    answers = await within(clock, TIER_DECISION_MS, ask(questions, tierEvidence(text), stop.signal), () => new Error("timed out"));
   } catch (error) {
     return failed((error as Error).message);
+  } finally {
+    stop.abort();
   }
   const out = failed("");
   if (want.tier) {
