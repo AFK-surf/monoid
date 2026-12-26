@@ -109,10 +109,12 @@ const installer = (key: string) => {
 };
 
 
-/** Of the apps' feeds: the version each names, by group (the desktop's feeds name the file without its directory),
- * every delta one offers, and the versions of the installers its deltas are from, by group. */
+/** Of the apps' feeds: the newest version named per group, every version named by any feed per group (desktop feeds
+ * pair a `.yml` and a `.json` feed that can lag during rollouts), every delta one offers, and the versions of the
+ * installers its deltas are from, by group. */
 const appFeeds = (feeds: Record<string, string>) => {
   const current = new Map<string, string>();
+  const pinned = new Map<string, Set<string>>();
   const offered = new Set<string>();
   const bases = new Map<string, Set<string>>();
   for (const feed of FEEDS) {
@@ -121,7 +123,13 @@ const appFeeds = (feeds: Record<string, string>) => {
     // (a name ending there: not a delta's nor a raw form's, which name the installer at their start)
     for (const m of text.matchAll(/[\w.\/-]+?\.(?:zip|dmg|exe|apk|tar\.gz)(?=[^\w.\/-]|$)/g)) {
       const named = installer(m[0].includes("/") ? m[0] : `${feed.split("/")[0]}/${m[0]}`);
-      if (named) current.set(named.group, named.version);
+      if (named) {
+        const prev = current.get(named.group);
+        if (!prev || older(prev, named.version)) current.set(named.group, named.version);
+        const versions = pinned.get(named.group) ?? new Set<string>();
+        versions.add(named.version);
+        pinned.set(named.group, versions);
+      }
     }
     for (const m of text.matchAll(/[\w.\/-]+\.delta/g)) offered.add(m[0]);
     if (!feed.endsWith(".json")) continue;
@@ -133,7 +141,7 @@ const appFeeds = (feeds: Record<string, string>) => {
       if (base) bases.set(base.group, (bases.get(base.group) ?? new Set()).add(base.version));
     }
   }
-  return { current, offered, bases };
+  return { current, pinned, offered, bases };
 };
 
 /** The installers of `keys` newer than the version their feed names (a release being put, or never to be a feed). */
@@ -234,35 +242,58 @@ export function doomedOf(
   putAt: ReadonlyMap<string, number> = new Map(),
   webDeltaBases?: ReadonlySet<string> | null,
 ): string[] {
-  const { current, offered, bases } = appFeeds(feeds);
+  const { current, pinned, offered, bases } = appFeeds(feeds);
   // The station's feeds: by channel, the build each names, the archives (by sha256) it names as its own or as a base
   // of its deltas, and its deltas.
   const station = new Map<string, { build: number; named: Set<string>; deltas: Set<string> }>();
   const stationIncluded = new Set<string>();
+  let stationUnreadable = false;
   for (const [feed, channel] of [["station.json", "stable"], ["station-beta.json", "beta"]] as const) {
     const text = feeds[feed];
     if (text === undefined) continue;
     try {
-      const f = JSON.parse(text), words = JSON.parse(Buffer.from(f.release, "base64").toString("utf8"));
-      const named = new Set<string>(Object.values(words.builds ?? {}).map((b: any) => String(b.sha256)));
-      if (typeof words.included?.file === "string") stationIncluded.add(words.included.file);
+      const f = JSON.parse(text);
+      if (!f || typeof f !== "object" || typeof f.release !== "string") throw new Error("invalid station feed");
+      const words = JSON.parse(Buffer.from(f.release, "base64").toString("utf8"));
+      const build = Number(words?.build);
+      if (
+        !words || typeof words !== "object" || Array.isArray(words) ||
+        !Number.isSafeInteger(build) || build <= 0 ||
+        !words.builds || typeof words.builds !== "object" || Array.isArray(words.builds)
+      ) {
+        throw new Error("invalid station release words");
+      }
+      const named = new Set<string>();
+      for (const b of Object.values<any>(words.builds)) {
+        if (!b || typeof b.sha256 !== "string" || !b.sha256) throw new Error("invalid station build sha256");
+        named.add(b.sha256);
+      }
+      const included = new Set<string>();
+      if (typeof words.included?.file === "string") included.add(words.included.file);
       const deltas = new Set<string>();
-      for (const list of Object.values(f.deltas ?? {})) for (const d of list as any[]) { named.add(String(d.base)); deltas.add(String(d.file)); }
+      if (f.deltas !== undefined) {
+        if (!f.deltas || typeof f.deltas !== "object" || Array.isArray(f.deltas)) throw new Error("invalid station deltas");
+        for (const list of Object.values(f.deltas)) {
+          if (!Array.isArray(list)) throw new Error("invalid station delta list");
+          for (const d of list as any[]) { named.add(String(d.base)); deltas.add(String(d.file)); }
+        }
+      }
       // (the releases a station may go back to: their archives and included manifests, by their signed words)
       for (const e of Array.isArray(f.earlier) ? f.earlier : []) {
         try {
           const ew = JSON.parse(Buffer.from(e.release, "base64").toString("utf8"));
           for (const b of Object.values<any>(ew.builds ?? {})) named.add(String(b.sha256));
-          if (typeof ew.included?.file === "string") stationIncluded.add(ew.included.file);
+          if (typeof ew.included?.file === "string") included.add(ew.included.file);
         } catch {}
       }
-      station.set(channel, { build: Number(words.build), named, deltas });
+      for (const file of included) stationIncluded.add(file);
+      station.set(channel, { build, named, deltas });
     } catch {
-      // (a feed not read as one: nothing of its channel goes)
-      station.set(channel, { build: Infinity, named: new Set(), deltas: new Set() });
+      // (a feed not read as one: nothing of its channel goes, and no shared station/included manifest goes either)
+      stationUnreadable = true;
     }
   }
-  const maxStationBuild = station.size === 0 ? Infinity : Math.max(...[...station.values()].map((s) => s.build));
+  const maxStationBuild = station.size === 0 ? null : Math.max(...[...station.values()].map((s) => s.build));
 
   // The versions of each installer's blockmaps and of its .sigs, newest first.
   const kind = (file: { group: string; extra: string }) => file.group + file.extra;
@@ -315,7 +346,7 @@ export function doomedOf(
     }
     const inc = key.match(STATION_INCLUDED);
     if (inc) {
-      if (Number(inc[1]) > maxStationBuild) return false;
+      if (stationUnreadable || maxStationBuild === null || Number(inc[1]) > maxStationBuild) return false;
       return !stationIncluded.has(key);
     }
     const file = installer(key);
@@ -324,7 +355,8 @@ export function doomedOf(
       // (a delta to the build its feed names that the feed does not offer: made by a run before this one's)
       return !!file && !!named && file.extra.endsWith(".delta") && file.version === named && !offered.has(key);
     }
-    if (file.extra.endsWith(".delta")) return true;
+    if (file.extra.endsWith(".delta")) return !offered.has(key);
+    if (pinned.get(file.group)?.has(file.version)) return false;
     if (file.extra === ".blockmap" || file.extra === ".sig") {
       if (!file.beta) return false;
       return versions.get(kind(file))!.indexOf(file.version) >= BETA_BLOCKMAPS;
