@@ -677,3 +677,37 @@ test "store_needs_hold: a turn, a live wait or a job with no port holds the stor
   debug_assert(store_needs_hold(data, 5000000L), "a job with no port let go")
   db.close()
 }
+
+test "awake check on the caller's connection reads that store alone, never stillfail.db" (w : World) {
+  station_sys::set_world(w)
+  let dir = scratch("awake-check-conn")
+  let file = dir + "/stillfail.db"
+  let conn = ad_open_fresh(":memory:")
+  ad_seed_session(conn, "w1", "tok-w1")
+  ad_seed_turn(conn, "tw1", "w1", 0L, Some(1000L), "completed", "waiting", Some(60L))
+  debug_assert(ad_deadlines_actual(conn) == "w1=61000", "the wait's deadline is in the caller's store")
+  let owner = wt_test_owner(dir)
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "http://127.0.0.1:0/jobs/notify",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let errs : Array[String] = []
+  let on_err = fn(msg : String) -> Unit { errs.push(msg) }
+  debug_assert(station_sys::stat_raw(file).is_none(), "no store on disk")
+  // 1000 + 60000 waited + 60000 linger = 121000, exclusive.
+  debug_assert(awake_check_needs_hold(jobs, owner, 120999L, on_err, db=Some(conn)), "the caller's wait holds")
+  debug_assert(!awake_check_needs_hold(jobs, owner, 121000L, on_err, db=Some(conn)), "the caller's wait is over")
+  debug_assert(!awake_check_needs_hold(jobs, owner, 120999L, on_err), "with no connection given, no store: nothing holds")
+  debug_assert(station_sys::stat_raw(file).is_none(), "no store made on disk")
+  // A file no connection can read as a store: the caller's is read all the same, and left open.
+  debug_assert(station_sys::write_file_mode(file, "not a store, not a store, not a store".to_bytes(), 384, false), "write a bad store")
+  debug_assert(awake_check_needs_hold(jobs, owner, 120999L, on_err, db=Some(conn)), "a bad store on disk is not looked at")
+  debug_assert(errs.length() == 0, "no error said")
+  debug_assert(conn.first("SELECT 1 FROM sessions", []) is Ok(Some(_)), "the caller's connection stays open")
+  conn.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

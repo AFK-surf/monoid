@@ -1,0 +1,30 @@
+// What the station's watchdogs and the sessions actor's tick must not wait on, read from their sources.
+
+fn weg_text(w : World, path : String) -> String {
+  let root = match guard_repo_root(w) { Some(r) => r; None => panic("the repository's root") }
+  match guard_read_text(w, root + "/pion/station-host/" + path) { Ok(s) => s; Err(_) => panic("read " + path) }
+}
+
+// C's `exit` runs the process's destructors, which wait for a thread still in SQLite or the disk: on Windows a watchdog
+// ending a stalled station so stood still itself until the launcher killed it. `_Exit` waits for nothing.
+test "watchdog exit: the sessions actor's watch and the stop's end the process with exit_now alone" (w : World) {
+  for path in ["host_sessions/src/actor_watch.pion", "host_main/src/shutdown_watch.pion"] {
+    let text = weg_text(w, path)
+    debug_assert(text.contains("end_with_log_kept(w, fn() -> Unit { host_shim::exit_now("), path + ": ends with exit_now")
+    debug_assert(!text.contains("exit_process"), path + ": no exit_process")
+  }
+}
+
+// The awake check on the actor's tick opened and closed a connection of its own each time, which stalled it.
+test "watchdog exit: the sessions actor's awake check reads on the actor's own connection" (w : World) {
+  let actor = weg_text(w, "host_sessions/src/actor.pion")
+  debug_assert(actor.split("awake.sync(").length() == 2, "one awake.sync in the actor")
+  debug_assert(actor.contains("awake.sync(w, data, jobs, owner, db=Some(db))"), "the actor gives its connection")
+  let policy = weg_text(w, "host_sessions/src/policy_awake.pion")
+  let from = policy.index_of("fn AwakeHolder::sync(")
+  debug_assert(from >= 0, "AwakeHolder::sync")
+  let body = policy.slice(from, policy.length())
+  let end = body.index_of("\n}\n")
+  debug_assert(end >= 0, "the end of AwakeHolder::sync")
+  debug_assert(body.slice(0, end).contains("}, db~)"), "AwakeHolder::sync hands it on")
+}
