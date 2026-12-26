@@ -41,28 +41,37 @@ const COMMAND_MS = 5_000;
 export const runCommand: MicRunner = (program, args) =>
   new Promise((resolve, reject) => {
     const child = startCommand(program, args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, LC_ALL: "C" } });
-    let stdout = "", said = 0, failed: Error | null = null;
+    const chunks: Buffer[] = [];
+    let said = 0, failed: Error | null = null, settled = false;
     const end = (why: Error) => {
-      failed ??= why;
+      if (failed) return;
+      failed = why;
       endCommand(child, "SIGKILL");
     };
     const late = wall.after(COMMAND_MS, () => end(new Error(`${program} took more than ${COMMAND_MS} ms`)));
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
     child.on("error", (e) => {
+      if (settled) return;
+      settled = true;
       late();
       reject(failed ?? e);
     });
     child.on("close", (code, signal) => {
+      if (settled) return;
+      settled = true;
       late();
       if (failed) reject(failed);
-      else if (code === 0) resolve({ stdout });
+      else if (code === 0) resolve({ stdout: Buffer.concat(chunks).toString("utf8") });
       else reject(new Error(`${program} ${args[0] ?? ""} ended with ${code ?? signal}`));
     });
+    child.stdout?.on("error", () => {});
     child.stdout?.on("data", (chunk: Buffer) => {
+      if (failed) return;
       said += chunk.length;
       if (said > 4 * 1024 * 1024) end(new Error(`${program} said too much`));
-      else stdout += chunk.toString("utf8");
+      else chunks.push(chunk);
     });
+    child.stderr?.on("error", () => {});
     child.stderr?.resume();
   });
 
@@ -74,11 +83,24 @@ export const spawnFeed: MicFeedSpawner = (program, args) => {
   const stdin = child.stdin as Writable | null | undefined;
   stdin?.on("error", () => {});
   return {
-    write: (chunk) => stdin?.write(chunk) ?? true,
+    write: (chunk) => {
+      if (!stdin || stdin.destroyed || stdin.writableEnded) return true;
+      try {
+        return stdin.write(chunk);
+      } catch {
+        return true;
+      }
+    },
     onDrain: (f) => void stdin?.on("drain", f),
     onExit: (f) => {
-      child.once("close", f);
-      child.once("error", f);
+      let exited = false;
+      const done = () => {
+        if (exited) return;
+        exited = true;
+        f();
+      };
+      child.once("close", done);
+      child.once("error", done);
     },
     kill: () => {
       stdin?.destroy();
@@ -88,7 +110,19 @@ export const spawnFeed: MicFeedSpawner = (program, args) => {
 };
 
 /// One recording stream as pactl says it.
-export type SourceOutput = { index: number; source: string; corked: boolean; pid: number | null };
+export type SourceOutput = { index: number; source: string; corked: boolean; pid: number | null; ownerModule?: number | null };
+
+function parseModuleId(value: unknown): number | null {
+  if (typeof value === "number") return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const n = Number(trimmed);
+      return Number.isSafeInteger(n) ? n : null;
+    }
+  }
+  return null;
+}
 
 /// `pactl -f json list source-outputs`: its `source` is the source's index, named through `names`.
 export function parseSourceOutputsJson(text: string, names: Map<string, string>): SourceOutput[] {
@@ -99,19 +133,25 @@ export function parseSourceOutputsJson(text: string, names: Map<string, string>)
     if (!Number.isSafeInteger(index)) throw new Error("a source output without an index");
     const source = names.get(String(o.source)) ?? String(o.source);
     const pid = Number.parseInt(String(o?.properties?.["application.process.id"] ?? ""), 10);
-    return { index, source, corked: o.corked === true || o.corked === "yes", pid: Number.isSafeInteger(pid) ? pid : null };
+    return {
+      index,
+      source,
+      corked: o.corked === true || o.corked === "yes",
+      pid: Number.isSafeInteger(pid) ? pid : null,
+      ownerModule: parseModuleId(o?.owner_module),
+    };
   });
 }
 
 /// `pactl list source-outputs` in the C locale.
 export function parseSourceOutputsText(text: string, names: Map<string, string>): SourceOutput[] {
   const out: SourceOutput[] = [];
-  let cur: { index: number; source: string; corked: boolean; pid: number | null } | null = null;
+  let cur: { index: number; source: string; corked: boolean; pid: number | null; ownerModule: number | null } | null = null;
   for (const line of text.split("\n")) {
     const head = /^Source Output #(\d+)\s*$/.exec(line);
     if (head) {
       if (cur) out.push(cur);
-      cur = { index: Number(head[1]), source: "", corked: false, pid: null };
+      cur = { index: Number(head[1]), source: "", corked: false, pid: null, ownerModule: null };
       continue;
     }
     if (!cur) continue;
@@ -119,6 +159,7 @@ export function parseSourceOutputsText(text: string, names: Map<string, string>)
     let m: RegExpExecArray | null;
     if ((m = /^Source:\s*(.+)$/.exec(t))) cur.source = names.get(m[1]!) ?? m[1]!;
     else if ((m = /^Corked:\s*(\S+)/.exec(t))) cur.corked = m[1] === "yes";
+    else if ((m = /^Owner Module:\s*(\d+)\s*$/.exec(t))) cur.ownerModule = Number(m[1]);
     else if ((m = /^application\.process\.id\s*=\s*"(\d+)"/.exec(t))) cur.pid = Number(m[1]);
   }
   if (cur) out.push(cur);
@@ -140,15 +181,22 @@ export function ourModules(text: string): number[] {
   const ids: number[] = [];
   for (const line of text.split("\n")) {
     const [id, , args = ""] = line.split("\t");
-    if (id && /^\d+$/.test(id) && (args.includes(`sink_name=${SINK_NAME}`) || args.includes(`source_name=${SOURCE_NAME}`))) ids.push(Number(id));
+    const tokens = args.trim().split(/\s+/);
+    if (id && /^\d+$/.test(id) && (tokens.includes(`sink_name=${SINK_NAME}`) || tokens.includes(`source_name=${SOURCE_NAME}`))) ids.push(Number(id));
   }
   return ids;
 }
 
-/// The recording streams that are demand: on our source or the sink's monitor, running, not `self`'s.
-export function consumers(outputs: SourceOutput[], self: number): number[] {
+/// The recording streams that are demand: on our source or the sink's monitor, running, not `self`'s or the remap module's.
+export function consumers(outputs: SourceOutput[], self: number, remapModule: number | null = null): number[] {
   return outputs
-    .filter((o) => (o.source === SOURCE_NAME || o.source === MONITOR_NAME) && !o.corked && o.pid !== self)
+    .filter(
+      (o) =>
+        (o.source === SOURCE_NAME || o.source === MONITOR_NAME) &&
+        !o.corked &&
+        o.pid !== self &&
+        (remapModule === null || o.ownerModule !== remapModule),
+    )
     .map((o) => o.index)
     .sort((a, b) => a - b);
 }
@@ -191,14 +239,27 @@ export class LinuxVirtualMic {
   /// Makes the sink and the source (after unloading any of ours left loaded); an error when pactl is missing or fails,
   /// with nothing of ours left loaded.
   async open(): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (this.#closed) return { ok: false, error: "the virtual microphone is closed" };
     if (this.#modules.length) return { ok: true };
     try {
       const left = ourModules((await this.#run("pactl", ["list", "short", "modules"])).stdout);
-      for (const id of left.reverse()) await this.#run("pactl", ["unload-module", String(id)]).catch(() => {});
+      if (this.#closed) return { ok: false, error: "the virtual microphone is closed" };
+      for (const id of left.reverse()) {
+        await this.#run("pactl", ["unload-module", String(id)]).catch(() => {});
+        if (this.#closed) return { ok: false, error: "the virtual microphone is closed" };
+      }
       const sink = await this.#load(["module-null-sink", `sink_name=${SINK_NAME}`, "sink_properties=device.description=still.fail.Mic.Feed", "rate=48000", "channels=1"]);
       this.#modules.push(sink);
+      if (this.#closed) {
+        await this.#unload();
+        return { ok: false, error: "the virtual microphone is closed" };
+      }
       const source = await this.#load(["module-remap-source", `master=${MONITOR_NAME}`, `source_name=${SOURCE_NAME}`, "source_properties=device.description=still.fail.Microphone"]);
       this.#modules.push(source);
+      if (this.#closed) {
+        await this.#unload();
+        return { ok: false, error: "the virtual microphone is closed" };
+      }
       return { ok: true };
     } catch (e) {
       await this.#unload();
@@ -220,26 +281,31 @@ export class LinuxVirtualMic {
 
   /// Looks at who records, once: the demand now, with its epoch moved on when it changed. The feed follows it.
   async sample(): Promise<MicDemand> {
+    if (this.#closed) return { active: false, epoch: this.#demand.epoch, error: "the virtual microphone is not open" };
     let next: { active: boolean; seen: string; error?: string };
-    if (this.#closed || this.#modules.length === 0) next = { active: false, seen: "", error: "the virtual microphone is not open" };
+    if (this.#modules.length === 0) next = { active: false, seen: "", error: "the virtual microphone is not open" };
     else {
       try {
         const names = parseShortSources((await this.#run("pactl", ["list", "short", "sources"])).stdout);
+        if (this.#closed) return this.#demand;
         let outputs: SourceOutput[];
         try {
           outputs = parseSourceOutputsJson((await this.#run("pactl", ["-f", "json", "list", "source-outputs"])).stdout, names);
         } catch (e: any) {
-          if (e?.code === "ENOENT") throw e;
+          if (e?.code === "ENOENT" || this.#closed) throw e;
           // (a pactl before 16 has no JSON)
           outputs = parseSourceOutputsText((await this.#run("pactl", ["list", "source-outputs"])).stdout, names);
         }
+        if (this.#closed) return this.#demand;
         if (![...names.values()].includes(SOURCE_NAME)) throw new Error("the virtual microphone's source is gone");
-        const ids = consumers(outputs, this.#pid);
+        const ids = consumers(outputs, this.#pid, this.#modules[1] ?? null);
         next = { active: ids.length > 0, seen: ids.join(",") };
       } catch (e) {
+        if (this.#closed) return this.#demand;
         next = { active: false, seen: "", error: unavailable(e) };
       }
     }
+    if (this.#closed) return this.#demand;
     const changed = next.active !== this.#demand.active || next.seen !== this.#seen;
     this.#seen = next.seen;
     if (changed) {
@@ -309,10 +375,15 @@ export class LinuxVirtualMic {
 
   #pump() {
     const feed = this.#feed;
-    while (feed && !this.#blocked && this.#queue.length) {
+    while (feed && this.#feed === feed && !this.#blocked && this.#queue.length) {
       const chunk = this.#queue.shift()!;
       this.#queued -= chunk.byteLength;
-      if (!feed.write(chunk)) this.#blocked = true;
+      try {
+        if (!feed.write(chunk)) this.#blocked = true;
+      } catch {
+        if (this.#feed === feed) this.#stopFeed();
+        return;
+      }
     }
   }
 
@@ -320,13 +391,12 @@ export class LinuxVirtualMic {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.#seen = "";
     const was = this.#demand.active;
     this.#stopFeed();
+    if (was) this.#demand = { active: false, epoch: this.#demand.epoch + 1 };
     await this.#unload();
-    if (was) {
-      this.#demand = { active: false, epoch: this.#demand.epoch + 1 };
-      this.#onDemand?.(this.#demand);
-    }
+    if (was) this.#onDemand?.(this.#demand);
   }
 }
 
@@ -345,40 +415,57 @@ export function watchLinuxMic(
   let stopped = false;
   let unsample = () => {};
   let told: string | null = null;
+  const notify = (next: { available: boolean; active: boolean; epoch: number }) => {
+    try {
+      heard(next);
+    } catch {
+      // Listener errors must not break sampling or become unhandled rejections.
+    }
+  };
   const tell = (d: MicDemand) => {
     const next = { available: d.error === undefined, active: d.active && d.error === undefined, epoch: d.epoch >>> 0 };
     const key = `${next.available}/${next.active}/${next.epoch}`;
     if (key === told) return;
     told = key;
-    heard(next);
+    notify(next);
   };
-  void mic.open().then((opened) => {
-    if (stopped) return void mic.close();
-    if (!opened.ok) {
+  void mic.open().then(
+    (opened) => {
+      if (stopped) return void mic.close().catch(() => {});
+      if (!opened.ok) {
+        told = "false/false/0";
+        return notify({ available: false, active: false, epoch: 0 });
+      }
+      tell(mic.demand);
+      if (stopped) return;
+      let looking = false;
+      // timer: local machine sampling (PulseAudio source-outputs recording the virtual mic)
+      unsample = every(MIC_SAMPLE_MS, () => { // timer: local machine sampling (PulseAudio source-outputs recording the virtual mic)
+        if (looking || stopped) return;
+        looking = true;
+        void mic.sample().then(
+          (d) => {
+            looking = false;
+            if (!stopped) tell(d);
+          },
+          () => {
+            looking = false;
+          },
+        );
+      });
+    },
+    () => {
+      if (stopped) return void mic.close().catch(() => {});
       told = "false/false/0";
-      return heard({ available: false, active: false, epoch: 0 });
-    }
-    tell(mic.demand);
-    let looking = false;
-    // timer: local machine sampling (PulseAudio source-outputs recording the virtual mic)
-    unsample = every(MIC_SAMPLE_MS, () => { // timer: local machine sampling (PulseAudio source-outputs recording the virtual mic)
-      if (looking || stopped) return;
-      looking = true;
-      void mic.sample().then(
-        (d) => {
-          looking = false;
-          if (!stopped) tell(d);
-        },
-        () => (looking = false),
-      );
-    });
-  });
+      notify({ available: false, active: false, epoch: 0 });
+    },
+  );
   return {
     stop() {
       if (stopped) return;
       stopped = true;
       unsample();
-      void mic.close();
+      void mic.close().catch(() => {});
     },
     feed(pcm16le, epoch) {
       const d = mic.demand;
