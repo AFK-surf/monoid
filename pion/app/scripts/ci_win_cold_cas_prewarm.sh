@@ -97,8 +97,10 @@ if [ ! -f "$RUNNER_TEMP/cas-build-start" ] || [ -z "$(find ~/.cache/pion/cas -ty
   echo "::error::Windows ${LABEL} cold CAS prewarm produced no new CAS entries (rc=$rc)"
   exit 1
 fi
+# Stage 1 (`stillfail`) never touches cross-pin rows reused by `stillfail_host`.
+# Pass `--used-since "$JOB_START_EPOCH"` only when Stage 2 finishes with rc=0.
 used_since=()
-if [ "$committed" -gt 0 ]; then
+if [ "$rc" -eq 0 ]; then
   used_since=(--used-since "$JOB_START_EPOCH")
 fi
 before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
