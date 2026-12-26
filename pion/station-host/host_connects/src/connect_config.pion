@@ -820,8 +820,8 @@ pub fn build_connects_overview(
   let out : Array[base_codec::Json] = []
   for cfg in read_connects_config(w, data, include_empty_id=true) {
     let raw_item = raw_by_id.get(cfg.id).unwrap_or(base_codec::json_null())
-    // (Node `connects/connections.ts` `state`: a connect without its credentials is `no_tokens` at once, not once
-    // the connects actor has reloaded it)
+    // (Node `connects/connections.ts` `state`: a connect without its credentials is `no_tokens` at once, not once it is
+    // registered anew)
     let cstate = if !cfg.enabled {
       "disabled"
     } else if !connect_has_credentials(cfg) {

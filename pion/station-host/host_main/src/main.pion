@@ -869,7 +869,7 @@ fn serve_doors(w : World, loose : LooseParts, data : String, dir : String, ver :
     let status_procs = host_sessions::StatusProcesses::new()
     spawn(owners, fn() -> Unit {
       tracker.enter("sessions")
-      // (everything waits for this thread, and it is the busiest: station_sys nice.pion)
+      // (each message and answer goes through this thread: station_sys nice.pion)
       if !station_sys::keep_thread_priority() {
         host_upkeep::station_log_warn(w, "sessions", "the sessions thread shares the CPU with the agents' builds")
       }
