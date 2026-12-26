@@ -310,7 +310,7 @@ test "chat.find: the read gives way to the app's messages under a budget that do
   let core = cb_core(rt, s, "acct-sb-give")
   cb_fill(core, 400)
   let key = core.chat_find_key()
-  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(true))]))
+  s.set_waiting(true)
   let give = sql::budget(steps=Some(store::MAINT_STEP_STEPS), ms=Some(store::MAINT_STEP_MS), give_way=true)
   let read = store::chat_find_unmade_within(core.db, Some(give), key, 400)
   sb_must(read is sql::Within::Out(_), "given way")
@@ -321,7 +321,7 @@ test "chat.find: the read gives way to the app's messages under a budget that do
     sb_must(!sb_writes(s.ran[i]), "nothing written: " + s.ran[i])
   }
   sb_must(core.station_searches.find_planned.is_none(), "nothing kept")
-  let _ = s.sh.ask("sql.meter", base_codec::json_obj([("waiting", base_codec::json_bool(false))]))
+  s.set_waiting(false)
   let again = store::chat_find_unmade_within(core.db, Some(give), key, 400)
   match again {
     sql::Within::Done(rows) => sb_must(rows.length() == 400, "read whole once nothing waits: " + rows.length().to_string())
