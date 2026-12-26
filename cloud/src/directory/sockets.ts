@@ -581,12 +581,25 @@ export class DirectorySockets {
     if (frame === null) return Response.json({ error: "station_removed" }, { status: 404 });
     this.#db.ctx.acceptWebSocket(pair[1], [`station:${station}`]);
     pair[1].serializeAttachment({ station, caps: header(request, "caps") ?? "", at: Date.now() } satisfies Attachment);
-    if (sendIfOpen(pair[1], frame)) {
-      // Its relay token (grants.ts), given again as it connects again.
-      const relayToken = await relayTokenFrame(this.#db.env, station);
-      sendIfOpen(pair[1], relayToken);
-      await this.#member(pair[1], station, this.frame(station));
+    if (!sendIfOpen(pair[1], frame)) {
+      if (isSocketOpen(pair[1])) this.drop(pair[1], 1011, "initial_send_failed");
+      return Response.json({ error: "initial_send_failed" }, { status: 503 });
     }
+    // Its relay token (grants.ts), given again as it connects again.
+    let relayToken: string;
+    try {
+      relayToken = await relayTokenFrame(this.#db.env, station);
+    } catch (error) {
+      if (isSocketOpen(pair[1])) this.drop(pair[1], 1011, "relay_token_failed");
+      throw error;
+    }
+    if (!isSocketOpen(pair[1])) return Response.json({ error: "station_disconnected" }, { status: 503 });
+    if (!sendIfOpen(pair[1], relayToken)) {
+      if (isSocketOpen(pair[1])) this.drop(pair[1], 1011, "initial_send_failed");
+      return Response.json({ error: "initial_send_failed" }, { status: 503 });
+    }
+    await this.#member(pair[1], station, this.frame(station));
+    if (!isSocketOpen(pair[1])) return Response.json({ error: "station_disconnected" }, { status: 503 });
     await this.#earlier(Date.now() + SILENT_MS);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }

@@ -1,6 +1,6 @@
 // Guarded WebSocket sends across Station, membership, and DirectorySockets:
 // dropped, closed, or throwing sockets must never receive frames, reject handlers,
-// or stamp delivery metadata (member / relayAt) as sent.
+// stamp delivery metadata (member / relayAt) as sent, or return 101 after a failed initial handshake.
 import assert from "node:assert/strict";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -27,9 +27,11 @@ async function makeGrantJwk(): Promise<string> {
 class FakeSocket {
   readyState: number = WebSocket.OPEN;
   sent: string[] = [];
+  sendAttempts = 0;
+  closed: Array<{ code?: number; reason?: string }> = [];
   attachment: Record<string, unknown>;
   serializeCalls = 0;
-  onSend?: (frame: string, callIndex: number) => void;
+  onSend?: (frame: string, attemptIndex: number) => void;
 
   constructor(attachment: Record<string, unknown> = {}) {
     this.attachment = structuredClone(attachment);
@@ -45,12 +47,13 @@ class FakeSocket {
   }
 
   send(frame: string): void {
-    const idx = this.sent.length;
-    this.onSend?.(frame, idx);
+    const attemptIndex = this.sendAttempts++;
+    this.onSend?.(frame, attemptIndex);
     this.sent.push(frame);
   }
 
-  close(): void {
+  close(code?: number, reason?: string): void {
+    this.closed.push({ code, reason });
     this.readyState = WebSocket.CLOSED;
   }
 
@@ -143,6 +146,7 @@ test("isSocketOpen and sendIfOpen guard closed, dropped, and throwing sockets", 
   const open = new FakeSocket({ station: "a".repeat(64) });
   assert.equal(isSocketOpen(open.asWebSocket()), true);
   assert.equal(sendIfOpen(open.asWebSocket(), "hi"), true);
+  assert.equal(open.sendAttempts, 1);
   assert.deepEqual(open.sent, ["hi"]);
 
   const noAttachment = { readyState: WebSocket.OPEN, deserializeAttachment: () => null, send: (f: string) => open.sent.push(f) } as unknown as WebSocket;
@@ -152,19 +156,164 @@ test("isSocketOpen and sendIfOpen guard closed, dropped, and throwing sockets", 
   const dropped = new FakeSocket({ station: "a".repeat(64), dropped: true });
   assert.equal(isSocketOpen(dropped.asWebSocket()), false);
   assert.equal(sendIfOpen(dropped.asWebSocket(), "skip"), false);
+  assert.equal(dropped.sendAttempts, 0);
   assert.deepEqual(dropped.sent, []);
 
   const closed = new FakeSocket({ station: "a".repeat(64) });
   closed.readyState = WebSocket.CLOSING;
   assert.equal(isSocketOpen(closed.asWebSocket()), false);
   assert.equal(sendIfOpen(closed.asWebSocket(), "skip"), false);
+  assert.equal(closed.sendAttempts, 0);
 
   const throwing = new FakeSocket({ station: "a".repeat(64) });
   throwing.onSend = () => {
     throw new Error("WebSocket is not open");
   };
   assert.equal(sendIfOpen(throwing.asWebSocket(), "boom"), false);
+  assert.equal(throwing.sendAttempts, 1);
   assert.deepEqual(throwing.sent, []);
+});
+
+test("Station.fetch closes and returns 503 without recording relayAt or sending membership on initial send failure", async () => {
+  const Station = await loadStationClass();
+  const station = "1".repeat(64);
+  const jwk = await makeGrantJwk();
+  const stateFrame = JSON.stringify({ type: "state", workspace: "w1", origin: "https://cloud.example.test", workspaces: [] });
+  const req = () =>
+    new Request("https://station/connect", {
+      headers: { "x-stillfail-station": station, "x-stillfail-version": "1.0.0" },
+    });
+
+  // Case 1: initial state frame send throws while socket is still open -> drops socket (1011), notifies stationLeft, returns 503.
+  const left1: Array<[string, number]> = [];
+  const dir1 = {
+    stationConnected: async () => ({ frame: stateFrame, gen: 7 }),
+    stationLeft: async (st: string, gen: number) => {
+      left1.push([st, gen]);
+    },
+  };
+  const sockets1: FakeSocket[] = [];
+  const obj1 = makeStationHarness(
+    Station,
+    sockets1,
+    {
+      PUBLIC_ORIGIN: "https://cloud.example.test",
+      RELAY_URL: "https://relay.example.test",
+      GRANT_SIGNING_JWK: jwk,
+      DIRECTORY: { getByName: () => dir1 },
+    },
+    1,
+  );
+  let memberSigns1 = 0;
+  obj1.signMembership = async () => {
+    memberSigns1++;
+    return JSON.stringify({ type: "membership", ws: ["w1"] });
+  };
+  const failState = new FakeSocket();
+  failState.onSend = () => {
+    throw new Error("initial state send failed");
+  };
+  await withUpgradeGlobals(failState, async () => {
+    const res = await obj1.fetch(req());
+    assert.equal(res.status, 503, "failed initial state send must not return 101");
+  });
+  assert.equal(failState.sendAttempts, 1, "attempted only initial state frame");
+  assert.deepEqual(failState.sent, []);
+  assert.equal(failState.attachment.relayAt, undefined, "must not record relayAt");
+  assert.equal(failState.attachment.dropped, true, "must mark failed socket dropped");
+  assert.equal(failState.readyState, WebSocket.CLOSED, "must close failed socket so station reconnects");
+  assert.equal(failState.closed[0]?.code, 1011);
+  assert.equal(memberSigns1, 0, "must not sign or send membership after failed initial state");
+  assert.deepEqual(left1, [[station, 7]], "must clear Directory live entry for failed connect");
+
+  // Case 2: initial state succeeds, initial relay_token send throws while socket is still open -> drops socket, no relayAt, no membership, 503.
+  const left2: Array<[string, number]> = [];
+  const dir2 = {
+    stationConnected: async () => ({ frame: stateFrame, gen: 8 }),
+    stationLeft: async (st: string, gen: number) => {
+      left2.push([st, gen]);
+    },
+  };
+  const sockets2: FakeSocket[] = [];
+  const obj2 = makeStationHarness(
+    Station,
+    sockets2,
+    {
+      PUBLIC_ORIGIN: "https://cloud.example.test",
+      RELAY_URL: "https://relay.example.test",
+      GRANT_SIGNING_JWK: jwk,
+      DIRECTORY: { getByName: () => dir2 },
+    },
+    1,
+  );
+  let memberSigns2 = 0;
+  obj2.signMembership = async () => {
+    memberSigns2++;
+    return JSON.stringify({ type: "membership", ws: ["w1"] });
+  };
+  const failRelay = new FakeSocket();
+  failRelay.onSend = (_frame, attemptIndex) => {
+    if (attemptIndex === 1) throw new Error("initial relay_token send failed");
+  };
+  await withUpgradeGlobals(failRelay, async () => {
+    const res = await obj2.fetch(req());
+    assert.equal(res.status, 503, "failed initial relay_token send must not return 101");
+  });
+  assert.equal(failRelay.sendAttempts, 2, "attempted state then relay_token");
+  assert.deepEqual(failRelay.sent.map((f) => JSON.parse(f).type), ["state"]);
+  assert.equal(failRelay.attachment.relayAt, undefined, "must not record relayAt when relay_token send failed");
+  assert.equal(failRelay.attachment.dropped, true);
+  assert.equal(failRelay.readyState, WebSocket.CLOSED);
+  assert.equal(failRelay.closed[0]?.code, 1011);
+  assert.equal(memberSigns2, 0, "must not sign or send membership after failed relay_token");
+  assert.deepEqual(left2, [[station, 8]]);
+
+  // Case 3: socket replaced/dropped across await #member exits quietly with 503 and does not call stationLeft.
+  const left3: Array<[string, number]> = [];
+  const dir3 = {
+    stationConnected: async () => ({ frame: stateFrame, gen: 9 }),
+    stationLeft: async (st: string, gen: number) => {
+      left3.push([st, gen]);
+    },
+  };
+  const replacement = new FakeSocket({ station, caps: "", at: 2, gen: 10 });
+  const sockets3: FakeSocket[] = [];
+  const obj3 = makeStationHarness(
+    Station,
+    sockets3,
+    {
+      PUBLIC_ORIGIN: "https://cloud.example.test",
+      RELAY_URL: "https://relay.example.test",
+      GRANT_SIGNING_JWK: jwk,
+      DIRECTORY: { getByName: () => dir3 },
+    },
+    1,
+  );
+  const replaced = new FakeSocket();
+  obj3.signMembership = async () => {
+    replaced.attachment = { ...replaced.attachment, dropped: true };
+    sockets3.push(replacement);
+    return JSON.stringify({ type: "membership", ws: ["w1"] });
+  };
+  await withUpgradeGlobals(replaced, async () => {
+    const res = await obj3.fetch(req());
+    assert.equal(res.status, 503, "socket replaced during initial membership must not return 101");
+  });
+  assert.equal(replaced.sendAttempts, 2, "state and relay_token sent before replacement; membership skipped");
+  assert.deepEqual(replaced.sent.map((f) => JSON.parse(f).type), ["state", "relay_token"]);
+  assert.deepEqual(replaced.closed, [], "already-dropped socket must exit quietly without double-closing");
+  assert.deepEqual(left3, [], "replacement socket still live so stationLeft must not be called");
+
+  // Case 4: healthy reconnect delivers state, relay_token, and membership, stamps relayAt, and returns 101.
+  const healthy = new FakeSocket();
+  obj2.signMembership = async () => JSON.stringify({ type: "membership", ws: ["w1"] });
+  await withUpgradeGlobals(healthy, async () => {
+    const res = await obj2.fetch(req());
+    assert.equal(res.status, 101);
+  });
+  assert.equal(healthy.sendAttempts, 3);
+  assert.deepEqual(healthy.sent.map((f) => JSON.parse(f).type), ["state", "relay_token", "membership"]);
+  assert.equal(typeof healthy.attachment.relayAt, "number");
 });
 
 test("Station.webSocketMessage ignores throwing or dropped sockets after awaiting stationSaid", async () => {
@@ -172,10 +321,8 @@ test("Station.webSocketMessage ignores throwing or dropped sockets after awaitin
   const station = "a".repeat(64);
 
   // Case 1: ws.send throws while closing after stationSaid resolves; handler must not reject or send further frames.
-  let sendAttempts = 0;
   const closing = new FakeSocket({ station, caps: "", at: 1, gen: 1 });
   closing.onSend = () => {
-    sendAttempts++;
     throw new Error("WebSocket is not open");
   };
   const dir1 = {
@@ -183,7 +330,7 @@ test("Station.webSocketMessage ignores throwing or dropped sockets after awaitin
   };
   const obj1 = makeStationHarness(Station, [closing], { DIRECTORY: { getByName: () => dir1 } }, 1);
   await assert.doesNotReject(() => obj1.webSocketMessage(closing.asWebSocket(), JSON.stringify({ type: "lock.get", after: -1 })));
-  assert.equal(sendAttempts, 1, "stops after first failed send");
+  assert.equal(closing.sendAttempts, 1, "stops after first failed send");
   assert.deepEqual(closing.sent, []);
 
   // Case 2: socket is marked dropped while stationSaid is in flight; no frames may be sent on it.
@@ -196,17 +343,18 @@ test("Station.webSocketMessage ignores throwing or dropped sockets after awaitin
   };
   const obj2 = makeStationHarness(Station, [dropped], { DIRECTORY: { getByName: () => dir2 } }, 1);
   await obj2.webSocketMessage(dropped.asWebSocket(), JSON.stringify({ type: "lock.get", after: -1 }));
+  assert.equal(dropped.sendAttempts, 0);
   assert.deepEqual(dropped.sent, [], "dropped socket must not receive stationSaid replies");
 });
 
-test("Station.sweep does not send or stamp relayAt when socket drops or throws during relay token renewal", async () => {
+test("Station.sweep retries relay token renewal on next heartbeat after send failure and skips dropped sockets", async () => {
   const Station = await loadStationClass();
   const station = "b".repeat(64);
   const jwk = await makeGrantJwk();
   const now = 10_000_000;
   const oldRelayAt = now - (RELAY_TOKEN_TTL_SEC * 1000) / 2 - 1000;
 
-  // Case 1: ws.send throws while closing during relay token renewal -> relayAt must not advance.
+  // Case 1: ws.send throws during relay token renewal -> attempted once, relayAt unchanged, and next heartbeat succeeds.
   const throwing = new FakeSocket({
     station,
     caps: "",
@@ -230,10 +378,19 @@ test("Station.sweep does not send or stamp relayAt when socket drops or throws d
     now,
   );
   await obj1.sweep(now);
+  assert.equal(throwing.sendAttempts, 1, "must attempt relay_token send before failing");
   assert.deepEqual(throwing.sent, []);
   assert.equal(throwing.attachment.relayAt, oldRelayAt, "failed relay token send must not advance relayAt");
 
-  // Case 2: socket becomes dropped while relayTokenFrame is signing -> must not send or clobber dropped.
+  // Next heartbeat recovers: retries signing and sending relay_token, then advances relayAt.
+  throwing.onSend = undefined;
+  const nextNow = now + 30_000;
+  await obj1.sweep(nextNow);
+  assert.equal(throwing.sendAttempts, 2, "next heartbeat must retry relay_token send");
+  assert.deepEqual(throwing.sent.map((f) => JSON.parse(f).type), ["relay_token"]);
+  assert.equal(throwing.attachment.relayAt, nextNow, "successful retry advances relayAt");
+
+  // Case 2: socket becomes dropped while relayTokenFrame is signing -> must not attempt send or clobber dropped.
   const droppedDuringSign = new FakeSocket({
     station,
     caps: "",
@@ -255,12 +412,13 @@ test("Station.sweep does not send or stamp relayAt when socket drops or throws d
   });
   const obj2 = makeStationHarness(Station, [droppedDuringSign], envDrop, now);
   await obj2.sweep(now);
+  assert.equal(droppedDuringSign.sendAttempts, 0, "dropped socket must not attempt send");
   assert.deepEqual(droppedDuringSign.sent, [], "dropped socket must not receive renewed relay token");
   assert.equal(droppedDuringSign.attachment.dropped, true, "dropped flag must be preserved");
   assert.equal(droppedDuringSign.attachment.relayAt, oldRelayAt, "dropped socket must not advance relayAt");
 });
 
-test("giveMembership and membershipDue skip dropped sockets and never stamp member when ws.send throws", async () => {
+test("giveMembership and membershipDue skip dropped sockets, keep pending on throw, and deliver on retry", async () => {
   const env = { PUBLIC_ORIGIN: "https://cloud.example.test" } as unknown as Env;
   const station = "c".repeat(64);
   const stateFrame = JSON.stringify({ type: "state", workspace: "w1", origin: env.PUBLIC_ORIGIN, workspaces: [] });
@@ -276,27 +434,37 @@ test("giveMembership and membershipDue skip dropped sockets and never stamp memb
     return await sign();
   });
   assert.equal(signCalls, 0);
+  assert.equal(alreadyDropped.sendAttempts, 0);
   assert.deepEqual(alreadyDropped.sent, []);
   assert.equal(alreadyDropped.serializeCalls, 0);
 
-  // Socket dropped while signing is in flight: must not send or stamp member.
+  // Socket dropped while signing is in flight: must not attempt send or stamp member.
   const droppedInFlight = new FakeSocket({ station });
   await giveMembership(env, droppedInFlight.asWebSocket(), stateFrame, now, async () => {
     droppedInFlight.attachment = { ...droppedInFlight.attachment, dropped: true };
     return await sign();
   });
+  assert.equal(droppedInFlight.sendAttempts, 0);
   assert.deepEqual(droppedInFlight.sent, []);
   assert.equal(droppedInFlight.attachment.member, undefined, "dropped socket must not stamp member");
 
-  // ws.send throws while closing: must not stamp member as delivered.
+  // ws.send throws while closing: attempted once, member stays unstamped/due, and retry delivers it.
   const throwing = new FakeSocket({ station });
   throwing.onSend = () => {
     throw new Error("WebSocket is not open");
   };
   await giveMembership(env, throwing.asWebSocket(), stateFrame, now, sign);
+  assert.equal(throwing.sendAttempts, 1, "must attempt membership send");
   assert.deepEqual(throwing.sent, []);
   assert.equal(throwing.attachment.member, undefined, "throwing send must not stamp member as given");
   assert.equal(membershipDue(throwing.attachment as Parameters<typeof membershipDue>[0], now), true);
+
+  throwing.onSend = undefined;
+  await giveMembership(env, throwing.asWebSocket(), stateFrame, now + 1_000, sign);
+  assert.equal(throwing.sendAttempts, 2, "retry must attempt and deliver membership");
+  assert.deepEqual(throwing.sent.map((f) => JSON.parse(f).type), ["membership"]);
+  assert.equal((throwing.attachment as { member?: { at: number } }).member?.at, now + 1_000);
+  assert.equal(membershipDue(throwing.attachment as Parameters<typeof membershipDue>[0], now + 1_000), false);
 });
 
 test("DirectorySockets.tellAll skips dropped station sockets while delivering to live sockets", async () => {
@@ -326,6 +494,7 @@ test("DirectorySockets.tellAll skips dropped station sockets while delivering to
 
     dirSockets.tellAll({ type: "release" }, { type: "release" }, { ephemeral: true });
 
+    assert.equal(stDropped.sendAttempts, 0);
     assert.deepEqual(stDropped.sent, [], "dropped station socket must not receive tellAll frame");
     assert.equal(stLive.sent.length, 1);
     assert.equal(accLive.sent.length, 1);
@@ -334,7 +503,7 @@ test("DirectorySockets.tellAll skips dropped station sockets while delivering to
   }
 });
 
-test("DirectorySockets.fetch handles throwing or dropped station sockets during initial connect sends", async () => {
+test("DirectorySockets.fetch fails closed with 503 on initial send failure and exits quietly if dropped across await", async () => {
   const sqlite = new DatabaseSync(":memory:");
   try {
     const jwk = await makeGrantJwk();
@@ -395,7 +564,7 @@ test("DirectorySockets.fetch handles throwing or dropped station sockets during 
         headers: { "x-stillfail-station": st, "x-stillfail-version": "1.0.0" },
       });
 
-    // Case 1: initial state frame send throws -> must not reject fetch.
+    // Case 1: initial state frame send throws while open -> closes socket (1011), skips relay_token/membership, returns 503.
     const throwingInitial = new FakeSocket();
     throwingInitial.onSend = () => {
       throw new Error("WebSocket is not open");
@@ -409,33 +578,55 @@ test("DirectorySockets.fetch handles throwing or dropped station sockets during 
     const ds1 = makeDir(env1);
     await withUpgradeGlobals(throwingInitial, async () => {
       const res = await ds1.fetch(req());
-      assert.equal(res.status, 101);
+      assert.equal(res.status, 503, "failed initial state send must not return 101");
     });
+    assert.equal(throwingInitial.sendAttempts, 1, "attempted only initial state frame");
     assert.deepEqual(throwingInitial.sent, []);
+    assert.equal(throwingInitial.attachment.dropped, true);
+    assert.equal(throwingInitial.readyState, WebSocket.CLOSED);
+    assert.equal(throwingInitial.closed[0]?.code, 1011);
 
-    // Case 2: socket becomes dropped while relayTokenFrame is signing -> must not send relay token.
+    // Case 2: initial state succeeds, initial relay_token send throws while open -> closes socket (1011), skips membership, returns 503.
+    const throwingRelay = new FakeSocket();
+    throwingRelay.onSend = (_frame, attemptIndex) => {
+      if (attemptIndex === 1) throw new Error("relay_token send failed");
+    };
+    const ds2 = makeDir(env1);
+    await withUpgradeGlobals(throwingRelay, async () => {
+      const res = await ds2.fetch(req());
+      assert.equal(res.status, 503, "failed initial relay_token send must not return 101");
+    });
+    assert.equal(throwingRelay.sendAttempts, 2, "attempted state then relay_token, never membership");
+    assert.deepEqual(throwingRelay.sent.map((f) => JSON.parse(f).type), ["state"]);
+    assert.equal(throwingRelay.attachment.dropped, true);
+    assert.equal(throwingRelay.readyState, WebSocket.CLOSED);
+    assert.equal(throwingRelay.closed[0]?.code, 1011);
+
+    // Case 3: socket becomes dropped while relayTokenFrame is signing -> exits quietly (503, no double-close, no relay_token/membership).
     const droppedBeforeRelay = new FakeSocket();
-    const env2: Record<string, unknown> = {
+    const env3: Record<string, unknown> = {
       PUBLIC_ORIGIN: "https://cloud.example.test",
       RELAY_URL: "https://relay.example.test",
       DIRECTORY_SOCKETS: "primary",
     };
-    Object.defineProperty(env2, "GRANT_SIGNING_JWK", {
+    Object.defineProperty(env3, "GRANT_SIGNING_JWK", {
       get() {
         droppedBeforeRelay.attachment = { ...droppedBeforeRelay.attachment, dropped: true };
         return jwk;
       },
     });
-    const ds2 = makeDir(env2 as unknown as Env);
+    const ds3 = makeDir(env3 as unknown as Env);
     await withUpgradeGlobals(droppedBeforeRelay, async () => {
-      const res = await ds2.fetch(req());
-      assert.equal(res.status, 101);
+      const res = await ds3.fetch(req());
+      assert.equal(res.status, 503, "dropped socket must not return 101");
     });
+    assert.equal(droppedBeforeRelay.sendAttempts, 1, "only initial state frame attempted before drop");
     assert.deepEqual(
       droppedBeforeRelay.sent.map((f) => JSON.parse(f).type),
       ["state"],
-      "only initial state frame sent before socket was dropped; relay_token skipped",
+      "only initial state frame sent before socket was dropped; relay_token and membership skipped",
     );
+    assert.deepEqual(droppedBeforeRelay.closed, [], "already-dropped socket exits quietly without closing again");
   } finally {
     sqlite.close();
   }

@@ -252,6 +252,8 @@ export class Station extends DurableObject<Env> {
     let initialState: string;
     let frames: string[];
     let told: boolean;
+    let saidGen: number;
+    let initialFailed = false;
     try {
       if (this.#opening === 1) {
         this.#toldMeanwhile = false;
@@ -275,14 +277,20 @@ export class Station extends DurableObject<Env> {
       this.ctx.acceptWebSocket(server);
       const origin = header(request, "origin") ?? undefined;
       const at = Date.now();
-      server.serializeAttachment({ station, caps, at, gen: said.gen, relayAt: at, ...(origin ? { origin } : {}) } satisfies Attachment);
+      saidGen = said.gen;
+      server.serializeAttachment({ station, caps, at, gen: said.gen, ...(origin ? { origin } : {}) } satisfies Attachment);
       initialState = framed(said.frame, origin);
-      if (sendIfOpen(server, initialState)) sendIfOpen(server, relayToken);
-      opening = false;
-      this.#opening--;
-      frames = this.#opening === 0 ? this.#framesMeanwhile.splice(0) : [...this.#framesMeanwhile];
-      told = this.#toldMeanwhile;
-      if (this.#opening === 0) this.#toldMeanwhile = false;
+      if (!sendIfOpen(server, initialState) || !sendIfOpen(server, relayToken)) {
+        if (isSocketOpen(server)) this.#drop(server, 1011, "initial_send_failed");
+        initialFailed = true;
+      } else {
+        server.serializeAttachment({ ...(server.deserializeAttachment() as Attachment), relayAt: at } satisfies Attachment);
+        opening = false;
+        this.#opening--;
+        frames = this.#opening === 0 ? this.#framesMeanwhile.splice(0) : [...this.#framesMeanwhile];
+        told = this.#toldMeanwhile;
+        if (this.#opening === 0) this.#toldMeanwhile = false;
+      }
     } finally {
       if (opening) {
         this.#opening--;
@@ -292,11 +300,20 @@ export class Station extends DurableObject<Env> {
         }
       }
     }
-    await this.#member(server, initialState);
-    for (const frame of frames) this.#send(frame);
-    if (told) await this.#sendState(station);
+    if (initialFailed) {
+      if (this.#open().length === 0 && this.#opening === 0) {
+        this.#lastConnectedAt = null;
+        await this.#directory().stationLeft(station, saidGen!);
+      }
+      return Response.json({ error: "initial_send_failed" }, { status: 503 });
+    }
+    await this.#member(server!, initialState!);
+    if (!isSocketOpen(server!)) return Response.json({ error: "station_disconnected" }, { status: 503 });
+    for (const frame of frames!) this.#send(frame);
+    if (told!) await this.#sendState(station);
+    if (!isSocketOpen(server!)) return Response.json({ error: "station_disconnected" }, { status: 503 });
     if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + SILENT_MS); // timer: a heartbeat's check, the station's pings
-    return new Response(null, { status: 101, webSocket: client });
+    return new Response(null, { status: 101, webSocket: client! });
   }
 
   /**
