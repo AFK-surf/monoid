@@ -1,0 +1,171 @@
+// Bounded opened-independent cache of completed `chat_find` walks (`cc_chat_find.pion`).
+//
+// `chat_found_cmp` orders by `(rank DESC, opened_place ASC, last_active DESC, station, id)`.
+// For each bucket, a walk returning at least `limit` matching rows (or all rows when fewer exist)
+// depends only on `(key, stations, words, exclude, leave_out, names, ws_scope, project, limit)`
+// and never on `opened`. So when `client.focus` changes `opened`, a `chatSearch` refresh misses
+// `find_kept` but hits `find_walk_kept`, skipping `chat_find_has_any` and `chat_find_parts`/`walk`.
+
+let CHAT_FIND_WALK_KEPT_MOST : Int = 32
+
+struct ChatFindWalkKept {
+  mut gen : Int64
+  limit : Int
+  found : Array[Array[store::ChatFound]]
+  all_rows : Array[store::ChatFound]
+}
+
+fn chat_find_walk_flatten(found : Array[Array[store::ChatFound]]) -> Array[store::ChatFound] {
+  let out : Array[store::ChatFound] = []
+  for bucket in found {
+    for f in bucket {
+      out.push(f)
+    }
+  }
+  out
+}
+
+fn ClientCore::chat_find_walk_standing(
+  self : ClientCore,
+  walk_asked : String,
+  limit : Int,
+  takes : (store::ChatFindMade) -> Bool,
+) -> Option[ChatFindWalkKept] {
+  let s = self.station_searches
+  let kept = match s.find_walk_kept.get(walk_asked) {
+    Some(k) => k
+    None => return None
+  }
+  if kept.limit < limit {
+    return None
+  }
+  if kept.gen != s.find_gen && self.chat_find_moved(kept.gen, kept.all_rows, takes) {
+    return None
+  }
+  kept.gen = s.find_gen
+  Some(kept)
+}
+
+fn ClientCore::chat_find_walk_keep(
+  self : ClientCore,
+  walk_asked : String,
+  gen : Int64,
+  limit : Int,
+  found : Array[Array[store::ChatFound]],
+) -> Unit {
+  let s = self.station_searches
+  match s.find_walk_kept.get(walk_asked) {
+    Some(existing) if existing.gen == gen && existing.limit > limit => return
+    _ => ()
+  }
+  if s.find_walk_kept.get(walk_asked).is_none() {
+    if s.find_walk_kept_order.length() >= CHAT_FIND_WALK_KEPT_MOST {
+      let drop = s.find_walk_kept_order.length() - CHAT_FIND_WALK_KEPT_MOST + 1
+      let next_order : Array[String] = []
+      for i in 0..<s.find_walk_kept_order.length() {
+        if i < drop {
+          s.find_walk_kept.remove(s.find_walk_kept_order[i])
+        } else {
+          next_order.push(s.find_walk_kept_order[i])
+        }
+      }
+      s.find_walk_kept_order = next_order
+    }
+    s.find_walk_kept_order.push(walk_asked)
+  }
+  let all_rows = chat_find_walk_flatten(found)
+  s.find_walk_kept.set(walk_asked, ChatFindWalkKept::{ gen, limit, found, all_rows })
+}
+
+/// Invalidate `find_kept` and `find_walk_kept` when a committed write updated `chat_find.last_active` in place
+/// without marking the row for re-indexing (`station_opened_write.pion` `sync_chat_find_after_write`).
+fn ClientCore::chat_find_last_active_moved(self : ClientCore) -> Unit {
+  let s = self.station_searches
+  s.find_gen += 1L
+  s.find_log.clear()
+}
+
+/// What search `asked` found as of now, where it stands: kept from before and no row noted since was among its hits
+/// (`rows`) or is one `takes` would take now. A kept search none of whose changes were noted (more than `CHAT_FIND_LOG`
+/// since) is walked again.
+fn ClientCore::chat_find_standing(self : ClientCore, asked : String, takes : (store::ChatFindMade) -> Bool, keep_rest : Bool = false) -> Option[ChatFindKept] {
+  let s = self.station_searches
+  let kept = match s.find_kept.get(asked) {
+    Some(k) => k
+    None => return None
+  }
+  if self.chat_find_moved(kept.gen, kept.rows, takes) {
+    return None
+  }
+  // Passing moved proves that no changed row left or entered the prefix. Do not carry the proof
+  // across a pending walk, an ambiguous query or a generation that has yet to settle.
+  if kept.rest_full && !keep_rest { kept.rest_full = false }
+  kept.gen = s.find_gen
+  Some(kept)
+}
+
+/// Whether what a search found as of `gen` (`rows`) may not stand now: a row noted since was among them or is one
+/// `takes` would take, or more were noted than the log holds.
+fn ClientCore::chat_find_moved(self : ClientCore, gen : Int64, rows : Array[store::ChatFound], takes : (store::ChatFindMade) -> Bool) -> Bool {
+  let s = self.station_searches
+  if gen == s.find_gen {
+    return false
+  }
+  if s.find_log.length() == 0 || s.find_log[0].gen > gen + 1L {
+    return true
+  }
+  let held : Map[String, Bool] = Map::new()
+  for f in rows { held.set(f.station + "\u{1}" + f.id, true) }
+  for c in s.find_log {
+    if c.gen <= gen {
+      continue
+    }
+    if held.get(c.station + "\u{1}" + c.id).is_some() {
+      return true
+    }
+    match c.made {
+      Some(m) => if takes(m) { return true }
+      None => ()
+    }
+  }
+  false
+}
+
+/// What search `asked` found, kept (at most `CHAT_FIND_KEPT_MOST` searches: the one kept longest let go of past it).
+fn ClientCore::chat_find_keep(self : ClientCore, asked : String, gen : Int64, rows : Array[store::ChatFound], hits : Array[store::SearchChatHit], split : Int, rest_full : Bool = false) -> Unit {
+  let s = self.station_searches
+  if s.find_kept.get(asked).is_none() {
+    if s.find_kept_order.length() >= CHAT_FIND_KEPT_MOST {
+      let drop = s.find_kept_order.length() - CHAT_FIND_KEPT_MOST + 1
+      let next_order : Array[String] = []
+      for i in 0..<s.find_kept_order.length() {
+        if i < drop {
+          s.find_kept.remove(s.find_kept_order[i])
+        } else {
+          next_order.push(s.find_kept_order[i])
+        }
+      }
+      s.find_kept_order = next_order
+    }
+    s.find_kept_order.push(asked)
+  }
+  s.find_kept.set(asked, ChatFindKept::{ gen, rows, hits, split, rest_full })
+}
+
+/// A walk of `parts` not begun.
+fn chat_find_walk_of(
+  asked : String, gen : Int64, key : String, stations : Array[String], words : Array[String], exclude : String,
+  leave_out : Int, names : Array[(String, String)], shared_with : String, parts : Array[store::ChatFindWhich],
+  most : Array[Int], project : Option[String] = None,
+) -> ChatFindWalk {
+  let found : Array[Array[store::ChatFound]] = []
+  let drives : Array[Option[store::ChatFindDrive]] = []
+  for _ in parts {
+    found.push([])
+    drives.push(None)
+  }
+  ChatFindWalk::{
+    asked, project, askers: [], gen, key, stations, words, exclude, leave_out, names, shared_with, parts, drives, most, found,
+    hits_by: Map::new(), part: 0, from: ChatFindFrom::Top,
+  }
+}

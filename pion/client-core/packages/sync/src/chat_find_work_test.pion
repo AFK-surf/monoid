@@ -73,6 +73,8 @@ let CW_WORDS : Array[String] = ["迁", "迁移", "deploy", "zzz"]
 fn cw_search(core : ClientCore, s : sqlite_shell::SqliteShell, q : String) -> (Int64, Int64, Int64) {
   core.station_searches.find_kept.clear()
   core.station_searches.find_kept_order.clear()
+  core.station_searches.find_walk_kept.clear()
+  core.station_searches.find_walk_kept_order.clear()
   let briefs = [cf_brief(CF_WS + "/maple", "Maple"), cf_brief(CF_WS + "/cedar", "Cedar")]
   let _ = cw_meter(s, "")
   let _ = cf_found(core, briefs, present::search_terms(q), "", 8, true, [])
@@ -259,6 +261,8 @@ test "chat_find work: three workspaces, two stations each, words, columns and co
       for _ in 0..<count {
         core.station_searches.find_kept.clear()
         core.station_searches.find_kept_order.clear()
+        core.station_searches.find_walk_kept.clear()
+        core.station_searches.find_walk_kept_order.clear()
         let _ = cw_meter(s, "")
         let t = clock_monotonic_us()
         let hits = cf_found(core, briefs, present::search_terms(q), "", 8, true, [])

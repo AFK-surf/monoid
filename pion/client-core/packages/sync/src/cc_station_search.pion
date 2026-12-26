@@ -84,6 +84,9 @@ struct StationSearches {
   find_kept : Map[String, ChatFindKept]
   /// What they asked, the one kept longest first.
   mut find_kept_order : Array[String]
+  /// Completed `chat_find` walks keyed without `opened` (`cc_chat_find_walk_cache.pion`).
+  find_walk_kept : Map[String, ChatFindWalkKept]
+  mut find_walk_kept_order : Array[String]
   /// Whether a search was answered while rows were left to make: said again once all are.
   mut find_owed : Bool
   /// The searches walked in parts, by the place they ask of (`chat_find_parts`); the page asking now, and whether a
@@ -129,7 +132,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     search_history_db: None, search_history_soon_losses: -1L, search_history_loaded: Map::new(), search_history: Map::new(),
     frecency_gen: 0L, frecency_db: None, frecency_soon_losses: -1L, frecency_loaded: Map::new(), frecency: Map::new(),
     observed_db: None, next: 0L, find_checked: -1L, find_one: -1L, find_key: "", find_left: false,
-    find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_owed: false,
+    find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_walk_kept: Map::new(), find_walk_kept_order: [], find_owed: false,
     find_walks: Map::new(), find_asker: None, find_partial: false, find_defer: false, find_parts_walked: 0, said_turns: 0,
     find_gram_chunk: CHAT_FIND_GRAM_CHUNK, find_chunk_run: None, find_out_shrank: false, find_planned: None,
   }
@@ -195,6 +198,8 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.find_log.clear()
   self.find_kept.clear()
   self.find_kept_order.clear()
+  self.find_walk_kept.clear()
+  self.find_walk_kept_order.clear()
   self.find_owed = false
   self.find_walks.clear()
   self.find_gram_chunk = CHAT_FIND_GRAM_CHUNK

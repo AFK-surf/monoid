@@ -281,6 +281,8 @@ fn cfp_discard(core : ClientCore, k : Int) -> Unit {
 fn cfp_start_disjoint(core : ClientCore, id : Int) -> Unit {
   core.station_searches.find_kept.clear()
   core.station_searches.find_kept_order.clear()
+  core.station_searches.find_walk_kept.clear()
+  core.station_searches.find_walk_kept_order.clear()
   let first = cfp_wire(core, cfp_menu(id, "alpha beta"))
   cf_must(first.contains("\"reading\":true") && core.station_searches.find_walks.length() > 0, "expected a live walk: " + first)
 }
@@ -383,6 +385,8 @@ test "chat_find parts bench (CHAT_FIND_BENCH=1): a menu open as N chats a second
         for kept in [true, false] {
           core.station_searches.find_kept.clear()
           core.station_searches.find_kept_order.clear()
+          core.station_searches.find_walk_kept.clear()
+          core.station_searches.find_walk_kept_order.clear()
           let _ = cf_found(core, briefs, words, "", 8, true, [])
           let make_steps : Array[Int64] = []
           let find_steps : Array[Int64] = []
@@ -401,6 +405,8 @@ test "chat_find parts bench (CHAT_FIND_BENCH=1): a menu open as N chats a second
             if !kept {
               core.station_searches.find_kept.clear()
               core.station_searches.find_kept_order.clear()
+              core.station_searches.find_walk_kept.clear()
+              core.station_searches.find_walk_kept_order.clear()
             }
             let t = clock_monotonic_us()
             let _ = cf_found(core, briefs, words, "", 8, true, [])
