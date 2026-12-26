@@ -37,7 +37,9 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   meta : Map[String,station_replica::FileMeta], retire : Bool,
   logs : Map[String,String] = Map::new(), keep_ledger : Bool = false,
   settled~ : (() -> Result[Unit,String]) -> Result[Unit,String] = fn(f) { f() },
-  archive_releases : Option[ArchiveReleaseCheck] = None) -> Result[Unit,String] {
+  archive_releases : Option[ArchiveReleaseCheck] = None,
+  prewritten : Option[Map[String, PrewrittenLeaf]] = None,
+  on_adopt_prewritten : (String) -> Unit = fn(_ : String) -> Unit {}) -> Result[Unit,String] {
   let cat = self.cat
   let before = self.refs(heads)
   let prior_objects = live_head_objects(heads)?
@@ -106,7 +108,10 @@ fn LiveView::publish(self : LiveView, heads : Map[String,LiveHead], head : stati
   for hash in live_by_page(cat,"f:",added_hashes) {
     cat.set("f:"+hash,Some("1"))?
   }
-  s3_step("commit",fn() { cat.commit([],publish=settled,archive_releases=archive_releases) })?
+  s3_step("commit",fn() {
+    cat.commit([],publish=settled,archive_releases=archive_releases,
+      prewritten=prewritten,on_adopt_prewritten=on_adopt_prewritten)
+  })?
   heads.clear()
   for g in kept.keys() { heads.set(g,kept[g]) }
   Ok(())
@@ -436,6 +441,7 @@ let LIVE_MAX_COMMIT_RETRIES : Int = 8
 
 struct LiveCommitStats {
   mut contended : Bool
+  mut pre_head_ms : Int64
   mut head_ms : Int64
   mut cat : Option[Catalog]
 }
@@ -482,6 +488,10 @@ fn live_precheck_releases(
       with_catalog_write_lock(level.client.target,head.workspace,head.origin,stop,
         fn() -> Result[(Catalog, Int), String] {
           let c = s3_step("catalog",open_catalog)?
+          c.loaded_limit = LIVE_LOADED_LIMIT
+          c.opened_limit = CATALOG_WARM_OPENED_LIMIT
+          c.seed_unchanged_leaves(plan.cat)
+          c.seed_packs(plan.cat)
           Ok((c, catalog_mod_seq(level.client.target,head.workspace,head.origin)))
         },op="live_publish_refresh")
     })?
@@ -549,6 +559,8 @@ fn live_publish(
     let init = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
       fn() -> Result[LiveInit,String] { s3_step("publish",fn() {
         let cat = s3_step("catalog",open_catalog)?
+        cat.loaded_limit = LIVE_LOADED_LIMIT
+        cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
         let view = LiveView::new(level.client,ws,head.origin,cat)?
         Ok(LiveInit::{
           cat:cat,
@@ -572,6 +584,8 @@ fn live_publish(
         let leg = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
           fn() -> Result[LegacyOutcome,String] { s3_step("publish",fn() {
             let cat = s3_step("catalog",open_catalog)?
+            cat.loaded_limit = LIVE_LOADED_LIMIT
+            cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
             let view = LiveView::new(level.client,ws,head.origin,cat)?
             let verified = if !retire && pass == 0 { s3_step("heads",fn() { view.previous_head(head,prior,stamp) })? } else { None }
             let base = match verified { Some(h) if live_append(h,head,tf) => verified; _ => None }
@@ -627,23 +641,27 @@ fn live_publish(
         } else {
           // Phase 1B (cont.): unlocked `a:` archive reference precheck for released stored entries.
           let archive_releases = live_precheck_releases(level,head,tf,open_catalog,plan,stager)?
+          // Phase 1B (cont.): unlocked snapshot simulation + P1 leaf prewrite + bundle pack warm-up.
+          let prewrite = live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases)?
           // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small) and commit.
-          let cstats = LiveCommitStats::{ contended: false, head_ms: 0L, cat: None }
-          let outcome = match s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
+          let cstats = LiveCommitStats::{ contended: false, pre_head_ms: 0L, head_ms: 0L, cat: None }
+          let outcome = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
             fn() -> Result[LiveCommitOutcome,String] {
               if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-              s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs) })
+              s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite)) })
             },op="live_publish_commit",slow_detail=fn() -> String {
               let tail = match cstats.cat { Some(c) => " " + c.commit_detail(); None => "" }
-              "contended=" + cstats.contended.to_string() + " head_ms=" + cstats.head_ms.to_string() + tail
-          }) }) {
+              "contended=" + cstats.contended.to_string() + " pre_head_ms=" + cstats.pre_head_ms.to_string() + " head_ms=" + cstats.head_ms.to_string() + tail
+          }) })
+          live_finish_prewrite(level, prewrite, outcome.is_ok(), cstats.cat)
+          let ok_outcome = match outcome {
             Ok(o) => o
             Err(e) => {
               if let Some(rl) = retained_logs { live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               return Err(e)
             }
           }
-          match outcome {
+          match ok_outcome {
             Committed(d) => {
               retries = 0
               carry.clear()

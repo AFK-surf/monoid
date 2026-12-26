@@ -111,7 +111,7 @@ fn Catalog::open_pack(self : Catalog, locator : String, eviction : Bool = false)
   let dir = station_replica::open_bundle(self.key,self.ctx("bundles/v1"),descriptor,range)?
   let pack = CatalogPack::{ path:path, dir:dir, range:range }
   if eviction { return Ok(pack) }
-  if self.opened.length() >= 4 { self.opened.clear() }
+  if self.opened.length() >= self.opened_limit { self.opened.clear() }
   self.opened.set(locator,pack)
   Ok(pack)
 }
@@ -198,28 +198,33 @@ fn Catalog::bundle_matches(self : Catalog, dir : station_replica::BundleDirector
 }
 
 fn Catalog::mark_pack(self : Catalog, locator : String, at : Int64) -> Result[Unit,String] {
-  let pack = self.open_pack(locator)?
-  let dir = pack.dir
-  let live = self.bundle_matches(dir,locator)?
-  // Keep the original order for the half-full test.
-  let mut total = 0.0
-  let mut dead = 0.0
-  let mut count = 0
-  for i in 0..<dir.entries.length() {
-    let e = dir.entries[i]
-    let f = dir.frames[e.frame]
-    let cost = f.size.to_double() * (if f.plain == 0 { 1.0 / f.entries.length().to_double() } else { e.length.to_double()/f.plain.to_double() })
-    total += cost
-    if live[i].to_int() == 1 { count += 1 } else { dead += cost }
-  }
-  let name = "d:"+dir.descriptor.id
-  if count == 0 {
-    self.retire(pack.path)?
-    return self.set(name,None)
-  }
-  let old = self.get(name)?.unwrap_or("")
-  let first = base_codec::parse_int64_str(old.split(" ")[0]).unwrap_or(at)
-  self.set(name,Some((if first < at { first } else { at }).to_string() + (if dead*2.0 >= total { " 1 " } else { " 0 " }) + locator))
+  let t0 = clock_monotonic_us() / 1000L
+  let res = fn() -> Result[Unit,String] {
+    let pack = self.open_pack(locator)?
+    let dir = pack.dir
+    let live = self.bundle_matches(dir,locator)?
+    // Keep the original order for the half-full test.
+    let mut total = 0.0
+    let mut dead = 0.0
+    let mut count = 0
+    for i in 0..<dir.entries.length() {
+      let e = dir.entries[i]
+      let f = dir.frames[e.frame]
+      let cost = f.size.to_double() * (if f.plain == 0 { 1.0 / f.entries.length().to_double() } else { e.length.to_double()/f.plain.to_double() })
+      total += cost
+      if live[i].to_int() == 1 { count += 1 } else { dead += cost }
+    }
+    let name = "d:"+dir.descriptor.id
+    if count == 0 {
+      self.retire(pack.path)?; self.set(name,None)
+    } else {
+      let old = self.get(name)?.unwrap_or("")
+      let first = base_codec::parse_int64_str(old.split(" ")[0]).unwrap_or(at)
+      self.set(name,Some((if first < at { first } else { at }).to_string() + (if dead*2.0 >= total { " 1 " } else { " 0 " }) + locator))
+    }
+  }()
+  if !self.snapshot { self.last_stats.mark_pack_ms += clock_monotonic_us() / 1000L - t0 }
+  res
 }
 
 fn Catalog::compact_bundles(self : Catalog, now : Int64, force : Bool) -> Result[Unit,String] {
@@ -292,78 +297,83 @@ fn Catalog::precheck_archive_releases(self : Catalog, refs : Map[String, Bool],
 
 fn Catalog::flush_bundles(self : Catalog, at : Int64,
   archive_releases : Option[ArchiveReleaseCheck] = None) -> Result[Unit,String] {
-  let was_unmutated = !self.archive_mutated
-  let mut only_cas_releases = true
-  for ref in self.released.keys() {
-    if !ref.starts_with("c:") { only_cas_releases = false; break }
-  }
-  if self.released.length() > 0 {
-    let mut use_precheck = false
-    match archive_releases {
-      Some(chk) if self.archive_pages_hash() == chk.archive_pages_hash => {
-        let mut dirty_a = false
-        for p in self.dirty.keys() {
-          if p == "" || p.starts_with("A") { dirty_a = true; break }
-        }
-        let mut all_checked = !dirty_a
-        if all_checked {
-          for ref in self.released.keys() {
-            if !chk.checked.contains(ref) { all_checked = false; break }
+  let t_fb0 = clock_monotonic_us() / 1000L
+  let res = fn() -> Result[Unit,String] {
+    let was_unmutated = !self.archive_mutated
+    let mut only_cas_releases = true
+    for ref in self.released.keys() {
+      if !ref.starts_with("c:") { only_cas_releases = false; break }
+    }
+    if self.released.length() > 0 {
+      let mut use_precheck = false
+      match archive_releases {
+        Some(chk) if self.archive_pages_hash() == chk.archive_pages_hash => {
+          let mut dirty_a = false
+          for p in self.dirty.keys() {
+            if p == "" || p.starts_with("A") { dirty_a = true; break }
+          }
+          let mut all_checked = !dirty_a
+          if all_checked {
+            for ref in self.released.keys() {
+              if !chk.checked.contains(ref) { all_checked = false; break }
+            }
+          }
+          if all_checked {
+            use_precheck = true
+            for ref in chk.held.keys() { let _ = self.released.remove(ref) }
           }
         }
-        if all_checked {
-          use_precheck = true
-          for ref in chk.held.keys() { let _ = self.released.remove(ref) }
-        }
+        _ => ()
       }
-      _ => ()
-    }
-    if use_precheck {
-      self.last_stats.precheck = "hit"
-      self.last_stats.scan_a_ms = 0L
-    } else {
-      self.last_stats.precheck = if archive_releases.is_some() { "miss" } else { "none" }
-      let t_scan0 = clock_monotonic_us() / 1000L
-      self.scan("a:",fn(k,v) {
-        let m = self.manifest(k,v)?
-        for ref in catalog_refs(m) { let _ = self.released.remove(ref) }
-        Ok(())
-      })?
-      self.last_stats.scan_a_ms = clock_monotonic_us() / 1000L - t_scan0
-    }
-    let packs : Map[String,Bool] = Map::new()
-    let groups : Map[String,Array[String]] = Map::new()
-    for ref in self.released.keys() {
-      let bucket = self.bucket(ref)
-      let group = groups.get(bucket).unwrap_or([])
-      group.push(ref)
-      groups.set(bucket,group)
-    }
-    for bucket in station_replica::sort_strings(groups.keys()) {
-      for ref in groups.get(bucket).unwrap_or([]) {
-        if ref.starts_with("c:") && self.get("f:"+ref.slice(2,ref.length()))? is Some(_) { continue }
-        let mut id = ref
-        if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
-        let mut value = match self.get(id)? { Some(v) => v; None => continue }
-        self.set(id,None)?
-        if value.starts_with("b:s:") && value.length() == 68 {
-          if value != catalog_logical(ref.slice(2,ref.length()),true) { return Err(catalog_bad) }
-          id = value
+      if use_precheck {
+        self.last_stats.precheck = "hit"
+        self.last_stats.scan_a_ms = 0L
+      } else {
+        self.last_stats.precheck = if archive_releases.is_some() { "miss" } else { "none" }
+        let t_scan0 = clock_monotonic_us() / 1000L
+        self.scan("a:",fn(k,v) {
+          let m = self.manifest(k,v)?
+          for ref in catalog_refs(m) { let _ = self.released.remove(ref) }
+          Ok(())
+        })?
+        self.last_stats.scan_a_ms = clock_monotonic_us() / 1000L - t_scan0
+      }
+      let packs : Map[String,Bool] = Map::new()
+      let groups : Map[String,Array[String]] = Map::new()
+      for ref in self.released.keys() {
+        let bucket = self.bucket(ref)
+        let group = groups.get(bucket).unwrap_or([])
+        group.push(ref)
+        groups.set(bucket,group)
+      }
+      for bucket in station_replica::sort_strings(groups.keys()) {
+        for ref in groups.get(bucket).unwrap_or([]) {
+          if ref.starts_with("c:") && self.get("f:"+ref.slice(2,ref.length()))? is Some(_) { continue }
+          let mut id = ref
           if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
-          value = self.get(id)?.unwrap_or("")
+          let mut value = match self.get(id)? { Some(v) => v; None => continue }
           self.set(id,None)?
+          if value.starts_with("b:s:") && value.length() == 68 {
+            if value != catalog_logical(ref.slice(2,ref.length()),true) { return Err(catalog_bad) }
+            id = value
+            if self.pending.contains(id) { let _ = self.pending.remove(id); continue }
+            value = self.get(id)?.unwrap_or("")
+            self.set(id,None)?
+          }
+          if id.starts_with("b:") { packs.set(value,true) } else { self.retire(value)? }
         }
-        if id.starts_with("b:") { packs.set(value,true) } else { self.retire(value)? }
       }
+      for locator in packs.keys() { self.mark_pack(locator,at)? }
+      // `a:` refs were removed above, so releasing remaining unreferenced `c:`/`b:s:` (and writing `d:` or
+      // retiring an empty pack) cannot mutate any archive. Reset strictly before `pack(items)`.
+      if was_unmutated && only_cas_releases { self.archive_mutated = false }
     }
-    for locator in packs.keys() { self.mark_pack(locator,at)? }
-    // `a:` refs were removed above, so releasing remaining unreferenced `c:`/`b:s:` (and writing `d:` or
-    // retiring an empty pack) cannot mutate any archive. Reset strictly before `pack(items)`.
-    if was_unmutated && only_cas_releases { self.archive_mutated = false }
-  }
-  let items : Array[station_replica::BundleItem] = []
-  for k in self.pending.keys() { match self.pending.get(k) { Some(v) => items.push(v); None => () } }
-  self.pack(items)?
-  self.pending.clear()
-  Ok(())
+    let items : Array[station_replica::BundleItem] = []
+    for k in self.pending.keys() { match self.pending.get(k) { Some(v) => items.push(v); None => () } }
+    self.pack(items)?
+    self.pending.clear()
+    Ok(())
+  }()
+  if !self.snapshot { self.last_stats.flush_bundles_ms = clock_monotonic_us() / 1000L - t_fb0 }
+  res
 }
