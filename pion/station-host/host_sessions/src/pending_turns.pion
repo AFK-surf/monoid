@@ -1169,6 +1169,7 @@ fn preturn_prepare_turn(
   mirror_external~ : Bool = true,
   trigger_thread~ : Option[Int64] = None,
   preloaded~ : Option[(base_codec::Json, Option[String])] = None,
+  asked~ : Bool = false,
 ) -> Bool {
   // (what its messages wait for where no turn is made: send_spans.pion)
   let wait_for = fn(why : String) -> Bool { owner.failover.spans.sends.held(key, why); false }
@@ -1212,9 +1213,8 @@ fn preturn_prepare_turn(
     (rt_any, prof_any)
   }
   let (rt, prof_next) = leave_team_account(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_next, pinned)
-  // (only what a person says runs on a Gemini Team account whose limit stands: `mirror_external` is their word, but in
-  // a Comma connect's chat, whose program sends it all under one name)
-  if (!mirror_external || key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX)) && team_holds_input(w_opt, db, owner, key, prof_next, rt, text_column(row, "model"), now_ms) { return wait_for("account") }
+  // (only what a person says, or asks for now by 重试, runs on a Gemini Team account whose limit stands)
+  if !asked && !is_persons_word(key, mirror_external) && team_holds_input(w_opt, db, owner, key, prof_next, rt, text_column(row, "model"), now_ms) { return wait_for("account") }
   let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms, mirror_external~, trigger_thread~) { Some(p) => p; None => return wait_for("account") }
   match w_opt {
     Some(w) => {
@@ -1364,7 +1364,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
     }),
     on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
-      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()))
+      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()), asked=key == pressed)
     }),
     on_stopped=Some(fn(key : String, human_at : Int64) -> Unit { say_stopped(w, db, owner, key, human_at, owner.wall_ms(w)) }),
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {

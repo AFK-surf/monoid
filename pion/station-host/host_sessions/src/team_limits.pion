@@ -8,6 +8,7 @@
 import "base_codec"
 import "host_upkeep"
 import "sql_db"
+import "station_connects"
 import "station_drivers"
 import "station_sessions"
 
@@ -100,6 +101,10 @@ fn team_held(w : Option[World], db : sql_db::Db, owner : TurnOwner, profile_id :
     None => 0L
   }
 }
+
+// Whether what waits for chat `key`, said by a person (`said`), is their word: not in a Comma connect's chat, whose program
+// sends it all under one name.
+fn is_persons_word(key : String, said : Bool) -> Bool { said && !key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX) }
 
 /// Holds what chat `key` was told with no person's word in it (a job's end, an agent's letter) while a Team mark stands
 /// on the account it would run on: it stays pending, and is given again as the mark is over or the account well.
@@ -201,5 +206,7 @@ fn team_recovered(w : Option[World], db : sql_db::Db, owner : TurnOwner, on_wake
     if ids.length() > 0 { let _ = allowance_reset_wake_waiting(w, db, owner, ids[0], account_key=account, on_wake~) }
   }
   if team_waits_over(owner, owner.mono_ms()) { on_wake() }
+  // (a turn came through on it, so its model is reached: what that limit held of the waits for it is tried now)
+  net_reached(w, db, owner, "", "agy", owner.wall_ms_opt(w), owner.mono_ms())
   account_summary_due()
 }

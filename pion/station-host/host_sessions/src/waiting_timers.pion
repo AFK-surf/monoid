@@ -719,7 +719,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     launch_auto_resume_turn(w, s, e, db, owner, item.key, item.turn, item.tid)
   }
   let again = team_holds_due(owner, now_mono_ms)
-  for k in borrow_redeliver_due(Some(w), db, owner, now_mono_ms) { again.push(k) }
+  for k in borrow_redeliver_due(Some(w), db, owner, now_mono_ms) { if owner.retries.take_asked_now(k) { give_due(w, s, e, db, owner, [k], pressed=k) } else { again.push(k) } }
   if again.length() > 0 { give_due(w, s, e, db, owner, again) }
   // (what waits in the store as the station begins to serve goes before the waits that are over, and before nothing else here)
   if owner.waiting.length() == 0 || owner.failover.catch_up.before_waits() { return }
@@ -777,7 +777,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) {
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
       if net { owner.retries.tried_mono_ms = Some(now_mono_ms) }
-      untaken.push(key)
+      if asked { give_due(w, s, e, db, owner, [key], pressed=key) } else { untaken.push(key) }
       continue
     }
     // (an open turn nothing runs would hide the turn that waits)
@@ -848,13 +848,13 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
   }
 }
 
-// How long a wake still waits for the account it would run on: for its circuit where the turn before failed there, and
-// for a Gemini Team account's limit whatever the wake is (a wait that is over is no person's word either).
+// How long a wake still waits for the account it would run on, the longer of two: its circuit's where the turn before
+// failed there, and a Gemini Team account's limit's whatever the wake is (a wait that is over is no person's word either).
 fn waiting_wake_held(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, srow : Map[String, base_codec::Json], refill : Bool, retrying : Bool, now_ms : Int64) -> Int64 {
   let profile = text_column(srow, "profile")
   let runtime = text_column(srow, "runtime")
-  let held = if refill || retrying { circuit_resume_wait(w_opt, db, owner, profile, runtime, now_ms, refill) } else { 0L }
-  if held > 0L { held } else { team_held(w_opt, db, owner, profile, runtime, text_column(srow, "model"), now_ms) }
+  let circuit = if refill || retrying { circuit_resume_wait(w_opt, db, owner, profile, runtime, now_ms, refill) } else { 0L }
+  max_i64(circuit, team_held(w_opt, db, owner, profile, runtime, text_column(srow, "model"), now_ms))
 }
 
 // True only while this wake still needs admission or launch preparation. `asked`: a person's 重试 brought it
@@ -930,7 +930,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     clear_failed_input(owner, key)
     let _ = owner.failover.restored_retry_waits.remove(key)
     let _ = owner.failover.allowance_reset_turns.remove(key)
-    give_due(w, s, e, db, owner, [key])
+    give_due(w, s, e, db, owner, [key], pressed=if asked { key } else { "" })
     return false
   }
   let turn = new_id(w)

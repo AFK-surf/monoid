@@ -42,6 +42,9 @@ struct SessionRetryState {
   // (`owner.waiting`): the runtime whose model reached again brings that try forward, "" where none does (one has already,
   // or the turn was silent). Kept while that try is made, until a turn reaches its model.
   mut net_wait : Option[String]
+  // Its account took no try as its model was reached, and no other had room for it: it stays there until it is tried
+  // (`net_forward`), none looked for with every turn that reaches its model.
+  mut net_stays : Bool
   // A person pressed 重试 during its wait (`retry_wait_now`): kept as long as that wait is, let go of with it.
   mut asked_now : Bool
   // Until when a Gemini Team account's limit holds what it was told with no person's word in it (`team_holds_input`).
@@ -61,6 +64,7 @@ fn SessionRetryState::new() -> SessionRetryState {
     silent_waiting: false,
     net_starts: 0,
     net_wait: None,
+    net_stays: false,
     asked_now: false,
     team_hold: None,
     borrow_retries: 0,
@@ -78,6 +82,7 @@ fn SessionRetryState::is_empty(self : SessionRetryState) -> Bool {
   !self.silent_waiting &&
   self.net_starts == 0 &&
   self.net_wait.is_none() &&
+  !self.net_stays &&
   !self.asked_now &&
   self.team_hold.is_none() &&
   self.borrow_retries == 0 &&
@@ -206,7 +211,9 @@ fn SessionRetries::take_asked_now(self : SessionRetries, key : String) -> Bool {
 
 fn SessionRetries::set_net_wait(self : SessionRetries, key : String, runtime : Option[String]) -> Unit {
   if runtime.is_none() && !self.sessions.contains(key) { return }
-  self.entry_or_new(key).net_wait = runtime
+  let s = self.entry_or_new(key)
+  s.net_wait = runtime
+  s.net_stays = false
   self.prune(key)
 }
 
@@ -303,6 +310,7 @@ fn SessionRetries::forget_net(self : SessionRetries, key : String) -> Unit {
       s.silent_waiting = false
       s.net_starts = 0
       s.net_wait = None
+      s.net_stays = false
       s.asked_now = false
       s.team_hold = None
       self.prune(key)

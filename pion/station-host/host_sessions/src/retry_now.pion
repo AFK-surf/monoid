@@ -126,10 +126,12 @@ fn left_asked(db : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {
 }
 
 // What of `keys` is held for a try that is due now, given. One none of it began for is armed again: the store not
-// written, its login asked for still.
-fn give_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, keys : Array[String]) -> Unit {
-  match deliver_pending(w, s, e, db, owner, only_keys=Some(keys)) { Err(err) => io_eprintln(w, err); Ok(_) => () }
+// written, its login asked for still. `pressed`: the one a person's 重试 brought (`retry_wait_now`), theirs still as it is
+// due again.
+fn give_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, keys : Array[String], pressed~ : String = "") -> Unit {
+  match deliver_pending(w, s, e, db, owner, only_keys=Some(keys), pressed~) { Err(err) => io_eprintln(w, err); Ok(_) => () }
   for key in keys { keep_own_try(db, owner, key) }
+  if owner.waiting.contains(pressed) { owner.retries.entry_or_new(pressed).asked_now = true }
 }
 
 // Whether a turn of `key` is under way, or one is to begin by itself.
@@ -167,7 +169,7 @@ fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
       // (one let go of is its model's to bring forward again)
       if is_net_wait(last) && owner.retries.entry_or_new(key).net_wait is None { owner.retries.set_net_wait(key, Some(net_runtime(db, owner, key))) }
       match team_hold_left(owner, key, owner.mono_ms()) {
-        Some(left) => wait_till(db, owner, key, last, owner.mono_ms() + left, secs, owner.wall_ms_opt(None), owner.mono_ms())
+        Some(left) => { let _ = wait_till(db, owner, key, last, owner.mono_ms() + left, secs, owner.wall_ms_opt(None), owner.mono_ms()) }
         None => put_wait_off(db, owner, key, last, secs * 1000L, secs, owner.wall_ms_opt(None), owner.mono_ms())
       }
     }

@@ -21,10 +21,12 @@ fn put_wait_off(
 ) -> Unit {
   let from = now_mono_ms + ms
   let due = if is_net_wait(last) { net_place(owner, key, now_mono_ms - (now_ms - int_column(last, "ended_at")), from) } else { from }
-  wait_till(db, owner, key, last, due, seconds, now_ms, now_mono_ms)
+  let _ = wait_till(db, owner, key, last, due, seconds, now_ms, now_mono_ms)
 }
 
-// The wait of `key`, by its turn `last`, is over at `due_mono_ms`, and its chat told so.
+// The wait of `key`, by its turn `last`, is over at `due_mono_ms`, and its chat told so. One due later than that yet is
+// brought forward only as the store takes its new time too (false: it did not), or its chat would be tried at another time
+// than it says.
 fn wait_till(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -34,20 +36,22 @@ fn wait_till(
   seconds : Int64,
   now_ms : Int64,
   now_mono_ms : Int64,
-) -> Unit {
-  owner.waiting.set(key, WaitingTimer::{ due_mono_ms, seconds: if seconds > 0L { seconds } else { 1L } })
-  tell_wait(db, owner, key, last, now_ms + due_mono_ms - now_mono_ms)
+) -> Bool {
+  let sooner = match owner.waiting.get(key) { Some(t) => due_mono_ms < t.due_mono_ms; None => false }
+  let told = tell_wait(db, owner, key, last, now_ms + due_mono_ms - now_mono_ms)
+  if told || !sooner { owner.waiting.set(key, WaitingTimer::{ due_mono_ms, seconds: if seconds > 0L { seconds } else { 1L } }) }
+  told
 }
 
-// The chat of `key` told that its turn `last` is tried again at `at_ms`. A store not written now leaves what it said: the
-// timer stands by itself.
-fn tell_wait(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String, base_codec::Json], at_ms : Int64) -> Unit {
+// The chat of `key` told that its turn `last` is tried again at `at_ms`. False: the store, not written now, says what it
+// said.
+fn tell_wait(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String, base_codec::Json], at_ms : Int64) -> Bool {
   let ended = int_column(last, "ended_at")
-  if !is_retrying_wait(last) || ended <= 0L { return }
+  if !is_retrying_wait(last) || ended <= 0L { return true }
   let secs = (at_ms - ended + 999L) / 1000L
   match db.run_outflow_session("UPDATE turns SET wait_seconds=?3 WHERE id=?1 AND session_key=?2 AND declared='waiting' AND ended_at IS NOT NULL", [base_codec::json_str(text_column(last, "id")), base_codec::json_str(key), base_codec::json_int64(if secs < 1L { 1L } else { secs })], key) {
-    Ok(n) if n > 0 => told_session(owner, key)
-    _ => ()
+    Ok(n) if n > 0 => { told_session(owner, key); true }
+    _ => false
   }
 }
 

@@ -2,7 +2,7 @@
 // (net_retry.pion, wait_put_off.pion), through the actor's own timer and a real store: each at a time of its own, 2 s from
 // the next, whatever the others' tries do; brought forward with the first thing that model gives, never sooner than 30 s
 // after it failed, nor than its account takes it; the same after a restart, a move, a compaction or its computer's sleep;
-// at once as a person asks.
+// at once as a person asks. Whether its account takes a try is asked then, never foretold: told anew where it does not.
 
 import "base_codec"
 import "host_upkeep"
@@ -96,6 +96,30 @@ fn wpo_presses(w : World, r : WpoRun, key : String) -> Unit {
   let thread = int_column(ma_row(r.db, "SELECT id FROM threads WHERE home='" + key + "'"), "id")
   jno_must_run(r.db, "UPDATE turns SET about_thread=?2,about_n=1 WHERE session_key=?1", [base_codec::json_str(key), sql_db::int64_to_json(thread)])
   match retry_failed(w, r.s, r.engine, r.db, r.owner, key, bpr_body(thread)) { Ok(_) => (); Err((code, why)) => panic(key + " refused: " + code.to_string() + " " + why) }
+}
+
+// The circuit of the account opens now, for turns of others that failed on it. How long it holds the station's own tries.
+fn wpo_breaks(r : WpoRun) -> Int64 {
+  for _ in 0..<BREAKER_RULE.failures { r.owner.failover.breaker.on_failure(BPR_PROFILE, r.clock.now_wall()) }
+  r.owner.failover.breaker.held_ms(BPR_PROFILE, r.clock.now_wall())
+}
+
+// The accounts of `r`: `ids`, each of `runtime`, with something left.
+fn wpo_accounts(r : WpoRun, ids : Array[String], runtime : String) -> Unit {
+  let profiles : Array[String] = []
+  for id in ids {
+    profiles.push("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"" + runtime + "\",\"home\":\"" + r.owner.data + "/" + id + "\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}")
+    fo_set_status(r.db, id, "{\"state\":\"ok\",\"checkedAt\":100}", "{\"state\":\"ok\",\"checkedAt\":100}")
+  }
+  debug_assert(station_sys::write_file_atomic(r.owner.data + "/config.json", ("{\"language\":\"en\",\"profiles\":[" + profiles.join(",") + "]}").to_bytes()), "config.json")
+}
+
+// The account is a Gemini Team one, all chats' for good, and Google refused it just now.
+fn wpo_refused(r : WpoRun) -> Unit {
+  wpo_accounts(r, [BPR_PROFILE], "agy")
+  jno_must_run(r.db, "UPDATE sessions SET runtime='agy',model=?1,profile_pinned=1", [base_codec::json_str(HR_MODEL)])
+  debug_assert(open_station_said(r.db).is_ok(), "open_station_said")
+  let _ = spend_profile_commit(None, r.db, r.owner, "s1", BPR_PROFILE, HR_TEAM, r.clock.now_wall())
 }
 
 // `ms` as a chat is told it: in whole seconds after its turn ended.
@@ -304,8 +328,7 @@ test "a chat is brought forward to no sooner than its account takes the station'
     wpo_waits(r, ["s1"], 600L)
     wpo_begins(r, "s2", "goes")
     r.clock.advance(30_000L)
-    for _ in 0..<BREAKER_RULE.failures { r.owner.failover.breaker.on_failure(BPR_PROFILE, r.clock.now_wall()) }
-    let held = r.owner.failover.breaker.held_ms(BPR_PROFILE, r.clock.now_wall())
+    let held = wpo_breaks(r)
     wpo_gives(r, "s2", rq_step_start("t1", "tool"))
     wpo_is(wpo_left(r, ["s1"]), wpo_whole(held), "as its circuit lets one through")
     // (a turn from before that circuit opened says nothing of it)
@@ -318,7 +341,7 @@ test "a chat is brought forward to no sooner than its account takes the station'
   // (that turn is the one that tries its account: how it ends says whether the others are taken)
   wpo_run(w, "wpo-protected-tried", ["s1", "s2"], fn(r) {
     wpo_waits(r, ["s1"], 600L)
-    for _ in 0..<BREAKER_RULE.failures { r.owner.failover.breaker.on_failure(BPR_PROFILE, r.clock.now_wall()) }
+    let _ = wpo_breaks(r)
     r.clock.advance(60_000L)
     wpo_begins(r, "s2", "tries")
     debug_assert(r.owner.failover.breaker.claim_probe(BPR_PROFILE, "s2", r.clock.now_wall()), "it tries its account")
@@ -335,8 +358,7 @@ test "a chat is brought forward to no sooner than its account takes the station'
     wpo_waits(r, ["s1"], 30L)
     wpo_begins(r, "s2", "goes")
     r.clock.advance(30_000L)
-    for _ in 0..<BREAKER_RULE.failures { r.owner.failover.breaker.on_failure(BPR_PROFILE, r.clock.now_wall()) }
-    let held = r.owner.failover.breaker.held_ms(BPR_PROFILE, r.clock.now_wall())
+    let held = wpo_breaks(r)
     wpo_is((r.after)(0L) + wpo_left(r, ["s1"]), wpo_whole(held), "put off")
     r.clock.advance(1_000L)
     r.rows.clear()
@@ -344,6 +366,89 @@ test "a chat is brought forward to no sooner than its account takes the station'
     wpo_is(wpo_left(r, ["s1"]) + r.rows.join(","), wpo_whole(held - 1_000L), "no sooner than that, and told no more")
     wpo_is((r.after)(held - 1_000L), "", "not before")
     wpo_is((r.after)(1_000L), "s1", "at the time it was told")
+  })
+  // (its account refused for longer than its circuit is open, and than the chat waits)
+  wpo_run(w, "wpo-protected-twice", ["s1", "s2"], fn(r) {
+    wpo_refused(r)
+    wpo_waits(r, ["s1"], 600L)
+    wpo_begins(r, "s2", "goes")
+    r.clock.advance(30_000L)
+    let _ = wpo_breaks(r)
+    wpo_gives(r, "s2", rq_step_start("t1", "tool"))
+    wpo_is(wpo_left(r, ["s1"]) + r.rows.join(","), "570000", "at its own time still, and told nothing")
+  })
+}
+
+test "a chat is told its own time alone, and whether its account takes a try is asked as that is due" (w : World) {
+  // (refused, its circuit open too, as its model is lost: so still as its try is due, or well again by then)
+  for well in [false, true] {
+    wpo_run(w, "wpo-told", ["s1", "s2"], fn(r) {
+      wpo_begins(r, "s1", "lost")
+      wpo_refused(r)
+      if !well { let _ = wpo_breaks(r) }
+      wpo_ends(r, "s1")
+      wpo_is(wpo_left(r, ["s1"]), "30000", "its own time")
+      r.clock.advance(1_000L)
+      wpo_begins(r, "s2", "pressed")
+      r.clock.advance(4_000L)
+      if well { wpo_ends(r, "s2", well=true) }
+      wpo_is((r.after)(24_999L), "", "not before")
+      wpo_is((r.after)(1L), if well { "s1" } else { "" }, "as its account is now")
+      if well { return }
+      wpo_is(wpo_left(r, ["s1"]), (host_upkeep::TEAM_TRY_MS - 30_000L).to_string(), "told when both are over")
+      wpo_is((r.after)(host_upkeep::TEAM_TRY_MS - 30_000L), "s1", "then")
+    })
+  }
+  // (put off for that limit, which another chat's turn finds over)
+  wpo_run(w, "wpo-well", ["s1", "s2", "s3"], fn(r) {
+    wpo_refused(r)
+    wpo_waits(r, ["s1"], 30L)
+    wpo_waits(r, ["s3"], 40L)
+    debug_assert(r.owner.notices.push(r.db, "s3", "a job ended", r.clock.now_wall()).is_ok(), "a job's end")
+    wpo_is((r.after)(30_000L) + (r.after)(10_000L), "", "neither is taken yet")
+    let over = (host_upkeep::TEAM_TRY_MS - 40_000L).to_string()
+    wpo_is(wpo_left(r, ["s1", "s3"]), over + " " + over, "told when")
+    wpo_begins(r, "s2", "pressed")
+    r.clock.advance(20_000L)
+    r.rows.clear()
+    wpo_ends(r, "s2", well=true)
+    wpo_is(wpo_left(r, ["s1", "s3"]), "0 2000", "brought forward")
+    debug_assert(r.rows.contains("s1") && r.rows.contains("s3"), "told: " + r.rows.join(","))
+    // (what one of them was told meanwhile is given as soon as its account takes it)
+    wpo_is(wpo_sorted((r.after)(0L).split(",")), "s1 s3", "each goes on")
+  })
+}
+
+test "a chat whose account takes no try goes on with another one, as its try is due or its model is reached" (w : World) {
+  for how in ["due", "heard", "well"] {
+    let reached = how != "due"
+    wpo_run(w, "wpo-moves", ["s1", "s2", "s3", "s4"], fn(r) {
+      wpo_accounts(r, [BPR_PROFILE, "bp2"], "codex")
+      // (one kept to its account; one that a compaction has under way there)
+      jno_must_run(r.db, "UPDATE sessions SET profile_pinned=1 WHERE key='s3'", [])
+      wpo_waits(r, ["s4"], 600L)
+      wpo_waits(r, ["s1"], if reached { 600L } else { 30L })
+      wpo_waits(r, ["s3"], if reached { 600L } else { 32L })
+      wpo_begins(r, "s2", "goes")
+      r.clock.advance(30_000L)
+      let held = wpo_breaks(r)
+      r.owner.active.set("s4", Running::{ ..r2_make_run(BPR_PROFILE, "", [BPR_PROFILE]), compact: true })
+      match how { "heard" => wpo_gives(r, "s2", rq_step_start("t1", "tool")); "well" => wpo_ends(r, "s2", well=true); _ => () }
+      wpo_is((r.after)(0L), "s1", how + ": at once")
+      wpo_is(fo_session_profile(r.db, "s1") + " " + fo_session_profile(r.db, "s3") + " " + fo_session_profile(r.db, "s4"), "bp2 " + BPR_PROFILE + " " + BPR_PROFILE, "on the other one, itself alone")
+      wpo_is((r.after)(2_000L) + wpo_left(r, ["s3"]), wpo_whole(held - 2_000L), "kept to its account: as that takes one")
+    })
+  }
+  // (none other yet: looked for once, not with every turn that reaches its model)
+  wpo_run(w, "wpo-stays", ["s1", "s2"], fn(r) {
+    wpo_waits(r, ["s1"], 600L)
+    wpo_begins(r, "s2", "goes")
+    r.clock.advance(30_000L)
+    let held = wpo_breaks(r)
+    wpo_gives(r, "s2", rq_step_start("t1", "tool"))
+    wpo_accounts(r, [BPR_PROFILE, "bp2"], "codex")
+    wpo_ends(r, "s2", well=true)
+    wpo_is(fo_session_profile(r.db, "s1") + " " + wpo_left(r, ["s1"]), BPR_PROFILE + " " + wpo_whole(held), "as its account takes one")
   })
 }
 
@@ -373,15 +478,23 @@ test "a start whose end, or whose next turn, the store does not take yet is give
     rn_store_mended(r.db)
     debug_assert(deliver_pending(w, r.s, r.engine, r.db, r.owner).is_ok() && bpr_launched(r.told).length() == 1 && !r.owner.waiting.contains("s1"), "begun with it, nothing else to come")
   })
+  // (nor the time a chat is brought forward to: it stays as told, until the next turn that reaches its model)
+  wpo_run(w, "wpo-unmoved", ["s1", "s2"], fn(r) {
+    wpo_waits(r, ["s1"], 600L)
+    wpo_begins(r, "s2", "goes")
+    r.clock.advance(60_000L)
+    rk_unwritten(r.db)
+    wpo_gives(r, "s2", rq_step_start("t1", "tool"))
+    wpo_is(wpo_left(r, ["s1"]) + r.rows.join(","), "540000", "as it was told")
+    rk_written(r.db)
+    wpo_ends(r, "s2", well=true)
+    wpo_is(wpo_left(r, ["s1"]), "0", "with the next")
+  })
 }
 
 test "a try its Gemini Team account's limit holds is told when that is over, and gives what its chat was told since" (w : World) {
   wpo_run(w, "wpo-team", ["s1"], fn(r) {
-    let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"" + BPR_PROFILE + "\",\"name\":\"T\",\"runtime\":\"agy\",\"home\":\"" + r.owner.data + "/bp\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"}}]}"
-    debug_assert(station_sys::write_file_atomic(r.owner.data + "/config.json", cfg.to_bytes()), "config.json")
-    jno_must_run(r.db, "UPDATE sessions SET runtime='agy',model=?1,profile_pinned=1", [base_codec::json_str(HR_MODEL)])
-    debug_assert(open_station_said(r.db).is_ok(), "open_station_said")
-    let _ = spend_profile_commit(None, r.db, r.owner, "s1", BPR_PROFILE, HR_TEAM, r.clock.now_wall())
+    wpo_refused(r)
     wpo_waits(r, ["s1"], 30L)
     debug_assert(r.owner.notices.push(r.db, "s1", "a job ended", r.clock.now_wall()).is_ok(), "a job's end")
     wpo_is((r.after)(30_000L), "", "its account takes none yet")
@@ -389,6 +502,37 @@ test "a try its Gemini Team account's limit holds is told when that is over, and
     wpo_is((r.after)(host_upkeep::TEAM_TRY_MS - 30_000L), "s1", "then, once")
     debug_assert(!r.owner.waiting.contains("s1") && team_hold_left(r.owner, "s1", 0L) is None, "nothing left to try")
   })
+  // (a Comma connect's chat: its program sends what it is told under one name, no person's word)
+  let program = "channel:c:cc:router"
+  wpo_run(w, "wpo-program", ["s1", program, "s3"], fn(r) {
+    debug_assert(cmft_ensure_tables(r.db).is_ok(), "the program chats' tables")
+    wpo_refused(r)
+    jno_must_run(r.db, "UPDATE entries SET author='channel:cc' WHERE thread=2", [])
+    wpo_start_lost(r, program, "lost")
+    wpo_is(wpo_left(r, [program]), "30000", "its own time")
+    wpo_is((r.after)(30_000L), "", "its account takes none yet")
+    wpo_is(wpo_left(r, [program]), (host_upkeep::TEAM_TRY_MS - 30_000L).to_string(), "told when")
+    wpo_begins(r, "s3", "goes")
+    wpo_gives(r, "s3", rq_step_start("t1", "tool"))
+    wpo_is(wpo_left(r, [program]), (host_upkeep::TEAM_TRY_MS - 30_000L).to_string(), "no sooner")
+    wpo_is((r.after)(host_upkeep::TEAM_TRY_MS - 30_000L), "channel", "then")
+  })
+}
+
+test "a person's 立即重试 is made at once on an account that takes no try, whatever waits for its chat" (w : World) {
+  for what in ["nothing", "a job's end", "a job's end held"] {
+    wpo_run(w, "wpo-pressed", ["s1"], fn(r) {
+      wpo_refused(r)
+      let _ = wpo_breaks(r)
+      wpo_waits(r, ["s1"], 30L)
+      if what != "nothing" { debug_assert(r.owner.notices.push(r.db, "s1", "a job ended", r.clock.now_wall()).is_ok(), what) }
+      wpo_is((r.after)(30_000L), "", what + ": not taken by itself")
+      if what == "a job's end held" { hold_now(r.db, r.owner, "s1") }
+      wpo_presses(w, r, "s1")
+      wpo_is((r.after)(0L), "s1", what + ": now")
+      debug_assert(!r.owner.waiting.contains("s1") && !r.owner.failed_input.contains("s1") && !r.owner.retries.take_asked_now("s1"), what + ": nothing left to try")
+    })
+  }
 }
 
 test "what its computer slept through is time gone by for what waits, not for what waits since it woke" (w : World) {
@@ -450,8 +594,7 @@ test "a try put off for its account's circuit, or that waits for its login, is t
   wpo_run(w, "wpo-circuit", ["s1"], fn(r) {
     wpo_waits(r, ["s1"], 30L)
     r.clock.advance(30_000L)
-    for _ in 0..<BREAKER_RULE.failures { r.owner.failover.breaker.on_failure(BPR_PROFILE, r.clock.now_wall()) }
-    let held = r.owner.failover.breaker.held_ms(BPR_PROFILE, r.clock.now_wall())
+    let held = wpo_breaks(r)
     wpo_is((r.after)(0L), "", "held till its circuit lets one through")
     debug_assert(held > 0L && held % 1000L != 0L, "in no whole seconds: " + held.to_string())
     wpo_is(wpo_left(r, ["s1"]), wpo_whole(held), "told, and tried, in whole ones")
