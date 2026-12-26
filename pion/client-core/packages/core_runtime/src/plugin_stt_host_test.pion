@@ -496,3 +496,56 @@ test "stt host: ws_send secretRef substitutes JSON-escaped secret without prefix
   h.ws_frame(1L, "{\"type\":\"partial\",\"segment\":0,\"text\":\"" + escaped + "\"}", false)
   sth_must(said.heard.length() == 0, "escaped echo withheld")
 }
+
+fn sth_host_clock(text : String, b64 : String, net : SthNet, s : SthSaid, clock : () -> Int64) -> SttHost {
+  let bytes = sth_wasm(b64)
+  let m = sth_manifest(text)
+  let eff = match plugin_stt_check(crypto::sha256_hex(bytes), text, proto::full_grants(m), bytes, true) {
+    Ok(e) => e
+    Err(e) => panic("check: " + e)
+  }
+  match SttHost::open("stt-local-clock", eff, bytes, net.net(), proto::NetOpts::local([]), fn(_k, _h) { Some(STH_KEY) }, sth_events(s), clock) {
+    Ok(h) => h
+    Err(e) => panic("open: " + e)
+  }
+}
+
+test "stt host: batch commit at max duration and duplicate commit keep the upload alive" {
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let now : Array[Int64] = [1_790_000_000_000L]
+  let h = sth_host_clock(stt_batch_manifest, stt_batch_wasm_b64, net, said, fn() { now[0] })
+  h.begin("wav", 16000L, 1L, "en-US", [])
+  h.audio(sth_pcm(64, 1), 10L)
+  sth_must(h.next_due() == 1_790_000_300_000L, "max duration due: " + h.next_due().to_string())
+  now[0] = 1_790_000_300_000L
+  h.fire_due()
+  sth_must(net.asked.length() == 1 && !h.ended() && said.ends.length() == 0, "upload started on max duration")
+  sth_must(h.next_due() == -1L, "committing clears expired max duration: " + h.next_due().to_string())
+  h.fire_due()
+  h.end("commit", "audio/wav")
+  sth_must(!h.ended() && said.ends.length() == 0 && net.asked.length() == 1, "duplicate commit keeps upload alive: " + said.ends.join(","))
+  (net.answers[0])(Ok((200, [], "{\"text\":\"full five minutes\"}")))
+  sth_must(said.heard == ["0F:full five minutes"] && said.ends == ["commit"] && h.ended(), "transcript delivered and committed")
+}
+
+test "stt host: max duration while busy queues one commit and flush deadline ends even while busy" {
+  let net = SthNet::new()
+  let said = SthSaid::{ heard: [], ends: [] }
+  let now : Array[Int64] = [1_790_000_000_000L]
+  let h = sth_host_clock(stt_stream_manifest, stt_stream_wasm_b64, net, said, fn() { now[0] })
+  h.begin("pcm_s16le", 16000L, 1L, "en-US", [])
+  sth_must(net.opens.length() == 1, "socket dialled")
+  now[0] = 1_790_000_300_000L
+  h.fire_due()
+  sth_must(h.next_due() == -1L, "committing clears expired max duration: " + h.next_due().to_string())
+  h.fire_due()
+  h.audio(sth_pcm(16, 1), 10L)
+  (net.opens[0])(Ok(9L))
+  sth_must(net.sent.length() == 1 && net.sent[0].1 == "{\"type\":\"finalize\"}" && !h.ended(), "one finalize sent after open: " + net.sent.length().to_string())
+  sth_must(h.next_due() == now[0] + 10_000L, "flush deadline set: " + h.next_due().to_string())
+  h.busy = true
+  now[0] = now[0] + 10_000L
+  h.fire_due()
+  sth_must(h.ended() && said.ends == ["commit"] && h.next_due() == -1L, "flush deadline finishes even while busy: " + said.ends.join(","))
+}
