@@ -63,7 +63,7 @@ export class DirectoryAdmin {
   noteOperator(sub: string, email: string): void {
     const now = nowSeconds();
     const seen = this.#operatorsSeen.get(sub) ?? (this.#db.one("SELECT seen_at FROM operators WHERE sub = ?", sub)?.seen_at as number | undefined);
-    if (seen !== undefined && now - seen < 3600) return void this.#operatorsSeen.set(sub, seen);
+    if (seen !== undefined && now >= seen && now - seen < 3600) return void this.#operatorsSeen.set(sub, seen);
     this.#db.run("INSERT INTO operators (sub, email, seen_at) VALUES (?, ?, ?) ON CONFLICT (sub) DO UPDATE SET email = excluded.email, seen_at = excluded.seen_at", sub, email, now);
     this.#db.run("DELETE FROM operators WHERE seen_at < ?", now - OPERATOR_KEPT_S);
     this.#operatorsSeen.set(sub, now);
@@ -213,6 +213,7 @@ export class DirectoryAdmin {
 
   /** Every account (`subs` null), or those of `subs` (the console's page or one's own page: nothing read of the rest). */
   adminUsers(subs: readonly string[] | null = null): AdminUser[] {
+    if (subs !== null && subs.length === 0) return [];
     const scope = (column: string) => (subs === null ? { sql: "", args: [] as string[] } : { sql: ` WHERE ${column} IN (SELECT value FROM json_each(?))`, args: [JSON.stringify(subs)] });
     const memberships = new Map<string, AdminUser["workspaces"]>();
     const mine = scope("m.sub");
@@ -491,6 +492,7 @@ export class DirectoryAdmin {
 
   /** Every workspace (`ids` null), or those of `ids` (the console's page, or one's own page: nothing read of the rest). */
   adminWorkspaces(ids: readonly string[] | null = null): AdminWorkspace[] {
+    if (ids !== null && ids.length === 0) return [];
     const now = nowSeconds();
     const scope = (column: string, also = false) => (ids === null ? { sql: "", args: [] as string[] } : { sql: ` ${also ? "AND" : "WHERE"} ${column} IN (SELECT value FROM json_each(?))`, args: [JSON.stringify(ids)] });
     const [m, i, a, l, w] = [scope("m.workspace"), scope("i.workspace", true), scope("workspace"), scope("workspace"), scope("w.id")];
@@ -562,14 +564,15 @@ export class DirectoryAdmin {
     const now = nowSeconds();
     workspaceLatestSeen(this.#db);
     const since = Math.max(0, now - 7 * 86_400);
+    const validHead = `${LOCK_HEADS} AND json_valid(l.entry) AND json_type(l.entry) = 'object'`;
     const c = this.#db.one(`SELECT COALESCE(SUM(kind = 'moved'), 0) AS moved, COALESCE(SUM(kind = 'disable'), 0) AS disabled,
       COALESCE(SUM(kind IS NOT 'moved' AND kind IS NOT 'disable'), 0) AS linear,
       COALESCE(SUM(kind = 'moved' AND active), 0) AS active_moved, COALESCE(SUM(kind IS NOT 'moved' AND kind IS NOT 'disable' AND active), 0) AS active_linear
-      FROM (SELECT json_extract(l.entry, '$.kind') AS kind, (w.latest_seen > ?) AS active ${LOCK_HEADS})`, since)!;
+      FROM (SELECT json_extract(l.entry, '$.kind') AS kind, (w.latest_seen > ?) AS active ${validHead})`, since)!;
     const moved = this.#db.rows(`SELECT w.id, w.name, w.latest_seen, json_extract(l.entry, '$.at') AS moved_at,
       (SELECT COUNT(*) FROM members m WHERE m.workspace = w.id) AS members,
       (SELECT COUNT(*) FROM station_members sm WHERE sm.workspace = w.id AND (sm.rig IS NULL OR sm.rig = 1)) AS stations
-      ${LOCK_HEADS} AND json_extract(l.entry, '$.kind') = 'moved'
+      ${validHead} AND json_extract(l.entry, '$.kind') = 'moved'
       ORDER BY w.latest_seen DESC, moved_at DESC, w.id ASC LIMIT ${MOVED_LISTED}`);
     return {
       now,
@@ -594,12 +597,21 @@ export class DirectoryAdmin {
   adminLoad(): DirectoryLoad {
     this.keepCounts(true);
     const now = nowSeconds();
-    const first = Math.floor(now / 3600) - HOURS_KEPT + 1;
+    const nowHour = Math.floor(now / 3600);
+    const first = nowHour - HOURS_KEPT + 1;
     const families: Record<string, number[]> = {};
-    for (const r of this.#db.rows("SELECT hour, family, n FROM hits WHERE hour >= ? ORDER BY hour", first)) {
+    for (const r of this.#db.rows("SELECT hour, family, n FROM hits WHERE hour >= ? AND hour <= ? ORDER BY hour", first, nowHour)) {
       (families[r.family as string] ??= new Array<number>(HOURS_KEPT).fill(0))[(r.hour as number) - first] = r.n as number;
     }
-    const held = this.#db.ctx.getWebSockets().map((ws) => ws.deserializeAttachment() as Attachment);
+    const held: Attachment[] = [];
+    for (const ws of this.#db.ctx.getWebSockets()) {
+      try {
+        const a = ws.deserializeAttachment() as Attachment | null;
+        if (a !== null && typeof a === "object") held.push(a);
+      } catch {
+        // Closing or detached socket; skip it in the snapshot.
+      }
+    }
     const live = (kind: string) => this.#db.one("SELECT COUNT(*) AS n FROM live WHERE kind = ?", kind)!.n as number;
     return {
       at: now,
@@ -635,6 +647,7 @@ export class DirectoryAdmin {
 
   /** Every code, those `usedBy` redeemed (a user's own page), or those of `codes` (the console's page of them). */
   inviteCodes(usedBy: string | null = null, codes: readonly string[] | null = null): InviteCodeView[] {
+    if (usedBy === null && codes !== null && codes.length === 0) return [];
     const where = usedBy !== null ? " WHERE c.used_by = ?" : codes !== null ? " WHERE c.code IN (SELECT value FROM json_each(?))" : "";
     const args = usedBy !== null ? [usedBy] : codes !== null ? [JSON.stringify(codes)] : [];
     return this.#db.rows(`SELECT c.code, c.note, c.beta, c.created_at, c.expires_at, c.revoked_at, c.used_at, u.sub, u.email, u.name, ${SHOWN_PICTURE} AS picture, w.id, w.name AS workspace_name
@@ -666,9 +679,9 @@ export class DirectoryAdmin {
   /** Stops an unused code from being redeemed; a used one has done its work and stays as it is. */
   revokeInviteCode(value: string): void {
     const code = normalizeCode(value) ?? fail(404, "invite_code_invalid");
-    const row = this.#db.one("SELECT used_by FROM invite_codes WHERE code = ?", code);
+    const row = this.#db.one("SELECT used_by, used_at FROM invite_codes WHERE code = ?", code);
     if (!row) fail(404, "invite_code_invalid");
-    if (row!.used_by !== null) fail(409, "invite_code_used");
+    if (row!.used_by !== null || (typeof row!.used_at === "number" && row!.used_at > 0)) fail(409, "invite_code_used");
     this.#db.run("UPDATE invite_codes SET revoked_at = COALESCE(revoked_at, ?) WHERE code = ?", nowSeconds(), code);
     this.adminChanged("invite-codes");
   }
@@ -767,7 +780,7 @@ export class DirectoryAdmin {
     );
     if (!row || !isAllowedAdminAccount(row.created_by as string)) return null;
     const last = row.last_used_at as number | null;
-    if (last === null || now - last >= 300) {
+    if (last === null || now < last || now - last >= 300) {
       this.#db.run("UPDATE admin_keys SET last_used_at = ? WHERE id = ?", now, row.id);
     }
     return {
