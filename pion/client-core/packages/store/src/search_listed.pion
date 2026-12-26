@@ -208,6 +208,27 @@ pub fn search_chat_ids_mine(db : sql::Sql, keys : Array[(String, String)]) -> Ma
   }
 }
 
+/// Resolve `(mine, json)` for `(station, chat_id)` hits via primary-key seeks (active before archived).
+/// Missing rows stay absent (fail closed).
+pub fn search_chat_ids_docs(db : sql::Sql, keys : Array[(String, String)]) -> Map[Int, (Bool, String)] {
+  let out : Map[Int, (Bool, String)] = Map::new()
+  if keys.length() == 0 { return out }
+  let ks : Array[base_codec::Json] = []
+  for k in keys {
+    ks.push(base_codec::json_arr([base_codec::json_str(k.0), base_codec::json_str(k.1)]))
+  }
+  let stmt = "SELECT k.key, c.mine, c.json FROM json_each(?1) AS k CROSS JOIN chat AS c ON c.rowid = coalesce(" +
+  "(SELECT a.rowid FROM chat AS a WHERE a.station = k.value ->> 0 AND a.archived = 0 AND a.id = k.value ->> 1), " +
+  "(SELECT a.rowid FROM chat AS a WHERE a.station = k.value ->> 0 AND a.archived = 1 AND a.id = k.value ->> 1))"
+  match db.query_each(stmt, [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(ks)))], fn(r : sql::SqlRow) -> Bool {
+    out.set(r.col_int(0), (r.col_opt_int64(1) == Some(1L), r.col_text(2)))
+    true
+  }) {
+    sql::SqlResult::Ok(_) => out
+    sql::SqlResult::Err(_) => Map::new()
+  }
+}
+
 pub fn sql_search_chat_threads_last_active() -> String {
   "SELECT k.key, " + search_thread_first("last_active") + " FROM json_each(?1) AS k"
 }

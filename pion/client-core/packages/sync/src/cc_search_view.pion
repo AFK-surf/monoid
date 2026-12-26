@@ -460,11 +460,31 @@ fn ClientCore::merge_search(
       } else {
         hits
       }
+      let chat_sender_docs : Map[Int, (Bool, String)] = if name == "chat" && !filters.query.from.is_empty() && hits.length() > 0 {
+        let keys : Array[(String, String)] = []
+        for hit in hits { keys.push((brief.address, search_text(hit, "chat"))) }
+        store::search_chat_ids_docs(self.db, keys)
+      } else {
+        Map::new()
+      }
       if present::cj_true(group, "more") {
         more.set(name, true)
       }
-      for hit in hits {
-        if filters.query.has_operators && !filters.accepts(hit, name, remote=true, defer_author=(name == "message")) { continue }
+      for hit_idx in 0..<hits.length() {
+        let hit = hits[hit_idx]
+        if filters.query.has_operators && !filters.accepts(hit, name, remote=true, defer_author=(name == "message" || name == "chat")) { continue }
+        if name == "chat" && !filters.query.from.is_empty() {
+          match chat_sender_docs.get(hit_idx) {
+            Some((mine, raw_doc)) => {
+              let mut doc = search_decode(raw_doc)
+              if mine && !present::cj_true(doc, "mine") {
+                doc = present::cj_with(doc, "mine", base_codec::json_bool(true))
+              }
+              if !filters.accepts_sender(doc, "chat", "", "") { continue }
+            }
+            None => continue
+          }
+        }
         let thread = search_n(hit, "thread")
         if thread > 0.0 {
           match store::get_moved_session_by_thread(self.db, brief.address, thread.to_int()) {
