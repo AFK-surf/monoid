@@ -1,4 +1,7 @@
+import "base_codec"
 import "effect"
+import "present"
+import "sql"
 import "sqlite_shell"
 import "i18n"
 
@@ -102,4 +105,77 @@ test "search window default includes cached archive" {
 test "search window prefers a single live parent for duplicate threads" {
   let out = window_messages("wanted", archive=true, duplicate=true)
   ss_must(out.contains("deploy wanted") && out.contains("c-5") && !out.contains("\"archived\":true") && !out.contains("\"messagesMore\":true"), out)
+}
+
+fn sw_put_chat(
+  core : ClientCore, station : String, id : String, thread : Int, title : String,
+  mine : Bool, agent_text : String, archived : Int = 0,
+) -> Unit {
+  let doc = "{\"id\":\"" + id + "\",\"session\":\"" + id + "\",\"thread\":" + thread.to_string() +
+  ",\"title\":\"" + title + "\",\"mine\":" + (if mine { "true" } else { "false" }) +
+  ",\"agents\":[{\"key\":\"" + id + "\",\"runtime\":\"claude\",\"agentText\":\"" + agent_text + "\"}],\"lastActiveAt\":2000}"
+  match core.db.run(
+    "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 2000, NULL, 0, ?7, 0, NULL, 0, 0, ?8)",
+    params=[
+      base_codec::json_str(station),
+      base_codec::json_str(id),
+      base_codec::json_int(archived),
+      base_codec::json_int(thread),
+      base_codec::json_int(thread),
+      base_codec::json_str(id),
+      base_codec::json_int(if mine { 1 } else { 0 }),
+      base_codec::json_str(doc),
+    ],
+  ) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("sw_put_chat: " + e.message)
+  }
+}
+
+test "search window from operator resolves remote chat hits from cached chat rows" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let station = HeldStation::new()
+  let core = smo_setup(rt, s, "sw-remote-from", station)
+  let st = OPS_WS + "/st1"
+  sw_put_chat(core, st, "c-mine", 11, "Weekly sync", true, "Claude")
+  sw_put_chat(core, st, "c-arch", 12, "Release notes", true, "Codex", archived=1)
+  sw_put_chat(core, st, "c-other", 13, "Team standup", false, "Gemini")
+  sw_put_chat(core, st, "c-local", 14, "Rollback checklist", true, "Claude")
+
+  let _ = dp_sub(core, 1, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"rollback from:me\",\"elsewhere\":false")
+  ss_walk(core, rt)
+  rt.advance(SEARCH_SETTLE_MS)
+  rdc_answer(
+    station,
+    "GET /search?q=rollback&limit=200",
+    0,
+    200,
+    "{\"groups\":[{\"kind\":\"chat\",\"hits\":[" +
+    "{\"chat\":\"c-mine\",\"thread\":11,\"title\":\"Weekly sync\",\"text\":\"rollback plan\",\"at\":3000}," +
+    "{\"chat\":\"c-arch\",\"thread\":12,\"title\":\"Release notes\",\"text\":\"rollback notes\",\"archived\":true,\"at\":2500}," +
+    "{\"chat\":\"c-other\",\"thread\":13,\"title\":\"Team standup\",\"text\":\"rollback review\",\"at\":2400}," +
+    "{\"chat\":\"c-local\",\"thread\":14,\"title\":\"Rollback checklist\",\"text\":\"rollback steps\",\"archived\":true,\"at\":2300}," +
+    "{\"chat\":\"c-unknown\",\"thread\":99,\"title\":\"Unknown chat\",\"text\":\"rollback mystery\",\"at\":2200}" +
+    "]}]}",
+  )
+  let _ = rt.run_ready()
+
+  let mine_view = dp_value(dp_sub(core, 2, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"rollback from:me\",\"elsewhere\":false"))
+  let mine_items = present::cj_arr(mine_view, "items")
+  let mine_ids = smo_ids(mine_items)
+  ss_must(mine_ids.contains("c-mine") && mine_ids.contains("c-arch") && mine_ids.contains("c-local"), "from:me keeps cached remote chats: " + mine_ids.join(","))
+  ss_must(!mine_ids.contains("c-other") && !mine_ids.contains("c-unknown"), "from:me drops other and unknown remote chats: " + mine_ids.join(","))
+  let mut local_archived = false
+  for item in mine_items {
+    if present::cj_text(item, "id") == Some("c-local") && present::cj_true(item, "archived") {
+      local_archived = true
+    }
+  }
+  ss_must(local_archived, "from:me merges remote archived state onto matched local chat: " + dp_s(mine_view))
+
+  let agent_view = dp_value(dp_sub(core, 3, "search", ",\"scope\":\"" + OPS_WS + "\",\"query\":\"rollback from:codex\",\"elsewhere\":false"))
+  let agent_ids = smo_ids(present::cj_arr(agent_view, "items"))
+  ss_must(agent_ids == ["c-arch"], "from:codex resolves remote chat agents from local rows: " + agent_ids.join(","))
+  core.stop()
 }

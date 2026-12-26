@@ -229,6 +229,8 @@ export async function harness(
      * account whose token is "test-telemetry-token", or "real" to reach it (with GCP_TELEMETRY, the account's JSON,
      * from the environment). */
     telemetry?: ((request: Request) => Promise<Response> | Response) | "real";
+    /** Optional stand-in for the telemetry service account's OAuth token endpoint (defaults to "test-telemetry-token"). */
+    telemetryToken?: (request: Request) => Promise<Response> | Response;
     /** Push notifications: the VAPID key (base64url point and scalar), the FCM service account's JSON. */
     vapid?: { publicKey: string; privateKey: string };
     fcm?: string;
@@ -247,6 +249,10 @@ export async function harness(
     /** An OpenID provider in Google's place (OIDC_ISSUER; its client a public one, without a secret),
      * its discovery, keys and token endpoint answered here; `codes` hold what it gave, as Google's do (their `sub` its). */
     oidc?: true;
+    /** Status or failure mode for OIDC discovery (`/.well-known/openid-configuration`). */
+    oidcDiscovery?: () => number | "wrong-issuer";
+    /** Distinct origin for `authorization_endpoint` in OIDC discovery (defaults to `OIDC_ISSUER`). */
+    oidcAuthorizeOrigin?: string;
     /** OIDC_ROLE_CLAIM: the provider's claim of someone's role (given by a code's `claims`). */
     oidcRoleClaim?: string;
     /** Cloudflare Access in front of the console's host (ACCESS_TEAM_DOMAIN, ACCESS_AUD): `accessToken` makes its tokens.
@@ -426,7 +432,13 @@ export async function harness(
           }
         }
         if (options.oidc && url.href === `${OIDC_ISSUER}/.well-known/openid-configuration`) {
-          return MFResponse.json({ issuer: OIDC_ISSUER, authorization_endpoint: `${OIDC_ISSUER}/authorize`, token_endpoint: `${OIDC_ISSUER}/token`, jwks_uri: `${OIDC_ISSUER}/keys` });
+          const status = options.oidcDiscovery?.() ?? 200;
+          const issuer = status === "wrong-issuer" ? "https://other.example.test" : OIDC_ISSUER;
+          const authOrigin = options.oidcAuthorizeOrigin ?? OIDC_ISSUER;
+          return MFResponse.json(
+            { issuer, authorization_endpoint: `${authOrigin}/authorize`, token_endpoint: `${OIDC_ISSUER}/token`, jwks_uri: `${OIDC_ISSUER}/keys` },
+            { status: typeof status === "number" ? status : 200 },
+          );
         }
         if (options.oidc && url.href === `${OIDC_ISSUER}/keys`) return MFResponse.json({ keys: [publicJwk] });
         if (options.oidc && url.href === `${OIDC_ISSUER}/token`) {
@@ -495,7 +507,9 @@ export async function harness(
           return new MFResponse(await answer.arrayBuffer(), { status: answer.status, headers: { "content-type": answer.headers.get("content-type") ?? "application/json" } });
         }
         if (typeof options.telemetry === "function" && url.href === TELEMETRY_TOKEN_URI) {
-          return MFResponse.json({ access_token: "test-telemetry-token", expires_in: 3600, token_type: "Bearer" });
+          return options.telemetryToken
+            ? options.telemetryToken(request as unknown as Request)
+            : MFResponse.json({ access_token: "test-telemetry-token", expires_in: 3600, token_type: "Bearer" });
         }
         if (typeof options.telemetry === "function" && url.origin === "https://telemetry.googleapis.com") {
           return options.telemetry(request as unknown as Request) as any;
@@ -568,7 +582,7 @@ export async function harness(
             { type: "ESModule", path: "api.js", contents: scripts.api },
             { type: "CompiledWasm", path: "rules.wasm", contents: rulesWasmBytes },
           ],
-          routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/i`, `${host}/i/*`, `${host}/ps`, `${host}/ps/*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...[...adminHosts, orgHost].map((host) => `${host}/v1/*`), `${shortHost}/i`, `${shortHost}/i/*`, `${shortHost}/ps`, `${shortHost}/ps/*`],
+          routes: [...[...hosts, betaHost].flatMap((host) => [`${host}/v1/*`, `${host}/healthz*`, `${host}/install.sh*`, `${host}/install-tui.sh*`, `${host}/install.ps1*`, `${host}/i`, `${host}/i/*`, `${host}/ps`, `${host}/ps/*`, `${host}/releases/*`, `${host}/.well-known/*`, `${host}/__test/*`]), ...[...adminHosts, orgHost].map((host) => `${host}/v1/*`), ...[...hosts, shortHost].flatMap((host) => [`${host}/privacy*`, `${host}/en/privacy*`]), `${shortHost}/i`, `${shortHost}/i/*`, `${shortHost}/ps`, `${shortHost}/ps/*`],
           bindings: apiBindings as any,
           r2Buckets: ["RELEASES"],
           durableObjects: {
@@ -600,6 +614,8 @@ export async function harness(
     oldAdminOrigin === DEFAULT_OLD_ADMIN_ORIGIN &&
     oldPreviewOrigin === DEFAULT_OLD_PREVIEW_ORIGIN &&
     !options.afkDiscovery &&
+    !options.oidcDiscovery &&
+    !options.oidcAuthorizeOrigin &&
     options.telemetry !== "real" &&
     !options.fcm &&
     !options.fcmMore &&

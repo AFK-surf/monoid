@@ -17,12 +17,14 @@ import "view"
 // the machines to take over, never one twice). Beside it on a desktop its canvas (remote_arc_canvas_node): the
 // machines (remote_hub_node's page) while no tab is shown, else the tab shown, drawn as its page is in a pane of its
 // own with its own bar. What a tab shows is kept going as another is shown (sfbase's remote_space), let go of as it is
-// closed.
+// closed. A phone has no canvas beside its list: the machines are its list's last part there, whatever is open over them
+// (arc_page_lines, remote_machines_node), so a machine is always in sight, its screen one press away.
 
 ///|
 /// A line of the list: its top's room, 已打开's heading, the rule between the folders and 已打开, a tab, a window
 /// of its own, what runs on a machine (by its row's key), what 已打开 says with none, its foot's room; the folders'
-/// heading, a folder, a bookmark, what an empty folder says; 一键整理's bar, where it puts tabs and a tab it puts there.
+/// heading, a folder, a bookmark, what an empty folder says; 一键整理's bar, where it puts tabs and a tab it puts there;
+/// a phone's machines': their rule, their heading, a machine online (by its address), the line counting those offline.
 #derive(Eq)
 enum ArcLine {
   Top
@@ -40,6 +42,10 @@ enum ArcLine {
   PlanBar
   PlanDest(String)
   PlanItem(String)
+  MRule
+  MHead
+  Machine(String)
+  Away
 }
 
 ///|
@@ -60,6 +66,10 @@ fn arc_line_key(l : ArcLine) -> String {
     ArcLine::PlanBar => "plan"
     ArcLine::PlanDest(d) => "pd/" + d
     ArcLine::PlanItem(k) => "pi/" + k
+    ArcLine::MRule => "rule/machines"
+    ArcLine::MHead => "h/machines"
+    ArcLine::Machine(address) => "m/" + address
+    ArcLine::Away => "h/away"
   }
 }
 
@@ -156,6 +166,29 @@ fn arc_lines(src : sfbase::Source, ws : String, runs : Array[RemoteRow]) -> Arra
 }
 
 ///|
+/// What workspace `ws`'s list says on a phone, its page the list whole: arc_lines' but the room at its top and its foot;
+/// 已打开 with the rule over it only while something is; then under a rule of their own every machine online (`online`:
+/// their addresses, in the order they come, so none moves under the finger as one gets to work), a line each under their
+/// heading, and one line for those offline (`away`: whether any is). Nothing but the folders' heading: no machine and
+/// nothing kept nor open.
+fn arc_page_lines(src : sfbase::Source, ws : String, runs : Array[RemoteRow], online : Array[String], away : Bool) -> Array[ArcLine] {
+  let all = arc_lines(src, ws, runs)
+  let none_open = collections::arr_any(all, fn(l) { l is ArcLine::Empty })
+  let out = collections::arr_filter(all, fn(l) {
+    match l {
+      ArcLine::Top | ArcLine::Foot | ArcLine::Empty => false
+      ArcLine::Rule | ArcLine::Head => !none_open
+      _ => true
+    }
+  })
+  if !online.is_empty() || away { out.push(ArcLine::MRule) }
+  if !online.is_empty() { out.push(ArcLine::MHead) }
+  for address in online { out.push(ArcLine::Machine(address)) }
+  if away { out.push(ArcLine::Away) }
+  out
+}
+
+///|
 /// Of what runs on the machines to take over (`running`: RemoteMachines' running, none open now in a tab or a window
 /// of its own), what no folder's bookmark of workspace `ws` holds: a screen a bookmark keeps is listed under its folder
 /// alone, never twice. Followed.
@@ -174,11 +207,12 @@ fn arc_screen_kept(items : ImmArray[core_bus::TypedRemoteItem], ws : String, r :
 }
 
 ///|
-/// Whether line `l` is a row of the list (a folder's, a bookmark's, a tab's, a window's, one of 一键整理's plan): one
-/// with another row straight under it keeps the room of a list's rows under it (arc_more_keys, sf::list_more).
+/// Whether line `l` is a row of the list (a folder's, a bookmark's, a tab's, a window's, one of 一键整理's plan, a
+/// machine's): one with another row straight under it keeps the room of a list's rows under it (arc_more_keys,
+/// sf::list_more).
 fn arc_line_row(l : ArcLine) -> Bool {
   match l {
-    ArcLine::Folder(_, _) | ArcLine::Item(_, _, _) | ArcLine::Tab(_) | ArcLine::Win(_) | ArcLine::Going(_) | ArcLine::PlanDest(_) | ArcLine::PlanItem(_) => true
+    ArcLine::Folder(_, _) | ArcLine::Item(_, _, _) | ArcLine::Tab(_) | ArcLine::Win(_) | ArcLine::Going(_) | ArcLine::PlanDest(_) | ArcLine::PlanItem(_) | ArcLine::Machine(_) => true
     _ => false
   }
 }
@@ -222,6 +256,11 @@ fn arc_kid_last_keys(lines : Array[ArcLine]) -> Map[String, Bool] {
 ///|
 /// How much further apart a line's machine's name and how it stands are from its note than the line's own gap.
 let arc_slot_apart : Double = 4.0
+
+///|
+/// The least of a line's words kept where what stands at its end is said whole (arc_line_row_node's `note_whole`): a
+/// machine's name, cut short, still told from the next one's.
+let arc_words_least : Double = 88.0
 
 ///|
 /// Whether `l` is a bookmark (or the line saying none) of a folder folded now, by the folder the line names. Followed.
@@ -294,14 +333,16 @@ pub fn remote_arc_list_node(v : view::View, src : sfbase::Source, ws : () -> Str
 
 ///|
 /// 远程 as a phone's page in `v` (narrow_shell's), its frame `frame`, `on_back` where it is gone back from, `shown`
-/// whether it shows: the list a desktop's sidebar is (arc_lines_node, standing `.Whole`), its title's end 与我有关 /
-/// 全部 where it is worth a choice (连接远程: the bottom bar's ＋); with nothing in it (no folder, nothing open nor
-/// running), the machines online themselves, each connected to as its line is pressed (remote_connect_machines_node),
-/// 新建文件夹 at their heading's end; with no machine online, what says so and 新建文件夹.
+/// whether it shows: the list a desktop's sidebar is, the machines its last part (arc_page_lines, arc_lines_node
+/// standing `.Whole`), its title's end 与我有关 / 全部 where it is worth a choice (连接远程, the machines told more of and
+/// searched: the bottom bar's ＋); with no machine and nothing kept nor open, what says so and 新建文件夹.
 pub fn remote_arc_page_node(v : view::View, src : sfbase::Source, ws : () -> String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, tips? : sf::TipLayer, shown? : () -> Bool, bar_actions? : ((view::View) -> Unit, (sf::Look) -> Double) -> Unit) -> Unit {
-  match shown {
-    Some(f) => v.lends(sfbase::page_shows_lent, f) |> ignore
-    Option::None => ()
+  let leaving = match shown {
+    Some(f) => {
+      v.lends(sfbase::page_shows_lent, f) |> ignore
+      arc_page_leaving(v, f)
+    }
+    Option::None => fn() { false }
   }
   let tips = match tips {
     Some(t) => t
@@ -309,18 +350,16 @@ pub fn remote_arc_page_node(v : view::View, src : sfbase::Source, ws : () -> Str
   }
   let (m, runs) = remote_arc_machines(src, ws)
   watch_remote_screens_gone(v, src)
-  // (its title's line holds 新建 and the filter: the list's own top and 新建 left out)
-  let lines = signals::computed(fn(_) {
-    collections::arr_filter(arc_lines(src, ws(), runs.get()), fn(l) { !(l is ArcLine::Top) && !(l is ArcLine::Foot) })
-  }, same=fn(a, b) { a == b }, loc="src/sfpages/remote_arc_node.pion@stillfail")
-  // (nothing in it: no folder, nothing open nor running)
-  let blank = fn() { collections::arr_all(lines.get(), fn(l) { l is ArcLine::FHead || l is ArcLine::Rule || l is ArcLine::Head || l is ArcLine::Empty }) }
+  let lines = arc_as_left(leaving, fn() {
+    arc_page_lines(src, ws(), runs.get(), collections::arr_map(m.stations.get(), fn(st) { st.0 }), !m.away.get().is_empty())
+  }, same=fn(a, b) { a == b })
+  let filtered = arc_as_left(leaving, fn() { m.all() || m.others() }, same=fn(a, b) { a == b })
   arc_keys_on(v, src, ws)
   // (its title's end: the filter alone where it is worth a choice, in a pill as the settings' beside it (narrow_shell's
   // ⚙️, home_node's filter): as high, its key as wide, its mark as large; nothing there otherwise. ＋ is the bottom
   // bar's (sfapp's bar_place_add), as every place's)
   let acts = fn(k : view::View) {
-    k.show(at_once=true, fn() { m.all() || m.others() }, fn(slot) {
+    k.show(at_once=true, fn() { filtered.get() }, fn(slot) {
       let dot_x = if sf::touch_input() { 23.0 } else { sf::nav_pill_key() - 10.0 }
       sf::nav_pill_group_node(slot, gap=0.0, adaptive=true, fn(pill) {
         pill.box(fn(f) {
@@ -342,42 +381,17 @@ pub fn remote_arc_page_node(v : view::View, src : sfbase::Source, ws : () -> Str
     Option::None => ()
   }
   sf::page_node(v, fn() { sf::t("web-main.rail.remote") }, fn() {
-    if !blank() { ["list"] } else if m.stations.get().is_empty() { ["none"] } else { ["blank"] }
+    if collections::arr_all(lines.get(), fn(l) { l is ArcLine::FHead }) { ["none"] } else { ["list"] }
   }, fn(b, key) {
     if key == "list" {
       // (as wide as the page, past its sides' room, as the chats' list on a phone is: its lines' words where theirs are)
       b.box(fn(col) {
         col.margin(.Is((-arc_page_side, 0.0, -arc_page_side, 0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
-        arc_lines_node(col, src, ws, .Whole, tips, m, runs, fn() { lines.get() }, fn() { 0.0 }, fn() { 0.0 }, fn() { })
-      }, loc="src/sfpages/remote_arc_node.pion@stillfail")
-      |> ignore
-    } else if key == "blank" {
-      // (nothing yet: the machines online, a line each pressed to connect, as wide as the page past its sides' room;
-      // past a few, words to find them by over them; a first folder made at their heading's end whatever is online)
-      b.box(fn(e) {
-        e.margin(.Is((-arc_page_side, 0.0, -arc_page_side, 0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
-        let field = ui::Field::new(text="")
-        // non-ui: the whitespace a filter query is trimmed of
-        let query : signals::Computed[String] = signals::computed(fn(_) { sf::lower(utf16::trim(field.text(), chars=" \t\n\r\u{3000}")) }, same=fn(a : String, b : String) { a == b }, loc="src/sfpages/remote_arc_node.pion@stillfail")
-        let found = RemoteMachines::new(src, ws, query)
-        e.show(fn() { found.filters() }, fn(f) {
-          f.padding(.Is((remote_sheet_in, 0.0, remote_sheet_in, 0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
-          sf::search_input_node(f, field, fn() { sf::t("web-pages.remote.hub.search") }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
-        }, loc="src/sfpages/remote_arc_node.pion@stillfail")
-        remote_connect_machines_node(e, src, found, fn() { }, inset=remote_sheet_in, head_end=fn(h) {
-          // (its middle where the lines' chevrons' are, its finger's room past them at the end)
-          sf::icon_button_node(h, "folder-plus", fn() { sf::t("web-pages.remote.folders.newTitle") }, fn() { remote_folder_sheet(src, signals::untracked(ws)) }, tips=tips, size=rsection_key(.Whole), icon_size=rsection_icon(), loc="src/sfpages/remote_arc_node.pion@stillfail")
-          .margin(.Is((0.0, 0.0, -(rsection_key(.Whole) - remote_connect_end) / 2.0, 0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail")
-          |> ignore
-        })
-        e.show(fn() { found.listed().is_empty() }, fn(n) {
-          n.padding(.Is((remote_sheet_in, 0.0, remote_sheet_in, 0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
-          sf::words_node(n, fn() { sf::t("web-pages.remote.hub.noMatch") }, fn() { ui::text_style(size=.Ui, color=.Muted) }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
-        }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+        arc_lines_node(col, src, ws, .Whole, tips, m, runs, fn() { lines.get() }, fn() { 0.0 }, fn() { 0.0 }, fn() { }, leaving=leaving)
       }, loc="src/sfpages/remote_arc_node.pion@stillfail")
       |> ignore
     } else {
-      // (no machine online: what says so, 新建文件夹 under it, a first folder made here all the same)
+      // (no machine: what says so, 新建文件夹 under it, a first folder made here all the same)
       b.box(fn(e) {
         e.gap(.Is(arc_blank_gap), loc="src/sfpages/remote_arc_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
         remote_empty_node(e, ws, .Whole)
@@ -392,6 +406,29 @@ pub fn remote_arc_page_node(v : view::View, src : sfbase::Source, ws : () -> Str
 }
 
 ///|
+/// Whether the page in `v` (`shows` while it is the one on top) is being left: from the press that put another page over
+/// it till that one covers it (this one put by at rest). What it lists stays as it was so long (arc_as_left): what the
+/// press opened is a line of 已打开 as the page is seen again, never a row come in over the finger with every line under it
+/// moved down as the next page slides in. Followed.
+fn arc_page_leaving(v : view::View, shows : () -> Bool) -> () -> Bool {
+  let covered = signals::signal(false)
+  v.on_rest(fn() { covered.set(true) }, while_covered=true) |> ignore
+  v.reacts(shows, fn(on) { if on { covered.set(false) } })
+  fn() { !shows() && !covered.get() }
+}
+
+///|
+/// What `now` says, but while its page is being left (`leaving`: arc_page_leaving) what it said as it was left. Followed.
+fn arc_as_left[T](leaving : () -> Bool, now : () -> T, same~ : (T, T) -> Bool) -> signals::Computed[T] {
+  signals::computed_by(fn(was) {
+    match was {
+      Some(x) if leaving() => x
+      _ => now()
+    }
+  }, same=same, loc="src/sfpages/remote_arc_node.pion@stillfail")
+}
+
+///|
 /// How far past a phone's page's start its list reaches, so its lines' grounds stand as far in from both sides (a
 /// list's line stands 8 in from its box's start and reaches 4 past its end).
 let arc_page_side : Double = 12.0
@@ -403,17 +440,22 @@ let arc_blank_gap : Double = 12.0
 ///|
 /// The lines `lines` says in `col` (remote_arc_list_node's, remote_arc_page_node's), standing `at`, of the workspace
 /// `ws` says, what runs on its machines `runs` (of `m`'s); the room `top` over them, `foot` under; a row pressed, what
-/// it holds shown, then `on_pick`.
-fn arc_lines_node(col : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, m : RemoteMachines, runs : signals::Computed[Array[RemoteRow]], lines : () -> Array[ArcLine], top : () -> Double, foot : () -> Double, on_pick : () -> Unit) -> Unit {
+/// it holds shown, then `on_pick`. `leaving`: whether the page they are on is being left (arc_page_leaving: what they say
+/// of what is open as it was as it was left).
+fn arc_lines_node(col : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer, m : RemoteMachines, runs : signals::Computed[Array[RemoteRow]], lines : () -> Array[ArcLine], top : () -> Double, foot : () -> Double, on_pick : () -> Unit, leaving? : () -> Bool) -> Unit {
+  let leaving = leaving.unwrap_or(fn() { false })
   let more_keys = signals::computed_by(fn(_) { arc_more_keys(lines()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   let kid_lasts = signals::computed_by(fn(_) { arc_kid_last_keys(lines()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   let pointer = signals::untracked(sf::pointer_rests)
+  // (a phone's machines: the one opened under its line by hand, whether those offline are)
+  let unfolded : signals::Signal[Option[String]] = signals::signal(Option::None)
+  let away_put : signals::Signal[Option[Bool]] = signals::signal(Option::None)
   // (each folder and bookmark by its key, made once as the records move: a row reads its own of them, never the list)
   // (the records read once, everything a line asks made of them: each folder and bookmark by its key, which tab each
   // bookmark holds, each tab by its id)
   let records_snap = signals::computed_by(fn(_) { sfbase::remote_records(src, ws()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   let by_key = signals::computed_by(fn(_) { arc_records_by_key(records_snap.get()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
-  let tabs_snap = signals::computed_by(fn(_) { sfbase::remote_space_tabs(ws()) }, same=fn(a, b) { a == b }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  let tabs_snap = arc_as_left(leaving, fn() { sfbase::remote_space_tabs(ws()) }, same=fn(a, b) { a == b })
   let item_tabs = signals::computed_by(fn(_) { sfbase::remote_item_tabs_of(ws(), records_snap.get().1, tabs_snap.get()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   let tabs_by_id = signals::computed_by(fn(_) {
     let m : Map[String, sfbase::RemoteTabItem] = Map::new()
@@ -427,11 +469,11 @@ fn arc_lines_node(col : view::View, src : sfbase::Source, ws : () -> String, at 
     }
   }
   // (what runs, by its row's key, and each folder's bookmarks counted: a line reads its own of them in a step)
-  let runs_by_key = signals::computed_by(fn(_) {
+  let runs_by_key = arc_as_left(leaving, fn() {
     let m : Map[String, RemoteRow] = Map::new()
     for r in runs.get() { m.set(r.key, r) }
     m
-  }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  }, same=fn(a, b) { physical_equal(a, b) })
   let run_of = fn(k : String) { runs_by_key.get().get(k) }
   let folder_counts = signals::computed_by(fn(_) {
     let m : Map[String, Int] = Map::new()
@@ -444,6 +486,8 @@ fn arc_lines_node(col : view::View, src : sfbase::Source, ws : () -> String, at 
     }
     m
   }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
+  // (whether 已打开's heading has anything to tidy up or clear)
+  let loose = arc_as_left(leaving, fn() { !rloose_tabs(src, ws()).is_empty() && sfbase::remote_plan() is Option::None }, same=fn(a, b) { a == b })
   // (rows come and go in their places at once: a row moved by 一键整理 glides itself, remote_folders_node's rflip)
   col.each(lines, arc_line_key, at_once=true, fn(line, now) {
     // (a row with another under it, the room of a list's rows between them: arc_more_keys)
@@ -461,7 +505,7 @@ fn arc_lines_node(col : view::View, src : sfbase::Source, ws : () -> String, at 
       // (under the band as the chats' list's first line is: its room and the list's own top's, sidebar_node's "top")
       ArcLine::Top => line.height(.By(fn() { Some(top() + sf::theme().chat_list.top_in) }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
       ArcLine::Foot => line.height(.By(fn() { Some(sf::list_foot_in(at) + foot()) }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
-      ArcLine::Head => rtoday_head_node(line, src, ws, at, tips, fn() { !rloose_tabs(src, ws()).is_empty() && sfbase::remote_plan() is Option::None })
+      ArcLine::Head => rtoday_head_node(line, src, ws, at, tips, fn() { loose.get() })
       ArcLine::FHead => rfolders_head_node(line, src, ws, at, tips)
       ArcLine::Folder(realm, id) => {
         let find = fn() { by_key.get().0.get(arc_record_key(realm, id)) }
@@ -478,13 +522,16 @@ fn arc_lines_node(col : view::View, src : sfbase::Source, ws : () -> String, at 
       ArcLine::PlanBar => rplan_bar_node(line, src)
       ArcLine::PlanDest(d) => rplan_dest_node(line, src, ws, at, d)
       ArcLine::PlanItem(k) => rplan_item_node(line, src, ws, at, tips, k)
-      ArcLine::Rule => arc_rule_node(line, at)
+      ArcLine::Rule | ArcLine::MRule => arc_rule_node(line, at)
       ArcLine::Empty =>
       line.box(fn(b) {
         sf::style_node(b, fn() { said_box() }, loc="src/sfpages/remote_arc_node.pion@stillfail")
-        sf::words_node(b, fn() { if at is .Side { sf::t("web-pages.remote.arc.empty") } else { sf::t("web-pages.remote.arc.emptyPhone") } }, fn() { said_words }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+        sf::words_node(b, fn() { sf::t("web-pages.remote.arc.empty") }, fn() { said_words }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/remote_arc_node.pion@stillfail")
       |> ignore
+      ArcLine::MHead => line.box(fn(h) { rsection_node(h, at, fn() { sf::t("web-pages.remote.machines") }, fn(_, _) { }) }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+      ArcLine::Machine(address) => remote_machine_line_node(line, src, m, at, tips, address, unfolded, on_pick)
+      ArcLine::Away => remote_away_line_node(line, src, m, at, away_put)
       ArcLine::Tab(id) => {
         let first = signals::untracked(fn() { sfbase::remote_space_tab(ws(), id) })
         guard first is Some(first) else { return }
@@ -501,8 +548,8 @@ fn arc_lines_node(col : view::View, src : sfbase::Source, ws : () -> String, at 
 }
 
 ///|
-/// The rule between the folders and 已打开 in `line` standing `at`: the chats' folders' hairline (folder_heading_node's),
-/// in from the list's sides as a row's words are.
+/// A rule between two parts of the list in `line` standing `at`: the chats' folders' hairline (folder_heading_node's), in
+/// from the list's sides as a row's words are.
 fn arc_rule_node(line : view::View, at : sf::ListAt) -> Unit {
   line.box(fn(rw) {
     sf::style_node(rw, fn() { sf::list_row_in(at).then(if at == .Whole { folder_rule_whole } else { folder_rule_side }) }, loc="src/sfpages/remote_arc_node.pion@stillfail")
@@ -618,16 +665,18 @@ let remote_filter_icon : Double = 16.0
 /// A one-line row of the sidebar in `slot` (a chat's row's makings: sf's list_row_node): its mark `icon` (in the accent
 /// while `lit`, or `lit_ink`'s), its words, what it says beside them (`note`; `shares`: both cut in proportion where
 /// they do not fit, a long note never squeezing out the words; `note_first` too: the note cut down to nothing before
-/// the words lose a letter), its ground the selected one's while `on`; pressed,
+/// the words lose a letter; `note_whole`: the note said whole, a few words at its end, the words before it cut short,
+/// never under arc_words_least; `note_lit`: the note in the ink), its ground the selected one's while `on`; pressed,
 /// `press`. Not `goes`: it holds what is laid over it alone (its keys), pressed nowhere, said no link, no ground under
 /// the hand. `compact`: a line of 远程's list as a chat's of the Arc sidebar is (chat_row_node's compact rows): its
 /// mark in the folders' marks' column (compact_mark_w_of), its height, corners and grounds theirs, its words `indent`
-/// further in (a folder's bookmark: folder_row_in, its ground as wide as its folder's). Its row, for what is laid over
-/// it.
-fn arc_line_row_node(slot : view::View, at : sf::ListAt, icon : String, title : () -> String, note : () -> String, on : () -> Bool, lit : () -> Bool, press : () -> Unit, icon_now? : () -> String, end_room? : () -> Double, lit_ink? : () -> Int64, shares? : Bool, note_first? : Bool, goes? : Bool, mark_made? : (view::View, () -> Int64) -> Unit, status? : () -> String, compact? : Bool, indent? : () -> Double, held? : (view::Drag) -> Unit) -> view::View {
+/// further in (a folder's bookmark: folder_row_in, its ground as wide as its folder's), its mark faint and its words as
+/// quiet as its note while `faint` (nothing of it can be opened now). Its row, for what is laid over it.
+fn arc_line_row_node(slot : view::View, at : sf::ListAt, icon : String, title : () -> String, note : () -> String, on : () -> Bool, lit : () -> Bool, press : () -> Unit, icon_now? : () -> String, end_room? : () -> Double, lit_ink? : () -> Int64, shares? : Bool, note_first? : Bool, goes? : Bool, mark_made? : (view::View, () -> Int64) -> Unit, status? : () -> String, compact? : Bool, indent? : () -> Double, faint? : () -> Bool, held? : (view::Drag) -> Unit, note_whole? : Bool, note_lit? : () -> Bool) -> view::View {
   let compact = compact.unwrap_or(false)
   let shares = shares.unwrap_or(false)
   let note_first = note_first.unwrap_or(false)
+  let note_whole = note_whole.unwrap_or(false)
   let goes = goes.unwrap_or(true)
   let t = fn() { sf::theme() }
   let lit_ink = match lit_ink { Some(f) => f, None => fn() { t().p.primary } }
@@ -668,6 +717,7 @@ fn arc_line_row_node(slot : view::View, at : sf::ListAt, icon : String, title : 
         if finger {
           col.margin(.Is((0.0, 0.0, -4.0, 0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
         }
+        if faint is Some(f) { col.alpha(.By(fn() { if f() { remote_connect_off_alpha } else { 1.0 } }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore }
         col.width(.Is(Some(compact_mark_w_of(finger))), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/remote_arc_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_arc_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
         match mark_made {
           Some(made) => made(col, fn() { if lit() { lit_ink() } else { t().p.text } })
@@ -680,13 +730,17 @@ fn arc_line_row_node(slot : view::View, at : sf::ListAt, icon : String, title : 
       }, loc="src/sfpages/remote_arc_node.pion@stillfail")
       |> ignore
       h.box(fn(n) {
-        n.grow(.Is(if note_first { 0.0 } else { 1.0 }), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").basis(.Is(if shares { Option::None } else { Some(0.0) }), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
-        sf::styled_words(n, title, fn() { if on() { t().chat_list.title_unread } else { t().chat_list.title } }).words_optical_ink(.Is(true)) |> ignore
+        n.grow(.Is(if note_first { 0.0 } else { 1.0 }), loc="src/sfpages/remote_arc_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/remote_arc_node.pion@stillfail").basis(.Is(if shares { Option::None } else { Some(0.0) }), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(Some(if note_whole { arc_words_least } else { 0.0 })), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+        sf::styled_words(n, title, fn() {
+          let look = if on() { t().chat_list.title_unread } else { t().chat_list.title }
+          if faint is Some(f) && f() { look.then(ui::text_style(color=.Muted)) } else { look }
+        }).words_optical_ink(.Is(true))
+        |> ignore
       }, loc="src/sfpages/remote_arc_node.pion@stillfail")
       |> ignore
       h.show(fn() { note() != "" }, fn(s) {
-        s.shrink(.Is(if note_first { arc_note_gives_first } else if shares { 1.0 } else { 0.0 }), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(if shares || note_first { Some(0.0) } else { Option::None }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
-        sf::words_node(s, note, fn() { t().chat_list.last }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+        s.shrink(.Is(if note_first { arc_note_gives_first } else if shares || note_whole { 1.0 } else { 0.0 }), loc="src/sfpages/remote_arc_node.pion@stillfail").min_width(.Is(if shares || note_first || note_whole { Some(0.0) } else { Option::None }), loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+        sf::words_node(s, note, fn() { if note_lit is Some(f) && f() { t().chat_list.last.then(ui::text_style(color=.Fg)) } else { t().chat_list.last } }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/remote_arc_node.pion@stillfail")
       match status {
         Some(st) => remote_machine_slot(h, st, fn() { ui::text_style(size=.Caption, color=.Fg, w=.Cut, wrap=false) }, lead=arc_slot_apart)
@@ -773,7 +827,7 @@ fn arc_tab_menu(src : sfbase::Source, ws : String, tab : sfbase::RemoteTabItem) 
     out.push(Some(sf::menu_item_of(sf::t("web-pages.remote.arc.toWindow"), icon="external", fn() { arc_to_window(ws, id) })))
   }
   out.push(Option::None)
-  out.push(Some(sf::menu_item_of(sf::t("web-pages.remote.arc.close"), icon="close", danger=true, fn() { sfbase::remote_space_close(ws, id) })))
+  out.push(Some(sf::menu_item_of(sf::t("web-pages.remote.arc.close"), icon="close", danger=true, fn() { remote_tab_close(src, ws, id) })))
   out
 }
 
@@ -824,7 +878,7 @@ fn arc_tab_row_node(line : view::View, src : sfbase::Source, ws : () -> String, 
     slot.show(keys_show, fn(o) {
       rrow_keys_box(o, at)
       remote_close_key_node(o, fn() { sf::t("web-pages.remote.arc.close") + " " + remote_tab_title(src, item().page) }, fn() {
-        sfbase::remote_space_close(signals::untracked(ws), signals::untracked(item).id)
+        remote_tab_close(src, signals::untracked(ws), signals::untracked(item).id)
       }, tips, end_room=rkeys_end_at(o, at), radius?=rkeys_radius(at))
     }, loc="src/sfpages/remote_arc_node.pion@stillfail")
     ignore(t)
@@ -946,7 +1000,7 @@ fn arc_keys_node(o : view::View, src : sfbase::Source, ws : () -> String, tips :
     sf::icon_button_node(k, "external", fn() { sf::t("web-pages.remote.arc.toWindow") }, fn() { arc_to_window(signals::untracked(ws), id) }, tips=tips, size=arc_key(), icon_size=arc_key_icon, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/remote_arc_node.pion@stillfail")
   let kept = fn() { sfbase::remote_kept_tabs(src, ws()).contains(id) }
-  sf::icon_button_node(o, "close", fn() { sf::t(if kept() { "web-pages.remote.folders.disconnect" } else { "web-pages.remote.arc.close" }) }, fn() { sfbase::remote_space_close(signals::untracked(ws), id) }, tips=tips, size=arc_key(), icon_size=arc_key_icon, icon_now=fn() { if kept() { "minus" } else { "close" } }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
+  sf::icon_button_node(o, "close", fn() { sf::t(if kept() { "web-pages.remote.folders.disconnect" } else { "web-pages.remote.arc.close" }) }, fn() { remote_tab_close(src, signals::untracked(ws), id) }, tips=tips, size=arc_key(), icon_size=arc_key_icon, icon_now=fn() { if kept() { "minus" } else { "close" } }, loc="src/sfpages/remote_arc_node.pion@stillfail") |> ignore
 }
 
 ///|
@@ -955,7 +1009,7 @@ fn arc_keys_node(o : view::View, src : sfbase::Source, ws : () -> String, tips :
 /// bar's end, the pane's own none).
 fn arc_tab_node(b : view::View, src : sfbase::Source, ws : () -> String, tips : sf::TipLayer, tab : sfbase::RemoteTabItem, pads : sf::BarEnds, foot_pad : () -> Double, width : Option[() -> Double], shown : () -> Bool) -> Unit {
   let id : signals::Ref[String] = signals::ref_new(tab.id)
-  let close = fn() { sfbase::remote_space_close(signals::untracked(ws), id.v) }
+  let close = fn() { remote_tab_close(src, signals::untracked(ws), id.v) }
   match tab.page {
     sfbase::Page::Screen(at) =>
     screen_pane_node(b, src, at, fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: foot_pad(), named: false } }, on_close=close, in_tab=true, tab_pads=pads, pane_width?=width, shown=shown, loc="src/sfpages/remote_arc_node.pion@stillfail")
@@ -1025,7 +1079,7 @@ fn arc_keys_on(v : view::View, src : sfbase::Source, ws : () -> String) -> Unit 
     let cur_ws = signals::untracked(ws)
     let now = signals::untracked(fn() { sfbase::remote_space_active(cur_ws) })
     guard now != "" else { return false }
-    sfbase::remote_space_close(cur_ws, now)
+    remote_tab_close(src, cur_ws, now)
     true
   })
   .on_action("remote.tab_next", fn(_) { step(1) })

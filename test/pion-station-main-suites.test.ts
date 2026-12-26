@@ -254,6 +254,44 @@ test("old heads use existing files and require a nonempty, consistent run", t =>
   }
 });
 
+test("a head's member routes are passed over only where its side-by-side suite asks them; any other trouble fails", t => {
+  const dir = scratch(t);
+  mkdirSync(join(dir, dirname(helper)), { recursive: true });
+  writeFileSync(join(dir, helper), readFileSync(helper));
+  const manifest = join(dir, dirname(helper), "ci-tap-suites.json");
+  const e2eDir = "pion/station-host/tests/e2e";
+  const parity = { files: [`${e2eDir}/rows-parity.test.ts`], pass: 1 };
+  const members = { files: [`${e2eDir}/member-route-matrix-parity.test.ts`], pass: 3, skipped: 0 };
+  const from = jobs.indexOf('          if [ -f "$helper" ]; then\n            node "$helper" files rows-parity:side-by-side');
+  const step = jobs.slice(from, jobs.indexOf("\n          wait_bg core-compile", from));
+  assert.ok(from > 0 && step.endsWith("fi"), "the token job's step");
+  writeFileSync(join(dir, "node"), `#!/bin/bash
+if [ "$1" = --import ]; then echo "asked \${*: -1}"; else exec "$REAL_NODE" "$@"; fi
+`, { mode: 0o755 });
+  const run = (manifestText: string | undefined) => {
+    if (manifestText === undefined) rmSync(join(dir, helper));
+    else writeFileSync(manifest, manifestText);
+    const r = runShell(dir, dir, `
+      at() { echo "$1"; }
+      export PATH="$RUNNER_TEMP:$PATH" REAL_NODE="$1"
+      unit_env=() host_bin='' runner_bin='' mesh_node='' p_members=""
+      ${step}
+      [ -z "$p_members" ] || { wait "$p_members"; cat "$RUNNER_TEMP/member-routes.tap"; }`, process.execPath);
+    return { status: r.status, asked: r.stdout.includes(`asked ${members.files[0]}`), over: r.stdout.includes("asked in rows-parity:side-by-side") };
+  };
+  const now = { "rows-parity:side-by-side": parity, "token:member-routes": members };
+  assert.deepEqual(run(JSON.stringify(now)), { status: 0, asked: true, over: false });
+  const before = { "rows-parity:side-by-side": { files: [...parity.files, ...members.files], pass: 4 } };
+  assert.deepEqual(run(JSON.stringify(before)), { status: 0, asked: false, over: true });
+  for (const broken of [JSON.stringify({ "rows-parity:side-by-side": parity }), JSON.stringify({ "token:member-routes": members }), "{"]) {
+    const r = run(broken);
+    assert.notEqual(r.status, 0, broken);
+    assert.deepEqual([r.asked, r.over], [false, false], broken);
+  }
+  // A head from before the manifest: the workflow's own list, which asks them side by side.
+  assert.deepEqual(run(undefined), { status: 0, asked: false, over: true });
+});
+
 // Exercise the workflow command, including its real EXIT trap, in a checkout with one or two suites.
 function runShard(t: TestContext, mode: "pass" | "hang" | "fail" | "wrong-count", paired = false) {
   const dir = scratch(t);

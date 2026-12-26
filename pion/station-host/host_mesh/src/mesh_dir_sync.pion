@@ -393,7 +393,7 @@ fn MeshDir::revoke_own(self : MeshDir, sid : String, node : String) -> Result[ba
 
 /// The `relays` tool's `list` (each registered relay of the workspace), `revoke` (through its issuer, which must be
 /// reached) and `enroll` (a one-use token, and how this station is dialed).
-fn MeshDir::tool(self : MeshDir, action : String, ws : String, node : String, name : String, by : String, reply : Channel[Result[String, String]]) -> Unit {
+fn MeshDir::tool(self : MeshDir, action : String, ws : String, node : String, name : String, by : String, reply : host_runtime::WaitChan[Result[String, String]]) -> Unit {
   let sid = match self.by_ws.get(ws) { Some(s) => s; None => { let _ = reply.send(Err("mesh workspace is not ready")); return } }
   let s = self.scopes[sid]
   if action == "list" {
@@ -428,7 +428,7 @@ fn MeshDir::tool(self : MeshDir, action : String, ws : String, node : String, na
   let _ = self.plane.ask_to(Some(ws), issuer, request, None, self.ask(Revoke(ws, node, signed.number("generation"), issuer, reply)))
 }
 
-fn MeshDir::revoke_heard(self : MeshDir, ws : String, node : String, generation : Int64, issuer : String, reply : Channel[Result[String, String]], result : Result[PeerAnswer, String]) -> Unit {
+fn MeshDir::revoke_heard(self : MeshDir, ws : String, node : String, generation : Int64, issuer : String, reply : host_runtime::WaitChan[Result[String, String]], result : Result[PeerAnswer, String]) -> Unit {
   let res = match result {
     Err(e) => Err(e)
     Ok(a) => match (SignedRecord::of(a.json()), self.by_ws.get(ws)) {

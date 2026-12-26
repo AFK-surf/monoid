@@ -251,6 +251,7 @@ fn codex_open(write : (String) -> Result[Unit,String], state : CodexState, turn 
   let home_dir = if host_home != "" { host_home } else { station_sys::homedir() }
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   codex_inject_host_skills_off(params, home_dir, sep=sep)
+  codex_compact_in_background(params, state.waits.version)
   let method = if turn.thread_id != "" {
     base_codec::json_obj_set(params,"threadId",base_codec::json_str(turn.thread_id))
     base_codec::json_obj_set(params,"excludeTurns",base_codec::json_bool(true))
@@ -729,6 +730,7 @@ fn codex_now_us() -> Int64 {
 fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms, now_us~ : () -> Int64 = codex_now_us, renewals~ : RenewalStop = STATION_RENEWALS) -> Result[Unit,String] {
   if run.taken {
     state.ready = true
+    state.waits.version = account.said_version()
     for pair in run.followed { codex_follow(state, run, pair.0, pair.1, now_ms~) }
   } else {
     let init = base_codec::json_obj([("clientInfo",base_codec::json_obj([("name",base_codec::json_str("stillfail")),("version",base_codec::json_str("1"))])),("capabilities",base_codec::json_obj([("experimentalApi",base_codec::json_bool(true))]))])
@@ -876,7 +878,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         let (lines, taken) = scanner.push(bytes)
         for line in lines {
           match line {
-            Whole(raw) => match base_codec::json_parse(raw.to_string()) { Ok(f) => { if !state.ready { codex_note_version(account,f) }; codex_frame(io.write,state,f,on_log~,now_ms~)? }; _ => () }
+            Whole(raw) => match base_codec::json_parse(raw.to_string()) { Ok(f) => { if !state.ready { codex_note_version(account,f); state.waits.version = account.said_version() }; codex_frame(io.write,state,f,on_log~,now_ms~)? }; _ => () }
             Skipped(_,head,true) => codex_oversized(io.write,state,head,now_ms~)?
             Skipped(_,_,false) => ()
           }

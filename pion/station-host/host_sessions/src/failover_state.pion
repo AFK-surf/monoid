@@ -203,6 +203,7 @@ struct FailoverState {
   // Turns to resume once the station is in their chat's workspace again (unbound.pion), or the process that may still act
   // on their messages is over (written_held.pion), by session.
   unbound_resumes : Map[String, (String, Int64)]
+  crash_resumes : CrashResumes
   mut launch_drive : Option[host_connects::DriveHttpState]
   // session_key -> the account its runtime session was last opened on here (actor.ts `how.profile`: what
   // `starts_afresh_for` goes by where the runtime session it is in has none recorded).
@@ -287,6 +288,7 @@ fn FailoverState::new() -> FailoverState {
     kimi_asked: Map::new(),
     launch_dirs: Map::new(),
     unbound_resumes: Map::new(),
+    crash_resumes: CrashResumes::new(),
     launch_drive: None,
     opened_on: Map::new(),
     auth_reopens: Map::new(),

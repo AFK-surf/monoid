@@ -613,7 +613,7 @@ test "right-clicking links in a message offers per-type menus for service, chat,
   let words = "参考 [目标对话](\{chat_url})，打开 [集群监控](\{svc_url})，见 [外部文档](\{ext_url})"
   let t = edited_core(calls, "chat", fn(name, v) {
     if name == "chat" {
-      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-links")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
+      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-links")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
       with_fields(v, [("messages", codec::Json::Array([msg]))])
     } else if name == "job" {
       codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-web")), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("集群监控")), ("port", codec::Json::Number(Double::from_bits(0x40BF900000000000UL.reinterpret_as_int64()), Option::None)), ("open", codec::Json::True), ("word", codec::Json::String("在线"))]))
@@ -677,7 +677,7 @@ test "service link new-window menu is gated on the job topic's own session and e
     if name == "chat" {
       match t.value {
         Some(v) => {
-          let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-err")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
+          let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-err")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
           sfbase::Topic::{ ..t, value: Some(with_fields(v, [("messages", codec::Json::Array([msg]))])) }
         }
         Option::None => t
@@ -705,7 +705,7 @@ test "service link new-window menu is gated on the job topic's own session and e
   let calls_b : Array[Made] = []
   let tb = edited_core(calls_b, "chat", fn(name, v) {
     if name == "chat" {
-      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-ok")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
+      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-ok")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
       with_fields(v, [("messages", codec::Json::Array([msg]))])
     } else if name == "job" {
       codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-remote")), ("session", codec::Json::String("s-other")), ("name", codec::Json::String("远端监控")), ("port", codec::Json::Number(Double::from_bits(0x40C1C10000000000UL.reinterpret_as_int64()), Option::None)), ("open", codec::Json::True), ("word", codec::Json::String("在线"))]))
@@ -728,7 +728,7 @@ test "service link new-window menu is gated on the job topic's own session and e
     if name == "chat" {
       match t.value {
         Some(v) => {
-          let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-stale-err")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
+          let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-stale-err")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
           sfbase::Topic::{ ..t, value: Some(with_fields(v, [("messages", codec::Json::Array([msg]))])) }
         }
         Option::None => t
@@ -762,7 +762,7 @@ test "touch long-pressing links in a message offers per-type menus for service, 
   let words = "参考 [目标对话](\{chat_url})，打开 [集群监控](\{svc_url})，见 [外部文档](\{ext_url})"
   let t = edited_core(calls, "chat", fn(name, v) {
     if name == "chat" {
-      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-touch")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
+      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-touch")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String(words)), ("md", md), ("attachments", codec::Json::Array([]))]))
       with_fields(v, [("messages", codec::Json::Array([msg]))])
     } else if name == "job" {
       codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-web")), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("集群监控")), ("port", codec::Json::Number(Double::from_bits(0x40BF900000000000UL.reinterpret_as_int64()), Option::None)), ("open", codec::Json::True), ("word", codec::Json::String("在线"))]))
@@ -803,7 +803,7 @@ test "a web service capsule wider than a phone's line: its title cut with an ell
   let md : codec::Json = codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::String("服务名很长时："), codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::String(name)]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(svc_url)), ("to", codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::String("service")), ("station", codec::Json::String("ws1/st1")), ("job", codec::Json::String("j-web"))])))]))]), codec::Json::String(" 已经起来了。")])])])
   let t = edited_core(calls, "chat", fn(topic, v) {
     if topic == "chat" {
-      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-long")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("outgoing", codec::Json::False), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String("服务名很长时：[\{name}](\{svc_url}) 已经起来了。")), ("md", md), ("attachments", codec::Json::Array([]))]))
+      let msg : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("ts", codec::Json::String("t-long")), ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)), ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude · Opus 5.5"))]))), ("text", codec::Json::String("服务名很长时：[\{name}](\{svc_url}) 已经起来了。")), ("md", md), ("attachments", codec::Json::Array([]))]))
       with_fields(v, [("messages", codec::Json::Array([msg]))])
     } else if topic == "job" {
       codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("j-web")), ("session", codec::Json::String("s-c1")), ("name", codec::Json::String("x")), ("port", codec::Json::Number(Double::from_bits(0x40C07D8000000000UL.reinterpret_as_int64()), Option::None)), ("open", codec::Json::True), ("word", codec::Json::String("在线"))]))
@@ -889,7 +889,6 @@ test "right-click open link in browser on beta desktop rewrites still.fail servi
           ("seq", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)),
           ("ts", codec::Json::String("t-beta-links")),
           ("at", codec::Json::Number(Double::from_bits(0x4278BCFE56800000UL.reinterpret_as_int64()), Option::None)),
-          ("outgoing", codec::Json::False),
           ("by", codec::Json::Object(collections::ordered_map_from_array([("agent", codec::Json::String("a1")), ("name", codec::Json::String("Claude"))]))),
           ("text", codec::Json::String(words)),
           ("md", md),

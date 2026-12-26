@@ -193,7 +193,7 @@ decide() {
   # with what the lockfiles pin)
   if has '^(cloud/(src/(preview|previewSocket|i18n|here)\.ts|build-static\.ts|wrangler\.preview\.jsonc|package\.json|pnpm-lock\.yaml)$|web/src/annotate/|client/i18n/(brand\.ts|catalog/[^/]+/(common|cloud)\.json)$|package\.json$|pnpm-lock\.yaml$)'; then static+=(preview); fi
   # (the official site, website/, with the legal pages it serves from web/public)
-  if has '^website/' || has '^(web/public/((en/)?(terms|privacy|trademark|support)\.html|legal\.css|favicon-beta\.svg|favicon-beta-32\.png|apple-touch-icon-beta\.png)$|cloud/wrangler\.site-beta\.jsonc$)'; then static+=(site-beta); fi
+  if has '^website/' || has '^(shared/legal\.ts$|web/public/((en/)?(terms|privacy|trademark|support)\.html|legal\.css|favicon-beta\.svg|favicon-beta-32\.png|apple-touch-icon-beta\.png)$|cloud/wrangler\.site-beta\.jsonc$)'; then static+=(site-beta); fi
   if has '^cloud/(status/|wrangler\.status\.jsonc$)'; then static+=(status); fi
   # (whether the web app goes out: only then do the static jobs need the app's page (app-web) and the browser's iroh)
   web_beta=false
@@ -204,6 +204,8 @@ decide() {
   # a lock's forks, the client's words and limits; none of them deployed it, so a change to the rules alone reached no
   # cloud, 2026-11-05)
   if has '^(pion/rules/js/|shared/(lock|lock-form|log-keep|picture-relay|plain|release-keys|revocations|rig-form|pq-sig|rules-runtime|whitespace)\.ts$|client/(i18n/(catalog/[^/]+/(common|cloud)\.json|brand\.ts)$|limits\.ts$))'; then api=true; fi
+  # (the privacy policy goes out with the API: cloud/src/privacy.ts)
+  if has '^(web/public/(en/)?privacy\.html|shared/legal\.ts)$'; then api=true; fi
   # deploy.py --dry-run (pipeline.yml's bundle) bundles neither pion/app nor pion/ui: skip it for pure-Pion changes,
   # and defer non-cloud/deploy.sh changes to merge_group on pull_request.
   bundle=false
@@ -313,11 +315,12 @@ decide() {
   # Run the station's Windows tests (ui-windows, station-win-arm64) when only those tests, or the support modules they import, change,
   # which plan no station (and release none on main).
   station_windows_test=false
-  if has '^scripts/windows-checks\.ts$|^cloud/test/install-windows-waiting\.test\.ts$|^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|terminals|job-cli|windows-handoff|remote-windows-paths|ui-live)\.test\.ts$|^station/test/support/|^pion/station-host/(tests/(windows_[a-z_]+\.mjs|e2e/member-door\.ts)|host_connects/native/drive_write_win_test\.c|host_upkeep/native/command_win_test\.c|host_upkeep/native/memory_watch_win_test\.c|host_upkeep/native/share_files_win_test\.c|host_upkeep/native/runner_proc_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c|host_native/native/net_wake_win_test\.c|host_sessions/native/runner_socket_win_test\.c)$'; then station_windows_test=true; fi
-  # Run station-win-arm64-tests only when its transitive inputs (Node station, runner, pion-reader, cli, and its tests)
+  if has '^scripts/windows-checks\.ts$|^cloud/test/install-windows-waiting\.test\.ts$|^test/stillfail-admin-wrapper\.test\.ts$|^station/test/(runner-windows|job-cli|windows-handoff|remote-windows-paths|ui-live)\.test\.ts$|^station/test/support/|^pion/station-host/(tests/(windows_[a-z_]+\.mjs|e2e/member-door\.ts)|host_connects/native/drive_write_win_test\.c|host_upkeep/native/command_win_test\.c|host_upkeep/native/memory_watch_win_test\.c|host_upkeep/native/share_files_win_test\.c|host_upkeep/native/runner_proc_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c|host_native/native/net_wake_win_test\.c|host_sessions/native/runner_socket_win_test\.c)$'; then station_windows_test=true; fi
+  # Run station-win-arm64-tests only when its transitive inputs (runner, pion-reader, cli, and its tests; jobs.pion,
+  # whose words job-cli.test.ts holds the job command to)
   # change, decoupling it from pion/station-host/, pion/station-main/, cloud/src/install*.ts, and release scripts.
   station_win_arm64_tests=false
-  if [ "${range:-}" = all ] || has '^(station/(src/|assets/|package\.json$|pnpm-lock\.yaml$|test/support/|test/(setup-env\.mjs|reference/process\.ts|runner-windows\.test\.ts|terminals\.test\.ts|job-cli\.test\.ts)$)|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|client/Cargo\.(toml|lock)$|scripts/native\.ts$)' || has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/cli/|pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/rules/packages/(usage_summary|person_match)/|pion/base/(packages/base_codec/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/(AGENTS|CLAUDE|README)\.md$)'; then station_win_arm64_tests=true; fi
+  if [ "${range:-}" = all ] || has '^(station/(package\.json$|pnpm-lock\.yaml$|test/support/|test/(setup-env\.mjs|(kill-groups|left-running|pion-pinned)\.ts|runner-windows\.test\.ts|job-cli\.test\.ts)$)|shared/|client/shell/|libs/mesh-transport/|pion/rules/js/|client/whitespace\.ts$|vendor/|client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts|notice-code\.ts|notice-codes\.json|notice-edit-vectors\.json)$|client/Cargo\.(toml|lock)$|scripts/native\.ts$|pion/station-main/packages/station_jobs/src/jobs\.pion$)' || has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/cli/|pion/runner/(packages/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/launcher/(launcher/|pion\.(toml|lock)$|scripts/build\.sh$)|pion/rules/packages/(usage_summary|person_match)/|pion/base/(packages/base_codec/|pion\.toml$))' '(_test\.(pion|c)$|-interop\.mjs$|/(AGENTS|CLAUDE|README)\.md$)'; then station_win_arm64_tests=true; fi
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when the shared client auth/delta paths, station lock paths, or e2e harnesses
   # (e2e/, the Pion core's stdio driver they run) change.
   # Skip standalone check-base / check-linux runners when every changed path is proven a no-op for their heavy steps
@@ -366,7 +369,7 @@ decide() {
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(station/src/(mesh/(lock-.*|person-chains|device-keys)\.ts$|cloud/(log-keep|presence|person-sync|vault-lock)\.ts$)|pion/station-main/packages/station_cloud/src/(presence|person_sync|vault_lock)\.pion$|client/(client-auth|delta-apply)\.ts$|e2e/|station/src/api/oldest\.ts$|shared/moved-from\.ts$|pion/station-host/host_mesh/src/member_builds\.pion$|pion/client-core/(packages/core_runtime/native/(core_runtime_stdio|core_secure_e2e)\.c|scripts/build-e2e-stdio\.sh)$|station/test/move-db-fixture\.ts$|scripts/side\.sh$|scripts/e2e-local\.sh$|\.github/actions/pion-ui/)'; then side_core=true; fi
   # Keep mac-build on macOS when macOS-specific station startup or bundle layout inputs change.
   mac_build_macos=false
-  if has '^(station/src/platform/|scripts/station-bundle\.sh$|bin/stillfail$|pion/cli/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|station/native/helper/|station/test/station-bundle-builders\.test\.ts$)' || has_but "$updater_paths" "$updater_excl"; then mac_build_macos=true; fi
+  if has '^(scripts/station-bundle\.sh$|bin/stillfail$|pion/cli/(packages/|scripts/build\.sh$|pion\.(toml|lock)$)|station/native/helper/|station/test/(station-bundle-builders\.test\.ts|fixtures/node-store\.sql|support/(read/(every-builder|reader)|store/fresh)\.ts)$)' || has_but "$updater_paths" "$updater_excl"; then mac_build_macos=true; fi
   # Linux also tests changes to the host even when the PR skips all Mac jobs.
   # Split macOS station-host into 3 independent shards (unit, sessions, build) and exclude external unit tests/docs.
   local station_host_all=false

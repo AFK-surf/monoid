@@ -31,6 +31,7 @@ struct TurnDeliveryLedger {
   mut logged : Bool
   mut requeued_report : Option[ZeroOutputRequeueReport]
   text_steps : Map[String, String]
+  capped_steps : Map[String, Bool]
 }
 
 struct ZeroOutputRequeueReport {
@@ -57,6 +58,7 @@ fn ledger_for(owner : TurnOwner, key : String, turn : String) -> TurnDeliveryLed
         logged: false,
         requeued_report: None,
         text_steps: Map::new(),
+        capped_steps: Map::new(),
       }
       owner.failover.turn_deliveries.set(key, fresh)
       fresh
@@ -96,10 +98,16 @@ fn ledger_note_text_delta(owner : TurnOwner, key : String, turn : String, id : S
   if key == "" || turn == "" || chunk == "" { return }
   let step_id = if id != "" { id } else { "_" }
   let l = ledger_for(owner, key, turn)
+  if l.capped_steps.contains(step_id) { return }
   let cur = l.text_steps.get(step_id).unwrap_or("")
   if cur.length() >= LEDGER_TEXT_CAP { return }
   let next = cur + chunk
-  l.text_steps.set(step_id, if next.length() > LEDGER_TEXT_CAP { next.slice(0, LEDGER_TEXT_CAP) } else { next })
+  if next.length() > LEDGER_TEXT_CAP {
+    l.text_steps.set(step_id, utf8_prefix_bytes(next, LEDGER_TEXT_CAP))
+    l.capped_steps.set(step_id, true)
+  } else {
+    l.text_steps.set(step_id, next)
+  }
 }
 
 fn ledger_note_tool_call(owner : TurnOwner, key : String, turn : String) -> Unit {
@@ -643,18 +651,16 @@ fn is_borrow_retry_wait(row : Map[String, base_codec::Json]) -> Bool {
   is_retrying_wait(row) && text_column(row, "detail").starts_with("borrow_not_lent:")
 }
 
-fn pending_input_arrived_after(db : sql_db::Db, owner : TurnOwner, key : String, ended_at : Int64) -> Bool {
+fn pending_input_arrived_after(db : sql_db::Db, owner : TurnOwner, key : String, ended_at : Int64) -> Result[Bool, sql_db::SqlError] {
   match owner.notices.pending.get(key) {
-    Some(xs) => { for n in xs { if n.at > ended_at { return true } } }
+    Some(xs) => { for n in xs { if n.at > ended_at { return Ok(true) } } }
     None => ()
   }
-  match db.first(
+  let since = db.first(
     "SELECT 1 FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.at>?2 UNION ALL SELECT 1 FROM letter_deliveries ld JOIN letters l ON l.thread=ld.thread AND l.n=ld.n WHERE ld.session=?1 AND ld.delivered_at IS NULL AND l.at>?2 LIMIT 1",
     [base_codec::json_str(key), sql_db::int64_to_json(ended_at)],
-  ) {
-    Ok(Some(_)) => true
-    _ => false
-  }
+  )?
+  Ok(since.is_some())
 }
 
 // Lazily hydrates `failed_input` for a `rate_limit:` or `borrow_not_lent:` waiting timer restored
@@ -666,7 +672,7 @@ fn hydrate_restored_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String,
   }
   let _ = owner.failover.restored_retry_waits.remove(key)
   if !owner.waiting.contains(key) || owner.failed_input.contains(key) { return }
-  if !pending_input_arrived_after(db, owner, key, ended_at) {
+  if !(pending_input_arrived_after(db, owner, key, ended_at) is Ok(true)) {
     fail_input(owner, key, newest)
   }
 }
@@ -681,7 +687,7 @@ fn held_for_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool
   }
   if !owner.failed_input.contains(key) {
     match owner.failover.restored_retry_waits.get(key) {
-      Some(ended_at) => return !pending_input_arrived_after(db, owner, key, ended_at)
+      Some(ended_at) => return !(pending_input_arrived_after(db, owner, key, ended_at) is Ok(true))
       None => return false
     }
   }
@@ -692,7 +698,7 @@ fn held_for_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool
     }
     None => ()
   }
-  match db.first("SELECT outcome, declared, detail FROM turns WHERE session_key=?1 AND kind!='title' AND COALESCE(detail,'')!='other: session_cap' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+  match before_pause(db, key) {
     Ok(Some(last)) => is_rate_limit_refill(last) || is_borrow_retry_wait(last)
     _ => false
   }

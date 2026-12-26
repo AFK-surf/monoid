@@ -530,8 +530,10 @@ test "控制中心 says how long it has been seen; its 连接 row pressed, the v
   if !(r.t.find("JPEG") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:542: expected true") }
   if !(r.t.find("ScreenCaptureKit") is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:543: expected true") }
   if !(r.t.find(tr("web-pages.screen.stat.hardware")) is Some(_)) { panic("assertion failed at screen_panel_wbtest.mbt:544: expected true") }
+  let key = r.t.get(.Button, label=tr("web-pages.screen.stat.copy")).rect
   r.tap_label(tr("web-pages.screen.stat.copy"))
   r.t.draw()
+  if r.t.get(.Button, label=tr("web-pages.screen.stat.copied")).rect != key { panic("said to be copied, its key elsewhere or of another width") }
   let said = match codec::parse_json(r.t.clipboard()) { Ok(v) => v, Err(_) => halt::saying("not JSON", loc="src/sfpages/screen_panel_wbtest.mbt:547:110-547:134@stillfail") }
   if !(settings::text(Some(said), "picture") == "1280x720") { panic("assert_eq failed at screen_panel_wbtest.mbt:548") }
   if !(settings::text(Some(said), "codec") == "jpeg") { panic("assert_eq failed at screen_panel_wbtest.mbt:549") }

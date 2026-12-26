@@ -6,7 +6,6 @@ import "settings"
 import "sf"
 import "sfbase"
 import "signals"
-import "utf16"
 import "view"
 
 // A station's terminals on its page, among its screens and its browser (the overview's 屏幕、浏览器与终端; the user,
@@ -39,14 +38,9 @@ fn terminal_note(t : Option[codec::Json]) -> String {
 }
 
 ///|
-/// Its title: the last part of the folder it opened in (the folder whole in its note), else the folder.
+/// Its title (settings' terminal_name; the folder it opened in whole in its note).
 fn terminal_title(t : Option[codec::Json]) -> String {
-  let cwd = settings::text(t, "cwd")
-  let parts = collections::arr_filter((cwd.split("/")), fn(p) { utf16::len(p) > 0 })
-  match collections::arr_last(parts) {
-    Option::Some(last) => last
-    Option::None => cwd
-  }
+  settings::terminal_name(settings::text(t, "cwd"))
 }
 
 ///|

@@ -620,6 +620,8 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["station", opt("String"), { doc: "Its id, once it proved the code." }],
     ["wrong", opt("bool"), { doc: "The last machine was given another code." }],
     ["error", opt("String"), { doc: "Why it failed, in words." }],
+    ["installStep", opt("String"), { doc: "What the installer there last said of itself, until the station is up: installing | waiting (for another\ninstaller there) | failed | done | over (no more is heard of it). A hint: `stage` alone says where the pairing is." }],
+    ["installWhy", opt("String"), { doc: "Why it `failed`: network | unwritable | busy | other." }],
     ["unsigned", opt("bool"), { doc: "The workspace is in safe mode and this device signs no station into it: it joins, and an owner protects it." }],
   ], { doc: "A station being added by a code of six characters (`joinable`'s `pairing`)." }),
   JoinableLockSource: struct([
@@ -856,4 +858,20 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["kind", "String", { doc: "name | value | comment | other: how it is coloured." }],
     ["text", "String"],
   ], { keepNone: true }),
+  PreviewLoadResource: struct([
+    ["id", "u32"],
+    ["method", "String"],
+    ["path", "String", { said: true }],
+    ["since", "i64", { client: "I54" }],
+    ["status", opt("u32")],
+    ["ended", opt("i64"), { client: opt("I54") }],
+    ["error", opt("String"), { said: true }],
+  ], { keepNone: true, doc: "One resource requested by a preview page (`previewLoad.resources[]`)." }),
+  PreviewLoadView: struct([
+    ["percent", "u32"],
+    ["total", "u32"],
+    ["finished", "u32"],
+    ["failed", "u32"],
+    ["resources", vec("PreviewLoadResource")],
+  ], { doc: "How far a preview page loaded and each resource (the `previewLoad` topic)." }),
 };

@@ -1,6 +1,6 @@
 // What one small change sets going on a station, everything it sets going counted until the station is at rest, held
 // to what the change wrote and told as the station grows (scripts/scale-gate.ts): a message said in a chat of a station
-// of a size and of three times it (scale-fixture.ts `SIZES`), with what reads the station when a chat moves: its Comma
+// of a size and of three times it (support/scale/fixture.ts `SIZES`), with what reads the station when a chat moves: its Comma
 // statistics (comma/stats.ts `CommaStats`, as comma/module.ts builds it of the reader's reads) and two other stations
 // of the workspace reading this one's for their own Comma connects (comma/peer.ts `workspaceRead`'s `there`). Every
 // statement the readers ran for them, by fingerprint (stillfail-pion `meter`, `Readers.meterAll`), in sum: a change of
@@ -32,8 +32,9 @@ import { Readers } from "../src/read/pool.ts";
 import { newMessage } from "../src/store/rows.ts";
 import { Store } from "../src/store/store.ts";
 import { takeQueries } from "../src/store/timed.ts";
-import { fixtureOf } from "./scale-fixture-file.ts";
-import { DAYS, SCALE_WS, SIZES, T0, ScaleClock, type ScaleSize } from "./scale-fixture.ts";
+import { fixtureOf } from "./support/scale/fixture-file.ts";
+import { DAYS, SCALE_WS, SIZES, type ScaleSize, T0 } from "./support/scale/fixture.ts";
+import { ScaleClock } from "./scale-fixture.ts";
 import { FULLSCAN, GROWS_RUN, KNOWN_RUN, KNOWN_TEN, WHY } from "./scale-propagate-known.ts";
 
 /// The larger size measured: three times the station, or ten in the daily run (`SCALE_BIG=ten`: held to `KNOWN_TEN`

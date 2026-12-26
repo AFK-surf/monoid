@@ -283,6 +283,13 @@ fn AccountRunner::taken_up(self : AccountRunner, runners : String, id : String) 
   self
 }
 
+// The version it said it runs ("" until then).
+fn AccountRunner::said_version(self : AccountRunner) -> String {
+  let mut version = ""
+  self.version.with_lock(fn(kept) { if kept.length() > 0 { version = kept[0] } })
+  version
+}
+
 // The version an app-server says it runs, in its answer to `initialize` (codex.ts `userAgentVersion`).
 fn codex_note_version(account : AccountRunner, frame : base_codec::Json) -> Unit {
   let agent = field(prop(frame, "result"), "userAgent").trim()

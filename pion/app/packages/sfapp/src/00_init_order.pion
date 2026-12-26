@@ -651,6 +651,9 @@ let review_bar_gap : Double = 8.0
 // origin: review_bar_node.pion
 let review_bar_chevron : Double = 14.0
 
+// origin: review_bar_node.pion (its key's width not its words': its ends, its chevron and the gap before it; review_bar_key's)
+let review_bar_key_in : Double = 12.0 + 10.0 + 2.0 + 14.0
+
 // origin: review_bar_node.pion (where it is: as tall as the keys, its words in from the capsule's round end)
 fn review_bar_at() -> ui::Style {
   css_kept("h=S8 pl=S3_5 pr=S2 align=ACenter justify=JCenter")
@@ -1024,7 +1027,8 @@ fn allowance_box() -> ui::Style {
 let agent_row_value : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
 
 // origin: sheets.mbt:116:1:39:39
-let info_agent_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=false, w=.Cut)
+// (whole, on as many lines as it takes: its end, all that may tell it from another, never cut off nor alone on the last)
+let info_agent_name : ui::TextStyle = ui::text_style(size=.Ui, weight=.Semibold, color=.Fg, wrap=true, balance=true, w=.Full)
 
 // origin: sheets.mbt:120:1:39:39
 let info_agent_line : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted, wrap=false, w=.Cut)
@@ -1113,7 +1117,8 @@ fn agent_title_status_box() -> ui::Style {
 let agent_title_mark : Double = 46.0
 
 // origin: sheets.mbt:1309:1:40:40
-let agent_title_name : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold, color=.Fg, w=.Full, max_lines=2)
+// (whole: info_agent_name)
+let agent_title_name : ui::TextStyle = ui::text_style(size=.Title, weight=.Bold, color=.Fg, wrap=true, balance=true, w=.Full)
 
 // origin: sheets.mbt:1350:1:30:30
 fn agent_stop() -> ui::Style {

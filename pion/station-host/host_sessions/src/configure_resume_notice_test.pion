@@ -356,7 +356,9 @@ test "cfgreg: peer_configure_at and chat_configure share after_session_configure
     5000L,
     picker,
     fn(_ : String, _ : String, _ : Option[LeadWas]) -> Unit {},
-    on_resume=Some(fn(_srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool { resumed_peer.push((tid, words)); true }),
+    on_configured=Some(fn(k : String, eff : ConfigureEffect) -> Unit {
+      after_session_configured_with(None, db, owner, k, eff, 5000L, on_resume=Some(fn(_srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool { resumed_peer.push((tid, words)); true }))
+    }),
   )
   debug_assert(res.is_ok(), "peer_configure_at ok")
   let notices = cfgreg_notices(db)

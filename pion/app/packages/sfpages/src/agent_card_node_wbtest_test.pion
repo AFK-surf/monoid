@@ -821,6 +821,22 @@ test "desktop agent card keeping watch (监控中) has its stop, said 停止监�
 }
 
 ///|
+test "desktop agent card headed by a name too long for it cuts it in its middle: its end tells it from another's" {
+  sf::presenters_reset()
+  let same = fn(j : codec::Json) { j }
+  let name = "Antigravity CLI · Gemini 4 Hydrogen Preview · 超高 · Fast #2"
+  let src = agent_src(same, fn(s) { agent_said_as(s, [("agentText", codec::Json::String(name))]) }, fn(v) { v })
+  for comma in [true, false] {
+    let t = agent_new(src, fn(b, s, tips, card) { agent_card_node(b, s, agent_ref(), agent_at, tips, card) }, comma=comma)
+    let lines = t.lines_of(name)
+    if !(lines.length() == 1 && lines[0].starts_with("Antigravity") && lines[0].contains("…") && lines[0].ends_with(" #2")) { panic("comma \{comma}: " + lines.join(" | ")) }
+    t.dispose()
+    sf::presenters_reset()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
 test "desktop agent card says its jobs in a row at its foot over 执行历史: its name whole, what they are cut short on one line within the card; pressed, the card closed and the chat's jobs opened" {
   sf::presenters_reset()
   let same = fn(j : codec::Json) { j }

@@ -362,6 +362,20 @@ test("going on in the browser from the handoff page signs in, or loads the app, 
   assert.deepEqual(await webStep(signedIn, signedIn.where, null), { kind: "boot-app" });
 });
 
+test("signing in from a workspace invitation returns to the invitation now in the tab", async () => {
+  const link = "https://app.still.fail/invite?ref=ABCD-EFGH&x=1";
+  const { ports } = page(link + "#first", { auth: "signed-out" });
+  const offer = await decideBootAction(ports);
+  assert.equal(offer.kind, "offer-signed-out");
+  assert.equal(offer.routeKey, "/invite?x=1");
+  for (const hash of ["#second", "#first", ""]) {
+    const current = page(link + hash, { auth: "signed-out" }).ports;
+    assert.deepEqual(await webStep(current, offer.where, null), {
+      kind: "login", loginUrl: "/login?return_to=" + encodeURIComponent("/invite?x=1" + hash),
+    });
+  }
+});
+
 test("revisits and the share popup are told as core.ts tells them", () => {
   assert.equal(isPageRevisit(null, "navigate"), false);
   assert.equal(isPageRevisit(null, undefined), false);

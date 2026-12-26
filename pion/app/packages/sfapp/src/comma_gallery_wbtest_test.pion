@@ -1,0 +1,172 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+
+///|
+test "mixed gallery swipe: Comma: swipe forward from the upper picture of my message to the picture in its quote" {
+  mixed_gallery_swipe(true, true, "m:ts2/f")
+}
+
+///|
+test "mixed gallery swipe: default: the quote above my ordinary picture swipes forward to that picture" {
+  mixed_gallery_swipe(true, false, "m:ts2/q:0")
+}
+
+///|
+test "mixed gallery swipe: default: the quote above another person's ordinary picture swipes forward to that picture" {
+  mixed_gallery_swipe(false, false, "m:ts2/q:0")
+}
+
+///|
+test "mixed gallery swipe: Comma: the quote above another person's ordinary picture swipes forward to that picture" {
+  mixed_gallery_swipe(false, true, "m:ts2/q:0")
+}
+
+///|
+fn mixed_gallery_swipe(mine : Bool, comma : Bool, first_at : String) -> Unit {
+  new_run()
+  let picture = fn(name : String) -> (sfbase::Attachment, Bytes) {
+    for pair in sffixture::preview_files() {
+      if pair.0.name == name { return (pair.0, (pair.1)()) }
+    }
+    panic("missing picture " + name)
+  }
+  let (plain, plain_png) = picture("compare.png")
+  let (quoted, quoted_png) = picture("对照草图.png")
+  if plain.name == quoted.name || plain.path == "" || quoted.path == "" ||
+  plain.path == quoted.path || plain_png == quoted_png ||
+  plain.width * quoted.height == quoted.width * plain.height {
+    panic("fixture needs two distinct pictures")
+  }
+
+  let (first, first_png, second, second_at, second_png) = match first_at {
+    "m:ts2/f" => (plain, plain_png, quoted, "m:ts2/q:0", quoted_png)
+    "m:ts2/q:0" => (quoted, quoted_png, plain, "m:ts2/f", plain_png)
+    _ => panic("unknown first occurrence " + first_at)
+  }
+  // Just one sent row. No copy of the quoted picture in a preceding row or the outbox.
+  let q = codec::Json::Object(collections::ordered_map_from_array([
+    ("author", codec::Json::String("Ana")), ("ts", codec::Json::String("ts1")),
+    ("text", codec::Json::String(quoted.name)), ("comment", codec::Json::String("")),
+    ("file", codec::Json::String(quoted.name)),
+  ]))
+  let (who, email) = if mine { ("Lin", "lin@example.com") } else { ("Chen", "chen@example.com") }
+  let row = sffixture::msg(2, "person", sffixture::by_person(who), ".", "now", collections::ordered_map_from_array([
+    ("mine", if mine { codec::Json::True } else { codec::Json::False }), ("author", codec::Json::String(email)),
+    ("attachments", codec::Json::Array([sfbase::attachment_json(quoted, "s-c1"), sfbase::attachment_json(plain, "s-c1")])),
+    ("quotes", codec::Json::Array([q])),
+  ]))
+  let rows = codec::Json::Array([row])
+  let empty = codec::Json::Array([])
+
+  // Check the request before supplying the next picture. The sync tests exercise
+  // the same four orders with the core and the original message in the thread.
+  let opened = signals::ref_new(false)
+  let advanced = signals::ref_new(false)
+  let base = csm_source()
+  let kept : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let made = fn() -> sfbase::Source {
+    if kept.v is Some(s) { return s }
+    let original = base()
+    let src = sfbase::Source::{ ..original, topic_read: fn(name, params) {
+      if name == "imageNear" {
+        let p = Some(codec::Json::Object(params))
+        let path = settings::text(p, "path")
+        let at = settings::text(p, "at")
+        let order = settings::field(p, "ownMediaFirst")
+        let correct = if comma { order is Some(codec::Json::True) } else { order is Option::None }
+        let top = path == first.path && at == first_at
+        if !correct || settings::text(p, "station") != "ws1/st1" || settings::number(p, "thread") != 7.0 ||
+        !(top || (path == second.path && at == second_at)) {
+          panic("wrong gallery request: " + codec::Json::Object(params).stringify())
+        }
+        if top { opened.v = true } else { advanced.v = true }
+        let (side, file, place) = if top { ("after", second, second_at) } else { ("before", first, first_at) }
+        let value = codec::Json::Object(collections::ordered_map_from_array([
+          ("index", codec::Json::Number(if top { 0.0 } else { 1.0 }, Option::None)),
+          ("count", codec::Json::Number(2.0, Option::None)),
+          (side, sfbase::attachment_json(file, "s-c1")), (side + "At", codec::Json::String(place)),
+        ]))
+        return sfbase::Topic::{ value: Some(value), error: Option::None, version: 1 }
+      }
+      let tp = (original.topic_read)(name, params)
+      guard name == "chat" && tp.value is Some(codec::Json::Object(m)) else { return tp }
+      let chat = m.copy()
+      chat.set("messages", rows)
+      chat.set("outbox", empty)
+      chat.set("asks", empty)
+      chat.set("more", codec::Json::False)
+      chat.set("newer", codec::Json::False)
+      sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(chat)), version: tp.version + 1 }
+    } }
+    kept.v = Some(src)
+    src
+  }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) },
+    w=390.0, h=844.0, platform=2, corners_held=false, env=[("STILLFAIL_LOOK", if comma { "comma" } else { "" })],
+    loc="src/sfapp/comma_gallery_wbtest_test.pion@stillfail")
+  csm_look_is(comma)
+  nav_rested(t)
+  let settle = fn() {
+    t.run_for(ui::move_most_ms + ui::image_fade_ms)
+    t.draw()
+  }
+  settle()
+
+  let must = fn(ok : Bool, why : String) -> Unit {
+    if !ok {
+      sfbase::close_now()
+      sf::set_comma_look(false)
+      panic(why)
+    }
+  }
+  // Bind each reachable point to a single visible image of the same source in this frame.
+  let shown = fn(a : sfbase::Attachment) -> (Double, Double, Double, Double) {
+    let src = "mem:fixture/" + a.name
+    let drawn = collections::arr_filter(t.drawn_instances(), fn(v) {
+      v[5] == 4.0 && v[11] > 0.5 && t.image_src(v[20].to_int()) == src
+    })
+    let hits = t.reachable("img:" + a.name)
+    must(drawn.length() == 1 && hits.length() == 1 && quote_picture_visible(t, src),
+      "need one unobscured, reachable thumbnail for " + a.path)
+    let v = drawn[0]
+    let (x, y) = hits[0]
+    must(v[2] > 0.0 && v[3] > 0.0 && x >= v[0] && x < v[0] + v[2] && y >= v[1] && y < v[1] + v[3],
+      "hit outside painted thumbnail " + a.path)
+    (x, y, v[1], v[1] + v[3])
+  }
+  let upper = shown(first)
+  let lower = shown(second)
+  must(upper.3 <= lower.2, first.path + " should be above " + second.path + ", got bottom \{upper.3} and top \{lower.2}")
+  must(sfbase::viewer.get() is Option::None, "viewer already open")
+  let current = fn(step : String, expected : sfbase::Attachment, at : String, png : Bytes) -> Unit {
+    let held = sfbase::viewer.get()
+    must(held is Some(_), step + " missing viewer")
+    let v = collections::opt_unwrap(held)
+    must(v.station == "ws1/st1" && v.key == expected.owner && v.file.path == expected.path &&
+      v.file.name == expected.name && v.at == at,
+      step + " expected " + expected.path + " " + at + ", got " + v.key + "/" + v.file.path + " " + v.at)
+    must(v.bytes.get() == Some(png) && (t.query(.Image, label=expected.name) is Some(_)),
+      step + " missing current bytes or image node for " + expected.path)
+  }
+  t.tap(upper.0, upper.1)
+  settle()
+  let rest = sfbase::preview_rest()
+  if rest > t.time() && rest < 1.0e300 { t.run_for(rest - t.time()) }
+  current("tap", first, first_at, first_png)
+  must(opened.v, "missing request for the upper picture")
+  t.drag(300.0, 422.0, 100.0, 422.0)
+  settle()
+  current("swipe", second, second_at, second_png)
+  must(advanced.v, "missing request for the lower picture")
+  t.drag(100.0, 422.0, 300.0, 422.0)
+  settle()
+  current("swipe back", first, first_at, first_png)
+  sfbase::close_now()
+  sf::set_comma_look(false)
+}

@@ -103,7 +103,7 @@ fn stop_waiting_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, key : Str
 }
 
 fn is_waiting_in_db(db : sql_db::Db, key : String) -> Result[Bool, sql_db::SqlError] {
-  match db.first("SELECT 1 FROM turns WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable')))", [base_codec::json_str(key)]) {
+  match db.first("SELECT 1 FROM turns WHERE " + WAITS_SQL, [base_codec::json_str(key)]) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
     Err(e) => Err(e)
@@ -288,17 +288,6 @@ fn stop_session(w : World, db : sql_db::Db, owner : TurnOwner, key : String, job
   }, upto=upto)
 }
 
-fn stop_wait_in_tx(t : sql_db::Db, key : String, refill : Bool) -> Result[Bool, sql_db::SqlError] {
-  let n = t.run_outflow_session(
-    "UPDATE turns SET outcome='aborted', declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' " +
-    "WHERE id=(SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) " +
-    "AND ended_at IS NOT NULL AND (declared='waiting' OR (outcome='failed' AND detail IN ('other: session_cap','other: rate_cap','other: rate_cap_unavailable')) OR (?2 AND outcome='failed' AND detail LIKE 'rate_limit:%'))",
-    [base_codec::json_str(key), sql_db::int64_to_json(if refill { 1L } else { 0L })],
-    key,
-  )?
-  Ok(n > 0)
-}
-
 fn drop_pending_in_tx(t : sql_db::Db, key : String, at : Int64) -> Result[(Bool, Option[Int64]), sql_db::SqlError] {
   let k = base_codec::json_str(key)
   match t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL", [k])? {
@@ -409,12 +398,11 @@ fn stop_remote_connect_sessions(
           Some(_) => ()
           None => return Err(sql_db::sql_error(-1, "unknown session " + key))
         }
-        let had_wait = owner.waiting.contains(key)
         let active_run = owner.active.get(key)
         let is_active = active_run.is_some()
         let suspended_turn = peek_suspended_turn(owner, key)
         if !is_active && suspended_turn.is_none() {
-          let waiting = had_wait || is_waiting_in_db(t, key)?
+          let waiting = owner.waiting.contains(key) || is_waiting_in_db(t, key)?
           if waiting {
             let jids = station_store::running_wait_job_ids(t, key)?
             for jid in jids {
@@ -475,13 +463,13 @@ fn stop_remote_connect_sessions(
               "UPDATE sessions SET running=0 WHERE key=?1 AND NOT EXISTS (SELECT 1 FROM turns WHERE session_key=?1 AND ended_at IS NULL)",
               [base_codec::json_str(key)],
             )?
-            let stopped_wait = stop_wait_in_tx(t, key, had_wait)? || kept_wait_stands(owner, key)
+            let stopped_wait = stop_wait_in_db(t, key)? || kept_wait_stands(owner, key)
             let (dropped, left) = drop_pending_in_tx(t, key, now_ms)?
             let _ = post_session_notice_in_tx(t, notice_text, key, "station.notice.stopped", false, now_ms)?
             effects.push((key, stopped_wait, dropped, false, left, Some(turn_id), false, active_intent))
           }
           None => {
-            let stopped_wait = stop_wait_in_tx(t, key, had_wait)? || kept_wait_stands(owner, key) || resume_put_off(owner, key)
+            let stopped_wait = stop_wait_in_db(t, key)? || kept_wait_stands(owner, key) || resume_put_off(owner, key)
             let stopped_tools_retry = !is_active && owner.failover.tools.retry_due.contains(key)
             let warming = match owner.warm.get(key) { Some(r) => !host_runtime::cancelled(r.stop); None => false }
             let held = owner.failover.cap_queue.is_queued(key) || owner.rooms.held(key) || owner.tiers.holds(key)
@@ -560,7 +548,7 @@ fn stop_remote_connect_sessions(
           wake_turn_waiters(owner, key)
           match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
           cancel_model_switch(owner, key)
-          abandon_waiting(owner, key)
+          wait_let_go(owner, key)
           clear_failed_input(owner, key)
           match left { Some(n) => told_session_pending(owner, key, n); None => () }
           if stopped_wait { told_session(owner, key) }
@@ -570,12 +558,7 @@ fn stop_remote_connect_sessions(
           let _ = owner.switching.remove(key)
           match owner.clearing.get(key) { Some((_, true)) => { let _ = owner.clearing.remove(key) }; _ => () }
           let _ = owner.afresh_pending.remove(key)
-          let _ = owner.failover.turn_ends.kept_waits.remove(key)
-          cancel_waiting(owner, key)
-          net_forget(owner, key)
-          let _ = owner.failover.refill_failures.remove(key)
-          let _ = owner.failover.overloaded_retries.remove(key)
-          if owner.failover.cap_queue.remove(key) { owner.release_slot(key) }
+          wait_let_go(owner, key)
           if !keep_failed_retry { clear_failed_input(owner, key) }
           let _ = owner.nudging.remove(key)
           owner.failover.tools.reset_restarts(key)
@@ -803,22 +786,18 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   let (thread,seq) = match notice_of(body) { Some(n) => n; None => return Err((400,"invalid retry notice")) }
   if !session_here(db,key) { return Err((404,"unknown session " + key)) }
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return Ok(()) }
-  let last = match db.first("SELECT outcome,detail,declared,about_thread,about_n FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",[base_codec::json_str(key)]) {
+  let last = match standing_turn(db,key) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
     Err(e) => return Err((500,e.message))
   }
-  let rate_limit = is_rate_limit_refill(last)
-  if !(is_retrying_wait(last) || rate_limit) || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq { return Ok(()) }
+  if !(is_retrying_wait(last) || is_rate_limit_refill(last)) || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq { return Ok(()) }
   hold_now(db,owner,key)
-  cancel_waiting(owner,key)
-  net_forget(owner,key)
-  let _ = owner.failover.refill_failures.remove(key)
-  let _ = owner.failover.allowance_reset_turns.remove(key)
-  let _ = owner.failover.overloaded_retries.remove(key)
-  // (a message held for that retry has no turn of its own yet: left for a person, who may press 重试, never lost sight of)
+  // (written first: one the store does not take is said, that retry still to come. What it held is left for a person's 重试)
   let held = owner.failed_input.contains(key) || owner.failover.held_said.contains(key)
-  if stop_wait_in_db(db,key,refill=rate_limit,held~) { told_session(owner,key) }
+  let stopped = match stop_wait_in_db(db,key,held~) { Ok(b) => b; Err(e) => return Err((500,e.message)) }
+  wait_let_go(owner,key)
+  if stopped { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
   match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(e) => Err((500,e.message)); Ok(_) => Ok(()) }
 }
@@ -891,8 +870,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       match upd { Err(err) => return Err((500,err.message)); Ok(_) => () }
       // (its process ran on the account left: the next starts on the one taken)
       match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-      abandon_waiting(owner,key)
-      if is_borrow { borrow_forget(owner, key) }
+      wait_let_go(owner,key)
       let went = if is_borrow && can_give(db, owner, key) {
         clear_failed_input(owner, key)
         match deliver_pending(w, s, e, db, owner) {

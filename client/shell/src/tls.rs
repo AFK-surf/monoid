@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream as ClientTlsStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -282,10 +282,100 @@ pub(crate) async fn upgrade_server_tls_with_config(
     Ok(Handle::tcp(r, w))
 }
 
-/// Dial an outbound client TLS connection to `(host, port)`, optionally writing `head` bytes after handshake.
+/// A byte stream of any kind under a TLS connection.
+trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+
+/// The most a proxy may say before its tunnel begins.
+const PROXY_HEAD_MOST: usize = 8192;
+
+/// A tunnel to `(host, port)` through the HTTP proxy at `proxy` (`http://` or `https://`, a user and password in it said
+/// as Basic), which resolves the name itself.
+async fn proxy_tunnel(proxy: &str, host: &str, port: u16, config: &rustls::ClientConfig) -> Result<Box<dyn Stream>, String> {
+    // (never the URL itself in an error: it may hold a password)
+    let url = reqwest::Url::parse(proxy).map_err(|e| format!("the proxy's URL: {e}"))?;
+    let at = url.host_str().ok_or("the proxy's URL has no host")?;
+    let secure = match url.scheme() {
+        "http" => false,
+        "https" => true,
+        other => return Err(format!("a proxy is http:// or https://, not {other}://")),
+    };
+    let tcp = tcp_connect_keepalive(at, url.port_or_known_default().unwrap_or(80)).await.map_err(|e| format!("the proxy: {e}"))?;
+    let mut stream: Box<dyn Stream> = if secure {
+        let mut config = config.clone();
+        config.alpn_protocols.clear();
+        Box::new(TlsConnector::from(Arc::new(config)).connect(server_name_of(at)?, tcp).await.map_err(|e| format!("the proxy: {e}"))?)
+    } else {
+        Box::new(tcp)
+    };
+    let to = if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+    let mut head = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n");
+    if !url.username().is_empty() || url.password().is_some() {
+        let mut user = percent_decoded(url.username());
+        user.push(b':');
+        user.extend(percent_decoded(url.password().unwrap_or("")));
+        head += &format!("Proxy-Authorization: Basic {}\r\n", base64_of(&user));
+    }
+    head += "\r\n";
+    stream.write_all(head.as_bytes()).await.map_err(|e| format!("the proxy: {e}"))?;
+    stream.flush().await.map_err(|e| format!("the proxy: {e}"))?;
+    // (a byte at a time: what follows the head is the tunnel's)
+    let mut said = Vec::new();
+    while !said.ends_with(b"\r\n\r\n") {
+        if said.len() >= PROXY_HEAD_MOST {
+            return Err("the proxy's answer is too long".into());
+        }
+        said.push(stream.read_u8().await.map_err(|_| "the proxy closed before the tunnel began")?);
+    }
+    let status = said.split(|b| *b == b' ').nth(1).and_then(|s| std::str::from_utf8(s.get(..3)?).ok()?.parse::<u16>().ok());
+    match status {
+        Some(200..=299) => Ok(stream),
+        Some(407) => Err("the proxy asks for a user and password (407)".into()),
+        Some(code) => Err(format!("the proxy refused the tunnel ({code})")),
+        None => Err("the proxy's answer is not HTTP".into()),
+    }
+}
+
+fn percent_decoded(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |at: usize| b.get(at).and_then(|c| (*c as char).to_digit(16));
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Standard base64, padded (the `base64` crate is the station's alone).
+fn base64_of(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = u32::from(chunk[0]) << 16 | u32::from(*chunk.get(1).unwrap_or(&0)) << 8 | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// Dial an outbound client TLS connection to `(host, port)`, through `proxy` where one is given, optionally writing `head`
+/// bytes after handshake.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn connect_client_tls(
     host: &str,
     port: u16,
+    proxy: Option<&str>,
     sni: Option<&str>,
     ca_pem: Option<&str>,
     alpn: Option<&[String]>,
@@ -297,9 +387,11 @@ pub(crate) async fn connect_client_tls(
         Some(pem) => tls_config_with_strict_ca(pem, alpn)?,
         None => tls_config_with_ca(None, alpn),
     });
-    let host_owned = host.to_string();
     let work = async move {
-        let tcp = tcp_connect_keepalive(&host_owned, port).await?;
+        let tcp: Box<dyn Stream> = match proxy {
+            Some(proxy) => proxy_tunnel(proxy, host, port, &config).await?,
+            None => Box::new(tcp_connect_keepalive(host, port).await?),
+        };
         let mut tls_stream = TlsConnector::from(config)
             .connect(sni_name, tcp)
             .await

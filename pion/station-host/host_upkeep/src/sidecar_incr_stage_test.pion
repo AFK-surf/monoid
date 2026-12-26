@@ -136,7 +136,7 @@ fn sis_search_has_block(main_db : sql_db::Db, sc_db : sql_db::Db, query : String
 fn sis_jobs_count_postings(sc_db : sql_db::Db) -> Int64 {
   let mut cnt = 0L
   debug_assert(
-    sc_db.each_row_args("SELECT COUNT(*) FROM postings", [], fn(cur : sql_db::RowCursor) -> Unit {
+    sc_db.each_row_args("SELECT (SELECT COUNT(*) FROM postings) + (SELECT COUNT(*) FROM active_postings)", [], fn(cur : sql_db::RowCursor) -> Unit {
       cnt = cur.raw_i64(0)
     }).is_ok(),
     "count postings",

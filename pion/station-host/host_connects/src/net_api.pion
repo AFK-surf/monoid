@@ -1200,17 +1200,7 @@ pub fn feishu_api_call_with_head(
   }
   let base = feishu_base_url(w, cfg.feishu_domain)
   let tok = feishu_tenant_token(base, cfg.feishu_app_id, cfg.feishu_app_secret)?
-  let body = if m_upper == "GET" || m_upper == "DELETE" { "" } else { base_codec::json_stringify(params) }
-  let url = if m_upper == "GET" {
-    let qs = form_encode_json(params)
-    if qs != "" {
-      base + raw_path + (if raw_path.contains("?") { "&" } else { "?" }) + qs
-    } else {
-      base + raw_path
-    }
-  } else {
-    base + raw_path
-  }
+  let (url, body) = feishu_api_request_spec(base, m_upper, raw_path, params)
   let hdrs : Array[(String, String)] = [("Authorization", "Bearer " + tok)]
   if body != "" { hdrs.push(("Content-Type", "application/json; charset=utf-8")) }
   let (status, resp, head) = match http_request_head(m_upper, url, hdrs, body, 15000) {

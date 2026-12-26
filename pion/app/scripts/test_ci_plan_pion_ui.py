@@ -310,6 +310,7 @@ class PlanPionUiTest(unittest.TestCase):
             "cloud/src/directory/types.ts",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/plugins_door.pion",
+            "pion/station-host/host_sessions/src/plugin_chats.pion",
             "pion/station-host/host_sessions/src/move_member.pion",
             "pion/station-host/host_sessions/src/member_reads.pion",
             "pion/station-host/host_sessions/src/git_identities.pion",
@@ -2756,6 +2757,7 @@ class MainPlanTest(unittest.TestCase):
             "station/test/fixtures/vault-vectors.json",
             "pion/station-host/host_sessions/src/runtime_compat.pion",
             "pion/station-host/host_sessions/src/plugins_door.pion",
+            "pion/station-host/host_sessions/src/plugin_chats.pion",
             "pion/station-host/host_sessions/src/move_member.pion",
             "pion/station-host/host_sessions/src/member_reads.pion",
             "pion/station-host/host_sessions/src/git_identities.pion",
@@ -5550,6 +5552,134 @@ class PlanLaneGatesTest(unittest.TestCase):
                         self._run_py_matcher(step_id, code, out_name, changed_z, [p], "true", p)
                         self._run_py_matcher(step_id, code, out_name, changed_z, ["README.md", p], "true", f"mix {p}")
                     self._run_py_matcher(step_id, code, out_name, changed_z, negatives, "false", "negatives")
+
+    def test_client_core_cold_pr_cas_save(self) -> None:
+        job = _job_blocks(self.workflow)["pion-client-core-test"]
+        test = job.split("- name: Check and test pion/client-core", 1)[1].split("      - name:", 1)[0]
+        cold = (
+            "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository "
+            "&& !startsWith(github.head_ref, 'fork-pr-') && !github.event.pull_request.draft "
+            "&& steps.cas-cache.outputs.cache-matched-key == ''"
+        )
+        main = (
+            "github.ref == 'refs/heads/main' && (github.event_name == 'push' || "
+            "github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')"
+        )
+        self.assertIn("          COLD_PIN_SAVE: ${{ (" + cold + ") && 'true' || 'false' }}", test.splitlines())
+        conditions = {step["name"]: step["if"] for step in _steps(job)}
+        guard = f"always() && !cancelled() && (({main}) || ({cold})) && "
+        miss = "steps.cas-cache.outputs.cache-hit != 'true'"
+        self.assertEqual(conditions["Check client-core cache save budget (main / workflow_dispatch)"],
+                         guard + "(steps.test.outcome == 'success' || steps.test.outcome == 'failure') && " + miss)
+        self.assertEqual(conditions["Save client-core CAS (main / workflow_dispatch)"],
+                         guard + miss + " && steps.save-budget.outputs.ok == 'true'")
+
+        deadline = re.search(r'^( +if .*; then\n +export CORE_TEST_DEADLINE=.*)$', test, re.M)
+        self.assertIsNotNone(deadline)
+        script = 'set -euo pipefail\n' + deadline.group(1) + '\nfi\necho "${CORE_TEST_DEADLINE:-}"'
+        for event, ref, flag, expected in [
+            ("push", "refs/heads/main", "false", "@166"),
+            ("workflow_dispatch", "refs/heads/main", "false", "@166"),
+            ("schedule", "refs/heads/main", "false", "@166"),
+            ("pull_request", "refs/pull/1/merge", "true", "@166"),
+            ("pull_request", "refs/pull/1/merge", "false", ""),
+            ("merge_group", "refs/heads/main", "false", ""),
+            ("push", "refs/heads/other", "false", ""),
+        ]:
+            with self.subTest(event=event, ref=ref, cold=flag):
+                env = dict(GITHUB_EVENT_NAME=event, GITHUB_REF=ref, COLD_PIN_SAVE=flag, JOB_END="180")
+                self.assertEqual(subprocess.check_output(["bash", "-c", script], env=env, text=True).strip(), expected)
+
+    def test_windows_host_cold_pr_cas_save(self) -> None:
+        jobs = _job_blocks(self.workflow)
+        ready_pr = (
+            "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository "
+            "&& !startsWith(github.head_ref, 'fork-pr-') && !github.event.pull_request.draft"
+        )
+        cold_pr = ready_pr + " && steps.build.outputs.cas_warm != 'true'"
+        main = (
+            "github.ref == 'refs/heads/main' && (github.event_name == 'push' || "
+            "github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')"
+        )
+        guard = f"always() && !cancelled() && (({main}) || ({cold_pr})) && "
+        miss = "steps.cas-cache.outputs.cache-hit != 'true'"
+        pin_sha = "b50e858500000000000000000000000000000000"
+        locks = "1111222233334444"
+        for job_name, arch, build_header in [
+            (
+                "pion-app-host-windows",
+                "win-x64",
+                "- name: Build Windows x64 stillfail_host (clang, x86_64-pc-windows-msvc), check symbols and link",
+            ),
+            (
+                "pion-app-host-windows-arm64",
+                "win-arm64",
+                "- name: Build Windows ARM64 stillfail_host (clang, aarch64-pc-windows-msvc), check symbols and link, and run the x64 native C tests",
+            ),
+        ]:
+            with self.subTest(job=job_name):
+                job = jobs[job_name]
+                build = job.split(build_header, 1)[1].split("      - name:", 1)[0]
+                self.assertIn("          COLD_PIN_SAVE: ${{ (" + ready_pr + ") && 'true' || 'false' }}", build.splitlines())
+                self.assertIn(': > "$RUNNER_TEMP/cas-build-start"', build)
+                conditions = {step["name"]: step["if"] for step in _steps(job) if "if" in step}
+                self.assertEqual(
+                    conditions["Check time budget and prune CAS before saving"],
+                    guard + "(steps.build.outcome == 'success' || steps.build.outcome == 'failure') && " + miss,
+                )
+                self.assertEqual(
+                    conditions["Save host-build CAS (main / workflow_dispatch)"],
+                    guard + miss + " && steps.save-budget.outputs.ok == 'true'",
+                )
+                save_budget = job.split("- name: Check time budget and prune CAS before saving", 1)[1].split(
+                    "      - name:", 1
+                )[0]
+                self.assertIn("uploads on main/workflow_dispatch/schedule or cold same-repo PR", save_budget)
+                self.assertNotIn("uploads on main/workflow_dispatch)", save_budget)
+
+                m = re.search(
+                    r"(          CAS_MATCHED=.*?\n          fi)\n          echo \"CAS deadline:",
+                    build,
+                    re.S,
+                )
+                self.assertIsNotNone(m, f"{job_name}: missing CAS_WARM/DEADLINE block")
+                block = m.group(1)
+                self.assertIn('echo "cas_warm=$CAS_WARM" >> "$GITHUB_OUTPUT"', block)
+                self.assertIn("pion-ui-cas-host-" + arch + "-v2-", block)
+                main_expr = "${{ " + main + " }}"
+                block = (
+                    block.replace("'${{ steps.cas-cache.outputs.cache-matched-key }}'", '"$TEST_CAS_MATCHED"')
+                    .replace("${{ steps.pin.outputs.pion_sha }}", pin_sha)
+                    .replace("${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}", locks)
+                    .replace(main_expr, "$TEST_MAIN")
+                )
+                cas_base = f"pion-ui-cas-host-{arch}-v2-{pin_sha}-{locks}-"
+                cross_pin = f"pion-ui-cas-host-{arch}-v2-7702e90c00000000000000000000000000000000-deadbeef-0123456789abcdef"
+                script = (
+                    "set -euo pipefail\n"
+                    'GITHUB_OUTPUT="$(mktemp)"\n'
+                    'trap \'rm -f "$GITHUB_OUTPUT"\' EXIT\n'
+                    + block
+                    + '\necho "DEADLINE=$DEADLINE"\ncat "$GITHUB_OUTPUT"\n'
+                )
+                for label, matched, is_main, cold_flag, exp_deadline, exp_warm in [
+                    ("pr-cold-cross-pin", cross_pin, "false", "true", "152", "false"),
+                    ("pr-cold-empty", "", "false", "true", "152", "false"),
+                    ("pr-cold-empty-suffix", cas_base, "false", "true", "152", "false"),
+                    ("pr-resume-run-attempt", cas_base + "51934315417-1", "false", "true", "152", "false"),
+                    ("pr-warm-hex", cas_base + "0123456789abcdef", "false", "true", "170", "true"),
+                    ("pr-fork-or-draft-cross-pin", cross_pin, "false", "false", "170", "false"),
+                    ("pr-fork-or-draft-resume", cas_base + "51934315417-1", "false", "false", "170", "false"),
+                    ("pr-fork-or-draft-warm", cas_base + "0123456789abcdef", "false", "false", "170", "true"),
+                    ("main-cross-pin", cross_pin, "true", "false", "152", "false"),
+                    ("main-resume", cas_base + "51934315417-1", "true", "false", "152", "false"),
+                    ("main-warm", cas_base + "0123456789abcdef", "true", "false", "170", "true"),
+                    ("merge-group-cross-pin", cross_pin, "false", "false", "170", "false"),
+                ]:
+                    with self.subTest(job=job_name, case=label):
+                        env = dict(TEST_CAS_MATCHED=matched, TEST_MAIN=is_main, COLD_PIN_SAVE=cold_flag)
+                        out = subprocess.check_output(["bash", "-c", script], env=env, text=True).strip().splitlines()
+                        self.assertEqual(out, [f"DEADLINE={exp_deadline}", f"cas_warm={exp_warm}"])
 
     def test_client_core_main_push_reach_and_pack_ci_contract(self) -> None:
         with open(WORKFLOW_PATH, encoding="utf-8") as fh:

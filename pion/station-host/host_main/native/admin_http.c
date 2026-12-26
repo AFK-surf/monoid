@@ -390,8 +390,8 @@ int host_fd_pump(int upstream_fd, int client_fd, int cancel_fd) {
 #endif
     )) return 0;
     if (pfs[1].revents & POLLIN) {
-      unsigned char peek;
-      ssize_t pn = recv(client_fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT);
+      unsigned char discard[4096];
+      ssize_t pn = recv(client_fd, discard, sizeof(discard), MSG_DONTWAIT);
       if (pn == 0 || (pn < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) return 0;
     }
     if (pfs[0].revents & (POLLIN | POLLHUP | POLLERR)) {
@@ -654,9 +654,8 @@ int host_fd_pump(int upstream_fd, int client_fd, int cancel_fd) {
     if (cancel_fd >= 0 && FD_ISSET(admin_sock(cancel_fd), &rd)) break;
     if (FD_ISSET(admin_sock(client_fd), &ex)) break;
     if (FD_ISSET(admin_sock(client_fd), &rd)) {
-      // (the client said nothing the pump reads: readable is its going away)
-      char peek;
-      int pn = recv(admin_sock(client_fd), &peek, 1, MSG_PEEK);
+      // (the client said nothing the pump reads: drain pipelined bytes so select does not spin, and stop on EOF/error)
+      int pn = recv(admin_sock(client_fd), chunk, 4096, 0);
       if (pn == 0 || (pn == SOCKET_ERROR && WSAGetLastError() != WSAEWOULDBLOCK)) break;
     }
     if (FD_ISSET(admin_sock(upstream_fd), &rd)) {

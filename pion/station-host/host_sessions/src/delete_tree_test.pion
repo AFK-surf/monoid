@@ -574,3 +574,31 @@ test "delete_tree: full owner.box (cap=1) never blocks multi-slice cascade delet
   debug_assert(full_box.try_recv() is Ok(Some(Request::PublishOverview)), "owner.box dummy item untouched")
   db.close()
 }
+
+test "delete_tree: a chat the store does not delete waits on, one deleted leaves nothing it waits by" (w : World) {
+  let dir = lw_temp_dir(w, "dt-waits")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(db).is_ok(), "schema")
+  let jobs = abp_jobs(dir)
+  let owner = wt_test_owner(dir)
+  let home_viewer = host_mesh::Viewer::{ managed_by_org: false, org_mode: "", sub: "u1", email: "lin@example.com", name: "Lin", role: "member", workspace: "ws-home", device: "d1", home: true, lock_base: None, lock_proof: None }
+  for key in ["root", "kept", "gone"] {
+    let _ = dt_insert_session(db, dir, key, ws=Some("ws-home"))
+    if key != "root" { dt_link_opened(db, "root", key) }
+    srt_waits(owner, key)
+  }
+  let cascade = fn(subs : String, stays : String) -> String {
+    jno_must_run(db, "CREATE TRIGGER dt_full BEFORE DELETE ON sessions WHEN OLD.key='" + stays + "' BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let _ = delete_cascade_start_at(None, 5000L, db, jobs, owner, None, None, None, Some(home_viewer), "{\"root\":\"root\",\"subchats\":[" + subs + "]}", CascadeWaiter::Local(host_http::Pending::waiting(ch)))
+    jno_must_run(db, "DROP TRIGGER dt_full", [])
+    match ch.try_recv() { Ok(Some(r)) => r.status.to_string() + " " + r.body; _ => panic("no reply") }
+  }
+  let some = cascade("\"kept\",\"gone\"", "kept")
+  debug_assert(some.starts_with("200 ") && some.contains("\"deleted\":[\"gone\"]") && some.contains("\"rootKept\":true"), "one kept: " + some)
+  debug_assert(srt_waits_left(owner, "kept") == 4 && srt_waits_left(owner, "root") == 4 && srt_waits_left(owner, "gone") == 0, "one kept: what each waits by")
+  let root = cascade("\"kept\"", "root")
+  debug_assert(root.contains("\"deleted\":[\"kept\"]") && root.contains("\"rootKept\":true"), "the root kept: " + root)
+  debug_assert(srt_waits_left(owner, "root") == 4 && srt_waits_left(owner, "kept") == 0, "the root kept: what each waits by")
+  db.close()
+}

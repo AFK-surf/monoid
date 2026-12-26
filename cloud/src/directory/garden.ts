@@ -5,7 +5,7 @@ import { nowSeconds } from "../auth";
 import type { WorkspaceGarden } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { SEALED } from "./l4es";
-import { MANAGERS, fail, type Role, type Row } from "./types";
+import { DirectoryError, MANAGERS, fail, type Role, type Row } from "./types";
 
 export const GARDEN_SUMMARY_COLUMNS = "origin, tenant_slug, handle, updated_at";
 
@@ -98,6 +98,7 @@ export class DirectoryGarden {
     expected_token_id: string | null;
   } {
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const row = this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace);
     if (!row) fail(404, "workspace_not_found");
     return {
@@ -121,8 +122,10 @@ export class DirectoryGarden {
     },
   ): Promise<{ saved: true } | { saved: false }> {
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const sealed = await this.#sealer.sealGrant(input.device_code);
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const now = nowSeconds();
     const current = this.#db.one(
       "SELECT device_code, expires_at FROM garden_grants WHERE workspace = ?",
@@ -161,6 +164,7 @@ export class DirectoryGarden {
     workspace: string,
   ): Promise<{ origin: string; device_code: string; sealed: string }> {
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const row = this.#db.one(
       "SELECT sub, origin, device_code, expires_at FROM garden_grants WHERE workspace = ?",
       workspace,
@@ -184,7 +188,7 @@ export class DirectoryGarden {
     this.#db.run("DELETE FROM garden_grants WHERE workspace = ? AND sub = ? AND device_code = ?", workspace, sub, sealed);
   }
 
-  /** Consumes the exact pending grant and persists a new Garden binding, returning `{ saved: false, error }` without writing if stale or unauthorized. */
+  /** Consumes the exact pending grant and persists a new Garden binding, returning `{ saved: false, error, status }` without writing if stale, unauthorized, or non-writable. */
   async connect(
     sub: string,
     workspace: string,
@@ -200,11 +204,15 @@ export class DirectoryGarden {
     },
   ): Promise<
     | { saved: true; garden: WorkspaceGarden; revoke: { origin: string; token_id: string; token: string } | null }
-    | { saved: false; error: "forbidden" | "garden_not_started" }
+    | { saved: false; error: string; status: number }
   > {
-    if (!this.#isManager(sub, workspace)) return { saved: false, error: "forbidden" };
+    if (!this.#isManager(sub, workspace)) return { saved: false, error: "forbidden", status: 403 };
+    const deniedBefore = this.#checkWritablePreCommit(workspace);
+    if (deniedBefore) return deniedBefore;
     const sealed = await this.#sealer.sealToken(granted.token);
-    if (!this.#isManager(sub, workspace)) return { saved: false, error: "forbidden" };
+    if (!this.#isManager(sub, workspace)) return { saved: false, error: "forbidden", status: 403 };
+    const deniedAfter = this.#checkWritablePreCommit(workspace);
+    if (deniedAfter) return deniedAfter;
     const updated_at = nowSeconds();
     const tx = this.#db.ctx.storage.transactionSync((): { oldRow: Row | null } | null => {
       const consumed = this.#db.one(
@@ -234,7 +242,7 @@ export class DirectoryGarden {
       );
       return { oldRow: oldRow ?? null };
     });
-    if (!tx) return { saved: false, error: "garden_not_started" };
+    if (!tx) return { saved: false, error: "garden_not_started", status: 409 };
     this.#mirror.set(workspace, {
       origin: granted.origin,
       tenant_slug: granted.tenant_slug,
@@ -265,6 +273,18 @@ export class DirectoryGarden {
     };
   }
 
+  #checkWritablePreCommit(workspace: string): { saved: false; error: string; status: number } | null {
+    try {
+      this.#db.enterprise.checkWorkspaceWritable(workspace);
+      return null;
+    } catch (error) {
+      if (error instanceof DirectoryError) {
+        return { saved: false, error: error.code, status: error.status };
+      }
+      throw error;
+    }
+  }
+
   #isManager(sub: string, workspace: string): boolean {
     const row = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
     return !!row && MANAGERS.includes(row.role as Role);
@@ -276,6 +296,7 @@ export class DirectoryGarden {
     workspace: string,
   ): Promise<{ garden: null; revoke: { origin: string; token_id: string; token: string } | null }> {
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const row = this.#db.one("SELECT origin, token_id, token FROM workspace_garden WHERE workspace = ?", workspace);
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM workspace_garden WHERE workspace = ?", workspace);

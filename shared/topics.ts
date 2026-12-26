@@ -139,7 +139,7 @@ export const TOPICS = {
   chatThings: { station: S, thread: ["u64", "req"], q: ["string", "skip"] },
   chatOutline: { station: S, thread: ["u64", "req"] },
   chatSubchats: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], q: S, places: ["bool", "skipFalse"] },
-  imageNear: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], path: S, at: ["string", "skip"] },
+  imageNear: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], path: S, at: ["string", "skip"], ownMediaFirst: ["bool", "skipFalse"] },
   longJobs: { scope: S, every: ["bool", "skipFalse"], summary: ["bool", "skipFalse"] },
   stationRates: { station: S },
   usage: { scope: S, days: ["u32", "skip"], split: ["string", "skip"], only: ["object", "skip"], day: ["string", "skip"], all: ["bool", "skip"], prices: ["bool", "skip"], autoToOwner: ["bool", "skip"] },
@@ -189,6 +189,8 @@ export const TOPICS = {
   plugins: { workspace: S, station: S, page: ["u32", "skip"] },
   /// One plugin installed on a station, whole (views/plugins.ts).
   plugin: { workspace: S, station: S, id: S },
+  /// The chats a workspace's plugins are connected to, of all its stations (cc_plugin_chats.pion); one chat's alone where it names the session.
+  pluginChats: { workspace: S, session: ["string", "skip"] },
   /// A speech-to-text session this device began on a station (`plugin.stt.start`), what it heard so far (views/plugin-stt.ts).
   sttSession: { workspace: S, station: S, id: S },
   vaultItems: { workspace: S, vault: S },

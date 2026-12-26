@@ -100,7 +100,8 @@ fn rows_reset() -> Unit {
 ///|
 /// Its line (activityLine): its picture where the messages' pictures are, out in the margin before the words
 /// (message_avatar_out), the picture's ring and what it does 8 apart, so that this begins where the messages' words do
-/// (activity_face_out), full capsule; fills the row so shrinking words during a click never drop the press.
+/// (activity_face_out), the picture in the middle of the first of its lines: what it does, or whose it is where that
+/// stands over it (working_said_node); fills the row so shrinking words during a click never drop the press.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: activity_line
 
@@ -119,11 +120,6 @@ fn rows_reset() -> Unit {
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: ring_waiting
-
-///|
-/// What it does and how long (activityTail): 8 apart; cut at its width's share as it folds.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: activity_tail
 
 ///|
 /// What it does now (activityNowText): 13, muted (the text's under the pointer), one line, cut short with an ellipsis

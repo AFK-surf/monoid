@@ -166,6 +166,12 @@ static const char *env_proxy(const char *url) {
   return proxy;
 }
 
+// The proxy the environment names for `url`, malloc'd, or NULL.
+char *host_env_proxy(const char *url) {
+  const char *proxy = env_proxy(url);
+  return proxy ? strdup(proxy) : NULL;
+}
+
 static void put_headers(hn_buf *b, const char *lines, int drop_auth) {
   int accept = 0;
   hn_puts(b, ",\"headers\":[");

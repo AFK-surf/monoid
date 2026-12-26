@@ -640,8 +640,9 @@ pub struct MessageProposal {
 }
 
 ///|
-/// How many messages were read as Messages (message_of) in this run, wherever: what a test of the work a change costs
-/// counts (chat_opens reads none; a chat's page opened again reads none of those that did not change).
+/// How many messages were read as Messages (message_of_typed, which message_of calls too) in this run, wherever: what
+/// a test of the work a change costs counts (chat_opens reads none; a JSON chat's page opened again reads none of those
+/// that did not change).
 // kept across runs: a count a test reads as the difference over what it does, never its value
 // moved to 00_init_order.pion: messages_decoded
 
@@ -676,346 +677,27 @@ fn message_read(m : codec::Json) -> Message {
 
 ///|
 pub fn message_of(m : codec::Json) -> Message {
-  messages_decoded.v += 1
-  let s = Some(m)
-  Message::{
-    seq: settings::number(s, "seq"),
-    thread: settings::number(s, "thread"),
-    ts: settings::text(s, "ts"),
-    author_kind: settings::text(s, "authorKind"),
-    author: settings::text(s, "author"),
-    text: settings::text(s, "text"),
-    md: settings::field(s, "md"),
-    words: settings::field(s, "words"),
-    attachments: collections::arr_map(settings::items(s, "attachments"), attachment_of),
-    quotes: collections::arr_map(settings::items(s, "quotes"), quote_of),
-    created_at: settings::number(s, "createdAt"),
-    mine: settings::flag(s, "mine"),
-    system: settings::flag(s, "system"),
-    profile: settings::text(s, "profile"),
-    install: install_of(s, "install"),
-    blocked: install_of(s, "blocked"),
-    by: by_of(s),
-    waiting: settings::flag(s, "waiting"),
-    followed: settings::flag(s, "followed"),
-    joined: settings::flag(s, "joined"),
-    time: stamp_of(s, "createdAt"),
-    options: choices_of(s, "options"),
-    card: match settings::field(s, "card") {
-      c if (match c { Some(codec::Json::Object(_)) => true, _ => false }) => Some(Card::{
-        kind: settings::text(c, "type"),
-        assignee_text: settings::opt_text(c, "assigneeText"),
-        assignee: settings::text(c, "assignee"),
-        options: choices_of(c, "options"),
-        multiple: settings::flag(c, "multiple"),
-        placeholder: settings::text(c, "placeholder"),
-        login: settings::text(c, "login"),
-        station: settings::text(c, "station"),
-        vault: settings::text(c, "vault"),
-        ask: match settings::field(c, "vaultAsk") {
-          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(VaultAsk::{
-            name: settings::text(a, "name"),
-            reason: settings::text(a, "reason"),
-            timeout_kind: settings::text(a, "timeoutKind"),
-            timeout_seconds: count(a, "timeoutSeconds"),
-            approved_timeout_kind: settings::text(a, "approvedTimeoutKind"),
-            approved_timeout_seconds: count(a, "approvedTimeoutSeconds"),
-            mode: settings::text(a, "mode"),
-            command: settings::text(a, "command"),
-            how_text: settings::text(a, "howText"),
-            save_kind: settings::text(settings::field(a, "save"), "kind"),
-            save_vault_name: settings::text(settings::field(a, "save"), "vaultName"),
-            save_shared: settings::flag(settings::field(a, "save"), "shared"),
-            save_targets: collections::arr_map(settings::items(a, "saveTargets"), fn(t) {
-              (settings::text(Some(t), "id"), settings::text(Some(t), "name"), settings::flag(Some(t), "workspace"))
-            }),
-            username: settings::text(settings::field(a, "save"), "username"),
-            filename: settings::text(settings::field(a, "save"), "filename"),
-            typed: settings::flag(settings::field(a, "save"), "typed"),
-            oauth: settings::text(settings::field(a, "save"), "oauth"),
-            describe: settings::field(a, "describe") is Some(_),
-            new_name: settings::text(settings::field(a, "describe"), "name"),
-            new_about: settings::text(settings::field(a, "describe"), "about"),
-            was_about: settings::text(settings::field(a, "describe"), "wasAbout"),
-            remove: settings::flag(a, "remove"),
-            browse: settings::field(a, "browse") is Some(_),
-            browse_hint: settings::text(settings::field(a, "browse"), "workspace"),
-            browse_workspaces: {
-              let decided = count(settings::field(a, "browse"), "workspaces")
-              if decided > 0 { decided } else { count(a, "browseWorkspaces") }
-            },
-            browse_items: {
-              let decided = count(settings::field(a, "browse"), "items")
-              if decided > 0 { decided } else { count(a, "browseItems") }
-            },
-            cross_workspace: settings::text(settings::field(a, "cross"), "workspace"),
-            cross_workspace_name: settings::text(settings::field(a, "cross"), "workspaceName"),
-            cross_vault_name: settings::text(settings::field(a, "cross"), "vaultName"),
-            status: settings::text(a, "status"),
-            scope_: settings::text(a, "scope"),
-            station: settings::text(a, "station"),
-            answer: settings::text(a, "answer"),
-            lasts: settings::text(a, "lasts"),
-            hosts: settings::strings(a, "hosts"),
-            save_plain: settings::flag(a, "savePlain"),
-            mine: settings::flag(a, "mine"),
-            mine_ask: settings::flag(a, "mineAsk"),
-          })
-          _ => Option::None
-        },
-        signin: match settings::field(c, "signinAsk") {
-          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(SignInAsk::{
-            id: settings::text(a, "id"),
-            site: settings::text(a, "site"),
-            origin: settings::text(a, "origin"),
-            // Missing `farview` on older pending cards is treated as not offered (true).
-            farview: match settings::field(a, "farview") {
-              Some(codec::Json::False) => false
-              _ => true
-            },
-            reason: settings::text(a, "reason"),
-            screen: settings::text(a, "screen"),
-            status: settings::text(a, "status"),
-            why: settings::text(a, "why"),
-            said: settings::text(a, "said"),
-            keep: match settings::field(a, "keep") {
-              Some(codec::Json::False) => false
-              _ => true
-            },
-            save: settings::text(a, "save"),
-            kept: settings::text(a, "kept"),
-          })
-          _ => Option::None
-        },
-        phone: match settings::field(c, "phoneAsk") {
-          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(PhoneAsk::{
-            request: settings::text(a, "request"),
-            reason: settings::text(a, "reason"),
-            status: settings::text(a, "status"),
-            scope_: settings::text(a, "scope"),
-            why: settings::text(a, "why"),
-            link: settings::text(a, "link"),
-            lasts: settings::text(a, "lasts"),
-          })
-          _ => Option::None
-        },
-        rig: match settings::field(c, "rigAsk") {
-          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(RigAsk::{
-            request: settings::text(a, "request"),
-            rig: settings::text(a, "rig"),
-            name: settings::text(a, "name"),
-            reason: settings::text(a, "reason"),
-            timeout_kind: settings::text(a, "timeoutKind"),
-            timeout_seconds: count(a, "timeoutSeconds"),
-            session: settings::text(a, "session"),
-            chat: settings::text(a, "chat"),
-            title: settings::text(a, "title"),
-            by: settings::text(a, "by"),
-            status: settings::text(a, "status"),
-            why: settings::text(a, "why"),
-            delivered: settings::flag(a, "delivered"),
-            granted_kind: settings::text(a, "grantedKind"),
-            granted_seconds: count(a, "grantedSeconds"),
-            device: settings::text(a, "device"),
-            device_name: settings::text(a, "deviceName"),
-            station: settings::text(a, "station"),
-          })
-          _ => Option::None
-        },
-        password: match settings::field(c, "passwordAsk") {
-          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(PasswordAsk::{
-            request: settings::text(a, "request"),
-            query: settings::text(a, "query"),
-            uri: settings::text(a, "uri"),
-            kind: settings::text(a, "kind"),
-            reason: settings::text(a, "reason"),
-            mode: settings::text(a, "mode"),
-            hosts: collections::arr_filter_map(settings::items(a, "hosts"), fn(x) { match x { codec::Json::String(s) => Some(s); _ => Option::None } }),
-            how_text: settings::text(a, "howText"),
-            command: settings::text(a, "command"),
-            timeout_kind: settings::text(a, "timeoutKind"),
-            timeout_seconds: count(a, "timeoutSeconds"),
-            status: settings::text(a, "status"),
-            scope_: settings::text(a, "scope"),
-            approved_timeout_kind: settings::text(a, "approvedTimeoutKind"),
-            approved_timeout_seconds: count(a, "approvedTimeoutSeconds"),
-            provider: settings::text(a, "provider"),
-            matched_name: settings::text(a, "matchedName"),
-            answer: settings::text(a, "answer"),
-            matched_item_id: settings::text(settings::field(a, "matchedItem"), "id"),
-            matched_item_name: settings::text(settings::field(a, "matchedItem"), "name"),
-            matched_notice_fields: collections::arr_filter_map(settings::items(settings::field(a, "matchedItem"), "noticeFields"), fn(x) { match x { codec::Json::String(s) => Some(s); _ => Option::None } }),
-            matched_env_fields: collections::arr_filter_map(settings::items(settings::field(a, "matchedItem"), "envFields"), fn(x) { match x { codec::Json::String(s) => Some(s); _ => Option::None } }),
-          })
-          _ => Option::None
-        },
-        plugin: match settings::field(c, "pluginAsk") {
-          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(PluginAsk::{
-            request: settings::text(a, "request"),
-            ws: settings::text(a, "ws"),
-            kind: settings::text(a, "kind"),
-            plugin_id: settings::text(a, "pluginId"),
-            version: settings::text(a, "version"),
-            name: settings::text(a, "name"),
-            wasm_size: count(a, "wasmSize"),
-            status: settings::text(a, "status"),
-          })
-          _ => Option::None
-        },
-        enroll: match settings::field(c, "enrollAsk") {
-          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(EnrollAsk::{
-            request: settings::text(a, "request"),
-            ws: settings::text(a, "ws"),
-            name: settings::text(a, "name"),
-            mode: settings::text(a, "mode"),
-            reason: settings::text(a, "reason"),
-            person: settings::text(a, "person"),
-            status: settings::text(a, "status"),
-            by: settings::text(a, "by"),
-          })
-          _ => Option::None
-        },
-        folder_organize: match settings::field(c, "folderOrganizeAsk") {
-          a if (match a { Some(codec::Json::Object(_)) => true, _ => false }) => Some(FolderOrganizeAsk::{
-            request: settings::text(a, "request"),
-            ws: settings::text(a, "ws"),
-            reason: settings::text(a, "reason"),
-            person: settings::text(a, "person"),
-            create_count: count(a, "createCount"),
-            update_count: count(a, "updateCount"),
-            delete_count: count(a, "deleteCount"),
-            move_count: count(a, "moveCount"),
-            creates: settings::strings(a, "creates"),
-            updates: settings::strings(a, "updates"),
-            deletes: settings::strings(a, "deletes"),
-            moves: settings::strings(a, "moves"),
-            status: settings::text(a, "status"),
-            by: settings::text(a, "by"),
-            created: count(a, "created"),
-            updated: count(a, "updated"),
-            deleted: count(a, "deleted"),
-            applied: count(a, "applied"),
-            skipped: count(a, "skipped"),
-            failed: count(a, "failed"),
-          })
-          _ => Option::None
-        },
-      })
-      _ => Option::None
-    },
-    decision: match settings::field(s, "decision") {
-      d if (match d { Some(codec::Json::Object(_)) => true, _ => false }) => Some(Decision::{
-        resolved: settings::flag(d, "resolved"),
-        dismissed: settings::flag(d, "dismissed"),
-        text: settings::opt_text(d, "text"),
-        chosen: settings::opt_text(d, "chosen"),
-        chosen_options: settings::strings(d, "chosenOptions"),
-      })
-      _ => Option::None
-    },
-    asked: settings::flag(s, "asked"),
-    ending: settings::text(s, "ending"),
-    elsewhere: collections::arr_map(settings::items(s, "elsewhere"), elsewhere_of),
-    preview_versions: collections::arr_map(settings::items(s, "attachments"), fn(a) { settings::text(Some(a), "pv") }),
-    placed: collections::arr_map(settings::items(s, "placed"), fn(n) {
-      match n {
-        codec::Json::String(x) => x
-        _ => ""
-      }
-    }),
-    said: settings::flag(s, "said"),
-    outgoing: settings::text(s, "outgoing"),
-    reportable: settings::flag(s, "reportable"),
-    notice_failed: settings::flag(settings::field(s, "notice"), "failed"),
-    notice_words: settings::text(settings::field(s, "notice"), "words"),
-    notice_link: match opt_number(settings::field(s, "notice"), "linkAt") {
-      Some(n) => n.to_int()
-      Option::None => -1
-    },
-    notice_profile_action: settings::text(settings::field(s, "notice"), "profileAction"),
-    notice_software: match settings::field(settings::field(s, "notice"), "software") {
-      sw if (match sw { Some(codec::Json::Object(_)) => true, _ => false }) => Some(NoticeSoftware::{
-        runtime: settings::text(sw, "runtime"),
-        kind: settings::text(sw, "kind"),
-        action: settings::text(sw, "action"),
-        title: settings::text(sw, "title"),
-        percent: opt_number(sw, "percent"),
-      })
-      _ => Option::None
-    },
-    notice_md: settings::field(settings::field(s, "notice"), "md"),
-    notice_retry_session: settings::text(settings::field(s, "notice"), "retrySession"),
-    notice_again_session: settings::text(settings::field(s, "notice"), "againSession"),
-    notice_continue_session: settings::text(settings::field(s, "notice"), "continueSession"),
-    notice_compact_session: settings::text(settings::field(s, "notice"), "compactSession"),
-    notice_reassign_session: settings::text(settings::field(s, "notice"), "reassignSession"),
-    notice_detail: settings::text(settings::field(s, "notice"), "detail"),
-    notice_count: match opt_number(settings::field(s, "notice"), "count") {
-      Some(n) if n >= 2.0 => n.to_int()
-      _ => 1
-    },
-    notice_last_seq: match opt_number(settings::field(s, "notice"), "lastSeq") {
-      Some(n) => n
-      Option::None => settings::number(s, "seq")
-    },
-    notice_opened_chat: settings::flag(settings::field(s, "notice"), "openedChat"),
-    notice_lines: collections::arr_filter_map(settings::items(settings::field(s, "notice"), "lines"), fn(l) {
-      match l {
-        codec::Json::String(l) => Some(l)
-        _ => Option::None
-      }
-    }),
-    notice_sides: match settings::field(settings::field(s, "notice"), "sides") {
-      d if (match d { Some(codec::Json::Object(_)) => true, _ => false }) => Some(RunSides::{
-        was: settings::text(d, "was"),
-        now: settings::text(d, "now"),
-        to: settings::text(d, "to"),
-        was_maker: settings::text(d, "wasMaker"),
-        was_runtime: settings::text(d, "wasRuntime"),
-        now_maker: settings::text(d, "nowMaker"),
-        now_runtime: settings::text(d, "nowRuntime"),
-      })
-      _ => Option::None
-    },
-    notice_note: settings::text(settings::field(s, "notice"), "note"),
-    notice_said: settings::text(settings::field(s, "notice"), "said"),
-    notice_said_md: settings::field(settings::field(s, "notice"), "saidMd"),
-    notice_standing: match settings::field(settings::field(s, "notice"), "standing") {
-      st if (match st { Some(codec::Json::Object(_)) => true, _ => false }) => Some(NoticeStanding::{
-        session: settings::text(st, "session"),
-        state: settings::text(st, "state"),
-        at: opt_number(st, "at"),
-        goes: settings::text(st, "then"),
-      })
-      _ => Option::None
-    },
-    chats: collections::arr_map(settings::items(s, "chats"), fn(c) -> LinkedChat {
-      let c = Some(c)
-      LinkedChat::{ href: settings::text(c, "href"), title: settings::text(c, "title"), archived: settings::flag(c, "archived"), note: settings::text(c, "note"), thread: opt_number(c, "thread"), agents: linked_agents(c) }
-    }),
-    proposal: match settings::field(s, "proposal") {
-      p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => Some(MessageProposal::{
-        id: settings::text(p, "id"),
-        name: settings::text(p, "name"),
-        note: settings::text(p, "note"),
-        refs: collections::arr_filter_map(settings::items(p, "refs"), fn(r) {
-          match r {
-            codec::Json::String(u) => Some(u)
-            _ => Option::None
-          }
-        }),
-        proposer: settings::text(p, "proposer"),
-        status: settings::text(p, "status"),
-        resolved_project: match settings::field(p, "resolvedProject") {
-          Some(codec::Json::String(rp)) => Some(rp)
-          _ => Option::None
-        },
-        resolved_by: settings::text(p, "resolvedBy"),
-        resolved_at: opt_number(p, "resolvedAt"),
-      })
-      _ => Option::None
-    },
+  let made = message_of_typed(msg_typed_from_json(msg_without_trees(m)), Option::None)
+  let notice = settings::field(Some(m), "notice")
+  Message::{ ..made, text: settings::text(Some(m), "text"), md: settings::field(Some(m), "md"), words: settings::field(Some(m), "words"), notice_md: settings::field(notice, "md"), notice_said: settings::text(notice, "said"), notice_said_md: settings::field(notice, "saidMd") }
+}
+
+///|
+/// `m` without its trees and prose, which are read as they stand (`text` blanked as required).
+fn msg_without_trees(m : codec::Json) -> codec::Json {
+  guard m is .Object(o) else { return m }
+  let c = o.copy()
+  c.set("text", codec::Json::String(""))
+  c.remove("md")
+  c.remove("words")
+  if collections::ordered_map_get_mapkey(o, "notice") is Some(.Object(n)) {
+    let nc = n.copy()
+    nc.remove("md")
+    nc.remove("said")
+    nc.remove("saidMd")
+    c.set("notice", codec::Json::Object(nc))
   }
+  codec::Json::Object(c)
 }
 
 ///|
@@ -1050,7 +732,9 @@ pub struct Outgoing {
 }
 
 ///|
-/// An agent of the chat (ChatAgent), as its marks and its activity show it.
+/// An agent of the chat (ChatAgent), as its marks and its activity show it. `who`: its name, which is no other agent's of
+/// the chat: where another there runs its model, it ends in its number (`nth`: its place among them as they joined, from
+/// 1, the same for as long as the chat lasts; 0 where none is shown).
 
 #derive(Eq)
 pub struct Agent {
@@ -1074,6 +758,7 @@ pub struct Agent {
   pub about : Option[Double]
   pub station_auto : Option[Bool]
   pub held : Bool
+  pub nth : Int
 }
 
 ///|
@@ -1085,7 +770,7 @@ fn cap_paused(detail : String) -> Bool {
 
 ///|
 pub fn agent_blank() -> Agent {
-  Agent::{ key: "", runtime: "", maker: "", who: "", model_name: "", model_short: "", effort: "", fast_text: "", badge: "", status: "", status_text: "", status_lead: "", cap_queued: false, since: Option::None, wait: Option::None, started: false, last_turn: "", about: Option::None, station_auto: Option::None, held: false }
+  Agent::{ key: "", runtime: "", maker: "", who: "", model_name: "", model_short: "", effort: "", fast_text: "", badge: "", status: "", status_text: "", status_lead: "", cap_queued: false, since: Option::None, wait: Option::None, started: false, last_turn: "", about: Option::None, station_auto: Option::None, held: false, nth: 0 }
 }
 
 ///|
@@ -1405,7 +1090,10 @@ pub struct ChatTabs {
 /// A chat's view made here, not read from the core's `chat` topic: a decision's messages as their chat would show
 /// them, a test's. A chat's topic is read through view_of_chat, worked out once for each version of it.
 pub fn chat_view_made(v : codec::Json) -> ChatView {
-  chat_view_from_head(chat_head_raw_of(v, Option::None), collections::arr_map(chat_message_jsons(v), message_of), Option::None)
+  match chat_typed_of(v) {
+    Some(snap) => chat_view_from_head(core_bus::typed_chat_head_only(snap), collections::arr_map(snap.messages.to_array(), fn(m) { message_of_typed(m, Option::None) }), Option::None)
+    Option::None => chat_view_from_head(chat_head_raw_of(v, Option::None), collections::arr_map(settings::items(Some(v), "messages"), message_of), Option::None)
+  }
 }
 
 ///|
@@ -1849,22 +1537,26 @@ fn chat_opening_typed(station : String, session : String, ask_st : String, raw :
 /// markdown/words may hold a station link.
 fn post_opening_typed(station : String, m : core_bus::TypedChatMessage) -> PostOpening {
   let service = m.author_kind == "station" || m.author_kind == "ember" || m.author_kind == "stillfail"
-  let md_link = match m.md {
+  let md_link = m.notice.is_none() && !service && (match m.md {
     Some(md) if m.text != "" && md.raw != "[]" && (md.raw.contains("\"to\"") || md.raw.contains("\\u")) =>
     match core_bus::md_raw_facts(md.raw, true) {
       Some((_, linked)) => linked
       Option::None => true
     }
     _ => false
-  }
+  })
   let words_link = m.notice.is_none() && !service && (match m.words {
     Some(w) => w.raw.contains("\"to\"") || w.raw.contains("\\u")
     Option::None => false
   })
-  if md_link || words_link {
-    return post_opening(station, chat_typed_json(m))
-  }
   let asks : Array[OpeningAsk] = []
+  if md_link || words_link {
+    let md_j = match m.md { Some(md) => md_json_parse(md.raw); _ => Option::None }
+    let w_j = match m.words { Some(w) => md_json_parse(w.raw); _ => Option::None }
+    let links = links_to_of(w_j, m.author_kind, m.mine, m.text, md_j, told=true)
+    let it = collections::ordered_map_iter_lazy(links)
+    while true { match (it.next)() { Some((_, to)) => if to.station != "" { asks.push(.LinkAsk(to)) }, None => break } }
+  }
   match core_bus::chat_msg_opening_login(m) {
     Some((st, id)) => asks.push(.LoginAsk(card_login_station(station, st), id))
     Option::None => ()
@@ -2095,27 +1787,4 @@ pub fn chat_jobs_background_count(j : Option[codec::Json]) -> Int {
 /// The last part of a station's path, whether it came from Windows or Unix.
 pub fn base_name(path : String) -> String {
   dv_name(path)
-}
-
-///|
-/// A linked chat's agents as the core says them (`agents`: `{runtime, maker?}`), one of each maker (or runtime, where
-/// its model names none) in their order, as agent_groups keeps them.
-fn linked_agents(c : Option[codec::Json]) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  for a in settings::items(c, "agents") {
-    let maker = settings::text(Some(a), "maker")
-    let runtime = settings::text(Some(a), "runtime")
-    let key = if maker != "" { maker } else { runtime }
-    let mut has = false
-    for o in out {
-      if (if o.0 != "" { o.0 } else { o.1 }) == key {
-        has = true
-        break
-      }
-    }
-    if !has {
-      out.push((maker, runtime))
-    }
-  }
-  out
 }

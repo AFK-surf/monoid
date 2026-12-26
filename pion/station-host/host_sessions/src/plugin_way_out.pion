@@ -1,0 +1,13 @@
+import "host_native"
+import "host_upkeep"
+
+// The proxy a plugin's request or socket to `url` (said as `https://`) goes through, "" for none: the station's own
+// setting (config.json's `agentEnv`), else what the environment says, as every request of the station's goes out. One
+// setting for what the station sends and what plugins send: a plugin is never asked to know of it.
+fn plugin_way_out(url : String) -> String {
+  match host_upkeep::egress_now(host_upkeep::AGENT_EGRESS, url) {
+    (1, proxy) => proxy
+    (2, _) => ""
+    _ => host_native::env_proxy(url)
+  }
+}

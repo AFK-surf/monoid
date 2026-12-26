@@ -278,7 +278,7 @@ fn CmftMcpConn::request_with(self : CmftMcpConn, method : String, params : base_
     return self.request_with(method, params, timeout_ms, send_fn, false, open_send=open_send)
   }
   if status < 200 || status >= 300 {
-    let snippet = if text.length() > 300 { text.slice(0, 300) } else { text }
+    let snippet = if text.length() > 300 { utf8_prefix_bytes(text, 300) } else { text }
     return Err(if snippet != "" { "HTTP " + status.to_string() + ": " + snippet } else { "HTTP " + status.to_string() })
   }
   let replies : Array[base_codec::Json] = []

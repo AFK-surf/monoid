@@ -160,6 +160,7 @@ step() {
     echo "$? $(( $(date +%s) - start ))" > "$tmp/step.$n.part"
     mv "$tmp/step.$n.part" "$tmp/step.$n.done"
   ) &
+  echo "$!" > "$tmp/step.$n.pid"
 }
 # prep <name> <command…>: something steps wait for (`after <name>`), started now in the background, once.
 prep() {
@@ -228,7 +229,117 @@ open_tests() {
 }
 export STILLFAIL_TEST_HUNG="$tmp/hung"
 mkdir -p "$STILLFAIL_TEST_HUNG"
-trap 'echo "stopped; still running:"; running tail; open_tests; exit 1' INT TERM
+active_steps() {
+  _as_out=""
+  _as_k=0
+  while [ $_as_k -lt $n ]; do
+    _as_k=$((_as_k + 1))
+    [ -e "$tmp/step.$_as_k.start" ] && [ ! -e "$tmp/step.$_as_k.done" ] || continue
+    _as_out="${_as_out:+$_as_out }$_as_k"
+  done
+  printf '%s' "$_as_out"
+}
+tree_pids() {
+  _tp_mode=$1
+  ps -eo pid=,ppid=,args= 2>/dev/null | awk -v root="$$" -v mode="$_tp_mode" '
+    {
+      pid = $1; ppid = $2
+      if (pid ~ /^[0-9]+$/ && ppid ~ /^[0-9]+$/) {
+        children[ppid] = children[ppid] " " pid
+        $1 = ""; $2 = ""
+        sub(/^[ \t]+/, "")
+        args[pid] = $0
+      }
+    }
+    END {
+      q[1] = root; head = 1; tail = 1
+      while (head <= tail) {
+        cur = q[head++]
+        cnt = split(children[cur], arr, " ")
+        for (i = 1; i <= cnt; i++) {
+          c = arr[i]
+          if (c != "" && !(c in seen)) {
+            seen[c] = 1
+            q[++tail] = c
+            if (mode == "all") print c
+            else if (mode == "cloud" && args[c] !~ /^([^ ]*\/)?(sh|dash|bash|zsh) -c / && args[c] ~ /(^|[ \/])test\/run\.ts([ ]|$)/) print c
+          }
+        }
+      }
+    }
+  '
+}
+_ss_pre=""
+stop_cloud_runners() {
+  set +e
+  _sc_active=$1
+  _ss_pre=$(tree_pids all)
+  _sc_runners=$(tree_pids cloud)
+  [ -n "$_sc_runners" ] || return 0
+  _sc_sent=""
+  for _sc_p in $_sc_runners; do
+    case "$_sc_p" in ''|*[!0-9]*) continue ;; esac
+    [ "$_sc_p" -gt 0 ] || continue
+    kill -TERM "$_sc_p" 2>/dev/null && _sc_sent="$_sc_sent $_sc_p"
+  done
+  [ -n "$_sc_sent" ] || return 0
+  # Wait briefly for cloud/test/run.ts to flush its "Cloud tests:" summary line before open_tests/stop_steps run.
+  _sc_w=0
+  while [ $_sc_w -lt 15 ]; do
+    _sc_found=0
+    for _sc_k in $_sc_active; do
+      [ -f "$tmp/step.$_sc_k.log" ] && grep -q '^Cloud tests: ' "$tmp/step.$_sc_k.log" 2>/dev/null && _sc_found=1
+    done
+    [ "$_sc_found" = 1 ] && break
+    _sc_alive=0
+    for _sc_p in $_sc_sent; do
+      kill -0 "$_sc_p" 2>/dev/null && _sc_alive=1
+    done
+    [ "$_sc_alive" = 0 ] && break
+    sleep 0.1
+    _sc_w=$((_sc_w + 1))
+  done
+  for _sc_k in $_sc_active; do
+    [ -f "$tmp/step.$_sc_k.log" ] || continue
+    grep '^Cloud tests: ' "$tmp/step.$_sc_k.log" 2>/dev/null | tail -5 | sed 's/^/      /' || true
+  done
+}
+stop_steps() {
+  set +e
+  _ss_left="$_ss_pre $(tree_pids all)"
+  _ss_k=0
+  while [ $_ss_k -lt $n ]; do
+    _ss_k=$((_ss_k + 1))
+    [ ! -e "$tmp/step.$_ss_k.done" ] && [ -f "$tmp/step.$_ss_k.pid" ] && _ss_left="$_ss_left $(cat "$tmp/step.$_ss_k.pid" 2>/dev/null)"
+  done
+  _ss_targets=""
+  for _ss_p in $_ss_left; do
+    case "$_ss_p" in ''|*[!0-9]*) continue ;; esac
+    [ "$_ss_p" -gt 0 ] || continue
+    case " $_ss_targets " in *" $_ss_p "*) continue ;; esac
+    kill -0 "$_ss_p" 2>/dev/null || continue
+    _ss_targets="$_ss_targets $_ss_p"
+  done
+  for _ss_p in $_ss_targets; do
+    kill -TERM "$_ss_p" 2>/dev/null || true
+  done
+  if [ -n "$_ss_targets" ]; then
+    _ss_w=0
+    while [ $_ss_w -lt 10 ]; do
+      _ss_alive=0
+      for _ss_p in $_ss_targets; do
+        kill -0 "$_ss_p" 2>/dev/null && _ss_alive=1
+      done
+      [ "$_ss_alive" = 0 ] && break
+      sleep 0.1
+      _ss_w=$((_ss_w + 1))
+    done
+    for _ss_p in $_ss_targets; do
+      kill -0 "$_ss_p" 2>/dev/null && kill -KILL "$_ss_p" 2>/dev/null || true
+    done
+  fi
+}
+trap 'echo "stopped; still running:"; running tail; _ss_active=$(active_steps); stop_cloud_runners "$_ss_active"; open_tests; stop_steps; exit 1' INT TERM
 # Give test failures the available lines first. Ordinary errors can include expected refusals.
 failure_lines() {
   awk -v limit="$1" '
@@ -462,7 +573,7 @@ plan_covers_ran=0
 # pion/rules/js (its Wasm build, the default rules in Node) by a path in a list, not an import: listed by hand.
 # client/i18n/catalog/zh/core-views.json is loaded dynamically via cloud/test/admin-scale.test.ts -> test/admin-words.ts
 # -> web/src/admin/views/admin.ts & web/src/admin/pages.ts.
-cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json"
+cloud_inputs="cloud client/i18n/brand.ts client/i18n/catalog/zh/common.json client/i18n/catalog/zh-TW/common.json client/i18n/catalog/en/common.json client/i18n/catalog/ja/common.json client/i18n/catalog/ko/common.json client/i18n/catalog/zh/cloud.json client/i18n/catalog/zh-TW/cloud.json client/i18n/catalog/en/cloud.json client/i18n/catalog/ja/cloud.json client/i18n/catalog/ko/cloud.json client/i18n/catalog/zh/core-views.json client/limits.ts client/calendar.ts client/format.ts client/json.ts client/whitespace.ts test/admin-words.ts web/admin-build.ts web/ui/src/words.ts web/src/channel.ts web/src/admin/error.ts web/src/admin/pages.ts web/src/admin/views shared/brotli-cache.ts shared/lock-form.ts shared/picture-relay.ts shared/plain.ts shared/whitespace.ts shared/lock.ts shared/log-keep.ts shared/pq-sig.ts shared/release-keys.ts shared/release-signed.ts shared/revocations.ts shared/rig-form.ts shared/rules-runtime.ts pion/rules/js bin/stillfail bin/stillfail.ps1 station/test/notice-for-push-golden.json shared/legal.ts web/public/privacy.html web/public/en/privacy.html"
 # paths_re <paths>: the ERE `touches` takes for them: each path itself and what is under it, whatever the tree holds now
 # (a directory the change deleted whole is no directory any more, and its files are what git names).
 paths_re() {
@@ -602,6 +713,13 @@ if part ts; then
   # (scripts/build-sw.mjs), never edited.
   if touches '^web/(src/(sw\.js|push-notice\.ts)$|vendor/|public/sw\.js$)|^scripts/build-sw\.mjs$|^shared/plain\.ts$|^client/i18n/brand\.ts$'; then
     step "the service worker as build-sw.mjs makes it" node scripts/build-sw.mjs --check
+  fi
+  # The privacy policy is every released version's, not the newest's alone: it goes out with the cloud.
+  if [ -n "${range:-}" ] && touches '^web/public/(en/)?privacy\.html$|^scripts/privacy-page\.ts$'; then
+    step --inline "the privacy policy holds for every released version" node scripts/privacy-page.ts "$range"
+  fi
+  if [ $tests_ran = 0 ] && touches '^web/public/(en/)?privacy\.html$|^(scripts|test)/privacy-page(\.test)?\.ts$'; then
+    step --inline "the privacy policy check's own test" node --test test/privacy-page.test.ts
   fi
   # The agents' rules name only what is there (AGENTS.md: These files are kept true): any change may move what one names.
   step --inline "AGENTS.md paths and sizes" index node scripts/agents-paths.ts
@@ -1034,13 +1152,13 @@ if part ts; then
   fi
   # The mesh's base (station/AGENTS.md, Its shape): its wire and door, and what they stand on, serve another program
   # without the station's business, so none of them imports a file outside their own set, a type's either, nor says
-  # still.fail's name in its code (scripts/mesh-base.ts lists the set and the leaves it may import).
-  if touches '^station/(src|test/support/mesh)/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
+  # still.fail's name in its code (scripts/mesh-base.ts lists the set).
+  if touches '^station/test/support/mesh/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
     step --inline "the mesh's base imports nothing of the station's business" node scripts/mesh-base.ts
   fi
   # What tests outside station/ take of the TypeScript station stands without station/src, they take it from there, and
-  # nothing outside station/ reaches station/src by what it imports
-  # (scripts/station-support-apart.ts). Here, not in station/test: check-station leaves those tests out of its checkout,
+  # nothing outside station/ reaches station/src by what it imports, nor does a test of the station's that outlives the
+  # Node one (scripts/station-support-apart.ts, `KEPT`). Here, not in station/test: check-station leaves those tests out of its checkout,
   # and a change to them alone does not run it.
   if [ $full = 1 ] && touches '\.([cm]?[jt]s|[jt]sx)$'; then
     step --inline "the station's test support stands apart from station/src" index node scripts/station-support-apart.ts
@@ -1397,14 +1515,14 @@ if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHEC
   fi
 fi
 
-# Host-only changes can skip check-linux and never run 8-shard check-station. Run the two refusal-code guards inline
+# Host-only changes can skip check-linux and never run 8-shard check-station. Run the refusal-code guards inline
 # (pure Node, no natives or node_modules) whenever non-test Pion/Node station sources, station refusal catalogs, or
 # the guard files themselves change.
-refusal_guard_paths='^pion/(station|station-main|station-host)/.*\.pion$|^station/src/.*\.ts$|^client/i18n/catalog/[^/]+/station(\.refused)?\.json$|^station/test/(refusal-codes\.test\.ts|pion-refusal-calls\.test\.ts|refusal-fixtures\.ts|fixtures/refusal-routes\.json)$|^scripts/check\.sh$'
+refusal_guard_paths='^pion/(station|station-main|station-host)/.*\.pion$|^station/src/.*\.ts$|^client/i18n/catalog/[^/]+/station(\.refused)?\.json$|^station/test/(refusal-catalog\.test\.ts|refusal-codes\.test\.ts|support/ops/(generic-key|notice-code)\.ts|pion-refusal-calls\.test\.ts|refusal-fixtures\.ts|fixtures/refusal-routes\.json)$|^scripts/check\.sh$'
 refusal_guard_but='_test\.pion$|_codec_gen\.pion$|(^|/)(i18n_catalog|catalog_gen[^/]*)\.pion$|^pion/(station|station-main|station-host)/(.*/)?(tests|integration|scripts)/|^station/src/.*\.test\.ts$'
 if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
    touches_but "$refusal_guard_paths" "$refusal_guard_but"; then
-  step --inline "station: refusal codes and Pion refusal calls" node --test --test-timeout=60000 station/test/refusal-codes.test.ts station/test/pion-refusal-calls.test.ts
+  step --inline "station: refusal codes and Pion refusal calls" node --test --test-timeout=60000 station/test/refusal-catalog.test.ts station/test/refusal-codes.test.ts station/test/pion-refusal-calls.test.ts
 fi
 
 # The cloud's tests on their own (part cloud-tests: CI's check-base, beside the station's and the core's checks, not

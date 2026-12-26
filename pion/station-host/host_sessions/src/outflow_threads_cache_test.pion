@@ -387,7 +387,10 @@ test "outflow-threads-cache: what is kept stays within its bounds" (w : World) {
   for i in 0..<20 {
     let _ = ot_cached(reads, dir, ot_whole(), "aux" + i.to_string(), OT_NOW)
     let (n, bytes) = readops_usage::outflow_threads_cache_size()
-    ot_check(n <= 2048 && bytes <= 16777216, "bounded: " + n.to_string())
+    ot_check(
+      n <= readops_usage::OUTFLOW_THREADS_MAX_THREADS && bytes <= readops_usage::OUTFLOW_THREADS_MAX_BYTES,
+      "bounded: " + n.to_string(),
+    )
   }
   // (the latest kept: given as kept)
   let (h, _, _) = ot_counted(reads, fn() { let _ = ot_cached(reads, dir, ot_whole(), "aux19", OT_NOW) })
@@ -672,6 +675,80 @@ test "outflow-threads-cache: InFlight bypasses unconditionally without erasing c
 
   conn_b.close()
   conn_a.close()
+  writer.close()
+  ot_rm(dir)
+}
+
+test "outflow-threads-cache: confirmed external invalidation with empty fresh_own overwrites stale entry atomically" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let dir = ot_dir("drop-empty")
+  let path = dir + "/stillfail.db"
+  let writer = ot_store(dir)
+  ot_ok(writer.run("UPDATE sessions SET model = 'orig-p1-s2' WHERE key = 's2'", []), "seed s2 orig")
+  ot_check(writer.set_journal_wal().is_ok(), "wal")
+  let reads = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ask_about = ot_ask([("since", base_codec::json_int(0)), ("threads", base_codec::json_arr([base_codec::json_int(OT_ABOUT_OTHER)]))], "Untitled", "https://still.fail")
+  let ask2 = ot_ask_thread2()
+
+  // 1) ext_token Changed + own_only == false (fresh_own empty) overwrites stale entry with empty 0/0 record,
+  //    so a concurrent request with pre-sampled timestamp T+14999 reads the fresh model.
+  let _ = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW)
+  ot_check(readops_usage::outflow_threads_cache_size().0 > 0, "1 warmed")
+  let ext1 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext1") }
+  ot_check(ext1.exec("UPDATE sessions SET model = 'ext-p1-new' WHERE key = 's2'").is_ok(), "ext1 write")
+  let _ = ext1.close()
+  let _ = ot_cached(reads, dir, ask_about, "aux", OT_NOW + 15000L)
+  ot_check(readops_usage::outflow_threads_cache_size().0 == 0, "1 Changed with empty fresh_own cleared stale threads")
+  let got1 = ot_cached(reads, dir, ask2, "aux", OT_NOW + 14999L)
+  ot_check(got1.contains("ext-p1-new") && !got1.contains("orig-p1-s2"), "1 pre-sampled T+14999 saw fresh model: " + got1)
+
+  // 2) ext_token == None (data_version mismatch) + own_only == false overwrites stale entry with empty 0/0 record,
+  //    so a pre-sampled T+114999 request sees the fresh model.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  ot_ok(writer.run("UPDATE sessions SET model = 'dv-p1-orig' WHERE key = 's2'", []), "seed s2 dv orig")
+  let _ = reads.external_write_token()
+  ot_with_in_flight_barrier(w, path, "no-such-ot-dv-drop", fn() -> Unit {
+    let _ = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW + 100000L)
+  })
+  ot_check(readops_usage::outflow_threads_cache_size().0 > 0, "2 warmed with ext_token None")
+  let ext2 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext2") }
+  ot_check(ext2.exec("UPDATE sessions SET model = 'dv-p1-new' WHERE key = 's2'").is_ok(), "ext2 write")
+  let _ = ext2.close()
+  let _ = ot_cached(reads, dir, ask_about, "aux", OT_NOW + 115000L)
+  ot_check(readops_usage::outflow_threads_cache_size().0 == 0, "2 dv mismatch with empty fresh_own cleared stale threads")
+  let got2 = ot_cached(reads, dir, ask2, "aux", OT_NOW + 114999L)
+  ot_check(got2.contains("dv-p1-new") && !got2.contains("dv-p1-orig"), "2 pre-sampled T+114999 saw fresh model: " + got2)
+
+  // 3) OutflowTouch::All (touched_since == None) + own_only == false overwrites stale entry with empty 0/0 record.
+  readops_usage::clear_outflow_threads_cache()
+  let _ = ot_cached(reads, dir, ot_whole(), "aux", OT_NOW + 200000L)
+  ot_check(readops_usage::outflow_threads_cache_size().0 > 0, "3 warmed")
+  ot_ok(writer.run("UPDATE sessions SET model = 'all-p1-new' WHERE key = 's2'", []), "all touch write")
+  let _ = ot_cached(reads, dir, ask_about, "aux", OT_NOW + 200001L)
+  ot_check(readops_usage::outflow_threads_cache_size().0 == 0, "3 touched_since None with empty fresh_own cleared stale threads")
+  let got3 = ot_cached(reads, dir, ask2, "aux", OT_NOW + 200002L)
+  ot_check(got3.contains("all-p1-new"), "3 saw updated model")
+
+  // 4) Real external write + InFlight bypass with own_only == false still preserves the warm entry
+  //    and increments inflight_bypass without ext_invalidations.
+  readops_usage::clear_outflow_threads_cache()
+  sql_db::clear_file_stamp_cache()
+  let _ = ot_cached(reads, dir, ask2, "aux", OT_NOW + 300000L)
+  ot_check(readops_usage::outflow_threads_cache_size().0 == 1, "4 warmed ask2")
+  let ext4 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext4") }
+  ot_check(ext4.exec("UPDATE sessions SET model = 'ext-during-inflight' WHERE key = 's2'").is_ok(), "ext4 write")
+  let _ = ext4.close()
+  let d40 = readops_usage::outflow_threads_cache_diag()
+  ot_with_in_flight_barrier(w, path, "no-such-ot-keep-about", fn() -> Unit {
+    let _ = ot_cached(reads, dir, ask_about, "aux", OT_NOW + 320000L)
+  })
+  let d41 = readops_usage::outflow_threads_cache_diag()
+  ot_check(d41.inflight_bypass == d40.inflight_bypass + 1 && d41.ext_invalidations == d40.ext_invalidations, "4 inflight_bypass +1 with 0 ext_invalidations")
+  ot_check(readops_usage::outflow_threads_cache_size().0 == 1, "4 InFlight preserved warm entry")
+
+  reads.close()
   writer.close()
   ot_rm(dir)
 }

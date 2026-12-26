@@ -260,6 +260,7 @@ fn Catalog::prewrite_dirty_leaves(
   stop : () -> Bool,
   stopped_err : String = "Archive cancelled",
   before_put : () -> Unit = fn() {},
+  on_abort : () -> Unit = fn() {},
 ) -> Result[Map[String, PrewrittenLeaf], String] {
   let out : Map[String, PrewrittenLeaf] = Map::new()
   let dirty_prefixes = self.dirty.keys()
@@ -295,7 +296,10 @@ fn Catalog::prewrite_dirty_leaves(
         }
       }
       Err(e) if stop() || e == stopped_err || e == s3_error_text(station_replica::S3ErrorKind::Cancelled) => return Err(e)
-      Err(_) => return Ok(out)
+      Err(_) => {
+        on_abort()
+        return Ok(out)
+      }
     }
   }
   Ok(out)
@@ -325,4 +329,21 @@ fn catalog_filter_prewritten(
     if !blocked { valid.set(p, pw) }
   }
   valid
+}
+
+fn catalog_broker_delete_ok(keys : Array[String], res : station_replica::S3DeleteResult) -> Result[Unit, String] {
+  let done : Map[String, Bool] = Map::new()
+  for k in res.deleted { done.set(k, true) }
+  for err in res.errors {
+    if err.code != "NoSuchKey" {
+      return Err("S3 DeleteObjects failed for " + err.key + " (" + err.code + ": " + err.message + ")")
+    }
+    done.set(err.key, true)
+  }
+  for k in keys {
+    if !done.contains(k) {
+      return Err("S3 DeleteObjects omitted " + k)
+    }
+  }
+  Ok(())
 }

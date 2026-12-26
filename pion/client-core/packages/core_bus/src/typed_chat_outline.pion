@@ -1,0 +1,13 @@
+// A chat's outline (`chatOutline`), as the core makes it and the app reads it, whole (`view_pipe.pion`).
+// Names and meanings match `shared/shapes/chat.ts` 1:1.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedOutlineElsewhere { pub key : String, pub after : Int64, pub at : Int64 }
+
+#derive(Eq, Json)
+pub struct TypedOutlineDay { pub date : String, pub day : String, pub seqs : Rows[Int64], pub elsewhere : Option[Rows[TypedOutlineElsewhere]] }
+
+#derive(Eq, Json)
+pub struct TypedChatOutlineView { pub days : Rows[TypedOutlineDay], pub count : Int, pub others : Bool, pub held : Int, pub of : Int, pub whole : Bool }

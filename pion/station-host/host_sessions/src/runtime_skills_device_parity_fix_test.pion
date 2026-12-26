@@ -416,6 +416,36 @@ test "F-33: claude_transcript_at and claude_bring_transcript verify and link tra
   let (kept_spec, kept_lost) = resolve_claude_resume_spec(w, planned_claude, home)
   debug_assert(!kept_lost, "found cross-cwd transcript must report resume_lost=false")
   debug_assert(kept_spec.args.contains("--resume") && kept_spec.args.contains("sess-moved"), "resolve_claude_resume_spec keeps --resume when transcript exists")
+  // One Claude Code was killed over before it wrote a message down: `--resume` finds no conversation in it.
+  let bare = home + "/projects/" + new_proj + "/sess-bare.jsonl"
+  let queued = "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"content\":\"{\\\"type\\\":\\\"user\\\"}\",\"sessionId\":\"sess-bare\"}\n"
+  crow.set("runtime_session_id", base_codec::json_str("sess-bare"))
+  let bare_spec = match plan(w, cdb, cdata, cassets, 8080, "", crow, None, true) {
+    Ok((spec, _, _)) => spec
+    Err(e) => panic("plan() failed for Claude bare: " + e)
+  }
+  let user = "{\"type\":\"user\",\"message\":{}}"
+  let long = StringBuilder::new()
+  while long.length() < CLAUDE_BARE_MAX_BYTES.to_int() { long.write_string(queued) }
+  let cases = [
+    ("", true),
+    (queued, true),
+    (queued + user + "\n", false),
+    // (not surely so: its session is kept)
+    (queued + user.slice(0, 20), false),
+    ("{\"type\":\"queue-op", false),
+    (queued + "not json\n", false),
+    (queued + "{\"type\":\"of-a-later-version\"}\n", false),
+    (queued + "{\"content\":1}\n", false),
+    (long.to_string(), false),
+  ]
+  for case in cases {
+    let (text, lost) = case
+    rsd_write(bare, text)
+    let (bare_next, bare_lost) = resolve_claude_resume_spec(w, bare_spec, home)
+    debug_assert(bare_lost == lost && bare_next.args.contains("--resume") != lost, "begun afresh only where it surely holds no message: " + text.slice(0, if text.length() < 200 { text.length() } else { 200 }))
+  }
+  debug_assert(!claude_transcript_bare(home + "/projects/" + new_proj) && !claude_transcript_bare(bare + ".none"), "one not read is taken to hold one")
   crow.set("runtime_session_id", base_codec::json_str("sess-missing"))
   let missing_spec = match plan(w, cdb, cdata, cassets, 8080, "", crow, None, true) {
     Ok((spec, _, _)) => spec

@@ -45,6 +45,18 @@ test "station-plan leaves the current build to the version check" {
   debug_assert(plan_bad_builds("16818,16817", "0") == "16818,16817", "unknown current")
 }
 
+test "self-heal omits unknown 0.1.0 builds from --bad-builds" {
+  let zero_fallback = parse("{\"pionVersion\":\"0.1.16818\",\"fallbackPionVersion\":\"0.1.0\"}")
+  let zero_pion = parse("{\"pionVersion\":\"0.1.0\",\"fallbackPionVersion\":\"0.1.16817\"}")
+  let both_zero = parse("{\"pionVersion\":\"0.1.0\",\"fallbackPionVersion\":\"0.1.0\"}")
+  debug_assert(current_build("", zero_pion) == "0", "unknown current still reports 0")
+  debug_assert(bad_builds(zero_fallback) == "16818", "skip 0.1.0 fallback")
+  debug_assert(bad_builds(zero_pion) == "16817", "skip 0.1.0 pion")
+  debug_assert(bad_builds(both_zero) == "", "skip both 0.1.0")
+  debug_assert(plan_bad_builds("16818,0", "16818") == "", "omit zero bad build")
+  debug_assert(plan_bad_builds("0,16817", "16818") == "16817", "keep positive bad build alongside zero")
+}
+
 test "same-version trials keep the breaker through publication and back off independently" (w : World) {
   let base = env_get(w, "TMPDIR").unwrap_or("/tmp") + "/heal-retry-" + pid().to_string()
   let run = base + "/run/"

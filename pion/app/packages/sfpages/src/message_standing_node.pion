@@ -8,12 +8,30 @@ import "utf16"
 import "view"
 
 // How an agent stands where its last turn left it (a notice's NoticeStanding), as a row of its own in the chat
-// (standing_row_node): its picture ringed as at work, what happened, how it goes on from there, and what may be done.
+// (standing_row_node): its picture ringed as at work, its name where the chat has others, what happened, how it goes on
+// from there, and what may be done.
 
 ///|
-/// Whose picture a row wears: the runtime's a notice is about (its installing, its software), else the agent's that
-/// stands (`key`), or whose turn the notice is of, or the chat's only one's; none of them, still.fail's own mark.
-fn standing_face(m : Option[sfbase::Message], key : String, v : sfbase::ChatView) -> StandingFace {
+/// Whose row it is: the agent's that stands (`key`), or whose turn the notice is of, or the chat's only one's.
+fn standing_agent(m : Option[sfbase::Message], key : String, v : sfbase::ChatView) -> Option[sfbase::Agent] {
+  for a in v.agents {
+    if key != "" && a.key == key { return Some(a) }
+  }
+  match m {
+    Some(n) => {
+      for a in v.agents {
+        if a.about is Some(seq) && seq >= n.seq && seq <= n.notice_last_seq { return Some(a) }
+      }
+    }
+    Option::None => ()
+  }
+  if v.agents.length() == 1 { Some(v.agents[0]) } else { Option::None }
+}
+
+///|
+/// Whose picture `agent`'s row wears: the runtime's its notice is about (its installing, its software), else its own;
+/// neither known, still.fail's mark.
+fn standing_face(m : Option[sfbase::Message], agent : Option[sfbase::Agent]) -> StandingFace {
   match m {
     Some(n) => {
       if n.install is Some(i) && i.runtime != "" { return .Agent("", i.runtime) }
@@ -21,18 +39,20 @@ fn standing_face(m : Option[sfbase::Message], key : String, v : sfbase::ChatView
     }
     Option::None => ()
   }
-  for a in v.agents {
-    if key != "" && a.key == key { return .Agent(a.maker, a.runtime) }
+  match agent {
+    Some(a) => .Agent(a.maker, a.runtime)
+    Option::None => .Agent("", "")
   }
-  match m {
-    Some(n) => {
-      for a in v.agents {
-        if a.about is Some(seq) && seq >= n.seq && seq <= n.notice_last_seq { return .Agent(a.maker, a.runtime) }
-      }
-    }
-    Option::None => ()
+}
+
+///|
+/// Who `agent`'s row says it is of: nobody in a chat of one, where it could be no other's; in one of several, whose
+/// pictures and words may be the same, its session and its name.
+fn standing_who(agent : Option[sfbase::Agent], v : sfbase::ChatView) -> Option[(String, String)] {
+  match agent {
+    Some(a) if v.agents.length() > 1 && a.who != "" => Some((a.key, a.who))
+    _ => Option::None
   }
-  if v.agents.length() == 1 { .Agent(v.agents[0].maker, v.agents[0].runtime) } else { .Agent("", "") }
 }
 
 ///|
@@ -132,8 +152,10 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
       Some(s) => (s.session, s.reason)
       Option::None => ("", "")
     }
+    let agent = standing_agent(m, key, v)
     return Standing::{
-      face: standing_face(m, key, v),
+      face: standing_face(m, agent),
+      who: standing_who(agent, v),
       ring: .Stopped,
       title: sf::t(switch_station_reason_key(reason)),
       goes: "",
@@ -174,8 +196,10 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
     Option::None => .NoClock
   }
   let (title, percent, note) = standing_under_way(n).unwrap_or((n.notice_words, Option::None, n.notice_note))
+  let agent = standing_agent(m, key, v)
   Standing::{
-    face: standing_face(m, key, v),
+    face: standing_face(m, agent),
+    who: standing_who(agent, v),
     ring: if runs {
       .Turns
     } else if goes_on {

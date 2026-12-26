@@ -1219,7 +1219,7 @@ test "connect.event hub inbox R7 P0: SlotWaiting keeps reassign pending across I
   debug_assert(remote_connect_learn(owner.data, "c1@hub", station_mesh::HUB_PEER, desc, wire_id="c1").is_ok(), "learn alias")
   // Keep `busy` occupying `cc` so `apply_cap_choice` selects borrowed `cc2` and waits in `SlotWaiting`.
   owner.borrow.lent.set(lend_key("cc2", ws), Ok(""))
-  let slot_ch : Channel[Result[String, String]] = Channel::new(1)
+  let slot_ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
   owner.borrow.slot_asking.set("chat", ("cc2", slot_ch))
 
   let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)

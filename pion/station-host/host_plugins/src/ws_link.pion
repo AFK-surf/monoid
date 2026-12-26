@@ -1,7 +1,8 @@
 // A connect plugin's or a speech-to-text session's WebSocket (`Effect::WsConnect`), made by the host as `egress.pion` makes a request: the URL
 // checked against the plugin's effective manifest (`wss://` alone where it allows no private address), its name
 // resolved once and every address checked (`check_resolved`: one private answer among public ones is a rebinding
-// attempt), the TLS connection made to a checked address verified for the name, never the name again. Its secret is
+// attempt), the TLS connection made to a checked address verified for the name, never the name again; or, where the
+// station goes out through a proxy, a tunnel of it by the name, as `egress.pion`'s requests go. Its secret is
 // added to the upgrade request by the host (`plan_secret`, the plugin never holds it) and kept in `given`, so nothing
 // echoing it is handed to the plugin. RFC 6455 client side (`websocket`): the upgrade's key and its answer checked,
 // every frame the host sends masked, a ping answered, a message at most `proto::MAX_WS_PAYLOAD`.
@@ -20,26 +21,30 @@ pub let WS_OPEN_MS : Int64 = 15000L
 let WS_HEAD_MOST : Int = 16384
 
 /// Where a socket goes once checked: the URL, the addresses its name resolved to (each checked) and the headers the
-/// host adds (the secret's, where one is asked for).
+/// host adds (the secret's, where one is asked for). Through `proxy` ("" for none) the name is not resolved here.
 pub struct WsTarget {
   pub url : proto::ParsedUrl
   pub ips : Array[String]
+  pub proxy : String
   pub headers : Array[proto::Header]
 }
 
-/// Checks `url` for plugin manifest `m` and resolves it once (`resolve(host, ms)`); the secret `secret_ref` names is
+/// Checks `url` for plugin manifest `m` and resolves it once (`resolve(host, ms)`), but where it goes through a proxy
+/// (`via(url)`, "" for none); the secret `secret_ref` names is
 /// asked of `secret(key, host)` and kept in `given`. Nothing is dialed here.
-pub fn ws_target(m : proto::Manifest, url : String, secret_ref : String, resolve : (String, Int) -> Result[Array[String], String], secret : (String, String) -> Result[Secret, proto::PolicyError], given : Array[String]) -> Result[WsTarget, proto::PolicyError] {
+pub fn ws_target(m : proto::Manifest, url : String, secret_ref : String, via : (String) -> String, resolve : (String, Int) -> Result[Array[String], String], secret : (String, String) -> Result[Secret, proto::PolicyError], given : Array[String]) -> Result[WsTarget, proto::PolicyError] {
   let u = proto::check_outbound(m, proto::NetKind::Ws, url)?
+  let proxy = via(url_of(u))
   let ips = match u.ip {
     Some(_) => [u.host]
+    None if proxy != "" => []
     None =>
     match resolve(u.host, 3000) {
       Ok(ips) => ips
       Err(e) => return Err(proto::policy_err("dns", e))
     }
   }
-  if ips.length() == 0 {
+  if ips.length() == 0 && proxy == "" {
     return Err(proto::policy_err("dns", "no address for " + u.host))
   }
   for ip in ips {
@@ -55,7 +60,7 @@ pub fn ws_target(m : proto::Manifest, url : String, secret_ref : String, resolve
     }
     headers.push(proto::Header::{ name: plan.header, value: plan.prefix + s.value })
   }
-  Ok(WsTarget::{ url: u, ips, headers })
+  Ok(WsTarget::{ url: u, ips, proxy, headers })
 }
 
 /// The upgrade request for `t` with key `key` (16 random bytes in base64).
@@ -204,22 +209,23 @@ pub fn payload_frame(payload : String, binary : Bool) -> Result[Bytes, String] {
   }
 }
 
-/// The station's sockets: names resolved by the system, the shell's TLS verified by Web PKI, every step ended at once
+/// The station's sockets, out by `via` (the station's proxy setting): names resolved by the system, the shell's TLS verified by Web PKI, every step ended at once
 /// by `wake` (the station's stop, or the connect's own).
-pub fn station_wire(wake : Int, secret : (String, String) -> Result[Secret, proto::PolicyError], clock : () -> Int64, reader : (Int64, Int64, String) -> Unit) -> Wire {
-  system_wire(wake, fn(h, ms) { host_native::lookup_all_timeout(h, ms) }, fn(ip, port, sni, ms) { host_native::sock_tls_dial(ip, port, sni, env_ca()?, wake, ms) }, secret, clock, reader)
+pub fn station_wire(wake : Int, via : (String) -> String, secret : (String, String) -> Result[Secret, proto::PolicyError], clock : () -> Int64, reader : (Int64, Int64, String) -> Unit) -> Wire {
+  system_wire(wake, via, fn(h, ms) { host_native::lookup_all_timeout(h, ms) }, fn(ip, port, sni, proxy, ms) { host_native::sock_tls_dial(ip, port, sni, env_ca()?, wake, ms, proxy~) }, secret, clock, reader)
 }
 
-/// Sockets of the shell: `resolve(host, ms)` a name's addresses, `dial(ip, port, sni, ms)` a TLS socket's handle to a
-/// checked address verified for the name. Each socket opened is read on a thread `reader(conn, handle, first bytes)`
+/// Sockets of the shell: `via(url)` the proxy one goes through ("" for none), `resolve(host, ms)` a name's addresses,
+/// `dial(ip, port, sni, proxy, ms)` a TLS socket's handle to a checked address (or the name, through `proxy`) verified
+/// for the name. Each socket opened is read on a thread `reader(conn, handle, first bytes)`
 /// starts (its handle alone crosses to it), which hands its events to the driver's inbox; the driver writes.
 /// `secret(key, host)` is the vault's word.
-pub fn system_wire(wake : Int, resolve : (String, Int) -> Result[Array[String], String], dial : (String, Int, String, Int) -> Result[Int64, String], secret : (String, String) -> Result[Secret, proto::PolicyError], clock : () -> Int64, reader : (Int64, Int64, String) -> Unit) -> Wire {
+pub fn system_wire(wake : Int, via : (String) -> String, resolve : (String, Int) -> Result[Array[String], String], dial : (String, Int, String, String, Int) -> Result[Int64, String], secret : (String, String) -> Result[Secret, proto::PolicyError], clock : () -> Int64, reader : (Int64, Int64, String) -> Unit) -> Wire {
   let handles : Map[Int64, Int64] = Map::new()
   let mut next = 0L
   Wire::{
     open: fn(m, url, secret_ref, given, deadline) {
-      let t = ws_target(m, url, secret_ref, resolve, secret, given)?
+      let t = ws_target(m, url, secret_ref, via, resolve, secret, given)?
       let key = new_key()
       let req = match upgrade_request(t, key) {
         Ok(r) => r
@@ -230,12 +236,12 @@ pub fn system_wire(wake : Int, resolve : (String, Int) -> Result[Array[String], 
         if ms <= 0L { Err("the socket took too long to open") } else { Ok(ms.to_int()) }
       }
       let mut why = "cannot connect to " + t.url.host
-      for ip in t.ips {
+      for ip in (if t.proxy != "" { [t.url.host] } else { t.ips }) {
         let ms = match left() {
           Ok(ms) => ms
           Err(e) => return Err(proto::policy_err("timeout", e))
         }
-        let h = match dial(ip, t.url.port, t.url.host, ms) {
+        let h = match dial(ip, t.url.port, t.url.host, t.proxy, ms) {
           Ok(h) => h
           Err(e) => {
             why = e

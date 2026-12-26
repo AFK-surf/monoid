@@ -73,9 +73,19 @@ pub fn chat_things_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatThin
   match view_said("chatThings", v) { Some(core_bus::TypedView::ChatThings(x)) => Some(x); _ => Option::None }
 }
 
+/// A chat's outline (`chatOutline`), none while not answered.
+pub fn chat_outline_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatOutlineView] {
+  match view_said("chatOutline", v) { Some(core_bus::TypedView::ChatOutline(x)) => Some(x); _ => Option::None }
+}
+
 /// An account going on in monoid (`handover`), none while not answered. It holds a request's nonce: never in `last_said`.
 pub fn handover_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHandoverView] {
   match view_said("handover", v) { Some(core_bus::TypedView::Handover(x)) => Some(x); _ => Option::None }
+}
+
+/// The workspaces a station is in (`memberships`), none while not answered. Sensitive: never in `last_said`.
+pub fn memberships_of(v : Option[codec::Json]) -> Option[core_bus::TypedMembershipsView] {
+  match view_said("memberships", v) { Some(core_bus::TypedView::Memberships(x)) => Some(x); _ => Option::None }
 }
 
 /// What a station offers for a preset (`presets`): its folders and the clones under way, none while not answered.
@@ -94,6 +104,11 @@ pub fn other_presets_of(v : Option[codec::Json]) -> Option[core_bus::TypedOtherP
 /// How this device reaches a station (`stationNet`), none while not answered or before a connection of its own is open.
 pub fn station_net_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationNet] {
   match view_said("stationNet", v) { Some(core_bus::TypedView::StationNet(x)) => Some(x); _ => Option::None }
+}
+
+/// A station's machine (`host`), none while not answered or where the core cannot read it.
+pub fn host_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHost] {
+  match view_said("host", v) { Some(core_bus::TypedView::Host(x)) => Some(x); _ => Option::None }
 }
 
 /// What the core has under way (`doing`), oldest first; none while not answered.
@@ -206,6 +221,11 @@ fn link_rooms_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedLinkRoom] {
   match view_said("linkRooms", v) { Some(core_bus::TypedView::LinkRooms(x)) => x.items.items; _ => ImmArray::new() }
 }
 
+/// The chats a workspace's plugins are connected to.
+pub fn plugin_chats_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedPluginChat] {
+  match view_said("pluginChats", v) { Some(core_bus::TypedView::PluginChats(x)) => x.items.items; _ => ImmArray::new() }
+}
+
 /// What the topic says of the workspace in view, followed as it changes. Read only where the plugin's page is.
 pub fn link_rooms_shown(src : Source) -> ImmArray[core_bus::TypedLinkRoom] {
   match workspace_in_view(src).0 {
@@ -247,4 +267,14 @@ fn tags_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedTagsView] {
 /// Every account's workspaces (`workspaces`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn workspaces_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspacesView] {
   match view_said("workspaces", v) { Some(core_bus::TypedView::Workspaces(x)) => Some(x); _ => Option::None }
+}
+
+/// A preview page's loading progress (`previewLoad`) as its struct, from the native bus, `last_said`, or JSON fixture.
+pub fn preview_load_of(v : Option[codec::Json]) -> Option[core_bus::TypedPreviewLoadView] {
+  match view_said("previewLoad", v) { Some(core_bus::TypedView::PreviewLoad(x)) => Some(x); _ => Option::None }
+}
+
+/// Stations that could be added to a workspace and any pairing under way (`joinable`). Sensitive: never in `last_said`.
+pub fn joinable_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedJoinableView] {
+  match view_said("joinable", v) { Some(core_bus::TypedView::Joinable(x)) => Some(x); _ => Option::None }
 }

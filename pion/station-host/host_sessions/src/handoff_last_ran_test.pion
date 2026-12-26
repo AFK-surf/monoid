@@ -49,11 +49,22 @@ fn lr_turn(s : LrStation, at : Int) -> Unit {
 
 /// Stages the chat of `from` on `to`; `old` is a sender from before it said where the agent ran last.
 fn lr_stage(w : World, from : LrStation, to : LrStation, now : Int64, old~ : Bool = false) -> NativeChatHandoffOutcome {
+  let out = lr_ask(w, from, [to], now, old~)
+  debug_assert(out.ok, "staged on " + to.id + ": " + out.error)
+  out
+}
+
+/// Asks the stations of `among`, the first first, to take the chat of `from`; a person asks one alone.
+fn lr_ask(w : World, from : LrStation, among : Array[LrStation], now : Int64, old~ : Bool = false, reason~ : String = "manual") -> NativeChatHandoffOutcome {
   let tid = match from.db.first("SELECT id FROM threads WHERE home=?1", [base_codec::json_str(LR_KEY)]) { Ok(Some(r)) => int_column(r, "id"); _ => panic("no thread") }
-  let cloud = base_codec::json_obj([("station", base_codec::json_str(to.id)), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
-  let made = csh_chat_make_job(from.dir, from.db, LR_KEY, tid, [(to.id, to.id)], now)
-  let job = NativeChatHandoffJob::{ ..made, here: from.id, here_name: from.id, reason: "manual", explicit_to: to.id }
-  let out = execute_native_chat_handoff_with(job, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+  let cands : Array[(String, String)] = []
+  for s in among { cands.push((s.id, s.id)) }
+  let made = csh_chat_make_job(from.dir, from.db, LR_KEY, tid, cands, now)
+  let job = NativeChatHandoffJob::{ ..made, here: from.id, here_name: from.id, reason, explicit_to: if reason == "manual" { among[0].id } else { "" } }
+  execute_native_chat_handoff_with(job, fn(dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    let mut to = among[0]
+    for s in among { if s.id == dest { to = s } }
+    let cloud = base_codec::json_obj([("station", base_codec::json_str(to.id)), ("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-1"))])
     let m = field(req, "method")
     if m == CONNECT_DESCRIBE_METHOD {
       return Ok(base_codec::json_obj([
@@ -70,8 +81,6 @@ fn lr_stage(w : World, from : LrStation, to : LrStation, now : Int64, old~ : Boo
     if m == HANDOFF_CHAT_ROWS { return handoff_handle_chat_rows(to.db, to.owner, to.dir, from.id, "ws-1", req, now) }
     Err("unexpected " + m)
   })
-  debug_assert(out.ok, "staged on " + to.id + ": " + out.error)
-  out
 }
 
 /// Moves the chat from `from` to `to`, all the way.
@@ -208,6 +217,80 @@ test "handoff_last_ran: a message nobody was told waits for the agent again as t
   lr_move(w, b, a, 20000L)
   debug_assert(lr_one(a, pending) == "3/1", "both wait on A again: " + lr_one(a, pending))
   debug_assert(lr_state(a) == "rt-a 0 0", "in its own session: " + lr_state(a))
+  a.db.close()
+  b.db.close()
+}
+
+/// Gives `s` a second account, before `prof-1` in its config: the one a pick takes. `prof-1`'s own config gets `own`.
+fn lr_second_account(w : World, s : LrStation, own~ : Array[(String, base_codec::Json)] = []) -> Unit {
+  let p = s.dir + "/config.json"
+  let cfg = match disk_json(w, p) { Ok(c) => c; Err(e) => panic(e) }
+  let one = values(prop(cfg, "profiles"))[0]
+  let mut two = one
+  for x in [("id", "prof-0"), ("name", "prof-0"), ("home", s.dir + "/home-prof-0")] { two = with_key(two, x.0, base_codec::json_str(x.1)) }
+  let mut first = one
+  for x in own { first = with_key(first, x.0, x.1) }
+  debug_assert(handoff_write_json(p, with_key(cfg, "profiles", base_codec::json_arr([two, first]))), "the config is written")
+  let _ = s.db.run("INSERT OR REPLACE INTO profile_status(profile, check_json, quota_json) SELECT 'prof-0', check_json, quota_json FROM profile_status WHERE profile='prof-1'", [])
+}
+
+fn lr_account(s : LrStation) -> String { lr_one(s, "SELECT profile AS v FROM sessions WHERE key=?1") }
+
+test "handoff_last_ran: a chat handed back goes on its own account though another would be picked" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("own")
+  let b = lr_station("own", "station-b")
+  lr_second_account(w, a)
+  lr_move(w, a, b, 10000L)
+  lr_move(w, b, a, 20000L)
+  debug_assert(lr_account(a) == "prof-1", "its own account: " + lr_account(a))
+  debug_assert(lr_state(a) == "rt-a 0 0", "and its own session: " + lr_state(a))
+  // (a turn ran elsewhere: nothing to go on with, so the pick is the ordinary one, which takes the other)
+  lr_move(w, a, b, 30000L)
+  lr_turn(b, 30000)
+  lr_move(w, b, a, 40000L)
+  debug_assert(lr_account(a) == "prof-0", "the ordinary pick: " + lr_account(a))
+  debug_assert(lr_state(a) == "- 1 1", "anew: " + lr_state(a))
+  a.db.close()
+  b.db.close()
+}
+
+test "handoff_last_ran: a chat handed back leaves its own account where that cannot take it, and starts anew" (w : World) {
+  station_sys::set_world(w)
+  let of = fn(tag : String, own : Array[(String, base_codec::Json)], sql : String) -> Unit {
+    let a = lr_first(tag)
+    let b = lr_station(tag, "station-b")
+    lr_move(w, a, b, 10000L)
+    lr_second_account(w, a, own~)
+    if sql != "" { lr_run(a, sql) }
+    lr_move(w, b, a, 20000L)
+    debug_assert(lr_account(a) == "prof-0", tag + ": another account: " + lr_account(a))
+    debug_assert(lr_state(a) == "- 1 1", tag + ": anew: " + lr_state(a))
+    a.db.close()
+    b.db.close()
+  }
+  of("off", [("enabled", base_codec::json_bool(false))], "")
+  of("model", [("disabledModels", base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")]))], "")
+  of("unlisted", [("model", base_codec::json_str("claude-opus-5-5")), ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5")]))], "UPDATE profile_status SET check_json='{\"state\":\"ok\",\"models\":[\"claude-opus-5-5\"]}' WHERE profile='prof-1' AND ?1<>''")
+  of("quota", [], "UPDATE profile_status SET quota_json='{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"minutes\":10080,\"usedPercent\":100,\"resetsAt\":9000000}]}', quota_at=15000 WHERE profile='prof-1' AND ?1<>''")
+  of("listed", [], "UPDATE sessions SET profiles='[\"prof-0\"]' WHERE key=?1")
+}
+
+test "handoff_last_ran: a way back called off leaves the chat on the account it had, whichever was picked for it" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("abort-own")
+  let b = lr_station("abort-own", "station-b")
+  lr_second_account(w, a)
+  lr_move(w, a, b, 10000L)
+  for old in [true, false] {
+    let out = lr_stage(w, b, a, 20000L, old~)
+    debug_assert(lr_account(a) == (if old { "prof-0" } else { "prof-1" }), "staged on: " + lr_account(a))
+    let req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(out.handoff_id)), ("session", base_codec::json_str(LR_KEY))])
+    debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req).is_ok(), "called off")
+    debug_assert(lr_account(a) == "prof-1" && lr_state(a) == "rt-a 0 0", "as it was: " + lr_account(a) + " " + lr_state(a))
+  }
+  lr_move(w, b, a, 30000L)
+  debug_assert(lr_account(a) == "prof-1" && lr_state(a) == "rt-a 0 0", "back for good: " + lr_account(a) + " " + lr_state(a))
   a.db.close()
   b.db.close()
 }

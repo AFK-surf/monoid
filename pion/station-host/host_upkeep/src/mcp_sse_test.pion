@@ -627,3 +627,150 @@ test "ManagedMcp call_tool cancels per-call SSE wait without closing shared stre
     host_native::sock_listen_close(listener)
   })
 }
+
+test "SseMcp request preserves queued reply and stream drop error across close and cancel" (w : World) {
+  let (listener, port) = match host_native::sock_listen_local() { Ok(v) => v; Err(e) => panic(e) }
+  let srv_stop = host_runtime::CancelToken::new()
+  let sse_out : Channel[String] = Channel::new(16)
+  let reply_seen : Channel[Int] = Channel::new(2)
+  let release_reply : Channel[Bool] = Channel::new(2)
+  let drop_seen : Channel[Int] = Channel::new(2)
+  let release_drop : Channel[Bool] = Channel::new(2)
+  let mut got_reply : Option[Result[String, String]] = None
+  let mut got_drop : Option[Result[String, String]] = None
+  let mut got_exit : Option[String] = None
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let wake = host_runtime::subscribe(srv_stop)
+      while !host_runtime::cancelled(srv_stop) {
+        let conn = match host_native::sock_accept(listener, wake, 0) { Ok(c) => c; Err(_) => break }
+        spawn(s, fn() -> Unit {
+          let (method, path, _, body) = match sse_unit_read_req(conn) {
+            Some(v) => v
+            None => { host_native::sock_close(conn); return }
+          }
+          if method == "GET" && path == "/sse" {
+            let _ = host_native::sock_write(conn, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n".to_bytes(), -1, 5000)
+            let _ = sse_unit_chunk(conn, "event: endpoint\ndata: /sse/post\n\n")
+            while !host_runtime::cancelled(srv_stop) {
+              match sse_out.recv() {
+                Some(msg) => { if !sse_unit_chunk(conn, msg) { break } }
+                None => break
+              }
+            }
+            let _ = host_native::sock_write(conn, "0\r\n\r\n".to_bytes(), -1, 5000)
+            host_native::sock_close(conn)
+            return
+          }
+          if method == "POST" && path == "/sse/post" {
+            let req = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => { host_native::sock_close(conn); return } }
+            let m = match base_codec::json_get(req, "method") { Some(Str(x)) => x; _ => "" }
+            let id = match base_codec::json_get(req, "id") { Some(Num(d, _)) => d.to_int(); _ => -1 }
+            if m == "tools/call" {
+              let params = base_codec::json_get(req, "params").unwrap_or(base_codec::json_obj([]))
+              let tname = match base_codec::json_get(params, "name") { Some(Str(x)) => x; _ => "" }
+              if tname == "reply_then_close" {
+                let _ = reply_seen.send(id)
+                let _ = release_reply.recv()
+              } else if tname == "drop_stream" {
+                let _ = drop_seen.send(id)
+                let _ = release_drop.recv()
+              }
+              let _ = host_native::sock_write(conn, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_bytes(), -1, 5000)
+              host_native::sock_close(conn)
+              return
+            }
+            let _ = host_native::sock_write(conn, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_bytes(), -1, 5000)
+            host_native::sock_close(conn)
+            if m == "initialize" {
+              let _ = sse_out.send("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + id.to_string() + ",\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{}}}\n\n")
+            } else if m == "tools/list" {
+              let _ = sse_out.send("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":" + id.to_string() + ",\"result\":{\"tools\":[{\"name\":\"drop_stream\",\"description\":\"drop\"}]}}\n\n")
+            }
+            return
+          }
+          host_native::sock_close(conn)
+        })
+      }
+      if wake >= 0 { host_runtime::unsubscribe(w, srv_stop, wake) }
+    })
+
+    // 1. A completed JSON-RPC reply queued before stream close must be returned, not masked as "cancelled".
+    let c1 = SseMcp::new("reply-race", "http://127.0.0.1:" + port.to_string() + "/sse", [], host_runtime::CancelToken::new())
+    let ep1 : Channel[Result[String, String]] = Channel::new(1)
+    let flag1 = SseEndpointFlag::{ seen: false }
+    let _ = c1.handle_event("endpoint", "/sse/post", ep1, flag1, fn() -> Unit {})
+    let res1 : Channel[Result[String, String]] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let r = match c1.call(w, "reply_then_close", base_codec::json_obj([]), timeout_ms=5000L) {
+        Ok(v) => Ok(base_codec::json_stringify(v))
+        Err(e) => Err(e)
+      }
+      let _ = res1.send(r)
+    })
+    match reply_seen.recv_timeout(5000L) {
+      Ok(Some(id)) => {
+        let _ = c1.handle_event("message", "{\"jsonrpc\":\"2.0\",\"id\":" + id.to_string() + ",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"sse-done\"}]}}", ep1, flag1, fn() -> Unit {})
+        c1.close()
+        let _ = release_reply.send(true)
+        got_reply = match res1.recv_timeout(5000L) { Ok(v) => v; Err(_) => None }
+      }
+      _ => { c1.close(); let _ = release_reply.send(true) }
+    }
+
+    // 2. Real pump_stream EOF mid-request must surface "SSE stream closed by server", not "cancelled".
+    let c2 = SseMcp::new("drop-race", "http://127.0.0.1:" + port.to_string() + "/sse", [], host_runtime::CancelToken::new())
+    match c2.open_stream(w, timeout_ms=5000L) {
+      Ok(stream_id) => {
+        let ep2 : Channel[Result[String, String]] = Channel::new(1)
+        let exit_ch : Channel[String] = Channel::new(1)
+        spawn(s, fn() -> Unit {
+          c2.pump_stream(w, stream_id, ep2, fn() -> Unit {}, fn(why : String) -> Unit { let _ = exit_ch.send(why) })
+        })
+        if c2.finish_connect(w, ep2, handshake_ms=5000L).is_ok() {
+          let res2 : Channel[Result[String, String]] = Channel::new(1)
+          spawn(s, fn() -> Unit {
+            let r = match c2.call(w, "drop_stream", base_codec::json_obj([]), timeout_ms=5000L) {
+              Ok(v) => Ok(base_codec::json_stringify(v))
+              Err(e) => Err(e)
+            }
+            let _ = res2.send(r)
+          })
+          match drop_seen.recv_timeout(5000L) {
+            Ok(Some(_)) => {
+              sse_out.close()
+              got_exit = match exit_ch.recv_timeout(5000L) { Ok(v) => v; Err(_) => None }
+              let _ = release_drop.send(true)
+              got_drop = match res2.recv_timeout(5000L) { Ok(v) => v; Err(_) => None }
+            }
+            _ => { sse_out.close(); let _ = release_drop.send(true) }
+          }
+        }
+        c2.close()
+      }
+      Err(_) => ()
+    }
+
+    sse_out.close()
+    release_reply.close()
+    release_drop.close()
+    host_runtime::cancel(srv_stop)
+    host_native::sock_listen_close(listener)
+  })
+
+  match got_reply {
+    Some(Ok(body)) => debug_assert(body.contains("sse-done"), "expected completed SSE reply body, got: " + body)
+    Some(Err(e)) => panic("completed SSE reply masked by close/cancel: " + e)
+    None => panic("reply_then_close call did not complete")
+  }
+  match got_exit {
+    Some(why) => debug_assert(why == "SSE stream closed by server", "expected pump_stream EOF exit, got: " + why)
+    None => panic("pump_stream on_exit did not fire")
+  }
+  match got_drop {
+    Some(Err(e)) => debug_assert(e == "SSE stream closed by server", "expected stream EOF error instead of cancelled, got: " + e)
+    Some(Ok(v)) => panic("stream drop must fail request, got: " + v)
+    None => panic("drop_stream call did not complete")
+  }
+}

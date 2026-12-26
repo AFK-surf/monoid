@@ -381,12 +381,12 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
 // as `reader` begins), its HTTP requests as a tool's are made, its secrets the workspace's own, all ended by `hard`
 // (`wake` its subscription).
 fn plugin_driver_ways(w : World, tools : host_plugins::PluginTools, ws : String, id : String, vault : Option[host_vault::VaultDoor], hard : host_runtime::CancelToken, wake : Int, may_dial : () -> Bool, reader : (Int64, Int64, String) -> Unit) -> (host_plugins::Wire, host_plugins::CallEnv) {
-  let net = match host_plugins::system_net(wake) {
+  let net = match host_plugins::system_net(wake, plugin_way_out) {
     Ok(n) => n
-    Err(e) => host_plugins::Net::{ resolve: fn(_h, _ms) { Err(e) }, send: fn(_a, _ms) { Err(e) } }
+    Err(e) => host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Err(e) }, send: fn(_a, _ms) { Err(e) } }
   }
   let secret = fn(key : String, host : String) { tools.connect_secret(w, ws, id, key, host, fn(item, h) { connect_vault(w, vault, ws, item, h) }, net, hard, fn(words) { io_eprintln(w, "plugins: " + words) }) }
-  let dialing = host_plugins::station_wire(wake, secret, host_plugins::wall_clock, reader)
+  let dialing = host_plugins::station_wire(wake, plugin_way_out, secret, host_plugins::wall_clock, reader)
   let wire = host_plugins::Wire::{
     open: fn(mm, url, secret_ref, given, dl) {
       if !may_dial() { return Err(proto::policy_err("stopped", "this plugin runs elsewhere now, or the station is stopping")) }

@@ -126,6 +126,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
     for attempt in 0..<3 {
       if self.is_stopping() { return Err("Archive cancelled") }
       if try_only && catalog_is_write_locked(t,first.ws,origin) { return Err(catalog_busy) }
+      let mod_seq0 = catalog_mod_seq(t,first.ws,origin)
       let sweep_seq0 = catalog_sweep_seq(t,first.ws,origin)
       let warm = dcu_warm_delete_batch(self,db,t,first.ws,origin,jobs,defer_shared=defer_shared)?
       let stopping = fn() { self.is_stopping() }
@@ -137,7 +138,8 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       let lock_res = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
         let cat = self.catalog(db,t,first.ws,origin)?
         del_cat = Some(cat)
-        if attempt < 2 && catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN {
+        let contended = dcu_catalog_changed(t,first.ws,origin,mod_seq0,warm.cat,cat)
+        if attempt < 2 && ((contended && warm.prewrite_aborted) || catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
           cat.release_caches()
           return Err(DCU_RETRY_PREWRITE)
         }
@@ -238,7 +240,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
       // `upkeep` runs `compact_due` at the same `now` right after `evict_round` sets `last_evict_at`;
       // avoid calling `yield_asks` after evictions in that round have started.
       let allow_yield = force || self.last_evict_at != Some(now)
-      for attempt in 0..<3 {
+      for attempt in 0..<4 {
         if self.is_stopping() { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
         if !force && catalog_is_write_locked(t, pair.0, pair.1) {
           failure = Some(catalog_busy)
@@ -266,7 +268,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           cmp_contended = catalog_mod_seq(t, pair.0, pair.1) != mod_seq0
           let cat = self.catalog(db,t,pair.0,pair.1)?
           locked_cat = Some(cat)
-          if attempt < 2 && catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN {
+          cmp_contended = dcu_catalog_changed(t, pair.0, pair.1, mod_seq0, warm.cat, cat)
+          if attempt < 3 && ((cmp_contended && warm.prewrite_aborted) || catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
             cat.release_caches()
             return Err(DCU_RETRY_PREWRITE)
           }
@@ -290,7 +293,26 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             }
             let swept = catalog_sweep_seq(t, pair.0, pair.1) != sweep_seq0
             let sweep = !force && sweep_due(db,cat,now)?
-            if !sweep && !cat.root_rows.contains("v:pending") && !cat.compaction_due(now,force)? { return Ok(()) }
+            let pending = cat.root_rows.contains("v:pending")
+            let due_dirty = cat.due_dirty_keys(now,force)?
+            let compact_due = due_dirty.length() > 0
+            if !sweep && !pending && !compact_due { return Ok(()) }
+            let mut has_unwarmed_dirty = false
+            for k in due_dirty {
+              if !warm.warmed_due_dirty.contains(k) {
+                has_unwarmed_dirty = true
+                break
+              }
+            }
+            let unwarmed_work = !pending && (
+              warm.snap.is_none() ||
+              (sweep && warm.prelisted.is_none()) ||
+              has_unwarmed_dirty
+            )
+            if attempt < 3 && cmp_contended && unwarmed_work {
+              cat.release_caches()
+              return Err(DCU_RETRY_PREWRITE)
+            }
             let t_mark0 = clock_monotonic_us() / 1000L
             self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
               cached_heads=warm.cached_heads,prelisted=warm.prelisted)?
@@ -353,13 +375,24 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
   Ok(())
 }
 
-fn Catalog::compaction_due(self : Catalog,now : Int64,force : Bool) -> Result[Bool,String] {
+fn catalog_dirty_row_due(row_val : String,now : Int64,force : Bool) -> Result[Bool,String] {
+  let fields = row_val.split(" ")
+  if fields.length() != 6 { return Err(catalog_bad) }
+  let at = base_codec::parse_int64_str(fields[0]).unwrap_or(-1L)
+  if at < 0L { return Err(catalog_bad) }
+  Ok(force || fields[1] == "1" || now - at >= 72000000L)
+}
+
+fn Catalog::due_dirty_keys(self : Catalog,now : Int64,force : Bool) -> Result[Array[String],String] {
+  let due : Array[String] = []
   for row in self.entries("d:")? {
-    let parts = row.1.split(" ")
-    if parts.length()!=6 { return Err(catalog_bad) }
-    if force || parts[1]=="1" || now-base_codec::parse_int64_str(parts[0]).unwrap_or(-1L)>=72000000L { return Ok(true) }
+    if catalog_dirty_row_due(row.1,now,force)? { due.push(row.0) }
   }
-  Ok(false)
+  Ok(due)
+}
+
+fn Catalog::compaction_due(self : Catalog,now : Int64,force : Bool) -> Result[Bool,String] {
+  Ok(self.due_dirty_keys(now,force)?.length() > 0)
 }
 
 let archive_prewrite_skip : String = "__archive_prewrite_skip__"

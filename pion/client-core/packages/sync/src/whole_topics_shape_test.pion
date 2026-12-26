@@ -240,3 +240,106 @@ test "tags as sent are TagsView: empty, plain, nextCursor, staleCursor" {
   sent(core_bus::TypedTagsView::{ items: core_bus::Rows::of([]), total: 2L, next_cursor: None, stale_cursor: Some(true) }, "staleCursor", false)
   sent(core_bus::TypedTagsView::{ items: core_bus::Rows::of([row]), total: 2L, next_cursor: Some("s:1:1"), stale_cursor: Some(true) }, "whole", true)
 }
+
+test "a chat's outline as sent is ChatOutlineView: empty, plain, with elsewhere, and whole=false" {
+  let sent = fn(v : core_bus::TypedChatOutlineView, what : String, full : Bool) {
+    ans_is("ChatOutlineView", "chatOutline", core_bus::TypedView::ChatOutline(v), what, full=full)
+  }
+  sent(present::chat_outline_value_meta([], base_codec::json_obj([]), [], 0, 0, true, 1791277200000L, 0, "en"), "empty", false)
+  let people = [present::PersonMeta::{ seq: 1, at: Some(1791270000000.0), author: "lin@example.com" }]
+  let plain = present::chat_outline_value_meta(people, base_codec::json_obj([("email", base_codec::json_str("lin@example.com"))]), [], 2, 5, false, 1791277200000L, 0, "zh")
+  if plain.others || plain.whole || plain.days.items[0].elsewhere is Some(_) { panic("plain outline") }
+  sent(plain, "plain", false)
+  let ext = present::chat_outline_value_meta(people, base_codec::json_obj([("email", base_codec::json_str("lin@example.com"))]), [], 5, 5, true, 1791277200000L, 0, "zh", elsewhere=[("s/1/0", 1, 1791270060000.0, "mei@example.com")])
+  if !ext.others || ext.count != 2 || !ext.whole { panic("ext outline") }
+  sent(ext, "with elsewhere", true)
+}
+
+test "a station's memberships as sent are MembershipsView: non-manager, workspace not read, cloud, rig, old cloud, old station, station-only" {
+  let sent = fn(v : core_bus::TypedMembershipsView, what : String, full : Bool) {
+    ans_is("MembershipsView", "memberships", core_bus::TypedView::Memberships(v), what, full=full)
+  }
+  let places = [views::MembershipPlace::{ id: "ws1", name: "Studio", role: Some("owner"), emoji: Some("🌿"), icon: Some("glyph:star") }]
+  let ws_doc = cst_parse("{\"name\":\"Studio\",\"stations\":[{\"id\":\"st1\"}],\"members\":[{\"role\":\"owner\",\"name\":\"Lin\",\"email\":\"lin@example.com\"}],\"station_memberships\":[{\"id\":\"st1\",\"workspaces\":[{\"workspace\":\"ws1\",\"workspace_name\":\"Studio\",\"home\":true,\"here\":true,\"owners\":[{\"name\":\"Lin\",\"email\":\"lin@example.com\"}]},{\"workspace\":\"\",\"workspace_name\":\"Peer\",\"home\":false,\"here\":false,\"mode\":\"tasks\",\"owners\":[{\"name\":\"Bo\",\"email\":\"bo@example.com\"}]}]}]}")
+  let held = cst_parse("{\"canJoin\":true,\"workspaces\":[{\"workspace\":\"ws1\",\"workspaceName\":\"Studio\",\"name\":\"Mac\",\"home\":true,\"mode\":\"full\"},{\"workspace\":\"ws2\",\"workspaceName\":\"Lab\",\"name\":\"mini\",\"home\":false,\"mode\":\"tasks\"}]}")
+  let env = fn(ws : Option[base_codec::Json], h : Option[base_codec::Json], err : Option[String]) {
+    views::MembershipsEnv::{ places, workspace: fn(_) { ws }, kept_memberships: fn(_) { None }, held: h, error: err, lang: "en" }
+  }
+  sent(views::project_memberships(env(Some(cst_parse("{\"stations\":[]}")), None, None), "ws1/st1"), "non-manager", false)
+  sent(views::project_memberships(env(None, None, None), "ws1/st1"), "workspace not read", false)
+  let cloud = views::project_memberships(env(Some(ws_doc), Some(held), None), "ws1/st1")
+  if !cloud.manages || !cloud.can_join || cloud.workspaces.items.length() != 2 || cloud.station_workspaces is None { panic("cloud memberships") }
+  sent(cloud, "cloud", true)
+  let rig_doc = cst_parse("{\"name\":\"Studio\",\"stations\":[],\"rigs\":[{\"id\":\"r1\"}]}")
+  let rig = views::project_memberships(env(Some(rig_doc), None, None), "ws1/r1")
+  if rig.unavailable is None || rig.can_join || rig.station_workspaces is Some(_) { panic("rig old cloud") }
+  sent(rig, "rig old cloud", false)
+  let old_cloud_doc = cst_parse("{\"name\":\"Studio\",\"stations\":[{\"id\":\"st1\"}]}")
+  sent(views::project_memberships(env(Some(old_cloud_doc), None, Some("offline")), "ws1/st1"), "old cloud error", false)
+  sent(views::project_memberships(env(Some(old_cloud_doc), Some(cst_parse("{\"old\":true}")), None), "ws1/st1"), "old station", false)
+  let st_only = views::project_memberships(env(Some(old_cloud_doc), Some(held), None), "ws1/st1")
+  if st_only.unavailable is None || st_only.workspaces.items.length() != 2 || st_only.station_workspaces is None { panic("station-only") }
+  sent(st_only, "station-only", false)
+}
+
+test "chatGpus as sent are ChatGpusView: empty, single, multi" {
+  let sent = fn(v : core_bus::TypedChatGpusView, what : String, full : Bool) {
+    ans_is("ChatGpusView", "chatGpus", core_bus::TypedView::ChatGpus(v), what, full=full)
+  }
+  let g1 = core_bus::TypedChatGpu::{
+    id: "g1", station: "ws1/st1", station_name: "Willow", profile: "colab", account: "lin@example.com",
+    title: "NVIDIA RTX PRO 6000 Blackwell", short_title: "RTX PRO 6000", note: "lin@example.com · G4 · 96 GB",
+    usage: "1h · 12.35 CU/h", info_end: "1h · 12.35 CU/h",
+  }
+  let g2 = core_bus::TypedChatGpu::{
+    id: "g2", station: "ws1/st2", station_name: "Maple", profile: "colab-2", account: "kai@example.com",
+    title: "NVIDIA L4", short_title: "L4", note: "kai@example.com · Maple · L4 · 24 GB",
+    usage: "30m · 4.24 CU/h", info_end: "30m · 4.24 CU/h",
+  }
+  sent(core_bus::TypedChatGpusView::{ items: core_bus::Rows::of([]), capsule_title: "", info_title: "", info_end: "" }, "empty", false)
+  sent(core_bus::TypedChatGpusView::{ items: core_bus::Rows::of([g1]), capsule_title: "RTX PRO 6000", info_title: "NVIDIA RTX PRO 6000 Blackwell", info_end: "1h · 12.35 CU/h" }, "single", false)
+  sent(core_bus::TypedChatGpusView::{ items: core_bus::Rows::of([g1, g2]), capsule_title: "2", info_title: "Colab GPU", info_end: "2 GPUs · 16.59 CU/h" }, "multi", true)
+}
+
+test "previewLoad as sent are TypedPreviewLoadView: empty, in-flight, ended ok, ended error" {
+  let sent = fn(v : core_bus::TypedPreviewLoadView, what : String, full : Bool) {
+    ans_is("PreviewLoadView", "previewLoad", core_bus::TypedView::PreviewLoad(v), what, full=full)
+  }
+  let ok = core_bus::TypedPreviewResource::{ id: 1, method: "GET", path: "/", since: 1795176343624L, status: Some(200), ended: Some(1795176343632L), error: None }
+  let inflight = core_bus::TypedPreviewResource::{ id: 2, method: "GET", path: "/style.css", since: 1795176343658L, status: None, ended: None, error: None }
+  let failed = core_bus::TypedPreviewResource::{ id: 3, method: "GET", path: "/err.js", since: 1795176343691L, status: None, ended: Some(1795176343700L), error: Some("cancelled") }
+  sent(core_bus::TypedPreviewLoadView::{ percent: 0, total: 0, finished: 0, failed: 0, resources: core_bus::Rows::of([]) }, "empty", false)
+  sent(core_bus::TypedPreviewLoadView::{ percent: 50, total: 2, finished: 1, failed: 0, resources: core_bus::Rows::of([ok, inflight]) }, "in-flight", false)
+  sent(core_bus::TypedPreviewLoadView::{ percent: 100, total: 1, finished: 1, failed: 0, resources: core_bus::Rows::of([ok]) }, "ended ok", false)
+  sent(core_bus::TypedPreviewLoadView::{ percent: 100, total: 3, finished: 3, failed: 1, resources: core_bus::Rows::of([ok, inflight, failed]) }, "ended error", true)
+}
+
+test "a workspace's joinable stations and pairing as sent are JoinableView: empty, loading, full, rig, locked, pairing" {
+  let sent = fn(v : core_bus::TypedJoinableView, what : String, full : Bool) {
+    ans_is("JoinableView", "joinable", core_bus::TypedView::Joinable(v), what, full=full)
+  }
+  sent(core_bus::TypedJoinableView::{ offered: false, loading: false, items: core_bus::Rows::of([]), pairing: None }, "empty", false)
+  sent(core_bus::TypedJoinableView::{ offered: false, loading: true, items: core_bus::Rows::of([]), pairing: None }, "loading", false)
+  let lock = core_bus::TypedJoinableLockSource::{ id: "ws3", name: "Lab", owner: true }
+  let item = core_bus::TypedJoinableStation::{
+    station: "ws2/st9", id: "st9", name: "mini", emoji: Some("🌿"), icon: Some("glyph:mini"),
+    workspace: "ws2", workspace_name: "Home", workspace_emoji: Some("🏠"), workspace_icon: Some("glyph:ws"),
+    online: true, line: "Home · Online", needs_lock: true, locked_workspaces: Some(core_bus::Rows::of([lock])),
+    rig: false, can_full: true,
+  }
+  let rig = core_bus::TypedJoinableStation::{
+    station: "ws2/r1", id: "r1", name: "box", emoji: None, icon: None,
+    workspace: "ws2", workspace_name: "Home", workspace_emoji: None, workspace_icon: None,
+    online: false, line: "Home · Tasks · Offline", needs_lock: false, locked_workspaces: None,
+    rig: true, can_full: false,
+  }
+  let pairing = core_bus::TypedStationPairing::{
+    stage: "asking", tasks: false, code: Some("K7M-4X2"),
+    install: Some("curl i"), install_windows: Some("irm i"), install_docker: Some("docker i"),
+    host: Some("studio"), os: Some("macOS"), about: Some("M4"), user: Some("lin"),
+    name: Some("studio"), station: Some("st3"), wrong: Some(true), error: Some("e"),
+    install_step: Some("failed"), install_why: Some("network"), unsigned: Some(true),
+  }
+  sent(core_bus::TypedJoinableView::{ offered: true, loading: false, items: core_bus::Rows::of([item]), pairing: Some(pairing) }, "full", true)
+  sent(core_bus::TypedJoinableView::{ offered: true, loading: false, items: core_bus::Rows::of([rig]), pairing: None }, "rig", false)
+}

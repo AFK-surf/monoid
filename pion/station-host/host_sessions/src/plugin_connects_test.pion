@@ -137,7 +137,7 @@ test "connect plugin (6): an external user's chat is shown and let call only its
 fn pcx_wire(sent : Array[String]) -> host_plugins::Wire {
   host_plugins::Wire::{
     open: fn(m, url, secret_ref, given, _d) {
-      let _ = host_plugins::ws_target(m, url, secret_ref, fn(_h, _ms) { Ok(["93.184.216.34"]) }, fn(_k, _h) { Ok(host_plugins::Secret::{ value: "tok-12345", active: fn() { true } }) }, given)?
+      let _ = host_plugins::ws_target(m, url, secret_ref, fn(_u) { "" }, fn(_h, _ms) { Ok(["93.184.216.34"]) }, fn(_k, _h) { Ok(host_plugins::Secret::{ value: "tok-12345", active: fn() { true } }) }, given)?
       Ok(1L)
     },
     send: fn(_c, text, _binary) {
@@ -158,7 +158,7 @@ test "connect plugin: end to end on the real module: a message out there is a ch
   pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"enabled\":true}]}".to_bytes(), 384), "seed profile config")
   let sent : Array[String] = []
   let now = 1700000000000L
-  let env = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "")) }, net: host_plugins::Net::{ resolve: fn(_h, _ms) { Err("") }, send: fn(_a, _ms) { Err("") } }, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } }
+  let env = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "")) }, net: host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Err("") }, send: fn(_a, _ms) { Err("") } }, stop: host_runtime::CancelToken::new(), now_ms: now, clock: fn() { now } }
   let taken : Array[Bool] = []
   let d = host_plugins::ConnectDriver::new(host_plugins::PluginTools::new(data, host_plugins::SyncBox::new()), "ws_a", m.id, m, crypto::sha256_hex(wasm), wasm, pcx_wire(sent), env, fn(msg) {
     taken.push(handle_connect_inbound_in_db(db, data, Some("ws_a"), now, plugin_inbound_event(msg)) == Ok(true))

@@ -183,7 +183,7 @@ for (const phone of [false, true]) {
     const userAgent = phone ? "iPhone" : "Macintosh";
     const used: string[] = [];
     const where = Object.assign(new URL("https://app.monoid.zone/join#first"), { assign: (url: string) => used.push(url) });
-    const buttons: { onclick: (() => void) | undefined }[] = [];
+    const buttons: { textContent?: string; onclick: (() => void | Promise<void>) | undefined }[] = [];
     const element = () => ({ append() {}, setAttribute() {}, replaceChildren() {}, onclick: undefined });
     const globals = globalThis as Record<string, unknown>;
     const set = (name: string, value: unknown) => {
@@ -196,7 +196,8 @@ for (const phone of [false, true]) {
     };
     set("location", where);
     set("navigator", { userAgent, clipboard: { writeText: async (url: string) => { used.push(url); } } });
-    set("window", { setTimeout: () => 0 });
+    const tab = Object.assign(new EventTarget(), { setTimeout: () => 0 });
+    set("window", tab);
     set("document", {
       documentElement: {}, head: element(), body: element(), getElementById: () => null,
       createElement(tag: string) {
@@ -209,9 +210,13 @@ for (const phone of [false, true]) {
     showJoin(planJoin(where, userAgent));
     const press = buttons[0]!.onclick!;
     const prefix = phone ? "https://app.monoid.zone/join#" : "monoid-beta://join#";
+    const prompt = buttons[0]!.textContent;
     for (const key of ["first", "second", "first", "second"]) {
       where.hash = key;
-      press();
+      tab.dispatchEvent(new Event("hashchange"));
+      if (phone) assert.equal(buttons[0]!.textContent, prompt);
+      await press();
+      if (phone) assert.notEqual(buttons[0]!.textContent, prompt);
       assert.equal(used.at(-1), prefix + key);
     }
     where.hash = "";

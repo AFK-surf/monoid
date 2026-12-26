@@ -266,6 +266,7 @@ test("a failed opening relay token clears pending opening state and stops counti
 
     await object.letRelayToken(true);
     assert.equal((await connecting).status, 500);
+    assert.equal((await load(h)).live.stations, 0, "failed opening immediately clears Directory live entry without waiting for a delivery");
 
     await alice("PATCH", `/v1/workspaces/${w}`, { name: "Hut" });
     await h.settled();
@@ -278,6 +279,100 @@ test("a failed opening relay token clears pending opening state and stops counti
   } finally {
     await h.close();
   }
+});
+
+test("a failed reconnect that bumped Directory gen keeps the existing socket able to clear live on close", async (t) => {
+  const h = await harness();
+  t.after(async () => {
+    await h.close();
+  });
+  const { station } = await setUp(h);
+  const dir = await directory(h);
+  const object = await h.object("STATIONS", station.id);
+
+  const first = await connect(h, station, "0.2.0");
+  await first.take();
+  assert.equal((await load(h)).live.stations, 1);
+  const openingsBefore = await dir.openings();
+
+  // Reconnect with a new version bumps Directory live.gen via stationConnected, then fails in relayToken.
+  await object.holdRelayToken();
+  const ts = h.now() + 1;
+  const failing = h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`),
+      "x-stillfail-version": "0.3.0",
+    },
+  });
+  await object.relayTokenHeld();
+  assert.equal(await dir.openings(), openingsBefore + 1, "reconnect bumped Directory gen");
+
+  await object.letRelayToken(true);
+  assert.equal((await failing).status, 500);
+  assert.equal((await load(h)).live.stations, 1, "original socket is still open so station stays live");
+
+  // When the original socket closes cleanly, it must release the bumped Directory gen rather than stranding live=1.
+  first.close();
+  assert.equal(await first.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0, "closing the original socket clears the bumped Directory live entry");
+});
+
+test("interleaved A/B/C reconnects re-register C after A adopts B's gen and closes cleanly", async (t) => {
+  const h = await harness();
+  t.after(async () => {
+    await h.close();
+  });
+  const { alice, w, station } = await setUp(h);
+  const dir = await directory(h);
+  const object = await h.object("STATIONS", station.id);
+  const openingsBefore = await dir.openings();
+
+  // 1. A reads state (gen = 1) and pauses in relayToken(station).
+  const holdA = await object.holdOneRelayToken();
+  const connA = connect(h, station, "0.2.0", h.now());
+  await object.relayTokenOneHeld(holdA);
+  assert.equal(await dir.openings(), openingsBefore + 1, "A registered gen 1");
+
+  // 2. B reads state (gen = 2), finishes signing, and opens.
+  const wsB = await connect(h, station, "0.2.0", h.now() + 1);
+  await wsB.take();
+  assert.equal(await dir.openings(), openingsBefore + 2, "B registered gen 2");
+  assert.equal((await load(h)).live.stations, 1);
+
+  // 3. C reads state while B is open (same version/caps reuses gen = 2) and pauses in relayToken(station).
+  const holdC = await object.holdOneRelayToken();
+  const connC = connect(h, station, "0.2.0", h.now() + 2);
+  await object.relayTokenOneHeld(holdC);
+  assert.equal(await dir.openings(), openingsBefore + 2, "C reused B's gen 2");
+
+  // 4. A resumes, adopts gen 2 from B, replaces B, and closes cleanly (deleting Directory live row for gen 2).
+  await object.letRelayTokenOne(holdA);
+  const wsA = await connA;
+  assert.equal(await wsB.closed, 4000, "A replaced B");
+  await wsA.take();
+  wsA.close();
+  assert.equal(await wsA.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0, "A closing cleanly released gen 2");
+
+  // 5. C resumes signing: its reused gen 2 was already released, so it must re-register with Directory before returning 101.
+  await object.letRelayTokenOne(holdC);
+  const wsC = await connC;
+  assert.equal((await wsC.take())[0].type, "state");
+  assert.equal(await dir.openings(), openingsBefore + 3, "C re-registered a fresh Directory gen");
+  assert.equal((await load(h)).live.stations, 1, "Directory has a live row for C");
+
+  // Subsequent workspace updates must reach C, and closing C cleanly must empty Directory live.
+  await alice("PATCH", `/v1/workspaces/${w}`, { name: "C-Live" });
+  assert.equal((await wsC.take()).at(-1).workspace_name, "C-Live");
+  wsC.close();
+  assert.equal(await wsC.closed, 1000);
+  await object.left();
+  assert.equal((await load(h)).live.stations, 0, "closing C clears its re-registered Directory live row");
 });
 
 test("what an object keeps is told whether or not it holds a socket: a station let go stops being one, a test channel let in", async () => {

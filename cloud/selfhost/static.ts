@@ -52,7 +52,7 @@ async function file(env: StaticEnv, path: string, method: string): Promise<Respo
   const answer = await env.FILES.fetch(new Request(`http://files${path}`, { method: method === "HEAD" ? "HEAD" : "GET" }));
   if (!answer.ok) {
     void answer.body?.cancel();
-    return isTransientStatus(answer.status) ? new Response("Upstream error", { status: answer.status }) : null;
+    return isTransientStatus(answer.status) ? new Response(method === "HEAD" ? null : "Upstream error", { status: answer.status }) : null;
   }
   // (the disk service lists a directory as JSON: not a file)
   if (answer.headers.get("content-type")?.startsWith("application/json") && !path.endsWith(".json")) {
@@ -110,20 +110,32 @@ export async function serveFiles(request: Request, env: StaticEnv): Promise<Resp
     found = got;
     status = 404;
   }
-  if (!found) return new Response("Not found", { status: 404 });
+  if (!found) return new Response(request.method === "HEAD" ? null : "Not found", { status: 404 });
   const headers = new Headers({ "content-type": typeOf(at) });
   for (const name of ["content-length", "last-modified"]) if (found.headers.has(name)) headers.set(name, found.headers.get(name)!);
   // (HSTS only over HTTPS: a cloud served over plain HTTP must not pin its host to a TLS it does not have)
   const secure = new URL(request.url).protocol === "https:";
   for (const rule of await headerRulesOf(env)) if (matches(rule.path, path)) for (const [name, value] of rule.headers) if (secure || name.toLowerCase() !== "strict-transport-security") headers.set(name, value);
+  if (request.method === "HEAD") void found.body?.cancel().catch(() => {});
   return new Response(request.method === "HEAD" ? null : found.body, { status, headers });
 }
 
 /** A page of the web app saying where this cloud's preview host is. */
-function withPreview(answer: Response, preview: string): Response {
-  if (!(answer.headers.get("content-type") ?? "").startsWith("text/html")) return answer;
+function withPreview(answer: Response, preview: string, head: boolean): Response {
+  if (!(answer.headers.get("content-type") ?? "").toLowerCase().startsWith("text/html")) return answer;
+  const headers = new Headers(answer.headers);
+  headers.delete("etag");
+  if (head) {
+    headers.delete("content-length");
+    void answer.body?.cancel().catch(() => {});
+    return new Response(null, { status: answer.status, statusText: answer.statusText, headers });
+  }
+  if (answer.status === 304) return new Response(null, { status: answer.status, statusText: answer.statusText, headers });
+  headers.delete("content-length");
   const meta = `<meta name="stillfail-preview" content="${preview.replace(/[&"<>]/g, "")}">`;
-  return new HTMLRewriter().on("head", { element: (head) => void head.prepend(meta, { html: true }) }).transform(answer);
+  return new HTMLRewriter()
+    .on("head", { element: (el) => void el.prepend(meta, { html: true }) })
+    .transform(new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers }));
 }
 
 export default {
@@ -132,6 +144,6 @@ export default {
     if (env.SITE === "admin") return serveAdmin(request, (r) => serveFiles(r, env));
     if (env.SITE !== "web") return serveFiles(request, env);
     const answer = await serveWeb(request, { PUBLIC_ORIGIN: env.PUBLIC_ORIGIN, PUBLIC_ORIGIN_ALIASES: env.PUBLIC_ORIGIN_ALIASES ?? undefined, BETA_ORIGIN: env.BETA_ORIGIN ?? undefined }, (r) => serveFiles(r, env));
-    return env.PREVIEW_ORIGIN ? withPreview(answer, env.PREVIEW_ORIGIN) : answer;
+    return env.PREVIEW_ORIGIN ? withPreview(answer, env.PREVIEW_ORIGIN, request.method === "HEAD") : answer;
   },
 } satisfies ExportedHandler<StaticEnv>;

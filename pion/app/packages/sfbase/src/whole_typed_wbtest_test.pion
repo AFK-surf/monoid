@@ -33,6 +33,11 @@ test "monoid.link's rooms told as a struct are read as their JSON is" {
   if rooms.length() != 1 || rooms[0].waiting.items.length() != 1 || rooms[0].at != 1796000000000L || rooms[0].session != "" { panic("a room") }
 }
 
+test "the chats plugins are connected to told as a struct are read as their JSON is" {
+  let chats = wtw_read("pluginChats", "{\"items\":[{\"station\":\"st1\",\"session\":\"s1\",\"plugin\":\"dev.example.a\",\"state\":\"stopped\",\"why\":\"w\",\"mine\":true}]}", plugin_chats_of)
+  if chats.length() != 1 || chats[0].state != "stopped" || chats[0].why != "w" || !chats[0].mine || chats[0].session != "s1" { panic("a chat") }
+}
+
 test "tags told as a struct are read via topic, read_held_found, view_mark, and last_said SWR" {
   let text = "{\"items\":[{\"name\":\"ui\",\"chatCount\":5},{\"name\":\"ops\",\"chatCount\":2}],\"total\":2,\"nextCursor\":\"s:1:2\"}"
   guard wtw_read("tags", text, tags_view_of) is Some(t) else { panic("none") }
@@ -82,6 +87,45 @@ test "tags told as a struct are read via topic, read_held_found, view_mark, and 
   chats_typed_lookup.v = was
 }
 
+test "chatGpus told as a struct are read via topic_value_held, view_mark, last_said, and web JSON read-back" {
+  let g1 = "{\"id\":\"g1\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"profile\":\"colab\",\"account\":\"lin@example.com\",\"title\":\"NVIDIA L4\",\"shortTitle\":\"L4\",\"note\":\"n\",\"usage\":\"u\",\"infoEnd\":\"5m · 4.24 CU/h\"}"
+  let text1 = "{\"items\":[" + g1 + "],\"capsuleTitle\":\"L4\",\"infoTitle\":\"NVIDIA L4\",\"infoEnd\":\"5m · 4.24 CU/h\"}"
+  let empty_text = "{\"items\":[],\"capsuleTitle\":\"\",\"infoTitle\":\"\",\"infoEnd\":\"\"}"
+  guard wtw_read("chatGpus", text1, parse_chat_gpus) is got1 && got1.items.length() == 1 else { panic("parse") }
+  if got1.capsule_title != "L4" || got1.info_title != "NVIDIA L4" || got1.info_end != "5m · 4.24 CU/h" || got1.items.items[0].id != "g1" { panic("fields") }
+  // Web / JSON wire read-back and legacy omitted-field fallback
+  if parse_chat_gpus(Some(tt_codec(text1))) != got1 { panic("web json read-back") }
+  if parse_chat_gpus(Some(tt_codec("{\"items\":[]}"))) != parse_chat_gpus(None) { panic("legacy fallback") }
+  let mark1 = codec::Json::String("view 21")
+  let mark0 = codec::Json::String("view 22")
+  guard core_bus::view_read("chatGpus", text1) is Some(v1) else { panic("v1") }
+  guard core_bus::view_read("chatGpus", empty_text) is Some(v0) else { panic("v0") }
+  last_said_set([])
+  dl_marked(mark1, v1, fn() { last_put(made_source(), "chatGpus", collections::ordered_map_new(), "chatGpus", mark1) })
+  if parse_chat_gpus(Some(mark1)) != got1 { panic("last_said") }
+  last_said_set([])
+  // topic_value_held over view_mark() string heads: holds last value during (None, None) reload and swaps on new mark
+  let mode = signals::signal(1)
+  let src = made_source(topic=fn(name, _params) {
+    if name != "chatGpus" { return Option::None }
+    match mode.get() { 1 => Some(mark1); 2 => Option::None; _ => Some(mark0) }
+  })
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, mark1) { Some(v1) } else if physical_equal(v, mark0) { Some(v0) } else { was(v) }
+  }
+  let held = topic_value_held(src, "chatGpus", collections::ordered_map_new())
+  let holder = signals::watch(fn() { })
+  let read1 = holder.read(fn() { parse_chat_gpus(held.get()) })
+  if read1 != got1 { panic("held 1") }
+  mode.set(2)
+  if holder.read(fn() { parse_chat_gpus(held.get()) }) != got1 { panic("held during reload") }
+  mode.set(3)
+  if holder.read(fn() { parse_chat_gpus(held.get()) }) != parse_chat_gpus(None) { panic("held cleared") }
+  holder.stop()
+  chats_typed_lookup.v = was
+}
+
 test "a vault's items and an item's uses told as a struct are read as their JSON is, unlocked and locked" {
   let row = "{\"id\":\"i\",\"listed\":false,\"modes\":[],\"hosts\":[],\"kindText\":\"K\",\"agentText\":\"\",\"lineText\":\"\",\"howText\":\"\",\"lastsText\":\"\",\"shut\":[]}"
   for open in [true, false] {
@@ -116,4 +160,16 @@ test "a connect's candidates are those it came with, or read of its JSON" {
   if !physical_equal(typed, snap.candidates.items) || typed != plain || plain.length() != 1 { panic("typed and JSON differ") }
   // (not answered, no such connect as an older recording says it, the Hub's models)
   for v in [Option::None, Some(tt_codec("null")), Some(tt_codec("{\"hubModels\":[]}"))] { if connect_candidates_of(v).length() != 0 { panic("none") } }
+}
+
+test "a chat's outline told as a struct is read as its JSON is, including the last said" {
+  let text = "{\"days\":[{\"date\":\"2026-10-06\",\"day\":\"今天\",\"seqs\":[1,3],\"elsewhere\":[{\"key\":\"s/1/0\",\"after\":1,\"at\":1791270000000}]}],\"count\":3,\"others\":true,\"held\":4,\"of\":6,\"whole\":false}"
+  guard wtw_read("chatOutline", text, chat_outline_view_of) is Some(o) else { panic("none") }
+  if o.count != 3 || !o.others || o.held != 4 || o.of != 6 || o.whole || o.days.items[0].seqs.items != [1L, 3L].take_imm() { panic("its fields") }
+  let mark = codec::Json::String("view 1")
+  guard core_bus::view_read("chatOutline", text) is Some(view) else { panic("no view") }
+  last_said_set([])
+  dl_marked(mark, view, fn() { last_put(made_source(), "chatOutline", collections::ordered_map_new(), "chatOutline", mark) })
+  if chat_outline_view_of(Some(mark)) != Some(o) { panic("the one last said") }
+  last_said_set([])
 }

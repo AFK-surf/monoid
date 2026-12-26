@@ -12,9 +12,9 @@ fn sat_json(text : String) -> codec::Json {
 }
 
 test "each ask names its workspace and request, and carries only what it is for" {
-  let room = link_ui::StationRoom::{ request: "req-0001", inviter: true, task: "Plan the trip", inviter_name: "Lin", again: false }
+  let room = link_ui::StationRoom::{ request: "req-0001", inviter: true, task: "Plan the trip", inviter_name: "Lin", again: false, box_suite: 2 }
   let made = station_params(link_ui::StationAsk::Prepare(room), "ws1").stringify()
-  sat_must(made == "{\"workspace\":\"ws1\",\"action\":\"prepare\",\"request\":\"req-0001\",\"role\":\"inviter\",\"task\":\"Plan the trip\",\"inviterName\":\"Lin\",\"again\":false}", made)
+  sat_must(made == "{\"workspace\":\"ws1\",\"action\":\"prepare\",\"request\":\"req-0001\",\"role\":\"inviter\",\"task\":\"Plan the trip\",\"inviterName\":\"Lin\",\"again\":false,\"box_suite\":2}", made)
   let entered = station_params(link_ui::StationAsk::Enter("req-0001", "invite-1"), "ws1").stringify()
   sat_must(entered == "{\"workspace\":\"ws1\",\"action\":\"enter\",\"request\":\"req-0001\",\"token\":\"invite-1\"}", entered)
   let gone = station_params(link_ui::StationAsk::Cancel("req-0001"), "ws1").stringify()

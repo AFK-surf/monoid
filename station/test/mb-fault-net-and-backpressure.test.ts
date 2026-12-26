@@ -23,8 +23,8 @@ import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
 import { NO_STATION, mbStationBinary } from "./mb-harness.ts";
-import { loadMesh, type Connection } from "../src/mesh/native.ts";
-import { Reader } from "../src/mesh/wire.ts";
+import { loadMesh, type Connection } from "./support/mesh/native.ts";
+import { Reader } from "./support/mesh/wire.ts";
 import { GrantKey } from "./fake-control-plane.ts";
 import { givenElsewhere } from "./prereq.ts";
 

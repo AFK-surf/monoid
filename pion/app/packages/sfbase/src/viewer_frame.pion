@@ -25,6 +25,7 @@ fn image_near_params(vw : Viewer) -> Option[collections::OrderedMap[String, code
       let at = vw.gallery_at()
       if at != "" {
         p.set("at", codec::Json::String(at))
+        if vw.own_media_first { p.set("ownMediaFirst", codec::Json::True) }
       }
       match thread {
         Some(th) => p.set("thread", codec::Json::Number(th, Option::None))

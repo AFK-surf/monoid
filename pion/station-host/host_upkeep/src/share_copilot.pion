@@ -157,14 +157,24 @@ struct BorrowedCopilotEntry {
 
 struct BorrowedCopilotLeases {
   entries : Map[String, BorrowedCopilotEntry]
+  gens : Map[String, Int64]
 }
 
 fn BorrowedCopilotLeases::new() -> BorrowedCopilotLeases {
-  BorrowedCopilotLeases::{ entries: Map::new() }
+  BorrowedCopilotLeases::{ entries: Map::new(), gens: Map::new() }
 }
 
 fn BorrowedCopilotLeases::forget(self : BorrowedCopilotLeases, id : String) -> Unit {
   let _ = self.entries.remove(id)
+  self.gens.set(id, self.gens.get(id).unwrap_or(0L) + 1L)
+}
+
+fn BorrowedCopilotLeases::gen_of(self : BorrowedCopilotLeases, id : String) -> Int64 {
+  self.gens.get(id).unwrap_or(0L)
+}
+
+fn BorrowedCopilotLeases::rejected_of(self : BorrowedCopilotLeases, id : String) -> String {
+  match self.entries.get(id) { Some(e) => e.rejected; None => "" }
 }
 
 fn BorrowedCopilotLeases::entry(self : BorrowedCopilotLeases, id : String) -> BorrowedCopilotEntry {
@@ -371,7 +381,7 @@ fn Sharing::copilot_exchanged(self : Sharing, w : Option[World], identity : Stri
   }
 }
 
-fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id : String, rejected : String, reply : Channel[Result[CopilotLease, String]]) -> Unit {
+fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id : String, rejected : String, reply : host_runtime::WaitChan[Result[CopilotLease, String]]) -> Unit {
   let (p, host, share_id) = match borrowed_of(w, self.data, profile_id) {
     Some(b) if jstr(b.0, "runtime") == "copilot" => b
     _ => { let _ = reply.send(Err("No borrowed Copilot subscription")); self.wake_sessions(); return }
@@ -405,27 +415,29 @@ fn Sharing::borrow_copilot_lease(self : Sharing, w : Option[World], profile_id :
     None => ()
   }
   let pgen = self.pool_c.pool_gen.get(share_id).unwrap_or(0)
+  let lease_gen = self.borrowed_copilot.gen_of(share_id)
+  let eff_rejected = self.borrowed_copilot.rejected_of(share_id)
   let fields : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str("share.copilotLease")),
     ("caps", model_policy_caps()),
     ("policyFingerprint", base_codec::json_str(policy_fingerprint(p))),
     ("id", base_codec::json_str(share_id)),
   ]
-  if rejected != "" { fields.push(("rejected", base_codec::json_str(rejected))) }
+  if eff_rejected != "" { fields.push(("rejected", base_codec::json_str(eff_rejected))) }
   let req = base_codec::json_obj(fields)
   if self.is_pool_borrowed(share_id) {
     match self.pool_link_of(host, id=share_id) {
-      Some((host_ws, as_ws)) => self.ask(host, Some(host_ws), self.pool_decorate_request(req, as_ws), CopilotLeaseAsked(share_id, host, pgen, reply))
+      Some((host_ws, as_ws)) => self.ask(host, Some(host_ws), self.pool_decorate_request(req, as_ws), CopilotLeaseAsked(share_id, host, pgen, lease_gen, reply))
       None => { let _ = reply.send(Err("The shared Copilot subscription is no longer available")); self.wake_sessions() }
     }
     return
   }
   let ws = self.ask_in(w, share_id)
-  self.ask(host, ws, req, CopilotLeaseAsked(share_id, host, pgen, reply))
+  self.ask(host, ws, req, CopilotLeaseAsked(share_id, host, pgen, lease_gen, reply))
 }
 
-fn Sharing::copilot_lease_answered(self : Sharing, w : Option[World], share_id : String, pgen : Int, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, reply : Channel[Result[CopilotLease, String]]) -> Unit {
-  if self.pool_c.pool_gen.get(share_id).unwrap_or(0) != pgen {
+fn Sharing::copilot_lease_answered(self : Sharing, w : Option[World], share_id : String, pgen : Int, lease_gen : Int64, result : Result[host_mesh::PeerAnswer, String], unreached : Bool, reply : host_runtime::WaitChan[Result[CopilotLease, String]]) -> Unit {
+  if self.pool_c.pool_gen.get(share_id).unwrap_or(0) != pgen || self.borrowed_copilot.gen_of(share_id) != lease_gen {
     let _ = reply.send(Err("The shared Copilot subscription is no longer available"))
     self.wake_sessions()
     return

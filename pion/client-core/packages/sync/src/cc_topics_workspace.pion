@@ -293,7 +293,7 @@ fn ClientCore::station_rows_of(self : ClientCore, ws : String, host : TopicHost)
     let state = ask.state
     let cause = ask.cause
     let host_shaped = ask.host_shaped
-    let host_none = present::cj_none(host_shaped)
+    let host_none = host_shaped.is_none()
     // (made: of what is kept beside its overview, as the station's row reads it; `held`: what it read of it before)
     let make = fn(use_batch : Bool, held : Option[StationRowDb]) -> (base_codec::Json, Bool, Bool, Bool, StationRowDb) {
       self.overview_cache.station_rows_made += 1

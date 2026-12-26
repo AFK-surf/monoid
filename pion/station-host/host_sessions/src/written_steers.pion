@@ -23,6 +23,8 @@ fn written_ref_key(session : base_codec::Json, kind : Int, row : Map[String, bas
 fn written_steers_with(db : sql_db::Db, held : Map[String, HeldRunner], only~ : Option[base_codec::Json] = None) -> Result[Map[String, Bool], sql_db::SqlError] {
   let out : Map[String, Bool] = Map::new()
   let keys = match only { Some(Str(k)) => if held.contains(k) { [k] } else { [] }; _ => held.keys() }
+  // (a chat is held for its names alone too, written_ids.pion, where no steer was ever kept)
+  if keys.length() == 0 || !written_steers_kept(db)? { return Ok(out) }
   for key in keys {
     for r in db.all("SELECT session,kind,thread,n FROM written_steers WHERE session=?1", [base_codec::json_str(key)])? { out.set(written_ref_key(sql_db::row_val(r, "session"), int_column(r, "kind").to_int(), r), true) }
   }

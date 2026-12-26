@@ -301,7 +301,7 @@ test "net retry: a person's 重试 on a turn that waits is held by no circuit; a
   // (its own try was over and asks its lender for a place as it is pressed: no more in that try's queue)
   bpr_run(w, "retry-wait-slot", ["s1"], fn(s, engine, db, owner, told) {
     nr_waits(db, owner, "overloaded: server_overloaded", false, 0L)
-    owner.borrow.slot_asking.set("s1", (BPR_PROFILE, Channel::new(1)))
+    owner.borrow.slot_asking.set("s1", (BPR_PROFILE, host_runtime::WaitChan::new(1)))
     let _ = owner.waiting.remove("s1")
     let last = ma_row(db, "SELECT * FROM turns WHERE id='t-s1'")
     keep_auto(owner, "s1", BPR_PROFILE, WaitingWake(last, 600L))

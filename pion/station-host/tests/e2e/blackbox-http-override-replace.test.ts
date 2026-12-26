@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -189,7 +190,9 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
       assert.ok(existsSync(join(shData, "app.before-replace")), "official backup saved");
       const ov1 = JSON.parse(readFileSync(join(shApp, "OVERRIDE"), "utf8"));
       assert.equal(ov1.baseVersion, "0.1.11120");
+      assert.equal(ov1.baseBuild, 11120);
       assert.equal(ov1.kind, "overlay");
+      assert.equal(ov1.note, "hotfix 1");
       const cfg1 = JSON.parse(readFileSync(join(shData, "config.json"), "utf8"));
       assert.equal(cfg1.autoUpdate, false);
       assert.equal(cfg1.autoUpdateWhen.restoreAuto, true);
@@ -214,7 +217,28 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
       assert.equal(readFileSync(join(shData, "app.before-replace", "station", "main.js"), "utf8"), "// original\n");
 
       // 4c. SIGUSR2 handoff failure rolls back to bundle2.
-      const sleeper = spawn(process.execPath, ["-e", "process.on('SIGUSR2', () => { require('fs').writeFileSync(process.argv[1], 'crash'); }); setInterval(() => {}, 1000);", join(shData, "run", "handoff-failed")], { stdio: "ignore" });
+      // (a launcher that takes the signal, keeps the main.js in place then in `told`, and says its handover failed; back
+      // once it listens for it: a replacement refused before it told the launcher leaves no `told`)
+      const launcherThatFails = async (told: string) => {
+        const script = `const fs = require("fs");
+          const [main, told, failed] = process.argv.slice(1);
+          process.on("SIGUSR2", () => { fs.writeFileSync(told, fs.readFileSync(main)); fs.writeFileSync(failed, "crash"); });
+          console.log("ready"); setInterval(() => {}, 1000);`;
+        const child = spawn(process.execPath, ["-e", script, join(shApp, "station", "main.js"), told, join(shData, "run", "handoff-failed")], { stdio: ["ignore", "pipe", "ignore"] });
+        await new Promise<void>((done, fail) => {
+          child.stdout!.once("data", () => done());
+          child.once("error", fail);
+          child.once("exit", (code) => fail(new Error(`ended early (${code})`)));
+        });
+        return child;
+      };
+      const ended = async (child: Awaited<ReturnType<typeof launcherThatFails>>) => {
+        const gone = child.exitCode === null && child.signalCode === null ? once(child, "exit") : undefined;
+        child.kill("SIGKILL");
+        await gone;
+      };
+      const told3 = join(shDir, "told-of-patch3.js");
+      const sleeper = await launcherThatFails(told3);
       try {
         writeFileSync(join(shData, "run", "station.json"), JSON.stringify({ pid: sleeper.pid, startedAt: 1000, handoff: 1 }));
         const patch3 = join(shDir, "patch3.js");
@@ -227,9 +251,10 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
           });
         } catch { failed = true; }
         assert.equal(failed, true, "replace must fail on SIGUSR2 handoff-failed");
+        assert.equal(readFileSync(told3, "utf8"), "// broken\n", "the launcher was told with the patch in place");
         assert.equal(readFileSync(join(shApp, "station", "main.js"), "utf8"), "// bundle2\n", "rolled back to bundle2");
       } finally {
-        sleeper.kill("SIGKILL");
+        await ended(sleeper);
         rmSync(join(shData, "run", "station.json"), { force: true });
         rmSync(join(shData, "run", "handoff-failed"), { force: true });
       }
@@ -252,6 +277,34 @@ test("blackbox HTTP: OVERRIDE exposes metadata in GET /overview, refuses POST /u
       const cfgRev = JSON.parse(readFileSync(join(shData, "config.json"), "utf8"));
       assert.equal(cfgRev.autoUpdateWhen, undefined);
       assert.equal(cfgRev.autoUpdate, true);
+
+      // 4f. A first replacement whose handoff fails: no official backup left by it, config.json as it was.
+      const toldFirst = join(shDir, "told-of-first-bad.js");
+      const sleeperFirst = await launcherThatFails(toldFirst);
+      try {
+        writeFileSync(join(shData, "run", "station.json"), JSON.stringify({ pid: sleeperFirst.pid, startedAt: 2000, handoff: 1 }));
+        const patchBad = join(shDir, "patch-first-bad.js");
+        writeFileSync(patchBad, "// first-bad\n");
+        let firstFailed = false;
+        try {
+          execFileSync("sh", [join(shApp, "bin", "stillfail"), "replace", "--main", patchBad, "--until-pr", "9001"], {
+            env: { ...shEnv, STILLFAIL_REPLACE_ALLOW_PID: "1", STILLFAIL_REPLACE_WAIT: "5", STILLFAIL_REPLACE_POLL: "0.1" },
+            stdio: "pipe",
+          });
+        } catch { firstFailed = true; }
+        assert.equal(firstFailed, true, "first replace fails when handoff fails");
+        assert.equal(readFileSync(toldFirst, "utf8"), "// first-bad\n", "the launcher was told with the patch in place");
+        assert.equal(readFileSync(join(shApp, "station", "main.js"), "utf8"), "// original\n", "rolled back to the official release");
+        assert.equal(existsSync(join(shApp, "OVERRIDE")), false, "no OVERRIDE left after rollback");
+        assert.equal(existsSync(join(shData, "app.before-replace")), false, "no backup left by it");
+        const cfgFirst = JSON.parse(readFileSync(join(shData, "config.json"), "utf8"));
+        assert.equal(cfgFirst.autoUpdate, true, "autoUpdate restored");
+        assert.equal(cfgFirst.autoUpdateWhen, undefined, "autoUpdateWhen rolled back");
+      } finally {
+        await ended(sleeperFirst);
+        rmSync(join(shData, "run", "station.json"), { force: true });
+        rmSync(join(shData, "run", "handoff-failed"), { force: true });
+      }
     }
   } finally {
     await Promise.all(eps.map((e) => e.close()));

@@ -1,0 +1,412 @@
+// A copy brought back is not trusted (station/test/replica-path-escape-security.test.ts, its "restore: …" tests): what
+// it names is placed only in the rooms, transcripts and uploads of the sessions it brings, by the hashes its head
+// lists, never over a file here, never through a link, and again as strictly for a restore an older version left half
+// done. The copies here are written by hand, as no exporter would, and taken back by `--builder replica-restore`.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "crypto"
+import "host_native"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+extern "C" fn dup(fd : Int) -> Int
+extern "C" fn dup2(from : Int, to : Int) -> Int
+extern "C" fn close(fd : Int) -> Int
+extern "C" fn creat(path : Ptr, mode : Int) -> Int
+
+fn rrs_old() -> String { "/old/data" }
+
+fn rrs_gen() -> String { "1a2b3c-0123abcd" }
+
+fn rrs_room(key : String) -> String { rrs_old() + "/sessions/chat/" + key }
+
+fn rrs_hash(body : String) -> String { crypto::sha256_hex(body.to_bytes()) }
+
+fn rrs_q(s : String) -> String { base_codec::json_stringify(base_codec::json_str(s)) }
+
+/// What `run` ends with and what it writes to standard output, where a builder's one answer goes. Standard output is
+/// given back before anything is judged, so a failure is said where failures are.
+fn rrs_said(dir : String, run : () -> Int) -> (Int, String) {
+  let path = dir + "/said.txt"
+  let out = creat(path.as_cstr(), 384)
+  if out < 0 { panic("cannot make " + path) }
+  let kept = dup(1)
+  if kept < 0 {
+    let _ = close(out)
+    panic("cannot keep standard output")
+  }
+  if dup2(out, 1) != 1 {
+    let _ = close(kept)
+    let _ = close(out)
+    panic("cannot take standard output")
+  }
+  let code = run()
+  let back = dup2(kept, 1)
+  let kept_closed = close(kept)
+  let out_closed = close(out)
+  debug_assert(back == 1 && kept_closed == 0 && out_closed == 0, "standard output given back")
+  (code, rw3_read_text(path))
+}
+
+fn rrs_zst(dir : String, body : String) -> Bytes {
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let got = builders_core::ShellClient::new().shell_call_wait("zstd.compress", base_codec::json_obj([]), Some(body.to_bytes()))
+  host_native::release_shell()
+  match got { Ok((_, Some(b))) => b; _ => panic("zstd.compress") }
+}
+
+fn rrs_thread(id : Int) -> String {
+  let n = id.to_string()
+  "{\"r\":\"threads\",\"row\":{\"id\":" + n + ",\"surface\":\"ember\",\"channel\":\"C\",\"thread_ts\":\"" + n + ".1\",\"title\":\"t" + n + "\",\"created_by\":\"p@x\",\"created_at\":1}}"
+}
+
+fn rrs_session(key : String, workspace : String, runtime~ : String = "claude", id~ : String = "") -> String {
+  "{\"r\":\"sessions\",\"row\":{\"key\":" + rrs_q(key) + ",\"connect\":\"chat\",\"scope\":\"all\",\"runtime\":\"" + runtime + "\",\"profile\":\"p1\",\"workspace\":" + rrs_q(workspace) +
+  ",\"runtime_session_id\":" + (if id == "" { "null" } else { rrs_q(id) }) + ",\"token\":" + rrs_q("tok-" + key) + ",\"created_at\":1,\"last_active_at\":1,\"ws\":\"" + RW3_HOME + "\"}}"
+}
+
+fn rrs_link(thread : Int, key : String) -> String {
+  "{\"r\":\"thread_sessions\",\"row\":{\"thread\":" + thread.to_string() + ",\"session\":" + rrs_q(key) + ",\"connect\":\"chat\",\"joined_at\":1}}"
+}
+
+/// Message `thread` of chat `thread`, `paths` attached to it.
+fn rrs_entry(thread : Int, paths : Array[String]) -> String {
+  let n = thread.to_string()
+  let files : Array[String] = []
+  for p in paths { files.push("{\"name\":\"f\",\"size\":10,\"path\":" + rrs_q(p) + "}") }
+  "{\"r\":\"entries\",\"row\":{\"thread\":" + n + ",\"n\":" + n + ",\"ts\":\"" + n + ".1\",\"kind\":\"message\",\"author_kind\":\"person\",\"author\":\"p@x\",\"text\":\"hi\",\"attachments\":" + rrs_q("[" + files.join(",") + "]") + ",\"at\":1}}"
+}
+
+fn rrs_file(hash : String, size : Int, path : String) -> String {
+  "{\"file\":" + rrs_q(hash) + ",\"size\":" + size.to_string() + ",\"path\":" + rrs_q(path) + "}"
+}
+
+fn rrs_tr(path : String, chunk : String) -> String {
+  "{\"tr\":" + rrs_q(path) + ",\"mode\":420,\"chunks\":[" + rrs_q(chunk) + "]}"
+}
+
+fn rrs_put(path : String, body : Bytes) -> Unit {
+  let parts = path.split("/")
+  parts.truncate(parts.length() - 1)
+  debug_assert(station_sys::mkdir_p(parts.join("/")) && station_sys::write_file_mode(path, body), "write " + path)
+}
+
+struct RestoreAt {
+  /// Its own directory, and the one of it all.
+  root : String
+  base : String
+  data : String
+}
+
+fn RestoreAt::new(tag : String) -> RestoreAt {
+  let (root, base) = rw3_tmp("rrs-" + tag)
+  let data = base + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  rw3_open_db(data + "/stillfail.db").close()
+  RestoreAt::{ root: root, base: base, data: data }
+}
+
+fn RestoreAt::db(self : RestoreAt, work : (sql_db::Db) -> Unit) -> Unit {
+  let db = match sql_db::Db::attach(self.data + "/stillfail.db", 5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  work(db)
+  db.close()
+}
+
+fn RestoreAt::exec(self : RestoreAt, sql : String) -> Unit {
+  self.db(fn(db) { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) } })
+}
+
+/// The one column `x` of `sql`, a row a line.
+fn RestoreAt::rows(self : RestoreAt, sql : String) -> String {
+  let out : Array[String] = []
+  self.db(fn(db) {
+    match db.all(sql, []) {
+      Ok(rs) => { for r in rs { out.push(match sql_db::row_val(r, "x") { base_codec::Json::Str(s) => s; v => base_codec::json_stringify(v) }) } }
+      Err(e) => panic(e.message)
+    }
+  })
+  out.join("\n")
+}
+
+/// Writes the copy kept for it: `records` its one batch, `files` and `chunks` (hash and size) what its head lists,
+/// `blobs` the bytes under each hash.
+fn RestoreAt::copy(
+  self : RestoreAt,
+  records : Array[String],
+  files : Array[(String, Int)],
+  blobs : Array[(String, Bytes)],
+  merge~ : Bool = false,
+  chunks~ : Array[(String, Int)] = [],
+) -> Unit {
+  let gen = rrs_gen()
+  let copy = self.data + "/restore/copy"
+  let batch = rrs_zst(self.base + "/shell", "{\"v\":1,\"gen\":\"" + gen + "\",\"from\":1,\"to\":1,\"made\":1700000000000}\n" + records.join("\n") + (if records.length() > 0 { "\n" } else { "" }))
+  let name = "0000000001-0000000001-" + rrs_prefix(crypto::sha256_hex(batch), 8) + ".ndjson.zst"
+  rrs_put(copy + "/" + gen + "/log/" + name, batch)
+  let sizes = fn(of : Array[(String, Int)]) -> String {
+    let out : Array[String] = []
+    for f in of { out.push(rrs_q(f.0) + ":" + f.1.to_string()) }
+    "{" + out.join(",") + "}"
+  }
+  rrs_put(
+    copy + "/" + gen + "/head.json",
+    ("{\"v\":1,\"origin\":\"" + RW3_ORIGIN + "\",\"workspace\":\"" + RW3_HOME + "\",\"name\":\"laptop\",\"gen\":\"" + gen + "\",\"to\":1,\"dataDir\":\"" + rrs_old() + "\",\"batches\":[\"" + name + "\"],\"files\":" + sizes(files) +
+      ",\"runs\":[],\"transcriptFiles\":" + sizes(chunks) + "}").to_bytes(),
+  )
+  for b in blobs { rrs_put(copy + "/files/" + b.0, b.1) }
+  rrs_put(self.data + "/restore/ready.json", ("{\"origin\":\"" + RW3_ORIGIN + "\",\"workspace\":\"" + RW3_HOME + "\",\"gen\":\"" + gen + "\",\"name\":\"laptop\",\"from\":\"peer-1\"" + (if merge { ",\"merge\":true" } else { "" }) + "}").to_bytes())
+}
+
+/// Takes the copy back as the station starts, and says its outcome (`replica/restored.json`).
+fn RestoreAt::take_back(self : RestoreAt, now~ : Int64 = 1700000000000L) -> base_codec::Json {
+  let (code, said) = rrs_said(self.base, fn() -> Int {
+    builders_replica::run_replica_restore(["--builder", "replica-restore", "--now", now.to_string()], self.data + "/stillfail.db", self.data)
+  })
+  debug_assert(code == 0, "exit " + code.to_string() + ": " + said)
+  debug_assert(said.starts_with("{\"ready\":{") && said.contains("\"gen\":\"" + rrs_gen() + "\"") && said.ends_with("}\n"), "one line, the restore it took up: " + said)
+  match base_codec::json_parse(rw3_read_text(self.data + "/replica/restored.json")) { Ok(j) => j; Err(e) => panic(e) }
+}
+
+fn RestoreAt::remove(self : RestoreAt) -> Unit { let _ = remove_tree_under_root(self.root, self.base) }
+
+fn rrs_prefix(s : String, n : Int) -> String {
+  let b = s.to_bytes()
+  let out = Bytes::new(n)
+  for i in 0..<n { out[i] = b[i] }
+  out.to_string()
+}
+
+fn rrs_num(j : base_codec::Json, key : String) -> Int {
+  match base_codec::json_get(j, key) { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => panic(key + " in " + base_codec::json_stringify(j)) }
+}
+
+/// Where a session outside `<data>` keeps what is uploaded to it: `session-uploads/<the first 24 of its key's hash>`.
+fn rrs_managed(key : String, name : String) -> String { "/session-uploads/" + rrs_prefix(rrs_hash(key), 24) + "/" + name }
+
+test "restore security: a copy that names a place or a file it may not is refused whole" (w : World) {
+  host_shim::set_world(w)
+  let ok = "good-attachment"
+  let h = rrs_hash(ok)
+  let upload = rrs_room("a") + "/workspace/uploads/a.txt"
+  let refused = fn(name : String, path : String, hash : String, listed : Bool, link : Bool) -> Unit {
+    let at = RestoreAt::new("hard")
+    let outside = at.base + "/outside"
+    debug_assert(station_sys::mkdir_p(outside) && station_sys::mkdir_p(at.data + "/sessions/chat/a/workspace"), "mkdir")
+    if link { debug_assert(station_sys::symlink(outside, at.data + "/sessions/chat/a/workspace/uploads", is_dir=true), "link") }
+    at.copy(
+      [rrs_thread(1), rrs_session("chat:a", rrs_room("a") + "/workspace"), rrs_link(1, "chat:a"), rrs_entry(1, [path]), rrs_file(hash, 15, path)],
+      if listed { [(h, 15)] } else { [] },
+      [(h, ok.to_bytes())],
+    )
+    let out = at.take_back()
+    debug_assert(base_codec::json_get(out, "error") is Some(base_codec::Json::Str(_)), name + ": " + base_codec::json_stringify(out))
+    debug_assert(!rw3_exists(at.data + "/sessions/chat/a/workspace/.claude/settings.json") && !rw3_exists(outside + "/a.txt"), name + ": nothing placed")
+    at.remove()
+  }
+  refused("outside its data", "/etc/passwd", h, true, false)
+  refused("in a room, not its uploads", rrs_room("a") + "/workspace/.claude/settings.json", h, true, false)
+  refused("a hash that is a path", upload, "../evil", true, false)
+  refused("a hash its head does not list", upload, h, false, false)
+  refused("uploads here is a link", upload, h, true, true)
+}
+
+test "restore security: what no session of the copy owns is left out and its path taken from the message" (w : World) {
+  host_shim::set_world(w)
+  let at = RestoreAt::new("soft")
+  let ok = "good-attachment"
+  let h = rrs_hash(ok)
+  let bad = rrs_hash("expected-other")
+  let kept = at.data + "/sessions/chat/a/workspace/uploads/conflict.txt"
+  rrs_put(kept, "local-conflict".to_bytes())
+  let secret = at.base + "/host-secret.txt"
+  rrs_put(secret, "HOST-SECRET".to_bytes())
+  let note = rrs_zst(at.base + "/shell", "ann-pbtxt")
+  let chunk = crypto::sha256_hex(note)
+  let up = fn(n : String) -> String { rrs_room("a") + "/workspace/uploads/" + n }
+  let cross = rrs_room("b") + "/workspace/uploads/cross.txt"
+  let legacy = rrs_old() + "/uploads/legacy.txt"
+  let annotation = "/homes/p1/agy/.gemini/antigravity-cli/annotations/conv1.pbtxt"
+  at.copy(
+    [
+      // Its row says another chat's room; its own is by its key.
+      rrs_thread(1), rrs_session("chat:a", rrs_room("b") + "/workspace", runtime="agy", id="conv1"), rrs_link(1, "chat:a"),
+      rrs_entry(1, [up("good.txt"), up("tampered.txt"), up("conflict.txt"), cross, legacy, secret]),
+      rrs_thread(2), rrs_entry(2, [up("orphan.txt")]),
+      rrs_file(h, 15, up("good.txt")), rrs_file(bad, 7, up("tampered.txt")), rrs_file(h, 15, up("conflict.txt")),
+      rrs_file(h, 15, cross), rrs_file(h, 15, legacy), rrs_file(h, 15, up("orphan.txt")),
+      rrs_tr(rrs_old() + annotation, chunk),
+      rrs_tr(rrs_old() + "/transcripts/agy/conv1.jsonl", rrs_hash("omitted-chunk")),
+      rrs_tr(rrs_old() + "/transcripts/agy/unowned.jsonl", chunk),
+    ],
+    [(h, 15), (bad, 7)],
+    [(h, ok.to_bytes()), (bad, "TAMPER!".to_bytes()), (chunk, note)],
+    chunks=[(chunk, note.length())],
+  )
+  let out = at.take_back()
+  let said = base_codec::json_stringify(out)
+  debug_assert(base_codec::json_get(out, "error") is Some(base_codec::Json::Null) && rrs_num(out, "missing") >= 5, said)
+  let here = at.data + "/sessions/chat"
+  debug_assert(rw3_read_text(here + "/a/workspace/uploads/good.txt") == ok, "its own is back: " + said)
+  debug_assert(!rw3_exists(here + "/a/workspace/uploads/tampered.txt"), "bytes that are not its hash's")
+  debug_assert(rw3_read_text(kept) == "local-conflict", "the file here is kept")
+  debug_assert(!rw3_exists(here + "/b/workspace/uploads/cross.txt"), "another chat's room")
+  debug_assert(!rw3_exists(at.data + "/uploads/legacy.txt"), "uploads no session is known to own")
+  debug_assert(!rw3_exists(here + "/a/workspace/uploads/orphan.txt"), "named by a chat with no session")
+  debug_assert(rw3_read_text(at.data + annotation) == "ann-pbtxt", "what its CLI kept of its conversation")
+  debug_assert(!rw3_exists(at.data + "/transcripts/agy/unowned.jsonl"), "a transcript of no session of it")
+  let paths = at.rows("SELECT json_extract(a.value, '$.path') AS x FROM entries e, json_each(e.attachments) a WHERE e.thread = 1 ORDER BY a.key")
+  debug_assert(paths == here + "/a/workspace/uploads/good.txt\n" + here + "/a/workspace/uploads/tampered.txt\n" + kept + "\n\n\n", paths)
+  at.remove()
+}
+
+test "restore security: merged beside the chats here, a copy takes none of their conversations or files" (w : World) {
+  host_shim::set_world(w)
+  let at = RestoreAt::new("merge")
+  let ok = "good-attachment"
+  let h = rrs_hash(ok)
+  let own = at.base + "/local-ext.txt"
+  rrs_put(own, "local-keep".to_bytes())
+  at.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,runtime_session_id,token,created_at,last_active_at,ws) VALUES('chat:local','chat','all','agy','p1','" + at.data + "/sessions/chat/local/workspace','OwnedID','tok-local',1,1,'" + RW3_HOME + "');" +
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(10,'chat','CHAT','10.0',1);" +
+    "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(10,'chat:local','chat',1);" +
+    "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,attachments,at) VALUES(10,1,'10.0','message','person','u','keep','[{\"name\":\"local-ext.txt\",\"path\":\"" + own + "\",\"size\":10}]',1);",
+  )
+  let stolen = rrs_zst(at.base + "/shell", "stolen-tr")
+  let chunk = crypto::sha256_hex(stolen)
+  let dup_path = rrs_room("local") + "/workspace/uploads/dup.txt"
+  at.copy(
+    [
+      // The id of a conversation here in another case: one file on a disk that keeps no case.
+      rrs_thread(11), rrs_session("chat:imp", rrs_room("imp") + "/workspace", runtime="agy", id="ownedid"), rrs_link(11, "chat:imp"),
+      rrs_entry(10, [dup_path]), rrs_file(h, 15, dup_path), rrs_tr(rrs_old() + "/transcripts/agy/ownedid.jsonl", chunk),
+    ],
+    [(h, 15)],
+    [(h, ok.to_bytes()), (chunk, stolen)],
+    merge=true,
+    chunks=[(chunk, stolen.length())],
+  )
+  let out = at.take_back()
+  debug_assert(base_codec::json_get(out, "error") is Some(base_codec::Json::Null), base_codec::json_stringify(out))
+  debug_assert(at.rows("SELECT key AS x FROM sessions ORDER BY key") == "chat:imp\nchat:local", "the copy's chat beside the one here")
+  debug_assert(!rw3_exists(at.data + "/transcripts/agy/ownedid.jsonl"), "no transcript for a conversation that is here")
+  debug_assert(!rw3_exists(at.data + "/sessions/chat/local/workspace/uploads/dup.txt"), "no file put in the room of a chat here")
+  debug_assert(at.rows("SELECT attachments AS x FROM entries WHERE text = 'keep'").contains(own), "its message is as it was")
+
+  // Files an older version left to place, before it asked whose room each is in, are asked now.
+  let unowned = at.data + "/sessions/chat/unowned/workspace/uploads/x.txt"
+  let owned = at.data + "/sessions/chat/imp/workspace/uploads/y.txt"
+  let escape = at.base + "/restore-escape.txt"
+  at.exec(
+    "CREATE TABLE IF NOT EXISTS replica_restore_files (path TEXT PRIMARY KEY, hash TEXT NOT NULL) WITHOUT ROWID;" +
+    "CREATE TABLE IF NOT EXISTS replica_restore_transcripts (path TEXT PRIMARY KEY, room TEXT, mode INTEGER NOT NULL, chunks_json TEXT NOT NULL) WITHOUT ROWID;" +
+    "INSERT INTO replica_restore_files VALUES('" + unowned + "','" + h + "'),('" + owned + "','" + h + "'),('" + escape + "','" + h + "');" +
+    "INSERT INTO replica_restore_transcripts(path,room,mode,chunks_json) VALUES('" + rrs_old() + "/transcripts/agy/unowned.jsonl',NULL,420,'[\"" + chunk + "\"]')",
+  )
+  at.copy([], [(h, 15)], [(h, ok.to_bytes()), (chunk, stolen)], merge=true, chunks=[(chunk, stolen.length())])
+  let again = at.take_back()
+  debug_assert(!rw3_exists(unowned) && !rw3_exists(at.data + "/transcripts/agy/unowned.jsonl") && !rw3_exists(escape), "of no session: " + base_codec::json_stringify(again))
+  debug_assert(rw3_read_text(owned) == ok && rrs_num(again, "missing") == 3, "the one a session here owns is placed: " + base_codec::json_stringify(again))
+  at.remove()
+}
+
+test "restore security: a managed upload is brought back only for the session outside the data its own chat has" (w : World) {
+  host_shim::set_world(w)
+  let at = RestoreAt::new("managed")
+  let external = at.base + "/external-repo"
+  debug_assert(station_sys::mkdir_p(external), "mkdir")
+  at.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:local-external','chat','all','claude','p1','" + external + "','local-token',1,1,'" + RW3_HOME + "')")
+  let body = "attachment contents"
+  let h = rrs_hash(body)
+  let valid = rrs_managed("chat:imported", "0123456789ab/allowed.txt")
+  let not_its = [
+    rrs_old() + "/session-uploads/000000000000000000000000/forged.txt",
+    rrs_old() + rrs_managed("chat:other", "other-thread.txt"),
+    rrs_old() + rrs_managed("chat:local-external", "existing-session.txt"),
+    rrs_old() + rrs_managed("chat:internal", "internal-session.txt"),
+    // Its folder is no folder of the station's, whose names are twelve of a hash.
+    rrs_old() + rrs_managed("chat:imported", "not-station/nested.txt"),
+    rrs_old() + rrs_managed("chat:imported", "0123456789AB/upper.txt"),
+    rrs_old() + rrs_managed("chat:imported", "0123456789a/short.txt"),
+    external + "/uploads/external-repo.txt",
+  ]
+  let unbound = rrs_old() + rrs_managed("chat:imported", "unbound.txt")
+  let named : Array[String] = [rrs_old() + valid]
+  for p in not_its { named.push(p) }
+  let records = [
+    rrs_thread(1), rrs_thread(2), rrs_thread(3),
+    rrs_session("chat:imported", external), rrs_session("chat:other", external), rrs_session("chat:local-external", external),
+    rrs_session("chat:internal", rrs_room("internal") + "/workspace"),
+    rrs_link(1, "chat:imported"), rrs_link(1, "chat:local-external"), rrs_link(1, "chat:internal"), rrs_link(2, "chat:other"),
+    rrs_entry(1, named), rrs_entry(3, [unbound]), rrs_file(h, body.length(), unbound),
+  ]
+  for p in named { records.push(rrs_file(h, body.length(), p)) }
+  at.copy(records, [(h, body.length())], [(h, body.to_bytes())], merge=true)
+  let out = at.take_back()
+  let said = base_codec::json_stringify(out)
+  debug_assert(base_codec::json_get(out, "error") is Some(base_codec::Json::Null) && rrs_num(out, "files") == 1 && rrs_num(out, "missing") == not_its.length() + 1, said)
+  debug_assert(rw3_read_text(at.data + valid) == body, "its own session's: " + said)
+  // Each by its own path: one more file in the folder of the allowed one adds no folder.
+  for p in not_its {
+    let here = if p.starts_with(rrs_old() + "/") { at.data + p.slice(rrs_old().length(), p.length()) } else { p }
+    debug_assert(!rw3_exists(here), "placed: " + here)
+  }
+  debug_assert(!rw3_exists(at.data + rrs_managed("chat:imported", "unbound.txt")), "placed for a chat it was not joined to")
+  let placed = station_sys::read_dir(at.data + "/session-uploads").unwrap_or([])
+  debug_assert(placed.length() == 1 && !rw3_exists(external + "/uploads"), "no other folder made: " + placed.join(" "))
+  let blank = StringBuilder::new()
+  for _ in 0..<(not_its.length() + 1) { blank.write_string("\n") }
+  let paths = at.rows("SELECT json_extract(a.value, '$.path') AS x FROM entries e, json_each(e.attachments) a ORDER BY e.n, a.key")
+  debug_assert(paths == at.data + valid + blank.to_string(), paths)
+  at.remove()
+}
+
+test "restore security: managed uploads left to place are placed after a restart for whom they were allowed alone" (w : World) {
+  host_shim::set_world(w)
+  let body = "managed upload"
+  let h = rrs_hash(body)
+  let key = "chat:external"
+  let run = fn(mode : String, merge : Bool, legacy : Bool, placed : Int, missing : Int) -> Unit {
+    let at = RestoreAt::new("replay")
+    let external = at.base + "/external-repo"
+    debug_assert(station_sys::mkdir_p(external) && station_sys::mkdir_p(at.data + "/session-uploads"), "mkdir")
+    if merge { at.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(9,'ember','local','local-thread',1)") }
+    let own = rrs_managed(key, "allowed.txt")
+    let unbound = rrs_managed(key, "unbound.txt")
+    let folder = at.data + "/session-uploads/" + rrs_prefix(rrs_hash(key), 24)
+    // Its folder is a link out of the data for now: nothing is written through it, and it waits.
+    debug_assert(station_sys::symlink(external, folder, is_dir=true), "link")
+    at.copy(
+      [
+        rrs_thread(1), rrs_thread(2), rrs_session(key, external), rrs_link(1, key), rrs_entry(1, [rrs_old() + own]), rrs_entry(2, [rrs_old() + unbound]),
+        rrs_file(h, body.length(), rrs_old() + own),
+      ],
+      [(h, body.length())],
+      [(h, body.to_bytes())],
+      merge=merge,
+    )
+    let first = at.take_back()
+    debug_assert(base_codec::json_get(first, "pending") is Some(base_codec::Json::Bool(true)) && !rw3_exists(external + "/allowed.txt"), mode + " waits: " + base_codec::json_stringify(first))
+    debug_assert(station_sys::unlink(folder), "link gone")
+    if legacy {
+      // As a version from before left it: which paths a chat's own session may have was not asked.
+      at.exec(
+        "DROP TABLE replica_restore_meta; UPDATE entries SET attachments = '[{\"path\":\"" + at.data + unbound + "\"}]' WHERE text = 'hi' AND n = 2;" +
+        "INSERT INTO replica_restore_files VALUES('" + at.data + unbound + "','" + h + "')",
+      )
+    }
+    let out = at.take_back(now=1700000000001L)
+    let said = mode + ": " + base_codec::json_stringify(out)
+    debug_assert(base_codec::json_get(out, "error") is Some(base_codec::Json::Null) && rrs_num(out, "files") == placed && rrs_num(out, "missing") == missing, said)
+    debug_assert(!rw3_exists(at.data + unbound), said)
+    debug_assert(if placed == 1 { rw3_read_text(at.data + own) == body } else { !rw3_exists(at.data + own) }, said)
+    at.remove()
+  }
+  run("authorized merge", true, false, 1, 0)
+  run("older, into an empty store", false, true, 1, 1)
+  // An older merge did not write down which sessions came with it: none is taken for the copy's.
+  run("older merge", true, true, 0, 2)
+}

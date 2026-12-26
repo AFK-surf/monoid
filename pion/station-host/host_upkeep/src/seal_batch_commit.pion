@@ -273,6 +273,12 @@ fn seal_cleanup_stale_prewritten(
       }
     }
   }
+  for path in stager.prewrite_paths {
+    if path != "" && !stale_set.contains(path) {
+      stale_set.set(path, true)
+      stale_paths.push(path)
+    }
+  }
   if stale_paths.length() == 0 { return }
   if !seal_delete_paths_best_effort(arch, db, t, ws, last_cat, stale_paths) { return }
   let kept : Array[String] = []
@@ -429,7 +435,7 @@ fn seal_commit_pass(
   } else { plan.cat }
   if let Some(slot) = stats_cat { slot[0] = Some(cat) }
   if contended && allow_contended_retry &&
-  catalog_stale_prewritten_count(cat, stager.prewritten_leaves) >= CATALOG_STALE_PREWRITE_RETRY_MIN {
+  (stager.prewrite_aborted || catalog_stale_prewritten_count(cat, stager.prewritten_leaves) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
     stager.cat_snapshot.release_caches()
     plan.cat.release_caches()
     cat.release_caches()

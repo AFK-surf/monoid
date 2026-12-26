@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -103,15 +104,10 @@ fn outline_station(src : sfbase::Source, r : sfbase::ChatRef) -> String {
 
 ///|
 /// The messages people said in an outline (`value`, the core's `chatOutline`: its days' seqs), oldest first.
-fn outline_seqs(value : Option[codec::Json]) -> Array[Double] {
+fn outline_seqs(value : Option[core_bus::TypedChatOutlineView]) -> Array[Double] {
   let out : Array[Double] = []
-  for d in settings::items(value, "days") {
-    for q in settings::items(Some(d), "seqs") {
-      match q {
-        codec::Json::Number(seq, _) => out.push(seq)
-        _ => ()
-      }
-    }
+  if value is Some(o) {
+    for d in o.days.items { for seq in d.seqs.items { out.push(seq.to_double()) } }
   }
   out
 }
@@ -177,14 +173,11 @@ fn said_in_view(v : sfbase::ChatView) -> Array[Double] {
 
 ///|
 /// The external non-bot message keys in an outline (`value`, the core's `chatOutline`: its days' `elsewhere` keys), oldest first.
-fn outline_ext_keys(value : Option[codec::Json]) -> Array[String] {
+fn outline_ext_keys(value : Option[core_bus::TypedChatOutlineView]) -> Array[String] {
   let out : Array[String] = []
-  for d in settings::items(value, "days") {
-    for e in settings::items(Some(d), "elsewhere") {
-      let k = settings::text(Some(e), "key")
-      if k != "" {
-        out.push(k)
-      }
+  if value is Some(o) {
+    for d in o.days.items {
+      if d.elsewhere is Some(exts) { for ex in exts.items { if ex.key != "" { out.push(ex.key) } } }
     }
   }
   out
@@ -408,17 +401,17 @@ fn outline_rows_put(key : String, rows : collections::OrderedMap[Double, Outline
 fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, thread : Double, at : OutlineAt, close : () -> Unit, stint : Int, keyed : Bool, auto_focus? : Bool, follow? : () -> Double, follow_active? : () -> Bool, on_held? : (() -> Bool) -> Unit) -> Unit {
   let auto_focus = match auto_focus { Some(v2) => v2, None => true }
 
-  let value = fn() {
+  let value = fn() -> Option[core_bus::TypedChatOutlineView] {
     let st = match sfbase::chat_view_now(src, r) {
       Some(cv) => sfbase::chat_thread_station(r, cv)
       Option::None => r.station
     }
-    src.topic("chatOutline", outline_params(r, thread, station=st)).get().value
+    sfbase::chat_outline_view_of(src.topic("chatOutline", outline_params(r, thread, station=st)).get().value)
   }
   let searching = fn() { at.query.get() != "" }
   // (in a chat of more than one person: a face before the rows of those other than the viewer, a face's room before
   // the viewer's)
-  let others = fn() { settings::flag(value(), "others") }
+  let others = fn() { match value() { Some(o) => o.others; Option::None => false } }
   // its rows by their keys, as the core has them now
   let table : signals::Computed[(Array[String], collections::OrderedMap[String, OutlineRow])] = signals::computed(fn(_) {
     let keys : Array[String] = []
@@ -430,53 +423,39 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
         rows.set(k, row)
       }
     }
-    let found = searching()
-    let shown = if found { at.found.get() } else { value() }
-    for d in settings::items(shown, "days") {
-      // (a day by its key, not its heading nor where it is: 今天 is 昨天 tomorrow)
-      let day = settings::text(Some(d), "day")
-      if day != "" {
-        put("day/" + settings::text(Some(d), "date"), OutlineRow::RowDay(day))
-      }
-      if found {
+    if searching() {
+      for d in settings::items(at.found.get(), "days") {
+        // (a day by its key, not its heading nor where it is: 今天 is 昨天 tomorrow)
+        let day = settings::text(Some(d), "day")
+        if day != "" {
+          put("day/" + settings::text(Some(d), "date"), OutlineRow::RowDay(day))
+        }
         for it in settings::items(Some(d), "items") {
           let item = outline_item(it, true)
           let fk = if item.ext_key != "" { "found-ext/" + item.ext_key } else { "found/" + item.seq.to_int().to_string() }
           put(fk, .RowFound(item))
         }
-      } else {
-        let day_seqs : Array[Double] = []
-        for q in settings::items(Some(d), "seqs") {
-          match q {
-            codec::Json::Number(seq, _) => day_seqs.push(seq)
-            _ => ()
-          }
-        }
-        let day_ext : Array[(String, Double)] = []
-        for e in settings::items(Some(d), "elsewhere") {
-          let ek = settings::text(Some(e), "key")
-          if ek != "" {
-            day_ext.push((ek, settings::number(Some(e), "after")))
-          }
-        }
-        if day_ext.is_empty() {
-          for seq in day_seqs {
-            put("said/" + seq.to_int().to_string(), OutlineRow::RowSaid(seq))
-          }
-        } else {
-          let mut ei = 0
-          for seq in day_seqs {
-            while ei < day_ext.length() && day_ext[ei].1 < seq {
-              let (ek, after) = day_ext[ei]
-              put("ext/" + ek, OutlineRow::RowExt(ek, after))
+      }
+    } else if value() is Some(o) {
+      for d in o.days.items {
+        if d.day != "" { put("day/" + d.date, OutlineRow::RowDay(d.day)) }
+        match d.elsewhere {
+          Option::None => { for seq_i in d.seqs.items { put("said/" + seq_i.to_string(), OutlineRow::RowSaid(seq_i.to_double())) } }
+          Some(exts) => {
+            let mut ei = 0
+            for seq_i in d.seqs.items {
+              while ei < exts.items.length() && exts.items[ei].after < seq_i {
+                let ex = exts.items[ei]
+                if ex.key != "" { put("ext/" + ex.key, OutlineRow::RowExt(ex.key, ex.after.to_double())) }
+                ei += 1
+              }
+              put("said/" + seq_i.to_string(), OutlineRow::RowSaid(seq_i.to_double()))
+            }
+            while ei < exts.items.length() {
+              let ex = exts.items[ei]
+              if ex.key != "" { put("ext/" + ex.key, OutlineRow::RowExt(ex.key, ex.after.to_double())) }
               ei += 1
             }
-            put("said/" + seq.to_int().to_string(), OutlineRow::RowSaid(seq))
-          }
-          while ei < day_ext.length() {
-            let (ek, after) = day_ext[ei]
-            put("ext/" + ek, OutlineRow::RowExt(ek, after))
-            ei += 1
           }
         }
       }
@@ -720,7 +699,7 @@ fn outline_body(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, threa
         Option::None => false
       })
     } else {
-      value() is Some(_) && !settings::flag(value(), "whole")
+      match value() { Some(o) => !o.whole; Option::None => false }
     }
   }
   v.show(bringing, fn(n) { sf::panel_note_node(n, fn() { sf::t("web-main.outline.bringing") }, loc="src/sfpages/outline.pion@stillfail") }, loc="src/sfpages/outline.pion@stillfail")
@@ -944,11 +923,7 @@ fn said_now(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, rai
   let railed = match railed { Some(x) => x, None => false }
 
   match (railed, v.thread) {
-    (true, Some(th)) =>
-    { let subject = (src.topic("chatOutline", outline_params(r, th, station=sfbase::chat_thread_station(r, v))).get().value); match subject {
-      Option::Some(_) => { let o = subject; outline_seqs(o) }
-      Option::None => said_in_view(v)
-    } }
+    (true, Some(th)) => match sfbase::chat_outline_view_of(src.topic("chatOutline", outline_params(r, th, station=sfbase::chat_thread_station(r, v))).get().value) { Some(o) => outline_seqs(Some(o)); Option::None => said_in_view(v) }
     _ => said_in_view(v)
   }
 }

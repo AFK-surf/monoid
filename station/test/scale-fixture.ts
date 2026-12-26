@@ -1,4 +1,5 @@
-// A station's database at a size of a real one, for the scale gate: chats (each a session in a thread of its own),
+// The scale gate's fixture (support/scale/fixture.ts) made through the Node station's `Store`, for the tests that go on
+// writing with it: chats (each a session in a thread of its own),
 // what was said in them and the turns their agents took, some of them archived, written by the station's own writes
 // (`Store`: its triggers and the rows they keep beside), never by statements of the test's. Made of a clock the test
 // holds (`ScaleClock`, from `T0`) and of indexes alone: the same rows every run.
@@ -9,24 +10,9 @@
 // random token of `archive_last_meta` makes two makings' files differ by those bytes alone: what reads them is the same.
 import { Duration, Effect } from "effect";
 import type { Clock } from "effect";
+import { DAYS, SCALE_WS, type ScaleSize, T0 } from "./support/scale/fixture.ts";
 import { newMessage } from "../src/store/rows.ts";
 import { STILLFAIL_SURFACE, Store } from "../src/store/store.ts";
-
-/// The moment the fixture's "now" stands at as it is finished.
-export const T0 = 1_800_000_000_000;
-/// How far back its chats go.
-export const DAYS = 30;
-const DAY = 86_400_000;
-export const SCALE_WS = "01SCALE0000000000000000000";
-
-export type ScaleSize = { chats: number; archived: number; entries: number; turns: number };
-/// The sizes the gate measures: a size, and three times it, the real large station's (some 1,500 chats in a month
-/// and 12,000 turns: the one `outflowChats` was read on, 2026-12-10), and ten times it for the daily run.
-export const SIZES = {
-  one: { chats: 500, archived: 0.9, entries: 10, turns: 8 },
-  three: { chats: 1500, archived: 0.9, entries: 10, turns: 8 },
-  ten: { chats: 5000, archived: 0.9, entries: 10, turns: 8 },
-} as const satisfies Record<string, ScaleSize>;
 
 /// A clock whose time is the test's: what the store writes is dated by it.
 export class ScaleClock implements Clock.Clock {
@@ -43,6 +29,7 @@ export class ScaleClock implements Clock.Clock {
   sleep = (_d: Duration.Duration) => Effect.void;
 }
 
+const DAY = 86_400_000;
 const WORDS = ["好的，我先跑一遍测试再合。", "Looks good to me, merging after CI.", "需要你确认一下这个改动的范围。", "Rebased onto main; two conflicts fixed.", "测试全绿，等待评审。"];
 
 /// The store at `path` made at `size`: what it wrote, counted.

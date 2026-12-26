@@ -715,7 +715,7 @@ fn live_reopen_contended(
   if let Some(cs) = commit_stats { cs.cat = Some(cat) }
   if allow_contended_retry {
     if let Some(pw) = prewrite {
-      if catalog_stale_prewritten_count(cat, pw.leaves) >= CATALOG_STALE_PREWRITE_RETRY_MIN {
+      if pw.aborted || catalog_stale_prewritten_count(cat, pw.leaves) >= CATALOG_STALE_PREWRITE_RETRY_MIN {
         cat.release_caches()
         return Ok(None)
       }

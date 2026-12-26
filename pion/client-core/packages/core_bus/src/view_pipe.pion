@@ -10,7 +10,7 @@
 import "json"
 
 /// Whether topic `name`'s value is such a struct (`connectCandidates` of the Hub, and the `null` of a `connect`, a
-/// `stationNet` or a `hub` that is none, are told as JSON).
+/// `stationNet`, a `hub` or an unreadable `host` that is none, are told as JSON).
 pub fn is_view_topic(name : String) -> Bool {
   name == "usageWorkload" || name == "usage" || name == "usageRecap" || name == "stationMove" ||
   name == "connectCandidates" || name == "wsRecords" || name == "connects" || name == "connect" ||
@@ -21,9 +21,9 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "doing" || name == "downloads" || name == "connectFlow" ||
   name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
   name == "notices" || name == "archive" ||
-  name == "changelog" || name == "linkRooms" || name == "vaultItems" || name == "vaultUses" ||
-  name == "drive" || name == "handover" || name == "chatThings" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces"
+  name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "vaultItems" || name == "vaultUses" ||
+  name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -68,11 +68,14 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Archive(v) => ("archive", json::to_string(v))
     TypedView::Changelog(v) => ("changelog", json::to_string(v))
     TypedView::LinkRooms(v) => ("linkRooms", json::to_string(v))
+    TypedView::PluginChats(v) => ("pluginChats", json::to_string(v))
     TypedView::VaultItems(v) => ("vaultItems", json::to_string(v))
     TypedView::VaultUses(v) => ("vaultUses", json::to_string(v))
     TypedView::Drive(v) => ("drive", json::to_string(v))
     TypedView::Handover(v) => ("handover", json::to_string(v))
+    TypedView::Memberships(v) => ("memberships", strip_null_fields(json::to_string(v)))
     TypedView::ChatThings(v) => ("chatThings", json::to_string(v))
+    TypedView::ChatOutline(v) => ("chatOutline", strip_null_fields(json::to_string(v)))
     TypedView::Chats(v) => ("chats", chats_view_to_json(v))
     TypedView::Search(v) => ("search", search_view_to_json(v))
     TypedView::ChatSearch(v) => ("chatSearch", chat_search_view_to_json(v))
@@ -80,10 +83,14 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::History(v) => ("history", strip_null_fields(json::to_string(v), keep_md_in_content=true))
     TypedView::StationPart(v) => station_part_text(v)
     TypedView::Station(v) => ("station", strip_null_fields(json::to_string(v)))
+    TypedView::Host(v) => ("host", strip_null_fields(json::to_string(v)))
     TypedView::Chat(v) => ("chat", strip_null_fields(json::to_string(v), keep_md_in_content=true))
     TypedView::ChatLetters(v) => ("chatLetters", strip_null_fields(json::to_string(v), keep_md_in_content=true))
     TypedView::Tags(v) => ("tags", strip_null_fields(json::to_string(v)))
     TypedView::Workspaces(v) => { let sb = StringBuilder::new(); v.accounts.write_json(sb); ("workspaces", strip_null_fields(sb.to_string())) }
+    TypedView::ChatGpus(v) => ("chatGpus", json::to_string(v))
+    TypedView::PreviewLoad(v) => ("previewLoad", json::to_string(v))
+    TypedView::Joinable(v) => ("joinable", strip_null_fields(json::to_string(v)))
     _ => ("", "")
   }
 }
@@ -125,13 +132,18 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "notices" => read_as(text, fn(v : TypedNoticesView) -> TypedView { TypedView::Notices(v) }, unread)
     "archive" => read_as(text, fn(v : TypedArchiveView) -> TypedView { TypedView::Archive(v) }, unread)
     "tags" => read_as(text, fn(v : TypedTagsView) -> TypedView { TypedView::Tags(v) }, unread)
+    "chatGpus" => read_as(text, fn(v : TypedChatGpusView) -> TypedView { TypedView::ChatGpus(v) }, unread)
+    "previewLoad" => read_as(text, fn(v : TypedPreviewLoadView) -> TypedView { TypedView::PreviewLoad(v) }, unread)
     "changelog" => read_as(text, fn(v : TypedChangelogView) -> TypedView { TypedView::Changelog(v) }, unread)
     "linkRooms" => read_as(text, fn(v : TypedLinkRoomsView) -> TypedView { TypedView::LinkRooms(v) }, unread)
+    "pluginChats" => read_as(text, fn(v : TypedPluginChatsView) -> TypedView { TypedView::PluginChats(v) }, unread)
     "vaultItems" => read_as(text, fn(v : TypedVaultItemsView) -> TypedView { TypedView::VaultItems(v) }, unread)
     "vaultUses" => read_as(text, fn(v : TypedVaultUsesView) -> TypedView { TypedView::VaultUses(v) }, unread)
     "drive" => read_as(text, fn(v : TypedDriveView) -> TypedView { TypedView::Drive(v) }, unread)
     "handover" => read_as(text, fn(v : TypedHandoverView) -> TypedView { TypedView::Handover(v) }, unread)
+    "memberships" => read_as(text, fn(v : TypedMembershipsView) -> TypedView { TypedView::Memberships(v) }, unread)
     "chatThings" => read_as(text, fn(v : TypedChatThingsView) -> TypedView { TypedView::ChatThings(v) }, unread)
+    "chatOutline" => read_as(text, fn(v : TypedChatOutlineView) -> TypedView { TypedView::ChatOutline(v) }, unread)
     "chats" => read_as(text, fn(v : TypedChatsView) -> TypedView { TypedView::Chats(v) }, unread)
     "search" => read_as(text, fn(v : TypedSearchView) -> TypedView { TypedView::Search(v) }, unread)
     "chatSearch" => read_as(text, fn(v : TypedChatSearchView) -> TypedView { TypedView::ChatSearch(v) }, unread)
@@ -150,6 +162,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "stationPart updates" => rows_as(text, fn(v : Rows[TypedSoftwareVersion]) -> TypedView { TypedView::StationPart(TypedStationPart::Updates(v)) }, unread)
     "stationPart copies" => read_as(text, fn(v : TypedStationCopies) -> TypedView { TypedView::StationPart(TypedStationPart::Copies(v)) }, unread)
     "station" => read_as(text, fn(v : TypedStationView) -> TypedView { TypedView::Station(v) }, unread)
+    "host" => read_as(text, fn(v : TypedHost) -> TypedView { TypedView::Host(v) }, unread)
     "chat" => match read_as(text, fn(v : TypedChatView) -> TypedView { TypedView::Chat(v) }, unread) {
       Some(TypedView::Chat(v)) => match validate_chat_view(v) {
         Ok(ok) => Some(TypedView::Chat(ok))
@@ -165,6 +178,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
       _ => None
     }
     "workspaces" => rows_as(text, fn(v : Rows[TypedWorkspaceAccount]) -> TypedView { TypedView::Workspaces(TypedWorkspacesView::{ accounts: v }) }, unread)
+    "joinable" => read_as(text, fn(v : TypedJoinableView) -> TypedView { TypedView::Joinable(v) }, unread)
     _ => None
   }
 }

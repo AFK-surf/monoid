@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sf"
 
 // The workspace's stations: how this device says a machine's CPU, and what a station's page keeps while it is in the
@@ -38,6 +39,19 @@ pub fn meters_said(meters : Array[codec::Json], busy : Bool) -> Array[codec::Jso
         codec::Json::Object(turned)
       }
       _ => m
+    }
+  })
+}
+
+///|
+/// meters_said of a machine told as its struct (the `host` topic's).
+pub fn typed_meters_said(meters : ImmArray[core_bus::TypedMeter], busy : Bool) -> Array[core_bus::TypedMeter] {
+  collections::arr_map(meters.to_array(), fn(m) {
+    if busy && m.short == "CPU" {
+      let used = (100L - m.left).to_string()
+      core_bus::TypedMeter::{ ..m, remaining: sf::t("web-pages.stations.page.cpuBusyChip", args=[("percent", used)]), big: used }
+    } else {
+      m
     }
   })
 }

@@ -33,8 +33,8 @@ pub struct StationPageIn {
   mine : Bool
   in_beta : Bool
   home : Option[String]
-  /// Its machine as `present_host` makes it, through `Host`'s shape (null: none said, or none this core can read).
-  host : base_codec::Json
+  /// Its machine as `host_shaped_typed` makes it (`Host`'s shape; none: none said, or none this core can read).
+  host : Option[core_bus::TypedHost]
   /// A reading was said that this core cannot read (`isObject(hostRaw) && host === null`).
   host_unreadable : Bool
   /// How this device reaches it, as `present_way` says it (null before it was read).
@@ -143,11 +143,8 @@ pub fn station_page_view(
     station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c, late=late)
   } else if unreadable {
     i18n::tr(lang, "core-views.station.incompatible_short")
-  } else if !cj_none(input.host) {
-    let what = match cj_text(input.host, "identity") {
-      Some(t) => t
-      None => match cj_text(input.host, "os") { Some(t) => t; None => "" }
-    }
+  } else if input.host is Some(h) {
+    let what = if h.identity.length() > 0 { h.identity } else { h.os }
     let doing = if running > 0.0 {
       i18n::tr(lang, "core-views.station.running", args=[("n", ch_num_text(running))])
     } else {
@@ -209,9 +206,21 @@ pub fn station_page_view(
   let ov_typed = match (overview, station_overview) {
     (Some(_), Some(o)) if read.is_some() && decorated.is_some() => o
     (Some(o), _) => {
-      let ps = station_profiles_of_profiles(fallback_profiles.unwrap_or(core_bus::Rows::of([])))
-      let mls = logins_offered_typed(cj_arr(o, "machineLogins"), cj_arr(o, "profiles"), oc)
-      core_bus::station_overview_of(shown, profiles=ps, machine_logins=mls)
+      let made = overview_shown_with_typed(o, oc, s.address)
+      core_bus::station_overview_of(
+        shown,
+        profiles=station_profiles_of_profiles(made.profiles),
+        machine_logins=made.machine_logins,
+        archiving=made.archiving,
+        updates=made.updates,
+        copies=made.copies,
+        connects=made.connects,
+        processes=made.processes,
+        processes_text=made.processes_text,
+        permissions=made.permissions,
+        elevation=made.elevation,
+        screen_service=made.screen_service,
+      )
     }
     (None, _) => None
   }
@@ -239,7 +248,7 @@ pub fn station_page_view(
     profile_groups: Some(groups),
     profile_states: Some(states),
     beta_offered: match overview { Some(o) => beta_offered(o, input.in_beta); None => false },
-    host: core_bus::station_host_of(input.host),
+    host: input.host,
     way: if cj_is_obj(input.way) { Some(core_bus::TypedStationWay::{ path: cj_string(input.way, "path").unwrap_or(""), via: cj_string(input.way, "via") }) } else { None },
     joined: s.joined,
     home: if s.joined { input.home } else { None },
@@ -364,11 +373,8 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
     station_down_summary(if lock_blocked { Some("lock") } else { cause }, last_seen, c, late=late)
   } else if unreadable {
     i18n::tr(lang, "core-views.station.incompatible_short")
-  } else if !cj_none(p.host) {
-    let what = match cj_text(p.host, "identity") {
-      Some(t) => t
-      None => match cj_text(p.host, "os") { Some(t) => t; None => "" }
-    }
+  } else if p.host is Some(h) {
+    let what = if h.identity.length() > 0 { h.identity } else { h.os }
     let doing = if running > 0.0 {
       i18n::tr(lang, "core-views.station.running", args=[("n", ch_num_text(running))])
     } else {
@@ -448,7 +454,7 @@ pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::J
   }
   out.push(("version", s.version))
   out.push(("overview", shown))
-  out.push(("host", host_row(p.host)))
+  out.push(("host", host_row_of_typed(p.host)))
   out.push(("way", p.way))
   if s.joined {
     out.push(("joined", base_codec::json_bool(true)))

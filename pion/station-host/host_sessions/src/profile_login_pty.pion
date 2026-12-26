@@ -390,7 +390,7 @@ fn agy_handle_output(p : ProfileLogin, raw_chunk : String, clean : String, words
         for f in ["[Auth Error]", "Couldn't sign in", "Failed to select license", "Failed to save GCP settings", "Permission denied"] {
           if line.contains(f) && (p.state == "verifying" || p.state == "needs_project") {
             let trimmed = line.replace("[Auth Error]", "").trim()
-            let clipped = if trimmed.length() > 300 { trimmed.slice(0, 300) } else { trimmed }
+            let clipped = if trimmed.length() > 300 { utf8_prefix_bytes(trimmed, 300) } else { trimmed }
             return (false, Some(words.tr("station.login.agyFailed", [("error", clipped)])))
           }
         }

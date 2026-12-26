@@ -307,6 +307,17 @@ pub(crate) enum Way {
     Entry(String, u16),
     /// The addresses alone that the caller resolved and checked (`addrs`, in order), the port the URL's own.
     Addrs(Vec<std::net::IpAddr>),
+    /// A proxy, its URL, whose connections are kept too (`proxyKept`).
+    Proxy(String),
+}
+
+impl Way {
+    fn of(&self, builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder, String> {
+        Ok(match self {
+            Way::Proxy(url) => builder.proxy(reqwest::Proxy::all(url).map_err(http_error)?),
+            way => builder.no_proxy().dns_resolver(Arc::new(WayResolver(way.clone()))),
+        })
+    }
 }
 
 /// What the requests of one pool in `Inner::ca_pools` have in common: the SHA-256 of their certificates' text, their
@@ -357,7 +368,7 @@ fn http_builder_with_idle(tls: &rustls::ClientConfig, follow: bool, idle_timeout
 /// The client of requests to a cloud entry, or to addresses their caller checked (a plugin's request):
 /// never through a proxy the environment names (`HTTPS_PROXY`), which would dial an address of its own choosing.
 pub(crate) fn entry_http_client(tls: &rustls::ClientConfig, follow: bool, way: Way) -> Result<reqwest::Client, String> {
-    http_builder(tls, follow).no_proxy().dns_resolver(Arc::new(WayResolver(way))).build().map_err(http_error)
+    way.of(http_builder(tls, follow))?.build().map_err(http_error)
 }
 
 fn custom_http_client(
@@ -588,6 +599,7 @@ impl reqwest::dns::Resolve for WayResolver {
                 Way::Entry(host, port) => tokio::net::lookup_host((host.as_str(), port)).await?.collect(),
                 // (port 0: the URL's own)
                 Way::Addrs(ips) => ips.into_iter().map(|ip| (ip, 0).into()).collect(),
+                Way::Proxy(_) => return Err("a proxy resolves the names it is asked for".into()),
             };
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
@@ -633,11 +645,14 @@ fn entry_of(a: &Value) -> Result<Option<(String, u16)>, String> {
     Ok(Some((host.to_string(), port as u16)))
 }
 
-/// The way a request goes: `addrs`, `entry`, or neither. An address that is none is refused, never resolved as a name.
+/// The way a request goes: `addrs`, `entry`, a proxy whose connections are kept, or none of them. An address that is none
+/// is refused, never resolved as a name.
 fn way_of(a: &Value) -> Result<Option<Way>, String> {
     let entry = entry_of(a)?.map(|(host, port)| Way::Entry(host, port));
-    let Some(given) = a.get("addrs").filter(|v| !v.is_null()) else { return Ok(entry) };
-    if entry.is_some() || a.get("proxy").and_then(Value::as_str).is_some_and(|p| !p.is_empty()) {
+    let proxy = a.get("proxy").and_then(Value::as_str).filter(|p| !p.is_empty());
+    let kept = proxy.filter(|_| entry.is_none() && a.get("proxyKept").and_then(Value::as_bool) == Some(true));
+    let Some(given) = a.get("addrs").filter(|v| !v.is_null()) else { return Ok(kept.map(|p| Way::Proxy(p.to_string())).or(entry)) };
+    if entry.is_some() || proxy.is_some() {
         return Err("addrs go with no entry and no proxy".into());
     }
     let ips = given.as_array().filter(|v| !v.is_empty()).ok_or("addrs is a list of addresses")?;
@@ -1541,7 +1556,6 @@ impl Inner {
     fn request(&self, a: &Value, body: Option<Vec<u8>>) -> Result<reqwest::RequestBuilder, String> {
         let method = reqwest::Method::from_bytes(str_of(a, "method")?.as_bytes()).map_err(err)?;
         let follow = a.get("redirect").and_then(Value::as_str) == Some("follow");
-        let proxy = a.get("proxy").and_then(Value::as_str).filter(|s| !s.is_empty());
         let ca_pem = a.get("caPem").and_then(Value::as_str).filter(|s| !s.is_empty());
         let local_addr = match a.get("localAddr").and_then(Value::as_str).filter(|s| !s.is_empty()) {
             Some(s) => Some(s.parse::<std::net::IpAddr>().map_err(|_| format!("invalid localAddr: {s}"))?),
@@ -1552,6 +1566,7 @@ impl Inner {
             None => None,
         };
         let way = way_of(a)?;
+        let proxy = a.get("proxy").and_then(Value::as_str).filter(|s| !s.is_empty() && !matches!(way, Some(Way::Proxy(_))));
         let url_str = str_of(a, "url")?;
         let is_plain_http = url_str
             .as_bytes()
@@ -1620,10 +1635,11 @@ impl Inner {
             return Ok(pools[pools.len() - 1].1.clone());
         }
         let idle = if plain { HTTP_PLAIN_POOL_IDLE_TIMEOUT } else { HTTP_POOL_IDLE_TIMEOUT };
-        let mut builder = http_builder_with_idle(&tls::tls_config_with_ca(Some(pem), None), follow, idle).no_proxy();
-        if let Some(way) = &key.way {
-            builder = builder.dns_resolver(Arc::new(WayResolver(way.clone())));
-        }
+        let builder = http_builder_with_idle(&tls::tls_config_with_ca(Some(pem), None), follow, idle);
+        let builder = match &key.way {
+            Some(way) => way.of(builder)?,
+            None => builder.no_proxy(),
+        };
         let client = builder.build().map_err(http_error)?;
         // (a changed certificate file leaves its old text's pools behind)
         if pools.len() >= CA_POOLS_MOST {
@@ -2307,7 +2323,8 @@ impl Inner {
                 let ca_pem = a.get("caPem").and_then(Value::as_str).filter(|s| !s.is_empty());
                 let alpn = alpn_of(a);
                 let timeout = ms_of(a, "timeoutMs");
-                let handle = tls::connect_client_tls(host, port, sni, ca_pem, alpn.as_deref(), timeout, bytes).await?;
+                let proxy = a.get("proxy").and_then(Value::as_str).filter(|s| !s.is_empty());
+                let handle = tls::connect_client_tls(host, port, proxy, sni, ca_pem, alpn.as_deref(), timeout, bytes).await?;
                 let id = self.keep(handle);
                 Ok(Answer::json(json!({ "id": id })))
             }

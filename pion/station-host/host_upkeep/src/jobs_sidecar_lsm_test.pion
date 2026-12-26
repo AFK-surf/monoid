@@ -1,0 +1,1104 @@
+// Deterministic zero-sleep tests for dual-layer `jobs_sidecar` (`postings` + `active_postings`).
+
+import "base_codec"
+import "builders_search"
+import "sql_db"
+import "station_sys"
+
+let JLSM_CRC32_NIBBLE : Array[Int64] = [
+  0x00000000L, 0x1DB71064L, 0x3B6E20C8L, 0x26D930ACL,
+  0x76DC4190L, 0x6B6B51F4L, 0x4DB26158L, 0x5005713CL,
+  0xEDB88320L, 0xF00F9344L, 0xD6D6A3E8L, 0xCB61B38CL,
+  0x9B64C2B0L, 0x86D3D2D4L, 0xA00AE278L, 0xBDBDF21CL,
+]
+
+fn jlsm_crc32_byte(crc : Int64, b : Int64) -> Int64 {
+  let c1 = crc ^ (b & 0xFFL)
+  let c2 = ((c1 >> 4) & 0x0FFFFFFFL) ^ JLSM_CRC32_NIBBLE[(c1 & 0x0FL).to_int()]
+  ((c2 >> 4) & 0x0FFFFFFFL) ^ JLSM_CRC32_NIBBLE[(c2 & 0x0FL).to_int()]
+}
+
+fn jlsm_crc32_u32_le(crc : Int64, v : Int64) -> Int64 {
+  let mut c = crc
+  c = jlsm_crc32_byte(c, v & 0xFFL)
+  c = jlsm_crc32_byte(c, (v >> 8) & 0xFFL)
+  c = jlsm_crc32_byte(c, (v >> 16) & 0xFFL)
+  jlsm_crc32_byte(c, (v >> 24) & 0xFFL)
+  c
+}
+
+fn jlsm_crc32_len_str(crc : Int64, s : String) -> Int64 {
+  let bytes = s.to_bytes()
+  let mut c = jlsm_crc32_u32_le(crc, bytes.length().to_int64())
+  for i in 0..<bytes.length() {
+    c = jlsm_crc32_byte(c, (bytes[i].to_int() & 0xFF).to_int64())
+  }
+  c
+}
+
+fn jlsm_read_u32_le(buf : Bytes, off : Int) -> Int64 {
+  let b0 = (buf[off].to_int() & 0xFF).to_int64()
+  let b1 = (buf[off + 1].to_int() & 0xFF).to_int64()
+  let b2 = (buf[off + 2].to_int() & 0xFF).to_int64()
+  let b3 = (buf[off + 3].to_int() & 0xFF).to_int64()
+  b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn jlsm_u64_shr(x : Int64, n : Int) -> Int64 {
+  (x >> n) & ((1L << (64 - n)) - 1L)
+}
+
+fn jlsm_mix64(v : Int64) -> Int64 {
+  let mut x = v
+  x = (x ^ jlsm_u64_shr(x, 30)) * 0x5851F42D4C957F2DL
+  x = (x ^ jlsm_u64_shr(x, 27)) * 0x2545F4914F6CDD1DL
+  x ^ jlsm_u64_shr(x, 31)
+}
+
+fn jlsm_posting_row_hash64(gram : Int, chunk : Int64, crc32 : Int64) -> Int64 {
+  let h1 = jlsm_mix64(gram.to_int64() + 0x123456789ABCDEF1L)
+  let h2 = jlsm_mix64(chunk ^ 0x3C6EF372FE94F82BL)
+  let h3 = jlsm_mix64(crc32 + 0x517CC1B727220A95L)
+  jlsm_mix64(h1 ^ (h2 * 31L) ^ (h3 * 1315423911L))
+}
+
+fn jlsm_meta_get(m : Map[String, String], k : String) -> String {
+  match m.get(k) {
+    Some(v) => v
+    None => panic("missing meta key: " + k)
+  }
+}
+
+fn jlsm_meta_i64(m : Map[String, String], k : String) -> Int64 {
+  let s = jlsm_meta_get(m, k)
+  match base_codec::parse_int64_str(s) {
+    Some(v) => v
+    None => panic("bad meta int " + k + "=" + s)
+  }
+}
+
+let JLSM_META_KEYS : Array[String] = [
+  "format_version", "ready", "main_file_id", "main_epoch",
+  "main_schema_version", "main_schema_sig", "has_last_rowid",
+  "first_rowid", "last_rowid", "last_id", "unindexed_count",
+  "unindexed_xor", "postings_count", "postings_xor",
+  "sealed_max_chunk", "active_postings_count", "active_postings_xor",
+]
+
+fn jlsm_compute_meta_crc(m : Map[String, String]) -> Int64 {
+  let mut c = 0xFFFFFFFFL
+  c = jlsm_crc32_u32_le(c, 0x4A4D4554L)
+  for k in JLSM_META_KEYS {
+    c = jlsm_crc32_len_str(c, jlsm_meta_get(m, k))
+  }
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+fn jlsm_read_meta_map(sc_db : sql_db::Db) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  debug_assert(
+    sc_db.each_row_args("SELECT key, value FROM meta", [], fn(cur : sql_db::RowCursor) -> Unit {
+      out.set(cur.str(0), cur.str(1))
+    }).is_ok(),
+    "read meta",
+  )
+  out
+}
+
+fn jlsm_write_meta_map(sc_db : sql_db::Db, m : Map[String, String]) -> Unit {
+  let crc = jlsm_compute_meta_crc(m).to_string()
+  m.set("meta_crc", crc)
+  debug_assert(
+    sc_db.tx_err(
+      fn(tx : sql_db::Db) -> Result[Unit, String] {
+        for k in JLSM_META_KEYS {
+          match tx.run_args(
+            "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [sql_db::SqlArg::Str(k), sql_db::SqlArg::Str(jlsm_meta_get(m, k))],
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+        match tx.run_args(
+          "INSERT INTO meta(key, value) VALUES('meta_crc', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+          [sql_db::SqlArg::Str(crc)],
+        ) {
+          Ok(_) => Ok(())
+          Err(e) => Err(e.message)
+        }
+      },
+      fn(e) { e.message },
+    ).is_ok(),
+    "write meta",
+  )
+}
+
+fn jlsm_tmp(tag : String) -> String {
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-jlsm-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 100000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn jlsm_cleanup(dir : String) -> Unit {
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+fn jlsm_init_main(path : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(db.set_journal_wal().is_ok(), "wal")
+  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  debug_assert(
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS jobs (" +
+      "  id TEXT PRIMARY KEY, session_key TEXT NOT NULL, name TEXT NOT NULL, command TEXT NOT NULL," +
+      "  cwd TEXT NOT NULL, port INTEGER, token TEXT NOT NULL UNIQUE, state TEXT NOT NULL, pgid INTEGER," +
+      "  exit_code INTEGER, started_at INTEGER NOT NULL, ended_at INTEGER, restarts INTEGER NOT NULL DEFAULT 0," +
+      "  log TEXT NOT NULL" +
+      ");",
+    ).is_ok(),
+    "create jobs",
+  )
+  debug_assert(builders_search::ensure_jobs_sidecar_epoch_installed(db).is_ok(), "install epoch")
+  db
+}
+
+fn jlsm_insert_job(tx : sql_db::Db, rid : Int64, name : String, cmd : String) -> Unit {
+  let id = "j-" + rid.to_string()
+  debug_assert(
+    tx.run_args(
+      "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1',?3,?4,'/w',NULL,?5,'exited',100,'')",
+      [
+        sql_db::SqlArg::I64(rid),
+        sql_db::SqlArg::Str(id),
+        sql_db::SqlArg::Str(name),
+        sql_db::SqlArg::Str(cmd),
+        sql_db::SqlArg::Str("t-" + id),
+      ],
+    ).is_ok(),
+    "insert job " + rid.to_string(),
+  )
+}
+
+fn jlsm_insert_unindexed_blob_job(tx : sql_db::Db, rid : Int64, name : String) -> Unit {
+  let id = "ju-" + rid.to_string()
+  debug_assert(
+    tx.run_args(
+      "INSERT INTO jobs(rowid,id,session_key,name,command,cwd,port,token,state,started_at,log) VALUES(?1,?2,'s1',?3,X'010203','/w',NULL,?4,'exited',100,'')",
+      [
+        sql_db::SqlArg::I64(rid),
+        sql_db::SqlArg::Str(id),
+        sql_db::SqlArg::Str(name),
+        sql_db::SqlArg::Str("tu-" + id),
+      ],
+    ).is_ok(),
+    "insert unindexed job " + rid.to_string(),
+  )
+}
+
+fn jlsm_table_count(sc_db : sql_db::Db, table : String) -> Int64 {
+  let mut cnt = -1L
+  debug_assert(
+    sc_db.each_row_args("SELECT COUNT(*) FROM " + table, [], fn(cur : sql_db::RowCursor) -> Unit {
+      cnt = cur.raw_i64(0)
+    }).is_ok(),
+    "count " + table,
+  )
+  cnt
+}
+
+fn jlsm_run_done(b : builders_search::JobsSidecarIndexBuilder, main_db : sql_db::Db, sc_db : sql_db::Db, batch : Int) -> Unit {
+  for _ in 0..<200 {
+    match b.step(main_db, sc_db, batch, builders_search::read_jobs_sidecar_epoch) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => return
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("unexpected rebuild: " + r)
+      builders_search::SidecarStepResult::Conflict(r) => panic("unexpected conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("unexpected error: " + e)
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("unexpected legacy")
+    }
+  }
+  panic("builder did not reach Done")
+}
+
+fn jlsm_query(main_db : sql_db::Db, sc_db : sql_db::Db, q : String, end_rowid : Int64) -> Array[Int64] {
+  let out : Array[Int64] = []
+  builders_search::with_jobs_sidecar_candidates(
+    main_db,
+    sc_db,
+    builders_search::terms(q),
+    end_rowid,
+    builders_search::read_jobs_sidecar_epoch,
+    fn(lk : builders_search::JobsSidecarLookup) -> Unit {
+      match lk {
+        builders_search::JobsSidecarLookup::Candidates(c) => {
+          for r in c.rowids { out.push(r) }
+        }
+        builders_search::JobsSidecarLookup::Fallback(r) => panic("query fallback (" + q + "): " + r)
+      }
+    },
+    candidate_cap=100000,
+  )
+  out
+}
+
+fn jlsm_query_fallback(main_db : sql_db::Db, sc_db : sql_db::Db, q : String, end_rowid : Int64) -> String {
+  let mut reason = ""
+  builders_search::with_jobs_sidecar_candidates(
+    main_db,
+    sc_db,
+    builders_search::terms(q),
+    end_rowid,
+    builders_search::read_jobs_sidecar_epoch,
+    fn(lk : builders_search::JobsSidecarLookup) -> Unit {
+      match lk {
+        builders_search::JobsSidecarLookup::Candidates(_) => panic("expected fallback for " + q)
+        builders_search::JobsSidecarLookup::Fallback(r) => reason = r
+      }
+    },
+    candidate_cap=100000,
+  )
+  reason
+}
+
+fn jlsm_refs_sealed_postings(sql : String) -> Bool {
+  let needle = "postings"
+  let prefix = "active_"
+  let sb = sql.to_bytes()
+  let nb = needle.to_bytes()
+  let pb = prefix.to_bytes()
+  let n = sb.length()
+  let m = nb.length()
+  let p = pb.length()
+  let mut i = 0
+  while i + m <= n {
+    let mut hit = true
+    for j in 0..<m {
+      if sb[i + j] != nb[j] {
+        hit = false
+        break
+      }
+    }
+    if hit {
+      let mut is_active = false
+      if i >= p {
+        is_active = true
+        for j in 0..<p {
+          if sb[i - p + j] != pb[j] {
+            is_active = false
+            break
+          }
+        }
+      }
+      if !is_active {
+        return true
+      }
+    }
+    i = i + 1
+  }
+  false
+}
+
+fn jlsm_pack_ascii_gram(a : Int, b : Int, c : Int) -> Int64 {
+  (((a & 0xFF) << 16) | ((b & 0xFF) << 8) | (c & 0xFF)).to_int64()
+}
+
+fn jlsm_tok_run(start : Int, count : Int) -> String {
+  let alpha = "abcdefghijklmnopqrstuvwxyz"
+  let sb = StringBuilder::new()
+  for i in 0..<count {
+    if i > 0 { sb.write_string(" ") }
+    let v = start + i
+    let c0 = v % 26
+    let c1 = (v / 26) % 26
+    let c2 = (v / 676) % 26
+    sb.write_string(alpha.slice(c2, c2 + 1))
+    sb.write_string(alpha.slice(c1, c1 + 1))
+    sb.write_string(alpha.slice(c0, c0 + 1))
+  }
+  sb.to_string()
+}
+
+fn jlsm_full_scan(main_db : sql_db::Db, words : Array[String], end_rowid : Int64) -> Array[Int64] {
+  let args : Array[sql_db::SqlArg] = [sql_db::SqlArg::I64(end_rowid)]
+  let sb = StringBuilder::new()
+  sb.write_string("SELECT rowid FROM jobs WHERE rowid <= ?1")
+  for i in 0..<words.length() {
+    sb.write_string(" AND LOWER(name || ' ' || command || ' ' || cwd) LIKE ?")
+    sb.write_string((i + 2).to_string())
+    args.push(sql_db::SqlArg::Str("%" + words[i] + "%"))
+  }
+  sb.write_string(" ORDER BY rowid DESC")
+  let out : Array[Int64] = []
+  debug_assert(
+    main_db.each_row_args(sb.to_string(), args, fn(cur : sql_db::RowCursor) -> Unit {
+      out.push(cur.raw_i64(0))
+    }).is_ok(),
+    "full scan",
+  )
+  out
+}
+
+test "jobs_sidecar_lsm: same-chunk incremental stays in active_postings and rollover seals cleanly" (w : World) {
+  station_sys::set_world(w)
+  let dir = jlsm_tmp("rollover")
+  let main_path = dir + "/main.db"
+  let sc_path = dir + "/jobs-v1-1.db"
+  let main_db = jlsm_init_main(main_path)
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 10L, "alpha", "commonword runseed zero1")
+      jlsm_insert_job(tx, 200L, "beta", "commonword runseed zero2")
+      Ok(())
+    }).is_ok(),
+    "seed chunk 0",
+  )
+  let sc_w = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::JobsSidecarIndexBuilder::new()
+  jlsm_run_done(b, main_db, sc_w, 64)
+  let m0 = jlsm_read_meta_map(sc_w)
+  debug_assert(jlsm_meta_get(m0, "format_version") == "2", "format_version=2")
+  debug_assert(jlsm_meta_i64(m0, "sealed_max_chunk") == -1L, "chunk 0 unsealed")
+  debug_assert(jlsm_meta_i64(m0, "postings_count") == 0L && jlsm_meta_i64(m0, "postings_xor") == 0L, "postings empty")
+  debug_assert(jlsm_meta_i64(m0, "active_postings_count") > 0L, "active_postings populated")
+  debug_assert(b.postings_select_count == 0, "cold chunk 0 did 0 SELECTs")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "initial integrity")
+
+  // Same-chunk incremental update touches only `active_postings`.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 500L, "gamma", "commonword runseed zero3")
+      Ok(())
+    }).is_ok(),
+    "append chunk 0",
+  )
+  b.active_postings_seal_count = 0
+  jlsm_run_done(b, main_db, sc_w, 64)
+  let m1 = jlsm_read_meta_map(sc_w)
+  debug_assert(jlsm_meta_i64(m1, "sealed_max_chunk") == -1L, "still chunk 0")
+  debug_assert(jlsm_meta_i64(m1, "postings_count") == 0L && jlsm_meta_i64(m1, "postings_xor") == 0L, "postings untouched")
+  debug_assert(jlsm_meta_i64(m1, "active_postings_count") > jlsm_meta_i64(m0, "active_postings_count"), "active_postings grew")
+  debug_assert(b.active_postings_seal_count == 0, "no seal on same chunk")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "same-chunk integrity")
+
+  // Rollover crossing 4096 (chunk 0 tail + chunk 1 head): seals chunk 0 into `postings`.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 4095L, "tail0", "commonword runseed tailzero")
+      jlsm_insert_job(tx, 4096L, "head1", "commonword runseed headone")
+      jlsm_insert_job(tx, 4200L, "mid1", "commonword runseed midone")
+      Ok(())
+    }).is_ok(),
+    "cross 4096",
+  )
+  let mut postings_select_sqls = 0
+  sc_w.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if sql.contains("FROM postings") {
+      postings_select_sqls = postings_select_sqls + 1
+    }
+  }))
+  b.active_postings_seal_count = 0
+  b.postings_select_count = 0
+  jlsm_run_done(b, main_db, sc_w, 64)
+  sc_w.set_query_observer(None)
+  debug_assert(postings_select_sqls == 0, "rollover must issue 0 postings SELECTs, got " + postings_select_sqls.to_string())
+  debug_assert(b.active_postings_seal_count == 1, "expected 1 seal on 4096 rollover")
+  let m2 = jlsm_read_meta_map(sc_w)
+  debug_assert(jlsm_meta_i64(m2, "sealed_max_chunk") == 0L, "chunk 0 sealed")
+  debug_assert(jlsm_meta_i64(m2, "postings_count") > 0L && jlsm_meta_i64(m2, "active_postings_count") > 0L, "both layers populated")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "post-4096 integrity")
+  debug_assert(jlsm_query(main_db, sc_w, "commonword runseed", 10000L) == [4200L, 4096L, 4095L, 500L, 200L, 10L], "two-layer query parity")
+
+  // Rollover crossing 8192 with ONLY unindexed_jobs still seals chunk 1 into `postings`.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_unindexed_blob_job(tx, 8192L, "blobhead2")
+      Ok(())
+    }).is_ok(),
+    "cross 8192 unindexed only",
+  )
+  b.active_postings_seal_count = 0
+  b.postings_select_count = 0
+  jlsm_run_done(b, main_db, sc_w, 64)
+  let m3 = jlsm_read_meta_map(sc_w)
+  debug_assert(b.active_postings_seal_count == 1, "unindexed rollover must seal chunk 1")
+  debug_assert(b.postings_select_count == 0, "unindexed rollover did 0 prefetch SELECTs")
+  debug_assert(jlsm_meta_i64(m3, "sealed_max_chunk") == 1L, "chunk 1 sealed")
+  debug_assert(jlsm_meta_i64(m3, "active_postings_count") == 0L && jlsm_meta_i64(m3, "active_postings_xor") == 0L, "active_postings empty after unindexed-only rollover")
+  debug_assert(jlsm_table_count(sc_w, "active_postings") == 0L, "active_postings table empty")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "post-8192 integrity")
+  debug_assert(jlsm_query(main_db, sc_w, "commonword runseed", 10000L) == [8192L, 4200L, 4096L, 4095L, 500L, 200L, 10L], "unindexed unioned with sealed postings")
+
+  sc_w.close()
+  main_db.close()
+  jlsm_cleanup(dir)
+}
+
+test "jobs_sidecar_lsm: multi-chunk cold build and two-layer queries (<=16 and >16 active chunks)" (w : World) {
+  station_sys::set_world(w)
+  let dir = jlsm_tmp("multichunk")
+  let main_path = dir + "/main.db"
+  let sc_path = dir + "/jobs-v1-1.db"
+  let main_db = jlsm_init_main(main_path)
+  // Seed 20 sparse chunks (rowids in chunks 0..19) plus dense chunk 0 (>8192 total rows across chunks 0..2).
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 1..<8500 {
+        let rid = i.to_int64()
+        let extra = if (i % 10) == 0 { " allchunktok secondall" } else { "" }
+        jlsm_insert_job(tx, rid, "bulk", "bulkword" + extra)
+      }
+      for ch in 3..<20 {
+        let rid = ch.to_int64() * 4096L + 5L
+        let few = if ch == 3 || ch == 7 || ch == 19 { " fewch secondfew" } else { "" }
+        let active_only = if ch == 19 { " activeonlyuniq" } else { "" }
+        jlsm_insert_job(tx, rid, "sparse", "bulkword allchunktok secondall" + few + active_only)
+      }
+      Ok(())
+    }).is_ok(),
+    "seed multi-chunk",
+  )
+  // Single-flush cold build (>8192 rows): direct write to `postings` and `active_postings` with 0 SELECTs and 0 seals.
+  let sc_single_path = dir + "/jobs-v1-single.db"
+  let sc_single = match builders_search::open_jobs_sidecar_writer(sc_single_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b_single = builders_search::JobsSidecarIndexBuilder::new()
+  jlsm_run_done(b_single, main_db, sc_single, 10000)
+  let ms = jlsm_read_meta_map(sc_single)
+  debug_assert(b_single.flush_count == 1, "single-flush cold build expected 1 flush, got " + b_single.flush_count.to_string())
+  debug_assert(b_single.postings_select_count == 0, "single-flush multi-chunk cold build must do 0 SELECTs, got " + b_single.postings_select_count.to_string())
+  debug_assert(b_single.active_postings_seal_count == 0, "single-flush multi-chunk cold build must do 0 seals, got " + b_single.active_postings_seal_count.to_string())
+  debug_assert(jlsm_meta_i64(ms, "sealed_max_chunk") == 18L, "single-flush expected sealed_max_chunk=18, got " + jlsm_meta_get(ms, "sealed_max_chunk"))
+  debug_assert(jlsm_meta_i64(ms, "postings_count") > 0L && jlsm_meta_i64(ms, "active_postings_count") > 0L, "single-flush both layers populated")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_single) is Ok(true), "single-flush cold multi-chunk integrity")
+  sc_single.close()
+
+  // Default batch_rows=512 cold build (>8192 rows): flushes at JOBS_SIDECAR_COLD_STAGE_MAX_ROWS (rowid 8192, mid-chunk 2),
+  // merges chunk 2 in `active_postings` (1 SELECT) and seals it once, producing identical counts and XORs.
+  let sc_w = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::JobsSidecarIndexBuilder::new()
+  jlsm_run_done(b, main_db, sc_w, 512)
+  let m = jlsm_read_meta_map(sc_w)
+  debug_assert(b.flush_count == 2, "batch=512 cold build expected 2 flushes, got " + b.flush_count.to_string())
+  debug_assert(b.postings_select_count == 1, "batch=512 mid-chunk-2 merge expected 1 active SELECT, got " + b.postings_select_count.to_string())
+  debug_assert(b.active_postings_seal_count == 1, "batch=512 mid-chunk-2 rollover expected 1 seal, got " + b.active_postings_seal_count.to_string())
+  debug_assert(jlsm_meta_i64(m, "sealed_max_chunk") == 18L, "expected sealed_max_chunk=18, got " + jlsm_meta_get(m, "sealed_max_chunk"))
+  debug_assert(jlsm_meta_i64(m, "postings_count") == jlsm_meta_i64(ms, "postings_count"), "postings_count parity between single and multi flush")
+  debug_assert(jlsm_meta_i64(m, "postings_xor") == jlsm_meta_i64(ms, "postings_xor"), "postings_xor parity between single and multi flush")
+  debug_assert(jlsm_meta_i64(m, "active_postings_count") == jlsm_meta_i64(ms, "active_postings_count"), "active_postings_count parity between single and multi flush")
+  debug_assert(jlsm_meta_i64(m, "active_postings_xor") == jlsm_meta_i64(ms, "active_postings_xor"), "active_postings_xor parity between single and multi flush")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "cold multi-chunk integrity")
+
+  // >16 active chunks branch (chunks 0..19 = 20 chunks)
+  let q_gt16 = jlsm_query(main_db, sc_w, "allchunktok secondall", 100000L)
+  let w_gt16 = jlsm_full_scan(main_db, builders_search::terms("allchunktok secondall"), 100000L)
+  debug_assert(q_gt16 == w_gt16 && q_gt16.length() > 800, "gt16 two-layer parity")
+
+  // <=16 active chunks branch (chunks 3, 7, 19 = 3 chunks spanning both layers)
+  let q_le16 = jlsm_query(main_db, sc_w, "fewch secondfew", 100000L)
+  let w_le16 = jlsm_full_scan(main_db, builders_search::terms("fewch secondfew"), 100000L)
+  debug_assert(q_le16 == w_le16 && q_le16.length() == 3, "le16 two-layer parity")
+
+  // Historical end_rowid strictly inside sealed layer skips active layer cleanly.
+  let q_hist = jlsm_query(main_db, sc_w, "allchunktok secondall", 4096L * 10L)
+  let w_hist = jlsm_full_scan(main_db, builders_search::terms("allchunktok secondall"), 4096L * 10L)
+  debug_assert(q_hist == w_hist, "historical end_rowid parity")
+
+  // Word present ONLY in active_postings (absent from sealed postings) is found via missing-gram fallback.
+  let q_act_only = jlsm_query(main_db, sc_w, "activeonlyuniq bulkword", 100000L)
+  debug_assert(q_act_only == [19L * 4096L + 5L], "active-only gram fallback parity")
+
+  sc_w.close()
+  main_db.close()
+  jlsm_cleanup(dir)
+}
+
+test "jobs_sidecar_lsm: integrity rejects tampering, out-of-bounds chunks, and sealed_max_chunk drift" (w : World) {
+  station_sys::set_world(w)
+  let dir = jlsm_tmp("integrity")
+  let main_path = dir + "/main.db"
+  let main_db = jlsm_init_main(main_path)
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 10L, "c0", "needletok chunkzero")
+      jlsm_insert_job(tx, 4100L, "c1", "needletok chunkone")
+      Ok(())
+    }).is_ok(),
+    "seed two chunks",
+  )
+  let mk = fn(tag : String) -> String {
+    let p = dir + "/jobs-v1-" + tag + ".db"
+    let wdb = match builders_search::open_jobs_sidecar_writer(p, main_path) { Ok(d) => d; Err(e) => panic(e) }
+    let b = builders_search::JobsSidecarIndexBuilder::new()
+    jlsm_run_done(b, main_db, wdb, 64)
+    debug_assert(builders_search::verify_jobs_sidecar_integrity(wdb) is Ok(true), "base valid " + tag)
+    wdb.close()
+    p
+  }
+
+  // 1. active_postings data tamper
+  let p1 = mk("1")
+  let d1 = match sql_db::Db::attach_isolated(p1, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(d1.exec("UPDATE active_postings SET data = X'01020304050607'").is_ok(), "tamper active_postings")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(d1) is Ok(false), "detect active_postings tamper")
+  d1.close()
+
+  // 2. postings row with chunk > sealed_max_chunk (valid posting CRC and valid meta_crc)
+  let p2 = mk("2")
+  let d2 = match sql_db::Db::attach_isolated(p2, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let m2 = jlsm_read_meta_map(d2)
+  let mut g_oob = 0
+  let mut ch_oob = -1L
+  let mut blob_oob = Bytes::new(0)
+  debug_assert(
+    d2.each_row_args("SELECT gram, chunk, data FROM active_postings LIMIT 1", [], fn(cur : sql_db::RowCursor) -> Unit {
+      g_oob = cur.raw_i64(0).to_int()
+      ch_oob = cur.raw_i64(1)
+      blob_oob = cur.blob(2)
+    }).is_ok(),
+    "read active row",
+  )
+  debug_assert(ch_oob == 1L && blob_oob.length() >= 4, "valid active row")
+  let crc_oob = jlsm_read_u32_le(blob_oob, blob_oob.length() - 4)
+  debug_assert(
+    d2.run_args(
+      "INSERT INTO postings(gram, chunk, data) VALUES(?1, ?2, ?3)",
+      [sql_db::SqlArg::I64(g_oob.to_int64()), sql_db::SqlArg::I64(ch_oob), sql_db::SqlArg::Blob(blob_oob)],
+    ).is_ok(),
+    "insert oob postings",
+  )
+  m2.set("postings_count", (jlsm_meta_i64(m2, "postings_count") + 1L).to_string())
+  m2.set("postings_xor", (jlsm_meta_i64(m2, "postings_xor") ^ jlsm_posting_row_hash64(g_oob, ch_oob, crc_oob)).to_string())
+  jlsm_write_meta_map(d2, m2)
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(d2) is Ok(false), "detect postings chunk > sealed_max_chunk")
+  d2.close()
+
+  // 3. active_postings row with chunk <= sealed_max_chunk (valid posting CRC and valid meta_crc)
+  let p3 = mk("3")
+  let d3 = match sql_db::Db::attach_isolated(p3, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let m3 = jlsm_read_meta_map(d3)
+  let mut g_aob = 0
+  let mut ch_aob = -1L
+  let mut blob_aob = Bytes::new(0)
+  debug_assert(
+    d3.each_row_args("SELECT gram, chunk, data FROM postings LIMIT 1", [], fn(cur : sql_db::RowCursor) -> Unit {
+      g_aob = cur.raw_i64(0).to_int()
+      ch_aob = cur.raw_i64(1)
+      blob_aob = cur.blob(2)
+    }).is_ok(),
+    "read sealed row",
+  )
+  debug_assert(ch_aob == 0L && blob_aob.length() >= 4, "valid sealed row")
+  let crc_aob = jlsm_read_u32_le(blob_aob, blob_aob.length() - 4)
+  debug_assert(
+    d3.run_args(
+      "INSERT INTO active_postings(gram, chunk, data) VALUES(?1, ?2, ?3)",
+      [sql_db::SqlArg::I64(g_aob.to_int64()), sql_db::SqlArg::I64(ch_aob), sql_db::SqlArg::Blob(blob_aob)],
+    ).is_ok(),
+    "insert oob active_postings",
+  )
+  m3.set("active_postings_count", (jlsm_meta_i64(m3, "active_postings_count") + 1L).to_string())
+  m3.set("active_postings_xor", (jlsm_meta_i64(m3, "active_postings_xor") ^ jlsm_posting_row_hash64(g_aob, ch_aob, crc_aob)).to_string())
+  jlsm_write_meta_map(d3, m3)
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(d3) is Ok(false), "detect active_postings chunk <= sealed_max_chunk")
+  d3.close()
+
+  // 4. sealed_max_chunk mismatch with last_rowid (even with valid meta_crc)
+  let p4 = mk("4")
+  let d4 = match sql_db::Db::attach_isolated(p4, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let m4 = jlsm_read_meta_map(d4)
+  m4.set("sealed_max_chunk", (jlsm_meta_i64(m4, "sealed_max_chunk") + 1L).to_string())
+  jlsm_write_meta_map(d4, m4)
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(d4) is Ok(false), "detect sealed_max_chunk mismatch")
+  d4.close()
+
+  // 5. High-bit gram truncation tamper on `postings` (no meta change)
+  let p5 = mk("5")
+  let d5 = match sql_db::Db::attach_isolated(p5, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    d5.exec("UPDATE postings SET gram = gram + 4294967296 WHERE (gram, chunk) = (SELECT gram, chunk FROM postings LIMIT 1)").is_ok(),
+    "tamper postings gram high bits",
+  )
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(d5) is Ok(false), "detect postings gram overflow")
+  d5.close()
+
+  // 6. High-bit gram truncation tamper on `active_postings` (no meta change)
+  let p6 = mk("6")
+  let d6 = match sql_db::Db::attach_isolated(p6, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    d6.exec("UPDATE active_postings SET gram = gram + 4294967296 WHERE (gram, chunk) = (SELECT gram, chunk FROM active_postings LIMIT 1)").is_ok(),
+    "tamper active_postings gram high bits",
+  )
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(d6) is Ok(false), "detect active_postings gram overflow")
+  d6.close()
+
+  main_db.close()
+  jlsm_cleanup(dir)
+}
+
+test "jobs_sidecar_lsm: same-chunk incremental never accesses sealed postings SQL" (w : World) {
+  station_sys::set_world(w)
+  let dir = jlsm_tmp("no-sealed-sql")
+  let main_path = dir + "/main.db"
+  let sc_path = dir + "/jobs-v1-1.db"
+  let main_db = jlsm_init_main(main_path)
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 10L, "c0", "coldtok seedzero")
+      jlsm_insert_job(tx, 4100L, "c1", "coldtok seedone")
+      Ok(())
+    }).is_ok(),
+    "seed two chunks",
+  )
+  let sc_w = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::JobsSidecarIndexBuilder::new()
+  jlsm_run_done(b, main_db, sc_w, 64)
+  debug_assert(jlsm_table_count(sc_w, "postings") > 0L, "postings populated before steady-state check")
+  debug_assert(jlsm_table_count(sc_w, "active_postings") > 0L, "active_postings populated before steady-state check")
+
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 4150L, "c1b", "coldtok steadyinc")
+      Ok(())
+    }).is_ok(),
+    "append same active chunk",
+  )
+  let mut sealed_sqls = 0
+  sc_w.set_query_observer(Some(fn(sql : String, _args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    if jlsm_refs_sealed_postings(sql) {
+      sealed_sqls = sealed_sqls + 1
+    }
+  }))
+  jlsm_run_done(b, main_db, sc_w, 64)
+  sc_w.set_query_observer(None)
+  debug_assert(sealed_sqls == 0, "same-chunk incremental must run 0 SQLs on postings, got " + sealed_sqls.to_string())
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "post-steady integrity")
+  sc_w.close()
+  main_db.close()
+  jlsm_cleanup(dir)
+}
+
+test "jobs_sidecar_lsm: verify=false query catches misplaced layers and source violations" (w : World) {
+  station_sys::set_world(w)
+  let dir = jlsm_tmp("query-guards")
+  let main_path = dir + "/main.db"
+  let main_db = jlsm_init_main(main_path)
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 10L, "c0", "sharedok chunkzero")
+      jlsm_insert_job(tx, 4100L, "c1", "sharedok qac hotonly")
+      Ok(())
+    }).is_ok(),
+    "seed two chunks",
+  )
+  let mk = fn(tag : String) -> String {
+    let p = dir + "/jobs-v1-" + tag + ".db"
+    let wdb = match builders_search::open_jobs_sidecar_writer(p, main_path) { Ok(d) => d; Err(e) => panic(e) }
+    let b = builders_search::JobsSidecarIndexBuilder::new()
+    jlsm_run_done(b, main_db, wdb, 64)
+    wdb.close()
+    p
+  }
+
+  // Case 1: move an active-only gram ("qac") into `postings` without updating meta -> caught by `sizes` MAX(chunk).
+  let p1 = mk("misplaced-hot")
+  let g_qac = jlsm_pack_ascii_gram(113, 97, 99) // "qac"
+  let d1 = match sql_db::Db::attach_isolated(p1, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut qac_blob = Bytes::new(0)
+  debug_assert(
+    d1.each_row_args("SELECT data FROM active_postings WHERE gram = ?1 AND chunk = 1", [sql_db::SqlArg::I64(g_qac)], fn(cur : sql_db::RowCursor) -> Unit {
+      qac_blob = cur.blob(0)
+    }).is_ok() && qac_blob.length() > 0,
+    "read qac active row",
+  )
+  debug_assert(
+    d1.run_args("DELETE FROM active_postings WHERE gram = ?1 AND chunk = 1", [sql_db::SqlArg::I64(g_qac)]).is_ok() &&
+    d1.run_args("INSERT INTO postings(gram, chunk, data) VALUES(?1, 1, ?2)", [sql_db::SqlArg::I64(g_qac), sql_db::SqlArg::Blob(qac_blob)]).is_ok(),
+    "move qac into postings",
+  )
+  d1.close()
+  let r1 = match builders_search::open_jobs_sidecar_reader(p1, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(jlsm_query_fallback(main_db, r1, "qac", 10000L) == "corrupt_posting", "single-word misplaced hot gram caught")
+  debug_assert(jlsm_query_fallback(main_db, r1, "qac sharedok", 10000L) == "corrupt_posting", "two-word misplaced hot gram caught")
+  r1.close()
+
+  // Case 2: `g0` guard catches chunk < 0 in `postings` even when valid chunk 0 keeps MAX(chunk) == 0.
+  let p2 = mk("g0-neg")
+  let g_sha = jlsm_pack_ascii_gram(115, 104, 97) // "sha" (from "sharedok")
+  let d2 = match sql_db::Db::attach_isolated(p2, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    d2.run_args("INSERT INTO postings(gram, chunk, data) VALUES(?1, -1, X'01020304050607')", [sql_db::SqlArg::I64(g_sha)]).is_ok(),
+    "insert negative chunk for g0",
+  )
+  d2.close()
+  let r2 = match builders_search::open_jobs_sidecar_reader(p2, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(jlsm_query_fallback(main_db, r2, "sha", 10000L) == "corrupt_posting", "g0 negative chunk caught")
+  r2.close()
+
+  main_db.close()
+
+  // Case 3: >16 chunks (`0..18`) where `qaa` is g0 (smallest) and `qbb` is gi (larger).
+  let mp_gt = dir + "/gt16.db"
+  let db_gt = jlsm_init_main(mp_gt)
+  debug_assert(
+    db_gt.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for ch in 0..<19 {
+        let base = ch.to_int64() * 4096L + 10L
+        if ch < 18 {
+          jlsm_insert_job(tx, base, "g", "qaa qbb")
+        } else {
+          jlsm_insert_job(tx, base, "g", "qbb")
+        }
+        for k in 1..<20 {
+          jlsm_insert_job(tx, base + k.to_int64(), "w", "qbb")
+        }
+      }
+      Ok(())
+    }).is_ok(),
+    "seed gt16 db",
+  )
+  let mk_gt = fn(tag : String) -> String {
+    let p = dir + "/jobs-v1-gt-" + tag + ".db"
+    let wdb = match builders_search::open_jobs_sidecar_writer(p, mp_gt) { Ok(d) => d; Err(e) => panic(e) }
+    let b = builders_search::JobsSidecarIndexBuilder::new()
+    jlsm_run_done(b, db_gt, wdb, 512)
+    wdb.close()
+    p
+  }
+  let g_qbb = jlsm_pack_ascii_gram(113, 98, 98) // "qbb"
+
+  // 3a: misplaced hot-chunk copy in `postings` for `qbb` with empty intersection against `g0` on that row
+  let pg1 = mk_gt("misplaced-gi")
+  let dg1 = match sql_db::Db::attach_isolated(pg1, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut qbb_act = Bytes::new(0)
+  debug_assert(
+    dg1.each_row_args("SELECT data FROM active_postings WHERE gram = ?1 AND chunk = 18", [sql_db::SqlArg::I64(g_qbb)], fn(cur : sql_db::RowCursor) -> Unit {
+      qbb_act = cur.blob(0)
+    }).is_ok() && qbb_act.length() > 0,
+    "read qbb active row",
+  )
+  debug_assert(
+    dg1.run_args("INSERT INTO postings(gram, chunk, data) VALUES(?1, 18, ?2)", [sql_db::SqlArg::I64(g_qbb), sql_db::SqlArg::Blob(qbb_act)]).is_ok(),
+    "insert misplaced hot chunk in postings",
+  )
+  dg1.close()
+  let rg1 = match builders_search::open_jobs_sidecar_reader(pg1, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(jlsm_query_fallback(db_gt, rg1, "qaa qbb", 100000L) == "corrupt_posting", "gt16 misplaced hot copy caught")
+  rg1.close()
+
+  // 3b: negative chunk row in `postings` for `qbb` passes `sizes` MAX(chunk) and `g0`, caught by `gi` before `active.get(ch)`.
+  let pg2 = mk_gt("neg-gi")
+  let dg2 = match sql_db::Db::attach_isolated(pg2, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    dg2.run_args("INSERT INTO postings(gram, chunk, data) VALUES(?1, -1, X'01020304050607')", [sql_db::SqlArg::I64(g_qbb)]).is_ok(),
+    "insert negative chunk for gi",
+  )
+  dg2.close()
+  let rg2 = match builders_search::open_jobs_sidecar_reader(pg2, verify=false) { Ok(d) => d; Err(e) => panic(e) }
+  debug_assert(jlsm_query_fallback(db_gt, rg2, "qaa qbb", 100000L) == "corrupt_posting", "gt16 gi negative chunk caught before intersect")
+  rg2.close()
+
+  db_gt.close()
+  jlsm_cleanup(dir)
+}
+
+test "jobs_sidecar_lsm: concurrent ensure_initialized returns Conflict without clobbering meta" (w : World) {
+  station_sys::set_world(w)
+  let dir = jlsm_tmp("init-race")
+  let main_path = dir + "/main.db"
+  let sc_path = dir + "/jobs-v1-1.db"
+  let main_a = jlsm_init_main(main_path)
+  let main_b = match sql_db::Db::attach_isolated(main_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    main_a.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 1L, "first", "raceword one")
+      Ok(())
+    }).is_ok(),
+    "seed job 1",
+  )
+  let sc_a = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let sc_b = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let ba = builders_search::JobsSidecarIndexBuilder::new()
+  let bb = builders_search::JobsSidecarIndexBuilder::new()
+  let mut b_ran = false
+  let res_a = ba.step(main_a, sc_a, 64, fn(m : sql_db::Db) -> Result[Int64, String] {
+    if !b_ran {
+      b_ran = true
+      jlsm_run_done(bb, main_b, sc_b, 64)
+    }
+    builders_search::read_jobs_sidecar_epoch(m)
+  })
+  debug_assert(b_ran, "builder B ran inside read_epoch")
+  match res_a {
+    builders_search::SidecarStepResult::Conflict("meta_cas_mismatch") => ()
+    builders_search::SidecarStepResult::Conflict(r) => panic("expected meta_cas_mismatch, got Conflict(" + r + ")")
+    builders_search::SidecarStepResult::Done(_, _) => panic("expected Conflict, got Done")
+    builders_search::SidecarStepResult::Progress(_, _) => panic("expected Conflict, got Progress")
+    builders_search::SidecarStepResult::NeedsRebuild(r) => panic("expected Conflict, got NeedsRebuild(" + r + ")")
+    builders_search::SidecarStepResult::Error(e) => panic("expected Conflict, got Error(" + e + ")")
+    builders_search::SidecarStepResult::LegacyUnsupported => panic("unexpected LegacyUnsupported")
+  }
+  let m_after_b = jlsm_read_meta_map(sc_b)
+  debug_assert(jlsm_meta_get(m_after_b, "ready") == "1" && jlsm_meta_i64(m_after_b, "last_rowid") == 1L, "B meta preserved")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_b) is Ok(true), "B integrity intact")
+  debug_assert(jlsm_query(main_b, sc_b, "raceword", 100L) == [1L], "B query intact")
+
+  // Append job 2 and verify A catches up cleanly on the next step.
+  debug_assert(
+    main_a.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 2L, "second", "raceword two")
+      Ok(())
+    }).is_ok(),
+    "append job 2",
+  )
+  jlsm_run_done(ba, main_a, sc_a, 64)
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_a) is Ok(true), "A catch-up integrity")
+  debug_assert(jlsm_query(main_a, sc_a, "raceword", 100L) == [2L, 1L], "A caught up query")
+
+  sc_b.close()
+  sc_a.close()
+  main_b.close()
+  main_a.close()
+  jlsm_cleanup(dir)
+}
+
+test "jobs_sidecar_lsm: mid-seal DELETE failure rolls back DB, meta, stage, and builder counters" (w : World) {
+  station_sys::set_world(w)
+  let dir = jlsm_tmp("seal-rollback")
+  let main_path = dir + "/main.db"
+  let sc_path = dir + "/jobs-v1-1.db"
+  let ref_path = dir + "/jobs-v1-ref.db"
+  let main_db = jlsm_init_main(main_path)
+  // Seed >64 distinct active_postings rows in chunk 0 so the seal cursor flushes at least one 64-row batch into `postings`.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for i in 0..<10 {
+        jlsm_insert_job(tx, (i + 1).to_int64(), "seal", "sealcommon " + jlsm_tok_run(i * 12, 12))
+      }
+      Ok(())
+    }).is_ok(),
+    "seed chunk 0 >64 active rows",
+  )
+  let sc_w = match builders_search::open_jobs_sidecar_writer(sc_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b = builders_search::JobsSidecarIndexBuilder::new()
+  jlsm_run_done(b, main_db, sc_w, 64)
+  let active_before = jlsm_table_count(sc_w, "active_postings")
+  debug_assert(active_before > 64L, "expected >64 active_postings rows, got " + active_before.to_string())
+  let postings_before = jlsm_table_count(sc_w, "postings")
+  let meta_before = jlsm_read_meta_map(sc_w)
+  let flushes_before = b.flush_count
+  let commits_before = b.commit_count
+  let rows_before = b.total_rows_flushed
+  let sel_before = b.postings_select_count
+  let ins_before = b.postings_insert_count
+  let upd_before = b.postings_update_count
+  let seals_before = b.active_postings_seal_count
+  let seal_rows_before = b.active_postings_seal_rows
+
+  // Stage the chunk 1 rollover row with batch=1 so `has_staged()` is actually true before failing seal DELETE.
+  debug_assert(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 4096L, "roll", "sealcommon rolloverhead")
+      Ok(())
+    }).is_ok(),
+    "append chunk 1 row",
+  )
+  match b.step(main_db, sc_w, 1, builders_search::read_jobs_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(_, _) => ()
+    builders_search::SidecarStepResult::Done(_, _) => panic("expected Progress with batch=1, got Done")
+    builders_search::SidecarStepResult::NeedsRebuild(r) => panic("expected Progress with batch=1, got NeedsRebuild(" + r + ")")
+    builders_search::SidecarStepResult::Conflict(r) => panic("expected Progress with batch=1, got Conflict(" + r + ")")
+    builders_search::SidecarStepResult::Error(e) => panic("expected Progress with batch=1, got Error(" + e + ")")
+    builders_search::SidecarStepResult::LegacyUnsupported => panic("unexpected LegacyUnsupported")
+  }
+  debug_assert(b.has_staged(), "expected staged rollover row before seal failure")
+  debug_assert(
+    sc_w.exec("CREATE TEMP TRIGGER fail_seal_del BEFORE DELETE ON active_postings BEGIN SELECT RAISE(ABORT, 'fail_seal_delete'); END;").is_ok(),
+    "install temp trigger",
+  )
+  match b.step(main_db, sc_w, 1, builders_search::read_jobs_sidecar_epoch) {
+    builders_search::SidecarStepResult::Error(e) => debug_assert(e.contains("fail_seal_delete"), "expected fail_seal_delete error, got " + e)
+    builders_search::SidecarStepResult::Done(_, _) => panic("expected Error on fail_seal_del, got Done")
+    builders_search::SidecarStepResult::Progress(_, _) => panic("expected Error on fail_seal_del, got Progress")
+    builders_search::SidecarStepResult::NeedsRebuild(r) => panic("expected Error on fail_seal_del, got NeedsRebuild(" + r + ")")
+    builders_search::SidecarStepResult::Conflict(r) => panic("expected Error on fail_seal_del, got Conflict(" + r + ")")
+    builders_search::SidecarStepResult::LegacyUnsupported => panic("unexpected LegacyUnsupported")
+  }
+  debug_assert(!b.has_staged(), "stage cleared after rollback")
+  debug_assert(jlsm_table_count(sc_w, "postings") == postings_before, "postings rolled back")
+  debug_assert(jlsm_table_count(sc_w, "active_postings") == active_before, "active_postings rolled back")
+  let meta_after_err = jlsm_read_meta_map(sc_w)
+  debug_assert(jlsm_meta_get(meta_after_err, "meta_crc") == jlsm_meta_get(meta_before, "meta_crc"), "meta rolled back")
+  debug_assert(b.flush_count == flushes_before && b.commit_count == commits_before && b.total_rows_flushed == rows_before, "flush/commit/rows counters unchanged")
+  debug_assert(b.postings_select_count == sel_before && b.postings_insert_count == ins_before && b.postings_update_count == upd_before, "SQL counters unchanged")
+  debug_assert(b.active_postings_seal_count == seals_before && b.active_postings_seal_rows == seal_rows_before, "seal counters unchanged")
+
+  // Remove the failing trigger and retry; result must match a clean reference build.
+  debug_assert(sc_w.exec("DROP TRIGGER fail_seal_del").is_ok(), "drop temp trigger")
+  jlsm_run_done(b, main_db, sc_w, 64)
+  debug_assert(b.active_postings_seal_count == seals_before + 1, "retry sealed once")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(sc_w) is Ok(true), "retry integrity")
+  let sc_ref = match builders_search::open_jobs_sidecar_writer(ref_path, main_path) { Ok(d) => d; Err(e) => panic(e) }
+  let b_ref = builders_search::JobsSidecarIndexBuilder::new()
+  jlsm_run_done(b_ref, main_db, sc_ref, 64)
+  let m_retry = jlsm_read_meta_map(sc_w)
+  let m_ref = jlsm_read_meta_map(sc_ref)
+  debug_assert(jlsm_meta_i64(m_retry, "postings_count") == jlsm_meta_i64(m_ref, "postings_count"), "retry postings_count matches ref")
+  debug_assert(jlsm_meta_i64(m_retry, "postings_xor") == jlsm_meta_i64(m_ref, "postings_xor"), "retry postings_xor matches ref")
+  debug_assert(jlsm_meta_i64(m_retry, "active_postings_count") == jlsm_meta_i64(m_ref, "active_postings_count"), "retry active_postings_count matches ref")
+  debug_assert(jlsm_meta_i64(m_retry, "active_postings_xor") == jlsm_meta_i64(m_ref, "active_postings_xor"), "retry active_postings_xor matches ref")
+  sc_ref.close()
+  sc_w.close()
+  main_db.close()
+  jlsm_cleanup(dir)
+}
+
+test "jobs_sidecar_lsm: boundaries (empty, negative rowid, above max rowid) and v1 reader short-circuit" (w : World) {
+  station_sys::set_world(w)
+  let dir = jlsm_tmp("bounds")
+  // Empty DB
+  let mp_empty = dir + "/empty.db"
+  let sp_empty = dir + "/jobs-v1-1.db"
+  let db_empty = jlsm_init_main(mp_empty)
+  let w_empty = match builders_search::open_jobs_sidecar_writer(sp_empty, mp_empty) { Ok(d) => d; Err(e) => panic(e) }
+  let b_empty = builders_search::JobsSidecarIndexBuilder::new()
+  jlsm_run_done(b_empty, db_empty, w_empty, 64)
+  let m_empty = jlsm_read_meta_map(w_empty)
+  debug_assert(jlsm_meta_get(m_empty, "has_last_rowid") == "0" && jlsm_meta_i64(m_empty, "sealed_max_chunk") == -1L && jlsm_meta_i64(m_empty, "active_postings_count") == 0L, "empty bounds")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(w_empty) is Ok(true), "empty integrity")
+  w_empty.close()
+  db_empty.close()
+
+  // Negative-only rowid
+  let mp_neg = dir + "/neg.db"
+  let sp_neg = dir + "/jobs-v1-2.db"
+  let db_neg = jlsm_init_main(mp_neg)
+  debug_assert(
+    db_neg.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, -42L, "neg", "negonlyword")
+      Ok(())
+    }).is_ok(),
+    "insert negative",
+  )
+  let w_neg = match builders_search::open_jobs_sidecar_writer(sp_neg, mp_neg) { Ok(d) => d; Err(e) => panic(e) }
+  let b_neg = builders_search::JobsSidecarIndexBuilder::new()
+  jlsm_run_done(b_neg, db_neg, w_neg, 64)
+  let m_neg = jlsm_read_meta_map(w_neg)
+  debug_assert(jlsm_meta_get(m_neg, "has_last_rowid") == "1" && jlsm_meta_i64(m_neg, "last_rowid") == -42L && jlsm_meta_i64(m_neg, "sealed_max_chunk") == -1L && jlsm_meta_i64(m_neg, "active_postings_count") == 0L && jlsm_meta_i64(m_neg, "unindexed_count") == 1L, "neg bounds")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(w_neg) is Ok(true), "neg integrity")
+  w_neg.close()
+  db_neg.close()
+
+  // Exact JOBS_SIDECAR_MAX_ROWID belongs to the last chunk (active_postings), then MAX_ROWID + 1 seals it.
+  let mp_exact = dir + "/exactmax.db"
+  let sp_exact = dir + "/jobs-v1-exactmax.db"
+  let db_exact = jlsm_init_main(mp_exact)
+  debug_assert(
+    db_exact.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, builders_search::JOBS_SIDECAR_MAX_ROWID, "exactmax", "exactmaxtok edgeok")
+      Ok(())
+    }).is_ok(),
+    "insert exact max rowid",
+  )
+  let w_exact = match builders_search::open_jobs_sidecar_writer(sp_exact, mp_exact) { Ok(d) => d; Err(e) => panic(e) }
+  let b_exact = builders_search::JobsSidecarIndexBuilder::new()
+  jlsm_run_done(b_exact, db_exact, w_exact, 64)
+  let max_chunk_e = builders_search::JOBS_SIDECAR_MAX_ROWID >> builders_search::SIDECAR_CHUNK_SHIFT
+  let m_exact = jlsm_read_meta_map(w_exact)
+  debug_assert(
+    jlsm_meta_i64(m_exact, "sealed_max_chunk") == max_chunk_e - 1L &&
+    jlsm_meta_i64(m_exact, "active_postings_count") > 0L &&
+    jlsm_meta_i64(m_exact, "postings_count") == 0L &&
+    jlsm_meta_i64(m_exact, "unindexed_count") == 0L,
+    "exact max rowid indexed in final active chunk",
+  )
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(w_exact) is Ok(true), "exact max integrity")
+  debug_assert(jlsm_query(db_exact, w_exact, "exactmaxtok", builders_search::JOBS_SIDECAR_MAX_ROWID) == [builders_search::JOBS_SIDECAR_MAX_ROWID], "exact max query")
+  debug_assert(
+    db_exact.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, builders_search::JOBS_SIDECAR_MAX_ROWID + 1L, "overmax", "exactmaxtok edgeover")
+      Ok(())
+    }).is_ok(),
+    "insert max rowid + 1",
+  )
+  jlsm_run_done(b_exact, db_exact, w_exact, 64)
+  let m_over = jlsm_read_meta_map(w_exact)
+  debug_assert(
+    jlsm_meta_i64(m_over, "sealed_max_chunk") == max_chunk_e &&
+    jlsm_meta_i64(m_over, "active_postings_count") == 0L &&
+    jlsm_meta_i64(m_over, "postings_count") > 0L &&
+    jlsm_meta_i64(m_over, "unindexed_count") == 1L,
+    "max rowid + 1 seals final chunk and goes to unindexed",
+  )
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(w_exact) is Ok(true), "max+1 integrity")
+  debug_assert(jlsm_query(db_exact, w_exact, "exactmaxtok", builders_search::JOBS_SIDECAR_MAX_ROWID + 1L) == [builders_search::JOBS_SIDECAR_MAX_ROWID + 1L, builders_search::JOBS_SIDECAR_MAX_ROWID], "max+1 query parity")
+  w_exact.close()
+  db_exact.close()
+
+  // Rowid > JOBS_SIDECAR_MAX_ROWID seals chunk 0 into postings and empties active_postings.
+  let mp_max = dir + "/max.db"
+  let sp_max = dir + "/jobs-v1-3.db"
+  let db_max = jlsm_init_main(mp_max)
+  debug_assert(
+    db_max.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, 100L, "ok", "maxtestword okrow")
+      Ok(())
+    }).is_ok(),
+    "insert normal",
+  )
+  let w_max = match builders_search::open_jobs_sidecar_writer(sp_max, mp_max) { Ok(d) => d; Err(e) => panic(e) }
+  let b_max = builders_search::JobsSidecarIndexBuilder::new()
+  jlsm_run_done(b_max, db_max, w_max, 64)
+  let m_before = jlsm_read_meta_map(w_max)
+  debug_assert(jlsm_meta_i64(m_before, "sealed_max_chunk") == -1L && jlsm_meta_i64(m_before, "active_postings_count") > 0L, "before huge rowid")
+  debug_assert(
+    db_max.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      jlsm_insert_job(tx, builders_search::JOBS_SIDECAR_MAX_ROWID + 5L, "huge", "maxtestword hugerow")
+      Ok(())
+    }).is_ok(),
+    "insert above max rowid",
+  )
+  jlsm_run_done(b_max, db_max, w_max, 64)
+  let m_max = jlsm_read_meta_map(w_max)
+  let max_chunk = builders_search::JOBS_SIDECAR_MAX_ROWID >> builders_search::SIDECAR_CHUNK_SHIFT
+  debug_assert(jlsm_meta_i64(m_max, "sealed_max_chunk") == max_chunk, "sealed_max_chunk at max")
+  debug_assert(jlsm_meta_i64(m_max, "postings_count") > 0L && jlsm_meta_i64(m_max, "active_postings_count") == 0L, "all sealed after huge rowid")
+  debug_assert(jlsm_table_count(w_max, "active_postings") == 0L, "active_postings emptied")
+  debug_assert(builders_search::verify_jobs_sidecar_integrity(w_max) is Ok(true), "max integrity")
+  debug_assert(jlsm_query(db_max, w_max, "maxtestword", builders_search::JOBS_SIDECAR_MAX_ROWID + 10L) == [builders_search::JOBS_SIDECAR_MAX_ROWID + 5L, 100L], "max query parity")
+  w_max.close()
+
+  // v1 format_version short-circuits before integrity quick_check on both reader and builder.
+  let sp_v1 = dir + "/jobs-v1-old.db"
+  let v1 = match sql_db::Db::create_isolated(sp_v1, 250) { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(
+    v1.exec(
+      "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;" +
+      "INSERT INTO meta(key, value) VALUES('format_version', '1');" +
+      "CREATE TABLE postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID;" +
+      "INSERT INTO postings(gram, chunk, data) VALUES(1, 0, X'DEADBEEF');",
+    ).is_ok(),
+    "seed synthetic v1 with bad posting",
+  )
+  v1.close()
+  match builders_search::open_jobs_sidecar_reader(sp_v1, verify=true) {
+    Err("format_version_changed") => ()
+    Err(e) => panic("expected format_version_changed from reader, got " + e)
+    Ok(d) => { d.close(); panic("expected v1 reader error") }
+  }
+  let r_v1 = match builders_search::open_jobs_sidecar_reader(sp_v1, verify=false) { Ok(d) => d; Err(e) => panic("verify=false v1 open failed: " + e) }
+  debug_assert(jlsm_query_fallback(db_max, r_v1, "maxtestword", 1000L) == "format_version_changed", "verify=false v1 query returns format_version_changed")
+  r_v1.close()
+  let w_v1 = match builders_search::open_jobs_sidecar_writer(sp_v1, mp_max) { Ok(d) => d; Err(e) => panic(e) }
+  let b_v1 = builders_search::JobsSidecarIndexBuilder::new()
+  match b_v1.step(db_max, w_v1, 64, builders_search::read_jobs_sidecar_epoch) {
+    builders_search::SidecarStepResult::NeedsRebuild("format_version_changed") => ()
+    builders_search::SidecarStepResult::NeedsRebuild(r) => panic("expected format_version_changed, got " + r)
+    _ => panic("expected NeedsRebuild(format_version_changed)")
+  }
+  debug_assert(b_v1.verify_count == 0, "v1 upgrade must skip verify_jobs_sidecar_integrity / quick_check")
+  w_v1.close()
+  db_max.close()
+  jlsm_cleanup(dir)
+}

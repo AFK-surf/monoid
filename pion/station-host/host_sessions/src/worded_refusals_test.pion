@@ -48,7 +48,7 @@ test "refusals: a read-only member's clone is refused in their language (api/rou
 test "refusals: a clone a move waits for says which station did not finish it and to move it again (replica/repos.ts)" {
   let words = host_upkeep::words_for("en")
   let url = "https://git.example.com/wrf-late.git"
-  let waited = fn(waiter : Channel[Result[Unit, String]], ms : Int64) -> String {
+  let waited = fn(waiter : host_runtime::WaitChan[Result[Unit, String]], ms : Int64) -> String {
     let cloning = fn() -> Result[base_codec::Json, (String, Bool)] { Ok(pj("{\"cloning\":true}")) }
     match clone_waited(waiter, host_runtime::CancelToken::new(), "This station is stopping", clone_late(words, url, "Studio", ms), cloning, again_ms=ms, wait_ms=ms) { Err(e) => e; Ok(_) => "cloned" }
   }

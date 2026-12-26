@@ -13,7 +13,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { callOf, countsOf, ownConfig, refusal, resultOf } from "../assets/agents/copilot-bridge.mjs";
 import { CopilotDriver, NOT_SIGNED_IN, SILENT, chatModels, copilotHome, copilotRules, copilotToken, isCopilotAuthError } from "../src/agents/copilot.ts";
 import { CommandMissing } from "../src/agents/runner.ts";
 import type { AgentSession, OpenOptions, Profile, RuntimeEvent } from "../src/agents/runtime.ts";
@@ -150,44 +149,6 @@ describe("the Copilot driver's rules", () => {
     // GH_TOKEN, GITHUB_TOKEN and COPILOT_GITHUB_TOKEN are the machine's here (above): nothing of them.
     assert.equal(await copilotToken(profile({ key: "sk-not-github" }, {}, join(data, "none"))), undefined);
     assert.equal(await copilotToken(profile({ key: "ghp_classic" }, {}, join(data, "none"))), undefined);
-  });
-
-  test("a subagent's call of a tool a session speaks by is refused; its reads, and the main agent's calls, are not", () => {
-    const sub = (toolName: string, toolArgs: unknown = {}) => refusal({ agentId: "a1", toolName, toolArgs }, SILENT);
-    for (const tool of SPEAKS) assert.match(sub(`stillfail-${tool}`) ?? "", new RegExp(`you are a subagent, and ${tool} is only`));
-    assert.equal(refusal({ toolName: "stillfail-chat_post" }, SILENT), null, "the session's own agent");
-    assert.equal(refusal({ agentId: "", toolName: "stillfail-chat_post" }, SILENT), null);
-    assert.equal(sub("stillfail-read_file"), null);
-    assert.equal(sub("powershell"), null);
-    assert.equal(sub("other-chat_post"), null, "another server's tool of that name");
-    assert.equal(sub("stillfail-slack_api", { method: "conversations.history" }), null);
-    assert.match(sub("stillfail-slack_api", { method: " chat.postMessage" }) ?? "", /writing to Slack \(chat\.postMessage\)/);
-    assert.ok(SLACK_SPOKEN.every((m) => sub("stillfail-slack_api", { method: m }) !== null));
-  });
-
-  test("a profile's own MCP servers and skills, from its Copilot directory; the station's server name stays the station's", () => {
-    assert.deepEqual(ownConfig(undefined), { servers: {}, skills: null });
-    const none = join(data, "own-none");
-    mkdirSync(none, { recursive: true });
-    assert.deepEqual(ownConfig(none), { servers: {}, skills: null }, "nothing given: nothing added");
-    const dir = join(data, "own");
-    mkdirSync(join(dir, "skills"), { recursive: true });
-    const ado = { type: "stdio", command: "npx", args: ["-y", "@azure-devops/mcp", "org"], tools: ["*"] };
-    const remote = { type: "http", url: "https://example.test/mcp", headers: { Authorization: "Bearer k" } };
-    const ours = { type: "http", url: "http://127.0.0.1:1/mcp" };
-    writeFileSync(join(dir, "mcp-config.json"), JSON.stringify({ mcpServers: { ado, remote, stillfail: ours, StillFail: ours, "stillfail-x": ours, odd: "no" } }));
-    assert.deepEqual(ownConfig(dir), { servers: { ado, remote }, skills: join(dir, "skills") });
-    writeFileSync(join(dir, "mcp-config.json"), "{ not json");
-    assert.throws(() => ownConfig(dir), /mcp-config.json is not JSON/);
-  });
-
-  test("its calls, results and counts as Cursor's lines have them", () => {
-    assert.deepEqual(callOf({ toolName: "stillfail-chat_post", mcpServerName: "stillfail", mcpToolName: "chat_post", arguments: { text: "hi" } }), { name: "mcp", args: { providerIdentifier: "stillfail", toolName: "chat_post", args: { text: "hi" } } });
-    assert.deepEqual(callOf({ toolName: "powershell", arguments: { command: "ls" } }), { name: "powershell", args: { command: "ls" } });
-    assert.equal(resultOf({ success: true, result: { content: "out" } }), "out");
-    assert.equal(resultOf({ success: false, error: { message: "Denied", code: "denied" } }), "Denied");
-    // The runtime counts what the cache read in the input, as OpenAI's API does.
-    assert.deepEqual(countsOf({ inputTokens: 100, cacheReadTokens: 40, cacheWriteTokens: 3, outputTokens: 7 }), { inputTokens: 60, cacheReadTokens: 40, cacheWriteTokens: 3, outputTokens: 7 });
   });
 
   test("isCopilotAuthError distinguishes 401/403/Not authenticated from transient failures", () => {

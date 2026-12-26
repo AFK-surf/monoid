@@ -194,6 +194,8 @@ pub struct Viewer {
   pub file : Attachment
   pub name : String
   pub drive : Option[DriveFile]
+  // The drive page keeps its serial across folder changes.
+  mut drive_serial : Option[Int]
   pub named : Bool
   pub kind : Option[PKind]
   pub mime : String
@@ -269,6 +271,8 @@ pub struct Viewer {
   pub reads : signals::Signal[Int]
   pub mut pinned : Option[player::MediaStatus]
   pub steps : Stepping
+  // Keep the layout the strip opened with, even if the chat is rebuilt mid-swipe.
+  mut own_media_first : Bool
   pub mut at : String
   pub mut swiping : Bool
   pub mut pulling : Bool
@@ -829,7 +833,7 @@ pub fn peek_for_preview(src : Source, params : codec::Json, f : (Result[codec::J
 /// menu's 在侧边打开, the preview's 移到侧边), or, false, over everything in the viewer of its own. Anything not put in a tab opens over everything in that
 /// viewer, what the tabs beside the page play paused; `start`: where a film or a song starts there (ms), else where it
 /// was left.
-pub fn open_preview(station : String, key : String, a : Attachment, drive? : Option[DriveFile], steps? : Stepping, named? : Bool, at? : String, beside? : Bool, full? : Bool, start? : Double, return_to_viewer? : Bool) -> Unit {
+pub fn open_preview(station : String, key : String, a : Attachment, drive? : Option[DriveFile], steps? : Stepping, named? : Bool, at? : String, beside? : Bool, full? : Bool, start? : Double, return_to_viewer? : Bool, drive_serial? : Int) -> Unit {
   preview_choice.v += 1
   let drive = match drive { Some(x) => x, None => Option::None }
   let steps = match steps { Some(x) => x, None => .NoSteps }
@@ -900,6 +904,7 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   if !chat_display() { tab_players_pause() }
   pv_strip.leaving = Option::None
   let v = new_viewer(station, key, a, drive, steps, named=named, at=at)
+  v.drive_serial = drive_serial
   // (from its start too, where that is where it was asked from: a tab's 全屏 at 0:00)
   if start >= 0.0 {
     v.start_at = start
@@ -926,6 +931,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     file: a,
     name: base_name(a.path),
     drive: drive,
+    drive_serial: Option::None,
     named: named,
     kind: kind,
     mime: mime,
@@ -1004,6 +1010,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     reads: signals::signal(0),
     pinned: Option::None,
     steps: steps,
+    own_media_first: sf::comma_look_now(),
     at: at,
     swiping: false,
     pulling: false,
@@ -2883,6 +2890,7 @@ pub fn Viewer::finish_marks(self : Viewer, to_draft : Bool) -> Unit {
         self.asked = true
         self.marks_after = Some(to_draft)
         marking.busy = true
+        marking.to_draft = to_draft
         marking.error = ""
         marks_changed()
         self.asked_told.set(self.asked_told.untracked() + 1)
@@ -3281,7 +3289,7 @@ pub fn Viewer::near(self : Viewer, src : Source, kept? : collections::OrderedMap
   let kept = match kept { Some(v) => v, None => pv_strip.near }
 
   self.near_by(src, fn(id, f) {
-    match collections::ordered_map_get_mapkey(kept, id) {
+    let neighbor = match collections::ordered_map_get_mapkey(kept, id) {
       Some(n) => n
       Option::None => {
         let n = f()
@@ -3289,6 +3297,9 @@ pub fn Viewer::near(self : Viewer, src : Source, kept? : collections::OrderedMap
         n
       }
     }
+    // A cached neighbour can have been read ahead for a previous opening.
+    if self.steps is .InChat(_, _) { neighbor.own_media_first = self.own_media_first }
+    neighbor
   })
 }
 
@@ -3306,16 +3317,8 @@ fn Viewer::near_by[T](self : Viewer, src : Source, made : (String, () -> Viewer)
   }
   match self.steps {
     .NoSteps => (Option::None, Option::None)
-    .InChat(thread, session) => {
-      let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(self.station)), ("path", codec::Json::String(self.file.path))])
-      let at = self.gallery_at()
-      if at != "" {
-        p.set("at", codec::Json::String(at))
-      }
-      match thread {
-        Some(th) => p.set("thread", codec::Json::Number(th, Option::None))
-        Option::None => p.set("session", codec::Json::String(session))
-      }
+    .InChat(_, session) => {
+      guard image_near_params(self) is Some(p) else { return (Option::None, Option::None) }
       near_asked.set(codec::Json::Object(p).stringify(), p)
       let told = src.topic("imageNear", p).get().value
       let side = fn(k : String) -> Option[T] {
@@ -3634,6 +3637,7 @@ pub fn Viewer::go(self : Viewer, c : ui::Ctx, src : Source, dir : Int, velocity 
       n.awake_said()
       // (the foot band kept while a phone's browser says none for its keyboard: where this one rests, the next rests)
       n.foot_held = self.foot_held
+      n.drive_serial = self.drive_serial
       viewer.set(Some(n))
       pv_strip.near.remove(n.thumb_id())
       // (its whole picture let go of once the strip no longer slides it out: pv_previews_gone)

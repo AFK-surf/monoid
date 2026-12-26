@@ -11,7 +11,7 @@ import "signals"
 // changes. So an in-place update to one message tells what reads that message and nothing else: no reader walks the
 // chat, and what one change costs is the same in a chat of 50 messages as in one of 5,000. What reads the chat whole
 // (view_of_chat: the old page, a chat's sheets) reads it as before. A chat handed typed (chat_typed.pion) keeps its
-// messages by key as the core read them (`typed`), each read into JSON only as it is read as a Message, and what the
+// messages by key as the core read them (`typed`), each read directly as a Message only when read, and what the
 // list reads of every message (ChatMessages::said, slices) read of what the core read of it.
 
 struct ChatTsIndex {
@@ -29,8 +29,8 @@ pub struct ChatMessages {
   // as `list` is while it comes typed)
   priv typed : Option[signals::KeyedList[String, core_bus::TypedChatMessage]]
   priv read : collections::OrderedMap[String, (codec::Json, Message)]
-  // (each message handed typed as read into JSON, with what it was read of: apart from `read`, which JSON items fill)
-  priv typed_read : collections::OrderedMap[String, (core_bus::TypedChatMessage, codec::Json)]
+  // (each message handed typed as read into a Message, with what it was read of: apart from `read`, which JSON items fill)
+  priv typed_read : collections::OrderedMap[String, (core_bus::TypedChatMessage, Message)]
   // (what the list read of each message beside its words (said), with what it was read of: its JSON or the core's)
   priv said_read : collections::OrderedMap[String, (SaidOf, ChatSaid)]
   priv mut ts_index : Option[ChatTsIndex]
@@ -116,22 +116,6 @@ pub fn ChatMessages::get(self : ChatMessages, k : String) -> Option[Message] {
 }
 
 ///|
-/// Message `k`'s item as the core keeps it, its JSON (none where it is not there), not read as a Message: what reads it
-/// is told as that message changes, comes or goes. One handed typed is read into JSON for it (as get reads it): what
-/// reads a field or two of every message the list holds reads ChatMessages::said and slices instead.
-pub fn ChatMessages::raw(self : ChatMessages, k : String) -> Option[codec::Json] {
-  match self.typed {
-    Some(t) =>
-    match t.get(k) {
-      Some(m) => return Some(self.typed_json(k, m))
-      Option::None => ()
-    }
-    Option::None => ()
-  }
-  self.list.get(k)
-}
-
-///|
 /// What the list reads of message `k` beside its words (ChatSaid), never reading it whole: what reads it is told as
 /// that message changes, comes or goes.
 pub fn ChatMessages::said(self : ChatMessages, k : String) -> Option[ChatSaid] {
@@ -176,7 +160,7 @@ pub fn ChatMessages::slices(self : ChatMessages, k : String) -> Int {
   match self.typed {
     Some(t) =>
     match t.get(k) {
-      Some(m) => return chat_said_slices_typed(m, fn() { self.typed_json(k, m) })
+      Some(m) => return chat_said_slices_typed(m)
       Option::None => ()
     }
     Option::None => ()
@@ -217,32 +201,27 @@ pub fn ChatMessages::count(self : ChatMessages) -> Int {
 }
 
 ///|
-/// Message `k` handed typed (`m`) read into JSON: as it was where it is the same message, or one that crossed alike
-/// (bus_json_equal: a chat's value come whole anew), else read now (chat_typed_json). Nothing read as a Message.
-fn ChatMessages::typed_json(self : ChatMessages, k : String, m : core_bus::TypedChatMessage) -> codec::Json {
+/// Message `k` handed typed (`m`) read directly as a Message with incremental `md.raw` prefix reuse.
+fn ChatMessages::of_typed(self : ChatMessages, k : String, m : core_bus::TypedChatMessage) -> Message {
   match collections::ordered_map_get_mapkey(self.typed_read, k) {
-    Some((t, j)) if physical_equal(t, m) => j
-    Some((t, j)) if t == m => {
-      self.typed_read.set(k, (m, j))
-      j
+    Some((t, msg)) if physical_equal(t, m) => msg
+    Some((t, msg)) if t == m => {
+      self.typed_read.set(k, (m, msg))
+      msg
     }
-    Some((t, j)) => {
-      let next = chat_typed_json_prev(t, j, m)
+    Some((t, msg)) => {
+      chat_messages_read.v += 1
+      let next = message_of_typed(m, Some((t, msg)))
       self.typed_read.set(k, (m, next))
       next
     }
     _ => {
-      let j = chat_typed_json(m)
-      self.typed_read.set(k, (m, j))
-      j
+      chat_messages_read.v += 1
+      let msg = message_of_typed(m, Option::None)
+      self.typed_read.set(k, (m, msg))
+      msg
     }
   }
-}
-
-///|
-/// Message `k` handed typed (`m`) read as a Message (of, of typed_json's JSON).
-fn ChatMessages::of_typed(self : ChatMessages, k : String, m : core_bus::TypedChatMessage) -> Message {
-  self.of(k, self.typed_json(k, m))
 }
 
 ///|
@@ -498,7 +477,7 @@ fn chat_seeds_reset() -> Unit {
   chat_messages_seeds.clear()
   chat_openings.clear()
   messages_read_last.clear()
-  chat_typed_jsons_last.v = Option::None
+  md_split_cache.clear()
 }
 
 ///|
@@ -652,7 +631,7 @@ pub fn chat_messages_of(list : signals::KeyedList[String, codec::Json]) -> ChatM
 
 ///|
 /// A chat's messages by key of list `list` and, beside it, of `typed` (a subscription's Sub::typed_messages; a test's
-/// own): each read as a Message as it is asked, one handed typed read into JSON then.
+/// own): each read as a Message as it is asked, one handed typed read directly then.
 pub fn chat_messages_typed_of(list : signals::KeyedList[String, codec::Json], typed : signals::KeyedList[String, core_bus::TypedChatMessage]) -> ChatMessages {
   ChatMessages::{ list, typed: Some(typed), read: collections::ordered_map_new(), typed_read: collections::ordered_map_new(), said_read: collections::ordered_map_new(), ts_index: Option::None }
 }

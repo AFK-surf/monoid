@@ -931,6 +931,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.screens.let_go_link(station)
   self.machine_logins.let_go_link(station)
   self.link_rooms.let_go_link(self.membership.canonicalize(station, fallback_ws=self.workspace))
+  self.plugin_chats.let_go_link(self.membership.canonicalize(station, fallback_ws=self.workspace))
   if station == self.station {
     self.events.stop()
     self.events.reset_state()

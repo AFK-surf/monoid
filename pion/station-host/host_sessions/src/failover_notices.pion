@@ -411,6 +411,9 @@ fn after_session_configured_with(
   cancel_model_switch(owner,key)
   refused_over(owner,key)
   let _ = owner.failover.overloaded_retries.remove(key)
+  // (the place the lender of the account it leaves was asked for, or gave: no turn begins there now, one kept for its
+  // login neither)
+  if eff.before.profile != eff.after.profile && (!owner.active.contains(key) || owner.failover.login_holds.contains(key)) && !has_suspended_turn(owner, key) { owner.release_slot(key) }
   let ran_anew = run_shown_changed(eff.before, eff.after)
   let acp_switch = eff.after.runtime == "acp" && eff.before.runtime == "acp" && eff.before.profile != eff.after.profile
   let context_changed = eff.before.context != eff.after.context
@@ -447,7 +450,11 @@ fn after_session_configured_with(
   }
   if any_held {
     let home = failover_home_ws(w_opt, owner.data).unwrap_or("")
-    match host_upkeep::take_stopped_if_unneeded(owner.data, db, "", home, key) {
+    let here = match failover_disk_json(w_opt, owner.data + "/mesh/cloud.json") {
+      Ok(j) => field(j, "station")
+      Err(_) => ""
+    }
+    match host_upkeep::take_stopped_if_unneeded(owner.data, db, here, home, key) {
       Ok(released) => {
         for rk in released {
           let rel_keys = host_upkeep::handover_together(db, rk)

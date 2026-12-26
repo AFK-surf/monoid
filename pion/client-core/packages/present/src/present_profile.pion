@@ -267,15 +267,19 @@ fn pp_strs(v : base_codec::Json) -> Array[String] {
 /// `format.RUNTIMES`, in the order they are offered.
 let PP_RUNTIMES : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot", "kiro", "fx", "vibe", "acp", "mar"]
 
+/// Closed `AccessKind` values (`shapes_gen.pion`).
+fn pp_access_kind(k : Option[String]) -> Option[String] {
+  match k {
+    Some(x) if x == "subscription" || x == "opencode-go" || x == "anthropic-api" || x == "env" || x == "api-provider" || x == "service" => Some(x)
+    _ => None
+  }
+}
+
 /// `uses`: what a profile can do (each runtime it runs, and `decision`), and its provider's name and mark.
 fn pp_uses(p : base_codec::Json) -> (Array[String], Option[(String, Option[String])]) {
   let access = cj_at(p, "access")
   let runtimes = cj_arr(p, "runtimes")
-  let k = cj_string(access, "kind")
-  let kind = match k {
-    Some(x) => if x == "subscription" || x == "anthropic-api" || x == "opencode-go" || x == "api-provider" || x == "env" || x == "service" { Some(x) } else { None }
-    None => None
-  }
+  let kind = pp_access_kind(cj_string(access, "kind"))
   let mut source : Option[FmSource] = None
   let mut at : Option[FmEndpoints] = None
   if kind == Some("api-provider") {

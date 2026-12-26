@@ -99,6 +99,7 @@ export class DirectoryMembers {
     const added: string[] = [];
     const already: string[] = [];
     const cap = this.#host.memberCap(workspace);
+    const signed = this.#host.lockMembers(workspace);
     // (an org's workspace takes its own people by its rules alone, and guests as members where it lets them in, within
     // its pool's seats: directory/orgs.ts)
     this.#db.enterprise.checkAdmits(workspace, wanted, [], role);
@@ -115,6 +116,11 @@ export class DirectoryMembers {
       const newAccounts = accounts.filter((account) => !this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, account));
       const needed = accounts.length > 0 ? newAccounts.length : 1;
       if (this.#host.seats(workspace, true) - replaces + needed > cap) fail(429, "too_many_members");
+      if (accounts.length > 0) {
+        for (const account of newAccounts) this.#checkLockedRole(signed, role, account, email);
+      } else {
+        this.#checkLockedRole(signed, role, null, email);
+      }
       // An invitation to the same email is replaced by being added.
       this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, email);
       if (accounts.length > 0) {
@@ -223,28 +229,20 @@ export class DirectoryMembers {
     if (!row) fail(404, "invitation_not_found");
     if (row!.email && (row!.email as string) !== email.toLowerCase()) fail(403, "invitation_for_other_email");
     const workspace = row!.workspace as string;
+    const role = row!.role as Role;
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
-    if (existing) this.#db.enterprise.checkWorkspaceWritable(workspace);
-    else this.#db.enterprise.checkAdmits(workspace, [], [sub]);
-    if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
     // A link to anyone opened by one already in it, giving them nothing more, is left for whom it was meant.
-    const raises = !existing || ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role);
+    const raises = !existing || ROLES.indexOf(role) < ROLES.indexOf(existing.role as Role);
+    if (!existing) this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    else if (raises) this.#db.enterprise.checkMemberRoleChange(workspace, sub, role);
+    else this.#db.enterprise.checkWorkspaceWritable(workspace);
+    if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
     // A member's higher role in a locked workspace is the lock's to give first (`setRole` by an owner's device there):
     // taken here, the cloud's role would part from the one the stations take; the invitation is left as it is.
     if (existing && raises) this.#noRaiseLocked(workspace);
+    else if (!existing) this.#checkLockedRole(this.#host.lockMembers(workspace), role, sub, email);
     if (row!.email === null && !raises) return this.#host.view(sub, workspace);
-    this.#db.ctx.storage.transactionSync(() => {
-      this.#db.run("DELETE FROM invitations WHERE id = ?", row!.id);
-      // Accepting never lowers a role someone already has.
-      this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
-      if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, row!.role, nowSeconds());
-      else if (ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", row!.role, workspace, sub);
-    });
-    const ownerJoined = row!.role === "owner";
-    const kept = this.#host.changed(workspace, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(workspace).length > 0);
-    if (ownerJoined) this.#host.notifyStationPeers(workspace);
-    if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
-    return this.#host.view(sub, workspace, kept);
+    return this.#commitInvitation(row!.id as string, workspace, sub, role, Boolean(existing), raises);
   }
 
   /** Invitations waiting for this email: what someone sees right after signing in. */
@@ -255,28 +253,44 @@ export class DirectoryMembers {
   }
 
   /** Accepts an invitation addressed to this account's email, by id (no link needed). */
-  acceptById(sub: string, email: string, id: string): WorkspaceView {
+  async acceptById(sub: string, email: string, id: string): Promise<WorkspaceView> {
     const row = this.#db.one("SELECT id, workspace, role, email FROM invitations WHERE id = ? AND expires_at > ?", id, nowSeconds());
     if (!row) fail(404, "invitation_not_found");
     if ((row!.email as string | null) !== email.toLowerCase()) fail(403, "invitation_for_other_email");
     const workspace = row!.workspace as string;
+    const role = row!.role as Role;
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
-    if (existing) this.#db.enterprise.checkWorkspaceWritable(workspace);
-    else this.#db.enterprise.checkAdmits(workspace, [], [sub]);
+    const raises = !existing || ROLES.indexOf(role) < ROLES.indexOf(existing.role as Role);
+    if (!existing) this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    else if (raises) this.#db.enterprise.checkMemberRoleChange(workspace, sub, role);
+    else this.#db.enterprise.checkWorkspaceWritable(workspace);
     if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
     // (as with the invitation's link: a higher role in a locked workspace is the lock's to give first)
-    if (existing && ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#noRaiseLocked(workspace);
+    if (existing && raises) this.#noRaiseLocked(workspace);
+    else if (!existing) this.#checkLockedRole(this.#host.lockMembers(workspace), role, sub, email);
+    return this.#commitInvitation(id, workspace, sub, role, Boolean(existing), raises);
+  }
+
+  async #commitInvitation(id: string, workspace: string, sub: string, role: Role, existing: boolean, raises: boolean): Promise<WorkspaceView> {
+    const promoted = existing && raises;
+    const at = nowSeconds();
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM invitations WHERE id = ?", id);
+      // Accepting never lowers a role someone already has.
       this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
-      if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, row!.role, nowSeconds());
-      // As with the invitation's link, accepting grants its role without lowering one already held.
-      else if (ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", row!.role, workspace, sub);
+      if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, role, at);
+      else if (raises) {
+        this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, sub);
+        this.#host.enqueueHubKickTx(workspace, sub, at);
+      }
     });
-    const ownerJoined = row!.role === "owner";
+    // Credentials issued before a promotion still name the old role: revoke them like `setRole` so clients refresh.
+    if (promoted) this.#host.revoke(workspace, "sub", sub, { kick: false, at });
+    const ownerJoined = raises && role === "owner";
     const kept = this.#host.changed(workspace, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(workspace).length > 0);
     if (ownerJoined) this.#host.notifyStationPeers(workspace);
     if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
+    if (promoted) await this.#host.delivered();
     return this.#host.view(sub, workspace, kept);
   }
 
@@ -336,6 +350,13 @@ export class DirectoryMembers {
   /** Refuses a member's role raised by an invitation where a lock is on (linear or moved: neither is the cloud's to raise). */
   #noRaiseLocked(workspace: string): void {
     if (this.#host.locked(workspace)) fail(409, "lock_role_required");
+  }
+
+  /** Refuses admitting or re-adding someone already held in an active linear lock at a different role. */
+  #checkLockedRole(signed: Map<string, Role> | null, role: Role, sub: string | null, email: string): void {
+    if (signed === null) return;
+    const lockedRole = (sub !== null ? signed.get(sub) : undefined) ?? signed.get(`pending:${email.trim().toLowerCase()}`);
+    if (lockedRole !== undefined && lockedRole !== role) fail(409, "lock_role_required");
   }
 
   /** Removes a member; anyone may remove themselves (leave). */

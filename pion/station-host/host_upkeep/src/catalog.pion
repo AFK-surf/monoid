@@ -651,12 +651,7 @@ fn Catalog::delete_retired(self : Catalog, state : station_replica::FenceState, 
   match self.sink.kind {
     station_replica::ReplicaSinkKind::CloudBroker => {
       let res = catalog_s3(self.fence.delete_retired(state,keys))?
-      for err in res.errors {
-        if err.code != "NoSuchKey" {
-          return Err("S3 DeleteObjects failed for " + err.key + " (" + err.code + ": " + err.message + ")")
-        }
-      }
-      Ok(())
+      catalog_broker_delete_ok(keys, res)
     }
     station_replica::ReplicaSinkKind::ByoS3 => ca_delete_objects_strict(self.client,keys)
   }

@@ -312,3 +312,39 @@ test "written ids: while its file is waited for its context is not cleared, and 
   debug_assert(said.length() == 1 && said[0].contains("\"pending\":1"), "told: " + said.join("|"))
   ws_close(dir, db)
 }
+
+test "written ids: while one chat waits for its old process another begins at once, on a station that kept no steer yet" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = wid_gone("wid-others")
+  debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Through, 2150L).is_ok())
+  // (the table of steers is made with the first one kept)
+  debug_assert(db.exec("DROP TABLE written_steers; UPDATE sessions SET running=1 WHERE key='" + WS_KEY + "'").is_ok())
+  wid_file(dir, wid_answer(1000L))
+  let begun : Array[String] = []
+  let (next, go) = wid_cut_off(w, dir, db, begun)
+  dreg_insert_incoming(db, WS_KEY, false, 101, "said as it waits", 2550L)
+  fo_seed_session(db, "other", "claude", "cc1", 0, "NULL", "opus")
+  debug_assert(
+    db.exec(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT id,'other','ember',1 FROM threads WHERE home='other';" +
+      "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) SELECT id,1,'1.000001','message','person','lin@example.com','for the other',2550 FROM threads WHERE home='other';" +
+      "INSERT INTO deliveries(thread,n,session) SELECT id,1,'other' FROM threads WHERE home='other';",
+    ).is_ok(),
+    "another chat, a message waiting in it",
+  )
+  let started : Array[String] = []
+  let pass = fn() -> Unit {
+    let r = deliver_pending_with(db, next, None, fn(_p, _st, _bx) {}, fn(_k) { true }, fn(_r) { None }, fn(_r, _k, _rt, _p, _pin) { true }, fn(_tids) {}, fn(_b, _r, k, _ka, _th, prompt, pending, _nw) {
+      started.push(k + ": " + prompt)
+      next.active.set(k, Running::{ ..r2_make_run("cc1", "t-" + k, ["cc1"]), steerable: true, pending: Some(pending) })
+      Ok(true)
+    }, 2600L)
+    match r { Ok(_) => (); Err(e) => panic("nobody is given anything: " + e) }
+  }
+  pass()
+  debug_assert(next.failover.held_runners.contains(WS_KEY), "the one still waits for its process")
+  debug_assert(started.length() == 1 && started[0].starts_with("other: ") && started[0].contains("for the other"), "the other alone begins: " + started.join("|"))
+  for j in wl_asked(next, db) { wid_over(db, next, j, go) }
+  debug_assert(begun.length() == 1 && begun[0].contains("said as it waits"), "and the one goes on, with what came: " + begun.join("|"))
+  ws_close(dir, db)
+}

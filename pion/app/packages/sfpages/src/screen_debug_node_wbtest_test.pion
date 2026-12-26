@@ -211,6 +211,36 @@ test "复制日志: 已复制 for diag_said_ms from each press, a press while it
 }
 
 ///|
+test "复制日志 at the head of the pane beside the device, then 已复制: one box through both" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0)
+  let d = r.ui().logs
+  d.shown_set = true
+  d.shown.set(true)
+  simulator_live(r)
+  d.lines.set([DebugLine::{ at: "13:23:11", level: "Info", app: "Demo", words: "something came" }])
+  d.tab.set(debug_tab_logs)
+  r.t.draw()
+  logs_rest(r)
+  let copy = tr("web-pages.screen.debug.logsCopy")
+  let key = r.t.get(.Button, label=copy).rect
+  // (there as wide as its words; over the log in its panel, as wide as that)
+  if key.2 > debug_pane_w / 2.0 { panic("no key at the pane's head: \{key.2} wide at \{key.0}") }
+  r.t.tap_text(copy)
+  r.t.draw()
+  // (on every frame: a key that takes another width goes there on its way)
+  let end = r.t.time() + ui::move_most_ms
+  while r.t.time() < end {
+    r.t.frame()
+    let said = r.t.get(.Button, label=tr("web-pages.screen.stat.copied")).rect
+    if said != key { panic("said to be copied, its key \{said.2} wide at \{said.0}, was \{key.2} at \{key.0}") }
+  }
+  d.tab.set(0)
+  r.t.resize(390.0, 844.0)
+  r.t.run_for(sf::toast_ms)
+  screen_done(r.t)
+}
+
+///|
 test "日志's 卸载 App opens its list beside its row, with keyboard and mouse" {
   let r = screen_rig(w=1280.0, h=800.0, platform=0)
   simulator_live(r)

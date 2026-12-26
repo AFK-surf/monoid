@@ -1955,6 +1955,11 @@ pub fn ManagedMcpAsks::prepare_tool(
       return Err("no managed MCP server named \"" + name + "\" on this station")
     }
     let patch = base_codec::json_obj([(name, base_codec::json_null())])
+    // Validate up front so protected platform-managed servers fail immediately without posting an approval card.
+    match merge_managed_mcp_patch(current_cfg, patch) {
+      Err(e) => return Err(e)
+      Ok(_) => ()
+    }
     (Some(name), Some(patch), mcp_card_text([mcp_say("remove", [("name", name)])], reason))
   } else if action == "reload" {
     let name_opt = match base_codec::json_get(args, "name") {

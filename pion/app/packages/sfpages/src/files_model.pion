@@ -426,7 +426,7 @@ pub fn open_entry(src : sfbase::Source, owner : String, in_ : sfbase::DriveAt, e
       for x in near {
         if e.kind == "image" && x.kind == "image" { pictures.push(sfbase::dv_file(in_.station, root, in_.path, x)) }
       }
-      sfbase::open_drive_file(sfbase::dv_file(in_.station, root, in_.path, e), pictures)
+      sfbase::open_drive_file(sfbase::dv_file(in_.station, root, in_.path, e), pictures, from_page=owner == "page")
     }
     _ => save_entry(src, in_, e)
   }

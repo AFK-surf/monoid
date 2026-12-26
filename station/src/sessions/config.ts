@@ -199,7 +199,7 @@ export type HubConfig = {
   agyColdAfterHour: boolean;
   /// After a restart that was no update's (a crash, the machine restarted), a turn it cut off is taken up again at once
   /// rather than left for a person, once: one cut off again on that way is left for them (hub.ts `recover`,
-  /// routes/context.ts). Off unless set.
+  /// routes/context.ts). On unless set to false.
   resumeAfterCrash: boolean;
   /// Automatically start afresh on the next idle turn once compactions reach this count (0 by default: off); a positive count turns it on (routes/context.ts).
   afreshAfterCompactions: number;
@@ -543,7 +543,7 @@ export function hubConfig(
     afreshWhenCold: raw?.afreshWhenCold === true,
     afreshAbove: afreshThreshold(raw?.afreshAbove),
     agyColdAfterHour: raw?.agyColdAfterHour === true,
-    resumeAfterCrash: raw?.resumeAfterCrash === true,
+    resumeAfterCrash: raw?.resumeAfterCrash !== false,
     afreshAfterCompactions: afreshAfterCompactions(raw?.afreshAfterCompactions),
     ...(consoleOnly ? { profileMode: "console_only" as const } : {}),
   };

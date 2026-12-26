@@ -104,7 +104,7 @@ fn r5_refusal_of(resp : String) -> (Int, String) {
 }
 
 // R9/R10 P1-1: spawn_term_runner kills BOTH pty_pgid (separate session) and runner_pid on connect failure.
-// One way through only: the connects actor and its HTTP door started, the request sent, a refusal read, its status and
+// One way through only: the connects and their HTTP door started, the request sent, a refusal read, its status and
 // error as this case's, and (the failed connect) both pids the mock wrote killed. Anything else is an `Err` saying what.
 // `not_ready`: the mock exits saying nothing, a runner the host refuses as not ready.
 fn r5_bad_connect_case(w : World, bad_conn_dir : String, head_rw : String, not_ready : Bool) -> Result[Unit, String] {

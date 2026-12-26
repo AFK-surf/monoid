@@ -196,7 +196,7 @@ static HANDLE job_of_its_own(void) {
     }
     return job;
 }
-static void settle(HANDLE began, HANDLE tied) {
+static void settle(HANDLE began, HANDLE tied, HANDLE log) {
     DWORD pid = GetProcessId(began), wait = 100;
     while (WaitForSingleObject(began, wait) == WAIT_TIMEOUT) {
         if (number(L"station.json", "\"pid\":") != pid)
@@ -206,11 +206,17 @@ static void settle(HANDLE began, HANDLE tied) {
             wait = wait * 2 < AGAIN_MOST_MS ? wait * 2 : AGAIN_MOST_MS;
             continue;
         }
-        if (task == OFF || task == NO_TASK)
+        if (task == OFF || task == NO_TASK) {
             TerminateProcess(began, 1);
-        break;
+            tie(tied, FALSE);
+            return;
+        }
+        // (let go before saying so: whoever reads the line may end this program at once)
+        tie(tied, FALSE);
+        say(log, "stillfail-station-w: keeps the launcher it started again (pid %lu)\n", pid, 0);
+        return;
     }
-    // (ended or let go: what runs on from here is ended by nobody's leaving)
+    // (ended before settling: what runs on from here is ended by nobody's leaving)
     tie(tied, FALSE);
 }
 // Ends as the launcher does, and those that take its place (exit 75: renewed-to). One that holds the data directory
@@ -218,7 +224,7 @@ static void settle(HANDLE began, HANDLE tied) {
 static int keep(wchar_t **args, HANDLE log, HANDLE tied, int *denied) {
     HANDLE began = launch_w(args, CREATE_NO_WINDOW, NULL, log, log, NULL);
     if (tied && began)
-        settle(began, tied);
+        settle(began, tied, log);
     else if (tied)
         tie(tied, FALSE);
     int code = await_exit(began);

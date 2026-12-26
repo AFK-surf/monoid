@@ -1205,6 +1205,9 @@ struct Gesture {
   fingers : collections::OrderedMap[Int, (Double, Double)]
   mut pad : Bool
   mut drives : Bool
+  // 0 idle/pending, 1 dragging (direct) or moving pointer (pad), 2 panning (watch) or dragging (pad),
+  // 3 two fingers, 4 swallowed/done, 5 hold-menu pending (pad), 6 hold-menu open (pad),
+  // 7 touch-hold deadzone (direct simulator/Android: primary down, waiting past screen_direct_slop before moving)
   mut mode : Int
   mut sx : Double
   mut sy : Double
@@ -1305,10 +1308,13 @@ fn Gesture::mods_give(self : Gesture, send : (codec::Json) -> Unit) -> Unit {
 /// What a hand does on `stage`, each at its moment. A mouse is itself: the screen's pointer where it is
 /// (screen_mouse_at). A finger: driving it as a trackpad, one finger moves the pointer, a tap clicks where it points,
 /// tapped again and moved (or held still) it drags, two fingers tapped click the right button, two moving together
-/// scroll. Driving it directly: a tap is a click where it is (down and up, the primary button; tapped again near it
-/// just after, where the first one was: DirectTap), a press held a right click, a drag a drag (down, moves, up; zoomed
-/// in and near the stage's edge, the picture panned on under it: EdgePan), two fingers moving together a wheel while
-/// the frame is fitted, and zoomed in they pan it here instead (2026-11-12: 「放大时双指平移画面」). Either way two
+/// scroll. Driving it directly on a desktop or browser: a tap is a click where it is (down and up, the primary button;
+/// tapped again near it just after, where the first one was: DirectTap), a press held a right click, a drag a drag
+/// (down, moves, up; zoomed in and near the stage's edge, the picture panned on under it: EdgePan), two fingers moving
+/// together a wheel while the frame is fitted, and zoomed in they pan it here instead (2026-11-12: 「放大时双指平移画面」).
+/// Driving a simulator or Android device (screen.simulator()): a press held sends primary button down and stays in
+/// hold deadzone (mode 7) until it slides past screen_direct_slop into direct drag (mode 1), releasing primary on lift
+/// or cancel instead of a right click. Either way two
 /// fingers spreading zoom the frame here (it is not sent); only looking, moving together pan it when zoomed, one finger
 /// too, and a double tap zooms in where it is (or back to fitted). A modifier held on the keys row goes round what a
 /// press clicks or drags, its key down before the first button and up after the last.
@@ -1394,11 +1400,32 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
       u.edge_pan.stop()
       u.gesture.direct_tap = Option::None
       left_let_go(s, u, Option::None)
-      // (a hold under way on the trackpad: nothing more of it, its menu's moment let go, the pointer set down)
+      // (any active touch batch is downgraded to local-only for the rest of the batch: timers cleared, remote state
+      // dropped, and driving mode cleared; two-finger zoom and watch-only pans keep going)
       let g = u.gesture
-      if g.pad && (g.mode == 2 || g.mode == 5 || g.mode == 6) {
-        (g.menu_off)()
-        g.menu_off = fn() { }
+      let was_driving = g.drives
+      g.drives = false
+      g.pad = false
+      (g.hold_off)()
+      g.hold_off = fn() { }
+      (g.menu_off)()
+      g.menu_off = fn() { }
+      (g.second_off)()
+      g.second_off = fn() { }
+      (g.two_off)()
+      g.two_off = fn() { }
+      g.second = Option::None
+      g.two_held = true
+      g.two_scrolls = false
+      g.two_v = Option::None
+      g.mods_down = false
+      g.moved_to = Option::None
+      if was_driving {
+        (g.tap_off)()
+        g.tap_off = fn() { }
+        g.tap_open = false
+      }
+      if was_driving && !g.fingers.is_empty() && g.mode != 3 {
         g.mode = 4
       }
       grab_to(u, false, stage.logic_at())
@@ -1480,7 +1507,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
       g.menu_moved = false
       let near = ((g.sx - g.tx) * (g.sx - g.tx) + (g.sy - g.ty) * (g.sy - g.ty)).sqrt() < screen_again_near
       g.again = g.pad && g.tap_open && near
-      // held still: the trackpad's button down where it points; directly, a right click where it is
+      // held still: the trackpad's button down where it points; directly, a touch hold on a simulator/Android device or a right click elsewhere
       (g.hold_off)()
       g.hold_off = stage.at_moment(at + screen_hold_ms, fn() { screen_held(stage, s, u) }, loc="src/sfpages/screen_stage.pion@stillfail")
     } else {
@@ -1517,8 +1544,9 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         if g.pad && g.mode == 2 {
           send(pointer_input("up", u.pad.at(), btn_primary))
         }
-        if !g.pad && g.mode == 1 && !u.left_locked.untracked() {
-          match screen_frame_at(g.lx, g.ly, shown(), true) {
+        if !g.pad && g.drives && (g.mode == 1 || g.mode == 7) && !u.left_locked.untracked() {
+          let up_at = if g.mode == 7 { g.moved_to } else { screen_frame_at(g.lx, g.ly, shown(), true) }
+          match up_at {
             Some(p) => {
               send(pointer_input("up", p, btn_primary))
               u.tapped_at = Some(p)
@@ -1744,8 +1772,18 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         }
         // (左键 held from its button stays held: the drag goes on with the next finger)
         // (左键 held from its button stays held: the drag goes on with the next finger)
-        1 if !g.pad =>
+        1 if !g.pad && g.drives =>
         match screen_frame_at(g.lx, g.ly, shown(), true) {
+          Some(p) => {
+            if !locked {
+              send(pointer_input("up", p, btn_primary))
+            }
+            u.tapped_at = Some(p)
+          }
+          Option::None => ()
+        }
+        7 if !g.pad && g.drives =>
+        match g.moved_to {
           Some(p) => {
             if !locked {
               send(pointer_input("up", p, btn_primary))
@@ -1777,7 +1815,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         }
         // two fingers scrolling let go still moving (not stopped first): the scroll goes on by itself
         // two fingers scrolling let go still moving (not stopped first): the scroll goes on by itself
-        3 if !called_off && g.two_scrolls && g.two_moved && at - g.two_at <= fling_still_ms =>
+        3 if !called_off && g.drives && g.two_scrolls && g.two_moved && at - g.two_at <= fling_still_ms =>
         match g.two_v {
           Some((vx, vy)) => u.fling.start(at, vx, vy, g.two_where) |> ignore
           Option::None => ()
@@ -1803,7 +1841,8 @@ fn screen_tap_open(stage : view::View, g : Gesture, at : Double) -> Unit {
 
 ///|
 /// A finger held still on the stage a hold's length, the press's first: the trackpad's button down where it points;
-/// directly, a right click where it is; only looking, nothing more of the press.
+/// directly, primary button down on a simulator/Android device (staying in hold deadzone until past slop, lift, or
+/// cancel) or a right click elsewhere; only looking, nothing more of the press.
 fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let g = u.gesture
   g.hold_off = fn() { }
@@ -1812,6 +1851,10 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   guard !u.left_locked.untracked() else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   if g.pad {
+    if !s.driving() {
+      g.mode = 4
+      return
+    }
     let at = stage.logic_at()
     // (长按右键: lifted, nothing sent yet: moved it drags, let go it right-clicks, held on its menu opens)
     if signals::untracked(fn() { s.hold_menu() }) {
@@ -1828,14 +1871,26 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     g.mode = 2
     grab_to(u, true, at)
   } else {
-    if g.drives {
+    if g.drives && s.driving() {
       match screen_frame_at(g.sx, g.sy, u.shown_at(stage.logic_at()), false) {
         Some(p) => {
           g.mods_take(u.held, send)
+          u.tapped_at = Some(p)
+          if s.simulator() {
+            send(pointer_input("down", p, btn_primary))
+            g.moved_to = Some(p)
+            // (measured from where the finger is as the hold begins, like screen_menu_held: minor tremor stays still so
+            // the remote OS finishes its own long-press; past screen_direct_slop it enters direct drag. Use the lighter
+            // TextHandleMove tick to confirm the remote press without colliding with the OS LongPress haptic.)
+            g.sx = g.lx
+            g.sy = g.ly
+            ui::haptic(ui::Haptic::TextHandleMove)
+            g.mode = 7
+            return
+          }
           send(pointer_input("down", p, btn_secondary))
           send(pointer_input("up", p, btn_secondary))
           g.mods_give(send)
-          u.tapped_at = Some(p)
           ui::haptic(ui::Haptic::LongPress)
         }
         Option::None => ()
@@ -1852,7 +1907,7 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 fn screen_menu_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let g = u.gesture
   g.menu_off = fn() { }
-  guard g.mode == 5 && g.fingers.length() == 1 else { return }
+  guard g.mode == 5 && g.pad && g.drives && s.driving() && g.fingers.length() == 1 else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   g.mods_take(u.held, send)
   send(pointer_input("down", u.pad.at(), btn_secondary))
@@ -2057,7 +2112,14 @@ fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, a
     }
     // (where it is on the picture, once each: held still, no move again)
     // (where it is on the picture, once each: held still, no move again)
-    1 => direct_dragged(u, x, y, shown, send)
+    1 if g.drives => direct_dragged(u, x, y, shown, send)
+    7 if !g.pad && g.drives => {
+      let moved = ((x - g.sx) * (x - g.sx) + (y - g.sy) * (y - g.sy)).sqrt()
+      if moved > screen_direct_slop {
+        g.mode = 1
+        direct_dragged(u, x, y, shown, send)
+      }
+    }
     2 => if u.fit().w > 0.0 { u.zoom.pan(x - g.lx, y - g.ly, at=at) }
     _ => ()
   }

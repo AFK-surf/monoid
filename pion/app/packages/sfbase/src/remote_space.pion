@@ -507,10 +507,13 @@ pub fn account_in_view(owner : String) -> Bool {
 }
 
 ///|
-/// The words a tab or a window of its own is shown by (its row's, its line's): a screen's title, a terminal's folder,
-/// else its kind's.
+/// The words a tab or a window of its own is shown by (its row's, its line's): a screen's title, a terminal's name as
+/// every list of them says it (settings' terminal_name), else its kind's.
 pub fn remote_page_title(p : Page) -> String {
-  let t = window_title(p)
+  let t = match p {
+    Page::Terminal(at) => settings::terminal_name(at.cwd)
+    _ => window_title(p)
+  }
   if t != "" {
     t
   } else {

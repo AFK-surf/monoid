@@ -1,0 +1,78 @@
+import "base_codec"
+import "effect"
+import "present"
+
+test "imageNear: in Comma my picture sits between the original and its quote in my reply" {
+  check_reply_order("a@example.com", comma=true, plain_first=true)
+}
+
+test "imageNear: by default the quote comes before my picture" {
+  check_reply_order("a@example.com", comma=false, plain_first=false)
+}
+
+test "imageNear: by default the quote comes before another person's picture" {
+  check_reply_order("chen@example.com", comma=false, plain_first=false)
+}
+
+test "imageNear: Comma keeps the quote before another person's picture" {
+  check_reply_order("chen@example.com", comma=true, plain_first=false)
+}
+
+fn check_reply_order(author : String, comma~ : Bool, plain_first~ : Bool) -> Unit {
+  // One settled thread, no local delivery aliases. Use the built-in workspace upload layout.
+  let shared = "/data/sessions/ember/k1/workspace/uploads/2023-11-14T22-13-19-a1b2c3-quote.png"
+  let plain = "/data/sessions/ember/k1/workspace/uploads/2023-11-14T22-13-38-d4e5f6-compare.png"
+  let photo = "{\"name\":\"quote.png\",\"path\":\"" + shared + "\",\"size\":18000,\"width\":600,\"height\":400}"
+  let other = "{\"name\":\"compare.png\",\"path\":\"" + plain + "\",\"size\":24000,\"width\":400,\"height\":600}"
+  let original = "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"target\":null,\"ts\":\"1700000000.123001\",\"at\":1700000000123," +
+  "\"authorKind\":\"person\",\"author\":\"ana@example.com\",\"text\":\"\",\"declared\":null," +
+  "\"attachments\":[" + photo + "],\"quotes\":[]}"
+  let reply = "{\"thread\":7,\"n\":2,\"kind\":\"message\",\"target\":null,\"ts\":\"1700000020.456002\",\"at\":1700000020456," +
+  "\"authorKind\":\"person\",\"author\":\"" + author + "\",\"text\":\".\",\"declared\":null," +
+  "\"attachments\":[" + photo + "," + other + "],\"quotes\":[{\"author\":\"Ana\",\"text\":\"quote.png\"," +
+  "\"comment\":\"\",\"ts\":\"1700000000.123001\",\"role\":\"person\",\"file\":\"quote.png\"}]}"
+  let rt = effect::Runtime::new()
+  let (core, _, _, station) = b6e1a_things_core(rt, [(1, original), (2, reply)], "image-near-own-media")
+  let order = if comma { ",\"ownMediaFirst\":true" } else { "" }
+  let near = fn(id : Int, path : String, at : String, index : Int) -> base_codec::Json {
+    let raw = b6e1a_ct_wire(core, "{\"id\":" + id.to_string() +
+      ",\"subscribe\":{\"topic\":\"imageNear\",\"station\":\"" + station +
+      "\",\"thread\":7,\"path\":\"" + path + "\",\"at\":\"" + at + "\"" + order + "}}")
+    let frame = b6e1a_ct_parse(raw)
+    let value = present::cj_at(frame, "value")
+    if present::cj_num(frame, "id") != Some(id.to_double()) || present::cj_num(value, "count") != Some(3.0) ||
+    present::cj_num(value, "index") != Some(index.to_double()) {
+      panic("expected index " + index.to_string() + " of 3 at " + at + ": " + raw)
+    }
+    value
+  }
+  // The original and its quote share a path. Follow the occurrence returned by the core.
+  let step = fn(id : Int, value : base_codec::Json, side : String, file : String, place : String, index : Int) -> base_codec::Json {
+    let path = present::cj_text(present::cj_at(value, side), "path").unwrap_or("")
+    let at = present::cj_text(value, side + "At").unwrap_or("")
+    if path != file || at != place {
+      panic("expected " + side + " " + file + " at " + place + ": " + base_codec::json_stringify(value))
+    }
+    near(id, path, at, index)
+  }
+
+  let plain_at = "m:1700000020.456002/f"
+  let quote_at = "m:1700000020.456002/q:0"
+  let (middle_path, middle_at, last_path, last_at) = if plain_first {
+    (plain, plain_at, shared, quote_at)
+  } else {
+    (shared, quote_at, plain, plain_at)
+  }
+  let middle = near(1, middle_path, middle_at, 1)
+  let last = step(2, middle, "after", last_path, last_at, 2)
+  if !present::cj_none(present::cj_at(last, "after")) || !present::cj_none(present::cj_at(last, "afterAt")) {
+    panic("unexpected picture after " + last_at + ": " + base_codec::json_stringify(last))
+  }
+  step(3, last, "before", middle_path, middle_at, 1) |> ignore
+
+  let first = step(4, middle, "before", shared, "m:1700000000.123001/f", 0)
+  if !present::cj_none(present::cj_at(first, "before")) || !present::cj_none(present::cj_at(first, "beforeAt")) {
+    panic("unexpected picture before the original: " + base_codec::json_stringify(first))
+  }
+  step(5, first, "after", middle_path, middle_at, 1) |> ignore
+}

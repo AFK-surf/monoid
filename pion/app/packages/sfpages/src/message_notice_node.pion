@@ -473,14 +473,14 @@ fn notice_behind_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
   v.show(fn() { failed() != "" || m().reportable }, fn(acts) {
     sf::style_node(acts, fn() { notice_behind_acts() }, loc=loc)
     acts.show(fn() { failed() != "" }, along_row=true, fn(c) { notice_copy_node(c, m, copied) }, loc=loc)
-    acts.show(fn() { m().reportable }, along_row=true, fn(c) { notice_report_node(c, src, here, m) }, loc=loc)
+    acts.show(fn() { m().reportable }, along_row=true, fn(c) { notice_report_node(c, src, here, m) |> ignore }, loc=loc)
   }, loc=loc)
 }
 
 ///|
 /// A failure sent to the still.fail team, in `v`: 上报, asked first, saying what goes; what it was filed as said once
-/// sent; a ring in its place while it goes. In `style` (by default as 复制 beside it).
-fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, style? : () -> ui::TextStyle) -> Unit {
+/// sent; a ring in its place while it goes. In `style` (by default as 复制 beside it). The node.
+fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, style? : () -> ui::TextStyle) -> view::View {
   let row = chat_row_view(v, here)
   let action = fn() { sf::t("common.report.action") }
   let at_station = fn() {
@@ -513,12 +513,11 @@ fn notice_report_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
       })
     })
   }, style=style.unwrap_or(fn() { notice_detail }), on=fn() { !src.read_only && !(row.moving)() }, busy=busy, loc="src/sfpages/message_notice_node.pion@stillfail")
-  |> ignore
 }
 
 ///|
-/// 详情 in `v`, its arrow turned down while what stands behind it shows (`open`).
-fn notice_detail_toggle_node(v : view::View, open : () -> Bool, press : () -> Unit) -> Unit {
+/// 详情 in `v`, its arrow turned down while what stands behind it shows (`open`). The node.
+fn notice_detail_toggle_node(v : view::View, open : () -> Bool, press : () -> Unit) -> view::View {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let label = fn() { sf::t("web-main.history.details") }
   sf::action_box_node(v, label, fn(_) { press() }, fn(toggle) {
@@ -534,7 +533,6 @@ fn notice_detail_toggle_node(v : view::View, open : () -> Bool, press : () -> Un
     let arrow = pb_invar_icon_node(toggle, "chevron-right", notice_chevron, .By(fn() { sf::theme().p.muted }))
     notice_turned_node(toggle, arrow, open, 1.5707963267948966)
   }, expanded=open, loc=loc)
-  |> ignore
 }
 
 ///|

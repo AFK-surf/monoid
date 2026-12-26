@@ -186,7 +186,7 @@ fn stt_device_open(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDevi
   if d.held.contains(session) {
     return Err(("stt_busy", "the same session drawn twice"))
   }
-  let net = stt_net_of_shell(d.sh, fn(conn, frame, binary) {
+  let base_net = stt_net_of_shell(d.sh, fn(conn, frame, binary) {
     match d.held.get(session) {
       Some(r) => {
         r.host.ws_frame(conn, frame, binary)
@@ -203,6 +203,28 @@ fn stt_device_open(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDevi
       None => ()
     }
   })
+  let net = SttNet::{
+    resolve: fn(host, done) {
+      (base_net.resolve)(host, fn(r) {
+        done(r)
+        stt_device_arm(d, session)
+      })
+    },
+    http: fn(req, done) {
+      (base_net.http)(req, fn(r) {
+        done(r)
+        stt_device_arm(d, session)
+      })
+    },
+    ws_open: fn(url, ip, hs, done) {
+      (base_net.ws_open)(url, ip, hs, fn(r) {
+        done(r)
+        stt_device_arm(d, session)
+      })
+    },
+    ws_send: base_net.ws_send,
+    ws_close: base_net.ws_close,
+  }
   // (a failure while it begins, before the core holds it: no session at all, its start refused with the failure)
   let opening : Array[Bool] = [true]
   let failed : Array[(String, String)] = []
@@ -252,7 +274,14 @@ fn stt_device_arm(d : SttDevice, session : String) -> Unit {
     None => return
   }
   let due = r.host.next_due()
-  if due < 0L || due == r.armed {
+  if due < 0L {
+    if r.armed >= 0L {
+      r.armed = -1L
+      r.gen += 1L
+    }
+    return
+  }
+  if due == r.armed {
     return
   }
   r.armed = due

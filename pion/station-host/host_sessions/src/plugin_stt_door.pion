@@ -190,13 +190,13 @@ fn run_stt_session(w : World, tools : host_plugins::PluginTools, slot : host_plu
   let wake = host_runtime::subscribe(hard)
   scope(w, fn(ls : Scope) -> Unit {
     // (the station's stop reaches the driver through the hub: `SttHub::close` wakes every session to end)
-    let net = match host_plugins::system_net(wake) {
+    let net = match host_plugins::system_net(wake, plugin_way_out) {
       Ok(n) => n
-      Err(e) => host_plugins::Net::{ resolve: fn(_h, _ms) { Err(e) }, send: fn(_a, _ms) { Err(e) } }
+      Err(e) => host_plugins::Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Err(e) }, send: fn(_a, _ms) { Err(e) } }
     }
     let secret = fn(key : String, host : String) { tools.connect_secret(w, a.ws, a.plugin, key, host, fn(item, h) { connect_vault(w, vault, a.ws, item, h) }, net, hard, fn(words) { io_eprintln(w, "plugins: " + words) }) }
     let inbox = slot.inbox
-    let wire = host_plugins::station_wire(wake, secret, host_plugins::wall_clock, fn(conn : Int64, h : Int64, first : String) -> Unit {
+    let wire = host_plugins::station_wire(wake, plugin_way_out, secret, host_plugins::wall_clock, fn(conn : Int64, h : Int64, first : String) -> Unit {
       spawn(ls, fn() -> Unit { host_plugins::read_link_into(inbox.sink(), conn, h, wake, first) })
     })
     let env = host_plugins::CallEnv::{ secret: fn(_p, k, h) { secret(k, h) }, net, stop: hard, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock }

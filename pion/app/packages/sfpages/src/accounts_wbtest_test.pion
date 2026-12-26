@@ -342,7 +342,7 @@ test "a profile's workspace row shows its own mark, but no repeated initial with
         sfbase::Source::{ ..base, topic_read: fn(name, params) {
           if name == "memberships" {
             sfbase::Topic::{
-              value: Some(codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("home", codec::Json::False)]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("home", codec::Json::False), ("emoji", codec::Json::String(emoji)), ("icon", codec::Json::String(icon))]))]))]))),
+              value: Some(codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace")), ("emoji", codec::Json::String(emoji)), ("icon", codec::Json::String(icon))]))]))]))),
               error: Option::None,
               version: 1,
             }
@@ -1946,6 +1946,23 @@ test "批量管理 R2 regressions: SWR version -2 skipped, single-station empty 
   t3.run_for(ui::move_most_ms)
   if t3.find("已选 1 项") is None || !t3.get(.Button, label="批量设置").disabled { panic("an offline selection must remain visible but not writable") }
   if !(t3.get(.Checkbox, label="Claude 主账号").disabled) { panic("assertion failed at accounts_wbtest.mbt:2264: H3: offline unsupported row checkbox is disabled") }
+  // (in its panel: taken out of the choice, never put back while its station is away; back, chosen again)
+  t3.click(.Button, label="已选 1 项")
+  presented_in(t3)
+  let chosen = fn() { let sw = t3.get(.Switch, label="Claude 主账号"); (sw.check == Some(view::Check::On), sw.disabled) }
+  if chosen() != (true, false) { panic("H3: chosen and offline, not to be taken out") }
+  t3.click(.Switch, label="Claude 主账号")
+  t3.run_for(ui::move_most_ms)
+  if chosen() != (false, true) { panic("H3: taken out while offline, to be chosen again") }
+  t3.click(.Switch, label="Claude 主账号")
+  t3.run_for(ui::move_most_ms)
+  if chosen() != (false, true) { panic("H3: offline, chosen again") }
+  st1_online.set(true)
+  t3.run_for(ui::move_most_ms)
+  if chosen() != (false, false) { panic("H3: back online, not to be chosen again") }
+  t3.click(.Switch, label="Claude 主账号")
+  t3.run_for(ui::move_most_ms)
+  if chosen() != (true, false) { panic("H3: back online, not chosen again") }
 
   // 4. Batch delete skips machine login and disables delete when only machine login is selected.
   let deleted : Array[String] = []
@@ -3867,7 +3884,7 @@ test "disable management modal supports rapid consecutive toggles of different s
   let in_flight_doing = signals::signal(false)
   let pending : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
   let sent_inputs : Array[codec::Json] = []
-  let memberships_three : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("home", codec::Json::False)])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("实验室")), ("home", codec::Json::False)]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("home", codec::Json::False), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws3")), ("name", codec::Json::String("实验室")), ("home", codec::Json::False), ("mode", codec::Json::String("full"))]))]))]))
+  let memberships_three : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("实验室")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("mode", codec::Json::String("full")), ("line", codec::Json::String("加入的 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws3")), ("name", codec::Json::String("实验室")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("mode", codec::Json::String("full")), ("line", codec::Json::String("加入的 workspace"))]))]))]))
   ()
   let finish_next = fn(ok : Bool) -> Unit {
     let (params, done) = collections::arr_remove(pending, 0)
@@ -4055,7 +4072,7 @@ test "non-manager profile overflow menu hides bare disable and enable items" {
 test "legacy station without profileWithheld keeps workspace switches reflecting workspaces while disabled" {
   let srv_ws : signals::Signal[Array[String]] = signals::signal([])
   let sent_inputs : Array[codec::Json] = []
-  let memberships_legacy : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("home", codec::Json::False)]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("home", codec::Json::False), ("mode", codec::Json::String("full"))]))]))]))
+  let memberships_legacy : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("mode", codec::Json::String("full")), ("line", codec::Json::String("加入的 workspace"))]))]))]))
   ()
   let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
     sfbase::Source::{ ..s, topic_read: fn(name, params) {
@@ -4098,7 +4115,7 @@ test "disable modal keeps optimistic switch state after put succeeds until SSE o
   let srv_enabled = signals::signal(true)
   let srv_withheld : signals::Signal[Array[String]] = signals::signal([])
   let sent_inputs : Array[codec::Json] = []
-  let memberships_two : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("home", codec::Json::False)]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("home", codec::Json::False), ("mode", codec::Json::String("full"))]))]))]))
+  let memberships_two : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))]))])), ("stationWorkspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws2")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("mode", codec::Json::String("full")), ("line", codec::Json::String("加入的 workspace"))]))]))]))
   ()
   let srv_ver = signals::signal(1)
   let t = setting_tester(.Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces", over=fn(s) {
@@ -4214,7 +4231,7 @@ test "modern and legacy profile editors toggle peer workspace via stationWorkspa
     sfbase::Source::{ ..base, topic_read: fn(name, params) {
       if name == "memberships" {
         sfbase::Topic::{
-          value: Some(codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("home", codec::Json::False), ("here", codec::Json::False)]))]))]))),
+          value: Some(codec::Json::Object(collections::ordered_map_from_array([("manages", codec::Json::True), ("loading", codec::Json::False), ("canJoin", codec::Json::True), ("workspaces", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("ws1")), ("name", codec::Json::String("星火工作室")), ("stationName", codec::Json::String("")), ("home", codec::Json::True), ("here", codec::Json::True), ("mode", codec::Json::String("full")), ("line", codec::Json::String("主 workspace"))])), codec::Json::Object(collections::ordered_map_from_array([("workspace", codec::Json::String("")), ("name", codec::Json::String("个人")), ("stationName", codec::Json::String("")), ("home", codec::Json::False), ("here", codec::Json::False), ("line", codec::Json::String("加入的 workspace"))]))]))]))),
           error: Option::None,
           version: 1,
         }
@@ -5175,6 +5192,12 @@ test "批量管理 enabling a globally disabled profile enables only this worksp
   guard signals::untracked(fn() { pb_workspace(edit, r, detail([]), true) }) is ProfileChange::Put(input) else { panic("expected to restore this workspace") }
   if !settings::flag(Some(input), "enabled") || settings::strings(Some(input), "withheld") != ["ws2"] { panic("do not restore peer workspaces") }
   if signals::untracked(fn() { pb_workspace(edit, r, detail([settings::str("withheld")]), true) }) != .Unconfirmed { panic("do not rewrite partial state") }
+  let base_src = sffixture::fixture("settings-profile-workspaces")
+  let unanswered = sfbase::settings_core(sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+    if name == "memberships" { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } } else { (base_src.topic_read)(name, params) }
+  } }, rig_workspace)
+  let edit_unanswered = ProfileEdit::{ ..edit, core: unanswered }
+  if signals::untracked(fn() { pb_workspace(edit_unanswered, r, detail([]), true) }) != .Unconfirmed { panic("unanswered memberships (version==0) must be Unconfirmed") }
   sfbase::reset()
   settings::reset()
 }

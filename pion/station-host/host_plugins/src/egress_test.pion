@@ -7,6 +7,25 @@ import "station_sys"
 import "host_runtime"
 import "plugin_proto" as proto
 
+// A request begun and ended with none beside it.
+fn fetch(
+  m : proto::Manifest,
+  method : String,
+  url : String,
+  headers : Array[proto::Header],
+  body_said : String,
+  secret_ref : String,
+  secret : (String, String) -> Result[Secret, proto::PolicyError],
+  net : Net,
+  given : Array[String],
+  call_deadline : Int64,
+  stop : host_runtime::CancelToken,
+  clock : () -> Int64,
+  body_encoding~ : String = proto::BODY_UTF8,
+) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
+  begin_fetch(m, method, url, headers, body_said, secret_ref, secret, net, given, call_deadline, stop, clock, body_encoding=body_encoding)?.finish()
+}
+
 fn linear_m() -> proto::Manifest {
   match proto::parse_manifest(linear_manifest()) {
     Ok(m) => m
@@ -118,6 +137,7 @@ test "egress: the request and whole call deadlines are read from the call's cloc
   let c = Clock::{ now: 1000000L }
   let timed = fn(send_ms : Int64) -> Net {
     Net::{
+      via: fn(_u) { "" },
       resolve: fn(_h, ms) {
         given.push("dns " + ms.to_string())
         Ok(["93.184.216.34"])
@@ -173,12 +193,13 @@ test "tools: a call past its 15 s request or 60 s whole deadline ends by the cal
 
 test "egress: a read ended by the station's stop is said as stopped, and no wake runs nothing" (w : World) {
   station_sys::set_world(w)
-  ck(system_net(-1) is Err(_), "no wake: no network")
+  ck(system_net(-1, fn(_u) { "" }) is Err(_), "no wake: no network")
   // (the stop comes as the answer is read; the read ends as a woken socket does, with nothing; `host_plugins/tests`
   // does the same on real sockets, woken by the token's wake)
   let stop = host_runtime::CancelToken::new()
   let reads : Array[Int] = []
   let net = Net::{
+    via: fn(_u) { "" },
     resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
     send: fn(_ask, _ms) {
       Ok(HttpAnswer::{
@@ -250,7 +271,7 @@ test "tools: a secret echoed in a header, an error or a body never reaches the p
   header.serve = fn(_r) { "HTTP/1.1 200 OK\r\nx-seen: Bearer " + TOKEN + "\r\ncontent-length: 2\r\n\r\n{}" }
   let body = FakeNet::new()
   body.serve = fn(_r) { ok_json("{\"title\":\"" + TOKEN + "\"}") }
-  let failing = Net::{ resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) }, send: fn(_ask, _ms) { Err("refused for Authorization: Bearer " + TOKEN) } }
+  let failing = Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) }, send: fn(_ask, _ms) { Err("refused for Authorization: Bearer " + TOKEN) } }
   for net in [header.net(), body.net(), failing] {
     let a = tools.call(WS, locked(), get, "{\"id\":\"ENG-7\"}", env(net))
     ck(a.is_error && a.text.contains("secret_echo_blocked") && !a.text.contains(TOKEN), "withheld: " + a.text)
@@ -302,6 +323,7 @@ test "egress: an answer is read whole or refused: its bound, its end, a cut and 
     let reads : Array[Int] = []
     let closes : Array[Int] = []
     let net = Net::{
+      via: fn(_u) { "" },
       resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
       send: fn(_ask, _ms) {
         let a = answer_of(pieces, fn() { closes.push(1) })
@@ -356,4 +378,157 @@ test "egress: a name is resolved again after a minute, and once a request to it 
     n.put("h" + i.to_string() + ".example.com", ["93.184.216.34"].to_imm(), 0L)
   }
   ck(n.kept.length() <= NAMES_MOST, "bounded: " + n.kept.length().to_string())
+}
+
+test "egress: through a proxy a request goes by its name, unresolved here; an address in the URL is still checked" (w : World) {
+  station_sys::set_world(w)
+  let asked : Array[HttpAsk] = []
+  let resolved : Array[String] = []
+  let net = fn(via : (String) -> String) {
+    Net::{
+      via,
+      resolve: fn(h, _ms) {
+        resolved.push(h)
+        Err("this machine resolves nothing")
+      },
+      send: fn(ask, _ms) {
+        asked.push(ask)
+        Ok(answer_of([ok_json("{}")], fn() { () }))
+      },
+    }
+  }
+  let proxy = "http://proxy.example.com:3128"
+  let told : Array[String] = []
+  let through = net(fn(u) {
+    told.push(u)
+    proxy
+  })
+  let c = Clock::{ now: 0L }
+  let r = fetch_on(through, "GET", "https://api.linear.app/v1/issues/ENG-1?a=b", "", "api_token", c, CALL_DEADLINE_MS)
+  ck(code_of(r) == "HTTP 200" && resolved.length() == 0, "by the proxy: " + code_of(r))
+  ck(told == ["https://api.linear.app/v1/issues/ENG-1?a=b"], "asked for its URL: " + told.join(" "))
+  ck(asked[0].proxy == proxy && asked[0].ips.length() == 0 && asked[0].url == "https://api.linear.app/v1/issues/ENG-1?a=b", "its name kept")
+  // (no proxy for it: its name resolved here, and what cannot be is not sent)
+  ck(code_of(fetch_on(net(fn(_u) { "" }), "GET", "https://api.linear.app/v1/issues/ENG-1", "", "api_token", c, CALL_DEADLINE_MS)) == "dns" && resolved == ["api.linear.app"] && asked.length() == 1, "resolved here")
+  // (out of the manifest's reach, or a private address said outright: refused, proxy or none)
+  for url in ["https://evil.example.com/", "https://10.0.0.7/v1/x", "https://169.254.169.254/latest"] {
+    ck(fetch_on(through, "GET", url, "", "", c, CALL_DEADLINE_MS) is Err(_) && asked.length() == 1, url + ": refused")
+  }
+  // (a socket the same way)
+  let m = echo_manifest()
+  let none = fn(_h : String, _ms : Int) -> Result[Array[String], String] { panic("resolved here") }
+  match ws_target(m, "wss://echo.example.com/socket", "", fn(u) { if u == "https://echo.example.com/socket" { proxy } else { "" } }, none, token, []) {
+    Ok(t) => ck(t.proxy == proxy && t.ips.length() == 0, "a socket through the proxy")
+    Err(e) => panic(e.message)
+  }
+}
+
+/// The lines of `log` that start with `what`, or the others.
+fn lines_of(log : Array[String], what : String, starting : Bool) -> Array[String] {
+  let out : Array[String] = []
+  for l in log {
+    if l.starts_with(what) == starting {
+      out.push(l)
+    }
+  }
+  out
+}
+
+/// A network whose first `cut` requests are taken and never answered, each step of it kept in `log` by its path's end.
+fn cutting(log : Array[String], cut : Int, broke : () -> Unit, step~ : String = "SendRequest") -> Net {
+  let mut n = 0
+  Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(ask, _ms) {
+      n = n + 1
+      let (mine, name) = (n, ask.method + " " + ask.url.split("/v1/")[1])
+      log.push("send " + name)
+      Ok(HttpAnswer::{
+        ..answer_of([ok_json("\"" + name + "\"")], fn() { log.push("close " + name) }),
+        head: fn(_ms) {
+          log.push("head " + name)
+          if mine <= cut {
+            broke()
+            Err("error sending request: client error (" + step + "): connection closed before message completed")
+          } else {
+            Ok(HttpHead::{ status: 200, headers: [] })
+          }
+        },
+      })
+    },
+  }
+}
+
+test "egress: a read whose connection was closed under it is sent once more, a write never" (w : World) {
+  station_sys::set_world(w)
+  let url = "https://api.linear.app/v1/ENG-1"
+  let c = Clock::{ now: 0L }
+  // (the requests sent, each let go of; what is told)
+  let rows : Array[(String, Int, Int, String)] = [("GET", 1, 2, "HTTP 200"), ("HEAD", 1, 2, "HTTP 200"), ("GET", 2, 2, "network"), ("POST", 1, 1, "network"), ("PUT", 1, 1, "network"), ("DELETE", 1, 1, "network")]
+  for row in rows {
+    let (method, cut, sends, told) = row
+    let log : Array[String] = []
+    let r = fetch_on(cutting(log, cut, fn() { () }), method, url, "", "api_token", c, CALL_DEADLINE_MS)
+    let count = fn(what : String) { lines_of(log, what, true).length() }
+    ck(code_of(r) == told && count("send") == sends && count("close") == sends, method + " " + cut.to_string() + ": " + code_of(r) + ", " + log.join(", "))
+  }
+  // (nor one whose connection could not be made)
+  let unmade : Array[String] = []
+  let r = fetch_on(cutting(unmade, 1, fn() { () }, step="Connect"), "GET", url, "", "api_token", c, CALL_DEADLINE_MS)
+  ck(code_of(r) == "network" && lines_of(unmade, "send", true).length() == 1, "not connected: " + unmade.join(", "))
+  // (nor one the station's stop, the deadline or its secret's end cut)
+  for how in ["stopped", "timeout", "secret_unavailable"] {
+    let log : Array[String] = []
+    let stop = host_runtime::CancelToken::new()
+    let t = Clock::{ now: 0L }
+    let mut active = true
+    let net = cutting(log, 1, fn() {
+      if how == "stopped" {
+        host_runtime::cancel(stop)
+      } else if how == "timeout" {
+        t.now = HTTP_DEADLINE_MS
+      } else {
+        active = false
+      }
+    })
+    let secret = fn(_k : String, _h : String) -> Result[Secret, proto::PolicyError] { Ok(Secret::{ value: TOKEN, active: fn() { active } }) }
+    let r = fetch(linear_m(), "GET", url, [], "", "api_token", secret, net, [], CALL_DEADLINE_MS, stop, t.read())
+    ck(code_of(r) == how && log == ["send GET ENG-1", "head GET ENG-1", "close GET ENG-1"], how + ": " + code_of(r) + ", " + log.join(", "))
+  }
+}
+
+test "egress: a step's reads are on their way together, answered in their order and before what comes after them" (w : World) {
+  station_sys::set_world(w)
+  let (data, tools) = tools_here("tools-together", fn(_k) { true })
+  let m = linear_m()
+  let m = proto::Manifest::{ ..m, limits: proto::Limits::{ ..m.limits, max_concurrent_ops: 5L } }
+  let log : Array[String] = []
+  let env = CallEnv::{ secret: fn(_p, k, h) { token(k, h) }, net: cutting(log, 0, fn() { () }), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { 1L } }
+  let run = Run::{ tools, ws: WS, id: "monoid.example.tool-linear", m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: CALL_DEADLINE_MS, signalled: 0, fx: None, chat: None }
+  let ask = fn(id : Int64, method : String, to : String, secret : String) { proto::Effect::HttpRequest(id, method, to, [], "", secret, proto::BODY_UTF8) }
+  let at = "https://api.linear.app/v1/"
+  let out = run.perform_all([ask(1L, "GET", at + "a", "api_token"), ask(2L, "GET", "https://evil.example.com/b", ""), ask(3L, "GET", at + "c", ""), ask(4L, "POST", at + "d", ""), ask(5L, "GET", at + "e", ""), ask(6L, "GET", at + "f", "")])
+  let said : Array[String] = []
+  for r in out {
+    said.push(match r {
+      proto::AsyncResult::HttpResponse(id, _, _, body) => id.to_string() + " " + body
+      proto::AsyncResult::Failed(id, code, _) => id.to_string() + " " + code
+      _ => "?"
+    })
+  }
+  ck(said == ["1 \"GET a\"", "2 not_allowed", "3 \"GET c\"", "4 \"POST d\"", "5 \"GET e\"", "6 \"GET f\""], said.join(", "))
+  let order = lines_of(log, "close", false)
+  ck(order == ["send GET a", "send GET c", "head GET a", "head GET c", "send POST d", "head POST d", "send GET e", "send GET f", "head GET e", "head GET f"], order.join(", "))
+  ck(log.length() == 15, "each let go of: " + log.join(", "))
+  // (one whose server takes its whole time takes none of the others')
+  let t = Clock::{ now: 0L }
+  let slow = cutting([], 1, fn() { t.now = t.now + HTTP_DEADLINE_MS })
+  let late = Run::{ ..run, env: CallEnv::{ ..env, net: slow, clock: t.read() } }
+  let both = late.perform_all([ask(1L, "GET", at + "a", ""), ask(2L, "GET", at + "b", "")])
+  match (both[0], both[1]) {
+    (proto::AsyncResult::Failed(1L, "timeout", _), proto::AsyncResult::HttpResponse(2L, 200, _, _)) => ()
+    _ => panic("the first timed out, the second answered")
+  }
+  remove_tree(data)
 }

@@ -96,7 +96,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let usage = fn() { sfpages::history_usage(src, th_st, key) }
   let (host_topic, host_params) = sfpages::history_host_ask(th_st)
   let host_held = sfbase::hold(src, sfbase::history_scope(th_st, key), host_topic, host_params)
-  let host = fn() { host_held.get().value }
+  let host = fn() { sfbase::host_view_of(host_held.get().value) }
   // (its facts' labels, each list's the same, so their labels' column is as wide in each: @sf.facts_list_node's, 76
   // at least; a figure's label the core's, in that column too)
   let labels = [
@@ -193,7 +193,7 @@ fn history_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
         sfbase::shown_read(at)
         name
       }), loc="src/sfapp/history.pion@stillfail")
-      sf::fact_row_node(b, labels[4], said(fn() { settings::text(host(), "identity") }), show=fn() { host() is Some(codec::Json::Object(_)) }, loc="src/sfapp/history.pion@stillfail")
+      sf::fact_row_node(b, labels[4], said(fn() { match host() { Some(h) => h.identity; None => "" } }), show=fn() { host() is Some(_) }, loc="src/sfapp/history.pion@stillfail")
     })
   })
   |> ignore

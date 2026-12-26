@@ -99,7 +99,7 @@ fn Updates::old_codex_read(self : Updates, w : World, s : Scope, gen : Int, seen
   for ask in left { self.old_codex.asks.push(ask) }
   if left.length() == 0 { self.old_codex.at = OldCodexAt::Idle; return }
   self.old_codex.before = item.version.unwrap_or("")
-  let reply : Channel[Result[Unit, (Int, String, Option[String])]] = Channel::new(1)
+  let reply : host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]] = host_runtime::WaitChan::new(1)
   self.update(w, s, "codex", None, words, reply)
   match reply.try_recv() {
     Ok(Some(Err((_, why, _)))) => self.old_codex_tell_all(old_codex_failed(why))

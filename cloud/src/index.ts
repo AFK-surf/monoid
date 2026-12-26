@@ -34,6 +34,7 @@ import { authConfigured, bearerToken, clock, denied, digest, nowSeconds, readJso
 import { devicePage, googleStart, consumeLoginRate, signedInPage } from "./login";
 import { CHECK_ICON, escape, identityPage } from "./page";
 import { mailConfigured } from "./mail";
+import { privacyPage } from "./privacy";
 import { passwordAccounts, passwordSignIn } from "./password";
 import { adminOrigins, betaOrigin, header, publicOrigins } from "./compat";
 import { asOrigin, forward, guestOrigins, served } from "./guests";
@@ -144,6 +145,9 @@ export default createCloudWorker();
 async function reach(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   setCloud(env.PUBLIC_ORIGIN);
   request = onLongOrigin(request, env);
+  // (before anything is forwarded: each cloud answers its own hosts, with the page of its own deploy)
+  const privacy = privacyPage(request);
+  if (privacy) return privacy;
   // A cloud that moved into another (guests.ts): what reaches it goes there, but for its releases, which stay here.
   if (env.FORWARD_TO && !new URL(request.url).pathname.startsWith("/releases/")) return forward(request, env);
   // A request a guest forwarded is answered as made on its origin, as its product (guests.ts); this Worker's own
@@ -458,9 +462,9 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   // Where an app's browser sign-in ends once the browser has come back to it (Invar's browser_login `done`): it is
   // signed in, the page can be closed; on Android, `app` its package, a link back to it should it not come forward.
   if (path === "/v1/auth/done" && request.method === "GET") return signedInPage(requestLang(request), url.searchParams.get("app"));
-  // The sign-in page's forms (Google, or a code sent to an email: login.ts `choose`).
+  // The sign-in page's forms and same-origin reload path (Google, or a code sent to an email: login.ts `choose`).
   const choice = /^\/v1\/auth\/login\/([A-Za-z0-9_-]{43})$/.exec(path);
-  if (choice && request.method === "POST") return env.LOGINS.getByName(choice[1]!).choose(choice[1]!, request);
+  if (choice && (request.method === "GET" || request.method === "POST")) return env.LOGINS.getByName(choice[1]!).choose(choice[1]!, request);
   const device = /^\/v1\/auth\/device\/([A-Za-z0-9_-]{43})$/.exec(path);
   if (device && (request.method === "GET" || request.method === "POST")) {
     return env.LOGINS.getByName(device[1]).authorizeDevice(device[1], request);

@@ -71,7 +71,7 @@ gcc() {
   }
 });
 
-test("ui-windows checks out every directory its checks compile from", () => {
+test("ui-windows checks out every directory its checks compile from or read", () => {
   const yaml = readFileSync(join(import.meta.dirname, "../.github/workflows/pipeline.yml"), "utf8");
   const paths = yaml.match(/&pipeline-ui-windows-paths \|\n((?: {12}\S+\n)+)/)![1]!.trim().split(/\s+/);
   const sources = checks.flatMap(([, script]) => script.match(/\bpion\/[\w./-]+\.(?:c|mjs)\b/g) ?? []);
@@ -84,7 +84,15 @@ test("ui-windows checks out every directory its checks compile from", () => {
       follow(path);
     }
   })(file);
+  // (and what a test they run names of pion/, whole or as the pieces of a join; a comment's names are not quoted)
+  for (const [, script] of checks) for (const [file] of script.matchAll(/[\w./-]+\.test\.ts\b/g)) {
+    const text = readFileSync(join(import.meta.dirname, "..", /^cd (\S+) && /.exec(script)?.[1] ?? "", file), "utf8");
+    for (const written of [text, text.replace(/["'`]\s*,\s*["'`]/g, "/")])
+      for (const [, path] of written.matchAll(/["'`](?:[^"'`\s]*\/)?(pion\/[\w./-]+\.\w+)["'`]/g))
+        if (existsSync(join(import.meta.dirname, "..", path!))) sources.push(path!);
+  }
   assert.ok(sources.some(s => s.endsWith(".h")));
+  assert.ok(sources.some(s => s.endsWith(".pion")));
   assert.ok(sources.some(s => s.endsWith(".c")) && sources.some(s => s.endsWith(".mjs")));
   assert.deepEqual(sources.filter(s => !paths.some(p => s.startsWith(p + "/"))), []);
 });

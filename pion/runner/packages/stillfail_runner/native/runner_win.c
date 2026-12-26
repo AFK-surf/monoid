@@ -201,11 +201,19 @@ int win_apart(void) {
   if (!held || !up || !n || n >= 32768 || !DuplicateHandle(me, me, me, &starter, SYNCHRONIZE, TRUE, 0) ||
       !SetInformationJobObject(held, JobObjectExtendedLimitInformation, &limits, sizeof limits))
     return 2;
-  STARTUPINFOW si = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES};
-  si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-  si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-  si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-  HANDLE std[] = {si.hStdInput, si.hStdOutput, si.hStdError};
+  // In that job from its first moment: put there only after, it stayed for good, suspended, its program in use, where
+  // this one was killed in between.
+  STARTUPINFOEXW si = {.StartupInfo = {.cb = sizeof si, .dwFlags = STARTF_USESTDHANDLES}};
+  SIZE_T size = 0;
+  InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+  si.lpAttributeList = malloc(size);
+  if (!si.lpAttributeList || !InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size) ||
+      !UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &held, sizeof held, NULL, NULL))
+    return 2;
+  si.StartupInfo.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+  si.StartupInfo.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+  si.StartupInfo.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+  HANDLE std[] = {si.StartupInfo.hStdInput, si.StartupInfo.hStdOutput, si.StartupInfo.hStdError};
   for (size_t i = 0; i < 3; i++)
     if (std[i] && std[i] != INVALID_HANDLE_VALUE)
       SetHandleInformation(std[i], HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
@@ -221,20 +229,19 @@ int win_apart(void) {
     if (!line)
       return 2;
     BOOL ok = CreateProcessW(self, line, NULL, NULL, TRUE,
-                             CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW |
+                             EXTENDED_STARTUPINFO_PRESENT | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW |
                                  (attempt ? 0 : CREATE_BREAKAWAY_FROM_JOB),
-                             NULL, NULL, &si, &pi);
+                             NULL, NULL, &si.StartupInfo, &pi);
     DWORD e = GetLastError();
     free(line);
     if (!ok && e != ERROR_ACCESS_DENIED)
       break;
   }
+  DeleteProcThreadAttributeList(si.lpAttributeList);
+  free(si.lpAttributeList);
   if (!pi.hProcess)
     return 2;
-  if (!AssignProcessToJobObject(held, pi.hProcess) || ResumeThread(pi.hThread) == (DWORD)-1) {
-    TerminateProcess(pi.hProcess, 1);
-    return 2;
-  }
+  drop(&pi.hThread);
   HANDLE first[] = {up, pi.hProcess};
   if (WaitForMultipleObjects(2, first, FALSE, INFINITE) == WAIT_OBJECT_0) {
     if (!stays)

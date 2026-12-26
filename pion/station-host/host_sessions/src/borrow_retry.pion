@@ -62,15 +62,12 @@ fn borrow_resume_tried(owner : TurnOwner, key : String, profile : String) -> Arr
   out
 }
 
-fn borrow_session(db : sql_db::Db, key : String) -> Option[Map[String, base_codec::Json]] {
-  match db.first("SELECT profile,ws FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)", [base_codec::json_str(key)]) {
-    Ok(row) => row
-    _ => None
-  }
+fn borrow_session(db : sql_db::Db, key : String) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+  db.first("SELECT profile,ws FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=?1)", [base_codec::json_str(key)])
 }
 
 fn borrow_target(w : Option[World], db : sql_db::Db, owner : TurnOwner, key : String) -> Option[(String, String)] {
-  let row = match borrow_session(db, key) { Some(r) => r; None => return None }
+  let row = match borrow_session(db, key) { Ok(Some(r)) => r; _ => return None }
   let id = text_column(row, "profile")
   match profile_from_config(w, owner.data, id) {
     Some(p) if !(prop(p, "enabled") is Bool(false)) && borrows_login(p) && borrowed_host_of(p) != "" => Some((borrowed_host_of(p), lend_key(id, text_column(row, "ws"))))
@@ -165,8 +162,10 @@ fn borrow_due(_w : Option[World], db : sql_db::Db, owner : TurnOwner, queue : Bo
     // Check ownership before removing the entry so a temporary handover
     // can still release the held message if it rolls back.
     let row = match borrow_session(db, key) {
-      Some(r) => r
-      None => { borrow_abandon(owner, key); continue }
+      Ok(Some(r)) => r
+      Ok(None) => { borrow_abandon(owner, key); continue }
+      // timer: backoff. The store not read now: the same retry, tried again.
+      Err(_) => { owner.retries.borrow_queue_set(queue, key, BorrowRetry::{ ..item, due_mono_ms: now + ORPHAN_RETRY_MS }); continue }
     }
     let _ = owner.retries.borrow_queue_remove(queue, key)
     if item.tid > 0L && (owner.active.contains(key) || has_suspended_turn(owner, key)) {

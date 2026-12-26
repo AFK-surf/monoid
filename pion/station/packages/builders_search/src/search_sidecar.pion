@@ -3011,9 +3011,12 @@ fn posting_prefetch_bucket(rem : Int) -> Int {
   }
 }
 
-fn build_posting_prefetch_sql(k : Int) -> String {
+fn build_posting_prefetch_sql(k : Int, is_active~ : Bool = false) -> String {
   let sb = StringBuilder::new()
-  sb.write_string("SELECT gram, data FROM postings WHERE chunk = ?1 AND gram IN (")
+  let tbl = if is_active { "active_postings" } else { "postings" }
+  sb.write_string("SELECT gram, data FROM ")
+  sb.write_string(tbl)
+  sb.write_string(" WHERE chunk = ?1 AND gram IN (")
   for i in 0..<k {
     if i > 0 { sb.write_string(",") }
     sb.write_string("?")
@@ -3031,6 +3034,7 @@ fn prefetch_postings_window(
   win_end : Int,
   existing_map : Map[Int64, Bytes],
   max_existing_chunk~ : Option[Int64] = None,
+  is_active~ : Bool = false,
 ) -> Result[Int, TxAbort] {
   let chunk_groups : Map[Int64, Array[Int]] = Map::new()
   let chunk_order : Array[Int64] = []
@@ -3074,7 +3078,7 @@ fn prefetch_postings_window(
       }
       selects = selects + 1
       match tx.each_row_args(
-        build_posting_prefetch_sql(k),
+        build_posting_prefetch_sql(k, is_active=is_active),
         args,
         fn(cur : sql_db::RowCursor) -> Unit {
           let g = cur.raw_i64(0).to_int()
@@ -3114,9 +3118,12 @@ fn posting_write_batch_size(rem : Int) -> Int {
   }
 }
 
-fn build_posting_write_sql(n : Int, upsert : Bool) -> String {
+fn build_posting_write_sql(n : Int, upsert : Bool, is_active~ : Bool = false) -> String {
   let sb = StringBuilder::new()
-  sb.write_string("INSERT INTO postings(gram, chunk, data) VALUES ")
+  let tbl = if is_active { "active_postings" } else { "postings" }
+  sb.write_string("INSERT INTO ")
+  sb.write_string(tbl)
+  sb.write_string("(gram, chunk, data) VALUES ")
   for i in 0..<n {
     if i > 0 { sb.write_string(",") }
     let b = i * 3 + 1
@@ -3138,6 +3145,7 @@ fn flush_posting_writes(
   tx : sql_db::Db,
   rows : Array[PostingWriteRow],
   upsert : Bool,
+  is_active~ : Bool = false,
 ) -> Result[Int, TxAbort] {
   let total = rows.length()
   let mut pos = 0
@@ -3152,7 +3160,7 @@ fn flush_posting_writes(
       args.push(sql_db::SqlArg::Blob(r.data))
     }
     stmts = stmts + 1
-    match tx.run_args(build_posting_write_sql(take, upsert), args) {
+    match tx.run_args(build_posting_write_sql(take, upsert, is_active=is_active), args) {
       Ok(_) => ()
       Err(e) => return Err(TxAbort::Err(e.message))
     }

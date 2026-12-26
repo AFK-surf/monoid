@@ -927,7 +927,7 @@ fn wide_agent_inline(parent : view::View, a : sfbase::Agent, badge : () -> Strin
     Some(fn() { if is_marked() { sf::theme().p.accent_text } else { ui::style_ink(wide_subchats_words) } })
     Option::None => Option::None
   }
-  sfpages::model_agent_segments_static(parent, a.model_name, a.model_short, a.effort, a.who, fn() { wide_subchats_words }, fast_text=a.fast_text, ink=ink, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
+  sfpages::model_agent_segments_static(parent, a.model_name, a.model_short, a.effort, a.who, fn() { wide_subchats_words }, nth=a.nth, fast_text=a.fast_text, ink=ink, drop_short=1, drop_effort=2, drop_hide=0, cuts_last=true)
 }
 
 ///|

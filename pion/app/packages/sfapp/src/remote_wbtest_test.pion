@@ -18,7 +18,7 @@ import "ui"
 fn remote_faults(t : ui::Tester) -> Array[String] {
   collections::arr_filter(t
     .audit(), fn(f) {
-      (f.contains("remote_node") || f.contains("remote_hub_node") || f.contains("remote_folders_node") || f.contains("remote_launcher_node") || f.contains("remote_arc") || f.contains("side_node.pion")) &&
+      (f.contains("remote_node") || f.contains("remote_hub_node") || f.contains("remote_folders_node") || f.contains("remote_launcher_node") || f.contains("remote_machines_node") || f.contains("remote_arc") || f.contains("side_node.pion")) &&
       // (the sidebar's edge to drag, laid over its own side as every place's sidebar has it)
       !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("in what was asked for at stillfail/src/sfdesk/pane_view.pion")) &&
       !(f.starts_with("apart: ") && f.contains("made at stillfail/src/sfdesk/rail_node.pion")) &&
@@ -437,9 +437,9 @@ test "大屏, windows open: a sign-in's screen a window of its own, a terminal a
   if remote_live_pages() != [sign_in, term] { panic("what is open: the sign-in's window, the terminal's tab") }
   if sfdesk::remote_open_count(src) != 2 { panic("the rail's count") }
   let offered = sfdesk::remote_live_offered()
-  if collections::arr_map(offered, fn(o) { o.label }) != ["desktop", "~/still.fail"] || collections::arr_any(offered, fn(o) { o.typed || o.group != "global" }) { panic("⌘K offers both, before anything is typed") }
+  if collections::arr_map(offered, fn(o) { o.label }) != ["desktop", "still.fail"] || collections::arr_any(offered, fn(o) { o.typed || o.group != "global" }) { panic("⌘K offers both, before anything is typed") }
   // 远程's list: its window and its tab a line each under 已打开
-  for words in ["等待登录", "已打开", "~/still.fail"] {
+  for words in ["等待登录", "已打开", "still.fail"] {
     if t.find(words) is Option::None { panic("远程's sidebar says " + words) }
   }
   if t.corner_faults() != [] { panic("corners: " + t.corner_faults().join("; ")) }
@@ -489,7 +489,7 @@ test "大屏 filling the screen: a terminal and a sign-in's screen tabs of 远�
   sfbase::go_place("chats", kept=true) |> ignore
   t.run_for(ui::move_most_ms)
   if t.query(.Button, label="登录中") is Option::None { panic("the foot says the sign-in") }
-  if t.find("2 个进行中") is Some(_) || t.query(.Button, label="~/still.fail") is Some(_) { panic("the foot says the sign-in alone") }
+  if t.find("2 个进行中") is Some(_) || t.query(.Button, label="still.fail") is Some(_) { panic("the foot says the sign-in alone") }
   if cancelled.contains(9000) { panic("its stream kept as 远程 is left") }
   t.click(.Button, label="登录中")
   t.run_for(ui::move_most_ms)
@@ -535,17 +535,17 @@ test "小屏: a screen opened and gone back from is a tab kept going: its tag fl
   // 远程's page: 已打开, each row
   sfbase::go_place("remote", kept=true) |> ignore
   t.run_for(ui::move_most_ms)
-  for words in ["已打开", "Willow", "Willow 的桌面", "~/still.fail"] {
+  for words in ["已打开", "Willow", "Willow 的桌面", "still.fail"] {
     if t.find(words) is Option::None { panic("远程's page says " + words) }
   }
   if t.first_line_faults() != [] { panic("first lines: " + t.first_line_faults().join("; ")) }
   // (under a finger each row's × always there)
   t.click(.Button, label="关闭标签 Willow 的桌面")
   t.run_for(ui::move_most_ms)
-  t.click(.Button, label="关闭标签 ~/still.fail")
+  t.click(.Button, label="关闭标签 still.fail")
   t.run_for(ui::move_most_ms)
   if !sfbase::remote_space_tabs("ws1").is_empty() { panic("both closed") }
-  if t.find("Willow 的桌面") is Some(_) || t.find("~/still.fail") is Some(_) { panic("nothing open listed") }
+  if t.find("Willow 的桌面") is Some(_) || t.find("still.fail") is Some(_) { panic("nothing open listed") }
 }
 
 ///|
@@ -600,7 +600,7 @@ test "小屏: over a station's screen or terminal no tag, though another tab is 
   sfbase::open_page(screen)
   t.run_for(ui::move_most_ms)
   if sfbase::app.nav.top() != screen { panic("the screen on top") }
-  if sfbase::active_strip_up() || t.query(.Button, label="远程：~/still.fail") is Some(_) { panic("no tag over the screen") }
+  if sfbase::active_strip_up() || t.query(.Button, label="远程：still.fail") is Some(_) { panic("no tag over the screen") }
   if t.query(.Button, label="关闭") is Some(_) { panic("no × on the screen's bar") }
   t.click(.Button, label="返回")
   t.run_for(ui::move_most_ms)
@@ -749,7 +749,7 @@ test "小屏 远程: 已打开 a line each, a tab and what runs on a machine to 
   let src = fixture_app("place-remote-20")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:1040")
   t.run_for(first_page_ms + ui::move_most_ms)
-  if t.find("已打开") is Option::None || t.find("已固定") is Option::None { panic("已固定 and 已打开's headings") }
+  if t.find("已打开") is Option::None || t.find("文件夹") is Option::None { panic("文件夹 and 已打开's headings") }
   let mail = match t.query(.Link, label="收件箱 - Proton Mail") {
     Some(b) => b
     Option::None => panic("the tab's line")
@@ -767,12 +767,12 @@ test "小屏 远程: 已打开 a line each, a tab and what runs on a machine to 
 }
 
 ///|
-/// What machine `name`'s line in ＋'s sheet says at its end (what it alone opens: 终端, 桌面, 浏览器), "" where it says
-/// none of them (its chevron, or nothing).
+/// What machine `name`'s line on ＋'s page says at its end (what it opens: 桌面, 新建终端, 浏览器), "" where it says none
+/// of them (why it opens nothing).
 fn remote_line_end(t : ui::Tester, name : String) -> String {
   match collections::arr_find_first(launcher_line(t, name), fn(_) { true }) {
     Some(l) => {
-      let ends = collections::arr_filter(t.text_runs(), fn(r) { (r.text == "终端" || r.text == "桌面" || r.text == "浏览器") && r.x0 > l.rect.0 + l.rect.2 / 2.0 && r.x1 <= l.rect.0 + l.rect.2 + 0.5 && r.base >= l.rect.1 && r.base <= l.rect.1 + l.rect.3 })
+      let ends = collections::arr_filter(t.text_runs(), fn(r) { (r.text == "新建终端" || r.text == "桌面" || r.text == "浏览器") && r.x0 > l.rect.0 + l.rect.2 / 2.0 && r.x1 <= l.rect.0 + l.rect.2 + 0.5 && r.base >= l.rect.1 && r.base <= l.rect.1 + l.rect.3 })
       collections::opt_map_or(collections::arr_find_first(ends, fn(_) { true }), "", fn(r) { r.text })
     }
     Option::None => ""
@@ -780,36 +780,43 @@ fn remote_line_end(t : ui::Tester, name : String) -> String {
 }
 
 ///|
-test "小屏 远程's 连接远程: a machine with a terminal alone and nothing running opens one as its line is pressed (终端 said at its end); one with more opens what each is under it, one machine's at a time; no key it has not, faint or not" {
+test "小屏 远程's 连接远程: a machine's line opens what its end says, its screen (桌面) or, with a terminal alone, a new one (新建终端), at one press; what else is on one under its line by the arrow at its end, one machine's at a time" {
   new_run()
   let src = fixture_app("place-remote-20")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=1600.0, platform=2, loc="src/sfapp/remote_wbtest_test.pion:1080")
   t.host_says_finger(Some(true))
   t.run_for(first_page_ms + ui::move_most_ms)
   remote_phone_new(t)
-  // (nothing it has not, faint or said why, on any line)
-  if collections::arr_any(t.all(.Button), fn(b) { !b.hidden && (b.label.contains(": 无本机桌面") || b.label.contains(": 未安装或未启用浏览器")) }) { panic("no key a machine has not") }
-  // (one opened, its things under it; another opened, the first shut)
-  launcher_connect_open(t, "studio-east-0")
-  for w in ["查看桌面", "新建终端"] {
+  // (one unfolded, what else is on it under it, its screen its line's own; another unfolded, the first shut)
+  if t.find("Agent 正在操作") is Option::None { panic("studio-east-0: an agent drives it, said under its name") }
+  launcher_unfold(t, "studio-east-0")
+  for w in ["打开浏览器", "新建终端"] {
     if t.query(.Button, label="studio-east-0 " + w) is Option::None { panic("studio-east-0 open: " + w) }
   }
-  if t.find("Agent 正在操作") is Option::None { panic("studio-east-0 open: 查看桌面 says an agent drives it") }
-  launcher_connect_open(t, "dev-box-1")
+  launcher_unfold(t, "dev-box-1")
   if t.query(.Button, label="dev-box-1 新建终端") is Option::None { panic("dev-box-1 open") }
   if t.query(.Button, label="studio-east-0 新建终端") is Some(_) { panic("studio-east-0 shut as dev-box-1 opens") }
-  // (a terminal alone, nothing running: its line pressed, a new terminal on it at once)
-  let lone = collections::arr_find_first(launcher_twenty, fn(n) { remote_line_end(t, n) == "终端" })
+  // (a terminal alone, nothing running: no arrow at its end; its line pressed, a new terminal on it at once)
+  let lone = collections::arr_find_first(launcher_twenty, fn(n) { remote_line_end(t, n) == "新建终端" && launcher_keys(t, "展开 " + n).is_empty() })
   match lone {
     Some(name) => {
       let l = launcher_line(t, name)[0]
       t.tap(l.rect.0 + l.rect.2 / 2.0, l.rect.1 + l.rect.3 / 2.0)
       t.run_for(ui::move_most_ms)
-      if remote_connect_up() { panic(name + ": the sheet closed") }
+      if remote_connect_up() { panic(name + ": 连接远程 gone") }
       if !(sfbase::app.nav.top() is sfbase::Page::Terminal(_)) { panic(name + ": a terminal opened at once") }
     }
     Option::None => panic("a machine with a terminal alone")
   }
+  // (a machine with a screen: its line says 桌面; pressed, its screen at once)
+  t.back()
+  t.run_for(ui::move_most_ms)
+  remote_phone_new(t)
+  if remote_line_end(t, "dev-box-1") != "桌面" { panic("dev-box-1: 桌面 at its end: " + remote_line_end(t, "dev-box-1")) }
+  let l = launcher_line(t, "dev-box-1")[0]
+  t.tap(l.rect.0 + l.rect.2 / 2.0, l.rect.1 + l.rect.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(sfbase::app.nav.top() is sfbase::Page::Screen(at) && at.screen == "desktop") { panic("dev-box-1: its screen at one press") }
 }
 
 ///|
@@ -1007,11 +1014,11 @@ test "小屏 远程's 连接远程 sheet with a finger at 320, 360, 374, 375 and
           Option::None => errs.push(at + ": " + name + "'s line")
         }
       }
-      // (studio-east-0 opened: 查看桌面 … 新建终端, each a finger's room high, from its name's start)
-      launcher_connect_open(t, "studio-east-0")
+      // (studio-east-0 unfolded: 打开浏览器 … 新建终端, each a finger's room high, from its name's start)
+      launcher_unfold(t, "studio-east-0")
       let line = collections::opt_unwrap(collections::arr_find_first(launcher_line(t, "studio-east-0"), fn(_) { true }))
       let name_x = collections::opt_map_or(collections::arr_find_first(t.text_runs(), fn(r) { r.text == "studio-east-0" && r.base >= line.rect.1 && r.base <= line.rect.1 + line.rect.3 }), 0.0, fn(r) { r.x0 })
-      for what in ["查看桌面", "新建终端"] {
+      for what in ["打开浏览器", "新建终端"] {
         match t.query(.Button, label="studio-east-0 " + what) {
           Some(k) => {
             if k.rect.3 < reach - 0.5 { errs.push(at + ": " + what + " \{k.rect.3} high") }

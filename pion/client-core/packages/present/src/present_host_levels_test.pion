@@ -1,4 +1,5 @@
 import "base_codec"
+import "core_bus"
 
 fn phl_gib(n : Double) -> Double {
   n * 1073741824.0
@@ -12,10 +13,8 @@ fn phl_meter_level(mem_used_gib : Double, mem_total_gib : Double, disk_free_gib 
     ("memory", base_codec::json_obj([("usedBytes", base_codec::json_num(phl_gib(mem_used_gib))), ("totalBytes", base_codec::json_num(phl_gib(mem_total_gib)))])),
     ("disk", base_codec::json_obj([("freeBytes", base_codec::json_num(phl_gib(disk_free_gib))), ("totalBytes", base_codec::json_num(phl_gib(disk_total_gib)))])),
   ])
-  let shaped = present_host(host, "en", "still.fail")
-  let meters = cj_arr(shaped, "meters")
-  match cj_string(meters[idx], "level") {
-    Some(s) => s
+  match ph_build_typed_host(host, "en", "still.fail", false) {
+    Some(h) => h.meters.items[idx].level
     None => ""
   }
 }
@@ -58,9 +57,120 @@ test "agent_attention: multi-terabyte disk with ample free space is not flagged"
     let overview = base_codec::json_obj([
       ("disk", base_codec::json_obj([("freeBytes", base_codec::json_num(phl_gib(free_gib))), ("totalBytes", base_codec::json_num(phl_gib(total_gib)))])),
     ])
-    agent_attention(overview, session, clock).length()
+    agent_attention(overview, session, clock).items.length()
   }
   phl_must(count_for(350.0, 4096.0) == 0, "350 GiB free (8.5%) of 4 TiB is not low")
   phl_must(count_for(40.0, 4096.0) == 1, "40 GiB free (<10% and <50 GiB) of 4 TiB is flagged")
   phl_must(count_for(8.0, 4096.0) == 1, "8 GiB free (<=10 GiB) of 4 TiB is flagged")
+}
+
+fn phl_base_host() -> base_codec::Json {
+  base_codec::json_obj([
+    ("hostname", base_codec::json_str("willow")),
+    ("os", base_codec::json_str("macOS 26.1")),
+    ("arch", base_codec::json_str("arm64")),
+    ("cpus", base_codec::json_int(10)),
+    ("cpuModel", base_codec::json_str("Apple M4")),
+    ("load", base_codec::json_num(0.25)),
+    ("uptimeSec", base_codec::json_num(90000.0)),
+    ("memory", base_codec::json_obj([("totalBytes", base_codec::json_num(phl_gib(32.0))), ("usedBytes", base_codec::json_num(phl_gib(12.0)))])),
+    ("disk", base_codec::json_obj([("path", base_codec::json_str("/")), ("totalBytes", base_codec::json_num(phl_gib(500.0))), ("freeBytes", base_codec::json_num(phl_gib(200.0)))])),
+    ("stationRssBytes", base_codec::json_num(52428800.0)),
+    ("checkedAt", base_codec::json_int(1700000000)),
+  ])
+}
+
+fn phl_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e + " in " + s)
+  }
+}
+
+test "host_shaped_typed: strict Host contract rejects missing/wrong fields, accepts emberRssBytes fallback and valid wire output" {
+  // Valid minimal host conforms to Host and HostRow shapes cleanly.
+  let min = phl_base_host()
+  guard host_shaped_typed(min, "en", "still.fail") is Some(mh) else { panic("min host rejected") }
+  let (tname, wire) = core_bus::view_text(core_bus::TypedView::Host(mh))
+  phl_must(tname == "host" && !wire.contains(":null"), "wire text omits nulls: " + wire)
+  let wire_j = phl_parse(wire)
+  phl_must(conform_ty(SchTy::Named("Host"), wire_j).is_some(), "wire conforms to Host")
+  let row_j = host_row_of_typed(Some(mh))
+  phl_must(conform_ty(SchTy::Named("HostRow"), row_j).is_some(), "row conforms to HostRow")
+  phl_must(cj_eq(row_j, as_shaped("HostRow", base_codec::json_obj([
+    ("identity", cj_at(wire_j, "identity")),
+    ("os", cj_at(wire_j, "os")),
+    ("meters", cj_at(wire_j, "meters")),
+    ("egressText", base_codec::json_str("")),
+  ]))), "host_row_of_typed matches as_shaped(HostRow)")
+  // Missing each required field fails strict_shape.
+  for k in ["hostname", "os", "arch", "cpus", "cpuModel", "load", "uptimeSec", "memory", "disk", "checkedAt"] {
+    phl_must(host_shaped_typed(cj_without(min, k), "en", "still.fail").is_none(), "missing " + k + " must fail")
+  }
+  // Missing nested required fields or wrong types fail strict_shape.
+  phl_must(host_shaped_typed(cj_with(min, "memory", cj_without(cj_at(min, "memory"), "totalBytes")), "en", "still.fail").is_none(), "missing memory.totalBytes")
+  phl_must(host_shaped_typed(cj_with(min, "memory", cj_without(cj_at(min, "memory"), "usedBytes")), "en", "still.fail").is_none(), "missing memory.usedBytes")
+  phl_must(host_shaped_typed(cj_with(min, "memory", cj_with(cj_at(min, "memory"), "swapUsedBytes", base_codec::json_num(1.5))), "en", "still.fail").is_none(), "float swapUsedBytes")
+  phl_must(host_shaped_typed(cj_with(min, "disk", cj_without(cj_at(min, "disk"), "path")), "en", "still.fail").is_none(), "missing disk.path")
+  phl_must(host_shaped_typed(cj_with(min, "disk", cj_without(cj_at(min, "disk"), "totalBytes")), "en", "still.fail").is_none(), "missing disk.totalBytes")
+  phl_must(host_shaped_typed(cj_with(min, "disk", cj_without(cj_at(min, "disk"), "freeBytes")), "en", "still.fail").is_none(), "missing disk.freeBytes")
+  phl_must(host_shaped_typed(cj_with(min, "cpus", base_codec::json_num(4.5)), "en", "still.fail").is_none(), "float cpus")
+  phl_must(host_shaped_typed(cj_with(min, "cpuBusy", base_codec::json_str("0.5")), "en", "still.fail").is_none(), "string cpuBusy")
+  phl_must(host_shaped_typed(cj_with(min, "stationRssBytes", base_codec::json_num(12.5)), "en", "still.fail").is_none(), "float stationRssBytes")
+  phl_must(host_shaped_typed(cj_with(min, "egress", base_codec::json_str("US")), "en", "still.fail").is_none(), "string egress")
+  phl_must(host_shaped_typed(cj_with(min, "egress", base_codec::json_obj([])), "en", "still.fail").is_none(), "empty egress")
+  phl_must(host_shaped_typed(cj_with(min, "egress", base_codec::json_obj([("country", base_codec::json_str("US")), ("colo", base_codec::json_int(1))])), "en", "still.fail").is_none(), "non-string egress.colo")
+  phl_must(host_shaped_typed(base_codec::Json::Null, "en", "still.fail").is_none(), "null host")
+  phl_must(host_row_of_typed(None) is base_codec::Json::Null, "host_row_of_typed(None) is null")
+  // emberRssBytes fallback and non-numeric stationRssBytes -> 0 (matching old present_host).
+  let ember = cj_with(cj_without(min, "stationRssBytes"), "emberRssBytes", base_codec::json_num(10485760.0))
+  guard host_shaped_typed(ember, "en", "still.fail") is Some(eh) && eh.station_rss_bytes == 10485760L && eh.station_text == "still.fail 10 MB" else { panic("emberRssBytes fallback") }
+  let bad_rss = cj_with(min, "stationRssBytes", base_codec::json_str("bad"))
+  guard host_shaped_typed(bad_rss, "en", "still.fail") is Some(bh) && bh.station_rss_bytes == 0L else { panic("bad rss falls back to 0") }
+  // Full host with cpuBusy, swapUsedBytes, egress+colo, and 3 GPU modes (busy, mem, fallback).
+  let full = cj_with(
+    cj_with(
+      cj_with(
+        cj_with(min, "cpuBusy", base_codec::json_num(0.42)),
+        "memory",
+        cj_with(cj_at(min, "memory"), "swapUsedBytes", base_codec::json_num(phl_gib(2.0))),
+      ),
+      "egress",
+      base_codec::json_obj([("country", base_codec::json_str("US")), ("colo", base_codec::json_str("SEA"))]),
+    ),
+    "gpus",
+    base_codec::json_arr([
+      base_codec::json_obj([("name", base_codec::json_str("M4")), ("busy", base_codec::json_num(0.3)), ("cores", base_codec::json_int(10))]),
+      base_codec::json_obj([("name", base_codec::json_str(" ")), ("memoryTotalBytes", base_codec::json_num(phl_gib(16.0))), ("memoryUsedBytes", base_codec::json_num(phl_gib(4.0)))]),
+      base_codec::json_obj([("name", base_codec::json_str("Other"))]),
+    ]),
+  )
+  guard host_shaped_typed(full, "en", "still.fail") is Some(fh) else { panic("full host rejected") }
+  let (_, fwire) = core_bus::view_text(core_bus::TypedView::Host(fh))
+  phl_must(!fwire.contains(":null") && conform_ty(SchTy::Named("Host"), phl_parse(fwire)).is_some(), "full wire conforms")
+  phl_must(fh.gpus.items.length() == 3 && fh.gpus.items[0].left == 70L && fh.gpus.items[1].model == "" && fh.gpus.items[2].big == "—", "gpu modes")
+  phl_must(fh.meters.items[1].note == Some("swap 2.0 GB") && fh.egress_text.length() > 0, "swap note and egressText")
+  let frow = host_row_of_typed(Some(fh))
+  phl_must(conform_ty(SchTy::Named("HostRow"), frow).is_some() && cj_string(cj_arr(frow, "meters")[1], "note") == Some("swap 2.0 GB"), "full row conforms")
+}
+
+test "host_shaped_typed: NaN / Inf / -0.0 match old as_shaped(Host, present_host) + station_host_of" {
+  let min = phl_base_host()
+  // load=NaN without cpuBusy -> Meter.percent is NaN -> rejected.
+  phl_must(host_shaped_typed(cj_with(min, "load", base_codec::Json::Num(0.0 / 0.0, "")), "en", "still.fail").is_none(), "load NaN without cpuBusy fails")
+  // cpuBusy=NaN -> Meter.percent is NaN -> rejected.
+  phl_must(host_shaped_typed(cj_with(min, "cpuBusy", base_codec::Json::Num(0.0 / 0.0, "")), "en", "still.fail").is_none(), "cpuBusy NaN fails")
+  // load=NaN WITH cpuBusy=0.5 -> Meter.percent=50 (valid), load normalized to 0.0.
+  let load_nan_busy = cj_with(cj_with(min, "load", base_codec::Json::Num(0.0 / 0.0, "")), "cpuBusy", base_codec::json_num(0.5))
+  guard host_shaped_typed(load_nan_busy, "en", "still.fail") is Some(lb) && lb.load == 0.0 && lb.cpu_busy == Some(0.5) && lb.meters.items[0].percent == 50L else { panic("load NaN with cpuBusy") }
+  // +Inf / -Inf clamp Meter.percent to 100 / 0 and normalize load -> 0.0, cpuBusy -> None.
+  guard host_shaped_typed(cj_with(min, "load", base_codec::Json::Num(1.0 / 0.0, "")), "en", "still.fail") is Some(pi) && pi.load == 0.0 && pi.meters.items[0].percent == 100L else { panic("load +Inf") }
+  guard host_shaped_typed(cj_with(min, "load", base_codec::Json::Num(-1.0 / 0.0, "")), "en", "still.fail") is Some(ni) && ni.load == 0.0 && ni.meters.items[0].percent == 0L else { panic("load -Inf") }
+  guard host_shaped_typed(cj_with(min, "cpuBusy", base_codec::Json::Num(1.0 / 0.0, "")), "en", "still.fail") is Some(bi) && bi.cpu_busy is None && bi.meters.items[0].percent == 100L else { panic("cpuBusy +Inf") }
+  guard host_shaped_typed(cj_with(min, "uptimeSec", base_codec::Json::Num(0.0 / 0.0, "")), "en", "still.fail") is Some(un) && un.uptime_sec == 0.0 else { panic("uptimeSec NaN") }
+  // -0.0 normalized to +0.0 on load, cpuBusy, uptimeSec.
+  let neg0 = cj_with(cj_with(cj_with(min, "load", base_codec::Json::Num(-0.0, "")), "cpuBusy", base_codec::Json::Num(-0.0, "")), "uptimeSec", base_codec::Json::Num(-0.0, ""))
+  guard host_shaped_typed(neg0, "en", "still.fail") is Some(z) && z.load == 0.0 && z.cpu_busy == Some(0.0) && z.uptime_sec == 0.0 else { panic("-0.0 normalized") }
+  phl_must(z.load.to_bits() == 0L && z.uptime_sec.to_bits() == 0L, "-0.0 sign bit cleared")
+  match z.cpu_busy { Some(b) => phl_must(b.to_bits() == 0L, "cpuBusy -0.0 sign bit cleared"); None => panic("cpuBusy missing") }
 }

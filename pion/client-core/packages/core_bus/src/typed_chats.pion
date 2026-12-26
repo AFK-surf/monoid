@@ -4,9 +4,9 @@
 // Pure `#derive(Eq, Json)` matching `shared/shapes/chat.ts` 1:1; `view_text` strips `None`-as-`null` fields
 // via `strip_null_fields`, keeping `ChatsView`'s `keepNone` keys and `note.text`.
 //
-// Also retains the shared `b*` / `j*` / `head_of_value` / `rows_same` / `bus_json_equal` helpers used by
+// Also retains the shared `b*` / `j*` / `rows_same` / `bus_json_equal` helpers used by
 // the remaining unmigrated `core_bus` bridge files (`typed_chat`, `typed_chat_letters`, `typed_history`,
-// `typed_profile`, `typed_station`, `typed_station_parts`, `typed_connect`, `typed_kept`).
+// `typed_profile`, `typed_station`, `typed_station_parts`, `typed_connect`).
 
 import "base_codec"
 import "json"
@@ -18,6 +18,7 @@ pub enum TypedView {
   JobLog(TypedJobLogView)
   VaultUses(TypedVaultUsesView)
   LinkRooms(TypedLinkRoomsView)
+  PluginChats(TypedPluginChatsView)
   VaultItems(TypedVaultItemsView)
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
@@ -28,6 +29,7 @@ pub enum TypedView {
   Notices(TypedNoticesView)
   StationMove(TypedStationMoveView)
   ChatThings(TypedChatThingsView)
+  ChatOutline(TypedChatOutlineView)
   ChatLetters(TypedChatLettersView)
   Archive(TypedArchiveView)
   History(TypedHistoryView)
@@ -55,9 +57,14 @@ pub enum TypedView {
   AgentEnvForm(TypedAgentEnvForm)
   Station(TypedStationView)
   StationPart(TypedStationPart)
+  Host(TypedHost)
   Handover(TypedHandoverView)
   Tags(TypedTagsView)
   Workspaces(TypedWorkspacesView)
+  Memberships(TypedMembershipsView)
+  ChatGpus(TypedChatGpusView)
+  PreviewLoad(TypedPreviewLoadView)
+  Joinable(TypedJoinableView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -522,6 +529,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::JobLog(x), TypedView::JobLog(y)) => typed_job_log_same(x, y)
     (TypedView::VaultUses(x), TypedView::VaultUses(y)) => x == y
     (TypedView::LinkRooms(x), TypedView::LinkRooms(y)) => x == y
+    (TypedView::PluginChats(x), TypedView::PluginChats(y)) => x == y
     (TypedView::VaultItems(x), TypedView::VaultItems(y)) => x == y
     (TypedView::Drive(x), TypedView::Drive(y)) => x == y
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y
@@ -532,6 +540,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Notices(x), TypedView::Notices(y)) => x == y
     (TypedView::StationMove(x), TypedView::StationMove(y)) => x == y
     (TypedView::ChatThings(x), TypedView::ChatThings(y)) => x == y
+    (TypedView::ChatOutline(x), TypedView::ChatOutline(y)) => x == y
     (TypedView::ChatLetters(x), TypedView::ChatLetters(y)) => typed_chat_letters_same(x, y)
     (TypedView::Archive(x), TypedView::Archive(y)) => x == y
     (TypedView::History(x), TypedView::History(y)) => typed_history_same(x, y)
@@ -559,9 +568,14 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::AgentEnvForm(x), TypedView::AgentEnvForm(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => x == y
+    (TypedView::Host(x), TypedView::Host(y)) => x == y
     (TypedView::Handover(x), TypedView::Handover(y)) => x == y
     (TypedView::Tags(x), TypedView::Tags(y)) => x == y
     (TypedView::Workspaces(x), TypedView::Workspaces(y)) => x == y
+    (TypedView::Memberships(x), TypedView::Memberships(y)) => x == y
+    (TypedView::ChatGpus(x), TypedView::ChatGpus(y)) => x == y
+    (TypedView::PreviewLoad(x), TypedView::PreviewLoad(y)) => x == y
+    (TypedView::Joinable(x), TypedView::Joinable(y)) => x == y
     _ => false
   }
 }
@@ -593,19 +607,6 @@ fn bopt_double_eq(a : Option[Double], b : Option[Double]) -> Bool {
   }
 }
 
-fn bnum_of(j : Option[base_codec::Json]) -> Option[Double] {
-  match j {
-    Some(base_codec::Json::Num(d, repr)) => {
-      if repr.length() == 0 {
-        if d != d || d - d != 0.0 { return None }
-        if d == 0.0 { return Some(0.0) }
-      }
-      Some(d)
-    }
-    _ => None
-  }
-}
-
 fn btext(v : Option[base_codec::Json], key : String) -> String {
   match bfield(v, key) { Some(base_codec::Json::Str(s)) => s; _ => "" }
 }
@@ -624,20 +625,6 @@ fn bitems(v : Option[base_codec::Json], key : String) -> Array[base_codec::Json]
 
 fn bis_obj(v : Option[base_codec::Json]) -> Bool {
   match v { Some(base_codec::Json::Obj(_)) => true; _ => false }
-}
-
-fn head_of_value(j : base_codec::Json, rows : Array[String]) -> BusJson {
-  match j {
-    base_codec::Json::Obj(fields) => {
-      let out : Array[(String, BusJson)] = Array::with_capacity(fields.length())
-      for f in fields {
-        if rows.contains(f.0) { continue }
-        out.push((f.0, from_base(f.1)))
-      }
-      BusJson::Obj(out.take_imm())
-    }
-    _ => from_base(j)
-  }
 }
 
 fn rows_same[T : Eq](a : ImmArray[T], b : ImmArray[T]) -> Bool {

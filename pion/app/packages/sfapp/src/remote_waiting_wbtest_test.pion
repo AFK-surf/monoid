@@ -95,7 +95,7 @@ test "大屏 远程's 连接远程: a phone that waits under its machine's line 
   t.run_for(first_page_ms + ui::move_most_ms)
   t.click(.Button, label="远程")
   t.run_for(ui::move_most_ms)
-  launcher_connect_open(t, "Maple")
+  launcher_unfold(t, "Maple")
   for w in [waiting_unauthorized.0, waiting_unauthorized.1, waiting_offline.0, waiting_offline.1] {
     if t.find(w) is Option::None { panic("under Maple's line: " + w) }
   }
@@ -117,7 +117,7 @@ test "小屏 远程's ＋: a phone that waits under its machine's line with what
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=844.0, platform=2, loc="src/sfapp/remote_waiting_wbtest_test.pion:118")
     t.run_for(first_page_ms + ui::move_most_ms)
     remote_phone_new(t)
-    launcher_connect_open(t, "Maple")
+    launcher_unfold(t, "Maple")
     for s in [waiting_unauthorized.0, waiting_unauthorized.1, waiting_offline.0, waiting_offline.1] {
       if t.find(s) is Option::None { panic("\{w}: " + s) }
     }

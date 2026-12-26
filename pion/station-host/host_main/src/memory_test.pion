@@ -498,6 +498,83 @@ test "Db::rest lets go of an idle connection's schema and keeps it as it was set
   let _ = station_sys::rmdir(dir)
 }
 
+test "one connection letting its pages go leaves every other its own" (w : World) {
+  // (the stations' SQLite is built for this: scripts/native.ts `STATION_SQLITE`. Built as it comes, all connections of
+  // the process share one cache, and one that rests empties the sessions actor's too.)
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/own-pages-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  let path = dir + "/s.db"
+  let open = fn() -> sqlite_ffi::Db { match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags()) { Ok(d) => d; Err(e) => panic("open: " + e.message) } }
+  let kept = open()
+  match kept.exec("PRAGMA journal_mode = WAL; CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200) INSERT INTO t SELECT i, printf('%04000d', i) FROM n") {
+    Ok(_) => ()
+    Err(e) => panic("rows: " + e.message)
+  }
+  // The pages a read of every row had to bring in.
+  let brought = fn(d : sqlite_ffi::Db) -> Int64 {
+    let before = d.cache_misses()
+    let st = match d.prepare("SELECT sum(length(body)) FROM t") { Ok(s) => s; Err(e) => panic("read: " + e.message) }
+    debug_assert(st.step() == 100 && st.column_int64(0) == 800000L, "every row read")
+    let _ = st.finalize()
+    d.cache_misses() - before
+  }
+  let other = open()
+  debug_assert(brought(other) >= 200L, "a connection's first read brings its own")
+  let _ = brought(kept)
+  debug_assert(brought(kept) == 0L, "kept")
+  let _ = other.release_memory()
+  let again = brought(kept)
+  debug_assert(again == 0L, "another let its pages go, and this one's went: " + again.to_string() + " read again")
+  debug_assert(brought(other) >= 200L, "the other's went")
+  let _ = other.rest()
+  debug_assert(brought(kept) == 0L, "after another rested")
+  let _ = brought(other)
+  let _ = other.close()
+  debug_assert(brought(kept) == 0L, "after another closed")
+  let _ = kept.release_memory()
+  debug_assert(brought(kept) >= 200L, "its own went when it let them go")
+  let _ = kept.close()
+  for end in ["", "-wal", "-shm"] { let _ = station_sys::unlink(path + end) }
+  let _ = station_sys::rmdir(dir)
+}
+
+test "short of memory, every connection lets its pages go before its next statement, once each time asked" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/all-pages-" + host_shim::pid().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  let path = dir + "/s.db"
+  let ok = fn(r : Result[Unit, sql_db::SqlError]) -> Unit { match r { Ok(_) => (); Err(e) => panic(e.message) } }
+  let writer = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic("create: " + e.message) }
+  ok(writer.exec("PRAGMA journal_mode = WAL; CREATE TABLE t(id INTEGER PRIMARY KEY, body TEXT); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200) INSERT INTO t SELECT i, printf('%04000d', i) FROM n"))
+  let reader = match sql_db::Db::attach(path) { Ok(d) => d; Err(e) => panic("attach: " + e.message) }
+  let every = "SELECT sum(length(body)) AS n FROM t"
+  // The pages a read of every row had to bring in, by each way a statement is begun.
+  let ways : Array[(String, (sql_db::Db) -> Unit)] = [
+    ("first", fn(d : sql_db::Db) -> Unit { match d.first(every, []) { Ok(Some(_)) => (); _ => panic("first") } }),
+    ("exec", fn(d : sql_db::Db) -> Unit { ok(d.exec(every)) }),
+    ("each_row_args", fn(d : sql_db::Db) -> Unit { ok(d.each_row_args(every, [], fn(_ : sql_db::RowCursor) -> Unit { () })) }),
+  ]
+  let brought = fn(d : sql_db::Db, read : (sql_db::Db) -> Unit) -> Int64 {
+    let raw = sqlite_ffi::Db::{ handle: d.id() }
+    let before = raw.cache_misses()
+    read(d)
+    raw.cache_misses() - before
+  }
+  for way in ways {
+    for d in [writer, reader] { let _ = brought(d, way.1); debug_assert(brought(d, way.1) == 0L, way.0 + ": kept") }
+    writer.release_all_memory()
+    for d in [reader, writer] {
+      debug_assert(brought(d, way.1) >= 200L, way.0 + ": let go")
+      debug_assert(brought(d, way.1) == 0L, way.0 + ": once")
+    }
+  }
+  reader.close()
+  writer.close()
+  for end in ["", "-wal", "-shm"] { let _ = station_sys::unlink(path + end) }
+  let _ = station_sys::rmdir(dir)
+}
+
 test "self-memory action: a sample that did something has one line, one that did nothing none" {
   let none = host_upkeep::SelfMemVerdict::{ trimmed: None, evicted_warm: None, handover: None, front: None }
   let line = fn(verdict : host_upkeep::SelfMemVerdict, failed : Bool, known_total : Int64) -> String {

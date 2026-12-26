@@ -4,6 +4,7 @@
 // boundary.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -147,7 +148,7 @@ fn ClientCore::chat_gpus_reference(self : ClientCore, id : Int64, topic : protoc
       }
     }
   }
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatGpusView", present::present_chat_gpus(entries, self.lang)), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatGpus(present::present_chat_gpus(entries, self.lang))))
 }
 
 fn cgk_must(cond : Bool, msg : String) -> Unit {
@@ -166,6 +167,7 @@ fn cgk_topic(st : String, session : String) -> protocol::Topic {
 
 fn cgk_said(ev : Option[protocol::CoreEvent]) -> String {
   match ev {
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
     Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
     Some(protocol::CoreEvent::Waiting(_)) => "waiting"
     _ => "none"

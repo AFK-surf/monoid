@@ -6,8 +6,8 @@ import "signals"
 // A chat handed typed (`core_bus::TypedView::Chat`, `core::typed_views`): its value is a `view_mark()` string head, and
 // its messages are kept by key as `core_bus::TypedChatMessage`s beside the subscription's keyed lists
 // (Sub::typed_messages), each the very one the core read where it did not change: so a message streaming in tells its
-// own key alone, and no message is read into JSON here until what shows it asks (sfbase's ChatMessages,
-// `core_bus::chat_msg_wire_text`). Keys are the JSON lists' own (`key_text` of its `seq` and `outgoing`), so what is
+// own key alone, and sfbase's ChatMessages reads each message directly as a Message when asked (without JSON).
+// Keys are the JSON lists' own (`key_text` of its `seq` and `outgoing`), so what is
 // kept of a chat by key is the same whichever way its messages came.
 
 ///|

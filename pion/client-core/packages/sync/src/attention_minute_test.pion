@@ -18,14 +18,14 @@ test "a bare minute moves a time in words on, not what a chat's agent's attentio
   let resets = t0 + 9000000L
   let ov = am_json("{\"profiles\":[{\"id\":\"p\",\"name\":\"Max\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":90,\"resetsAt\":" + resets.to_string() + "}]}}]}")
   let raw = am_json("{\"key\":\"k\",\"profile\":\"p\"}")
-  let parts = fn(now : Int64) -> base_codec::Json {
+  let parts = fn(now : Int64) -> views::ChatAgentParts {
     let c = present::PresentClock::{ now, offset_min: 0, lang: "zh", origin: "" }
     let made = core.attention_made_at(ch_st("st1"), raw, ov, now)
-    base_codec::json_obj(present::chat_agent_overview_parts(ov, raw, None, c, attention_now=Some(made)))
+    present::chat_agent_overview_parts(ov, raw, None, c, attention_now=Some(made))
   }
   let first = parts(t0)
   let minute = parts(t0 + 60000L)
-  let more = fn(v : base_codec::Json) -> String { ch_text(present::cj_arr(v, "attention")[0], ["more"]) }
+  let more = fn(v : views::ChatAgentParts) -> String { v.attention.items[0].more.unwrap_or("") }
   // (a session's time in words, said by the minute's clock: `present.ts` `times`)
   let ago = fn(now : Int64) -> String {
     let c = present::PresentClock::{ now, offset_min: 0, lang: "zh", origin: "" }
@@ -35,7 +35,7 @@ test "a bare minute moves a time in words on, not what a chat's agent's attentio
   ch_must(ago(t0) != ago(t0 + 60000L), "a time in words moved on with the minute: " + ago(t0))
   // (made of the minute's own clock instead, the refill would have moved on: what a minute's making again did before)
   let c1 = present::PresentClock::{ now: t0 + 60000L, offset_min: 0, lang: "zh", origin: "" }
-  ch_must(more(base_codec::json_obj(present::chat_agent_overview_parts(ov, raw, None, c1))) != more(first), "the refill is of the clock it is made of")
+  ch_must(more(present::chat_agent_overview_parts(ov, raw, None, c1)) != more(first), "the refill is of the clock it is made of")
   // (its overview told again: made again, of now)
   let changed = present::cj_with(ov, "disk", base_codec::json_obj([]))
   let made = core.attention_made_at(ch_st("st1"), raw, changed, t0 + 120000L)

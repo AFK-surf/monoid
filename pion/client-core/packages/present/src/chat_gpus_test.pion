@@ -79,32 +79,37 @@ test "chat_gpus: present_chat_gpus formats empty, single, cross-station, multi, 
   }
 
   let empty = present_chat_gpus([], "zh")
-  cg_must(cj_arr(empty, "items").length() == 0 && cj_string(empty, "capsuleTitle") == Some(""), "empty zh")
+  cg_must(empty.items.items.length() == 0 && empty.capsule_title == "" && empty.info_title == "" && empty.info_end == "", "empty zh")
 
   let one = present_chat_gpus([g4], "zh")
-  cg_must(cj_string(one, "capsuleTitle") == Some("RTX PRO 6000"), "one capsuleTitle")
-  cg_must(cj_string(one, "infoTitle") == Some("NVIDIA RTX PRO 6000 Blackwell"), "one infoTitle")
-  cg_must(cj_string(one, "infoEnd") == Some("2 小时 5 分 · 12.35 CU/h"), "one infoEnd")
-  let one_items = cj_arr(one, "items")
+  cg_must(one.capsule_title == "RTX PRO 6000", "one capsuleTitle")
+  cg_must(one.info_title == "NVIDIA RTX PRO 6000 Blackwell", "one infoTitle")
+  cg_must(one.info_end == "2 小时 5 分 · 12.35 CU/h", "one infoEnd")
+  let one_items = one.items.items
   cg_must(one_items.length() == 1, "one items len")
-  cg_must(cj_string(one_items[0], "note") == Some("lin@colab.example · G4 · 显存 96 GB"), "one note")
-  cg_must(cj_string(one_items[0], "usage") == Some("已运行 2 小时 5 分 · 约 25.73 CU · 12.35 CU/h"), "one usage")
+  cg_must(one_items[0].station_name == "Willow", "one station_name")
+  cg_must(one_items[0].account == "lin@colab.example", "one account")
+  cg_must(one_items[0].note == "lin@colab.example · G4 · 显存 96 GB", "one note")
+  cg_must(one_items[0].usage == "已运行 2 小时 5 分 · 约 25.73 CU · 12.35 CU/h", "one usage")
+  cg_must(one_items[0].info_end == "2 小时 5 分 · 12.35 CU/h", "one item infoEnd")
 
   let multi_zh = present_chat_gpus([l4_cross, g4], "zh")
-  cg_must(cj_string(multi_zh, "capsuleTitle") == Some("2"), "multi zh capsuleTitle")
-  cg_must(cj_string(multi_zh, "infoTitle") == Some("Colab GPU"), "multi zh infoTitle")
-  cg_must(cj_string(multi_zh, "infoEnd") == Some("2 台 · 16.59 CU/h"), "multi zh infoEnd")
-  let m_items = cj_arr(multi_zh, "items")
-  cg_must(cj_string(m_items[0], "id") == Some("m-1") && cj_string(m_items[1], "id") == Some("m-2"), "sorted by startedAt")
-  cg_must(cj_string(m_items[1], "note") == Some("lin-lab@colab.example · Maple · L4 · 显存 24 GB"), "cross-station note")
+  cg_must(multi_zh.capsule_title == "2", "multi zh capsuleTitle")
+  cg_must(multi_zh.info_title == "Colab GPU", "multi zh infoTitle")
+  cg_must(multi_zh.info_end == "2 台 · 16.59 CU/h", "multi zh infoEnd")
+  let m_items = multi_zh.items.items
+  cg_must(m_items[0].id == "m-1" && m_items[1].id == "m-2", "sorted by startedAt")
+  cg_must(m_items[0].station_name == "Willow" && m_items[0].account == "lin@colab.example", "local station_name/account")
+  cg_must(m_items[1].station_name == "Maple" && m_items[1].account == "lin-lab@colab.example", "cross station_name/account")
+  cg_must(m_items[1].note == "lin-lab@colab.example · Maple · L4 · 显存 24 GB", "cross-station note")
 
   let multi_en = present_chat_gpus([g4, l4_cross], "en")
-  cg_must(cj_string(multi_en, "infoEnd") == Some("2 GPUs · 16.59 CU/h"), "multi en infoEnd")
-  let en_items = cj_arr(multi_en, "items")
-  cg_must(cj_string(en_items[1], "note") == Some("lin-lab@colab.example · Maple · L4 · 24 GB VRAM"), "en cross note")
+  cg_must(multi_en.info_end == "2 GPUs · 16.59 CU/h", "multi en infoEnd")
+  let en_items = multi_en.items.items
+  cg_must(en_items[1].note == "lin-lab@colab.example · Maple · L4 · 24 GB VRAM", "en cross note")
 
   let fresh_zh = present_chat_gpus([fresh], "zh")
-  cg_must(cj_string(fresh_zh, "capsuleTitle") == Some("T4"), "fresh capsule")
-  cg_must(cj_string(fresh_zh, "infoEnd") == Some("已运行不到 1 分钟"), "fresh infoEnd")
-  cg_must(cj_string(cj_arr(fresh_zh, "items")[0], "usage") == Some("已运行不到 1 分钟"), "fresh usage")
+  cg_must(fresh_zh.capsule_title == "T4", "fresh capsule")
+  cg_must(fresh_zh.info_end == "已运行不到 1 分钟", "fresh infoEnd")
+  cg_must(fresh_zh.items.items[0].usage == "已运行不到 1 分钟", "fresh usage")
 }

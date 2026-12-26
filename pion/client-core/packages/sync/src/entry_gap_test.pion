@@ -1,5 +1,6 @@
 // Actual SQLite under a controlled station. Observe the SQL boundary, including returned row counts.
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -1065,7 +1066,8 @@ test "entry gap coverage refuses to count zero as the missed edit in bring, find
     ch_must(meter.coverage == 0, "search reused coverage")
     meter.clear()
     match core.evaluate_chat_outline_topic(13L, topic) {
-      Some(protocol::CoreEvent::Value(_, v, _)) => gap_coverage_value(v, count, 901, filled)
+      Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatOutline(v))) =>
+      gap_coverage_value(protocol::view_as_json(core_bus::TypedView::ChatOutline(v)), count, 901, filled)
       _ => panic("missing outline")
     }
     ch_must(meter.coverage == 0, "outline reused coverage")

@@ -44,9 +44,7 @@ fn codex_ran_on(owner : TurnOwner, key : String, turn : String) -> (String, Stri
   for id in owner.accounts.keys() {
     let account = owner.accounts[id]
     if !account.serves(key, turn) { continue }
-    let mut version = ""
-    account.version.with_lock(fn(kept) { if kept.length() > 0 { version = kept[0] } })
-    return (version, account.program, account.slot)
+    return (account.said_version(), account.program, account.slot)
   }
   ("", "", -1)
 }

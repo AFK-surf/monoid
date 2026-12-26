@@ -134,3 +134,28 @@ test "parity(multi-workspace): enroll, --stay join/enroll routing, stays_in, ide
     panic("expected fail-closed non-ENOENT error on --join with 0 HTTP calls")
   }
 }
+
+test "enroll --stay again in the workspace it is in, by another token: the same station, in it once" {
+  let mem = MemFs::new()
+  let ids : Array[String] = []
+  let http_fn = fn(req : CliHttpRequest) -> Result[CliHttpResponse, String] {
+    let sent = match req.body { Some(b) => b.to_string(); None => "" }
+    match base_codec::json_parse(sent) {
+      Ok(j) => ids.push(cli_json_str(base_codec::json_get(j, "station"), ""))
+      Err(e) => panic(e)
+    }
+    Ok(CliHttpResponse::{ status: 200, body: "{\"workspace\":\"ws1\",\"workspace_name\":\"Team\",\"name\":\"studio\",\"home\":\"ws1\",\"relay_urls\":[]}".to_bytes(), headers: [] })
+  }
+  let now = 1_790_000_000_000L
+  let ports = make_test_ports(mem, http_fn, fn() -> Int64 { now })
+  let env : Map[String, String] = Map::new()
+  let data = "/tmp/mw-cli-again"
+  for token in ["tok-1", "tok-2"] {
+    let r = run_enroll_command(["enroll", "https://cloud.test", token, "--stay"], data, env, station_ops::I18nState::new(), false, ports)
+    if r.exit_code != 0 { panic(token + ": " + r.stderr) }
+  }
+  if ids.length() != 2 || ids[0] == "" || ids[0] != ids[1] { panic("the same key both times: " + ids.join(" ")) }
+  let store = station_cloud::CloudStore::open(data, ports.cloud_fs)
+  let ms = store.memberships(now.to_double() / 1000.0)
+  if ms.length() != 1 || ms[0].workspace != "ws1" || store.home() != Some("ws1") { panic("in it once: " + ms.length().to_string()) }
+}

@@ -837,8 +837,9 @@ pub fn project_chat(
     Some(tr) => parse_json_or_null(tr.json)
     None => base_codec::json_null()
   }
+  let joined = thread_member_keys(thread_json)
   let (chat_agents_raw, chat_agents_jobs) : (Array[session_state::RawSession], Array[Option[Array[base_codec::Json]]]) = match thread_rec {
-    Some(_) => chat_agents_raw_many(db, station, thread_member_keys(thread_json), chat_doc, compact_jobs=compact)
+    Some(_) => chat_agents_raw_many(db, station, joined, chat_doc, compact_jobs=compact)
     None => ([], [])
   }
   if thread_rec.is_none() {
@@ -880,6 +881,7 @@ pub fn project_chat(
     }
     chat_agents_out.push(shown)
   }
+  let names = agents_told_apart(chat_agents_out, joined, lang)
   let thread_agents = match thread_rec {
     Some(_) => j_arr(thread_json, "sessions")
     None => []
@@ -1041,7 +1043,7 @@ pub fn project_chat(
     if local_agent && message_memo is Some(memo) {
       match memo.items.get(n) {
         Some(old) if old.local_agent && physical_equal(old.source, raw) && !old.md_provisional &&
-        old.origin == notice_ctx.origin &&
+        old.origin == notice_ctx.origin && memo.names == names &&
         old.lang == lang && old.offset == utc_offset_min && old.mine == mine && old.waiting == waiting &&
         old.outgoing == outgoing_ck && old.agent == message_agent && old.text == text && text.index_of("<@") < 0 => {
           match memo.times.get(n) {
@@ -1085,7 +1087,7 @@ pub fn project_chat(
           let person = if author_kind == "person" && legacy_sender.is_none() && !author.starts_with("channel:") { (reads.person_by)(raw) } else { None }
           match person {
             Some(byline) => tv_message_by(byline)
-            None => build_message_by(fields, author_kind, author, lang=lang, legacy_sender=legacy_sender, session=message_agent_session, model_display=reads.model_display)
+            None => build_message_by(fields, author_kind, author, lang=lang, legacy_sender=legacy_sender, session=message_agent_session, model_display=reads.model_display, names=names)
           }
         }
       }
@@ -1266,7 +1268,7 @@ pub fn project_chat(
       }
     }
   }
-  match message_memo { Some(m) => { m.items = kept; m.edits = merged; m.times = times_kept }; None => () }
+  match message_memo { Some(m) => { m.items = kept; m.edits = merged; m.times = times_kept; m.names = names }; None => () }
 
   let outbox_out : Array[core_bus::TypedOutgoing] = []
   let outbox_raw : Array[base_codec::Json] = []

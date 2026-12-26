@@ -24,8 +24,10 @@
 import "base_codec"
 import "sql_db"
 
-pub let JOBS_SIDECAR_FORMAT_VERSION : String = "1"
+pub let JOBS_SIDECAR_FORMAT_VERSION : String = "2"
 pub let JOBS_SIDECAR_MAX_ROWID : Int64 = 2147483647L
+let JOBS_SIDECAR_MAX_CHUNK : Int64 = JOBS_SIDECAR_MAX_ROWID >> SIDECAR_CHUNK_SHIFT
+let JOBS_SIDECAR_MAX_GRAM : Int64 = 0xFFFFFFL
 pub let JOBS_SIDECAR_SAFE_INT_MAX : Int64 = 9007199254740991L
 pub let JOBS_SIDECAR_SAFE_INT_MIN : Int64 = -9007199254740991L
 pub let JOBS_SIDECAR_MAX_GRAMS_PER_ROW : Int = 16384
@@ -78,6 +80,52 @@ struct JobsSidecarMeta {
   unindexed_xor : Int64
   postings_count : Int64
   postings_xor : Int64
+  sealed_max_chunk : Int64
+  active_postings_count : Int64
+  active_postings_xor : Int64
+}
+
+fn jobs_sealed_limit_for_rowid(has_last : Bool, last_rowid : Int64) -> Int64 {
+  if !has_last || last_rowid < 0L {
+    -1L
+  } else if last_rowid > JOBS_SIDECAR_MAX_ROWID {
+    JOBS_SIDECAR_MAX_CHUNK
+  } else {
+    (last_rowid >> SIDECAR_CHUNK_SHIFT) - 1L
+  }
+}
+
+fn read_strict_gram(cur : sql_db::RowCursor, col : Int) -> Option[Int] {
+  match cur.strict_i64(col) {
+    Some(v) if v >= 0L && v <= JOBS_SIDECAR_MAX_GRAM => Some(v.to_int())
+    _ => None
+  }
+}
+
+fn meta_has_and_format_version(db : sql_db::Db) -> Result[(Bool, Option[String]), String] {
+  db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[(Bool, Option[String]), String] {
+      let has_meta = match db.has_schema("table", "meta") {
+        Ok(v) => v
+        Err(e) => return Err(e.message)
+      }
+      if !has_meta {
+        return Ok((false, None))
+      }
+      let mut fv : Option[String] = None
+      match db.each_row_args(
+        "SELECT value FROM meta WHERE key = 'format_version'",
+        [],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          if fv.is_none() { fv = Some(cur.str(0)) }
+        },
+      ) {
+        Ok(_) => Ok((true, fv))
+        Err(e) => Err(e.message)
+      }
+    },
+  )
 }
 
 fn unidx_job_hash64(rowid : Int64) -> Int64 {
@@ -137,6 +185,9 @@ fn compute_jobs_meta_crc(meta : JobsSidecarMeta) -> Int64 {
   c = crc32_update_len_str(c, meta.unindexed_xor.to_string())
   c = crc32_update_len_str(c, meta.postings_count.to_string())
   c = crc32_update_len_str(c, meta.postings_xor.to_string())
+  c = crc32_update_len_str(c, meta.sealed_max_chunk.to_string())
+  c = crc32_update_len_str(c, meta.active_postings_count.to_string())
+  c = crc32_update_len_str(c, meta.active_postings_xor.to_string())
   (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
 }
 
@@ -182,6 +233,18 @@ fn parse_jobs_sidecar_meta(m : Map[String, String]) -> Result[JobsSidecarMeta, S
     Some(s) => match parse_signed_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
     None => return Err("corrupt_meta")
   }
+  let sealed_max_chunk = match m.get("sealed_max_chunk") {
+    Some(s) => match parse_signed_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let active_postings_count = match m.get("active_postings_count") {
+    Some(s) => match parse_nonneg_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
+  let active_postings_xor = match m.get("active_postings_xor") {
+    Some(s) => match parse_signed_i64(s) { Some(v) => v; None => return Err("corrupt_meta") }
+    None => return Err("corrupt_meta")
+  }
   let meta = JobsSidecarMeta::{
     format_version: fv,
     ready,
@@ -197,6 +260,9 @@ fn parse_jobs_sidecar_meta(m : Map[String, String]) -> Result[JobsSidecarMeta, S
     unindexed_xor,
     postings_count,
     postings_xor,
+    sealed_max_chunk,
+    active_postings_count,
+    active_postings_xor,
   }
   let stored_crc = match m.get("meta_crc") {
     Some(s) => match parse_nonneg_i64(s) {
@@ -225,7 +291,10 @@ fn jobs_meta_cas_equal(a : JobsSidecarMeta, b : JobsSidecarMeta) -> Bool {
   a.unindexed_count == b.unindexed_count &&
   a.unindexed_xor == b.unindexed_xor &&
   a.postings_count == b.postings_count &&
-  a.postings_xor == b.postings_xor
+  a.postings_xor == b.postings_xor &&
+  a.sealed_max_chunk == b.sealed_max_chunk &&
+  a.active_postings_count == b.active_postings_count &&
+  a.active_postings_xor == b.active_postings_xor
 }
 
 fn write_jobs_meta_all(tx : sql_db::Db, meta : JobsSidecarMeta) -> Result[Unit, String] {
@@ -243,6 +312,9 @@ fn write_jobs_meta_all(tx : sql_db::Db, meta : JobsSidecarMeta) -> Result[Unit, 
   meta_put(tx, "unindexed_xor", meta.unindexed_xor.to_string())?;
   meta_put(tx, "postings_count", meta.postings_count.to_string())?;
   meta_put(tx, "postings_xor", meta.postings_xor.to_string())?;
+  meta_put(tx, "sealed_max_chunk", meta.sealed_max_chunk.to_string())?;
+  meta_put(tx, "active_postings_count", meta.active_postings_count.to_string())?;
+  meta_put(tx, "active_postings_xor", meta.active_postings_xor.to_string())?;
   meta_put(tx, "meta_crc", compute_jobs_meta_crc(meta).to_string())?;
   Ok(())
 }
@@ -252,6 +324,7 @@ fn ensure_jobs_sidecar_schema(db : sql_db::Db) -> Result[Unit, String] {
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS unindexed_jobs (rowid INTEGER PRIMARY KEY) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS active_postings (gram INTEGER NOT NULL, chunk INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (gram, chunk)) WITHOUT ROWID",
   ]
   for i in 0..<ddl.length() {
     match db.exec(ddl[i]) {
@@ -303,6 +376,8 @@ pub fn verify_jobs_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, St
         Err(_) => return Ok(false)
       }
       if meta.format_version != JOBS_SIDECAR_FORMAT_VERSION { return Ok(false) }
+      let expected_sealed = jobs_sealed_limit_for_rowid(meta.has_last_rowid, meta.last_rowid)
+      if meta.sealed_max_chunk != expected_sealed { return Ok(false) }
       let mut u_cnt = 0L
       let mut u_xor = 0L
       let mut u_bad = false
@@ -323,8 +398,9 @@ pub fn verify_jobs_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, St
       let mut p_bad = false
       match sidecar_db.each_row_args("SELECT gram, chunk, data FROM postings", [], fn(cur : sql_db::RowCursor) -> Unit {
         if p_bad { return }
-        let g = match cur.strict_i64(0) { Some(v) => v.to_int(); None => { p_bad = true; return } }
+        let g = match read_strict_gram(cur, 0) { Some(v) => v; None => { p_bad = true; return } }
         let ch = match cur.strict_i64(1) { Some(v) => v; None => { p_bad = true; return } }
+        if ch < 0L || ch > meta.sealed_max_chunk { p_bad = true; return }
         match posting_verify_crc(g, ch, cur.blob(2)) {
           Ok((_, crc)) => {
             p_cnt = p_cnt + 1L
@@ -337,6 +413,33 @@ pub fn verify_jobs_sidecar_integrity(sidecar_db : sql_db::Db) -> Result[Bool, St
         Err(e) => return Err(e.message)
       }
       if p_bad || p_cnt != meta.postings_count || p_xor != meta.postings_xor {
+        return Ok(false)
+      }
+      let has_expected_active_chunk = meta.has_last_rowid && meta.last_rowid >= 0L && meta.last_rowid <= JOBS_SIDECAR_MAX_ROWID
+      let expected_active_chunk = if has_expected_active_chunk { meta.last_rowid >> SIDECAR_CHUNK_SHIFT } else { -1L }
+      let mut ap_cnt = 0L
+      let mut ap_xor = 0L
+      let mut ap_bad = false
+      match sidecar_db.each_row_args("SELECT gram, chunk, data FROM active_postings", [], fn(cur : sql_db::RowCursor) -> Unit {
+        if ap_bad { return }
+        let g = match read_strict_gram(cur, 0) { Some(v) => v; None => { ap_bad = true; return } }
+        let ch = match cur.strict_i64(1) { Some(v) => v; None => { ap_bad = true; return } }
+        if !has_expected_active_chunk || ch <= meta.sealed_max_chunk || ch < 0L || ch > JOBS_SIDECAR_MAX_CHUNK || ch != expected_active_chunk {
+          ap_bad = true
+          return
+        }
+        match posting_verify_crc(g, ch, cur.blob(2)) {
+          Ok((_, crc)) => {
+            ap_cnt = ap_cnt + 1L
+            ap_xor = ap_xor ^ posting_row_hash64(g, ch, crc)
+          }
+          Err(_) => ap_bad = true
+        }
+      }) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if ap_bad || ap_cnt != meta.active_postings_count || ap_xor != meta.active_postings_xor {
         return Ok(false)
       }
       Ok(true)
@@ -489,15 +592,7 @@ pub fn open_jobs_sidecar_reader(
     }
   }
   if verify {
-    let should_verify = match db.read_snapshot_err(
-      fn(e : sql_db::SqlError) -> String { e.message },
-      fn() -> Result[Bool, String] {
-        match db.has_schema("table", "meta") {
-          Ok(v) => Ok(v)
-          Err(e) => Err(e.message)
-        }
-      },
-    ) {
+    let (should_verify, fv_opt) = match meta_has_and_format_version(db) {
       Ok(v) => v
       Err(e) => {
         let _ = db.close()
@@ -505,6 +600,13 @@ pub fn open_jobs_sidecar_reader(
       }
     }
     if should_verify {
+      match fv_opt {
+        Some(fv) if fv != JOBS_SIDECAR_FORMAT_VERSION => {
+          let _ = db.close()
+          return Err("format_version_changed")
+        }
+        _ => ()
+      }
       match verify_jobs_sidecar_integrity(db) {
         Ok(true) => ()
         Ok(false) => {
@@ -611,6 +713,8 @@ pub struct JobsSidecarIndexBuilder {
   pub mut postings_select_count : Int
   pub mut postings_insert_count : Int
   pub mut postings_update_count : Int
+  pub mut active_postings_seal_count : Int
+  pub mut active_postings_seal_rows : Int64
   pub mut commit_count : Int
   pub mut sync_off_active : Bool
 }
@@ -626,6 +730,8 @@ pub fn JobsSidecarIndexBuilder::new() -> JobsSidecarIndexBuilder {
     postings_select_count: 0,
     postings_insert_count: 0,
     postings_update_count: 0,
+    active_postings_seal_count: 0,
+    active_postings_seal_rows: 0L,
     commit_count: 0,
     sync_off_active: false,
   }
@@ -667,17 +773,17 @@ fn JobsSidecarIndexBuilder::ensure_initialized(
   clock_us : Option[() -> Int64],
 ) -> Result[JobsSidecarMeta, TxAbort] {
   let conn_token = sidecar_db.conn_token()
-  let has_meta = match sidecar_db.read_snapshot_err(
-    fn(e : sql_db::SqlError) -> String { e.message },
-    fn() -> Result[Bool, String] {
-      match sidecar_db.has_schema("table", "meta") {
-        Ok(v) => Ok(v)
-        Err(e) => Err(e.message)
-      }
-    },
-  ) {
+  let (has_meta, fv_opt) = match meta_has_and_format_version(sidecar_db) {
     Ok(v) => v
     Err(e) => return Err(TxAbort::Err(e))
+  }
+  if has_meta {
+    match fv_opt {
+      Some(fv) if fv != JOBS_SIDECAR_FORMAT_VERSION => {
+        return Err(TxAbort::Rebuild("format_version_changed"))
+      }
+      _ => ()
+    }
   }
   if has_meta && self.verified_conn_token != Some(conn_token) {
     if !self.try_reuse_verified(sidecar_db, conn_token) {
@@ -733,9 +839,28 @@ fn JobsSidecarIndexBuilder::ensure_initialized(
       unindexed_xor: 0L,
       postings_count: 0L,
       postings_xor: 0L,
+      sealed_max_chunk: -1L,
+      active_postings_count: 0L,
+      active_postings_xor: 0L,
     }
     match sidecar_db.tx_err(
       fn(tx : sql_db::Db) -> Result[Unit, TxAbort] {
+        let meta_exists = match tx.has_schema("table", "meta") {
+          Ok(v) => v
+          Err(e) => return Err(TxAbort::Err(e.message))
+        }
+        if meta_exists {
+          let mut has_row = false
+          match tx.each_row_args("SELECT 1 FROM meta LIMIT 1", [], fn(_cur : sql_db::RowCursor) -> Unit {
+            has_row = true
+          }) {
+            Ok(_) => ()
+            Err(e) => return Err(TxAbort::Err(e.message))
+          }
+          if has_row {
+            return Err(TxAbort::Conflict("meta_cas_mismatch"))
+          }
+        }
         match ensure_jobs_sidecar_schema(tx) {
           Ok(()) => ()
           Err(s) => return Err(TxAbort::Err(s))
@@ -837,6 +962,88 @@ fn scan_job_cursor(cur : sql_db::RowCursor) -> ScannedJob {
   ScannedJob::{ rowid, id_repr, unindexed: false, grams: keys }
 }
 
+fn apply_posting_keys_to_table(
+  tx : sql_db::Db,
+  keys : Array[Int64],
+  postings_batch : Map[Int64, Array[Int]],
+  is_active : Bool,
+  skip_prefetch : Bool,
+  init_cnt : Int64,
+  init_xor : Int64,
+) -> Result[(Int64, Int64, Int, Int, Int), TxAbort] {
+  let mut cnt = init_cnt
+  let mut xor = init_xor
+  let mut selects = 0
+  let mut inserts = 0
+  let mut updates = 0
+  let mut wi = 0
+  let total_keys = keys.length()
+  let ins_rows : Array[PostingWriteRow] = []
+  let upd_rows : Array[PostingWriteRow] = []
+  while wi < total_keys {
+    let wend = if wi + SIDECAR_PREFETCH_WINDOW < total_keys { wi + SIDECAR_PREFETCH_WINDOW } else { total_keys }
+    let existing : Map[Int64, Bytes] = Map::new()
+    if !skip_prefetch {
+      selects = selects + prefetch_postings_window(
+        tx,
+        keys,
+        postings_batch,
+        wi,
+        wend,
+        existing,
+        is_active=is_active,
+      )?
+    }
+    for i in wi..<wend {
+      let pk = keys[i]
+      let raw_adds = match postings_batch.get(pk) {
+        Some(xs) if xs.length() > 0 => xs
+        _ => continue
+      }
+      let gram = unpack_gram(pk)
+      let chunk = unpack_chunk(pk)
+      sort_ints(raw_adds)
+      let adds = dedupe_sorted_ints(raw_adds)
+      match existing.get(pk) {
+        None => {
+          let (blob, new_crc) = posting_encode(gram, chunk, adds)
+          ins_rows.push(PostingWriteRow::{ gram: gram.to_int64(), chunk, data: blob })
+          if ins_rows.length() >= 64 {
+            inserts = inserts + flush_posting_writes(tx, ins_rows, false, is_active=is_active)?
+          }
+          cnt = cnt + 1L
+          xor = xor ^ posting_row_hash64(gram, chunk, new_crc)
+        }
+        Some(old_blob) => {
+          let old_crc = match posting_verify_crc(gram, chunk, old_blob) {
+            Ok((_, c)) => c
+            Err(r) => return Err(TxAbort::Rebuild(r))
+          }
+          match posting_merge_into(gram, chunk, old_blob, adds) {
+            Ok(None) => ()
+            Ok(Some((new_blob, _, _, new_crc))) => {
+              upd_rows.push(PostingWriteRow::{ gram: gram.to_int64(), chunk, data: new_blob })
+              if upd_rows.length() >= 64 {
+                updates = updates + flush_posting_writes(tx, upd_rows, true, is_active=is_active)?
+              }
+              xor = xor ^ posting_row_hash64(gram, chunk, old_crc) ^ posting_row_hash64(gram, chunk, new_crc)
+            }
+            Err(r) => return Err(TxAbort::Rebuild(r))
+          }
+        }
+      }
+    }
+    wi = wend
+  }
+  if ins_rows.length() > 0 {
+    inserts = inserts + flush_posting_writes(tx, ins_rows, false, is_active=is_active)?
+  }
+  if upd_rows.length() > 0 {
+    updates = updates + flush_posting_writes(tx, upd_rows, true, is_active=is_active)?
+  }
+  Ok((cnt, xor, selects, inserts, updates))
+}
+
 fn commit_jobs_batch_tx(
   sidecar_db : sql_db::Db,
   base_meta : JobsSidecarMeta,
@@ -849,9 +1056,9 @@ fn commit_jobs_batch_tx(
   postings_batch : Map[Int64, Array[Int]],
   posting_keys : Array[Int64],
   unindexed_rows : Array[Int64],
-) -> Result[(Int, Int, Int), TxAbort] {
+) -> Result[(Int, Int, Int, Int, Int64), TxAbort] {
   sidecar_db.tx_err(
-    fn(tx : sql_db::Db) -> Result[(Int, Int, Int), TxAbort] {
+    fn(tx : sql_db::Db) -> Result[(Int, Int, Int, Int, Int64), TxAbort] {
       let raw_cur = match meta_get_all(tx) {
         Ok(m) => m
         Err(e) => return Err(TxAbort::Err(e))
@@ -862,6 +1069,11 @@ fn commit_jobs_batch_tx(
       }
       if !jobs_meta_cas_equal(cur_meta, base_meta) {
         return Err(TxAbort::Conflict("meta_cas_mismatch"))
+      }
+      let old_sealed = cur_meta.sealed_max_chunk
+      let new_sealed = jobs_sealed_limit_for_rowid(new_has_last, new_last)
+      if new_sealed < old_sealed {
+        return Err(TxAbort::Rebuild("chunk_regression"))
       }
       let mut unidx_cnt = cur_meta.unindexed_count
       let mut unidx_xor = cur_meta.unindexed_xor
@@ -884,12 +1096,6 @@ fn commit_jobs_batch_tx(
           }
         }
       }
-      let empty_postings = cur_meta.postings_count == 0L
-      let max_existing_chunk : Option[Int64] = if !empty_postings && cur_meta.has_last_rowid {
-        Some(if cur_meta.last_rowid >= 0L { cur_meta.last_rowid >> SIDECAR_CHUNK_SHIFT } else { -1L })
-      } else {
-        None
-      }
       sort_by(posting_keys, fn(a : Int64, b : Int64) -> Int {
         let ga = unpack_gram(a)
         let gb = unpack_gram(b)
@@ -899,75 +1105,172 @@ fn commit_jobs_batch_tx(
           if ca < cb { -1 } else if ca > cb { 1 } else { 0 }
         }
       })
+      for pk in posting_keys {
+        let ch = unpack_chunk(pk)
+        if ch < 0L || ch > JOBS_SIDECAR_MAX_CHUNK || ch <= old_sealed || (new_last <= JOBS_SIDECAR_MAX_ROWID && ch > new_sealed + 1L) {
+          return Err(TxAbort::Rebuild("chunk_regression"))
+        }
+      }
       let mut p_cnt = cur_meta.postings_count
       let mut p_xor = cur_meta.postings_xor
+      let mut ap_cnt = cur_meta.active_postings_count
+      let mut ap_xor = cur_meta.active_postings_xor
       let mut selects = 0
       let mut inserts = 0
       let mut updates = 0
-      let mut wi = 0
-      let total_keys = posting_keys.length()
-      let ins_rows : Array[PostingWriteRow] = []
-      let upd_rows : Array[PostingWriteRow] = []
-      while wi < total_keys {
-        let wend = if wi + SIDECAR_PREFETCH_WINDOW < total_keys { wi + SIDECAR_PREFETCH_WINDOW } else { total_keys }
-        let existing : Map[Int64, Bytes] = Map::new()
-        if !empty_postings {
-          selects = selects + prefetch_postings_window(
+      let mut seals = 0
+      let mut sealed_rows = 0L
+      if new_sealed == old_sealed {
+        // Steady-state same-chunk incremental or single-chunk initial write: touch only `active_postings`.
+        if posting_keys.length() > 0 {
+          let (next_ap_cnt, next_ap_xor, s, i, u) = apply_posting_keys_to_table(
             tx,
             posting_keys,
             postings_batch,
-            wi,
-            wend,
-            existing,
-            max_existing_chunk=max_existing_chunk,
-          )?
+            true,
+            ap_cnt == 0L,
+            ap_cnt,
+            ap_xor,
+          )?;
+          ap_cnt = next_ap_cnt
+          ap_xor = next_ap_xor
+          selects = selects + s
+          inserts = inserts + i
+          updates = updates + u
         }
-        for i in wi..<wend {
-          let pk = posting_keys[i]
-          let raw_adds = match postings_batch.get(pk) {
-            Some(xs) if xs.length() > 0 => xs
-            _ => continue
+      } else {
+        // Rollover or multi-chunk cold/catch-up write: partition already-sorted keys in one pass.
+        let merge_active_keys : Array[Int64] = []
+        let new_sealed_keys : Array[Int64] = []
+        let new_active_keys : Array[Int64] = []
+        let had_active = ap_cnt > 0L
+        let prev_active_chunk = old_sealed + 1L
+        for pk in posting_keys {
+          let ch = unpack_chunk(pk)
+          if had_active && ch == prev_active_chunk {
+            merge_active_keys.push(pk)
+          } else if ch <= new_sealed {
+            new_sealed_keys.push(pk)
+          } else {
+            new_active_keys.push(pk)
           }
-          let gram = unpack_gram(pk)
-          let chunk = unpack_chunk(pk)
-          sort_ints(raw_adds)
-          let adds = dedupe_sorted_ints(raw_adds)
-          match existing.get(pk) {
-            None => {
-              let (blob, new_crc) = posting_encode(gram, chunk, adds)
-              ins_rows.push(PostingWriteRow::{ gram: gram.to_int64(), chunk, data: blob })
-              if ins_rows.length() >= 64 {
-                inserts = inserts + flush_posting_writes(tx, ins_rows, false)?
+        }
+        // Step 1: merge staged keys for the outgoing active chunk into `active_postings`.
+        if merge_active_keys.length() > 0 {
+          let (next_ap_cnt, next_ap_xor, s, i, u) = apply_posting_keys_to_table(
+            tx,
+            merge_active_keys,
+            postings_batch,
+            true,
+            false,
+            ap_cnt,
+            ap_xor,
+          )?;
+          ap_cnt = next_ap_cnt
+          ap_xor = next_ap_xor
+          selects = selects + s
+          inserts = inserts + i
+          updates = updates + u
+        }
+        // Step 2: seal `active_postings` into `postings` via sequential scan and pure INSERT (zero `postings` SELECT).
+        if had_active {
+          let seal_rows : Array[PostingWriteRow] = []
+          let mut moved_cnt = 0L
+          let mut moved_xor = 0L
+          let mut seal_err : Option[TxAbort] = None
+          match tx.each_row_args(
+            "SELECT gram, chunk, data FROM active_postings WHERE chunk <= ?1 ORDER BY gram ASC, chunk ASC",
+            [sql_db::SqlArg::I64(new_sealed)],
+            fn(cur : sql_db::RowCursor) -> Unit {
+              if seal_err.is_some() { return }
+              let g = match read_strict_gram(cur, 0) {
+                Some(v) => v
+                None => { seal_err = Some(TxAbort::Rebuild("corrupt_posting")); return }
               }
-              p_cnt = p_cnt + 1L
-              p_xor = p_xor ^ posting_row_hash64(gram, chunk, new_crc)
-            }
-            Some(old_blob) => {
-              let old_crc = match posting_verify_crc(gram, chunk, old_blob) {
+              let ch = match cur.strict_i64(1) {
+                Some(v) => v
+                None => { seal_err = Some(TxAbort::Rebuild("corrupt_posting")); return }
+              }
+              let blob = cur.blob(2)
+              let crc = match posting_verify_crc(g, ch, blob) {
                 Ok((_, c)) => c
-                Err(r) => return Err(TxAbort::Rebuild(r))
-              }
-              match posting_merge_into(gram, chunk, old_blob, adds) {
-                Ok(None) => ()
-                Ok(Some((new_blob, _, _, new_crc))) => {
-                  upd_rows.push(PostingWriteRow::{ gram: gram.to_int64(), chunk, data: new_blob })
-                  if upd_rows.length() >= 64 {
-                    updates = updates + flush_posting_writes(tx, upd_rows, true)?
-                  }
-                  p_xor = p_xor ^ posting_row_hash64(gram, chunk, old_crc) ^ posting_row_hash64(gram, chunk, new_crc)
+                Err(_) => {
+                  seal_err = Some(TxAbort::Rebuild("corrupt_posting"))
+                  return
                 }
-                Err(r) => return Err(TxAbort::Rebuild(r))
               }
-            }
+              moved_cnt = moved_cnt + 1L
+              moved_xor = moved_xor ^ posting_row_hash64(g, ch, crc)
+              seal_rows.push(PostingWriteRow::{ gram: g.to_int64(), chunk: ch, data: blob })
+              if seal_rows.length() >= 64 {
+                match flush_posting_writes(tx, seal_rows, false, is_active=false) {
+                  Ok(n) => inserts = inserts + n
+                  Err(e) => seal_err = Some(e)
+                }
+              }
+            },
+          ) {
+            Ok(_) => ()
+            Err(e) => return Err(TxAbort::Err(e.message))
+          }
+          match seal_err { Some(e) => return Err(e); None => () }
+          if seal_rows.length() > 0 {
+            inserts = inserts + flush_posting_writes(tx, seal_rows, false, is_active=false)?
+          }
+          let mut deleted = 0L
+          match tx.run_args(
+            "DELETE FROM active_postings WHERE chunk <= ?1",
+            [sql_db::SqlArg::I64(new_sealed)],
+          ) {
+            Ok(n) => deleted = n.to_int64()
+            Err(e) => return Err(TxAbort::Err(e.message))
+          }
+          if deleted != moved_cnt {
+            return Err(TxAbort::Rebuild("seal_mismatch"))
+          }
+          p_cnt = p_cnt + moved_cnt
+          p_xor = p_xor ^ moved_xor
+          ap_cnt = ap_cnt - moved_cnt
+          ap_xor = ap_xor ^ moved_xor
+          seals = seals + 1
+          sealed_rows = sealed_rows + moved_cnt
+          if ap_cnt != 0L || ap_xor != 0L {
+            return Err(TxAbort::Rebuild("seal_mismatch"))
           }
         }
-        wi = wend
-      }
-      if ins_rows.length() > 0 {
-        inserts = inserts + flush_posting_writes(tx, ins_rows, false)?
-      }
-      if upd_rows.length() > 0 {
-        updates = updates + flush_posting_writes(tx, upd_rows, true)?
+        // Step 3: pure INSERT strictly new chunks with zero prefetch SELECTs.
+        if new_sealed_keys.length() > 0 {
+          let (next_p_cnt, next_p_xor, s, i, u) = apply_posting_keys_to_table(
+            tx,
+            new_sealed_keys,
+            postings_batch,
+            false,
+            true,
+            p_cnt,
+            p_xor,
+          )?;
+          p_cnt = next_p_cnt
+          p_xor = next_p_xor
+          selects = selects + s
+          inserts = inserts + i
+          updates = updates + u
+        }
+        if new_active_keys.length() > 0 {
+          let (next_ap_cnt, next_ap_xor, s, i, u) = apply_posting_keys_to_table(
+            tx,
+            new_active_keys,
+            postings_batch,
+            true,
+            true,
+            ap_cnt,
+            ap_xor,
+          )?;
+          ap_cnt = next_ap_cnt
+          ap_xor = next_ap_xor
+          selects = selects + s
+          inserts = inserts + i
+          updates = updates + u
+        }
       }
       let next_sv = match new_main_sv { Some(sv) => sv; None => cur_meta.main_schema_version }
       let next_meta = JobsSidecarMeta::{
@@ -985,12 +1288,15 @@ fn commit_jobs_batch_tx(
         unindexed_xor: unidx_xor,
         postings_count: p_cnt,
         postings_xor: p_xor,
+        sealed_max_chunk: new_sealed,
+        active_postings_count: ap_cnt,
+        active_postings_xor: ap_xor,
       }
       match write_jobs_meta_all(tx, next_meta) {
         Ok(()) => ()
         Err(s) => return Err(TxAbort::Err(s))
       }
-      Ok((selects, inserts, updates))
+      Ok((selects, inserts, updates, seals, sealed_rows))
     },
     tx_abort_sql,
   )
@@ -1006,7 +1312,7 @@ fn JobsSidecarIndexBuilder::flush_cold_stage(
     None => return Ok(())
   }
   self.stage = None
-  let (selects, inserts, updates) = commit_jobs_batch_tx(
+  let (selects, inserts, updates, seals, sealed_rows) = commit_jobs_batch_tx(
     sidecar_db,
     st.base_meta,
     st.has_last_rowid,
@@ -1025,6 +1331,8 @@ fn JobsSidecarIndexBuilder::flush_cold_stage(
   self.postings_select_count = self.postings_select_count + selects
   self.postings_insert_count = self.postings_insert_count + inserts
   self.postings_update_count = self.postings_update_count + updates
+  self.active_postings_seal_count = self.active_postings_seal_count + seals
+  self.active_postings_seal_rows = self.active_postings_seal_rows + sealed_rows
   Ok(())
 }
 
@@ -1086,6 +1394,9 @@ pub fn JobsSidecarIndexBuilder::step(
         unindexed_xor: st.base_meta.unindexed_xor,
         postings_count: st.base_meta.postings_count,
         postings_xor: st.base_meta.postings_xor,
+        sealed_max_chunk: st.base_meta.sealed_max_chunk,
+        active_postings_count: st.base_meta.active_postings_count,
+        active_postings_xor: st.base_meta.active_postings_xor,
       }
       (m, true)
     }
@@ -1180,12 +1491,14 @@ pub fn JobsSidecarIndexBuilder::step(
         [],
         [],
       ) {
-        Ok((s, i, u)) => {
+        Ok((s, i, u, seals, sealed_rows)) => {
           self.flush_count = self.flush_count + 1
           self.commit_count = self.commit_count + 1
           self.postings_select_count = self.postings_select_count + s
           self.postings_insert_count = self.postings_insert_count + i
           self.postings_update_count = self.postings_update_count + u
+          self.active_postings_seal_count = self.active_postings_seal_count + seals
+          self.active_postings_seal_rows = self.active_postings_seal_rows + sealed_rows
         }
         Err(TxAbort::Rebuild(r)) => return SidecarStepResult::NeedsRebuild(r)
         Err(TxAbort::Conflict(r)) => return SidecarStepResult::Conflict(r)
@@ -1308,13 +1621,15 @@ pub fn JobsSidecarIndexBuilder::step(
     posting_keys,
     unindexed_rows,
   ) {
-    Ok((s, i, u)) => {
+    Ok((s, i, u, seals, sealed_rows)) => {
       self.flush_count = self.flush_count + 1
       self.commit_count = self.commit_count + 1
       self.total_rows_flushed = self.total_rows_flushed + scanned.length()
       self.postings_select_count = self.postings_select_count + s
       self.postings_insert_count = self.postings_insert_count + i
       self.postings_update_count = self.postings_update_count + u
+      self.active_postings_seal_count = self.active_postings_seal_count + seals
+      self.active_postings_seal_rows = self.active_postings_seal_rows + sealed_rows
     }
     Err(TxAbort::Rebuild(r)) => return SidecarStepResult::NeedsRebuild(r)
     Err(TxAbort::Conflict(r)) => return SidecarStepResult::Conflict(r)
@@ -1445,24 +1760,90 @@ pub fn with_jobs_sidecar_candidates[T](
       }
       let surviving : Array[Int64] = []
       let mut used_grams = 0
-      if max_chunk >= 0L {
+      let need_sealed_max = meta.postings_count > 0L && meta.sealed_max_chunk >= 0L
+      let need_active_max = meta.active_postings_count > 0L && max_chunk > meta.sealed_max_chunk
+      let active_chunk = meta.sealed_max_chunk + 1L
+      if max_chunk >= 0L && (need_sealed_max || need_active_max) {
         let q_marks : Array[String] = []
         let q_args : Array[sql_db::SqlArg] = []
         for i in 0..<unique_grams.length() {
           q_marks.push("?" + (i + 1).to_string())
           q_args.push(sql_db::SqlArg::I64(unique_grams[i].to_int64()))
         }
-        q_args.push(sql_db::SqlArg::I64(max_chunk))
-        let max_chunk_mark = "?" + (unique_grams.length() + 1).to_string()
-        let sizes_sql = "SELECT gram, SUM(length(data)) AS sz FROM postings WHERE gram IN (" +
-        join_strs(q_marks, ",") +
-        ") AND chunk <= " + max_chunk_mark + " GROUP BY gram"
+        let in_list = join_strs(q_marks, ",")
         let sizes : Map[Int, Int64] = Map::new()
-        match sidecar_db.each_row_args(sizes_sql, q_args, fn(cur : sql_db::RowCursor) -> Unit {
-          sizes.set(cur.raw_i64(0).to_int(), cur.raw_i64(1))
-        }) {
-          Ok(_) => ()
-          Err(e) => return Err("sidecar_error:" + e.message)
+        let mut sizes_corrupt : Option[String] = None
+        if need_sealed_max && need_active_max {
+          let max_chunk_mark = "?" + (unique_grams.length() + 1).to_string()
+          q_args.push(sql_db::SqlArg::I64(max_chunk))
+          // Rank grams using sealed `postings` first (the dominant mass) to avoid N extra B-tree
+          // descents into `active_postings` per query; probe `active_postings` only for absent grams.
+          // `g0` and `gi` still always intersect both layers, so results remain exact.
+          let sizes_sql = "SELECT gram, SUM(length(data)) AS sz, MAX(chunk) AS mx FROM postings WHERE gram IN (" +
+          in_list + ") AND chunk <= " + max_chunk_mark + " GROUP BY gram"
+          match sidecar_db.each_row_args(sizes_sql, q_args, fn(cur : sql_db::RowCursor) -> Unit {
+            if sizes_corrupt.is_some() { return }
+            match cur.strict_i64(2) {
+              Some(mx) if mx >= 0L && mx <= meta.sealed_max_chunk => ()
+              _ => { sizes_corrupt = Some("corrupt_posting"); return }
+            }
+            sizes.set(cur.raw_i64(0).to_int(), cur.raw_i64(1))
+          }) {
+            Ok(_) => ()
+            Err(e) => return Err("sidecar_error:" + e.message)
+          }
+          match sizes_corrupt { Some(r) => return Err(r); None => () }
+          if sizes.length() < unique_grams.length() {
+            let miss_marks : Array[String] = []
+            let miss_args : Array[sql_db::SqlArg] = []
+            for i in 0..<unique_grams.length() {
+              let g = unique_grams[i]
+              if sizes.get(g).is_none() {
+                miss_marks.push("?" + (miss_args.length() + 1).to_string())
+                miss_args.push(sql_db::SqlArg::I64(g.to_int64()))
+              }
+            }
+            if miss_args.length() > 0 {
+              let ch_mark = "?" + (miss_args.length() + 1).to_string()
+              miss_args.push(sql_db::SqlArg::I64(active_chunk))
+              let miss_sql = "SELECT gram, length(data) AS sz FROM active_postings WHERE gram IN (" +
+              join_strs(miss_marks, ",") + ") AND chunk = " + ch_mark
+              match sidecar_db.each_row_args(miss_sql, miss_args, fn(cur : sql_db::RowCursor) -> Unit {
+                sizes.set(cur.raw_i64(0).to_int(), cur.raw_i64(1))
+              }) {
+                Ok(_) => ()
+                Err(e) => return Err("sidecar_error:" + e.message)
+              }
+            }
+          }
+        } else if need_sealed_max {
+          let max_chunk_mark = "?" + (unique_grams.length() + 1).to_string()
+          q_args.push(sql_db::SqlArg::I64(max_chunk))
+          let sizes_sql = "SELECT gram, SUM(length(data)) AS sz, MAX(chunk) AS mx FROM postings WHERE gram IN (" +
+          in_list + ") AND chunk <= " + max_chunk_mark + " GROUP BY gram"
+          match sidecar_db.each_row_args(sizes_sql, q_args, fn(cur : sql_db::RowCursor) -> Unit {
+            if sizes_corrupt.is_some() { return }
+            match cur.strict_i64(2) {
+              Some(mx) if mx >= 0L && mx <= meta.sealed_max_chunk => ()
+              _ => { sizes_corrupt = Some("corrupt_posting"); return }
+            }
+            sizes.set(cur.raw_i64(0).to_int(), cur.raw_i64(1))
+          }) {
+            Ok(_) => ()
+            Err(e) => return Err("sidecar_error:" + e.message)
+          }
+          match sizes_corrupt { Some(r) => return Err(r); None => () }
+        } else {
+          let active_chunk_mark = "?" + (unique_grams.length() + 1).to_string()
+          q_args.push(sql_db::SqlArg::I64(active_chunk))
+          let sizes_sql = "SELECT gram, length(data) AS sz FROM active_postings WHERE gram IN (" +
+          in_list + ") AND chunk = " + active_chunk_mark
+          match sidecar_db.each_row_args(sizes_sql, q_args, fn(cur : sql_db::RowCursor) -> Unit {
+            sizes.set(cur.raw_i64(0).to_int(), cur.raw_i64(1))
+          }) {
+            Ok(_) => ()
+            Err(e) => return Err("sidecar_error:" + e.message)
+          }
         }
         let mut missing_gram = false
         for i in 0..<unique_grams.length() {
@@ -1479,13 +1860,44 @@ pub fn with_jobs_sidecar_candidates[T](
             let mut active_keys : Array[Int64] = []
             let mut corrupt : Option[String] = None
             let g0 = intersect_grams[0]
+            let (g0_sql, g0_args) = if need_sealed_max && need_active_max {
+              (
+                "SELECT 0, chunk, data FROM postings WHERE gram = ?1 AND chunk <= ?2 UNION ALL SELECT 1, chunk, data FROM active_postings WHERE gram = ?1 AND chunk = ?3",
+                [sql_db::SqlArg::I64(g0.to_int64()), sql_db::SqlArg::I64(max_chunk), sql_db::SqlArg::I64(active_chunk)],
+              )
+            } else if need_sealed_max {
+              (
+                "SELECT 0, chunk, data FROM postings WHERE gram = ?1 AND chunk <= ?2",
+                [sql_db::SqlArg::I64(g0.to_int64()), sql_db::SqlArg::I64(max_chunk)],
+              )
+            } else {
+              (
+                "SELECT 1, chunk, data FROM active_postings WHERE gram = ?1 AND chunk = ?2",
+                [sql_db::SqlArg::I64(g0.to_int64()), sql_db::SqlArg::I64(active_chunk)],
+              )
+            }
             match sidecar_db.each_row_args(
-              "SELECT chunk, data FROM postings WHERE gram = ?1 AND chunk <= ?2",
-              [sql_db::SqlArg::I64(g0.to_int64()), sql_db::SqlArg::I64(max_chunk)],
+              g0_sql,
+              g0_args,
               fn(cur : sql_db::RowCursor) -> Unit {
                 if corrupt.is_some() { return }
-                let ch = cur.raw_i64(0)
-                match posting_decode(g0, ch, cur.blob(1)) {
+                let src = cur.raw_i64(0)
+                let ch = match cur.strict_i64(1) {
+                  Some(v) => v
+                  None => { corrupt = Some("corrupt_posting"); return }
+                }
+                let ok_ch = if src == 0L {
+                  ch >= 0L && ch <= meta.sealed_max_chunk
+                } else if src == 1L {
+                  ch == active_chunk && ch >= 0L && ch <= JOBS_SIDECAR_MAX_CHUNK
+                } else {
+                  false
+                }
+                if !ok_ch || active.contains(ch) {
+                  corrupt = Some("corrupt_posting")
+                  return
+                }
+                match posting_decode(g0, ch, cur.blob(2)) {
                   Ok(p) => {
                     active.set(ch, p)
                     active_keys.push(ch)
@@ -1507,8 +1919,13 @@ pub fn with_jobs_sidecar_candidates[T](
                 for ci in 0..<active_keys.length() {
                   let ch = active_keys[ci]
                   let prev_p = match active.get(ch) { Some(p) => p; None => continue }
+                  let pt_sql = if ch > meta.sealed_max_chunk {
+                    "SELECT data FROM active_postings WHERE gram = ?1 AND chunk = ?2"
+                  } else {
+                    "SELECT data FROM postings WHERE gram = ?1 AND chunk = ?2"
+                  }
                   match sidecar_db.each_row_args(
-                    "SELECT data FROM postings WHERE gram = ?1 AND chunk = ?2",
+                    pt_sql,
                     [sql_db::SqlArg::I64(g.to_int64()), sql_db::SqlArg::I64(ch)],
                     fn(cur : sql_db::RowCursor) -> Unit {
                       if corrupt.is_some() { return }
@@ -1532,35 +1949,80 @@ pub fn with_jobs_sidecar_candidates[T](
                   match corrupt { Some(r) => return Err(r); None => () }
                 }
               } else {
-                match sidecar_db.each_row_args(
-                  "SELECT chunk, data FROM postings WHERE gram = ?1 AND chunk <= ?2",
-                  [sql_db::SqlArg::I64(g.to_int64()), sql_db::SqlArg::I64(max_chunk)],
-                  fn(cur : sql_db::RowCursor) -> Unit {
-                    if corrupt.is_some() { return }
-                    let ch = cur.raw_i64(0)
-                    match active.get(ch) {
-                      None => ()
-                      Some(prev_p) => {
-                        match posting_decode(g, ch, cur.blob(1)) {
-                          Ok(p2) => {
-                            match posting_intersect(prev_p, p2) {
-                              Some(inter) => {
-                                next_active.set(ch, inter)
-                                next_keys.push(ch)
+                let mut need_sealed = false
+                let mut need_active = false
+                for ci in 0..<active_keys.length() {
+                  if active_keys[ci] > meta.sealed_max_chunk {
+                    need_active = true
+                  } else {
+                    need_sealed = true
+                  }
+                  if need_sealed && need_active { break }
+                }
+                let q_sealed = need_sealed && need_sealed_max
+                let q_active = need_active && need_active_max
+                if q_sealed || q_active {
+                  let (g_sql, g_args) = if q_sealed && q_active {
+                    (
+                      "SELECT 0, chunk, data FROM postings WHERE gram = ?1 AND chunk <= ?2 UNION ALL SELECT 1, chunk, data FROM active_postings WHERE gram = ?1 AND chunk = ?3",
+                      [sql_db::SqlArg::I64(g.to_int64()), sql_db::SqlArg::I64(max_chunk), sql_db::SqlArg::I64(active_chunk)],
+                    )
+                  } else if q_sealed {
+                    (
+                      "SELECT 0, chunk, data FROM postings WHERE gram = ?1 AND chunk <= ?2",
+                      [sql_db::SqlArg::I64(g.to_int64()), sql_db::SqlArg::I64(max_chunk)],
+                    )
+                  } else {
+                    (
+                      "SELECT 1, chunk, data FROM active_postings WHERE gram = ?1 AND chunk = ?2",
+                      [sql_db::SqlArg::I64(g.to_int64()), sql_db::SqlArg::I64(active_chunk)],
+                    )
+                  }
+                  match sidecar_db.each_row_args(
+                    g_sql,
+                    g_args,
+                    fn(cur : sql_db::RowCursor) -> Unit {
+                      if corrupt.is_some() { return }
+                      let src = cur.raw_i64(0)
+                      let ch = match cur.strict_i64(1) {
+                        Some(v) => v
+                        None => { corrupt = Some("corrupt_posting"); return }
+                      }
+                      let ok_ch = if src == 0L {
+                        ch >= 0L && ch <= meta.sealed_max_chunk
+                      } else if src == 1L {
+                        ch == active_chunk && ch >= 0L && ch <= JOBS_SIDECAR_MAX_CHUNK
+                      } else {
+                        false
+                      }
+                      if !ok_ch || next_active.contains(ch) {
+                        corrupt = Some("corrupt_posting")
+                        return
+                      }
+                      match active.get(ch) {
+                        None => ()
+                        Some(prev_p) => {
+                          match posting_decode(g, ch, cur.blob(2)) {
+                            Ok(p2) => {
+                              match posting_intersect(prev_p, p2) {
+                                Some(inter) => {
+                                  next_active.set(ch, inter)
+                                  next_keys.push(ch)
+                                }
+                                None => ()
                               }
-                              None => ()
                             }
+                            Err(e) => corrupt = Some(e)
                           }
-                          Err(e) => corrupt = Some(e)
                         }
                       }
-                    }
-                  },
-                ) {
-                  Ok(_) => ()
-                  Err(e) => return Err("sidecar_error:" + e.message)
+                    },
+                  ) {
+                    Ok(_) => ()
+                    Err(e) => return Err("sidecar_error:" + e.message)
+                  }
+                  match corrupt { Some(r) => return Err(r); None => () }
                 }
-                match corrupt { Some(r) => return Err(r); None => () }
               }
               active = next_active
               active_keys = next_keys

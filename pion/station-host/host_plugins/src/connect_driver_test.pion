@@ -53,7 +53,7 @@ fn token_of(_k : String, _h : String) -> Result[Secret, proto::PolicyError] {
 fn FakeWire::wire(self : FakeWire, secret~ : (String, String) -> Result[Secret, proto::PolicyError] = token_of) -> Wire {
   Wire::{
     open: fn(m, url, secret_ref, given, _deadline) {
-      let t = ws_target(m, url, secret_ref, fn(h, _ms) { self.resolved.push(h); Ok(self.dns.get(h).unwrap_or(["93.184.216.34"])) }, secret, given)?
+      let t = ws_target(m, url, secret_ref, fn(_u) { "" }, fn(h, _ms) { self.resolved.push(h); Ok(self.dns.get(h).unwrap_or(["93.184.216.34"])) }, secret, given)?
       if self.refuse {
         return Err(proto::policy_err("network", "refused"))
       }
@@ -167,14 +167,14 @@ test "connect (2): no socket to a private or rebinding address, another scheme, 
   for row in rows {
     let (ips, want) = row
     let given : Array[String] = []
-    let r = ws_target(m, "wss://echo.example.com/socket", "bot_token", fn(_h, _ms) { Ok(ips) }, token_of, given)
+    let r = ws_target(m, "wss://echo.example.com/socket", "bot_token", fn(_u) { "" }, fn(_h, _ms) { Ok(ips) }, token_of, given)
     ck(r is Err(pe) && pe.code == want && given.length() == 0, ips[ips.length() - 1] + ": refused before any secret or dial")
   }
   let nores = fn(_h : String, _ms : Int) -> Result[Array[String], String] { panic("resolved") }
   for url in ["ws://echo.example.com/socket", "wss://evil.example.com/socket", "https://echo.example.com/socket", "wss://echo.example.com/other"] {
-    ck(ws_target(m, url, "", nores, token_of, []) is Err(_), url + ": refused before resolving")
+    ck(ws_target(m, url, "", fn(_u) { "" }, nores, token_of, []) is Err(_), url + ": refused before resolving")
   }
-  ck(ws_target(m, "wss://echo.example.com/socket", "other_token", fn(_h, _ms) { Ok(["93.184.216.34"]) }, token_of, []) is Err(pe) && pe.code == "secret_unknown", "an undeclared secret")
+  ck(ws_target(m, "wss://echo.example.com/socket", "other_token", fn(_u) { "" }, fn(_h, _ms) { Ok(["93.184.216.34"]) }, token_of, []) is Err(pe) && pe.code == "secret_unknown", "an undeclared secret")
   // (a WebSocket is a connect's alone)
   let tool_m = match proto::parse_manifest(linear_manifest()) { Ok(x) => x; Err(_) => panic("linear") }
   ck(proto::check_effect(tool_m, proto::OpClass::Tool, proto::Effect::WsConnect(1L, "wss://echo.example.com/socket", "")) is Err(_), "a tool opens no socket")
@@ -332,7 +332,7 @@ test "connect: a socket asking for a secret this station has none of is dialed a
   let env = CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unavailable", "")) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { c.now } }
   let wire = Wire::{
     open: fn(m, url, secret_ref, given, _d) {
-      let _ = ws_target(m, url, secret_ref, fn(_h, _ms) { Ok(["93.184.216.34"]) }, fn(_k, _h) { Err(proto::policy_err("secret_unavailable", "none here")) }, given)?
+      let _ = ws_target(m, url, secret_ref, fn(_u) { "" }, fn(_h, _ms) { Ok(["93.184.216.34"]) }, fn(_k, _h) { Err(proto::policy_err("secret_unavailable", "none here")) }, given)?
       Ok(1L)
     },
     send: fn(_c, _t, _b) { Ok(()) },

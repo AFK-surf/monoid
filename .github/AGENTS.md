@@ -7,7 +7,7 @@
 - Every job sets `timeout-minutes` <= 5 except `scripts/ci-timeouts.py`'s `LONGER` (10m; 15m: `prebuild.yml` `build`,
   `security-checks.yml` `codeql`, `secret-scan`). Pion workflows (`pion-*.yml`, `PION_WORKFLOWS`) cap jobs at 3m (`PION_LIMIT`),
   total slots at `MAX_PION_WORKFLOW_SLOTS` (`DYNAMIC_SLOTS` for dynamic matrices; caps only fall), and warn `> 60s`
-  (`if: always()`). Speed up slow jobs, never span pushes/reruns (on `main`/`workflow_dispatch` only, a cut Windows Pion build or `pion-client-core-test` may save partial CAS as `<prefix>-<run_id>-<attempt>` (`chk cache-prune`'s `kind_of` of the full key) against cold-cache starvation, leaving `main` red; branches never save). Minutes are whole (the runner cuts 3.8 to 3): steps needing trailing cache saves run under `scripts/with-timeout.sh`
+  (`if: always()`). Never split runs. CAS saves (Windows Pion, `pion-client-core-test`): main/dispatch/schedule, or ready same-repo PRs (no `fork-pr-*`, `refs/pull/<N>/merge`: core empty match `JOB_END - 14`; both Windows host `cas_warm != 'true'` `DEADLINE=152`). Pass: full key; cut/fail: `<prefix>-<run_id>-<attempt>`. Minutes truncate (3.8→3): trailing saves use `scripts/with-timeout.sh`
   `@$((JOB_END - 35))` (by what follows it), `JOB_END` set by the first step minus 5 s setup (preview ios/windows 8). Linux and iOS (`xcode-27`) unit stores
   key on compiler (`IMG`: `cc`, 12 hex of clang `--version`, preprocessed C standard headers, plus iOS SDK build — not
   `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.

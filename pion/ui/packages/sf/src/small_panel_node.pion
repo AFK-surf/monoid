@@ -40,9 +40,10 @@ pub fn ground_node(v : view::View) -> view::View {
 /// the words' ink where the hand is on it; Accent: the accent's words; Filled: those on the accent's pale ground); read
 /// out a button named by its words, `press` done as it is pressed. Its words changed (复制链接 to 已复制), its ground
 /// and its words go together to where they are laid out (button_reshape, as panel_button's). `busy`: while what it does
-/// is under way, a spinner where its words were (words_at_work_node), no press taken. The node.
+/// is under way, a spinner where its words were (words_at_work_node), no press taken. `in_turn`: all it comes to say
+/// while it stands there, as button_node's: one width through them all. The node.
 
-pub fn panel_button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : PanelTone, busy? : () -> Bool, loc~ : String = "") -> view::View {
+pub fn panel_button_node(parent : view::View, label : () -> String, press : () -> Unit, tone? : PanelTone, busy? : () -> Bool, in_turn? : () -> Array[String], loc~ : String = "") -> view::View {
   let tone = match tone { Some(x) => x, None => .Plainly }
 
   headless::button(made_for=loc, parent, label, fn(_) { press() }, disabled?=busy, fn(v, _) {
@@ -61,6 +62,7 @@ pub fn panel_button_node(parent : view::View, label : () -> String, press : () -
       }
     }
     let words = words_node(v, label, style, loc="src/controls/small_panel_node.pion@ui")
+    if in_turn is Some(says) { words_in_turn_node(words, says, style, loc="src/controls/small_panel_node.pion@ui") |> ignore }
     if busy is Some(on) {
       words_at_work_node(v, words, on, style, loc="src/controls/small_panel_node.pion@ui")
     }
