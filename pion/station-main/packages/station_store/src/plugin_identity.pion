@@ -33,6 +33,13 @@ let CLAIMS_SCHEMA : String = "CREATE TABLE IF NOT EXISTS plugin_identity_claims 
 
 /// Makes the claims' table where the store has none (as the sessions actor starts: a read makes no schema).
 pub fn ensure_plugin_identity_schema(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  let has = db.has_schemas([
+    ("table", "plugin_identity_claims"),
+    ("index", "plugin_identity_claims_by_member"),
+  ])?
+  if has[0] && has[1] {
+    return Ok(())
+  }
   db.exec(CLAIMS_SCHEMA)
 }
 

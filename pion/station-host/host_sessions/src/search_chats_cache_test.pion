@@ -1768,6 +1768,8 @@ test "read_cache_telemetry: pure delta calculation omits zero groups and clamps 
     outflow_diag: readops_usage::OutflowThreadsCacheDiag::{
       ext_invalidations: 3, inflight_bypass: 5, token_upgrades: 2,
     },
+    outflow_all_diag: sql_db::OutflowAllCounts::{ shared: 0, unscoped: 0, cap: 0, evict: 0 },
+    ext_gen_diag: sql_db::ExtGenBumpCounts::{ forget: 0, untracked: 0, failed: 0, cap: 0, mismatch: 0 },
   }
   ot_check(read_cache_telemetry_fields_between(base, base).length() == 0, "equal snapshot emits nothing")
   let search_only = ReadCacheSnapshot::{
@@ -1796,6 +1798,17 @@ test "read_cache_telemetry: pure delta calculation omits zero groups and clamps 
   )
   let backward = empty_read_cache_snapshot()
   ot_check(read_cache_telemetry_fields_between(base, backward).length() == 0, "backward snapshot clamps to 0 and omits")
+  let diag_only = ReadCacheSnapshot::{
+    ..base,
+    outflow_all_diag: sql_db::OutflowAllCounts::{ shared: 2, unscoped: 1, cap: 3, evict: 4 },
+    ext_gen_diag: sql_db::ExtGenBumpCounts::{ forget: 1, untracked: 2, failed: 3, cap: 4, mismatch: 5 },
+  }
+  let d_fields = read_cache_telemetry_fields_between(base, diag_only)
+  ot_check(d_fields.length() == 2 && d_fields[0].0 == "outflowAll" && d_fields[1].0 == "extGen", "outflowAll and extGen present")
+  let oa_json = sql_db::stringify_json(d_fields[0].1)
+  let eg_json = sql_db::stringify_json(d_fields[1].1)
+  ot_check(oa_json == "{\"shared\":2,\"unscoped\":1,\"cap\":3,\"evict\":4}", "outflowAll json: " + oa_json)
+  ot_check(eg_json == "{\"forget\":1,\"untracked\":2,\"failed\":3,\"cap\":4,\"mismatch\":5}", "extGen json: " + eg_json)
   // Drain once and verify an immediate second call with no cache ops emits nothing.
   let _ = take_read_cache_telemetry_fields()
   ot_check(take_read_cache_telemetry_fields().length() == 0, "second consecutive take emits nothing")
