@@ -535,15 +535,6 @@ fn same_sorted_i64(a : Array[Int64], b : Array[Int64]) -> Bool {
   true
 }
 
-/// Evicts conversation `plan` inside a `BEGIN IMMEDIATE` transaction after re-checking its state; a round of upkeep's
-/// time (`cooldown_at`) kept with it in the same transaction, none for `evict_now` (store/cloud-archive.ts
-/// `cloudEvictInTx`).
-pub fn cloud_evict(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldown_at : Option[Int64] = None) -> Result[Bool, sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    cloud_evict_in_tx(t, plan, now, cooldown_at)
-  })
-}
-
 /// Maximum `touched_at` across all receipts of `anchor` (-1 when none is set).
 pub fn cloud_max_touched_at(db : sql_db::Db, anchor : String) -> Result[Int64, sql_db::SqlError] {
   match db.first("SELECT COALESCE(MAX(touched_at), -1) AS t FROM cloud_archives WHERE conversation_key = ?1", [base_codec::json_str(anchor)])? {
@@ -556,74 +547,6 @@ pub fn cloud_max_touched_at(db : sql_db::Db, anchor : String) -> Result[Int64, s
 pub fn cmft_needs_local_evidence(db : sql_db::Db, anchor : String) -> Result[Bool, sql_db::SqlError] {
   Ok(db.has_schema("table", "cmft_short_lived")? &&
     db.first(CMFT_READY, [base_codec::json_str(anchor), sql_db::int64_to_json(9007199254740991L)])?.is_some())
-}
-
-/// Inner transactional eviction logic (keeps last entry/letter per thread and latest turn per session).
-/// Re-verifies members, threads, max_archived_at, max_n, cloud_evicted_at snapshots, and receipt touched_at.
-fn cloud_evict_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, cooldown_at : Option[Int64]) -> Result[Bool, sql_db::SqlError] {
-  // The session can qualify while the station reads the remote archive.
-  if cmft_needs_local_evidence(db, plan.anchor)? { return Ok(false) }
-  let conv = cloud_conversation(db, plan.anchor)?
-  if conv.blocked.is_some() { return Ok(false) }
-  let mkeys : Array[String] = []
-  let cur_evicted_sessions : Array[String] = []
-  for m in conv.members {
-    mkeys.push(m.key)
-    if m.evicted_at.is_some() { cur_evicted_sessions.push(m.key) }
-  }
-  if !same_sorted_str(mkeys, plan.members) || !same_sorted_i64(conv.threads, plan.threads) { return Ok(false) }
-  if conv.max_archived_at != plan.max_archived_at { return Ok(false) }
-  let cur_evicted_threads = cloud_evicted_threads(db, conv.threads)?
-  if !same_sorted_i64(cur_evicted_threads, plan.evicted_threads) || !same_sorted_str(cur_evicted_sessions, plan.evicted_sessions) {
-    return Ok(false)
-  }
-  if cloud_max_touched_at(db, plan.anchor)? != plan.max_touched_at { return Ok(false) }
-  for t in plan.transcripts {
-    if transcript_referenced_outside(db, t.0, t.1, plan.members)? { return Ok(false) }
-  }
-  match plan.receipt {
-    // (the receipt it verified, still the same archive and still whole: marked stale since, it holds no longer)
-    Some((target_id, archive_id, manifest_sha256)) => {
-      let mut held = false
-      for r in cloud_receipts(db, plan.anchor)? {
-        if r.target_id == target_id && r.archive_id == archive_id && r.manifest_sha256 == manifest_sha256 && receipt_fresh(r, conv) {
-          held = true
-        }
-      }
-      if !held { return Ok(false) }
-    }
-    None => ()
-  }
-  for tid in conv.threads {
-    let tk = tid.to_string()
-    let a = conv.max_n.get(tk).unwrap_or((0L, 0L))
-    let b = plan.max_n.get(tk).unwrap_or((0L, 0L))
-    if a.0 != b.0 || a.1 != b.1 { return Ok(false) }
-  }
-  for tid in conv.threads {
-    let (last_e, last_l) = conv.max_n.get(tid.to_string()).unwrap_or((0L, 0L))
-    keep_evicted_paths(db, tid, (last_e, last_l))?
-    let _ = db.run_thread_entry("DELETE FROM entries WHERE thread = ?1 AND n < ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(last_e)], tid)?
-    let _ = db.run("DELETE FROM letters WHERE thread = ?1 AND n < ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(last_l)])?
-  }
-  for m in conv.members {
-    let _ = db.run_outflow_session(
-      "DELETE FROM turns WHERE session_key = ?1 AND rowid <> COALESCE((SELECT rowid FROM turns INDEXED BY turns_by_session " +
-      "WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1), -1)",
-      [base_codec::json_str(m.key)], m.key)?
-  }
-  let now_j = sql_db::int64_to_json(now)
-  let _ = db.run("UPDATE threads SET cloud_evicted_at = ?2 WHERE id IN (SELECT value FROM json_each(?1))", [caw_json_i64_list(conv.threads), now_j])?
-  let _ = db.run("UPDATE sessions SET cloud_evicted_at = ?2 WHERE key IN (SELECT value FROM json_each(?1))", [caw_json_str_list(mkeys), now_j])?
-  let _ = db.run(
-    "UPDATE cloud_archives SET evicted_at = ?2, touched_at = NULL WHERE conversation_key = ?1 AND target_id IN (SELECT value FROM json_each(?3))",
-    [base_codec::json_str(plan.anchor), now_j, caw_json_str_list(plan.targets)],
-  )?
-  match cooldown_at {
-    Some(at) => set_cloud_last_evict_at(db, at)?
-    None => ()
-  }
-  Ok(true)
 }
 
 pub fn cloud_evicted_session(db : sql_db::Db, key : String) -> Result[Bool, sql_db::SqlError] {

@@ -594,6 +594,8 @@ fn CloudArchive::upkeep(self : CloudArchive, db : sql_db::Db, now : Int64) -> Re
     Err(e) => (self.cfg.log_warn)("cloud-archive: bringing back what is in another workspace's target failed: " + e)
   }
   if self.is_stopping() { return Ok(done) }
+  let _ = self.drain_evicted(db)
+  if self.is_stopping() { return Ok(done) }
   // (no target to seal into: what Antigravity makes again of an archived conversation goes all the same)
   let targets = self.targets(true)
   if targets.length() == 0 {

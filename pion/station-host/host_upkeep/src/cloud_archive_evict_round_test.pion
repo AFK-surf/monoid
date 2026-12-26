@@ -55,7 +55,7 @@ test "cloud archive: a round checks every conversation it lets go first, then le
   let cloud = rig.cloud(
     yield_asks=fn() -> Unit {
       yields = yields + 1
-      if ca_round_gone(rig) > 0 { yields_after_one_went = yields_after_one_went + 1 }
+      if ca_round_gone(rig) > 0 && told.length() == 0 { yields_after_one_went = yields_after_one_went + 1 }
     },
     on_evicted=fn(threads : Array[Int64], members : Array[String]) -> Unit { told.push((threads, members)) },
   )
