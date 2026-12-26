@@ -234,7 +234,7 @@ fn DesktopFrames::metadata(self : DesktopFrames, bytes : Bytes) -> Result[Unit,S
 fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_picture : Bool = true) -> Result[Option[ScreenVideo],String] {
   if self.wire is LinuxPortal {
     if !first && force && self.last_jpeg.length() > 0 && self.config != "" {
-      let now = clock_monotonic_us()
+      let now = screen_clock_us()
       let ts = if now > self.last_ts { now } else { self.last_ts + 1L }
       self.last_ts = ts
       return Ok(Some(jpeg_screen_video_at(self.width,self.height,self.last_jpeg,ts)))
@@ -272,7 +272,7 @@ fn DesktopFrames::video(self : DesktopFrames, first : Bool, force : Bool, ask_pi
         if kind == 1 { self.metadata(data)? }
         if kind == 2 {
           if self.config == "" { return Err("the desktop helper sent a picture without its size") }
-          let now = clock_monotonic_us()
+          let now = screen_clock_us()
           let ts = if now > self.last_ts { now } else { self.last_ts + 1L }
           self.last_ts = ts
           self.last_jpeg = data

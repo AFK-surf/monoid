@@ -20,7 +20,7 @@ fn jpeg_screen_video_at(width : Int, height : Int, image : Bytes, ts : Int64) ->
 }
 
 fn jpeg_screen_video(width : Int, height : Int, image : Bytes) -> ScreenVideo {
-  jpeg_screen_video_at(width,height,image,clock_monotonic_us())
+  jpeg_screen_video_at(width,height,image,screen_clock_us())
 }
 
 pub struct DesktopVideoOptions {

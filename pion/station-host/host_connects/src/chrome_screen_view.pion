@@ -210,7 +210,7 @@ fn ChromeScreencast::new(width : Int = 1280, height : Int = 900) -> ChromeScreen
 }
 
 fn ChromeScreencast::next_ts(self : ChromeScreencast) -> Int64 {
-  let now = clock_monotonic_us()
+  let now = screen_clock_us()
   let ts = if now > self.last_ts { now } else { self.last_ts+1L }
   self.last_ts = ts
   ts

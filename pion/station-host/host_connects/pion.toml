@@ -52,7 +52,10 @@ c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_
 libs = ["advapi32", "bcrypt", "ntdll", "ws2_32"]
 
 [link.test.linux]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/screen_clock_test.c"]
 
 [link.test.macos]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/screen_clock_test.c"]
+
+[link.test.windows]
+c_sources = ["native/screen_clock_test.c"]
