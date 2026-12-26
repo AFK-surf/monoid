@@ -52,6 +52,7 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LinkRooms(_)) => other.write_string("lr")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Handover(_)) => other.write_string("ho")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Workspaces(_)) => other.write_string("ws")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Memberships(_)) => other.write_string("mb")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::VaultItems(_)) => other.write_string("i")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Drive(_)) => other.write_string("f")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageWorkload(_)) => other.write_string("w")

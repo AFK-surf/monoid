@@ -1,0 +1,57 @@
+// The workspaces a station is in (`memberships`), as the core makes them and the app reads them, whole
+// (`view_pipe.pion`). The names are `shared/shapes/station.ts`' own (`MembershipsView`, `StationMembership`,
+// `StationWorkspace`, `WorkspaceOwner`). Sensitive: never kept in `last_said` or `kept_values`.
+
+import "json"
+
+/// One owner of a workspace a station is in (`WorkspaceOwner`).
+#derive(Eq, Json)
+pub struct TypedWorkspaceOwner {
+  pub name : String
+  pub email : String
+}
+
+/// One workspace as the station itself reports it (`StationWorkspace`, `GET /workspaces`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedStationWorkspace {
+  pub workspace : String
+  pub name : String
+  pub emoji : Option[String]
+  pub icon : Option[String]
+  pub station_name : String
+  pub home : Bool
+  pub here : Bool
+  pub mode : Option[String]
+  pub line : String
+}
+
+/// One workspace row as shown to managers (`StationMembership`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedStationMembership {
+  pub workspace : String
+  pub name : String
+  pub emoji : Option[String]
+  pub icon : Option[String]
+  pub station_name : String
+  pub home : Bool
+  pub here : Bool
+  pub mode : Option[String]
+  pub line : String
+  pub owners : Option[Rows[TypedWorkspaceOwner]]
+  pub owners_text : Option[String]
+}
+
+/// The `memberships` topic value (`MembershipsView`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedMembershipsView {
+  pub manages : Bool
+  pub loading : Bool
+  pub error : Option[String]
+  pub unavailable : Option[String]
+  pub can_join : Bool
+  pub workspaces : Rows[TypedStationMembership]
+  pub station_workspaces : Option[Rows[TypedStationWorkspace]]
+}

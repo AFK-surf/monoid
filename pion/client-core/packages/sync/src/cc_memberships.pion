@@ -7,6 +7,7 @@
 // newer is dropped), under the account, `authGen` and readability it was asked under (`station_get_k`).
 
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "sql"
 import "store"
@@ -143,7 +144,7 @@ fn ClientCore::evaluate_memberships_topic(self : ClientCore, id : Int64, topic :
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  Some(protocol::CoreEvent::Value(id, views::project_memberships(self.memberships_env(st), st), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Memberships(views::project_memberships(self.memberships_env(st), st))))
 }
 
 fn ClientCore::push_memberships(self : ClientCore, address : String) -> Unit {
