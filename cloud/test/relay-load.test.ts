@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { harness } from "./harness.ts";
 import { LIMITS } from "../src/limits.ts";
-import { hasRelayCounterSample, relayConns, relayCounters, relayLoad, type Load } from "../src/relay-metrics.ts";
+import { COUNTER_BITS, hasRelayCounterSample, relayConns, relayCounters, relayLoad, type Load } from "../src/relay-metrics.ts";
 import { relayLoadView, relayMinute, type Sample } from "../src/relay-load-view.ts";
 
 // A cron at a minute that is only the every-minute one's (not the hourly models' at :07, not a probe's): the real
@@ -22,10 +22,19 @@ const METRICS = [
 
 const load = (l: Partial<Load>): Load => ({ sent: 0, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 0, disconnects: 0, ...l });
 
+const METRICS_PRESENT =
+  COUNTER_BITS.bytes_sent
+  | COUNTER_BITS.bytes_recv
+  | COUNTER_BITS.send_packets_sent
+  | COUNTER_BITS.send_packets_recv
+  | COUNTER_BITS.send_packets_dropped
+  | COUNTER_BITS.accepts
+  | COUNTER_BITS.disconnects;
+
 test("a relay's load is read from iroh-relay's metrics and the lines relay-load.sh adds", () => {
-  assert.deepEqual(relayLoad(METRICS), { sent: 1000, recv: 2000, frames: 185, packets: 90, dropped: 10, accepts: 7, disconnects: 2 });
-  assert.deepEqual(relayLoad(`${METRICS}\nnode_rx 500\nnode_tx 600\nnode_load1 0.25\n`), { sent: 1000, recv: 2000, frames: 185, packets: 90, dropped: 10, accepts: 7, disconnects: 2, rx: 500, tx: 600, load1: 0.25 });
-  assert.deepEqual(relayLoad(""), load({}));
+  assert.deepEqual(relayLoad(METRICS), { sent: 1000, recv: 2000, frames: 185, packets: 90, dropped: 10, accepts: 7, disconnects: 2, present: METRICS_PRESENT });
+  assert.deepEqual(relayLoad(`${METRICS}\nnode_rx 500\nnode_tx 600\nnode_load1 0.25\n`), { sent: 1000, recv: 2000, frames: 185, packets: 90, dropped: 10, accepts: 7, disconnects: 2, present: METRICS_PRESENT, rx: 500, tx: 600, load1: 0.25 });
+  assert.deepEqual(relayLoad(""), load({ present: 0 }));
 });
 
 test("a relay that checks relay tokens says how they went, each minute", () => {

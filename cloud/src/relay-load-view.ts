@@ -1,6 +1,6 @@
 // What the console shows of a relay's load (relay-load.ts), worked out from its counters when asked: rates from what
 // they grew by. Kept apart from the Durable Object so tests can run it.
-import { SEND_EVENTS, type ClosedCounts, type DropCounts, type Load, type SizeCounts } from "./relay-metrics";
+import { ALL_COUNTER_BITS, COUNTER_BITS, FRAMES_BITS, SEND_EVENTS, type ClosedCounts, type DropCounts, type Load, type SizeCounts } from "./relay-metrics";
 
 /** Two samples further apart than this are a gap: no rate is made of them. */
 export const GAP = 600;
@@ -39,14 +39,36 @@ export type RelayLoadView = {
 
 const RELAY_COUNTERS = ["accepts", "disconnects", "sent", "recv", "frames", "packets", "dropped"] as const;
 type RelayCounter = (typeof RELAY_COUNTERS)[number];
+const COUNTER_MASK: Record<RelayCounter, number> = {
+  accepts: COUNTER_BITS.accepts,
+  disconnects: COUNTER_BITS.disconnects,
+  sent: COUNTER_BITS.bytes_sent,
+  recv: COUNTER_BITS.bytes_recv,
+  frames: FRAMES_BITS,
+  packets: COUNTER_BITS.send_packets_sent,
+  dropped: COUNTER_BITS.send_packets_dropped,
+};
+
+/** Whether `key` has comparable readings in both scrapes (for `frames`, the same non-empty subset of its six parts). */
+function counterComparable(a: Load, b: Load, key: RelayCounter): boolean {
+  const ma = a.present ?? ALL_COUNTER_BITS;
+  const mb = b.present ?? ALL_COUNTER_BITS;
+  if (key === "frames") {
+    const fa = ma & FRAMES_BITS;
+    return fa !== 0 && fa === (mb & FRAMES_BITS);
+  }
+  const bit = COUNTER_MASK[key];
+  return (ma & bit) !== 0 && (mb & bit) !== 0;
+}
 
 /** What a counter grew by from a to b: all of b when it went down (the relay restarted and counts from zero). */
 export const grew = (a: number | undefined, b: number | undefined) => (a === undefined || b === undefined ? 0 : b >= a ? b - a : b);
-/** Whether the relay process restarted between `a` and `b` (any monotonic relay counter went down). */
-export const relayRestarted = (a: Load, b: Load): boolean => RELAY_COUNTERS.some((key) => b[key] < a[key]);
+/** Whether the relay process restarted between `a` and `b` (any comparable monotonic relay counter went down). */
+export const relayRestarted = (a: Load, b: Load): boolean =>
+  RELAY_COUNTERS.some((key) => counterComparable(a, b, key) && b[key] < a[key]);
 /** What one relay counter grew by from `a` to `b`, counting from zero whenever the relay restarted. */
 export const relayGrew = (a: Load, b: Load, key: RelayCounter, restarted = relayRestarted(a, b)): number =>
-  restarted ? b[key] : grew(a[key], b[key]);
+  restarted ? b[key] : counterComparable(a, b, key) ? grew(a[key], b[key]) : 0;
 export const openOf = (load: Load) => Math.max(0, load.accepts - load.disconnects);
 
 /** What a bucket of a range holds of the pairs of samples ending in it (relay-load-rollup.ts keeps these as they come). */

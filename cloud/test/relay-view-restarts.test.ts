@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { harness } from "./harness.ts";
-import { rebuildRelayRollup, rolledToday, rolledView, rollUp, ROLLUP_TABLES } from "../src/relay-load-rollup.ts";
-import { relayLoadView, relayMinute, type Sample } from "../src/relay-load-view.ts";
-import type { Load } from "../src/relay-metrics.ts";
+import { dirtyRelays, initRelayRollup, rebuildRelayRollup, rolledToday, rolledView, rollUp, samplesGone } from "../src/relay-load-rollup.ts";
+import { grew, openOf, readAt, relayLoadView, relayMinute, relayRestarted, type Sample } from "../src/relay-load-view.ts";
+import { relayLoad, type Load } from "../src/relay-metrics.ts";
 
 const DAY = 86_400;
 const load = (l: Partial<Load>): Load => ({ sent: 0, recv: 0, frames: 0, packets: 0, dropped: 0, accepts: 0, disconnects: 0, ...l });
@@ -16,7 +16,6 @@ function makeSqliteStorage(): SqlStorage {
   db.exec("CREATE TABLE IF NOT EXISTS samples (relay TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (relay, at))");
   db.exec("CREATE INDEX IF NOT EXISTS samples_at ON samples(at)");
   db.exec("CREATE TABLE IF NOT EXISTS probes (relay TEXT PRIMARY KEY, at INTEGER NOT NULL, lines TEXT NOT NULL)");
-  db.exec(ROLLUP_TABLES);
 
   const exec = <T extends Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]) => {
     const trimmed = query.trim();
@@ -33,7 +32,9 @@ function makeSqliteStorage(): SqlStorage {
     stmt.run(...(bindings as never[]));
     return { toArray: () => [] as T[], one: () => undefined as unknown as T, [Symbol.iterator]: () => [][Symbol.iterator]() };
   };
-  return { exec } as unknown as SqlStorage;
+  const sql = { exec } as unknown as SqlStorage;
+  initRelayRollup(sql);
+  return sql;
 }
 
 /**
@@ -198,4 +199,259 @@ test("RelayLoad DO rolled view and today match relayLoadView across restarts end
   } finally {
     await h.close();
   }
+});
+
+/** Pre-upgrade SQLite rollup schema and stale independent-counter rollup builder (before synchronized restart logic). */
+const LEGACY_ROLLUP_TABLES = `
+  CREATE TABLE IF NOT EXISTS relay_buckets (relay TEXT NOT NULL, step INTEGER NOT NULL, bucket INTEGER NOT NULL, secs INTEGER NOT NULL, sent REAL NOT NULL, recv REAL NOT NULL, packets REAL NOT NULL, dropped REAL NOT NULL, open INTEGER NOT NULL, PRIMARY KEY (relay, step, bucket));
+  CREATE TABLE IF NOT EXISTS relay_daily (relay TEXT NOT NULL, day INTEGER NOT NULL, bytes REAL NOT NULL, frames REAL NOT NULL, PRIMARY KEY (relay, day));
+  CREATE TABLE IF NOT EXISTS relay_rollup_meta (relay TEXT PRIMARY KEY, max_raw_at INTEGER NOT NULL, sample_count INTEGER NOT NULL, last_eff_at INTEGER NOT NULL, last_load TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS relay_rollup_dirty (relay TEXT PRIMARY KEY);
+  CREATE TRIGGER IF NOT EXISTS samples_rollup_insert AFTER INSERT ON samples BEGIN INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (new.relay); END;
+  CREATE TRIGGER IF NOT EXISTS samples_rollup_update AFTER UPDATE ON samples BEGIN
+    INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (old.relay); INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (new.relay); END;
+  CREATE TRIGGER IF NOT EXISTS samples_rollup_delete AFTER DELETE ON samples BEGIN INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (old.relay); END;
+`;
+
+function seedPreUpgradeRelay(sql: SqlStorage, url: string, samples: Sample[]): void {
+  // Populate samples and old-formula independent-grew() rollups, leaving relay_rollup_dirty empty.
+  for (const s of samples) {
+    sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", url, s.at, JSON.stringify(s.load));
+  }
+  const ordered = samples.map(readAt).sort((a, b) => a.at - b.at);
+  for (let i = 1; i < ordered.length; i++) {
+    const [a, b] = [ordered[i - 1]!, ordered[i]!];
+    const secs = b.at - a.at;
+    if (secs > 0 && secs <= 600) {
+      for (const step of [300, 3600]) {
+        sql.exec(`INSERT INTO relay_buckets (relay, step, bucket, secs, sent, recv, packets, dropped, open) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (relay, step, bucket) DO UPDATE SET secs = secs + excluded.secs, sent = MAX(sent, excluded.sent), recv = MAX(recv, excluded.recv),
+          packets = packets + excluded.packets, dropped = dropped + excluded.dropped, open = MAX(open, excluded.open)`,
+        url, step, Math.floor(b.at / step), secs, grew(a.load.sent, b.load.sent) / secs, grew(a.load.recv, b.load.recv) / secs,
+        grew(a.load.packets, b.load.packets), grew(a.load.dropped, b.load.dropped), openOf(b.load));
+      }
+    }
+    const day = Math.floor(b.at / DAY);
+    if (Math.floor(a.at / DAY) === day) {
+      sql.exec(`INSERT INTO relay_daily (relay, day, bytes, frames) VALUES (?, ?, ?, ?)
+        ON CONFLICT (relay, day) DO UPDATE SET bytes = bytes + excluded.bytes, frames = frames + excluded.frames`,
+      url, day, grew(a.load.sent, b.load.sent), grew(a.load.frames, b.load.frames));
+    }
+  }
+  const last = ordered.at(-1)!;
+  sql.exec("INSERT INTO relay_rollup_meta (relay, max_raw_at, sample_count, last_eff_at, last_load) VALUES (?, ?, ?, ?, ?)",
+    url, samples.at(-1)!.at, samples.length, last.at, JSON.stringify(last.load));
+  sql.exec("DELETE FROM relay_rollup_dirty WHERE relay = ?", url);
+}
+
+function makePreUpgradeDb(relays: Array<[string, Sample[]]>): SqlStorage {
+  const db = new DatabaseSync(":memory:");
+  db.exec("CREATE TABLE IF NOT EXISTS samples (relay TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (relay, at))");
+  db.exec("CREATE INDEX IF NOT EXISTS samples_at ON samples(at)");
+  db.exec("CREATE TABLE IF NOT EXISTS probes (relay TEXT PRIMARY KEY, at INTEGER NOT NULL, lines TEXT NOT NULL)");
+  db.exec(LEGACY_ROLLUP_TABLES);
+
+  const exec = <T extends Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]) => {
+    const trimmed = query.trim();
+    if (bindings.length === 0 && trimmed.includes(";")) {
+      db.exec(query);
+      return { toArray: () => [] as T[], one: () => undefined as unknown as T, [Symbol.iterator]: () => [][Symbol.iterator]() };
+    }
+    const stmt = db.prepare(query);
+    const isRead = /^\s*(?:SELECT|WITH|PRAGMA)\b/i.test(query) || /\bRETURNING\b/i.test(query);
+    if (isRead) {
+      const rows = stmt.all(...(bindings as never[])) as T[];
+      return { toArray: () => rows, one: () => rows[0]!, [Symbol.iterator]: () => rows[Symbol.iterator]() };
+    }
+    stmt.run(...(bindings as never[]));
+    return { toArray: () => [] as T[], one: () => undefined as unknown as T, [Symbol.iterator]: () => [][Symbol.iterator]() };
+  };
+  const sql = { exec } as unknown as SqlStorage;
+  for (const [url, samples] of relays) seedPreUpgradeRelay(sql, url, samples);
+  return sql;
+}
+
+test("upgrade marks pre-existing rollups dirty once for both read-first and append-first paths", () => {
+  const day = 1_800_000_000 - (1_800_000_000 % DAY);
+  const now = day + 3600;
+  const samples = restartSamples(now);
+  const url = "https://upgrade.relay.example";
+  const otherUrl = "https://other-upgrade.relay.example";
+
+  // 1. Read-first path: stale pre-upgrade rollup must rebuild on first rolledView/rolledToday read.
+  const readSql = makePreUpgradeDb([[url, samples], [otherUrl, samples]]);
+  initRelayRollup(readSql);
+  assert.deepEqual([...dirtyRelays(readSql)].sort(), [otherUrl, url]);
+  const expectedRead = relayLoadView(url, samples, now);
+  assert.deepEqual(rolledView(readSql, url, now), expectedRead);
+  assert.deepEqual(rolledToday(readSql, url, now), expectedRead.today);
+  assert.deepEqual([...dirtyRelays(readSql)], [otherUrl]);
+  // Subsequent DO startup (version already upgraded) must not re-dirty already-rebuilt relays.
+  initRelayRollup(readSql);
+  assert.deepEqual([...dirtyRelays(readSql)], [otherUrl]);
+  assert.deepEqual(rolledToday(readSql, otherUrl, now), expectedRead.today);
+  assert.equal(dirtyRelays(readSql).size, 0);
+
+  // 2. Append-first path: appending a new sample after upgrade must rebuild stale pre-upgrade rollups instead of blending.
+  const appendSql = makePreUpgradeDb([[url, samples], [otherUrl, samples]]);
+  initRelayRollup(appendSql);
+  const nextSample: Sample = {
+    at: now,
+    load: load({ accepts: 30, disconnects: 12, sent: 30_000, recv: 30_000, frames: 300, packets: 360, dropped: 40, rx: 10_136_000, tx: 20_142_000 }),
+  };
+  const before = samples.at(-1)!.at;
+  const dirty = dirtyRelays(appendSql);
+  appendSql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", url, nextSample.at, JSON.stringify(nextSample.load));
+  samplesGone(appendSql, new Map(), url, dirty);
+  rollUp(appendSql, url, nextSample.at, nextSample.load, before, 0, dirty.has(url));
+
+  const allSamples = [...samples, nextSample];
+  const expectedAppend = relayLoadView(url, allSamples, now + 60);
+  assert.deepEqual(rolledView(appendSql, url, now + 60), expectedAppend);
+  assert.deepEqual(rolledToday(appendSql, url, now + 60), expectedAppend.today);
+  // Appending to `url` clears `url`'s dirty marker while keeping `otherUrl` dirty until read or appended.
+  assert.deepEqual([...dirtyRelays(appendSql)], [otherUrl]);
+  initRelayRollup(appendSql);
+  assert.deepEqual([...dirtyRelays(appendSql)], [otherUrl]);
+  assert.deepEqual(rolledView(appendSql, otherUrl, now), relayLoadView(otherUrl, samples, now));
+  assert.equal(dirtyRelays(appendSql).size, 0);
+});
+
+const fullScrape = (overrides: Record<string, number | null> = {}): string => {
+  const base: Record<string, number | null> = {
+    bytes_sent: 1_000_000,
+    bytes_recv: 500_000,
+    send_packets_sent: 5_000,
+    send_packets_recv: 4_000,
+    other_packets_sent: 100,
+    other_packets_recv: 100,
+    got_ping: 500,
+    sent_pong: 500,
+    send_packets_dropped: 10,
+    accepts: 200,
+    disconnects: 190,
+    ...overrides,
+  };
+  return Object.entries(base)
+    .filter(([, v]) => v !== null)
+    .map(([k, v]) => `relayserver_${k}_total ${v}`)
+    .join("\n");
+};
+
+test("partial scrapes omitting a single metric do not falsely trigger a relay restart", () => {
+  const day = 1_800_000_000 - (1_800_000_000 % DAY);
+  const t0 = day + 60;
+  const t1 = day + 120;
+  const t2 = day + 180;
+
+  // 1. Omitting got_ping drops the composite `frames` sum while bytes advance 1,000,000 -> 1,006,000.
+  const fullA = relayLoad(fullScrape());
+  assert.equal(fullA.present, undefined);
+  const missingPing = relayLoad(fullScrape({
+    bytes_sent: 1_006_000,
+    bytes_recv: 503_000,
+    send_packets_sent: 5_030,
+    send_packets_recv: 4_020,
+    got_ping: null,
+    sent_pong: 505,
+    accepts: 202,
+    disconnects: 191,
+  }));
+  assert.equal(relayRestarted(fullA, missingPing), false);
+  const minutePing = relayMinute({ at: t0, load: fullA }, { at: t1, load: missingPing })!;
+  assert.equal(minutePing.sent, 6_000);
+  assert.equal(minutePing.recv, 3_000);
+  assert.equal(minutePing.packets, 30);
+  assert.equal(minutePing.accepts, 2);
+  assert.equal(minutePing.disconnects, 1);
+
+  const viewPing = relayLoadView("https://partial.relay.example", [{ at: t0, load: fullA }, { at: t1, load: missingPing }], t1);
+  assert.equal(viewPing.now?.sent, 100);
+  assert.equal(viewPing.today.bytes, 6_000);
+  assert.equal(viewPing.today.frames, 0);
+
+  const fullAfterPing = relayLoad(fullScrape({
+    bytes_sent: 1_012_000,
+    bytes_recv: 506_000,
+    send_packets_sent: 5_060,
+    send_packets_recv: 4_040,
+    got_ping: 510,
+    sent_pong: 510,
+    accepts: 205,
+    disconnects: 192,
+  }));
+  assert.equal(relayRestarted(missingPing, fullAfterPing), false);
+  assert.equal(relayMinute({ at: t1, load: missingPing }, { at: t2, load: fullAfterPing })!.sent, 6_000);
+  const viewRecovered = relayLoadView(
+    "https://partial.relay.example",
+    [{ at: t0, load: fullA }, { at: t1, load: missingPing }, { at: t2, load: fullAfterPing }],
+    t2,
+  );
+  assert.equal(viewRecovered.now?.sent, 100);
+  assert.equal(viewRecovered.today.bytes, 12_000);
+  assert.equal(viewRecovered.today.frames, 0);
+
+  // Rollup incremental and rebuild paths must match relayLoadView on partial scrapes too.
+  const sql = makeSqliteStorage();
+  const partialUrl = "https://partial.relay.example";
+  const partialSamples: Sample[] = [{ at: t0, load: fullA }, { at: t1, load: missingPing }, { at: t2, load: fullAfterPing }];
+  let prevAt: number | null = null;
+  for (const s of partialSamples) {
+    sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", partialUrl, s.at, JSON.stringify(s.load));
+    sql.exec("DELETE FROM relay_rollup_dirty WHERE relay = ?", partialUrl);
+    rollUp(sql, partialUrl, s.at, s.load, prevAt, 0, false);
+    prevAt = s.at;
+  }
+  assert.deepEqual(rolledView(sql, partialUrl, t2), viewRecovered);
+  assert.deepEqual(rolledToday(sql, partialUrl, t2), { bytes: 12_000, frames: 0 });
+  rebuildRelayRollup(sql, partialUrl);
+  assert.deepEqual(rolledView(sql, partialUrl, t2), viewRecovered);
+  assert.deepEqual(rolledToday(sql, partialUrl, t2), { bytes: 12_000, frames: 0 });
+
+  // 2. Omitting a single core counter (`accepts`) while bytes advance 1,000,000 -> 1,006,000 -> 1,012,000.
+  const missingAccepts = relayLoad(fullScrape({
+    bytes_sent: 1_006_000,
+    bytes_recv: 503_000,
+    send_packets_sent: 5_030,
+    send_packets_recv: 4_020,
+    got_ping: 505,
+    sent_pong: 505,
+    accepts: null,
+    disconnects: 191,
+  }));
+  const fullC = relayLoad(fullScrape({
+    bytes_sent: 1_012_000,
+    bytes_recv: 506_000,
+    send_packets_sent: 5_060,
+    send_packets_recv: 4_040,
+    got_ping: 510,
+    sent_pong: 510,
+    accepts: 205,
+    disconnects: 192,
+  }));
+  assert.equal(relayRestarted(fullA, missingAccepts), false);
+  assert.equal(relayRestarted(missingAccepts, fullC), false);
+  assert.equal(relayMinute({ at: t0, load: fullA }, { at: t1, load: missingAccepts })!.sent, 6_000);
+  assert.equal(relayMinute({ at: t0, load: fullA }, { at: t1, load: missingAccepts })!.accepts, 0);
+  assert.equal(relayMinute({ at: t1, load: missingAccepts }, { at: t2, load: fullC })!.sent, 6_000);
+  assert.equal(relayMinute({ at: t1, load: missingAccepts }, { at: t2, load: fullC })!.accepts, 0);
+
+  // 3. Host-only scrape (`node_rx`/`node_tx` only, zero relay counters) never triggers a false restart.
+  const hostOnly = relayLoad("node_rx 10012000\nnode_tx 20012000\n");
+  assert.equal(relayRestarted(fullA, hostOnly), false);
+  assert.equal(relayMinute({ at: t0, load: fullA }, { at: t1, load: hostOnly })!.sent, 0);
+
+  // 4. Genuine restart with all 11 counters present where only `got_ping` drops still resets all counters.
+  const realRestart = relayLoad(fullScrape({
+    bytes_sent: 1_006_000,
+    bytes_recv: 503_000,
+    send_packets_sent: 5_030,
+    send_packets_recv: 4_020,
+    got_ping: 10,
+    sent_pong: 505,
+    accepts: 202,
+    disconnects: 191,
+  }));
+  assert.equal(relayRestarted(fullA, realRestart), true);
+  assert.equal(relayMinute({ at: t0, load: fullA }, { at: t1, load: realRestart })!.sent, 1_006_000);
 });

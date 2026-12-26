@@ -23,16 +23,29 @@ const DAY = 86_400;
 /** A week, as the console's week range shows it (and what a view reads of the samples, GAP before it). */
 const WEEK = 7 * DAY;
 
+const ROLLUP_VERSION = 2;
+
 export const ROLLUP_TABLES = `
   CREATE TABLE IF NOT EXISTS relay_buckets (relay TEXT NOT NULL, step INTEGER NOT NULL, bucket INTEGER NOT NULL, secs INTEGER NOT NULL, sent REAL NOT NULL, recv REAL NOT NULL, packets REAL NOT NULL, dropped REAL NOT NULL, open INTEGER NOT NULL, PRIMARY KEY (relay, step, bucket));
   CREATE TABLE IF NOT EXISTS relay_daily (relay TEXT NOT NULL, day INTEGER NOT NULL, bytes REAL NOT NULL, frames REAL NOT NULL, PRIMARY KEY (relay, day));
   CREATE TABLE IF NOT EXISTS relay_rollup_meta (relay TEXT PRIMARY KEY, max_raw_at INTEGER NOT NULL, sample_count INTEGER NOT NULL, last_eff_at INTEGER NOT NULL, last_load TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS relay_rollup_dirty (relay TEXT PRIMARY KEY);
+  CREATE TABLE IF NOT EXISTS relay_rollup_version (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL);
   CREATE TRIGGER IF NOT EXISTS samples_rollup_insert AFTER INSERT ON samples BEGIN INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (new.relay); END;
   CREATE TRIGGER IF NOT EXISTS samples_rollup_update AFTER UPDATE ON samples BEGIN
     INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (old.relay); INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (new.relay); END;
   CREATE TRIGGER IF NOT EXISTS samples_rollup_delete AFTER DELETE ON samples BEGIN INSERT OR IGNORE INTO relay_rollup_dirty (relay) VALUES (old.relay); END;
 `;
+
+/** Ensures rollup tables exist and marks pre-existing rollups dirty once when the rollup logic version advances. */
+export function initRelayRollup(sql: SqlStorage): void {
+  sql.exec(ROLLUP_TABLES);
+  const version = sql.exec<{ version: number }>("SELECT version FROM relay_rollup_version WHERE id = 1").toArray()[0]?.version ?? 0;
+  if (version < ROLLUP_VERSION) {
+    sql.exec("INSERT OR IGNORE INTO relay_rollup_dirty (relay) SELECT relay FROM relay_rollup_meta");
+    sql.exec("INSERT OR REPLACE INTO relay_rollup_version (id, version) VALUES (1, ?)", ROLLUP_VERSION);
+  }
+}
 
 /** The reads a view makes (each by a primary key: test/relay-rollup.test.ts holds their plans). */
 export const ROLLUP_SQL = {
