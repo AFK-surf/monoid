@@ -26,7 +26,7 @@ fn abandon(w : World, s : State, a : Child, t : Int64, why : String) -> Unit {
   a.killed = true
   a.reason = abandon_reason(a, why)
   a.by = t + s.times.kill_grace
-  if why != "" && (a.handed || s.next.id == a.id) { not_taken_over(w, s, a, t, why) }
+  if why != "" && !a.trial && (a.handed || s.next.id == a.id) { not_taken_over(w, s, a, t, why) }
   let _ = terminate(a.id, 1)
 }
 
