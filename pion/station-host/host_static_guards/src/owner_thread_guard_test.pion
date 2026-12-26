@@ -51,6 +51,7 @@ let OWNERS_ELSEWHERE : Array[(String, Int, String)] = [
   ("host_upkeep/machine_logins.pion", 1, "a read's own scope, joined by the named thread"),
   ("host_upkeep/managed_mcp.pion", 8, "the actor's own scope, joined by the named thread"),
   ("host_upkeep/move_repo_git.pion", 1, "a git call's own scope, joined by the caller"),
+  ("host_upkeep/process.pion", 1, "a streaming command's own scope, joined by the caller"),
   ("host_upkeep/search.pion", 2, "a search's own scope"),
 ]
 

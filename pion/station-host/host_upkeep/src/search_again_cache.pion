@@ -459,6 +459,8 @@ fn search_summary_fields(
           ("complete", base_codec::json_bool(fs.complete)),
           ("fromCache", base_codec::json_bool(fs.from_cache)),
           ("cachedIncomplete", base_codec::json_bool(fs.cached_incomplete)),
+          ("spotMs", base_codec::json_int64(fs.spot_ms)),
+          ("spotDeadlineHit", base_codec::json_bool(fs.spot_deadline_hit)),
         ]),
       ))
     }
