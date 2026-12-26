@@ -58,6 +58,7 @@ struct ChatJump {
   mut around : Double
   // The core can still change the page after a drag has retired the target in the UI.
   mut pending_around : Option[Int]
+  mut latest_at_around : Int
   mut around_gen : Int
   mut beyond : Double
   mut beyond_asked : Double
@@ -107,6 +108,7 @@ fn ChatJump::new() -> ChatJump {
     stood: (Option::None, "", 0.0),
     around: -1.0,
     pending_around: None,
+    latest_at_around: 0,
     around_gen: 0,
     beyond: -1.0,
     beyond_asked: -1.0,
@@ -403,6 +405,13 @@ fn ChatJump::cancel_target(jump : ChatJump, chat : String) -> Unit {
   jump.beyond = -1.0
   jump.beyond_asked = -1.0
   jump.ask_to = -1.0
+}
+
+///|
+/// Sending a message can also request the last page, superseding this request in the core.
+fn ChatJump::begin_around(self : ChatJump, chat : String, gen : Int) -> Unit {
+  self.pending_around = Some(gen)
+  self.latest_at_around = sfbase::reading_of(chat).latest_gen
 }
 
 ///|
@@ -711,7 +720,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
               jump.around = next
               jump.around_gen += 1
               let gen = jump.around_gen
-              jump.pending_around = Some(gen)
+              jump.begin_around(chat, gen)
               (src.call)(
                 "chat.around",
                 codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(sfbase::chat_thread_station(r, cv))), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(next, Option::None))])),
@@ -835,7 +844,7 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
             jump.around = target
             jump.around_gen += 1
             let gen = jump.around_gen
-            jump.pending_around = Some(gen)
+            jump.begin_around(chat, gen)
             (src.call)(
               "chat.around",
               codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(sfbase::chat_thread_station(r, cv))), ("thread", codec::Json::Number(th, Option::None)), ("seq", codec::Json::Number(target, Option::None))])),
@@ -949,6 +958,9 @@ fn chat_to_newest(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
   }
   let cv = signals::untracked(view)
   let chat = r.station + "\u{1}" + r.session
+  if jump.pending_around.is_some() && jump.latest_at_around != sfbase::reading_of(chat).latest_gen {
+    jump.pending_around = None
+  }
   let pending = jump.pending_around.is_some()
   if jump.around >= 0.0 && collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(jump.around) {
     jump.cancel_target(chat)

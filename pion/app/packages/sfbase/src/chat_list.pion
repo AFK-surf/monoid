@@ -102,6 +102,7 @@ pub struct Reading {
   pub asked : signals::Signal[Double]
   pub asked_newer : signals::Signal[Double]
   pub mut latest_asked : Bool
+  pub mut latest_gen : Int
   pub mut end_asked : Bool
   pub mut told : String
   pub mut seen_whole : Double
@@ -197,6 +198,7 @@ pub fn reading_of(key : String) -> Reading {
         asked: signals::signal(-1.0),
         asked_newer: signals::signal(-1.0, same=fn(a, b) { a == b }),
         latest_asked: false,
+        latest_gen: 0,
         end_asked: false,
         told: "",
         seen_whole: -1.0,
@@ -1688,6 +1690,7 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, o
   place_forget(r.station + "\u{1}" + r.session)
   guard v.newer && v.thread is Some(th) else { return false }
   let rd = reading_of(r.station + "\u{1}" + r.session)
+  rd.latest_gen += 1
   rd.latest_asked = true
   chat_latest_act(src, chat_thread_station(r, v), th, what, rd, ok=ok, failed=failed)
   true
