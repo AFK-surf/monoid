@@ -62,11 +62,36 @@ CLOUD_DELETE_DDL +
 "  PRIMARY KEY (ws, target_id)" +
 ");"
 
+/// All `(kind, name)` schema objects created by `CLOUD_ARCHIVE_DDL` (excluding `cloud_delete_domain`).
+pub fn cloud_archive_ddl_objects() -> Array[(String, String)] {
+  [
+    ("table", "evicted_attachments"), ("trigger", "evicted_attachments_delete"),
+    ("trigger", "evicted_attachments_insert"), ("trigger", "evicted_attachments_restore"),
+    ("table", "cloud_archives"), ("index", "cloud_archives_ws_evicted"), ("index", "cloud_archives_evicted"),
+    ("table", "cloud_evict_cooldown"), ("table", "cloud_archive_objects"),
+    ("index", "threads_cloud_evicted"), ("index", "sessions_cloud_evicted"),
+    ("table", "cloud_delete_queue"), ("index", "cloud_delete_queue_target"), ("index", "cloud_delete_priority"),
+    ("table", "cloud_fence_pins"), ("index", "cloud_pin_targets"),
+    ("table", "cloud_catalog_upkeep"), ("table", "cloud_compactions"),
+    ("index", "cloud_pin_ws"), ("table", "replica_retire_old_gens"),
+  ]
+}
+
 /// The cloud archive's columns and tables, made as the store opens (forward only).
 pub fn add_cloud_archive(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   add_column_if_missing(db, "threads", "cloud_evicted_at", "INTEGER")?
   add_column_if_missing(db, "sessions", "cloud_evicted_at", "INTEGER")?
-  db.exec(CLOUD_ARCHIVE_DDL)?
+  let objects = cloud_archive_ddl_objects()
+  let domain_idx = objects.length()
+  objects.push(("index", "cloud_delete_domain"))
+  let found = db.has_schemas(objects)?
+  let mut archive_missing = false
+  for i in 0..<domain_idx {
+    if !found[i] { archive_missing = true; break }
+  }
+  if archive_missing {
+    db.exec(CLOUD_ARCHIVE_DDL)?
+  }
   let _ = add_column_if_missing(db,"cloud_catalog_upkeep","pending_compaction","INTEGER NOT NULL DEFAULT 0")?
   add_column_if_missing(db, "cloud_archive_objects", "orig_sha256", "TEXT")?
   add_column_if_missing(db, "cloud_archive_objects", "orig_size", "INTEGER")?
@@ -80,7 +105,9 @@ pub fn add_cloud_archive(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let _ = add_column_if_missing(db, "cloud_delete_queue", "session_created_at", "INTEGER NOT NULL DEFAULT 0")?
   let _ = add_column_if_missing(db, "cloud_delete_queue", "upload_transfers", "TEXT NOT NULL DEFAULT '[]'")?
   let _ = add_column_if_missing(db, "cloud_delete_queue", "removed_threads", "TEXT NOT NULL DEFAULT '[]'")?
-  db.exec("CREATE INDEX IF NOT EXISTS cloud_delete_domain ON cloud_delete_queue(ws,target_scope,id)")?
+  if !found[domain_idx] {
+    db.exec("CREATE INDEX IF NOT EXISTS cloud_delete_domain ON cloud_delete_queue(ws,target_scope,id)")?
+  }
   add_column_if_missing(db, "cloud_archives", "origin", "TEXT NOT NULL DEFAULT ''")?
   Ok(())
 }

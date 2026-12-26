@@ -24,7 +24,21 @@ let SITE_SIGNIN_SAVE_SCHEMA : String =
 #|END;
 
 pub fn install_site_signin_save_index(db : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-  db.exec(SITE_SIGNIN_SAVE_SCHEMA)
+  let has = db.has_schemas([
+    ("table", "signin_save_lookup"),
+    ("index", "signin_save_by_request"),
+    ("table", "signin_save_progress"),
+    ("table", "signin_save_pending"),
+    ("trigger", "signin_save_add"),
+    ("trigger", "signin_save_change"),
+    ("trigger", "signin_save_drop"),
+  ])?
+  for ok in has {
+    if !ok {
+      return db.exec(SITE_SIGNIN_SAVE_SCHEMA)
+    }
+  }
+  Ok(())
 }
 
 let SITE_SIGNIN_SAVE_LOOKUP : String =
