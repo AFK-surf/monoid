@@ -91,7 +91,7 @@ fn resume_failover(
   let res = match launch.on_start {
     Some(cb) => cb(row, launch.turn, launch.prompt, launch.tried)
     None => match (w, s) {
-      (Some(world), Some(group)) => start_runner(world, group, engine, db, owner, row, key, launch.turn, launch.prompt, false, launch.tried, failure~)
+      (Some(world), Some(group)) => start_runner(world, group, engine, db, owner, row, key, launch.turn, launch.prompt, false, launch.tried, failure~, begins=launch.pending)
       _ => Ok(())
     }
   }

@@ -363,6 +363,8 @@ struct LoginStart {
   plan_row : Map[String,base_codec::Json]
   prompt : String
   pending_long : Bool
+  // What its runner is to name the prompt by (written_marks.pion).
+  mark : String
 }
 
 // A turn's start whose local Claude login is being read: its turn held as an opening run in `active` (what its caller

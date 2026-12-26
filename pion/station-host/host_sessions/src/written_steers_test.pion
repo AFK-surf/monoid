@@ -8,6 +8,7 @@ import "station_sys"
 let WS_KEY : String = "chat:written"
 
 fn ws_rows(db : sql_db::Db) -> Int64 {
+  if written_steers_kept(db) is Ok(false) { return 0L }
   match db.first("SELECT COUNT(*) AS c FROM written_steers", []) { Ok(Some(r)) => int_column(r, "c"); _ => panic("written_steers not read") }
 }
 

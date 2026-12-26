@@ -107,12 +107,14 @@ fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer :
   let choices : Array[Map[String, base_codec::Json]] = []
   for r in db.all("SELECT kind,thread,n FROM written_steers WHERE session=?1 AND turn=?2", [base_codec::json_str(key), base_codec::json_str(run.turn)])? {
     let kind = int_column(r, "kind")
+    if in_flight_row(Some(run), r, kind == 1L, choice=kind == 2L) { continue }
     if kind == 2L { choices.push(r) } else { deliveries.push(InputMark::{ letter: kind == 1L, thread: sql_db::row_val(r, "thread"), n: sql_db::row_val(r, "n") }) }
   }
-  if deliveries.length() + choices.length() == 0 || !steer.send("seq:1\n") { return Ok(()) }
-  run.queue.seq = 1
+  let seq = run.queue.seq + 1
+  if deliveries.length() + choices.length() == 0 || !steer.send("seq:" + seq.to_string() + "\n") { return Ok(()) }
+  run.queue.seq = seq
   if deliveries.length() > 0 { run.queue.said = true }
-  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries, notices_upto: 0L, choices, widgets: [], moved: false, newest: "" }, text: "" })
+  run.queue.written.push(WrittenInput::{ seq, pending: PendingInput::{ deliveries, notices_upto: 0L, choices, widgets: [], moved: false, newest: "" }, text: "" })
   run.refresh_unread()
   Ok(())
 }

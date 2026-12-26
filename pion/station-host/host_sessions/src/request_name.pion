@@ -107,6 +107,7 @@ fn request_name(req : Request) -> String {
     Request::LostEnded(_, _, _, _, _) => "LostEnded"
     Request::AccountClosed(_, _) => "AccountClosed"
     Request::SteerReceipt(_, _, _, _) => "SteerReceipt"
+    Request::WrittenMarks(_, _, _, _) => "WrittenMarks"
     Request::Written(_, _) => "Written"
     Request::WordsOut(_, _) => "WordsOut"
     Request::TurnGone(_, _) => "TurnGone"

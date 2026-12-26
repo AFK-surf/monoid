@@ -194,7 +194,7 @@ fn cl_session(dir : String) -> (sql_db::Db, TurnOwner, Map[String,base_codec::Js
 }
 
 fn cl_start(row : Map[String,base_codec::Json], turn : String) -> LoginStart {
-  LoginStart::{ row, key: "s-open", turn, given: "hi", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: row, prompt: "hi", pending_long: false }
+  LoginStart::{ row, key: "s-open", turn, given: "hi", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: row, prompt: "hi", pending_long: false, mark: "" }
 }
 
 // claude_handed.pion `wait_login_start`: a turn's start whose local login is being read is held as an opening run in

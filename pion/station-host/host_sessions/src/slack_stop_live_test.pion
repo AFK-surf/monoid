@@ -260,6 +260,7 @@ fn ssl_mk_runner_input(key : String, turn : String, inbox : host_runtime::Mailbo
   let ev_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
   let ev = match ev_r { Ok(m) => m; Err(e) => panic(e) }
   RunnerInput::{
+    mark: "",
     compact: false,
     resume: "",
     mcp_url: "",

@@ -28,6 +28,7 @@ fn cls_make_input(
   let inbox_res : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
   let inbox = match inbox_res { Ok(m) => m; Err(e) => panic(e) }
   RunnerInput::{
+    mark: "",
     compact: false,
     data: "", mid_turn_waits: None,
     profile_home: "",
