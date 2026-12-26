@@ -297,7 +297,11 @@ export function personChainsOf(cloud: Cloud): PersonChains {
     };
     // (room asked at the machine while the station was not running: granted as it starts, by the station alone, which
     // watches the mesh directory: never a command's Cloud, whose writes the station's would undo)
-    if (cloud.watching?.() === true) void c.applyResets();
+    if (cloud.watching?.() === true) {
+      void c.applyResets().catch((error) => {
+        log.warn("lock", "could not apply personal lock resets", { error: String(error) });
+      });
+    }
     c.watch((genesis) => {
       const kept = c!.kept(genesis);
       const sub = kept && !isRetiredChain(kept) ? personSubOf(kept) : null;
@@ -812,6 +816,9 @@ export class Cloud {
   /// Counts each change of the person logs kept.
   private personsVer = 0;
   private writing = false;
+  private writingDepth = 0;
+  private clearWritingTimer: (() => void) | null = null;
+  private closed = false;
   private watcher: FSWatcher | undefined;
   private locksWatcher: FSWatcher | undefined;
   readonly data: string;
@@ -834,11 +841,16 @@ export class Cloud {
     // `enroll` from another process, or an older tool editing the file; `lock reset` taking the lock away.
     if (watchFiles) try {
       this.watcher = watch(meshDir(data), { persistent: false }, (_, name) => {
+        if (this.closed) return;
         if (name === "cloud.json" && !this.writing) this.reload();
         if (name === "lock.json.reset-receipt" && !this.writing) this.resetReceipts?.delete(lockPath(this.data));
         if (name === "lock.json" && !this.writing) this.reloadLock();
         // `lock reset --person`: room for a person's chain asked at the machine, granted by this process (`applyResets`)
-        if (name === null || name === "person-reset.json") void personChains.get(this)?.applyResets();
+        if (name === null || name === "person-reset.json") {
+          void personChains.get(this)?.applyResets().catch((error) => {
+            log.warn("lock", "could not apply personal lock resets", { error: String(error) });
+          });
+        }
       });
       // The watch failing later (macOS turning it down: EMFILE) ends it, not the station.
       this.watcher.on("error", (error) => {
@@ -849,6 +861,7 @@ export class Cloud {
       // The joined workspaces' locks: `lock reset --workspace`, or a join on this machine setting one aside.
       mkdirSync(join(meshDir(data), "locks"), { recursive: true }); // sync: once, as the station starts
       this.locksWatcher = watch(join(meshDir(data), "locks"), { persistent: false }, () => {
+        if (this.closed) return;
         if (!this.writing) this.reloadJoined();
       });
       this.locksWatcher.on("error", (error) => {
@@ -864,13 +877,45 @@ export class Cloud {
 
   /// Whether this is the station's own Cloud, watching the mesh directory (a command's at the machine is not).
   watching(): boolean {
-    return this.watcher !== undefined;
+    return !this.closed && this.watcher !== undefined;
+  }
+
+  private beginWrite(): void {
+    this.clearWritingTimer?.();
+    this.clearWritingTimer = null;
+    this.writingDepth = (this.writingDepth ?? 0) + 1;
+    this.writing = true;
+  }
+
+  private endWrite(): void {
+    const depth = Math.max(0, (this.writingDepth ?? 0) - 1);
+    this.writingDepth = depth;
+    if (depth > 0) return;
+    this.clearWritingTimer?.();
+    if (this.closed === true) {
+      this.clearWritingTimer = null;
+      this.writing = false;
+      return;
+    }
+    // timer: a debounce of a burst (its own write, which the watches of mesh/ and locks/ see a moment later)
+    this.clearWritingTimer = wall.after(100, () => {
+      this.clearWritingTimer = null;
+      if ((this.writingDepth ?? 0) === 0) this.writing = false;
+    });
   }
 
   close(): Promise<void> {
+    this.closed = true;
+    this.clearWritingTimer?.();
+    this.clearWritingTimer = null;
+    this.writing = false;
     const closed = this.network?.close();
-    this.watcher?.close();
-    this.locksWatcher?.close();
+    const watcher = this.watcher;
+    this.watcher = undefined;
+    watcher?.close();
+    const locksWatcher = this.locksWatcher;
+    this.locksWatcher = undefined;
+    locksWatcher?.close();
     this.listeners.clear();
     return Promise.all([
       closed,
@@ -1106,12 +1151,12 @@ export class Cloud {
   takeBodies(ws: string | null, bodies: unknown[]): { taken: number; refused: BodyRefused[] } {
     if (this.lockOf(ws) === null) return { taken: 0, refused: bodies.map(() => ({ hash: null, why: "it names no workspace this keeper keeps" })) };
     const chains = personChainsOf(this);
-    this.writing = true;
+    this.beginWrite();
     let t: { taken: number; refused: BodyRefused[] };
     try {
       t = this.bodies(ws).take(this.idOf(ws), bodies, (h) => chains.commitsTo(h));
     } finally {
-      wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch of locks/ sees a moment later)
+      this.endWrite();
     }
     if (t.taken > 0) this.forceChanged();
     return t;
@@ -1305,28 +1350,30 @@ export class Cloud {
       return false;
     }
     const path = home ? lockPath(this.data) : joinedLockPath(this.data, ws!);
-    this.writing = true;
+    this.beginWrite();
     try {
-      mkdirSync(dirname(path), { recursive: true }); // sync: atomic lock return with lock.json
-      // (the new chain with the moved genesis it went back from, in one write: that genesis turned off here after it,
-      // and again as lock.json is next read should that not be written, `readLock`; never the other way round, which a
-      // stop between would leave with nothing pinned)
-      writePrivate(path, JSON.stringify({ entries, returnedFrom: st.genesis }, null, 2));
-    } catch (error) {
-      // (not written: the moved chain stays pinned, the return tried again as the next log or body comes)
-      (this.pendingMovedReturns ??= new Map()).set(id, waiting);
-      this.planeLockSent?.delete("get:" + (ws ?? ""));
-      log.error("lock", "a chain that follows the moved one could not be written", { error: (error as Error).message, ...(home ? {} : { workspace: ws }) });
-      wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch sees a moment later)
-      return false;
+      try {
+        mkdirSync(dirname(path), { recursive: true }); // sync: atomic lock return with lock.json
+        // (the new chain with the moved genesis it went back from, in one write: that genesis turned off here after it,
+        // and again as lock.json is next read should that not be written, `readLock`; never the other way round, which a
+        // stop between would leave with nothing pinned)
+        writePrivate(path, JSON.stringify({ entries, returnedFrom: st.genesis }, null, 2));
+      } catch (error) {
+        // (not written: the moved chain stays pinned, the return tried again as the next log or body comes)
+        (this.pendingMovedReturns ??= new Map()).set(id, waiting);
+        this.planeLockSent?.delete("get:" + (ws ?? ""));
+        log.error("lock", "a chain that follows the moved one could not be written", { error: (error as Error).message, ...(home ? {} : { workspace: ws }) });
+        return false;
+      }
+      this.pendingMovedReturns?.delete(id);
+      if (home) this.lock = { entries, state: r.state, returnedFrom: st.genesis };
+      else this.joinedLocks.set(ws!, { entries, state: r.state, returnedFrom: st.genesis });
+      this.resetReceipts?.set(path, null);
+      archiveReturned(path, st.genesis);
+      (this.offLogs ??= new Map()).delete(path);
+    } finally {
+      this.endWrite();
     }
-    this.pendingMovedReturns?.delete(id);
-    if (home) this.lock = { entries, state: r.state, returnedFrom: st.genesis };
-    else this.joinedLocks.set(ws!, { entries, state: r.state, returnedFrom: st.genesis });
-    this.resetReceipts?.set(path, null);
-    archiveReturned(path, st.genesis);
-    (this.offLogs ??= new Map()).delete(path);
-    wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch sees a moment later)
     this.planeLockSent?.delete("get:" + (ws ?? ""));
     log.info("lock", "the workspace lock went back from its people's logs to a chain of its own, as an owner said", { from: st.genesis.slice(0, 12), to: next.slice(0, 12), ...(home ? {} : { workspace: ws }) });
     if (home) this.refilter();
@@ -1494,7 +1541,7 @@ export class Cloud {
   succeed(ws: string, demoteOldHome = false): boolean {
     if (!this.mayHandOver(ws)) return false;
     const oldHome = this.state?.workspace ?? null;
-    this.writing = true;
+    this.beginWrite();
     try {
       if (demoteOldHome && oldHome !== null && oldHome !== "" && oldHome !== ws) {
         mkdirSync(dirname(joinedLockPath(this.data, oldHome)), { recursive: true }); // sync: atomic lock handover beside cloud.json
@@ -1518,7 +1565,7 @@ export class Cloud {
         else rmSync(to, { force: true });
       }
     } finally {
-      wall.after(100, () => (this.writing = false));
+      this.endWrite();
     }
     this.lock = readLock(this.data);
     this.joinedLocks.delete(ws);
@@ -1540,40 +1587,41 @@ export class Cloud {
   /// A handover begun is not one step with cloud.json yet: one that fails half way ends the process (`HandoverFailed`).
   handoverRoom(): void {
     const dirs = [meshDir(this.data), join(meshDir(this.data), "locks")];
-    this.writing = true;
-    // (what a process that ended between writing and removing them left: gone first)
-    for (const dir of dirs) {
-      let names: string[] = [];
+    this.beginWrite();
+    try {
+      // (what a process that ended between writing and removing them left: gone first)
+      for (const dir of dirs) {
+        let names: string[] = [];
+        try {
+          names = readdirSync(dir); // sync: before a lock handover beside cloud.json
+        } catch {}
+        for (const n of names) {
+          if (!n.startsWith(".handover-room-")) continue;
+          try {
+            rmSync(join(dir, n), { force: true }); // sync: before a lock handover beside cloud.json
+          } catch {}
+        }
+      }
+      let size = 4096;
       try {
-        names = readdirSync(dir); // sync: before a lock handover beside cloud.json
+        size = Math.max(size, 2 * statSync(statePath(this.data)).size); // sync: before a lock handover beside cloud.json
       } catch {}
-      for (const n of names) {
-        if (!n.startsWith(".handover-room-")) continue;
-        try {
-          rmSync(join(dir, n), { force: true }); // sync: before a lock handover beside cloud.json
-        } catch {}
+      const probes = dirs.map((dir) => join(dir, `.handover-room-${process.pid}`));
+      try {
+        writePrivate(probes[0]!, Buffer.alloc(size));
+        rmSync(probes[0]!); // sync: before a lock handover beside cloud.json
+        writePrivate(probes[1]!, "\n");
+        rmSync(probes[1]!); // sync: before a lock handover beside cloud.json
+      } catch (error) {
+        for (const probe of probes) {
+          try {
+            rmSync(probe, { force: true }); // sync: before a lock handover beside cloud.json
+          } catch {}
+        }
+        throw error;
       }
-    }
-    let size = 4096;
-    try {
-      size = Math.max(size, 2 * statSync(statePath(this.data)).size); // sync: before a lock handover beside cloud.json
-    } catch {}
-    const probes = dirs.map((dir) => join(dir, `.handover-room-${process.pid}`));
-    try {
-      writePrivate(probes[0]!, Buffer.alloc(size));
-      rmSync(probes[0]!); // sync: before a lock handover beside cloud.json
-      writePrivate(probes[1]!, "\n");
-      rmSync(probes[1]!); // sync: before a lock handover beside cloud.json
-    } catch (error) {
-      for (const probe of probes) {
-        try {
-          rmSync(probe, { force: true }); // sync: before a lock handover beside cloud.json
-        } catch {}
-      }
-      throw error;
     } finally {
-      // (its own writes, seen by the watches a moment later)
-      wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own writes, which the watches see a moment later)
+      this.endWrite();
     }
   }
 
@@ -1746,7 +1794,7 @@ export class Cloud {
     const refusal = this.refusalOf(entries, on, off, state, now);
     if (changed) {
       const set = (l: KeptLock | null) => (home ? (this.lock = l) : this.joinedLocks.set(ws!, l));
-      this.writing = true;
+      this.beginWrite();
       try {
         mkdirSync(dirname(path), { recursive: true });
         // (the moved genesis it went back from, kept with it: `.off` written again as it is next read, `readLock`)
@@ -1755,7 +1803,7 @@ export class Cloud {
         rmSync(resetReceiptPath(path), { force: true }); // sync: clear stale reset receipt atomically on lock write
         this.resetReceipts?.set(path, null);
       } finally {
-        wall.after(100, () => (this.writing = false));
+        this.endWrite();
       }
       set({ entries: kept.entries, ...(kept.aside.length > 0 ? { aside: kept.aside } : {}), state, ...(had?.returnedFrom === undefined ? {} : { returnedFrom: had.returnedFrom }) });
       const which = home ? {} : { workspace: ws };
@@ -1765,8 +1813,13 @@ export class Cloud {
         // (and the moved genesis it went back from where `.off` does not name it yet, in the same write: lock.json, the
         // one place that says it, goes now)
         const back = had?.returnedFrom !== undefined && had.returnedFrom !== state!.genesis && !wasOff.genesis.includes(had.returnedFrom) ? [had.returnedFrom] : [];
-        this.offWritten(path, { genesis: [...wasOff.genesis.filter((h) => h !== state!.genesis), ...back, state!.genesis], logs: { ...wasOff.logs, [state!.genesis]: kept } });
-        rmSync(path, { force: true });
+        this.beginWrite();
+        try {
+          this.offWritten(path, { genesis: [...wasOff.genesis.filter((h) => h !== state!.genesis), ...back, state!.genesis], logs: { ...wasOff.logs, [state!.genesis]: kept } });
+          rmSync(path, { force: true }); // sync: remove disabled lock file after writing .off
+        } finally {
+          this.endWrite();
+        }
         set(null);
         log.info("lock", "the workspace lock was turned off by its owner", which);
       } else if (had === null) log.info("lock", "pinned the workspace lock", { seq: state!.seq, ...which });
@@ -1829,7 +1882,12 @@ export class Cloud {
   private offLogs = new Map<string, Kept | null>();
 
   private offWritten(path: string, off: { genesis: string[]; logs: Record<string, Kept> }) {
-    writeOff(path, off);
+    this.beginWrite();
+    try {
+      writeOff(path, off);
+    } finally {
+      this.endWrite();
+    }
     const g = off.genesis.at(-1);
     (this.offLogs ??= new Map()).set(path, g === undefined ? null : (off.logs[g] ?? null));
   }
@@ -1880,15 +1938,14 @@ export class Cloud {
       if (this.state.removed_at === undefined) this.removalHeld = null;
       const text = stateText(this.state);
       if (text !== this.written) {
-        this.writing = true;
+        this.beginWrite();
         try {
           writePrivate(statePath(this.data), text);
           this.written = text;
           // (the removal held, written with it now, or taken back: cloud.json says which)
           this.removalHeld = null;
         } finally {
-          // Its own write, seen by the file's watch a moment later (the file system's time).
-          wall.after(100, () => (this.writing = false)); // timer: a debounce of a burst (its own write, which the watch of cloud.json sees a moment later)
+          this.endWrite();
         }
       }
     } catch (e) {
