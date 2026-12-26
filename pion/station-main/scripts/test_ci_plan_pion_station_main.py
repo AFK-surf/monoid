@@ -693,6 +693,13 @@ class TestCiPlanPionStationMain(unittest.TestCase):
         self.assertTrue(r_nat["host_upkeep"])
         self.assertTrue(r_nat["host_unit"])
 
+    def test_last_node_release_runs_what_hands_over_from_it(self) -> None:
+        for pr in (False, True):
+            res = planner.plan_paths(["scripts/last-node-release.sh"], pr=pr)
+            self.assertTrue(res["host_engines"], pr)
+            self.assertTrue(res["host_rows_parity"], pr)
+            self.assertFalse(res["host_e2e"], pr)
+
     def test_runner_runs_host_runtime(self) -> None:
         res = planner.plan_paths(["pion/runner/packages/stillfail_runner/src/main.pion"])
         for key in planner.HOST_RUNTIME_KEYS:

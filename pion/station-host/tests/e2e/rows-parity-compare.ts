@@ -375,7 +375,7 @@ function jsonAlike(a: unknown, b: unknown): boolean {
 /// only one has, and of the rows both have each column that differs. Rows are paired by their primary key where it is
 /// the same on both, else each of Node's with Pion's that differs from it in fewest columns (at most half of them): a
 /// row written otherwise is said by its columns, one only an engine writes as that row. Node's tables and columns are
-/// the judge: one only Pion has is a difference too. A row's ids are held to `over.ids` (the tables ids are made in
+/// the judge: a table or column only Pion has was made since the last release on Node and is none. A row's ids are held to `over.ids` (the tables ids are made in
 /// first), and a row of a chat of the test's (`over.chats`) is said with that chat's name (`entries.text [app]:
 /// differs`): Node's row's, or Pion's where Node has none.
 export function compare(node: Dump, pion: Dump, over: Over = {}): Diff[] {
@@ -389,12 +389,12 @@ export function compare(node: Dump, pion: Dump, over: Over = {}): Diff[] {
   for (const name of names) {
     const n = node[name];
     const p = pion[name];
-    if (n === undefined || p === undefined) {
-      out.push({ key: `${name}: table only in ${n === undefined ? "pion" : "node"}`, node: n === undefined ? "(none)" : `${n.rows.length} rows`, pion: p === undefined ? "(none)" : `${p.rows.length} rows` });
+    if (n === undefined) continue;
+    if (p === undefined) {
+      out.push({ key: `${name}: table only in node`, node: `${n.rows.length} rows`, pion: "(none)" });
       continue;
     }
     for (const c of n.cols) if (!p.cols.includes(c)) out.push({ key: `${name}.${c}: column only in node`, node: "", pion: "" });
-    for (const c of p.cols) if (!n.cols.includes(c)) out.push({ key: `${name}.${c}: column only in pion`, node: "", pion: "" });
     const cols = n.cols.filter((c) => p.cols.includes(c));
     const pk = n.pk.filter((c) => cols.includes(c));
     const keyOf = (r: Record<string, unknown>) => JSON.stringify(pk.map((c) => r[c]));

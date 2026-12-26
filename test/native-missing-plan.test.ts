@@ -2844,7 +2844,7 @@ test("station-host's zig download gives up on a stalled connection instead of ha
   for (const flag of ["--connect-timeout 15", "--speed-limit 1024", "--speed-time 20"]) assert.ok(line!.includes(` ${flag} `), flag);
 });
 
-test("pion-station-main token, engines, and rows-parity jobs reuse multi-call stillfail-pion symlink instead of ensuring standalone pion-reader", () => {
+test("pion-station-main token, engines, and rows-parity jobs never build standalone pion-reader; token links the multi-call stillfail-pion", () => {
   const mainPion = readFileSync(join(root, ".github/workflows/pion-station-main.yml"), "utf8");
   for (const job of ["station-host-token", "station-host-engines", "station-host-rows-parity"]) {
     const start = mainPion.indexOf(`\n  ${job}:\n`);
@@ -2853,7 +2853,9 @@ test("pion-station-main token, engines, and rows-parity jobs reuse multi-call st
     const nextMatch = /\n  [a-z0-9_-]+:\n/.exec(rest);
     const body = nextMatch ? rest.slice(0, nextMatch.index) : rest;
     assert.doesNotMatch(body, /native\.ts ensure[^\n]*pion-reader:linux-x64/, `${job} must not build/ensure standalone pion-reader:linux-x64`);
-    assert.match(body, /ln -sf "\$host_bin" "\$reader_bin"/, `${job} must link multi-call stillfail-pion -> $host_bin`);
+    // The last release on Node brings its own reader.
+    if (job === "station-host-token") assert.match(body, /ln -sf "\$host_bin" "\$reader_bin"/, `${job} must link multi-call stillfail-pion -> $host_bin`);
+    else assert.match(body, /bash scripts\/last-node-release\.sh /, `${job} must take the last release on Node`);
   }
   const portStart = mainPion.indexOf("\n  station-host-portable:\n");
   assert.ok(portStart >= 0, "missing station-host-portable job");

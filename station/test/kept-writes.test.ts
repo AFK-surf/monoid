@@ -1,7 +1,7 @@
 // Members' keyed writes whose effect must not come twice, kept in the store (src/api/kept-writes.ts): what the process
 // before left, either engine's, is answered or said unknown, never done again; what is kept, taken away and left begun
-// by each answer; the reads bounded by the `at` index. Across real processes and engines:
-// pion/station-host/tests/e2e/cross-engine-writes-once.test.ts.
+// by each answer; the reads bounded by the `at` index. Across real processes:
+// pion/station-host/tests/e2e/writes-once-restart.test.ts.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

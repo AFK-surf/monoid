@@ -1,5 +1,5 @@
-// Antigravity CLI's and DeepSeek Harness's processes handed over by the real launcher between the two engines and back
-// (cross-engine-harness.ts: native/launcher, SIGUSR2), Node → Pion → Pion → Node: each is kept under its runner, warm,
+// Antigravity CLI's and DeepSeek Harness's processes handed over by the real launcher (cross-engine-harness.ts,
+// SIGUSR2) from the last release on Node to this host and twice on: each is kept under its runner, warm,
 // and the next process takes it up where the one before left it. An idle Antigravity CLI process answers the next turn
 // with no process started again, set to a thinking level asked since; one whose turn a second message took over
 // (steer) ends that turn on the prompt that owns it; a DeepSeek Harness turn under way goes on under the next process
@@ -9,8 +9,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { recordUsage } from "../../../../station/src/store/usage.ts";
-import { Station, Twins, alive, mcp, script, settled, skip, until, type Made } from "./cross-engine-harness.ts";
+import { Station, Twins, alive, mcp, script, settled, skip, skipOld, until, type Engine, type Made } from "./cross-engine-harness.ts";
 
 /// A fake agent of the station's own runtimes, on Node (the test's), its lines logged in `$FAKE_OUT/<name>.log`. Each
 /// prompt names what it does (`do: <name>`): it posts in the thread it was asked in and ends its turn, once
@@ -144,7 +143,7 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
 
 /// The station of `twins`, laid out with Antigravity CLI's and DeepSeek Harness's profiles and fakes beside Claude
 /// Code's, then launched.
-async function warmStation(twins: Twins, kind: "node" | "pion" = "node", cold = false): Promise<Station> {
+async function warmStation(twins: Twins, kind: Engine = "old", cold = false): Promise<Station> {
   const s = await twins.station(kind, { later: true });
   for (const [name, body] of [["agy", fakeAgy], ["dsh", fakeDsh]] as const) {
     writeFileSync(join(s.bin, name), `#!${process.execPath}\n${body}`);
@@ -185,17 +184,17 @@ const starts = (s: Station, name: string) => lines(s, name).filter((l) => l.star
 /// The fakes of `runtime` alive now, by the lines they logged as they started.
 const living = (s: Station, runtime: string) => starts(s, runtime).map((l) => Number(/pid=(\d+)/.exec(l)![1])).filter(alive);
 
-async function hop(twins: Twins, s: Station, to: "node" | "pion", name: string) {
+async function hop(twins: Twins, s: Station, name: string) {
   const before = s.takenOver().at(-1)!;
   const seen = s.takenOver().length;
   const seenMesh = s.meshPorts().length;
   const seenServing = s.memberDoorServing();
-  Twins.layOut(s.app, to);
+  Twins.layOut(s.app, "pion");
   s.child.kill("SIGUSR2");
   await until(`${name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
   await until(`${name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
   await until(`${name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
-  if (to === "pion") await until(`${name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
+  await until(`${name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
   await twins.connect(s);
 }
 
@@ -224,11 +223,7 @@ async function asked(s: Station, made: Made, runtime: string, name: string) {
   assert.deepEqual({ outcome: t.outcome, declared: t.declared }, { outcome: "completed", declared: "all_done" }, `${name}: ${JSON.stringify(t)}`);
 }
 
-const hops: { to: "node" | "pion"; name: string }[] = [
-  { to: "pion", name: "Node → Pion" },
-  { to: "pion", name: "Pion → Pion" },
-  { to: "node", name: "Pion → Node" },
-];
+const hops = ["Node → Pion", "Pion → Pion", "Pion → Pion again"];
 
 /// What the session's process (`pid`) said between the prompts named `from` and `to` (its own lines alone: a station's
 /// probe of the runtime is another process).
@@ -247,7 +242,7 @@ function setEffort(s: Station, key: string, effort: string) {
 
 // Each case has its own stations, control plane, ports and directories.
 describe("warm runners handover", { concurrency: 2 }, () => {
-  test("an idle Antigravity CLI process handed Node → Pion → Pion → Node answers each next turn with no process started again, on the thinking level asked since", { skip, timeout: 240_000 }, async () => {
+  test("an idle Antigravity CLI process handed from the last release on Node to Pion and twice on answers each next turn with no process started again, on the thinking level asked since", { skip: skipOld, timeout: 240_000 }, async () => {
     const twins = new Twins();
     let at = "start";
     try {
@@ -258,20 +253,20 @@ describe("warm runners handover", { concurrency: 2 }, () => {
       await asked(s, made, "agy", "first");
       assert.equal(starts(s, "agy").length, 1, `one process: ${lines(s, "agy").join("\n")}`);
       const pid = living(s, "agy")[0]!;
-      const levels = ["high", "low"];
+      const levels = ["high", "low", "high"];
       for (const [i, h] of hops.entries()) {
-        at = h.name;
-        await hop(twins, s, h.to, h.name);
+        at = h;
+        await hop(twins, s, h);
         // (another thinking level asked of a process this host took up: set in it before the prompt, agy.ts `retune`)
-        const level = h.to === "pion" ? levels[i] : undefined;
-        if (level !== undefined) setEffort(s, made.key, level);
+        const level = levels[i]!;
+        setEffort(s, made.key, level);
         await asked(s, made, "agy", `after-${i}`);
-        assert.equal(starts(s, "agy").length, 1, `${h.name}: no process started again:\n${lines(s, "agy").join("\n")}`);
+        assert.equal(starts(s, "agy").length, 1, `${h}: no process started again:\n${lines(s, "agy").join("\n")}`);
         const said = between(s, "agy", pid, i === 0 ? "first" : `after-${i - 1}`, `after-${i}`);
-        // (no conversation opened again on it either: only its prompt came, with the model set where another was asked)
-        assert.deepEqual(said.filter((l) => /^in (initialize|session\/new|session\/load)/.test(l)), [], `${h.name}: prompted on the session open on it:\n${said.join("\n")}`);
-        if (level !== undefined) assert.ok(said.some((l) => l.startsWith(`set_model gemini-4-neon-${level} `)), `${h.name}: its model set to ${level}:\n${said.join("\n")}`);
-        assert.deepEqual(living(s, "agy"), [pid], `${h.name}: one process alive`);
+        // (no conversation opened again on it either: only its prompt came, with the model set)
+        assert.deepEqual(said.filter((l) => /^in (initialize|session\/new|session\/load)/.test(l)), [], `${h}: prompted on the session open on it:\n${said.join("\n")}`);
+        assert.ok(said.some((l) => l.startsWith(`set_model gemini-4-neon-${level} `)), `${h}: its model set to ${level}:\n${said.join("\n")}`);
+        assert.deepEqual(living(s, "agy"), [pid], `${h}: one process alive`);
       }
       at = "stop";
       s.child.kill("SIGTERM");
@@ -284,7 +279,7 @@ describe("warm runners handover", { concurrency: 2 }, () => {
     }
   });
 
-  test("an Antigravity CLI turn Node handed over after a message took it over (steer) ends here on the prompt that owns it, its first prompt's answer ending nothing", { skip, timeout: 240_000 }, async () => {
+  test("an Antigravity CLI turn the last release on Node handed over after a message took it over (steer) ends here on the prompt that owns it, its first prompt's answer ending nothing", { skip: skipOld, timeout: 240_000 }, async () => {
     const twins = new Twins();
     let at = "start";
     try {
@@ -302,7 +297,7 @@ describe("warm runners handover", { concurrency: 2 }, () => {
       const held = lastTurn(s, made.key);
       assert.equal(held.ended_at, null, `under way: ${JSON.stringify(held)}`);
       at = "Node → Pion";
-      await hop(twins, s, "pion", "Node → Pion");
+      await hop(twins, s, "Node → Pion");
       assert.equal(lastTurn(s, made.key).ended_at, null, "still under way under this host");
       writeFileSync(join(s.out, "release-held-a"), "");
       writeFileSync(join(s.out, "release-held-b"), "");
@@ -323,7 +318,7 @@ describe("warm runners handover", { concurrency: 2 }, () => {
     }
   });
 
-  test("a DeepSeek Harness turn under way handed Node → Pion → Pion → Node goes on on its runner: ended once, its message given once, Node's process started again once for its next turn", { skip, timeout: 240_000 }, async () => {
+  test("a DeepSeek Harness turn under way handed from the last release on Node to Pion and twice on goes on on its runner: ended once, its message given once, Node's process started again once for its next turn", { skip: skipOld, timeout: 240_000 }, async () => {
     const twins = new Twins();
     let at = "start";
     try {
@@ -334,32 +329,32 @@ describe("warm runners handover", { concurrency: 2 }, () => {
       await asked(s, made, "dsh", "first");
       for (const [i, h] of hops.entries()) {
         const name = `held-${i}`;
-        at = `${h.name}: the turn under way`;
+        at = `${h}: the turn under way`;
         const sent = await s.ask("POST", `/threads/${made.thread}/messages`, { text: `do: ${name}` });
         assert.ok(sent.status >= 200 && sent.status < 300, sent.text);
-        await until(`${h.name}: the agent holding its turn`, () => lines(s, "dsh").some((l) => l.startsWith(`prompt ${name} `)), s.tail, 30_000, s.exited);
+        await until(`${h}: the agent holding its turn`, () => lines(s, "dsh").some((l) => l.startsWith(`prompt ${name} `)), s.tail, 30_000, s.exited);
         const held = lastTurn(s, made.key);
-        assert.equal(held.ended_at, null, `${h.name}: under way: ${JSON.stringify(held)}`);
-        at = `${h.name}: handover`;
-        await hop(twins, s, h.to, h.name);
-        assert.equal(lastTurn(s, made.key).ended_at, null, `${h.name}: still under way under the next process`);
-        at = `${h.name}: its end`;
+        assert.equal(held.ended_at, null, `${h}: under way: ${JSON.stringify(held)}`);
+        at = `${h}: handover`;
+        await hop(twins, s, h);
+        assert.equal(lastTurn(s, made.key).ended_at, null, `${h}: still under way under the next process`);
+        at = `${h}: its end`;
         writeFileSync(join(s.out, `release-${name}`), "");
-        await until(`${h.name}: the turn ended with its state`, () => settled(s, made.key), s.tail, 60_000, s.exited);
+        await until(`${h}: the turn ended with its state`, () => settled(s, made.key), s.tail, 60_000, s.exited);
         const db = s.db();
         try {
           const t = db.prepare("SELECT outcome, declared FROM turns WHERE id = ?").get(held.id) as { outcome: string | null; declared: string | null };
-          assert.deepEqual({ ...t }, { outcome: "completed", declared: "all_done" }, `${h.name}: ${JSON.stringify(t)}`);
+          assert.deepEqual({ ...t }, { outcome: "completed", declared: "all_done" }, `${h}: ${JSON.stringify(t)}`);
           const after = db.prepare("SELECT id, kind FROM turns WHERE session_key = ? AND started_at > (SELECT started_at FROM turns WHERE id = ?)").all(made.key, held.id);
-          assert.deepEqual(after, [], `${h.name}: no turn after it (no message given again, no nudge)`);
+          assert.deepEqual(after, [], `${h}: no turn after it (no message given again, no nudge)`);
         } finally {
           db.close();
         }
-        assert.equal(lines(s, "dsh").filter((l) => l.startsWith(`prompt ${name} `)).length, 1, `${h.name}: its message given once`);
+        assert.equal(lines(s, "dsh").filter((l) => l.startsWith(`prompt ${name} `)).length, 1, `${h}: its message given once`);
         // (Node's process goes on to its turn's end, then, its settings told in its open and said nowhere Pion can check,
         // is started again for the next turn: from then on one process, kept by its digest, runner_identity.pion `runs_as`)
-        assert.equal(starts(s, "dsh").length, i === 0 ? 1 : 2, `${h.name}: no process started again but Node's, once:\n${lines(s, "dsh").join("\n")}`);
-        assert.equal(living(s, "dsh").length, 1, `${h.name}: one process alive`);
+        assert.equal(starts(s, "dsh").length, i === 0 ? 1 : 2, `${h}: no process started again but Node's, once:\n${lines(s, "dsh").join("\n")}`);
+        assert.equal(living(s, "dsh").length, 1, `${h}: one process alive`);
       }
       at = "stop";
       s.child.kill("SIGTERM");
@@ -372,14 +367,14 @@ describe("warm runners handover", { concurrency: 2 }, () => {
     }
   });
 
-  test("a DeepSeek Harness process still opening its session as Pion hands over to Pion is ended, never taken up open: its message given once to the next", { skip, timeout: 240_000 }, async () => {
+  test("a DeepSeek Harness process still opening its session as Pion hands over to Pion is ended, never taken up open: its message given once to the next", { skip: skipOld, timeout: 240_000 }, async () => {
     const twins = new Twins();
     let at = "start";
     try {
       await twins.start([]);
       const s = await warmStation(twins);
       at = "Node → Pion";
-      await hop(twins, s, "pion", "Node → Pion");
+      await hop(twins, s, "Node → Pion");
       const made = await opened(s, "dsh", "pd");
       at = "its opening held";
       writeFileSync(join(s.out, "hold-open"), "");
@@ -388,7 +383,7 @@ describe("warm runners handover", { concurrency: 2 }, () => {
       await until("its open asked", () => lines(s, "dsh").some((l) => l.startsWith("open ")), s.tail, 30_000, s.exited);
       const first = Number(/pid=(\d+)/.exec(lines(s, "dsh").find((l) => l.startsWith("open "))!)![1]);
       at = "Pion → Pion";
-      await hop(twins, s, "pion", "Pion → Pion");
+      await hop(twins, s, "Pion → Pion");
       rmSync(join(s.out, "hold-open"), { force: true });
       await until("the message answered by the next", () => lines(s, "dsh").some((l) => l.startsWith("done opened-late ")), s.tail, 60_000, s.exited);
       await until("its turns over with a state", () => settled(s, made.key), s.tail, 60_000, s.exited);
@@ -408,7 +403,7 @@ describe("warm runners handover", { concurrency: 2 }, () => {
     }
   });
 
-  test("a DeepSeek Harness process's settings changed: a new process for its next turn, with a handover between or none", { skip, timeout: 240_000 }, async () => {
+  test("a DeepSeek Harness process's settings changed: a new process for its next turn, with a handover between or none", { skip: skipOld, timeout: 240_000 }, async () => {
     const twins = new Twins();
     let at = "start";
     try {
@@ -424,7 +419,7 @@ describe("warm runners handover", { concurrency: 2 }, () => {
       const opens = () => lines(s, "dsh").filter((l) => l.startsWith("open "));
       // (Node's idle process, its model told in its open and said nowhere Pion can check: started again on the one asked)
       at = "Node → Pion, then changed";
-      await hop(twins, s, "pion", "Node → Pion");
+      await hop(twins, s, "Node → Pion");
       await settle({ model: "deepseek-v4-pro" });
       await asked(s, made, "dsh", "node-left");
       assert.equal(starts(s, "dsh").length, 2, `a new process for Node's:\n${lines(s, "dsh").join("\n")}`);
@@ -436,12 +431,12 @@ describe("warm runners handover", { concurrency: 2 }, () => {
       assert.equal(starts(s, "dsh").length, 3, `a new process here:\n${lines(s, "dsh").join("\n")}`);
       // (a handover between, nothing changed: the same process)
       at = "Pion → Pion, unchanged";
-      await hop(twins, s, "pion", "Pion → Pion");
+      await hop(twins, s, "Pion → Pion");
       await asked(s, made, "dsh", "kept");
       assert.equal(starts(s, "dsh").length, 3, `the same process after the handover:\n${lines(s, "dsh").join("\n")}`);
       // (a handover between, then the settings changed: a new process, as with none)
       at = "Pion → Pion, then changed";
-      await hop(twins, s, "pion", "Pion → Pion again");
+      await hop(twins, s, "Pion → Pion again");
       await settle({ model: "deepseek-v4-flash", effort: "low" });
       await asked(s, made, "dsh", "there");
       assert.equal(starts(s, "dsh").length, 4, `a new process after the handover too:\n${lines(s, "dsh").join("\n")}`);
@@ -491,10 +486,16 @@ describe("warm runners handover", { concurrency: 2 }, () => {
           db.exec("BEGIN IMMEDIATE");
           try {
             db.prepare("UPDATE runtime_sessions SET at=0 WHERE session_key=? AND id=?").run(made.key, old);
-            recordUsage(db, `/synthetic-cache/${made.key}`, { session: made.key, offset: 1, model }, runtime, [[
-              { id: `${runtime === "agy" ? "agy:" : ""}cache-${made.key}`, at, model, subagent: false, fast: false, input: 1, cacheRead: 0, cacheWrite: runtime === "claude" ? context - 1 : 0, cacheWriteLong: 0, output: 0, calls: 1, context, window: null },
-              { turn: null, person: null, thread: null, profile: runtime === "agy" ? "pa" : "cc" },
-            ]]);
+            // (one call as the usage counter keeps it: its row, and the session's recent contexts on its totals row)
+            const id = `${runtime === "agy" ? "agy:" : ""}cache-${made.key}`, profile = runtime === "agy" ? "pa" : "cc", cacheWrite = runtime === "claude" ? context - 1 : 0;
+            db.prepare(`INSERT INTO usage (id, at, session, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, compact_counted)
+              VALUES (?, ?, ?, ?, ?, ?, 0, 0, 1, 0, ?, 0, 0, 1, ?, 1)`).run(id, at, made.key, profile, runtime, model, cacheWrite, context);
+            const recent = { calls: [{ id, turn: null, profile, runtime, model, context, window: null, at, fast: false, cacheWrite, cacheWriteLong: 0 }], turns: [{ id: null, compacted: false }], uncertain: false };
+            const kept = db.prepare("UPDATE usage_totals SET compact_context=? WHERE session=? AND runtime=? AND model=? AND fast=0").run(JSON.stringify(recent), made.key, runtime, model);
+            assert.equal(kept.changes, 1, "the call's totals row");
+            db.prepare(`INSERT INTO usage_minute_scope (session, ws, done, context_runtime, context_model, context_fast)
+              VALUES (?1, (SELECT ws FROM sessions WHERE key=?1), 1, ?2, ?3, 0)
+              ON CONFLICT (session) DO UPDATE SET context_runtime=excluded.context_runtime, context_model=excluded.context_model, context_fast=0`).run(made.key, runtime, model);
             db.exec("COMMIT");
           } catch (error) {
             db.exec("ROLLBACK");

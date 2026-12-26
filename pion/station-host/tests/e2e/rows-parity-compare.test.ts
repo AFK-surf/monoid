@@ -91,6 +91,13 @@ test("a row only one engine wrote is said as that row, not as columns of another
   assert.deepEqual(compare(node, pion).map((d) => d.key), ["turns.kind: differs", "turns: row only in node"]);
 });
 
+test("a table or column only Pion has is no difference; one it lacks is", () => {
+  const t = (...cols: string[]) => ({ cols, pk: ["id"], rows: [Object.fromEntries(cols.map((c) => [c, 1]))] });
+  const node = { turns: t("id", "kind"), gone: t("id") };
+  const pion = { turns: t("id", "made_since"), made_since: t("id") };
+  assert.deepEqual(compare(node, pion).map((d) => d.key), ["turns.kind: column only in node", "gone: table only in node"]);
+});
+
 test("the kept list is held both ways: a difference not listed is new, one listed and gone is closed, each as many times as listed", () => {
   const found = (...keys: string[]) => counted(keys.map((key) => ({ key, node: "", pion: "" })));
   assert.deepEqual(checkKept(found("a"), { a: { why: "why (PR)", rows: 1 } }, "f"), []);
