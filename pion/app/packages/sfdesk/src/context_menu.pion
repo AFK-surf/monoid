@@ -283,7 +283,7 @@ fn context_menu_anchor(v : view::View) -> ((Double, Double, Double, Double), vie
     // A quote or file can be wider than the bubble. Start beside the text when there is room below it.
     if bubble.content_top < by && by - o.y <= min_h && vh - bottom - by >= sf::floating_viewport_pad + min_h {
       // When the click is above, align to the bubble to avoid showing only part of the time.
-      let side_x = if o.y + gap <= by { sf::dmin(bx, o.x + half) } else { x }
+      let side_x = if o.y + gap > by { x } else if o.x + gap + context_menu_w >= bx { bx } else { o.x + half }
       ((side_x, sf::dmax(by, o.y - min_h / 2.0), x + w - side_x, 0.0), .Left, .Start, gap)
     } else {
       ((x, sf::dmin(y + h, o.y + min_h / 2.0), w, 0.0), .Left, .End, gap)
