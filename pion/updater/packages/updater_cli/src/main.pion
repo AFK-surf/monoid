@@ -3022,6 +3022,18 @@ fn watch_slot_trial(
   fresh.trial_build == run_build &&
   fresh.trial_nonce == trial_nonce
 
+  if matched_receipt.is_none() && same_tx {
+    // commit-health may have written health.json during the final sleep or while we held updater.lock
+    // (so its try_lock saw Busy and state.json is still Trial). Re-check under the lock before rolling back.
+    let live = read_matching_health(state_dir, run_build, trial_nonce, child_pid)
+    let running = child_pid > 0L && updater_sys::pid_alive(child_pid)
+    matched_receipt = if live.is_none() && child_pid > 0L && !running {
+      read_exited_trial_health(state_dir, run_build, trial_nonce, child_pid)
+    } else {
+      live
+    }
+  }
+
   match matched_receipt {
     Some(receipt) => {
       let mut commit_rc = 0

@@ -89,6 +89,101 @@ test "launch-slot recovers the last trial's receipt after its watcher stopped" {
   }
 }
 
+test "watch_slot_trial commits a receipt written by a running trial as the deadline elapses" {
+  if updater_sys::os_name() != "windows" {
+    let root = join_path(default_work_dir(), "watch-slot-live-" + updater_sys::random_hex(6))
+    let dir = join_path(root, "state")
+    debug_assert(updater_sys::mkdir_p(dir), "create state directory")
+    for build in [450L, 451L] {
+      let exe = slot_exe_path(root, build, "app")
+      debug_assert(updater_sys::mkdir_p(parent_dir(exe)), "create slot")
+      debug_assert(updater_sys::symlink("/usr/bin/true", exe), "install inert app")
+    }
+    let sleep_bin = if updater_sys::exists("/bin/sleep") { "/bin/sleep" } else { "/usr/bin/sleep" }
+    let live_pid = match updater_sys::spawn_detached(sleep_bin, [sleep_bin, "30"]) {
+      Ok(p) => p
+      Err(e) => panic("spawn live trial failed: " + e)
+    }
+
+    // commit-health wrote health.json as the poll deadline arrived (or while watch_slot_trial held updater.lock).
+    let base = initial_state(450L, now_unix=1L)
+    let staged = mark_staged(base, 451L, join_path(root, "releases/451"), 2L).unwrap_or(base)
+    let trial = set_trial_pid(enter_trial(staged, "nonce-live-451", 3L).unwrap_or(staged), live_pid)
+    let receipt = updater::HealthReceipt::{ build: 451L, pid: live_pid, nonce: "nonce-live-451", recorded_at: 4L }
+    debug_assert(save_state(dir, trial) && save_lkg(dir, 450L), "save active trial")
+    debug_assert(write_text(health_path(dir), health_to_json_string(receipt)), "save receipt")
+
+    let rc = watch_slot_trial(
+      root,
+      dir,
+      "app",
+      "",
+      [],
+      join_path(root, "releases/451"),
+      0L,
+      451L,
+      "nonce-live-451",
+      live_pid,
+    )
+    let still_alive = updater_sys::pid_alive(live_pid)
+    if still_alive {
+      let _ = updater_sys::terminate_pid(live_pid, 1500L)
+    }
+    let after = match load_state_strict(dir) {
+      StateLoad::Loaded(s) => s
+      _ => panic("missing watch_slot_trial result")
+    }
+    let lkg = load_lkg(dir)
+    let _ = updater_sys::rm_rf(root)
+    debug_assert(rc == 0, "watch_slot_trial committed")
+    debug_assert(still_alive, "healthy trial process must not be terminated")
+    debug_assert(after.phase == updater::UpdatePhase::Committed && after.current_build == 451L, state_to_json_string(after))
+    debug_assert(!is_bad_build(after, 451L) && lkg == Some(451L), "keep 451 committed and out of bad_builds")
+  }
+}
+
+test "watch_slot_trial commits a receipt written by a trial that exited as the deadline elapsed" {
+  if updater_sys::os_name() != "windows" {
+    let root = join_path(default_work_dir(), "watch-slot-exited-" + updater_sys::random_hex(6))
+    let dir = join_path(root, "state")
+    debug_assert(updater_sys::mkdir_p(dir), "create state directory")
+    for build in [450L, 451L] {
+      let exe = slot_exe_path(root, build, "app")
+      debug_assert(updater_sys::mkdir_p(parent_dir(exe)), "create slot")
+      debug_assert(updater_sys::symlink("/usr/bin/true", exe), "install inert app")
+    }
+
+    let base = initial_state(450L, now_unix=1L)
+    let staged = mark_staged(base, 451L, join_path(root, "releases/451"), 2L).unwrap_or(base)
+    let trial = set_trial_pid(enter_trial(staged, "nonce-exited-451", 3L).unwrap_or(staged), 2147483647L)
+    let receipt = updater::HealthReceipt::{ build: 451L, pid: 2147483647L, nonce: "nonce-exited-451", recorded_at: 4L }
+    debug_assert(save_state(dir, trial) && save_lkg(dir, 450L), "save exited trial")
+    debug_assert(write_text(health_path(dir), health_to_json_string(receipt)), "save receipt")
+
+    let rc = watch_slot_trial(
+      root,
+      dir,
+      "app",
+      "",
+      [],
+      join_path(root, "releases/451"),
+      0L,
+      451L,
+      "nonce-exited-451",
+      2147483647L,
+    )
+    let after = match load_state_strict(dir) {
+      StateLoad::Loaded(s) => s
+      _ => panic("missing watch_slot_trial exited result")
+    }
+    let lkg = load_lkg(dir)
+    let _ = updater_sys::rm_rf(root)
+    debug_assert(rc == 0, "watch_slot_trial committed exited trial")
+    debug_assert(after.phase == updater::UpdatePhase::Committed && after.current_build == 451L, state_to_json_string(after))
+    debug_assert(!is_bad_build(after, 451L) && lkg == Some(451L), "keep 451 committed and out of bad_builds")
+  }
+}
+
 test "recover commits a watched trial whose receipt was written before it and the watcher exited" {
   if updater_sys::os_name() != "windows" {
     let root = join_path(default_work_dir(), "recover-exited-" + updater_sys::random_hex(6))
