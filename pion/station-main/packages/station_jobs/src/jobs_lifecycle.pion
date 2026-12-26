@@ -601,18 +601,15 @@ fn log_file_job_id(name : String) -> Option[String] {
 }
 
 fn exit_file_job_id(name : String) -> Option[String] {
-  if name.length() == 0 {
-    return None
-  }
-  if station_common::str_has_suffix(name, ".lost") {
-    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 5))
-  } else if station_common::str_has_suffix(name, ".scope") {
-    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 6))
-  } else if station_common::str_has_suffix(name, ".tmp") {
-    Some(station_common::slice_bytes_str(name.to_bytes(), 0, name.length() - 4))
-  } else {
-    Some(name)
-  }
+  if name.length() == 0 { return None }
+  let b = name.to_bytes()
+  let mut end = b.length()
+  if station_common::str_has_suffix(name, ".lost") { end = end - 5 }
+  if end == b.length() && station_common::str_has_suffix(name, ".scope") { end = end - 6 }
+  if end == b.length() && station_common::str_has_suffix(name, ".tmp") { end = end - 4 }
+  let base = station_common::slice_bytes_str(b, 0, end)
+  let id = if station_common::str_has_suffix(base, ".run") { station_common::slice_bytes_str(b, 0, end - 4) } else { base }
+  if id.length() == 0 { None } else { Some(id) }
 }
 
 fn state_file_job_id(name : String) -> Option[String] {
