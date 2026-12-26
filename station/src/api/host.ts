@@ -129,9 +129,31 @@ export const GPU_SAMPLE_MS = 400;
 /// is taken here).
 function soon<T>(what: Promise<T>, ms: number, otherwise: () => T): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    let settled = false;
     // timer: a deadline (a slow look at the machine stood in for by the last)
-    const stop = wall.after(ms, () => resolve(otherwise()));
-    what.then((v) => { stop(); resolve(v); }, (e) => { stop(); reject(e); });
+    const stop = wall.after(ms, () => {
+      if (settled) return;
+      settled = true;
+      try {
+        resolve(otherwise());
+      } catch (e) {
+        reject(e);
+      }
+    });
+    what.then(
+      (v) => {
+        if (settled) return;
+        settled = true;
+        stop();
+        resolve(v);
+      },
+      (e) => {
+        if (settled) return;
+        settled = true;
+        stop();
+        reject(e);
+      },
+    );
   });
 }
 
@@ -210,13 +232,17 @@ export class Host {
         return;
       }
     }
-    this.memSampling ??= platform.host.sample().then((sample) => {
-      const m = sample?.memory;
-      if (m && m.known !== false && typeof m.usedBytes === "number" && typeof m.totalBytes === "number" && m.totalBytes > 0 && m.usedBytes >= 0) {
-        const sampleAt = this.workload.hasMemoryBaseline() ? wall.now() : Math.min(at, wall.now());
-        this.workload.noteMemory(sampleAt, m.usedBytes, m.totalBytes);
-      }
-    }, () => {}).finally(() => { this.memSampling = null; });
+    this.memSampling ??= Promise.resolve()
+      .then(() => platform.host.sample())
+      .then((sample) => {
+        const m = sample?.memory;
+        if (m && m.known !== false && typeof m.usedBytes === "number" && typeof m.totalBytes === "number" && m.totalBytes > 0 && m.usedBytes >= 0) {
+          const sampleAt = this.workload.hasMemoryBaseline() ? wall.now() : Math.min(at, wall.now());
+          this.workload.noteMemory(sampleAt, m.usedBytes, m.totalBytes);
+        }
+      })
+      .catch(() => {})
+      .finally(() => { this.memSampling = null; });
     await this.memSampling;
   }
 
@@ -227,7 +253,7 @@ export class Host {
     const db = this.workloadDb;
     if (!this.workloadFlushReady || db === null || !db.isOpen) {
       if (this.workload.needsMemorySample(at, false)) {
-        void this.sampleMemoryAt(at);
+        void this.sampleMemoryAt(at).catch(() => {});
       }
       return;
     }
@@ -244,7 +270,7 @@ export class Host {
       }
     };
     if (this.workload.needsMemorySample(at, active)) {
-      void this.sampleMemoryAt(at).then(() => flushIfDue(wall.now()));
+      void this.sampleMemoryAt(at).then(() => flushIfDue(wall.now())).catch(() => {});
     } else {
       flushIfDue(at);
     }
@@ -299,23 +325,38 @@ export class Host {
     let stopped = false;
     let reading = false;
     const handleTicks = (at: number, read: Ticks | null) => {
-      this.cpu.note(at, read);
-      this.recordWorkloadBeat(at, read);
+      try {
+        this.cpu.note(at, read);
+        this.recordWorkloadBeat(at, read);
+      } catch {
+        // Never break periodic CPU sampling on a single beat failure.
+      }
     };
     const note = () => {
-      if (reading) return;
-      const ticks = platform.host.cpuTicks();
+      if (stopped || reading) return;
+      let ticks: Ticks | null | Promise<Ticks | null>;
+      try {
+        ticks = platform.host.cpuTicks();
+      } catch {
+        return;
+      }
       if (!(ticks instanceof Promise)) return handleTicks(wall.now(), ticks);
       reading = true;
-      void ticks.then((read) => { if (!stopped) handleTicks(wall.now(), read); }, () => {}).finally(() => (reading = false));
+      void ticks
+        .then((read) => {
+          if (!stopped) handleTicks(wall.now(), read);
+        })
+        .catch(() => {})
+        .finally(() => (reading = false));
     };
     note();
     const stop = wall.every(CPU_EVERY_MS, note); // timer: a sample of this machine (its CPUs)
     return () => {
+      if (stopped) return;
       stopped = true;
       stop();
       stopEgress();
-      void this.flushWorkloadOnShutdown();
+      void this.flushWorkloadOnShutdown().catch(() => {});
     };
   }
 
@@ -332,7 +373,19 @@ export class Host {
       this.info(lang),
       process.env.STILLFAIL_TEST_HOST === "1"
         ? Promise.resolve([{ name: "Test GPU", cores: 4, busy: 0.25 }])
-        : soon(this.gpus.read().catch(() => null), GPU_SAMPLE_MS, () => this.gpus.cached?.() ?? null),
+        : soon(
+            Promise.resolve()
+              .then(() => this.gpus.read())
+              .catch(() => null),
+            GPU_SAMPLE_MS,
+            () => {
+              try {
+                return this.gpus.cached?.() ?? null;
+              } catch {
+                return null;
+              }
+            },
+          ),
     ])
       .then(([info, gpus]) => {
         const egress = this.egress?.now() ?? null;
@@ -355,7 +408,8 @@ export class Host {
   private fresh(): Promise<any> {
     // Ticks the last read saw over a minute ago would make it wait a moment for them to move: those followed are newer.
     const last = this.seen !== null && wall.now() - this.seen.at < 60_000 ? this.seen : (this.cpu.latest() ?? this.seen);
-    this.reading ??= this.read(this.dataDir, last)
+    this.reading ??= Promise.resolve()
+      .then(() => this.read(this.dataDir, last))
       .then(async (parsed) => {
         const { info, needsTicks } = parsed;
         let { seen } = parsed;
