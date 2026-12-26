@@ -89,9 +89,16 @@ export class LoginCardSync {
   }
 
   #try(key: string, owed: Owed): void {
+    if (this.#closed || this.#owed.get(key) !== owed) return;
     owed.stop = null;
     owed.tries++;
-    this.#d.ask(owed.station, owed.request).then(
+    let pending: Promise<Json>;
+    try {
+      pending = Promise.resolve(this.#d.ask(owed.station, owed.request));
+    } catch (error) {
+      pending = Promise.reject(error);
+    }
+    pending.then(
       () => {
         if (this.#owed.get(key) === owed) this.#owed.delete(key);
       },
@@ -100,7 +107,7 @@ export class LoginCardSync {
         // (refused there, that station's word: never told again; not reached: again with a backoff)
         if (error instanceof Refused || owed.tries >= TOLD_TRIES) {
           this.#owed.delete(key);
-          log.warn("logins", "another station's agent was not told of its login", { login: String(owed.request.login), station: owed.station, error: (error as Error).message });
+          log.warn("logins", "another station's agent was not told of its login", { login: String(owed.request.login), station: owed.station, error: error instanceof Error ? error.message : String(error) });
           return;
         }
         const wait = Math.min(TOLD_AGAIN_MOST_MS, TOLD_AGAIN_MS * 2 ** (owed.tries - 1));
@@ -114,7 +121,7 @@ export class LoginCardSync {
   /// it (at most every ASKED_EVERY_MS).
   heard(station: string): void {
     if (this.#closed) return;
-    for (const [key, owed] of this.#owed) {
+    for (const [key, owed] of [...this.#owed]) {
       if (owed.station !== station || owed.stop === null) continue;
       owed.stop();
       this.#try(key, owed);
@@ -123,11 +130,16 @@ export class LoginCardSync {
     const last = this.#asked.get(station);
     if (last !== undefined && now - last < ASKED_EVERY_MS) return;
     this.#asked.set(station, now);
-    void this.askOf(station);
+    void this.askOf(station).catch((error) => {
+      if (!this.#closed) {
+        log.warn("logins", "could not ask another station of its logins", { station, error: error instanceof Error ? error.message : String(error) });
+      }
+    });
   }
 
   /// Asks `station` of the logins the cards here wait on there; closes those it says ended or does not know. How many.
   async askOf(station: string): Promise<number> {
+    if (this.#closed) return 0;
     const waiting = this.#d.cards.waiting(["login"]).filter((c) => c.request.station === station);
     let closed = 0;
     for (const card of waiting) {
@@ -136,10 +148,13 @@ export class LoginCardSync {
       try {
         const answer = await this.#d.ask(station, { method: "login.state", workspace: this.#d.workspaceOf(card.author), login: card.request.id });
         state = answer?.state;
-      } catch {
+      } catch (error) {
+        // Per-card refusal: skip this card and check the remaining waiting cards (matching Pion `login_cards_ask`).
+        if (error instanceof Refused) continue;
         // (a station from before, or not reached: its cards wait as before)
         return closed;
       }
+      if (this.#closed) break;
       if (state === "ended" || state === "unknown") if (this.#d.cards.close(card)) closed++;
     }
     return closed;
@@ -149,6 +164,7 @@ export class LoginCardSync {
     this.#closed = true;
     for (const owed of this.#owed.values()) owed.stop?.();
     this.#owed.clear();
+    this.#asked.clear();
   }
 }
 
@@ -173,14 +189,14 @@ export type LoginCardsWiring = {
 
 export function wireLoginCards(w: LoginCardsWiring): { sync: LoginCardSync; live: (id: string, station: string | null) => boolean; state: (id: unknown, workspace: string | null) => ReturnType<typeof loginState>; close: () => void } {
   const stations = () => w.cloud.peersCurrent
-    ? new Set(w.cloud.memberships().flatMap((m) => [...m.peers, ...w.cloud.rigs(m.workspace)].map((p) => p?.id).filter((id): id is string => typeof id === "string")))
+    ? new Set(w.cloud.memberships().flatMap((m) => [...m.peers, ...w.cloud.rigs(m.workspace)].map((p) => p?.id).filter((id): id is string => typeof id === "string" && id !== "")))
     : null;
   const sync = new LoginCardSync({ cards: w.cards, fibers: w.fibers, here: w.here, stations, login: w.login, workspaceOf: w.workspaceOf, ask: (station, request) => w.bus.ask(station, request) });
   w.bus.heard((peer) => sync.heard(peer));
   // As the station starts none of its own logins runs: their cards are closed (quietly: system-cards.ts `start`).
   w.cards.holds("login", (card) => sync.holds(card));
   // A station gone from the workspace never says its logins ended: their cards here are closed as it goes.
-  let roster = "";
+  let roster: string | null = null;
   const unlisten = w.cloud.listen(() => {
     if (!w.cloud.peersCurrent) return;
     const now = [...(stations() ?? [])].sort().join(",");
