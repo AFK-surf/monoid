@@ -160,8 +160,7 @@ fn debug_device_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Boo
     let set = fn(at : String) {
       // (by the field too: one asked of the device's place at a time)
       if at != "" && !signals::untracked(placing) {
-        d.place_asked.set("set")
-        debug_act(s, d, "screen.location", ({ let pairs : Array[(String, codec::Json)] = [("at", codec::Json::String(at))]; collections::ordered_map_from_array(pairs) }), done())
+        debug_act(s, d, "screen.location", ({ let pairs : Array[(String, codec::Json)] = [("at", codec::Json::String(at))]; collections::ordered_map_from_array(pairs) }), done(), by=(d.place_asked, "set"))
       }
     }
     // (apart from the row under it: their lit grounds never touching)
@@ -174,8 +173,7 @@ fn debug_device_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Boo
     sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.locationSet") }, fn() { set(at.text()) }, icon=fn() { "move" }, busy=setting, disabled=set_waits, loc="src/sfpages/screen_debug_node.pion@stillfail")
     let (clearing, clear_waits) = debug_turns(placing, fn() { d.place_asked.get() == "clear" })
     sf::panel_row_node(g, fn() { sf::t("web-pages.screen.debug.locationClear") }, fn() {
-      d.place_asked.set("clear")
-      debug_act(s, d, "screen.location", collections::ordered_map_new(), done())
+      debug_act(s, d, "screen.location", collections::ordered_map_new(), done(), by=(d.place_asked, "clear"))
     }, icon=fn() { "close" }, busy=clearing, disabled=clear_waits, loc="src/sfpages/screen_debug_node.pion@stillfail")
   }, loc="src/sfpages/screen_debug_node.pion@stillfail")
   let tidying = debug_doing(s, ["screen.statusBar"])
@@ -186,10 +184,7 @@ fn debug_device_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Boo
   let (enrolling, _) = debug_turns(facing, fn() { d.face_asked.get() == "enrol" })
   sf::panel_group_node(t, fn() { sf::t("web-pages.screen.debug.biometrics") }, busy=enrolling, fn(g) {
     // (one asked of its face or finger at a time)
-    debug_choice_node(g, debug_enrolled_labels, fn() { if debug_enrolled(d) { 1 } else { 0 } }, fn(i) {
-      d.face_asked.set("enrol")
-      debug_enrolled_chosen(s, d, i == 1)
-    }, facing)
+    debug_choice_node(g, debug_enrolled_labels, fn() { if debug_enrolled(d) { 1 } else { 0 } }, fn(i) { debug_enrolled_chosen(s, d, i == 1) }, facing)
     // (a face or a finger matched, or not, once one is enrolled)
     g.show(fn() { debug_enrolled(d) }, fn(m) {
       sf::style_node(m, fn() { debug_rows_box() }, loc="src/sfpages/screen_debug_node.pion@stillfail")
@@ -197,8 +192,7 @@ fn debug_device_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Boo
         let (words, what, icon) = one
         let (turns, waits) = debug_turns(facing, fn() { d.face_asked.get() == what })
         sf::panel_row_node(m, fn() { sf::t(words) }, fn() {
-          d.face_asked.set(what)
-          debug_act(s, d, "screen.biometrics", ({ let pairs : Array[(String, codec::Json)] = [("what", codec::Json::String(what))]; collections::ordered_map_from_array(pairs) }), done())
+          debug_act(s, d, "screen.biometrics", ({ let pairs : Array[(String, codec::Json)] = [("what", codec::Json::String(what))]; collections::ordered_map_from_array(pairs) }), done(), by=(d.face_asked, what))
         }, icon=fn() { icon }, busy=turns, disabled=waits, loc="src/sfpages/screen_debug_node.pion@stillfail")
       }
     }, loc="src/sfpages/screen_debug_node.pion@stillfail")
