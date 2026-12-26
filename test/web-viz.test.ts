@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 const components = readFileSync(new URL("../web/src/viz/components.js", import.meta.url), "utf8");
 
 // Run the registered chart with just the nodes it writes, without a browser or layout.
-function chart(type: string, data: object, stacked = false) {
+function chart(type: string, data: object) {
   class Node {
     tag = "";
     attrs: Record<string, string> = {};
@@ -31,15 +31,19 @@ function chart(type: string, data: object, stacked = false) {
   const Chart = elements.get("viz-chart")!;
   const el = new Chart();
   el.attrs = { type, unit: " ms", data: JSON.stringify(data) };
-  if (stacked) el.setAttribute("stacked", "");
   el.draw();
   return el;
 }
 
 test("a stacked bar keeps gains above zero and losses below it even when they cancel", () => {
-  const stack = (values: number[]) => chart("bar", {
-    labels: ["Mon"], series: values.map(value => ({ values: [value] })),
-  }, true);
+  const stack = (values: number[]) => {
+    const bar = chart("bar", {
+      labels: ["Mon"], series: values.map(value => ({ values: [value] })),
+    });
+    bar.setAttribute("stacked", "");
+    bar.draw();
+    return bar;
+  };
   const bar = stack([6, -4, 4, -6]);
   const ticks = bar.all("text").map(t => t.children[0]);
   for (const v of [-10, 0, 10]) assert.ok(ticks.includes(`${v.toLocaleString()} ms`));
