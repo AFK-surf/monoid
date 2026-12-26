@@ -111,7 +111,18 @@ fn Catalog::open_pack(self : Catalog, locator : String, eviction : Bool = false)
   let dir = station_replica::open_bundle(self.key,self.ctx("bundles/v1"),descriptor,range)?
   let pack = CatalogPack::{ path:path, dir:dir, range:range }
   if eviction { return Ok(pack) }
-  if self.opened.length() >= self.opened_limit { self.opened.clear() }
+  if self.opened.length() >= self.opened_limit {
+    if self.snapshot || self.opened_limit >= CATALOG_WARM_OPENED_LIMIT {
+      if self.opened_limit < CATALOG_WARM_OPENED_MAX {
+        self.ensure_warm_opened_capacity(1)
+      }
+      if self.opened.length() >= self.opened_limit {
+        return Ok(pack)
+      }
+    } else {
+      self.opened.clear()
+    }
+  }
   self.opened.set(locator,pack)
   Ok(pack)
 }

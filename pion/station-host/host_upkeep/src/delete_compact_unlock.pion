@@ -529,6 +529,7 @@ fn dcu_warm_compact(
       Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
       Err(_) => { prewrite_aborted = true; [] }
     }
+    if dirty.length() > 0 { cat.ensure_warm_opened_capacity(dirty.length(), force=true) }
     for pair in dirty {
       if allow_yield { (arch.cfg.yield_asks)() }
       if arch.is_stopping() {
