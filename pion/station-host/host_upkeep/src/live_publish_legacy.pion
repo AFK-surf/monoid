@@ -147,10 +147,11 @@ fn live_legacy_read_row(snap : LiveSnapshot, seq_before : Int, key : String) -> 
 }
 
 // Check whether a `newly_written` stored hash already has a prior `c:<stored>` row
-// in the catalog. Returns `Some(true)` when a healthy prior exists (syncing `plan.inv.present`
-// if `snap.mod_seq == plan.mod_seq` so non-contended Phase 2 avoids lock-time S3 I/O),
-// `Some(false)` when no prior exists or the prior object is missing/corrupt (syncing
-// `plan.inv.broken` when uncontended), and `None` on snapshot retry exhaustion.
+// in the catalog, aliasing `plan`'s 7 inventory maps through a single `LiveInvState`
+// view so `live_recheck_entry` keeps `inv`, `verified_*`, and `confirmed_broken_*`
+// in sync for both uncontended and contended Phase 2 paths. Returns `Some(true)` when
+// a healthy prior exists, `Some(false)` when absent or missing/corrupt, and `None`
+// on snapshot retry exhaustion.
 fn live_keeps_prior(
   plan : LivePlan,
   snap : LiveSnapshot,
@@ -162,27 +163,21 @@ fn live_keeps_prior(
     Err(e) => return Err(e)
     Ok(Some(_)) => ()
   }
-  let st = LiveInvState::new()
-  match live_recheck_entry(snap, stored, st) {
-    Ok(()) => {
-      if st.inv.present.contains(stored) {
-        if snap.mod_seq == plan.mod_seq {
-          let _ = plan.inv.broken.remove(stored)
-          plan.inv.present.set(stored, true)
-        }
-        Ok(Some(true))
-      } else {
-        if snap.mod_seq == plan.mod_seq && st.inv.broken.contains(stored) {
-          let _ = plan.inv.present.remove(stored)
-          plan.inv.broken.set(stored, true)
-        }
-        Ok(Some(false))
-      }
-    }
+  let plan_st = LiveInvState::{
+    inv: plan.inv,
+    verified_cas: plan.verified_cas,
+    verified_small: plan.verified_small,
+    verified_c_pages: plan.verified_c_pages,
+    verified_b_pages: plan.verified_b_pages,
+    confirmed_broken_paths: plan.confirmed_broken_paths,
+    confirmed_broken_locators: plan.confirmed_broken_locators,
+  }
+  match live_recheck_entry(snap, stored, plan_st) {
+    Ok(()) => Ok(Some(plan.inv.present.contains(stored)))
     Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => Ok(None)
     Err(e) if live_adopt_prior_pack_missing_or_corrupt(e) => {
+      live_clear_verified(plan_st, stored)
       if snap.mod_seq == plan.mod_seq {
-        let _ = plan.inv.present.remove(stored)
         plan.inv.broken.set(stored, true)
       }
       Ok(Some(false))
