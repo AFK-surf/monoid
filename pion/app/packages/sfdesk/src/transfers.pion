@@ -380,18 +380,8 @@ fn transfer_row(row : view::View, src : sfbase::Source, x : signals::Signal[code
     })
   }
   let tool = fn(k : view::View, name : String, icon : String, label : () -> String) {
-    k.pick(fn() { asking.get() == name }, fn(t, on) {
-      if on {
-        t.box(fn(ring) {
-          ring.width(.Is(Some(transfer_tool_side)), loc="src/sfdesk/transfers.pion@stillfail").height(.Is(Some(transfer_tool_side)), loc="src/sfdesk/transfers.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/transfers.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfdesk/transfers.pion@stillfail") |> ignore
-          sf::spinner_node(ring, size=sf::spinner_inline, loc="src/sfdesk/transfers.pion@stillfail") |> ignore
-        }, loc="src/sfdesk/transfers.pion@stillfail")
-        |> ignore
-      } else {
-        sf::icon_button_node(t, icon, label, fn() { call(name) }, tips?=sf::panel_tips_of(t), size=transfer_tool_side, icon_size=sf::panel_icon_size, loc="src/sfdesk/transfers.pion@stillfail")
-        |> ignore
-      }
-    }, loc="src/sfdesk/transfers.pion@stillfail")
+    sf::icon_button_node(k, icon, label, fn() { call(name) }, tips?=sf::panel_tips_of(k), size=transfer_tool_side, icon_size=sf::panel_icon_size, busy=fn() { asking.get() == name }, loc="src/sfdesk/transfers.pion@stillfail")
+    |> ignore
   }
   let mark = fn() {
     let t = sf::theme()

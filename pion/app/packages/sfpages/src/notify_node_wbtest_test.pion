@@ -155,7 +155,7 @@ test "通知 made once: the badge's tile turned shows at once and its kinds' swi
 }
 
 ///|
-test "通知 made once: the banner's tile turned while that is on its way: a spinner in its place, turned again nothing asked; answered, as the core says" {
+test "通知 made once: the banner's tile turned while that is on its way: a spinner where its state was, turned again nothing asked; answered, as the core says" {
   for case in page_cases {
     let (w, platform) = case
     let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
@@ -172,10 +172,11 @@ test "通知 made once: the banner's tile turned while that is on its way: a spi
     t.draw()
     if !(calls.length() == 1) { panic("assert_eq failed at notify_node_wbtest.mbt:169: " + at) }
     if !(settings::field(Some(calls[0].1), "on") == Some(codec::Json::False)) { panic("assert_eq failed at notify_node_wbtest.mbt:170: " + at) }
-    // (its state's words gone for the spinner)
+    // (its state's words gone for the spinner, as they have made way for it)
+    t.run_for(ui::move_most_ms)
     let tile = t.get(.Button, label=banner).rect
     let in_tile = fn(s : String) {
-      collections::arr_iter(t.words()).any(fn(x) { x.0 == s && x.1 >= tile.0 && x.1 < tile.0 + tile.2 && x.2 >= tile.1 && x.2 < tile.1 + tile.3 })
+      collections::arr_iter(t.words()).any(fn(x) { x.0 == s && x.5 > 0.0 && x.1 >= tile.0 && x.1 < tile.0 + tile.2 && x.2 >= tile.1 && x.2 < tile.1 + tile.3 })
     }
     if !(!in_tile(sf::t("web-pages.notifications.on")) && !in_tile(sf::t("web-pages.notifications.off"))) { panic("assertion failed at notify_node_wbtest.mbt:176: " + at) }
     t.click(.Button, label=banner)
@@ -186,6 +187,7 @@ test "通知 made once: the banner's tile turned while that is on its way: a spi
     (calls[0].2)(Ok(codec::Json::Object(collections::ordered_map_new())))
     t.draw()
     if !(t.get(.Button, label=banner).pressed == Some(false)) { panic("assertion failed: \{at}: the old value shown between the answer and the topic") }
+    t.run_for(ui::move_most_ms)
     if !(!settings::notify_sending.get() && in_tile(sf::t("web-pages.notifications.off"))) { panic("assertion failed: \{at}: spinner kept running after notify.set answered") }
     notify.set(notify_with(notify.get(), [("on", codec::Json::False)]))
     t.draw()

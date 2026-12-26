@@ -261,15 +261,9 @@ fn foot_live_node(line : view::View, src : sfbase::Source) -> Unit {
     }, look=sf::ChipLook::Row, loc="src/sfdesk/lists.pion@stillfail"),)
   }, loc="src/sfdesk/lists.pion@stillfail")
   |> ignore
-  // (the one's ×, always there: nothing else closes it here)
-  // (its end on its way: a ring in the ×'s place, as wide)
-  let ending_doing = fn() { sfpages::remote_live_ending(src, rows) }
-  line.show(ending_doing, fn(x) {
-    x.width(.Is(Some(ui::Space::S8.px())), loc="src/sfdesk/lists.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/lists.pion@stillfail") |> ignore
-    sf::spinner_node(x, size=foot_live_close_icon, loc="src/sfdesk/lists.pion@stillfail") |> ignore
-  }, loc="src/sfdesk/lists.pion@stillfail")
-  line.show(fn() { rows().length() == 1 && !ending_doing() }, fn(x) {
-    sf::icon_button_node(x, "close", fn() { sfpages::remote_live_end_label(rows) }, fn() { sfpages::remote_live_end_one(src, rows) }, size=ui::Space::S8.px(), icon_size=foot_live_close_icon, disabled=ending_doing, loc="src/sfdesk/lists.pion@stillfail") |> ignore
+  // (the one's ×, always there: nothing else closes it here, and it is gone as it is pressed)
+  line.show(fn() { rows().length() == 1 }, fn(x) {
+    sf::icon_button_node(x, "close", fn() { sfpages::remote_live_end_label(rows) }, fn() { sfpages::remote_live_end_one(src, rows) }, size=ui::Space::S8.px(), icon_size=foot_live_close_icon, loc="src/sfdesk/lists.pion@stillfail") |> ignore
   }, loc="src/sfdesk/lists.pion@stillfail")
   line.owns(fn() {
     if shown.v > 0 {
@@ -432,12 +426,6 @@ fn archive_restore(src : sfbase::Source, it : core_bus::TypedArchiveItem) -> Uni
 }
 
 ///|
-/// Whether an archived chat's putting back or deleting is under way (the core's `doing`).
-fn archive_doing(src : sfbase::Source, station : String, session : String) -> Bool {
-  sfbase::core_doing(src, ["chat.archive"], [("station", station), ("session", session)]) || sfbase::core_doing(src, ["session.delete"], [("station", station), ("key", session)])
-}
-
-///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: arch_field_box
 
@@ -450,11 +438,8 @@ fn archive_doing(src : sfbase::Source, station : String, session : String) -> Bo
 // moved to 00_init_order.pion: arch_clock
 
 ///|
-/// Their marks (14; turning, 12).
+/// Their marks (14).
 // moved to 00_init_order.pion: arch_icon
-
-///|
-// moved to 00_init_order.pion: arch_spin
 
 ///|
 // kept across runs: a value (no field of it changes)

@@ -1,0 +1,154 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfpages"
+import "signals"
+import "ui"
+import "view"
+
+// The app's keys of an icon as what they do goes, each in the window it is in: a spinner where its icon was, it and every
+// other key of the window where they were.
+
+///|
+/// What shows in `r` of `t`: the middle of its icon (of all its strokes cover), and of its spinner.
+fn key_shows(t : ui::Tester, r : (Double, Double, Double, Double)) -> (Option[(Double, Double)], Option[(Double, Double)]) {
+  let holds = fn(x : Double, y : Double) { x > r.0 && x < r.0 + r.2 && y > r.1 && y < r.1 + r.3 }
+  let icon = collections::arr_filter(t.drawn_shapes(), fn(s) { (s.5 & 0xFFL) > 0L && holds(s.0 + s.2 / 2.0, s.1 + s.3 / 2.0) })
+  let arcs = collections::arr_filter(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && holds(a.0, a.1) })
+  let over = fn(at : ((Double, Double, Double, Double, Double, Int64)) -> (Double, Double)) {
+    (collections::arr_fold(icon, 1.0e9, fn(k, s) { sf::dmin(k, at(s).0) }) + collections::arr_fold(icon, 0.0, fn(k, s) { sf::dmax(k, at(s).0 + at(s).1) })) / 2.0
+  }
+  (if icon.is_empty() { Option::None } else { Some((over(fn(s) { (s.0, s.2) }), over(fn(s) { (s.1, s.3) }))) }, if arcs.is_empty() { Option::None } else { Some((arcs[0].0, arcs[0].1)) })
+}
+
+///|
+/// The key `key` finds in `t` as what it does is put on its way by `go`: every key of the window where it was on every
+/// frame, then a spinner alone where its icon was.
+fn key_turns(t : ui::Tester, tag : String, key : () -> ui::SemNode, go : () -> Unit) -> Unit {
+  guard key_shows(t, key().rect) is (Some(icon), Option::None) else { panic(tag + ": at rest, not its icon alone") }
+  let places = fn() { collections::arr_map(t.all(.Button), fn(b) { b.rect }) }
+  let at = places()
+  go()
+  let end = t.time() + ui::move_most_ms
+  while t.time() < end {
+    t.frame()
+    if places() != at { panic(tag + ": something moved as it was asked") }
+  }
+  guard key_shows(t, key().rect) is (Option::None, Some(turning)) else { panic(tag + ": at work, not a spinner alone") }
+  if (turning.0 - icon.0).abs() > 1.0 || (turning.1 - icon.1).abs() > 1.0 { panic("\{tag}: its spinner at \{turning.0},\{turning.1}, its icon was at \{icon.0},\{icon.1}") }
+}
+
+///|
+/// The key `key` finds in `t`, at work, pressed: said to take none, and nothing done by it, `calls` as they were, every
+/// key of the window where it was.
+fn key_pressed_still(t : ui::Tester, tag : String, key : () -> ui::SemNode, calls : Array[Made]) -> Unit {
+  if !key().disabled { panic(tag + ": at work, not said so") }
+  let (x, y, w, h) = key().rect
+  // (the hand on it first: what a hand there does is not the press's)
+  t.move_to(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  let places = fn() { collections::arr_map(t.all(.Button), fn(b) { "\{b.label} \{b.rect.0},\{b.rect.1} \{b.rect.2}x\{b.rect.3}" }) }
+  let (at, asked) = (places(), calls.length())
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  let now = places()
+  if now != at { panic("\{tag}: pressed while at work, not as it was: " + collections::arr_filter(now, fn(b) { !at.contains(b) }).join("; ") + " / was " + collections::arr_filter(at, fn(b) { !now.contains(b) }).join("; ")) }
+  if key_shows(t, key().rect).1 is Option::None { panic(tag + ": pressed while at work, its spinner gone") }
+  if calls.length() != asked { panic("\{tag}: pressed while at work, asked \{calls[asked].name}") }
+}
+
+///|
+test "a key of an icon, what it does on its way (a chat's 归档 on a phone, its agent's stop by the composer on 大屏 and 中屏, a job's stop in the 任务 tab, the Workers' own model's ×): a spinner where its icon was, it and every other key where they were on every frame, pressed by nothing" {
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let on_way = wide_bar_edit("doing", fn(_) { doing.get() })
+  let said = fn(call : String, id : String) { fn() { doing.set(doing_said(call, [("station", "ws1/st1"), ("id", id)])) } }
+  // (one the app itself keeps as under way: asked of a core that never answers)
+  let held = fn(key : String) { fn() { sfbase::act(sfbase::made_source(call=fn(_, _, _) { }), "", key, "x", codec::Json::Null) } }
+  let named = fn(t : ui::Tester, label : String) { fn() { t.get(.Button, label=label) } }
+  let agent_stop = fn(w : Double) {
+    fn(calls : Array[Made]) {
+      let t = wide_bar_at(calls, w=w, over=wide_bar_both(wide_bar_click_model(true), wide_bar_agent_status("running")))
+      let key = fn() { collections::arr_filter(t.all(.Button, label=sf::t("web-pages.chat.stopTurn")), fn(b) { b.rect.1 > 400.0 && b.rect.3 < 40.0 })[0] }
+      (t, key, held(sfpages::agent_stop_key(cam_ref, "s-c1")))
+    }
+  }
+  let cases : Array[(String, (Array[Made]) -> (ui::Tester, () -> ui::SemNode, () -> Unit))] = [
+    ("a chat's 归档", fn(_) {
+      let (t, _) = chat_bar_node_tester("整理发布清单", archivable=true)
+      (t, named(t, sfbase::tr("android-chat.archive")), held("archive/ws1/st1/s-c1"))
+    }),
+    ("its agent's stop, 大屏", agent_stop(1280.0)),
+    ("its agent's stop, 中屏", agent_stop(720.0)),
+    ("a job's stop", fn(calls) {
+      let t = wide_bar_at(calls, mode="chat-jobs-task-side", over=on_way)
+      (t, named(t, sf::t("web-main.jobs.stop")), said("job.stop", "j-pack"))
+    }),
+    ("the Workers' ×", fn(calls) {
+      let t = wide_bar_at(calls, mode="settings-connect-comma", over=on_way)
+      settings::fixture_runs_none("gpt-6.2-sol")
+      sfbase::open_setting("connect:ws1/st1#k1")
+      t.draw()
+      t.run_for(ui::move_most_ms)
+      (t, named(t, sf::t("web-pages.connect.workerBindClear")), said("connect.put", "k1"))
+    }),
+  ]
+  for case in cases {
+    let (tag, make) = case
+    doing.set(Option::None)
+    let calls : Array[Made] = []
+    let (t, key, go) = make(calls)
+    key_turns(t, tag, key, go)
+    key_pressed_still(t, tag, key, calls)
+  }
+}
+
+///|
+test "the microphone, its hearing being opened: a spinner where its icon was, it and what is beside it where they were on every frame" {
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  for platform in [2, 0] {
+    doing.set(Option::None)
+    let t = speech_rig(platform, over=wide_bar_edit("doing", fn(_) { doing.get() })).t
+    key_turns(t, "the microphone (\{platform})", fn() { t.get(.Button, label=sf::t("web-main.composer.speech.label")) }, fn() { doing.set(doing_said("plugin.stt.start", [])) })
+  }
+}
+
+///|
+test "大屏's 已归档 list, a chat of it being put back or deleted, the hand on its row or gone: that key turning where its icon was, the other faded, both where they were on every frame; a press on either asks nothing, nor opens the chat under them" {
+  // (the first open beside the list: the second's the one put back or deleted)
+  let (first, title) = ("整理上个月的发票", "试一下新的图标尺寸")
+  let row = fn(id : String, title : String) {
+    settings::obj([("station", settings::str("ws1/st1")), ("id", settings::str(id)), ("session", settings::str("s-" + id)), ("title", settings::str(title)), ("last", settings::str("说完了")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", settings::str("14:05")), ("how", settings::str("手动归档")), ("deletable", codec::Json::True)])
+  }
+  let archive = settings::obj([("days", codec::Json::Array([settings::obj([("label", settings::str("今天")), ("items", codec::Json::Array([row("a1", first), row("a2", title)]))])])), ("errors", codec::Json::Array([])), ("wait", settings::obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)]))])
+  let name = fn(word : String) { sf::t("web-pages.archive." + word + "Named", args=[("title", title)]) }
+  for case in [("restore", "delete", "chat.archive", "session"), ("delete", "restore", "session.delete", "key")] {
+    let (its, other, call, of) = case
+    for stays in [true, false] {
+      let tag = "\{call}, stays=\{stays}"
+      let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+      let calls : Array[Made] = []
+      let t = wide_bar_at(calls, mode="home", over=wide_bar_both(wide_bar_edit("archive", fn(_) { Some(archive) }), wide_bar_edit("doing", fn(_) { doing.get() })))
+      sfbase::app.nav.push(.Archived)
+      t.frame()
+      t.run_for(ui::move_most_ms)
+      if open_title() != first { panic(tag + ": the first not open beside the list") }
+      let (x, y) = collections::arr_filter(t.locate(title), fn(p) { p.0 < 300.0 })[0]
+      t.move_to(x, y)
+      t.run_for(ui::move_most_ms)
+      let key = fn() { t.get(.Button, label=name(its)) }
+      let faded = fn() { t.get(.Button, label=name(other)) }
+      key_turns(t, tag, key, fn() {
+        doing.set(doing_said(call, [("station", "ws1/st1"), (of, "s-a2")]))
+        if !stays { t.move_to(900.0, 700.0) }
+      })
+      if !(key_shows(t, faded().rect) is (Some(_), Option::None)) || !faded().disabled { panic(tag + ": the other not its icon alone, or not said to take none") }
+      key_pressed_still(t, tag, key, calls)
+      let (fx, fy, fw, fh) = faded().rect
+      t.tap(fx + fw / 2.0, fy + fh / 2.0)
+      t.run_for(ui::move_most_ms)
+      if collections::arr_any(calls, fn(c) { c.name == "chat.archive" || c.name == "session.delete" }) || open_title() != first { panic(tag + ": the other pressed, something asked or the chat opened") }
+    }
+  }
+}

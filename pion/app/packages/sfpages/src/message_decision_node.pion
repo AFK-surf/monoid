@@ -975,8 +975,6 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
         .row(.Is(true), loc="src/sfpages/message_decision_node.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
-        // (its change on its way to the station: a ring before it)
-        at.show(fn() { sfbase::doing(doing()) }, fn(r) { sf::spinner_node(r, size=sf::spinner_size, loc="src/sfpages/message_decision_node.pion@stillfail") |> ignore }, loc="src/sfpages/message_decision_node.pion@stillfail")
         let cn = composing_node.untracked()
         sf::capsule_chooser_node(at, fn() {
           if collections::opt_map(cold(), fn(c) { c.3 }).unwrap_or(false) {
@@ -993,7 +991,7 @@ fn chat_cache_cold_node(v : view::View, src : sfbase::Source, here : MessageNode
             let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(th_st)), ("key", codec::Json::String(session)), ("afresh", (if next { codec::Json::True } else { codec::Json::False }))]))
             sfbase::act(src, sf::t(words), doing(), "session.settings", params)
           }
-        }, side=view::Side::Top, disabled=held, on_open=fn(on) {
+        }, side=view::Side::Top, disabled=held, busy=fn() { sfbase::doing(doing()) }, on_open=fn(on) {
           if on {
             cn.choosing_cache.set(key, true)
           } else if cn.choosing_cache.contains(key) {

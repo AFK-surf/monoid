@@ -5,18 +5,20 @@ import "ui"
 import "view"
 
 // The composer's send as a node (send_button_node): pressed only while it can go, read out so; its ground the old
-// send's at rest each way and eased from one to the other from the moment it changed; a ring turning in place of its
-// arrow while a new chat is made.
+// send's at rest each way and eased from one to the other from the moment it changed; as it was, a spinner in its
+// arrow's place, while a new chat is made.
 
 ///|
 /// A window holding one send, as `ready` and `starting` say, its presses counted in `pressed`.
-fn send_tester(ready : signals::Signal[Bool], starting : signals::Signal[Bool], pressed : signals::Ref[Int], icon_now? : () -> String) -> ui::Tester {
+fn send_tester(ready : signals::Signal[Bool], starting : signals::Signal[Bool], pressed : signals::Ref[Int], icon_now? : () -> String, comma? : Bool) -> ui::Tester {
   let icon_now = match icon_now { Some(x) => x, None => fn() { "arrow-up" } }
 
   let t = ui::Tester::new(fn(_c) { }, w=200.0, h=160.0, platform=0, loc="src/controls/send_button_node_wbtest.mbt:13:11-13:69@ui")
   set_dark(Some(false))
   ui::set_tree_theme(ui_theme_now)
   ui::set_view_app(fn(root) {
+    // (the look set as the tree is made: a Tester puts it back as it starts)
+    set_comma_look(comma.unwrap_or(false))
     root.box(fn(page) {
       page.pad(.Is(24.0), loc="src/controls/send_button_node_wbtest.mbt:18:7-18:25@ui").lines_up(.Is(Some(view::Along::Start)), loc="src/controls/send_button_node_wbtest.mbt:18:7-18:51@ui") |> ignore
       send_button_node(page, fn() { "发送" }, fn() { ready.get() }, fn() { starting.get() }, fn() { pressed.v += 1 }, icon_now=icon_now, loc="src/controls/send_button_node_wbtest.mbt:19:7-19:129@ui") |> ignore
@@ -97,30 +99,47 @@ test "send: its ground the old send's at rest each way, eased from one to the ot
 }
 
 ///|
-/// What is drawn in the middle of the send, traced to where it was made (Tester::sources_at).
-fn send_middle_made(t : ui::Tester) -> String {
-  match collections::arr_iter(t.semantics()).find_first(fn(s) { s.role == view::Role::Button }) {
-    Some(b) => {
-
-      let (x, y, w, h) = b.rect
-      t.sources_at(x + w / 2.0, y + h / 2.0)
+test "send at work (a new chat made for what was sent, nothing left to send): its ground as it was on every frame, a spinner in its arrow's ink where that was; pressed by nothing, not shaken, said so; done, as one that cannot go, its arrow back" {
+  for comma in [false, true] {
+    let ready = signals::signal(true, same=fn(a, b) { a == b })
+    let starting = signals::signal(false, same=fn(a, b) { a == b })
+    let pressed = signals::ref_new(0)
+    let t = send_tester(ready, starting, pressed, comma=comma)
+    let tag = "comma=\{comma}"
+    let at = t.get(.Button, label="发送").rect
+    let ground = send_drawn_ground(t)
+    guard bw_icon(t, at) is Some((_, _, ink)) else { panic("\{tag}: at rest, no arrow") }
+    let steady = fn() {
+      if t.get(.Button, label="发送").rect != at || send_drawn_ground(t) != ground { panic("\{tag}: at work, moved, or its ground not as it was") }
+      if bw_icon(t, at) is Some(_) && bw_shown(t, at).1 is Some(_) { panic("\{tag}: its arrow and its spinner one over the other") }
     }
-    _ => { { panic("abort: fail at send_button_node_wbtest.mbt:97: no send") } }
+    starting.set(true)
+    ready.set(false)
+    bw_frames(t, 300.0, steady)
+    bw_in_place(t, at, at, theme().round.glyph * icon_spin_share, tag)
+    if bw_icon(t, at) is Some(_) || bw_spin_ink(t) != ink { panic("\{tag}: at work, its arrow still there, or its spinner not in its ink") }
+    if !t.get(.Button, label="发送").disabled { panic("\{tag}: at work, said to be pressed") }
+    t.tap(at.0 + at.2 / 2.0, at.1 + at.3 / 2.0)
+    bw_frames(t, 300.0, steady)
+    if pressed.v != 0 { panic("\{tag}: at work, pressed") }
+    starting.set(false)
+    t.run_for(past_button_ms)
+    if send_drawn_ground(t) != send_ground(0.0, 0.0) || bw_icon(t, at) is None || bw_shown(t, at).1 is Some(_) { panic("\{tag}: done, not as one that cannot go") }
   }
+  set_comma_look(false)
 }
 
 ///|
-test "send: a ring turning in place of its arrow while a new chat is made, the arrow back after" {
-  let ready = signals::signal(true, same=fn(a, b) { a == b })
-  let starting = signals::signal(false, same=fn(a, b) { a == b })
-  let t = send_tester(ready, starting, signals::ref_new(0))
-  if !(send_middle_made(t).contains("ui/src/controls/tool_node.pion")) { panic("assertion failed at send_button_node_wbtest.mbt:107: no arrow: \{send_middle_made(t)}") }
-  starting.set(true)
-  t.draw()
-  if !(send_middle_made(t).contains("ui/src/controls/waiting.pion")) { panic("assertion failed at send_button_node_wbtest.mbt:110: no ring: \{send_middle_made(t)}") }
-  starting.set(false)
-  t.draw()
-  if !(send_middle_made(t).contains("ui/src/controls/tool_node.pion")) { panic("assertion failed at send_button_node_wbtest.mbt:113: the arrow not back: \{send_middle_made(t)}") }
+test "send: the keys come to it while it can go, not while it cannot or is at work" {
+  for comma in [false, true] {
+    for c in [(true, false), (false, false), (true, true), (false, true)] {
+      let (ready, starting) = c
+      let t = send_tester(signals::signal(ready), signals::signal(starting), signals::ref_new(0), comma=comma)
+      t.tab()
+      if t.focus_said().contains("发送") != (ready && !starting) { panic("comma=\{comma} ready=\{ready} at work=\{starting}: the keys' focus on \"\{t.focus_said()}\"") }
+    }
+  }
+  set_comma_look(false)
 }
 
 ///|
@@ -140,10 +159,9 @@ test "send that cannot go: its ground told apart from its arrow (2.1 to 1 and mo
 ///|
 test "send: disabled cursor is Arrow and ready cursor is pressed_shape in both default and comma looks" {
   for comma in [false, true] {
-    set_comma_look(comma)
     let ready = signals::signal(false, same=fn(a, b) { a == b })
     let starting = signals::signal(false, same=fn(a, b) { a == b })
-    let t = send_tester(ready, starting, signals::ref_new(0))
+    let t = send_tester(ready, starting, signals::ref_new(0), comma=comma)
     let rect = match t.query(.Button, label="发送") { Some(b) => b.rect; None => panic("no send") }
     let (cx, cy) = (rect.0 + rect.2 / 2.0, rect.1 + rect.3 / 2.0)
     t.move_to(cx, cy)

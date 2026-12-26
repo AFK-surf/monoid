@@ -1,5 +1,5 @@
 import "collections"
-import "glass"
+import "signals"
 import "ui"
 import "view"
 
@@ -14,16 +14,18 @@ import "view"
 /// it is saved; `tags` (its runtimes: what it is); `lines` of what it is and where; how it stands under them (`state`),
 /// what it does at the end of its name's line (`actions`); `dot` (a state's: online, offline …; "" none) before its
 /// first line, `state` only while `state_shown` says, what is wrong with it under all of them (`warnings`: its words,
-/// red or else amber). Wide: its mark 32 on its name's line with a pencil and what it does after it, the lines under
-/// them from the mark's start. Narrow: its mark, its name and what it does
-/// in one line (what it does on back's line over it where the page puts back there: head_back_holds), the name a size
-/// under the page's large title on as many lines as it takes, pressed to rename it; its tags and lines under them.
+/// red or else amber). Wide: its mark 32 on its name's line with a pencil (at work while `busy`) and what it does after
+/// it, the lines under them from the mark's start. Narrow: its mark (a spinner in its place while `busy`), its name and
+/// what it does in one line (what it does on back's line over it where the page puts back there: head_back_holds), the
+/// name a size under the page's large title on as many lines as it takes, pressed to rename it; its tags and lines under
+/// them.
 /// `mark_press`: its mark pressed to do something (what it is called, what is done: a station's managers pick its
 /// mark), a block pressed as a whole (action_box_node); else nothing to press.
 
 pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, name : () -> String, rename? : () -> Unit, renames? : () -> Bool, rename_label? : () -> String, busy? : () -> Bool, tags? : (view::View) -> Unit, lines? : () -> Array[String], state? : (view::View) -> Unit, actions? : (view::View) -> Unit, dot? : () -> String, state_shown? : () -> Bool, warnings? : () -> Array[(String, Bool)], mark_press? : (() -> String, () -> Unit), loc~ : String = "") -> Unit {
   let renames = match renames { Some(v) => v, None => fn() { true } }
   let rename_label = match rename_label { Some(v) => v, None => fn() { "" } }
+  let work = busy
   let busy = match busy { Some(v) => v, None => fn() { false } }
   let lines = match lines { Some(v) => v, None => fn() { [] } }
   let dot = match dot { Some(v) => v, None => fn() { "" } }
@@ -31,11 +33,18 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
   let warnings = match warnings { Some(v) => v, None => fn() { [] } }
 
   let narrow = look_node(parent) is .Narrow
-  // (its mark in `holder`, in its box of `look`, `side` its side: pressed as a whole where it is pressed)
-  let mark_in = fn(holder : view::View, look : () -> ui::Style, side : Double) {
+  // (its mark in `holder`, in its box of `look`, `side` its side: pressed as a whole where it is pressed; while `works`
+  // says so a spinner where it was, half its box across, that as it was)
+  let mark_in = fn(holder : view::View, look : () -> ui::Style, side : Double, works : Option[() -> Bool]) {
     let drawn = fn(m : view::View) {
       style_node(m, look, loc="src/controls/own_head_node.pion@ui")
-      mark(m, side)
+      match works {
+        Some(b) => {
+          let seen = m.box(fn(i) { mark(i, side) }, loc="src/controls/own_head_node.pion@ui")
+          icon_at_work_node(m, seen, side / 2.0, fn() { theme().p.text }, b, loc="src/controls/own_head_node.pion@ui")
+        }
+        Option::None => mark(m, side)
+      }
     }
     match mark_press {
       Some((label, press)) => action_box_node(holder, label, fn(_) { press() }, drawn, loc="src/controls/own_head_node.pion@ui") |> ignore
@@ -94,7 +103,7 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
       style_node(h, fn() { if state is Option::None || !state_shown() { head_narrow().then(head_narrow_foot()) } else { head_narrow() } }, loc="src/controls/own_head_node.pion@ui")
       h.box(fn(top) {
         style_node(top, fn() { head_top_narrow() }, loc="src/controls/own_head_node.pion@ui")
-        mark_in(top, fn() { head_mark_narrow() }, head_mark_narrow_side)
+        mark_in(top, fn() { head_mark_narrow() }, head_mark_narrow_side, work)
         top.box(fn(words) {
           style_node(words, fn() { pg_row_words }, in_row=true, loc="src/controls/own_head_node.pion@ui")
           words.shrink(.Is(1.0), loc="src/controls/own_head_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/own_head_node.pion@ui") |> ignore
@@ -119,7 +128,6 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
             |> ignore
             Option::None => words.box(name_words, loc="src/controls/own_head_node.pion@ui") |> ignore
           }
-          words.show(busy, fn(s) { spinner_node(s, size=spinner_inline, loc="src/controls/own_head_node.pion@ui") |> ignore }, loc="src/controls/own_head_node.pion@ui")
         }, loc="src/controls/own_head_node.pion@ui")
         |> ignore
         top.show(fn() { !at_back() }, end, loc="src/controls/own_head_node.pion@ui")
@@ -135,16 +143,20 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
     // its mark, its name and what it does on the name's line, the lines under them from the mark's start
     h.box(fn(row) {
       style_node(row, fn() { head_name_row() }, loc="src/controls/own_head_node.pion@ui")
-      mark_in(row, fn() { head_mark_wide() }, head_mark_wide_side)
+      mark_in(row, fn() { head_mark_wide() }, head_mark_wide_side, Option::None)
       row.box(fn(l) {
         style_node(l, fn() { head_name_line().then(head_name_grow()) }, in_row=true, loc="src/controls/own_head_node.pion@ui")
         l.shrink(.Is(1.0), loc="src/controls/own_head_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/own_head_node.pion@ui") |> ignore
         // (short of room, its name is cut short, what follows it kept)
         words_node(l, name, fn() { head_name_wide }, loc="src/controls/own_head_node.pion@ui").shrink(.Is(1.0), loc="src/controls/own_head_node.pion@ui") |> ignore
-        l.show(busy, fn(s) { spinner_node(s, size=spinner_inline, loc="src/controls/own_head_node.pion@ui") |> ignore }, loc="src/controls/own_head_node.pion@ui")
+        // (its pencil at work where it stands; a ring after its name where it has none, nothing beside it to move)
+        let turns = fn(at : () -> Bool) { l.show(at, fn(s) { spinner_node(s, size=spinner_inline, loc="src/controls/own_head_node.pion@ui") |> ignore }, loc="src/controls/own_head_node.pion@ui") }
         match rename {
-          Some(f) => l.show(renames, fn(e) { icon_action_node(e, "edit", rename_label, f, loc="src/controls/own_head_node.pion@ui") |> ignore }, loc="src/controls/own_head_node.pion@ui")
-          Option::None => ()
+          Some(f) => {
+            turns(fn() { busy() && !renames() })
+            l.show(renames, fn(e) { icon_action_node(e, "edit", rename_label, f, busy?=work, loc="src/controls/own_head_node.pion@ui") |> ignore }, loc="src/controls/own_head_node.pion@ui")
+          }
+          Option::None => turns(busy)
         }
       }, loc="src/controls/own_head_node.pion@ui")
       |> ignore
@@ -163,12 +175,12 @@ pub fn own_head_node(parent : view::View, mark : (view::View, Double) -> Unit, n
 ///|
 /// A button of a mark alone (icon_action's, as a node: a head's rename, check again, ⋯) in `parent`, said to be
 /// `label`: as wide as the native input's hand needs (a finger's 44, a pointer's 32); `press` done as it is pressed,
-/// while it is not `disabled`. The node.
+/// while it is not `disabled`. `busy`: icon_button_node's. The node.
 
-pub fn icon_action_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, disabled? : () -> Bool, tips? : TipLayer, loc~ : String = "") -> view::View {
+pub fn icon_action_node(parent : view::View, icon : String, label : () -> String, press : () -> Unit, disabled? : () -> Bool, busy? : () -> Bool, tips? : TipLayer, loc~ : String = "") -> view::View {
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
-  icon_action_by(loc=loc, parent, icon, label, fn(_) { press() }, disabled, tips)
+  icon_action_by(loc=loc, parent, icon, label, fn(_) { press() }, disabled, tips, busy?=busy)
 }
 
 ///|
@@ -185,12 +197,12 @@ pub fn page_action_node(parent : view::View, icon : String, label : () -> String
 
 ///|
 /// icon_action_node's button that opens what goes beside it (a ⋯'s menu): `open` given the button itself as it is
-/// pressed, where it is placed then.
+/// pressed, where it is placed then. `busy`: while what was chosen there is on its way.
 
-pub fn icon_action_opens_node(parent : view::View, icon : String, label : () -> String, open : (view::View) -> Unit, disabled? : () -> Bool, tips? : TipLayer, loc~ : String = "") -> view::View {
+pub fn icon_action_opens_node(parent : view::View, icon : String, label : () -> String, open : (view::View) -> Unit, disabled? : () -> Bool, busy? : () -> Bool, tips? : TipLayer, loc~ : String = "") -> view::View {
   let disabled = match disabled { Some(v) => v, None => fn() { false } }
 
-  icon_action_by(loc=loc, parent, icon, label, open, disabled, tips)
+  icon_action_by(loc=loc, parent, icon, label, open, disabled, tips, busy?=busy)
 }
 
 ///|
@@ -202,13 +214,13 @@ pub fn icon_action_side() -> Double {
 ///|
 /// icon_action_node's button, `press` given the button itself: as wide as the native input's hand needs.
 
-fn icon_action_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, disabled : () -> Bool, tips : Option[TipLayer], loc~ : String = "") -> view::View {
+fn icon_action_by(parent : view::View, icon : String, label : () -> String, press : (view::View) -> Unit, disabled : () -> Bool, tips : Option[TipLayer], busy? : () -> Bool, loc~ : String = "") -> view::View {
   if parent.lent(back_bar_lent).unwrap_or(false) {
-    icon_button_by(loc=loc, parent, icon, label, press, tips, nav_pill_key(), nav_icon_size(touch_size=20.0), Option::None, disabled)
+    icon_button_by(loc=loc, parent, icon, label, press, tips, nav_pill_key(), nav_icon_size(touch_size=20.0), Option::None, disabled, busy?=busy)
   } else if native_input() is .Finger {
-    icon_button_by(loc=loc, parent, icon, label, press, tips, icon_action_side(), touch_glyph, Option::None, disabled)
+    icon_button_by(loc=loc, parent, icon, label, press, tips, icon_action_side(), touch_glyph, Option::None, disabled, busy?=busy)
   } else {
-    icon_button_by(parent, icon, label, press, tips, icon_action_side(), 16.0, Option::None, disabled, loc="src/controls/own_head_node.pion@ui")
+    icon_button_by(parent, icon, label, press, tips, icon_action_side(), 16.0, Option::None, disabled, busy?=busy, loc="src/controls/own_head_node.pion@ui")
   }
 }
 
@@ -257,44 +269,39 @@ pub fn loose_node(parent : view::View, body : (view::View) -> Unit, loc~ : Strin
 
 ///|
 /// What a page does at its head's end (`actions`: each its mark, what it is called and its press), in `parent`, by the
-/// page's width: wide, side by side, each the quiet button with its mark and its words, each a spinner while `busy`;
-/// narrow, each a button of its mark alone (icon_action_node), one spinner in their place while `busy`.
+/// page's width: wide, side by side, each the quiet button with its mark and its words; narrow, each a button of its mark
+/// alone (icon_action_node). `busy`: while what one of them does is under way none is pressed, the one that was pressed
+/// a spinner in its mark's place (each of them where that was none here), the others quiet.
 
 pub fn head_actions_node(parent : view::View, actions : Array[(String, () -> String, () -> Unit)], busy? : () -> Bool, loc~ : String = "") -> Unit {
-  let busy = match busy { Some(v) => v, None => fn() { false } }
-
+  let pressed : signals::Signal[Int] = signals::signal(-1)
+  let each = fn(g : view::View, one : (view::View, String, () -> String, () -> Unit, Option[() -> Bool]) -> view::View) {
+    for i, a in actions {
+      let works = collections::opt_map(busy, fn(b) { fn() { b() && (pressed.get() == i || pressed.get() < 0) } })
+      one(g, a.0, a.1, fn() {
+        pressed.set(i)
+        (a.2)()
+      }, works)
+      |> ignore
+    }
+  }
   parent.box(made_for=loc, fn(row) {
     row.row(.Is(true), loc="src/controls/own_head_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/own_head_node.pion@ui") |> ignore
+    if busy is Some(b) {
+      // (done: what is under way next may be none of these's)
+      row.reacts(b, at_start=false, fn(on) { if !on { pressed.set(-1) } })
+    }
     match look_node(row) {
       Look::Wide => {
         row.gap(.Is(head_actions_wide_gap), loc="src/controls/own_head_node.pion@ui") |> ignore
-        for a in actions {
-          button_node(row, a.1, a.2, tone=.Ghost, icon=a.0, busy=busy, loc="src/controls/own_head_node.pion@ui") |> ignore
-        }
+        each(row, fn(g, icon, label, press, works) { button_node(g, label, press, tone=.Ghost, icon=icon, disabled?=busy, busy?=works, loc="src/controls/own_head_node.pion@ui") })
       }
-      .Narrow =>
-      row.pick(busy, fn(p, busy) {
-        p.row(.Is(true), loc="src/controls/own_head_node.pion@ui").gap(.Is(head_actions_narrow_gap), loc="src/controls/own_head_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/own_head_node.pion@ui") |> ignore
-        if busy {
-          if p.lent(back_bar_lent).unwrap_or(false) && !glass::in_liquid_pill(p) {
-            nav_pill_group_node(loc=loc, p, gap=0.0, adaptive=true, fn(pill) {
-              pill.box(fn(c) {
-                let side = nav_pill_key()
-                c.width(.Is(Some(side)), loc="src/controls/own_head_node.pion@ui").height(.Is(Some(side)), loc="src/controls/own_head_node.pion@ui").lines_up(.Is(Some(.Middle)), loc="src/controls/own_head_node.pion@ui").lies_along(.Is(.Middle), loc="src/controls/own_head_node.pion@ui") |> ignore
-                spinner_node(c, size=spinner_inline, loc="src/controls/own_head_node.pion@ui") |> ignore
-              }, loc="src/controls/own_head_node.pion@ui")
-              |> ignore
-            })
-            |> ignore
-          } else {
-            spinner_node(p, size=spinner_inline, loc="src/controls/own_head_node.pion@ui") |> ignore
-          }
-        } else {
-          bar_actions_pill_node(loc=loc, p, fn() { !actions.is_empty() }, count=fn() { actions.length() }, fn(g) {
-            g.each_of(fn() { actions }, fn(e, a) { icon_action_node(e, a.0, a.1, a.2, loc="src/controls/own_head_node.pion@ui") |> ignore }, loc="src/controls/own_head_node.pion@ui")
-          })
-        }
-      }, loc="src/controls/own_head_node.pion@ui")
+      .Narrow => {
+        row.gap(.Is(head_actions_narrow_gap), loc="src/controls/own_head_node.pion@ui") |> ignore
+        bar_actions_pill_node(loc=loc, row, fn() { !actions.is_empty() }, count=fn() { actions.length() }, fn(g) {
+          each(g, fn(k, icon, label, press, works) { icon_action_node(k, icon, label, press, disabled?=busy, busy?=works, loc="src/controls/own_head_node.pion@ui") })
+        })
+      }
     }
   }, loc="src/controls/own_head_node.pion@ui")
   |> ignore

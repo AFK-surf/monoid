@@ -921,27 +921,16 @@ fn profile_state_node(st : view::View, core : settings::Core, here : () -> setti
         }, loc="src/sfpages/accounts.pion@stillfail")
       }
     }, loc="src/sfpages/accounts.pion:summary")
-    b.pick(at_once=true, acting, fn(x, busy) {
-      if busy {
-        let side = sf::icon_action_side()
-        x.size(side, side, loc="src/sfpages/accounts.pion@stillfail")
-        .lies_along(.Is(.Middle), loc="src/sfpages/accounts.pion@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfpages/accounts.pion@stillfail")
-        |> ignore
-        sf::spinner_node(x, size=pf_spin, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-      } else {
-        sf::icon_action_node(x, "refresh", fn() { sf::t("web-pages.profiles.recheck") }, fn() {
-          settings::act(core, sf::t("web-pages.profiles.recheck"), "profile.check", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]))
-          // (its allowance read again with it: how much is left, as of now)
-          let pv = signals::untracked(p)
-          let q = settings::field(pv, "quota")
-          if shows_quota(pv) && !(q is Some(codec::Json::Object(_)) && settings::text(q, "state") == "unsupported") {
-            settings::act(core, sf::t("web-pages.profiles.refresh"), "profile.quota", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]))
-          }
-        }, disabled=fn() { settings::has(p(), "enabled") && !settings::flag(p(), "enabled") }, tips?=tips, loc="src/sfpages/accounts.pion@stillfail")
-        |> ignore
+    sf::icon_action_node(b, "refresh", fn() { sf::t("web-pages.profiles.recheck") }, fn() {
+      settings::act(core, sf::t("web-pages.profiles.recheck"), "profile.check", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]))
+      // (its allowance read again with it: how much is left, as of now)
+      let pv = signals::untracked(p)
+      let q = settings::field(pv, "quota")
+      if shows_quota(pv) && !(q is Some(codec::Json::Object(_)) && settings::text(q, "state") == "unsupported") {
+        settings::act(core, sf::t("web-pages.profiles.refresh"), "profile.quota", settings::obj([("station", settings::str(address)), ("id", settings::str(id))]))
       }
-    }, loc="src/sfpages/accounts.pion@stillfail")
+    }, disabled=fn() { settings::has(p(), "enabled") && !settings::flag(p(), "enabled") }, busy=acting, tips?=tips, loc="src/sfpages/accounts.pion@stillfail")
+    |> ignore
   }, loc="src/sfpages/accounts.pion@stillfail")
   |> ignore
 }
@@ -2514,7 +2503,6 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
       if pooled() { sf::t("web-pages.profiles.share.poolEnableHere") } else { sf::t("web-pages.profiles.share.here") }
     }
     sf::control_row_node(x, title, fn(r) {
-      r.show(busy_put, fn(s) { sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/accounts.pion@stillfail") |> ignore }, loc="src/sfpages/accounts.pion@stillfail")
       sf::switch_node(r, fn() { settings::flag(p(), "enabled") }, fn(next) {
         let label = if next { sf::t("web-pages.connect.enable") } else { sf::t("web-pages.profiles.disable") }
         let change = fn() {
@@ -2525,7 +2513,7 @@ fn profile_station_rows_node(g : view::View, core : settings::Core, address : St
         } else {
           change()
         }
-      }, title, disabled=busy_put, controlled=true, loc="src/sfpages/accounts.pion@stillfail")
+      }, title, busy=busy_put, controlled=true, loc="src/sfpages/accounts.pion@stillfail")
     }, note=fn() {
       if user() && lender() is Option::None {
         copy_note()

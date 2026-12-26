@@ -716,10 +716,9 @@ fn ws_ways_panel(core : settings::Core, here : settings::Here, from : sf::Anchor
       // still.fail's relays: one switch for all of them, what it does under it
       let title = fn() { sf::t("android-settings.ways.ours") }
       ws_way_row_node(body, title, ours_note, last=true, fn(e) {
-        e.show(busy, fn(s) { sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore }, loc="src/sfpages/workspace_page.pion@stillfail")
         sf::switch_node(e, ours_on, fn(on) {
           settings::act(core, sf::t("android-settings.ways.setWhat"), "workspace.setWay", settings::obj([("workspace", settings::str(signals::untracked(ws))), ("way", settings::str("ours")), ("on", (if on { codec::Json::True } else { codec::Json::False })), ("account", settings::str(here.sub))]))
-        }, title, disabled=fn() { !manager() || busy() || (relays().is_empty() && ours_on()) }, loc="src/sfpages/workspace_page.pion@stillfail")
+        }, title, disabled=fn() { !manager() || (relays().is_empty() && ours_on()) }, busy=busy, loc="src/sfpages/workspace_page.pion@stillfail")
       })
     }, loc="src/sfpages/workspace_page.pion@stillfail")
     |> ignore
@@ -769,10 +768,9 @@ fn ws_auto_chats_panel(core : settings::Core, here : settings::Here, from : sf::
         }
         let is_last = signals::untracked(fn() { item.get().1 })
         ws_way_row_node(row, title, note, last=is_last, fn(e) {
-          e.show(busy, fn(s) { sf::spinner_node(s, size=sf::spinner_size, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore }, loc="src/sfpages/workspace_page.pion@stillfail")
           sf::switch_node(e, on, fn(next) {
             settings::act(core, sf::t("web-pages.stations.autoChats.what"), "autoChats.save", settings::obj([("station", settings::str(signals::untracked(addr))), ("enabled", (if next { codec::Json::True } else { codec::Json::False }))]))
-          }, title, disabled=fn() { tasks_only() || !online() || !manager() || busy() }, loc="src/sfpages/workspace_page.pion@stillfail")
+          }, title, disabled=fn() { tasks_only() || !online() || !manager() }, busy=busy, loc="src/sfpages/workspace_page.pion@stillfail")
         })
       }, loc="src/sfpages/workspace_page.pion@stillfail")
     }, loc="src/sfpages/workspace_page.pion@stillfail")

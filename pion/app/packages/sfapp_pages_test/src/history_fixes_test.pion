@@ -522,6 +522,50 @@ test "wide history details keeps non-warm runtime status on one line and renders
 }
 
 ///|
+test "wide history details: 释放进程 on its way turns where its words were, all of its line where it was; failed, its words again and a red mark after them" {
+  sfapp::new_run()
+  let (base_src, r) = history_fixes_src(fling_history(2), process_text="空闲")
+  let stage : signals::Signal[String] = signals::signal("")
+  let src : sfbase::Source = sfbase::Source::{ ..base_src, topic_read: fn(name, params) {
+    let got = (base_src.topic_read)(name, params)
+    if name != "doing" || stage.get() == "" { return got }
+    let on = codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1"))]))
+    let it = codec::Json::Object(collections::ordered_map_from_array([("call", codec::Json::String("session.evict")), ("params", on), ("stage", codec::Json::String(stage.get())), ("error", codec::Json::String("station 没有回应"))]))
+    sfbase::Topic::{ ..got, value: Some(codec::Json::Object(collections::ordered_map_from_array([("doing", codec::Json::Array([it]))]))) }
+  } }
+  sfbase::open_chat(r)
+  sfdesk::set_history_shut(false)
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp_pages_test/history_fixes_test.pion:evict@stillfail")
+  t.run_for(ui::move_most_ms)
+  sfbase::app.nav.push(sfbase::Page::History(r, "s-c1", Option::None))
+  t.frame()
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let evict = sfbase::tr("web-pages.chat.evict")
+  if t.rect_of(evict) is Option::None && t.rect_of("详情") is Some(det) {
+    t.tap(det.0 + det.2 / 2.0, det.1 + det.3 / 2.0)
+    t.run_for(ui::move_most_ms)
+  }
+  let words = collections::opt_unwrap(t.rect_of(evict))
+  let places = fn() { (t.get(.Button, label=evict).rect, t.rect_of("空闲")) }
+  let at = places()
+  let (mx, my) = (words.0 + words.2 / 2.0, words.1 + words.3 / 2.0)
+  let said = fn() { collections::arr_any(t.glyphs_shown(), fn(g) { g.0 >= words.0 - 0.5 && g.2 <= words.0 + words.2 + 0.5 && (g.1 + g.3) / 2.0 > words.1 && (g.1 + g.3) / 2.0 < words.1 + words.3 }) }
+  for now in ["sending", "failed"] {
+    stage.set(now)
+    let end = t.time() + ui::move_most_ms
+    while t.time() < end {
+      t.frame()
+      if places() != at { panic(now + ": the link or its line moved") }
+    }
+    let turns = collections::arr_any(t.drawn_arcs(), fn(a) { (a.6 & 0xFFL) > 0L && (a.0 - mx).abs() <= 0.5 && (a.1 - my).abs() <= 0.5 })
+    let marked = collections::arr_any(t.drawn_shapes(), fn(s) { s.5 == sf::theme().p.red && s.0 >= words.0 + words.2 && s.0 < words.0 + words.2 + 20.0 && (s.1 + s.3 / 2.0 - my).abs() <= 1.0 })
+    if (said(), turns, marked) != (now == "failed", now == "sending", now == "failed") { panic("\{now}: its words \{said()}, a spinner \{turns}, a mark \{marked}") }
+    if t.get(.Button, label=evict).disabled != (now == "sending") { panic("\{now}: said to be pressed or not, the wrong way about") }
+  }
+}
+
+///|
 test "wide history starts with details folded, does not block on transcript, and keeps scroll across side tabs" {
   sfapp::new_run()
   let base = sffixture::fixture("chat")

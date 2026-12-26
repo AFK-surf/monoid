@@ -1956,7 +1956,7 @@ function controlCalls(raw, code) {
 }
 
 /// Rule 18: what shows a write on its way: a ring, one where words or an icon were, a doing mark or a bar.
-const R18_RING = String.raw`\b(?:spinner_node|words_spinner_node|words_at_work_node|stop_mark_node|doing_mark_node|progress_node)\s*\(`;
+const R18_RING = String.raw`\b(?:spinner_node|words_spinner_node|words_at_work_node|icon_at_work_node|stop_mark_node|doing_mark_node|words_doing_node|icon_doing_node|progress_node)\s*\(`;
 
 /// Rule 18: the names saying a write is on its way in `expr`.
 function inflightOf(expr) {
@@ -3545,6 +3545,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(r18(action("")).length === 1, "rule 18: software_action_node's action_box_node(…, disabled=busy) with no ring or words of its own fails");
     assert(r18(action('k.show(doing, fn(s) { sf::spinner_node(s) |> ignore })')).length === 0, "rule 18: a ring in its look passes");
     assert(r18(action("sf::words_at_work_node(k, words, doing, style)")).length === 0, "rule 18: a spinner where its words were passes");
+    assert(r18(action("sfpages::words_doing_node(k, words, style, doing, failed)")).length === 0, "rule 18: a spinner, then its failure's mark, where its words were passes");
+    assert(r18(action('icon_doing_node(k, "trash", side, ink, doing, failed)')).length === 0, "rule 18: the same where its icon was passes");
     assert(r18('a.show(busy, fn(s) { sf::words_spinner_node(s, size, ink) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a spinner of words' size just before it passes");
     assert(r18('sf::action_box_node(w, fn() { sf::t("a.check") }, disabled=checking, fn(_) { go() }, fn(k) {\n  sf::words_node(k, fn() {\n    if checking() {\n      sf::t("a.checking")\n    } else {\n      sf::t("a.check")\n    }\n  })\n})').length === 0, "rule 18: its words while it is pass");
     assert(r18('a.show(busy, fn(s) { sf::spinner_node(s) })\nsf::text_action_node(a, fn() { sf::t("a.auto") }, go, disabled=busy)').length === 0, "rule 18: a ring just before it passes");
