@@ -1,0 +1,291 @@
+// Non-PII missing-chunk / step / refresh diagnostics and in-flight chunk pin/unpin helpers for S3 backup sync.
+import "base_codec"
+import "crypto"
+import "host_runtime"
+import "station_common"
+import "station_replica"
+
+let S3_PIN_SCOPE_SEQ : AtomicInt = AtomicInt::new(0)
+let S3_PIN_ASK_TIMEOUT_US : Int64 = 30000000L
+let S3_PIN_WAIT_SLICE_MS : Int64 = 20L
+let S3_STEP_LOG_EVERY : Int = 4
+let S3_REFRESH_LOG_WINDOW_MS : Int64 = 60000L
+let S3_REFRESH_LOG_KEYS_MOST : Int = 128
+
+enum S3PinTicket {
+  NotSent
+  Pinned(String)
+  InFlight(String)
+}
+
+fn s3_hash8(hash : String) -> String {
+  if hash.length() > 8 { hash.slice(0, 8) } else { hash }
+}
+
+fn s3_target_tag(target_id : String) -> String {
+  crypto::sha256_hex(target_id.to_bytes()).slice(0, 8)
+}
+
+/// Non-PII extension category for a transcript path. Never returns any path or filename.
+fn s3_chunk_ext_class(path : String) -> String {
+  if path == "" { return "none" }
+  let low = station_common::ascii_lower(path)
+  if low.ends_with(".db-wal") || low.ends_with(".sqlite-wal") { ".db-wal" }
+  else if low.ends_with(".db") || low.ends_with(".sqlite") || low.ends_with(".sqlite3") { ".db" }
+  else if low.ends_with(".jsonl") { ".jsonl" }
+  else if low.ends_with(".zst") { ".zst" }
+  else if low.ends_with(".json") { ".json" }
+  else if low.ends_with(".md") { ".md" }
+  else if low.ends_with(".txt") { ".txt" }
+  else if low.ends_with(".log") { ".log" }
+  else { "other" }
+}
+
+fn s3_chunk_miss_line(target_id : String, branch : String, hash : String, reason : String, ext : String) -> String {
+  "copies: S3 target=" + s3_target_tag(target_id) + " missing transcript chunk branch=" + branch + " hash=" + s3_hash8(hash) + " reason=" + reason + " ext=" + ext
+}
+
+fn s3_missing_chunk(
+  on_chunk_miss : (String, String, String, String) -> Unit,
+  branch : String,
+  hash : String,
+  local_reason : String,
+  path_hint : String,
+) -> Result[LiveStagedPass, String] {
+  on_chunk_miss(branch, hash, local_reason, s3_chunk_ext_class(path_hint))
+  Err("Missing local transcript chunk")
+}
+
+fn s3_missing_chunk_bytes(
+  on_chunk_miss : (String, String, String, String) -> Unit,
+  branch : String,
+  hash : String,
+  local_reason : String,
+  path_hint : String,
+) -> Result[Bytes, String] {
+  on_chunk_miss(branch, hash, local_reason, s3_chunk_ext_class(path_hint))
+  Err("Missing local transcript chunk")
+}
+
+fn s3_missing_chunk_unit(
+  on_chunk_miss : (String, String, String, String) -> Unit,
+  branch : String,
+  hash : String,
+  local_reason : String,
+  path_hint : String,
+) -> Result[Int, String] {
+  on_chunk_miss(branch, hash, local_reason, s3_chunk_ext_class(path_hint))
+  Err("Missing local transcript chunk")
+}
+
+fn s3_missing_chunk_opt(
+  on_chunk_miss : (String, String, String, String) -> Unit,
+  branch : String,
+  hash : String,
+  local_reason : String,
+  path_hint : String,
+) -> Result[Option[LivePass], String] {
+  on_chunk_miss(branch, hash, local_reason, s3_chunk_ext_class(path_hint))
+  Err("Missing local transcript chunk")
+}
+
+fn s3_try_read_chunk(path : String, hash : String) -> Result[(Option[Bytes], String), S3Failure] {
+  match read_verified_own(path, hash, PLACE_MOST) {
+    Ok(Some(bytes)) => Ok((Some(bytes), ""))
+    Ok(None) => Ok((None, "origin_missing"))
+    Err(e) if e.starts_with("hash mismatch") => Ok((None, "hash_changed"))
+    Err(e) if e.starts_with("a link") || e.starts_with("not a file") => Ok((None, "origin_not_file"))
+    Err(_) => Err(s3_failed("Cannot read a file from the local copy"))
+  }
+}
+
+fn s3_collect_pin_hashes(
+  real : String,
+  head : station_replica::Head,
+  target : station_replica::NormalizedS3Target,
+  stop : host_runtime::CancelToken,
+) -> Array[String] {
+  if !target.include_transcripts { return [] }
+  match own_transcripts(real, head, stopped=fn() { host_runtime::cancelled(stop) }) {
+    Ok(Some(tf)) => tf.keys()
+    _ => []
+  }
+}
+
+fn s3_try_send_unpin(exports : host_runtime::BoundedChan[ExportAsk], pin_scope : String) -> Bool {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let ask = base_codec::json_obj([
+    ("type", base_codec::json_str("unpinChunks")),
+    ("scope", base_codec::json_str(pin_scope)),
+  ])
+  let msg = ExportAsk::{ line: base_codec::json_stringify(ask), reply: reply }
+  exports.try_send(move msg)
+}
+
+/// Flushes deferred `unpinChunks` scopes (plus optional `extra`) without blocking, keeping FIFO order on a full queue.
+fn s3_flush_pending_unpins(
+  exports : host_runtime::BoundedChan[ExportAsk],
+  closed : AtomicInt,
+  pending_unpins : Mutex[Array[String]],
+  extra : String = "",
+) -> Unit {
+  let snap = pending_unpins.with_lock(fn(q) {
+    let out = q.to_imm()
+    q.clear()
+    out
+  })
+  let todo : Array[String] = []
+  for s in snap { todo.push(s) }
+  if extra != "" { todo.push(extra) }
+  if todo.length() == 0 || closed.load() != 0 { return }
+  let keep : Array[String] = []
+  let mut blocked = false
+  for s in todo {
+    if blocked || !s3_try_send_unpin(exports, s) {
+      blocked = true
+      keep.push(s)
+    }
+  }
+  if keep.length() > 0 {
+    pending_unpins.with_lock(fn(q) {
+      let merged : Array[String] = []
+      for s in keep { merged.push(s) }
+      for s in q { merged.push(s) }
+      q.clear()
+      for s in merged { q.push(s) }
+    })
+  }
+}
+
+fn s3_pin_head_chunks(
+  real : String,
+  exports : host_runtime::BoundedChan[ExportAsk],
+  closed : AtomicInt,
+  stop : host_runtime::CancelToken,
+  pending_unpins : Mutex[Array[String]],
+  head : station_replica::Head,
+  target : station_replica::NormalizedS3Target,
+) -> S3PinTicket {
+  // Drain deferred unpins ahead of any new pin to preserve FIFO ordering.
+  s3_flush_pending_unpins(exports, closed, pending_unpins)
+  if host_runtime::cancelled(stop) || closed.load() != 0 { return S3PinTicket::NotSent }
+  let hashes = s3_collect_pin_hashes(real, head, target, stop)
+  if hashes.length() == 0 { return S3PinTicket::NotSent }
+  let seq = S3_PIN_SCOPE_SEQ.fetch_add(1) + 1
+  let pin_scope = "s3-" + seq.to_string()
+  let arr : Array[base_codec::Json] = []
+  for h in hashes { arr.push(base_codec::json_str(h)) }
+  let ask = base_codec::json_obj([
+    ("type", base_codec::json_str("pinChunks")),
+    ("scope", base_codec::json_str(pin_scope)),
+    ("hashes", base_codec::json_arr(arr)),
+  ])
+  if host_runtime::cancelled(stop) || closed.load() != 0 { return S3PinTicket::NotSent }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let msg = ExportAsk::{ line: base_codec::json_stringify(ask), reply: reply }
+  if !exports.try_send(move msg) {
+    return S3PinTicket::NotSent
+  }
+  // Once enqueued, wait checking both `stop` and `closed` so cancel returns immediately with `InFlight`.
+  let deadline = clock_monotonic_us() + S3_PIN_ASK_TIMEOUT_US
+  while !host_runtime::cancelled(stop) && closed.load() == 0 {
+    let left_ms = (deadline - clock_monotonic_us()) / 1000L
+    if left_ms <= 0L { return S3PinTicket::InFlight(pin_scope) }
+    let wait_ms = if left_ms < S3_PIN_WAIT_SLICE_MS { left_ms } else { S3_PIN_WAIT_SLICE_MS }
+    match reply.recv_timeout(wait_ms) {
+      Ok(Some(Ok(_))) => return S3PinTicket::Pinned(pin_scope)
+      Ok(Some(Err(e))) if e.contains("no such ask") => return S3PinTicket::NotSent
+      Ok(Some(Err(_))) => return S3PinTicket::InFlight(pin_scope)
+      Ok(None) => return S3PinTicket::NotSent
+      Err(_) => ()
+    }
+  }
+  S3PinTicket::InFlight(pin_scope)
+}
+
+fn s3_unpin_head_chunks(
+  exports : host_runtime::BoundedChan[ExportAsk],
+  closed : AtomicInt,
+  pending_unpins : Mutex[Array[String]],
+  ticket : S3PinTicket,
+) -> Unit {
+  match ticket {
+    S3PinTicket::NotSent => s3_flush_pending_unpins(exports, closed, pending_unpins)
+    S3PinTicket::Pinned(s) => s3_flush_pending_unpins(exports, closed, pending_unpins, extra=s)
+    S3PinTicket::InFlight(s) => s3_flush_pending_unpins(exports, closed, pending_unpins, extra=s)
+  }
+}
+
+fn s3_refresh_reason_tag(why : String) -> String {
+  if why == "Missing local transcript chunk" { "missing_chunk" }
+  else if why == "The local copy changed before it could be sent" { "copy_changed" }
+  else if why == "Attachment changed before packing" { "attachment_changed" }
+  else if why == live_stale { "live_stale" }
+  else if why == "S3 already holds a newer generation" { "newer_gen" }
+  else { "other" }
+}
+
+fn s3_log_stepped(log_err : (String) -> Unit, target_id : String, yields : Int, elapsed_ms : Int64) -> Unit {
+  if yields == 1 || yields % S3_STEP_LOG_EVERY == 0 || yields >= S3_STEP_YIELD_LIMIT {
+    let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
+    log_err("copies: S3 target=" + s3_target_tag(target_id) + " stepped yields=" + yields.to_string() + " elapsed_ms=" + ms.to_string())
+  }
+}
+
+fn s3_log_refresh(
+  log_err : (String) -> Unit,
+  refresh_log_state : Mutex[Map[String, (Int64, Int)]],
+  target_id : String,
+  why : String,
+  tries : Int,
+  streak : Int,
+  elapsed_ms : Int64,
+  mono_ms : Int64,
+) -> Unit {
+  let tag = s3_target_tag(target_id)
+  let reason_tag = s3_refresh_reason_tag(why)
+  let key = tag + "\n" + reason_tag
+  let suppressed = refresh_log_state.with_lock(fn(m) {
+    match m.get(key) {
+      Some((last_ms, count)) if mono_ms >= last_ms && mono_ms - last_ms < S3_REFRESH_LOG_WINDOW_MS => {
+        m.set(key, (last_ms, count + 1))
+        -1
+      }
+      Some((_, count)) => {
+        m.set(key, (mono_ms, 0))
+        count
+      }
+      None => {
+        if m.length() >= S3_REFRESH_LOG_KEYS_MOST { m.clear() }
+        m.set(key, (mono_ms, 0))
+        0
+      }
+    }
+  })
+  if suppressed < 0 { return }
+  let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
+  let tail = if suppressed > 0 { " suppressed=" + suppressed.to_string() } else { "" }
+  log_err("copies: S3 target=" + tag + " refresh reason=" + reason_tag + " tries=" + tries.to_string() + " streak=" + streak.to_string() + " elapsed_ms=" + ms.to_string() + tail)
+}
+
+fn s3_run_live_sync_pinned(
+  w : World, real : String, level : S3Level, head : station_replica::Head, stamp : String,
+  exports : host_runtime::BoundedChan[ExportAsk], closed : AtomicInt, pending_unpins : Mutex[Array[String]],
+  published : (Int64) -> Unit, refresh : (Int64) -> Unit,
+  prior : Option[LiveReceipt], remember : (LiveReceipt) -> Unit, store : CloudStoreStop,
+  retained_logs : Option[Map[String, LiveStagedLog]],
+  has_newer_head : () -> Bool,
+  step_ms : Int64, step_staged : Int64,
+  verified_packs : Option[LiveVerifiedPacks],
+  now_mono_ms : () -> Int64,
+  log_err : (String) -> Unit,
+) -> Result[Int, S3Failure] {
+  let ticket = s3_pin_head_chunks(real, exports, closed, level.stop, pending_unpins, head, level.client.target)
+  let r = if host_runtime::cancelled(level.stop) {
+    Err(s3_failed(S3_STOPPED))
+  } else {
+    live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err))
+  }
+  s3_unpin_head_chunks(exports, closed, pending_unpins, ticket)
+  r
+}
