@@ -502,7 +502,7 @@ dl_retryable() {
 dl_hdr_status() { [ -f "$1" ] || return 0; awk 'toupper($1) ~ /^HTTP\\// { c=$2 } END { if (c != "") print c }' "$1"; }
 dl_hdr_total() {
   [ -f "$1" ] || return 0
-  tr -d '\\r' < "$1" | awk 'tolower($0) ~ /^content-range:[ \\t]*bytes[ \\t]+[0-9]+-[0-9]+\\/[0-9]+/ { sub(/^.*\\//, ""); sub(/[^0-9].*$/, ""); t=$0 } END { if (t != "") print t }'
+  tr -d '\\r' < "$1" | awk 'tolower($0) ~ /^content-range:[ \\t]*bytes[ \\t]+0-0\\/[0-9]+/ { sub(/^.*\\//, ""); sub(/[^0-9].*$/, ""); t=$0 } END { if (t != "") print t }'
 }
 dl_hdr_etag() {
   [ -f "$1" ] || return 0
@@ -533,7 +533,7 @@ dl_chunk() {
       dc_status=$?
     fi
     [ -n "$dc_code" ] && [ "$dc_code" != 000 ] || dc_code=$(dl_hdr_status "$dc_hdr")
-    if [ "$dc_code" = 200 ]; then rm -f "$dc_seg" "$dc_hdr"; echo 200 > "$dc_rc"; return 1; fi
+    if [ "$dc_code" = 200 ] || [ "$dc_code" = 416 ]; then rm -f "$dc_seg" "$dc_hdr"; echo 200 > "$dc_rc"; return 1; fi
     dc_gained=0
     if [ "$dc_code" = 206 ] && [ -f "$dc_seg" ]; then
       dc_gained=$(dl_size "$dc_seg")
@@ -559,7 +559,7 @@ dl_chunk() {
         dc_n=$((dc_n + 1))
         if [ "$dc_n" -eq "$dc_stalls" ]; then dc_wait=$dc_p; break; fi
       done
-      if [ -z "$dc_wait" ]; then echo "\${dc_status:-18}" > "$dc_rc"; return 1; fi
+      if [ -z "$dc_wait" ]; then if [ "$dc_status" -ne 0 ]; then echo "$dc_status" > "$dc_rc"; else echo 18 > "$dc_rc"; fi; return 1; fi
     fi
     [ "$dc_wait" = 0 ] || sleep "$dc_wait"
   done
@@ -595,12 +595,23 @@ dl_single() {
         ds_total=""
         ds_restarts=$((ds_restarts + 1))
         if [ "$ds_restarts" -le 3 ]; then continue; fi
-        return "\${ds_status:-18}"
+        if [ "$ds_status" -ne 0 ]; then return "$ds_status"; fi
+        return 18
       elif [ "$ds_code" = 206 ] && [ -f "$ds_seg" ]; then
         ds_gained=$(dl_size "$ds_seg")
         if [ "$ds_gained" -gt 0 ]; then cat "$ds_seg" >> "$ds_out"; fi
         rm -f "$ds_seg" "$ds_hdr"
-        if [ "$ds_status" -eq 0 ]; then return 0; fi
+        ds_have=$(dl_size "$ds_out")
+        if [ -n "$ds_total" ] && [ "$ds_have" -gt "$ds_total" ]; then
+          rm -f "$ds_out"
+          ds_can_resume=""
+          ds_etag=""
+          ds_total=""
+          ds_restarts=$((ds_restarts + 1))
+          if [ "$ds_restarts" -le 3 ]; then continue; fi
+          return 18
+        fi
+        if [ "$ds_status" -eq 0 ] && { [ -z "$ds_total" ] || [ "$ds_have" -eq "$ds_total" ]; }; then return 0; fi
         if [ "$ds_gained" -gt 0 ]; then
           ds_stalls=0
           echo "${say("cloud.install.downloadAgain", { seconds: "1" })}" >&2
@@ -639,7 +650,7 @@ dl_single() {
       fi
     fi
     rm -f "$ds_hdr" "$ds_seg"
-    if ! dl_retryable "$ds_status" "$ds_code"; then
+    if [ "$ds_status" -ne 0 ] && ! dl_retryable "$ds_status" "$ds_code"; then
       rm -f "$ds_out"
       return "$ds_status"
     fi
@@ -652,7 +663,8 @@ dl_single() {
     done
     if [ -z "$ds_wait" ]; then
       rm -f "$ds_out"
-      return "$ds_status"
+      if [ "$ds_status" -ne 0 ]; then return "$ds_status"; fi
+      return 18
     fi
     echo "${say("cloud.install.downloadAgain", { seconds: "${ds_wait}" })}" >&2
     sleep "$ds_wait"
@@ -710,6 +722,11 @@ download() {
       dl_single "$dl_url" "$dl_out" "" "" "$@"
       return $?
     ;; esac
+    if [ "$(dl_size "$dl_out")" -ne 1 ]; then
+      rm -f "$dl_out"
+      dl_single "$dl_url" "$dl_out" "" "" "$@"
+      return $?
+    fi
     if [ "$dl_total" -eq 1 ]; then return 0; fi
     if [ -z "$dl_etag" ]; then
       # Without a strong ETag, never splice byte 0 with a later Range response: fetch one complete response.
