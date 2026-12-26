@@ -27,6 +27,33 @@ pub struct InteractionTiming {
   cancelled : Bool
   // the topics a cut wait still waited for, by name alone
   untold : String
+  // whether the page was already ready on activation (Profiles pages only; None elsewhere)
+  warm : Option[Bool]
+  // activation to first drawn frame in ms (Profiles pages when not cancelled; None elsewhere)
+  first_frame_ms : Option[Double]
+}
+
+///|
+/// What profiles_cache_timing is told when ProfilesOverview's modelCache topics settle and draw (ui.profiles_cache).
+pub struct ProfilesCacheReport {
+  page : String
+  via : String
+  warm : Bool
+  // activation to both modelCache topics answered (-1 if cancelled before answered)
+  cache_ready_ms : Double
+  // modelCache answered to first drawn frame (-1 if cancelled or cut before drawn)
+  first_frame_ms : Double
+  // activation to completion (drawn frame, cut, or cancel)
+  duration_ms : Double
+  cut : Bool
+  cancelled : Bool
+}
+
+///|
+/// Host clock and sink for Profiles modelCache timing and Profiles warm first-frame timing (stillfail's reports).
+pub struct ProfilesCacheTiming {
+  pub now_ms : () -> Double
+  pub tell : (ProfilesCacheReport) -> Unit
 }
 
 ///|
@@ -62,7 +89,56 @@ struct Interaction {
 /// Nothing told and none under way, between test runs (called from `sfbase`'s `reset`).
 pub fn interaction_reset() -> Unit {
   interaction_timing.v = Option::None
+  profiles_cache_timing.v = Option::None
   interaction_now.v = Option::None
+}
+
+///|
+/// Monotonic milliseconds for telemetry: the host's clock when installed (`profiles_cache_timing`), else the tree's
+/// cause clock (Tester).
+pub fn telemetry_now_ms() -> Double {
+  match profiles_cache_timing.v {
+    Some(t) => (t.now_ms)()
+    Option::None => interaction_now_at().unwrap_or(0.0)
+  }
+}
+
+///|
+/// Whether `kind` (`page_kind`) is one of the Profiles pages tracked for warm opens and first-frame timing.
+pub fn is_profiles_page_kind(kind : String) -> Bool {
+  match kind {
+    "Place profiles" | "Setting Profiles" | "Setting ProfilesOverview" | "Setting ProfilesManage" | "Setting Profile" | "Setting ProfileAccount" => true
+    _ => false
+  }
+}
+
+///|
+/// Records a Profiles page open that did not wait for `interaction_now` (warm switch or wide Profiles sidebar entry),
+/// waiting only for the first drawn frame (`ui::after_drawn_frame`). Never mutates `interaction_now`.
+pub fn profiles_interaction_open(page : String, via : String, warm : Bool) -> Unit {
+  if interaction_timing.v is Option::None || !is_profiles_page_kind(page) {
+    return
+  }
+  let from = telemetry_now_ms()
+  ui::after_drawn_frame(fn() {
+    match interaction_timing.v {
+      Some(tell) => {
+        let at = telemetry_now_ms()
+        let elapsed = if at > from { at - from } else { 0.0 }
+        tell(InteractionTiming::{
+          page,
+          via,
+          ready_ms: elapsed,
+          cut: false,
+          cancelled: false,
+          untold: "",
+          warm: Some(warm),
+          first_frame_ms: Some(elapsed),
+        })
+      }
+      Option::None => ()
+    }
+  })
 }
 
 ///|
@@ -152,15 +228,60 @@ pub fn interaction_wait_ended(cut : Bool, cancelled : Bool, untold : Array[Strin
 /// Interaction `i` told, ended at `at`, and no longer under way.
 fn interaction_tell(i : Interaction, at : Double) -> Unit {
   interaction_now.v = Option::None
+  let ready_ms = if at > i.from { at - i.from } else { 0.0 }
+  let via = i.via.join("+")
+  let untold = i.untold.join(",")
+  if is_profiles_page_kind(i.page) {
+    if i.cancelled {
+      match interaction_timing.v {
+        Some(tell) =>
+        tell(InteractionTiming::{
+          page: i.page,
+          via,
+          ready_ms,
+          cut: i.cut,
+          cancelled: true,
+          untold,
+          warm: Some(false),
+          first_frame_ms: Option::None,
+        })
+        Option::None => ()
+      }
+      return
+    }
+    let ready_mono = telemetry_now_ms()
+    ui::after_drawn_frame(fn() {
+      match interaction_timing.v {
+        Some(tell) => {
+          let drawn = telemetry_now_ms()
+          let after = if drawn > ready_mono { drawn - ready_mono } else { 0.0 }
+          tell(InteractionTiming::{
+            page: i.page,
+            via,
+            ready_ms,
+            cut: i.cut,
+            cancelled: false,
+            untold,
+            warm: Some(false),
+            first_frame_ms: Some(ready_ms + after),
+          })
+        }
+        Option::None => ()
+      }
+    })
+    return
+  }
   match interaction_timing.v {
     Some(tell) =>
     tell(InteractionTiming::{
       page: i.page,
-      via: i.via.join("+"),
-      ready_ms: if at > i.from { at - i.from } else { 0.0 },
+      via,
+      ready_ms,
       cut: i.cut,
       cancelled: i.cancelled,
-      untold: i.untold.join(","),
+      untold,
+      warm: Option::None,
+      first_frame_ms: Option::None,
     })
     Option::None => ()
   }
@@ -188,6 +309,7 @@ pub fn stack_waits_timed(v : view::View, src : Source, ready : (Page) -> Bool, m
   stack_timer.v += 1
   let token = stack_timer.v
   let waiting : signals::Ref[Option[(Page, (Int, Int), Double)]] = signals::ref_new(Option::None)
+  let seen_stay : signals::Ref[Option[(Int, Int)]] = signals::ref_new(Option::None)
   let ended = fn(cancelled : Bool) {
     match waiting.v {
       Some((p, stay, from)) => {
@@ -201,9 +323,18 @@ pub fn stack_waits_timed(v : view::View, src : Source, ready : (Page) -> Bool, m
   }
   // (by the page on top too: one pushed over another still waiting ends that one's wait, given up)
   v.reacts(fn() { (app.nav.top_waits(), app.nav.top_stay()) }, fn(now) {
+    let was_seen = seen_stay.v
+    seen_stay.v = Some(now.1)
     ended(false)
     if now.0 && stack_timer.v == token && interaction_wait_began("stack", app.nav.top()) {
       waiting.v = Some((app.nav.top(), now.1, v.cause_at()))
+    } else if !now.0 && stack_timer.v == token {
+      if was_seen is Some(prev) && prev != now.1 && (!wide || app.nav.top_over()) {
+        let kind = page_kind(app.nav.top())
+        if is_profiles_page_kind(kind) {
+          profiles_interaction_open(kind, "stack", true)
+        }
+      }
     }
   })
   v.owns(fn() { ended(true) }) |> ignore

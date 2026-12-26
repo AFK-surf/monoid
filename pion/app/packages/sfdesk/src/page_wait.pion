@@ -92,6 +92,12 @@ fn PageWait::follow(self : PageWait, v : view::View, ready : (sfbase::Page) -> B
     // (one pushed over the one in place: shown over it as it slides in, its wait the stack's, Nav::held_by;
     // a notification-opened page shows immediately without holding the previous chat for up to WAITING_MOST_MS)
     if sfbase::app.nav.top_over() || current.get().1 || immediate(stay) {
+      if before.0 >= 0 && !sfbase::app.nav.top_over() && current.get().1 {
+        let kind = sfbase::page_kind(sfbase::app.nav.top())
+        if sfbase::is_profiles_page_kind(kind) {
+          sfbase::profiles_interaction_open(kind, "pane", true)
+        }
+      }
       self.shown.set(stay)
       sfbase::app.nav.flat_keep(Option::None)
       return

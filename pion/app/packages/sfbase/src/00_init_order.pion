@@ -5563,6 +5563,9 @@ pub let switch_wait_ms : Double = 300.0
 
 pub let interaction_timing : signals::Ref[Option[(InteractionTiming) -> Unit]] = signals::ref_new(Option::None)
 
+// monoid-process-global: the host's monotonic telemetry clock and sink for Profiles modelCache readiness (ui.profiles_cache) and warm first-frame timing.
+pub let profiles_cache_timing : signals::Ref[Option[ProfilesCacheTiming]] = signals::ref_new(Option::None)
+
 let interaction_now : signals::Ref[Option[Interaction]] = signals::ref_new(Option::None)
 
 let interaction_most_ms : Double = 60000.0

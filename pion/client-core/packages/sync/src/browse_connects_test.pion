@@ -502,3 +502,27 @@ test "driveBrowse uses the host's name ranks and falls back when the host has no
   let fallback = bc_topic(core, 72, topic)
   ch_must(fallback.contains("\"folders\":{\"\":[\"src\",\"b2.txt\",\"b10.txt\"]}"), "a host without collation uses the natural order")
 }
+
+test "client.metric: bar_switch keeps 100% of profiles and account switches without disturbing non-profiles 1-in-5 sampling, and emits ui.profiles_cache" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = bc_core(rt, st1)
+  // 5 fast switches to "profiles" and 5 fast switches to "account": all 10 retained
+  for i in 0..<5 {
+    let _ = ch_call(core, 100 + i, "client.metric", "{\"kind\":\"bar_switch\",\"duration_ms\":12,\"attrs\":{\"from\":\"chats\",\"to\":\"profiles\"}}")
+    let _ = ch_call(core, 110 + i, "client.metric", "{\"kind\":\"bar_switch\",\"duration_ms\":15,\"attrs\":{\"to\":\"account\"}}")
+  }
+  let kept = core.take_client_spans()
+  ch_must(kept.length() == 10, "expected all 10 profiles/account bar.switch spans kept, got " + kept.length().to_string())
+  // Non-profiles switches still sample strictly 1-in-5 (counter unaffected by exempted switches)
+  for i in 0..<5 {
+    let _ = ch_call(core, 120 + i, "client.metric", "{\"kind\":\"bar_switch\",\"duration_ms\":12,\"attrs\":{\"from\":\"profiles\",\"to\":\"chats\"}}")
+  }
+  let other = core.take_client_spans()
+  ch_must(other.length() == 1 && bc_s(other[0]).contains("\"stillfail.to\":\"chats\""), "expected 1 of 5 non-profiles bar.switch spans kept, got " + bc_s(base_codec::json_arr(other)))
+  // ui.profiles_cache passes allowlisted attrs and drops unknown keys
+  let _ = ch_call(core, 130, "client.metric", "{\"kind\":\"profiles_cache\",\"duration_ms\":94.4,\"attrs\":{\"page\":\"Setting ProfilesOverview\",\"via\":\"mount\",\"warm\":false,\"cache_ready_ms\":80,\"first_frame_ms\":14,\"cut\":false,\"cancelled\":false,\"core_kind\":\"pion\",\"email\":\"lin@example.com\"}}")
+  let cache = core.take_client_spans()
+  let s = bc_s(base_codec::json_arr(cache))
+  ch_must(cache.length() == 1 && s.contains("\"name\":\"ui.profiles_cache\"") && s.contains("\"stillfail.duration_ms\":94") && s.contains("\"stillfail.warm\":false") && s.contains("\"stillfail.cache_ready_ms\":80") && s.contains("\"stillfail.first_frame_ms\":14") && s.contains("\"stillfail.core_kind\":\"pion\"") && !s.contains("lin@example.com"), "profiles_cache span mismatch: " + s)
+}

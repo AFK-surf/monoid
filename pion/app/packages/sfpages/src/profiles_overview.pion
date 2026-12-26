@@ -1310,6 +1310,7 @@ pub fn profiles_overview_node(v : view::View, core : settings::Core, here : () -
   let cache_hidden = fn() { collections::opt_map(cache(), fn(v) { v.hidden }).unwrap_or(0) }
   let cache_week = ov_cache_view(core, fn() { here().workspace }, fn() { "d7" })
   let cache_any = signals::computed(fn(_) { collections::opt_map(cache_week(), fn(v) { v.rows.items.length() > 0 }).unwrap_or(false) }, same=fn(a, b) { a == b })
+  profiles_cache_observe(v, core, here)
   // (what it lists, each worked out once of the accounts for all that reads it, told only as it comes out otherwise: an
   // account's change that leaves a list as it was runs none of what shows it)
   let balance_now = signals::computed(fn(_) { ov_balance_keys(list()) }, loc="src/sfpages/profiles_overview.pion@stillfail")

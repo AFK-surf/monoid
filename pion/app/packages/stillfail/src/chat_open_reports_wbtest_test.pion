@@ -173,3 +173,70 @@ test "a chat open says how long its press was and how far ahead its chat was rea
   cor_must(quick.contains("\"press_ms\":62") && !quick.contains("ahead_ms") && quick.contains("\"ahead_state\":\"none\""), quick)
   cor_must(!none.contains("press_ms") && !none.contains("ahead_"), "opened by no press of a row: " + none)
 }
+
+///|
+test "reports_start forwards warm and first_frame_ms on ui.interaction and wires profiles_cache_timing" {
+  let sent : Array[String] = []
+  let _ = core::serve(fn(s) { sent.push(s) })
+  sfpages::reset()
+  sfbase::interaction_reset()
+  reports_start()
+  let tell_inter = match sfbase::interaction_timing.v {
+    Some(f) => f
+    Option::None => {
+      sfbase::interaction_reset()
+      core::serve_end()
+      panic("reports_start did not set interaction_timing")
+    }
+  }
+  let cache_timing = match sfbase::profiles_cache_timing.v {
+    Some(t) => t
+    Option::None => {
+      sfbase::interaction_reset()
+      core::serve_end()
+      panic("reports_start did not set profiles_cache_timing")
+    }
+  }
+  sent.clear()
+  tell_inter(sfbase::InteractionTiming::{
+    page: "Setting Usage",
+    via: "stack",
+    ready_ms: 42.0,
+    cut: false,
+    cancelled: false,
+    untold: "",
+    warm: Option::None,
+    first_frame_ms: Option::None,
+  })
+  let non_prof = if sent.length() > 0 { sent[0] } else { "" }
+  sent.clear()
+  tell_inter(sfbase::InteractionTiming::{
+    page: "Setting ProfilesOverview",
+    via: "sidebar",
+    ready_ms: 14.4,
+    cut: false,
+    cancelled: false,
+    untold: "",
+    warm: Some(true),
+    first_frame_ms: Some(14.4),
+  })
+  let prof = if sent.length() > 0 { sent[0] } else { "" }
+  sent.clear()
+  (cache_timing.tell)(sfbase::ProfilesCacheReport::{
+    page: "Setting ProfilesOverview",
+    via: "mount",
+    warm: false,
+    cache_ready_ms: 63.6,
+    first_frame_ms: 12.2,
+    duration_ms: 75.8,
+    cut: false,
+    cancelled: false,
+  })
+  let cache = if sent.length() > 0 { sent[0] } else { "" }
+  sfbase::interaction_reset()
+  core::time_topics(Option::None)
+  core::serve_end()
+  cor_must(!non_prof.contains("\"warm\"") && !non_prof.contains("\"first_frame_ms\""), "non-profiles interaction must omit warm/first_frame_ms: " + non_prof)
+  cor_must(prof.contains("\"kind\":\"interaction\"") && prof.contains("\"warm\":true") && prof.contains("\"first_frame_ms\":14"), "profiles interaction mismatch: " + prof)
+  cor_must(cache.contains("\"kind\":\"profiles_cache\"") && cache.contains("\"duration_ms\":76") && cache.contains("\"cache_ready_ms\":64") && cache.contains("\"first_frame_ms\":12") && cache.contains("\"warm\":false"), "profiles_cache mismatch: " + cache)
+}
