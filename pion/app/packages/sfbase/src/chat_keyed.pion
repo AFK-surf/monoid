@@ -493,6 +493,8 @@ struct ChatHead {
 /// the rest by value).
 fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.title == b.title &&
+  a.thread_moved == b.thread_moved &&
+  a.thread_station == b.thread_station &&
   a.thread == b.thread &&
   a.unread == b.unread &&
   physical_equal(a.people, b.people) &&
@@ -518,6 +520,8 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   a.link_cause == b.link_cause &&
   a.moving == b.moving &&
   a.move_failed == b.move_failed &&
+  a.switch_station == b.switch_station &&
+  a.handoff_stage == b.handoff_stage &&
   a.cache_cold == b.cache_cold &&
   a.state == b.state &&
   a.state_ask == b.state_ask &&
