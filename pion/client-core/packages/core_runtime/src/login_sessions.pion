@@ -491,8 +491,9 @@ fn keep_runtime_workspace_owners(sess : RuntimeSession) -> Map[String, String] {
 /// `device/choice` read again where it could not be read at start (`#choiceHydrated`): taken as the host reads it
 /// now, the owners written back once it is; one still unread left so, nothing written over it.
 fn try_hydrate_device_choice(sess : RuntimeSession) -> Unit {
+  let slots = sess.slots
   let dev = slot_dev(sess)
-  if dev.stopped || dev.choice_hydrating {
+  if dev.stopped || slots.choice_hydrating {
     return
   }
   let mut any_unread = false
@@ -505,48 +506,72 @@ fn try_hydrate_device_choice(sess : RuntimeSession) -> Unit {
   if !any_unread {
     return
   }
-  dev.choice_hydrating = true
+  slots.choice_hydrating = true
   let _ = dev.sh.rt.fork_quiet_named("choice:storage.get", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     read_storage_json_state_k(dev.sh, "device/choice", fn(r : sync::HostStorageRead) -> Unit {
-      dev.choice_hydrating = false
-      if !dev.stopped {
-        let loaded = match r {
-          sync::HostStorageRead::Found(doc) => Some(doc)
-          sync::HostStorageRead::Absent => Some(base_codec::json_obj([]))
-          _ => None
-        }
-        match loaded {
-          Some(doc) => {
-            let hydrated : Array[RuntimeSession] = []
-            let mut current = dev.core.device_choice_doc().unwrap_or(doc)
-            for s in all_slots(dev) {
-              if !s.stopped && !s.core.device_choice_read() {
-                s.core.set_device_choice(current)
-                match s.core.device_choice_doc() {
-                  Some(merged) => current = merged
-                  None => ()
-                }
-                hydrated.push(s)
-              }
-            }
-            if hydrated.length() > 0 {
-              for s in all_slots(dev) {
-                if !s.stopped {
-                  s.core.adopt_device_choice(current)
-                }
-              }
-              recover_account_credentials(dev)
-              for s in hydrated {
-                if !s.stopped {
-                  let sub = s.core.membership.effective_sub()
-                  let _ = s.core.replay_pending_me(sub, session_now(s, sub).unwrap_or(""))
-                }
-              }
-              let _ = keep_runtime_workspace_owners(dev)
+      let live_dev = match slots.primary {
+        Some(p) if !p.stopped => Some(p)
+        _ => {
+          let mut found : Option[RuntimeSession] = None
+          for s in slots.others {
+            if !s.stopped {
+              found = Some(s)
+              break
             }
           }
-          None => ()
+          match found {
+            Some(s) => Some(s)
+            None => if !dev.stopped { Some(dev) } else { None }
+          }
         }
+      }
+      let mut hydrated_any = false
+      match live_dev {
+        Some(cur_dev) => {
+          let loaded = match r {
+            sync::HostStorageRead::Found(doc) => Some(doc)
+            sync::HostStorageRead::Absent => Some(base_codec::json_obj([]))
+            _ => None
+          }
+          match loaded {
+            Some(doc) => {
+              let hydrated : Array[RuntimeSession] = []
+              let mut current = cur_dev.core.device_choice_doc().unwrap_or(doc)
+              for s in all_slots(cur_dev) {
+                if !s.stopped && !s.core.device_choice_read() {
+                  s.core.set_device_choice(current)
+                  match s.core.device_choice_doc() {
+                    Some(merged) => current = merged
+                    None => ()
+                  }
+                  hydrated.push(s)
+                }
+              }
+              if hydrated.length() > 0 {
+                hydrated_any = true
+                for s in all_slots(cur_dev) {
+                  if !s.stopped {
+                    s.core.adopt_device_choice(current)
+                  }
+                }
+                recover_account_credentials(cur_dev)
+                for s in hydrated {
+                  if !s.stopped {
+                    let sub = s.core.membership.effective_sub()
+                    let _ = s.core.replay_pending_me(sub, session_now(s, sub).unwrap_or(""))
+                  }
+                }
+                let _ = keep_runtime_workspace_owners(cur_dev)
+              }
+            }
+            None => ()
+          }
+          slots.choice_hydrating = false
+          if hydrated_any {
+            slots_changed(cur_dev)
+          }
+        }
+        None => slots.choice_hydrating = false
       }
       fk(effect::Exit::Succeeded(()))
     })
