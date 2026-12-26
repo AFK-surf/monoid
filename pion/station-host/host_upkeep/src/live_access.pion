@@ -58,11 +58,10 @@ fn live_take_prefetched_log(
   batch : String,
   path : String,
 ) -> Result[Bytes, String] {
+  // Keep entries until `live_publish` returns so a segmented-to-legacy fallback pass can reuse them
+  // (memory stays bounded by `LIVE_PREFETCH_LOG_TOTAL_MAX`).
   if let Some(pf) = prefetched_logs {
-    if let Some(bytes) = pf.get(batch) {
-      let _ = pf.remove(batch)
-      return Ok(bytes)
-    }
+    if let Some(bytes) = pf.get(batch) { return Ok(bytes) }
   }
   match s3_step("files", fn() { s3_replica_bytes(path) }) {
     Ok(b) => Ok(b)

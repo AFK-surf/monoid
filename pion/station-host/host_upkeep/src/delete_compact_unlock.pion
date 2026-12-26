@@ -51,6 +51,7 @@ struct CompactWarmup {
   staged : Array[StagedCompact]
   prewritten : Map[String,PrewrittenLeaf]
   prewrite_aborted : Bool
+  warmed_due_dirty : Map[String,Bool]
   all_uploaded : Array[String]
   skip_attempted : Bool
 }
@@ -58,7 +59,7 @@ struct CompactWarmup {
 fn dcu_empty_compact() -> CompactWarmup {
   CompactWarmup::{
     cat: None, snap: None, cached_heads: None, prelisted: None,
-    staged: [], prewritten: Map::new(), prewrite_aborted: false, all_uploaded: [], skip_attempted: false,
+    staged: [], prewritten: Map::new(), prewrite_aborted: false, warmed_due_dirty: Map::new(), all_uploaded: [], skip_attempted: false,
   }
 }
 
@@ -521,6 +522,7 @@ fn dcu_warm_compact(
   if warm_aborted { prewrite_aborted = true }
   let staged : Array[StagedCompact] = []
   let all_uploaded : Array[String] = []
+  let warmed_due_dirty : Map[String,Bool] = Map::new()
   if compact_due {
     let dirty = match cat.entries("d:") {
       Ok(rows) => rows
@@ -534,12 +536,20 @@ fn dcu_warm_compact(
         dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
         return Err("Backup cleanup stopped")
       }
+      let row_due = match catalog_dirty_row_due(pair.1, now, force) {
+        Ok(v) => v
+        Err(_) => { prewrite_aborted = true; false }
+      }
       match dcu_pre_compact_one(arch, cat, pair.0, pair.1, now, force, all_uploaded) {
         Ok((Some(item), item_aborted)) => {
           staged.push(item)
           if item_aborted { prewrite_aborted = true }
+          else if row_due { warmed_due_dirty.set(pair.0, true) }
         }
-        Ok((None, item_aborted)) => if item_aborted { prewrite_aborted = true }
+        Ok((None, item_aborted)) => {
+          if item_aborted { prewrite_aborted = true }
+          else if row_due { warmed_due_dirty.set(pair.0, true) }
+        }
         Err(e) => {
           cat.release_caches()
           dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
@@ -579,6 +589,6 @@ fn dcu_warm_compact(
   }
   Ok(CompactWarmup::{
     cat: Some(cat), snap: Some(snap), cached_heads: cached_heads, prelisted: prelisted,
-    staged: staged, prewritten: prewritten, prewrite_aborted: prewrite_aborted, all_uploaded: all_uploaded, skip_attempted: false,
+    staged: staged, prewritten: prewritten, prewrite_aborted: prewrite_aborted, warmed_due_dirty: warmed_due_dirty, all_uploaded: all_uploaded, skip_attempted: false,
   })
 }
