@@ -1876,6 +1876,17 @@ pub let app : App = App::{
   toast: toast_said_new(),
 }
 
+// history_typed.pion: reuse unchanged TypedHistoryItem pointers across JSON deltas
+let history_typed_read : Derived[Option[(codec::Json, core_bus::TypedHistoryView)]] = Derived::new_by("history", fn(v, was) {
+  history_view_step(v, match was { Some(prev) => prev; Option::None => Option::None })
+}, same=fn(a, b) {
+  match (a, b) {
+    (Some((_, x)), Some((_, y))) => physical_equal(x, y)
+    (None, None) => true
+    _ => false
+  }
+})
+
 // origin: chat_keyed.mbt:287:1:42:42
 // (made from nothing, a source's first: from the head read of this chat as a page of it was left, chat_head_seeds:
 // Derived::seeded)
@@ -5750,4 +5761,5 @@ let init_station_reads : Unit = {
   settings::doing_read.v = doing_of
   settings::keeping_read.v = fn(v) { downloads_view_of(v).1 }
   settings::pending_logins_read.v = station_part_logins_of
+  settings::workspaces_view_read.v = workspaces_view_of
 }

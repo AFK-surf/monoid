@@ -46,7 +46,7 @@ test "runtime: station and stationPart said of the workspace's view and the stat
   rsp_must(emitted("\"id\":72,\"value\":[{\"labels\":null,\"id\":\"p-max\"") == 1 && emitted("\"checkText\":\"可用\"") >= 1, "its profiles: " + emitted_text())
   let first_page = emitted_view(70L)
   let archiving = emitted_view(71L)
-  rsp_must(core_bus::archiving_of(archiving) == core_bus::archiving_of(present::cj_at(present::cj_at(first_page, "overview"), "archiving")), "the archiving section is the same as the station page")
+  rsp_must(match (core_bus::view_read("stationPart archiving", base_codec::json_stringify(archiving)), core_bus::view_read("stationPart archiving", base_codec::json_stringify(present::cj_at(present::cj_at(first_page, "overview"), "archiving")))) { (Some(core_bus::TypedView::StationPart(a)), Some(core_bus::TypedView::StationPart(b))) => a == b; _ => false }, "the archiving section is the same as the station page")
   // the overview written again (two agents at work): the page told
   h.overviews.set(station, rsp_overview(2, 10))
   pion_rt_test_emitted_clear()
@@ -100,7 +100,7 @@ test "runtime: station rows hide page data and expose the software part separate
   send(h, sess, "{\"id\":72,\"subscribe\":{\"topic\":\"stationPart\",\"scope\":\"" + IT_WS1 + "\",\"station\":\"" + station + "\",\"part\":\"updates\"}}")
   let updates = emitted_view(72L)
   let software = present::cj_arr_of(updates)
-  rsp_must(core_bus::software_versions_of(updates) == core_bus::software_versions_of(present::cj_at(full_overview, "updates")) && software.length() == 1, "the software part is the same as the station page")
+  rsp_must(match (core_bus::view_read("stationPart updates", base_codec::json_stringify(updates)), core_bus::view_read("stationPart updates", base_codec::json_stringify(present::cj_at(full_overview, "updates")))) { (Some(core_bus::TypedView::StationPart(a)), Some(core_bus::TypedView::StationPart(b))) => a == b; _ => false } && software.length() == 1, "the software part is the same as the station page")
   rsp_must(present::cj_string(software[0], "id") == Some("station") &&
     present::cj_string(software[0], "name") == Some("Station") &&
     present::cj_string(software[0], "shownText") == Some("0.1.1") &&

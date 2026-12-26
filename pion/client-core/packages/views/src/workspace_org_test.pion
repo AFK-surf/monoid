@@ -1,4 +1,6 @@
 import "base_codec"
+import "core_bus"
+import "json"
 
 test "workspace summaries prefer the account organization and fall back to detail" {
   let plain = parse_json_or_null("{}")
@@ -6,7 +8,7 @@ test "workspace summaries prefer the account organization and fall back to detai
   let older = parse_json_or_null("{\"org\":{\"id\":\"old\",\"name\":\"Old\"}}")
   let name = fn(primary : base_codec::Json, detail : base_codec::Json) {
     let item = project_workspace_summary_item("ws", primary, Some(detail))
-    j_str(base_codec::json_get(item, "org").unwrap_or(base_codec::Json::Null), "name")
+    match item.org { Some(o) => o.name; None => "" }
   }
   assert_eq(name(org, older), "Acme")
   assert_eq(name(plain, org), "Acme")
@@ -20,8 +22,8 @@ test "workspace summaries say ui_config only with a known switch on, the account
   let unknown = parse_json_or_null("{\"ui_config\":{\"later\":true}}")
   let said = fn(primary : base_codec::Json, detail : Option[base_codec::Json]) -> String {
     let item = project_workspace_summary_item("ws", primary, detail)
-    match base_codec::json_get(item, "ui_config") {
-      Some(c) => base_codec::json_stringify(c)
+    match item.ui_config {
+      Some(c) => core_bus::strip_null_fields(json::to_string(c))
       None => ""
     }
   }
@@ -31,8 +33,8 @@ test "workspace summaries say ui_config only with a known switch on, the account
   assert_eq(said(plain, Some(on)), "{\"chats_mine_only\":true}")
   assert_eq(said(off, Some(on)), "")
   assert_eq(said(unknown, None), "")
-  // (a workspace with nothing turned off is said byte for byte as before)
-  assert_eq(base_codec::json_stringify(project_workspace_summary_item("ws", plain, None)), "{\"id\":\"ws\",\"name\":\"ws\",\"role\":\"member\",\"stations\":0}")
+  // (a workspace with nothing turned off omits unknown `stations` instead of inventing 0)
+  assert_eq(core_bus::strip_null_fields(json::to_string(project_workspace_summary_item("ws", plain, None))), "{\"id\":\"ws\",\"name\":\"ws\",\"role\":\"member\"}")
 }
 
 test "workspace summaries say chats_mine_only to members alone, never to owners and admins" {
@@ -40,8 +42,8 @@ test "workspace summaries say chats_mine_only to members alone, never to owners 
     let entry = "{\"role\":\"" + role + "\"" + (if in_detail { "" } else { ",\"ui_config\":{\"chats_mine_only\":true}" }) + "}"
     let detail = if in_detail { Some(parse_json_or_null("{\"ui_config\":{\"chats_mine_only\":true}}")) } else { None }
     let item = project_workspace_summary_item("ws", parse_json_or_null(entry), detail)
-    match base_codec::json_get(item, "ui_config") {
-      Some(c) => base_codec::json_stringify(c)
+    match item.ui_config {
+      Some(c) => core_bus::strip_null_fields(json::to_string(c))
       None => ""
     }
   }
@@ -55,8 +57,8 @@ test "workspace summaries say chats_mine_only to members alone, never to owners 
 test "workspace summaries carry an org's guardrails as said, a cloud from before saying none" {
   let said = fn(primary : String) -> String {
     let item = project_workspace_summary_item("ws", parse_json_or_null(primary), None)
-    match base_codec::json_get(item, "org") {
-      Some(o) => base_codec::json_stringify(o)
+    match item.org {
+      Some(o) => core_bus::strip_null_fields(json::to_string(o))
       None => "-"
     }
   }
@@ -73,8 +75,8 @@ test "workspace summaries carry an org's guardrails as said, a cloud from before
 test "workspace summaries say hidden features to every role, chats_mine_only to members alone" {
   let said = fn(role : String, cfg : String) -> String {
     let item = project_workspace_summary_item("ws", parse_json_or_null("{\"role\":\"" + role + "\",\"ui_config\":" + cfg + "}"), None)
-    match base_codec::json_get(item, "ui_config") {
-      Some(c) => base_codec::json_stringify(c)
+    match item.ui_config {
+      Some(c) => core_bus::strip_null_fields(json::to_string(c))
       None => "-"
     }
   }

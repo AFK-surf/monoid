@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "signals"
@@ -292,7 +293,7 @@ pub fn local_folder_ask() -> Unit {
 /// moves, the app comes to the front again or opens next. One taken out of its workspace says so still (`workspace`, `removed`): never joined
 /// again by itself.
 pub struct LocalJoin {
-  account : Option[codec::Json]
+  account : core_bus::TypedWorkspaceAccountInfo
   workspace : String
   door : String
   tries : Int
@@ -308,16 +309,14 @@ pub fn local_join_due(src : Source) -> Option[LocalJoin] {
   let s = settings::local_station_now()
   let up = settings::text(s, "door")
   if up == "" || settings::field(s, "workspace") is Some(codec::Json::Object(_)) { return None }
-  let entries = match src.topic("workspaces", ordered_none()).get().value { Some(codec::Json::Array(xs)) => xs; _ => return None }
+  let wv = match workspaces_view_of(src.topic("workspaces", ordered_none()).get().value) { Some(x) => x; None => return None }
   let mut found : Option[LocalJoin] = None
-  for e in entries {
-    let account = settings::field(Some(e), "account")
-    if settings::text(account, "sub") == "local" { continue }
-    let all = settings::items(Some(e), "workspaces")
-    if found is Some(_) || !settings::flag(Some(e), "loaded") || all.length() != 1 { return None }
-    let w = Some(all[0])
-    if settings::number(w, "members") != 1.0 || settings::number(w, "stations") != 0.0 { return None }
-    found = Some(LocalJoin::{ account, workspace: settings::text(w, "id"), door: up, tries: local_join_tries.get() })
+  for e in wv.accounts.items {
+    if e.account.sub == "local" { continue }
+    if found is Some(_) || !e.loaded || e.workspaces.length() != 1 { return None }
+    let w = e.workspaces.items[0]
+    if w.members != Some(1) || w.stations.unwrap_or(0) != 0 { return None }
+    found = Some(LocalJoin::{ account: e.account, workspace: w.id, door: up, tries: local_join_tries.get() })
   }
   // (nor one somebody was let into already, by email or by a link: they would read these chats, their person never asked.
   // Not known, not joined)
@@ -364,7 +363,7 @@ pub fn local_join(src : Source, due : LocalJoin) -> Unit {
   let door = match codec::parse_json(local_door_said()) { Ok(v) => Some(v); Err(_) => None }
   let station = settings::text(door, "station")
   if station == "" { return }
-  let sub = settings::text(due.account, "sub")
+  let sub = due.account.sub
   let join = fn() {
     (src.call)("workspace.enroll", settings::obj([("workspace", settings::str(due.workspace)), ("name", settings::str(local_machine_name())), ("account", settings::str(sub)), ("alone", codec::Json::True), ("computer", settings::str(station))]), fn(r) {
       match r {
@@ -383,7 +382,7 @@ pub fn local_join(src : Source, due : LocalJoin) -> Unit {
     })
   }
   if local_accounts(signals::untracked(fn() { src.topic("accounts", ordered_none()).get().value })) is Some((_, true)) {
-    (src.call)("local.give", settings::obj([("station", settings::str(local_workspace + "/" + station)), ("workspace", settings::str(due.workspace)), ("email", settings::str(settings::text(due.account, "email"))), ("sub", settings::str(sub))]), fn(r) {
+    (src.call)("local.give", settings::obj([("station", settings::str(local_workspace + "/" + station)), ("workspace", settings::str(due.workspace)), ("email", settings::str(due.account.email)), ("sub", codec::Json::String(sub))]), fn(r) {
       match r { Ok(_) => join(); Err(e) => { local_join_failed.set(true); toast_later(settings::error_text(e)) } }
     })
   } else {

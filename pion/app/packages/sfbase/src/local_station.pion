@@ -86,16 +86,16 @@ fn local_station_enroll(src : Source, workspace : String, install : (String, Str
 ///|
 /// The account `workspace` is reached through (the `workspaces` topic, as the settings' here_of reads it), "" none.
 fn account_of(src : Source, workspace : String) -> String {
-  match src.topic("workspaces", collections::ordered_map_new()).get().value {
-    Some(codec::Json::Array(accounts)) =>
-    { for a in accounts {
-      for w in settings::items(Some(a), "workspaces") {
-        if settings::text(Some(w), "id") == workspace {
-          return settings::text(settings::field(Some(a), "account"), "sub")
+  match workspaces_view_of(src.topic("workspaces", collections::ordered_map_new()).get().value) {
+    Some(wv) =>
+    { for a in wv.accounts.items {
+      for w in a.workspaces.items {
+        if w.id == workspace {
+          return a.account.sub
         }
       }
     } }
-    _ => ()
+    None => ()
   }
   ""
 }

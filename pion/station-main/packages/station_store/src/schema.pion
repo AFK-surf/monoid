@@ -539,7 +539,7 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     "CREATE INDEX IF NOT EXISTS active_thread_tags_thread ON active_thread_tags (ws, thread);",
   )?
   add_deferred_file_columns(db)?
-  install_open_proposals_triggers(db)?
+  ensure_open_proposals_triggers(db)?
   let pp_cols : Array[(String, String)] = [
     ("base_n", "INTEGER NOT NULL DEFAULT 0"),
     ("sending", "INTEGER NOT NULL DEFAULT 0"),

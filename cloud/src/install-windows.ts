@@ -7,7 +7,8 @@
 //   downloaded once per version into ~\.stillfail\node\v<version> and checked, then copied to <app>\node (no links:
 //   they take a privilege on Windows); the machine's own node.exe when it is that very version;
 // - `stillfail` (a .cmd) in ~\.local\bin, which is put on the user's PATH when it is not;
-// - joins the workspace the token is for (a station already in one stays in it and joins this one beside it, `enroll --stay`);
+// - joins the workspace the token is for (a station already in one stays in it and joins this one beside it, `enroll --stay`),
+//   before it takes run\install.lock, as install.sh does;
 // - runs the station at sign-in: a scheduled task of the user's (no administrator needed), started now, which runs the
 //   launcher with no window (stillfail-station-w.exe) and starts it again should it end;
 // - an update (no token, a station already in a workspace) hands the running station over to the new release as
@@ -790,31 +791,13 @@ if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and
 Expand-ZipFast $zip $tmp
 Set-Content -Path (Join-Path $new 'CHANNEL') -Value $channel
 
-# Cross-installer mutual exclusion on this data directory: acquired BEFORE writing shared node cache (\`nodeDir.part\`)
-# or reading station/task snapshots so queued installers never collide or act on stale state, using \`run\\install.lock\\pid\`
-# (a directory matching Unix and \`stillfail-rescue\`, with an exclusive write handle on \`pid\` sharing read access).
 New-Item -ItemType Directory -Force $data | Out-Null
 New-Item -ItemType Directory -Force $run | Out-Null
-$installLock = $null
-$lockDir = Join-Path $run 'install.lock'
-$lockPidPath = Join-Path $lockDir 'pid'
-$lockDeadline = (Get-Date).AddSeconds(900)
-while (-not $installLock) {
-  try {
-    if (Test-Path -LiteralPath $lockDir -PathType Leaf) { Remove-Item -LiteralPath $lockDir -Force -ErrorAction SilentlyContinue }
-    New-Item -ItemType Directory -Force $lockDir | Out-Null
-    $installLock = [IO.File]::Open($lockPidPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
-    $pidBytes = [Text.Encoding]::ASCII.GetBytes($PID.ToString() + [char]10)
-    $installLock.SetLength(0)
-    $installLock.Write($pidBytes, 0, $pidBytes.Length)
-    $installLock.Flush()
-  } catch [IO.IOException] {
-    if ($installLock) { try { $installLock.Dispose() } catch {}; $installLock = $null }
-    if ((Get-Date) -ge $lockDeadline) { Fail (__SAY(cloud.install.busyHere, product=$product)) }
-    Start-Sleep 1
-  }
+# (tried now: the lock is made there once the code is used up)
+if ($Token) {
+  $probe = Join-Path $run "write-$PID"
+  try { [IO.File]::WriteAllText($probe, ''); Remove-Item -LiteralPath $probe -Force } catch { Fail (__SAY(cloud.install.lockFailed, product=$product; dir=$run; why=$_.Exception.GetBaseException().Message)) }
 }
-StandDown
 
 # The Node a release from before runs on (its NODE_VERSION): kept in node\\v<version> beside the data, once per version,
 # and copied to <app>\\node. A release with none (the MoonBit station: scripts/station-bundle.sh) needs no Node, as
@@ -823,11 +806,14 @@ $nodeDir = $null
 if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
   $nodeVersion = (Get-Content (Join-Path $new 'NODE_VERSION') -Raw).Trim()
   $nodeDir = Join-Path $data "node\\v$nodeVersion"
+  # Into this install's own release here: no lock is held yet, and another may be at the same (kept under it, below).
+  $part = Join-Path $new 'node'
+  New-Item -ItemType Directory -Force $part | Out-Null
   # (kept only when it is this machine's: an x64 station's Node of the same version, from before, is not)
-  if (-not (Test-Path (Join-Path $nodeDir 'node.exe')) -or (PeMachine (Join-Path $nodeDir 'node.exe')) -ne $wantMachine) {
-    $part = "$nodeDir.part"
-    if (Test-Path $part) { Remove-Item -Recurse -Force $part }
-    New-Item -ItemType Directory -Force $part | Out-Null
+  $nodeKept = { (Test-Path (Join-Path $nodeDir 'node.exe')) -and (PeMachine (Join-Path $nodeDir 'node.exe')) -eq $wantMachine }
+  $took = $false
+  if (& $nodeKept) { try { Copy-Item (Join-Path $nodeDir 'node.exe') (Join-Path $part 'node.exe'); $took = $true } catch {} }
+  if (-not $took) {
     # The node.exe that node on PATH runs, when it is this version: what is on PATH can be a version manager's shim.
     $own = FindProgram node.exe
     $ownExe = if ($own) { try { & $own.Source -e "if (process.version === 'v$nodeVersion' && process.arch === '$nodeArch') console.log(process.execPath)" 2>$null } catch { $null } }
@@ -852,11 +838,104 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
       if ($signedNode -and (Get-FileHash -Algorithm SHA256 (Join-Path $part 'node.exe')).Hash -ne $signedNode) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
     }
     if ((PeMachine (Join-Path $part 'node.exe')) -ne $wantMachine -or (& (Join-Path $part 'node.exe') -v) -ne "v$nodeVersion") { Fail (__SAY(cloud.install.node.broken, version=$nodeVersion)) }
-    if (Test-Path $nodeDir) { Remove-Item -Recurse -Force $nodeDir }
-    MoveNew $part $nodeDir
   }
-  New-Item -ItemType Directory -Force (Join-Path $new 'node') | Out-Null
-  Copy-Item (Join-Path $nodeDir 'node.exe') (Join-Path $new 'node\\node.exe')
+}
+
+# Joins the workspace the token or the code is for, by the station's own command in the release at $release; its exit code.
+function JoinStation([string]$release) {
+  Say (__SAY(cloud.install.join))
+  $pin = if ($Lock) { @('--lock', $Lock) } else { @() }
+  if ($Rig) { $pin += @('--rig', $Rig.Substring(4)) }
+  if (-not $env:STILLFAIL_LANG) { $env:STILLFAIL_LANG = '__LANG__' }
+  $asked = $Token
+  while ($true) {
+    # What the app shows of this machine as it asks to be let in, said by the station under the code's proof.
+    if (IsCode $asked) {
+      try {
+        $hereSystem = Get-CimInstance Win32_ComputerSystem
+        $env:STILLFAIL_HERE_OS = ((Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft ', '').Trim()
+        $env:STILLFAIL_HERE_ABOUT = '{0}, {1} GB' -f ([string](Get-CimInstance Win32_Processor | Select-Object -First 1).Name).Trim(), [Math]::Ceiling($hereSystem.TotalPhysicalMemory / 1GB)
+      } catch {}
+      $env:STILLFAIL_HERE_USER = $env:USERNAME
+    }
+    & (Join-Path $release 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $asked --stay --data $data @pin | Out-Host
+    $code = $LASTEXITCODE
+    # (a code the app did not know, 3: it said so; another one may be given)
+    if ($code -ne 3 -or -not (IsCode $asked)) { return $code }
+    $again = AskCode
+    if (-not $again) { return $code }
+    $asked = $again
+  }
+}
+# Joined before the lock below is asked for, by the new release's command, as install.sh does: a person may take their
+# time (another code to type, a yes in the app), and an install that waits for one holds up no other, nor the station
+# here, which runs on. Refused or given up, nothing here was touched; joined, the rest is an update as any other, and
+# reads what is here anew once it has the lock.
+$joinedOver = ''
+$joinedAt = ''
+if ($Token) {
+  $joinedAt = AppNow
+  # Taken out of its workspace (or in none), it enrolls anew: the station that ran before that is started again for it.
+  $kept = $null
+  try { $kept = Get-Content (Join-Path $data 'mesh\\cloud.json') -Raw | ConvertFrom-Json } catch {}
+  if (-not $kept -or $null -ne $kept.removed_at) {
+    try { $was = Get-Content (Join-Path $run 'station.json') -Raw | ConvertFrom-Json; $joinedOver = [string]$was.pid + ':' + [string]$was.startedAt } catch {}
+  }
+  $enrollCode = JoinStation $new
+  if ($enrollCode -ne 0) { exit $enrollCode }
+}
+
+# Cross-installer mutual exclusion on this data directory: acquired BEFORE reading station/task snapshots so queued
+# installers never act on stale state, using \`run\\install.lock\\pid\`
+# (a directory matching Unix and \`stillfail-rescue\`, with an exclusive write handle on \`pid\` sharing read access).
+# Whoever holds it is at work, never waiting for a person (joined above). A wait is said at once; what is no holder's
+# handle (a full disk, no rights to the directory) is an error, not a wait: nobody would ever let go of it.
+$installLock = $null
+$lockDir = Join-Path $run 'install.lock'
+$lockPidPath = Join-Path $lockDir 'pid'
+$lockDeadline = (Get-Date).AddSeconds(900)
+$lockTold = $false
+$lockFailures = 0
+while (-not $installLock) {
+  try {
+    if (Test-Path -LiteralPath $lockDir -PathType Leaf) { Remove-Item -LiteralPath $lockDir -Force -ErrorAction SilentlyContinue }
+    New-Item -ItemType Directory -Force $lockDir | Out-Null
+    $installLock = [IO.File]::Open($lockPidPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
+    $pidBytes = [Text.Encoding]::ASCII.GetBytes($PID.ToString() + [char]10)
+    $installLock.SetLength(0)
+    $installLock.Write($pidBytes, 0, $pidBytes.Length)
+    $installLock.Flush()
+  } catch {
+    if ($installLock) { try { $installLock.Dispose() } catch {}; $installLock = $null }
+    $lockWhy = $_.Exception.GetBaseException()
+    if (($lockWhy.HResult -band 0xFFFF) -eq 32) {
+      # ERROR_SHARING_VIOLATION: held.
+      $lockFailures = 0
+      $holder = $null
+      try { $holder = [int](Get-Content -LiteralPath $lockPidPath -Raw -ErrorAction Stop).Trim() } catch {}
+      if (-not $lockTold -and $holder -and (Get-Process -Id $holder -ErrorAction SilentlyContinue)) {
+        $lockTold = $true
+        Say (__SAY(cloud.install.waiting, pid=$holder))
+      }
+      if ((Get-Date) -ge $lockDeadline) { Fail (__SAY(cloud.install.busyHere, product=$product)) }
+    } else {
+      # (one being let go of answers so for a moment too, its directory on its way out: three looks in a row are no such thing)
+      $lockFailures++
+      if ($lockFailures -ge 3) { Fail (__SAY(cloud.install.lockFailed, product=$product; dir=$run; why=$lockWhy.Message)) }
+    }
+    Start-Sleep 1
+  }
+}
+StandDown
+
+# This release's Node, for the next one that runs on it: put there under the lock alone, so none takes away what another
+# just put there (one that went first may have put the same one there, or taken away what its release does not run on).
+if ($nodeDir -and -not (& $nodeKept)) {
+  $part = "$nodeDir.part"
+  foreach ($left in $part, $nodeDir) { if (Test-Path $left) { Remove-Item -Recurse -Force $left } }
+  New-Item -ItemType Directory -Force $part | Out-Null
+  Copy-Item (Join-Path $new 'node\\node.exe') (Join-Path $part 'node.exe')
+  MoveNew $part $nodeDir
 }
 
 # Refresh persisted task/bin/admin settings under the lock so a queued installer never overwrites a preceding
@@ -878,6 +957,12 @@ if ($said -and $said.pid) {
   $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$said.pid) -ErrorAction SilentlyContinue
   if ($p -and $p.Name -like 'stillfail-station*') { $station = $p }
 }
+# The one that ran before this machine enrolled anew: stopped and started, never handed over nor left as it is. (Another
+# one meanwhile, an install that went first: it started with the workspace.)
+$anew = [bool]($station -and $joinedOver -and $joinedOver -eq ([string]$said.pid + ':' + [string]$said.startedAt))
+# Another installer put its release in while this one's person was asked: that one stays where it runs, joined by this one
+# too. By what happened, never by which is the newer (as StandDown): what this one downloaded may be hours old.
+$otherIn = [bool]($joinedAt -and (AppNow) -ne $joinedAt)
 $rescueDir = Join-Path $data 'rescue'
 $rescueBin = Join-Path $rescueDir 'bin\\current\\stillfail-rescue.exe'
 $rescueTask = "$task rescue"
@@ -1045,45 +1130,6 @@ function RenameTasks {
   return $wanted
 }
 
-# Joins the workspace the token or the code is for, by the station's own command in the release at $release; its exit code.
-function JoinStation([string]$release) {
-  Say (__SAY(cloud.install.join))
-  $pin = if ($Lock) { @('--lock', $Lock) } else { @() }
-  if ($Rig) { $pin += @('--rig', $Rig.Substring(4)) }
-  if (-not $env:STILLFAIL_LANG) { $env:STILLFAIL_LANG = '__LANG__' }
-  $asked = $Token
-  while ($true) {
-    # What the app shows of this machine as it asks to be let in, said by the station under the code's proof.
-    if (IsCode $asked) {
-      try {
-        $hereSystem = Get-CimInstance Win32_ComputerSystem
-        $env:STILLFAIL_HERE_OS = ((Get-CimInstance Win32_OperatingSystem).Caption -replace '^Microsoft ', '').Trim()
-        $env:STILLFAIL_HERE_ABOUT = '{0}, {1} GB' -f ([string](Get-CimInstance Win32_Processor | Select-Object -First 1).Name).Trim(), [Math]::Ceiling($hereSystem.TotalPhysicalMemory / 1GB)
-      } catch {}
-      $env:STILLFAIL_HERE_USER = $env:USERNAME
-    }
-    & (Join-Path $release 'mesh\\target\\release\\stillfail-station.exe') enroll $origin $asked --stay --data $data @pin | Out-Host
-    $code = $LASTEXITCODE
-    # (a code the app did not know, 3: it said so; another one may be given)
-    if ($code -ne 3 -or -not (IsCode $asked)) { return $code }
-    $again = AskCode
-    if (-not $again) { return $code }
-    $asked = $again
-  }
-}
-# One running in a workspace already joins this one beside it as it runs, as install.sh does: refused, it is left as it
-# was; joined, the rest is an update as any other. (Taken out of its workspace, it enrolls anew: stopped for it, below.)
-$joining = [bool]$Token
-if ($joining -and $station) {
-  $kept = $null
-  try { $kept = Get-Content (Join-Path $data 'mesh\\cloud.json') -Raw | ConvertFrom-Json } catch {}
-  if ($kept -and $null -eq $kept.removed_at) {
-    $enrollCode = JoinStation $new
-    if ($enrollCode -ne 0) { exit $enrollCode }
-    $joining = $false
-  }
-}
-
 # By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover or rollback.
 $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe', 'stillfail-cli.exe' } }
 
@@ -1166,13 +1212,13 @@ $sameTask = TaskRuns $task $launch $arguments
 # Already on this release, and running as its task runs it: nothing to do (unless locally replaced).
 $version = Join-Path $app 'VERSION'
 # (and for this machine: an x64 station on ARM64 of the same release, installed again, becomes ARM64's)
-if (-not $joining -and -not $forceRestart -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine) {
+if (-not $anew -and -not $forceRestart -and $station -and (StartedReady $said) -and $haveTask -and -not (Test-Path (Join-Path $app 'OVERRIDE')) -and (Test-Path $version) -and ($otherIn -or ((Get-Content $version -Raw).Trim() -eq (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()) -and (PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')) -eq $wantMachine)) {
   $task = RenameTasks
   $rescueTask = "$task rescue"
   EnsureRescue
   WatchLauncher
   WriteServiceTemplateRev
-  Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue
+  if (-not $otherIn) { Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue }
   $short = (Get-Content $version -Raw).Trim().Substring(0, 7)
   Say (__SAY(cloud.install.upToDate, version=$short))
   exit 0
@@ -1299,7 +1345,7 @@ function TurnsHeld { return (@(AgentRunners | Where-Object { $_.held }).Count -g
 # Where turns run on runners that end with their station, the update waits for them, ten minutes at most: a station that
 # always works is updated too, its turns cut off this one time and gone on with by the new release, which first ends the
 # agents they were on. A newer update that comes meanwhile takes this one's place at once.
-if ($station -and -not $joining -and -not $env:STILLFAIL_NO_DRAIN -and (TurnsHeld)) {
+if ($station -and -not $anew -and -not $env:STILLFAIL_NO_DRAIN -and (TurnsHeld)) {
   Say (__SAY(cloud.install.win.busy))
   $idleWaitSec = if ($env:STILLFAIL_IDLE_WAIT_SEC) { [int]$env:STILLFAIL_IDLE_WAIT_SEC } else { 600 }
   $deadline = (Get-Date).AddSeconds($idleWaitSec)
@@ -1316,7 +1362,7 @@ if ($runnersBefore.Count -gt 0 -and (TurnsRun) -le 0) { $runnersBefore = @() }
 # from before that goes on under the new release, starting what it knows, a release's main.js, which a release without
 # Node does not have. That one is stopped and started once, by the restart below, which goes back if it fails.
 $handed = ''
-if (-not $joining -and -not $forceRestart -and $station -and $sameTask -and $said.handoff -eq 1 -and $said.renew -eq 1) {
+if (-not $anew -and -not $forceRestart -and $station -and $sameTask -and $said.handoff -eq 1 -and $said.renew -eq 1) {
   $started = $said.startedAt
   Remove-Item (Join-Path $run 'handoff-failed') -ErrorAction SilentlyContinue
   Remove-Item (Join-Path $run 'handoff-error') -ErrorAction SilentlyContinue
@@ -1598,17 +1644,6 @@ try {
 } catch {
   if (-not $handed -and $swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('post-swap setup failed: ' + $_.Exception.Message) }
   Fail $_.Exception.Message
-}
-
-if ($joining) {
-  try { $enrollCode = JoinStation $app } catch {
-    if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('enroll failed: ' + $_.Exception.Message) }
-    throw
-  }
-  if ($enrollCode -ne 0) {
-    if ($swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('enroll exited with ' + $enrollCode) }
-    exit $enrollCode
-  }
 }
 
 # At sign-in, with no window. Task Scheduler does not start it again as it ends (its restarts are for a program it could

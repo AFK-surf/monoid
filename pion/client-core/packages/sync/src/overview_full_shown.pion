@@ -168,7 +168,7 @@ fn full_shown_let_go_least(kept : Map[String, OverviewFullShown]) -> Unit {
   }
 }
 
-/// `present::station_part_from_shown_view` of `full_overview_shown`, each part made once for what that made.
+/// `present::readable_station_part_view` of `full_overview_shown`, each part made once for what that made.
 fn ClientCore::full_overview_part_view(self : ClientCore, station : String, raw : base_codec::Json, part : String, c : present::PresentClock) -> Option[core_bus::TypedStationPart] {
   let entry = match self.full_shown_hit(station, raw, c) {
     Some(e) => e
@@ -195,10 +195,8 @@ fn ClientCore::full_overview_part_view(self : ClientCore, station : String, raw 
         }
       } else if part == "machineLogins" {
         Some(core_bus::TypedStationPart::MachineLogins(entry.machine_logins_typed))
-      } else if part == "logins" {
-        present::readable_station_part_view(entry.raw, "logins", entry.clock)
       } else {
-        present::station_part_from_shown_view(entry.shown, part, c)
+        present::readable_station_part_view(entry.raw, part, entry.clock)
       }
       if present::cj_is_obj(entry.shown) && v is Some(sp) && entry.parts.length() < FULL_SHOWN_PARTS_MOST {
         entry.parts.set(part, sp)

@@ -116,11 +116,13 @@ export type PushDevice =
   | { kind: "web"; endpoint: string; p256dh: string; auth: string }
   | { kind: "fcm"; token: string; app?: string }
   | { kind: "apns"; token: string; sandbox: boolean; app?: string };
+/** Existing registration sharing the same mobile `(token, kind, sandbox)` at target selection time (`pushApps`). */
+export type PushAppTarget = { id: string; app?: string };
 /**
  * A device registered, with the language its notifications are said in (Chinese for one registered before languages) and
  * the product whose origin it registered on (`Product.id`; none for one registered before that was kept).
  */
-export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string };
+export type PushRegistration = PushDevice & { id: string; lang: Lang; shows: Shows | null; sub?: string; sid?: string; product?: string; sameToken?: PushAppTarget[] };
 
 /** What the console shows of the directory's own load (adminLoad). */
 export type DirectoryLoad = {
@@ -171,7 +173,7 @@ FAMILIES.hubTokenContextForStation = "stations";
  * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
  * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
  * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
-export const MOVE_SKIPPED = new Set(["org_support_codes", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "l4es_retired", "workspace_garden", "garden_grants"]);
+export const MOVE_SKIPPED = new Set(["org_support_codes", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "l4es_retired", "workspace_garden", "garden_grants", "push_id_seq"]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 // The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";

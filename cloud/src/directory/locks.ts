@@ -5,7 +5,7 @@ import { advanceLock, asEntry, entryHash, extendLock, fold, LockAppendRefused, L
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { PushRegistration } from "../directory";
-import { PUSH_COLUMNS, pushRegistration } from "./stations";
+import { PUSH_COLUMNS, attachTokenPeers, pushRegistration } from "./stations";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { LOCK_REQUEST_TTL_SEC, MANAGERS, fail, sockets } from "./types";
 
@@ -795,10 +795,12 @@ export class DirectoryLocks {
 
   /** The push registrations of the workspace's members that `where` (over `m`, its members) names. */
   #pushesOf(workspace: string, where: string, ...args: SqlStorageValue[]): PushRegistration[] {
-    return this.#db.rows(
+    const rows = this.#db.rows(
       `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ? WHERE ${where} ORDER BY p.id LIMIT ?`,
       workspace, ...args, LOCK_PUSHES_MOST,
     ).map(pushRegistration);
+    attachTokenPeers(this.#db, [rows]);
+    return rows;
   }
 
   #workspaceName(workspace: string): string {

@@ -5,11 +5,12 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -765,6 +766,26 @@ fn a_pid_another_program_got_at_once_does_not_hold_the_id() {
     assert!(alive(i64::from(other.id())));
     other.kill().unwrap();
     other.wait().unwrap();
+}
+
+/// The file a runner gone left stays open elsewhere (a scanner's, say) as the next one writes its own: that one tries for
+/// 300 ms, then says no and leaves the file as it was. (That it goes on once the file is let go of: drive_write_win_test.c
+/// over the same function, with no clock.)
+#[test]
+fn a_file_open_elsewhere_is_waited_for() {
+    let dir = tmpdir("held");
+    fs::create_dir_all(&dir).unwrap();
+    let left = json!({ "id": "a", "runner": 0, "startedAt": 1 }).to_string();
+    fs::write(dir.join("a.json"), &left).unwrap();
+    let held = OpenOptions::new().read(true).share_mode(1).open(dir.join("a.json")).unwrap();
+    let began = Instant::now();
+    let said = runner_command().args(["--dir", dir.to_str().unwrap(), "--id", "a", "--"]).args(cmd("set /p x=")).output().unwrap();
+    // (each of its four waits may end a tick of the system's clock early)
+    assert!(began.elapsed() >= Duration::from_millis(230), "given up after {:?}", began.elapsed());
+    assert!(!said.status.success() && said.stdout.is_empty(), "{said:?}");
+    assert_eq!(fs::read_to_string(dir.join("a.json")).unwrap(), left);
+    assert!(!dir.join("a.json.tmp").exists());
+    drop(held);
 }
 
 /// A system service's, as the pid of a runner gone long ago may be since Windows started again.

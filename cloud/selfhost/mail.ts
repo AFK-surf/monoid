@@ -11,9 +11,39 @@ export type MailEnv = { SMTP_URL?: string | null; SMTP_HELO?: string | null };
 /** An error as the binding's: its `code` what went wrong (as Cloudflare's E_… codes are). */
 const failed = (code: string, detail = "") => Object.assign(new Error(`${code}${detail ? `: ${detail}` : ""}`), { code });
 
-/** `text` as an RFC 2047 encoded word where it is not plain ASCII. */
-export const encodedWord = (text: string) => (/^[\x20-\x7e]*$/.test(text) ? text : `=?UTF-8?B?${base64(text)}?=`);
-const base64 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+const encoder = new TextEncoder();
+/** RFC 5322 `atext` words separated by single spaces: valid as an unquoted `display-name` phrase. */
+const ATEXT_PHRASE = /^[A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+(?: [A-Za-z0-9!#$%&'*+\-/=?^_`{|}~]+)*$/;
+/** 39 UTF-8 bytes -> 52 base64 chars -> 64-char RFC 2047 word (<= 75) and <= 73-char `Subject: ` line (<= 76). */
+const RFC2047_MAX_BYTES = 39;
+
+const base64Bytes = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+const base64 = (text: string) => base64Bytes(encoder.encode(text));
+
+/** `text` as RFC 2047 encoded-word(s) (each <= 75 chars, header lines <= 76) where it is not plain ASCII. */
+export function encodedWord(text: string): string {
+  if (/^[\x20-\x7e]*$/.test(text)) return text;
+  const words: string[] = [];
+  let chunk: number[] = [];
+  for (const ch of text) {
+    const bytes = encoder.encode(ch);
+    if (chunk.length > 0 && chunk.length + bytes.length > RFC2047_MAX_BYTES) {
+      words.push(`=?UTF-8?B?${base64Bytes(new Uint8Array(chunk))}?=`);
+      chunk = [];
+    }
+    chunk.push(...bytes);
+  }
+  if (chunk.length > 0) words.push(`=?UTF-8?B?${base64Bytes(new Uint8Array(chunk))}?=`);
+  return words.join("\r\n ");
+}
+
+/** RFC 5322 `display-name`: RFC 2047 when non-ASCII, unquoted `atext` phrase when valid, else quoted-string. */
+function displayName(name: string): string {
+  if (!/^[\x20-\x7e]*$/.test(name)) return encodedWord(name);
+  if (ATEXT_PHRASE.test(name)) return name;
+  return `"${name.replace(/([\\"])/g, "\\$1")}"`;
+}
+
 /** base64 in lines of 76. */
 const lines = (text: string) => base64(text).replace(/.{76}/g, "$&\r\n");
 
@@ -22,7 +52,7 @@ export function mime(message: MailMessage, id: string, date: Date): string {
   const from = typeof message.from === "string" ? { email: message.from } : message.from;
   const boundary = `b-${id}`;
   return [
-    `From: ${from.name ? `${encodedWord(from.name.replace(/["\\]/g, ""))} ` : ""}<${from.email}>`,
+    `From: ${from.name ? `${displayName(from.name)} ` : ""}<${from.email}>`,
     `To: <${message.to}>`,
     `Subject: ${encodedWord(message.subject)}`,
     `Date: ${date.toUTCString().replace("GMT", "+0000")}`,

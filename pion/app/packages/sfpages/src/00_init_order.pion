@@ -3679,7 +3679,7 @@ let steps_own : StepsOwn = StepsOwn::{
 let steps_head : sfbase::Kept[StepsHead] = sfbase::Kept::new()
 
 // origin: history_steps_node.mbt:4777:1:65:80
-let steps_rows : sfbase::Kept[(Array[sfbase::HistoryItem], Array[StepsRow])] = sfbase::Kept::new()
+let steps_rows : sfbase::Kept[(Array[core_bus::TypedHistoryItem], Array[StepsRow])] = sfbase::Kept::new()
 
 // origin: history_steps_node.mbt:4781:1:26:26
 let steps_est : Double = 48.0

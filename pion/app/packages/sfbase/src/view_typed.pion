@@ -145,11 +145,6 @@ pub fn agent_env_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentEnvFo
   match view_said("agentEnvForm", v) { Some(core_bus::TypedView::AgentEnvForm(x)) => Some(x); _ => Option::None }
 }
 
-/// What a call is asked with, a part of it a struct, as JSON (`part_of` the other way).
-pub fn part_json[T : json::WriteJson](v : T) -> codec::Json {
-  match codec::parse_json(json::to_string(v)) { Ok(j) => j; Err(_) => codec::Json::Null }
-}
-
 /// A part of a value still told as JSON (a form's, a call's answer) as the struct a view says it as.
 pub fn part_of[T : json::FromJson](v : Option[codec::Json]) -> Option[T] {
   guard v is Some(j) else { return Option::None }
@@ -247,4 +242,9 @@ pub fn job_log_of(v : Option[codec::Json]) -> Option[core_bus::TypedJobLogView] 
 
 fn tags_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedTagsView] {
   match view_said("tags", v) { Some(core_bus::TypedView::Tags(x)) => Some(x); _ => Option::None }
+}
+
+/// Every account's workspaces (`workspaces`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn workspaces_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspacesView] {
+  match view_said("workspaces", v) { Some(core_bus::TypedView::Workspaces(x)) => Some(x); _ => Option::None }
 }

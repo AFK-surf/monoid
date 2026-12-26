@@ -13,8 +13,9 @@ import "views"
 fn ClientCore::evaluate_workspaces_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     // (nothing of this core's own account: the other accounts' running beside it said all the same)
-    let none = base_codec::json_arr([])
-    return Some(protocol::CoreEvent::Value(id, match self.workspaces_merge { Some(merge) => merge(none); None => none }, None))
+    let none = core_bus::TypedWorkspacesView::{ accounts: core_bus::Rows::of([]) }
+    let value = match self.workspaces_merge { Some(merge) => merge(none); None => none }
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Workspaces(value)))
   }
   let eff_sub = self.membership.effective_sub()
   let eff_sid = self.account_sessions.get(eff_sub).unwrap_or("")
@@ -35,7 +36,7 @@ fn ClientCore::evaluate_workspaces_topic(self : ClientCore, id : Int64, topic : 
         Some(merge) => merge(own)
         None => own
       }
-      return Some(protocol::CoreEvent::Value(id, value, None))
+      return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Workspaces(value)))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
@@ -44,7 +45,7 @@ fn ClientCore::evaluate_workspaces_topic(self : ClientCore, id : Int64, topic : 
 /// The `workspaces` entries as this core alone knows them (its own account's filled, the others' as it holds them),
 /// before any other account's core signed in here puts in its own (`set_workspaces_merge`); none while signed out
 /// or where its database could not be read.
-pub fn ClientCore::own_workspaces_value(self : ClientCore) -> Option[base_codec::Json] {
+pub fn ClientCore::own_workspaces_value(self : ClientCore) -> Option[core_bus::TypedWorkspacesView] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return None
   }
@@ -68,47 +69,40 @@ pub fn ClientCore::own_workspaces_value(self : ClientCore) -> Option[base_codec:
 
 /// How the `workspaces` value this core makes is put together with the other accounts' signed in here, each of which
 /// has a core of its own (`core_runtime`'s `account_slots.pion`): none, this core's alone.
-pub fn ClientCore::set_workspaces_merge(self : ClientCore, merge : Option[(base_codec::Json) -> base_codec::Json]) -> Unit {
+pub fn ClientCore::set_workspaces_merge(self : ClientCore, merge : Option[(core_bus::TypedWorkspacesView) -> core_bus::TypedWorkspacesView]) -> Unit {
   self.workspaces_merge = merge
 }
 
-fn ClientCore::with_account_beta(self : ClientCore, value : base_codec::Json) -> base_codec::Json {
-  let entries = match value {
-    base_codec::Json::Arr(entries) => entries
-    _ => return value
-  }
+fn ClientCore::with_account_beta(self : ClientCore, value : core_bus::TypedWorkspacesView) -> core_bus::TypedWorkspacesView {
   let eff_sub = self.membership.effective_sub()
-  let out : Array[base_codec::Json] = []
-  for entry in entries {
-    let entry_sub = present::cj_string(present::cj_at(entry, "account"), "sub").unwrap_or("")
-    let mut next = entry
-    let mut has_error = base_codec::json_get(next, "error").is_some()
+  let out : Array[core_bus::TypedWorkspaceAccount] = []
+  for entry in value.accounts.items {
+    let entry_sub = entry.account.sub
+    let mut beta = entry.beta
+    let mut blocked = entry.blocked
+    let mut error = entry.error
     match self.membership.cloud_beta {
       Some((sub, entitled)) if entry_sub == sub => {
         if entitled {
-          next = present::cj_with(next, "beta", base_codec::json_bool(true))
+          beta = Some(true)
         } else {
           let err = cloud_error(self.lang, self.cloud_origin, "not_beta")
-          let error = base_codec::json_obj([("code", base_codec::json_str(err.code)), ("message", base_codec::json_str(err.message))])
-          let blocked = present::cj_with(present::cj_without(next, "beta"), "blocked", base_codec::json_str(err.message))
-          next = present::cj_with(blocked, "error", error)
-          has_error = true
+          beta = None
+          blocked = Some(err.message)
+          error = Some(core_bus::TypedWorkspaceError::{ code: err.code, message: err.message })
         }
       }
       _ => ()
     }
-    if !has_error && !self.membership.cloud_me_loaded && eff_sub.length() > 0 && entry_sub == eff_sub {
+    if error.is_none() && !self.membership.cloud_me_loaded && eff_sub.length() > 0 && entry_sub == eff_sub {
       match self.membership.cloud_me_error {
-        Some(me_err) => {
-          let error = base_codec::json_obj([("code", base_codec::json_str(me_err.code)), ("message", base_codec::json_str(me_err.message))])
-          next = present::cj_with(next, "error", error)
-        }
+        Some(me_err) => error = Some(core_bus::TypedWorkspaceError::{ code: me_err.code, message: me_err.message })
         None => ()
       }
     }
-    out.push(next)
+    out.push(core_bus::TypedWorkspaceAccount::{ ..entry, beta, blocked, error })
   }
-  base_codec::json_arr(out)
+  core_bus::TypedWorkspacesView::{ accounts: core_bus::Rows::of(out) }
 }
 
 /// Record or clear a `/v1/me` fetch error on this account's `workspaces` entry (matching TS `cloud.ts`

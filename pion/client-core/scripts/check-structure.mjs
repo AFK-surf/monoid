@@ -371,17 +371,16 @@ const R22_UNTYPED_TOPICS = new Set([
   "stationRates", "stationResources", "stationSearch",
   "stations", "status", "sttSession", "terminalCard", "terminals", "thread",
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
-  "workspaces",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 90;
+const R22_UNTYPED_MOST = 89;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
-const R22_CB_JSON_FN_MOST = 97;
-const R22_CB_PUB_BRIDGE_MOST = 7;
+const R22_CB_JSON_FN_MOST = 83;
+const R22_CB_PUB_BRIDGE_MOST = 2;
 const R22_TV_DECODE_MOST = 15;
-const R22_APP_ROUNDTRIP_MOST = 4;
+const R22_APP_ROUNDTRIP_MOST = 2;
 const R22_CB_JSON_FN = /^\s*(?:pub )?fn [A-Za-z0-9_]+.*base_codec::Json/;
 const R22_CB_PUB_RET = /-> (?:Typed|Option\[Typed|Rows\[Typed|Array\[Typed)/;
 const R22_APP_RT_KEYS = ["to_string", "wire_text", "view_text", "strip_null"];

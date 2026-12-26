@@ -1,0 +1,124 @@
+// The `workspaces` topic (`TypedWorkspacesView`, `TypedWorkspaceAccount`, `TypedWorkspaceSummary`) as a view struct:
+// made directly by `views`/`sync`/`core_runtime`, sent whole as `CoreEvent::View` (`CoreFrameKind::Typed` natively,
+// `strip_null_fields` JSON array on wires), and read directly by `pion/app` via `sfbase::workspaces_view_of`.
+
+import "json"
+
+/// A workspace's feature flags (`{id: on}`), in order.
+#derive(Eq)
+pub struct TypedFlags {
+  pub items : ImmArray[(String, Bool)]
+}
+
+pub impl json::WriteJson for TypedFlags {
+  fn write_json(self : TypedFlags, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    for i in 0..<self.items.length() {
+      if i > 0 { sb.write_char(',') }
+      json::write_json_string(sb, self.items[i].0)
+      sb.write_char(':')
+      sb.write_string(if self.items[i].1 { "true" } else { "false" })
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedFlags {
+  fn read_json(r : json::Reader) -> Result[TypedFlags, json::DecodeError] {
+    r.begin_object()?
+    let items : Array[(String, Bool)] = []
+    while r.next_key()? {
+      let k = r.key()
+      items.push((k, json::at_key(r.read_bool(), k)?))
+    }
+    Ok(TypedFlags::{ items: items.take_imm() })
+  }
+}
+
+#derive(Eq, Json)
+pub struct TypedWorkspaceError {
+  pub code : String
+  pub message : String
+}
+
+#derive(Eq, Json)
+pub struct TypedWorkspaceAccountInfo {
+  #json(default = "")
+  pub sub : String
+  #json(default = "")
+  pub email : String
+  #json(default = "")
+  pub name : String
+  #json(default = "")
+  pub picture : String
+}
+
+#derive(Eq, Json)
+pub struct TypedWorkspaceOrg {
+  pub id : String
+  pub name : String
+  pub allow_guests : Option[Bool]
+  pub allow_byod_station : Option[Bool]
+  pub allow_external_xshare : Option[Bool]
+}
+
+#derive(Eq, Json)
+pub struct TypedWorkspaceUiConfig {
+  pub chats_mine_only : Option[Bool]
+  pub hidden : Option[Rows[String]]
+}
+
+#derive(Eq, Json)
+pub struct TypedWorkspaceInvitation {
+  pub id : String
+  #json(default = "")
+  pub workspace : String
+  #json(default = "")
+  pub name : String
+  #json(default = "member")
+  pub role : String
+  #json(default = "")
+  pub inviter : String
+  pub expires_at : Option[Int64]
+}
+
+#derive(Eq, Json)
+pub struct TypedWorkspaceSummary {
+  pub id : String
+  #json(default = "")
+  pub name : String
+  #json(default = "member")
+  pub role : String
+  pub stations : Option[Int]
+  pub members : Option[Int]
+  pub emoji : Option[String]
+  pub icon : Option[String]
+  pub locked : Option[Bool]
+  pub org : Option[TypedWorkspaceOrg]
+  pub ui_config : Option[TypedWorkspaceUiConfig]
+  pub features : Option[TypedFlags]
+}
+
+#derive(Eq, Json)
+pub struct TypedWorkspaceAccount {
+  #json(default = TypedWorkspaceAccountInfo::{ sub: "", email: "", name: "", picture: "" })
+  pub account : TypedWorkspaceAccountInfo
+  #json(default = Rows::of([]))
+  pub workspaces : Rows[TypedWorkspaceSummary]
+  #json(rename = "ownedWorkspaces")
+  pub owned_workspaces : Option[Rows[String]]
+  #json(default = Rows::of([]))
+  pub invitations : Rows[TypedWorkspaceInvitation]
+  #json(default = false)
+  pub loaded : Bool
+  #json(rename = "ownPicture")
+  pub own_picture : Option[Bool]
+  pub beta : Option[Bool]
+  pub blocked : Option[String]
+  pub error : Option[TypedWorkspaceError]
+}
+
+#derive(Eq, Json)
+pub struct TypedWorkspacesView {
+  pub accounts : Rows[TypedWorkspaceAccount]
+}

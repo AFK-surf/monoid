@@ -84,17 +84,6 @@ fn kept_items[T](rows : Array[base_codec::Json], said : Array[base_codec::Json],
   kept_rows(rows, said, olds, fn(a, b) { physical_equal(a, b) }, fn(r) { btext(Some(r), key) }, fn(r, _) { read(r) })
 }
 
-/// `kept_items`, a row that changed read by `beside` where that knows each of the keys that did (`kept_changed`).
-fn kept_items_beside[T](rows : Array[base_codec::Json], said : Array[base_codec::Json], olds : ImmArray[T], key : String, read : (base_codec::Json) -> T, beside : (T, Option[base_codec::Json], Array[String]) -> Option[T]) -> ImmArray[T] {
-  kept_rows(rows, said, olds, fn(a, b) { physical_equal(a, b) }, fn(r) { btext(Some(r), key) }, fn(r, last) {
-    let near = match last {
-      Some((old, s)) => match kept_changed(Some(r), Some(s)) { Some(keys) => beside(old, Some(r), keys); None => None }
-      None => None
-    }
-    match near { Some(t) => t; None => read(r) }
-  })
-}
-
 fn arr_of(j : Option[base_codec::Json]) -> Array[base_codec::Json] {
   match j { Some(base_codec::Json::Arr(a)) => a; _ => [] }
 }

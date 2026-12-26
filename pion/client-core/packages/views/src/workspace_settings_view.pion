@@ -3,6 +3,7 @@
 // `client/core-ts/src/views/workspace-settings.ts` keeps of them (`heldOf`: `{sub, settings, owed, met}`). Pure.
 
 import "base_codec"
+import "core_bus"
 import "protocol"
 
 /// A feature a workspace's managers turned on or off for everyone in it (`features`, by id), under a `rev` and `at` of
@@ -122,12 +123,12 @@ pub fn workspace_feature_set(was : Option[WorkspaceSettings], id : String, on : 
 }
 
 /// The features said on or off, as a `workspaces` row says them (`{id: on}`); none where none is.
-pub fn workspace_features_json(s : Option[WorkspaceSettings]) -> Option[base_codec::Json] {
+pub fn workspace_features_flags(s : Option[WorkspaceSettings]) -> Option[core_bus::TypedFlags] {
   match s {
     Some(x) if x.features.length() > 0 => {
-      let fs : Array[(String, base_codec::Json)] = []
-      for f in x.features { fs.push((f.id, base_codec::json_bool(f.on))) }
-      Some(base_codec::json_obj(fs))
+      let fs : Array[(String, Bool)] = []
+      for f in x.features { fs.push((f.id, f.on)) }
+      Some(core_bus::TypedFlags::{ items: fs.take_imm() })
     }
     _ => None
   }

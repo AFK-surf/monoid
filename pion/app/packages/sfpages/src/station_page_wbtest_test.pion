@@ -1441,8 +1441,8 @@ test "备份 says station backup is off, R2 / S3 apart from it, and leads to the
   // One peer that takes backups, or is not heard from yet (its station says it does), and none is to be changed.
   let row = fn(id : String, online : Bool) { settings::obj([("station", settings::str("ws1/" + id)), ("online", copies_bool(online))]) }
   let copies_of = fn(mode : String, peers : Array[(String, Bool)]) {
-    let given = collections::arr_map(peers, fn(p) { settings::obj([("station", settings::str(p.0)), ("name", settings::str(p.0)), ("acceptOthers", copies_bool(p.1)), ("online", codec::Json::True)]) })
-    sfbase::copy_backup_from_json(Some(settings::obj([("mode", settings::str(mode)), ("stations", codec::Json::Array([])), ("acceptOthers", codec::Json::False), ("peers", codec::Json::Array(given))])))
+    let given = collections::arr_map(peers, fn(p) { core_bus::TypedCopyPeerChoice::{ station: p.0, name: p.0, accept_others: p.1, online: true } })
+    Some(core_bus::TypedCopyBackup::{ include_attachments: Option::None, include_transcripts: Option::None, mode, stations: core_bus::Rows::of([]), accept_others: false, upload_mbps: Option::None, evict_archived_after_days: Option::None, can_compact: Option::None, can_edit_s3: Option::None, s3_stopped: Option::None, s3_returning: Option::None, s3_version: Option::None, peers: core_bus::Rows::of(given), s3: core_bus::Rows::of([]), settings_summary: "" })
   }
   let to_change = fn(mode : String, peers : Array[(String, Bool)]) { copies_declined_peers(copies_of(mode, peers), "ws1/", None).length() }
   if to_change("auto", [("a", false), ("b", false)]) != 2 { panic("every one declined") }
@@ -3756,10 +3756,10 @@ test "归档后本地保留: shown only where the station says it, the steps wit
   if !(en_one.contains(("1", "1 day")) && en_one.contains(("7", "7 days (default)")) && en_one.contains(("15", "15 days"))) { panic("en days: \{repr_array(collections::arr_map(en_one, fn(c) { c.1 }))}") }
   if !(en_seven.contains(("7", "7 days (default)"))) { panic("en 7 days") }
   // (a station before the cloud archive says none: nothing to set; a whole number from 0 up is the station's)
-  let bk = fn(v : codec::Json) { sfbase::copy_backup_from_json(Some(settings::obj([("evictArchivedAfterDays", v)]))) }
-  if !(copies_evict_of(sfbase::copy_backup_from_json(Some(settings::obj([])))) is Option::None) { panic("absent: none") }
-  if !(copies_evict_of(bk(codec::Json::Number(0.0, Option::None))) == Some(0.0)) { panic("0: kept") }
-  if !(copies_evict_of(bk(codec::Json::Number(1.5, Option::None))) is Option::None && copies_evict_of(bk(codec::Json::Number(-1.0, Option::None))) is Option::None && copies_evict_of(bk(codec::Json::String("15"))) is Option::None) { panic("not a whole number of days: none") }
+  let bk = fn(v : Option[Double]) { Some(core_bus::TypedCopyBackup::{ include_attachments: Option::None, include_transcripts: Option::None, mode: "", stations: core_bus::Rows::of([]), accept_others: false, upload_mbps: Option::None, evict_archived_after_days: v, can_compact: Option::None, can_edit_s3: Option::None, s3_stopped: Option::None, s3_returning: Option::None, s3_version: Option::None, peers: core_bus::Rows::of([]), s3: core_bus::Rows::of([]), settings_summary: "" }) }
+  if !(copies_evict_of(bk(Option::None)) is Option::None) { panic("absent: none") }
+  if !(copies_evict_of(bk(Some(0.0))) == Some(0.0)) { panic("0: kept") }
+  if !(copies_evict_of(bk(Some(1.5))) is Option::None && copies_evict_of(bk(Some(-1.0))) is Option::None && core_bus::view_read("stationPart copies", "{\"line\":\"ok\",\"level\":\"ok\",\"offers\":[],\"canRestore\":false,\"formerly\":[],\"backup\":{\"mode\":\"auto\",\"stations\":[],\"acceptOthers\":false,\"evictArchivedAfterDays\":\"15\",\"peers\":[],\"s3\":[],\"settingsSummary\":\"\"}}") is None) { panic("not a whole number of days: none") }
   // Per-station page, on a phone (320 and 390) and a computer, at every frame rate the app is held to
   for item in [(320.0, 2, 60.0), (390.0, 2, 60.0), (1280.0, 0, 120.0), (390.0, 2, 24.0), (390.0, 2, 7.0)] { let (w, platform, fps) = item;
     let at = "\{dmath::format_double_shortest(w)} platform \{platform} \{dmath::format_double_shortest(fps)} fps"
@@ -4448,7 +4448,7 @@ test "S3 on a legacy station offers history only and warns when it is disabled" 
   let t = setting_tester(.Backup, 390.0, platform=2, mode="settings-backup", h=1600.0)
   t.run_for(ui::move_most_ms)
   let core = sfbase::settings_core(sffixture::fixture("settings-backup"), rig_workspace)
-  copies_s3_form_dialog(core, "ws1/st1", Some(settings::obj([])), None)
+  copies_s3_form_dialog_t(core, "ws1/st1", Option::None, Option::None)
   t.run_for(ui::move_most_ms)
   let warning = sf::t("web-pages.backup.archivePaused")
   if t.query(.Switch, label="备份原始图片与大附件") is Some(_) || t.find(warning) is Some(_) { panic("unsupported content switch") }

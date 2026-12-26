@@ -116,6 +116,23 @@ test "group threads store persists v2 state, ignores v1, and merges multi-connec
   debug_assert(st3.spaces_keys("g1").length() == 0 && st3.spaces_keys("g2").length() == 1, "drop g1 keeps g2")
 }
 
+test "group threads: a write that fails is told once until one goes through" (w : World) {
+  station_sys::set_world(w)
+  let dir = make_temp_dir("group_threads_unwritten") + "/later"
+  let st = GroupThreadsStore::load(dir + "/group-threads.json")
+  st.took("g1", "s_0001", 5L)
+  debug_assert(st.unwritten, "no directory: not written")
+  st.took("g1", "s_0001", 6L)
+  debug_assert(st.unwritten, "nor the next")
+  debug_assert(station_sys::mkdir_p(dir), "the directory made")
+  st.took("g1", "s_0001", 7L)
+  debug_assert(!st.unwritten, "written: the next failure is told again")
+  match GroupThreadsStore::load(dir + "/group-threads.json").space("g1", "s_0001") {
+    Some(sp) => debug_assert(sp.aseq == 7L, "nothing taken meanwhile is lost")
+    None => debug_assert(false, "expected the space written")
+  }
+}
+
 test "group config patch whitelist, joined writeback code guard, and delete" {
   let srv_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let srv_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

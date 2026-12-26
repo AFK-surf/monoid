@@ -1,0 +1,463 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// Regression tests for unreachable borrowed profile hosts during pre-turn failover,
+// return-to-pool, cross-station handoff admission/exhaustion, and refill scheduling.
+
+fn uhf_owner(dir : String, share : Option[host_upkeep::ShareHandle]) -> TurnOwner {
+  let events_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(64)
+  let events = match events_res { Ok(m) => m; Err(e) => panic(e) }
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
+  let box = match box_res { Ok(m) => m; Err(e) => panic(e) }
+  TurnOwner::{
+    runners_stop: host_runtime::CancelToken::new(),
+    signin_values: Map::new(),
+    memory: None,
+    moves: None,
+    mcp: None,
+    rooms: RoomUses::new(),
+    inbox_changed: false,
+    assets: "",
+    site_instructions: "",
+    status_procs: None,
+    failed_input: Map::new(),
+    notices: InboxNotices::new(),
+    quota_generation: Map::new(),
+    warm: Map::new(),
+    left: Map::new(),
+    warm_count: 0,
+    warm_grace: 0L,
+    accounts: Map::new(),
+    events: events,
+    active: Map::new(),
+    box: box,
+    data: dir,
+    port: 0,
+    nudging: Map::new(),
+    said_turns: Map::new(),
+    asked_to_name: Map::new(),
+    stopping: Map::new(),
+    clearing: Map::new(),
+    switching: Map::new(),
+    waited: Map::new(),
+    suspending: Map::new(),
+    progress_reminded: Map::new(),
+    active_progress: Map::new(),
+    interrupted: Map::new(),
+    read_back: Map::new(),
+    afresh_pending: Map::new(),
+    long_chat_pending: Map::new(),
+    hooks: None,
+    waiting: Map::new(),
+    retries: SessionRetries::new(),
+    archived: [],
+    borrow: Borrowing::new(share),
+    comma_bridge: host_connects::CommaBridge::new(),
+    group_bridge: host_connects::GroupBridge::new(),
+    owner_active: OwnerActivity::new(),
+    tar_waiters: Map::new(),
+    tar_lock_waiters: Map::new(),
+    next_tar_id: 1L,
+    stop: host_runtime::CancelToken::new(),
+    copies: None,
+    once: host_mesh::OnceBook::new(data=dir),
+    names: Map::new(),
+    opener: None,
+    remote_live: None,
+    cmft: CmftState::new(),
+    tiers: TierWaits::new(),
+    told: None,
+    connect_bots: Map::new(),
+    people: None,
+    tags_told: Map::new(),
+    failover: FailoverState::new(),
+    chat_made: None,
+    sayer: None,
+    model_servers: ModelServersHub::new(),
+    device_tunnels: LocalDeviceTunnels::new(),
+    link: LinkRooms::new(),
+  }
+}
+
+fn uhf_temp_dir(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/sf-uhf-" + name + "-" + station_sys::random_hex(6).unwrap_or("t")
+  debug_assert(station_sys::mkdir_p(dir), "mkdir tmp")
+  dir
+}
+
+fn uhf_borrowed_entry(id : String, host : String, share_id : String, rt : String, model : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str(rt)),
+    ("home", base_codec::json_str("homes/" + id)),
+    ("enabled", base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([base_codec::json_str(model)])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    (
+      "share",
+      base_codec::json_obj([
+        ("id", base_codec::json_str(share_id)),
+        ("borrowed", base_codec::json_bool(true)),
+        ("host", base_codec::json_str(host)),
+        ("hostName", base_codec::json_str(host)),
+      ]),
+    ),
+  ])
+}
+
+fn uhf_local_entry(id : String, rt : String, model : String, access_kind : String) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("name", base_codec::json_str(id)),
+    ("runtime", base_codec::json_str(rt)),
+    ("home", base_codec::json_str("homes/" + id)),
+    ("enabled", base_codec::json_bool(true)),
+    ("models", base_codec::json_arr([base_codec::json_str(model)])),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str(access_kind))])),
+  ])
+}
+
+fn uhf_put_status(db : sql_db::Db, id : String, now : Int64, model : String, used_pct : Int, resets_at : Int64) -> Unit {
+  let chk = "{\"state\":\"ok\",\"account\":\"" + id + "@example.com\",\"models\":[\"" + model + "\"],\"checkedAt\":" + now.to_string() + "}"
+  let q = "{\"state\":\"ok\",\"checkedAt\":" + now.to_string() + ",\"windows\":[{\"label\":\"5h\",\"usedPercent\":" + used_pct.to_string() + ",\"resetsAt\":" + resets_at.to_string() + ",\"minutes\":300}]}"
+  debug_assert(
+    db.run(
+      "INSERT INTO profile_status(profile, check_json, quota_json, checked_at) VALUES(?1, ?2, ?3, ?4) ON CONFLICT(profile) DO UPDATE SET check_json=excluded.check_json, quota_json=excluded.quota_json, checked_at=excluded.checked_at",
+      [base_codec::json_str(id), base_codec::json_str(chk), base_codec::json_str(q), sql_db::int64_to_json(now)],
+    ).is_ok(),
+    "put profile_status " + id,
+  )
+}
+
+fn uhf_seed_session_with_turn(db : sql_db::Db, key : String, tid : Int64, rt : String, prof : String, model : String, now : Int64) -> Unit {
+  debug_assert(
+    db.run(
+      "INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, profiles, model, workspace, token, created_at, last_active_at, ws) VALUES(?1, 'ember', ?1, ?2, ?3, 0, NULL, ?4, '/w', ?5, 1, 1, 'ws1')",
+      [base_codec::json_str(key), base_codec::json_str(rt), base_codec::json_str(prof), base_codec::json_str(model), base_codec::json_str("tok-" + key)],
+    ).is_ok(),
+    "seed session " + key,
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id, home, surface, channel, thread_ts, title, created_at) VALUES(?1, ?2, 'chat', 'CHAT', ?3, 't', 1)",
+      [sql_db::int64_to_json(tid), base_codec::json_str(key), base_codec::json_str("ts-" + key)],
+    ).is_ok(),
+    "seed thread " + key,
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO turns(id, session_key, kind, profile, thread, started_at, ended_at, outcome) VALUES(?1, ?2, 'message', ?3, ?4, ?5, ?6, 'completed')",
+      [base_codec::json_str("turn-" + key), base_codec::json_str(key), base_codec::json_str(prof), sql_db::int64_to_json(tid), sql_db::int64_to_json(now - 2000L), sql_db::int64_to_json(now - 1000L)],
+    ).is_ok(),
+    "seed prior turn " + key,
+  )
+}
+
+fn uhf_switch_notice_count(db : sql_db::Db) -> Int64 {
+  match db.first("SELECT COUNT(*) AS n FROM entries WHERE notice LIKE '%runAccountChanged%'", []) {
+    Ok(Some(r)) => int_column(r, "n")
+    _ => -1L
+  }
+}
+
+fn uhf_session_row(db : sql_db::Db, key : String) -> Map[String, base_codec::Json] {
+  match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => r
+    _ => panic("missing session " + key)
+  }
+}
+
+fn uhf_start_share(
+  w : World,
+  s : Scope,
+  dir : String,
+  down_hosts : ImmArray[String],
+  probes : Array[(String, String)],
+) -> (host_upkeep::ShareHandle, host_mesh::PlaneInbox) {
+  let plane = host_mesh::PlaneInbox::new()
+  spawn(s, fn() -> Unit {
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+          let roster = "{\"current\":true,\"station\":\"station-local\",\"home\":\"ws1\",\"workspaces\":[{\"workspace\":\"ws1\",\"stations\":[\"station-local\",\"peer-a\",\"peer-b\"]}]}"
+          reply.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(roster) { Ok(j) => j; Err(e) => panic(e) }, None)))
+        }
+        Some(host_mesh::PlaneMessage::Ask(_ws, peer, raw, _, _, reply)) => {
+          if base_codec::string_in(down_hosts, peer) {
+            reply.tell_unreached("peer request timed out")
+          } else {
+            let body = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+            let answer = if field(body, "method") == "share.slotClaim" {
+              base_codec::json_obj([("ok", base_codec::json_bool(true))])
+            } else {
+              base_codec::json_obj([])
+            }
+            reply.tell(Ok(host_mesh::PeerAnswer::of(answer, None)))
+          }
+        }
+        _ => ()
+      }
+    }
+  })
+  let share = host_upkeep::ShareHandle::start(w, s, dir, plane)
+  for pair in probes {
+    let (host, prof_id) = pair
+    let ch : Channel[Result[String, String]] = Channel::new(1)
+    debug_assert(share.send(host_upkeep::ShareMsg::SlotClaim(prof_id, "probe-" + host, "ws1", false, ch, "")), "send probe slotClaim")
+    debug_assert(ch.recv_timeout(10000L) is Ok(Some(_)), "probe slotClaim replied for " + host)
+    debug_assert(share.is_host_unreachable(host), "host marked unreachable: " + host)
+  }
+  (share, plane)
+}
+
+fn uhf_share_barrier(share : host_upkeep::ShareHandle) -> Unit {
+  let ch : Channel[String] = Channel::new(1)
+  debug_assert(share.send(host_upkeep::ShareMsg::StateJson(ch)), "send share barrier")
+  debug_assert(ch.recv_timeout(10000L) is Ok(Some(_)), "share barrier replied")
+}
+
+test "unreachable borrowed host: preturn stays put without switch loop and preserves slot_ready" (w : World) {
+  station_sys::set_world(w)
+  let dir = uhf_temp_dir("no-loop")
+  let now = 1_800_000_000_000L
+  let cfg = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        uhf_borrowed_entry("p1", "peer-a", "sh1", "agy", "gemini-3-pro"),
+        uhf_borrowed_entry("p2", "peer-a", "sh2", "agy", "gemini-3-pro"),
+        uhf_borrowed_entry("p3", "peer-b", "sh3", "agy", "gemini-3-pro"),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384, false), "write config.json")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  for pid in ["p1", "p2", "p3"] { uhf_put_status(db, pid, now, "gemini-3-pro", 5, now + 3_600_000L) }
+  uhf_seed_session_with_turn(db, "s1", 1L, "agy", "p1", "gemini-3-pro", now)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let (share, plane) = uhf_start_share(w, s, dir, ["peer-a", "peer-b"], [("peer-a", "p1"), ("peer-b", "p3")])
+    let owner = uhf_owner(dir, Some(share))
+
+    // Repeated pre-turn failover checks must keep p1 instead of bouncing p1 -> p2 -> p3.
+    for _ in 0..<5 {
+      let row = uhf_session_row(db, "s1")
+      let (rt_out, prof_out) = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg, Some("ws1"), now, row, "s1", "agy", text_column(row, "profile"), false)
+      debug_assert(rt_out == "agy" && prof_out == "p1", "expected to stay on p1, got " + prof_out)
+    }
+    debug_assert(text_column(uhf_session_row(db, "s1"), "profile") == "p1", "db profile stayed p1")
+    debug_assert(uhf_switch_notice_count(db) == 0L, "zero switch notices emitted")
+
+    // Exact production preturn_prepare_turn loop: slotClaim short-circuits with fallback while host is down.
+    // Pass 1 claims the slot; Pass 2 must keep p1 and slot_ready so preturn advances instead of looping.
+    owner.borrow.lent.set(lend_key("p1", "ws1"), Ok(""))
+    owner.borrow.lent_at.set(lend_key("p1", "ws1"), clock_now_ms(w))
+    let row1 = uhf_session_row(db, "s1")
+    debug_assert(!preturn_prepare_turn(Some(w), db, owner, row1, "s1", "agy", "p1", false, now, preloaded=Some((cfg, Some("ws1")))), "pass 1 waits on slot claim")
+    uhf_share_barrier(share)
+    debug_assert(owner.borrow.drain_slots(now), "fallback slot reply drained")
+    debug_assert(owner.borrow.slot_ready.get("s1") is Some(("p1", Ok(_))), "slot_ready held for p1")
+
+    let row2 = uhf_session_row(db, "s1")
+    debug_assert(preturn_prepare_turn(Some(w), db, owner, row2, "s1", "agy", "p1", false, now, preloaded=Some((cfg, Some("ws1")))), "pass 2 advances using kept slot_ready")
+    debug_assert(text_column(uhf_session_row(db, "s1"), "profile") == "p1", "profile still p1 after preturn")
+    debug_assert(uhf_switch_notice_count(db) == 0L, "still zero switch notices after preturn")
+
+    share.stop()
+    plane.input.close()
+  })
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "unreachable borrowed host: failover moves once to reachable profile and return-to-pool skips unreachable" (w : World) {
+  station_sys::set_world(w)
+  let dir = uhf_temp_dir("reachable-and-return")
+  let now = 1_800_000_000_000L
+  let cfg_with_local = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        uhf_borrowed_entry("p1", "peer-a", "sh1", "agy", "gemini-3-pro"),
+        uhf_borrowed_entry("p2", "peer-a", "sh2", "agy", "gemini-3-pro"),
+        uhf_local_entry("local-ok", "agy", "gemini-3-pro", "subscription"),
+      ]),
+    ),
+  ])
+  let cfg_api_only = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        uhf_borrowed_entry("p1", "peer-a", "sh1", "claude", "opus"),
+        uhf_borrowed_entry("p2", "peer-a", "sh2", "claude", "opus"),
+        uhf_local_entry("api-ok", "claude", "opus", "anthropic-api"),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg_with_local).to_bytes(), 384, false), "write config.json")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  for pid in ["p1", "p2", "local-ok"] { uhf_put_status(db, pid, now, "gemini-3-pro", 5, now + 3_600_000L) }
+  uhf_put_status(db, "api-ok", now, "opus", 0, now + 3_600_000L)
+  uhf_seed_session_with_turn(db, "s1", 1L, "agy", "p1", "gemini-3-pro", now)
+  uhf_seed_session_with_turn(db, "s2", 2L, "claude", "api-ok", "opus", now)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let (share, plane) = uhf_start_share(w, s, dir, ["peer-a"], [("peer-a", "p1")])
+    let owner = uhf_owner(dir, Some(share))
+
+    // 1. Failover off unreachable p1 moves once to reachable local-ok and settles.
+    let row1 = uhf_session_row(db, "s1")
+    let (rt1, prof1) = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg_with_local, Some("ws1"), now, row1, "s1", "agy", "p1", false)
+    debug_assert(rt1 == "agy" && prof1 == "local-ok", "expected failover to local-ok, got " + prof1)
+    debug_assert(uhf_switch_notice_count(db) == 1L, "one switch notice after moving to local-ok")
+    let row1b = uhf_session_row(db, "s1")
+    let (_, prof1b) = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg_with_local, Some("ws1"), now, row1b, "s1", "agy", "local-ok", false)
+    debug_assert(prof1b == "local-ok", "stays on local-ok")
+    debug_assert(uhf_switch_notice_count(db) == 1L, "no second switch notice")
+
+    // 2. Return-to-pool from billed API key must skip unreachable borrowed subscriptions,
+    //    but still returns once a reachable subscription is available.
+    for pid in ["p1", "p2"] { uhf_put_status(db, pid, now, "opus", 5, now + 3_600_000L) }
+    let row2 = uhf_session_row(db, "s2")
+    let (_, prof2) = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg_api_only, Some("ws1"), now, row2, "s2", "claude", "api-ok", false)
+    debug_assert(prof2 == "api-ok", "must not return from api-ok to unreachable borrowed profile, got " + prof2)
+    debug_assert(uhf_switch_notice_count(db) == 1L, "no switch notice for api-ok")
+
+    let cfg_api_and_local = base_codec::json_obj([
+      ("language", base_codec::json_str("en")),
+      (
+        "profiles",
+        base_codec::json_arr([
+          uhf_borrowed_entry("p1", "peer-a", "sh1", "claude", "opus"),
+          uhf_local_entry("local-claude", "claude", "opus", "subscription"),
+          uhf_local_entry("api-ok", "claude", "opus", "anthropic-api"),
+        ]),
+      ),
+    ])
+    uhf_put_status(db, "local-claude", now, "opus", 5, now + 3_600_000L)
+    let row2b = uhf_session_row(db, "s2")
+    let (_, prof2b) = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg_api_and_local, Some("ws1"), now, row2b, "s2", "claude", "api-ok", false)
+    debug_assert(prof2b == "local-claude", "returns to reachable subscription local-claude, got " + prof2b)
+    debug_assert(uhf_switch_notice_count(db) == 2L, "one switch notice for returning to local-claude")
+
+    share.stop()
+    plane.input.close()
+  })
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "unreachable borrowed host: fallback contract, handoff exhaustion/admission, and refill scheduling" (w : World) {
+  station_sys::set_world(w)
+  let dir = uhf_temp_dir("fallback-handoff-refill")
+  let now = 1_800_000_000_000L
+  let reset_at = now + 3_600_000L
+  let cfg_unreach_only = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        uhf_borrowed_entry("p1", "peer-a", "sh1", "agy", "gemini-3-pro"),
+        uhf_borrowed_entry("p2", "peer-a", "sh2", "agy", "gemini-3-pro"),
+      ]),
+    ),
+  ])
+  let cfg_refill = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        uhf_local_entry("own", "claude", "opus", "subscription"),
+        uhf_borrowed_entry("p2", "peer-a", "sh2", "claude", "opus"),
+      ]),
+    ),
+  ])
+  let cfg_refill_with_local = base_codec::json_obj([
+    ("language", base_codec::json_str("en")),
+    (
+      "profiles",
+      base_codec::json_arr([
+        uhf_local_entry("own", "claude", "opus", "subscription"),
+        uhf_borrowed_entry("p2", "peer-a", "sh2", "claude", "opus"),
+        uhf_local_entry("local-ok", "claude", "opus", "subscription"),
+      ]),
+    ),
+  ])
+  debug_assert(station_sys::write_file_mode(dir + "/config.json", base_codec::json_stringify(cfg_unreach_only).to_bytes(), 384, false), "write config.json")
+  let store = match station_store::Store::open(":memory:") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  for pid in ["p1", "p2"] { uhf_put_status(db, pid, now, "gemini-3-pro", 5, reset_at) }
+  uhf_seed_session_with_turn(db, "s1", 1L, "agy", "p1", "gemini-3-pro", now)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let (share, plane) = uhf_start_share(w, s, dir, ["peer-a"], [("peer-a", "p1")])
+    let owner = uhf_owner(dir, Some(share))
+
+    // 1. select_profile_with_config skips host_down when !allow_unhealthy_fallback, keeps it when allow_unhealthy_fallback=true.
+    let reasons : Array[String] = []
+    let strict_pick = select_profile_with_config(
+      Some(w), db, owner, cfg_unreach_only, Some("ws1"), now, "agy", Some("gemini-3-pro"), Some("ws1"), [], [], false,
+      allow_unhealthy_fallback=false,
+      note_pass=Some(fn(_rt, why) { reasons.push(why) }),
+    )
+    debug_assert(strict_pick.is_err(), "strict pick rejects unreachable borrowed profiles")
+    debug_assert(reasons.contains("host unreachable"), "pass reason reports host unreachable")
+
+    let fallback_pick = select_profile_with_config(
+      Some(w), db, owner, cfg_unreach_only, Some("ws1"), now, "agy", Some("gemini-3-pro"), Some("ws1"), [], [], false,
+      allow_unhealthy_fallback=true,
+    )
+    debug_assert(fallback_pick.is_ok(), "allow_unhealthy_fallback keeps unreachable profile for new-chat/configure fallback")
+
+    // 2. Handoff local exhaustion and incoming handoff admission agree that unreachable hosts are not usable.
+    let row1 = uhf_session_row(db, "s1")
+    debug_assert(
+      handoff_is_locally_exhausted(Some(w), db, owner, cfg_unreach_only, Some("ws1"), now, row1, "s1", "agy", "p1", false),
+      "station with only unreachable borrowed profiles is locally exhausted",
+    )
+    match handoff_admit_local(Some(w), db, owner, cfg_unreach_only, Some("ws1"), now, "agy", Some("gemini-3-pro"), "ws1") {
+      Err(msg) => debug_assert(msg.contains("host unreachable"), "handoff admission refusal cites host unreachable: " + msg)
+      Ok((_, p)) => panic("handoff_admit_local must not admit unreachable profile " + p.id)
+    }
+
+    // 3. session_refills_at_with_config ignores unreachable borrowed peers instead of waking immediately at now_ms.
+    uhf_put_status(db, "own", now, "opus", 100, reset_at)
+    uhf_put_status(db, "p2", now, "opus", 5, reset_at)
+    uhf_put_status(db, "local-ok", now, "opus", 5, reset_at)
+    let refill_without_local = session_refills_at_with_config(
+      db, cfg_refill, Map::new(), "own", "claude", Some("opus"), now, now, fn(_id, _rt) { false },
+      owner=Some(owner), ws=Some("ws1"), home=Some("ws1"), w_opt=Some(w),
+    )
+    debug_assert(refill_without_local == reset_at, "refill waits for own reset instead of unreachable peer, got " + refill_without_local.to_string())
+
+    let refill_with_local = session_refills_at_with_config(
+      db, cfg_refill_with_local, Map::new(), "own", "claude", Some("opus"), now, now, fn(_id, _rt) { false },
+      owner=Some(owner), ws=Some("ws1"), home=Some("ws1"), w_opt=Some(w),
+    )
+    debug_assert(refill_with_local == now, "reachable local peer still wakes immediately, got " + refill_with_local.to_string())
+
+    share.stop()
+    plane.input.close()
+  })
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

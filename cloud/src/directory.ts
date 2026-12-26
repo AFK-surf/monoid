@@ -22,6 +22,7 @@ import { setCloud, type Lang } from "./i18n.ts";
 import { MeshRelayEvents } from "./mesh-relay-events";
 import type { MeshRelay } from "./mesh-relay-registry";
 import type { Shows } from "./noticeText";
+import type { MovedApp } from "./pushProduct.ts";
 import { activityPushes, dropActivity, saveActivity, type LiveChange, type LivePush, type LiveRegistration } from "./liveActivity";
 import type { QuarantineChange, RelayListed, RelayQuarantineRow, RelayTokenInput } from "./relay-registry";
 import type { Listed, Relays, relays } from "./relays";
@@ -97,6 +98,7 @@ export class CoreDirectory extends DurableObject<Env> {
       sendPrimaryAccount: (sub, event) => this.#sockets.sendPrimaryAccount(sub, event),
       deliver: (kind, key, body, how) => this.#sockets.deliver(kind, key, body, how),
       delivered: () => this.#sockets.delivered(),
+      deliveredFor: (targets) => this.#sockets.deliveredFor(targets),
       send: (kind, key, body) => this.send(kind, key, body),
       opened: (kind, key) => this.#sockets.opened(kind, key),
       presence: (station) => this.#sockets.presence(station),
@@ -412,8 +414,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.invite(sub, workspace, role, email, seen);
   }
 
-  previewInvitation(token: string): Promise<{ workspace: string; name: string; role: Role; inviter: string; email: string | null }> {
-    return this.#members.previewInvitation(token);
+  previewInvitation(token: string, viewerEmail?: string): Promise<{ workspace: string; name: string; role: Role; inviter: string; email: string | null }> {
+    return this.#members.previewInvitation(token, viewerEmail);
   }
 
   acceptInvitation(sub: string, email: string, token: string): Promise<WorkspaceView> {
@@ -670,7 +672,7 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#stations.unregisterPush(sub, device);
   }
 
-  pushApps(took: { token: string; app: string }[]): void {
+  pushApps(took: { id: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[]): void {
     this.#stations.pushApps(took);
   }
 
@@ -678,7 +680,7 @@ export class CoreDirectory extends DurableObject<Env> {
     this.#stations.dropPush(devices);
   }
 
-  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[] } | null {
+  pushTargets(station: string, emails: string[], wanted: string | null = null, includeManagers = false): { workspace: string; devices: Record<string, PushRegistration[]>; managers?: PushRegistration[]; moved?: MovedApp[]; normalDevices?: Record<string, PushRegistration[]>; normalManagers?: PushRegistration[] } | null {
     return this.#stations.pushTargets(station, emails, wanted, includeManagers);
   }
 

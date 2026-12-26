@@ -1200,6 +1200,22 @@ export class Directory extends ProductionDirectory {
     clock.now = () => now;
     return nowSeconds();
   }
+  private failTellAdminsRemaining = 0;
+  private tellAdminsAttempts = 0;
+  failTellAdmins(n = 1) {
+    this.failTellAdminsRemaining = n;
+  }
+  tellAdminsCalls() {
+    return this.tellAdminsAttempts;
+  }
+  override tellAdmins(event: Parameters<ProductionDirectory["tellAdmins"]>[0]): void {
+    this.tellAdminsAttempts++;
+    if (this.failTellAdminsRemaining > 0) {
+      this.failTellAdminsRemaining--;
+      throw new Error("Directory tellAdmins failed (test)");
+    }
+    super.tellAdmins(event);
+  }
   /** A device's request to be confirmed into a workspace's lock, made `secs` ago. */
   ageLockRequest(workspace: string, base: string, secs: number) {
     this.ctx.storage.sql.exec("UPDATE lock_requests SET created_at = ? WHERE workspace = ? AND base = ?", nowSeconds() - secs, workspace, base);

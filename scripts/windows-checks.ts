@@ -8,6 +8,7 @@ type Check = readonly [name: string, script: string];
 export const checks: Check[] = [
   ["Admin wrappers", String.raw`node scripts/native.ts run cli -- node --test test/stillfail-admin-wrapper.test.ts`],
   ["Installer diagnostics", String.raw`node --test --test-name-pattern='the Windows installer reports the new process|Extract-ZipMember and Expand-ZipFast|searches no modules|a home with other than ASCII' cloud/test/install-windows.test.ts`],
+  ["Two installers at once", String.raw`node --test cloud/test/install-windows-waiting.test.ts`],
   ["Configuration and state", String.raw`cd station && node --test test/config-file.test.ts test/cloud-state.test.ts test/json-startup.test.ts test/windows-handoff.test.ts`],
   ["Agent tree", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 # (with std/proc's own spawn, of the revision the workspace links)
@@ -52,6 +53,9 @@ test "$failed" = 0
   ["Private writes", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
 "$cc" -std=c11 -O1 -o "$RUNNER_TEMP/share_files_win_test.exe" pion/station-host/host_upkeep/native/share_files_win_test.c -lws2_32
 "$RUNNER_TEMP/share_files_win_test.exe"`],
+  ["Connects' own files", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang
+"$cc" -std=c11 -O1 -o "$RUNNER_TEMP/drive_write_win_test.exe" pion/station-host/host_connects/native/drive_write_win_test.c -ladvapi32 -lbcrypt -lntdll
+"$RUNNER_TEMP/drive_write_win_test.exe"`],
   ["Reader", String.raw`out=$("$(node scripts/native.ts file pion-reader win32-x64)" --version)
 echo "$out"
 echo "$out" | grep -q 'modes:'

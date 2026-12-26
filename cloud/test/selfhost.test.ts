@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import { routes, workerdConfig } from "../selfhost/config.ts";
-import { routeOf } from "../selfhost/router.ts";
-import { parseHeaders, serveFiles, typeOf, type StaticEnv } from "../selfhost/static.ts";
+import router, { routeOf, type RouterEnv } from "../selfhost/router.ts";
+import selfhostStatic, { parseHeaders, serveFiles, typeOf, type StaticEnv } from "../selfhost/static.ts";
 import { harness, OIDC_ISSUER } from "./harness.ts";
 
 type H = Awaited<ReturnType<typeof harness>>;
@@ -119,6 +119,49 @@ test("a site's files are served as Cloudflare's assets are: pages without .html,
   assert.equal(plain.headers.get("strict-transport-security"), null);
   assert.equal(plain.headers.get("x-content-type-options"), "nosniff");
   assert.equal(plain.headers.get("cache-control"), "no-cache");
+});
+
+test("selfhost static worker returns 400 on malformed percent-encoding and keeps valid encoded paths working", async () => {
+  const files = { "/index.html": "<p>app", "/foo%20bar.txt": "hello", "/.env": "secret", "/secret.txt": "nope" };
+  const webEnv: StaticEnv = { ...site(files, { html: "auto-trailing-slash", notFound: "single-page-application" }), SITE: "web" };
+  const previewEnv: StaticEnv = { ...site(files, { html: "none", notFound: "none" }), SITE: "preview" };
+  const unused = { fetch: async () => new Response("unexpected", { status: 500 }) } as unknown as Fetcher;
+  const routerEnv: RouterEnv = {
+    PUBLIC_ORIGIN: "https://cloud.example",
+    ADMIN_ORIGIN: "https://admin.cloud.example",
+    PREVIEW_ORIGIN: "https://preview.cloud.example",
+    ROUTES: routes(),
+    API: unused,
+    WEB: { fetch: (r: Request) => selfhostStatic.fetch(r, webEnv) } as unknown as Fetcher,
+    ADMIN: unused,
+    PREVIEW: { fetch: (r: Request) => selfhostStatic.fetch(r, previewEnv) } as unknown as Fetcher,
+  };
+
+  for (const bad of ["/%ZZ", "/%E0%A4%A", "/a%2"]) {
+    const direct = await serveFiles(new Request(`https://cloud.example${bad}`), webEnv);
+    assert.equal(direct.status, 400, bad);
+    assert.equal(await direct.text(), "Bad request", bad);
+
+    const head = await serveFiles(new Request(`https://cloud.example${bad}`, { method: "HEAD" }), webEnv);
+    assert.equal(head.status, 400, `HEAD ${bad}`);
+    assert.equal(await head.text(), "", `HEAD ${bad}`);
+
+    const viaWeb = await router.fetch(new Request(`https://cloud.example${bad}`), routerEnv);
+    assert.equal(viaWeb.status, 400, `router web ${bad}`);
+
+    const viaPreview = await router.fetch(new Request(`https://preview.cloud.example${bad}`), routerEnv);
+    assert.equal(viaPreview.status, 400, `router preview ${bad}`);
+  }
+
+  const valid = await router.fetch(new Request("https://cloud.example/foo%20bar.txt"), routerEnv);
+  assert.equal(valid.status, 200);
+  assert.equal(valid.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(await valid.text(), "hello");
+
+  const encodedDot = await router.fetch(new Request("https://preview.cloud.example/%2eenv"), routerEnv);
+  assert.equal(encodedDot.status, 404);
+  const encodedTraversal = await router.fetch(new Request("https://preview.cloud.example/%2e%2e%2fsecret.txt"), routerEnv);
+  assert.equal(encodedTraversal.status, 404);
 });
 
 /** The cloud's sign-in page for a browser, from its start. */

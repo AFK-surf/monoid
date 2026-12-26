@@ -269,24 +269,37 @@ fn sparse_merges(density : Option[WindowDensity], stations : Int) -> Bool {
   stations <= SPARSE_MERGE_MOST && window_sparse(density)
 }
 
-/// The rows after an unpinned prefix, read on from its tail's time off the covering index as `visible_prefix` reads
-/// its head. One statement walks at most 160 index entries for ordinary growth, 256 for small holes or
-/// 512 with exclusions. The outer limit stops the walk as soon as enough matching rows arrive.
-/// Return None if the read cannot prove the window. Only ordinary growth teaches the list to merge
-/// later pages. The prefix holds every row before its tail; the read takes every row of the tail's time again,
-/// so what it keeps is what comes after the tail in the list's own order (`window_before`). It proves the window when
-/// it holds all the selection's rows (`total`, exact counts), or when it reached past the tail's time and holds `need`
-/// rows newer than the oldest time it read: nothing of an older time can come before them.
+/// Whether `(r_pin, r_la)` is strictly older (comes later) than `(o_pin, o_la)` in window order.
+/// Agrees with `window_time(r, o) > 0`: pinned rows precede unpinned rows; among pinned rows, larger
+/// `pinned_at` comes first, breaking ties by larger `last_active`.
+fn after_key_older(r_pin : Option[Int64], r_la : Int64, o_pin : Option[Int64], o_la : Int64) -> Bool {
+  match (r_pin, o_pin) {
+    (None, Some(_)) => true
+    (Some(_), None) => false
+    (Some(a), Some(b)) => a < b || (a == b && r_la < o_la)
+    (None, None) => r_la < o_la
+  }
+}
+
+/// The rows after a prefix (pinned or unpinned), read on from its tail's `(pinned_at, last_active)` off the covering
+/// index as `visible_prefix` reads its head. One statement walks at most 160 index entries for ordinary growth, 256 for
+/// small holes or 512 with exclusions. Three disjoint `UNION ALL` legs (`pinned_at = ?p AND last_active <= ?la_p`,
+/// `pinned_at < ?p`, and `pinned_at IS NULL AND last_active <= ?la_u`) share an outer `LIMIT ?2` so earlier legs that hit
+/// `hard` never enter later legs and skip unread rows. The outer result limit stops the walk as soon as enough
+/// matching rows arrive. Return None if the read cannot prove the window or breaks descending key order. Only ordinary
+/// growth teaches the list to merge later pages. The prefix holds every row before its tail; the read takes every row
+/// of the tail's key again, so what it keeps is what comes after the tail in the list's own order (`window_before`).
+/// It proves the window when it holds all the selection's rows (`total`, exact counts), or when it reached past the
+/// tail's key and holds `need` rows newer than the oldest key it read: nothing of an older key can come before them.
 fn visible_after_prefix(
   db : sql::Sql, q : ChatWindowQuery, place : Map[String, Int], stations : Array[String],
   prefix : Array[ChatWindowRow], total : Int, apart : Bool, density : Option[WindowDensity], sparse_key : String = "",
 ) -> sql::SqlResult[Option[Array[ChatWindowRow]]] {
   let tail = prefix[prefix.length() - 1]
-  if tail.pinned_at.is_some() { return sql::SqlResult::Ok(None) }
   let need = q.limit - prefix.length()
   let mut ties = 0
   let mut i = prefix.length() - 1
-  while i >= 0 && prefix[i].pinned_at.is_none() && prefix[i].last_active == tail.last_active {
+  while i >= 0 && prefix[i].pinned_at == tail.pinned_at && prefix[i].last_active == tail.last_active {
     ties += 1
     i -= 1
   }
@@ -303,18 +316,35 @@ fn visible_after_prefix(
     if b > 160 { 160 } else { b }
   }
   if enough > hard { return sql::SqlResult::Ok(None) }
-  let at = if apart { "?5" } else { "?3" }
-  // (the inner LIMIT bounds the index walk; the outer one stops it once enough of these stations' rows came)
+  let cols = "station, archived, id, pinned_at, last_active, ord, hidden, led" + (if apart { ", thread, session" } else { "" })
+  let from_idx = " FROM chat INDEXED BY " +
+  (if q.mine { "chat_mine WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0" } else { "chat_recent WHERE archived = 0" })
+  let (p_param, lap_param, lau_param, enough_param) = if apart { ("?5", "?6", "?7", "?8") } else { ("?3", "?4", "?5", "?6") }
+  // This query relies on covering indexes ordered by `(pinned_at DESC, last_active DESC)` and SQLite evaluating
+  // compound `UNION ALL` legs strictly left-to-right (locked by `chat_window_test.pion`'s EQP check and guarded
+  // at runtime below). Splitting the pinned predicate into `=` and `<` removes SQLite's row-value residual filter,
+  // and flattening the three legs avoids `MERGE (UNION ALL)` comparator overhead while keeping one SQL fingerprint
+  // and preserving `" AND pinned_at IS NULL AND last_active <= ?"` for tests matching it.
   let stmt = "SELECT station, archived, id, pinned_at, last_active, ord FROM (" +
-  "SELECT station, archived, id, pinned_at, last_active, ord, hidden, led" + (if apart { ", thread, session" } else { "" }) +
-  " FROM chat INDEXED BY " +
-  (if q.mine { "chat_mine WHERE archived = 0 AND mine = 1 AND coalesce(led, 0) = 0" } else { "chat_recent WHERE archived = 0" }) +
-  " AND pinned_at IS NULL AND last_active <= " + at + " ORDER BY pinned_at DESC, last_active DESC LIMIT ?2) " +
+  "SELECT " + cols + from_idx + " AND " + p_param + " IS NOT NULL AND pinned_at = " + p_param + " AND last_active <= " + lap_param + " " +
+  "UNION ALL " +
+  "SELECT " + cols + from_idx + " AND " + p_param + " IS NOT NULL AND pinned_at < " + p_param + " " +
+  "UNION ALL " +
+  "SELECT " + cols + from_idx + " AND pinned_at IS NULL AND last_active <= " + lau_param + " " +
+  "LIMIT ?2) " +
   "WHERE coalesce(led, 0) = 0 AND coalesce(hidden, 0) = 0 AND instr(?1, char(1) || station || char(1)) > 0" +
-  (if apart { " AND " + visible_apart } else { "" }) + " LIMIT " + (if apart { "?6" } else { "?4" })
+  (if apart { " AND " + visible_apart } else { "" }) + " LIMIT " + enough_param
+  let (p_val, lap_val, lau_val) = match tail.pinned_at {
+    // Bind INT64_MAX as TEXT so JSON/JS hosts never round 2^63-1 to float64 2^63 (which wraps in SQLite SeekLE);
+    // INTEGER affinity on `last_active` converts it to exact 64-bit INT64_MAX while keeping the `<= ?` substring.
+    Some(p) => (sql::SqlParam::Int64(p), sql::SqlParam::Int64(tail.last_active), sql::SqlParam::Text("9223372036854775807"))
+    None => (sql::SqlParam::Null, sql::SqlParam::Int64(0L), sql::SqlParam::Int64(tail.last_active))
+  }
   let args = [sql::SqlParam::Text(in_order(stations)), sql::SqlParam::Int(hard)]
   if apart { args.push(sql::SqlParam::Text(keyed_apart(q.apart_threads))); args.push(sql::SqlParam::Text(keyed_apart(q.apart_sessions))) }
-  args.push(sql::SqlParam::Int64(tail.last_active))
+  args.push(p_val)
+  args.push(lap_val)
+  args.push(lau_val)
   args.push(sql::SqlParam::Int(enough))
   let got : Array[ChatWindowRow] = []
   match read_window(db, stmt, args, got) {
@@ -322,20 +352,28 @@ fn visible_after_prefix(
     _ => ()
   }
   let after : Array[ChatWindowRow] = []
-  let mut oldest = tail.last_active
+  let mut prev_pin = tail.pinned_at
+  let mut prev_la = tail.last_active
+  let mut oldest_pin = tail.pinned_at
+  let mut oldest_la = tail.last_active
   let mut oldest_ties = 0
   for r in got {
+    // Guard against any engine violating descending index or left-to-right UNION ALL order.
+    if after_key_older(prev_pin, prev_la, r.pinned_at, r.last_active) { return sql::SqlResult::Ok(None) }
+    prev_pin = r.pinned_at
+    prev_la = r.last_active
     if !window_before(tail, r, place) { continue }
     after.push(r)
-    if r.last_active < oldest {
-      oldest = r.last_active
+    if after_key_older(r.pinned_at, r.last_active, oldest_pin, oldest_la) {
+      oldest_pin = r.pinned_at
+      oldest_la = r.last_active
       oldest_ties = 1
-    } else if r.last_active == oldest {
+    } else if r.pinned_at == oldest_pin && r.last_active == oldest_la {
       oldest_ties += 1
     }
   }
-  if !(total >= 0 && prefix.length() + after.length() == total) && !(oldest < tail.last_active && after.length() - oldest_ties >= need) {
-    // (sparse where the index walk ended before enough rows came; a time tied past them is only merged this once)
+  if !(total >= 0 && prefix.length() + after.length() == total) && !(after_key_older(oldest_pin, oldest_la, tail.pinned_at, tail.last_active) && after.length() - oldest_ties >= need) {
+    // (sparse where the index walk ended before enough rows came; a key tied past them is only merged this once)
     if !apart && need >= 8 && got.length() < enough {
       let key = if sparse_key != "" { sparse_key } else { window_sparse_key(q.stations, q.mine, q.apart_threads.length(), q.apart_sessions.length()) }
       mark_sparse(density, key)

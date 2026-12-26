@@ -133,66 +133,53 @@ pub fn topic_matches_scope(topic : codec::Json, scope_ : AuthScope) -> Bool {
 ///   standalone workspace window;
 /// - unrelated workspaces keep their confirmed ownership and never flash `None`.
 fn prune_workspace_from_workspaces_json(v : Option[codec::Json], ws : String) -> Option[codec::Json] {
-  match v {
-    Some(codec::Json::Array(accounts)) => {
-      let out : Array[codec::Json] = []
-      for a in accounts {
-        match a {
-          codec::Json::Object(m) => {
-            let next_m = m.copy()
-            let mut touched = false
-            match collections::ordered_map_get_mapkey(m, "workspaces") {
-              Some(codec::Json::Array(list)) => {
-                for w in list {
-                  let id = match w {
-                    codec::Json::Object(wm) =>
-                    match collections::ordered_map_get_mapkey(wm, "id") {
-                      Some(codec::Json::String(s)) => s
-                      _ => ""
-                    }
-                    _ => ""
-                  }
-                  if id == ws {
-                    touched = true
-                    break
-                  }
-                }
-              }
-              _ => ()
-            }
-            match collections::ordered_map_get_mapkey(m, "ownedWorkspaces") {
-              Some(codec::Json::Array(owned)) => {
-                let kept_owned : Array[codec::Json] = []
-                for item in owned {
-                  match item {
-                    codec::Json::String(id) if id == ws => touched = true
-                    _ => kept_owned.push(item)
-                  }
-                }
-                next_m.set("ownedWorkspaces", codec::Json::Array(kept_owned))
-              }
-              _ => ()
-            }
-            if touched {
-              // Transiently clear `error` alongside `loaded: false` so `workspaces_read` reports `answered = false`
-              // (showing loading rather than a stale error) for the brief window until Core's immediate post-boundary
-              // full `workspaces` snapshot arrives and restores the authoritative loaded/error state.
-              next_m.set("loaded", codec::Json::False)
-              next_m.remove("error")
-            }
-            out.push(codec::Json::Object(next_m))
-          }
-          other => out.push(other)
-        }
-      }
-      if out.is_empty() {
-        Option::None
-      } else {
-        Some(codec::Json::Array(out))
+  guard v is Some(raw) else { return Option::None }
+  let view = match typed_of(raw) {
+    Some(core_bus::TypedView::Workspaces(wv)) => wv
+    _ => match core_bus::view_read("workspaces", raw.stringify()) {
+      Some(core_bus::TypedView::Workspaces(wv)) => wv
+      _ => return Option::None
+    }
+  }
+  if view.accounts.length() == 0 {
+    return Option::None
+  }
+  let out : Array[core_bus::TypedWorkspaceAccount] = []
+  for a in view.accounts.items {
+    let mut touched = false
+    for w in a.workspaces.items {
+      if w.id == ws {
+        touched = true
+        break
       }
     }
-    _ => Option::None
+    let next_owned : Option[core_bus::Rows[String]] = match a.owned_workspaces {
+      Some(owned) => {
+        let kept : Array[String] = []
+        for id in owned.items {
+          if id == ws {
+            touched = true
+          } else {
+            kept.push(id)
+          }
+        }
+        Some(core_bus::Rows::of(kept))
+      }
+      None => None
+    }
+    // Transiently clear `error` alongside `loaded: false` so `workspaces_read` reports `answered = false`
+    // (showing loading rather than a stale error) for the brief window until Core's immediate post-boundary
+    // full `workspaces` snapshot arrives and restores the authoritative loaded/error state.
+    out.push(core_bus::TypedWorkspaceAccount::{
+      ..a,
+      owned_workspaces: next_owned,
+      loaded: if touched { false } else { a.loaded },
+      error: if touched { None } else { a.error },
+    })
   }
+  let head = view_mark()
+  typed_came(head, core_bus::TypedView::Workspaces(core_bus::TypedWorkspacesView::{ accounts: core_bus::Rows::of(out) }))
+  Some(head)
 }
 
 ///|

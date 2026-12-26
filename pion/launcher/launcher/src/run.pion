@@ -5,6 +5,7 @@ fn launch(w : World, s : State, next : Bool) -> Unit {
   latch_stall(s)
   if next && trial && e.kind != "pion" {
     postpone(w, s)
+    retry_switch(s, now())
     return
   }
   if e.kind == "none" && !next {
@@ -27,7 +28,9 @@ fn spawn_engine(w : World, s : State, e : Engine, next : Bool, heal_trial : Bool
   ptr_free(list)
   if id <= 1 {
     if trial && !heal_trial { postpone(w, s) }
-    if next { failure(w, s, "could not start station") } else if !heal_trial { delay_restart(s, now(), true) }
+    if next {
+      if trial { retry_switch(s, now()) } else { failure(w, s, "could not start station") }
+    } else if !heal_trial { delay_restart(s, now(), true) }
     return false
   }
   let label = engine_label(e.kind)
@@ -61,7 +64,9 @@ fn ended(w : World, s : State, a : Child, t : Int64, status : Int) -> Unit {
   if next { s.next = vacant() } else { s.current = vacant() }
   if !next { route_current(s) }
   if s.stopping { return }
-  if next && !a.ending { failure(w, s, "next " + engine_label(a.engine.kind) + " exited before it was ready") }
+  if next && !a.ending {
+    if a.trial { retry_switch(s, t) } else { failure(w, s, "next " + engine_label(a.engine.kind) + " exited before it was ready") }
+  }
   // (one ended by the launcher said so already, `abandon`; a stall's trial is no release to put back, `postpone`)
   if !next && a.handed && !a.taken && !a.ending && !a.trial {
     not_taken_over(w, s, a, t, engine_label(a.engine.kind) + " did not take over: " + how(status))

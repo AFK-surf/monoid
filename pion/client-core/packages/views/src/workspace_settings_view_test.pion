@@ -27,7 +27,7 @@ test "workspace settings: read back as written, features in their ids' order, no
     }
   }
   match wsv_of("{\"agyFileInput\":false,\"rev\":1,\"at\":0}") {
-    Ok(s) => wsv_must(wsv_text(s) == "{\"agyFileInput\":false,\"rev\":1,\"at\":0}" && workspace_features_json(Some(s)) is None, "none said")
+    Ok(s) => wsv_must(wsv_text(s) == "{\"agyFileInput\":false,\"rev\":1,\"at\":0}" && workspace_features_flags(Some(s)) is None, "none said")
     Err(e) => panic(e)
   }
   for bad in ["[]", "{\"plugins\":true}", "{\"plugins\":{\"on\":1,\"rev\":1,\"at\":1}}", "{\"plugins\":{\"on\":true,\"rev\":0,\"at\":1}}", "{\"\":{\"on\":true,\"rev\":1,\"at\":1}}"] {

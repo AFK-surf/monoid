@@ -66,8 +66,8 @@ test "all 6 stationPart views round-trip via view_text/view_read and conform to 
     spv_must(match core_bus::view_read(vname, text) { Some(core_bus::TypedView::StationPart(again)) => again == sp; _ => false }, "empty round-trip " + part)
   }
   spv_must(readable_station_part_view(spv_parse("{}"), "__unknown__", c) is None, "unknown part rejected")
-  spv_must(station_part_from_shown_view(spv_parse("{}"), "__unknown__", c) is None, "unknown shown rejected")
-  spv_must(station_part_from_shown_view(base_codec::Json::Null, "archiving", c) is None, "null overview rejected")
+  spv_must(readable_station_part_view(base_codec::Json::Null, "archiving", c) is None, "null overview rejected")
+  spv_must(station_part_view(Some(spv_parse("{\"updates\":[]}")), "ws1/st1", "updates", c) is None, "unreadable overview rejected")
   spv_must(core_bus::view_read("stationPart __unknown__", "{}") is None, "unknown wire rejected")
   spv_must(core_bus::view_read("stationPart archiving", "null") is None, "null archiving rejected")
   spv_must(core_bus::view_read("stationPart profiles", "{}") is None, "obj profiles rejected")

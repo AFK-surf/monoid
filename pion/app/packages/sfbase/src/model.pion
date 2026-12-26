@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "signals"
@@ -790,12 +791,11 @@ pub fn workspace_stations_hint(ws : String) -> Int {
 ///|
 /// Read the live count from the shared roster. A missing count must not start onboarding.
 pub fn workspace_station_count(src : Source, ws : String) -> Option[Int] {
-  guard src.topic("workspaces", collections::ordered_map_new()).get().value is Some(codec::Json::Array(accounts)) else { return Option::None }
-  for account in accounts {
-    for w in settings::items(Some(account), "workspaces") {
-      if settings::text(Some(w), "id") == ws {
-        guard settings::field(Some(w), "stations") is Some(codec::Json::Number(_, _)) else { return Option::None }
-        return Some(count(Some(w), "stations"))
+  guard workspaces_view_of(src.topic("workspaces", collections::ordered_map_new()).get().value) is Some(wv) else { return Option::None }
+  for account in wv.accounts.items {
+    for w in account.workspaces.items {
+      if w.id == ws {
+        return w.stations
       }
     }
   }
@@ -811,29 +811,27 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
   let mut ui_changed = false
   let mut answered = true
   let mut invited = false
-  match v {
-    Some(codec::Json::Array(accounts)) if !accounts.is_empty() =>
-    { for a in accounts {
-      let s = Some(a)
-      if !settings::flag(s, "loaded") && settings::field(s, "error") is Option::None {
+  match workspaces_view_of(v) {
+    Some(wv) if wv.accounts.length() > 0 =>
+    { for a in wv.accounts.items {
+      if !a.loaded && a.error is Option::None {
         answered = false
       }
-      if settings::items(s, "invitations").length() > 0 {
+      if a.invitations.length() > 0 {
         invited = true
       }
-      let email = settings::text(settings::field(s, "account"), "email")
-      for w in settings::items(s, "workspaces") {
-        let id = settings::text(Some(w), "id")
+      let email = a.account.email
+      for w in a.workspaces.items {
+        let id = w.id
         if id != "" && seen.get(id).is_none() {
           seen.set(id, true)
-          let org = settings::text(settings::field(Some(w), "org"), "name")
+          let org = match w.org { Some(o) => o.name; None => "" }
           if collections::ordered_map_get_mapkey(workspace_org_known, id).unwrap_or("") != org {
             if org == "" { workspace_org_known.remove(id) } else { workspace_org_known.set(id, org) }
             org_changed = true
           }
           // (it holds members alone: an owner or admin a core or cloud from before told it still sees every chat)
-          let role = settings::text(Some(w), "role")
-          let mine_only = role != "owner" && role != "admin" && settings::flag(settings::field(Some(w), "ui_config"), "chats_mine_only")
+          let mine_only = w.role != "owner" && w.role != "admin" && (match w.ui_config { Some(uc) => uc.chats_mine_only == Some(true); None => false })
           if collections::ordered_map_get_mapkey(workspace_ui_config_known, id).unwrap_or(false) != mine_only {
             if mine_only { workspace_ui_config_known.set(id, true) } else { workspace_ui_config_known.remove(id) }
             ui_changed = true
@@ -841,12 +839,12 @@ fn workspaces_read(v : Option[codec::Json]) -> (Array[Workspace], Bool, Bool) {
           let (org_moved, hidden_moved) = workspace_policy_note(id, w)
           if org_moved { org_changed = true }
           if hidden_moved { ui_changed = true }
-          workspace_stations_known.set(id, count(Some(w), "stations"))
+          workspace_stations_known.set(id, w.stations.unwrap_or(0))
           all.push(Workspace::{
             id: id,
-            name: settings::text(Some(w), "name"),
-            emoji: settings::text(Some(w), "emoji"),
-            icon: settings::text(Some(w), "icon"),
+            name: w.name,
+            emoji: w.emoji.unwrap_or(""),
+            icon: w.icon.unwrap_or(""),
             email: email,
           })
         }

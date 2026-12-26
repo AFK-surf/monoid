@@ -22,8 +22,6 @@ export const KNOWN_TEN = {
   "fleet | stations | 7a00ead359814dd8 | calls": 50,
   "otherPresets | stations | 183936e5fd467a1b | new": 13,
   "tags | stations | a8d3780a0d8bd51c | calls": 50,
-  "call:chats.window | chats | bb604fc30a806ae5 | new": 2504,
-  "call:chats.window | stations | c1257b5195109e23 | new": 2277,
   "call:chats.window | stations | d921be81c949ec39 | steps": 873,
   "call:chats.window | stations | d921be81c949ec39 | stepsMax": 873,
 };
@@ -48,8 +46,4 @@ export const WHY = {
     "chats.window widens the list to 60 rows and fetches row cache entries joined with chat. At 3x chats more rows miss the warm chat_row cache and fall back to chat.json. Mender: the database performance line.",
   "63eb7c2467372c7a":
     "chat_row / chat fetch variant triggered during chat.pin refresh only at 3x stations. Mender: the database performance line.",
-  "bb604fc30a806ae5":
-    "chats.window widening to 60 rows takes a UNION ALL chat_visible branch only at 10x chats. Mender: the database performance line.",
-  "c1257b5195109e23":
-    "chats.window widening to 60 rows takes a chat_recent fallback branch only at 10x stations. Mender: the database performance line.",
 };

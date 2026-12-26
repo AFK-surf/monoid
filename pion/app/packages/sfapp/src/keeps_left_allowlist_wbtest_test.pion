@@ -371,6 +371,8 @@ test "PR-B3c r3/r4 P1-2 & P2-1/2/3: root shelf allowlist, sync swap_out eviction
   // Real Core Client::receive auth boundary for Workspace("ws-other") prunes `ws-other` from both `workspaces` and
   // `ownedWorkspaces` without flashing None, synchronously clears `ws-other` explicit owner, and preserves `ws-active`.
   let c = core::Client::new(fn(_) { })
+  let was_typed_lookup = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = core::typed_of
   let seen_scopes : Array[core::AuthScope] = []
   let _ = c.on_auth_boundary(fn(scope_) {
     seen_scopes.push(scope_)
@@ -448,6 +450,7 @@ test "PR-B3c r3/r4 P1-2 & P2-1/2/3: root shelf allowlist, sync swap_out eviction
   if !(sfbase::workspace_owner_of("ws-other") == "\u{3}pending") { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:614: workspace_owner_invalidate on revoked workspace must transition owner state from revoked to pending") }
   if !(owner_events.length() == events_before_p2) { panic("assert_eq failed at keeps_left_allowlist_wbtest.mbt:619: workspace_owner_invalidate with no cached owner must not emit spurious owner_change callback") }
   listen_active.v = false
+  sfbase::chats_typed_lookup.v = was_typed_lookup
 }
 
 ///|
@@ -493,6 +496,8 @@ test "PR-B3c r7 P2: legacy earlier_unloaded_empty preserves explicit_loss across
 ///|
 test "active workspace auth boundary does not eject workspace_in_view or falsely revoke while awaiting authoritative workspaces snapshot" {
   reset()
+  let was_typed_lookup = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = core::typed_of
   let c = core::Client::new(fn(_) { })
   let _ = c.on_auth_boundary(fn(scope_) {
     if scope_ is core::AuthScope::Workspace(w) {
@@ -565,6 +570,7 @@ test "active workspace auth boundary does not eject workspace_in_view or falsely
   if !(sfbase::workspace_explicit_owner_of("ws-company") == Some("acct-1")) {
     panic("ws-company must regain confirmed ownership after post-boundary workspaces snapshot")
   }
+  sfbase::chats_typed_lookup.v = was_typed_lookup
   ui::run_let_go()
 }
 

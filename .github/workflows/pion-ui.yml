@@ -1029,6 +1029,8 @@ jobs:
             "$RUNNER_TEMP/static_hermes.log" "$RUNNER_TEMP/static_b.log" "$RUNNER_TEMP/static_c.log" \
             "$RUNNER_TEMP/py_plan.log" "$RUNNER_TEMP/py_java.log" "$RUNNER_TEMP/py_git_mq.log" "$RUNNER_TEMP/py_git_co.log" "$RUNNER_TEMP/py_git_sh.log" \
             "$RUNNER_TEMP/t_win_warm.txt" "$RUNNER_TEMP/t_static_a.txt" "$RUNNER_TEMP/t_static_b.txt" "$RUNNER_TEMP/t_static_c.txt" \
+            "$RUNNER_TEMP/py_git_mq_core.log" "$RUNNER_TEMP/py_git_mq_mac.log" "$RUNNER_TEMP/py_git_mq_reach.log" "$RUNNER_TEMP/py_git_mq_artifact.log" \
+            "$RUNNER_TEMP/t_py_git_mq_core.txt" "$RUNNER_TEMP/t_py_git_mq_mac.txt" "$RUNNER_TEMP/t_py_git_mq_reach.txt" "$RUNNER_TEMP/t_py_git_mq_artifact.txt" \
             "$RUNNER_TEMP/t_py_plan.txt" "$RUNNER_TEMP/t_py_java.txt" "$RUNNER_TEMP/t_py_git_mq.txt" "$RUNNER_TEMP/t_py_git_co.txt" "$RUNNER_TEMP/t_py_git_sh.txt"
           nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN STILLFAIL_APP_MOD="$PWD/pion/app" bash -c '
             set -uo pipefail
@@ -1212,151 +1214,109 @@ jobs:
           ' _ "$RUNNER_TEMP" > /dev/null 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/early-static-bg.pid"
 
-          # Run py_plan (4 fresh --shard processes) and the 4 non-pionc script tests (LPT FIFO) in two nice -n 10 slots
-          # from T=0 so they overlap cache restores and yield to pionc and Phase 2 native suites on 4 vCPUs.
+          # Both slots take the longest remaining enabled test, yielding to foreground compiles.
           nohup setsid env -u GITHUB_ENV -u GH_TOKEN -u PION_TOKEN STILLFAIL_APP_MOD="$PWD/pion/app" bash -c '
             set -uo pipefail
             rtmp="$1"
-            PID_PY_PLAN=""; PID_PY=""
-            PY_CUR=""
-            PY_JAVA_DONE=0; PY_GIT_MQ_DONE=0; PY_GIT_CO_DONE=0; PY_GIT_SH_DONE=0
-            PENDING=0
-            kill_all() {
-              local p
-              for p in "$PID_PY_PLAN" "$PID_PY"; do
-                if [ -n "$p" ] && [ "$p" -gt 1 ]; then
-                  kill "$p" 2>/dev/null || true
-                fi
-              done
-              for p in "$PID_PY_PLAN" "$PID_PY"; do
-                if [ -n "$p" ] && [ "$p" -gt 1 ]; then
-                  wait "$p" 2>/dev/null || true
-                fi
-              done
+            declare -A running=()
+            queue=()
+            skipped() {
+              echo "$1: skipped (unchanged inputs)" > "$rtmp/$1.log"
+              echo "$1: skipped" > "$rtmp/t_$1.txt"
+            }
+            if [ "${PY_PLAN:-true}" = "false" ]; then skipped py_plan; fi
+            if [ "${PY_JAVA:-true}" = "false" ]; then skipped py_java; fi
+            if [ "${PY_GIT_MQ:-true}" = "false" ]; then skipped py_git_mq; fi
+            if [ "${PY_GIT_CO:-true}" = "false" ]; then skipped py_git_co; fi
+            if [ "${PY_GIT_SH:-true}" = "false" ]; then skipped py_git_sh; fi
+            for name in py_java py_plan py_git_mq_core py_git_mq_mac py_git_co py_git_mq_reach py_git_sh py_git_mq_artifact; do
+              group="$name"
+              case "$name" in py_git_mq_*) group=py_git_mq ;; esac
+              if [ ! -f "$rtmp/t_$group.txt" ]; then queue+=("$name"); fi
+            done
+            run_test() {
+              case "$1" in
+                py_java)
+                  nice -n 10 python3 pion/app/scripts/test_check_android_java.py || return $?
+                  ;;
+                py_plan)
+                  nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py || return $?
+                  ;;
+                py_git_mq_core)
+                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_core_tests.py || return $?
+                  ;;
+                py_git_mq_mac)
+                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mac_reuse.py || return $?
+                  ;;
+                py_git_co)
+                  nice -n 10 python3 pion/app/scripts/test_prune_pion_git_cache.py || return $?
+                  nice -n 10 python3 pion/app/scripts/test_pion_git_checkouts.py || return $?
+                  ;;
+                py_git_mq_reach)
+                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_core_reach.py || return $?
+                  ;;
+                py_git_sh)
+                  nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py || return $?
+                  ;;
+                py_git_mq_artifact)
+                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py || return $?
+                  ;;
+              esac
             }
             finish() {
-              local frc="$1"
-              printf "%s\n" "$frc" > "$rtmp/early-py-bg.status.tmp"
-              mv "$rtmp/early-py-bg.status.tmp" "$rtmp/early-py-bg.status"
-              exit "$frc"
-            }
-            trap "trap - TERM; kill_all; finish 143" TERM
-            maybe_start_py() {
-              [ -z "$PID_PY" ] || return 0
-              if [ "$PY_JAVA_DONE" -eq 0 ]; then
-                PY_CUR="py_java"
-                (
-                  set -euo pipefail
-                  t="$(date +%s)"
-                  nice -n 10 python3 pion/app/scripts/test_check_android_java.py > "$rtmp/py_java.log" 2>&1
-                  echo "py_java: $(( $(date +%s) - t ))s" > "$rtmp/t_py_java.txt"
-                ) &
-                PID_PY=$!
-                PENDING=$((PENDING + 1))
-              elif [ "$PY_GIT_MQ_DONE" -eq 0 ]; then
-                PY_CUR="py_git_mq"
-                (
-                  set -euo pipefail
-                  t="$(date +%s)"
-                  nice -n 10 python3 -B -m unittest -v pion/app/scripts/test_ci_mq_artifact.py pion/app/scripts/test_ci_core_reach.py pion/app/scripts/test_ci_core_tests.py pion/app/scripts/test_ci_mac_reuse.py > "$rtmp/py_git_mq.log" 2>&1
-                  echo "py_git_mq: $(( $(date +%s) - t ))s" > "$rtmp/t_py_git_mq.txt"
-                ) &
-                PID_PY=$!
-                PENDING=$((PENDING + 1))
-              elif [ "$PY_GIT_CO_DONE" -eq 0 ]; then
-                PY_CUR="py_git_co"
-                (
-                  set -euo pipefail
-                  t="$(date +%s)"
-                  nice -n 10 python3 pion/app/scripts/test_prune_pion_git_cache.py > "$rtmp/py_git_co.log" 2>&1
-                  nice -n 10 python3 pion/app/scripts/test_pion_git_checkouts.py >> "$rtmp/py_git_co.log" 2>&1
-                  echo "py_git_co: $(( $(date +%s) - t ))s" > "$rtmp/t_py_git_co.txt"
-                ) &
-                PID_PY=$!
-                PENDING=$((PENDING + 1))
-              elif [ "$PY_GIT_SH_DONE" -eq 0 ]; then
-                PY_CUR="py_git_sh"
-                (
-                  set -euo pipefail
-                  t="$(date +%s)"
-                  nice -n 10 python3 pion/app/scripts/test_check_shell_syntax.py > "$rtmp/py_git_sh.log" 2>&1
-                  echo "py_git_sh: $(( $(date +%s) - t ))s" > "$rtmp/t_py_git_sh.txt"
-                ) &
-                PID_PY=$!
-                PENDING=$((PENDING + 1))
+              local rc="$1" pid
+              for pid in "${!running[@]}"; do kill "$pid" 2>/dev/null || true; done
+              wait || true
+              if [ "${PY_GIT_MQ:-true}" != "false" ]; then
+                : > "$rtmp/py_git_mq.log"
+                for name in "${queue[@]}"; do
+                  case "$name" in py_git_mq_*)
+                    if [ -f "$rtmp/$name.log" ]; then
+                      cat "$rtmp/$name.log" >> "$rtmp/py_git_mq.log" || rc=1
+                    fi ;;
+                  esac
+                done
               fi
+              echo "$rc" > "$rtmp/early-py-bg.status.tmp"
+              mv "$rtmp/early-py-bg.status.tmp" "$rtmp/early-py-bg.status"
+              exit "$rc"
             }
-
-            if [ "${PY_PLAN:-true}" = "false" ]; then
-              echo "py_plan: skipped (unchanged inputs)" > "$rtmp/py_plan.log"
-              echo "py_plan: skipped" > "$rtmp/t_py_plan.txt"
-            else
-              (
-                set -euo pipefail
-                t="$(date +%s)"
-                nice -n 10 python3 pion/app/scripts/test_ci_plan_pion_ui.py > "$rtmp/py_plan.log" 2>&1
-                echo "py_plan: $(( $(date +%s) - t ))s" > "$rtmp/t_py_plan.txt"
-              ) &
-              PID_PY_PLAN=$!
-              PENDING=$((PENDING + 1))
-            fi
-
-            if [ "${PY_JAVA:-true}" = "false" ]; then
-              echo "py_java: skipped (unchanged inputs)" > "$rtmp/py_java.log"
-              echo "py_java: skipped" > "$rtmp/t_py_java.txt"
-              PY_JAVA_DONE=1
-            fi
-            if [ "${PY_GIT_MQ:-true}" = "false" ]; then
-              echo "py_git_mq: skipped (unchanged inputs)" > "$rtmp/py_git_mq.log"
-              echo "py_git_mq: skipped" > "$rtmp/t_py_git_mq.txt"
-              PY_GIT_MQ_DONE=1
-            fi
-            if [ "${PY_GIT_CO:-true}" = "false" ]; then
-              echo "py_git_co: skipped (unchanged inputs)" > "$rtmp/py_git_co.log"
-              echo "py_git_co: skipped" > "$rtmp/t_py_git_co.txt"
-              PY_GIT_CO_DONE=1
-            fi
-            if [ "${PY_GIT_SH:-true}" = "false" ]; then
-              echo "py_git_sh: skipped (unchanged inputs)" > "$rtmp/py_git_sh.log"
-              echo "py_git_sh: skipped" > "$rtmp/t_py_git_sh.txt"
-              PY_GIT_SH_DONE=1
-            fi
-
-            maybe_start_py
-
-            while [ "$PENDING" -gt 0 ]; do
-              done_pid=""
+            trap "trap - TERM; finish 143" TERM
+            next=0
+            mq_done=0
+            while (( next < ${#queue[@]} || ${#running[@]} )); do
+              while (( next < ${#queue[@]} && ${#running[@]} < 2 )); do
+                name="${queue[next++]}"
+                case "$name" in py_git_mq_*) : "${mq_start:=$SECONDS}" ;; esac
+                (
+                  set -e
+                  start=$SECONDS
+                  run_test "$name"
+                  echo "$name: $((SECONDS - start))s" > "$rtmp/t_$name.txt"
+                ) > "$rtmp/$name.log" 2>&1 &
+                running[$!]="$name"
+              done
               rc=0
-              wait -n -p done_pid || rc=$?
-              if [ -z "$done_pid" ]; then
+              wait -n -p pid || rc=$?
+              if [ -z "${pid:-}" ]; then
                 echo "wait -n returned empty pid (rc=$rc)" > "$rtmp/early-py-fail.txt"
-                kill_all
                 finish 1
               fi
-              PENDING=$((PENDING - 1))
-              if [ "$done_pid" = "$PID_PY_PLAN" ]; then
-                PID_PY_PLAN=""
-                name="py_plan"
-              elif [ "$done_pid" = "$PID_PY" ]; then
-                PID_PY=""
-                name="$PY_CUR"
-                case "$PY_CUR" in
-                  py_java) PY_JAVA_DONE=1 ;;
-                  py_git_mq) PY_GIT_MQ_DONE=1 ;;
-                  py_git_co) PY_GIT_CO_DONE=1 ;;
-                  py_git_sh) PY_GIT_SH_DONE=1 ;;
-                esac
-                PY_CUR=""
-                if [ "$rc" -eq 0 ]; then
-                  maybe_start_py
-                fi
-              else
-                name="unknown($done_pid)"
-              fi
-              if [ "$rc" -ne 0 ]; then
-                echo "$name (exit $rc)" > "$rtmp/early-py-fail.txt"
-                kill_all
+              name="${running[$pid]}"
+              unset "running[$pid]"
+              group="$name"
+              case "$name" in py_git_mq_*) group=py_git_mq ;; esac
+              if (( rc )); then
+                echo "$group (exit $rc)" > "$rtmp/early-py-fail.txt"
                 finish "$rc"
+              fi
+              if [[ "$group" == py_git_mq ]] && (( ++mq_done == 4 )); then
+                parts=()
+                for part in core mac reach artifact; do
+                  read -r label duration < "$rtmp/t_py_git_mq_$part.txt" || finish 1
+                  parts+=("$part=${duration%s}")
+                done
+                echo "py_git_mq: $((SECONDS - mq_start))s (${parts[*]})" > "$rtmp/t_py_git_mq.txt"
               fi
             done
             finish 0

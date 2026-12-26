@@ -11,6 +11,7 @@ import "station_replica"
 
 let LIVE_MAX_SNAPSHOT_REFRESHES : Int = 8
 let LIVE_PLAN_RETRY_SENTINEL : String = "__live_plan_retry__"
+let LIVE_PLAN_SWEEP_RETRY_SENTINEL : String = "__live_plan_sweep_retry__"
 
 struct LiveInit {
   cat : Catalog
@@ -258,8 +259,14 @@ fn live_recheck_entry(snap : LiveSnapshot, hash : String, st : LiveInvState, fro
 
 // Unlocked inventory with leaf/head/bundle 404 and missing-object in-place snapshot refresh.
 // Records exact verified paths, locators, and content-addressed leaf page IDs for Phase 2.
-fn live_inventory_verified(snap : LiveSnapshot, wanted : Map[String, Bool]) -> Result[LiveInvState, String] {
+fn live_inventory_verified(
+  snap : LiveSnapshot, wanted : Map[String, Bool], verified_packs : Option[LiveVerifiedPacks],
+  init_sweep_seq : Int, step_ms : Int64, has_newer_head : () -> Bool, now_mono_ms : () -> Int64,
+) -> Result[LiveInvState, String] {
   let st = LiveInvState::new()
+  let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
+  let inv_yield_at_ms = now_mono_ms() + yield_ms
+  let mut packs_added = 0
   let objects : Map[String, String] = Map::new()
   let small : Map[String, String] = Map::new()
   let small_locators : Map[String, String] = Map::new()
@@ -326,15 +333,11 @@ fn live_inventory_verified(snap : LiveSnapshot, wanted : Map[String, Bool]) -> R
   }
   for locator in groups.keys() {
     if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
+    if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+    if packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
     let hashes = groups[locator]
-    match snap.cat.open_pack(locator) {
-      Ok(pack) => {
-        let missing : Map[String, Bool] = Map::new()
-        for hash in hashes { missing.set("b:s:" + hash, true) }
-        for e in pack.dir.entries { let _ = missing.remove(catalog_logical(e.hash, e.stored)) }
-        if missing.length() != 0 { return Err(catalog_bad) }
-        for hash in hashes { st.verified_small.set(hash, locator) }
-      }
+    match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, init_sweep_seq, now_mono_ms) {
+      Ok(added) => packs_added += added
       Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
         let mut stale = snap.has_changed()
         if !stale {
@@ -349,6 +352,8 @@ fn live_inventory_verified(snap : LiveSnapshot, wanted : Map[String, Bool]) -> R
       Err(e) => return Err(e)
     }
   }
+  if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
+  if packs_added > 0 && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
   Ok(st)
 }
 
@@ -366,6 +371,10 @@ fn live_build_plan(
   proven : Map[String, Bool],
   pass : Int,
   init : LiveInit,
+  verified_packs : Option[LiveVerifiedPacks],
+  step_ms : Int64,
+  has_newer_head : () -> Bool,
+  now_mono_ms : () -> Int64,
 ) -> Result[LivePlanOutcome, String] {
   let gen = head.gen
   let ws = head.workspace
@@ -467,9 +476,10 @@ fn live_build_plan(
     }
   }
   for hash in existing.keys() { let _ = wanted.remove(hash) }
-  let inv_state = match s3_step("inventory", fn() { live_inventory_verified(snap, wanted) }) {
+  let inv_state = match s3_step("inventory", fn() { live_inventory_verified(snap, wanted, verified_packs, init.sweep_seq, step_ms, has_newer_head, now_mono_ms) }) {
     Ok(s) => s
     Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
+    Err(e) if e == LIVE_PLAN_SWEEP_RETRY_SENTINEL => return Ok(PlanRetry(true))
     Err(e) => return Err(e)
   }
   let inv = inv_state.inv

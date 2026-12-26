@@ -780,18 +780,17 @@ pub fn skydive_workspaces(core : Core, here : Here) -> Array[(String, String)] {
   }
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   seen.set(here.workspace, true)
-  match (core.topic)("workspaces", collections::ordered_map_new()).get().value {
-    Some(codec::Json::Array(accounts)) => {
-      for a in accounts {
-        for w in items(Some(a), "workspaces") {
-          let id = text(Some(w), "id")
-          if id == "" || seen.get(id) is Some(true) { continue }
-          seen.set(id, true)
-          out.push((id, text(Some(w), "name")))
+  match (workspaces_view_read.v)((core.topic)("workspaces", collections::ordered_map_new()).get().value) {
+    Some(wv) => {
+      for a in wv.accounts.items {
+        for w in a.workspaces.items {
+          if w.id == "" || seen.get(w.id) is Some(true) { continue }
+          seen.set(w.id, true)
+          out.push((w.id, w.name))
         }
       }
     }
-    _ => ()
+    None => ()
   }
   out
 }

@@ -347,9 +347,9 @@ fn workspace_windows_reset() -> Unit {
 /// gone is told by. None while one is still read or failed for now (a network's), and signed out (no account): a
 /// workspace missing then is not one left.
 pub fn workspaces_settled(v : Option[codec::Json]) -> Option[Array[Workspace]] {
-  guard v is Some(codec::Json::Array(accounts)) && !accounts.is_empty() else { return Option::None }
-  for a in accounts {
-    if !settings::flag(Some(a), "loaded") || settings::field(Some(a), "error") is Some(_) {
+  guard workspaces_view_of(v) is Some(wv) && wv.accounts.length() > 0 else { return Option::None }
+  for a in wv.accounts.items {
+    if !a.loaded || a.error is Some(_) {
       return Option::None
     }
   }
@@ -359,5 +359,5 @@ pub fn workspaces_settled(v : Option[codec::Json]) -> Option[Array[Workspace]] {
 ///|
 /// Whether no account is signed in here (`workspaces` read and empty): every workspace's own window closed then.
 pub fn workspaces_signed_out(v : Option[codec::Json]) -> Bool {
-  v is Some(codec::Json::Array(accounts)) && accounts.is_empty()
+  workspaces_view_of(v) is Some(wv) && wv.accounts.length() == 0
 }
