@@ -1,9 +1,9 @@
-// A station handed over by the real launcher between its two engines and back (native/launcher, `stillfail-station
-// run`, SIGUSR2): Node → Pion → Pion → Node, on a release laid out as station-bundle.sh lays one (cross-engine-harness.ts).
-// A station handed between them must keep what a person has going: the session answers its next turn under the next
-// process, its job stays running in the group it had, the event stream resumes where it was, and a stop ends with
-// nothing left. Nothing here compares the two engines' answers; this holds only that a handover between them keeps
-// working. The cases of the retired `"engine": "moonbit"` hold what stands of it now.
+// A station handed over by the real launcher (pion/launcher, `stillfail-station run`, SIGUSR2): from the last release on
+// Node, as it was released and under its own launcher, to this host and on to the next of this host, on a release laid
+// out as station-bundle.sh lays one (cross-engine-harness.ts).
+// The next process must keep what a person has going: the session answers its next turn under it, its job stays running
+// in the group it had, the event stream resumes where it was, and a stop ends with nothing left. The cases of the
+// retired `"engine": "moonbit"` hold what stands of it now.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -14,10 +14,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { chromeHandoverBefore, chromeHandoverAfter, closeFixtureChrome } from "../chrome_handover_fixture.mjs";
-import { Station, Twins, addon, alive, binary, children, closers, commandOf, controlPlane, events, fakeClaude, fresh, httpGet, line, mcp, meshNative, readJson, script, settled, skip, stationBinary, turn, until, withTimeout, type Made } from "./cross-engine-harness.ts";
+import { Station, Twins, addon, alive, children, closers, commandOf, controlPlane, events, fakeClaude, fresh, httpGet, line, mcp, meshNative, readJson, runner, script, settled, skip, skipOld, stationBinary, turn, until, withTimeout, type Made } from "./cross-engine-harness.ts";
 
 test("a mesh bind reported during a failed dial supplies the next dial's port", async () => {
-  const s = new Station({ kind: "node", app: "", data: "", out: "", id: "station", bin: "" });
+  const s = new Station({ kind: "pion", app: "", data: "", out: "", id: "station", bin: "" });
   const bound = (port: number) => `mesh listening sockets=["127.0.0.1:${port}"]\n`;
   let output = bound(42001);
   s.logs = () => output;
@@ -36,11 +36,11 @@ test("a mesh bind reported during a failed dial supplies the next dial's port", 
   assert.deepEqual(dialed, ["127.0.0.1:42001", "127.0.0.1:42002"]);
 });
 
-test("a handover by the launcher: Node → Pion → Pion → Node, the session answers, its job runs on in its group, the event stream resumes", { skip, timeout: 240_000 }, async () => {
+test("a handover by the launcher: the last release on Node → Pion → Pion → Pion, the session answers, its job runs on in its group, the event stream resumes", { skip: skipOld, timeout: 240_000 }, async () => {
   const twins = new Twins();
   let at = "start";
   try {
-    await twins.start(["node"]);
+    await twins.start(["old"]);
     const s = twins.stations[0]!;
     const made: Made = await (async () => {
       const said = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
@@ -51,7 +51,7 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
     await turn(twins, [made], "chain-start", [
       ["start", mcp(1, "job_start", { name: "lasting", command: "echo started; exec sleep 600" })],
       ["post", mcp(2, "chat_post", { to: "$TO", text: "started", title: "Chain", kind: "all_done", done: "started the lasting job" })],
-    ], undefined, "node-home-send");
+    ], undefined, "old-home-send");
     const jobRow = () => {
       const db = s.db();
       try { return db.prepare("SELECT id, state, pgid FROM jobs").get() as { id: string; state: string; pgid: number | null }; } finally { db.close(); }
@@ -63,59 +63,58 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
     let stream = await events(s);
     await until("the event stream's first id", () => stream.ids().length > 0, () => stream.text().slice(0, 400));
 
-    const hops: { to: "node" | "pion"; name: string }[] = [
-      { to: "pion", name: "Node → Pion" },
-      { to: "pion", name: "Pion → Pion" },
-      { to: "node", name: "Pion → Node" },
-    ];
+    const hops = ["Node → Pion", "Pion → Pion", "Pion → Pion again"];
     for (const [i, hop] of hops.entries()) {
       const before = s.takenOver().at(-1)!;
       const seen = s.takenOver().length;
       const seenMesh = s.meshPorts().length;
       const seenServing = s.memberDoorServing();
       const lastId = stream.ids().at(-1)!;
-      Twins.layOut(s.app, hop.to);
+      Twins.layOut(s.app, "pion");
+      // (the runner is the release's too, and nothing of the laying out is left beside it)
+      assert.ok(readFileSync(join(s.app, "station", "stillfail-runner")).equals(readFileSync(runner)), `${hop}: the release's own runner`);
+      assert.deepEqual(readdirSync(join(s.app, "station")).filter((name) => name.endsWith(".next")), [], hop);
       s.child.kill("SIGUSR2");
-      at = `${hop.name}: handover`;
-      const next = await until(`${hop.name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
-      await until(`${hop.name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
+      at = `${hop}: handover`;
+      const next = await until(`${hop}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
+      await until(`${hop}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
       // (no front here: each process binds a mesh of its own, on a port of the system's)
-      await until(`${hop.name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
-      if (hop.to === "pion") await until(`${hop.name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
+      await until(`${hop}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      await until(`${hop}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
       const failed = s.said.split("\n").filter((l) => /memory is not carried over|carried over is not taken up/.test(l));
-      assert.deepEqual(failed, [], `${hop.name}: every part's memory carried over and taken up: ${failed.join("\n")}`);
+      assert.deepEqual(failed, [], `${hop}: every part's memory carried over and taken up: ${failed.join("\n")}`);
       const cmd = commandOf(next);
-      assert.ok(hop.to === "node" ? cmd.includes("main.js") : cmd.includes("stillfail-station-pion") && !cmd.includes("main.js"), `${hop.name}: the process serving is the release's: ${cmd}`);
+      assert.ok(cmd.includes("stillfail-station-pion") && !cmd.includes("main.js"), `${hop}: the process serving is the release's: ${cmd}`);
       await twins.connect(s);
       if (i === 0 || i === 2) {
-        at = hop.name + " keyed message replay";
+        at = hop + " keyed message replay";
         const text = i === 0 ? "do: chain-start" : "do: chain-1";
-        const key = i === 0 ? "node-home-send" : "pion-home-send";
+        const key = i === 0 ? "old-home-send" : "pion-home-send";
         const replay = await s.ask("POST", `/threads/${made.thread}/messages`, { text }, { "idempotency-key": key });
         assert.equal(replay.status, 200, replay.text);
         using db = s.db();
         assert.equal(db.prepare("SELECT count(*) AS n FROM entries WHERE thread=? AND text=?").get(made.thread, text)?.n, 1, at);
       }
       // the event stream taken up where it was: what came after the last id it heard, no `missed`
-      at = `${hop.name}: events`;
+      at = `${hop}: events`;
       stream = await events(s, lastId);
-      await until(`${hop.name}: the stream's first id`, () => stream.ids().length > 0, () => stream.text().slice(0, 400), 10_000);
-      assert.ok(!stream.names().includes("missed"), `${hop.name}: nothing missed: ${stream.text().slice(0, 600)}`);
+      await until(`${hop}: the stream's first id`, () => stream.ids().length > 0, () => stream.text().slice(0, 400), 10_000);
+      assert.ok(!stream.names().includes("missed"), `${hop}: nothing missed: ${stream.text().slice(0, 600)}`);
       // the session's next turn, under the next process
-      at = `${hop.name}: turn`;
+      at = `${hop}: turn`;
       const [said] = await turn(twins, [made], `chain-${i}`, [
         ["list", mcp(1, "job_list", {})],
         ["post", mcp(2, "chat_post", { to: "$TO", text: `hop ${i}`, kind: "all_done", done: `hop ${i} answered` })],
       ], undefined, i === 1 ? "pion-home-send" : undefined);
-      assert.match(JSON.stringify(said!.post), /all_done/, `${hop.name}: the session's next turn posted`);
-      assert.match(JSON.stringify(said!.list), new RegExp(job.id), `${hop.name}: the job listed`);
+      assert.match(JSON.stringify(said!.post), /all_done/, `${hop}: the session's next turn posted`);
+      assert.match(JSON.stringify(said!.list), new RegExp(job.id), `${hop}: the job listed`);
       // the job still running, in the group it had, that group alive
       const j = jobRow();
-      assert.equal(j.state, "running", `${hop.name}: ${JSON.stringify(j)}`);
-      assert.equal(j.pgid, job.pgid, `${hop.name}: the job's group`);
-      assert.ok(alive(job.pgid!), `${hop.name}: the job's group ${job.pgid} alive`);
+      assert.equal(j.state, "running", `${hop}: ${JSON.stringify(j)}`);
+      assert.equal(j.pgid, job.pgid, `${hop}: the job's group`);
+      assert.ok(alive(job.pgid!), `${hop}: the job's group ${job.pgid} alive`);
       // (written each HELD_EVERY_MS from the serving process's loop: the one before's until the next one's first)
-      await until(`${hop.name}: health.json of the process serving`, () => readJson(join(s.data, "run", "health.json"))?.pid === next, () => JSON.stringify(readJson(join(s.data, "run", "health.json"))), 30_000);
+      await until(`${hop}: health.json of the process serving`, () => readJson(join(s.data, "run", "health.json"))?.pid === next, () => JSON.stringify(readJson(join(s.data, "run", "health.json"))), 30_000);
     }
     // every turn of the session kept, each ended with its state
     const db = s.db();
@@ -138,7 +137,7 @@ test("a handover by the launcher: Node → Pion → Pion → Node, the session a
 });
 
 const chromeHandoverBinary = process.env.STILLFAIL_TEST_CHROME_HANDOVER;
-test("a live Chrome keeps its process, tab and scoped cookie from Pion to Node and back", {
+test("a live Chrome keeps its process, tab and scoped cookie across two handovers", {
   skip: skip || (!chromeHandoverBinary && "no Chrome given in STILLFAIL_TEST_CHROME_HANDOVER"),
   timeout: 180_000,
 }, async () => {
@@ -161,14 +160,14 @@ test("a live Chrome keeps its process, tab and scoped cookie from Pion to Node a
       return "http://127.0.0.1:" + port;
     };
     before = await chromeHandoverBefore(await origin(station.takenOver()[0]!), station.data, "cc");
-    for (const kind of ["node", "pion"] as const) {
+    for (const hop of ["the first handover", "the second handover"]) {
       const seen = station.takenOver().length;
       const previous = station.takenOver().at(-1)!;
-      Twins.layOut(station.app, kind);
+      Twins.layOut(station.app, "pion");
       station.child.kill("SIGUSR2");
-      const pid = await until(kind + " takes over", () => station.takenOver()[seen], station.tail, 60_000, station.exited);
-      await until("old engine has left", () => !alive(previous), station.tail, 30_000, station.exited);
-      assert.match(commandOf(pid), kind === "node" ? /main\.js/ : /stillfail-station-pion/);
+      const pid = await until(hop + ": the next process takes over", () => station.takenOver()[seen], station.tail, 60_000, station.exited);
+      await until(hop + ": the process before gone", () => !alive(previous), station.tail, 30_000, station.exited);
+      assert.match(commandOf(pid), /stillfail-station-pion/);
       await chromeHandoverAfter(await origin(pid), station.data, before);
     }
   } finally {
@@ -177,75 +176,69 @@ test("a live Chrome keeps its process, tab and scoped cookie from Pion to Node a
   }
 });
 
-test("a turn under way handed over by the launcher to the same engine, the other and back, each process taking it up on its runner, ended once, its message given once", { skip, timeout: 240_000 }, async () => {
+test("a turn under way handed over by the launcher from the last release on Node to this host, and twice on, each process taking it up on its runner, ended once, its message given once", { skip: skipOld, timeout: 240_000 }, async () => {
   const twins = new Twins();
   let at = "start";
   try {
-    await twins.start(["node"]);
+    await twins.start(["old"]);
     const s = twins.stations[0]!;
     const said = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
     assert.equal(said.status, 200, said.text);
     const made: Made = { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id };
     // (named first, so no title's nudge follows the turns below)
     await turn(twins, [made], "named", [["post", mcp(1, "chat_post", { to: "$TO", text: "named", title: "Held turn", kind: "all_done", done: "named" })]]);
-    // (Node → Node first: what the others are held to)
-    const hops: { to: "node" | "pion"; name: string }[] = [
-      { to: "node", name: "Node → Node" },
-      { to: "pion", name: "Node → Pion" },
-      { to: "pion", name: "Pion → Pion" },
-      { to: "node", name: "Pion → Node" },
-    ];
+    const hops = ["Node → Pion", "Pion → Pion", "Pion → Pion again"];
     for (const [i, hop] of hops.entries()) {
       // A turn whose agent holds until told to go on: the station is handed over while it runs.
       const name = `held-${i}`;
       const release = join(s.out, `release-${name}`);
       writeFileSync(join(twins.scripts, `${name}.sh`), `/bin/echo started > "$FAKE_OUT/started-${name}"\nwhile [ ! -f "${release}" ]; do /bin/sleep 0.1; done\n` + script([["post", mcp(1, "chat_post", { to: "$TO", text: `held ${i}`, kind: "all_done", done: `held ${i} done` })]]));
-      at = `${hop.name}: the turn under way`;
+      at = `${hop}: the turn under way`;
       const sent = await s.ask("POST", `/threads/${made.thread}/messages`, { text: `do: ${name}` });
       assert.ok(sent.status >= 200 && sent.status < 300, sent.text);
-      await until(`${hop.name}: the agent holding its turn`, () => existsSync(join(s.out, `started-${name}`)), s.tail);
+      await until(`${hop}: the agent holding its turn`, () => existsSync(join(s.out, `started-${name}`)), s.tail);
       const open = s.db();
       const held = (() => {
         try { return open.prepare("SELECT id FROM turns WHERE session_key = ? AND ended_at IS NULL").all(made.key) as { id: string }[]; } finally { open.close(); }
       })();
-      assert.equal(held.length, 1, `${hop.name}: one turn under way: ${JSON.stringify(held)}`);
+      assert.equal(held.length, 1, `${hop}: one turn under way: ${JSON.stringify(held)}`);
       const before = s.takenOver().at(-1)!;
       const seen = s.takenOver().length;
       const seenMesh = s.meshPorts().length;
       const seenServing = s.memberDoorServing();
-      Twins.layOut(s.app, hop.to);
+      Twins.layOut(s.app, "pion");
       s.child.kill("SIGUSR2");
-      at = `${hop.name}: handover`;
-      await until(`${hop.name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
-      await until(`${hop.name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
-      await until(`${hop.name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
-      if (hop.to === "pion") await until(`${hop.name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
+      at = `${hop}: handover`;
+      await until(`${hop}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
+      await until(`${hop}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
+      await until(`${hop}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+      await until(`${hop}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
       await twins.connect(s);
       const mid = s.db();
       try {
         const row = mid.prepare("SELECT ended_at FROM turns WHERE id = ?").get(held[0]!.id) as { ended_at: number | null };
-        assert.equal(row.ended_at, null, `${hop.name}: the turn still under way under the next process`);
+        assert.equal(row.ended_at, null, `${hop}: the turn still under way under the next process`);
       } finally {
         mid.close();
       }
       // the agent goes on: its turn ends under the next process, with its state
-      at = `${hop.name}: the turn's end`;
+      at = `${hop}: the turn's end`;
       writeFileSync(release, "");
-      await until(`${hop.name}: the turn ended with its state`, () => settled(s, made.key), s.tail, 60_000, s.exited);
+      await until(`${hop}: the turn ended with its state`, () => settled(s, made.key), s.tail, 60_000, s.exited);
       const db = s.db();
       try {
         const t = db.prepare("SELECT outcome, declared, ended_at FROM turns WHERE id = ?").get(held[0]!.id) as { outcome: string | null; declared: string | null; ended_at: number | null };
-        assert.deepEqual({ outcome: t.outcome, declared: t.declared }, { outcome: "completed", declared: "all_done" }, `${hop.name}: ${JSON.stringify(t)}`);
+        assert.deepEqual({ outcome: t.outcome, declared: t.declared }, { outcome: "completed", declared: "all_done" }, `${hop}: ${JSON.stringify(t)}`);
         const after = db.prepare("SELECT id, kind FROM turns WHERE session_key = ? AND started_at > (SELECT started_at FROM turns WHERE id = ?)").all(made.key, held[0]!.id);
-        assert.deepEqual(after, [], `${hop.name}: no turn after it (no message given again, no nudge)`);
+        assert.deepEqual(after, [], `${hop}: no turn after it (no message given again, no nudge)`);
       } finally {
         db.close();
       }
       // its message given to the agent once, whichever process followed it
       const prompts = readdirSync(s.out).filter((f) => f.endsWith("-prompt.json") && readFileSync(join(s.out, f), "utf8").includes(`do: ${name}`));
-      assert.equal(prompts.length, 1, `${hop.name}: the message given once: ${prompts.join(", ")}`);
+      assert.equal(prompts.length, 1, `${hop}: the message given once: ${prompts.join(", ")}`);
       const ran = readdirSync(s.out).filter((f) => f.endsWith("-done")).flatMap((f) => readFileSync(join(s.out, f), "utf8").split("\n")).filter((x) => x === name);
-      assert.equal(ran.length, 1, `${hop.name}: the agent ran it once`);
+      assert.equal(ran.length, 1, `${hop}: the agent ran it once`);
     }
     at = "stop";
     s.child.kill("SIGTERM");
@@ -258,66 +251,11 @@ test("a turn under way handed over by the launcher to the same engine, the other
   }
 });
 
-test("a wait handed over by the launcher from this host to Node: Node asks the agent again when the wait is over, once", { skip, timeout: 240_000 }, async () => {
+test("a turn under way when the last release on Node crashed, no handover left: this host takes it up on its runner, and ends the turn nothing runs", { skip: skipOld, timeout: 240_000 }, async () => {
   const twins = new Twins();
   let at = "start";
   try {
-    await twins.start(["node"]);
-    const s = twins.stations[0]!;
-    const said = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
-    assert.equal(said.status, 200, said.text);
-    const made: Made = { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id };
-    await turn(twins, [made], "named", [["post", mcp(1, "chat_post", { to: "$TO", text: "named", title: "Waiting chat", kind: "all_done", done: "named" })]]);
-    const hop = async (to: "node" | "pion", name: string) => {
-      const before = s.takenOver().at(-1)!;
-      const seen = s.takenOver().length;
-      const seenMesh = s.meshPorts().length;
-      const seenServing = s.memberDoorServing();
-      Twins.layOut(s.app, to);
-      s.child.kill("SIGUSR2");
-      at = `${name}: handover`;
-      await until(`${name}: the next process took over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
-      await until(`${name}: the process before gone`, () => !alive(before), s.tail, 30_000, s.exited);
-      await until(`${name}: mesh listening`, () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
-      if (to === "pion") await until(`${name}: member door serving`, () => s.memberDoorServing() > seenServing, s.tail, 30_000, s.exited);
-      await twins.connect(s);
-    };
-    await hop("pion", "Node → Pion");
-    // under this host, a turn that ends waiting 8 s; the station handed to Node within them
-    at = "the waiting turn";
-    await turn(twins, [made], "wait", [["post", mcp(1, "chat_post", { to: "$TO", text: "waiting", kind: "waiting", for: "the build", seconds: 8 })]]);
-    const count = () => {
-      const db = s.db();
-      try { return (db.prepare("SELECT count(*) AS n FROM turns WHERE session_key = ?").get(made.key) as { n: number }).n; } finally { db.close(); }
-    };
-    const turns = count();
-    await hop("node", "Pion → Node");
-    at = "the wait over";
-    await until("Node asks the agent again once the wait is over", () => count() > turns, s.tail, 30_000, s.exited);
-    await until("that turn ended with its state", () => settled(s, made.key), s.tail, 30_000, s.exited);
-    const db = s.db();
-    try {
-      const after = db.prepare("SELECT kind FROM turns WHERE session_key = ? ORDER BY started_at").all(made.key).slice(turns) as { kind: string }[];
-      assert.equal(after.length, 1, `asked again once: ${JSON.stringify(after)}`);
-    } finally {
-      db.close();
-    }
-    at = "stop";
-    s.child.kill("SIGTERM");
-    assert.equal(await s.ended, 0, s.tail());
-  } catch (e) {
-    const said = twins.stations.map((x) => `\n--- ${x.kind} ---\n${x.said.slice(-3000)}`).join("");
-    throw new Error(`[at ${at}] ${(e as Error).message}${said}`, { cause: e });
-  } finally {
-    await twins.stop();
-  }
-});
-
-test("a turn under way when Node crashed, no handover left: this host takes it up on its runner, and ends the turn nothing runs", { skip, timeout: 240_000 }, async () => {
-  const twins = new Twins();
-  let at = "start";
-  try {
-    await twins.start(["node"]);
+    await twins.start(["old"]);
     const s = twins.stations[0]!;
     const open = async () => {
       const said = await s.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
@@ -388,9 +326,9 @@ test("a turn under way when Node crashed, no handover left: this host takes it u
 });
 
 // A keyed message's answer this host keeps in the store with it (host_mesh member_once_store.pion): this host killed
-// with nothing handed over, no kept-sends.json, Node taking over answers its retry from the store; handed back to this
-// host by the launcher (Node's kept-sends.json) and on to Node again, each answers it as it was, the message once.
-test("a keyed message when this host crashed, no handover left: Node answers its retry from the store, and on through the launcher's handovers both ways, written once", { skip, timeout: 240_000 }, async () => {
+// with nothing handed over, no kept-sends.json, the next answers its retry from the store, and the one it hands over to
+// answers it as it was, the message once.
+test("a keyed message when this host crashed, no handover left: the next answers its retry from the store, and on through the launcher's handover, written once", { skip, timeout: 240_000 }, async () => {
   const twins = new Twins();
   let at = "start";
   try {
@@ -447,43 +385,42 @@ test("a keyed message when this host crashed, no handover left: Node answers its
     assert.ok(commandOf(before).includes("stillfail-station-pion"), commandOf(before));
     const seenMesh = s.meshPorts().length;
     const seenTaken = s.takenOver().length;
-    Twins.layOut(s.app, "node");
     at = "the crash";
     process.kill(before, "SIGKILL");
-    // (the launcher says the Node it started again has taken over too: counted before the hops below count theirs, or
+    // (the launcher says the one it started again has taken over too: counted before the hops below count theirs, or
     // a late line of it would be read as the first hop's)
-    const recovered = await until("Node took over after the crash", () => { const pid = s.takenOver()[seenTaken]; return pid && pid !== before ? pid : null; }, s.tail, 60_000, s.exited);
-    assert.ok(commandOf(recovered).includes("main.js"), commandOf(recovered));
-    await until("Node serving", () => readJson(join(s.data, "run", "health.json"))?.pid === recovered, () => JSON.stringify(readJson(join(s.data, "run", "health.json"))), 60_000, s.exited);
+    const recovered = await until("the next took over after the crash", () => { const pid = s.takenOver()[seenTaken]; return pid && pid !== before ? pid : null; }, s.tail, 60_000, s.exited);
+    assert.ok(commandOf(recovered).includes("stillfail-station-pion"), commandOf(recovered));
+    await until("the next serving", () => readJson(join(s.data, "run", "health.json"))?.pid === recovered, () => JSON.stringify(readJson(join(s.data, "run", "health.json"))), 60_000, s.exited);
     assert.ok(!existsSync(join(s.data, "run", "handover.json")) && !existsSync(join(s.data, "run", "kept-sends.json")), "nothing handed over");
-    await until("Node's mesh listening", () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
+    await until("the next's mesh listening", () => s.meshPorts()[seenMesh], s.tail, 30_000, s.exited);
     await twins.connect(s);
-    at = "Node's retry";
+    at = "the next's retry";
     const again = await s.ask("POST", `/threads/${made.thread}/messages`, { text: `do: ${scriptName}` }, { "idempotency-key": "pion-crash-send" });
     assert.equal(again.status, 200, again.text);
-    assert.equal(again.text, expectedBody, "Node: the first answer, from the store");
-    once("Node");
-    const hops: { to: "node" | "pion"; name: string }[] = [{ to: "pion", name: "Node → Pion" }, { to: "node", name: "Pion → Node" }];
+    assert.equal(again.text, expectedBody, "the next: the first answer, from the store");
+    once("the next");
+    const hops = ["Pion → Pion"];
     let prev = recovered;
     for (const hop of hops) {
       const seen = s.takenOver().length;
       const mesh = s.meshPorts().length;
       const serving = s.memberDoorServing();
-      Twins.layOut(s.app, hop.to);
+      Twins.layOut(s.app, "pion");
       s.child.kill("SIGUSR2");
-      at = `${hop.name}: handover`;
-      const next = await until(`${hop.name}: the next process took over`, () => { const pid = s.takenOver()[seen]; return pid && pid !== prev ? pid : null; }, s.tail, 60_000, s.exited);
-      await until(`${hop.name}: the process before gone`, () => !alive(prev), s.tail, 30_000, s.exited);
-      assert.ok(hop.to === "node" ? commandOf(next).includes("main.js") : commandOf(next).includes("stillfail-station-pion"), `${hop.name}: ${commandOf(next)}`);
+      at = `${hop}: handover`;
+      const next = await until(`${hop}: the next process took over`, () => { const pid = s.takenOver()[seen]; return pid && pid !== prev ? pid : null; }, s.tail, 60_000, s.exited);
+      await until(`${hop}: the process before gone`, () => !alive(prev), s.tail, 30_000, s.exited);
+      assert.ok(commandOf(next).includes("stillfail-station-pion"), `${hop}: ${commandOf(next)}`);
       prev = next;
-      await until(`${hop.name}: mesh listening`, () => s.meshPorts()[mesh], s.tail, 30_000, s.exited);
-      if (hop.to === "pion") await until(`${hop.name}: member door serving`, () => s.memberDoorServing() > serving, s.tail, 30_000, s.exited);
+      await until(`${hop}: mesh listening`, () => s.meshPorts()[mesh], s.tail, 30_000, s.exited);
+      await until(`${hop}: member door serving`, () => s.memberDoorServing() > serving, s.tail, 30_000, s.exited);
       await twins.connect(s);
-      at = `${hop.name}: retry`;
+      at = `${hop}: retry`;
       const r = await s.ask("POST", `/threads/${made.thread}/messages`, { text: `do: ${scriptName}` }, { "idempotency-key": "pion-crash-send" });
       assert.equal(r.status, 200, r.text);
-      assert.equal(r.text, expectedBody, `${hop.name}: the first answer`);
-      once(hop.name);
+      assert.equal(r.text, expectedBody, `${hop}: the first answer`);
+      once(hop);
     }
     at = "stop";
     s.child.kill("SIGTERM");
@@ -549,7 +486,7 @@ test("simulated un-renewed old launcher hot-upgrade: config.json engine=pion + t
       STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
       STILLFAIL_AGENT_NICE: "0", STILLFAIL_HELD_EVERY_MS: "300",
       STILLFAIL_NODE: process.execPath, STILLFAIL_MESH_NATIVE: meshNative,
-      STILLFAIL_MB_READER: binary!,
+      STILLFAIL_MB_READER: stationBinary!,
       STILLFAIL_RUNNER: join(app, "station", "stillfail-runner"),
     };
 
@@ -712,9 +649,8 @@ test("real new launcher with config.json engine=moonbit and full release layout 
     twins.scripts = fresh("scripts-new-launcher");
     writeFileSync(join(twins.scripts, "nudge.sh"), script([["nudge", mcp(1, "chat_post", { to: "$TO", text: "named it", title: "NewLauncher", kind: "all_done", done: "named the chat" })]]));
 
-    // Full release layout: slimmed stillfail-reader + station/main.js + stillfail-runner
     const app = fresh("app-new-launcher");
-    Twins.layOut(app, "node");
+    Twins.layOut(app, "pion");
     const bin = fresh("bin-new-launcher");
     fakeClaude(bin);
     const out = fresh("out-new-launcher");
@@ -735,14 +671,14 @@ test("real new launcher with config.json engine=moonbit and full release layout 
     }));
 
     at = "launch";
-    const s = new Station({ kind: "node", app, data, out, id, bin });
+    const s = new Station({ kind: "pion", app, data, out, id, bin });
     twins.stations = [s];
     await twins.launch(s);
 
-    // Verify the new launcher logged retirement and started the release's station (Node here)
+    // Verify the new launcher logged retirement and started the release's station
     assert.match(s.said, /the setting that picks the station engine "moonbit" no longer does anything; starting Pion/);
     const firstPid = s.takenOver()[0]!;
-    assert.ok(commandOf(firstPid).includes("main.js"), `new launcher should start the release's station: ${commandOf(firstPid)}`);
+    assert.ok(commandOf(firstPid).includes("stillfail-station-pion"), `new launcher should start the release's station: ${commandOf(firstPid)}`);
     const ports0 = readJson(join(data, "run", "ports.json")) as { admin: number };
     const mcp0 = readJson(join(data, "run", "mcp.json")) as { port: number };
     assert.ok(ports0?.admin > 0 && mcp0?.port > 0);
@@ -780,7 +716,7 @@ test("real new launcher with config.json engine=moonbit and full release layout 
       const nextPid = await until(`hop #${hop}: taken over`, () => s.takenOver()[seen], s.tail, 60_000, s.exited);
       assert.notEqual(nextPid, beforePid);
       await until(`hop #${hop}: previous gone`, () => !alive(beforePid), s.tail, 30_000, s.exited);
-      assert.ok(commandOf(nextPid).includes("main.js"), `hop #${hop}: must stay on Node: ${commandOf(nextPid)}`);
+      assert.ok(commandOf(nextPid).includes("stillfail-station-pion"), `hop #${hop}: the release's station: ${commandOf(nextPid)}`);
       // Same launcher-held listening ports throughout
       assert.deepEqual(readJson(join(data, "run", "ports.json")), ports0);
       assert.deepEqual(readJson(join(data, "run", "mcp.json")), mcp0);

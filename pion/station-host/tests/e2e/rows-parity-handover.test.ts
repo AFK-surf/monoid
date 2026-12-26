@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { mcp, script, settled, skip, until, type Made, type Station } from "./cross-engine-harness.ts";
+import { mcp, script, settled, skipOld as skip, until, type Engine, type Made, type Station } from "./cross-engine-harness.ts";
 import { timesGiven } from "./rows-parity-compare.ts";
 import { COMPACTED, Pair, cardOf, endedAfter, givenAfter, lastEntry, noticedAfter, promptsOf, turnClosed, turnsOf } from "./rows-parity-stations.ts";
 
@@ -26,8 +26,8 @@ function given(s: Station, made: Made, text: string): number {
   return timesGiven(promptsOf(s, made.key), text);
 }
 
-async function across(form: string, first: "node" | "pion") {
-  const other = first === "pion" ? "node" : "pion";
+async function across(form: string, first: Engine) {
+  const other = first === "pion" ? "old" : "pion";
   // the subject's engine after each hand-over; the judge's is Node's every time
   const hops = { idle: other, turn: first, card: other } as const;
   const pair = new Pair(form);
@@ -44,7 +44,7 @@ async function across(form: string, first: "node" | "pion") {
     await pair.say("named", made, SAID[0]!);
 
     // ① idle
-    await pair.each("idle", async (s) => await pair.handOver(s, s === pair.judge ? "node" : hops.idle));
+    await pair.each("idle", async (s) => await pair.handOver(s, s === pair.judge ? "old" : hops.idle));
     await pair.say("after-idle", made, SAID[1]!);
 
     // ② a turn under way
@@ -53,7 +53,7 @@ async function across(form: string, first: "node" | "pion") {
       const sent = await s.ask("POST", `/threads/${made[i]!.thread}/messages`, { text: SAID[2] });
       assert.ok(sent.status >= 200 && sent.status < 300, `${s.kind}: ${sent.text}`);
       await until(`${s.kind}: the agent holding its turn`, () => existsSync(join(s.out, "started-held")), s.tail, 60_000, s.exited);
-      await pair.handOver(s, s === pair.judge ? "node" : hops.turn);
+      await pair.handOver(s, s === pair.judge ? "old" : hops.turn);
       writeFileSync(join(s.out, "release-held"), "");
       await until(`${s.kind}: the held turn ended with its state`, () => endedAfter(s, made[i]!.key, before), s.tail, 60_000, s.exited);
     });
@@ -68,7 +68,7 @@ async function across(form: string, first: "node" | "pion") {
       const sent = await s.ask("POST", `/threads/${made[i]!.thread}/messages`, { text: SAID[3] });
       assert.ok(sent.status >= 200 && sent.status < 300, `${s.kind}: ${sent.text}`);
       await until(`${s.kind}: the turn asking ended need_human`, () => endedAfter(s, made[i]!.key, before), s.tail, 60_000, s.exited);
-      await pair.handOver(s, s === pair.judge ? "node" : hops.card);
+      await pair.handOver(s, s === pair.judge ? "old" : hops.card);
       const chose = await s.ask("PUT", `/threads/${made[i]!.thread}/closed-card`, { n: cardOf(s, made[i]!), option: "yes" });
       const rows = (() => { const db = s.db(); try { return db.prepare("SELECT n, kind, author_kind, substr(text,1,40) AS text, card IS NOT NULL AS card, options IS NOT NULL AS options FROM entries WHERE thread = ? ORDER BY n").all(made[i]!.thread); } finally { db.close(); } })();
       assert.equal(chose.status, 200, `${s.kind}: ${chose.text} ${JSON.stringify(rows)}`);
@@ -94,7 +94,7 @@ describe("rows parity across hand-overs", { concurrency: 3 }, () => {
   });
 
   test("rows parity across hand-overs, Node first: Node → Pion idle, Pion → Node with a turn under way, Node → Pion with a card waiting", { skip, timeout: 600_000 }, async () => {
-    await across("node-pion-node-pion", "node");
+    await across("node-pion-node-pion", "old");
   });
 
   // A -stop the station took (marked given as it is done) whose turn had not ended yet as it was handed to the other
@@ -115,7 +115,7 @@ describe("rows parity across hand-overs", { concurrency: 3 }, () => {
         const stop = await s.ask("POST", `/threads/${m.thread}/messages`, { text: "-stop" });
         assert.ok(stop.status >= 200 && stop.status < 300, `${s.kind}: ${stop.text}`);
         await until(`${s.kind}: -stop taken`, () => givenAfter(s, m, after, "-stop"), s.tail, 60_000, s.exited);
-        const to = i === 0 ? "pion" : "node";
+        const to = i === 0 ? "pion" : "old";
         await pair.handOver(s, to);
         writeFileSync(join(s.out, "release-hn"), "");
         await until(`${s.kind} → ${to}: the held turn stopped`, () => noticedAfter(s, m, after, ["station.notice.stopped"]) && turnClosed(s, m.key), s.tail, 60_000, s.exited);
