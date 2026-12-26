@@ -144,16 +144,26 @@ export function showJoin(plan: JoinPlan): void {
   // (in a tab of its own: this page stays, to come back to once the app is there)
   if (downloadUrl !== null) buttons.push({ words: w.download, act: () => void window.open(downloadUrl, "_blank", "noopener") });
   if (copyUrl !== null) {
-    let back = 0;
+    let reset: (() => void) | undefined;
     buttons.push({
       words: w.copy,
       act: async (b) => {
         const url = current()?.copyUrl;
         if (!url) return;
         const ok = await copied(url);
+        if (current()?.copyUrl !== url) return;
+        reset?.();
         b.textContent = ok ? w.copied : w.notCopied;
-        clearTimeout(back);
-        back = window.setTimeout(() => { b.textContent = w.copy; }, 1600); // (the words back once they were seen)
+        // Back or Forward can show a different invitation before the message expires.
+        const restore = () => {
+          clearTimeout(back);
+          window.removeEventListener("hashchange", restore);
+          b.textContent = w.copy;
+          reset = undefined;
+        };
+        const back = window.setTimeout(restore, 1600);
+        window.addEventListener("hashchange", restore);
+        reset = restore;
       },
     });
   }
