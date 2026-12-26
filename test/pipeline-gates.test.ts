@@ -971,66 +971,6 @@ if [ -f "$2/app.delta" ]; then mv "$2/app.delta" uploaded; fi
   });
 }
 
-for (const mode of ["precomputed", "fallback", "missing-raw"]) {
-  test("put-mac: inline deltas, " + mode, (t) => {
-    const { make, put } = clientDeltaSteps();
-    const dir = mkdtempSync(join(tmpdir(), "put-mac-deltas-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    mkdirSync(join(dir, "scripts"));
-    mkdirSync(join(dir, "release/mac/beta"), { recursive: true });
-    const feed = join(dir, "release/mac/beta/latest.json");
-    const precomputed = JSON.stringify({
-      versionCode: 42,
-      file: "desktop/stillfail-beta-0.1.42-arm64-mac.zip",
-      sha256: "a".repeat(64),
-      size: 100,
-      raw: { sha256: "b".repeat(64), size: 200 },
-      deltas: [{ from: 41, file: "desktop/stillfail-beta-0.1.42-arm64-mac.zip.from-41.delta", sha256: "c".repeat(64), size: 10 }],
-    });
-    const missingRaw = JSON.stringify({
-      versionCode: 42,
-      file: "desktop/stillfail-beta-0.1.42-arm64-mac.zip",
-      sha256: "a".repeat(64),
-      size: 100,
-      deltas: [{ from: 41, file: "desktop/stillfail-beta-0.1.42-arm64-mac.zip.from-41.delta", sha256: "c".repeat(64), size: 10 }],
-    });
-    const plain = JSON.stringify({
-      versionCode: 42,
-      file: "desktop/stillfail-beta-0.1.42-arm64-mac.zip",
-      sha256: "a".repeat(64),
-      size: 100,
-    });
-    writeFileSync(feed, mode === "precomputed" ? precomputed : mode === "missing-raw" ? missingRaw : plain);
-    writeFileSync(join(dir, "scripts/release-put.sh"), `set -eu
-touch attempted
-[ "$1" = --files ]
-mv "$2/app.delta" uploaded
-`);
-    writeFileSync(join(dir, "node"), `#!/bin/sh
-set -eu
-if [ "$1" = "-e" ]; then exec "${process.execPath}" "$@"; fi
-touch ran-deltas
-mkdir -p "$4/mac/beta"
-echo patch > "$4/app.delta"
-printf amended > "$4/mac/beta/latest.json"
-`, { mode: 0o755 });
-    const run = (step: string) => {
-      const script = step.match(/^        run: \|\n((?: {10}.*\n?)+)/m)![1]!.replace(/^ {10}/gm, "");
-      const result = spawnSync("bash", ["-e", "-c", script], {
-        cwd: dir, env: { PATH: dir + ":" + process.env.PATH, RUNNER_TEMP: dir, PART: "mac" }, encoding: "utf8",
-      });
-      assert.ifError(result.error);
-      assert.equal(result.status, 0, result.stderr);
-      return "success";
-    };
-    const outcome = run(make);
-    if (stepRuns(stepIfOf(put), {}, { "deltas.outcome": outcome })) run(put);
-    assert.equal(existsSync(join(dir, "ran-deltas")), mode !== "precomputed");
-    assert.equal(existsSync(join(dir, "attempted")), mode !== "precomputed");
-    assert.equal(readFileSync(feed, "utf8"), mode === "precomputed" ? precomputed : "amended");
-  });
-}
-
 // A rerun of the run's failed jobs, as GitHub does it: each job that failed or was cancelled, and every job that needs
 // one of them, runs again; the rest keep their results and outputs (a build's hand key among them).
 test("put-*: a `--failed` rerun after monoid-api failed finds every handover its put unhands", () => {

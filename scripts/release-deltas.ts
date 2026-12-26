@@ -594,7 +594,6 @@ type Target = {
   had: Map<string, Made>;
   outcome: Map<Base, string>;
   made_: Made[];
-  incomplete?: boolean;
   platform?: string;
 };
 
@@ -620,7 +619,7 @@ export function compileDeltaJava(work: string): string {
 
 export type Options = {
   releases: string; bases: number; jobs: number; deadline: number | null; into: string; javaClasses?: string;
-  platform?: string | null; platforms?: string[]; inProcess?: boolean; requireComplete?: boolean;
+  platform?: string | null; platforms?: string[]; inProcess?: boolean;
   // Before signing, the pack jobs supply the hashes and the plan supplies the build number.
   stationBuild?: number; channel?: "beta" | "stable"; expectSha256?: Record<string, string>;
 };
@@ -682,31 +681,27 @@ class Run {
 
   /** The first of a base's names there, checked by what is known of it; it is marked missing when none is. */
   private async fetchBase(t: Target, b: Base) {
-    let mismatch = false;
     for (const name of b.names) {
       const to = this.tmp(name);
       let got: boolean;
       try { got = await this.src.fetch(name, to, this.abort.signal); } catch (e) {
         t.outcome.set(b, this.abort.signal.aborted ? "out of time" : `not fetched (${why(e)})`);
-        t.incomplete = true;
         b.missing = true;
         return;
       }
       if (!got) continue;
       if (b.sha256 !== undefined) {
         const h = await hashFile(to);
-        if (h.sha256 !== b.sha256) { rmSync(to, { force: true }); mismatch = true; continue; }
+        if (h.sha256 !== b.sha256) { rmSync(to, { force: true }); continue; }
       }
       if (b.rawSha256 !== undefined && sha256(zstdDecompressSync(readFileSync(to))) !== b.rawSha256) {
         rmSync(to, { force: true });
-        mismatch = true;
         continue;
       }
       b.path = to;
       return;
     }
     b.missing = true;
-    if (mismatch) t.incomplete = true;
     t.outcome.set(b, "not there");
   }
 
@@ -722,7 +717,7 @@ class Run {
     const file = String(feed.file ?? "");
     const build = Number(feed.versionCode);
     if (!Number.isSafeInteger(build) || !file) throw new Error("not a feed of an app (versionCode, file)");
-    const kind = appKind(file);
+    const kind: Kind | null = file.endsWith(".zip") ? "mac" : file.endsWith("-win.exe") ? "win" : file.endsWith(".apk") ? "android" : file.endsWith("-linux.tar.gz") ? "linux" : null;
     if (!kind) throw new Error(`no deltas are made for ${file}`);
     const published = await this.src.text(feedName, this.abort.signal);
     let prev: any = null;
@@ -730,8 +725,15 @@ class Run {
       try { prev = JSON.parse(published); } catch { throw new Error(`the feed at ${this.o.releases} is not JSON`); }
     }
     // (Windows: the raw installer beside its installer, `<exe>.raw.zst`, which is what its deltas make and are made from)
-    const pkgName = (f: string) => appPkgName(kind, f);
-    const list = appBaseList(kind, prev);
+    const pkgName = (f: string) => (kind === "win" ? `${f}.raw.zst` : f);
+    const list: Base[] = [];
+    if (prev && Number.isSafeInteger(prev.versionCode) && typeof prev.file === "string") {
+      const signedRaw = kind === "win" ? wordsOf(prev.signed)?.raw?.sha256 : undefined;
+      list.push({ build: prev.versionCode, names: [pkgName(prev.file)], ...(kind === "win" ? { rawSha256: signedRaw } : { sha256: prev.sha256 }) });
+      for (const d of Array.isArray(prev.deltas) ? prev.deltas : []) {
+        if (Number.isSafeInteger(d?.from)) list.push({ build: d.from, names: [pkgName(baseFile(prev.file, prev.versionCode, d.from))] });
+      }
+    }
     // (a feed of this very build published already: the bases its deltas are from, by this release's names)
     for (const b of list) if (prev?.versionCode === build) b.names = [pkgName(baseFile(file, build, b.build))];
     const bases = this.bases(build, list);
@@ -905,7 +907,6 @@ class Run {
           const { t, b } = todo[idx]!;
           if (abort.signal.aborted) {
             t.outcome.set(b, "out of time");
-            t.incomplete = true;
             continue;
           }
           unconsumed++;
@@ -918,7 +919,6 @@ class Run {
           if (abort.signal.aborted) {
             if (b.path) rmSync(b.path, { force: true });
             t.outcome.set(b, "out of time");
-            t.incomplete = true;
             unconsumed--;
             wakeSlot();
             continue;
@@ -1049,14 +1049,12 @@ class Run {
           if (this.abort.signal.aborted) {
             if (b.path) rmSync(b.path, { force: true });
             t.outcome.set(b, "out of time");
-            t.incomplete = true;
             continue;
           }
           const classes = t.kind === "android" ? this.javaClasses() : undefined;
           if (classes === null) {
             if (b.path) rmSync(b.path, { force: true });
             t.outcome.set(b, "not checked (no javac)");
-            t.incomplete = true;
             continue;
           }
           const out = this.tmp("delta");
@@ -1065,7 +1063,6 @@ class Run {
           if (said !== null) {
             if (said !== "out of time") this.warn(`${t.label} from ${b.build}: no delta: ${said}`);
             t.outcome.set(b, said === "out of time" ? said : "failed");
-            t.incomplete = true;
             continue;
           }
           const size = statSync(out).size;
@@ -1262,153 +1259,9 @@ function validStationOptions(o: Options) {
     platforms.length > 0 && platforms.every((p) => STATION_PLATFORMS.includes(p) && /^[0-9a-f]{64}$/.test(o.expectSha256?.[p] ?? ""));
 }
 
-const appKind = (file: string): Kind | null =>
-  file.endsWith(".zip") ? "mac" : file.endsWith("-win.exe") ? "win" : file.endsWith(".apk") ? "android" : file.endsWith("-linux.tar.gz") ? "linux" : null;
-const appPkgName = (kind: Kind, f: string) => (kind === "win" ? `${f}.raw.zst` : f);
-function appBaseList(kind: Kind, prev: any): Base[] {
-  const list: Base[] = [];
-  if (prev && Number.isSafeInteger(prev.versionCode) && typeof prev.file === "string") {
-    const signedRaw = kind === "win" ? wordsOf(prev.signed)?.raw?.sha256 : undefined;
-    list.push({ build: prev.versionCode, names: [appPkgName(kind, prev.file)], ...(kind === "win" ? { rawSha256: signedRaw } : { sha256: prev.sha256 }) });
-    for (const d of Array.isArray(prev.deltas) ? prev.deltas : []) {
-      if (Number.isSafeInteger(d?.from)) list.push({ build: d.from, names: [appPkgName(kind, baseFile(prev.file, prev.versionCode, d.from))] });
-    }
-  }
-  return list;
-}
-
-export type PrefetchOptions = {
-  releases: string; feed?: string; build?: number | null; bases: number; deadline: number | null; concurrency?: number;
-};
-
-/** Download an app feed's published metadata and reachable base packages (404s tolerated) and compile delta-fast.c
- * into `<dir>/bin`, writing `<dir>/delta-fast-bin` and `<dir>/<feed>` last only when every non-404 step succeeds. */
-export async function prefetchDeltas(dir: string, o: PrefetchOptions): Promise<{ ok: boolean; lines: string[]; warnings: string[] }> {
-  const feedName = o.feed ?? "mac/beta/latest.json";
-  const lines: string[] = [];
-  const warnings: string[] = [];
-  const warn = (text: string) => {
-    warnings.push(text);
-    console.error(process.env.GITHUB_ACTIONS ? `::warning::release-deltas: ${text}` : `release-deltas: warning: ${text}`);
-  };
-  if (!fine(feedName)) {
-    warn(`prefetch: invalid feed path ${feedName}`);
-    return { ok: false, lines, warnings };
-  }
-  mkdirSync(join(dir, "bin"), { recursive: true });
-  const nativeP = ensureNativeDeltaAsync(join(dir, "bin")).catch((e) => {
-    warn(`native delta compiler failed: ${why(e)}`);
-    return null;
-  });
-  const src = source(o.releases);
-  const abort = new AbortController();
-  const timer = o.deadline === null ? null : setTimeout(() => {
-    warn(`--deadline ${o.deadline} s reached during prefetch`);
-    abort.abort();
-  }, o.deadline * 1000);
-  try {
-    const published = await src.text(feedName, abort.signal);
-    if (published === null) {
-      lines.push(`prefetch ${feedName}: no feed published at ${o.releases}`);
-      return { ok: false, lines, warnings };
-    }
-    let prev: any;
-    try { prev = JSON.parse(published); } catch {
-      warn(`prefetch ${feedName}: the feed at ${o.releases} is not JSON`);
-      return { ok: false, lines, warnings };
-    }
-    const file = String(prev?.file ?? "");
-    const prevBuild = Number(prev?.versionCode);
-    if (!Number.isSafeInteger(prevBuild) || !file) {
-      warn(`prefetch ${feedName}: not a feed of an app (versionCode, file)`);
-      return { ok: false, lines, warnings };
-    }
-    const kind = appKind(file);
-    if (!kind) {
-      warn(`prefetch ${feedName}: no deltas are made for ${file}`);
-      return { ok: false, lines, warnings };
-    }
-    const seen = new Set<number>();
-    const bases = appBaseList(kind, prev)
-      .filter((b) => (o.build == null || b.build < o.build) && !seen.has(b.build) && (seen.add(b.build), true))
-      .sort((a, b) => b.build - a.build)
-      .slice(0, o.bases);
-    if (bases.length === 0) {
-      lines.push(`prefetch ${feedName}: no older bases to fetch`);
-      return { ok: false, lines, warnings };
-    }
-    let next = 0, failed = false, fetched = 0, missing = 0;
-    const worker = async () => {
-      for (;;) {
-        const i = next++;
-        if (i >= bases.length) break;
-        if (abort.signal.aborted) { failed = true; break; }
-        const b = bases[i]!, name = b.names[0]!;
-        if (!fine(name)) {
-          warn(`prefetch ${feedName}: invalid base path ${name}`);
-          failed = true;
-          continue;
-        }
-        const to = join(dir, name), part = `${to}.part`;
-        mkdirSync(dirname(to), { recursive: true });
-        try {
-          const got = await src.fetch(name, part, abort.signal);
-          if (!got) { rmSync(part, { force: true }); missing++; continue; }
-          if (b.sha256 !== undefined && (await hashFile(part)).sha256 !== b.sha256) {
-            rmSync(part, { force: true });
-            warn(`prefetch ${name}: sha256 mismatch`);
-            failed = true;
-            continue;
-          }
-          if (b.rawSha256 !== undefined && sha256(zstdDecompressSync(readFileSync(part))) !== b.rawSha256) {
-            rmSync(part, { force: true });
-            warn(`prefetch ${name}: raw sha256 mismatch`);
-            failed = true;
-            continue;
-          }
-          renameSync(part, to);
-          fetched++;
-        } catch (e) {
-          rmSync(part, { force: true });
-          warn(`prefetch ${name}: ${why(e)}`);
-          failed = true;
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.max(1, Math.min(o.concurrency ?? 4, bases.length)) }, () => worker()));
-    const fast = await nativeP;
-    if (abort.signal.aborted) failed = true;
-    if (!fast && process.env.STILLFAIL_DELTA_JS !== "1") {
-      warn("prefetch: native delta binary unavailable");
-      failed = true;
-    }
-    if (failed) return { ok: false, lines, warnings };
-    if (fetched === 0) {
-      lines.push(`prefetch ${feedName}: no reachable bases (${missing} missing of ${bases.length})`);
-      return { ok: false, lines, warnings };
-    }
-    if (fast) writeFileSync(join(dir, "delta-fast-bin"), `${fast}
-`);
-    const feedOut = join(dir, feedName);
-    mkdirSync(dirname(feedOut), { recursive: true });
-    writeFileSync(`${feedOut}.part`, published);
-    renameSync(`${feedOut}.part`, feedOut);
-    lines.push(`prefetch ${feedName}: ${fetched} fetched, ${missing} missing of ${bases.length}`);
-    return { ok: true, lines, warnings };
-  } catch (e) {
-    warn(`prefetch ${feedName}: ${why(e)}`);
-    return { ok: false, lines, warnings };
-  } finally {
-    if (timer) clearTimeout(timer);
-    await nativeP;
-    src.close?.();
-  }
-}
-
-export async function releaseDeltas(dir: string, o: Options): Promise<{ lines: string[]; warnings: string[]; incomplete: boolean }> {
+export async function releaseDeltas(dir: string, o: Options): Promise<{ lines: string[]; warnings: string[] }> {
   if (!validStationOptions(o)) throw new Error("invalid station build, channel or archive hashes");
   const run = new Run(dir, o);
-  let incomplete = false;
   try {
     const feeds: { name: string; feed: any; targets: Target[] }[] = [];
     const names = o.stationBuild === undefined
@@ -1427,25 +1280,14 @@ export async function releaseDeltas(dir: string, o: Options): Promise<{ lines: s
     }
     await run.make(feeds.flatMap((f) => f.targets), await run.native);
     for (const f of feeds) {
-      for (const t of f.targets) {
-        if (t.bases.some((b) => !t.outcome.has(b))) t.incomplete = true;
-      }
-    }
-    incomplete = run.warnings.length > 0 || feeds.some((f) => f.targets.some((t) => t.incomplete));
-    if (o.requireComplete && incomplete) {
-      for (const f of feeds) for (const t of f.targets) run.say(t);
-    } else {
-      for (const f of feeds) {
-        try { run.amend(f.name, f.feed, f.targets); } catch (e) { run.warn(`${f.name}: not amended: ${why(e)}`); }
-        for (const t of f.targets) run.say(t);
-      }
-      incomplete = run.warnings.length > 0 || feeds.some((f) => f.targets.some((t) => t.incomplete));
+      try { run.amend(f.name, f.feed, f.targets); } catch (e) { run.warn(`${f.name}: not amended: ${why(e)}`); }
+      for (const t of f.targets) run.say(t);
     }
   } finally {
     await run.native;
     run.done();
   }
-  return { lines: run.lines, warnings: run.warnings, incomplete };
+  return { lines: run.lines, warnings: run.warnings };
 }
 
 export function parsePlatforms(args: string[]): string[] | null {
@@ -1465,7 +1307,7 @@ export function parsePlatforms(args: string[]): string[] | null {
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const usage = (): never => {
-    console.error("usage: release-deltas.ts <release dir> [--releases URL|DIR] [--bases N] [--jobs N] [--deadline SECONDS] [--into DIR] [--require-complete] [--platform P[,P] ...] [--station-build N --channel beta|stable --expect-sha256 P=HASH ...] | --prefetch DIR [--feed NAME] [--build N] [--releases URL|DIR] [--bases N] [--deadline SECONDS] | --merge DIR | --zst RAW OUT");
+    console.error("usage: release-deltas.ts <release dir> [--releases URL|DIR] [--bases N] [--jobs N] [--deadline SECONDS] [--into DIR] [--platform P[,P] ...] [--station-build N --channel beta|stable --expect-sha256 P=HASH ...] | --merge DIR | --zst RAW OUT");
     process.exit(2);
   };
   if (args[0] === "--pair") {
@@ -1503,28 +1345,14 @@ if (import.meta.main) {
     process.exit(0);
   }
   const flag = (name: string) => { const i = args.indexOf(name); return i >= 0 ? (args[i + 1] ?? usage()) : undefined; };
+  const platforms = parsePlatforms(args) ?? usage();
+  const dir = args[0] && !args[0].startsWith("--") ? args[0] : usage();
   const number = (name: string, fallback: number | null) => {
     const v = flag(name);
     if (v === undefined) return fallback;
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : usage();
   };
-  if (args[0] === "--prefetch") {
-    const prefetchDir = args[1] && !args[1].startsWith("--") ? args[1] : usage();
-    const build = number("--build", null);
-    if (build !== null && !Number.isSafeInteger(build)) usage();
-    const r = await prefetchDeltas(prefetchDir, {
-      releases: flag("--releases") ?? "https://app.still.fail/releases",
-      feed: flag("--feed") ?? "mac/beta/latest.json",
-      build,
-      bases: number("--bases", 10)!,
-      deadline: number("--deadline", null),
-    });
-    for (const line of r.lines) console.log(`deltas: ${line}`);
-    process.exit(r.ok ? 0 : 1);
-  }
-  const platforms = parsePlatforms(args) ?? usage();
-  const dir = args[0] && !args[0].startsWith("--") ? args[0] : usage();
   // (each maker ~2 GB at its most, a 60 MB package: no more at once than the memory holds, nor than the cores; 4 at
   // most, a GitHub runner's cores, as the CI Macs are shared)
   const jobs = Math.max(1, Math.min(4, availableParallelism(), Math.floor(totalmem() / (2 * GB))));
@@ -1547,17 +1375,15 @@ if (import.meta.main) {
     jobs: number("--jobs", jobs)!,
     deadline: number("--deadline", null),
     into: flag("--into") ?? dir,
-    requireComplete: args.includes("--require-complete"),
     platforms,
   };
   if (!validStationOptions(o)) usage();
   mkdirSync(o.into, { recursive: true });
-  let result: { lines: string[]; warnings: string[]; incomplete?: boolean } = { lines: [], warnings: [] };
+  let result: { lines: string[]; warnings: string[] } = { lines: [], warnings: [] };
   try {
     result = await releaseDeltas(dir, o);
-    if (o.requireComplete && result.incomplete) process.exitCode = 1;
   } catch (e) {
-    if (o.stationBuild !== undefined || o.requireComplete) process.exitCode = 1;
+    if (o.stationBuild !== undefined) process.exitCode = 1;
     // (whatever it was: the feeds stay as they were, and the release goes on)
     console.error(`${process.env.GITHUB_ACTIONS ? "::warning::" : ""}release-deltas: no deltas: ${why(e)}`);
     result.lines.push(`no deltas: ${why(e)}`);
