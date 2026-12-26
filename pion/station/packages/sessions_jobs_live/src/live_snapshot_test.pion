@@ -1,0 +1,176 @@
+// What `#live` answers of a chat at once, a turn's end waited for, and a transcript's reading handed over late
+// (station/test/{hub,hub-parts,hub-e2e}.test.ts).
+
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+fn ls_ctx(n : FakeNode) -> LiveCtx {
+  n.gen.counters.now = 1000.0
+  LiveCtx::new(n.host, n.gen, LiveState::new(), n.dispatch())
+}
+
+fn ls_subscribe(ctx : LiveCtx, key : String, sub : Int) -> Unit {
+  ctx.live_called(1.0, "subscribe", [
+    sessions_core::jstr(key), sessions_core::jnum(0.0), base_codec::json_null(), sessions_core::jint(sub), sessions_core::jbool(false),
+  ])
+}
+
+fn ls_types(j : base_codec::Json) -> String {
+  match j {
+    base_codec::Json::Arr(msgs) => lf_msg_types(msgs).join(",")
+    _ => "none"
+  }
+}
+
+fn ls_now(n : FakeNode, ctx : LiveCtx, keys : Array[String]) -> base_codec::Json {
+  let ks : Array[base_codec::Json] = []
+  for k in keys { ks.push(sessions_core::jstr(k)) }
+  let from = n.returned.length()
+  ctx.live_called(9.0, "now", [base_codec::json_arr(ks)])
+  n.pump()
+  debug_assert(n.returned.length() == from + 1, "now answers once")
+  sessions_core::field_of(n.returned[from], "value")
+}
+
+/// Follows `s`, whose transcript holds one entry.
+fn ls_follow(n : FakeNode, ctx : LiveCtx) -> Unit {
+  ls_subscribe(ctx, "s", 1)
+  n.drive_rpcs(fn(_a, f, _args) {
+    if f == "locate" { return Ok(lf_located("claude", ["/t/a.jsonl"], true)) }
+    if f == "state" { return Ok(base_codec::json_arr([lf_state("/t/a.jsonl", "claude", 10, 3)])) }
+    if f == "page" { return Ok(base_codec::json_obj([("start", sessions_core::jint(2)), ("entries", base_codec::json_arr([lf_entry("one")]))])) }
+    if f == "tailRead" { return Ok(lf_tail_reply(lf_state("/t/a.jsonl", "claude", 10, 3), 3, [])) }
+    Err("unexpected: " + f)
+  })
+}
+
+test "live now: each chat asked is answered whole, one not followed without a timeline" {
+  let n = FakeNode::new()
+  let ctx = ls_ctx(n)
+  ls_follow(n, ctx)
+  ctx.live_called(3.0, "event", [
+    sessions_core::jstr("s"),
+    base_codec::json_obj([("kind", sessions_core::jstr("start")), ("id", sessions_core::jstr("x")), ("step", sessions_core::jstr("text"))]),
+  ])
+  n.pump()
+  let got = ls_now(n, ctx, ["s", "other"])
+  let mine = sessions_core::field_of(got, "s")
+  debug_assert(ls_types(mine) == "timeline,steps,work,rate", "followed: " + ls_types(mine))
+  match mine {
+    base_codec::Json::Arr(m) => {
+      debug_assert(sessions_core::int_of(sessions_core::jget(m[0], "start")) == 3, "the timeline says its length")
+      match sessions_core::jget(m[0], "entries") {
+        Some(base_codec::Json::Arr(es)) => debug_assert(es.length() == 0, "and no entry again")
+        _ => panic("no entries")
+      }
+      match sessions_core::jget(m[1], "steps") {
+        Some(base_codec::Json::Arr(st)) => debug_assert(st.length() == 1 && sessions_core::text_of(st[0], "id") == "x", "the step under way")
+        _ => panic("no steps")
+      }
+    }
+    _ => panic("no answer for s")
+  }
+  let other = sessions_core::field_of(got, "other")
+  debug_assert(ls_types(other) == "steps,work,rate", "not followed: " + ls_types(other))
+  debug_assert(ctx.state.watched.get("other").is_none(), "asking follows nothing")
+}
+
+test "live usage: a change of usage tells the followers the length again, and nobody of a chat not followed" {
+  let n = FakeNode::new()
+  let ctx = ls_ctx(n)
+  ls_follow(n, ctx)
+  let before = lf_delivered(n, 1).length()
+  ctx.live_called(4.0, "usage", [sessions_core::jstr("s")])
+  n.pump()
+  let after = lf_delivered(n, 1)
+  debug_assert(after.length() == before + 1, "told once")
+  let said = after[before]
+  debug_assert(
+    base_codec::json_stringify(said) == "{\"type\":\"timeline\",\"start\":3,\"entries\":[],\"usage\":null}",
+    "said: " + base_codec::json_stringify(said),
+  )
+  let tells = n.tells.length()
+  ctx.live_called(5.0, "usage", [sessions_core::jstr("nobody")])
+  n.pump()
+  debug_assert(n.tells.length() == tells, "nothing told of another")
+}
+
+test "live end: who waits for a turn's end goes on once its steps are cleared, and one ended before at once" {
+  let n = FakeNode::new()
+  let ctx = ls_ctx(n)
+  ls_follow(n, ctx)
+  ctx.live_called(3.0, "event", [
+    sessions_core::jstr("s"),
+    base_codec::json_obj([("kind", sessions_core::jstr("start")), ("id", sessions_core::jstr("x")), ("step", sessions_core::jstr("text"))]),
+  ])
+  n.pump()
+  let mark = ctx.live_end("s")
+  let mut went_on = 0
+  let wait = fn(at : Int) -> Unit {
+    ctx.gen.spawn_work(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      ctx.live_ended_k(at, fn(ex : effect::Exit[Unit]) -> Unit {
+        if ex is effect::Exit::Succeeded(_) { went_on = went_on + 1 }
+        wk(ex)
+      })
+    })
+  }
+  wait(mark)
+  n.pump()
+  debug_assert(went_on == 0, "the transcript's last read is waited for")
+  let mut read = 0
+  n.drive_rpcs(fn(_a, f, _args) {
+    if f == "tailRead" { read = read + 1; return Ok(lf_tail_reply(lf_state("/t/a.jsonl", "claude", 20, 4), 3, ["last"])) }
+    if f == "locate" { return Ok(lf_located("claude", ["/t/a.jsonl"], true)) }
+    Err("unexpected: " + f)
+  })
+  debug_assert(read >= 1 && went_on == 1, "read " + read.to_string() + ", went on " + went_on.to_string())
+  debug_assert(ctx.state.ends.length() == 0 && ctx.state.steps.get("s").is_none(), "nothing is left of the turn")
+  let msgs = lf_delivered(n, 1)
+  let mut last = -1
+  let mut clear = -1
+  for i in 0..<msgs.length() {
+    if sessions_core::text_of(msgs[i], "type") == "clear" { clear = i }
+    if lf_timeline_texts([msgs[i]]).contains("last") { last = i }
+  }
+  debug_assert(last >= 0 && last < clear, "its last words come before the clearing")
+  wait(mark)
+  n.pump()
+  debug_assert(went_on == 2, "an end already told is not waited for")
+  debug_assert(ctx.live_end("s") > mark, "each end has a number of its own")
+}
+
+test "live take-up: a reading handed over while the readers are asked is gone on from, once, if it is of the same files" {
+  let n = FakeNode::new()
+  let ctx = ls_ctx(n)
+  ls_subscribe(ctx, "s", 1)
+  n.pump()
+  let (loc, _, f, _) = n.pop_rpc()
+  debug_assert(f == "locate", "located first: " + f)
+  n.answer_ok(loc, lf_located("claude", ["/t/a.jsonl"], true))
+  let (state_id, _, f2, _) = n.pop_rpc()
+  debug_assert(f2 == "state", "then its state asked: " + f2)
+
+  let carried = fn(path : String) -> base_codec::Json {
+    base_codec::json_arr([base_codec::json_obj([
+      ("key", sessions_core::jstr("s")), ("states", base_codec::json_arr([lf_state(path, "claude", 70, 7)])),
+    ])])
+  }
+  ctx.live_called(2.0, "takeTails", [carried("/t/other.jsonl")])
+  n.pump()
+  debug_assert(must(ctx.state.watched.get("s")).tail.is_none(), "another file's reading is not taken")
+  ctx.live_called(3.0, "takeTails", [carried("/t/a.jsonl")])
+  n.pump()
+  debug_assert(must(must(ctx.state.watched.get("s")).tail).length() == 7, "gone on from where it was")
+  let begun = fn() -> Int {
+    let mut c = 0
+    for t in n.tells { if t.1 == "begun" { c = c + 1 } }
+    c
+  }
+  debug_assert(begun() == 1 && lf_count_watching(n, "s", true) == 1, "said to have begun")
+
+  // The readers' own answer comes after: it is not begun with again.
+  n.answer_ok(state_id, base_codec::json_arr([lf_state("/t/a.jsonl", "claude", 10, 1)]))
+  debug_assert(must(must(ctx.state.watched.get("s")).tail).length() == 7, "the late answer changes nothing")
+  debug_assert(begun() == 1 && lf_count_watching(n, "s", true) == 1, "nor begins again")
+}

@@ -1,0 +1,200 @@
+// A dedup round over real files (station/test/mb-dirsync.test.ts; pion/station/tests/dedup runs its worker on a
+// reflink volume): what is walked, hashed and matched is held here whatever the volume under it can share.
+
+import "base_codec"
+import "fs"
+import "sessions_core"
+
+fn df_dir(w : World) -> String {
+  match fs::create_temp_dir(w, fs::temp_dir(w), "sf-dedup-*") {
+    Ok(d) => d
+    Err(e) => panic("temp dir: " + e.message)
+  }
+}
+
+fn df_put(w : World, path : String, size : Int, byte : Int) -> Unit {
+  let b = Bytes::new(size)
+  for i in 0..<size { b[i] = (byte + i / 4096) as Byte }
+  match fs::write_file(w, path, b) {
+    Ok(_) => ()
+    Err(e) => panic("write: " + e.message)
+  }
+}
+
+fn df_done[E](r : Result[Unit, E]) -> Unit { if r is Err(_) { panic("the files were not made") } }
+
+fn df_true(j : base_codec::Json, key : String) -> Bool { sessions_core::field_of(j, key) is Bool(true) }
+
+fn df_token(key : String) -> Int64 { sth_dd_register(key.as_cstr(), key.length()) }
+
+fn df_limits(json : String, token : Int64) -> DedupLimits { dedup_limits(dedup_args(json), token) }
+
+/// `dir` as a root, as `DedupCache::roots` makes it once its volume is known to share blocks.
+fn df_root(dir : String) -> DedupRoot {
+  let meta = Bytes::new(16)
+  let fd = sth_dd_root(dir.as_cstr(), bytes_data_ptr(meta))
+  debug_assert(fd >= 0, "root opens")
+  sth_dd_close(fd)
+  DedupRoot::{ path: dir, dev: ptr_read_i64(bytes_data_ptr(meta), 0L), block: 4096L }
+}
+
+fn df_names(files : Array[DedupFile]) -> String {
+  let names : Array[String] = []
+  for f in files { names.push(f.rel) }
+  names.join(",")
+}
+
+/// Three files alike (one a directory down), one of their size but not alike, and what no round takes: a small file, a
+/// link, a file of two names, one of a size of its own, one in `.git`.
+fn df_tree(w : World, dir : String, size : Int) -> Unit {
+  df_done(fs::create_dir_all(w, dir + "/sub/.git"))
+  df_put(w, dir + "/a", size, 1)
+  df_put(w, dir + "/b", size, 1)
+  df_put(w, dir + "/c", size, 2)
+  df_put(w, dir + "/sub/d", size, 1)
+  df_put(w, dir + "/sub/.git/e", size, 1)
+  df_put(w, dir + "/small", 100, 1)
+  df_put(w, dir + "/alone", size + 1, 1)
+  df_put(w, dir + "/two", size, 1)
+  df_done(fs::hard_link(w, dir + "/two", dir + "/names"))
+  df_done(fs::symlink(w, dir + "/a", dir + "/link"))
+}
+
+test "dedup files: files alike are matched by what they hold, others of their size are only hashed" (w : World) {
+  if sth_dd_platform() != 0 { return }
+  let dir = df_dir(w)
+  df_tree(w, dir, 20000)
+  let token = df_token("files")
+  let l = df_limits("{\"maxMs\":600000}", token)
+  let s = new_dedup_session([df_root(dir)], l)
+  let r = dedup_report()
+  s.walk(l, r)
+  debug_assert(r.phase == "walk" && r.cursor == "" && !r.truncated, "walked in one round")
+  debug_assert(!s.walking && s.total == 5L, "five files are of a size to look at: " + s.total.to_string())
+  debug_assert(s.buckets.length() == 1 && df_names(s.buckets[0]) == "a,b,c,sub/d", "one size of several files")
+
+  s.process(l, r)
+  debug_assert(r.phase == "done" && r.hashed == 80000L, "each hashed whole: " + r.hashed.to_string())
+  debug_assert(r.matched == 40000L && r.differs == 0, "b and sub/d are a's: " + r.matched.to_string())
+  // The volume shares both, or neither: it is asked, never guessed.
+  debug_assert(
+    (r.files == 2 && r.bytes == 40000L && r.unsupported == 0) || (r.files == 0 && r.bytes == 0L && r.unsupported == 2),
+    "files " + r.files.to_string() + ", bytes " + r.bytes.to_string() + ", unsupported " + r.unsupported.to_string(),
+  )
+  let said = r.json()
+  debug_assert(
+    sessions_core::int_of(sessions_core::jget(said, "candidateBuckets")) == 1 &&
+    sessions_core::int_of(sessions_core::jget(said, "matchedBytes")) == 40000 &&
+    df_true(said, "done") && df_true(said, "supported") &&
+    (sessions_core::field_of(said, "nextCursor") is Null),
+    base_codec::json_stringify(said),
+  )
+  sth_dd_finish(token)
+  let _ = fs::remove_all(w, dir)
+}
+
+test "dedup files: a round out of entries or bytes says where it is, and the next goes on from there" (w : World) {
+  if sth_dd_platform() != 0 { return }
+  let dir = df_dir(w)
+  df_tree(w, dir, 300000)
+  let token = df_token("rounds")
+  let l = df_limits("{\"maxWalkEntries\":1,\"maxBytesHashed\":1,\"maxDedupBytes\":1,\"maxMs\":600000}", token)
+  let s = new_dedup_session([df_root(dir)], l)
+  let mut walks = 0
+  while s.walking {
+    let r = dedup_report()
+    s.walk(l, r)
+    debug_assert(r.scanned <= 1L, "an entry a round")
+    if s.walking {
+      walks = walks + 1
+      debug_assert(r.truncated && r.cursor.starts_with("walk:0:"), "where the walk is: " + r.cursor)
+    }
+    debug_assert(walks < 40, "the walk goes on")
+  }
+  debug_assert(walks >= 10 && df_names(s.buckets[0]) == "a,b,c,sub/d", "every entry, once: " + walks.to_string())
+
+  let mut hashed = 0L
+  let mut matched = 0L
+  let cursors : Array[String] = []
+  let mut done = false
+  while !done {
+    let r = dedup_report()
+    s.process(l, r)
+    hashed = hashed + r.hashed
+    matched = matched + r.matched
+    done = r.phase == "done"
+    if !done { cursors.push(r.cursor) }
+    debug_assert(cursors.length() < 40, "the hashing goes on")
+  }
+  debug_assert(hashed == 1200000L && matched == 600000L, "nothing hashed twice: " + hashed.to_string())
+  debug_assert(cursors[0] == "bucket:300000:a#0@262144", "part of a file is kept: " + cursors[0])
+  debug_assert(cursors[1] == "bucket:300000:a#1@0", "then the next: " + cursors[1])
+  sth_dd_finish(token)
+  let _ = fs::remove_all(w, dir)
+}
+
+test "dedup files: a file changed since it was seen is left alone, and a round told to stop stops" (w : World) {
+  if sth_dd_platform() != 0 { return }
+  let dir = df_dir(w)
+  df_tree(w, dir, 20000)
+  let token = df_token("stopped")
+  let l = df_limits("{\"maxMs\":600000}", token)
+  let s = new_dedup_session([df_root(dir)], l)
+  s.walk(l, dedup_report())
+  df_put(w, dir + "/b", 20001, 1)
+  df_done(fs::remove_file(w, dir + "/sub/d"))
+  let r = dedup_report()
+  s.process(l, r)
+  debug_assert(r.phase == "done" && r.hashed == 40000L && r.matched == 0L, "only a and c are read")
+
+  let again = new_dedup_session([df_root(dir)], l)
+  let key = "stopped"
+  debug_assert(sth_dd_cancel(key.as_cstr(), key.length(), 0) == 1, "told to stop")
+  let halted = dedup_report()
+  debug_assert(halted.pause(l) && halted.cancelled, "it hears it")
+  again.walk(l, halted)
+  debug_assert(again.walking && halted.scanned == 0L && halted.cursor == "", "nothing is read any more")
+  let said = dedup_cache().round(dedup_args("{\"root\":\"" + dir + "\"}"), key, token)
+  debug_assert(said.phase == "cancelled" && said.cancelled, "nor is a round begun")
+  debug_assert(df_true(said.json(), "cancelled"), "and it says so")
+  sth_dd_finish(token)
+  let _ = fs::remove_all(w, dir)
+}
+
+test "dedup files: roots missing are passed over, one that is a link is refused, and each volume is asked once" (w : World) {
+  let cache = dedup_cache()
+  let dir = df_dir(w)
+  df_tree(w, dir, 20000)
+  let token = df_token("roots")
+  if sth_dd_platform() != 0 {
+    let r = cache.round(dedup_args("{\"root\":\"" + dir + "\"}"), "k", token)
+    debug_assert(r.phase == "unsupported" && r.reason != "", "this system shares no blocks this way")
+    sth_dd_finish(token)
+    let _ = fs::remove_all(w, dir)
+    return
+  }
+  let missing = cache.round(dedup_args("{\"root\":\"" + dir + "/none\"}"), "k", token)
+  debug_assert(missing.phase == "done" && missing.reason == "" && missing.before == -1L, "nothing there is nothing to do")
+
+  df_done(fs::symlink(w, dir + "/sub", dir + "/root-link"))
+  let linked = cache.round(dedup_args("{\"root\":\"" + dir + "/root-link/\"}"), "k", token)
+  debug_assert(linked.phase == "error" && linked.reason.starts_with("probe root failed: errno="), "a link: " + linked.reason)
+  debug_assert(cache.volumes.keys().length() == 0, "no volume was asked")
+
+  let args = dedup_args("{\"roots\":[\"" + dir + "/sub\",\"" + dir + "\",\"" + dir + "\",\"\",7],\"maxWalkEntries\":1,\"maxMs\":600000}")
+  let r = cache.round(args, "k", token)
+  debug_assert(cache.volumes.keys().length() == 1, "one volume, asked once")
+  if cache.volumes[cache.volumes.keys()[0]] {
+    let roots = cache.roots(args, token, dedup_report())
+    debug_assert(roots.length() == 2 && roots[0].path == dir && roots[1].path == dir + "/sub", "each once, in order")
+    debug_assert(r.phase == "walk" && r.scanned == 1L && r.before > 0L && r.after > 0L, "a round of one entry")
+    debug_assert(cache.sessions.contains("k"), "it is kept to go on with")
+    let next = cache.round(args, "k", token)
+    debug_assert(next.phase == "walk" && next.cursor != r.cursor, "gone on with: " + next.cursor)
+  } else {
+    debug_assert(r.phase == "unsupported" && r.reason == "fs-reflink-unsupported", "said: " + r.reason)
+    debug_assert(!df_true(r.json(), "supported") && cache.sessions.keys().length() == 0, "nothing is kept")
+  }
+  sth_dd_finish(token)
+  let _ = fs::remove_all(w, dir)
+}

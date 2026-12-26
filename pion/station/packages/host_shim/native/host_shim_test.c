@@ -10,7 +10,9 @@
 #include "job_memory_fence.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -937,12 +939,31 @@ static void test_power(void) {
 #endif
 }
 
+#ifndef _WIN32
+// A write where nobody reads any more fails with EPIPE: once started, no SIGPIPE ends the process
+// (station/side/mb-mesh.test.ts: a front whose stdout, or a stream's socket, is gone lives on).
+static void test_start_ignores_sigpipe(void) {
+    signal(SIGPIPE, SIG_DFL);
+    assert(sth_start("/tmp/fake-shell-sigpipe", 0) == 1);
+    int fds[2];
+    assert(pipe(fds) == 0);
+    assert(close(fds[0]) == 0);
+    errno = 0;
+    assert(write(fds[1], "x", 1) == -1 && errno == EPIPE);
+    close(fds[1]);
+    sth_stop();
+}
+#endif
+
 int main(void) {
     test_power();
 #ifdef __linux__
     test_dedup_paths();
 #endif
     test_job_memory_limit();
+#ifndef _WIN32
+    test_start_ignores_sigpipe();
+#endif
     test_stdin_backpressure_strict_cap();
     test_sth_stop_preserves_stdin_and_eof();
     test_sth_stop_wakes_indefinite_wait_on_empty_queue();

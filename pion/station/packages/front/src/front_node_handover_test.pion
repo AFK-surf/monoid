@@ -1,0 +1,255 @@
+// What a front keeps as one station follows another on it (`station/side/mb-mesh.test.ts`, there over a real iroh
+// endpoint; here `MeshRunner` over the mock shell): the endpoint brought level with what a bind names, a fixed port
+// taken once it is free, and which station a connection is given to and let go with.
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+
+/// A front whose shell answers at once all but `held` and what goes on as long as what it waits on: socket reads,
+/// accepts, and a connection handed over (answered once it ends).
+struct NodeFront {
+  env : MockEnv
+  runner : MeshRunner
+  ended : Array[Bool]
+  mut held : String
+}
+
+fn NodeFront::open() -> NodeFront {
+  let env = MockEnv::new()
+  let shell = env.sync_handler
+  env.sync_handler = fn(op : String, json : String) -> String {
+    if op == "conn.alpn" { "{\"value\":\"61\"}" } else { shell(op, json) }
+  }
+  let ended : Array[Bool] = []
+  let (runner, accept) = boot_mesh(env, ended)
+  // Two stations' control sockets, 101 and 102.
+  env.push_done(accept, "{\"id\":101}")
+  drain_mesh(runner)
+  env.push_done(expect_op(env, "tcp.accept").id, "{\"id\":102}")
+  drain_mesh(runner)
+  NodeFront::{ env: env, runner: runner, ended: ended, held: "" }
+}
+
+fn NodeFront::settle(self : NodeFront) -> Unit {
+  let mut at = 0
+  while at < self.env.async_calls.length() {
+    let c = self.env.async_calls[at]
+    at = at + 1
+    if c.op == self.held || c.op == "tcp.read" || c.op == "tcp.accept" || c.op == "iroh.accept" || c.op == "conn.hand" {
+      continue
+    }
+    if self.runner.mux.has_pending(c.id) {
+      self.env.push_done(c.id, if c.op == "iroh.bind" { "{\"id\":501}" } else { "{}" })
+      drain_mesh(self.runner)
+    }
+  }
+}
+
+/// `line` read on the control socket `sock`, and all it sets going done.
+fn NodeFront::says(self : NodeFront, sock : Int, line : String) -> Unit {
+  let mut read : Option[MockCall] = None
+  for c in self.env.async_calls {
+    if c.op == "tcp.read" && c.json.contains("\"id\":" + sock.to_string()) && self.runner.mux.has_pending(c.id) {
+      read = Some(c)
+    }
+  }
+  match read {
+    Some(c) => self.env.push_done(c.id, "{}", bytes=Some((line + "\n").to_bytes()))
+    None => panic("no read waits on " + sock.to_string())
+  }
+  drain_mesh(self.runner)
+  self.settle()
+}
+
+fn NodeFront::binds(self : NodeFront, sock : Int, id : Int, options : String) -> Unit {
+  self.says(
+    sock,
+    "{\"id\":" + id.to_string() + ",\"op\":\"bind\",\"streams\":\"/tmp/n" + sock.to_string() + ".sock\",\"key\":\"aa\",\"options\":{\"discovery\":false,\"alpns\":[\"61\"]" + options + "}}",
+  )
+}
+
+/// What the front wrote to `sock` as the answer to its ask `id`.
+fn NodeFront::answer(self : NodeFront, sock : Int, id : Int) -> String {
+  for c in self.env.async_calls {
+    if c.op == "tcp.write" && c.json.contains("\"id\":" + sock.to_string()) {
+      match c.bytes {
+        Some(b) => {
+          for line in test_bytes_to_str(b).split("\n") {
+            if line.starts_with("{\"id\":" + id.to_string() + ",") {
+              return line
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  ""
+}
+
+/// A connection the endpoint takes.
+fn NodeFront::comes(self : NodeFront, conn : Int) -> Unit {
+  self.env.push_done(expect_op(self.env, "iroh.accept").id, "{\"id\":" + conn.to_string() + "}")
+  drain_mesh(self.runner)
+  self.settle()
+}
+
+/// The arguments of each call of `op`, in order.
+fn NodeFront::asked(self : NodeFront, op : String) -> Array[String] {
+  let out : Array[String] = []
+  for c in self.env.async_calls {
+    if c.op == op {
+      out.push(c.json)
+    }
+  }
+  out
+}
+
+fn nh_eq(got : String, want : String, what : String) -> Unit {
+  if got != want {
+    panic(what + ": " + got + " != " + want)
+  }
+}
+
+test "node handover: a bind is brought level with the relays a station changed on the endpoint, not those the last bind named" {
+  let f = NodeFront::open()
+  let r1 = "http://127.0.0.1:9/"
+  let r2 = "http://127.0.0.1:10/"
+  let r3 = "http://127.0.0.1:11/"
+  let both = ",\"relayUrls\":[\"" + r1 + "\",\"" + r2 + "\"]"
+  f.binds(101, 1, both)
+  let said = f.answer(101, 1)
+  assert(said.contains("\"ep-id-1\""))
+
+  // A station takes R2 off; the next bind names it again: put back. The URL without its last slash is the same relay.
+  f.says(101, "{\"id\":2,\"op\":\"removeRelay\",\"args\":{\"url\":\"http://127.0.0.1:10\"}}")
+  f.binds(101, 3, both)
+  // One it puts in that the next bind does not name goes, and the same relays again change nothing.
+  f.says(101, "{\"id\":4,\"op\":\"insertRelay\",\"args\":{\"url\":\"" + r3 + "\"}}")
+  f.binds(101, 5, both)
+  f.binds(101, 6, both)
+  f.binds(101, 7, ",\"relayUrls\":[\"" + r2 + "\"]")
+
+  let changed : Array[String] = []
+  for n in f.env.notes {
+    if n.contains(" as a Node bound") {
+      changed.push(n)
+    }
+  }
+  nh_eq(
+    changed.join("\n"),
+    "mesh: relay " + r2 + " added as a Node bound\nmesh: relay " + r3 + " removed as a Node bound\nmesh: relay " + r1 + " removed as a Node bound",
+    "what the binds changed",
+  )
+  // Asked of the endpoint there: the station's own change and the bind's, once each, never another endpoint.
+  assert(f.asked("iroh.insertRelay").length() == 2)
+  assert(f.asked("iroh.removeRelay").length() == 3)
+  assert(f.asked("iroh.bind").length() == 1 && f.asked("iroh.close").length() == 0)
+  for id in [3, 5, 6, 7] {
+    nh_eq(f.answer(101, id).replace("{\"id\":" + id.to_string() + ",", ""), said.replace("{\"id\":1,", ""), "the same endpoint said")
+  }
+}
+
+test "node handover: another congestion controller is set on the endpoint there, its connections staying" {
+  let f = NodeFront::open()
+  f.binds(101, 1, "")
+  f.says(101, "{\"id\":2,\"op\":\"accept\"}")
+  f.comes(901)
+  assert(f.answer(101, 2).contains("\"conn\":901"))
+
+  // The next station's settings name cubic (none named is the default, bbr); a relay more is put in beside it.
+  f.binds(102, 1, ",\"congestion\":\"cubic\",\"relayUrls\":[\"http://127.0.0.1:9/\"]")
+  nh_eq(f.answer(102, 1), f.answer(101, 1), "the same endpoint said to both")
+  nh_eq(f.asked("iroh.setCongestion").join(" "), "{\"id\":501,\"congestion\":\"cubic\"}", "set once")
+  assert(f.asked("iroh.insertRelay").length() == 1)
+  // As it is: nothing asked. None named again: the default set again.
+  f.binds(102, 2, ",\"congestion\":\"cubic\",\"relayUrls\":[\"http://127.0.0.1:9/\"]")
+  assert(f.asked("iroh.setCongestion").length() == 1)
+  f.binds(102, 3, "")
+  nh_eq(f.asked("iroh.setCongestion")[1], "{\"id\":501,\"congestion\":\"bbr\"}", "set back")
+  // One a station set itself is what the next bind is held to.
+  f.says(102, "{\"id\":4,\"op\":\"setCongestion\",\"args\":{\"congestion\":\"cubic\"}}")
+  f.binds(102, 5, ",\"congestion\":\"cubic\"")
+  assert(f.asked("iroh.setCongestion").length() == 3)
+
+  assert(f.asked("iroh.bind").length() == 1 && f.asked("iroh.close").length() == 0)
+  assert(f.asked("conn.close").length() == 0)
+}
+
+test "node handover: a fixed port another process holds refuses the bind, and the next takes it once it is free" {
+  let f = NodeFront::open()
+  let port = ",\"bindAddr\":\"127.0.0.1:5555\""
+  f.held = "iroh.bind"
+  f.binds(101, 1, port)
+  f.env.push_done(expect_op(f.env, "iroh.bind").id, "", error="Address already in use")
+  drain_mesh(f.runner)
+  f.settle()
+  let refused = f.answer(101, 1)
+  assert(refused.contains("Address already in use") && !refused.contains("ep-id-1"))
+  // No endpoint, and nothing held up by the bind refused: a relay asked for is refused at once.
+  f.says(101, "{\"id\":2,\"op\":\"insertRelay\",\"args\":{\"url\":\"http://127.0.0.1:9/\"}}")
+  assert(f.answer(101, 2).contains("no endpoint bound"))
+  assert(!f.runner.bind_lock_busy() && f.runner.is_running() && f.ended.length() == 0)
+
+  f.held = ""
+  f.binds(101, 3, port)
+  assert(f.answer(101, 3).contains("\"ep-id-1\""))
+  assert(f.asked("iroh.bind").length() == 2 && f.asked("iroh.bind")[1].contains("127.0.0.1:5555"))
+  f.says(101, "{\"id\":4,\"op\":\"accept\"}")
+  f.comes(901)
+  assert(f.answer(101, 4).contains("\"conn\":901"))
+}
+
+test "node handover: the next station takes what comes from its bind on, and the first's close ends the first's alone" {
+  let f = NodeFront::open()
+  f.binds(101, 1, "")
+  f.says(101, "{\"id\":2,\"op\":\"accept\"}")
+  f.comes(901)
+  assert(f.answer(101, 2).contains("\"conn\":901"))
+  // The first still asks for more as the second binds: what comes is the second's all the same.
+  f.says(101, "{\"id\":3,\"op\":\"accept\"}")
+  f.binds(102, 1, "")
+  nh_eq(f.answer(102, 1), f.answer(101, 1), "its id and where it listens")
+  f.says(102, "{\"id\":2,\"op\":\"accept\"}")
+  f.comes(902)
+  assert(f.answer(102, 2).contains("\"conn\":902"))
+  nh_eq(f.answer(101, 3), "", "the first given nothing more")
+  // Each connection's streams go to the station it was given to.
+  let hands = f.asked("conn.hand")
+  assert(hands.length() == 2)
+  assert(hands[0].contains("\"id\":901") && hands[0].contains("/tmp/n101.sock"))
+  assert(hands[1].contains("\"id\":902") && hands[1].contains("/tmp/n102.sock"))
+
+  assert(f.asked("conn.close").length() == 0)
+  f.says(101, "{\"id\":4,\"op\":\"close\"}")
+  nh_eq(f.answer(101, 4), "{\"id\":4,\"ok\":null}", "its close answered")
+  let closed = f.asked("conn.close")
+  assert(closed.length() == 1 && closed[0].contains("\"id\":901") && closed[0].contains("\"forget\":true"))
+  assert(f.asked("iroh.close").length() == 0 && f.runner.is_running())
+  // The second is given what comes after, too.
+  f.says(102, "{\"id\":3,\"op\":\"accept\"}")
+  f.comes(903)
+  assert(f.answer(102, 3).contains("\"conn\":903"))
+}
+
+test "node handover: a connection come with no station there waits for the next, and goes by the routes it said first" {
+  let f = NodeFront::open()
+  f.binds(101, 1, "")
+  f.says(101, "{\"id\":2,\"op\":\"close\"}")
+  f.comes(901)
+  assert(f.runner.waiting_len() == 1 && f.asked("conn.hand").length() == 0)
+
+  // The next binds, given what waited, and only then says its routes; it takes the connection after.
+  f.binds(102, 1, "")
+  assert(f.runner.waiting_len() == 0 && f.asked("conn.hand").length() == 0)
+  f.says(102, "{\"id\":2,\"op\":\"route\",\"alpn\":\"61\",\"front\":[\"/tmp/routed.sock\"],\"routes\":[\"GET /routed\"],\"ack\":false}")
+  f.says(102, "{\"id\":3,\"op\":\"accept\"}")
+  assert(f.answer(102, 3).contains("\"conn\":901"))
+  nh_eq(
+    f.asked("conn.hand").join(" "),
+    "{\"id\":901,\"path\":\"/tmp/n102.sock\",\"front\":[\"/tmp/routed.sock\"],\"routes\":[\"GET /routed\"],\"ack\":false}",
+    "handed with the routes",
+  )
+  assert(f.asked("conn.close").length() == 0)
+}
