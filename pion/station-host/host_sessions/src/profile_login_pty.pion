@@ -634,14 +634,12 @@ fn pty_descendant_pids(root_pid : Int) -> Array[Int] {
 fn kiro_wait_and_finish_aside(w : World, killed_pid : Int, start_ticks : Option[Int64], data_dir : String, gen : Int64) -> Unit {
   if killed_pid > 0 {
     let deadline = clock_now_ms(w) + 300L
-    while clock_now_ms(w) < deadline && kiro_is_pending_gen(data_dir, gen) {
+    while clock_now_ms(w) < deadline && kiro_is_pending_gen(data_dir, gen) && !host_upkeep::process_over(killed_pid) {
       match start_ticks {
         Some(want) => {
           if station_sys::proc_start_ticks(killed_pid) != Some(want) { break }
         }
-        None => {
-          if station_sys::proc_kill_is_esrch(station_sys::proc_kill(killed_pid, 0, false)) { break }
-        }
+        None => ()
       }
       sleep_ms(w, 20)
     }
