@@ -915,20 +915,27 @@ fn Transport::route_k(
         let cold = req.sse && hub_route(req.path) == "/events" && !hub_query_has(req.path, "since")
         let gate = link.cold_events
         if cold {
-          let acquired_after_timeout : Array[Bool] = [false]
+          let acquired_permit : Array[Bool] = [false]
+          let wait_done : Array[Bool] = [false]
           self.wait_budget_k(link.sh, budget_dl, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
             gate.acquire_k(fn(acquired : effect::Exit[Unit]) -> Unit {
-              if acquired_after_timeout[0] {
-                if acquired is effect::Exit::Succeeded(_) {
+              if acquired is effect::Exit::Succeeded(_) {
+                if wait_done[0] {
                   gate.release()
+                  return
                 }
+                acquired_permit[0] = true
+              }
+              if wait_done[0] {
                 return
               }
               done(acquired)
             })
           }, fn(acquired : effect::Exit[Unit]) -> Unit {
+            wait_done[0] = true
             match acquired {
               effect::Exit::Succeeded(_) => {
+                acquired_permit[0] = false
                 if !may_send() {
                   gate.release()
                   k(effect::Exit::Interrupted)
@@ -944,7 +951,10 @@ fn Transport::route_k(
                 }
               }
               effect::Exit::Failed(_) => {
-                acquired_after_timeout[0] = true
+                if acquired_permit[0] {
+                  acquired_permit[0] = false
+                  gate.release()
+                }
                 if allow_fallback {
                   fallback(hub_fallback_code(acquired))
                 } else {
@@ -952,7 +962,10 @@ fn Transport::route_k(
                 }
               }
               other => {
-                acquired_after_timeout[0] = true
+                if acquired_permit[0] {
+                  acquired_permit[0] = false
+                  gate.release()
+                }
                 k(other)
               }
             }

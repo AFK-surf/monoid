@@ -2561,6 +2561,43 @@ test "hub wire r4 P1-4: ninth cold /events stream falls back inside head budget 
   h.stop()
 }
 
+test "hub wire cold /events cancellation after permit acquire never leaks cold_events permits" {
+  let h = FakeHub::new()
+  let warm : Array[effect::Exit[HttpReply]] = []
+  h.get("/warm", warm)
+  h.welcome()
+  h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let link = match h.pool.link("a") {
+    Some(l) => l
+    None => panic("missing hub link")
+  }
+  hub_must(link.cold_events.available() == 8, "cold_events starts with 8 permits")
+  // Cancel 8 cold /events streams right after wait_budget_k's child fiber acquires a permit and
+  // wakes the caller onto rt.ready, before the caller resumes from out.wait_k.
+  for _ in 0..<8 {
+    let before = link.cold_events.available()
+    let f = h.events("/events", [], [])
+    let _ = h.rt.run_ready_while(fn() -> Bool { link.cold_events.available() == before })
+    hub_must(link.cold_events.available() == before - 1, "child fiber acquired cold_events permit")
+    f.interrupt()
+    h.drain()
+  }
+  hub_must(
+    link.cold_events.available() == 8,
+    "all 8 cold_events permits must be released after mid-handoff cancellation, got " + link.cold_events.available().to_string(),
+  )
+  // A 9th cold /events stream opens immediately over the Hub instead of wedging on 0 permits.
+  let opens_before = h.sent.length()
+  let ninth = h.events("/events", [], [])
+  h.drain()
+  hub_must(h.sent.length() == opens_before + 1, "cold /events still opens over Hub after cancellations")
+  let sid = h.sent[h.sent.length() - 1].sid
+  h.frame(hub_test_res(sid, HUB_SSE_PRIO | HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  hub_must(link.cold_events.available() == 8, "permits remain balanced after 9th cold stream ends")
+  ninth.interrupt()
+  h.stop()
+}
+
 fn review_r14_marks(returns_head : Bool) -> Unit {
   let h = FakeHub::new()
   let path = "/chats?marks=1&own=1&thread=7"
