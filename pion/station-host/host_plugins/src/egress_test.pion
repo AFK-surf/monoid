@@ -403,3 +403,113 @@ test "egress: through a proxy a request goes by its name, unresolved here; an ad
     Err(e) => panic(e.message)
   }
 }
+
+/// The lines of `log` that start with `what`, or the others.
+fn lines_of(log : Array[String], what : String, starting : Bool) -> Array[String] {
+  let out : Array[String] = []
+  for l in log {
+    if l.starts_with(what) == starting {
+      out.push(l)
+    }
+  }
+  out
+}
+
+/// A network whose first `cut` requests are taken and never answered, each step of it kept in `log` by its path's end.
+fn cutting(log : Array[String], cut : Int, broke : () -> Unit, step~ : String = "SendRequest") -> Net {
+  let mut n = 0
+  Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(ask, _ms) {
+      n = n + 1
+      let (mine, name) = (n, ask.method + " " + ask.url.split("/v1/")[1])
+      log.push("send " + name)
+      Ok(HttpAnswer::{
+        ..answer_of([ok_json("\"" + name + "\"")], fn() { log.push("close " + name) }),
+        head: fn(_ms) {
+          log.push("head " + name)
+          if mine <= cut {
+            broke()
+            Err("error sending request: client error (" + step + "): connection closed before message completed")
+          } else {
+            Ok(HttpHead::{ status: 200, headers: [] })
+          }
+        },
+      })
+    },
+  }
+}
+
+test "egress: a read whose connection was closed under it is sent once more, a write never" (w : World) {
+  station_sys::set_world(w)
+  let url = "https://api.linear.app/v1/ENG-1"
+  let c = Clock::{ now: 0L }
+  // (the requests sent, each let go of; what is told)
+  let rows : Array[(String, Int, Int, String)] = [("GET", 1, 2, "HTTP 200"), ("HEAD", 1, 2, "HTTP 200"), ("GET", 2, 2, "network"), ("POST", 1, 1, "network"), ("PUT", 1, 1, "network"), ("DELETE", 1, 1, "network")]
+  for row in rows {
+    let (method, cut, sends, told) = row
+    let log : Array[String] = []
+    let r = fetch_on(cutting(log, cut, fn() { () }), method, url, "", "api_token", c, CALL_DEADLINE_MS)
+    let count = fn(what : String) { lines_of(log, what, true).length() }
+    ck(code_of(r) == told && count("send") == sends && count("close") == sends, method + " " + cut.to_string() + ": " + code_of(r) + ", " + log.join(", "))
+  }
+  // (nor one whose connection could not be made)
+  let unmade : Array[String] = []
+  let r = fetch_on(cutting(unmade, 1, fn() { () }, step="Connect"), "GET", url, "", "api_token", c, CALL_DEADLINE_MS)
+  ck(code_of(r) == "network" && lines_of(unmade, "send", true).length() == 1, "not connected: " + unmade.join(", "))
+  // (nor one the station's stop, the deadline or its secret's end cut)
+  for how in ["stopped", "timeout", "secret_unavailable"] {
+    let log : Array[String] = []
+    let stop = host_runtime::CancelToken::new()
+    let t = Clock::{ now: 0L }
+    let mut active = true
+    let net = cutting(log, 1, fn() {
+      if how == "stopped" {
+        host_runtime::cancel(stop)
+      } else if how == "timeout" {
+        t.now = HTTP_DEADLINE_MS
+      } else {
+        active = false
+      }
+    })
+    let secret = fn(_k : String, _h : String) -> Result[Secret, proto::PolicyError] { Ok(Secret::{ value: TOKEN, active: fn() { active } }) }
+    let r = fetch(linear_m(), "GET", url, [], "", "api_token", secret, net, [], CALL_DEADLINE_MS, stop, t.read())
+    ck(code_of(r) == how && log == ["send GET ENG-1", "head GET ENG-1", "close GET ENG-1"], how + ": " + code_of(r) + ", " + log.join(", "))
+  }
+}
+
+test "egress: a step's reads are on their way together, answered in their order and before what comes after them" (w : World) {
+  station_sys::set_world(w)
+  let (data, tools) = tools_here("tools-together", fn(_k) { true })
+  let m = linear_m()
+  let m = proto::Manifest::{ ..m, limits: proto::Limits::{ ..m.limits, max_concurrent_ops: 5L } }
+  let log : Array[String] = []
+  let env = CallEnv::{ secret: fn(_p, k, h) { token(k, h) }, net: cutting(log, 0, fn() { () }), stop: host_runtime::CancelToken::new(), now_ms: 1L, clock: fn() { 1L } }
+  let run = Run::{ tools, ws: WS, id: "monoid.example.tool-linear", m, cls: proto::OpClass::Tool, op: proto::OP_TOOL_CALL, env, given: [], deadline: CALL_DEADLINE_MS, signalled: 0, fx: None, chat: None }
+  let ask = fn(id : Int64, method : String, to : String, secret : String) { proto::Effect::HttpRequest(id, method, to, [], "", secret, proto::BODY_UTF8) }
+  let at = "https://api.linear.app/v1/"
+  let out = run.perform_all([ask(1L, "GET", at + "a", "api_token"), ask(2L, "GET", "https://evil.example.com/b", ""), ask(3L, "GET", at + "c", ""), ask(4L, "POST", at + "d", ""), ask(5L, "GET", at + "e", ""), ask(6L, "GET", at + "f", "")])
+  let said : Array[String] = []
+  for r in out {
+    said.push(match r {
+      proto::AsyncResult::HttpResponse(id, _, _, body) => id.to_string() + " " + body
+      proto::AsyncResult::Failed(id, code, _) => id.to_string() + " " + code
+      _ => "?"
+    })
+  }
+  ck(said == ["1 \"GET a\"", "2 not_allowed", "3 \"GET c\"", "4 \"POST d\"", "5 \"GET e\"", "6 \"GET f\""], said.join(", "))
+  let order = lines_of(log, "close", false)
+  ck(order == ["send GET a", "send GET c", "head GET a", "head GET c", "send POST d", "head POST d", "send GET e", "send GET f", "head GET e", "head GET f"], order.join(", "))
+  ck(log.length() == 15, "each let go of: " + log.join(", "))
+  // (one whose server takes its whole time takes none of the others')
+  let t = Clock::{ now: 0L }
+  let slow = cutting([], 1, fn() { t.now = t.now + HTTP_DEADLINE_MS })
+  let late = Run::{ ..run, env: CallEnv::{ ..env, net: slow, clock: t.read() } }
+  let both = late.perform_all([ask(1L, "GET", at + "a", ""), ask(2L, "GET", at + "b", "")])
+  match (both[0], both[1]) {
+    (proto::AsyncResult::Failed(1L, "timeout", _), proto::AsyncResult::HttpResponse(2L, 200, _, _)) => ()
+    _ => panic("the first timed out, the second answered")
+  }
+  remove_tree(data)
+}

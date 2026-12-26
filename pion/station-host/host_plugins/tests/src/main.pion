@@ -43,8 +43,8 @@ fn accept_tls(listener : Int64, cert_pem : String, key_pem : String) -> Option[I
   }
 }
 
-// The tracker: a connection for each of `plan`, that many GETs answered on it as the demo's API would, what it heard
-// kept in `seen` after the connection's number.
+// The tracker: a connection for each of `plan`, that many GETs answered on it as the demo's API would (below zero, one
+// more heard and the connection closed on it), what it heard kept in `seen` after the connection's number.
 fn serve(listener : Int64, cert_pem : String, key_pem : String, plan : ImmArray[Int], seen : Mutex[Array[String]]) -> Unit {
   let mut n = 0
   for asks in plan {
@@ -53,10 +53,14 @@ fn serve(listener : Int64, cert_pem : String, key_pem : String, plan : ImmArray[
       Some(c) => c
       None => continue
     }
-    for _ in 0..<asks {
+    let answered = if asks < 0 { -asks } else { asks }
+    for i in 0..<(if asks < 0 { answered + 1 } else { answered }) {
       let head = heard_head(c)
       let said = n.to_string() + " " + head
       seen.with_lock(fn(items) { items.push(said) })
+      if i == answered {
+        break
+      }
       let body = "{\"title\":\"Fix login\",\"state\":\"In Progress\"}"
       let _ = host_native::sock_write(c, ("HTTP/1.1 200 OK\r\ncontent-length: " + body.length().to_string() + "\r\n\r\n" + body).to_bytes(), -1, 5000)
     }
@@ -98,10 +102,10 @@ fn net_to(port : Int, ca_pem : String, asked : Array[String], wake : Int = -1) -
   host_plugins::Net::{
     via: fn(_u) { "" },
     resolve: fn(_host, _ms) { Ok([PUBLIC_IP]) },
-    send: fn(ask, ms) {
+    send: fn(ask, _ms) {
       let u = proto::parse_url(ask.url)?
       asked.push(ask.ips.join(",") + " " + u.host + ":" + u.port.to_string())
-      host_plugins::shell_send(host_plugins::HttpAsk::{ ..ask, url: "https://" + u.host + ":" + port.to_string() + u.path, ips: ["127.0.0.1"] }, ca_pem, wake, ms)
+      host_plugins::shell_send(host_plugins::HttpAsk::{ ..ask, url: "https://" + u.host + ":" + port.to_string() + u.path, ips: ["127.0.0.1"] }, ca_pem, wake)
     },
   }
 }
@@ -172,6 +176,29 @@ fn run(world : World) -> Result[String, String] {
   }
   if !untrusted.is_error || asked != [to, to, to] {
     return Err("an untrusted certificate or another address was taken: " + untrusted.text + " " + asked.join(", "))
+  }
+  // (a kept connection the tracker closes as the next request goes out on it: that request is heard again on another)
+  let (closing, cport) = host_native::sock_listen_local()?
+  let twice : Mutex[Array[String]] = Mutex::new([])
+  let mut resent = ok
+  scope(world, fn(s : Scope) -> Unit {
+    let (sv, cert, key) = (twice, leaf.cert_pem(), leaf.key_pem())
+    let plan = [-1, 1].to_imm()
+    spawn(s, fn() -> Unit { serve(closing, cert, key, plan, sv) })
+    let env = host_plugins::CallEnv::{ secret, net: net_to(cport, ca.cert_pem(), []), stop: host_runtime::CancelToken::new(), now_ms: now, clock: host_plugins::wall_clock }
+    let _ = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-7\"}", env)
+    resent = tools.call(WS, reg::SafeModePolicy::Open, get, "{\"id\":\"ENG-8\"}", env)
+  })
+  host_native::sock_listen_close(closing)
+  let asks = twice.with_lock(fn(items) {
+    let lines : Array[String] = []
+    for h in items {
+      lines.push(h.split(" HTTP/")[0])
+    }
+    lines.join(", ")
+  })
+  if resent.is_error || asks != "1 GET /v1/issues/ENG-7, 1 GET /v1/issues/ENG-8, 2 GET /v1/issues/ENG-8" {
+    return Err("a connection closed under a request: " + resent.text + ", heard: " + asks)
   }
   // (the station told to stop while the call waits on a tracker: for its TLS, for its answer, for the rest of its body)
   for until in [STALL_TLS, STALL_ANSWER, STALL_BODY] {

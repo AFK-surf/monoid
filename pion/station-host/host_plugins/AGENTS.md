@@ -66,11 +66,10 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   no call).
 - A plugin's request is made to an address checked after resolving, TLS verified for the name; nothing is exempt for
   loopback or tests (they inject `Net`). Connections are kept by checked addresses and name, never
-  name alone. The host adds its secret; nothing echoing it reaches the plugin.
+  name alone. A read lost with its connection is sent once more, a write never; reads in a row go together. The host adds its secret; nothing echoing it reaches the plugin.
 - Every deadline of a call (the whole 60 s, each request's 15 s, a resolving's 3 s) is read from `CallEnv.clock` alone.
-- `echoes_secret` is an exact substring match: a result holding the secret anywhere is withheld whole, but one split,
-  re-encoded or cased otherwise is not seen, so a secret is never handed to anything that could transform it before it
-  reaches a plugin.
+- `echoes_secret` is an exact substring match, blind to a secret split, re-encoded or cased otherwise: hand one to
+  nothing that could transform it before a plugin.
 - A call's instance runs its start function on the sandbox's `initial_fuel`, then the ABI check, init, the call and each
   continuation on a full tank of `min(fuelPerCall, HOST_FUEL_MOST)` each: it may burn
   `initial_fuel + (3 + steps) × min(fuelPerCall, HOST_FUEL_MOST)`, never `fuelPerCall` alone.
