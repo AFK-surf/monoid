@@ -143,6 +143,9 @@ export interface AgentSession {
   prompt(text: string, options?: { resend?: boolean }): Promise<void>;
   /// Adds input to the running turn. False when nothing is running or the turn cannot take it.
   steer(text: string): Promise<boolean>;
+  /// Drops any queued steers not yet written to the runtime (handover drain, stop, suspend) so callers awaiting
+  /// `steer()` unblock with `false` and leave the input queued for the next turn or station.
+  cancelPendingSteers?(): void;
   /// Moves the tool calls the running turn waits on to the background (Claude's ctrl+b); nothing for a runtime that
   /// cannot.
   backgroundTools(): Promise<void>;

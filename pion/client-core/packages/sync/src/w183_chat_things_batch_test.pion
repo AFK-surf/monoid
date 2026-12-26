@@ -329,7 +329,7 @@ test "w183 5: chatLetters preloads md_kept in batch with 0 point reads and ident
   let topic = protocol::Topic::{ name: "chatLetters", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7))] }
   let start = s.ran.length()
   let actual = match cold.evaluate_view_topic(50L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(ev) => st_ev_json(ev)
     _ => panic("w183: chatLetters missing value")
   }
   let md_point = co_ran(s, start, "SELECT used, json FROM md_kept WHERE station = ? AND key = ?")
@@ -343,9 +343,11 @@ test "w183 5: chatLetters preloads md_kept in batch with 0 point reads and ident
   let view = match base.page_chat_head(50L, CO_ST, 7, false) { Some(v) => v; None => panic("w183: letters head") }
   let (summary, entries, letters, whole) = match base.page_letters_held(CO_ST, 7) { Some(h) => h; None => panic("w183: letters held") }
   let agents = present::cj_arr(view, "agents")
-  let title = match base_codec::json_get(view, "title") { Some(t) => t; None => base_codec::json_str("") }
+  let title = match base_codec::json_get(view, "title") { Some(base_codec::Json::Str(t)) => t; _ => "" }
   let expected_v = present::chat_letters_value(title, summary, agents, entries, letters, whole, base.page_people(CO_ST, agents, summary), base.page_md(CO_ST, 7), base.lang, base.cloud_origin)
-  let expected = base.page_shaped(topic, "ChatLettersView", expected_v)
+  let now = base.made_now_view("page", protocol::topic_key(topic), core_bus::TypedView::ChatLetters(expected_v), base.choose_now())
+  let c = present::PresentClock::{ now, offset_min: base.utc_offset_min, lang: base.lang, origin: base.cloud_origin }
+  let expected = cst_parse(core_bus::view_text(core_bus::TypedView::ChatLetters(present::stamp_chat_letters(expected_v, c))).1)
   w183_must(base_codec::json_stringify(actual) == base_codec::json_stringify(expected), "chatLetters output differs from baseline")
   w183_must(base_codec::json_stringify(actual).contains("\"md\":"), "chatLetters rendered markdown AST missing")
   base.stop()
@@ -460,7 +462,7 @@ test "w183 7: chatLetters with only older MD_READING rows batch-preloads with 0 
   let topic = protocol::Topic::{ name: "chatLetters", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7))] }
   let start = s.ran.length()
   let actual = match cold.evaluate_view_topic(65L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(ev) => st_ev_json(ev)
     _ => panic("w183: chatLetters older missing value")
   }
   let md_point = co_ran(s, start, "SELECT used, json FROM md_kept WHERE station = ? AND key = ?")

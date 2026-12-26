@@ -166,7 +166,7 @@ test "i18n: station updates, settings, archive and search say their words in eve
   runtime_prefs_i18n_must(j_str(j_arr(j_arr(arch("en"), "days")[0], "items")[0], "how") == "Auto-archived when idle", "en how")
   let search = fn(lang : String) -> base_codec::Json {
     match project_search(db, "ws-1", briefs, "Box", lang=lang) {
-      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Ok(v) => tv_search_json(v)
       sql::SqlResult::Err(_) => panic("search failed")
     }
   }

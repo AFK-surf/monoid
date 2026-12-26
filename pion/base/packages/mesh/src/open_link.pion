@@ -16,6 +16,7 @@ fn Mesh::open_k(
   dial_started : Option[effect::Deferred[Unit]] = None,
   round : Option[DialRound] = None,
   on_relay_ready : Option[() -> Unit] = None,
+  on_tls_reset : Option[(String) -> Unit] = None,
 ) -> Unit {
   // (a program's admission to further transports first, on the endpoint dialled from: `MeshEnv.prepare`; its
   // failure the dial's)
@@ -30,12 +31,12 @@ fn Mesh::open_k(
     self.hot_before_main_k(place, fn(hex : effect::Exit[Unit]) -> Unit {
       match hex {
         effect::Exit::Interrupted => done(effect::Exit::Interrupted)
-        _ => self.open_prepared_k(place, credentials, fresh, done, on, traceparent, dial_started, round, on_relay_ready)
+        _ => self.open_prepared_k(place, credentials, fresh, done, on, traceparent, dial_started, round, on_relay_ready, on_tls_reset)
       }
     })
     return
   }
-  self.open_prepared_k(place, credentials, fresh, k, on, traceparent, dial_started, round, on_relay_ready)
+  self.open_prepared_k(place, credentials, fresh, k, on, traceparent, dial_started, round, on_relay_ready, on_tls_reset)
 }
 
 fn Mesh::open_prepared_k(
@@ -49,6 +50,7 @@ fn Mesh::open_prepared_k(
   dial_started : Option[effect::Deferred[Unit]],
   round : Option[DialRound],
   on_relay_ready : Option[() -> Unit],
+  on_tls_reset : Option[(String) -> Unit],
 ) -> Unit {
   let began = self.sh.rt.now()
   self.dials_n += 1
@@ -59,10 +61,10 @@ fn Mesh::open_prepared_k(
     None
   }
   match self.options.prepare {
-    None => self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started, round, began, n, trace, on_relay_ready)
+    None => self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started, round, began, n, trace, on_relay_ready, on_tls_reset)
     Some(prepare) => {
       if !is_id(place.peer) {
-        self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started, round, began, n, trace, on_relay_ready)
+        self.open_in_k(place, credentials, fresh, k, on, traceparent, None, dial_started, round, began, n, trace, on_relay_ready, on_tls_reset)
         return
       }
       let endpoint = match on {
@@ -71,7 +73,7 @@ fn Mesh::open_prepared_k(
       }
       prepare(place.key(), endpoint, trace, fn(pex : effect::Exit[Option[String]]) -> Unit {
         match pex {
-          effect::Exit::Succeeded(sc) => self.open_in_k(place, credentials, fresh, k, on, traceparent, sc, dial_started, round, began, n, trace, on_relay_ready)
+          effect::Exit::Succeeded(sc) => self.open_in_k(place, credentials, fresh, k, on, traceparent, sc, dial_started, round, began, n, trace, on_relay_ready, on_tls_reset)
           other => {
             let (outcome, error, recorded) = match other {
               effect::Exit::Failed(e) => (attempt_outcome(e), Some(said_short(text_of(e))), outcome_of(e))
@@ -110,6 +112,7 @@ fn Mesh::open_in_k(
   n : Int,
   trace : Option[PrepareTrace],
   on_relay_ready : Option[() -> Unit],
+  on_tls_reset : Option[(String) -> Unit],
 ) -> Unit {
   let peer = place.peer
   let start_net_gen = self.network_generation
@@ -392,7 +395,13 @@ fn Mesh::open_in_k(
       if ips.length() == 0 {
         // (a cold dial on the main endpoint of several relays waits briefly past the fallback relay alone: `#dialMain`)
         let fallback_relay = if on.is_none() && self.relays.length() > 1 { Some(self.relays[0]) } else { None }
-        self.wait_onto_relay_k(endpoint, 0, after_onto, fallback=fallback_relay)
+        self.wait_onto_relay_k(
+          endpoint,
+          0,
+          after_onto,
+          fallback=fallback_relay,
+          on_tls_reset=on_tls_reset,
+        )
       } else {
         after_onto(effect::Exit::Succeeded(()))
       }

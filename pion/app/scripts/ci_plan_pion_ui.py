@@ -18,7 +18,7 @@ lines for `GITHUB_OUTPUT`; `--main` plans a push to `main` (below):
   client_core_test     pion-client-core-test (pion/client-core's format and tests, the structure gate, the generators'
                        checks (math font included) and the secure natives)
   rules_sched          pion-rules-sched (pion/rules and pion/sched, amd64 and arm64)
-  client_core_contract pion-client-core-contract (live contract against cloud/src and station/src; core_gate's view-work,
+  client_core_contract pion-client-core-contract (live contract against cloud/src and the Pion station; core_gate's view-work,
                        pc-scale, perf and budgets, the replay audit, math drawing and the allocation gate;
                        the client core's web packages to wasm32)
   fullstack            pion-app-fullstack (`pion/fullstack`: the app over the real core over the station's own
@@ -161,18 +161,12 @@ CORE_SHARED = frozenset({
 
 CONTRACT_PREFIXES = (
     "cloud/src/",
-    "station/src/api/",
-    "station/src/ops/",
-    # (what station/src/ops re-exports)
-    "station/test/support/ops/",
     "web/public/avatars/",
     "client/i18n/",
     "shared/",
 )
 
 CONTRACT_EXACT = frozenset({
-    "station/src/agents/runtime.ts",
-    "station/src/read/runtime-view.ts",
     "station/test/fixtures/vault-vectors.json",
     "pion/station-host/host_sessions/src/runtime_compat.pion",
     "pion/station-host/host_sessions/src/plugins_door.pion",
@@ -182,12 +176,24 @@ CONTRACT_EXACT = frozenset({
     "pion/station-host/host_sessions/src/switch_station.pion",
     "pion/station-host/host_plugins/src/install.pion",
     "pion/station-host/host_plugins/src/asks.pion",
-    # (a workspace's records' routes, both stations', which the live contract reads)
-    "station/src/mesh/ws-records-routes.ts",
-    "station/src/move/routes.ts",
+    "pion/station-host/host_sessions/src/scheduling_door.pion",
+    "pion/station-host/host_mesh/src/hub_marks.pion",
+    "pion/station-host/host_mesh/src/member.pion",
+    "pion/station-host/host_mesh/src/member_builds.pion",
+    "pion/station-host/host_sessions/src/member_events.pion",
+    "pion/station-host/host_sessions/src/member_move.pion",
+    "pion/station-host/host_sessions/src/member_session_preview.pion",
+    "pion/station-host/host_sessions/src/members.pion",
+    "pion/station-host/host_sessions/src/move_tool_plan.pion",
+    "pion/station-host/host_sessions/src/presets_routes.pion",
+    "pion/station-host/host_sessions/src/profiles_pace_job.pion",
+    "pion/station-host/host_sessions/src/projects_batch.pion",
+    "pion/station-host/host_sessions/src/projects_organize.pion",
     "pion/station-host/host_mesh/src/ws_records_plane.pion",
     "pion/station-host/host_vault/src/member_routes.pion",
     "pion/station-main/packages/station_vault/src/routes.pion",
+    "pion/station/packages/reader_serve/src/proto.pion",
+    "pion/station/packages/readops_core/src/changed.pion",
 })
 
 
@@ -231,9 +237,6 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("scripts/delta.ts",), ("client_core_contract",)),
     # (the root's package.json and pnpm-lock.yaml)
     (("package.json", "pnpm-lock.yaml"), ("client_core_contract",)),
-    # (what the live contract reads beside the API)
-    (("station/src/mesh/serve.ts", "pion/station-host/host_sessions/src/scheduling_door.pion"),
-     ("client_core_contract",)),
     # (the native shell the live contract and Windows real-SQLite WAL worker test link, `scripts/native.ts`'s `shell`
     # part, made of these: native.ts reads them by git whatever the checkout holds)
     (("client/shell/", "libs/mesh-transport/", "client/Cargo.toml", "client/Cargo.lock", "vendor/"),
@@ -694,7 +697,8 @@ def plan_paths(paths: list[str], force_all: bool = False, main: bool = False, ev
             # read by both jobs)
             out["client_core_test"] = True
             out["client_core_contract"] = True
-            if p == "pion/client-core/test/shell-contract-parity.test.mjs":
+            if p == "pion/client-core/test/shell-contract-parity.test.mjs" or p.startswith("pion/client-core/test/live-contract-"):
+                # (the second: `test_ci_plan_pion_ui.py` holds this workflow to the station sources the live contract reads)
                 out["ui_check"] = True
         elif p.startswith("pion/station/packages/sqlite_ffi/"):
             # (linked by every app host through `sql_native` (the core's SQLite in the process), by core_gate and
@@ -1221,7 +1225,7 @@ _MAIN_IGNORED_ACTION_PREFIXES: tuple[str, ...] = (
 )
 
 # Cone-mode sparse-checkout sibling directories exposed by `pion-client-core-contract` that no pion-ui.yml job reads
-# (real consumers such as `station/src/api/`, `station/src/ops/`, `station/src/mesh/serve.ts`,
+# (`station/src/` is here for the pushes that still change it, though no job checks it out; real consumers such as
 # `station/test/fixtures/vault-vectors.json`, `pion/station-host/...`, `web/public/avatars/`, and `cloud/src/` are
 # mapped in `plan_paths(..., main=True)` before `_is_main_ignored` is consulted).
 _MAIN_IGNORED_PREFIXES: tuple[str, ...] = (

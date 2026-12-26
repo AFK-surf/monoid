@@ -7,6 +7,7 @@
 // read after what is held (`schedule_chat_open_after`), asked again till it had the chat's latest.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "sql"
 import "store"
@@ -110,7 +111,7 @@ fn ClientCore::backfill_reached_window(self : ClientCore, st : String, th : Int,
 /// summary's last (`thread.last`, `thread.lastMessage.seq`), each of its `asks`, its `stateAsk`, and its chat's `row`
 /// (its last message, the card or need it waits on). A row of another thread (a chat moved) says nothing of this one;
 /// the view's own fields still do.
-fn chat_view_frontier(th : Int, j0 : base_codec::Json, row : Option[base_codec::Json]) -> Int {
+fn chat_view_frontier(th : Int, j0 : core_bus::TypedChatView, row : Option[base_codec::Json], thread_summary : Option[base_codec::Json] = None) -> Int {
   let mut top = 0
   match row {
     Some(r) => {
@@ -127,19 +128,18 @@ fn chat_view_frontier(th : Int, j0 : base_codec::Json, row : Option[base_codec::
     }
     None => ()
   }
-  let thread = base_codec::json_get(j0, "thread")
-  top = cvf_max(top, cvf_seq(thread, "last"))
-  match thread {
+  top = cvf_max(top, cvf_seq(thread_summary, "last"))
+  match thread_summary {
     Some(t) => top = cvf_max(top, cvf_seq(base_codec::json_get(t, "lastMessage"), "seq"))
     None => ()
   }
-  match base_codec::json_get(j0, "asks") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for a in xs { top = cvf_max(top, cvf_seq(Some(a), "seq")) }
-    }
-    _ => ()
+  for a in j0.asks.items {
+    if a.seq > 0L { top = cvf_max(top, a.seq.to_int()) }
   }
-  cvf_max(top, cvf_seq(Some(j0), "stateAsk"))
+  match j0.state_ask {
+    Some(n) if n > 0L => cvf_max(top, n.to_int())
+    _ => top
+  }
 }
 
 /// A positive whole number at `v[k]`; 0 where none.

@@ -1,8 +1,7 @@
 // A topic whose value the core makes as a struct, with no JSON tree on either side: in one process the struct itself
-// crosses the bus (`CoreFrameKind::Typed`), else its JSON text, written and read straight from and to it. Each value
-// goes whole, and only where it is another than the last, so a topic is one of these only where a page alone asks for
-// it and it seldom changes: the chats, a chat and the accounts stay as they are (`pion/client-core/AGENTS.md`). A view
-// joins by an arm in each function here. Nothing here checks that its numbers are finite: `json::to_string` writes `NaN`
+// crosses the bus (`CoreFrameKind::Typed`), else its JSON text, written and read straight from and to it. Most views
+// go whole and only where another than the last (`chat` uses `core_runtime` `chat_wire_json` + `protocol::diff` for
+// wire deltas; `accounts` stays as it is). A view joins by an arm in each function here. Nothing here checks that its numbers are finite: `json::to_string` writes `NaN`
 // and the infinities as `null`, which a number is not read of, so a browser's page is shown none of a view holding one
 // (`view_read_or` says where), and `NaN` is never the same as itself, so a native one is sent again each time. What
 // makes a view keeps them out. One that is kept has nothing of a
@@ -24,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "vaultItems" || name == "vaultUses" ||
   name == "drive" || name == "handover" || name == "chatThings" || name == "jobLog" || name == "stationPart" ||
-  name == "station" || name == "history"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "history" || name == "chat" || name == "chatLetters"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -74,10 +73,15 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Drive(v) => ("drive", json::to_string(v))
     TypedView::Handover(v) => ("handover", json::to_string(v))
     TypedView::ChatThings(v) => ("chatThings", json::to_string(v))
+    TypedView::Chats(v) => ("chats", chats_view_to_json(v))
+    TypedView::Search(v) => ("search", search_view_to_json(v))
+    TypedView::ChatSearch(v) => ("chatSearch", chat_search_view_to_json(v))
     TypedView::JobLog(v) => ("jobLog", json::to_string(v))
     TypedView::History(v) => ("history", strip_null_fields(json::to_string(v), keep_md_in_content=true))
     TypedView::StationPart(v) => station_part_text(v)
     TypedView::Station(v) => ("station", strip_null_fields(json::to_string(v)))
+    TypedView::Chat(v) => ("chat", strip_null_fields(json::to_string(v), keep_md_in_content=true))
+    TypedView::ChatLetters(v) => ("chatLetters", strip_null_fields(json::to_string(v), keep_md_in_content=true))
     _ => ("", "")
   }
 }
@@ -125,6 +129,9 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "drive" => read_as(text, fn(v : TypedDriveView) -> TypedView { TypedView::Drive(v) }, unread)
     "handover" => read_as(text, fn(v : TypedHandoverView) -> TypedView { TypedView::Handover(v) }, unread)
     "chatThings" => read_as(text, fn(v : TypedChatThingsView) -> TypedView { TypedView::ChatThings(v) }, unread)
+    "chats" => read_as(text, fn(v : TypedChatsView) -> TypedView { TypedView::Chats(v) }, unread)
+    "search" => read_as(text, fn(v : TypedSearchView) -> TypedView { TypedView::Search(v) }, unread)
+    "chatSearch" => read_as(text, fn(v : TypedChatSearchView) -> TypedView { TypedView::ChatSearch(v) }, unread)
     "jobLog" => read_as(text, fn(v : TypedJobLogView) -> TypedView { TypedView::JobLog(v) }, unread)
     "history" => match read_as(text, fn(v : TypedHistoryView) -> TypedView { TypedView::History(v) }, unread) {
       Some(TypedView::History(v)) => match validate_history_i54(v) {
@@ -140,6 +147,20 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "stationPart updates" => rows_as(text, fn(v : Rows[TypedSoftwareVersion]) -> TypedView { TypedView::StationPart(TypedStationPart::Updates(v)) }, unread)
     "stationPart copies" => read_as(text, fn(v : TypedStationCopies) -> TypedView { TypedView::StationPart(TypedStationPart::Copies(v)) }, unread)
     "station" => read_as(text, fn(v : TypedStationView) -> TypedView { TypedView::Station(v) }, unread)
+    "chat" => match read_as(text, fn(v : TypedChatView) -> TypedView { TypedView::Chat(v) }, unread) {
+      Some(TypedView::Chat(v)) => match validate_chat_view(v) {
+        Ok(ok) => Some(TypedView::Chat(ok))
+        Err(msg) => { unread(msg); None }
+      }
+      _ => None
+    }
+    "chatLetters" => match read_as(text, fn(v : TypedChatLettersView) -> TypedView { TypedView::ChatLetters(v) }, unread) {
+      Some(TypedView::ChatLetters(v)) => match validate_chat_letters(v) {
+        Ok(ok) => Some(TypedView::ChatLetters(ok))
+        Err(msg) => { unread(msg); None }
+      }
+      _ => None
+    }
     _ => None
   }
 }

@@ -13,7 +13,7 @@ fn ckr_read(db : sql::Sql, memo : RowsMemo, keys : Option[Array[(String, String)
   shown.set("project:alpha", 6)
   let paging = if grouped { Some(group_paging_of("", None, shown)) } else { None }
   let stations = [make_station("w/s0", "s0", "Main"), make_station("w/s1", "s1", "Other")]
-  base_codec::json_stringify(w208_ok(project_chats(db, "w", stations, 2000L, memo, ViewerMarks::new("lin@example.com"),
+  core_bus::chats_view_to_json(w208_ok(project_chats(db, "w", stations, 2000L, memo, ViewerMarks::new("lin@example.com"),
     window_limit=6, lang="en", filter~, paging~, changed_keys=keys, header_only=header)))
 }
 

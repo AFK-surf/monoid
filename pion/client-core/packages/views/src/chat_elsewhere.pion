@@ -1,23 +1,19 @@
-// What a chat's page says of what its agents said elsewhere beside its own messages (`views.ts` `#chat`'s `elsewhere`:
-// the seqs a run of notices is not folded across, each item's time in words as a message's).
+// What a chat's page says of what its agents said elsewhere beside its own messages (`views.ts` `#chat`'s `elsewhere`).
 
 import "base_codec"
+import "core_bus"
 
 /// The seqs something said elsewhere follows (`foldNotices`' `after`).
-fn elsewhere_after_seqs(items : Array[base_codec::Json]) -> Array[Int64] {
+fn elsewhere_after_seqs(items : Array[core_bus::TypedChatSentElsewhere]) -> Array[Int64] {
   let out : Array[Int64] = []
   for it in items {
-    match j_opt_int64(it, "after") {
-      Some(a) => if a >= 0L { out.push(a) }
-      None => ()
-    }
+    if it.after >= 0L { out.push(it.after) }
   }
   out
 }
 
-/// Each thing said elsewhere with its time in words (`time.createdAt`), as a message's: made for the moment its words were
-/// made in this minute while it is the same, where the page keeps them (`memo`, `message_made_at`), else of `now_ms`.
-fn elsewhere_timed(items : Array[base_codec::Json], now_ms : Int64, utc_offset_min : Int, lang : String, memo : Option[ChatMessages] = None) -> Array[base_codec::Json] {
+/// Each thing said elsewhere with its time in words (`time.createdAt`), returning `TypedChatSentElsewhere`.
+fn elsewhere_timed(items : Array[base_codec::Json], now_ms : Int64, utc_offset_min : Int, lang : String, memo : Option[ChatMessages] = None) -> Array[core_bus::TypedChatSentElsewhere] {
   if items.length() == 0 {
     match memo {
       Some(m) => if m.elsewhere_times.length() > 0 { m.elsewhere_times.clear() }
@@ -25,40 +21,28 @@ fn elsewhere_timed(items : Array[base_codec::Json], now_ms : Int64, utc_offset_m
     }
     return []
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedChatSentElsewhere] = []
   let next : Map[String, Int64] = Map::new()
   let holds = "\u{1}" + utc_offset_min.to_string() + "\u{1}" + lang
   for it in items {
-    match (it, j_opt_int64(it, "createdAt")) {
-      (base_codec::Json::Obj(fields), Some(at)) =>
-      if at > 0L {
-        let key = base_codec::json_stringify(it) + holds
-        let made = match memo {
-          Some(m) => match m.elsewhere_times.get(key) {
-            Some(t) if t / 60000L == now_ms / 60000L => t
-            _ => now_ms
-          }
-          None => now_ms
+    let typed = match tv_sent_elsewhere(it) {
+      Some(t) => t
+      None => continue
+    }
+    if typed.created_at > 0L {
+      let key = base_codec::json_stringify(it) + holds
+      let made = match memo {
+        Some(m) => match m.elsewhere_times.get(key) {
+          Some(t) if t / 60000L == now_ms / 60000L => t
+          _ => now_ms
         }
-        next.set(key, made)
-        let f2 = fields.copy()
-        f2.push((
-          "time",
-          base_codec::json_obj([
-            (
-              "createdAt",
-              base_codec::json_obj([
-                ("ago", base_codec::json_str(format_relative_time(at, made, utc_offset_min, lang))),
-                ("full", base_codec::json_str(format_absolute_time(at, utc_offset_min))),
-              ]),
-            ),
-          ]),
-        ))
-        out.push(base_codec::json_obj(f2))
-      } else {
-        out.push(it)
+        None => now_ms
       }
-      _ => out.push(it)
+      next.set(key, made)
+      let time = Some(tv_said_at_one("createdAt", format_relative_time(typed.created_at, made, utc_offset_min, lang), format_absolute_time(typed.created_at, utc_offset_min)))
+      out.push(core_bus::TypedChatSentElsewhere::{ ..typed, time })
+    } else {
+      out.push(typed)
     }
   }
   match memo { Some(m) => m.elsewhere_times = next; None => () }

@@ -4,6 +4,7 @@
 import "base_codec"
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -33,6 +34,63 @@ fn handoff_chat_delta_fits(deltas : Array[Array[base_codec::Json]]) -> Result[Un
     }
   }
   Ok(())
+}
+
+// Scrubs secrets/emails/URLs and strips ASCII control bytes (`\r`, `\n`, tabs, etc.) so
+// peer-supplied or error strings stay single-line and safe in both `stillfail.log` and OTLP logs.
+fn handoff_log_token(raw : String, max_bytes~ : Int = 240) -> String {
+  let scrubbed = host_upkeep::scrub_log_text(raw, "")
+  let n = scrubbed.length()
+  let mut i = 0
+  let mut span_start = 0
+  let mut out_len = 0
+  let sb = StringBuilder()
+  while i < n {
+    let b = scrubbed[i]
+    if b < 32 || b == 127 {
+      if i > span_start {
+        sb.write_string(scrubbed.slice(span_start, i))
+      }
+      sb.write_string(" ")
+      out_len = out_len + 1
+      i = i + 1
+      span_start = i
+    } else {
+      i = i + 1
+      out_len = out_len + 1
+    }
+    if out_len >= max_bytes {
+      let mut end = i
+      while end > span_start && end < n && scrubbed[end] >= 128 && scrubbed[end] < 192 {
+        end = end - 1
+      }
+      if end > span_start {
+        sb.write_string(scrubbed.slice(span_start, end))
+      }
+      if end < n { sb.write_string("…") }
+      return sb.to_string()
+    }
+  }
+  if span_start < n {
+    sb.write_string(scrubbed.slice(span_start, n))
+  }
+  sb.to_string()
+}
+
+fn handoff_emit_warn(
+  now_ms : Int64,
+  message : String,
+  fields : Array[(String, base_codec::Json)],
+) -> Unit {
+  let safe : Array[(String, base_codec::Json)] = []
+  for kv in fields {
+    let v = match kv.1 {
+      base_codec::Json::Str(s) => base_codec::json_str(handoff_log_token(s))
+      other => other
+    }
+    safe.push((kv.0, v))
+  }
+  host_upkeep::station_log_emit_ms(now_ms, host_upkeep::LogLevel::Warn, "handoff", handoff_log_token(message), safe)
 }
 
 /// Fence 2 atomic DB commit on A: verifies not abandoned & S_A still live, writes `handed_over`, and grabs delta entries/deliveries.
@@ -249,6 +307,13 @@ fn handle_native_chat_handoff_prepared(
     clear_handoff_stage(owner, outcome.key, token=Some(outcome.token))
     if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key) } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
     handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
+    if outcome.reason == "manual" && !outcome.deferred {
+      handoff_emit_warn(now_ms, "manual handoff failed", [
+        ("session", base_codec::json_str(outcome.key)),
+        ("to", base_codec::json_str(outcome.to)),
+        ("error", base_codec::json_str(err)),
+      ])
+    }
     match outcome.pending_reply {
       Some(done) => {
         complete_unmoved(w,s,engine,db,owner,outcome.key,done,outcome.choice,err,outcome.turn,outcome.deferred,outcome.to,outcome.to_name,outcome.resolved_runtime)
@@ -283,16 +348,8 @@ fn handle_native_chat_handoff_prepared(
             match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) { Err(e) => io_eprintln(w, e); _ => () }
           }
         } else if outcome.reason == "pre_turn_exhausted" {
-          owner.failover.handoff_failed_at.set(outcome.key, now_ms)
-          owner.failover.handoff_skip_preturn.set(outcome.key, "skip")
-          if !retain {
-            match deliver_pending(w, s, engine, db, owner, only_keys=Some([outcome.key])) {
-              Err(e) => io_eprintln(w, e)
-              _ => ()
-            }
-          }
+          handle_pre_turn_exhausted_failed(w, s, engine, db, owner, data, outcome.key, outcome.turn, outcome.error_msg, err, outcome.fail_kind, ImmArray::from_array([]), outcome.thread_a, retain, now_ms)
         } else if outcome.reason == "manual" {
-          io_eprintln(w, "manual handoff failed for " + outcome.key + ": " + err)
           told_rows(owner, [comma_session_row(outcome.key)])
         }
       }

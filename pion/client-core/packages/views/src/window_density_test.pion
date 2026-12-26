@@ -279,9 +279,9 @@ test "w203 rows memo: legacy advance_over_unread keeps peer stations warm across
   memo.advance_over_unread(db, "ws/st-0", g0, g1, 1, 1, [])
   memo.reset_counters()
   let from = sh.ran.length()
-  let got = base_codec::json_stringify(cab_ok(project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=200)))
+  let got = base_codec::json_stringify(tv_chats_json(cab_ok(project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=200))))
   let joins = wd_count_chat_row_join(sh, from)
-  let cold = base_codec::json_stringify(cab_ok(project_chats(db, "ws", stations, 90000L, RowsMemo::new(), marks, window_limit=200)))
+  let cold = base_codec::json_stringify(tv_chats_json(cab_ok(project_chats(db, "ws", stations, 90000L, RowsMemo::new(), marks, window_limit=200))))
   wd_check(got == cold, "legacy advance_over_unread matches cold read")
   wd_check(got.contains("UpdatedS0"), "updated title visible")
   wd_check(memo.json_reads == 10, "only station 0 reread, got " + memo.json_reads.to_string())
@@ -291,7 +291,7 @@ test "w203 rows memo: legacy advance_over_unread keeps peer stations warm across
   let _ = cab_ok(db.exec("BEGIN"))
   let _ = cab_ok(db.run_typed("UPDATE chat SET json = json_set(json, '$.title', 'RolledBack') WHERE station = 'ws/st-0' AND id = 'c-0-4'", params=[]))
   let _ = cab_ok(db.exec("ROLLBACK"))
-  let after_rb = base_codec::json_stringify(cab_ok(project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=200)))
+  let after_rb = base_codec::json_stringify(tv_chats_json(cab_ok(project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=200))))
   wd_check(after_rb == cold, "post-rollback matches cold")
   sh.dispose()
 }
@@ -327,7 +327,7 @@ test "w203 bench views: W203_BENCH=1 dual-binary benchmark (views)" {
   wd_seed_fleet(db2, 20, 10)
   let memo = RowsMemo::new()
   let marks = ViewerMarks::new("alice@example.com")
-  let mut memo_out = base_codec::json_stringify(cab_ok(project_chats(db2, "ws", stations, 90000L, memo, marks, window_limit=200)))
+  let mut memo_out = base_codec::json_stringify(tv_chats_json(cab_ok(project_chats(db2, "ws", stations, 90000L, memo, marks, window_limit=200))))
   let t0_m = clock_monotonic_us()
   for r in 0..<10 {
     let g0 = overlay_table_gen(db2, "chat")
@@ -338,7 +338,7 @@ test "w203 bench views: W203_BENCH=1 dual-binary benchmark (views)" {
     ))
     let g1 = overlay_table_gen(db2, "chat")
     memo.advance_over_unread(db2, "ws/st-0", g0, g1, 1, 1, [])
-    memo_out = base_codec::json_stringify(cab_ok(project_chats(db2, "ws", stations, 90000L, memo, marks, window_limit=200)))
+    memo_out = base_codec::json_stringify(tv_chats_json(cab_ok(project_chats(db2, "ws", stations, 90000L, memo, marks, window_limit=200))))
   }
   let us_m = clock_monotonic_us() - t0_m
   wd_say("W203_BENCH memo_cross_station_inval " + us_m.to_string() + " us bytes=" + memo_out.to_bytes().length().to_string() + " fnv=" + wd_fnv_hex(memo_out))

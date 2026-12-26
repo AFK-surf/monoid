@@ -206,6 +206,7 @@ fn ba_tick(d : BudgetDb,first : Bool,row : Option[base_codec::Json] = None) -> R
   let host = sync::TopicHost::{..own,now_ms:BA_NOW}
   d.core.rows_memo.reset_counters()
   let v = match d.core.answer_chats_topic(1L,topic,host,changed_keys=if first { None } else { Some(keys) }) {
+    Some(protocol::CoreEvent::View(_, view)) => protocol::view_as_json(view)
     Some(protocol::CoreEvent::Value(_,v,_)) => v
     _ => return Err("missing list")
   }

@@ -17,6 +17,7 @@ fn cp_sub(core : ClientCore, n : Int, station : String, session : String) -> pro
 fn cp_value(ev : protocol::CoreEvent) -> base_codec::Json {
   match ev {
     protocol::CoreEvent::Value(_, v, _) => v
+    protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v)) => st_json(v)
     protocol::CoreEvent::Err(_, e) => panic("refused: " + e.code + " " + e.message)
     protocol::CoreEvent::Waiting(_) => panic("waiting")
     _ => panic("no value")
@@ -103,7 +104,7 @@ test "chat topic of a new: chat its station refused: failed, what waited shown f
   // signed out: nothing of it shown
   core.membership.set_unauthenticated(true)
   match cp_sub(core, 11, station, key) {
-    protocol::CoreEvent::Value(_, _, _) => panic("shown while signed out")
+    protocol::CoreEvent::Value(_, _, _) | protocol::CoreEvent::View(_, _) => panic("shown while signed out")
     _ => ()
   }
 }
@@ -120,6 +121,7 @@ test "chat topic of a new: chat asked for on another station: no such chat there
   match cp_sub(core, 10, OPS_WS + "/st2", key) {
     protocol::CoreEvent::Err(_, e) => st_must(e.code == "http_404", "no_chat: " + e.code)
     protocol::CoreEvent::Value(_, v, _) => panic("shown on another station: " + base_codec::json_stringify(v))
+    protocol::CoreEvent::View(_, v) => panic("shown on another station: " + core_bus::view_text(v).1)
     _ => ()
   }
   // made: still no chat of the other station's
@@ -127,6 +129,7 @@ test "chat topic of a new: chat asked for on another station: no such chat there
   match cp_sub(core, 11, OPS_WS + "/st2", key) {
     protocol::CoreEvent::Err(_, e) => st_must(e.code == "http_404", "no_chat once made: " + e.code)
     protocol::CoreEvent::Value(_, v, _) => panic("made chat bound to another station: " + base_codec::json_stringify(v))
+    protocol::CoreEvent::View(_, v) => panic("made chat bound to another station: " + core_bus::view_text(v).1)
     _ => ()
   }
 }

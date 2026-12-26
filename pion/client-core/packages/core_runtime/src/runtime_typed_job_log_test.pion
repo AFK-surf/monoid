@@ -101,23 +101,21 @@ test "runtime: a job's output handed typed goes whole and typed, a line more kee
   emit_topic_refresh(sess, "jobLog")
   let (off, other4) = rtj_typed(40L)
   rtj_must(off.length() == 0 && other4 == "v", "typed off: the value whole as JSON: " + other4)
-  rtj_must(sess.router_typed.views.length() == 0, "typed kept while off")
   // and the next after that, a keyed delta directly from TypedJobLogView
   pion_rt_test_emitted_clear()
   rtj_told(sess, 11, 411)
   emit_topic_refresh(sess, "jobLog")
   let (_, other5) = rtj_typed(40L)
-  rtj_must(other5 == "d" && sess.router_typed.views.length() == 0, "with typed off a keyed change as before: " + other5)
+  rtj_must(other5 == "d", "with typed off a keyed change as before: " + other5)
   // typed on again, a new subscription: whole and typed; let go of, nothing of it kept
   let _ = core_bus::enable(typed=true)
   pion_rt_test_emitted_clear()
   rtj_subscribe(h, sess, 41)
   let (again, other6) = rtj_typed(41L)
-  rtj_must(again.length() == 1 && other6 == "" && sess.router_typed.views.length() == 0, "typed again: " + other6)
+  rtj_must(again.length() == 1 && other6 == "", "typed again: " + other6)
   send(h, sess, "{\"id\":41,\"unsubscribe\":true}")
   send(h, sess, "{\"id\":40,\"unsubscribe\":true}")
   let _ = drain_and_emit(sess)
-  rtj_must(sess.router_typed.views.length() == 0, "kept past its subscription")
   core_bus::disable()
 }
 
@@ -128,7 +126,6 @@ test "runtime: a job's output reset by its router goes typed whole again" {
   rtj_told(sess, 0, 3)
   rtj_subscribe(h, sess, 50)
   sess.core.router.invalidate_sub_cache_by_id(50L)
-  rtj_must(sess.router_typed.views.length() == 0, "a reset kept what went typed")
   pion_rt_test_emitted_clear()
   emit_topic_refresh(sess, "jobLog")
   let (whole, other) = rtj_typed(50L)
@@ -144,6 +141,5 @@ test "runtime: a job's output of an id the bus never carries, or with the bus of
   pion_rt_test_emitted_clear()
   rtj_subscribe(h, sess, 60)
   rtj_must(emitted("{\"id\":60") == 1 && emitted("\"lines\":[") >= 1, "JSON with the bus off")
-  rtj_must(sess.router_typed.views.length() == 0, "typed kept with the bus off")
   core_bus::disable()
 }

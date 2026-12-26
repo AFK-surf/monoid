@@ -468,8 +468,13 @@ function valueOf(sub: string, list: string): Value | undefined {
   return undefined;
 }
 
-/** All that is kept of a sign-in let go of: its lists (their retries stopped, their waits answered) and its answer. */
+/** All that is kept of a sign-in let go of: its lists (their retries stopped, their waits answered), its socket, and its answer. */
 function drop(instance: string): void {
+  const f = followed.get(instance);
+  if (f) {
+    followed.delete(instance);
+    f.stop();
+  }
   for (const [key, e] of entries) {
     if (e.instance !== instance) continue;
     if (e.retry) clearTimeout(e.retry);
@@ -489,7 +494,11 @@ function drop(instance: string): void {
 function followAccounts(): () => void {
   return onAccounts(() => {
     const live = new Set((accounts() ?? []).map((a) => `${a.sub}\u0000${a.session}`));
-    const gone = new Set([...entries.values()].map((e) => e.instance).concat([...operators.keys()]).filter((i) => !live.has(i) && !i.endsWith("\u0000?")));
+    const gone = new Set(
+      [...entries.values()].map((e) => e.instance)
+        .concat([...operators.keys()], [...followed.keys()])
+        .filter((i) => !live.has(i) && !i.endsWith("\u0000?")),
+    );
     if (gone.size === 0) return;
     for (const instance of gone) drop(instance);
     changed();
@@ -798,9 +807,16 @@ export function follow(sub: string): () => void {
   const instance = instanceOf(sub) ?? `${sub}\u0000?`;
   let f = followed.get(instance);
   if (!f) {
-    const stop = connect(sub);
-    f = { count: 0, stop: () => { followed.delete(instance); stop(); } };
-    followed.set(instance, f);
+    let dead = false;
+    const release = () => {
+      dead = true;
+      if (followed.get(instance) === entry) followed.delete(instance);
+    };
+    let stop = () => {};
+    const entry = { count: 0, stop: () => { release(); stop(); } };
+    stop = connect(sub, instance, release);
+    if (!dead) followed.set(instance, entry);
+    f = entry;
   }
   f.count++;
   let done = false;
@@ -815,7 +831,9 @@ export function follow(sub: string): () => void {
 /** Follows `sub`'s `/v1/events`: what it says changed read again; opened again after a drop (backing off), after a
  * minute of silence, and at once when the page shows again; let go of for good once the account is signed out.
  * Returns how to stop. */
-function connect(sub: string): () => void {
+function connect(sub: string, instance: string, onStop?: () => void): () => void {
+  const bound = !instance.endsWith("\u0000?");
+  const sameSession = () => !bound || instanceOf(sub) === instance;
   let socket: WebSocket | null = null;
   let stopped = false;
   let opened = 0;
@@ -836,12 +854,14 @@ function connect(sub: string): () => void {
   };
   const later = () => {
     if (stopped || again) return;
+    if (!sameSession()) return stop();
     const ms = wait;
     wait = Math.min(wait * 2, RETRY_MAX_MS);
     again = setTimeout(() => { again = null; void open(); }, ms); // timer: a dropped socket opened again, with a backoff
   };
   const open = async () => {
     if (stopped || socket) return;
+    if (!sameSession()) return stop();
     let token: string;
     try {
       token = await accessToken(sub, refused);
@@ -852,6 +872,7 @@ function connect(sub: string): () => void {
     }
     refused = undefined;
     if (stopped || socket) return;
+    if (!sameSession()) return stop();
     const origin = location.origin;
     const url = origin.startsWith("https://") ? `wss://${origin.slice(8)}/v1/events` : `ws://${origin.replace(/^http:\/\//, "")}/v1/events`;
     let ws: WebSocket;
@@ -863,28 +884,37 @@ function connect(sub: string): () => void {
     socket = ws;
     let up = false;
     ws.onopen = () => {
+      if (stopped || socket !== ws) {
+        ws.close();
+        return;
+      }
+      if (!sameSession()) return stop();
       up = true;
       wait = RETRY_MS;
       quiet();
       ping = setInterval(() => { if (ws.readyState === WebSocket.OPEN) ws.send("ping"); }, PING_MS); // timer: the socket's heartbeat
       // Nothing is replayed: every list read before it opened is read again (as it first opens too: what was read
       // while it opened; begun after, it misses nothing); opened again, whose console it is asked again.
-      const instance = instanceOf(sub);
+      const current = instanceOf(sub);
       const before = begun;
-      for (const e of entries.values()) if (e.instance === instance && e.begun > 0 && e.begun <= before) void told(sub, e.list);
+      for (const e of entries.values()) if (e.instance === current && e.begun > 0 && e.begun <= before) void told(sub, e.list);
       if (opened++ > 0) {
         // (its cloud may serve pages now: asked again as what is shown is read again)
-        if (instance !== null && older.delete(instance)) changed();
+        if (current !== null && older.delete(current)) changed();
         void reprobe(sub, true);
       }
     };
     ws.onmessage = (event) => {
+      if (stopped || socket !== ws) return;
+      if (!sameSession()) return stop();
       quiet();
       heard(sub, typeof event.data === "string" ? event.data : "");
     };
     ws.onclose = () => {
+      if (socket !== ws) return;
       clear();
-      if (socket === ws) socket = null;
+      socket = null;
+      if (stopped || !sameSession()) return stop();
       // (turned away before it opened: the token, perhaps, which the next is not)
       if (!up) refused = token;
       later();
@@ -893,6 +923,7 @@ function connect(sub: string): () => void {
   };
   const visible = () => {
     if (document.visibilityState !== "visible" || socket || stopped) return;
+    if (!sameSession()) return stop();
     if (again) clearTimeout(again);
     again = null;
     wait = RETRY_MS;
@@ -901,9 +932,11 @@ function connect(sub: string): () => void {
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    onStop?.();
     sockets.delete(stop);
     if (typeof document !== "undefined") document.removeEventListener("visibilitychange", visible);
     if (again) clearTimeout(again);
+    again = null;
     clear();
     const ws = socket;
     socket = null;

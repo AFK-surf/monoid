@@ -38,6 +38,9 @@ struct State {
   mut conn_epoch : UInt64
   mut epoch : UInt64
   mut attached : Bool
+  // Whether a station is connected, and when one last was (Windows: `forsaken`).
+  mut station : Bool
+  mut left : UInt64
   mut done : Bool
   mut exiting : Bool
   mut settled : Bool
@@ -52,7 +55,7 @@ struct State {
 fn state(c : Int, r : Int) -> State {
   State::{
     streams: [stream("out", false), stream("err", c > 0)],
-    keep: None, conn_epoch: 0UL, epoch: 0UL, attached: false,
+    keep: None, conn_epoch: 0UL, epoch: 0UL, attached: false, station: false, left: 0UL,
     done: false, exiting: false, settled: false, exit: "", sent: false,
     deadline: 0UL, first: 0, cols: c, rows: r
   }
@@ -129,6 +132,16 @@ fn State::advance(self : State, now : UInt64, linger : UInt64) -> Bool {
   self.settled && (self.done || now >= self.deadline)
 }
 
+// How long until an agent that nobody is left for is ended: no station connected for all of `most`, whatever it says
+// meanwhile (a server's log goes on for ever), told by a clock that stands still while the machine sleeps. None: not while
+// a station is there, nor once it ended. A station that is only late (an update, a restart, a night off) is back long
+// before.
+fn State::forsaken(self : State, awake : UInt64, most : UInt64) -> Option[UInt64] {
+  if self.station || self.exiting { return None }
+  let end = after(self.left, most)
+  Some(if awake >= end { 0UL } else { end - awake })
+}
+
 fn after(now : UInt64, delta : UInt64) -> UInt64 {
   if delta > 18446744073709551615UL - now { 18446744073709551615UL } else { now + delta }
 }
@@ -151,4 +164,15 @@ test "replace, reattach, settle and linger" {
   debug_assert(!st.advance(2UL, 5UL) && !st.settled, "drain")
   debug_assert(!st.advance(3UL, 5UL) && st.settled && st.advance(8UL, 5UL), "linger")
   debug_assert(after(1UL, 18446744073709551615UL) == 18446744073709551615UL, "saturate")
+}
+
+test "forsaken only with no station" {
+  let st = state(0, 0)
+  st.left = 10UL
+  debug_assert(st.forsaken(14UL, 5UL) == Some(1UL) && st.forsaken(15UL, 5UL) == Some(0UL), "none came back")
+  st.station = true
+  debug_assert(st.forsaken(100UL, 5UL).is_none(), "a station is there")
+  st.station = false
+  st.exiting = true
+  debug_assert(st.forsaken(100UL, 5UL).is_none(), "it ended")
 }

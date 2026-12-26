@@ -506,79 +506,10 @@ fn bus_int64(n : Int64) -> codec::Json {
 }
 
 ///|
-/// Keep only the positions and wire lengths of compound fields beside the view that owns them.
-/// The subscription must still hold this exact head before another frame can use them.
-struct ChatSizes {
-  bus : Int
-  generation : Int
-  id : Int64
-  conn : Int64
-  auth : Int
-  fields : collections::OrderedMap[String, (Int, Int)]
-}
-
-///|
-fn previous_chat(s : Sub, id : Int64, conn : Int64, auth : Int) -> Option[(codec::Json, core_bus::TypedChatView, ChatSizes)] {
-  guard s.version > 0 && s.value_generation == client.generation && s.value is Some(head) else { return None }
-  let mut i = typed_heads.length() - 1
-  while i >= 0 {
-    let entry = typed_heads[i]
-    if physical_equal(entry.0, head) {
-      guard entry.1 is core_bus::TypedView::Chat(view) && entry.2 is Some(sizes) else { return None }
-      if sizes.bus == core_bus_gen.v && sizes.generation == client.generation && sizes.id == id &&
-      sizes.conn == conn && sizes.auth == auth {
-        return Some((head, view, sizes))
-      }
-      return None
-    }
-    i -= 1
-  }
-  None
-}
-
-///|
-/// Each head needs a new identity for typed_of. Its children are read-only. A preview can
-/// change when preview_frame reads the bytes beside it, so always decode that field again.
-fn chat_head_sized(frame : core_bus::CoreBusFrame, id : Int64, head : core_bus::BusJson, n : signals::Ref[Int]) -> (codec::Json, Option[ChatSizes]) {
-  guard head is core_bus::BusJson::Obj(fields) && core_bus_gen.v > 0 &&
-  frame.conn is Some(conn) && conn > 0L && conn == client.conn_id && frame.auth_gen is Some(auth) &&
-  collections::ordered_map_get_mapkey(client.subs, id.to_int()) is Some(s) && s.id.to_int64() == id &&
-  !s.ending && !s.masked && topic_name(s.topic) == "chat" && client.frame_wire_check(frame, s) is WireCheck::Fresh else {
-    return (bus_json_sized(head, n), None)
-  }
-  let prev = previous_chat(s, id, conn, auth)
-  let sizes = ChatSizes::{ bus: core_bus_gen.v, generation: client.generation, id, conn, auth, fields: collections::ordered_map_new_str() }
-  let start = n.v
-  n.v += if fields.length() > 0 { fields.length() + 1 } else { 2 }
-  let out : collections::OrderedMap[String, codec::Json] = collections::ordered_map_with_capacity_str(fields.length())
-  for i, f in fields {
-    let (key, raw) = f
-    n.v += key.length() + 3
-    let before = n.v
-    let compound = key != "inlinePreviews" && (raw is core_bus::BusJson::Obj(_) || raw is core_bus::BusJson::Arr(_))
-    if compound && prev is Some((codec::Json::Object(old), view, lengths)) &&
-    collections::ordered_map_get_mapkey(lengths.fields, key) is Some((at, len)) && view.head is core_bus::BusJson::Obj(was) &&
-    physical_equal(was[at].1, raw) && collections::ordered_map_get_mapkey(old, key) is Some(value) {
-      collections::ordered_map_set_mapkey(out, key, value)
-      n.v += len
-    } else {
-      collections::ordered_map_set_mapkey(out, key, bus_json_sized(raw, n))
-    }
-    if out.length() != i + 1 {
-      // A repeated wire key has no unique position in the decoded object.
-      n.v = start
-      return (bus_json_sized(head, n), None)
-    }
-    if compound { sizes.fields.set(key, (i, n.v - before)) }
-  }
-  (codec::Json::Object(out), Some(sizes))
-}
-
-///|
 /// Typed view `view` come with value `head` (bus_frame_to_wire): found by it from now on (typed_of), and the views no
 /// subscription holds let go of past the most kept (on the core's thread: core_bus::release_view).
-fn typed_came(head : codec::Json, view : core_bus::TypedView, sizes : Option[ChatSizes]) -> Unit {
-  typed_heads.push((head, view, sizes))
+fn typed_came(head : codec::Json, view : core_bus::TypedView) -> Unit {
+  typed_heads.push((head, view))
   typed_prune(typed_kept_most)
 }
 
@@ -599,7 +530,7 @@ fn typed_prune(most : Int) -> Unit {
   if loose <= most {
     return
   }
-  let rest : Array[(codec::Json, core_bus::TypedView, Option[ChatSizes])] = []
+  let rest : Array[(codec::Json, core_bus::TypedView)] = []
   for i in 0..<n {
     if !held[i] && loose > most {
       loose -= 1
@@ -624,7 +555,7 @@ fn typed_view_unsanitized(view : core_bus::TypedView) -> Bool {
 
 /// Whether typed view entry `e` is sensitive (`core_bus::view_is_sensitive`) or unsanitized and nothing holds its
 /// value: no subscription, nor the message left parsed for its frame (`parsed_left`).
-fn typed_sensitive_loose(e : (codec::Json, core_bus::TypedView, Option[ChatSizes])) -> Bool {
+fn typed_sensitive_loose(e : (codec::Json, core_bus::TypedView)) -> Bool {
   (core_bus::view_is_sensitive(e.1) || typed_view_unsanitized(e.1)) && !client.holds_value(e.0) &&
   !(parsed_left.v is Some((_, codec::Json::Object(m), _)) && collections::ordered_map_get_mapkey(m, "value") is Some(v) && physical_equal(v, e.0))
 }
@@ -637,12 +568,12 @@ fn sanitize_kept_typed(name : String, value : codec::Json) -> codec::Json {
   match typed_of(value) {
     Some(core_bus::TypedView::Station(sv)) if core_bus::typed_station_needs_sanitize(sv) => {
       let fresh = view_mark()
-      typed_came(fresh, core_bus::TypedView::Station(core_bus::typed_station_sanitize_kept(sv)), Option::None)
+      typed_came(fresh, core_bus::TypedView::Station(core_bus::typed_station_sanitize_kept(sv)))
       fresh
     }
     Some(core_bus::TypedView::StationPart(sp)) if core_bus::typed_station_part_needs_sanitize(sp) => {
       let fresh = view_mark()
-      typed_came(fresh, core_bus::TypedView::StationPart(core_bus::typed_station_part_sanitize_kept(sp)), Option::None)
+      typed_came(fresh, core_bus::TypedView::StationPart(core_bus::typed_station_part_sanitize_kept(sp)))
       fresh
     }
     _ => value
@@ -685,7 +616,7 @@ fn typed_prune_sensitive() -> Unit {
   if !collections::arr_iter(typed_heads).any(typed_sensitive_loose) {
     return
   }
-  let rest : Array[(codec::Json, core_bus::TypedView, Option[ChatSizes])] = []
+  let rest : Array[(codec::Json, core_bus::TypedView)] = []
   for e in typed_heads {
     if typed_sensitive_loose(e) {
       core_bus::release_view(e.1)
@@ -703,7 +634,7 @@ fn typed_rekey(was : codec::Json, now : codec::Json) -> Unit {
   let mut i = typed_heads.length() - 1
   while i >= 0 {
     if physical_equal(typed_heads[i].0, was) {
-      typed_heads[i] = (now, typed_heads[i].1, typed_heads[i].2)
+      typed_heads[i] = (now, typed_heads[i].1)
       return
     }
     i -= 1
@@ -790,21 +721,9 @@ fn bus_frame_sized(frame : core_bus::CoreBusFrame) -> (codec::Json, Int) {
     // (a typed view: its value what it says beside its rows, the view found by it, typed_of)
     core_bus::CoreFrameKind::Typed(id, view) => {
       m.set("id", bus_int64(id))
-      let (head, sizes) = match view {
-        core_bus::TypedView::Chats(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::JobLog(_) | core_bus::TypedView::ChatThings(_) | core_bus::TypedView::UsageWorkload(_) | core_bus::TypedView::Usage(_) | core_bus::TypedView::UsageRecap(_) | core_bus::TypedView::StationMove(_) | core_bus::TypedView::ProfilesOverview(_) | core_bus::TypedView::ModelCache(_) | core_bus::TypedView::Fleet(_) | core_bus::TypedView::StationUpdates(_) | core_bus::TypedView::Presets(_) | core_bus::TypedView::Preset(_) | core_bus::TypedView::OtherPresets(_) | core_bus::TypedView::StationNet(_) | core_bus::TypedView::StationDiag(_) | core_bus::TypedView::Hub(_) | core_bus::TypedView::Doing(_) | core_bus::TypedView::Downloads(_) | core_bus::TypedView::ConnectFlow(_) | core_bus::TypedView::ProfileFlow(_) | core_bus::TypedView::SlackTokens(_) | core_bus::TypedView::AgentEnvForm(_) | core_bus::TypedView::ConnectCandidates(_) | core_bus::TypedView::WsRecords(_) | core_bus::TypedView::StationRecords(_) | core_bus::TypedView::Connects(_) | core_bus::TypedView::Connect(_) | core_bus::TypedView::Notices(_) | core_bus::TypedView::Archive(_) | core_bus::TypedView::Changelog(_) | core_bus::TypedView::LinkRooms(_) | core_bus::TypedView::VaultItems(_) | core_bus::TypedView::VaultUses(_) | core_bus::TypedView::Drive(_) | core_bus::TypedView::Handover(_) | core_bus::TypedView::StationPart(_) | core_bus::TypedView::Station(_) | core_bus::TypedView::History(_) => (view_mark(), None)
-        core_bus::TypedView::Search(snap) => (bus_json_sized(snap.head, n), None)
-        core_bus::TypedView::ChatSearch(snap) => (bus_json_sized(snap.head, n), None)
-        // (a chat's letters: each read into JSON only as it shows, sfbase's LetterChat::letter_at)
-        core_bus::TypedView::ChatLetters(snap) => (bus_json_sized(snap.head, n), None)
-        // (a chat's messages read into JSON only as they show: what they would have been counted, as the core says)
-        core_bus::TypedView::Chat(snap) => {
-          let h = chat_head_sized(frame, id, snap.head, n)
-          n.v += snap.messages_bytes
-          h
-        }
-      }
-      typed_came(head, view, sizes)
+      let head = view_mark()
+      if head is codec::Json::String(s) { n.v += s.length() + 2 }
+      typed_came(head, view)
       m.set("value", head)
     }
   }

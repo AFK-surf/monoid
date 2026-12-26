@@ -1,40 +1,27 @@
-// A chat's agent as its page reads it (`ChatAgent` of `client/core-ts/src/shapes/history.ts`), made of the agent its row
-// lists (`client/core-ts/src/views/views.ts` `agent(…, forChat)` by `#rowAgent`: the row's agent, the row's `connect`
-// put on it), its session said as `client/core-ts/src/present.ts` `session` says it (`statusOf`, `markOf`, `waiting`,
-// `watching`, `client/core-ts/src/format.ts` `statusText`, `processText`, `failureText`, `efforts`, `cleanText`) and
-// every field shaped as `Session` and `ChatAgent` say, nothing more and nothing left out: what `conform` would strip or
-// fill in is neither here. What is read of the station's overview (`connect`, `profile`, `account`, `attention` and the
-// speed mark, `views.ts` `agent(…, forChat)`), and the model's short name, are the sync's (`ChatReads`).
+// A chat's agent as its page reads it (`ChatAgent` of `shared/shapes/chat.ts`), constructed directly as
+// `core_bus::TypedSession` / `core_bus::TypedChatAgent` with zero JSON object builders.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
+import "json"
 import "regex"
 import "session_state"
 
-/// What a chat's page is said with that this package does not hold: the model's short name (`model.ts`
-/// `shortIfShorter`), what the station's overview says of an agent (`overview_parts`: of its row's agent and the row's
-/// connect, the fields `fastText`, `connect`, `profile`, `account` and `attention` as `ChatAgent` shapes them, each
-/// left out where none is said), and the words of a
-/// message sent as a file (`client/core-ts/src/agy-file-input.ts` `AgyFileTexts.get`, by the path its station keeps
-/// that file at), with `agy_wanted` told of such a file whose words are not here (the path and the session to read it
-/// of, `views.ts` `#agyWords`).
+/// What a chat's page is said with that this package does not hold.
 pub struct ChatReads {
   pub model_display : (base_codec::Json) -> Option[AgentModelDisplay]
   pub model_short : (String) -> Option[String]
   pub overview_parts : (session_state::RawSession, Option[String]) -> Array[(String, base_codec::Json)]
   pub agy_text : (String) -> Option[String]
   pub agy_wanted : (String, Option[String]) -> Unit
-  /// The source chat of a foreign agent's letter and the workspace byline of a person.
   pub sent_message : (base_codec::Json, String) -> Option[(String, base_codec::Json, Bool)]
   pub person_by : (base_codec::Json) -> Option[base_codec::Json]
-  /// What the chat's agents said in Slack and heard from it (`views.ts` `#sentElsewhere`), given its agents as shown and
-  /// as its row has them, its own thread (`channel/threadTs`), its messages shown and whether it goes on before or
-  /// after them: `ChatSentElsewhere` items, each after the message it followed.
-  pub elsewhere : (Array[ShownChatAgent], Array[session_state::RawSession], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json]
-  /// Whether `author` is the viewer by their station Slack user IDs (`present.ts` `isViewer`).
+  pub elsewhere : (Array[ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[base_codec::Json]
   pub is_viewer : (String) -> Bool
-  /// Expand Slack `<@U…>` mentions in message text using the chat's connect bots, Slack names, and workspace members.
   pub expand_mentions : (String, Array[ShownChatAgent]) -> String
+  pub on_agent_jobs : (String, Array[base_codec::Json]) -> Unit
+  pub on_thread_times : (Option[Int64], Option[Int64]) -> Unit
 }
 
 /// Nothing said elsewhere known.
@@ -42,7 +29,7 @@ pub fn no_elsewhere(
   _a : Array[ShownChatAgent],
   _r : Array[session_state::RawSession],
   _o : Option[String],
-  _m : Array[base_codec::Json],
+  _m : Array[core_bus::TypedChatMessage],
   _more : Bool,
   _newer : Bool,
 ) -> Array[base_codec::Json] {
@@ -62,89 +49,11 @@ pub fn ChatReads::none() -> ChatReads {
     elsewhere: no_elsewhere,
     is_viewer: fn(_ : String) -> Bool { false },
     expand_mentions: fn(text : String, _ : Array[ShownChatAgent]) -> String { text },
+    on_agent_jobs: fn(_ : String, _ : Array[base_codec::Json]) -> Unit { () },
+    on_thread_times: fn(_ : Option[Int64], _ : Option[Int64]) -> Unit { () },
   }
 }
 
-// ── JSON read as the shapes read it ──
-
-fn ca_str(j : base_codec::Json, k : String) -> Option[String] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
-fn ca_bool(j : base_codec::Json, k : String) -> Option[Bool] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
-
-/// A whole number within `[least, most]` (a shape's `i64` / `u32`), as it was written.
-fn ca_whole(j : base_codec::Json, k : String, least : Double, most : Double) -> Option[base_codec::Json] {
-  match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Num(n, repr)) => if n == n.floor() && n >= least && n <= most { Some(base_codec::Json::Num(n, repr)) } else { None }
-    _ => None
-  }
-}
-
-let CA_I64_MOST : Double = 9007199254740991.0
-
-fn ca_i64(j : base_codec::Json, k : String) -> Option[base_codec::Json] {
-  ca_whole(j, k, -CA_I64_MOST, CA_I64_MOST)
-}
-
-/// An object of a shape that leaves out what is none (not `keepNone`): fields whose value is null are not said.
-fn ca_obj(fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  for i in 0..<fields.length() {
-    match fields[i].1 {
-      base_codec::Json::Null => ()
-      _ => out.push(fields[i])
-    }
-  }
-  base_codec::json_obj(out)
-}
-
-fn ca_opt(v : Option[base_codec::Json]) -> base_codec::Json {
-  match v {
-    Some(x) => x
-    None => base_codec::json_null()
-  }
-}
-
-fn ca_opt_str(v : Option[String]) -> base_codec::Json {
-  match v {
-    Some(s) => base_codec::json_str(s)
-    None => base_codec::json_null()
-  }
-}
-
-fn ca_opt_bool(v : Option[Bool]) -> base_codec::Json {
-  match v {
-    Some(b) => base_codec::json_bool(b)
-    None => base_codec::json_null()
-  }
-}
-
-/// A list of strings: none where it is not one, or holds anything else.
-fn ca_strings(v : Option[base_codec::Json]) -> Option[Array[base_codec::Json]] {
-  match v {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(_) => ()
-          _ => return None
-        }
-      }
-      Some(xs)
-    }
-    _ => None
-  }
-}
-
-/// `nonEmpty`: a string with something besides white space, trimmed.
 fn ca_non_empty(v : Option[base_codec::Json]) -> Option[String] {
   match v {
     Some(base_codec::Json::Str(s)) => {
@@ -155,133 +64,77 @@ fn ca_non_empty(v : Option[base_codec::Json]) -> Option[String] {
   }
 }
 
-// ── the shapes a session carries (`client/core-ts/src/shapes/common.ts`, `history.ts`) ──
-
-/// `TurnAbout`: none where any field is missing.
-fn ca_turn_about(v : Option[base_codec::Json]) -> base_codec::Json {
+fn ca_turn_about(v : Option[base_codec::Json]) -> Option[core_bus::TypedTurnAbout] {
   match v {
-    Some(a) => {
-      let thread = ca_i64(a, "thread")
-      let seq = ca_i64(a, "seq")
-      let ts = ca_str(a, "ts")
-      match (thread, seq, ts) {
-        (Some(t), Some(s), Some(x)) => ca_obj([("thread", t), ("seq", s), ("ts", base_codec::json_str(x))])
-        _ => base_codec::json_null()
-      }
+    Some(a) => match (tv_i64(a, "thread"), tv_i64(a, "seq"), tv_str(a, "ts")) {
+      (Some(thread), Some(seq), Some(ts)) => Some(core_bus::TypedTurnAbout::{ thread, seq, ts })
+      _ => None
     }
-    None => base_codec::json_null()
+    None => None
   }
 }
 
-/// `TurnSummary`: what a summary says of its last turn (its outcome and times are read by the status, not said).
-fn ca_turn_summary(v : Option[base_codec::Json]) -> base_codec::Json {
-  let t = match v {
-    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
-    _ => return base_codec::json_null()
-  }
-  let kind = match ca_str(t, "kind") {
-    Some(k) => k
-    None => return base_codec::json_null()
-  }
-  ca_obj([
-    ("id", ca_opt_str(ca_str(t, "id"))),
-    ("kind", base_codec::json_str(kind)),
-    ("ending", ca_opt_str(ca_str(t, "ending"))),
-    ("need", ca_opt_str(ca_str(t, "need"))),
-    ("about", ca_turn_about(base_codec::json_get(t, "about"))),
-    ("detail", ca_opt_str(ca_str(t, "detail"))),
-  ])
-}
-
-/// `PersonShown`.
-fn ca_person_shown(v : Option[base_codec::Json]) -> base_codec::Json {
+fn ca_turn_summary(v : Option[base_codec::Json]) -> Option[core_bus::TypedTurnSummary] {
   match v {
-    Some(p) =>
-    match (ca_str(p, "name"), ca_str(p, "display"), ca_bool(p, "mine")) {
-      (Some(n), Some(d), Some(m)) =>
-      ca_obj([
-        ("name", base_codec::json_str(n)),
-        ("display", base_codec::json_str(d)),
-        ("picture", ca_opt_str(ca_str(p, "picture"))),
-        ("mine", base_codec::json_bool(m)),
-      ])
-      _ => base_codec::json_null()
+    Some(t) => match tv_str(t, "kind") {
+      Some(kind) => Some(core_bus::TypedTurnSummary::{
+        id: tv_str(t, "id"),
+        kind,
+        ending: tv_str(t, "ending"),
+        need: tv_str(t, "need"),
+        about: ca_turn_about(base_codec::json_get(t, "about")),
+        detail: tv_str(t, "detail"),
+      })
+      None => None
     }
-    None => base_codec::json_null()
+    None => None
   }
 }
 
-/// `Creator`.
-fn ca_creator(v : Option[base_codec::Json]) -> base_codec::Json {
+fn ca_person_shown(v : Option[base_codec::Json]) -> Option[core_bus::TypedChatPersonShown] {
   match v {
-    Some(c) =>
-    match (ca_str(c, "id"), ca_str(c, "name"), ca_str(c, "via")) {
-      (Some(id), Some(n), Some(via)) =>
-      ca_obj([
-        ("id", base_codec::json_str(id)),
-        ("name", base_codec::json_str(n)),
-        ("email", ca_opt_str(ca_str(c, "email"))),
-        ("via", base_codec::json_str(via)),
-        ("picture", ca_opt_str(ca_str(c, "picture"))),
-        ("shown", ca_person_shown(base_codec::json_get(c, "shown"))),
-      ])
-      _ => base_codec::json_null()
+    Some(p) => match (tv_str(p, "name"), tv_str(p, "display"), tv_bool(p, "mine")) {
+      (Some(name), Some(display), Some(mine)) => Some(core_bus::TypedChatPersonShown::{
+        name,
+        display,
+        picture: tv_str(p, "picture"),
+        mine,
+      })
+      _ => None
     }
-    None => base_codec::json_null()
+    None => None
   }
 }
 
-/// `Watching`.
-fn ca_watching(v : Option[base_codec::Json]) -> base_codec::Json {
+fn ca_creator(v : Option[base_codec::Json]) -> Option[core_bus::TypedChatCreator] {
   match v {
-    Some(w) =>
-    match (ca_strings(base_codec::json_get(w, "names")), ca_i64(w, "since"), ca_i64(w, "at")) {
-      (Some(names), Some(since), Some(at)) => ca_obj([("names", base_codec::json_arr(names)), ("since", since), ("at", at)])
-      _ => base_codec::json_null()
+    Some(c) => match (tv_str(c, "id"), tv_str(c, "name"), tv_str(c, "via")) {
+      (Some(id), Some(name), Some(via)) => Some(core_bus::TypedChatCreator::{
+        id,
+        name,
+        email: tv_str(c, "email"),
+        via,
+        picture: tv_str(c, "picture"),
+        shown: ca_person_shown(base_codec::json_get(c, "shown")),
+      })
+      _ => None
     }
-    None => base_codec::json_null()
+    None => None
   }
 }
 
-/// `Stamp` (`keepNone`, all of it said).
-fn ca_stamp(s : base_codec::Json) -> Option[base_codec::Json] {
-  let at = match base_codec::json_get(s, "at") {
-    Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r)
-    _ => return None
-  }
-  match (ca_str(s, "ago"), ca_str(s, "full"), ca_str(s, "until"), ca_bool(s, "past")) {
-    (Some(ago), Some(full), Some(until), Some(past)) =>
-    Some(base_codec::json_obj([
-      ("at", at),
-      ("ago", base_codec::json_str(ago)),
-      ("full", base_codec::json_str(full)),
-      ("until", base_codec::json_str(until)),
-      ("past", base_codec::json_bool(past)),
-    ]))
-    _ => None
-  }
-}
-
-/// `time`: its times in words by field, a map of `Stamp`; none where any is not one.
-fn ca_times(v : Option[base_codec::Json]) -> base_codec::Json {
+fn ca_watching(v : Option[base_codec::Json]) -> Option[core_bus::TypedWatching] {
   match v {
-    Some(base_codec::Json::Obj(fields)) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<fields.length() {
-        match ca_stamp(fields[i].1) {
-          Some(s) => out.push((fields[i].0, s))
-          None => return base_codec::json_null()
-        }
-      }
-      base_codec::json_obj(out)
+    Some(w) => match (tv_rows_str(base_codec::json_get(w, "names")), tv_i64(w, "since"), tv_i64(w, "at")) {
+      (Some(names), Some(since), Some(at)) => Some(core_bus::TypedWatching::{ names, since, at })
+      _ => None
     }
-    _ => base_codec::json_null()
+    None => None
   }
 }
 
 // ── `format.ts` ──
 
-/// `statusText`: a status in words, and its tone.
 fn status_words(status : String, lang : String) -> (String, String) {
   match status {
     "running" => (i18n::tr(lang, "core-logic.format.status.running"), "accent")
@@ -296,7 +149,6 @@ fn status_words(status : String, lang : String) -> (String, String) {
   }
 }
 
-/// `processText`.
 fn process_words(process : String, lang : String) -> String {
   if process == "running" {
     i18n::tr(lang, "core-logic.format.process.running")
@@ -307,7 +159,6 @@ fn process_words(process : String, lang : String) -> String {
   }
 }
 
-/// `reasoning.ts` `fallback`: how hard a runtime's models can think, lowest first.
 pub fn reasoning_fallback(runtime : String) -> Array[String] {
   match runtime {
     "codex" => ["minimal", "low", "medium", "high", "xhigh"]
@@ -326,15 +177,12 @@ fn ca_re(pat : String) -> regex::Regex {
   }
 }
 
-// (`\w` as JavaScript reads it: ASCII alone)
 let g_ca_limit : regex::Regex = ca_re("(?i)\\breached your ([A-Za-z0-9_.\\- ]+?) limit\\b")
 let g_ca_not_model : regex::Regex = ca_re("(?i)\\b(?:usage|session|weekly|daily|monthly|spend|rate|[0-9]+[- ]hour)\\b")
 
-/// `modelLimitOf`: the model whose own allowance a limit was, as the runtime named it.
 fn model_limit_of(text : String) -> Option[String] {
   match g_ca_limit.captures(text) {
-    Some(c) =>
-    match c.get(1) {
+    Some(c) => match c.get(1) {
       Some(m) => {
         let name = nv_trim(m.as_str())
         if name.length() > 0 && !g_ca_not_model.is_match(name) { Some(name) } else { None }
@@ -345,15 +193,13 @@ fn model_limit_of(text : String) -> Option[String] {
   }
 }
 
-/// `failureText`: why a turn failed, in words, from its `detail`.
 pub fn failure_text(detail : String, lang : String) -> String {
   let head = match detail.index_of(":") {
     i if i >= 0 => detail.slice(0, i)
     _ => detail
   }
   match nv_trim(head) {
-    "rate_limit" =>
-    match model_limit_of(detail) {
+    "rate_limit" => match model_limit_of(detail) {
       Some(model) => i18n::tr(lang, "core-logic.format.failure.model_limit", args=[("model", model)])
       None => i18n::tr(lang, "core-logic.format.failure.rate_limit")
     }
@@ -370,19 +216,15 @@ pub fn failure_text(detail : String, lang : String) -> String {
   }
 }
 
-// Unicode's White_Space, as Rust's `char::is_whitespace` (`client/core-ts/src/whitespace.ts`).
 let g_ca_ws : regex::Regex = ca_re("[\\t\\n\\x0B\\x0C\\r \\u{85}\\u{A0}\\u{1680}\\u{2000}-\\u{200A}\\u{2028}\\u{2029}\\u{202F}\\u{205F}\\u{3000}]+")
 let g_ca_mention_id : regex::Regex = ca_re("^[A-Z0-9]+$")
 
-/// `titles.ts` `withoutMentions`: `<@U123>` mentions taken out.
 fn without_mentions(text : String) -> String {
   let mut out = ""
   let mut rest = text
   while true {
     let at = rest.index_of("<@")
-    if at < 0 {
-      break
-    }
+    if at < 0 { break }
     out = out + rest.slice(0, at)
     let after = rest.slice(at + 2, rest.length())
     let end = after.index_of(">")
@@ -396,63 +238,43 @@ fn without_mentions(text : String) -> String {
   out + rest
 }
 
-/// `format.ts` `cleanText`: mentions out, white space made single spaces.
 pub fn clean_text(text : String) -> String {
   let words = g_ca_ws.split(without_mentions(text))
   let kept : Array[String] = []
-  for i in 0..<words.length() {
-    if words[i].length() > 0 {
-      kept.push(words[i])
-    }
+  for w in words {
+    if w.length() > 0 { kept.push(w) }
   }
-  let mut out = ""
-  for i in 0..<kept.length() {
-    if i > 0 {
-      out = out + " "
-    }
-    out = out + kept[i]
-  }
-  out
+  kept.join(" ")
 }
 
 // ── `present.ts` ──
 
-/// `statusOf`: where a session stands in words, its tone, what leads the words and what follows the lead.
 fn status_of(raw : session_state::RawSession, lang : String) -> (String, String, Option[String], String) {
   let s = raw.as_json()
   let status = session_state::shown_status(raw)
   let (words, tone) = status_words(status, lang)
   let mut text = words
-  let turn = match base_codec::json_get(s, "lastTurn") {
-    Some(t) => t
-    None => base_codec::json_null()
-  }
+  let turn = base_codec::json_get(s, "lastTurn").unwrap_or(base_codec::Json::Null)
   let said = fn(k : String) -> Option[String] { ca_non_empty(base_codec::json_get(turn, k)) }
   let mut lead : Option[String] = None
   let mut rest = ""
   if status == "block" {
-    match said("need") {
-      Some(need) => {
-        text = i18n::tr(lang, "core-views.present.need_help", args=[("need", need)])
-        rest = need
-      }
-      None => ()
+    if let Some(need) = said("need") {
+      text = i18n::tr(lang, "core-views.present.need_help", args=[("need", need)])
+      rest = need
     }
     lead = Some("need")
   } else if status == "final" {
-    match said("need") {
-      Some(done) => {
-        text = i18n::tr(lang, "core-views.present.done_with", args=[("done", done)])
-        rest = done
-      }
-      None => ()
+    if let Some(done) = said("need") {
+      text = i18n::tr(lang, "core-views.present.done_with", args=[("done", done)])
+      rest = done
     }
     lead = Some("done")
   } else if status == "failed" {
     let why = if session_state::failed_start(raw) {
       i18n::tr(lang, "station.notice.cannotStart")
     } else {
-      failure_text(match said("detail") { Some(d) => d; None => "" }, lang)
+      failure_text(said("detail").unwrap_or(""), lang)
     }
     text = i18n::tr(lang, "core-views.present.failed", args=[("why", why)])
   }
@@ -468,25 +290,16 @@ fn status_of(raw : session_state::RawSession, lang : String) -> (String, String,
       }
     }
     lead = Some(if watched { "watch" } else { "wait" })
-    rest = if watched {
-      text
-    } else {
-      match what {
-        Some(w) => w
-        None => ""
-      }
-    }
+    rest = if watched { text } else { what.unwrap_or("") }
   }
   (text, tone, lead, rest)
 }
 
-/// `present.ts` `agentStated`'s words: where a session stands in words, what leads them and what follows the lead.
 pub fn agent_status(s : session_state::RawSession, lang : String) -> (String, Option[String], String) {
   let (text, _, lead, rest) = status_of(s, lang)
   (text, lead, rest)
 }
 
-/// `badgeText`.
 fn badge_words(b : String, lang : String) -> String {
   if b == "block" {
     i18n::tr(lang, "core-views.present.badge.block")
@@ -497,8 +310,6 @@ fn badge_words(b : String, lang : String) -> String {
   }
 }
 
-/// `session`: an agent's session with what the clients show of it, shaped as `Session`. `connect`: its row's, put on
-/// it where the row says one (`#rowAgent`).
 pub struct CompactionMetrics {
   pub total : Int
   pub recent : Int
@@ -508,8 +319,6 @@ pub struct CompactionMetrics {
 
 let COMPACTION_RECENT_MS : Double = 10800000.0
 
-/// How many times a session's runtime session compacted its context (`compactions`), 0 where none: what the chat's
-/// session says, without reading its times as the agent card's `compaction_metrics` does.
 pub fn compaction_total(session : base_codec::Json) -> Int {
   match base_codec::json_get(session, "compactions") {
     Some(base_codec::Json::Num(n, _)) if n > 0.0 => (n + 0.5).floor().to_int()
@@ -517,17 +326,13 @@ pub fn compaction_total(session : base_codec::Json) -> Int {
   }
 }
 
-/// Compaction count, 3-hour recent frequency, average interval, and tension level (`amber` / `red`) for a session.
 pub fn compaction_metrics(session : base_codec::Json, now : Double) -> CompactionMetrics {
   let total = compaction_total(session)
   let times : Array[Double] = []
   match base_codec::json_get(session, "compactionTimes") {
     Some(base_codec::Json::Arr(items)) => {
       for item in items {
-        match item {
-          base_codec::Json::Num(d, _) => times.push((d + 0.5).floor())
-          _ => ()
-        }
+        if item is base_codec::Json::Num(d, _) { times.push((d + 0.5).floor()) }
       }
       for i in 1..<times.length() {
         let mut j = i
@@ -535,7 +340,7 @@ pub fn compaction_metrics(session : base_codec::Json, now : Double) -> Compactio
           let tmp = times[j]
           times[j] = times[j - 1]
           times[j - 1] = tmp
-          j = j - 1
+          j -= 1
         }
       }
     }
@@ -545,9 +350,7 @@ pub fn compaction_metrics(session : base_codec::Json, now : Double) -> Compactio
   if now > 0.0 {
     let cutoff = now - COMPACTION_RECENT_MS
     for ts in times {
-      if ts >= cutoff {
-        recent += 1
-      }
+      if ts >= cutoff { recent += 1 }
     }
   }
   let avg_minutes : Option[Double] = if times.length() >= 2 {
@@ -568,56 +371,47 @@ pub fn compaction_metrics(session : base_codec::Json, now : Double) -> Compactio
   } else {
     None
   }
-  CompactionMetrics::{ total: total, recent: recent, avg_minutes: avg_minutes, level: level }
+  CompactionMetrics::{ total, recent, avg_minutes, level }
 }
 
-/// A session as the clients show it (`Session`): its status in words, its turn cut to a `TurnSummary`. Never a
-/// `RawSession`.
+/// A session as the clients show it (`Session`).
 pub struct ShownSession {
-  priv json : base_codec::Json
+  priv typed : core_bus::TypedSession
+}
+
+pub fn ShownSession::as_typed(self : ShownSession) -> core_bus::TypedSession {
+  self.typed
 }
 
 pub fn ShownSession::as_json(self : ShownSession) -> base_codec::Json {
-  self.json
+  parse_json_or_null(core_bus::strip_null_fields(json::to_string(self.typed)))
 }
 
 pub fn session_shown(session : session_state::RawSession, connect : Option[String], env : ChatReads, lang : String = "zh") -> ShownSession {
   let (text, tone, lead, rest) = status_of(session, lang)
   let raw = session.as_json()
-  let runtime = match ca_str(raw, "runtime") {
-    Some(r) => r
-    None => "claude"
-  }
-  let m = ca_str(raw, "model")
+  let runtime = tv_str(raw, "runtime").unwrap_or("claude")
+  let m = tv_str(raw, "model")
   let title = match title_text(raw, "title") {
     Some(t) => t
-    None => chat_title_or_new(match ca_str(raw, "firstText") { Some(f) => Some(clean_text(f)); None => None }, lang)
+    None => chat_title_or_new(match tv_str(raw, "firstText") { Some(f) => Some(clean_text(f)); None => None }, lang)
   }
   let mark = session_state::badge_of_status(session_state::shown_status(session))
-  let effort = ca_str(raw, "effort")
-  let process = ca_str(raw, "process")
-  // (by hand, between turns, once there is a context: a station from before can do neither)
-  let actions = match base_codec::json_get(raw, "contextActions") {
-    Some(base_codec::Json::Arr(xs)) => xs
-    _ => []
-  }
-  let between = ca_str(raw, "runtimeSessionId").is_some() && process != Some("running") && ca_bool(raw, "running") != Some(true)
-  // (a turn still open that said it waits, as an Antigravity CLI one often goes on after it said so: the station stops
-  // it and clears once it ends)
+  let effort = tv_str(raw, "effort")
+  let process = tv_str(raw, "process")
+  let actions = j_arr(raw, "contextActions")
+  let between = tv_str(raw, "runtimeSessionId").is_some() && process != Some("running") && tv_bool(raw, "running") != Some(true)
   let last_turn = base_codec::json_get(raw, "lastTurn").unwrap_or(base_codec::Json::Null)
-  let waiting_open = ca_str(raw, "runtimeSessionId").is_some() &&
+  let waiting_open = tv_str(raw, "runtimeSessionId").is_some() &&
   last_turn is base_codec::Json::Obj(_) &&
   (match base_codec::json_get(last_turn, "endedAt") {
     None | Some(base_codec::Json::Null) => true
     _ => false
   }) &&
-  ca_str(last_turn, "declared") == Some("waiting")
+  tv_str(last_turn, "declared") == Some("waiting")
   let has_action = fn(a : String) -> Bool {
-    for i in 0..<actions.length() {
-      match actions[i] {
-        base_codec::Json::Str(x) => if x == a { return true }
-        _ => ()
-      }
+    for x in actions {
+      if x is base_codec::Json::Str(s) && s == a { return true }
     }
     false
   }
@@ -631,79 +425,62 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     None => None
   }
   let maker = match m {
-    Some(id) => if id.length() > 0 { match display { Some(d) => d.maker; None => maker_of_model(id, lang=lang) } } else { None }
-    None => None
-  }
-  let efforts : Array[base_codec::Json] = []
-  let levels = reasoning_fallback(runtime)
-  for i in 0..<levels.length() {
-    efforts.push(base_codec::json_str(levels[i]))
-  }
-  let key = match ca_str(raw, "key") {
-    Some(k) => k
-    None => ""
-  }
-  let pending = match ca_i64(raw, "pending") {
-    Some(p) => p
-    None => base_codec::json_int(0)
+    Some(id) if id.length() > 0 => match display { Some(d) => d.maker; None => maker_of_model(id, lang=lang) }
+    _ => None
   }
   let compactions = compaction_total(raw)
-  ShownSession::{ json: ca_obj([
-    ("key", base_codec::json_str(key)),
-    ("conv", ca_opt_str(ca_str(raw, "conv"))),
-    ("connect", ca_opt_str(match connect { Some(c) => Some(c); None => ca_str(raw, "connect") })),
-    ("scope", ca_opt_str(ca_str(raw, "scope"))),
-    ("title", ca_opt_str(ca_str(raw, "title"))),
-    ("createdBy", ca_opt_str(ca_str(raw, "createdBy"))),
-    ("creator", ca_creator(base_codec::json_get(raw, "creator"))),
-    ("runtime", base_codec::json_str(runtime)),
-    ("profile", ca_opt_str(ca_str(raw, "profile"))),
-    ("profilePinned", ca_opt_bool(ca_bool(raw, "profilePinned"))),
-    ("profiles", match ca_strings(base_codec::json_get(raw, "profiles")) { Some(xs) => base_codec::json_arr(xs); None => base_codec::json_null() }),
-    ("model", ca_opt_str(m)),
-    ("effort", ca_opt_str(effort)),
-    ("fast", ca_opt_bool(ca_bool(raw, "fast"))),
-    ("tui", ca_opt_bool(ca_bool(raw, "tui"))),
-    ("speed", ca_opt_str(ca_str(raw, "speed"))),
-    ("afresh", ca_opt_bool(ca_bool(raw, "afresh"))),
-    ("context", ca_opt(ca_whole(raw, "context", 0.0, 4294967295.0))),
-    ("workspace", ca_opt_str(ca_str(raw, "workspace"))),
-    ("running", ca_opt_bool(ca_bool(raw, "running"))),
-    ("createdAt", ca_opt(ca_i64(raw, "createdAt"))),
-    ("lastActiveAt", ca_opt(ca_i64(raw, "lastActiveAt"))),
-    ("process", base_codec::json_str(match process { Some(p) => p; None => "" })),
-    ("pending", pending),
-    ("lastTurn", ca_turn_summary(base_codec::json_get(raw, "lastTurn"))),
-    ("statusText", base_codec::json_str(text)),
-    ("statusLead", ca_opt_str(lead)),
-    ("statusRest", match lead { Some(_) => base_codec::json_str(rest); None => base_codec::json_null() }),
-    ("tone", base_codec::json_str(tone)),
-    ("mark", ca_opt_str(mark)),
-    ("badgeText", match mark { Some(b) => base_codec::json_str(badge_words(b, lang)); None => base_codec::json_null() }),
-    ("titleText", base_codec::json_str(title)),
-    ("agentText", base_codec::json_str(match display { Some(d) => d.label; None => format_agent_label(m, effort, lang=lang) })),
-    ("modelName", ca_opt_str(model_name)),
-    ("modelShort", ca_opt_str(model_short)),
-    ("maker", match maker { Some((id, _)) => ca_obj([("id", base_codec::json_str(id))]); None => base_codec::json_null() }),
-    ("runtimeText", base_codec::json_str(runtime_label(runtime))),
-    ("processText", match process { Some(p) => base_codec::json_str(process_words(p, lang)); None => base_codec::json_null() }),
-    ("efforts", base_codec::json_arr(efforts)),
-    ("canCompact", base_codec::json_bool(between && has_action("compact"))),
-    ("canClear", base_codec::json_bool((between || waiting_open) && has_action("clear"))),
-    // (going on afresh keeps the work, so a station that offers it does so whenever there is a context; one from
-    // before offers none, its afresh being a clear: present.ts `canAfresh`)
-    ("canAfresh", if has_action("afresh") && ca_str(raw, "runtimeSessionId").is_some() { base_codec::json_bool(true) } else { base_codec::json_null() }),
-    ("compactions", if compactions > 0 { base_codec::json_int(compactions) } else { base_codec::json_null() }),
-    ("time", ca_times(base_codec::json_get(raw, "time"))),
-    ("chat", ca_opt(ca_i64(raw, "chat"))),
-    ("description", ca_opt_str(ca_str(raw, "description"))),
-    ("current", ca_opt_bool(ca_bool(raw, "current"))),
-    ("watch", ca_watching(base_codec::json_get(raw, "watch"))),
-  ]) }
+  ShownSession::{ typed: core_bus::TypedSession::{
+    key: tv_str(raw, "key").unwrap_or(""),
+    conv: tv_str(raw, "conv"),
+    connect: match connect { Some(c) => Some(c); None => tv_str(raw, "connect") },
+    session_scope: tv_str(raw, "scope"),
+    title: tv_str(raw, "title"),
+    created_by: tv_str(raw, "createdBy"),
+    creator: ca_creator(base_codec::json_get(raw, "creator")),
+    runtime,
+    profile: tv_str(raw, "profile"),
+    profile_pinned: tv_bool(raw, "profilePinned"),
+    profiles: tv_rows_str(base_codec::json_get(raw, "profiles")),
+    model: m,
+    effort,
+    fast: tv_bool(raw, "fast"),
+    tui: tv_bool(raw, "tui"),
+    speed: tv_str(raw, "speed"),
+    afresh: tv_bool(raw, "afresh"),
+    context: tv_u32(raw, "context"),
+    workspace: tv_str(raw, "workspace"),
+    running: tv_bool(raw, "running"),
+    created_at: tv_i64(raw, "createdAt"),
+    last_active_at: tv_i64(raw, "lastActiveAt"),
+    process: process.unwrap_or(""),
+    pending: tv_i64(raw, "pending").unwrap_or(0L),
+    last_turn: ca_turn_summary(base_codec::json_get(raw, "lastTurn")),
+    status_text: text,
+    status_lead: lead,
+    status_rest: if lead.is_some() { Some(rest) } else { None },
+    tone,
+    mark,
+    badge_text: match mark { Some(b) => Some(badge_words(b, lang)); None => None },
+    title_text: title,
+    agent_text: match display { Some(d) => d.label; None => format_agent_label(m, effort, lang=lang) },
+    model_name,
+    model_short,
+    maker: match maker { Some((id, _)) => Some(core_bus::TypedMaker::{ id }); None => None },
+    runtime_text: runtime_label(runtime),
+    process_text: match process { Some(p) => Some(process_words(p, lang)); None => None },
+    efforts: core_bus::Rows::of(reasoning_fallback(runtime)),
+    can_compact: Some(between && has_action("compact")),
+    can_clear: Some((between || waiting_open) && has_action("clear")),
+    can_afresh: if has_action("afresh") && tv_str(raw, "runtimeSessionId").is_some() { Some(true) } else { None },
+    compactions: if compactions > 0 { Some(compactions.to_int64()) } else { None },
+    time: tv_stamp_map(base_codec::json_get(raw, "time")),
+    chat: tv_i64(raw, "chat"),
+    description: tv_str(raw, "description"),
+    current: tv_bool(raw, "current"),
+    watch: ca_watching(base_codec::json_get(raw, "watch")),
+  } }
 }
 
-/// Parse an epoch-seconds timestamp string (e.g. `"1798178718.953005"`) into milliseconds when it looks like a
-/// real Unix epoch (`>= 1000000000` seconds). Non-epoch ids like `"1.2"` or `"ts9"` return `None`.
 fn parse_epoch_ts_ms(ts : String) -> Option[Int64] {
   let n = ts.length()
   if n == 0 { return None }
@@ -743,175 +520,165 @@ fn parse_epoch_ts_ms(ts : String) -> Option[Int64] {
   Some(secs * 1000L + ms)
 }
 
-/// `waiting`: while it waits on work it started, since when, for how long at most, and for what in words.
-fn agent_wait(raw : session_state::RawSession, lang : String) -> base_codec::Json {
+fn agent_wait(raw : session_state::RawSession, lang : String) -> Option[core_bus::TypedAgentWait] {
   if session_state::is_session_watching(raw) || !session_state::is_session_waiting(raw) {
-    return base_codec::json_null()
+    return None
   }
   let turn = match base_codec::json_get(raw.as_json(), "lastTurn") {
     Some(t) => t
-    None => return base_codec::json_null()
+    None => return None
   }
-  let ended_at = match ca_i64(turn, "endedAt") {
+  let ended_at = match tv_i64(turn, "endedAt") {
     Some(x) => x
-    None => return base_codec::json_null()
+    None => return None
   }
   let text = match ca_non_empty(base_codec::json_get(turn, "waitFor")) {
     Some(w) => i18n::tr(lang, "core-views.present.waiting_for", args=[("what", w)])
     None => i18n::tr(lang, "core-views.present.waiting")
   }
-  let detail = match ca_str(turn, "detail") { Some(d) => d; None => "" }
-  let indeterminate = ca_str(turn, "outcome") == Some("failed") &&
-  ca_str(turn, "declared") == Some("waiting") &&
+  let detail = tv_str(turn, "detail").unwrap_or("")
+  let indeterminate = tv_str(turn, "outcome") == Some("failed") &&
+  tv_str(turn, "declared") == Some("waiting") &&
   (detail.starts_with("borrow_not_lent:") || detail.starts_with("network:") || detail.starts_with("overloaded:") || detail == "overloaded")
   let since = if indeterminate {
     let about_ms = match base_codec::json_get(turn, "about") {
-      Some(about) => match ca_str(about, "ts") {
-        Some(ts) => parse_epoch_ts_ms(ts)
-        None => None
-      }
+      Some(about) => match tv_str(about, "ts") { Some(ts) => parse_epoch_ts_ms(ts); None => None }
       None => None
     }
-    match (about_ms, ended_at) {
-      (Some(a), base_codec::Json::Num(e, _)) if a < e.to_int64() => base_codec::json_int64(a)
+    match about_ms {
+      Some(a) if a < ended_at => a
       _ => ended_at
     }
   } else {
     ended_at
   }
-  let seconds = if indeterminate { base_codec::json_null() } else { ca_opt(ca_i64(turn, "waitSeconds")) }
-  ca_obj([("since", since), ("seconds", seconds), ("text", base_codec::json_str(text))])
+  let seconds = if indeterminate { None } else { tv_i64(turn, "waitSeconds") }
+  Some(core_bus::TypedAgentWait::{ since, seconds, text: Some(text) })
 }
 
-/// A chat's agent as its page reads it (`ChatAgent`), its session shaped as `Session` with its `lastTurn` cut to a
-/// `TurnSummary`: never a `RawSession`, so where a session stands is read of its projected `status`, `wait` and
-/// `session.statusLead` alone (`at_work`), never asked again of what was cut.
+/// A chat's agent as its page reads it (`ChatAgent`).
 pub struct ShownChatAgent {
-  priv json : base_codec::Json
+  priv typed : core_bus::TypedChatAgent
 }
 
-/// A `ChatAgent` a page holds (the `agents` of a `ChatView`).
-pub fn shown_chat_agent(json : base_codec::Json) -> ShownChatAgent {
-  ShownChatAgent::{ json: json }
+pub fn shown_chat_agent_typed(typed : core_bus::TypedChatAgent) -> ShownChatAgent {
+  ShownChatAgent::{ typed }
 }
 
-/// The agents a chat's page (`ChatView`) shows.
-pub fn shown_chat_agents_of_view(view : base_codec::Json) -> Array[ShownChatAgent] {
+pub fn shown_chat_agents_typed(agents : Array[ShownChatAgent]) -> core_bus::Rows[core_bus::TypedChatAgent] {
+  let out : Array[core_bus::TypedChatAgent] = []
+  for a in agents { out.push(a.typed) }
+  core_bus::Rows::of(out)
+}
+
+pub fn shown_chat_agents_of_view(view : core_bus::TypedChatView) -> Array[ShownChatAgent] {
   let out : Array[ShownChatAgent] = []
-  match base_codec::json_get(view, "agents") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for x in xs {
-        out.push(ShownChatAgent::{ json: x })
-      }
-    }
-    _ => ()
-  }
+  for a in view.agents.items { out.push(ShownChatAgent::{ typed: a }) }
   out
 }
 
-/// The agents as a `ChatView`'s `agents` sends them.
-pub fn shown_chat_agents_json(agents : Array[ShownChatAgent]) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for a in agents {
-    out.push(a.json)
-  }
-  out
+pub fn ShownChatAgent::as_typed(self : ShownChatAgent) -> core_bus::TypedChatAgent {
+  self.typed
 }
 
 pub fn ShownChatAgent::as_json(self : ShownChatAgent) -> base_codec::Json {
-  self.json
+  parse_json_or_null(core_bus::strip_null_fields(json::to_string(self.typed)))
 }
 
-/// Its session's `key`, `""` where it says none.
 pub fn ShownChatAgent::key(self : ShownChatAgent) -> String {
-  ca_str(base_codec::json_get(self.json, "session").unwrap_or(base_codec::Json::Null), "key").unwrap_or("")
+  self.typed.session.key
 }
 
-/// Its projected `status` (`shown_status` of the session it was made of), `""` where it says none.
 pub fn ShownChatAgent::status(self : ShownChatAgent) -> String {
-  ca_str(self.json, "status").unwrap_or("")
+  self.typed.status
 }
 
-/// Its session's `agentText`, `""` where it says none.
 pub fn ShownChatAgent::agent_text(self : ShownChatAgent) -> String {
-  ca_str(base_codec::json_get(self.json, "session").unwrap_or(base_codec::Json::Null), "agentText").unwrap_or("")
+  self.typed.session.agent_text
 }
 
-/// Its session's `model`.
 pub fn ShownChatAgent::model(self : ShownChatAgent) -> Option[String] {
-  j_opt_str(base_codec::json_get(self.json, "session").unwrap_or(base_codec::Json::Null), "model")
+  match self.typed.session.model {
+    Some(m) if m.length() > 0 => Some(m)
+    _ => None
+  }
 }
 
-/// Whether it is actively at work: queued, or running and neither waiting (`wait`) nor leading with a wait or a watch
-/// (`session.statusLead`), as `chat_agent_shown` projected them of its session whole.
 pub fn ShownChatAgent::at_work(self : ShownChatAgent) -> Bool {
-  let status = self.status()
-  if status == "queued" {
-    return true
-  }
-  if status != "running" {
-    return false
-  }
-  match base_codec::json_get(self.json, "wait") {
-    Some(base_codec::Json::Obj(_)) => return false
-    _ => ()
-  }
-  match ca_str(base_codec::json_get(self.json, "session").unwrap_or(base_codec::Json::Null), "statusLead") {
+  let status = self.typed.status
+  if status == "queued" { return true }
+  if status != "running" { return false }
+  if self.typed.wait.is_some() { return false }
+  match self.typed.session.status_lead {
     Some("wait") | Some("watch") => false
     _ => true
   }
 }
 
-/// A chat's agent as its page reads it (`ChatAgent`), of the agent its row lists (`raw`) and the row's `connect`.
-pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String], env : ChatReads, lang : String = "zh", jobs : Option[Array[base_codec::Json]] = None) -> ShownChatAgent {
-  let session = session_shown(raw, connect, env, lang=lang)
+pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String], env : ChatReads, lang : String = "zh", jobs : Option[Array[base_codec::Json]] = None, compact_jobs : Bool = false) -> ShownChatAgent {
+  let session = session_shown(raw, connect, env, lang=lang).as_typed()
   let status = session_state::shown_status(raw)
   let raw_json = raw.as_json()
-  // (its running turn's start: its last turn not ended)
   let since = match base_codec::json_get(raw_json, "lastTurn") {
-    Some(base_codec::Json::Obj(fs)) => {
-      let turn = base_codec::Json::Obj(fs)
-      match base_codec::json_get(turn, "endedAt") {
-        None | Some(base_codec::Json::Null) => ca_opt(base_codec::json_get(turn, "startedAt"))
-        _ => base_codec::json_null()
-      }
+    Some(turn) => match base_codec::json_get(turn, "endedAt") {
+      None | Some(base_codec::Json::Null) => tv_i64(turn, "startedAt")
+      _ => None
     }
-    _ => base_codec::json_null()
+    None => None
   }
   let parts = (env.overview_parts)(raw, connect)
-  let part = fn(k : String, none : base_codec::Json) -> base_codec::Json {
-    match base_codec::json_obj_get(parts, k) {
-      Some(v) => v
-      None => none
+  let connect_out = match base_codec::json_obj_get(parts, "connect") {
+    Some(c) => match tv_str(c, "name") { Some(name) => Some(core_bus::TypedAgentConnect::{ name }); None => None }
+    None => None
+  }
+  let profile_out = match base_codec::json_obj_get(parts, "profile") {
+    Some(p) => match tv_str(p, "name") {
+      Some(name) => Some(core_bus::TypedAgentProfile::{ name, quota: tv_quota(base_codec::json_get(p, "quota")) })
+      None => None
     }
+    None => None
   }
-  let out : Array[(String, base_codec::Json)] = [("session", session.as_json())]
-  match base_codec::json_obj_get(parts, "fastText") {
-    Some(base_codec::Json::Str(f)) => out.push(("fastText", base_codec::json_str(f)))
+  let account_out = match base_codec::json_obj_get(parts, "account") {
+    Some(a) => tv_runnable_profile(a)
+    None => None
+  }
+  let attention_out : Array[core_bus::TypedAttention] = []
+  match base_codec::json_obj_get(parts, "attention") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        if tv_attention(x) is Some(att) { attention_out.push(att) }
+      }
+    }
     _ => ()
   }
-  out.push(("status", base_codec::json_str(status)))
-  out.push(("badge", ca_opt_str(session_state::badge_of_status(status))))
-  out.push(("connect", part("connect", base_codec::json_null())))
-  out.push(("profile", part("profile", base_codec::json_null())))
-  out.push(("account", part("account", base_codec::json_null())))
-  out.push(("attention", part("attention", base_codec::json_arr([]))))
-  out.push(("since", since))
-  out.push(("wait", agent_wait(raw, lang)))
-  out.push(("started", base_codec::json_null()))
-  out.push(("jobs", base_codec::json_arr(jobs.unwrap_or(j_arr(raw_json, "jobs")))))
-  match ca_bool(raw_json, "stationAuto") {
-    Some(b) => out.push(("stationAuto", base_codec::json_bool(b)))
-    None => ()
+  let fast_text = match base_codec::json_obj_get(parts, "fastText") {
+    Some(base_codec::Json::Str(f)) => Some(f)
+    _ => None
   }
-  match base_codec::json_get(raw_json, "handoffStage") {
-    Some(base_codec::Json::Obj(fs)) => out.push(("handoffStage", base_codec::Json::Obj(fs)))
-    _ => ()
+  let raw_jobs_arr = jobs.unwrap_or(j_arr(raw_json, "jobs"))
+  let has_any_job = if compact_jobs {
+    (raw_jobs_arr.length() == 1 && match raw_jobs_arr[0] { base_codec::Json::Num(n, _) => n == 1.0; _ => false }) || tv_jobs(raw_jobs_arr).items.length() > 0
+  } else {
+    false
   }
-  ShownChatAgent::{ json: ca_obj(out) }
+  ShownChatAgent::{ typed: core_bus::TypedChatAgent::{
+    session,
+    fast_text,
+    status,
+    badge: session_state::badge_of_status(status),
+    connect: connect_out,
+    profile: profile_out,
+    account: account_out,
+    attention: core_bus::Rows::of(attention_out),
+    since,
+    wait: agent_wait(raw, lang),
+    started: None,
+    jobs: if compact_jobs { core_bus::Rows::of([]) } else { tv_jobs(raw_jobs_arr) },
+    has_jobs: if compact_jobs { Some(has_any_job) } else { None },
+    station_auto: tv_bool(raw_json, "stationAuto"),
+  } }
 }
 
-/// Whether a chat's agent as its page shows it is actively at work (`ShownChatAgent::at_work`).
 pub fn shown_agent_at_work(agent : ShownChatAgent) -> Bool {
   agent.at_work()
 }

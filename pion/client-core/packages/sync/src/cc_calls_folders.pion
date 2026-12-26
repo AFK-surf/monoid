@@ -1,5 +1,6 @@
 // Personal folder writes commit locally before the per-station lanes carry their union.
 import "base_codec" as b
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -100,10 +101,12 @@ fn folder_missing(lang : String) -> protocol::CoreError {
 fn ClientCore::personal_top_natural(self : ClientCore,ws : String) -> Array[String] {
   let topic = protocol::Topic::{name:"chats",params:[("scope",b::json_str(ws)),("groupBy",b::json_str("arc"))]}
   let out : Array[String] = []
-  if self.answer_chats_topic(0L,topic,self.own_topic_host(),window=Some(views::ARC_TOP_MOST)) is Some(protocol::CoreEvent::Value(_,v,_)) {
-    for g in present::cj_arr(v,"groups") {
-      let k = present::cj_string(g,"key").unwrap_or("")
-      if k.starts_with("pin:") { out.push(k.slice(4,k.length())) } else if k.starts_with("folder:") { out.push(k) }
+  if self.answer_chats_topic(0L,topic,self.own_topic_host(),window=Some(views::ARC_TOP_MOST)) is Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chats(v))) {
+    if v.groups is Some(gs) {
+      for g in gs.items {
+        let k = g.key
+        if k.starts_with("pin:") { out.push(k.slice(4,k.length())) } else if k.starts_with("folder:") { out.push(k) }
+      }
     }
   }
   out

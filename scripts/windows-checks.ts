@@ -24,7 +24,9 @@ test "$failed" = 0
 "$cc" -std=c11 -O1 -I"$RUNNER_TEMP/std-proc" -o "$RUNNER_TEMP/tree_win_test.exe" pion/station-host/host_runtime/native/tree_win_test.c -lws2_32 -ladvapi32
 "$RUNNER_TEMP/tree_win_test.exe"`],
   ["Station lifecycle", String.raw`node pion/station-host/tests/windows_lifecycle.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")"`],
+  ["Turns as the station goes", String.raw`node pion/station-host/tests/windows_turns.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`],
   ["Terminals", String.raw`node pion/station-host/tests/windows_terminal.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file mesh win32-x64)")"`],
+  ["Model server", String.raw`node pion/station-host/tests/windows_model_server.mjs "$(cygpath -w "$(node scripts/native.ts file station-pion win32-x64)")" "$(cygpath -w "$(node scripts/native.ts file runner win32-x64)")"`],
   ["Remote paths", String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test --test-name-pattern='Windows|stays in its task' test/remote.test.ts test/remote-windows-paths.test.ts`],
   ["Runner", String.raw`cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts`],
   ["Identity", String.raw`cc=gcc; command -v gcc > /dev/null || cc=clang

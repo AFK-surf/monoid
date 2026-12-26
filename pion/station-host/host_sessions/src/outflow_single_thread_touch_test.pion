@@ -1,0 +1,234 @@
+// Regression tests for single-thread write paths, isolated external SQLite snapshot
+// (`agy_snapshot_sqlite`), guarded DDL (`open_handed`, `ensure_label_share_schema`),
+// and zero-PII `SearchCorpus` rebuild reason counters.
+import "base_codec"
+import "host_upkeep"
+import "readops_chats"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn ost_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("outflow-single-thread: " + msg) }
+}
+
+fn ost_ring_seq(db : sql_db::Db) -> Int {
+  match db.outflow_chats_cache_gen() {
+    Some((_, seq)) => seq
+    None => panic("outflow-single-thread: outflow commit in flight")
+  }
+}
+
+fn ost_projects_seq() -> Int {
+  match sql_db::capture_projects_live_gens() {
+    Some((_, seq)) => seq
+    None => panic("outflow-single-thread: projects_live commit in flight")
+  }
+}
+
+fn ost_rebuild_diff(
+  after : readops_chats::SearchCorpusRebuildCounts,
+  before : readops_chats::SearchCorpusRebuildCounts,
+) -> readops_chats::SearchCorpusRebuildCounts {
+  readops_chats::SearchCorpusRebuildCounts::{
+    cold: after.cold - before.cold,
+    ext_changed: after.ext_changed - before.ext_changed,
+    outflow_all: after.outflow_all - before.outflow_all,
+    proj_all: after.proj_all - before.proj_all,
+    opened_all: after.opened_all - before.opened_all,
+    dirty_cap: after.dirty_cap - before.dirty_cap,
+    overflow: after.overflow - before.overflow,
+  }
+}
+
+test "outflow single-thread: mark_handed, station_says, hide_new_rows, tags, links keep rings precise and avoid SearchCorpus rebuild" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "ost-touch")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  ost_must(host_upkeep::open_handed(db).is_ok(), "open_handed initial")
+  ost_must(ensure_label_share_schema(db).is_ok(), "ensure_label_share_schema initial")
+  ost_must(
+    db.run(
+      "INSERT INTO deliveries(thread, n, session, delivered_at) VALUES(101, 1, 's-1', NULL)",
+      [],
+    ) is Ok(1),
+    "seed delivery",
+  )
+  ost_must(
+    db.run(
+      "INSERT INTO letter_deliveries(thread, n, session, delivered_at) VALUES(101, 1, 's-1', NULL)",
+      [],
+    ) is Ok(1),
+    "seed letter_delivery",
+  )
+  ost_must(
+    db.run(
+      "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(101, 50, 'notice', '', 'station', 'station', 'posted notice', 1500)",
+      [],
+    ) is Ok(1),
+    "seed station entry",
+  )
+  ost_must(station_store::ensure_thread_auto_project_column(db).is_ok(), "auto_project col")
+  ost_must(db.has_schema("table", "pending_handed") is Ok(true), "pending_handed exists")
+
+  // Warm the SearchCorpusFile and record cold rebuild counter.
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+  let r0 = readops_chats::search_chats_rebuild_counts()
+  let f0 = readops_chats::search_chats_cache_counts().1
+  ost_must(readops_chats::search_chat_list_at(db, args, SCC_NOW).is_ok(), "warm search")
+  let r1 = readops_chats::search_chats_rebuild_counts()
+  let f1 = readops_chats::search_chats_cache_counts().1
+  let d_warm = ost_rebuild_diff(r1, r0)
+  ost_must(f1 - f0 == 1 && d_warm.cold == 1, "warm search did one cold fill")
+
+  // 1. Repeated open_handed and ensure_label_share_schema do not bump outflow gen or ring.
+  let seq_open = ost_ring_seq(db)
+  let gen_open = sql_db::outflow_chats_write_gen()
+  ost_must(host_upkeep::open_handed(db).is_ok(), "open_handed repeat")
+  ost_must(sql_db::outflow_chats_write_gen() == gen_open && ost_ring_seq(db) == seq_open, "repeat open_handed stays silent")
+
+  let seq_ls_ddl = ost_ring_seq(db)
+  let gen_ls_ddl = sql_db::outflow_chats_write_gen()
+  ost_must(ensure_label_share_schema(db).is_ok(), "ensure_label_share_schema repeat")
+  ost_must(sql_db::outflow_chats_write_gen() == gen_ls_ddl && ost_ring_seq(db) == seq_ls_ddl, "repeat ensure_label_share_schema stays silent")
+
+  // 2. mark_handed on deliveries names only thread 101; letter_deliveries moves nothing.
+  let seq_h0 = ost_ring_seq(db)
+  let marked = host_upkeep::mark_handed(
+    db,
+    "s-1",
+    "att-1",
+    9000L,
+    [host_upkeep::HandedToken::{ thread: 101L, n: 1L, apart: false }],
+  )
+  ost_must(marked is Ok(1), "mark_handed deliveries")
+  match sql_db::outflow_threads_touched_since(seq_h0) {
+    Some((_, ts)) => ost_must(ts.length() == 1 && ts[0] == 101L, "mark_handed touched exact thread 101")
+    None => panic("mark_handed wiped outflow ring")
+  }
+  let seq_l0 = ost_ring_seq(db)
+  let marked_l = host_upkeep::mark_handed(
+    db,
+    "s-1",
+    "att-2",
+    9001L,
+    [host_upkeep::HandedToken::{ thread: 101L, n: 1L, apart: true }],
+  )
+  ost_must(marked_l is Ok(1), "mark_handed letter_deliveries")
+  ost_must(ost_ring_seq(db) == seq_l0, "letter_deliveries does not touch outflow ring")
+
+  // 3. station_says backfilling entries.ts + thread_state names only thread 101.
+  let seq_s0 = ost_ring_seq(db)
+  let (said_st, said_err) = record_station_said_ts_detail(w, db, 101L, 50L, "1700000000.000100")
+  ost_must(said_st is Saved, "station_says saved: " + said_err)
+  match sql_db::outflow_threads_touched_since(seq_s0) {
+    Some((_, ts)) => ost_must(ts.length() == 1 && ts[0] == 101L, "station_says touched exact thread 101")
+    None => panic("station_says wiped outflow ring")
+  }
+
+  // 4. hide_new_rows (default_hidden=1) does not wipe outflow ring (default_hidden is not an outflow column).
+  let seq_d0 = ost_ring_seq(db)
+  let hidden_rows = hide_new_rows(db, 102L)
+  ost_must(hidden_rows.length() == 1, "hide_new_rows updated thread 102")
+  match sql_db::outflow_threads_touched_since(seq_d0) {
+    Some((_, ts)) => ost_must(ts.length() == 0 || (ts.length() == 1 && ts[0] == 102L), "hide_new_rows kept outflow ring clean or exact 102, got " + ts.length().to_string())
+    None => panic("hide_new_rows wiped outflow ring")
+  }
+
+  // 5. projects_routes-style run_projects_live_thread on tags narrows projects_live to Thread(101).
+  let seq_p0 = ost_projects_seq()
+  ost_must(
+    db.run_projects_live_thread(
+      "UPDATE threads SET tags = ?1 WHERE id = ?2",
+      [base_codec::json_str("[\"ops\"]"), sql_db::int64_to_json(101L)],
+      101L,
+    ) is Ok(1),
+    "update tags",
+  )
+  match sql_db::projects_live_touched_since(seq_p0) {
+    Some(touches) => {
+      ost_must(touches.length() == 1, "update tags recorded single projects_live touch, got " + touches.length().to_string())
+      match touches[0] {
+        sql_db::ProjectsLiveTouch::Thread(id) => ost_must(id == 101L, "update tags touched Thread(101)")
+        _ => panic("update tags did not record ProjectsLiveTouch::Thread(101)")
+      }
+    }
+    None => panic("update tags wiped projects_live ring")
+  }
+
+  // 6. admin-style auto_project=0 does not wipe outflow ring.
+  let seq_a0 = ost_ring_seq(db)
+  ost_must(
+    db.run_outflow_thread(
+      "UPDATE threads SET auto_project = 0 WHERE id = ?1",
+      [sql_db::int64_to_json(101L)],
+      101L,
+    ) is Ok(1),
+    "update auto_project",
+  )
+  match sql_db::outflow_threads_touched_since(seq_a0) {
+    Some((_, ts)) => ost_must(ts.length() == 0 || (ts.length() == 1 && ts[0] == 101L), "auto_project kept outflow ring clean or exact 101, got " + ts.length().to_string())
+    None => panic("auto_project wiped outflow ring")
+  }
+
+  // 7. label_share_proposals writes leave outflow_chats_write_gen unchanged.
+  let gen_ls = sql_db::outflow_chats_write_gen()
+  ost_must(
+    db.run(
+      "INSERT INTO label_share_proposals(id, ws, session, json, status, thread, card_ts, at) VALUES('lp_1', 'ws-a', 's-1', '{}', 'pending', 101, '101.1', 1000)",
+      [],
+    ) is Ok(1),
+    "insert label_share_proposal",
+  )
+  ost_must(sql_db::outflow_chats_write_gen() == gen_ls, "label_share_proposals does not bump outflow gen")
+
+  // Search must hit incremental refresh with zero full fills!
+  let f_before = readops_chats::search_chats_cache_counts().1
+  ost_must(readops_chats::search_chat_list_at(db, args, SCC_NOW + 1L).is_ok(), "incremental search")
+  let f_after = readops_chats::search_chats_cache_counts().1
+  ost_must(f_after == f_before, "expected 0 full fills after single-thread writes, got " + (f_after - f_before).to_string())
+
+  // 8. agy_snapshot_sqlite uses attach_isolated and does not touch main outflow ring.
+  let agy_dir = dir + "/agy-snap"
+  ost_must(station_sys::mkdir_p(agy_dir), "mkdir agy-snap")
+  let agy_src = agy_dir + "/input.db"
+  let agy_db = match sql_db::Db::create_isolated(agy_src) { Ok(d) => d; Err(e) => panic(e.message) }
+  ost_must(agy_db.exec("CREATE TABLE trajectory_meta(cascade_id TEXT, trajectory_id TEXT)").is_ok(), "trajectory_meta")
+  ost_must(agy_db.run("INSERT INTO trajectory_meta VALUES('c1', 't1')", []) is Ok(1), "seed trajectory_meta")
+  agy_db.close()
+  let seq_agy = ost_ring_seq(db)
+  let gen_agy = sql_db::outflow_chats_write_gen()
+  ost_must(agy_snapshot_sqlite(agy_dir, agy_src, false, "c1").is_ok(), "agy_snapshot_sqlite ok")
+  ost_must(sql_db::outflow_chats_write_gen() == gen_agy && ost_ring_seq(db) == seq_agy, "agy_snapshot_sqlite isolated from main")
+
+  // 9. Verify rebuild reason counters record outflow_all on a real OutflowTouch::All write.
+  let r_all0 = readops_chats::search_chats_rebuild_counts()
+  ost_must(db.run("UPDATE thread_state SET said_other_known = 0 WHERE 1=0", []) is Ok(0), "force outflow all")
+  ost_must(readops_chats::search_chat_list_at(db, args, SCC_NOW + 2L).is_ok(), "search after outflow_all")
+  let d_all = ost_rebuild_diff(readops_chats::search_chats_rebuild_counts(), r_all0)
+  ost_must(d_all.outflow_all == 1, "expected outflow_all=1, got " + d_all.outflow_all.to_string())
+
+  // 10. Verify rebuild reason counters record dirty_cap when >256 distinct threads are touched.
+  // Touch in commits of 21 (< OUTFLOW_TOUCH_MAX_PER_COMMIT = 64) so each commit stays precise.
+  let r_cap0 = readops_chats::search_chats_rebuild_counts()
+  for b in 0..<13 {
+    let batch = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for j in 0..<21 {
+        let id = 3000L + (b * 21 + j).to_int64()
+        let _ = t.run_outflow_thread(
+          "UPDATE threads SET title = 'renamed' WHERE id = ?1",
+          [sql_db::int64_to_json(id)],
+          id,
+        )?
+      }
+      Ok(())
+    })
+    ost_must(batch.is_ok(), "dirty_cap batch")
+  }
+  ost_must(readops_chats::search_chat_list_at(db, args, SCC_NOW + 4L).is_ok(), "search after dirty_cap")
+  let d_cap = ost_rebuild_diff(readops_chats::search_chats_rebuild_counts(), r_cap0)
+  ost_must(d_cap.dirty_cap == 1, "expected dirty_cap=1, got " + d_cap.dirty_cap.to_string())
+
+  db.close()
+  lw_rm(dir)
+}

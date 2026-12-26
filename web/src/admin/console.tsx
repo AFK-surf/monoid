@@ -8,7 +8,7 @@ import { Boxes, Chart, ChevronRight, Copy, Key, List as ListIcon, LogOut, Monito
 import type { ComponentType } from "preact";
 import { useAdminEnterprise, type AdminEnterprisePlugin } from "./enterprise.ts";
 import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "preact/compat";
-import { Link, Redirect, Route, Switch as Routes, useLocation, useRoute, useSearchParams } from "wouter-preact";
+import { Link, Redirect, Route, Switch as Routes, useLocation, useRoute, useRouter } from "wouter-preact";
 import { detailId, useDetailId } from "./route.ts";
 import { ConsoleActive } from "./action-core.ts";
 import { Wordmark } from "../brand.tsx";
@@ -227,7 +227,10 @@ function ListPage({ account, list }: { account: Account; list: List }) {
     NewWorkspaceDialog: lazy(() => morePages().then((m) => ({ default: m.NewWorkspaceDialog }))),
   }));
   const id = useDetailId(PATH[list]);
-  const [params, setParams] = useSearchParams();
+  // Read the raw query so URLSearchParams decodes it once. wouter's useSearchParams turns a literal "%2B" into "+".
+  const router = useRouter();
+  const [path, navigate] = router.hook(router);
+  const params = new URLSearchParams(router.searchHook(router));
   const typed = params.get("q") ?? "";
   // (the cloud asked once a search is typed, not at each key: its list read a page at a time, store.ts)
   const query = useSettled(typed, list);
@@ -235,7 +238,10 @@ function ListPage({ account, list }: { account: Account; list: List }) {
   const sort = params.get("sort") ?? undefined;
   const [limit, more] = useRows(`${list}\u0000${query}\u0000${filter ?? ""}\u0000${sort ?? ""}`, STEP);
   const { value: view, error } = useKept<ListView>({ topic: "adminList", account: account.sub, list, query, ...(filter ? { filter } : {}), ...(sort ? { sort } : {}), limit });
-  const set = (key: string, value: string | null) => setParams((p) => { const next = new URLSearchParams(p); if (value) next.set(key, value); else next.delete(key); return next; }, { replace: true });
+  const set = (key: string, value: string | null) => {
+    if (value) params.set(key, value); else params.delete(key);
+    router.aroundNav(navigate, params.size ? `${path}?${params}` : path, { replace: true });
+  };
   const [making, setMaking] = useState(false);
   const [makingKey, setMakingKey] = useState(false);
   const [granting, setGranting] = useState(false);

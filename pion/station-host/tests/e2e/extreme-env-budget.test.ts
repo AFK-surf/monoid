@@ -6,9 +6,9 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { diskLowResume } from "../../../../station/src/ops/disk.ts";
-import { Store } from "../../../../station/src/store/store.ts";
+import { diskLowResume } from "../../../../station/test/support/ops/disk-marks.ts";
 import { binary, binOf, fresh, given, launch, plane, readJson, setupRetireHarness, skip, stationDir } from "./fault-replica-retire-harness.ts";
 import { makeGrantKeysAndSigner } from "./member-door.ts";
 
@@ -71,11 +71,10 @@ test("extreme: one cold corpus, bounded overflow reads and mixed job search afte
       if (disk.bavail * disk.bsize > diskLowResume(disk.blocks * disk.bsize) + MB * 256) {
         await given("disk admission resumed", () => !existsSync(marker), station.err);
       }
-      const store = Store.open(join(a.data, "stillfail.db"), join(a.data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+      const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
       try {
         const now = Date.now();
-        store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: tree, token: "t1", createdAt: now, lastActiveAt: now });
-        const db = store.db;
+        db.prepare("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES ('s1','ember','thread','claude','cc',?,'t1',?,?)").run(tree, now, now);
         const thread = db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_at) VALUES ('ember','CHAT',?,?,?)");
         const entry = db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES (?,1,'message','person','p',?,?)");
         const text = "x".repeat(32768);
@@ -94,7 +93,7 @@ test("extreme: one cold corpus, bounded overflow reads and mixed job search afte
         // SQLite's checkpointed direct-overflow-read path deterministically instead
         // of racing against the station's background checkpoint.
         await given("wal checkpointed", () => (db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number }).busy === 0, station.err);
-      } finally { store.close(); }
+      } finally { db.close(); }
 
       let seq = 0;
       const ask = async (name: string, args: object) => {

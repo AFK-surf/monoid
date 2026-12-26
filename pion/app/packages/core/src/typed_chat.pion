@@ -3,46 +3,29 @@ import "collections"
 import "core_bus"
 import "signals"
 
-// A chat handed typed (`core_bus::TypedView::Chat`, `core::typed_views`): its value is what it says beside its messages
-// (the view's `head`, read as JSON as ever), and its messages are kept by key as `core_bus::TypedChatMsg`s beside the
-// subscription's keyed lists (Sub::typed_messages), each the very one the core read where it did not change: so a
-// message streaming in tells its own key alone, and no message is read into JSON here until what shows it asks
-// (sfbase's ChatMessages, bus_json_to_codec of its `raw`). Keys are the JSON lists' own (key_text of its `seq` and
-// `outgoing`), so what is kept of a chat by key is the same whichever way its messages came.
+// A chat handed typed (`core_bus::TypedView::Chat`, `core::typed_views`): its value is a `view_mark()` string head, and
+// its messages are kept by key as `core_bus::TypedChatMessage`s beside the subscription's keyed lists
+// (Sub::typed_messages), each the very one the core read where it did not change: so a message streaming in tells its
+// own key alone, and no message is read into JSON here until what shows it asks (sfbase's ChatMessages,
+// `core_bus::chat_msg_wire_text`). Keys are the JSON lists' own (`key_text` of its `seq` and `outgoing`), so what is
+// kept of a chat by key is the same whichever way its messages came.
 
 ///|
-/// The key `m` is kept by in a chat's messages (Sub::keyed's of `["seq", "outgoing"]`, key_text's), read of those two
-/// fields of what crossed alone.
-pub fn typed_msg_key(m : core_bus::TypedChatMsg) -> String {
-  let seq = typed_field(m.raw, "seq")
-  let outgoing = typed_field(m.raw, "outgoing")
-  "[" + json_key_text(seq) + "," + json_key_text(outgoing) + "]"
-}
-
-///|
-/// Field `key` of `j` (its last where said twice, as the app's JSON keeps it), read into JSON alone; null where none.
-fn typed_field(j : core_bus::BusJson, key : String) -> codec::Json {
-  match j {
-    core_bus::BusJson::Obj(fields) => {
-      let mut i = fields.length() - 1
-      while i >= 0 {
-        if fields[i].0 == key {
-          return bus_json_to_codec(fields[i].1)
-        }
-        i -= 1
-      }
-      codec::Json::Null
-    }
-    _ => codec::Json::Null
+/// The key `m` is kept by in a chat's messages (Sub::keyed's of `["seq", "outgoing"]`, key_text's).
+pub fn typed_msg_key(m : core_bus::TypedChatMessage) -> String {
+  let outgoing = match m.outgoing {
+    Some(o) => codec::Json::String(o).stringify()
+    Option::None => "null"
   }
+  "[" + m.seq.to_string() + "," + outgoing + "]"
 }
 
 ///|
 /// The messages of the chat a subscription holds, kept by key (Sub::typed_messages): the list, and each message as last
 /// taken with its key, so a key is worked out only for a message that crossed anew.
 struct TypedMessages {
-  list : signals::KeyedList[String, core_bus::TypedChatMsg]
-  mut keyed : Array[(core_bus::TypedChatMsg, String)]
+  list : signals::KeyedList[String, core_bus::TypedChatMessage]
+  mut keyed : Array[(core_bus::TypedChatMessage, String)]
 }
 
 ///|
@@ -56,7 +39,7 @@ fn TypedMessages::take(self : TypedMessages, value : Option[codec::Json]) -> Uni
   let msgs = match value {
     Some(v) =>
     match typed_of(v) {
-      Some(core_bus::TypedView::Chat(snap)) => Some(snap.messages)
+      Some(core_bus::TypedView::Chat(snap)) => Some(snap.messages.items)
       _ => Option::None
     }
     Option::None => Option::None
@@ -84,7 +67,7 @@ fn TypedMessages::take(self : TypedMessages, value : Option[codec::Json]) -> Uni
     // Keep the short tail path free of a second map and an extra batch array.
     if unchanged && offset == 0 && shift <= 4 {
       let mut append = true
-      let tail : Array[(core_bus::TypedChatMsg, String)] = []
+      let tail : Array[(core_bus::TypedChatMessage, String)] = []
       for i in (prev.length())..<msgs.length() {
         let key = typed_msg_key(msgs[i])
         if self.list.peek(key) is Some(_) {
@@ -110,7 +93,7 @@ fn TypedMessages::take(self : TypedMessages, value : Option[codec::Json]) -> Uni
       }
     } else if unchanged {
       let start = if offset == 0 { prev.length() } else { 0 }
-      let added : Array[(String, core_bus::TypedChatMsg)] = Array::with_capacity(shift)
+      let added : Array[(String, core_bus::TypedChatMessage)] = Array::with_capacity(shift)
       let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_with_capacity_str(shift)
       for i in start..<(start + shift) {
         let key = typed_msg_key(msgs[i])
@@ -135,7 +118,7 @@ fn TypedMessages::take(self : TypedMessages, value : Option[codec::Json]) -> Uni
       }
     }
   }
-  let keyed : Array[(core_bus::TypedChatMsg, String)] = Array::with_capacity(msgs.length())
+  let keyed : Array[(core_bus::TypedChatMessage, String)] = Array::with_capacity(msgs.length())
   let had = self.list.peek_keys()
   let mut same_keys = msgs.length() == had.length()
   for i in 0..<msgs.length() {
@@ -166,7 +149,7 @@ fn TypedMessages::take(self : TypedMessages, value : Option[codec::Json]) -> Uni
     return
   }
   let keys : Array[String] = Array::with_capacity(msgs.length())
-  let vals : collections::OrderedMap[String, core_bus::TypedChatMsg] = collections::ordered_map_with_capacity_str(msgs.length())
+  let vals : collections::OrderedMap[String, core_bus::TypedChatMessage] = collections::ordered_map_with_capacity_str(msgs.length())
   for e in keyed {
     if !collections::ordered_map_contains_mapkey(vals, e.1) {
       keys.push(e.1)

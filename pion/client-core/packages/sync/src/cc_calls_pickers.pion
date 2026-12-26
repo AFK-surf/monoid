@@ -7,6 +7,7 @@
 // entries not held read onto the device a page at a time while its station answers, then what is held).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -481,7 +482,7 @@ fn ClientCore::call_chat_tabs(self : ClientCore, action : String, params : base_
 
 /// The `chat` topic's `tabs` (`views.ts` `compute`'s): as kept for it by its page's key, `<station>:<session>` where it
 /// is asked by its agent's key, else `<station>:<thread>`.
-fn ClientCore::with_chat_tabs(self : ClientCore, v : base_codec::Json, topic : protocol::Topic) -> base_codec::Json {
+fn ClientCore::with_chat_tabs(self : ClientCore, v : core_bus::TypedChatView, topic : protocol::Topic) -> core_bus::TypedChatView {
   let st = match topic.param("station") {
     Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
     _ => self.station
@@ -508,7 +509,14 @@ fn ClientCore::with_chat_tabs(self : ClientCore, v : base_codec::Json, topic : p
     }
     sql::SqlResult::Err(_) => None
   }
-  present::cj_with(v, "tabs", views::tabs_of(kept, present::cj_arr(v, "agents"), present::cj_true(v, "noChat"), of_session))
+  let agents : Array[base_codec::Json] = []
+  for a in v.agents.items { agents.push(present::typed_to_json(a)) }
+  let no_chat = false
+  let tabs_dec : Option[core_bus::TypedChatTabs] = present::typed_from_json(views::tabs_of(kept, agents, no_chat, of_session))
+  match tabs_dec {
+    Some(tabs) => core_bus::TypedChatView::{ ..v, tabs: Some(tabs) }
+    None => v
+  }
 }
 
 // ── reader.* ──

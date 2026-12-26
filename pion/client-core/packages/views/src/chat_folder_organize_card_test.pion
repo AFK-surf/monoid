@@ -13,10 +13,9 @@ test "folder_organize_ask_of projects pending and decided cards with bounded pre
   let raw = fo_parse(
     "{\"folderOrganize\":{\"request\":\"fo_abc123\",\"ws\":\"ws1\",\"reason\":\"Group by product\",\"person\":\"alice@example.com\",\"createCount\":2,\"updateCount\":1,\"deleteCount\":1,\"moveCount\":4,\"creates\":[\"Comma\",\"Zan\"],\"updates\":[\"live2d-forge -> Live2D Forge\"],\"deletes\":[\"Old Messy\"],\"moves\":[\"Chat A -> Comma\"]}}",
   )
-  let out : Array[(String, base_codec::Json)] = []
-  push_card_asks(out, raw, "en")
-  let shown = base_codec::json_obj(out)
-  if !is_shown_system_card(shown) { panic("expected shown system card") }
+  let (shown_t, _) = project_card(raw, lang="en")
+  let shown = ct_json(shown_t)
+  if !is_shown_system_card(shown_t) { panic("expected shown system card") }
   if !is_system_card(raw) { panic("expected system card") }
   if !is_system_decision_card(raw) { panic("expected system decision card") }
   if quick_options(raw).is_some() { panic("folder organize card must not expose quick_options") }
@@ -30,9 +29,8 @@ test "folder_organize_ask_of projects pending and decided cards with bounded pre
   let decided = fo_parse(
     "{\"folderOrganize\":{\"request\":\"fo_abc123\",\"ws\":\"ws1\",\"reason\":\"Group by product\",\"person\":\"alice@example.com\",\"createCount\":2,\"updateCount\":1,\"deleteCount\":1,\"moveCount\":4,\"outcome\":{\"status\":\"approved\",\"by\":\"alice@example.com\",\"created\":2,\"updated\":1,\"deleted\":1,\"applied\":4,\"skipped\":0,\"failed\":0}}}",
   )
-  let out2 : Array[(String, base_codec::Json)] = []
-  push_card_asks(out2, decided, "en")
-  let shown2 = base_codec::json_obj(out2)
+  let (shown2_t, _) = project_card(decided, lang="en")
+  let shown2 = ct_json(shown2_t)
   let ask2 = base_codec::json_get(shown2, "folderOrganizeAsk").unwrap_or(base_codec::Json::Null)
   if j_str(ask2, "status") != "approved" { panic("wrong status") }
   if j_str(ask2, "by") != "alice@example.com" { panic("wrong by") }

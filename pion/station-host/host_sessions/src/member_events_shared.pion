@@ -288,7 +288,7 @@ fn shared_event_key(id : String, ws : base_codec::Json) -> String {
 }
 
 // Match station/src/api/events.ts. A different reader can change rows without a store write.
-let SHARED_ROW_VERSION : Int = 6
+let SHARED_ROW_VERSION : Int = 7
 
 fn load_handed_shared(handed : base_codec::Json, now : Int64) -> Option[(Map[String, String], Bool)] {
   let sh = match base_codec::json_get(handed, "shared") {
@@ -969,6 +969,7 @@ fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) ->
       Some(base_codec::Json::Str("muted")) => self.tell("muted", base_codec::json_obj([("thread", str(c, "thread")), ("muted", str(c, "muted"))]), base_codec::json_obj([("email", str(c, "viewer")), ("sees", base_codec::json_obj([("thread", str(c, "thread"))]))]), None)
       Some(base_codec::Json::Str("mentioned")) => self.tell("mentioned", base_codec::json_obj([("thread", str(c, "thread")), ("n", str(c, "n"))]), base_codec::json_obj([("email", str(c, "viewer")), ("sees", base_codec::json_obj([("thread", str(c, "thread"))]))]), None)
       Some(base_codec::Json::Str("identities")) => {
+        whole = true
         self.overview_soon()
         self.tell("chat-changed", base_codec::json_obj([]), base_codec::json_obj([("email", str(c, "viewer"))]), None)
       }

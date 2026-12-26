@@ -241,7 +241,7 @@ test "a chat's row read by its thread is handed to its agents and opened chats o
   }
   let project = fn(th : Int, sess : String, out : Array[views::ThreadChatRead]) -> String {
     match views::project_chat_by_params(core.db, CO_ST, Some(th), Some(sess), false, "", 0L, out_thread_chat=Some(out)) {
-      sql::SqlResult::Ok(v) => base_codec::json_stringify(v)
+      sql::SqlResult::Ok(v) => base_codec::json_stringify(st_view_json(v))
       sql::SqlResult::Err(e) => panic("project: " + e.to_string())
     }
   }
@@ -254,8 +254,8 @@ test "a chat's row read by its thread is handed to its agents and opened chats o
   let taken = [""]
   cd_must(cd_asked(s, fn() { taken[0] = agents(core.chat_row_agents(CO_ST, Some(7), Some("parent-0"), held=Some(out[0]))) }) == 0, "agents of the held row ask nothing")
   cd_must(taken[0] == alone && alone.contains("parent-0"), "the same agents: " + taken[0])
-  let opened_alone = base_codec::json_stringify(core.with_opened(base_codec::json_obj([]), CO_ST, Some(7), Some("parent-0"), "zh"))
-  let opened_held = base_codec::json_stringify(core.with_opened(base_codec::json_obj([]), CO_ST, Some(7), Some("parent-0"), "zh", held=Some(out[0])))
+  let opened_alone = base_codec::json_stringify(st_view_json(core.with_opened(st_view_of(base_codec::json_obj([])), CO_ST, Some(7), Some("parent-0"), "zh")))
+  let opened_held = base_codec::json_stringify(st_view_json(core.with_opened(st_view_of(base_codec::json_obj([])), CO_ST, Some(7), Some("parent-0"), "zh", held=Some(out[0]))))
   cd_must(opened_alone == opened_held && opened_held.contains("opened"), "the same opened chats")
   // (an archived chat's row is read by `get_chat_by_thread_any`: none handed on, read as before)
   let gone : Array[views::ThreadChatRead] = []

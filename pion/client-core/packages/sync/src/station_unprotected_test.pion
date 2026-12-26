@@ -197,8 +197,10 @@ test "station unprotected: with_chats_station reports unprotected whole station,
   ]
   let host = TopicHost::{ now_ms: rt.now(), utc_offset_min: 0, lang: core.lang, viewer_email: "", is_online: None }
   let parts : Map[String, base_codec::Json] = Map::new()
-  let base_v = base_codec::json_obj([("chats", base_codec::Json::Arr([]))])
-  let chats = core.with_chats_station(base_v, LW_WS, briefs, parts, host, [], [])
+  let base_v = stv_chats_json(core_bus::TypedChatsView::{ stations: core_bus::Rows::of([]), days: core_bus::Rows::of([]), groups: None, more: None, trouble: None, members: None, leading: None, glyph: None, note: None, syncing: None, interrupted: None, folders: None, projects: None, projects_writable: None })
+  let _ = base_v
+  let base_tv = core_bus::TypedChatsView::{ stations: core_bus::Rows::of([]), days: core_bus::Rows::of([]), groups: None, more: None, trouble: None, members: None, leading: None, glyph: None, note: None, syncing: None, interrupted: None, folders: None, projects: None, projects_writable: None }
+  let chats = stv_chats_json(core.with_chats_station(base_tv, LW_WS, briefs, parts, host, [], []))
   let trouble = present::cj_at(chats, "trouble")
   lw_must(cj_string(trouble, "state") == Some("unprotected"), "online unprotected whole station is chats trouble: " + base_codec::json_stringify(trouble))
   lw_must(cj_string(trouble, "station") == Some(addr_bare), "rig excluded so only the whole station is in trouble: " + base_codec::json_stringify(trouble))
@@ -211,7 +213,7 @@ test "station unprotected: with_chats_station reports unprotected whole station,
     views::StationBrief::{ id: LW_ST2, address: addr_bare, name: "Workshop", online: false, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
     views::StationBrief::{ id: rig_id, address: addr_rig, name: "RigBox", online: true, emoji: None, icon: None, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0 },
   ]
-  let down_chats = core.with_chats_station(base_v, LW_WS, down_briefs, parts, host, [], [])
+  let down_chats = stv_chats_json(core.with_chats_station(base_tv, LW_WS, down_briefs, parts, host, [], []))
   lw_must(cj_string(present::cj_at(down_chats, "trouble"), "state") == Some("offline"), "offline station reports offline before unprotected")
   // CoreEvent::LockUpdated must refresh the chats topic head so the trouble bar clears when lock changes.
   let t = ChatTally::new()

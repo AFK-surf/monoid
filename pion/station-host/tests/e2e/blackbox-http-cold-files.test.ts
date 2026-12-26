@@ -9,8 +9,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
-import { packWorkspace, withLock, workspaceArchive } from "../../../../station/src/sessions/archive.ts";
-import { roomOf } from "../../../../station/test/footprint-reference.ts";
+import { packWorkspace, roomOf, withLock, workspaceArchive } from "./pack-room.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
@@ -84,8 +83,7 @@ test("blackbox HTTP: cold-routes archived workspace uploads shown from archive a
     mkdirSync(join(workspace, "uploads/sub"), { recursive: true });
     writeFileSync(join(workspace, "uploads/note.txt"), "kept in the archive");
     writeFileSync(join(workspace, "uploads/sub/deeper.txt"), "nested");
-    const room = roomOf(s.a.data, workspace)!;
-    assert.ok(room, `roomOf(${workspace})`);
+    const room = roomOf(workspace);
     await withLock(room, () => packWorkspace(room));
     assert.ok(existsSync(workspaceArchive(room)) && !existsSync(join(workspace, "uploads/note.txt")));
 
@@ -197,8 +195,7 @@ test("blackbox HTTP: cold-routes async archive restore never blocks sessions act
     mkdirSync(join(workspace, "uploads"), { recursive: true });
     writeFileSync(join(workspace, "uploads/held.txt"), "restored after unlock");
     writeFileSync(join(workspace, "uploads/sym.txt"), "from archive");
-    const room = roomOf(s.a.data, workspace)!;
-    assert.ok(room);
+    const room = roomOf(workspace);
     await withLock(room, () => packWorkspace(room));
     assert.ok(existsSync(workspaceArchive(room)) && !existsSync(join(workspace, "uploads/held.txt")));
 
@@ -211,6 +208,15 @@ test("blackbox HTTP: cold-routes async archive restore never blocks sessions act
     });
     assert.equal(symRes.status, 400, symRes.text);
     assert.equal(lstatSync(join(workspace, "uploads/sym.txt")).isSymbolicLink(), true, "symlink must not be overwritten");
+
+    // Another chat put away the same way, its lock held by nobody.
+    const other = await s.ask(s.member, "POST", "/sessions", { runtime: "claude", profile: "cc" });
+    assert.equal(other.status, 200, other.text);
+    const otherInfo = await s.ask(s.member, "GET", `/sessions/${encodeURIComponent(other.json.key)}`);
+    const otherWorkspace = (otherInfo.json.session ?? otherInfo.json).workspace as string;
+    mkdirSync(join(otherWorkspace, "uploads"), { recursive: true });
+    writeFileSync(join(otherWorkspace, "uploads/held.txt"), "restored at once");
+    await withLock(roomOf(otherWorkspace), () => packWorkspace(roomOf(otherWorkspace)));
 
     // Hold exclusive archive.lock via cross-platform withLock so async restore parks on tar_lock_waiters.
     // Proves sessions actor stays responsive by ordering (GET /host and GET /status return 200 BEFORE
@@ -231,7 +237,15 @@ test("blackbox HTTP: cold-routes async archive restore never blocks sessions act
       ]);
       assert.equal(hostRes.status, 200, hostRes.text);
       assert.equal(statusRes.status, 200, statusRes.text);
-      assert.equal(sendDone, false, "GET /host and GET /status completed while POST /messages stayed parked on archive.lock");
+      // (the same restore asked later, of a room nobody holds, is over: only the lock holds the first one back)
+      const free = await s.ask(s.member, "POST", `/threads/${other.json.thread.id}/messages`, {
+        text: "no lock",
+        attachments: [{ path: join(otherWorkspace, "uploads/held.txt") }],
+      });
+      assert.equal(free.status, 200, free.text);
+      assert.equal(readFileSync(join(otherWorkspace, "uploads/held.txt"), "utf8"), "restored at once");
+      assert.equal(existsSync(join(workspace, "uploads/held.txt")), false, "nothing restored under the held lock");
+      assert.equal(sendDone, false, "GET /host and GET /status and another chat's restore completed while POST /messages stayed parked on archive.lock");
     });
 
     // Once withLock released archive.lock, the parked POST /threads/:id/messages completes 200,

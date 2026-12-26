@@ -38,7 +38,7 @@ fn focus_refresh_targets(sess : RuntimeSession, targets : Array[(String, Option[
     }
     if !ambiguous && reader is Some(sub) && runtime_current(sess, sub) &&
     (!sub.unseen_change || (sub.unseen_focus_val.is_some() && sess.core.attend_shown())) &&
-    sub.opening.is_none() && sub.last_err.is_none() && sub.last_val is Some(value) &&
+    sub.opening.is_none() && sub.last_err.is_none() && sub.last_view is Some(core_bus::TypedView::Chat(value)) &&
     sess.core.chat_sub_resolved_target(sub.id) == Some((target.0, thread)) &&
     runtime_gens(sess, sub.topic) == (sub.auth_gen, sub.vault_gen) {
       let current = if sub.unseen_change { sub.unseen_focus_val.unwrap_or(value) } else { value }
@@ -47,7 +47,8 @@ fn focus_refresh_targets(sess : RuntimeSession, targets : Array[(String, Option[
           if sub.unseen_change && sub.unseen_focus_val is Some(pending) {
             sub.unseen_change = false
             sub.unseen_focus_val = None
-            emit_runtime_chat_patched(sess, sub, value, pending)
+            drop_chat_stamp(sess, sub.id)
+            let _ = emit_runtime_chat_view(sess, sub, pending, changed=true)
           }
           continue
         }
@@ -58,7 +59,8 @@ fn focus_refresh_targets(sess : RuntimeSession, targets : Array[(String, Option[
           } else {
             sub.unseen_change = false
             sub.unseen_focus_val = None
-            emit_runtime_chat_patched(sess, sub, value, next_val)
+            drop_chat_stamp(sess, sub.id)
+            let _ = emit_runtime_chat_view(sess, sub, next_val, changed=true)
           }
           continue
         }
@@ -124,7 +126,7 @@ struct FrameRefresh {
 /// each is read as it runs, so one made late says what is now, never what was.
 struct ChatStampEntry {
   bound_sub : Option[RuntimeSub]
-  rendered : base_codec::Json
+  rendered : core_bus::TypedChatView
   epoch : Int64
   auth_gen : Int64
   vault_gen : Int64
@@ -1285,8 +1287,8 @@ fn keep_group_on_focus(sess : RuntimeSession, pick : (protocol::Topic) -> Bool) 
   if readers.length() != 1 || !read_lists_ready(sess, readers) { return false }
   let sub = readers[0]
   if !runtime_current(sess, sub) || !pick(sub.topic) || sub.asked.is_some() { return false }
-  match sub.source {
-    Some(source) => sess.core.keep_focus_group(sub.topic, source, runtime_topic_host(sess))
-    None => false
+  match (match sub.last_view { Some(v) => Some(v); None => sub.wire_from }) {
+    Some(core_bus::TypedView::Chats(source)) => sess.core.keep_focus_group(sub.topic, source, runtime_topic_host(sess))
+    _ => false
   }
 }

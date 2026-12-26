@@ -194,7 +194,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
             // includes a terminal event even if the runner dropped it.
             continue
           }
-          let (events,wake) = self.parser.line(frame)
+          let (events,wake) = self.parser.line(frame,separate_receipts=true)
           if self.parser.closed { return Err("MAR protocol error") }
           if wake && id == "" && check == "" { check = self.rpc("status",b::json_obj([]))? }
           if bridge_emit_events(input,events,[])? is Some(outcome) {

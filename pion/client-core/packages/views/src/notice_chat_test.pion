@@ -2,6 +2,8 @@
 // a turn's notice offers (#9842 among them), folding, `reportable`, a runtime not installed, a software failure.
 
 import "base_codec"
+import "core_bus"
+import "json"
 import "session_state"
 import "sql"
 import "store"
@@ -56,7 +58,7 @@ fn nc_chat(entries : Array[(Int, String)], agents : String, overview : String, m
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
   let before = fake.ran.length()
-  let view = match project_chat(
+  let view = match ct_view_res(project_chat(
     db,
     store::MdStore::new(db, station),
     station,
@@ -68,7 +70,7 @@ fn nc_chat(entries : Array[(Int, String)], agents : String, overview : String, m
     online=online,
     chat_meta=Some(meta),
     notices=Some(NoticeContext::new(ov, manages, "still.fail")),
-  ) {
+  )) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
@@ -306,10 +308,12 @@ test "Codex harness notices trim settings prose and resolve current software act
   for variant in variants {
     let (fields, prefer_repair, manages, kind, action, detail) = variant
     let update = nv_set(nv_set(parse_json_or_null(fields), "id", base_codec::json_str("codex")), "installed", base_codec::json_bool(true))
-    let (shown, why) = software_notice_view("codex", prefer_repair, [update], manages, "zh")
+    let (shown_t, why) = software_notice_view("codex", prefer_repair, [update], manages, "zh")
+    let shown = ct_json(shown_t)
     nc_must(j_str(shown, "runtime") == "codex" && j_str(shown, "kind") == kind && j_str(shown, "action") == action && why == detail, "software shortcut: " + fields)
   }
-  let (unread, _) = software_notice_view("codex", true, [], true, "zh")
+  let (unread_t, _) = software_notice_view("codex", true, [], true, "zh")
+  let unread = ct_json(unread_t)
   nc_must(j_str(unread, "kind") == "settings" && j_str(unread, "action") == "软件设置", "a station without software state offers settings")
 }
 
@@ -361,7 +365,10 @@ test "a runtime install notice shows the update state and only the action allowe
         merged
       }
     }
-    let got = install_view("dsh", [update], manages, "zh").unwrap_or(base_codec::Json::Null)
+    let got = match install_view("dsh", [update], manages, "zh") {
+      Some(x) => ct_json(x)
+      None => base_codec::Json::Null
+    }
     nc_must(base_codec::json_stringify(got) == expected, "install state " + extra + ": " + base_codec::json_stringify(got))
   }
   nc_must(install_view("dsh", [], true, "zh").is_none(), "an older station offers no install action")
@@ -369,19 +376,19 @@ test "a runtime install notice shows the update state and only the action allowe
 
 test "runtime install notices fold only under the viewer's waiting message" {
   let install = "{\"runtime\":\"dsh\",\"state\":\"missing\",\"title\":\"此 station 尚未安装 DeepSeek Harness\",\"action\":\"安装\"}"
-  let said = fn(seq : Int, fields : String) -> base_codec::Json {
-    parse_json_or_null("{\"seq\":" + seq.to_string() + fields + "}")
+  let said = fn(seq : Int, fields : String) -> core_bus::TypedChatMessage {
+    ct_msg_of(parse_json_or_null("{\"seq\":" + seq.to_string() + fields + "}"))
   }
-  let notice = fn(seq : Int, state : String) -> base_codec::Json {
+  let notice = fn(seq : Int, state : String) -> core_bus::TypedChatMessage {
     said(seq, ",\"system\":true,\"install\":" + install.replace("\"missing\"", "\"" + state + "\""))
   }
   let own = said(1, ",\"mine\":true")
   let waiting = said(2, ",\"mine\":true,\"waiting\":true")
   let folded = blocked_under([own, waiting, notice(3, "missing"), notice(4, "missing")])
-  nc_must(folded.length() == 2 && j_opt_int(folded[1], "seq") == Some(2), "repeated notices go under the waiting message")
-  nc_must(j_opt_str(nc_get(folded[0], "blocked"), "state").is_none() && j_opt_str(nc_get(folded[1], "blocked"), "state") == Some("missing"), "only the later waiting message is blocked")
+  nc_must(folded.length() == 2 && folded[1].seq == 2L, "repeated notices go under the waiting message")
+  nc_must(folded[0].blocked.is_none() && (match folded[1].blocked { Some(b) => b.state; None => "" }) == "missing", "only the later waiting message is blocked")
   let someone_else = blocked_under([said(1, ",\"waiting\":true"), notice(2, "missing")])
-  nc_must(someone_else.length() == 2 && j_opt_int(someone_else[1], "seq") == Some(2), "a notice remains beside someone else's waiting message")
+  nc_must(someone_else.length() == 2 && someone_else[1].seq == 2L, "a notice remains beside someone else's waiting message")
   nc_must(blocked_under([own, notice(2, "installed")]).length() == 1, "the installed notice disappears")
 }
 
@@ -525,9 +532,11 @@ test "an agent is queued from a card reply until its next turn starts" {
     ("running", old, [card], [pending("sending", quote)], "running", "an existing running turn keeps its status"),
   ] {
     let (status, raw, messages, outbox, expected, why) = scenario
-    let agent = shown_chat_agent(parse_json_or_null("{\"session\":{\"key\":\"k\"},\"status\":\"" + status + "\"}"))
+    let agent = shown_chat_agent_typed(ct_agent_of("{\"session\":{\"key\":\"k\"},\"status\":\"" + status + "\"}"))
     let agents = [agent]
-    chat_agents_answered(agents, [session_state::raw_session(raw)], messages, outbox)
+    let shown_outbox : Array[core_bus::TypedOutgoing] = []
+    for o in outbox { shown_outbox.push(outgoing_shown(o, "", 0L, 0, "zh")) }
+    chat_agents_answered(agents, [session_state::raw_session(raw)], ct_msgs_of(messages), shown_outbox)
     nc_must(agents[0].status() == expected, why)
   }
 }
@@ -566,30 +575,30 @@ test "equal notices keep their actions and stop at an elsewhere message or a cha
   }
   let words = "与模型服务的连接中断"
   let input = [problem(1, words, ""), problem(2, words, "retrySession"), problem(3, words, ""), problem(4, words, "againSession"), problem(5, words, "")]
-  let one = fold_notices(input)
-  nc_must(one.length() == 1 && j_opt_int(one[0], "seq") == Some(1), "equal notices fold onto the first")
-  let n = nc_notice(one[0])
+  let one = fold_notices(ct_msgs_of(input))
+  nc_must(one.length() == 1 && one[0].seq == 1L, "equal notices fold onto the first")
+  let n = nc_notice(ct_json(one[0]))
   nc_must(j_opt_int(n, "count") == Some(5) && j_opt_int(n, "lastSeq") == Some(5) &&
     j_str(n, "retrySession") == "k" && j_str(n, "againSession") == "k", "the fold preserves both actions and the last sequence")
-  let separated = fold_notices(input, after=[2L])
-  nc_must(separated.length() == 2 && j_opt_int(separated[1], "seq") == Some(3) &&
-    j_opt_int(nc_notice(separated[0]), "count") == Some(2) && j_opt_int(nc_notice(separated[1]), "count") == Some(3), "an elsewhere post separates the two runs")
+  let separated = fold_notices(ct_msgs_of(input), after=[2L])
+  nc_must(separated.length() == 2 && separated[1].seq == 3L &&
+    j_opt_int(nc_notice(ct_json(separated[0])), "count") == Some(2) && j_opt_int(nc_notice(ct_json(separated[1])), "count") == Some(3), "an elsewhere post separates the two runs")
   let profile = base_codec::json_str("p")
-  let profiles = fold_notices([input[0], nv_set(input[1], "profile", profile), nv_set(input[2], "profile", profile)])
-  nc_must(profiles.length() == 2 && j_opt_int(nc_notice(profiles[1]), "count") == Some(2), "a different profile starts a distinct run")
+  let profiles = fold_notices(ct_msgs_of([input[0], nv_set(input[1], "profile", profile), nv_set(input[2], "profile", profile)]))
+  nc_must(profiles.length() == 2 && j_opt_int(nc_notice(ct_json(profiles[1])), "count") == Some(2), "a different profile starts a distinct run")
   let short = nv_set(input[2], "notice", nv_set(nc_notice(input[2]), "short", base_codec::json_str("换成 Codex")))
   let with_install = nv_set(input[1], "install", base_codec::json_obj([]))
-  nc_must(fold_notices([input[0], with_install, short]).length() == 3, "an install or run change stays on its own")
-  nc_must(fold_notices([input[0], problem(2, "额度已用完", "")]).length() == 2, "different errors stay apart")
+  nc_must(fold_notices(ct_msgs_of([input[0], with_install, short])).length() == 3, "an install or run change stays on its own")
+  nc_must(fold_notices(ct_msgs_of([input[0], problem(2, "额度已用完", "")])).length() == 2, "different errors stay apart")
   let limit_msgs = [
     nc_msg(1, "⚠️ 额度已用完", 1),
     nc_msg(2, "⚠️ 额度已用完", 2),
   ]
   let limit_agent = nc_agent(nc_turn("failed", "limit: resets soon"))
   let marked_limits = nc_messages(nc_chat(limit_msgs, limit_agent, "{}"))
-  let folded_limits = fold_notices(marked_limits)
+  let folded_limits = fold_notices(ct_msgs_of(marked_limits))
   nc_must(folded_limits.length() == 1, "two identical limit notices fold into one")
-  let fln = nc_notice(folded_limits[0])
+  let fln = nc_notice(ct_json(folded_limits[0]))
   nc_must(j_opt_int(fln, "count") == Some(2) && j_opt_int(fln, "lastSeq") == Some(2) && j_opt_str(fln, "icon") == Some("quota"), "folded limit notices keep trailing icon=quota: " + base_codec::json_stringify(fln))
 }
 
@@ -618,7 +627,11 @@ test "agent_wait omits seconds for indeterminate failed waits and keeps real dea
   let mk = fn(outcome : String, declared : String, detail : String, secs : Int) -> base_codec::Json {
     let raw = "{\"key\":\"k\",\"status\":\"waiting\",\"lastTurn\":{\"outcome\":\"" + outcome + "\",\"declared\":\"" + declared + "\",\"detail\":\"" + detail + "\",\"endedAt\":1000,\"waitSeconds\":" + secs.to_string() + ",\"waitFor\":\"reconnect\"}}"
     match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(j) => agent_wait(session_state::raw_session(j), "zh")
+      base_codec::JsonParseResult::Ok(j) =>
+      match agent_wait(session_state::raw_session(j), "zh") {
+        Some(w) => ct_json(w)
+        None => base_codec::json_null()
+      }
       base_codec::JsonParseResult::Err(e) => panic(e)
     }
   }
@@ -680,7 +693,11 @@ test "borrow retry: valid borrow noticeCode exposes reassignSession and renders 
 test "indeterminate retry wait keeps first failure timestamp across retries" {
   let raw_epoch = "{\"key\":\"k\",\"status\":\"waiting\",\"lastTurn\":{\"outcome\":\"failed\",\"declared\":\"waiting\",\"detail\":\"borrow_not_lent: offline\",\"endedAt\":1700000120000,\"waitSeconds\":120,\"waitFor\":\"reconnect\",\"about\":{\"thread\":1,\"seq\":2,\"ts\":\"1700000000.250000\"}}}"
   let w_epoch = match base_codec::json_parse(raw_epoch) {
-    base_codec::JsonParseResult::Ok(j) => agent_wait(session_state::raw_session(j), "zh")
+    base_codec::JsonParseResult::Ok(j) =>
+    match agent_wait(session_state::raw_session(j), "zh") {
+      Some(w) => ct_json(w)
+      None => base_codec::json_null()
+    }
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
   nc_must(nv_int(w_epoch, "since") == Some(1700000000250L), "epoch about.ts anchors since: " + base_codec::json_stringify(w_epoch))
@@ -691,11 +708,12 @@ test "indeterminate retry wait keeps first failure timestamp across retries" {
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
   let wait_rebound = agent_wait(agent, "zh")
-  let shown_out = [shown_chat_agent(base_codec::json_obj([("wait", wait_rebound)]))]
-  let msg = match base_codec::json_parse("{\"seq\":2,\"ts\":\"t2\",\"system\":true,\"createdAt\":1700000000000,\"notice\":{\"failed\":true,\"words\":\"offline\"}}") {
+  let wait_s = match wait_rebound { Some(w) => json::to_string(w); None => "null" }
+  let shown_out = [shown_chat_agent_typed(ct_agent_of("{\"wait\":" + wait_s + "}"))]
+  let msg = ct_msg_of(match base_codec::json_parse("{\"seq\":2,\"ts\":\"t2\",\"system\":true,\"createdAt\":1700000000000,\"notice\":{\"failed\":true,\"words\":\"offline\"}}") {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => panic(e)
-  }
+  })
   mark_turn_notices([msg], [agent], 1, false, agents_out=shown_out)
   let anchored = base_codec::json_get(shown_out[0].as_json(), "wait").unwrap_or(base_codec::json_null())
   nc_must(nv_int(anchored, "since") == Some(1700000000000L), "matched notice createdAt anchors non-epoch about.ts: " + base_codec::json_stringify(anchored))
@@ -722,16 +740,16 @@ test "demote_superseded_notices demotes auth failures after a newer reply while 
     ("system", base_codec::json_bool(false)),
     ("text", base_codec::json_str("继续检查")),
   ])
-  let msgs = [auth_notice(1, "p-lin"), reply, auth_notice(3, "p-lin")]
+  let msgs = ct_msgs_of([auth_notice(1, "p-lin"), reply, auth_notice(3, "p-lin")])
   demote_superseded_notices(msgs, has_newer=false)
-  let old_n = nc_notice(msgs[0])
+  let old_n = nc_notice(ct_json(msgs[0]))
   nc_must(j_opt_str(old_n, "profileAction") is None, "older auth notice before reply must drop profileAction")
   nc_must(j_str(old_n, "words") == "「lin@example.com」认证失败", "older auth notice preserves words")
   nc_must(j_str(old_n, "detail") == "Auth failed: invalid_grant", "older auth notice preserves detail")
-  nc_must(j_str(msgs[0], "profile") == "p-lin", "older auth notice preserves profile")
+  nc_must(msgs[0].profile == Some("p-lin"), "older auth notice preserves profile")
   nc_must(j_opt_int(old_n, "linkAt") == Some(1), "older auth notice preserves linkAt")
   nc_must(j_opt_str(old_n, "icon") == Some("key"), "older auth notice preserves icon")
-  nc_must(j_opt_str(nc_notice(msgs[2]), "profileAction") == Some("重新登录"), "latest auth notice keeps profileAction")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs[2])), "profileAction") == Some("重新登录"), "latest auth notice keeps profileAction")
 }
 
 test "demote_superseded_notices keeps only the latest consecutive profileAction for the same profile" {
@@ -747,11 +765,11 @@ test "demote_superseded_notices keeps only the latest consecutive profileAction 
       ])),
     ])
   }
-  let msgs = [auth(1, "p-lin"), auth(2, "p-lin"), auth(3, "p-other")]
+  let msgs = ct_msgs_of([auth(1, "p-lin"), auth(2, "p-lin"), auth(3, "p-other")])
   demote_superseded_notices(msgs, has_newer=false)
-  nc_must(j_opt_str(nc_notice(msgs[0]), "profileAction") is None, "earlier same-profile notice demotes")
-  nc_must(j_opt_str(nc_notice(msgs[1]), "profileAction") == Some("重新登录"), "latest p-lin notice keeps action")
-  nc_must(j_opt_str(nc_notice(msgs[2]), "profileAction") == Some("重新登录"), "distinct p-other notice keeps action")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs[0])), "profileAction") is None, "earlier same-profile notice demotes")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs[1])), "profileAction") == Some("重新登录"), "latest p-lin notice keeps action")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs[2])), "profileAction") == Some("重新登录"), "distinct p-other notice keeps action")
 }
 
 test "demote_superseded_notices demotes all static actions on historical pages (has_newer=true)" {
@@ -780,11 +798,11 @@ test "demote_superseded_notices demotes all static actions on historical pages (
       ("software", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("action", base_codec::json_str("Update"))])),
     ])),
   ])
-  let msgs = [auth, inst, sw]
+  let msgs = ct_msgs_of([auth, inst, sw])
   demote_superseded_notices(msgs, has_newer=true)
-  nc_must(j_opt_str(nc_notice(msgs[0]), "profileAction") is None, "profileAction demoted when has_newer=true")
-  nc_must(base_codec::json_get(msgs[1], "install").is_none(), "install demoted when has_newer=true")
-  nc_must(base_codec::json_get(nc_notice(msgs[2]), "software").is_none(), "software demoted when has_newer=true")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs[0])), "profileAction") is None, "profileAction demoted when has_newer=true")
+  nc_must(msgs[1].install.is_none(), "install demoted when has_newer=true")
+  nc_must(base_codec::json_get(nc_notice(ct_json(msgs[2])), "software").is_none(), "software demoted when has_newer=true")
 }
 
 test "demote_superseded_notices keeps trailing static actions and deduplicates repeated install/software" {
@@ -807,13 +825,13 @@ test "demote_superseded_notices keeps trailing static actions and deduplicates r
       ])),
     ])
   }
-  let msgs = [inst(1), inst(2), sw(3, "codex"), sw(4, "codex"), sw(5, "claude")]
+  let msgs = ct_msgs_of([inst(1), inst(2), sw(3, "codex"), sw(4, "codex"), sw(5, "claude")])
   demote_superseded_notices(msgs, has_newer=false)
-  nc_must(base_codec::json_get(msgs[0], "install").is_none(), "earlier install demotes")
-  nc_must(base_codec::json_get(msgs[1], "install") is Some(_), "latest install stays")
-  nc_must(base_codec::json_get(nc_notice(msgs[2]), "software").is_none(), "earlier codex software demotes")
-  nc_must(base_codec::json_get(nc_notice(msgs[3]), "software") is Some(_), "latest codex software stays")
-  nc_must(base_codec::json_get(nc_notice(msgs[4]), "software") is Some(_), "latest claude software stays")
+  nc_must(msgs[0].install.is_none(), "earlier install demotes")
+  nc_must(msgs[1].install is Some(_), "latest install stays")
+  nc_must(base_codec::json_get(nc_notice(ct_json(msgs[2])), "software").is_none(), "earlier codex software demotes")
+  nc_must(base_codec::json_get(nc_notice(ct_json(msgs[3])), "software") is Some(_), "latest codex software stays")
+  nc_must(base_codec::json_get(nc_notice(ct_json(msgs[4])), "software") is Some(_), "latest claude software stays")
   // silentRetrying maps to clock icon
   let sr = match base_codec::json_parse("{\"key\":\"station.notice.silentRetrying\",\"failed\":true}") {
     base_codec::JsonParseResult::Ok(j) => j
@@ -838,12 +856,12 @@ test "fold_notices before demote_superseded_notices preserves trailing profileAc
     ])
   }
   // Trailing pair folds to count==2 and keeps profileAction.
-  let tail = fold_notices([auth(1, "p-lin", "old err"), auth(2, "p-lin", "new err")])
+  let tail = fold_notices(ct_msgs_of([auth(1, "p-lin", "old err"), auth(2, "p-lin", "new err")]))
   demote_superseded_notices(tail, has_newer=false)
   nc_must(tail.length() == 1, "consecutive identical auth notices fold")
-  nc_must(j_opt_int(nc_notice(tail[0]), "count") == Some(2), "folded count is 2")
-  nc_must(j_opt_str(nc_notice(tail[0]), "profileAction") == Some("重新登录"), "folded trailing auth keeps profileAction")
-  nc_must(j_opt_str(nc_notice(tail[0]), "detail") == Some("new err"), "folded trailing auth keeps latest detail")
+  nc_must(j_opt_int(nc_notice(ct_json(tail[0])), "count") == Some(2), "folded count is 2")
+  nc_must(j_opt_str(nc_notice(ct_json(tail[0])), "profileAction") == Some("重新登录"), "folded trailing auth keeps profileAction")
+  nc_must(j_opt_str(nc_notice(ct_json(tail[0])), "detail") == Some("new err"), "folded trailing auth keeps latest detail")
 
   // Followed by a non-system reply, the count==2 folded notice demotes cleanly while keeping detail.
   let reply = base_codec::json_obj([
@@ -851,12 +869,12 @@ test "fold_notices before demote_superseded_notices preserves trailing profileAc
     ("system", base_codec::json_bool(false)),
     ("text", base_codec::json_str("已重新连接")),
   ])
-  let past = fold_notices([auth(1, "p-lin", "old err"), auth(2, "p-lin", "new err"), reply])
+  let past = fold_notices(ct_msgs_of([auth(1, "p-lin", "old err"), auth(2, "p-lin", "new err"), reply]))
   demote_superseded_notices(past, has_newer=false)
   nc_must(past.length() == 2, "folded pair + reply")
-  nc_must(j_opt_int(nc_notice(past[0]), "count") == Some(2), "superseded fold keeps count 2")
-  nc_must(j_opt_str(nc_notice(past[0]), "profileAction") is None, "superseded fold drops profileAction")
-  nc_must(j_opt_str(nc_notice(past[0]), "detail") == Some("new err"), "superseded fold preserves detail")
+  nc_must(j_opt_int(nc_notice(ct_json(past[0])), "count") == Some(2), "superseded fold keeps count 2")
+  nc_must(j_opt_str(nc_notice(ct_json(past[0])), "profileAction") is None, "superseded fold drops profileAction")
+  nc_must(j_opt_str(nc_notice(ct_json(past[0])), "detail") == Some("new err"), "superseded fold preserves detail")
 
   // Install-only message without a `notice` object does not gain `"notice": null` when demoted.
   let inst_only = base_codec::json_obj([
@@ -864,16 +882,16 @@ test "fold_notices before demote_superseded_notices preserves trailing profileAc
     ("system", base_codec::json_bool(true)),
     ("install", base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("action", base_codec::json_str("Install"))])),
   ])
-  let with_inst = [inst_only]
+  let with_inst = ct_msgs_of([inst_only])
   demote_superseded_notices(with_inst, has_newer=true)
-  nc_must(base_codec::json_get(with_inst[0], "install").is_none(), "install-only demotes")
-  nc_must(base_codec::json_get(with_inst[0], "notice").is_none(), "install-only does not write null notice")
+  nc_must(with_inst[0].install.is_none(), "install-only demotes")
+  nc_must(with_inst[0].notice.is_none(), "install-only does not write null notice")
 
   // Empty-profile profileAction deduplicates under __none__.
-  let empty_pair = [auth(5, "", "e1"), auth(6, "", "e2")]
+  let empty_pair = ct_msgs_of([auth(5, "", "e1"), auth(6, "", "e2")])
   demote_superseded_notices(empty_pair, has_newer=false)
-  nc_must(j_opt_str(nc_notice(empty_pair[0]), "profileAction") is None, "earlier empty-profile action demotes")
-  nc_must(j_opt_str(nc_notice(empty_pair[1]), "profileAction") == Some("重新登录"), "latest empty-profile action stays")
+  nc_must(j_opt_str(nc_notice(ct_json(empty_pair[0])), "profileAction") is None, "earlier empty-profile action demotes")
+  nc_must(j_opt_str(nc_notice(ct_json(empty_pair[1])), "profileAction") == Some("重新登录"), "latest empty-profile action stays")
 }
 
 test "active failed turn protects profileAction across another agent reply and bystander reply, then demotes once recovered or superseded" {
@@ -908,20 +926,20 @@ test "active failed turn protects profileAction across another agent reply and b
     session_state::raw_session(raw)
   }
   // 1) Multi-agent: agent B replies after agent A's active failed auth notice -> A keeps profileAction.
-  let msgs1 = [auth(1, "p-a"), reply(2, "agent-b")]
+  let msgs1 = ct_msgs_of([auth(1, "p-a"), reply(2, "agent-b")])
   let active1 : Map[Int64, Bool] = Map::new()
   mark_turn_notices(msgs1, [agent_failed("agent-a", 1, "t1", "failed")], 42, false, active_failed=active1)
   nc_must(active1.contains(1L), "active failed turn records about_seq")
   demote_superseded_notices(msgs1, has_newer=false, protected_seqs=active1)
-  nc_must(j_opt_str(nc_notice(msgs1[0]), "profileAction") == Some("重新登录"), "B reply must not demote A active auth notice")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs1[0])), "profileAction") == Some("重新登录"), "B reply must not demote A active auth notice")
 
   // 2) Bystander reply while resumed turn still fails/waits on older notice -> still protected; older duplicate of same profile still demotes.
-  let msgs2 = [auth(1, "p-a"), auth(2, "p-a"), reply(3, "bystander@example.com")]
+  let msgs2 = ct_msgs_of([auth(1, "p-a"), auth(2, "p-a"), reply(3, "bystander@example.com")])
   let active2 : Map[Int64, Bool] = Map::new()
   mark_turn_notices(msgs2, [agent_failed("agent-a", 2, "t2", "failed")], 42, false, active_failed=active2)
   demote_superseded_notices(msgs2, has_newer=false, protected_seqs=active2)
-  nc_must(j_opt_str(nc_notice(msgs2[0]), "profileAction") is None, "older duplicate before protected auth notice still demotes")
-  nc_must(j_opt_str(nc_notice(msgs2[1]), "profileAction") == Some("重新登录"), "protected resumed auth notice stays active")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs2[0])), "profileAction") is None, "older duplicate before protected auth notice still demotes")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs2[1])), "profileAction") == Some("重新登录"), "protected resumed auth notice stays active")
 
   // 3) Once agent A recovers (completed turn) or hits a newer failure on seq 4, old auth notice demotes.
   let agent_ok = match base_codec::json_parse(
@@ -930,19 +948,19 @@ test "active failed turn protects profileAction across another agent reply and b
     base_codec::JsonParseResult::Ok(j) => session_state::raw_session(j)
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
-  let msgs3 = [auth(1, "p-a"), reply(2, "agent-a")]
+  let msgs3 = ct_msgs_of([auth(1, "p-a"), reply(2, "agent-a")])
   let active3 : Map[Int64, Bool] = Map::new()
   mark_turn_notices(msgs3, [agent_ok], 42, false, active_failed=active3)
   nc_must(!active3.contains(1L), "completed turn does not protect old auth notice")
   demote_superseded_notices(msgs3, has_newer=false, protected_seqs=active3)
-  nc_must(j_opt_str(nc_notice(msgs3[0]), "profileAction") is None, "recovered agent auth notice demotes")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs3[0])), "profileAction") is None, "recovered agent auth notice demotes")
 
-  let msgs4 = [auth(1, "p-a"), reply(2, "agent-a"), auth(4, "p-a")]
+  let msgs4 = ct_msgs_of([auth(1, "p-a"), reply(2, "agent-a"), auth(4, "p-a")])
   let active4 : Map[Int64, Bool] = Map::new()
   mark_turn_notices(msgs4, [agent_failed("agent-a", 4, "t4", "failed")], 42, false, active_failed=active4)
   demote_superseded_notices(msgs4, has_newer=false, protected_seqs=active4)
-  nc_must(j_opt_str(nc_notice(msgs4[0]), "profileAction") is None, "old auth notice demotes when newer failure takes over")
-  nc_must(j_opt_str(nc_notice(msgs4[2]), "profileAction") == Some("重新登录"), "newer active auth notice stays")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs4[0])), "profileAction") is None, "old auth notice demotes when newer failure takes over")
+  nc_must(j_opt_str(nc_notice(ct_json(msgs4[2])), "profileAction") == Some("重新登录"), "newer active auth notice stays")
 }
 
 test "demote_superseded_notices deduplicates install actions per runtime" {
@@ -954,11 +972,11 @@ test "demote_superseded_notices deduplicates install actions per runtime" {
       ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("missing " + rt))])),
     ])
   }
-  let msgs = [inst(1, "codex"), inst(2, "codex"), inst(3, "claude")]
+  let msgs = ct_msgs_of([inst(1, "codex"), inst(2, "codex"), inst(3, "claude")])
   demote_superseded_notices(msgs, has_newer=false)
-  nc_must(base_codec::json_get(msgs[0], "install").is_none(), "earlier codex install demotes")
-  nc_must(base_codec::json_get(msgs[1], "install") is Some(_), "latest codex install stays even when claude install follows")
-  nc_must(base_codec::json_get(msgs[2], "install") is Some(_), "latest claude install stays")
+  nc_must(msgs[0].install.is_none(), "earlier codex install demotes")
+  nc_must(msgs[1].install is Some(_), "latest codex install stays even when claude install follows")
+  nc_must(msgs[2].install is Some(_), "latest claude install stays")
 }
 
 test "settle_retrying_notices keeps waiting wording and rewrites cancelled or historical retries to factual copy" {
@@ -987,7 +1005,7 @@ test "settle_retrying_notices keeps waiting wording and rewrites cancelled or hi
   nc_must(j_str(nc_notice(past_msgs[2]), "words") == "助手长时间无响应", "historical silentRetrying rewrites to factual zh: " + j_str(nc_notice(past_msgs[2]), "words"))
 
   // English rewrite via settle_retrying_notices directly.
-  let en_msgs = [
+  let en_msgs = ct_msgs_of([
     base_codec::json_obj([
       ("seq", base_codec::json_int(2)),
       ("system", base_codec::json_bool(true)),
@@ -998,11 +1016,11 @@ test "settle_retrying_notices keeps waiting wording and rewrites cancelled or hi
       ("system", base_codec::json_bool(true)),
       ("notice", base_codec::json_obj([("failed", base_codec::json_bool(true)), ("words", base_codec::json_str("No response from the agent; retrying automatically"))])),
     ]),
-  ]
+  ])
   let codes : Map[Int64, String] = Map::new()
   codes.set(2L, "station.notice.networkRetrying")
   codes.set(3L, "station.notice.silentRetrying")
   settle_retrying_notices(en_msgs, codes, "en")
-  nc_must(j_str(nc_notice(en_msgs[0]), "words") == "Connection lost", "en networkRetrying settles to factual Connection lost")
-  nc_must(j_str(nc_notice(en_msgs[1]), "words") == "No response from the agent", "en silentRetrying settles to factual No response from the agent")
+  nc_must(j_str(nc_notice(ct_json(en_msgs[0])), "words") == "Connection lost", "en networkRetrying settles to factual Connection lost")
+  nc_must(j_str(nc_notice(ct_json(en_msgs[1])), "words") == "No response from the agent", "en silentRetrying settles to factual No response from the agent")
 }

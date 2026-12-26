@@ -89,10 +89,10 @@ test "maker_of_model and present_listed_agent: 1:1 model makers and labels" {
     ("effort", base_codec::json_str("high")),
   ])
   let listed = present_listed_agent(raw_agent)
-  assert_eq(j_str(listed, "runtime"), "agy")
-  assert_eq(j_str(listed, "agentText"), "Gemini 4 Neon · high")
-  match base_codec::json_get(listed, "maker") {
-    Some(m) => assert_eq(j_str(m, "id"), "gemini")
+  assert_eq(listed.runtime, "agy")
+  assert_eq(listed.agent_text, "Gemini 4 Neon · high")
+  match listed.maker {
+    Some(m) => assert_eq(m.id, "gemini")
     None => panic("missing maker on listed agent")
   }
 }
@@ -159,7 +159,7 @@ test "project_chats: pinned=false in raw JSON is never bucketed into 已固定" 
     running: 0,
   }
   let view = match project_chats(db, "ws", [st], now, memo, marks, tz_offset_ms=540L * 60000L, lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let days = j_arr(view, "days")
@@ -349,7 +349,7 @@ test "project_chats: a chat silenced says so on its row, one heard carries nothi
     online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0,
   }
   let view = match project_chats(db, "ws", [st], now, RowsMemo::new(), ViewerMarks::new("alice@still.fail"), tz_offset_ms=540L * 60000L, lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let said : Array[String] = []
@@ -384,7 +384,7 @@ test "Red-Team Gate #8: RowsMemo refreshes title-only chat JSON update without l
     running: 0,
   }
   let prev = match project_chats(db, "ws", [st], now, memo, marks, tz_offset_ms=540L * 60000L, lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let prev_items = j_arr(j_arr(prev, "days")[0], "items")
@@ -425,7 +425,7 @@ test "Red-Team Gate #8: RowsMemo refreshes title-only chat JSON update without l
 
   memo.reset_counters()
   let next = match project_chats(db, "ws", [st], now, memo, marks, tz_offset_ms=540L * 60000L, lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let next_items = j_arr(j_arr(next, "days")[0], "items")
@@ -445,7 +445,7 @@ test "Red-Team Gate #8: RowsMemo refreshes title-only chat JSON update without l
   // Also verify whole-view context change (`lang`) invalidates memo rather than comparing `memo.whole` after mutating it.
   memo.reset_counters()
   let en_view = match project_chats(db, "ws", [st], now, memo, marks, tz_offset_ms=540L * 60000L, lang="en") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_eq(j_str(j_arr(en_view, "days")[0], "label"), "Today")
@@ -478,11 +478,11 @@ test "Red-Team Gate #9: dual-workspace isolation in RowsMemo and project_workspa
     online: true, updating: false, late: false, offline_text: None, reconnecting_text: None, running: 0,
   }
   let va = match project_chats(db, "ws-a", [st_a], now, memo, marks, lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let vb = match project_chats(db, "ws-b", [st_b], now, memo, marks, lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_eq(j_str(j_arr(j_arr(va, "days")[0], "items")[0], "title"), "Alpha Chat")
@@ -569,7 +569,7 @@ test "Hermes SQL unread=1 column wins when chat.json omits unread (chats + works
   }
 
   let v1 = match project_chats(db, "ws-hermes", [st], now, memo, marks, lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let item1 = j_arr(j_arr(v1, "days")[0], "items")[0]
@@ -613,7 +613,7 @@ test "Hermes SQL unread=1 column wins when chat.json omits unread (chats + works
   }
   memo.reset_counters()
   let v2 = match project_chats(db, "ws-hermes", [st], now, memo, marks, lang="zh") {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let item2 = j_arr(j_arr(v2, "days")[0], "items")[0]
@@ -653,7 +653,7 @@ test "a 257-row chat list reads each row's historical time-zone offset once" {
       offset(at)
     }),
   ) {
-    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Ok(v) => tv_chats_json(v)
     sql::SqlResult::Err(e) => panic(e.message)
   }
   assert_eq(count_listed_items(view), 257)

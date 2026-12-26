@@ -83,24 +83,19 @@ fn station_offline_note_ssv(briefs : Array[StationBrief], lang : String = "zh") 
   }
 }
 
-pub fn search_chat_item(station : String, station_name : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json, lang : String) -> base_codec::Json {
+pub fn search_chat_item(station : String, station_name : String, id : String, thread : Option[Int], last_active : Int64, doc : base_codec::Json, lang : String) -> core_bus::TypedChatItem {
+  let _ = last_active
   let (title, untitled) = chat_row_title_with_flag(doc, lang)
-  let fields = [
-    ("id", base_codec::json_str(id)),
-    ("session", base_codec::json_str(j_opt_str(doc, "session").unwrap_or(id))),
-    ("title", base_codec::json_str(title)),
-    ("agents", base_codec::json_arr(j_arr(doc, "agents"))),
-    ("unread", base_codec::json_bool(j_bool(doc, "unread"))),
-    ("station", base_codec::json_str(station)),
-    ("stationName", base_codec::json_str(station_name)),
-    ("lastActiveAt", base_codec::json_int64(last_active)),
-  ]
-  push_opt_int(fields, "thread", thread)
-  push_opt_bool(fields, "hidden", j_opt_bool(doc, "hidden"))
-  if untitled {
-    fields.push(("untitled", base_codec::json_bool(true)))
+  let agents : Array[core_bus::TypedRowAgent] = []
+  for a in j_arr(doc, "agents") { agents.push(present_listed_agent(a, lang=lang)) }
+  let base = core_bus::TypedChatItem::empty(id, j_opt_str(doc, "session").unwrap_or(id), station, station_name, title, j_bool(doc, "unread"))
+  core_bus::TypedChatItem::{
+    ..base,
+    agents: core_bus::Rows::of(agents),
+    thread: match thread { Some(th) => Some(th.to_int64()); None => None },
+    hidden: j_opt_bool(doc, "hidden"),
+    untitled: if untitled { Some(true) } else { None },
   }
-  base_codec::json_obj(fields)
 }
 
 /// A message hit's chat record, its thread as the hit says it.
@@ -113,7 +108,7 @@ pub fn search_message_chat(
   brief : StationBrief, multi_station : Bool, id : String, thread : Int, doc : base_codec::Json,
   last_active : Int64, marks : ViewerMarks, lang : String,
   pinned_at : Option[Int64] = None, unread : Option[Int] = None,
-) -> base_codec::Json {
+) -> core_bus::TypedChatItem {
   let raw = nv_set(doc, "thread", base_codec::json_int(thread))
   let (chat, _, _, _, _) = build_listed_chat(
     brief, multi_station, id, raw, pinned_at, last_active, empty_change_overlay(), marks,
@@ -149,7 +144,7 @@ pub fn listed_search_rank(doc : base_codec::Json, station_name : String, words :
     _ => ()
   }
   for agent in j_arr(doc, "agents") {
-    parts.push(j_str(present_listed_agent(agent, lang=lang), "agentText"))
+    parts.push(present_listed_agent(agent, lang=lang).agent_text)
   }
   // (its project and tags: refs.ts restOf, a project's or a tag's name finds the chats it has)
   parts.push(j_str(doc, "project"))
@@ -198,7 +193,7 @@ pub fn listed_search_find(
   let keys = StringBuilder::new()
   keys.write_string("\n")
   for agent in j_arr(doc, "agents") {
-    parts.push(j_str(present_listed_agent(agent, lang=lang), "agentText"))
+    parts.push(present_listed_agent(agent, lang=lang).agent_text)
     keys.write_string(j_str(agent, "key"))
     keys.write_string("\n")
   }
@@ -347,12 +342,12 @@ pub fn RowsMemo::shown_title_keys(
   for key in self.rows.keys() {
     if !key.starts_with(prefix) || found.contains(key) { continue }
     let entry = match self.rows.get(key) { Some(e) => e; None => continue }
-    let station = j_str(entry.row, "station")
+    let station = entry.row.station
     // (a row shown as a new chat: no title to find it by)
-    if entry.archived || !stations.contains(station) || j_bool(entry.row, "untitled") || !contains_all_words_ssv(j_str(entry.row, "title"), words) {
+    if entry.archived || !stations.contains(station) || entry.row.untitled == Some(true) || !contains_all_words_ssv(entry.row.title, words) {
       continue
     }
-    candidates.push((entry.last_active, station, j_str(entry.row, "id")))
+    candidates.push((entry.last_active, station, entry.row.id))
   }
   let sorted = js_sort(candidates, fn(a : (Int64, String, String), b : (Int64, String, String)) -> Int {
     if a.0 > b.0 { -1 } else if a.0 < b.0 { 1 } else {
@@ -663,16 +658,12 @@ pub fn project_search(
   terms : Option[Array[String]] = None,
   exclude : String = "",
   cached_chats : Option[Array[store::SearchChatHit]] = None,
-  show_chat : Option[(store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json] = None,
+  show_chat : Option[(store::SearchChatHit, base_codec::Json, core_bus::TypedChatItem) -> core_bus::TypedChatItem] = None,
   exclude_led : Bool = false,
   accept_chat : Option[(store::SearchChatHit, base_codec::Json) -> Bool] = None,
   prepare_chats : Option[(Array[(store::SearchChatHit, base_codec::Json)]) -> Unit] = None,
-) -> sql::SqlResult[base_codec::Json] {
-  let words = terms.unwrap_or(split_words_ssv(query))
-  let words_j : Array[base_codec::Json] = []
-  for i in 0..<words.length() {
-    words_j.push(base_codec::json_str(words[i]))
-  }
+) -> sql::SqlResult[core_bus::TypedSearchView] {
+  let words = match terms { Some(t) => t.copy(); None => split_words_ssv(query) }
   let stations : Array[String] = []
   let station_brief_map : Map[String, StationBrief] = Map::new()
   for i in 0..<briefs.length() {
@@ -700,7 +691,7 @@ pub fn project_search(
     _ => false
   }
 
-  let items_out : Array[base_codec::Json] = []
+  let items_out : Array[core_bus::TypedChatItem] = []
   let mut chats_more = false
   if wants_chat && stations.length() > 0 {
     let hits = match cached_chats {
@@ -717,7 +708,7 @@ pub fn project_search(
     for i in 0..<hits.length() {
       if shown.length() >= limit { break }
       let doc = parse_json_or_null(hits[i].json)
-      if accept_chat is Some(accept) && !accept(hits[i],doc) { continue }
+      if accept_chat is Some(accept) && !accept(hits[i], doc) { continue }
       shown.push((hits[i], doc))
     }
     match prepare_chats {
@@ -732,7 +723,7 @@ pub fn project_search(
     }
   }
 
-  let messages_out : Array[base_codec::Json] = []
+  let messages_out : Array[core_bus::TypedFoundMessage] = []
   let mut messages_more = false
   let most_messages = message_limit.unwrap_or(limit)
   if wants_msg && include_messages && words.length() > 0 && stations.length() > 0 {
@@ -769,42 +760,52 @@ pub fn project_search(
           let m = hits[i]
           let brief = match station_brief_map.get(m.station) { Some(b) => b; None => continue }
           let chat = search_message_chat(brief, briefs.length() > 1, m.chat_id, m.thread, parse_json_or_null(m.chat_json), m.last_active, ViewerMarks::new(""), lang, pinned_at=m.pinned_at, unread=m.unread)
-          let fields = [
-            ("station", base_codec::json_str(m.station)), ("thread", base_codec::json_int(m.thread)),
-            ("seq", base_codec::json_int(m.seq)), ("chat", chat),
-            ("by", base_codec::json_str("")), ("text", base_codec::json_str(m.text)), ("marks", base_codec::json_arr([])),
-          ]
-          push_opt_int64(fields, "createdAt", m.at)
-          messages_out.push(base_codec::json_obj(fields))
+          messages_out.push(core_bus::TypedFoundMessage::{
+            station: m.station,
+            thread: m.thread.to_int64(),
+            seq: m.seq.to_int64(),
+            chat,
+            by: "",
+            text: m.text,
+            marks: core_bus::Rows::of([]),
+            created_at: m.at,
+            time: None,
+            more_in_chat: None,
+            more_in_chat_at_least: None,
+          })
         }
       }
     }
   }
 
-  let groups_out : Array[base_codec::Json] = []
+  let groups_out : Array[core_bus::TypedFoundGroup] = []
   if wants_station && words.length() > 0 {
-    let st_items : Array[base_codec::Json] = []
+    let st_items : Array[core_bus::TypedFoundItem] = []
     for i in 0..<briefs.length() {
       let b = briefs[i]
       if search_title_score(b.name, words) > 0 || contains_all_words_ssv(b.id, words) {
-        st_items.push(base_codec::json_obj([
-          ("kind", base_codec::json_str("station")),
-          ("key", base_codec::json_str(b.address)),
-          ("station", base_codec::json_str(b.address)),
-          ("stationName", base_codec::json_str(b.name)),
-          ("title", base_codec::json_str(b.name)),
-          ("text", base_codec::json_str(if station_on(b) { "" } else { i18n::tr(lang, "core-views.search.offline") })),
-          ("marks", base_codec::json_arr([])),
-        ]))
+        st_items.push(core_bus::TypedFoundItem::{
+          kind: "station",
+          key: b.address,
+          station: b.address,
+          station_name: b.name,
+          station_emoji: None,
+          station_icon: None,
+          title: b.name,
+          text: if station_on(b) { "" } else { i18n::tr(lang, "core-views.search.offline") },
+          marks: core_bus::Rows::of([]),
+          chat: None, chat_title: None, thread: None, job: None, port: None, path: None, root: None, rel: None, dir: None,
+          file_kind: None, size: None, size_text: None, email: None, archived: None, created_at: None, time: None, open: None,
+        })
       }
     }
     if st_items.length() > 0 {
-      groups_out.push(base_codec::json_obj([
-        ("kind", base_codec::json_str("station")),
-        ("title", base_codec::json_str(i18n::tr(lang, "core-views.search.kind.station"))),
-        ("items", base_codec::json_arr(js_sort(st_items, fn(a, b) { search_title_score(j_str(b, "title"), words) - search_title_score(j_str(a, "title"), words) }))),
-        ("more", base_codec::json_bool(false)),
-      ]))
+      groups_out.push(core_bus::TypedFoundGroup::{
+        kind: "station",
+        title: i18n::tr(lang, "core-views.search.kind.station"),
+        items: core_bus::Rows::of(js_sort(st_items, fn(a, b) { search_title_score(b.title, words) - search_title_score(a.title, words) })),
+        more: false,
+      })
     }
   }
 
@@ -813,7 +814,7 @@ pub fn project_search(
       sql::SqlResult::Ok(Some(ws_row)) => {
         let ws_j = parse_json_or_null(ws_row.json)
         let members = j_arr(ws_j, "members")
-        let mem_items : Array[base_codec::Json] = []
+        let mem_items : Array[core_bus::TypedFoundItem] = []
         for i in 0..<members.length() {
           let m = members[i]
           let email = j_str(m, "email")
@@ -822,47 +823,52 @@ pub fn project_search(
             None => email
           }
           if email.length() > 0 && (search_title_score(name, words) > 0 || contains_all_words_ssv(name + " " + email, words)) {
-            mem_items.push(base_codec::json_obj([
-              ("kind", base_codec::json_str("member")),
-              ("key", base_codec::json_str("member:" + email)),
-              ("station", base_codec::json_str("")),
-              ("stationName", base_codec::json_str("")),
-              ("title", base_codec::json_str(name)),
-              ("text", base_codec::json_str(email)),
-              ("marks", base_codec::json_arr([])),
-              ("email", base_codec::json_str(email)),
-            ]))
+            mem_items.push(core_bus::TypedFoundItem::{
+              kind: "member",
+              key: "member:" + email,
+              station: "",
+              station_name: "",
+              station_emoji: None,
+              station_icon: None,
+              title: name,
+              text: email,
+              marks: core_bus::Rows::of([]),
+              chat: None, chat_title: None, thread: None, job: None, port: None, path: None, root: None, rel: None, dir: None,
+              file_kind: None, size: None, size_text: None, email: Some(email), archived: None, created_at: None, time: None, open: None,
+            })
           }
         }
         if mem_items.length() > 0 {
-          groups_out.push(base_codec::json_obj([
-            ("kind", base_codec::json_str("member")),
-            ("title", base_codec::json_str(i18n::tr(lang, "core-views.search.kind.member"))),
-            ("items", base_codec::json_arr(js_sort(mem_items, fn(a, b) { search_title_score(j_str(b, "title"), words) - search_title_score(j_str(a, "title"), words) }))),
-            ("more", base_codec::json_bool(false)),
-          ]))
+          groups_out.push(core_bus::TypedFoundGroup::{
+            kind: "member",
+            title: i18n::tr(lang, "core-views.search.kind.member"),
+            items: core_bus::Rows::of(js_sort(mem_items, fn(a, b) { search_title_score(b.title, words) - search_title_score(a.title, words) })),
+            more: false,
+          })
         }
       }
       _ => ()
     }
   }
 
-  let wait_obj = base_codec::json_obj([
-    ("reading", base_codec::json_bool(false)),
-    ("failing", base_codec::json_arr([])),
-    ("empty", base_codec::json_bool(items_out.length() == 0 && messages_out.length() == 0 && groups_out.length() == 0)),
-  ])
-  let out : Array[(String, base_codec::Json)] = [
-    ("items", base_codec::json_arr(items_out)),
-    ("chatsMore", base_codec::json_bool(chats_more)),
-    ("words", base_codec::json_arr(words_j)),
-    ("messages", base_codec::json_arr(messages_out)),
-    ("messagesMore", base_codec::json_bool(messages_more)),
-    ("groups", base_codec::json_arr(groups_out)),
-    ("wait", wait_obj),
-  ]
-  push_opt_str(out, "note", station_offline_note_ssv(briefs, lang))
-  sql::SqlResult::Ok(base_codec::json_obj(out))
+  let wait = core_bus::TypedListNote::{
+    reading: false,
+    text: None,
+    failing: core_bus::Rows::of([]),
+    empty: items_out.length() == 0 && messages_out.length() == 0 && groups_out.length() == 0,
+  }
+  sql::SqlResult::Ok(core_bus::TypedSearchView::{
+    items: core_bus::Rows::of(items_out),
+    chats_more,
+    words: core_bus::Rows::of(words),
+    messages: core_bus::Rows::of(messages_out),
+    messages_more,
+    groups: core_bus::Rows::of(groups_out),
+    wait,
+    note: station_offline_note_ssv(briefs, lang),
+    local_reading: None,
+    recent_queries: None,
+  })
 }
 
 /// `refs.ts` `search(chats, query, station, exclude, limit, opened)`: ranks recently opened rows
@@ -883,12 +889,12 @@ pub fn project_chat_search(
   exclude : String = "",
   opened : Array[(String, String)] = [],
   station : Option[String] = None,
-  show_chat : Option[(store::SearchChatHit, base_codec::Json, base_codec::Json) -> base_codec::Json] = None,
+  show_chat : Option[(store::SearchChatHit, base_codec::Json, core_bus::TypedChatItem) -> core_bus::TypedChatItem] = None,
   cached_chats : Option[Array[store::SearchChatHit]] = None,
   accept_chat : Option[(store::SearchChatHit, base_codec::Json) -> Bool] = None,
   prepare_chats : Option[(Array[(store::SearchChatHit, base_codec::Json)]) -> Unit] = None,
-) -> sql::SqlResult[base_codec::Json] {
-  let words = terms.unwrap_or(split_words_ssv(query))
+) -> sql::SqlResult[core_bus::TypedChatSearchView] {
+  let words = match terms { Some(t) => t.copy(); None => split_words_ssv(query) }
   let stations : Array[String] = []
   for b in briefs { stations.push(b.address) }
   let cached : Option[Array[store::SearchChatHit]] = match cached_chats {
@@ -920,43 +926,48 @@ pub fn project_chat_search(
   for brief in briefs {
     if brief.offline_text.is_some() || brief.reconnecting_text.is_some() { changed.set(brief.address, brief) }
   }
-  let items : Array[base_codec::Json] = []
-  for item in j_arr(full, "items") {
-    let address = j_str(item, "station")
+  let items : Array[core_bus::TypedChatItem] = []
+  for item in full.items.items {
     let mut row = item
-    match changed.get(address) {
+    match changed.get(row.station) {
       Some(brief) => {
         match brief.offline_text {
           Some(words) => {
-            row = nv_set(nv_del(nv_del(row, "swipeArchive"), "swipeAsk"), "offline", base_codec::json_str(words))
-            if brief.updating {
-              row = nv_set(row, "updating", base_codec::json_bool(true))
-              if j_opt_str(row, "stateLead") != Some("need") {
-                row = nv_set(row, "stateText", base_codec::json_str(words))
-                for field in ["stateLead", "stateLeadText", "stateRest", "stateAbout"] { row = nv_del(row, field) }
-              }
+            let drop_line = brief.updating && row.state_lead != Some("need")
+            row = core_bus::TypedChatItem::{
+              ..row,
+              swipe_archive: None,
+              swipe_ask: None,
+              offline: Some(words),
+              updating: if brief.updating { Some(true) } else { row.updating },
+              state_text: if drop_line { Some(words) } else { row.state_text },
+              state_lead: if drop_line { None } else { row.state_lead },
+              state_lead_text: if drop_line { None } else { row.state_lead_text },
+              state_rest: if drop_line { None } else { row.state_rest },
+              state_about: if drop_line { None } else { row.state_about },
             }
           }
           None => ()
         }
         match brief.reconnecting_text {
-          Some(words) => row = nv_set(row, "reconnecting", base_codec::json_str(words))
+          Some(words) => row = core_bus::TypedChatItem::{ ..row, reconnecting: Some(words) }
           None => ()
         }
       }
       None => ()
     }
     match station {
-      Some(st) if st.length() > 0 && address != st => row = nv_set(row, "otherStation", base_codec::json_bool(true))
+      Some(st) if st.length() > 0 && row.station != st => row = core_bus::TypedChatItem::{ ..row, other_station: Some(true) }
       _ => ()
     }
     items.push(row)
   }
-  sql::SqlResult::Ok(base_codec::json_obj([
-    ("items", base_codec::json_arr(items)),
-    ("words", base_codec::json_arr(j_arr(full, "words"))),
-    ("messages", base_codec::json_arr(j_arr(full, "messages"))),
-  ]))
+  sql::SqlResult::Ok(core_bus::TypedChatSearchView::{
+    items: core_bus::Rows::of(items),
+    words: full.words,
+    messages: full.messages,
+    reading: false,
+  })
 }
 
 /// Project `settings` topic (`settings.ts` + `workspace_pref`): the workspace's persisted preferences (none where

@@ -558,3 +558,73 @@ test "wave6c: hot append keeping existing transcript chunk performs 0 A* idx GET
   lpu_verify_all(plain_level.client, head2)
   brd_rm_rf(rig.root)
 }
+
+test "wave7b: live_precheck_releases refreshes stale snapshot when mod_seq advances before precheck" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("w7b-precheck-stale")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let target = rig.target
+  let pin_ref : Array[String] = [""]
+  let plain_level = lpu_level(target, base_send)
+
+  let old_chunks = rig.parts("w7b-stale-old-", 1)
+  let mut old_hash = ""
+  let mut old_len = 0L
+  for h in old_chunks.keys() { old_hash = h; old_len = old_chunks[h] }
+  let head1 = lps_head(2L, Map::new(), old_chunks)
+  debug_assert(live_ok(w6c_publish(plain_level, rig, head1, pin_ref)) == 0, "seed head1")
+
+  let old_cat = w6c_open(plain_level.client, pin_ref)
+  let old_cas_path = live_ok(old_cat.get("c:" + old_hash)).unwrap_or("")
+  let (a_paths, _) = w6c_seed_split_archives(plain_level.client, pin_ref, -1, "", 0L)
+  let extra_id = crypto::sha256_hex("w7b-stale-modseq-seal".to_bytes()).slice(0, 32)
+  let extra_manifest = w6c_manifest_json(extra_id, 202, old_hash, old_len)
+
+  // Snapshot old A* page bytes so they stay readable (no 404) after the concurrent commit replaces them.
+  let kept_old_a : Map[String, Bytes] = Map::new()
+  let objs = rig.bucket.objects_in(target.bucket)
+  for k in a_paths.keys() {
+    if let Some(b) = objs.get(k) { kept_old_a.set(k, b) }
+  }
+
+  let mut rotated = false
+  let mut locked_a_gets = 0
+  let mut unlocked_a_gets = 0
+  let metered_level = lpu_level(target, fn(method, url, headers, body) {
+    let named = lpu_key_from_url(target.bucket, url)
+    // Inject a concurrent seal_batch commit during Phase 1B upload (after Phase 1A opened plan.cat).
+    if method == "PUT" && named.contains("/objects/cas/") && !rotated {
+      rotated = true
+      let side_client = station_replica::S3Client::new(target, fn() { 1700000001000L }, base_send)
+      let side_pin : Array[String] = [""]
+      let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = w6c_open(side_client, side_pin)
+        sc.set("a:" + extra_id, Some(extra_manifest))?
+        sc.commit([], 1700000001000L)?
+        let fresh = w6c_open(side_client, side_pin)
+        w6c_record_a_pages(fresh, a_paths)
+        Ok(())
+      }, try_only=true, op="seal_batch")
+      debug_assert(side.is_ok(), "concurrent archive rotation succeeded")
+      // Restore old A* page objects so the stale snapshot reads without 404.
+      for k in kept_old_a.keys() { objs.set(k, kept_old_a[k]) }
+    }
+    if method == "GET" && a_paths.contains(named) {
+      if catalog_write_locks_held() > 0 { locked_a_gets += 1 } else { unlocked_a_gets += 1 }
+    }
+    base_send(method, url, headers, body)
+  })
+
+  let new_chunks = rig.parts("w7b-stale-new-", 1)
+  let head2 = lps_head(3L, Map::new(), new_chunks)
+  debug_assert(live_ok(w6c_publish(metered_level, rig, head2, pin_ref)) == 0, "publish refreshes precheck when mod_seq advances")
+
+  debug_assert(rotated, "concurrent commit ran in Phase 1B")
+  debug_assert(locked_a_gets == 0, "wave7b locked A* idx GETs must be 0 after mod_seq pre-refresh, got " + locked_a_gets.to_string() + " (unlocked=" + unlocked_a_gets.to_string() + ")")
+  let after_cat = w6c_open(plain_level.client, pin_ref)
+  debug_assert(live_ok(after_cat.get("c:" + old_hash)) == Some(old_cas_path), "newly sealed chunk protected after mod_seq pre-refresh")
+  debug_assert(rig.bucket.objects_in(target.bucket).contains(old_cas_path), "protected CAS object stays in S3")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  lpu_verify_all(plain_level.client, head2)
+  brd_rm_rf(rig.root)
+}

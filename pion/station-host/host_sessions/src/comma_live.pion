@@ -375,7 +375,7 @@ fn comma_links_in_db(db : sql_db::Db, connect_id : String, thread_ts : String, l
       let prev = text_column(r, "links")
       let merged = station_store::merge_thread_links_json(prev, links_json)
       if tid > 0L && merged != "" && merged != prev {
-        let _ = db.run("UPDATE threads SET links=?1 WHERE id=?2", [base_codec::json_str(merged), sql_db::int64_to_json(tid)])
+        let _ = db.run_outflow_thread("UPDATE threads SET links=?1 WHERE id=?2", [base_codec::json_str(merged), sql_db::int64_to_json(tid)], tid)
       }
     }
     _ => ()

@@ -221,7 +221,7 @@ pub fn filter_menu(from : sf::Beside, shown : String, go : (String) -> Unit, in_
     _ => go
   }
   let personal = match src {
-    Some(s) if ws != "" => signals::untracked(fn() { settings::flag(sfbase::chats_topic(s, ws).value, "folders") || sfbase::workspace_projects_on(s, ws) })
+    Some(s) if ws != "" => signals::untracked(fn() { sfbase::chats_folders_of(sfbase::chats_topic(s, ws).value) || sfbase::workspace_projects_on(s, ws) })
     _ => false
   }
   if personal || (shown == "archive" && archive.is_some()) {

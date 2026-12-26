@@ -24,14 +24,14 @@ test "chat lineage: openers and an unled lineage read chat_opened_named once kep
   r5_first_chat_row(core, CO_ST, "{\"id\":\"sub-3\",\"session\":\"sub-3\",\"thread\":103,\"title\":\"子会话 3\",\"opener\":{\"session\":\"parent-0\",\"led\":true}}")
   r5_first_chat_row(core, CO_ST, "{\"id\":\"kid\",\"session\":\"kid\",\"thread\":300,\"title\":\"kid\",\"opener\":{\"session\":\"sub-3\",\"led\":true}}")
   let _ = core.db.flush_soon()
-  let rows = fn() -> Array[base_codec::Json] {
+  let rows = fn() -> Array[core_bus::TypedChatItem] {
     [
-      clo_row("{\"station\":\"ws/a\",\"opener\":{\"session\":\"sub-1\"}}"),
-      clo_row("{\"station\":\"ws/a\",\"opener\":{\"session\":\"sub-2\",\"led\":true}}"),
-      clo_row("{\"station\":\"ws/a\",\"opener\":{\"session\":\"parent-1\"}}"),
+      stv_item_from_json(clo_row("{\"id\":\"1\",\"session\":\"1\",\"title\":\"t\",\"unread\":false,\"agents\":[],\"station\":\"ws/a\",\"stationName\":\"A\",\"opener\":{\"station\":\"\",\"session\":\"sub-1\",\"title\":\"\",\"text\":\"\"}}")),
+      stv_item_from_json(clo_row("{\"id\":\"2\",\"session\":\"2\",\"title\":\"t\",\"unread\":false,\"agents\":[],\"station\":\"ws/a\",\"stationName\":\"A\",\"opener\":{\"station\":\"\",\"session\":\"sub-2\",\"title\":\"\",\"text\":\"\",\"led\":true}}")),
+      stv_item_from_json(clo_row("{\"id\":\"3\",\"session\":\"3\",\"title\":\"t\",\"unread\":false,\"agents\":[],\"station\":\"ws/a\",\"stationName\":\"A\",\"opener\":{\"station\":\"\",\"session\":\"parent-1\",\"title\":\"\",\"text\":\"\"}}")),
     ]
   }
-  let show = fn(xs : Array[base_codec::Json]) -> String { base_codec::json_stringify(base_codec::json_arr(xs)) }
+  let show = fn(xs : Array[core_bus::TypedChatItem]) -> String { base_codec::json_stringify(base_codec::json_arr(stv_items_json(xs))) }
   let cold_at = s.ran.length()
   let cold = show(core.chat_list_openers(rows(), "en"))
   co_must(co_ran(s, cold_at, store::sql_chat_named_many()) == 1, "cold: one batch of chat")
@@ -39,16 +39,16 @@ test "chat lineage: openers and an unled lineage read chat_opened_named once kep
   co_must(cold.contains("子会话 1") && cold.contains("子会话 2"), "named: " + cold)
   // (the unled lineage of one too, then kept after the view)
   let plain = clo_row("{\"id\":\"x\",\"opener\":{\"session\":\"sub-1\"}}")
-  let unled = base_codec::json_stringify(core.with_chat_lineage(base_codec::json_obj([]), CO_ST, plain, "en", None))
+  let unled = base_codec::json_stringify(st_view_json(core.with_chat_lineage(st_view_of(base_codec::json_obj([])), CO_ST, plain, "en", None)))
   let _ = core.opened_meta.flush(core.db)
   let warm_at = s.ran.length()
   let warm = show(core.chat_list_openers(rows(), "en"))
-  let unled_warm = base_codec::json_stringify(core.with_chat_lineage(base_codec::json_obj([]), CO_ST, plain, "en", None))
+  let unled_warm = base_codec::json_stringify(st_view_json(core.with_chat_lineage(st_view_of(base_codec::json_obj([])), CO_ST, plain, "en", None)))
   co_must(co_ran(s, warm_at, store::sql_chat_named_many()) == 0 && co_ran(s, warm_at, store::sql_chat_records_many()) == 0, "warm: no candidate or record of chat")
   co_must(warm == cold, "openers byte for byte: " + warm + " / " + cold)
-  co_must(unled_warm == unled && !unled.contains("openers"), "the unled lineage byte for byte: " + unled_warm)
+  co_must(unled_warm == unled && unled.contains("\"openers\":[]"), "the unled lineage byte for byte: " + unled_warm)
   // (a led chain: each parent read once, its opener followed, kept links or not)
-  let led = core.with_chat_lineage(base_codec::json_obj([]), CO_ST, clo_row("{\"id\":\"kid\",\"session\":\"kid\",\"opener\":{\"session\":\"sub-3\",\"led\":true}}"), "en", None)
+  let led = st_view_json(core.with_chat_lineage(st_view_of(base_codec::json_obj([])), CO_ST, clo_row("{\"id\":\"kid\",\"session\":\"kid\",\"opener\":{\"session\":\"sub-3\",\"led\":true}}"), "en", None))
   let chain = present::cj_arr(led, "openers")
   co_must(chain.length() == 2, "two parents up: " + base_codec::json_stringify(led))
   co_must(present::cj_string(chain[0], "session") == Some("parent-0") && present::cj_string(chain[1], "session") == Some("sub-3"), "the root first: " + base_codec::json_stringify(led))
@@ -104,7 +104,7 @@ test "led lineage follows the same winners and cycles as full records with one s
       let found = dns_ok(store::chat_named_many(db, [(CO_ST, req)], true)).get(key)
       old.lineage.set(core.drawn_named_seq, key, found)
     }
-    let show = fn(memo : DrawReads) -> String { base_codec::json_stringify(core.with_chat_lineage(base_codec::json_obj([]), CO_ST, row, "en", Some(memo))) }
+    let show = fn(memo : DrawReads) -> String { base_codec::json_stringify(st_view_json(core.with_chat_lineage(st_view_of(base_codec::json_obj([])), CO_ST, row, "en", Some(memo)))) }
     let expected = show(old)
     let fresh = DrawReads::new()
     let at = s.ran.length()

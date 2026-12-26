@@ -502,6 +502,112 @@ test("a reply cannot reach a report from an account, or one whose chat cannot be
   }
 });
 
+test("oversized feedback context stays valid JSON and preserves chat routing for replies and fix notifications", async () => {
+  const h = await harness();
+  try {
+    const { id: home, station, aliceTokens } = await workspace(h);
+    const alice = h.as(aliceTokens);
+    const admin = h.as(aliceTokens, "admin");
+    const bigContext = {
+      diagnostic: "d".repeat(10_000),
+      runtime: "claude",
+      session: "chat:c-big",
+      thread: "CHAT/big.1",
+      desktopPlatform: "macos",
+      version: "0.1.9999",
+      workspace: home,
+    };
+    const firstRes = await send(h, station, report({ key: "k-big", context: bigContext }));
+    assert.equal(firstRes.status, 201);
+    const firstMade = (await firstRes.json()) as { id: string; number: number };
+
+    const emojiContext = {
+      hugeArray: Array.from({ length: 3000 }, (_, i) => i),
+      emoji: "🔥".repeat(5000),
+      session: "chat:c-arr",
+      link: `${h.origin}/o/${home}/${station.id}/chat%3Ac-arr`,
+    };
+    const secondRes = await send(h, station, report({ key: "k-arr", context: emojiContext }));
+    assert.equal(secondRes.status, 201);
+    const secondMade = (await secondRes.json()) as { id: string; number: number };
+
+    const escapedContext = {
+      note: '"\n\\'.repeat(3000),
+      session: "chat:c-esc",
+      workspace: home,
+    };
+    const thirdRes = await send(h, station, report({ key: "k-esc", context: escapedContext }));
+    assert.equal(thirdRes.status, 201);
+    const thirdMade = (await thirdRes.json()) as { id: string; number: number };
+
+    const hugeRoutingRes = await send(h, station, report({
+      key: "k-route",
+      context: { workspace: "W".repeat(9000), session: "chat:c-route", extra: "kept" },
+    }));
+    assert.equal(hugeRoutingRes.status, 201);
+    const hugeRoutingMade = (await hugeRoutingRes.json()) as { id: string; number: number };
+
+    const listed = ((await (await admin("GET", "/v1/admin/feedback")).json()) as any).feedback as any[];
+    const first = listed.find((f) => f.id === firstMade.id);
+    const second = listed.find((f) => f.id === secondMade.id);
+    const third = listed.find((f) => f.id === thirdMade.id);
+    const fourth = listed.find((f) => f.id === hugeRoutingMade.id);
+    assert.ok(first && second && third && fourth);
+
+    assert.equal(first.context.workspace, home);
+    assert.equal(first.context.session, "chat:c-big");
+    assert.equal(first.context.thread, "CHAT/big.1");
+    assert.equal(first.context.desktopPlatform, "macos");
+    assert.equal(first.context.version, "0.1.9999");
+    assert.equal(first.context.runtime, "claude");
+    assert.equal(typeof first.context.diagnostic, "string");
+    assert.ok(first.context.diagnostic.length > 0 && first.context.diagnostic.length < 10_000);
+    assert.ok(JSON.stringify(first.context).length <= 8_000);
+
+    assert.equal(second.context.session, "chat:c-arr");
+    assert.equal(second.context.link, `${h.origin}/o/${home}/${station.id}/chat%3Ac-arr`);
+    assert.equal("hugeArray" in second.context, false);
+    assert.equal(typeof second.context.emoji, "string");
+    assert.ok(second.context.emoji.length > 0);
+    assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(second.context.emoji), "no split UTF-16 surrogate pair");
+    assert.ok(JSON.stringify(second.context).length <= 8_000);
+
+    assert.equal(third.context.workspace, home);
+    assert.equal(third.context.session, "chat:c-esc");
+    assert.equal(typeof third.context.note, "string");
+    assert.ok(third.context.note.length > 0);
+    assert.ok(JSON.stringify(third.context).length <= 8_000);
+
+    // An oversized routing value is omitted rather than half-truncated into a corrupted ID.
+    assert.equal("workspace" in fourth.context, false);
+    assert.equal(fourth.context.session, "chat:c-route");
+    assert.equal(fourth.context.extra, "kept");
+    assert.ok(JSON.stringify(fourth.context).length <= 8_000);
+
+    assert.equal((await admin("POST", `/v1/admin/feedback/${firstMade.id}/reply`, { text: "已定位" })).status, 201);
+    assert.equal((await admin("POST", `/v1/admin/feedback/${secondMade.id}/reply`, { text: "收到" })).status, 201);
+    assert.equal((await admin("POST", `/v1/admin/feedback/${thirdMade.id}/reply`, { text: "收到转义" })).status, 201);
+    const shown = ((await (await alice("GET", `/v1/workspaces/${home}/feedback`)).json()) as any).feedback as any[];
+    assert.deepEqual(
+      shown.map((f) => [f.number, f.session]),
+      [[thirdMade.number, "chat:c-esc"], [secondMade.number, "chat:c-arr"], [firstMade.number, "chat:c-big"]],
+    );
+
+    const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+    await bucket.put("changelog.json", JSON.stringify([
+      { version: 1350, commit: "c", at: 3, text: ["修复：上下文过长"], fixes: [firstMade.number], parts: ["station"] },
+    ]));
+    await bucket.put("station.json", JSON.stringify({ version: "0.1.1355", build: 1355 }));
+    const out = await fixed(h, station);
+    assert.equal(out.length, 1);
+    assert.equal(out[0].number, firstMade.number);
+    assert.equal(out[0].session, "chat:c-big");
+    assert.equal(out[0].thread, "CHAT/big.1");
+  } finally {
+    await h.close();
+  }
+});
+
 test("the chat's people answer in the app, or their agent answers for them: kept with the team's replies, the report updated", async () => {
   const h = await harness();
   try {

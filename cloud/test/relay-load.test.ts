@@ -403,3 +403,68 @@ test("a relay that buckets its connections and datagrams says them each minute; 
   const view = relayLoadView("https://r.example", [{ at: 1_800_000_000, load: before }, { at: 1_800_000_060, load: after }], 1_800_000_060);
   assert.deepEqual(view.now, { sent: 0, recv: 0, dropped: null, rx: null, tx: null });
 });
+
+test("relayMinute treats any core counter drop as a restart across all minute, token, send, and bucket counters", () => {
+  const closed = (n: number) => ({
+    lt1s_fwd: n, lt1s_idle: 2 * n, "1s_10s_fwd": n, "1s_10s_idle": n,
+    "10s_60s_fwd": n, "10s_60s_idle": n, ge60s_fwd: n, ge60s_idle: n,
+  });
+  const sizes = (n: number) => ({
+    frames_le128: n, bytes_le128: 100 * n, frames_le512: n, bytes_le512: 200 * n,
+    frames_le1200: n, bytes_le1200: 300 * n, frames_gt1200: n, bytes_gt1200: 400 * n,
+  });
+  const dropReasons = (n: number) => ({
+    no_client: n, queue_full: 0, queue_expired: 0, write_failed: 0,
+    udp_no_addr: 0, udp_too_large: 0, udp_send_failed: 0,
+  });
+
+  // 1. Restart where sent/accepts fall while disconnects rises (2 -> 3) and dropped stays 0.
+  const beforeTraffic = load({
+    accepts: 20, disconnects: 2, sent: 10_000, recv: 8_000, packets: 500, dropped: 0,
+    send_queue_closed: 2, send_flush_failed: 1,
+    tokens: { valid: 4, missing: 1, invalid: 1, denied: 0 },
+    closed: closed(1), sizes: sizes(1), drops: dropReasons(0),
+  });
+  const afterTraffic = load({
+    accepts: 5, disconnects: 3, sent: 1_200, recv: 9_000, packets: 600, dropped: 0,
+    send_queue_closed: 4, send_flush_failed: 3,
+    tokens: { valid: 6, missing: 2, invalid: 3, denied: 1 },
+    closed: closed(3), sizes: sizes(3), drops: dropReasons(0),
+  });
+  const mTraffic = relayMinute({ at: 60, load: beforeTraffic }, { at: 120, load: afterTraffic })!;
+  assert.deepEqual(
+    [mTraffic.accepts, mTraffic.disconnects, mTraffic.sent, mTraffic.recv, mTraffic.packets, mTraffic.dropped],
+    [5, 3, 1_200, 9_000, 600, 0],
+  );
+  assert.deepEqual([mTraffic.send_queue_closed, mTraffic.send_flush_failed], [4, 3]);
+  assert.deepEqual([mTraffic.token_valid, mTraffic.token_missing, mTraffic.token_invalid, mTraffic.token_denied], [6, 2, 3, 1]);
+  assert.deepEqual([mTraffic.closed_lt1s_idle, mTraffic.recv_bytes_gt1200], [6, 1200]);
+
+  // 2. Restart where disconnects falls (100 -> 5) while dropped (1 -> 3) and token_invalid (2 -> 5) rise past old counts.
+  const beforeDisc = load({
+    accepts: 120, disconnects: 100, sent: 50_000, recv: 50_000, packets: 2_000, dropped: 1,
+    tokens: { valid: 100, missing: 1, invalid: 2, denied: 1 },
+    drops: dropReasons(1),
+  });
+  const afterDisc = load({
+    accepts: 10, disconnects: 5, sent: 4_000, recv: 4_000, packets: 100, dropped: 3,
+    tokens: { valid: 8, missing: 2, invalid: 5, denied: 2 },
+    drops: dropReasons(3),
+  });
+  const mDisc = relayMinute({ at: 60, load: beforeDisc }, { at: 120, load: afterDisc })!;
+  assert.equal(mDisc.dropped, 3);
+  assert.equal(mDisc.drop_no_client, 3);
+  assert.deepEqual([mDisc.token_valid, mDisc.token_missing, mDisc.token_invalid, mDisc.token_denied], [8, 2, 5, 2]);
+
+  // 3. Restart where dropped falls (10 -> 1) while disconnects stays equal (2 -> 2): closed_* and recv_* report full post-restart counts.
+  const beforeDrop = load({
+    accepts: 5, disconnects: 2, sent: 1_000, recv: 1_000, packets: 50, dropped: 10,
+    closed: closed(2), sizes: sizes(2), drops: dropReasons(10),
+  });
+  const afterDrop = load({
+    accepts: 6, disconnects: 2, sent: 2_000, recv: 2_000, packets: 60, dropped: 1,
+    closed: closed(4), sizes: sizes(4), drops: dropReasons(1),
+  });
+  const mDrop = relayMinute({ at: 60, load: beforeDrop }, { at: 120, load: afterDrop })!;
+  assert.deepEqual([mDrop.disconnects, mDrop.dropped, mDrop.closed_lt1s_idle, mDrop.recv_bytes_gt1200], [2, 1, 8, 1600]);
+});

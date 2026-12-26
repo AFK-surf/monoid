@@ -132,6 +132,20 @@ test("the console and workspace pane show organization controls only with an ent
       }
     }
   }
+  await t.test("list searches keep literal percent escapes when typed and reloaded", async () => {
+    await page.goto("https://admin.example.com/workspaces/free?filter=all&sort=created");
+    const search = page.getByRole("searchbox");
+    const text = "report%20%2B.txt";
+    await search.fill(text);
+    await page.waitForURL((url) => url.searchParams.has("q"));
+    const url = new URL(page.url());
+    assert.equal(url.searchParams.get("q"), text);
+    assert.equal(url.searchParams.get("filter"), "all");
+    assert.equal(url.searchParams.get("sort"), "created");
+    assert.equal(await search.inputValue(), text);
+    await page.reload();
+    assert.equal(await search.inputValue(), text);
+  });
   await t.test("switching lists never links a user as a workspace while the workspace list loads", async () => {
     await page.goto("https://admin.example.com/workspaces/free");
     await page.locator('nav a[href="/users"]').click();

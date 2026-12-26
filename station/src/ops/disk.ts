@@ -15,6 +15,9 @@ import { lstat, readFile, realpath, statfs } from "node:fs/promises";
 import { platform } from "../platform/index.ts";
 import { isMonoidStationVm } from "../platform/text.ts";
 import { inside } from "./paths.ts";
+import { diskLow, diskLowResume } from "../../test/support/ops/disk-marks.ts";
+
+export * from "../../test/support/ops/disk-marks.ts";
 
 export type MachineRole = "personal" | "dedicated";
 
@@ -165,8 +168,6 @@ export async function isMonoidConsoleVm(
   return result;
 }
 
-/// The low mark's most: under it (or a tenth of the disk, where that is less) what can go goes.
-export const DISK_LOW_BYTES = 20 * 1024 ** 3;
 /// The soft mark's least: under it (or a tenth of the disk, where that is more) the station starts making room.
 export const DISK_SOFT_BYTES = 30 * 1024 ** 3;
 /// How often the station looks at its free space.
@@ -182,10 +183,6 @@ export async function diskFree(path: string): Promise<number> {
   return st.bavail * st.bsize;
 }
 
-/// The low mark of a disk of `total` bytes: a disk of less than 200 GiB is low under a tenth of it, not under 20 GiB,
-/// which on a small disk would be low (archived workspaces emptied early) all the time.
-export const diskLow = (total: number): number => Math.min(DISK_LOW_BYTES, total / 10);
-
 /// The soft mark of a disk of `total` bytes.
 export const diskSoft = (total: number): number => Math.max(DISK_SOFT_BYTES, total / 10);
 
@@ -199,7 +196,6 @@ export function diskTier(free: number, total: number): DiskTier {
 
 export type DiskSpace = { free: number; total: number };
 
-export const diskLowResume = (total: number): number => diskLow(total) + Math.min(5 * 2 ** 30, diskLow(total) / 2);
 export const diskEmergency = (total: number): number => Math.min(2 * 2 ** 30, total / 50);
 
 export function nextDiskLowPaused(paused: boolean, { free, total }: DiskSpace): boolean {

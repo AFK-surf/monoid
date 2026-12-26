@@ -318,7 +318,7 @@ pub fn format_agent_label(model_id : Option[String], effort : Option[String], la
 }
 
 /// Port of `client/core-ts/src/present.ts` `listedAgent(s)` conforming to `RowAgent` (`shapes/chat.ts`).
-pub fn present_listed_agent(raw : base_codec::Json, lang : String = "zh") -> base_codec::Json {
+pub fn present_listed_agent(raw : base_codec::Json, lang : String = "zh") -> core_bus::TypedRowAgent {
   let rt = match j_opt_str(raw, "runtime") {
     Some(r) => r
     None => "claude"
@@ -329,29 +329,19 @@ pub fn present_listed_agent(raw : base_codec::Json, lang : String = "zh") -> bas
     Some(t) => t
     None => format_agent_label(model_opt, effort_opt, lang=lang)
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("runtime", base_codec::json_str(rt)),
-    ("agentText", base_codec::json_str(agent_text)),
-  ]
   // Preserve existing `maker` if present, else derive from `model`
-  match base_codec::json_get(raw, "maker") {
-    Some(m_obj) => {
-      match j_opt_str(m_obj, "id") {
-        Some(mid) => out.push(("maker", base_codec::json_obj([("id", base_codec::json_str(mid))])))
-        None => ()
-      }
+  let maker = match base_codec::json_get(raw, "maker") {
+    Some(m_obj) => match j_opt_str(m_obj, "id") {
+      Some(mid) => Some(core_bus::TypedMaker::{ id: mid })
+      None => None
     }
-    None => {
-      match model_opt {
-        Some(m) => {
-          match maker_of_model(m, lang=lang) {
-            Some((mid, _)) => out.push(("maker", base_codec::json_obj([("id", base_codec::json_str(mid))])))
-            None => ()
-          }
-        }
-        None => ()
+    None => match model_opt {
+      Some(m) => match maker_of_model(m, lang=lang) {
+        Some((mid, _)) => Some(core_bus::TypedMaker::{ id: mid })
+        None => None
       }
+      None => None
     }
   }
-  base_codec::json_obj(out)
+  core_bus::TypedRowAgent::{ runtime: rt, agent_text, maker }
 }

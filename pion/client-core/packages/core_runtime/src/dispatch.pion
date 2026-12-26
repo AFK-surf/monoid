@@ -735,16 +735,17 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
         sub.auth_gen == ag &&
         sub.vault_gen == vg &&
         entry.topic_key == protocol::topic_key(sub.topic) &&
-        sub.last_val is Some(prev_val) &&
-        physical_equal(entry.rendered, prev_val) {
-          match sess.core.try_patch_chat_send(sub.topic, prev_val, entry.stamp, st, th, ck, c.writes, host, raw_md_bus, check_moving=!c.no_prior, allow_decision_answer=(c.name == "decision.answer")) {
-            Some((next_val, next_write_gen)) => {
+        sub.last_view is Some(core_bus::TypedView::Chat(prev_view)) &&
+        physical_equal(entry.rendered, prev_view) {
+          match sess.core.try_patch_chat_send(sub.topic, prev_view, entry.stamp, st, th, ck, c.writes, host, raw_md_bus, check_moving=!c.no_prior, allow_decision_answer=(c.name == "decision.answer")) {
+            Some((next_view, next_write_gen)) => {
               let stamp = entry.stamp
               stamp.write_gen = next_write_gen
               stamp.rendered_at_ms = host.now_ms
               stamp.known_cks.set(ck, true)
-              let tracked_ok = emit_runtime_chat_patched_tracked(sess, sub, prev_val, next_val)
-              if tracked_ok && sub.last_val is Some(lv) && (!stamp.raw_md_bus || (typed_sub(sub) && core_bus::active_gen() > 0)) {
+              drop_chat_stamp(sess, sub.id)
+              let tracked_ok = emit_runtime_chat_view(sess, sub, next_view, changed=true)
+              if tracked_ok && sub.last_view is Some(core_bus::TypedView::Chat(lv)) && (!stamp.raw_md_bus || (typed_sub(sub) && core_bus::active_gen() > 0)) {
                 put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..entry, bound_sub: Some(sub), rendered: lv, stamp })
               }
               true

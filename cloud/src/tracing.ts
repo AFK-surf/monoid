@@ -169,6 +169,26 @@ async function consumeTelemetryLimit(env: Env, key: string): Promise<boolean> {
 }
 
 type Resources = { resource?: { attributes?: unknown[] }; scopeSpans?: { spans?: unknown[] }[] }[];
+const isPlainObject = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+/** Validates an OTLP resource list (`resourceSpans` or `resourceLogs`) and counts its leaf items, throwing on bad shape. */
+function countOtlpItems(list: unknown, scopesKey: "scopeSpans" | "scopeLogs", itemsKey: "spans" | "logRecords"): number {
+  if (!Array.isArray(list)) throw new Error("shape");
+  let count = 0;
+  for (const resource of list) {
+    if (!isPlainObject(resource)) throw new Error("shape");
+    if (resource.resource != null && !isPlainObject(resource.resource)) throw new Error("shape");
+    const scopes = resource[scopesKey];
+    if (scopes != null && !Array.isArray(scopes)) throw new Error("shape");
+    for (const scope of scopes ?? []) {
+      if (!isPlainObject(scope)) throw new Error("shape");
+      const items = scope[itemsKey];
+      if (items != null && !Array.isArray(items)) throw new Error("shape");
+      count += items?.length ?? 0;
+    }
+  }
+  return count;
+}
 
 /** Cloud Trace v1 exposes span labels but omits the OTLP status. Keep the sender's error type when it has one. */
 function addErrorType(value: unknown): void {
@@ -195,7 +215,7 @@ function addErrorType(value: unknown): void {
 async function toGoogle(env: Env, kind: "traces" | "logs", value: { resourceSpans?: Resources; resourceLogs?: Resources }): Promise<boolean> {
   const account = serviceAccount(env.GCP_TELEMETRY);
   if (!account) return false;
-  for (const resource of value.resourceSpans ?? value.resourceLogs ?? []) {
+  for (const resource of (kind === "traces" ? value.resourceSpans : value.resourceLogs) ?? []) {
     resource.resource ??= {};
     const kept = (Array.isArray(resource.resource.attributes) ? resource.resource.attributes : []).filter((a) => (a as { key?: string })?.key !== "gcp.project_id");
     resource.resource.attributes = [...kept, { key: "gcp.project_id", value: { stringValue: account.project_id } }];
@@ -264,18 +284,10 @@ export async function receiveTraces(request: Request, env: Env, account: string 
   let spans = 0;
   let value: { resourceSpans?: Resources };
   try {
-    value = JSON.parse(body);
-    if (!Array.isArray(value.resourceSpans)) throw new Error("shape");
-    for (const resource of value.resourceSpans) {
-      if (!resource || typeof resource !== "object" || Array.isArray(resource)) throw new Error("shape");
-      if (resource.resource != null && (typeof resource.resource !== "object" || Array.isArray(resource.resource))) throw new Error("shape");
-      if (resource.scopeSpans != null && !Array.isArray(resource.scopeSpans)) throw new Error("shape");
-      for (const scope of resource.scopeSpans ?? []) {
-        if (!scope || typeof scope !== "object" || Array.isArray(scope)) throw new Error("shape");
-        if (scope.spans != null && !Array.isArray(scope.spans)) throw new Error("shape");
-        spans += scope.spans?.length ?? 0;
-      }
-    }
+    const parsed: unknown = JSON.parse(body);
+    if (!isPlainObject(parsed)) throw new Error("shape");
+    spans = countOtlpItems(parsed.resourceSpans, "scopeSpans", "spans");
+    value = parsed as { resourceSpans?: Resources };
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }
@@ -354,9 +366,10 @@ export async function receiveLogs(request: Request, env: Env): Promise<Response>
   let records = 0;
   let value: { resourceLogs?: { resource?: { attributes?: unknown[] }; scopeLogs?: { logRecords?: unknown[] }[] }[] };
   try {
-    value = JSON.parse(body);
-    if (!Array.isArray(value.resourceLogs)) throw new Error("shape");
-    for (const resource of value.resourceLogs) for (const scope of resource.scopeLogs ?? []) records += scope.logRecords?.length ?? 0;
+    const parsed: unknown = JSON.parse(body);
+    if (!isPlainObject(parsed)) throw new Error("shape");
+    records = countOtlpItems(parsed.resourceLogs, "scopeLogs", "logRecords");
+    value = parsed as { resourceLogs?: { resource?: { attributes?: unknown[] }; scopeLogs?: { logRecords?: unknown[] }[] }[] };
   } catch {
     return reply({ error: "invalid_request" }, 400);
   }

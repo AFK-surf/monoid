@@ -845,3 +845,124 @@ test "requeue: zero-output rate_limit with unacknowledged mid-turn steer (gives_
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   })
 }
+
+fn rq_eqp_text(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> String {
+  let rows = match db.all("EXPLAIN QUERY PLAN " + sql, args) {
+    Ok(rs) => rs
+    Err(e) => panic("EXPLAIN QUERY PLAN failed for " + sql + ": " + e.message)
+  }
+  let parts : Array[String] = []
+  for r in rows {
+    parts.push(text_column(r, "detail"))
+  }
+  parts.join(" | ")
+}
+
+test "requeue: turn_produced_output_or_tools scans candidate threads via indexes (never SCAN entries)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"ag1\",\"name\":\"Agy1\",\"runtime\":\"agy\",\"home\":\"homes/ag1\",\"models\":[\"gemini-helium\"],\"access\":{\"kind\":\"subscription\"}}]}"
+  for mode in ["msg_indexed", "edit_indexed", "left_thread", "turns_thread_only", "batch_delivery_only", "legacy_msg", "legacy_edit", "legacy_edit_target", "zero_output", "zero_output_legacy"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(4)
+      let told : Channel[RequeueLaunch] = Channel::new(8)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "idx-" + mode, cfg, clock, launches)
+      let key = "chat:idx-" + mode
+      rq_seed_session(db, dir, key, "agy", "ag1", "gemini-helium", 1, 1L)
+      let _ = rq_seed_inputs(db, owner, key, 1L, now)
+
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver " + mode)
+      let _ = rq_drain_launches(told)
+      let turn = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, turn, clock.now_wall()) is Ok(_), "written " + mode)
+      debug_assert(rq_pending_counts(db, owner, key) == (0, 0, 0), "inputs delivered " + mode)
+
+      let hit_at = clock.now_wall() + 50L
+      if mode == "msg_indexed" {
+        debug_assert(db.exec("CREATE INDEX IF NOT EXISTS entries_agent_at ON entries (thread, at) WHERE kind = 'message' AND author_kind = 'agent'").is_ok(), "create entries_agent_at")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,10,'message','ag-msg','agent',?1,'hello',?2)", [base_codec::json_str(key), sql_db::int64_to_json(hit_at)]).is_ok(), "seed msg")
+      } else if mode == "edit_indexed" {
+        debug_assert(db.exec("CREATE INDEX IF NOT EXISTS entries_agent_at ON entries (thread, at) WHERE kind = 'message' AND author_kind = 'agent'; CREATE INDEX IF NOT EXISTS entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL;").is_ok(), "create entries indexes")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(1,10,'edit',1,NULL,'agent',?1,'edited',?2)", [base_codec::json_str(key), sql_db::int64_to_json(hit_at)]).is_ok(), "seed edit")
+      } else if mode == "left_thread" {
+        // Put the agent reply on thread 2 (separate from thread 1 in batch.deliveries) so dropping left_at IS NULL is genuinely tested.
+        debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(2,'chat','CHAT','ts-2',?1,1)", [base_codec::json_str(key)]).is_ok(), "insert thread 2")
+        debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(2,?1,'ember',1,?2)", [base_codec::json_str(key), sql_db::int64_to_json(now + 10L)]).is_ok(), "join and leave thread 2")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,10,'message','ag-left','agent',?1,'left reply',?2)", [base_codec::json_str(key), sql_db::int64_to_json(hit_at)]).is_ok(), "seed left msg on thread 2")
+      } else if mode == "turns_thread_only" {
+        // Put the agent reply on thread 2 with NO thread_sessions row and NO batch delivery for thread 2; only turns.thread names it.
+        debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(2,'chat','CHAT','ts-2',?1,1)", [base_codec::json_str(key)]).is_ok(), "insert thread 2")
+        debug_assert(db.run("UPDATE turns SET thread=2 WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]).is_ok(), "set turns.thread=2")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,10,'message','ag-turn','agent',?1,'turn reply',?2)", [base_codec::json_str(key), sql_db::int64_to_json(hit_at)]).is_ok(), "seed turns.thread msg on thread 2")
+      } else if mode == "batch_delivery_only" {
+        debug_assert(db.run("DELETE FROM thread_sessions WHERE thread=1 AND session=?1", [base_codec::json_str(key)]).is_ok(), "delete membership")
+        debug_assert(db.run("UPDATE turns SET thread=NULL WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]).is_ok(), "clear turns.thread")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,10,'message','ag-batch','agent',?1,'batch reply',?2)", [base_codec::json_str(key), sql_db::int64_to_json(hit_at)]).is_ok(), "seed batch msg")
+      } else if mode == "legacy_msg" {
+        debug_assert(db.exec("DROP INDEX IF EXISTS entries_agent_at; DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target;").is_ok(), "drop indexes")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,10,'message','ag-lmsg','agent',?1,'legacy reply',?2)", [base_codec::json_str(key), sql_db::int64_to_json(hit_at)]).is_ok(), "seed legacy msg")
+      } else if mode == "legacy_edit" {
+        debug_assert(db.exec("DROP INDEX IF EXISTS entries_agent_at; DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target;").is_ok(), "drop indexes")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(1,10,'edit',1,NULL,'agent',?1,'legacy edit',?2)", [base_codec::json_str(key), sql_db::int64_to_json(hit_at)]).is_ok(), "seed legacy edit")
+      } else if mode == "legacy_edit_target" {
+        debug_assert(db.exec("DROP INDEX IF EXISTS entries_agent_at; DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target; CREATE INDEX entries_target ON entries (thread, target);").is_ok(), "install entries_target only")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(1,10,'edit',1,NULL,'agent',?1,'legacy target edit',?2)", [base_codec::json_str(key), sql_db::int64_to_json(hit_at)]).is_ok(), "seed legacy target edit")
+      } else if mode == "zero_output" {
+        // Negative edit predicates: one edit by this session before started_at, one edit by another session after started_at.
+        debug_assert(db.exec("CREATE INDEX IF NOT EXISTS entries_agent_at ON entries (thread, at) WHERE kind = 'message' AND author_kind = 'agent'; CREATE INDEX IF NOT EXISTS entries_edits ON entries (thread, target, n) WHERE target IS NOT NULL;").is_ok(), "create entries indexes")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(1,10,'edit',1,NULL,'agent',?1,'old edit',?2)", [base_codec::json_str(key), sql_db::int64_to_json(now - 5000L)]).is_ok(), "seed old edit")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(1,11,'edit',1,NULL,'agent','chat:other-agent','other edit',?1)", [sql_db::int64_to_json(hit_at)]).is_ok(), "seed other edit")
+      } else if mode == "zero_output_legacy" {
+        debug_assert(db.exec("DROP INDEX IF EXISTS entries_agent_at; DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target;").is_ok(), "drop indexes")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(1,10,'edit',1,NULL,'agent',?1,'old edit',?2)", [base_codec::json_str(key), sql_db::int64_to_json(now - 5000L)]).is_ok(), "seed old legacy edit")
+        debug_assert(db.run("INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,at) VALUES(1,11,'edit',1,NULL,'agent','chat:other-agent','other edit',?1)", [sql_db::int64_to_json(hit_at)]).is_ok(), "seed other legacy edit")
+      }
+
+      let seen_entries : Array[(String, Array[base_codec::Json])] = []
+      db.set_query_observer(Some(fn(sql : String, args : Array[base_codec::Json], _rows : Int, _vm_steps : Int) -> Unit {
+        if sql.contains("FROM entries") && !sql.starts_with("EXPLAIN ") {
+          seen_entries.push((sql, args))
+        }
+      }))
+      let produced = turn_produced_output_or_tools(db, owner, key, turn, "rate_limit: 5h")
+      db.set_query_observer(None)
+
+      let expect_hit = mode != "zero_output" && mode != "zero_output_legacy"
+      debug_assert(produced == expect_hit, mode + ": expected produced=" + expect_hit.to_string())
+      debug_assert(seen_entries.length() >= 1, mode + ": expected at least one entries query")
+
+      let mut saw_msg_idx = false
+      let mut saw_edit_idx = false
+      let mut saw_old_edit_idx = false
+      for q in seen_entries {
+        let plan = rq_eqp_text(db, q.0, q.1)
+        debug_assert(!plan.contains("SCAN entries") && !plan.contains("SCAN e"), mode + ": must never SCAN entries or SCAN e, got: " + plan + " for " + q.0)
+        if plan.contains("entries_agent_at") && plan.contains("SEARCH") && plan.contains("thread=?") { saw_msg_idx = true }
+        if plan.contains("entries_edits") && plan.contains("SEARCH") && plan.contains("thread=?") { saw_edit_idx = true }
+        if plan.contains("entries_target") && plan.contains("SEARCH") && plan.contains("thread=?") { saw_old_edit_idx = true }
+      }
+      if mode == "msg_indexed" {
+        debug_assert(saw_msg_idx, mode + ": expected SEARCH using entries_agent_at (thread=?)")
+      } else if mode == "edit_indexed" {
+        debug_assert(saw_edit_idx, mode + ": expected SEARCH using entries_edits (thread=?)")
+      } else if mode == "legacy_edit_target" {
+        debug_assert(saw_old_edit_idx, mode + ": expected SEARCH using entries_target (thread=?)")
+      }
+
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, turn, Some("You've hit your 5-hour limit"), dir, clock.now_wall(), clock.now_mono(),
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      if expect_hit {
+        debug_assert(rq_pending_counts(db, owner, key) == (0, 0, 0), mode + ": must NOT re-queue inputs when entry exists")
+      } else {
+        debug_assert(rq_pending_counts(db, owner, key) == (1, 1, 1), mode + ": zero output must re-queue inputs")
+      }
+
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}

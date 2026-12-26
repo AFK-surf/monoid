@@ -1,7 +1,7 @@
 // The device short of memory (`client.memoryWarning`: iOS's memory warning, which the app hears on its system channel
 // as `memory_warning`): every account's slot lets go of what it keeps in memory only to read faster and makes again
 // as it is next asked, and the runtime gives its freed memory back to the system. Nothing kept is written or deleted,
-// no subscription's baseline is touched (`RuntimeSub`'s `last_typed`, `chats_memo`, `chat_memo` stay: they are what
+// no subscription's baseline is touched (`RuntimeSub`'s `last_view`, `wire_from`, `chat_wire_msgs` stay: they are what
 // the next change is told against, and hold only what is on screen), and nothing the app shows changes.
 
 import "base_codec"
@@ -39,10 +39,9 @@ fn shrink_db_once(db : sql::Sql, seen : Array[sql::Sql], out : MemoryLetGo) -> U
   out.dbs += 1
 }
 
-/// Slot `s`'s memory let go of: its typed chats read lately (`chat_emit_cache`), every station's `opened` texts
+/// Slot `s`'s memory let go of: every station's `opened` texts
 /// (`sync`'s `release_memory_caches`), and the page cache of each database its pool holds open.
 fn release_slot_memory(s : RuntimeSession, seen : Array[sql::Sql], out : MemoryLetGo) -> Unit {
-  s.chat_emit_cache.clear()
   out.stations += s.core.release_memory_caches()
   for sub in s.pool.slots.keys() {
     match s.pool.slots.get(sub) {

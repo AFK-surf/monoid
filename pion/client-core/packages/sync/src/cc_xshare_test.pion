@@ -3,6 +3,7 @@
 // rebuilds whoever answers it: through the wire, over stand-in stations that hold their replies, on a virtual clock.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
 import "protocol"
@@ -416,6 +417,7 @@ test "chats: rows the stations' marks touched are rebuilt whoever answers the to
   let topic = protocol::Topic::{ name: "chats", params: [] }
   let titles = fn(ev : Option[protocol::CoreEvent]) -> String {
     match ev {
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
       _ => "no value"
     }
@@ -471,7 +473,8 @@ test "chat.xshare: an answer lets go only of its own asking; the page's words in
   let host = TopicHost::{ now_ms: 0L, utc_offset_min: 0, lang: "en", viewer_email: "lin@example.com", is_online: None }
   let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(OPS_WS + "/st1")), ("thread", base_codec::json_int(7))] }
   match core.answer_chat_topic(5L, topic, host) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => {
+    Some(ev) => {
+      let v = st_ev_json(ev)
       let x = base_codec::json_get(v, "xshare").unwrap_or(base_codec::json_null())
       xs_must(xs_s(x, "text") == i18n::tr("en", "core-views.xshare.none") && i18n::tr("en", "core-views.xshare.none") != i18n::tr("zh", "core-views.xshare.none"), "in English: " + base_codec::json_stringify(x))
     }
@@ -569,6 +572,7 @@ test "chats: a list of one workspace takes only its own dirty rows, another's re
   let list = fn(ws : String, keys : Option[Array[(String, String)]]) -> String {
     let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(ws))] }
     match core.answer_chats_topic(1L, topic, core.own_topic_host(), changed_keys=keys) {
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
       Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
       _ => "no value"
     }

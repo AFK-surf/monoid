@@ -954,7 +954,7 @@ fn tp_quota_machines_of(v : Option[base_codec::Json]) -> Option[Rows[TypedQuotaM
   }
 }
 
-fn tp_quota_of(v : Option[base_codec::Json]) -> Option[TypedQuota] {
+pub fn tp_quota_of(v : Option[base_codec::Json]) -> Option[TypedQuota] {
   if !bis_obj(v) { return None }
   let rows = bitems(v, "windows")
   let windows : Array[TypedQuotaWindow] = Array::with_capacity(rows.length())
