@@ -1,0 +1,21 @@
+name: zz-arm (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-arm]
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix: { how: [auto, enter, left, tab] }
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: zz, sparse-checkout-cone-mode: false }
+      - shell: cmd
+        run: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File zz\probe.ps1
+        env: { ZZ_HOW: "${{ matrix.how }}" }
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: "shots-${{ matrix.how }}", path: C:\shots, retention-days: 1 }
