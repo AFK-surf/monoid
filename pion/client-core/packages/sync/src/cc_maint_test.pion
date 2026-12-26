@@ -1155,7 +1155,7 @@ test "chat.find quiet window starts again after each request" {
 }
 
 fn mt_trim_file(rt : effect::Runtime, s : sqlite_shell::SqliteShell, pages : Int, find : Bool = false) -> (ClientCore, String) {
-  let path = wci_tmpdir() + "/trim-" + wci_getpid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let path = wci_tmpdir() + "/trim-" + unsafe { wci_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   s.keep_wal_file(MT_ACCT, path)
   let core = if find { mt_find_core(rt, s, rollup=true) } else { mt_core(rt, s) }
   let db = core.db
@@ -1182,7 +1182,7 @@ fn mt_trim_done(core : ClientCore, s : sqlite_shell::SqliteShell, path : String,
   s.dispose()
   for suffix in ["", "-wal", "-shm", "-journal"] {
     let file = path + suffix
-    let _ = unlink(file.as_cstr())
+    let _ = unsafe { unlink(file.as_cstr()) }
     let _ = file.length()
   }
 }

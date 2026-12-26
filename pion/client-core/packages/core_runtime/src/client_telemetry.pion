@@ -15,7 +15,7 @@ let TRACE_EXPORT_BYTES : Int = 524288
 extern "C" fn pion_core_e2e_trace_export_ms() -> Int
 
 fn trace_export_ms() -> Int64 {
-  let override_ms = pion_core_e2e_trace_export_ms()
+  let override_ms = unsafe { pion_core_e2e_trace_export_ms() }
   if override_ms > 0 { override_ms.to_int64() } else { TRACE_EXPORT_MS }
 }
 
@@ -417,14 +417,14 @@ extern "C" fn pion_core_open_sample(out : Ptr) -> Int64
 let OPEN_COUNTERS : ImmArray[String] = ["sched_wait_ms", "nvcsw", "nivcsw", "majflt", "inblock"]
 
 fn open_sample() -> Array[Int64] {
-  let buf = ptr_alloc(OPEN_COUNTERS.length().to_int64() * 8L)
+  let buf = unsafe { ptr_alloc(OPEN_COUNTERS.length().to_int64() * 8L) }
   if ptr_is_null(buf) { return [] }
-  let thread = pion_core_open_sample(buf)
+  let thread = unsafe { pion_core_open_sample(buf) }
   let sample = [thread]
   if thread != 0L {
-    for i in 0..<OPEN_COUNTERS.length() { sample.push(ptr_read_i64(buf, i.to_int64() * 8L)) }
+    for i in 0..<OPEN_COUNTERS.length() { sample.push(unsafe { ptr_read_i64(buf, i.to_int64() * 8L) }) }
   }
-  ptr_free(buf)
+  unsafe { ptr_free(buf) }
   sample
 }
 
@@ -459,7 +459,7 @@ fn TurnMark::sample_opening(self : TurnMark, opening : Option[ChatOpeningTrace])
 fn turn_mark(sess : RuntimeSession) -> TurnMark {
   let t = sql::statements(sess.sh)
   let cache_miss = if sess.core.client_reporting() == Some(false) { None } else { sql::total_cache_misses(sess.sh) }
-  TurnMark::{ offcpu: None, cpu_us: pion_core_thread_cpu_us(), sql_n: t.calls, sql_us: t.us, cache_miss }
+  TurnMark::{ offcpu: None, cpu_us: unsafe { pion_core_thread_cpu_us() }, sql_n: t.calls, sql_us: t.us, cache_miss }
 }
 
 /// A turn of a chat's opening, begun at `began` (`mark`), ended at `now`: counted in `t`.
@@ -467,7 +467,7 @@ fn ChatOpeningTrace::took(self : ChatOpeningTrace, sess : RuntimeSession, now : 
   let ge0 = fn(x : Int64) -> Int64 { if x > 0L { x } else { 0L } }
   self.computes += 1L
   self.work_ms += now - began
-  let cpu = pion_core_thread_cpu_us()
+  let cpu = unsafe { pion_core_thread_cpu_us() }
   match mark.offcpu {
     Some(start) if self.generation == self.core.client_trace_generation() && self.core.client_tracing() => {
       let end = open_sample()

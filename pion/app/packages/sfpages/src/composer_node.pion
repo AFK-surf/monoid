@@ -655,6 +655,10 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
         }
       }
     })
+    // (its window's toast over its box and what stands over that, never on them: while its page is the one in front)
+    let keeps_toast_off = fn(b : view::View) {
+      toast_keeps_off_writing(b, foot, fn() { shows() && (match sfbase::toast_top_page() { .Chat(_) | .NewChat | .Home => true, _ => false }) })
+    }
     let foot_was = signals::ref_new(signals::untracked(fn() { stand.at(fn() { composer_foot_at(rest_wide()) }) }))
     foot.reacts(fn() { stand.at(fn() { composer_foot_at(rest_wide()) }) }, fn(now) {
       let at = foot.cause_at()
@@ -763,6 +767,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     let watch_over = fn(o : view::View) {
       over_node.v = Some(o)
       over_node_said.set(over_node_said.untracked() + 1)
+      keeps_toast_off(o)
       o.owns(fn() {
         match over_node.v {
           Some(cur) if cur.id() == o.id() => {
@@ -873,7 +878,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     composer_box_node(foot, src, r, station_at, w, tips, head, note, locked, stand, foot_shift, fn(f) {
       drawn_top.v = f
       drawn_top_said.set(drawn_top_said.untracked() + 1)
-    }, fn() { stand.at(fn() { if roomy() { room.width() } else { (stand.composer_w)() } }) }, from_at=from_at, own=made, before_take_in=before_take_in, over_in=over_in, over_anchor?=over_anchor, shared=shared, snow_behind?=snow_behind)
+    }, fn() { stand.at(fn() { if roomy() { room.width() } else { (stand.composer_w)() } }) }, from_at=from_at, own=made, before_take_in=before_take_in, over_in=over_in, over_anchor?=over_anchor, shared=shared, snow_behind?=snow_behind, keeps_toast_off=keeps_toast_off)
     // (what went wrong, under it)
     foot.show(at_once=true, fn() { composer_wrong(w) != "" && !moving_now() }, fn(e) {
       sf::style_node(e, fn() { error_box() }, loc="src/sfpages/composer_node.pion@stillfail")
@@ -1049,9 +1054,20 @@ fn composer_alone_node(v : view::View, src : sfbase::Source, station : String, d
       apart: fn() { false },
       pane: fn() { Option::None },
     }
-    composer_box_node(foot, src, r, fn() { station }, w, tips, fn() { Option::None }, fn() { [] }, fn() { false }, stand, motion::NodeWay::new(0.0), fn(_) { }, fn() { room.width() }, spec=spec, before_take_in=before_take_in)
+    composer_box_node(foot, src, r, fn() { station }, w, tips, fn() { Option::None }, fn() { [] }, fn() { false }, stand, motion::NodeWay::new(0.0), fn(_) { }, fn() { room.width() }, spec=spec, before_take_in=before_take_in, keeps_toast_off=fn(b) {
+      toast_keeps_off_writing(b, foot, fn() { (match sfbase::toast_top_page() { .Home | .Place(_) => true, _ => false }) })
+    })
   }, loc="src/sfpages/composer_node.pion@stillfail")
   |> ignore
+}
+
+///|
+/// Box `b` of the composer in `foot`, or what stands over it, is one its window's toast keeps off while `front`: its page
+/// the one in front (one in a sheet: whatever page is under that).
+fn toast_keeps_off_writing(b : view::View, foot : view::View, front : () -> Bool) -> Unit {
+  let in_sheet = side_in_sheet(b)
+  let layer : sfbase::ToastLayer = if in_sheet { .InSheet } else if b.lent(sfbase::toast_full_tab_lent) is Some(_) { .InFullTab } else { .InPage }
+  sfbase::toast_keeps_off(b, writes=Some(sfbase::ToastWriting::{ of: foot.id(), shows: fn() { in_sheet || front() } }), layer=layer)
 }
 
 ///|
@@ -1072,7 +1088,7 @@ fn new_hat_fits(w : Double) -> Bool {
 ///|
 /// The composer's box in `foot`, `width()` wide: its capsule or its box, its field, ＋, what it says before send, send;
 /// a chat's, or as `spec` says, or a new chat's (`own`) as that says.
-fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, head : () -> Option[sfbase::ChatView], note : () -> Array[(String, String)], no_files : () -> Bool, stand : Stand, foot_shift : motion::NodeWay, drawn_top : ((view::View) -> Double) -> Unit, width : () -> Double, spec? : BoxSpec, from_at? : Option[(Double, Double, Double, Double)], own? : Option[ComposerNodeFor], before_take_in? : signals::Ref[() -> Unit], over_in? : Option[motion::NodeWay], over_anchor? : () -> Option[view::View], shared? : ChatBoxShared, snow_behind? : sfnoel::SnowBehind) -> Unit {
+fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, station_at : () -> String, w : sfbase::Writing, tips : sf::TipLayer, head : () -> Option[sfbase::ChatView], note : () -> Array[(String, String)], no_files : () -> Bool, stand : Stand, foot_shift : motion::NodeWay, drawn_top : ((view::View) -> Double) -> Unit, width : () -> Double, spec? : BoxSpec, from_at? : Option[(Double, Double, Double, Double)], own? : Option[ComposerNodeFor], before_take_in? : signals::Ref[() -> Unit], over_in? : Option[motion::NodeWay], over_anchor? : () -> Option[view::View], shared? : ChatBoxShared, snow_behind? : sfnoel::SnowBehind, keeps_toast_off? : (view::View) -> Unit) -> Unit {
   let spec = match spec { Some(v2) => v2, None => chat_box_spec() }
   let from_at = match from_at { Some(v2) => v2, None => Option::None }
   let own = match own { Some(v2) => v2, None => Option::None }
@@ -1488,6 +1504,7 @@ fn composer_box_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRe
     // (drawn off where it is laid out as its foot's room goes its way on the page's: chat_composer_node's foot_shift)
     box.offset(.By(fn() { (0.0, foot_shift.shown(box)) }), loc="src/sfpages/composer_node.pion@stillfail") |> ignore
     made.v = Some(box)
+    match keeps_toast_off { Some(f) => f(box), None => () }
     // (a chat's alone: what flies from it and what is set beside it find it)
     if spec.chat {
       let entry = (box, foot, sent_over, foot_shift)

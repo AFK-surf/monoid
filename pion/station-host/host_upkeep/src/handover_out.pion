@@ -359,10 +359,10 @@ fn send_rows(db : sql_db::Db, keys : Array[String], usage : Bool, letters : Bool
 }
 
 pub fn random_hex(bytes : Int) -> String {
-  let buf = ptr_alloc((bytes*2+1).to_int64())
-  let ok = upkeep_random_hex(bytes,buf) == 1
-  let hex = if ok { bytes_from_ptr(buf,bytes*2).to_string() } else { "" }
-  ptr_free(buf)
+  let buf = unsafe { ptr_alloc((bytes*2+1).to_int64()) }
+  let ok = unsafe { upkeep_random_hex(bytes,buf) } == 1
+  let hex = if ok { unsafe { bytes_from_ptr(buf,bytes*2) }.to_string() } else { "" }
+  unsafe { ptr_free(buf) }
   hex
 }
 

@@ -759,9 +759,9 @@ test "sqlite_ffi: borrowed column text and blob handle boundary cases" (w : Worl
   let utf8_bytes = utf8_want.to_bytes()
   for _ in 0..<3 {
     debug_assert(stmt.column_text(5) == utf8_want, "utf8 text repeat")
-    debug_assert(stmt.column_text_with(5, len_buf) == utf8_want, "utf8 text_with repeat")
+    debug_assert(unsafe { stmt.column_text_with(5, len_buf) } == utf8_want, "utf8 text_with repeat")
     debug_assert(stmt.column_text_bytes(5) == utf8_bytes, "utf8 text_bytes repeat")
-    debug_assert(stmt.column_text_bytes_with(5, len_buf) == utf8_bytes, "utf8 text_bytes_with repeat")
+    debug_assert(unsafe { stmt.column_text_bytes_with(5, len_buf) } == utf8_bytes, "utf8 text_bytes_with repeat")
   }
   let raw_blob = Bytes::new(3)
   raw_blob[0] = 0xFF as Byte
@@ -769,24 +769,24 @@ test "sqlite_ffi: borrowed column text and blob handle boundary cases" (w : Worl
   raw_blob[2] = 0xFE as Byte
   for _ in 0..<3 {
     debug_assert(stmt.column_blob(6) == raw_blob, "raw blob repeat")
-    debug_assert(stmt.column_blob_with(6, len_buf) == raw_blob, "raw blob_with repeat")
+    debug_assert(unsafe { stmt.column_blob_with(6, len_buf) } == raw_blob, "raw blob_with repeat")
   }
 
   // SQL NULL
   debug_assert(stmt.column_text(0) == "", "null text")
-  debug_assert(stmt.column_text_with(0, len_buf) == "", "null text_with")
+  debug_assert(unsafe { stmt.column_text_with(0, len_buf) } == "", "null text_with")
   debug_assert(stmt.column_text_bytes(0) == Bytes::new(0), "null text_bytes")
-  debug_assert(stmt.column_text_bytes_with(0, len_buf) == Bytes::new(0), "null text_bytes_with")
+  debug_assert(unsafe { stmt.column_text_bytes_with(0, len_buf) } == Bytes::new(0), "null text_bytes_with")
   debug_assert(stmt.column_blob(0) == Bytes::new(0), "null blob")
-  debug_assert(stmt.column_blob_with(0, len_buf) == Bytes::new(0), "null blob_with")
+  debug_assert(unsafe { stmt.column_blob_with(0, len_buf) } == Bytes::new(0), "null blob_with")
 
   // Empty string and empty blob
   debug_assert(stmt.column_text(1) == "", "empty text")
-  debug_assert(stmt.column_text_with(1, len_buf) == "", "empty text_with")
+  debug_assert(unsafe { stmt.column_text_with(1, len_buf) } == "", "empty text_with")
   debug_assert(stmt.column_text_bytes(1) == Bytes::new(0), "empty text_bytes")
-  debug_assert(stmt.column_text_bytes_with(1, len_buf) == Bytes::new(0), "empty text_bytes_with")
+  debug_assert(unsafe { stmt.column_text_bytes_with(1, len_buf) } == Bytes::new(0), "empty text_bytes_with")
   debug_assert(stmt.column_blob(2) == Bytes::new(0), "empty blob")
-  debug_assert(stmt.column_blob_with(2, len_buf) == Bytes::new(0), "empty blob_with")
+  debug_assert(unsafe { stmt.column_blob_with(2, len_buf) } == Bytes::new(0), "empty blob_with")
 
   // Embedded NUL in text and blob
   let nul_text = Bytes::new(3)
@@ -794,9 +794,9 @@ test "sqlite_ffi: borrowed column text and blob handle boundary cases" (w : Worl
   nul_text[1] = 0x00 as Byte
   nul_text[2] = 0x62 as Byte
   debug_assert(stmt.column_text_bytes(3) == nul_text, "nul text_bytes")
-  debug_assert(stmt.column_text_bytes_with(3, len_buf) == nul_text, "nul text_bytes_with")
+  debug_assert(unsafe { stmt.column_text_bytes_with(3, len_buf) } == nul_text, "nul text_bytes_with")
   debug_assert(stmt.column_text(3) == nul_text.to_string(), "nul text")
-  debug_assert(stmt.column_text_with(3, len_buf) == nul_text.to_string(), "nul text_with")
+  debug_assert(unsafe { stmt.column_text_with(3, len_buf) } == nul_text.to_string(), "nul text_with")
 
   let nul_blob = Bytes::new(4)
   nul_blob[0] = 0x00 as Byte
@@ -804,18 +804,18 @@ test "sqlite_ffi: borrowed column text and blob handle boundary cases" (w : Worl
   nul_blob[2] = 0x00 as Byte
   nul_blob[3] = 0x02 as Byte
   debug_assert(stmt.column_blob(4) == nul_blob, "nul blob")
-  debug_assert(stmt.column_blob_with(4, len_buf) == nul_blob, "nul blob_with")
+  debug_assert(unsafe { stmt.column_blob_with(4, len_buf) } == nul_blob, "nul blob_with")
 
   // Finalized/stale handle returns empty without freeing invalid memory
   let _ = stmt.finalize()
   debug_assert(stmt.column_text(5) == "", "stale text")
-  debug_assert(stmt.column_text_with(5, len_buf) == "", "stale text_with")
+  debug_assert(unsafe { stmt.column_text_with(5, len_buf) } == "", "stale text_with")
   debug_assert(stmt.column_text_bytes(5) == Bytes::new(0), "stale text_bytes")
-  debug_assert(stmt.column_text_bytes_with(5, len_buf) == Bytes::new(0), "stale text_bytes_with")
+  debug_assert(unsafe { stmt.column_text_bytes_with(5, len_buf) } == Bytes::new(0), "stale text_bytes_with")
   debug_assert(stmt.column_blob(6) == Bytes::new(0), "stale blob")
-  debug_assert(stmt.column_blob_with(6, len_buf) == Bytes::new(0), "stale blob_with")
+  debug_assert(unsafe { stmt.column_blob_with(6, len_buf) } == Bytes::new(0), "stale blob_with")
 
-  sqlite_ffi::free_ptr(len_buf)
+  unsafe { sqlite_ffi::free_ptr(len_buf) }
   let _ = db.close()
 }
 
@@ -1273,16 +1273,20 @@ test "search_chats_cache: T2 recheck immunity, InFlight handling, external fail-
   let a2_ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("a2 ext") }
   let a2_saw_fresh = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
+    // (begun here, held until `go`: only the scope's own callback starts its threads)
+    let go : Channel[Unit] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      if go.recv() is None { return }
+      let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let _ = bw.run("UPDATE jobs SET name = 'x' WHERE id = 'no-such-t2-a2'", [])
+      bw.close()
+    })
     db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
       if sql == "SAVEPOINT search_chat_list_read" && a2_fired.fetch_add(1) == 0 {
         debug_assert(a2_ext.exec("UPDATE threads SET title = 'Deploy InFlightExt' WHERE id = 101").is_ok(), "a2 ext write")
         let seq0 = sql_db::file_stamp_commit_seq()
         debug_assert(a2_locker.exec("BEGIN IMMEDIATE").is_ok(), "a2 locker begin")
-        spawn(s, fn() -> Unit {
-          let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
-          let _ = bw.run("UPDATE jobs SET name = 'x' WHERE id = 'no-such-t2-a2'", [])
-          bw.close()
-        })
+        let _ = go.send(())
         let dl = clock_monotonic_us() + 2000000L
         while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl {
           sleep_ms(w, 1)
@@ -1298,6 +1302,7 @@ test "search_chats_cache: T2 recheck immunity, InFlight handling, external fail-
       Err(e) => panic(readops_core::read_error_message(e))
     }
     let _ = a2_locker.exec("ROLLBACK")
+    go.close()
   })
   db.set_timing_hook(None)
   db.set_query_observer(None)

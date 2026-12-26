@@ -131,7 +131,7 @@ pub fn start_runner_copies(
 ) -> Option[RunnerCopies] {
   if !is_win {
     let worker_assets = assets
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("runner_copy", fn() -> Unit {
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "runner_copy", fn(s : Scope) -> Unit {
       let _ = cached_posix_runner(w, worker_assets)
     }) })
     return None
@@ -143,7 +143,7 @@ pub fn start_runner_copies(
   RUNNER_COPIES_SLOT.unlock()
   let worker_rc = rc
   let worker_assets = assets
-  spawn(s, fn() -> Unit { host_upkeep::sessions_thread("runner_copies", fn() -> Unit { run_runner_copies_startup_warm(w, worker_rc, worker_assets) }) })
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "runner_copies", fn(s : Scope) -> Unit { run_runner_copies_startup_warm(w, worker_rc, worker_assets) }) })
   Some(rc)
 }
 
@@ -966,10 +966,10 @@ extern "C" fn host_self_exe_path(out : Ptr, cap : Int) -> Int
 /// Returns the resolved path of the currently executing `stillfail-station-pion` binary.
 pub fn host_self_executable() -> Option[String] {
   let cap = 4096
-  let buf = ptr_alloc(cap.to_int64())
-  let n = host_self_exe_path(buf, cap)
-  let out = if n > 0 { Some(bytes_from_ptr(buf, n).to_string()) } else { None }
-  ptr_free(buf)
+  let buf = unsafe { ptr_alloc(cap.to_int64()) }
+  let n = unsafe { host_self_exe_path(buf, cap) }
+  let out = if n > 0 { Some(unsafe { bytes_from_ptr(buf, n) }.to_string()) } else { None }
+  unsafe { ptr_free(buf) }
   out
 }
 

@@ -326,16 +326,18 @@ test "phone connect probe: reverse share syncs off grants across GRACE re-offer 
   let key_b = "ws-a/lin/dev-double-off"
 
   scope(w, fn(s : Scope) -> Unit {
-    let phone_displays = make_actor_phone_displays(w, s, cfg, store, subs, mb, actor_tok)
-    let dispatch = fn(seq : Int64, cmd : DeviceCommand, now_ms : Int64) -> Unit {
+    let starts : Array[(Scope) -> Unit] = []
+    let phone_displays = make_actor_phone_displays(w, starts, cfg, store, subs, mb, actor_tok)
+    let dispatch = fn(s : Scope, seq : Int64, cmd : DeviceCommand, now_ms : Int64) -> Unit {
       handle_command(
-        w, s, cfg, store, mb, actor_tok, phones, retired, tcp_asked, product,
+        w, s, starts, cfg, store, mb, actor_tok, phones, retired, tcp_asked, product,
         doors, grant_server_pids, grant_servers, phone_displays, sends,
         rigs, rig_tunnels, rig_mod, rig_reqs, subs,
         seq, cmd, now_ms_override=Some(now_ms),
       )
+      run_starts(s, starts)
     }
-    let share_off = fn(key : String, offer_id : Int64, now_ms : Int64) -> Unit {
+    let share_off = fn(s : Scope, key : String, offer_id : Int64, now_ms : Int64) -> Unit {
       let (peer_fd, host_fd) = match host_runtime::socketpair() {
         Ok(p) => p
         Err(e) => panic("socketpair: " + e)
@@ -345,7 +347,7 @@ test "phone connect probe: reverse share syncs off grants across GRACE re-offer 
       plps_expect(tcp_write(w, peer_fd, head) > 0, "write off share head")
       let handoff : Channel[ReverseTunnelHandoff] = Channel::new(1)
       let reply : Channel[Result[SharePhoneResult, String]] = Channel::new(1)
-      dispatch(offer_id, DeviceCommand::SharePhoneReverse(host_fd, key, "lin@example.com", "Lin", "ws-a", handoff, reply), now_ms)
+      dispatch(s, offer_id, DeviceCommand::SharePhoneReverse(host_fd, key, "lin@example.com", "Lin", "ws-a", handoff, reply), now_ms)
       match reply.recv() {
         Some(Ok(r)) => plps_expect(r.offer_id == offer_id, "share reply matches offer_id")
         Some(Err(e)) => panic("reverse share failed: " + e)
@@ -361,25 +363,25 @@ test "phone connect probe: reverse share syncs off grants across GRACE re-offer 
     phones.set(key_a, ph_a)
 
     // Share B reports "off" and enters GRACE (streams == 0), then stale probe A completes while streams == 0.
-    share_off(key_a, 2L, t0 + 2000L)
+    share_off(s, key_a, 2L, t0 + 2000L)
     match phones.get(key_a) {
       Some(p) => plps_expect(p.offer_id == 2L && p.state.adb == "off" && p.link.connecting && p.link.connect_again, "share B sets off and carries connect_again")
       None => panic("missing share B")
     }
     let grace_reply : Channel[Result[Unit, String]] = Channel::new(1)
-    dispatch(2L, DeviceCommand::NotifyPhoneTransportClosed(key_a, 2L, 0, grace_reply), t0 + 2100L)
+    dispatch(s, 2L, DeviceCommand::NotifyPhoneTransportClosed(key_a, 2L, 0, grace_reply), t0 + 2100L)
     plps_expect(grace_reply.recv() is Some(Ok(_)), "share B enters GRACE")
     match phones.get(key_a) {
       Some(p) => plps_expect(p.link.streams == 0 && p.link.grace_at_ms == Some(t0 + 2100L + PHONE_GRACE_MS), "share B holds GRACE with streams=0")
       None => panic("missing share B in GRACE")
     }
-    dispatch(2L, DeviceCommand::FinishPhoneConnectProbe(key_a, 1L, "connected", ""), t0 + 2200L)
+    dispatch(s, 2L, DeviceCommand::FinishPhoneConnectProbe(key_a, 1L, "connected", ""), t0 + 2200L)
     match phones.get(key_a) {
       Some(p) => plps_expect(p.state.adb == "off" && !p.link.connecting && !p.link.connect_again, "stale probe A clears connect_again during GRACE without clobbering off")
       None => panic("missing share B after stale probe")
     }
     // Share C reconnects within 5s GRACE with the same "off" state.
-    share_off(key_a, 3L, t0 + 2500L)
+    share_off(s, key_a, 3L, t0 + 2500L)
     let ev_a = plps_adb_grant_events(q)
     let n_a = q.drain_notices()
     plps_expect(pnt_get_req(store, "g1").link == Some("off"), "Case A: grant leaves unpaired and syncs to off")
@@ -396,9 +398,9 @@ test "phone connect probe: reverse share syncs off grants across GRACE re-offer 
     let _ = q.drain()
     let _ = q.drain_notices()
     let grace_reply2 : Channel[Result[Unit, String]] = Channel::new(1)
-    dispatch(3L, DeviceCommand::NotifyPhoneTransportClosed(key_a, 3L, 0, grace_reply2), t0 + 2900L)
+    dispatch(s, 3L, DeviceCommand::NotifyPhoneTransportClosed(key_a, 3L, 0, grace_reply2), t0 + 2900L)
     plps_expect(grace_reply2.recv() is Some(Ok(_)), "share C enters GRACE")
-    share_off(key_a, 4L, t0 + 3000L)
+    share_off(s, key_a, 4L, t0 + 3000L)
     let ev_a2 = plps_adb_grant_events(q)
     plps_expect(pnt_get_req(store, "g1").link == Some("off"), "Case A keep_state: grant syncs from unpaired to off")
     plps_expect(plps_card_outcome_link(store, 1L) == Some("off"), "Case A keep_state: card outcome.link syncs to off")
@@ -418,14 +420,14 @@ test "phone connect probe: reverse share syncs off grants across GRACE re-offer 
     phones.set(key_b, ph_ba)
 
     // Share B reports "off", then Share C also reports "off" before probe A finishes.
-    share_off(key_b, 11L, t0 + 4100L)
-    share_off(key_b, 12L, t0 + 4200L)
+    share_off(s, key_b, 11L, t0 + 4100L)
+    share_off(s, key_b, 12L, t0 + 4200L)
     match phones.get(key_b) {
       Some(p) => plps_expect(p.offer_id == 12L && p.state.adb == "off" && !p.link.connecting && !p.link.connect_again, "Case B: share C reuses off without connect_again")
       None => panic("missing Case B share C")
     }
     // Stale probe A returns after share C replaced share B.
-    dispatch(12L, DeviceCommand::FinishPhoneConnectProbe(key_b, 10L, "connected", ""), t0 + 4300L)
+    dispatch(s, 12L, DeviceCommand::FinishPhoneConnectProbe(key_b, 10L, "connected", ""), t0 + 4300L)
     let ev_b = plps_adb_grant_events(q)
     let n_b = q.drain_notices()
     plps_expect(pnt_get_req(store, "g1").link == Some("off"), "Case B: grant leaves unpaired and syncs to off")

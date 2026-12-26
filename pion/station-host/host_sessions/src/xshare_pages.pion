@@ -520,7 +520,7 @@ fn XShares::answered_from(self : XShares, session : String, grant : String) -> U
 
 // ── what other threads ask (each waits for its answer at most a few seconds: the actor never waits on them) ──
 
-fn xs_wait[T](ch : host_runtime::WaitChan[T], ms : Int64, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Option[T] { match ch.recv_until(stop, ms) { Got(v) => Some(v); _ => None } }
+fn xs_wait[T : Send](ch : host_runtime::WaitChan[T], ms : Int64, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Option[T] { match ch.recv_until(stop, ms) { Got(v) => Some(v); _ => None } }
 
 // A request to `station` as it goes, and the workspace to ask it in (None: as the caller would).
 pub fn XshareHandle::address(self : XshareHandle, station : String, request : base_codec::Json, stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> (base_codec::Json, Option[String]) {

@@ -22,15 +22,15 @@ fn disk_space_from_probe(rc : Int, free_b : Int64, total_b : Int64) -> base_code
 }
 
 fn disk_space_json(data : String) -> base_codec::Json {
-  let fptr = ptr_alloc(8L)
-  let tptr = ptr_alloc(8L)
-  ptr_write_i64(fptr, 0L, 0L)
-  ptr_write_i64(tptr, 0L, 0L)
-  let rc = host_disk_space(data.as_cstr(), fptr, tptr)
-  let free_b = ptr_read_i64(fptr, 0L)
-  let total_b = ptr_read_i64(tptr, 0L)
-  ptr_free(fptr)
-  ptr_free(tptr)
+  let fptr = unsafe { ptr_alloc(8L) }
+  let tptr = unsafe { ptr_alloc(8L) }
+  unsafe { ptr_write_i64(fptr, 0L, 0L) }
+  unsafe { ptr_write_i64(tptr, 0L, 0L) }
+  let rc = unsafe { host_disk_space(data.as_cstr(), fptr, tptr) }
+  let free_b = unsafe { ptr_read_i64(fptr, 0L) }
+  let total_b = unsafe { ptr_read_i64(tptr, 0L) }
+  unsafe { ptr_free(fptr) }
+  unsafe { ptr_free(tptr) }
   disk_space_from_probe(rc, free_b, total_b)
 }
 

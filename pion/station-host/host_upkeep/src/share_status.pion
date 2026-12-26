@@ -99,7 +99,7 @@ pub struct ShareEventState {
   mut pool_is : Bool
   mut pool_left_gen : Int64
   pool_ops : Array[PoolConfigOp]
-  mut pool_said_entries : Array[(String, Int64)]
+  mut pool_said_entries : ImmArray[(String, Int64)]
   pool_applied_ops : Array[String]
   pool_profiles_added : Map[String, Bool]
   pool_profiles_removed : Map[String, Bool]

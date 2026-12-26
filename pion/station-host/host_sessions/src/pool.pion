@@ -230,6 +230,7 @@ enum Job {
   Infer(InferJob)
   // What a member may say next, asked of the workspace's Garden (member_suggest.pion).
   Suggest(SuggestJob)
+  SuggestOffered(SuggestOfferedJob)
   // The one-step tidy's folder plan asked of a model (projects_organize_job.pion).
   Organize(OrganizeJob)
   McpList(McpListJob)
@@ -597,7 +598,7 @@ fn WaitPool::run_worker(
       Ok(v) => v
       Err(_) => {
         search_conn.close()
-        pion_rt_trim_thread()
+        unsafe { pion_rt_trim_thread() }
         if lazy_exit {
           let should_exit = lazy.with_lock(fn(st) {
             // Re-check queue depth under lock so a job arriving right at timeout is never stranded.
@@ -621,7 +622,7 @@ fn WaitPool::run_worker(
     }
     lazy.with_lock(fn(st) { st.queued = st.queued - 1 })
     let kind = match next_job { Some(job) => job_kind(job); None => "" }
-    host_upkeep::sessions_pool_job(self.name, kind, fn() -> Unit { match next_job {
+    host_upkeep::sessions_pool_job(s, self.name, kind, fn(s : Scope) -> Unit { match next_job {
       None => ()
       // (what another station made of it is still kept as this one stops, and nothing more is asked)
       Some(PeerWorked(work,got)) => work.next(w, got, Some(forwards))
@@ -678,6 +679,7 @@ fn WaitPool::run_worker(
       Some(BoardCarried(job)) => job.run()
       Some(Infer(job)) => job.run(w)
       Some(Suggest(job)) => job.run(w, stop_tok, reads)
+      Some(SuggestOffered(job)) => job.run(w, stop_tok)
       Some(Organize(job)) => job.run(w)
       Some(McpList(job)) => job.run(w)
       Some(McpCall(job)) => job.run(w, stop_tok)
@@ -781,7 +783,7 @@ fn WaitPool::run_worker(
     lazy.with_lock(fn(st) { st.in_flight = st.in_flight - 1 })
     let _ = held.fetch_add(-1)
     if take_wake_flag(wake_on_free) { wake() }
-    pion_rt_trim_thread()
+    unsafe { pion_rt_trim_thread() }
   }
   search_conn.close()
 }
@@ -800,13 +802,13 @@ fn WaitPool::start(
   if with_tool_asks {
     let pool = self
     self.tool_asks.open()
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("tool_answers", fn() -> Unit { pool.tool_asks.run(pool) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "tool_answers", fn(s : Scope) -> Unit { pool.tool_asks.run(pool) }) })
   }
   if with_forwards {
     let pool = self
     let forwards = self.forwards
     forwards.open()
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread("peer_forwards", fn() -> Unit { forwards.run(w, pool=Some(pool)) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "peer_forwards", fn(s : Scope) -> Unit { forwards.run(w, pool=Some(pool)) }) })
   }
   match spawner {
     Some((sp, slot)) => {
@@ -820,7 +822,7 @@ fn WaitPool::start(
       for _ in 0..<self.threads {
         let pool = self
         let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
-        spawn(s, fn() -> Unit { host_upkeep::sessions_thread(pool.name, fn() -> Unit { pool.run_worker(w, s, grants, dev_clone, false, idle_exit_ms) }) })
+        spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, pool.name, fn(s : Scope) -> Unit { pool.run_worker(w, s, grants, dev_clone, false, idle_exit_ms) }) })
       }
     }
   }
@@ -953,6 +955,7 @@ fn refuse_wait_job(job : Job) -> Unit {
     BoardCarried(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Infer(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     Suggest(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
+    SuggestOffered(_) => ()
     Organize(j) => j.ask.answer(503, "application/json", "{\"error\":\"station is stopping\"}")
     McpList(j) => answer(j.rid, Err("station stopping"), j.done)
     McpCall(j) => answer(j.rid, Err("station stopping"), j.done)

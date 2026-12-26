@@ -69,5 +69,8 @@ test "chat made: what its agents said elsewhere, its words of time as a message'
   let memo = ChatMessages::new()
   let first = ago(Some(memo), t0)
   if ago(Some(memo), t1) != first { panic("made again in its minute, the same") }
+  // (changed: of now)
+  let changed = elsewhere_timed([core_bus::TypedChatSentElsewhere::{ ..item, failed: true }], t1, 0, "zh", memo=Some(memo))
+  if changed[0].time != elsewhere_timed([item], t1, 0, "zh")[0].time { panic("changed, of now") }
   if ago(Some(memo), CMT_MINUTE + 100000L) != ago(None, CMT_MINUTE + 100000L) { panic("the next minute, of now") }
 }

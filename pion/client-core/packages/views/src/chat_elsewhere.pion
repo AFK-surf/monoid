@@ -21,19 +21,19 @@ fn elsewhere_timed(items : Array[core_bus::TypedChatSentElsewhere], now_ms : Int
     return []
   }
   let out : Array[core_bus::TypedChatSentElsewhere] = []
-  let next : Map[String, Int64] = Map::new()
+  let next : Map[String, (core_bus::TypedChatSentElsewhere, Int64)] = Map::new()
   let holds = "\u{1}" + utc_offset_min.to_string() + "\u{1}" + lang
   for it in items {
     if it.created_at > 0L {
-      let key = it.key + "\u{1}" + it.created_at.to_string() + holds
+      let key = it.key + holds
       let made = match memo {
         Some(m) => match m.elsewhere_times.get(key) {
-          Some(t) if t / 60000L == now_ms / 60000L => t
+          Some((was, t)) if t / 60000L == now_ms / 60000L && was == it => t
           _ => now_ms
         }
         None => now_ms
       }
-      next.set(key, made)
+      next.set(key, (it, made))
       let time = Some(tv_said_at_one("createdAt", format_relative_time(it.created_at, made, utc_offset_min, lang), format_absolute_time(it.created_at, utc_offset_min)))
       out.push(core_bus::TypedChatSentElsewhere::{ ..it, time })
     } else {

@@ -84,6 +84,7 @@ fn request_name(req : Request) -> String {
     Request::IsSessionRunning(_, _) => "IsSessionRunning"
     Request::WorkspaceBack(_) => "WorkspaceBack"
     Request::WorkspaceLeft(_) => "WorkspaceLeft"
+    Request::GardenMoved(_) => "GardenMoved"
     Request::WorkspaceBinding(_) => "WorkspaceBinding"
     Request::WorkspaceActivityReady => "WorkspaceActivityReady"
     Request::ArchivedSessionUpJobsDone(_, _, _) => "ArchivedSessionUpJobsDone"

@@ -156,7 +156,7 @@ test "matrix: steady-state live_publish_commit has 0 locked probe RTTs and 0 loc
   scope(w, fn(s) -> Unit {
     let exports = lpv_make_exports(s, packs.paths)
     // Round 1: initial probe runs unlocked before acquiring catalog write lock.
-    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send))
     debug_assert(state.done == head_said(h1) && state.to == 4L, "r1 synced")
     debug_assert(counts.locked_probe == 0 && counts.unlocked_probe >= 3,
       "r1 must probe unlocked only: locked=" + counts.locked_probe.to_string() + " unlocked=" + counts.unlocked_probe.to_string())
@@ -168,7 +168,7 @@ test "matrix: steady-state live_publish_commit has 0 locked probe RTTs and 0 loc
 
     // Round 2: same binding -> 0 probe RTTs (unlocked or locked), 0 locked deletes, unlocked deletes clean head1.
     counts.reset()
-    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h2, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h2, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send))
     debug_assert(state.done == head_said(h2) && state.to == 5L, "r2 synced")
     debug_assert(counts.locked_probe == 0 && counts.unlocked_probe == 0,
       "r2 must hit probe cache: locked=" + counts.locked_probe.to_string() + " unlocked=" + counts.unlocked_probe.to_string())
@@ -182,7 +182,7 @@ test "matrix: steady-state live_publish_commit has 0 locked probe RTTs and 0 loc
     let prev_to = state.to
     counts.reset()
     fail_unlocked_delete = true
-    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h3, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h3, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send))
     debug_assert(del_fault_hits >= 1, "unlocked delete 503 fault must be hit")
     debug_assert(state.done == head_said(h2) && state.tries == 1 && state.to == prev_to,
       "r3 must fail closed on unlocked delete 503 without advancing done/to: done=" + state.done + " to=" + state.to.to_string() + " tries=" + state.tries.to_string())
@@ -191,7 +191,7 @@ test "matrix: steady-state live_publish_commit has 0 locked probe RTTs and 0 loc
     // Round 3b: same-head retry after recovery preserves exact to/done semantics.
     fail_unlocked_delete = false
     counts.reset()
-    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h3, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h3, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send))
     debug_assert(state.done == head_said(h3) && state.to == 6L && state.tries == 0,
       "same-head retry must finish cleanly: done=" + state.done + " to=" + state.to.to_string())
     debug_assert(counts.locked_delete >= 1, "r3b must delete unconfirmed previous keys from failed r3")
@@ -199,7 +199,7 @@ test "matrix: steady-state live_publish_commit has 0 locked probe RTTs and 0 loc
 
     // Round 4: subsequent advance deletes retired keys unlocked only with 0 probes.
     counts.reset()
-    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h4, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h4, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send))
     debug_assert(state.done == head_said(h4) && state.to == 7L, "r4 synced")
     debug_assert(counts.locked_probe == 0 && counts.unlocked_probe == 0, "r4 still hits probe cache")
     debug_assert(counts.locked_delete == 0 && counts.unlocked_delete > 0, "r4 deletes retired unlocked only")
@@ -210,7 +210,7 @@ test "matrix: steady-state live_publish_commit has 0 locked probe RTTs and 0 loc
     debug_assert(ep_fp != station_replica::s3_known_fingerprint(rig.target), "endpoint change must alter fingerprint")
     let state_ep = s3_keeping_new(s3.retry_gate, "w1", ep_target, ep_fp, clock_now_ms(w), clock_monotonic_us() / 1000L)
     counts.reset()
-    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h4, ep_target, state_ep, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h4, ep_target, state_ep, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send))
     debug_assert(counts.locked_probe == 0 && counts.unlocked_probe >= 1,
       "endpoint change must re-probe unlocked: locked=" + counts.locked_probe.to_string() + " unlocked=" + counts.unlocked_probe.to_string())
     exports.close()
@@ -303,7 +303,7 @@ test "matrix: broker reach shares conditions_checked cache and tracks broker pro
   let rig = CaRig::new()
   let handle = rw3_make_handle(rig.root)
   let state = s3_keeping_new(handle.s3.retry_gate, "ws", target, "brk-id-1", clock_now_ms(w), clock_monotonic_us() / 1000L)
-  let r1 = handle.s3.reach(Some(w), host_runtime::CancelToken::new(), target, 0.0, station_replica::Pace::new(), fn() { None }, send=Some(broker_send), conditions_checked=Some(state.conditions_checked))
+  let r1 = handle.s3.reach(Some(w), host_runtime::CancelToken::new(), target, 0.0, UploadPace::new(), fn() { None }, send=Some(broker_send), conditions_checked=Some(state.conditions_checked))
   let sink1 = live_ok(match (r1.sink)() { Ok(s) => Ok(s); Err(e) => Err(e) })
   live_ok(match s3_probe_unlocked(sink1, "ws", CA_ORIGIN) { Ok(()) => Ok(()); Err(e) => Err(e.why) })
   debug_assert(counts.unlocked_broker_probe >= 3 && counts.locked_broker_probe == 0,
@@ -320,7 +320,7 @@ test "matrix: broker reach shares conditions_checked cache and tracks broker pro
 
   // Round 2: new S3Reach sharing state.conditions_checked -> 0 broker probe RTTs unlocked or locked.
   counts.reset()
-  let r2 = handle.s3.reach(Some(w), host_runtime::CancelToken::new(), target, 0.0, station_replica::Pace::new(), fn() { None }, send=Some(broker_send), conditions_checked=Some(state.conditions_checked))
+  let r2 = handle.s3.reach(Some(w), host_runtime::CancelToken::new(), target, 0.0, UploadPace::new(), fn() { None }, send=Some(broker_send), conditions_checked=Some(state.conditions_checked))
   let sink2 = live_ok(match (r2.sink)() { Ok(s) => Ok(s); Err(e) => Err(e) })
   live_ok(match s3_probe_unlocked(sink2, "ws", CA_ORIGIN) { Ok(()) => Ok(()); Err(e) => Err(e.why) })
   let _ = live_ok(with_catalog_write_lock(target, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
@@ -558,7 +558,7 @@ test "matrix: fault propagation (503, 403/ignored cond, 404 swap, 416/short 206,
   }
   scope(w, fn(s) -> Unit {
     let exports = lpv_make_exports(s, packs.paths)
-    handle.s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state_503, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send_503))
+    handle.s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state_503, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send_503))
     debug_assert(hit_503 >= 1 && state_503.tries == 1 && state_503.done == "" && locked_ops_503 == 0,
       "503 fails closed unlocked: hits=" + hit_503.to_string() + " locked=" + locked_ops_503.to_string())
     exports.close()

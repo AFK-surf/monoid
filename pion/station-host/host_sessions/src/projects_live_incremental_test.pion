@@ -275,17 +275,21 @@ test "projects-live incremental: T5 nothing kept or patched while a commit is un
   let wrote = AtomicInt::new(0)
   let mut ok = false
   scope(w, fn(s : Scope) -> Unit {
+    // (begun here, held until `go`: only the scope's own callback starts its threads)
+    let go : Channel[Unit] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      if go.recv() is None { return }
+      let wr = match sql_db::Db::attach(file, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      match wr.run_projects_live_thread("UPDATE threads SET project = 'committing' WHERE id = ?1", [sql_db::int64_to_json(t1)], t1) {
+        Ok(_) => ()
+        Err(e) => panic(e.message)
+      }
+      wr.close()
+      wrote.store(1)
+    })
     let r = blocker.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let _ = t.run("UPDATE sessions SET last_active_at = 5000 WHERE key = 's1'", [])?
-      spawn(s, fn() -> Unit {
-        let wr = match sql_db::Db::attach(file, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
-        match wr.run_projects_live_thread("UPDATE threads SET project = 'committing' WHERE id = ?1", [sql_db::int64_to_json(t1)], t1) {
-          Ok(_) => ()
-          Err(e) => panic(e.message)
-        }
-        wr.close()
-        wrote.store(1)
-      })
+      let _ = go.send(())
       let end = clock_monotonic_us() + 5000000L
       while !sql_db::projects_live_committing() && clock_monotonic_us() < end { () }
       debug_assert(sql_db::projects_live_committing(), "the writer is committing")
@@ -298,6 +302,7 @@ test "projects-live incremental: T5 nothing kept or patched while a commit is un
       debug_assert(projects_live_kept_count() == kept, "nothing more kept")
       Err(sql_db::sql_error(1, "let the writer go"))
     })
+    go.close()
     ok = r.is_err() && blocker.autocommit()
   })
   debug_assert(ok && wrote.load() == 1, "blocker let go, the writer committed")

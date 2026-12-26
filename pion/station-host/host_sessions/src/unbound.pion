@@ -82,11 +82,11 @@ fn handle_workspace_binding(w : World, s : Scope, engine : SessionEngine, db : s
 
 // The resumes kept until the station was in their workspace gone on with (`go`), and whose they were. One of a crash
 // waits for its turn among them again (crash_resumes.pion): all at once is what those wait for each other for.
-fn unbound_resumes_again(owner : TurnOwner, go : (String, String, Int64) -> Unit) -> Array[String] {
+fn unbound_resumes_again(s : Scope, owner : TurnOwner, go : (Scope, String, String, Int64) -> Unit) -> Array[String] {
   let kept = owner.failover.unbound_resumes.keys()
   for key in kept {
     let (turn, tid) = match owner.failover.unbound_resumes.get(key) { Some(t) => t; None => continue }
-    put_off_resume_begun(owner, key, turn, tid, go)
+    put_off_resume_begun(s, owner, key, turn, tid, go)
   }
   kept
 }
@@ -94,7 +94,7 @@ fn unbound_resumes_again(owner : TurnOwner, go : (String, String, Int64) -> Unit
 fn handle_in_workspace_again(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner) -> Unit {
   written_held_back(owner, fn(key : String) -> Bool { session_in_a_workspace(w, db, owner.data, key) })
   // (a turn kept as the station began, first: it goes on as itself, not as one cut off again)
-  let kept = unbound_resumes_again(owner, fn(key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid) })
+  let kept = unbound_resumes_again(s, owner, fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid) })
   let rows = match db.all("SELECT key FROM sessions INDEXED BY sessions_running WHERE running=1 AND archived_at IS NULL", []) {
     Ok(rs) => rs
     Err(e) => { io_eprintln(w, "in a workspace again: " + e.message); [] }

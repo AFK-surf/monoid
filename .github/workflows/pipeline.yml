@@ -5037,7 +5037,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
       - name: Ensure wasm-opt and esbuild
         run: |
           set -eu
@@ -5047,13 +5047,13 @@ jobs:
             D="$RUNNER_TEMP/web-tools"
             mkdir -p "$D"
             curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
-              https://github.com/WebAssembly/binaryen/releases/download/version_125/binaryen-version_125-x86_64-linux.tar.gz
-            echo "7c3bc16599c8274a04d34a504fe4be2047884f900e0e2da2f6fb9cd667183be4  $D/binaryen.tar.gz" | sha256sum -c -
-            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_125/bin/wasm-opt
+              https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz
+            echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  $D/binaryen.tar.gz" | sha256sum -c -
+            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt
             curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
             echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
             tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
-            install -m 755 "$D/binaryen-version_125/bin/wasm-opt" "$T/wasm-opt"
+            install -m 755 "$D/binaryen-version_134.a/bin/wasm-opt" "$T/wasm-opt"
             install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
             rm -rf "$D"
           fi
@@ -5066,7 +5066,7 @@ jobs:
         continue-on-error: true
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen125-esbuild0.24.2
+          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
       # (pdf-worker.wasm is folio's worker at the revision pion.lock pins, as build-stillfail.sh looks it up, built by
       # this pionc and this wasm-opt alone: a new pin, pionc or wasm-opt is a new key, never an old module)
       - id: pdf-key
@@ -6290,6 +6290,7 @@ jobs:
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
             # Re-include directories hashed verbatim by app-mac-updater-v2 (shared with desktop-updater-mac)
             /pion/updater/packages/**
             /pion/base/packages/base_codec/**
@@ -6996,6 +6997,7 @@ jobs:
             /pion/app/packages/sfreplay/src/platform_native_test.pion
             /pion/app/packages/sfscreens/src/platform_native_test.pion
             /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
           sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1

@@ -141,7 +141,7 @@ pub fn unsubscribe(w : World, t : CancelToken, fd : Int) -> Unit {
 pub fn with_wake[T](t : CancelToken, run : (Int) -> T) -> T {
   let fd = subscribe(t)
   let out = run(fd)
-  match detach_wake(t, fd) { Some(wake) => host_wake_close(wake.reader, wake.writer); None => () }
+  match detach_wake(t, fd) { Some(wake) => unsafe { host_wake_close(wake.reader, wake.writer) }; None => () }
   out
 }
 

@@ -63,7 +63,7 @@ fn run_browser_actor(w : World, data : String, farview : String, sink : Option[S
       let grants = browser.sweep_browser_grants(w,proc_scope)
       let idle = browser.sweep_chrome_user_tabs(w,proc_scope)
       let ran = browser.chrome.life.since
-      let life = browser.sweep_chrome_life(w,proc_scope,hc_wall_ms())
+      let life = browser.sweep_chrome_life(w,proc_scope,unsafe { hc_wall_ms() })
       // (started again: its tabs heard of from here)
       if browser.chrome.life.since != ran { browser.watch_chrome_targets(w,proc_scope,box) }
       let next = sooner_wait(sooner_wait(grants,idle),life)

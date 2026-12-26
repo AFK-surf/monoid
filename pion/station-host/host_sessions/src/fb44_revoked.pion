@@ -564,7 +564,7 @@ fn handle_open_failure_failover_outcome(
   if is_missing_or_disabled_profile_error(err) {
     let skip_mark = owner.failover.handoff_skip_preturn.get(key).unwrap_or("")
     if skip_mark == "skip" { let _ = owner.failover.handoff_skip_preturn.remove(key) }
-    let finish_local_switch = fn(updated : Map[String, base_codec::Json]) -> OpenFailoverOutcome {
+    let finish_local_switch = fn(s_opt : Option[Scope], updated : Map[String, base_codec::Json]) -> OpenFailoverOutcome {
       // Respect account concurrency caps when the rescued profile is currently full: enqueue on
       // `cap_queue` and settle the unstarted turn instead of bypassing the cap via `begin_failover`.
       let cfg = failover_disk_json(w_opt, owner.data + "/config.json").unwrap_or(base_codec::json_obj([]))
@@ -599,7 +599,7 @@ fn handle_open_failure_failover_outcome(
       }
     }
     match try_switch_missing_profile_locally(w_opt, db, owner, row, key, now_ms, tried~, allow_cross_station=true, skip_preturn=skip_mark == "skip") {
-      Some(updated) => return finish_local_switch(updated)
+      Some(updated) => return finish_local_switch(s_opt, updated)
       None => ()
     }
     let pinned = !(sql_db::row_val(row, "profile_pinned") is Num(n, _) && n == 0.0)
@@ -624,7 +624,7 @@ fn handle_open_failure_failover_outcome(
     }
     if handoff_submit_failed {
       match try_switch_missing_profile_locally(w_opt, db, owner, row, key, now_ms, tried~, allow_cross_station=false) {
-        Some(updated) => return finish_local_switch(updated)
+        Some(updated) => return finish_local_switch(s_opt, updated)
         None => ()
       }
     }

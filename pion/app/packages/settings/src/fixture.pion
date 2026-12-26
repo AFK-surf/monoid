@@ -461,6 +461,27 @@ fn fx_git_identity_json(ws : String) -> codec::Json {
 }
 
 ///|
+/// Whether the person was not asked yet whether they want reply suggestions: in the modes of what a workspace connected
+/// to Garden asks over its lists ("home-garden-ask", its files of a manager first; "-member"; "-suggest";
+/// "-off", its Garden offering none).
+fn fx_reply_suggest_asks(mode : String) -> Bool {
+  mode.starts_with("home-garden-ask") && !fx_reply_suggest_said.v
+}
+
+///|
+/// The Garden workspace the made-up one is connected to, as its view and its row of `workspaces` say it.
+pub fn fixture_garden(mode : String) -> codec::Json {
+  obj([
+    ("origin", str("https://monoid.garden")),
+    ("tenant_slug", str("spark-lab")),
+    ("handle", str("monoid-agent")),
+    ("updated_at", codec::Json::Number(1796544000.0, Option::None)),
+    // (whether its chats' files go there: none, its managers not asked yet)
+    ("files", match fx_garden_files.v { Some(true) => codec::Json::True; Some(false) => codec::Json::False; Option::None => if mode == "home-garden-ask-suggest" || mode == "home-garden-ask-off" { codec::Json::False } else { codec::Json::Null } }),
+  ])
+}
+
+///|
 /// The made-up settings as a run starts (reset): none changed, no sheet or scroll to put up.
 fn fixture_reset() -> Unit {
   fx_sched.v = ""
@@ -468,6 +489,8 @@ fn fixture_reset() -> Unit {
   fx_referral.v = ""
   fx_progress.v = (10.0, "require", false)
   fx_reply_suggest.v = true
+  fx_reply_suggest_said.v = false
+  fx_garden_files.v = Option::None
   fx_git_personal.v = ("Lin", "lin@personal.example.com")
   fx_git_identities.clear()
   fx_git_identities.set("ws1", ("Lin", "lin@spark.example.com"))
@@ -1985,7 +2008,7 @@ pub fn fixture_page(mode : String) -> String {
     // L4ES 算力's panel, before and after connecting, and 新建 serverless station's (sfpages workspace_l4es.pion)
     "settings-l4es" | "settings-l4es-bound" => fixture_open.desk = "l4es"
     // Monoid Garden's panel: unbound, pending verification code, connected, and reconnect pending (sfpages workspace_garden.pion)
-    "settings-garden" | "settings-garden-bound" => fixture_open.desk = "garden"
+    "settings-garden" | "settings-garden-bound" | "settings-garden-off" => fixture_open.desk = "garden"
     "settings-garden-pending" | "settings-garden-reconnect-pending" => fixture_open.desk = "garden-pending"
     // (and a workspace the console made letting platform operators make its keys)
     "settings-provision-keys" | "settings-provision-keys-operator" => fixture_open.desk = "provision-keys"
@@ -2149,7 +2172,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-workspace-git-follows" | "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-garden-reconnect-pending" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
+    "settings-workspace-git-follows" | "settings-workspace-l4es-bound" | "settings-l4es" | "settings-l4es-bound" | "settings-workspace-garden-bound" | "settings-garden" | "settings-garden-pending" | "settings-garden-bound" | "settings-garden-off" | "settings-garden-reconnect-pending" | "settings-workspace-provision-keys" | "settings-provision-keys" | "settings-provision-keys-operator" | "settings-serverless-new" | "settings-serverless-remove-only" | "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-serverless" | "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" | "settings-stations-updating" =>
     "stations"
     "settings-connects-motion" => "connects"
@@ -4238,16 +4261,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
             }
             _ => Some(view)
           }
-        } else if mode == "settings-workspace-garden-bound" || mode == "settings-garden-bound" || mode == "settings-garden-reconnect-pending" {
+        } else if mode == "settings-workspace-garden-bound" || mode == "settings-garden-bound" || mode == "settings-garden-off" || mode == "settings-garden-reconnect-pending" || mode.starts_with("home-garden-ask") {
           match view {
             codec::Json::Object(fields) => {
               let next = fields.copy()
-              let _ = next.set("garden", obj([
-                ("origin", str("https://monoid.garden")),
-                ("tenant_slug", str("spark-lab")),
-                ("handle", str("monoid-agent")),
-                ("updated_at", codec::Json::Number(1796544000.0, None)),
-              ]))
+              let _ = next.set("garden", fixture_garden(mode))
+              if mode == "home-garden-ask-member" { let _ = next.set("role", str("member")) }
               Some(codec::Json::Object(next))
             }
             _ => Some(view)
@@ -4499,7 +4518,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     })]),)
     // what the settings say of the workspace (the core's views/settings.ts)
     "settings" =>
-    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False }), ("replySuggest", if fx_reply_suggest.v { codec::Json::True } else { codec::Json::False }), ("gitPersonal", fx_git_personal_json())]),)
+    Some(obj([("progressMinutes", codec::Json::Number(fx_progress.v.0, Option::None)), ("progressStrength", str(fx_progress.v.1)), ("progressDuringTurn", if fx_progress.v.2 { codec::Json::True } else { codec::Json::False }), ("replySuggest", if fx_reply_suggest.v && !fx_reply_suggest_asks(mode) { codec::Json::True } else { codec::Json::False }), ("replySuggestAsk", if fx_reply_suggest_asks(mode) { codec::Json::True } else { codec::Json::False }), ("gitPersonal", fx_git_personal_json()), ("gardenSuggests", obj([("origin", str("https://monoid.garden")), ("tenant", str("spark-lab")), ("on", if mode.ends_with("-off") { codec::Json::False } else { codec::Json::True })]))]),)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
     // days, its first `limit` of them; two changes, none more)
     // (as the core answers it: every tab, the one asked (`part`, the first where none or another is said) with its
@@ -5019,8 +5038,14 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     fx_changed()
     return Some(Ok(obj([])))
   }
+  if name == "workspace.setGardenFiles" {
+    fx_garden_files.v = Some(flag(p, "files"))
+    fx_changed()
+    return Some(Ok(obj([])))
+  }
   if name == "replySuggest.set" {
     fx_reply_suggest.v = flag(p, "enabled")
+    fx_reply_suggest_said.v = true
     fx_changed()
     return Some(Ok(obj([("ok", codec::Json::True)])))
   }

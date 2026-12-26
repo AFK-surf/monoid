@@ -157,7 +157,7 @@ test "orphan_turns: a resume owed since a restart closes no turn suspended meanw
   let row = ma_row(db, "SELECT * FROM sessions WHERE key='s'")
   owner.failover.pending_borrowed_failover.set("s", failover_launch(row, run, [], None))
   let resume = fn() -> Unit {
-    auto_resume_turn_with(None, db, owner, "s", "before", 1L, fn(_) { false }, fn(_, _, _) {
+    auto_resume_turn_with_bare(w, None, db, owner, "s", "before", 1L, fn(_) { false }, fn(_, _, _) {
       match engine.start_turn_for(9000L, "resumed", base_codec::json_str("s"), "resume", base_codec::json_obj([])) { Ok(_) => Ok(ResumeTurnOutcome::Started); Err(e) => Err((500, e)) }
     }, 9000L)
   }

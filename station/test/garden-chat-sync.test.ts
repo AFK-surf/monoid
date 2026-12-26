@@ -1797,7 +1797,7 @@ test("a chat's files go to its Garden chat after its words, and why one cannot",
       busy = false;
       return { status: 503 };
     };
-    sync.syncBindings("ws-alpha", new Map([["ws-alpha", garden(mock.origin)]]));
+    sync.syncBindings("ws-alpha", new Map([["ws-alpha", { ...garden(mock.origin), files: true as const }]]));
     await sync.flushNow();
     const first = ["plan", missing(at("0-gone.txt")), "refused", missing(at("5-link.txt")), missing(config), missing(at("6-big.bin"), "too_large"), "fetched"];
     assert.deepEqual(told(), first, "one file after another until the target waits");
@@ -1827,7 +1827,7 @@ test("a chat's files go to its Garden chat after its words, and why one cannot",
     const words = chat.segments.length;
     mock.requests.length = 0;
     sync = make();
-    sync.syncBindings("ws-alpha", new Map([["ws-alpha", garden(mock.origin)]]));
+    sync.syncBindings("ws-alpha", new Map([["ws-alpha", { ...garden(mock.origin), files: true as const }]]));
     await sync.flushNow();
     assert.deepEqual(told(), [...first, "letter"]);
     assert.equal(chat.segments.length, words);
