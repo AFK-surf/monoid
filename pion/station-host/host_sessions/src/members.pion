@@ -104,7 +104,6 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     Some(r) if r.status == 200 && (action == "title" || action == "closed-card") => {
       drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
       if owner.inbox_changed {
-        owner.inbox_changed = false
         match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
       }
       remoting.events.after_shared_flushed(fn(at) { answer_json_with_event(ask, r, at) })

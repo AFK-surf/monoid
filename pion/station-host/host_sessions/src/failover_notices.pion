@@ -401,6 +401,8 @@ fn after_session_configured_with(
     }
     return
   }
+  // (what waits in it was judged by what it was set to, and maybe left to wait for the account it leaves: judged anew)
+  owner.inbox_changed = true
   cancel_model_switch(owner,key)
   refused_over(owner,key)
   let _ = owner.failover.overloaded_retries.remove(key)

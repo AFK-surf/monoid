@@ -319,6 +319,23 @@ fn is_rate_cap_detail(detail : String) -> Bool {
   detail == RATE_CAP_DETAIL || detail == RATE_CAP_UNAVAILABLE_DETAIL
 }
 
+// What the queue says a pause the store has as `detail` waits for (`CapQueue::rate_cap_kind`): "" for room on its account.
+fn rate_cap_kind_of(detail : String) -> String {
+  if detail == RATE_CAP_UNAVAILABLE_DETAIL { "rate_unavailable" } else if detail == RATE_CAP_DETAIL { "rate_cap" } else { "" }
+}
+
+// The pause `key` stands by already, told in its chat as queued for fewer calls on `profile`. None: for something else, or it
+// was told that its turn was stopped, which says nothing of what waits since.
+fn rate_cap_told(db : sql_db::Db, key : String, profile : String) -> Option[CapPausedInfo] {
+  match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
+    Ok(Some(r)) if text_column(r, "outcome") == "failed" && is_rate_cap_detail(text_column(r, "detail")) && text_column(r, "profile") == profile => {
+      let notice = match base_codec::json_parse(text_column(r, "notice")) { Ok(j) => station_ops::notice_key(j); Err(_) => None }
+      if notice == Some("station.notice.accountRateCapStopped") { None } else { Some(cap_restored_pause(db, key, profile, r)) }
+    }
+    _ => None
+  }
+}
+
 fn rate_cap_notice_payload(words : host_upkeep::Words, kind : String, profile_name : String, active : Int, cap : Int, why : String) -> (String, base_codec::Json) {
   if kind == "unavailable" {
     let text = words.tr("station.notice.accountRateCapUnavailable", [("profile", profile_name), ("why", why)])
@@ -359,7 +376,7 @@ fn rate_cap_pause_and_notice(
 ) -> Unit {
   let queue = owner.failover.cap_queue
   let detail = if kind == "unavailable" { RATE_CAP_UNAVAILABLE_DETAIL } else { RATE_CAP_DETAIL }
-  let queue_kind = if kind == "unavailable" { "rate_unavailable" } else { "rate_cap" }
+  let queue_kind = rate_cap_kind_of(detail)
   if kind != "stopped" && queue.is_queued(key) {
     queue.set_rate_cap_kind(key, queue_kind)
     return
@@ -381,6 +398,11 @@ fn rate_cap_pause_and_notice(
   }
   if !queue.enqueue(key, info) { return }
   queue.set_rate_cap_kind(key, queue_kind)
+  // (its place there let go of, or lost with the process before, but not its pause: back to that one, told once)
+  if kind != "stopped" && rate_cap_told(db, key, prof_id) is Some(told) {
+    queue.queued.set(key, told)
+    return
+  }
   let (text, code) = rate_cap_notice_payload(cap_words_from_cfg(cfg), kind, prof_name, active, cap, why)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run_outflow_session(

@@ -717,7 +717,7 @@ fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::J
 }
 
 enum PendingWork {
-  InputWork(InputBatch)
+  InputWork(InputBatch, Bool)
   AutoWork(String, QueuedAutoTurn)
 }
 
@@ -731,8 +731,8 @@ fn cap_place_taken(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   if info.turn == "" { let _ = queue.remove(key) }
 }
 
-// With `keep_places`, a place its chat's message takes is left in the queue until the message is reached (`cap_place_taken`):
-// a step that stops before it (catch_up.pion) leaves the chat where it stood.
+// With `keep_places`, a place its chat's message takes (`InputWork`'s true) is left in the queue until the message is reached
+// (`cap_place_taken`): a step that stops before it (catch_up.pion) leaves the chat where it stood.
 fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBatch], keep_places~ : Bool = false) -> Array[PendingWork] {
   // A cancelled or transferred input may disappear before the launch runs.
   // Use the inbox snapshot already read by the actor to retire its hold.
@@ -742,9 +742,9 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
   // (one with nothing to give takes no automatic wake's place: `past_held_said` or a retry-held requeue would start nothing for it)
   for b in batches {
     let key = text_column(b.session, "key")
-    let newest = b.newest()
+    let newest = match free_newest(db, owner, key, b) { Some(n) => n; None => continue }
     hydrate_restored_retry_wait(db, owner, key, newest)
-    if !only_held(owner, key, b) && !retry_wait_holds_input(db, owner, key, newest) { live.set(key, b) }
+    if !retry_wait_holds_input(db, owner, key, newest) { live.set(key, b) }
   }
   if f.in_flight_claims.length() > 0 {
     for k in f.in_flight_claims.keys() {
@@ -771,12 +771,12 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
     }
     if let Some(b) = live.get(key) {
       if !keep_places { cap_place_taken(db, owner, key) }
-      out.push(InputWork(b))
+      out.push(InputWork(b, true))
       added.set(key, true)
     } else if let Some(intent) = info.queued_auto { out.push(AutoWork(key, intent)) }
   }
   for b in batches {
-    if !added.contains(text_column(b.session, "key")) { out.push(InputWork(b)) }
+    if !added.contains(text_column(b.session, "key")) { out.push(InputWork(b, false)) }
   }
   out
 }
@@ -785,13 +785,13 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
 // Each live session's last turn is asked for, never every cap notice there was: those are kept for good, and reading
 // them all from a cold disk held a start for seconds. In notice order even when clocks tie.
 let RESTORE_CAP_WAITS_SQL : String =
-"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
-"WHERE (?1 IS NULL OR s.key=?1) AND t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
+"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.detail,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
+"WHERE (?1 IS NULL OR s.key=?1) AND (t.id GLOB 'cap:*' AND t.detail='other: session_cap' OR t.id GLOB 'rcap:*' AND t.detail IN ('other: rate_cap','other: rate_cap_unavailable')) AND t.outcome='failed' AND t.ended_at IS NOT NULL AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
 "AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
 "ORDER BY t.started_at,t.rowid"
 
-// What waits for room on its account by itself, back in its queue: as a start finds it, or `only` that chat's, its place
-// let go of and no turn begun in its stead (`keep_own_try`), or none kept here (`restore_wait_of`).
+// What waits by itself for room on its account, or for fewer calls there, back in its queue: as a start finds it, or `only`
+// that chat's, its place let go of and no turn begun in its stead (`keep_own_try`), or none kept here (`restore_wait_of`).
 fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (Int64, Int64)], mono : Int64, only~ : Option[String] = None) -> Unit {
   let rows = match db.all(RESTORE_CAP_WAITS_SQL, [match only { Some(key) => base_codec::json_str(key); None => base_codec::json_null() }]) {
     Ok(xs) => xs
@@ -817,7 +817,7 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
       info.queued_auto = Some(WaitingWake(prev, secs))
       owner.waiting.set(key, WaitingTimer::{ due_mono_ms: mono + (if left > 0L { left } else { 0L }), seconds: secs })
     }
-    if owner.failover.cap_queue.enqueue(key, info) { remember_cap_group(owner, row, key) }
+    if owner.failover.cap_queue.enqueue(key, info) { owner.failover.cap_queue.set_rate_cap_kind(key, rate_cap_kind_of(text_column(row, "detail"))); remember_cap_group(owner, row, key) }
   }
 }
 

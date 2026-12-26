@@ -293,6 +293,8 @@ fn handle_workspace_back(
     Ok(_) => ()
   }
   waits_back(w, db, owner)
+  // (a notice the station gave a chat meanwhile is kept in memory alone: no row above names it)
+  for key in owner.notices.pending.keys() { if !kicked_keys.contains(key) { kicked_keys.push(key) } }
   // (what is queued for its account goes on from here too: its room may have come meanwhile)
   if kicked_keys.length() > 0 || owner.failover.cap_queue.len() > 0 {
     match deliver_pending(w, s, engine, db, owner, only_keys=Some(kicked_keys)) { Err(e) => io_eprintln(w, e); _ => () }

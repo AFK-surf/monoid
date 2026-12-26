@@ -74,8 +74,8 @@ pub let PENDING_SESSIONS_SQL : String =
 "SELECT session FROM (SELECT session FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE delivered_at IS NULL AND session > ?1 ORDER BY session LIMIT 1)" +
 ") ORDER BY session LIMIT 1"
 
-// Older stores can lack either partial index. Check both with one schema cookie read.
-fn pending_read_sql(db : sql_db::Db, sql : String) -> Result[String, sql_db::SqlError] {
+/// Older stores can lack either partial index. Check both with one schema cookie read.
+pub fn pending_read_sql(db : sql_db::Db, sql : String) -> Result[String, sql_db::SqlError] {
   let found = db.has_schemas([("index", "deliveries_pending"), ("index", "letter_deliveries_pending")])?
   let messages = if found[0] { sql } else { sql.replace(" INDEXED BY deliveries_pending", "") }
   Ok(if found[1] { messages } else { messages.replace(" INDEXED BY letter_deliveries_pending", "") })

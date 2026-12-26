@@ -309,7 +309,7 @@ fn clear_session_at(
   }
   // (afresh between turns: what it waits on kept for the new conversation)
   let notice = if read_back { afresh_notice(waits_between_turns(db, owner, key)) } else { cleared_notice(false) }
-  clear_now_at(db,owner,key,left,read_back,said,empty,now_ms,notice=notice,keep_waiting=read_back)
+  clear_now_at(db,owner,key,left,read_back,said,empty,now_ms,notice=notice)
 }
 
 // Whether the session's turn under way last said it waits (`turns.declared`).
@@ -320,13 +320,13 @@ fn turn_waits(db : sql_db::Db, key : String, turn : String) -> Bool {
   }
 }
 
-// `notice`: what it is said as (none: as `cleared_notice` says); `keep_waiting`: its wait and jobs kept (an afresh).
-fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String, read_back : Bool, said : String, empty : String, now_ms : Int64, notice~ : String = "", keep_waiting~ : Bool = false) -> Result[Unit,(Int,String)] {
+// `notice`: what it is said as (none: as `cleared_notice` says).
+fn clear_now_at(db : sql_db::Db, owner : TurnOwner, key : String, left : String, read_back : Bool, said : String, empty : String, now_ms : Int64, notice~ : String = "") -> Result[Unit,(Int,String)] {
   let notice = if notice == "" { cleared_notice(read_back) } else { notice }
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     clear_context_in_tx(t,key,left,notice,said,now_ms,read_back=read_back)
   }) {
-    Ok(true) => { context_cleared(db,owner,key,read_back,keep_waiting=keep_waiting); Ok(()) }
+    Ok(true) => { context_cleared(db,owner,key,read_back); Ok(()) }
     Ok(false) => Err((409,empty))
     Err(e) => Err((500,e.message))
   }
@@ -367,7 +367,7 @@ fn clear_after_stopped_at(db : sql_db::Db, owner : TurnOwner, key : String, turn
   }
   if left == "" { return Ok(false) }
   let notice = if read_back { "station.notice.afreshContinuing" } else { cleared_notice(false) }
-  clear_now_at(db,owner,key,left,read_back,said,"",now_ms,notice=notice,keep_waiting=read_back)?
+  clear_now_at(db,owner,key,left,read_back,said,"",now_ms,notice=notice)?
   Ok(true)
 }
 
@@ -456,7 +456,7 @@ fn ensure_pending_afresh(w_opt : Option[World], db : sql_db::Db, owner : TurnOwn
     None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   }
   let notice = afresh_notice(false)
-  match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice,keep_waiting=true) {
+  match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice) {
     Ok(_) => {
       row.set("runtime_session_id", base_codec::json_null())
       row.set("compactions", base_codec::json_null())
@@ -480,7 +480,7 @@ fn afresh_after_end(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, k
     None => host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }
   }
   let notice = afresh_notice(end == "waiting")
-  match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice,keep_waiting=true) {
+  match clear_now_at(db,owner,key,left,true,words.tr(notice,[]),"",now_ms,notice=notice) {
     Err((_,e)) => {
       match w_opt { Some(w) => io_eprintln(w,"rotating " + key + " after its turn ended failed: " + e); None => () }
       afresh_pending_set(db, owner, key)
@@ -601,16 +601,17 @@ fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : St
   Ok(true)
 }
 
-// `keep_waiting`: its wait and jobs kept for the new conversation (a person's afresh).
-fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back : Bool, keep_waiting~ : Bool = false) -> Unit {
+// `read_back`: it goes on afresh, so what it waits for and its jobs are the new conversation's (as the station clears it a
+// turn is about to begin there, on the place its account gave it).
+fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back : Bool) -> Unit {
   cancel_model_switch(owner,key)
-  if !keep_waiting {
+  if !read_back {
     // (what waited for the station's own try goes into the new conversation now)
     hold_now(db,owner,key)
     let (left, gives) = held_as_wait_ends(db,owner,key)
     wait_let_go(owner,key)
     let _ = stop_wait_in_db(db,key,held=left)
-    if gives { clear_failed_input(owner,key); owner.inbox_changed = true }
+    if gives { clear_failed_input(owner,key) }
   }
   let _ = owner.nudging.remove(key)
   // Keep the cancelled runner's join handle so warm_start waits for its process to exit.

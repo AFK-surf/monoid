@@ -1,0 +1,96 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_sessions"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// The real sessions actor (host_sessions::run), a store on disk: what makes room at an account outside any turn has the
+// actor look at the inboxes in its next round, whichever request it came with. A chat's message waits as its account's one
+// place is an external lease's; the lease is let go of, and nothing else is asked of the actor but to answer.
+
+fn ibl_seed(data : String, now_ms : Int64) -> Result[Unit, String] {
+  if !station_sys::mkdir_p(data + "/mesh") || !station_sys::mkdir_p(data + "/run") || !station_sys::mkdir_p(data + "/sessions/s1") || !station_sys::mkdir_p(data + "/homes/cc") { return Err("mkdir") }
+  let put = fn(path : String, text : String) -> Result[Unit, String] { if station_sys::write_file_atomic(data + path, text.to_bytes()) { Ok(()) } else { Err("write " + path) } }
+  put("/mesh/cloud.json", "{\"station\":\"st-look\",\"workspace\":\"ws1\"}")?
+  put("/config.json", "{\"language\":\"en\",\"connects\":[],\"profiles\":[{\"id\":\"cc\",\"name\":\"C\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"enabled\":true,\"maxConcurrentSessions\":1,\"access\":{\"kind\":\"subscription\"}}]}")?
+  // (the lease the process before this one gave)
+  put("/run/handover.json", "{\"sessions\":[],\"accountLeases\":[{\"id\":\"lease-1\",\"profileId\":\"cc\",\"runtime\":\"claude\",\"borrowed\":false,\"slotKey\":\"lease:lease-1\",\"tokenExpiresAtMs\":0,\"leaseExpiresAtMs\":" + (now_ms + 600000L).to_string() + "}]}")?
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(x) => x; Err(e) => return Err(e.message) }
+  let at = sql_db::int64_to_json(now_ms - 5000L)
+  let run = fn(sql : String, args : Array[base_codec::Json]) -> Result[Unit, String] {
+    match st.db.run(sql, args) { Ok(_) => Ok(()); Err(e) => Err(sql + ": " + e.message) }
+  }
+  run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,ws,created_at,last_active_at,title) VALUES('s1','chat','thread','claude','cc',?1,'tok-s1','ws1',?2,?2,'one')", [base_codec::json_str(data + "/sessions/s1"), at])?
+  run("INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_by,created_at) VALUES(1,'chat','CHAT','ts-1','one','s1','lin@example.com',?1)", [at])?
+  run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','chat',?1)", [at])?
+  run("INSERT INTO entries(thread,n,kind,author_kind,author,text,ts,at) VALUES(1,1,'message','person','lin@example.com','hello','m1',?1)", [at])?
+  run("INSERT INTO deliveries(thread,n,session) VALUES(1,1,'s1')", [])?
+  st.close()
+  Ok(())
+}
+
+// The actor asked for what changes and looks at nothing, again and again, until s1 has a turn as `where` says: a turn is
+// written in the round that looks, so before the next ask is answered.
+fn ibl_until_turn(req_box : host_runtime::Mailbox[host_sessions::Request], db : sql_db::Db, wanted : String, most_ms : Int64, what : String) -> Result[Unit, String] {
+  let end = clock_monotonic_us() + most_ms * 1000L
+  let mut asks = 0
+  while true {
+    let r = ja_wait_reply(ja_send(req_box, host_sessions::Command::ListSessionJobs("s1")), 10000L, what)?
+    if r.status != 200 { return Err(what + ": " + r.status.to_string() + " " + r.body) }
+    asks += 1
+    match db.first("SELECT 1 FROM turns WHERE session_key='s1' AND " + wanted, []) { Ok(Some(_)) => return Ok(()); Ok(None) => (); Err(e) => return Err(e.message) }
+    if clock_monotonic_us() >= end {
+      let turns = match db.first("SELECT group_concat(id || ' ' || COALESCE(outcome,'') || ' ' || COALESCE(detail,''),'; ') AS all_of FROM turns WHERE session_key='s1'", []) { Ok(Some(row)) => base_codec::json_stringify(sql_db::row_val(row, "all_of")); _ => "" }
+      return Err(what + ": not after " + asks.to_string() + " rounds; its turns: " + turns)
+    }
+  }
+  Ok(())
+}
+
+fn test_inbox_look_e2e(w : World, base : String) -> Result[Unit, String] {
+  let data = base + "/inbox-look"
+  ibl_seed(data, clock_now_ms(w))?
+  // (the agent the turn starts: ended as it is started, never one this machine has)
+  if !station_sys::mkdir_p(data + "/bin") || !station_sys::write_file_atomic(data + "/bin/claude", "#!/bin/sh\nexit 1\n".to_bytes(), mode=493) { return Err("write the agent") }
+  let path = env_get(w, "PATH").unwrap_or("")
+  let _ = unsafe { setenv("PATH".as_cstr(), (data + "/bin:" + path).as_cstr(), 1) }
+  let res = ibl_run(w, data)
+  let _ = unsafe { setenv("PATH".as_cstr(), path.as_cstr(), 1) }
+  res
+}
+
+fn ibl_run(w : World, data : String) -> Result[Unit, String] {
+  let admin_box = w7b_pub_box()?
+  let events_box = w7b_pub_box()?
+  let req_box = w7b_req_box()?
+  let ready : Channel[Bool] = Channel::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let outcome : Channel[Result[Unit, String]] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit { let _ = host_sessions::run(w, data, "", 0, admin_box, events_box, req_box, ready, stop) })
+    let res : Result[Unit, String] = (fn() -> Result[Unit, String] {
+      if ready.recv() != Some(true) { return Err("host_sessions::run not ready") }
+      let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+      let _ = req_box.send(host_sessions::Request::Serving)
+      host_sessions::wake()
+      let done = (fn() -> Result[Unit, String] {
+        ibl_until_turn(req_box, db, "id GLOB 'cap:*' AND detail='other: session_cap'", 15000L, "queued at its full account")?
+        let freed = ja_wait_reply(ja_send(req_box, host_sessions::Command::AccountLease("release", "lease-1", "", "{}")), 10000L, "the lease let go of")?
+        if freed.status != 200 || !freed.body.contains("\"released\":true") { return Err("the lease let go of: " + freed.status.to_string() + " " + freed.body) }
+        ibl_until_turn(req_box, db, "id NOT GLOB 'cap:*'", 5000L, "begun as its account has room")
+      })()
+      db.close()
+      done
+    })()
+    host_runtime::cancel(stop)
+    req_box.stop()
+    host_sessions::wake()
+    let _ = outcome.send(res)
+  })
+  match outcome.try_recv() {
+    Ok(Some(r)) => r
+    _ => Err("the actor's scope produced no outcome")
+  }
+}
