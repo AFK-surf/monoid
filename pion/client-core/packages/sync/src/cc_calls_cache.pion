@@ -543,6 +543,9 @@ fn ClientCore::push_unregister_k(self : ClientCore, done : () -> Unit) -> Unit {
   // (`attend.setPushing(false)`; a giving on its way writes nothing back after this)
   self.push_pushing = false
   self.push_gen += 1L
+  self.push_target = None
+  self.push_dirty = false
+  self.push_starting = false
   let host = match self.asks.host {
     Some(h) => h
     None => {
@@ -671,32 +674,15 @@ fn ClientCore::call_push_register(self : ClientCore, id : Int64, params : base_c
   if !self.notify_on {
     return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
-  let host = match self.asks.host {
-    Some(h) => h
-    None => return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+  if self.asks.host.is_none() {
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   }
-  let kept = base_codec::json_obj([("registration", params), ("with", base_codec::json_arr([])), ("lang", base_codec::json_null())])
-  // (a letting go meanwhile, `push.unregister` or `notify.set` off, moves `push_gen`: what this giving says after it
-  // puts no `#pushing` back)
-  let gen = self.push_gen
-  // (kept whatever the host says of it: `Effect.ignore`)
-  (host.kept.set_k)(PUSH_KEY, base_codec::json_stringify(kept).to_bytes(), fn(_r : Result[Unit, String]) -> Unit {
-    self.push_registered_k(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-      // (`#registered`: given, the push says a notice while no page is in view)
-      match r {
-        Ok(_) => {
-          if self.push_gen == gen {
-            self.push_pushing = true
-          }
-          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-        }
-        Err(e) => {
-          self.push_pushing = false
-          self.reply_later(protocol::CoreEvent::Err(id, e))
-        }
-      }
-    })
-  })
+  self.push_registered_k(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(_) => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+      Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+    }
+  }, device=Some(params))
   None
 }
 
@@ -761,9 +747,16 @@ fn ClientCore::push_console(self : ClientCore, sub : String) -> Bool {
 /// `accountsChanged`'s last step: someone signed in here, so their devices hear pushes too (`pushRegistered`, given
 /// only to the accounts its kept `with` does not name), by the core that answers the device.
 pub fn ClientCore::push_accounts_changed(self : ClientCore) -> Unit {
-  if !self.answers_device() {
+  if !self.notify_on || !self.answers_device() {
     return
   }
+  self.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
+}
+
+/// A second change may arrive while a read or POST is outstanding. Start the new choice immediately.
+fn ClientCore::push_settings_changed(self : ClientCore) -> Unit {
+  if !self.notify_on || !self.answers_device() { return }
+  if self.push_target == Some((self.lang, base_codec::json_stringify(self.push_shows()))) { return }
   self.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
 }
 
@@ -771,15 +764,38 @@ pub fn ClientCore::push_accounts_changed(self : ClientCore) -> Unit {
 /// not have it yet (a console's none), each `POST /v1/push` one after another; all of them again where what it shows
 /// of notices or its language changed since it was given (`lang`, `shows`); what each took kept (`with`), the last
 /// refusal said after.
-fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  let (host, exec) = match (self.asks.host, self.cloud_op_exec) {
-    (Some(h), Some(e)) => (h, e)
-    _ => {
-      k(Ok(()))
-      return
-    }
-  }
+fn ClientCore::push_registered_k(
+  self : ClientCore,
+  done : (Result[Unit, protocol::CoreError]) -> Unit,
+  device~ : Option[base_codec::Json] = None,
+) -> Unit {
+  guard self.asks.host is Some(host) else { done(Ok(())); return }
+  self.push_gen += 1L
   let gen = self.push_gen
+  self.push_target = Some((self.lang, base_codec::json_stringify(self.push_shows())))
+  let k = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    if self.push_gen == gen {
+      self.push_target = None
+      if self.push_starting {
+        self.push_pushing = r.is_ok()
+        self.push_starting = false
+      }
+    }
+    done(r)
+  }
+  if device is Some(params) {
+    self.push_starting = true
+    let kept = base_codec::json_obj([("registration", params), ("with", base_codec::json_arr([])), ("lang", base_codec::json_null())])
+    (host.kept.set_k)(PUSH_KEY, base_codec::json_stringify(kept).to_bytes(), fn(_r : Result[Unit, String]) -> Unit {
+      self.push_read_k(host, gen, k)
+    })
+  } else {
+    self.push_read_k(host, gen, k)
+  }
+}
+
+fn ClientCore::push_read_k(self : ClientCore, host : AsksHost, gen : Int64, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  guard self.push_gen == gen && self.cloud_op_exec is Some(exec) else { k(Ok(())); return }
   (host.kept.get_k)(PUSH_KEY, fn(got : Result[Option[Bytes], String]) -> Unit {
     if self.push_gen != gen {
       k(Ok(()))
@@ -825,7 +841,8 @@ fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::
       Some(base_codec::Json::Str(l)) => l == code
       _ => false
     }
-    if !same_lang || base_codec::json_stringify(was_shows) != base_codec::json_stringify(shows) {
+    // Switching back can match the saved choice even though a different POST has already left the device.
+    if self.push_dirty || !same_lang || base_codec::json_stringify(was_shows) != base_codec::json_stringify(shows) {
       with.clear()
     }
     let reg = match registration {
@@ -870,7 +887,7 @@ struct PushGiving {
   left : Array[String]
   at : Int
   failed : Option[protocol::CoreError]
-  /// `push_gen` as it began: let go of since, nothing more given or written back.
+  /// A newer registration or an opt-out supersedes this request.
   gen : Int64
   k : (Result[Unit, protocol::CoreError]) -> Unit
 }
@@ -889,7 +906,8 @@ fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
       ("lang", base_codec::json_str(g.code)),
       ("shows", g.shows),
     ])
-    (g.host.kept.set_k)(PUSH_KEY, base_codec::json_stringify(kept).to_bytes(), fn(_r : Result[Unit, String]) -> Unit {
+    (g.host.kept.set_k)(PUSH_KEY, base_codec::json_stringify(kept).to_bytes(), fn(saved : Result[Unit, String]) -> Unit {
+      if self.push_gen == g.gen && saved.is_ok() { self.push_dirty = false }
       match g.failed {
         Some(e) => (g.k)(Err(e))
         None => (g.k)(Ok(()))
@@ -899,6 +917,7 @@ fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
   }
   let sub = g.left[g.at]
   let still = fn() -> Bool {
+    if self.push_gen != g.gen { return false }
     for a in self.auth_store.accounts {
       if a.sub == sub {
         return true
@@ -911,6 +930,7 @@ fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
     self.push_give_k(PushGiving::{ ..g, at: g.at + 1 })
     return
   }
+  self.push_dirty = true
   (g.exec)(sub, "POST", "/v1/push", Some(g.reg), false, still, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match r {
       Ok(_) => {

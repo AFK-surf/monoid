@@ -237,17 +237,6 @@ fn prefs_read_of_db(read : sql::SqlResult[(base_codec::Json, Option[Int64])]) ->
   }
 }
 
-/// A quick switch back can match the kept language while the first change is still on its way to the cloud.
-fn ClientCore::refresh_push_language(self : ClientCore) -> Unit {
-  if !self.notify_on || !self.answers_device() || self.push_language_busy { return }
-  let lang = self.lang
-  self.push_language_busy = true
-  self.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
-    self.push_language_busy = false
-    if self.lang != lang { self.refresh_push_language() }
-  })
-}
-
 /// `prefs.set`.
 fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json, defer_prefs_push : Bool = false) -> Option[protocol::CoreEvent] {
   let mut fill_flag = false
@@ -370,7 +359,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
       }
       // A second account can already have applied the new language here. Compare with the kept registration.
       if base_codec::json_get(params, "language").is_some() {
-        self.refresh_push_language()
+        self.push_settings_changed()
       }
       // (the workspace in view, known to the authorization already: `switch_workspace` would do nothing, whoever owns it)
       match base_codec::json_get(committed, "workspace") {
@@ -869,9 +858,7 @@ fn ClientCore::call_notify_set(self : ClientCore, req : protocol::CoreRequest, i
       _ => shows_moved = true
     }
   }
-  if shows_moved && self.notify_on && self.answers_device() {
-    self.push_registered_k(fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
-  }
+  if shows_moved { self.push_settings_changed() }
   Some(self.notify_set_answer(id))
 }
 

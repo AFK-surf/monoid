@@ -386,10 +386,14 @@ pub struct ClientCore {
   /// Whether this device's push registration was given to the cloud (`attend.ts` `#pushing`): a notice then shows on a
   /// page only while one is in view, the push saying it otherwise.
   mut push_pushing : Bool
-  /// How many times the push registration was let go of this run: a giving begun before writes nothing back after.
+  /// Only the latest device registration may send, retry or save its list of accounts.
   mut push_gen : Int64
-  /// A language update is in flight. Its reply checks the latest choice before another update starts.
-  mut push_language_busy : Bool
+  /// The language and notification options being applied, including while the device store is reading.
+  mut push_target : Option[(String, String)]
+  /// A POST may have changed the cloud since the last saved registration.
+  mut push_dirty : Bool
+  /// A device registration is still awaiting its first result, possibly with newer settings.
+  mut push_starting : Bool
   /// What a chat runs on, chosen: drafts, borrowings, pending chats' keys (`cc_choose.pion`).
   choose : ChooseState
   /// The forms a page fills in (`cc_forms.pion`).
@@ -928,7 +932,9 @@ pub fn ClientCore::new(
     board_going: Map::new(),
     push_pushing: false,
     push_gen: 0L,
-    push_language_busy: false,
+    push_target: None,
+    push_dirty: false,
+    push_starting: false,
     choose: ChooseState::new(),
     forms: FormsState::new(),
     adb: AdbState::new(),

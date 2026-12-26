@@ -620,3 +620,112 @@ test "changing back while a push registration is in flight keeps the last langua
   replies[1](Ok(base_codec::json_null()))
   ww_must(languages.length() == 3, "the last selection has settled")
 }
+
+test "push settings: a late language update cannot restore previews for the second account" {
+  let languages : Array[String] = []
+  let core = ww_web_push(languages)
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bo@example.com", name: "Bo", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  core.push_accounts_changed()
+  ww_must(languages == ["en", "en"], "the device serves both accounts")
+  let posts : Array[String] = []
+  let held : Array[() -> Unit] = []
+  core.set_cloud_op_executor(fn(sub, method, path, body, _after, may, answer) {
+    ww_must(method == "POST" && path == "/v1/push" && may(), "push update")
+    let p = body.unwrap_or(base_codec::json_null())
+    let preview = base_codec::json_stringify(present::cj_at(p, "preview"))
+    posts.push(sub + "/" + present::cj_string(p, "lang").unwrap_or("") + "/" + preview)
+    let finish = fn() -> Unit { answer(Ok(base_codec::json_null())) }
+    if posts.length() == 1 { held.push(finish) } else { finish() }
+  })
+  let _ = ww_ok(ww_now(core, "{\"id\":4,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}"))
+  ww_must(posts == ["u-alice/ja/true"], "first account updating")
+  let _ = ww_ok(ww_now(core, "{\"id\":5,\"call\":\"notify.set\",\"params\":{\"preview\":false}}"))
+  held[0]()
+  ww_must(posts == ["u-alice/ja/true", "u-alice/ja/false", "u-bob/ja/false"], "preview off on both: " + posts.join(","))
+  core.push_accounts_changed()
+  ww_must(posts.length() == 3, "kept both accounts with previews off")
+}
+
+test "push settings: closing notifications blocks the old request before a retry" {
+  let languages : Array[String] = []
+  let core = ww_web_push(languages)
+  let retries : Array[() -> Bool] = []
+  let actions : Array[String] = []
+  core.set_cloud_op_executor(fn(_sub, method, _path, _body, _after, may, answer) {
+    actions.push(method)
+    if method == "POST" {
+      retries.push(may)
+    } else {
+      answer(Ok(base_codec::json_null()))
+    }
+  })
+  let _ = ww_ok(ww_now(core, "{\"id\":4,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}"))
+  ww_must(retries.length() == 1 && retries[0](), "one update in flight")
+  ww_later(core, "{\"id\":5,\"call\":\"notify.set\",\"params\":{\"on\":false}}")
+  ww_must(actions == ["POST", "DELETE"] && !core.notify_on, "turned off")
+  ww_must(!retries[0](), "a stale registration cannot retry after the delete")
+}
+
+test "push settings: a stalled post does not block a later choice" {
+  let languages : Array[String] = []
+  let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  let core = ww_web_push(languages, replies=Some(held))
+  let _ = ww_ok(ww_now(core, "{\"id\":4,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}"))
+  let _ = ww_ok(ww_now(core, "{\"id\":5,\"call\":\"prefs.set\",\"params\":{\"language\":\"ko\"}}"))
+  ww_must(languages == ["en", "ja", "ko"], "new selection reaches the device: " + languages.join(","))
+  held[1](Ok(base_codec::json_null()))
+  held[0](Ok(base_codec::json_null()))
+  core.push_accounts_changed()
+  ww_must(languages.length() == 3, "the late answer did not change the saved language")
+}
+
+test "push settings: an asynchronous device read follows the last language choice" {
+  let languages : Array[String] = []
+  let posts : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  let core = ww_web_push(languages, replies=Some(posts))
+  guard core.asks.host is Some(host) else { panic("no host") }
+  let kept = host.kept
+  let reads : Array[() -> Unit] = []
+  let later = KeptHost::{ ..kept, get_k: fn(key, k) {
+    if key == PUSH_KEY && reads.is_empty() {
+      reads.push(fn() { (kept.get_k)(key, k) })
+    } else {
+      (kept.get_k)(key, k)
+    }
+  } }
+  core.set_asks_host(AsksHost::{ ..host, kept: later })
+  let choose = fn(id : Int, lang : String) {
+    let _ = ww_ok(ww_now(core, "{\"id\":" + id.to_string() + ",\"call\":\"prefs.set\",\"params\":{\"language\":\"" + lang + "\"}}"))
+  }
+  choose(4, "ja")
+  ww_must(reads.length() == 1 && posts.is_empty(), "waiting for the device")
+  choose(5, "ko")
+  reads[0]()
+  ww_must(languages == ["en", "ko"], "only Korean was sent")
+  choose(6, "ja")
+  posts[0](Ok(base_codec::json_null()))
+  ww_must(languages == ["en", "ko", "ja"], "end in Japanese: " + languages.join(","))
+  posts[1](Ok(base_codec::json_null()))
+  choose(7, "ja")
+  ww_must(languages.length() == 3, "no repeat")
+}
+
+test "push settings: a late language update leaves the new subscription in place" {
+  let languages : Array[String] = []
+  let core = ww_web_push(languages)
+  let posts : Array[String] = []
+  let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  core.set_cloud_op_executor(fn(_sub, _method, _path, body, _after, _may, answer) {
+    let reg = body.unwrap_or(base_codec::json_null())
+    posts.push(j_str(reg, "endpoint") + "/" + j_str(reg, "lang"))
+    if posts.length() == 1 { held.push(answer) } else { answer(Ok(base_codec::json_null())) }
+  })
+  let _ = ww_ok(ww_now(core, "{\"id\":4,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}"))
+  ww_later(core,
+    #|{"id":5,"call":"push.register","params":{"kind":"web","endpoint":"https://example.invalid/new","keys":{"p256dh":"test","auth":"test"}}}
+  )
+  ww_must(held.length() == 1 && posts.length() == 2, "replacement registered before the old answer")
+  held[0](Ok(base_codec::json_null()))
+  let _ = ww_ok(ww_now(core, "{\"id\":6,\"call\":\"prefs.set\",\"params\":{\"language\":\"ko\"}}"))
+  ww_must(posts == ["https://example.invalid/push/ja", "https://example.invalid/new/ja", "https://example.invalid/new/ko"], "keep the new endpoint: " + posts.join(","))
+}
