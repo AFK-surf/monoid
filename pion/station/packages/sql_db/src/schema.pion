@@ -365,8 +365,8 @@ fn shared_schema_forget_path(path : String) -> Unit {
 
 /// After `exec` ran `sql`, the connection in a transaction before it or not (`was_auto`): a transaction begun or ended
 /// starts over; anything but beginning or ending one is taken as a write (a `PRAGMA`, `ROLLBACK TO` too).
-fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool, succeeded : Bool) -> Unit {
-  if self.skipped_readonly_temp_probe { self.flush_shared_writes_with(succeeded); return }
+fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool, succeeded : Bool, err_code~ : Int = 0) -> Unit {
+  if self.skipped_readonly_temp_probe { self.flush_shared_writes_with(succeeded, err_code=err_code); return }
   let auto = self.raw.autocommit()
   if auto || !is_tx_control_sql(sql) {
     self.in_read_snapshot = false
@@ -391,7 +391,7 @@ fn Db::schema_after_exec(self : Db, sql : String, was_auto : Bool, succeeded : B
       self.schema.dirty = true
     }
   }
-  self.flush_shared_writes_with(succeeded)
+  self.flush_shared_writes_with(succeeded, err_code=err_code)
 }
 
 /// Whether `sql` is one `INSERT`, `REPLACE`, `UPDATE` or `DELETE` of a table named plainly, not `sqlite_master`'s:

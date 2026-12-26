@@ -375,6 +375,7 @@ pub struct Db {
   /// under way (`begin_outflow_commit`); their generation and last commit told as a read snapshot began on it
   /// (`outflow_chats_cache_gen`).
   mut pending_outflow_all : Bool
+  mut pending_outflow_all_reason : Int
   pending_outflow_threads : Array[Int64]
   pending_outflow_sessions : Array[String]
   mut outflow_thread : Option[Int64]
@@ -997,6 +998,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     jobs_added_touch: None,
     committing_jobs_added: false,
     pending_outflow_all: false,
+    pending_outflow_all_reason: OUTFLOW_ALL_REASON_NONE,
     pending_outflow_threads: [],
     pending_outflow_sessions: [],
     outflow_thread: None,
@@ -1232,6 +1234,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     jobs_added_touch: None,
     committing_jobs_added: false,
     pending_outflow_all: false,
+    pending_outflow_all_reason: OUTFLOW_ALL_REASON_NONE,
     pending_outflow_threads: [],
     pending_outflow_sessions: [],
     outflow_thread: None,
@@ -2061,7 +2064,8 @@ pub fn Db::exec(self : Db, sql : String) -> Result[Unit, SqlError] {
   let t0 = self.timing_t0(ms0)
   let done = self.raw.exec(sql)
   if set_read_only && done is Ok(_) { self.query_only = true }
-  if snapshot { self.flush_shared_writes_with(done is Ok(_)) } else { self.schema_after_exec(sql, was_auto, done is Ok(_)) }
+  let exec_err = match done { Ok(_) => 0; Err(e) => e.code }
+  if snapshot { self.flush_shared_writes_with(done is Ok(_), err_code=exec_err) } else { self.schema_after_exec(sql, was_auto, done is Ok(_), err_code=exec_err) }
   let mut over : Option[String] = None
   if !off {
     // (sqlite3_exec's statements are its own: their steps as an armed budget saw them)
@@ -2533,8 +2537,9 @@ pub fn Db::run_args(self : Db, sql : String, params : Array[SqlArg]) -> Result[I
   } else {
     Ok(self.raw.changes())
   }
+  let run_err = match outcome { Ok(_) => 0; Err(e) => e.code }
   reset_stmt(kept.stmt)
-  self.flush_shared_writes_with(outcome is Ok(_))
+  self.flush_shared_writes_with(outcome is Ok(_), err_code=run_err)
   match self.observer {
     Some(obs) => obs(sql, sql_args_to_json(params), 0, obs_vm)
     None => ()
@@ -2589,7 +2594,7 @@ pub fn Db::each_row_args_while(self : Db, sql : String, params : Array[SqlArg], 
       self.iter_depth = self.iter_depth - 1
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_shared_writes_with(false)
+      self.flush_shared_writes_with(false, err_code=err.code)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -2651,8 +2656,9 @@ fn Db::run_with_profile_touch(self : Db, sql : String, params : Array[base_codec
   } else {
     Ok(self.raw.changes())
   }
+  let run_err = match outcome { Ok(_) => 0; Err(e) => e.code }
   reset_stmt(kept.stmt)
-  self.flush_shared_writes_with(outcome is Ok(_))
+  self.flush_shared_writes_with(outcome is Ok(_), err_code=run_err)
   match self.observer {
     Some(obs) => obs(sql, params, 0, obs_vm)
     None => ()
@@ -3123,7 +3129,7 @@ fn Db::all_timed(
       if !kept.reads_only && self.outflow_returning != 0 {
         self.note_outflow_returning_failed()
       }
-      self.flush_shared_writes_with(false)
+      self.flush_shared_writes_with(false, err_code=err.code)
       self.timing_finish(op, sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -3357,7 +3363,7 @@ pub fn Db::all_rows(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_shared_writes_with(false)
+      self.flush_shared_writes_with(false, err_code=err.code)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
@@ -3430,7 +3436,7 @@ pub fn Db::all_ordered(
       let err = self.stmt_error(rc)
       sqlite_ffi::free_ptr(len_buf)
       reset_stmt(kept.stmt)
-      self.flush_shared_writes_with(false)
+      self.flush_shared_writes_with(false, err_code=err.code)
       self.timing_finish("all", sql, t0, -1, Some(err.message))
       return Err(err)
     }
