@@ -96,12 +96,20 @@ export const WAY_KINDS = ["lan", "tailnet", "direct"] as const;
 export function waysOf(r: Relays, own: string[], off: string[]): WayView[] {
   const isOff = (id: string) => off.some((o) => sameUrl(o) === sameUrl(id));
   const oursOff = off.includes("ours");
+  const seen = new Set(allRelayUrls(r).map(sameUrl));
+  const custom: WayView[] = [];
+  for (const url of own) {
+    const key = sameUrl(url);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    custom.push({ id: url, kind: "relay", own: true, on: !isOff(url) });
+  }
   return [
     ...relayUrls(r).map((url): WayView => {
       const name = r.listed.find((l) => sameUrl(l.url) === sameUrl(url) && l.name !== "")?.name;
       return { id: url, kind: "relay", ...(name ? { name } : {}), on: !oursOff && !isOff(url) };
     }),
-    ...own.map((url): WayView => ({ id: url, kind: "relay", own: true, on: !isOff(url) })),
+    ...custom,
     ...WAY_KINDS.map((kind): WayView => ({ id: kind, kind, on: !off.includes(kind) })),
   ];
 }
