@@ -105,3 +105,62 @@ test "one the launcher ends that opens the breaker waits for the rollback too" (
     ended(w, s, own, HANDED_AT, status)
   })
 }
+
+test "a stall's trial that ends before ready or fails to start is not said failed" (w : World) {
+  let s = handed_state(w, "trial-next")
+  let next = child(101, -1, handed_release(s, "0.1.2"), HANDED_AT - 100L, never)
+  next.trial = true
+  s.next = next
+  ended(w, s, next, HANDED_AT, 1)
+  debug_assert(handed_said(w, s) == "", "next trial exit writes no handoff-failed")
+  debug_assert(!read(w, s.c.run + "launcher-events.jsonl").contains("\"handoff_failed\""), "next trial exit emits no handoff_failed")
+  handed_tidy(s)
+
+  let s2 = handed_state(w, "trial-spawn")
+  let stalled = pion_child(102, "pion", "0.1.2")
+  for i in 0..<5 { let _ = stall(w, s2, stalled, minutes(i), "s") }
+  latch_stall(s2)
+  let missing = Engine::{ program : s2.c.app + "/station/missing-pion", kind : "pion", version : "0.1.2", key : "k" }
+  debug_assert(!spawn_engine(w, s2, missing, true, false), "missing trial program fails to spawn")
+  debug_assert(handed_said(w, s2) == "", "next trial spawn failure writes no handoff-failed")
+  debug_assert(!read(w, s2.c.run + "launcher-events.jsonl").contains("\"handoff_failed\""), "next trial spawn failure emits no handoff_failed")
+  debug_assert(s2.restart == never && s2.rollback_at == 0L, "what serves stays without a rollback wait")
+  handed_tidy(s2)
+}
+
+test "a stall's trial abandoned by the launcher is not said failed and does not wait for a rollback" (w : World) {
+  if win { return }
+  let s = handed_state(w, "trial-abandon-handed")
+  let args = argv(["/bin/sh", "-c", "read line <&5"])
+  let id = spawn_station(args, 1, 2, "".as_cstr())
+  ptr_free(args)
+  debug_assert(id > 1, "spawn handed")
+  let own = handed_child(s, id, handed_release(s, "0.1.2"))
+  own.fd = peer()
+  own.trial = true
+  abandon(w, s, own, HANDED_AT, "did not take over: missing_admin")
+  debug_assert(handed_said(w, s) == "" && s.rollback_at == 0L, "abandon sets no handoff-failed or rollback wait")
+  let mut status = reap(id)
+  while status < 0 { status = reap(id) }
+  ended(w, s, own, HANDED_AT, status)
+  debug_assert(handed_said(w, s) == "" && s.rollback_at == 0L, "ended keeps no handoff-failed or rollback wait")
+  debug_assert(!read(w, s.c.run + "launcher-events.jsonl").contains("\"handoff_failed\""), "no handoff_failed event")
+  debug_assert(s.restart < HANDED_AT + s.times.rollback, "restarts without waiting for a rollback")
+  handed_tidy(s)
+
+  let s2 = handed_state(w, "trial-abandon-next")
+  let args2 = argv(["/bin/sh", "-c", "read line <&5"])
+  let id2 = spawn_station(args2, 1, 2, "".as_cstr())
+  ptr_free(args2)
+  debug_assert(id2 > 1, "spawn next")
+  let next = child(id2, peer(), handed_release(s2, "0.1.2"), HANDED_AT - 100L, never)
+  next.trial = true
+  s2.next = next
+  abandon(w, s2, next, HANDED_AT, "Pion not ready")
+  let mut status2 = reap(id2)
+  while status2 < 0 { status2 = reap(id2) }
+  ended(w, s2, next, HANDED_AT, status2)
+  debug_assert(handed_said(w, s2) == "" && s2.rollback_at == 0L, "next trial abandon sets no handoff-failed")
+  debug_assert(!read(w, s2.c.run + "launcher-events.jsonl").contains("\"handoff_failed\""), "next trial abandon emits no handoff_failed")
+  handed_tidy(s2)
+}
