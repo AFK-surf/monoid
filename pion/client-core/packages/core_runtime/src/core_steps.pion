@@ -35,6 +35,8 @@ struct CoreSteps {
   mut taking : String
   /// App refreshes run across slots during this message (`drain.pion` `run_own_refreshes`).
   mut own_ran : Int
+  /// Nesting depth of active `refresh:chat` scopes so `emit_topic_refresh_sliced` records exactly one parent step.
+  mut chat_refresh_depth : Int
   /// The turn under way (`turn_begin`): each step name's own µs summed (what of it no step inside it took), at most
   /// `TURN_NAMES_MOST` names, the rest summed apart; and the steps ended but not yet taken in by one around them, as
   /// spans, so a step's own time is its span less theirs (a step inside another ends before it).
@@ -61,6 +63,7 @@ fn CoreSteps::new() -> CoreSteps {
     own_mark: -1L,
     taking: "",
     own_ran: 0,
+    chat_refresh_depth: 0,
     turn_kinds: [],
     turn_names: [],
     turn_us: [],

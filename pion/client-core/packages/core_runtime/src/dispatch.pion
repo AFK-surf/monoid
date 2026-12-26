@@ -558,6 +558,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       if !covered && !(made is Some(names) && names.contains(tname)) {
         if (defer_secondary || fast_chat_send) && tname == "chat" {
           let chat_from = unsafe { pion_core_mono_us() }
+          sess.telemetry.steps.chat_refresh_depth += 1
           if !clean_send || !try_fast_chat_send(sess, call, target) {
             if target is Some((station, thread)) {
               let threads : Map[String, Bool] = Map::new()
@@ -568,6 +569,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
               if ck.is_none() { drop_queued_whole_refresh(sess, tname) }
             }
           }
+          sess.telemetry.steps.chat_refresh_depth -= 1
           sess.telemetry.steps.note_part("refresh", "chat", chat_from, unsafe { pion_core_mono_us() })
         } else if tname == "chat" && target is Some((station, thread)) {
           let threads : Map[String, Bool] = Map::new()
@@ -782,7 +784,7 @@ fn try_fast_chat_send(sess : RuntimeSession, call : Option[CallRefresh], target 
               stamp.rendered_at_ms = host.now_ms
               stamp.known_cks.set(ck, true)
               drop_chat_stamp(sess, sub.id)
-              let tracked_ok = emit_runtime_chat_view(sess, sub, next_view, changed=true)
+              let tracked_ok = emit_runtime_chat_view_timed(sess, sub, next_view, changed=true)
               if tracked_ok && sub.last_view is Some(core_bus::TypedView::Chat(lv)) {
                 put_chat_stamp(sess, sub.id, ChatStampEntry::{ ..entry, bound_sub: Some(sub), rendered: lv, stamp })
               }

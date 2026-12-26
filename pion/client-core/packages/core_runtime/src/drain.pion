@@ -375,6 +375,8 @@ fn run_frame_refresh(
     Some(fn() -> Bool { opening_waits() && may() })
     _ => None
   }
+  let is_chat_refresh = r.name == "chat"
+  if is_chat_refresh { sess.telemetry.steps.chat_refresh_depth += 1 }
   let left = emit_topic_refresh_sliced(
     sess,
     r.name,
@@ -392,6 +394,7 @@ fn run_frame_refresh(
     why=r.why,
     gives_way=gives,
   )
+  if is_chat_refresh { sess.telemetry.steps.chat_refresh_depth -= 1 }
   sess.telemetry.steps.note_part("refresh", if r.name == "chats" { "chats:" + r.list_reason() } else { r.name }, from, unsafe { pion_core_mono_us() })
   let rest = match left {
     RefreshLeft::Done => None
