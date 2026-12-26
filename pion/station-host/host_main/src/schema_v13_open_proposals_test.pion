@@ -204,3 +204,46 @@ test "v13-open-proposals: open_schema_db upgrades existing v2 trigger, purges zo
   debug_assert(hot_v3 == 1L, "v3 marker recorded by first restore after hot handover")
   debug_assert(trig_sql.contains("NOT EXISTS (SELECT 1 FROM proposal_outcomes"), "upgraded trigger SQL includes outcome guard: " + trig_sql)
 }
+
+test "v13-open-proposals: cloud_restore_rows leaves triggers and markers untouched on newer user_version" (w : World) {
+  station_sys::set_world(w)
+  let ts = host_shim::wall_ms().to_string() + "-" + clock_monotonic_us().to_string()
+  let path = station_sys::tmpdir() + "/sf-v14-op-forward-" + ts + ".sqlite"
+  let t0 = 1795860000000L
+  v13op_cleanup(path)
+
+  debug_assert(open_schema_db(path, t0).is_ok(), "create baseline db")
+  let seed = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  let tid = 404L
+  let (p1, _p2) = v13op_seed_thread_and_entries(seed, tid, t0)
+  debug_assert(seed.run("DELETE FROM entries WHERE thread = ?1 AND n = 1", [sql_db::int64_to_json(tid)]).is_ok(), "evict n=1")
+  let v14_trigger = "CREATE TRIGGER open_proposals_entries_ai AFTER INSERT ON entries WHEN NEW.proposal IS NOT NULL AND 1 = 0 BEGIN SELECT 1; END"
+  debug_assert(
+    seed.exec(
+      "DROP TRIGGER IF EXISTS open_proposals_entries_ai;" +
+      v14_trigger + ";" +
+      "DELETE FROM _project_index_meta WHERE key IN ('open_proposals_v2', 'open_proposals_v3');" +
+      "PRAGMA user_version = 14;",
+    ).is_ok(),
+    "simulate newer user_version=14 schema without v3 marker",
+  )
+  seed.close()
+
+  // Direct attach -> cloud_restore_rows must preserve v14 trigger SQL and leave v3 marker absent.
+  let db = match sql_db::Db::attach(path, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::cloud_restore_rows(db, [tid], [("entries", v13op_entry_row(tid, 1L, p1, t0 + 1L))]) {
+    Ok(put) => debug_assert(put == 1, "restored 1 entry on v14 db")
+    Err(e) => panic("cloud_restore_rows on v14 db failed: " + e.message)
+  }
+  let trig_after = match db.first("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'open_proposals_entries_ai'", []) {
+    Ok(Some(r)) => match sql_db::row_val(r, "sql") { Str(s) => s; _ => "" }
+    _ => ""
+  }
+  let v3_after = v13op_count(db, "SELECT COUNT(*) AS c FROM _project_index_meta WHERE key = 'open_proposals_v3'", [])
+  let ver_after = match station_store::user_version(db) { Ok(v) => v; Err(e) => panic(e.message) }
+  db.close()
+  v13op_cleanup(path)
+  debug_assert(trig_after == v14_trigger, "v14 trigger SQL must remain untouched, got: " + trig_after)
+  debug_assert(v3_after == 0L, "v3 marker must not be written on user_version=14 db")
+  debug_assert(ver_after == 14, "user_version must stay 14")
+}

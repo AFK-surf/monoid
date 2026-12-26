@@ -6,11 +6,11 @@ import "sql_db"
 // pruning resolved rows without re-indexing evicted `entry_proposals` sidecars.
 
 let OPEN_PROPOSALS_ENTRIES_AI_SQL : String =
-  "DROP TRIGGER IF EXISTS open_proposals_entries_ai;" +
-  "CREATE TRIGGER open_proposals_entries_ai AFTER INSERT ON entries WHEN NEW.proposal IS NOT NULL AND json_valid(NEW.proposal) AND json_extract(NEW.proposal, '$.status') = 'pending' BEGIN INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) SELECT NEW.thread, COALESCE(NULLIF(json_extract(NEW.proposal, '$.proposer'), ''), NEW.author), COALESCE(json_extract(NEW.proposal, '$.name'), ''), NEW.n WHERE NOT EXISTS (SELECT 1 FROM proposal_outcomes WHERE thread = NEW.thread AND n = NEW.n); END;"
+"DROP TRIGGER IF EXISTS open_proposals_entries_ai;" +
+"CREATE TRIGGER open_proposals_entries_ai AFTER INSERT ON entries WHEN NEW.proposal IS NOT NULL AND json_valid(NEW.proposal) AND json_extract(NEW.proposal, '$.status') = 'pending' BEGIN INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) SELECT NEW.thread, COALESCE(NULLIF(json_extract(NEW.proposal, '$.proposer'), ''), NEW.author), COALESCE(json_extract(NEW.proposal, '$.name'), ''), NEW.n WHERE NOT EXISTS (SELECT 1 FROM proposal_outcomes WHERE thread = NEW.thread AND n = NEW.n); END;"
 
 let OPEN_PROPOSALS_PRUNE_RESOLVED_SQL : String =
-  "DELETE FROM open_proposals WHERE EXISTS (SELECT 1 FROM proposal_outcomes po WHERE po.thread = open_proposals.thread AND po.n = open_proposals.n);"
+"DELETE FROM open_proposals WHERE EXISTS (SELECT 1 FROM proposal_outcomes po WHERE po.thread = open_proposals.thread AND po.n = open_proposals.n);"
 
 fn open_proposals_v2_to_v3_sql() -> String {
   OPEN_PROPOSALS_ENTRIES_AI_SQL +
@@ -32,15 +32,16 @@ fn open_proposals_fresh_install_sql() -> String {
   "CREATE TRIGGER open_proposals_entries_ad AFTER DELETE ON entries WHEN EXISTS (SELECT 1 FROM open_proposals WHERE thread = OLD.thread AND n = OLD.n) BEGIN DELETE FROM open_proposals WHERE thread = OLD.thread AND n = OLD.n; END;" +
   OPEN_PROPOSALS_PRUNE_RESOLVED_SQL +
   "INSERT OR IGNORE INTO open_proposals (thread, proposer, name, n) " +
-  "SELECT ep.thread, COALESCE(NULLIF(json_extract(ep.proposal, '$.proposer'), ''), COALESCE(e.author, '')), COALESCE(json_extract(ep.proposal, '$.name'), ''), ep.n " +
-  "FROM entry_proposals ep LEFT JOIN entries e ON e.thread = ep.thread AND e.n = ep.n LEFT JOIN proposal_outcomes po ON po.thread = ep.thread AND po.n = ep.n " +
+  "SELECT ep.thread, COALESCE(NULLIF(json_extract(ep.proposal, '$.proposer'), ''), e.author), COALESCE(json_extract(ep.proposal, '$.name'), ''), ep.n " +
+  "FROM entry_proposals ep INNER JOIN entries e ON e.thread = ep.thread AND e.n = ep.n LEFT JOIN proposal_outcomes po ON po.thread = ep.thread AND po.n = ep.n " +
   "WHERE po.thread IS NULL AND json_valid(ep.proposal) AND json_extract(ep.proposal, '$.status') = 'pending';" +
   "INSERT OR REPLACE INTO _project_index_meta (key, val) VALUES ('open_proposals_v2', '1'), ('open_proposals_v3', '1');"
 }
 
 /// Ensures the `open_proposals_v3` triggers are installed on fresh and existing v13 stores.
-/// Performs a single read and zero writes once `open_proposals_v3 = '1'` is recorded.
+/// Performs zero writes once `open_proposals_v3 = '1'` is recorded or when `user_version > SCHEMA_VERSION`.
 pub fn ensure_open_proposals_triggers(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if user_version(db)? > SCHEMA_VERSION { return Ok(()) }
   let has_meta = db.has_schema("table", "_project_index_meta")?
   let mut has_v2 = false
   if has_meta {
@@ -64,6 +65,7 @@ pub fn ensure_open_proposals_triggers(db : sql_db::Db) -> Result[Unit, sql_db::S
     if !ok { return Ok(()) }
   }
   with_write_tx(db, "st_open_proposals_v3", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if user_version(t)? > SCHEMA_VERSION { return Ok(()) }
     if has_v2 {
       t.exec(open_proposals_v2_to_v3_sql())
     } else {
