@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../../host_native/native/net.h"
+#include "../../host_native/native/replace_file_win.h"
 
 static wchar_t *sf_to_wide(const char *s) {
     if (!s) return NULL;
@@ -26,17 +27,12 @@ static wchar_t *sf_to_wide(const char *s) {
     return w;
 }
 
-// A file renamed over another. One that is open elsewhere (a reader, a virus scanner) cannot be replaced for that
-// moment: it is waited out as station_sys::write_file_atomic does, 300 ms at most.
-static int sf_replace(const wchar_t *from, const wchar_t *to) {
-    for (DWORD ms = 20;; ms *= 2) {
-        if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 1;
-        DWORD err = GetLastError();
-        if (ms > 160 || (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION)) return 0;
-        Sleep(ms);
-    }
+static DWORD sf_last_error(void) {
+    DWORD err = GetLastError();
+    return err ? err : ERROR_GEN_FAILURE;
 }
 
+// 1 when written, else 0, or minus the error Windows gave.
 int upkeep_write_private(const char *path, const char *bytes, int length) {
     if (!path || !bytes || length < 0) return 0;
     wchar_t *wpath = sf_to_wide(path);
@@ -46,6 +42,7 @@ int upkeep_write_private(const char *path, const char *bytes, int length) {
     if (!tmp) { free(wpath); return 0; }
     DWORD pid = GetCurrentProcessId();
     static volatile LONG64 sf_win_tmp_seq = 0;
+    DWORD err = 0;
     for (int tries = 0; tries < 16; ++tries) {
         unsigned long long seq = (unsigned long long)InterlockedIncrement64(&sf_win_tmp_seq);
         snprintf(tmp, n + 48, "%s.%lu.%llu.tmp", path, (unsigned long)pid, seq);
@@ -53,21 +50,22 @@ int upkeep_write_private(const char *path, const char *bytes, int length) {
         if (!wtmp) break;
         HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         if (h == INVALID_HANDLE_VALUE) {
-            DWORD err = GetLastError();
+            err = GetLastError();
             free(wtmp);
             if (err == ERROR_FILE_EXISTS) continue;
             break;
         }
-        int ok = 1;
-        for (int off = 0; ok && off < length;) {
+        err = 0;
+        for (int off = 0; !err && off < length;) {
             DWORD chunk = (length - off > 65536) ? 65536U : (DWORD)(length - off);
             DWORD w = 0;
-            if (!WriteFile(h, bytes + off, chunk, &w, NULL) || w == 0) ok = 0;
+            if (!WriteFile(h, bytes + off, chunk, &w, NULL) || w == 0) err = sf_last_error();
             else off += (int)w;
         }
-        if (ok && !FlushFileBuffers(h)) ok = 0;
-        if (!CloseHandle(h)) ok = 0;
-        if (ok && sf_replace(wtmp, wpath)) {
+        if (!err && !FlushFileBuffers(h)) err = sf_last_error();
+        if (!CloseHandle(h) && !err) err = sf_last_error();
+        if (!err) err = sf_replace_file(wtmp, wpath);
+        if (!err) {
             free(wtmp);
             free(tmp);
             free(wpath);
@@ -79,7 +77,7 @@ int upkeep_write_private(const char *path, const char *bytes, int length) {
     }
     free(tmp);
     free(wpath);
-    return 0;
+    return -(int)err;
 }
 
 int upkeep_random_hex(int n, char *out) {

@@ -71,16 +71,19 @@ int main(void) {
   WideCharToMultiByte(CP_UTF8, 0, wide, -1, path, sizeof path, NULL, NULL);
   expect(CreateDirectoryW(dir, NULL), "a directory of its own");
 
-  expect(upkeep_write_private(path, "one", 3) && holds(wide, "one") && waits == 0, "a new file is written at once");
-  expect(upkeep_write_private(path, "two", 3) && holds(wide, "two") && waits == 0, "one nobody has open is replaced at once");
-  expect(write_over(wide, path, "three", 1) && holds(wide, "three") && waits == 1, "one let go of is replaced at the next try");
-  expect(write_over(wide, path, "four", 4) && holds(wide, "four") && waits == 4 && slept == 300, "it is waited for four times, 300 ms");
-  expect(!write_over(wide, path, "five", 0) && holds(wide, "four") && waits == 4, "one kept open is said to have failed, as it was");
+  expect(upkeep_write_private(path, "one", 3) == 1 && holds(wide, "one") && waits == 0, "a new file is written at once");
+  expect(upkeep_write_private(path, "two", 3) == 1 && holds(wide, "two") && waits == 0, "one nobody has open is replaced at once");
+  expect(write_over(wide, path, "three", 1) == 1 && holds(wide, "three") && waits == 1, "one let go of is replaced at the next try");
+  expect(write_over(wide, path, "four", 4) == 1 && holds(wide, "four") && waits == 4 && slept == 300, "it is waited for four times, 300 ms");
+  int kept = write_over(wide, path, "five", 0);
+  printf("an open file is refused with %d\n", -kept);
+  expect((kept == -ERROR_ACCESS_DENIED || kept == -ERROR_SHARING_VIOLATION) && holds(wide, "four") && waits == 4, "one kept open is said to have failed and why, as it was");
   expect(files_in(dir) == 1, "nothing is left beside it");
 
   waits = 0;
+  expect(sf_replace_file(L"no such file", wide) == ERROR_FILE_NOT_FOUND && waits == 0 && holds(wide, "four"), "an error that is no lock is not waited for");
   strcat(path, "\\inside");
-  expect(!upkeep_write_private(path, "six", 3) && waits == 0, "what cannot be written is not waited for");
+  expect(upkeep_write_private(path, "six", 3) == -ERROR_PATH_NOT_FOUND && waits == 0, "nor is a file that cannot be made");
 
   DeleteFileW(wide);
   RemoveDirectoryW(dir);
