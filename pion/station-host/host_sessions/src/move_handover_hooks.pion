@@ -136,6 +136,8 @@ fn return_moved_sessions_to_pool(
     if rt == "" || rt == "acp" || prof_id == "" { continue }
     if int_column(row, "profile_pinned") != 0L { continue }
     if owner.failover.cap_queue.is_queued(key) { continue }
+    // (one at work since it came: its turn ends on the account it began on)
+    if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
     let model = optional(text_column(row, "model"))
     let listed = parse_session_profiles(row)
     let ws = optional(text_column(row, "ws"))
@@ -165,16 +167,20 @@ fn handle_moved_keys(
   for key in keys.split("\n") {
     if key == "" { continue }
     any = true
-    match borrow_session(db, key) {
-      Ok(Some(_)) => {
-        cancel_waiting(owner, key)
-        borrow_release_moved_input(owner, key)
+    let here = borrow_session(db, key)
+    // (a move says up to three times that its chat came: a turn it began here since keeps its process and what it waits by)
+    if here is Ok(None) || !(owner.active.contains(key) || has_suspended_turn(owner, key)) {
+      match here {
+        Ok(Some(_)) => {
+          cancel_waiting(owner, key)
+          borrow_release_moved_input(owner, key)
+        }
+        Ok(None) => wait_let_go(owner, key)
+        // (not read now: what waits here finds its chat gone as it comes due)
+        Err(_) => ()
       }
-      Ok(None) => wait_let_go(owner, key)
-      // (not read now: what waits here finds its chat gone as it comes due)
-      Err(_) => ()
+      detach_warm_for_retry(owner, key)
     }
-    detach_warm_for_retry(owner, key)
     link_left_if_moved(db, owner, key, owner.wall_ms(w))
     plugin_chat_gone_if_moved(db, owner, key)
     remoting.events.invalidate_session_ws(key)
