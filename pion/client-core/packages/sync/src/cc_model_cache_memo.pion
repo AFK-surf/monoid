@@ -13,7 +13,7 @@
 // - exact ordered online station list, and per-station `read_open`, `fenced`, `station_gen`,
 //   `PaceHeld` object identity, and `PaceHeld::cache_ver`
 //
-// During cold evaluation, writes/invalidations are tracked by `ClientCore::pace_write_epoch`
+// During cold evaluation, writes/invalidations are tracked by `ModelCacheMemo::write_epoch`
 // and `PaceHeld::data_ver` so pure cold-read fills (`None -> held`, `cache_only -> full`) can
 // commit to the memo while any external write, clear, DB swap, or direct `pace_take_said` mutation
 // rejects storing stale results.
@@ -51,6 +51,7 @@ struct ModelCacheMemo {
   mut db_ref : Option[sql::Sql]
   entries : Map[String, ModelCacheEntry]
   mut order : Array[String]
+  mut write_epoch : Int64
   mut hits : Int64
   mut misses : Int64
 }
@@ -61,6 +62,7 @@ fn ModelCacheMemo::new() -> ModelCacheMemo {
     db_ref: None,
     entries: Map::new(),
     order: [],
+    write_epoch: 0L,
     hits: 0L,
     misses: 0L,
   }
@@ -346,7 +348,7 @@ fn ClientCore::model_cache_view(self : ClientCore, scope_ws : String, span : Str
     let now_ms = self.rt.now()
     return present::model_caches(stations, fn(st : String) -> base_codec::Json { self.profile_pace_for_read(st) }, now_ms, span, lang, raw=Some(raw))
   }
-  let epoch0 = self.pace_write_epoch
+  let epoch0 = self.model_cache_memo.write_epoch
   let pre_sigs : Array[ModelCacheStationSig] = []
   for st in stations {
     pre_sigs.push(self.model_cache_station_sig(st))
@@ -363,7 +365,7 @@ fn ClientCore::model_cache_view(self : ClientCore, scope_ws : String, span : Str
     let held = self.pace_held_checked(st, Some(read_ok))
     pace_for_read(held, read_ok=Some(read_ok))
   }, now_ms, span, lang, raw=Some(raw))
-  if !read_ok[0] || !physical_equal(db0, self.db) || !eval_guard.is_current(db0) || self.pace_write_epoch != epoch0 {
+  if !read_ok[0] || !physical_equal(db0, self.db) || !eval_guard.is_current(db0) || self.model_cache_memo.write_epoch != epoch0 {
     return rows
   }
   if !self.model_cache_pre_valid(pre_sigs) {

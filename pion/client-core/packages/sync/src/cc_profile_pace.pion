@@ -1268,7 +1268,7 @@ fn ClientCore::read_profile_pace_k(self : ClientCore, st : String, read : PaceRe
               target.cache_ver += 1L
               target.data_ver += 1L
             }
-            self.pace_write_epoch += 1L
+            self.model_cache_memo.write_epoch += 1L
             if resp_raw[0].length() > 0 && !present::cj_true(said, "tail") && target.lazy {
               target.text_slices = pace_seed_raw_slices(resp_raw[0], said, merged=target.compact, previous=Some(target.text_slices))
             }
