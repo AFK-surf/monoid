@@ -104,7 +104,7 @@ fn review_app(from : Int, over? : (sfbase::Source) -> sfbase::Source, lang? : St
   let src = sffixture::fixture("triage-place")
   let src = match over { Some(f) => f(src), None => src }
   let env = match lang { Some(l) => [("STILLFAIL_LOCALE", l)], None => [] }
-  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/attention_review_wbtest.pion:review_app@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, env=env, loc="src/sfapp/attention_review_wbtest.pion:review_app@stillfail")
   t.run_for(ui::move_most_ms)
   let ch = fn(s : String, title : String) { sfbase::ChatRef::{ station: if s == "thread:21" { "ws1/st2" } else { "ws1/st1" }, session: s, title, station_name: "" } }
   let stops = [

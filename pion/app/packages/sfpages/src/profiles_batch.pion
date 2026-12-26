@@ -245,7 +245,8 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
         refresh()
       }, tone=.Plain, busy=fn() { batch.works(.Refresh) }, disabled=blocked) |> ignore
     })
-    let more_works = fn() { batch.works(.More) }
+    // (刷新 is a key of its own on a wide bar alone, else one of these: its ring where it is as the window stands now)
+    let more_works = fn() { batch.works(.More) || (!wide() && batch.works(.Refresh)) }
     let more_held = fn() { batch.busy.get() || picked().is_empty() }
     sf::action_box_node(acts, fn() { sf::t("web-pages.profiles.manage.more") }, fn(at) {
       let now = signals::untracked(picked)
@@ -253,7 +254,7 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
       let can_delete = collections::arr_iter(now).any(fn(r) { !r.machine })
       let items : Array[Option[sf::MenuItem]] = []
       if !wide() { items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.refresh"), fn() {
-        batch.press(.More)
+        batch.press(.Refresh)
         refresh()
       }, disabled=blocked()))) }
       items.push(Some(sf::menu_item_of(sf::t("web-pages.profiles.batch.stop"), fn() {
@@ -273,8 +274,8 @@ pub fn profiles_batch_bar_node(f : view::View, core : settings::Core, batch : Pr
     }, fn(btn) {
       let bh = sf::button_height()
       sf::style_node(btn, fn() { pb_more_btn().then(ui::style(min_w=.Fixed(bh), min_h=.Fixed(bh))) }, in_row=true, loc="src/sfpages/profiles_batch.pion@stillfail")
-      sf::hover_ground_node(btn)
-      let ink = fn() { if more_held() { sf::off_ink() } else { sf::theme().p.text } }
+      sf::hover_ground_node(btn, on=fn() { !more_works() })
+      let ink = fn() { if more_held() && !more_works() { sf::off_ink() } else { sf::theme().p.text } }
       let mark = sf::icon_node(btn, "more", 18.0, .By(ink), loc="src/sfpages/profiles_batch.pion@stillfail")
       sf::icon_at_work_node(btn, mark, 18.0, fn() { sf::theme().p.text }, more_works, loc="src/sfpages/profiles_batch.pion@stillfail")
     }, disabled=more_held, busy=more_works, loc="src/sfpages/profiles_batch.pion@stillfail")

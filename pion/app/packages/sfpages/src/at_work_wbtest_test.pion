@@ -24,6 +24,14 @@ fn aw_case(make : (view::View) -> Unit, platform? : Int) -> ui::Tester {
 }
 
 ///|
+/// The words of a window that no language is said to, for a test that reads them before it makes one: the test before it
+/// may have left another's.
+fn aw_words() -> Unit {
+  sf::set_words(sfbase::fill)
+  sf::set_language(Some("zh"))
+}
+
+///|
 /// `press` puts what says `label` in `t` to work: on every frame after it `places` as they were; then a spinner in the
 /// middle of where its words were, and none of them shown.
 fn aw_turns(t : ui::Tester, label : String, places : () -> Array[(Double, Double, Double, Double)], press : () -> Unit) -> Unit {
@@ -519,7 +527,7 @@ fn aw_ways(core : AwHeld) -> ui::Tester {
 
 ///|
 test "a switch of the settings whose turning is on its way till it is answered (each of them): over as it is pressed, a ring in it, turned by nothing meanwhile; refused, back at once and turned again; all of its page's switches where they were on every frame" {
-  sf::set_words(sfbase::fill)
+  aw_words()
   let page = fn(route : settings::Route, mode : String) { fn(core : AwHeld) { aw_open(core, route, mode) } }
   let machine = fn(core : AwHeld) { aw_open(core, .Station("ws1/aa11"), "settings-station-tasks", over=rig_seen_as("member", [])) }
   let windows = fn(set : (Option[codec::Json]) -> Unit) {
@@ -948,7 +956,7 @@ fn aw_workspace(s : sfbase::Source, more : Array[(String, codec::Json)]) -> sfba
 
 ///|
 test "taken out from a row of its own, once confirmed (a machine, the workspace's L4ES): a ring at that row till it is answered, it and the rows by it where they were" {
-  sf::set_words(sfbase::fill)
+  aw_words()
   let l4es = settings::obj([("url", settings::str("https://l4es.example.com")), ("org_id", codec::Json::Number(21.0, Option::None)), ("org_name", settings::str("星火实验室")), ("updated_at", codec::Json::Number(1796544000.0, Option::None))])
   let machine = fn(core : AwHeld) { aw_open(core, .Station("ws1/aa11"), "settings-station-tasks") }
   let compute = fn(core : AwHeld) {

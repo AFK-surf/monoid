@@ -36,7 +36,7 @@ fn occ_others(t : ui::Tester, labels : Array[String]) -> Array[(String, (Bool, B
 
 ///|
 test "two switches of a page that one call saves, turned one after the other: each asked as it is pressed and at work till its own is answered, the page's others as they stood; one refused, it alone is back" {
-  sf::set_words(sfbase::fill)
+  aw_words()
   for c in [
     (settings::Route::Workspace, "settings", "workspaceSettings.set", "工作区插件", sf::t("web-pages.agyFileInput.title")),
     (settings::Route::Workspace, "settings", "workspaceSettings.set", sf::t("web-pages.experimental.telegram.title"), "工作区插件"),
@@ -66,7 +66,7 @@ test "two switches of a page that one call saves, turned one after the other: ea
 
 ///|
 test "two settings written as one whole, the first on its way: the second drawn as it stood and turned by nothing till that is answered, then turned" {
-  sf::set_words(sfbase::fill)
+  aw_words()
   let machine = fn(core : AwHeld) { aw_open(core, .Station("ws1/aa11"), "settings-station-tasks") }
   let (open, offline) = (sf::t("web-pages.rigs.open"), sf::t("web-pages.rigs.offline"))
   let hub = fn(core : AwHeld) { aw_open(core, .Connect("hub", "k1"), "settings-connect-hub-auto", over=aw_feishu) }
@@ -374,7 +374,7 @@ test "a connect Monoid Hub runs, each save shown where it was asked: in the swit
 
 ///|
 test "a connect's way of a session, where it starts, whether its chats are listed, its decision model: chosen, a ring at that row alone till it is answered, the others to be opened; refused, its mark there; no row moved on any frame" {
-  sf::set_words(sfbase::fill)
+  aw_words()
   let (mode, starts, listed, decision) = (sf::t("web-pages.connect.session"), sf::t("web-pages.connect.startsOn"), sf::t("web-pages.connect.visibility"), sf::t("web-pages.connect.autoDecision"))
   let cases : Array[(String, String, Array[String], (ui::Tester) -> Unit)] = [
     ("settings-connect-visibility", mode, [starts, listed], fn(t) {
@@ -470,7 +470,7 @@ fn occ_made(v : codec::Json, over : (collections::OrderedMap[String, codec::Json
 
 ///|
 test "a setting of an account's page, and a station's, asked from its menu or its dialog: a ring in its own control alone till it is answered, everything where it was; refused, a mark there where it is a row" {
-  sf::set_words(sfbase::fill)
+  aw_words()
   // (the keyed account at an address of its own)
   let account = fn(id : String, mode : String) {
     fn(core : AwHeld) {
@@ -563,7 +563,7 @@ test "two switches of what a station does of itself, folded away together: the o
 
 ///|
 test "a connect Monoid Hub runs, or is to run, asked from a row's dialog or its menu and the dialog put away: a ring at that row alone, or by the ⋯, till it is answered, no row moved on any frame; refused, a mark there where no dialog says why" {
-  sf::set_words(sfbase::fill)
+  aw_words()
   let (session, starts, hosting) = (sf::t("web-pages.connect.session"), sf::t("web-pages.connect.startsOn"), sf::t("web-pages.connect.hub.hosting"))
   let rows = [session, starts, hosting]
   let press = fn(t : ui::Tester, key : String) {
@@ -752,6 +752,18 @@ test "several accounts at once, by the bar's keys: a ring in the key that asked 
     let places = fn() { collections::arr_map(all, fn(k) { t.get(.Button, label=k).rect }) }
     let at = places()
     if !rings().is_empty() || collections::arr_any(all, fn(k) { occ_key(t, k).0 }) { panic("\{tag}: at rest, one at work or not to be pressed") }
+    // (whether the ⋯ is lit under the pointer)
+    let lit = fn() {
+      let (x, y, w, h) = t.get(.Button, label=more).rect
+      let drawn = fn() { collections::arr_filter(occ_drawn(t, (x, y, w, h)), fn(i) { i[5] != 10.0 }) }
+      t.move_to(x + w / 2.0, y + h / 2.0)
+      t.run_for(ui::move_most_ms)
+      let on = drawn()
+      t.move_to(2.0, 2.0)
+      t.run_for(ui::move_most_ms)
+      drawn() != on
+    }
+    if wide && !lit() { panic("\{tag}: at rest, its ⋯ not lit under the pointer") }
     // (one of the menu the ⋯ opens: a row of a sheet on a phone)
     let item = fn(words : String) {
       t.click(.Button, label=more)
@@ -787,6 +799,7 @@ test "several accounts at once, by the bar's keys: a ring in the key that asked 
     if core.asked.is_empty() || rings() != [own] { panic("\{tag}: asked \{core.asked.length()}, a ring at \{rings().join("|")}, not at \{own} alone") }
     if places() != at { panic("\{tag}: asked, \{aw_moved(at, places())}") }
     if occ_key(t, more).0 != (what != "share") { panic("\{tag}: asked, its ⋯ to be pressed only while 分享 runs, or then not") }
+    if wide && lit() != (what == "share") { panic("\{tag}: asked, its ⋯ lit under the pointer though not to be pressed, or then not") }
     if what == "share" {
       // (another asked meanwhile waits its turn: the ring stays where the first was asked)
       let stop = sf::t("web-pages.profiles.batch.stop")
@@ -808,6 +821,46 @@ test "several accounts at once, by the bar's keys: a ring in the key that asked 
     }
     t.run_for(ui::move_most_ms)
     if t.query(.Button, label=more) is Some(_) { if !rings().is_empty() { panic("\{tag}: all answered, a ring at \{rings().join("|")}") } }
+    sf::presenters_reset()
+  }
+  sfbase::reset()
+}
+
+///|
+test "accounts read again from the batch bar, the window made narrow or wide on the way: the ring where 刷新 is then, in a key of its own or in the ⋯, nowhere else" {
+  for from in [1100.0, 390.0] {
+    let core = aw_held(["profile.check", "profile.quota"])
+    let width = signals::signal(from, same=fn(a, b) { a == b })
+    let t = setting_tester(.ProfilesManage(""), 1100.0, h=1400.0, width=fn() { width.get() }, over=fn(s) { core.over(s) })
+    t.click(.Checkbox, label="Claude 主账号")
+    t.run_for(ui::move_most_ms)
+    let (more, refresh) = (sf::t("web-pages.profiles.manage.more"), sf::t("web-pages.profiles.refresh"))
+    // (the key of its own, where there is one, and the ⋯: whether each turns)
+    let turns = fn() { (collections::opt_map(t.query(.Button, label=refresh), fn(_) { occ_key(t, refresh).1 }), occ_key(t, more).1) }
+    let here = fn(on : Bool) { if width.get() > 600.0 { (Some(on), false) } else { (Option::None, on) } }
+    if turns() != here(false) { panic("from \{from}: at rest, one at work, or 刷新 not where it is at that width") }
+    if from > 600.0 {
+      t.click(.Button, label=refresh)
+    } else {
+      let at = t.get(.Button, label=more).rect
+      let clear = fn() { aw_clear(t, at) }
+      let rest = clear()
+      t.click(.Button, label=more)
+      presented_in(t)
+      t.click(.MenuItem, label=refresh)
+      // (its icon goes from as clear as it was, never quiet before its ring is there)
+      t.run_for(1.0)
+      if clear() * 10L < rest * 8L { panic("from \{from}: asked, its icon \{clear()} clear at once, was \{rest}") }
+    }
+    t.run_for(ui::move_most_ms)
+    if core.asked.is_empty() || turns() != here(true) { panic("from \{from}: asked \{core.asked.length()}, its ring not where 刷新 is") }
+    for to in [if from > 600.0 { 390.0 } else { 1100.0 }, from] {
+      width.set(to)
+      t.run_for(ui::move_most_ms)
+      if turns() != here(true) { panic("from \{from}, then \{to} wide: its ring not where 刷新 is") }
+    }
+    for i in 0..<core.answers.length() { (core.answers[i])(false) }
+    t.run_for(ui::move_most_ms)
     sf::presenters_reset()
   }
   sfbase::reset()
