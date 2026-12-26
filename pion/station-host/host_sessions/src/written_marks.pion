@@ -11,7 +11,7 @@ import "sql_db"
 // no station reads them again: the next one settles that first. (An ack that waited till the store had it would need no
 // runner's word, but what the agent said meanwhile would be read again, and a kept transcript has no way to tell.) Where
 // anything is unsure (a runner from before, one that does not answer, a mark let go of) nothing is held back, and the
-// messages are given again.
+// messages are given again, but for those the station before handed over as written (handed_unread.pion).
 
 // How long a runner taken up is waited on to say what it took, and then the sessions actor to note it.
 let MARKS_TOLD_MS : Int64 = 5000L
@@ -294,6 +294,7 @@ fn mark_waits(db : sql_db::Db, key : String, r : (Int, base_codec::Json, base_co
 fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, marks : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let q = run.queue
   let read = marks_read(marks, run.turn)
+  for r in q.handed_unnamed(marks, run.turn) { read.set(ref_name(r), r) }
   if read.length() == 0 { return Ok(()) }
   let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
   // (one the process held unread, as the station before kept it, is in flight already: taken out of that)

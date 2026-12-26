@@ -285,7 +285,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     plugin_chats_sweep(db, plugin_tools_of(owner))
     // (the kept sends' table made, the process before's file in it, what it keeps within its time read: before any member)
     match owner.once.recover(db, clock_now_ms(w)) { Some(e) => io_eprintln(w,e); None => () }
-    reconcile_claimed_handover(db, handed)
+    reconcile_claimed_handover(db, handed); handed_unread_waits(db, handed, fn(why : String) -> Unit { io_eprintln(w, "handover: " + why) })
     starting.to(SUB_START_RUNNERS)
     report_starting_phase(w, control_fd, "sessions_recover")
     match take_up_left(w,db,owner,grace,handed.agents,runtimes=handed.runtimes,handed_turns=if handed.has_snapshot { Some(handed.turns) } else { None }) {
@@ -583,7 +583,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       // (this process told to stop before it was through: that stop is the next one's to look back at, as it was kept)
       let unseen = !looked_back && last_stop.is_some() && owner.leaving()
-      take_up_changed_runs(owner,handed.changed_runs)
+      take_up_changed_runs(owner,handed.changed_runs); handed_unread_taken_up(db,owner,handed)
       starting.to(SUB_START_WAITS)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms(),owed=Some(engine.owed),db_stop=startup_db_stop)
       starting.to(SUB_START_INBOX)

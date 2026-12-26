@@ -32,6 +32,8 @@ struct SteerQueue {
   mut text : String
   mut notices_after : Int64
   mut written : Array[WrittenInput]
+  // What of it is marked delivered for the next station alone, or was by the one before (handed_unread.pion).
+  mut handed : Map[String, (Int, base_codec::Json, base_codec::Json)]
   // The tool calls the turn waits on, which a new message moves to the background (message_first.pion).
   mut calls : Array[HeldCall]
   // The runner whose connection broke under the turn, or that was not seen to end with it ("" none): it may read what it
@@ -42,7 +44,7 @@ struct SteerQueue {
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, text: "", notices_after: 0L, written: [], calls: [], lost: "" }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, text: "", notices_after: 0L, written: [], handed: Map::new(), calls: [], lost: "" }
 }
 
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
@@ -58,7 +60,7 @@ fn Running::refresh_unread(self : Running) -> Unit {
 // Each write the agent read is delivered, whatever became of those before it: one is kept until its transaction
 // succeeds, and those not read are still pending in SQLite. The station's own notices given with one not read, or
 // refused, stay with that one.
-// `read` false: all of them, marked for the next station alone, its process has yet to read them (written_steers.pion).
+// `read` false: all of them, marked for the next station alone, its process has yet to read them (handed_unread.pion).
 fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at : Int64, read~ : Bool = true) -> Result[Unit, sql_db::SqlError] {
   let q = r.queue
   let mut committed = 0
@@ -74,6 +76,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     let snap_notices = owner.notices.snapshot_through(key, p.notices_upto, after~)
     let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
+    if !read { q.hand_unread(db, key, p) }
     let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=read && q.exact, after~, read~) {
       Ok(v) => v
       Err(e) => {
@@ -88,7 +91,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     if !r.compact {
       ledger_record_commit(owner, key, r.turn, CommittedInputBatch::{ pending: p, at, notices: snap_notices, bound_runs, cmft_frames, had_read_back: false, initial: false })
     }
-    match left { Some(n) => told_session_pending(owner, key, n, running=true); None => () }
+    match left { Some(n) if read || !q.enabled => told_session_pending(owner, key, n, running=true); _ => () }
     committed += 1
   }
   if committed > 0 {

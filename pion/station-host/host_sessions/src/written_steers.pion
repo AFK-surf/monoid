@@ -7,7 +7,8 @@ import "station_store"
 // The messages written to a running Claude Code that has not said it read them. Its own queue holds them, and only its
 // process knows them: they are kept here so whoever takes the turn up, after a hand-over or a crash, neither writes them
 // again to the process that has them nor loses them with it. A hand-over marks them delivered as well (a station from
-// before reads that alone), so what is given back is unmarked. Their row goes in the transaction that takes them as
+// before reads that alone), which the next one takes off as it begins (handed_unread.pion). What is given back is
+// unmarked as well, for a station from before took nothing off. Their row goes in the transaction that takes them as
 // read. The table is made with the first one kept.
 let WRITTEN_STEERS_DDL : String = "CREATE TABLE IF NOT EXISTS written_steers (session TEXT NOT NULL, turn TEXT NOT NULL, kind INTEGER NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, kind, thread, n)) WITHOUT ROWID"
 
