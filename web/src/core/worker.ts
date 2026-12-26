@@ -154,7 +154,6 @@ function guard(run: () => void): void {
 // The channel keeps its name from before the rename: a worker of a build from before it must hear of this one and retire.
 const builds = new BroadcastChannel("stillfail-core-builds");
 builds.onmessage = (event: MessageEvent) => {
-  if (dead) return;
   const other = (event.data as { built?: unknown } | null)?.built;
   if (typeof other !== "number" || other === BUILT_AT) return;
   if (other > BUILT_AT) retire();
@@ -287,6 +286,15 @@ function follow(id: string): void {
   for (const message of waiting) relay.postMessage({ from: tab, to: id, up: message } satisfies Relayed);
 }
 
+/** Watch a remote tab's lock so its client disconnects when the tab leaves; report failures only while that client is active. */
+function watchTab(id: string, client: number): void {
+  void navigator.locks.request(tabLock(id), () => {
+    if (remotes.get(id) === client) gone(client);
+  }).catch((error: unknown) => {
+    if (!dead && remotes.get(id) === client) fault(error);
+  });
+}
+
 /** A message of another tab's page to the core running here. */
 function fromTab(id: string, message: unknown): void {
   void ready?.then((running) => {
@@ -302,10 +310,7 @@ function fromTab(id: string, message: unknown): void {
         client = running.connect(joinRejoinId(message));
         remotes.set(id, client);
         clients.set(client, (out) => relay.postMessage({ from: tab, to: id, down: out } satisfies Relayed));
-        const c = client;
-        void navigator.locks.request(tabLock(id), () => {
-          if (remotes.get(id) === c) gone(c);
-        }).catch(() => {});
+        watchTab(id, client);
       });
       return;
     }
@@ -315,10 +320,7 @@ function fromTab(id: string, message: unknown): void {
         remotes.set(id, client);
         clients.set(client, (out) => relay.postMessage({ from: tab, to: id, down: out } satisfies Relayed));
         // That tab's worker holds its own lock for as long as it lives: granted here once it is gone.
-        const c = client;
-        void navigator.locks.request(tabLock(id), () => {
-          if (remotes.get(id) === c) gone(c);
-        }).catch(() => {});
+        watchTab(id, client);
       }
       running.receive(client, ...unwrap(message, coreBornAt));
     });
