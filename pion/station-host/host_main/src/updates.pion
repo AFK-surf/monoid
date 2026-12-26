@@ -240,6 +240,10 @@ struct Updates {
   mut following_run : Option[String]
   mut native_fallback : Option[PendingFallback]
   mut follow_at : Int64
+  // Whether the update under way is the one begun again for the rights it lacked (`rights_again`), and one to begin so
+  // now: the release it goes to.
+  mut rights_tried : Bool
+  mut rights_due : Option[StartedUpdate]
   mut done_until : Int64
   // The nearest end of an observation window (`until`) still ahead, looked at as it comes (-1: none).
   mut until_at : Int64
