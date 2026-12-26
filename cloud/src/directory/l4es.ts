@@ -122,28 +122,35 @@ export class DirectoryCompute {
 
   /**
    * The token L4ES granted, kept as the workspace's binding (one who began the authorization manages it still). The
-   * stations made in one L4ES workspace live there: connecting another while any is kept is refused.
+   * stations made in one L4ES workspace live there: connecting another while any is kept is refused. Returns
+   * `{ saved: false, error }` only on confirmed pre-commit rejection so the caller knows it may safely revoke the
+   * unstored token without revoking a committed binding on post-commit notification or RPC reply failures.
    */
-  async connect(sub: string, workspace: string, granted: { url: string; org_id: number; org_name: string; token: string }): Promise<{ l4es: WorkspaceL4es }> {
-    this.#db.role(sub, workspace, MANAGERS);
-    this.#db.enterprise.checkByod(workspace);
-    const sealed = await this.#sealer.seal(granted.token);
-    // (asked again after the await)
-    this.#db.role(sub, workspace, MANAGERS);
-    this.#db.enterprise.checkByod(workspace);
-    const was = this.#db.one("SELECT l4es_url, l4es_org_id FROM workspace_l4es WHERE workspace = ?", workspace);
-    const elsewhere = !was || was.l4es_url !== granted.url || was.l4es_org_id !== granted.org_id;
-    if (elsewhere && this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
-    const { token, ...organization } = granted;
-    const summary = { ...organization, token_prefix: token.slice(0, Math.min(12, token.length - 1)), updated_at: nowSeconds() };
-    this.#db.run(`INSERT INTO workspace_l4es (workspace, l4es_url, l4es_org_id, l4es_org_name, token_prefix, token, updated_at, updated_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (workspace) DO UPDATE SET l4es_url = excluded.l4es_url, l4es_org_id = excluded.l4es_org_id,
-      l4es_org_name = excluded.l4es_org_name, token_prefix = excluded.token_prefix, token = excluded.token,
-      updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-      workspace, summary.url, summary.org_id, summary.org_name, summary.token_prefix, sealed, summary.updated_at, sub);
+  async connect(sub: string, workspace: string, granted: { url: string; org_id: number; org_name: string; token: string }): Promise<{ saved: true; l4es: WorkspaceL4es } | { saved: false; error: string }> {
+    let summary: WorkspaceL4es;
+    try {
+      this.#db.role(sub, workspace, MANAGERS);
+      this.#db.enterprise.checkByod(workspace);
+      const sealed = await this.#sealer.seal(granted.token);
+      // (asked again after the await)
+      this.#db.role(sub, workspace, MANAGERS);
+      this.#db.enterprise.checkByod(workspace);
+      const was = this.#db.one("SELECT l4es_url, l4es_org_id FROM workspace_l4es WHERE workspace = ?", workspace);
+      const elsewhere = !was || was.l4es_url !== granted.url || was.l4es_org_id !== granted.org_id;
+      if (elsewhere && this.#db.one("SELECT 1 AS x FROM managed_stations WHERE workspace = ?", workspace)) fail(409, "l4es_in_use");
+      const { token, ...organization } = granted;
+      summary = { ...organization, token_prefix: token.slice(0, Math.min(12, token.length - 1)), updated_at: nowSeconds() };
+      this.#db.run(`INSERT INTO workspace_l4es (workspace, l4es_url, l4es_org_id, l4es_org_name, token_prefix, token, updated_at, updated_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (workspace) DO UPDATE SET l4es_url = excluded.l4es_url, l4es_org_id = excluded.l4es_org_id,
+        l4es_org_name = excluded.l4es_org_name, token_prefix = excluded.token_prefix, token = excluded.token,
+        updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+        workspace, summary.url, summary.org_id, summary.org_name, summary.token_prefix, sealed, summary.updated_at, sub);
+    } catch (error) {
+      return { saved: false, error: error instanceof Error ? error.message : String(error) };
+    }
     this.#host.changed(workspace, false, [], null, "none");
-    return { l4es: summary };
+    return { saved: true, l4es: summary };
   }
 
   /** The binding dropped, its token retired (l4es_retired's trigger) for the worker to give back to L4ES. */

@@ -200,22 +200,30 @@ export async function finishL4esConnect(dir: DurableObjectStub<Directory>, sub: 
   };
   if (!SCOPES.every((s) => granted.includes(s))) return unkept(reply({ error: "l4es_scope" }, 409));
   if (!positiveId(workspace_id) || typeof workspace_name !== "string" || !workspace_name.trim() || workspace_name.length > 256) return unkept(unavailable());
-  try {
-    const said = await dir.l4esConnect(sub, workspace, { url: issuer.origin, org_id: workspace_id, org_name: workspace_name, token: token.access_token });
-    // (connecting again replaced a token: given back now)
-    await revokeRetired(env);
-    return said;
-  } catch (error) {
+  const saved = await dir.l4esConnect(sub, workspace, { url: issuer.origin, org_id: workspace_id, org_name: workspace_name, token: token.access_token });
+  if (!saved.saved) {
     await revoke(issuer.origin, token.access_token, env);
-    throw error;
+    throw new Error(saved.error);
   }
+  // (connecting again replaced a token: given back now; best effort because the minute cron retries l4es_retired)
+  await revokeRetiredBestEffort(env, "l4esConnect");
+  return { l4es: saved.l4es };
 }
 
 /** `DELETE /v1/workspaces/:id/l4es`: the binding dropped, its token given back to L4ES (`revokeRetired`). */
 export async function disconnectL4es(dir: DurableObjectStub<Directory>, sub: string, workspace: string, env: Env): Promise<{ l4es: null }> {
   const said = await dir.l4esDisconnect(sub, workspace);
-  await revokeRetired(env);
+  await revokeRetiredBestEffort(env, "l4esDisconnect");
   return said;
+}
+
+/** Best-effort revocation of retired L4ES tokens after a binding change commits (the minute cron retries failures). */
+async function revokeRetiredBestEffort(env: Env, after: string): Promise<void> {
+  try {
+    await revokeRetired(env);
+  } catch (error) {
+    console.error(`revokeRetired: failed after ${after}`, error);
+  }
 }
 
 /** One token given back to the L4ES at `url` (RFC 7009): true once L4ES answered for it. */
