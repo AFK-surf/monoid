@@ -6,9 +6,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { access, constants } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { PadDesktop } from "./gamepad-desktop.ts";
 import { type Gamepad, type ScreenGamepad, type ScreenInput, gamepadReleased } from "./source.ts";
+
+const STARTUP_OUTPUT_LIMIT = 4096;
 
 /// Beside the source in development, beside the station's main.js in its release.
 function helperPath(): string {
@@ -19,6 +22,7 @@ export class LinuxGamepads {
   readonly #python: string;
   readonly #helper: string;
   readonly #env: NodeJS.ProcessEnv;
+  readonly #spawn: typeof spawn;
   /// How the view posts what a controller drives on the desktop instead.
   readonly #post: (e: ScreenInput) => Promise<void>;
   readonly #desktop = new PadDesktop();
@@ -35,12 +39,13 @@ export class LinuxGamepads {
   readonly #slots = new Set<number>();
   #ended = false;
 
-  constructor(post: (e: ScreenInput) => Promise<void>, env: NodeJS.ProcessEnv, allowMouse = false, python = "python3", helper = helperPath()) {
+  constructor(post: (e: ScreenInput) => Promise<void>, env: NodeJS.ProcessEnv, allowMouse = false, python = "python3", helper = helperPath(), start: typeof spawn = spawn) {
     this.#post = post;
     this.#env = env;
     this.#allowMouse = allowMouse;
     this.#python = python;
     this.#helper = helper;
+    this.#spawn = start;
   }
 
   #status(): ScreenGamepad {
@@ -109,17 +114,29 @@ export class LinuxGamepads {
   #start() {
     this.#mode = "starting";
     let said = "";
-    const child = spawn(this.#python, ["-u", this.#helper], { env: this.#env, stdio: ["pipe", "pipe", "pipe"] });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = this.#spawn(this.#python, ["-u", this.#helper], { env: this.#env, stdio: ["pipe", "pipe", "pipe"] });
+    } catch {
+      this.#settle("unavailable");
+      return;
+    }
     this.#child = child;
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
-    child.on("error", () => this.#settle("unavailable"));
+    child.on("error", () => {
+      if (this.#child === child) this.#child = null;
+      this.#settle("unavailable");
+    });
     child.on("close", () => {
       if (this.#child === child) this.#child = null;
       this.#settle("unavailable");
     });
     child.stdin?.on("error", () => {});
+    child.stderr?.on("error", () => {});
     child.stderr?.on("data", () => {});
+    child.stdout?.on("error", () => this.#settle("unavailable"));
     child.stdout?.on("data", (data: Buffer) => {
+      if (this.#ended) return;
       said += data.toString();
       for (let at = said.indexOf("\n"); at >= 0; at = said.indexOf("\n")) {
         const line = said.slice(0, at);
@@ -132,7 +149,13 @@ export class LinuxGamepads {
         else if (typeof told?.error === "string") {
           log.info("screens", "no virtual controller (/dev/uinput unavailable)", { error: told.error.slice(0, 200) });
           this.#settle("unavailable");
+          return;
         }
+      }
+      if (this.#mode === "starting" && said.length > STARTUP_OUTPUT_LIMIT) {
+        this.#settle("unavailable");
+      } else if (said.length > STARTUP_OUTPUT_LIMIT) {
+        said = "";
       }
     });
   }
@@ -145,23 +168,58 @@ export class LinuxGamepads {
     this.#emit();
     const early = [...this.#early.values()];
     this.#early.clear();
-    if (mode === "uinput") for (const pad of early) void this.input(pad).catch(() => {});
+    if (mode === "unavailable") {
+      this.#stopChild();
+      return;
+    }
+    for (const pad of early) void this.input(pad).catch(() => {});
+  }
+
+  #stopChild(target: ChildProcessWithoutNullStreams | null = this.#child) {
+    if (target === null) return;
+    if (this.#child === target) this.#child = null;
+    try {
+      target.stdin?.end();
+    } catch {}
+    if (target.pid === undefined || target.exitCode !== null || target.signalCode !== null) return;
+    let timer: (() => void) | null = null;
+    const disarm = () => {
+      timer?.();
+      timer = null;
+    };
+    target.once("close", disarm);
+    target.once("error", disarm);
+    timer = wall.after(2_000, () => {
+      timer = null;
+      if (target.exitCode !== null || target.signalCode !== null) return;
+      try {
+        target.kill();
+      } catch {}
+    });
   }
 
   #write(pad: Gamepad) {
     const child = this.#child;
-    if (child === null || !child.stdin || child.stdin.destroyed) return;
+    if (child === null || !child.stdin || child.stdin.destroyed || child.stdin.writableEnded) return;
     const { t: _, ...state } = pad;
-    child.stdin.write(`${JSON.stringify(state)}\n`);
+    try {
+      child.stdin.write(`${JSON.stringify(state)}\n`);
+    } catch {
+      this.#settle("unavailable");
+    }
   }
 
   /// The view ends: every controller let go of (the helper destroys its devices as its stdin ends).
   close(): void {
     if (this.#ended) return;
-    if (this.#mode === "uinput") for (const index of [...this.#slots]) this.#write(gamepadReleased(index));
-    if (this.#allowMouse) for (const e of this.#desktop.release()) void this.#post(e).catch(() => {});
+    const releaseUinput = this.#mode === "uinput" ? [...this.#slots] : [];
+    const releaseDesktop = this.#allowMouse ? this.#desktop.release() : [];
     this.#ended = true;
     this.#heard = null;
-    this.#child?.stdin?.end();
+    this.#slots.clear();
+    this.#early.clear();
+    for (const index of releaseUinput) this.#write(gamepadReleased(index));
+    for (const e of releaseDesktop) void this.#post(e).catch(() => {});
+    this.#stopChild();
   }
 }

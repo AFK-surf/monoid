@@ -25,6 +25,7 @@ type PortalOptions = {
   python?: string;
   helper?: string;
   consentWaitMs?: number;
+  start?: typeof spawn;
 };
 
 /// Beside the source in development, beside the station's main.js in its release.
@@ -71,7 +72,7 @@ export class LinuxGstDesktop implements ScreenSource {
           this.#views.delete(process);
           if (this.#pending === process) { this.#pending = null; this.#failed = !process.finishedNormally; }
           if (!this.#closed) this.#o.changed();
-        }, this.#o.mode === "x11" ? "X11 / GStreamer" : "XDG Desktop Portal / PipeWire");
+        }, this.#o.mode === "x11" ? "X11 / GStreamer" : "XDG Desktop Portal / PipeWire", this.#o.start ?? spawn);
       this.#pending = process;
       this.#running.add(process);
       void process.exited.then(() => this.#running.delete(process));
@@ -144,9 +145,11 @@ class PortalProcess implements ScreenView {
   #ready = false;
   #ended = false;
   #normal = false;
+  #childExited = false;
+  #unarmKill: (() => void) | null = null;
   #error = "";
 
-  constructor(python: string, helper: string, env: NodeJS.ProcessEnv, sizeChanged: (size: Size) => void, gone: () => void, capture: string) {
+  constructor(python: string, helper: string, env: NodeJS.ProcessEnv, sizeChanged: (size: Size) => void, gone: () => void, capture: string, start: typeof spawn = spawn) {
     this.#sizeChanged = sizeChanged;
     this.#gone = gone;
     this.#capture = capture;
@@ -155,18 +158,33 @@ class PortalProcess implements ScreenView {
     // A process can fail before open() awaits one of its promises.
     void this.ready.catch(() => {});
     void this.#first.catch(() => {});
-    this.#child = spawn(python, ["-u", helper], { env, stdio: ["pipe", "pipe", "pipe"] });
+    this.#child = start(python, ["-u", helper], { env, stdio: ["pipe", "pipe", "pipe"] });
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
-    this.#child.on("error", (error) => this.#end(error));
-    this.#child.on("close", () => this.#end(new Error(this.#error.trim() || "desktop portal ended")));
-    this.#pads = new LinuxGamepads((e) => this.input(e), env, false, python);
+    this.#child.on("error", (error) => {
+      if (this.#child.pid === undefined) this.#childExited = true;
+      this.#disarmKill();
+      this.#end(error);
+    });
+    this.#child.on("close", () => {
+      this.#childExited = true;
+      this.#disarmKill();
+      this.#end(new Error(this.#error.trim() || "desktop portal ended"));
+    });
+    this.#pads = new LinuxGamepads((e) => this.input(e), env, false, python, undefined, start);
     this.#child.stdin?.on("error", () => {});
+    this.#child.stderr?.on("error", () => {});
     this.#child.stderr?.on("data", (data: Buffer) => { this.#error = (this.#error + data.toString()).slice(-2000); });
+    this.#child.stdout?.on("error", (error) => this.#end(error));
     this.#child.stdout?.on("data", (data: Buffer) => this.#read(data));
     this.exited = new Promise((resolve) => {
       this.#child.once("close", () => resolve());
       this.#child.once("error", () => { if (this.#child.pid === undefined) resolve(); }); // never started
     });
+  }
+
+  #disarmKill(): void {
+    this.#unarmKill?.();
+    this.#unarmKill = null;
   }
   get isReady(): boolean { return this.#ready && !this.#ended; }
   get finishedNormally(): boolean { return this.#normal; }
@@ -287,13 +305,26 @@ class PortalProcess implements ScreenView {
   #end(error: Error, terminate = true): void {
     if (this.#ended) return;
     this.#ended = true;
+    this.#pads.close();
     if (error instanceof ScreenRefused) this.#failure = error;
     if (!this.#normal) this.#why = error.message;
     if (!this.#ready) this.#rejectReady(error);
     if (!this.#opened) this.#rejectFirst(error);
-    if (terminate) this.#child.kill();
     const child = this.#child;
-    wall.after(2_000, () => { if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); });
+    if (!this.#childExited && child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      if (terminate) {
+        try {
+          child.kill();
+        } catch {}
+      }
+      this.#unarmKill = wall.after(2_000, () => {
+        this.#unarmKill = null;
+        if (this.#childExited || child.exitCode !== null || child.signalCode !== null) return;
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      });
+    }
     this.#latest = null;
     this.#last = null;
     for (const waiting of this.#waiting.splice(0)) {
@@ -313,7 +344,11 @@ class PortalProcess implements ScreenView {
     // A live helper can release its virtual keys and buttons before the portal session closes. An unanswered
     // permission dialog cannot read this command, so #end still bounds the lifetime of the process.
     const stdin = this.#child.stdin;
-    if (stdin && !stdin.destroyed && !stdin.writableEnded) stdin.end('{"op":"close"}\n');
+    if (stdin && !stdin.destroyed && !stdin.writableEnded) {
+      try {
+        stdin.end('{"op":"close"}\n');
+      } catch {}
+    }
     this.#end(new Error("desktop portal closed"), false);
   }
 }
