@@ -440,6 +440,7 @@ fn build_overview_fields(
     Some(v) => if batch_sched_enforced(db, v.workspace, batch) { overview.push(("schedulingEnforced", base_codec::json_bool(true))) }
     None => ()
   }
+  push_runtime_plugins(overview, w, data, owner, viewer_ws_id, batch)
   let can_request_permission = match viewer { Some(v) => !v.read_only(); None => true }
   OverviewBuild::Ready(finalize_overview_json(overview, connects, elevation, manages, owner.assets, can_request_permission=can_request_permission, manages_station=Some(manages_station)))
 }
@@ -496,6 +497,7 @@ fn overview_batch(
     texts: Map::new(),
     models: Map::new(),
     written: Map::new(),
+    runtime_plugins: Map::new(),
   }
 }
 

@@ -342,6 +342,9 @@ fn provider_group_node(b : view::View, g : () -> Option[core_bus::TypedProviderG
     sfbase::provider_mark_node(m, fn() {
       for p in providers() {
         if p.id == id {
+          if p.mark == Some("plug") || p.id.starts_with("runtime-plugin:") {
+            return ("", "plugin", "plug")
+          }
           let kind = if p.kind == "" { "api-provider" } else { p.kind }
           return (p.runtime.unwrap_or(if kind == "service" { "" } else { "claude" }), kind, p.mark.unwrap_or(""))
         }
@@ -418,6 +421,9 @@ fn new_profile_methods_node(b : view::View, d : () -> core_bus::TypedProfileFlow
       }
       let x = d()
       let t = x.tile
+      if t is Some(tile) && (tile.mark == Some("plug") || tile.id.starts_with("runtime-plugin:")) {
+        return ("", "plugin", "plug")
+      }
       let tile_kind = collections::opt_map(t, fn(t) { t.kind }).unwrap_or("")
       let kind = if signs_in(id) && tile_kind != "opencode-go" && !(t is Some(tile) && tile.id == "moonshotai") {
         "subscription"
@@ -617,14 +623,15 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
       })
     }
   }
-  // (what is wrong, over the button: the call's refusal, else, where there is no key's field to say it under, the
-  // draft's own `error`; a key's form says its draft's under the key)
+  // (what is wrong, over the button: the call's refusal, else, where there is no field error slot to say it under,
+  // the draft's own `error`; a key's or command-bearing ACP form says its draft's under that field)
   let keyed = fn() { d().show_key || d().show_acp }
+  let error_on_field = fn() { d().show_key || (d().show_acp && d().acp_show_command) }
   let error = fn() { d().error.unwrap_or("") }
   let wrong = fn() {
     match refused.get() {
-      "" => if keyed() { "" } else { error() }
-      r => if keyed() && r == error() { "" } else { r }
+      "" => if error_on_field() { "" } else { error() }
+      r => if error_on_field() && r == error() { "" } else { r }
     }
   }
   // (what is typed told to the core as it is typed, where it is not what the draft says already)
@@ -644,6 +651,7 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
   let acp_command = typed("acpCommand", fn(x) { x.acp_command })
   let acp_args = typed("acpArgs", fn(x) { x.acp_args })
   let acp_env = typed("acpEnv", fn(x) { x.acp_env })
+  let acp_config = typed("acpConfig", fn(x) { x.acp_config })
   b.box(fn(f) {
     sf::style_node(f, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { d().show_endpoint }, fn(x) {
@@ -674,21 +682,38 @@ fn new_profile_form_node(b : view::View, core : settings::Core, station : String
     }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { d().show_acp }, fn(x) {
       sf::style_node(x, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
-      sf::field_node(x, fn() { sf::t("core-views.flow.acp_name") }, fn(c) {
+      sf::field_node(x, fn() { sf::t("core-views.flow.acp_name") }, hint=fn() { if d().acp_show_command { "" } else { d().acp_hint.unwrap_or("") } }, fn(c) {
         sf::input_node(c, acp_name, placeholder=sf::t("core-views.flow.acp_name_placeholder"), disabled=pending, submitted=fn(_) { submit() })
         |> ignore
       }, loc="src/sfpages/new_profile.pion@stillfail")
-      sf::field_node(x, fn() { sf::t("core-views.flow.acp_command") }, hint=fn() { d().acp_hint.unwrap_or("") }, error=error, fn(c) {
-        sf::input_node(c, acp_command, placeholder=sf::t("core-views.flow.acp_command_placeholder"), disabled=pending, submitted=fn(_) { submit() })
-        |> ignore
+      x.show(fn() { d().acp_show_command }, fn(cmd_box) {
+        sf::style_node(cmd_box, fn() { ap_form() }, loc="src/sfpages/new_profile.pion@stillfail")
+        sf::field_node(cmd_box, fn() { sf::t("core-views.flow.acp_command") }, hint=fn() {
+          let base = d().acp_hint.unwrap_or("")
+          if d().acp_need_command && utf16::trim(acp_command.text(), chars=" \t\r\n") == "" {
+            let req = sf::t("web-pages.profiles.acpCommandRequiredHint")
+            if base == "" { req } else { base + " " + req }
+          } else {
+            base
+          }
+        }, error=error, fn(c) {
+          sf::input_node(c, acp_command, placeholder=sf::t("core-views.flow.acp_command_placeholder"), disabled=pending, submitted=fn(_) { submit() })
+          |> ignore
+        }, loc="src/sfpages/new_profile.pion@stillfail")
+        sf::field_node(cmd_box, fn() { sf::t("core-views.flow.acp_args") }, fn(c) {
+          sf::textarea_node(c, acp_args, rows=3, placeholder=sf::t("core-views.flow.acp_args_placeholder"), disabled=pending)
+          |> ignore
+        }, loc="src/sfpages/new_profile.pion@stillfail")
+        sf::field_node(cmd_box, fn() { sf::t("core-views.flow.acp_env") }, fn(c) {
+          sf::textarea_node(c, acp_env, rows=3, placeholder=sf::t("core-views.flow.acp_env_placeholder"), disabled=pending)
+          |> ignore
+        }, loc="src/sfpages/new_profile.pion@stillfail")
       }, loc="src/sfpages/new_profile.pion@stillfail")
-      sf::field_node(x, fn() { sf::t("core-views.flow.acp_args") }, fn(c) {
-        sf::textarea_node(c, acp_args, rows=3, placeholder=sf::t("core-views.flow.acp_args_placeholder"), disabled=pending)
-        |> ignore
-      }, loc="src/sfpages/new_profile.pion@stillfail")
-      sf::field_node(x, fn() { sf::t("core-views.flow.acp_env") }, fn(c) {
-        sf::textarea_node(c, acp_env, rows=3, placeholder=sf::t("core-views.flow.acp_env_placeholder"), disabled=pending)
-        |> ignore
+      x.show(fn() { d().acp_show_config }, fn(cfg_box) {
+        sf::field_node(cfg_box, fn() { sf::t("web-pages.profiles.acpConfig") }, hint=fn() { d().acp_config_hint.unwrap_or("") }, error=fn() { d().acp_config_error.unwrap_or("") }, fn(c) {
+          sf::textarea_node(c, acp_config, rows=3, placeholder=sf::t("web-pages.profiles.acpConfigPlaceholder"), disabled=pending)
+          |> ignore
+        }, loc="src/sfpages/new_profile.pion@stillfail")
       }, loc="src/sfpages/new_profile.pion@stillfail")
     }, loc="src/sfpages/new_profile.pion@stillfail")
     f.show(fn() { wrong() != "" }, fn(x) { sf::words_node(x, wrong, fn() { ap_submit_wrong }, loc="src/sfpages/new_profile.pion@stillfail") |> ignore }, loc="src/sfpages/new_profile.pion@stillfail")

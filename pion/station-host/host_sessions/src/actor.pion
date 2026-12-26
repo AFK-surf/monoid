@@ -597,7 +597,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       // (first: it runs the `PeerForwards` both share, and does what there is more to do with their answers)
       connect_pool.start(w,s,runs,with_forwards=true,spawner=Some((sessions_spawner,slot_connect)))
       waits.start(w,s,runs,devices=devices,with_tool_asks=true,spawner=Some((sessions_spawner,slot_waits)))
-      match owner.mcp { Some(m) => { m.managed.mark_view_with(overview_dirty); m.start_writer(s, box) }; None => () }
+      match owner.mcp { Some(m) => { m.managed.mark_view_with(overview_dirty); m.start_writer(s, box); match m.plugins { Some(t) => t.mark_overview_with(overview_dirty); None => () } }; None => () }
       // (Slack's asks of the sessions host taken from here on, the actor started: `slack_hooks_close` as it stops)
       let slack_hooks = slack_hooks_open()
       // (at most 8 replays are under way at once: host_upkeep cloud_replay.pion)

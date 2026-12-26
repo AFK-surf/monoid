@@ -56,6 +56,8 @@ struct OverviewBatch {
   models : Map[Int, (Array[base_codec::Json], Array[base_codec::Json], String)]
   // Those of the view made last by name, the accounts not among them where a sign-in under way is shown in them.
   written : Map[String, String]
+  // Usable `provider.runtime` plugin summaries cached per workspace within one publish.
+  runtime_plugins : Map[String, Option[Array[base_codec::Json]]]
 }
 
 fn profile_share_state(w : World, data : String) -> base_codec::Json {

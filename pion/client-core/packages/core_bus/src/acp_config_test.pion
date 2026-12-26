@@ -1,0 +1,68 @@
+// Unit tests for UTF-8 lossless `acp.config` round-tripping and strict validation.
+
+fn ac_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("acp_config_test: " + msg)
+  }
+}
+
+test "acp_config round-trips CJK, multiline, control, ambiguous values, and special keys losslessly" {
+  let orig : Array[TypedAcpConfigEntry] = [
+    TypedAcpConfigEntry::{ key: "title", value: TypedAcpConfigVal::Str("小助手") },
+    TypedAcpConfigEntry::{ key: "prompt", value: TypedAcpConfigVal::Str("first\nmode=fast") },
+    TypedAcpConfigEntry::{ key: "multi", value: TypedAcpConfigVal::Str("first\nsecond") },
+    TypedAcpConfigEntry::{ key: "a=b", value: TypedAcpConfigVal::Int(1L) },
+    TypedAcpConfigEntry::{ key: "#k", value: TypedAcpConfigVal::Str("v") },
+    TypedAcpConfigEntry::{ key: " padded ", value: TypedAcpConfigVal::Str("  spaced\t") },
+    TypedAcpConfigEntry::{ key: "\"quoted_key\"", value: TypedAcpConfigVal::Str("\"quoted_val\"") },
+    TypedAcpConfigEntry::{ key: "ctrl", value: TypedAcpConfigVal::Str("a\rb\tc\u{0007}d\u{007f}") },
+    TypedAcpConfigEntry::{ key: "as_bool", value: TypedAcpConfigVal::Str("true") },
+    TypedAcpConfigEntry::{ key: "as_null", value: TypedAcpConfigVal::Str("null") },
+    TypedAcpConfigEntry::{ key: "as_num", value: TypedAcpConfigVal::Str("1.5") },
+    TypedAcpConfigEntry::{ key: "real_bool", value: TypedAcpConfigVal::Bool(false) },
+    TypedAcpConfigEntry::{ key: "real_null", value: TypedAcpConfigVal::Null },
+    TypedAcpConfigEntry::{ key: "real_i64", value: TypedAcpConfigVal::Int(-9223372036854775808L) },
+  ]
+  let text = acp_config_edit_text(orig)
+  let reparsed = match acp_config_parse(text) {
+    Ok(xs) => xs
+    Err(_) => panic("round-trip parse failed for:\n" + text)
+  }
+  let sorted = acp_config_sorted(orig)
+  ac_must(reparsed == sorted, "round-trip mismatch:\n" + text)
+
+  // Summary uses caller-supplied localized separator.
+  let sum = acp_config_summary([
+    TypedAcpConfigEntry::{ key: "z", value: TypedAcpConfigVal::Int(2L) },
+    TypedAcpConfigEntry::{ key: "a", value: TypedAcpConfigVal::Str("小助手") },
+  ], "、")
+  ac_must(sum == "a=小助手、z=2", "summary mismatch: " + sum)
+}
+
+test "acp_config rejects malformed quoted keys, NUL bytes, duplicates, bad numbers, and oversized inputs" {
+  let pad = StringBuilder::new()
+  pad.write_string("pad=")
+  for _ in 0..<1025 { pad.write_string("x") }
+  let raw_big = StringBuilder::new()
+  raw_big.write_string("# ")
+  for _ in 0..<4100 { raw_big.write_string("a") }
+  for bad in [
+    "missing_equals",
+    "a=1\na=2",
+    "\"a\"=1\na=2",
+    "\"unterminated=1",
+    "\"no_eq\" 1",
+    "\"\"=1",
+    "\"a\"=\"b\" extra",
+    "a=b\u{0000}c",
+    "ratio=1.5",
+    "exp=1e3",
+    "negzero=-0",
+    "lead=01",
+    "big=99999999999999999999",
+    pad.to_string(),
+    raw_big.to_string(),
+  ] {
+    ac_must(acp_config_parse(bad).is_err(), "expected error for: " + bad.slice(0, if bad.length() < 30 { bad.length() } else { 30 }))
+  }
+}

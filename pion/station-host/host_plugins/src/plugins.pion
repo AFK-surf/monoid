@@ -115,6 +115,7 @@ pub fn PluginsHandle::start(w : World, owners : Scope, loose : Scope, data : Str
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("plugins_authority", fn() -> Unit {
     while h.authority.wait() {
       settle_all_gates(w, data, h.tools.signals)
+      h.box.notify_overview_dirty()
     }
   }) })
   let _ = plane.watch_member_authority(h.authority)
@@ -205,6 +206,24 @@ fn failed(w : World, box : SyncBox, ws : String, peer : String, why : String) ->
   }
 }
 
+fn flush_traps_once(w : World, data : String, box : SyncBox, signals : SignalStore, now_ms : Int64) -> Bool {
+  match box.claim_traps(now_ms~) {
+    Some(ws) => {
+      // (one that could not be written now is taken again after a backoff, never dropped nor spun on)
+      if !flush_traps(data, ws) {
+        box.traps_retry(ws, now_ms)
+      } else {
+        box.notify_overview_dirty()
+      }
+      // (a plugin quarantined lets its schedule signals go at once)
+      settle_gates(w, data, signals, ws)
+      box.release(ws)
+      true
+    }
+    None => false
+  }
+}
+
 fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncBox, signals : SignalStore, stop : host_runtime::CancelToken) -> Unit {
   let cache = BlobCache::new()
   while !host_runtime::cancelled(stop) {
@@ -213,19 +232,7 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
       break
     }
     // (what a plugin's calls saw is kept on or off the mesh)
-    while true {
-      match box.claim_traps(now_ms=host_shim::wall_ms()) {
-        Some(ws) => {
-          // (one that could not be written now is taken again after a backoff, never dropped nor spun on)
-          if !flush_traps(data, ws) {
-            box.traps_retry(ws, host_shim::wall_ms())
-          }
-          // (a plugin quarantined lets its schedule signals go at once)
-          settle_gates(w, data, signals, ws)
-          box.release(ws)
-        }
-        None => break
-      }
+    while flush_traps_once(w, data, box, signals, host_shim::wall_ms()) {
     }
     let on_mesh = plane.on_mesh()
     if on_mesh && box.take_rosters() {
@@ -237,6 +244,7 @@ fn run_sync(w : World, data : String, plane : host_mesh::PlaneInbox, box : SyncB
       }
       // (a workspace this station left lets its plugins' schedule signals go at once: no job of it is due again)
       settle_all_gates(w, data, signals)
+      box.notify_overview_dirty()
       box.mark_dirty(wss)
     }
     while !host_runtime::cancelled(stop) {
@@ -354,6 +362,7 @@ fn take_offer(w : World, data : String, plane : host_mesh::PlaneInbox, store : s
 /// A copy just committed, offered to the workspace's other full stations (each takes what it lacks from here). An
 /// offer that fails is tried again with the backoff: the retry's exchange finds this copy the newer and offers it.
 fn offer_on(w : World, plane : host_mesh::PlaneInbox, store : station_cloud::CloudStore, box : SyncBox, ws : String, from : String, r : reg::PluginRegistry) -> Unit {
+  box.notify_overview_dirty()
   io_eprintln(w, "plugins: " + ws + " registry epoch " + r.epoch.to_string() + " taken from " + from)
   let (rq, body) = reg::offer_request(r)
   let j = match base_codec::json_parse(rq) {

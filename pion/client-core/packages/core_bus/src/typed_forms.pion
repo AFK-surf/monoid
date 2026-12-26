@@ -107,6 +107,17 @@ pub struct TypedProfileFlow {
   #json(default = "")
   pub acp_env : String
   pub acp_hint : Option[String]
+  pub acp_plugin : Option[String]
+  #json(default = true)
+  pub acp_show_command : Bool
+  #json(default = true)
+  pub acp_need_command : Bool
+  #json(default = false)
+  pub acp_show_config : Bool
+  #json(default = "")
+  pub acp_config : String
+  pub acp_config_hint : Option[String]
+  pub acp_config_error : Option[String]
   pub error : Option[String]
   #json(default = false)
   pub can_submit : Bool
@@ -128,8 +139,9 @@ pub fn TypedProfileFlow::blank() -> TypedProfileFlow {
     step: "", title: "", hint: "", groups: Rows::of([]), tile: None, method: None, choices: Rows::of([]), ultra: None,
     show_endpoint: false, endpoint: "", endpoint_example: None, endpoint_hint: None, protocols: Rows::of([]),
     protocol: None, regions: Rows::of([]), region: None, show_key: false, key: "", key_label: "", key_hint: None,
-    show_acp: false, acp_name: "", acp_command: "", acp_args: "", acp_env: "", acp_hint: None, error: None,
-    can_submit: false, pending: false, submit_label: "", uses_line: "", sign_in: None, install: None, rev: 1,
+    show_acp: false, acp_name: "", acp_command: "", acp_args: "", acp_env: "", acp_hint: None,
+    acp_plugin: None, acp_show_command: true, acp_need_command: true, acp_show_config: false, acp_config: "", acp_config_hint: None, acp_config_error: None,
+    error: None, can_submit: false, pending: false, submit_label: "", uses_line: "", sign_in: None, install: None, rev: 1,
   }
 }
 

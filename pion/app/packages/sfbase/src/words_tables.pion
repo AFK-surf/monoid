@@ -664,10 +664,14 @@ let words_keys : String =
 "core-views.flow.acp_args_placeholder\u{1e}" +
 "core-views.flow.acp_command\u{1e}" +
 "core-views.flow.acp_command_placeholder\u{1e}" +
+"core-views.flow.acp_command_required\u{1e}" +
 "core-views.flow.acp_env\u{1e}" +
 "core-views.flow.acp_env_placeholder\u{1e}" +
 "core-views.flow.acp_name\u{1e}" +
 "core-views.flow.acp_name_placeholder\u{1e}" +
+"core-views.flow.runtime_plugin_args_without_command\u{1e}" +
+"core-views.flow.runtime_plugin_config_hint\u{1e}" +
+"core-views.flow.runtime_plugin_invalid_config\u{1e}" +
 "core-views.list_separator\u{1e}" +
 "core-views.new_chat\u{1e}" +
 "core-views.present.done\u{1e}" +
@@ -3711,6 +3715,24 @@ let words_keys : String =
 "web-pages.plugins.ws.readonly.lockedAdmin\u{1e}" +
 "web-pages.plugins.ws.readonly.role\u{1e}" +
 "web-pages.plugins.ws.rowNote\u{1e}" +
+"web-pages.plugins.ws.runtime.addAccount\u{1e}" +
+"web-pages.plugins.ws.runtime.adminOnly\u{1e}" +
+"web-pages.plugins.ws.runtime.alphaDisabled\u{1e}" +
+"web-pages.plugins.ws.runtime.apiUnsupported\u{1e}" +
+"web-pages.plugins.ws.runtime.capCancel\u{1e}" +
+"web-pages.plugins.ws.runtime.capCompact\u{1e}" +
+"web-pages.plugins.ws.runtime.capMcp\u{1e}" +
+"web-pages.plugins.ws.runtime.capSteer\u{1e}" +
+"web-pages.plugins.ws.runtime.capTools\u{1e}" +
+"web-pages.plugins.ws.runtime.capUsage\u{1e}" +
+"web-pages.plugins.ws.runtime.capabilities\u{1e}" +
+"web-pages.plugins.ws.runtime.enableFirst\u{1e}" +
+"web-pages.plugins.ws.runtime.framing\u{1e}" +
+"web-pages.plugins.ws.runtime.loading\u{1e}" +
+"web-pages.plugins.ws.runtime.title\u{1e}" +
+"web-pages.plugins.ws.runtime.transportStdio\u{1e}" +
+"web-pages.plugins.ws.runtime.transports\u{1e}" +
+"web-pages.plugins.ws.runtime.unavailable\u{1e}" +
 "web-pages.plugins.ws.sep\u{1e}" +
 "web-pages.plugins.ws.speech.clear\u{1e}" +
 "web-pages.plugins.ws.speech.clearWhat\u{1e}" +
@@ -3760,7 +3782,12 @@ let words_keys : String =
 "web-pages.profiles.account\u{1e}" +
 "web-pages.profiles.acpArgs\u{1e}" +
 "web-pages.profiles.acpCommand\u{1e}" +
+"web-pages.profiles.acpCommandRequiredHint\u{1e}" +
+"web-pages.profiles.acpConfig\u{1e}" +
+"web-pages.profiles.acpConfigEdit\u{1e}" +
+"web-pages.profiles.acpConfigPlaceholder\u{1e}" +
 "web-pages.profiles.acpEdit\u{1e}" +
+"web-pages.profiles.acpPlugin\u{1e}" +
 "web-pages.profiles.addModel\u{1e}" +
 "web-pages.profiles.addModelPlaceholder\u{1e}" +
 "web-pages.profiles.addModelWhat\u{1e}" +
@@ -6397,10 +6424,14 @@ let zh_packed : String =
 "--acp\n--stdio\u{1e}" +
 "启动命令\u{1e}" +
 "可执行文件名或路径，例如 acp-agent 或 /usr/local/bin/my-acp\u{1e}" +
+"请填写启动命令。\u{1e}" +
 "环境变量（每行 KEY=VALUE，可选）\u{1e}" +
 "例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
 "名称（可选）\u{1e}" +
 "留空则使用 agent 返回的名称\u{1e}" +
+"填写启动参数前请先填命令。\u{1e}" +
+"可选，按插件文档填写，每行写 key=value，支持字符串、整数、布尔值或 null（例如 secretRef=my_api_key）。\u{1e}" +
+"运行配置格式不对：每行写 key=value，不要重复键名，只支持字符串、整数、布尔值或 null（总长不超过 1024 字节）。\u{1e}" +
 "、\u{1e}" +
 "新对话\u{1e}" +
 "已完成\u{1e}" +
@@ -9444,6 +9475,24 @@ let zh_packed : String =
 "安全模式下，只有工作区所有者本人的受信任设备可以更改插件。作为管理员，你仍可以解除本站的隔离。\u{1e}" +
 "只有工作区的所有者和管理员可以更改插件。\u{1e}" +
 "版本 {version}，{tier}\u{1e}" +
+"添加账号\u{1e}" +
+"仅本站主工作区管理员可添加 Runtime 插件账号。\u{1e}" +
+"此 station 尚未开启实验性插件开关（STILLFAIL_PLUGIN_ALPHA=1）。\u{1e}" +
+"此 station 暂不支持该插件声明的 Runtime API 版本。\u{1e}" +
+"取消\u{1e}" +
+"压缩上下文\u{1e}" +
+"MCP\u{1e}" +
+"中途引导\u{1e}" +
+"工具调用\u{1e}" +
+"用量统计\u{1e}" +
+"支持能力\u{1e}" +
+"启用并就绪后可添加账号。\u{1e}" +
+"帧格式\u{1e}" +
+"正在读取这台 station…\u{1e}" +
+"Runtime 能力\u{1e}" +
+"标准输入输出\u{1e}" +
+"传输方式\u{1e}" +
+"这台 station 暂未列出该插件，可能是没开实验开关或版本较旧，请开启开关或更新 station。\u{1e}" +
 "、\u{1e}" +
 "清除\u{1e}" +
 "清除密钥\u{1e}" +
@@ -9493,7 +9542,12 @@ let zh_packed : String =
 "账号\u{1e}" +
 "启动参数\u{1e}" +
 "ACP 命令\u{1e}" +
+"需填写启动命令后才能保存。\u{1e}" +
+"运行配置\u{1e}" +
+"编辑运行配置\u{1e}" +
+"endpoint=https://runtime.example.com\nsecretRef=my_api_key\u{1e}" +
 "编辑 ACP 命令\u{1e}" +
+"Runtime 插件\u{1e}" +
 "添加\u{1e}" +
 "按名称添加模型，如 qwen3.8-flash\u{1e}" +
 "添加这个模型\u{1e}" +
@@ -12130,10 +12184,14 @@ let zh_tw_packed : String =
 "--acp\n--stdio\u{1e}" +
 "啟動命令\u{1e}" +
 "可執行檔名稱或路徑，例如 acp-agent 或 /usr/local/bin/my-acp\u{1e}" +
+"請填寫啟動命令。\u{1e}" +
 "環境變數（每行 KEY=VALUE，可選）\u{1e}" +
 "例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
 "名稱（選填）\u{1e}" +
 "留空則使用 agent 回傳的名稱\u{1e}" +
+"填寫啟動參數前請先填命令。\u{1e}" +
+"選填，按外掛文件填寫，每行寫 key=value，支援字串、整數、布林值或 null（例如 secretRef=my_api_key）。\u{1e}" +
+"執行設定格式不對：每行寫 key=value，不要重複鍵名，只支援字串、整數、布林值或 null（總長不超過 1024 位元組）。\u{1e}" +
 "、\u{1e}" +
 "新對話\u{1e}" +
 "已完成\u{1e}" +
@@ -15177,6 +15235,24 @@ let zh_tw_packed : String =
 "安全模式下，只有工作區擁有者本人的受信任裝置可以變更外掛。身為管理員，你仍可以解除本站的隔離。\u{1e}" +
 "只有工作區的擁有者和管理員可以變更外掛。\u{1e}" +
 "版本 {version}，{tier}\u{1e}" +
+"新增帳號\u{1e}" +
+"僅本站主工作區管理員可新增 Runtime 外掛帳號。\u{1e}" +
+"此 station 尚未開啟實驗性外掛開關（STILLFAIL_PLUGIN_ALPHA=1）。\u{1e}" +
+"此 station 暫不支援該外掛宣告的 Runtime API 版本。\u{1e}" +
+"取消\u{1e}" +
+"壓縮內容\u{1e}" +
+"MCP\u{1e}" +
+"中途引導\u{1e}" +
+"工具呼叫\u{1e}" +
+"用量統計\u{1e}" +
+"支援能力\u{1e}" +
+"啟用並就緒後可新增帳號。\u{1e}" +
+"訊框格式\u{1e}" +
+"正在讀取這台 station…\u{1e}" +
+"Runtime 能力\u{1e}" +
+"標準輸入輸出\u{1e}" +
+"傳輸方式\u{1e}" +
+"這台 station 暫未列出此外掛，可能是未開啟實驗開關或版本較舊，請開啟開關或更新 station。\u{1e}" +
 "、\u{1e}" +
 "清除\u{1e}" +
 "清除金鑰\u{1e}" +
@@ -15226,7 +15302,12 @@ let zh_tw_packed : String =
 "帳號\u{1e}" +
 "啟動參數\u{1e}" +
 "ACP 命令\u{1e}" +
+"需填寫啟動命令後才能儲存。\u{1e}" +
+"執行設定\u{1e}" +
+"編輯執行設定\u{1e}" +
+"endpoint=https://runtime.example.com\nsecretRef=my_api_key\u{1e}" +
 "編輯 ACP 命令\u{1e}" +
+"Runtime 外掛\u{1e}" +
 "新增\u{1e}" +
 "依名稱新增模型，如 qwen3.8-flash\u{1e}" +
 "新增這個模型\u{1e}" +
@@ -17863,10 +17944,14 @@ let en_packed : String =
 "--acp\n--stdio\u{1e}" +
 "Command\u{1e}" +
 "Executable name or path, e.g. acp-agent or /usr/local/bin/my-acp\u{1e}" +
+"Enter a command.\u{1e}" +
 "Environment variables (one KEY=VALUE per line, optional)\u{1e}" +
 "e.g.\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
 "Name (optional)\u{1e}" +
 "Leave blank to use the agent's reported name\u{1e}" +
+"Enter a command before adding arguments.\u{1e}" +
+"Optional key=value lines per plugin docs (string, integer, boolean, or null; for example secretRef=my_api_key).\u{1e}" +
+"Invalid runtime config. Use unique key=value lines with string, integer, boolean, or null values (max 1024 bytes).\u{1e}" +
 ", \u{1e}" +
 "New chat\u{1e}" +
 "Done\u{1e}" +
@@ -20910,6 +20995,24 @@ let en_packed : String =
 "In safe mode, only a workspace owner's own trusted device can change plugins. As an admin, you can still lift a quarantine on this station.\u{1e}" +
 "Only the workspace's owners and admins can change plugins.\u{1e}" +
 "Version {version}, {tier}\u{1e}" +
+"Add account\u{1e}" +
+"Only home workspace admins on this station can add Runtime plugin accounts.\u{1e}" +
+"Experimental plugins are disabled on this station (STILLFAIL_PLUGIN_ALPHA=1).\u{1e}" +
+"This station does not support the Runtime API version declared by this plugin.\u{1e}" +
+"Cancel\u{1e}" +
+"Compact\u{1e}" +
+"MCP\u{1e}" +
+"Steer\u{1e}" +
+"Tools\u{1e}" +
+"Usage\u{1e}" +
+"Capabilities\u{1e}" +
+"Enable and wait until ready to add an account.\u{1e}" +
+"Framing\u{1e}" +
+"Loading this station…\u{1e}" +
+"Runtime\u{1e}" +
+"Standard I/O\u{1e}" +
+"Transports\u{1e}" +
+"This station doesn't list this plugin yet. It may need the experimental flag enabled or a station update.\u{1e}" +
 ", \u{1e}" +
 "Clear\u{1e}" +
 "clear the key\u{1e}" +
@@ -20959,7 +21062,12 @@ let en_packed : String =
 "Account\u{1e}" +
 "Arguments\u{1e}" +
 "ACP command\u{1e}" +
+"Enter a launch command to save.\u{1e}" +
+"Runtime config\u{1e}" +
+"Edit runtime config\u{1e}" +
+"endpoint=https://runtime.example.com\nsecretRef=my_api_key\u{1e}" +
 "Edit ACP command\u{1e}" +
+"Runtime plugin\u{1e}" +
 "Add\u{1e}" +
 "Add a model by name, e.g. qwen3.8-flash\u{1e}" +
 "add this model\u{1e}" +
@@ -23596,10 +23704,14 @@ let ja_packed : String =
 "--acp\n--stdio\u{1e}" +
 "起動コマンド\u{1e}" +
 "実行ファイル名またはパス（例: acp-agent、/usr/local/bin/my-acp）\u{1e}" +
+"起動コマンドを入力してください。\u{1e}" +
 "環境変数（1 行につき KEY=VALUE、任意）\u{1e}" +
 "例：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
 "名前（任意）\u{1e}" +
 "空欄の場合はエージェントの名前を使用\u{1e}" +
+"引数を入力する前にコマンドを入力してください。\u{1e}" +
+"任意。プラグインの案内に沿って 1 行に key=value を入力します（文字列、整数、真偽値、null。例: secretRef=my_api_key）。\u{1e}" +
+"実行設定の形式が正しくありません。重複のない key=value で、文字列・整数・真偽値・null のみを指定してください（最大 1024 バイト）。\u{1e}" +
 "、\u{1e}" +
 "新規チャット\u{1e}" +
 "完了\u{1e}" +
@@ -26643,6 +26755,24 @@ let ja_packed : String =
 "セーフモードでは、ワークスペースのオーナー本人の信頼済みデバイスだけがプラグインを変更できます。管理者は、この station の隔離を引き続き解除できます。\u{1e}" +
 "プラグインを変更できるのはワークスペースのオーナーと管理者だけです。\u{1e}" +
 "バージョン {version}、{tier}\u{1e}" +
+"アカウントを追加\u{1e}" +
+"この station のホームワークスペース管理者のみ Runtime プラグインアカウントを追加できます。\u{1e}" +
+"この station では実験的プラグインが無効です（STILLFAIL_PLUGIN_ALPHA=1）。\u{1e}" +
+"この station は、このプラグインが宣言した Runtime API バージョンに対応していません。\u{1e}" +
+"キャンセル\u{1e}" +
+"圧縮\u{1e}" +
+"MCP\u{1e}" +
+"途中指示\u{1e}" +
+"ツール\u{1e}" +
+"使用量\u{1e}" +
+"対応機能\u{1e}" +
+"有効化して準備ができたらアカウントを追加できます。\u{1e}" +
+"フレーム形式\u{1e}" +
+"この station を読み込み中…\u{1e}" +
+"Runtime\u{1e}" +
+"標準入出力\u{1e}" +
+"通信方式\u{1e}" +
+"この station にはまだこのプラグインが出ていません。実験フラグが無効か、station が古い可能性があります。有効化または更新してください。\u{1e}" +
 "、\u{1e}" +
 "削除\u{1e}" +
 "鍵を削除\u{1e}" +
@@ -26692,7 +26822,12 @@ let ja_packed : String =
 "アカウント\u{1e}" +
 "起動引数\u{1e}" +
 "ACP コマンド\u{1e}" +
+"保存するには起動コマンドを入力してください。\u{1e}" +
+"実行設定\u{1e}" +
+"実行設定を編集\u{1e}" +
+"endpoint=https://runtime.example.com\nsecretRef=my_api_key\u{1e}" +
 "ACP コマンドを編集\u{1e}" +
+"Runtime プラグイン\u{1e}" +
 "追加\u{1e}" +
 "モデル名で追加（例：qwen3.8-flash）\u{1e}" +
 "このモデルを追加\u{1e}" +
@@ -29329,10 +29464,14 @@ let ko_packed : String =
 "--acp\n--stdio\u{1e}" +
 "실행 명령\u{1e}" +
 "실행 파일 이름 또는 경로(예: acp-agent 또는 /usr/local/bin/my-acp)\u{1e}" +
+"실행 명령을 입력하세요.\u{1e}" +
 "환경 변수 (한 줄에 KEY=VALUE, 선택)\u{1e}" +
 "예:\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
 "이름(선택)\u{1e}" +
 "비워 두면 에이전트가 보고한 이름을 사용합니다\u{1e}" +
+"인자를 입력하기 전에 먼저 명령을 입력하세요.\u{1e}" +
+"선택 사항입니다. 플러그인 문서에 따라 줄마다 key=value로 입력하며 문자열, 정수, 불리언, null을 지원합니다(예: secretRef=my_api_key).\u{1e}" +
+"실행 설정 형식이 올바르지 않습니다. 중복 없는 key=value 줄로 문자열, 정수, 불리언, null만 입력하세요(최대 1024바이트).\u{1e}" +
 ", \u{1e}" +
 "새 대화\u{1e}" +
 "완료됨\u{1e}" +
@@ -32376,6 +32515,24 @@ let ko_packed : String =
 "안전 모드에서는 워크스페이스 소유자 본인의 신뢰할 수 있는 기기만 플러그인을 변경할 수 있습니다. 관리자는 이 station의 격리를 계속 해제할 수 있습니다.\u{1e}" +
 "워크스페이스 소유자와 관리자만 플러그인을 변경할 수 있습니다.\u{1e}" +
 "버전 {version}, {tier}\u{1e}" +
+"계정 추가\u{1e}" +
+"이 station의 홈 워크스페이스 관리자만 Runtime 플러그인 계정을 추가할 수 있습니다.\u{1e}" +
+"이 station에서는 실험적 플러그인이 꺼져 있습니다(STILLFAIL_PLUGIN_ALPHA=1).\u{1e}" +
+"이 station은 이 플러그인이 선언한 Runtime API 버전을 지원하지 않습니다.\u{1e}" +
+"취소\u{1e}" +
+"압축\u{1e}" +
+"MCP\u{1e}" +
+"중간 안내\u{1e}" +
+"도구\u{1e}" +
+"사용량\u{1e}" +
+"지원 기능\u{1e}" +
+"사용 설정하고 준비되면 계정을 추가할 수 있습니다.\u{1e}" +
+"프레임 형식\u{1e}" +
+"이 station을 불러오는 중…\u{1e}" +
+"Runtime\u{1e}" +
+"표준 입출력\u{1e}" +
+"전송 방식\u{1e}" +
+"이 station에 아직 이 플러그인이 보이지 않습니다. 실험 플래그가 꺼져 있거나 station이 오래되었을 수 있으니 플래그를 켜거나 업데이트하세요.\u{1e}" +
 ", \u{1e}" +
 "삭제\u{1e}" +
 "키 삭제\u{1e}" +
@@ -32425,7 +32582,12 @@ let ko_packed : String =
 "계정\u{1e}" +
 "실행 인수\u{1e}" +
 "ACP 명령\u{1e}" +
+"저장하려면 실행 명령을 입력하세요.\u{1e}" +
+"실행 설정\u{1e}" +
+"실행 설정 편집\u{1e}" +
+"endpoint=https://runtime.example.com\nsecretRef=my_api_key\u{1e}" +
 "ACP 명령 편집\u{1e}" +
+"Runtime 플러그인\u{1e}" +
 "추가\u{1e}" +
 "이름으로 모델 추가, 예: qwen3.8-flash\u{1e}" +
 "이 모델 추가\u{1e}" +

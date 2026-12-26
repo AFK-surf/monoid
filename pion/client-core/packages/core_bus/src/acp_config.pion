@@ -1,0 +1,347 @@
+// Pure UTF-8 parser, validator, sorter, and lossless formatter for `acp.config` key=value text,
+// shared by `present` (`forms_profile.pion`) and `sfpages` (`accounts.pion`).
+// Every index and slice operates on UTF-8 byte offsets (never `utf16::substr`), aligned with
+// `station_drivers::acp_plugin_config` (<= 4096 raw bytes, <= 1024 JSON bytes, no NUL, no duplicate
+// keys, strict Int64 / Bool / String / Null).
+
+import "json"
+
+fn acp_cfg_is_space_tab(b : Int) -> Bool {
+  b == 32 || b == 9
+}
+
+fn acp_cfg_is_ctrl(b : Int) -> Bool {
+  b < 32 || b == 127
+}
+
+fn acp_cfg_has_nul(s : String) -> Bool {
+  let n = s.length()
+  for i in 0..<n {
+    if (s.code_unit_at(i) & 0xFF) == 0 {
+      return true
+    }
+  }
+  false
+}
+
+fn acp_cfg_has_ctrl(s : String) -> Bool {
+  let n = s.length()
+  for i in 0..<n {
+    if acp_cfg_is_ctrl(s.code_unit_at(i) & 0xFF) {
+      return true
+    }
+  }
+  false
+}
+
+fn acp_cfg_trim_sp_tab(s : String) -> String {
+  let n = s.length()
+  let mut lo = 0
+  while lo < n && acp_cfg_is_space_tab(s.code_unit_at(lo) & 0xFF) {
+    lo += 1
+  }
+  let mut hi = n
+  while hi > lo && acp_cfg_is_space_tab(s.code_unit_at(hi - 1) & 0xFF) {
+    hi -= 1
+  }
+  if lo == 0 && hi == n { s } else { s.slice(lo, hi) }
+}
+
+/// Whether `s` looks like a JSON integer, decimal, or exponent number that must be quoted to stay a string.
+pub fn acp_config_looks_numeric(s : String) -> Bool {
+  let n = s.length()
+  if n == 0 { return false }
+  let mut i = if (s.code_unit_at(0) & 0xFF) == 45 { 1 } else { 0 }
+  if i >= n { return false }
+  let mut digits = 0
+  while i < n {
+    let c = s.code_unit_at(i) & 0xFF
+    if c >= 48 && c <= 57 {
+      digits += 1
+      i += 1
+    } else {
+      break
+    }
+  }
+  if digits == 0 { return false }
+  if i < n && (s.code_unit_at(i) & 0xFF) == 46 {
+    i += 1
+    let mut frac = 0
+    while i < n {
+      let c = s.code_unit_at(i) & 0xFF
+      if c >= 48 && c <= 57 {
+        frac += 1
+        i += 1
+      } else {
+        break
+      }
+    }
+    if frac == 0 { return false }
+  }
+  if i < n {
+    let c = s.code_unit_at(i) & 0xFF
+    if c == 101 || c == 69 {
+      i += 1
+      if i < n {
+        let sign = s.code_unit_at(i) & 0xFF
+        if sign == 43 || sign == 45 { i += 1 }
+      }
+      let mut exp = 0
+      while i < n {
+        let d = s.code_unit_at(i) & 0xFF
+        if d >= 48 && d <= 57 {
+          exp += 1
+          i += 1
+        } else {
+          break
+        }
+      }
+      if exp == 0 { return false }
+    }
+  }
+  i == n
+}
+
+/// Parses a strict base-10 integer fitting `Int64` (no fraction, exponent, leading zero, or `-0`).
+pub fn acp_config_strict_int64(repr : String) -> Option[Int64] {
+  if repr.contains(".") || repr.contains("e") || repr.contains("E") { return None }
+  let len = repr.length()
+  if len == 0 { return None }
+  let mut i = 0
+  let mut neg = false
+  if (repr.code_unit_at(0) & 0xFF) == 45 {
+    neg = true
+    i = 1
+  }
+  if i >= len { return None }
+  if (repr.code_unit_at(i) & 0xFF) == 48 {
+    return if !neg && len == 1 { Some(0L) } else { None }
+  }
+  let mut acc : Int64 = 0L
+  let limit : Int64 = if neg { -9223372036854775808L } else { -9223372036854775807L }
+  let cut : Int64 = limit / 10L
+  let cut_digit : Int64 = -(limit % 10L)
+  while i < len {
+    let c = repr.code_unit_at(i) & 0xFF
+    if c < 48 || c > 57 { return None }
+    let d = (c - 48).to_int64()
+    if acc < cut || (acc == cut && d > cut_digit) { return None }
+    acc = acc * 10L - d
+    i += 1
+  }
+  Some(if neg { acc } else { -acc })
+}
+
+fn acp_cfg_needs_quote_key(k : String) -> Bool {
+  let n = k.length()
+  if n == 0 { return false }
+  let first = k.code_unit_at(0) & 0xFF
+  let last = k.code_unit_at(n - 1) & 0xFF
+  if first == 35 || first == 34 || acp_cfg_is_space_tab(first) || acp_cfg_is_space_tab(last) {
+    return true
+  }
+  for i in 0..<n {
+    let b = k.code_unit_at(i) & 0xFF
+    if b == 61 || acp_cfg_is_ctrl(b) {
+      return true
+    }
+  }
+  false
+}
+
+fn acp_cfg_needs_quote_val(s : String) -> Bool {
+  if s == "true" || s == "false" || s == "null" || s.starts_with("\"") || acp_config_looks_numeric(s) {
+    return true
+  }
+  if acp_cfg_trim_sp_tab(s) != s {
+    return true
+  }
+  acp_cfg_has_ctrl(s)
+}
+
+fn acp_cfg_parse_json_key_prefix(line : String) -> Option[(String, Int)] {
+  let n = line.length()
+  if n < 2 || (line.code_unit_at(0) & 0xFF) != 34 {
+    return None
+  }
+  let mut i = 1
+  let mut close = -1
+  while i < n {
+    let b = line.code_unit_at(i) & 0xFF
+    if b == 92 {
+      i += 2
+    } else if b == 34 {
+      close = i
+      break
+    } else {
+      i += 1
+    }
+  }
+  if close < 1 {
+    return None
+  }
+  let parsed : Result[String, json::DecodeError] = json::from_str(line.slice(0, close + 1))
+  match parsed {
+    Ok(k) if k != "" && !acp_cfg_has_nul(k) => Some((k, close + 1))
+    _ => None
+  }
+}
+
+fn acp_cfg_json_size(entries : Array[TypedAcpConfigEntry]) -> Int {
+  let sb = StringBuilder::new()
+  sb.write_char('{')
+  for i, e in entries {
+    if i > 0 { sb.write_char(',') }
+    json::write_json_string(sb, e.key)
+    sb.write_char(':')
+    match e.value {
+      TypedAcpConfigVal::Str(s) => json::write_json_string(sb, s)
+      TypedAcpConfigVal::Bool(b) => sb.write_string(if b { "true" } else { "false" })
+      TypedAcpConfigVal::Int(v) => sb.write_string(v.to_string())
+      TypedAcpConfigVal::Null => sb.write_string("null")
+    }
+  }
+  sb.write_char('}')
+  sb.to_string().length()
+}
+
+fn acp_cfg_json_str(s : String) -> String {
+  let sb = StringBuilder::new()
+  json::write_json_string(sb, s)
+  sb.to_string()
+}
+
+/// Returns a copy of `entries` sorted lexicographically by key.
+pub fn acp_config_sorted(entries : Array[TypedAcpConfigEntry]) -> Array[TypedAcpConfigEntry] {
+  let out : Array[TypedAcpConfigEntry] = entries.copy()
+  for i in 1..<out.length() {
+    let cur = out[i]
+    let mut j = i - 1
+    while j >= 0 && out[j].key > cur.key {
+      out[j + 1] = out[j]
+      j -= 1
+    }
+    out[j + 1] = cur
+  }
+  out
+}
+
+/// Formats a single `acp.config` key (`for_edit=true` JSON-quotes keys needing round-trip safety).
+pub fn acp_config_key_text(k : String, for_edit : Bool) -> String {
+  if for_edit && acp_cfg_needs_quote_key(k) {
+    acp_cfg_json_str(k)
+  } else {
+    k
+  }
+}
+
+/// Formats a single `acp.config` value (`for_edit=true` JSON-quotes ambiguous, whitespace-padded, or control-bearing strings).
+pub fn acp_config_value_text(v : TypedAcpConfigVal, for_edit : Bool) -> String {
+  match v {
+    TypedAcpConfigVal::Str(s) =>
+    if for_edit && acp_cfg_needs_quote_val(s) {
+      acp_cfg_json_str(s)
+    } else {
+      s
+    }
+    TypedAcpConfigVal::Bool(b) => if b { "true" } else { "false" }
+    TypedAcpConfigVal::Int(i) => i.to_string()
+    TypedAcpConfigVal::Null => "null"
+  }
+}
+
+/// Formats `entries` sorted by key for lossless editing (`key=value` lines).
+pub fn acp_config_edit_text(entries : Array[TypedAcpConfigEntry]) -> String {
+  let parts : Array[String] = []
+  for e in acp_config_sorted(entries) {
+    parts.push(acp_config_key_text(e.key, true) + "=" + acp_config_value_text(e.value, true))
+  }
+  parts.join("\n")
+}
+
+/// Formats `entries` sorted by key as a single-line summary separated by localized `sep`.
+pub fn acp_config_summary(entries : Array[TypedAcpConfigEntry], sep : String) -> String {
+  let parts : Array[String] = []
+  for e in acp_config_sorted(entries) {
+    parts.push(e.key + "=" + acp_config_value_text(e.value, false))
+  }
+  parts.join(sep)
+}
+
+/// Parses `key=value` lines into validated `TypedAcpConfigEntry` items using UTF-8 byte offsets only.
+pub fn acp_config_parse(raw : String) -> Result[Array[TypedAcpConfigEntry], Unit] {
+  if raw.length() > 4096 { return Err(()) }
+  if acp_cfg_has_nul(raw) { return Err(()) }
+  let out : Array[TypedAcpConfigEntry] = []
+  let seen : Array[String] = []
+  let n = raw.length()
+  let mut start = 0
+  for i in 0..<(n + 1) {
+    if i == n || (raw.code_unit_at(i) & 0xFF) == 10 {
+      let mut end = i
+      if end > start && (raw.code_unit_at(end - 1) & 0xFF) == 13 {
+        end -= 1
+      }
+      let line = acp_cfg_trim_sp_tab(raw.slice(start, end))
+      if line.length() > 0 && (line.code_unit_at(0) & 0xFF) != 35 {
+        let (key, vraw) = if (line.code_unit_at(0) & 0xFF) == 34 {
+          let (k, after) = match acp_cfg_parse_json_key_prefix(line) {
+            Some(pair) => pair
+            None => return Err(())
+          }
+          let mut pos = after
+          while pos < line.length() && acp_cfg_is_space_tab(line.code_unit_at(pos) & 0xFF) {
+            pos += 1
+          }
+          if pos >= line.length() || (line.code_unit_at(pos) & 0xFF) != 61 {
+            return Err(())
+          }
+          (k, acp_cfg_trim_sp_tab(line.slice(pos + 1, line.length())))
+        } else {
+          let mut eq = -1
+          for j in 0..<line.length() {
+            if (line.code_unit_at(j) & 0xFF) == 61 {
+              eq = j
+              break
+            }
+          }
+          if eq <= 0 { return Err(()) }
+          (
+            acp_cfg_trim_sp_tab(line.slice(0, eq)),
+            acp_cfg_trim_sp_tab(line.slice(eq + 1, line.length())),
+          )
+        }
+        if key == "" || acp_cfg_has_nul(key) || seen.contains(key) || acp_cfg_has_nul(vraw) {
+          return Err(())
+        }
+        let entry_v : TypedAcpConfigVal = if vraw == "true" {
+          TypedAcpConfigVal::Bool(true)
+        } else if vraw == "false" {
+          TypedAcpConfigVal::Bool(false)
+        } else if vraw == "null" {
+          TypedAcpConfigVal::Null
+        } else if vraw.starts_with("\"") {
+          let parsed : Result[String, json::DecodeError] = json::from_str(vraw)
+          match parsed {
+            Ok(s) if !acp_cfg_has_nul(s) => TypedAcpConfigVal::Str(s)
+            _ => return Err(())
+          }
+        } else if acp_config_looks_numeric(vraw) {
+          match acp_config_strict_int64(vraw) {
+            Some(iv) => TypedAcpConfigVal::Int(iv)
+            None => return Err(())
+          }
+        } else {
+          TypedAcpConfigVal::Str(vraw)
+        }
+        seen.push(key)
+        out.push(TypedAcpConfigEntry::{ key, value: entry_v })
+      }
+      start = i + 1
+    }
+  }
+  if out.length() > 0 && acp_cfg_json_size(out) > 1024 {
+    return Err(())
+  }
+  Ok(out)
+}

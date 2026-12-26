@@ -198,7 +198,7 @@ test "w198 cross-round external write and corrupt empty digest invalidate memo s
   py_pause(f, "profiles")
   // st-10/ord=2 is unbuilt after the first 32 slots (st-1[0..29], st-10[0..1]), so memo.rows holds Bytes::new(0) and Null.
   py_sql(f, "UPDATE station_profile SET json=json_set(json,'$.name','W198 updated') WHERE address='" + pf_address(1) + "' AND ord=0")
-  py_sql(f, "INSERT OR REPLACE INTO profile_item(address,ord,key,digest,row) VALUES ('" + pf_address(10) + "',2,'pion/1/" + f.sess.core.lang + "/accounts-v8','','{}')")
+  py_sql(f, "INSERT OR REPLACE INTO profile_item(address,ord,key,digest,row) VALUES ('" + pf_address(10) + "',2,'pion/1/" + f.sess.core.lang + "/accounts-v9','','{}')")
   pf_must(pf_int(f.sess, "SELECT count(*) FROM profile_item") == 32, "trigger dropped updated slot and placeholder slot injected")
   tr.clear()
   pf_quiet(f, "w198 invalidated resume")
@@ -260,7 +260,7 @@ test "w198 mixed queued wake avoids cold SQL and pi.row rereads across all turns
   let tr = W198Trace::new()
   let f = w198_open(tr)
   store::kept_for_language(f.sess.db, f.sess.core.lang)
-  py_sql(f, "INSERT INTO profile_row(address,key,profiled_rev,rows) SELECT address,'pion/1/" + f.sess.core.lang + "/accounts-v8',profiled_rev,'' FROM station_part_profiles WHERE address <> '" + pf_address(1) + "'")
+  py_sql(f, "INSERT INTO profile_row(address,key,profiled_rev,rows) SELECT address,'pion/1/" + f.sess.core.lang + "/accounts-v9',profiled_rev,'' FROM station_part_profiles WHERE address <> '" + pf_address(1) + "'")
   tr.clear()
   unsafe { pion_rt_test_set_queued(1L, 0L) }
   pf_send(py_sub("profiles"))

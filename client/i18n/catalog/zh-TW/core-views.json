@@ -178,6 +178,7 @@
   "core-views.flow.group.hosted": "雲端託管",
   "core-views.flow.group.labs": "模型廠商",
   "core-views.flow.group.local": "本機",
+  "core-views.flow.group.plugins": "Runtime 外掛",
   "core-views.flow.incomplete": "尚未填寫完整",
   "core-views.flow.key": "API key",
   "core-views.flow.key_card": "API key",
@@ -1045,6 +1046,7 @@
   "core-views.station.diag.chain.update_late": "本機已連上中繼 · {station} 更新後還沒連上",
   "core-views.station.never_connected": "尚未連線：在該機器上開啟 {name}",
   "core-views.present.profile.machine": "終端機裡的登入",
+  "core-views.present.profile.runtimePlugin": "Runtime 外掛",
   "core-views.present.access.subscription": "訂閱帳號",
   "core-views.present.access.provider": "API 服務商",
   "core-views.present.access.env": "自訂環境變數",
@@ -1429,5 +1431,12 @@
   "core-views.flow.acp_name": "名稱（選填）",
   "core-views.flow.acp_name_placeholder": "留空則使用 agent 回傳的名稱",
   "core-views.flow.acp_env": "環境變數（每行 KEY=VALUE，可選）",
-  "core-views.flow.acp_env_placeholder": "例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com"
+  "core-views.flow.acp_env_placeholder": "例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com",
+  "core-views.flow.runtime_transport_stdio": "標準輸入輸出",
+  "core-views.flow.runtime_plugin_hint": "外掛 {id}，使用 {transport}（{framing}）。",
+  "core-views.flow.runtime_plugin_hint_plain": "外掛 {id}，使用 {transport}。",
+  "core-views.flow.runtime_plugin_config_hint": "選填，按外掛文件填寫，每行寫 key=value，支援字串、整數、布林值或 null（例如 secretRef=my_api_key）。",
+  "core-views.flow.runtime_plugin_invalid_config": "執行設定格式不對：每行寫 key=value，不要重複鍵名，只支援字串、整數、布林值或 null（總長不超過 1024 位元組）。",
+  "core-views.flow.runtime_plugin_args_without_command": "填寫啟動參數前請先填命令。",
+  "core-views.flow.acp_command_required": "請填寫啟動命令。"
 }
