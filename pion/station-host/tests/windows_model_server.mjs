@@ -67,7 +67,8 @@ try {
     const all = processes(runner);
     assert.ok(all.has(own.runner), "its runner runs on");
     assert.ok(all.has(own.pid), "the server runs on");
-    assert.ok(!all.has(all.get(own.runner).ppid), "the process the station started is gone");
+    // (asked of Windows itself: over before the runner says it is ready, it may be listed a moment longer)
+    assert.throws(() => process.kill(all.get(own.runner).ppid, 0), { code: "ESRCH" }, "the process the station started is gone");
     const at = own.args[own.args.indexOf("--port") + 1];
     assert.equal((await fetch(`http://127.0.0.1:${at}/health`)).status, 200);
   });
