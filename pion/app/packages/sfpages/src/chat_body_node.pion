@@ -190,7 +190,7 @@ fn chat_body_rows(kept : ChatBodyKept, v : sfbase::ChatView, all : Array[sfbase:
   // (an agent whose card what is on its way from here answers: at work from the frame it is sent, under the key its
   // line will have once the core says so (Entry::id), its line coming with the answer, after the agents' lines the
   // core says: sfbase's answered_at, as row_keys has it)
-  for a in sfbase::answered_at(v, list) {
+  for a in sfbase::answered_at(v, still) {
     list.push(.Working(a))
     at_keys.push("act:" + a.key)
   }

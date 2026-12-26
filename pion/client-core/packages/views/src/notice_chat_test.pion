@@ -1231,12 +1231,13 @@ fn nc_said(n : Int) -> (Int, String) {
   (n, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"alice@example.com\",\"ts\":\"t" + at + "\",\"text\":\"go\",\"at\":" + at + "000,\"waiting\":true}")
 }
 
-/// How the chat's page shows its agent `key`: how it stands, its badge, what it waits for and what is said of it.
+/// How the chat's page shows its agent `key`: how it stands, its badge, whether it is held back, what it waits for and what
+/// is said of it.
 fn nc_agent_shown(view : base_codec::Json, key : String) -> String {
   for a in j_arr(view, "agents") {
     let session = nc_get(a, "session")
     if j_str(session, "key") != key { continue }
-    let waits = if base_codec::json_get(a, "wait").is_some() { " waits" } else { "" }
+    let waits = (if j_bool(a, "held") { " held" } else { "" }) + (if base_codec::json_get(a, "wait").is_some() { " waits" } else { "" })
     return j_str(a, "status") + " " + j_str(a, "badge") + waits + ": " + j_str(session, "statusText") + " " + j_str(session, "statusLead")
   }
   "none"
@@ -1294,7 +1295,7 @@ test "an agent a move holds back is at work on nothing, however much is said to 
     for entries in [[nc_said(1), notice(code), nc_stopped(3)], [nc_said(1), notice(code), nc_stopped(3), nc_said(4)]] {
       let view = nc_chat(entries, "[" + agent("k", ",\"lastTurn\":" + turn) + "]", "{}")
       let shown = nc_agent_shown(view, "k")
-      nc_must(shown == "failed failed: " + words + " ", turn + ", " + entries.length().to_string() + " said: " + shown)
+      nc_must(shown == "failed failed held: " + words + " ", turn + ", " + entries.length().to_string() + " said: " + shown)
       let ms = nc_messages(view)
       nc_must(j_bool(ms[0], "waiting") && (entries.length() == 3 || j_bool(ms[ms.length() - 1], "waiting")), "what was said is kept for it")
     }
@@ -1307,11 +1308,11 @@ test "an agent a move holds back is at work on nothing, however much is said to 
     ("{\"key\":\"two\",\"process\":\"cold\",\"profile\":\"p-work\",\"pending\":1}", "queued run: 排队中 "),
   ] {
     let view = nc_chat([nc_stopped(1), nc_said(2)], "[" + held + "," + other.0 + "]", here)
-    nc_must(nc_agent_shown(view, "one") == "failed failed: " + words + " " && nc_agent_shown(view, "two") == other.1, "beside another: " + nc_agent_shown(view, "one") + " | " + nc_agent_shown(view, "two"))
+    nc_must(nc_agent_shown(view, "one") == "failed failed held: " + words + " " && nc_agent_shown(view, "two") == other.1, "beside another: " + nc_agent_shown(view, "one") + " | " + nc_agent_shown(view, "two"))
   }
   let watch = agent("k", ",\"watch\":{\"names\":[\"CI\"]},\"lastTurn\":" + nc_waiting("", 30).replace("\"failed\"", "\"completed\""))
   let watching = nc_agent_shown(nc_chat([nc_stopped(3), nc_said(4)], "[" + watch + "]", "{}"), "k")
-  nc_must(watching.starts_with("idle") && watching.ends_with(" watch"), "its watch goes on: " + watching)
+  nc_must(watching.starts_with("idle") && watching.contains(" held") && watching.ends_with(" watch"), "its watch goes on: " + watching)
   // Moved on, it is at work as any other.
   let back = nc_agent_shown(nc_chat([nc_stopped(3), nc_said(4)], "[{\"key\":\"k\",\"process\":\"running\",\"profile\":\"p-team\"}]", "{}"), "k")
   nc_must(back == "running run: 进行中 ", "gone on: " + back)
@@ -1322,8 +1323,8 @@ test "an answer to an agent a move holds back sets it going no more than anythin
   let outgoing = "[{\"id\":\"a1\",\"clientKey\":\"a1\",\"text\":\"继续\",\"state\":\"sending\",\"createdAt\":4000,\"quotes\":[{\"role\":\"agent\",\"ts\":\"t1\"}]}]"
   let agent = fn(pending : Int) -> String { "[{\"key\":\"k\",\"process\":\"cold\",\"pending\":" + pending.to_string() + ",\"lastTurn\":{\"outcome\":\"completed\",\"declared\":\"need_decision\",\"startedAt\":50,\"endedAt\":100}}]" }
   let shown = fn(pending : Int) -> String { nc_agent_shown(nc_chat([card, nc_said(2), nc_stopped(3)], agent(pending), "{}", outgoing=outgoing), "k") }
-  nc_must(shown(1).starts_with("failed failed"), "held: " + shown(1))
-  nc_must(shown(0).starts_with("queued"), "nothing of it held: " + shown(0))
+  nc_must(shown(1).starts_with("failed failed held:"), "held: " + shown(1))
+  nc_must(shown(0).starts_with("queued") && !shown(0).contains(" held"), "nothing of it held: " + shown(0))
 }
 
 test "a retry a person stopped says what happened, never what would have come" {

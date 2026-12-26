@@ -665,7 +665,7 @@ pub fn mark_turn_notices(
 /// station says of it, whatever its last turn left it at. The notice names no agent: of several it is one whose account
 /// its station has no more, never one that waits for something of its own. The last said first, each of an agent of its
 /// own; which they are, by their place in `agents`. As its notice says, so its page shows it (`agents_out`): at work on
-/// nothing, and waiting for nothing that comes by itself.
+/// nothing, waiting for nothing that comes by itself, and set going by no answer (`held`, `answer_sets_going`).
 pub fn mark_stopped_chat(messages : Array[core_bus::TypedChatMessage], agents : Array[session_state::RawSession], stops : Array[Int64], ctx : NoticeContext, lang : String, agents_out : Array[ShownChatAgent] = []) -> Array[Int] {
   let held : Array[Int] = []
   let mut i = if stops.length() > 0 { messages.length() } else { 0 }
@@ -679,8 +679,12 @@ pub fn mark_stopped_chat(messages : Array[core_bus::TypedChatMessage], agents : 
       let waits = nv_int(raw.as_json(), "pending").unwrap_or(0L) > 0L && went_on_at([raw]) <= m.created_at
       if !waits || held.contains(ai) || (agents.length() > 1 && !ctx.account_gone(j_str(raw.as_json(), "profile"))) { continue }
       held.push(ai)
-      // (one whose own watch goes on shows it still)
-      if ai < agents_out.length() && ["running", "queued"].contains(agents_out[ai].status()) { agents_out[ai] = agents_out[ai].stands("failed", notice.words, lang) }
+      if ai < agents_out.length() {
+        let was = agents_out[ai]
+        // (one whose own watch goes on shows it still)
+        let shown = if ["running", "queued"].contains(was.status()) { was.stands("failed", notice.words, lang) } else { was }
+        agents_out[ai] = shown_chat_agent_typed(core_bus::TypedChatAgent::{ ..shown.as_typed(), held: Some(true) })
+      }
       let standing = core_bus::TypedNoticeStanding::{ session: raw.key(), state: "stopped", at: None, then: None }
       messages[i] = core_bus::TypedChatMessage::{ ..m, notice: Some(core_bus::TypedNoticeShown::{ ..notice, standing: Some(standing) }) }
       break

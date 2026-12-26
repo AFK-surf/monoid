@@ -1333,7 +1333,7 @@ pub fn project_chat(
     None => Some("/")
   }
   let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, newer), now_ms, utc_offset_min, lang, memo=message_memo)
-  chat_agents_answered(chat_agents_out, chat_agents_raw, under, outbox_out, outbox_raw~, held~)
+  chat_agents_answered(chat_agents_out, chat_agents_raw, under, outbox_out, outbox_raw~)
   let shown_messages = if has_any_notice {
     let folded = fold_notices(under, after=elsewhere_after_seqs(elsewhere))
     settle_notices(folded, lang, notice_ctx.origin, has_newer=newer, went_on_at=went_on_at(chat_agents_raw), left~)

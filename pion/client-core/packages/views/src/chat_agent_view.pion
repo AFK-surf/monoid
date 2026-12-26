@@ -719,6 +719,7 @@ pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String
     jobs: if compact_jobs { core_bus::Rows::of([]) } else { tv_jobs(raw_jobs_arr) },
     has_jobs: if compact_jobs { Some(has_any_job) } else { None },
     station_auto: tv_bool(raw_json, "stationAuto"),
+    held: None,
   } }
 }
 

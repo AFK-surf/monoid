@@ -325,80 +325,61 @@ pub fn at_work(a : Agent) -> Bool {
 }
 
 ///|
-/// The agents of view `v` whose card an answer on its way from here quotes (`all`'s outgoing rows: the core's outbox
-/// and what was sent from here before the core has it), not at work by the view nor in `all` yet: at work from the
-/// frame the answer is sent, as the core says them once it has it (views.ts answeredAt), so the agent's line comes in
-/// with the answer, the card folding and the answer coming on one way of the list, not a moment after it (the user,
-/// 2026-11-09: 「点选项时「处理中」立刻出来」). The old page's rows (row_keys) and the page made as nodes'
-/// (sfpages' chat_body_rows) alike.
-pub fn answered_at(v : ChatView, all : Array[Entry]) -> Array[Agent] {
-  let mut has_out = false
-  for e in all {
-    if e is Entry::Out(o) && o.state != "failed" {
-      has_out = true
-      break
-    }
-  }
-  guard has_out else { return [] }
-  let agent_by_key : collections::OrderedMap[String, Agent] = collections::ordered_map_new()
-  for a in v.agents {
-    if !collections::ordered_map_contains_mapkey(agent_by_key, a.key) {
-      agent_by_key.set(a.key, a)
-    }
-  }
-  let working_keys : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-  for x in all {
-    if x is .Working(w) {
-      working_keys.set(w.key, true)
-    }
-  }
+/// Whether an answer sent to agent `a` from here sets it at work: none at work already, nor one its station holds back
+/// whatever is said to it (its `held`).
+pub fn answer_sets_going(a : Agent) -> Bool {
+  !at_work(a) && !a.held
+}
+
+///|
+/// The agents of `agents` whose card is answered by what is on its way from here before the core has it (`still`): at
+/// work from the frame it is sent, as the core says them once it has it, so the agent's line comes in with the answer,
+/// the card folding and the answer coming on one way of the list, not a moment after it (the user, 2026-11-09:
+/// 「点选项时「处理中」立刻出来」). Of what the core has it alone says whom it sets at work, its outbox's too.
+/// `asks`: the agent whose latest card the message `ts` is, "" none (one asked again since waits for that one's answer);
+/// `last`: the agent whose card, answered, is the chat's last word, "" none: words sent under it answer it as a pick does.
+pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], asks : (String) -> String, last : () -> String) -> Array[Agent] {
   let out : Array[Agent] = []
-  let out_seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let take = fn(by : String) {
-    match collections::ordered_map_get_mapkey(agent_by_key, by) {
-      Some(a) =>
-      if !at_work(a) && !collections::ordered_map_contains_mapkey(working_keys, a.key) && !collections::ordered_map_contains_mapkey(out_seen, a.key) {
-        out_seen.set(a.key, true)
-        out.push(Agent::{ ..a, status: "queued", started: true })
-      }
-      None => ()
+    if by == "" || collections::arr_iter(out).any(fn(a) { a.key == by }) {
+      return
     }
-  }
-  // (the chat's last word a card, answered by what is on its way: words sent under it answer it as a pick does)
-  let last = collections::arr_rev_iter(v.messages).find_first(fn(m) { !m.system })
-  let mut first_card_agent_by_ts : Option[collections::OrderedMap[String, String]] = Option::None
-  let card_agent_for_ts = fn(ts : String) -> Option[String] {
-    let idx = match first_card_agent_by_ts {
-      Some(m) => m
-      Option::None => {
-        let m : collections::OrderedMap[String, String] = collections::ordered_map_new()
-        for msg in v.messages {
-          if msg.card is Some(_) && !collections::ordered_map_contains_mapkey(m, msg.ts) {
-            m.set(msg.ts, msg.by.agent)
-          }
-        }
-        first_card_agent_by_ts = Some(m)
-        m
-      }
-    }
-    collections::ordered_map_get_mapkey(idx, ts)
-  }
-  for e in all {
-    guard e is Entry::Out(o) && o.state != "failed" else { continue }
-    for q in o.quotes {
-      guard q.role == "agent" && q.ts != "" else { continue }
-      match card_agent_for_ts(q.ts) {
-        Some(agent) => take(agent)
-        Option::None => ()
-      }
-    }
-    match last {
-      Some(m) if m.card is Some(_) && m.by.agent != "" && (m.decision is Some(d) && d.resolved && !d.dismissed) =>
-      take(m.by.agent)
+    match collections::arr_iter(agents).find_first(fn(a) { a.key == by }) {
+      Some(a) if answer_sets_going(a) => out.push(Agent::{ ..a, status: "queued", started: true })
       _ => ()
     }
   }
+  for l in still {
+    if l.row.state == "failed" {
+      continue
+    }
+    for q in l.row.quotes {
+      if q.role == "agent" && q.ts != "" {
+        take(asks(q.ts))
+      }
+    }
+    take(last())
+  }
   out
+}
+
+///|
+/// answered_by of view `v`'s messages.
+pub fn answered_at(v : ChatView, still : Array[LocalSent]) -> Array[Agent] {
+  let card = fn(fits : (Message) -> Bool) -> Option[Message] {
+    collections::arr_rev_iter(v.messages).find_first(fn(m) { m.card is Some(_) && fits(m) })
+  }
+  answered_by(v.agents, still, fn(ts) {
+    match card(fn(m) { m.ts == ts }) {
+      Some(m) if (match card(fn(c) { c.by.agent == m.by.agent }) { Some(c) => c.ts == ts, _ => false }) => m.by.agent
+      _ => ""
+    }
+  }, fn() {
+    match collections::arr_rev_iter(v.messages).find_first(fn(m) { !m.system }) {
+      Some(m) if m.card is Some(_) && (m.decision is Some(d) && d.resolved && !d.dismissed) => m.by.agent
+      _ => ""
+    }
+  })
 }
 
 ///|

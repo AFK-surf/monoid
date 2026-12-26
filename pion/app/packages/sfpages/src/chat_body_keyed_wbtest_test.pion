@@ -463,6 +463,46 @@ test "where it stood, the turn before's: gone in the frame words are sent from h
 }
 
 ///|
+test "an answer sets its agent at work in the frame it is sent, but one its station holds back never, whoever else works" {
+  sfbase::reset()
+  reset()
+  let json = fn(s : String) -> codec::Json { match codec::parse_json(s) { Ok(v) => v, Err(_) => panic("not JSON: " + s) } }
+  let agent = fn(key : String, status : String, more : String) -> String { "{\"session\":{\"key\":\"" + key + "\"},\"status\":\"" + status + "\"" + more + "}" }
+  let quote = "{\"role\":\"agent\",\"ts\":\"t1\",\"author\":\"agent\",\"text\":\"继续吗？\"}"
+  // (its card, answered; what its person said then; the station's word that the chat stopped)
+  let messages = "[{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"by\":{\"agent\":\"one\",\"name\":\"One\"},\"text\":\"继续吗？\",\"card\":{\"type\":\"options\",\"options\":[{\"label\":\"继续\"}]},\"decision\":{\"resolved\":true,\"dismissed\":false}},{\"seq\":2,\"ts\":\"t2\",\"authorKind\":\"person\",\"mine\":true,\"text\":\"继续\",\"waiting\":true},{\"seq\":3,\"ts\":\"t3\",\"authorKind\":\"ember\",\"system\":true,\"text\":\"stopped\",\"notice\":{\"failed\":true,\"words\":\"对话暂停了\",\"standing\":{\"session\":\"one\",\"state\":\"stopped\"}}}]"
+  let chat = fn(agents : Array[String], outbox : String) -> codec::Json {
+    json("{\"title\":\"t\",\"agents\":[" + agents.join(",") + "],\"messages\":" + messages + ",\"outbox\":[" + outbox + "]}")
+  }
+  let faults : Array[String] = []
+  let works = fn(name : String, chat : codec::Json, sending : Array[sfbase::LocalSent]) -> String {
+    faults.extend(keyed_faults(chat, name, sending=sending))
+    let v = sfbase::chat_view_made(chat)
+    let made = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, v, sfbase::entries_of(v), sending)
+    collections::arr_filter(made.keys, fn(k) { collections::opt_map_or(collections::ordered_map_get_mapkey(made.rows, k), false, fn(r) { r.entry is .Working(_) }) }).join(",")
+  }
+  let held = agent("one", "failed", ",\"held\":true")
+  let working = agent("two", "running", "")
+  for quoted in [true, false] {
+    let out = "{\"id\":\"o1\",\"text\":\"继续\",\"state\":\"sending\",\"createdAt\":0,\"quotes\":[" + (if quoted { quote } else { "" }) + "]}"
+    let row = sfbase::chat_view_made(chat([held], out)).outbox[0]
+    let sending = [sfbase::LocalSent::{ row, before: collections::ordered_map_new(), newest: 3.0 }]
+    // (on its way from here, then the core's to say of: `outbox`)
+    for case in [("sent", "", sending), ("the core's", out, [])] {
+      let (when, outbox, still) = case
+      let name = when + (if quoted { ", quoted" } else { "" })
+      if !(works(name, chat([held], outbox), still) == "") { panic(name + ": held back, yet at work") }
+      if !(works(name + ", two", chat([held, working], outbox), still) == "act:two") { panic(name + ": another works, and it alone") }
+    }
+    // (stopped by a failure of its own, it is tried again at once: seen in the frame it is sent, the same row as the core's)
+    let stopped = works("failed", chat([agent("one", "failed", "")], ""), sending)
+    if !(stopped == (if quoted { "act:one" } else { "" })) { panic("an answer to one that failed: " + stopped) }
+    if !(works("queued", chat([agent("one", "queued", "")], out), []) == "act:one") { panic("the core's own word") }
+  }
+  if !(faults == []) { panic(faults.join("; ")) }
+}
+
+///|
 test "outbox and message sharing a sent_as key on the same frame never duplicate keys or lose the row once outbox clears" {
   sfbase::reset()
   reset()

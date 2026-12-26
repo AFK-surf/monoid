@@ -1441,9 +1441,11 @@ pub fn fixture_chat_call(f : Fixture, name : String, params : codec::Json) -> Op
       let id = "out\{fix_serial.v}"
       let taken = fn() {
         fix_chat(session).outbox.push(outgoing_json(id, params, "sending", ""))
-        // (chat-ask-end's card answered by it at once, as the core says it: decisions.ts inMessages)
+        // (chat-ask-end's card answered by it at once and its agent at work, as the core says both while the answer is
+        // on its way: its views' chat_agents_answered)
         if f.mode == "chat-ask-end" && session == "s-c1" && !fix_decided.contains(62) {
           fix_decided.set(62, codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::True), ("text", codec::Json::String("你 回复了"))])))
+          fix_chat(session).working = 0.0
         }
         fix_later(fix_pace.v.0, fn() { fix_deliver(session, id) })
       }

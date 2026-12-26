@@ -613,6 +613,7 @@ pub struct TypedChatAgent {
   pub jobs : Rows[TypedJob]
   pub has_jobs : Option[Bool]
   pub station_auto : Option[Bool]
+  pub held : Option[Bool]
 }
 
 /// `shared/shapes/chat.ts` `ChatView` (no `BusJson` head).

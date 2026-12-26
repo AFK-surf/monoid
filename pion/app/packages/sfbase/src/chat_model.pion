@@ -1073,6 +1073,7 @@ pub struct Agent {
   pub last_turn : String
   pub about : Option[Double]
   pub station_auto : Option[Bool]
+  pub held : Bool
 }
 
 ///|
@@ -1113,6 +1114,7 @@ pub fn agent_of(a : codec::Json) -> Agent {
     last_turn: settings::text(last_turn, "id"),
     about: opt_number(settings::field(last_turn, "about"), "seq"),
     station_auto: station_auto,
+    held: settings::flag(s, "held"),
   }
 }
 
