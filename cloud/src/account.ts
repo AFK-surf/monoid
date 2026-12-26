@@ -731,7 +731,12 @@ export class Account extends DurableObject<Env> {
       // slept with the answer on its way sends the same request again minutes later (2026-10-03, 142 s), and it never
       // got the credential it is now offered, so nobody else can have used it. Its access credential is made again.
       if (session.retry?.hash === hash) {
-        const answer = await unseal(this.env, session.retry.response);
+        let answer: Tokens;
+        try {
+          answer = await unseal(this.env, session.retry.response);
+        } catch {
+          return outcome(reply({ error: "retry_unreadable" }, 503), "retry_unreadable", rotated);
+        }
         if (session.retry.until > now) return outcome(reply(answer), "retried", rotated);
         return outcome(reply({ ...answer, ...(await this.access(data, session)) }), "retried_late", rotated);
       }
@@ -810,10 +815,16 @@ export class Account extends DurableObject<Env> {
   /** The account deleted itself (DELETE /v1/me, once the Directory let it go): every session ends and nothing of it is kept. */
   async erase(): Promise<void> {
     return this.ctx.blockConcurrencyWhile(async () => {
+      this.#betaTold++;
       const data = this.data();
       if (data) await this.revoke(data, undefined, "removed");
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();
+      this.#lastSeenAt = null;
+      this.#active.clear();
+      this.#toldMeanwhile = [];
+      this.#quotas.clear();
+      this.#presenceMinute = { minute: -1, count: 0 };
       this.#liveSockets();
     });
   }
@@ -865,7 +876,11 @@ export class Account extends DurableObject<Env> {
    */
   async live(claims: Claims, testChannel = false, quota: boolean | "credential" = false, requestId?: string): Promise<Live> {
     if (!this.session(this.data(), claims)) return false;
-    if (testChannel && !(await this.beta(claims.sub))) return "not_beta";
+    if (testChannel) {
+      const allowed = await this.beta(claims.sub);
+      if (!this.session(this.data(), claims)) return false;
+      if (!allowed) return "not_beta";
+    }
     const bucket = quota === "credential" ? "quota-credential" : quota ? "quota-lock" : "quota";
     return this.charge(bucket, requestId) ? true : "limited";
   }
@@ -911,10 +926,14 @@ export class Account extends DurableObject<Env> {
     const data = this.data();
     return this.ctx.getWebSockets().filter((ws) => {
       if (ws.readyState !== WebSocket.OPEN) return false;
-      const claims = ws.deserializeAttachment() as Pick<Claims, "sub" | "sid">;
-      if (this.session(data, claims)) return true;
+      const claims = ws.deserializeAttachment() as Pick<Claims, "sub" | "sid"> | null;
+      if (claims && this.session(data, claims)) return true;
       // Connections from before the session was kept reconnect and are checked there too.
-      ws.close(1008, "session ended");
+      try {
+        ws.close(1008, "session ended");
+      } catch {
+        // Closed already.
+      }
       return false;
     });
   }
@@ -937,7 +956,11 @@ export class Account extends DurableObject<Env> {
   private async events(request: Request): Promise<Response> {
     const claims = { sub: header(request, "sub") ?? "", sid: header(request, "sid") ?? "" };
     if (!this.session(this.data(), claims)) return denied();
-    if (header(request, "channel") === "beta" && !(await this.beta(claims.sub))) return reply({ error: "not_beta" }, 403);
+    if (header(request, "channel") === "beta") {
+      const allowed = await this.beta(claims.sub);
+      if (!this.session(this.data(), claims)) return denied();
+      if (!allowed) return reply({ error: "not_beta" }, 403);
+    }
     if (!this.charge("quota", header(request, "request-id") ?? undefined)) return limited(minuteLeft());
     const now = nowSeconds();
     // Another socket while one is open and was noted within the window: the Directory tells this object already, and
@@ -954,7 +977,6 @@ export class Account extends DurableObject<Env> {
       throw error;
     }
     this.#opening--;
-    this.#lastSeenAt = nowSeconds();
     // The latest opening's, whichever answer came last (sockets opening together, given one, write it once).
     const kept = this.ctx.storage.kv.get<number>("events-gen");
     const latest = Math.max(gen, kept ?? 0);
@@ -963,10 +985,14 @@ export class Account extends DurableObject<Env> {
     if (!this.session(this.data(), claims)) {
       if (this.#opening === 0) {
         this.#toldMeanwhile = [];
-        if (this.#liveSockets().length === 0) await this.env.DIRECTORY.getByName("primary").closed(claims.sub, latest);
+        if (this.#liveSockets().length === 0) {
+          this.#lastSeenAt = null;
+          await this.env.DIRECTORY.getByName("primary").closed(claims.sub, latest);
+        }
       }
       return denied();
     }
+    this.#lastSeenAt = nowSeconds();
     return this.#accept(request, claims);
   }
 
@@ -1011,13 +1037,13 @@ export class Account extends DurableObject<Env> {
   /** Its last socket gone: the Directory need not tell it what is for them (the latest opening's, so not one after). */
   async #closed(gone: WebSocket): Promise<void> {
     // (an app whose events socket went is not in front any more, unless the same sign-in keeps another open)
-    const goneSid = (gone.deserializeAttachment() as { sid?: string } | null)?.sid;
+    const att = gone.deserializeAttachment() as { sub?: string; sid?: string } | null;
+    const goneSid = att?.sid;
     if (goneSid && !this.ctx.getWebSockets().some((ws) => ws !== gone && ws.readyState === WebSocket.OPEN && (ws.deserializeAttachment() as { sid?: string } | null)?.sid === goneSid)) this.#active.delete(goneSid);
     if (this.ctx.getWebSockets().some((ws) => ws !== gone && ws.readyState === WebSocket.OPEN)) return;
     this.#lastSeenAt = null;
-    const { sub } = gone.deserializeAttachment() as { sub: string };
     const gen = this.ctx.storage.kv.get<number>("events-gen");
-    if (gen !== undefined) await this.env.DIRECTORY.getByName("primary").closed(sub, gen);
+    if (att?.sub && gen !== undefined) await this.env.DIRECTORY.getByName("primary").closed(att.sub, gen);
   }
 
   /**
