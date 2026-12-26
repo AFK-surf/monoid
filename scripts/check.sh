@@ -604,7 +604,7 @@ case "$mode" in
   commit) sleeps_base="--base $against" ;;
   push|full) sleeps_base="--base ${range%%..*}" ;;
 esac
-sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
+sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/(src/tests|tests/.+)\.rs$|^libs/mesh-transport/tests/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
 parser_gates() {
   if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
@@ -694,10 +694,10 @@ if part ts; then
   fi
   # (what reads code by TypeScript's parser: parser_gates, check-base's too)
   parser_gates
-  # Pion unit tests (*_test.pion) need only scripts/lex.ts (no TypeScript parser or root deps), so run them inline
+  # Pion unit tests (*_test.pion, *_test.c) need only scripts/lex.ts (no TypeScript parser or root deps), so run them inline
   # whenever the full test-sleeps.ts gate above did not already cover them (plan, or check-base's sparse checkout).
   if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" != 1 ] &&
-    touches '^pion/.+_test\.pion$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$' &&
+    touches '^pion/.+_test\.(pion|c)$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$' &&
     { [ "$delegate" = true ] || ! touches "$sleeps_main"; }; then
     step --inline "the tests' real waits only fall (pion unit tests)" index node scripts/test-sleeps.ts --only-pion-unit $sleeps_base
   fi

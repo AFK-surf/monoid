@@ -5,12 +5,15 @@
 #ifndef __APPLE__
 #define _GNU_SOURCE
 #endif
+#define STATION_OWN_WATCH_MS 20
 #include "station_own.h"
 #include <assert.h>
 #include <stdatomic.h>
 
 static atomic_int ended;
+static atomic_int watched;
 static void on_ended(void) { atomic_fetch_add(&ended, 1); }
+static void on_watched(void) { atomic_fetch_add(&watched, 1); }
 
 static char *at(const char *dir, const char *leaf) { return station_own_join(dir, leaf); }
 static void sh(const char *script, const char *a, const char *b) {
@@ -26,6 +29,7 @@ static int until(int (*fn)(void)) {
   return 0;
 }
 static int has_ended(void) { return atomic_load(&ended) > 0; }
+static int has_watched(void) { return atomic_load(&watched) > 0; }
 
 int main(void) {
   char root[] = "/tmp/station-own-XXXXXX";
@@ -78,11 +82,10 @@ int main(void) {
   assert(station_own_failures == 1 && station_own_door_wait(data, 60000, 1) == 0);
 
   // watched: a door said anew, and its end
-  station_own_watch(data, on_ended);
-  atomic_store(&ended, 0);
-  sleep(1);
+  atomic_store(&watched, 0);
+  station_own_watch(data, on_watched);
   sh("echo '{\"pid\": 1}' > \"$1/run/station.json\"; umask 077; echo '{\"port\":8}' > \"$1/run/app.json\"", data, NULL);
-  assert(until(has_ended));
+  assert(until(has_watched));
   assert(station_own_said_pid(data) == 0);
   sh("echo '{\"a\":2,\"pid\": 4321,\"b\":3}' > \"$1/run/station.json\"", data, NULL);
   assert(station_own_said_pid(data) == 4321);
@@ -139,13 +142,13 @@ int main(void) {
   sh("[ ! -e \"$1/bundled/121\" ] && [ -z \"$(ls -A \"$1/bundled\" | grep part)\" ]", data, NULL);
 
   // uncompressed station.tar: preferred over station.tar.gz, unpacked and runnable, truncated copy leaves nothing behind
-  sh("set -e; rm -f \"$1/go\" \"$1/run/app.json\"; echo 122 > \"$2/station.build\"; echo 122 > \"$1/s/stillfail/BUILD\"; tar -C \"$1/s\" -cf \"$2/station.tar\" stillfail", root, carried);
+  sh("set -e; rm -f \"$1/data/go\" \"$1/data/run/app.json\"; echo 122 > \"$2/station.build\"; echo 122 > \"$1/s/stillfail/BUILD\"; tar -C \"$1/s\" -cf \"$2/station.tar\" stillfail", root, carried);
   char *uncompressed = station_own_release(data, carried, &why);
   assert(uncompressed && strstr(uncompressed, "/bundled/122/stillfail"));
+  atomic_store(&ended, 0);
   assert(station_own_start(uncompressed, data, more, on_ended) == 0 && station_own_running());
   assert(station_own_door_wait(data, 5000, 1) == 1);
   sh(": > \"$1/go\"", data, NULL);
-  atomic_store(&ended, 0);
   assert(until(has_ended) && !station_own_running());
   free(uncompressed);
   sh("echo 123 > \"$2/station.build\"; head -c 100 \"$2/station.tar\" > \"$2/cut\"; mv \"$2/cut\" \"$2/station.tar\"", root, carried);

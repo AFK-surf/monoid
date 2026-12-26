@@ -23,8 +23,12 @@ import { extname, join } from "node:path";
 import type { Node } from "typescript";
 import { type Lang, lex } from "./lex.ts";
 
-export const SCOPE = /^(station\/test\/|cloud\/test\/|test\/|e2e\/|pion\/(.+\/)?tests\/|pion\/.+_test\.pion$|client\/shell\/src\/tests\.rs$)/;
-export const PION_UNIT = /^pion\/.+_test\.pion$/;
+export const MAIN_SCOPE_SOURCE =
+  "^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/(src/tests|tests/.+)\\.rs$|^libs/mesh-transport/tests/.+\\.rs$|^station/native/rescue/tests/.+\\.rs$";
+export const PION_UNIT_SOURCE = "^pion/.+_test\\.(pion|c)$";
+export const META_TRIGGER_SOURCE = "^scripts/(test-sleeps\\.(ts|allow\\.json)|side\\.sh|lex\\.ts)$";
+export const SCOPE = new RegExp(`(?:${MAIN_SCOPE_SOURCE})|(?:${PION_UNIT_SOURCE})`);
+export const PION_UNIT = new RegExp(PION_UNIT_SOURCE);
 const SOURCE = /\.(ts|mts|cts|js|mjs|cjs|rs|pion|c)$/;
 const WAITS = new Set(["setTimeout", "setInterval", "usleep", "nanosleep", "waitFor", "until"]);
 const SLEEPS = new Set(["sleep", "sleep_ms", "sleep_us"]);
@@ -274,7 +278,7 @@ export function shellCommands(sh: string): string {
 /// `pion/station-host/tests/steady/*.test.ts`), never one a comment names.
 export function sideFiles(sideSh: string, tracked: readonly string[]): Set<string> {
   const out = new Set<string>();
-  for (const m of shellCommands(sideSh).matchAll(/(?:e2e|pion|station|test)\/[\w./*-]+\.(?:ts|mjs|rs)/g)) {
+  for (const m of shellCommands(sideSh).matchAll(/(?:e2e|pion|station|test)\/[\w./*-]+\.(?:ts|mjs|rs|c)/g)) {
     const re = new RegExp(`^${m[0].replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`);
     for (const f of tracked) if (re.test(f)) out.add(f);
   }
