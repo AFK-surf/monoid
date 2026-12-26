@@ -3282,6 +3282,92 @@ fn tcp_pipe_transfers_ownership_without_cancelling_stream() {
     });
 }
 
+/// Many connections piped at once: each client gets its own bytes back, reversed by the server once the client ended its
+/// side, then a word, then the end. No byte of one goes to another.
+#[test]
+fn tcp_pipe_keeps_many_connections_apart() {
+    const MANY: usize = 24;
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+    let inner = shell.inner.clone();
+    shell.runtime.block_on(async move {
+        let front = inner.run("tcp.listen", json!({ "port": 0 }), None).await.unwrap().json;
+        let front_port = front["port"].as_u64().unwrap() as u16;
+        let target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let serving = tokio::spawn(async move {
+            let mut served = Vec::new();
+            for _ in 0..MANY {
+                let (mut socket, _) = target.accept().await.unwrap();
+                served.push(tokio::spawn(async move {
+                    let mut got = Vec::new();
+                    socket.read_to_end(&mut got).await.unwrap();
+                    got.reverse();
+                    got.extend_from_slice(b"|done");
+                    socket.write_all(&got).await.unwrap();
+                    socket.shutdown().await.unwrap();
+                }));
+            }
+            for one in served { one.await.unwrap(); }
+        });
+        let sent = |i: usize| -> Vec<u8> {
+            // (a megabyte on every third, past what the sockets between hold)
+            let length = if i % 3 == 0 { 1 << 20 } else { 1000 + i };
+            let mut state = i as u32 + 1;
+            (0..length).map(|_| { state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223); (state >> 24) as u8 }).collect()
+        };
+        // (every client is connected and has begun before any is piped)
+        let begun = Arc::new(tokio::sync::Barrier::new(MANY + 1));
+        let clients: Vec<_> = (0..MANY).map(|i| {
+            let (bytes, begun) = (sent(i), begun.clone());
+            tokio::spawn(async move {
+                let (mut read, mut write) = tokio::net::TcpStream::connect(("127.0.0.1", front_port)).await.unwrap().into_split();
+                write.write_all(&bytes[..500]).await.unwrap();
+                begun.wait().await;
+                let sending = async {
+                    write.write_all(&bytes[500..]).await.unwrap();
+                    write.shutdown().await.unwrap();
+                };
+                let mut got = Vec::new();
+                let (_, read) = tokio::join!(sending, read.read_to_end(&mut got));
+                read.unwrap();
+                got
+            })
+        }).collect();
+        begun.wait().await;
+        let mut piping = Vec::new();
+        for _ in 0..MANY {
+            let accepted = inner.run("tcp.accept", json!({ "id": front["id"] }), None).await.unwrap().json["id"].clone();
+            let opened = inner.run("tcp.open", json!({ "port": target_port }), None).await.unwrap().json["id"].clone();
+            let inner = inner.clone();
+            piping.push(tokio::spawn(async move { inner.run("tcp.pipe", json!({ "ids": [accepted, opened] }), None).await.unwrap().json }));
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            for (i, client) in clients.into_iter().enumerate() {
+                let mut want = sent(i);
+                want.reverse();
+                want.extend_from_slice(b"|done");
+                let got = client.await.unwrap();
+                assert!(got == want, "connection {i}: {} bytes of {}, first other at {:?}", got.len(), want.len(), got.iter().zip(&want).position(|(a, b)| a != b));
+            }
+            serving.await.unwrap();
+            let mut carried = Vec::new();
+            for pipe in piping {
+                let said = pipe.await.unwrap();
+                let there = said["there"].as_u64().unwrap();
+                assert_eq!(said["back"].as_u64().unwrap(), there + 5);
+                carried.push(there);
+            }
+            carried.sort();
+            let mut lengths: Vec<u64> = (0..MANY).map(|i| sent(i).len() as u64).collect();
+            lengths.sort();
+            assert_eq!(carried, lengths);
+        })
+        .await
+        .expect("every pipe ends");
+    });
+}
+
 #[test]
 fn tcp_close_stops_mesh_subscribe_without_tearing_partial_write() {
     let dir = TempDir::new();

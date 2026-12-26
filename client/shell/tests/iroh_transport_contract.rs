@@ -991,6 +991,141 @@ fn iroh_mesh_flow_control_and_half_close_on_concurrent_streams() {
     }
 }
 
+/// The control socket of one owner of the front: the shell's end is subscribed to an endpoint's scopes, and `lines`
+/// reads what it is told.
+fn control_socket(native: &mut Native) -> (u64, std::io::BufReader<std::net::TcpStream>) {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let socket = native.call("tcp.open", json!({ "port": port })).unwrap().0["id"].as_u64().unwrap();
+    let (lines, _) = listener.accept().unwrap();
+    lines.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
+    (socket, std::io::BufReader::new(lines))
+}
+
+/// The scopes the next `meshScopes` line of a control socket says.
+fn said_scopes(lines: &mut std::io::BufReader<std::net::TcpStream>) -> Value {
+    let mut line = String::new();
+    std::io::BufRead::read_line(lines, &mut line).unwrap();
+    let mut said: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(said["event"], "meshScopes");
+    said["scopes"].take()
+}
+
+/// A station's front keeps its endpoint while one station process hands over to the next: the next subscribes to the
+/// scopes and configures them again, the first unsubscribes and closes its connections. One stream between two devices
+/// that only the front can reach both of goes on through all of it, in both directions, and by no other way.
+#[test]
+fn iroh_mesh_scope_carries_one_stream_across_an_owner_handover() {
+    const BLOCK: usize = 64 * 1024;
+    let mut native = Native::start();
+    let alpn = b"stillfail/contract-mesh-handover";
+    let scope = hex::encode([0x79; 32]);
+    // The two devices have no sockets of their own for the stream's connection, so they could not find each other past
+    // the front.
+    let mut bind_device = |seed: u8| {
+        let args = json!({ "relayOnly": true, "relayUrls": [], "alpns": [hex::encode(alpn)], "dht": false });
+        let ep = native.call_bytes("iroh.bind", args, &[seed; 32]).unwrap().0["id"].as_u64().unwrap();
+        (ep, native.call_sync("iroh.endpointId", json!({ "id": ep })).unwrap())
+    };
+    let (device, device_id) = bind_device(0x81);
+    let (target, target_id) = bind_device(0x83);
+    let (front, front_id, front_sockets) = native.bind_loopback(0x82, alpn);
+    let (client, _, _) = native.bind_loopback(0x84, alpn);
+    let scoped = [device, front, target];
+    let config = |ep: u64, transit: bool, peers: Vec<Value>| json!({ "id": ep, "scope": scope, "transit": transit, "peers": peers });
+
+    let descriptors: Vec<Value> = scoped
+        .iter()
+        .map(|&ep| native.call("iroh.meshConfigure", config(ep, ep == front, vec![])).unwrap().0)
+        .collect();
+    // Each device is told where the front is. Of the other device it is told who it is, never where.
+    let peer = |i: usize, near: bool| {
+        let address: EndpointAddr = serde_json::from_value(descriptors[i]["address"].clone()).unwrap();
+        let address = if near { loopback_addr(address) } else { EndpointAddr::new(address.id) };
+        json!({ "binding": descriptors[i]["binding"], "address": address })
+    };
+    let front_config = config(front, true, vec![peer(0, true), peer(2, true)]);
+    for args in [
+        config(device, false, vec![peer(1, true), peer(2, false)]),
+        front_config.clone(),
+        config(target, false, vec![peer(0, false), peer(1, true)]),
+    ] {
+        native.call("iroh.meshConfigure", args).unwrap();
+    }
+
+    // The first owner: its control socket, and a connection of its own on the front's endpoint.
+    let (first, mut first_lines) = control_socket(&mut native);
+    native.call("iroh.meshSubscribe", json!({ "id": front, "socket": first })).unwrap();
+    let said = said_scopes(&mut first_lines);
+    assert_eq!(said.as_array().unwrap().len(), 1);
+    assert_eq!(said[0]["scope"], json!(scope));
+    assert_eq!(said[0]["descriptor"]["binding"], descriptors[1]["binding"]);
+    let front_addr = json!({ "id": front_id, "ips": front_sockets });
+    let (first_conn, first_peer) = native.connect(front, client, &front_addr, alpn);
+
+    let addr = json!({ "id": target_id, "meshScope": scope });
+    let (target_conn, device_conn) = native.connect(target, device, &addr, alpn);
+    assert_eq!(native.call_sync("conn.remoteId", json!({ "id": device_conn })).unwrap(), target_id);
+    assert_eq!(native.call_sync("conn.remoteId", json!({ "id": target_conn })).unwrap(), device_id);
+    let (received, opened) = native.open_bi(target_conn, device_conn, b"scoped");
+    assert_eq!(native.read_exact(received, 6), b"scoped");
+
+    let exchange = |native: &mut Native, stage: u8| {
+        let there: Vec<u8> = (0..BLOCK).map(|i| ((i * 31 + i / 251) as u8).wrapping_add(stage)).collect();
+        let back: Vec<u8> = there.iter().rev().map(|byte| byte ^ 0xa5).collect();
+        for (from, to, bytes) in [(opened, received, &there), (received, opened, &back)] {
+            native.call_bytes("istream.write", json!({ "id": from }), bytes).unwrap();
+            assert!(native.read_exact(to, BLOCK) == *bytes, "stage {stage}: other bytes came");
+        }
+        for conn in [device_conn, target_conn] {
+            assert_eq!(native.call_sync("conn.closeReason", json!({ "id": conn })).unwrap(), Value::Null, "stage {stage}");
+            let paths = native.call_sync("conn.paths", json!({ "id": conn })).unwrap();
+            let paths = paths.as_array().unwrap();
+            assert!(paths.iter().all(|path| path["ip"].is_null() && path["relay"].is_null()), "stage {stage}: a way past the front: {paths:?}");
+            let selected = paths.iter().find(|path| path["selected"] == true).unwrap();
+            assert!(selected["txPackets"].as_u64().unwrap() > 0);
+        }
+    };
+    exchange(&mut native, 0);
+
+    // The next owner hears of the scope as it was kept.
+    let (second, mut second_lines) = control_socket(&mut native);
+    native.call("iroh.meshSubscribe", json!({ "id": front, "socket": second })).unwrap();
+    let kept = said_scopes(&mut second_lines);
+    assert_eq!(kept.as_array().unwrap().len(), 1);
+    assert_eq!(kept[0]["scope"], json!(scope));
+    assert_eq!(kept[0]["descriptor"]["binding"], descriptors[1]["binding"], "the scope keeps its identity");
+    exchange(&mut native, 1);
+
+    native.call("iroh.meshUnsubscribe", json!({ "id": front, "socket": first })).unwrap();
+    exchange(&mut native, 2);
+
+    let again = native.call("iroh.meshConfigure", front_config).unwrap().0;
+    assert_eq!(again["binding"], descriptors[1]["binding"], "configured again, it is the same scope");
+    exchange(&mut native, 3);
+
+    // The first owner's connection closes with it, and its control socket. The next one's opens on the same endpoint.
+    let (second_conn, second_peer) = native.connect(front, client, &front_addr, alpn);
+    native.call("conn.close", json!({ "id": first_conn, "reason": "handed over" })).unwrap();
+    assert_eq!(native.call("conn.closed", json!({ "id": first_peer })).unwrap().0["kind"], "application");
+    native.call("tcp.close", json!({ "id": first })).unwrap();
+    exchange(&mut native, 4);
+    let (taken, asked) = native.open_bi(second_conn, second_peer, b"on the second");
+    assert_eq!(native.read_exact(taken, 13), b"on the second");
+    native.finish(asked);
+    native.expect_end(taken);
+
+    native.finish(opened);
+    native.expect_end(received);
+    native.finish(received);
+    native.expect_end(opened);
+    for ep in scoped {
+        native.call("iroh.meshRemove", json!({ "id": ep, "scope": scope })).unwrap();
+        native.call("iroh.close", json!({ "id": ep, "forget": true })).unwrap();
+    }
+    native.call("iroh.close", json!({ "id": client, "forget": true })).unwrap();
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn iroh_datagram_mtu_and_queue_loss_do_not_block_control() {
     tokio::time::timeout(ANSWER_TIMEOUT, datagram_exchange())
