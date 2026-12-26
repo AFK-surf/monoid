@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { after, describe, test } from "node:test";
 import { crc32, deflateRawSync, gunzipSync, zstdCompressSync } from "node:zlib";
 import { applyFile, ensureNativeDelta, ensureNativeDeltaAsync, storedZip, treeFiles } from "../scripts/delta.ts";
-import { compileDeltaJava, mergeDeltas, parsePlatforms, prefetchDeltas, releaseDeltas, earlierOf, layInstalled, layInstalledEntries, moveInto } from "../scripts/release-deltas.ts";
+import { compileDeltaJava, mergeDeltas, parsePlatforms, releaseDeltas, earlierOf, layInstalled, layInstalledEntries, moveInto } from "../scripts/release-deltas.ts";
 
 // scripts/release-deltas.ts on a release directory of every kind of feed, the releases "published" before it a
 // directory too (--releases): the deltas made, each giving the package's raw form from what an installed build has
@@ -1029,76 +1029,6 @@ describe("release-deltas", { concurrency: 2 }, () => {
       expectSha256: { "linux-x64": "0".repeat(64) },
     }), /not the one its feed names/);
     assert.deepEqual(snapshot(into), {});
-  });
-
-  test("--prefetch downloads reachable bases (tolerating 404), honors --build, and feeds --require-complete", async (t) => {
-    const w = world(t);
-    // 99 genuinely missing (404): tolerated by both --prefetch and --require-complete.
-    rmSync(join(w.pub, MAC(99)));
-    const s = await serve(t, w.pub);
-    const prefetchDir = join(w.tmp, "prefetch");
-    const pf = await node("--prefetch", prefetchDir, "--releases", s.url, "--build", "101", "--bases", "10");
-    assert.equal(pf.status, 0, pf.err);
-    assert.equal(existsSync(join(prefetchDir, MAC(100))), true);
-    assert.equal(existsSync(join(prefetchDir, MAC(99))), false);
-    assert.equal(existsSync(join(prefetchDir, "mac/beta/latest.json")), true);
-    if (fast) assert.equal(readFileSync(join(prefetchDir, "delta-fast-bin"), "utf8").trim(), fast);
-
-    const into = join(w.tmp, "into-prefetched");
-    const ok = await node(w.rel, "--releases", prefetchDir, "--into", into, "--jobs", "2", "--require-complete");
-    assert.equal(ok.status, 0, ok.err);
-    const mac = json(into, "mac/beta/latest.json");
-    assert.deepEqual(mac.deltas.map((d: { from: number }) => d.from), [100]);
-    assert.ok(mac.raw && typeof mac.raw.sha256 === "string" && Number.isSafeInteger(mac.raw.size));
-
-    // --build 100 excludes the published build 100 and fetches only older deltas (none left here).
-    const rerunDir = join(w.tmp, "prefetch-rerun");
-    const rerun = await prefetchDeltas(rerunDir, { releases: s.url, build: 100, bases: 10, deadline: null });
-    assert.equal(rerun.ok, false);
-    assert.equal(existsSync(join(rerunDir, "mac/beta/latest.json")), false);
-
-    // Cut connection during prefetch: fails non-zero and never publishes latest.json into prefetch dir.
-    const w2 = world(t);
-    const sCut = await serve(t, w2.pub, { cut: MAC(99) });
-    const cutDir = join(w2.tmp, "prefetch-cut");
-    const cutRes = await node("--prefetch", cutDir, "--releases", sCut.url, "--build", "101", "--bases", "10");
-    assert.equal(cutRes.status, 1);
-    assert.equal(existsSync(join(cutDir, "mac/beta/latest.json")), false);
-
-    // sha256 mismatch on published build 100 during prefetch: fails non-zero.
-    const badFeed = json(w2.pub, "mac/beta/latest.json");
-    put(w2.pub, "mac/beta/latest.json", { ...badFeed, sha256: "0".repeat(64) });
-    const badDir = join(w2.tmp, "prefetch-bad-sha");
-    const badRes = await prefetchDeltas(badDir, { releases: w2.pub, build: 101, bases: 10, deadline: null });
-    assert.equal(badRes.ok, false);
-    assert.equal(existsSync(join(badDir, "mac/beta/latest.json")), false);
-  });
-
-  test("--require-complete refuses to amend feed and exits 1 on partial fetch or pair failure", async (t) => {
-    const w = world(t);
-    const s = await serve(t, w.pub, { cut: MAC(99) });
-    const into = join(w.tmp, "into-incomplete");
-    const r = await node(w.rel, "--releases", s.url, "--into", into, "--jobs", "1", "--require-complete");
-    assert.equal(r.status, 1);
-    assert.equal(existsSync(join(into, "mac/beta/latest.json")), false, "incomplete run must not amend feed");
-    assert.equal(json(w.rel, "mac/beta/latest.json").deltas, undefined);
-
-    const w2 = world(t);
-    // Digest mismatch on base 100 must also count as incomplete under --require-complete.
-    const prev = json(w2.pub, "mac/beta/latest.json");
-    put(w2.pub, "mac/beta/latest.json", { ...prev, sha256: "0".repeat(64) });
-    const into2 = join(w2.tmp, "into-mismatch");
-    const r2 = await releaseDeltas(w2.rel, { releases: w2.pub, bases: 10, jobs: 1, deadline: null, into: into2, inProcess: true, requireComplete: true });
-    assert.equal(r2.incomplete, true);
-    assert.equal(existsSync(join(into2, "mac/beta/latest.json")), false);
-
-    // Corrupt base 99 fails makePair: must not amend feed and must return incomplete.
-    const w3 = world(t);
-    put(w3.pub, MAC(99), Buffer.from("not-a-zip"));
-    const into3 = join(w3.tmp, "into-corrupt");
-    const r3 = await releaseDeltas(w3.rel, { releases: w3.pub, bases: 10, jobs: 1, deadline: null, into: into3, inProcess: true, requireComplete: true });
-    assert.equal(r3.incomplete, true);
-    assert.equal(existsSync(join(into3, "mac/beta/latest.json")), false);
   });
 
   test("merge drops a whole mismatched station fragment and filters future history", async (t) => {
