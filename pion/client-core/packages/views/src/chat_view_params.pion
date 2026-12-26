@@ -212,6 +212,33 @@ fn thread_member_keys(thread : base_codec::Json) -> Array[String] {
   out
 }
 
+/// All who ever joined a thread, in that order: as its station says them (`everJoined`, once one was deleted for good: a
+/// number is how many it names no more), then whoever joined since.
+pub fn thread_ever_joined(thread : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let named : Array[String] = []
+  for p in j_arr(thread, "everJoined") {
+    out.push(p)
+    match p { base_codec::Json::Str(key) => named.push(key); _ => () }
+  }
+  for key in thread_member_keys(thread) { if !named.contains(key) { out.push(base_codec::json_str(key)) } }
+  out
+}
+
+/// The number each of those goes by there (chat_agent_names.pion): its place among them.
+pub fn thread_agent_numbers(thread : base_codec::Json) -> Array[(String, Int)] {
+  let out : Array[(String, Int)] = []
+  let mut n = 0
+  for p in thread_ever_joined(thread) {
+    match p {
+      base_codec::Json::Str(key) => { n = n + 1; out.push((key, n)) }
+      base_codec::Json::Num(more, _) => n = n + more.to_int()
+      _ => ()
+    }
+  }
+  out
+}
+
 /// A chat's agent `key` as its page reads it (`views.ts` `agent(…, forChat)`), and its jobs, of its row (`row_opt`,
 /// `store::session_agent_cards_many`): its detail as held (its summary as listed in it, `session_detail`), else its
 /// summary (as listed, else as held: one column of one row), else as the chat's row (`row`) lists it with the row's

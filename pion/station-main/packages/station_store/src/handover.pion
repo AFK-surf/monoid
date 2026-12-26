@@ -441,8 +441,9 @@ pub fn chat_page(
     return db.all("SELECT * FROM sessions WHERE key = ?1", [target_id])
   }
   if table == "thread_sessions" {
+    // (as they joined: those of one moment are told apart by the order they are written in there)
     return db.all(
-      "SELECT * FROM thread_sessions WHERE thread = ?1 AND session IN (SELECT value FROM json_each(?2))",
+      "SELECT * FROM thread_sessions WHERE thread = ?1 AND session IN (SELECT value FROM json_each(?2)) ORDER BY joined_at, rowid",
       [target_id, base_codec::json_str(json_str_arr(keys))],
     )
   }
@@ -1087,6 +1088,7 @@ fn import_thread_row(
   let existing_idx = find_mapped_thread_idx(next, remote_id)
   if existing_idx >= 0 {
     let _ = catchup_mapped_thread_classification(db, next, existing_idx, r)?
+    take_ever_joined_in_tx(db, next.threads[existing_idx].local_id, r)?
     return Ok(0)
   }
   let mut surf = surface_here(row_str(r, "surface", STILLFAIL_SURFACE), next.connects)
@@ -1218,6 +1220,7 @@ fn import_thread_row(
   match use_existing {
     Some(local_id) => {
       let _ = merge_existing_thread_classification(db, next, local_id, r)?
+      take_ever_joined_in_tx(db, local_id, r)?
       next.threads.push(
         HandoverThreadMap::{
           remote_id: remote_id,

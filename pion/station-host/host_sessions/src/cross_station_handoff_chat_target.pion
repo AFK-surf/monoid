@@ -423,7 +423,7 @@ fn handoff_handle_chat_prepare(
     }
     if reason == "model_change" { handoff_prepare_flags(t,session_key,admit_rt,sess)? }
     let _ = t.run(
-      "UPDATE threads SET title=COALESCE(?1,title), auto_title=?2, auto_title_n=?3, auto_title_changes=?4, project=?5, project_locked=?6, auto_project=?7, tags=?8, links=?9, default_hidden=?10, shown_at=?11, hidden_at=?12, hidden_by=?13, created_by=COALESCE(?14,created_by), created_at=?15 WHERE id=?16",
+      "UPDATE threads SET title=COALESCE(?1,title), auto_title=?2, auto_title_n=?3, auto_title_changes=?4, project=?5, project_locked=?6, auto_project=?7, tags=?8, links=?9, default_hidden=?10, shown_at=?11, hidden_at=?12, hidden_by=?13, created_by=COALESCE(?14,created_by), created_at=?15, ever_joined=COALESCE(?17,ever_joined) WHERE id=?16",
       [
         handoff_json_opt_val(th, "title"), handoff_json_opt_val(th, "auto_title"), handoff_json_opt_val(th, "auto_title_n"),
         sql_db::int64_to_json(handoff_json_i64(th, "auto_title_changes", 0L)),
@@ -432,7 +432,7 @@ fn handoff_handle_chat_prepare(
         handoff_json_opt_val(th, "tags"), handoff_json_opt_val(th, "links"),
         sql_db::int64_to_json(handoff_json_i64(th, "default_hidden", 0L)),
         handoff_json_opt_val(th, "shown_at"), handoff_json_opt_val(th, "hidden_at"), handoff_json_opt_val(th, "hidden_by"),
-        handoff_json_opt_val(th, "created_by"), sql_db::int64_to_json(created_at), sql_db::int64_to_json(tid_out),
+        handoff_json_opt_val(th, "created_by"), sql_db::int64_to_json(created_at), sql_db::int64_to_json(tid_out), handoff_json_opt_val(th, "ever_joined"),
       ],
     )
     // (the stations it may be handed to by itself, as its origin kept them: none from a station from before)

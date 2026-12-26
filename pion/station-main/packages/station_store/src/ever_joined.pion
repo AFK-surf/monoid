@@ -1,0 +1,81 @@
+import "base_codec"
+import "sql_db"
+
+// An agent goes by its number in its chat (`#2`) while another there runs the same model: its place among all who ever
+// joined that chat, in the order `thread_sessions` has them. A session deleted for good leaves no row there, and every
+// one after it would go by the number of the one before. So from the first such deletion on, a chat that others stay in
+// keeps who ever joined it (`threads.ever_joined`), read as its `everJoined`: a JSON array of session keys, and in the
+// place of deleted ones it names no more, how many they were (a number). Whoever joined since comes after them, a session
+// that comes back takes its own number again, and a chat that goes to another station takes them along.
+
+// How many deleted ones a chat names. Of more, the first are only counted: what those said goes by no number then.
+let EVER_JOINED_MOST : Int = 100
+
+fn ever_joined_places(v : String) -> Array[base_codec::Json] {
+  match base_codec::json_parse(v) { Ok(base_codec::Json::Arr(xs)) => xs; _ => [] }
+}
+
+fn is_named_in(places : Array[base_codec::Json], key : String) -> Bool {
+  for p in places { match p { base_codec::Json::Str(s) if s == key => return true; _ => () } }
+  false
+}
+
+fn members_in_order(t : sql_db::Db, tid : Int64) -> Result[Array[String], sql_db::SqlError] {
+  let keys : Array[String] = []
+  for m in t.all("SELECT session FROM thread_sessions WHERE thread = ?1 ORDER BY joined_at, rowid", [sql_db::int64_to_json(tid)])? { keys.push(row_str(m, "session", "")) }
+  Ok(keys)
+}
+
+/// `places` with no more than `EVER_JOINED_MOST` named of those who are not among `stay`.
+fn fewer_named(places : Array[base_codec::Json], stay : Array[String]) -> Array[base_codec::Json] {
+  let gone = fn(p : base_codec::Json) -> Bool { match p { base_codec::Json::Str(s) => !stay.contains(s); _ => false } }
+  let mut over = 0 - EVER_JOINED_MOST
+  for p in places { if gone(p) { over = over + 1 } }
+  if over <= 0 { return places }
+  let out : Array[base_codec::Json] = []
+  let mut counted = 0.0
+  for p in places {
+    match p {
+      base_codec::Json::Num(n, _) => counted = counted + n
+      _ if over > 0 && gone(p) => { over = over - 1; counted = counted + 1.0 }
+      _ => {
+        if counted > 0.0 { out.push(base_codec::json_num(counted)); counted = 0.0 }
+        out.push(p)
+      }
+    }
+  }
+  if counted > 0.0 { out.push(base_codec::json_num(counted)) }
+  out
+}
+
+/// Session `key` is to be deleted for good: who ever joined each of `threads` that others stay in is kept, `key` too.
+fn keep_ever_joined_in_tx(t : sql_db::Db, key : String, threads : Array[Int64]) -> Result[Unit, sql_db::SqlError] {
+  if threads.length() == 0 || !t.has_column("threads", "ever_joined")? { return Ok(()) }
+  for tid in threads {
+    let here = members_in_order(t, tid)?
+    if here.length() < 2 { continue }
+    let kept = match t.first("SELECT ever_joined FROM threads WHERE id = ?1", [sql_db::int64_to_json(tid)])? { Some(r) => row_str(r, "ever_joined", ""); None => continue }
+    let places = ever_joined_places(kept)
+    let stay : Array[String] = []
+    for k in here {
+      if !is_named_in(places, k) { places.push(base_codec::json_str(k)) }
+      if k != key { stay.push(k) }
+    }
+    write_ever_joined(t, tid, base_codec::json_stringify(base_codec::json_arr(fewer_named(places, stay))))?
+  }
+  Ok(())
+}
+
+/// A chat comes to the copy of it this station kept (`tid`): its agents go by the numbers they had where it lived
+/// (`theirs`, its row there), and whoever else is in it here comes after them. (A move given up on leaves them so: they
+/// are its numbers wherever it lives.)
+fn take_ever_joined_in_tx(t : sql_db::Db, tid : Int64, theirs : Map[String, base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
+  let now = row_str(theirs, "ever_joined", "")
+  if ever_joined_places(now).length() == 0 || !t.has_column("threads", "ever_joined")? { return Ok(()) }
+  write_ever_joined(t, tid, now)
+}
+
+fn write_ever_joined(t : sql_db::Db, tid : Int64, now : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run_outflow_thread("UPDATE threads SET ever_joined = ?1 WHERE id = ?2 AND ever_joined IS NOT ?1", [base_codec::json_str(now), sql_db::int64_to_json(tid)], tid)?
+  Ok(())
+}

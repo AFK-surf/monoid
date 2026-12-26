@@ -218,7 +218,9 @@ fn StationEvents::apply_sse_session_removed(
                 sql::SqlResult::Ok(_) => ()
               }
             } else {
-              let next_t = j_set_field(tview, "sessions", base_codec::json_arr(kept_sessions))
+              // (it keeps its place among those who joined, as its station says next, so nobody else goes by its number)
+              let joined = base_codec::json_arr(views::thread_ever_joined(tview))
+              let next_t = j_set_field(j_set_field(tview, "everJoined", joined), "sessions", base_codec::json_arr(kept_sessions))
               match put_thread_in_burst(b, self.station, next_t, Some(listed)) {
                 sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
                 sql::SqlResult::Ok(_) => ()
