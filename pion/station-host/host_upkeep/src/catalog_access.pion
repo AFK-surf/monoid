@@ -71,6 +71,8 @@ struct CatalogLockOpStats {
   mut window_start_ms : Int64
   mut count : Int
   mut max_ms : Int64
+  mut over_5s : Int
+  mut over_30s : Int
   mut write_idx : Int
   samples : Array[Int64]
 }
@@ -97,11 +99,15 @@ fn catalog_lock_stats_drain_entry(op_word : String, s : CatalogLockOpStats, now 
   " p50_ms=" + p50.to_string() +
   " p95_ms=" + p95.to_string() +
   " p99_ms=" + p99.to_string() +
-  " max_ms=" + s.max_ms.to_string()
+  " max_ms=" + s.max_ms.to_string() +
+  " over_5s=" + s.over_5s.to_string() +
+  " over_30s=" + s.over_30s.to_string()
   s.has_start = false
   s.window_start_ms = 0L
   s.count = 0
   s.max_ms = 0L
+  s.over_5s = 0
+  s.over_30s = 0
   s.write_idx = 0
   s.samples.clear()
   msg
@@ -114,7 +120,7 @@ fn catalog_lock_stats_record(op : String, held_ms : Int64, now : Int64, window_m
       Some(existing) => existing
       None => {
         let created = CatalogLockOpStats::{
-          has_start: false, window_start_ms: 0L, count: 0, max_ms: 0L, write_idx: 0, samples: [],
+          has_start: false, window_start_ms: 0L, count: 0, max_ms: 0L, over_5s: 0, over_30s: 0, write_idx: 0, samples: [],
         }
         m.set(op_word, created)
         created
@@ -127,6 +133,8 @@ fn catalog_lock_stats_record(op : String, held_ms : Int64, now : Int64, window_m
     let h = if held_ms < 0L { 0L } else { held_ms }
     s.count += 1
     if h > s.max_ms { s.max_ms = h }
+    if h >= 5000L { s.over_5s += 1 }
+    if h >= 30000L { s.over_30s += 1 }
     if s.samples.length() < catalog_lock_stats_max_samples {
       s.samples.push(h)
     } else {

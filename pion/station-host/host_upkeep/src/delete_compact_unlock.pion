@@ -383,19 +383,54 @@ fn dcu_pre_compact_one(
   }), warm_err))
 }
 
+fn dcu_staged_has_changed_due(
+  cat : Catalog,
+  staged : Array[StagedCompact],
+  now : Int64,
+  force : Bool,
+) -> Result[Bool, String] {
+  for s in staged {
+    let cur = match cat.get(s.d_key)? {
+      Some(v) => v
+      None => continue
+    }
+    if !catalog_dirty_row_due(cur, now, force)? { continue }
+    if cur != s.d_row { return Ok(true) }
+    for b in s.new_bundles {
+      if cat.retired.contains(b.path) || cat.previous.contains(b.path) { return Ok(true) }
+    }
+    if cat.bundle_matches(s.old_dir, s.old_locator)? != s.live_mask { return Ok(true) }
+  }
+  Ok(false)
+}
+
 fn dcu_apply_staged_compacts(
   cat : Catalog,
   staged : Array[StagedCompact],
   adopted_uploads : Array[String],
+  skipped_changed : Option[Array[String]] = None,
 ) -> Result[Unit,String] {
   for s in staged {
-    if cat.get(s.d_key)? != Some(s.d_row) { continue }
+    match cat.get(s.d_key)? {
+      Some(cur) if cur == s.d_row => ()
+      Some(_) => {
+        if let Some(arr) = skipped_changed { arr.push(s.d_key) }
+        continue
+      }
+      None => continue
+    }
     let mut blocked = false
     for b in s.new_bundles {
       if cat.retired.contains(b.path) || cat.previous.contains(b.path) { blocked = true; break }
     }
-    if blocked { continue }
-    if cat.bundle_matches(s.old_dir, s.old_locator)? != s.live_mask { continue }
+    if blocked {
+      if let Some(arr) = skipped_changed { arr.push(s.d_key) }
+      continue
+    }
+    if cat.bundle_matches(s.old_dir, s.old_locator)? != s.live_mask {
+      if let Some(arr) = skipped_changed { arr.push(s.d_key) }
+      continue
+    }
     for b in s.new_bundles {
       cat.allocated.set(b.path, true)
       cat.uploaded(b.path, b.proof)?

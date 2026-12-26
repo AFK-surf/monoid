@@ -1,0 +1,463 @@
+// Unified in-lock S3 request matrix tests (zero sleep):
+// 1. Steady-state live_publish_commit: 0 locked probe RTTs, 0 locked deletes, unlocked delete
+//    failure recovery, and identity-scoped probe cache reset.
+// 2. compact under v:pending + unwarmed dirty, and under same-key d: content change: 0 locked repack.
+// 3. Retry exhaustion yields cleanly in compact and delete_batch without locked bulk writes.
+// 4. Fault matrix (503, 404 concurrent page swap, 416 / short 206 truncated pack, uncertain commit).
+// 5. catalog_access over_5s / over_30s exact counters across ring overflow and window reset.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+struct ClmCounts {
+  mut locked_probe : Int
+  mut unlocked_probe : Int
+  mut locked_delete : Int
+  mut unlocked_delete : Int
+  mut locked_bundle_put : Int
+  mut locked_idx_put : Int
+}
+
+fn ClmCounts::new() -> ClmCounts {
+  ClmCounts::{
+    locked_probe: 0,
+    unlocked_probe: 0,
+    locked_delete: 0,
+    unlocked_delete: 0,
+    locked_bundle_put: 0,
+    locked_idx_put: 0,
+  }
+}
+
+fn ClmCounts::reset(self : ClmCounts) -> Unit {
+  self.locked_probe = 0
+  self.unlocked_probe = 0
+  self.locked_delete = 0
+  self.unlocked_delete = 0
+  self.locked_bundle_put = 0
+  self.locked_idx_put = 0
+}
+
+fn clm_is_delete(method : String, url : String) -> Bool {
+  method == "DELETE" || (method == "POST" && url.contains("delete="))
+}
+
+fn clm_record(c : ClmCounts, bucket : String, method : String, url : String) -> Unit {
+  let key = dcu_url_key(bucket, url)
+  let locked = catalog_write_locks_held() > 0
+  if key.ends_with(".probe") {
+    if locked { c.locked_probe += 1 } else { c.unlocked_probe += 1 }
+  }
+  if clm_is_delete(method, url) {
+    if locked { c.locked_delete += 1 } else { c.unlocked_delete += 1 }
+  }
+  if locked && method == "PUT" {
+    if key.contains("/objects/bundle/") { c.locked_bundle_put += 1 }
+    if w8b_is_idx_enc(key) { c.locked_idx_put += 1 }
+  }
+}
+
+test "matrix: steady-state live_publish_commit has 0 locked probe RTTs and 0 locked deletes" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("clm-steady")
+  lpv_write_config(rig)
+  let b0 = rig.write_batch(1L, 1L, "clm-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "clm")
+  let b1 = rig.write_batch(2L, 2L, "clm-b1", 128)
+  let b2 = rig.write_batch(3L, 3L, "clm-b2", 128)
+  let b3 = rig.write_batch(4L, 4L, "clm-b3", 128)
+  let h1 = test_head(4L, [b0], packs.files.copy())
+  let h2 = test_head(5L, [b0, b1], packs.files.copy())
+  let h3 = test_head(6L, [b0, b1, b2], packs.files.copy())
+  let h4 = test_head(7L, [b0, b1, b2, b3], packs.files.copy())
+  let stamp = rig.stamp()
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-clm-1", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let counts = ClmCounts::new()
+  let mut fail_unlocked_delete = false
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let send = fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    clm_record(counts, rig.target.bucket, method, url)
+    if fail_unlocked_delete && catalog_write_locks_held() == 0 && clm_is_delete(method, url) {
+      return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "busy".to_bytes() })
+    }
+    base_send(method, url, headers, body)
+  }
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    // Round 1: initial probe runs unlocked before acquiring catalog write lock.
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    debug_assert(state.done == head_said(h1), "r1 synced")
+    debug_assert(counts.locked_probe == 0 && counts.unlocked_probe >= 3,
+      "r1 must probe unlocked only: locked=" + counts.locked_probe.to_string() + " unlocked=" + counts.unlocked_probe.to_string())
+    debug_assert(counts.locked_delete == 0, "r1 must have 0 locked deletes")
+    let (_, held1) = rig.held()
+    let head1_key = held1.key
+    debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(head1_key), "head1 present after r1")
+
+    // Round 2: same binding -> 0 probe RTTs (unlocked or locked), 0 locked deletes, unlocked deletes clean head1.
+    counts.reset()
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h2, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    debug_assert(state.done == head_said(h2), "r2 synced")
+    debug_assert(counts.locked_probe == 0 && counts.unlocked_probe == 0,
+      "r2 must hit probe cache: locked=" + counts.locked_probe.to_string() + " unlocked=" + counts.unlocked_probe.to_string())
+    debug_assert(counts.locked_delete == 0 && counts.unlocked_delete > 0,
+      "r2 must delete retired objects unlocked only: locked=" + counts.locked_delete.to_string() + " unlocked=" + counts.unlocked_delete.to_string())
+    debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(head1_key), "head1 deleted unlocked after r2")
+
+    // Round 3: unlocked delete failure fails closed and must NOT advance done or confirm deleted keys.
+    let (_, held2) = rig.held()
+    let head2_key = held2.key
+    counts.reset()
+    fail_unlocked_delete = true
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h3, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    debug_assert(state.done == head_said(h2) && state.tries == 1,
+      "r3 must fail closed on unlocked delete 503: done=" + state.done + " tries=" + state.tries.to_string())
+    debug_assert(rig.bucket.objects_in(rig.target.bucket).contains(head2_key), "head2 remains until next commit cleans it")
+
+    // Round 4: next commit sees unconfirmed previous keys and deletes head2 safely.
+    fail_unlocked_delete = false
+    counts.reset()
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h4, rig.target, state, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    debug_assert(state.done == head_said(h4), "r4 synced")
+    debug_assert(counts.locked_delete >= 1, "r4 must delete unconfirmed previous keys from failed r3")
+    debug_assert(counts.unlocked_delete > 0, "r4 must delete its own retired objects unlocked")
+    debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(head2_key), "head2 cleaned by r4 recovery")
+
+    // Fresh S3Keeping (identity change) must re-probe unlocked with 0 locked probes.
+    let state_new = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-clm-2", clock_now_ms(w), clock_monotonic_us() / 1000L)
+    counts.reset()
+    s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h4, rig.target, state_new, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send))
+    debug_assert(counts.locked_probe == 0 && counts.unlocked_probe >= 1,
+      "rebuilt S3Keeping must re-probe unlocked: locked=" + counts.locked_probe.to_string() + " unlocked=" + counts.unlocked_probe.to_string())
+    exports.close()
+  })
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.close()
+}
+
+test "matrix: compact retries unlocked under v:pending + unwarmed dirty with 0 locked repack" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, shared_sha, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let (d_key, d_val, _) = hf5_reset_non_due_dirty(rig, t)
+  let dp = d_val.split(" ")
+  let due_val = dp[0] + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
+  let bundles_before = archive_bundle_keys(rig.bucket.objects)
+
+  let mut injected = false
+  let mut in_side = false
+  let mut r1_lock = false
+  let mut r2 = false
+  let counts = ClmCounts::new()
+  let mut r1_bundle_io = 0
+  let mut r1_idx_put = 0
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !in_side && !injected && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      injected = true
+      in_side = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(sc.set("w:" + old_blob(sc, "clm-legacy"), Some("1")))
+      live_ok(sc.set("v:pending", Some("1")))
+      live_ok(sc.set(d_key, Some(due_val)))
+      live_ok(sc.commit([], rig.now_ref[0]))
+      in_side = false
+    }
+    if !in_side && injected {
+      clm_record(counts, "kept", method, url)
+      if catalog_write_locks_held() > 0 && !r2 {
+        r1_lock = true
+        if key.contains("/objects/bundle/") { r1_bundle_io += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r1_idx_put += 1 }
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(injected && r2, "v:pending + unwarmed dirty must retry unlocked")
+  debug_assert(r1_bundle_io == 0 && r1_idx_put == 0,
+    "r1 must yield before work: bundle_io=" + r1_bundle_io.to_string() + " idx_put=" + r1_idx_put.to_string())
+  debug_assert(counts.locked_bundle_put == 0,
+    "must perform 0 locked bundle repacks, got " + counts.locked_bundle_put.to_string())
+  debug_assert(!rig.bucket.objects.contains(old_pack), "old dirty pack deleted")
+  let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vc.entries("d:")).length() == 0, "dirty marker cleared")
+  let ref_key = live_ok(vc.get("c:" + shared_sha)).unwrap_or("")
+  debug_assert(live_ok(vc.read_small(ref_key)) == "dcu-shared-small-live-item".to_bytes(), "shared item intact")
+  debug_assert(archive_bundle_keys(rig.bucket.objects).length() == bundles_before.length(), "0 orphan bundles")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "matrix: compact retries unlocked on same-key d: content change with 0 locked repack" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, shared_sha, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let init_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let d_rows = live_ok(init_cat.entries("d:"))
+  debug_assert(d_rows.length() == 1, "one dirty row")
+  let d_key = d_rows[0].0
+  let dp = d_rows[0].1.split(" ")
+  let mutated_d_val = (rig.now_ref[0] - 72000002L).to_string() + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
+  let bundles_before = archive_bundle_keys(rig.bucket.objects)
+
+  let mut staged_bundle = ""
+  let mut in_side = false
+  let counts = ClmCounts::new()
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side { clm_record(counts, "kept", method, url) }
+    let resp = base_send(method, url, headers, body)
+    if staged_bundle == "" && !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/bundle/") {
+      staged_bundle = key
+      in_side = true
+      let _ = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+        sc.set(d_key, Some(mutated_d_val))?
+        sc.commit([], rig.now_ref[0] + 1L)
+      }, try_only=true, op="mutate_d_row"))
+      in_side = false
+    }
+    resp
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], true, workspace="ws"))
+  debug_assert(staged_bundle != "" && !rig.bucket.objects.contains(staged_bundle), "rejected staged bundle deleted")
+  debug_assert(counts.locked_bundle_put == 0,
+    "same-key d: mutation must retry unlocked (0 locked bundle PUTs), got " + counts.locked_bundle_put.to_string())
+  debug_assert(!rig.bucket.objects.contains(old_pack), "old dirty pack deleted")
+  let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vc.entries("d:")).length() == 0, "dirty row cleared")
+  let ref_key = live_ok(vc.get("c:" + shared_sha)).unwrap_or("")
+  debug_assert(live_ok(vc.read_small(ref_key)) == "dcu-shared-small-live-item".to_bytes(), "shared item intact")
+  debug_assert(archive_bundle_keys(rig.bucket.objects).length() == bundles_before.length(), "0 orphan bundles")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "matrix: compact and delete_batch yield cleanly on retry exhaustion" (w : World) {
+  station_sys::set_world(w)
+  // Part A: compact with persistent same-key d: mutation across all 4 attempts yields cleanly.
+  let rig = CaRig::new()
+  let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let init_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let d_row0 = live_ok(init_cat.entries("d:"))[0]
+  let dp = d_row0.1.split(" ")
+  let mut seq = 1L
+  let mut in_side = false
+  let mut injected = 0
+  let counts = ClmCounts::new()
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side { clm_record(counts, "kept", method, url) }
+    let resp = base_send(method, url, headers, body)
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/bundle/") {
+      injected += 1
+      seq += 1L
+      in_side = true
+      let next_val = (rig.now_ref[0] - 72000000L - seq).to_string() + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
+      let _ = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
+        let sc = rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN)?
+        sc.set(d_row0.0, Some(next_val))?
+        sc.commit([], rig.now_ref[0] + seq)
+      }, try_only=true, op="bump_d"))
+      in_side = false
+    }
+    resp
+  }, fn() {})
+  let bg_res = cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws")
+  debug_assert(bg_res.is_ok(), "non-force compact yields cleanly with Ok")
+  debug_assert(injected == 4 && counts.locked_bundle_put == 0 && counts.locked_idx_put == 0,
+    "bg exhaustion: inj=" + injected.to_string() + " bput=" + counts.locked_bundle_put.to_string() + " idx=" + counts.locked_idx_put.to_string())
+  injected = 0
+  counts.reset()
+  let force_res = cloud.compact(rig.db, rig.now_ref[0], true, workspace="ws")
+  debug_assert(force_res == Err(catalog_busy), "force compact yields catalog_busy on exhaustion")
+  debug_assert(injected == 4 && counts.locked_bundle_put == 0 && counts.locked_idx_put == 0,
+    "force exhaustion: inj=" + injected.to_string() + " bput=" + counts.locked_bundle_put.to_string() + " idx=" + counts.locked_idx_put.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+
+  // Part B: delete_batch with contended + prewrite_aborted across all 3 attempts returns catalog_busy.
+  let rig_d = CaRig::new()
+  let (_, _, _) = rig_d.add_archived("s-del", 1L, 1000L, "rt-del")
+  rig_d.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let seeded = live_ok(rig_d.cloud().upkeep(rig_d.db, rig_d.now_ref[0]))
+  debug_assert(seeded.sealed == 1, "sealed s-del")
+  let td = rig_d.cloud().targets(true)[0]
+  let recs = live_ok(catalog_sql(station_store::cloud_receipts(rig_d.db, "s-del")))
+  debug_assert(recs.length() == 1, "one receipt")
+  let r0 = recs[0]
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    rig_d.db, td.id, "ws", CA_ORIGIN, r0.conversation_key, r0.archive_id, r0.manifest_key,
+    r0.manifest_sha256, r0.conversation_key, "[]", rig_d.now_ref[0], target_scope=delete_target_scope(td),
+  )))
+  let queued = live_ok(catalog_sql(station_store::cloud_delete_queue_list(rig_d.db, limit=10, ready_only=true)))
+  debug_assert(queued.length() == 1, "one queued delete")
+  let mut d_in_side = false
+  let mut d_locked_puts = 0
+  let mut d_attempts_seen = 0
+  let d_base = rig_d.bucket.send("kept")
+  let d_cloud = esu_cloud_with_hooks(rig_d, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !d_in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "busy".to_bytes() })
+    }
+    if !d_in_side && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      d_attempts_seen += 1
+      d_in_side = true
+      catalog_note_mod(td, "ws", CA_ORIGIN)
+      d_in_side = false
+    }
+    if !d_in_side && catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      d_locked_puts += 1
+    }
+    d_base(method, url, headers, body)
+  }, fn() {})
+  let failed : Map[Int64, String] = Map::new()
+  let d_res = d_cloud.delete_batch(rig_d.db, queued, failed)
+  debug_assert(d_res == Err(catalog_busy), "delete_batch exhaustion returns catalog_busy")
+  debug_assert(d_attempts_seen == 3 && d_locked_puts == 0,
+    "delete_batch exhaustion: attempts=" + d_attempts_seen.to_string() + " locked_puts=" + d_locked_puts.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_d.db.close()
+  ca_cleanup(rig_d.root)
+}
+
+test "matrix: fault propagation (503, 404 swap, 416/short 206, uncertain commit) fails closed" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("clm-faults")
+  lpv_write_config(rig)
+  let b0 = rig.write_batch(1L, 1L, "clm-f0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "clmf")
+  let h1 = test_head(4L, [b0], packs.files.copy())
+  let stamp = rig.stamp()
+  let handle = rw3_make_handle(rig.root)
+  let base_send = rig.bucket.send(rig.target.bucket)
+
+  // 1) 503 during unlocked probe fails closed with 0 locked operations.
+  let state_503 = s3_keeping_new(handle.s3.retry_gate, "w1", rig.target, "id-503", clock_now_ms(w), clock_monotonic_us() / 1000L)
+  let mut locked_ops_503 = 0
+  let send_503 = fn(method : String, url : String, _h : Map[String, String], _b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if catalog_write_locks_held() > 0 { locked_ops_503 += 1 }
+    if method == "GET" && url.contains(".probe") {
+      return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "down".to_bytes() })
+    }
+    Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "down".to_bytes() })
+  }
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    handle.s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h1, rig.target, state_503, "w1\ntest", 0.0, station_replica::Pace::new(), stamp=stamp, send=Some(send_503))
+    debug_assert(state_503.tries == 1 && state_503.done == "" && locked_ops_503 == 0, "503 fails closed unlocked")
+    exports.close()
+  })
+
+  // 2) 416 and short 206 truncated range fail closed with bounded single request.
+  let mut range_calls = 0
+  let c_416 = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, fn(_m, _u, _h, _b) {
+    range_calls += 1
+    Ok(station_replica::S3HttpResponse::{ status: 416, headers: Map::new(), body: "bad".to_bytes() })
+  })
+  debug_assert(c_416.get_range("pfx/obj.enc", Some(0L), 16, None).is_err() && range_calls == 1, "416 fails closed")
+  let c_short = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, fn(_m, _u, _h, _b) {
+    let hs : Map[String, String] = Map::new()
+    hs.set("content-range", "bytes 0-15/100")
+    hs.set("etag", "\"v1\"")
+    Ok(station_replica::S3HttpResponse::{ status: 206, headers: hs, body: "short".to_bytes() })
+  })
+  debug_assert(c_short.get_range("pfx/obj.enc", Some(0L), 16, Some("\"v1\"")).is_err(), "short 206 fails closed")
+
+  // 3) 404 persistent concurrent page swap fails closed (no infinite loop).
+  let ok_cat = rig.open()
+  let root_id = match ok_cat.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  debug_assert(root_id != "", "seed root exists")
+  let mut idx_gets = 0
+  let c_404 = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, fn(m, u, h, b) {
+    if m == "GET" && dcu_url_key(rig.target.bucket, u).ends_with("/idx/" + root_id + ".enc") {
+      idx_gets += 1
+      return Ok(station_replica::S3HttpResponse::{ status: 404, headers: Map::new(), body: Bytes::new(0) })
+    }
+    base_send(m, u, h, b)
+  })
+  debug_assert(Catalog::open(c_404, "w1", ORIGIN, None).is_err() && idx_gets <= 4,
+    "persistent 404 fails closed without looping: gets=" + idx_gets.to_string())
+
+  // 4) Uncertain commit (lost response after fence PUT landed on S3) preserves objects and leaks no lock.
+  let acc = live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig.target)))
+  let mut lost_once = false
+  let mut fence_landed = false
+  let mut deleted_after_lost = 0
+  let c_unc = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, fn(m, u, h, b) {
+    let key = dcu_url_key(rig.target.bucket, u)
+    if lost_once && clm_is_delete(m, u) { deleted_after_lost += 1 }
+    if !lost_once && m == "PUT" && key.ends_with("/fence.enc") {
+      let _ = base_send(m, u, h, b)
+      fence_landed = true
+      lost_once = true
+      return Err("simulated connection reset")
+    }
+    base_send(m, u, h, b)
+  })
+  let u_cat = live_ok(Catalog::open(c_unc, "w1", ORIGIN, Some(acc)))
+  live_ok(u_cat.set("x:" + crypto::sha256_hex("uncertain".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
+  let u_res = u_cat.commit([], 1700000001000L, defer_delete=true)
+  debug_assert(fence_landed && u_res.is_err() && deleted_after_lost == 0,
+    "uncertain commit fails closed without deleting objects: landed=" + fence_landed.to_string() + " del=" + deleted_after_lost.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.close()
+}
+
+test "matrix: catalog_access over_5s and over_30s stay exact across drain and reset" {
+  let t = cwl_target()
+  CATALOG_LOCK_STATS.with_lock(fn(m) { m.clear() })
+  let clock : Array[Int64] = [0L]
+  let logs : Array[String] = []
+  let now = fn() -> Int64 { clock[0] }
+  let log_fn = fn(line : String) { logs.push(line) }
+  let durs = [4999L, 5000L, 29999L, 30000L]
+  for dur in durs {
+    let _ = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Int, String] {
+      clock[0] = clock[0] + dur
+      Ok(0)
+    }, op="clm_thresh", now_ms=now, log=log_fn, stats_window_ms=1000000L)
+  }
+  for _ in 0..<600 {
+    let _ = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Int, String] {
+      clock[0] = clock[0] + 1L
+      Ok(0)
+    }, op="clm_thresh", now_ms=now, log=log_fn, stats_window_ms=1000000L)
+  }
+  flush_catalog_lock_stats(now_ms=now, log=log_fn)
+  let mut stats_line = ""
+  for line in logs {
+    if line.starts_with("INFO: catalog lock stats ") && line.contains("op=clm_thresh ") { stats_line = line }
+  }
+  debug_assert(stats_line.contains(" count=604 ") && stats_line.contains(" over_5s=3 over_30s=1"),
+    "exact threshold counts across ring overflow: " + stats_line)
+  logs.clear()
+  let _ = with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Int, String] {
+    clock[0] = clock[0] + 10L
+    Ok(0)
+  }, op="clm_thresh", now_ms=now, log=log_fn, stats_window_ms=1000000L)
+  flush_catalog_lock_stats(now_ms=now, log=log_fn)
+  let mut reset_line = ""
+  for line in logs {
+    if line.starts_with("INFO: catalog lock stats ") && line.contains("op=clm_thresh ") { reset_line = line }
+  }
+  debug_assert(reset_line.contains(" count=1 ") && reset_line.contains(" over_5s=0 over_30s=0"),
+    "counters must reset on drain: " + reset_line)
+  CATALOG_LOCK_STATS.with_lock(fn(m) { m.clear() })
+}

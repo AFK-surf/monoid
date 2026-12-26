@@ -407,6 +407,18 @@ fn Copies::close_ledger_progress(
   Ok(CloseLedger::{ slots, pending })
 }
 
+fn s3_probe_unlocked(sink : station_replica::ReplicaSink, ws : String, origin : String) -> Result[Unit, S3Failure] {
+  match station_replica::S3Fence::from_sink(sink, ws, origin, ca_nonce) {
+    Ok(fence) => match fence.ensure_conditions_probed() {
+      Ok(()) => Ok(())
+      Err(station_replica::S3ErrorKind::Offline) => Err(S3Failure::{ why: s3_error_text(station_replica::S3ErrorKind::Offline), reason: "offline" })
+      Err(station_replica::S3ErrorKind::Cancelled) => Err(s3_failed(S3_STOPPED))
+      Err(e) => Err(s3_failed(s3_error_text(e)))
+    }
+    Err(e) => Err(s3_failed(s3_error_text(e)))
+  }
+}
+
 fn live_sync(
   w : World, real : String, level : S3Level, head : station_replica::Head, stamp : String, exports : host_runtime::BoundedChan[ExportAsk],
   published : (Int64) -> Unit, refresh : (Int64) -> Unit,

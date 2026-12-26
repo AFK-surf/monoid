@@ -319,6 +319,7 @@ fn Catalog::clone_readonly_snapshot(self : Catalog) -> Catalog {
     opened_replay_slot: "",
     frame: "",
     plain: Bytes::new(0),
+    deferred_delete: None,
     last_stats: CatalogCommitStats::new(),
   }
   snap.seed_packs(self)

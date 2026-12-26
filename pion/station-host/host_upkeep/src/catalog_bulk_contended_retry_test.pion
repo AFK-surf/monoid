@@ -630,7 +630,7 @@ test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, c
   rig_s.db.close()
   ca_cleanup(rig_s.root)
 
-  // 3) compact hits attempt == 3 cap then falls back and commits.
+  // 3) compact hits attempt == 3 cap then yields cleanly (no locked bulk S3 repack/page writes).
   let rig_c = CaRig::new()
   let (t_c, _, _, _, old_pack_c, _, _) = dcu_seed_split_fixture(rig_c, true, false)
   let orphans_c = w8d_seed_aged_orphans(rig_c, t_c, cap_buckets, "cap-c-orph")
@@ -669,13 +669,13 @@ test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, c
   }, fn() {})
   live_ok(cloud_c.compact(rig_c.db, rig_c.now_ref[0], false, workspace="ws"))
   debug_assert(c_muts == 4, "expected compact cap rounds=4, got " + c_muts.to_string())
-  debug_assert(!rig_c.bucket.objects.contains(old_pack_c), "capped compact must retire old dirty pack")
-  for op in orphans_c { debug_assert(!rig_c.bucket.objects.contains(op), "capped compact must retire aged orphan: " + op) }
+  debug_assert(rig_c.bucket.objects.contains(old_pack_c), "exhausted background compact must yield instead of repacking under lock")
+  for op in orphans_c { debug_assert(rig_c.bucket.objects.contains(op), "exhausted background compact must keep aged orphan until next round: " + op) }
   w8d_assert_no_orphan_idx(live_ok(rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN)), rig_c.bucket.objects, c_pw_puts, "cap compact")
   rig_c.db.close()
   ca_cleanup(rig_c.root)
 
-  // 4) delete_batch hits attempt == 2 cap then falls back and commits.
+  // 4) delete_batch hits attempt == 2 cap then yields catalog_busy (no locked bulk S3 writes).
   let rig_d = CaRig::new()
   let (t_d, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_d, false, false)
   let (r_d, queued_d) = w8d_seed_multi_bucket_delete(rig_d, t_d, cap_buckets, "cap-d-mb")
@@ -711,10 +711,10 @@ test "wave8d: anti-starvation cap commits cleanly on live_publish, seal_batch, c
     }
     base_d(method, url, h, body)
   }, fn() {})
-  live_ok(cloud_d.delete_batch(rig_d.db, queued_d, Map::new(), try_only=false))
+  debug_assert(cloud_d.delete_batch(rig_d.db, queued_d, Map::new(), try_only=false) == Err(catalog_busy), "exhausted delete_batch must yield catalog_busy")
   debug_assert(d_muts == 3, "expected delete_batch cap rounds=3, got " + d_muts.to_string())
   let verify_d = live_ok(rig_d.cloud().catalog(rig_d.db, t_d, "ws", CA_ORIGIN))
-  debug_assert(live_ok(verify_d.get(r_d.manifest_key)).is_none(), "capped delete_batch deleted manifest")
+  debug_assert(live_ok(verify_d.get(r_d.manifest_key)).is_some(), "exhausted delete_batch keeps manifest for next round")
   w8d_assert_no_orphan_idx(verify_d, rig_d.bucket.objects, d_pw_puts, "cap delete")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   rig_d.db.close()
