@@ -22,6 +22,7 @@ struct CommaProvider {
   mut generation : Int64
   mut me : Option[sync::CloudMe]
   mut reread : Option[effect::Fiber[Unit]]
+  mut retry_needed : Bool
   mut retry : Int
   signouts : Array[(Int64, String)]
   streams : Map[String, CommaWatchedStream]
@@ -33,7 +34,7 @@ struct CommaProvider {
 }
 
 fn CommaProvider::new(options : CommaOptions) -> CommaProvider {
-  CommaProvider::{ options: options, initializing: true, identifying: false, reading_me: false, account_loaded: false, identify_again: false, generation: 1L, me: None, reread: None, retry: 0, signouts: [], streams: Map::new(), opening: Map::new(), credentials: Map::new(), owed: Map::new() }
+  CommaProvider::{ options: options, initializing: true, identifying: false, reading_me: false, account_loaded: false, identify_again: false, generation: 1L, me: None, reread: None, retry_needed: false, retry: 0, signouts: [], streams: Map::new(), opening: Map::new(), credentials: Map::new(), owed: Map::new() }
 }
 
 fn CommaProvider::cancel_reread(self : CommaProvider) -> Unit {
@@ -131,6 +132,8 @@ fn comma_unmount(sess : RuntimeSession, comma : CommaProvider, sub : String) -> 
     Err(e) => log_runtime_warn(e)
   }
   comma.stop()
+  comma.identify_again = false
+  comma.retry_needed = false
   sess.accounts.clear()
   sess.core.auth_store.accounts.clear()
   sess.core.account_sessions.remove(sub)
@@ -162,6 +165,7 @@ fn comma_counted_account(sess : RuntimeSession, comma : CommaProvider, me : sync
   for ws in comma.streams.keys() { if !kept.contains(ws) { removed = true } }
   if removed { comma.stop() }
   comma.cancel_reread()
+  comma.retry_needed = false
   comma.retry = 0
   comma.me = Some(me)
   emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
@@ -181,6 +185,7 @@ fn comma_identify(sess : RuntimeSession, comma : CommaProvider) -> Unit {
     return
   }
   comma.cancel_reread()
+  comma.retry_needed = false
   comma.identifying = true
   comma.reading_me = true
   let gen = comma.generation
@@ -192,8 +197,12 @@ fn comma_identify(sess : RuntimeSession, comma : CommaProvider) -> Unit {
       comma.identifying = false
       let before_gen = comma.generation
       comma_continue(sess, comma)
-      if retry && !sess.stopped && !comma.identifying && comma.generation == before_gen {
-        comma_retry(sess, comma)
+      if retry && !sess.stopped {
+        if !comma.identifying && comma.generation == before_gen {
+          comma_retry(sess, comma)
+        } else if comma.identifying && !comma.reading_me && comma_account_now(sess).is_some() {
+          comma.retry_needed = true
+        }
       }
       let _ = drain_and_emit(sess)
     }
@@ -271,7 +280,12 @@ fn comma_signout_finished(sess : RuntimeSession, comma : CommaProvider, waiting 
       Err(e) => emit_call_err(sess, id, "storage_error", e)
     }
   }
+  let before_gen = comma.generation
   comma_continue(sess, comma)
+  if comma.retry_needed && !sess.stopped && !comma.identifying && comma.generation == before_gen && comma_account_now(sess).is_some() {
+    comma.retry_needed = false
+    comma_retry(sess, comma)
+  }
 }
 
 fn comma_signout_targets(sess : RuntimeSession, pending : Array[(Int64, String)], active : Option[String]) -> Array[Int64] {
@@ -332,8 +346,11 @@ fn comma_continue(sess : RuntimeSession, comma : CommaProvider) -> Unit {
     }
     let waiting = comma_signout_targets(sess, pending, active)
     if waiting.length() > 0 {
-      // Fence a pending identify before waiting for the sign-out marker write.
+      // Fence a pending identify or armed retry before waiting for the sign-out marker write.
+      let needed_retry = comma.reading_me || comma.reread.is_some()
       if comma.reading_me { comma.stop() }
+      comma.cancel_reread()
+      if needed_retry { comma.retry_needed = true }
       comma.identifying = true
       comma.identify_again = false
       comma_forget_k(sess, comma, fn(result : Result[Unit, String]) -> Unit {
