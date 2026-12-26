@@ -1016,8 +1016,10 @@ function RenameTasks {
   try {
     foreach ($one in $olds) {
       $to = $wanted + $one.suffix
-      if (Get-ScheduledTask -TaskName $to -ErrorAction SilentlyContinue) { continue }
       $xml = Export-ScheduledTask -TaskName ($before + $one.suffix) -ErrorAction Stop
+      # (one made as administrator is not this script's to let go of without those rights: refused here, before there are two)
+      Register-ScheduledTask -TaskName ($before + $one.suffix) -Xml $xml -Force -ErrorAction Stop | Out-Null
+      if (Get-ScheduledTask -TaskName $to -ErrorAction SilentlyContinue) { continue }
       Register-ScheduledTask -TaskName $to -Xml ([regex]::Replace($xml, '<URI>[^<]*</URI>', '<URI>\\' + $to + '</URI>')) -ErrorAction Stop | Out-Null
       $made += $to
     }

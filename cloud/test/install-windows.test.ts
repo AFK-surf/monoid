@@ -571,6 +571,9 @@ test("a ~/.stillfail station on monoid's cloud has its tasks renamed as they are
       { name: "another station's", before: "$tasks['still.fail station'].Arguments = 'run --data elsewhere'", after: kept, task: "still.fail station", left: false },
       { name: "the name taken", before: "Put 'monoid station' 'theirs' ''", after: { ...kept, "monoid station": xml("monoid station") }, task: "still.fail station", left: false },
       { name: "refused", before: "$refuse = 'register:monoid station'", after: kept, task: "still.fail station", left: false },
+      // (made as administrator, by an update without those rights: not two of each, nor every update after by this script)
+      { name: "the old an administrator's", before: "$refuse = 'register:still.fail station'", after: kept, task: "still.fail station", left: false },
+      { name: "rescue's old an administrator's", before: "$refuse = 'register:still.fail station rescue'", after: kept, task: "still.fail station", left: false },
       { name: "rescue's refused", before: "$refuse = 'register:monoid station rescue'", after: kept, task: "still.fail station", left: false },
       { name: "directories written another way", before: "$tasks['still.fail station'].Arguments = 'run --app a/b --data \"C:\\d\\\\\"'; $arguments = 'run --app a\\b --data \"C:/d\"'; $tasks['still.fail station rescue'].Arguments = 'run --data \"' + $data.Replace('/', '\\') + '\\\"'", after: both, task: "monoid station", left: false, json: "monoid station" },
       { name: "another station's directory, a longer one", before: "$tasks['still.fail station'].Arguments = 'run --app a --data d-b'", after: kept, task: "still.fail station", left: false },
@@ -593,7 +596,7 @@ test("a ~/.stillfail station on monoid's cloud has its tasks renamed as they are
           "function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($tasks.ContainsKey($TaskName)) { return [pscustomobject]@{ TaskName = $TaskName; Actions = @([pscustomobject]$tasks[$TaskName]) } }; if ($ErrorAction -eq 'Stop') { throw 'no such task' } }",
           "function Export-ScheduledTask { param($TaskName, $ErrorAction) return $tasks[$TaskName].Xml }",
           // (what it runs is the XML's, which here says none: that of the task it was exported from)
-          "function Register-ScheduledTask { param($TaskName, $Xml, $ErrorAction) if ($refuse -eq ('register:' + $TaskName)) { throw 'Access is denied.' }; $from = $TaskName.Replace('monoid', 'still.fail'); $tasks[$TaskName] = @{ Execute = $tasks[$from].Execute; Arguments = $tasks[$from].Arguments; Xml = $Xml }; [void]$log.Add('+' + $TaskName); return 'registered' }",
+          "function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) if ($refuse -eq ('register:' + $TaskName)) { throw 'Access is denied.' }; $from = $TaskName.Replace('monoid', 'still.fail'); $tasks[$TaskName] = @{ Execute = $tasks[$from].Execute; Arguments = $tasks[$from].Arguments; Xml = $Xml }; [void]$log.Add('+' + $TaskName); return 'registered' }",
           "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) if ($refuse -eq ('unregister:' + $TaskName)) { return }; $tasks.Remove($TaskName); [void]$log.Add('-' + $TaskName) }",
           fn("KeepApart"), fn("TaskRuns"), fn("RenameTasks"), fn("WriteServiceTemplateRev"),
           ...cases.flatMap(({ before }, i) => [
@@ -624,7 +627,7 @@ test("a ~/.stillfail station on monoid's cloud has its tasks renamed as they are
       // What is left to do is what makes a station's own update run this script again.
       assert.equal(existsSync(join(dir, String(i), "run", "service-template-rev")), !left, name);
     }
-    assert.deepEqual(said[0]!.log, ["+monoid station", "+monoid station rescue", "-still.fail station", "-still.fail station rescue"]);
+    assert.deepEqual(said[0]!.log, ["+still.fail station", "+monoid station", "+still.fail station rescue", "+monoid station rescue", "-still.fail station", "-still.fail station rescue"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
