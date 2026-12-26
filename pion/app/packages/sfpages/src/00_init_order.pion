@@ -5404,29 +5404,39 @@ let agent_home_flight : view::Flight = view::Flight::{
 }
 
 // origin: message_cards_node.mbt:160:1:29:37
-let rig_ask_none : sfbase::RigAsk = sfbase::RigAsk::{
+let rig_ask_none : core_bus::TypedRigAsk = core_bus::TypedRigAsk::{
   request: "",
   rig: "",
   name: "",
+  owner: "",
   reason: "",
   timeout_kind: "",
-  timeout_seconds: 0,
+  timeout_seconds: 0L,
   session: "",
   chat: "",
   title: "",
   by: "",
-  status: "",
-  why: "",
-  delivered: false,
-  granted_kind: "",
-  granted_seconds: 0,
-  device: "",
-  device_name: "",
-  station: "",
+  status: Option::None,
+  why: Option::None,
+  delivered: Option::None,
+  until: Option::None,
+  granted_kind: Option::None,
+  granted_seconds: Option::None,
+  device: Option::None,
+  device_name: Option::None,
+  station: Option::None,
 }
 
 // origin: message_cards_node.mbt:258:1:33:41
-let phone_ask_none : sfbase::PhoneAsk = sfbase::PhoneAsk::{ request: "", reason: "", status: "", scope_: "", why: "", link: "", lasts: "" }
+let phone_ask_none : core_bus::TypedPhoneAsk = core_bus::TypedPhoneAsk::{
+  request: "",
+  reason: "",
+  status: Option::None,
+  grant_scope: Option::None,
+  why: Option::None,
+  link: Option::None,
+  lasts: Option::None,
+}
 
 // origin: message_cards_node.mbt:342:1:33:41
 let vault_ask_none : sfbase::VaultAsk = sfbase::VaultAsk::{

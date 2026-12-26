@@ -54,7 +54,7 @@ fn decision_asks(m : sfbase::Message) -> Asks {
       card_asks(m)
     } else {
       match at6.plugin {
-        Some(pa) if pa.status == "" && !decision_settled(m) => .PluginOff
+        Some(pa) if pa.status.unwrap_or("") == "" && !decision_settled(m) => .PluginOff
         _ => card_asks(m)
       }
     }
