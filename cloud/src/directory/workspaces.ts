@@ -381,9 +381,19 @@ export class DirectoryWorkspaces {
     return { picture: own ?? (this.#db.one("SELECT picture FROM users WHERE sub = ?", sub)?.picture as string | undefined) ?? "" };
   }
 
-  #canJoin(workspace: string, emails: string[], subs: string[]): boolean {
+  #canJoin(workspace: string, emails: string[], subs: string[], role?: Role): boolean {
     try {
-      this.#db.enterprise.checkAdmits(workspace, emails, subs);
+      this.#db.enterprise.checkAdmits(workspace, emails, subs, role);
+      return true;
+    } catch (error) {
+      if (error instanceof DirectoryError) return false;
+      throw error;
+    }
+  }
+
+  #canChangeRole(workspace: string, sub: string, role: Role): boolean {
+    try {
+      this.#db.enterprise.checkMemberRoleChange(workspace, sub, role);
       return true;
     } catch (error) {
       if (error instanceof DirectoryError) return false;
@@ -394,28 +404,27 @@ export class DirectoryWorkspaces {
   /** An account whose email was added to workspaces: a member of each from now on. */
   #joinAdded(sub: string, email: string): void {
     const address = email.toLowerCase();
-    const rows = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", address).filter(({ workspace }) => this.#canJoin(workspace as string, [], [sub]));
+    const rows = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", address).flatMap((row) => {
+      const ws = row.workspace as string;
+      const signed = this.#host.lockMembers(ws);
+      // Under a linear lock, align first join with the signed lock role so stale `added.role` cannot diverge.
+      const memberRole: Role = signed === null
+        ? (row.role as Role)
+        : (signed.get(sub) ?? signed.get(`pending:${address}`) ?? "member");
+      return this.#canJoin(ws, [], [sub], memberRole) ? [{ workspace: ws, memberRole }] : [];
+    });
     if (rows.length === 0) return;
     const newlyJoined: string[] = [];
-    const joinedRoles = new Map<string, Role>();
     this.#db.ctx.storage.transactionSync(() => {
-      for (const row of rows) {
-        const ws = row.workspace as string;
-        const signed = this.#host.lockMembers(ws);
-        // Under a linear lock, align first join with the signed lock role so stale `added.role` cannot diverge.
-        const memberRole: Role = signed === null
-          ? (row.role as Role)
-          : (signed.get(sub) ?? signed.get(`pending:${address}`) ?? "member");
-        joinedRoles.set(ws, memberRole);
+      for (const { workspace: ws, memberRole } of rows) {
         if (!this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", ws, sub)) newlyJoined.push(ws);
         this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", ws, sub, memberRole, nowSeconds());
       }
       for (const { workspace } of rows) this.#db.run("DELETE FROM added WHERE workspace = ? AND email = ?", workspace, address);
       this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
     });
-    for (const row of rows) {
-      const ws = row.workspace as string;
-      const ownerJoined = joinedRoles.get(ws) === "owner";
+    for (const { workspace: ws, memberRole } of rows) {
+      const ownerJoined = memberRole === "owner";
       this.changed(ws, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(ws).length > 0);
       if (ownerJoined) this.notifyStationPeers(ws);
     }
@@ -449,7 +458,6 @@ export class DirectoryWorkspaces {
       for (const row of open) {
         const workspace = row.id as string;
         const accounts = this.#db.byEmail(address);
-        if (!this.#canJoin(workspace, [address], accounts)) continue;
         const signed = this.#host.lockMembers(workspace);
         const members = this.#db.rows("SELECT m.sub, m.role FROM members m JOIN users u ON u.sub = m.sub WHERE m.workspace = ? AND u.email_lower = ?", workspace, address);
         if (members.length > 0) {
@@ -460,6 +468,7 @@ export class DirectoryWorkspaces {
             if (signed !== null && signed.get(m.sub as string) !== role) continue;
             const owners = this.#db.one("SELECT COUNT(*) AS n FROM members WHERE workspace = ? AND role = 'owner'", workspace)!.n as number;
             if (m.role === "owner" && owners <= 1) continue;
+            if (!this.#canChangeRole(workspace, m.sub as string, role)) continue;
             this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, m.sub);
             // (the credentials it holds name its old role, as setRole's)
             this.#host.revoke(workspace, "sub", m.sub as string);
@@ -476,6 +485,7 @@ export class DirectoryWorkspaces {
           // under a linear lock, only update to the role signed in the lock.
           if (role === null || added.role === role) continue;
           if (signed !== null && pendingRole !== role) continue;
+          if (!this.#canJoin(workspace, [address], accounts, role)) continue;
           this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
           this.#db.run("UPDATE added SET role = ? WHERE workspace = ? AND email = ?", role, workspace, address);
           changed.set(workspace, changed.get(workspace) ?? []);
@@ -485,8 +495,9 @@ export class DirectoryWorkspaces {
         // (without a role of the provider's, an invitation of their own is theirs to accept, with its role)
         if (role === null && invited > 0) continue;
         if (this.seats(workspace, true) - invited >= this.memberCap(workspace)) continue;
-        this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
         const nextRole: Role = signed === null ? (role ?? "member") : (role !== null && pendingRole === role ? role : "member");
+        if (!this.#canJoin(workspace, [address], accounts, nextRole)) continue;
+        this.#db.run("DELETE FROM invitations WHERE workspace = ? AND email = ?", workspace, address);
         this.#db.run("INSERT INTO added (workspace, email, role, added_by, added_at) VALUES (?, ?, ?, ?, ?)", workspace, address, nextRole, row.created_by, nowSeconds());
         changed.set(workspace, changed.get(workspace) ?? []);
       }

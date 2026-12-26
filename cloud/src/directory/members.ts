@@ -223,12 +223,14 @@ export class DirectoryMembers {
     if (!row) fail(404, "invitation_not_found");
     if (row!.email && (row!.email as string) !== email.toLowerCase()) fail(403, "invitation_for_other_email");
     const workspace = row!.workspace as string;
+    const role = row!.role as Role;
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
-    if (existing) this.#db.enterprise.checkWorkspaceWritable(workspace);
-    else this.#db.enterprise.checkAdmits(workspace, [], [sub]);
-    if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
     // A link to anyone opened by one already in it, giving them nothing more, is left for whom it was meant.
-    const raises = !existing || ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role);
+    const raises = !existing || ROLES.indexOf(role) < ROLES.indexOf(existing.role as Role);
+    if (!existing) this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    else if (raises) this.#db.enterprise.checkMemberRoleChange(workspace, sub, role);
+    else this.#db.enterprise.checkWorkspaceWritable(workspace);
+    if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
     // A member's higher role in a locked workspace is the lock's to give first (`setRole` by an owner's device there):
     // taken here, the cloud's role would part from the one the stations take; the invitation is left as it is.
     if (existing && raises) this.#noRaiseLocked(workspace);
@@ -237,10 +239,10 @@ export class DirectoryMembers {
       this.#db.run("DELETE FROM invitations WHERE id = ?", row!.id);
       // Accepting never lowers a role someone already has.
       this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
-      if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, row!.role, nowSeconds());
-      else if (ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", row!.role, workspace, sub);
+      if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, role, nowSeconds());
+      else if (raises) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, sub);
     });
-    const ownerJoined = row!.role === "owner";
+    const ownerJoined = role === "owner";
     const kept = this.#host.changed(workspace, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(workspace).length > 0);
     if (ownerJoined) this.#host.notifyStationPeers(workspace);
     if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
@@ -260,20 +262,23 @@ export class DirectoryMembers {
     if (!row) fail(404, "invitation_not_found");
     if ((row!.email as string | null) !== email.toLowerCase()) fail(403, "invitation_for_other_email");
     const workspace = row!.workspace as string;
+    const role = row!.role as Role;
     const existing = this.#db.one("SELECT role FROM members WHERE workspace = ? AND sub = ?", workspace, sub);
-    if (existing) this.#db.enterprise.checkWorkspaceWritable(workspace);
-    else this.#db.enterprise.checkAdmits(workspace, [], [sub]);
+    const raises = !existing || ROLES.indexOf(role) < ROLES.indexOf(existing.role as Role);
+    if (!existing) this.#db.enterprise.checkAdmits(workspace, [], [sub], role);
+    else if (raises) this.#db.enterprise.checkMemberRoleChange(workspace, sub, role);
+    else this.#db.enterprise.checkWorkspaceWritable(workspace);
     if (!existing && this.#host.seats(workspace) >= this.#host.memberCap(workspace)) fail(429, "too_many_members");
     // (as with the invitation's link: a higher role in a locked workspace is the lock's to give first)
-    if (existing && ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#noRaiseLocked(workspace);
+    if (existing && raises) this.#noRaiseLocked(workspace);
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM invitations WHERE id = ?", id);
       this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
-      if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, row!.role, nowSeconds());
+      if (!existing) this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", workspace, sub, role, nowSeconds());
       // As with the invitation's link, accepting grants its role without lowering one already held.
-      else if (ROLES.indexOf(row!.role as Role) < ROLES.indexOf(existing.role as Role)) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", row!.role, workspace, sub);
+      else if (raises) this.#db.run("UPDATE members SET role = ? WHERE workspace = ? AND sub = ?", role, workspace, sub);
     });
-    const ownerJoined = row!.role === "owner";
+    const ownerJoined = role === "owner";
     const kept = this.#host.changed(workspace, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(workspace).length > 0);
     if (ownerJoined) this.#host.notifyStationPeers(workspace);
     if (!existing) this.#host.wakePersonLocks(this.#db.stationsIn(workspace), [sub]);
