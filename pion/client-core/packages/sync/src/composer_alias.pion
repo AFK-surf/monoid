@@ -185,20 +185,24 @@ fn sent_quote_json(q : ComposerQuote, files : Array[ComposerFile], strip_mark : 
   base_codec::json_obj(fs)
 }
 
+fn up_push_once(
+  out : Array[base_codec::Json],
+  seen : Map[String, Bool],
+  id : String,
+  done : base_codec::Json,
+) -> Unit {
+  let p = match cm_opt_str(done, "path") { Some(s) => s; None => id }
+  if seen.get(p).is_none() {
+    seen.set(p, true)
+    out.push(done)
+  }
+}
+
 fn up_once_files(files : Array[ComposerFile]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let seen : Map[String, Bool] = Map::new()
-  for i in 0..<files.length() {
-    match files[i].done {
-      Some(d) => {
-        let p = match cm_opt_str(d, "path") { Some(s) => s; None => files[i].id }
-        if seen.get(p).is_none() {
-          seen.set(p, true)
-          out.push(d)
-        }
-      }
-      None => ()
-    }
+  for f in files {
+    if f.done is Some(d) { up_push_once(out, seen, f.id, d) }
   }
   out
 }
