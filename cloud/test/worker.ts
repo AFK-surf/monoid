@@ -1464,6 +1464,7 @@ export class Station extends ProductionStation {
   }
   #lateRelayToken = new LateOpening();
   #failRelayToken = false;
+  #relayTokenHolds: { gate: Promise<void>; go: () => void; arrived: () => void; here: Promise<void>; taken: boolean }[] = [];
   /** Holds signing of the initial `relay_token` frame during socket opening until `letRelayToken`. */
   holdRelayToken() {
     this.#lateRelayToken.hold();
@@ -1475,7 +1476,30 @@ export class Station extends ProductionStation {
     this.#failRelayToken = fail;
     this.#lateRelayToken.go();
   }
+  /** Holds the next single `relayToken` call without blocking subsequent concurrent openings. */
+  holdOneRelayToken(): number {
+    let go!: () => void;
+    let arrived!: () => void;
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    const here = new Promise<void>((resolve) => (arrived = resolve));
+    this.#relayTokenHolds.push({ gate, go, arrived, here, taken: false });
+    return this.#relayTokenHolds.length - 1;
+  }
+  relayTokenOneHeld(index: number) {
+    return this.#relayTokenHolds[index]!.here;
+  }
+  letRelayTokenOne(index: number) {
+    this.#relayTokenHolds[index]!.go();
+  }
   protected override async relayToken(station: string) {
+    const slot = this.#relayTokenHolds.find((h) => !h.taken);
+    if (slot) {
+      slot.taken = true;
+      const token = await super.relayToken(station);
+      slot.arrived();
+      await slot.gate;
+      return token;
+    }
     const token = await this.#lateRelayToken.through(super.relayToken(station));
     if (this.#failRelayToken) {
       this.#failRelayToken = false;

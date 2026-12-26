@@ -74,6 +74,8 @@ export class Station extends DurableObject<Env> {
    */
   #opening = 0;
   #abortedGen = 0;
+  #releaseSeq = 0;
+  #releasedGen = 0;
   #toldMeanwhile = false;
   #framesMeanwhile: string[] = [];
   /** How many times it was let go while this object lives: an answer read before one is not kept after it. */
@@ -245,7 +247,7 @@ export class Station extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const station = header(request, "station")!;
     const caps = header(request, "caps") ?? "";
-    const before = this.#letGo;
+    let before = this.#letGo;
     this.#opening++;
     let opening = true;
     let client: WebSocket;
@@ -262,7 +264,8 @@ export class Station extends DurableObject<Env> {
         this.#toldMeanwhile = false;
         this.#framesMeanwhile = [];
       }
-      const said = await this.#opened(station, header(request, "version"), caps);
+      let openedReleaseSeq = this.#releaseSeq;
+      let said = await this.#opened(station, header(request, "version"), caps);
       if (said.frame === null) {
         this.#gone();
         return Response.json({ error: "station_removed" }, { status: 404 });
@@ -273,32 +276,49 @@ export class Station extends DurableObject<Env> {
         abortResponse = Response.json({ error: "capabilities_changed" }, { status: 409 });
       } else {
         const relayToken = await this.relayToken(station);
-        if (before === this.#letGo && !this.ctx.storage.kv.get("enrolled")) this.ctx.storage.kv.put("enrolled", true);
-        let gen = Math.max(said.gen, this.#abortedGen);
-        for (const old of this.#open()) {
-          gen = Math.max(gen, (old.deserializeAttachment() as Attachment).gen);
-          this.#drop(old, CLOSE.replaced, "replaced");
+        while (before !== this.#letGo || (this.#releaseSeq !== openedReleaseSeq && said.gen <= this.#releasedGen)) {
+          before = this.#letGo;
+          openedReleaseSeq = this.#releaseSeq;
+          said = await this.#opened(station, header(request, "version"), caps);
+          if (said.frame === null) {
+            this.#gone();
+            return Response.json({ error: "station_removed" }, { status: 404 });
+          }
+          saidGen = said.gen;
+          if ((!hasCap(caps, CAP_ORG_ONEWAY) && requiresOneway(said.frame)) || (!hasCap(caps, CAP_ORG_ONEWAY_CTRL) && requiresOnewayCtrl(said.frame))) {
+            this.#lastConnectedAt = null;
+            abortResponse = Response.json({ error: "capabilities_changed" }, { status: 409 });
+            break;
+          }
         }
-        this.#abortedGen = 0;
-        const pair = new WebSocketPair();
-        client = pair[0];
-        server = pair[1];
-        this.ctx.acceptWebSocket(server);
-        const origin = header(request, "origin") ?? undefined;
-        const at = Date.now();
-        saidGen = gen;
-        server.serializeAttachment({ station, caps, at, gen, ...(origin ? { origin } : {}) } satisfies Attachment);
-        initialState = framed(said.frame, origin);
-        if (!sendIfOpen(server, initialState) || !sendIfOpen(server, relayToken)) {
-          if (isSocketOpen(server)) this.#drop(server, 1011, "initial_send_failed");
-          abortResponse = Response.json({ error: "initial_send_failed" }, { status: 503 });
-        } else {
-          server.serializeAttachment({ ...(server.deserializeAttachment() as Attachment), relayAt: at } satisfies Attachment);
-          opening = false;
-          this.#opening--;
-          frames = this.#opening === 0 ? this.#framesMeanwhile.splice(0) : [...this.#framesMeanwhile];
-          told = this.#toldMeanwhile;
-          if (this.#opening === 0) this.#toldMeanwhile = false;
+        if (!abortResponse) {
+          if (before === this.#letGo && !this.ctx.storage.kv.get("enrolled")) this.ctx.storage.kv.put("enrolled", true);
+          let gen = Math.max(said.gen, this.#abortedGen);
+          for (const old of this.#open()) {
+            gen = Math.max(gen, (old.deserializeAttachment() as Attachment).gen);
+            this.#drop(old, CLOSE.replaced, "replaced");
+          }
+          this.#abortedGen = 0;
+          const pair = new WebSocketPair();
+          client = pair[0];
+          server = pair[1];
+          this.ctx.acceptWebSocket(server);
+          const origin = header(request, "origin") ?? undefined;
+          const at = Date.now();
+          saidGen = gen;
+          server.serializeAttachment({ station, caps, at, gen, ...(origin ? { origin } : {}) } satisfies Attachment);
+          initialState = framed(said.frame, origin);
+          if (!sendIfOpen(server, initialState) || !sendIfOpen(server, relayToken)) {
+            if (isSocketOpen(server)) this.#drop(server, 1011, "initial_send_failed");
+            abortResponse = Response.json({ error: "initial_send_failed" }, { status: 503 });
+          } else {
+            server.serializeAttachment({ ...(server.deserializeAttachment() as Attachment), relayAt: at } satisfies Attachment);
+            opening = false;
+            this.#opening--;
+            frames = this.#opening === 0 ? this.#framesMeanwhile.splice(0) : [...this.#framesMeanwhile];
+            told = this.#toldMeanwhile;
+            if (this.#opening === 0) this.#toldMeanwhile = false;
+          }
         }
       }
     } catch (error) {
@@ -531,6 +551,8 @@ export class Station extends DurableObject<Env> {
       return;
     }
     this.#lastConnectedAt = null;
+    this.#releaseSeq++;
+    this.#releasedGen = Math.max(this.#releasedGen, releaseGen);
     await this.#directory().stationLeft(station, releaseGen);
   }
 
@@ -643,6 +665,8 @@ export class Station extends DurableObject<Env> {
     const { station, gen, dropped } = ws.deserializeAttachment() as Attachment;
     if (dropped) return;
     this.#lastConnectedAt = null;
+    this.#releaseSeq++;
+    this.#releasedGen = Math.max(this.#releasedGen, gen);
     await this.#directory().stationLeft(station, gen);
   }
 
@@ -663,6 +687,8 @@ export class Station extends DurableObject<Env> {
       if (now - Math.max(attachment.at, answered) > SILENT_MS) {
         this.#drop(ws, CLOSE.silent, "silent");
         this.#lastConnectedAt = null;
+        this.#releaseSeq++;
+        this.#releasedGen = Math.max(this.#releasedGen, attachment.gen);
         await this.#directory().stationLeft(attachment.station, attachment.gen);
       } else {
         connected = true;
