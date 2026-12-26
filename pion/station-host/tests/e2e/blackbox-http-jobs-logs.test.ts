@@ -200,6 +200,16 @@ test("blackbox HTTP: a running job's log past its cap is cut where it is and rea
     await upkeep(Date.now());
     await given("the ghost collected", () => !existsSync(join(logs, "ghost.log")), station.err);
     assert.ok(existsSync(done.log), "an ended job's log stays within its time");
+    // Ended over an hour ago, by the store and its own file, its state file alone goes: a start would read it for nothing.
+    const state = join(a.data, "jobs", "state", `${done.id}.json`);
+    const aged = JOB_FILES_ORPHAN_MS + 60_000;
+    const w0 = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 10000 });
+    try { w0.prepare("UPDATE jobs SET ended_at = ended_at - ? WHERE id = ?").run(aged, done.id); } finally { w0.close(); }
+    const kept = readJson(state);
+    writeFileSync(state, JSON.stringify({ ...kept, endedAt: kept.endedAt - aged }));
+    await upkeep(Date.now());
+    await given("its state file collected", () => !existsSync(state), station.err);
+    assert.ok(existsSync(done.log) && existsSync(join(exits, done.id)), "its log and exit code stay their time");
     // Its end made older than the jobs' logs are kept (the store's own record of it, as a station of weeks ago left it).
     const w = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 10000 });
     try { w.prepare("UPDATE jobs SET ended_at = ended_at - ? WHERE id = ?").run(JOB_LOGS_KEPT_MS + 60_000, done.id); } finally { w.close(); }

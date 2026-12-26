@@ -1413,7 +1413,8 @@ pub fn JobManager::get(self : JobManager, id : String) -> Option[JobRecord] {
 }
 
 /// How long a job that ended is kept here after its end: past it, it is read from the store (`get_job`), as the Node
-/// station reads every job, so a station that runs many tasks does not keep each one for as long as it runs.
+/// station reads every job, so a station that runs many tasks does not keep each one for as long as it runs. Its
+/// `state/<id>.json` goes by the same measure (`upkeep_files_with_ends`): `relaunch` would read it for nothing.
 pub let JOB_ENDED_KEPT_MS : Int64 = 3600000L
 
 /// Whether `j` ended more than `JOB_ENDED_KEPT_MS` before `now_ms` (and is not waiting to restart).

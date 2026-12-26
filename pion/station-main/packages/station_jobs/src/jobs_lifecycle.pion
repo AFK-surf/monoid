@@ -635,6 +635,13 @@ pub let COLLECT_BATCH_SIZE : Int = 500
 /// a job already seen ended within `JOB_LOGS_KEPT_MS`: such files are only ever kept, never
 /// removed on the cache's word. Once a cached job reaches the window it is evicted and looked up
 /// again; IDs running now or with no file left are dropped, so the map never outgrows the disk.
+///
+/// `relaunch` reads every `state/<id>.json` as the station starts and loads none of a job that ended
+/// long ago (`job_ended_long_ago`), so that file goes by the same measure, long before the job's log
+/// and exit files: once the store says the job ended so and the file itself does. One the two do not
+/// agree on, or that does not read, stays its `JOB_LOGS_KEPT_MS`. A cached job whose state file is due
+/// is looked up again; with the file gone it is cached for the rest of the window. `collected` names
+/// the jobs whose files' time was up, not those that lost their state file alone.
 pub fn upkeep_files_with_ends(
   fs : FsPort,
   jobs_dir : String,
@@ -659,9 +666,11 @@ pub fn upkeep_files_with_ends(
       None => ()
     }
   }
-  let entries : Array[(String, String)] = []
+  // (id, path, whether it is the job's `state/<id>.json`)
+  let entries : Array[(String, String, Bool)] = []
   let unique_ids : Array[String] = []
   let seen_ids : Map[String, Bool] = Map::new()
+  let has_state_ids : Map[String, Bool] = Map::new()
   let subs : Array[(String, Int)] = [("logs", 0), ("exit", 1), ("state", 2)]
   for si in 0..<subs.length() {
     let (sub, kind) = subs[si]
@@ -687,7 +696,9 @@ pub fn upkeep_files_with_ends(
         continue
       }
       let full = nodepath::join(fs.sep, [dir, name])
-      entries.push((id, full))
+      let is_state = kind == 2 && station_common::str_has_suffix(name, ".json")
+      entries.push((id, full, is_state))
+      if is_state { has_state_ids.set(id, true) }
       if !seen_ids.contains(id) {
         seen_ids.set(id, true)
         unique_ids.push(id)
@@ -711,7 +722,8 @@ pub fn upkeep_files_with_ends(
       for id in unique_ids {
         match kt.get(id) {
           Some(ended) => {
-            if ended <= now_ms && now_ms - ended < JOB_LOGS_KEPT_MS {
+            let keep_ms = if has_state_ids.contains(id) { JOB_ENDED_KEPT_MS + 1L } else { JOB_LOGS_KEPT_MS }
+            if ended <= now_ms && now_ms - ended < keep_ms {
               kept_ids.set(id, true)
             } else {
               kt.remove(id)
@@ -771,7 +783,7 @@ pub fn upkeep_files_with_ends(
   let collected_map : Map[String, Bool] = Map::new()
   let collected : Array[String] = []
   for i in 0..<entries.length() {
-    let (id, full) = entries[i]
+    let (id, full, is_state) = entries[i]
     if failed_ids.contains(id) || kept_ids.contains(id) {
       continue
     }
@@ -798,6 +810,17 @@ pub fn upkeep_files_with_ends(
       if !collected_map.contains(id) {
         collected_map.set(id, true)
         collected.push(id)
+      }
+    } else if is_state && known_ends.get(id) is Some((state, Some(ended))) && !job_state_is_up(job_state_from_str(state)) && now_ms - ended > JOB_ENDED_KEPT_MS {
+      let file_agrees = match (fs.read_file)(full) {
+        Some(text) => match parse_persisted_job(text) {
+          Some(j) => j.id == id && job_ended_long_ago(j, now_ms)
+          None => false
+        }
+        None => false
+      }
+      if !file_agrees || !(fs.remove_file)(full) {
+        if let Some(kt) = known_terminal { kt.remove(id) }
       }
     }
   }
