@@ -104,10 +104,14 @@ export class DirectoryStations {
    * the one to be added, where the app says it (one from before does not: refused as it is redeemed).
    */
   async createEnrollment(sub: string, workspace: string, name: string, alone = false, station: string | null = null): Promise<{ token: string; expires_at: number }> {
-    this.#db.role(sub, workspace, MANAGERS);
-    this.#db.enterprise.checkByod(workspace);
-    if (alone && !this.#alone(workspace, sub, station)) fail(409, "not_alone");
-    return this.enrollment(sub, workspace, name, false, alone);
+    const allowed = () => {
+      this.#db.role(sub, workspace, MANAGERS);
+      this.#db.enterprise.checkByod(workspace);
+      if (alone && !this.#alone(workspace, sub, station)) fail(409, "not_alone");
+      return true;
+    };
+    allowed();
+    return (await this.#mintEnrollment(sub, workspace, name, false, alone, allowed))!;
   }
 
   /**
@@ -134,17 +138,36 @@ export class DirectoryStations {
   }
 
   async enrollment(sub: string, workspace: string, name: unknown, rig = false, alone = false): Promise<{ token: string; expires_at: number }> {
+    return (await this.#mintEnrollment(sub, workspace, name, rig, alone))!;
+  }
+
+  async #mintEnrollment(
+    sub: string,
+    workspace: string,
+    name: unknown,
+    rig: boolean,
+    alone: boolean,
+    recheck?: () => boolean,
+    onCommit?: (now: number) => void,
+  ): Promise<{ token: string; expires_at: number } | null> {
     const clean = cleanName(name) ?? fail(400, "invalid_name");
     if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     // (pasted after a command: never beginning with `-`, auth.ts pastedSecret)
     const token = pastedSecret();
-    const expires = nowSeconds() + ENROLLMENT_TTL_SEC;
     const hash = await digest(token);
-    // They may have left while the token's hash was made: leave no new rig token after #rigsGone took theirs.
+    // Asked again after the token's hash is made: membership, key, workspace, or caps may have changed meanwhile.
+    if (recheck && !recheck()) return null;
     if (rig) this.#db.role(sub, workspace);
+    if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
     this.#db.enterprise.checkByod(workspace);
-    this.#db.run("DELETE FROM enrollments WHERE expires_at <= ?", nowSeconds());
-    this.#db.run("INSERT INTO enrollments (token_hash, workspace, name, created_by, expires_at, rig, alone) VALUES (?, ?, ?, ?, ?, ?, ?)", hash, workspace, clean, sub, expires, rig ? 1 : null, alone ? 1 : null);
+    if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+    const now = nowSeconds();
+    const expires = now + ENROLLMENT_TTL_SEC;
+    this.#db.ctx.storage.transactionSync(() => {
+      onCommit?.(now);
+      this.#db.run("DELETE FROM enrollments WHERE expires_at <= ?", now);
+      this.#db.run("INSERT INTO enrollments (token_hash, workspace, name, created_by, expires_at, rig, alone) VALUES (?, ?, ?, ?, ?, ?, ?)", hash, workspace, clean, sub, expires, rig ? 1 : null, alone ? 1 : null);
+    });
     return { token, expires_at: expires };
   }
 
@@ -256,8 +279,7 @@ export class DirectoryStations {
   }
 
   /** The working key of this hash: neither revoked nor expired, and its workspace still exists. */
-  #provisionKey(keyHash: string): Row | null {
-    const now = nowSeconds();
+  #activeProvisionKey(keyHash: string, now: number): Row | null {
     const row = this.#db.one(
       `SELECT ${PROVISION_COLUMNS}, w.name AS workspace_name FROM provision_keys k JOIN workspaces w ON w.id = k.workspace
        WHERE k.key_hash = ? AND k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)`,
@@ -265,23 +287,43 @@ export class DirectoryStations {
     );
     if (!row) return null;
     this.#db.enterprise.checkByod(row.workspace as string);
-    const last = row.last_used_at as number | null;
-    if (last === null || now - last >= PROVISION_USED_EVERY_S) this.#db.run("UPDATE provision_keys SET last_used_at = ? WHERE id = ?", now, row.id);
     return row;
   }
 
+  #touchProvisionKey(row: Row, now: number): void {
+    const last = row.last_used_at as number | null;
+    if (last === null || now - last >= PROVISION_USED_EVERY_S) this.#db.run("UPDATE provision_keys SET last_used_at = ? WHERE id = ?", now, row.id);
+  }
+
   verifyProvisionKey(keyHash: string): { key_id: string; name: string; prefix: string; workspace: string; workspace_name: string; expires_at: number | null } | null {
-    const row = this.#provisionKey(keyHash);
+    const now = nowSeconds();
+    const row = this.#activeProvisionKey(keyHash, now);
     if (!row) return null;
+    this.#touchProvisionKey(row, now);
     return { key_id: row.id as string, name: row.name as string, prefix: row.prefix as string, workspace: row.workspace as string, workspace_name: row.workspace_name as string, expires_at: (row.expires_at as number | null) ?? null };
   }
 
   /** One station's enrollment by a key (null: no working key), enrolled under non-human subject `pk:<id>`. */
   async createProvisionedEnrollment(keyHash: string, name: unknown): Promise<{ workspace: string; token: string; expires_at: number } | null> {
-    const row = this.#provisionKey(keyHash);
+    const row = this.#activeProvisionKey(keyHash, nowSeconds());
     if (!row) return null;
-    const made = await this.enrollment(`pk:${row.id as string}`, row.workspace as string, name, false);
-    return { workspace: row.workspace as string, ...made };
+    const workspace = row.workspace as string;
+    let active: Row | null = null;
+    const made = await this.#mintEnrollment(
+      `pk:${row.id as string}`,
+      workspace,
+      name,
+      false,
+      false,
+      () => {
+        active = this.#activeProvisionKey(keyHash, nowSeconds());
+        return Boolean(active && active.id === row.id && active.workspace === workspace);
+      },
+      (now) => {
+        if (active) this.#touchProvisionKey(active, now);
+      },
+    );
+    return made ? { workspace, ...made } : null;
   }
 
   /** Whether a workspace has no room for one more whole station (`station`, counted already in its org's pool, aside). */
@@ -321,6 +363,11 @@ export class DirectoryStations {
     if (!row) fail(404, "enrollment_not_found");
     if ((row!.rig === 1) !== rig) fail(409, row!.rig === 1 ? "rig_enrollment" : "station_enrollment");
     const workspace = row!.workspace as string;
+    const w = this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace);
+    if (!w) {
+      if (!redeemed) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
+      return fail(404, "enrollment_not_found");
+    }
     const byOrg = redeemed?.org ?? null;
     this.#db.enterprise.checkStationEnrollBoundary(station, workspace, byOrg);
     if (!redeemed) this.#db.enterprise.checkByod(workspace);
@@ -369,7 +416,6 @@ export class DirectoryStations {
       this.#host.adminChanged("users", "workspaces");
     }
     if (redeemed) this.#db.enterprise.notifyOrgs([redeemed.org]);
-    const w = this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace)!;
     const now = this.#db.memberships(station);
     const home = now[0]!;
     const shared = was.length > 1 || now.length > 1;
