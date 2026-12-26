@@ -495,11 +495,11 @@ function UserShown({ account, id, close, search, u, bones = false }: { account: 
         <div className={css.group}>{t("web-pages.admin.user.rights")}</div>
         {u.mayCreate !== null && (
           <SwitchRow compact title={t("web-pages.admin.user.mayCreate")} description={u.mayCreateHint} label={t("web-pages.admin.user.mayCreate")}
-            checked={mayCreate.busy ? Boolean(mayCreate.arg) : u.mayCreate} disabled={u.mayCreateFixed || mayCreate.busy} onChange={(on) => mayCreate.run(on)} />
+            checked={mayCreate.busy ? Boolean(mayCreate.arg) : u.mayCreate} disabled={u.mayCreateFixed || mayCreate.busy || remove.busy} onChange={(on) => mayCreate.run(on)} />
         )}
         {u.beta !== null && (
           <SwitchRow compact title={t("web-pages.admin.user.beta")} description={t("web-pages.admin.user.betaHint")} label={t("web-pages.admin.user.beta")}
-            checked={beta.busy ? Boolean(beta.arg) : u.beta} disabled={beta.busy} onChange={(on) => beta.run(on)} />
+            checked={beta.busy ? Boolean(beta.arg) : u.beta} disabled={beta.busy || remove.busy} onChange={(on) => beta.run(on)} />
         )}
         {/* (not one's own: the cloud refuses it, and nobody is to lock themselves out of the console) */}
         {u.blocked !== null && u.id !== account.sub && (
@@ -511,7 +511,7 @@ function UserShown({ account, id, close, search, u, bones = false }: { account: 
         )}
         {u.pending && (
           <div className={css.actions}>
-            <Button busy={remove.busy} onClick={() => remove.run()}>{t("web-pages.admin.pending.remove")}</Button>
+            <Button busy={remove.busy} disabled={mayCreate.busy || beta.busy} onClick={() => remove.run()}>{t("web-pages.admin.pending.remove")}</Button>
           </div>
         )}
         {block.error && <ErrorLine>{block.error.message}</ErrorLine>}

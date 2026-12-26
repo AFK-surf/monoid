@@ -86,6 +86,98 @@ test("the console's build carries no core, and its first screen is small in ever
   assert.doesNotMatch(headers, /immutable/, "a missing file answered with the page would be kept for good");
   assert.match(headers, /^\/build\.json\n {2}Cache-Control: no-store$/m);
 
+  await t.test("withdrawing a pending email and editing its permissions block each other and recover on failure", { skip: !process.env.CHROMIUM_PATH }, async (t) => {
+    const { chromium } = await import("playwright-core");
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH! });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ locale: "zh-CN", offline: true, serviceWorkers: "block" });
+    const origin = "https://admin.example.invalid";
+    const email = "pending@example.invalid", detail = "/users/" + encodeURIComponent("email:" + email);
+    const now = 1_750_000_000;
+    const row = { email, added_at: now - 100, may_create: true, beta: false };
+    await page.clock.setFixedTime(now * 1000);
+    await page.addInitScript((now) => {
+      localStorage.setItem("stillfail.signedIn", JSON.stringify([{
+        sub: "op", email: "op@example.invalid", name: "Op", picture: "", access: "a", refresh: "r", accessExpires: now + 3600,
+      }]));
+    }, now);
+    await page.routeWebSocket("**/*", () => {});
+    await page.route("**/*", (route, request) => {
+      const { origin: host, pathname: path } = new URL(request.url());
+      if (host !== origin || request.method() !== "GET") return route.abort();
+      if (path === "/users") return route.fulfill({ contentType: "text/html", body: html });
+      if (path.startsWith("/assets/") && assets.includes(path.slice(8))) return route.fulfill({ path: join(out, path) });
+      if (["/wordmark.svg", "/wordmark-dark.svg", "/favicon.svg", "/favicon-32.png"].includes(path)) return route.fulfill({ path: join(out, path) });
+      if (path === "/v1/admin/me") return route.fulfill({ json: { pages: true } });
+      if (path === "/v1/admin/users") return route.fulfill({ json: {
+        now, users: [], pending: [row], total: 1, all: 1, counts: { all: 1, pending: 1, creators: 1 },
+        filter: "all", sort: "seen", has_more: false, next_cursor: null,
+      } });
+      if (path === "/v1/admin" + detail) return route.fulfill({ json: { pending: row } });
+      return route.abort();
+    });
+    const writes: unknown[] = [];
+    page.on("request", (r) => { if (r.method() === "POST") writes.push([r.url(), r.postDataJSON()]); });
+    await page.goto(origin + "/users");
+    await page.locator('main a[href="' + detail + '"]').click();
+    const pane = page.locator("main aside").filter({ hasText: email });
+    const words = (await import("../web/admin-build.ts")).catalog("zh");
+    const label = (key: string) => ({ name: String(words["web-pages.admin." + key]), exact: true });
+    const remove = pane.getByRole("button", label("pending.remove"));
+    const standard = pane.getByRole("switch", label("user.mayCreate"));
+    const beta = pane.getByRole("switch", label("user.beta"));
+    const controls = [remove, standard, beta];
+    const state = async () => ({
+      busy: await remove.getAttribute("aria-busy") === "true",
+      disabled: await Promise.all(controls.map((c) => c.evaluate((el) => el.matches(":disabled")))),
+      checked: await Promise.all([standard, beta].map((c) => c.getAttribute("aria-checked"))),
+    });
+    const idle = { busy: false, disabled: [false, false, false], checked: ["true", "false"] };
+    assert.deepEqual(await state(), idle);
+    const pending = origin + "/v1/admin/pending";
+    // With a fresh token, a click starts fetch in the same turn. Check it in the page, independent of route delivery.
+    const submitted = await page.evaluateHandle(() => {
+      const posts: string[] = [];
+      const send = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        if (init?.method === "POST") posts.push(String(input));
+        return send(input, init);
+      };
+      return posts;
+    });
+    const expected: string[] = [];
+    const held = [];
+    for (const source of controls) {
+      const url = source === remove ? pending + "/remove" : pending;
+      const release = Promise.withResolvers<void>();
+      await page.route(url, async (route, request) => {
+        if (request.method() !== "POST") return route.abort();
+        await release.promise;
+        await route.fulfill({ status: 503, json: { error: "fixture_failed" } });
+      }, { times: 1 });
+      try {
+        await source.click();
+        expected.push(url);
+        assert.deepEqual(await submitted.jsonValue(), expected, "each click starts its own POST");
+        // Synchronize on the initiating control only. Sample its peers before releasing the write.
+        const active = source.and(page.locator(":disabled"));
+        assert.equal(await active.getAttribute(source === remove ? "aria-busy" : "aria-checked"), source === standard ? "false" : "true");
+        held.push(await state());
+      } finally {
+        release.resolve();
+      }
+      await source.click({ trial: true });
+      assert.deepEqual(await state(), idle);
+      for (const peer of controls) if (peer !== source) await peer.click({ trial: true });
+    }
+    assert.deepEqual(writes, [[pending + "/remove", { email }], [pending, { email, may_create: false }], [pending, { email, beta: true }]]);
+    assert.deepEqual(held, [
+      { ...idle, busy: true, disabled: [true, true, true] },
+      { ...idle, disabled: [true, true, false], checked: ["false", "false"] },
+      { ...idle, disabled: [true, false, true], checked: ["true", "true"] },
+    ]);
+  });
+
   // Guard the detail pane against flex shrinking and broken single-line ellipsis truncation.
   const css = assets.filter((f) => f.endsWith(".css")).map((f) => readFileSync(join(out, "assets", f), "utf8")).join("\n");
   const rulesFor = (pattern: RegExp) => [...css.matchAll(pattern)].map((m) => m[1]!).join(";");
