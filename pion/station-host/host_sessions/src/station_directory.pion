@@ -130,15 +130,20 @@ fn names_station(rows : Array[base_codec::Json], named : String) -> Bool {
   false
 }
 
+// (a stop answers it at once, read-only, peer_tool_calls.pion: what the stations answer after is dropped)
 fn Remoting::list_stations(self : Remoting, ws : Option[String], name : String, done : (Result[base_codec::Json,String]) -> Unit) -> Unit {
-  if name != "" { self.list_one(ws,name,done); return }
+  let calls = self.peer_calls
+  if calls.closing { done(Ok(peer_restarts(name, false, reads=true))); return }
+  let n = calls.begin(fn() -> Unit { done(Ok(peer_restarts(name, true, reads=true))) })
+  let listed = fn(r : Result[base_codec::Json,String]) -> Unit { if calls.end(n) { done(r) } }
+  if name != "" { self.list_one(ws,name,listed); return }
   self.station_directory(ws,fn(r : Result[Array[base_codec::Json],String]) -> Unit {
     match r {
       Ok(rows) => {
         for box in listed_colab_sandboxes(rows,true) { rows.push(box) }
-        done(Ok(base_codec::json_obj([("stations",base_codec::json_arr(rows))])))
+        listed(Ok(base_codec::json_obj([("stations",base_codec::json_arr(rows))])))
       }
-      Err(e) => done(Err(e))
+      Err(e) => listed(Err(e))
     }
   })
 }
@@ -152,6 +157,8 @@ fn Remoting::list_one(self : Remoting, ws : Option[String], given : String, done
   let name = match remote_colab_id(given) { Some((host,box)) if host == field(cloud,"station") => "sandbox:"+box; _ => given }
   let colab = self.colab_boxes(ws.unwrap_or(field(cloud,"workspace")))
   let _ = plane.try_list_to(ws,"",self.pending(fn(listed : Result[host_mesh::PeerAnswer,String]) -> Unit {
+    // (a stop answered it: nothing more is asked)
+    if self.peer_calls.closing { return }
     let rows = match listed { Ok(answer) => values(prop(answer.json(),"stations")); Err(e) => { done(Err(e)); return } }
     match sandbox_named(own_sandboxes(rows,colab),name) {
       Ok(Some(box)) => { done(Ok(box)); return }

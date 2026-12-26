@@ -1,11 +1,12 @@
 import "base_codec"
+import "host_runtime"
 import "station_tools"
 
-// The agents' station_task and station_file calls that wait for another station or a sandbox. A stop answers each at
-// once, as the agents' doors close: such a wait has no end of its own, and one left to the end of the doors' grace was
-// refused with a 503, which Claude Code and Codex both show their agent as a failed call and never ask again. So the
-// answer is a tool's own, never an error, and says what is known: whether anything was sent, and that the same key takes
-// up what is there.
+// The agents' calls that wait for another station or a sandbox (station_task, station_file, station_list, peer_forward,
+// a login or a chat's title there). A stop answers each at once, as the agents' doors close: such a wait has no end of
+// its own, and one left to the end of the doors' grace was refused with a 503, which Claude Code and Codex both show
+// their agent as a failed call and never ask again. So the answer is a tool's own, never an error, and says what is
+// known: whether anything was sent, and that the same key takes up what is there.
 
 struct PeerToolCalls {
   mut next : Int64
@@ -13,9 +14,12 @@ struct PeerToolCalls {
   mut closing : Bool
   // Each call's answer for a stop, by its number.
   open : Map[Int64, () -> Unit]
+  // Cancelled as the doors close, for a pool's job such a call goes on in (station_list's task-only stations): this
+  // map is the actor's alone.
+  cut : host_runtime::CancelToken
 }
 
-fn PeerToolCalls::new() -> PeerToolCalls { PeerToolCalls::{ next: 0L, closing: false, open: Map::new() } }
+fn PeerToolCalls::new() -> PeerToolCalls { PeerToolCalls::{ next: 0L, closing: false, open: Map::new(), cut: host_runtime::CancelToken::new() } }
 
 // A call begun, answered by `stopped` where a stop comes first.
 fn PeerToolCalls::begin(self : PeerToolCalls, stopped : () -> Unit) -> Int64 {
@@ -35,6 +39,7 @@ fn PeerToolCalls::end(self : PeerToolCalls, n : Int64) -> Bool {
 
 fn PeerToolCalls::close(self : PeerToolCalls) -> Unit {
   self.closing = true
+  host_runtime::cancel(self.cut)
   for n in self.open.keys() {
     let stopped = self.open.get(n)
     let _ = self.open.remove(n)
@@ -93,20 +98,33 @@ fn tool_ask_station(name : String, args : base_codec::Json, station : String) ->
   field(args, "station").trim()
 }
 
-// What a ToolAsks call (read-only peer tools and session_send) ended by AgentsClosing comes to.
+// What a call to another station ended by AgentsClosing comes to: a ToolAsks call (read-only peer tools and
+// session_send), station_list, or one that acts there (peer_forward, a login on another station).
 // `sent`: the call had already been sent to the peer; session_send has no peer dedup key, so it never claims unsent.
 fn tool_ask_restarts(name : String, args : base_codec::Json, station : String, sent : Bool) -> Option[base_codec::Json] {
-  let readonly = is_readonly_peer_tool(name)
-  if !readonly && name != "session_send" { return None }
-  let peer = tool_ask_station(name, args, station)
+  let reads = is_readonly_peer_tool(name) || name == "station_list"
+  let acts = name == "peer_forward" || (name == "login" && field(args, "station").trim() != "")
+  if !reads && !acts && name != "session_send" { return None }
+  let to = if name == "session_send" { field(args, "to").trim() } else { "" }
+  Some(peer_restarts(tool_ask_station(name, args, station), sent, reads~, acts~, to~))
+}
+
+// What a call to `peer` ("" or "all": no one station) ended by a stop says: read-only (`reads`), one that may have done
+// something there (`acts`), else a message to `to`.
+fn peer_restarts(peer : String, sent : Bool, reads~ : Bool = false, acts~ : Bool = false, to~ : String = "") -> base_codec::Json {
   let named = peer != "" && peer != "all"
   let there = if named { peer } else { "the peer" }
-  let to = if name == "session_send" { field(args, "to").trim() } else { "" }
-  let said = if readonly {
+  let said = if reads {
     if !sent {
       "This station is restarting. The call was not sent and changes nothing; make the same call again."
     } else {
       "This station is restarting before " + there + " answered. The call is read-only and changes nothing; make the same call again."
+    }
+  } else if acts {
+    if !sent {
+      "This station is restarting. The call was not sent to " + there + ", and nothing was done there; make the same call again."
+    } else {
+      "This station is restarting before " + there + " answered. It may already have been done there: check before making the same call again."
     }
   } else if !sent {
     let dest = if to != "" { to } else { there }
@@ -119,7 +137,7 @@ fn tool_ask_restarts(name : String, args : base_codec::Json, station : String, s
   if named { fields.push(("station", base_codec::json_str(peer))) }
   if to != "" { fields.push(("to", base_codec::json_str(to))) }
   fields.push(("message", base_codec::json_str(said)))
-  Some(base_codec::json_obj(fields))
+  base_codec::json_obj(fields)
 }
 
 // The answer of a request that comes to a closing door: one of these calls told that it was not sent, else none.
