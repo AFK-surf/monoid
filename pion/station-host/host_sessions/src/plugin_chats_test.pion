@@ -193,6 +193,23 @@ test "plugin chats: an agent is woken by its plugin's own sentence, once while i
   s.over(w)
 }
 
+test "plugin chats: a sentence the running turn was given already does not stand for the next one" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-again")
+  let key = s.chat(w)
+  let _ = s.binds(tools, key)
+  let says = fn() -> Bool { plugin_chat_said(s.db, s.owner, PluginChatWord::Wake(key, PC_PLUGIN, PC_WAKE), LK_NOW) }
+  let run = Running::{ ..hpa_make_run("t1", 2L), queue: steer_queue("claude") }
+  s.owner.active.set(key, run)
+  dh_check(says() && !says(), "not given yet: once")
+  let first = s.owner.notices.pending[key][0].id
+  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: [], notices_upto: first, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+  dh_check(says() && !says() && s.waits(key) == [PC_WAKE, PC_WAKE], "given: what came since wakes it again, once")
+  s.owner.notices.ack(key, first)
+  dh_check(!says() && s.waits(key) == [PC_WAKE], "the second waits on as the first is read")
+  run.input.release(w)
+  s.over(w)
+}
+
 test "plugin chats: a turn only a plugin woke leaves the chat as it stood; one a person spoke in owes its state" (w : World) {
   let (s, tools) = pc_station(w, "plugin-turn")
   let key = s.chat(w)

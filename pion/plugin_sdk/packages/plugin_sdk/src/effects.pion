@@ -153,8 +153,9 @@ pub fn Effects::chat_kv_del(self : Effects, key : String) -> Int64 {
 }
 
 /// Wakes the agent of the chat this plugin is bound to with the manifest's own sentence `key`
-/// (`contributes.chat.wake`), a `ChatPlugin`'s alone. One waiting for the agent already is that one. What came from
-/// outside is never said here: the agent reads it with the plugin's tools.
+/// (`contributes.chat.wake`): a `ChatPlugin`'s, or its tools' as one takes in something new while it runs. One waiting
+/// for the agent already is that one. What came from outside is never said here: the agent reads it with the plugin's
+/// tools.
 pub fn Effects::chat_wake(self : Effects, key : String) -> Int64 {
   let id = self.id()
   self.items.push(proto::Effect::ChatWake(id, key))

@@ -225,12 +225,12 @@ pub fn effect_awaits(e : Effect) -> Bool {
 /// only touch their own UI and their station half; a speech-to-text session reaches out (HTTP, its
 /// own sockets, timers) and says what it heard, never touching KV, chats, schedules or UI; the
 /// rest may do I/O within the manifest. What a view's API adds beside this is `effect_allowed_for`'s. A transcript is a speech-to-text session's alone, a
-/// chat's own store a tool's, which a chat calls, or a chat's own surface's, and a wake that surface's alone.
+/// chat's own store and its wake a tool's, which a chat calls (what comes in while one runs is news too), or a chat's
+/// own surface's.
 pub fn effect_allowed_in(c : OpClass, e : Effect) -> Bool {
   match e {
     Effect::EmitTranscript(_, _, _, _) => return c == OpClass::Stt
-    Effect::ChatKvGet(_, _) | Effect::ChatKvPut(_, _, _) | Effect::ChatKvDel(_, _) => return c == OpClass::Tool || c == OpClass::Chat
-    Effect::ChatWake(_, _) => return c == OpClass::Chat
+    Effect::ChatKvGet(_, _) | Effect::ChatKvPut(_, _, _) | Effect::ChatKvDel(_, _) | Effect::ChatWake(_, _) => return c == OpClass::Tool || c == OpClass::Chat
     _ => ()
   }
   match c {

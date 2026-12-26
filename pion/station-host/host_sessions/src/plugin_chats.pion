@@ -198,7 +198,9 @@ fn plugin_chat_said_stopping(db : sql_db::Db, owner : TurnOwner, word : PluginCh
   }
 }
 
+// Whether `text` waits for `session`'s agent, given to no turn yet. One a running turn was written is none: its agent
+// may have read what it was woken for already, and would never hear of what came since.
 fn note_waits(owner : TurnOwner, session : String, text : String) -> Bool {
-  for note in owner.notices.pending.get(session).unwrap_or([]) { if note.text == text { return true } }
+  for note in fresh_notices(owner.active.get(session), owner.notices.pending.get(session).unwrap_or([])) { if note.text == text { return true } }
   false
 }

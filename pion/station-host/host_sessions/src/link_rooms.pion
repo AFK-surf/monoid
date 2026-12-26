@@ -216,7 +216,7 @@ fn LinkRoom::is_wake(self : LinkRoom, text : String) -> Bool {
 /// A wake of the room, waiting for its agent as any station notice does. One waiting already is that one: a station
 /// started anew hands it on, and its room rings again.
 fn link_wake(db : sql_db::Db, owner : TurnOwner, room : LinkRoom, text : String, now_ms : Int64) -> Bool {
-  for note in owner.notices.pending.get(room.session).unwrap_or([]) { if note.text == text { return false } }
+  if note_waits(owner, room.session, text) { return false }
   match owner.notices.push(db, room.session, text, now_ms) { Ok(pushed) => pushed; Err(_) => false }
 }
 
