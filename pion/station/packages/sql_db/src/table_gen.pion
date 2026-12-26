@@ -2037,7 +2037,7 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "chat_shares" => true
     "cloud_archive_objects" | "cloud_archives" | "cloud_catalog_upkeep" | "cloud_channel_inbound" => true
     "cloud_channel_outbox" | "cloud_channel_sessions" | "cloud_compactions" | "cloud_delete_queue" => true
-    "cloud_evict_cooldown" | "cloud_fence_pins" => true
+    "cloud_evict_cooldown" | "cloud_evict_drain" | "cloud_fence_pins" => true
     "comma_router_once" | "comma_router_once_targets" | "comma_stats_age" | "comma_stats_age_progress" => true
     "comma_stats_age_station_gen" => true
     "hub_handover_peers" | "hub_inbox_actions" | "hub_inbox_cursor" | "hub_inbox_pending" => true

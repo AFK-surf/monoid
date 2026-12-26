@@ -1,0 +1,438 @@
+// Regression tests for Wave 8A: split `evict_commit` short mark transaction from lock-free bounded drain.
+
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn w8a_seed_large(rig : CaRig, key : String, tid : Int64, n_entries : Int, n_letters : Int, n_turns : Int) -> (String, String) {
+  let ws_dir = rig.root + "/sessions/thread/" + key + "/workspace"
+  if !station_sys::mkdir_p(ws_dir + "/uploads") { panic("mkdir uploads") }
+  let upload = ws_dir + "/uploads/shot.png"
+  if !station_sys::write_file_mode(upload, "a picture".to_bytes()) { panic("write upload") }
+  let rt_id = "rt-" + key
+  let tr_path = rig.home_dir + "/projects/x/" + rt_id + ".jsonl"
+  if !station_sys::write_file_mode(tr_path, "{\"type\":\"user\",\"text\":\"history\"}\n".to_bytes()) { panic("write transcript") }
+  let ok = rig.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run(
+      "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, runtime_session_id, created_at, last_active_at, archived_at) VALUES (?1, 'cl', 'thread', 'claude', 'cc', ?2, ?3, ?4, 1, 1, 1000)",
+      [base_codec::json_str(key), base_codec::json_str(ws_dir), base_codec::json_str("tok-" + key), base_codec::json_str(rt_id)],
+    )?
+    let _ = t.run(
+      "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (?1, 'slack', 'C1', ?2, 1)",
+      [sql_db::int64_to_json(tid), base_codec::json_str("t-" + key)],
+    )?
+    let _ = t.run(
+      "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, ?2, 'cl', 1)",
+      [sql_db::int64_to_json(tid), base_codec::json_str(key)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n < ?2) " +
+      "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at, attachments) " +
+      "SELECT ?1, n, 'message', 'me-' || n, 'person', 'lin@example.com', 'hello', n, " +
+      "CASE WHEN n < ?2 THEN json_array(json_object('path', '/att/e-' || n)) ELSE NULL END FROM nums",
+      [sql_db::int64_to_json(tid), sql_db::int64_to_json(n_entries.to_int64())],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n < ?2) " +
+      "INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter, attachments) " +
+      "SELECT ?1, n, 'ml-' || n, 'agent', ?3, 'reply', n, '{}', " +
+      "CASE WHEN n < ?2 THEN json_array(json_object('path', '/att/l-' || n)) ELSE NULL END FROM nums",
+      [sql_db::int64_to_json(tid), sql_db::int64_to_json(n_letters.to_int64()), base_codec::json_str(key)],
+    )?
+    let _ = t.run(
+      "WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n < ?2) " +
+      "INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) " +
+      "SELECT 'u-' || ?1 || '-' || n, ?1, 'prompt', n, n + 1, 'completed' FROM nums",
+      [base_codec::json_str(key), sql_db::int64_to_json(n_turns.to_int64())],
+    )?
+    Ok(())
+  })
+  match ok {
+    Ok(_) => ()
+    Err(e) => panic("w8a_seed_large failed: " + e.message)
+  }
+  (tr_path, upload)
+}
+
+test "wave8a: evict_prepared marks without deleting under lock and drains in bounded batches outside lock" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let n_entries = 2500
+  let n_letters = 2500
+  let n_turns = 2500
+  let (tr, _) = w8a_seed_large(rig, "s1", 1L, n_entries, n_letters, n_turns)
+  let sealer = rig.cloud()
+  rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
+  let sealed = match sealer.upkeep(rig.db, rig.now_ref[0]) { Ok(v) => v; Err(e) => panic(e) }
+  ca_round_must(sealed.sealed == 1 && sealed.evicted == 0, "sealed large conversation")
+  rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
+
+  let mut in_config_held = false
+  let mut entries_in_lock = -1
+  let mut letters_in_lock = -1
+  let mut turns_in_lock = -1
+  let mut atts_in_lock = -1
+  let mut evicted_in_lock = false
+  let mut drain_rows_in_lock = -1
+  let mut deletes_under_lock = 0
+  let mut entry_deletes = 0
+  let mut letter_deletes = 0
+  let mut turn_deletes = 0
+  let mut max_select_batch = 0
+
+  rig.db.set_query_observer(Some(fn(sql : String, _params : Array[base_codec::Json], rows : Int, _steps : Int) -> Unit {
+    let s = sql.trim()
+    let is_big_del = s.starts_with("DELETE FROM entries") || s.starts_with("DELETE FROM letters") || s.starts_with("DELETE FROM turns")
+    if is_big_del && (in_config_held || catalog_write_locks_held() > 0) {
+      deletes_under_lock += 1
+    }
+    if s.starts_with("DELETE FROM entries") { entry_deletes += 1 }
+    if s.starts_with("DELETE FROM letters") { letter_deletes += 1 }
+    if s.starts_with("DELETE FROM turns") { turn_deletes += 1 }
+    if (s.starts_with("SELECT n, attachments FROM entries") ||
+      s.starts_with("SELECT n, attachments FROM letters") ||
+      s.starts_with("SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 AND (started_at < ?2")) && rows > max_select_batch {
+      max_select_batch = rows
+    }
+  }))
+
+  let cloud = rig.cloud(config_held=fn(f : () -> Result[Bool, String]) -> Result[Bool, String] {
+    in_config_held = true
+    let res = f()
+    entries_in_lock = cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1")
+    letters_in_lock = cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1")
+    turns_in_lock = cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'")
+    atts_in_lock = cb_count(rig.db, "SELECT COUNT(*) AS c FROM evicted_attachments WHERE thread = 1")
+    evicted_in_lock = ca_round_thread_gone(rig, 1L)
+    drain_rows_in_lock = cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_evict_drain")
+    in_config_held = false
+    res
+  })
+
+  let gone = cloud.evict_round(rig.db, ["s1"], Map::new(), rig.now_ref[0], 15, CLOUD_EVICT_MOST)
+  rig.db.set_query_observer(None)
+
+  ca_round_must(gone == 1, "evicted 1 conversation")
+  ca_round_must(evicted_in_lock, "thread marked cloud_evicted_at inside evict_commit")
+  ca_round_must(deletes_under_lock == 0, "zero row deletes under lock, got " + deletes_under_lock.to_string())
+  ca_round_must(entries_in_lock == n_entries && letters_in_lock == n_letters && turns_in_lock == n_turns,
+    "all rows remain until after lock release (got e=" + entries_in_lock.to_string() + ", l=" + letters_in_lock.to_string() + ", t=" + turns_in_lock.to_string() + ")")
+  ca_round_must(atts_in_lock == 0, "no evicted_attachments written inside mark tx")
+  ca_round_must(drain_rows_in_lock == 3, "3 drain rows queued inside mark tx, got " + drain_rows_in_lock.to_string())
+  ca_round_must(entry_deletes >= 13 && letter_deletes >= 13 && turn_deletes >= 13,
+    "expected >=13 bounded batches each, got e=" + entry_deletes.to_string() + ", l=" + letter_deletes.to_string() + ", t=" + turn_deletes.to_string())
+  ca_round_must(max_select_batch > 0 && max_select_batch <= 200, "each drain batch <= 200 rows, got " + max_select_batch.to_string())
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 1, "only last entry kept")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1 AND n = 2500") == 1, "kept entry n=2500")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1") == 1, "only last letter kept")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1 AND n = 2500") == 1, "kept letter n=2500")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 1, "only latest turn kept")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1' AND started_at = 2500") == 1, "kept turn started_at=2500")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM evicted_attachments WHERE thread = 1") == 4998, "all 4998 attachment paths preserved")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_evict_drain") == 0, "drain queue empty")
+  ca_round_must(station_sys::lstat_raw(tr).is_none(), "transcript unlinked")
+  ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+fn w8a_plan(key : String, tid : Int64, max_e : Int64, max_l : Int64) -> station_store::CloudEvictPlan {
+  let max_n : Map[String, (Int64, Int64)] = Map::new()
+  max_n.set(tid.to_string(), (max_e, max_l))
+  station_store::CloudEvictPlan::{
+    anchor: key,
+    members: [key],
+    threads: [tid],
+    max_archived_at: 1000L,
+    max_n: max_n,
+    targets: [],
+    evicted_threads: [],
+    evicted_sessions: [],
+    max_touched_at: -1L,
+    transcripts: [],
+    receipt: None,
+  }
+}
+
+fn w8a_union_attachment_count(db : sql_db::Db, tid : Int64) -> Int {
+  let sql = "SELECT COUNT(DISTINCT path) AS c FROM (" +
+  "SELECT json_extract(j.value, '$.path') AS path FROM entries e, json_each(COALESCE(e.attachments, '[]')) j WHERE e.thread = ?1 " +
+  "UNION SELECT json_extract(j.value, '$.path') AS path FROM letters l, json_each(COALESCE(l.attachments, '[]')) j WHERE l.thread = ?1 " +
+  "UNION SELECT path FROM evicted_attachments WHERE thread = ?1" +
+  ") WHERE path IS NOT NULL AND path <> ''"
+  match db.first(sql, [sql_db::int64_to_json(tid)]) {
+    Ok(Some(r)) => match r.get("c") { Some(base_codec::Json::Num(n, _)) => n.to_int(); _ => 0 }
+    Ok(None) => 0
+    Err(e) => panic(e.message)
+  }
+}
+
+test "wave8a: drain stops cleanly on is_stopping and resumes after restart without losing attachments" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = w8a_seed_large(rig, "s1", 1L, 650, 250, 450)
+  let plan = w8a_plan("s1", 1L, 650L, 250L)
+  match station_store::cloud_evict_mark(rig.db, plan, 5000L) {
+    Ok(true) => ()
+    Ok(false) => panic("cloud_evict_mark returned false")
+    Err(e) => panic(e.message)
+  }
+  ca_round_must(ca_round_thread_gone(rig, 1L), "marked evicted")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 650, "entries untouched after mark")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1") == 250, "letters untouched after mark")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 450, "turns untouched after mark")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM evicted_attachments WHERE thread = 1") == 0, "no attachments recorded yet")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_evict_drain") == 3, "3 drain rows queued")
+
+  let mut stopped = false
+  let mut yields = 0
+  let first_cloud = rig.cloud(
+    is_stopping=fn() -> Bool { stopped },
+    yield_asks=fn() -> Unit {
+      yields += 1
+      stopped = true
+    },
+  )
+  let drained_before_stop = first_cloud.drain_evicted(rig.db)
+  ca_round_must(stopped && yields == 1, "stopped on first yield between batches")
+  ca_round_must(drained_before_stop == station_store::CLOUD_EVICT_DRAIN_BATCH,
+    "exactly one batch drained before stop, got " + drained_before_stop.to_string())
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 450, "450 entries left")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1") == 250, "letters not started yet")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 450, "turns not started yet")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM evicted_attachments WHERE thread = 1") == 200, "first batch attachments recorded atomically")
+  ca_round_must(w8a_union_attachment_count(rig.db, 1L) == 898, "zero attachment loss window mid-drain")
+  match station_store::cloud_evict_drain_pending(rig.db) {
+    Ok(true) => ()
+    Ok(false) => panic("drain queue must still be pending")
+    Err(e) => panic(e.message)
+  }
+
+  // Simulate process restart with a fresh CloudArchive instance running upkeep.
+  let resumed = rig.cloud()
+  match resumed.upkeep(rig.db, rig.now_ref[0]) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  match station_store::cloud_evict_drain_pending(rig.db) {
+    Ok(false) => ()
+    Ok(true) => panic("drain queue must be empty after resume upkeep")
+    Err(e) => panic(e.message)
+  }
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 1, "only last entry left")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1 AND n = 650") == 1, "kept entry 650")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1") == 1, "only last letter left")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1 AND n = 250") == 1, "kept letter 250")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 1, "only latest turn left")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1' AND started_at = 450") == 1, "kept turn 450")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM evicted_attachments WHERE thread = 1") == 898, "all 898 attachment paths preserved")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave8a: concurrent restore clears drain and stale cloud_evicted_at aborts drain with zero deleted rows" (w : World) {
+  station_sys::set_world(w)
+  // Case A: cloud_restore_rows runs while cloud_evicted_at is still non-NULL.
+  let rig = CaRig::new()
+  let _ = w8a_seed_large(rig, "s1", 1L, 500, 50, 500)
+  let plan = w8a_plan("s1", 1L, 500L, 50L)
+  let restored : Array[(String, base_codec::Json)] = []
+  for r in (match rig.db.all("SELECT * FROM entries WHERE thread = 1 AND n <= 200 ORDER BY n", []) { Ok(v) => v; Err(e) => panic(e.message) }) {
+    let fs : Array[(String, base_codec::Json)] = []
+    for k in r.keys() { fs.push((k, r[k])) }
+    restored.push(("entries", base_codec::json_obj(fs)))
+  }
+  for r in (match rig.db.all("SELECT * FROM turns WHERE session_key = 's1' AND started_at <= 200 ORDER BY started_at", []) { Ok(v) => v; Err(e) => panic(e.message) }) {
+    let fs : Array[(String, base_codec::Json)] = []
+    for k in r.keys() { fs.push((k, r[k])) }
+    restored.push(("turns", base_codec::json_obj(fs)))
+  }
+  match station_store::cloud_evict_mark(rig.db, plan, 5000L) {
+    Ok(true) => ()
+    _ => panic("cloud_evict_mark case A")
+  }
+  match station_store::cloud_evict_drain_target_step(rig.db, "entries", "1") {
+    Ok((200, true)) => ()
+    Ok((n, m)) => panic("expected (200, true) entries, got " + n.to_string() + "," + m.to_string())
+    Err(e) => panic(e.message)
+  }
+  match station_store::cloud_evict_drain_target_step(rig.db, "turns", "s1") {
+    Ok((200, true)) => ()
+    Ok((n, m)) => panic("expected (200, true) turns, got " + n.to_string() + "," + m.to_string())
+    Err(e) => panic(e.message)
+  }
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 300, "entries after batch 1")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 300, "turns after batch 1")
+  // Both threads.cloud_evicted_at and sessions.cloud_evicted_at are still 5000 when cloud_restore_rows executes.
+  match station_store::cloud_restore_rows(rig.db, [1L], restored) {
+    Ok(400) => ()
+    Ok(n) => panic("expected 400 restored rows, got " + n.to_string())
+    Err(e) => panic(e.message)
+  }
+  ca_round_must(ca_round_thread_gone(rig, 1L), "cloud_evicted_at still non-NULL during restore")
+  match station_store::cloud_evict_drain_pending(rig.db) {
+    Ok(false) => ()
+    _ => panic("cloud_restore_rows must clear drain rows")
+  }
+  match station_store::cloud_evict_drain_step(rig.db) {
+    Ok(0) => ()
+    _ => panic("drain_step must be a no-op after restore")
+  }
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 500, "all 500 entries preserved")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1") == 50, "all 50 letters preserved")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 500, "all 500 turns preserved")
+
+  // Case B1: direct cloud_evicted_at = NULL (Node station) and mismatched evicted_at abort drain (Defense B).
+  match station_store::cloud_chat_back(rig.db, [1L]) { Ok(_) => (); Err(e) => panic(e.message) }
+  match station_store::cloud_transcripts_back(rig.db, ["s1"]) { Ok(_) => (); Err(e) => panic(e.message) }
+  match station_store::cloud_evict_mark(rig.db, plan, 6000L) {
+    Ok(true) => ()
+    _ => panic("cloud_evict_mark case B1")
+  }
+  cb_run(rig.db, "UPDATE threads SET cloud_evicted_at = NULL WHERE id = 1")
+  cb_run(rig.db, "UPDATE sessions SET cloud_evicted_at = 9999 WHERE key = 's1'")
+  for _ in 0..<3 {
+    match station_store::cloud_evict_drain_step(rig.db) {
+      Ok(0) => ()
+      Ok(n) => panic("stale drain must delete 0 rows, got " + n.to_string())
+      Err(e) => panic(e.message)
+    }
+  }
+  match station_store::cloud_evict_drain_pending(rig.db) {
+    Ok(false) => ()
+    _ => panic("all stale drain rows dropped")
+  }
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 500, "B1: all 500 entries preserved")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1") == 50, "B1: all 50 letters preserved")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 500, "B1: all 500 turns preserved")
+
+  // Case B2: cloud_chat_back and cloud_transcripts_back clear drain entries.
+  cb_run(rig.db, "UPDATE threads SET cloud_evicted_at = NULL WHERE id = 1")
+  cb_run(rig.db, "UPDATE sessions SET cloud_evicted_at = NULL WHERE key = 's1'")
+  match station_store::cloud_evict_mark(rig.db, plan, 7000L) {
+    Ok(true) => ()
+    _ => panic("cloud_evict_mark case B2")
+  }
+  match station_store::cloud_chat_back(rig.db, [1L]) { Ok(_) => (); Err(e) => panic(e.message) }
+  match station_store::cloud_transcripts_back(rig.db, ["s1"]) { Ok(_) => (); Err(e) => panic(e.message) }
+  match station_store::cloud_evict_drain_pending(rig.db) {
+    Ok(false) => ()
+    _ => panic("B2: drain rows cleared by chat_back / transcripts_back")
+  }
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 500, "B2: all 500 entries preserved")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1") == 50, "B2: all 50 letters preserved")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 500, "B2: all 500 turns preserved")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave8a: mixed-version chat-only restore aborts turns drain, cutoff preserves post-mark turns, and delete uses rowid PK" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = w8a_seed_large(rig, "s1", 1L, 250, 20, 450)
+  let plan = w8a_plan("s1", 1L, 250L, 20L)
+
+  // P1-1: mixed-version chat-only restore clears threads.cloud_evicted_at while leaving sessions.cloud_evicted_at set.
+  match station_store::cloud_evict_mark(rig.db, plan, 8000L) {
+    Ok(true) => ()
+    _ => panic("cloud_evict_mark P1-1")
+  }
+  cb_run(rig.db, "UPDATE threads SET cloud_evicted_at = NULL WHERE id = 1")
+  for _ in 0..<3 {
+    match station_store::cloud_evict_drain_step(rig.db) {
+      Ok(0) => ()
+      Ok(n) => panic("chat-only restore must delete 0 rows, got " + n.to_string())
+      Err(e) => panic(e.message)
+    }
+  }
+  match station_store::cloud_evict_drain_pending(rig.db) {
+    Ok(false) => ()
+    _ => panic("all drain rows dropped after chat-only restore")
+  }
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 450, "P1-1: all 450 turns preserved")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM entries WHERE thread = 1") == 250, "P1-1: all 250 entries preserved")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM letters WHERE thread = 1") == 20, "P1-1: all 20 letters preserved")
+
+  // P2-1: turns cutoff pinned at mark time preserves turns inserted after cloud_evict_mark.
+  cb_run(rig.db, "UPDATE sessions SET cloud_evicted_at = NULL WHERE key = 's1'")
+  match station_store::cloud_evict_mark(rig.db, plan, 9000L) {
+    Ok(true) => ()
+    _ => panic("cloud_evict_mark P2-1")
+  }
+  cb_run(rig.db, "INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('u-s1-post1', 's1', 'prompt', 500, 501, 'completed')")
+  cb_run(rig.db, "INSERT INTO turns (id, session_key, kind, started_at, ended_at, outcome) VALUES ('u-s1-post2', 's1', 'prompt', 501, 502, 'completed')")
+  match station_store::cloud_evict_drain_targets(rig.db, [1L], ["s1"]) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1'") == 3, "P2-1: cutoff + 2 post-mark turns kept")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1' AND started_at = 450") == 1, "P2-1: cutoff turn 450 kept")
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM turns WHERE session_key = 's1' AND started_at IN (500, 501)") == 2, "P2-1: both post-mark turns kept")
+
+  // P2-2: EXPLAIN QUERY PLAN verifies DELETE uses INTEGER PRIMARY KEY (rowid=?) without scanning turns_by_session,
+  // and cutoff SELECT walks turns_by_session without a TEMP B-TREE.
+  let del_plan = match rig.db.all(
+    "EXPLAIN QUERY PLAN DELETE FROM turns WHERE +session_key = ?1 AND rowid IN (SELECT CAST(value AS INTEGER) FROM json_each(?2))",
+    [base_codec::json_str("s1"), base_codec::json_str("[1,2]")],
+  ) {
+    Ok(rows) => rows
+    Err(e) => panic(e.message)
+  }
+  let mut del_details : Array[String] = []
+  let mut del_uses_pk = false
+  let mut del_scans_idx = false
+  for r in del_plan {
+    let d = match r.get("detail") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    del_details.push(d)
+    if d.contains("INTEGER PRIMARY KEY") || d.contains("rowid=?") { del_uses_pk = true }
+    if d.contains("turns_by_session") { del_scans_idx = true }
+  }
+  ca_round_must(del_uses_pk && !del_scans_idx, "P2-2 DELETE EQP must use rowid PK without turns_by_session: " + del_details.join(" | "))
+
+  let sel_plan = match rig.db.all(
+    "EXPLAIN QUERY PLAN SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session " +
+    "WHERE session_key = ?1 AND (started_at < ?2 OR (started_at = ?2 AND rowid < ?3)) " +
+    "ORDER BY started_at ASC, rowid ASC LIMIT 200",
+    [base_codec::json_str("s1"), sql_db::int64_to_json(450L), sql_db::int64_to_json(450L)],
+  ) {
+    Ok(rows) => rows
+    Err(e) => panic(e.message)
+  }
+  let mut sel_details : Array[String] = []
+  let mut sel_uses_idx = false
+  let mut sel_temp_btree = false
+  for r in sel_plan {
+    let d = match r.get("detail") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    sel_details.push(d)
+    if d.contains("turns_by_session") { sel_uses_idx = true }
+    if d.contains("TEMP B-TREE") { sel_temp_btree = true }
+  }
+  ca_round_must(sel_uses_idx && !sel_temp_btree, "P2-1 SELECT EQP must use turns_by_session without TEMP B-TREE: " + sel_details.join(" | "))
+
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "wave8a: add_cloud_archive creates missing cloud_evict_drain on upgraded store so cloud_evict_mark succeeds" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let _ = w8a_seed_large(rig, "s1", 1L, 5, 2, 5)
+  let plan = w8a_plan("s1", 1L, 5L, 2L)
+  // Simulate a pre-Wave-8A store with every previous cloud-archive object present except cloud_evict_drain.
+  cb_run(rig.db, "DROP TABLE cloud_evict_drain")
+  ca_round_must(rig.db.has_schema("table", "cloud_evict_drain") is Ok(false), "cloud_evict_drain dropped before upgrade")
+  match station_store::add_cloud_archive(rig.db) {
+    Ok(_) => ()
+    Err(e) => panic("add_cloud_archive failed on upgrade: " + e.message)
+  }
+  ca_round_must(rig.db.has_schema("table", "cloud_evict_drain") is Ok(true), "add_cloud_archive recreated cloud_evict_drain")
+  match station_store::cloud_evict_mark(rig.db, plan, 5000L) {
+    Ok(true) => ()
+    Ok(false) => panic("cloud_evict_mark returned false after upgrade")
+    Err(e) => panic("cloud_evict_mark failed after upgrade: " + e.message)
+  }
+  ca_round_must(cb_count(rig.db, "SELECT COUNT(*) AS c FROM cloud_evict_drain") == 3, "3 drain rows enqueued after upgrade")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

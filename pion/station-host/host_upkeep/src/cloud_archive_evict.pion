@@ -298,7 +298,7 @@ fn CloudArchive::commit_evict(self : CloudArchive, db : sql_db::Db, prep : Prepa
     }
     if !still_same || cloud_is_deleting(prep.anchor) { return Ok(false) }
     (prep.check_read)()?
-    match station_store::cloud_evict(db, prep.plan, (self.cfg.now)(), cooldown_at=cooldown_at) {
+    match station_store::cloud_evict_mark(db, prep.plan, (self.cfg.now)(), cooldown_at=cooldown_at) {
       Ok(v) => Ok(v)
       Err(e) => Err(e.message)
     }
@@ -327,6 +327,48 @@ fn CloudArchive::let_go(self : CloudArchive, prep : PreparedEvict) -> Unit {
   (self.cfg.log_info)("cloud-archive: evicted " + prep.anchor + " (transcripts=" + prep.going.length().to_string() + ", uploads=" + prep.uploads.length().to_string() + ")")
 }
 
+let CLOUD_EVICT_DRAIN_MOST_BATCHES : Int = 128
+let CLOUD_EVICT_DRAIN_MOST_MS : Int64 = 10000L
+
+/// Advances bounded lock-free reclamation of rows queued in `cloud_evict_drain`, yielding between batches and
+/// stopping cleanly on cancel or budget limit so any remainder resumes on the next upkeep round or after restart.
+fn CloudArchive::drain_evicted(
+  self : CloudArchive,
+  db : sql_db::Db,
+  max_batches : Int = CLOUD_EVICT_DRAIN_MOST_BATCHES,
+  max_ms : Int64 = CLOUD_EVICT_DRAIN_MOST_MS,
+) -> Int {
+  let deadline = clock_monotonic_us() + max_ms * 1000L
+  let mut total = 0
+  let mut batches = 0
+  while batches < max_batches && !self.is_stopping() {
+    match station_store::cloud_evict_drain_pending(db) {
+      Ok(true) => ()
+      Ok(false) => break
+      Err(e) => {
+        (self.cfg.log_warn)("cloud-archive: drain pending check failed: " + e.message)
+        break
+      }
+    }
+    if batches > 0 {
+      if clock_monotonic_us() >= deadline { break }
+      (self.cfg.yield_asks)()
+      if self.is_stopping() { break }
+    }
+    match station_store::cloud_evict_drain_step(db) {
+      Ok(n) => {
+        total += n
+        batches += 1
+      }
+      Err(e) => {
+        (self.cfg.log_warn)("cloud-archive: drain step failed: " + e.message)
+        break
+      }
+    }
+  }
+  total
+}
+
 fn CloudArchive::evict_now(self : CloudArchive, db : sql_db::Db, anchor : String) -> Result[Bool, String] {
   let conv = match station_store::cloud_conversation(db, anchor) { Ok(c) => c; Err(e) => return Err(e.message) }
   if conv.blocked.is_some() || conv.wholly { return Ok(false) }
@@ -335,12 +377,13 @@ fn CloudArchive::evict_now(self : CloudArchive, db : sql_db::Db, anchor : String
   if !self.commit_evict(db, prep)? { return Ok(false) }
   self.let_go(prep)
   (self.cfg.on_evicted)(prep.plan.threads, prep.plan.members)
+  let _ = self.drain_evicted(db)
   Ok(true)
 }
 
 /// A round's letting go (`upkeep`), after what it checked (`prepare_evict_if_due`): each still due and as it was checked
-/// let go in one run with no ask answered between two (no `yield_asks`), the copies told once of them all, then their
-/// files removed. How many went.
+/// marked in one run with no ask answered between two (no `yield_asks`), locks released immediately, the copies told
+/// once of them all, their files removed, then queued historical rows reclaimed in bounded batches outside the locks.
 fn CloudArchive::evict_prepared(self : CloudArchive, db : sql_db::Db, prepared : Array[PreparedEvict], now : Int64, days : Int, kept : Int64) -> Int {
   let committed : Array[PreparedEvict] = []
   let all_threads : Array[Int64] = []
@@ -370,6 +413,7 @@ fn CloudArchive::evict_prepared(self : CloudArchive, db : sql_db::Db, prepared :
   if committed.length() == 0 { return 0 }
   (self.cfg.on_evicted)(all_threads, all_members)
   for prep in committed { self.let_go(prep) }
+  let _ = self.drain_evicted(db)
   committed.length()
 }
 

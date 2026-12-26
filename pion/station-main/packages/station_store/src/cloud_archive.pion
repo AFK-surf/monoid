@@ -25,7 +25,7 @@ let CLOUD_DELETE_DDL : String = "CREATE TABLE IF NOT EXISTS cloud_delete_queue (
 "CREATE INDEX IF NOT EXISTS cloud_delete_queue_target ON cloud_delete_queue (target_id, id);" +
 "CREATE INDEX IF NOT EXISTS cloud_delete_priority ON cloud_delete_queue(attempts,id) WHERE " + READY_DELETE + ";"
 
-pub let CLOUD_ARCHIVE_DDL : String = EVICTED_ATTACHMENTS_DDL + "CREATE TABLE IF NOT EXISTS cloud_archives (" +
+pub let CLOUD_ARCHIVE_DDL : String = EVICTED_ATTACHMENTS_DDL + CLOUD_EVICT_DRAIN_DDL + "CREATE TABLE IF NOT EXISTS cloud_archives (" +
 "  conversation_key TEXT NOT NULL, target_id TEXT NOT NULL, ws TEXT NOT NULL, archive_id TEXT NOT NULL," +
 "  manifest_key TEXT NOT NULL, manifest_sha256 TEXT NOT NULL, max_archived_at INTEGER NOT NULL," +
 "  max_entry_n_json TEXT NOT NULL, has_chat INTEGER NOT NULL, has_transcripts INTEGER NOT NULL," +
@@ -68,7 +68,7 @@ pub fn cloud_archive_ddl_objects() -> Array[(String, String)] {
     ("table", "evicted_attachments"), ("trigger", "evicted_attachments_delete"),
     ("trigger", "evicted_attachments_insert"), ("trigger", "evicted_attachments_restore"),
     ("table", "cloud_archives"), ("index", "cloud_archives_ws_evicted"), ("index", "cloud_archives_evicted"),
-    ("table", "cloud_evict_cooldown"), ("table", "cloud_archive_objects"),
+    ("table", "cloud_evict_cooldown"), ("table", "cloud_evict_drain"), ("table", "cloud_archive_objects"),
     ("index", "threads_cloud_evicted"), ("index", "sessions_cloud_evicted"),
     ("table", "cloud_delete_queue"), ("index", "cloud_delete_queue_target"), ("index", "cloud_delete_priority"),
     ("table", "cloud_fence_pins"), ("index", "cloud_pin_targets"),
@@ -197,7 +197,18 @@ pub fn cloud_restore_rows(db : sql_db::Db, threads : Array[Int64], rows : Array[
   let ids : Array[base_codec::Json] = []
   for t in threads { ids.push(sql_db::int64_to_json(t)) }
   let list = base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))
+  let turn_keys : Array[String] = []
+  let seen_turn_keys : Map[String, Bool] = Map::new()
+  for row in rows {
+    if row.0 == "turns" {
+      if let Some(base_codec::Json::Str(k)) = base_codec::json_get(row.1, "session_key") {
+        if k != "" && !seen_turn_keys.contains(k) { seen_turn_keys.set(k, true); turn_keys.push(k) }
+      }
+    }
+  }
   db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    cloud_evict_drain_clear_threads_in_tx(t, threads)?
+    cloud_evict_drain_clear_sessions_in_tx(t, turn_keys)?
     let pending = t.all("SELECT thread, n FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1))", [list])?
     let hidden = t.all("SELECT id, default_hidden FROM threads WHERE id IN (SELECT value FROM json_each(?1))", [list])?
     let pending_system = t.all("SELECT thread, n FROM pending_system_cards WHERE thread IN (SELECT value FROM json_each(?1))", [list])?
@@ -253,28 +264,6 @@ pub fn cloud_restore_rows(db : sql_db::Db, threads : Array[Int64], rows : Array[
     }
     Ok(put)
   })
-}
-
-/// The chat of `threads` is on the disk again.
-pub fn cloud_chat_back(db : sql_db::Db, threads : Array[Int64]) -> Result[Unit, sql_db::SqlError] {
-  let ids : Array[base_codec::Json] = []
-  for t in threads { ids.push(sql_db::int64_to_json(t)) }
-  let _ = db.run(
-    "UPDATE threads SET cloud_evicted_at = NULL WHERE id IN (SELECT value FROM json_each(?1))",
-    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(ids)))],
-  )?
-  Ok(())
-}
-
-/// The transcripts of `keys` are on the disk again.
-pub fn cloud_transcripts_back(db : sql_db::Db, keys : Array[String]) -> Result[Unit, sql_db::SqlError] {
-  let list : Array[base_codec::Json] = []
-  for k in keys { list.push(base_codec::json_str(k)) }
-  let _ = db.run(
-    "UPDATE sessions SET cloud_evicted_at = NULL WHERE key IN (SELECT value FROM json_each(?1))",
-    [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(list)))],
-  )?
-  Ok(())
 }
 
 /// A conversation read back for a while (`touched_at`: its eviction waits), or wholly back (`evicted_at` let go).

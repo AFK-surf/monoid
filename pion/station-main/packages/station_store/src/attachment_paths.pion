@@ -16,39 +16,41 @@ let EVICTED_ATTACHMENTS_DDL : String =
 "CREATE TRIGGER IF NOT EXISTS evicted_attachments_insert AFTER INSERT ON threads BEGIN DELETE FROM evicted_attachments WHERE thread = NEW.id; END;" +
 "CREATE TRIGGER IF NOT EXISTS evicted_attachments_restore AFTER UPDATE OF cloud_evicted_at ON threads WHEN NEW.cloud_evicted_at IS NULL BEGIN DELETE FROM evicted_attachments WHERE thread = OLD.id; END;"
 
-// Page by message number even when a page has no attachments. The last entry and letter stay on disk.
+// Extracts non-empty, NUL-free attachment paths from a JSON attachments column.
+fn add_json_attachment_paths(
+  raw : String,
+  add : (String) -> Result[Unit, sql_db::SqlError],
+) -> Result[Unit, sql_db::SqlError] {
+  if raw == "" || raw == "[]" { return Ok(()) }
+  match base_codec::json_parse(raw) {
+    Ok(base_codec::Json::Arr(items)) => {
+      for item in items {
+        match base_codec::json_get(item, "path") {
+          Some(base_codec::Json::Str(p)) if p != "" && !p.contains("\x00") => add(p)?
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+// Page by message number even when a page has no attachments.
 fn visit_attachment_paths(
   db : sql_db::Db,
   tid : Int64,
-  before : Option[(Int64, Int64)],
   add : (String) -> Result[Unit, sql_db::SqlError],
 ) -> Result[Unit, sql_db::SqlError] {
   let id = sql_db::int64_to_json(tid)
   for table in ["entries", "letters"] {
-    let upper = if before.is_some() { " AND n < ?3" } else { "" }
-    let sql = "SELECT n, attachments FROM " + table + " WHERE thread = ?1 AND n > ?2" + upper + " ORDER BY n LIMIT 500"
+    let sql = "SELECT n, attachments FROM " + table + " WHERE thread = ?1 AND n > ?2 ORDER BY n LIMIT 500"
     let mut after = -9007199254740991L
     while true {
-      let args = [id, sql_db::int64_to_json(after)]
-      if before is Some(last) {
-        args.push(sql_db::int64_to_json(if table == "entries" { last.0 } else { last.1 }))
-      }
-      let page = db.all(sql, args)?
+      let page = db.all(sql, [id, sql_db::int64_to_json(after)])?
       for row in page {
         after = row_i64(row, "n")
-        let raw = row_str(row, "attachments")
-        if raw == "" || raw == "[]" { continue }
-        match base_codec::json_parse(raw) {
-          Ok(base_codec::Json::Arr(items)) => {
-            for item in items {
-              match base_codec::json_get(item, "path") {
-                Some(base_codec::Json::Str(p)) if p != "" && !p.contains("\x00") => add(p)?
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
+        add_json_attachment_paths(row_str(row, "attachments"), add)?
       }
       if page.length() < 500 { break }
     }
@@ -56,16 +58,8 @@ fn visit_attachment_paths(
   Ok(())
 }
 
-fn keep_evicted_paths(db : sql_db::Db, tid : Int64, last : (Int64, Int64)) -> Result[Unit, sql_db::SqlError] {
-  let id = sql_db::int64_to_json(tid)
-  visit_attachment_paths(db, tid, Some(last), fn(path : String) -> Result[Unit, sql_db::SqlError] {
-    let _ = db.run("INSERT OR IGNORE INTO evicted_attachments(thread, path) VALUES (?1, ?2)", [id, base_codec::json_str(path)])?
-    Ok(())
-  })
-}
-
 fn collect_attachment_paths(db : sql_db::Db, tid : Int64, paths : Map[String, Bool]) -> Result[Unit, sql_db::SqlError] {
-  visit_attachment_paths(db, tid, None, fn(path : String) -> Result[Unit, sql_db::SqlError] {
+  visit_attachment_paths(db, tid, fn(path : String) -> Result[Unit, sql_db::SqlError] {
     paths.set(path, true)
     Ok(())
   })?
