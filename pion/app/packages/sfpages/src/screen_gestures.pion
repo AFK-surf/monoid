@@ -31,12 +31,15 @@ enum GestureGlyph {
 
 ///|
 /// 手势说明's groups as they are shown as the screen is driven (`how`: 0 as a trackpad, 1 directly on a desktop or
-/// browser, 2 only looking, 3 directly on a simulator or Android device): each its heading's key and its gestures (a key
-/// under `web-pages.screen.gestures.`, its `.title` and `.note`, and how it is drawn). Driven directly, what a finger
-/// does there itself instead of the trackpad's and its drags; on a simulator or Android device, hold presses and holds
-/// instead of right-clicking, and the keys row has no left button. Only looking, what moves the picture here alone.
+/// browser, 2 only looking on a desktop or browser, 3 directly on a simulator or Android device, 4 only looking on a
+/// simulator or Android device): each its heading's key and its gestures (a key under `web-pages.screen.gestures.`, its
+/// `.title` and `.note`, and how it is drawn). Driven directly, what a finger does there itself instead of the
+/// trackpad's and its drags; on a simulator or Android device, touch wording replaces mouse wording, hold presses and
+/// holds instead of right-clicking, the minimap is hidden, and the keys row has no left button. Only looking, what
+/// moves the picture here alone.
 fn gesture_groups(how : Int) -> Array[(String, Array[(String, GestureGlyph)])] {
   let zoom = ("zoom", [("pinch", GestureGlyph::Pinch), ("doubleTap", .DoubleTap), ("minimap", .Minimap)])
+  let zoom_only = ("zoomOnly", [("pinch", GestureGlyph::Pinch), ("doubleTap", .DoubleTap)])
   let keys = ("keys", [("keyboard", GestureGlyph::Keyboard), ("mods", .Mods), ("leftLock", .LeftLock)])
   match how {
     0 =>
@@ -47,7 +50,8 @@ fn gesture_groups(how : Int) -> Array[(String, Array[(String, GestureGlyph)])] {
       keys,
     ]
     1 => [("direct", [("directTap", .Tap), ("directHold", .HoldRight), ("directDrag", .Move)]), zoom, keys]
-    3 => [("direct", [("directTap", .Tap), ("touchHold", .HoldDrag), ("directDrag", .Move)]), ("zoom", [("pinch", GestureGlyph::Pinch), ("doubleTap", .DoubleTap)]), ("keys", [("keyboard", GestureGlyph::Keyboard), ("mods", .Mods)])]
+    3 => [("direct", [("touchTap", .Tap), ("touchHold", .HoldDrag), ("touchDrag", .Move)]), zoom_only, ("keys", [("keyboard", GestureGlyph::Keyboard), ("mods", .Mods)])]
+    4 => [zoom_only]
     _ => [zoom]
   }
 }
@@ -64,11 +68,12 @@ fn gestures_panel_open(s : ScreenSess, from : sf::Anchor) -> Unit {
 /// (gesture_groups), a heading over each, its gestures one under another.
 fn gestures_node(v : view::View, s : ScreenSess) -> Unit {
   let src = s.src
-  // (how it is driven now: 0 as a trackpad, 1 directly, 2 only looking, 3 a simulator or Android device directly)
+  // (how it is driven now: 0 as a trackpad, 1 directly, 2 only looking, 3 a simulator or Android device directly,
+  // 4 a simulator or Android device only looking)
   let how = fn() {
     s.said.get() |> ignore
     if !s.driving() {
-      2
+      if s.simulator() { 4 } else { 2 }
     } else if s.simulator() {
       3
     } else if s.pad(src) {

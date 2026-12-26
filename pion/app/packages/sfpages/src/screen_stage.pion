@@ -1400,19 +1400,33 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
       u.edge_pan.stop()
       u.gesture.direct_tap = Option::None
       left_let_go(s, u, Option::None)
-      // (a hold or single-finger drive under way: nothing more of it, its timers let go, the pointer set down;
-      // two-finger zoom and watch-only pans keep going)
+      // (any active touch batch is downgraded to local-only for the rest of the batch: timers cleared, remote state
+      // dropped, and driving mode cleared; two-finger zoom and watch-only pans keep going)
       let g = u.gesture
+      let was_driving = g.drives
+      g.drives = false
+      g.pad = false
       (g.hold_off)()
       g.hold_off = fn() { }
       (g.menu_off)()
       g.menu_off = fn() { }
       (g.second_off)()
       g.second_off = fn() { }
+      (g.two_off)()
+      g.two_off = fn() { }
       g.second = Option::None
-      if g.drives && !g.fingers.is_empty() && g.mode != 3 {
+      g.two_held = true
+      g.two_scrolls = false
+      g.two_v = Option::None
+      g.mods_down = false
+      g.moved_to = Option::None
+      if was_driving {
+        (g.tap_off)()
+        g.tap_off = fn() { }
+        g.tap_open = false
+      }
+      if was_driving && !g.fingers.is_empty() && g.mode != 3 {
         g.mode = 4
-        g.mods_down = false
       }
       grab_to(u, false, stage.logic_at())
     }
@@ -1530,7 +1544,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         if g.pad && g.mode == 2 {
           send(pointer_input("up", u.pad.at(), btn_primary))
         }
-        if !g.pad && (g.mode == 1 || g.mode == 7) && !u.left_locked.untracked() {
+        if !g.pad && g.drives && (g.mode == 1 || g.mode == 7) && !u.left_locked.untracked() {
           let up_at = if g.mode == 7 { g.moved_to } else { screen_frame_at(g.lx, g.ly, shown(), true) }
           match up_at {
             Some(p) => {
@@ -1758,7 +1772,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         }
         // (左键 held from its button stays held: the drag goes on with the next finger)
         // (左键 held from its button stays held: the drag goes on with the next finger)
-        1 if !g.pad =>
+        1 if !g.pad && g.drives =>
         match screen_frame_at(g.lx, g.ly, shown(), true) {
           Some(p) => {
             if !locked {
@@ -1768,7 +1782,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
           }
           Option::None => ()
         }
-        7 if !g.pad =>
+        7 if !g.pad && g.drives =>
         match g.moved_to {
           Some(p) => {
             if !locked {
@@ -1801,7 +1815,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         }
         // two fingers scrolling let go still moving (not stopped first): the scroll goes on by itself
         // two fingers scrolling let go still moving (not stopped first): the scroll goes on by itself
-        3 if !called_off && g.two_scrolls && g.two_moved && at - g.two_at <= fling_still_ms =>
+        3 if !called_off && g.drives && g.two_scrolls && g.two_moved && at - g.two_at <= fling_still_ms =>
         match g.two_v {
           Some((vx, vy)) => u.fling.start(at, vx, vy, g.two_where) |> ignore
           Option::None => ()
@@ -1893,7 +1907,7 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 fn screen_menu_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let g = u.gesture
   g.menu_off = fn() { }
-  guard g.mode == 5 && g.fingers.length() == 1 else { return }
+  guard g.mode == 5 && g.pad && g.drives && s.driving() && g.fingers.length() == 1 else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   g.mods_take(u.held, send)
   send(pointer_input("down", u.pad.at(), btn_secondary))
@@ -2098,8 +2112,8 @@ fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, a
     }
     // (where it is on the picture, once each: held still, no move again)
     // (where it is on the picture, once each: held still, no move again)
-    1 => direct_dragged(u, x, y, shown, send)
-    7 if !g.pad => {
+    1 if g.drives => direct_dragged(u, x, y, shown, send)
+    7 if !g.pad && g.drives => {
       let moved = ((x - g.sx) * (x - g.sx) + (y - g.sy) * (y - g.sy)).sqrt()
       if moved > screen_direct_slop {
         g.mode = 1
