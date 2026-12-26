@@ -1,5 +1,5 @@
-// Account DO WebSocket close/null-attachment guards, erase() in-memory/beta-fence cleanup,
-// events() revocation-during-open cleanup, and refresh() unreadable-retry handling.
+// Account DO WebSocket close/null-attachment guards, erase() in-memory/beta-fence/quota cleanup,
+// refresh() retryable 503 on transient unseal failure, and real-harness mid-open revocation recovery.
 import assert from "node:assert/strict";
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,41 +7,54 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import esbuild from "esbuild";
+import { harness } from "./harness.ts";
+
+interface AccountInstance {
+  create: (identity: { sub: string; email: string; name: string; picture: string }, id: string, name: string) => Promise<Response>;
+  logout: (token: string, all: boolean) => Promise<Response>;
+  refresh: (token: string, requestId: string) => Promise<Response>;
+  erase: () => Promise<void>;
+  live: (claims: { sub: string; email: string; sid: string; exp: number; iat: number }, testChannel?: boolean) => Promise<boolean | "limited" | "not_beta">;
+  deliver: (sub: string, body: { frames?: string[]; beta?: boolean }) => { live: boolean };
+  presence: (claims: { sub: string; sid: string }, input: Record<string, unknown>) => number;
+  activePresence: () => unknown[];
+  webSocketClose: (ws: WebSocket, code: number) => Promise<void>;
+  fetch: (request: Request) => Promise<Response>;
+  inspectQuota: (of?: "quota" | "quota-lock" | "quota-credential") => { minute: number; requests: number } | undefined;
+}
 
 interface AccountBundle {
-  Account: new (ctx: unknown, env: unknown) => {
-    create: (identity: { sub: string; email: string; name: string; picture: string }, id: string, name: string) => Promise<Response>;
-    logout: (token: string, all: boolean) => Promise<Response>;
-    refresh: (token: string, requestId: string) => Promise<Response>;
-    erase: () => Promise<void>;
-    live: (claims: { sub: string; email: string; sid: string; exp: number; iat: number }, testChannel?: boolean) => Promise<boolean | "limited" | "not_beta">;
-    deliver: (sub: string, body: { frames?: string[]; beta?: boolean }) => { live: boolean };
-    presence: (claims: { sub: string; sid: string }, input: Record<string, unknown>) => number;
-    activePresence: () => unknown[];
-    webSocketClose: (ws: WebSocket, code: number) => Promise<void>;
-    fetch: (request: Request) => Promise<Response>;
-  };
+  Account: new (ctx: unknown, env: unknown) => AccountInstance;
   nowSeconds: () => number;
-  digest: (value: string) => Promise<string>;
 }
 
 let cachedBundle: Promise<AccountBundle> | null = null;
 let bundleDir: string | null = null;
-const origWsPairCtor = (globalThis as Record<string, unknown>).WebSocketRequestResponsePair;
-(globalThis as Record<string, unknown>).WebSocketRequestResponsePair = class {
-  request: string;
-  response: string;
-  constructor(request: string, response: string) {
-    this.request = request;
-    this.response = response;
-  }
-};
 
 after(() => {
-  if (origWsPairCtor === undefined) delete (globalThis as Record<string, unknown>).WebSocketRequestResponsePair;
-  else (globalThis as Record<string, unknown>).WebSocketRequestResponsePair = origWsPairCtor;
   if (bundleDir) rmSync(bundleDir, { recursive: true, force: true });
 });
+
+function withWsPair<T>(fn: () => T): T {
+  const g = globalThis as Record<string, unknown>;
+  const orig = g.WebSocketRequestResponsePair;
+  if (orig === undefined) {
+    g.WebSocketRequestResponsePair = class {
+      request: string;
+      response: string;
+      constructor(request: string, response: string) {
+        this.request = request;
+        this.response = response;
+      }
+    };
+  }
+  try {
+    return fn();
+  } finally {
+    if (orig === undefined) delete g.WebSocketRequestResponsePair;
+    else g.WebSocketRequestResponsePair = orig;
+  }
+}
 
 function loadAccountBundle(): Promise<AccountBundle> {
   if (!cachedBundle) {
@@ -71,8 +84,11 @@ function loadAccountBundle(): Promise<AccountBundle> {
       const built = await esbuild.build({
         stdin: {
           contents: `
-            export { Account } from "./account.ts";
-            export { nowSeconds, digest } from "./auth.ts";
+            import { Account as BaseAccount } from "./account.ts";
+            export class Account extends BaseAccount {
+              inspectQuota(of) { return this.quotaOf(of); }
+            }
+            export { nowSeconds } from "./auth.ts";
           `,
           resolveDir: cloudSrc,
           loader: "ts",
@@ -188,7 +204,8 @@ function makeHarness(opts?: {
 const SUB = "sub-alice";
 const SID_1 = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const SID_2 = "01ARZ3NDEKTSV4RRFFQ69G5FAW";
-const REQ_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+const REQ_ID_1 = "01ARZ3NDEKTSV4RRFFQ69G5FAX";
+const REQ_ID_2 = "01ARZ3NDEKTSV4RRFFQ69G5FAY";
 const IDENTITY = { sub: SUB, email: "alice@example.test", name: "Alice", picture: "" };
 
 test("Account.#liveSockets tolerates throwing ws.close and null attachments during deliver and logout", async () => {
@@ -198,7 +215,7 @@ test("Account.#liveSockets tolerates throwing ws.close and null attachments duri
     onRevokeSessions: (sub, sids) => revoked.push({ sub, sids }),
   });
 
-  const acc = new Account(h.ctx, h.env);
+  const acc = withWsPair(() => new Account(h.ctx, h.env));
   const res1 = await acc.create(IDENTITY, SID_1, "Phone");
   assert.equal(res1.status, 200);
   const tok1 = (await res1.json()) as { refresh_token: string };
@@ -229,123 +246,169 @@ test("Account.webSocketClose ignores sockets with null attachment instead of thr
     onClosed: (sub, gen) => closedCalls.push({ sub, gen }),
   });
   h.kv.set("events-gen", 3);
-  const acc = new Account(h.ctx, h.env);
+  const acc = withWsPair(() => new Account(h.ctx, h.env));
   const orphan = new FakeWebSocket(null);
 
   await assert.doesNotReject(() => acc.webSocketClose(orphan as unknown as WebSocket, 1000));
   assert.deepEqual(closedCalls, []);
 });
 
-test("Account.erase fences in-flight beta lookups and clears in-memory presence", async () => {
+test("Account.erase fences in-flight beta lookups, clears presence, and prevents post-erase live/events quota billing", async () => {
   const { Account, nowSeconds } = await loadAccountBundle();
   let resolveBeta!: (value: boolean) => void;
   const betaPending = new Promise<boolean>((resolve) => {
     resolveBeta = resolve;
   });
+  let seenCalls = 0;
   const h = makeHarness({
     onIsBeta: () => betaPending,
+    onSeen: async () => {
+      seenCalls++;
+      return seenCalls;
+    },
   });
-  const acc = new Account(h.ctx, h.env);
+  const acc = withWsPair(() => new Account(h.ctx, h.env));
   assert.equal((await acc.create(IDENTITY, SID_1, "Desktop")).status, 200);
+
+  const claims = { sub: SUB, email: IDENTITY.email, sid: SID_1, iat: nowSeconds(), exp: nowSeconds() + 60 };
+  assert.equal(await acc.live(claims, false), true);
+  assert.equal(acc.inspectQuota("quota")?.requests, 1);
   assert.equal(acc.presence({ sub: SUB, sid: SID_1 }, { focused: true, app: "desktop" }), 204);
   assert.equal(acc.activePresence().length, 1);
 
-  const liveCheck = acc.live({ sub: SUB, email: IDENTITY.email, sid: SID_1, iat: nowSeconds(), exp: nowSeconds() + 60 }, true);
+  const liveCheck = acc.live(claims, true);
+  const eventsCheck = acc.fetch(
+    new Request("https://account/events", {
+      headers: {
+        "x-stillfail-sub": SUB,
+        "x-stillfail-sid": SID_1,
+        "x-stillfail-channel": "beta",
+        "x-stillfail-protocol": "stillfail-events",
+      },
+    }),
+  );
   await acc.erase();
-  resolveBeta(true);
-  await liveCheck;
+  assert.equal(acc.inspectQuota("quota"), undefined, "erase must clear in-memory quota");
 
+  resolveBeta(true);
+  assert.equal(await liveCheck, false, "post-erase live check must return false");
+  assert.equal((await eventsCheck).status, 401, "post-erase beta events check must deny");
+  assert.equal(seenCalls, 0, "post-erase beta events check must not notify Directory");
+  assert.equal(acc.inspectQuota("quota"), undefined, "post-erase checks must not repopulate quota");
   assert.equal(h.kv.get("beta"), undefined, "in-flight isBeta must not repopulate erased KV storage");
   assert.deepEqual(acc.activePresence(), []);
 });
 
-test("Account.refresh returns 401 instead of throwing when stored retry ciphertext cannot be unsealed", async () => {
-  const { Account, digest } = await loadAccountBundle();
+test("Account.refresh returns retryable 503 with retry_unreadable diagnostics on transient unseal failure and recovers", async () => {
+  const { Account } = await loadAccountBundle();
   const h = makeHarness();
-  const acc = new Account(h.ctx, h.env);
+  const acc = withWsPair(() => new Account(h.ctx, h.env));
   const created = await acc.create(IDENTITY, SID_1, "Phone");
-  const { refresh_token } = (await created.json()) as { refresh_token: string };
+  assert.equal(created.status, 200);
+  const tok1 = (await created.json()) as { access_token: string; refresh_token: string };
 
-  // Inject a corrupt sealed retry record matching the presented refresh token.
-  const stored = h.kv.get("account") as { sessions: Array<{ retry?: unknown; refreshHash: string }> };
-  stored.sessions[0]!.retry = {
-    hash: await digest(refresh_token),
-    request: REQ_ID,
-    until: Math.floor(Date.now() / 1000) + 120,
-    response: "corrupt-not-a-jwe",
-  };
-  h.kv.set("account", stored);
+  // Real rotation seals the retry payload under the session's encryption key.
+  const rotatedRes = await acc.refresh(tok1.refresh_token, REQ_ID_1);
+  assert.equal(rotatedRes.status, 200);
+  const tok2 = (await rotatedRes.json()) as { access_token: string; refresh_token: string };
+  assert.notEqual(tok2.refresh_token, tok1.refresh_token);
 
-  const res = await acc.refresh(refresh_token, REQ_ID);
-  assert.equal(res.status, 401);
-  assert.deepEqual(await res.json(), { error: "invalid_session" });
+  // Trigger a single transient decryption failure inside unseal() without mutating stored retry ciphertext.
+  const origDigest = crypto.subtle.digest.bind(crypto.subtle);
+  const decoder = new TextDecoder();
+  let failOnce = true;
+  Object.defineProperty(crypto.subtle, "digest", {
+    configurable: true,
+    value: async (...args: Parameters<typeof crypto.subtle.digest>) => {
+      const [algorithm, data] = args;
+      const bytes = ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+        : new Uint8Array(data);
+      if (failOnce && decoder.decode(bytes).startsWith("stillfail-refresh-retry\0")) {
+        failOnce = false;
+        return new Uint8Array(32).buffer;
+      }
+      return origDigest(algorithm, data);
+    },
+  });
+  let transientRes: Response;
+  try {
+    transientRes = await acc.refresh(tok1.refresh_token, REQ_ID_1);
+  } finally {
+    Object.defineProperty(crypto.subtle, "digest", { configurable: true, value: origDigest });
+  }
+
+  assert.equal(failOnce, false, "transient unseal key mismatch must have fired");
+  assert.equal(transientRes.status, 503);
+  assert.deepEqual(await transientRes.json(), { error: "retry_unreadable" });
+  const span = JSON.parse(transientRes.headers.get("x-stillfail-span") ?? "{}") as Record<string, unknown>;
+  assert.equal(span["stillfail.auth.outcome"], "retry_unreadable");
+
+  // Once the transient failure clears, retrying the previous refresh token succeeds with the same rotated tokens.
+  const recoveredRes = await acc.refresh(tok1.refresh_token, REQ_ID_1);
+  assert.equal(recoveredRes.status, 200);
+  const recoveredSpan = JSON.parse(recoveredRes.headers.get("x-stillfail-span") ?? "{}") as Record<string, unknown>;
+  assert.equal(recoveredSpan["stillfail.auth.outcome"], "retried");
+  const recovered = (await recoveredRes.json()) as { access_token: string; refresh_token: string };
+  assert.equal(recovered.refresh_token, tok2.refresh_token);
+  assert.equal(recovered.access_token, tok2.access_token);
+
+  // Credentials remain usable for subsequent rotations.
+  const nextRes = await acc.refresh(recovered.refresh_token, REQ_ID_2);
+  assert.equal(nextRes.status, 200);
+  const next = (await nextRes.json()) as { refresh_token: string };
+  assert.notEqual(next.refresh_token, tok2.refresh_token);
 });
 
-test("Account.events clears lastSeenAt when a session is revoked mid-open so a later socket re-notifies Directory", async () => {
-  const { Account } = await loadAccountBundle();
-  let seenCalls = 0;
-  let resolveFirstSeen!: (gen: number) => void;
-  const closedCalls: Array<{ sub: string; gen: number }> = [];
-  const h = makeHarness({
-    onSeen: async () => {
-      seenCalls++;
-      if (seenCalls === 1) {
-        return await new Promise<number>((resolve) => {
-          resolveFirstSeen = resolve;
-        });
-      }
-      return 8;
-    },
-    onClosed: (sub, gen) => closedCalls.push({ sub, gen }),
-  });
-
-  // Provide minimal WebSocketPair for #accept in Node test environment.
-  const origPair = (globalThis as Record<string, unknown>).WebSocketPair;
-  (globalThis as Record<string, unknown>).WebSocketPair = class {
-    0 = new FakeWebSocket(null);
-    1 = new FakeWebSocket(null);
-  };
-  const origResponse = globalThis.Response;
-  (globalThis as Record<string, unknown>).Response = class FakeResponse extends origResponse {
-    readonly webSocket: WebSocket | null;
-    constructor(body: BodyInit | null, init?: ResponseInit & { webSocket?: WebSocket | null }) {
-      super(body, init?.status === 101 ? { ...init, status: 200 } : init);
-      if (init?.status === 101) Object.defineProperty(this, "status", { value: 101 });
-      this.webSocket = init?.webSocket ?? null;
-    }
-  };
+test("mid-open events revocation clears Directory state and a later real events socket re-notifies Directory", async () => {
+  const h = await harness();
   try {
-    const acc = new Account(h.ctx, h.env);
-    const created1 = await acc.create(IDENTITY, SID_1, "Phone");
-    const tok1 = (await created1.json()) as { refresh_token: string };
+    const old = await h.login("alice");
+    const currentTokens = await h.login("alice");
+    const current = h.as(currentTokens);
+    const home = (await (await current("POST", "/v1/workspaces", { name: "Home" })).json()) as { id: string };
+    const account = await h.object("ACCOUNTS", old.subject);
+    const directory = await h.object("DIRECTORY", "primary");
+    const beforeOpenings = await directory.openings();
 
-    // Start opening events socket for SID_1; while seen() is in flight, log out SID_1.
-    const opening1 = acc.fetch(
-      new Request("https://account/events", {
-        headers: { "x-stillfail-sub": SUB, "x-stillfail-sid": SID_1, "x-stillfail-protocol": "stillfail-events" },
-      }),
-    );
-    await acc.logout(tok1.refresh_token, false);
-    resolveFirstSeen(7);
-    const res1 = await opening1;
-    assert.equal(res1.status, 401);
-    assert.deepEqual(closedCalls, [{ sub: SUB, gen: 7 }]);
+    await account.holdOpening();
+    const opening = h.fetch("/v1/events", {
+      headers: { upgrade: "websocket", "sec-websocket-protocol": `stillfail-events, stillfail-token.${old.access_token}` },
+    });
+    await account.openingHeld();
+    assert.equal((await current("DELETE", `/v1/auth/sessions/${old.session_id}`)).status, 200);
+    await h.settled();
+    await account.letOpen();
 
-    // Now SID_2 signs in and has an existing open socket (e.g., race/hibernation); because Directory
-    // was just told `closed(sub, 7)`, opening a new socket must re-notify Directory via seen() instead
-    // of taking the cached `#lastSeenAt` fast path!
-    assert.equal((await acc.create(IDENTITY, SID_2, "Desktop")).status, 200);
-    h.sockets.push(new FakeWebSocket({ sub: SUB, sid: SID_2 }));
-    const res2 = await acc.fetch(
-      new Request("https://account/events", {
-        headers: { "x-stillfail-sub": SUB, "x-stillfail-sid": SID_2, "x-stillfail-protocol": "stillfail-events" },
-      }),
-    );
-    assert.equal(res2.status, 101);
-    assert.equal(seenCalls, 2, "expected events() to re-notify Directory after mid-open revocation called closed()");
+    const refused = await opening;
+    assert.equal(refused.status, 401);
+    assert.equal(refused.webSocket, null);
+    assert.equal(await directory.openings(), beforeOpenings + 1);
+    assert.equal((await directory.adminLoad()).live.accounts, 0);
+
+    // Opening a real events socket for the live session re-notifies Directory and receives updates.
+    const nextRes = await h.fetch("/v1/events", {
+      headers: { upgrade: "websocket", "sec-websocket-protocol": `stillfail-events, stillfail-token.${currentTokens.access_token}` },
+    });
+    assert.equal(nextRes.status, 101);
+    const ws = nextRes.webSocket!;
+    const got: Array<{ type: string; entry?: { name: string } }> = [];
+    ws.addEventListener("message", (event) => {
+      if (event.data !== "pong") got.push(JSON.parse(event.data as string));
+    });
+    ws.accept();
+    await h.heard(ws);
+    got.length = 0;
+
+    assert.equal(await directory.openings(), beforeOpenings + 2, "later real socket must re-notify Directory");
+    assert.equal((await directory.adminLoad()).live.accounts, 1);
+
+    const renamed = "Renamed after mid-open revocation";
+    assert.equal((await current("PATCH", `/v1/workspaces/${home.id}`, { name: renamed })).status, 200);
+    await h.heard(ws);
+    assert.ok(got.some((event) => event.entry?.name === renamed), "re-registered socket must receive live workspace events");
+    ws.close(1000);
   } finally {
-    if (origPair === undefined) delete (globalThis as Record<string, unknown>).WebSocketPair;
-    else (globalThis as Record<string, unknown>).WebSocketPair = origPair;
-    globalThis.Response = origResponse;
+    await h.close();
   }
 });

@@ -734,7 +734,7 @@ export class Account extends DurableObject<Env> {
         try {
           answer = await unseal(this.env, session.retry.response);
         } catch {
-          return outcome(denied(), "retry_unreadable", rotated);
+          return outcome(reply({ error: "retry_unreadable" }, 503), "retry_unreadable", rotated);
         }
         if (session.retry.until > now) return outcome(reply(answer), "retried", rotated);
         return outcome(reply({ ...answer, ...(await this.access(data, session)) }), "retried_late", rotated);
@@ -875,7 +875,11 @@ export class Account extends DurableObject<Env> {
    */
   async live(claims: Claims, testChannel = false, quota: boolean | "credential" = false, requestId?: string): Promise<Live> {
     if (!this.session(this.data(), claims)) return false;
-    if (testChannel && !(await this.beta(claims.sub))) return "not_beta";
+    if (testChannel) {
+      const allowed = await this.beta(claims.sub);
+      if (!this.session(this.data(), claims)) return false;
+      if (!allowed) return "not_beta";
+    }
     const bucket = quota === "credential" ? "quota-credential" : quota ? "quota-lock" : "quota";
     return this.charge(bucket, requestId) ? true : "limited";
   }
@@ -951,7 +955,11 @@ export class Account extends DurableObject<Env> {
   private async events(request: Request): Promise<Response> {
     const claims = { sub: header(request, "sub") ?? "", sid: header(request, "sid") ?? "" };
     if (!this.session(this.data(), claims)) return denied();
-    if (header(request, "channel") === "beta" && !(await this.beta(claims.sub))) return reply({ error: "not_beta" }, 403);
+    if (header(request, "channel") === "beta") {
+      const allowed = await this.beta(claims.sub);
+      if (!this.session(this.data(), claims)) return denied();
+      if (!allowed) return reply({ error: "not_beta" }, 403);
+    }
     if (!this.charge("quota", header(request, "request-id") ?? undefined)) return limited(minuteLeft());
     const now = nowSeconds();
     // Another socket while one is open and was noted within the window: the Directory tells this object already, and
