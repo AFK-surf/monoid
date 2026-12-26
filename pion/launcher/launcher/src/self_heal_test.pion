@@ -231,6 +231,8 @@ test "Windows self-heal uses the station task name and privileges" {
   debug_assert(e == "Work update" && f, "admin")
   let (g, h) = win_self_heal_task_spec(".stillfail", parse("{\"task\":\"Home\",\"admin\":false}"))
   debug_assert(g == "Home update" && !h, "limited")
+  let (i, j) = win_self_heal_task_spec(".stillfail", parse(ps_bom() + "{\"task\":\"monoid station\",\"admin\":true}\r\n"))
+  debug_assert(i == "monoid station update" && j, "written by Windows PowerShell")
 }
 
 test "Windows self-heal quotes environment values and rejects invalid names" {
