@@ -1,0 +1,96 @@
+import "host_runtime"
+
+fn sw_read_until(w : World, cli : Int, want : String) -> String {
+  let out = StringBuilder()
+  while true {
+    let part = tcp_read(w, cli, 4096)
+    debug_assert(part != "", "unexpected eof before " + want)
+    out.write_string(part)
+    if out.to_string().contains(want) { break }
+  }
+  out.to_string()
+}
+
+fn sw_read_all(w : World, cli : Int) -> String {
+  let out = StringBuilder()
+  while true {
+    let part = tcp_read(w, cli, 4096)
+    if part == "" { break }
+    out.write_string(part)
+  }
+  tcp_close(w, cli)
+  out.to_string()
+}
+
+fn sw_run(w : World, after_second : Int) -> (String, String) {
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "listen")
+  let port = tcp_local_port(w, listener)
+  debug_assert(port > 0, "port")
+  let token = host_runtime::CancelToken::new()
+  let inbox_res : Result[host_runtime::Mailbox[Publication], String] = host_runtime::Mailbox::new(4)
+  let inbox = match inbox_res { Ok(b) => b; Err(e) => panic(e) }
+  let ready : Channel[Bool] = Channel::new(1)
+  let polled : Channel[Int] = Channel::new(8)
+  let phase = AtomicInt::new(0)
+  let mut w1_tail = ""
+  let mut w2_tail = ""
+  let host = "127.0.0.1:" + port.to_string()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let status = fn() -> String {
+        let v = phase.load()
+        let _ = polled.send(v)
+        "{\"busy\":" + v.to_string() + "}"
+      }
+      let _ = serve(w, None, token, listener, Door::LocalStatus, inbox, status, ready)
+    })
+    debug_assert(ready.recv() == Some(true), "server ready")
+
+    let w1 = tcp_connect(w, "127.0.0.1", port)
+    debug_assert(w1 >= 0, "w1 connect")
+    debug_assert(tcp_write(w, w1, "GET /v1/status?watch=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n") > 0, "w1 ask")
+    let w1_head = sw_read_until(w, w1, "\r\n\r\n{\"busy\":0}\n")
+    debug_assert(w1_head.starts_with("HTTP/1.1 200 OK\r\n"), w1_head)
+    debug_assert(polled.recv() == Some(0), "w1 polled")
+
+    phase.store(1)
+    let w2 = tcp_connect(w, "127.0.0.1", port)
+    debug_assert(w2 >= 0, "w2 connect")
+    debug_assert(tcp_write(w, w2, "GET /v1/status?watch=1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n") > 0, "w2 ask")
+    let w2_head = sw_read_until(w, w2, "\r\n\r\n{\"busy\":1}\n")
+    debug_assert(w2_head.starts_with("HTTP/1.1 200 OK\r\n"), w2_head)
+    debug_assert(polled.recv() == Some(1), "w2 polled")
+
+    phase.store(after_second)
+    debug_assert(inbox.send(Publication::{ name: "status", data: "{}" }), "publish status")
+    debug_assert(polled.recv() == Some(after_second), "flush_status_watch polled")
+
+    // Synchronous /health round-trip proves the HTTP actor finished flushing status frames.
+    let barrier = tcp_connect(w, "127.0.0.1", port)
+    debug_assert(barrier >= 0, "barrier connect")
+    debug_assert(tcp_write(w, barrier, "GET /health HTTP/1.1\r\nHost: " + host + "\r\n\r\n") > 0, "barrier ask")
+    let health = sw_read_all(w, barrier)
+    debug_assert(health.starts_with("HTTP/1.1 200 OK\r\n") && health.ends_with("\r\n\r\nok\n"), health)
+
+    host_runtime::cancel(token)
+    w1_tail = sw_read_all(w, w1)
+    w2_tail = sw_read_all(w, w2)
+  })
+  tcp_close(w, listener)
+  inbox.stop()
+  inbox.release(w)
+  (w1_tail, w2_tail)
+}
+
+test "status watch delivers a change to an earlier watcher even when a newer watcher already read it" (w : World) {
+  let (w1_tail, w2_tail) = sw_run(w, 1)
+  debug_assert(w1_tail == "{\"busy\":1}\n", "earlier watcher missed update: " + w1_tail)
+  debug_assert(w2_tail == "", "newer watcher got duplicate: " + w2_tail)
+}
+
+test "status watch delivers a revert to a newer watcher without duplicating it to an earlier watcher" (w : World) {
+  let (w1_tail, w2_tail) = sw_run(w, 0)
+  debug_assert(w2_tail == "{\"busy\":0}\n", "newer watcher missed revert: " + w2_tail)
+  debug_assert(w1_tail == "", "earlier watcher got duplicate: " + w1_tail)
+}
