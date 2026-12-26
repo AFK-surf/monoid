@@ -175,9 +175,10 @@ test "comma-outflow-usage-cache: a people file changed is read at once" (w : Wor
   debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"connects\":[]}".to_bytes()), "config")
   let _ = oc_answer(cache, reads, dir, fills, a)
   debug_assert(fills.n == 4, "the config read again")
-  // (the reader here prices by its own table: a catalog file is no part of the answer)
+  // (the catalog file is part of usage pricing: writing it invalidates the cached answer)
   debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", "{\"models\":[]}".to_bytes()), "catalog")
-  debug_assert(oc_answer(cache, reads, dir, fills, a) == oc_direct(reads, dir, a), "as read straight")
+  let cat_changed = oc_answer(cache, reads, dir, fills, a)
+  debug_assert(fills.n == 5 && cat_changed == oc_direct(reads, dir, a), "the catalog read again: " + fills.n.to_string())
   reads.close()
   writer.close()
   oc_rm(dir)
@@ -360,6 +361,129 @@ test "comma-outflow-usage-cache: a store from before the totals is kept by its v
   oc_exec(writer, "INSERT INTO turns(id,session_key,kind,outcome,declared,started_at,ended_at) VALUES('t','s1','user','done','all_done',1,1)", [])
   let got = oc_answer(cache, reads, dir, fills, a)
   debug_assert(fills.n == 2 && got == oc_direct(reads, dir, a), "read again once anything moved: " + fills.n.to_string())
+  reads.close()
+  writer.close()
+  oc_rm(dir)
+}
+
+fn oc_call_model(writer : sql_db::Db, id : String, at : Int64, session : String, person : String, model : String, input : Int, output : Int) -> Unit {
+  match writer.run(
+    "INSERT INTO usage (id, at, session, runtime, person, model, input, cache_read, cache_write, cache_write_long, output) VALUES (?1, ?2, ?3, 'claude', ?4, ?5, ?6, 0, 0, 0, ?7)",
+    [base_codec::json_str(id), sql_db::int64_to_json(at), base_codec::json_str(session), base_codec::json_str(person), base_codec::json_str(model), sql_db::int64_to_json(input.to_int64()), sql_db::int64_to_json(output.to_int64())],
+  ) {
+    Ok(_) => ()
+    Err(e) => panic(e.message)
+  }
+}
+
+fn oc_row_cost(answer : String, model : String) -> Option[Double] {
+  match base_codec::json_parse(answer) {
+    Ok(j) => match base_codec::json_get(j, "rows") {
+      Some(Arr(rs)) => {
+        for r in rs {
+          if field(r, "model") == model {
+            return match base_codec::json_get(r, "cost") {
+              Some(Num(v, _)) => Some(v)
+              _ => None
+            }
+          }
+        }
+        None
+      }
+      _ => None
+    }
+    Err(_) => None
+  }
+}
+
+test "comma-outflow-usage-cache: model-catalog.json prices unpriced models, invalidates usage cache, and leaves chats cache warm" (w : World) {
+  host_shim::set_world(w)
+  let dir = oc_dir("catalog")
+  let writer = oc_store(dir, true)
+  oc_exec(writer, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s-cat','ember','s-cat','claude','cc','/w','s-cat',1,1,'w1')", [])
+  oc_exec(writer, "INSERT INTO threads(id,surface,channel,thread_ts,title,home,created_at) VALUES(50,'chat','CHAT','50.1','Cat','s-cat',1)", [])
+  oc_exec(writer, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(50,'s-cat','ember',1)", [])
+  oc_exec(writer, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(50,1,'message','50.1','person','p','hi',100)", [])
+  oc_call_model(writer, "opus56", OC_T0 + OC_HOUR, "s-cat", "ann@x", "claude-opus-5-6", 1000000, 500000)
+  oc_call_model(writer, "sol62", OC_T0 + OC_HOUR, "s-cat", "ann@x", "gpt-6.2-sol", 1000000, 0)
+  oc_call_model(writer, "shadow", OC_T0 + OC_HOUR, "s-cat", "ann@x", "tier-shadow-high", 1000000, 0)
+  let reads = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ucache = UsageCache::new()
+  let ccache = ChatsCache::new()
+  let ufills = OcFills::{ n: 0 }
+  let cfills = OccFills::{ n: 0 }
+  let en = occ_words(station_ops::Lang::En)
+  let a = oc_args(OC_T0, OC_T0 + 5L * OC_HOUR)
+
+  // Without model-catalog.json, models absent from default_prices() have null cost.
+  let base = oc_answer(ucache, reads, dir, ufills, a)
+  debug_assert(ufills.n == 1, "initial usage fill")
+  debug_assert(oc_row_cost(base, "claude-opus-5-6") is None, "opus 5.6 initially unpriced: " + base)
+  debug_assert(oc_row_cost(base, "gpt-6.2-sol") is None, "gpt-6.2-sol initially unpriced: " + base)
+  // First chats read makes the chat order (not cached); second warms the cache.
+  let _ = occ_answer(ccache, reads, dir, cfills, "w1", "{\"since\":0}", en, OC_T0)
+  debug_assert(cfills.n == 1, "initial chats read makes order")
+  let _ = occ_answer(ccache, reads, dir, cfills, "w1", "{\"since\":0}", en, OC_T0 + 500L)
+  debug_assert(cfills.n == 2, "second chats read warms cache")
+
+  // Corrupt catalog returns None from loader and is not cached forever once replaced.
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", "{broken".to_bytes()), "write broken catalog")
+  let broken_state = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
+  debug_assert(load_catalog_prices_into_reader_state(broken_state, dir) is None, "broken catalog returns None")
+  debug_assert(broken_state.model_catalog.length() == 0, "broken catalog clears model_catalog")
+
+  // Valid catalog prices unpriced models, preserves non-cost shadowing, invalidates usage cache,
+  // and keeps the chats cache warm (because usage_aux_sig is untouched).
+  let cat1 = "{\"models\":{\"claude-opus-5-6\":{\"cost\":{\"input\":4,\"output\":20,\"cacheRead\":0.2,\"cacheWrite\":5}},\"gpt-6.2-sol\":{\"cost\":{\"input\":2,\"output\":10,\"cacheWrite\":-1}},\"tier-shadow\":{\"cost\":{\"input\":9,\"output\":9}},\"tier-shadow-high\":{\"input\":[\"text\"]}}}"
+  debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", cat1.to_bytes()), "write cat1")
+  let priced1 = oc_answer(ucache, reads, dir, ufills, a)
+  debug_assert(ufills.n == 2 && priced1 == oc_direct(reads, dir, a), "usage invalidated on cat1: " + ufills.n.to_string())
+  match oc_row_cost(priced1, "claude-opus-5-6") {
+    Some(v) => debug_assert((v - 14.0).abs() < 1e-9, "opus 5.6 cost=14, got " + v.to_string())
+    None => panic("opus 5.6 must be priced")
+  }
+  match oc_row_cost(priced1, "gpt-6.2-sol") {
+    Some(v) => debug_assert((v - 2.0).abs() < 1e-9, "gpt-6.2-sol cost=2, got " + v.to_string())
+    None => panic("gpt-6.2-sol must be priced")
+  }
+  debug_assert(oc_row_cost(priced1, "tier-shadow-high") is None, "non-cost catalog key must shadow split_agy_tier fallback")
+  let _ = occ_answer(ccache, reads, dir, cfills, "w1", "{\"since\":0}", en, OC_T0 + 1000L)
+  debug_assert(cfills.n == 2, "chats cache must stay warm across catalog update: " + cfills.n.to_string())
+
+  // Replacing catalog atomically during fill must not cache stale fingerprint entry.
+  ucache.clear()
+  let cat2 = "{\"models\":{\"claude-opus-5-6\":{\"cost\":{\"input\":6,\"output\":30,\"cacheRead\":0.3}},\"gpt-6.2-sol\":{\"cost\":{\"input\":3,\"output\":15}},\"tier-shadow\":{\"cost\":{\"input\":9,\"output\":9}},\"tier-shadow-high\":{\"input\":[\"text\"]}}}"
+  let mut race_fills = 0
+  let race_got = match ucache.answer(reads, dir, "w1", true, oc_args(OC_T0, OC_T0 + 6L * OC_HOUR), fn() -> Result[(String, Bool), String] {
+    race_fills = race_fills + 1
+    let r = comma_read_usage_made(reads, builders_core::ShellClient::new(), dir, base_codec::json_obj([("args", oc_args(OC_T0, OC_T0 + 6L * OC_HOUR))]))
+    if race_fills == 1 {
+      debug_assert(station_sys::write_file_atomic(dir + "/model-catalog.json", cat2.to_bytes()), "write cat2 mid-fill")
+    }
+    r
+  }) {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  debug_assert(race_fills == 1, "mid-fill ran once: " + race_fills.to_string())
+  match oc_row_cost(race_got, "claude-opus-5-6") {
+    Some(v) => debug_assert((v - 14.0).abs() < 1e-9, "mid-fill answer kept cat1 cost=14, got " + v.to_string())
+    None => panic("mid-fill answer must price opus 5.6")
+  }
+  debug_assert(ucache.kept.length() == 0, "mid-fill catalog replacement must not cache stale fingerprint entry")
+  let after_race = oc_answer(ucache, reads, dir, ufills, oc_args(OC_T0, OC_T0 + 6L * OC_HOUR))
+  debug_assert(ufills.n == 3 && after_race == oc_direct(reads, dir, oc_args(OC_T0, OC_T0 + 6L * OC_HOUR)), "cat2 recomputed: " + ufills.n.to_string())
+  match oc_row_cost(after_race, "claude-opus-5-6") {
+    Some(v) => debug_assert((v - 21.0).abs() < 1e-9, "opus 5.6 updated cost=21, got " + v.to_string())
+    None => panic("opus 5.6 must reflect cat2")
+  }
+  match oc_row_cost(after_race, "gpt-6.2-sol") {
+    Some(v) => debug_assert((v - 3.0).abs() < 1e-9, "gpt-6.2-sol updated cost=3, got " + v.to_string())
+    None => panic("gpt-6.2-sol must reflect cat2")
+  }
+  debug_assert(oc_row_cost(after_race, "tier-shadow-high") is None, "non-cost shadowing kept on cat2")
+  let _ = oc_answer(ucache, reads, dir, ufills, oc_args(OC_T0, OC_T0 + 7L * OC_HOUR))
+  debug_assert(ufills.n == 3, "cat2 then cached: " + ufills.n.to_string())
   reads.close()
   writer.close()
   oc_rm(dir)

@@ -10,8 +10,9 @@ import "sql_db"
 // After this station spends, every other station of the workspace reads its usage from the same day's start within a
 // second or two, each until its own now: one answer serves them all while nothing it was made of changed. What it is
 // made of is the store (`PRAGMA data_version` of the keeper's own connection: another connection's commit), the people
-// files `outflow_person` reads (readops_usage outflow.pion `teams_with`, `book_cached_with`), and the span; prices are
-// the reader's own table (a fresh `ReaderState` learns no catalog). Two ends past the latest call counted
+// files `outflow_person` reads (readops_usage outflow.pion `teams_with`, `book_cached_with`), `model-catalog.json` (kept
+// apart from `usage_aux_sig` so catalog updates do not drop `comma_chats_cache.pion` answers), and the span. Two ends
+// past the latest call counted
 // (`usage_max_at`) give the same rows, so the answer is kept by its start and day offset, and said again with the end
 // asked.
 // A busy station commits to its other tables (entries, jobs, turns, sessions) every second, moving `data_version` past
@@ -261,7 +262,9 @@ fn usage_answer_in(
   let path = db.path()
   let conn_id = db.handle_id()
   let version = match usage_data_version(db) { Some(v) => v; None => return fill_only() }
-  let aux = match usage_aux_sig(data) { Some(a) => a; None => return fill_only() }
+  let cat_fp = match catalog_file_fingerprint(data) { Some(f) => f; None => return fill_only() }
+  let base_aux = match usage_aux_sig(data) { Some(a) => a; None => return fill_only() }
+  let aux = base_aux + "\u{0}" + cat_fp
   let head = usage_head(from, to, tz)
   let mut hit : Option[String] = None
   // (one kept of another connection or version, whose usage it was read from is to be looked at again)
@@ -300,7 +303,8 @@ fn usage_answer_in(
   let (answer, made) = fill()?
   // (kept only if what it was read from stands as it was read: the store not moved at all, or its usage not. One
   // written as it was read could be half in the answer.)
-  let stands = usage_data_version(db) == Some(version) || (sig is Some(_) && usage_sig_same(usage_db_sig(db, ws, home), sig))
+  let stands = catalog_file_fingerprint(data) == Some(cat_fp) &&
+  (usage_data_version(db) == Some(version) || (sig is Some(_) && usage_sig_same(usage_db_sig(db, ws, home), sig)))
   // (what was kept under it stands no more: this answer in its place, where it may be kept)
   let last = match max_at {
     Some(m) if !made && stands && answer.starts_with(head) => {

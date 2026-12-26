@@ -129,7 +129,6 @@ fn live_ports_for(
   on_count_cb : (String) -> Unit = fn(_ : String) -> Unit { () },
 ) -> station_sessions_host::LiveHostPorts {
   let reader = live_reader_state()
-  load_catalog_into_reader_state(reader, data)
   station_sessions_host::LiveHostPorts::{
     locate: fn(key : String, _following : Bool, reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit) -> Unit {
       match readops_local::transcripts_of_with_current(db, reader, data, base_codec::json_str(key)) {
@@ -191,7 +190,11 @@ fn live_ports_for(
     on_log: fn(lvl : String, msg : String, _fields : base_codec::Json) -> Unit {
       if lvl == "error" || lvl == "warn" { on_log_line("live(" + lvl + "): " + msg) }
     },
-    usage_of: fn(key : String) -> Option[base_codec::Json] { live_session_usage(db, reader, key) },
+    usage_of: fn(key : String) -> Option[base_codec::Json] {
+      let pricing = live_reader_state()
+      let _ = load_catalog_prices_into_reader_state(pricing, data)
+      live_session_usage(db, pricing, key)
+    },
     identity_of: fn(key : String) -> Option[base_codec::Json] { live_session_identity(db, key) },
   }
 }
