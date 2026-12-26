@@ -2,86 +2,56 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { exportPKCS8, generateKeyPair } from "jose";
-import { harness, type OutboundRequest } from "./harness.ts";
-
-type Harness = Awaited<ReturnType<typeof harness>>;
-const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
-
-async function stationKey() {
-  const pair = (await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"])) as CryptoKeyPair;
-  const id = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
-  const sign = async (message: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(message)));
-  return { id, sign };
-}
-type Station = Awaited<ReturnType<typeof stationKey>>;
-
-async function setupWorkspace(h: Harness) {
-  const aliceTokens = await h.login("alice");
-  const alice = h.as(aliceTokens);
-  const id = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as { id: string }).id;
-  const enrollment = (await (await alice("POST", `/v1/workspaces/${id}/enrollments`, { name: "willow" })).json()) as { token: string };
-  const station = await stationKey();
-  const response = await h.fetch("/v1/stations/enroll", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      token: enrollment.token,
-      station: station.id,
-      signature: await station.sign(`stillfail-station-enroll-v1:${h.origin}:${enrollment.token}:${station.id}`),
-    }),
-  });
-  assert.equal(response.status, 200);
-  return { id, station, aliceTokens };
-}
-
-async function notifyWhole(h: Harness, station: Station, value: Record<string, unknown>) {
-  const body = JSON.stringify(value);
-  const ts = h.now();
-  const digest = createHash("sha256").update(body).digest("hex");
-  const headers = {
-    "content-type": "application/json",
-    "x-stillfail-station": station.id,
-    "x-stillfail-ts": String(ts),
-    "x-stillfail-signature": await station.sign(`stillfail-station-notify-v1:${h.origin}:${station.id}:${ts}:${digest}`),
-  };
-  return h.fetch("/v1/stations/notify", { method: "POST", headers, body });
-}
-
-const register = (h: Harness, tokens: { access_token: string }, value: unknown) =>
-  h.fetch("/v1/push", {
-    method: "POST",
-    headers: { authorization: `Bearer ${tokens.access_token}`, "content-type": "application/json" },
-    body: JSON.stringify(value),
-  });
-
-const notice = (to: string[], extra: Record<string, unknown> = {}) => ({
-  to,
-  kind: "done",
-  session: "chat-1",
-  title: "Check",
-  by: "Claude",
-  text: "Done",
-  at: 1790000000000,
-  ...extra,
-});
+import { harness } from "./harness.ts";
+import { type Harness, notice, notifyWhole, pushServices, register, type Station, workspace } from "./_push-helpers.ts";
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
+interface SavedRow {
+  id: string;
+  number: number;
+  phase: string;
+  since: number;
+  tag: string;
+  at: number;
+  pushed?: boolean;
+  agents?: Record<string, { phase: string; at: number }>;
+}
+
+interface SavedSnapshot {
+  token: string;
+  revision: number;
+  rows: SavedRow[];
+}
+
+async function sendNotify(h: Harness, station: Station, value: Record<string, unknown>) {
+  const response = await notifyWhole(h, station, value);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { sent: 0 });
+}
+
+async function savedSnapshot(h: Harness): Promise<SavedSnapshot> {
+  const dir = await h.object("DIRECTORY", "primary");
+  const rows = await dir.sqlRows("SELECT snapshot FROM activity_push");
+  assert.equal(rows.length, 1);
+  return JSON.parse(rows[0].snapshot as string) as SavedSnapshot;
+}
+
 test("Live Activity: repeated token rotations keep a Station-pushed phase so later events and desktop resume still update the Lock Screen", async () => {
   const { privateKey } = await generateKeyPair("ES256", { extractable: true });
-  const got: OutboundRequest[] = [];
+  const services = pushServices();
   const h = await harness({
     apns: JSON.stringify({ keyId: "LAROT00001", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }),
-    push: (request) => (got.push(request), { status: 200 }),
+    push: services.answer,
   });
   try {
-    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const { id, station, aliceTokens } = await workspace(h);
     const now = h.now() * 1000;
     const session = "chat-rot-1";
     const row = { id: crypto.randomUUID(), number: 1, phase: "running", since: now, tag: sha256(`${id}/${station.id}/${session}`) };
     const group = crypto.randomUUID();
     const put = async (token: string, revision: number, rows = [row]) => {
-      const response = await register(h, aliceTokens, {
+      const response = await register(h, aliceTokens, "POST", {
         kind: "liveactivity",
         workspace: id,
         revision,
@@ -93,18 +63,23 @@ test("Live Activity: repeated token rotations keep a Station-pushed phase so lat
     const t0 = "a0".repeat(32), t1 = "a1".repeat(32), t2 = "a2".repeat(32);
 
     await put(t0, now);
-    await notifyWhole(h, station, { notices: [notice(to, { session, kind: "approve", at: now + 5 })] });
-    assert.equal(got.length, 1);
+    await sendNotify(h, station, { notices: [notice(to, { session, kind: "approve", at: now + 5 })] });
+    assert.equal(services.got.length, 1);
 
     // Two token rotations arrive while the app still holds its pre-push snapshot.
     await put(t1, now + 10);
     await put(t2, now + 20);
+    const afterRotations = await savedSnapshot(h);
+    assert.equal(afterRotations.token, t2);
+    assert.equal(afterRotations.rows[0]?.phase, "approval");
+    assert.equal(afterRotations.rows[0]?.at, now + 5);
+    assert.equal(afterRotations.rows[0]?.pushed, true);
 
     // A Station event timestamped between the two rotations must still apply (row.at was not bumped to now + 20).
-    await notifyWhole(h, station, { notices: [notice(to, { session, kind: "block", requestKind: "reply", at: now + 15 })] });
-    assert.equal(got.length, 2, "Station event at now + 15 must not be dropped after two rotations");
-    assert.ok(got[1]!.url.endsWith(t2));
-    const replyBody = new TextDecoder().decode(got[1]!.body);
+    await sendNotify(h, station, { notices: [notice(to, { session, kind: "block", requestKind: "reply", at: now + 15 })] });
+    assert.equal(services.got.length, 2, "Station event at now + 15 must not be dropped after two rotations");
+    assert.ok(services.got[1]!.url.endsWith(t2));
+    const replyBody = new TextDecoder().decode(services.got[1]!.body);
     assert.doesNotMatch(replyBody, /"pushed"/, "internal pushed flag must never reach APNs");
     assert.equal(JSON.parse(replyBody).aps["content-state"].rows[0].phase, "reply");
 
@@ -112,10 +87,14 @@ test("Live Activity: repeated token rotations keep a Station-pushed phase so lat
     const t3 = "a3".repeat(32), t4 = "a4".repeat(32);
     await put(t3, now + 30);
     await put(t4, now + 40);
-    await notifyWhole(h, station, { notices: [], dismiss: [{ to, session, at: now + 45, resumed: true }] });
-    assert.equal(got.length, 3, "desktop resume must clear the pending wait on the Lock Screen");
-    assert.ok(got[2]!.url.endsWith(t4));
-    assert.equal(JSON.parse(new TextDecoder().decode(got[2]!.body)).aps["content-state"].rows[0].phase, "running");
+    await sendNotify(h, station, { notices: [], dismiss: [{ to, session, at: now + 45, resumed: true }] });
+    assert.equal(services.got.length, 3, "desktop resume must clear the pending wait on the Lock Screen");
+    assert.ok(services.got[2]!.url.endsWith(t4));
+    assert.equal(JSON.parse(new TextDecoder().decode(services.got[2]!.body)).aps["content-state"].rows[0].phase, "running");
+    const afterResume = await savedSnapshot(h);
+    assert.equal(afterResume.token, t4);
+    assert.equal(afterResume.rows[0]?.phase, "running");
+    assert.equal(afterResume.rows[0]?.at, now + 45);
   } finally {
     await h.close();
   }
@@ -123,13 +102,13 @@ test("Live Activity: repeated token rotations keep a Station-pushed phase so lat
 
 test("Live Activity: repeated token rotations keep multi-agent completion beside a Station-pushed wait so the final agent still ends the group", async () => {
   const { privateKey } = await generateKeyPair("ES256", { extractable: true });
-  const got: OutboundRequest[] = [];
+  const services = pushServices();
   const h = await harness({
     apns: JSON.stringify({ keyId: "LAROT00002", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }),
-    push: (request) => (got.push(request), { status: 200 }),
+    push: services.answer,
   });
   try {
-    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const { id, station, aliceTokens } = await workspace(h);
     const now = h.now() * 1000;
     const tag = (agent: string) => sha256(`${id}/${station.id}/${agent}`);
     const row = {
@@ -142,7 +121,7 @@ test("Live Activity: repeated token rotations keep multi-agent completion beside
     };
     const group = crypto.randomUUID();
     const put = async (token: string, revision: number) => {
-      const response = await register(h, aliceTokens, {
+      const response = await register(h, aliceTokens, "POST", {
         kind: "liveactivity",
         workspace: id,
         revision,
@@ -154,21 +133,27 @@ test("Live Activity: repeated token rotations keep multi-agent completion beside
     const t0 = "b0".repeat(32), t1 = "b1".repeat(32), t2 = "b2".repeat(32);
 
     await put(t0, now);
-    await notifyWhole(h, station, { notices: [notice(to, { session: "first", kind: "done", at: now + 5 })] });
-    await notifyWhole(h, station, { notices: [notice(to, { session: "second", kind: "approve", at: now + 6 })] });
-    assert.equal(got.length, 1);
+    await sendNotify(h, station, { notices: [notice(to, { session: "first", kind: "done", at: now + 5 })] });
+    await sendNotify(h, station, { notices: [notice(to, { session: "second", kind: "approve", at: now + 6 })] });
+    assert.equal(services.got.length, 1);
 
     // Rotate twice while the phone still reports both agents running at `since: now`.
     await put(t1, now + 10);
     await put(t2, now + 20);
+    const afterRotations = await savedSnapshot(h);
+    assert.equal(afterRotations.rows[0]?.phase, "approval");
+    assert.equal(afterRotations.rows[0]?.pushed, true);
+    assert.equal(afterRotations.rows[0]?.agents?.[tag("first")]?.phase, "done");
+    assert.equal(afterRotations.rows[0]?.agents?.[tag("second")]?.phase, "approval");
 
     // Completing the second agent must end the Live Activity on the latest token.
-    await notifyWhole(h, station, { notices: [notice(to, { session: "second", kind: "done", at: now + 25 })] });
-    assert.equal(got.length, 2, "first agent completion must survive repeated rotations");
-    assert.ok(got[1]!.url.endsWith(t2));
-    const aps = JSON.parse(new TextDecoder().decode(got[1]!.body)).aps;
+    await sendNotify(h, station, { notices: [notice(to, { session: "second", kind: "done", at: now + 25 })] });
+    assert.equal(services.got.length, 2, "first agent completion must survive repeated rotations");
+    assert.ok(services.got[1]!.url.endsWith(t2));
+    const aps = JSON.parse(new TextDecoder().decode(services.got[1]!.body)).aps;
     assert.equal(aps.event, "end");
     assert.equal(aps["content-state"].rows[0].phase, "done");
+    assert.deepEqual((await savedSnapshot(h)).rows, []);
   } finally {
     await h.close();
   }
@@ -176,20 +161,20 @@ test("Live Activity: repeated token rotations keep multi-agent completion beside
 
 test("Live Activity: a newer phone reading still takes effect after a Station push, and legacy snapshots stay protected across rotations", async () => {
   const { privateKey } = await generateKeyPair("ES256", { extractable: true });
-  const got: OutboundRequest[] = [];
+  const services = pushServices();
   const h = await harness({
     apns: JSON.stringify({ keyId: "LAROT00003", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }),
-    push: (request) => (got.push(request), { status: 200 }),
+    push: services.answer,
   });
   try {
-    const { id, station, aliceTokens } = await setupWorkspace(h);
+    const { id, station, aliceTokens } = await workspace(h);
     const now = h.now() * 1000;
     const session = "chat-rot-3";
     const rowId = crypto.randomUUID();
     const rowTag = sha256(`${id}/${station.id}/${session}`);
     const group = crypto.randomUUID();
     const put = async (token: string, revision: number, phase: string, since: number) => {
-      const response = await register(h, aliceTokens, {
+      const response = await register(h, aliceTokens, "POST", {
         kind: "liveactivity",
         workspace: id,
         revision,
@@ -208,8 +193,8 @@ test("Live Activity: a newer phone reading still takes effect after a Station pu
 
     // Simulate a legacy persisted snapshot from before `pushed` existed: previous.at > old.revision without `pushed`.
     await put(t0, now, "running", now);
-    await notifyWhole(h, station, { notices: [notice(to, { session, kind: "approve", at: now + 5 })] });
-    assert.equal(got.length, 1);
+    await sendNotify(h, station, { notices: [notice(to, { session, kind: "approve", at: now + 5 })] });
+    assert.equal(services.got.length, 1);
     const dir = await h.object("DIRECTORY", "primary");
     const [stored] = await dir.sqlRows("SELECT sub, sid, snapshot FROM activity_push");
     const legacy = JSON.parse(stored.snapshot as string);
@@ -219,24 +204,215 @@ test("Live Activity: a newer phone reading still takes effect after a Station pu
     // Two rotations on the legacy snapshot must still protect the Station-pushed approval.
     await put(t1, now + 10, "running", now);
     await put(t2, now + 20, "running", now);
-    await notifyWhole(h, station, { notices: [], dismiss: [{ to, session, at: now + 22, resumed: true }] });
-    assert.equal(got.length, 2, "legacy snapshot must keep approval across two rotations so resume pushes to t2");
-    assert.ok(got[1]!.url.endsWith(t2));
+    const afterLegacyRotations = await savedSnapshot(h);
+    assert.equal(afterLegacyRotations.rows[0]?.phase, "approval");
+    assert.equal(afterLegacyRotations.rows[0]?.pushed, true);
+    await sendNotify(h, station, { notices: [], dismiss: [{ to, session, at: now + 22, resumed: true }] });
+    assert.equal(services.got.length, 2, "legacy snapshot must keep approval across two rotations so resume pushes to t2");
+    assert.ok(services.got[1]!.url.endsWith(t2));
 
     // Once the phone sends a genuinely newer reading (`since: now + 30`), cloud accepts it.
-    await notifyWhole(h, station, { notices: [notice(to, { session, kind: "approve", at: now + 25 })] });
-    assert.equal(got.length, 3);
+    await sendNotify(h, station, { notices: [notice(to, { session, kind: "approve", at: now + 25 })] });
+    assert.equal(services.got.length, 3);
     await put(t2, now + 30, "running", now + 30);
-    await notifyWhole(h, station, { notices: [], dismiss: [{ to, session, at: now + 32, resumed: true }] });
-    assert.equal(got.length, 3, "phone already reported running at now + 30, so no redundant push");
+    const afterNewerPhone = await savedSnapshot(h);
+    assert.equal(afterNewerPhone.rows[0]?.phase, "running");
+    assert.equal(afterNewerPhone.rows[0]?.since, now + 30);
+    assert.equal(afterNewerPhone.rows[0]?.pushed, undefined);
+    await sendNotify(h, station, { notices: [], dismiss: [{ to, session, at: now + 32, resumed: true }] });
+    assert.equal(services.got.length, 3, "phone already reported running at now + 30, so no redundant push");
+    assert.equal((await savedSnapshot(h)).rows[0]?.at, now + 32);
 
     // After another Station push and a phone sync matching the pushed phase, an explicit phone phase change still applies.
-    await notifyWhole(h, station, { notices: [notice(to, { session, kind: "approve", at: now + 35 })] });
-    assert.equal(got.length, 4);
+    await sendNotify(h, station, { notices: [notice(to, { session, kind: "approve", at: now + 35 })] });
+    assert.equal(services.got.length, 4);
     await put(t2, now + 40, "approval", now + 35);
+    assert.equal((await savedSnapshot(h)).rows[0]?.pushed, undefined);
     await put(t2, now + 45, "running", now + 1);
-    await notifyWhole(h, station, { notices: [], dismiss: [{ to, session, at: now + 50, resumed: true }] });
-    assert.equal(got.length, 4, "explicit phone transition after syncing approval was accepted");
+    const afterPhoneTransition = await savedSnapshot(h);
+    assert.equal(afterPhoneTransition.rows[0]?.phase, "running");
+    assert.equal(afterPhoneTransition.rows[0]?.since, now + 1);
+    await sendNotify(h, station, { notices: [], dismiss: [{ to, session, at: now + 50, resumed: true }] });
+    assert.equal(services.got.length, 4, "explicit phone transition after syncing approval was accepted");
+    assert.equal((await savedSnapshot(h)).rows[0]?.at, now + 50);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: same-token multi-agent update after a Station resume merges a restarted agent instead of ending early", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LAROT00004", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const tag = (agent: string) => sha256(`${id}/${station.id}/${agent}`);
+    const rowId = crypto.randomUUID();
+    const group = crypto.randomUUID();
+    const token = "d0".repeat(32);
+    const put = async (revision: number, agents: Record<string, string>) => {
+      const response = await register(h, aliceTokens, "POST", {
+        kind: "liveactivity",
+        workspace: id,
+        revision,
+        registration: {
+          app: "fail.still.iphone",
+          token,
+          group,
+          expires: now + 600_000,
+          // Pion reports the earliest running agent's `since` (agent A started at `now - 100`).
+          rows: [{ id: rowId, number: 1, phase: "running", since: now - 100, tag: tag("agentA"), agents }],
+        },
+      });
+      assert.equal(response.status, 204);
+    };
+    const to = ["alice@example.test"];
+
+    await put(now, { [tag("agentA")]: "running", [tag("agentB")]: "running" });
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentB", kind: "approve", at: now + 2 })] });
+    assert.equal(services.got.length, 1);
+    await sendNotify(h, station, { notices: [], dismiss: [{ to, session: "agentB", at: now + 5, resumed: true }] });
+    assert.equal(services.got.length, 2);
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentB", kind: "done", at: now + 6 })] });
+    assert.equal(services.got.length, 2);
+    const afterBDone = await savedSnapshot(h);
+    assert.equal(afterBDone.rows[0]?.phase, "running");
+    assert.equal(afterBDone.rows[0]?.since, now + 5);
+    assert.equal(afterBDone.rows[0]?.pushed, true);
+    assert.equal(afterBDone.rows[0]?.agents?.[tag("agentB")]?.phase, "done");
+
+    // Phone reports agentB done on the same token while agentA still holds the earliest `since`.
+    await put(now + 10, { [tag("agentA")]: "running", [tag("agentB")]: "done" });
+    const afterPhoneDone = await savedSnapshot(h);
+    assert.equal(afterPhoneDone.rows[0]?.pushed, undefined);
+    assert.equal(afterPhoneDone.rows[0]?.since, now - 100);
+    assert.equal(afterPhoneDone.rows[0]?.agents?.[tag("agentB")]?.phase, "done");
+
+    // Phone reports agentB running again on the same token (`since` is still agentA's `now - 100`).
+    await put(now + 20, { [tag("agentA")]: "running", [tag("agentB")]: "running" });
+    const afterPhoneRestart = await savedSnapshot(h);
+    assert.equal(afterPhoneRestart.rows[0]?.agents?.[tag("agentA")]?.phase, "running");
+    assert.equal(afterPhoneRestart.rows[0]?.agents?.[tag("agentB")]?.phase, "running");
+    assert.equal(afterPhoneRestart.rows[0]?.agents?.[tag("agentB")]?.at, now + 20);
+
+    // Agent A finishes at +30 while agent B is still running: Live Activity must stay active.
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentA", kind: "done", at: now + 30 })] });
+    assert.equal(services.got.length, 2, "finishing agentA while restarted agentB is running must not end the Live Activity");
+    const afterADone = await savedSnapshot(h);
+    assert.equal(afterADone.rows.length, 1);
+    assert.equal(afterADone.rows[0]?.phase, "running");
+    assert.equal(afterADone.rows[0]?.agents?.[tag("agentA")]?.phase, "done");
+    assert.equal(afterADone.rows[0]?.agents?.[tag("agentB")]?.phase, "running");
+
+    // Agent B finishes at +40: now Cloud ends the Live Activity.
+    await sendNotify(h, station, { notices: [notice(to, { session: "agentB", kind: "done", at: now + 40 })] });
+    assert.equal(services.got.length, 3);
+    const aps = JSON.parse(new TextDecoder().decode(services.got[2]!.body)).aps;
+    assert.equal(aps.event, "end");
+    assert.equal(aps["content-state"].rows[0].phase, "done");
+    assert.deepEqual((await savedSnapshot(h)).rows, []);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Live Activity: same-token direct restart merges agentB while token rotation still preserves agentB completion", async () => {
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const services = pushServices();
+  const h = await harness({
+    apns: JSON.stringify({ keyId: "LAROT00005", teamId: "TEAM123456", key: await exportPKCS8(privateKey) }),
+    push: services.answer,
+  });
+  try {
+    const { id, station, aliceTokens } = await workspace(h);
+    const now = h.now() * 1000;
+    const tag = (agent: string) => sha256(`${id}/${station.id}/${agent}`);
+    const to = ["alice@example.test"];
+
+    // Part 1: same-token update directly reports restarted agentB without an intermediate "done" registration.
+    const rowId1 = crypto.randomUUID();
+    const group1 = crypto.randomUUID();
+    const t0 = "e0".repeat(32);
+    const put1 = async (revision: number, agents: Record<string, string>) => {
+      const response = await register(h, aliceTokens, "POST", {
+        kind: "liveactivity",
+        workspace: id,
+        revision,
+        registration: {
+          app: "fail.still.iphone",
+          token: t0,
+          group: group1,
+          expires: now + 600_000,
+          rows: [{ id: rowId1, number: 1, phase: "running", since: now - 100, tag: tag("a1"), agents }],
+        },
+      });
+      assert.equal(response.status, 204);
+    };
+    await put1(now, { [tag("a1")]: "running", [tag("b1")]: "running" });
+    await sendNotify(h, station, { notices: [notice(to, { session: "b1", kind: "approve", at: now + 2 })] });
+    await sendNotify(h, station, { notices: [], dismiss: [{ to, session: "b1", at: now + 5, resumed: true }] });
+    await sendNotify(h, station, { notices: [notice(to, { session: "b1", kind: "done", at: now + 6 })] });
+    assert.equal(services.got.length, 2);
+
+    await put1(now + 20, { [tag("a1")]: "running", [tag("b1")]: "running" });
+    const afterDirectRestart = await savedSnapshot(h);
+    assert.equal(afterDirectRestart.rows[0]?.agents?.[tag("b1")]?.phase, "running");
+    assert.equal(afterDirectRestart.rows[0]?.agents?.[tag("b1")]?.at, now + 20);
+    await sendNotify(h, station, { notices: [notice(to, { session: "a1", kind: "done", at: now + 30 })] });
+    assert.equal(services.got.length, 2, "direct same-token restart must keep Live Activity active when a1 finishes");
+    assert.equal((await savedSnapshot(h)).rows[0]?.agents?.[tag("b1")]?.phase, "running");
+    await sendNotify(h, station, { notices: [notice(to, { session: "b1", kind: "done", at: now + 40 })] });
+    assert.equal(services.got.length, 3);
+    assert.equal(JSON.parse(new TextDecoder().decode(services.got[2]!.body)).aps.event, "end");
+
+    // Part 2: token rotations replaying the pre-push snapshot after b2 resumed and finished still preserve b2's completion.
+    const rowId2 = crypto.randomUUID();
+    const group2 = crypto.randomUUID();
+    const r0 = "f0".repeat(32), r1 = "f1".repeat(32), r2 = "f2".repeat(32);
+    const put2 = async (token: string, revision: number) => {
+      const response = await register(h, aliceTokens, "POST", {
+        kind: "liveactivity",
+        workspace: id,
+        revision,
+        registration: {
+          app: "fail.still.iphone",
+          token,
+          group: group2,
+          expires: now + 600_000,
+          rows: [{
+            id: rowId2,
+            number: 1,
+            phase: "running",
+            since: now - 100,
+            tag: tag("a2"),
+            agents: { [tag("a2")]: "running", [tag("b2")]: "running" },
+          }],
+        },
+      });
+      assert.equal(response.status, 204);
+    };
+    await put2(r0, now + 50);
+    await sendNotify(h, station, { notices: [notice(to, { session: "b2", kind: "approve", at: now + 52 })] });
+    await sendNotify(h, station, { notices: [], dismiss: [{ to, session: "b2", at: now + 55, resumed: true }] });
+    await sendNotify(h, station, { notices: [notice(to, { session: "b2", kind: "done", at: now + 56 })] });
+    assert.equal(services.got.length, 5);
+
+    await put2(r1, now + 60);
+    await put2(r2, now + 70);
+    const afterRotations = await savedSnapshot(h);
+    assert.equal(afterRotations.token, r2);
+    assert.equal(afterRotations.rows[0]?.pushed, true);
+    assert.equal(afterRotations.rows[0]?.agents?.[tag("b2")]?.phase, "done");
+
+    await sendNotify(h, station, { notices: [notice(to, { session: "a2", kind: "done", at: now + 80 })] });
+    assert.equal(services.got.length, 6, "token rotations must preserve b2 completion so a2 ends the group");
+    assert.ok(services.got[5]!.url.endsWith(r2));
+    assert.equal(JSON.parse(new TextDecoder().decode(services.got[5]!.body)).aps.event, "end");
+    assert.deepEqual((await savedSnapshot(h)).rows, []);
   } finally {
     await h.close();
   }

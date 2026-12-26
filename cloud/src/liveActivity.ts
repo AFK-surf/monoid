@@ -137,15 +137,17 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
       const previous = old.rows.find((r) => r.id === row.id && r.number === row.number);
       if (!previous) return row.number > old.highWater;
       if (previous.tag !== row.tag) return true; // a local key moved to a new Station
-      const fromStation = previous.pushed === true || previous.at > old.revision;
-      if (previous.at > reg.revision || (row.since > 0 && row.since < previous.since && fromStation)) {
+      const rotated = old.token !== reg.token;
+      const fromStation = (rotated && previous.pushed === true) || previous.at > old.revision;
+      const olderSince = row.since > 0 && row.since < previous.since;
+      if (previous.at > reg.revision || (olderSince && fromStation && (rotated || previous.phase !== row.phase))) {
         Object.assign(row, previous);
-        if (fromStation) row.pushed = true;
+        if (olderSince && fromStation) row.pushed = true;
       } else if (previous.phase === row.phase) {
         row.at = previous.at;
         // A token can rotate without a new reading. Some agents may have finished
         // without changing the row, so the phone never saw their completion.
-        const rotation = old.token !== reg.token && row.since === previous.since;
+        const rotation = rotated && row.since === previous.since;
         for (const [tag, agent] of Object.entries(row.agents ?? {})) {
           const oldAgent = previous.agents?.[tag];
           if (oldAgent && (rotation || oldAgent.phase === agent.phase)) Object.assign(agent, oldAgent);

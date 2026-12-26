@@ -4,6 +4,7 @@ import test from "node:test";
 import { exportPKCS8, generateKeyPair, jwtVerify } from "jose";
 import { pushSampling } from "../src/push-sampling.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
+import { enrollStation, type Harness, key, notice, notify, notifyWhole, pushServices, register, type Station, workspace } from "./_push-helpers.ts";
 import { signer } from "./lock-signer.ts";
 import { readFileSync } from "node:fs";
 import { pushNoticeCode } from "../src/pushCode.ts";
@@ -15,8 +16,6 @@ import { encrypt, fromB64url, senderKeys, toB64url, vapidAuthorization } from ".
 
 let fcmKeys: ReturnType<typeof generateKeyPair> | undefined;
 
-type Harness = Awaited<ReturnType<typeof harness>>;
-const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
 const encoder = new TextEncoder();
 
 // ── Web Push encryption (RFC 8291) ────────────────────────────────────────
@@ -173,62 +172,6 @@ test("a device that turned a workspace off gets nothing of it", () => {
 });
 
 // ── still.fail cloud ──────────────────────────────────────────────────────
-
-async function key() {
-  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
-  const id = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
-  const sign = async (message: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(message)));
-  return { id, sign };
-}
-type Station = Awaited<ReturnType<typeof key>>;
-
-/** Alice's workspace with a station in it, and Bob a member of it. */
-async function workspace(h: Harness) {
-  const aliceTokens = await h.login("alice");
-  const bobTokens = await h.login("bob");
-  const alice = h.as(aliceTokens);
-  const id = ((await (await alice("POST", "/v1/workspaces", { name: "Home" })).json()) as any).id as string;
-  assert.equal((await alice("POST", `/v1/workspaces/${id}/members`, { role: "member", emails: ["bob@example.test"] })).status, 200);
-  const station = await enrollStation(h, aliceTokens, id, "willow");
-  return { id, station, aliceTokens, bobTokens };
-}
-
-async function enrollStation(h: Harness, owner: Awaited<ReturnType<Harness["login"]>>, id: string, name: string) {
-  const enrollment = (await (await h.as(owner)("POST", `/v1/workspaces/${id}/enrollments`, { name })).json()) as any;
-  const station = await key();
-  const response = await h.fetch("/v1/stations/enroll", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ token: enrollment.token, station: station.id, signature: await station.sign(`stillfail-station-enroll-v1:${h.origin}:${enrollment.token}:${station.id}`) }),
-  });
-  assert.equal(response.status, 200);
-  return station;
-}
-
-/** Sends notices as the station, signed (with another tag or prefix, or over another body, when a test says). */
-async function notify(h: Harness, station: Station, notices: unknown[], sign: { tag?: string; body?: string } = {}) {
-  const body = JSON.stringify({ notices });
-  const ts = h.now();
-  const digest = createHash("sha256").update(sign.body ?? body).digest("hex");
-  const headers = { "content-type": "application/json", "x-stillfail-station": station.id, "x-stillfail-ts": String(ts), "x-stillfail-signature": await station.sign(`${sign.tag ?? "stillfail-station-notify-v1"}:${h.origin}:${station.id}:${ts}:${digest}`) };
-  return h.fetch("/v1/stations/notify", { method: "POST", headers, body });
-}
-
-const notice = (to: string[], extra: Record<string, unknown> = {}) => ({ to, kind: "done", session: "chat:c-1/x y", thread: 7, title: "部署挂了", by: "Claude", text: "修好了", at: 1790000000000, ...extra });
-
-/** Push services as the tests see them: what each endpoint got; an endpoint listed in `gone` answers 410. */
-function pushServices() {
-  const got: OutboundRequest[] = [];
-  const gone = new Set<string>();
-  const answer = (request: OutboundRequest) => {
-    got.push(request);
-    return { status: gone.has(request.url) ? 410 : 201 };
-  };
-  return { got, gone, answer, to: (endpoint: string) => got.filter((r) => r.url === endpoint) };
-}
-
-const register = (h: Harness, tokens: { access_token: string }, method: "POST" | "DELETE", value: unknown) =>
-  h.fetch("/v1/push", { method, headers: { authorization: `Bearer ${tokens.access_token}`, "content-type": "application/json" }, body: JSON.stringify(value) });
 
 test("without a VAPID key there is no key to subscribe with, and browsers are not registered", async () => {
   const h = await harness();
@@ -745,15 +688,6 @@ test("a safe-mode newcomer's request to be let in reaches the workspace's owners
     await h.close();
   }
 });
-
-/** Sends a whole notify body as the station, signed (`dismiss` beside `notices`). */
-async function notifyWhole(h: Harness, station: Station, value: Record<string, unknown>) {
-  const body = JSON.stringify(value);
-  const ts = h.now();
-  const digest = createHash("sha256").update(body).digest("hex");
-  const headers = { "content-type": "application/json", "x-stillfail-station": station.id, "x-stillfail-ts": String(ts), "x-stillfail-signature": await station.sign(`stillfail-station-notify-v1:${h.origin}:${station.id}:${ts}:${digest}`) };
-  return h.fetch("/v1/stations/notify", { method: "POST", headers, body });
-}
 
 async function fcmHarness() {
   const { privateKey } = await (fcmKeys ??= generateKeyPair("RS256", { extractable: true }));
