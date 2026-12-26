@@ -221,8 +221,8 @@ export function routes({ drive: whole, config, home = homedir(), changed, stage 
       handle: async (r: Request): Promise<Answer> => {
         try {
           const dir = await driveOf(whole, r).folderToWatch(at(r).root, at(r).path, anywhere(r));
-          if (!r.headers.accept?.includes("text/event-stream")) throw new DriveError("invalid_request", "use Accept: text/event-stream");
-          return followed(watches, dir);
+          if (!wantsSse(r.headers)) throw new DriveError("invalid_request", "use Accept: text/event-stream");
+          return followed(watches, dir, r.signal);
         } catch (e) {
           return refused(e, r.lang);
         }
@@ -254,34 +254,62 @@ export function routes({ drive: whole, config, home = homedir(), changed, stage 
   ];
 }
 
+const SSE_HEADERS = { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" };
+
+function wantsSse(headers: Record<string, string>): boolean {
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === "accept" && v.toLowerCase().includes("text/event-stream")) return true;
+  }
+  return false;
+}
+
 /// GET /drive/watch as events: `changed` each time the folder at `dir` changes, while the stream is open; a folder that
 /// cannot be watched is refused (the client then reads it only as it is shown).
-function followed(watches: FolderWatches, dir: string): Answer {
+function followed(watches: FolderWatches, dir: string, signal?: AbortSignal): Answer {
+  if (signal?.aborted) {
+    const doneBody: AsyncIterableIterator<Buffer> = {
+      [Symbol.asyncIterator]: () => doneBody,
+      next: async () => ({ done: true, value: undefined }),
+      return: async () => ({ done: true, value: undefined }),
+    };
+    return { status: 200, headers: { ...SSE_HEADERS }, body: doneBody };
+  }
   let changed = false;
   let wake: (() => void) | null = null;
   let closed = false;
+  const notify = () => {
+    const ready = wake;
+    wake = null;
+    ready?.();
+  };
   const stop = watches.follow(dir, () => {
+    if (closed) return;
     changed = true;
-    wake?.();
+    notify();
   });
   if (stop === null) return json(503, JSON.stringify({ error: "the folder cannot be watched now" }));
+  const end = () => {
+    if (closed) return;
+    closed = true;
+    changed = false;
+    signal?.removeEventListener("abort", end);
+    stop();
+    notify();
+  };
+  signal?.addEventListener("abort", end, { once: true });
   const body: AsyncIterableIterator<Buffer> = {
     [Symbol.asyncIterator]: () => body,
     next: async () => {
-      while (!closed && !changed) await new Promise<void>((resolve) => (wake = resolve));
+      while (!closed && !changed) await new Promise<void>((resolve) => { wake = resolve; });
       wake = null;
       if (closed) return { done: true, value: undefined };
       changed = false;
       return { done: false, value: Buffer.from("event: changed\ndata: {}\n\n") };
     },
     return: async () => {
-      if (!closed) {
-        closed = true;
-        stop();
-        wake?.();
-      }
+      end();
       return { done: true, value: undefined };
     },
   };
-  return { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" }, body };
+  return { status: 200, headers: { ...SSE_HEADERS }, body };
 }
