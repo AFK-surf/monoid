@@ -221,7 +221,7 @@ fn Plane::pool_ask(self : Plane, q : Exchange, relays : Array[String], ips : Arr
   if self.sync_cooled(q, now) { return }
   if !self.net.pool.can_mux(q.peer) {
     q.pooled = false
-    self.dial_peer_exchange(q, relays, ips, secs)
+    self.dial_peer_exchange(q, relays, ips, secs, now=now)
     return
   }
   let key = pool_key(q.workspace, q.peer, q.outside)
@@ -272,7 +272,7 @@ fn Plane::pool_ask(self : Plane, q : Exchange, relays : Array[String], ips : Arr
     waiters: [q],
   }
   self.net.pool.dialing.set(key, dial)
-  self.dial_peer_exchange(q, relays, ips, secs, dial_id=did)
+  self.dial_peer_exchange(q, relays, ips, secs, dial_id=did, now=now)
 }
 
 fn Plane::pool_dial_connect(self : Plane, q : Exchange, relays : Array[String], ips : Array[String], use_per_dial : Bool, err : String, now : Int64, secs : Int64, dial_id : Int64 = 0L) -> Unit {

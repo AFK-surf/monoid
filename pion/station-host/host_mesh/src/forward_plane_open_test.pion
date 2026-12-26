@@ -274,4 +274,118 @@ test "peer-forward parity: endpoint rebind, detach, and timeout while probe wait
     Ok(ans) => panic("timed-out WaitTunnel probe must fail: " + ans.result)
   }
   debug_assert(p3.forwards.pending.length() == 0 && p3.forwards.opening_by_key.length() == 0 && p3.ways_sync.peer_relays.waiters.length() == 0, "WaitTunnel timeout cleans pending/opening/waiters")
+  debug_assert(p3.ways_sync.peer_relays.inflight.length() == 0 && p3.ways_sync.peer_relays.by_serial.length() == 0, "WaitTunnel timeout also clears unanswered inflight policy")
+}
+
+test "peer-forward parity: unanswered disabledRelays recovers without rebind, ignores stale reply, and keeps active call for live waiters" {
+  // 1. Unanswered disabledRelays with coalesced port opens + queued RPC: recovers on tick without rebinding,
+  //    subsequent retry re-issues disabledRelays and succeeds, and stale late reply for old serial is ignored.
+  let (p, front) = pr_make_plane()
+  p.client.store.reached = true
+  let rq = ReplyQueue::new(32)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8097}", Reply::{ queue: rq, token: 301L, wake: 0L }, 4000L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8097}", Reply::{ queue: rq, token: 302L, wake: 0L }, 4000L, WR_SECS)
+  match p.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq, token: 303L, wake: 0L }, 4000L, WR_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let s1 = pr_find_serial(p, "st-b")
+  debug_assert(s1 != 0L, "initial disabledRelays issued")
+  debug_assert(front.held.length() == 1 && front.held[0].contains("\"op\":\"disabledRelays\""), "single shared disabledRelays issued")
+  debug_assert(p.forwards.calls.length() == 0, "no dial before policy answers")
+
+  // Never answer s1 and never rebind the endpoint: tick past PEER_RELAYS_MS.
+  p.forwards_tick(4000L + PEER_RELAYS_MS)
+  let r301 = pdf_recv_reply(rq)
+  let r302 = pdf_recv_reply(rq)
+  let r303 = pdf_recv_reply(rq)
+  match (r301.result, r302.result, r303.result) {
+    (Err(e1), Err(e2), Err(e3)) => {
+      debug_assert(r301.token == 301L && e1.contains("did not answer within"), "primary port open timed out: " + e1)
+      debug_assert(r302.token == 302L && e2.contains("did not answer within"), "coalesced port open timed out: " + e2)
+      debug_assert(r303.token == 303L && r303.unreached && e3 == "relay policy timed out", "queued RPC failed on policy timeout: " + e3)
+    }
+    _ => panic("unanswered disabledRelays must fail all queued port and RPC callers")
+  }
+  debug_assert(p.ways_sync.peer_relays.inflight.length() == 0 && p.ways_sync.peer_relays.by_serial.length() == 0 && p.ways_sync.peer_relays.waiters.length() == 0, "timed-out policy cleared inflight/by_serial/waiters")
+  debug_assert(p.forwards.pending.length() == 0 && p.forwards.opening_by_key.length() == 0 && p.forwards.pending_waiters.length() == 0, "timed-out policy cleared pending forward state")
+
+  // Retry WITHOUT endpoint rebind: must issue a fresh disabledRelays with a new serial s2.
+  let t_retry = 4000L + PEER_RELAYS_MS + 100L
+  let writes_before_retry = front.held.length()
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8097}", Reply::{ queue: rq, token: 304L, wake: 0L }, t_retry, WR_SECS)
+  let s2 = pr_find_serial(p, "st-b")
+  debug_assert(s2 != 0L && s2 != s1, "retry without rebind must issue a fresh disabledRelays serial")
+  debug_assert(front.held.length() == writes_before_retry + 1 && front.held[writes_before_retry].contains("\"op\":\"disabledRelays\""), "retry re-sent disabledRelays")
+
+  // Stale late reply for old serial s1 (even with unsupported error) must be ignored and leave s2 untouched.
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s1, error: "no operation: disabledRelays", json: "", bytes: None }, WR_SECS, now=t_retry + 50L), "stale late reply absorbed")
+  debug_assert(p.ways_sync.peer_relays.supported, "stale late reply must not flip supported false")
+  debug_assert(pr_find_serial(p, "st-b") == s2 && p.ways_sync.peer_relays.inflight.contains("st-b") && p.ways_sync.peer_relays.waiters.contains("st-b"), "stale late reply must not disturb active retry s2")
+  debug_assert(p.forwards.calls.length() == 0, "stale late reply must not release waiters early")
+
+  // Completing fresh s2 dials and completes the retried forward cleanly.
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s2, error: "", json: "{}", bytes: None }, WR_SECS, now=t_retry + 100L), "retry policy s2 completed")
+  let probes = fpo_probe_ids_for_port(p, 8097)
+  debug_assert(probes.length() == 1, "retry dialed probe after s2 completed")
+  fpo_drive_probe_ok(p, probes[0], 730L, 830L, t_retry + 150L)
+  let l_8097 = fpo_find_listening(p, 8097, 0)
+  debug_assert(l_8097 != 0L && p.forward_completed(host_shim::ShellDone::{ id: l_8097, error: "", json: "{\"id\":430,\"port\":8097}", bytes: None }, t_retry + 200L, WR_SECS), "retry listener bound")
+  let r304 = pdf_recv_reply(rq)
+  match r304.result {
+    Ok(ans) => debug_assert(r304.token == 304L && ans.result.contains("127.0.0.1:8097"), "retry without rebind succeeded: " + ans.result)
+    Err(e) => panic("retry without rebind failed: " + e)
+  }
+
+  // 2. Cancelling one waiter while an RPC still waits keeps the active policy call alive so the RPC still dials.
+  let (p2, front2) = pr_make_plane()
+  p2.client.store.reached = true
+  let rq2 = ReplyQueue::new(16)
+  p2.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8098}", Reply::{ queue: rq2, token: 311L, wake: 0L }, 5000L, WR_SECS)
+  match p2.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq2, token: 312L, wake: 0L }, 5000L, WR_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let s_keep = pr_find_serial(p2, "st-b")
+  debug_assert(s_keep != 0L, "shared policy issued for probe + RPC")
+  p2.forward("{\"session\":\"s1\",\"archived\":true}", Reply::{ queue: rq2, token: 313L, wake: 0L }, 5100L, WR_SECS)
+  let r311 = pdf_recv_reply(rq2)
+  let r313 = pdf_recv_reply(rq2)
+  debug_assert(r311.token == 311L && r311.result.is_err(), "archived probe settled immediately")
+  debug_assert(r313.token == 313L && r313.result.is_ok(), "archive returned ok")
+  debug_assert(pr_find_serial(p2, "st-b") == s_keep && p2.ways_sync.peer_relays.inflight.contains("st-b"), "active policy stays alive for remaining RPC waiter")
+  let before_complete = front2.held.length()
+  debug_assert(p2.peer_relays_completed(host_shim::ShellDone::{ id: s_keep, error: "", json: "{}", bytes: None }, WR_SECS, now=5200L), "shared policy completed")
+  debug_assert(front2.held.length() == before_complete + 1 && front2.held[before_complete].contains("\"op\":\"connect\""), "remaining RPC waiter dialed after policy completed")
+  debug_assert(p2.forwards.calls.length() == 0, "cancelled probe did not dial")
+}
+
+test "peer-forward parity: archiving session cancels coalesced normal port probes in WaitTunnel with no late dial" {
+  let (p, front) = pr_make_plane()
+  p.client.store.reached = true
+  let rq = ReplyQueue::new(16)
+
+  // Two coalesced normal port opens on session s1 stall behind in-flight disabledRelays.
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8099}", Reply::{ queue: rq, token: 401L, wake: 0L }, 6000L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8099}", Reply::{ queue: rq, token: 402L, wake: 0L }, 6000L, WR_SECS)
+  let s1 = pr_find_serial(p, "st-b")
+  debug_assert(s1 != 0L && p.ways_sync.peer_relays.waiters.contains("st-b"), "normal port probe waiting in WaitTunnel")
+  debug_assert(p.forwards.pending.length() == 1 && p.forwards.opening_by_key.length() == 1 && p.forwards.calls.length() == 0, "coalesced pending open waiting before dial")
+  let writes_before_archive = front.held.length()
+
+  // Archive session s1: both coalesced callers must settle immediately and WaitTunnel must be removed.
+  p.forward("{\"session\":\"s1\",\"archived\":true}", Reply::{ queue: rq, token: 403L, wake: 0L }, 6050L, WR_SECS)
+  let r401 = pdf_recv_reply(rq)
+  let r402 = pdf_recv_reply(rq)
+  let r403 = pdf_recv_reply(rq)
+  debug_assert(r401.token == 401L && r401.result.is_err(), "primary caller cancelled immediately on archive")
+  debug_assert(r402.token == 402L && r402.result.is_err(), "coalesced waiter cancelled immediately on archive")
+  debug_assert(r403.token == 403L && r403.result.is_ok(), "archive request succeeded")
+  debug_assert(p.forwards.pending.length() == 0 && p.forwards.opening_by_key.length() == 0 && p.forwards.pending_waiters.length() == 0, "pending forward state cleaned on archive")
+  debug_assert(p.ways_sync.peer_relays.waiters.length() == 0, "WaitTunnel removed on archive")
+
+  // When the relay policy reply arrives later, ZERO late dials may be emitted for the archived probe.
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s1, error: "", json: "{}", bytes: None }, WR_SECS, now=6100L), "delayed policy reply completed")
+  debug_assert(front.held.length() == writes_before_archive, "no late iroh.connect emitted after archive")
+  debug_assert(p.forwards.calls.length() == 0 && p.forwards.by_local.length() == 0, "no late probe or listener created after archive")
 }

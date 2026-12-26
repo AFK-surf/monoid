@@ -295,3 +295,52 @@ test "peer-relays parity: front reconnect resets state and re-applies disabledRe
   debug_assert(s2 != 0L && p.peer_relays_completed(host_shim::ShellDone::{ id: s2, error: "", json: "{}", bytes: None }, WR_SECS), "restored policy completed")
   debug_assert(front.held.length() == before + 2 && front.held[before + 1].contains("\"op\":\"connect\"") && !front.held[before + 1].contains("disabledRelays"), "redial issued only after restored policy")
 }
+
+test "peer-relays parity: unanswered disabledRelays times out queued unpooled and pooled RPCs, retries cleanly, and ignores stale reply" {
+  // 1) Unpooled queued RPCs recover without rebind after PEER_RELAYS_MS; stale late reply is ignored.
+  let (p, front) = pr_make_plane()
+  let rq = ReplyQueue::new(16)
+  match p.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s1 = pr_find_serial(p, "st-b")
+  debug_assert(s1 != 0L, "initial unpooled policy issued")
+  p.peer_relays_tick(1000L + PEER_RELAYS_MS - 1L, secs=WR_SECS)
+  debug_assert(p.ways_sync.peer_relays.inflight.contains("st-b"), "policy stays active before PEER_RELAYS_MS")
+  p.peer_relays_tick(1000L + PEER_RELAYS_MS, secs=WR_SECS)
+  debug_assert(!p.ways_sync.peer_relays.inflight.contains("st-b") && !p.ways_sync.peer_relays.by_serial.contains(s1), "policy cleared at PEER_RELAYS_MS")
+  match rq.recv_timeout(0L) {
+    Ok(Some(rep)) => debug_assert(rep.token == 1L && rep.unreached && rep.result.is_err(), "unpooled RPC failed on policy timeout")
+    _ => panic("expected timeout reply for unpooled RPC")
+  }
+  // Retry without rebind issues a fresh serial s2.
+  let t2 = 1000L + PEER_RELAYS_MS + 100L
+  match p.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq, token: 2L, wake: 0L }, t2, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s2 = pr_find_serial(p, "st-b")
+  debug_assert(s2 != 0L && s2 != s1, "retry issued new serial")
+  // Late reply for s1 is ignored while s2 is in flight.
+  let before_stale = front.held.length()
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s1, error: "", json: "{}", bytes: None }, WR_SECS, now=t2 + 10L), "stale s1 absorbed")
+  debug_assert(front.held.length() == before_stale && pr_find_serial(p, "st-b") == s2 && !p.ways_sync.peer_relays.held.contains("st-b"), "stale s1 did not release s2 or update held")
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s2, error: "", json: "{}", bytes: None }, WR_SECS, now=t2 + 20L), "fresh s2 completed")
+  debug_assert(front.held.length() == before_stale + 1 && front.held[before_stale].contains("\"op\":\"connect\""), "retry dialed after s2 completed")
+
+  // 2) Pooled queued RPCs also settle dial waiters cleanly on policy timeout and retry without rebind.
+  let (pp, fp) = pr_make_plane()
+  pp.net.pool.set_mux_capable("st-b", true)
+  let rqp = ReplyQueue::new(16)
+  match pp.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rqp, token: 11L, wake: 0L }, 2000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  match pp.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rqp, token: 12L, wake: 0L }, 2000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let sp1 = pr_find_serial(pp, "st-b")
+  debug_assert(sp1 != 0L && pp.net.pool.dialing.length() == 1, "pooled dial queued behind policy")
+  pp.peer_relays_tick(2000L + PEER_RELAYS_MS, secs=WR_SECS)
+  debug_assert(pp.net.pool.dialing.length() == 0 && pp.ways_sync.peer_relays.inflight.length() == 0, "pooled dial and inflight cleared on policy timeout")
+  let rp11 = pdf_recv_reply(rqp)
+  let rp12 = pdf_recv_reply(rqp)
+  debug_assert(rp11.token == 11L && rp11.unreached && rp11.result.is_err(), "pooled primary failed on policy timeout")
+  debug_assert(rp12.token == 12L && rp12.unreached && rp12.result.is_err(), "pooled coalesced waiter failed on policy timeout")
+  match pp.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rqp, token: 13L, wake: 0L }, 2000L + PEER_RELAYS_MS + 100L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let sp2 = pr_find_serial(pp, "st-b")
+  debug_assert(sp2 != 0L && sp2 != sp1, "pooled retry issued fresh serial")
+  let before_p2 = fp.held.length()
+  debug_assert(pp.peer_relays_completed(host_shim::ShellDone::{ id: sp2, error: "", json: "{}", bytes: None }, WR_SECS, now=2000L + PEER_RELAYS_MS + 120L), "pooled retry policy completed")
+  debug_assert(fp.held.length() == before_p2 + 1 && fp.held[before_p2].contains("\"op\":\"connect\""), "pooled retry dialed after sp2 completed")
+}

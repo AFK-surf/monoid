@@ -68,7 +68,7 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
         return
       }
       self.storms_watch(handle,id,now)
-      if allowed { self.peer_relays_arrived(id,secs); self.pool_peer_arrived(id,handle) }
+      if allowed { self.peer_relays_arrived(id,secs,now=now); self.pool_peer_arrived(id,handle) }
       if is_peer_http { self.serve_forwarded(handle,id,now); return }
       self.pool_accept_inbound(handle,id,outsider,now)
     }
