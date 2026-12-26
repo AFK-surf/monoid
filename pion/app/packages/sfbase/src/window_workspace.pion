@@ -315,11 +315,12 @@ fn window_asks(wid : Int) -> Bool {
 }
 
 ///|
-/// Whether window `wid` asks something (window_asks) as another window is about to close it or to open anything in it:
+/// Whether window `wid` asks something (window_asks) as a press elsewhere is about to close it or to open anything in it:
 /// what is being written or drawn there would go with it. Only that window to the front then, nothing else done:
-/// answered, the same is asked again. (Never of a press in that window itself.)
-pub fn window_asks_first(wid : Int) -> Bool {
-  guard ui::current_window_id() != wid && window_asks(wid) else { return false }
+/// answered, the same is asked again. (Never of a press in that window itself. `by`: the window it is pressed in, the one
+/// in place where it is not said; -1 for a notice, tapped in none of the app's.)
+pub fn window_asks_first(wid : Int, by? : Int) -> Bool {
+  guard by.unwrap_or(ui::current_window_id()) != wid && window_asks(wid) else { return false }
   shell_window_front(wid)
   true
 }

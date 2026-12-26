@@ -1650,6 +1650,35 @@ test "desktop notice window: a notice tapped while the window its chat would ope
   }
 }
 
+test "desktop notice window: a chat's notice tapped while the window it would open in asks something (a dialog, a picture being marked), the host refusing it a window of its own, brings that window alone to the front, what is asked left; tapped again once answered, the chat opens there" {
+  for what in what_asks() {
+    for own in [false, true] {
+      let at = "\{what.0}, the workspace in a window of its own \{own}"
+      let d = menu_desk()
+      let home = if own { d.workspace_window("ws1") } else { 0 }
+      let windows = d.beside()
+      d.front(home)
+      (what.1)(d, home)
+      let stood = d.stands(home)
+      let host = hostapi::host()
+      let attempts = signals::ref_new(0)
+      hostapi::set_host(hostapi::Host::{ ..host, window_open_id: fn(_) { attempts.v += 1; 0 } })
+      let tap = fn() {
+        d.fronted.clear()
+        tap_chat_notice(d.t, "/o/ws1/st1/s-c2\n2")
+        d.t.run_for(ui::move_most_ms)
+      }
+      tap()
+      if attempts.v != 1 || d.beside() != windows || d.fronted != [home] { panic("\{at}: \{attempts.v} windows asked for, to the front \{d.came()}") }
+      if !(what.2)(d, home) || d.stands(home) != stood { panic("\{at}: asked there still \{(what.2)(d, home)}, that one at [\{d.stands(home)}], not [\{stood}]") }
+      d.answered(home)
+      tap()
+      hostapi::set_host(host)
+      if d.beside() != windows || !d.there(home, fn() { chat_on_top("s-c2") }) { panic("\{at}, tapped again: that one at [\{d.stands(home)}]") }
+    }
+  }
+}
+
 test "desktop notice window Escape closes an unfocused search before closing a focused draft" {
   new_run()
   let src = notice_window_on(sffixture::fixture("chat"))
@@ -1709,6 +1738,34 @@ test "desktop notice window: a notice of the system's (a bill, a login over, a d
     sys.opened.set(opens)
     t.run_for(sfbase::switch_wait_ms + ui::move_most_ms)
     if (t.windows_beside().length() > 0) != (kind == "chat") { panic(kind + ": a window of its own opened, or a chat's did not") }
+  }
+}
+
+test "desktop notice window: a notice of the system's (a bill, a login over, a device to let in, a station's trouble) tapped while the window it opens in asks something (a dialog, a picture being marked), the first or its workspace's own, the first there or closed, brings that window alone to the front, what is asked left; tapped again once answered, it opens there" {
+  for opens in ["/w/ws1/s/st1/profiles\n", "/w/ws1/security\n", "/w/ws1/s/st1\n"] {
+    for what in what_asks() {
+      for place in ["the first", "its workspace's own", "its workspace's own, the first closed"] {
+        let at = "\{opens}, \{what.0}, in \{place}"
+        let d = menu_desk()
+        let home = if place == "the first" { 0 } else { d.workspace_window("ws1") }
+        if place.ends_with("closed") && !d.t.close_first_window() { panic("\{at}: the first not closed") }
+        let windows = d.beside()
+        d.front(home)
+        (what.1)(d, home)
+        let stood = d.stands(home)
+        let tap = fn() {
+          d.fronted.clear()
+          tap_chat_notice(d.t, opens)
+          d.t.run_for(ui::move_most_ms)
+        }
+        tap()
+        if d.beside() != windows || d.fronted != [home] { panic("\{at}: \{d.beside().length()} windows beside, to the front \{d.came()}") }
+        if !(what.2)(d, home) || d.stands(home) != stood { panic("\{at}: asked there still \{(what.2)(d, home)}, that one at [\{d.stands(home)}], not [\{stood}]") }
+        d.answered(home)
+        tap()
+        if d.beside() != windows || !d.there(home, settings_open) { panic("\{at}, tapped again: that one at [\{d.stands(home)}]") }
+      }
+    }
   }
 }
 

@@ -1616,7 +1616,7 @@ test "大屏: a picture's tab steps to the one after it in its chat and back by 
 }
 
 ///|
-test "大屏: a picture's tab in a window of its own steps there, whatever chat the app's window shows by then: the one after and the one before in that window, nothing put beside a chat; one in the app's window, over the whole of it or beside its chat, taken from there as it is, once what is being drawn on it is answered; one in another window that window's; closed, the picture it shows let go of" {
+test "大屏: a picture's tab in a window of its own steps there, whatever chat the app's window shows by then: the one after and the one before in that window, nothing put beside a chat; one in the app's window, over the whole of it or beside its chat, taken from there as it is, once what is being drawn on it is answered; one it has not, whatever it asks; one in another window that window's; closed, the picture it shows let go of" {
   let t = beside_tester()
   beside_windows(t)
   let (one, two) = ("界面草图.png", "第二版.png")
@@ -1664,6 +1664,17 @@ test "大屏: a picture's tab in a window of its own steps there, whatever chat 
   let wid = to_window()
   sfbase::open_chat(chats[1])
   nav_rested(t)
+  // (a dialog open meanwhile in the app's window, which has neither: nothing of it is taken)
+  let come = windows_come()
+  let asked = fn() -> Bool {
+    let there = signals::ref_new(false)
+    t.in_window(0, fn() { there.v = sf::presenting_modal() })
+    there.v
+  }
+  t.in_window(0, fn() { sf::confirm("归档这条对话？", "", "归档", fn() { }) })
+  t.run_for(ui::move_most_ms)
+  if !asked() { panic("no dialog in the app's window") }
+  come.clear()
   for go in [("web-main.preview.nextKey", two), ("web-main.preview.prevKey", one)] {
     let (way, name) = go
     let was = tab_in(wid)
@@ -1671,11 +1682,12 @@ test "大屏: a picture's tab in a window of its own steps there, whatever chat 
     shows("stepped to \{name}", wid, name, [])
     if t.windows_beside().length() != 1 || sfbase::tab_viewer_held(beside_chat, was) { panic("stepped to \{name}: \{t.windows_beside().length()} windows, what it left kept \{sfbase::tab_viewer_held(beside_chat, was)}") }
   }
+  if !asked() || !come.is_empty() || !cw_press(t, 0, sf::t("common.cancel")) { panic("stepped: the dialog in the app's window there \{asked()}, to the front \{collections::arr_map(come, fn(w) { w.to_string() }).join(" ")}") }
+  t.run_for(ui::move_most_ms)
   // the one after in the app's window, over the whole of it (in no panel) or beside its chat: that very viewer the
   // window's; being marked there, only the app's window to the front, both as they were till that is answered
   sfbase::open_chat(chats[0])
   nav_rested(t)
-  let come = windows_come()
   for full in [true, false] {
     let at = if full { "the one over the app's window" } else { "the one beside its chat" }
     let there = if full { [] } else { [two] }

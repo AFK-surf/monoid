@@ -249,9 +249,8 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   let notice = match notice { Some(x) => x, None => false }
 
   let at = match at { Some(_) => at; Option::None => t.message }
-  if t.service != "" && t.path != "" {
-    service_opens_at(t.workspace + "/" + t.station, t.service, t.path)
-  }
+  // (the window it is pressed in; a notice, tapped outside the app, in none: window_asks_first's `by`)
+  let by = if notice && outside && notice_windows_here() { -1 } else { ui::current_window_id() }
   // Opening a chat from a notification keeps it in the Notification Center when `inbox` is ON,
   // even if another device already marked it read before this click.
   let keep_params : Option[codec::Json] = if notice && t.workspace != "" && t.station != "" && t.service == "" && target_chat(t) is Some(r) &&
@@ -322,7 +321,7 @@ pub fn open_target(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   }
   let opened = signals::ref_new(false)
   let taken = claimed.unwrap_or(false)
-  let route = fn() { history_act(fn() { opened.v = open_target_now(src, t, outside, at, notice, taken) }) }
+  let route = fn() { history_act(fn() { opened.v = open_target_now(src, t, outside, at, notice, taken, by) }) }
   if taken { ui::as_window(0, route) } else { route() }
   flush_keep()
   opened.v
@@ -341,7 +340,10 @@ fn target_chat(t : LinkTarget) -> Option[ChatRef] {
 }
 
 ///|
-fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool, claimed : Bool) -> Bool {
+/// What a link opens, opened in the window that shows its workspace, else in this shell's: false when it opens nothing
+/// here. Pressed in window `by` (window_asks_first's): what the window it opens in asks is answered before anything of it
+/// is done, a page's path said to it too.
+fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool, claimed : Bool, by : Int) -> Bool {
   let ws = t.workspace
   let address = ws + "/" + t.station
   let current = link_workspace.v
@@ -349,15 +351,16 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
   if target_chat(t) is Some(r) && chat_window_front_at(r, at) { return true }
   if ws != "" && t.opens != "history" && t.opens != "invite" {
     if in_workspace_window(ws, fn() {
-      let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false) |> ignore }) }
+      let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false, by) |> ignore }) }
       if claimed { ui::as_window(current_shell(), route) } else { route() }
     }) {
       return true
     }
-    // (pressed in a page's own window, it opens in this shell's: what that one asks is answered first, nothing of it put
-    // down nor left before. A login of the workspace in view is asked in the window it is pressed in)
-    if (t.opens != "login" || ws != current) && window_asks_first(current_shell()) { return true }
+    // (pressed in a page's own window, or a notice, it opens in this shell's: what that one asks is answered first,
+    // nothing of it put down nor left before. A login of the workspace in view is asked in the window it is pressed in)
+    if (t.opens != "login" || ws != current) && window_asks_first(current_shell(), by=by) { return true }
   }
+  if t.service != "" && !service_opens_at(address, t.service, t.path, by) { return true }
   // No window took the tap. Restore the first window if the host left that to us.
   if claimed { first_window_back() }
   let notice_chat = if !outside { signals::untracked(fn() { (shell.v.notice_sheet_chat)() }) } else { Option::None }
