@@ -137,7 +137,7 @@ fn workspaces_without(said : sfbase::Topic, ws : String, failed : Bool) -> sfbas
     guard a is .Object(m) else { return a }
     let o = m.copy()
     o.set("workspaces", codec::Json::Array(collections::arr_filter(settings::items(Some(a), "workspaces"), fn(w) { settings::text(Some(w), "id") != ws })))
-    if failed { o.set("error", codec::Json::String("offline")) }
+    if failed { o.set("error", codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("offline")), ("message", codec::Json::String("offline"))]))) }
     codec::Json::Object(o)
   })
   sfbase::Topic::{ ..said, value: Some(codec::Json::Array(left)), version: said.version + (if failed { 1000 } else { 2000 }) }

@@ -999,10 +999,10 @@ test "a search closes as the workspace it was opened in is left, on to no other 
     (way.3)(d)
     let was = (way.1 == 1440.0, way.1 == 520.0)
     if open() != was || d.searched != ["ws1 ", "ws1 发布"] { panic("\{at}: ⌘K \{open().0}, the lists' \{open().1}, asked [\{d.searched.join("; ")}]") }
-    // (laid out Small, no workspace in view, the lists are not there, nor the search with them)
-    if way.1 == 1440.0 || d.workspace(0) != "ws1" { d.without.set(Some(("ws1", true))) }
+    // (the other one in view meanwhile)
+    d.without.set(Some(("ws1", true)))
     d.t.run_for(ui::move_most_ms)
-    if open() != was || sfpages::finder_field().text() != "发布" || d.searched.length() != 2 { panic("\{at}, only not read: in [\{d.workspace(0)}], ⌘K \{open().0}, the lists' \{open().1}, with [\{sfpages::finder_field().text()}], asked [\{d.searched.join("; ")}]") }
+    if d.workspace(0) != "ws2" || open() != was || sfpages::finder_field().text() != "发布" || d.searched.length() != 2 { panic("\{at}, only not read: in [\{d.workspace(0)}], ⌘K \{open().0}, the lists' \{open().1}, with [\{sfpages::finder_field().text()}], asked [\{d.searched.join("; ")}]") }
     d.without.set(Some(("ws1", false)))
     d.t.run_for(ui::move_most_ms)
     if d.workspace(0) != "ws2" || open() != (false, false) || d.searched.contains("ws2 发布") { panic("\{at}, left: in [\{d.workspace(0)}], ⌘K \{open().0}, the lists' \{open().1}, asked [\{d.searched.join("; ")}]") }
