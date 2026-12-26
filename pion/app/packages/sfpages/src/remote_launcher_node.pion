@@ -366,7 +366,7 @@ fn remote_connect_press(m : RemoteMachines, address : String, runs : Bool, unfol
       on_pick()
     }
     .ConnectUnfolds => unfold()
-    .ConnectWaits => sfbase::toast_later(sf::t("web-pages.remote.connectWaiting", args=[("name", signals::untracked(fn() { m.name_of(address) }))]))
+    .ConnectWaits => remote_wait_said(m.src, address)
     .ConnectNone => sfbase::toast_later(signals::untracked(fn() { remote_connect_why(m, address) }))
   }
 }

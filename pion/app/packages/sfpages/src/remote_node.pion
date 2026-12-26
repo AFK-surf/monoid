@@ -365,8 +365,9 @@ fn remote_live_screen(screens : Array[codec::Json], id : String) -> Option[codec
 
 ///|
 /// Row `r` opened: its own page (a screen's, a terminal's), where the frame has it (a window of its own where windows
-/// open: sfbase's should_open_in_window); what is open now, its window to the front or it back on top. Re-reads live
-/// confirmed `terminals`/`screens` at invocation time.
+/// open: sfbase's should_open_in_window); what is open now, its window to the front or it back on top. What is on a
+/// machine opens as it is listed, whether its station answered in this run or this is what it said last: the core asks
+/// the station what is there before it shows any of it, and the page says it where it has gone since.
 fn remote_row_open(src : sfbase::Source, r : RemoteRow) -> Unit {
   // (a tab of 远程's: opened again, where 远程 shows it (the wide frame's, put in place; a phone's, on the stack))
   if r.kind == "tab" {
@@ -382,21 +383,20 @@ fn remote_row_open(src : sfbase::Source, r : RemoteRow) -> Unit {
     return
   }
   if r.kind == "terminal" {
-    let tr = signals::untracked(fn() { src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
-    guard tr.is_confirmed_known() else { return }
-    let live = remote_live_terminal(settings::items(tr.value, "terminals"), r.id)
-    guard live is Some(t) else { return }
-    let live_cwd = settings::text(Some(t), "cwd")
-    let live_watch = !settings::flag(tr.value, "open")
-    sfbase::open_terminal(r.station, r.id, live_cwd, "", watch=live_watch)
-  } else {
-    let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
-    guard sr.is_confirmed_known() else { return }
-    let live = remote_live_screen(settings::items(sr.value, "screens"), r.id)
-    guard live is Some(sc) else { return }
-    let live_title = settings::text(Some(sc), "title")
-    sfbase::open_screen(r.station, r.id, Some(live_title))
+    sfbase::open_terminal(r.station, r.id, r.cwd, "", watch=r.watch)
+    return
   }
+  // (named as its station names it, what its row says it is only where it is listed no more)
+  let said = signals::untracked(fn() { src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(r.station))])).get() }).value
+  let title = collections::opt_map_or(remote_live_screen(settings::items(said, "screens"), r.id), r.title, fn(sc) { settings::text(Some(sc), "title") })
+  sfbase::open_screen(r.station, r.id, Some(title))
+}
+
+///|
+/// Said as what waits for station `address`'s answer is pressed before it came in this run: that it is being connected
+/// to, to be pressed again in a moment.
+fn remote_wait_said(src : sfbase::Source, address : String) -> Unit {
+  sfbase::toast_later(sf::t("web-pages.remote.connectWaiting", args=[("name", signals::untracked(fn() { remote_station_name(src, address) }))]))
 }
 
 ///|
@@ -412,7 +412,8 @@ fn remote_row_doing(src : sfbase::Source, r : RemoteRow) -> Bool {
 
 ///|
 /// Row `r` closed (its tab of the browser closed, its terminal ended, its window closed, what was kept ended).
-/// Re-reads live confirmed `terminals`/`screens` and re-verifies target existence & close capability at invocation time.
+/// Re-reads live confirmed `terminals`/`screens` and re-verifies target existence & close capability at invocation time:
+/// nothing on a machine is ended by what its station said in a run before, which is said (remote_wait_said).
 fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
   if signals::untracked(fn() { remote_row_doing(src, r) }) {
     return
@@ -429,14 +430,16 @@ fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
   let on : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station))])
   if r.kind == "terminal" {
     let tr = signals::untracked(fn() { src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
-    guard tr.is_confirmed_known() && settings::flag(tr.value, "open") else { return }
+    guard tr.is_confirmed_known() else { return remote_wait_said(src, r.station) }
+    guard settings::flag(tr.value, "open") else { return }
     let exists = remote_live_terminal(settings::items(tr.value, "terminals"), r.id) is Some(_)
     guard exists else { return }
     on.set("terminal", codec::Json::String(r.id))
     (src.call)("terminal.end", codec::Json::Object(on), failed_said(sf::t("web-pages.terminal.endWhat")))
   } else {
     let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
-    guard sr.is_confirmed_known() && settings::flag(sr.value, "control") else { return }
+    guard sr.is_confirmed_known() else { return remote_wait_said(src, r.station) }
+    guard settings::flag(sr.value, "control") else { return }
     let mut closable_now = false
     for sc in settings::items(sr.value, "screens") {
       let sv = Some(sc)
@@ -599,9 +602,7 @@ fn remote_can_browse(src : sfbase::Source, address : String) -> Bool {
 /// only to look at) the one last seen or its last: its page, where the frame has it.
 fn remote_new_browser_view(src : sfbase::Source, address : String) -> Unit {
   let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get() })
-  if !sr.is_confirmed_known() {
-    return
-  }
+  guard sr.is_confirmed_known() else { return remote_wait_said(src, address) }
   let sv = sr.value
   let listed = sfbase::confirmed_user_browser_ids(sr)
   let target = if settings::flag(sv, "browser") && settings::flag(sv, "control") {

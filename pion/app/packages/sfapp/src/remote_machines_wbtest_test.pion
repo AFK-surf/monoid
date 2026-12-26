@@ -378,6 +378,41 @@ test "小屏 远程 before a machine answers in this run: the screen it last sai
 }
 
 ///|
+test "小屏 远程 before a machine answers in this run: what it last said is on it opens as its screen does, a phone in the list, a terminal or a browser's tab on 连接远程; asked to end one, said to wait, nothing ended; answered, ended" {
+  let how = signals::signal("kept")
+  let calls : Array[String] = []
+  let of = fn(base : sfbase::Source) { machines_noting(machines_saying(base, how), calls) }
+  let on_top = fn() {
+    match sfbase::app.nav.top() {
+      .Screen(at) => at.screen
+      .Terminal(at) => at.terminal
+      _ => ""
+    }
+  }
+  for x in [("place-remote-ws", false, "iPhone 17 Pro", "sim:iphone"), ("place-remote-ws", true, "收件箱 - Proton Mail", "browser:u_mail"), ("place-remote-ws-one", true, "终端", "term-1")] {
+    let (mode, plus, what, opens) = x
+    let t = machines_phone(mode, of=of)
+    if plus { remote_phone_new(t) }
+    launcher_connect(t, "Willow", what)
+    if on_top() != opens { panic(what + ": pressed, on top: " + on_top() + ", said: " + sfbase::toast_words()) }
+  }
+  let t = machines_phone("place-remote-ws-one", of=of)
+  for x in [("kept", "正在连接 Willow，稍等片刻再点", 0), ("", "", 1)] {
+    let (state, said, ended) = x
+    how.set(state)
+    machines_press(t, "终端")
+    if on_top() != "term-1" { panic(state + ": its page") }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="关闭标签 终端")
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="结束会话")
+    t.run_for(ui::move_most_ms)
+    if calls.length() != ended || sfbase::toast_words() != said { panic(state + ": asked to end it: " + calls.join("; ") + ", said: " + sfbase::toast_words()) }
+  }
+}
+
+///|
 test "小屏 远程: a machine the person may open nothing on, a read-only member's with no screen to look at or one the core may not read, says so at its line's end; pressed, who can let them" {
   for how in ["watch", "refused"] {
     let t = machines_phone("place-remote-ws-one", of=fn(base) { machines_saying(base, signals::signal(how)) })
