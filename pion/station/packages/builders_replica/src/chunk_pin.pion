@@ -110,10 +110,6 @@ pub fn Exporter::is_chunk_pinned(self : Exporter, h : String) -> Bool {
   self.pinned_counts.contains(h)
 }
 
-pub fn Exporter::pinned_chunk_count(self : Exporter) -> Int {
-  self.pinned_counts.length()
-}
-
 pub fn Exporter::chunk_cache_hard_evicts(self : Exporter) -> Int {
   self.chunk_cache_hard_evicts
 }
