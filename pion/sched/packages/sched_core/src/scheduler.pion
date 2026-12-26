@@ -66,7 +66,7 @@ pub fn DecideAsk::accepts(self : DecideAsk, action : String, tid : String, aid :
     }
     "handoff" => if kind != "session_handoff" || aid != "" || tid == current || has_str(jstrs(self.request, "excludedTargets"), tid) { return false }
     "queue" => if tid != "" || kind != "session_handoff" { return false }
-    "stay" => if tid != "" || (kind != "session_handoff" && kind != "turn_account_route") { return false }
+    "stay" => if tid != "" || (kind != "session_handoff" && kind != "turn_account_route") || (kind == "turn_account_route" && aid == "") { return false }
     _ => return false
   }
   let id = if local { current } else { tid }
@@ -75,7 +75,9 @@ pub fn DecideAsk::accepts(self : DecideAsk, action : String, tid : String, aid :
   let mut target = -1
   for i, t in self.targets {
     if jstr(t, "id", "") == id {
-      if target >= 0 || jstr(t, "wakeState", "") == "offline" || (kind != "compute_task" && jstr(t, "kind", "") == "rig") { return false }
+      let tkind = jstr(t, "kind", "station")
+      let bad_kind = if kind == "compute_task" { tkind != "station" && tkind != "rig" && tkind != "sandbox" } else { tkind != "station" }
+      if target >= 0 || jstr(t, "wakeState", "") == "offline" || bad_kind { return false }
       if runtime != "" && jget(t, "runtimes") is Some(form::Json::Arr(_)) && !has_str(jstrs(t, "runtimes"), runtime) { return false }
       target = i
     }
