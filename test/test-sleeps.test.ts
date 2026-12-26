@@ -269,6 +269,32 @@ test("scripts/check.sh sleeps_main stays aligned with SCOPE including cloud/test
     ["pion/client-core/packages/core_abi/native/core_abi_test.c", "pion/app/native/station_own_test.c"],
   );
   assert.deepEqual([...cSide], ["pion/client-core/packages/core_abi/native/core_abi_test.c"]);
+  // sideFiles requires whole shell argument boundaries (allows quotes, `=`, globs, and leading `../`).
+  const boundedSide = sideFiles(
+    [
+      'cc pion/x_test.cpp nested/pion/x_test.c nested/../pion/x_test.c pion/x_test.c.in',
+      'run "../pion/station-host/tests/peer_multistation_e2e.mjs" FILE=pion/ok_test.c pion/glob/*.test.ts',
+    ].join("\n"),
+    [
+      "pion/x_test.c",
+      "pion/station-host/tests/peer_multistation_e2e.mjs",
+      "pion/ok_test.c",
+      "pion/glob/a.test.ts",
+    ],
+  );
+  assert.deepEqual(
+    [...boundedSide].sort(),
+    ["pion/glob/a.test.ts", "pion/ok_test.c", "pion/station-host/tests/peer_multistation_e2e.mjs"],
+  );
+  // C function definitions are skipped while calls are counted, and Win32 Sleep/SleepEx count as waits.
+  assert.equal(waits("static int until(int (*fn)(void)) { return fn(); }\nint main(void) { return until(ok); }", "pion/app/native/a_test.c"), 1);
+  assert.equal(waits("Sleep(1000);\nSleepEx(100, 0);\nx.Sleep(1);\n// Sleep(5)", "pion/app/native/b_test.c"), 2);
+  // Editing scripts/check.sh alone still runs test/test-sleeps.test.ts, and check.sh disables path quoting.
+  const selfTestMatch = checkSh.match(/if \[ \$tests_ran = 0 \] && touches '([^']+)'; then\s+parsed "the tests' real waits check's own test"/);
+  assert.ok(selfTestMatch, "scripts/check.sh must trigger test/test-sleeps.test.ts");
+  assert.equal(new RegExp(selfTestMatch[1]!).test("scripts/check.sh"), true);
+  assert.match(checkSh, /git -c core\.quotePath=false diff --name-only "\$range"/);
+  assert.match(checkSh, /git -c core\.quotePath=false ls-files/);
   // An unregistered setTimeout/sleep in cloud/test/ is rejected by both allowlist and --base checks.
   const file = "cloud/test/new-wait.test.ts";
   assert.ok(SCOPE.test(file) && sleepsMain.test(file));

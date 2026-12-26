@@ -30,6 +30,7 @@ static int until(int (*fn)(void)) {
 }
 static int has_ended(void) { return atomic_load(&ended) > 0; }
 static int has_watched(void) { return atomic_load(&watched) > 0; }
+static void wait_watched(void) { assert(until(has_watched)); }
 
 int main(void) {
   char root[] = "/tmp/station-own-XXXXXX";
@@ -81,12 +82,27 @@ int main(void) {
   assert(until(has_ended) && !station_own_running());
   assert(station_own_failures == 1 && station_own_door_wait(data, 60000, 1) == 0);
 
-  // watched: a door said anew, and its end
+  // watched: door change alone, PID exit alone, and cloud.json change alone each fire the callback
   atomic_store(&watched, 0);
   station_own_watch(data, on_watched);
   sh("echo '{\"pid\": 1}' > \"$1/run/station.json\"; umask 077; echo '{\"port\":8}' > \"$1/run/app.json\"", data, NULL);
-  assert(until(has_watched));
+  wait_watched();
   assert(station_own_said_pid(data) == 0);
+  pid_t dying = fork();
+  if (dying == 0) pause(), _exit(0);
+  char pid_json[128];
+  snprintf(pid_json, sizeof pid_json, "{\"pid\": %d}", (int)dying);
+  atomic_store(&watched, 0);
+  sh("printf '%s\\n' \"$2\" > \"$1/run/station.json\"; umask 077; echo '{\"port\":9}' > \"$1/run/app.json.tmp\"; mv \"$1/run/app.json.tmp\" \"$1/run/app.json\"", data, pid_json);
+  wait_watched();
+  assert(station_own_said_pid(data) == dying);
+  atomic_store(&watched, 0);
+  kill(dying, SIGKILL);
+  assert(waitpid(dying, NULL, 0) == dying);
+  wait_watched();
+  atomic_store(&watched, 0);
+  sh("mkdir -p \"$1/mesh\"; echo '{\"workspace\":\"w1\"}' > \"$1/mesh/cloud.json\"", data, NULL);
+  wait_watched();
   sh("echo '{\"a\":2,\"pid\": 4321,\"b\":3}' > \"$1/run/station.json\"", data, NULL);
   assert(station_own_said_pid(data) == 4321);
   assert(!station_own_can("/nowhere", NULL) && station_own_can("/nowhere", carried));

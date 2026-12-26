@@ -553,21 +553,25 @@ static inline void station_own_watch(const char *data, void (*changed)(void)) {
   pthread_mutex_unlock(&lock);
   if (!begin) return;
   station_own_watched *w = (station_own_watched *)calloc(1, sizeof *w);
-  if (!w) return;
+  if (!w) goto fail;
   w->data = strdup(data);
   w->door = station_own_join(data, "run/app.json");
   w->cloud = station_own_join(data, "mesh/cloud.json");
   w->changed = changed;
   pthread_t t;
-  if (!w->data || !w->door || !w->cloud) {
-    station_own_watch_free(w);
-    return;
-  }
+  if (!w->data || !w->door || !w->cloud) goto fail;
   station_own_watch_sample(w->door, w->cloud, w->was);
   w->pid = station_own_said_pid(w->data);
   w->up = w->pid > 1 && (kill(w->pid, 0) == 0 || errno == EPERM);
-  if (pthread_create(&t, NULL, station_own_watch_loop, w) == 0) pthread_detach(t);
-  else station_own_watch_free(w);
+  if (pthread_create(&t, NULL, station_own_watch_loop, w) == 0) {
+    pthread_detach(t);
+    return;
+  }
+fail:
+  station_own_watch_free(w);
+  pthread_mutex_lock(&lock);
+  watching = 0;
+  pthread_mutex_unlock(&lock);
 }
 
 // `open` where neither runs nor has a service: the release found, started and its door waited for. NULL when it is

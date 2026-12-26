@@ -45,10 +45,10 @@ full=0
 against=HEAD
 if [ "$mode" = commit ] && git rev-parse -q --verify MERGE_HEAD > /dev/null; then against=MERGE_HEAD; fi
 case "$mode" in
-  commit) changed=$(git diff --cached --name-only --diff-filter=ACMRD "$against" 2>/dev/null || git diff --cached --name-only --diff-filter=ACMRD) ;;
-  push) range=${2:?push needs a range}; changed=$(git diff --name-only "$range") ;;
-  full) full=1; range=${2:?full needs a range}; changed=$(git diff --name-only "$range") ;;
-  all) full=1; changed=$(git ls-files) ;;
+  commit) changed=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRD "$against" 2>/dev/null || git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRD) ;;
+  push) range=${2:?push needs a range}; changed=$(git -c core.quotePath=false diff --name-only "$range") ;;
+  full) full=1; range=${2:?full needs a range}; changed=$(git -c core.quotePath=false diff --name-only "$range") ;;
+  all) full=1; changed=$(git -c core.quotePath=false ls-files) ;;
   # Run the same selectors as the CI jobs. Only reaching the end proves a shortcut safe.
   plan-linux)
     full=1
@@ -750,7 +750,7 @@ if part ts; then
   if touches '^pion/app/scripts/(film-pairs|test_film_pairs)\.py$'; then
     step --inline "film-pairs script's own test" python3 pion/app/scripts/test_film_pairs.py
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$|^scripts/check\.sh$'; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
   fi
   # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
