@@ -299,3 +299,62 @@ test "hotfix6: transient 503 on prior open_pack propagates error and preserves h
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
 }
+
+test "hotfix6: live_publish propagates unlocked adopt precheck 503 without entering lock with cold releases" (w : World) {
+  station_sys::set_world(w)
+  let fx = coc_seed_full_with_pack_p("hf6-live-503")
+  let rig = fx.rig
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let mut injected_503 = false
+  let mut unlocked_p_gets = 0
+  let mut locked_bundle_gets = 0
+  let mut locked_bundle_range_gets = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if key.contains("/objects/bundle/") && method == "GET" {
+      if catalog_write_locks_held() > 0 {
+        locked_bundle_gets += 1
+        if coc_is_range_get(method, h) { locked_bundle_range_gets += 1 }
+      } else if key == fx.pack_p_path && coc_is_range_get(method, h) {
+        if !injected_503 {
+          injected_503 = true
+          return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "SlowDown".to_bytes() })
+        }
+        unlocked_p_gets += 1
+      }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let open_cat = fn() -> Result[Catalog, String] { Ok(lpu_open(level.client)) }
+  let sources = fn(hashes : Array[String]) -> Result[Map[String, String], String] {
+    let found : Map[String, String] = Map::new()
+    for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+    Ok(found)
+  }
+
+  // 1) First unlocked TOC Range GET on P hits 503: live_publish must abort before entering the write lock.
+  let got1 = live_publish(level, rig.root, fx.h2, open_cat, sources, fn(_) { () }, true, fn(_) { () }, None, "", fn(_) { () })
+  debug_assert(injected_503, "503 must have been injected on unlocked pack P read")
+  match got1 {
+    Err(e) => debug_assert(e.contains("S3 503:"), "expected S3 503 from live_publish, got " + e)
+    Ok(n) => panic("live_publish must propagate unlocked precheck 503 instead of returning Ok(" + n.to_string() + ")")
+  }
+  debug_assert(locked_bundle_gets == 0 && locked_bundle_range_gets == 0,
+    "503 precheck failure must not enter write lock with cold releases, got gets=" +
+    locked_bundle_gets.to_string() + " range_gets=" + locked_bundle_range_gets.to_string())
+
+  // 2) Retry after 503 clears: live_publish succeeds with 1 unlocked GET on P and 0 locked bundle GETs.
+  unlocked_p_gets = 0
+  locked_bundle_gets = 0
+  locked_bundle_range_gets = 0
+  let got2 = live_publish(level, rig.root, fx.h2, open_cat, sources, fn(_) { () }, true, fn(_) { () }, None, "", fn(_) { () })
+  debug_assert(got2 == Ok(0), "retry live_publish after 503 recovery must succeed")
+  debug_assert(unlocked_p_gets == 1, "retry must fetch pack P once unlocked, got " + unlocked_p_gets.to_string())
+  debug_assert(locked_bundle_gets == 0 && locked_bundle_range_gets == 0,
+    "retry must keep 0 locked bundle GETs, got gets=" + locked_bundle_gets.to_string() +
+    " range_gets=" + locked_bundle_range_gets.to_string())
+  lpu_verify_all(fx.plain_level.client, fx.h2)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
