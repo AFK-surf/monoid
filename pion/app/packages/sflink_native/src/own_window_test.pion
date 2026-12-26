@@ -42,7 +42,7 @@ fn own_tester(on : signals::Signal[Bool], platform : Int, w : Double, h : Double
   t
 }
 
-/// Opened as its place in the rail does; its window.
+/// The window opened explicitly for previous chats.
 fn own_open(t : ui::Tester) -> Int {
   t.in_window(0, fn() { own_must(sfbase::monoid_link_window_open(), "a window opens") })
   t.run_for(ui::move_most_ms)
@@ -123,6 +123,7 @@ test "opened and closed 20 times, monoid.link is one runtime, and each message s
   sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = true })
   let on = signals::signal(true)
   let t = own_tester(on, 0, 1060.0, 740.0)
+  let kept = ida_chats(w, ida_current())
   let (_, asked0, stopped0) = spp_runtime()
   own_open(t) |> ignore
   let mut taken : Option[SflinkPendingLaunch] = None
@@ -181,6 +182,7 @@ test "opened and closed 20 times, monoid.link is one runtime, and each message s
   })
   sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = false })
   own_done(t)
+  ida_clean(w, kept)
   pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
   let _ = fs::remove_dir(w, dir)
 }
@@ -217,7 +219,7 @@ test "what was being written in monoid.link's window is there when it opens agai
   own_done(t)
 }
 
-test "after the app ended monoid.link's window is at the chat it was left at, and at none once that account left or the switch went off" (w : World) {
+test "when the person reopens monoid.link after a restart it is at the chat it was left at, and at none once that account left or the switch went off" (w : World) {
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
   let dir = "/tmp/sflink-window-chat-" + clock_now_ms(w).to_string()
