@@ -210,13 +210,15 @@ test("move/import rejects null, array, and non-object payloads with 400 without 
 
     const invalidPayloads: unknown[] = [
       { directory: { users: [] }, accounts: null },
+      { directory: { users: [] }, accounts: [] },
       { directory: { users: [] }, accounts: { [aliceTokens.subject]: null } },
       { directory: { users: [] }, accounts: { [aliceTokens.subject]: [] } },
       { directory: { users: [] }, accounts: { "": {} } },
       { directory: null, accounts: {} },
-      { directory: [], accounts: [] },
+      { directory: [], accounts: {} },
       { directory: { users: "not-an-array" }, accounts: {} },
       { directory: { users: [null] }, accounts: {} },
+      { directory: { users: [[]] }, accounts: {} },
       null,
       [],
     ];
@@ -237,6 +239,69 @@ test("move/import rejects null, array, and non-object payloads with 400 without 
     assert.deepEqual(after.directory.users, before.directory.users, "Directory users must survive malformed move/import");
     assert.deepEqual(after.directory.workspaces, before.directory.workspaces, "Directory workspaces must survive malformed move/import");
     assert.deepEqual(after.accounts, before.accounts, "Account data must survive malformed move/import");
+  } finally {
+    await h.close();
+  }
+});
+
+test("move/import rejects malformed account.sessions on a second account with 400 leaving Directory and first account untouched", async () => {
+  const h = await harness();
+  try {
+    const aliceTokens = await h.login("alice");
+    const bobTokens = await h.login("bob");
+    const alice = h.as(aliceTokens);
+    assert.equal((await alice("POST", "/v1/workspaces", { name: "Kept" })).status, 200);
+    await h.setMoving(true);
+
+    const headers = { authorization: `Bearer ${h.adminToken}`, "content-type": "application/json" };
+    const before = await (await h.fetch("/v1/admin/move/export", { method: "POST", headers })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, Record<string, unknown>>;
+    };
+    assert.equal(before.directory.users.length, 2);
+    assert.equal(before.directory.workspaces.length, 1);
+
+    const validModifiedFirst = {
+      ...before.accounts[aliceTokens.subject],
+      beta: true,
+    };
+    const badSecondAccounts: unknown[] = [
+      { account: { sessions: [null] } },
+      { account: { sessions: [{}] } },
+      { account: { sessions: [{ expires: 123 }] } },
+      { account: { sessions: [{ idle: 456 }] } },
+      { account: { sessions: [{ expires: "123", idle: 456 }] } },
+      { account: { sessions: [{ expires: 123, idle: "456" }] } },
+      { account: { sessions: [[]] } },
+      { account: { sessions: null } },
+      { account: { sessions: {} } },
+      { account: null },
+      { account: [] },
+    ];
+    for (const badSecond of badSecondAccounts) {
+      const response = await h.fetch("/v1/admin/move/import", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          directory: { workspaces: [] },
+          accounts: {
+            [aliceTokens.subject]: validModifiedFirst,
+            [bobTokens.subject]: badSecond,
+          },
+        }),
+      });
+      assert.equal(response.status, 400, JSON.stringify(badSecond));
+      assert.deepEqual(await response.json(), { error: "invalid_request" });
+    }
+
+    const after = await (await h.fetch("/v1/admin/move/export", { method: "POST", headers })).json() as {
+      directory: { users: unknown[]; workspaces: unknown[] };
+      accounts: Record<string, Record<string, unknown>>;
+    };
+    assert.deepEqual(after.directory.users, before.directory.users, "Directory users must survive malformed second account");
+    assert.deepEqual(after.directory.workspaces, before.directory.workspaces, "Directory workspaces must survive malformed second account");
+    assert.deepEqual(after.accounts[aliceTokens.subject], before.accounts[aliceTokens.subject], "First account must stay untouched");
+    assert.deepEqual(after.accounts[bobTokens.subject], before.accounts[bobTokens.subject], "Second account must stay untouched");
   } finally {
     await h.close();
   }
