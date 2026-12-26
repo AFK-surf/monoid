@@ -72,7 +72,7 @@ export async function registration(request: Request, env: Env, sub: string, sid:
   const dir = env.DIRECTORY.getByName("primary");
   if (request.method === "DELETE") {
     if (validEndpoint(input.endpoint)) await dir.unregisterPush(sub, { endpoint: input.endpoint });
-    else if (validApnsToken(input.token)) await dir.unregisterPush(sub, { token: input.token.toLowerCase() });
+    else if (input.kind !== "fcm" && validApnsToken(input.token)) await dir.unregisterPush(sub, { token: input.token.toLowerCase() });
     else if (validToken(input.token)) await dir.unregisterPush(sub, { token: input.token });
     else return reply({ error: "invalid_request" }, 400);
     return new Response(null, { status: 204 });
@@ -232,12 +232,14 @@ async function presenceOf(env: Env, subs: Iterable<string>): Promise<{ map: Map<
 /** POST /v1/stations/notify `{ notices, workspace?, dismiss? }`: a station's notices, pushed to the members they name → `{ sent }`. */
 export async function stationNotify(request: Request, env: Env, ctx?: Pick<ExecutionContext, "waitUntil">): Promise<Response> {
   const notifyStarted = clock.now();
-  if (request.headers.get("content-type")?.split(";")[0] !== "application/json") return reply({ error: "invalid_request" }, 400);
+  if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") return reply({ error: "invalid_request" }, 400);
   let body: string;
   try {
     body = await readText(request, MAX_BYTES);
-  } catch {
-    return reply({ error: "too_large" }, 413);
+  } catch (error) {
+    return error instanceof Error && error.message === "body_too_large"
+      ? reply({ error: "too_large" }, 413)
+      : reply({ error: "invalid_request" }, 400);
   }
   const station = await stationSender(request, env, body, "station-notify-v1");
   if (!station) return reply({ error: "invalid_signature" }, 401);
@@ -336,7 +338,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     };
     const devices = new Map<string, { device: PushRegistration; skip: Skip | null }>();
     const addDevice = (device: PushRegistration) => {
-      const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
+      const key = deviceKey(device);
       const skip = skipOf(device);
       const prev = devices.get(key);
       if (!prev || (prev.skip !== null && (skip === null || (prev.skip === "superseded" && skip !== "superseded")))) {
@@ -365,8 +367,10 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     const groupTag = `${targets.workspace}/${station}/${d.session}`;
     const seen = new Set<string>();
     for (const email of d.to) for (const device of targets.devices[email.toLowerCase()] ?? []) {
-      if (device.kind === "web" || seen.has(device.token)) continue;
-      seen.add(device.token);
+      if (device.kind === "web") continue;
+      const key = deviceKey(device);
+      if (seen.has(key)) continue;
+      seen.add(key);
       sends.push({
         device,
         silent: true,
@@ -411,7 +415,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
       { ...noteAttrs, "stillfail.push.presence_timed_out": presenceTimedOut, ...trace.attributes },
       stats.failed > 0 && stats.sent === 0,
       2,
-    );
+    ).catch(() => undefined);
     if (ctx) ctx.waitUntil(recorded);
     else await recorded;
   }
@@ -440,10 +444,13 @@ async function updateActivities(env: Env, station: string, workspace: string, no
     const key = keys.find((k) => k.topic === push.app);
     if (!key) return;
     const result = await apnsActivity(key, push).catch(() => "failed");
-    if (result === "gone") await dir.dropActivity(push.token);
+    if (result === "gone") await dir.dropActivity(push.token).catch(() => { console.warn("ActivityKit drop failed"); });
     if (result === "failed") console.warn("ActivityKit push failed");
   }));
 }
+
+/** A device's unique key across push platforms. */
+const deviceKey = (device: PushRegistration): string => (device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`);
 
 /** A device to push to and what it is told, made as it is pushed (in its language); `silent` a dismissal no one sees. */
 type Send = { device: PushRegistration; said: () => Record<string, string>; silent?: boolean };
@@ -496,13 +503,22 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
   }
   const results = await Promise.all(pushes);
   await Promise.all([...failures.values()].map(({ provider, failure, count }) =>
-    cloudLogToTelemetry(env, "WARN", "push", "push delivery failed", { provider, status: failure.status, error: failure.error, count })));
-  const gone = results.filter((r) => r.outcome === "gone").map((r) => r.device);
-  if (gone.length) await dir.dropPush(gone);
+    cloudLogToTelemetry(env, "WARN", "push", "push delivery failed", { provider, status: failure.status, error: failure.error, count }).catch(() => undefined)));
+  const goneByKey = new Map<string, PushRegistration>();
+  for (const r of results) if (r.outcome === "gone") goneByKey.set(deviceKey(r.device), r.device);
+  if (goneByKey.size) {
+    await dir.dropPush([...goneByKey.values()]).catch((error) => {
+      console.warn(`push: dropPush failed: ${errorText(error)}`);
+    });
+  }
   // What took each app's token, where it is not the one kept: tried first next time.
   const took = new Map<string, string>();
   for (const r of results) if (r.app && r.device.kind !== "web" && r.device.app !== r.app) took.set(r.device.token, r.app);
-  if (took.size) await dir.pushApps([...took].map(([token, app]) => ({ token, app })));
+  if (took.size) {
+    await dir.pushApps([...took].map(([token, app]) => ({ token, app }))).catch((error) => {
+      console.warn(`push: pushApps failed: ${errorText(error)}`);
+    });
+  }
   const stats: DeliverStats = { sent: 0, failed: 0, gone: 0, apnsSent: 0, apnsFailed: 0, fcmSent: 0, fcmFailed: 0, webSent: 0, webFailed: 0 };
   for (const r of results) {
     if (r.outcome === "sent") {
@@ -534,7 +550,7 @@ export async function lockRequestPush(env: Env, devices: PushRegistration[], wor
   const seen = new Set<string>();
   const sends: Send[] = [];
   for (const device of devices) {
-    const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
+    const key = deviceKey(device);
     if (seen.has(key) || !shown(device.shows, "approve", workspace)) continue;
     seen.add(key);
     sends.push({ device, said: () => ({ type: "notice", kind: "approve", title: line(title), body: noticeBodyFor(device.shows, "approve", name, undefined, device.lang, words), tag: `${workspace}/${tag}`, url: `/w/${workspace}/security`, workspace, at: String(clock.now()) }) });
