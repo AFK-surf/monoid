@@ -4,7 +4,9 @@
 //
 // One text for both writers of a turn's end: sessions_actors `endTurn`/`startTurnFor` and host_sessions'.
 //
-// Each: `{id, parent, state, words, at}` and, on one that stands for others left out, `more`. `id` is `<turn>:<state>`,
+// Each: `{id, parent, state, words, at}` and, on one that stands for others left out, `more`. `given` (`{turn, name, at}`)
+// is on one handed to a turn of its leader, which has yet to be over; `tries`, how many it was handed to; `again`, that
+// one before may have read it. `id` is `<turn>:<state>`,
 // the same however often and from whichever station it is told. `parent` is who led the chat then: another leader since
 // is owed nothing of it.
 
@@ -63,6 +65,28 @@ pub fn opener_owed_strike(on : RunsDb, child_station : String, child : String, i
   unless_old((on.run)(
     "UPDATE opened_chats SET owed=(SELECT NULLIF(json_group_array(json(j.value)),'[]') FROM json_each(owed) j WHERE json_extract(j.value,'$.id')!=?3)" +
     " WHERE child_station=?1 AND child=?2 AND json_valid(owed)",
+    [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id)],
+  ))
+}
+
+let ITS_OWN : String = " WHERE child_station=?1 AND child=?2 AND json_valid(owed)"
+
+fn each_owed(value : String) -> String { "UPDATE opened_chats SET owed=(SELECT json_group_array(" + value + ") FROM json_each(owed) j)" + ITS_OWN }
+
+/// `id` was handed to `turn` of its leader under `name` ("" none): owed until that turn is over.
+pub fn opener_owed_given(on : RunsDb, child_station : String, child : String, id : String, turn : String, name : String, at : Int64) -> Result[Int, sql_db::SqlError] {
+  let given = base_codec::json_obj([("turn", base_codec::json_str(turn)), ("name", base_codec::json_str(name)), ("at", sql_db::int64_to_json(at))])
+  unless_old((on.run)(
+    each_owed("json(CASE WHEN json_extract(j.value,'$.id')=?3 THEN json_set(j.value,'$.given',json(?4),'$.tries',COALESCE(json_extract(j.value,'$.tries'),0)+1) ELSE j.value END)"),
+    [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(given))],
+  ))
+}
+
+/// The turn `id` was handed to is over and its leader did not read it, or may not have (`again`): to be told once more.
+pub fn opener_owed_unread(on : RunsDb, child_station : String, child : String, id : String, again : Bool) -> Result[Int, sql_db::SqlError] {
+  let value = if again { "json_set(json_remove(j.value,'$.given'),'$.again',1)" } else { "json_remove(j.value,'$.given')" }
+  unless_old((on.run)(
+    each_owed("json(CASE WHEN json_extract(j.value,'$.id')=?3 THEN " + value + " ELSE j.value END)"),
     [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id)],
   ))
 }

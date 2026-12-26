@@ -11,7 +11,7 @@ struct InboxNotice {
   text : String
   // (the job run it woke, "" none: bound to the turn it is handed to, job_runs `job_runs_bind_turn`)
   run : String
-  // (what it is owed by: struck off as it is delivered, `commit_pending_input`; none: kept in memory alone)
+  // (what it is owed by, until the turn it is handed to is over; none: kept in memory alone)
   owes : Option[OwedToOpener]
 }
 
@@ -31,10 +31,12 @@ struct InboxNotices {
   mut look : Bool
   // The owed ones the process before handed on as not given to their agents yet, by id: told as new, no repeat.
   unread : Map[String, Bool]
+  // The sessions whose agent went, till what it kept was looked in for what it had read (written_held.pion).
+  looked_in : Map[String, HeldRunner]
 }
 
-fn InboxNotices::new() -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new()}
+fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),looked_in}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.

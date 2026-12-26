@@ -1,6 +1,8 @@
 // What a chat's leader is told of how the chat's turns end, kept until the leader has read it (job_runs
 // `opener_owed.pion`: in the chat's `opened_chats` row, written with the turn's end). Who owes it, never two at once:
-// - a leader here: this station, until the write that takes the notice as delivered (`commit_pending_input`);
+// - a leader here: this station, until the turn it was handed to is over (`given`), however that ended but by the leader's
+//   agent or this station going with it. Then what the agent itself kept decides, as for any message (written_ids.pion);
+//   where that cannot be told, it was read if the leader said anything since, else it is told again;
 // - a leader on another station: this one, until that one answers. It answers once it has written it in its own row of
 //   the chat, and owes it to its leader from then on. One it was told before (`hub_relay_dedup`, never let go of by
 //   time) it does not tell its leader again.
@@ -43,14 +45,20 @@ fn OwedToOpener::station_now(self : OwedToOpener, t : sql_db::Db) -> Result[Stri
   Ok(if rows.length() > 0 { text_column(rows[0],"child_station") } else { self.station })
 }
 
-fn OwedToOpener::struck(self : OwedToOpener, t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-  let _ = job_runs::opener_owed_strike(owed_rows(t,self.child),self.station_now(t)?,self.child,self.id())?
+// Handed to `turn` of its leader, under `name`; to none: read.
+fn OwedToOpener::taken(self : OwedToOpener, t : sql_db::Db, turn : String, name : String, at : Int64) -> Result[Unit,sql_db::SqlError] {
+  let on = owed_rows(t,self.child)
+  let station = self.station_now(t)?
+  let _ = if turn == "" { job_runs::opener_owed_strike(on,station,self.child,self.id())? } else { job_runs::opener_owed_given(on,station,self.child,self.id(),turn,name,at)? }
   Ok(())
 }
 
 // Its reader's turn failed with nothing done: owed again.
 fn OwedToOpener::owed_again(self : OwedToOpener, t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-  let _ = job_runs::opener_owe(owed_rows(t,self.child),self.station_now(t)?,self.child,self.owed)?
+  let on = owed_rows(t,self.child)
+  let station = self.station_now(t)?
+  let _ = job_runs::opener_owed_unread(on,station,self.child,self.id(),false)?
+  let _ = job_runs::opener_owe(on,station,self.child,self.owed)?
   Ok(())
 }
 
@@ -112,9 +120,97 @@ fn Remoting::owed_standing(self : Remoting, row : Map[String,base_codec::Json], 
   let led = !(sql_db::row_val(row,"led") is Num(n,_) && n == 0.0)
   let out : Array[base_codec::Json] = []
   for o in job_runs::opener_owed_list(sql_db::row_val(row,"owed")) {
-    if led && field(o,"parent") == parent { out.push(o) } else { let _ = self.owed_struck(station,child,job_runs::opener_owed_id_of(o)) }
+    let id = job_runs::opener_owed_id_of(o)
+    if !led || field(o,"parent") != parent { let _ = self.owed_struck(station,child,id); continue }
+    match owed_given_over(self.db,self.notices,parent,o) {
+      GivenWaits => ()
+      GivenRead => { let _ = self.owed_struck(station,child,id) }
+      GivenUnread(_) | GivenNone if owed_handed_out(o) => if self.owed_struck(station,child,id) {
+        let why = "its agent went " + OWED_HANDED_MOST.to_string() + " times before it read this"
+        if station == "" { self.opener_not_told(owed_turn(id),child,why) } else { io_eprintln(self.world(),"the leader of " + child + " is not told of its turn " + owed_turn(id) + ": " + why) }
+      }
+      GivenUnread(again) => match job_runs::opener_owed_unread(owed_rows(self.db,child),station,child,id,again) {
+        Ok(_) => out.push(owed_ungiven(o,again))
+        Err(e) => io_eprintln(self.world(),"what the leader of " + child + " did not read is not told again: " + e.message)
+      }
+      GivenNone => out.push(o)
+    }
   }
   out
+}
+
+// How the turn one was handed to went.
+enum GivenOver {
+  GivenNone
+  GivenWaits
+  GivenRead
+  // (whether it may have been read all the same)
+  GivenUnread(Bool)
+}
+
+// How many turns of its leader one is handed to: each time its agent went before anything showed that it was read. Then
+// the chat says that its leader was not told.
+let OWED_HANDED_MOST : Int = 3
+
+fn owed_handed_out(owed : base_codec::Json) -> Bool { prop(owed,"tries") is Num(n,_) && n.to_int() >= OWED_HANDED_MOST }
+
+fn owed_again_said(owed : base_codec::Json) -> Bool { prop(owed,"again") is Num(_,_) }
+
+// `owed` as its row keeps it once it is not handed to a turn any more.
+fn owed_ungiven(owed : base_codec::Json, again : Bool) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  for name in ["id","parent","state","words","at","more","tries"] { if base_codec::json_get(owed,name) is Some(v) { out.push((name,v)) } }
+  if again || owed_again_said(owed) { out.push(("again",base_codec::json_int(1))) }
+  base_codec::json_obj(out)
+}
+
+fn owed_given_over(db : sql_db::Db, notices : InboxNotices, parent : String, owed : base_codec::Json) -> GivenOver {
+  let given = prop(owed,"given")
+  let turn = field(given,"turn")
+  if turn == "" { return GivenNone }
+  if notices.looked_in.contains(parent) { return GivenWaits }
+  match db.first("SELECT ended_at,COALESCE(detail,'') AS detail FROM turns WHERE id=?1",[base_codec::json_str(turn)]) {
+    Ok(None) => GivenUnread(true)
+    Ok(Some(r)) => if sql_db::row_val(r,"ended_at") is Null { GivenWaits } else if text_column(r,"detail") != "other: " + TURN_CUT_OFF { GivenRead } else { owed_unsure(db,parent,given) }
+    Err(_) => GivenWaits
+  }
+}
+
+// Nothing says whether its reader's agent had it: read if that said anything in a chat since.
+fn owed_unsure(db : sql_db::Db, parent : String, given : base_codec::Json) -> GivenOver {
+  let said = db.first("SELECT 1 FROM (SELECT author_kind,author,at FROM entries ORDER BY rowid DESC LIMIT 4096) WHERE author_kind='agent' AND author=?1 AND at>=?2 LIMIT 1",[base_codec::json_str(parent),prop(given,"at")])
+  if said is Ok(Some(_)) { GivenRead } else { GivenUnread(true) }
+}
+
+// `turn` of leader `parent` is over (`gone`: its agent went) or was looked for in what its agent kept (`found`): what it
+// was handed is read, or told again.
+fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn : String, gone~ : Bool = false, found~ : Map[String, Bool] = Map::new()) -> Result[Unit,sql_db::SqlError] {
+  if turn == "" || !db.has_column("opened_chats","owed")? { return Ok(()) }
+  for r in db.all("SELECT child_station,child,owed FROM opened_chats WHERE parent_station='' AND parent=?1 AND owed IS NOT NULL",[base_codec::json_str(parent)])? {
+    let (station,child) = (text_column(r,"child_station"),text_column(r,"child"))
+    for o in job_runs::opener_owed_list(sql_db::row_val(r,"owed")) {
+      let given = prop(o,"given")
+      if field(given,"turn") != turn { continue }
+      let id = job_runs::opener_owed_id_of(o)
+      let went = if !gone { GivenRead } else { match found.get(field(given,"name")) { Some(true) => GivenRead; Some(false) => GivenUnread(false); None => owed_unsure(db,parent,given) } }
+      match went {
+        GivenUnread(again) => {
+          let _ = job_runs::opener_owed_unread(owed_rows(db,child),station,child,id,again)?
+          if !again { notices.unread.set(id,true) }
+          notices.look = true
+        }
+        _ => { let _ = job_runs::opener_owed_strike(owed_rows(db,child),station,child,id)? }
+      }
+    }
+  }
+  Ok(())
+}
+
+fn owed_read_by(w : Option[World], db : sql_db::Db, owner : TurnOwner, parent : String, turn : String, gone~ : Bool = false) -> Unit {
+  match owed_turn_over(db,owner.notices,parent,turn,gone~) {
+    Err(e) => match w { Some(w) => io_eprintln(w,"what " + parent + " was told of the chats it leads is not struck off: " + e.message); None => () }
+    Ok(_) => ()
+  }
 }
 
 // False: it is owed still.
@@ -224,7 +320,7 @@ fn Remoting::owe_here(self : Remoting, note : OpenerNotice, home : String, owed 
 
 fn Remoting::notify_owed(self : Remoting, parent : String, text : String, owes : OwedToOpener, again : Bool) -> Unit {
   let id = owes.id()
-  let said = opener_owed_text(text,id,owed_more(owes.owed),again=again && !self.notices.unread.contains(id))
+  let said = opener_owed_text(text,id,owed_more(owes.owed),again=owed_again_said(owes.owed) || (again && !self.notices.unread.contains(id)))
   match self.notices.push(self.db,parent,said,remote_now(),owes=Some(owes)) {
     Ok(true) => self.notified = true
     // (its leader is archived: it hears nothing more)

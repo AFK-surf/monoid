@@ -563,7 +563,10 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
-    for o in owes { o.struck(t)? }
+    if owes.length() > 0 {
+      let name = written_notices_name(t, key, turn, pending.notices_upto)?
+      for o in owes { o.taken(t, turn, name, at)? }
+    }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     if pending.moved {
       station_store::mark_moved_note_told(t, key, at)?
