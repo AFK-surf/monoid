@@ -9,6 +9,9 @@ import { MANAGERS, fail, type Role, type Row } from "./types";
 
 export const GARDEN_SUMMARY_COLUMNS = "origin, tenant_slug, handle, updated_at";
 
+/** Grace period after `expires_at` before another workspace's `beginGrant` sweeps an expired row, far past Garden's 10s HTTP timeouts. */
+const GRANT_SWEEP_GRACE_SEC = 60 * 60;
+
 /** Decrypted binding delivered to full stations in their presence `state` frame. */
 export type StationGarden = { origin: string; tenant_slug: string; handle: string; token: string };
 
@@ -74,8 +77,12 @@ export class DirectoryGarden {
     this.#mirror.delete(workspace);
   }
 
-  #pendingCipher(workspace: string): string | null {
-    const row = this.#db.one("SELECT device_code FROM garden_grants WHERE workspace = ?", workspace);
+  #pendingCipher(workspace: string, now = nowSeconds()): string | null {
+    const row = this.#db.one(
+      "SELECT device_code FROM garden_grants WHERE workspace = ? AND expires_at > ?",
+      workspace,
+      now,
+    );
     return row ? (row.device_code as string) : null;
   }
 
@@ -95,7 +102,7 @@ export class DirectoryGarden {
     if (!row) fail(404, "workspace_not_found");
     return {
       name: row!.name as string,
-      expected_grant: this.#pendingCipher(workspace),
+      expected_grant: this.#pendingCipher(workspace, nowSeconds()),
       expected_token_id: this.#boundTokenId(workspace),
     };
   }
@@ -116,13 +123,23 @@ export class DirectoryGarden {
     this.#db.role(sub, workspace, MANAGERS);
     const sealed = await this.#sealer.sealGrant(input.device_code);
     this.#db.role(sub, workspace, MANAGERS);
-    if (
-      this.#pendingCipher(workspace) !== input.expected_grant ||
-      this.#boundTokenId(workspace) !== input.expected_token_id
-    ) {
+    const now = nowSeconds();
+    const current = this.#db.one(
+      "SELECT device_code, expires_at FROM garden_grants WHERE workspace = ?",
+      workspace,
+    );
+    const activeCipher = current && (current.expires_at as number) > now ? (current.device_code as string) : null;
+    const grantMatches = input.expected_grant === null
+      ? activeCipher === null
+      : current?.device_code === input.expected_grant;
+    if (!grantMatches || this.#boundTokenId(workspace) !== input.expected_token_id) {
       return { saved: false };
     }
-    this.#db.run("DELETE FROM garden_grants WHERE expires_at <= ?", nowSeconds());
+    this.#db.run(
+      "DELETE FROM garden_grants WHERE workspace != ? AND expires_at <= ?",
+      workspace,
+      now - GRANT_SWEEP_GRACE_SEC,
+    );
     this.#db.run(
       `INSERT INTO garden_grants (workspace, sub, origin, device_code, user_code, expires_at)
        VALUES (?, ?, ?, ?, ?, ?)
@@ -151,7 +168,6 @@ export class DirectoryGarden {
     if (!row) fail(409, "garden_not_started");
     const sealed = row!.device_code as string;
     if ((row!.expires_at as number) <= nowSeconds()) {
-      this.#db.run("DELETE FROM garden_grants WHERE workspace = ? AND device_code = ?", workspace, sealed);
       fail(409, "garden_expired");
     }
     if (row!.sub !== sub) fail(403, "forbidden");
