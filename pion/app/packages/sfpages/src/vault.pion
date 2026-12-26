@@ -591,7 +591,7 @@ fn vault_kept_node(b : view::View, core : settings::Core, here : () -> settings:
         1 =>
         vault_do_row_node(p, fn() { sf::t("web-pages.vault.lib.sealed") }, fn() { sf::t("web-pages.vault.opened") }, fn() {
           sf::t("web-pages.vault.lockNow")
-        }, fn() { settings::is_doing(core, ["vault.lock"], [("workspace", ws())]) }, fn() {
+        }, fn() { false }, fn() {
           let undo = (sfbase::mask_vault_all.v)()
           clear_vault_ui_secrets("", "")
           settings::vault_act(core, signals::untracked(ws), "lock", [], sf::t("web-pages.vault.lockNow"), failed=fn(_) { undo() })
@@ -1303,7 +1303,8 @@ fn vault_archived_node(b : view::View, v : () -> Option[codec::Json]) -> Unit {
 fn vault_orphaned_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
   let ws = fn() { here().workspace }
   let adb = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
-  let mine = fn() { settings::personal_lock_step(adb(), here().sub) }
+  let doing_join = fn() { settings::is_doing(core, ["adb.personalJoin"], []) }
+  let mine = settings::pair_held(fn() { settings::personal_lock_step(adb(), here().sub) }, doing_join)
   let pair_state = fn() { settings::text(settings::field(mine(), "pair"), "state") }
   let v = fn() { view().value }
   let can_recover = fn() { settings::flag(v(), "canRecoverReplaced") }
@@ -1312,7 +1313,6 @@ fn vault_orphaned_node(b : view::View, core : settings::Core, here : () -> setti
   let approve_label = fn() { sf::t("web-pages.vault.approveOnOtherDevice") }
   let recover_label = fn() { sf::t("web-pages.vault.unlockWithRecovery") }
   let reset_label = fn() { sf::t("web-pages.vault.resetLostLink") }
-  let doing_join = fn() { settings::is_doing(core, ["adb.personalJoin", "adb.personalCode"], []) }
   let doing_recover = fn() { settings::is_doing(core, ["vault.recover"], [("workspace", ws())]) }
   let doing_reset = fn() { settings::is_doing(core, ["vault.reset"], [("workspace", ws())]) }
   let any_doing = fn() { doing_join() || doing_recover() || doing_reset() }
@@ -1665,15 +1665,15 @@ fn vault_first_node(b : view::View, core : settings::Core, here : () -> settings
 fn vault_locked_node(b : view::View, core : settings::Core, here : () -> settings::Here, view : () -> settings::Read) -> Unit {
   let ws = fn() { here().workspace }
   let adb = fn() { (core.topic)("adbShare", collections::ordered_map_new()).get().value }
-  let mine = fn() { settings::personal_lock_step(adb(), here().sub) }
+  let doing_join = fn() { settings::is_doing(core, ["adb.personalJoin"], []) }
+  let mine = settings::pair_held(fn() { settings::personal_lock_step(adb(), here().sub) }, doing_join)
   let pair_state = fn() { settings::text(settings::field(mine(), "pair"), "state") }
   let notice = signals::computed(fn(_) { settings::text(view().value, "securityNoticeText") }, loc="src/sfpages/vault.pion@stillfail")
   let approve_label = fn() { sf::t("web-pages.vault.approveOnOtherDevice") }
   let recover_label = fn() { sf::t("web-pages.vault.unlockWithRecovery") }
   let reset_label = fn() { sf::t("web-pages.vault.resetLostLink") }
-  let doing_join = fn() { settings::is_doing(core, ["adb.personalJoin", "adb.personalCode"], []) }
   let doing_recover = fn() { settings::is_doing(core, ["vault.recover"], [("workspace", ws())]) }
-  let doing_reset = fn() { settings::is_doing(core, ["vault.reset", "adb.personalRestart"], [("workspace", ws())]) }
+  let doing_reset = fn() { settings::is_doing(core, ["vault.reset"], [("workspace", ws())]) }
   let any_doing = fn() { doing_join() || doing_recover() || doing_reset() }
   sf::page_card_node(b, footed=true, fn(k) {
     k.show(fn() { notice.get() != "" }, fn(w) {

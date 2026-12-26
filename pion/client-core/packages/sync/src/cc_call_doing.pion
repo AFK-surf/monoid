@@ -29,11 +29,13 @@ pub enum CallConcurrencyPolicy {
   CoalesceByTarget
 }
 
-/// A call under way on `doing`: its row, the account it was asked under, whether its row was said yet.
+/// A call under way on `doing`: its row, the account it was asked under, whether its row was said yet, and whether what
+/// else goes to a station gives way to it (`cc_person_waits.pion`).
 struct CallDoing {
   entry : Int
   epoch : Int64
   mut said : Bool
+  first : Bool
 }
 
 /// One idempotent ask on its way, and every call waiting on it.
@@ -58,8 +60,9 @@ enum CoalescedSlots {
 /// and the workspace and project edits shown at once by their own engine. None for what is no write there.
 fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
   match name {
-    "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.grant" | "adb.pair" |
-    "agentEnv.form.save" |
+    "account.claimReferral" | "account.removePicture" | "account.setPicture" | "adb.decide" | "adb.grant" | "adb.pair" |
+    "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" | "adb.personalRestart" |
+    "adb.revoke" | "agentEnv.form.save" |
     "agentEnv.set" | "auth.begin" | "auth.cancel" | "auth.complete" | "auth.deleteAccount" |
     "auth.password" | "board.drafts" | "chat.archive" | "chat.classify" | "chat.create" |
     "chat.discard" | "chat.forSession" | "chat.hide" | "chat.keep" | "chat.mute" |
@@ -79,7 +82,7 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "feishu.verify" | "gitIdentity.clearMine" | "gitIdentity.delete" | "gitIdentity.retry" | "gitIdentity.set" |
     "gitIdentity.setMine" | "gitIdentity.setPersonal" | "group.createConnect" | "invitation.accept" | "invitation.decline" | "job.pause" | "job.resume" | "job.stop" | "job.trigger" |
     "lock.addStation" | "lock.adoptNewRoot" | "lock.confirmSigner" | "lock.disable" | "lock.handOver" |
-    "lock.joinStation" | "lock.open" | "lock.readyNewcomer" | "lock.removeDevice" | "lock.removeStation" | "lock.renew" |
+    "lock.joinStation" | "lock.open" | "lock.pair" | "lock.readyNewcomer" | "lock.removeDevice" | "lock.removeStation" | "lock.renew" |
     "lock.restartOwn" | "lock.returnToLinear" | "lock.switchToMonoid" | "lockPrompt.approvePending" | "login.browser" | "login.code" | "login.new" |
     "loginSession.revoke" | "machineLogin.again" | "machineLogin.answer" | "machineLogin.browser" | "machineLogin.cancel" |
     "machineLogin.code" | "local.give" | "machineSessions.continue" | "mcpServers.reload" | "memory.create" |
@@ -123,9 +126,8 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
     "profile.share" | "runtime.setEnabled" | "search.setPersonal" | "skill.share" | "slack.identity" |
     "software.auto" | "software.channel" | "workspace.rename" | "project.delete" | "project.merge" | "project.rename" | "project.updateInfo" |
     "connect.delete" | "slack.dropApp" | "memory.delete" | "telegram.unbind" | "mcpServers.save" | "tag.delete" | "tag.rename" => Some(CallDoingPolicy::OptimisticFailOnly)
-    "adb.decide" | "adb.personalConfirm" | "adb.personalJoin" | "adb.personalOpen" | "adb.personalRemove" |
-    "adb.personalRestart" | "adb.revoke" | "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
-    "lock.pair" | "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
+    "chat.send" | "connect.flow.go" | "connect.hubAdmin" |
+    "lock.toggle" | "lockPrompt.deny" | "login.drop" | "newChat.create" |
     "auth.identityToken" | "linkRoom.ask" |
     "newChat.place" | "password.lock" | "password.signinFill" | "proposal.resolve" | "session.warm" |
     "signin.fill" | "station.pairEnd" | "station.upload" | "vault.open" | "widget.setState" => Some(CallDoingPolicy::Silent)
@@ -137,7 +139,9 @@ fn call_doing_written(name : String) -> Option[CallDoingPolicy] {
 /// (`calls.ts` `counts`): a read or this device's own whose answer is asked far.
 fn call_doing_asked(name : String, params : base_codec::Json) -> Bool {
   match name {
-    "station.measure" | "chat.latest" | "machineLogin.open" | "notify.set" | "auth.signOut" | "projects.organizePlan" | "folders.organizePlan" => true
+    "station.measure" | "chat.latest" | "machineLogin.open" | "notify.set" | "auth.signOut" | "projects.organizePlan" | "folders.organizePlan" |
+    "adb.personalForget" | "lock.forgetOwn" | "lock.pendingDismiss" | "slack.createAppUrl" | "vault.dismissJoin" |
+    "vault.revealPendingRecovery" => true
     "client.wake" => j_bool(params, "retry")
     _ => false
   }
@@ -224,7 +228,7 @@ fn ClientCore::doing_track(self : ClientCore, id : Int64, name : String, params 
     None => ()
   }
   let entry = self.doing.start(name, doing_public_params(name, params), self.choose_now())
-  self.doing_calls.set(id, CallDoing::{ entry, epoch: self.account_epoch, said: false })
+  self.doing_calls.set(id, CallDoing::{ entry, epoch: self.account_epoch, said: false, first: !call_waits_elsewhere(name) })
 }
 
 /// An optimistic write its own engine did not take (`call_put`, `call_workspace_rename` answering none): it goes as any
