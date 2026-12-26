@@ -8,11 +8,17 @@ import "json"
 import "regex"
 import "session_state"
 
+/// Overview parts for a chat's agent, with `attention` already typed.
+pub struct ChatAgentParts {
+  pub fields : Array[(String, base_codec::Json)]
+  pub attention : core_bus::Rows[core_bus::TypedAttention]
+}
+
 /// What a chat's page is said with that this package does not hold.
 pub struct ChatReads {
   pub model_display : (base_codec::Json) -> Option[AgentModelDisplay]
   pub model_short : (String) -> Option[String]
-  pub overview_parts : (session_state::RawSession, Option[String]) -> Array[(String, base_codec::Json)]
+  pub overview_parts : (session_state::RawSession, Option[String]) -> ChatAgentParts
   pub agy_text : (String) -> Option[String]
   pub agy_wanted : (String, Option[String]) -> Unit
   pub sent_message : (base_codec::Json, String) -> Option[(String, base_codec::Json, Bool)]
@@ -41,7 +47,9 @@ pub fn ChatReads::none() -> ChatReads {
   ChatReads::{
     model_display: fn(_) { None },
     model_short: fn(_ : String) -> Option[String] { None },
-    overview_parts: fn(_ : session_state::RawSession, _ : Option[String]) -> Array[(String, base_codec::Json)] { [] },
+    overview_parts: fn(_ : session_state::RawSession, _ : Option[String]) -> ChatAgentParts {
+      ChatAgentParts::{ fields: [], attention: core_bus::Rows::of([]) }
+    },
     agy_text: fn(_ : String) -> Option[String] { None },
     agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
     sent_message: fn(_, _) { None },
@@ -670,37 +678,28 @@ pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String
     None => None
   }
   let parts = (env.overview_parts)(raw, connect)
-  let connect_out = match base_codec::json_obj_get(parts, "connect") {
+  let connect_out = match base_codec::json_obj_get(parts.fields, "connect") {
     Some(c) => match tv_str(c, "name") { Some(name) => Some(core_bus::TypedAgentConnect::{ name }); None => None }
     None => None
   }
-  let profile_out = match base_codec::json_obj_get(parts, "profile") {
+  let profile_out = match base_codec::json_obj_get(parts.fields, "profile") {
     Some(p) => match tv_str(p, "name") {
       Some(name) => Some(core_bus::TypedAgentProfile::{ name, quota: tv_quota(base_codec::json_get(p, "quota")) })
       None => None
     }
     None => None
   }
-  let account_out = match base_codec::json_obj_get(parts, "account") {
+  let account_out = match base_codec::json_obj_get(parts.fields, "account") {
     Some(a) => tv_runnable_profile(a)
     None => None
   }
-  let attention_out : Array[core_bus::TypedAttention] = []
-  match base_codec::json_obj_get(parts, "attention") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for x in xs {
-        if tv_attention(x) is Some(att) { attention_out.push(att) }
-      }
-    }
-    _ => ()
-  }
-  let fast_text = match base_codec::json_obj_get(parts, "fastText") {
+  let fast_text = match base_codec::json_obj_get(parts.fields, "fastText") {
     Some(base_codec::Json::Str(f)) => Some(f)
     _ => None
   }
   let raw_jobs_arr = jobs.unwrap_or(j_arr(raw_json, "jobs"))
   let has_any_job = if compact_jobs {
-    (raw_jobs_arr.length() == 1 && match raw_jobs_arr[0] { base_codec::Json::Num(n, _) => n == 1.0; _ => false }) || tv_jobs(raw_jobs_arr).items.length() > 0
+    (raw_jobs_arr.length() == 1 && match raw_jobs_arr[0] { base_codec::Json::Num(n, _) => n == 1.0; _ => false }) || tv_has_job(raw_jobs_arr)
   } else {
     false
   }
@@ -712,7 +711,7 @@ pub fn chat_agent_shown(raw : session_state::RawSession, connect : Option[String
     connect: connect_out,
     profile: profile_out,
     account: account_out,
-    attention: core_bus::Rows::of(attention_out),
+    attention: parts.attention,
     since,
     wait: agent_wait(raw, lang),
     started: None,

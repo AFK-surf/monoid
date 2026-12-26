@@ -1,0 +1,52 @@
+import "base_codec"
+import "core_bus"
+import "session_state"
+
+fn tda_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("tv_decode_attention failed: " + msg) }
+}
+
+fn tda_parse(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+  }
+}
+
+test "tv_said_at_map reads valid maps directly and rejects missing or malformed entries" {
+  let ok = tv_said_at_map(Some(tda_parse("{\"createdAt\":{\"ago\":\"1m\",\"full\":\"12:00\"},\"lastActiveAt\":{\"ago\":\"now\",\"full\":\"12:01\"}}")))
+  match ok {
+    Some(fields) => {
+      tda_must(fields.items.length() == 2, "2 entries")
+      tda_must(fields.items[0].key == "createdAt" && fields.items[0].at == core_bus::TypedSaidAt::{ ago: "1m", full: "12:00" }, "entry 0")
+      tda_must(fields.items[1].key == "lastActiveAt" && fields.items[1].at == core_bus::TypedSaidAt::{ ago: "now", full: "12:01" }, "entry 1")
+    }
+    None => panic("expected Some")
+  }
+  match tv_said_at_map(Some(tda_parse("{}"))) {
+    Some(fields) => tda_must(fields.items.length() == 0, "empty obj ok")
+    None => panic("expected empty Some")
+  }
+  tda_must(tv_said_at_map(None) is None, "None")
+  tda_must(tv_said_at_map(Some(tda_parse("[]"))) is None, "array")
+  tda_must(tv_said_at_map(Some(tda_parse("{\"a\":{\"ago\":\"1m\"}}"))) is None, "missing full")
+  tda_must(tv_said_at_map(Some(tda_parse("{\"a\":{\"full\":\"12:00\"}}"))) is None, "missing ago")
+  tda_must(tv_said_at_map(Some(tda_parse("{\"a\":{\"ago\":1,\"full\":\"12:00\"}}"))) is None, "non-str ago")
+  tda_must(tv_said_at_map(Some(tda_parse("{\"a\":{\"ago\":\"1m\",\"full\":null}}"))) is None, "null full")
+  tda_must(tv_said_at_map(Some(tda_parse("{\"a\":\"bad\"}"))) is None, "non-obj entry")
+}
+
+test "tv_has_job matches tv_jobs non-empty semantics with fast reject and compact_jobs uses it" {
+  tda_must(!tv_has_job([]), "empty")
+  tda_must(!tv_has_job([tda_parse("{}"), tda_parse("{\"id\":\"1\",\"name\":\"n\"}")]), "missing state")
+  tda_must(!tv_has_job([tda_parse("{\"id\":\"1\",\"name\":\"n\",\"state\":\"run\",\"restarts\":\"bad\"}")]), "bad restarts")
+  tda_must(tv_has_job([tda_parse("{}"), tda_parse("{\"id\":\"1\",\"name\":\"n\",\"state\":\"run\"}")]), "valid after stub")
+  tda_must(tv_has_job([tda_parse("{\"id\":\"1\",\"name\":\"n\",\"state\":\"run\"}"), tda_parse("{\"id\":\"2\",\"name\":\"x\",\"state\":\"ok\"}")]), "short-circuit valid")
+  let raw = session_state::raw_session(tda_parse("{\"key\":\"k\",\"runtime\":\"claude\",\"jobs\":[{\"id\":\"1\",\"name\":\"n\",\"state\":\"run\",\"restarts\":\"bad\"}]}"))
+  let bad = chat_agent_shown(raw, None, ChatReads::none(), lang="en", compact_jobs=true)
+  tda_must(bad.typed.has_jobs == Some(false), "compact bad job => false")
+  let good = chat_agent_shown(session_state::raw_session(tda_parse("{\"key\":\"k\",\"runtime\":\"claude\",\"jobs\":[{\"id\":\"1\",\"name\":\"n\",\"state\":\"run\"}]}")), None, ChatReads::none(), lang="en", compact_jobs=true)
+  tda_must(good.typed.has_jobs == Some(true), "compact good job => true")
+  let sent = chat_agent_shown(session_state::raw_session(tda_parse("{\"key\":\"k\",\"runtime\":\"claude\",\"jobs\":[1]}")), None, ChatReads::none(), lang="en", compact_jobs=true)
+  tda_must(sent.typed.has_jobs == Some(true), "compact sentinel => true")
+}

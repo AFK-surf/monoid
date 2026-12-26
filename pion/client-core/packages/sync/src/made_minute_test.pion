@@ -156,15 +156,16 @@ test "made: chat, its agents' attention of now as the page is made of something 
   let resets = (MM_MINUTE + 9035000L).to_string()
   let ov = am_json("{\"profiles\":[{\"id\":\"p\",\"name\":\"Max\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"5h\",\"minutes\":300,\"usedPercent\":90,\"resetsAt\":" + resets + "}]}}]}")
   let raw = am_json("{\"key\":\"k\",\"profile\":\"p\"}")
-  let attention = fn(now : Int64) -> base_codec::Json {
+  let attention = fn(now : Int64) -> core_bus::Rows[core_bus::TypedAttention] {
     let c = present::PresentClock::{ now, offset_min: 0, lang: "zh", origin: "" }
-    base_codec::json_obj_get(present::chat_agent_overview_parts(ov, raw, None, c, attention_now=Some(now)), "attention").unwrap_or(base_codec::json_null())
+    present::chat_agent_overview_parts(ov, raw, None, c, attention_now=Some(now)).attention
   }
   let asked : Map[String, AttentionAsked] = Map::new()
   asked.set("k", AttentionAsked::{ station: ch_st("st1"), raw, overview: ov, connect: None })
   let page = fn(title : String, made : Int64) -> core_bus::TypedChatView {
-    let agent = base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("k"))])), ("attention", attention(made))])
-    st_view_of(base_codec::json_obj([("title", base_codec::json_str(title)), ("agents", base_codec::json_arr([agent]))]))
+    let agent = base_codec::json_obj([("session", base_codec::json_obj([("key", base_codec::json_str("k"))]))])
+    let base = st_view_of(base_codec::json_obj([("title", base_codec::json_str(title)), ("agents", base_codec::json_arr([agent]))]))
+    core_bus::TypedChatView::{ ..base, agents: core_bus::Rows::of([core_bus::TypedChatAgent::{ ..base.agents.items[0], attention: attention(made) }]) }
   }
   let said = fn(v : core_bus::TypedChatView) -> String { base_codec::json_stringify(present::cj_at(present::cj_arr(st_view_json(v), "agents")[0], "attention")) }
   let t0 = MM_MINUTE + 1000L

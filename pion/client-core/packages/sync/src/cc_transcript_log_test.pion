@@ -37,7 +37,7 @@ test "transcript log publishes once, shares equal values, and internal history a
     core.transcript_put_db(st, key, [(i, tr_log_text(i.to_string()))], None)
     let fields = core.live_fields(st, key, cache)
     tr_must(present::hw_arr(fields, "timeline").length() == 0, "internal fields expose mutable data")
-    let _ = cache.log.card(present::CardAgent::{ status: "", session: session_state::raw_session(base_codec::json_obj([])), turns: [], jobs: [], attention: [] }, fields, [], "en")
+    let _ = cache.log.card(present::CardAgent::{ status: "", session: session_state::raw_session(base_codec::json_obj([])), turns: [], jobs: [], attention: core_bus::Rows::of([]) }, fields, [], "en")
     tr_must(!cache.published && physical_equal(cache.timeline, old), "internal read published")
   }
   let _ = core.history_value(st, key)

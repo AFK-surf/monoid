@@ -58,7 +58,7 @@ test "agent_attention: multi-terabyte disk with ample free space is not flagged"
     let overview = base_codec::json_obj([
       ("disk", base_codec::json_obj([("freeBytes", base_codec::json_num(phl_gib(free_gib))), ("totalBytes", base_codec::json_num(phl_gib(total_gib)))])),
     ])
-    agent_attention(overview, session, clock).length()
+    agent_attention(overview, session, clock).items.length()
   }
   phl_must(count_for(350.0, 4096.0) == 0, "350 GiB free (8.5%) of 4 TiB is not low")
   phl_must(count_for(40.0, 4096.0) == 1, "40 GiB free (<10% and <50 GiB) of 4 TiB is flagged")
