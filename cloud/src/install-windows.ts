@@ -75,8 +75,9 @@ function productCases(): string {
 }
 
 // What the script leaves of a station's tasks, counted: a station updates itself without this script (pion/updater's
-// station-apply) until this changes. 2: the tasks take the name of the cloud's product (RenameTasks).
-export const WINDOWS_SERVICE_TEMPLATE_REV = "2";
+// station-apply) until this changes. 2: the tasks take the name of the cloud's product (RenameTasks). 3: the
+// task's program starts its launcher again (WatchLauncher).
+export const WINDOWS_SERVICE_TEMPLATE_REV = "3";
 
 // __SAY(key, name=$variable; …) is a message (say above).
 const SCRIPT = `# The station's installer for Windows (cloud/src/install-windows.ts).
@@ -993,9 +994,10 @@ function TaskRuns([string]$name, [string]$execute, [string]$arguments) {
 # its triggers, turned off or not) but for its name, then windows.json says the name, then the old ones go: cut off
 # between, both are there, one finds the station's lock held, and the next update goes on from there. Not where a
 # person named the task, nor where the name is another station's. Returns the task's name; $rename.left: some of it is
-# still to do, so the next update runs this script again (WriteServiceTemplateRev). Where Windows refuses it nothing is
-# left to do: a name is not worth every update after going by this script, which tries again whenever it runs.
-$rename = @{ left = $false }
+# still to do, or $rename.refused: Windows did not let it. Either way the next update runs this script once more
+# (WriteServiceTemplateRev), and no later one for that: a name is not worth every update after going by this script,
+# which tries again whenever it runs.
+$rename = @{ left = $false; refused = $false }
 function RenameTasks {
   $before = "$productName station"
   $wanted = "$cloudName station"
@@ -1027,6 +1029,7 @@ function RenameTasks {
   } catch {
     foreach ($to in $made) { Unregister-ScheduledTask -TaskName $to -Confirm:$false -ErrorAction SilentlyContinue }
     $rename.left = $false
+    $rename.refused = $true
     return $task
   }
   foreach ($one in $olds) { Unregister-ScheduledTask -TaskName ($before + $one.suffix) -Confirm:$false -ErrorAction SilentlyContinue }
@@ -1073,16 +1076,76 @@ if ($joining -and $station) {
   }
 }
 
+# By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover or rollback.
+$ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe', 'stillfail-cli.exe' } }
+
+# The task's program starts a launcher that failed again (win_hidden.c). One handed over runs on under the program it was
+# started by: a release's from before, which does not, or that of a task since renamed. The task run again gives it one of
+# this release's, which goes on with the launcher that runs. Nothing else stops for it: ending the program leaves the
+# launcher running. Not for a task turned off, which runs at no one's asking but the person's.
+# A task still under way starts nothing and says nothing of it, so it is waited for, and the new program looked for (by
+# its name: without administrator rights this script may end and run a task that has them, but not read a process of it).
+# One that cannot be ended stays, as does the launcher whatever comes of this.
+$watch = @{ failed = $false; again = $false }
+$shells = { @(Get-Process -Name 'stillfail-station-w' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) }
+function ServiceTemplateRev { try { (Get-Content -Raw -LiteralPath (Join-Path $run 'service-template-rev') -ErrorAction Stop).Trim() } catch { '' } }
+function WatchLauncher {
+  if ($rename.left -and -not $watch.again) { return }
+  $rev = ServiceTemplateRev
+  $why = ''
+  foreach ($try in 1..3) {
+    $its = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+    if (-not $its -or -not $its.Settings.Enabled) { return }
+    if ($try -eq 1 -and -not $watch.again -and [string]$its.State -eq 'Running' -and $rev -eq '${WINDOWS_SERVICE_TEMPLATE_REV}') { return }
+    Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+    & $ours | Where-Object { $_.Name -eq 'stillfail-station-w.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $stays = $true
+    foreach ($i in 1..20) {
+      $stays = [string](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue).State -eq 'Running' -or @(& $ours | Where-Object { $_.Name -eq 'stillfail-station-w.exe' }).Count -gt 0
+      if (-not $stays) { break }
+      Start-Sleep -Milliseconds 250
+    }
+    if ($stays) { $why = 'the one before could not be ended'; break }
+    # (once the one before is gone: Windows may give the new one its number)
+    $before = & $shells
+    try { Start-ScheduledTask -TaskName $task -ErrorAction Stop } catch { $why = 'the task could not be run'; Start-Sleep -Milliseconds 500; continue }
+    # (there for 2 s: one that may not have the launcher that runs ends at once)
+    $why = 'it did not stay'
+    $seen = 0
+    foreach ($i in 1..40) {
+      $up = [string](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue).State -eq 'Running' -and @(& $shells | Where-Object { $before -notcontains $_ }).Count -gt 0
+      $seen = if ($up) { $seen + 1 } else { 0 }
+      if ($seen -gt 8) { return }
+      Start-Sleep -Milliseconds 250
+    }
+  }
+  $watch.failed = $true
+  try {
+    $log = [IO.File]::Open((Join-Path $data 'stillfail.log'), 'Append', 'Write', 'ReadWrite, Delete')
+    try {
+      $line = [Text.Encoding]::ASCII.GetBytes('install: the station runs on, but nothing starts its launcher again until the next sign-in: ' + $why + [char]10)
+      $log.Write($line, 0, $line.Length)
+    } finally { $log.Dispose() }
+  } catch {}
+}
+
+# The template this release's service has, for the station to compare with its own. Where some of the rename is still to
+# do, or Windows refused the task its new name or this release's program, it says another revision the first time: the
+# next update then runs this script once more, started by a station of this release, with administrator rights where its
+# task has them. That run takes the word back before it changes anything ($watch.again), so however it ends, the updates
+# after it go the station's own way. The next sign-in runs the new program in any case.
 function WriteServiceTemplateRev {
-  if ($rename.left) { return }
   try {
     if (-not (Test-Path -LiteralPath $run)) { New-Item -ItemType Directory -Force $run | Out-Null }
     $revTmp = Join-Path $run 'service-template-rev.tmp'
     $revDst = Join-Path $run 'service-template-rev'
-    [IO.File]::WriteAllText($revTmp, "${WINDOWS_SERVICE_TEMPLATE_REV}\`n", (New-Object Text.UTF8Encoding($false)))
+    $rev = '${WINDOWS_SERVICE_TEMPLATE_REV}'
+    if (-not $watch.again -and ($rename.left -or $rename.refused -or $watch.failed)) { $rev += ' again' }
+    [IO.File]::WriteAllText($revTmp, $rev + "\`n", (New-Object Text.UTF8Encoding($false)))
     Move-Item -LiteralPath $revTmp -Destination $revDst -Force
   } catch {}
 }
+if ((ServiceTemplateRev) -eq '${WINDOWS_SERVICE_TEMPLATE_REV} again') { WriteServiceTemplateRev; $watch.again = $true }
 
 $haveTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
 # What the scheduled task runs (registered below): a task running it already is handed over to, not registered anew.
@@ -1096,6 +1159,7 @@ if (-not $joining -and -not $forceRestart -and $station -and (StartedReady $said
   $task = RenameTasks
   $rescueTask = "$task rescue"
   EnsureRescue
+  WatchLauncher
   WriteServiceTemplateRev
   Copy-Item (Join-Path $new 'CHANNEL') (Join-Path $app 'CHANNEL') -ErrorAction SilentlyContinue
   $short = (Get-Content $version -Raw).Trim().Substring(0, 7)
@@ -1264,8 +1328,6 @@ if (-not $joining -and -not $forceRestart -and $station -and $sameTask -and $sai
   }
 }
 
-# By <app> in their command lines: the release's, and one moved aside (app.old-…) on a handover or rollback.
-$ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($app) -and $_.Name -in 'node.exe', 'stillfail-station.exe', 'stillfail-station-w.exe', 'stillfail-reader.exe', 'stillfail-pion.exe', 'stillfail-station-pion.exe', 'stillfail-cli.exe' } }
 $prevStarted = if ($said) { $said.startedAt } else { $null }
 $hadPrevTask = $haveTask
 $registeredNewTask = $false
@@ -1394,6 +1456,8 @@ if (-not $handed) {
     $stoppedPrev = $true
     Say (__SAY(cloud.install.win.stopping))
     if ($haveTask) { Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue }
+    # (the task's program first, wherever it is still: it starts a launcher that ends again)
+    & $ours | Where-Object { $_.Name -eq 'stillfail-station-w.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     if ($station) { Stop-Process -Id $station.ProcessId -Force -ErrorAction SilentlyContinue }
     $deadline = (Get-Date).AddSeconds(30)
     while ((& $ours) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
@@ -1522,8 +1586,9 @@ if ($joining) {
   }
 }
 
-# At sign-in, with no window; started again a minute after it ends (the launcher itself starts its station again). A
-# station handed over runs on as its task started it.
+# At sign-in, with no window. Task Scheduler does not start it again as it ends (its restarts are for a program it could
+# not start): the launcher starts its station again, and the task's program its launcher (win_hidden.c). A station handed
+# over runs on as its task started it.
 $byTask = $true
 if (-not $handed) {
   $startedProc = $null
@@ -1569,9 +1634,13 @@ if (-not $handed) {
   }
 }
 CleanupOld
+$startedAs = $task
 $task = RenameTasks
 $rescueTask = "$task rescue"
 EnsureRescue
+# (one started above by the name its task had is under no task by now. One Windows would not start as a task, started by
+# itself, stays: asked again it would only be ended for the same answer, and it runs the task itself if its launcher fails)
+if ($handed -or ($byTask -and $task -ne $startedAs)) { WatchLauncher }
 WriteServiceTemplateRev
 
 Say ''

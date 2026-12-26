@@ -1,0 +1,57 @@
+name: zz-win-crash (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-crash2]
+permissions: { contents: read, actions: read }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { which: new, target: win32-x64, a: x64 }
+          - { which: new, target: win32-arm64, a: arm64 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
+      - uses: ./.github/actions/setup-native-linux
+        with: { parts: "station-pion:${{ matrix.target }} runner:${{ matrix.target }} launcher:${{ matrix.target }}" }
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: "natives-${{ matrix.target }}" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir out
+          for p in station-pion runner launcher; do cp -r "$(dirname "$(node scripts/native.ts file $p ${{ matrix.target }} | tail -1)")"/. out/; done
+          ls -la out
+      - run: bash zz/pack.sh ${{ matrix.a }} "$PWD/out" "$PWD/rel"
+      - uses: actions/upload-artifact@v7
+        with: { name: "rel-${{ matrix.a }}", path: rel, retention-days: 2, compression-level: 0 }
+  e2e:
+    needs: build
+    runs-on: ${{ matrix.arch == 'x64' && 'windows-2025' || 'windows-11-arm' }}
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [crash-station, crash-launcher]
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: zz, sparse-checkout-cone-mode: false }
+      - uses: actions/download-artifact@v8
+        with: { name: "rel-${{ matrix.arch }}", path: rel }
+      - shell: powershell
+        run: |
+          Start-Process node -ArgumentList 'zz\cloud.mjs', "$PWD\rel" -RedirectStandardOutput "$PWD\cloud.txt" -RedirectStandardError "$PWD\cloud.err" -WindowStyle Hidden
+          cmd /c "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File zz\as.ps1 ${{ matrix.part }}"; $code = $LASTEXITCODE
+          "== the cloud"; Get-Content cloud.txt, cloud.err -Encoding UTF8 | Select-Object -Last 40 | ForEach-Object { "      $_" }; exit $code
+        env: { ZZ_ARCH: "${{ matrix.arch }}" }
