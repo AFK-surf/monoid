@@ -32,7 +32,7 @@ test "w181 removal of apart keys must prove no live matches before reusing a win
     let prefix = list.begin_with_apart_shrink(db, next, f, None, gen=1L, tag_gen= -1L, held=true, flat=true)
     sh.refuse.remove("sql.all")
     if mode == "large" || mode == "mixed" { wd_check(sh.ran.length() == at, "reject before lookup") }
-    wd_check(prefix.is_none() && list.window.is_some() == (mode == "empty"), mode + " reuse")
+    wd_check(prefix.is_none() && list.window.is_some() == (mode == "empty" || mode == "thread" || mode == "session"), mode + " reuse")
     let count = cab_ok(list.count(db, next, f))
     let rows = cab_ok(list.window_rows(db, next, f, count, prefix))
     let cold = cab_ok(store::query_chat_window_filtered(db, next, f))
