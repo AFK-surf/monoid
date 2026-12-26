@@ -77,10 +77,11 @@ fn Remoting::peer_session(self : Remoting, w : World, s : Scope, engine : Sessio
   search_peer_heard(req.peer)
   let method = field(request,"method")
   if !base_codec::string_in(PEER_CHAT_READS, method) && !base_codec::string_in(PEER_CHAT_WRITES, method) { return false }
-  let ws = match peer_workspace(req,request) { Ok(v) => v; Err(e) => { req.answer(Err(e)); return true } }
-  if req.raw.is_some() || (method != "session.put" && req.spool.is_some()) { req.answer(Err("unexpected request body")); return true }
+  let ws = match peer_workspace(req,request) { Ok(v) => v; Err(e) => { req.discard_spool(); req.answer(Err(e)); return true } }
+  if req.raw.is_some() || (method != "session.put" && req.spool.is_some()) { req.discard_spool(); req.answer(Err("unexpected request body")); return true }
   if base_codec::string_in(PEER_CHAT_READS, method) {
     if !waits.submit(PeerRead(PeerRead::{ask:req,data:self.data,assets:self.assets,stop:owner.stop,plane:self.plane,poster_flight:waits.poster_flight})) {
+      req.discard_spool()
       req.answer(Err("station is busy; retry shortly"))
     }
     return true
@@ -285,8 +286,8 @@ fn PeerRead::run(
   read_conn~ : Option[host_upkeep::SearchReadConn] = None,
   reads~ : Option[IndexStop] = None,
 ) -> Unit {
-  if self.ask.is_cancelled() { return }
-  let request = match base_codec::json_parse(self.ask.request) { Ok(v) => v; Err(e) => { self.ask.answer(Err(e)); return } }
+  if self.ask.is_cancelled() { self.ask.discard_spool(); return }
+  let request = match base_codec::json_parse(self.ask.request) { Ok(v) => v; Err(e) => { self.ask.discard_spool(); self.ask.answer(Err(e)); return } }
   let home = home_workspace(w,self.data)
   let ws = self.ask.workspace
   let method = field(request,"method")
@@ -350,12 +351,13 @@ fn PeerRead::run(
   }
   // (a file put is a write, never cut short)
   let read_stop = if method == "session.put" { None } else { reads }
-  let db = match stopped_store_open(self.data,500,read_stop) { Ok(d) => d; Err(e) => { self.ask.answer(Err(e)); return } }
+  let db = match stopped_store_open(self.data,500,read_stop) { Ok(d) => d; Err(e) => { self.ask.discard_spool(); self.ask.answer(Err(e)); return } }
   if method == "session.put" {
     let cloud = disk_json(w,self.data+"/mesh/cloud.json").unwrap_or(base_codec::json_null())
     match peer_put_local(db,self.data,field(cloud,"workspace"),self.ask,request,has_plane=self.plane.is_some()) {
       PutAnswered(op) => {
         db.close()
+        if op.is_err() { self.ask.discard_spool() }
         reply_peer(self.ask,match op { Ok(v) => Ok(v); Err(e) => Err(e.message) })
       }
       PutForward(station,forward_ws) => {
