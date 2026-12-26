@@ -61,10 +61,39 @@ class Agent {
   }
 }`;
 
+// Leaves nobody a right to open the second process it is given, as Windows does its own: no entry in its access list, and
+// the right to debug any, which an administrator's processes may hold (CI's do), taken off the first. (No PowerShell: on
+// ARM64 it takes half a minute to start and compile this.)
+const SHUT = String.raw`
+using System; using System.Diagnostics; using System.Runtime.InteropServices; using System.Security.AccessControl;
+class Shut {
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetKernelObjectSecurity(IntPtr h, int what, byte[] sd);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr h, int access, out IntPtr token);
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool LookupPrivilegeValueW(string system, string name, out long luid);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool AdjustTokenPrivileges(IntPtr token, bool all, int[] to, int size, IntPtr was, IntPtr n);
+  static void Sure(bool ok, string what) { if (!ok) throw new Exception(what + ": " + Marshal.GetLastWin32Error()); }
+  static int Main(string[] a) {
+    try {
+      using (Process holder = Process.GetProcessById(int.Parse(a[0])), service = Process.GetProcessById(int.Parse(a[1]))) {
+        IntPtr token; long luid;
+        Sure(OpenProcessToken(holder.Handle, 0x20, out token), "OpenProcessToken");
+        Sure(LookupPrivilegeValueW(null, "SeDebugPrivilege", out luid), "LookupPrivilegeValue");
+        byte[] l = BitConverter.GetBytes(luid);
+        int[] removed = { 1, BitConverter.ToInt32(l, 0), BitConverter.ToInt32(l, 4), 4 };
+        Sure(AdjustTokenPrivileges(token, false, removed, 0, IntPtr.Zero, IntPtr.Zero), "AdjustTokenPrivileges");
+        RawSecurityDescriptor sd = new RawSecurityDescriptor("D:"); byte[] b = new byte[sd.BinaryLength]; sd.GetBinaryForm(b, 0);
+        Sure(SetKernelObjectSecurity(service.Handle, 4, b), "SetKernelObjectSecurity");
+      }
+      return 0;
+    } catch (Exception e) { Console.Error.WriteLine(e); return 1; }
+  }
+}`;
+
 const root = await mkdtemp(join(tmpdir(), "host-turns-"));
 const bin = join(root, "bin");
 await mkdir(bin);
 program(bin, "claude", AGENT);
+const shutter = program(root, "shut", SHUT);
 
 /** The agents' end of their pipe: who runs, what each was asked, and whether two ever did at once. */
 async function agents(name) {
@@ -113,27 +142,8 @@ async function agents(name) {
 }
 
 const kill = (pid, late) => end(runner, [pid], late);
-
-/**
- * Leaves nobody a right to open `pid`, as Windows does its own processes: no entry in its access list, and the right to
- * debug any, which an administrator's processes may hold (CI's do), taken off this process and so off the stations it
- * starts from now on.
- */
-const shut = (pid) => execFileSync("powershell.exe", ["-NoProfile", "-Command", String.raw`$ErrorActionPreference = 'Stop'
-Add-Type -Namespace W -Name A -MemberDefinition '
-[DllImport("advapi32.dll", SetLastError = true)] public static extern bool SetKernelObjectSecurity(IntPtr h, int what, byte[] sd);
-[DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr h, int access, out IntPtr token);
-[DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern bool LookupPrivilegeValueW(string system, string name, out long luid);
-[DllImport("advapi32.dll", SetLastError = true)] public static extern bool AdjustTokenPrivileges(IntPtr token, bool all, int[] to, int size, IntPtr was, IntPtr n);'
-function Sure($ok, $what) { if (-not $ok) { throw "$($what): $([Runtime.InteropServices.Marshal]::GetLastWin32Error())" } }
-$token = [IntPtr]::Zero; $luid = [long]0
-Sure ([W.A]::OpenProcessToken((Get-Process -Id ${process.pid}).Handle, 0x20, [ref]$token)) 'OpenProcessToken'
-Sure ([W.A]::LookupPrivilegeValueW($null, 'SeDebugPrivilege', [ref]$luid)) 'LookupPrivilegeValue'
-$l = [BitConverter]::GetBytes($luid)
-$removed = [int[]](1, [BitConverter]::ToInt32($l, 0), [BitConverter]::ToInt32($l, 4), 4)
-Sure ([W.A]::AdjustTokenPrivileges($token, $false, $removed, 0, [IntPtr]::Zero, [IntPtr]::Zero)) 'AdjustTokenPrivileges'
-$sd = New-Object Security.AccessControl.RawSecurityDescriptor 'D:'; $b = New-Object byte[] $sd.BinaryLength; $sd.GetBinaryForm($b, 0)
-Sure ([W.A]::SetKernelObjectSecurity((Get-Process -Id ${pid}).Handle, 4, $b)) 'SetKernelObjectSecurity'`], { stdio: "inherit" });
+/** Nobody may open `pid` from now on, nor debug any process from this one and so from the stations it starts. */
+const shut = (pid) => execFileSync(shutter, [String(process.pid), String(pid)], { stdio: "inherit" });
 
 let port = 47723;
 /** A station's directory, and what works on it. */
