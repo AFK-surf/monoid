@@ -4184,14 +4184,15 @@ let words_keys : String =
 "web-pages.remote.arc.clearTip\u{1e}" +
 "web-pages.remote.arc.close\u{1e}" +
 "web-pages.remote.arc.empty\u{1e}" +
-"web-pages.remote.arc.emptyPhone\u{1e}" +
 "web-pages.remote.arc.tab\u{1e}" +
 "web-pages.remote.arc.toTab\u{1e}" +
 "web-pages.remote.arc.toWindow\u{1e}" +
 "web-pages.remote.connect\u{1e}" +
 "web-pages.remote.connectBrowser\u{1e}" +
-"web-pages.remote.connectDesktop\u{1e}" +
+"web-pages.remote.connectDenied\u{1e}" +
 "web-pages.remote.connectNewTerminal\u{1e}" +
+"web-pages.remote.connectOutdated\u{1e}" +
+"web-pages.remote.connectWaiting\u{1e}" +
 "web-pages.remote.copyLink\u{1e}" +
 "web-pages.remote.copyUrl\u{1e}" +
 "web-pages.remote.filterNamed\u{1e}" +
@@ -4248,12 +4249,13 @@ let words_keys : String =
 "web-pages.remote.live.signIn\u{1e}" +
 "web-pages.remote.live.signingIn\u{1e}" +
 "web-pages.remote.live.window\u{1e}" +
+"web-pages.remote.machines\u{1e}" +
+"web-pages.remote.machinesOffline\u{1e}" +
 "web-pages.remote.machinesOnline\u{1e}" +
 "web-pages.remote.newBrowser\u{1e}" +
 "web-pages.remote.newBrowserTab\u{1e}" +
 "web-pages.remote.newSession\u{1e}" +
 "web-pages.remote.newViewOn\u{1e}" +
-"web-pages.remote.noCapability\u{1e}" +
 "web-pages.remote.noStations\u{1e}" +
 "web-pages.remote.openChatTerminal\u{1e}" +
 "web-pages.remote.openHereTerminal\u{1e}" +
@@ -4265,6 +4267,7 @@ let words_keys : String =
 "web-pages.remote.sendUrlToChat\u{1e}" +
 "web-pages.remote.showAll\u{1e}" +
 "web-pages.remote.showLess\u{1e}" +
+"web-pages.remote.stillRunning\u{1e}" +
 "web-pages.remote.strip.many\u{1e}" +
 "web-pages.remote.strip.one\u{1e}" +
 "web-pages.remote.strip.signingIn\u{1e}" +
@@ -4274,12 +4277,7 @@ let words_keys : String =
 "web-pages.remote.touchPadShort\u{1e}" +
 "web-pages.remote.urlCopied\u{1e}" +
 "web-pages.remote.urlSent\u{1e}" +
-"web-pages.remote.why.loading\u{1e}" +
 "web-pages.remote.why.noAccess\u{1e}" +
-"web-pages.remote.why.noBrowser\u{1e}" +
-"web-pages.remote.why.noControl\u{1e}" +
-"web-pages.remote.why.noDesktop\u{1e}" +
-"web-pages.remote.why.noTerminal\u{1e}" +
 "web-pages.remote.why.outdated\u{1e}" +
 "web-pages.rowMenu.copied\u{1e}" +
 "web-pages.rowMenu.copyAddress\u{1e}" +
@@ -9885,14 +9883,15 @@ let zh_packed : String =
 "关闭本地未固定标签（不结束远端进程）\u{1e}" +
 "关闭标签\u{1e}" +
 "按 ⌘T 或在右侧打开远程会话\u{1e}" +
-"点底部 ＋ 选择机器，打开桌面、浏览器或终端\u{1e}" +
 "标签\u{1e}" +
 "收入远程标签栏\u{1e}" +
 "在新窗口打开\u{1e}" +
 "连接远程\u{1e}" +
 "打开浏览器\u{1e}" +
-"查看桌面\u{1e}" +
+"你没有 {name} 的远程权限，请联系工作区管理员\u{1e}" +
 "新建终端\u{1e}" +
+"需要更新\u{1e}" +
+"正在连接 {name}，稍等片刻再点\u{1e}" +
 "复制终端链接\u{1e}" +
 "复制网址\u{1e}" +
 "筛选远程：{named}\u{1e}" +
@@ -9949,12 +9948,13 @@ let zh_packed : String =
 "等待登录\u{1e}" +
 "登录中\u{1e}" +
 "独立窗口\u{1e}" +
+"机器\u{1e}" +
+"{count} 台离线\u{1e}" +
 "在线机器 ({count})\u{1e}" +
 "新建浏览器\u{1e}" +
 "新建浏览器标签页\u{1e}" +
 "新建\u{1e}" +
 "在 {station} 新建视图\u{1e}" +
-"暂不支持远程控制\u{1e}" +
 "当前没有在线的 Station\u{1e}" +
 "在此对话目录打开终端\u{1e}" +
 "在此处打开终端\u{1e}" +
@@ -9966,6 +9966,7 @@ let zh_packed : String =
 "将网址发回对话\u{1e}" +
 "查看全部\u{1e}" +
 "收起\u{1e}" +
+"仍在 {station} 上运行\u{1e}" +
 "已打开 {count} 个远程\u{1e}" +
 "远程：{name}\u{1e}" +
 "远程等待登录：{name}\u{1e}" +
@@ -9975,12 +9976,7 @@ let zh_packed : String =
 "触控板\u{1e}" +
 "网址已复制\u{1e}" +
 "已填入对话输入框\u{1e}" +
-"正在同步状态\u{1e}" +
 "无访问权限\u{1e}" +
-"未安装或未启用浏览器\u{1e}" +
-"仅可查看，无控制权限\u{1e}" +
-"无本机桌面\u{1e}" +
-"未开放远程终端\u{1e}" +
 "这台机器需要更新\u{1e}" +
 "已复制「{name}」\u{1e}" +
 "复制地址\u{1e}" +
@@ -15586,14 +15582,15 @@ let zh_tw_packed : String =
 "關閉本機未釘選分頁（不結束遠端程序）\u{1e}" +
 "關閉標籤\u{1e}" +
 "按 ⌘T 或在右側開啟遠端工作階段\u{1e}" +
-"點底部 ＋ 選擇機器，開啟桌面、瀏覽器或終端機\u{1e}" +
 "標籤\u{1e}" +
 "收入遠端標籤列\u{1e}" +
 "在新視窗開啟\u{1e}" +
 "連線遠端\u{1e}" +
 "開啟瀏覽器\u{1e}" +
-"檢視桌面\u{1e}" +
+"你沒有 {name} 的遠端權限，請聯絡工作區管理員\u{1e}" +
 "新增終端機\u{1e}" +
+"需要更新\u{1e}" +
+"正在連線 {name}，請稍候再點\u{1e}" +
 "複製終端機連結\u{1e}" +
 "複製網址\u{1e}" +
 "篩選遠端：{named}\u{1e}" +
@@ -15650,12 +15647,13 @@ let zh_tw_packed : String =
 "等待登入\u{1e}" +
 "登入中\u{1e}" +
 "獨立視窗\u{1e}" +
+"機器\u{1e}" +
+"{count} 台離線\u{1e}" +
 "線上機器 ({count})\u{1e}" +
 "新增瀏覽器\u{1e}" +
 "新增瀏覽器分頁\u{1e}" +
 "新增\u{1e}" +
 "在 {station} 新增檢視\u{1e}" +
-"暫不支援遠端控制\u{1e}" +
 "目前沒有線上的 Station\u{1e}" +
 "在此對話目錄開啟終端機\u{1e}" +
 "在此處開啟終端機\u{1e}" +
@@ -15667,6 +15665,7 @@ let zh_tw_packed : String =
 "將網址傳回對話\u{1e}" +
 "查看全部\u{1e}" +
 "收起\u{1e}" +
+"仍在 {station} 上執行\u{1e}" +
 "已開啟 {count} 個遠端\u{1e}" +
 "遠端：{name}\u{1e}" +
 "遠端等待登入：{name}\u{1e}" +
@@ -15676,12 +15675,7 @@ let zh_tw_packed : String =
 "觸控板\u{1e}" +
 "網址已複製\u{1e}" +
 "已填入對話輸入框\u{1e}" +
-"正在同步狀態\u{1e}" +
 "無存取權限\u{1e}" +
-"未安裝或未啟用瀏覽器\u{1e}" +
-"僅可查看，無控制權限\u{1e}" +
-"無本機桌面\u{1e}" +
-"未開放遠端終端機\u{1e}" +
 "這台機器需要更新\u{1e}" +
 "已複製「{name}」\u{1e}" +
 "複製位址\u{1e}" +
@@ -21287,14 +21281,15 @@ let en_packed : String =
 "Close unpinned local tabs (keeps remote sessions running)\u{1e}" +
 "Close tab\u{1e}" +
 "Press ⌘T or open a remote session on the right\u{1e}" +
-"Tap + below to pick a machine and open its desktop, browser or a terminal\u{1e}" +
 "Tab\u{1e}" +
 "Move to remote tabs\u{1e}" +
 "Open in new window\u{1e}" +
 "Connect\u{1e}" +
 "Open Browser\u{1e}" +
-"View Desktop\u{1e}" +
+"You don't have remote access to {name}. Ask a workspace admin\u{1e}" +
 "New Terminal\u{1e}" +
+"Needs update\u{1e}" +
+"Still connecting to {name}. Try again in a moment\u{1e}" +
 "Copy terminal link\u{1e}" +
 "Copy URL\u{1e}" +
 "Filter remote: {named}\u{1e}" +
@@ -21351,12 +21346,13 @@ let en_packed : String =
 "Waiting for sign-in\u{1e}" +
 "Signing in\u{1e}" +
 "Own window\u{1e}" +
+"Machines\u{1e}" +
+"{count} offline\u{1e}" +
 "Online machines ({count})\u{1e}" +
 "New browser\u{1e}" +
 "New browser tab\u{1e}" +
 "New\u{1e}" +
 "New view on {station}\u{1e}" +
-"Remote control unavailable\u{1e}" +
 "No online stations right now\u{1e}" +
 "Open terminal in chat workspace\u{1e}" +
 "Open terminal here\u{1e}" +
@@ -21368,6 +21364,7 @@ let en_packed : String =
 "Send URL to chat\u{1e}" +
 "Show all\u{1e}" +
 "Show less\u{1e}" +
+"Still running on {station}\u{1e}" +
 "{count} remote open\u{1e}" +
 "Remote: {name}\u{1e}" +
 "Remote waiting to sign in: {name}\u{1e}" +
@@ -21377,12 +21374,7 @@ let en_packed : String =
 "Trackpad\u{1e}" +
 "URL copied\u{1e}" +
 "Added to chat draft\u{1e}" +
-"Syncing status\u{1e}" +
 "No access\u{1e}" +
-"No browser installed or enabled\u{1e}" +
-"View only, no control\u{1e}" +
-"No desktop on this machine\u{1e}" +
-"Remote terminals not enabled\u{1e}" +
 "This machine needs an update\u{1e}" +
 "Copied “{name}”\u{1e}" +
 "Copy address\u{1e}" +
@@ -26988,14 +26980,15 @@ let ja_packed : String =
 "ピン留めしていないローカルタブを閉じる（リモートセッションは維持）\u{1e}" +
 "タブを閉じる\u{1e}" +
 "⌘T を押すか、右側でリモートセッションを開きます\u{1e}" +
-"下の ＋ からマシンを選び、デスクトップ・ブラウザ・ターミナルを開きます\u{1e}" +
 "タブ\u{1e}" +
 "リモートのタブに移動\u{1e}" +
 "新しいウィンドウで開く\u{1e}" +
 "リモート接続\u{1e}" +
 "ブラウザを開く\u{1e}" +
-"デスクトップを表示\u{1e}" +
+"{name} へのリモートアクセス権がありません。ワークスペースの管理者に依頼してください\u{1e}" +
 "新しいターミナル\u{1e}" +
+"更新が必要\u{1e}" +
+"{name} に接続しています。少し待ってからもう一度お試しください\u{1e}" +
 "ターミナルのリンクをコピー\u{1e}" +
 "URL をコピー\u{1e}" +
 "リモートを絞り込む：{named}\u{1e}" +
@@ -27052,12 +27045,13 @@ let ja_packed : String =
 "サインイン待ち\u{1e}" +
 "サインイン中\u{1e}" +
 "別ウインドウ\u{1e}" +
+"マシン\u{1e}" +
+"{count} 台オフライン\u{1e}" +
 "オンラインのマシン ({count})\u{1e}" +
 "新規ブラウザ\u{1e}" +
 "新規ブラウザタブ\u{1e}" +
 "新規\u{1e}" +
 "{station} で新規ビューを開く\u{1e}" +
-"リモート操作は利用できません\u{1e}" +
 "現在オンラインの Station はありません\u{1e}" +
 "チャットのワークスペースでターミナルを開く\u{1e}" +
 "ここでターミナルを開く\u{1e}" +
@@ -27069,6 +27063,7 @@ let ja_packed : String =
 "URL をチャットに送る\u{1e}" +
 "すべて表示\u{1e}" +
 "折りたたむ\u{1e}" +
+"{station} で引き続き実行中\u{1e}" +
 "{count} 件のリモートが開いています\u{1e}" +
 "リモート：{name}\u{1e}" +
 "リモートのサインイン待ち：{name}\u{1e}" +
@@ -27078,12 +27073,7 @@ let ja_packed : String =
 "トラックパッド\u{1e}" +
 "URL をコピーしました\u{1e}" +
 "チャットの入力欄に追加しました\u{1e}" +
-"状態を同期しています\u{1e}" +
 "アクセス権がありません\u{1e}" +
-"ブラウザが未インストールまたは無効です\u{1e}" +
-"閲覧のみ、操作権限がありません\u{1e}" +
-"このマシンにデスクトップがありません\u{1e}" +
-"リモートターミナルが有効になっていません\u{1e}" +
 "このマシンは更新が必要です\u{1e}" +
 "「{name}」をコピーしました\u{1e}" +
 "アドレスをコピー\u{1e}" +
@@ -32689,14 +32679,15 @@ let ko_packed : String =
 "고정되지 않은 로컬 탭 닫기 (원격 세션 유지)\u{1e}" +
 "탭 닫기\u{1e}" +
 "⌘T를 누르거나 오른쪽에서 원격 세션을 여세요\u{1e}" +
-"아래 ＋에서 기기를 골라 데스크톱, 브라우저 또는 터미널을 여세요\u{1e}" +
 "탭\u{1e}" +
 "원격 탭으로 이동\u{1e}" +
 "새 창에서 열기\u{1e}" +
 "원격 연결\u{1e}" +
 "브라우저 열기\u{1e}" +
-"데스크톱 보기\u{1e}" +
+"{name}에 대한 원격 권한이 없습니다. 워크스페이스 관리자에게 문의하세요\u{1e}" +
 "새 터미널\u{1e}" +
+"업데이트 필요\u{1e}" +
+"{name}에 연결하는 중입니다. 잠시 후 다시 눌러 주세요\u{1e}" +
 "터미널 링크 복사\u{1e}" +
 "URL 복사\u{1e}" +
 "원격 필터: {named}\u{1e}" +
@@ -32753,12 +32744,13 @@ let ko_packed : String =
 "로그인 대기 중\u{1e}" +
 "로그인 중\u{1e}" +
 "별도 창\u{1e}" +
+"머신\u{1e}" +
+"{count}대 오프라인\u{1e}" +
 "온라인 머신 ({count})\u{1e}" +
 "새 브라우저\u{1e}" +
 "새 브라우저 탭\u{1e}" +
 "새로 만들기\u{1e}" +
 "{station}에서 새 보기\u{1e}" +
-"원격 제어 불가\u{1e}" +
 "현재 온라인 상태인 Station이 없습니다\u{1e}" +
 "이 대화 워크스페이스에서 터미널 열기\u{1e}" +
 "여기서 터미널 열기\u{1e}" +
@@ -32770,6 +32762,7 @@ let ko_packed : String =
 "대화로 URL 보내기\u{1e}" +
 "모두 보기\u{1e}" +
 "접기\u{1e}" +
+"{station}에서 계속 실행 중\u{1e}" +
 "원격 {count}개 열려 있음\u{1e}" +
 "원격: {name}\u{1e}" +
 "원격 로그인 대기 중: {name}\u{1e}" +
@@ -32779,12 +32772,7 @@ let ko_packed : String =
 "트랙패드\u{1e}" +
 "URL 복사됨\u{1e}" +
 "대화 입력창에 추가됨\u{1e}" +
-"상태 동기화 중\u{1e}" +
 "접근 권한 없음\u{1e}" +
-"브라우저가 설치되지 않았거나 꺼져 있음\u{1e}" +
-"보기 전용, 제어 권한 없음\u{1e}" +
-"이 기기에 데스크톱이 없음\u{1e}" +
-"원격 터미널이 켜져 있지 않음\u{1e}" +
 "이 기기는 업데이트가 필요함\u{1e}" +
 "'{name}' 복사됨\u{1e}" +
 "주소 복사\u{1e}" +
