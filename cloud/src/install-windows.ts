@@ -76,8 +76,9 @@ function productCases(): string {
 
 // What the script leaves of a station's tasks, counted: a station updates itself without this script (pion/updater's
 // station-apply) until this changes. 2: the tasks take the name of the cloud's product (RenameTasks). 3: the
-// task's program starts its launcher again (WatchLauncher).
-export const WINDOWS_SERVICE_TEMPLATE_REV = "3";
+// task's program starts its launcher again (WatchLauncher). 4: the same, for the stations whose tasks 2 and 3 could not
+// rename and that were not to be asked again.
+export const WINDOWS_SERVICE_TEMPLATE_REV = "4";
 
 // __SAY(key, name=$variable; …) is a message (say above).
 const SCRIPT = `# The station's installer for Windows (cloud/src/install-windows.ts).
@@ -994,21 +995,28 @@ function TaskRuns([string]$name, [string]$execute, [string]$arguments) {
 # its triggers, turned off or not) but for its name, then windows.json says the name, then the old ones go: cut off
 # between, both are there, one finds the station's lock held, and the next update goes on from there. Not where a
 # person named the task, nor where the name is another station's. Returns the task's name; $rename.left: some of it is
-# still to do, or $rename.refused: Windows did not let it. Either way the next update runs this script once more
-# (WriteServiceTemplateRev), and no later one for that: a name is not worth every update after going by this script,
-# which tries again whenever it runs.
+# still to do, or $rename.refused: Windows did not let it. Either way the next update runs this script again
+# (WriteServiceTemplateRev), until the name is theirs.
 $rename = @{ left = $false; refused = $false }
-function RenameTasks {
+# The old names there still are of those it would rename, by what Windows has and no word of an update before.
+function TasksToRename {
   $before = "$productName station"
   $wanted = "$cloudName station"
-  if ($product -ne 'stillfail' -or $wanted -eq $before -or $env:STILLFAIL_TASK -or $task -notin $before, $wanted) { return $task }
+  if ($product -ne 'stillfail' -or $wanted -eq $before -or $env:STILLFAIL_TASK -or $task -notin $before, $wanted) { return }
   $all = @(@{ suffix = ''; runs = $launch; with = $arguments }, @{ suffix = ' rescue'; runs = $rescueBin; with = 'run --data "' + $data + '"' })
   $olds = @($all | Where-Object { TaskRuns ($before + $_.suffix) $_.runs $_.with })
-  if ($olds.Count -eq 0 -or ($task -eq $before -and $olds[0].suffix)) { return $task }
+  if ($olds.Count -eq 0 -or ($task -eq $before -and $olds[0].suffix)) { return }
   foreach ($one in $olds) {
     $to = $wanted + $one.suffix
-    if ((Get-ScheduledTask -TaskName $to -ErrorAction SilentlyContinue) -and -not (TaskRuns $to $one.runs $one.with)) { return $task }
+    if ((Get-ScheduledTask -TaskName $to -ErrorAction SilentlyContinue) -and -not (TaskRuns $to $one.runs $one.with)) { return }
   }
+  return $olds
+}
+function RenameTasks {
+  $olds = @(TasksToRename)
+  if ($olds.Count -eq 0) { return $task }
+  $before = "$productName station"
+  $wanted = "$cloudName station"
   $rename.left = $true
   # (administrator rights being turned on or off: that goes by the old name until it is done, station-host's elevation.pion)
   $step = ''
@@ -1086,7 +1094,7 @@ $ours = { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.
 # A task still under way starts nothing and says nothing of it, so it is waited for, and the new program looked for (by
 # its name: without administrator rights this script may end and run a task that has them, but not read a process of it).
 # One that cannot be ended stays, as does the launcher whatever comes of this.
-$watch = @{ failed = $false; again = $false; kept = $false }
+$watch = @{ failed = $false; again = $false }
 $shells = { @(Get-Process -Name 'stillfail-station-w' -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) }
 function ServiceTemplateRev { try { (Get-Content -Raw -LiteralPath (Join-Path $run 'service-template-rev') -ErrorAction Stop).Trim() } catch { '' } }
 function WatchLauncher {
@@ -1096,7 +1104,7 @@ function WatchLauncher {
   foreach ($try in 1..3) {
     $its = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
     if (-not $its -or -not $its.Settings.Enabled) { return }
-    if ($try -eq 1 -and -not $watch.again -and [string]$its.State -eq 'Running' -and $rev -eq '${WINDOWS_SERVICE_TEMPLATE_REV}') { return }
+    if ($try -eq 1 -and -not $watch.again -and [string]$its.State -eq 'Running' -and $rev -in '3', '${WINDOWS_SERVICE_TEMPLATE_REV}') { return }
     Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
     & $ours | Where-Object { $_.Name -eq 'stillfail-station-w.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     $stays = $true
@@ -1130,25 +1138,25 @@ function WatchLauncher {
 }
 
 # The template this release's service has, for the station to compare with its own. Where some of the rename is still to
-# do, or Windows refused the task its new name or this release's program, it says another revision the first time: the
-# next update then runs this script once more, started by a station of this release, with administrator rights where its
-# task has them. That run takes the word back before it changes anything ($watch.again), so however it ends, the updates
-# after it go the station's own way. The next sign-in runs the new program in any case. Only one that lacks the rights
-# and so changed nothing (77 below) gives the word back for the one that has them ($watch.kept), and once: ' kept' is not
-# given back again, or a station that never gets the rights would go by this script at every update.
-function WriteServiceTemplateRev {
+# do, or Windows refused the task its new name or this release's program, it says another revision ($asks): the next
+# update then runs this script again, started by a station of this release, with administrator rights where its task has
+# them. For the rename that goes on until it is done, for the program once: the next sign-in runs the new one in any
+# case. As it begins, a run that finds ' again' writes ' again kept', and one that finds that writes the revision alone:
+# after two that ended early the updates go the station's own way, or a script that fails there would hold up every one.
+function WriteServiceTemplateRev([string]$asks = $(if ($rename.left -or $rename.refused -or ($watch.failed -and -not $watch.again)) { ' again' })) {
   try {
     if (-not (Test-Path -LiteralPath $run)) { New-Item -ItemType Directory -Force $run | Out-Null }
     $revTmp = Join-Path $run 'service-template-rev.tmp'
     $revDst = Join-Path $run 'service-template-rev'
     $rev = '${WINDOWS_SERVICE_TEMPLATE_REV}'
-    if ($watch.kept) { $rev += ' again kept' } elseif (-not $watch.again -and ($rename.left -or $rename.refused -or $watch.failed)) { $rev += ' again' }
+    $rev += $asks
     [IO.File]::WriteAllText($revTmp, $rev + "\`n", (New-Object Text.UTF8Encoding($false)))
     Move-Item -LiteralPath $revTmp -Destination $revDst -Force
   } catch {}
 }
 $revAsked = ServiceTemplateRev
-if ($revAsked -in '${WINDOWS_SERVICE_TEMPLATE_REV} again', '${WINDOWS_SERVICE_TEMPLATE_REV} again kept') { WriteServiceTemplateRev; $watch.again = $true }
+$watch.again = $revAsked -match '^[3${WINDOWS_SERVICE_TEMPLATE_REV}] again'
+if ($revAsked -eq '${WINDOWS_SERVICE_TEMPLATE_REV} again') { WriteServiceTemplateRev ' again kept' } elseif ($revAsked -eq '${WINDOWS_SERVICE_TEMPLATE_REV} again kept') { WriteServiceTemplateRev '' }
 
 $haveTask = [bool](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue)
 # What the scheduled task runs (registered below): a task running it already is handed over to, not registered anew.
@@ -1222,6 +1230,31 @@ if ($haveTask) {
   } catch {
     Fail ('failed to export existing scheduled task before update: ' + $_.Exception.Message)
   }
+}
+
+# Whether this script may not end the station nor register its task again: the station runs with administrator rights
+# (its task's level) and this script without. Asked of Windows by registering the task as it is: a person who is no
+# administrator may do that for a task of their own, whose level then gives it nothing.
+function LacksRights {
+  if (-not $haveTask -or ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return $false }
+  if ([string](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue).Principal.RunLevel -ne 'Highest') { return $false }
+  try { Register-ScheduledTask -TaskName $task -Xml $prevTaskXml -Force -ErrorAction Stop | Out-Null; return $false } catch { return $true }
+}
+
+# What a run that lacks them leaves for the one that has them, before it ends with 77.
+function AskRights {
+  $adminRun = $true
+  KeepApart $task
+  [Console]::Error.WriteLine(__SAY(cloud.install.win.needsAdmin))
+}
+
+# A handover needs no such rights, but the rename does, and is refused without them. Nothing is handed over yet, and the
+# station runs this again at once, with them: no person is asked, and no turn waits for it. Once an update alone: the run
+# that finds ' again kept' goes on, whatever its rights. Not one a person runs, which has nobody to run it again.
+if ($runId -and -not $joining -and -not $forceRestart -and $revAsked -ne '${WINDOWS_SERVICE_TEMPLATE_REV} again kept' -and @(TasksToRename).Count -gt 0 -and (LacksRights)) {
+  WriteServiceTemplateRev ' again kept'
+  AskRights
+  exit 77
 }
 
 # The runners of this station's agents: each one's process, what it runs, and whether it is held by the station that
@@ -1405,15 +1438,6 @@ function RollbackRestart([string]$why) {
   Fail $why
 }
 
-# Whether this script may not end the station nor register its task again: the station runs with administrator rights
-# (its task's level) and this script without. Asked of Windows by registering the task as it is: a person who is no
-# administrator may do that for a task of their own, whose level then gives it nothing.
-function LacksRights {
-  if (-not $haveTask -or ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { return $false }
-  if ([string](Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue).Principal.RunLevel -ne 'Highest') { return $false }
-  try { Register-ScheduledTask -TaskName $task -Xml $prevTaskXml -Force -ErrorAction Stop | Out-Null; return $false } catch { return $true }
-}
-
 if (-not $handed) {
   if (-not $swap.done -and $forceRestart -and (Test-Path -LiteralPath $version)) {
     $newVer = (Get-Content (Join-Path $new 'VERSION') -Raw).Trim()
@@ -1434,13 +1458,10 @@ if (-not $handed) {
   # (updates_station.pion); a station from before does so at its next try. A new release already in place goes back, or
   # the station would take itself for it; not where that one is what runs.
   if (LacksRights) {
-    if ($revAsked -eq '${WINDOWS_SERVICE_TEMPLATE_REV} again') { $watch.kept = $true; WriteServiceTemplateRev }
     $runs = [string](Said).version
     $build = try { [IO.File]::ReadAllText((Join-Path $app 'BUILD')).Trim() } catch { '' }
     if (-not $build -or $runs -ne "0.1.$build") { PutBack (__SAY(cloud.install.win.needsAdmin)) }
-    $adminRun = $true
-    KeepApart $task
-    [Console]::Error.WriteLine(__SAY(cloud.install.win.needsAdmin))
+    AskRights
     exit 77
   }
   # Restarted once no turn runs (at most 10 minutes; it takes no new ones meanwhile), where the launcher drains.
