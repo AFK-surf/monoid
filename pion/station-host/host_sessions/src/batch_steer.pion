@@ -4,6 +4,8 @@ import "sql_db"
 struct WrittenInput {
   seq : Int
   pending : PendingInput
+  // Its own notices are those after this one: those before were given with a write before it, or had been.
+  notices_after : Int64
   text : String
 }
 
@@ -18,10 +20,14 @@ struct SteerQueue {
   mut asking : Bool
   // Whether a message was steered into the turn, on any runtime (sessions_actors `had_steered`); a notice alone is none.
   mut said : Bool
+  // What of it the agent read, each write by itself: all through `read` (a runtime that says how far it read), and those it
+  // named one by one (`echoes`). One before them it never spoke of holds none of them back. `untold`: it read something
+  // since what the turn declared was last let go of for that.
   mut read : Int
-  mut declared_read : Int
   echoes : Map[Int, Bool]
+  mut untold : Bool
   mut text : String
+  mut notices_after : Int64
   mut written : Array[WrittenInput]
   // The tool calls the turn waits on, which a new message moves to the background (message_first.pion).
   mut calls : Array[HeldCall]
@@ -33,32 +39,45 @@ struct SteerQueue {
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, asking: false, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [], lost: "" }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, text: "", notices_after: 0L, written: [], calls: [], lost: "" }
 }
+
+fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
 
 fn Running::refresh_unread(self : Running) -> Unit {
   self.clear_unread()
   for b in self.queue.written { self.mark_unread_deliveries(b.pending.deliveries) }
-  if self.queue.seq > self.queue.read {
+  if !self.queue.was_read(self.queue.seq) {
     match self.pending { Some(p) => self.mark_unread_deliveries(p.deliveries); None => () }
   }
 }
 
-// Keep the head until its transaction succeeds. Later writes are still pending in SQLite.
-// `read` false: marked for the next station alone, its process has yet to read them (written_steers.pion).
-fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, upto : Int, at : Int64, read~ : Bool = true) -> Result[Unit, sql_db::SqlError] {
+// Each write the agent read is delivered, whatever became of those before it: one is kept until its transaction
+// succeeds, and those not read are still pending in SQLite. The station's own notices given with one not read, or
+// refused, stay with that one.
+// `read` false: all of them, marked for the next station alone, its process has yet to read them (written_steers.pion).
+fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at : Int64, read~ : Bool = true) -> Result[Unit, sql_db::SqlError] {
   let q = r.queue
   let mut committed = 0
+  let rest : Array[WrittenInput] = []
   let mut failure : Option[sql_db::SqlError] = None
   for b in q.written {
-    if b.seq > upto { break }
     let p = b.pending
-    let snap_notices = owner.notices.snapshot_through(key, p.notices_upto)
-    let bound_runs = owner.notices.runs_through(key, p.notices_upto)
+    if failure.is_some() || (read && !q.was_read(b.seq)) {
+      rest.push(b)
+      continue
+    }
+    let after = b.notices_after
+    let snap_notices = owner.notices.snapshot_through(key, p.notices_upto, after~)
+    let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
-    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=read && q.exact) {
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=read && q.exact, after~) {
       Ok(v) => v
-      Err(e) => { failure = Some(e); break }
+      Err(e) => {
+        failure = Some(e)
+        rest.push(b)
+        continue
+      }
     }
     owner.failover.spans.sends.written(key, p.deliveries)
     let cmft_frames : Array[CmftFrameToken] = []
@@ -70,8 +89,6 @@ fn commit_written_prefix(db : sql_db::Db, owner : TurnOwner, key : String, r : R
     committed += 1
   }
   if committed > 0 {
-    let rest : Array[WrittenInput] = []
-    for i in committed..<q.written.length() { rest.push(q.written[i]) }
     q.written = rest
     borrow_forget(owner, key)
     clear_failed_input(owner, key)
@@ -104,12 +121,18 @@ fn in_flight_row(run : Option[Running], row : Map[String, base_codec::Json], let
   false
 }
 
-fn fresh_notices(run : Option[Running], notes : Array[InboxNotice]) -> Array[InboxNotice] {
-  let r = match run { Some(v) => v; None => return notes }
+// How far the notices given with what is written go.
+fn SteerQueue::notices_given(self : SteerQueue) -> Int64 {
   let mut upto = 0L
-  for b in r.queue.written {
+  for b in self.written {
     if b.pending.notices_upto > upto { upto = b.pending.notices_upto }
   }
+  upto
+}
+
+fn fresh_notices(run : Option[Running], notes : Array[InboxNotice]) -> Array[InboxNotice] {
+  let r = match run { Some(v) => v; None => return notes }
+  let upto = r.queue.notices_given()
   let out : Array[InboxNotice] = []
   for n in notes { if n.id > upto { out.push(n) } }
   out
@@ -142,6 +165,7 @@ fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : Str
   if !self.input.send("seq:" + seq.to_string() + (if mark == "" { "" } else { " " + mark }) + "\n" + line) { return false }
   q.seq = seq
   q.text = text
+  q.notices_after = q.notices_given()
   true
 }
 
@@ -170,7 +194,7 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       if seq != q.seq { return Ok(false) }
       if let Some(p) = r.pending {
         let kept = if q.exact { written_steers_keep(db, key, turn, p) } else { Ok(()) }
-        q.written.push(WrittenInput::{ seq, pending: p, text: q.text })
+        q.written.push(WrittenInput::{ seq, pending: p, notices_after: q.notices_after, text: q.text })
         r.pending = None
         q.text = ""
         q.message_given()
@@ -178,32 +202,35 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       }
     }
     Rejected => {
-      // (taken up as written by the station before, then heard refused: it goes back as any refused one)
+      if q.was_read(seq) { return Ok(false) }
+      // (taken up as written by the station before, then heard refused: it goes back as any refused one, whatever is
+      // being written meanwhile)
       let rest : Array[WrittenInput] = []
-      if r.pending.is_none() && seq > q.read { for b in q.written { if b.seq != seq { rest.push(b) } } } else { rest.extend(q.written) }
-      if rest.length() < q.written.length() { q.written = rest }
-      else if seq != q.seq || r.pending.is_none() { return Ok(false) }
-      r.pending = None
+      for b in q.written { if b.seq != seq { rest.push(b) } }
+      if rest.length() < q.written.length() { q.written = rest } else {
+        if seq != q.seq || r.pending.is_none() { return Ok(false) }
+        r.pending = None
+      }
       r.steerable = false
       r.refresh_unread()
       return Ok(false)
     }
-    Through => { if seq > q.read { q.read = seq } }
-    Echo => {
-      if seq > q.read { q.echoes.set(seq, true) }
-      while q.echoes.contains(q.read + 1) {
-        q.read += 1
-        let _ = q.echoes.remove(q.read)
-      }
-    }
+    Through => if seq > q.read { q.read = seq; q.untold = true }
+    Echo => if !q.was_read(seq) { q.echoes.set(seq, true); q.untold = true }
   }
-  commit_written_prefix(db, owner, key, r, q.read, at)?
-  if q.read > q.declared_read {
-    q.declared_read = q.read
-    r.refresh_unread()
-    undeclare_read(db, owner, key, turn)
-  }
+  steers_read(db, owner, key, r, at)?
   Ok(should_deliver_after_turn_ack(db, owner, key, r))
+}
+
+// What the agent read delivered, and what the turn declared before it did let go of.
+fn steers_read(db : sql_db::Db, owner : TurnOwner, key : String, r : Running, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  commit_read_steers(db, owner, key, r, at)?
+  if r.queue.untold {
+    r.queue.untold = false
+    r.refresh_unread()
+    undeclare_read(db, owner, key, r.turn)
+  }
+  Ok(())
 }
 
 fn undeclare_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {

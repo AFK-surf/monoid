@@ -57,7 +57,7 @@ fn CodexLink::over(self : CodexLink, io : AgentIo, link : RunnerSocket) -> Agent
 fn codex_steer_out(state : CodexState, turn : ThreadTurn) -> Bool {
   for id in state.pending.keys() {
     match state.pending[id] {
-      Steer(t, _, _, seq) | Accepted(t, _, seq) if seq >= 0 && t.request.input.turn == turn.request.input.turn => return true
+      Steer(t, _, _, _) | Accepted(t, _, _) if t.request.input.turn == turn.request.input.turn => return true
       _ => ()
     }
   }

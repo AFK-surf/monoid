@@ -182,7 +182,7 @@ test "batch steer hold: Claude waits for whole line plus split requesting line b
   claude_split_requesting_case("{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"thinking\"}\n{\"type\":\"system\",\"subtype\":\"status\",\"status\":\"requesting\"}")
 }
 
-test "batch steer hold: Codex waits for contiguous echoes and a failed commit retains the unread batch" (w : World) {
+test "batch steer hold: Codex echoes settle each batch by itself and a failed commit retains the unread batch" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = station_sys::tmpdir() + "/batch-echo-" + clock_monotonic_us().to_string()
@@ -203,10 +203,10 @@ test "batch steer hold: Codex waits for contiguous echoes and a failed commit re
     debug_assert(!run.steer_direct(user_line("direct"), 1300L))
   }
   debug_assert(batch_receipt(db, owner, key, "turn-1", 2, BatchReceipt::Echo, 1400L).is_ok())
-  debug_assert(run.queue.read == 0 && run.queue.written.length() == 2)
+  debug_assert(run.queue.read == 0 && run.queue.written.length() == 1 && run.queue.written[0].seq == 1, "the one before it waits on, it does not")
   debug_assert(db.exec("CREATE TRIGGER fail_batch BEFORE UPDATE OF delivered_at ON deliveries BEGIN SELECT RAISE(ABORT,'blocked'); END").is_ok())
   debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Echo, 1500L) is Err(_))
-  debug_assert(run.has_unread_in(2L) && run.queue.written.length() == 2)
+  debug_assert(run.has_unread_in(2L) && run.queue.written.length() == 1)
   debug_assert(db.exec("DROP TRIGGER fail_batch").is_ok())
   debug_assert(batch_receipt(db, owner, key, "turn-1", 1, BatchReceipt::Echo, 1600L).is_ok())
   debug_assert(!run.unread && run.queue.written.length() == 0)
@@ -229,7 +229,7 @@ test "batch steer hold: Vibe takeover retains each written input and old aggrega
     let marks = [InputMark::{ letter: false, thread: base_codec::json_int(i), n: base_codec::json_int(1) }]
     run.mark_unread_deliveries(marks)
     let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "batch" }
-    run.queue.written.push(WrittenInput::{ seq: i, pending, text: "" })
+    run.queue.written.push(WrittenInput::{ seq: i, notices_after: 0L, pending, text: "" })
   }
   let handed : Map[String, String] = Map::new()
   handed.set(key, run.turn)
@@ -257,9 +257,7 @@ test "batch steer hold: Vibe takeover retains each written input and old aggrega
     let frame = sched_j("{\"params\":{\"sessionId\":\"vibe-session\",\"deliveryId\":\"vibe:" + i.to_string() + "\"}}")
     vibe_handle_steered_notif(process, input, frame, "vibe-session", 4, -1L, pending)
     let reports = rdl_drain_requests(input.sessions)
-    if i == 2 { debug_assert(reports.length() == 0) } else {
-      debug_assert(reports.length() == 1 && reports[0] is SteerReceipt(_, _, 2, Through))
-    }
+    debug_assert(reports.length() == 1 && (match reports[0] { SteerReceipt(_, _, seq, Echo) => seq == i; _ => false }), "each is read by itself")
   }
   let (_, _, unread, marks) = restore_vibe_handover_refs(agent, run.turn)
   debug_assert(unread && marks.length() == 2)

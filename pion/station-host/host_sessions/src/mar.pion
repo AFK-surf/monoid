@@ -80,7 +80,8 @@ fn MarLink::status(self : MarLink, input : RunnerInput, result : b::Json, batche
   let last = parse_strict_nonneg_i64(field(prop(result,"last_input_receipt"),"input_id")).unwrap_or(0L)
   let read = parse_strict_nonneg_i64(field(result,"last_consumed_input_id")).unwrap_or(0L)
   if last > self.last { self.last = last }
-  if read > self.read && (taken_up || prop(result,"active_turn") is Obj(_)) {
+  // (what the station before wrote may be told of after MAR said how far it read: settled by what is in it, not by a step)
+  if taken_up || prop(result,"active_turn") is Obj(_) {
     let mut upto = 0
     let done : Array[Int64] = []
     for id in batches.keys() {
@@ -91,7 +92,7 @@ fn MarLink::status(self : MarLink, input : RunnerInput, result : b::Json, batche
     }
     for id in done { let _ = batches.remove(id) }
     if upto > 0 {
-      self.read = read
+      if read > self.read { self.read = read }
       if !input.receipt(upto, BatchReceipt::Through) { return Err("station stopped") }
       return Ok(())
     }

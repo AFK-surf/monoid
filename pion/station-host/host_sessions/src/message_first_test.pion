@@ -98,7 +98,7 @@ fn mf_running(owner : TurnOwner, runtime : String, profile~ : String = "cc", unr
 }
 
 fn mf_unread(run : Running) -> Unit {
-  run.queue.written.push(WrittenInput::{ seq: 1, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
 }
 
 fn mf_answer(text : String, error : Bool) -> host_http::Reply {

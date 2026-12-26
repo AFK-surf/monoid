@@ -281,7 +281,7 @@ fn codex_prompt(write : (String) -> Result[Unit,String], state : CodexState, tur
   let original = UserInput::from_json(turn.request.prompt)?
   let preface = if turn.fresh { codex_fresh_preface(state,turn) } else { "" }
   let text = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(preface+prompt_text(original.message)))])
-  let fields : Array[(String,base_codec::Json)] = [("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([text]))]
+  let fields : Array[(String,base_codec::Json)] = [("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([text])),("clientUserMessageId",base_codec::json_str(codex_client_id(state.next_id)))]
   match base_codec::json_parse(turn.request.service_tier) { Ok(t) => fields.push(("serviceTier",t)); Err(_) => () }
   codex_mark(state,input.mark,preface+prompt_text(original.message))
   codex_send(write,state,"turn/start",base_codec::json_obj(fields),Answer::Started(turn))
@@ -387,17 +387,19 @@ fn codex_user_message(state : CodexState, params : base_codec::Json) -> Unit {
     _ => ""
   }
   if text == "" { return }
-  // Echoes have no request id. For equal text consume the earliest
-  // unmatched steer, even when its RPC answer is still in flight.
+  // By the request it says it is of. One from a Codex that names none is by its text, for equal text the earliest
+  // unmatched steer's, even when its RPC answer is still in flight.
+  let named = codex_echo_of(field(prop(params, "item"), "clientId"))
   let mut first = -1
   for id in state.pending.keys() {
+    if named.is_some() && named != Some(id) { continue }
     if first >= 0 && id >= first { continue }
     let (t, expected) = match state.pending[id] {
       Steer(t, expected, false, _) => (t, expected)
       Accepted(t, expected, _) => (t, expected)
       _ => continue
     }
-    if t.thread_id == tid && t.turn_id == remote && codex_same_text(expected, text) { first = id }
+    if t.thread_id == tid && t.turn_id == remote && (named.is_some() || codex_same_text(expected, text)) { first = id }
   }
   if first < 0 { return }
   match state.pending[first] {
@@ -405,7 +407,7 @@ fn codex_user_message(state : CodexState, params : base_codec::Json) -> Unit {
     Accepted(t, _, seq) => {
       let _ = state.pending.remove(first)
       let input = t.request.input
-      if seq >= 0 { let _ = input.receipt(seq, BatchReceipt::Echo) }
+      let _ = input.receipt(seq, BatchReceipt::Echo)
     }
     _ => ()
   }
@@ -620,7 +622,7 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
   match answer {
     // (its answer again: one taken up from the station before, codex_marks.pion)
     Accepted(turn, _, seq) => {
-      if matches_null(prop(frame,"error")) { state.pending.set(id, answer) } else if seq >= 0 { codex_steer_refused(state, turn, prop(frame,"error"), seq) }
+      if matches_null(prop(frame,"error")) { state.pending.set(id, answer) } else { codex_steer_refused(state, turn, prop(frame,"error"), seq) }
       Ok(())
     }
     Steer(turn, text, seen, seq) => {
@@ -843,7 +845,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
                 Err(_) => line
               }
               let item = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(steer_text))])
-              let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([item])),("expectedTurnId",base_codec::json_str(turn.turn_id))])
+              let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([item])),("expectedTurnId",base_codec::json_str(turn.turn_id)),("clientUserMessageId",base_codec::json_str(codex_client_id(state.next_id)))])
               codex_mark(state,steer_mark(raw),steer_text)
               codex_send(io.write,state,"turn/steer",params,Answer::Steer(turn, steer_text, false, seq))?
             }

@@ -143,8 +143,10 @@ fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : 
   let watch = CodexLink::{ lost: false, closed: false }
   let io = watch.over(link_io(w, link), link)
   let on_log = fn(msg : String) -> Unit { io_eprintln(w, msg) }
-  codex_marks_ask(w, account, state, run, link)
-  let result = codex_actor_loop_on(io, account, state, first, run, on_log~, renewals=leaving)
+  let result = match codex_marks_ask(w, account, state, run, link) {
+    Ok(_) => codex_actor_loop_on(io, account, state, first, run, on_log~, renewals=leaving)
+    Err(why) => Err(why)
+  }
   // (its connection lost as it was let go: its turns go on in it for the next process all the same)
   let lost = watch.lost && result.is_err() && !host_runtime::cancelled(account.leave)
   let result = if lost { codex_link_lost(w, account, state, run, link, watch, runners, result) } else { result }

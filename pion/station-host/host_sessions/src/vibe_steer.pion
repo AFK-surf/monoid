@@ -9,27 +9,19 @@ struct VibePendingSteer {
 }
 
 fn drain_vibe_pending_reads(p : AcpProcess, input : RunnerInput) -> Unit {
-  let mut drop = 0
-  while drop < p.warm.vibe_pending_reads.length() && p.warm.vibe_pending_reads[drop].1 {
-    drop += 1
-  }
-  if drop == 0 { return }
-  let mut upto = 0
-  for i in 0..<drop {
-    let id = p.warm.vibe_pending_reads[i].0
-    upto = p.warm.vibe_sequences.get(id).unwrap_or(0)
-    let _ = p.warm.vibe_sequences.remove(id)
-  }
+  // (each by itself: Vibe may yet refuse one before it, or never speak of it)
   let rest : Array[(String, Bool)] = []
-  for i in drop..<p.warm.vibe_pending_reads.length() {
-    rest.push(p.warm.vibe_pending_reads[i])
+  let read : Array[Int] = []
+  for r in p.warm.vibe_pending_reads {
+    if !r.1 { rest.push(r); continue }
+    read.push(p.warm.vibe_sequences.get(r.0).unwrap_or(0))
+    let _ = p.warm.vibe_sequences.remove(r.0)
   }
+  if read.length() == 0 { return }
   p.warm.vibe_pending_reads = rest
-  if upto > 0 {
-    let _ = input.receipt(upto, BatchReceipt::Through)
-  } else if p.warm.vibe_pending_reads.length() == 0 {
-    let _ = input.report(Request::Read(input.key, input.turn))
-  }
+  let mut unnumbered = false
+  for seq in read { if seq > 0 { let _ = input.receipt(seq, BatchReceipt::Echo) } else { unnumbered = true } }
+  if unnumbered && rest.length() == 0 { let _ = input.report(Request::Read(input.key, input.turn)) }
 }
 
 fn vibe_init_pending_steers(p : AcpProcess, prompt : String) -> Map[String, VibePendingSteer] {
@@ -151,7 +143,7 @@ fn vibe_marks_taken(p : AcpProcess, input : RunnerInput, raw : String) -> Bool {
   let taken = match taken_of(raw) { Some(t) => t; None => return false }
   for t in taken {
     if t.seq <= 0 { continue }
-    if !t.id.starts_with("vibe:") { let _ = input.receipt(t.seq, BatchReceipt::Through); continue }
+    if !t.id.starts_with("vibe:") { let _ = input.receipt(t.seq, BatchReceipt::Echo); continue }
     p.warm.vibe_sequences.set(t.id, t.seq)
     p.warm.vibe_pending_reads.push((t.id, false))
   }

@@ -3,8 +3,10 @@ import "crypto"
 import "host_runtime"
 
 // What a Codex app-server was written, named to its runner by the request's id and its text (written_marks.pion): Codex
-// says it accepted a message by the first, and that it read it by the second alone. A station taking the app-server up
-// reads its output from where the turn began, so each echo comes again, those of what was read long ago too.
+// says it accepted a message by the first, and as it read it echoes it under the id its request gave it, which is made of
+// the first (`codex_client_id`). A Codex from before echoes the text alone. A station taking the app-server up reads its
+// output on from what the one before acknowledged, whether that one was stopped or killed: what was read by then is not
+// echoed again, but what was delivered as it was written, or handed over unread, may be yet.
 
 // A text as a mark says it: never the words themselves.
 fn codex_text_name(text : String) -> String { "sha256:" + crypto::sha256_hex(text.to_bytes()) }
@@ -12,33 +14,52 @@ fn codex_text_name(text : String) -> String { "sha256:" + crypto::sha256_hex(tex
 // Whether `text` is what was expected, by itself or by its name.
 fn codex_same_text(expected : String, text : String) -> Bool { expected == text || (expected.starts_with("sha256:") && expected == codex_text_name(text)) }
 
+let CODEX_CLIENT_ID : String = "station:"
+
+fn codex_client_id(request : Int) -> String { CODEX_CLIENT_ID + request.to_string() }
+
+// The request an echo says it is of: none by a Codex that names none, -1 for one the station did not give.
+fn codex_echo_of(client : String) -> Option[Int] {
+  if client == "" { return None }
+  if !client.starts_with(CODEX_CLIENT_ID) { return Some(-1) }
+  Some(parse_pos_int(client.slice(CODEX_CLIENT_ID.length(), client.length())).unwrap_or(-1))
+}
+
 // The next request (`state.next_id`) named to the runner by `mark`, "" for one with nothing to give again.
 fn codex_mark(state : CodexState, mark : String, text : String) -> Unit {
   if mark != "" { (state.waits.mark)(mark_known(mark, state.next_id.to_string(), text=codex_text_name(text))) }
 }
 
-// `raw` if it says what the station before wrote into `turn`: each waits for its echo, as one accepted here does. One
-// settled (`seq` -1) only takes its own echo, where a later one waits for the same words. Any other `raw` is a steer.
+// `raw` if it says what the station before wrote into `turn`: each waits for its echo, as one accepted here does. Where
+// the same words were written before it and are settled, an echo of the words alone may be of those: it then waits for one
+// that names it, and is given again if none comes. Any other `raw` is a steer.
 fn codex_marks_taken(state : CodexState, turn : ThreadTurn, raw : String) -> Bool {
   let taken = match taken_of(raw) { Some(t) => t; None => return false }
   for i in 0..<taken.length() {
     let t = taken[i]
     let id = match parse_pos_int(t.id) { Some(n) => n; None => continue }
-    let mut echoed = t.seq > 0
-    for j in (i + 1)..<taken.length() { if taken[j].seq > 0 && taken[j].text == t.text { echoed = true } }
-    if echoed && t.text != "" && !state.pending.contains(id) { state.pending.set(id, Answer::Accepted(turn, t.text, if t.seq > 0 { t.seq } else { -1 })) }
+    if t.seq <= 0 || t.text == "" || state.pending.contains(id) { continue }
+    let mut twice = false
+    for j in 0..<i { if taken[j].seq <= 0 && taken[j].text == t.text { twice = true } }
+    state.pending.set(id, Answer::Accepted(turn, if twice { "" } else { t.text }, t.seq))
   }
   true
 }
 
 // The turns followed on the runner `link` told what it took for them, before its output is read on. One not told (the
-// station stopping, its connection gone) is followed all the same.
-fn codex_marks_ask(w : World, account : AccountRunner, state : CodexState, run : CodexRun, link : RunnerSocket) -> Unit {
+// station stopping) is followed all the same. Err: its runner makes no sense, and its turns end with that as they would
+// on any other such output, so nothing waits for an answer to an ask that never went.
+fn codex_marks_ask(w : World, account : AccountRunner, state : CodexState, run : CodexRun, link : RunnerSocket) -> Result[Unit, String] {
   state.waits.mark = fn(m : String) -> Unit { link.mark = m }
-  if run.followed.length() == 0 { return }
+  if run.followed.length() == 0 { return Ok(()) }
   let inputs : Array[RunnerInput] = []
   for f in run.followed { inputs.push(f.0.input) }
-  if let Ok(told) = written_marks_ask(w, link, inputs, account.stop, account.leave) {
-    for i in 0..<told.length() { run.followed[i] = (CodexTurn::{ ..run.followed[i].0, input: told[i] }, run.followed[i].1) }
+  match written_marks_ask(w, link, inputs, account.stop, account.leave) {
+    Ok(told) => { for i in 0..<told.length() { run.followed[i] = (CodexTurn::{ ..run.followed[i].0, input: told[i] }, run.followed[i].1) } }
+    Err(why) => if !host_runtime::cancelled(account.stop) && !host_runtime::cancelled(account.leave) {
+      for f in run.followed { codex_follow(state, run, f.0, f.1) }
+      return Err(why)
+    }
   }
+  Ok(())
 }

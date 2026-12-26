@@ -161,7 +161,7 @@ let STEER_FIRST : String = "first"
 // Whether `run` has nothing unread in its process but what `p` names. (A station from before names nothing it writes: with
 // one of its messages there too, a reply may be to the other.)
 fn written_only(run : Running, p : PendingInput) -> Bool {
-  let named = Running::{ ..run, queue: SteerQueue::{ ..steer_queue("claude"), written: [WrittenInput::{ seq: 0, pending: p, text: "" }] } }
+  let named = Running::{ ..run, queue: SteerQueue::{ ..steer_queue("claude"), written: [WrittenInput::{ seq: 0, notices_after: 0L, pending: p, text: "" }] } }
   for b in run.queue.written {
     for r in written_refs(b.pending) {
       let row : Map[String, base_codec::Json] = Map::new()
@@ -229,7 +229,7 @@ fn written_marks_taken(db : sql_db::Db, key : String, run : Running, marks : Str
     let waits = p.deliveries.length() + p.choices.length() > 0
     if waits {
       seq += 1
-      batches.push(WrittenInput::{ seq, pending: p, text: field(mine[i], "text") })
+      batches.push(WrittenInput::{ seq, notices_after: 0L, pending: p, text: field(mine[i], "text") })
       if !first && p.deliveries.length() > 0 { steered = true }
     }
     taken.push(MarkTaken::{ seq: if waits { seq } else { 0 }, first, id: field(mine[i], "id"), text: field(mine[i], "text") })
