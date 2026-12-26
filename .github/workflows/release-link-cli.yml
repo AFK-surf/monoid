@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PION_REV: d30f82ae197dc7b76c1d717b56c260d84635e8c0
+  PION_REV: 8c7aadec8f48d11bcf1f53f4cfabbd7c66472b07
 
 jobs:
   build:
@@ -90,13 +90,13 @@ jobs:
 
       - name: Fetch the pinned pionc
         id: pionc
-        uses: AFK-surf/pion/.github/actions/setup-pion@d30f82ae197dc7b76c1d717b56c260d84635e8c0
+        uses: AFK-surf/pion/.github/actions/setup-pion@8c7aadec8f48d11bcf1f53f4cfabbd7c66472b07
         with:
           mode: fetch
           pion-rev: ${{ env.PION_REV }}
           toolchain-sha256: |
-            linux-x86_64 c4249a4332bd4a20dfa9b9639a513c8141b041fdb704f951f98749d8bc6dc692
-            darwin-arm64 d0bc0bb6757aa3719ee4be174f116ecf3849b9ba2ee0c17b452b114a652a3b49
+            linux-x86_64 02819a19d0b0460d18b84bd88f053d4ba0cb443d3c3903c7c3afd7d40e7fdb23
+            darwin-arm64 c511bed343121b74e4baa8dbf8b781bae3ac608a48ee4a01bfc353ff37aa14aa
 
       - name: Require the pinned pionc
         shell: bash
@@ -645,7 +645,9 @@ jobs:
           ```
           NOTES_EOF
           sed -e "s/__VERSION__/$VERSION/g" -e "s/__TAG__/$tag/g" "$notes.tmpl" > "$notes"
-          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+          # (the tag goes on the newest main, not on $GITHUB_SHA: when a workflow changed on main during the run, GitHub refuses
+          # this token a tag on the older commit. What was built is said by commit_sha, in the other repository.)
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target main --prerelease --latest=false \
             --title "monoid-link command line $VERSION" \
             --notes-file "$notes" \
             monoid-link-* SHA256SUMS THIRD_PARTY_NOTICES.txt
