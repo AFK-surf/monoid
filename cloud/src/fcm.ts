@@ -64,7 +64,7 @@ export async function fcmPush(account: ServiceAccount, token: string, data: Reco
       body,
     });
     if (response.ok) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       return "sent";
     }
     const text = await response.text().catch(() => "");

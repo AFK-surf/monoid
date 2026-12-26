@@ -100,19 +100,27 @@ const VAPID_TTL_SEC = 12 * 60 * 60;
 /** The `Authorization` of a push to `endpoint` (RFC 8292): an ES256 JWT for its origin, kept until an hour before it ends. */
 export async function vapidAuthorization(vapid: Vapid, endpoint: string, now = Math.floor(Date.now() / 1000)): Promise<string> {
   const aud = new URL(endpoint).origin;
-  const cacheKey = `${vapid.publicKey}|${aud}`;
+  const cacheKey = `${aud}\0${vapid.publicKey}\0${vapid.privateKey}\0${vapid.subject}`;
   let token = tokens.get(cacheKey);
   if (!token || token.until <= now) {
-    let key = signingKeys.get(vapid.publicKey);
+    const signingKeyId = `${vapid.publicKey}\0${vapid.privateKey}`;
+    let key = signingKeys.get(signingKeyId);
     if (!key) {
       key = crypto.subtle.importKey("jwk", jwk(fromB64url(vapid.publicKey), fromB64url(vapid.privateKey)), { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
-      signingKeys.set(vapid.publicKey, key);
+      signingKeys.set(signingKeyId, key);
+    }
+    let cryptoKey: CryptoKey;
+    try {
+      cryptoKey = await key;
+    } catch (error) {
+      if (signingKeys.get(signingKeyId) === key) signingKeys.delete(signingKeyId);
+      throw error;
     }
     const exp = now + VAPID_TTL_SEC;
     const part = (value: unknown) => toB64url(encoder.encode(JSON.stringify(value)));
     const input = `${part({ typ: "JWT", alg: "ES256" })}.${part({ aud, exp, sub: vapid.subject })}`;
     // WebCrypto's ECDSA signature is r || s, which is what JWS wants.
-    const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, await key, encoder.encode(input)));
+    const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, cryptoKey, encoder.encode(input)));
     token = { value: `${input}.${toB64url(signature)}`, until: exp - 60 * 60 };
     tokens.set(cacheKey, token);
   }
@@ -164,7 +172,7 @@ export async function webPush(vapid: Vapid, subscription: WebSubscription, paylo
     },
     body,
   });
-  await response.body?.cancel();
+  await response.body?.cancel().catch(() => {});
   if (response.status === 404 || response.status === 410) return "gone";
   if (response.ok) return "sent";
   console.warn(`web push to ${new URL(subscription.endpoint).origin}: ${response.status}`);
