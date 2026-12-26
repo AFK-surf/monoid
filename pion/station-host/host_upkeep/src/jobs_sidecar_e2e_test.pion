@@ -366,9 +366,9 @@ test "jobs_sidecar e2e: delta rows, wake threshold, overflow, dense cap, drift f
   sc_r.close()
   let sc_corrupt = match sql_db::Db::attach_isolated(sc_path, 250) { Ok(d) => d; Err(e) => panic(e.message) }
   debug_assert(
-    sc_corrupt.run("UPDATE postings SET data = X'01020304050607' WHERE rowid >= 0 OR 1 = 1", []).is_ok() ||
-    sc_corrupt.exec("UPDATE postings SET data = X'01020304050607'").is_ok(),
-    "corrupt postings",
+    sc_corrupt.run("UPDATE active_postings SET data = X'01020304050607' WHERE rowid >= 0 OR 1 = 1", []).is_ok() ||
+    sc_corrupt.exec("UPDATE active_postings SET data = X'01020304050607'").is_ok(),
+    "corrupt active_postings",
   )
   let _ = sc_corrupt.wal_checkpoint_truncate()
   sc_corrupt.close()
