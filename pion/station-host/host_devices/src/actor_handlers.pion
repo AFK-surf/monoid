@@ -227,7 +227,6 @@ fn handle_command(
       }
     }
     DeviceCommand::FinishPhoneSend(tid) => { let _ = sends.remove(tid) }
-    DeviceCommand::ActivePhoneSendCount(reply) => { let _ = reply.send(sends.length()) }
     DeviceCommand::RegisterRig(rig_id, workspace, owner, person, mode, held, reply) => {
       rigs.set(rig_map_key(workspace, rig_id), RigState::new(rig_id, workspace, owner, person, mode, held))
       rig_cloud_revoke_resync(store, rigs, rig_mod, rig_reqs, now_ms)
