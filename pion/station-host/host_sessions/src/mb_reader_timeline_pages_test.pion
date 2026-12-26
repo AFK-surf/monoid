@@ -1,0 +1,482 @@
+// Every way a page of a session's history is asked for, in each language and in none: the transcripts are written here,
+// and the answers (`TLP_WANT`) are those the last Node station's reader gave of the same files.
+
+import "base_codec"
+import "builders_core"
+import "host_native"
+import "host_shim"
+import "reader_data"
+import "readops_core"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+import "transcript_io"
+
+let TLP_KEYS : Array[String] = ["long", "chain", "packed", "old", "unwritten", "fresh", "back", "missing"]
+
+/// The pages asked, as their arguments; a bare number is one given as a number, which is none of these.
+let TLP_PAGES : Array[String] = [
+  "{}",
+  "{\"before\":\"50\",\"limit\":\"10\"}",
+  "{\"before\":\"900\",\"limit\":\"300\",\"brief\":\"1\"}",
+  "{\"limit\":\"0\"}",
+  "{\"limit\":\"5000\"}",
+  "{\"before\":\"1200\",\"limit\":\"5000\"}",
+  "{\"after\":\"0\",\"limit\":\"5000\"}",
+  "{\"before\":\"+12\",\"limit\":\"007\"}",
+  "{\"before\":\"99999999999999999999999\"}",
+  "{\"before\":\"abc\",\"limit\":\"-3\"}",
+  "{\"after\":\"0\",\"limit\":\"5\"}",
+  "{\"after\":\"260\",\"brief\":\"1\"}",
+  "{\"after\":\"1000000\"}",
+  "{\"from\":\"0\",\"to\":\"9\"}",
+  "{\"from\":\"250\",\"to\":\"270\",\"brief\":\"1\"}",
+  "{\"from\":\"5\",\"to\":\"2000\"}",
+  "{\"from\":\"20\"}",
+  "{\"from\":\"40\",\"to\":\"3\"}",
+  "{\"from\":\"18446744073709551615\",\"to\":\"18446744073709551615\"}",
+  "{\"before\":5}",
+  "{\"limit\":5}",
+]
+
+/// Where the reading of each key's transcripts stands: of each file its entries and bytes, the start of a line still being
+/// written, its scripts with no answer yet, and whether it is put away.
+let TLP_STATES : Array[String] = [
+  "200 /transcripts/claude/-w-long/c1.jsonl claude 1293@2937844 partial:eyJ0eXBlIjoiYXNzaXN0YW50IiwidGltZXN0YW1w open:0 plain;",
+  "200 /transcripts/claude/-w-chain/c-old.jsonl claude 36@24394 partial: open:0 plain; /homes/own/sessions/2026/11/09/rollout-2026-11-09T00-00-00-x-new.jsonl codex 925@108711 partial: open:40 plain;",
+  "200 /transcripts/claude/-w-packed/c2.jsonl claude 535@511511 partial: open:0 packed;",
+  "200 /transcripts/claude/-w-old/c3.jsonl claude 254@232585 partial: open:0 packed;",
+  "200",
+  "200 none",
+  "200 /transcripts/claude/-w-back/c6.jsonl claude 22@11871 partial: open:0 plain; /transcripts/claude/-w-back/c5.jsonl claude 18@9258 partial: open:0 plain;",
+  "404 unknown session missing",
+]
+
+/// Of each key, what each of `TLP_PAGES` is answered (`tlp_told`), the same in every language.
+let TLP_WANT : Array[Array[String]] = [
+  // long
+  [
+    "0+0/1293 b6af7e65ca85",
+    "40+10/1293 4db38979d214",
+    "600+300/1293 5c7b3ad49cab",
+    "0+0/1293 b6af7e65ca85",
+    "0+0/1293 b6af7e65ca85",
+    "200+1000/1293 b3753e688db3",
+    "1+1000/1293 f7e8b7b10056",
+    "5+7/1293 d59276b7c00e",
+    "0+0/1293 b6af7e65ca85",
+    "0+0/1293 b6af7e65ca85",
+    "1+5/1293 a0b41c4e8258",
+    "261+200/1293 41182872cd2c",
+    "1293+0/1293 ba620778ba2a",
+    "0+10/1293 15a783f76e35",
+    "250+21/1293 17771bdbc6cc",
+    "5+1000/1293 274114c1f0ba",
+    "0+0/1293 b6af7e65ca85",
+    "40+0/1293 93b2c326a510",
+    "18446744073709552000+0/1293 e24b225bc454",
+    "500 text.replace is not a function",
+    "500 text.replace is not a function",
+  ],
+  // chain
+  [
+    "0+0/961 6a9c2288c6b8",
+    "40+10/961 cf81101bef12",
+    "600+300/961 6a20e0c8581c",
+    "0+0/961 6a9c2288c6b8",
+    "0+0/961 6a9c2288c6b8",
+    "0+961/961 3076baf17d73",
+    "1+960/961 0de0621bc2a1",
+    "5+7/961 64a6f0edfe68",
+    "0+0/961 6a9c2288c6b8",
+    "0+0/961 6a9c2288c6b8",
+    "1+5/961 47ee58f989aa",
+    "261+200/961 0b64d6c457c7",
+    "961+0/961 76ad3a6a3048",
+    "0+10/961 151c405303f5",
+    "250+21/961 c74a17d97c74",
+    "5+956/961 426882ff8501",
+    "0+0/961 6a9c2288c6b8",
+    "40+0/961 561af43028b7",
+    "18446744073709552000+0/961 243e96d9edf7",
+    "500 text.replace is not a function",
+    "500 text.replace is not a function",
+  ],
+  // packed
+  [
+    "0+0/535 4734ea52d6b6",
+    "40+10/535 7c323c5e62da",
+    "235+300/535 e0dbb6512930",
+    "0+0/535 4734ea52d6b6",
+    "0+0/535 4734ea52d6b6",
+    "0+535/535 a9826659bb71",
+    "1+534/535 f2d589e0f21a",
+    "5+7/535 6710284dc05e",
+    "0+0/535 4734ea52d6b6",
+    "0+0/535 4734ea52d6b6",
+    "1+5/535 f0fc9688a26f",
+    "261+200/535 e464246ce953",
+    "535+0/535 1f7cd9a7a236",
+    "0+10/535 fb9f9ccce28a",
+    "250+21/535 0fbdd8ec5277",
+    "5+530/535 b4fb59d68dd9",
+    "0+0/535 4734ea52d6b6",
+    "40+0/535 af750dd1fc55",
+    "18446744073709552000+0/535 0163aa1fadc9",
+    "500 text.replace is not a function",
+    "500 text.replace is not a function",
+  ],
+  // old
+  [
+    "0+0/254 62924bef4fad",
+    "40+10/254 e9aa00b53ce5",
+    "0+254/254 9ae9023f3085",
+    "0+0/254 62924bef4fad",
+    "0+0/254 62924bef4fad",
+    "0+254/254 c987b4c7fdbb",
+    "1+253/254 a57b0d1de278",
+    "5+7/254 9ab645e1cc84",
+    "0+0/254 62924bef4fad",
+    "0+0/254 62924bef4fad",
+    "1+5/254 8aee3870465d",
+    "254+0/254 c4b76a57cb59",
+    "254+0/254 c4b76a57cb59",
+    "0+10/254 0464a8834a82",
+    "250+4/254 eed0d6e2c735",
+    "5+249/254 b3d6d91b3ce1",
+    "0+0/254 62924bef4fad",
+    "40+0/254 65622662d228",
+    "18446744073709552000+0/254 18ad4ba04d16",
+    "500 text.replace is not a function",
+    "500 text.replace is not a function",
+  ],
+  // unwritten
+  [
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "250+0/0 afc33ba49521",
+    "5+0/0 476671dea82d",
+    "0+0/0 d1c25aa512e4",
+    "40+0/0 5898940d4660",
+    "18446744073709552000+0/0 2a6d0b5e441b",
+    "500 text.replace is not a function",
+    "500 text.replace is not a function",
+  ],
+  // fresh
+  [
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "0+0/0 d1c25aa512e4",
+    "500 text.replace is not a function",
+    "500 text.replace is not a function",
+  ],
+  // back
+  [
+    "0+0/40 8a03db89f6c6",
+    "30+10/40 6054e6c682d0",
+    "0+40/40 e667006a6f37",
+    "0+0/40 8a03db89f6c6",
+    "0+0/40 8a03db89f6c6",
+    "0+40/40 cd8d7f9e4dfe",
+    "1+39/40 3d8446833c80",
+    "5+7/40 fd184317a627",
+    "0+0/40 8a03db89f6c6",
+    "0+0/40 8a03db89f6c6",
+    "1+5/40 fff3b21e9732",
+    "40+0/40 16d572093847",
+    "40+0/40 16d572093847",
+    "0+10/40 692d5c810c80",
+    "250+0/40 184e3b72ba7b",
+    "5+35/40 e1d4f0cff890",
+    "0+0/40 8a03db89f6c6",
+    "40+0/40 16d572093847",
+    "18446744073709552000+0/40 b6bca2bc8807",
+    "500 text.replace is not a function",
+    "500 text.replace is not a function",
+  ],
+  // missing
+  [
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "404 unknown session missing",
+    "500 text.replace is not a function",
+    "500 text.replace is not a function",
+  ],
+]
+
+fn tlp_rep(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n { sb.write_string(s) }
+  sb.to_string()
+}
+
+fn tlp_line(who : String, message : String) -> String {
+  "{\"type\":\"" + who + "\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"message\":{" + message + "}}\n"
+}
+
+fn tlp_said(text : String, id : String) -> String {
+  tlp_line("assistant", "\"id\":\"" + id + "\",\"content\":[{\"type\":\"text\",\"text\":\"" + text + "\"}]")
+}
+
+fn tlp_call(id : String, name : String, input : String) -> String {
+  tlp_line("assistant", "\"id\":\"" + id + "\",\"content\":[{\"type\":\"tool_use\",\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"input\":" + input + "}]")
+}
+
+fn tlp_answer(id : String, content : String, failed : Bool) -> String {
+  tlp_line("user", "\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"" + id + "\",\"content\":\"" + content + "\",\"is_error\":" + failed.to_string() + "}]")
+}
+
+/// Claude Code's lines: calls and their answers (long, a post's, a failure), thoughts, words, a person, and lines that
+/// are no record.
+fn tlp_claude(n : Int, tag : String) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<n {
+    let s = i.to_string()
+    let before = (i - 1).to_string()
+    out.push(match i % 9 {
+      0 => tlp_call(tag + "c" + s, "Bash", "{\"command\":\"echo " + tlp_rep("x", i % 700) + "\",\"description\":\"Step " + s + "\"}")
+      1 => tlp_answer(tag + "c" + before, "out " + s + " " + tlp_rep("y", i * 31 % 1500), i % 4 == 1)
+      2 => tlp_call(tag + "p" + s, "mcp__stillfail__chat_post", "{\"to\":\"CHAT/1\",\"text\":\"post " + s + " " + tlp_rep("z", 800) + "\"}")
+      3 => tlp_answer(tag + "p" + before, "{\\\"ok\\\":true,\\\"ts\\\":\\\"" + s + ".1\\\",\\\"extra\\\":\\\"" + tlp_rep("w", 900) + "\\\"}", false)
+      4 => tlp_line("assistant", "\"id\":\"" + tag + "t" + s + "\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Thinking about it\\n\\n**Plan** " + s + "\\n" + tlp_rep("t", i * 7 % 900) + "\"}]")
+      5 => tlp_line("user", "\"role\":\"user\",\"content\":\"please " + s + " 中文 " + tlp_rep("é", i % 50) + "\"")
+      6 => "not json at all\n\n{\"type\":\"progress\"}\r\n"
+      _ => tlp_said(s + " " + tlp_rep("s", i * 37 % 3000), tag + "m" + s)
+    })
+  }
+  out
+}
+
+fn tlp_item(payload : String) -> String {
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":" + payload + "}\n"
+}
+
+/// What a script of Codex's code mode gave: words, a command's exit code, or items (it failed, or it printed a call's
+/// result whole: a command that exited 1 or 0, a tool's error, a settled batch, words that only look like one).
+fn tlp_script_output(i : Int) -> String {
+  let s = i.to_string()
+  let items = fn(parts : Array[String]) -> String {
+    let out : Array[String] = []
+    for p in parts { out.push("{\"type\":\"input_text\",\"text\":" + base_codec::json_stringify(base_codec::json_str(p)) + "}") }
+    "[" + out.join(",") + "]"
+  }
+  let done = "Script completed\nWall time 0.1 seconds\nOutput:\n"
+  let failed = "Script failed\nWall time 0.1 seconds\nOutput:\n"
+  match i % 10 {
+    0 => "\"x\\nProcess exited with code 2\""
+    1 => items([failed, "Script error:\nboom " + s])
+    2 => items([done, "{\"status\":\"fulfilled\",\"value\":{\"chunk_id\":\"c" + s + "\",\"exit_code\":1,\"output\":\"\"}}"])
+    3 => items([done, "{\"chunk_id\":\"c" + s + "\",\"exit_code\":0,\"output\":\"ok\"}"])
+    4 => items([done, "{\"status\":\"fulfilled\",\"value\":{\"content\":[{\"type\":\"text\",\"text\":\"unknown task\"}],\"isError\":true}}"])
+    5 => items([done, "a.ts:1: {\"chunk_id\":\"c\",\"exit_code\":1} \"isError\":true"])
+    6 => items([done, "[{\"status\":\"fulfilled\",\"value\":{\"chunk_id\":\"a" + s + "\",\"exit_code\":0}},{\"status\":\"rejected\",\"reason\":{}}]"])
+    7 => "\"tool call error: tool call failed\""
+    8 => items([failed, "{\"chunk_id\":\"a" + s + "\",\"exit_code\":0,\"output\":\"\"}", "Script error:\nTypeError"])
+    _ => "\"done\""
+  }
+}
+
+/// A Codex rollout: words, scripts that are only calls and scripts that do more, some with no output, and plain calls.
+fn tlp_codex(n : Int) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"type\":\"session_meta\",\"timestamp\":\"2026-10-24T00:00:00Z\",\"payload\":{\"id\":\"x-new\"}}\n")
+  for i in 0..<n {
+    let s = i.to_string()
+    let ls = "await tools.exec_command({\"cmd\":\"ls " + s + "\"})"
+    let pwd = "await tools.exec_command({\"cmd\":\"pwd\"})"
+    let script = if i % 7 == 6 { "text(" + ls + "); text(" + pwd + ")" }
+    else if i % 5 == 4 { "const a = " + ls + "; console.log(a)" }
+    else { "const a = " + ls + "; const b = " + pwd + "; console.log(a, b)" }
+    sb.write_string(tlp_item("{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"codex " + s + "\"}]}"))
+    sb.write_string(tlp_item("{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"s" + s + "\",\"input\":" + base_codec::json_stringify(base_codec::json_str(script)) + "}"))
+    if i % 3 != 2 { sb.write_string(tlp_item("{\"type\":\"custom_tool_call_output\",\"call_id\":\"s" + s + "\",\"output\":" + tlp_script_output(i) + "}")) }
+    sb.write_string(tlp_item("{\"type\":\"function_call\",\"name\":\"shell\",\"call_id\":\"f" + s + "\",\"arguments\":\"{\\\"command\\\":[\\\"ls\\\",\\\"" + s + "\\\"]}\"}"))
+    sb.write_string(tlp_item("{\"type\":\"function_call_output\",\"call_id\":\"f" + s + "\",\"output\":\"a b " + s + "\"}"))
+  }
+  sb.to_string()
+}
+
+fn tlp_put_bytes(path : String, parts : Array[Bytes]) -> Unit {
+  let mut size = 0
+  for p in parts { size += p.length() }
+  let whole = Bytes::new(size)
+  let mut at = 0
+  for p in parts { for i in 0..<p.length() { whole[at] = p[i]; at += 1 } }
+  mb_p2_put(path, "")
+  debug_assert(station_sys::write_file_atomic(path, whole), "write " + path)
+}
+
+fn tlp_u32(out : Array[Int], v : Int) -> Unit {
+  for shift in [0, 8, 16, 24] { out.push((v >> shift) & 0xFF) }
+}
+
+/// `lines` put away in `segments` segments, their sizes in a table at the end.
+fn tlp_segments(client : builders_core::ShellClient, path : String, lines : Array[String], segments : Int) -> Unit {
+  let per = (lines.length() + segments - 1) / segments
+  let parts : Array[Bytes] = []
+  let table : Array[Int] = [0x5E, 0x2A, 0x4D, 0x18]
+  tlp_u32(table, segments * 8 + 9)
+  for s in 0..<segments {
+    let sb = StringBuilder::new()
+    for i in s * per..<(s + 1) * per { if i < lines.length() { sb.write_string(lines[i]) } }
+    let raw = sb.to_string().to_bytes()
+    let frame = mb_tl_zstd(client, raw)
+    parts.push(frame)
+    tlp_u32(table, frame.length())
+    tlp_u32(table, raw.length())
+  }
+  tlp_u32(table, segments)
+  for b in [0, 0xB1, 0xEA, 0x92, 0x8F] { table.push(b) }
+  let foot = Bytes::new(table.length())
+  for i in 0..<table.length() { foot[i] = table[i] as Byte }
+  parts.push(foot)
+  tlp_put_bytes(path, parts)
+}
+
+fn tlp_store(data : String, client : builders_core::ShellClient) -> sql_db::Db {
+  mb_p2_put(data + "/config.json", "{\"profiles\":[{\"id\":\"own\",\"home\":\"homes/own\"}]}")
+  let claude = data + "/transcripts/claude/-w-"
+  // Outputs so long that a mark falls by their size, before as many entries as one takes; its last line half written.
+  let long = tlp_claude(296, "l")
+  for i in 0..<60 {
+    let id = "b" + i.to_string()
+    long.push(tlp_call(id, "Bash", "{\"command\":\"cat big\"}"))
+    long.push(tlp_answer(id, tlp_rep("B", 30_000 + i), false))
+  }
+  for x in tlp_claude(1024, "m") { long.push(x) }
+  mb_p2_put(claude + "long/c1.jsonl", long.join("") + tlp_said("half", "h").slice(0, 30))
+  // A Claude Code session, then Codex's.
+  mb_p2_put(claude + "chain/c-old.jsonl", tlp_claude(40, "o").join(""))
+  mb_p2_put(data + "/homes/own/sessions/2026/11/09/rollout-2026-11-09T00-00-00-x-new.jsonl", tlp_codex(120))
+  // Put away in three segments, and whole, before there were segments.
+  tlp_segments(client, claude + "packed/c2.jsonl.zst", tlp_claude(602, "k"), 3)
+  tlp_put_bytes(claude + "old/c3.jsonl.zst", [mb_tl_zstd(client, tlp_claude(286, "d").join("").to_bytes())])
+  // Gone back to the runtime session it ran in first, which is read last.
+  mb_p2_put(claude + "back/c5.jsonl", tlp_claude(20, "f").join(""))
+  mb_p2_put(claude + "back/c6.jsonl", tlp_claude(25, "s").join(""))
+  let db = mb_c_db()
+  mb2_tx(db, fn(tx : sql_db::Db) -> Unit {
+    mb2_exec(tx, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES('long','ember','long','claude','own','/w/long','long',1,1,'c1'),('chain','ember','chain','codex','own','/w/chain','chain',1,1,'x-new'),('packed','ember','packed','claude','own','/w/packed','packed',1,1,'c2'),('old','ember','old','claude','own','/w/old','old',1,1,'c3'),('unwritten','ember','unwritten','claude','own','/w/u','unwritten',1,1,'c4'),('fresh','ember','fresh','claude','own','/w/f','fresh',1,1,NULL),('back','ember','back','claude','own','/w/back','back',1,1,'c5')")
+    mb2_exec(tx, "INSERT INTO runtime_sessions(session_key,id,runtime,profile,at) VALUES('long','c1','claude','own',1),('chain','c-old','claude','own',1),('chain','x-new','codex','own',2),('packed','c2','claude','own',1),('old','c3','claude','own',1),('unwritten','c4','claude','own',1),('back','c5','claude','own',1),('back','c6','claude','own',2)")
+  })
+  db
+}
+
+/// What `reader` answers `op`: its status and text.
+fn tlp_ask(reader : reader_data::Reader, db : sql_db::Db, op : String, key : String, page : String, lang : Option[String]) -> (Int, String) {
+  let args = [("key", base_codec::json_str(key))]
+  if let Some(l) = lang { args.push(("lang", base_codec::json_str(l))) }
+  match base_codec::json_parse(page) {
+    Ok(Obj(fs)) => { for f in fs { args.push(f) } }
+    _ => panic("page " + page)
+  }
+  let asked = base_codec::json_obj([("op", base_codec::json_str(op)), ("args", base_codec::json_obj(args)), ("lang", base_codec::json_str(lang.unwrap_or("zh")))])
+  match reader.answer_in_result(db, op, asked, readops_core::ReadSignals::new()) {
+    Ok(reader_data::ReadResult::PreSerialized(t)) => (200, t)
+    Ok(reader_data::ReadResult::JsonVal(j)) => (200, sql_db::stringify_json(j))
+    Err(readops_core::ReadError::Refused(code, m)) => (code, m)
+    Err(readops_core::ReadError::RefusedCoded(code, m, _)) => (code, m)
+    Err(e) => (500, readops_core::read_error_message(e))
+  }
+}
+
+/// An answer in a line: a refusal's status and words, else where the page starts, how many entries it has, how many
+/// there are in all, and its text's SHA-1.
+fn tlp_told(answer : (Int, String)) -> String {
+  let (code, text) = answer
+  if code != 200 { return code.to_string() + " " + text }
+  let j = match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) }
+  let num = fn(k : String) -> String {
+    match base_codec::json_get(j, k) { Some(v) => base_codec::json_stringify(v); None => panic(k + " of " + text.slice(0, 200)) }
+  }
+  let entries = match base_codec::json_get(j, "entries") { Some(Arr(es)) => es.length(); _ => panic("entries") }
+  num("start") + "+" + entries.to_string() + "/" + num("end") + " " + transcript_io::sha1_utf8_hex(text).slice(0, 12)
+}
+
+/// Where a reading stands, in the words of `TLP_STATES`.
+fn tlp_stands(answer : (Int, String), data : String) -> String {
+  let (code, text) = answer
+  if code != 200 { return code.to_string() + " " + text }
+  let states = match base_codec::json_parse(text) { Ok(j) => base_codec::json_get(j, "states"); Err(e) => panic(e) }
+  let of = match states { Some(Arr(xs)) => xs; Some(Null) => return "200 none"; _ => panic("states of " + text) }
+  let out = ["200"]
+  for x in of {
+    let str = fn(k : String) -> String { match base_codec::json_get(x, k) { Some(Str(s)) => s; _ => panic(k + " of " + text) } }
+    let num = fn(k : String) -> String { base_codec::json_stringify(base_codec::json_get(x, k).unwrap_or(base_codec::json_null())) }
+    let unanswered = match base_codec::json_get(x, "inner") { Some(Arr(xs)) => xs.length().to_string(); _ => panic("inner of " + text) }
+    let packed = match base_codec::json_get(x, "packedStamp") { Some(Str(_)) => "packed"; Some(Null) => "plain"; _ => panic("packedStamp of " + text) }
+    out.push(str("path").replace(data, "") + " " + str("runtime") + " " + num("count") + "@" + num("offset") + " partial:" + str("partial") + " open:" + unanswered + " " + packed + ";")
+  }
+  out.join(" ")
+}
+
+test "a session's history: every page asked every way in each language, as the Node station's reader answered it" (w : World) {
+  host_shim::set_world(w)
+  let data = mb_c_tmp_dir("timeline-pages")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let db = tlp_store(data, client)
+  // Read with nothing kept, then by another reader from the marks the first kept.
+  for round in ["anew", "from its marks"] {
+    let reader = reader_data::Reader::new(client, data, "/")
+    for k in 0..<TLP_KEYS.length() {
+      let key = TLP_KEYS[k]
+      let stands = tlp_stands(tlp_ask(reader, db, "transcriptState", key, "{}", None), data)
+      debug_assert(stands == TLP_STATES[k], round + ", " + key + "'s state: " + stands)
+      for p in 0..<TLP_PAGES.length() {
+        for lang in [None, Some("zh"), Some("en")] {
+          let told = tlp_told(tlp_ask(reader, db, "timeline", key, TLP_PAGES[p], lang))
+          debug_assert(told == TLP_WANT[k][p], round + ", " + key + " " + TLP_PAGES[p] + " in " + lang.unwrap_or("none") + ": " + told + ", not " + TLP_WANT[k][p])
+        }
+      }
+    }
+    debug_assert((station_jobs::sys_fs().read_dir)(data + "/transcript-marks").unwrap_or([]).length() > 0, "marks kept")
+  }
+  db.close()
+  host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

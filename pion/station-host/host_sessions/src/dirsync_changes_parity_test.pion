@@ -4,6 +4,8 @@
 // - links changed, replaced and removed in the mirror, and never written through where the mirror has one in a directory's place
 // - submodules: already at their commit, moved on, one that cannot be fetched (the task runs without it), one replaced by files
 // - blobs another mirror of the session has are taken from there, never another session's
+// - what a sync asks of the other station: contents alike once, a repository's changes over several requests, and bytes
+//   in the request to a station that takes none after it
 
 import "base_codec"
 import "builders_core"
@@ -152,9 +154,13 @@ test "dirsync listing: refuses no directory, a file and one too deep, and passes
   let closed = root + "/closed"
   ds_write(closed + "/in/f", "f")
   let _ = dc_run(client, "chmod", ["000", closed + "/in"])
-  let unread = dc_refused(client, root, closed)
+  let unread = dc_listed(client, root, closed)
   let _ = dc_run(client, "chmod", ["755", closed + "/in"])
-  ds_must(unread == closed + "/in could not be read", "a directory that cannot be read: " + unread)
+  match unread {
+    Err(e) => ds_must(e == closed + "/in could not be read", "a directory that cannot be read: " + e)
+    // (root reads it whatever its mode)
+    Ok(l) => ds_must(station_sys::geteuid() == 0 && l.files.length() == 1 && l.files[0].path == "in/f", "listed though it cannot be read")
+  }
 
   let plain = root + "/plain"
   ds_write(plain + "/a/up.txt", "up\n")
@@ -354,7 +360,9 @@ test "dirsync: submodules kept, moved on, not fetched and replaced by files" (w 
 
   let v2 = dc_commit(client, up, "lib two\n")
   dc_link(client, repo, "libs/up", v2)
-  let (_, moved) = dc_task(h, "s3", repo, "cat libs/up/lib.txt")
+  let (_, moved) = dc_task(h, "s3", repo, "cat libs/up/lib.txt && echo again > libs/up/again")
+  let retold = base_codec::json_stringify(dc_get(ds_read_json(ds_outgoing_path(h.a, "s1", "s3")), ["brought", "changed", "files"]))
+  ds_must(retold == "[\"a.txt\"]", "with a submodule moved on too, the synced file alone is told: " + retold)
   ds_must(moved.contains("still.fail: submodule libs/up checked out at " + v2) && moved.contains("lib two"), "moved on: " + moved)
   ds_must(!moved.contains("libs/cached"), "the other left alone: " + moved)
   ds_must(ds_read(m + "/libs/up/out") == Some("built\n"), "what the task built there is kept")
@@ -428,4 +436,148 @@ test "dirsync: blobs another mirror of the session has are reused, never another
   let have = ask("sync.have", [("id", dc_get(begun, ["id"])), ("blobs", base_codec::json_arr([blob(one), blob(two)]))])
   ds_must(base_codec::json_stringify(dc_get(have, ["have"])) == "[]" && dc_int(dc_get(have, ["cow"])) == 0 && dc_int(dc_get(have, ["copy"])) == 0, "none given: " + base_codec::json_stringify(have))
   dc_closed(h, "reuse")
+}
+
+/// Whether the file at `path` may be run.
+fn dc_program(client : builders_core::ShellClient, path : String) -> Bool {
+  dc_run(client, "sh", ["-c", "if [ -x \"$0\" ]; then echo yes; else echo no; fi", path]).trim() == "yes"
+}
+
+fn dc_asked(h : DsHarness, method : String) -> Array[DsAsked] {
+  let out : Array[DsAsked] = []
+  for x in h.faults.asked { if x.method == method { out.push(x) } }
+  out
+}
+
+/// The blobs of `puts` as they were sent, `hash@offset`, one a piece, none of them twice.
+fn dc_pieces(puts : Array[DsAsked]) -> Array[String] {
+  let out : Array[String] = []
+  for x in puts {
+    let blobs = match base_codec::json_get(x.req, "blobs") { Some(Arr(bs)) => bs; _ => panic("no blobs: " + base_codec::json_stringify(x.req)) }
+    for b in blobs {
+      let piece = match b { Arr(xs) if xs.length() == 4 => xs; _ => panic("a piece: " + base_codec::json_stringify(b)) }
+      let said = (match piece[0] { Str(hash) => hash; _ => panic("a piece with no hash") }) + "@" + dc_int(piece[2]).to_string()
+      ds_must(!out.contains(said), "sent twice: " + said)
+      out.push(said)
+    }
+  }
+  out
+}
+
+test "dirsync: a file, a program and a link of the same content are sent once and made each its own kind" (w : World) {
+  let (client, h, home) = dc_opened(w, "kinds")
+  let m = ds_room_of(h.b, "s1") + "/work/"
+  let same = git_blob_sha1("t.txt".to_bytes())
+  // What `dir`'s mirror has of the three, and that no content came twice.
+  let held = fn(dir : String, puts : Array[DsAsked], sent : Int) -> Unit {
+    let pieces = dc_pieces(puts)
+    ds_must(pieces.length() == sent, dir + ": contents sent: " + pieces.join(","))
+    ds_must(pieces.contains(same + "@0"), dir + ": the one alike is among them: " + pieces.join(","))
+    ds_must(station_sys::readlink(m + dir + "/f").is_none() && ds_read(m + dir + "/f") == Some("t.txt") && !dc_program(client, m + dir + "/f"), dir + ": a file")
+    ds_must(station_sys::readlink(m + dir + "/x").is_none() && ds_read(m + dir + "/x") == Some("t.txt") && dc_program(client, m + dir + "/x"), dir + ": a program")
+    ds_must(station_sys::readlink(m + dir + "/l") == Some("t.txt"), dir + ": a link")
+  }
+  let put = fn(dir : String) -> Unit {
+    ds_must(station_sys::symlink("t.txt", home + "/" + dir + "/l"), "link")
+    ds_write(home + "/" + dir + "/x", "t.txt")
+    ds_must(station_sys::chmod(home + "/" + dir + "/x", 0x1ED), "make it a program")
+  }
+  // All three new.
+  ds_write(home + "/new/t.txt", "hello\n")
+  ds_write(home + "/new/f", "t.txt")
+  put("new")
+  let _ = dc_task(h, "n1", home + "/new", "true")
+  held("new", dc_asked(h, "sync.put"), 2)
+  // The file there already: a link takes no file's content, so it is sent, for the link and the program.
+  ds_write(home + "/later/t.txt", "hello\n")
+  ds_write(home + "/later/f", "t.txt")
+  let _ = dc_task(h, "k1", home + "/later", "true")
+  h.faults.asked.clear()
+  put("later")
+  let (sync, _) = dc_task(h, "k2", home + "/later", "true")
+  held("later", dc_asked(h, "sync.put"), 1)
+  ds_must(dc_int(dc_get(sync, ["sent", "files"])) == 1, "one sent: " + base_codec::json_stringify(sync))
+  dc_closed(h, "kinds")
+}
+
+test "dirsync: a repository's second sync removes what is gone and sends what changed over several requests" (w : World) {
+  let (client, h, home) = dc_opened(w, "delta")
+  let repo = home + "/repo"
+  let m = ds_room_of(h.b, "s1") + "/work/repo"
+  ds_write(repo + "/src/deep/b.txt", "beta\n")
+  ds_write(repo + "/run.sh", "#!/bin/sh\necho run\n")
+  ds_must(station_sys::chmod(repo + "/run.sh", 0x1ED), "make it a program")
+  ds_write(repo + "/kept.txt", "kept\n")
+  let _ = dc_git(client, repo, ["init", "-q"])
+  let _ = dc_git(client, repo, ["add", "-A"])
+  let _ = dc_git(client, repo, ["commit", "-q", "-m", "first"])
+  ds_write(repo + "/notes.txt", "untracked\n")
+  let _ = dc_task(h, "k1", repo, "true")
+  ds_must(ds_read(m + "/notes.txt") == Some("untracked\n") && ds_dir_exists(m + "/run.sh"), "the first sync")
+
+  // One changed, one removed, one renamed, and one of more than a request takes.
+  let huge = ds_incompressible_bytes(17 * 1024 * 1024)
+  ds_write(repo + "/src/deep/b.txt", "beta again\n")
+  ds_must(station_sys::unlink(repo + "/notes.txt") && station_sys::rename(repo + "/run.sh", repo + "/go.sh"), "remove and rename")
+  ds_write_bytes(repo + "/huge.bin", huge)
+  h.faults.asked.clear()
+  let (sync, _) = dc_task(h, "k2", repo, "true")
+  let puts = dc_asked(h, "sync.put")
+  let said = base_codec::json_stringify(sync)
+  ds_must(puts.length() >= 2 && dc_int(dc_get(sync, ["sent", "requests"])) == puts.length(), "over several requests: " + puts.length().to_string() + " " + said)
+  let want = [git_blob_sha1("beta again\n".to_bytes()) + "@0"]
+  let blob = git_blob_sha1(huge)
+  let mut at = 0
+  while at < huge.length() { want.push(blob + "@" + at.to_string()); at += sessions_remote::PIECE_BYTES }
+  let pieces = dc_pieces(puts)
+  ds_must(pieces.length() == want.length(), "each piece once, what was renamed none: " + pieces.length().to_string())
+  for x in want { ds_must(pieces.contains(x), "a piece of what changed: " + x) }
+  let commits = dc_asked(h, "sync.commit")
+  ds_must(commits.length() == 1 && base_codec::json_stringify(dc_get(commits[0].req, ["remove"])) == "[\"notes.txt\",\"run.sh\"]", "the two gone are named")
+  ds_must(dc_int(dc_get(sync, ["removed"])) == 2 && dc_int(dc_get(sync, ["sent", "files"])) == 2, "two removed, two sent: " + said)
+  ds_must(!ds_dir_exists(m + "/notes.txt") && !ds_dir_exists(m + "/run.sh"), "both are gone there")
+  ds_must(ds_read(m + "/go.sh") == Some("#!/bin/sh\necho run\n") && dc_program(client, m + "/go.sh"), "renamed there, still a program")
+  ds_must(ds_read(m + "/src/deep/b.txt") == Some("beta again\n") && ds_read(m + "/kept.txt") == Some("kept\n"), "the changed and the kept")
+  ds_must(match station_sys::read_file_strict(m + "/huge.bin") { Ok(b) => ds_bytes_eq(b, huge); Err(_) => false }, "the large one's bytes")
+  dc_closed(h, "delta")
+}
+
+test "dirsync: a station that takes no bytes after a request is tried once, then given each request within its size" (w : World) {
+  let (_client, h, home) = dc_opened(w, "inside")
+  h.faults.no_bytes = true
+  let dir = home + "/old"
+  let big = ds_incompressible_bytes(3 * 1024 * 1024 + 17)
+  ds_write_bytes(dir + "/big.bin", big)
+  // (many small ones: packed as more than one request's before the first is refused, so halved)
+  for i in 0..<30 { ds_write_bytes(dir + "/small-" + i.to_string(), ds_incompressible_bytes_seeded(40 * 1024, (i + 100).to_int64())) }
+  let line = StringBuilder::new()
+  for _ in 0..<200_000 { line.write_string("a line\n") }
+  let text = line.to_string()
+  ds_write(dir + "/text", text)
+  let (sync, _) = dc_task(h, "k", dir, "true")
+  let puts = dc_asked(h, "sync.put")
+  let sizes : Array[String] = []
+  let given : Array[DsAsked] = []
+  let mut tried = 0
+  for x in puts {
+    match (x.after, x.inside) {
+      (Some(_), None) => tried += 1
+      (None, Some(n)) => {
+        sizes.push(n.to_string())
+        ds_must(n > 0 && n <= 720 * 1024, "one of " + n.to_string())
+        given.push(x)
+      }
+      _ => panic("bytes both after a request and in it, or none")
+    }
+  }
+  ds_must(tried == 1 && puts[0].after.is_some(), "tried once, first: " + tried.to_string())
+  ds_must(given.length() >= 6 && dc_int(dc_get(sync, ["sent", "requests"])) == given.length(), "requests: " + sizes.join(",") + " " + base_codec::json_stringify(sync))
+  let _ = dc_pieces(given)
+  let m = ds_room_of(h.b, "s1") + "/work/old"
+  ds_must(match station_sys::read_file_strict(m + "/big.bin") { Ok(b) => ds_bytes_eq(b, big); Err(_) => false }, "the large one's bytes")
+  for i in 0..<30 {
+    ds_must(match station_sys::read_file_strict(m + "/small-" + i.to_string()) { Ok(b) => ds_bytes_eq(b, ds_incompressible_bytes_seeded(40 * 1024, (i + 100).to_int64())); Err(_) => false }, "small-" + i.to_string())
+  }
+  ds_must(ds_read(m + "/text") == Some(text), "the text")
+  dc_closed(h, "inside")
 }
