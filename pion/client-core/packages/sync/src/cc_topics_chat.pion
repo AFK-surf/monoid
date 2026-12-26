@@ -505,12 +505,15 @@ fn ClientCore::answer_chat_view(
   let reads_from = self.spent_begin()
   let notices = self.notice_context(final_st, part, profile)
   let base_reads = with_elsewhere(self.chat_reads(final_st, host, part, profile), self.elsewhere_reads(final_st, chat_ident(topic), host.lang, part))
+  // Read the inbox once, only if a stopped notice needs it.
+  let mut inbox : Option[InboxState] = None
   let reads = views::ChatReads::{
     ..base_reads,
     viewer_id: self.viewer_sub,
     failure_dismissed: Some(fn(key : String) -> Bool {
-      let ws = self.membership.station_workspace(final_st, fallback_ws=self.workspace)
-      inbox_is_dismissed(self.inbox_state_shown(ws), "fail:" + key, key)
+      let state = match inbox { Some(s) => s; None => self.inbox_state_shown(self.membership.station_workspace(final_st, fallback_ws=self.workspace)) }
+      inbox = Some(state)
+      inbox_is_dismissed(state, "fail:" + key, key)
     }),
     on_agent_jobs: fn(key : String, jobs : Array[base_codec::Json]) -> Unit {
       projection.raw_jobs.set(key, jobs)

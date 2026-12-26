@@ -348,6 +348,8 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           // (written by the station before this one: written_steers.pion)
           if line == "" {
             if !reads.took_up(raw, backgrounds()).tell(input, names) { scanner.flush_ack(consumed); return Err("station stopped") }
+            // (told only after its reply was over: all it waited for had been read before)
+            if carried_ms >= 0L && !reads.waits() { scanner.held = false; scanner.flush_ack(consumed); return Ok(()) }
             continue
           }
           let moving = seq > 0 && backgrounds()

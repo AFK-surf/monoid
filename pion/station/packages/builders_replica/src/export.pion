@@ -521,6 +521,14 @@ pub fn Exporter::new(
       return Err(e.message)
     }
   }
+  let zst_raw_migrated = match migrate_zst_raw_chunks(state) {
+    Ok(m) => m
+    Err(e) => {
+      reading.close()
+      state.close()
+      return Err(e)
+    }
+  }
   let run_id = match files.random(4) {
     Ok(r) => r
     Err(e) => {
@@ -556,7 +564,7 @@ pub fn Exporter::new(
     now: now,
     places: Places::{ home: None, workspaces: [] },
     known: false,
-    transcripts_pending: false,
+    transcripts_pending: zst_raw_migrated,
     no_transcripts: false,
     tf_cache: Map::new(),
     refs: None,

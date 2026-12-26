@@ -29,7 +29,7 @@ let PUBLISH_PARSE_BATCH : Int = 32
 let PUBLISH_JSON_BATCH : Int = 32
 /// Cold exact Markdown AST parses per cooperative step during Stage 4 (`ExactMd`: provisional texts or cache misses).
 let PUBLISH_MD_BATCH : Int = 16
-/// Cooperative single-turn time budget (12 ms) so each wake slice stays well under the 20 ms target.
+/// Cooperative step yield budget (12 ms); tail cleanup and off-bus reply encoding run outside this budget.
 let PUBLISH_SLICE_US : Int64 = 12000L
 
 struct PublishPreviewReq {
@@ -67,7 +67,6 @@ struct PublishPreviewGoing {
   mut msg_json_idx : Int
   mut list : Array[base_codec::Json]
   // Stage 4: ExactMd
-  mut provisional : Bool
   mut provisional_texts : Map[String, Bool]
   drawn_md : Map[String, base_codec::Json]
   exact_md : Map[String, base_codec::Json]
@@ -97,7 +96,6 @@ fn PublishPreviewGoing::new(req : PublishPreviewReq, clock : present::PresentClo
     drawn_view: None,
     msg_json_idx: 0,
     list: [],
-    provisional: false,
     provisional_texts: Map::new(),
     drawn_md: Map::new(),
     exact_md: Map::new(),
@@ -305,15 +303,11 @@ fn ClientCore::publish_preview_step_once(
       }
     }
     going.drawn_view = None
-    let provisional = self.md_ahead.counts.get(chat_page_key(st, th)).unwrap_or(0) > 0
-    going.provisional = provisional
-    if !provisional {
-      for m in going.list {
-        if present::cj_string(m, "authorKind") != Some("agent") { continue }
-        if present::cj_string(m, "text") is Some(t) && t.length() > 0 && !going.provisional_texts.contains(t) {
-          if base_codec::json_get(m, "md") is Some(md) && md is base_codec::Json::Arr(_) {
-            going.drawn_md.set(t, md)
-          }
+    for m in going.list {
+      if present::cj_string(m, "authorKind") != Some("agent") { continue }
+      if present::cj_string(m, "text") is Some(t) && t.length() > 0 && !going.provisional_texts.contains(t) {
+        if base_codec::json_get(m, "md") is Some(md) && md is base_codec::Json::Arr(_) {
+          going.drawn_md.set(t, md)
         }
       }
     }
@@ -327,7 +321,7 @@ fn ClientCore::publish_preview_step_once(
         for e in es {
           if present::cj_string(e, "authorKind") != Some("agent") { continue }
           if present::cj_string(e, "text") is Some(t) && t.length() > 0 {
-            if (provisional || going.provisional_texts.contains(t) || !going.drawn_md.contains(t)) && !seen.contains(t) {
+            if (going.provisional_texts.contains(t) || !going.drawn_md.contains(t)) && !seen.contains(t) {
               seen.set(t, true)
               going.missing_md_texts.push(t)
             }
@@ -362,7 +356,6 @@ fn ClientCore::publish_preview_step_once(
       Some(a) => a
       None => return Err(protocol::CoreError::{ code: "internal", message: "missing preview answer" })
     }
-    let provisional = going.provisional
     let prov_texts = going.provisional_texts
     let drawn_md = going.drawn_md
     let exact_md = going.exact_md
@@ -370,7 +363,7 @@ fn ClientCore::publish_preview_step_once(
     let trees = self.md_store_for(st).trees()
     let md_of = fn(text : String) -> base_codec::Json {
       if text.length() == 0 { return base_codec::json_arr([]) }
-      if !provisional && !prov_texts.contains(text) && drawn_md.get(text) is Some(md) { return md }
+      if !prov_texts.contains(text) && drawn_md.get(text) is Some(md) { return md }
       if exact_md.get(text) is Some(md) { return md }
       let tree = match trees.peek(text) { Some(t) => t; None => views::parse_md_ast(text) }
       views::md_for_origin(tree, origin)
@@ -482,6 +475,44 @@ fn ClientCore::call_publish_preview(self : ClientCore, id : Int64, params : base
   }
   self.publish_preview.reqs.push(req)
   None
+}
+
+/// Abort queued or in-flight `chat.publishPreview` requests invalidated by `cache.clear` (`Some(st), Some(th)`)
+/// or `cache.clearAll` (`None, None`) so a mid-read clear cannot return a truncated `Ok` preview.
+fn ClientCore::abort_publish_preview_for(self : ClientCore, station : Option[String], thread : Option[Int]) -> Unit {
+  if self.publish_preview.reqs.length() == 0 {
+    self.publish_preview.going = None
+    return
+  }
+  let active_id = match self.publish_preview.going {
+    Some(g) => Some(g.req.id)
+    None => None
+  }
+  let mut active_dropped = false
+  let kept : Array[PublishPreviewReq] = []
+  for req in self.publish_preview.reqs {
+    let matched = match (station, thread) {
+      (None, _) => true
+      (Some(st), Some(th)) => req.station == st && req.thread == th
+      (Some(st), None) => req.station == st
+    }
+    if matched {
+      if active_id == Some(req.id) { active_dropped = true }
+      self.reply_later(protocol::CoreEvent::Err(req.id, protocol::CoreError::{
+        code: "cache_cleared",
+        message: i18n::tr(self.lang, "core-misc.call.publish_preview_cleared"),
+      }))
+    } else {
+      kept.push(req)
+    }
+  }
+  self.publish_preview.reqs.clear()
+  for req in kept {
+    self.publish_preview.reqs.push(req)
+  }
+  if active_dropped || kept.length() == 0 {
+    self.publish_preview.going = None
+  }
 }
 
 /// Drive the queued `chat.publishPreview` requests cooperatively (one bounded slice per call, always advancing at least

@@ -1,6 +1,6 @@
 // A turn of the core's thread that held it long, told (`core.held`, at most one a minute, as `core.flush` is): what
-// the turn was doing, the steps that took most of it, the statements that ranked top in it (by duration on Web;
-// by steps on native until aligned), and how many statements
+// the turn was doing, the steps that took most of it, the statements that ranked top in it (by duration descending,
+// ties broken by steps descending then fingerprint ascending), and how many statements
 // it asked and how long they held it, so a wait for the core (`queued_ms`) has a holder and its time a place.
 // `core.held` is 1:1 with client/core-ts store.ts `heldTurn`; `core.fg` (`fg_record`, the foreground turns' bands) is
 // this core's alone.
@@ -409,8 +409,7 @@ fn fg_detail(cpu_from : Int64, cpu_now : Int64, sql_us : Int64, sql_n : Int64, s
 
 /// A turn that began at `t0_us` (`pion_core_mono_us`, the steps' clock) has ended, handling the app's message `raw` (or
 /// a wake): counted when it held the core `HELD_MS` or more, its holder named and the statements that ranked top in it
-/// (by duration on Web; by steps on native until aligned)
-/// asked of the shell then. A new foreground maximum also asks at 16 ms.
+/// (by duration descending, ties broken by steps descending then fingerprint ascending) asked of the shell then. A new foreground maximum also asks at 16 ms.
 fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int64, wake : Bool = false) -> Unit {
   unsafe { pion_core_turn_end() }
   let h = sess.held
@@ -551,8 +550,8 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
 }
 
 /// A turn of `ms` that held the core, `holder` its holder, counted in `h`: where it is the worst yet, what it did
-/// (`turn`) and the statements that ranked top in it asked of `sh` (its `sql.turn`, by duration on Web and by steps
-/// on native until aligned), and, once a minute, what
+/// (`turn`) and the statements that ranked top in it asked of `sh` (its `sql.turn`, by duration descending, ties broken
+/// by steps descending then fingerprint ascending), and, once a minute, what
 /// `core.held` says (the window of the shell's meter taken), the count begun again.
 fn held_count(
   h : HeldTurns,
@@ -685,7 +684,7 @@ fn held_count(
   if h.worst_dirty > 0L || h.worst_wal.is_some() {
     attrs.push(("stillfail.sql.wal_dirty_writes", base_codec::json_int64(h.worst_dirty)))
   }
-  // On Web, `stillfail.sql.sqlite_ms` includes `endStep` `COMMIT`/`ROLLBACK` (via `onSqlCounted`), whereas
+  // On Web, `stillfail.sql.sqlite_ms` includes `endStep` `COMMIT`/`ROLLBACK` (via `SqlMeter.add`), whereas
   // `stillfail.sql.ms` and `stillfail.sql.calls` count only shell-asked statements (`Shell::tally_asks`).
   match h.worst_sqlite_us {
     Some(us) => attrs.push(("stillfail.sql.sqlite_ms", base_codec::json_int64(us / 1000L)))

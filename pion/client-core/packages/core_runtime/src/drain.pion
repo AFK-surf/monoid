@@ -940,6 +940,8 @@ fn drain_slot_frame(
   // topic. Only unfiltered refreshes in this slot and frame cover each other.
   let whole_queued : Array[String] = []
   let mut stations : Option[sync::StationTally] = None
+  let mut chats_all_covered = false
+  let mut chats_ws_covered : Option[String] = None
   let mut evs_len = 0
   if sess.live_sync_enabled {
     let evs = sess.core.drain_frame()
@@ -1036,7 +1038,15 @@ fn drain_slot_frame(
         }
         sync::ChatRefresh::Topic(name, only) => refresh_later(sess, name, only=Some(only))
         sync::ChatRefresh::Chat(threads, unresolved) => refresh_later(sess, "chat", touched_threads=threads, unresolved_chat_ids=unresolved)
-        sync::ChatRefresh::Chats(keys) => chats_later(sess, evs, t, keys, call)
+        sync::ChatRefresh::Chats(keys) => {
+          let lists = chats_later(sess, evs, t, keys, call)
+          if keys.is_none() {
+            match lists {
+              None => chats_all_covered = true
+              Some(ol) => if ol.read_key.is_none() { chats_ws_covered = Some(ol.ws) }
+            }
+          }
+        }
         sync::ChatRefresh::ChatsHead => refresh_later(sess, "chats", changed_keys=Some([]), header_only=true)
         sync::ChatRefresh::Made(sent) => {
           for one in sent {
@@ -1073,7 +1083,7 @@ fn drain_slot_frame(
     }
   }
   let place_only = sess.core.only_group_place()
-  let grouped = sess.core.take_grouped_chats()
+  let grouped = sess.core.take_grouped_chats_except(chats_ws_covered, all_covered=chats_all_covered || touched.contains("chats"))
   let windows = sess.core.take_chat_windows()
   let grouped_or_windows = grouped.is_some() || windows.is_some()
   if !touched.contains("chats") {
@@ -1253,7 +1263,7 @@ fn drain_slot_frame(
 }
 
 /// The chat lists said again for what `evs`, the frame's events, moved: in a pass of the call's own where one stands.
-fn chats_later(sess : RuntimeSession, evs : Array[sync::CoreEvent], t : sync::ChatTally, keys : Option[Array[(String, String)]], call : Option[CallRefresh]) -> Unit {
+fn chats_later(sess : RuntimeSession, evs : Array[sync::CoreEvent], t : sync::ChatTally, keys : Option[Array[(String, String)]], call : Option[CallRefresh]) -> Option[OverlayLists] {
   let lists = if keys.is_none() && !t.chat_all && evs.length() == 1 && t.overlay_workspace is Some(ws) {
     overlay_lists(sess, ws, evs[0], call)
   } else if call is Some(c) && keys is Some(ks) && ks.length() == 1 && evs.length() == 1 &&
@@ -1262,6 +1272,7 @@ fn chats_later(sess : RuntimeSession, evs : Array[sync::CoreEvent], t : sync::Ch
   } else { None }
   let sliced = if keys.is_none() && lists.is_none() && call is Some(c) { c.sliced_chats(sess) } else { None }
   refresh_later(sess, "chats", changed_keys=keys, lists=lists, sliced=sliced, why=Some(chats_event_why(evs)))
+  lists
 }
 
 /// What the frame's events were, never how much of the lists they had made again: `overlay` where all were what a person

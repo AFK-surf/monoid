@@ -1,4 +1,4 @@
-// The chat and the bell must agree on which failure this viewer can dismiss.
+// A notice owns its turn's failure key. The bell shows only the latest one per chat.
 // Use the actual SQLite rows, subscriptions and writes for both inbox modes.
 import "base_codec"
 import "effect"
@@ -50,9 +50,12 @@ fn cfn_notice(page : base_codec::Json) -> base_codec::Json {
 }
 
 fn cfn_check(page : base_codec::Json, key : String, gone : Bool, action : String = "againSession", detail : Option[String] = Some("connection reset")) -> Unit {
-  let notice = cfn_notice(page)
+  cfn_check_turn(cfn_notice(page), "k", key, gone, action~, detail~)
+}
+
+fn cfn_check_turn(notice : base_codec::Json, session : String, key : String, gone : Bool, action : String = "againSession", detail : Option[String] = Some("connection reset")) -> Unit {
   let standing = present::cj_at(notice, "standing")
-  imt_must(cj_string(standing, "state") == Some("stopped") && cj_string(notice, action) == Some("k") &&
+  imt_must(cj_string(standing, "state") == Some("stopped") && cj_string(standing, "session") == Some(session) && cj_string(notice, action) == Some(session) &&
     cj_string(notice, "detail") == detail, "stopped with " + action + " and original detail: " + b6a_json(notice))
   imt_must(cj_string(standing, "failure") == Some(key), "expected " + key + " on " + b6a_json(notice))
   imt_must(if gone { base_codec::json_get(standing, "dismissed") is Some(base_codec::Json::Bool(true)) } else { base_codec::json_get(standing, "dismissed").is_none() }, "dismissed: " + b6a_json(notice))
@@ -232,18 +235,54 @@ test "chat failure notice: the list and the thread must agree on outcome and sta
   }
 }
 
-test "chat failure notice: only the latest agent's own notice, regardless of agent order" {
+fn cfn_two_stopped(inbox : Bool, reverse : Bool, newer_first : Bool) -> Unit {
+  let core = cfn_core()
   let older = cfn_agent("other", 1, 3000)
   let newer = cfn_agent("k", 2, 5000)
-  for agents in [older + "," + newer, newer + "," + older] {
-    let core = cfn_core()
-    cfn_seed(core, 2, agents)
-    cfn_entry(core, 1)
-    let page = cfn_open(core, 1)
-    let messages = present::cj_arr(page, "messages")
-    imt_must(messages.length() == 2, "both notices stay")
-    cfn_absent(present::cj_at(messages[0], "notice"), "stopped")
-    cfn_check(page, DL_ST + "/c8@5000", false)
+  cfn_seed(core, 2, if reverse { newer + "," + older } else { older + "," + newer })
+  cfn_entry(core, 1)
+  if inbox { imt_ok(core, 2, "prefs.set", "{\"experimental\":{\"inbox\":true}}") }
+  let old = DL_ST + "/c8@3000"
+  let next = DL_ST + "/c8@5000"
+  let check = fn(page : base_codec::Json, old_gone : Bool, new_gone : Bool) -> Unit {
+    cfn_check_turn(cfn_prior(page, session="other"), "other", old, old_gone)
+    cfn_check(page, next, new_gone)
+    mfu_check(mis_view(core, false), if new_gone { "" } else { next }, false)
+  }
+  let page = cfn_open(core, 1)
+  check(page, false, false)
+  let _ = ops_frames(core)
+  let (first, second) = if newer_first { (next, old) } else { (old, next) }
+  cfn_write(core, 3, inbox, first)
+  let after = b6a_follow(page, ops_frames(core), 1)
+  check(after, !newer_first, newer_first)
+  let untouched = if newer_first { 0 } else { 1 }
+  imt_must(base_codec::json_eq(present::cj_arr(page, "messages")[untouched], present::cj_arr(after, "messages")[untouched]), "changed the other message")
+  cfn_write(core, 4, inbox, second)
+  let both = b6a_follow(after, ops_frames(core), 1)
+  check(both, true, true)
+  dns_ok(core.db.flush_soon())
+  check(cfn_open(core, 5), true, true)
+  if inbox {
+    cfn_undo(core, 6, first)
+    let restored = b6a_follow(both, ops_frames(core), 1)
+    check(restored, newer_first, !newer_first)
+    cfn_undo(core, 7, second)
+    check(b6a_follow(restored, ops_frames(core), 1), false, false)
+  }
+}
+
+test "chat failure notice: prefs dismiss each stopped agent independently in either order" {
+  for reverse in [false, true] {
+    cfn_two_stopped(false, reverse, false)
+    cfn_two_stopped(false, reverse, true)
+  }
+}
+
+test "chat failure notice: inbox dismisses and restores each stopped agent independently in either order" {
+  for reverse in [false, true] {
+    cfn_two_stopped(true, reverse, false)
+    cfn_two_stopped(true, reverse, true)
   }
 }
 
@@ -251,7 +290,7 @@ test "chat failure notice: no agent can dismiss a tie or take the key of a later
   let one = cfn_agent("k", 1, 5000)
   let tie = cfn_agent("other", 2, 5000)
   let interrupted = cfn_agent("other", 2, 6000).replace("failed", "aborted").replace("network: reset", "other: cut off by restart")
-  for agents in [one + "," + tie, tie + "," + one, one + "," + interrupted] {
+  for agents in [one + "," + tie, tie + "," + one] {
     let core = cfn_core()
     cfn_seed(core, 2, agents)
     cfn_entry(core, 1)
@@ -259,6 +298,13 @@ test "chat failure notice: no agent can dismiss a tie or take the key of a later
     imt_must(messages.length() == 2, "both notices stay")
     for m in messages { cfn_absent(present::cj_at(m, "notice"), "stopped") }
   }
+  let core = cfn_core()
+  cfn_seed(core, 2, one + "," + interrupted)
+  cfn_entry(core, 1)
+  let page = cfn_open(core, 1)
+  cfn_check_turn(cfn_prior(page), "k", DL_ST + "/c8@5000", false)
+  cfn_absent(cfn_notice(page), "stopped")
+  mfu_check(mis_view(core, false), DL_ST + "/c8@6000", false)
 }
 
 test "chat failure notice: a stale summary cannot give a previous message the current key" {

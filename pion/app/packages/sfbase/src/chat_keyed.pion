@@ -707,5 +707,5 @@ pub fn chat_sent_card(r : ChatRef, ms : ChatMessages) -> Option[(String, Message
 /// Card `m` as answered by words sent from here (chat_sent_here's): no more asked, its decision theirs.
 pub fn chat_card_answered(m : Message) -> Message {
   let said = sf::t("core-logic.decisions.replied", args=[("name", sf::t("core-logic.decisions.you"))])
-  Message::{ ..m, asked: false, decision: Some(Decision::{ resolved: true, dismissed: false, text: Some(said), chosen: Option::None, chosen_options: [] }) }
+  Message::{ ..m, asked: false, decision: Some(core_bus::TypedMessageDecision::{ resolved: true, dismissed: Some(false), text: Some(said), chosen: Option::None, chosen_options: Option::None }) }
 }

@@ -1,5 +1,6 @@
 // The native runtime's wire entry and shell boundary. All elapsed time is virtual.
 import "base_codec"
+import "core_bus"
 import "effect"
 import "mesh"
 import "store"
@@ -1052,3 +1053,171 @@ test "a chat read ahead is noted shown once, and let go of leaves nothing owed" 
   send(h, sess, "{\"id\":92,\"shown\":true}")
   ct_must(shown.length() == 1, "shown, its station is looked at once: " + shown.length().to_string())
 }
+
+fn ct_keep_token(h : Harness, sess : RuntimeSession, id : Int, typed : Bool) -> String {
+  if typed {
+    return rtch_keep_token(h, sess, id)
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":" + id.to_string() + ",\"unsubscribe\":true,\"keep\":true}")
+  let _ = drain_and_emit(sess)
+  let mut tok = ""
+  for line in emitted_text().split("\n") {
+    match base_codec::json_parse(line) {
+      base_codec::JsonParseResult::Ok(j) =>
+      if ct_num(ct_get(j, "id")) == id.to_double() {
+        match ct_get(j, "v") {
+          base_codec::Json::Str(t) => tok = t
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  ct_must(tok != "", "kept token returned on wire keep=true: " + emitted_text())
+  tok
+}
+
+fn ct_flush_seed(h : Harness, sess : RuntimeSession) -> Unit {
+  ct_pass(h, sess, 3000)
+  let seed = ct_take(h, CT_EXPORT)
+  let _ = ct_named(ct_body(seed), "chat.open")
+  h.reply(seed, 200, "{}")
+  ct_pass(h, sess, 0)
+}
+
+fn ct_same_holder_case(typed : Bool) -> Unit {
+  let (h, sess, station) = ct_ahead_rig()
+  if typed { let _ = core_bus::enable(typed=true) } else { core_bus::disable() }
+  let topic = "\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42"
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":111,\"subscribe\":{" + topic + "}}")
+  if typed {
+    let (views, other) = rtch_typed(rtc_frames(), 111L)
+    ct_must(views.length() == 1 && other == "", "seed typed chat view: " + other)
+  } else {
+    ct_must(emitted("\"id\":111,\"value\"") == 1, "seed wire chat view: " + emitted_text())
+  }
+  let tok = ct_keep_token(h, sess, 111, typed)
+  ct_flush_seed(h, sess)
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":112,\"subscribe\":{" + topic + "}}")
+  if typed {
+    let (views, other) = rtch_typed(rtc_frames(), 112L)
+    ct_must(views.length() == 0 && other == "w", "waiting sub A typed wait: " + other)
+  } else {
+    ct_must(emitted("\"id\":112,\"waiting\":true") == 1, "waiting sub A wire wait: " + emitted_text())
+  }
+  let a_opening = match rf_sub_of(sess, 112L).opening {
+    Some(o) => o
+    None => panic("missing opening for waiting sub A")
+  }
+  a_opening.note_wait("cold_fetch")
+  sess.core.membership.clear_pending_auth_confirm(IT_WS1)
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":113,\"subscribe\":{" + topic + "},\"have\":\"" + tok + "\"}")
+  if typed {
+    let (views, other) = rtch_typed(rtc_frames(), 113L)
+    ct_must(views.length() == 0 && other == "s", "sub B typed Same hit: " + other)
+  } else {
+    ct_must(emitted("\"id\":113,\"same\":true") == 1, "sub B wire Same hit: " + emitted_text())
+  }
+  ct_must(rf_sub_of(sess, 113L).opening.is_none(), "sub B detaches its own opening reference on Same")
+  match rf_sub_of(sess, 112L).opening {
+    Some(kept) => {
+      ct_must(physical_equal(kept, a_opening), "sub A keeps the shared opening after B hits Same")
+      ct_must(kept.holders.length() == 1, "only sub A remains on the shared opening")
+    }
+    None => panic("sub B hitting Same detached waiting sub A's opening")
+  }
+  ct_must(sess.core.client_span_count() == 0, "B hitting Same queues no chat.open span before A drains")
+  ct_must(h.fetches_of(CT_EXPORT) == 0, "B hitting Same exports no chat.open span before A drains")
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "chat")
+  if typed {
+    let (views, other) = rtch_typed(rtc_frames(), 112L)
+    ct_must(views.length() == 1 && other == "", "sub A receives typed chat view in drain: " + other)
+  } else {
+    ct_must(emitted("\"id\":112,\"value\"") == 1, "sub A receives wire chat view in drain: " + emitted_text())
+  }
+  ct_must(rf_sub_of(sess, 112L).opening.is_none(), "draining sub A detaches the shared opening")
+  ct_pass(h, sess, 0)
+  ct_pass(h, sess, 3000)
+  let spans = ct_array(ct_get(ct_scope(ct_body(ct_take(h, CT_EXPORT))), "spans"))
+  let mut count = 0
+  for span in spans {
+    if opt_str_param(span, "name") == Some("chat.open") {
+      ct_must(ct_get(ct_attribute(span, "stillfail.open_id"), "intValue") is base_codec::Json::Str("112"), "drained chat.open keeps sub A open_id")
+      ct_must(ct_attribute(span, "stillfail.cancelled") is base_codec::Json::Null, "drained chat.open is not cancelled")
+      ct_must(ct_get(ct_attribute(span, "stillfail.waiting_reason"), "stringValue") is base_codec::Json::Str("chat_unconfirmed"), "drained chat.open preserves waiting_reason")
+      ct_must(ct_get(ct_attribute(span, "stillfail.waiting_last"), "stringValue") is base_codec::Json::Str("cold_fetch"), "drained chat.open preserves waiting_last")
+      count += 1
+    }
+  }
+  ct_must(count == 1, "exactly one chat.open span exported for waiting sub A")
+  if typed { core_bus::disable() }
+}
+
+fn ct_single_same_case(typed : Bool) -> Unit {
+  let (h, sess, station) = ct_ahead_rig()
+  if typed { let _ = core_bus::enable(typed=true) } else { core_bus::disable() }
+  let topic = "\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42"
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":121,\"subscribe\":{" + topic + "}}")
+  let tok = ct_keep_token(h, sess, 121, typed)
+  ct_flush_seed(h, sess)
+  // Direct single-holder Same exports no chat.open span (including no cancelled span).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":122,\"subscribe\":{" + topic + "},\"have\":\"" + tok + "\"}")
+  if typed {
+    let (views, other) = rtch_typed(rtc_frames(), 122L)
+    ct_must(views.length() == 0 && other == "s", "direct typed Same hit: " + other)
+  } else {
+    ct_must(emitted("\"id\":122,\"same\":true") == 1, "direct wire Same hit: " + emitted_text())
+  }
+  ct_must(rf_sub_of(sess, 122L).opening.is_none(), "single-holder direct Same detaches opening")
+  ct_pass(h, sess, 3000)
+  ct_must(h.fetches_of(CT_EXPORT) == 0, "single-holder direct Same exports no chat.open span")
+  let tok2 = ct_keep_token(h, sess, 122, typed)
+  // Single-holder Waiting followed by drain Same keeps exporting its chat.open span unchanged.
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":123,\"subscribe\":{" + topic + "},\"have\":\"" + tok2 + "\"}")
+  if typed {
+    let (views, other) = rtch_typed(rtc_frames(), 123L)
+    ct_must(views.length() == 0 && other == "w", "single waiting typed: " + other)
+  } else {
+    ct_must(emitted("\"id\":123,\"waiting\":true") == 1, "single waiting wire: " + emitted_text())
+  }
+  sess.core.membership.clear_pending_auth_confirm(IT_WS1)
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "chat")
+  if typed {
+    let (views, other) = rtch_typed(rtc_frames(), 123L)
+    ct_must(views.length() == 0 && other == "s", "waiting-to-drain typed Same: " + other)
+  } else {
+    ct_must(emitted("\"id\":123,\"same\":true") == 1, "waiting-to-drain wire Same: " + emitted_text())
+  }
+  ct_pass(h, sess, 3000)
+  let spans = ct_array(ct_get(ct_scope(ct_body(ct_take(h, CT_EXPORT))), "spans"))
+  let mut count = 0
+  for span in spans {
+    if opt_str_param(span, "name") == Some("chat.open") {
+      ct_must(ct_get(ct_attribute(span, "stillfail.open_id"), "intValue") is base_codec::Json::Str("123"), "waiting-to-Same keeps open_id")
+      ct_must(ct_attribute(span, "stillfail.cancelled") is base_codec::Json::Null, "waiting-to-Same is not cancelled")
+      ct_must(ct_get(ct_attribute(span, "stillfail.waiting_reason"), "stringValue") is base_codec::Json::Str("chat_unconfirmed"), "waiting-to-Same reports waiting_reason")
+      ct_must(ct_attribute(span, "stillfail.waiting_last") is base_codec::Json::Null, "single reason omits waiting_last")
+      count += 1
+    }
+  }
+  ct_must(count == 1, "exactly one chat.open span exported for waiting-to-Same")
+  if typed { core_bus::disable() }
+}
+
+test "client telemetry typed chat Same hit preserves waiting subscriber chat.open" { ct_same_holder_case(true) }
+test "client telemetry wire chat Same hit preserves waiting subscriber chat.open" { ct_same_holder_case(false) }
+test "client telemetry typed single-holder chat Same and waiting-to-Same stay unchanged" { ct_single_same_case(true) }
+test "client telemetry wire single-holder chat Same and waiting-to-Same stay unchanged" { ct_single_same_case(false) }

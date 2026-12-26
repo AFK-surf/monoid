@@ -529,10 +529,10 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
     fn(item : PendingInboundItem) -> Unit {
       match item {
         PendingInboundItem::SlackLoginCode(s) => {
-          handle_slack_login_code_with_answer(db, pool, s, fn(lid : String, code : String, _inws : Option[station_devices::InWorkspace]) -> Result[Unit, String] {
-            answered_login = lid
+          handle_slack_login_code_with_answer(db, pool, s, fn(card : base_codec::Json, code : String, _ws : String, done : (Result[Unit, String]) -> Unit) -> Unit {
+            answered_login = field(card, "login")
             answered_code = code
-            Ok(())
+            done(Ok(()))
           })
         }
         _ => debug_assert(false, "expected SlackLoginCode variant on replay")

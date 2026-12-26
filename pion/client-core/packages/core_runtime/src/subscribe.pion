@@ -164,6 +164,18 @@ fn release_opening(sub : RuntimeSub) -> Unit {
   }
 }
 
+/// Detach `sub` on a `Same` hit without cancelling or retiring a shared opening still held by waiting subscribers.
+/// When `sub` was the sole holder, retire `read_parent` and export no `chat.open` span.
+fn drop_opening_on_same(sub : RuntimeSub) -> Unit {
+  if sub.opening is Some(opening) {
+    sub.opening = None
+    opening.holders.drop(sub.id)
+    if opening.holders.length() == 0 {
+      match opening.read_parent { Some(p) => p.retire(); None => () }
+    }
+  }
+}
+
 fn runtime_chat_opening(sess : RuntimeSession, id : Int64, topic : protocol::Topic, began : Int64, ahead : Bool) -> Option[ChatOpeningTrace] {
   if topic.name != "chat" || !sess.core.client_tracing() {
     return None
@@ -353,13 +365,26 @@ fn runtime_subscribe(
       }
       let (first_opening, emitted_same) = match ev {
         protocol::CoreEvent::View(_, core_bus::TypedView::Chat(now_view)) => {
-          let fo = if waiting { None } else { take_runtime_chat_opening(sess, sub) }
+          let mut fo : Option[ChatOpeningTrace] = None
+          let mut same = false
+          let on_emit = if waiting {
+            None
+          } else {
+            Some(fn(is_same : Bool) -> Unit {
+              same = is_same
+              if is_same {
+                drop_opening_on_same(sub)
+              } else {
+                fo = take_runtime_chat_opening(sess, sub)
+              }
+            })
+          }
           let emit_from = sess.core.spent_from()
           let emit_step_from = if is_chat { unsafe { pion_core_mono_us() } } else { 0L }
-          let _ = emit_runtime_chat_view(sess, sub, now_view, changed=false, asked=Some((have, from_id)))
+          let _ = emit_runtime_chat_view(sess, sub, now_view, changed=false, asked=Some((have, from_id)), before_emit=on_emit)
           if is_chat { sess.telemetry.steps.note_part("chat", "emit", emit_step_from, unsafe { pion_core_mono_us() }) }
           sess.core.spent_to("chat.emit", emit_from)
-          (fo, have.is_some() && sub.kept_token == have)
+          (fo, same)
         }
         _ => {
           let out_ev = match view_opt {
@@ -379,11 +404,19 @@ fn runtime_subscribe(
               None => ev
             }
           }
-          let fo = if waiting { None } else { take_runtime_chat_opening(sess, sub) }
+          let same = out_ev is protocol::CoreEvent::Same(_)
+          let fo = if waiting {
+            None
+          } else if same {
+            drop_opening_on_same(sub)
+            None
+          } else {
+            take_runtime_chat_opening(sess, sub)
+          }
           let emit_step_from = if is_chat { unsafe { pion_core_mono_us() } } else { 0L }
           emit_runtime(sess, sub, out_ev)
           if is_chat { sess.telemetry.steps.note_part("chat", "emit", emit_step_from, unsafe { pion_core_mono_us() }) }
-          (fo, out_ev is protocol::CoreEvent::Same(_))
+          (fo, same)
         }
       }
       if waiting {

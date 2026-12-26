@@ -496,6 +496,12 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
         best_ext = chunk_ext_class(path)
         Ok(2)
       }
+      Ok((3, reason)) => {
+        dead.set(key, true)
+        best_reason = reason
+        best_ext = chunk_ext_class(path)
+        Ok(0)
+      }
       Ok((0, reason)) => {
         dead.set(key, true)
         note_miss(reason, path)
@@ -621,8 +627,9 @@ fn Exporter::chunk_rows_naming(self : Exporter, h : String) -> Result[Array[(Str
 }
 
 /// `h` made again from `length` plain bytes of `path` from `offset`: `(1, "")` when it was (written to `chunks/`),
-/// `(0, reason)` when they are not `h`'s, `(2, "zstd_drifted")` when they are what `h` was made of yet store to other
-/// bytes now (let go of, `chunk_drifted`).
+/// `(0, reason)` when they are not `h`'s, `(2, "zstd_drifted")` when a non-raw chunk's plain bytes store to other bytes
+/// now (`chunk_drifted`), `(3, "zstd_drifted")` when a raw `.zst` origin drifted (dirtying only `.zst` rows and keeping
+/// `transcript_chunks` so other sources naming `h` can still remake it).
 fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int64, length : Int, real_data : Option[String],
   keep : Array[String]) -> Result[(Int, String), (String, String)] {
   if length <= 0 {
@@ -647,12 +654,11 @@ fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int
     Ok(b) => b
     Err(e) => return Err(("compress_err", e))
   }
-  if host_shim::sha256_hex(stored) != h {
-    if raw {
-      return Ok((0, "hash_changed"))
-    }
-    match self.chunk_drifted(h, host_shim::sha256_hex(plain)) {
-      Ok(true) => return Ok((2, "zstd_drifted"))
+  let stored_hash = host_shim::sha256_hex(stored)
+  if stored_hash != h {
+    let plain_hash = if raw { stored_hash } else { host_shim::sha256_hex(plain) }
+    match self.chunk_drifted(h, plain_hash, raw) {
+      Ok(true) => return Ok((if raw { 3 } else { 2 }, "zstd_drifted"))
       Ok(false) => return Ok((0, "hash_changed"))
       Err(e) => return Err(("db_err", e))
     }
@@ -691,21 +697,23 @@ fn Exporter::plain_file_in_data_size(self : Exporter, path : String, real_data :
 }
 
 /// `h` is what `plain_hash` was stored as, yet those very plain bytes store to other bytes now: `h` can never be made
-/// again. Its row goes, and every row of `transcript_files` naming it (any path, any workspace) is marked changed (its
-/// `mtime` one no file has) in the same transaction, its chunks and size kept: heads made meanwhile still say the
-/// transcript whole, one gone is let go of as ever, and the next sweep packs each again under what its bytes store to
-/// now. A sweep under way is swept again once over, so none ends with the transcript left as it was. Whether that was so.
-fn Exporter::chunk_drifted(self : Exporter, h : String, plain_hash : String) -> Result[Bool, String] {
+/// again from that encoding. When `raw_zst` is true, only `.zst` rows naming `h` are marked changed and the
+/// `(plain_hash, h)` row stays in `transcript_chunks` so intermediate heads and non-`.zst` rows sharing `h` keep its
+/// `comp_size` until whole GC drops it once unreferenced. When `raw_zst` is false, the row goes and every row of
+/// `transcript_files` naming `h` is marked changed in the same transaction, its chunks and size kept. When any row is
+/// marked changed, `sealed_tr_runs` and `meta['full_transcripts_at']` are cleared so subsequent sweeps repack it.
+fn Exporter::chunk_drifted(self : Exporter, h : String, plain_hash : String, raw_zst : Bool) -> Result[Bool, String] {
   let dropped = self.state.tx_err(
-    fn(st : sql_db::Db) -> Result[Bool, String] {
+    fn(st : sql_db::Db) -> Result[(Bool, Bool, Bool), String] {
       match st.all("SELECT 1 AS n FROM transcript_chunks WHERE plain_hash = ? AND chunk_hash = ?", [base_codec::json_str(plain_hash), base_codec::json_str(h)]) {
-        Ok(rows) => if rows.length() == 0 { return Ok(false) }
+        Ok(rows) => if rows.length() == 0 { return Ok((false, false, false)) }
         Err(e) => return Err(e.message)
       }
       let naming : Array[(String, String)] = []
       match st.each_row("SELECT ws, path, chunks_json FROM transcript_files WHERE instr(chunks_json, ?) > 0", [base_codec::json_str(h)], fn(c : sql_db::RowCursor) -> Unit {
-        if chunks_of_json(c.str(2)).contains(h) {
-          naming.push((c.str(0), c.str(1)))
+        let path = c.str(1)
+        if (!raw_zst || path.ends_with(".zst")) && chunks_of_json(c.str(2)).contains(h) {
+          naming.push((c.str(0), path))
         }
       }) {
         Ok(()) => ()
@@ -717,26 +725,143 @@ fn Exporter::chunk_drifted(self : Exporter, h : String, plain_hash : String) -> 
           Err(e) => return Err(e.message)
         }
       }
-      match st.run("DELETE FROM transcript_chunks WHERE plain_hash = ? AND chunk_hash = ?", [base_codec::json_str(plain_hash), base_codec::json_str(h)]) {
-        Ok(_) => Ok(true)
-        Err(e) => Err(e.message)
+      let cleared_sealed = naming.length() > 0
+      if cleared_sealed {
+        match st.exec("DELETE FROM sealed_tr_runs;") {
+          Ok(()) => ()
+          Err(e) => return Err(e.message)
+        }
+        match st.run("DELETE FROM meta WHERE k = 'full_transcripts_at'", []) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+      if raw_zst {
+        // Keep `(plain_hash, h)` so intermediate heads and non-`.zst` rows sharing `h` keep `comp_size` until GC.
+        Ok((true, cleared_sealed, cleared_sealed))
+      } else {
+        match st.run("DELETE FROM transcript_chunks WHERE plain_hash = ? AND chunk_hash = ?", [base_codec::json_str(plain_hash), base_codec::json_str(h)]) {
+          Ok(_) => Ok((true, cleared_sealed, true))
+          Err(e) => Err(e.message)
+        }
       }
     },
     fn(e : sql_db::SqlError) -> String { e.message },
   )
   match dropped {
-    Ok(true) => {
-      // (what a sweep cut short knew of the rows is read again)
-      self.sweep_ws_cache = None
-      self.tr_sessions_resume = None
-      if self.in_transcript_sweep() {
-        self.transcript_resweep = true
+    Ok((true, cleared_sealed, resweep)) => {
+      if resweep {
+        // (what a sweep cut short knew of the rows is read again)
+        self.sweep_ws_cache = None
+        self.tr_sessions_resume = None
+        if cleared_sealed {
+          self.sealed_tr_runs = Map::new()
+          self.sealed_tr_loaded = false
+        }
+        if self.in_transcript_sweep() {
+          self.transcript_resweep = true
+        }
+        self.transcripts_pending = true
       }
-      self.transcripts_pending = true
       Ok(true)
     }
-    other => other
+    Ok((false, _, _)) => Ok(false)
+    Err(e) => Err(e)
   }
+}
+
+fn zst_row_hits_stale(path : String, chunks_json : String, stale : Map[String, Bool]) -> Bool {
+  if !path.ends_with(".zst") {
+    return false
+  }
+  let chs = chunks_of_json(chunks_json)
+  for i in 0..<chs.length() {
+    if stale.contains(chs[i]) {
+      return true
+    }
+  }
+  false
+}
+
+/// One-time idempotent startup migration for legacy `.zst` rows packed before `pack_chunks` switched `.zst` files to
+/// raw storage (`cache_key = "raw:" + plain_hash`, `chunk_hash = plain_hash`). Marks every `.zst` row referencing a
+/// non-raw chunk with `plain_hash != chunk_hash` dirty so the first sweep repacks it with zero zstd compression,
+/// leaving old `transcript_chunks` rows intact for intermediate heads until whole GC drops them.
+fn migrate_zst_raw_chunks(state : sql_db::Db) -> Result[Bool, String] {
+  match state.all("SELECT v FROM meta WHERE k = 'zst_raw_repack_v1'", []) {
+    Ok(rows) => if rows.length() > 0 && field_text(rows[0], "v") == "1" {
+      return Ok(false)
+    }
+    Err(e) => return Err(e.message)
+  }
+  state.tx_err(
+    fn(st : sql_db::Db) -> Result[Bool, String] {
+      match st.all("SELECT v FROM meta WHERE k = 'zst_raw_repack_v1'", []) {
+        Ok(rows) => if rows.length() > 0 && field_text(rows[0], "v") == "1" {
+          return Ok(false)
+        }
+        Err(e) => return Err(e.message)
+      }
+      let has_zst = match st.all("SELECT 1 AS n FROM transcript_files WHERE path LIKE '%.zst' LIMIT 1", []) {
+        Ok(rows) => rows.length() > 0
+        Err(e) => return Err(e.message)
+      }
+      let dirty : Array[(String, String)] = []
+      if has_zst {
+        let stale : Map[String, Bool] = Map::new()
+        match st.each_row(
+          "SELECT chunk_hash FROM transcript_chunks WHERE plain_hash != chunk_hash AND plain_hash NOT LIKE 'raw:%'",
+          [],
+          fn(c : sql_db::RowCursor) -> Unit {
+            stale.set(c.str(0), true)
+          },
+        ) {
+          Ok(()) => ()
+          Err(e) => return Err(e.message)
+        }
+        if stale.length() > 0 {
+          match st.each_row(
+            "SELECT ws, path, chunks_json FROM transcript_files WHERE path LIKE '%.zst'",
+            [],
+            fn(c : sql_db::RowCursor) -> Unit {
+              let ws = c.str(0)
+              let path = c.str(1)
+              if zst_row_hits_stale(path, c.str(2), stale) {
+                dirty.push((ws, path))
+              }
+            },
+          ) {
+            Ok(()) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+      }
+      for i in 0..<dirty.length() {
+        match st.run(
+          "UPDATE transcript_files SET mtime = CASE WHEN mtime = -1 THEN -2 ELSE -1 END WHERE ws = ? AND path = ?",
+          [base_codec::json_str(dirty[i].0), base_codec::json_str(dirty[i].1)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+      if dirty.length() > 0 {
+        match st.exec("DELETE FROM sealed_tr_runs;") {
+          Ok(()) => ()
+          Err(e) => return Err(e.message)
+        }
+        match st.run("DELETE FROM meta WHERE k = 'full_transcripts_at'", []) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+      match st.run("INSERT OR REPLACE INTO meta (k, v) VALUES ('zst_raw_repack_v1', '1')", []) {
+        Ok(_) => Ok(dirty.length() > 0)
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
 }
 
 /// How many places to make one chunk from are kept (`chunk_origin`).

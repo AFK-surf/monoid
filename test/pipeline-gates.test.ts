@@ -3852,7 +3852,7 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
   assert.match(prewarmScript, /taskkill \/\/F/);
   assert.match(prewarmScript, /-newer "\$RUNNER_TEMP\/cas-build-start"/);
   assert.match(prewarmScript, /cache pack-ci --drop-ssa --drop-testbin --drop-bin "\$\{used_since\[@\]\}"/);
-  assert.match(prewarmScript, /if \[ "\$committed" -gt 0 \]; then\s+used_since=\(--used-since "\$JOB_START_EPOCH"\)/);
+  assert.match(prewarmScript, /if \[ "\$rc" -eq 0 \]; then\s+used_since=\(--used-since "\$JOB_START_EPOCH"\)/);
   assert.doesNotMatch(prewarmScript, /check-native-host\.sh|fetch-webview2|win_native_tests|zstd/);
 
   const planJob = jobBlock(pionUi, "plan");

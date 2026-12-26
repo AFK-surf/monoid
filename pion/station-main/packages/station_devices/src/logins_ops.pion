@@ -242,6 +242,34 @@ pub fn slack_page(login : LoginView) -> Option[SlackLoginPage] {
   }
 }
 
+/// A login's page as a card carries it, and as the station it runs on says it to the one whose chat started it.
+pub fn SlackLoginPage::to_json(self : SlackLoginPage) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("url", base_codec::json_str(self.url)),
+    ("domain", base_codec::json_str(self.domain)),
+    ("paste", base_codec::json_bool(self.paste)),
+  ]
+  match self.code {
+    Some(c) if c != "" => fields.push(("code", base_codec::json_str(c)))
+    _ => ()
+  }
+  base_codec::json_obj(fields)
+}
+
+/// The page another station said of a login there: only one a device can open, its domain read from its own address,
+/// and with a code to enter there or one to paste back. None for anything else.
+pub fn slack_page_said(said : base_codec::Json) -> Option[SlackLoginPage] {
+  let url = station_common::json_str_field(said, "url").unwrap_or("")
+  if !device_page(Some(url)) { return None }
+  let domain = domain_of(url).unwrap_or(url)
+  if base_codec::json_get(said, "paste") is Some(Bool(true)) {
+    return Some(SlackLoginPage::{ url: url, domain: domain, code: None, paste: true })
+  }
+  let code = station_common::json_str_field(said, "code").unwrap_or("")
+  if code == "" { return None }
+  Some(SlackLoginPage::{ url: url, domain: domain, code: Some(code), paste: false })
+}
+
 pub fn LoginsManager::apply_paste_on_open(self : LoginsManager, id : String) -> Unit {
   for i in 0..<self.entries.length() {
     if self.entries[i].run.id == id {

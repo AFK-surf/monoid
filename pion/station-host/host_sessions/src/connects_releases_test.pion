@@ -5,6 +5,7 @@ import "host_connects"
 import "host_http"
 import "host_mesh"
 import "host_runtime"
+import "host_upkeep"
 import "host_vault"
 import "sql_db"
 import "station_jobs"
@@ -569,7 +570,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   debug_assert(match out1 { MixedMode => !owner.left.contains(long_rid); _ => false }, "mixed mode outcome, exited long_rid cleaned")
   debug_assert(host_runtime::cancelled(stop_home) && !host_runtime::cancelled(stop_b), "only ws-a active session cancelled")
   debug_assert(host_runtime::cancelled(warm_stop) && !host_runtime::cancelled(warm_leave), "P1-1: warm runner stop cancelled and leave MUST NOT be cancelled")
-  debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(rpid, station_sys::SIG_PROBE, false)), "P1-1: real runner process actually exited")
+  debug_assert(host_upkeep::process_over(rpid), "P1-1: real runner process actually exited")
 
   let updated_j = match base_codec::json_parse(match station_sys::read_file_strict(d1 + "/mesh/cloud.json") { Ok(b) => b.to_string(); Err(_) => "" }) { Ok(j) => j; Err(_) => panic("cloud.json") }
   let kept_removed = json_int64_field(updated_j, "removed_at")
@@ -601,7 +602,7 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let jpgid = match started_job.pgid { Some(p) => p; None => panic("expected job pgid") }
   debug_assert(apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-b"], "ws-a", true, "{\"ws-b\":\"p2\"}").is_ok(), "rig_only downgrade ok")
   debug_assert(host_runtime::cancelled(stop_b), "rig_only cancelled remaining active session")
-  debug_assert(station_sys::proc_kill_is_esrch(station_sys::proc_kill(jpgid, station_sys::SIG_PROBE, true)), "P1-1: live job process group actually exited")
+  debug_assert(host_upkeep::process_over(jpgid, group=true), "P1-1: live job process group actually exited")
 
   // (2b) R9 P1: Startup take_up_left discovers a live runner for an ARCHIVED session -> initial stop fails (unreachable socket)
   // -> MUST retain ID in owner.left -> whole-station rig_downgrade returns retryable Err until process exits -> succeeds after exit!

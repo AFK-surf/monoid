@@ -435,6 +435,10 @@ fn handoff_handle_chat_prepare(
         handoff_json_opt_val(th, "created_by"), sql_db::int64_to_json(created_at), sql_db::int64_to_json(tid_out),
       ],
     )
+    match station_store::take_agent_numbers_in_tx(t, tid_out, field(th, "agent_numbers")) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
     // (the stations it may be handed to by itself, as its origin kept them: none from a station from before)
     match session_stations_write_in_tx(t, session_key, session_stations_of_wire(prop(request, "stationScope"))) {
       Ok(_) => ()
