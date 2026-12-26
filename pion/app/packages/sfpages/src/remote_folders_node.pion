@@ -160,7 +160,7 @@ fn rtab_item_ops(src : sfbase::Source, ws : String, id : String, realm : String,
   }
   let rank = rrank_in(src, ws, realm, folder, before, "", first?=first)
   let item_id = sfbase::remote_record_id("ri")
-  Some(([sfbase::remote_op_item(realm, item_id, rank, folder, sfbase::remote_page_title(tab.page), remote_station_name(src, station), target)], item_id))
+  Some(([sfbase::remote_op_item(realm, item_id, rank, folder, sfbase::remote_kept_title(tab.page), remote_station_name(src, station), target)], item_id))
 }
 
 ///|
@@ -273,7 +273,7 @@ pub fn remote_item_out(src : sfbase::Source, ws : String, item : core_bus::Typed
     if ok {
       ritem_let_go(src, ws, owner, item.id)
       if undo {
-        rsay(sf::t("web-pages.remote.folders.removed", args=[("name", item.title)]), action=sf::t("web-pages.remote.folders.undo"), run=fn() {
+        rsay(sf::t("web-pages.remote.folders.removed", args=[("name", sfbase::remote_item_title(item))]), action=sf::t("web-pages.remote.folders.undo"), run=fn() {
           guard sfbase::account_principal_now() == owner else { return }
           sfbase::remote_records_write(src, ws, [sfbase::remote_op_item_as(item)], done=fn(ok) {
             if !ok && sfbase::account_principal_now() == owner {
@@ -867,7 +867,7 @@ pub fn remote_drag_ghost_node(v : view::View, top? : () -> Double, foot? : () ->
     let title = fn() {
       match what() {
         Some(RDragged::Tab(ws, id)) => collections::opt_map_or(sfbase::remote_space_tab(ws, id), "", fn(t) { sfbase::remote_page_title(t.page) })
-        Some(RDragged::Item(_, i)) => i.title
+        Some(RDragged::Item(_, i)) => sfbase::remote_item_title(i)
         Option::None => ""
       }
     }
@@ -1094,7 +1094,7 @@ fn ritem_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at
     let open_menu = fn(x : Double, y : Double) {
       sf::menu(ritem_menu(src, signals::untracked(ws), signals::untracked(item)), from=sf::at_point(x, y))
     }
-    let row = arc_line_row_node(slot, at, ritem_icon(first), fn() { item().title }, fn() { if keys_show() && !finger { "" } else { item().station_name } }, on, fn() { tab() is Some(_) }, fn() {
+    let row = arc_line_row_node(slot, at, ritem_icon(first), fn() { sfbase::remote_item_title(item()) }, fn() { if keys_show() && !finger { "" } else { item().station_name } }, on, fn() { tab() is Some(_) }, fn() {
       sfbase::remote_item_open(src, signals::untracked(ws), signals::untracked(item))
       on_pick()
     }, end_room=fn() { if keys_show() { rrow_keys_end_room(slot, at) } else { 0.0 } }, lit_ink=fn() { if on() { sf::theme().p.text } else { sf::theme().p.green_ink } }, shares=finger, compact=true, indent=fn() { if first.folder == "" { 0.0 } else { folder_row_in } }, held=fn(d) { open_menu(d.wx, d.wy) })
@@ -1105,9 +1105,9 @@ fn ritem_row_node(line : view::View, src : sfbase::Source, ws : () -> String, at
       rrow_keys_box(o, at)
       remote_close_key_node(o, fn() {
         if tab() is Some(_) {
-          sf::t("web-pages.remote.folders.disconnect") + " " + item().title
+          sf::t("web-pages.remote.folders.disconnect") + " " + sfbase::remote_item_title(item())
         } else {
-          sf::t(if item().folder == "" { "web-main.chat.unpin" } else { "web-pages.remote.folders.moveOut" }) + " " + item().title
+          sf::t(if item().folder == "" { "web-main.chat.unpin" } else { "web-pages.remote.folders.moveOut" }) + " " + sfbase::remote_item_title(item())
         }
       }, fn() {
         match signals::untracked(tab) {
@@ -1181,12 +1181,17 @@ fn rsection_icon() -> Double {
 }
 
 ///|
-/// The folders' one heading in `line` (已固定, as the chats' folders' is), 新建文件夹 at its end: there with no folder
-/// yet too, so one is made where it will stand. Also accepts carried tabs/bookmarks to pin directly at the top of 已固定.
+/// The folders' one heading in `line` (已固定, with no folder nor bookmark yet 文件夹, as the chats' folders' is:
+/// folder_section_node), 新建文件夹 at its end: there with no folder yet too, so one is made where it will stand. Also
+/// accepts carried tabs/bookmarks to pin directly at the top of 已固定.
 fn rfolders_head_node(line : view::View, src : sfbase::Source, ws : () -> String, at : sf::ListAt, tips : sf::TipLayer) -> Unit {
   line.box(fn(h) {
     let _over = rdrop_node(h, RTarget::{ node: h, key: "pinned", kind: "pinned", realm: "personal", folder: "", before: "", src: src, ws: ws, win: ui::reactive_window_id() })
-    rsection_node(h, at, fn() { sf::t("web-main.folders.view_top") }, fn(acts, size) {
+    let kept = fn() {
+      let (folders, items) = sfbase::remote_records(src, ws())
+      folders.length() + items.length() > 0
+    }
+    rsection_node(h, at, fn() { sf::t(if kept() { "web-main.folders.view_top" } else { "web-main.folders.add" }) }, fn(acts, size) {
       sf::icon_button_node(acts, "folder-plus", fn() { sf::t("web-pages.remote.folders.newTitle") }, fn() { remote_folder_sheet(src, signals::untracked(ws)) }, tips=tips, size=size, icon_size=rsection_icon(), loc="src/sfpages/remote_folders_node.pion@stillfail") |> ignore
     })
   }, loc="src/sfpages/remote_folders_node.pion@stillfail")
@@ -1291,7 +1296,7 @@ pub fn remote_organize_ask(src : sfbase::Source, ws : String) -> Unit {
       sfbase::Page::Terminal(at) => at.station
       _ => ""
     }
-    let fields : Array[(String, codec::Json)] = [("key", codec::Json::String(t.id)), ("title", codec::Json::String(sfbase::remote_page_title(t.page))), ("station", codec::Json::String(sfbase::remote_bare_station(station))), ("stationName", codec::Json::String(remote_station_name(src, station))), ("targetKind", codec::Json::String(settings::text(Some(target), "kind")))]
+    let fields : Array[(String, codec::Json)] = [("key", codec::Json::String(t.id)), ("title", codec::Json::String(sfbase::remote_kept_title(t.page))), ("station", codec::Json::String(sfbase::remote_bare_station(station))), ("stationName", codec::Json::String(remote_station_name(src, station))), ("targetKind", codec::Json::String(settings::text(Some(target), "kind")))]
     match t.page {
       sfbase::Page::Screen(at) => fields.push(("screen", codec::Json::String(at.screen)))
       sfbase::Page::Terminal(at) => fields.push(("cwd", codec::Json::String(at.cwd)))
@@ -1423,7 +1428,7 @@ pub fn remote_plan_apply(src : sfbase::Source) -> Unit {
       sfbase::Page::Terminal(at) => at.station
       _ => ""
     }
-    ops.push(sfbase::remote_op_item(realm, id, rank, folder, sfbase::remote_page_title(tab.page), remote_station_name(src, station), target))
+    ops.push(sfbase::remote_op_item(realm, id, rank, folder, sfbase::remote_kept_title(tab.page), remote_station_name(src, station), target))
     undo.push(sfbase::remote_op_delete("remote_item", realm, id))
     // (each bookmark holds the very tab it was made of)
     bound.push((id, m.key))

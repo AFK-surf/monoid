@@ -106,24 +106,31 @@ pub fn remote_item_holds(ws : String, item : core_bus::TypedRemoteItem, p : Page
 
 ///|
 /// Whether a terminal in `cwd` is in the working directory a bookmark keeps (`kept`): the same, or, kept as the home
-/// (`~`), a home as its station says it once it opens there (`/Users/<name>`, `/home/<name>`, `/root`); a directory in
-/// the home (`~/still.fail`) only the same.
+/// (`~`), a home as its station says it once it opens there (settings' terminal_home); a directory in the home
+/// (`~/still.fail`) only the same.
 pub fn remote_cwd_same(kept : String, cwd : String) -> Bool {
   if kept == cwd {
     return true
   }
   guard kept == "~" || kept == "~/" else { return false }
-  let c = if cwd.length() > 1 && cwd.ends_with("/") { cwd.slice(0, cwd.length() - 1) } else { cwd }
-  if c == "~" || c == "/root" {
-    return true
+  settings::terminal_home(cwd)
+}
+
+///|
+/// What a page is called where it is written down or told a model (a bookmark's record, 一键整理): a terminal by its
+/// folder whole, so nothing kept or told is in the language of who kept it, nor two folders of one name one; else as it
+/// is shown.
+pub fn remote_kept_title(p : Page) -> String {
+  match p {
+    Page::Terminal(at) if at.cwd != "" => at.cwd
+    _ => remote_page_title(p)
   }
-  for base in ["/Users/", "/home/"] {
-    if c.starts_with(base) {
-      let rest = c.slice(base.length(), c.length())
-      return rest != "" && !rest.contains("/")
-    }
-  }
-  false
+}
+
+///|
+/// What bookmark `item` is shown as: its title, a terminal's its name (a folder's whole path is what it was kept by).
+pub fn remote_item_title(item : core_bus::TypedRemoteItem) -> String {
+  if item.kind == "terminal" && (item.title == "" || item.title == item.cwd) { settings::terminal_name(item.cwd) } else { item.title }
 }
 
 ///|

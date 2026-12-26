@@ -75,6 +75,37 @@ fn remote_online_stations(src : sfbase::Source, ws : String) -> Array[(String, S
 }
 
 ///|
+/// A machine of the workspace not reached now, as 远程's lists say it: its name, and how long since it was
+/// (`said`: the core's own words, 2 天前在线).
+#derive(Eq)
+struct RemoteAway {
+  address : String
+  name : String
+  said : String
+}
+
+///|
+/// The full stations of workspace `ws` that are offline (remote_online_stations' others: one that only runs tasks has
+/// no screen nor terminal to come back to, so it is in neither). One the core has not dialled yet, or missed a moment
+/// ago, still counts as online there, so none is said offline as the app starts. Followed.
+fn remote_offline_stations(src : sfbase::Source, ws : String) -> Array[RemoteAway] {
+  let out : Array[RemoteAway] = []
+  match sfbase::station_rows(src, ws).value {
+    Some(codec::Json::Array(rows)) =>
+    { for r in rows {
+      let rv = Some(r)
+      let addr = settings::text(rv, "station")
+      if addr != "" && !settings::flag(rv, "online") && settings::text(rv, "mode") != "tasks" {
+        let nm = settings::text(rv, "name")
+        out.push(RemoteAway::{ address: addr, name: if nm != "" { nm } else { addr }, said: settings::text(rv, "stateText") })
+      }
+    } }
+    _ => ()
+  }
+  out
+}
+
+///|
 /// Station `address`'s own mark in workspace `ws` (its `emoji` and `icon`, as the stations' list says them; "" where
 /// it has none, sfbase::station_mark_at_node's monitor or server then). Followed.
 fn remote_station_marks(src : sfbase::Source, ws : String, address : String) -> (String, String) {
@@ -428,6 +459,45 @@ fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
 }
 
 ///|
+/// Tab `id` of workspace `ws` closed as the person asks (its ×, its menu, ⌘W): what shows it here alone, nothing on its
+/// machine ended. What goes on there all the same (remote_left_on) keeps its line in the list, its × gone: said in the
+/// toast with what ends it beside it, so the press never reads as one that did not close it. Not of a bookmark's tab:
+/// its key says 断开, and its bookmark stays where it was.
+fn remote_tab_close(src : sfbase::Source, ws : String, id : String) -> Unit {
+  let left = signals::untracked(fn() {
+    match sfbase::remote_space_tab(ws, id) {
+      Some(t) if !sfbase::remote_kept_tabs(src, ws).contains(id) => remote_left_on(src, t.page)
+      _ => Option::None
+    }
+  })
+  sfbase::remote_space_close(ws, id)
+  guard left is Some(r) else { return }
+  // (shown in another tab or a window of its own still: the list says it is open)
+  if signals::untracked(fn() { remote_hub_open_now(r, remote_hub_open_pages()) }) {
+    return
+  }
+  let station = signals::untracked(fn() { remote_station_name(src, r.station) })
+  sfbase::toast_later(sf::t("web-pages.remote.stillRunning", args=[("station", station)]), action=remote_close_label(r), run=fn() { remote_row_close(src, ws, r) })
+}
+
+///|
+/// What page `p` shows, as the list has it once nothing here shows it: a terminal, or a tab of the machine's browser,
+/// the person opened there and may end. None: a display, a device, an agent's or someone else's, one ended since.
+/// Followed.
+fn remote_left_on(src : sfbase::Source, p : sfbase::Page) -> Option[RemoteRow] {
+  let (station, key) = match p {
+    sfbase::Page::Terminal(at) => (at.station, "t/" + at.station + "/" + at.terminal)
+    sfbase::Page::Screen(at) if at.screen.starts_with("browser:u_") => (at.station, "s/" + at.station + "/" + at.screen)
+    _ => return Option::None
+  }
+  let me = match sfbase::workspace_in_view(src).0 {
+    Some(w) => w.email
+    Option::None => ""
+  }
+  collections::arr_find_first(remote_station_rows(src, station, (src.asks_terminals)(), me=me), fn(r) { r.key == key && r.mine && r.closable })
+}
+
+///|
 /// Row `r`'s menu (right clicked, or held by a finger): a terminal's folder in 文件; 关闭标签页 or 结束会话 where it can be
 /// closed.
 fn remote_row_menu_items(src : sfbase::Source, ws : String, r : RemoteRow) -> Array[Option[sf::MenuItem]] {
@@ -522,53 +592,6 @@ fn remote_can_browse(src : sfbase::Source, address : String) -> Bool {
     (settings::flag(sr.value, "browser") && settings::flag(sr.value, "control")) ||
     collections::arr_any(settings::items(sr.value, "screens"), fn(sc) { settings::text(Some(sc), "kind") == "browser" })
   )
-}
-
-///|
-/// Why a topic of station `address` (`t`: its `screens` or `terminals`) gives nothing to open, where it says: no access,
-/// the station too old (its own words where it has them), not known yet; "" where it says none of these.
-fn remote_topic_why(t : sfbase::TopicState) -> String {
-  if settings::flag(t.value, "denied") {
-    sf::t("web-pages.remote.why.noAccess")
-  } else if settings::flag(t.value, "outdated") {
-    let note = settings::text(t.value, "note")
-    if note != "" { note } else { sf::t("web-pages.remote.why.outdated") }
-  } else if !t.is_confirmed_known() {
-    sf::t("web-pages.remote.why.loading")
-  } else {
-    ""
-  }
-}
-
-///|
-/// Why station `address` has no 桌面 to open here (remote_station_desktop's none), in words. Followed.
-fn remote_desktop_why(src : sfbase::Source, address : String) -> String {
-  let sr = src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get()
-  let why = remote_topic_why(sr)
-  if why != "" { why } else { sf::t("web-pages.remote.why.noDesktop") }
-}
-
-///|
-/// Why station `address` has no 终端 to open here (remote_can_term's false), in words. Followed.
-fn remote_term_why(src : sfbase::Source, address : String) -> String {
-  guard (src.asks_terminals)() else { return sf::t("web-pages.remote.why.noTerminal") }
-  let tr = src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get()
-  let why = remote_topic_why(tr)
-  if why != "" { why } else { sf::t("web-pages.remote.why.noTerminal") }
-}
-
-///|
-/// Why station `address`'s browser cannot be reached from here (remote_can_browse's false), in words. Followed.
-fn remote_browse_why(src : sfbase::Source, address : String) -> String {
-  let sr = src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get()
-  let why = remote_topic_why(sr)
-  if why != "" {
-    why
-  } else if settings::flag(sr.value, "browser") && !settings::flag(sr.value, "control") {
-    sf::t("web-pages.remote.why.noControl")
-  } else {
-    sf::t("web-pages.remote.why.noBrowser")
-  }
 }
 
 ///|
@@ -780,20 +803,22 @@ fn remote_close_key_start_past(end_room : Option[Double]) -> Double {
 ///|
 /// A row's × in `k` (`label` read out, its tip in `tips`; pressed, `press`; `disabled`, faded and taking no
 /// press; `busy`, its end on its way: a spinner in its mark's place, nothing pressed; `icon`, the mark it shows now, ×
-/// where none is said; `radius`, a pointer's ground's corner where its row's asks one of its own): a pointer's the
-/// library's icon button, row_key_side round. A finger's one button pressed in as wide and
-/// high as a finger takes (remote_key_reach: 44, Android's 48) about it, its face the same × in its middle lit under
+/// where none is said, `icon_size` across; `ink`, that mark's at rest where it is not the quiet words'; `radius`, a
+/// pointer's ground's corner where its row's asks one of its own): a pointer's the library's icon button, row_key_side
+/// round, one with an ink of its own drawn as a finger's is. A finger's one button pressed in as wide and high as a finger takes (remote_key_reach: 44, Android's 48) about it, its face the same × in its middle lit under
 /// the press, standing where a pointer's does (`out` past its end; `end_room` the most it may reach past it there, the
 /// rest of its room before it, so nothing of it is cut by a card): what is past the face pressed as the face is, never
 /// what it stands on.
-fn remote_close_key_node(k : view::View, label : () -> String, press : () -> Unit, tips : sf::TipLayer, out? : Double, end_room? : Double, disabled? : () -> Bool, busy? : () -> Bool, icon? : () -> String, radius? : () -> Double) -> Unit {
+fn remote_close_key_node(k : view::View, label : () -> String, press : () -> Unit, tips : sf::TipLayer, out? : Double, end_room? : Double, disabled? : () -> Bool, busy? : () -> Bool, icon? : () -> String, icon_size? : Double, ink? : () -> Int64, radius? : () -> Double) -> Unit {
   let out = out.unwrap_or(0.0)
+  let icon_size = icon_size.unwrap_or(row_icon)
   let disabled = disabled.unwrap_or(fn() { false })
   // (the same key whatever it shows: its mark turned (− to ×) in place, it keeps the hand over it and the focus)
   let icon = icon.unwrap_or(fn() { "close" })
-  if !signals::untracked(remote_key_finger) {
+  let finger = signals::untracked(remote_key_finger)
+  if !finger && ink is Option::None {
     if out != 0.0 { k.margin(.Is((0.0, 0.0, -out, 0.0)), loc="src/sfpages/remote_node.pion@stillfail") |> ignore }
-    sf::icon_button_node(k, "close", label, press, tips=tips, size=row_key_side, icon_size=row_icon, icon_now=icon, disabled=disabled, busy?=busy, radius?=radius, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
+    sf::icon_button_node(k, "close", label, press, tips=tips, size=row_key_side, icon_size=icon_size, icon_now=icon, disabled=disabled, busy?=busy, radius?=radius, loc="src/sfpages/remote_node.pion@stillfail") |> ignore
     return
   }
   let reach = remote_key_reach()
@@ -816,16 +841,22 @@ fn remote_close_key_node(k : view::View, label : () -> String, press : () -> Uni
       .row(.Is(true), loc="src/sfpages/remote_node.pion@stillfail")
       .width(.Is(Some(row_key_side)), loc="src/sfpages/remote_node.pion@stillfail")
       .height(.Is(Some(row_key_side)), loc="src/sfpages/remote_node.pion@stillfail")
-      .radius(.Is(row_key_side / 2.0), loc="src/sfpages/remote_node.pion@stillfail")
+      .radius(.By(fn() {
+        match radius {
+          Some(r) if !finger => r()
+          _ => if !finger && sf::comma_look() { sf::comma_control_corner } else { row_key_side / 2.0 }
+        }
+      }), loc="src/sfpages/remote_node.pion@stillfail")
       .lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_node.pion@stillfail")
       .lies_along(.Is(.Middle), loc="src/sfpages/remote_node.pion@stillfail")
       .points(.Is(false))
       .ground(.By(fn() { if hot() { sf::theme().p.hover } else { 0L } }), loc="src/sfpages/remote_node.pion@stillfail")
       |> ignore
-      let ink = fn() { if hot() { sf::theme().p.text } else { sf::theme().p.muted } }
-      let mark = sf::icon_node(f, "close", row_icon, .By(ink), name_now=icon, loc="src/sfpages/remote_node.pion@stillfail")
+      let rest = ink.unwrap_or(fn() { sf::theme().p.muted })
+      let ink = fn() { if hot() { sf::theme().p.text } else { rest() } }
+      let mark = sf::icon_node(f, "close", icon_size, .By(ink), name_now=icon, loc="src/sfpages/remote_node.pion@stillfail")
       if busy is Some(ending) {
-        sf::icon_at_work_node(f, mark, row_icon, ink, ending, loc="src/sfpages/remote_node.pion@stillfail")
+        sf::icon_at_work_node(f, mark, icon_size, ink, ending, loc="src/sfpages/remote_node.pion@stillfail")
       }
     }, loc="src/sfpages/remote_node.pion@stillfail")
     |> ignore

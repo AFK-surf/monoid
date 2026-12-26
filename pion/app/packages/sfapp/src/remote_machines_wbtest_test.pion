@@ -1,0 +1,511 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+
+// A phone's 远程 as one list: what is kept, what is open, then the machines whatever is open over them, a line each whose
+// press opens its screen at once; the arrow at a line's end what else is on it, one machine's at a time; those offline
+// counted in one line; a machine with nothing to open says why, its press what to do. The list stands still under the
+// page a press brings over it. What goes on on its machine after its line's × is said, with what ends it.
+
+///|
+/// A phone `w` by `h` of `platform` (1 iOS, 2 Android) pressed by a finger, over fixture mode `mode` (its source made
+/// over by `of`), its 远程 in place at rest.
+fn machines_phone(mode : String, of? : (sfbase::Source) -> sfbase::Source, platform? : Int, w? : Double, h? : Double, dark? : Bool, comma? : Bool) -> ui::Tester {
+  new_run()
+  let base = fixture_app(mode)
+  let src = match of {
+    Some(f) => f(base)
+    Option::None => base
+  }
+  let dark = dark.unwrap_or(false)
+  let env : Array[(String, String)] = []
+  if dark { env.push(("STILLFAIL_DARK", "1")) }
+  if comma.unwrap_or(false) { env.push(("STILLFAIL_LOOK", "comma")) }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w.unwrap_or(390.0), h=h.unwrap_or(844.0), platform=platform.unwrap_or(1), dark=dark, env=env, loc="src/sfapp/remote_machines_wbtest_test.pion:29")
+  t.host_says_finger(Some(true))
+  t.run_for(first_page_ms + ui::move_most_ms)
+  if sfbase::app.nav.top() != .Place("remote") { panic(mode + ": 远程's page") }
+  t
+}
+
+///|
+/// The line of words `words` drawn this frame, whole, the first so said.
+fn machines_run(t : ui::Tester, words : String) -> Option[ui::TextRun] {
+  collections::arr_find_first(t.text_runs(), fn(r) { r.text == words })
+}
+
+///|
+/// The baseline of `words`, which are drawn now.
+fn machines_base(t : ui::Tester, words : String) -> Double {
+  match machines_run(t, words) {
+    Some(r) => r.base
+    Option::None => panic(words + " is drawn: " + collections::arr_map(t.text_runs(), fn(r) { r.text }).join("|"))
+  }
+}
+
+///|
+/// `words` pressed where they are drawn, then at rest.
+fn machines_press(t : ui::Tester, words : String) -> Unit {
+  match machines_run(t, words) {
+    Some(r) => t.tap((r.x0 + r.x1) / 2.0, (r.top + r.bottom) / 2.0)
+    Option::None => panic(words + " is drawn, to be pressed")
+  }
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// The one line of machine `name`, its middle pressed, then at rest.
+fn machines_enter(t : ui::Tester, name : String) -> Unit {
+  let line = launcher_line(t, name)
+  if line.length() != 1 { panic("one line of " + name + ": \{line.length()}") }
+  let r = line[0].rect
+  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// Whether 已打开 lists `words` this frame: said between its heading and 机器's (a page over the list says them in its
+/// bar too).
+fn machines_open_lists(t : ui::Tester, words : String) -> Bool {
+  match (machines_run(t, "已打开"), machines_run(t, "机器")) {
+    (Some(head), Some(foot)) => collections::arr_any(t.text_runs(), fn(r) { r.text == words && r.base > head.base && r.base < foot.base })
+    _ => false
+  }
+}
+
+///|
+/// Every fault of 远程's own at `at`: none.
+fn machines_clean(t : ui::Tester, at : String) -> Unit {
+  let faults = remote_faults(t)
+  for f in t.corner_faults() { faults.push("corner: " + f) }
+  for f in t.first_line_faults() { faults.push("first line: " + f) }
+  for f in t.line_start_faults() { faults.push("line start: " + f) }
+  for f in t.fixed_outgrown() { faults.push("outgrown: " + f) }
+  for f in t.squeeze_faults() {
+    if f.contains("remote_") { faults.push("squeezed: " + f) }
+  }
+  for f in t.contrast_faults() {
+    if f.contains("remote_") { faults.push("contrast: " + f) }
+  }
+  if faults != [] { panic(at + ":\n" + faults.join("\n")) }
+}
+
+///|
+/// `base` whose core notes in `calls` what it is asked to end (a terminal, a browser's tab) and does it.
+fn machines_noting(base : sfbase::Source, calls : Array[String]) -> sfbase::Source {
+  sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "terminal.end" || name == "screen.close" {
+      let said = fn(k : String) { settings::text(Some(params), k) }
+      calls.push(name + " " + said("station") + " " + said("terminal") + said("screen"))
+      done(Ok(codec::Json::Null))
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+}
+
+///|
+/// `base` whose answers for a new terminal wait in `held` till its test gives them.
+fn machines_named_later(base : sfbase::Source, held : Array[() -> Unit]) -> sfbase::Source {
+  sfbase::Source::{ ..base, stream: fn(name, params, bytes, on_value, done) {
+    guard name == "terminal.view" && settings::text(Some(params), "terminal") == "new" else { return (base.stream)(name, params, bytes, on_value, done) }
+    (base.stream)(name, params, bytes, fn(v, b) { held.push(fn() { on_value(v, b) }) }, done)
+  } }
+}
+
+///|
+/// `base` with what station ws1/st1 says of what is on it made over as `how` is now: "kept", its fixture's as said in a
+/// run before, no answer in this one yet; "old", that it was too old to say, said in a run before too; "half", that of
+/// its screens alone, its terminals answered; "bare", its answer with no screen on it; "watch", the same to a read-only
+/// member; "refused", the core may not read it; else its fixture's.
+fn machines_saying(base : sfbase::Source, how : signals::Signal[String]) -> sfbase::Source {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    guard (name == "screens" || name == "terminals") && settings::text(Some(codec::Json::Object(params)), "station") == "ws1/st1" else { return tp }
+    guard tp.value is Some(v) else { return tp }
+    let over = fn(more : Array[(String, codec::Json)]) { sfbase::Topic::{ ..tp, value: Some(with_fields(v, more)) } }
+    let screens = name == "screens"
+    match how.get() {
+      "kept" => over([("confirmed", codec::Json::False)])
+      "old" => over([(name, codec::Json::Array([])), ("outdated", codec::Json::True), ("confirmed", codec::Json::False)])
+      "half" if screens => over([(name, codec::Json::Array([])), ("outdated", codec::Json::True), ("confirmed", codec::Json::False)])
+      "bare" if screens => over([(name, codec::Json::Array([]))])
+      "watch" => over(if screens { [(name, codec::Json::Array([])), ("control", codec::Json::False)] } else { [(name, codec::Json::Array([])), ("open", codec::Json::False)] })
+      "refused" => sfbase::Topic::{ ..tp, value: Option::None, error: Some(settings::obj([("code", settings::str("access_revoked"))])) }
+      _ => tp
+    }
+  } }
+}
+
+///|
+/// `base` whose workspace has `n` machines more, offline as Maple is: studio-1 and on.
+fn machines_more_away(base : sfbase::Source, n : Int) -> sfbase::Source {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    guard name == "stations" else { return tp }
+    guard tp.value is Some(codec::Json::Array(rows)) else { return tp }
+    guard collections::arr_find_first(rows, fn(r) { settings::text(Some(r), "station") == "ws1/st2" }) is Some(maple) else { return tp }
+    let all : Array[codec::Json] = []
+    for r in rows { all.push(r) }
+    for i in 1..=n { all.push(with_fields(maple, [("station", settings::str("ws1/studio-\{i}")), ("name", settings::str("studio-\{i}"))])) }
+    sfbase::Topic::{ ..tp, value: Some(codec::Json::Array(all)) }
+  } }
+}
+
+///|
+/// Machine `name`'s one line reads `words`, at `at`.
+fn machines_line_reads(t : ui::Tester, at : String, name : String, words : String) -> Unit {
+  let line = launcher_line(t, name)
+  if line.length() != 1 || line[0].label != words { panic(at + ": " + name + "'s line: " + collections::arr_map(line, fn(l) { l.label }).join("|")) }
+}
+
+///|
+/// `base` with what is on station ws1/st1 not answered yet while `heard` is not.
+fn machines_unheard(base : sfbase::Source, heard : signals::Signal[Bool]) -> sfbase::Source {
+  sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let tp = (base.topic_read)(name, params)
+    guard (name == "screens" || name == "terminals") && settings::text(Some(codec::Json::Object(params)), "station") == "ws1/st1" else { return tp }
+    if heard.get() { tp } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  } }
+}
+
+///|
+test "小屏 远程 with a terminal alone open: the machine under it all the same, its line saying what it opens; pressed once, its screen; back, that screen open beside the terminal and the machine's line still there" {
+  for platform in [1, 2] {
+    let at = if platform == 2 { "Android" } else { "iOS" }
+    let t = machines_phone("place-remote-ws-one", platform=platform)
+    // (what is open first, the machines under a heading of their own)
+    let term = machines_base(t, "终端")
+    let head = machines_base(t, "机器")
+    let line = launcher_line(t, "Willow")
+    if line.length() != 1 || line[0].label != "Willow, 桌面" { panic(at + ": Willow's line: " + collections::arr_map(line, fn(l) { l.label }).join("|")) }
+    if !(machines_base(t, "已打开") < term && term < head && head < line[0].rect.1 + line[0].rect.3 / 2.0) { panic(at + ": 已打开, the terminal, 机器, Willow") }
+    // (its line and its arrow each a finger's room, one beside the other)
+    let reach = if platform == 2 { 48.0 } else { 44.0 }
+    let key = launcher_keys(t, "收起 Willow")
+    if key.length() != 1 || key[0].rect.2 < reach - 0.5 || key[0].rect.3 < reach - 0.5 { panic(at + ": its arrow, open from the start as the only machine's, a finger's room") }
+    if launcher_keys(t, "Willow 打开浏览器").length() != 1 || launcher_keys(t, "Willow 新建终端").length() != 1 { panic(at + ": what else is on it under its line") }
+    machines_enter(t, "Willow")
+    match sfbase::app.nav.top() {
+      sfbase::Page::Screen(s) => if s.station != "ws1/st1" || s.screen != "desktop" { panic(at + ": " + s.station + " " + s.screen) }
+      _ => panic(at + ": one press: Willow's screen")
+    }
+    t.back()
+    t.run_for(ui::move_most_ms)
+    if sfbase::app.nav.top() != .Place("remote") { panic(at + ": back to 远程") }
+    if !machines_open_lists(t, "Willow 的屏幕") || !machines_open_lists(t, "终端") { panic(at + ": both open now") }
+    if launcher_line(t, "Willow").length() != 1 { panic(at + ": the machine's line still there") }
+  }
+}
+
+///|
+test "小屏 远程 with two machines: what else is on one opens under its line by its arrow, one machine's at a time, and shuts by it; 新建终端 under Maple's opens one on Maple" {
+  let t = machines_phone("place-remote-ws")
+  for name in ["Willow", "Maple"] {
+    if launcher_keys(t, "展开 " + name).length() != 1 || !launcher_keys(t, name + " 新建终端").is_empty() { panic(name + ": shut from the start") }
+  }
+  launcher_unfold(t, "Willow")
+  if launcher_keys(t, "Willow 打开浏览器").length() != 1 || launcher_keys(t, "Willow 新建终端").length() != 1 { panic("Willow's open") }
+  launcher_unfold(t, "Maple")
+  if launcher_keys(t, "Maple 新建终端").length() != 1 || !launcher_keys(t, "Willow 新建终端").is_empty() { panic("Maple's open, Willow's shut") }
+  launcher_unfold(t, "Maple")
+  if !launcher_keys(t, "Maple 新建终端").is_empty() || launcher_keys(t, "展开 Maple").length() != 1 { panic("Maple's shut") }
+  launcher_connect(t, "Maple", "新建终端")
+  match sfbase::app.nav.top() {
+    sfbase::Page::Terminal(at) => if at.station != "ws1/st2" { panic("on Maple: " + at.station) }
+    _ => panic("新建终端: a terminal's page")
+  }
+}
+
+///|
+test "小屏 远程 at 60 fps: what a machine opens slides in over the list, which stands still under it, a new terminal named by its station at once or on the way as a screen; gone back from, by the back key or a finger's swipe, it is a line of the list from the first frame that is seen in and nothing moves" {
+  // (a screen takes every finger on it, one from its edge too: a terminal's page is the one swiped)
+  for i, at in ["its screen", "a new terminal", "a new terminal named on the way"] {
+    let held : Array[() -> Unit] = []
+    let t = machines_phone("place-remote-ws-one", of=fn(base) { if i == 2 { machines_named_later(base, held) } else { base } })
+    if !ui::test_at_a_rate() { t.set_frame_period(1000.0 / 60.0) }
+    t.frame()
+    let was = machines_base(t, "机器")
+    let r = (if i == 0 { launcher_line(t, "Willow") } else { launcher_keys(t, "Willow 新建终端") })[0].rect
+    let (x, y) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+    t.touch(0, x, y)
+    t.frame()
+    t.touch(2, x, y)
+    if !sfbase::app.nav.moving() { panic(at + ": pressed: its page slides in") }
+    let mut seen = 0
+    let from = t.time()
+    while t.time() < from + ui::move_most_ms {
+      t.frame()
+      if !held.is_empty() && t.time() >= from + 100.0 {
+        for answer in held { answer() }
+        held.clear()
+        if !sfbase::app.nav.moving() { panic(at + ": its page slides on") }
+      }
+      match machines_run(t, "机器") {
+        Some(b) => {
+          seen += 1
+          if (b.base - was).abs() > 0.01 { panic(at + ": 机器 moved from \{was} to \{b.base} as its page slides in, frame \{seen}") }
+        }
+        Option::None => ()
+      }
+    }
+    if seen < 5 { panic(at + ": the list seen under its page as it slides in: \{seen} frames") }
+    let line = match sfbase::app.nav.top() {
+      sfbase::Page::Screen(_) if i == 0 => "Willow 的屏幕"
+      sfbase::Page::Terminal(s) if i > 0 && s.terminal == "term-9" => "app"
+      _ => panic(at + ": its page on top")
+    }
+    // back: each frame the list is seen in has its line, 机器 where it is at rest
+    let bases : Array[Double] = []
+    let look = fn() {
+      match machines_run(t, "机器") {
+        Some(b) => {
+          if !machines_open_lists(t, line) { panic(at + ": no line of 已打开 in frame \{bases.length() + 1} the list is seen in") }
+          bases.push(b.base)
+        }
+        Option::None => ()
+      }
+    }
+    if i == 0 {
+      t.back()
+      look()
+    } else {
+      t.touch(0, 5.0, 400.0)
+      t.frame()
+      look()
+      for step in 1..=10 {
+        t.touch(1, 5.0 + 32.0 * step.to_double(), 400.0)
+        t.frame()
+        look()
+      }
+      t.touch(2, 325.0, 400.0)
+    }
+    let end = t.time() + ui::move_most_ms
+    while t.time() < end {
+      t.frame()
+      look()
+    }
+    if sfbase::app.nav.top() != .Place("remote") { panic(at + ": back to 远程") }
+    if bases.length() < 5 { panic(at + ": the list seen as its page goes: \{bases.length()} frames") }
+    for k, b in bases {
+      if (b - bases[bases.length() - 1]).abs() > 0.01 { panic(at + ": 机器 at \{b} in frame \{k + 1}, at \{bases[bases.length() - 1]} at rest") }
+    }
+    if bases[0] <= was { panic(at + ": its line over 机器: \{bases[0]}, \{was} before") }
+  }
+}
+
+///|
+test "小屏 远程 with machines offline: counted in one line, shut; pressed, a line each with how long since it was reached; one pressed, its card; with none online open from the start, no 机器" {
+  let t = machines_phone("place-remote-ws-away")
+  if launcher_line(t, "Willow").length() != 1 || launcher_keys(t, "1 台离线").length() != 1 { panic("Willow's line, then 1 台离线") }
+  if t.find("Maple") is Some(_) { panic("Maple in no line while they are shut") }
+  machines_press(t, "1 台离线")
+  let maple = launcher_line(t, "Maple")
+  if maple.length() != 1 || maple[0].label != "Maple, 2 天前在线" { panic("Maple's line: " + collections::arr_map(maple, fn(l) { l.label }).join("|")) }
+  machines_clean(t, "one offline, open")
+  machines_enter(t, "Maple")
+  if !sf::presenting() || sfbase::app.nav.top() != .Place("remote") { panic("Maple's line: its card over 远程") }
+  if t.find("离线：在该机器上打开") is Option::None { panic("its card says how it comes back") }
+  sf::close_all_presented()
+  t.run_for(ui::move_most_ms)
+  machines_press(t, "1 台离线")
+  if !launcher_line(t, "Maple").is_empty() { panic("shut again") }
+  let t = machines_phone("place-remote-ws-none")
+  if t.find("机器") is Some(_) { panic("none online: no 机器") }
+  if launcher_keys(t, "2 台离线").length() != 1 || launcher_line(t, "Willow").length() != 1 || launcher_line(t, "Maple").length() != 1 { panic("none online: both listed at once") }
+  machines_clean(t, "none online")
+}
+
+///|
+test "小屏 远程 with nothing to open on a machine: why at its line's end, no arrow; pressed, what to do about it said, nothing opened" {
+  let t = machines_phone("place-remote-ws-refused")
+  if machines_run(t, "无访问权限") is Option::None || machines_run(t, "需要更新") is Option::None { panic("why, at each line's end") }
+  for name in ["Willow", "Maple"] {
+    if !launcher_keys(t, "展开 " + name).is_empty() || !launcher_keys(t, "收起 " + name).is_empty() { panic(name + ": no arrow") }
+  }
+  let line = launcher_line(t, "Willow")
+  if line.length() != 1 || line[0].label != "Willow, 你没有 Willow 的远程权限，请联系工作区管理员" { panic("read out whole: " + collections::arr_map(line, fn(l) { l.label }).join("|")) }
+  machines_clean(t, "nothing to open")
+  machines_enter(t, "Willow")
+  if sfbase::toast_words() != "你没有 Willow 的远程权限，请联系工作区管理员" { panic("Willow's: " + sfbase::toast_words()) }
+  machines_enter(t, "Maple")
+  if sfbase::toast_words() != "这台机器需要更新" { panic("Maple's: " + sfbase::toast_words()) }
+  if sfbase::app.nav.top() != .Place("remote") || sf::presenting() { panic("nothing opened") }
+}
+
+///|
+test "小屏 远程: a machine not heard from yet says nothing is missing on it; pressed, that it is being connected; heard, what it opens" {
+  let heard = signals::signal(false)
+  let t = machines_phone("place-remote-ws-one", of=fn(base) { machines_unheard(base, heard) })
+  let line = launcher_line(t, "Willow")
+  if line.length() != 1 || line[0].label != "Willow" || line[0].disabled { panic("Willow's line: its name alone: " + collections::arr_map(line, fn(l) { l.label }).join("|")) }
+  machines_enter(t, "Willow")
+  if sfbase::toast_words() != "正在连接 Willow，稍等片刻再点" { panic("said: " + sfbase::toast_words()) }
+  if sfbase::app.nav.top() != .Place("remote") { panic("nothing opened") }
+  heard.set(true)
+  t.run_for(ui::move_most_ms)
+  if launcher_line(t, "Willow")[0].label != "Willow, 桌面" { panic("heard: what it opens") }
+  machines_enter(t, "Willow")
+  if !(sfbase::app.nav.top() is sfbase::Page::Screen(_)) { panic("heard: its screen") }
+}
+
+///|
+test "小屏 远程 before a machine answers in this run: the screen it last said it had opened at once; that it was too old then no answer, so neither that nor 新建终端 at its line's end; answered, what it opens now" {
+  let how = signals::signal("kept")
+  let t = machines_phone("place-remote-ws-one", of=fn(base) { machines_saying(base, how) })
+  machines_line_reads(t, "its screen as last said", "Willow", "Willow, 桌面")
+  machines_enter(t, "Willow")
+  if !(sfbase::app.nav.top() is sfbase::Page::Screen(_)) { panic("its screen as last said: opened at once") }
+  t.back()
+  how.set("bare")
+  t.run_for(ui::move_most_ms)
+  machines_line_reads(t, "no screen on it now", "Willow", "Willow, 新建终端")
+  let how = signals::signal("old")
+  let t = machines_phone("place-remote-ws-one", of=fn(base) { machines_saying(base, how) })
+  machines_line_reads(t, "too old as last said", "Willow", "Willow")
+  machines_enter(t, "Willow")
+  if sfbase::toast_words() != "正在连接 Willow，稍等片刻再点" || sfbase::app.nav.top() != .Place("remote") { panic("too old as last said: " + sfbase::toast_words()) }
+  how.set("half")
+  t.run_for(ui::move_most_ms)
+  machines_line_reads(t, "its terminals answered, its screens not", "Willow", "Willow")
+  how.set("")
+  t.run_for(ui::move_most_ms)
+  machines_line_reads(t, "answered", "Willow", "Willow, 桌面")
+}
+
+///|
+test "小屏 远程: a machine the person may open nothing on, a read-only member's with no screen to look at or one the core may not read, says so at its line's end; pressed, who can let them" {
+  for how in ["watch", "refused"] {
+    let t = machines_phone("place-remote-ws-one", of=fn(base) { machines_saying(base, signals::signal(how)) })
+    if machines_run(t, "无访问权限") is Option::None { panic(how + ": why, at its line's end") }
+    let ask = "你没有 Willow 的远程权限，请联系工作区管理员"
+    machines_line_reads(t, how, "Willow", "Willow, " + ask)
+    machines_enter(t, "Willow")
+    if sfbase::toast_words() != ask || sfbase::app.nav.top() != .Place("remote") { panic(how + ": " + sfbase::toast_words()) }
+  }
+}
+
+///|
+test "连接远程 with one machine online and most offline: past six in all its field over them, as it finds those offline too, listed at once; six, no field" {
+  for n in [4, 5] {
+    for desk in [false, true] {
+      let at = "\{n + 2} machines, " + (if desk { "a desktop" } else { "a phone" })
+      let of = fn(base : sfbase::Source) { machines_more_away(base, n) }
+      let t = if desk { launcher_desk("place-remote-ws-away", of=of) } else { machines_phone("place-remote-ws-away", of=of) }
+      if !desk { remote_phone_new(t) }
+      if (t.query(.TextField, label="筛选机器") is Some(_)) != (n == 5) { panic(at + ": its field past six alone") }
+      if n == 5 {
+        launcher_find(t, "studio-3")
+        machines_line_reads(t, at, "studio-3", "studio-3, 2 天前在线")
+        if !launcher_line(t, "Willow").is_empty() || !launcher_line(t, "studio-4").is_empty() { panic(at + ": the one found alone") }
+      }
+    }
+  }
+}
+
+///|
+test "小屏 远程: a phone plugged into a machine that waits is said under the machine's line in the list too, with what to do, no control" {
+  for w in [390.0, 320.0] {
+    let t = machines_phone("place-remote-ws", of=fn(base) { waiting_said(base, signals::signal([waiting_unauthorized])) }, platform=2, w=w)
+    launcher_unfold(t, "Maple")
+    for s in [waiting_unauthorized.0, waiting_unauthorized.1] {
+      if t.find(s) is Option::None { panic("\{w}: " + s) }
+    }
+    waiting_no_control(t, waiting_unauthorized.0)
+    machines_clean(t, "\{w}")
+  }
+}
+
+///|
+test "小屏 远程's machines, iOS and Android, 390 and 320 wide, light and dark, in either look, what else is on one open: no fault of their own" {
+  for size in [(390.0, 844.0), (320.0, 568.0)] {
+    for platform in [1, 2] {
+      for dark in [false, true] {
+        for comma in [false, true] {
+          let at = "\{size.0} platform \{platform} dark \{dark} comma \{comma}"
+          for mode in ["place-remote-ws-one", "place-remote-ws"] {
+            let t = machines_phone(mode, platform=platform, w=size.0, h=size.1, dark=dark, comma=comma)
+            if mode == "place-remote-ws" { launcher_unfold(t, "Willow") }
+            machines_clean(t, mode + " " + at)
+          }
+          sf::set_comma_look(false)
+        }
+      }
+    }
+  }
+}
+
+///|
+test "大屏 远程: its sidebar lists what is open, never the machines; they are its canvas's" {
+  let t = launcher_desk("place-remote-ws-one")
+  // (the sidebar ends where its 连接远程 does)
+  let key = launcher_keys(t, "连接远程")[0].rect
+  let edge = key.0 + key.2
+  let line = launcher_line(t, "Willow")
+  if line.length() != 1 || line[0].rect.0 < edge { panic("one line of Willow, the canvas's") }
+  if collections::arr_any(t.text_runs(), fn(r) { r.text == "机器" }) { panic("no 机器 in the sidebar") }
+  if !collections::arr_any(t.text_runs(), fn(r) { r.text == "终端" && r.x0 < edge }) { panic("the terminal under 已打开") }
+}
+
+///|
+test "小屏 远程: a terminal of the person's own closed by its × goes on, said with what ends it, its line there with no ×; a browser's tab the same; a screen closed says nothing" {
+  let calls : Array[String] = []
+  let t = machines_phone("place-remote-ws-one", of=fn(base) { machines_noting(base, calls) })
+  machines_press(t, "终端")
+  if !(sfbase::app.nav.top() is sfbase::Page::Terminal(_)) { panic("the terminal's page") }
+  t.back()
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="关闭标签 终端")
+  t.run_for(ui::move_most_ms)
+  if sfbase::toast_words() != "仍在 Willow 上运行" { panic("said: " + sfbase::toast_words()) }
+  if !sfbase::remote_space_tabs("ws1").is_empty() || !machines_open_lists(t, "终端") { panic("open here no more, its line still there") }
+  if t.query(.Button, label="关闭标签 终端") is Some(_) { panic("no × on what only runs") }
+  if calls != [] { panic("nothing ended by its ×: " + calls.join("; ")) }
+  t.click(.Button, label="结束会话")
+  t.run_for(ui::move_most_ms)
+  if calls != ["terminal.end ws1/st1 term-1"] { panic("结束会话: " + calls.join("; ")) }
+  // (its screen: a view of it closed is all there is to it)
+  let t = machines_phone("place-remote-ws-one")
+  machines_enter(t, "Willow")
+  t.back()
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="关闭标签 Willow 的屏幕")
+  t.run_for(ui::move_most_ms)
+  if sfbase::toast_words() != "" { panic("a screen closed: " + sfbase::toast_words()) }
+  if machines_run(t, "Willow 的屏幕") is Some(_) { panic("a screen closed: gone from 已打开") }
+  // (a tab of the machine's browser)
+  let ended : Array[String] = []
+  let t = machines_phone("place-remote-ws", of=fn(base) { machines_noting(base, ended) })
+  machines_press(t, "收件箱 - Proton Mail")
+  t.back()
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label="关闭标签 收件箱 - Proton Mail")
+  t.run_for(ui::move_most_ms)
+  if sfbase::toast_words() != "仍在 Willow 上运行" || ended != [] { panic("a browser's tab: " + sfbase::toast_words() + ended.join("; ")) }
+  t.click(.Button, label="关闭标签页")
+  t.run_for(ui::move_most_ms)
+  if ended != ["screen.close ws1/st1 browser:u_mail"] { panic("关闭标签页: " + ended.join("; ")) }
+}
+
+///|
+test "大屏 远程: a terminal shown closed by ⌘W says it goes on as its × does; one ended meanwhile says nothing" {
+  let t = launcher_desk("place-remote-ws-one")
+  machines_press(t, "终端")
+  if !collections::arr_any(sfbase::remote_space_tabs("ws1"), fn(b) { b.page is sfbase::Page::Terminal(_) }) { panic("the terminal a tab shown") }
+  ignore(ui::view_action("remote.tab_close"))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() { panic("⌘W: closed") }
+  if sfbase::toast_words() != "仍在 Willow 上运行" { panic("⌘W: " + sfbase::toast_words()) }
+  let t = launcher_desk("place-remote-ws-one")
+  let gone = sfbase::Page::Terminal(sfbase::TerminalAt::{ station: "ws1/st1", terminal: "term-over", watch: false, cwd: "~/still.fail" })
+  sfbase::open_page(gone)
+  t.run_for(ui::move_most_ms)
+  if sfbase::remote_space_tabs("ws1").length() != 1 { panic("its tab") }
+  ignore(ui::view_action("remote.tab_close"))
+  t.run_for(ui::move_most_ms)
+  if !sfbase::remote_space_tabs("ws1").is_empty() || sfbase::toast_words() != "" { panic("ended: " + sfbase::toast_words()) }
+}

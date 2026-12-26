@@ -42,7 +42,7 @@ test "大屏 远程 as a browser's workspace: its launchpad first, no screen joi
   if t.find("在线机器 (2)") is Option::None { panic("its machines") }
   if !remote_band_new_seen(t) || t.find("所有机器") is Some(_) { panic("its list always under its band's 新建, no 所有机器") }
   if t.corner_faults() != [] { panic("bare corners: " + t.corner_faults().join("; ")) }
-  // the launchpad's Willow's line, then its 新建终端: a tab there, shown, no window
+  // the launchpad's Willow's arrow, then its 新建终端: a tab there, shown, no window
   launcher_connect(t, "Willow", "新建终端")
   if t.windows_beside().length() != 0 { panic("新建终端: no window of its own") }
   if sfbase::app.nav.top() != .Place("remote") { panic("新建终端: 远程 stays") }
@@ -269,13 +269,13 @@ test "大屏 远程: hovering an open tab hides its station note beside ×; the 
 }
 
 ///|
-test "大屏 远程: with no folders, an open tab drags straight onto 已固定 with a 2pt seam and 固定 hint, and stays pinned with empty folder" {
+test "大屏 远程: with no folders, an open tab drags straight onto the folders' heading (文件夹) with a 2pt seam and 固定 hint, and stays pinned with empty folder, the heading 已固定 then" {
   let (t, src) = arc_desk()
   let desk = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws1/st1", screen: "desktop", title: "Willow 的桌面", until_gone: false })
   let tab_id = sfbase::remote_space_open("ws1", desk)
   t.run_for(ui::move_most_ms)
   let row = collections::opt_unwrap(t.query(.Link, label="Willow 的桌面"))
-  let head = collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text == "已固定" }))
+  let head = collections::opt_unwrap(collections::arr_iter(t.text_runs()).find_first(fn(r) { r.text == "文件夹" }))
   let sx = row.rect.0 + row.rect.2 / 2.0
   let sy = row.rect.1 + row.rect.3 / 2.0
   let hx = head.x0 + 20.0
@@ -283,10 +283,10 @@ test "大屏 远程: with no folders, an open tab drags straight onto 已固定 
   t.hold_drag(sx, sy, hx, hy)
   t.run_for(ui::move_most_ms)
   if !(collections::arr_iter(t.drawn_rects()).any(fn(r) { r.4 == sf::theme().p.accent && r.3 == 2.0 && r.2 > 100.0 })) {
-    panic("dragging open tab over 已固定 should draw a 2pt accent insertion seam")
+    panic("dragging open tab over 文件夹 should draw a 2pt accent insertion seam")
   }
   if t.find(sf::t("web-main.chat.pin")) is Option::None {
-    panic("dragging open tab over 已固定 should show pin hint on drag card")
+    panic("dragging open tab over 文件夹 should show pin hint on drag card")
   }
   t.release(hx, hy)
   t.run_for(ui::move_most_ms)
@@ -325,8 +325,8 @@ test "大屏 远程's canvas bar: a bookmark's tab's close its −, 断开 (its 
   // (Willow's desktop shown, its bookmark's: −)
   if sfbase::remote_space_active("ws1") != ftab(f_desk) { panic("Willow's desktop shown") }
   if bar_key("断开") is Option::None || bar_key("关闭标签") is Some(_) { panic("a bookmark's tab: −, 断开") }
-  // (~/still.fail of 已打开 shown: ×, 关闭标签)
-  t.click(.Link, label="~/still.fail")
+  // (~/still.fail's tab of 已打开 shown: ×, 关闭标签)
+  t.click(.Link, label="still.fail")
   t.run_for(ui::move_most_ms)
   if sfbase::remote_space_active("ws1") != ftab(f_term) { panic("~/still.fail shown") }
   if bar_key("关闭标签") is Option::None || bar_key("断开") is Some(_) { panic("a tab of 已打开: ×, 关闭标签") }

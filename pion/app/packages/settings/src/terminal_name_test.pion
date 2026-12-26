@@ -1,0 +1,22 @@
+import "sf"
+
+// What a station's terminal is called (terminal_name): its folder's last part, 终端 in a home or with no folder said.
+
+///|
+test "a terminal is named by its folder's last part, whichever system's path" {
+  for pair in [("~/still.fail", "still.fail"), ("~/still.fail/station/", "station"), ("/Users/lin/work", "work"), ("/srv", "srv"), ("C:\\Users\\lin\\src", "src"), ("D:\\build", "build"), ("/", "/")] {
+    if terminal_name(pair.0) != pair.1 { panic(pair.0 + ": " + terminal_name(pair.0)) }
+  }
+}
+
+///|
+test "a terminal in a person's home, or with no folder said, is 终端: never its owner's name" {
+  sf::set_words(fn(key, _) { if key == "web-pages.terminal.title" { "终端" } else { key } })
+  for cwd in ["", "~", "~/", "/Users/lin", "/Users/lin/", "/home/lin", "/root", "/var/root", "C:\\Users\\lin", "C:/Users/lin/"] {
+    if cwd != "" && !terminal_home(cwd) { panic("a home: " + cwd) }
+    if terminal_name(cwd) != "终端" { panic(cwd + ": " + terminal_name(cwd)) }
+  }
+  for cwd in ["/Users", "/home", "/Users/lin/work", "~/work", "/opt/root", "C:\\Users", "C:\\"] {
+    if terminal_home(cwd) { panic("no home: " + cwd) }
+  }
+}

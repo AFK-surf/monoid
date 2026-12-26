@@ -1116,9 +1116,10 @@ pub fn fixture_screen_service(v : Option[codec::Json]) -> Unit {
 
 ///|
 /// 远程's place-remote modes: Maple online beside Willow, each under its heading with its ＋ (Willow's screens and
-/// terminals, Maple's display and a terminal).
-pub fn fixture_place_remote() -> Unit {
-  fx.mba_online = true
+/// terminals, Maple's display and a terminal); in place-remote-ws-away Maple offline, in place-remote-ws-none both.
+pub fn fixture_place_remote(mode : String) -> Unit {
+  fx.mba_online = mode != "place-remote-ws-away" && mode != "place-remote-ws-none"
+  fx.willow_away = mode == "place-remote-ws-none"
 }
 
 ///|
@@ -4332,7 +4333,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       Some(codec::Json::Array(fx_mcp_stations(mode)))
     } else {
       // (settings-stations-motion: 3 comes, then Maple goes)
-      let all = if rigs_fixture_made() { [fx_station("ws1/st2")] } else { [fx_station("ws1/st1"), fx_station("ws1/st2")] }
+      // (place-remote-ws-one: Willow the only machine)
+      let all = if rigs_fixture_made() { [fx_station("ws1/st2")] } else if mode == "place-remote-ws-one" { [fx_station("ws1/st1")] } else { [fx_station("ws1/st1"), fx_station("ws1/st2")] }
       // (settings-stations-os: Cedar, a Windows machine, beside them)
       if fx.motion >= 1 || fx.retire_others >= 2 || fx.os_icons > 0 {
         all.push(fx_station("ws1/st3"))
@@ -4411,6 +4413,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // open nor running of the person's own, its machines listed as its page)
     "screens" if mode == "place-remote-ws-blank" && text(Some(codec::Json::Object(params)), "station") == "ws1/st1" =>
     Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]), obj([("id", str("sim:iphone")), ("kind", str("simulator")), ("title", str("iPhone 17 Pro")), ("width", codec::Json::Number(1206.0, Option::None)), ("height", codec::Json::Number(2622.0, Option::None)), ("line", str("iOS 26 · 1206 × 2622")), ("link", str(""))])])), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+    // (place-remote-ws-one: Willow's display alone, its browser to make a tab of; nothing of it open yet)
+    "screens" if mode == "place-remote-ws-one" =>
+    Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st1")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+    // (place-remote-ws-refused: the person let in none of Willow's, Maple too old to say)
+    "screens" if mode == "place-remote-ws-refused" =>
+    Some(obj([("screens", codec::Json::Array([])), (if text(Some(codec::Json::Object(params)), "station") == "ws1/st1" { "denied" } else { "outdated" }, codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
     "screens" if text(Some(codec::Json::Object(params)), "station") == "ws1/st2" && mode.starts_with("place-remote") =>
     Some(obj(collections::arr_concat([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Maple 的屏幕")), ("width", codec::Json::Number(2560.0, Option::None)), ("height", codec::Json::Number(1440.0, Option::None)), ("line", str("2560 × 1440 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st2")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)], fx_remote_phones(mode))))
     // (Willow's: Maple is away, none of its own known)

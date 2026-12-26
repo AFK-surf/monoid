@@ -776,13 +776,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     }), fn(sc) { settings::text(Some(sc), "id") })
     sfbase::open_remote_browser(src, at.station, listed_ids, url=url)
   }
-  let title = fn() {
-    let shown = cwd()
-    match collections::arr_last(collections::arr_filter((shown.split("/")), fn(p) { utf16::len(p) > 0 })) {
-      Option::Some(last) => last
-      Option::None => if shown == "" { sf::t("web-pages.terminal.title") } else { shown }
-    }
-  }
+  let title = fn() { settings::terminal_name(cwd()) }
   let meta = fn() {
     if ended() { terminal_over_title(settings::text(s(), "phase")) } else { cwd() }
   }

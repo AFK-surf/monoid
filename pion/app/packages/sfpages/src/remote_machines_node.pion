@@ -1,0 +1,118 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// The machines as lines of 远程's list on a phone (remote_arc_node's arc_page_lines), under what is kept and what is
+// open: a line each as a tab's and a bookmark's are, so a machine is found where everything else of 远程 is and its
+// screen opened as it is pressed, 连接远程 never opened first. What a line does, what its end says and what opens under it
+// are 连接远程's (remote_launcher_node: remote_connect_of, remote_connect_rest), but that what runs on a machine is not
+// listed under it again: 已打开 over them has it.
+
+///|
+/// Station `address`'s own mark in `k`, a line's mark's column (compact_mark_w_of), in `ink`.
+fn remote_machine_mark_node(k : view::View, src : sfbase::Source, m : RemoteMachines, address : String, finger : Bool, ink : () -> Int64) -> Unit {
+  let marks = fn() { remote_station_marks(src, (m.ws)(), address) }
+  sfbase::station_mark_at_node(k, fn() { address }, fn() { marks().0 }, fn() { marks().1 }, if finger { sfbase::StationMarkAt::Row } else { sfbase::StationMarkAt::Chip }, words=ink, loc="src/sfpages/remote_machines_node.pion@stillfail")
+}
+
+///|
+/// Station `address`'s line in `line` of the list standing `at`: its mark (the accent's while an agent drives it), its
+/// name, and at its end what it opens as it is pressed (桌面, or that an agent is at it; 新建终端, 浏览器), or in a few
+/// words why it opens nothing, the line faint and its press saying it whole (remote_connect_press). Where more is on it
+/// an arrow in the rows' end column, a key of its own, opens that under it, a line each, one machine's at a time
+/// (`open`: remote_connect_unfolded's); the arrow's room is kept on every machine's line, so what they say at their ends
+/// stands in one column. `on_pick` after what was pressed is opened.
+fn remote_machine_line_node(line : view::View, src : sfbase::Source, m : RemoteMachines, at : sf::ListAt, tips : sf::TipLayer, address : String, open : signals::Signal[Option[String]], on_pick : () -> Unit) -> Unit {
+  let finger = !signals::untracked(sf::pointer_rests)
+  let name = fn() { m.name_of(address) }
+  let how_c = signals::computed(fn(_) { remote_connect_of(m, address, false) }, same=fn(a, b) { a == b }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+  let rest_c = signals::computed(fn(_) { remote_connect_rest(m, address, false) }, same=fn(a : Array[String], b : Array[String]) { a == b }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+  line.owns(fn() {
+    how_c.dispose()
+    rest_c.dispose()
+  })
+  |> ignore
+  let how = fn() { how_c.get() }
+  let none = fn() { how() is .ConnectNone }
+  let more = fn() { !rest_c.get().is_empty() }
+  let shown = fn() { more() && remote_connect_unfolded(m, open) == address }
+  let turn = fn() { open.set(Some(if signals::untracked(shown) { "" } else { address })) }
+  let driven = fn() { remote_station_driven(src, address) }
+  // (an agent at the screen the line opens said in the place of 桌面: what is to be seen there now)
+  let driving = fn() { driven() && how() is .ConnectOpens("desktop") }
+  let end_words = fn() { if driving() { sf::t("web-pages.remote.agentDriving") } else { remote_connect_end_words(m, address, how()) } }
+  line.box(fn(slot) {
+    sf::style_node(slot, fn() { arc_row_slot(at) }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+    let row = arc_line_row_node(slot, at, "monitor", name, end_words, fn() { false }, driven, fn() { remote_connect_press(m, address, false, turn, on_pick) }, lit_ink=fn() { sf::theme().p.accent }, end_room=fn() { rrow_keys_end_room(slot, at) }, mark_made=fn(k, ink) { remote_machine_mark_node(k, src, m, address, finger, ink) }, compact=true, faint=none, note_whole=true, note_lit=driving)
+    let label = fn() { collections::arr_filter([name(), if none() { remote_connect_why(m, address) } else { end_words() }], fn(w) { w != "" }).join(", ") }
+    row.says(.By(fn() { Some(view::said(.Button, label=label(), disabled=none(), expanded?=if how() is .ConnectUnfolds { Some(shown()) } else { Option::None })) }), loc="src/sfpages/remote_machines_node.pion@stillfail") |> ignore
+    slot.show(at_once=true, more, fn(o) {
+      rrow_keys_box(o, at)
+      remote_close_key_node(o, fn() { sf::t(if shown() { "web-pages.files.collapse" } else { "web-pages.files.expand" }, args=[("name", name())]) }, turn, tips, end_room=rkeys_end_at(o, at), icon=fn() { if shown() { "chevron-down" } else { "chevron-right" } }, icon_size=if finger { 14.0 } else { folder_chevron }, ink=fn() { sf::alpha(sf::theme().p.text, folder_chevron_ink) }, radius?=rkeys_radius(at))
+    }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+  }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+  |> ignore
+  sf::fold_part_node(line, shown, fn(body) {
+    // (as a folder's bookmarks stand under it: the room of the list's rows over each, a little under the last)
+    body.padding(.Is((0.0, 0.0, 0.0, folder_kid_foot_whole)), loc="src/sfpages/remote_machines_node.pion@stillfail") |> ignore
+    body.each(fn() { rest_c.get() }, fn(k) { k }, fn(r, key) {
+      let k = signals::untracked(fn() { key.get() })
+      sf::style_node(r, fn() { ui::style(pt?=sf::list_more(at).base.pb) }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+      if signals::untracked(fn() { remote_connect_waiting(m, address, k) }) is Some(first) {
+        r.box(fn(w) {
+          w.padding(.Is((folder_row_in, 0.0, 0.0, 0.0)), loc="src/sfpages/remote_machines_node.pion@stillfail") |> ignore
+          remote_waiting_row_node(w, at, fn() { remote_connect_waiting(m, address, k).unwrap_or(first) }, fn() { true })
+        }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+        |> ignore
+        return
+      }
+      let it = remote_connect_item(m, address, k)
+      r.box(fn(slot) {
+        sf::style_node(slot, fn() { arc_row_slot(at) }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+        let row = arc_line_row_node(slot, at, signals::untracked(it.icon), it.words, it.note, fn() { false }, it.lit, fn() {
+          (it.open)()
+          on_pick()
+        }, icon_now=it.icon, lit_ink=fn() { sf::theme().p.accent }, end_room=fn() { rrow_keys_end_room(slot, at) }, shares=true, compact=true, indent=fn() { folder_row_in })
+        row.says(.By(fn() { Some(view::said(.Button, label=name() + " " + (it.words)())) }), loc="src/sfpages/remote_machines_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+  }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+}
+
+///|
+/// N 台离线 in `line` of the list standing `at`: a quiet heading pressed whole, its arrow in the rows' end column, which
+/// opens a line each of the machines offline under it, faint, how long since each was reached at its end; pressed, the
+/// station's card, which says how it comes back. Open from the start with none online (`put`: remote_away_shown's).
+fn remote_away_line_node(line : view::View, src : sfbase::Source, m : RemoteMachines, at : sf::ListAt, put : signals::Signal[Option[Bool]]) -> Unit {
+  let finger = !signals::untracked(sf::pointer_rests)
+  let shown = fn() { remote_away_shown(m, put) }
+  let words = fn() { sf::t("web-pages.remote.machinesOffline", args=[("count", m.away_listed().length().to_string())]) }
+  sf::action_box_node(line, words, fn(_) { put.set(Some(!signals::untracked(shown))) }, expanded=shown, fn(h) {
+    rsection_node(h, at, words, fn(acts, size) {
+      acts.box(fn(c) {
+        c.width(.Is(Some(size)), loc="src/sfpages/remote_machines_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/remote_machines_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/remote_machines_node.pion@stillfail") |> ignore
+        remote_away_arrow_node(c, finger, shown, fn() { !finger && sf::lit_node(h) })
+      }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+      |> ignore
+    })
+  }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+  |> ignore
+  sf::fold_part_node(line, shown, fn(body) {
+    body.each(fn() { m.away_listed() }, fn(a) { a.address }, fn(r, item) {
+      let address = signals::untracked(fn() { item.get().address })
+      let last = fn() { collections::opt_map(collections::arr_last(m.away_listed()), fn(a) { a.address }) == Some(address) }
+      sf::style_node(r, fn() { if last() { ui::style() } else { ui::style(pb?=sf::list_more(at).base.pb) } }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+      r.box(fn(slot) {
+        sf::style_node(slot, fn() { arc_row_slot(at) }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+        let row = arc_line_row_node(slot, at, "monitor", fn() { item.get().name }, fn() { item.get().said }, fn() { false }, fn() { false }, fn() { settings::open_station_peek(address, from=.Node(slot)) }, end_room=fn() { rrow_keys_end_room(slot, at) }, mark_made=fn(k, ink) { remote_machine_mark_node(k, src, m, address, finger, ink) }, compact=true, faint=fn() { true }, note_whole=true)
+        row.says(.By(fn() { Some(view::said(.Button, label=item.get().name + ", " + item.get().said)) }), loc="src/sfpages/remote_machines_node.pion@stillfail") |> ignore
+      }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+  }, loc="src/sfpages/remote_machines_node.pion@stillfail")
+}

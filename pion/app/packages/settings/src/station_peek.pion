@@ -301,9 +301,7 @@ fn peek_screen_items(core : Core, address : String, screens : Option[codec::Json
           let tv = Some(t)
           let tid = text(tv, "id")
           let cwd = text(tv, "cwd")
-          let parts = collections::arr_filter((cwd.split("/")), fn(p) { utf16::len(p) > 0 })
-          let label = match collections::arr_last(parts) { Option::Some(last) => last; Option::None => if cwd == "" { tr("web-pages.remote.openTerminal") } else { cwd } }
-          screen_items.push(Some(sf::menu_item_of(label, icon="terminal", fn() {
+          screen_items.push(Some(sf::menu_item_of(terminal_name(cwd), icon="terminal", fn() {
             let tr_now = (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) })).get()
             if !tr_now.is_confirmed_known() || !has_active_item(items(tr_now.value, "terminals"), tid, "ended") {
               return
@@ -314,7 +312,7 @@ fn peek_screen_items(core : Core, address : String, screens : Option[codec::Json
           })))
         }
         if can_term {
-          screen_items.push(Some(sf::menu_item_of(tr("web-pages.remote.openTerminal"), icon="terminal", fn() {
+          screen_items.push(Some(sf::menu_item_of(sf::t("web-pages.terminal.new"), icon="terminal", fn() {
             let tr_now = (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) })).get()
             if !tr_now.is_confirmed_known() || !flag(tr_now.value, "open") {
               return
