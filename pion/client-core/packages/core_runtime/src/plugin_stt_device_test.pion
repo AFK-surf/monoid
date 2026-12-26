@@ -255,3 +255,68 @@ test "stt device: with its key kept, the stream example's socket opens to the ho
   sth_must(said.ended.length() == 0, "running: " + said.ended.join(","))
   sth_must((host.end)(session, "cancel", ""), "ended")
 }
+
+test "stt device: batch session auto-commits at max duration without failing as empty_recording" {
+  let rt = effect::Runtime::new()
+  let s = sd_shell(rt)
+  let kept : Map[String, Bytes] = Map::new()
+  let host = stt_device_host_with(s.sh, sd_store(kept))
+  let ask = sync::SttDeviceAsk::{ ..sd_ask(stt_batch_manifest, stt_batch_wasm_b64), encoding: "wav" }
+  (host.secret_set)(ask.account, ask.ws, ask.plugin, "api_key", "sk-batch-1234567890".to_bytes(), fn(_) { () })
+  let said = SdSaid::{ heard: [], ended: [] }
+  let sid = match sd_open(host, ask, sd_told(said)) {
+    Ok((id, _)) => id
+    Err((c, w)) => panic("open: " + c + " " + w)
+  }
+  sth_must((host.audio)(sid, Bytes::new(64), 10L), "fed audio")
+  rt.advance(300_000)
+  let _ = rt.run_ready()
+  rt.advance(1)
+  let _ = rt.run_ready()
+  sth_must(said.ended.length() == 0, "max duration upload must stay alive: " + said.ended.join(","))
+  let dns_at = sd_ops(s).length() - 1
+  sth_must(dns_at >= 0 && s.asked[dns_at].0 == "dns.resolve", "dns requested: " + sd_ops(s).join(","))
+  s.sh.answer(s.ids[dns_at], base_codec::json_obj([("addrs", base_codec::json_arr([base_codec::json_str("93.184.216.34")]))]))
+  let _ = rt.run_ready()
+  let open_at = sd_ops(s).length() - 1
+  sth_must(s.asked[open_at].0 == "stream.open", "upload opened: " + sd_ops(s).join(","))
+  s.sh.answer(s.ids[open_at], base_codec::json_obj([("id", base_codec::json_int(41)), ("status", base_codec::json_int(200)), ("headers", base_codec::json_arr([]))]))
+  let _ = rt.run_ready()
+  let read1 = sd_ops(s).length() - 1
+  sth_must(s.asked[read1].0 == "stream.read", "body read: " + sd_ops(s).join(","))
+  s.sh.answer(s.ids[read1], base_codec::json_obj([("end", base_codec::json_bool(false))]), bytes=Some("{\"text\":\"five min ok\"}".to_bytes()))
+  let _ = rt.run_ready()
+  let read2 = sd_ops(s).length() - 1
+  sth_must(s.asked[read2].0 == "stream.read", "body eof read: " + sd_ops(s).join(","))
+  s.sh.answer(s.ids[read2], base_codec::json_obj([("end", base_codec::json_bool(true))]))
+  let _ = rt.run_ready()
+  sth_must(said.heard == ["0F:five min ok"] && said.ended == ["commit:"], "batch auto-commit finished: " + said.heard.join(",") + " / " + said.ended.join(","))
+}
+
+test "stt device: stream commit queued behind ws.open arms the 10s flush deadline once open completes" {
+  let rt = effect::Runtime::new()
+  let s = sd_shell(rt)
+  let kept : Map[String, Bytes] = Map::new()
+  let host = stt_device_host_with(s.sh, sd_store(kept))
+  let ask = sd_ask(stt_stream_manifest, stt_stream_wasm_b64)
+  (host.secret_set)(ask.account, ask.ws, ask.plugin, "api_key", "sk-stream-1234567890".to_bytes(), fn(_) { () })
+  let said = SdSaid::{ heard: [], ended: [] }
+  let sid = match sd_open(host, ask, sd_told(said)) {
+    Ok((id, _)) => id
+    Err((c, w)) => panic("open: " + c + " " + w)
+  }
+  let _ = rt.run_ready()
+  let dns_at = sd_ops(s).length() - 1
+  sth_must(dns_at >= 0 && s.asked[dns_at].0 == "dns.resolve", "dns requested: " + sd_ops(s).join(","))
+  s.sh.answer(s.ids[dns_at], base_codec::json_obj([("addrs", base_codec::json_arr([base_codec::json_str("93.184.216.34")]))]))
+  let _ = rt.run_ready()
+  let ws_at = sd_ops(s).length() - 1
+  sth_must(s.asked[ws_at].0 == "ws.open", "ws.open requested: " + sd_ops(s).join(","))
+  sth_must((host.end)(sid, "commit", ""), "commit queued while ws.open pending")
+  s.sh.answer(s.ids[ws_at], base_codec::json_obj([("id", base_codec::json_int(17))]))
+  let _ = rt.run_ready()
+  sth_must(sd_ops(s).contains("ws.send") && said.ended.length() == 0, "finalize sent and flushing: " + sd_ops(s).join(","))
+  rt.advance(10_000)
+  let _ = rt.run_ready()
+  sth_must(said.ended == ["commit:"], "10s flush deadline fired after ws.open: " + said.ended.join(","))
+}

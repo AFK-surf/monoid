@@ -114,6 +114,7 @@ pub struct SttHost {
   mut state : String
   // (0 not begun, 1 live, 2 committed and flushing, 3 ended)
   mut phase : Int
+  mut committing : Bool
   mut busy : Bool
   mut fuel_left : Int64
   mut steps : Int64
@@ -230,7 +231,7 @@ pub fn SttHost::open(session : String, m : proto::Manifest, bytes : Bytes, net :
     None => "stream"
   }
   Ok(SttHost::{
-    session, m, mode, inst, net, opts, secret, ev, clock, config, given: [], conn_urls: Map::new(), conns: [], timers: [], queue: [], seq: 0L, state: "", phase: 0, busy: false,
+    session, m, mode, inst, net, opts, secret, ev, clock, config, given: [], conn_urls: Map::new(), conns: [], timers: [], queue: [], seq: 0L, state: "", phase: 0, committing: false, busy: false,
     fuel_left: 0L, steps: 0L, flush_until: -1L, next_seq: 0L, batch: StringBuilder::new(), batch_bytes: 0, refused: [], waiting_state: "", results: [],
     out: 0, performing: false, began: -1L, encoding: "",
   })
@@ -389,7 +390,7 @@ pub fn SttHost::begin(self : SttHost, encoding : String, sample_rate : Int64, ch
 /// A piece of live audio (its bytes, each a code unit, `duration_ms` long): handed to a `stream` provider, kept for a
 /// `batch` one (cancelled past `MAX_STT_BATCH_AUDIO`).
 pub fn SttHost::audio(self : SttHost, bytes : String, duration_ms : Int64) -> Unit {
-  if self.phase != 1 {
+  if self.phase != 1 || self.committing {
     return
   }
   if self.mode == "batch" {
@@ -437,13 +438,15 @@ pub fn SttHost::end(self : SttHost, reason : String, mime : String) -> Unit {
     }
     return
   }
-  if self.phase != 1 {
+  if self.phase != 1 || self.committing {
     return
   }
   if self.mode == "batch" && self.batch_bytes == 0 {
     self.cancel_now("empty_recording", "nothing was recorded")
     return
   }
+  self.committing = true
+  self.timers.clear()
   self.push(SttHostOp::End("commit", mime))
 }
 
@@ -474,7 +477,11 @@ pub fn SttHost::next_due(self : SttHost) -> Int64 {
   if self.phase == 0 || self.phase == 3 {
     return -1L
   }
-  let mut due = if self.phase == 1 { self.began + self.max_ms() } else { self.flush_until }
+  let mut due = if self.phase == 1 {
+    if self.committing { -1L } else { self.began + self.max_ms() }
+  } else {
+    self.flush_until
+  }
   for t in self.timers {
     if due < 0L || t.due < due {
       due = t.due
@@ -501,9 +508,9 @@ pub fn SttHost::fire_due(self : SttHost) -> Unit {
   for t in due {
     self.push(SttHostOp::Timer(t.id))
   }
-  if self.phase == 1 && began >= 0L && now >= began + self.max_ms() {
+  if self.phase == 1 && !self.committing && began >= 0L && now >= began + self.max_ms() {
     self.end("commit", "")
-  } else if self.phase == 2 && self.flush_until >= 0L && now >= self.flush_until && !self.busy {
+  } else if self.phase == 2 && self.flush_until >= 0L && now >= self.flush_until {
     self.finish("", "", "commit")
   }
 }
