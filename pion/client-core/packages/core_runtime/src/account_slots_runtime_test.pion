@@ -1353,3 +1353,45 @@ test "a promoted account registers the new phone address after removing the old 
     sl_must(h.fetches_of(IT_ORIGIN + "/v1/push") == 0 && emitted("\"id\":33,") == 1, "one answer and no more registrations")
   }
 }
+
+test "turning notifications off cancels a registration waiting for a refresh" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let b = AccountInfo::{ ..sl_account("b"), access_expires: 1L }
+  let dev = sl_session(h, a, [a, b])
+  wire_asks_host(dev.core, h.sh, false)
+  let _ = sl_open(h, dev, b.sub)
+  let kept : Map[String, Bytes] = Map::new()
+  let push = IT_ORIGIN + "/v1/push"
+  let settle = fn() -> Unit {
+    let _ = h.rt.run_ready()
+    rat_storage(h, kept)
+    let _ = drain_and_emit(dev)
+    rat_storage(h, kept)
+  }
+  let take = fn(method : String, access : String) -> HeldCall {
+    settle()
+    guard h.take_fetch(push) is Some(c) else { panic("missing push " + method) }
+    sl_must(rcc_method(c) == method && call_header(c, "authorization") == "Bearer " + access, "unexpected push request")
+    c
+  }
+  send(h, dev, "{\"id\":31,\"call\":\"notify.set\",\"params\":{\"on\":true}}")
+  settle()
+  send(h, dev, "{\"id\":32,\"call\":\"push.register\",\"params\":{\"kind\":\"fcm\",\"token\":\"phone\"}}")
+  h.reply(take("POST", a.access), 204, "")
+  settle()
+  guard h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") is Some(refresh) else { panic("missing refresh") }
+  sl_must(call_header(refresh, "authorization") == "Bearer " + b.refresh && h.fetches_of(push) == 0 &&
+    emitted("\"id\":32,") == 0 && kept.get(sync::PUSH_KEY).is_some(), "the second account is waiting for its token")
+  send(h, dev, "{\"id\":33,\"call\":\"notify.set\",\"params\":{\"on\":false}}")
+  let first = take("DELETE", a.access)
+  sl_must(kept.get(sync::PUSH_KEY).is_none() && h.fetches_of(push) == 0, "removed the local address")
+  // Leave the first removal pending. No other request should need the new token yet.
+  h.reply(refresh, 200, "{\"access\":\"fresh\",\"refresh\":\"next\",\"access_expires\":4102444800}")
+  settle()
+  sl_must(h.fetches_of(push) == 0, "refresh sent a registration after notifications were turned off")
+  h.reply(first, 204, "")
+  h.reply(take("DELETE", "fresh"), 204, "")
+  settle()
+  sl_must(emitted("\"id\":33,\"ok\"") == 1 && emitted("\"id\":32,") == 1 && h.fetches_of(push) == 0, "both removals finished")
+}

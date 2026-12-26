@@ -1107,6 +1107,8 @@ fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
   let sub = g.left[g.at]
   let device = self.push_device(g.slots)
   let still = fn() -> Bool {
+    // The user can remove or replace this address while the account refreshes its token.
+    if self.push_store.gen != g.gen { return false }
     for a in device.auth_store.accounts {
       if a.sub == sub {
         return true
