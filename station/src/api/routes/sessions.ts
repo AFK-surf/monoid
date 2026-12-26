@@ -3,8 +3,7 @@
 // the Rust splits a path, its parts are those between slashes that are not empty, each percent-decoded (a `+` stays
 // itself), and parts after the third do not count.
 import { execFile, spawn } from "node:child_process";
-import { createReadStream } from "node:fs";
-import { access, lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { type FileHandle, access, lstat, mkdir, open, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { type Answer, type Request, codedError, error, genericError, json, param, segment, thrownAnswer } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
@@ -70,13 +69,69 @@ const answered = (contentType: string, body: Answer["body"], extra: Record<strin
   body,
 });
 
+/// Stream an already-opened file handle in 1 MiB chunks, closing the handle on EOF, error, return(), or signal abort.
+function streamFileHandle(handle: FileHandle, signal?: AbortSignal): AsyncIterableIterator<Buffer> {
+  const chunkSize = 1 << 20;
+  let position = 0;
+  let closed = false;
+  let closing: Promise<void> | null = null;
+  const onAbort = () => {
+    void close();
+  };
+  const close = () => {
+    if (closing === null) {
+      closed = true;
+      signal?.removeEventListener("abort", onAbort);
+      closing = handle.close().catch(() => {});
+    }
+    return closing;
+  };
+  if (signal !== undefined) {
+    if (signal.aborted) void close();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  const it: AsyncIterableIterator<Buffer> = {
+    [Symbol.asyncIterator]: () => it,
+    next: async () => {
+      if (closed || signal?.aborted) {
+        await close();
+        return { done: true, value: undefined };
+      }
+      const buf = Buffer.allocUnsafe(chunkSize);
+      try {
+        const { bytesRead } = await handle.read(buf, 0, chunkSize, position);
+        if (bytesRead === 0 || closed || signal?.aborted) {
+          await close();
+          return { done: true, value: undefined };
+        }
+        position += bytesRead;
+        return { done: false, value: bytesRead === chunkSize ? buf : buf.subarray(0, bytesRead) };
+      } catch (e) {
+        const cancelled = closed || signal?.aborted === true;
+        await close();
+        if (cancelled) return { done: true, value: undefined };
+        throw e;
+      }
+    },
+    return: async () => {
+      await close();
+      return { done: true, value: undefined };
+    },
+    throw: async (err) => {
+      await close();
+      throw err;
+    },
+  };
+  return it;
+}
+
 /// A file on the disk as it goes out: read as it is sent once it is big, not taken into memory whole.
-async function fromDisk(contentType: string, path: string): Promise<Answer> {
+async function fromDisk(contentType: string, path: string, signal?: AbortSignal): Promise<Answer> {
   try {
     const size = (await stat(path)).size;
     if (size <= STREAMED) return answered(contentType, await readFile(path));
-    await access(path);
-    return answered(contentType, createReadStream(path, { highWaterMark: 1 << 20 }) as AsyncIterable<Buffer>);
+    const handle = await open(path, "r");
+    return answered(contentType, streamFileHandle(handle, signal));
   } catch (e) {
     return ioFailed(e);
   }
@@ -134,7 +189,7 @@ async function file(tools: Tools, r: Request, key: string, name: string, thumb: 
         const remoteThumb = await hub.downloadDeferredThumb(key, deferred.thread, deferred.connect, deferred.file);
         if (remoteThumb !== null) {
           const small = tools.data !== undefined && wantedThumb(remoteThumb.path) ? await thumbnail(remoteThumb.path, thumbsDir(tools.data)) : null;
-          return small !== null ? fromDisk(small.type, small.path) : fromDisk(remoteThumb.type, remoteThumb.path);
+          return small !== null ? fromDisk(small.type, small.path, r.signal) : fromDisk(remoteThumb.type, remoteThumb.path, r.signal);
         }
       } catch (e) {
         return thrownAnswer(e, 502);
@@ -156,7 +211,7 @@ async function file(tools: Tools, r: Request, key: string, name: string, thumb: 
   }
   const made = thumb === "1" ? thumbnail : thumb === "2" ? preview : null;
   const small = made !== null && tools.data !== undefined ? await made(found.file, thumbsDir(tools.data)) : null;
-  return small !== null ? fromDisk(small.type, small.path) : fromDisk(found.contentType, found.file);
+  return small !== null ? fromDisk(small.type, small.path, r.signal) : fromDisk(found.contentType, found.file, r.signal);
 }
 
 /// A file of a session on the disk, for a part of it or its poster: one packed with its archived workspace is put back
@@ -296,7 +351,7 @@ async function posterOf(tools: Tools, r: Request, key: string, dataDir: string |
         const cover = await tools.agents!.hub.downloadDeferredThumb(key, deferred.thread, deferred.connect, deferred.file);
         if (cover !== null) {
           const small = wantedThumb(cover.path) ? await thumbnail(cover.path, thumbsDir(dataDir)) : null;
-          return small !== null ? fromDisk(small.type, small.path) : fromDisk(cover.type, cover.path);
+          return small !== null ? fromDisk(small.type, small.path, r.signal) : fromDisk(cover.type, cover.path, r.signal);
         }
       } catch {
         return genericError(404, "no poster");
@@ -305,7 +360,7 @@ async function posterOf(tools: Tools, r: Request, key: string, dataDir: string |
     return genericError(404, "no poster");
   }
   const made = await poster(found.path, thumbsDir(dataDir));
-  return made === null ? genericError(404, "no poster") : fromDisk("image/jpeg", made);
+  return made === null ? genericError(404, "no poster") : fromDisk("image/jpeg", made, r.signal);
 }
 
 /// What a file read (`sessionPlace`) found. When `git` is set, the file lives in a shared
@@ -318,7 +373,8 @@ const GIT_READ_TIMEOUT_MS = 15_000;
 
 /// Read a byte slice `[offset, offset + length)` from a git blob without writing to disk,
 /// stopping the child process as soon as the requested window has been collected.
-function gitBlobSlice(git: GitPlace, offset: number, length: number): Promise<Buffer> {
+function gitBlobSlice(git: GitPlace, offset: number, length: number, signal?: AbortSignal): Promise<Buffer> {
+  if (signal?.aborted) return Promise.reject(new Error("cancelled"));
   if (length <= 0) return Promise.resolve(Buffer.alloc(0));
   return new Promise((resolve, reject) => {
     const child = spawn("git", ["-C", git.repo, "cat-file", "blob", `${git.ref}:${git.file}`], {
@@ -332,15 +388,34 @@ function gitBlobSlice(git: GitPlace, offset: number, length: number): Promise<Bu
     let seen = 0;
     let settled = false;
     let early = false;
+    let cancelled = false;
     let errText = "";
+    const killChild = () => {
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }
+    };
+    const onAbort = () => {
+      if (settled) return;
+      cancelled = true;
+      child.stdout.destroy();
+      child.stderr.destroy();
+      killChild();
+      done(() => reject(new Error("cancelled")));
+    };
     const done = (fn: () => void) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", onAbort);
       fn();
     };
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("error", () => {});
+    child.stderr.on("error", () => {});
     child.stdout.on("data", (chunk: Buffer) => {
-      if (settled || early) return;
+      if (settled || early || cancelled) return;
       const chunkStart = seen;
       const chunkEnd = seen + chunk.length;
       seen = chunkEnd;
@@ -352,30 +427,33 @@ function gitBlobSlice(git: GitPlace, offset: number, length: number): Promise<Bu
       if (seen >= end) {
         early = true;
         child.stdout.destroy();
-        child.kill();
+        killChild();
       }
     });
     child.stderr.on("data", (chunk: Buffer) => {
       if (errText.length < 512) errText += chunk.toString("utf8");
     });
     child.on("error", (err) => done(() => reject(err)));
-    child.on("close", (code) => {
+    child.on("close", (code, sig) => {
+      if (cancelled) return done(() => reject(new Error("cancelled")));
       if (early || code === 0) return done(() => resolve(Buffer.concat(chunks)));
-      done(() => reject(new Error(errText.trim() || `git cat-file exited with ${code}`)));
+      const msg = errText.trim() || (sig !== null ? "git cat-file terminated by signal" : `git cat-file exited with ${code}`);
+      done(() => reject(new Error(msg)));
     });
   });
 }
 
 /// List visible (non-dot) entries of a git tree object for `/sessions/:key/peek`.
-function gitTreeEntries(git: GitPlace): Promise<{ name: string; dir: boolean }[]> {
+function gitTreeEntries(git: GitPlace, signal?: AbortSignal): Promise<{ name: string; dir: boolean }[]> {
+  if (signal?.aborted) return Promise.reject(new Error("cancelled"));
   const spec = git.file === "" ? git.ref : `${git.ref}:${git.file}`;
   return new Promise((resolve, reject) => {
     execFile(
       "git",
       ["--literal-pathspecs", "-C", git.repo, "ls-tree", "-z", spec],
-      { encoding: "utf8", maxBuffer: 16 << 20, timeout: GIT_READ_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true },
+      { encoding: "utf8", maxBuffer: 16 << 20, timeout: GIT_READ_TIMEOUT_MS, killSignal: "SIGKILL", windowsHide: true, signal },
       (err, stdout) => {
-        if (err !== null) return reject(err);
+        if (err !== null) return reject(signal?.aborted ? new Error("cancelled") : err);
         const entries: { name: string; dir: boolean }[] = [];
         for (const raw of stdout.split("\0")) {
           if (raw === "") continue;
@@ -409,7 +487,11 @@ const OPEN_MAX = 16 * 1024 * 1024;
 async function placeOf(read: Tools["read"], r: Request, key: string): Promise<Place | Answer> {
   const answer = await read(r, "sessionPlace", { key, path: param(r, "path") ?? "", lang: r.lang });
   if (answer.status !== 200 || !Buffer.isBuffer(answer.body)) return answer;
-  return JSON.parse(answer.body.toString("utf8")) as Place;
+  try {
+    return JSON.parse(answer.body.toString("utf8")) as Place;
+  } catch {
+    return genericError(500, "invalid session place response");
+  }
 }
 
 const jsonAnswer = (value: unknown): Answer => json(200, JSON.stringify(value));
@@ -425,7 +507,7 @@ async function peek(read: Tools["read"], r: Request, key: string, dataDir: strin
   try {
     if (dir) {
       if (found.git !== undefined) {
-        const entries = await gitTreeEntries(found.git);
+        const entries = await gitTreeEntries(found.git, r.signal);
         entries.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
         return jsonAnswer({ ...base, kind: "dir", entries: entries.slice(0, 12).map((e) => (e.dir ? `${e.name}/` : e.name)), count: entries.length });
       }
@@ -435,7 +517,7 @@ async function peek(read: Tools["read"], r: Request, key: string, dataDir: strin
     }
     if (contentType.startsWith("image/")) {
       if (found.git !== undefined) {
-        const bytes = size <= PEEK_IMAGE ? await gitBlobSlice(found.git, 0, size) : null;
+        const bytes = size <= PEEK_IMAGE ? await gitBlobSlice(found.git, 0, size, r.signal) : null;
         return jsonAnswer({ ...base, kind: "image", ...(bytes ? { image: { type: contentType, data: bytes.toString("base64") } } : {}) });
       }
       const small = wantedThumb(name) && size > PEEK_IMAGE && dataDir !== undefined ? await thumbnail(path, thumbsDir(dataDir)) : null;
@@ -445,7 +527,7 @@ async function peek(read: Tools["read"], r: Request, key: string, dataDir: strin
     }
     let head: Buffer;
     if (found.git !== undefined) {
-      head = await gitBlobSlice(found.git, 0, Math.min(size, PEEK_BYTES));
+      head = await gitBlobSlice(found.git, 0, Math.min(size, PEEK_BYTES), r.signal);
     } else {
       const handle = await open(path, "r");
       try {
@@ -492,7 +574,7 @@ async function openFile(read: Tools["read"], r: Request, key: string): Promise<A
     if (found.git !== undefined) {
       try {
         const take = Math.max(0, Math.min(range.length, found.size - range.offset));
-        const bytes = await gitBlobSlice(found.git, range.offset, take);
+        const bytes = await gitBlobSlice(found.git, range.offset, take, r.signal);
         return answered(found.contentType, bytes, { ...named, "stillfail-total": String(found.size) });
       } catch (e) {
         return error(500, ioMessage(e as NodeJS.ErrnoException));
@@ -502,7 +584,7 @@ async function openFile(read: Tools["read"], r: Request, key: string): Promise<A
   }
   if (found.size > OPEN_MAX) return codedError(413, "too big to open here", "station.refused.file.tooBigToOpen");
   try {
-    const bytes = found.git !== undefined ? await gitBlobSlice(found.git, 0, found.size) : await readFile(found.path);
+    const bytes = found.git !== undefined ? await gitBlobSlice(found.git, 0, found.size, r.signal) : await readFile(found.path);
     if (param(r, "raw") === "1") return answered(found.contentType, bytes, named);
     return jsonAnswer({ name: found.name, path: found.path, type: found.contentType, size: bytes.length, bytes: bytes.toString("base64") });
   } catch (e) {
