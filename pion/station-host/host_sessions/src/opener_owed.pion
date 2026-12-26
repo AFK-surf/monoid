@@ -54,6 +54,12 @@ fn OwedToOpener::taken(self : OwedToOpener, t : sql_db::Db, turn : String, name 
   Ok(())
 }
 
+// The turn it was written into is over without having read it: owed as before, that turn not counted.
+fn OwedToOpener::not_taken(self : OwedToOpener, t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  let _ = job_runs::opener_owed_unread(owed_rows(t,self.child),self.station_now(t)?,self.child,self.id(),false,counted=false)?
+  Ok(())
+}
+
 // Its reader's turn failed with nothing done: owed again, in its place, and that turn not counted. False: another leads the
 // chat since, or nobody, and it is told to neither.
 fn OwedToOpener::owed_again(self : OwedToOpener, t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
@@ -239,6 +245,7 @@ fn owed_unsure(db : sql_db::Db, parent : String, given : base_codec::Json) -> Gi
 // was handed is read, or told again.
 fn owed_turn_over(db : sql_db::Db, notices : InboxNotices, parent : String, turn : String, gone~ : Bool = false, found~ : Map[String, Bool] = Map::new()) -> Result[Unit,sql_db::SqlError] {
   if turn == "" || !db.has_column("opened_chats","owed")? { return Ok(()) }
+  notices.unread_over(db,parent,turn,found)?
   for r in db.all("SELECT child_station,child,owed FROM opened_chats WHERE parent_station='' AND parent=?1 AND owed IS NOT NULL",[base_codec::json_str(parent)])? {
     let (station,child) = (text_column(r,"child_station"),text_column(r,"child"))
     for o in job_runs::opener_owed_list(sql_db::row_val(r,"owed")) {

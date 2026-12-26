@@ -1,0 +1,42 @@
+// The station's notices written into a turn under way, whose agent has yet to say that it read them. They wait here till it
+// does, but in the store they are that turn's as they are written: a station that takes the turn up, after a hand-over or
+// a kill, does not tell its agent a second time what it may still be about to read. That turn over without it, they wait
+// as before, unless what the agent kept has them (written_ids.pion).
+import "base_codec"
+import "sql_db"
+
+/// The notices of `key` past `after`, through `upto`, were written into `turn`.
+fn InboxNotices::written_into(self : InboxNotices, db : sql_db::Db, key : String, upto : Int64, after : Int64, turn : String, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  let notes = self.snapshot_through(key, upto, after~)
+  let owes = owes_through(notes)
+  if owes.length() == 0 { return Ok(()) }
+  let name = db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    let name = written_notices_name(t, key, turn, upto)?
+    for o in owes { o.taken(t, turn, name, at)? }
+    Ok(name)
+  })?
+  for n in notes { if n.owes.is_some() { self.written.set(n.id, (turn, name)) } }
+  Ok(())
+}
+
+/// `turn` of `key` is over, and its agent never said that it read these.
+fn InboxNotices::unread_over(self : InboxNotices, db : sql_db::Db, key : String, turn : String, found : Map[String, Bool]) -> Result[Unit, sql_db::SqlError] {
+  let read : Array[InboxNotice] = []
+  let back : Array[InboxNotice] = []
+  let left : Array[InboxNotice] = []
+  for n in self.pending.get(key).unwrap_or([]) {
+    match self.written.get(n.id) {
+      Some((into, name)) if into == turn => if found.get(name) == Some(true) { read.push(n) } else { back.push(n); left.push(n) }
+      _ => left.push(n)
+    }
+  }
+  if read.length() + back.length() == 0 { return Ok(()) }
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for o in owes_through(read) { o.taken(t, "", "", 0L)? }
+    for o in owes_through(back) { o.not_taken(t)? }
+    Ok(())
+  })?
+  for ns in [read, back] { for n in ns { let _ = self.written.remove(n.id) } }
+  if left.length() == 0 { self.clear(key) } else { self.pending.set(key, left) }
+  Ok(())
+}

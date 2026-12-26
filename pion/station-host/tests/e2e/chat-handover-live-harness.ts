@@ -74,6 +74,14 @@ while IFS= read -r line; do
   next "n-$sid"
   printf '%s %s %s\\n' "$FAKE_STATION" "$tok" "$line" >> "$FAKE_OUT/prompts.log"
   case "$line" in *hold-this-turn*) while [ -e "$FAKE_OUT/hold" ]; do /bin/sleep 0.05; done ;; esac
+  # (what came meanwhile, read before it answers, and said so as Claude Code does)
+  case "$line" in *then-read-on*)
+    IFS= read -r came
+    printf '%s %s %s\\n' "$FAKE_STATION" "$tok" "$came" >> "$FAKE_OUT/prompts.log"
+    uuid=$(printf '%s' "$came" | /usr/bin/sed -n 's/^{"uuid":"\\([^"]*\\)".*/\\1/p')
+    say '{"type":"command_lifecycle","command_uuid":"'"$uuid"'","state":"started"}'
+    say '{"type":"system","subtype":"status","status":"requesting","session_id":"'"$sid"'","user_message_uuids":["'"$uuid"'"]}' ;;
+  esac
   say '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
   to=$(printf '%s' "$line" | /usr/bin/sed -n 's/.*thread=\\\\"\\([^\\\\]*\\)\\\\".*/\\1/p')
   if [ -n "$to" ]; then printf '%s' "$to" > "$FAKE_OUT/to-$sid"; else to=$(/bin/cat "$FAKE_OUT/to-$sid" 2>/dev/null); fi
@@ -247,12 +255,13 @@ export function createHandoverLiveHarness() {
     return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, connected, pushAll };
   }
 
-  async function launch(data: string, app: string, env: Record<string, string>): Promise<Launched> {
-    const listener = () => new Promise<Server>((resolve) => {
+  // `port`: the agents' door of the station before, as its launcher keeps it for those still running (0: any).
+  async function launch(data: string, app: string, env: Record<string, string>, port = 0): Promise<Launched> {
+    const listener = (at = 0) => new Promise<Server>((resolve) => {
       const s = netServer();
-      s.listen(0, "127.0.0.1", () => resolve(s));
+      s.listen(at, "127.0.0.1", () => resolve(s));
     });
-    const [mcp, loop] = [await listener(), await listener()];
+    const [mcp, loop] = [await listener(port), await listener()];
     const fd = (s: Server) => (s as any)._handle.fd as number;
     const child = spawn(binary!, ["run", "--app", app, "--data", data, "--launcher-fds", "3,4,5", "--launcher-carries", "--launcher-heartbeat"], {
       stdio: ["ignore", "pipe", "pipe", fd(mcp), fd(loop), "pipe"],

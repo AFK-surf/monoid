@@ -33,10 +33,13 @@ struct InboxNotices {
   unread : Map[String, Bool]
   // The sessions whose agent went, till what it kept was looked in for what it had read (written_held.pion).
   looked_in : Map[String, HeldRunner]
+  // Those written into a turn under way whose agent has not said that it read them, by id: that turn, and the name they
+  // went under (notices_written.pion).
+  written : Map[Int64, (String, String)]
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),looked_in}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),looked_in,written:Map::new()}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.
@@ -67,6 +70,7 @@ fn InboxNotices::keep(self : InboxNotices, key : String, text : String, at : Int
 }
 
 fn InboxNotices::clear(self : InboxNotices, key : String) -> Unit {
+  for note in self.pending.get(key).unwrap_or([]) { let _ = self.written.remove(note.id) }
   let _ = self.pending.remove(key)
 }
 
@@ -78,7 +82,7 @@ fn InboxNotices::holds(self : InboxNotices, key : String, owed : String) -> Bool
 /// Session `key` reads nothing here any more: what it is owed is told where it is now.
 fn InboxNotices::let_go_owed(self : InboxNotices, key : String) -> Unit {
   let left : Array[InboxNotice] = []
-  for note in self.pending.get(key).unwrap_or([]) { if note.owes.is_none() { left.push(note) } }
+  for note in self.pending.get(key).unwrap_or([]) { if note.owes.is_none() { left.push(note) } else { let _ = self.written.remove(note.id) } }
   if left.length() == 0 { self.clear(key) } else { self.pending.set(key, left) }
 }
 
@@ -135,7 +139,7 @@ fn InboxNotices::ack(self : InboxNotices, key : String, through : Int64, after~ 
   if through == 0L { return }
   let left : Array[InboxNotice] = []
   for note in self.pending.get(key).unwrap_or([]) {
-    if note.id > through || note.id <= after { left.push(note) }
+    if note.id > through || note.id <= after { left.push(note) } else { let _ = self.written.remove(note.id) }
   }
   if left.length() == 0 { self.clear(key) } else { self.pending.set(key,left) }
 }

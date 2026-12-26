@@ -229,3 +229,71 @@ test "opener_owed: one steered into its reader's turn is looked for by the name 
     b.close()
   }
 }
+
+// What waits for `p` steered into its turn `p1`, which has yet to read it. Answers the name it was written under.
+fn OoStation::steered(self : OoStation, w : World) -> String {
+  og_letters(self.db)
+  r2_seed_turn(self.db, "p", "p1", "cc", "input", WID_AT)
+  debug_assert(written_ids_begin(self.db, "p", "p1").is_ok())
+  let run = Running::{ ..r2_make_run("cc", "p1", ["cc"]), steerable: true, opening: false, queue: steer_queue("claude") }
+  self.owner.active.set("p", run)
+  match pt_deliver(w, self.db, self.owner, "p", [], [], WID_AT) { Ok(_) => (); Err(e) => panic("not steered: " + e) }
+  let raw = wm_taken(run)
+  debug_assert(raw.contains("words of t1"), raw)
+  debug_assert(batch_receipt(self.db, self.owner, "p", "p1", unpack_steer(raw).0, BatchReceipt::Wrote, WID_AT).is_ok())
+  debug_assert(self.heard("p").length() == 1 && self.owes() == "/c:t1:all_done", "not read: " + self.owes())
+  og_wire(raw)
+}
+
+fn OoStation::turn_over(self : OoStation) -> Unit {
+  let _ = actor_handle_ended_with(None, None, self.engine, self.db, self.owner, "p", "p1", None, self.data, 61000L, 10000L)
+}
+
+test "opener_owed: one its busy reader has yet to read is not said again by the station that takes the turn up" (w : World) {
+  station_sys::set_world(w)
+  for killed in [false, true] {
+    let a = og_station(w, "st-a")
+    let _ = a.steered(w)
+    if !killed { debug_assert(commit_read_steers(a.db, a.owner, "p", a.owner.active["p"], WID_AT, read=false).is_ok(), "handed over") }
+    let b = a.again(w)
+    debug_assert(b.heard("p").length() == 0 && b.owes() == "/c:t1:all_done", "its turn has it: " + b.heard("p").join("|") + b.owes())
+    b.owner.active.set("p", r2_make_run("cc", "p1", ["cc"]))
+    b.turn_over()
+    b.remote.tell_owed()
+    debug_assert(b.heard("p").length() == 0 && b.owes() == "", "read there: " + b.heard("p").join("|") + b.owes())
+    b.close()
+  }
+}
+
+test "opener_owed: one never read by the turn it was written into waits as before, and all gone its file says whether it had it" (w : World) {
+  station_sys::set_world(w)
+  let tries = fn(a : OoStation) -> String { ot_said(a.db, "SELECT COALESCE(json_extract(owed,'$[0].tries'),0)||COALESCE(json_extract(owed,'$[0].given.turn'),'') AS said FROM opened_chats WHERE child='c'") }
+  let a = og_station(w, "st-a")
+  let _ = a.steered(w)
+  debug_assert(tries(a) == "1p1", tries(a))
+  a.turn_over()
+  debug_assert(a.heard("p").length() == 1 && tries(a) == "0", "that turn not counted: " + tries(a))
+  let b = a.again(w)
+  debug_assert(b.heard("p").length() == 1 && b.owes() == "/c:t1:all_done", "owed still: " + b.owes())
+  b.close()
+  for had in [true, false] {
+    let c = og_station(w, "st-c")
+    let name = c.steered(w)
+    wid_file(c.data, wid_answer(1000L) + (if had { wid_queued(name) } else { "" }))
+    let d = c.cut(w, "p1")
+    let said = d.heard("p")
+    debug_assert(said.length() == (if had { 0 } else { 1 }) && (d.owes() == "") == had && !said.join("").contains("may have read"), said.join("|") + d.owes())
+    d.close()
+  }
+  // Its agent alone went, having taken it and not said so.
+  for had in [true, false] {
+    let e = og_station(w, "st-e")
+    let name = e.steered(w)
+    wid_file(e.data, wid_answer(1000L) + (if had { wid_queued(name) } else { "" }))
+    let _ = actor_handle_ended_with(Some(w), None, e.engine, e.db, e.owner, "p", "p1", Some(AGENT_EXITED), e.data, 61000L, 10000L, fail_kind=TurnFailKind::Exited)
+    e.looked()
+    e.remote.tell_owed()
+    debug_assert(e.heard("p").length() == (if had { 0 } else { 1 }) && (e.owes() == "") == had, e.heard("p").join("|") + e.owes())
+    e.close()
+  }
+}

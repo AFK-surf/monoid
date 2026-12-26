@@ -74,12 +74,13 @@ let ITS_OWN : String = " WHERE child_station=?1 AND child=?2 AND json_valid(owed
 
 fn each_owed(value : String) -> String { "UPDATE opened_chats SET owed=(SELECT json_group_array(" + value + ") FROM json_each(owed) j)" + ITS_OWN }
 
-/// `id` was handed to `turn` of its leader under `name` ("" none): owed until that turn is over.
+/// `id` was handed to `turn` of its leader under `name` ("" none): owed until that turn is over. Said of a turn twice (as
+/// it is written into it, and as that has read it), it was handed to it once.
 pub fn opener_owed_given(on : RunsDb, child_station : String, child : String, id : String, turn : String, name : String, at : Int64) -> Result[Int, sql_db::SqlError] {
   let given = base_codec::json_obj([("turn", base_codec::json_str(turn)), ("name", base_codec::json_str(name)), ("at", sql_db::int64_to_json(at))])
   unless_old((on.run)(
-    each_owed("json(CASE WHEN json_extract(j.value,'$.id')=?3 THEN json_set(j.value,'$.given',json(?4),'$.tries',COALESCE(json_extract(j.value,'$.tries'),0)+1) ELSE j.value END)"),
-    [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(given))],
+    each_owed("json(CASE WHEN json_extract(j.value,'$.id')=?3 THEN json_set(j.value,'$.given',json(?4),'$.tries',COALESCE(json_extract(j.value,'$.tries'),0)+(COALESCE(json_extract(j.value,'$.given.turn'),'')<>?5)) ELSE j.value END)"),
+    [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id), base_codec::json_str(base_codec::json_stringify(given)), base_codec::json_str(turn)],
   ))
 }
 

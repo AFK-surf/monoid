@@ -197,11 +197,13 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       if seq != q.seq { return Ok(false) }
       if let Some(p) = r.pending {
         let kept = if q.exact { written_steers_keep(db, key, turn, p) } else { Ok(()) }
+        let noted = owner.notices.written_into(db, key, p.notices_upto, q.notices_after, turn, at)
         q.written.push(WrittenInput::{ seq, pending: p, notices_after: q.notices_after, text: q.text })
         r.pending = None
         q.text = ""
         q.message_given()
         kept?
+        noted?
       }
     }
     Rejected => {
