@@ -225,7 +225,10 @@ fn settle_unstarted_resume_cleanup_tx(
   fail_reason : String,
   now : Int64,
   language~ : Option[host_upkeep::Words] = None,
+  owner~ : Option[TurnOwner] = None,
+  w_opt~ : Option[World] = None,
 ) -> Result[Unit, String] {
+  let ord_out : Array[Int64] = []
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     if result_turn_id != "" {
       let _ = t.run_outflow_session(
@@ -239,12 +242,19 @@ fn settle_unstarted_resume_cleanup_tx(
       [base_codec::json_str(key)],
     )?
     if fail_reason != "" {
-      post_retry_failure_notice_in_tx(t, key, about_thread, fail_reason, now, language~)?
+      post_retry_failure_notice_in_tx(t, key, about_thread, fail_reason, now, language~, order_out=Some(ord_out))?
     }
     station_store::hub_inbox_mark_action_status_tx(t, act_key, "done", now, seq_idx~)?
     Ok(())
   }) {
-    Ok(()) => Ok(())
+    Ok(()) => {
+      if let Some(o) = owner {
+        if ord_out.length() > 0 {
+          cloud_notify_silent_activity(w_opt, db, o.data, o, key, "failed", now, ord_out[0])
+        }
+      }
+      Ok(())
+    }
     Err(e) => Err(e.message)
   }
 }
@@ -858,6 +868,8 @@ fn replay_pending_hub_inbox_actions(
         act.fail_reason,
         now,
         language=Some(host_upkeep::config_lang(w, owner.data)),
+        owner=Some(owner),
+        w_opt=Some(w),
       ) {
         io_eprintln(w, "hub inbox action replay cleanup failed: " + e)
         left_pending = true

@@ -42,7 +42,30 @@ import Foundation
         precondition(chats.apply([later], previous: confirmed, now: 140).first?.phase == .failed)
     }
 
+    static func turnCases() {
+        var chats = FollowedChats(account: "alice", workspace: "ws", group: "one", expires: 100_000)
+        let chat = chats.add(station: "ws/st", session: "b")!
+        let tag = chat.tag(workspace: "ws", agent: "c")
+        var rows: [Row] = []
+        for order: Int64 in [2, 4] {
+            let both = Reading(id: chat.id, phase: .running, station: "ws/st", session: "b", since: 5, title: nil,
+                               agents: ["b": "run", "c": "run"], agentTurns: ["c": order], turn: nil)
+            let next = chats.apply([both], previous: rows, now: 50)
+            precondition(chats.targets[0].agentOrders == [tag: order])
+            precondition(rows.isEmpty || next == rows)
+            rows = next
+        }
+        let single = Reading(id: chat.id, phase: .running, station: "ws/st", session: "b", since: 5, title: nil,
+                             agents: nil, agentTurns: nil, turn: 3_533_400_000_000)
+        rows = chats.apply([single], previous: rows, now: 51)
+        precondition(chats.targets[0].agentOrders == nil && chats.targets[0].turn == 3_533_400_000_000)
+        let legacy = Reading(id: chat.id, phase: .running, station: "ws/st", session: "b", since: 5, title: nil)
+        _ = chats.apply([legacy], previous: rows, now: 52)
+        precondition(chats.targets[0].turn == nil)
+    }
+
     static func main() throws {
+        turnCases()
         try launchCases()
         var chats = FollowedChats(account: "alice", workspace: "ws", group: "one", expires: 100_000)
         precondition(chats.add(station: "other/st", session: "k") == nil)

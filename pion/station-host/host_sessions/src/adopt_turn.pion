@@ -204,7 +204,7 @@ fn finish_unadopted_stop_requested_with(
     let tid = stop_requested[key]
     if tid == "" { continue }
     match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(tid), base_codec::json_str(key)]) {
-      Ok(Some(_)) => match finish_stopped_with(w_opt, e, db, owner.data, key, tid, now_ms, say=true) {
+      Ok(Some(_)) => match finish_stopped_with(w_opt, e, db, owner.data, key, tid, now_ms, say=true, owner=Some(owner)) {
         Ok(_) => ()
         Err(why) => log_err("handover: a stop-requested turn not ended: " + why)
       }

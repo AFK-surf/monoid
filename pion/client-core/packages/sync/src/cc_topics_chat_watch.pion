@@ -227,10 +227,19 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   // independently. The app hashes these keys locally and never puts them on the Lock Screen.
   let sessions = session_state::raw_sessions_of_row(raw)
   let agents : Array[(String, base_codec::Json)] = []
+  let orders : Array[(String, base_codec::Json)] = []
+  let mut sole : Option[base_codec::Json] = None
   for session in sessions {
+    let order = match base_codec::json_get(session.as_json(), "turnOrder") {
+      Some(base_codec::Json::Num(n, _)) if n > 0.0 && n <= 9007199254740991.0 && n == n.floor() => Some(base_codec::json_int64(n.to_int64()))
+      _ => None
+    }
     let badge = session_state::badge_of_status(session_state::shown_status(session))
     if (sessions.length() > 1 || session.key() != routed_session) && session.key() != "" {
       agents.push((session.key(), base_codec::json_str(badge.unwrap_or("done"))))
+      if order is Some(value) { orders.push((session.key(), value)) }
+    } else if sessions.length() == 1 && session.key() == routed_session && session.key() != "" {
+      sole = order
     }
     if badge != Some("run") { continue }
     let agent = session.as_json()
@@ -282,7 +291,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     Some(ask) if request != "" => present::pt_u64(base_codec::json_get(present::cj_at(ask, "message"), "createdAt")).unwrap_or(0.0)
     _ => 0.0
   }
-  Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("station", base_codec::json_str(dest)),
     ("session", base_codec::json_str(routed_session)),
     ("agents", base_codec::json_obj(agents)),
@@ -302,5 +311,8 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     ("since", base_codec::json_num(since)),
     ("offline", base_codec::json_str(offline)),
     ("reconnecting", base_codec::json_str(reconnecting)),
-  ]), None))
+  ]
+  if orders.length() > 0 { fields.push(("agentTurns", base_codec::json_obj(orders))) }
+  if sole is Some(value) { fields.push(("turn", value)) }
+  Some(protocol::CoreEvent::Value(id, base_codec::json_obj(fields), None))
 }

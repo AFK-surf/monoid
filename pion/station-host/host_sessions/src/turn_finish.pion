@@ -65,9 +65,15 @@ fn finish_compaction(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, 
   }
   // Clear context_before and commit the compaction notice before marking the session idle so readers never observe the gap.
   match db.run("UPDATE sessions SET context_before=NULL WHERE key=?1 AND context_before IS NOT NULL", [k]) { Err(err) => return Err(err.message); Ok(_) => () }
-  match session_notice_at(db, key, text, now_ms, coded, owner=owner, w_opt=w_opt, data=data) { Err(err) => return Err(err.message); Ok(_) => () }
+  let cmp_ord : Array[Int64] = []
+  match session_notice_at(db, key, text, now_ms, coded, owner=owner, w_opt=w_opt, data=data, order_out=Some(cmp_ord)) { Err(err) => return Err(err.message); Ok(_) => () }
   e.app.gen().counters.now = now_ms.to_double()
   finish_with_length(lengths,db,key,clock_monotonic_us()/1000L,w_opt,fn() -> Result[Unit,String] { e.store("setRunning", [k, base_codec::json_bool(false)]) })?
+  if error is None && cmp_ord.length() > 0 {
+    if let Some(o) = owner {
+      cloud_notify_silent_activity(w_opt, db, data, o, key, "done", now_ms, cmp_ord[0])
+    }
+  }
   match owner { Some(o) => { restore_wait_of(db, o, key, now_ms, o.mono_ms()); hold_now(db, o, key) }; None => () }
   Ok(())
 }

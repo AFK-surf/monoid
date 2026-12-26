@@ -1,0 +1,371 @@
+// Live SQLite end-to-end regression tests for Live Activity per-agent turn ordering (#16962):
+// monotonic `turns.turn_order` under backward clock skew and `New -> Old -> New` handover,
+// `agents[].turnOrder`, `notices[].turnOrder` with `notices[].at` untouched (F-05),
+// compaction ok/fail, rollback fresh & 3x dedup, `rebind_failure_notice`, post-end `turn_notice_at`,
+// silent completed / muted / waiting turns, `drop_pending` zero-bump, post-launch `resumed`, and Comma exclusion.
+
+import "base_codec"
+import "builders_core"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "readops_chats"
+import "readops_core"
+import "sql_db"
+import "station_ops"
+import "station_store"
+import "station_sys"
+
+fn lato_i64(v : base_codec::Json) -> Int64 {
+  match v {
+    Num(n, _) => n.to_int64()
+    _ => 0L
+  }
+}
+
+fn lato_setup(w : World, name : String, provider~ : String = "stillfail") -> (String, sql_db::Db, TurnOwner, SessionEngine) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let (dir, db, owner, engine) = nr_setup(name)
+  sched_must(station_sys::mkdir_p(dir + "/mesh"), "mkdir mesh")
+  sched_must(station_sys::mkdir_p(dir + "/shell"), "mkdir shell")
+  let cloud_json = "{\"provider\":\"" + provider + "\",\"origin\":\"http://127.0.0.1:9\",\"station\":\"st1\",\"workspace\":\"ws-home\",\"name\":\"Home\",\"joined\":[]}"
+  sched_must(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud_json.to_bytes(), 384), "write cloud.json")
+  sched_must(read_indexes(db).is_ok(), "read_indexes")
+  let _ = db.exec(
+    "CREATE TABLE IF NOT EXISTS archive_last_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL, epoch TEXT NOT NULL) WITHOUT ROWID;" +
+    "INSERT OR IGNORE INTO archive_last_meta VALUES (1, 1, 'e1');" +
+    "CREATE TABLE IF NOT EXISTS archive_last_guard (thread INTEGER PRIMARY KEY, epoch TEXT NOT NULL, before_n INTEGER, at INTEGER, ready INTEGER NOT NULL) WITHOUT ROWID;" +
+    "CREATE TRIGGER IF NOT EXISTS archive_last_insert AFTER INSERT ON entries BEGIN /* archive_last_v1 */ DELETE FROM archive_last_guard WHERE thread = NEW.thread; END;" +
+    "CREATE TRIGGER IF NOT EXISTS archive_last_update AFTER UPDATE ON entries BEGIN /* archive_last_v1 */ DELETE FROM archive_last_guard WHERE thread IN (OLD.thread, NEW.thread); END;" +
+    "CREATE TRIGGER IF NOT EXISTS archive_last_delete AFTER DELETE ON entries BEGIN /* archive_last_v1 */ DELETE FROM archive_last_guard WHERE thread = OLD.thread; END;" +
+    "CREATE TRIGGER IF NOT EXISTS archive_last_thread_delete AFTER DELETE ON threads BEGIN /* archive_last_v1 */ DELETE FROM archive_last_guard WHERE thread = OLD.id; END;",
+  )
+  owner.failover.cloud_notifier.since = 1_766_000_000_000L
+  (dir, db, owner, engine)
+}
+
+fn lato_seed_chat(db : sql_db::Db, dir : String, key : String, person : String) -> Int64 {
+  sched_must(
+    db.run(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,created_by,ws) VALUES(?1,'ember',?1,'claude','cc1',?2,'tok',100,100,?3,'ws-home')",
+      [base_codec::json_str(key), base_codec::json_str(dir), base_codec::json_str(person)],
+    ).is_ok(),
+    "seed session " + key,
+  )
+  sched_must(
+    db.run(
+      "INSERT INTO threads(surface,channel,thread_ts,home,title,created_by,created_at) VALUES('chat','CHAT',?1,?1,'Test Chat',?2,100)",
+      [base_codec::json_str(key), base_codec::json_str(person)],
+    ).is_ok(),
+    "seed thread " + key,
+  )
+  let tid = match db.first("SELECT last_insert_rowid() AS id", []) {
+    Ok(Some(r)) => int_column(r, "id")
+    _ => panic("last_insert_rowid")
+  }
+  sched_must(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',100)",
+      [sql_db::int64_to_json(tid), base_codec::json_str(key)],
+    ).is_ok(),
+    "seed thread_sessions " + key,
+  )
+  tid
+}
+
+fn lato_agent_turn_order(
+  db : sql_db::Db,
+  dir : String,
+  viewer_email : String,
+  session_key : String,
+  processes~ : Array[(String, String)] = [],
+  active_turns~ : Array[(String, String)] = [],
+) -> Int64 {
+  let ps : Array[base_codec::Json] = []
+  for p in processes { ps.push(base_codec::json_arr([base_codec::json_str(p.0), base_codec::json_str(p.1)])) }
+  let ats : Array[base_codec::Json] = []
+  for a in active_turns { ats.push(base_codec::json_arr([base_codec::json_str(a.0), base_codec::json_str(a.1)])) }
+  let ask = base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("viewer", base_codec::json_obj([
+        ("sub", base_codec::json_str(viewer_email)),
+        ("email", base_codec::json_str(viewer_email)),
+        ("name", base_codec::json_str(viewer_email)),
+        ("role", base_codec::json_str("owner")),
+        ("workspace", base_codec::json_str("ws-home")),
+        ("home", base_codec::json_bool(true)),
+        ("device", base_codec::json_str("d1")),
+      ])),
+      ("archived", base_codec::json_bool(false)),
+      ("words", base_codec::json_obj([])),
+    ])),
+    ("names", base_codec::json_arr([])),
+    ("processes", base_codec::json_arr(ps)),
+    ("activeTurns", base_codec::json_arr(ats)),
+    ("clientKeys", base_codec::json_arr([])),
+  ])
+  let rows = match readops_chats::viewer_chat_list(db, builders_core::ShellClient::new(), dir, "/", ask) {
+    Ok(Arr(rs)) => rs
+    Ok(other) => panic("expected array: " + base_codec::json_stringify(other))
+    Err(e) => panic("viewer_chat_list: " + readops_core::read_error_message(e))
+  }
+  for r in rows {
+    match prop(r, "agents") {
+      Arr(ags) => {
+        for a in ags {
+          if field(a, "key") == session_key {
+            return lato_i64(prop(a, "turnOrder"))
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  0L
+}
+
+fn lato_flush_wire_batches(w : World, db : sql_db::Db, dir : String, owner : TurnOwner, at_ms : Int64) -> Array[base_codec::Json] {
+  let stop = host_runtime::CancelToken::new()
+  let pool = WaitPool::new(0, 1)
+  let box_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_res { Ok(m) => m; Err(e) => panic(e) }
+  // Hold home workspace in-flight so `cloud_notify_tick` serializes wire batches into `pending_by_ws` with zero HTTP I/O.
+  owner.failover.cloud_notifier.in_flight_ws.set("", true)
+  cloud_notify_tick(w, stop, pool, box, dir, None, db, owner, at_ms)
+  let out : Array[base_codec::Json] = []
+  match owner.failover.cloud_notifier.pending_by_ws.get("") {
+    Some(xs) => {
+      for item in xs {
+        match base_codec::json_parse(item.1) {
+          Ok(j) => out.push(j)
+          Err(e) => panic("parse wire batch: " + e)
+        }
+      }
+      let _ = owner.failover.cloud_notifier.pending_by_ws.remove("")
+    }
+    None => ()
+  }
+  let _ = owner.failover.cloud_notifier.in_flight_ws.remove("")
+  box.release(w)
+  out
+}
+
+test "Live Activity turn order: backward clock skew stays monotonic, preserves wall-clock started_at and F-05 notice.at" (w : World) {
+  let (dir, db, _owner, engine) = lato_setup(w, "lato-skew")
+  let owned = host_native::acquire_shell(dir + "/shell")
+  let tid = lato_seed_chat(db, dir, "s1", "alice@example.com")
+  let t0 : Int64 = 1_766_700_000_000L
+  let by = base_codec::json_obj([("profile", base_codec::json_str("cc1")), ("thread", sql_db::int64_to_json(tid)), ("person", base_codec::json_str("alice@example.com"))])
+
+  // Turn 1 at T0
+  sched_must(engine.start_turn_for(t0, "t1", base_codec::json_str("s1"), "input", by).is_ok(), "start t1")
+  sched_must(lato_agent_turn_order(db, dir, "alice@example.com", "s1", processes=[("s1", "running")], active_turns=[("s1", "t1")]) == t0 * 2L, "active t1 has even 2*T0")
+  sched_must(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(?1,1,'1.1','message','agent','s1','done 1',?2,'final')", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0 + 10L)]).is_ok(), "e1")
+  engine.app.gen().counters.now = (t0 + 20L).to_double()
+  sched_must(engine.end_turn("t1", "completed", base_codec::json_null(), base_codec::json_str("final"), base_codec::json_null(), stop_key=Some("s1")).is_ok(), "end t1")
+  sched_must(lato_agent_turn_order(db, dir, "alice@example.com", "s1") == t0 * 2L, "idle after t1 has even 2*T0")
+
+  // Turn 2 with clock skewed backwards by -60s
+  let skewed = t0 - 60_000L
+  sched_must(engine.start_turn_for(skewed, "t2", base_codec::json_str("s1"), "input", by).is_ok(), "start t2 skewed")
+  let started2 = match db.first("SELECT started_at FROM turns WHERE id='t2'", []) { Ok(Some(r)) => int_column(r, "started_at"); _ => 0L }
+  sched_must(started2 == skewed, "turns.started_at preserves real wall clock without distortion")
+  let ord2 = lato_agent_turn_order(db, dir, "alice@example.com", "s1", processes=[("s1", "running")], active_turns=[("s1", "t2")])
+  sched_must(ord2 == (t0 + 1L) * 2L, "clock-skewed t2 advances monotonically to 2*(T0+1), got " + ord2.to_string())
+
+  // End t2 and verify turn_notices selects t2 (not t1) with turnOrder == 2*(T0+1) and F-05 notice.at == notice_now
+  sched_must(db.run("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at,declared) VALUES(?1,2,'1.2','message','agent','s1','done 2',?2,'final')", [sql_db::int64_to_json(tid), sql_db::int64_to_json(skewed + 5L)]).is_ok(), "e2")
+  engine.app.gen().counters.now = (skewed + 10L).to_double()
+  sched_must(engine.end_turn("t2", "completed", base_codec::json_null(), base_codec::json_str("final"), base_codec::json_null(), stop_key=Some("s1")).is_ok(), "end t2")
+  let notice_now : Int64 = t0 + 999L
+  let raw_tn = cloud_notify_gather_turn_notices_json(db, dir, "s1", 1_766_000_000_000L, "en", now_ms=notice_now)
+  let tn_arr = match base_codec::json_parse(raw_tn) { Ok(Arr(xs)) => xs; _ => panic("expected turn notices: " + raw_tn) }
+  sched_must(tn_arr.length() == 1, "1 turn notice for t2")
+  sched_must(lato_i64(prop(tn_arr[0], "turnOrder")) == (t0 + 1L) * 2L, "turn_notices carries monotonic turnOrder")
+  sched_must(lato_i64(prop(tn_arr[0], "at")) == notice_now, "F-05: notice.at remains known.now")
+  sched_must(field(tn_arr[0], "text") == "done 2", "turn_notices picked clock-skewed t2 over t1")
+
+  if owned { host_native::release_shell() }
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "Live Activity turn order: New -> Old (column drop) -> New (-60s skew) handover never ties or regresses" (w : World) {
+  let (dir_c, db_c, _owner_c, engine_c) = lato_setup(w, "lato-handover-c")
+  let owned = host_native::acquire_shell(dir_c + "/shell")
+  let tid = lato_seed_chat(db_c, dir_c, "s-move", "alice@example.com")
+  let t0 : Int64 = 1_766_700_000_000L
+  // Simulate rows imported from an Old Station B that stripped `turn_order` (NULL on both turns):
+  // t1 started at T0, t2 started on A with -60s skew (had turn_order = T0+1 on A, stripped by Old B).
+  sched_must(db_c.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared) VALUES('t1','s-move',?1,'input',?2,?2,'completed','final')", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0)]).is_ok(), "import t1")
+  sched_must(db_c.run("INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,declared) VALUES('t2','s-move',?1,'input',?2,?2,'completed','final')", [sql_db::int64_to_json(tid), sql_db::int64_to_json(t0 - 60_000L)]).is_ok(), "import t2")
+
+  // New Station C starts t3 with -60s skew: must land at >= max(started_at) + count(turns) = T0 + 2 > T0 + 1.
+  let by = base_codec::json_obj([("profile", base_codec::json_str("cc1")), ("thread", sql_db::int64_to_json(tid))])
+  sched_must(engine_c.start_turn_for(t0 - 60_000L, "t3", base_codec::json_str("s-move"), "input", by).is_ok(), "start t3 on C")
+  let ord3 = lato_agent_turn_order(db_c, dir_c, "alice@example.com", "s-move", processes=[("s-move", "running")], active_turns=[("s-move", "t3")])
+  sched_must(ord3 >= (t0 + 2L) * 2L, "post-handover t3 order must exceed dropped t2 (2*(T0+1)), got " + ord3.to_string())
+
+  if owned { host_native::release_shell() }
+  db_c.close()
+  lrm_rm_dir(dir_c)
+}
+
+test "Live Activity turn order: compaction ok settles locked phone silently (0 alerts); compaction fail sends ordered alert" (w : World) {
+  let (dir, db, owner, engine) = lato_setup(w, "lato-compact")
+  let owned = host_native::acquire_shell(dir + "/shell")
+  let tid = lato_seed_chat(db, dir, "s-cmp", "alice@example.com")
+  let t0 : Int64 = 1_766_700_000_000L
+  let by = base_codec::json_obj([("profile", base_codec::json_str("cc1")), ("thread", sql_db::int64_to_json(tid))])
+  sched_must(engine.start_turn_for(t0, "t1", base_codec::json_str("s-cmp"), "input", by).is_ok(), "start t1")
+  engine.app.gen().counters.now = (t0 + 5L).to_double()
+  sched_must(engine.end_turn("t1", "completed", base_codec::json_null(), base_codec::json_str("final"), base_codec::json_null(), stop_key=Some("s-cmp")).is_ok(), "end t1")
+
+  // During compaction, active_turns has ("s-cmp", "") -> odd 2*T0 + 1
+  sched_must(lato_agent_turn_order(db, dir, "alice@example.com", "s-cmp", processes=[("s-cmp", "running")], active_turns=[("s-cmp", "")]) == t0 * 2L + 1L, "running compaction has odd 2*T0+1")
+
+  // Compaction succeeds -> 0 user-facing alerts, silent activities phase=done at even > 2*T0+1
+  sched_must(finish_compaction(Some(w), engine, db, "s-cmp", None, t0 + 10L, owner=Some(owner), data=dir).is_ok(), "finish compaction ok")
+  sched_must(owner.failover.cloud_notifier.waiting.length() == 0, "compact-ok emits zero alert notices")
+  let batches = lato_flush_wire_batches(w, db, dir, owner, t0 + 2000L)
+  sched_must(batches.length() == 1, "compact-ok produces 1 silent wire batch, got " + batches.length().to_string())
+  let notices = match prop(batches[0], "notices") { Arr(xs) => xs; _ => [] }
+  let acts = match prop(batches[0], "activities") { Arr(xs) => xs; _ => [] }
+  sched_must(notices.length() == 0 && acts.length() == 1, "compact-ok wire batch has 0 notices and 1 activity")
+  sched_must(field(acts[0], "phase") == "done" && lato_i64(prop(acts[0], "turnOrder")) > t0 * 2L + 1L, "compact-ok activity settles past odd compaction")
+  let after_ok = lato_agent_turn_order(db, dir, "alice@example.com", "s-cmp")
+  sched_must(after_ok == lato_i64(prop(acts[0], "turnOrder")), "idle agent order matches compact-ok activity order")
+
+  // Compaction fails -> alert notice via said_notices with strictly higher turnOrder
+  sched_must(finish_compaction(Some(w), engine, db, "s-cmp", Some("context full"), t0 + 20L, owner=Some(owner), data=dir).is_ok(), "finish compaction fail")
+  sched_must(owner.failover.cloud_notifier.waiting.length() == 1, "compact-fail emits 1 warning alert")
+  let fail_ord = lato_i64(prop(owner.failover.cloud_notifier.waiting[0], "turnOrder"))
+  sched_must(field(owner.failover.cloud_notifier.waiting[0], "kind") == "failed" && fail_ord > after_ok, "compact-fail turnOrder strictly advances")
+
+  if owned { host_native::release_shell() }
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "Live Activity turn order: rollback fresh + 3x dedup advances monotonically with 0 duplicate entries and 0 phantom resumed" (w : World) {
+  let (dir, db, owner, engine) = lato_setup(w, "lato-rollback")
+  let owned = host_native::acquire_shell(dir + "/shell")
+  let tid = lato_seed_chat(db, dir, "s-rb", "alice@example.com")
+  let t0 : Int64 = 1_766_700_000_000L
+  let by = base_codec::json_obj([("profile", base_codec::json_str("cc1")), ("thread", sql_db::int64_to_json(tid))])
+  sched_must(engine.start_turn_for(t0, "t1", base_codec::json_str("s-rb"), "input", by).is_ok(), "start t1")
+  engine.app.gen().counters.now = (t0 + 1L).to_double()
+  sched_must(engine.end_turn("t1", "completed", base_codec::json_null(), base_codec::json_str("final"), base_codec::json_null(), stop_key=Some("s-rb")).is_ok(), "end t1")
+
+  // 1st rollback (fresh) + 2nd & 3rd deduped rollbacks via post_retry_failure_notice_in_tx
+  let orders : Array[Int64] = []
+  for i in 0..<3 {
+    let at = t0 + 10L + i.to_int64()
+    sched_must(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      post_retry_failure_notice_in_tx(t, "s-rb", tid, "launch failed", at)
+    }).is_ok(), "rollback notice " + i.to_string())
+    orders.push(lato_agent_turn_order(db, dir, "alice@example.com", "s-rb"))
+  }
+  sched_must(orders[0] > t0 * 2L + 1L && orders[1] > orders[0] && orders[2] > orders[1], "3x deduped rollbacks strictly increase turnOrder")
+  let warn_count = match db.first("SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND author_kind='station'", [sql_db::int64_to_json(tid)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+  sched_must(warn_count == 1L, "deduped rollbacks keep exactly 1 chat entry, got " + warn_count.to_string())
+
+  // Real resume_turn_checked launch failure (closed runner_launches channel) must NOT emit phantom `resumed`
+  // AND must emit silent `activities` phase=failed with 0 alert notices.
+  sched_must(station_sys::mkdir_p(dir + "/homes/cc1"), "mkdir profile home")
+  let closed_ch : Channel[ActorRunnerRequest] = Channel::new(1)
+  closed_ch.close()
+  let owner_fail = TurnOwner::{ ..owner, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(closed_ch), suppress_host_daemons: true }) }
+  // Seed a fresh prior request using current wall clock so a phantom `resumed()` call would visibly push into `waiting_dismiss`.
+  let now_live = owner_fail.wall_ms(w)
+  owner_fail.failover.cloud_notifier.requests.pushed("ws-home", "s-rb", ["alice@example.com"], now_live)
+  let srow = match db.first("SELECT * FROM sessions WHERE key='s-rb'", []) { Ok(Some(r)) => r; _ => panic("srow") }
+  scope(w, fn(s : Scope) -> Unit {
+    let res = resume_turn_checked(w, s, engine, db, owner_fail, srow, "s-rb", tid, "retry now")
+    sched_must(res is Ok(ResumeTurnOutcome::TerminalNotice), "failed launch rolled back to TerminalNotice")
+  })
+  sched_must(owner_fail.failover.cloud_notifier.waiting_dismiss.length() == 0, "failed launch must not emit phantom resumed dismissal")
+  sched_must(owner_fail.failover.cloud_notifier.waiting.length() == 0, "rollback emits 0 alert notices")
+  let batches = lato_flush_wire_batches(w, db, dir, owner_fail, now_live + 5000L)
+  sched_must(batches.length() == 1, "rollback flushes 1 silent activity batch")
+  let acts = match prop(batches[0], "activities") { Arr(xs) => xs; _ => [] }
+  sched_must(acts.length() == 1 && field(acts[0], "phase") == "failed" && lato_i64(prop(acts[0], "turnOrder")) > orders[2], "rollback silent activity advances past prior order")
+
+  if owned { host_native::release_shell() }
+  db.close()
+  lrm_rm_dir(dir)
+}
+
+test "Live Activity turn order: rebind_failure_notice, post-end turn_notice_at, silent completed, waiting, drop_pending, and Comma" (w : World) {
+  let (dir, db, owner, engine) = lato_setup(w, "lato-silent")
+  let owned = host_native::acquire_shell(dir + "/shell")
+  let tid = lato_seed_chat(db, dir, "s-sil", "alice@example.com")
+  let t0 : Int64 = 1_766_700_000_000L
+  let by = base_codec::json_obj([("profile", base_codec::json_str("cc1")), ("thread", sql_db::int64_to_json(tid))])
+
+  // 1) rebind_failure_notice: t1 fails with warning entry, t2 retries and rebinds -> 0 extra alerts + silent failed activity at 2*ord(t2).
+  sched_must(engine.start_turn_for(t0, "t1", base_codec::json_str("s-sil"), "input", by).is_ok(), "start t1")
+  let row1 = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread,profile FROM turns WHERE id='t1'", []) { Ok(Some(r)) => r; _ => panic("r1") }
+  let code = station_store::EntryNotice::coded(station_ops::notice_code("station.failure.network", failed=true))
+  sched_must(post_failure_notice_at(db, "s-sil", "t1", row1, "⚠️ Network failed", code, t0 + 5L, Some(owner), Some(w), dir).is_ok(), "post fail t1")
+  engine.app.gen().counters.now = (t0 + 6L).to_double()
+  sched_must(engine.end_turn("t1", "failed", base_codec::json_str("network: err"), base_codec::json_null(), base_codec::json_null(), stop_key=Some("s-sil")).is_ok(), "end t1")
+  owner.failover.cloud_notifier.waiting = []
+  owner.failover.cloud_notifier.gather_due_at = None
+
+  sched_must(engine.start_turn_for(t0 + 10L, "t2", base_codec::json_str("s-sil"), "input", by).is_ok(), "start t2")
+  let row2 = match db.first("SELECT kind,thread,declared,need,wait_seconds,about_thread,profile FROM turns WHERE id='t2'", []) { Ok(Some(r)) => r; _ => panic("r2") }
+  sched_must(post_failure_notice_at(db, "s-sil", "t2", row2, "⚠️ Network failed", code, t0 + 15L, Some(owner), Some(w), dir).is_ok(), "rebind fail t2")
+  sched_must(owner.failover.cloud_notifier.waiting.length() == 0, "rebound failure sends 0 duplicate alerts")
+  let rb_batches = lato_flush_wire_batches(w, db, dir, owner, t0 + 3000L)
+  sched_must(rb_batches.length() == 1, "rebind emits 1 silent batch")
+  let rb_acts = match prop(rb_batches[0], "activities") { Arr(xs) => xs; _ => [] }
+  sched_must(rb_acts.length() == 1 && field(rb_acts[0], "phase") == "failed" && lato_i64(prop(rb_acts[0], "turnOrder")) == (t0 + 10L) * 2L, "rebind silent activity carries t2 order")
+  engine.app.gen().counters.now = (t0 + 16L).to_double()
+  sched_must(engine.end_turn("t2", "failed", base_codec::json_str("network: err"), base_codec::json_null(), base_codec::json_null(), stop_key=Some("s-sil")).is_ok(), "end t2")
+
+  // 2) Post-end turn_notice_at (adopt_turn manual_resume_notice path): advances entries.turn_order past odd 2*T+1.
+  sched_must(turn_notice_at(db, "s-sil", "t2", "⚠️ Interrupted on restart", t0 + 25L, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=Some(w), data=dir).is_ok(), "post-end turn_notice_at")
+  sched_must(owner.failover.cloud_notifier.waiting.length() == 1, "post-end warning sends 1 alert")
+  sched_must(lato_i64(prop(owner.failover.cloud_notifier.waiting[0], "turnOrder")) >= (t0 + 25L) * 2L, "post-end warning advances past t2 odd order")
+  owner.failover.cloud_notifier.waiting = []
+  owner.failover.cloud_notifier.gather_due_at = None
+
+  // 3) Silent completed turn (`declared='final'` without new agent message) -> 0 alerts + silent done activity.
+  sched_must(engine.start_turn_for(t0 + 30L, "t3", base_codec::json_str("s-sil"), "input", by).is_ok(), "start t3")
+  engine.app.gen().counters.now = (t0 + 35L).to_double()
+  sched_must(engine.end_turn("t3", "completed", base_codec::json_null(), base_codec::json_str("final"), base_codec::json_null(), stop_key=Some("s-sil")).is_ok(), "end t3")
+  cloud_notify_turn_ended(Some(w), db, dir, owner, "s-sil", t0 + 36L)
+  sched_must(owner.failover.cloud_notifier.waiting.length() == 0, "silent completed emits 0 alerts")
+  let sc_batches = lato_flush_wire_batches(w, db, dir, owner, t0 + 5000L)
+  sched_must(sc_batches.length() == 1, "silent completed flushes 1 silent batch")
+  let sc_acts = match prop(sc_batches[0], "activities") { Arr(xs) => xs; _ => [] }
+  sched_must(sc_acts.length() == 1 && field(sc_acts[0], "phase") == "done" && lato_i64(prop(sc_acts[0], "turnOrder")) == (t0 + 30L) * 2L, "silent completed activity done at 2*ord(t3)")
+
+  // 4) Waiting turn (`declared='waiting'`) must emit NEITHER alert NOR silent done activity.
+  sched_must(engine.start_turn_for(t0 + 40L, "t4", base_codec::json_str("s-sil"), "input", by).is_ok(), "start t4")
+  engine.app.gen().counters.now = (t0 + 45L).to_double()
+  sched_must(engine.end_turn("t4", "completed", base_codec::json_null(), base_codec::json_str("waiting"), base_codec::json_int(60), stop_key=Some("s-sil")).is_ok(), "end t4 waiting")
+  cloud_notify_turn_ended(Some(w), db, dir, owner, "s-sil", t0 + 46L)
+  sched_must(owner.failover.cloud_notifier.waiting.length() == 0, "waiting turn emits 0 alerts")
+  sched_must(lato_flush_wire_batches(w, db, dir, owner, t0 + 8000L).length() == 0, "waiting turn emits 0 silent activities")
+
+  // 5) drop_pending (`station.notice.stopped`) stays strictly zero-bump (turnOrder stays at 2*(t0+40)).
+  let before_stop = lato_agent_turn_order(db, dir, "alice@example.com", "s-sil")
+  sched_must(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    post_session_notice_in_tx(t, "Stopped", "s-sil", "station.notice.stopped", false, t0 + 50L)
+  }).is_ok(), "post stopped notice")
+  sched_must(lato_agent_turn_order(db, dir, "alice@example.com", "s-sil") == before_stop, "drop_pending stopped notice must not bump turnOrder")
+
+  // 6) Comma plane omits activities completely.
+  let comma_cloud = "{\"provider\":\"comma\",\"origin\":\"http://127.0.0.1:9\",\"station\":\"st1\",\"workspace\":\"ws-home\",\"name\":\"Home\",\"joined\":[]}"
+  sched_must(station_sys::write_file_atomic(dir + "/mesh/cloud.json", comma_cloud.to_bytes(), 384), "write comma cloud.json")
+  sched_must(finish_compaction(Some(w), engine, db, "s-sil", None, t0 + 60L, owner=Some(owner), data=dir).is_ok(), "compact ok on comma")
+  sched_must(lato_flush_wire_batches(w, db, dir, owner, t0 + 10000L).length() == 0, "Comma plane emits 0 activity batches")
+
+  if owned { host_native::release_shell() }
+  db.close()
+  lrm_rm_dir(dir)
+}

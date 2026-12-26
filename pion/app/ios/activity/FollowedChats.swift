@@ -12,6 +12,8 @@ struct FollowedChats: Codable, Equatable {
         var titles = false
         var agents: [String: ChatActivity.Phase]?
         var openedWhileWaiting: Bool?
+        var agentOrders: [String: Int64]?
+        var turn: Int64?
 
         // Keep a global chat's identity across handoffs. Local session keys are Station-specific.
         func tag(workspace: String, agent: String? = nil) -> String {
@@ -107,6 +109,8 @@ struct FollowedChats: Codable, Equatable {
         let since: Int64?
         let title: String?
         var agents: [String: String]?
+        let agentTurns: [String: Int64]?
+        let turn: Int64?
     }
 
     mutating func apply(_ readings: [Reading], previous: [ChatActivity.Row], now: Int64) -> [ChatActivity.Row] {
@@ -135,7 +139,10 @@ struct FollowedChats: Codable, Equatable {
             }
             // The old and new Station may have been selected before the handoff was received.
             if kept.contains(where: { $0.station == target.station && $0.session == target.session }) { continue }
-            if let agents = value.agents {
+            target.agentOrders = nil
+            target.turn = nil
+            if let agents = value.agents, !agents.isEmpty {
+                var orders: [String: Int64] = [:]
                 var states: [String: ChatActivity.Phase] = [:]
                 for (key, badge) in agents.prefix(32) {
                     let state: ChatActivity.Phase
@@ -145,9 +152,19 @@ struct FollowedChats: Codable, Equatable {
                     case "failed": state = .failed
                     default: state = .done
                     }
-                    states[target.tag(workspace: workspace, agent: key)] = state
+                    let tag = target.tag(workspace: workspace, agent: key)
+                    states[tag] = state
+                    if let order = value.agentTurns?[key], order > 0, order <= 9_007_199_254_740_991 {
+                        orders[tag] = order
+                    }
                 }
-                target.agents = states.isEmpty ? nil : states
+                target.agents = states
+                target.agentOrders = orders.isEmpty ? nil : orders
+            } else {
+                target.agents = nil
+                if let order = value.turn, order > 0, order <= 9_007_199_254_740_991 {
+                    target.turn = order
+                }
             }
             let start = value.since ?? 0
             let since = start > 0 && start <= now ? start : (old?.phase == phase ? old?.since ?? now : now)
@@ -163,5 +180,13 @@ struct FollowedChats: Codable, Equatable {
         }
         targets = kept
         return rows
+    }
+}
+
+extension FollowedChats.Reading {
+    init(id: String, phase: ChatActivity.Phase?, station: String?, session: String?,
+         since: Int64?, title: String?, agents: [String: String]? = nil) {
+        self.init(id: id, phase: phase, station: station, session: session, since: since,
+                  title: title, agents: agents, agentTurns: nil, turn: nil)
     }
 }

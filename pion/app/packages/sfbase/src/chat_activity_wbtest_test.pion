@@ -56,3 +56,15 @@ test "Live Activity: the host alone offers the feature and handles its own opaqu
   t.dispose()
   reset()
 }
+
+test "Live Activity: keep optional turn orders for the host" {
+  let target = Some(island_value("{\"id\":\"row\"}"))
+  for fields in ["", ",\"turn\":3533400000000", ",\"agents\":{\"b\":\"run\",\"c\":\"run\"},\"agentTurns\":{\"c\":4}"] {
+    let raw = island_value("{\"exists\":true,\"authorized\":true,\"state\":\"run\"" + fields + "}")
+    let watch = TopicState::{ value: Some(raw), waiting: false, error: None, version: 0 }
+    let row = activity_reading(target, watch)
+    for key in ["agents", "turn", "agentTurns"] {
+      if settings::field(row, key) != settings::field(Some(raw), key) { panic("lost or invented " + key) }
+    }
+  }
+}

@@ -13,11 +13,13 @@ interface LiveRow {
 interface AgentState {
   phase: Phase;
   at: number;
+  order?: number;
 }
 interface Selection extends LiveRow {
   tag: string;
   agents?: Record<string, AgentState>;
   at: number;
+  order?: number;
 }
 export interface LiveRegistration {
   group: string;
@@ -34,6 +36,7 @@ export interface LiveChange {
   tag: string;
   phase: Phase;
   at: number;
+  order?: number;
 }
 export interface LivePush {
   token: string;
@@ -51,7 +54,18 @@ export interface LivePush {
 
 const uuid = (x: unknown): x is string => typeof x === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(x);
 const millis = (x: unknown, max: number): x is number => typeof x === "number" && Number.isSafeInteger(x) && x >= 0 && x <= max;
+const orderVal = (x: unknown): x is number => typeof x === "number" && Number.isSafeInteger(x) && x > 0;
 const lifetime = 8 * 3600_000;
+const isTerminal = (p: Phase): boolean => p === "done" || p === "failed";
+const isRequest = (p: Phase): boolean => p === "approval" || p === "reply" || p === "attention";
+
+function rowPhaseFromAgents(agents: Record<string, AgentState>): Phase {
+  const active = Object.values(agents).map((agent) => agent.phase);
+  for (const phase of ["approval", "reply", "attention", "running", "failed", "unavailable"] as const) {
+    if (active.includes(phase)) return phase;
+  }
+  return "done";
+}
 
 export function liveRegistration(input: Record<string, unknown>, now: number): LiveRegistration | null {
   const { workspace, revision } = input;
@@ -78,11 +92,27 @@ export function liveRegistration(input: Record<string, unknown>, now: number): L
         agents[tag] = { phase: phase as Phase, at: revision };
       }
     }
-    const tags = Object.keys(agents);
-    if ([row.tag, ...tags].some((tag) => claimed.has(tag))) return null;
-    for (const tag of [row.tag, ...tags]) claimed.add(tag);
+    const sortedTags = Object.keys(agents).sort();
+    // Optional compact parallel `turns` array aligned strictly with lexicographically sorted agent tags.
+    if (row.turns !== undefined) {
+      if (!Array.isArray(row.turns) || row.turns.length !== sortedTags.length) return null;
+      for (let i = 0; i < sortedTags.length; i++) {
+        const v = row.turns[i];
+        if (v === null || v === undefined) continue;
+        if (!orderVal(v)) return null;
+        agents[sortedTags[i]!]!.order = v;
+      }
+    }
+    let rowOrder: number | undefined;
+    if (row.turn !== undefined && row.turn !== null) {
+      if (!orderVal(row.turn)) return null;
+      rowOrder = row.turn;
+    }
+    if ([row.tag, ...sortedTags].some((tag) => claimed.has(tag))) return null;
+    for (const tag of [row.tag, ...sortedTags]) claimed.add(tag);
     rows.push({ id: row.id, number: row.number, phase: row.phase, since: row.since, tag: row.tag, at: revision,
-      ...(tags.length ? { agents } : {}) });
+      ...(rowOrder !== undefined ? { order: rowOrder } : {}),
+      ...(sortedTags.length ? { agents } : {}) });
   }
   return { group: r.group, app: r.app, sandbox: r.sandbox === true, token: r.token.toLowerCase(), workspace,
     revision, expires: Math.min(r.expires, now + lifetime), rows };
@@ -119,22 +149,130 @@ export function dropActivity(db: DirectoryDb, token: string): void {
   write(db, saved.sub as string, saved.sid as string, { ...state, rows: [] });
 }
 
-export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: LiveRegistration): boolean {
+// Merge an incoming phone agent reading against a stored Cloud agent state.
+// Returns `true` if `oldAgent` should be kept, `false` if `incoming` wins.
+function keepOldOnRegister(oldAgent: AgentState, incoming: AgentState, rotation: boolean, revision: number): boolean {
+  if (oldAgent.order !== undefined && incoming.order !== undefined) {
+    // An odd order (`2*base + 1`) while non-terminal (`running`) is a tentative pre-turn state
+    // (queued, compaction, or pre-launch) written by this phone (`saveActivity`) or compact `resumed`.
+    // Because `saveActivity` already rejected `old.revision >= reg.revision` and a pure token rotation
+    // re-sends the phone's current selection, a strictly newer registration reporting a terminal phase
+    // at `oldAgent.order - 1` (`2*base`) means queued work was cancelled without starting a turn.
+    if (!isTerminal(oldAgent.phase) && oldAgent.order % 2 === 1 && incoming.order === oldAgent.order - 1 && isTerminal(incoming.phase)) {
+      return false;
+    }
+    if (incoming.order < oldAgent.order) return true;
+    if (incoming.order > oldAgent.order) return false;
+    // Same turn order: terminal beats non-terminal; pending request beats running; same phase keeps Station `at`.
+    if (isTerminal(oldAgent.phase) && !isTerminal(incoming.phase)) return true;
+    if (isTerminal(incoming.phase) && !isTerminal(oldAgent.phase)) return false;
+    if (isRequest(oldAgent.phase) && incoming.phase === "running") return true;
+    if (oldAgent.phase === incoming.phase) return true;
+    return oldAgent.at > revision;
+  }
+  // Pre-first-turn cancel (`N = 0` committed turns): queued emitted `order = 1` (odd), and
+  // cancelling returns to idle with `order = undefined` and terminal phase.
+  if (oldAgent.order === 1 && !isTerminal(oldAgent.phase) && incoming.order === undefined && isTerminal(incoming.phase)) {
+    return false;
+  }
+  // Old iOS / Old Station / missing order: preserve newer Station pushes and legacy rotation/same-phase behavior.
+  return oldAgent.at > revision || rotation || oldAgent.phase === incoming.phase;
+}
+
+// Decide whether a Station LiveChange should be applied to an agent/row state.
+function shouldApplyChange(storedPhase: Phase, storedAt: number, storedOrder: number | undefined, change: LiveChange): boolean {
+  if (storedOrder !== undefined && change.order !== undefined) {
+    if (change.order < storedOrder) return false;
+    if (change.order > storedOrder) return true;
+    // Exact same turn order: terminal strictly outranks non-terminal (resolves 0 ms turn and blocks late running resurrection).
+    if (isTerminal(storedPhase) && !isTerminal(change.phase)) return false;
+    if (isTerminal(change.phase) && !isTerminal(storedPhase)) return true;
+    return change.at >= storedAt;
+  }
+  // Old Station / Old iOS fallback: exact legacy timestamp comparison.
+  return change.at >= storedAt;
+}
+
+function emitActivityPush(db: DirectoryDb, sub: string, sid: string, state: Snapshot, now: number, urgent: boolean): LivePush {
+  const ended = state.rows.every((r) => r.phase === "failed" || r.phase === "done");
+  if (!ended) state.rows = state.rows.filter((r) => r.phase !== "done");
+  const rows = state.rows.map(({ id, number, phase, since }) => ({ id, number, phase, since }));
+  const timestamp = Math.max(Math.floor(now / 1000), state.timestamp + 1);
+  const aps: LivePush["aps"] = {
+    timestamp,
+    event: ended ? "end" : "update",
+    "content-state": { rows, version: state.revision },
+    ...(ended ? { "dismissal-date": Math.floor(now / 1000) + 60 } : { "stale-date": Math.floor(now / 1000) + 900 }),
+  };
+  state.timestamp = timestamp;
+  if (ended) state.rows = [];
+  write(db, sub, sid, state);
+  return { app: state.app, token: state.token, sandbox: state.sandbox, urgent, aps };
+}
+
+export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: LiveRegistration, now: number = reg.revision): LivePush[] | null {
   const [saved] = db.rows("SELECT snapshot FROM activity_push WHERE sub = ? AND sid = ?", sub, sid);
   const old: Snapshot | undefined = saved && JSON.parse(saved.snapshot as string);
-  if (old && (old.revision >= reg.revision || (old.group === reg.group && !old.rows.length))) return true;
-  if (!reg.rows.length && old && old.group !== reg.group) return true;
-  if (reg.rows.length && !db.rows("SELECT 1 FROM members WHERE workspace = ? AND sub = ?", reg.workspace, sub).length) return false;
-  if (db.rows("SELECT 1 FROM activity_push WHERE token = ? AND (sub <> ? OR sid <> ?)", reg.token, sub, sid).length) return false;
+  if (old && (old.revision >= reg.revision || (old.group === reg.group && !old.rows.length))) return [];
+  if (!reg.rows.length && old && old.group !== reg.group) return [];
+  if (reg.rows.length && !db.rows("SELECT 1 FROM members WHERE workspace = ? AND sub = ?", reg.workspace, sub).length) return null;
+  if (db.rows("SELECT 1 FROM activity_push WHERE token = ? AND (sub <> ? OR sid <> ?)", reg.token, sub, sid).length) return null;
   const same = old?.group === reg.group;
+  let becameTerminalForPhone = false;
   if (same) {
-    if (old.workspace !== reg.workspace || old.app !== reg.app) return false;
+    if (old.workspace !== reg.workspace || old.app !== reg.app) return null;
     // A token rotation must not overwrite a newer transition from the Station.
     reg.expires = Math.min(old.expires, reg.expires);
     reg.rows = reg.rows.filter((row) => {
       const previous = old.rows.find((r) => r.id === row.id && r.number === row.number);
       if (!previous) return row.number > old.highWater;
       if (previous.tag !== row.tag) return true; // a local key moved to a new Station
+      const phonePhase = row.phase;
+      const noteTerminal = () => {
+        if (!isTerminal(phonePhase) && isTerminal(row.phase)) {
+          row.since = Math.max(row.since, row.at);
+          becameTerminalForPhone = true;
+        }
+      };
+      const hasAgentOrders =
+        row.agents !== undefined &&
+        previous.agents !== undefined &&
+        Object.values(previous.agents).some((a) => a.order !== undefined) &&
+        (Object.values(row.agents).some((a) => a.order !== undefined) ||
+          (Object.values(previous.agents).some((a) => a.order === 1 && !isTerminal(a.phase)) &&
+            Object.values(row.agents).every((a) => isTerminal(a.phase))));
+      if (hasAgentOrders && row.agents && previous.agents) {
+        const rotation = old.token !== reg.token && row.since === previous.since;
+        let anyKeptOld = false;
+        let anyAcceptedNewer = false;
+        for (const [tag, agent] of Object.entries(row.agents)) {
+          const oldAgent = previous.agents[tag];
+          if (!oldAgent) continue;
+          if (keepOldOnRegister(oldAgent, agent, rotation, reg.revision)) {
+            Object.assign(agent, oldAgent);
+            anyKeptOld = true;
+          } else if (oldAgent.order !== undefined && agent.order !== undefined && agent.order > oldAgent.order) {
+            anyAcceptedNewer = true;
+          }
+        }
+        row.phase = rowPhaseFromAgents(row.agents);
+        row.at = anyAcceptedNewer ? Math.max(previous.at, reg.revision) : anyKeptOld ? previous.at : Math.max(previous.at, reg.revision);
+        noteTerminal();
+        return true;
+      }
+      if (!row.agents && !previous.agents && previous.order !== undefined) {
+        if (row.order !== undefined) {
+          const rotation = old.token !== reg.token && row.since === previous.since;
+          if (keepOldOnRegister({ phase: previous.phase, at: previous.at, order: previous.order }, { phase: row.phase, at: row.at, order: row.order }, rotation, reg.revision)) {
+            Object.assign(row, previous);
+          }
+          noteTerminal();
+          return true;
+        }
+        if (previous.order === 1 && !isTerminal(previous.phase) && isTerminal(row.phase)) {
+          return true;
+        }
+      }
       if (previous.at > reg.revision || (row.since > 0 && row.since < previous.since && previous.at > old.revision)) {
         Object.assign(row, previous);
       } else if (previous.phase === row.phase) {
@@ -147,24 +285,36 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
           if (oldAgent && (rotation || oldAgent.phase === agent.phase)) Object.assign(agent, oldAgent);
         }
       }
+      noteTerminal();
       return true;
     });
   }
   const highWater = Math.max(same ? old.highWater : 0, ...reg.rows.map((r) => r.number));
-  write(db, sub, sid, { ...reg, highWater, timestamp: same ? old.timestamp : 0 });
-  return true;
+  const state: Snapshot = { ...reg, highWater, timestamp: same ? old.timestamp : 0 };
+  if (becameTerminalForPhone && state.rows.length > 0) {
+    return [emitActivityPush(db, sub, sid, state, now, true)];
+  }
+  write(db, sub, sid, state);
+  return [];
 }
 
 // A Station sends turn events for individual agents. A chat finishes only when its last
 // agent finishes. A pending decision stays ahead of concurrent work on another agent.
 function aggregate(row: Selection, change: LiveChange): Phase {
-  if (!row.agents) return change.phase;
-  row.agents[change.tag] = { phase: change.phase, at: change.at };
-  const active = Object.values(row.agents).map((agent) => agent.phase);
-  for (const phase of ["approval", "reply", "attention", "running", "failed", "unavailable"] as const) {
-    if (active.includes(phase)) return phase;
+  if (!row.agents) {
+    // If an un-ordered Old Station advances the row, clear any stale order from a previous Station.
+    if (change.order !== undefined) row.order = change.order;
+    else delete row.order;
+    return change.phase;
   }
-  return "done";
+  // If an un-ordered Old Station advances the agent, clear any stale order so a delayed notice
+  // from before a move cannot match the old order against the Old Station's turn.
+  row.agents[change.tag] = {
+    phase: change.phase,
+    at: change.at,
+    ...(change.order !== undefined ? { order: change.order } : {}),
+  };
+  return rowPhaseFromAgents(row.agents);
 }
 
 // Apply one signed batch synchronously in the directory object. Concurrent Stations therefore
@@ -194,14 +344,23 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
   for (const t of targets) {
     const state: Snapshot = JSON.parse(t.snapshot as string);
     let changed = false, urgent = false, touched = false;
-    const ordered = byViewer.get(t.email_lower as string) ?? [];
-    for (const change of ordered.sort((a, b) => a.at - b.at)) {
+    const ordered = [...(byViewer.get(t.email_lower as string) ?? [])].sort((a, b) => {
+      if (a.tag === b.tag && a.order !== undefined && b.order !== undefined && a.order !== b.order) {
+        return a.order - b.order;
+      }
+      return a.at - b.at;
+    });
+    for (const change of ordered) {
       const row = state.rows.find((r) => r.tag === change.tag || r.agents?.[change.tag] !== undefined);
       // A failed chat can retry on another device while a sibling keeps the group alive.
       if (!row || row.phase === "done") continue;
-      // Batches for different agents can arrive out of order. Only a later event for
-      // this agent can make its completion obsolete.
-      if (change.at < (row.agents?.[change.tag]?.at ?? row.at)) continue;
+      // Batches for different agents can arrive out of order. Only a newer turn order (or later
+      // event when order is absent) for this agent can make its completion obsolete.
+      const agent = row.agents?.[change.tag];
+      const storedPhase = agent ? agent.phase : row.phase;
+      const storedAt = agent ? agent.at : row.at;
+      const storedOrder = agent ? agent.order : row.order;
+      if (!shouldApplyChange(storedPhase, storedAt, storedOrder, change)) continue;
       const phase = aggregate(row, change);
       row.at = Math.max(row.at, change.at);
       touched = true;
@@ -215,16 +374,7 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
       if (touched) write(db, t.sub as string, t.sid as string, state);
       continue;
     }
-    const ended = state.rows.every((r) => r.phase === "failed" || r.phase === "done");
-    if (!ended) state.rows = state.rows.filter((r) => r.phase !== "done");
-    const rows = state.rows.map(({ id, number, phase, since }) => ({ id, number, phase, since }));
-    const timestamp = Math.max(Math.floor(now / 1000), state.timestamp + 1);
-    const aps: LivePush["aps"] = { timestamp, event: ended ? "end" : "update", "content-state": { rows, version: state.revision },
-      ...(ended ? { "dismissal-date": Math.floor(now / 1000) + 60 } : { "stale-date": Math.floor(now / 1000) + 900 }) };
-    pushes.push({ app: state.app, token: state.token, sandbox: state.sandbox, urgent, aps });
-    state.timestamp = timestamp;
-    if (ended) state.rows = [];
-    write(db, t.sub as string, t.sid as string, state);
+    pushes.push(emitActivityPush(db, t.sub as string, t.sid as string, state, now, urgent));
   }
   return pushes;
 }
