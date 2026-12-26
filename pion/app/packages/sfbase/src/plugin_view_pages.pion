@@ -103,6 +103,17 @@ fn plugin_pages_reset(v : PluginView) -> Unit {
 }
 
 ///|
+/// What was on both pages forgotten, the second closed.
+fn plugin_pages_forget(v : PluginView) -> Unit {
+  let g = v.pages
+  plugin_pages_closed(v)
+  g.base = plugin_no_page()
+  g.over = plugin_no_page()
+  g.base_said.set(g.base_said.untracked() + 1)
+  g.over_said.set(g.over_said.untracked() + 1)
+}
+
+///|
 /// The person pressed something in the view: what that press is called to its end (PvChain's `press`).
 fn plugin_pages_pressed(v : PluginView) -> Int {
   v.pages.presses += 1

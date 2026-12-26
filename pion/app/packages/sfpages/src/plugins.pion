@@ -8,9 +8,10 @@ import "ui"
 import "utf16"
 import "view"
 
-// 设置 › 插件: the built-in plugins (Bitwarden on native apps, off by default, external vault credentials kept here), the
-// ways of hearing speech built in under 语音转文字 (the system's dictation where the device has one; on native apps the
-// cloud speech-to-text providers run on this device, plugin_builtin_speech.pion; each off by default), each with its page.
+// 设置 › 插件: the built-in plugins (Bitwarden on native apps, off by default, external vault credentials kept here; those
+// with a view of their own, plugin_builtin_view.pion), the ways of hearing speech built in under 语音转文字 (the system's
+// dictation where the device has one; on native apps the cloud speech-to-text providers run on this device,
+// plugin_builtin_speech.pion; each off by default), each with its page.
 // The workspace's own plugins have a page of theirs, under Workspace (plugin_workspace.pion's ws_plugins_node, a
 // speech-to-text one's voice input plugin_workspace_speech.pion).
 
@@ -126,6 +127,12 @@ pub fn plugins_node(v : view::View, core : settings::Core, here : () -> settings
           sf::card_rule_node(m)
         }
         monoid_link_row(m)
+      }, loc="src/sfpages/plugins.pion@stillfail")
+      g.show(fn() { builtin_views_offered(ws()) }, fn(m) {
+        if sf::look_node(m) is .Narrow {
+          sf::card_rule_node(m)
+        }
+        builtin_view_rows(m, core)
       }, loc="src/sfpages/plugins.pion@stillfail")
     }
   }

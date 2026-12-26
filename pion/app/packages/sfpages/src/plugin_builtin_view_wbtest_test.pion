@@ -1,0 +1,9 @@
+import "sf"
+
+test "plugins built in with a page: each row's icon is one there is" {
+  for b in builtin_views() {
+    if !sf::icon_known(b.icon) {
+      panic("no icon of the name: " + b.icon)
+    }
+  }
+}

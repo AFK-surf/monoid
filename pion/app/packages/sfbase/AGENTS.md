@@ -42,7 +42,9 @@
   `viz_cap_tree` in the same change, its `fallback` with it, and only what is drawn counts.
 - A view is its window's, its account's as well as its workspace's (`plugin_view_of`'s key; a window closed drops its
   own, `plugin_views_window_gone`): a row pressed or a way back in one window moves no other, and
-  what it shows may be one person's own, so it goes as they sign out or the workspace becomes another account's.
+  what it shows may be one person's own, so it goes as they sign out or the workspace becomes another account's. A
+  sign-out in the plugin clears every view of that sign-in, not its own alone (`plugin_views_signed_out`: the other
+  windows, and for a built-in plugin every workspace); one on a page opens anew in place, never let go of under it.
   The second page's route names no workspace, so whose it is is kept as it is put on the stack (`PluginPages.stacked`),
   never read off the workspace in view. Views go through `plugin_views_let_go` alone: off the list first, then stopped.
 - Voice input (`speech_input.pion`) is off until a way of hearing is turned on in 设置 › 插件 (the built-in 系统听写, a

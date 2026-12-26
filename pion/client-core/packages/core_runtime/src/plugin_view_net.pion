@@ -192,6 +192,7 @@ fn pvn_host_of(h : PvnHost) -> sync::PluginNetHost {
     out_k: fn(ask, key, k) { h.out_k(ask, key, k) },
     forget: fn(account, ws, plugin) { h.forget(account, ws, plugin) },
     forget_unlisted: fn(account, ws, epoch, ids) { h.forget_unlisted(account, ws, epoch, ids) },
+    builtin: builtin_view_of,
   }
 }
 

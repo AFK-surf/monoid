@@ -191,11 +191,16 @@ fn plugin_views_let_go(goes : (PluginView) -> Bool, why : String, last : (Plugin
 /// The views of account `owner` ("" for any), of workspace `ws` alone where said, stopped and forgotten with all they
 /// showed: signed out, or the workspace another account's.
 fn plugin_views_owner_left(owner : String, ws : String) -> Unit {
-  plugin_views_let_go(fn(v) { (owner == "" || v.owner == owner) && (ws == "" || v.ws == ws) }, "", fn(v) {
-    v.tree = Option::None
-    v.store.root_sig.set(codec::Json::Null)
-    v.store.signals.clear()
-  })
+  plugin_views_let_go(fn(v) { (owner == "" || v.owner == owner) && (ws == "" || v.ws == ws) }, "", plugin_view_forget)
+}
+
+///|
+/// All the view showed forgotten: its tree, both its pages and its state, what a page still there draws of them too.
+fn plugin_view_forget(v : PluginView) -> Unit {
+  v.tree = Option::None
+  v.store.root_sig.set(codec::Json::Null)
+  plugin_pages_forget(v)
+  viz_state_replace(v.store, collections::ordered_map_new()) |> ignore
 }
 
 ///|

@@ -48,10 +48,12 @@ struct PluginsStore {
   /// their id, each with its workspace (cc_plugin_view_net.pion).
   mut net : Option[PluginNetHost]
   net_flows : Map[String, String]
+  /// The plugins built in that were asked for (cc_plugin_builtin.pion).
+  builtin : Map[String, PlBuiltin]
 }
 
 fn PluginsStore::new() -> PluginsStore {
-  PluginsStore::{ held: Map::new(), reading: Map::new(), again: Map::new(), turn: Map::new(), epoch: 0L, stt: SttStore::new(), stt_device: None, stt_device_seq: Map::new(), net: None, net_flows: Map::new() }
+  PluginsStore::{ held: Map::new(), reading: Map::new(), again: Map::new(), turn: Map::new(), epoch: 0L, stt: SttStore::new(), stt_device: None, stt_device_seq: Map::new(), net: None, net_flows: Map::new(), builtin: Map::new() }
 }
 
 fn PluginsStore::clear(self : PluginsStore) -> Unit {
@@ -271,6 +273,17 @@ fn ClientCore::evaluate_plugins_topic(self : ClientCore, id : Int64, topic : pro
   }
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
+  }
+  // (one built in is no station's)
+  if topic.name == "plugin" && topic_text(topic, "station") == stt_builtin_station {
+    return Some(protocol::CoreEvent::Value(
+      id,
+      match self.plugin_builtin(topic_text(topic, "id")) {
+        Some(b) => plugin_value(stt_builtin_station, b.read, PluginsViewer::{ locked: false, can_write: false, can_sign: false }, b.entry.id)
+        None => base_codec::json_null()
+      },
+      None,
+    ))
   }
   // (a station no longer the workspace's says nothing more of its plugins: what it said is let go of)
   let station_id = topic_text(topic, "station")

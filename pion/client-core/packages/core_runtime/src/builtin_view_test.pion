@@ -1,0 +1,20 @@
+// The plugin with a view this app carries built in (builtin_view.pion) on its real module: the example's, taken as an
+// install is, and what its sign-in may reach.
+
+import "base_codec"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+
+test "builtin view: GitHub PR is the example's module as its manifest names it, an unknown one is none" {
+  let (manifest, module) = match builtin_view_of("monoid.github-pr") {
+    Some(t) => t
+    None => panic("not built in")
+  }
+  let r = match reg::build_approval_request("ws-a", manifest, module) {
+    Ok(r) => r
+    Err(e) => panic("stamp the examples and write the built-in copies again: " + e)
+  }
+  sth_must(r.plugin_id == "monoid.github-pr" && r.granted_caps == "[{\"key\":\"ui.view\",\"params\":[\"main_page\",\"GitHub PR\"]},{\"key\":\"net.http\",\"params\":[\"https://api.github.com/*\"]},{\"key\":\"secret.signin\",\"params\":[\"github\",\"GitHub\",\"github.com\",\"api.github.com\"]}]", "what it is granted: " + r.granted_caps)
+  sth_must(module.length() <= 106496, "within its budget: " + module.length().to_string())
+  sth_must(builtin_view_of("monoid.gitlab-mr") is None && builtin_view_of("") is None, "none other")
+}
