@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "parse_claude"
 import "sql_db"
 import "station_sys"
 
@@ -11,17 +12,22 @@ struct ClrTurn {
   told : String
   runner : Array[String]
   wrote : Array[String]
+  // How many of its steps are acknowledged whole.
+  acked : Int
 }
 
 // A turn on a Claude Code that says `steps` one at a time, each made of the names of what it was written by then. Of
-// `sends`, one is written after each step they name.
-fn clr_turn(w : World, sends : Array[(Int, String)], steps : Array[(Array[String]) -> String], reads~ : ClaudeReads = ClaudeReads::new(), prompt~ : String = "", mark~ : String = "", compact~ : Bool = false, moves~ : Bool = false) -> ClrTurn {
+// `sends`, one is written after each step they name (0: before the first). `goes`: the station does after that step, its
+// turn under way.
+fn clr_turn(w : World, sends : Array[(Int, String)], steps : Array[(Array[String]) -> String], reads~ : ClaudeReads = ClaudeReads::new(), prompt~ : String = "", mark~ : String = "", compact~ : Bool = false, moves~ : Bool = false, goes~ : Int = -1) -> ClrTurn {
   let input = RunnerInput::{ ..warm_input(""), mark, compact }
   let names : Array[String] = []
   let wrote : Array[String] = []
   let told : Array[String] = []
   let runner : Array[String] = []
   let mut at = 0
+  let sizes : Array[Int64] = []
+  let mut taken = 0L
   let hear = fn() -> Unit {
     for req in rdl_drain_requests(input.sessions) {
       match req {
@@ -39,19 +45,26 @@ fn clr_turn(w : World, sends : Array[(Int, String)], steps : Array[(Array[String
   }
   let read = fn() -> Result[AgentOutput, String] {
     hear()
+    if at == goes { return Err("the station goes") }
     if at >= steps.length() { panic("read past the turn's end, told " + told.join(" ")) }
     at += 1
     for s in sends { if s.0 == at { debug_assert(input.inbox.send(s.1)) } }
-    Ok(Out((steps[at - 1])(names).to_bytes()))
+    let said = (steps[at - 1])(names).to_bytes()
+    sizes.push(said.length().to_int64())
+    Ok(Out(said))
   }
+  for s in sends { if s.0 == 0 { debug_assert(input.inbox.send(s.1)) } }
   let known = RunnerNames::{ ..RunnerNames::none(), read: fn(_ : String, name : String) -> Unit { runner.push(name) } }
-  let ended = stream_turn_with(None, prompt, input, ActiveCredential::{ token: None, known: false }, "", write, read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {}, backgrounds=fn() -> Bool { moves }, names=known, reads=reads)
+  let ended = stream_turn_with(None, prompt, input, ActiveCredential::{ token: None, known: false }, "", write, read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(n : Int64) { taken += n }, backgrounds=fn() -> Bool { moves }, names=known, reads=reads)
   hear()
-  debug_assert(ended.is_ok() && at == steps.length(), "ended at its last step, not at " + at.to_string() + ", told " + told.join(" "))
+  debug_assert(ended.is_ok() == (goes < 0) && at == (if goes < 0 { steps.length() } else { goes }), "ended at its last step, not at " + at.to_string() + ", told " + told.join(" "))
+  let mut acked = 0
+  for n in sizes { if taken < n { break }; taken -= n; acked += 1 }
+  debug_assert(goes >= 0 || acked == steps.length(), "all of a turn that is over is acknowledged, not " + acked.to_string())
   input.inbox.release(w)
   input.sessions.release(w)
   input.events.release(w)
-  ClrTurn::{ told: told.join(" "), runner, wrote }
+  ClrTurn::{ told: told.join(" "), runner, wrote, acked }
 }
 
 fn clr_says(t : ClrTurn, want : String) -> Unit { debug_assert(t.told == want, "told [" + t.told + "], not [" + want + "]") }
@@ -79,7 +92,14 @@ fn clr_idle(_ : Array[String]) -> String { CLR_BUSY }
 
 fn clr_over(_ : Array[String]) -> String { CARRIED_RESULT }
 
-fn clr_steer(seq : Int) -> String { "seq:" + seq.to_string() + "\n" + user_line("m" + seq.to_string()) }
+fn clr_steer(seq : Int, name~ : String = "") -> String { "seq:" + seq.to_string() + (if name == "" { "" } else { " {\"uuid\":\"" + name + "\"}" }) + "\n" + user_line("m" + seq.to_string()) }
+
+// What the station before says of its writes, each its number and the name it went under (0: it was read).
+fn clr_left(items : Array[(Int, String)]) -> String {
+  let taken : Array[MarkTaken] = []
+  for i in items { taken.push(MarkTaken::{ seq: i.0, first: false, id: i.1, text: "" }) }
+  taken_line(items.length(), taken)
+}
 
 // `line` but for its name, which it must have.
 fn clr_words(line : String) -> String {
@@ -168,22 +188,57 @@ test "claude reads: a process that named what it took is believed when it names 
   // (a turn it began by itself)
   clr_says(clr_turn(w, [(1, clr_steer(1))], steps(true), reads~), "3:1")
   clr_says(clr_turn(w, [(1, clr_steer(1))], steps(false)), "2:1")
+  // (the next station knows it too, before it heard a name)
+  let told = fn(names : Bool) -> ClaudeReads { ClaudeReads::new(names=snapshot_names(claude_snapshot("id", "r", parse_claude::Turn::new(), None, names~))) }
+  let next = fn(names : Bool) -> ClrTurn {
+    clr_turn(w, [(0, clr_left([(1, "a")]))], [fn(_ : Array[String]) -> String { CLR_ASKS }, fn(_ : Array[String]) -> String { clr_asks(["a"]) }, clr_over], reads=told(names))
+  }
+  clr_says(next(true), "2:1")
+  clr_says(next(false), "1:1")
 }
 
 test "claude reads: what a station before wrote is waited for by its names" (w : World) {
   station_sys::set_world(w)
-  let left = fn(items : Array[(Int, String)]) -> String {
-    let taken : Array[MarkTaken] = []
-    for i in items { taken.push(MarkTaken::{ seq: i.0, first: false, id: i.1, text: "" }) }
-    taken_line(items.length(), taken)
-  }
   let asks = fn(name : String) -> ((Array[String]) -> String) { fn(_ : Array[String]) -> String { clr_asks([name]) } }
   // (one under no name is read with any request, one written twice as either is taken)
-  clr_says(clr_turn(w, [(1, left([(1, "a"), (2, ""), (3, "b,c")]))], [clr_idle, asks("c"), asks("a"), clr_over]), "2:2! 2:3! 3:1")
+  clr_says(clr_turn(w, [(1, clr_left([(1, "a"), (2, ""), (3, "b,c")]))], [clr_idle, asks("c"), asks("a"), clr_over]), "2:2! 2:3! 3:1")
   // (told of only once it was read)
-  clr_says(clr_turn(w, [(2, left([(1, "a"), (2, "b")]))], [asks("a"), clr_idle, asks("b"), clr_over]), "2:1 3:2")
+  clr_says(clr_turn(w, [(2, clr_left([(1, "a"), (2, "b")]))], [asks("a"), clr_idle, asks("b"), clr_over]), "2:1 3:2")
   // (no more than what the turn began with: any reply answers it)
-  clr_says(clr_turn(w, [(1, left([(1, "a"), (2, "b")])), (1, "seq:2 first\n")], [clr_idle, clr_idle, fn(_ : Array[String]) -> String { WMR_REPLIES + "\n" }, clr_over]), "3:2")
+  clr_says(clr_turn(w, [(1, clr_left([(1, "a"), (2, "b")])), (1, "seq:2 first\n")], [clr_idle, clr_idle, fn(_ : Array[String]) -> String { WMR_REPLIES + "\n" }, clr_over]), "3:2")
+  // (read before, as its runner says: neither waited for nor said again, nor is a command moved for it)
+  let runs = fn(_ : Array[String]) -> String { "{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"b1\",\"is_backgrounded\":false}\n" }
+  let t = clr_turn(w, [(0, clr_left([(1, "a"), (2, "b,c")])), (0, clr_left([(0, "a"), (0, "c")]))], [runs, clr_over], moves=true)
+  debug_assert(t.told == "" && t.wrote.length() == 0, "told [" + t.told + "], wrote [" + t.wrote.join(" ") + "]")
+  clr_says(clr_turn(w, [(0, clr_left([(1, "a"), (2, "b")])), (0, clr_left([(0, "a")]))], [clr_idle, asks("b"), clr_over]), "2:2")
+}
+
+// A new station reads on from what the one before acknowledged. Its turn ends at the result only if all was read.
+test "claude reads: wherever the station goes, a message past the 64th of its turn is read there or by the next" (w : World) {
+  station_sys::set_world(w)
+  let name = fn(i : Int) -> String { "m" + i.to_string() }
+  let first : Array[String] = []
+  let sends : Array[(Int, String)] = []
+  let rows : Array[String] = []
+  for i in 1..=66 { sends.push((i, clr_steer(i, name=name(i)))); rows.push(CLR_BUSY); if i <= 64 { first.push(name(i)) } }
+  rows.push(clr_asks(first))
+  for i in 65..=66 { for row in [clr_took([name(i)]), CLR_BUSY, clr_asks(first)] { rows.push(row) } }
+  rows.push(CARRIED_RESULT)
+  let from = fn(at : Int) -> Array[(Array[String]) -> String] {
+    let out : Array[(Array[String]) -> String] = []
+    for i in at..<rows.length() { let row = rows[i]; out.push(fn(_ : Array[String]) -> String { row }) }
+    out
+  }
+  for goes in 66..<rows.length() {
+    let old = clr_turn(w, sends, from(0), goes~)
+    let read = if goes < 67 { 0 } else if goes < 70 { 64 } else if goes < 73 { 65 } else { 66 }
+    debug_assert(read == 0 || old.told.ends_with(":" + read.to_string()), "after " + goes.to_string() + ": told [" + old.told + "]")
+    // (nothing is read again but what took a message no request had yet)
+    debug_assert(goes - old.acked == (if goes == 68 || goes == 71 { 1 } else if goes == 69 || goes == 72 { 2 } else { 0 }), "after " + goes.to_string() + ": " + old.acked.to_string() + " acknowledged")
+    let left : Array[(Int, String)] = []
+    for i in read + 1..=66 { left.push((i - read, name(i))) }
+    let _ = clr_turn(w, if left.length() == 0 { [] } else { [(0, clr_left(left))] }, from(old.acked))
+  }
 }
 
 test "claude reads: a command is moved for a message till that was read, whatever its requests" (w : World) {

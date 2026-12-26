@@ -371,8 +371,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
             if kind == "assistant" || kind == "stream_event" {
               let _ = slide_mid_turn_wait_input(input)
             } else if kind == "result" {
-              scanner.ack_line(consumed)
-              scanner.flush_ack(consumed)
+              scanner.ack_turn(consumed)
               if refused {
                 if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
                 return Err("Failed to authenticate")
@@ -402,7 +401,11 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         let kind = field(frame,"type")
         match tasks { Some(t) => t.heard(raw,frame); None => () }
         match claude_tools_lost(raw,kind,tool_calls) { Some(why) => { let _ = input.report(Request::ToolsLost(input.key,input.turn,why)) }; None => () }
-        if kind == "command_lifecycle" { reads.lifecycle(frame) }
+        if kind == "command_lifecycle" {
+          scanner.flush_ack(consumed)
+          reads.lifecycle(frame)
+          scanner.held = reads.taking()
+        }
         if reads.moves() && claude_holds_turn(frame) {
           moves += 1
           match write(background_request(input.turn, moves)) {
@@ -484,6 +487,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         if requesting { carried_ms = -1L }
         let heard = if requesting { Some(reads.requested(frame)) } else if replied { reads.replied() } else { None }
         if let Some(h) = heard { if !h.tell(input, names) { scanner.flush_ack(consumed); return Err("station stopped") } }
+        if requesting { scanner.held = false }
         match js_json::parse(raw) {
           Ok(parsed) => {
             let now_fn = fn() -> Double { match w { Some(world) => clock_now_ms(world).to_double(); None => (clock_monotonic_us() / 1000L).to_double() } }
@@ -504,8 +508,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         }
         match claude_handle_control_and_result(frame, input.key, input.turn, input.compact, input.sessions, compact_error=compact_error) {
           Ok(true) => {
-            scanner.ack_line(consumed)
-            scanner.flush_ack(consumed)
+            scanner.ack_turn(consumed)
             if refused {
               if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
               return Err("Failed to authenticate")
@@ -531,8 +534,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           }
           Ok(false) => ()
           Err((kind, err_msg)) => {
-            scanner.ack_line(consumed)
-            scanner.flush_ack(consumed)
+            scanner.ack_turn(consumed)
             if refused {
               if fail_kind.length() > 0 { fail_kind[0] = TurnFailKind::Auth }
               return Err("Failed to authenticate")
@@ -560,7 +562,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         scanner.ack_line(consumed)
       }
       // A deadline: a process silent for so long will not take the message up. It is given again.
-      Pause => if carried_ms >= 0L && now_ms() - carried_ms >= CARRIED_STEER_MS { scanner.flush_ack(consumed); return Ok(()) }
+      Pause => if carried_ms >= 0L && now_ms() - carried_ms >= CARRIED_STEER_MS { scanner.held = false; scanner.flush_ack(consumed); return Ok(()) }
       Exited(detail) => {
         scanner.flush_ack(consumed)
         if host_runtime::cancelled(input.stop) { return Err("agent stopped") }

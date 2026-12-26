@@ -195,7 +195,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
 fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String, profile_id~ : String, resume_lost~ : Bool = false, runner~ : String = "", snap~ : String = "", expires~ : Option[Int64] = None, names~ : RunnerNames = RunnerNames::none()) -> WarmAgent {
   let credential = ActiveCredential::{token:token,known:known}
   let scanner = BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES)
-  let reads = ClaudeReads::new()
+  let reads = ClaudeReads::new(names=snapshot_names(snap))
   let pending_resume_lost : Array[Bool] = [resume_lost]
   let tasks = ClaudeTasks::new(clock=fn() -> Double { clock_now_ms(w).to_double() }, snap=snap)
   WarmAgent::{ idle: Some(ClaudeIdle::{ scanner, tasks, credential, io }),
@@ -231,7 +231,7 @@ fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, l
       result
     },
     leavable: fn() -> Bool { !pending_resume_lost[0] },
-    close: fn(left : Bool) -> String { if left { claude_snapshot(launched_id,runner,tasks.turn,expires) } else { "" } },
+    close: fn(left : Bool) -> String { if left { claude_snapshot(launched_id,runner,tasks.turn,expires,names=reads.names) } else { "" } },
     outlived: None,
     sign_in_expired: None,
     credential_lease: None,

@@ -123,6 +123,15 @@ fn marks_read(marks : String, turn : String) -> Map[String, (Int, base_codec::Js
   out
 }
 
+// The same by the names Claude Code knows its writes by: nothing waits for them any more.
+fn marks_settled(marks : String, turn : String) -> Array[MarkTaken] {
+  let out : Array[MarkTaken] = []
+  for mark in marks_of(marks, turn) {
+    if prop(mark, "read") is Bool(true) && field(mark, "uuid") != "" { out.push(MarkTaken::{ seq: 0, first: false, id: field(mark, "uuid"), text: "" }) }
+  }
+  out
+}
+
 // What one mark names, as `written_refs` said it.
 fn mark_refs(mark : base_codec::Json) -> Array[(Int, base_codec::Json, base_codec::Json)] {
   let out : Array[(Int, base_codec::Json, base_codec::Json)] = []
@@ -262,7 +271,7 @@ fn written_marks_told(db : sql_db::Db, owner : TurnOwner, key : String, turn : S
   }
   if run.queue.exact && !run.compact {
     let (p, first) = written_marked(marks, turn)
-    let kept = match written_steers_keep(db, key, turn, p) { Ok(_) => written_steers_taken_up(db, key, run, run.input); Err(e) => Err(e) }
+    let kept = match written_steers_keep(db, key, turn, p) { Ok(_) => written_steers_taken_up(db, key, run, run.input, read=marks_settled(marks, turn)); Err(e) => Err(e) }
     if let Err(e) = kept { log_err("messages its runner took not noted: " + e.message) }
     // (said apart from the taking up: a station before this one may have kept it, so it was taken up as the turn was)
     if first && written_only(run, p) { let _ = run.input.send("seq:" + run.queue.seq.to_string() + " " + STEER_FIRST + "\n") }
